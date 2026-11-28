@@ -1,4 +1,4 @@
-name: Native Windows lockfile publication verification
+name: Native Linux and Windows lockfile publication verification
 
 on:
   push:
@@ -8,29 +8,41 @@ permissions:
   contents: read
 
 jobs:
-  windows-lockfile:
-    runs-on: windows-latest
+  native-lockfile:
+    name: ${{ matrix.target }} lockfile publication
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux
+            runner: ubuntu-24.04
+            python: python3
+          - target: windows
+            runner: windows-latest
+            python: python
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 73ad84d4ae117a62e9bbe81203e784727753878f
+          ref: 1c5d134313eb028b16e212b09fb36e5e13bf22fc
           path: .tmp/lockfile-source
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tmp/lockfile-source/go.mod
           cache: false
-      - name: Verify native NTFS regular-file publication and effective access
-        shell: pwsh
-        run: python -I -B scripts/diagnose-go-lockfile-windows/verify.py native
+      - name: Verify native lockfile replacement and file access
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: ${{ matrix.python }} -I -B scripts/diagnose-go-lockfile-windows/verify.py native ${{ matrix.target }}
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: windows-lockfile-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ matrix.target }}-lockfile-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/lockfile-report/
           if-no-files-found: error
           retention-days: 7

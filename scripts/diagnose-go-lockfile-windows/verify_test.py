@@ -1,0 +1,50 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from verify import IMPORT, PACKAGES, REQUIRED_TESTS, verify_coverage, verify_results
+
+
+def fixture(target):
+    events = []
+    for package, tests in REQUIRED_TESTS[target].items():
+        name = IMPORT + package
+        events.extend({"Package": name, "Action": "pass", "Test": test} for test in tests)
+        events.append({"Package": name, "Action": "pass"})
+    return events
+
+
+def jsonlines(events):
+    return "\n".join(json.dumps(event) for event in events)
+
+
+class VerifyNativeTest(unittest.TestCase):
+    def test_requires_regressions_from_their_own_package(self):
+        events = fixture("linux")
+        self.assertEqual(set(verify_results(jsonlines(events), "linux")), set(PACKAGES))
+        missing = next(event for event in events if event.get("Test") == "TestSaveShortWritePreservesPreviousLock")
+        missing["Package"] = IMPORT + PACKAGES[0]
+        with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+            verify_results(jsonlines(events), "linux")
+
+    def test_rejects_partial_and_failed_native_results(self):
+        events = fixture("windows")
+        self.assertEqual(set(verify_results(jsonlines(events), "windows")), set(PACKAGES))
+        with self.assertRaisesRegex(RuntimeError, "missing unique package pass"):
+            verify_results(jsonlines(events[:-1]), "windows")
+        events[-1]["Action"] = "fail"
+        with self.assertRaisesRegex(RuntimeError, "failed test or package"):
+            verify_results(jsonlines(events), "windows")
+
+    def test_requires_both_native_coverage_packages_and_mode(self):
+        with TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            coverage = Path(tmp) / "coverage.out"
+            rows = [f"{IMPORT}{package}/probe.go:1.1,2.2 1 1\n" for package in PACKAGES]
+            coverage.write_text("mode: atomic\n" + "".join(rows), encoding="utf-8")
+            verify_coverage(coverage, "atomic")
+            with self.assertRaisesRegex(RuntimeError, "coverage mode differs"):
+                verify_coverage(coverage, "set")
+            coverage.write_text("mode: atomic\n" + rows[0], encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "missing profile"):
+                verify_coverage(coverage, "atomic")

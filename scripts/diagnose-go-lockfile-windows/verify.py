@@ -1,31 +1,60 @@
-"""Bind the candidate tree and execute Windows lockfile/publication tests."""
-import json
-import os
+"""Bind the current LockFile.Save tree and verify it on native hosted runners."""
 from base64 import b64decode
 from hashlib import sha256
+import json
+import os
 from pathlib import Path
 import platform
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-BASE = "73ad84d4ae117a62e9bbe81203e784727753878f"
-TREE = "4c409abb9046b13fe162e198ce03f9054425eb23"
-PATCH_SHA = "8b38e7d3fe0d1f4a595b0394f12bb8f75baad8c4ff621fc3ff2b8b292b81e48f"
-PROBE_SHA = "6d62985b282f9df57254618d5329dea22e927ee1e69cd70354f5ab9d0ea99b43"
-PROBE_NAME = "TestProbeWindowsManagedInheritance"
-REQUIRED_TESTS = {
-    "TestReplacePreservesWindowsAccessDescriptor",
-    "TestReplacePreservesWindowsAccessDescriptor/inherited",
-    "TestReplacePreservesWindowsAccessDescriptor/protected",
-    "TestReplacePreservesWindowsAccessDescriptor/managed-inheritance",
+BASE = "1c5d134313eb028b16e212b09fb36e5e13bf22fc"
+BASE_TREE = "e2128b06102eb308112706b45345e7a3600e5426"
+BASE_MERGED_UTC = "2026-11-28T20:57:23Z"
+TREE = "53189f131b03430e1608a0bb2455c17cba78d1ab"
+PATCH_SHA = "82675e4616b964cc5afaf7071642c17a51c86c8eb113257d337ee461dda69ec0"
+BRANCH = "refs/heads/diagnostics/atomic-lockfile-windows"
+IMPORT = "github.com/light-speak/luxo/"
+PACKAGES = ("internal/filepublish", "pkg/lockfile")
+COMMON_LOCKFILE_TESTS = {
     "TestLoadNonExistent",
     "TestLoadUnreadable",
-    "TestRegularFileWindowsAccessRetainsOwnerAndEnforcement",
     "TestSavePublishesNewAndReplacementLocks",
     "TestSavePreservesDirectoryTarget",
     "TestSavePreservesReadOnlyLock",
 }
+REQUIRED_TESTS = {
+    "linux": {
+        PACKAGES[0]: {
+            "TestReplacePreservesLinuxNamedACL",
+            "TestReplacePreservesLinuxAbsentACLUnderInheritance",
+            "TestLinuxReplaceRejectsUnwritableDirectory",
+        },
+        PACKAGES[1]: COMMON_LOCKFILE_TESTS | {
+            "TestSaveShortWritePreservesPreviousLock",
+            "TestSavePublishesReplacementWithoutTruncatingOpenLock",
+            "TestSaveShortWriteCleansStaging",
+        },
+    },
+    "windows": {
+        PACKAGES[0]: {
+            "TestReplacePreservesWindowsAccessDescriptor",
+            "TestReplacePreservesWindowsAccessDescriptor/inherited",
+            "TestReplacePreservesWindowsAccessDescriptor/protected",
+            "TestReplacePreservesWindowsAccessDescriptor/managed-inheritance",
+            "TestRegularFileWindowsAccessRetainsOwnerAndEnforcement",
+        },
+        PACKAGES[1]: COMMON_LOCKFILE_TESTS,
+    },
+}
+PREVIOUS_WINDOWS = {
+    "run": 46168105712, "attempt": 1, "artifact": 15272511277,
+    "artifactSHA256": "60d21b0751fb265b1b8b59265012f3805a7fc6c5a72bcb2cee36a7908ad9a618",
+    "base": "73ad84d4ae117a62e9bbe81203e784727753878f", "tree": "4c409abb9046b13fe162e198ce03f9054425eb23",
+}
+DARWIN = {"go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
+          "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
 
 def require(condition, problem):
@@ -39,8 +68,12 @@ def git(source, *args):
     ).decode().strip()
 
 
+def report_json(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
 def bind(source, scratch):
-    require(git(source, "rev-parse", "HEAD") == BASE, "wrong base SHA")
+    require(git(source, "rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [BASE, BASE_TREE], "wrong base SHA or tree")
     require(not git(source, "status", "--porcelain"), "source must start clean")
     data = b64decode(Path(__file__).with_name("product.patch.b64").read_text().strip(), validate=True)
     require(sha256(data).hexdigest() == PATCH_SHA, "patch digest differs")
@@ -49,73 +82,106 @@ def bind(source, scratch):
     git(source, "config", "--local", "core.autocrlf", "false")
     git(source, "apply", "--cached", "--binary", patch)
     require(git(source, "write-tree") == TREE, "staged source differs")
+    paths = git(source, "diff", "--cached", "--name-only").splitlines()
     git(source, "checkout-index", "--all", "--force")
     require(not git(source, "diff", "--name-only"), "working source differs")
-    return {"base": BASE, "tree": TREE, "patchSHA256": PATCH_SHA}
+    return {"base": BASE, "baseTree": BASE_TREE, "baseMergedUTC": BASE_MERGED_UTC,
+            "tree": TREE, "patchSHA256": PATCH_SHA, "changedPaths": paths,
+            "previousWindows": PREVIOUS_WINDOWS, "localDarwinVerification": DARWIN}
 
 
-def verify_native(source, report, scratch, receipt, probe=False):
-    require(sys.platform == "win32", "native run requires Windows")
-    env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", CGO_ENABLED="0",
-               TMP=str(scratch), TEMP=str(scratch), GOTMPDIR=str(scratch))
+def verify_results(raw, target):
+    events = [json.loads(row) for row in raw.splitlines() if row.strip()]
+    require(not any(event["Action"] == "fail" for event in events), "native results contain a failed test or package")
+    summaries = {}
+    for package, required in REQUIRED_TESTS[target].items():
+        selected = [event for event in events if event.get("Package") == IMPORT + package]
+        passed = {event["Test"] for event in selected if event["Action"] == "pass" and "Test" in event}
+        require(required <= passed, f"{package} missing required tests: {sorted(required - passed)}")
+        require(sum(event["Action"] == "pass" and "Test" not in event for event in selected) == 1,
+                f"{package} missing unique package pass")
+        summaries[package] = {"passed": len(passed), "required": sorted(required),
+                              "skipped": sorted(event["Test"] for event in selected if event["Action"] == "skip" and "Test" in event)}
+    return summaries
+
+
+def verify_coverage(coverage, mode):
+    lines = coverage.read_text(encoding="utf-8").splitlines()
+    require(lines and lines[0] == "mode: " + mode, "coverage mode differs")
+    for package in PACKAGES:
+        prefix = IMPORT + package + "/"
+        require(any(row.startswith(prefix) for row in lines[1:]), f"missing profile for {package}")
+
+
+def verify_native(source, report, scratch, receipt, target):
+    linux = target == "linux"
+    require(sys.platform == ("linux" if linux else "win32"), "wrong native platform")
+    require(not linux or os.geteuid() != 0, "Linux permission tests need a non-root runner")
+    require(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
+            and os.environ.get("GITHUB_REF") == BRANCH and os.environ.get("RUNNER_KIND") == "github-hosted",
+            "unexpected hosted workflow")
+    diagnostic = git(Path.cwd(), "rev-parse", "HEAD")
+    require(diagnostic == os.environ.get("GITHUB_SHA"), "wrong diagnostic checkout")
+    env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOENV="off",
+               CGO_ENABLED="1" if linux else "0", TMPDIR=str(scratch), TMP=str(scratch),
+               TEMP=str(scratch), GOTMPDIR=str(scratch))
     go = json.loads(subprocess.check_output(
-        ["go", "env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH"],
+        ["go", "env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH", "CGO_ENABLED"],
         cwd=source, env=env
     ))
-    require(go == {"GOVERSION": "go1.27.1", "GOHOSTOS": "windows", "GOHOSTARCH": "amd64",
-                   "GOOS": "windows", "GOARCH": "amd64"}, "unexpected Go environment")
-    receipt.update(go=go, windows=platform.version(), workflowRun=os.environ.get("GITHUB_RUN_ID"))
-    arguments = ["go", "test", "-json", "-count=1", "-timeout=4m"]
+    require(go == {"GOVERSION": "go1.27.1", "GOHOSTOS": target, "GOHOSTARCH": "amd64",
+                   "GOOS": target, "GOARCH": "amd64", "CGO_ENABLED": "1" if linux else "0"},
+            "unexpected Go environment")
     coverage = report / "coverage.out"
-    if probe:
-        probe_data = b64decode(Path(__file__).with_name("metadata-probe.patch.b64").read_text().strip(), validate=True)
-        require(sha256(probe_data).hexdigest() == PROBE_SHA, "probe digest differs")
-        patch = scratch / "metadata-probe.patch"
-        patch.write_bytes(probe_data)
-        git(source, "apply", "--binary", patch)
-        receipt["probePatchSHA256"] = PROBE_SHA
-        arguments += ["-run=^" + PROBE_NAME + "$", "./internal/filepublish"]
-        required = {PROBE_NAME, PROBE_NAME + "/apply-dacl", PROBE_NAME + "/apply-unprotected", PROBE_NAME + "/create-auto-inherit"}
-    else:
-        arguments += ["-coverprofile=" + str(coverage), "./internal/filepublish", "./pkg/lockfile"]
-        required = REQUIRED_TESTS
-    (report / "binding.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    mode = "atomic" if linux else "set"
+    arguments = ["go", "test", "-mod=readonly", "-json", "-count=1", "-timeout=4m"]
+    if linux:
+        arguments.append("-race")
+    arguments += ["-covermode=" + mode, "-coverprofile=" + str(coverage), *["./" + package for package in PACKAGES]]
+    receipt.update(go=go, kernel=platform.release(), osVersion=platform.version(), workflowRun=os.environ["GITHUB_RUN_ID"],
+                   workflowAttempt=os.environ["GITHUB_RUN_ATTEMPT"], diagnostic=diagnostic,
+                   runner=os.environ["RUNNER_KIND"], race=linux, arguments=arguments)
+    report_json(report / "binding.json", receipt)
     results = report / "tests.jsonl"
     with results.open("wb") as log, (report / "stderr.log").open("wb") as errors:
         executed = subprocess.run(arguments, cwd=source, env=env, stdout=log, stderr=errors, timeout=300)
     raw = results.read_text(encoding="utf-8")
     require(executed.returncode == 0, raw[-15_000:])
-    events = [json.loads(row) for row in raw.splitlines() if row.strip()]
-    passed = {event.get("Test") for event in events if event["Action"] == "pass"}
-    require(required <= passed, f"required native tests missing: {required-passed}")
-    if probe:
-        for name in sorted(required):
-            entries = [event["Output"].strip() for event in events if event.get("Test") == name
-                       and any(text in event.get("Output", "") for text in ("stage control=", "canonical descriptor match="))]
-            require(len(entries) == (1 if name == PROBE_NAME else 3), f"missing descriptor observation for {name}")
-            print(name, *entries, sep="\n")
-        return
+    summaries = verify_results(raw, target)
+    verify_coverage(coverage, mode)
+    require(git(source, "write-tree") == TREE and not git(source, "diff", "--name-only"),
+            "native tests changed bound source")
+    require(not git(source, "ls-files", "--others", "--exclude-standard"), "native tests left untracked source")
     with (report / "functions.txt").open("wb") as output:
         subprocess.run(["go", "tool", "cover", "-func=" + str(coverage)], cwd=source,
-                       env=env, stdout=output, check=True)
-    print(f"Windows {receipt['windows']} verified {len(passed-{None})} tests at {TREE}.")
+                       env=env, stdout=output, check=True, timeout=30)
+    report_json(report / "passed.json", {"packages": summaries, "coverageMode": mode})
+    print(f"{target} amd64 verified both packages at {TREE}.")
 
 
 def main():
-    require(len(sys.argv) == 2 and sys.argv[1] in {"native", "binding", "metadata"}, "select native, binding, or metadata")
+    args = sys.argv[1:]
+    require(args == ["binding"] or len(args) == 2 and args[0] == "native" and args[1] in REQUIRED_TESTS,
+            "select binding, native linux, or native windows")
     scratch_root = Path(".tmp").resolve()
     source = scratch_root / "lockfile-source"
     report = scratch_root / "lockfile-report"
-    require(source.is_dir() and source.parent == scratch_root and not source.is_symlink(), "wrong source path")
+    require(source.is_dir() and not source.is_symlink(), "wrong source path")
     report.mkdir()
-    with TemporaryDirectory(prefix="lockfile-test.", dir=scratch_root) as directory:
-        scratch = Path(directory)
-        receipt = bind(source, scratch)
-        if sys.argv[1] != "binding":
-            verify_native(source, report, scratch, receipt, probe=sys.argv[1] == "metadata")
-        else:
-            (report / "binding.json").write_text(json.dumps(receipt, indent=2) + "\n")
-            print(TREE)
+    scratch = None
+    try:
+        with TemporaryDirectory(prefix="lockfile-test.", dir=scratch_root) as directory:
+            scratch = Path(directory)
+            receipt = bind(source, scratch)
+            if args[0] == "native":
+                verify_native(source, report, scratch, receipt, args[1])
+            else:
+                report_json(report / "binding.json", receipt)
+                print(TREE)
+    finally:
+        if scratch is not None:
+            require(not scratch.exists(), "native scratch was not removed")
+            report_json(report / "cleanup.json", {"scratchRemoved": True})
 
 
 if __name__ == "__main__":
