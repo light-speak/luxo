@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
@@ -2169,11 +2170,29 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 // Enum parameters and computed values use the same SQL representation as literals.
 func (c *compiler) compileWhereComparison(model, field, operator string, expr ast.Expr) string {
 	value := c.compileExpr(expr)
-	prefix, suffix := "", ""
+	prefix, suffix := "(", ")"
 	if c.isWhereEnum(expr) {
-		prefix, suffix = "string(", ")"
+		prefix, suffix = "(string(", "))"
 	}
-	return model + "Where." + str.Capitalize(field) + "." + operator + "(" + prefix + value + suffix + ")"
+	name := normalizedGoFieldName(field)
+	initialWidth := 0
+	if field != "" {
+		initialWidth = utf8.RuneLen(name.initial)
+	}
+	var out strings.Builder
+	out.Grow(len(model) + len("Where..") + initialWidth + len(name.suffix) + len(operator) + len(prefix) + len(value) + len(suffix))
+	out.WriteString(model)
+	out.WriteString("Where.")
+	if initialWidth != 0 {
+		out.WriteRune(name.initial)
+		out.WriteString(name.suffix)
+	}
+	out.WriteByte('.')
+	out.WriteString(operator)
+	out.WriteString(prefix)
+	out.WriteString(value)
+	out.WriteString(suffix)
+	return out.String()
 }
 
 func (c *compiler) isWhereEnum(expr ast.Expr) bool {

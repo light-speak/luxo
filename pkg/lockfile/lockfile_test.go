@@ -198,7 +198,7 @@ func TestNew(t *testing.T) {
 }
 
 func TestLoadNonExistent(t *testing.T) {
-	lf, err := Load("/nonexistent/path/luxo.lock")
+	lf, err := Load(filepath.Join(t.TempDir(), "missing", "nested", "luxo.lock"))
 	if err != nil {
 		t.Fatalf("Load non-existent should not error: %v", err)
 	}
@@ -219,14 +219,18 @@ func TestLoadInvalidJSON(t *testing.T) {
 }
 
 func TestLoadUnreadable(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "subdir", "luxo.lock")
-	// Create subdir as a file so reading the path inside it fails
-	os.WriteFile(filepath.Join(dir, "subdir"), []byte("file"), 0644)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Expected error for unreadable path")
+	parent := filepath.Join(t.TempDir(), "subdir")
+	// Create subdir as a file so reading a path inside it fails.
+	if err := os.WriteFile(parent, []byte("file"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(parent, "luxo.lock"),
+		filepath.Join(parent, "nested", "luxo.lock"),
+	} {
+		if _, err := Load(path); err == nil {
+			t.Fatalf("Load(%q) accepted a file as a parent directory", path)
+		}
 	}
 }
 

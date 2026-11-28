@@ -50,9 +50,33 @@ func TestDirectCallEnvelopeOwnsInputs(t *testing.T) {
 	}
 }
 
+func TestDirectCallEnvelopeEmptyMaskIgnoresBackingStorage(t *testing.T) {
+	storage := []byte{0xa5}
+	for _, params := range [][]byte{nil, {1, 2}} {
+		body := encodeCallRequest(128, nil, params)
+		for _, kind := range []byte{requestKindCall, requestKindStream} {
+			want := encodeRequestEnvelope(kind, "token", body)
+			got := prepareCallFrame(kind, "token", 128, storage[:0], params)
+			if !bytes.Equal(got[4:], want) || len(got) != cap(got) {
+				t.Fatalf("empty mask changed request kind %d: got %x, want %x", kind, got[4:], want)
+			}
+		}
+		want := encodeTracedRequestEnvelope(requestKindCall, "token", "trace", "a.b", true, body)
+		got := prepareTracedCallFrame("token", "trace", "a.b", true, 128, storage[:0], params)
+		if !bytes.Equal(got[4:], want) || len(got) != cap(got) {
+			t.Fatalf("empty mask changed traced request: got %x, want %x", got[4:], want)
+		}
+	}
+	if storage[0] != 0xa5 {
+		t.Fatal("empty mask backing storage was modified")
+	}
+}
+
 func FuzzDirectCallEnvelope(f *testing.F) {
 	f.Add(uint32(128), "token", []byte{1, 2}, []byte{3, 4})
 	f.Add(uint32(1), "", []byte{}, []byte{})
+	f.Add(uint32(127), "token", bytes.Repeat([]byte{0x31}, 127), []byte{1})
+	f.Add(uint32(128), "token", bytes.Repeat([]byte{0x7a}, 128), []byte{1, 2})
 	f.Fuzz(func(t *testing.T, id uint32, token string, mask, params []byte) {
 		if len(token) > maxBearerTokenSize || len(mask) > 8192 || len(params) > 65536 {
 			return
