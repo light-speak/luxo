@@ -263,17 +263,33 @@ func applyHelmChange(root *os.Root, change *helmChartChange) error {
 			return fmt.Errorf("write %s: %w", change.path, err)
 		}
 		change.saved = true
+		saved, err := root.Lstat(change.backup)
+		if err != nil {
+			return fmt.Errorf("read Helm backup for %s: %w", change.path, err)
+		}
+		if !sameHelmOutput(change.previous, saved) {
+			return fmt.Errorf("Helm output changed during backup: %s", change.path)
+		}
 	}
 	if change.staged != "" {
-		staged, err := root.Lstat(change.staged)
-		if err != nil {
-			return fmt.Errorf("write %s: %w", change.path, err)
-		}
-		if err := root.Rename(change.staged, change.path); err != nil {
-			return fmt.Errorf("write %s: %w", change.path, err)
-		}
-		change.installed = staged
+		return installHelmOutput(root, change)
 	}
+	return nil
+}
+
+func installHelmOutput(root *os.Root, change *helmChartChange) error {
+	staged, err := root.Lstat(change.staged)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", change.path, err)
+	}
+	// Claim the destination atomically while preserving any concurrent write.
+	if err := root.Link(change.staged, change.path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("Helm output changed during generation: %s: %w", change.path, err)
+		}
+		return fmt.Errorf("write %s: %w", change.path, err)
+	}
+	change.installed = staged
 	return nil
 }
 
@@ -321,16 +337,17 @@ func withdrawHelmOutput(root *os.Root, change helmChartChange) error {
 	}
 	// Move the file into the private staging directory before discarding it.
 	// If the name changed after Lstat, keep that file and restore it if possible.
-	if err := root.Rename(change.path, change.staged); err != nil {
+	withdrawn := change.staged + ".withdrawn"
+	if err := root.Rename(change.path, withdrawn); err != nil {
 		return err
 	}
-	moved, err := root.Lstat(change.staged)
+	moved, err := root.Lstat(withdrawn)
 	if err != nil {
 		return err
 	}
 	if !sameHelmOutput(change.installed, moved) {
-		return errors.Join(fmt.Errorf("output changed during rollback, preserved at %s", change.staged),
-			root.Link(change.staged, change.path))
+		return errors.Join(fmt.Errorf("output changed during rollback, preserved at %s", withdrawn),
+			root.Link(withdrawn, change.path))
 	}
 	return nil
 }

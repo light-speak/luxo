@@ -204,6 +204,39 @@ func TestHelmPublicationDoesNotReplaceChangedPath(t *testing.T) {
 	assertDeployArtifactContains(t, path, "# handwritten")
 }
 
+func TestHelmInstallationPreservesDestinationCreatedAfterValidation(t *testing.T) {
+	for _, name := range []string{"create", "replace"} {
+		t.Run(name, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			root, err := os.OpenRoot(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			change := helmChartChange{path: "current.yaml", staged: "stage.yaml", backup: "backup.yaml"}
+			writeCoverageFile(t, change.staged, "# generated output")
+			if name == "replace" {
+				writeCoverageFile(t, change.backup, "# previous output")
+				change.saved = true
+			}
+			// The destination is absent at validation and after a backup move.
+			writeCoverageFile(t, change.path, "# editor output")
+			if err := installHelmOutput(root, &change); !errors.Is(err, os.ErrExist) {
+				t.Fatalf("installation did not preserve the occupied destination: %v", err)
+			}
+			assertDeployArtifactContains(t, change.path, "# editor output")
+			assertDeployArtifactContains(t, change.staged, "# generated output")
+			if change.saved {
+				if err := rollbackHelmChanges(root, []helmChartChange{change}); !errors.Is(err, os.ErrExist) {
+					t.Fatalf("rollback did not preserve the occupied destination: %v", err)
+				}
+				assertDeployArtifactContains(t, change.path, "# editor output")
+				assertDeployArtifactContains(t, change.backup, "# previous output")
+			}
+		})
+	}
+}
+
 func TestHelmRollbackPreservesConcurrentEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
