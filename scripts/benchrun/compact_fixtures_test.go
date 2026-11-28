@@ -15,7 +15,7 @@ import (
 	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
-func TestCompactFixturesMatchIntelProjectionsInBothArms(t *testing.T) {
+func TestCompactFixturesMatchNativeProjectionsInBothArms(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +34,9 @@ func TestCompactFixturesMatchIntelProjectionsInBothArms(t *testing.T) {
 		}},
 		{"pkg/lux/pg", "pg-duration-write-reject", map[string]string{
 			"duration_bind_bench_test.go": "549c6791300094dbf71c0c220bbd6a1bd86b6d0c1e7c7b7da97b90506ae2b322",
+		}},
+		{"pkg/lux/api", "api-stream-source-release", map[string]string{
+			"stream_prepare_bench_test.go": "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62",
 		}},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {

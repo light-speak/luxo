@@ -27,9 +27,10 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"api-handler-panic\t^BenchmarkHandlerPanicFormatting$|^BenchmarkHandlerResponseBuffer$\n" +
 			"api-websocket-registrations\t^BenchmarkWSConnectionRegistrations$\n" +
 			"api-response-origin-run\t^BenchmarkResponseOriginRun$\n" +
-			"api-body-read\t^BenchmarkBodyRead$\n" +
+			"api-body-read\t^BenchmarkBodyRead$|^BenchmarkBodyReadReverse$\n" +
 			"api-json-quote-candidate\t^BenchmarkJSONQuoteCandidate$\n" +
-			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n"},
+			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n" +
+			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n"},
 		{"pkg/lux/luvia", "luvia-primary-trace\t^BenchmarkPrimaryKeys$|^BenchmarkTraceEncodingComparison$\n" +
 			"luvia-gateway-identity\t^BenchmarkGatewayIdentity$\n" +
 			"luvia-auth-middleware\t^BenchmarkAuthMiddlewareIsolation$\n" +

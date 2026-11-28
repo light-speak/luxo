@@ -903,8 +903,13 @@ func TestAPIRequestLogPrimaryAndConfirmationProfiles(t *testing.T) {
 
 func TestAPIBodyReadAndQuoteInventories(t *testing.T) {
 	const pkg = "pkg/lux/api"
-	verifyExactProfileInventory(t, pkg, "BenchmarkBodyReadReverse", "api-body-read", "BenchmarkBodyRead",
-		benchmarkCaseProduct([]string{"0", "128", "4096", "4097", "65536"}, []string{"direct", "previous"}), "2/direct")
+	const bodyRead, reverse = "BenchmarkBodyRead", "BenchmarkBodyReadReverse"
+	const unrelated = "BenchmarkJSONQuoteInvalidCandidate"
+	leaves := benchmarkCaseProduct([]string{"0", "128", "4096", "4097", "65536"}, []string{"direct", "previous"})
+	verifyExactProfileInventory(t, pkg, unrelated, "api-body-read", bodyRead, leaves, "2/direct",
+		exactProfileMeasurements(reverse, leaves))
+	verifyExactProfileInventory(t, pkg, unrelated, "api-body-read", reverse, leaves, "2/direct",
+		exactProfileMeasurements(bodyRead, leaves))
 	verifyExactProfileInventory(t, pkg, "BenchmarkJSONQuoteInvalidCandidate", "api-json-quote-candidate",
 		"BenchmarkJSONQuoteCandidate", benchmarkCaseProduct(
 			[]string{"empty", "ascii16", "ascii1024", "unicode24", "unicode1026", "escapes24", "html"},
@@ -1063,6 +1068,57 @@ func TestAPIJSONListMetadataCompleteInventory(t *testing.T) {
 	leaves := benchmarkCaseProduct(append(groups, "chinese72KB/1"), []string{"metadata", "request"})
 	verifyExactProfileInventory(t, "pkg/lux/api", "BenchmarkStreamAPIClassification", "api-json-list-metadata",
 		"BenchmarkJSONListMetadata", leaves, "filters/2/metadata")
+}
+
+func TestAPIStreamSourceReleaseInventoriesAndSampling(t *testing.T) {
+	const pkg, profile = "pkg/lux/api", "api-stream-source-release"
+	const root, neighbor = "BenchmarkStreamSourceReleaseRecovery", "BenchmarkStreamPreparation"
+	leaves := []string{"1/Before", "1/After", "64/Before", "64/After"}
+	verifyExactProfileInventory(t, pkg, neighbor, profile, root, leaves, "128/After")
+
+	dir := benchmarkTempDir(t)
+	ordinary, isolated := dir+"/ordinary.log", dir+"/isolated.log"
+	measurements := exactProfileMeasurements(neighbor, []string{""})
+	full := exactProfileMeasurements(root, leaves)
+	writeFixture(t, ordinary, full+measurements+"PASS\n")
+	writeFixture(t, isolated, full+measurements+"PASS\n")
+	broad := []string{"--verify-profile-inventory", pkg, "api-non-identity", ordinary, isolated}
+	if err := run(broad, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	keys := []sampleKey{{pkg, neighbor + "-2"}}
+	for _, leaf := range leaves {
+		sample := exactProfileMeasurements(root, []string{leaf})
+		writeFixture(t, isolated, strings.Replace(full, sample, "", 1)+measurements+"PASS\n")
+		if err := run(broad, io.Discard); err == nil {
+			t.Fatalf("broad discovery accepted a missing release leaf %s", leaf)
+		}
+		keys = append(keys, sampleKey{pkg, root + "/" + leaf + "-2"})
+	}
+	data, err := json.Marshal(expectedSamples{Base: keys, Head: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, batch := dir+"/expected.json", dir+"/batch.tsv"
+	writeFixture(t, expected, string(data))
+	groups := []benchGroup{{Package: pkg, Name: root}, {Package: pkg, Name: neighbor}}
+	for _, tc := range []struct{ phase, rows string }{
+		{"primary", formatShard(benchShard{Groups: groups})},
+		{"confirmation", formatConfirmationBatch(keys)},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			writeFixture(t, batch, tc.rows)
+			args := []string{"--verify-profile-batch", tc.phase, expected, batch}
+			if err := run(args, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			wrong := strings.Replace(tc.rows, "\t"+profile+"\t", "\tapi-non-identity\t", 1)
+			writeFixture(t, batch, wrong)
+			if err := run(args, io.Discard); err == nil {
+				t.Fatal("accepted stream source release sampling in the broad binary")
+			}
+		})
+	}
 }
 
 func TestAPIJSONListMetadataKeepsBroadInventoryAndRoutesExclusively(t *testing.T) {

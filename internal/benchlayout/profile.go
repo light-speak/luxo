@@ -98,10 +98,13 @@ const (
 	APIResponseOriginRunBenchmark      = "BenchmarkResponseOriginRun"
 	APIBodyReadProfile                 = "api-body-read"
 	APIBodyReadBenchmark               = "BenchmarkBodyRead"
+	APIBodyReadReverseBenchmark        = "BenchmarkBodyReadReverse"
 	APIJSONQuoteCandidateProfile       = "api-json-quote-candidate"
 	APIJSONQuoteCandidateBenchmark     = "BenchmarkJSONQuoteCandidate"
 	APIJSONListMetadataProfile         = "api-json-list-metadata"
 	APIJSONListMetadataBenchmark       = "BenchmarkJSONListMetadata"
+	APIStreamSourceReleaseProfile      = "api-stream-source-release"
+	APIStreamSourceReleaseBenchmark    = "BenchmarkStreamSourceReleaseRecovery"
 
 	LuviaMergeDestinationProfile   = "luvia-merge-destination"
 	LuviaMergeDestinationBenchmark = "BenchmarkMergeDestination"
@@ -214,12 +217,14 @@ func apiBenchmarkProfile(root string) string {
 		return APIWebSocketRegistrationsProfile
 	case APIResponseOriginRunBenchmark:
 		return APIResponseOriginRunProfile
-	case APIBodyReadBenchmark:
+	case APIBodyReadBenchmark, APIBodyReadReverseBenchmark:
 		return APIBodyReadProfile
 	case APIJSONQuoteCandidateBenchmark:
 		return APIJSONQuoteCandidateProfile
 	case APIJSONListMetadataBenchmark:
 		return APIJSONListMetadataProfile
+	case APIStreamSourceReleaseBenchmark:
+		return APIStreamSourceReleaseProfile
 	}
 	if root == APIRequestLogBoundaryBenchmark || root == APIRequestLogDeliveredBenchmark {
 		return APIRequestLogProfile
@@ -282,9 +287,10 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{APIHandlerPanicProfile, "^" + APIHandlerPanicBenchmark + "$|^" + APIHandlerResponseBufferBenchmark + "$"},
 			{APIWebSocketRegistrationsProfile, "^" + APIWebSocketRegistrationsBenchmark + "$"},
 			{APIResponseOriginRunProfile, "^" + APIResponseOriginRunBenchmark + "$"},
-			{APIBodyReadProfile, "^" + APIBodyReadBenchmark + "$"},
+			{APIBodyReadProfile, "^" + APIBodyReadBenchmark + "$|^" + APIBodyReadReverseBenchmark + "$"},
 			{APIJSONQuoteCandidateProfile, "^" + APIJSONQuoteCandidateBenchmark + "$"},
 			{APIJSONListMetadataProfile, "^" + APIJSONListMetadataBenchmark + "$"},
+			{APIStreamSourceReleaseProfile, "^" + APIStreamSourceReleaseBenchmark + "$"},
 		}
 	case LuviaPackage:
 		return []IsolationSpec{
