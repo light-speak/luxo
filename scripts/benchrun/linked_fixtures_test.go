@@ -52,7 +52,10 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"rpc-handler-panic\t^BenchmarkHandlerPanicFormatting$\n" +
 			"rpc-pool-return-rejection\t^BenchmarkRPCPoolReturnRejection$\n"},
 		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n"},
-		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n"},
+		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
+			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
+			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n"},
+		{"pkg/lux/dialect/pg", ""},
 		{"pkg/lux/queue", "queue-stream-name\t^BenchmarkQueueStreamName$\n"},
 	} {
 		var output bytes.Buffer

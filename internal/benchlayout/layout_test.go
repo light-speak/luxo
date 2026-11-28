@@ -394,15 +394,25 @@ func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 		{"pkg/lux/rpc", "BenchmarkLRPCConnectionFrameReuseCandidate/128/reuse-2", "rpc-frame-reuse"},
 		{"pkg/lux/rpc", "BenchmarkLRPCConnectionFrameReuseCandidateSibling", DefaultProfile},
 		{"pkg/lux/pg", "BenchmarkDurationWriteReject/List128Last-2", "pg-duration-write-reject"},
+		{"pkg/lux/pg", "BenchmarkDatabaseBinding", "pg-database-binding"},
+		{"pkg/lux/pg", "BenchmarkDatabaseBinding/Empty-2", "pg-database-binding"},
+		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments", "pg-builder-unique-assignments"},
+		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments/update/128/rejected-scan-2", "pg-builder-unique-assignments"},
+		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignmentsSibling-2", DefaultProfile},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery/Empty-2", DefaultProfile},
 		{"pkg/lux/pg", "BenchmarkRewrittenDuration", DefaultProfile},
 		{"pkg/lux/dialect/pg", "BenchmarkDurationWriteReject", DefaultProfile},
+		{"pkg/lux/dialect/pg", "BenchmarkDatabaseBinding/Empty-2", DefaultProfile},
+		{"pkg/lux/dialect/pg", "BenchmarkBuilderUniqueAssignments", DefaultProfile},
 	} {
 		if got := ProfileForBenchmark(tc.pkg, tc.name); got != tc.want || !ValidPerformanceProfile(tc.pkg, got) {
 			t.Fatalf("%s/%s profile = %q, want %q", tc.pkg, tc.name, got, tc.want)
 		}
 	}
-	if ValidPerformanceProfile("pkg/lux/dialect/pg", "pg-duration-write-reject") {
-		t.Fatal("the dialect package cannot compile the concrete PG fixture")
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments"} {
+		if ValidPerformanceProfile("pkg/lux/dialect/pg", profile) {
+			t.Fatalf("the dialect package cannot compile concrete PG profile %s", profile)
+		}
 	}
 }
 
