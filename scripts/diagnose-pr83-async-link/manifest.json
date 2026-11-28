@@ -1,0 +1,230 @@
+{
+  "A": {
+    "commit": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+    "tree": "658ba5b1e778c8a091cef4042ed86c33e27c0041"
+  },
+  "H": {
+    "commit": "d98fbc8653c10121eb51206b36334bf1c70ce801",
+    "parents": [
+      "c4adf3cfdd12b789c5c28a47929dc2a8920a30b6",
+      "92d5aa60af9924978a7a917dc8be02c5b7df8679"
+    ],
+    "tree": "9078e21065a71cd0c2582c07b525e60725e1af64"
+  },
+  "case": {
+    "epyc-api": {
+      "batchSHA256": "d60244f3e9d92ce57d3252c035a19643db75ffb624401eeaba3f73c770ff281c",
+      "confirmed": [
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+        "BenchmarkCacheExecutionDependencyCollection/models=1-2",
+        "BenchmarkErrorDataValidation/Small/After-2"
+      ],
+      "hot": "BenchmarkBinaryListPayload|BenchmarkCacheExecutionDependencyCollection|BenchmarkErrorDataValidation|readBinaryListParamBeforePayload|cacheDependencyPlan.*appendModels|buildWireErrorBeforePanicIsolation|asyncRequestLogs.*(run|finishWorker)",
+      "inventory": "epyc-api",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "selector": "^BenchmarkBinaryListPayload$/^Boolean$/^count=1$/^version=0$|^BenchmarkBinaryListPayload$/^Decimal$/^count=1$/^version=0$|^BenchmarkBinaryListPayload$/^Float$/^count=1$/^version=0$|^BenchmarkCacheExecutionDependencyCollection$/^models=1$|^BenchmarkErrorDataValidation$/^Small$/^After$|^BenchmarkErrorDataValidation$/^Small$/^Before$",
+      "timed": [
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+        "BenchmarkCacheExecutionDependencyCollection/models=1-2",
+        "BenchmarkErrorDataValidation/Small/After-2",
+        "BenchmarkErrorDataValidation/Small/Before-2"
+      ]
+    },
+    "epyc-rpc": {
+      "batchSHA256": "be90151e4100eeda8faaea54dcb62094cf58878455ca26ac23e4490098a22530",
+      "confirmed": [
+        "BenchmarkRPCPoolCloseSafetyReverse/serial/after-2"
+      ],
+      "hot": "BenchmarkRPCPoolCloseSafetyReverse|benchmarkPoolSerialAfter|benchmarkPoolSerialBefore|rpc\\.\\(\\*Pool\\)\\.(Get|GetContext|Put|tryAcquire)|asyncRequestLogs.*(run|finishWorker)",
+      "inventory": "epyc-rpc",
+      "package": "pkg/lux/rpc",
+      "profile": "default",
+      "selector": "^BenchmarkRPCPoolCloseSafetyReverse$/^serial$/^after$|^BenchmarkRPCPoolCloseSafetyReverse$/^serial$/^before$",
+      "timed": [
+        "BenchmarkRPCPoolCloseSafetyReverse/serial/after-2",
+        "BenchmarkRPCPoolCloseSafetyReverse/serial/before-2"
+      ]
+    },
+    "xeon-api": {
+      "batchSHA256": "a5ad961f3d1c5d77486719619c4eec2f6a172356c099f68443cd0ab206c4fa00",
+      "confirmed": [
+        "BenchmarkStreamIdentityRecovery/Identity/After-2"
+      ],
+      "hot": "BenchmarkStreamIdentityRecovery|prepareStreamHandler|Router.*identityFromCtx|asyncRequestLogs.*(run|finishWorker)",
+      "inventory": "xeon-api",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "selector": "^BenchmarkStreamIdentityRecovery$/^Identity$/^After$|^BenchmarkStreamIdentityRecovery$/^Identity$/^Before$",
+      "timed": [
+        "BenchmarkStreamIdentityRecovery/Identity/After-2",
+        "BenchmarkStreamIdentityRecovery/Identity/Before-2"
+      ]
+    }
+  },
+  "compileProfileSHA256": "7e022a1f7a4c6de549ad015247647a2c1c97269f66d3b8bfcd23879c52b09011",
+  "diffSHA256": "d464f8ad1cac256a6a4052dbb2a9fa3b229ff582172a17532a0e3a1dd6dd8e9f",
+  "inventory": {
+    "epyc-api": [
+      "BenchmarkBinaryListPayload/Boolean/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Boolean/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Boolean/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Boolean/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Boolean/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Bytes/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Bytes/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Bytes/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Bytes/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Bytes/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Bytes/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/DateTime/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/DateTime/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/DateTime/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/DateTime/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/DateTime/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/DateTime/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Duration/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Duration/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Duration/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Duration/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Duration/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Duration/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Enum/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Enum/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Enum/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Enum/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Enum/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Enum/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Float/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Float/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Int/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Int/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Int/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Int/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Int/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Int/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/JSON/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/JSON/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/JSON/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/JSON/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/JSON/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/JSON/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Model/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/Model/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/Model/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/Model/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/Model/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Model/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/String/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/String/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/String/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/String/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/String/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/String/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/UUID/count=0/version=0-2",
+      "BenchmarkBinaryListPayload/UUID/count=0/version=1-2",
+      "BenchmarkBinaryListPayload/UUID/count=1/version=0-2",
+      "BenchmarkBinaryListPayload/UUID/count=1/version=1-2",
+      "BenchmarkBinaryListPayload/UUID/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/UUID/count=128/version=1-2",
+      "BenchmarkCacheExecutionDependencyCollection/models=1-2",
+      "BenchmarkCacheExecutionDependencyCollection/models=128-2",
+      "BenchmarkCacheExecutionDependencyCollection/models=16-2",
+      "BenchmarkErrorDataValidation/Internal/After-2",
+      "BenchmarkErrorDataValidation/Internal/Before-2",
+      "BenchmarkErrorDataValidation/Long/After-2",
+      "BenchmarkErrorDataValidation/Long/Before-2",
+      "BenchmarkErrorDataValidation/NoData/After-2",
+      "BenchmarkErrorDataValidation/NoData/Before-2",
+      "BenchmarkErrorDataValidation/Precision/After-2",
+      "BenchmarkErrorDataValidation/Precision/Before-2",
+      "BenchmarkErrorDataValidation/Small/After-2",
+      "BenchmarkErrorDataValidation/Small/Before-2"
+    ],
+    "epyc-rpc": [
+      "BenchmarkRPCPoolCloseSafetyReverse/parallel/after-2",
+      "BenchmarkRPCPoolCloseSafetyReverse/parallel/before-2",
+      "BenchmarkRPCPoolCloseSafetyReverse/serial/after-2",
+      "BenchmarkRPCPoolCloseSafetyReverse/serial/before-2"
+    ],
+    "xeon-api": [
+      "BenchmarkStreamIdentityRecovery/Forwarded/After-2",
+      "BenchmarkStreamIdentityRecovery/Forwarded/Before-2",
+      "BenchmarkStreamIdentityRecovery/Identity/After-2",
+      "BenchmarkStreamIdentityRecovery/Identity/Before-2",
+      "BenchmarkStreamIdentityRecovery/NoIdentity/After-2",
+      "BenchmarkStreamIdentityRecovery/NoIdentity/Before-2"
+    ]
+  },
+  "official": {
+    "attempt": 1,
+    "plan": {
+      "artifact": 15283995654,
+      "leavesPerRevision": 1589,
+      "sha256": "cef713a40025f95c49713de0f67c312218219b0f35d2067bf4065a778df39959"
+    },
+    "run": 46195681805,
+    "shards": {
+      "02": {
+        "archiveSHA256": "sha256:2c5f24dd1dcf9b33e716c1600df078947aee707a5ba132d4be167d008b7e2554",
+        "artifact": 15284277660,
+        "cpu": "AMD EPYC 7763 64-Core Processor",
+        "job": 141137041289
+      },
+      "03": {
+        "archiveSHA256": "sha256:8fbfc08e75813aed811dfee695ac376667feb140bb180fc95b44dcb40971aaa8",
+        "artifact": 15283973721,
+        "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+        "job": 141137041249
+      }
+    }
+  },
+  "requestLogFixtureSHA256": {
+    "A": "ce47aebb7d132885536fe9eb2fb4a12b1f08d7b0d68ecc3b5f24b10b4dd720dc",
+    "H": "18953d4af73fe0cdc9d8cbced337215e73f2eade18d892a31322534ca3a9c022"
+  },
+  "routes": {
+    "AMD EPYC 7763 64-Core Processor": [
+      "epyc-api",
+      "epyc-rpc"
+    ],
+    "INTEL(R) XEON(R) PLATINUM 8573C": [
+      "xeon-api"
+    ]
+  },
+  "sourceSHA256": {
+    "pkg/lux/api/binary.go": "6f52f1f9c662a9832a58a174f5212698af4ef0572e4e41ae0759e2d4988c9cbe",
+    "pkg/lux/api/binary_payload_bench_test.go": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428",
+    "pkg/lux/api/binary_payload_reference_test.go": "13b546b4122c76b92d66705030288255d1da382ad127db5f20c73cd6c48f1a20",
+    "pkg/lux/api/cache_dependencies.go": "1d463c1cc2ba3a5d9bd86ed4833bf86930752d74c9ad3b4f26e17e0312afe87b",
+    "pkg/lux/api/cache_dependencies_bench_test.go": "69dd6bf66f6b81ae2320762a6794bc70fb1a007851e6dd4fe0837ab3924fba14",
+    "pkg/lux/api/cache_dependencies_test.go": "503197b83cd959cb1dcdbe3b15e2a099cf74ee29bcb47148030c2935251fe32c",
+    "pkg/lux/api/error_data_bench_test.go": "e49ab1b0ef2d394f9628a7459710427e75caf209ed6f3ffc420819536d0756c6",
+    "pkg/lux/api/error_data_test.go": "9adcc22d9db618b811f82240e0e9bfd416d57eeed6778a74f76d00718c6f73b6",
+    "pkg/lux/api/response_cache_test.go": "982d2c580b26a16a249d8e9abf57e9059d03f8d7870336927c5a688bee1bfb04",
+    "pkg/lux/api/router.go": "cd1c12633cd495e98f4b2bb55fe58a1905f2f94d6794c76d5480ebdb3f2e5cc6",
+    "pkg/lux/api/stream_prepare.go": "88efcc1609815121f55a939321b41e700e34489499aea81ca5c1d95db93b5d8b",
+    "pkg/lux/api/stream_prepare_bench_test.go": "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c",
+    "pkg/lux/api/websocket.go": "38f74e7168665b73769a24d70de0021fa6126b37cfa1d5a5dc99ecc10f500648",
+    "pkg/lux/rpc/pool.go": "a4f0543eae69044e7be5b18311222341e6e4b0c050fda758a04e930734c2cc75",
+    "pkg/lux/rpc/pool_close_bench_test.go": "1e994039c2f4bd47e95ff18f646807e4ce04e1f6448317423ed6a9cf999092ba",
+    "pkg/lux/rpc/pool_close_reference_test.go": "cb3a8e922d524860026114d08edf05df31cde177aa1dc097104e7149ff193f1b",
+    "pkg/lux/rpc/pool_conn.go": "25939e542d920dbf507f011cb0bbadeac88f9f60f2cbc3a45e16468d2c82dc6d",
+    "pkg/lux/rpc/pool_lifecycle_test.go": "2102599dcc5f4fcf6528d75356a16520de00ff63dfd63682ce7a09c097be2dc4"
+  }
+}

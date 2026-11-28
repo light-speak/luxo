@@ -1,0 +1,116 @@
+name: Attribute PR 83 request-log test linkage on native runners
+
+on:
+  push:
+    branches: [diagnostics/pr83-async-link]
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo'
+    name: Original CPU witness (${{ matrix.slot }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      GOTOOLCHAIN: local
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/diagnose-pr83-async-link
+            scripts/diagnose-pr83-de73-native-layout
+          persist-credentials: false
+      - name: Match the original hosted CPU
+        id: route
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr83-async-link/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr83-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/pr83-async-link-inputs/A
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: d98fbc8653c10121eb51206b36334bf1c70ce801
+          path: .tmp/pr83-async-link-inputs/H
+          fetch-depth: 2
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Compare original benchmarks and the test-only API projection
+        timeout-minutes: 29
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr83-async-link/run.py
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr83-async-link-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr83-async-link-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  evidence:
+    needs: witness
+    if: always() && github.repository == 'light-speak/luxo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            scripts/diagnose-pr83-async-link
+            scripts/diagnose-pr83-de73-native-layout
+          persist-credentials: false
+      - name: Authenticate and compare the same-run receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WITNESS_STATE: ${{ needs.witness.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          receipts=$(mktemp -d .tmp/pr83-async-link-receipts.XXXXXXXX)
+          trap 'rm -rf -- "$receipts"' EXIT
+          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.expired == false)' > "$receipts/artifacts.jsonl"
+          for slot in {1..8}; do
+            name="pr83-async-link-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-slot-$slot"
+            entry=$(jq -ecs --arg name "$name" --arg head "$GITHUB_SHA" \
+              '[.[] | select(.name == $name and .workflow_run.head_sha == $head)] | select(length == 1) | .[0]' "$receipts/artifacts.jsonl")
+            id=$(jq -er '.id | numbers' <<< "$entry")
+            digest=$(jq -er '.digest | capture("^sha256:(?<hex>[0-9a-f]{64})$").hex' <<< "$entry")
+            bytes=$(jq -er '.size_in_bytes | numbers' <<< "$entry")
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$receipts/$slot.zip"
+            test "$(wc -c < "$receipts/$slot.zip")" -eq "$bytes"
+            printf '%s  %s\n' "$digest" "$receipts/$slot.zip" | sha256sum -c
+            mkdir "$receipts/$slot"
+            unzip -q "$receipts/$slot.zip" -d "$receipts/$slot"
+          done
+          python3 -I -B scripts/diagnose-pr83-async-link/run.py --summarize "$receipts" "$GITHUB_SHA"
+          test "$WITNESS_STATE" = success
