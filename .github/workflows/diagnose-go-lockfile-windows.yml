@@ -24,9 +24,9 @@ jobs:
         with:
           go-version-file: .tmp/lockfile-source/go.mod
           cache: false
-      - name: Test the bound product tree and its NTFS access descriptors
+      - name: Compare NTFS descriptor control bits on the bound product tree
         shell: pwsh
-        run: python -I -B scripts/diagnose-go-lockfile-windows/verify.py native
+        run: python -I -B scripts/diagnose-go-lockfile-windows/verify.py metadata
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:

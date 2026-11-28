@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 BASE = "73ad84d4ae117a62e9bbe81203e784727753878f"
 TREE = "0adf32d711a268ad460b34426efa00db2c6ed670"
 PATCH_SHA = "5cf95fbbbdd03d1dd7d176d13c684bbf2b55bad9e6d3bb8a52059cfb6199cd1b"
+PROBE_SHA = "0833e1e6edf2b9b512a25dfd7f35eda9b3c89035b7c408fe709b04ad48afee9f"
+PROBE_NAME = "TestProbeWindowsAccessDescriptorControl"
 REQUIRED_TESTS = {
     "TestReplacePreservesWindowsAccessDescriptor",
     "TestReplacePreservesWindowsAccessDescriptor/inherited",
@@ -48,7 +50,7 @@ def bind(source, scratch):
     return {"base": BASE, "tree": TREE, "patchSHA256": PATCH_SHA}
 
 
-def verify_native(source, report, scratch, receipt):
+def verify_native(source, report, scratch, receipt, probe=False):
     require(sys.platform == "win32", "native run requires Windows")
     env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", CGO_ENABLED="0",
                TMP=str(scratch), TEMP=str(scratch), GOTMPDIR=str(scratch))
@@ -59,20 +61,36 @@ def verify_native(source, report, scratch, receipt):
     require(go == {"GOVERSION": "go1.27.1", "GOHOSTOS": "windows", "GOHOSTARCH": "amd64",
                    "GOOS": "windows", "GOARCH": "amd64"}, "unexpected Go environment")
     receipt.update(go=go, windows=platform.version(), workflowRun=os.environ.get("GITHUB_RUN_ID"))
+    arguments = ["go", "test", "-json", "-count=1", "-timeout=4m"]
+    coverage = report / "coverage.out"
+    if probe:
+        probe_data = b64decode(Path(__file__).with_name("metadata-probe.patch.b64").read_text().strip(), validate=True)
+        require(sha256(probe_data).hexdigest() == PROBE_SHA, "probe digest differs")
+        patch = scratch / "metadata-probe.patch"
+        patch.write_bytes(probe_data)
+        git(source, "apply", "--binary", patch)
+        receipt["probePatchSHA256"] = PROBE_SHA
+        arguments += ["-run=^" + PROBE_NAME + "$", "./internal/filepublish"]
+        required = {PROBE_NAME, PROBE_NAME + "/inherited", PROBE_NAME + "/protected"}
+    else:
+        arguments += ["-coverprofile=" + str(coverage), "./internal/filepublish", "./pkg/lockfile"]
+        required = REQUIRED_TESTS
     (report / "binding.json").write_text(json.dumps(receipt, indent=2) + "\n")
     results = report / "tests.jsonl"
-    coverage = report / "coverage.out"
-    with results.open("wb") as log:
-        executed = subprocess.run(
-            ["go", "test", "-json", "-count=1", "-timeout=4m", "-coverprofile=" + str(coverage),
-             "./internal/filepublish", "./pkg/lockfile"],
-            cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=300
-        )
+    with results.open("wb") as log, (report / "stderr.log").open("wb") as errors:
+        executed = subprocess.run(arguments, cwd=source, env=env, stdout=log, stderr=errors, timeout=300)
     raw = results.read_text(encoding="utf-8")
     require(executed.returncode == 0, raw[-15_000:])
-    events = [json.loads(row) for row in raw.splitlines()]
+    events = [json.loads(row) for row in raw.splitlines() if row.strip()]
     passed = {event.get("Test") for event in events if event["Action"] == "pass"}
-    require(REQUIRED_TESTS <= passed, f"required native tests missing: {REQUIRED_TESTS-passed}")
+    require(required <= passed, f"required native tests missing: {required-passed}")
+    if probe:
+        for name in sorted(required - {PROBE_NAME}):
+            entries = [event["Output"].strip() for event in events if event.get("Test") == name
+                       and "stage control expected=" in event.get("Output", "")]
+            require(len(entries) == 1, f"missing descriptor observation for {name}")
+            print(name, entries[0])
+        return
     with (report / "functions.txt").open("wb") as output:
         subprocess.run(["go", "tool", "cover", "-func=" + str(coverage)], cwd=source,
                        env=env, stdout=output, check=True)
@@ -80,7 +98,7 @@ def verify_native(source, report, scratch, receipt):
 
 
 def main():
-    require(len(sys.argv) == 2 and sys.argv[1] in {"native", "binding"}, "select native or binding")
+    require(len(sys.argv) == 2 and sys.argv[1] in {"native", "binding", "metadata"}, "select native, binding, or metadata")
     scratch_root = Path(".tmp").resolve()
     source = scratch_root / "lockfile-source"
     report = scratch_root / "lockfile-report"
@@ -89,8 +107,8 @@ def main():
     with TemporaryDirectory(prefix="lockfile-test.", dir=scratch_root) as directory:
         scratch = Path(directory)
         receipt = bind(source, scratch)
-        if sys.argv[1] == "native":
-            verify_native(source, report, scratch, receipt)
+        if sys.argv[1] != "binding":
+            verify_native(source, report, scratch, receipt, probe=sys.argv[1] == "metadata")
         else:
             (report / "binding.json").write_text(json.dumps(receipt, indent=2) + "\n")
             print(TREE)
