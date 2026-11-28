@@ -223,18 +223,27 @@ async function waitForSchemaPolling(file: string, registered: () => StatWatcher 
 it('rebuilds generated files and cached app transforms for a schema-only change in Vite build watch', async () => {
   const fixture = project()
   const registration = vi.spyOn(fs, 'watchFile')
+  const written: string[] = []
+  const readBundle = () => readFileSync(join(fixture.root, 'dist/app.mjs'), 'utf8')
+  const bundle = () => written.at(-1)
   let watchBuild: Awaited<ReturnType<typeof build>> | undefined
   try {
-    const watcher = watchBuild = await build({ ...fixture.config, build: {
-      watch: { chokidar: watchOptions }, minify: false, lib: { entry: 'entry.ts', formats: ['es'], fileName: 'app' },
-    } })
+    const watcher = watchBuild = await build({
+      ...fixture.config,
+      plugins: [...(fixture.config.plugins ?? []), {
+        name: 'observe-written-watch-bundle',
+        // Read the completed output before a later rebuild can clear its directory.
+        writeBundle() { written.push(readBundle()) },
+      }],
+      build: {
+        watch: { chokidar: watchOptions }, minify: false, lib: { entry: 'entry.ts', formats: ['es'], fileName: 'app' },
+      },
+    })
     if (!('on' in watcher)) throw new Error('expected Vite build watcher')
-    let completed = 0
     let ended = 0
     let previousEnd = 0
     const errors: unknown[] = []
     watcher.on('event', event => {
-      if (event.code === 'BUNDLE_END') completed++
       if (event.code === 'ERROR') errors.push(event.error)
       if (event.code === 'END') ended++
     })
@@ -251,41 +260,41 @@ it('rebuilds generated files and cached app transforms for a schema-only change 
         }
       })
     }
-    const bundle = () => readFileSync(join(fixture.root, 'dist/app.mjs'), 'utf8')
-    await vi.waitFor(() => expect(completed).toBeGreaterThan(0), polling)
+    await vi.waitFor(() => expect(written).not.toHaveLength(0), polling)
     expect(bundle()).not.toContain('$select')
-    const before = completed
+    const before = written.length
     await nextSave()
     fixture.save(updatedSchema)
-    await vi.waitFor(() => expect(completed).toBeGreaterThan(before), polling)
+    await vi.waitFor(() => expect(written.length).toBeGreaterThan(before), polling)
     expect(errors).toEqual([])
     expect(fixture.client()).toContain('  me<')
     expect(bundle()).toContain('$select')
-    const rendered = completed
+    const rendered = written.length
     await nextSave()
     rmSync(fixture.clientFile)
     expect(existsSync(fixture.clientFile)).toBe(false)
     fixture.save(updatedSchema)
-    await vi.waitFor(() => expect(completed).toBeGreaterThan(rendered), polling)
+    await vi.waitFor(() => expect(written.length).toBeGreaterThan(rendered), polling)
     expect(fixture.client()).toContain('  me<')
     expect(bundle()).toContain('$select')
     await nextSave()
+    const beforeMalformed = bundle()
     fixture.writeSchema('{')
     await vi.waitFor(() => expect(hasSchemaReadError(errors, cause => cause instanceof SyntaxError)).toBe(true), polling)
-    expect(fixture.client()).toContain('  me<')
-    expect(bundle()).toContain('$select')
     await nextSave()
-    const failed = completed
+    expect(fixture.client()).toContain('  me<')
+    expect(readBundle()).toBe(beforeMalformed)
+    const failed = written.length
     fixture.save(originalSchema)
-    await vi.waitFor(() => expect(completed).toBeGreaterThan(failed), polling)
+    await vi.waitFor(() => expect(written.length).toBeGreaterThan(failed), polling)
     expect(fixture.client()).not.toContain('  me<')
     expect(bundle()).not.toContain('$select')
-    const beforeReplace = completed
+    const beforeReplace = written.length
     await nextSave()
     const replacement = `${fixture.schema}.next`
     writeFileSync(replacement, JSON.stringify(updatedSchema))
     renameSync(replacement, fixture.schema)
-    await vi.waitFor(() => expect(completed).toBeGreaterThan(beforeReplace), polling)
+    await vi.waitFor(() => expect(written.length).toBeGreaterThan(beforeReplace), polling)
     expect(fixture.client()).toContain('  me<')
     expect(bundle()).toContain('$select')
     const previousClient = fixture.client()
@@ -296,7 +305,7 @@ it('rebuilds generated files and cached app transforms for a schema-only change 
     await vi.waitFor(() => expect(hasSchemaReadError(errors, cause => cause.message.includes('ENOENT'))).toBe(true), polling)
     await vi.waitFor(() => expect(ended).toBeGreaterThan(beforeDelete), polling)
     expect(fixture.client()).toBe(previousClient)
-    expect(bundle()).toBe(previousBundle)
+    expect(readBundle()).toBe(previousBundle)
   } finally {
     try {
       if (watchBuild && 'on' in watchBuild) await watchBuild.close()
