@@ -1,0 +1,70 @@
+name: Recheck PR 158 HTTP/1 dispatch and h2c lifecycle
+
+on:
+  push:
+    branches: [diagnostics/pr158-http1-native]
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Route only the original Intel CPU model
+        id: route
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp/h2c-result
+          python3 -I -B scripts/diagnose-pr158-http1-native/qualify.py probe | tee .tmp/h2c-result/route.json
+          printf 'matched=%s\n' "$(jq -r '.matched' .tmp/h2c-result/route.json)" >> "$GITHUB_OUTPUT"
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 08d36dd634924f317a27ca62f3183eb68b6a2bc6
+          fetch-depth: 2
+          path: .tmp/h2c-source
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ee59a8b0c89e6adc97f0806b893e4a86e7802168
+          sparse-checkout: scripts/diagnose-pr158
+          path: .tmp/h2c-sampler
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        name: Measure HTTP/1 dispatch and h2c lifecycle with stock and aligned linking
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: >-
+          python3 -I -B scripts/diagnose-pr158-http1-native/qualify.py native
+          --repo .tmp/h2c-source
+          --helper .tmp/h2c-sampler/scripts/diagnose-pr158
+          --out .tmp/h2c-result/samples
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr158-http1-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/h2c-result
+          if-no-files-found: error
+          retention-days: 14
