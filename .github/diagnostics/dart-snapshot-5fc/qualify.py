@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 BASE = "7f0081dd69fb625de0b00db783315599dc78ca22"
 PARENT_CHAIN = (
+    "e732e237b3fdd6b8b57a9d42c615d087ac69431f",
     "10b3b0b44c6b21bc9e1c9b066fdee02dcb04bd09",
     "c33d63aa0bd378a2cd15d0a5f0ec056f65900fd8",
     "4a329846b7d57ff0d127ade5c9a3f981418489ab",
@@ -62,13 +63,18 @@ HANDLE_ERROR_ASSETS = {
     "native_handle_errors.part.dart": "b405dfda8b0c0e39d3c08a72959aef5700e5a2add96792920ab104a1034ed0ee",
     "owned_ntfs_handle_errors_test.dart": "7cbaae9315cfb8c8d1fb5dc05d4b4cc59e1d2b12d68ee5a695607a5ef090540a",
 }
+FILE_ID_EVENT_ASSETS = {
+    "native_file_id_event.part.dart": "f24d7c0fa690bac0802fe74c5dada72da070c5c16735038b4184a5d7e214810f",
+    "owned_windows_file_id_event_test.dart": "ff99b8275e61502abc0a98e4a760c324d9b29bb14771608f64d80f0f3303ce11",
+}
 ISOLATED_LIBRARY = {
-    "artifact_publish.dart": "b3b9e8ff30fdc4358760a974a71b6886af8b1a67611e28e9bed80fbac8751979",
+    "artifact_publish.dart": "9e530f0bf67b0b923887066641f549e9b93250731ce1570e0a7dc45276d240a6",
     "native_uri.dart": "fbc4fdd68a7712a2d1bc1538f9ec04eb1686e684fc7d745d4bcfe11fe4ca121a",
-    "snapshot_directory.dart": "1722c2625c19828037f8195706cffb7aaf33599dc4029c502859de7a9ceee68c",
-    "snapshot_posix.dart": "cfd3af930ae1e7dd4f7aad36d8da0719d6444b6b5383402efff40558e7413e34",
-    "snapshot_topology.dart": "30f6b1bcc2a57f73e87b6016be952252e5a0ab5b22881b16b95b718dbcf1b882",
-    "snapshot_windows.dart": "a76f85b6abdc7215ea14fa32bbd85831213a05ed55fbfa14d48c412f8055b0b7"
+    "snapshot_directory.dart": "821b414d5ad31cbef15dce1734de0e834278731311aad4850319deb8bdfcb0f8",
+    "snapshot_names.dart": "037653ab16b3a1d0433a6f25fbcbb15a67ad75ec86410c57131ef4c973bcfd02",
+    "snapshot_posix.dart": "4e065be0f4c324e8625e1d353759920c3a293aa60cfc707748962908a6f08ce4",
+    "snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365",
+    "snapshot_windows.dart": "04bf75aa57f0a28e2beb1a2c0659cb687c20065cd02b432825d5466c2fe5b288",
 }
 COMMON = (
     "build close releases an unconsumed prepared output",
@@ -87,15 +93,11 @@ PUBLISH_SHAPE = "snapshot publishes its own staged artifact"
 READ_LOCK = "snapshot refresh retries a Windows read blocked by a byte-range lock"
 SCRATCH_ACCESS = "snapshot prepare retries after Windows denies scratch subdirectories"
 ROLLBACK_MISSING = "snapshot rollback accepts a temporary file already removed"
-HANDLE_ERROR_FILE = "test/owned_ntfs_handle_errors_test.dart"
-HANDLE_ERROR_PART = "native_handle_errors.part.dart"
-HANDLE_ERROR_COPY = "test/native_handle_errors"
-# The locked collector adds VM hits that map to the same line. These exact
-# position counts were observed with one successful test in native run 46184574576.
-HANDLE_ERROR_CASES = {
-    "enumerate-296": ("directory enumeration reports the OS error for an owned regular file", {296: 2}, {}),
-    "flush-405": ("flush preserves access denied from an owned read-only file handle", {406: 4}, {405: 1}),
-}
+FILE_ID_EVENT_FILE = "test/owned_windows_file_id_event_test.dart"
+FILE_ID_EVENT_PART = "native_file_id_event.part.dart"
+FILE_ID_EVENT_COPY = "test/native_file_id_event"
+FILE_ID_EVENT_TAG = "file-id-event"
+FILE_ID_EVENT_CASE = "FileIdInfo preserves the native error for an owned event"
 ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS, ROLLBACK_MISSING)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
                  "test/dart_launcher_source_test.dart")
@@ -105,12 +107,12 @@ WINDOWS_RELEASE_NAMES_SHA = "08d870402e572a424b3cb53a9a9d9ae2057b033526fbe6112e6
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
-def suites(system, handle_errors_only=False):
+def suites(system, file_id_event_only=False):
     require(system in ("linux", "windows"), f"unexpected runner platform: {system}")
-    if handle_errors_only:
-        require(system == "windows", "owned handle qualification requires Windows")
-        return tuple((tag, (name,), {"snapshot_windows.dart": tuple(lines)}, {"snapshot_windows.dart": tuple(branches)})
-                     for tag, (name, lines, branches) in HANDLE_ERROR_CASES.items())
+    if file_id_event_only:
+        require(system == "windows", "FileIdInfo event qualification requires Windows")
+        return ((FILE_ID_EVENT_TAG, (FILE_ID_EVENT_CASE,), {"snapshot_windows.dart": (41, 42, 43, 44)},
+                 {"snapshot_windows.dart": (40,)}),)
     selection_lines = {
         "selection_build.dart": (27, 166, 182),
         "snapshot_directory.dart": (118, 277 if system == "linux" else 243),
@@ -155,7 +157,7 @@ def git(repo, *args, index=None):
 
 def diagnostic_assets(repo, offline):
     patch_name = "product.patch.b64"
-    payload = (patch_name, "pubspec.lock", *CLEAR_263_ASSETS, *HANDLE_ERROR_ASSETS)
+    payload = (patch_name, "pubspec.lock", *CLEAR_263_ASSETS, *HANDLE_ERROR_ASSETS, *FILE_ID_EVENT_ASSETS)
     if offline:
         source = Path(__file__).resolve().parent
         assets = {name: (source / name).read_bytes() for name in payload}
@@ -170,12 +172,13 @@ def diagnostic_assets(repo, offline):
         paths = git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[-1], head, "--").decode().splitlines()
         expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", *payload)}
         require(set(paths) == expected, "unexpected files in the diagnostic branch")
-        appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py", f"M\t{FIXTURE}/{patch_name}"}
+        appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py"}
+        appended.update(f"A\t{FIXTURE}/{name}" for name in FILE_ID_EVENT_ASSETS)
         relative = set(git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[0], head, "--").decode().splitlines())
         require(relative == appended, "unexpected scope in the coverage append")
         assets = {name: git(repo, "show", f"{head}:{FIXTURE}/{name}") for name in payload}
-    cases = {name: assets[name] for name in HANDLE_ERROR_ASSETS}
-    for name, expected in (CLEAR_263_ASSETS | HANDLE_ERROR_ASSETS).items():
+    cases = {name: assets[name] for name in FILE_ID_EVENT_ASSETS}
+    for name, expected in (CLEAR_263_ASSETS | HANDLE_ERROR_ASSETS | FILE_ID_EVENT_ASSETS).items():
         require(digest(assets[name]) == expected, f"isolated diagnostic asset differs: {name}")
     return b64decode(b"".join(assets[patch_name].split()), validate=True), assets["pubspec.lock"], cases
 
@@ -224,26 +227,26 @@ def release_spec(package):
     return files, selector
 
 
-def prepare_handle_errors(package, cases):
+def prepare_file_id_event(package, cases):
     original = package / "lib/src/builder"
-    copied = package / HANDLE_ERROR_COPY
-    test = package / HANDLE_ERROR_FILE
+    copied = package / FILE_ID_EVENT_COPY
+    test = package / FILE_ID_EVENT_FILE
     require(not copied.exists() and not copied.is_symlink()
-            and not test.exists() and not test.is_symlink(), "isolated handle fixture paths already exist")
+            and not test.exists() and not test.is_symlink(), "isolated FileIdInfo fixture paths already exist")
     files = {name: (original / name).read_bytes() for name in ISOLATED_LIBRARY}
     require({name: digest(data) for name, data in files.items()} == ISOLATED_LIBRARY,
-            "the isolated handle fixture does not match the exact builder source")
+            "the isolated FileIdInfo fixture does not match the exact builder source")
     marker = b"part 'snapshot_windows.dart';\n"
     library = files["artifact_publish.dart"]
     require(library.count(marker) == 1, "expected one Windows part declaration in the builder library")
-    files["artifact_publish.dart"] = library.replace(marker, marker + f"part '{HANDLE_ERROR_PART}';\n".encode())
+    files["artifact_publish.dart"] = library.replace(marker, marker + f"part '{FILE_ID_EVENT_PART}';\n".encode())
     copied.mkdir()
     for name, data in files.items():
         (copied / name).write_bytes(data)
-    (copied / HANDLE_ERROR_PART).write_bytes(cases[HANDLE_ERROR_PART])
+    (copied / FILE_ID_EVENT_PART).write_bytes(cases[FILE_ID_EVENT_PART])
     test.write_bytes(cases[test.name])
     return {"sources": {name: digest(data) for name, data in files.items()}, "testSHA256": digest(test.read_bytes()),
-            "partSHA256": digest(cases[HANDLE_ERROR_PART])}
+            "partSHA256": digest(cases[FILE_ID_EVENT_PART])}
 
 
 def verify_report(path, expected, *, selector=None, files=()):
@@ -362,41 +365,49 @@ def coverage_receipt(raw, required, branches):
 def run_gate(dart, package, output, env, tag, names, required, branches):
     raw = output / f"raw-{tag}-coverage"
     pattern = "^(?:" + "|".join(re.escape(name).replace(r"\ ", " ") for name in names) + ")$"
-    test_file = HANDLE_ERROR_FILE if tag in HANDLE_ERROR_CASES else "test/selection_build_test.dart"
+    test_file = FILE_ID_EVENT_FILE if tag == FILE_ID_EVENT_TAG else "test/selection_build_test.dart"
     command = [dart, "test", "--concurrency=1", "--reporter=json", "--branch-coverage",
                f"--coverage={raw}", test_file, "--name", pattern]
     report = record_command(command, package, env, output, tag, 5 * 60)
     passed = verify_report(report, names)
     measured = coverage_receipt(raw, required, branches)
-    if tag in HANDLE_ERROR_CASES:
-        measured["isolatedPositions"] = verify_handle_error_raw(package, raw, tag)
+    if tag == FILE_ID_EVENT_TAG:
+        measured["isolatedPositions"] = verify_file_id_event_raw(package, raw)
+        measured["nativeErrorCode"] = verify_file_id_event_error(report)
     (output / f"coverage-{tag}.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
     return {"passed": passed, "requiredPhysicalLines": required, "requiredPhysicalBranches": branches}
 
 
-def verify_handle_error_raw(package, raw, tag):
+def verify_file_id_event_error(report):
+    codes = []
+    for line in report.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        if event["type"] == "print":
+            match = re.fullmatch(r"Observed Win32 FileIdInfo error ([1-9][0-9]*)", event["message"])
+            if match:
+                codes.append(int(match[1]))
+    require(len(codes) == 1, "expected one observed FileIdInfo Win32 error")
+    return codes[0]
+
+
+def verify_file_id_event_raw(package, raw):
     reports = list(raw.rglob("*.vm.json"))
-    require(len(reports) == 1 and reports[0].name == Path(HANDLE_ERROR_FILE).name + ".vm.json",
-            "expected one raw VM report for the isolated handle test")
+    require(len(reports) == 1 and reports[0].name == Path(FILE_ID_EVENT_FILE).name + ".vm.json",
+            "expected one raw VM report for the owned event test")
     document = reports[0].read_bytes()
     filename = "snapshot_windows.dart"
     entries = json.loads(document)["coverage"]
     items = [entry for entry in entries if entry["source"].replace("\\", "/").endswith("/" + filename)]
-    require(len(items) == 1 and items[0]["source"].replace("\\", "/").endswith(f"/{HANDLE_ERROR_COPY}/{filename}"),
-            "Windows error coverage must come from the bound library copy")
-    require(digest((package / HANDLE_ERROR_COPY / filename).read_bytes())
+    require(len(items) == 1 and items[0]["source"].replace("\\", "/").endswith(f"/{FILE_ID_EVENT_COPY}/{filename}"),
+            "FileIdInfo coverage must come from the bound library copy")
+    require(digest((package / FILE_ID_EVENT_COPY / filename).read_bytes())
             == digest((package / "lib/src/builder" / filename).read_bytes()) == ISOLATED_LIBRARY[filename],
             "Windows snapshot source changed during qualification")
-    _, lines, branches = HANDLE_ERROR_CASES[tag]
-    certified = {}
-    for metric, required in (("hits", lines), ("branchHits", branches)):
-        positions = items[0][metric]
-        require(len(positions) % 2 == 0, f"invalid raw {metric} positions for Windows handle failure")
-        for position, expected in required.items():
-            hits = [count for line, count in zip(positions[::2], positions[1::2]) if line == position]
-            require(hits == [expected], f"expected {expected} {metric} at {filename}:{position}, found {hits}")
-        certified[metric] = required
-    return {"source": items[0]["source"], "positions": certified, "rawSHA256": digest(document)}
+    positions = items[0]["branchHits"]
+    require(len(positions) % 2 == 0, "invalid FileIdInfo branch positions")
+    hits = [count for line, count in zip(positions[::2], positions[1::2]) if line == 40]
+    require(hits == [1], f"expected one physical hit of FileIdInfo branch 40, found {hits}")
+    return {"source": items[0]["source"], "branch": 40, "hits": hits[0], "rawSHA256": digest(document)}
 
 
 def run_release(dart, package, output, env, release):
@@ -420,12 +431,12 @@ def run_release(dart, package, output, env, release):
             "selectorSHA256": digest(selector.encode("utf-8"))}
 
 
-def native_test(package, scratch, output, receipt, release, handle_errors_only, release_only):
+def native_test(package, scratch, output, receipt, release, file_id_event_only, release_only):
     dart, version = verify_sdk()
     system = "windows" if sys.platform == "win32" else sys.platform
     if release_only:
         require(system == "windows", "the formal Windows release selector requires native Windows")
-    selected = () if release_only else suites(system, handle_errors_only)
+    selected = () if release_only else suites(system, file_id_event_only)
     if system == "linux":
         require(platform.freedesktop_os_release()["VERSION_ID"] == "24.04", "expected Ubuntu 24.04")
     receipt.update(sdk=version, sdkRevision=DART_REVISION, runnerImage=os.environ.get("ImageOS"),
@@ -463,7 +474,7 @@ def native_test(package, scratch, output, receipt, release, handle_errors_only, 
             receipt["suites"][tag] = coverage
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             failures.append(f"{tag}: {error}")
-    if system == "windows" and not handle_errors_only:
+    if system == "windows" and not file_id_event_only:
         try:
             receipt["windowsRelease"] = run_release(dart, package, output, env, release)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -478,8 +489,8 @@ def native_test(package, scratch, output, receipt, release, handle_errors_only, 
         failures.append("Dart tests altered the lock")
     require(not failures, "\n".join(failures))
     analysis = [dart, "analyze", "--fatal-infos"]
-    if handle_errors_only:
-        analysis.extend((HANDLE_ERROR_FILE, HANDLE_ERROR_COPY))
+    if file_id_event_only:
+        analysis.extend((FILE_ID_EVENT_FILE, FILE_ID_EVENT_COPY))
     record_command(analysis, package, env, output, "analyze", 4 * 60)
     require(digest(lock.read_bytes()) == LOCK_SHA, "Dart analysis altered the lock")
 
@@ -488,7 +499,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="stage the locked tree without invoking Dart")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--handle-errors-only", action="store_true", help="qualify two owned Windows handles")
+    mode.add_argument("--file-id-event-only", action="store_true", help="qualify the FileIdInfo error from one owned Windows event")
     mode.add_argument("--windows-release-only", action="store_true", help="qualify the final Windows release selector")
     parser.add_argument("--repo", type=Path, default=os.environ.get("GITHUB_WORKSPACE"))
     parser.add_argument("--base-repo", type=Path, default=os.environ.get("PINNED_DART_BASE_REPO"))
@@ -496,8 +507,8 @@ def main():
     args = parser.parse_args()
     require(args.repo and args.base_repo and args.scratch, "explicit diagnostic, base and scratch paths required")
     root = args.scratch.resolve(strict=True)
-    systems = ("windows",) if args.handle_errors_only else ("linux", "windows")
-    expected = {system: {name: len(cases) for name, cases, _, _ in suites(system, args.handle_errors_only)}
+    systems = ("windows",) if args.file_id_event_only else ("linux", "windows")
+    expected = {system: {name: len(cases) for name, cases, _, _ in suites(system, args.file_id_event_only)}
                 for system in systems}
     if args.windows_release_only:
         expected = {"windows": {"windows-release": WINDOWS_RELEASE_COUNT}}
@@ -505,10 +516,9 @@ def main():
                    dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES, expectedTests=expected)
     if args.windows_release_only:
         receipt.update(mode="windows-release-only", expectedTestNamesSHA256=WINDOWS_RELEASE_NAMES_SHA)
-    if args.handle_errors_only:
-        receipt.update(mode="handle-errors-only", priorFormalWindowsRun=46179442529,
-                       priorFormalWindowsArtifact=15277097599, priorClear263Run=46183452179,
-                       priorClear263Artifact=15278321883)
+    if args.file_id_event_only:
+        receipt.update(mode="file-id-event-only", priorFormalWindowsRun=46187089416,
+                       priorFormalWindowsArtifact=15280201261)
     else:
         receipt["requiredWindowsReleaseTests"] = ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,)
     if not args.verify_only:
@@ -521,12 +531,12 @@ def main():
             package = stage(args.base_repo, scratch, patch, lock)
             release = release_spec(package)
             receipt["windowsReleaseSelectorSHA256"] = digest(release[1].encode("utf-8"))
-            if args.handle_errors_only:
-                require(all(re.fullmatch(release[1], name) is None for name, _, _ in HANDLE_ERROR_CASES.values()),
-                        "an isolated handle test entered the release selector")
-                receipt["isolatedHandleLibrary"] = prepare_handle_errors(package, cases)
+            if args.file_id_event_only:
+                require(re.fullmatch(release[1], FILE_ID_EVENT_CASE) is None,
+                        "the isolated event case entered the release selector")
+                receipt["isolatedEventLibrary"] = prepare_file_id_event(package, cases)
             if not args.verify_only:
-                native_test(package, scratch, output, receipt, release, args.handle_errors_only, args.windows_release_only)
+                native_test(package, scratch, output, receipt, release, args.file_id_event_only, args.windows_release_only)
         receipt["scratchRemoved"] = not scratch.exists()
         receipt["status"] = "static-only" if args.verify_only else "passed"
         print(json.dumps(receipt, indent=2))
