@@ -1,4 +1,4 @@
-name: Recheck PR 158 HTTP/1 dispatch and h2c lifecycle
+name: Recheck the direct HTTP dispatcher for PR 158
 
 on:
   push:
@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
 
       - if: steps.route.outputs.matched == 'true'
-        name: Measure HTTP/1 dispatch and h2c lifecycle with stock and aligned linking
+        name: Compare original base, published PR and the direct dispatcher
         env:
           RUNNER_KIND: ${{ runner.environment }}
         run: >-

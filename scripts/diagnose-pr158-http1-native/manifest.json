@@ -9,19 +9,19 @@
     "xNetSum": "h1:ynWG7rqYi4ccpTEuPZ2QGWHktVEM9DMCj9yzDE0Q7To="
   },
   "B": {
-    "goModBlob": "21495fc536e24fed0c5694f0cef5c0972cacadeb",
-    "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-    "tree": "3fdf2896cce850056e17054b79262a8e60e5878a",
-    "xNet": "v0.63.0",
-    "xNetGoModSum": "h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=",
-    "xNetSum": "h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0="
-  },
-  "C": {
     "commit": "08d36dd634924f317a27ca62f3183eb68b6a2bc6",
     "firstParent": "5491ebcb17c4208303ff6e313b3f1fcbefee30e7",
     "goModBlob": "21495fc536e24fed0c5694f0cef5c0972cacadeb",
     "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
     "tree": "78d192a1a26b10bc44562c80875abe6f4e142729",
+    "xNet": "v0.63.0",
+    "xNetGoModSum": "h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=",
+    "xNetSum": "h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0="
+  },
+  "C": {
+    "goModBlob": "21495fc536e24fed0c5694f0cef5c0972cacadeb",
+    "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+    "tree": "38e39b44cac95cbda85a0927f25819a27bd7364a",
     "xNet": "v0.63.0",
     "xNetGoModSum": "h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=",
     "xNetSum": "h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0="
@@ -33,12 +33,18 @@
       "profile": "default"
     },
     {
+      "name": "BenchmarkHTTPProtocolConfiguration-2",
+      "package": "pkg/lux/h2transport",
+      "profile": "default"
+    },
+    {
       "name": "BenchmarkPriorKnowledgeConnectionLifecycle-2",
       "package": "pkg/lux/h2transport",
       "profile": "default"
     }
   ],
   "compileProfileSHA256": "f9c4c57d865d0038632086c464bc9e502b709b5229827d83513b4def8a73cccd",
+  "directHandlerPatchSHA256": "fa4c965b9a4fa6e6da7a87d4f3b0c074ef39e8c3f2ab9331335c30edec7a7100",
   "fixtureSHA256": "d2dbd1919f88fd102ba4547eb9f1d46b3b2046f61509b48f376c720dd669c017",
   "helperCommit": "ee59a8b0c89e6adc97f0806b893e4a86e7802168",
   "helperFiles": {
@@ -101,8 +107,7 @@
     "BenchmarkWindowProgressCredit-2"
   ],
   "patchPaths": [
-    "pkg/lux/h2transport/http_server.go",
-    "pkg/lux/h2transport/http_server_test.go"
+    "pkg/lux/h2transport/http_server.go"
   ],
   "routes": [
     "Intel(R) Xeon(R) 6975P-C"

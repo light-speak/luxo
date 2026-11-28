@@ -2,6 +2,7 @@
 """Recheck #158 HTTP/1 dispatch and the h2c lifecycle against three exact source arms."""
 
 import argparse
+from base64 import b64decode
 import json
 import os
 from hashlib import sha256
@@ -17,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / 'manifest.json'
-MANIFEST_SHA = '647d4538267b8253df255f513e3d489ecae86dc95cf715914f999af273746f04'
+MANIFEST_SHA = '03400cb4a53de33a3d55a37aed7f2059d7e81d4fc15d7b1ae1015fca244bbe5b'
 REF = 'refs/heads/diagnostics/pr158-http1-native'
 
 
@@ -54,24 +55,23 @@ def route(config, text):
 def derive(repo, work, config):
     a, b, c = (config[role] for role in 'ABC')
     need(git(repo, 'rev-parse', a['commit'] + '^{tree}') == a['tree'], 'wrong A tree')
-    need(git(repo, 'rev-parse', 'HEAD') == c['commit'] and
-         git(repo, 'rev-parse', 'HEAD^{tree}') == c['tree'] and
-         git(repo, 'show', '-s', '--format=%P', 'HEAD').split() == [c['firstParent'], a['commit']],
-         'wrong immutable candidate commit')
+    need(git(repo, 'rev-parse', 'HEAD') == b['commit'] and
+         git(repo, 'rev-parse', 'HEAD^{tree}') == b['tree'] and
+         git(repo, 'show', '-s', '--format=%P', 'HEAD').split() == [b['firstParent'], a['commit']],
+         'wrong immutable published candidate commit')
     objects = work / 'objects'
     objects.mkdir()
     env = dict(os.environ, GIT_INDEX_FILE=str(work/'private.index'), GIT_OBJECT_DIRECTORY=str(objects),
                GIT_ALTERNATE_OBJECT_DIRECTORIES=git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'objects'),
                GIT_NO_LAZY_FETCH='1', GIT_OPTIONAL_LOCKS='0')
-    # Only these two B blobs equal A. Rebuild B with an isolated index and object store.
-    a_to_c = call('git', '--no-replace-objects', '-C', repo, 'diff', '--binary', '--full-index',
-                  a['tree'], c['tree'], '--', *config['patchPaths'], env=env)
-    need(a_to_c, 'missing expected H2C patch')
-    patch = work/'h2c.patch'
-    patch.write_bytes(a_to_c)
-    git(repo, 'read-tree', c['tree'], env=env)
-    git(repo, 'apply', '--cached', '--reverse', patch, env=env)
-    need(git(repo, 'write-tree', env=env) == b['tree'], 'reconstructed B differs')
+    # Materialize the direct-dispatch change without mutating the checked-out PR.
+    payload = b64decode((HERE/'direct-handler.patch.b64').read_text().strip(), validate=True)
+    need(sha256(payload).hexdigest() == config['directHandlerPatchSHA256'], 'direct dispatcher patch differs')
+    patch = work/'direct-handler.patch'
+    patch.write_bytes(payload)
+    git(repo, 'read-tree', b['tree'], env=env)
+    git(repo, 'apply', '--cached', patch, env=env)
+    need(git(repo, 'write-tree', env=env) == c['tree'], 'reconstructed C differs')
     need(git(repo, 'diff', '--name-only', b['tree'], c['tree'], env=env).splitlines() == config['patchPaths'], 'B/C extra paths')
     for role in 'ABC':
         source = config[role]
@@ -110,7 +110,9 @@ def helper(path, config, root, out, *, native):
     context.update(ROOT=root, OUT=out, CONFIG={'baseCommit':config['A']['commit']})
     if native:
         package = config['cases'][0]['package']
-        context['HOT'][package] += r'|BenchmarkHTTP1ProtocolDispatch|ConfigureHTTPServer|servePriorKnowledge|prefacedConn.*Read'
+        context['HOT'][package] += (
+            r'|BenchmarkHTTP1ProtocolDispatch|ConfigureHTTPServer|httpProtocolHandler.*ServeHTTP'
+            r'|servePriorKnowledge|prefacedConn.*Read')
     else:
         def smoke_build_info(go, binary, target, package, work):
             target.mkdir()
@@ -319,7 +321,7 @@ def main():
         need(all(linked['stock'][role] != linked['aligned'][role] for role in arms),
              'aligned linker produced an unchanged binary')
         write(out/'binding.json',{'source':config,'compiler':dict(zip(fields,environment)),'goSHA256':sha(Path(go)),
-                                 'CCommit':git(repo,'rev-parse','HEAD'),'cpu':cpu,'linkedSHA256':linked,
+                                 'BCommit':git(repo,'rev-parse','HEAD'),'cpu':cpu,'linkedSHA256':linked,
                                  'bootID':Path('/proc/sys/kernel/random/boot_id').read_text().strip() if native else None,
                                  'mode':'native' if native else 'local 1x correctness only'})
 
