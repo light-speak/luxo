@@ -1,4 +1,4 @@
-"""Compare the #158 JSON Bytes samples and the exact short-string validation change."""
+"""Compare the #158 JSON Bytes samples and the exact split decoding paths."""
 import json
 import os
 from collections import Counter
@@ -19,17 +19,27 @@ ARMS = {
     "A": ("8266b3dabe2e7111dbe747d14e41c890634a8815", "c357fdcee306dc12c8e3b08ba3aa4a9e718c61c2", ".tmp/json-bytes-base"),
     "H": ("fa8167da4d4606686e560838fb455c75bc72bc95", "5fc01b36fa8a300475ff84a8e367e58233c234db", ".tmp/json-bytes-head"),
 }
-VARIANT_TREE = "35223c3feef104ea8a7f1a3eea79edb1d7d9f32c"
-VARIANT_PATCH = "b8338efa6ad6274f21a3d10e342ea940bf2f07ca9a4cbba558e0a67cdb454e9f"
+VARIANT_TREE = "d8725ea4e396026d4738d4789b0ff2b27f10076a"
+VARIANT_PATCH = "9bc37308df5ce9271442f8f9f341034cfee572b51c74ce8d830849ca2804bda0"
 VARIANT_PATHS = ["pkg/lux/api/json_params_test.go", "pkg/lux/jsonutil/scalar.go", "pkg/lux/jsonutil/scalar_test.go"]
-REJECTED_VARIANT = {
-    "variantTree": "eb926cff96401850d7e45866f75b5c3c823cf3f8",
-    "run": 46180413180,
-    "attempt": 2,
-    "artifact": 15278805345,
-    "artifactSHA256": "eba422a50e3c63ea7addad5a9fd1100ee0610b4aab8059733a95c2517fd1d32f",
-    "confirmedTiming": ["CanonicalJSONBytes/escaped/decode-2", "CanonicalJSONBytes/list0/decode-2"],
-}
+REJECTED_VARIANTS = [
+    {
+        "variantTree": "eb926cff96401850d7e45866f75b5c3c823cf3f8",
+        "run": 46180413180,
+        "attempt": 2,
+        "artifact": 15278805345,
+        "artifactSHA256": "eba422a50e3c63ea7addad5a9fd1100ee0610b4aab8059733a95c2517fd1d32f",
+        "confirmedTiming": ["CanonicalJSONBytes/escaped/decode-2", "CanonicalJSONBytes/list0/decode-2"],
+    },
+    {
+        "variantTree": "35223c3feef104ea8a7f1a3eea79edb1d7d9f32c",
+        "run": 46184335298,
+        "attempt": 1,
+        "artifact": 15279935919,
+        "artifactSHA256": "eec37601e79684759d7a1557976da46a2c06c59a8483d7e42f3121b9622b2975",
+        "confirmedTiming": ["CanonicalJSONBytes/escaped/decode-2", "CanonicalJSONBytes/list0/decode-2"],
+    },
+]
 FIXTURE = "5983133bb9d0b47625b0242f8ff35ee9b7c40afd"
 SELECTOR = "^BenchmarkCanonicalJSONBytes$"
 SAMPLES = ("empty", "small", "escaped", "long72KB", "escaped4096", "list0", "list1", "list128", "escapedList128")
@@ -102,7 +112,7 @@ def compile_binary(benchrun, root, directory, arm, env, out):
     env = dict(env, GOWORK=str(root / "go.work"))
     deps = command("go", "list", "-m", "all", cwd=root, env=env)
     (out / (arm + ".modules")).write_bytes(deps)
-    functions = "BenchmarkCanonicalJSONBytes|jsonutil\\.parseBase64|decodeJSONBytesParam"
+    functions = "BenchmarkCanonicalJSONBytes|jsonutil\\.(parseBase64|parseEscapedBase64|ParseBase64Array)|decodeJSONBytesParam"
     assembly = command("go", "tool", "objdump", "-s", functions, binary)
     check(bool(assembly), "no matching symbols")
     (out / (arm + ".asm")).write_bytes(assembly)
@@ -222,7 +232,7 @@ def run(native):
                                          "diagnostic": os.environ.get("GITHUB_SHA"),
                                          "fixture": FIXTURE, "benchmarkNames": sorted(NAMES), "native": native,
                                          "variantTree": VARIANT_TREE, "variantPatchSHA256": VARIANT_PATCH,
-                                         "variantPaths": VARIANT_PATHS, "previousRejectedVariant": REJECTED_VARIANT})
+                                         "variantPaths": VARIANT_PATHS, "previousRejectedVariants": REJECTED_VARIANTS})
         if native:
             collect(bins, roots, host["model"], target)
             evaluate(stat, gate, target)

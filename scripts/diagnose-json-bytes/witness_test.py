@@ -3,7 +3,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from witness import IMPORT, NAMES, REJECTED_VARIANT, VARIANT_TREE, file_json, sample, summarize
+from witness import IMPORT, NAMES, VARIANT_TREE, file_json, sample, summarize
+
+
+REJECTED_TREES = (
+    "eb926cff96401850d7e45866f75b5c3c823cf3f8",
+    "35223c3feef104ea8a7f1a3eea79edb1d7d9f32c",
+)
 
 
 class NativeBenchmarkHeaderTest(unittest.TestCase):
@@ -39,16 +45,17 @@ class NativeBenchmarkHeaderTest(unittest.TestCase):
             stock.mkdir()
             host = {"matched": True}
             file_json(receipt / "host.json", host)
-            binding = {"host": host, "native": True, "diagnostic": "pinned-head",
-                       "variantTree": REJECTED_VARIANT["variantTree"]}
+            binding = {"host": host, "native": True, "diagnostic": "pinned-head"}
             statuses = {f"{arm}.{group}{side}": 0 for arm in ("AA", "HH", "CC")
                         for group in (1, 2) for side in ("", ".reverse")}
             statuses.update(AH=1, AC=0, HC=0)
             with patch.dict("os.environ", {"GITHUB_SHA": "pinned-head"}), patch("builtins.print") as output:
                 file_json(stock / "status.json", statuses)
-                file_json(receipt / "binding.json", binding)
-                with self.assertRaisesRegex(RuntimeError, "wrong native witness binding"):
-                    summarize(folder)
+                for rejected_tree in REJECTED_TREES:
+                    with self.subTest(rejected_tree=rejected_tree):
+                        file_json(receipt / "binding.json", dict(binding, variantTree=rejected_tree))
+                        with self.assertRaisesRegex(RuntimeError, "wrong native witness binding"):
+                            summarize(folder)
                 binding["variantTree"] = VARIANT_TREE
                 file_json(receipt / "binding.json", binding)
                 summarize(folder)
