@@ -18,6 +18,7 @@ BUNDLE = HERE / "bundle.json"
 BUNDLE_SHA = "d280bbf50e7698d061f626e4d878dfe451255e5574961167ce11b2723e85f046"
 SPEC = json.loads(BUNDLE.read_bytes())
 REF = "refs/heads/diagnostics/atomic-generation-main194"
+DIAGNOSTIC_PARENT = "fe953ca815f5ee547d90a3621248c0dc72f60a3e"
 IMPORT = "github.com/light-speak/luxo/cmd/luxo"
 
 
@@ -28,6 +29,12 @@ def require(condition, message):
 
 def git(source, *args):
     return subprocess.check_output(["git", "--no-replace-objects", "-C", source, *args]).decode().strip()
+
+
+def verify_bundle(checked_out, canonical, windows):
+    require(sha256(canonical).hexdigest() == BUNDLE_SHA, "changed diagnostic bundle blob")
+    require(checked_out == canonical or (windows and checked_out == canonical.replace(b"\n", b"\r\n")),
+            "checked out diagnostic bundle differs from its blob")
 
 
 def save(file, value):
@@ -136,12 +143,11 @@ def native(source, report, scratch, receipt, target):
     head = git(ROOT, "rev-parse", "HEAD")
     require(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_REF") == REF and
             os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("RUNNER_KIND") == "github-hosted" and
-            os.environ.get("GITHUB_SHA") == head and git(ROOT, "show", "-s", "--format=%P", head) == SPEC["base"],
+            os.environ.get("GITHUB_SHA") == head and git(ROOT, "show", "-s", "--format=%P", head) == DIAGNOSTIC_PARENT,
             "unexpected qualification event or parent")
-    paths = git(ROOT, "diff", "--no-renames", "--name-status", SPEC["base"], head).splitlines()
-    require(paths == sorted(["A\t.github/workflows/diagnose-atomic-generation.yml",
-                             "A\tscripts/diagnose-atomic-generation/bundle.json",
-                             "A\tscripts/diagnose-atomic-generation/verify.py"]), "unexpected diagnostic changes")
+    paths = git(ROOT, "diff", "--no-renames", "--name-status", DIAGNOSTIC_PARENT, head).splitlines()
+    require(paths == ["M\t.github/workflows/diagnose-atomic-generation.yml",
+                      "M\tscripts/diagnose-atomic-generation/verify.py"], "unexpected diagnostic changes")
     env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOENV="off", CGO_ENABLED="1" if linux else "0",
                TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), GOTMPDIR=str(scratch))
     go = json.loads(subprocess.check_output(["go", "env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH",
@@ -180,7 +186,9 @@ def native(source, report, scratch, receipt, target):
 
 
 def main():
-    require(sha256(BUNDLE.read_bytes()).hexdigest() == BUNDLE_SHA, "changed diagnostic bundle")
+    canonical = subprocess.check_output(["git", "--no-replace-objects", "-C", ROOT, "cat-file", "blob",
+                                         "HEAD:" + BUNDLE.relative_to(ROOT).as_posix()])
+    verify_bundle(BUNDLE.read_bytes(), canonical, sys.platform == "win32")
     args = sys.argv[1:]
     require(args in (["binding"], ["native", "linux"], ["native", "windows"]), "expected binding or a native target")
     root = ROOT / ".tmp"
