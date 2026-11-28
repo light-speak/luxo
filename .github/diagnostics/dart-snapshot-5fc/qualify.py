@@ -16,17 +16,18 @@ import sys
 from zipfile import ZipFile
 
 
-BASE = "854e5d3459c3ace3a324038fd52e1f836682117d"
-PARENT = "53775b0ae72985c671cb7565aec16d6380280a93"
-PREVIOUS = "321f5268f195f6b3fefed5780d2e79a66d5ddb4c"
-PRIOR = "52ac87397267602b56cacd926c3370e9cc73bdbc"
+BASE = "793229ebde5f914df5e421cb5be6e6b9a5ee4345"
+PARENT = "7d61367bf79fc2828133c6085bb5f1fb0f1055dd"
+PREVIOUS = "53775b0ae72985c671cb7565aec16d6380280a93"
+PRIOR = "321f5268f195f6b3fefed5780d2e79a66d5ddb4c"
+PRIOR_COVERAGE = "52ac87397267602b56cacd926c3370e9cc73bdbc"
 DIAGNOSTIC_BASE = "5fc47e2a77a5a964e945dc6867ddb7061ce9e9fd"
 ORIGINAL = "4247c57406c05ae0b69c4fa44f96396fb1d0f18d"
 BRANCH = "refs/heads/diagnostics/dart-snapshot-5fc"
-BASE_TREE = "bfd9938e5122d288f88575b1c86962dfd1bab3ab"
-TREE = "997034fc157f8d25aee4127754e9662120e2fe50"
-DART_TREE = "6538545e04c6000dde2ec88bc535952f383f5281"
-PATCH_SHA = "0676f8375b1fdab0a46c4094b99aab2c9a5ff439d590e44ce304f73d27720f93"
+BASE_TREE = "d0a7f934f8e481742e93cdb23e17060e6f9f21a7"
+TREE = "6776eafa914c41b59017b86cfb9f4c23a7459116"
+DART_TREE = "2320f6fd7fc877b24c0cfef44e1335f4b5e4789f"
+PATCH_SHA = "a34e6c457a68d84c98b635b829f2615a385afba91658895985bd7b2a54fd6c32"
 LOCK_SHA = "0d107eca2444e58cd48cb37abc48bf7115ed04f5101e6ba753ab13dea7e3f8bc"
 PUBSPEC_SHA = "294368c6b2cc61a62c83880cdca56d1137de356ef9a7682a6396d4fcce9dc5f9"
 DART_REVISION = "b530c21f7de367b94fb04787bfed9d8e989d75e8"
@@ -43,7 +44,7 @@ PRODUCT_FILES = {
     "packages/dart/lib/src/builder/snapshot_topology.dart": "30f6b1bcc2a57f73e87b6016be952252e5a0ab5b22881b16b95b718dbcf1b882",
     "packages/dart/lib/src/builder/snapshot_windows.dart": "a76f85b6abdc7215ea14fa32bbd85831213a05ed55fbfa14d48c412f8055b0b7",
     "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
-    "packages/dart/test/selection_build_test.dart": "ed22cb474928ddc4bae4dd681356a0ae2f82aff3f4bcaa35999a1e52afcb1664"
+    "packages/dart/test/selection_build_test.dart": "41554d20acd65811c2c09eb55b088fd868769db9ed9a4c5387ec0812f15377fd"
 }
 COMMON = (
     "build close releases an unconsumed prepared output",
@@ -61,14 +62,28 @@ SHAPE_RENAME = "snapshot refresh retries a Windows directory rename after its ch
 PUBLISH_SHAPE = "snapshot publishes its own staged artifact"
 READ_LOCK = "snapshot refresh retries a Windows read blocked by a byte-range lock"
 SCRATCH_ACCESS = "snapshot prepare retries after Windows denies scratch subdirectories"
+ROLLBACK_MISSING = "snapshot rollback accepts a temporary file already removed"
+ROLLBACK_CONTROL = "snapshot refresh can retry after a read-only staged file rejects replacement"
 ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
                  "test/dart_launcher_source_test.dart")
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
-def suites(system):
+def suites(system, rollback_only=False):
     require(system in ("linux", "windows"), f"unexpected runner platform: {system}")
+    if rollback_only:
+        require(system == "windows", "rollback branch qualification requires Windows")
+        return (
+            ("rollback-missing", (ROLLBACK_MISSING,), {
+                "snapshot_directory.dart": (146, 147, 153, 155),
+                "snapshot_windows.dart": (247,),
+            }, {"snapshot_directory.dart": (155,), "snapshot_windows.dart": (248,)}),
+            ("rollback-control", (ROLLBACK_CONTROL,), {
+                "snapshot_directory.dart": (153, 155),
+                "snapshot_windows.dart": (201, 207),
+            }, {"snapshot_directory.dart": (155,), "snapshot_windows.dart": (207,)}),
+        )
     selection_lines = {
         "selection_build.dart": (27, 166, 182),
         "snapshot_directory.dart": (118, 277 if system == "linux" else 243),
@@ -123,7 +138,8 @@ def diagnostic_assets(repo, offline):
                 and head == os.environ.get("GITHUB_SHA") and parent == [head, PARENT]
                 and git(repo, "rev-parse", PARENT + "^").decode().strip() == PREVIOUS
                 and git(repo, "rev-parse", PREVIOUS + "^").decode().strip() == PRIOR
-                and git(repo, "rev-parse", PRIOR + "^").decode().strip() == ORIGINAL
+                and git(repo, "rev-parse", PRIOR + "^").decode().strip() == PRIOR_COVERAGE
+                and git(repo, "rev-parse", PRIOR_COVERAGE + "^").decode().strip() == ORIGINAL
                 and git(repo, "rev-parse", ORIGINAL + "^").decode().strip() == DIAGNOSTIC_BASE,
                 "expected one diagnostic append to the pinned qualification")
         paths = git(repo, "diff", "--no-renames", "--name-status", DIAGNOSTIC_BASE, head, "--").decode().splitlines()
@@ -318,10 +334,10 @@ def run_release(dart, package, output, env, release):
             "selectorSHA256": digest(selector.encode("utf-8"))}
 
 
-def native_test(package, scratch, output, receipt, release):
+def native_test(package, scratch, output, receipt, release, rollback_only):
     dart, version = verify_sdk()
     system = "windows" if sys.platform == "win32" else sys.platform
-    selected = suites(system)
+    selected = suites(system, rollback_only)
     if system == "linux":
         require(platform.freedesktop_os_release()["VERSION_ID"] == "24.04", "expected Ubuntu 24.04")
     receipt.update(sdk=version, sdkRevision=DART_REVISION, runnerImage=os.environ.get("ImageOS"),
@@ -359,7 +375,7 @@ def native_test(package, scratch, output, receipt, release):
             receipt["suites"][tag] = coverage
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             failures.append(f"{tag}: {error}")
-    if system == "windows":
+    if system == "windows" and not rollback_only:
         try:
             receipt["windowsRelease"] = run_release(dart, package, output, env, release)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -371,24 +387,32 @@ def native_test(package, scratch, output, receipt, release):
     require(not remaining, f"test fixtures were left behind: {remaining}")
     require(receipt["resolvedLockSHA256"] == LOCK_SHA, "Dart tests altered the lock")
     require(not failures, "\n".join(failures))
-    record_command([dart, "analyze", "--fatal-infos"], package, env, output, "analyze", 4 * 60)
+    analysis = [dart, "analyze", "--fatal-infos"]
+    if rollback_only:
+        analysis.append("test/selection_build_test.dart")
+    record_command(analysis, package, env, output, "analyze", 4 * 60)
     require(digest(lock.read_bytes()) == LOCK_SHA, "Dart analysis altered the lock")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="stage the locked tree without invoking Dart")
+    parser.add_argument("--rollback-248-only", action="store_true", help="qualify the two Windows rollback cases")
     parser.add_argument("--repo", type=Path, default=os.environ.get("GITHUB_WORKSPACE"))
     parser.add_argument("--base-repo", type=Path, default=os.environ.get("PINNED_DART_BASE_REPO"))
     parser.add_argument("--scratch", type=Path, default=os.environ.get("RUNNER_TEMP"))
     args = parser.parse_args()
     require(args.repo and args.base_repo and args.scratch, "explicit diagnostic, base and scratch paths required")
     root = args.scratch.resolve(strict=True)
+    systems = ("windows",) if args.rollback_248_only else ("linux", "windows")
     receipt = dict(base=BASE, baseTree=BASE_TREE, productTree=TREE, patchSHA256=PATCH_SHA, lockSHA256=LOCK_SHA,
                    dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES,
-                   expectedTests={system: {name: len(cases) for name, cases, _, _ in suites(system)}
-                                  for system in ("linux", "windows")},
-                   requiredWindowsReleaseTests=ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,))
+                   expectedTests={system: {name: len(cases) for name, cases, _, _ in suites(system, args.rollback_248_only)}
+                                  for system in systems})
+    if args.rollback_248_only:
+        receipt.update(mode="rollback-248-only", priorFormalWindowsRun=46179442529, priorFormalWindowsArtifact=15277097599)
+    else:
+        receipt["requiredWindowsReleaseTests"] = ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,)
     if not args.verify_only:
         output = root / "dart-snapshot-5fc-evidence"
         output.mkdir()
@@ -399,8 +423,15 @@ def main():
             package = stage(args.base_repo, scratch, patch, lock)
             release = release_spec(package)
             receipt["windowsReleaseSelectorSHA256"] = digest(release[1].encode("utf-8"))
+            if args.rollback_248_only:
+                tests = (package / "test/selection_build_test.dart").read_text(encoding="utf-8")
+                for name in (ROLLBACK_MISSING, ROLLBACK_CONTROL):
+                    declarations = re.findall(r"\btest\(\s*'" + re.escape(name) + "'", tests)
+                    require(len(declarations) == 1, f"missing or repeated rollback test: {name}")
+                require(re.fullmatch(release[1], ROLLBACK_MISSING) is None,
+                        "the targeted rollback test must stay outside the previously qualified formal selector")
             if not args.verify_only:
-                native_test(package, scratch, output, receipt, release)
+                native_test(package, scratch, output, receipt, release, args.rollback_248_only)
         receipt["scratchRemoved"] = not scratch.exists()
         receipt["status"] = "static-only" if args.verify_only else "passed"
         print(json.dumps(receipt, indent=2))
