@@ -280,10 +280,11 @@ func verifyAPIWholeFixtureLeaves(profile string, isolated inventory) error {
 			return errors.New("API response origin run profile requires both verified benchmark leaves")
 		}
 	case benchlayout.APIBodyReadProfile:
-		const root = benchlayout.APIBodyReadBenchmark
 		leaves := benchmarkCaseProduct([]string{"0", "128", "4096", "4097", "65536"}, []string{"direct", "previous"})
-		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
-			return errors.New("API body read profile requires the ten verified benchmark leaves")
+		for _, root := range []string{benchlayout.APIBodyReadBenchmark, benchlayout.APIBodyReadReverseBenchmark} {
+			if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+				return fmt.Errorf("API body read profile requires the ten verified %s benchmark leaves", root)
+			}
 		}
 	case benchlayout.APIJSONListMetadataProfile:
 		const root = benchlayout.APIJSONListMetadataBenchmark
@@ -291,6 +292,11 @@ func verifyAPIWholeFixtureLeaves(profile string, isolated inventory) error {
 		leaves := benchmarkCaseProduct(append(groups, "chinese72KB/1"), []string{"metadata", "request"})
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("API JSONList metadata profile requires the 26 verified benchmark leaves")
+		}
+	case benchlayout.APIStreamSourceReleaseProfile:
+		const root = benchlayout.APIStreamSourceReleaseBenchmark
+		if !verifiedBenchmarkLeaves(isolated[root], root, "1/Before", "1/After", "64/Before", "64/After") {
+			return errors.New("API stream source release profile requires the four verified benchmark leaves")
 		}
 	case benchlayout.APIJSONQuoteCandidateProfile:
 		const root = benchlayout.APIJSONQuoteCandidateBenchmark
@@ -313,7 +319,8 @@ func verifyAPINonIdentityCompanions(ordinary, isolated inventory) error {
 		case benchlayout.APILocalRouteExportProfile, benchlayout.APICanonicalJSONProfile,
 			benchlayout.APIBinaryParamLookupProfile, benchlayout.APIRequestLogProfile,
 			benchlayout.APIHandlerPanicProfile, benchlayout.APIWebSocketRegistrationsProfile, benchlayout.APIResponseOriginRunProfile,
-			benchlayout.APIBodyReadProfile, benchlayout.APIJSONQuoteCandidateProfile, benchlayout.APIJSONListMetadataProfile:
+			benchlayout.APIBodyReadProfile, benchlayout.APIJSONQuoteCandidateProfile, benchlayout.APIJSONListMetadataProfile,
+			benchlayout.APIStreamSourceReleaseProfile:
 			if !maps.Equal(leaves, isolated[root]) {
 				return fmt.Errorf("API non-identity profile must retain the ordinary %s inventory", root)
 			}

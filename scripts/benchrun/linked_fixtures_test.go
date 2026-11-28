@@ -27,9 +27,10 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"api-handler-panic\t^BenchmarkHandlerPanicFormatting$|^BenchmarkHandlerResponseBuffer$\n" +
 			"api-websocket-registrations\t^BenchmarkWSConnectionRegistrations$\n" +
 			"api-response-origin-run\t^BenchmarkResponseOriginRun$\n" +
-			"api-body-read\t^BenchmarkBodyRead$\n" +
+			"api-body-read\t^BenchmarkBodyRead$|^BenchmarkBodyReadReverse$\n" +
 			"api-json-quote-candidate\t^BenchmarkJSONQuoteCandidate$\n" +
-			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n"},
+			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n" +
+			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n"},
 		{"pkg/lux/luvia", "luvia-primary-trace\t^BenchmarkPrimaryKeys$|^BenchmarkTraceEncodingComparison$\n" +
 			"luvia-gateway-identity\t^BenchmarkGatewayIdentity$\n" +
 			"luvia-auth-middleware\t^BenchmarkAuthMiddlewareIsolation$\n" +
@@ -1279,6 +1280,26 @@ func TestAPIJSONListMetadataOverlayRejectsMissingAndChangedFixture(t *testing.T)
 		path, cleanup, err := compileOverlay(root, pkg, false, "api-json-list-metadata")
 		if path != "" || cleanup != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("expected %q and no partial overlay, got %s: %v", tc.want, path, err)
+		}
+	}
+}
+
+func TestLocalRouteExportOverlayRejectsUnverifiedReference(t *testing.T) {
+	root := newBenchmarkRunTree(t)
+	pkg := filepath.Join(root, benchlayout.APIPackage)
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "local_input_bench_test.go"
+	for _, body := range []string{"", "package api\n\n// Modified reference workload.\n"} {
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(pkg, fixture), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		overlay, err := writeAPILocalRouteExportOverlay(pkg, root)
+		if err == nil || overlay != "" {
+			t.Fatalf("accepted unverified reference %q: %s, %v", body, overlay, err)
 		}
 	}
 }

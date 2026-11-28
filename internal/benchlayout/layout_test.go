@@ -176,11 +176,14 @@ func TestAPIAndLuviaProfilesPreserveTheirOtherReaders(t *testing.T) {
 		{APIPackage, "BenchmarkResponseOriginRun/unbounded-2", "api-response-origin-run"},
 		{APIPackage, "BenchmarkResponseOriginContended", APINonIdentityProfile},
 		{APIPackage, "BenchmarkBodyRead/0/direct-2", "api-body-read"},
-		{APIPackage, "BenchmarkBodyReadReverse/4096/direct-2", APINonIdentityProfile},
+		{APIPackage, "BenchmarkBodyReadReverse/4096/direct-2", "api-body-read"},
 		{APIPackage, "BenchmarkJSONQuoteCandidate/empty/current-2", "api-json-quote-candidate"},
 		{APIPackage, "BenchmarkJSONQuoteInvalidCandidate", APINonIdentityProfile},
 		{APIPackage, "BenchmarkJSONListMetadata/escaped/0/metadata-2", "api-json-list-metadata"},
 		{APIPackage, "BenchmarkJSONListMetadataSibling", APINonIdentityProfile},
+		{APIPackage, "BenchmarkStreamSourceReleaseRecovery/64/Before-2", "api-stream-source-release"},
+		{APIPackage, "BenchmarkStreamPreparation", APINonIdentityProfile},
+		{RPCPackage, "BenchmarkStreamSourceReleaseRecovery", DefaultProfile},
 		{APIPackage, "BenchmarkStreamAPIClassification/binary-2", APINonIdentityProfile},
 		{APIPackage, "BenchmarkWSJSONSubscriptionMetadata", APINonIdentityProfile},
 		{RPCPackage, "BenchmarkJSONListMetadata", DefaultProfile},
@@ -261,9 +264,10 @@ func TestAPIAndLuviaProfilesPreserveTheirOtherReaders(t *testing.T) {
 		{"api-handler-panic", "^BenchmarkHandlerPanicFormatting$|^BenchmarkHandlerResponseBuffer$"},
 		{"api-websocket-registrations", "^BenchmarkWSConnectionRegistrations$"},
 		{"api-response-origin-run", "^BenchmarkResponseOriginRun$"},
-		{"api-body-read", "^BenchmarkBodyRead$"},
+		{"api-body-read", "^BenchmarkBodyRead$|^BenchmarkBodyReadReverse$"},
 		{"api-json-quote-candidate", "^BenchmarkJSONQuoteCandidate$"},
 		{"api-json-list-metadata", "^BenchmarkJSONListMetadata$"},
+		{"api-stream-source-release", "^BenchmarkStreamSourceReleaseRecovery$"},
 	}
 	if !reflect.DeepEqual(apiProfiles, wantAPI) || ValidPerformanceProfile(RPCPackage, APIBinaryParamLookupProfile) ||
 		ValidPerformanceProfile(RPCPackage, APIRequestLogProfile) {
