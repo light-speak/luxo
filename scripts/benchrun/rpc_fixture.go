@@ -40,12 +40,13 @@ const (
 		" " + luxDecimalFixture + "=" + luxDecimalProjectionSHA +
 		"\ncodegen-migration-state-overlay-v1 " + codegenMigrationStateFixture + "=" + codegenMigrationStateFixtureSHA +
 		" " + codegenReceiverFixture + "=" + codegenReceiverProjectionSHA +
-		"\nluvia-merge-destination-overlay-v1\napi-local-route-export-overlay-v1" +
+		"\nluvia-merge-destination-overlay-v1" +
+		"\n" + benchlayout.APILocalRouteExportProfile + "-overlay-v1 " + apiLocalRouteExportFixture + "=" + apiLocalRouteExportFixtureSHA +
 		"\napi-canonical-json-overlay-v1\nluvia-resolved-fields-overlay-v1\nluvia-convenience-keys-overlay-v1" +
 		"\n" + benchlayout.APIIdentityConditionProfile + "-overlay-v1 " + apiIdentityConditionFixture + "=" + apiIdentityConditionSHA +
 		"\n" + benchlayout.APIHandlerPanicProfile + "-overlay-v1 " + apiHandlerPanicFixture + "=" + apiHandlerPanicSHA +
 		"\n" + benchlayout.APIWebSocketRegistrationsProfile + "-overlay-v1 " + apiWSRegistrationsFixture + "=" + apiWSRegistrationsSHA +
-		"\n" + benchlayout.APIBodyReadProfile + "-overlay-v1 " + apiBodyReadFixture + "=" + apiBodyReadSHA +
+		"\n" + benchlayout.APIBodyReadProfile + "-overlay-v2 " + apiBodyReadFixture + "=" + apiBodyReadSHA +
 		"\n" + benchlayout.APIJSONQuoteCandidateProfile + "-overlay-v1 " + apiJSONQuoteFixture + "=" + apiJSONQuoteSHA +
 		" " + apiJSONQuoteReferenceFixture + "=" + apiJSONQuoteReferenceSHA +
 		"\n" + benchlayout.APIJSONListMetadataProfile + "-overlay-v1 " + apiJSONListMetadataFilename + "=" + apiJSONListMetadataProjectionSHA + " " + apiJSONListMetadataSourceSHA +
@@ -60,6 +61,9 @@ const (
 		"\nqueue-stream-name-overlay-v1 " + queueStreamNameFilename + "=" + queueStreamNameProjectionSHA + " " + queueStreamNameSourceSHA +
 		"\nluvia-auth-middleware-overlay-v1 " + luviaAuthBenchmarkFixture + "=" + luviaAuthBenchmarkSHA +
 		" " + luviaAuthHelperFixture + "=" + luviaAuthHelperSHA +
+		"\n" + benchlayout.LuviaAuthUpgradeHeadersProfile + "-overlay-v1 " + luviaAuthUpgradeHeadersFixture + "=" + luviaAuthUpgradeHeadersSHA +
+		" " + luviaAuthHelperFixture + "=" + luviaAuthHelperSHA +
+		"\n" + benchlayout.LuviaLatencyPercentilesProfile + "-overlay-v1 " + luviaLatencyFixtureName + "=" + luviaLatencyProjectionSHA + " " + luviaLatencySourceSHA +
 		"\napi-binary-param-lookup-overlay-v1 " + apiBinaryParamLookupFixture +
 		"\napi-request-log-overlay-v1 " + apiRequestLogFixture + "=" + apiRequestLogProjectionSHA + " " + apiRequestLogSourceSHA +
 		"\ncodegen-relation-loader-overlay-v1 " + codegenRelationLoaderFilename + "=" + codegenRelationLoaderProjectionSHA + " " + codegenRelationLoaderSourceSHA +

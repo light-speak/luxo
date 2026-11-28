@@ -77,7 +77,8 @@ var migrateStatusCmd = &cobra.Command{
 
 var migrateVerifyCmd = &cobra.Command{
 	Use:   "verify",
-	Short: "Verify DB matches expected origin / 验证数据库与预期 origin 一致",
+	Short: "Verify origin tables, columns and migrations / 验证 origin 表、列及迁移状态",
+	Long:  "Compare live table and column names, SQL types and nullability with the current origin, and check migration history.\n对照当前 origin 检查数据库表名、列名、SQL 类型和可空性，并检查迁移记录。",
 	Args:  cobra.NoArgs,
 	RunE:  runMigrateVerify,
 }
@@ -118,10 +119,9 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	enums := codegen.CollectEnumsFromResult(result)
-	desired, err := codegen.ComputeState(result, enums, dialect)
+	desired, err := computeMigrationState(result, dialect)
 	if err != nil {
-		return fmt.Errorf("compute migration state: %w", err)
+		return err
 	}
 
 	statePath := filepath.Join("migrations", ".state.json")
@@ -199,6 +199,14 @@ func parseAndAnalyze() (*semantic.Result, error) {
 		return nil, err
 	}
 	return analyzeFiles(files)
+}
+
+func computeMigrationState(result *semantic.Result, dialect lux.Dialect) (*codegen.SchemaState, error) {
+	state, err := codegen.ComputeState(result, codegen.CollectEnumsFromResult(result), dialect)
+	if err != nil {
+		return nil, fmt.Errorf("compute migration state: %w", err)
+	}
+	return state, nil
 }
 
 type migrationOutput struct {
@@ -719,6 +727,10 @@ func runMigrateVerify(cmd *cobra.Command, args []string) error {
 	if err := loadGenerationEnvironment(".env"); err != nil {
 		return err
 	}
+	dialect, err := loadDialect()
+	if err != nil {
+		return err
+	}
 	ctx := cmd.Context()
 
 	runner, err := migrate.New(ctx, "migrations")
@@ -727,13 +739,21 @@ func runMigrateVerify(cmd *cobra.Command, args []string) error {
 	}
 	defer runner.Close()
 
-	drifts, err := runner.Verify(ctx)
+	result, err := parseAndAnalyze()
+	if err != nil {
+		return err
+	}
+	expected, err := computeMigrationState(result, dialect)
+	if err != nil {
+		return err
+	}
+	drifts, err := runner.VerifyTables(ctx, migrationTableColumns(expected))
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
 
 	if len(drifts) == 0 {
-		fmt.Printf("\n  %s%s✓ Database matches expected origin / 数据库与预期 origin 一致%s\n\n", bold, green, reset)
+		fmt.Printf("\n  %s%s✓ Tables and columns match origin, with no pending migrations / 表和列与 origin 一致，无待执行迁移%s\n\n", bold, green, reset)
 		return nil
 	}
 
@@ -743,6 +763,18 @@ func runMigrateVerify(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 	return fmt.Errorf("%d drift(s) found", len(drifts))
+}
+
+func migrationTableColumns(state *codegen.SchemaState) migrate.TableColumns {
+	tables := make(migrate.TableColumns, len(state.Models))
+	for _, table := range state.Models {
+		columns := make(map[string]migrate.ColumnDefinition, len(table.Columns))
+		for name, column := range table.Columns {
+			columns[name] = migrate.ColumnDefinition{Type: column.Type, Nullable: column.Nullable && !column.PK}
+		}
+		tables[table.Table] = columns
+	}
+	return tables
 }
 
 func runMigrateSquash(cmd *cobra.Command, args []string) error {
@@ -764,10 +796,9 @@ func runMigrateSquash(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	enums := codegen.CollectEnumsFromResult(result)
-	desired, err := codegen.ComputeState(result, enums, dialect)
+	desired, err := computeMigrationState(result, dialect)
 	if err != nil {
-		return fmt.Errorf("compute migration state: %w", err)
+		return err
 	}
 
 	output := migrationOutput{

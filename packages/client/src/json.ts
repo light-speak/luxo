@@ -1,4 +1,5 @@
 import { assertInt64 } from './int64'
+import { readEmbeddedJSON } from './json-resource'
 import { assertJSONUnicode, assertUnicode } from './unicode'
 
 // Stage-4 JSON source access is runtime-checked; TS standard-library declarations
@@ -8,12 +9,23 @@ const nativeJSON = JSON as JSON & {
   rawJSON(text: string): LuxoJSONNumber
   isRawJSON(value: unknown): value is LuxoJSONNumber
 }
+const isNativeRawJSON = nativeJSON.isRawJSON
 let negativeZero: LuxoJSONNumber | undefined
+let embeddedNumberTokens: WeakSet<object> | undefined
 const fractionalNumberSyntax = /[.eE]/
+class JSONSourceUnavailable extends Error {}
+
+function hasNativeJSONNumbers(): boolean {
+  return typeof nativeJSON.rawJSON === 'function' && typeof nativeJSON.isRawJSON === 'function'
+}
+
+function isRawJSON(value: unknown): value is LuxoJSONNumber {
+  return isNativeRawJSON?.(value) === true || embeddedNumberTokens?.has(value as object) === true
+}
 
 /** JSON mode requires native source access; never fall back to rounded numbers. */
 function requireLosslessJSON(): void {
-  if (typeof nativeJSON.rawJSON !== 'function' || typeof nativeJSON.isRawJSON !== 'function') {
+  if (!hasNativeJSONNumbers()) {
     throw new Error('Luxo JSON requires JSON.rawJSON and JSON.parse source access; upgrade the JavaScript runtime')
   }
 }
@@ -27,7 +39,7 @@ export function jsonNumber(literal: string): LuxoJSONNumber {
 }
 
 export function isJSONNumber(value: unknown): value is LuxoJSONNumber {
-  if (!nativeJSON.isRawJSON(value)) return false
+  if (!isRawJSON(value)) return false
   const first = value.rawJSON.charCodeAt(0)
   return first === 45 || (first >= 48 && first <= 57)
 }
@@ -48,11 +60,22 @@ function parseLuxoJSON(text: string): unknown {
 function reviveJSONNumber(_key: string, value: unknown, context?: { source?: string }): unknown {
   if (typeof value !== 'number') return value
   const source = context?.source
-  if (source === undefined) throw new Error('Luxo JSON requires JSON.parse source access')
+  if (source === undefined) throw new JSONSourceUnavailable('Luxo JSON requires JSON.parse source access')
   if (source !== '-0' && !fractionalNumberSyntax.test(source)) {
     return Number.isSafeInteger(value) ? value : BigInt(source)
   }
   return nativeJSON.rawJSON(source)
+}
+
+function embeddedNumber(source: string): number | bigint | LuxoJSONNumber {
+  if (source !== '-0' && !fractionalNumberSyntax.test(source)) {
+    const value = Number(source)
+    return Number.isSafeInteger(value) ? value : BigInt(source)
+  }
+  const token = Object.freeze({ __proto__: null, rawJSON: source })
+  const tokens = embeddedNumberTokens ??= new WeakSet()
+  tokens.add(token)
+  return token
 }
 
 /** Envelopes must be objects; preserve number syntax for generated typed decoders. */
@@ -73,6 +96,7 @@ export function encodeLuxoJSON(value: unknown, space?: number): string {
       // JSON.stringify erases the sign; share one immutable native token lazily.
       if (Object.is(item, -0)) return negativeZero ??= nativeJSON.rawJSON('-0')
     }
+    if (embeddedNumberTokens?.has(item as object)) return nativeJSON.rawJSON((item as LuxoJSONNumber).rawJSON)
     return item
   }, space)
   if (encoded === undefined) throw new TypeError('value is not JSON encodable')
@@ -82,7 +106,7 @@ export function encodeLuxoJSON(value: unknown, space?: number): string {
 }
 
 export function int64FromJSON(value: unknown): bigint {
-  if (nativeJSON.isRawJSON(value)) {
+  if (isRawJSON(value)) {
     if (!/^-?(0|[1-9][0-9]*)$/.test(value.rawJSON)) throw new TypeError('expected an int64 JSON integer token')
     value = BigInt(value.rawJSON)
   }
@@ -93,7 +117,7 @@ export function int64FromJSON(value: unknown): bigint {
 }
 
 export function floatFromJSON(value: unknown): number {
-  const literal = nativeJSON.isRawJSON(value) ? value.rawJSON : undefined
+  const literal = isRawJSON(value) ? value.rawJSON : undefined
   const numeric = literal !== undefined ? Number(literal)
     : typeof value === 'bigint' ? Number(value) : value
   if (typeof numeric !== 'number' || !Number.isFinite(numeric)) throw new TypeError('expected a finite JSON Float')
@@ -128,7 +152,12 @@ export function normalizeLuxoJSON(value: unknown, depth = 0): unknown {
 /** Check the source before duplicate names or native parsing can hide deep values. */
 export function decodeBoundedLuxoJSON(text: string): unknown {
   assertJSONDepth(text)
-  return decodeLuxoJSON(text)
+  assertJSONUnicode(text)
+  if (hasNativeJSONNumbers()) {
+    try { return JSON.parse(text, reviveJSONNumber) as unknown }
+    catch (error) { if (!(error instanceof JSONSourceUnavailable)) throw error }
+  }
+  return readEmbeddedJSON(text, embeddedNumber)
 }
 
 /** Generic values own their budget, independently of model/list/wire wrappers. */
@@ -188,7 +217,7 @@ function validateJSONValue(value: unknown, depth: number): unknown {
     if (depth >= 128) throw new RangeError('JSON nesting exceeds 128 levels')
     for (let index = 0; index < value.length; index++) validateJSONValue(value[index], depth + 1)
   } else if (value !== null && typeof value === 'object') {
-    if (nativeJSON.isRawJSON(value)) {
+    if (isRawJSON(value)) {
       if (value.rawJSON.charCodeAt(0) === 34) assertJSONUnicode(value.rawJSON)
       return value
     }

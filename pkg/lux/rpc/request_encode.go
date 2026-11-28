@@ -56,7 +56,10 @@ func callBodySize(apiID int, mask, params []byte) int {
 func appendCallBody(dst []byte, apiID int, mask, params []byte) []byte {
 	dst = codec.AppendVarint(dst, uint64(apiID))
 	dst = codec.AppendVarint(dst, uint64(len(mask)))
-	dst = append(dst, mask...)
+	// Skip the copy call for requests with an empty selection mask.
+	if len(mask) != 0 {
+		dst = append(dst, mask...)
+	}
 	if len(params) == 0 {
 		return append(dst, 0)
 	}

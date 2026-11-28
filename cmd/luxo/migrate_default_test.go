@@ -709,6 +709,8 @@ func TestMigrationCLIWithPostgreSQL(t *testing.T) {
 	}{
 		{"apply_and_report", testMigrationCLIApplyAndReport},
 		{"verify_table_drift", testMigrationCLIVerifyTableDrift},
+		{"verify_column_drift", testMigrationCLIVerifyColumnDrift},
+		{"verify_before_migration", testMigrationCLIVerifyBeforeMigration},
 		{"sql_failure", testMigrationCLISQLFailurePreservesCommittedSteps},
 		{"invalid_rollback_count", testMigrationDownInvalidCountPreservesAppliedSchema},
 		{"valid_rollback_count", testMigrationDownValidCountUsesRequestedLimit},
@@ -879,26 +881,104 @@ func assertMigrationCLIHistory(t *testing.T, db *pg.DB, want int64) {
 }
 
 func testMigrationCLIVerifyTableDrift(t *testing.T, db *pg.DB) {
-	writeMigrationCountFixture(t)
-	state := `{"models":{"Probe":{"table":"cli_rollback_probe"},"Marker":{"table":"cli_rollback_marker"}}}`
-	if err := os.WriteFile(filepath.Join("migrations", ".state.json"), []byte(state), 0600); err != nil {
-		t.Fatal(err)
-	}
-	command := newMigrationCLICommand(t)
-	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 2, "2 migration(s) applied")
-	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 2, "Database matches expected origin")
-	if _, err := pg.Exec(t.Context(), db, "CREATE TABLE cli_unexpected(id bigint)"); err != nil {
+	command := prepareMigrationCLIVerifySchema(t)
+	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 1, "1 migration(s) applied")
+	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 1)
+	if _, err := pg.Exec(t.Context(), db, "CREATE TABLE cli_unexpected()"); err != nil {
 		t.Fatal(err)
 	}
 	output, err := captureCLIResponse(t, func() error { return runMigrateVerify(command, nil) })
 	if err == nil || !strings.Contains(err.Error(), "1 drift(s) found") || !strings.Contains(output, "unexpected table: cli_unexpected") {
 		t.Fatal("table drift was reported healthy", output, err)
 	}
-	assertMigrationCLIHistory(t, db, 2)
+	assertMigrationCLIHistory(t, db, 1)
 	if _, err := pg.Exec(t.Context(), db, "DROP TABLE cli_unexpected"); err != nil {
 		t.Fatal(err)
 	}
-	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 2, "Database matches expected origin")
+	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 1)
+}
+
+const verifyOrigin = `model Account {
+	id: Int @id @serial
+	tags: [String]
+	balance: Decimal?
+	label: String? @varchar(40)
+	openingTime: DateTime? @time
+	ratio: Float? @decimal(precision: 10)
+}`
+
+func prepareMigrationCLIVerifySchema(t *testing.T) *cobra.Command {
+	t.Helper()
+	writeCoverageFile(t, "origin/account.luxo", verifyOrigin)
+	command := newMigrationCLICommand(t)
+	if err := runMigrateDiff(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	return command
+}
+
+func testMigrationCLIVerifyColumnDrift(t *testing.T, db *pg.DB) {
+	command := prepareMigrationCLIVerifySchema(t)
+	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 1)
+	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 1)
+	for _, sample := range []struct {
+		name, change, restore string
+		want                  []string
+	}{
+		{"renamed", "RENAME COLUMN created_at TO legacy_created_at", "RENAME COLUMN legacy_created_at TO created_at",
+			[]string{"missing column: accounts.created_at", "unexpected column: accounts.legacy_created_at"}},
+		{"type", "ALTER COLUMN balance TYPE bigint", "ALTER COLUMN balance TYPE numeric",
+			[]string{"accounts.balance", "numeric", "bigint"}},
+		{"type_modifier", "ALTER COLUMN label TYPE varchar(60)", "ALTER COLUMN label TYPE varchar(40)",
+			[]string{"accounts.label", "character varying(40)", "character varying(60)"}},
+		{"decimal_scale", "ALTER COLUMN ratio TYPE numeric(10, 2)", "ALTER COLUMN ratio TYPE numeric(10)",
+			[]string{"accounts.ratio", "numeric(10,0)", "numeric(10,2)"}},
+		{"nullability", "ALTER COLUMN balance SET NOT NULL", "ALTER COLUMN balance DROP NOT NULL",
+			[]string{"accounts.balance", "nullable"}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			if _, err := pg.Exec(t.Context(), db, "ALTER TABLE accounts "+sample.change); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := pg.Exec(t.Context(), db, "ALTER TABLE accounts "+sample.restore); err != nil {
+					t.Error(err)
+				}
+			}()
+			assertMigrationCLIVerifyDrift(t, command, sample.want...)
+		})
+	}
+	writeCoverageFile(t, "origin/account.luxo", strings.Replace(verifyOrigin, "balance: Decimal?", "balance: Decimal?\nname: String?", 1))
+	assertMigrationCLIVerifyDrift(t, command, "missing column: accounts.name")
+	assertMigrationCLIHistory(t, db, 1)
+	if err := runMigrateDiff(command, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertMigrationCLIVerifyDrift(t, command, "pending migration:", "missing column: accounts.name")
+	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 2)
+	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 2)
+}
+
+func testMigrationCLIVerifyBeforeMigration(t *testing.T, db *pg.DB) {
+	command := prepareMigrationCLIVerifySchema(t)
+	assertMigrationCLIVerifyDrift(t, command, "pending migration:", "missing table: accounts")
+	exists, err := pg.QueryScalar[bool](t.Context(), db, "SELECT pg_catalog.to_regclass('_migrations') IS NOT NULL")
+	if err != nil || exists {
+		t.Errorf("verify created migration history: exists=%v error=%v", exists, err)
+	}
+}
+
+func assertMigrationCLIVerifyDrift(t *testing.T, command *cobra.Command, want ...string) {
+	t.Helper()
+	output, err := captureCLIResponse(t, func() error { return runMigrateVerify(command, nil) })
+	if err == nil || !strings.Contains(err.Error(), "drift(s) found") {
+		t.Errorf("verify accepted drift: %v\n%s", err, output)
+	}
+	for _, fragment := range want {
+		if !strings.Contains(output, fragment) {
+			t.Errorf("verify omitted %q: %s", fragment, output)
+		}
+	}
 }
 
 func testMigrationCLISQLFailurePreservesCommittedSteps(t *testing.T, db *pg.DB) {
@@ -1300,6 +1380,9 @@ func testMigrationCommandsPropagateMetadataSchemaErrors(t *testing.T, fixture *m
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			db := fixture.open(t)
+			if sample.name == "verify" {
+				writeCoverageFile(t, "origin/account.luxo", verifyOrigin)
+			}
 			if _, err := pg.Exec(t.Context(), db, "CREATE TABLE _migrations (unexpected bigint); INSERT INTO _migrations VALUES (7)"); err != nil {
 				t.Fatal(err)
 			}

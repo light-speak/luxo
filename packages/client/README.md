@@ -201,7 +201,7 @@ Raw JSON transport calls without a schema cannot infer which values are Luxo
 integers. Register the schema for typed validation. `Float` remains `number`, and
 opaque `JSON` fields are not restricted to int64: their larger integer tokens
 are preserved by the lossless JSON codec. Fractional/exponent tokens and negative
-zero retain their original text as native `LuxoJSONNumber` values (`rawJSON`),
+zero retain their original text as `LuxoJSONNumber` values (`rawJSON`),
 including `1e400`, `1e-400` and high-precision decimals. This also applies to
 Binary-embedded JSON and error `data`. Neither decoding nor
 `normalizeLuxoJSON` silently converts them to `number`; exact integers keep the
@@ -266,6 +266,10 @@ JSON mode requires native `JSON.rawJSON`, `JSON.isRawJSON`, and `JSON.parse`
 reviver source context ([ECMAScript specification](https://tc39.es/proposal-json-parse-with-source/)). A newer TypeScript compiler does not add these runtime
 features. Unsupported runtimes fail explicitly instead of rounding values;
 verify the target browser, server or mini-program engine before deployment.
+
+Binary decoding reads embedded JSON, including error `data`, losslessly on
+runtimes without those JSON APIs. JSON mode and encoding values as JSON still
+require the native APIs.
 
 String validation also requires native
 [`String.prototype.isWellFormed`](https://tc39.es/ecma262/multipage/text-processing.html#sec-string.prototype.iswellformed).
