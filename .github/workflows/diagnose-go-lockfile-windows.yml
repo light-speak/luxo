@@ -1,0 +1,36 @@
+name: Native Windows lockfile publication verification
+
+on:
+  push:
+    branches: [diagnostics/atomic-lockfile-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-lockfile:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 73ad84d4ae117a62e9bbe81203e784727753878f
+          path: .tmp/lockfile-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .tmp/lockfile-source/go.mod
+          cache: false
+      - name: Test the bound product tree and its NTFS access descriptors
+        shell: pwsh
+        run: python -I -B scripts/diagnose-go-lockfile-windows/verify.py native
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-lockfile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/lockfile-report/
+          if-no-files-found: error
+          retention-days: 7
