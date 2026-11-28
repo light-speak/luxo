@@ -1282,3 +1282,23 @@ func TestAPIJSONListMetadataOverlayRejectsMissingAndChangedFixture(t *testing.T)
 		}
 	}
 }
+
+func TestLocalRouteExportOverlayRejectsUnverifiedReference(t *testing.T) {
+	root := newBenchmarkRunTree(t)
+	pkg := filepath.Join(root, benchlayout.APIPackage)
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "local_input_bench_test.go"
+	for _, body := range []string{"", "package api\n\n// Modified reference workload.\n"} {
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(pkg, fixture), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		overlay, err := writeAPILocalRouteExportOverlay(pkg, root)
+		if err == nil || overlay != "" {
+			t.Fatalf("accepted unverified reference %q: %s, %v", body, overlay, err)
+		}
+	}
+}
