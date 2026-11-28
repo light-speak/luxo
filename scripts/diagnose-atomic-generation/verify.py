@@ -18,7 +18,9 @@ BUNDLE = HERE / "bundle.json"
 BUNDLE_SHA = "d280bbf50e7698d061f626e4d878dfe451255e5574961167ce11b2723e85f046"
 SPEC = json.loads(BUNDLE.read_bytes())
 REF = "refs/heads/diagnostics/atomic-generation-main194"
-DIAGNOSTIC_PARENT = "0ebbcb5e191eed8dd44ae0f88a855a4055491001"
+DIAGNOSTIC_PARENT = "bc3ab8a6e71a3a3ab9e32f0c2085bf60ed9bd965"
+WINDOWS_FIXTURE_TREE = "2c01ab6bf669f221f40ce817d17261574c21ccde"
+WINDOWS_FIXTURE_SHA = "c5edc23c7a85a3011bcd361afb019424628fd866661888bbc13edc27a5f3f9f0"
 IMPORT = "github.com/light-speak/luxo/cmd/luxo"
 
 
@@ -74,6 +76,18 @@ def bind(source, scratch):
     return {key: SPEC[key] for key in ("base", "baseTree", "final", "testFirst", "paths")}
 
 
+def bind_windows_fixture(source, scratch, receipt):
+    data = b64decode((HERE / "windows-guard-fixture.patch.b64").read_text(encoding="ascii").strip(), validate=True)
+    require(sha256(data).hexdigest() == WINDOWS_FIXTURE_SHA, "changed Windows fixture patch")
+    patch = scratch / "windows-guard-fixture.patch"
+    patch.write_bytes(data)
+    apply(source, patch, WINDOWS_FIXTURE_TREE)
+    changes = git(source, "diff", "--no-renames", "--name-status", SPEC["final"], WINDOWS_FIXTURE_TREE).splitlines()
+    require(changes == ["M\tcmd/luxo/cli_test.go", "M\tcmd/luxo/gen_publish_test.go"], "non-test fixture changes")
+    receipt.update(previousFixtureTree=SPEC["final"], final=WINDOWS_FIXTURE_TREE,
+                   windowsFixturePatchSHA256=WINDOWS_FIXTURE_SHA)
+
+
 def events(raw):
     rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     require(rows and all(row.get("Package") == IMPORT for row in rows), "missing or wrong test package events")
@@ -103,8 +117,12 @@ def verify_green(raw, names):
     recovery = {SPEC["redTest"] + "/" + name for name in SPEC["recoveryLeaves"]}
     process = {"TestGenerationPublicationRecoversAfterProcessExit/" + name
                for name in ("prepared", "partially_applied", "committed")}
-    require(all(passed[name] == 1 for name in recovery | process), "missing recovery leaf evidence")
-    return {"topLevel": len(names), "recoveryLeaves": sorted(recovery | process), "skipped": []}
+    interruption = {"TestGenerationPublicationRecoversInterruptedStages/" + name for name in
+                    ("staging", "local_stage_before_prepared", "prepared", "partially_published",
+                     "all_outputs_published", "committed", "rolled_back")}
+    leaves = recovery | process | interruption
+    require(all(passed[name] == 1 for name in leaves), "missing recovery leaf evidence")
+    return {"topLevel": len(names), "recoveryLeaves": sorted(leaves), "skipped": []}
 
 
 def verify_coverage(path, mode):
@@ -146,8 +164,11 @@ def native(source, report, scratch, receipt, target):
             os.environ.get("GITHUB_SHA") == head and git(ROOT, "show", "-s", "--format=%P", head) == DIAGNOSTIC_PARENT,
             "unexpected qualification event or parent")
     paths = git(ROOT, "diff", "--no-renames", "--name-status", DIAGNOSTIC_PARENT, head).splitlines()
-    require(paths == ["M\t.github/workflows/diagnose-atomic-generation.yml",
-                      "M\tscripts/diagnose-atomic-generation/verify.py"], "unexpected diagnostic changes")
+    require(paths == ["M\tscripts/diagnose-atomic-generation/verify.py",
+                      "A\tscripts/diagnose-atomic-generation/windows-guard-fixture.patch.b64"],
+            "unexpected diagnostic changes")
+    if not linux:
+        bind_windows_fixture(source, scratch, receipt)
     env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOENV="off", CGO_ENABLED="1" if linux else "0",
                TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), GOTMPDIR=str(scratch))
     go = json.loads(subprocess.check_output(["go", "env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH",
@@ -185,10 +206,10 @@ def native(source, report, scratch, receipt, target):
     with (report / "coverage-functions.txt").open("wb") as out:
         subprocess.run(["go", "tool", "cover", "-func=" + str(report / "coverage.out")], cwd=source, env=env,
                        stdout=out, check=True, timeout=45)
-    verify_source(source, SPEC["final"])
+    verify_source(source, receipt["final"])
     source_scratch = source / ".tmp"
     require(not source_scratch.exists() or not list(source_scratch.iterdir()), "project test fixture directory is not empty")
-    save(report / "passed.json", {"target": target, "tree": SPEC["final"], **passed})
+    save(report / "passed.json", {"target": target, "tree": receipt["final"], **passed})
 
 
 def main():
