@@ -17,24 +17,27 @@ from zipfile import ZipFile
 
 
 BASE = "793229ebde5f914df5e421cb5be6e6b9a5ee4345"
-PARENT = "7d61367bf79fc2828133c6085bb5f1fb0f1055dd"
-PREVIOUS = "53775b0ae72985c671cb7565aec16d6380280a93"
-PRIOR = "321f5268f195f6b3fefed5780d2e79a66d5ddb4c"
-PRIOR_COVERAGE = "52ac87397267602b56cacd926c3370e9cc73bdbc"
-DIAGNOSTIC_BASE = "5fc47e2a77a5a964e945dc6867ddb7061ce9e9fd"
-ORIGINAL = "4247c57406c05ae0b69c4fa44f96396fb1d0f18d"
+PARENT_CHAIN = (
+    "dcb827bbdee6e12efe3ff0753f0a307012464769",
+    "7d61367bf79fc2828133c6085bb5f1fb0f1055dd",
+    "53775b0ae72985c671cb7565aec16d6380280a93",
+    "321f5268f195f6b3fefed5780d2e79a66d5ddb4c",
+    "52ac87397267602b56cacd926c3370e9cc73bdbc",
+    "4247c57406c05ae0b69c4fa44f96396fb1d0f18d",
+    "5fc47e2a77a5a964e945dc6867ddb7061ce9e9fd",
+)
 BRANCH = "refs/heads/diagnostics/dart-snapshot-5fc"
 BASE_TREE = "d0a7f934f8e481742e93cdb23e17060e6f9f21a7"
-TREE = "6776eafa914c41b59017b86cfb9f4c23a7459116"
+TREE = "1149e040d6e8cde942071b85d73e8a2668fdaf94"
 DART_TREE = "2320f6fd7fc877b24c0cfef44e1335f4b5e4789f"
-PATCH_SHA = "a34e6c457a68d84c98b635b829f2615a385afba91658895985bd7b2a54fd6c32"
+PATCH_SHA = "2615ae736695911975e1ad1aba02e8b665dfb9870cdc7a45c42222d4a58c53cc"
 LOCK_SHA = "0d107eca2444e58cd48cb37abc48bf7115ed04f5101e6ba753ab13dea7e3f8bc"
 PUBSPEC_SHA = "294368c6b2cc61a62c83880cdca56d1137de356ef9a7682a6396d4fcce9dc5f9"
 DART_REVISION = "b530c21f7de367b94fb04787bfed9d8e989d75e8"
 FIXTURE = ".github/diagnostics/dart-snapshot-5fc"
 WORKFLOW = ".github/workflows/dart-snapshot-5fc-native.yml"
 PRODUCT_FILES = {
-    ".github/workflows/dart-release-windows.yml": "cd597041f6736e75ffdb24d3e3108a571d334adc1d8afa1aed0d1fa545f5de81",
+    ".github/workflows/dart-release-windows.yml": "d0b83567fa5876b7a46c4f0c1484e211d04e9d527039abd896140c97bea53450",
     "packages/dart/bin/build.dart": "b86ae7d79cd288b03575ae513eaaac0649325c13ebc4bc78ff50d329a097d997",
     "packages/dart/bin/flutter.dart": "050468180d1d143d8b43a4a676c052fd02b2f8fabe10f8e5bbef393ab0360add",
     "packages/dart/lib/src/builder/artifact_publish.dart": "b3b9e8ff30fdc4358760a974a71b6886af8b1a67611e28e9bed80fbac8751979",
@@ -45,6 +48,18 @@ PRODUCT_FILES = {
     "packages/dart/lib/src/builder/snapshot_windows.dart": "a76f85b6abdc7215ea14fa32bbd85831213a05ed55fbfa14d48c412f8055b0b7",
     "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
     "packages/dart/test/selection_build_test.dart": "41554d20acd65811c2c09eb55b088fd868769db9ed9a4c5387ec0812f15377fd"
+}
+CLEAR_263_ASSETS = {
+    "vanishing_entry.part.dart": "7553491cb12d8afd969181cfa118719e415b3067bfa01c43f1846f96feadc5ba",
+    "owned_ntfs_clear_263_test.dart": "71c7f3bbffd564c23ba4c72f1390c2d8a7ad1c3ceeff330080354b7b76f19901"
+}
+CLEAR_263_LIBRARY = {
+    "artifact_publish.dart": "b3b9e8ff30fdc4358760a974a71b6886af8b1a67611e28e9bed80fbac8751979",
+    "native_uri.dart": "fbc4fdd68a7712a2d1bc1538f9ec04eb1686e684fc7d745d4bcfe11fe4ca121a",
+    "snapshot_directory.dart": "1722c2625c19828037f8195706cffb7aaf33599dc4029c502859de7a9ceee68c",
+    "snapshot_posix.dart": "cfd3af930ae1e7dd4f7aad36d8da0719d6444b6b5383402efff40558e7413e34",
+    "snapshot_topology.dart": "30f6b1bcc2a57f73e87b6016be952252e5a0ab5b22881b16b95b718dbcf1b882",
+    "snapshot_windows.dart": "a76f85b6abdc7215ea14fa32bbd85831213a05ed55fbfa14d48c412f8055b0b7"
 }
 COMMON = (
     "build close releases an unconsumed prepared output",
@@ -63,27 +78,22 @@ PUBLISH_SHAPE = "snapshot publishes its own staged artifact"
 READ_LOCK = "snapshot refresh retries a Windows read blocked by a byte-range lock"
 SCRATCH_ACCESS = "snapshot prepare retries after Windows denies scratch subdirectories"
 ROLLBACK_MISSING = "snapshot rollback accepts a temporary file already removed"
-ROLLBACK_CONTROL = "snapshot refresh can retry after a read-only staged file rejects replacement"
-ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS)
+CLEAR_263_CASE = "clear resumes after a natively enumerated child disappears"
+CLEAR_263_FILE = "test/owned_ntfs_clear_263_test.dart"
+CLEAR_263_PART = "vanishing_entry.part.dart"
+CLEAR_263_COPY = "test/native_263"
+ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS, ROLLBACK_MISSING)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
                  "test/dart_launcher_source_test.dart")
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
-def suites(system, rollback_only=False):
+def suites(system, clear_only=False):
     require(system in ("linux", "windows"), f"unexpected runner platform: {system}")
-    if rollback_only:
-        require(system == "windows", "rollback branch qualification requires Windows")
-        return (
-            ("rollback-missing", (ROLLBACK_MISSING,), {
-                "snapshot_directory.dart": (146, 147, 153, 155),
-                "snapshot_windows.dart": (247,),
-            }, {"snapshot_directory.dart": (155,), "snapshot_windows.dart": (248,)}),
-            ("rollback-control", (ROLLBACK_CONTROL,), {
-                "snapshot_directory.dart": (153, 155),
-                "snapshot_windows.dart": (201, 207),
-            }, {"snapshot_directory.dart": (155,), "snapshot_windows.dart": (207,)}),
-        )
+    if clear_only:
+        require(system == "windows", "directory cleanup qualification requires Windows")
+        return (("clear-263", (CLEAR_263_CASE,), {"snapshot_windows.dart": (258, 259, 265, 270)},
+                 {"snapshot_windows.dart": (263,)}),)
     selection_lines = {
         "selection_build.dart": (27, 166, 182),
         "snapshot_directory.dart": (118, 277 if system == "linux" else 243),
@@ -128,28 +138,30 @@ def git(repo, *args, index=None):
 
 def diagnostic_assets(repo, offline):
     patch_name = "product.patch.b64"
+    payload = (patch_name, "pubspec.lock", *CLEAR_263_ASSETS)
     if offline:
         source = Path(__file__).resolve().parent
-        patch, lock = (source / patch_name).read_bytes(), (source / "pubspec.lock").read_bytes()
+        assets = {name: (source / name).read_bytes() for name in payload}
     else:
         head = git(repo, "rev-parse", "HEAD").decode().strip()
         parent = git(repo, "rev-list", "--parents", "-n", "1", "HEAD").decode().split()
+        chain = git(repo, "rev-list", "--first-parent", "-n", str(len(PARENT_CHAIN) + 1), head).decode().split()
         require(os.environ.get("GITHUB_REF") == BRANCH and os.environ.get("GITHUB_EVENT_NAME") == "push"
-                and head == os.environ.get("GITHUB_SHA") and parent == [head, PARENT]
-                and git(repo, "rev-parse", PARENT + "^").decode().strip() == PREVIOUS
-                and git(repo, "rev-parse", PREVIOUS + "^").decode().strip() == PRIOR
-                and git(repo, "rev-parse", PRIOR + "^").decode().strip() == PRIOR_COVERAGE
-                and git(repo, "rev-parse", PRIOR_COVERAGE + "^").decode().strip() == ORIGINAL
-                and git(repo, "rev-parse", ORIGINAL + "^").decode().strip() == DIAGNOSTIC_BASE,
+                and head == os.environ.get("GITHUB_SHA") and parent == [head, PARENT_CHAIN[0]]
+                and chain == [head, *PARENT_CHAIN],
                 "expected one diagnostic append to the pinned qualification")
-        paths = git(repo, "diff", "--no-renames", "--name-status", DIAGNOSTIC_BASE, head, "--").decode().splitlines()
-        expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", patch_name, "pubspec.lock")}
-        require(set(paths) == expected, "the diagnostic branch must contain only its four new files")
+        paths = git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[-1], head, "--").decode().splitlines()
+        expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", *payload)}
+        require(set(paths) == expected, "the diagnostic branch must contain only its six new files")
         appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py", f"M\t{FIXTURE}/{patch_name}"}
-        relative = set(git(repo, "diff", "--no-renames", "--name-status", PARENT, head, "--").decode().splitlines())
+        appended.update(f"A\t{FIXTURE}/{name}" for name in CLEAR_263_ASSETS)
+        relative = set(git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[0], head, "--").decode().splitlines())
         require(relative == appended, "unexpected scope in the coverage append")
-        patch, lock = git(repo, "show", f"{head}:{FIXTURE}/{patch_name}"), git(repo, "show", f"{head}:{FIXTURE}/pubspec.lock")
-    return b64decode(b"".join(patch.split()), validate=True), lock
+        assets = {name: git(repo, "show", f"{head}:{FIXTURE}/{name}") for name in payload}
+    cases = {name: assets[name] for name in CLEAR_263_ASSETS}
+    require({name: digest(data) for name, data in cases.items()} == CLEAR_263_ASSETS,
+            "isolated directory cleanup test does not match its reviewed bytes")
+    return b64decode(b"".join(assets[patch_name].split()), validate=True), assets["pubspec.lock"], cases
 
 
 def stage(repo, scratch, patch, lock):
@@ -194,6 +206,28 @@ def release_spec(package):
     for name in ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,):
         require(re.fullmatch(selector, name), f"Windows release selector omits {name}")
     return files, selector
+
+
+def prepare_clear_263(package, cases):
+    original = package / "lib/src/builder"
+    copied = package / CLEAR_263_COPY
+    test = package / CLEAR_263_FILE
+    require(not copied.exists() and not copied.is_symlink()
+            and not test.exists() and not test.is_symlink(), "isolated clear fixture paths already exist")
+    files = {name: (original / name).read_bytes() for name in CLEAR_263_LIBRARY}
+    require({name: digest(data) for name, data in files.items()} == CLEAR_263_LIBRARY,
+            "the isolated clear fixture does not match the exact builder source")
+    marker = b"part 'snapshot_windows.dart';\n"
+    library = files["artifact_publish.dart"]
+    require(library.count(marker) == 1, "expected one Windows part declaration in the builder library")
+    files["artifact_publish.dart"] = library.replace(marker, marker + f"part '{CLEAR_263_PART}';\n".encode())
+    copied.mkdir()
+    for name, data in files.items():
+        (copied / name).write_bytes(data)
+    (copied / CLEAR_263_PART).write_bytes(cases[CLEAR_263_PART])
+    test.write_bytes(cases[test.name])
+    return {"sources": {name: digest(data) for name, data in files.items()}, "testSHA256": digest(test.read_bytes()),
+            "partSHA256": digest(cases[CLEAR_263_PART])}
 
 
 def verify_report(path, expected, *, selector=None, files=()):
@@ -312,13 +346,34 @@ def coverage_receipt(raw, required, branches):
 def run_gate(dart, package, output, env, tag, names, required, branches):
     raw = output / f"raw-{tag}-coverage"
     pattern = "^(?:" + "|".join(re.escape(name).replace(r"\ ", " ") for name in names) + ")$"
+    test_file = CLEAR_263_FILE if tag == "clear-263" else "test/selection_build_test.dart"
     command = [dart, "test", "--concurrency=1", "--reporter=json", "--branch-coverage",
-               f"--coverage={raw}", "test/selection_build_test.dart", "--name", pattern]
+               f"--coverage={raw}", test_file, "--name", pattern]
     report = record_command(command, package, env, output, tag, 5 * 60)
     passed = verify_report(report, names)
     measured = coverage_receipt(raw, required, branches)
+    if tag == "clear-263":
+        measured["isolatedBranch"] = verify_clear_263_raw(package, raw)
     (output / f"coverage-{tag}.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
     return {"passed": passed, "requiredPhysicalLines": required, "requiredPhysicalBranches": branches}
+
+
+def verify_clear_263_raw(package, raw):
+    reports = list(raw.rglob("*.vm.json"))
+    require(len(reports) == 1, "expected one raw VM report for the isolated clear test")
+    entries = json.loads(reports[0].read_bytes())["coverage"]
+    filename = "snapshot_windows.dart"
+    items = [entry for entry in entries if entry["source"].replace("\\", "/").endswith("/" + filename)]
+    require(len(items) == 1 and items[0]["source"].replace("\\", "/").endswith(f"/{CLEAR_263_COPY}/{filename}"),
+            "Windows cleanup coverage must come from the bound test copy")
+    positions = items[0]["branchHits"]
+    require(len(positions) % 2 == 0, "invalid raw branch positions for Windows cleanup")
+    hits = [count for line, count in zip(positions[::2], positions[1::2]) if line == 263]
+    require(hits == [1], f"expected one physical hit of Windows cleanup branch 263, found {hits}")
+    require(digest((package / CLEAR_263_COPY / filename).read_bytes())
+            == digest((package / "lib/src/builder" / filename).read_bytes()) == CLEAR_263_LIBRARY[filename],
+            "Windows cleanup source changed during qualification")
+    return {"source": items[0]["source"], "line": 263, "hits": hits[0], "rawSHA256": digest(reports[0].read_bytes())}
 
 
 def run_release(dart, package, output, env, release):
@@ -334,10 +389,10 @@ def run_release(dart, package, output, env, release):
             "selectorSHA256": digest(selector.encode("utf-8"))}
 
 
-def native_test(package, scratch, output, receipt, release, rollback_only):
+def native_test(package, scratch, output, receipt, release, clear_only):
     dart, version = verify_sdk()
     system = "windows" if sys.platform == "win32" else sys.platform
-    selected = suites(system, rollback_only)
+    selected = suites(system, clear_only)
     if system == "linux":
         require(platform.freedesktop_os_release()["VERSION_ID"] == "24.04", "expected Ubuntu 24.04")
     receipt.update(sdk=version, sdkRevision=DART_REVISION, runnerImage=os.environ.get("ImageOS"),
@@ -375,7 +430,7 @@ def native_test(package, scratch, output, receipt, release, rollback_only):
             receipt["suites"][tag] = coverage
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             failures.append(f"{tag}: {error}")
-    if system == "windows" and not rollback_only:
+    if system == "windows" and not clear_only:
         try:
             receipt["windowsRelease"] = run_release(dart, package, output, env, release)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -384,12 +439,14 @@ def native_test(package, scratch, output, receipt, release, rollback_only):
     remaining = sorted(file.name for file in product_temp.iterdir()) if product_temp.exists() else []
     receipt["retainedFixtureDirectories"] = remaining
     receipt["resolvedLockSHA256"] = digest(lock.read_bytes())
-    require(not remaining, f"test fixtures were left behind: {remaining}")
-    require(receipt["resolvedLockSHA256"] == LOCK_SHA, "Dart tests altered the lock")
+    if remaining:
+        failures.append(f"test fixtures were left behind: {remaining}")
+    if receipt["resolvedLockSHA256"] != LOCK_SHA:
+        failures.append("Dart tests altered the lock")
     require(not failures, "\n".join(failures))
     analysis = [dart, "analyze", "--fatal-infos"]
-    if rollback_only:
-        analysis.append("test/selection_build_test.dart")
+    if clear_only:
+        analysis.extend((CLEAR_263_FILE, CLEAR_263_COPY))
     record_command(analysis, package, env, output, "analyze", 4 * 60)
     require(digest(lock.read_bytes()) == LOCK_SHA, "Dart analysis altered the lock")
 
@@ -397,41 +454,37 @@ def native_test(package, scratch, output, receipt, release, rollback_only):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="stage the locked tree without invoking Dart")
-    parser.add_argument("--rollback-248-only", action="store_true", help="qualify the two Windows rollback cases")
+    parser.add_argument("--clear-263-only", action="store_true", help="qualify the one Windows directory cleanup case")
     parser.add_argument("--repo", type=Path, default=os.environ.get("GITHUB_WORKSPACE"))
     parser.add_argument("--base-repo", type=Path, default=os.environ.get("PINNED_DART_BASE_REPO"))
     parser.add_argument("--scratch", type=Path, default=os.environ.get("RUNNER_TEMP"))
     args = parser.parse_args()
     require(args.repo and args.base_repo and args.scratch, "explicit diagnostic, base and scratch paths required")
     root = args.scratch.resolve(strict=True)
-    systems = ("windows",) if args.rollback_248_only else ("linux", "windows")
+    systems = ("windows",) if args.clear_263_only else ("linux", "windows")
     receipt = dict(base=BASE, baseTree=BASE_TREE, productTree=TREE, patchSHA256=PATCH_SHA, lockSHA256=LOCK_SHA,
                    dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES,
-                   expectedTests={system: {name: len(cases) for name, cases, _, _ in suites(system, args.rollback_248_only)}
+                   expectedTests={system: {name: len(cases) for name, cases, _, _ in suites(system, args.clear_263_only)}
                                   for system in systems})
-    if args.rollback_248_only:
-        receipt.update(mode="rollback-248-only", priorFormalWindowsRun=46179442529, priorFormalWindowsArtifact=15277097599)
+    if args.clear_263_only:
+        receipt.update(mode="clear-263-only", priorFormalWindowsRun=46179442529, priorFormalWindowsArtifact=15277097599)
     else:
         receipt["requiredWindowsReleaseTests"] = ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,)
     if not args.verify_only:
         output = root / "dart-snapshot-5fc-evidence"
         output.mkdir()
     try:
-        patch, lock = diagnostic_assets(args.repo, args.verify_only)
+        patch, lock, cases = diagnostic_assets(args.repo, args.verify_only)
         with tempfile.TemporaryDirectory(dir=root, prefix="dl-") as directory:
             scratch = Path(directory)
             package = stage(args.base_repo, scratch, patch, lock)
             release = release_spec(package)
             receipt["windowsReleaseSelectorSHA256"] = digest(release[1].encode("utf-8"))
-            if args.rollback_248_only:
-                tests = (package / "test/selection_build_test.dart").read_text(encoding="utf-8")
-                for name in (ROLLBACK_MISSING, ROLLBACK_CONTROL):
-                    declarations = re.findall(r"\btest\(\s*'" + re.escape(name) + "'", tests)
-                    require(len(declarations) == 1, f"missing or repeated rollback test: {name}")
-                require(re.fullmatch(release[1], ROLLBACK_MISSING) is None,
-                        "the targeted rollback test must stay outside the previously qualified formal selector")
+            if args.clear_263_only:
+                require(re.fullmatch(release[1], CLEAR_263_CASE) is None, "isolated clear test entered the release selector")
+                receipt["isolatedClearLibrary"] = prepare_clear_263(package, cases)
             if not args.verify_only:
-                native_test(package, scratch, output, receipt, release, args.rollback_248_only)
+                native_test(package, scratch, output, receipt, release, args.clear_263_only)
         receipt["scratchRemoved"] = not scratch.exists()
         receipt["status"] = "static-only" if args.verify_only else "passed"
         print(json.dumps(receipt, indent=2))
