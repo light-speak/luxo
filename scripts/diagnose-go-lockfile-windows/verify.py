@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 BASE = "773c6f8be0727663fa0119d072b3a0aa38b2b250"
 BASE_TREE = "be1af85fefce7df4d824fa41595b4c27fece72e3"
 BASE_MERGED_UTC = "2026-11-28T21:20:58Z"
-TREE = "8bd65fe2f1add03ac3d39f1041df7c48266bcfe8"
-PATCH_SHA = "34b1959a2472aab1d78f02e929a73d67f1173415fb63bc18c8177a17026afc3a"
+TREE = "d494b3a099dfc50f1d91b0cb033166e5a34e39d5"
+PATCH_SHA = "3520cbcaa2ce00132e90924291c59d2c4e054a5459738b4cc2a0065173283598"
 BRANCH = "refs/heads/diagnostics/atomic-lockfile-windows"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -52,6 +52,14 @@ REQUIRED_TESTS = {
             "TestRegularFileWindowsAccessRetainsOwnerAndEnforcement",
             "TestWindowsLinkTargetInheritsVolumeForRootRelativePath",
             "TestWindowsOpenExistingRejectsNonRegularMetadata",
+            "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles",
+            "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/first",
+            "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/existing",
+            "TestWindowsStageRejectsFileHandleWithoutReadControl",
+            "TestWindowsReplacePreservesNativeSymlinkTargets",
+            "TestWindowsReplacePreservesNativeSymlinkTargets/relative",
+            "TestWindowsReplacePreservesNativeSymlinkTargets/absolute",
+            "TestWindowsReplacePreservesNativeSymlinkCycleError",
         },
         PACKAGES[1]: COMMON_LOCKFILE_TESTS,
     },
@@ -59,7 +67,20 @@ REQUIRED_TESTS = {
 COMMON_PUBLICATION_BLOCKS = ("116.4,117.1", "124.3,125.1", "127.3,128.1", "150.3,151.1")
 REQUIRED_PUBLICATION_BLOCKS = {
     "linux": COMMON_PUBLICATION_BLOCKS + ("181.4,182.1",),
-    "windows": COMMON_PUBLICATION_BLOCKS + ("204.3,205.1",),
+    "windows": COMMON_PUBLICATION_BLOCKS + (
+        "204.3,205.1", "38.4,39.1", "66.3,67.1", "120.3,121.1", "186.3,187.17",
+        "190.3,190.32", "193.2,193.45", "194.3,195.1", "201.3,202.1", "207.2,208.19",
+    ),
+}
+REQUIRED_WINDOWS_ACCESS_BLOCKS = (
+    "29.3,30.1", "49.3,50.1", "89.3,89.47", "90.4,91.1", "92.3,92.80", "100.3,101.1",
+)
+MULTI_STATEMENT_BLOCKS = {("filepublish.go", "186.3,187.17"): 2, ("filepublish.go", "207.2,208.19"): 2}
+PREVIOUS_DUAL_NATIVE = {
+    "run": 46192923958, "attempt": 1, "diagnostic": "2e9937465d971accc045cdc41bd5a3f4101c8575",
+    "tree": "8bd65fe2f1add03ac3d39f1041df7c48266bcfe8",
+    "linux": {"artifact": 15282149188, "artifactSHA256": "830f6a90c5917eb01efc41e95ce72d20c5defeb1fa12735294013b0618420633"},
+    "windows": {"artifact": 15282047853, "artifactSHA256": "b2ffc5c7514974578acb72371224f87decf3cdccd170db18e44bcbdda02b3975"},
 }
 PREVIOUS_WINDOWS = {
     "run": 46168105712, "attempt": 1, "artifact": 15272511277,
@@ -101,7 +122,8 @@ def bind(source, scratch):
     require(not git(source, "diff", "--name-only"), "working source differs")
     return {"base": BASE, "baseTree": BASE_TREE, "baseMergedUTC": BASE_MERGED_UTC,
             "tree": TREE, "patchSHA256": PATCH_SHA, "changedPaths": paths,
-            "previousWindows": PREVIOUS_WINDOWS, "localDarwinVerification": DARWIN}
+            "previousWindows": PREVIOUS_WINDOWS, "previousDualNative": PREVIOUS_DUAL_NATIVE,
+            "localDarwinVerification": DARWIN}
 
 
 def verify_results(raw, target):
@@ -111,11 +133,12 @@ def verify_results(raw, target):
     for package, required in REQUIRED_TESTS[target].items():
         selected = [event for event in events if event.get("Package") == IMPORT + package]
         passed = {event["Test"] for event in selected if event["Action"] == "pass" and "Test" in event}
+        skipped = {event["Test"] for event in selected if event["Action"] == "skip" and "Test" in event}
         require(required <= passed, f"{package} missing required tests: {sorted(required - passed)}")
+        require(not required & skipped, f"{package} skipped required tests: {sorted(required & skipped)}")
         require(sum(event["Action"] == "pass" and "Test" not in event for event in selected) == 1,
                 f"{package} missing unique package pass")
-        summaries[package] = {"passed": len(passed), "required": sorted(required),
-                              "skipped": sorted(event["Test"] for event in selected if event["Action"] == "skip" and "Test" in event)}
+        summaries[package] = {"passed": len(passed), "required": sorted(required), "skipped": sorted(skipped)}
     return summaries
 
 
@@ -125,13 +148,20 @@ def verify_coverage(coverage, mode, target):
     for package in PACKAGES:
         prefix = IMPORT + package + "/"
         require(any(row.startswith(prefix) for row in lines[1:]), f"missing profile for {package}")
-    prefix = IMPORT + PACKAGES[0] + "/filepublish.go:"
     required = REQUIRED_PUBLICATION_BLOCKS[target]
-    for block in required:
-        rows = [row.split() for row in lines[1:] if row.startswith(prefix + block + " ")]
-        require(len(rows) == 1 and len(rows[0]) == 3 and rows[0][1] == "1" and int(rows[0][2]) > 0,
-                f"required publication block not covered: {block}")
+    verify_blocks(lines[1:], "filepublish.go", required)
+    if target == "windows":
+        verify_blocks(lines[1:], "access_windows.go", REQUIRED_WINDOWS_ACCESS_BLOCKS)
     return required
+
+
+def verify_blocks(lines, filename, required):
+    prefix = IMPORT + PACKAGES[0] + "/" + filename + ":"
+    for block in required:
+        rows = [row.split() for row in lines if row.startswith(prefix + block + " ")]
+        statements = MULTI_STATEMENT_BLOCKS.get((filename, block), 1)
+        require(len(rows) == 1 and len(rows[0]) == 3 and rows[0][1] == str(statements) and int(rows[0][2]) > 0,
+                f"required publication block not covered: {filename}:{block}")
 
 
 def verify_native(source, report, scratch, receipt, target):
@@ -176,8 +206,10 @@ def verify_native(source, report, scratch, receipt, target):
     with (report / "functions.txt").open("wb") as output:
         subprocess.run(["go", "tool", "cover", "-func=" + str(coverage)], cwd=source,
                        env=env, stdout=output, check=True, timeout=30)
-    report_json(report / "passed.json", {"packages": summaries, "coverageMode": mode,
-                                        "requiredFilepublishBlocks": required_blocks})
+    passed = {"packages": summaries, "coverageMode": mode, "requiredFilepublishBlocks": required_blocks}
+    if target == "windows":
+        passed["requiredWindowsAccessBlocks"] = REQUIRED_WINDOWS_ACCESS_BLOCKS
+    report_json(report / "passed.json", passed)
     print(f"{target} amd64 verified both packages at {TREE}.")
 
 

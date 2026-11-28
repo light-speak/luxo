@@ -1,4 +1,4 @@
-name: Native Linux and Windows lockfile publication verification
+name: Native Windows lockfile publication verification
 
 on:
   push:
@@ -16,9 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: linux
-            runner: ubuntu-24.04
-            python: python3
           - target: windows
             runner: windows-latest
             python: python
