@@ -28,6 +28,10 @@ const (
 	pgDurationSourceSHA     = "7031d417acd72838433daa1d1d19dcd920e602af5a84153521516e54b3fbb810"
 	pgDurationProjectionSHA = "549c6791300094dbf71c0c220bbd6a1bd86b6d0c1e7c7b7da97b90506ae2b322"
 
+	apiStreamSourceReleaseFilename      = "stream_prepare_bench_test.go"
+	apiStreamSourceReleaseSourceSHA     = "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c"
+	apiStreamSourceReleaseProjectionSHA = "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62"
+
 	compactBenchmarkFingerprint = "\n" + benchlayout.APIStaticValueParamsProfile + "-overlay-v1 " +
 		staticValueFixtureName + "=" + staticValueProjectionSHA + " " + staticValueSourceSHA + " " +
 		staticRequestFixtureName + "=" + staticRequestProjectionSHA + " " + staticRequestSourceSHA + " " +
@@ -35,7 +39,9 @@ const (
 		"\n" + benchlayout.RPCFrameReuseProfile + "-overlay-v1 " +
 		rpcPreparedFrameFilename + "=" + rpcFrameReuseProjectionSHA + " " + rpcPreparedFrameSourceSHA +
 		"\n" + benchlayout.PGDurationWriteRejectProfile + "-overlay-v1 " +
-		pgDurationFixtureName + "=" + pgDurationProjectionSHA + " " + pgDurationSourceSHA
+		pgDurationFixtureName + "=" + pgDurationProjectionSHA + " " + pgDurationSourceSHA +
+		"\n" + benchlayout.APIStreamSourceReleaseProfile + "-overlay-v1 " +
+		apiStreamSourceReleaseFilename + "=" + apiStreamSourceReleaseProjectionSHA + " " + apiStreamSourceReleaseSourceSHA
 )
 
 var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
@@ -55,6 +61,10 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 		{name: pgDurationFixtureName, sourceSHA: pgDurationSourceSHA, projectionSHA: pgDurationProjectionSHA,
 			imports:   []string{`"errors"`, `"testing"`, `"time"`, `"github.com/shopspring/decimal"`},
 			functions: []string{benchlayout.PGDurationWriteReject}},
+	},
+	benchlayout.APIStreamSourceReleaseProfile: {
+		{name: apiStreamSourceReleaseFilename, sourceSHA: apiStreamSourceReleaseSourceSHA, projectionSHA: apiStreamSourceReleaseProjectionSHA,
+			imports: []string{`"fmt"`, `"testing"`}, functions: []string{benchlayout.APIStreamSourceReleaseBenchmark}},
 	},
 }
 
