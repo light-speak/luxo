@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 BASE = "793229ebde5f914df5e421cb5be6e6b9a5ee4345"
 PARENT_CHAIN = (
+    "4a329846b7d57ff0d127ade5c9a3f981418489ab",
     "51d21553ba71a75a2ea13f5e22c37a040d470559",
     "dcb827bbdee6e12efe3ff0753f0a307012464769",
     "7d61367bf79fc2828133c6085bb5f1fb0f1055dd",
@@ -86,9 +87,11 @@ ROLLBACK_MISSING = "snapshot rollback accepts a temporary file already removed"
 HANDLE_ERROR_FILE = "test/owned_ntfs_handle_errors_test.dart"
 HANDLE_ERROR_PART = "native_handle_errors.part.dart"
 HANDLE_ERROR_COPY = "test/native_handle_errors"
+# The locked collector adds VM hits that map to the same line. These exact
+# position counts were observed with one successful test in native run 46184574576.
 HANDLE_ERROR_CASES = {
-    "enumerate-296": ("directory enumeration reports the OS error for an owned regular file", (296,), ()),
-    "flush-405": ("flush preserves access denied from an owned read-only file handle", (406,), (405,)),
+    "enumerate-296": ("directory enumeration reports the OS error for an owned regular file", {296: 2}, {}),
+    "flush-405": ("flush preserves access denied from an owned read-only file handle", {406: 4}, {405: 1}),
 }
 ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS, ROLLBACK_MISSING)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
@@ -100,7 +103,7 @@ def suites(system, handle_errors_only=False):
     require(system in ("linux", "windows"), f"unexpected runner platform: {system}")
     if handle_errors_only:
         require(system == "windows", "owned handle qualification requires Windows")
-        return tuple((tag, (name,), {"snapshot_windows.dart": lines}, {"snapshot_windows.dart": branches})
+        return tuple((tag, (name,), {"snapshot_windows.dart": tuple(lines)}, {"snapshot_windows.dart": tuple(branches)})
                      for tag, (name, lines, branches) in HANDLE_ERROR_CASES.items())
     selection_lines = {
         "selection_build.dart": (27, 166, 182),
@@ -162,7 +165,6 @@ def diagnostic_assets(repo, offline):
         expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", *payload)}
         require(set(paths) == expected, "unexpected files in the diagnostic branch")
         appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py"}
-        appended.update(f"A\t{FIXTURE}/{name}" for name in HANDLE_ERROR_ASSETS)
         relative = set(git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[0], head, "--").decode().splitlines())
         require(relative == appended, "unexpected scope in the coverage append")
         assets = {name: git(repo, "show", f"{head}:{FIXTURE}/{name}") for name in payload}
@@ -384,10 +386,10 @@ def verify_handle_error_raw(package, raw, tag):
     for metric, required in (("hits", lines), ("branchHits", branches)):
         positions = items[0][metric]
         require(len(positions) % 2 == 0, f"invalid raw {metric} positions for Windows handle failure")
-        for position in required:
+        for position, expected in required.items():
             hits = [count for line, count in zip(positions[::2], positions[1::2]) if line == position]
-            require(hits == [1], f"expected one {metric} at {filename}:{position}, found {hits}")
-        certified[metric] = dict.fromkeys(required, 1)
+            require(hits == [expected], f"expected {expected} {metric} at {filename}:{position}, found {hits}")
+        certified[metric] = required
     return {"source": items[0]["source"], "positions": certified, "rawSHA256": digest(document)}
 
 
