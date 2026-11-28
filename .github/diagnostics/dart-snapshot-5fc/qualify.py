@@ -16,8 +16,9 @@ import sys
 from zipfile import ZipFile
 
 
-BASE = "793229ebde5f914df5e421cb5be6e6b9a5ee4345"
+BASE = "7f0081dd69fb625de0b00db783315599dc78ca22"
 PARENT_CHAIN = (
+    "10b3b0b44c6b21bc9e1c9b066fdee02dcb04bd09",
     "c33d63aa0bd378a2cd15d0a5f0ec056f65900fd8",
     "4a329846b7d57ff0d127ade5c9a3f981418489ab",
     "51d21553ba71a75a2ea13f5e22c37a040d470559",
@@ -30,27 +31,28 @@ PARENT_CHAIN = (
     "5fc47e2a77a5a964e945dc6867ddb7061ce9e9fd",
 )
 BRANCH = "refs/heads/diagnostics/dart-snapshot-5fc"
-BASE_TREE = "d0a7f934f8e481742e93cdb23e17060e6f9f21a7"
-TREE = "1149e040d6e8cde942071b85d73e8a2668fdaf94"
-DART_TREE = "2320f6fd7fc877b24c0cfef44e1335f4b5e4789f"
-PATCH_SHA = "2615ae736695911975e1ad1aba02e8b665dfb9870cdc7a45c42222d4a58c53cc"
+BASE_TREE = "3dec72f0d356c170d87e48c52780baeb9ad429e3"
+TREE = "b545ef93d8d6d5fd22dad8a69163cc8663aeaba3"
+DART_TREE = "b4341e2f701cc1e18dc4e8a70fe6b34dd68f131c"
+PATCH_SHA = "d0398a3ac2f767a40428dc1b935723a294eb310eacbe9bdd427d7542f48c8334"
 LOCK_SHA = "0d107eca2444e58cd48cb37abc48bf7115ed04f5101e6ba753ab13dea7e3f8bc"
 PUBSPEC_SHA = "294368c6b2cc61a62c83880cdca56d1137de356ef9a7682a6396d4fcce9dc5f9"
 DART_REVISION = "b530c21f7de367b94fb04787bfed9d8e989d75e8"
 FIXTURE = ".github/diagnostics/dart-snapshot-5fc"
 WORKFLOW = ".github/workflows/dart-snapshot-5fc-native.yml"
 PRODUCT_FILES = {
-    ".github/workflows/dart-release-windows.yml": "d0b83567fa5876b7a46c4f0c1484e211d04e9d527039abd896140c97bea53450",
+    ".github/workflows/dart-release-windows.yml": "51268bed20c46490008819f9d3a6d338ef28b8aa722e2bb3be9f4f2b87973d57",
     "packages/dart/bin/build.dart": "b86ae7d79cd288b03575ae513eaaac0649325c13ebc4bc78ff50d329a097d997",
     "packages/dart/bin/flutter.dart": "050468180d1d143d8b43a4a676c052fd02b2f8fabe10f8e5bbef393ab0360add",
-    "packages/dart/lib/src/builder/artifact_publish.dart": "b3b9e8ff30fdc4358760a974a71b6886af8b1a67611e28e9bed80fbac8751979",
+    "packages/dart/lib/src/builder/artifact_publish.dart": "9e530f0bf67b0b923887066641f549e9b93250731ce1570e0a7dc45276d240a6",
     "packages/dart/lib/src/builder/selection_build.dart": "05d4c526c338b4d07b5639f677ed2da946db012aea0fa13691d043b0a968de4c",
-    "packages/dart/lib/src/builder/snapshot_directory.dart": "1722c2625c19828037f8195706cffb7aaf33599dc4029c502859de7a9ceee68c",
-    "packages/dart/lib/src/builder/snapshot_posix.dart": "cfd3af930ae1e7dd4f7aad36d8da0719d6444b6b5383402efff40558e7413e34",
-    "packages/dart/lib/src/builder/snapshot_topology.dart": "30f6b1bcc2a57f73e87b6016be952252e5a0ab5b22881b16b95b718dbcf1b882",
-    "packages/dart/lib/src/builder/snapshot_windows.dart": "a76f85b6abdc7215ea14fa32bbd85831213a05ed55fbfa14d48c412f8055b0b7",
+    "packages/dart/lib/src/builder/snapshot_directory.dart": "821b414d5ad31cbef15dce1734de0e834278731311aad4850319deb8bdfcb0f8",
+    "packages/dart/lib/src/builder/snapshot_names.dart": "037653ab16b3a1d0433a6f25fbcbb15a67ad75ec86410c57131ef4c973bcfd02",
+    "packages/dart/lib/src/builder/snapshot_posix.dart": "4e065be0f4c324e8625e1d353759920c3a293aa60cfc707748962908a6f08ce4",
+    "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365",
+    "packages/dart/lib/src/builder/snapshot_windows.dart": "04bf75aa57f0a28e2beb1a2c0659cb687c20065cd02b432825d5466c2fe5b288",
     "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
-    "packages/dart/test/selection_build_test.dart": "41554d20acd65811c2c09eb55b088fd868769db9ed9a4c5387ec0812f15377fd"
+    "packages/dart/test/selection_build_test.dart": "cfbc7548966365cd32469a8022a53d18e93e300955536587390e2e4d08e86903",
 }
 CLEAR_263_ASSETS = {
     "vanishing_entry.part.dart": "7553491cb12d8afd969181cfa118719e415b3067bfa01c43f1846f96feadc5ba",
@@ -97,9 +99,9 @@ HANDLE_ERROR_CASES = {
 ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS, ROLLBACK_MISSING)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
                  "test/dart_launcher_source_test.dart")
-WINDOWS_RELEASE_COUNT = 79
-# The prior native release report plus the separately verified rollback case.
-WINDOWS_RELEASE_NAMES_SHA = "bd2a75477aa8cfbb2446174ffc394e6363640ab50d68dac6f759cfaaebafb735"
+WINDOWS_RELEASE_COUNT = 85
+# The prior complete native release report plus the owned directory-page tests.
+WINDOWS_RELEASE_NAMES_SHA = "08d870402e572a424b3cb53a9a9d9ae2057b033526fbe6112e65cfd2e9e62db2"
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
@@ -168,7 +170,7 @@ def diagnostic_assets(repo, offline):
         paths = git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[-1], head, "--").decode().splitlines()
         expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", *payload)}
         require(set(paths) == expected, "unexpected files in the diagnostic branch")
-        appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py"}
+        appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py", f"M\t{FIXTURE}/{patch_name}"}
         relative = set(git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[0], head, "--").decode().splitlines())
         require(relative == appended, "unexpected scope in the coverage append")
         assets = {name: git(repo, "show", f"{head}:{FIXTURE}/{name}") for name in payload}
@@ -410,7 +412,9 @@ def run_release(dart, package, output, env, release):
     expected_reports = {name + ".vm.json" for name in files}
     actual_reports = {report.relative_to(raw).as_posix() for report in raw.rglob("*.vm.json")}
     require(actual_reports == expected_reports, f"unexpected Windows release VM reports: {sorted(actual_reports)}")
-    measured = coverage_receipt(raw, {}, {"snapshot_windows.dart": (91, 151, 155, 192, 248, 342, 391)})
+    measured = coverage_receipt(raw, {"snapshot_names.dart": (10, 36, 44, 54, 60, 62)},
+                                {"snapshot_windows.dart": (91, 151, 155, 192, 248, 317, 366),
+                                 "snapshot_names.dart": (35, 43, 52, 56, 59)})
     (output / "coverage-windows-release.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
     return {"status": "passed", "passed": passed, "testFiles": files, "testNamesSHA256": names_sha,
             "selectorSHA256": digest(selector.encode("utf-8"))}

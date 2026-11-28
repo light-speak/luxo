@@ -26,12 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 11
+          fetch-depth: 12
           persist-credentials: false
 
       - uses: actions/checkout@v7
         with:
-          ref: '793229ebde5f914df5e421cb5be6e6b9a5ee4345'
+          ref: '7f0081dd69fb625de0b00db783315599dc78ca22'
           path: .tmp/dart-base
           persist-credentials: false
 
