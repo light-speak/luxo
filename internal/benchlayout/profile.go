@@ -76,6 +76,10 @@ const (
 	SemanticEventEmitsProfile   = "semantic-event-emits"
 	SemanticEventEmitsBenchmark = "BenchmarkCollectEventEmits"
 
+	SemanticScopeLookupProfile           = "semantic-scope-lookup"
+	SemanticScopeLookupBenchmark         = "BenchmarkScopeLookup"
+	SemanticScopeLookupReadOnlyBenchmark = "BenchmarkScopeLookupReadOnly"
+
 	CodegenFindReadProfile   = "codegen-find-read"
 	CodegenFindReadBenchmark = "BenchmarkFindRead"
 
@@ -170,12 +174,7 @@ func ProfileForBenchmark(pkg, name string) string {
 	case CodegenPackage:
 		return codegenBenchmarkProfile(root)
 	case SemanticPackage:
-		switch root {
-		case SemanticEventEmitsBenchmark:
-			return SemanticEventEmitsProfile
-		case SemanticEventSnapshotBenchmark:
-			return SemanticEventSnapshotProfile
-		}
+		return semanticBenchmarkProfile(root)
 	}
 	return DefaultProfile
 }
@@ -188,6 +187,19 @@ func pgBenchmarkProfile(root string) string {
 		return PGDatabaseBindingProfile
 	case PGUniqueAssignmentsBenchmark:
 		return PGUniqueAssignmentsProfile
+	default:
+		return DefaultProfile
+	}
+}
+
+func semanticBenchmarkProfile(root string) string {
+	switch root {
+	case SemanticEventEmitsBenchmark:
+		return SemanticEventEmitsProfile
+	case SemanticEventSnapshotBenchmark:
+		return SemanticEventSnapshotProfile
+	case SemanticScopeLookupBenchmark, SemanticScopeLookupReadOnlyBenchmark:
+		return SemanticScopeLookupProfile
 	default:
 		return DefaultProfile
 	}
@@ -345,7 +357,11 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{CodegenNumericRangeProfile, "^" + CodegenNumericRangeBenchmark + "$"},
 		}
 	case SemanticPackage:
-		return []IsolationSpec{{SemanticEventEmitsProfile, "^" + SemanticEventEmitsBenchmark + "$"}, {SemanticEventSnapshotProfile, "^" + SemanticEventSnapshotBenchmark + "$"}}
+		return []IsolationSpec{
+			{SemanticEventEmitsProfile, "^" + SemanticEventEmitsBenchmark + "$"},
+			{SemanticEventSnapshotProfile, "^" + SemanticEventSnapshotBenchmark + "$"},
+			{SemanticScopeLookupProfile, "^(" + SemanticScopeLookupBenchmark + "|" + SemanticScopeLookupReadOnlyBenchmark + ")$"},
+		}
 	default:
 		return nil
 	}
