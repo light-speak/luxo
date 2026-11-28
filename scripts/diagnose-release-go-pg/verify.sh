@@ -39,15 +39,28 @@ verify_tree() {
 
 native_inputs() {
     require test "${GITHUB_REPOSITORY:-}" = light-speak/luxo
-    require test "${GITHUB_REF:-}" = refs/heads/diagnostics/release-go-pg-main197
+    local ref=refs/heads/diagnostics/release-go-protocol-main197
+    local parent=fc83e00a80b7d6c0810beffeb582d1abdc14d66a
+    local version=1.27.1
+    case "$PRODUCT_PR" in
+        84|143) ;;
+        158) version=1.27.4 ;;
+        185|191)
+            ref=refs/heads/diagnostics/release-go-pg-main197
+            parent="$base"
+            ;;
+        *) return 1 ;;
+    esac
+    require test "${GO_VERSION:-1.27.1}" = "$version"
+    require test "${GITHUB_REF:-}" = "$ref"
     require test "${GITHUB_EVENT_NAME:-}" = push
     require test "${RUNNER_KIND:-}" = github-hosted
     require test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-    require test "$(git show -s --format=%P HEAD)" = "$base"
+    require test "$(git show -s --format=%P HEAD)" = "$parent"
     local remote
     remote=$(git -C "$source_dir" remote get-url origin)
     require test "${remote%.git}" = https://github.com/light-speak/luxo
-    require test "$(go env GOVERSION GOHOSTOS GOHOSTARCH)" = $'go1.27.1\nlinux\namd64'
+    require test "$(go env GOVERSION GOHOSTOS GOHOSTARCH)" = "go$version"$'\nlinux\namd64'
     require test -n "$POSTGRES_ID"
 }
 
@@ -101,6 +114,41 @@ require_pass() {
 scoped_tests() {
     local entry
     case "$PRODUCT_PR" in
+        84)
+            run_test trace -race -count=1 -timeout=10m \
+                -run '^Test(DebugTrace.*|TraceLocalClientResponseAndReuse|MissingTraceIDPreservesRPC)$' \
+                ./pkg/lux/api ./pkg/lux/rpc
+            for entry in TestDebugTraceVersionUsesMatchingByteBudget TestDebugTraceSpanListRejectsTruncatedValues \
+                TestDebugTraceHeaderKeepsCurrentBoundaryAndHistoricalValues TestTraceLocalClientResponseAndReuse \
+                TestMissingTraceIDPreservesRPC; do
+                require require_pass "$report/trace.jsonl" "$entry"
+            done
+            ;;
+        143)
+            run_test readiness -race -count=1 -timeout=15m \
+                -run '^Test((Gateway|LRPC|Pool)Readiness.*|ProbesKeepLivenessIndependentOfDependencies|NATSBusReadiness|NATSQueue(DirectJetStream)?Readiness|RuntimeDependenciesReportsLivePool)$' \
+                ./pkg/lux/luvia ./pkg/lux/rpc ./pkg/lux/pg ./pkg/lux/nats/event ./pkg/lux/nats/queue
+            for entry in TestGatewayReadinessBoundsChecksAndKeepsErrorsPrivate TestLRPCReadinessAtConnectionLimit \
+                TestRuntimeDependenciesReportsLivePool TestNATSBusReadiness TestNATSQueueReadiness \
+                TestNATSQueueDirectJetStreamReadiness; do
+                require require_pass "$report/readiness.jsonl" "$entry"
+            done
+            ;;
+        158)
+            run_test http -race -count=1 -timeout=12m \
+                -run '^Test(PriorKnowledge(HandoffRetainsBufferedFrames|RejectsTLSBeforeHandoff|RejectsUnavailableHandoff)|PrefacedConnPreservesReadResults)$' \
+                ./pkg/lux/h2transport
+            for entry in TestPrefacedConnPreservesReadResults TestPriorKnowledgeHandoffRetainsBufferedFrames; do
+                require require_pass "$report/http.jsonl" "$entry"
+            done
+            require require_pass "$report/root.jsonl" TestPriorKnowledgeHandoffAllocation
+            require require_pass "$report/root.jsonl" TestInitProjectGoMod
+            # The CLI readonly metadata test disables downloads after preparing its consumer.
+            (cd cmd/luxo && go list -mod=readonly -deps .) > "$report/cli-deps.txt"
+            run_test cli-metadata -count=1 -timeout=10m \
+                -run '^TestCLIModuleBuildsWithReadOnlyMetadata$' ./scripts/modulecheck
+            require require_pass "$report/cli-metadata.jsonl" TestCLIModuleBuildsWithReadOnlyMetadata
+            ;;
         185)
             for entry in TestDecimalMigrationPreservesPrecisionAndScale TestDecimalMigrationRepairsAnExistingPrecisionOnlyColumn \
                 TestDecimalMigrationRejectsInvalidColumnArguments TestDirectiveDecimalRejectsInvalidParameters; do
@@ -137,7 +185,7 @@ verify() {
     cd "$source_dir"
     sh scripts/setup-modules.sh .
     export GOWORK="$source_dir/go.work"
-    go env -json GOVERSION GOHOSTOS GOHOSTARCH GOOS GOARCH CGO_ENABLED GOWORK > "$report/go-env.json"
+    go env -json GOVERSION GOHOSTOS GOHOSTARCH GOOS GOARCH CGO_ENABLED GOWORK GOMODCACHE GOCACHE > "$report/go-env.json"
     run_test root -p=1 -cover -coverprofile="$report/root.cover" -count=1 -timeout=75m ./pkg/...
     go tool cover -func="$report/root.cover" > "$report/root-coverage.txt"
     tail -1 "$report/root-coverage.txt"
@@ -172,6 +220,7 @@ cleanup() {
         rm -f -- "$source_dir/go.work" "$source_dir/go.work.sum"
     fi
     rm -rf -- "$scratch"
+    require test ! -e "$scratch"
     if [[ -s "$report/docker-before.txt" ]]; then
         for interval in {1..12}; do
             resources > "$report/docker-after.txt"
