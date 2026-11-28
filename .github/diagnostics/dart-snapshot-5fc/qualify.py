@@ -16,22 +16,24 @@ import sys
 from zipfile import ZipFile
 
 
-BASE = "5fc47e2a77a5a964e945dc6867ddb7061ce9e9fd"
-PARENT = "321f5268f195f6b3fefed5780d2e79a66d5ddb4c"
-PREVIOUS = "52ac87397267602b56cacd926c3370e9cc73bdbc"
+BASE = "854e5d3459c3ace3a324038fd52e1f836682117d"
+PARENT = "53775b0ae72985c671cb7565aec16d6380280a93"
+PREVIOUS = "321f5268f195f6b3fefed5780d2e79a66d5ddb4c"
+PRIOR = "52ac87397267602b56cacd926c3370e9cc73bdbc"
+DIAGNOSTIC_BASE = "5fc47e2a77a5a964e945dc6867ddb7061ce9e9fd"
 ORIGINAL = "4247c57406c05ae0b69c4fa44f96396fb1d0f18d"
 BRANCH = "refs/heads/diagnostics/dart-snapshot-5fc"
-BASE_TREE = "41ee4dd6f070fac672dbfb0450ad203fd60ed3fd"
-TREE = "51d99cf4d2be82ec08dd39fd91b4f1bce6a8671c"
-DART_TREE = "af619c494f7c8a5e760b1dfd122f1d0b49c791f1"
-PATCH_SHA = "2b373410fdc7bd3697a9dc7e1d075824c9cac4425dbf7740ed8edcac8c5d1545"
+BASE_TREE = "bfd9938e5122d288f88575b1c86962dfd1bab3ab"
+TREE = "997034fc157f8d25aee4127754e9662120e2fe50"
+DART_TREE = "6538545e04c6000dde2ec88bc535952f383f5281"
+PATCH_SHA = "0676f8375b1fdab0a46c4094b99aab2c9a5ff439d590e44ce304f73d27720f93"
 LOCK_SHA = "0d107eca2444e58cd48cb37abc48bf7115ed04f5101e6ba753ab13dea7e3f8bc"
 PUBSPEC_SHA = "294368c6b2cc61a62c83880cdca56d1137de356ef9a7682a6396d4fcce9dc5f9"
 DART_REVISION = "b530c21f7de367b94fb04787bfed9d8e989d75e8"
 FIXTURE = ".github/diagnostics/dart-snapshot-5fc"
 WORKFLOW = ".github/workflows/dart-snapshot-5fc-native.yml"
 PRODUCT_FILES = {
-    ".github/workflows/dart-release-windows.yml": "ecda9e19c301004239f102c3f3d87188ddb2f0ef50b7422eeb839dfacd3376df",
+    ".github/workflows/dart-release-windows.yml": "cd597041f6736e75ffdb24d3e3108a571d334adc1d8afa1aed0d1fa545f5de81",
     "packages/dart/bin/build.dart": "b86ae7d79cd288b03575ae513eaaac0649325c13ebc4bc78ff50d329a097d997",
     "packages/dart/bin/flutter.dart": "050468180d1d143d8b43a4a676c052fd02b2f8fabe10f8e5bbef393ab0360add",
     "packages/dart/lib/src/builder/artifact_publish.dart": "b3b9e8ff30fdc4358760a974a71b6886af8b1a67611e28e9bed80fbac8751979",
@@ -41,7 +43,7 @@ PRODUCT_FILES = {
     "packages/dart/lib/src/builder/snapshot_topology.dart": "30f6b1bcc2a57f73e87b6016be952252e5a0ab5b22881b16b95b718dbcf1b882",
     "packages/dart/lib/src/builder/snapshot_windows.dart": "a76f85b6abdc7215ea14fa32bbd85831213a05ed55fbfa14d48c412f8055b0b7",
     "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
-    "packages/dart/test/selection_build_test.dart": "f5831d5f2b160a3161671b9540454772eb5be982a9d5cc429a12d430456ff076"
+    "packages/dart/test/selection_build_test.dart": "ed22cb474928ddc4bae4dd681356a0ae2f82aff3f4bcaa35999a1e52afcb1664"
 }
 COMMON = (
     "build close releases an unconsumed prepared output",
@@ -56,6 +58,12 @@ COMPONENT = "build rejects a regular scratch file and can retry"
 UNRESOLVABLE = "an unresolvable Dart path leaves the prior snapshot unchanged"
 READ_ONLY_CLOSE = "snapshot close retries after a Windows read-only file denies deletion"
 SHAPE_RENAME = "snapshot refresh retries a Windows directory rename after its child closes"
+PUBLISH_SHAPE = "snapshot publishes its own staged artifact"
+READ_LOCK = "snapshot refresh retries a Windows read blocked by a byte-range lock"
+SCRATCH_ACCESS = "snapshot prepare retries after Windows denies scratch subdirectories"
+ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS)
+RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
+                 "test/dart_launcher_source_test.dart")
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
@@ -66,16 +74,23 @@ def suites(system):
         "snapshot_directory.dart": (118, 277 if system == "linux" else 243),
     }
     if system == "linux":
-        return (("selection", COMMON, selection_lines), ("split-device", (SPLIT_DEVICE,), {"snapshot_directory.dart": (51,)}))
+        return (("selection", COMMON, selection_lines, {}),
+                ("split-device", (SPLIT_DEVICE,), {"snapshot_directory.dart": (51,)}, {}))
     selection_lines["selection_build.dart"] += (144,)
     return (
-        ("selection", COMMON + (UNRESOLVABLE,), selection_lines),
-        ("junction", (JUNCTION,), {"snapshot_windows.dart": (114,)}),
+        ("selection", COMMON + (UNRESOLVABLE,), selection_lines, {"selection_build.dart": (144,)}),
+        ("junction", (JUNCTION,), {"snapshot_windows.dart": (114,)}, {}),
         ("component-open", (COMPONENT, READ_ONLY_CLOSE), {
             "artifact_publish.dart": (594,),
             "snapshot_windows.dart": (343,),
-        }),
-        ("shape-rename", (SHAPE_RENAME,), {"snapshot_windows.dart": (193,)}),
+        }, {"snapshot_windows.dart": (342,)}),
+        ("shape-rename", (SHAPE_RENAME,), {"snapshot_windows.dart": (193,)}, {"snapshot_windows.dart": (192,)}),
+        ("publish-shape", (PUBLISH_SHAPE,), {"snapshot_windows.dart": (152, 156)},
+         {"snapshot_windows.dart": (151, 155)}),
+        ("read-lock", (READ_LOCK,), {"snapshot_windows.dart": (392, 393, 394)},
+         {"snapshot_windows.dart": (391,)}),
+        ("scratch-access", (SCRATCH_ACCESS,), {"artifact_publish.dart": (594,)},
+         {"snapshot_windows.dart": (91,)}),
     )
 
 
@@ -107,10 +122,11 @@ def diagnostic_assets(repo, offline):
         require(os.environ.get("GITHUB_REF") == BRANCH and os.environ.get("GITHUB_EVENT_NAME") == "push"
                 and head == os.environ.get("GITHUB_SHA") and parent == [head, PARENT]
                 and git(repo, "rev-parse", PARENT + "^").decode().strip() == PREVIOUS
-                and git(repo, "rev-parse", PREVIOUS + "^").decode().strip() == ORIGINAL
-                and git(repo, "rev-parse", ORIGINAL + "^").decode().strip() == BASE,
+                and git(repo, "rev-parse", PREVIOUS + "^").decode().strip() == PRIOR
+                and git(repo, "rev-parse", PRIOR + "^").decode().strip() == ORIGINAL
+                and git(repo, "rev-parse", ORIGINAL + "^").decode().strip() == DIAGNOSTIC_BASE,
                 "expected one diagnostic append to the pinned qualification")
-        paths = git(repo, "diff", "--no-renames", "--name-status", BASE, head, "--").decode().splitlines()
+        paths = git(repo, "diff", "--no-renames", "--name-status", DIAGNOSTIC_BASE, head, "--").decode().splitlines()
         expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", patch_name, "pubspec.lock")}
         require(set(paths) == expected, "the diagnostic branch must contain only its four new files")
         appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py", f"M\t{FIXTURE}/{patch_name}"}
@@ -121,6 +137,7 @@ def diagnostic_assets(repo, offline):
 
 
 def stage(repo, scratch, patch, lock):
+    require(git(repo, "rev-parse", "HEAD").decode().strip() == BASE, "pinned base checkout differs")
     require(git(repo, "rev-parse", BASE + "^{tree}").decode().strip() == BASE_TREE, "pinned base tree mismatch")
     require(digest(patch) == PATCH_SHA and digest(lock) == LOCK_SHA, "diagnostic patch or lock digest mismatch")
     data = scratch / "product.patch"
@@ -152,12 +169,26 @@ def stage(repo, scratch, patch, lock):
     return package
 
 
-def verify_report(path, expected):
+def release_spec(package):
+    workflow = (package.parents[1] / ".github/workflows/dart-release-windows.yml").read_text(encoding="utf-8")
+    command = re.search(r"^ +dart test --concurrency=1 --reporter expanded ([^\n]+)\n +--name '([^'\n]+)'$", workflow, re.M)
+    require(command is not None, "cannot find the Windows release test command")
+    files, selector = tuple(command[1].split()), command[2]
+    require(files == RELEASE_FILES, "unexpected set of Windows release test files")
+    for name in ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,):
+        require(re.fullmatch(selector, name), f"Windows release selector omits {name}")
+    return files, selector
+
+
+def verify_report(path, expected, *, selector=None, files=()):
     starts = {}
     passed = []
     done = []
+    tested_files = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
+        if row["type"] == "suite":
+            tested_files.add(row["suite"]["path"].replace("\\", "/"))
         if row["type"] == "testStart":
             starts[row["test"]["id"]] = row["test"]["name"]
         if row["type"] == "testDone" and not row["hidden"]:
@@ -166,8 +197,13 @@ def verify_report(path, expected):
             passed.append(name)
         if row["type"] == "done":
             done.append(row["success"])
-    require(done == [True] and sorted(passed) == sorted(expected),
-            f"incomplete test run: expected {sorted(expected)}, observed {sorted(passed)}")
+    if selector is None:
+        matched = sorted(passed) == sorted(expected)
+    else:
+        matched = set(expected).issubset(passed) and len(set(passed)) == len(passed) and all(
+            re.fullmatch(selector, name) for name in passed)
+        require(tested_files == set(files), f"incomplete Windows release test files: {sorted(tested_files)}")
+    require(done == [True] and matched, f"incomplete test run: expected {sorted(expected)}, observed {sorted(passed)}")
     return sorted(passed)
 
 
@@ -234,7 +270,7 @@ def split_device_fixture(root):
         project.rmdir()
 
 
-def coverage_receipt(raw, required):
+def coverage_receipt(raw, required, branches):
     reports = sorted(raw.rglob("*.vm.json"))
     require(reports, "native Dart selection did not export VM coverage")
     names = tuple(Path(path).name for path in PRODUCT_FILES if "/lib/src/builder/" in path)
@@ -249,29 +285,40 @@ def coverage_receipt(raw, required):
                 require(len(positions) % 2 == 0, f"invalid coverage positions for {name}")
                 for line, hits in zip(positions[::2], positions[1::2]):
                     tally[line] = tally.get(line, 0) + hits
-    for name, lines in required.items():
-        for line in lines:
-            require(counts[name]["hits"].get(line, 0) > 0, f"unexecuted native statement: {name}:{line}")
+    for metric, expected in (("hits", required), ("branchHits", branches)):
+        for name, lines in expected.items():
+            for line in lines:
+                require(counts[name][metric].get(line, 0) > 0, f"unexecuted native {metric}: {name}:{line}")
     return {"sources": counts, "rawReportCount": len(reports),
             "scope": "Selected Dart VM statement and branch positions; compiler subprocesses are verified by test events."}
 
 
-def run_gate(dart, package, output, env, tag, names, required):
+def run_gate(dart, package, output, env, tag, names, required, branches):
     raw = output / f"raw-{tag}-coverage"
     pattern = "^(?:" + "|".join(re.escape(name).replace(r"\ ", " ") for name in names) + ")$"
     command = [dart, "test", "--concurrency=1", "--reporter=json", "--branch-coverage",
                f"--coverage={raw}", "test/selection_build_test.dart", "--name", pattern]
     report = record_command(command, package, env, output, tag, 5 * 60)
     passed = verify_report(report, names)
-    measured = coverage_receipt(raw, required)
-    if tag == "shape-rename":
-        branch = measured["sources"]["snapshot_windows.dart"]["branchHits"].get(192, 0)
-        require(branch > 0, "unexecuted native branch: snapshot_windows.dart:192")
+    measured = coverage_receipt(raw, required, branches)
     (output / f"coverage-{tag}.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
-    return {"passed": passed, "requiredPhysicalLines": required}
+    return {"passed": passed, "requiredPhysicalLines": required, "requiredPhysicalBranches": branches}
 
 
-def native_test(package, scratch, output, receipt):
+def run_release(dart, package, output, env, release):
+    files, selector = release
+    raw = output / "raw-windows-release-coverage"
+    command = [dart, "test", "--concurrency=1", "--reporter=json", "--branch-coverage",
+               f"--coverage={raw}", *files, "--name", selector]
+    report = record_command(command, package, env, output, "windows-release", 10 * 60)
+    passed = verify_report(report, ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,), selector=selector, files=files)
+    measured = coverage_receipt(raw, {}, {"snapshot_windows.dart": (91, 151, 155, 192, 342, 391)})
+    (output / "coverage-windows-release.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
+    return {"status": "passed", "passed": passed, "testFiles": files,
+            "selectorSHA256": digest(selector.encode("utf-8"))}
+
+
+def native_test(package, scratch, output, receipt, release):
     dart, version = verify_sdk()
     system = "windows" if sys.platform == "win32" else sys.platform
     selected = suites(system)
@@ -288,7 +335,7 @@ def native_test(package, scratch, output, receipt):
              "[System.IO.DriveInfo]::new($env:LUXO_TEST_VOLUME).DriveFormat"],
             package, env | {"LUXO_TEST_VOLUME": package.anchor}, output, "fixture-volume", 30,
         ).read_text(encoding="utf-8").strip()
-        require(volume == "NTFS", f"native rename witness needs local NTFS, got {volume}")
+        require(volume == "NTFS", f"Windows snapshot qualification needs local NTFS, got {volume}")
         receipt["fixtureFilesystem"] = volume
     record_command([dart, "pub", "get", "--enforce-lockfile"], package, env, output, "locked-pub-get", 5 * 60)
     lock = package / "pubspec.lock"
@@ -296,22 +343,28 @@ def native_test(package, scratch, output, receipt):
     failures = []
     product_temp = package.parents[1] / ".tmp"
     product_temp.mkdir()
-    for tag, names, required in selected:
+    for tag, names, required, branches in selected:
         try:
             if tag == "split-device":
                 with split_device_fixture(product_temp) as fixture:
                     before = split_device_identity(product_temp, fixture)
-                    coverage = run_gate(dart, package, output, env | {FIXTURE_ENV: str(fixture)}, tag, names, required)
+                    coverage = run_gate(dart, package, output, env | {FIXTURE_ENV: str(fixture)}, tag, names, required, branches)
                     after = split_device_identity(product_temp, fixture)
                     require(after == before, "owned split-device fixture identity changed")
                 coverage["splitDeviceIdentity"] = after
                 coverage["ownedMountRemoved"] = not fixture.exists()
                 require(coverage["ownedMountRemoved"], "owned split-device mount left materialized")
             else:
-                coverage = run_gate(dart, package, output, env, tag, names, required)
+                coverage = run_gate(dart, package, output, env, tag, names, required, branches)
             receipt["suites"][tag] = coverage
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             failures.append(f"{tag}: {error}")
+    if system == "windows":
+        try:
+            receipt["windowsRelease"] = run_release(dart, package, output, env, release)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            receipt["windowsRelease"] = {"status": "failed", "failure": str(error)}
+            failures.append(f"windows-release: {error}")
     remaining = sorted(file.name for file in product_temp.iterdir()) if product_temp.exists() else []
     receipt["retainedFixtureDirectories"] = remaining
     receipt["resolvedLockSHA256"] = digest(lock.read_bytes())
@@ -326,14 +379,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="stage the locked tree without invoking Dart")
     parser.add_argument("--repo", type=Path, default=os.environ.get("GITHUB_WORKSPACE"))
+    parser.add_argument("--base-repo", type=Path, default=os.environ.get("PINNED_DART_BASE_REPO"))
     parser.add_argument("--scratch", type=Path, default=os.environ.get("RUNNER_TEMP"))
     args = parser.parse_args()
-    require(args.repo and args.scratch, "explicit repository and scratch paths required")
+    require(args.repo and args.base_repo and args.scratch, "explicit diagnostic, base and scratch paths required")
     root = args.scratch.resolve(strict=True)
     receipt = dict(base=BASE, baseTree=BASE_TREE, productTree=TREE, patchSHA256=PATCH_SHA, lockSHA256=LOCK_SHA,
                    dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES,
-                   expectedTests={system: {name: len(cases) for name, cases, _ in suites(system)}
-                                  for system in ("linux", "windows")})
+                   expectedTests={system: {name: len(cases) for name, cases, _, _ in suites(system)}
+                                  for system in ("linux", "windows")},
+                   requiredWindowsReleaseTests=ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,))
     if not args.verify_only:
         output = root / "dart-snapshot-5fc-evidence"
         output.mkdir()
@@ -341,9 +396,11 @@ def main():
         patch, lock = diagnostic_assets(args.repo, args.verify_only)
         with tempfile.TemporaryDirectory(dir=root, prefix="dl-") as directory:
             scratch = Path(directory)
-            package = stage(args.repo, scratch, patch, lock)
+            package = stage(args.base_repo, scratch, patch, lock)
+            release = release_spec(package)
+            receipt["windowsReleaseSelectorSHA256"] = digest(release[1].encode("utf-8"))
             if not args.verify_only:
-                native_test(package, scratch, output, receipt)
+                native_test(package, scratch, output, receipt, release)
         receipt["scratchRemoved"] = not scratch.exists()
         receipt["status"] = "static-only" if args.verify_only else "passed"
         print(json.dumps(receipt, indent=2))

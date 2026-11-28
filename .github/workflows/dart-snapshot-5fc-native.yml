@@ -26,7 +26,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 5
+          fetch-depth: 6
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: '854e5d3459c3ace3a324038fd52e1f836682117d'
+          path: .tmp/dart-base
           persist-credentials: false
 
       - uses: dart-lang/setup-dart@v1
@@ -36,6 +42,7 @@ jobs:
       - name: Verify reachable snapshot recovery boundaries
         env:
           EXPECTED_DART_ABI: ${{ matrix.dart_abi }}
+          PINNED_DART_BASE_REPO: ${{ github.workspace }}/.tmp/dart-base
           PYTHONUTF8: '1'
           DART_SUPPRESS_ANALYTICS: 'true'
         run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify.py
