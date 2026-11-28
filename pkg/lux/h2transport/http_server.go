@@ -40,14 +40,18 @@ func (s *Server) ConfigureHTTPServer(server *http.Server) error {
 			_ = s.ServeConn(ctx, conn)
 		},
 	}
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "PRI" || r.RequestURI != "*" || r.Proto != "HTTP/2.0" {
-			s.handler.ServeHTTP(w, r)
-			return
-		}
-		s.servePriorKnowledge(w, r)
-	})
+	server.Handler = httpProtocolHandler{server: s}
 	return nil
+}
+
+type httpProtocolHandler struct{ server *Server }
+
+func (h httpProtocolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "PRI" || r.RequestURI != "*" || r.Proto != "HTTP/2.0" {
+		h.server.handler.ServeHTTP(w, r)
+		return
+	}
+	h.server.servePriorKnowledge(w, r)
 }
 
 func (s *Server) servePriorKnowledge(w http.ResponseWriter, r *http.Request) {
