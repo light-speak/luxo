@@ -100,6 +100,97 @@ func TestPairedBenchmarkProfilesRequireTheirExactInventories(t *testing.T) {
 	}
 }
 
+func TestPGAdapterProfilesRequireExactInventories(t *testing.T) {
+	const pkg, sibling = "pkg/lux/pg", "BenchmarkBoundDatabaseQuery"
+	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
+	for _, tc := range []struct {
+		profile, root string
+		leaves        []string
+	}{
+		{"pg-database-binding", "BenchmarkDatabaseBinding",
+			[]string{"Empty", "Plain1", "Plain4", "Plain128", "Decimal", "Duration", "Pointer", "Null",
+				"NamedDuration", "List1", "List128", "ListPointer128"}},
+		{"pg-builder-unique-assignments", "BenchmarkBuilderUniqueAssignments",
+			[]string{"create/1/legacy", "create/1/rejected-scan", "create/16/legacy", "create/16/rejected-scan",
+				"create/128/legacy", "create/128/rejected-scan", "update/1/legacy", "update/1/rejected-scan",
+				"update/16/legacy", "update/16/rejected-scan", "update/128/legacy", "update/128/rejected-scan"}},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			var body strings.Builder
+			for _, leaf := range tc.leaves {
+				body.WriteString(tc.root + "/" + leaf + measurement)
+			}
+			full := body.String()
+			first := tc.root + "/" + tc.leaves[0] + measurement
+			missing := strings.TrimPrefix(full, first)
+			renamed := tc.root + "/unexpected" + measurement + missing
+			extra := full + tc.root + "/unexpected" + measurement
+			root := benchmarkTempDir(t)
+			ordinary, isolated := root+"/ordinary.log", root+"/isolated.log"
+			args := []string{"--verify-profile-inventory", pkg, tc.profile, ordinary, isolated}
+			for _, check := range []struct {
+				ordinary, isolated string
+				valid              bool
+			}{
+				{full, full, true}, {full, missing, false}, {missing, missing, false},
+				{renamed, renamed, false}, {extra, extra, false}, {full, full + sibling + measurement, false},
+			} {
+				writeFixture(t, ordinary, check.ordinary+sibling+measurement+"PASS\n")
+				writeFixture(t, isolated, check.isolated+"PASS\n")
+				if err := run(args, io.Discard); (err == nil) != check.valid {
+					t.Fatalf("verify profile inventory returned %v, want valid=%t", err, check.valid)
+				}
+			}
+			verifyPairedProfileBatches(t, root, pkg, tc.profile, tc.root, sibling, tc.root+"/"+tc.leaves[0]+"-2")
+		})
+	}
+}
+
+func TestScopeLookupProfileRequiresBothCompleteInventories(t *testing.T) {
+	const pkg, profile = "pkg/semantic", "semantic-scope-lookup"
+	const lookup, readOnly, sibling = "BenchmarkScopeLookup", "BenchmarkScopeLookupReadOnly", "BenchmarkAnalyzeLoopScopes"
+	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
+	var lines strings.Builder
+	for _, name := range []string{lookup, readOnly} {
+		for _, depth := range []string{"depth0", "depth4", "depth32"} {
+			for _, key := range []string{"local", "parent", "missing"} {
+				lines.WriteString(name + "/" + depth + "/" + key + measurement)
+			}
+		}
+	}
+	full := lines.String()
+	first := lookup + "/depth0/local" + measurement
+	missing := strings.TrimPrefix(full, first)
+	unknown := readOnly + "/depth1/local" + measurement
+	onlyLookup, _, _ := strings.Cut(full, readOnly)
+	root := benchmarkTempDir(t)
+	ordinary, isolated := root+"/ordinary.log", root+"/isolated.log"
+	args := []string{"--verify-profile-inventory", pkg, profile, ordinary, isolated}
+	for _, tc := range []struct {
+		name, ordinary, isolated string
+		valid                    bool
+	}{
+		{"complete", full, full, true},
+		{"missing isolated", full, missing, false},
+		{"missing from both", missing, missing, false},
+		{"renamed in both", unknown + missing, unknown + missing, false},
+		{"extra in both", full + unknown, full + unknown, false},
+		{"missing read-only root in both", onlyLookup, onlyLookup, false},
+		{"extra default root", full, full + sibling + measurement, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFixture(t, ordinary, tc.ordinary+sibling+measurement+"PASS\n")
+			writeFixture(t, isolated, tc.isolated+"PASS\n")
+			if err := run(args, io.Discard); (err == nil) != tc.valid {
+				t.Fatalf("profile inventory returned %v, want valid=%t", err, tc.valid)
+			}
+		})
+	}
+	for _, name := range []string{lookup, readOnly} {
+		verifyPairedProfileBatches(t, root, pkg, profile, name, sibling, name+"/depth32/parent-2")
+	}
+}
+
 func verifyPairedProfileBatches(t *testing.T, dir, pkg, profile, root, defaultRoot, leaf string) {
 	t.Helper()
 	groups := []benchGroup{{Package: pkg, Name: root}, {Package: pkg, Name: defaultRoot}}
@@ -457,6 +548,37 @@ func TestLuviaAuthProfileKeepsExactlyTenLeaves(t *testing.T) {
 func TestLuviaAuthPrimaryAndConfirmationStayExclusive(t *testing.T) {
 	verifyExactProfileRouting(t, mergeDestinationPackage, mergeDestinationControl, luviaAuthProfile, luviaAuthRoot,
 		"inherited-other-key/after", "^inherited-other-key$/^after$")
+}
+
+func TestLuviaAuthUpgradeHeadersProfileKeepsExactlyTwelveLeaves(t *testing.T) {
+	rows := []string{
+		"anonymous-http/before", "anonymous-http/current", "bearer-http/before", "bearer-http/current",
+		"anonymous-get/before", "anonymous-get/current", "bearer-get/before", "bearer-get/current",
+		"bearer-ws/before", "bearer-ws/current", "query-ws/before", "query-ws/current",
+	}
+	verifyExactProfileInventory(t, mergeDestinationPackage, mergeDestinationControl, "luvia-auth-upgrade-headers",
+		"BenchmarkAuthUpgradeHeaders", rows, "query-ws/alternate")
+}
+
+func TestLuviaAuthUpgradeHeadersPrimaryAndConfirmationStayExclusive(t *testing.T) {
+	verifyExactProfileRouting(t, mergeDestinationPackage, mergeDestinationControl, "luvia-auth-upgrade-headers",
+		"BenchmarkAuthUpgradeHeaders", "anonymous-get/current", "^anonymous-get$/^current$")
+}
+
+const (
+	luviaLatencyProfile = "luvia-latency-percentiles"
+	luviaLatencyRoot    = "BenchmarkLatencyPercentiles"
+)
+
+func TestLuviaLatencyProfileKeepsExactlySixLeaves(t *testing.T) {
+	rows := []string{"small/previous", "small/current", "medium/previous", "medium/current", "cap/previous", "cap/current"}
+	verifyExactProfileInventory(t, mergeDestinationPackage, mergeDestinationControl, luviaLatencyProfile, luviaLatencyRoot,
+		rows, "small/alternate")
+}
+
+func TestLuviaLatencyPrimaryAndConfirmationStayExclusive(t *testing.T) {
+	verifyExactProfileRouting(t, mergeDestinationPackage, mergeDestinationControl, luviaLatencyProfile, luviaLatencyRoot,
+		"small/previous", "^small$/^previous$")
 }
 
 func exactProfileMeasurements(benchmark string, leaves []string) string {

@@ -135,7 +135,7 @@ func verifyProfileLeaves(profile string, isolated inventory) error {
 		benchlayout.CodegenMigrationStateProfile, benchlayout.CodegenRelationLoaderProfile,
 		benchlayout.CodegenFindReadProfile, benchlayout.CodegenNumericRangeProfile:
 		return verifyCodegenProfileLeaves(profile, isolated)
-	case benchlayout.SemanticEventSnapshotProfile, benchlayout.SemanticEventEmitsProfile:
+	case benchlayout.SemanticEventSnapshotProfile, benchlayout.SemanticEventEmitsProfile, benchlayout.SemanticScopeLookupProfile:
 		return verifySemanticProfileLeaves(profile, isolated)
 	case benchlayout.APILocalRouteExportProfile:
 		const root = benchlayout.APILocalRouteExportBenchmark
@@ -162,6 +162,8 @@ func verifyProfileLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("Luvia auth middleware profile requires the ten verified benchmark leaves")
 		}
+	case benchlayout.LuviaAuthUpgradeHeadersProfile, benchlayout.LuviaLatencyPercentilesProfile:
+		return verifyLuviaReadinessProfile(profile, isolated)
 	case benchlayout.LuviaMergeDestinationProfile:
 		const root = benchlayout.LuviaMergeDestinationBenchmark
 		if !verifiedBenchmarkLeaves(isolated[root], root,
@@ -305,6 +307,25 @@ func verifyAPIWholeFixtureLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("API JSON quote candidate profile requires the 21 verified benchmark leaves")
 		}
+	}
+	return nil
+}
+
+func verifyLuviaReadinessProfile(profile string, isolated inventory) error {
+	if profile == benchlayout.LuviaAuthUpgradeHeadersProfile {
+		const root = benchlayout.LuviaAuthUpgradeHeadersBenchmark
+		leaves := benchmarkCaseProduct(
+			[]string{"anonymous-http", "bearer-http", "anonymous-get", "bearer-get", "bearer-ws", "query-ws"},
+			[]string{"before", "current"})
+		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+			return errors.New("Luvia auth upgrade headers profile requires the twelve verified benchmark leaves")
+		}
+		return nil
+	}
+	const root = benchlayout.LuviaLatencyPercentilesBenchmark
+	leaves := benchmarkCaseProduct([]string{"small", "medium", "cap"}, []string{"previous", "current"})
+	if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+		return errors.New("Luvia latency percentiles profile requires the six verified benchmark leaves")
 	}
 	return nil
 }
@@ -580,6 +601,19 @@ func verifyCompactProfileLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, "Scalar", "List128Last", "AfterDecimal") {
 			return errors.New("PG duration write reject profile requires the three verified benchmark leaves")
 		}
+	case benchlayout.PGDatabaseBindingProfile:
+		const root = benchlayout.PGDatabaseBindingBenchmark
+		if !verifiedBenchmarkLeaves(isolated[root], root, "Empty", "Plain1", "Plain4", "Plain128",
+			"Decimal", "Duration", "Pointer", "Null", "NamedDuration", "List1", "List128", "ListPointer128") {
+			return errors.New("PG database binding profile requires the 12 verified benchmark leaves")
+		}
+	case benchlayout.PGUniqueAssignmentsProfile:
+		const root = benchlayout.PGUniqueAssignmentsBenchmark
+		builders := benchmarkCaseProduct([]string{"create", "update"}, []string{"1", "16", "128"})
+		leaves := benchmarkCaseProduct(builders, []string{"legacy", "rejected-scan"})
+		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+			return errors.New("PG unique assignments profile requires the 12 verified benchmark leaves")
+		}
 	}
 	return nil
 }
@@ -621,6 +655,13 @@ func verifySemanticProfileLeaves(profile string, isolated inventory) error {
 		leaves := benchmarkCaseProduct([]string{"direct_0", "direct_1", "direct_128"}, []string{"recursive=false", "recursive=true"})
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("semantic event collection profile requires the six verified benchmark leaves")
+		}
+	case benchlayout.SemanticScopeLookupProfile:
+		leaves := benchmarkCaseProduct([]string{"depth0", "depth4", "depth32"}, []string{"local", "parent", "missing"})
+		for _, root := range []string{benchlayout.SemanticScopeLookupBenchmark, benchlayout.SemanticScopeLookupReadOnlyBenchmark} {
+			if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+				return fmt.Errorf("scope lookup profile requires the nine verified %s leaves", root)
+			}
 		}
 	}
 	return nil

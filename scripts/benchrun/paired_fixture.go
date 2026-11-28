@@ -30,6 +30,10 @@ const (
 	semanticEventEmitsSourceSHA        = "ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51"
 	semanticEventEmitsProjectionSHA    = "94ef2558fb21f50051ac83b9fe1ca7baa7ec52456bfb16735879344b71d5d4ca"
 
+	luviaLatencyFixtureName   = "metrics_json_test.go"
+	luviaLatencySourceSHA     = "3956d8a85e34e50d5cf063966b1280b66816c0b5e7f942453d91ee8e765e5632"
+	luviaLatencyProjectionSHA = "964ac247762369401367e3bdcfe1568c317821432ddc2815ebb78d472bd4b3d5"
+
 	apiJSONListMetadataFilename      = "request_list_bench_test.go"
 	apiJSONListMetadataSourceSHA     = "7de8d4387a94119bc2c6d71287c3e344d2423453a566b750d809fab0afd1a4c5"
 	apiJSONListMetadataProjectionSHA = "a8fd9a37ceaaf2c5d61f3147fd27acc397d412247bc97e7bae3beea3274f3730"
@@ -77,22 +81,48 @@ func writeAPIJSONListMetadataOverlay(pkg, workspace string) (string, error) {
 }
 
 func projectAPIJSONListMetadata(_ string, source []byte, _ pairedBenchmarkFixture) ([]byte, error) {
-	// Retain the exact measured imports, declaration bytes, and source positions.
+	return retainBenchmarkLines(source, func(line int) bool {
+		switch line {
+		case 1, 3, 5, 6, 7, 9, 10, 11, 14:
+			return true
+		default:
+			return line >= 110
+		}
+	}), nil
+}
+
+func writeLuviaLatencyOverlay(pkg, workspace string) (string, error) {
+	fixture := pairedBenchmarkFixture{
+		name: luviaLatencyFixtureName, sourceSHA: luviaLatencySourceSHA, projectionSHA: luviaLatencyProjectionSHA,
+	}
+	project := func(path, workspace string) (string, error) {
+		return fixture.writeProjection(path, workspace, projectLuviaLatencyBenchmark)
+	}
+	return writeProjectedBenchmarkOverlay(pkg, workspace, benchlayout.LuviaLatencyPercentilesProfile, project, luviaLatencyFixtureName)
+}
+
+func projectLuviaLatencyBenchmark(_ string, source []byte, _ pairedBenchmarkFixture) ([]byte, error) {
+	return retainBenchmarkLines(source, func(line int) bool {
+		switch line {
+		case 1, 3, 6, 7, 10, 14:
+			return true
+		default:
+			return line >= 30 && line <= 58
+		}
+	}), nil
+}
+
+func retainBenchmarkLines(source []byte, keep func(int) bool) []byte {
+	// Preserve the measured imports, declarations, and source positions.
 	projected, line := bytes.Clone(source), 1
 	for i, ch := range projected {
 		if ch == '\n' {
 			line++
-			continue
-		}
-		switch line {
-		case 1, 3, 5, 6, 7, 9, 10, 11, 14:
-		default:
-			if line < 110 {
-				projected[i] = ' '
-			}
+		} else if !keep(line) {
+			projected[i] = ' '
 		}
 	}
-	return projected, nil
+	return projected
 }
 
 func pairedBenchmarkOverlay(root, pkg, profile string, fixture pairedBenchmarkFixture) (string, func() error, error) {

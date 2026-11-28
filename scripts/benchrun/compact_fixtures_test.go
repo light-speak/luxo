@@ -38,6 +38,12 @@ func TestCompactFixturesMatchNativeProjectionsInBothArms(t *testing.T) {
 		{"pkg/lux/api", "api-stream-source-release", map[string]string{
 			"stream_prepare_bench_test.go": "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62",
 		}},
+		{"pkg/lux/pg", "pg-database-binding", map[string]string{
+			"duration_bind_bench_test.go": "8969f64e7d5a80f06b7bb2ab9f7900465de7e3ebcc3f09fd23a3996aad4ba862",
+		}},
+		{"pkg/lux/pg", "pg-builder-unique-assignments", map[string]string{
+			"query_methods_bench_test.go": "529fc6ef0e47dd9c3251840ad286187bf9986d4b65055c9c13440f6534c91fce",
+		}},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {
 			for _, baseline := range []bool{true, false} {
@@ -83,24 +89,38 @@ func verifyCompactFixtureOverlay(t *testing.T, root, pkg, profile string, fixtur
 	verifyOnlyListedTestFiles(t, data.Replace, filepath.Join(root, pkg), names...)
 }
 
-func TestPGDurationWriteRejectRequiresConcreteAdapter(t *testing.T) {
+func TestPGIsolatedProfilesRequireConcreteAdapter(t *testing.T) {
 	root := newBenchmarkRunTree(t)
+	if _, err := performancePackages(root, benchlayout.PGPackage, "pg-database-binding"); err == nil ||
+		!strings.Contains(err.Error(), "missing benchmark package pkg/lux/pg") {
+		t.Fatalf("expected a missing package error for an empty benchmark tree, got %v", err)
+	}
 	writeBenchmarkRunFixture(t, root, "pkg/lux/dialect/pg/read_only_test.go", "package pg")
-	for _, command := range []string{"compile-performance", "compile-performance-baseline", "run-performance"} {
-		err := run([]string{command, root, filepath.Join(root, "bin"), "pkg/lux/pg", "pg-duration-write-reject"}, nil, io.Discard, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "missing benchmark package pkg/lux/pg") {
-			t.Fatalf("%s selected the dialect package: %v", command, err)
-		}
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments"} {
+		t.Run(profile, func(t *testing.T) {
+			for _, command := range []string{"compile-performance", "compile-performance-baseline", "run-performance"} {
+				err := run([]string{command, root, filepath.Join(root, "bin"), "pkg/lux/pg", profile}, nil, io.Discard, io.Discard)
+				if err == nil || !strings.Contains(err.Error(), "missing benchmark package pkg/lux/pg") {
+					t.Fatalf("%s did not require the adapter package: %v", command, err)
+				}
+			}
+		})
 	}
 }
 
-func TestPGDurationWriteRejectUsesOnlyConcreteAdapter(t *testing.T) {
+func TestPGIsolatedProfilesUseOnlyConcreteAdapter(t *testing.T) {
 	root := newBenchmarkRunTree(t)
 	writeBenchmarkRunFixture(t, root, "pkg/lux/dialect/pg/read_only_test.go", "package pg")
 	writeBenchmarkRunFixture(t, root, "pkg/lux/pg/adapter_test.go", "package pg")
-	got, err := performancePackages(root, benchlayout.PGPackage, benchlayout.PGDurationWriteRejectProfile)
-	if err != nil || !slices.Equal(got, []string{benchlayout.PGPackage}) {
-		t.Fatalf("duration write benchmark packages = %v, %v", got, err)
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments"} {
+		got, err := performancePackages(root, benchlayout.PGPackage, profile)
+		if err != nil || !slices.Equal(got, []string{benchlayout.PGPackage}) {
+			t.Fatalf("%s benchmark packages = %v, %v", profile, got, err)
+		}
+	}
+	got, err := performancePackages(root, benchlayout.PGPackage, benchlayout.DefaultProfile)
+	if err != nil || !slices.Equal(got, []string{benchlayout.PGPackage, "pkg/lux/dialect/pg"}) {
+		t.Fatalf("ordinary PG inventory packages = %v, %v", got, err)
 	}
 }
 

@@ -151,6 +151,14 @@ func TestLuviaAuthProfileRequiresPackageAndExactRoot(t *testing.T) {
 		{LuviaPackage, root, profile},
 		{LuviaPackage, root + "/inherited-other-key/after-2", profile},
 		{LuviaPackage, root + "Sibling", DefaultProfile},
+		{LuviaPackage, "BenchmarkAuthUpgradeHeaders", "luvia-auth-upgrade-headers"},
+		{LuviaPackage, "BenchmarkAuthUpgradeHeaders/anonymous-get/current-2", "luvia-auth-upgrade-headers"},
+		{LuviaPackage, "BenchmarkAuthUpgradeHeadersSibling", DefaultProfile},
+		{RPCPackage, "BenchmarkAuthUpgradeHeaders", DefaultProfile},
+		{LuviaPackage, "BenchmarkLatencyPercentiles", "luvia-latency-percentiles"},
+		{LuviaPackage, "BenchmarkLatencyPercentiles/small/previous-2", "luvia-latency-percentiles"},
+		{LuviaPackage, "BenchmarkLatencyPercentilesSibling", DefaultProfile},
+		{RPCPackage, "BenchmarkLatencyPercentiles", DefaultProfile},
 		{LuviaPackage, "BenchmarkGatewayStandardStartStop", DefaultProfile},
 		{LuviaPackage, "BenchmarkGatewayIdentity", LuviaGatewayIdentityProfile},
 		{RPCPackage, root, DefaultProfile},
@@ -278,6 +286,8 @@ func TestAPIAndLuviaProfilesPreserveTheirOtherReaders(t *testing.T) {
 		{LuviaPrimaryTraceProfile, "^BenchmarkPrimaryKeys$|^BenchmarkTraceEncodingComparison$"},
 		{LuviaGatewayIdentityProfile, "^BenchmarkGatewayIdentity$"},
 		{LuviaAuthMiddlewareProfile, "^BenchmarkAuthMiddlewareIsolation$"},
+		{"luvia-auth-upgrade-headers", "^BenchmarkAuthUpgradeHeaders$"},
+		{"luvia-latency-percentiles", "^BenchmarkLatencyPercentiles$"},
 		{"luvia-merge-destination", "^BenchmarkMergeDestination$"},
 		{"luvia-resolved-fields", "^BenchmarkValidateResolvedFields$"},
 		{"luvia-convenience-keys", "^BenchmarkConvenienceKeyParentValidation$"},
@@ -326,6 +336,8 @@ func TestRelationAndEventBenchmarkProfilesRequireExactRoots(t *testing.T) {
 	for _, tc := range []struct{ pkg, root, sibling, profile string }{
 		{"pkg/codegen", "BenchmarkRelationLoaderGeneration", "BenchmarkRelationResolverEmission", "codegen-relation-loader"},
 		{"pkg/semantic", "BenchmarkCollectEventEmits", "BenchmarkReachableEventEmits", "semantic-event-emits"},
+		{"pkg/semantic", "BenchmarkScopeLookup", "BenchmarkAnalyzeQueryValueScopes", "semantic-scope-lookup"},
+		{"pkg/semantic", "BenchmarkScopeLookupReadOnly", "BenchmarkAnalyzeLoopScopes", "semantic-scope-lookup"},
 	} {
 		if got := ProfileForBenchmark(tc.pkg, tc.root+"/nested-2"); got != tc.profile ||
 			!ValidPerformanceProfile(tc.pkg, tc.profile) || ValidPerformanceProfile("pkg/lux", tc.profile) {
@@ -394,15 +406,25 @@ func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 		{"pkg/lux/rpc", "BenchmarkLRPCConnectionFrameReuseCandidate/128/reuse-2", "rpc-frame-reuse"},
 		{"pkg/lux/rpc", "BenchmarkLRPCConnectionFrameReuseCandidateSibling", DefaultProfile},
 		{"pkg/lux/pg", "BenchmarkDurationWriteReject/List128Last-2", "pg-duration-write-reject"},
+		{"pkg/lux/pg", "BenchmarkDatabaseBinding", "pg-database-binding"},
+		{"pkg/lux/pg", "BenchmarkDatabaseBinding/Empty-2", "pg-database-binding"},
+		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments", "pg-builder-unique-assignments"},
+		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments/update/128/rejected-scan-2", "pg-builder-unique-assignments"},
+		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignmentsSibling-2", DefaultProfile},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery/Empty-2", DefaultProfile},
 		{"pkg/lux/pg", "BenchmarkRewrittenDuration", DefaultProfile},
 		{"pkg/lux/dialect/pg", "BenchmarkDurationWriteReject", DefaultProfile},
+		{"pkg/lux/dialect/pg", "BenchmarkDatabaseBinding/Empty-2", DefaultProfile},
+		{"pkg/lux/dialect/pg", "BenchmarkBuilderUniqueAssignments", DefaultProfile},
 	} {
 		if got := ProfileForBenchmark(tc.pkg, tc.name); got != tc.want || !ValidPerformanceProfile(tc.pkg, got) {
 			t.Fatalf("%s/%s profile = %q, want %q", tc.pkg, tc.name, got, tc.want)
 		}
 	}
-	if ValidPerformanceProfile("pkg/lux/dialect/pg", "pg-duration-write-reject") {
-		t.Fatal("the dialect package cannot compile the concrete PG fixture")
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments"} {
+		if ValidPerformanceProfile("pkg/lux/dialect/pg", profile) {
+			t.Fatalf("the dialect package cannot compile concrete PG profile %s", profile)
+		}
 	}
 }
 
