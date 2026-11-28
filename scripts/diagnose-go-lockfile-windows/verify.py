@@ -10,14 +10,17 @@ import sys
 from tempfile import TemporaryDirectory
 
 BASE = "73ad84d4ae117a62e9bbe81203e784727753878f"
-TREE = "0adf32d711a268ad460b34426efa00db2c6ed670"
-PATCH_SHA = "5cf95fbbbdd03d1dd7d176d13c684bbf2b55bad9e6d3bb8a52059cfb6199cd1b"
+TREE = "7ad1c608923f0d46dedf51f136fbd30362bd1fc0"
+PATCH_SHA = "d34cbbdf21ad8c77a630acf0e9748edebfd3f2ee50315a552c184987a2e1279a"
 PROBE_SHA = "0833e1e6edf2b9b512a25dfd7f35eda9b3c89035b7c408fe709b04ad48afee9f"
 PROBE_NAME = "TestProbeWindowsAccessDescriptorControl"
 REQUIRED_TESTS = {
     "TestReplacePreservesWindowsAccessDescriptor",
     "TestReplacePreservesWindowsAccessDescriptor/inherited",
     "TestReplacePreservesWindowsAccessDescriptor/protected",
+    "TestReplacePreservesWindowsAccessDescriptor/managed-inheritance",
+    "TestLoadNonExistent",
+    "TestLoadUnreadable",
     "TestSavePublishesNewAndReplacementLocks",
     "TestSavePreservesDirectoryTarget",
     "TestSavePreservesReadOnlyLock",
