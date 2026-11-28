@@ -2,9 +2,12 @@
 set -euo pipefail
 
 base=92d5aa60af9924978a7a917dc8be02c5b7df8679
-parent=cedf3ef1349b7d5468db3df3bd44a4ecb2e294da
+parent=5b44f4ea8819ad5ed957b59cc513b67a23c508d2
 save=13b6928de44082239b82f72a5d0a63cd5b54b03e
-candidate=75c4db450a709d855ed4d5e80d27cbb8c19c968c
+focused=75c4db450a709d855ed4d5e80d27cbb8c19c968c
+candidate=4219204c5ca48f864a3a4be60daa22321b534c5d
+error_cases_pack=a3305bb5a778649a9df9f6d2027fcaff171971360aa8b013dd9ab5aafe29c97a
+error_cases_patch=59bd80a6314087dd136ccc041c7f8f0bc589c51c2fb31f182796fb3ec2930e72
 focused_pack=7c8d6e82d4d4e4fe70943e53f4872855427d56aa6feee7ae4eaed6874734f3dd
 focused_patch=763e596744031edb889d95676a3f9ca6546c5c79fd80ba4b81aa4d5c6f21b712
 source_dir="$PWD/.tmp/lockfile-linux-product"
@@ -37,9 +40,12 @@ bind_product() {
     bind_patch "$atomic/save.patch.gz" \
         82db20f69ca9de829d3a3420545a0cf1f2480d38dfd66a1df8db098b83761a0f \
         "$(git -C "$source_dir" rev-parse "$base^{tree}")" "$save"
-    bind_patch "$inputs/focused.patch.gz" "$focused_patch" "$save" "$candidate"
-    printf 'base=%s\nsave=%s\ncandidate=%s\ntests_sha256=%s\ndiagnostic=%s\n' \
-        "$base" "$save" "$candidate" "$focused_patch" "${GITHUB_SHA:-offline}" > "$report/binding.txt"
+    check test "$(sha256sum < "$inputs/error-cases.patch.gz" | cut -d ' ' -f 1)" = "$error_cases_pack"
+    bind_patch "$inputs/focused.patch.gz" "$focused_patch" "$save" "$focused"
+    bind_patch "$inputs/error-cases.patch.gz" "$error_cases_patch" "$focused" "$candidate"
+    printf 'base=%s\nsave=%s\nfocused=%s\ncandidate=%s\ntests_sha256=%s\nerror_cases_sha256=%s\ndiagnostic=%s\n' \
+        "$base" "$save" "$focused" "$candidate" "$focused_patch" "$error_cases_patch" \
+        "${GITHUB_SHA:-offline}" > "$report/binding.txt"
     git -C "$source_dir" diff --cached --name-status "$save" > "$report/test-paths.txt"
     git -C "$source_dir" diff --quiet
 }

@@ -8,10 +8,13 @@ import sys
 
 PACKAGE = "github.com/light-speak/luxo/internal/filepublish"
 TESTS = {
+    "TestInspectOpenedTargetRejectsClosedHandle",
     "TestLinuxMetadataRejectsPathOnlyDescriptor",
     "TestLinuxRestoreRejectsInconsistentAccessSnapshot",
     "TestStagePreservesExplicitMode",
     "TestStageUsesSelectedCreateOperation",
+    "TestResolveTargetReportsLinkRemovedAfterLstat",
+    "TestResolveTargetRejectsLimitEvenIfOriginalBecomesResolvable",
     "TestLinuxACLReadFaults",
     "TestLinuxACLReadFaults/retry-budget",
     "TestLinuxACLReadFaults/fetch-error",
@@ -20,7 +23,8 @@ TESTS = {
 BLOCKS = {
     "access_linux.go": ("44.3,45.1", "61.4,61.12", "64.4,65.1", "68.2,68.25",
                         "94.3,95.1", "97.3,98.1", "110.3,111.1"),
-    "filepublish.go": ("51.2,51.68", "51.70,51.95", "107.3,108.1"),
+    "filepublish.go": ("51.2,51.68", "51.70,51.95", "107.3,108.1",
+                       "162.3,163.1", "192.4,193.1", "200.2,200.98"),
 }
 
 
