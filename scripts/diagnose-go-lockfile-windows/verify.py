@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 BASE = "73ad84d4ae117a62e9bbe81203e784727753878f"
 TREE = "7ad1c608923f0d46dedf51f136fbd30362bd1fc0"
 PATCH_SHA = "d34cbbdf21ad8c77a630acf0e9748edebfd3f2ee50315a552c184987a2e1279a"
-PROBE_SHA = "0833e1e6edf2b9b512a25dfd7f35eda9b3c89035b7c408fe709b04ad48afee9f"
-PROBE_NAME = "TestProbeWindowsAccessDescriptorControl"
+PROBE_SHA = "fab534812a2c312e0dad64b1f13faa93dc70b6caa9c381b1f97c267466c76e3c"
+PROBE_NAME = "TestProbeWindowsManagedInheritance"
 REQUIRED_TESTS = {
     "TestReplacePreservesWindowsAccessDescriptor",
     "TestReplacePreservesWindowsAccessDescriptor/inherited",
@@ -74,7 +74,7 @@ def verify_native(source, report, scratch, receipt, probe=False):
         git(source, "apply", "--binary", patch)
         receipt["probePatchSHA256"] = PROBE_SHA
         arguments += ["-run=^" + PROBE_NAME + "$", "./internal/filepublish"]
-        required = {PROBE_NAME, PROBE_NAME + "/inherited", PROBE_NAME + "/protected"}
+        required = {PROBE_NAME, PROBE_NAME + "/apply-dacl", PROBE_NAME + "/apply-unprotected"}
     else:
         arguments += ["-coverprofile=" + str(coverage), "./internal/filepublish", "./pkg/lockfile"]
         required = REQUIRED_TESTS
@@ -88,11 +88,11 @@ def verify_native(source, report, scratch, receipt, probe=False):
     passed = {event.get("Test") for event in events if event["Action"] == "pass"}
     require(required <= passed, f"required native tests missing: {required-passed}")
     if probe:
-        for name in sorted(required - {PROBE_NAME}):
+        for name in sorted(required):
             entries = [event["Output"].strip() for event in events if event.get("Test") == name
-                       and "stage control expected=" in event.get("Output", "")]
-            require(len(entries) == 1, f"missing descriptor observation for {name}")
-            print(name, entries[0])
+                       and any(text in event.get("Output", "") for text in ("stage control=", "canonical descriptor match="))]
+            require(len(entries) == (1 if name == PROBE_NAME else 3), f"missing descriptor observation for {name}")
+            print(name, *entries, sep="\n")
         return
     with (report / "functions.txt").open("wb") as output:
         subprocess.run(["go", "tool", "cover", "-func=" + str(coverage)], cwd=source,

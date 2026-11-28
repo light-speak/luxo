@@ -24,9 +24,9 @@ jobs:
         with:
           go-version-file: .tmp/lockfile-source/go.mod
           cache: false
-      - name: Test repaired native NTFS publication and lockfile loading
+      - name: Compare native NTFS DACL updates with inheritance enabled
         shell: pwsh
-        run: python -I -B scripts/diagnose-go-lockfile-windows/verify.py native
+        run: python -I -B scripts/diagnose-go-lockfile-windows/verify.py metadata
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
