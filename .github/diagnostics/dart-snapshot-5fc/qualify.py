@@ -18,6 +18,8 @@ from zipfile import ZipFile
 
 BASE = "7f0081dd69fb625de0b00db783315599dc78ca22"
 PARENT_CHAIN = (
+    "b9a8f16a7c5a93343414a6c65781fd9c334e63b2",
+    "fdb12699f56ec69494534e9b51a3afcb0e9f42b5",
     "e732e237b3fdd6b8b57a9d42c615d087ac69431f",
     "10b3b0b44c6b21bc9e1c9b066fdee02dcb04bd09",
     "c33d63aa0bd378a2cd15d0a5f0ec056f65900fd8",
@@ -67,6 +69,10 @@ FILE_ID_EVENT_ASSETS = {
     "native_file_id_event.part.dart": "f24d7c0fa690bac0802fe74c5dada72da070c5c16735038b4184a5d7e214810f",
     "owned_windows_file_id_event_test.dart": "ff99b8275e61502abc0a98e4a760c324d9b29bb14771608f64d80f0f3303ce11",
 }
+WINDOWS_ABI_ASSETS = {
+    "windows_abi_data.part.dart": "ec2f8947d0936af41d5358d3d324730c71cc2b3adfe8eb8884d34534d4bcaa07",
+    "owned_windows_abi_data_test.dart": "84238cb5b11a08086f900bef8cc9773ac0488474abf633d3540f75e37fe6c3ac",
+}
 ISOLATED_LIBRARY = {
     "artifact_publish.dart": "9e530f0bf67b0b923887066641f549e9b93250731ce1570e0a7dc45276d240a6",
     "native_uri.dart": "fbc4fdd68a7712a2d1bc1538f9ec04eb1686e684fc7d745d4bcfe11fe4ca121a",
@@ -93,11 +99,14 @@ PUBLISH_SHAPE = "snapshot publishes its own staged artifact"
 READ_LOCK = "snapshot refresh retries a Windows read blocked by a byte-range lock"
 SCRATCH_ACCESS = "snapshot prepare retries after Windows denies scratch subdirectories"
 ROLLBACK_MISSING = "snapshot rollback accepts a temporary file already removed"
-FILE_ID_EVENT_FILE = "test/owned_windows_file_id_event_test.dart"
-FILE_ID_EVENT_PART = "native_file_id_event.part.dart"
-FILE_ID_EVENT_COPY = "test/native_file_id_event"
-FILE_ID_EVENT_TAG = "file-id-event"
-FILE_ID_EVENT_CASE = "FileIdInfo preserves the native error for an owned event"
+WINDOWS_ABI_FILE = "test/owned_windows_abi_data_test.dart"
+WINDOWS_ABI_PART = "windows_abi_data.part.dart"
+WINDOWS_ABI_COPY = "test/windows_abi_data"
+WINDOWS_ABI_TAG = "windows-abi-data"
+WINDOWS_ABI_CASES = (
+    "simulated successful FileIdInfo rejects only an all-zero ID",
+    "simulated Windows transfer maps only read EOF to zero bytes",
+)
 ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS, ROLLBACK_MISSING)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
                  "test/dart_launcher_source_test.dart")
@@ -107,12 +116,12 @@ WINDOWS_RELEASE_NAMES_SHA = "08d870402e572a424b3cb53a9a9d9ae2057b033526fbe6112e6
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
-def suites(system, file_id_event_only=False):
+def suites(system, windows_abi_data_only=False):
     require(system in ("linux", "windows"), f"unexpected runner platform: {system}")
-    if file_id_event_only:
-        require(system == "windows", "FileIdInfo event qualification requires Windows")
-        return ((FILE_ID_EVENT_TAG, (FILE_ID_EVENT_CASE,), {"snapshot_windows.dart": (41, 42, 43, 44)},
-                 {"snapshot_windows.dart": (40,)}),)
+    if windows_abi_data_only:
+        require(system == "windows", "Windows ABI data qualification requires Windows")
+        return ((WINDOWS_ABI_TAG, WINDOWS_ABI_CASES, {"snapshot_windows.dart": (49, 368)},
+                 {"snapshot_windows.dart": (48, 368)}),)
     selection_lines = {
         "selection_build.dart": (27, 166, 182),
         "snapshot_directory.dart": (118, 277 if system == "linux" else 243),
@@ -157,7 +166,8 @@ def git(repo, *args, index=None):
 
 def diagnostic_assets(repo, offline):
     patch_name = "product.patch.b64"
-    payload = (patch_name, "pubspec.lock", *CLEAR_263_ASSETS, *HANDLE_ERROR_ASSETS, *FILE_ID_EVENT_ASSETS)
+    payload = (patch_name, "pubspec.lock", *CLEAR_263_ASSETS, *HANDLE_ERROR_ASSETS,
+               *FILE_ID_EVENT_ASSETS, *WINDOWS_ABI_ASSETS)
     if offline:
         source = Path(__file__).resolve().parent
         assets = {name: (source / name).read_bytes() for name in payload}
@@ -170,15 +180,15 @@ def diagnostic_assets(repo, offline):
                 and chain == [head, *PARENT_CHAIN],
                 "expected one diagnostic append to the pinned qualification")
         paths = git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[-1], head, "--").decode().splitlines()
-        expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", *payload)}
+        expected = {f"A\t{WORKFLOW}"} | {f"A\t{FIXTURE}/{name}" for name in ("qualify.py", "qualify_linux.py", *payload)}
         require(set(paths) == expected, "unexpected files in the diagnostic branch")
         appended = {f"M\t{WORKFLOW}", f"M\t{FIXTURE}/qualify.py"}
-        appended.update(f"A\t{FIXTURE}/{name}" for name in FILE_ID_EVENT_ASSETS)
+        appended.update(f"A\t{FIXTURE}/{name}" for name in WINDOWS_ABI_ASSETS)
         relative = set(git(repo, "diff", "--no-renames", "--name-status", PARENT_CHAIN[0], head, "--").decode().splitlines())
         require(relative == appended, "unexpected scope in the coverage append")
         assets = {name: git(repo, "show", f"{head}:{FIXTURE}/{name}") for name in payload}
-    cases = {name: assets[name] for name in FILE_ID_EVENT_ASSETS}
-    for name, expected in (CLEAR_263_ASSETS | HANDLE_ERROR_ASSETS | FILE_ID_EVENT_ASSETS).items():
+    cases = {name: assets[name] for name in WINDOWS_ABI_ASSETS}
+    for name, expected in (CLEAR_263_ASSETS | HANDLE_ERROR_ASSETS | FILE_ID_EVENT_ASSETS | WINDOWS_ABI_ASSETS).items():
         require(digest(assets[name]) == expected, f"isolated diagnostic asset differs: {name}")
     return b64decode(b"".join(assets[patch_name].split()), validate=True), assets["pubspec.lock"], cases
 
@@ -227,26 +237,50 @@ def release_spec(package):
     return files, selector
 
 
-def prepare_file_id_event(package, cases):
+def prepare_windows_abi_data(package, cases):
     original = package / "lib/src/builder"
-    copied = package / FILE_ID_EVENT_COPY
-    test = package / FILE_ID_EVENT_FILE
+    copied = package / WINDOWS_ABI_COPY
+    test = package / WINDOWS_ABI_FILE
     require(not copied.exists() and not copied.is_symlink()
-            and not test.exists() and not test.is_symlink(), "isolated FileIdInfo fixture paths already exist")
+            and not test.exists() and not test.is_symlink(), "isolated Windows ABI fixture paths already exist")
     files = {name: (original / name).read_bytes() for name in ISOLATED_LIBRARY}
     require({name: digest(data) for name, data in files.items()} == ISOLATED_LIBRARY,
-            "the isolated FileIdInfo fixture does not match the exact builder source")
+            "the isolated Windows ABI fixture does not match the exact builder source")
     marker = b"part 'snapshot_windows.dart';\n"
     library = files["artifact_publish.dart"]
     require(library.count(marker) == 1, "expected one Windows part declaration in the builder library")
-    files["artifact_publish.dart"] = library.replace(marker, marker + f"part '{FILE_ID_EVENT_PART}';\n".encode())
+    library = library.replace(marker, marker + f"part '{WINDOWS_ABI_PART}';\n".encode())
+    bindings = (
+        (b"""late final _getFileInformation = _kernel
+    .lookupFunction<
+      Int32 Function(Pointer<Void>, Int32, Pointer<Void>, Uint32),
+      int Function(Pointer<Void>, int, Pointer<Void>, int)
+    >('GetFileInformationByHandleEx');
+""", b"late final _getFileInformation = _simulatedFileIdInfo;\n"),
+        (b"""late final _windowsLastError = _bindWindowsLastError();
+int Function() _bindWindowsLastError() {
+  final getLastError = _kernel
+      .lookupFunction<Uint32 Function(), int Function()>(
+        'GetLastError',
+        isLeaf: true,
+      );
+  // Resolve the first invocation before an output operation sets its error.
+  getLastError();
+  return getLastError;
+}
+""", b"late final _windowsLastError = _simulatedLastError;\n"),
+    )
+    for original_binding, substitute in bindings:
+        require(library.count(original_binding) == 1, "the copied Win32 binding differs from the exact source")
+        library = library.replace(original_binding, substitute)
+    files["artifact_publish.dart"] = library
     copied.mkdir()
     for name, data in files.items():
         (copied / name).write_bytes(data)
-    (copied / FILE_ID_EVENT_PART).write_bytes(cases[FILE_ID_EVENT_PART])
+    (copied / WINDOWS_ABI_PART).write_bytes(cases[WINDOWS_ABI_PART])
     test.write_bytes(cases[test.name])
     return {"sources": {name: digest(data) for name, data in files.items()}, "testSHA256": digest(test.read_bytes()),
-            "partSHA256": digest(cases[FILE_ID_EVENT_PART])}
+            "partSHA256": digest(cases[WINDOWS_ABI_PART])}
 
 
 def verify_report(path, expected, *, selector=None, files=()):
@@ -365,49 +399,38 @@ def coverage_receipt(raw, required, branches):
 def run_gate(dart, package, output, env, tag, names, required, branches):
     raw = output / f"raw-{tag}-coverage"
     pattern = "^(?:" + "|".join(re.escape(name).replace(r"\ ", " ") for name in names) + ")$"
-    test_file = FILE_ID_EVENT_FILE if tag == FILE_ID_EVENT_TAG else "test/selection_build_test.dart"
+    test_file = WINDOWS_ABI_FILE if tag == WINDOWS_ABI_TAG else "test/selection_build_test.dart"
     command = [dart, "test", "--concurrency=1", "--reporter=json", "--branch-coverage",
                f"--coverage={raw}", test_file, "--name", pattern]
     report = record_command(command, package, env, output, tag, 5 * 60)
     passed = verify_report(report, names)
     measured = coverage_receipt(raw, required, branches)
-    if tag == FILE_ID_EVENT_TAG:
-        measured["isolatedPositions"] = verify_file_id_event_raw(package, raw)
-        measured["nativeErrorCode"] = verify_file_id_event_error(report)
+    if tag == WINDOWS_ABI_TAG:
+        measured["isolatedDataPositions"] = verify_windows_abi_raw(package, raw)
     (output / f"coverage-{tag}.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
     return {"passed": passed, "requiredPhysicalLines": required, "requiredPhysicalBranches": branches}
 
 
-def verify_file_id_event_error(report):
-    codes = []
-    for line in report.read_text(encoding="utf-8").splitlines():
-        event = json.loads(line)
-        if event["type"] == "print":
-            match = re.fullmatch(r"Observed Win32 FileIdInfo error ([1-9][0-9]*)", event["message"])
-            if match:
-                codes.append(int(match[1]))
-    require(len(codes) == 1, "expected one observed FileIdInfo Win32 error")
-    return codes[0]
-
-
-def verify_file_id_event_raw(package, raw):
+def verify_windows_abi_raw(package, raw):
     reports = list(raw.rglob("*.vm.json"))
-    require(len(reports) == 1 and reports[0].name == Path(FILE_ID_EVENT_FILE).name + ".vm.json",
-            "expected one raw VM report for the owned event test")
+    require(len(reports) == 1 and reports[0].name == Path(WINDOWS_ABI_FILE).name + ".vm.json",
+            "expected one raw VM report for the ABI data tests")
     document = reports[0].read_bytes()
     filename = "snapshot_windows.dart"
     entries = json.loads(document)["coverage"]
     items = [entry for entry in entries if entry["source"].replace("\\", "/").endswith("/" + filename)]
-    require(len(items) == 1 and items[0]["source"].replace("\\", "/").endswith(f"/{FILE_ID_EVENT_COPY}/{filename}"),
-            "FileIdInfo coverage must come from the bound library copy")
-    require(digest((package / FILE_ID_EVENT_COPY / filename).read_bytes())
+    require(len(items) == 1 and items[0]["source"].replace("\\", "/").endswith(f"/{WINDOWS_ABI_COPY}/{filename}"),
+            "ABI data coverage must come from the bound library copy")
+    require(digest((package / WINDOWS_ABI_COPY / filename).read_bytes())
             == digest((package / "lib/src/builder" / filename).read_bytes()) == ISOLATED_LIBRARY[filename],
             "Windows snapshot source changed during qualification")
     positions = items[0]["branchHits"]
-    require(len(positions) % 2 == 0, "invalid FileIdInfo branch positions")
-    hits = [count for line, count in zip(positions[::2], positions[1::2]) if line == 40]
-    require(hits == [1], f"expected one physical hit of FileIdInfo branch 40, found {hits}")
-    return {"source": items[0]["source"], "branch": 40, "hits": hits[0], "rawSHA256": digest(document)}
+    require(len(positions) % 2 == 0, "invalid physical positions for Windows ABI data")
+    values = dict(zip(positions[::2], positions[1::2]))
+    require(len(values) * 2 == len(positions), "duplicate physical positions for Windows ABI data")
+    require(values.get(40, 0) == 0, "simulated successful FileIdInfo unexpectedly hit native-query failure")
+    return {"source": items[0]["source"], "branchHits": {line: values[line] for line in (48, 368)},
+            "inputKind": "simulated Windows ABI data", "rawSHA256": digest(document)}
 
 
 def run_release(dart, package, output, env, release):
@@ -431,12 +454,12 @@ def run_release(dart, package, output, env, release):
             "selectorSHA256": digest(selector.encode("utf-8"))}
 
 
-def native_test(package, scratch, output, receipt, release, file_id_event_only, release_only):
+def native_test(package, scratch, output, receipt, release, windows_abi_data_only, release_only):
     dart, version = verify_sdk()
     system = "windows" if sys.platform == "win32" else sys.platform
     if release_only:
         require(system == "windows", "the formal Windows release selector requires native Windows")
-    selected = () if release_only else suites(system, file_id_event_only)
+    selected = () if release_only else suites(system, windows_abi_data_only)
     if system == "linux":
         require(platform.freedesktop_os_release()["VERSION_ID"] == "24.04", "expected Ubuntu 24.04")
     receipt.update(sdk=version, sdkRevision=DART_REVISION, runnerImage=os.environ.get("ImageOS"),
@@ -474,7 +497,7 @@ def native_test(package, scratch, output, receipt, release, file_id_event_only, 
             receipt["suites"][tag] = coverage
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             failures.append(f"{tag}: {error}")
-    if system == "windows" and not file_id_event_only:
+    if system == "windows" and not windows_abi_data_only:
         try:
             receipt["windowsRelease"] = run_release(dart, package, output, env, release)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -489,8 +512,8 @@ def native_test(package, scratch, output, receipt, release, file_id_event_only, 
         failures.append("Dart tests altered the lock")
     require(not failures, "\n".join(failures))
     analysis = [dart, "analyze", "--fatal-infos"]
-    if file_id_event_only:
-        analysis.extend((FILE_ID_EVENT_FILE, FILE_ID_EVENT_COPY))
+    if windows_abi_data_only:
+        analysis.extend((WINDOWS_ABI_FILE, WINDOWS_ABI_COPY))
     record_command(analysis, package, env, output, "analyze", 4 * 60)
     require(digest(lock.read_bytes()) == LOCK_SHA, "Dart analysis altered the lock")
 
@@ -499,7 +522,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="stage the locked tree without invoking Dart")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--file-id-event-only", action="store_true", help="qualify the FileIdInfo error from one owned Windows event")
+    mode.add_argument("--windows-abi-data-only", action="store_true", help="qualify fixed Windows ABI inputs without system calls")
     mode.add_argument("--windows-release-only", action="store_true", help="qualify the final Windows release selector")
     parser.add_argument("--repo", type=Path, default=os.environ.get("GITHUB_WORKSPACE"))
     parser.add_argument("--base-repo", type=Path, default=os.environ.get("PINNED_DART_BASE_REPO"))
@@ -507,8 +530,8 @@ def main():
     args = parser.parse_args()
     require(args.repo and args.base_repo and args.scratch, "explicit diagnostic, base and scratch paths required")
     root = args.scratch.resolve(strict=True)
-    systems = ("windows",) if args.file_id_event_only else ("linux", "windows")
-    expected = {system: {name: len(cases) for name, cases, _, _ in suites(system, args.file_id_event_only)}
+    systems = ("windows",) if args.windows_abi_data_only else ("linux", "windows")
+    expected = {system: {name: len(cases) for name, cases, _, _ in suites(system, args.windows_abi_data_only)}
                 for system in systems}
     if args.windows_release_only:
         expected = {"windows": {"windows-release": WINDOWS_RELEASE_COUNT}}
@@ -516,9 +539,11 @@ def main():
                    dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES, expectedTests=expected)
     if args.windows_release_only:
         receipt.update(mode="windows-release-only", expectedTestNamesSHA256=WINDOWS_RELEASE_NAMES_SHA)
-    if args.file_id_event_only:
-        receipt.update(mode="file-id-event-only", priorFormalWindowsRun=46187089416,
-                       priorFormalWindowsArtifact=15280201261)
+    if args.windows_abi_data_only:
+        receipt.update(mode="windows-abi-data-only", inputKind="simulated Windows ABI data",
+                       replacedBindings=["GetFileInformationByHandleEx", "GetLastError"],
+                       priorFormalWindowsRun=46187089416, priorFormalWindowsArtifact=15280201261,
+                       priorNativeFileIdRun=46188951410, priorLinuxRun=46189418742)
     else:
         receipt["requiredWindowsReleaseTests"] = ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,)
     if not args.verify_only:
@@ -531,12 +556,12 @@ def main():
             package = stage(args.base_repo, scratch, patch, lock)
             release = release_spec(package)
             receipt["windowsReleaseSelectorSHA256"] = digest(release[1].encode("utf-8"))
-            if args.file_id_event_only:
-                require(re.fullmatch(release[1], FILE_ID_EVENT_CASE) is None,
-                        "the isolated event case entered the release selector")
-                receipt["isolatedEventLibrary"] = prepare_file_id_event(package, cases)
+            if args.windows_abi_data_only:
+                require(all(re.fullmatch(release[1], name) is None for name in WINDOWS_ABI_CASES),
+                        "an isolated ABI test entered the release selector")
+                receipt["isolatedABILibrary"] = prepare_windows_abi_data(package, cases)
             if not args.verify_only:
-                native_test(package, scratch, output, receipt, release, args.file_id_event_only, args.windows_release_only)
+                native_test(package, scratch, output, receipt, release, args.windows_abi_data_only, args.windows_release_only)
         receipt["scratchRemoved"] = not scratch.exists()
         receipt["status"] = "static-only" if args.verify_only else "passed"
         print(json.dumps(receipt, indent=2))
