@@ -1,4 +1,4 @@
-"""Compare the #158 JSON Bytes samples and the exact split decoding paths."""
+"""Compare the #158 JSON Bytes samples and the short plain scalar shortcut."""
 import json
 import os
 from collections import Counter
@@ -19,9 +19,9 @@ ARMS = {
     "A": ("8266b3dabe2e7111dbe747d14e41c890634a8815", "c357fdcee306dc12c8e3b08ba3aa4a9e718c61c2", ".tmp/json-bytes-base"),
     "H": ("fa8167da4d4606686e560838fb455c75bc72bc95", "5fc01b36fa8a300475ff84a8e367e58233c234db", ".tmp/json-bytes-head"),
 }
-VARIANT_TREE = "d8725ea4e396026d4738d4789b0ff2b27f10076a"
-VARIANT_PATCH = "9bc37308df5ce9271442f8f9f341034cfee572b51c74ce8d830849ca2804bda0"
-VARIANT_PATHS = ["pkg/lux/api/json_params_test.go", "pkg/lux/jsonutil/scalar.go", "pkg/lux/jsonutil/scalar_test.go"]
+VARIANT_TREE = "a012974ffdccaf594b36636df65607a0aa725853"
+VARIANT_PATCH = "d30ba1ff2aa73405d121cc7a3cabf50825bd6cb899197093c6228b16dd2244b9"
+VARIANT_PATHS = ["pkg/lux/jsonutil/scalar.go", "pkg/lux/jsonutil/scalar_test.go"]
 REJECTED_VARIANTS = [
     {
         "variantTree": "eb926cff96401850d7e45866f75b5c3c823cf3f8",
@@ -38,6 +38,20 @@ REJECTED_VARIANTS = [
         "artifact": 15279935919,
         "artifactSHA256": "eec37601e79684759d7a1557976da46a2c06c59a8483d7e42f3121b9622b2975",
         "confirmedTiming": ["CanonicalJSONBytes/escaped/decode-2", "CanonicalJSONBytes/list0/decode-2"],
+    },
+    {
+        "variantTree": "d8725ea4e396026d4738d4789b0ff2b27f10076a",
+        "run": 46187249697,
+        "attempt": 1,
+        "artifact": 15281131213,
+        "artifactSHA256": "0c91e59e3ded6b3b62393c5ef617bda38a5fb19827546f8d180b7bcfa636c82f",
+        "confirmedTiming": [
+            "CanonicalJSONBytes/escaped/decode-2",
+            "CanonicalJSONBytes/escapedList128/canonical-2",
+            "CanonicalJSONBytes/escapedList128/decode-2",
+            "CanonicalJSONBytes/list128/canonical-2",
+            "CanonicalJSONBytes/list128/decode-2",
+        ],
     },
 ]
 FIXTURE = "5983133bb9d0b47625b0242f8ff35ee9b7c40afd"
@@ -112,7 +126,7 @@ def compile_binary(benchrun, root, directory, arm, env, out):
     env = dict(env, GOWORK=str(root / "go.work"))
     deps = command("go", "list", "-m", "all", cwd=root, env=env)
     (out / (arm + ".modules")).write_bytes(deps)
-    functions = "BenchmarkCanonicalJSONBytes|jsonutil\\.(parseBase64|parseEscapedBase64|ParseBase64Array)|decodeJSONBytesParam"
+    functions = "BenchmarkCanonicalJSONBytes|jsonutil\\.(parseBase64|parseEscapedBase64|ParseBase64)|decodeJSONBytesParam"
     assembly = command("go", "tool", "objdump", "-s", functions, binary)
     check(bool(assembly), "no matching symbols")
     (out / (arm + ".asm")).write_bytes(assembly)

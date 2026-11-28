@@ -9,6 +9,7 @@ from witness import IMPORT, NAMES, VARIANT_TREE, file_json, sample, summarize
 REJECTED_TREES = (
     "eb926cff96401850d7e45866f75b5c3c823cf3f8",
     "35223c3feef104ea8a7f1a3eea79edb1d7d9f32c",
+    "d8725ea4e396026d4738d4789b0ff2b27f10076a",
 )
 
 
