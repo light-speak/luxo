@@ -1,0 +1,83 @@
+name: Verify atomic publication candidates before publication
+
+on:
+  push:
+    branches: [diagnostics/release-go-atomic-main197]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/release-go-atomic-main197'
+    name: ${{ matrix.candidate }} exact Go verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - candidate: lockfile-save
+            tree: 13b6928de44082239b82f72a5d0a63cd5b54b03e
+          - candidate: gen-compose
+            tree: b1220791a7b3f93ab3f12e9943786863e0e3bf38
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    env:
+      PRODUCT_BASE: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+      PRODUCT_TREE: ${{ matrix.tree }}
+      PRODUCT_PR: ${{ matrix.candidate }}
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          fetch-depth: 1
+          path: .tmp/release-go-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Bind candidate and run root and targeted Go verification
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/diagnose-release-go-atomic/verify.sh verify
+      - name: Clean and verify owned resources
+        if: always()
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/diagnose-release-go-atomic/verify.sh cleanup
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-go-atomic-${{ matrix.candidate }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/release-go-report/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

@@ -18,6 +18,9 @@ bind_tree() {
     require test "$PRODUCT_BASE" = "$base"
     require test "$(git -C "$source_dir" rev-parse HEAD)" = "$base"
     require test -z "$(git -C "$source_dir" status --porcelain)"
+    if ! git -C "$source_dir" cat-file -e "$PRODUCT_HEAD^{commit}" 2> /dev/null; then
+        git -C "$source_dir" fetch --no-tags origin "$PRODUCT_HEAD"
+    fi
     require test "$(git -C "$source_dir" rev-parse "$PRODUCT_HEAD^{commit}")" = "$PRODUCT_HEAD"
     require test "$(git -C "$source_dir" merge-base "$PRODUCT_HEAD" "$base")" = "$PRODUCT_ANCESTOR"
     local tree
@@ -174,9 +177,6 @@ verify() {
     mkdir -p "$report"
     export GOTOOLCHAIN=local GOFLAGS= GOWORK=off
     native_inputs
-    if ! git -C "$source_dir" cat-file -e "$PRODUCT_HEAD^{commit}" 2> /dev/null; then
-        git -C "$source_dir" fetch --no-tags origin "$PRODUCT_HEAD"
-    fi
     bind_tree
     start_services
     mkdir "$scratch" "$scratch/tmp" "$scratch/bin"
@@ -241,5 +241,6 @@ cleanup() {
 case "${1:-}" in
     verify) verify ;;
     cleanup) cleanup ;;
+    library) [[ "${BASH_SOURCE[0]}" != "$0" ]] ;;
     *) exit 2 ;;
 esac

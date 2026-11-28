@@ -1,0 +1,17 @@
+M	cmd/luxo/cli_test.go
+M	cmd/luxo/deploy.go
+M	cmd/luxo/deploy_test.go
+M	cmd/luxo/deploy_unix_test.go
+M	cmd/luxo/gen.go
+A	cmd/luxo/gen_plan.go
+A	cmd/luxo/gen_publication_darwin_test.go
+A	cmd/luxo/gen_publication_test.go
+A	cmd/luxo/gen_publication_unix_test.go
+A	cmd/luxo/gen_publish.go
+A	cmd/luxo/gen_publish_test.go
+A	cmd/luxo/gen_transaction.go
+M	internal/filepublish/filepublish.go
+M	internal/filepublish/open_flags_other.go
+M	internal/filepublish/open_flags_unix.go
+M	internal/filepublish/open_flags_unix_test.go
+M	pkg/lockfile/lockfile.go
