@@ -27,12 +27,15 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"api-handler-panic\t^BenchmarkHandlerPanicFormatting$|^BenchmarkHandlerResponseBuffer$\n" +
 			"api-websocket-registrations\t^BenchmarkWSConnectionRegistrations$\n" +
 			"api-response-origin-run\t^BenchmarkResponseOriginRun$\n" +
-			"api-body-read\t^BenchmarkBodyRead$\n" +
+			"api-body-read\t^BenchmarkBodyRead$|^BenchmarkBodyReadReverse$\n" +
 			"api-json-quote-candidate\t^BenchmarkJSONQuoteCandidate$\n" +
-			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n"},
+			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n" +
+			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n"},
 		{"pkg/lux/luvia", "luvia-primary-trace\t^BenchmarkPrimaryKeys$|^BenchmarkTraceEncodingComparison$\n" +
 			"luvia-gateway-identity\t^BenchmarkGatewayIdentity$\n" +
 			"luvia-auth-middleware\t^BenchmarkAuthMiddlewareIsolation$\n" +
+			"luvia-auth-upgrade-headers\t^BenchmarkAuthUpgradeHeaders$\n" +
+			"luvia-latency-percentiles\t^BenchmarkLatencyPercentiles$\n" +
 			"luvia-merge-destination\t^BenchmarkMergeDestination$\n" +
 			"luvia-resolved-fields\t^BenchmarkValidateResolvedFields$\n" +
 			"luvia-convenience-keys\t^BenchmarkConvenienceKeyParentValidation$\n"},
@@ -41,7 +44,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"codegen-migration-state\t^BenchmarkGlobalReceiverName$|^BenchmarkMigrationStateValidation$\n" +
 			"codegen-relation-loader\t^BenchmarkRelationLoaderGeneration$\n" +
 			"codegen-find-read\t^BenchmarkFindRead$\ncodegen-numeric-range\t^BenchmarkNumericRangeValidation$\n"},
-		{"pkg/semantic", "semantic-event-emits\t^BenchmarkCollectEventEmits$\nsemantic-event-snapshot\t^BenchmarkEventSnapshotContract$\n"},
+		{"pkg/semantic", "semantic-event-emits\t^BenchmarkCollectEventEmits$\nsemantic-event-snapshot\t^BenchmarkEventSnapshotContract$\n" +
+			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n"},
 		{"pkg/lux", "lux-short-path\t^BenchmarkStrictFilterContract$|^BenchmarkDecimalAlignment$\n"},
 		{"pkg/lux/rpc", "rpc-owned-request\t^BenchmarkLRPCOwnedRequest$\n" +
 			"rpc-deadline-classification\t^BenchmarkRPCDeadlineClassification$\n" +
@@ -51,7 +55,10 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"rpc-handler-panic\t^BenchmarkHandlerPanicFormatting$\n" +
 			"rpc-pool-return-rejection\t^BenchmarkRPCPoolReturnRejection$\n"},
 		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n"},
-		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n"},
+		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
+			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
+			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n"},
+		{"pkg/lux/dialect/pg", ""},
 		{"pkg/lux/queue", "queue-stream-name\t^BenchmarkQueueStreamName$\n"},
 	} {
 		var output bytes.Buffer
@@ -113,6 +120,10 @@ func TestLinkedOverlaysPreserveFixtureBoundaries(t *testing.T) {
 		{benchlayout.LuviaPackage, benchlayout.LuviaPrimaryTraceProfile, verifyLuviaOverlay},
 		{benchlayout.LuviaPackage, benchlayout.LuviaGatewayIdentityProfile, verifyLuviaGatewayIdentityOverlay},
 		{benchlayout.LuviaPackage, "luvia-auth-middleware", verifyLuviaAuthMiddlewareOverlay},
+		{benchlayout.LuviaPackage, "luvia-auth-upgrade-headers", func(t *testing.T, replace map[string]string, dir string) {
+			verifyLuviaAuthOverlay(t, replace, dir, "middleware_upgrade_bench_test.go",
+				"51a1221852e6c2488499172dbd5bb904ad157e268871ec06f9a365495b3a25aa")
+		}},
 		{benchlayout.LuviaPackage, "luvia-merge-destination", verifyLuviaMergeDestinationOverlay},
 		{benchlayout.LuviaPackage, "luvia-convenience-keys", func(t *testing.T, replace map[string]string, dir string) {
 			verifyOnlyListedTestFiles(t, replace, dir, "convenience_keys_bench_test.go",
@@ -177,6 +188,8 @@ func TestCompilerBenchmarkProfilesMatchNativeFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ pkg, profile, name, sourceHash, projectionHash string }{
+		{"pkg/lux/luvia", "luvia-latency-percentiles", "metrics_json_test.go",
+			"3956d8a85e34e50d5cf063966b1280b66816c0b5e7f942453d91ee8e765e5632", "964ac247762369401367e3bdcfe1568c317821432ddc2815ebb78d472bd4b3d5"},
 		{"pkg/codegen", "codegen-relation-loader", "dataloader_nullable_bench_test.go",
 			"4f58c514dc0f2ac9c310a3142e961c15cbaffa47b2dc745192ea3b30be95729e", "9e1e181a3e49000a4543842e444ac9387b0a30503a524eb218cd7f651276957d"},
 		{"pkg/semantic", "semantic-event-emits", "analyzer_bench_test.go",
@@ -224,6 +237,7 @@ func TestPairedFixtureOverlaysRejectInvalidInputs(t *testing.T) {
 		{"pkg/lux/nats/queue", "nats_retry_bench_test.go", "queue-stream-name"},
 		{"pkg/codegen", "dataloader_nullable_bench_test.go", "codegen-relation-loader"},
 		{"pkg/semantic", "analyzer_bench_test.go", "semantic-event-emits"},
+		{"pkg/lux/luvia", "metrics_json_test.go", "luvia-latency-percentiles"},
 	} {
 		t.Run(fixture.profile, func(t *testing.T) {
 			body, err := os.ReadFile(filepath.Join("../..", fixture.pkg, fixture.name))
@@ -278,10 +292,14 @@ func TestPairedFixtureRejectsInvalidWitness(t *testing.T) {
 
 func verifyLuviaAuthMiddlewareOverlay(t *testing.T, replace map[string]string, dir string) {
 	t.Helper()
-	const fixture = "middleware_bench_test.go"
+	verifyLuviaAuthOverlay(t, replace, dir, "middleware_bench_test.go", "a5a5cd5191827423e07bf382d572614207c3e7fb5b7df27452963c3136bb2d8e")
+}
+
+func verifyLuviaAuthOverlay(t *testing.T, replace map[string]string, dir, fixture, want string) {
+	t.Helper()
 	const helper = "middleware_test.go"
 	for _, tc := range []struct{ path, want string }{
-		{filepath.Join(dir, fixture), "a5a5cd5191827423e07bf382d572614207c3e7fb5b7df27452963c3136bb2d8e"},
+		{filepath.Join(dir, fixture), want},
 		{replace[filepath.Join(dir, helper)], "c70f9f8da6377c484739423793d637304f974bb0e1f1ebfd10fa75eb8d6eb3f3"},
 	} {
 		body, err := os.ReadFile(tc.path)
@@ -294,6 +312,44 @@ func verifyLuviaAuthMiddlewareOverlay(t *testing.T, replace map[string]string, d
 	}
 	delete(replace, filepath.Join(dir, helper))
 	verifyOnlyListedTestFiles(t, replace, dir, fixture, helper)
+}
+
+func TestLuviaAuthUpgradeHeadersRejectsProjectedSetup(t *testing.T) {
+	const pkg = "pkg/lux/luvia"
+	const profile = "luvia-auth-upgrade-headers"
+	for _, tc := range []struct{ name, source string }{
+		{"separate init", "unrelated_test.go"},
+		{"selected helper init", "middleware_test.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newBenchmarkRunTree(t)
+			for _, name := range []string{"middleware_upgrade_bench_test.go", "middleware_test.go", "unrelated_test.go"} {
+				body := []byte("package luvia\n")
+				if name != "unrelated_test.go" {
+					var err error
+					body, err = os.ReadFile(filepath.Join("../..", pkg, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if name == tc.source {
+					body = append(body, "\nfunc init() {}\n"...)
+				}
+				writeBenchmarkRunFixture(t, root, filepath.Join(pkg, name), string(body))
+			}
+			path, cleanup, err := compileOverlay(root, pkg, false, profile)
+			if cleanup != nil {
+				t.Cleanup(func() {
+					if err := cleanup(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			if path != "" || cleanup != nil || err == nil || !strings.Contains(err.Error(), "cannot isolate test package setup") {
+				t.Fatalf("setup for %q returned %q, %v", tc.source, path, err)
+			}
+		})
+	}
 }
 
 func TestLuviaAuthMiddlewareDefaultKeepsOrdinaryTestInputs(t *testing.T) {
@@ -1279,6 +1335,26 @@ func TestAPIJSONListMetadataOverlayRejectsMissingAndChangedFixture(t *testing.T)
 		path, cleanup, err := compileOverlay(root, pkg, false, "api-json-list-metadata")
 		if path != "" || cleanup != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("expected %q and no partial overlay, got %s: %v", tc.want, path, err)
+		}
+	}
+}
+
+func TestLocalRouteExportOverlayRejectsUnverifiedReference(t *testing.T) {
+	root := newBenchmarkRunTree(t)
+	pkg := filepath.Join(root, benchlayout.APIPackage)
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "local_input_bench_test.go"
+	for _, body := range []string{"", "package api\n\n// Modified reference workload.\n"} {
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(pkg, fixture), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		overlay, err := writeAPILocalRouteExportOverlay(pkg, root)
+		if err == nil || overlay != "" {
+			t.Fatalf("accepted unverified reference %q: %s, %v", body, overlay, err)
 		}
 	}
 }

@@ -81,6 +81,8 @@ func (r *mockRows) Scan(dest ...any) error {
 			switch v := d.(type) {
 			case *string:
 				*v = row[i].(string)
+			case *bool:
+				*v = row[i].(bool)
 			case *int64:
 				*v = row[i].(int64)
 			case **string:
@@ -579,6 +581,75 @@ func TestListTablesQueryError(t *testing.T) {
 	_, err := r.listTables(context.Background())
 	if err == nil {
 		t.Fatal("expected query error")
+	}
+}
+
+func TestVerifyTablesReportsCatalogFailures(t *testing.T) {
+	failure := errors.New("catalog read interrupted")
+	for _, sample := range []struct {
+		name string
+		rows Rows
+		err  error
+	}{
+		{name: "query", err: failure},
+		{name: "scan", rows: &mockRows{data: [][]any{{"accounts"}}, scanErr: failure}},
+		{name: "stream", rows: interruptedMigrationRows{
+			mockRows: &mockRows{data: [][]any{{"accounts", "id", "bigint", false}}}, cause: failure,
+		}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			db := &queryFuncDB{queryFunc: func(_ context.Context, sql string, args ...any) (Rows, error) {
+				if !strings.Contains(sql, "pg_catalog.pg_attribute") {
+					return &mockRows{}, nil
+				}
+				if len(args) != 3 || args[0] != "public" || args[1] != migrationHistoryTable || args[2] != migrationAttemptTable {
+					t.Fatalf("wrong catalog scope: %v", args)
+				}
+				return sample.rows, sample.err
+			}}
+			drifts, err := NewFromDB(db, t.TempDir()).VerifyTables(t.Context(), nil)
+			if !errors.Is(err, failure) || drifts != nil {
+				t.Fatalf("verify reported a partial catalog result: drifts=%v err=%v", drifts, err)
+			}
+		})
+	}
+}
+
+func TestVerifyTablesReportsMigrationMetadataFailures(t *testing.T) {
+	failure := errors.New("migration metadata interrupted")
+	for _, sample := range []struct {
+		name, statement, diagnostic string
+		metadata                    migrationMetadata
+	}{
+		{name: "schema", diagnostic: "no schema to verify"},
+		{name: "attempt", diagnostic: "read migration reconciliation state",
+			metadata: migrationMetadata{schema: "public", attemptExists: true}},
+		{name: "checksum", statement: "SELECT name, checksum", diagnostic: "check applied migrations",
+			metadata: migrationMetadata{schema: "public", historyExists: true}},
+		{name: "pending", statement: "SELECT name, applied_at", diagnostic: "check pending migrations",
+			metadata: migrationMetadata{schema: "public", historyExists: true}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			var db migrationQueries
+			if sample.statement == "" {
+				db = &mockDB{queryRowVal: &mockRow{scanErr: failure}}
+			} else {
+				db = &queryFuncDB{queryFunc: func(_ context.Context, sql string, _ ...any) (Rows, error) {
+					if strings.Contains(sql, sample.statement) {
+						return nil, failure
+					}
+					return &mockRows{}, nil
+				}}
+			}
+			operation := migrationOperation{db: db, dir: t.TempDir(), metadata: sample.metadata}
+			drifts, err := operation.verifyTables(t.Context(), nil)
+			if err == nil || !strings.Contains(err.Error(), sample.diagnostic) || drifts != nil {
+				t.Fatalf("verify reported incomplete metadata as healthy: drifts=%v err=%v", drifts, err)
+			}
+			if sample.metadata.schema != "" && !errors.Is(err, failure) {
+				t.Fatalf("verification lost the underlying failure: %v", err)
+			}
+		})
 	}
 }
 

@@ -11,6 +11,10 @@ const (
 	PGPackage                    = "pkg/lux/pg"
 	PGDurationWriteRejectProfile = "pg-duration-write-reject"
 	PGDurationWriteReject        = "BenchmarkDurationWriteReject"
+	PGDatabaseBindingProfile     = "pg-database-binding"
+	PGDatabaseBindingBenchmark   = "BenchmarkDatabaseBinding"
+	PGUniqueAssignmentsProfile   = "pg-builder-unique-assignments"
+	PGUniqueAssignmentsBenchmark = "BenchmarkBuilderUniqueAssignments"
 	APIStaticValueParamsProfile  = "api-static-value-params"
 	APIStaticValueParams         = "BenchmarkStaticValueParams"
 )
@@ -26,6 +30,8 @@ const (
 	LuviaPrimaryTraceProfile           = "luvia-primary-trace"
 	LuviaGatewayIdentityProfile        = "luvia-gateway-identity"
 	LuviaAuthMiddlewareProfile         = "luvia-auth-middleware"
+	LuviaAuthUpgradeHeadersProfile     = "luvia-auth-upgrade-headers"
+	LuviaLatencyPercentilesProfile     = "luvia-latency-percentiles"
 	CodegenLiteralProfile              = "codegen-integer-literals"
 	CodegenReceiverProfile             = "codegen-global-receiver"
 	CodecPackage                       = "pkg/lux/codec"
@@ -54,6 +60,8 @@ const (
 	LuviaPackage                       = "pkg/lux/luvia"
 	LuviaGatewayIdentityBenchmark      = "BenchmarkGatewayIdentity"
 	LuviaAuthMiddlewareBenchmark       = "BenchmarkAuthMiddlewareIsolation"
+	LuviaAuthUpgradeHeadersBenchmark   = "BenchmarkAuthUpgradeHeaders"
+	LuviaLatencyPercentilesBenchmark   = "BenchmarkLatencyPercentiles"
 	CodegenPackage                     = "pkg/codegen"
 	CodegenLiteralBenchmark            = "BenchmarkCompileDecimalIntegerLiterals"
 	CodegenReceiverBenchmark           = "BenchmarkGlobalReceiverName"
@@ -67,6 +75,10 @@ const (
 	SemanticPackage             = "pkg/semantic"
 	SemanticEventEmitsProfile   = "semantic-event-emits"
 	SemanticEventEmitsBenchmark = "BenchmarkCollectEventEmits"
+
+	SemanticScopeLookupProfile           = "semantic-scope-lookup"
+	SemanticScopeLookupBenchmark         = "BenchmarkScopeLookup"
+	SemanticScopeLookupReadOnlyBenchmark = "BenchmarkScopeLookupReadOnly"
 
 	CodegenFindReadProfile   = "codegen-find-read"
 	CodegenFindReadBenchmark = "BenchmarkFindRead"
@@ -98,10 +110,13 @@ const (
 	APIResponseOriginRunBenchmark      = "BenchmarkResponseOriginRun"
 	APIBodyReadProfile                 = "api-body-read"
 	APIBodyReadBenchmark               = "BenchmarkBodyRead"
+	APIBodyReadReverseBenchmark        = "BenchmarkBodyReadReverse"
 	APIJSONQuoteCandidateProfile       = "api-json-quote-candidate"
 	APIJSONQuoteCandidateBenchmark     = "BenchmarkJSONQuoteCandidate"
 	APIJSONListMetadataProfile         = "api-json-list-metadata"
 	APIJSONListMetadataBenchmark       = "BenchmarkJSONListMetadata"
+	APIStreamSourceReleaseProfile      = "api-stream-source-release"
+	APIStreamSourceReleaseBenchmark    = "BenchmarkStreamSourceReleaseRecovery"
 
 	LuviaMergeDestinationProfile   = "luvia-merge-destination"
 	LuviaMergeDestinationBenchmark = "BenchmarkMergeDestination"
@@ -141,9 +156,7 @@ func ProfileForBenchmark(pkg, name string) string {
 			return CodecReaderProfile
 		}
 	case PGPackage:
-		if root == PGDurationWriteReject {
-			return PGDurationWriteRejectProfile
-		}
+		return pgBenchmarkProfile(root)
 	case RPCPackage:
 		return rpcBenchmarkProfile(root)
 	case H2TransportPackage:
@@ -157,30 +170,60 @@ func ProfileForBenchmark(pkg, name string) string {
 	case APIPackage:
 		return apiBenchmarkProfile(root)
 	case LuviaPackage:
-		switch root {
-		case LuviaGatewayIdentityBenchmark:
-			return LuviaGatewayIdentityProfile
-		case LuviaAuthMiddlewareBenchmark:
-			return LuviaAuthMiddlewareProfile
-		case LuviaMergeDestinationBenchmark:
-			return LuviaMergeDestinationProfile
-		case LuviaResolvedFieldsBenchmark:
-			return LuviaResolvedFieldsProfile
-		case LuviaConvenienceKeysBenchmark:
-			return LuviaConvenienceKeysProfile
-		}
-		if slices.Contains(luviaIsolatedRoots, root) {
-			return LuviaPrimaryTraceProfile
-		}
+		return luviaBenchmarkProfile(root)
 	case CodegenPackage:
 		return codegenBenchmarkProfile(root)
 	case SemanticPackage:
-		switch root {
-		case SemanticEventEmitsBenchmark:
-			return SemanticEventEmitsProfile
-		case SemanticEventSnapshotBenchmark:
-			return SemanticEventSnapshotProfile
-		}
+		return semanticBenchmarkProfile(root)
+	}
+	return DefaultProfile
+}
+
+func pgBenchmarkProfile(root string) string {
+	switch root {
+	case PGDurationWriteReject:
+		return PGDurationWriteRejectProfile
+	case PGDatabaseBindingBenchmark:
+		return PGDatabaseBindingProfile
+	case PGUniqueAssignmentsBenchmark:
+		return PGUniqueAssignmentsProfile
+	default:
+		return DefaultProfile
+	}
+}
+
+func semanticBenchmarkProfile(root string) string {
+	switch root {
+	case SemanticEventEmitsBenchmark:
+		return SemanticEventEmitsProfile
+	case SemanticEventSnapshotBenchmark:
+		return SemanticEventSnapshotProfile
+	case SemanticScopeLookupBenchmark, SemanticScopeLookupReadOnlyBenchmark:
+		return SemanticScopeLookupProfile
+	default:
+		return DefaultProfile
+	}
+}
+
+func luviaBenchmarkProfile(root string) string {
+	switch root {
+	case LuviaGatewayIdentityBenchmark:
+		return LuviaGatewayIdentityProfile
+	case LuviaAuthMiddlewareBenchmark:
+		return LuviaAuthMiddlewareProfile
+	case LuviaAuthUpgradeHeadersBenchmark:
+		return LuviaAuthUpgradeHeadersProfile
+	case LuviaLatencyPercentilesBenchmark:
+		return LuviaLatencyPercentilesProfile
+	case LuviaMergeDestinationBenchmark:
+		return LuviaMergeDestinationProfile
+	case LuviaResolvedFieldsBenchmark:
+		return LuviaResolvedFieldsProfile
+	case LuviaConvenienceKeysBenchmark:
+		return LuviaConvenienceKeysProfile
+	}
+	if slices.Contains(luviaIsolatedRoots, root) {
+		return LuviaPrimaryTraceProfile
 	}
 	return DefaultProfile
 }
@@ -214,12 +257,14 @@ func apiBenchmarkProfile(root string) string {
 		return APIWebSocketRegistrationsProfile
 	case APIResponseOriginRunBenchmark:
 		return APIResponseOriginRunProfile
-	case APIBodyReadBenchmark:
+	case APIBodyReadBenchmark, APIBodyReadReverseBenchmark:
 		return APIBodyReadProfile
 	case APIJSONQuoteCandidateBenchmark:
 		return APIJSONQuoteCandidateProfile
 	case APIJSONListMetadataBenchmark:
 		return APIJSONListMetadataProfile
+	case APIStreamSourceReleaseBenchmark:
+		return APIStreamSourceReleaseProfile
 	}
 	if root == APIRequestLogBoundaryBenchmark || root == APIRequestLogDeliveredBenchmark {
 		return APIRequestLogProfile
@@ -255,7 +300,11 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 	case CodecPackage:
 		return []IsolationSpec{{CodecReaderProfile, "."}}
 	case PGPackage:
-		return []IsolationSpec{{PGDurationWriteRejectProfile, "^" + PGDurationWriteReject + "$"}}
+		return []IsolationSpec{
+			{PGDurationWriteRejectProfile, "^" + PGDurationWriteReject + "$"},
+			{PGDatabaseBindingProfile, "^" + PGDatabaseBindingBenchmark + "$"},
+			{PGUniqueAssignmentsProfile, "^" + PGUniqueAssignmentsBenchmark + "$"},
+		}
 	case RPCPackage:
 		return []IsolationSpec{
 			{RPCOwnedRequestProfile, "^" + RPCOwnedRequestBenchmark + "$"},
@@ -282,15 +331,18 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{APIHandlerPanicProfile, "^" + APIHandlerPanicBenchmark + "$|^" + APIHandlerResponseBufferBenchmark + "$"},
 			{APIWebSocketRegistrationsProfile, "^" + APIWebSocketRegistrationsBenchmark + "$"},
 			{APIResponseOriginRunProfile, "^" + APIResponseOriginRunBenchmark + "$"},
-			{APIBodyReadProfile, "^" + APIBodyReadBenchmark + "$"},
+			{APIBodyReadProfile, "^" + APIBodyReadBenchmark + "$|^" + APIBodyReadReverseBenchmark + "$"},
 			{APIJSONQuoteCandidateProfile, "^" + APIJSONQuoteCandidateBenchmark + "$"},
 			{APIJSONListMetadataProfile, "^" + APIJSONListMetadataBenchmark + "$"},
+			{APIStreamSourceReleaseProfile, "^" + APIStreamSourceReleaseBenchmark + "$"},
 		}
 	case LuviaPackage:
 		return []IsolationSpec{
 			{LuviaPrimaryTraceProfile, "^" + strings.Join(luviaIsolatedRoots, "$|^") + "$"},
 			{LuviaGatewayIdentityProfile, "^" + LuviaGatewayIdentityBenchmark + "$"},
 			{LuviaAuthMiddlewareProfile, "^" + LuviaAuthMiddlewareBenchmark + "$"},
+			{LuviaAuthUpgradeHeadersProfile, "^" + LuviaAuthUpgradeHeadersBenchmark + "$"},
+			{LuviaLatencyPercentilesProfile, "^" + LuviaLatencyPercentilesBenchmark + "$"},
 			{LuviaMergeDestinationProfile, "^" + LuviaMergeDestinationBenchmark + "$"},
 			{LuviaResolvedFieldsProfile, "^" + LuviaResolvedFieldsBenchmark + "$"},
 			{LuviaConvenienceKeysProfile, "^" + LuviaConvenienceKeysBenchmark + "$"},
@@ -305,7 +357,11 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{CodegenNumericRangeProfile, "^" + CodegenNumericRangeBenchmark + "$"},
 		}
 	case SemanticPackage:
-		return []IsolationSpec{{SemanticEventEmitsProfile, "^" + SemanticEventEmitsBenchmark + "$"}, {SemanticEventSnapshotProfile, "^" + SemanticEventSnapshotBenchmark + "$"}}
+		return []IsolationSpec{
+			{SemanticEventEmitsProfile, "^" + SemanticEventEmitsBenchmark + "$"},
+			{SemanticEventSnapshotProfile, "^" + SemanticEventSnapshotBenchmark + "$"},
+			{SemanticScopeLookupProfile, "^(" + SemanticScopeLookupBenchmark + "|" + SemanticScopeLookupReadOnlyBenchmark + ")$"},
+		}
 	default:
 		return nil
 	}
