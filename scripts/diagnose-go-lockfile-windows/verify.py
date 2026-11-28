@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 BASE = "773c6f8be0727663fa0119d072b3a0aa38b2b250"
 BASE_TREE = "be1af85fefce7df4d824fa41595b4c27fece72e3"
 BASE_MERGED_UTC = "2026-11-28T21:20:58Z"
-TREE = "d494b3a099dfc50f1d91b0cb033166e5a34e39d5"
-PATCH_SHA = "3520cbcaa2ce00132e90924291c59d2c4e054a5459738b4cc2a0065173283598"
+TREE = "8bd44f813ffdba2f3494941a0374950bd4f023e0"
+PATCH_SHA = "24c0b71d7504220702c4aa73fe89fe697a34060b799080f0b1c4f11b7f65334c"
 BRANCH = "refs/heads/diagnostics/atomic-lockfile-windows"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -56,6 +56,10 @@ REQUIRED_TESTS = {
             "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/first",
             "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/existing",
             "TestWindowsStageRejectsFileHandleWithoutReadControl",
+            "TestWindowsStagePreservesSourceWhenParentIsMissing",
+            "TestWindowsStageRejectsUnpreservedAccessMetadata",
+            "TestWindowsStageRejectsUnpreservedAccessMetadata/restore-denied",
+            "TestWindowsStageRejectsUnpreservedAccessMetadata/descriptor-mismatch",
             "TestWindowsReplacePreservesNativeSymlinkTargets",
             "TestWindowsReplacePreservesNativeSymlinkTargets/relative",
             "TestWindowsReplacePreservesNativeSymlinkTargets/absolute",
@@ -74,8 +78,15 @@ REQUIRED_PUBLICATION_BLOCKS = {
 }
 REQUIRED_WINDOWS_ACCESS_BLOCKS = (
     "29.3,30.1", "49.3,50.1", "89.3,89.47", "90.4,91.1", "92.3,92.80", "100.3,101.1",
+    "64.3,65.1", "109.4,110.1", "128.2,128.149",
 )
 MULTI_STATEMENT_BLOCKS = {("filepublish.go", "186.3,187.17"): 2, ("filepublish.go", "207.2,208.19"): 2}
+PREVIOUS_WINDOWS_FOLLOWUP = {
+    "run": 46194519121, "attempt": 1, "job": 141132587920, "artifact": 15282873008,
+    "artifactSHA256": "16467c77b31007a2292bc64620d2557377f959ee1d6bdaffac2a0bb4f8267bce",
+    "diagnostic": "ad387d26745e768c3fe30aaad1662c4e1fd39e1c",
+    "tree": "d494b3a099dfc50f1d91b0cb033166e5a34e39d5",
+}
 PREVIOUS_DUAL_NATIVE = {
     "run": 46192923958, "attempt": 1, "diagnostic": "2e9937465d971accc045cdc41bd5a3f4101c8575",
     "tree": "8bd65fe2f1add03ac3d39f1041df7c48266bcfe8",
@@ -123,6 +134,7 @@ def bind(source, scratch):
     return {"base": BASE, "baseTree": BASE_TREE, "baseMergedUTC": BASE_MERGED_UTC,
             "tree": TREE, "patchSHA256": PATCH_SHA, "changedPaths": paths,
             "previousWindows": PREVIOUS_WINDOWS, "previousDualNative": PREVIOUS_DUAL_NATIVE,
+            "previousWindowsFollowup": PREVIOUS_WINDOWS_FOLLOWUP,
             "localDarwinVerification": DARWIN}
 
 

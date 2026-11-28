@@ -45,6 +45,8 @@ class VerifyNativeTest(unittest.TestCase):
             ("windows", "TestReplaceExistingRejectsChangedDestination/replaced"),
             ("windows", "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/first"),
             ("windows", "TestWindowsReplacePreservesNativeSymlinkTargets/absolute"),
+            ("windows", "TestWindowsStagePreservesSourceWhenParentIsMissing"),
+            ("windows", "TestWindowsStageRejectsUnpreservedAccessMetadata/descriptor-mismatch"),
         ):
             with self.subTest(target=target, test=test):
                 events = fixture(target)
@@ -87,5 +89,5 @@ class VerifyNativeTest(unittest.TestCase):
             coverage.write_text("mode: set\n" + "".join(rows + access), encoding="utf-8")
             self.assertEqual(verify_coverage(coverage, "set", "windows"), REQUIRED_PUBLICATION_BLOCKS["windows"])
             coverage.write_text("mode: set\n" + "".join(rows + access[:-1]) + access[-1].replace("access_windows.go", "filepublish.go"), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "required publication block not covered: access_windows.go:100"):
+            with self.assertRaisesRegex(RuntimeError, "required publication block not covered: access_windows.go:128"):
                 verify_coverage(coverage, "set", "windows")
