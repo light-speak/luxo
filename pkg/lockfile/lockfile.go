@@ -122,7 +122,7 @@ func New() *LockFile {
 func Load(path string) (*LockFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if missingLockFile(path, err) {
 			return New(), nil
 		}
 		return nil, err
