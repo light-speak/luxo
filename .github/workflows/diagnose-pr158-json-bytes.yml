@@ -1,0 +1,87 @@
+name: Qualify short JSON Bytes decoding on EPYC 7763
+
+on:
+  push:
+    branches: [diagnostics/pr158-json-bytes]
+
+permissions:
+  contents: read
+
+jobs:
+  json-bytes-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Match the original native host
+        id: host
+        run: |
+          mkdir -p .tmp/json-bytes-result
+          python3 -I -B scripts/diagnose-json-bytes/witness.py probe | tee .tmp/json-bytes-result/host.json
+          printf 'matched=%s\n' "$(jq -r '.matched' .tmp/json-bytes-result/host.json)" >> "$GITHUB_OUTPUT"
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 8266b3dabe2e7111dbe747d14e41c890634a8815
+          path: .tmp/json-bytes-base
+          persist-credentials: false
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: fa8167da4d4606686e560838fb455c75bc72bc95
+          path: .tmp/json-bytes-head
+          persist-credentials: false
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: fa8167da4d4606686e560838fb455c75bc72bc95
+          path: .tmp/json-bytes-candidate
+          persist-credentials: false
+      - if: steps.host.outputs.matched == 'true'
+        name: Measure the signed baseline and head with same-binary controls
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-json-bytes/witness.py native
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr158-json-bytes-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/json-bytes-result/
+          if-no-files-found: error
+          retention-days: 7
+
+  qualification:
+    needs: json-bytes-witness
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/diagnose-json-bytes
+          persist-credentials: false
+      - name: Require matching native measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          results=$(mktemp -d .tmp/json-bytes-witnesses.XXXXXXXX)
+          trap 'rm -rf -- "$results"' EXIT
+          gh run download "$GITHUB_RUN_ID" --pattern "pr158-json-bytes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-slot-*" --dir "$results"
+          python3 -I -B scripts/diagnose-json-bytes/witness.py summarize "$results"
