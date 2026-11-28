@@ -9,6 +9,7 @@ full_scope() {
 
 header_pattern='^:([0-9]{6}) ([0-9]{6}) [0-9a-f]{40} [0-9a-f]{40} ([ADM])$'
 tool_source='^scripts/bench(gate|plan|run|scope)/[A-Za-z0-9_-]+\.go$'
+layout_source='^internal/benchlayout/(layout|layout_test|profile)\.go$'
 changed=false
 header=
 while IFS= read -r -d '' header; do
@@ -22,7 +23,8 @@ while IFS= read -r -d '' header; do
   esac
 
   IFS= read -r -d '' changed_path || full_scope
-  if [[ "$changed_path" != scripts/performance_test.go && ! "$changed_path" =~ $tool_source ]]; then
+  if [[ "$changed_path" != scripts/performance_test.go &&
+        ! "$changed_path" =~ $tool_source && ! "$changed_path" =~ $layout_source ]]; then
     full_scope
   fi
   changed=true
