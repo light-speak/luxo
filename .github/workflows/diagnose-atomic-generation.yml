@@ -38,9 +38,12 @@ jobs:
           cache: false
 
       - name: Verify CLI generation, deployment and recovery
+        shell: bash
         env:
           RUNNER_KIND: ${{ runner.environment }}
-        run: ${{ matrix.python }} -I -B scripts/diagnose-atomic-generation/verify.py native ${{ matrix.target }}
+        run: |
+          export NATIVE_WORKSPACE_BASH="$(cygpath -aw "$BASH")"
+          ${{ matrix.python }} -I -B scripts/diagnose-atomic-generation/verify.py native ${{ matrix.target }}
 
       - if: always()
         uses: actions/upload-artifact@v7.0.2

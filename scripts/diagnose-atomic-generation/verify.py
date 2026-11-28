@@ -18,7 +18,7 @@ BUNDLE = HERE / "bundle.json"
 BUNDLE_SHA = "d280bbf50e7698d061f626e4d878dfe451255e5574961167ce11b2723e85f046"
 SPEC = json.loads(BUNDLE.read_bytes())
 REF = "refs/heads/diagnostics/atomic-generation-main194"
-DIAGNOSTIC_PARENT = "fe953ca815f5ee547d90a3621248c0dc72f60a3e"
+DIAGNOSTIC_PARENT = "0ebbcb5e191eed8dd44ae0f88a855a4055491001"
 IMPORT = "github.com/light-speak/luxo/cmd/luxo"
 
 
@@ -157,8 +157,14 @@ def native(source, report, scratch, receipt, target):
     receipt.update(go=go, platform=platform.platform(), race=linux, diagnostic=head, run=os.environ["GITHUB_RUN_ID"],
                    attempt=os.environ["GITHUB_RUN_ATTEMPT"], database="none; selected CLI and journal tests use filesystem fixtures")
     save(report / "binding.json", receipt)
+    shell = "bash"
+    if not linux:
+        windows_shell = Path(os.environ["NATIVE_WORKSPACE_BASH"])
+        require(windows_shell.is_absolute() and windows_shell.is_file() and windows_shell.name.lower() == "bash.exe",
+                "workflow did not select a native Git Bash executable")
+        shell = str(windows_shell)
     with (report / "workspace.log").open("wb") as log:
-        subprocess.run(["bash", "-c", "sh scripts/setup-modules.sh ."], cwd=source, env=env,
+        subprocess.run([shell, "--noprofile", "--norc", "scripts/setup-modules.sh", "."], cwd=source, env=env,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
     env["GOWORK"] = str(source / "go.work")
     if linux:
