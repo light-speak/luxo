@@ -1,0 +1,117 @@
+{
+  "A": {
+    "commit": "8e24a6e31e91bed664ae45a2e0a40308a3969d22",
+    "tree": "4f87dc43f207102d2ec5094d9a6355ecfbbfe424"
+  },
+  "H": {
+    "commit": "1a7a363bb2876dae8f0dd76ac10cdbd9f6b7b9e6",
+    "parents": [
+      "17fa8af5bd108b203f72fc3a62b9d4278441a4b8",
+      "8e24a6e31e91bed664ae45a2e0a40308a3969d22"
+    ],
+    "tree": "bd52d95fa910fba51be0356b3cc9495a4e90f951"
+  },
+  "artifact": {
+    "gateSHA256": {
+      "benchmark-control-gate.txt": "9b6362fa7059378537bb217039763d952fad10db45cd152c04904e8500dc74b1",
+      "benchmark-control-reversed-gate.txt": "9b6362fa7059378537bb217039763d952fad10db45cd152c04904e8500dc74b1",
+      "benchmark-gate.txt": "ea10d02ce8da91b4f8a78eb124d8370626f60bb6946b605602f7cc99030076dd"
+    },
+    "id": 15260413901,
+    "sha256": "sha256:848ac1e63baf251b1523570e84d826340fde60eb0dd10531a8f8a1047c1d5b9b"
+  },
+  "compileProfileSHA256": "f9c4c57d865d0038632086c464bc9e502b709b5229827d83513b4def8a73cccd",
+  "diffSHA256": "56aec8e100a11b6f471c82d759cf0fa1cfe31989eeb005b25af36b017c142e67",
+  "hot": "benchmarkBodyRead|readBodyBuffer|BenchmarkBodyRead(Reverse)?$",
+  "modes": {
+    "isolated": {
+      "inventory": [
+        "BenchmarkBodyRead/0/direct-2",
+        "BenchmarkBodyRead/0/previous-2",
+        "BenchmarkBodyRead/128/direct-2",
+        "BenchmarkBodyRead/128/previous-2",
+        "BenchmarkBodyRead/4096/direct-2",
+        "BenchmarkBodyRead/4096/previous-2",
+        "BenchmarkBodyRead/4097/direct-2",
+        "BenchmarkBodyRead/4097/previous-2",
+        "BenchmarkBodyRead/65536/direct-2",
+        "BenchmarkBodyRead/65536/previous-2",
+        "BenchmarkBodyReadReverse/0/direct-2",
+        "BenchmarkBodyReadReverse/0/previous-2",
+        "BenchmarkBodyReadReverse/128/direct-2",
+        "BenchmarkBodyReadReverse/128/previous-2",
+        "BenchmarkBodyReadReverse/4096/direct-2",
+        "BenchmarkBodyReadReverse/4096/previous-2",
+        "BenchmarkBodyReadReverse/4097/direct-2",
+        "BenchmarkBodyReadReverse/4097/previous-2",
+        "BenchmarkBodyReadReverse/65536/direct-2",
+        "BenchmarkBodyReadReverse/65536/previous-2"
+      ],
+      "profile": "api-body-read",
+      "selector": "^BenchmarkBodyReadReverse$",
+      "timed": [
+        "BenchmarkBodyReadReverse/0/direct-2",
+        "BenchmarkBodyReadReverse/0/previous-2",
+        "BenchmarkBodyReadReverse/128/direct-2",
+        "BenchmarkBodyReadReverse/128/previous-2",
+        "BenchmarkBodyReadReverse/4096/direct-2",
+        "BenchmarkBodyReadReverse/4096/previous-2",
+        "BenchmarkBodyReadReverse/4097/direct-2",
+        "BenchmarkBodyReadReverse/4097/previous-2",
+        "BenchmarkBodyReadReverse/65536/direct-2",
+        "BenchmarkBodyReadReverse/65536/previous-2"
+      ]
+    },
+    "stock": {
+      "inventory": [
+        "BenchmarkBodyRead/0/direct-2",
+        "BenchmarkBodyRead/0/previous-2",
+        "BenchmarkBodyRead/128/direct-2",
+        "BenchmarkBodyRead/128/previous-2",
+        "BenchmarkBodyRead/4096/direct-2",
+        "BenchmarkBodyRead/4096/previous-2",
+        "BenchmarkBodyRead/4097/direct-2",
+        "BenchmarkBodyRead/4097/previous-2",
+        "BenchmarkBodyRead/65536/direct-2",
+        "BenchmarkBodyRead/65536/previous-2",
+        "BenchmarkBodyReadReverse/0/direct-2",
+        "BenchmarkBodyReadReverse/0/previous-2",
+        "BenchmarkBodyReadReverse/128/direct-2",
+        "BenchmarkBodyReadReverse/128/previous-2",
+        "BenchmarkBodyReadReverse/4096/direct-2",
+        "BenchmarkBodyReadReverse/4096/previous-2",
+        "BenchmarkBodyReadReverse/4097/direct-2",
+        "BenchmarkBodyReadReverse/4097/previous-2",
+        "BenchmarkBodyReadReverse/65536/direct-2",
+        "BenchmarkBodyReadReverse/65536/previous-2",
+        "BenchmarkStreamSourceReleaseRecovery/64/Before-2"
+      ],
+      "profile": "api-non-identity",
+      "selector": "^BenchmarkBodyReadReverse$/^0$/^direct$|^BenchmarkStreamSourceReleaseRecovery$/^64$/^Before$",
+      "timed": [
+        "BenchmarkBodyReadReverse/0/direct-2",
+        "BenchmarkStreamSourceReleaseRecovery/64/Before-2"
+      ]
+    }
+  },
+  "originalRun": 46135703392,
+  "package": "pkg/lux/api",
+  "required": [
+    "\\.benchmarkBodyRead\\.func1$",
+    "\\.readBodyBufferBudget$"
+  ],
+  "routes": {
+    "AMD EPYC 7763 64-Core Processor": [
+      "body-read-reverse"
+    ]
+  },
+  "runAttempt": 1,
+  "sourceSHA256": {
+    "go.mod": "4c338424c45e5c076fc86297d61cc4db847acf2850a233016188ae1f1aa39687",
+    "go.sum": "1b169fcbace676d76ec5bf05a68474f05720916e38ca5c5bef67e5eafc724cd2",
+    "pkg/lux/api/request.go": "5aa9eedd8b3c44f1d8d03ef9777b3a3489e1f4ca5f4d049073ec6ccdd7bafae1",
+    "pkg/lux/api/request_body_test.go": "05511ef9477759d0ca01ed76634fc3a38537626ccf4db79c5dfcce0e2ac13336",
+    "pkg/lux/api/stream_prepare_bench_test.go": "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c",
+    "scripts/setup-modules.sh": "b65bf113bc00602cf04c43f7678031cd9286b6d618b2a5a73878d1017d711dcb"
+  }
+}
