@@ -2,6 +2,7 @@ M	go.mod
 A	internal/filepublish/access_darwin.go
 A	internal/filepublish/access_darwin_test.go
 A	internal/filepublish/access_errors_darwin_test.go
+A	internal/filepublish/access_fault_linux_test.go
 A	internal/filepublish/access_linux.go
 A	internal/filepublish/access_linux_test.go
 A	internal/filepublish/access_unbound.go

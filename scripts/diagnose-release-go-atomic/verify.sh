@@ -3,9 +3,9 @@ set -euo pipefail
 
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$bundle/../diagnose-release-go-pg/verify.sh" library
-parent=d8fe4da6dbc8d9f2bf272c202aa329431f37d33c
-save=13b6928de44082239b82f72a5d0a63cd5b54b03e
-generation=1deb6614e24827e07b99170ede2db6ea15681d09
+parent=cedf3ef1349b7d5468db3df3bd44a4ecb2e294da
+save=4219204c5ca48f864a3a4be60daa22321b534c5d
+generation=478658e44317bf800430363720c3c0debf651ec1
 
 require_candidate() {
     case "${PRODUCT_PR:-}:${PRODUCT_TREE:-}" in
@@ -58,13 +58,13 @@ bind_tree() {
     require test "$(git -C "$source_dir" rev-parse HEAD)" = "$base"
     require test -z "$(git -C "$source_dir" status --porcelain)"
     bind_layer save "$base" "$save" \
-        c8b12bc9a1938da2d178a0087c5f1ec45e863402f2295fa7e5412d7bc828ff91 \
-        82db20f69ca9de829d3a3420545a0cf1f2480d38dfd66a1df8db098b83761a0f \
-        5660a5d98cd579c500e294c419ba6552770b6f14c955e869cd2d084db3dba0bd
+        2108c086ec563bdcd128f4fe6bff28e0c9b118f55c8f5dd4a0fb555c15cb9464 \
+        d56e8a197f463a66644ac26e74deaa41300a9e01ab6a65a905ee91c39567e751 \
+        a6b5b32380f82d48ca8b9ed55dac15dacbe6c6de04ee67ba37bcff076c0af6af
     if [[ "$PRODUCT_PR" == gen-compose ]]; then
         bind_layer generation "$save" "$generation" \
-            977eddba5db067e467201691e275f059c38b63842a13bf20c41690a88e9535fd \
-            34464ef359d41bf1a6dbc7e06246852a69b1e02854a2abe42752430290cadbdf \
+            5f3f8f6a770f7792c59ed9ee2b3574d6f88fd2a06955493a76390f014700b72b \
+            63dc11fd9901112c449992a9937ce0c740979979e97c4847d8a6408ba06c77b3 \
             ec09ddee369b7fa5fc4f0a9f022842a7d5cb02a1403216b8b65d433076ad9897
     fi
     verify_tree
@@ -79,7 +79,9 @@ scoped_tests() {
         ./internal/filepublish ./pkg/lockfile
     for entry in TestSavePublishesNewAndReplacementLocks TestSaveShortWritePreservesPreviousLock \
         TestSaveShortWriteCleansStaging TestSavePublishesReplacementWithoutTruncatingOpenLock \
-        TestReplacePreservesLinuxNamedACL TestReplacePreservesLinuxAbsentACLUnderInheritance; do
+        TestReplacePreservesLinuxNamedACL TestReplacePreservesLinuxAbsentACLUnderInheritance \
+        TestInspectOpenedTargetRejectsClosedHandle TestResolveTargetReportsLinkRemovedAfterLstat \
+        TestResolveTargetRejectsLimitEvenIfOriginalBecomesResolvable; do
         require require_pass "$report/publication.jsonl" "$entry"
     done
     go tool cover -func="$report/publication.cover" > "$report/publication-coverage.txt"
