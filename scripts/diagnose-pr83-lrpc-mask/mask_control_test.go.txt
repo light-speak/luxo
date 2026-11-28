@@ -1,0 +1,68 @@
+package rpc
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+)
+
+func TestLRPCWitnessMaskWire(t *testing.T) {
+	for _, size := range []int{0, 1, 127, 128} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			storage := bytes.Repeat([]byte{0x35}, size+1)
+			mask, params := storage[:size], []byte{0}
+			body := encodeCallRequest(128, bytes.Clone(mask), params)
+			plain := prepareCallFrame(requestKindStream, "token", 128, mask, params)
+			traced := prepareTracedCallFrame("token", "trace", "a.b", true, 128, mask, params)
+			reused, err := (callRequest{apiID: 128, token: "token", mask: mask, params: params}).prepare(&poolConn{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, shape := range []struct {
+				name     string
+				got      []byte
+				want     []byte
+				kind     byte
+				metadata bool
+			}{
+				{"plain-stream", plain, encodeRequestEnvelope(requestKindStream, "token", body), requestKindStream, false},
+				{"traced-call", traced, encodeTracedRequestEnvelope(requestKindCall, "token", "trace", "a.b", true, body), requestKindCall, true},
+				{"owned-call", reused, encodeRequestEnvelope(requestKindCall, "token", body), requestKindCall, false},
+			} {
+				if len(shape.got) < 4 || !bytes.Equal(shape.got[:4], []byte{0, 0, 0, 0}) ||
+					!bytes.Equal(shape.got[4:], shape.want) {
+					t.Fatalf("%s: produced a different wire frame", shape.name)
+				}
+				envelope, err := decodeRequestEnvelope(shape.got[4:])
+				if err != nil || envelope.kind != shape.kind || envelope.token != "token" ||
+					envelope.databaseDetails != shape.metadata || !bytes.Equal(envelope.body, body) {
+					t.Fatalf("%s: decoded a different envelope: %v", shape.name, err)
+				}
+				if shape.metadata && (envelope.traceID != "trace" || envelope.fieldPath != "a.b") {
+					t.Fatalf("%s: trace metadata changed", shape.name)
+				}
+			}
+			if !bytes.Equal(storage, bytes.Repeat([]byte{0x35}, len(storage))) {
+				t.Fatal("caller mask storage was modified")
+			}
+		})
+	}
+}
+
+func BenchmarkLRPCNonemptyMask(b *testing.B) {
+	for _, size := range []int{1, 127, 128} {
+		mask, params := bytes.Repeat([]byte{0x35}, size), []byte{0}
+		b.Run(fmt.Sprintf("%d/plain", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				requestEncodeSink = prepareCallFrame(requestKindStream, "token", 128, mask, params)
+			}
+		})
+		b.Run(fmt.Sprintf("%d/traced", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				requestEncodeSink = prepareTracedCallFrame("token", "trace", "a.b", true, 128, mask, params)
+			}
+		})
+	}
+}
