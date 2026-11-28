@@ -1,4 +1,4 @@
-name: Attribute JSON Bytes timing to Go link layout on EPYC 7763
+name: Qualify bounded JSON Bytes decoding on EPYC 7763
 
 on:
   push:
@@ -18,7 +18,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
           persist-credentials: false
       - name: Match the original native host
         id: host
@@ -44,7 +43,13 @@ jobs:
           path: .tmp/json-bytes-head
           persist-credentials: false
       - if: steps.host.outputs.matched == 'true'
-        name: Compare stock and aligned binaries with identical dependency inputs
+        uses: actions/checkout@v7
+        with:
+          ref: fa8167da4d4606686e560838fb455c75bc72bc95
+          path: .tmp/json-bytes-candidate
+          persist-credentials: false
+      - if: steps.host.outputs.matched == 'true'
+        name: Measure the signed baseline, head and candidate with same-binary controls
         env:
           RUNNER_KIND: ${{ runner.environment }}
         run: python3 -I -B scripts/diagnose-json-bytes/witness.py native
@@ -56,8 +61,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  scalar-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v7
+        with:
+          ref: fa8167da4d4606686e560838fb455c75bc72bc95
+          path: .tmp/json-bytes-head
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: fa8167da4d4606686e560838fb455c75bc72bc95
+          path: .tmp/json-bytes-candidate
+          persist-credentials: false
+      - name: Verify scalar and canonical Bytes contracts on H and C
+        run: python3 -I -B scripts/diagnose-json-bytes/witness.py checks
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr158-json-bytes-${{ github.run_id }}-${{ github.run_attempt }}-scalar-checks
+          path: .tmp/json-bytes-checks/
+          if-no-files-found: error
+          retention-days: 7
+
   qualification:
-    needs: json-bytes-witness
+    needs: [json-bytes-witness, scalar-checks]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -69,28 +105,30 @@ jobs:
         with:
           sparse-checkout: scripts/diagnose-json-bytes
           persist-credentials: false
-      - name: Verify signed same-run native measurements
+      - name: Verify signed same-run native measurements and scalar checks
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SCALAR_CHECKS: ${{ needs.scalar-checks.result }}
         run: |
           set -euo pipefail
+          test "$SCALAR_CHECKS" = success
           mkdir -p .tmp
           results=$(mktemp -d .tmp/json-bytes-witnesses.XXXXXXXX)
           trap 'rm -rf -- "$results"' EXIT
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
             --jq '.artifacts[] | select(.expired == false)' > "$results/artifacts.jsonl"
-          for slot in 1 2 3 4 5; do
-            name="pr158-json-bytes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-slot-$slot"
+          for artifact in slot-{1..5} scalar-checks; do
+            name="pr158-json-bytes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$artifact"
             entry=$(jq -ecs --arg name "$name" --arg head "$GITHUB_SHA" \
               '[.[] | select(.name == $name and .workflow_run.head_sha == $head)] | select(length == 1) | .[0]' "$results/artifacts.jsonl")
             id=$(jq -er '.id | numbers' <<< "$entry")
             digest=$(jq -er '.digest | capture("^sha256:(?<hex>[0-9a-f]{64})$").hex' <<< "$entry")
             size=$(jq -er '.size_in_bytes | numbers' <<< "$entry")
-            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$results/$slot.zip"
-            test "$(wc -c < "$results/$slot.zip")" -eq "$size"
-            printf '%s  %s\n' "$digest" "$results/$slot.zip" | sha256sum -c
-            mkdir "$results/$slot"
-            unzip -q "$results/$slot.zip" -d "$results/$slot"
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$results/$artifact.zip"
+            test "$(wc -c < "$results/$artifact.zip")" -eq "$size"
+            printf '%s  %s\n' "$digest" "$results/$artifact.zip" | sha256sum -c
+            mkdir "$results/$artifact"
+            unzip -q "$results/$artifact.zip" -d "$results/$artifact"
           done
           python3 -I -B scripts/diagnose-json-bytes/witness.py summarize "$results"
