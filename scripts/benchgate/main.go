@@ -189,16 +189,19 @@ func evaluateFile(path string, advisoryTiming bool) (evaluation, error) {
 	}
 	defer file.Close()
 	result, err := evaluate(file)
-	if err != nil || !advisoryTiming {
+	if err != nil {
 		return result, err
 	}
-	if err := result.applyAdvisoryTiming(); err != nil {
-		return evaluation{}, err
+	if advisoryTiming {
+		if err := result.validateAdvisoryTiming(); err != nil {
+			return evaluation{}, err
+		}
 	}
+	result.separateTimingAdvisories(advisoryTiming)
 	return result, nil
 }
 
-func (result *evaluation) applyAdvisoryTiming() error {
+func (result *evaluation) validateAdvisoryTiming() error {
 	if result.platform() == "" {
 		return errors.New("benchmark platform metadata is missing")
 	}
@@ -210,16 +213,36 @@ func (result *evaluation) applyAdvisoryTiming() error {
 			return fmt.Errorf("invalid advisory benchmark package %q or benchmark %q", key.Package, key.Benchmark)
 		}
 	}
+	return nil
+}
+
+func (result *evaluation) separateTimingAdvisories(advisoryTiming bool) {
 	required := result.Regressions[:0]
 	for _, item := range result.Regressions {
-		if item.Key.Unit == "sec/op" {
+		historical := isRouteExportReferenceTiming(item.Key)
+		if item.Key.Unit == "sec/op" && (advisoryTiming || historical) {
+			if historical {
+				item.Description += " (historical route export reference)"
+			}
 			result.TimingAdvisories = append(result.TimingAdvisories, item)
 			continue
 		}
 		required = append(required, item)
 	}
 	result.Regressions = required
-	return nil
+}
+
+func isRouteExportReferenceTiming(key comparisonKey) bool {
+	if key.Package != benchmarkPackagePrefix+"pkg/lux/api" || key.Unit != "sec/op" {
+		return false
+	}
+	// The checked fixture assigns a prebuilt map to a benchmark-only sink.
+	switch key.Benchmark {
+	case "LocalRouteExport/routes=1/previous-2", "LocalRouteExport/routes=16/previous-2", "LocalRouteExport/routes=128/previous-2":
+		return true
+	default:
+		return false
+	}
 }
 
 func reportTimingAdvisories(output io.Writer, group string, regressions []regression) error {

@@ -235,8 +235,17 @@ func writeAPIBinaryParamLookupOverlay(pkg, workspace string) (string, error) {
 	return retainBenchmarkTestFiles(pkg, workspace, "API binary parameter lookup", apiBinaryParamLookupFixture)
 }
 
+const (
+	apiLocalRouteExportFixture    = "local_input_bench_test.go"
+	apiLocalRouteExportFixtureSHA = "f74d52661f6a68721b35e02fe92aceb9ea6ca583fd64a539b5d76539cec1227d"
+)
+
 func writeAPILocalRouteExportOverlay(pkg, workspace string) (string, error) {
-	return retainBenchmarkTestFiles(pkg, workspace, "API local route export", "local_input_bench_test.go")
+	const profile = benchlayout.APILocalRouteExportProfile
+	if err := verifyAPIBenchmarkFixture(pkg, profile, apiLocalRouteExportFixture, apiLocalRouteExportFixtureSHA); err != nil {
+		return "", err
+	}
+	return retainBenchmarkTestFiles(pkg, workspace, profile, apiLocalRouteExportFixture)
 }
 
 func writeLuviaMergeDestinationOverlay(pkg, workspace string) (string, error) {
