@@ -146,6 +146,51 @@ func TestPGAdapterProfilesRequireExactInventories(t *testing.T) {
 	}
 }
 
+func TestScopeLookupProfileRequiresBothCompleteInventories(t *testing.T) {
+	const pkg, profile = "pkg/semantic", "semantic-scope-lookup"
+	const lookup, readOnly, sibling = "BenchmarkScopeLookup", "BenchmarkScopeLookupReadOnly", "BenchmarkAnalyzeLoopScopes"
+	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
+	var lines strings.Builder
+	for _, name := range []string{lookup, readOnly} {
+		for _, depth := range []string{"depth0", "depth4", "depth32"} {
+			for _, key := range []string{"local", "parent", "missing"} {
+				lines.WriteString(name + "/" + depth + "/" + key + measurement)
+			}
+		}
+	}
+	full := lines.String()
+	first := lookup + "/depth0/local" + measurement
+	missing := strings.TrimPrefix(full, first)
+	unknown := readOnly + "/depth1/local" + measurement
+	onlyLookup, _, _ := strings.Cut(full, readOnly)
+	root := benchmarkTempDir(t)
+	ordinary, isolated := root+"/ordinary.log", root+"/isolated.log"
+	args := []string{"--verify-profile-inventory", pkg, profile, ordinary, isolated}
+	for _, tc := range []struct {
+		name, ordinary, isolated string
+		valid                    bool
+	}{
+		{"complete", full, full, true},
+		{"missing isolated", full, missing, false},
+		{"missing from both", missing, missing, false},
+		{"renamed in both", unknown + missing, unknown + missing, false},
+		{"extra in both", full + unknown, full + unknown, false},
+		{"missing read-only root in both", onlyLookup, onlyLookup, false},
+		{"extra default root", full, full + sibling + measurement, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFixture(t, ordinary, tc.ordinary+sibling+measurement+"PASS\n")
+			writeFixture(t, isolated, tc.isolated+"PASS\n")
+			if err := run(args, io.Discard); (err == nil) != tc.valid {
+				t.Fatalf("profile inventory returned %v, want valid=%t", err, tc.valid)
+			}
+		})
+	}
+	for _, name := range []string{lookup, readOnly} {
+		verifyPairedProfileBatches(t, root, pkg, profile, name, sibling, name+"/depth32/parent-2")
+	}
+}
+
 func verifyPairedProfileBatches(t *testing.T, dir, pkg, profile, root, defaultRoot, leaf string) {
 	t.Helper()
 	groups := []benchGroup{{Package: pkg, Name: root}, {Package: pkg, Name: defaultRoot}}

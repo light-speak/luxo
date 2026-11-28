@@ -2,13 +2,17 @@ package main
 
 import "github.com/light-speak/luxo/internal/benchlayout"
 
+const semanticScopeLookupFilename = "scope_bench_test.go"
+const semanticScopeLookupSHA = "c22d40bd6eac17128ac0bc65bfb8bc055548f5567599826d1cb204ad8bb38976"
+
 const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_bench_test.go=e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73 bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7" +
 	"\ncodegen-find-read-overlay-v1 compile_test.go=02e35cb4368719d35429571cac6b44526e22927db2b6bf0b7d7c98fe4d34f2b6 4a5fdb53694d84132be177cf1abc478dd572eef99989eef32d52c13c19003584" +
 	"\ncodegen-find-read-overlay-v1 handler_test.go=070a9601e730dd89d2cc70fa0fd9f44ff2475a76d374451d4b6244a89ad9bee7 898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082" +
 	"\ncodegen-numeric-range-overlay-v1 compile_auth_test.go=7e79498429abd0a3d8d364e1e783bc5af00a7781f6b67c7d457e2c4e69761a84 aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758" +
 	"\ncodegen-numeric-range-overlay-v1 numeric_literal_bench_test.go=7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129 8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a" +
 	"\ncodegen-numeric-range-overlay-v1 numeric_range_bench_test.go=e9c98c6cbdda0c1470ee30911b8825c935de96058689a30dfbdfe7350ac168ed e5068c469e3d1a2dd2472dc048ed2a6b19f2cfbecb7a351677e34229a2bda666" +
-	"\nsemantic-event-snapshot-overlay-v1 event_contract_test.go=07f8dad5b54ebc212c0afcd207a96aca629cc4d6c9ca7093739f37b227fe6dda ac3fd6cf95db8f4ac2a51333c78aafeb8d319ab892f0b778b5f1c6d50a066f74"
+	"\nsemantic-event-snapshot-overlay-v1 event_contract_test.go=07f8dad5b54ebc212c0afcd207a96aca629cc4d6c9ca7093739f37b227fe6dda ac3fd6cf95db8f4ac2a51333c78aafeb8d319ab892f0b778b5f1c6d50a066f74" +
+	"\n" + benchlayout.SemanticScopeLookupProfile + "-overlay-v1 " + semanticScopeLookupFilename + "=" + semanticScopeLookupSHA
 
 var codegenFindReadFixtures = []pairedBenchmarkFixture{
 	{name: "codegen_bench_test.go", sourceSHA: "bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7", projectionSHA: "e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73",
@@ -45,6 +49,10 @@ func compilerProfileOverlay(root, pkg string, baseline bool, profile string) (st
 		return pairedBenchmarkGroupOverlay(root, pkg, profile, codegenNumericRangeFixtures)
 	case benchlayout.SemanticEventSnapshotProfile:
 		return pairedBenchmarkGroupOverlay(root, pkg, profile, semanticEventSnapshotFixtures)
+	case benchlayout.SemanticScopeLookupProfile:
+		return signedBenchmarkTestOverlay(root, pkg, profile, map[string]signedBenchmarkTestFile{
+			semanticScopeLookupFilename: {sourceSHA: semanticScopeLookupSHA},
+		})
 	default:
 		return compileCompactBenchmarkOverlay(root, pkg, baseline, profile)
 	}

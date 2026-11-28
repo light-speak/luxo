@@ -135,7 +135,7 @@ func verifyProfileLeaves(profile string, isolated inventory) error {
 		benchlayout.CodegenMigrationStateProfile, benchlayout.CodegenRelationLoaderProfile,
 		benchlayout.CodegenFindReadProfile, benchlayout.CodegenNumericRangeProfile:
 		return verifyCodegenProfileLeaves(profile, isolated)
-	case benchlayout.SemanticEventSnapshotProfile, benchlayout.SemanticEventEmitsProfile:
+	case benchlayout.SemanticEventSnapshotProfile, benchlayout.SemanticEventEmitsProfile, benchlayout.SemanticScopeLookupProfile:
 		return verifySemanticProfileLeaves(profile, isolated)
 	case benchlayout.APILocalRouteExportProfile:
 		const root = benchlayout.APILocalRouteExportBenchmark
@@ -655,6 +655,13 @@ func verifySemanticProfileLeaves(profile string, isolated inventory) error {
 		leaves := benchmarkCaseProduct([]string{"direct_0", "direct_1", "direct_128"}, []string{"recursive=false", "recursive=true"})
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("semantic event collection profile requires the six verified benchmark leaves")
+		}
+	case benchlayout.SemanticScopeLookupProfile:
+		leaves := benchmarkCaseProduct([]string{"depth0", "depth4", "depth32"}, []string{"local", "parent", "missing"})
+		for _, root := range []string{benchlayout.SemanticScopeLookupBenchmark, benchlayout.SemanticScopeLookupReadOnlyBenchmark} {
+			if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+				return fmt.Errorf("scope lookup profile requires the nine verified %s leaves", root)
+			}
 		}
 	}
 	return nil
