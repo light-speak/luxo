@@ -1,0 +1,134 @@
+name: Recheck PR 84 shard 08 on EPYC 9V74
+
+on:
+  push:
+    branches: [diagnostics/pr84-shard08]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-shard08'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      LC_ALL: C
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Bind the original hosted CPU
+        id: route
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr84-shard08/run.py --probe
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: fedb4b09381246500d916356f0eec56b573352b7
+          path: .tmp/pr84-shard08-driver
+          sparse-checkout: scripts/diagnose-pr83-bc18-native-layout
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr84-shard08-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 7f0081dd69fb625de0b00db783315599dc78ca22
+          path: .tmp/pr84-shard08-inputs/A
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 7f1fe31db98977ace027147c82327ffe437f1eea
+          path: .tmp/pr84-shard08-inputs/H
+          fetch-depth: 2
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        name: Download the exact historical shard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          out=.tmp/pr84-shard08-evidence
+          gh api "repos/$GH_REPO/actions/artifacts/15280823156" > "$out/original.meta.json"
+          gh api "repos/$GH_REPO/actions/artifacts/15280823156/zip" > "$out/original.zip"
+
+      - if: steps.route.outputs.matched == 'true'
+        name: Replay stock and test-only projections
+        timeout-minutes: 26
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr84-shard08/run.py
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr84-shard08-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr84-shard08-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-shard08' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/diagnose-pr84-shard08
+          persist-credentials: false
+
+      - name: Verify signed same-run receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          receipts=$(mktemp -d .tmp/pr84-shard08-receipts.XXXXXXXX)
+          trap 'rm -rf -- "$receipts"' EXIT
+          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.expired == false)' > "$receipts/artifacts.jsonl"
+          for slot in 1 2 3 4; do
+            name="pr84-shard08-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-slot-$slot"
+            entry=$(jq -esc --arg name "$name" --arg head "$GITHUB_SHA" \
+              '[.[] | select(.name == $name and .workflow_run.head_sha == $head)] | select(length == 1) | .[0]' "$receipts/artifacts.jsonl")
+            id=$(jq -er '.id' <<< "$entry")
+            digest=$(jq -er '.digest | capture("^sha256:(?<hex>[0-9a-f]{64})$").hex' <<< "$entry")
+            mkdir "$receipts/$slot"
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$receipts/$slot.zip"
+            printf '%s  %s\n' "$digest" "$receipts/$slot.zip" | sha256sum -c
+            unzip -p "$receipts/$slot.zip" status.json > "$receipts/$slot/status.json"
+          done
+          python3 -I -B scripts/diagnose-pr84-shard08/run.py --summarize "$receipts" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
