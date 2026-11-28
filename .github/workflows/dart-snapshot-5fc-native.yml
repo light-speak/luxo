@@ -13,20 +13,13 @@ permissions:
 jobs:
   native:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-5fc'
-    name: Dart snapshot / ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            dart_abi: windows_x64
-            python: python
+    name: Dart snapshot / ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 13
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/checkout@v7
@@ -39,18 +32,19 @@ jobs:
         with:
           sdk: '3.13.4'
 
-      - name: Verify reachable snapshot recovery boundaries
+      - name: Verify the exact Linux split-device regression
         env:
-          EXPECTED_DART_ABI: ${{ matrix.dart_abi }}
+          EXPECTED_DART_ABI: linux_x64
           PINNED_DART_BASE_REPO: ${{ github.workspace }}/.tmp/dart-base
           PYTHONUTF8: '1'
           DART_SUPPRESS_ANALYTICS: 'true'
-        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify.py --file-id-event-only
+        run: python3 -I -B .github/diagnostics/dart-snapshot-5fc/qualify_linux.py
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: dart-snapshot-5fc-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dart-snapshot-5fc-evidence/
+          name: dart-snapshot-5fc-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/dart-snapshot-5fc-evidence/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
