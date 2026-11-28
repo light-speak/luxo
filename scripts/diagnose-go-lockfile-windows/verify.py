@@ -10,8 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 BASE = "73ad84d4ae117a62e9bbe81203e784727753878f"
-TREE = "7ad1c608923f0d46dedf51f136fbd30362bd1fc0"
-PATCH_SHA = "d34cbbdf21ad8c77a630acf0e9748edebfd3f2ee50315a552c184987a2e1279a"
+TREE = "4c409abb9046b13fe162e198ce03f9054425eb23"
+PATCH_SHA = "8b38e7d3fe0d1f4a595b0394f12bb8f75baad8c4ff621fc3ff2b8b292b81e48f"
 PROBE_SHA = "6d62985b282f9df57254618d5329dea22e927ee1e69cd70354f5ab9d0ea99b43"
 PROBE_NAME = "TestProbeWindowsManagedInheritance"
 REQUIRED_TESTS = {
@@ -21,6 +21,7 @@ REQUIRED_TESTS = {
     "TestReplacePreservesWindowsAccessDescriptor/managed-inheritance",
     "TestLoadNonExistent",
     "TestLoadUnreadable",
+    "TestRegularFileWindowsAccessRetainsOwnerAndEnforcement",
     "TestSavePublishesNewAndReplacementLocks",
     "TestSavePreservesDirectoryTarget",
     "TestSavePreservesReadOnlyLock",
