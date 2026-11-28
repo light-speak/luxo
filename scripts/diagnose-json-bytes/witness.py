@@ -19,8 +19,17 @@ ARMS = {
     "A": ("8266b3dabe2e7111dbe747d14e41c890634a8815", "c357fdcee306dc12c8e3b08ba3aa4a9e718c61c2", ".tmp/json-bytes-base"),
     "H": ("fa8167da4d4606686e560838fb455c75bc72bc95", "5fc01b36fa8a300475ff84a8e367e58233c234db", ".tmp/json-bytes-head"),
 }
-VARIANT_TREE = "eb926cff96401850d7e45866f75b5c3c823cf3f8"
-VARIANT_PATCH = "28b8998f5d0c4652ff178b8a2bc9c2954cc0caf3e7a7f1a4e427bb711c98abc4"
+VARIANT_TREE = "35223c3feef104ea8a7f1a3eea79edb1d7d9f32c"
+VARIANT_PATCH = "b8338efa6ad6274f21a3d10e342ea940bf2f07ca9a4cbba558e0a67cdb454e9f"
+VARIANT_PATHS = ["pkg/lux/api/json_params_test.go", "pkg/lux/jsonutil/scalar.go", "pkg/lux/jsonutil/scalar_test.go"]
+REJECTED_VARIANT = {
+    "variantTree": "eb926cff96401850d7e45866f75b5c3c823cf3f8",
+    "run": 46180413180,
+    "attempt": 2,
+    "artifact": 15278805345,
+    "artifactSHA256": "eba422a50e3c63ea7addad5a9fd1100ee0610b4aab8059733a95c2517fd1d32f",
+    "confirmedTiming": ["CanonicalJSONBytes/escaped/decode-2", "CanonicalJSONBytes/list0/decode-2"],
+}
 FIXTURE = "5983133bb9d0b47625b0242f8ff35ee9b7c40afd"
 SELECTOR = "^BenchmarkCanonicalJSONBytes$"
 SAMPLES = ("empty", "small", "escaped", "long72KB", "escaped4096", "list0", "list1", "list128", "escapedList128")
@@ -79,7 +88,7 @@ def bind_candidate(root, work):
     check(command("git", "write-tree", cwd=root).decode().strip() == VARIANT_TREE,
           "JSON Bytes candidate tree differs")
     changed = command("git", "diff", "--cached", "--name-only", cwd=root).decode().splitlines()
-    check(changed == ["pkg/lux/jsonutil/scalar.go", "pkg/lux/jsonutil/scalar_test.go"], "wrong product diff")
+    check(changed == VARIANT_PATHS, "wrong product diff")
     command("sh", "scripts/setup-modules.sh", ".", cwd=root)
     (root / ".tmp").mkdir()
 
@@ -212,7 +221,8 @@ def run(native):
         file_json(out / "binding.json", {"host": host, "go": goenv, "inputs": ARMS, "binaries": {"stock": identities},
                                          "diagnostic": os.environ.get("GITHUB_SHA"),
                                          "fixture": FIXTURE, "benchmarkNames": sorted(NAMES), "native": native,
-                                         "variantTree": VARIANT_TREE, "variantPatchSHA256": VARIANT_PATCH})
+                                         "variantTree": VARIANT_TREE, "variantPatchSHA256": VARIANT_PATCH,
+                                         "variantPaths": VARIANT_PATHS, "previousRejectedVariant": REJECTED_VARIANT})
         if native:
             collect(bins, roots, host["model"], target)
             evaluate(stat, gate, target)

@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from witness import IMPORT, NAMES, VARIANT_TREE, file_json, sample, summarize
+from witness import IMPORT, NAMES, REJECTED_VARIANT, VARIANT_TREE, file_json, sample, summarize
 
 
 class NativeBenchmarkHeaderTest(unittest.TestCase):
@@ -39,13 +39,18 @@ class NativeBenchmarkHeaderTest(unittest.TestCase):
             stock.mkdir()
             host = {"matched": True}
             file_json(receipt / "host.json", host)
-            file_json(receipt / "binding.json", {"host": host, "native": True, "diagnostic": "pinned-head",
-                                                "variantTree": VARIANT_TREE})
+            binding = {"host": host, "native": True, "diagnostic": "pinned-head",
+                       "variantTree": REJECTED_VARIANT["variantTree"]}
             statuses = {f"{arm}.{group}{side}": 0 for arm in ("AA", "HH", "CC")
                         for group in (1, 2) for side in ("", ".reverse")}
             statuses.update(AH=1, AC=0, HC=0)
             with patch.dict("os.environ", {"GITHUB_SHA": "pinned-head"}), patch("builtins.print") as output:
                 file_json(stock / "status.json", statuses)
+                file_json(receipt / "binding.json", binding)
+                with self.assertRaisesRegex(RuntimeError, "wrong native witness binding"):
+                    summarize(folder)
+                binding["variantTree"] = VARIANT_TREE
+                file_json(receipt / "binding.json", binding)
                 summarize(folder)
                 output.assert_called_once()
                 statuses["CC.2.reverse"] = 1
