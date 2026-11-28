@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 BASE = "793229ebde5f914df5e421cb5be6e6b9a5ee4345"
 PARENT_CHAIN = (
+    "c33d63aa0bd378a2cd15d0a5f0ec056f65900fd8",
     "4a329846b7d57ff0d127ade5c9a3f981418489ab",
     "51d21553ba71a75a2ea13f5e22c37a040d470559",
     "dcb827bbdee6e12efe3ff0753f0a307012464769",
@@ -96,6 +97,9 @@ HANDLE_ERROR_CASES = {
 ADDED_RELEASE_TESTS = (UNRESOLVABLE, READ_ONLY_CLOSE, SHAPE_RENAME, READ_LOCK, SCRATCH_ACCESS, ROLLBACK_MISSING)
 RELEASE_FILES = ("test/artifact_publish_test.dart", "test/selection_build_test.dart",
                  "test/dart_launcher_source_test.dart")
+WINDOWS_RELEASE_COUNT = 79
+# The prior native release report plus the separately verified rollback case.
+WINDOWS_RELEASE_NAMES_SHA = "bd2a75477aa8cfbb2446174ffc394e6363640ab50d68dac6f759cfaaebafb735"
 FIXTURE_ENV = "LUXO_TEST_POSIX_SPLIT_DEVICE_PROJECT"
 
 
@@ -400,16 +404,24 @@ def run_release(dart, package, output, env, release):
                f"--coverage={raw}", *files, "--name", selector]
     report = record_command(command, package, env, output, "windows-release", 10 * 60)
     passed = verify_report(report, ADDED_RELEASE_TESTS + (PUBLISH_SHAPE,), selector=selector, files=files)
-    measured = coverage_receipt(raw, {}, {"snapshot_windows.dart": (91, 151, 155, 192, 342, 391)})
+    require(len(passed) == WINDOWS_RELEASE_COUNT, f"expected {WINDOWS_RELEASE_COUNT} Windows release tests, found {len(passed)}")
+    names_sha = digest(("\n".join(passed) + "\n").encode("utf-8"))
+    require(names_sha == WINDOWS_RELEASE_NAMES_SHA, "Windows release test names differ from the pinned selector")
+    expected_reports = {name + ".vm.json" for name in files}
+    actual_reports = {report.relative_to(raw).as_posix() for report in raw.rglob("*.vm.json")}
+    require(actual_reports == expected_reports, f"unexpected Windows release VM reports: {sorted(actual_reports)}")
+    measured = coverage_receipt(raw, {}, {"snapshot_windows.dart": (91, 151, 155, 192, 248, 342, 391)})
     (output / "coverage-windows-release.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
-    return {"status": "passed", "passed": passed, "testFiles": files,
+    return {"status": "passed", "passed": passed, "testFiles": files, "testNamesSHA256": names_sha,
             "selectorSHA256": digest(selector.encode("utf-8"))}
 
 
-def native_test(package, scratch, output, receipt, release, handle_errors_only):
+def native_test(package, scratch, output, receipt, release, handle_errors_only, release_only):
     dart, version = verify_sdk()
     system = "windows" if sys.platform == "win32" else sys.platform
-    selected = suites(system, handle_errors_only)
+    if release_only:
+        require(system == "windows", "the formal Windows release selector requires native Windows")
+    selected = () if release_only else suites(system, handle_errors_only)
     if system == "linux":
         require(platform.freedesktop_os_release()["VERSION_ID"] == "24.04", "expected Ubuntu 24.04")
     receipt.update(sdk=version, sdkRevision=DART_REVISION, runnerImage=os.environ.get("ImageOS"),
@@ -471,7 +483,9 @@ def native_test(package, scratch, output, receipt, release, handle_errors_only):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="stage the locked tree without invoking Dart")
-    parser.add_argument("--handle-errors-only", action="store_true", help="qualify two owned Windows handles")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--handle-errors-only", action="store_true", help="qualify two owned Windows handles")
+    mode.add_argument("--windows-release-only", action="store_true", help="qualify the final Windows release selector")
     parser.add_argument("--repo", type=Path, default=os.environ.get("GITHUB_WORKSPACE"))
     parser.add_argument("--base-repo", type=Path, default=os.environ.get("PINNED_DART_BASE_REPO"))
     parser.add_argument("--scratch", type=Path, default=os.environ.get("RUNNER_TEMP"))
@@ -479,10 +493,14 @@ def main():
     require(args.repo and args.base_repo and args.scratch, "explicit diagnostic, base and scratch paths required")
     root = args.scratch.resolve(strict=True)
     systems = ("windows",) if args.handle_errors_only else ("linux", "windows")
+    expected = {system: {name: len(cases) for name, cases, _, _ in suites(system, args.handle_errors_only)}
+                for system in systems}
+    if args.windows_release_only:
+        expected = {"windows": {"windows-release": WINDOWS_RELEASE_COUNT}}
     receipt = dict(base=BASE, baseTree=BASE_TREE, productTree=TREE, patchSHA256=PATCH_SHA, lockSHA256=LOCK_SHA,
-                   dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES,
-                   expectedTests={system: {name: len(cases) for name, cases, _, _ in suites(system, args.handle_errors_only)}
-                                  for system in systems})
+                   dartTree=DART_TREE, sourceSHA256=PRODUCT_FILES, expectedTests=expected)
+    if args.windows_release_only:
+        receipt.update(mode="windows-release-only", expectedTestNamesSHA256=WINDOWS_RELEASE_NAMES_SHA)
     if args.handle_errors_only:
         receipt.update(mode="handle-errors-only", priorFormalWindowsRun=46179442529,
                        priorFormalWindowsArtifact=15277097599, priorClear263Run=46183452179,
@@ -504,7 +522,7 @@ def main():
                         "an isolated handle test entered the release selector")
                 receipt["isolatedHandleLibrary"] = prepare_handle_errors(package, cases)
             if not args.verify_only:
-                native_test(package, scratch, output, receipt, release, args.handle_errors_only)
+                native_test(package, scratch, output, receipt, release, args.handle_errors_only, args.windows_release_only)
         receipt["scratchRemoved"] = not scratch.exists()
         receipt["status"] = "static-only" if args.verify_only else "passed"
         print(json.dumps(receipt, indent=2))

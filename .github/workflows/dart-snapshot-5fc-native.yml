@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 10
+          fetch-depth: 11
           persist-credentials: false
 
       - uses: actions/checkout@v7
@@ -45,7 +45,7 @@ jobs:
           PINNED_DART_BASE_REPO: ${{ github.workspace }}/.tmp/dart-base
           PYTHONUTF8: '1'
           DART_SUPPRESS_ANALYTICS: 'true'
-        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify.py --handle-errors-only
+        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify.py --windows-release-only
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
