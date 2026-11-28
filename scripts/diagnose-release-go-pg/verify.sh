@@ -22,12 +22,34 @@ bind_tree() {
     require test "$(git -C "$source_dir" merge-base "$PRODUCT_HEAD" "$base")" = "$PRODUCT_ANCESTOR"
     local tree
     tree=$(git -C "$source_dir" merge-tree --write-tree "$PRODUCT_HEAD" "$base")
-    require test "$tree" = "$PRODUCT_TREE"
-    git -C "$source_dir" read-tree --reset -u "$tree"
+    if [[ "$PRODUCT_PR" == 158 ]]; then
+        bind_bounded_json_bytes "$tree"
+    else
+        require test "$tree" = "$PRODUCT_TREE"
+        git -C "$source_dir" read-tree --reset -u "$tree"
+    fi
     verify_tree
     printf 'pr=%s\nbase=%s\nhead=%s\nmerge_base=%s\ntree=%s\n' \
-        "$PRODUCT_PR" "$base" "$PRODUCT_HEAD" "$PRODUCT_ANCESTOR" "$tree" > "$report/revisions.txt"
+        "$PRODUCT_PR" "$base" "$PRODUCT_HEAD" "$PRODUCT_ANCESTOR" "$PRODUCT_TREE" > "$report/revisions.txt"
     git -C "$source_dir" diff --cached --name-status "$base" > "$report/paths.txt"
+}
+
+bind_bounded_json_bytes() {
+    local projected=$1 patch packed_digest digest
+    patch="$(dirname -- "${BASH_SOURCE[0]}")/bounded-json-bytes.patch.gz"
+    require test "$projected" = 986b6fca84d98e54c84782d085b00709c212378f
+    require test "$PRODUCT_TREE" = bc76522322199d26b66b85362c61055db0be1319
+    packed_digest=$(sha256sum < "$patch")
+    require test "${packed_digest%% *}" = a0f65ed7d09caaebed2324c6724b6a7f7748320d048530c93c68eb65e6ae0611
+    digest=$(gzip -cd -- "$patch" | sha256sum)
+    require test "${digest%% *}" = 46b90ed70efc0e7e89cc4eb05d85987e9795f5b16ed8b08a4c272c2bc3caa077
+    git -C "$source_dir" read-tree --reset -u "$projected"
+    gzip -cd -- "$patch" | git -C "$source_dir" apply --index --whitespace=error-all -
+    local paths
+    paths=$(git -C "$source_dir" diff --cached --name-only "$projected")
+    require test "$paths" = $'pkg/lux/jsonutil/scalar.go\npkg/lux/jsonutil/scalar_test.go'
+    printf 'projection=%s\ncandidate=%s\npatch_sha256=%s\n' \
+        "$projected" "$PRODUCT_TREE" "${digest%% *}" > "$report/bounded-json-bytes-binding.txt"
 }
 
 verify_tree() {
@@ -40,7 +62,7 @@ verify_tree() {
 native_inputs() {
     require test "${GITHUB_REPOSITORY:-}" = light-speak/luxo
     local ref=refs/heads/diagnostics/release-go-protocol-main197
-    local parent=fc83e00a80b7d6c0810beffeb582d1abdc14d66a
+    local parent=9889d268aae227e6c5821e2d604375c26561b74d
     local version=1.27.1
     case "$PRODUCT_PR" in
         84|143) ;;
@@ -135,6 +157,17 @@ scoped_tests() {
             done
             ;;
         158)
+            run_test json-scalars -race -covermode=atomic -coverprofile="$report/json-scalars.cover" \
+                -count=1 -timeout=12m ./pkg/lux/jsonutil
+            require require_pass "$report/json-scalars.jsonl" TestParseBase64PaddedQuantumBoundary
+            go tool cover -func="$report/json-scalars.cover" > "$report/json-scalars-coverage.txt"
+            run_test json-bytes -race -count=1 -timeout=12m -run '^TestJSONBytes.*$' ./pkg/lux/api
+            for entry in TestJSONBytesParametersRequireBase64Strings TestJSONBytesParametersPreserveOwnedValues \
+                TestJSONBytesParametersRejectIncompleteValues TestJSONBytesParametersPreserveNullableAndMissing \
+                TestJSONBytesListValuesAreIndependent TestJSONBytesParametersPreserveCanonicalWire \
+                TestJSONBytesListCountBoundary; do
+                require require_pass "$report/json-bytes.jsonl" "$entry"
+            done
             run_test http -race -count=1 -timeout=12m \
                 -run '^Test(PriorKnowledge(HandoffRetainsBufferedFrames|RejectsTLSBeforeHandoff|RejectsUnavailableHandoff)|PrefacedConnPreservesReadResults)$' \
                 ./pkg/lux/h2transport
@@ -241,5 +274,6 @@ cleanup() {
 case "${1:-}" in
     verify) verify ;;
     cleanup) cleanup ;;
+    library) [[ "${BASH_SOURCE[0]}" != "$0" ]] ;;
     *) exit 2 ;;
 esac

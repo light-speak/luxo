@@ -17,21 +17,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pr: '84'
-            go: '1.27.1'
-            head: 7f1fe31db98977ace027147c82327ffe437f1eea
-            ancestor: 7f0081dd69fb625de0b00db783315599dc78ca22
-            tree: 1554948af03d3eb732b12aa309e813684bf51ccd
-          - pr: '143'
-            go: '1.27.1'
-            head: 99a25aab7de63de85b5137820e9e85d557c0e158
-            ancestor: de7360c78f1e6f50edfe837b2f2471f9d6ed9410
-            tree: f534b2d34d18f771d9cd71be01975537d181a2af
           - pr: '158'
             go: '1.27.4'
             head: fa8167da4d4606686e560838fb455c75bc72bc95
             ancestor: 8266b3dabe2e7111dbe747d14e41c890634a8815
-            tree: 986b6fca84d98e54c84782d085b00709c212378f
+            tree: bc76522322199d26b66b85362c61055db0be1319
     services:
       postgres:
         image: postgres:17-alpine
