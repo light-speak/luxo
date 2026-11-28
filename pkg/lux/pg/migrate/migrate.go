@@ -652,7 +652,7 @@ func parseSection(path, section string) (string, error) {
 	return migrationSection(string(data), section)
 }
 
-// Verify checks that the database matches the expected schema state.
+// Verify compares table names with the saved migration state and checks for pending migrations.
 func (r *Runner) Verify(ctx context.Context) ([]string, error) {
 	operation, err := r.bindMetadata(ctx, false)
 	if err != nil {

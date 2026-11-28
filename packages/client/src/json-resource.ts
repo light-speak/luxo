@@ -264,7 +264,7 @@ class ResourceReader {
     }
   }
 
-  private number(): void {
+  protected number(): void {
     if (this.text.charCodeAt(this.offset) === 45) this.offset++
     if (this.text.charCodeAt(this.offset) === 48) this.offset++
     else { if (!this.digit()) this.invalid(); while (this.digit()) this.offset++ }
@@ -287,7 +287,7 @@ class ResourceReader {
     while (this.digit()) this.offset++
   }
 
-  private literal(value: string): void {
+  protected literal(value: string): void {
     if (!this.text.startsWith(value, this.offset)) this.invalid()
     this.offset += value.length
   }
@@ -354,6 +354,69 @@ class ResourceReader {
   }
 
   protected invalid(): never { throw new SyntaxError('invalid JSON source') }
+}
+
+/** Materialize generic Binary JSON when the runtime cannot revive number source text. */
+export function readEmbeddedJSON(text: string, numberFromSource: (source: string) => unknown): unknown {
+  const reader = new EmbeddedJSONReader(text, numberFromSource)
+  const value = reader.read(0)
+  reader.end()
+  return value
+}
+
+class EmbeddedJSONReader extends ResourceReader {
+  constructor(text: string, private readonly numberFromSource: (source: string) => unknown) { super(text) }
+
+  read(depth: number): unknown {
+    this.space()
+    const code = this.text.charCodeAt(this.offset)
+    if (code === 123 || code === 91) {
+      if (depth >= 128) throw new JSONResourceError('JSON nesting exceeds 128 levels')
+      this.offset++
+      return code === 123 ? this.readObject(depth + 1) : this.readArray(depth + 1)
+    }
+    switch (code) {
+      case 34: return this.readString()
+      case 116: this.literal('true'); return true
+      case 102: this.literal('false'); return false
+      case 110: this.literal('null'); return null
+      default: {
+        const start = this.offset
+        this.number()
+        return this.numberFromSource(this.text.slice(start, this.offset))
+      }
+    }
+  }
+
+  private readString(): string {
+    const start = this.offset
+    this.string(false)
+    return JSON.parse(this.text.slice(start, this.offset)) as string
+  }
+
+  private readObject(depth: number): Record<string, unknown> {
+    const value: Record<string, unknown> = {}
+    if (this.take(125)) return value
+    for (;;) {
+      this.space()
+      const key = this.readString()
+      this.require(58)
+      // Like JSON.parse, define own data properties even for prototype names.
+      Object.defineProperty(value, key, { value: this.read(depth), enumerable: true, writable: true, configurable: true })
+      if (this.take(125)) return value
+      this.require(44)
+    }
+  }
+
+  private readArray(depth: number): unknown[] {
+    const value: unknown[] = []
+    if (this.take(93)) return value
+    for (;;) {
+      value.push(this.read(depth))
+      if (this.take(93)) return value
+      this.require(44)
+    }
+  }
 }
 
 type RouteKind = '$id' | '$stream' | '$sub' | '$end'
