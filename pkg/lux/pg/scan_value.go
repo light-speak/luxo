@@ -158,22 +158,26 @@ func DurationFromValue(value DurationValue) (time.Duration, error) {
 	return time.Duration(micros * 1000), nil
 }
 
+const intervalMicrosecondsPerDay = int64(24 * time.Hour / time.Microsecond)
+
 func intervalMicroseconds(value DurationValue) (int64, bool) {
-	const perDay = int64(24 * time.Hour / time.Microsecond)
-	days := int64(value.Days)
-	if days >= math.MinInt64/perDay && days <= math.MaxInt64/perDay {
-		daily := days * perDay
-		if !(daily > 0 && value.Microseconds > math.MaxInt64-daily || daily < 0 && value.Microseconds < math.MinInt64-daily) {
-			return daily + value.Microseconds, true
-		}
+	days, micros := int64(value.Days), value.Microseconds
+	if days < math.MinInt64/intervalMicrosecondsPerDay || days > math.MaxInt64/intervalMicrosecondsPerDay {
+		return largeIntervalMicroseconds(days, micros)
 	}
-	// Huge, oppositely signed components may cancel into a valid duration.
-	// Keep the common small interval path free from big integer arithmetic.
-	var total, unit, micros big.Int
+	daily := days * intervalMicrosecondsPerDay
+	total := daily + micros
+	// Overflow changes the sign of a sum whose operands have the same sign.
+	return total, (daily^total)&(micros^total) >= 0
+}
+
+// Huge, oppositely signed components may cancel into a valid duration.
+func largeIntervalMicroseconds(days, micros int64) (int64, bool) {
+	var total, unit, partial big.Int
 	total.SetInt64(days)
-	unit.SetInt64(perDay)
-	micros.SetInt64(value.Microseconds)
-	total.Mul(&total, &unit).Add(&total, &micros)
+	unit.SetInt64(intervalMicrosecondsPerDay)
+	partial.SetInt64(micros)
+	total.Mul(&total, &unit).Add(&total, &partial)
 	return total.Int64(), total.IsInt64()
 }
 

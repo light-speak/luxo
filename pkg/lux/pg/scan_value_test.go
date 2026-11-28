@@ -105,6 +105,8 @@ func TestDurationFromValue(t *testing.T) {
 		{DurationValue{Valid: true, Months: 1}, 0, true},
 		{DurationValue{Valid: true, Microseconds: math.MaxInt64}, 0, true},
 		{DurationValue{Valid: true, Microseconds: math.MinInt64}, 0, true},
+		{DurationValue{Valid: true, Days: 1, Microseconds: math.MaxInt64}, 0, true},
+		{DurationValue{Valid: true, Days: -1, Microseconds: math.MinInt64}, 0, true},
 		{DurationValue{Valid: true, Days: math.MaxInt32}, 0, true},
 		{DurationValue{Valid: true, Days: math.MinInt32}, 0, true},
 		{DurationValue{Valid: true, Days: 106751992, Microseconds: math.MinInt64}, time.Duration((106751992*86400000000 - 9223372036854775808) * 1000), false},
