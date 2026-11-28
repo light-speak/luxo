@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 INPUT = Path(__file__).resolve().parent
 ROOT = INPUT.parents[1]
 OUT = ROOT / ".tmp/pr83-identity-evidence"
-PARENT = "55b54ce6aa3b34c9021f24a2113f31f0b87c578b"
+PARENT = "f956fcd52ac63b0c468e37f9504955c896a44de9"
 REF = "refs/heads/diagnostics/pr83-gateway-identity-6975c"
 CPU = "Intel(R) Xeon(R) 6975P-C"
 A = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
@@ -71,9 +71,9 @@ def route():
             os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == REF and
             os.environ.get("GITHUB_SHA") == active, "unexpected hosted event")
     paths = [".github/workflows/diagnose-pr83-identity-6975c.yml",
-             *(str((INPUT / name).relative_to(ROOT)) for name in ("product.patch.b64", "run.py"))]
+             str((INPUT / "run.py").relative_to(ROOT))]
     require(git(ROOT, "show", "-s", "--format=%P", active) == PARENT and
-            git(ROOT, "diff", "--name-status", PARENT, active).splitlines() == ["A\t" + name for name in sorted(paths)],
+            git(ROOT, "diff", "--name-status", PARENT, active).splitlines() == ["M\t" + name for name in sorted(paths)],
             "unexpected diagnostic parent or files")
     cpu, _ = stock.cpu_cases(Path("/proc/cpuinfo").read_text())
     matched = cpu == CPU
