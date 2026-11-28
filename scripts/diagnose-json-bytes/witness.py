@@ -5,7 +5,7 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import re
-import runpy
+import shlex
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -14,6 +14,8 @@ PACKAGE = "pkg/lux/api"
 IMPORT = "github.com/light-speak/luxo/" + PACKAGE
 PROFILE = "api-canonical-json"
 BINARY = "pkg-lux-api-api-canonical-json.test"
+DIAGNOSTIC_PARENT = "65489fd0142ca4b653d20f018577a6e2f01826b2"
+ALIGNMENT = "-funcalign=64"
 PROFILE_SHA = "f9c4c57d865d0038632086c464bc9e502b709b5229827d83513b4def8a73cccd"
 ARMS = {
     "A": ("8266b3dabe2e7111dbe747d14e41c890634a8815", "c357fdcee306dc12c8e3b08ba3aa4a9e718c61c2", ".tmp/json-bytes-base"),
@@ -67,10 +69,28 @@ SAMPLES = ("empty", "small", "escaped", "long72KB", "escaped4096", "list0", "lis
 NAMES = {f"BenchmarkCanonicalJSONBytes/{name}/{operation}-2"
          for name in SAMPLES for operation in ("decode", "canonical")}
 PAIR_CODES = ("AA", "HH", "AH")
-MODES = ("stock", "compact")
+MODES = ("stock", "aligned")
 CPU = "AMD EPYC 7763 64-Core Processor"
 GO = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOAMD64": "v1"}
-PROJECTION = runpy.run_path(str(Path(__file__).with_name("projection.py")), run_name="projection")
+COMMON_MODULES = {
+    "github.com/google/uuid": "v1.6.0",
+    "github.com/shopspring/decimal": "v1.4.0",
+    "gopkg.in/yaml.v3": "v3.0.1",
+    "nhooyr.io/websocket": "v1.8.17",
+}
+STOCK_MODULES = {
+    "A": COMMON_MODULES | {"golang.org/x/net": "v0.58.0", "golang.org/x/text": "v0.41.0"},
+    "H": COMMON_MODULES | {"golang.org/x/net": "v0.63.0", "golang.org/x/text": "v0.44.0"},
+}
+TESTS = {
+    "TestJSONBytesParametersRequireBase64Strings",
+    "TestJSONBytesParametersPreserveOwnedValues",
+    "TestJSONBytesParametersRejectIncompleteValues",
+    "TestJSONBytesParametersPreserveNullableAndMissing",
+    "TestJSONBytesListValuesAreIndependent",
+    "TestJSONBytesParametersPreserveCanonicalWire",
+    "TestJSONBytesListCountBoundary",
+}
 CONTROLS = {f"{arm}.{group}{side}" for arm in ("AA", "HH")
             for group in (1, 2) for side in ("", ".reverse")}
 
@@ -113,24 +133,85 @@ def bind_arms():
     return roots
 
 
+def normalize_link_args(args, mode):
+    check(args and Path(args[0]).is_absolute() and Path(args[0]).name == "link", "wrong linker executable")
+    check(args.count("-o") == args.count("-importcfg") == 1 and "testing.testBinary=1" in args,
+          "wrong test link options")
+    output, importcfg = (args.index(flag) + 1 for flag in ("-o", "-importcfg"))
+    check(max(output, importcfg) < len(args) and Path(args[output]).name == "api.test"
+          and Path(args[importcfg]).name == "importcfg.link", "wrong linked test or importcfg")
+    archive = Path(args[-1]).name
+    check(archive == "_pkg_.a" or re.fullmatch(r"[0-9a-f]{64}-d", archive), "wrong test archive")
+    aligned = [arg for arg in args if arg.startswith(("-funcalign", "--funcalign"))]
+    check(aligned == ([ALIGNMENT] if mode == "aligned" else []), "unexpected actual linker alignment")
+    return [arg for index, arg in enumerate(args) if index not in {output, importcfg, len(args) - 1}
+            and not arg.startswith("-buildid=") and arg != ALIGNMENT]
+
+
+def link_args(trace, linker, mode):
+    commands = []
+    for line in trace.splitlines():
+        if str(linker) not in line:
+            continue
+        args = shlex.split(line)
+        if args[:1] == ["GOROOT="]:
+            args.pop(0)
+        if args[:1] == [str(linker)]:
+            commands.append(args)
+    check(len(commands) == 1, "expected one actual test linker invocation")
+    normalize_link_args(commands[0], mode)
+    return commands[0]
+
+
+def check_link_pair(root, tag):
+    one, two = (json.loads((root / mode / (tag + ".link.json")).read_bytes()) for mode in MODES)
+    check(normalize_link_args(one, "stock") == normalize_link_args(two, "aligned"),
+          f"{tag} stock and aligned link commands differ outside alignment")
+
+
+def dependencies(root, env):
+    data = command("go", "list", "-mod=readonly", "-deps", "-json", "./" + PACKAGE, cwd=root, env=env).decode().strip()
+    modules = {}
+    decoder = json.JSONDecoder()
+    while data:
+        package, end = decoder.raw_decode(data)
+        check(not package.get("Error") and not package.get("DepsErrors"), "invalid dependency inventory")
+        module = package.get("Module")
+        if module and "Version" in module:
+            modules[module["Path"]] = module["Version"]
+        data = data[end:].lstrip()
+    return modules
+
+
+def link_flags(mode):
+    return "-ldflags=" + ALIGNMENT if mode == "aligned" else ""
+
+
 def compile_binary(benchrun, root, directory, tag, mode, env, out):
     directory.mkdir()
     binary = directory / BINARY
     work_env = dict(env, GOWORK=str(root / "go.work"))
-    if mode == "stock":
-        profile = "compile-performance-baseline" if tag == "A" else "compile-performance"
-        compile_args = [benchrun, profile, root, directory, PACKAGE, PROFILE]
-        expected = PROJECTION["STOCK_MODULES"][tag]
-        overlay = None
-    else:
-        overlay = PROJECTION["create_overlay"](root, directory / "projection")
-        compile_args = ["go", "test", "-trimpath", "-c", "-overlay=" + str(overlay), "./" + PACKAGE, "-o", binary]
-        expected = PROJECTION["COMMON_MODULES"]
-    modules = PROJECTION["dependencies"](root, work_env, overlay)
+    expected = STOCK_MODULES[tag]
+    modules = dependencies(root, work_env)
     check(modules == expected, f"{mode}/{tag} dependency closure differs")
     file_json(out / (tag + ".dependencies.json"), modules)
-    with (out / (tag + ".build.log")).open("wb") as errors:
-        command(*compile_args, cwd=root, env=work_env, stderr=errors)
+    profile = "compile-performance-baseline" if tag == "A" else "compile-performance"
+    linker = Path(command("go", "env", "GOTOOLDIR", env=env).decode().strip()) / "link"
+    trace = directory / "build.trace"
+    with trace.open("wb") as log:
+        build = subprocess.run([benchrun, profile, root, directory, PACKAGE, PROFILE], cwd=root,
+                               env=dict(work_env, GOFLAGS=("-x " + link_flags(mode)).rstrip()),
+                               stdout=log, stderr=subprocess.STDOUT, timeout=180)
+    raw = trace.read_text(errors="replace")
+    try:
+        check(build.returncode == 0, f"{mode}/{tag} benchrun compilation failed")
+        actual = link_args(raw, linker, mode)
+    except (RuntimeError, ValueError):
+        (out / (tag + ".build.log")).write_text(raw[-32000:])
+        raise
+    file_json(out / (tag + ".link.json"), actual)
+    (out / (tag + ".build.log")).write_text(shlex.join(actual) + "\n")
+    trace.unlink()
     buildinfo = command("go", "version", "-m", binary)
     linked = dict(re.findall(r"^\tdep\t(\S+)\t(\S+)", buildinfo.decode(), re.M))
     check(linked == expected, f"{mode}/{tag} linked dependency closure differs")
@@ -147,17 +228,14 @@ def compile_binary(benchrun, root, directory, tag, mode, env, out):
 
 def check_wire(raw):
     passed = re.findall(rb"^--- PASS: (TestJSONBytes\w+) \(", raw, re.M)
-    check(Counter(name.decode() for name in passed) == Counter(dict.fromkeys(PROJECTION["TESTS"], 1)),
+    check(Counter(name.decode() for name in passed) == Counter(dict.fromkeys(TESTS, 1)),
           "missing or duplicated JSON Bytes correctness result")
 
 
-def run_wire(root, binary, mode, env):
-    selector = "^(" + "|".join(sorted(PROJECTION["TESTS"])) + ")$"
-    if mode == "compact":
-        raw = command(binary, "-test.run=" + selector, "-test.v", "-test.count=1", cwd=root / PACKAGE, env=env)
-    else:
-        raw = command("go", "test", "-run=" + selector, "-v", "-count=1", "./" + PACKAGE,
-                      cwd=root, env=dict(env, GOWORK=str(root / "go.work")))
+def run_wire(root, mode, env):
+    selector = "^(" + "|".join(sorted(TESTS)) + ")$"
+    raw = command("go", "test", "-run=" + selector, "-v", "-count=1", "./" + PACKAGE, cwd=root,
+                  env=dict(env, GOWORK=str(root / "go.work"), GOFLAGS=link_flags(mode)))
     check_wire(raw)
     return raw
 
@@ -252,7 +330,9 @@ def binding(host, binaries):
             "binaries": binaries, "diagnostic": os.environ["GITHUB_SHA"],
             "workflowRun": os.environ["GITHUB_RUN_ID"], "workflowAttempt": os.environ["GITHUB_RUN_ATTEMPT"],
             "fixture": FIXTURE, "benchmarkNames": sorted(NAMES),
-            "compactInputs": PROJECTION["INPUTS"], "compactSources": PROJECTION["OUTPUTS"],
+            "compileFlags": {mode: link_flags(mode) for mode in MODES},
+            "priorCompactWitness": {"run": 46192403418, "attempt": 2, "artifact": 15283500147,
+                                    "sha256": "600c7d77b270e5f05c71ac45b765835c3b520c9326948d48bf295a6e3a388902"},
             "previousRejectedVariants": REJECTED_VARIANTS}
 
 
@@ -267,13 +347,19 @@ def validate_receipt(folder, host):
     check(proof["files"] == hashes(folder), "native witness file digest differs")
     check(json.loads((folder / "order.json").read_bytes()) == schedule(), "wrong process order or count")
     check(sha256((folder / "benchmark-compile-profile.txt").read_bytes()).hexdigest() == PROFILE_SHA, "wrong stock profile")
+    check(all(binaries["stock"][tag] != binaries["aligned"][tag] for tag in ARMS), "alignment binary unchanged")
+    for tag in ARMS:
+        check_link_pair(folder, tag)
     statuses = {}
     for mode in MODES:
         measured = folder / mode
         for tag in ARMS:
             dep = json.loads((measured / (tag + ".dependencies.json")).read_bytes())
-            expected = PROJECTION["STOCK_MODULES"][tag] if mode == "stock" else PROJECTION["COMMON_MODULES"]
+            expected = STOCK_MODULES[tag]
             check(dep == expected, "wrong dependency receipt")
+            buildinfo = (measured / (tag + ".buildinfo")).read_text()
+            check(dict(re.findall(r"^\tdep\t(\S+)\t(\S+)", buildinfo, re.M)) == expected,
+                  "wrong linked dependency receipt")
             check_wire((measured / (tag + ".wire")).read_bytes())
             validate_samples((measured / (tag + ".inventory")).read_bytes(), "1x", 1)
             check(all((measured / (tag + ext)).is_file() for ext in (".build.log", ".buildinfo", ".asm")),
@@ -305,9 +391,12 @@ def run():
     host = native_host()
     check(host["matched"] and os.environ.get("RUNNER_KIND") == "github-hosted", "not a matched hosted runner")
     check(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
-          and os.environ.get("GITHUB_REF") == "refs/heads/diagnostics/pr158-json-bytes", "unexpected workflow")
+          and os.environ.get("GITHUB_REF") == "refs/heads/diagnostics/pr158-json-bytes"
+          and os.environ.get("GITHUB_EVENT_NAME") == "push", "unexpected workflow")
     check(command("git", "rev-parse", "HEAD", cwd=home).decode().strip() == os.environ["GITHUB_SHA"],
           "wrong native workflow checkout")
+    check(command("git", "show", "-s", "--format=%P", "HEAD", cwd=home).decode().strip() == DIAGNOSTIC_PARENT,
+          "unexpected diagnostic parent")
     check(len(NAMES) == 18, "wrong benchmark inventory")
     roots = bind_arms()
     with TemporaryDirectory(prefix="json-bytes.", dir=out.parent) as temporary:
@@ -333,9 +422,12 @@ def run():
                 binary, digest = compile_binary(benchrun, root, work / f"{mode}-{tag}", tag, mode, env, target)
                 bins[mode][tag], identities[mode][tag] = binary, digest
                 (target / (tag + ".inventory")).write_bytes(sample(binary, root / PACKAGE, "1x"))
-                (target / (tag + ".wire")).write_bytes(run_wire(root, binary, mode, env))
+                (target / (tag + ".wire")).write_bytes(run_wire(root, mode, env))
         for tag, root in roots.items():
             check(not command("git", "status", "--porcelain", cwd=root).strip(), f"{tag} checkout changed")
+        for tag in ARMS:
+            check_link_pair(out, tag)
+        check(all(identities["stock"][tag] != identities["aligned"][tag] for tag in ARMS), "alignment binary unchanged")
         collect(bins, roots, out)
         for mode in MODES:
             evaluate(stat, gate, out / mode)
