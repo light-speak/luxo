@@ -1,0 +1,364 @@
+{
+  "B": {
+    "commit": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+    "trace_test_sha256": "fd9747cf063b1422c721ca86cdbf6b2a66db7f3cfeda22bfc1d4d070b6b1fc51",
+    "tree": "658ba5b1e778c8a091cef4042ed86c33e27c0041"
+  },
+  "H": {
+    "commit": "e79b749171ae9c93f313856ea6f9e8aee47425bb",
+    "parents": [
+      {
+        "html_url": "https://github.com/light-speak/luxo/commit/7f1fe31db98977ace027147c82327ffe437f1eea",
+        "sha": "7f1fe31db98977ace027147c82327ffe437f1eea",
+        "url": "https://api.github.com/repos/light-speak/luxo/git/commits/7f1fe31db98977ace027147c82327ffe437f1eea"
+      },
+      {
+        "html_url": "https://github.com/light-speak/luxo/commit/92d5aa60af9924978a7a917dc8be02c5b7df8679",
+        "sha": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+        "url": "https://api.github.com/repos/light-speak/luxo/git/commits/92d5aa60af9924978a7a917dc8be02c5b7df8679"
+      }
+    ],
+    "trace_test_sha256": "6cbd0b94dbcc1dd0e8a69f33f6030cb24a132e96aa59fbe7c4085db141bcb91e",
+    "tree": "1554948af03d3eb732b12aa309e813684bf51ccd"
+  },
+  "Q": {
+    "only_replaced": "pkg/lux/api/trace_encoding_test.go",
+    "replacement_blob": "fd50af4983a3c54de9c2244749feaa58ef17eb44",
+    "tree": "6f4800712e2b00ccb6b687409c57b35de3380710"
+  },
+  "cases": {
+    "collections": {
+      "hot": "BenchmarkBinaryListPayload|readBinaryListParam|readBinaryBoolArray|ReadBool|BenchmarkCacheResponseIntegrity|CacheResponsePolicy|cacheResponse|cacheKeyInNamespace",
+      "inventory": [
+        "BenchmarkBinaryListPayload/Boolean/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Bytes/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Bytes/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Bytes/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Bytes/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Bytes/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Bytes/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/DateTime/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/DateTime/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/DateTime/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/DateTime/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/DateTime/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/DateTime/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Duration/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Duration/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Duration/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Duration/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Duration/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Duration/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Enum/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Enum/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Enum/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Enum/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Enum/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Enum/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Int/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Int/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Int/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Int/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Int/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Int/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/JSON/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/JSON/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/JSON/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/JSON/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/JSON/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/JSON/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Model/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Model/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Model/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Model/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Model/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Model/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/String/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/String/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/String/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/String/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/String/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/String/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/UUID/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/UUID/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/UUID/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/UUID/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/UUID/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/UUID/count=128/version=1-2",
+        "BenchmarkCacheResponseIntegrity/bytes4KiB/hit=false-2",
+        "BenchmarkCacheResponseIntegrity/bytes4KiB/hit=true-2",
+        "BenchmarkCacheResponseIntegrity/int/hit=false-2",
+        "BenchmarkCacheResponseIntegrity/int/hit=true-2",
+        "BenchmarkCacheResponseIntegrity/void/hit=false-2",
+        "BenchmarkCacheResponseIntegrity/void/hit=true-2"
+      ],
+      "original_artifact": 15285990978,
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "roots": [
+        "BenchmarkBinaryListPayload",
+        "BenchmarkCacheResponseIntegrity"
+      ],
+      "timed": [
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Int/count=128/version=1-2",
+        "BenchmarkCacheResponseIntegrity/int/hit=false-2",
+        "BenchmarkCacheResponseIntegrity/int/hit=true-2",
+        "BenchmarkCacheResponseIntegrity/void/hit=false-2",
+        "BenchmarkCacheResponseIntegrity/void/hit=true-2"
+      ]
+    },
+    "decoder": {
+      "guard_only": true,
+      "hot": "BenchmarkDebugTraceIDDecoding|DecodeDebugTrace|readDebugSpanList|decodeDebugSpans|decodeDebugSpan",
+      "inventory": [
+        "BenchmarkDebugTraceIDDecoding/spans=1-2",
+        "BenchmarkDebugTraceIDDecoding/spans=128-2"
+      ],
+      "original_artifact": 15284693298,
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "roots": [
+        "BenchmarkDebugTraceIDDecoding"
+      ],
+      "timed": [
+        "BenchmarkDebugTraceIDDecoding/spans=1-2",
+        "BenchmarkDebugTraceIDDecoding/spans=128-2"
+      ]
+    },
+    "short": {
+      "hot": "BenchmarkHTTPCompletionSampling|logHTTPCompletion|shouldLogRequest|BenchmarkStaticParamSlot|setParamSlotBeforeStatic|markParamPresent",
+      "inventory": [
+        "BenchmarkHTTPCompletionSampling/0-2",
+        "BenchmarkHTTPCompletionSampling/1-2",
+        "BenchmarkHTTPCompletionSampling/100-2",
+        "BenchmarkHTTPCompletionSampling/18446744073709551615-2",
+        "BenchmarkStaticParamSlot/previous-2",
+        "BenchmarkStaticParamSlot/static-2"
+      ],
+      "original_artifact": 15284693298,
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "roots": [
+        "BenchmarkHTTPCompletionSampling",
+        "BenchmarkStaticParamSlot"
+      ],
+      "timed": [
+        "BenchmarkHTTPCompletionSampling/0-2",
+        "BenchmarkStaticParamSlot/previous-2"
+      ]
+    },
+    "sql": {
+      "hot": "BenchmarkSampledSQLTrace|TraceQueryStart|startTracedQuery|sqlFingerprint|sqlStatementMetadata|capturingDatabaseSink",
+      "inventory": [
+        "BenchmarkSampledSQLTrace-2"
+      ],
+      "original_artifact": 15285099699,
+      "package": "pkg/lux/pg",
+      "profile": "default",
+      "roots": [
+        "BenchmarkSampledSQLTrace"
+      ],
+      "timed": [
+        "BenchmarkSampledSQLTrace-2"
+      ]
+    }
+  },
+  "compileProfileSHA256": "7e022a1f7a4c6de549ad015247647a2c1c97269f66d3b8bfcd23879c52b09011",
+  "harness_revision": "5376367706e217b18a676dfe932004a0f5419a04",
+  "harness_sha256": {
+    "go-capture.py": "b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9",
+    "manifest.json": "0c12129c702cf833c79f9e8d3269d1cfb7171d7cd54b1b6255c63a0598bc09a0",
+    "run.py": "c01ed27ff3b3a361e86495611507a7f298bbda1fdbbcb9fa7144a2309e722eea"
+  },
+  "original_artifacts": [
+    {
+      "digest": "sha256:0aab9f4e10dd80d338c65be45beacaf6a539b934d93bfc6cd7a27353fc8797e6",
+      "id": 15285099699,
+      "name": "performance-evidence-01-1",
+      "run": 46198652699,
+      "size_in_bytes": 128791
+    },
+    {
+      "digest": "sha256:17ee0d5410a78ecd378e23c533263c101f7e8eb72a4548dc9868443a8686797c",
+      "id": 15285990978,
+      "name": "performance-evidence-02-1",
+      "run": 46198652699,
+      "size_in_bytes": 130710
+    },
+    {
+      "digest": "sha256:b4c65c1e3a27071b1a2b4782dc3891d88b735db2ba56b2431d5dd33527cd306c",
+      "id": 15284693298,
+      "name": "performance-evidence-08-1",
+      "run": 46198652699,
+      "size_in_bytes": 125950
+    },
+    {
+      "digest": "sha256:a11f35f6b259e64baef492f1ef5ac287f75150aa775d9cb0582ce58033eeb4c6",
+      "id": 15285240759,
+      "name": "benchmark-plan-1",
+      "run": 46198652699,
+      "size_in_bytes": 294257
+    }
+  ],
+  "original_red_leaves": [
+    {
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/pg/SampledSQLTrace-2",
+      "shard": 1
+    },
+    {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Boolean/count=128/version=0-2",
+      "shard": 2
+    },
+    {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Boolean/count=128/version=1-2",
+      "shard": 2
+    },
+    {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/CacheResponseIntegrity/int/hit=false-2",
+      "shard": 2
+    },
+    {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/CacheResponseIntegrity/int/hit=true-2",
+      "shard": 2
+    },
+    {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/CacheResponseIntegrity/void/hit=false-2",
+      "shard": 2
+    },
+    {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/CacheResponseIntegrity/void/hit=true-2",
+      "shard": 2
+    },
+    {
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/HTTPCompletionSampling/0-2",
+      "shard": 8
+    },
+    {
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "leaf": "github.com/light-speak/luxo/pkg/lux/api/StaticParamSlot/previous-2",
+      "shard": 8
+    }
+  ],
+  "parent": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+  "routes": {
+    "AMD EPYC 7763 64-Core Processor": [
+      "collections",
+      "decoder"
+    ],
+    "AMD EPYC 9V45 96-Core Processor": [
+      "sql",
+      "decoder"
+    ],
+    "Intel(R) Xeon(R) 6975P-C": [
+      "short",
+      "decoder"
+    ]
+  },
+  "slots": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "strict_attempt": 1,
+  "strict_run": 46198652699,
+  "unchanged_sources": [
+    {
+      "path": "pkg/lux/pg/trace.go",
+      "sha256_both": "3712904d15957f56056aa1de487961b21dc3dfe3ef847aae493d243ff77c03a9"
+    },
+    {
+      "path": "pkg/lux/pg/trace_test.go",
+      "sha256_both": "c206a27d13c38ef936cba5c4303f60a7e7423006c18901629ca36da1795e7db2"
+    },
+    {
+      "path": "pkg/lux/db.go",
+      "sha256_both": "0294a463cb32bc8adefb6dd56c7a25b26ab7472bbfb3064dd9ba1aa0754618e4"
+    },
+    {
+      "path": "pkg/lux/api/binary.go",
+      "sha256_both": "6f52f1f9c662a9832a58a174f5212698af4ef0572e4e41ae0759e2d4988c9cbe"
+    },
+    {
+      "path": "pkg/lux/api/binary_payload_bench_test.go",
+      "sha256_both": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
+    },
+    {
+      "path": "pkg/lux/api/binary_payload_reference_test.go",
+      "sha256_both": "13b546b4122c76b92d66705030288255d1da382ad127db5f20c73cd6c48f1a20"
+    },
+    {
+      "path": "pkg/lux/api/response_cache_integrity_bench_test.go",
+      "sha256_both": "90f2aae5007d4147faa1a4f8686298907e6ad17cc2ac7c6f87921b50912b943d"
+    },
+    {
+      "path": "pkg/lux/api/response_cache_policy.go",
+      "sha256_both": "ac3b037c8e382822322bd6d86f889142abae522146f91b2e813f5a011b469ac0"
+    },
+    {
+      "path": "pkg/lux/api/middleware.go",
+      "sha256_both": "36164d0441b65e806e9c9da15978fdf0eca71df02a9db8847121121348a555e7"
+    },
+    {
+      "path": "pkg/lux/api/response_origin.go",
+      "sha256_both": "a05f51243f22f4fd86817606a5ebb42d155b675762b336dbeeab587e07e490ec"
+    },
+    {
+      "path": "pkg/lux/api/request_log_async_test.go",
+      "sha256_both": "ce47aebb7d132885536fe9eb2fb4a12b1f08d7b0d68ecc3b5f24b10b4dd720dc"
+    },
+    {
+      "path": "pkg/lux/api/router.go",
+      "sha256_both": "cd1c12633cd495e98f4b2bb55fe58a1905f2f94d6794c76d5480ebdb3f2e5cc6"
+    },
+    {
+      "path": "pkg/lux/api/request_value_bench_test.go",
+      "sha256_both": "2ea96ad21f5f589de2c05897c969c1e6c7d21a854654f84b3d27b5a9b337406b"
+    },
+    {
+      "path": "pkg/lux/api/request_value_reference_test.go",
+      "sha256_both": "4ef82704e6ff1bc55e7ceae464a6ba91ab7af2c238dcb6ca9e670fac1475a027"
+    },
+    {
+      "path": "pkg/lux/api/request.go",
+      "sha256_both": "5aa9eedd8b3c44f1d8d03ef9777b3a3489e1f4ca5f4d049073ec6ccdd7bafae1"
+    },
+    {
+      "path": "pkg/lux/api/trace_encoding_bench_test.go",
+      "sha256_both": "86220a6087746796388289140f172dca68f30201f48c7107b7ef84f285b59a16"
+    },
+    {
+      "path": "scripts/benchrun/linked_fixtures.go",
+      "sha256_both": "e8a38bc7f2c3da14086af08fa8661f625ffe705f74ef6dc520aae1e3954ee89b"
+    }
+  ]
+}
