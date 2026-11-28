@@ -1,11 +1,11 @@
-"""Compare the #158 JSON Bytes samples and the short plain scalar shortcut."""
+"""Attribute #158 JSON Bytes timing on the original native host."""
 import json
 import os
 from collections import Counter
-from base64 import b64decode
 from hashlib import sha256
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,9 +19,6 @@ ARMS = {
     "A": ("8266b3dabe2e7111dbe747d14e41c890634a8815", "c357fdcee306dc12c8e3b08ba3aa4a9e718c61c2", ".tmp/json-bytes-base"),
     "H": ("fa8167da4d4606686e560838fb455c75bc72bc95", "5fc01b36fa8a300475ff84a8e367e58233c234db", ".tmp/json-bytes-head"),
 }
-VARIANT_TREE = "a012974ffdccaf594b36636df65607a0aa725853"
-VARIANT_PATCH = "d30ba1ff2aa73405d121cc7a3cabf50825bd6cb899197093c6228b16dd2244b9"
-VARIANT_PATHS = ["pkg/lux/jsonutil/scalar.go", "pkg/lux/jsonutil/scalar_test.go"]
 REJECTED_VARIANTS = [
     {
         "variantTree": "eb926cff96401850d7e45866f75b5c3c823cf3f8",
@@ -53,13 +50,29 @@ REJECTED_VARIANTS = [
             "CanonicalJSONBytes/list128/decode-2",
         ],
     },
+    {
+        "variantTree": "a012974ffdccaf594b36636df65607a0aa725853",
+        "run": 46189823045,
+        "attempt": 1,
+        "artifacts": {
+            "15281672215": "03532277e7285f2848c3a91188ab24c299730fbb017ff7b17b58fe3d20f6e258",
+            "15281487723": "60a166e55d8e3330a396a0153f51e7a6e34f785ee2b966f7464ea6994d15e15c",
+            "15281597336": "a1d83ce815836d1461400f62b78a45cf61359db4902de62545467e071232968d",
+        },
+    },
 ]
 FIXTURE = "5983133bb9d0b47625b0242f8ff35ee9b7c40afd"
 SELECTOR = "^BenchmarkCanonicalJSONBytes$"
 SAMPLES = ("empty", "small", "escaped", "long72KB", "escaped4096", "list0", "list1", "list128", "escapedList128")
 NAMES = {f"BenchmarkCanonicalJSONBytes/{name}/{operation}-2"
          for name in SAMPLES for operation in ("decode", "canonical")}
-PAIR_CODES = ("AA", "HH", "CC", "AH", "AC", "HC")
+PAIR_CODES = ("AA", "HH", "AH")
+MODES = ("stock", "compact")
+CPU = "AMD EPYC 7763 64-Core Processor"
+GO = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOAMD64": "v1"}
+PROJECTION = runpy.run_path(str(Path(__file__).with_name("projection.py")), run_name="projection")
+CONTROLS = {f"{arm}.{group}{side}" for arm in ("AA", "HH")
+            for group in (1, 2) for side in ("", ".reverse")}
 
 
 def check(condition, message):
@@ -80,7 +93,7 @@ def native_host():
            if line.startswith("model name")}
     check(len(cpu) == 1, "native host has inconsistent CPU labels")
     model, = cpu
-    matched = (model == "AMD EPYC 7763 64-Core Processor" and os.cpu_count() == 4
+    matched = (model == CPU and os.cpu_count() == 4
                and 'VERSION_ID="24.04"' in Path("/etc/os-release").read_text().splitlines())
     return {"model": model, "matched": matched, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
 
@@ -100,73 +113,100 @@ def bind_arms():
     return roots
 
 
-def bind_candidate(root, work):
-    check(command("git", "rev-parse", "HEAD", cwd=root).decode().strip() == ARMS["H"][0],
-          "variant checkout is not the immutable published head")
-    check(not command("git", "status", "--porcelain", cwd=root).strip(), "variant checkout is dirty")
-    data = b64decode(Path(__file__).with_name("product.patch.b64").read_text().strip(), validate=True)
-    check(sha256(data).hexdigest() == VARIANT_PATCH, "wrong JSON Bytes patch")
-    patch = work / "product.patch"
-    patch.write_bytes(data)
-    command("git", "apply", "--index", "--binary", patch, cwd=root)
-    check(command("git", "write-tree", cwd=root).decode().strip() == VARIANT_TREE,
-          "JSON Bytes candidate tree differs")
-    changed = command("git", "diff", "--cached", "--name-only", cwd=root).decode().splitlines()
-    check(changed == VARIANT_PATHS, "wrong product diff")
-    command("sh", "scripts/setup-modules.sh", ".", cwd=root)
-    (root / ".tmp").mkdir()
-
-
-def compile_binary(benchrun, root, directory, arm, env, out):
-    mode = "compile-performance-baseline" if arm == "A" else "compile-performance"
-    with (out / (arm + ".build.log")).open("wb") as errors:
-        command(benchrun, mode, root, directory, PACKAGE, PROFILE, cwd=root, env=env, stderr=errors)
+def compile_binary(benchrun, root, directory, tag, mode, env, out):
+    directory.mkdir()
     binary = directory / BINARY
-    (out / (arm + ".buildinfo")).write_bytes(command("go", "version", "-m", binary))
-    env = dict(env, GOWORK=str(root / "go.work"))
-    deps = command("go", "list", "-m", "all", cwd=root, env=env)
-    (out / (arm + ".modules")).write_bytes(deps)
-    functions = "BenchmarkCanonicalJSONBytes|jsonutil\\.(parseBase64|parseEscapedBase64|ParseBase64)|decodeJSONBytesParam"
+    work_env = dict(env, GOWORK=str(root / "go.work"))
+    if mode == "stock":
+        profile = "compile-performance-baseline" if tag == "A" else "compile-performance"
+        compile_args = [benchrun, profile, root, directory, PACKAGE, PROFILE]
+        expected = PROJECTION["STOCK_MODULES"][tag]
+        overlay = None
+    else:
+        overlay = PROJECTION["create_overlay"](root, directory / "projection")
+        compile_args = ["go", "test", "-trimpath", "-c", "-overlay=" + str(overlay), "./" + PACKAGE, "-o", binary]
+        expected = PROJECTION["COMMON_MODULES"]
+    modules = PROJECTION["dependencies"](root, work_env, overlay)
+    check(modules == expected, f"{mode}/{tag} dependency closure differs")
+    file_json(out / (tag + ".dependencies.json"), modules)
+    with (out / (tag + ".build.log")).open("wb") as errors:
+        command(*compile_args, cwd=root, env=work_env, stderr=errors)
+    buildinfo = command("go", "version", "-m", binary)
+    linked = dict(re.findall(r"^\tdep\t(\S+)\t(\S+)", buildinfo.decode(), re.M))
+    check(linked == expected, f"{mode}/{tag} linked dependency closure differs")
+    (out / (tag + ".buildinfo")).write_bytes(buildinfo)
+    functions = (r"BenchmarkCanonicalJSONBytes|jsonutil\.(parseBase64|ParseBase64Array|parseArrayReader\[go\.shape\.\[\]uint8\])"
+                 r"|decodeJSONBytesParam|jsonParamValue|encodeJSONRequestParams|prepareJSONRequest"
+                 r"|encoding/json/jsontext\.Value\.IsValid|encoding/base64\.\(\*Encoding\)\.Decode")
     assembly = command("go", "tool", "objdump", "-s", functions, binary)
-    check(bool(assembly), "no matching symbols")
-    (out / (arm + ".asm")).write_bytes(assembly)
+    for name in (b"jsonutil.parseBase64", b"jsonutil.ParseBase64Array", b"jsonParamValue", b"prepareJSONRequest"):
+        check(name in assembly, f"{mode}/{tag} missing assembly for {name.decode()}")
+    (out / (tag + ".asm")).write_bytes(assembly)
     return binary, sha256(binary.read_bytes()).hexdigest()
 
 
-def sample(binary, directory, budget, cpu=None):
-    raw = command(binary, "-test.run=^$", "-test.bench=" + SELECTOR, "-test.benchmem",
-                  "-test.benchtime=" + budget, "-test.count=1", "-test.cpu=2", cwd=directory)
-    output = raw.decode()
-    rows = re.findall(r"^(Benchmark\S+)\s+\d+\s+\S+ ns/op\s+\S+ B/op\s+\S+ allocs/op$", output, re.M)
-    check(Counter(rows) == Counter(dict.fromkeys(NAMES, 1)) and output.rstrip().endswith("\nPASS"),
-          f"{binary.name} benchmark inventory differs")
-    if cpu:
-        headers = ("goos: ", "goarch: ", "pkg: ", "cpu: ")
-        lines = [line for line in output.splitlines() if line.startswith(headers)]
-        # The x86 CPUID brand string can pad the model to 48 bytes.
-        if lines and lines[-1].startswith("cpu: "):
-            lines[-1] = lines[-1].rstrip(" ")
-        expected = ["goos: linux", "goarch: amd64", f"pkg: {IMPORT}", f"cpu: {cpu}"]
-        check(lines == expected, f"wrong native sample metadata: {lines!r}")
+def check_wire(raw):
+    passed = re.findall(rb"^--- PASS: (TestJSONBytes\w+) \(", raw, re.M)
+    check(Counter(name.decode() for name in passed) == Counter(dict.fromkeys(PROJECTION["TESTS"], 1)),
+          "missing or duplicated JSON Bytes correctness result")
+
+
+def run_wire(root, binary, mode, env):
+    selector = "^(" + "|".join(sorted(PROJECTION["TESTS"])) + ")$"
+    if mode == "compact":
+        raw = command(binary, "-test.run=" + selector, "-test.v", "-test.count=1", cwd=root / PACKAGE, env=env)
+    else:
+        raw = command("go", "test", "-run=" + selector, "-v", "-count=1", "./" + PACKAGE,
+                      cwd=root, env=dict(env, GOWORK=str(root / "go.work")))
+    check_wire(raw)
     return raw
 
 
-def collect(bins, roots, cpu, out):
+def validate_samples(raw, budget, count):
+    text = raw.decode().rstrip()
+    samples = text.split("\nPASS")
+    check(len(samples) == count + 1 and not samples[-1], "missing or duplicated benchmark process")
+    expected = ["goos: linux", "goarch: amd64", f"pkg: {IMPORT}", f"cpu: {CPU}"]
+    rows = re.compile(r"^(Benchmark\S+)\s+(\d+)\s+\S+ ns/op\s+\S+ B/op\s+\S+ allocs/op$", re.M)
+    for item in samples[:-1]:
+        lines = item.strip().splitlines()
+        check([line.rstrip() for line in lines[:4]] == expected, "wrong native sample metadata")
+        entries = rows.findall(item)
+        check(Counter(name for name, _ in entries) == Counter(dict.fromkeys(NAMES, 1))
+              and len(lines) == 4 + len(NAMES), "benchmark inventory differs")
+        check(all((int(n) == 1 if budget == "1x" else int(n) > 1) for _, n in entries),
+              "wrong iteration budget")
+
+
+def sample(binary, directory, budget):
+    raw = command(binary, "-test.run=^$", "-test.bench=" + SELECTOR, "-test.benchmem",
+                  "-test.benchtime=" + budget, "-test.count=1", "-test.cpu=2", cwd=directory)
+    validate_samples(raw, budget, 1)
+    return raw
+
+
+def schedule():
     order = []
     for group in (1, 2):
         for index in range(10):
             offset = index % len(PAIR_CODES)
             codes = PAIR_CODES[offset:] + PAIR_CODES[:offset]
+            modes = MODES if (index + group) % 2 else MODES[::-1]
+            sides = (0, 1) if (index + group) % 2 else (1, 0)
             for label in codes:
-                slots = (0, 1) if (index + group) % 2 else (1, 0)
-                for slot in slots:
-                    tag, side = label[slot], ("left", "right")[slot]
-                    with (out / f"{label}.{group}.{side}.raw").open("ab") as log:
-                        log.write(sample(bins[tag], roots[tag] / PACKAGE, "200ms", cpu))
-                    order.append((group, index + 1, label, side, tag))
-    check(len(order) == 40 * len(PAIR_CODES), "incomplete process schedule")
-    file_json(out / "order.json", order)
+                for mode in modes:
+                    for side in sides:
+                        order.append([group, index + 1, mode, label, ("left", "right")[side], label[side]])
+    return order
 
+
+def collect(bins, roots, out):
+    order = schedule()
+    check(len(order) == 240, "incomplete process schedule")
+    for group, _, mode, label, side, tag in order:
+        with (out / mode / f"{label}.{group}.{side}.raw").open("ab") as log:
+            log.write(sample(bins[mode][tag], roots[tag] / PACKAGE, "200ms"))
+    file_json(out / "order.json", order)
 
 def evaluate(benchstat, gate, out):
     options = ["-alpha", "0.01", "-filter", ".unit:(sec/op OR B/op OR allocs/op)", "-format", "csv"]
@@ -201,87 +241,132 @@ def evaluate(benchstat, gate, out):
     file_json(out / "status.json", statuses)
 
 
-def run(native):
+
+def hashes(folder):
+    return {item.relative_to(folder).as_posix(): sha256(item.read_bytes()).hexdigest()
+            for item in folder.rglob("*") if item.is_file() and item not in (folder / "host.json", folder / "binding.json")}
+
+
+def binding(host, binaries):
+    return {"host": host, "go": GO, "inputs": {tag: list(arm) for tag, arm in ARMS.items()},
+            "binaries": binaries, "diagnostic": os.environ["GITHUB_SHA"],
+            "workflowRun": os.environ["GITHUB_RUN_ID"], "workflowAttempt": os.environ["GITHUB_RUN_ATTEMPT"],
+            "fixture": FIXTURE, "benchmarkNames": sorted(NAMES),
+            "compactInputs": PROJECTION["INPUTS"], "compactSources": PROJECTION["OUTPUTS"],
+            "previousRejectedVariants": REJECTED_VARIANTS}
+
+
+def validate_receipt(folder, host):
+    proof = json.loads((folder / "binding.json").read_bytes())
+    binaries = proof["binaries"]
+    check(binaries.keys() == set(MODES) and all(arms.keys() == ARMS.keys() and
+          all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in arms.values()) for arms in binaries.values()),
+          "wrong measured binary inventory")
+    expected = binding(host, binaries)
+    check({key: value for key, value in proof.items() if key != "files"} == expected, "wrong native witness binding")
+    check(proof["files"] == hashes(folder), "native witness file digest differs")
+    check(json.loads((folder / "order.json").read_bytes()) == schedule(), "wrong process order or count")
+    check(sha256((folder / "benchmark-compile-profile.txt").read_bytes()).hexdigest() == PROFILE_SHA, "wrong stock profile")
+    statuses = {}
+    for mode in MODES:
+        measured = folder / mode
+        for tag in ARMS:
+            dep = json.loads((measured / (tag + ".dependencies.json")).read_bytes())
+            expected = PROJECTION["STOCK_MODULES"][tag] if mode == "stock" else PROJECTION["COMMON_MODULES"]
+            check(dep == expected, "wrong dependency receipt")
+            check_wire((measured / (tag + ".wire")).read_bytes())
+            validate_samples((measured / (tag + ".inventory")).read_bytes(), "1x", 1)
+            check(all((measured / (tag + ext)).is_file() for ext in (".build.log", ".buildinfo", ".asm")),
+                  "missing native build evidence")
+        expected_raw = {f"{code}.{group}.{side}.raw" for code in PAIR_CODES for group in (1, 2) for side in ("left", "right")}
+        check({path.name for path in measured.glob("*.raw")} == expected_raw, "wrong timed sample set")
+        for raw in expected_raw:
+            validate_samples((measured / raw).read_bytes(), "200ms", 10)
+        expected_csv = {f"{key}.csv" for key in CONTROLS} | {"AH.1.csv", "AH.2.csv"}
+        check({path.name for path in measured.glob("*.csv")} == expected_csv, "wrong comparison table set")
+        gates = json.loads((measured / "status.json").read_bytes())
+        check(gates.keys() == CONTROLS | {"AH"} and all(type(code) is int and code in (0, 1) for code in gates.values()),
+              "wrong native gate set")
+        for key, code in gates.items():
+            terminal = (measured / (key + ".gate")).read_text().splitlines()[-1]
+            if code == 0:
+                check(terminal.startswith("performance gate passed:"), "native gate status differs")
+            else:
+                check("performance gate rejected" in terminal or "requires confirmation for" in terminal,
+                      "native gate status differs")
+        check(all(gates[key] == 0 for key in CONTROLS), "native same-binary control failed")
+        statuses[mode] = gates["AH"]
+    return statuses
+
+
+def run():
     home = Path.cwd()
     out = home / ".tmp/json-bytes-result"
-    out.mkdir(exist_ok=True)
-    host = native_host() if native else {"model": None, "matched": False}
-    if native:
-        check(host["matched"] and os.environ.get("RUNNER_KIND") == "github-hosted", "not a matched hosted runner")
-        check(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
-              and os.environ.get("GITHUB_REF") == "refs/heads/diagnostics/pr158-json-bytes", "unexpected workflow")
-        revision = command("git", "rev-parse", "HEAD", cwd=home).decode().strip()
-        check(revision == os.environ.get("GITHUB_SHA"), "wrong native workflow checkout")
+    host = native_host()
+    check(host["matched"] and os.environ.get("RUNNER_KIND") == "github-hosted", "not a matched hosted runner")
+    check(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
+          and os.environ.get("GITHUB_REF") == "refs/heads/diagnostics/pr158-json-bytes", "unexpected workflow")
+    check(command("git", "rev-parse", "HEAD", cwd=home).decode().strip() == os.environ["GITHUB_SHA"],
+          "wrong native workflow checkout")
+    check(len(NAMES) == 18, "wrong benchmark inventory")
     roots = bind_arms()
     with TemporaryDirectory(prefix="json-bytes.", dir=out.parent) as temporary:
         work = Path(temporary)
-        new = home / ".tmp/json-bytes-candidate"
-        bind_candidate(new, work)
-        roots["C"] = new
-        check(len(NAMES) == 18, "wrong benchmark inventory")
         env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOMAXPROCS="2",
                    TMPDIR=temporary, GOTMPDIR=temporary)
-        goenv = json.loads(command("go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", env=env))
-        check(goenv["GOVERSION"] == "go1.27.4", "wrong Go toolchain")
-        benchrun = work / "benchrun"
-        command("go", "build", "-o", benchrun, "./scripts/benchrun", cwd=roots["H"], env=env)
+        goenv = json.loads(command("go", "env", "-json", *GO, env=env))
+        check(goenv == GO, "wrong native build environment")
+        benchrun, gate, stat = work / "benchrun", work / "benchgate", work / "benchstat"
+        for target in (benchrun, gate):
+            command("go", "build", "-o", target, "./scripts/" + target.name, cwd=roots["H"], env=env)
+        command("go", "install", "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70",
+                cwd=roots["H"], env=dict(env, GOBIN=temporary))
         profile = command(benchrun, "performance-profile")
         check(sha256(profile).hexdigest() == PROFILE_SHA, "different compile profile")
         (out / "benchmark-compile-profile.txt").write_bytes(profile)
-        if native:
-            check(goenv == {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64",
-                            "CGO_ENABLED": "1", "GOAMD64": "v1"}, "wrong native build environment")
-            gate, stat = work / "benchgate", work / "benchstat"
-            command("go", "build", "-o", gate, "./scripts/benchgate", cwd=roots["H"], env=env)
-            command("go", "install", "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70",
-                    cwd=roots["H"], env=dict(env, GOBIN=temporary))
-        target = out / "stock"
-        target.mkdir()
         bins, identities = {}, {}
+        for mode in MODES:
+            target = out / mode
+            target.mkdir()
+            bins[mode], identities[mode] = {}, {}
+            for tag, root in roots.items():
+                binary, digest = compile_binary(benchrun, root, work / f"{mode}-{tag}", tag, mode, env, target)
+                bins[mode][tag], identities[mode][tag] = binary, digest
+                (target / (tag + ".inventory")).write_bytes(sample(binary, root / PACKAGE, "1x"))
+                (target / (tag + ".wire")).write_bytes(run_wire(root, binary, mode, env))
         for tag, root in roots.items():
-            bins[tag], identities[tag] = compile_binary(benchrun, root, work / tag, tag, env, target)
-        for tag in roots:
-            (target / (tag + ".inventory")).write_bytes(sample(bins[tag], roots[tag] / PACKAGE, "1x", host["model"]))
-        file_json(out / "binding.json", {"host": host, "go": goenv, "inputs": ARMS, "binaries": {"stock": identities},
-                                         "diagnostic": os.environ.get("GITHUB_SHA"),
-                                         "fixture": FIXTURE, "benchmarkNames": sorted(NAMES), "native": native,
-                                         "variantTree": VARIANT_TREE, "variantPatchSHA256": VARIANT_PATCH,
-                                         "variantPaths": VARIANT_PATHS, "previousRejectedVariants": REJECTED_VARIANTS})
-        if native:
-            collect(bins, roots, host["model"], target)
-            evaluate(stat, gate, target)
-            gates = json.loads((target / "status.json").read_bytes())
-            check(all(value == 0 for key, value in gates.items()
-                      if key != "AH"), "a same-binary control or candidate comparison failed")
+            check(not command("git", "status", "--porcelain", cwd=root).strip(), f"{tag} checkout changed")
+        collect(bins, roots, out)
+        for mode in MODES:
+            evaluate(stat, gate, out / mode)
+        proof = binding(host, identities)
+        proof["files"] = hashes(out)
+        file_json(out / "binding.json", proof)
+        print(validate_receipt(out, host))
 
 
 def summarize(folder):
     receipts = sorted(folder.glob("*/host.json"))
     check(len(receipts) == 5, "incomplete runner evidence")
-    matched = 0
+    boots = set()
+    outcomes = []
     for receipt in receipts:
         host = json.loads(receipt.read_bytes())
         if not host["matched"]:
             continue
-        proof = json.loads((receipt.parent / "binding.json").read_bytes())
-        check(proof["host"] == host and proof["native"]
-              and proof["diagnostic"] == os.environ["GITHUB_SHA"]
-              and proof["variantTree"] == VARIANT_TREE, "wrong native witness binding")
-        statuses = json.loads((receipt.parent / "stock/status.json").read_bytes())
-        controls = {f"{arm}.{group}{side}" for arm in ("AA", "HH", "CC")
-                    for group in (1, 2) for side in ("", ".reverse")}
-        check(statuses.keys() == controls | {"AH", "AC", "HC"}
-              and all(statuses[key] == 0 for key in controls | {"AC", "HC"}), "native witness rejected")
-        matched += 1
-    check(matched > 0, "no native EPYC 7763 runner was assigned")
-    print(f"{matched} matched runner(s) passed both candidate comparisons and all same-binary controls")
+        boot = host["boot"]
+        check(host["model"] == CPU and boot not in boots, "wrong or duplicate matched host")
+        boots.add(boot)
+        outcomes.append({"boot": boot, **validate_receipt(receipt.parent, host)})
+    check(bool(outcomes), "no native EPYC 7763 runner was assigned")
+    print(json.dumps({"matched": outcomes}, indent=2))
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "summarize":
         summarize(Path(sys.argv[2]))
-    elif len(sys.argv) == 2 and sys.argv[1] == "probe":
+    elif sys.argv[1:] == ["probe"]:
         print(json.dumps(native_host()))
     else:
-        check(len(sys.argv) == 2 and sys.argv[1] in {"native", "smoke"}, "expected probe, native, smoke or summarize")
-        run(sys.argv[1] == "native")
+        check(sys.argv[1:] == ["native"], "expected probe, native or summarize")
+        run()

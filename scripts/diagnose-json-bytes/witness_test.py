@@ -1,67 +1,92 @@
+from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from witness import IMPORT, NAMES, VARIANT_TREE, file_json, sample, summarize
+import witness as w
 
 
-REJECTED_TREES = (
-    "eb926cff96401850d7e45866f75b5c3c823cf3f8",
-    "35223c3feef104ea8a7f1a3eea79edb1d7d9f32c",
-    "d8725ea4e396026d4738d4789b0ff2b27f10076a",
-)
+def benchmark(iterations=1):
+    header = f"goos: linux\ngoarch: amd64\npkg: {w.IMPORT}\ncpu: {w.CPU}    \n"
+    results = "".join(f"{name} {iterations} 1 ns/op 0 B/op 0 allocs/op\n" for name in sorted(w.NAMES))
+    return (header + results + "PASS\n").encode()
 
 
-class NativeBenchmarkHeaderTest(unittest.TestCase):
-    def test_padded_cpuid_matches_native_cpu_model(self):
-        cpu = "AMD EPYC 7763 64-Core Processor"
-        header = f"goos: linux\ngoarch: amd64\npkg: {IMPORT}\ncpu: {cpu}                \n"
-        rows = "".join(f"{name} 1 1 ns/op 0 B/op 0 allocs/op\n" for name in sorted(NAMES))
-        with patch("witness.command", return_value=(header + rows + "PASS\n").encode()):
-            self.assertTrue(sample(Path("benchmark"), None, "1x", cpu))
-            with self.assertRaisesRegex(RuntimeError, "wrong native sample"):
-                sample(Path("benchmark"), None, "1x", "Intel(R) Xeon(R) 6975P-C")
+class WitnessTest(unittest.TestCase):
+    def test_strict_inventory_and_process_count(self):
+        raw = benchmark()
+        w.validate_samples(raw, "1x", 1)
+        w.validate_samples(benchmark(10) * 10, "200ms", 10)
+        for data in (raw + raw, b"", raw.replace(b" 1 ns/op", b" 1 ns/xx", 1)):
+            with self.assertRaises(RuntimeError):
+                w.validate_samples(data, "1x", 1)
+        with self.assertRaisesRegex(RuntimeError, "wrong native sample metadata"):
+            w.validate_samples(raw.replace(w.CPU.encode(), b"unexpected CPU"), "1x", 1)
+        with self.assertRaisesRegex(RuntimeError, "benchmark inventory differs"):
+            names = sorted(w.NAMES)
+            w.validate_samples(raw.replace(names[0].encode(), names[1].encode()), "1x", 1)
 
-    def test_missing_or_duplicate_leaves_are_rejected(self):
-        names = sorted(NAMES)
-        for rows in (names[1:], names + names[:1]):
-            text = "".join(f"{name} 1 1 ns/op 0 B/op 0 allocs/op\n" for name in rows) + "PASS\n"
-            with patch("witness.command", return_value=text.encode()):
-                with self.assertRaisesRegex(RuntimeError, "benchmark inventory differs"):
-                    sample(Path("benchmark"), None, "1x")
+    def test_schedule_covers_both_blocks_and_modes(self):
+        self.assertEqual(len(w.schedule()), 240)
+        counts = Counter((group, mode, pair, side) for group, _, mode, pair, side, _ in w.schedule())
+        self.assertEqual(len(counts), 24)
+        self.assertEqual(set(counts.values()), {10})
+        self.assertEqual(len({tuple(entry) for entry in w.schedule()}), 240)
 
-    def test_summary_requires_a_real_passing_candidate(self):
-        with TemporaryDirectory(dir=Path(__file__).parent) as tmp:
-            folder = Path(tmp)
-            for slot in range(1, 6):
-                receipt = folder / str(slot)
-                receipt.mkdir()
-                file_json(receipt / "host.json", {"matched": False})
-            with self.assertRaisesRegex(RuntimeError, "no native EPYC 7763"):
-                summarize(folder)
-
-            receipt = folder / "1"
-            stock = receipt / "stock"
-            stock.mkdir()
-            host = {"matched": True}
-            file_json(receipt / "host.json", host)
-            binding = {"host": host, "native": True, "diagnostic": "pinned-head"}
-            statuses = {f"{arm}.{group}{side}": 0 for arm in ("AA", "HH", "CC")
-                        for group in (1, 2) for side in ("", ".reverse")}
-            statuses.update(AH=1, AC=0, HC=0)
-            with patch.dict("os.environ", {"GITHUB_SHA": "pinned-head"}), patch("builtins.print") as output:
-                file_json(stock / "status.json", statuses)
-                for rejected_tree in REJECTED_TREES:
-                    with self.subTest(rejected_tree=rejected_tree):
-                        file_json(receipt / "binding.json", dict(binding, variantTree=rejected_tree))
-                        with self.assertRaisesRegex(RuntimeError, "wrong native witness binding"):
-                            summarize(folder)
-                binding["variantTree"] = VARIANT_TREE
-                file_json(receipt / "binding.json", binding)
-                summarize(folder)
-                output.assert_called_once()
-                statuses["CC.2.reverse"] = 1
-                file_json(stock / "status.json", statuses)
-                with self.assertRaisesRegex(RuntimeError, "native witness rejected"):
-                    summarize(folder)
+    def test_rejects_tampering_missing_samples_and_wrong_binding(self):
+        with TemporaryDirectory(dir=Path(__file__).parent) as directory, patch.dict(
+                "os.environ", GITHUB_SHA="current-run-head", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1"):
+            folder = Path(directory)
+            host = {"matched": True, "boot": "test-boot", "model": w.CPU}
+            binaries = {mode: {tag: "a" * 64 for tag in w.ARMS} for mode in w.MODES}
+            profile = b"test stock profile\n"
+            (folder / "benchmark-compile-profile.txt").write_bytes(profile)
+            w.file_json(folder / "order.json", w.schedule())
+            for mode in w.MODES:
+                measured = folder / mode
+                measured.mkdir()
+                for tag in w.ARMS:
+                    deps = w.PROJECTION["STOCK_MODULES"][tag] if mode == "stock" else w.PROJECTION["COMMON_MODULES"]
+                    w.file_json(measured / (tag + ".dependencies.json"), deps)
+                    (measured / (tag + ".inventory")).write_bytes(benchmark())
+                    (measured / (tag + ".wire")).write_text(
+                        "".join(f"--- PASS: {name} (0.00s)\n" for name in sorted(w.PROJECTION["TESTS"])))
+                    for ext in (".build.log", ".buildinfo", ".asm"):
+                        (measured / (tag + ext)).write_bytes(b"")
+                for code in w.PAIR_CODES:
+                    for group in (1, 2):
+                        for side in ("left", "right"):
+                            (measured / f"{code}.{group}.{side}.raw").write_bytes(benchmark(10) * 10)
+                statuses = dict.fromkeys(w.CONTROLS, 0)
+                statuses["AH"] = int(mode == "stock")
+                w.file_json(measured / "status.json", statuses)
+                for key, status in statuses.items():
+                    (measured / (key + ".gate")).write_text(
+                        "unconfirmed performance variation: test\n" +
+                        ("performance gate rejected 1 regression(s)\n" if status else "performance gate passed: test\n"))
+                for key in w.CONTROLS | {"AH.1", "AH.2"}:
+                    (measured / (key + ".csv")).write_text("test comparison\n")
+            proof = w.binding(host, binaries)
+            proof["files"] = w.hashes(folder)
+            w.file_json(folder / "binding.json", proof)
+            with patch.object(w, "PROFILE_SHA", sha256(profile).hexdigest()):
+                self.assertEqual(w.validate_receipt(folder, host), {"stock": 1, "compact": 0})
+                w.file_json(folder / "compact/status.json", dict(dict.fromkeys(w.CONTROLS, 0), AH=1))
+                (folder / "compact/AH.gate").write_text("performance gate rejected 1 regression(s)\n")
+                proof["files"] = w.hashes(folder)
+                w.file_json(folder / "binding.json", proof)
+                self.assertEqual(w.validate_receipt(folder, host), {"stock": 1, "compact": 1})
+                raw = folder / "compact/AA.1.left.raw"
+                raw.write_bytes(benchmark(10) * 9)
+                with self.assertRaisesRegex(RuntimeError, "file digest differs"):
+                    w.validate_receipt(folder, host)
+                proof["files"] = w.hashes(folder)
+                w.file_json(folder / "binding.json", proof)
+                with self.assertRaisesRegex(RuntimeError, "missing or duplicated benchmark process"):
+                    w.validate_receipt(folder, host)
+                proof["diagnostic"] = "stale-V4"
+                w.file_json(folder / "binding.json", proof)
+                with self.assertRaisesRegex(RuntimeError, "wrong native witness binding"):
+                    w.validate_receipt(folder, host)

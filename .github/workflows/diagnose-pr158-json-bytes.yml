@@ -1,4 +1,4 @@
-name: Qualify short JSON Bytes decoding on EPYC 7763
+name: Attribute JSON Bytes timing on EPYC 7763
 
 on:
   push:
@@ -43,13 +43,7 @@ jobs:
           path: .tmp/json-bytes-head
           persist-credentials: false
       - if: steps.host.outputs.matched == 'true'
-        uses: actions/checkout@v7
-        with:
-          ref: fa8167da4d4606686e560838fb455c75bc72bc95
-          path: .tmp/json-bytes-candidate
-          persist-credentials: false
-      - if: steps.host.outputs.matched == 'true'
-        name: Measure the signed baseline and head with same-binary controls
+        name: Measure the stock and compact baseline and head with same-binary controls
         env:
           RUNNER_KIND: ${{ runner.environment }}
         run: python3 -I -B scripts/diagnose-json-bytes/witness.py native
