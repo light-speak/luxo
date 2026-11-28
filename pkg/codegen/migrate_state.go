@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
@@ -270,11 +271,11 @@ func extractDirectiveInfos(directives []*ast.Directive) ([]lux.DirectiveInfo, er
 	for _, d := range directives {
 		info := lux.DirectiveInfo{Name: d.Name}
 		if d.Name == "decimal" {
-			arg, err := semantic.DecimalDirectiveArguments(d.Args)
+			precision, scale, err := semantic.ParseDecimalDirectiveArguments(d.Args)
 			if err != nil {
 				return nil, err
 			}
-			info.Arg = arg
+			info.Arg = decimalColumnTypeArgs(precision, scale)
 		} else if len(d.Args) > 0 {
 			if lit, ok := d.Args[0].Value.(*ast.Literal); ok {
 				info.Arg = lit.Value
@@ -283,6 +284,21 @@ func extractDirectiveInfos(directives []*ast.Directive) ([]lux.DirectiveInfo, er
 		infos = append(infos, info)
 	}
 	return infos, nil
+}
+
+// decimalColumnTypeArgs uses the same spelling for omitted and explicit zero scale.
+func decimalColumnTypeArgs(precision, scale int) string {
+	if precision == 0 {
+		return ""
+	}
+	if scale == 0 {
+		return strconv.Itoa(precision)
+	}
+	var buffer [12]byte
+	arguments := strconv.AppendInt(buffer[:0], int64(precision), 10)
+	arguments = append(arguments, ',')
+	arguments = strconv.AppendInt(arguments, int64(scale), 10)
+	return string(arguments)
 }
 
 // DiffOp represents a single schema change operation.

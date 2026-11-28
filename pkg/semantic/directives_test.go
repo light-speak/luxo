@@ -669,7 +669,7 @@ func TestDirectiveDecimalRejectsInvalidParameters(t *testing.T) {
 }
 
 func TestDecimalDirectiveRejectsMissingArgumentValue(t *testing.T) {
-	if _, err := DecimalDirectiveArguments([]*ast.NamedArg{{Name: "precision"}}); err == nil {
+	if _, _, err := ParseDecimalDirectiveArguments([]*ast.NamedArg{{Name: "precision"}}); err == nil {
 		t.Fatal("decimal argument without a value was accepted")
 	}
 }

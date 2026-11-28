@@ -466,23 +466,23 @@ func (a *Analyzer) validateDirective(d *ast.Directive, ctx DirectiveContext, fie
 		a.checkByArguments(d)
 	}
 	if d.Name == "decimal" {
-		if _, err := DecimalDirectiveArguments(d.Args); err != nil {
+		if _, _, err := ParseDecimalDirectiveArguments(d.Args); err != nil {
 			a.addError(d.Pos, "%v", err)
 		}
 	}
 }
 
-// DecimalDirectiveArguments binds and normalizes the decimal precision and scale.
-// The canonical precision-only form also represents an explicit scale of zero.
-func DecimalDirectiveArguments(args []*ast.NamedArg) (string, error) {
+// ParseDecimalDirectiveArguments binds and validates decimal precision and scale.
+// Zero precision means unconstrained. An omitted scale defaults to zero.
+func ParseDecimalDirectiveArguments(args []*ast.NamedArg) (precision, scale int, err error) {
 	names := [2]string{"precision", "scale"}
 	var values [2]ast.Expr
 	if len(args) > len(names) {
-		return "", fmt.Errorf("@decimal expects at most two parameters")
+		return 0, 0, fmt.Errorf("@decimal expects at most two parameters")
 	}
 	for position, arg := range args {
 		if arg == nil || arg.Value == nil {
-			return "", fmt.Errorf("missing @decimal argument")
+			return 0, 0, fmt.Errorf("missing @decimal argument")
 		}
 		switch arg.Name {
 		case "":
@@ -491,38 +491,35 @@ func DecimalDirectiveArguments(args []*ast.NamedArg) (string, error) {
 		case "scale":
 			position = 1
 		default:
-			return "", fmt.Errorf("unknown @decimal parameter '%s'", arg.Name)
+			return 0, 0, fmt.Errorf("unknown @decimal parameter '%s'", arg.Name)
 		}
 		if values[position] != nil {
-			return "", fmt.Errorf("duplicate @decimal parameter '%s'", names[position])
+			return 0, 0, fmt.Errorf("duplicate @decimal parameter '%s'", names[position])
 		}
 		values[position] = arg.Value
 	}
-	return formatDecimalDirectiveArguments(values[0], values[1])
+	return validateDecimalDirectiveArguments(values[0], values[1])
 }
 
-func formatDecimalDirectiveArguments(precisionArg, scaleArg ast.Expr) (string, error) {
+func validateDecimalDirectiveArguments(precisionArg, scaleArg ast.Expr) (int, int, error) {
 	if precisionArg == nil {
 		if scaleArg != nil {
-			return "", fmt.Errorf("@decimal scale requires precision")
+			return 0, 0, fmt.Errorf("@decimal scale requires precision")
 		}
-		return "", nil
+		return 0, 0, nil
 	}
 	precision, ok := decimalDirectiveInteger(precisionArg)
 	if !ok || precision < 1 || precision > 1000 {
-		return "", fmt.Errorf("@decimal precision must be an integer between 1 and 1000")
+		return 0, 0, fmt.Errorf("@decimal precision must be an integer between 1 and 1000")
 	}
 	if scaleArg == nil {
-		return strconv.Itoa(precision), nil
+		return precision, 0, nil
 	}
 	scale, ok := decimalDirectiveInteger(scaleArg)
 	if !ok || scale < -1000 || scale > 1000 {
-		return "", fmt.Errorf("@decimal scale must be an integer between -1000 and 1000")
+		return 0, 0, fmt.Errorf("@decimal scale must be an integer between -1000 and 1000")
 	}
-	if scale == 0 {
-		return strconv.Itoa(precision), nil
-	}
-	return strconv.Itoa(precision) + "," + strconv.Itoa(scale), nil
+	return precision, scale, nil
 }
 
 func decimalDirectiveInteger(expression ast.Expr) (int, bool) {
