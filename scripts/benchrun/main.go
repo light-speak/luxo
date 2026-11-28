@@ -162,6 +162,10 @@ func compileOverlay(root, packagePath string, baseline bool, profile string) (st
 		return packageTestOverlay(root, packagePath, "bench-luvia-gateway-identity-*", writeLuviaGatewayIdentityOverlay)
 	case benchlayout.LuviaAuthMiddlewareProfile:
 		return packageTestOverlay(root, packagePath, "bench-luvia-auth-middleware-*", writeLuviaAuthMiddlewareOverlay)
+	case benchlayout.LuviaAuthUpgradeHeadersProfile:
+		return packageTestOverlay(root, packagePath, "bench-luvia-auth-upgrade-headers-*", writeLuviaAuthUpgradeHeadersOverlay)
+	case benchlayout.LuviaLatencyPercentilesProfile:
+		return packageTestOverlay(root, packagePath, "bench-luvia-latency-percentiles-*", writeLuviaLatencyOverlay)
 	case benchlayout.LuviaMergeDestinationProfile:
 		return packageTestOverlay(root, packagePath, "bench-luvia-merge-destination-*", writeLuviaMergeDestinationOverlay)
 	case benchlayout.LuviaResolvedFieldsProfile:

@@ -61,6 +61,9 @@ const (
 		"\nqueue-stream-name-overlay-v1 " + queueStreamNameFilename + "=" + queueStreamNameProjectionSHA + " " + queueStreamNameSourceSHA +
 		"\nluvia-auth-middleware-overlay-v1 " + luviaAuthBenchmarkFixture + "=" + luviaAuthBenchmarkSHA +
 		" " + luviaAuthHelperFixture + "=" + luviaAuthHelperSHA +
+		"\n" + benchlayout.LuviaAuthUpgradeHeadersProfile + "-overlay-v1 " + luviaAuthUpgradeHeadersFixture + "=" + luviaAuthUpgradeHeadersSHA +
+		" " + luviaAuthHelperFixture + "=" + luviaAuthHelperSHA +
+		"\n" + benchlayout.LuviaLatencyPercentilesProfile + "-overlay-v1 " + luviaLatencyFixtureName + "=" + luviaLatencyProjectionSHA + " " + luviaLatencySourceSHA +
 		"\napi-binary-param-lookup-overlay-v1 " + apiBinaryParamLookupFixture +
 		"\napi-request-log-overlay-v1 " + apiRequestLogFixture + "=" + apiRequestLogProjectionSHA + " " + apiRequestLogSourceSHA +
 		"\ncodegen-relation-loader-overlay-v1 " + codegenRelationLoaderFilename + "=" + codegenRelationLoaderProjectionSHA + " " + codegenRelationLoaderSourceSHA +

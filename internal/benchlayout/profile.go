@@ -30,6 +30,8 @@ const (
 	LuviaPrimaryTraceProfile           = "luvia-primary-trace"
 	LuviaGatewayIdentityProfile        = "luvia-gateway-identity"
 	LuviaAuthMiddlewareProfile         = "luvia-auth-middleware"
+	LuviaAuthUpgradeHeadersProfile     = "luvia-auth-upgrade-headers"
+	LuviaLatencyPercentilesProfile     = "luvia-latency-percentiles"
 	CodegenLiteralProfile              = "codegen-integer-literals"
 	CodegenReceiverProfile             = "codegen-global-receiver"
 	CodecPackage                       = "pkg/lux/codec"
@@ -58,6 +60,8 @@ const (
 	LuviaPackage                       = "pkg/lux/luvia"
 	LuviaGatewayIdentityBenchmark      = "BenchmarkGatewayIdentity"
 	LuviaAuthMiddlewareBenchmark       = "BenchmarkAuthMiddlewareIsolation"
+	LuviaAuthUpgradeHeadersBenchmark   = "BenchmarkAuthUpgradeHeaders"
+	LuviaLatencyPercentilesBenchmark   = "BenchmarkLatencyPercentiles"
 	CodegenPackage                     = "pkg/codegen"
 	CodegenLiteralBenchmark            = "BenchmarkCompileDecimalIntegerLiterals"
 	CodegenReceiverBenchmark           = "BenchmarkGlobalReceiverName"
@@ -162,21 +166,7 @@ func ProfileForBenchmark(pkg, name string) string {
 	case APIPackage:
 		return apiBenchmarkProfile(root)
 	case LuviaPackage:
-		switch root {
-		case LuviaGatewayIdentityBenchmark:
-			return LuviaGatewayIdentityProfile
-		case LuviaAuthMiddlewareBenchmark:
-			return LuviaAuthMiddlewareProfile
-		case LuviaMergeDestinationBenchmark:
-			return LuviaMergeDestinationProfile
-		case LuviaResolvedFieldsBenchmark:
-			return LuviaResolvedFieldsProfile
-		case LuviaConvenienceKeysBenchmark:
-			return LuviaConvenienceKeysProfile
-		}
-		if slices.Contains(luviaIsolatedRoots, root) {
-			return LuviaPrimaryTraceProfile
-		}
+		return luviaBenchmarkProfile(root)
 	case CodegenPackage:
 		return codegenBenchmarkProfile(root)
 	case SemanticPackage:
@@ -201,6 +191,29 @@ func pgBenchmarkProfile(root string) string {
 	default:
 		return DefaultProfile
 	}
+}
+
+func luviaBenchmarkProfile(root string) string {
+	switch root {
+	case LuviaGatewayIdentityBenchmark:
+		return LuviaGatewayIdentityProfile
+	case LuviaAuthMiddlewareBenchmark:
+		return LuviaAuthMiddlewareProfile
+	case LuviaAuthUpgradeHeadersBenchmark:
+		return LuviaAuthUpgradeHeadersProfile
+	case LuviaLatencyPercentilesBenchmark:
+		return LuviaLatencyPercentilesProfile
+	case LuviaMergeDestinationBenchmark:
+		return LuviaMergeDestinationProfile
+	case LuviaResolvedFieldsBenchmark:
+		return LuviaResolvedFieldsProfile
+	case LuviaConvenienceKeysBenchmark:
+		return LuviaConvenienceKeysProfile
+	}
+	if slices.Contains(luviaIsolatedRoots, root) {
+		return LuviaPrimaryTraceProfile
+	}
+	return DefaultProfile
 }
 
 func codegenBenchmarkProfile(root string) string {
@@ -316,6 +329,8 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{LuviaPrimaryTraceProfile, "^" + strings.Join(luviaIsolatedRoots, "$|^") + "$"},
 			{LuviaGatewayIdentityProfile, "^" + LuviaGatewayIdentityBenchmark + "$"},
 			{LuviaAuthMiddlewareProfile, "^" + LuviaAuthMiddlewareBenchmark + "$"},
+			{LuviaAuthUpgradeHeadersProfile, "^" + LuviaAuthUpgradeHeadersBenchmark + "$"},
+			{LuviaLatencyPercentilesProfile, "^" + LuviaLatencyPercentilesBenchmark + "$"},
 			{LuviaMergeDestinationProfile, "^" + LuviaMergeDestinationBenchmark + "$"},
 			{LuviaResolvedFieldsProfile, "^" + LuviaResolvedFieldsBenchmark + "$"},
 			{LuviaConvenienceKeysProfile, "^" + LuviaConvenienceKeysBenchmark + "$"},

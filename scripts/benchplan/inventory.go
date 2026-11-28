@@ -162,6 +162,8 @@ func verifyProfileLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("Luvia auth middleware profile requires the ten verified benchmark leaves")
 		}
+	case benchlayout.LuviaAuthUpgradeHeadersProfile, benchlayout.LuviaLatencyPercentilesProfile:
+		return verifyLuviaReadinessProfile(profile, isolated)
 	case benchlayout.LuviaMergeDestinationProfile:
 		const root = benchlayout.LuviaMergeDestinationBenchmark
 		if !verifiedBenchmarkLeaves(isolated[root], root,
@@ -305,6 +307,25 @@ func verifyAPIWholeFixtureLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("API JSON quote candidate profile requires the 21 verified benchmark leaves")
 		}
+	}
+	return nil
+}
+
+func verifyLuviaReadinessProfile(profile string, isolated inventory) error {
+	if profile == benchlayout.LuviaAuthUpgradeHeadersProfile {
+		const root = benchlayout.LuviaAuthUpgradeHeadersBenchmark
+		leaves := benchmarkCaseProduct(
+			[]string{"anonymous-http", "bearer-http", "anonymous-get", "bearer-get", "bearer-ws", "query-ws"},
+			[]string{"before", "current"})
+		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+			return errors.New("Luvia auth upgrade headers profile requires the twelve verified benchmark leaves")
+		}
+		return nil
+	}
+	const root = benchlayout.LuviaLatencyPercentilesBenchmark
+	leaves := benchmarkCaseProduct([]string{"small", "medium", "cap"}, []string{"previous", "current"})
+	if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+		return errors.New("Luvia latency percentiles profile requires the six verified benchmark leaves")
 	}
 	return nil
 }
