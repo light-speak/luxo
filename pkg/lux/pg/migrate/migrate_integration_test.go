@@ -1278,6 +1278,61 @@ func TestIntegrationVerify(t *testing.T) {
 	}
 }
 
+func TestIntegrationVerifyTablesReportsLiveColumnDrift(t *testing.T) {
+	fixture := migrationAuditRunner(t)
+	runner := fixture.Runner
+	auditExec(t, runner.db, "DROP TABLE audit_users, _migrations")
+	writeMigration(t, runner.dir, auditBase, `
+		CREATE TABLE audit_invoices (
+			id SERIAL PRIMARY KEY,
+			balance NUMERIC(10) NOT NULL,
+			fraction NUMERIC(8, 2) NOT NULL,
+			opened_at TIMESTAMPTZ NOT NULL,
+			opening_time TIME,
+			label VARCHAR(40),
+			codes TEXT[]
+		);`, "DROP TABLE audit_invoices;")
+	expected := TableColumns{
+		"audit_invoices": {
+			"id":           {Type: "SERIAL"},
+			"balance":      {Type: "DECIMAL(10)"},
+			"fraction":     {Type: "DECIMAL(8, 2)"},
+			"opened_at":    {Type: "TIMESTAMPTZ"},
+			"opening_time": {Type: "TIME", Nullable: true},
+			"label":        {Type: "VARCHAR(40)", Nullable: true},
+			"codes":        {Type: "TEXT[]", Nullable: true},
+		},
+	}
+	assertVerifyTableDrifts(t, runner, expected,
+		"missing table: audit_invoices (expected by schema)", "pending migration: "+auditBase)
+	var hasHistory bool
+	if err := runner.db.QueryRow(t.Context(), "SELECT pg_catalog.to_regclass('_migrations') IS NOT NULL").Scan(&hasHistory); err != nil || hasHistory {
+		t.Fatalf("verify created its own migration history: %t, %v", hasHistory, err)
+	}
+	auditUp(t, runner, 1)
+	assertVerifyTableDrifts(t, runner, expected)
+
+	auditExec(t, runner.db, `
+		ALTER TABLE audit_invoices RENAME COLUMN opened_at TO old_opened_at;
+		ALTER TABLE audit_invoices ALTER COLUMN balance TYPE bigint;
+		ALTER TABLE audit_invoices ALTER COLUMN label SET NOT NULL;
+		CREATE TABLE audit_empty();`)
+	assertVerifyTableDrifts(t, runner, expected,
+		"column nullability: audit_invoices.label expected nullable=true, found nullable=false",
+		"column type: audit_invoices.balance expected numeric(10,0), found bigint",
+		"missing column: audit_invoices.opened_at",
+		"unexpected column: audit_invoices.old_opened_at",
+		"unexpected table: audit_empty (not in schema)")
+}
+
+func assertVerifyTableDrifts(t *testing.T, runner *Runner, expected TableColumns, want ...string) {
+	t.Helper()
+	drifts, err := runner.VerifyTables(t.Context(), expected)
+	if err != nil || !slices.Equal(drifts, want) {
+		t.Fatalf("verify tables: drifts=%q want=%q error=%v", drifts, want, err)
+	}
+}
+
 func TestIntegrationUpAfterClose(t *testing.T) {
 	runner, dir := setupTestRunner(t)
 	ctx := context.Background()

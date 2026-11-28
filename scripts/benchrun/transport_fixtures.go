@@ -33,12 +33,12 @@ const (
 		h2DeadlineFixture + "=" + h2DeadlineSHA + ":" + h2DeadlineProjection
 )
 
-type signedTransportTestFile struct {
+type signedBenchmarkTestFile struct {
 	sourceSHA, projectionSHA, header string
 	lines                            [][2]int
 }
 
-var signedTransportTestFiles = map[string]map[string]signedTransportTestFile{
+var signedTransportTestFiles = map[string]map[string]signedBenchmarkTestFile{
 	benchlayout.RPCPoolReturnRejectionProfile: {
 		rpcPoolReturnBenchmarkFile: {
 			rpcPoolReturnBenchmarkSHA, rpcPoolReturnBenchmarkProjection, "package rpc\n\nimport (\n\t\"testing\"\n)\n\n",
@@ -59,7 +59,10 @@ var signedTransportTestFiles = map[string]map[string]signedTransportTestFile{
 }
 
 func transportBenchmarkOverlay(root, pkg, profile string) (string, func() error, error) {
-	files := signedTransportTestFiles[profile]
+	return signedBenchmarkTestOverlay(root, pkg, profile, signedTransportTestFiles[profile])
+}
+
+func signedBenchmarkTestOverlay(root, pkg, profile string, files map[string]signedBenchmarkTestFile) (string, func() error, error) {
 	if len(files) == 0 {
 		return "", nil, fmt.Errorf("missing signed fixtures for %s", profile)
 	}
@@ -71,12 +74,12 @@ func transportBenchmarkOverlay(root, pkg, profile string) (string, func() error,
 	return packageTestOverlay(root, pkg, "bench-"+profile+"-*", func(dir, workspace string) (string, error) {
 		return writeProjectedBenchmarkOverlay(dir, workspace, profile, func(path, output string) (string, error) {
 			fixture, selected := files[filepath.Base(path)]
-			return projectTransportTestFile(path, output, fixture, selected)
+			return projectSignedBenchmarkTestFile(path, output, fixture, selected)
 		}, names...)
 	})
 }
 
-func projectTransportTestFile(path, workspace string, fixture signedTransportTestFile, selected bool) (string, error) {
+func projectSignedBenchmarkTestFile(path, workspace string, fixture signedBenchmarkTestFile, selected bool) (string, error) {
 	source, err := readRegularTestFixture(path)
 	if err != nil {
 		return "", err

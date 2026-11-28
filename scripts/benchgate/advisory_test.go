@@ -164,3 +164,55 @@ func TestAdvisoryTimingPreservesCombinedApprovalBudget(t *testing.T) {
 		t.Fatalf("unconfirmed advisory output = %q, error = %v", output.String(), err)
 	}
 }
+
+func TestLocalRouteExportReferenceTimingScope(t *testing.T) {
+	const pkg = "pkg/lux/api"
+	for _, routes := range []string{"1", "16", "128"} {
+		t.Run(routes, func(t *testing.T) {
+			reference := "LocalRouteExport/routes=" + routes + "/previous-2"
+			current := "LocalRouteExport/routes=" + routes + "/current-2"
+			data := targetedPlatform + targetedCSV(pkg, reference, "+20%", "~", "~")
+			primary := writeRunInput(t, data)
+			var output strings.Builder
+			if err := run([]string{"--confirmation-targets", primary}, &output); err != nil || output.Len() != 0 {
+				t.Fatalf("reference timing generated a confirmation target: %q, %v", output.String(), err)
+			}
+			for _, paths := range [][]string{{primary}, {primary, primary}} {
+				output.Reset()
+				if err := run(paths, &output); err != nil ||
+					!strings.Contains(output.String(), "historical route export reference") {
+					t.Fatalf("reference result = %q, %v", output.String(), err)
+				}
+			}
+			for _, sample := range []struct{ name, csv, want string }{
+				{"production timing", targetedCSV(pkg, current, "+20%", "~", "~"), current},
+				{"historical bytes", targetedCSV(pkg, reference, "+20%", "+25%", "~"), reference},
+				{"historical allocations", targetedCSV(pkg, reference, "+20%", "~", "+25%"), reference},
+				{"another package", targetedCSV("pkg/lux/pg", reference, "+20%", "~", "~"), reference},
+				{"another size", targetedCSV(pkg, "LocalRouteExport/routes=32/previous-2", "+20%", "~", "~"), "routes=32"},
+			} {
+				t.Run(sample.name, func(t *testing.T) {
+					input := writeRunInput(t, targetedPlatform+sample.csv)
+					output.Reset()
+					if err := run([]string{"--confirmation-targets", input}, &output); err != nil ||
+						!strings.Contains(output.String(), sample.want) {
+						t.Fatalf("required confirmation target missing: %q, %v", output.String(), err)
+					}
+					output.Reset()
+					if err := run([]string{input, input}, &output); err == nil ||
+						!strings.Contains(output.String(), "confirmed performance regression") {
+						t.Fatalf("required regression did not block: %q, %v", output.String(), err)
+					}
+				})
+			}
+			for _, invalid := range []string{
+				strings.ReplaceAll(data, "n=10", "n=9"),
+				data[:strings.LastIndex(data, "\n,allocs/op")],
+			} {
+				if err := run([]string{writeRunInput(t, invalid)}, io.Discard); err == nil {
+					t.Fatal("accepted incomplete historical timing sample")
+				}
+			}
+		})
+	}
+}

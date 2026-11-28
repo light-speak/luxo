@@ -82,15 +82,20 @@ func performancePackages(root, pkg, profile string) ([]string, error) {
 		return benchlayout.Packages(root, benchlayout.NATSQueuePackage)
 	}
 	packages, err := benchlayout.Packages(root, pkg)
-	if err != nil || profile != benchlayout.PGDurationWriteRejectProfile {
-		return packages, err
+	if err != nil {
+		return nil, err
 	}
-	for _, physical := range packages {
-		if physical == benchlayout.PGPackage {
-			return []string{physical}, nil
+	switch profile {
+	case benchlayout.PGDurationWriteRejectProfile, benchlayout.PGDatabaseBindingProfile, benchlayout.PGUniqueAssignmentsProfile:
+		for _, physical := range packages {
+			if physical == benchlayout.PGPackage {
+				return []string{physical}, nil
+			}
 		}
+		return nil, fmt.Errorf("missing benchmark package %s in %s", benchlayout.PGPackage, root)
+	default:
+		return packages, nil
 	}
-	return nil, fmt.Errorf("missing benchmark package %s in %s", benchlayout.PGPackage, root)
 }
 
 func writeIsolationProfiles(output io.Writer, pkg string) error {
@@ -157,6 +162,10 @@ func compileOverlay(root, packagePath string, baseline bool, profile string) (st
 		return packageTestOverlay(root, packagePath, "bench-luvia-gateway-identity-*", writeLuviaGatewayIdentityOverlay)
 	case benchlayout.LuviaAuthMiddlewareProfile:
 		return packageTestOverlay(root, packagePath, "bench-luvia-auth-middleware-*", writeLuviaAuthMiddlewareOverlay)
+	case benchlayout.LuviaAuthUpgradeHeadersProfile:
+		return packageTestOverlay(root, packagePath, "bench-luvia-auth-upgrade-headers-*", writeLuviaAuthUpgradeHeadersOverlay)
+	case benchlayout.LuviaLatencyPercentilesProfile:
+		return packageTestOverlay(root, packagePath, "bench-luvia-latency-percentiles-*", writeLuviaLatencyOverlay)
 	case benchlayout.LuviaMergeDestinationProfile:
 		return packageTestOverlay(root, packagePath, "bench-luvia-merge-destination-*", writeLuviaMergeDestinationOverlay)
 	case benchlayout.LuviaResolvedFieldsProfile:
