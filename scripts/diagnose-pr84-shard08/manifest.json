@@ -281,7 +281,14 @@
         "BenchmarkWSJSONSubscriptionMetadata/\"watchIdentity\"/after-2",
         "BenchmarkWSJSONSubscriptionMetadata/\"watchIdentity\"/before-2"
       ],
+      "overlayFingerprint": "api-non-identity-overlay-v1",
       "profile": "api-non-identity",
+      "removedFixtureSHA256": {
+        "pkg/lux/api/identity_reader_bench_test.go": "20d45a1c2a71419d6c2c44e33b49e691cf15f3522f6e1041541dbce5097a3c5f",
+        "pkg/lux/api/identity_reader_fuzz_test.go": "f4e765934e382ad361aedac0dea15864efcdeb553ef9e6556adb66b65c0765a2",
+        "pkg/lux/api/identity_reader_test.go": "600116795f36c98c7268237d2df5fefabb9d5708cf25ba9219ea4b1dcf21cf4c",
+        "pkg/lux/api/identity_value_test.go": "619664ee4f2a8c715c97bc3a661b9a845d1dbd8411bb575a7ac672ec4ee3d560"
+      },
       "selector": "^(BenchmarkAppendRequestLog|BenchmarkBinaryJSONDocuments|BenchmarkBinarySelection|BenchmarkCacheDependencyCollection|BenchmarkDebugTraceIDDecoding|BenchmarkHTTPCompletionSampling|BenchmarkJSONQuoteInvalidCandidate|BenchmarkNullableRootJSON|BenchmarkParseBinaryRequestPaginatedDefaults|BenchmarkRawJSONArrayUnicode|BenchmarkRouteResponseIdentity|BenchmarkRouterObservabilityEnabled|BenchmarkStaticParamSlot|BenchmarkTransportBody|BenchmarkWSJSONSubscriptionMetadata)$"
     },
     "pkg/lux/rpc": {
@@ -311,7 +318,11 @@
         "BenchmarkRPCTraceLocal/true/before-2",
         "BenchmarkRPCTraceLocal/true/current-2"
       ],
+      "overlayFingerprint": "rpc-boundary-overlay-v2 99658ed681f4110df0db3fc688931fa61cd656f3c62477c04a1ffd4bb567ca8e",
       "profile": "default",
+      "removedFixtureSHA256": {
+        "pkg/lux/rpc/public_boundary_test.go": "555e0a031f0f1286bca7233b6fd5c28854e5a3de3b29aad6e05e5019bbf4c578"
+      },
       "selector": "^(BenchmarkLRPCDirectRequest|BenchmarkRPCHandlerCompletion|BenchmarkRPCTraceLocal)$"
     }
   },

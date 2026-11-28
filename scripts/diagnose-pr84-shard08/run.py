@@ -16,13 +16,13 @@ ROOT = INPUT.parents[1]
 OUT = ROOT / ".tmp/pr84-shard08-evidence"
 DRIVER = ROOT / ".tmp/pr84-shard08-driver/scripts/diagnose-pr83-bc18-native-layout"
 HARNESS = ROOT / ".tmp/pr84-shard08-harness/scripts/diagnose-pr83-amd"
-WORKFLOW = ".github/workflows/diagnose-pr84-shard08.yml"
 REF = "refs/heads/diagnostics/pr84-shard08"
 MANIFEST = INPUT / "manifest.json"
-MANIFEST_SHA = "ddbe69d8960f755ad6dfd2ddb11110d63707a629d847ce44535ee408a8c840a6"
+MANIFEST_SHA = "e21aed89d97950eef467955ecddff27069d17f3866cc6e4d4b48e28e22cf7666"
 CONFIG = json.loads(MANIFEST.read_bytes())
 CPU = CONFIG["cpu"]
 PARENT = CONFIG["H"]["commit"]
+DIAGNOSTIC_PARENT = "73e08fd8dce6a4b6e2ca3dcb9fe732daf8b09ef9"
 SLOTS = set(range(1, 5))
 API, RPC = "pkg/lux/api", "pkg/lux/rpc"
 PREFIX = "github.com/light-speak/luxo/"
@@ -82,12 +82,15 @@ def verify_original(metadata, archive):
             f'"{key}": "{value}"' in env for key, value in {"GOVERSION": "go1.27.1", "GOOS": "linux",
                                                             "GOARCH": "amd64", "GOAMD64": "v1", "CGO_ENABLED": "1"}.items()),
                 "original shard source or compiler differs")
-        require(sha(source.read("benchmark-compile-profile.txt")) == CONFIG["compileProfileSHA256"], "original profile changed")
+        profile_file = source.read("benchmark-compile-profile.txt")
+        require(sha(profile_file) == CONFIG["compileProfileSHA256"], "original profile changed")
+        fingerprints = set(profile_file.decode().splitlines())
         expected = CONFIG["originalConfirmation"]
         require(json.loads(read("benchmark-confirmation-expected.json")) == {"Base": expected, "Head": expected},
                 "original confirmation inventory differs")
         for case, package in (("selection", API), ("rpc", RPC)):
             spec = CONFIG["originalStock"][package]
+            require(spec["overlayFingerprint"] in fingerprints, "original stock overlay fingerprint differs")
             require(f"{package}\t{spec['profile']}\t{select(TIMED[case])}" in read("benchmark-confirmation-batch.tsv").splitlines(),
                     "original confirmation selectors differ")
             require(f"{package}\t{spec['profile']}\t{spec['selector']}" in read("benchmark-batch.tsv").splitlines(),
@@ -105,12 +108,12 @@ def verify_original(metadata, archive):
 
 def probe():
     head, slot = git(ROOT, "rev-parse", "HEAD"), int(os.environ["SLOT"])
-    expected = sorted([WORKFLOW, *(str(path.relative_to(ROOT)) for path in (MANIFEST, Path(__file__).resolve()))])
+    expected = sorted(str(path.relative_to(ROOT)) for path in (MANIFEST, Path(__file__).resolve()))
     require(slot in SLOTS and os.environ.get("RUNNER_KIND") == "github-hosted" and
             os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_EVENT_NAME") == "push" and
             os.environ.get("GITHUB_REF") == REF and os.environ.get("GITHUB_SHA") == head and
-            git(ROOT, "show", "-s", "--format=%P", head) == PARENT and
-            git(ROOT, "diff", "--no-renames", "--name-status", PARENT, head).splitlines() == ["A\t" + path for path in expected],
+            git(ROOT, "show", "-s", "--format=%P", head) == DIAGNOSTIC_PARENT and
+            git(ROOT, "diff", "--no-renames", "--name-status", DIAGNOSTIC_PARENT, head).splitlines() == ["M\t" + path for path in expected],
             "unexpected witness runner, event, parent or paths")
     models = {line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
               if line.startswith("model name")}
@@ -143,6 +146,15 @@ def driver_assets():
     return ns, ns["native_harness"](HARNESS, CPU), runpy.run_path(str(HARNESS / "project.py"))["project"], runpy.run_path(str(DRIVER / "layout.py"))
 
 
+def stock_overlay(source, package):
+    fixtures = CONFIG["originalStock"][package]["removedFixtureSHA256"]
+    for relative, digest in fixtures.items():
+        path = source / relative
+        require(path.is_file() and not path.is_symlink() and sha(path.read_bytes()) == digest,
+                f"stock overlay source differs: {relative}")
+    return dict.fromkeys(fixtures, "")
+
+
 def compile_one(runtime, projector, layout, go, tools, work, binary_set, arm, source):
     cases = [CONFIG["cases"][name] for name in BINARY_CASES[binary_set]]
     package = cases[0]["package"]
@@ -160,8 +172,8 @@ def compile_one(runtime, projector, layout, go, tools, work, binary_set, arm, so
         stem += "-" + profile if profile != "default" else ""
         command = "compile-performance-baseline" if arm == "A" else "compile-performance"
         args = [tools / "benchrun", command, source, directory, package, profile]
-        omitted = ("identity_reader_bench_test.go", "identity_reader_fuzz_test.go", "identity_reader_test.go", "identity_value_test.go") if package == API else ()
-        overlay = {f"{package}/{name}": "" for name in omitted}
+        overlay = stock_overlay(source, package)
+        save(evidence / "stock-overlay-expected.json", overlay)
         overlay_path = None
     else:
         case, = cases
