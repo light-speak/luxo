@@ -28,6 +28,15 @@ const (
 	pgDurationSourceSHA     = "7031d417acd72838433daa1d1d19dcd920e602af5a84153521516e54b3fbb810"
 	pgDurationProjectionSHA = "549c6791300094dbf71c0c220bbd6a1bd86b6d0c1e7c7b7da97b90506ae2b322"
 
+	pgDatabaseBindingProjectionSHA   = "8969f64e7d5a80f06b7bb2ab9f7900465de7e3ebcc3f09fd23a3996aad4ba862"
+	pgUniqueAssignmentsFixtureName   = "query_methods_bench_test.go"
+	pgUniqueAssignmentsSourceSHA     = "6349849dc666666600b4ea427f13856a6fea3250f0c2a7b611e1177ffe14fa4d"
+	pgUniqueAssignmentsProjectionSHA = "529fc6ef0e47dd9c3251840ad286187bf9986d4b65055c9c13440f6534c91fce"
+
+	apiStreamSourceReleaseFilename      = "stream_prepare_bench_test.go"
+	apiStreamSourceReleaseSourceSHA     = "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c"
+	apiStreamSourceReleaseProjectionSHA = "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62"
+
 	compactBenchmarkFingerprint = "\n" + benchlayout.APIStaticValueParamsProfile + "-overlay-v1 " +
 		staticValueFixtureName + "=" + staticValueProjectionSHA + " " + staticValueSourceSHA + " " +
 		staticRequestFixtureName + "=" + staticRequestProjectionSHA + " " + staticRequestSourceSHA + " " +
@@ -35,7 +44,13 @@ const (
 		"\n" + benchlayout.RPCFrameReuseProfile + "-overlay-v1 " +
 		rpcPreparedFrameFilename + "=" + rpcFrameReuseProjectionSHA + " " + rpcPreparedFrameSourceSHA +
 		"\n" + benchlayout.PGDurationWriteRejectProfile + "-overlay-v1 " +
-		pgDurationFixtureName + "=" + pgDurationProjectionSHA + " " + pgDurationSourceSHA
+		pgDurationFixtureName + "=" + pgDurationProjectionSHA + " " + pgDurationSourceSHA +
+		"\n" + benchlayout.APIStreamSourceReleaseProfile + "-overlay-v1 " +
+		apiStreamSourceReleaseFilename + "=" + apiStreamSourceReleaseProjectionSHA + " " + apiStreamSourceReleaseSourceSHA +
+		"\n" + benchlayout.PGDatabaseBindingProfile + "-overlay-v1 " +
+		pgDurationFixtureName + "=" + pgDatabaseBindingProjectionSHA + " " + pgDurationSourceSHA +
+		"\n" + benchlayout.PGUniqueAssignmentsProfile + "-overlay-v1 " +
+		pgUniqueAssignmentsFixtureName + "=" + pgUniqueAssignmentsProjectionSHA + " " + pgUniqueAssignmentsSourceSHA
 )
 
 var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
@@ -55,6 +70,21 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 		{name: pgDurationFixtureName, sourceSHA: pgDurationSourceSHA, projectionSHA: pgDurationProjectionSHA,
 			imports:   []string{`"errors"`, `"testing"`, `"time"`, `"github.com/shopspring/decimal"`},
 			functions: []string{benchlayout.PGDurationWriteReject}},
+	},
+	benchlayout.APIStreamSourceReleaseProfile: {
+		{name: apiStreamSourceReleaseFilename, sourceSHA: apiStreamSourceReleaseSourceSHA, projectionSHA: apiStreamSourceReleaseProjectionSHA,
+			imports: []string{`"fmt"`, `"testing"`}, functions: []string{benchlayout.APIStreamSourceReleaseBenchmark}},
+	},
+	benchlayout.PGDatabaseBindingProfile: {
+		{name: pgDurationFixtureName, sourceSHA: pgDurationSourceSHA, projectionSHA: pgDatabaseBindingProjectionSHA,
+			imports:   []string{`"testing"`, `"time"`, `"github.com/jackc/pgx/v5"`, `"github.com/shopspring/decimal"`},
+			functions: []string{"durationBindingSamples", benchlayout.PGDatabaseBindingBenchmark},
+			variables: []string{"durationBindingSink"}},
+	},
+	benchlayout.PGUniqueAssignmentsProfile: {
+		{name: pgUniqueAssignmentsFixtureName, sourceSHA: pgUniqueAssignmentsSourceSHA, projectionSHA: pgUniqueAssignmentsProjectionSHA,
+			imports:   []string{`"strconv"`, `"testing"`, `"github.com/light-speak/luxo/pkg/lux"`},
+			functions: []string{benchlayout.PGUniqueAssignmentsBenchmark, "scanCreateAssignment", "scanUpdateAssignment"}},
 	},
 }
 
@@ -96,16 +126,23 @@ func projectCompactBenchmark(path string, source []byte, fixture pairedBenchmark
 		}
 	}
 	out.WriteString(")\n")
+	keep := func(first, last token.Pos) {
+		fmt.Fprintf(&out, "\n%s\n", source[offsets.Offset(first):offsets.Offset(last)])
+	}
 	for _, node := range file.Decls {
-		function, ok := node.(*ast.FuncDecl)
-		if !ok || function.Recv != nil || !slices.Contains(fixture.functions, function.Name.Name) {
-			continue
+		switch declaration := node.(type) {
+		case *ast.GenDecl:
+			keepPairedVariable(declaration, fixture.variables, keep)
+		case *ast.FuncDecl:
+			if declaration.Recv != nil || !slices.Contains(fixture.functions, declaration.Name.Name) {
+				continue
+			}
+			first := declaration.Pos()
+			if declaration.Doc != nil {
+				first = declaration.Doc.Pos()
+			}
+			keep(first, declaration.End())
 		}
-		first := function.Pos()
-		if function.Doc != nil {
-			first = function.Doc.Pos()
-		}
-		fmt.Fprintf(&out, "\n%s\n", source[offsets.Offset(first):offsets.Offset(function.End())])
 	}
 	return out.Bytes(), nil
 }

@@ -46,11 +46,11 @@ func validateDurationArgument(input any) error {
 	return nil
 }
 
-// Check four independent remainders per branch; OR cannot cancel opposite signs.
 func validateDurationList(values []time.Duration) error {
 	for len(values) >= 4 {
-		remainder := values[0]%time.Microsecond | values[1]%time.Microsecond | values[2]%time.Microsecond | values[3]%time.Microsecond
-		if remainder != 0 {
+		// Separate predicates let the compiler test divisibility directly.
+		if values[0]%time.Microsecond != 0 || values[1]%time.Microsecond != 0 ||
+			values[2]%time.Microsecond != 0 || values[3]%time.Microsecond != 0 {
 			return ErrDurationPrecision
 		}
 		values = values[4:]
