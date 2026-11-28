@@ -100,6 +100,52 @@ func TestPairedBenchmarkProfilesRequireTheirExactInventories(t *testing.T) {
 	}
 }
 
+func TestPGAdapterProfilesRequireExactInventories(t *testing.T) {
+	const pkg, sibling = "pkg/lux/pg", "BenchmarkBoundDatabaseQuery"
+	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
+	for _, tc := range []struct {
+		profile, root string
+		leaves        []string
+	}{
+		{"pg-database-binding", "BenchmarkDatabaseBinding",
+			[]string{"Empty", "Plain1", "Plain4", "Plain128", "Decimal", "Duration", "Pointer", "Null",
+				"NamedDuration", "List1", "List128", "ListPointer128"}},
+		{"pg-builder-unique-assignments", "BenchmarkBuilderUniqueAssignments",
+			[]string{"create/1/legacy", "create/1/rejected-scan", "create/16/legacy", "create/16/rejected-scan",
+				"create/128/legacy", "create/128/rejected-scan", "update/1/legacy", "update/1/rejected-scan",
+				"update/16/legacy", "update/16/rejected-scan", "update/128/legacy", "update/128/rejected-scan"}},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			var body strings.Builder
+			for _, leaf := range tc.leaves {
+				body.WriteString(tc.root + "/" + leaf + measurement)
+			}
+			full := body.String()
+			first := tc.root + "/" + tc.leaves[0] + measurement
+			missing := strings.TrimPrefix(full, first)
+			renamed := tc.root + "/unexpected" + measurement + missing
+			extra := full + tc.root + "/unexpected" + measurement
+			root := benchmarkTempDir(t)
+			ordinary, isolated := root+"/ordinary.log", root+"/isolated.log"
+			args := []string{"--verify-profile-inventory", pkg, tc.profile, ordinary, isolated}
+			for _, check := range []struct {
+				ordinary, isolated string
+				valid              bool
+			}{
+				{full, full, true}, {full, missing, false}, {missing, missing, false},
+				{renamed, renamed, false}, {extra, extra, false}, {full, full + sibling + measurement, false},
+			} {
+				writeFixture(t, ordinary, check.ordinary+sibling+measurement+"PASS\n")
+				writeFixture(t, isolated, check.isolated+"PASS\n")
+				if err := run(args, io.Discard); (err == nil) != check.valid {
+					t.Fatalf("verify profile inventory returned %v, want valid=%t", err, check.valid)
+				}
+			}
+			verifyPairedProfileBatches(t, root, pkg, tc.profile, tc.root, sibling, tc.root+"/"+tc.leaves[0]+"-2")
+		})
+	}
+}
+
 func verifyPairedProfileBatches(t *testing.T, dir, pkg, profile, root, defaultRoot, leaf string) {
 	t.Helper()
 	groups := []benchGroup{{Package: pkg, Name: root}, {Package: pkg, Name: defaultRoot}}

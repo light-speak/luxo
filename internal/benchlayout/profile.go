@@ -11,6 +11,10 @@ const (
 	PGPackage                    = "pkg/lux/pg"
 	PGDurationWriteRejectProfile = "pg-duration-write-reject"
 	PGDurationWriteReject        = "BenchmarkDurationWriteReject"
+	PGDatabaseBindingProfile     = "pg-database-binding"
+	PGDatabaseBindingBenchmark   = "BenchmarkDatabaseBinding"
+	PGUniqueAssignmentsProfile   = "pg-builder-unique-assignments"
+	PGUniqueAssignmentsBenchmark = "BenchmarkBuilderUniqueAssignments"
 	APIStaticValueParamsProfile  = "api-static-value-params"
 	APIStaticValueParams         = "BenchmarkStaticValueParams"
 )
@@ -144,9 +148,7 @@ func ProfileForBenchmark(pkg, name string) string {
 			return CodecReaderProfile
 		}
 	case PGPackage:
-		if root == PGDurationWriteReject {
-			return PGDurationWriteRejectProfile
-		}
+		return pgBenchmarkProfile(root)
 	case RPCPackage:
 		return rpcBenchmarkProfile(root)
 	case H2TransportPackage:
@@ -186,6 +188,19 @@ func ProfileForBenchmark(pkg, name string) string {
 		}
 	}
 	return DefaultProfile
+}
+
+func pgBenchmarkProfile(root string) string {
+	switch root {
+	case PGDurationWriteReject:
+		return PGDurationWriteRejectProfile
+	case PGDatabaseBindingBenchmark:
+		return PGDatabaseBindingProfile
+	case PGUniqueAssignmentsBenchmark:
+		return PGUniqueAssignmentsProfile
+	default:
+		return DefaultProfile
+	}
 }
 
 func codegenBenchmarkProfile(root string) string {
@@ -260,7 +275,11 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 	case CodecPackage:
 		return []IsolationSpec{{CodecReaderProfile, "."}}
 	case PGPackage:
-		return []IsolationSpec{{PGDurationWriteRejectProfile, "^" + PGDurationWriteReject + "$"}}
+		return []IsolationSpec{
+			{PGDurationWriteRejectProfile, "^" + PGDurationWriteReject + "$"},
+			{PGDatabaseBindingProfile, "^" + PGDatabaseBindingBenchmark + "$"},
+			{PGUniqueAssignmentsProfile, "^" + PGUniqueAssignmentsBenchmark + "$"},
+		}
 	case RPCPackage:
 		return []IsolationSpec{
 			{RPCOwnedRequestProfile, "^" + RPCOwnedRequestBenchmark + "$"},
