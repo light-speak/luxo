@@ -1,0 +1,56 @@
+name: Attribute PostgreSQL binding timing
+
+on:
+  push:
+    branches: [diagnostics/pg-binding-attribution]
+
+permissions:
+  contents: read
+
+jobs:
+  binding-witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Match the original native host
+        id: host
+        run: |
+          mkdir -p .tmp/pg-binding-result
+          python3 -I -B scripts/diagnose-pg-binding/witness.py probe | tee .tmp/pg-binding-result/host.json
+          printf 'matched=%s\n' "$(jq -r '.matched' .tmp/pg-binding-result/host.json)" >> "$GITHUB_OUTPUT"
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 8e24a6e31e91bed664ae45a2e0a40308a3969d22
+          path: .tmp/pg-binding-base
+          persist-credentials: false
+      - if: steps.host.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 81afd8a27b2d629f0d32a8d9b0c6af701f8d01e4
+          path: .tmp/pg-binding-head
+          persist-credentials: false
+      - if: steps.host.outputs.matched == 'true'
+        name: Measure the signed baseline and head with same-binary controls
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pg-binding/witness.py native
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pg-binding-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pg-binding-result/
+          if-no-files-found: error
+          retention-days: 7
