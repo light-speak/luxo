@@ -76,15 +76,17 @@ def route():
 
     active = git("rev-parse", "HEAD")
     slot = int(os.environ["SLOT"])
-    need(slot in SLOTS and os.environ.get("RUNNER_KIND") == "github-hosted" and
+    need(slot in SLOTS and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
          os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_EVENT_NAME") == "push" and
          os.environ.get("GITHUB_REF") == REF and os.environ.get("GITHUB_SHA") == active, "unexpected diagnostic event")
     parent = CONFIG["H"]["commit"]
+    initial = "e5ae31a75daca19cc226d7ccb0b002dc37397798"
     expected = ["A\t.github/workflows/diagnose-pr84-body-read-reverse.yml",
                 "A\tscripts/diagnose-pr84-body-read-reverse/manifest.json",
                 "A\tscripts/diagnose-pr84-body-read-reverse/run.py"]
-    need(git("show", "-s", "--format=%P", "HEAD") == parent and
-         git("diff", "--name-status", parent, "HEAD").splitlines() == expected, "unexpected diagnostic parent or paths")
+    need(git("show", "-s", "--format=%P", "HEAD") == initial and
+         git("show", "-s", "--format=%P", initial) == parent and
+         git("diff", "--name-status", parent, "HEAD").splitlines() == expected, "unexpected diagnostic parents or paths")
     models = {line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
               if line.startswith("model name")}
     need(len(models) == 1, "unknown or mixed CPU model")
