@@ -1,0 +1,43 @@
+name: Verify lockfile publication error paths on Linux
+
+on:
+  push:
+    branches: [diagnostics/lockfile-save-linux-main197]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/lockfile-save-linux-main197'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/lockfile-linux-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Check exact file publication tree and native failure branches
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: bash scripts/diagnose-lockfile-save-linux/verify.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: lockfile-save-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/lockfile-linux-report
+          if-no-files-found: error
+          retention-days: 7
