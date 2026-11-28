@@ -3,9 +3,9 @@ set -euo pipefail
 
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$bundle/../diagnose-release-go-pg/verify.sh" library
-parent=9889d268aae227e6c5821e2d604375c26561b74d
+parent=d8fe4da6dbc8d9f2bf272c202aa329431f37d33c
 save=13b6928de44082239b82f72a5d0a63cd5b54b03e
-generation=b1220791a7b3f93ab3f12e9943786863e0e3bf38
+generation=1deb6614e24827e07b99170ede2db6ea15681d09
 
 require_candidate() {
     case "${PRODUCT_PR:-}:${PRODUCT_TREE:-}" in
@@ -63,8 +63,8 @@ bind_tree() {
         5660a5d98cd579c500e294c419ba6552770b6f14c955e869cd2d084db3dba0bd
     if [[ "$PRODUCT_PR" == gen-compose ]]; then
         bind_layer generation "$save" "$generation" \
-            fb356bba875773a3c1dc25f40e95d30656161248c2a0a793952272d11f606282 \
-            06d9ae8c8ef8cc31ad62cce23540e7da9bd602158022ca3151f3af49511198fc \
+            977eddba5db067e467201691e275f059c38b63842a13bf20c41690a88e9535fd \
+            34464ef359d41bf1a6dbc7e06246852a69b1e02854a2abe42752430290cadbdf \
             ec09ddee369b7fa5fc4f0a9f022842a7d5cb02a1403216b8b65d433076ad9897
     fi
     verify_tree

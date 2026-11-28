@@ -17,10 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: lockfile-save
-            tree: 13b6928de44082239b82f72a5d0a63cd5b54b03e
           - candidate: gen-compose
-            tree: b1220791a7b3f93ab3f12e9943786863e0e3bf38
+            tree: 1deb6614e24827e07b99170ede2db6ea15681d09
     services:
       postgres:
         image: postgres:17-alpine
