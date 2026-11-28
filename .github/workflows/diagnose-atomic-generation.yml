@@ -1,0 +1,55 @@
+name: Native Gen and Compose publication verification
+
+on:
+  push:
+    branches: [diagnostics/atomic-generation-main194]
+
+permissions:
+  contents: read
+
+jobs:
+  publication:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-generation-main194'
+    name: ${{ matrix.target }} Gen and Compose publication
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux
+            runner: ubuntu-24.04
+            python: python3
+          - target: windows
+            runner: windows-latest
+            python: python
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: 773c6f8be0727663fa0119d072b3a0aa38b2b250
+          path: .tmp/atomic-generation-source
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+
+      - name: Verify CLI generation, deployment and recovery
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: ${{ matrix.python }} -I -B scripts/diagnose-atomic-generation/verify.py native ${{ matrix.target }}
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.target }}-atomic-generation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-generation-report/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

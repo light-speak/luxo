@@ -1,0 +1,216 @@
+"""Replay exact Gen/Compose publication tests on hosted Linux and Windows."""
+from base64 import b64decode
+from collections import Counter
+from gzip import decompress
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BUNDLE = HERE / "bundle.json"
+BUNDLE_SHA = "d280bbf50e7698d061f626e4d878dfe451255e5574961167ce11b2723e85f046"
+SPEC = json.loads(BUNDLE.read_bytes())
+REF = "refs/heads/diagnostics/atomic-generation-main194"
+IMPORT = "github.com/light-speak/luxo/cmd/luxo"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def git(source, *args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", source, *args]).decode().strip()
+
+
+def save(file, value):
+    file.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def payload(scratch, name):
+    info = SPEC[name]
+    data = decompress(b64decode(info["gzipBase64"], validate=True))
+    require(sha256(data).hexdigest() == info["sha256"], f"wrong {name} patch SHA256")
+    path = scratch / (name + ".patch")
+    path.write_bytes(data)
+    return path
+
+
+def verify_source(source, tree):
+    require(git(source, "write-tree") == tree and not git(source, "diff", "--name-only") and
+            not git(source, "ls-files", "--others", "--exclude-standard"), "unexpected source or index changes")
+
+
+def apply(source, patch, tree, reverse=False):
+    args = ["apply", "--cached", "--binary"] + (["--reverse"] if reverse else [])
+    git(source, *args, "--check", patch)
+    git(source, *args, patch)
+    require(git(source, "write-tree") == tree, "patched source differs")
+    git(source, "checkout-index", "--all", "--force")
+    verify_source(source, tree)
+
+
+def bind(source, scratch):
+    require(git(source, "rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [SPEC["base"], SPEC["baseTree"]]
+            and not git(source, "status", "--porcelain"), "expected exact clean base checkout")
+    git(source, "config", "--local", "core.autocrlf", "false")
+    apply(source, payload(scratch, "product"), SPEC["final"])
+    paths = git(source, "diff", "--cached", "--name-only").splitlines()
+    require(paths == SPEC["paths"], "unexpected source paths")
+    return {key: SPEC[key] for key in ("base", "baseTree", "final", "testFirst", "paths")}
+
+
+def events(raw):
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    require(rows and all(row.get("Package") == IMPORT for row in rows), "missing or wrong test package events")
+    return rows
+
+
+def verify_red(raw, status):
+    rows = events(raw)
+    name = SPEC["redTest"]
+    leaves = {name + "/" + leaf for leaf in SPEC["recoveryLeaves"]}
+    require(status == 1 and Counter(row.get("Test") for row in rows if row["Action"] == "fail") ==
+            Counter(leaves | {name, None}), "intermediate did not fail both exact recovery cases")
+    for leaf in leaves:
+        text = "".join(row.get("Output", "") for row in rows if row.get("Test") == leaf)
+        require('Dockerfile = "FROM partial\\n", <nil>; want "FROM scratch\\n"' in text,
+                "intermediate failed outside the stale Compose publication assertion")
+    return sorted(leaves)
+
+
+def verify_green(raw, names):
+    rows = events(raw)
+    failures = [row.get("Test") for row in rows if row["Action"] in ("fail", "skip")]
+    require(not failures, f"native tests failed or skipped: {failures}")
+    passed = Counter(row.get("Test") for row in rows if row["Action"] == "pass")
+    tops = Counter({test: count for test, count in passed.items() if test and "/" not in test})
+    require(tops == Counter(names) and passed[None] == 1, "wrong test inventory or missing unique package pass")
+    recovery = {SPEC["redTest"] + "/" + name for name in SPEC["recoveryLeaves"]}
+    process = {"TestGenerationPublicationRecoversAfterProcessExit/" + name
+               for name in ("prepared", "partially_applied", "committed")}
+    require(all(passed[name] == 1 for name in recovery | process), "missing recovery leaf evidence")
+    return {"topLevel": len(names), "recoveryLeaves": sorted(recovery | process), "skipped": []}
+
+
+def verify_coverage(path, mode):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    require(lines and lines[0] == "mode: " + mode, "wrong coverage mode")
+    found = set()
+    for line in lines[1:]:
+        block = re.fullmatch(re.escape(IMPORT) + r"/(\w+\.go):\d+\.\d+,\d+\.\d+ \d+ (\d+)", line)
+        if block and int(block[2]):
+            found.add(block[1])
+    require(set(SPEC["coverageFiles"]) <= found, "missing positive publication coverage positions")
+
+
+def selector(names):
+    return "^(?:" + "|".join(re.escape(name) for name in sorted(names)) + ")$"
+
+
+def run_tests(source, report, env, names, race, label):
+    run = ["go", "test", "-mod=readonly", "-json", "-count=1", "-timeout=6m", "-run", selector(names)]
+    if race:
+        run.append("-race")
+    if label == "final":
+        run.extend(["-covermode=" + ("atomic" if race else "set"), "-coverprofile=" + str(report / "coverage.out")])
+    run.append("./cmd/luxo")
+    save(report / f"{label}-argv.json", run)
+    raw = report / f"{label}-tests.jsonl"
+    with raw.open("wb") as output, (report / f"{label}-stderr.log").open("wb") as errors:
+        result = subprocess.run(run, cwd=source, env=env, stdout=output, stderr=errors, timeout=540)
+    return raw.read_text(encoding="utf-8"), result.returncode
+
+
+def native(source, report, scratch, receipt, target):
+    linux = target == "linux"
+    require(sys.platform == ("linux" if linux else "win32") and (not linux or os.geteuid() != 0),
+            "unexpected host or Linux UID")
+    head = git(ROOT, "rev-parse", "HEAD")
+    require(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_REF") == REF and
+            os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("RUNNER_KIND") == "github-hosted" and
+            os.environ.get("GITHUB_SHA") == head and git(ROOT, "show", "-s", "--format=%P", head) == SPEC["base"],
+            "unexpected qualification event or parent")
+    paths = git(ROOT, "diff", "--no-renames", "--name-status", SPEC["base"], head).splitlines()
+    require(paths == sorted(["A\t.github/workflows/diagnose-atomic-generation.yml",
+                             "A\tscripts/diagnose-atomic-generation/bundle.json",
+                             "A\tscripts/diagnose-atomic-generation/verify.py"]), "unexpected diagnostic changes")
+    env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOENV="off", CGO_ENABLED="1" if linux else "0",
+               TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), GOTMPDIR=str(scratch))
+    go = json.loads(subprocess.check_output(["go", "env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH",
+                                            "CGO_ENABLED"], cwd=source, env=env))
+    require(go == {"GOVERSION": "go1.27.1", "GOHOSTOS": target, "GOHOSTARCH": "amd64", "GOOS": target, "GOARCH": "amd64",
+                   "CGO_ENABLED": "1" if linux else "0"}, "wrong Go platform or toolchain")
+    receipt.update(go=go, platform=platform.platform(), race=linux, diagnostic=head, run=os.environ["GITHUB_RUN_ID"],
+                   attempt=os.environ["GITHUB_RUN_ATTEMPT"], database="none; selected CLI and journal tests use filesystem fixtures")
+    save(report / "binding.json", receipt)
+    with (report / "workspace.log").open("wb") as log:
+        subprocess.run(["bash", "-c", "sh scripts/setup-modules.sh ."], cwd=source, env=env,
+                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
+    env["GOWORK"] = str(source / "go.work")
+    if linux:
+        delta = payload(scratch, "recoveryImplementation")
+        apply(source, delta, SPEC["testFirst"], reverse=True)
+        try:
+            raw, status = run_tests(source, report, env, (SPEC["redTest"],), linux, "intermediate")
+            red = verify_red(raw, status)
+            verify_source(source, SPEC["testFirst"])
+            save(report / "expected-red.json", {"tree": SPEC["testFirst"], "failed": red})
+        finally:
+            apply(source, delta, SPEC["final"])
+    names = SPEC["tests"]["common"] + (SPEC["tests"]["linux"] if linux else [])
+    raw, status = run_tests(source, report, env, names, linux, "final")
+    require(status == 0, raw[-8000:])
+    passed = verify_green(raw, names)
+    verify_coverage(report / "coverage.out", "atomic" if linux else "set")
+    with (report / "coverage-functions.txt").open("wb") as out:
+        subprocess.run(["go", "tool", "cover", "-func=" + str(report / "coverage.out")], cwd=source, env=env,
+                       stdout=out, check=True, timeout=45)
+    verify_source(source, SPEC["final"])
+    source_scratch = source / ".tmp"
+    require(not source_scratch.exists() or not list(source_scratch.iterdir()), "project test fixture directory is not empty")
+    save(report / "passed.json", {"target": target, "tree": SPEC["final"], **passed})
+
+
+def main():
+    require(sha256(BUNDLE.read_bytes()).hexdigest() == BUNDLE_SHA, "changed diagnostic bundle")
+    args = sys.argv[1:]
+    require(args in (["binding"], ["native", "linux"], ["native", "windows"]), "expected binding or a native target")
+    root = ROOT / ".tmp"
+    source = root / "atomic-generation-source"
+    report = root / "atomic-generation-report"
+    require(source.is_dir() and not source.is_symlink(), "missing exact temporary source checkout")
+    report.mkdir()
+    scratch = None
+    try:
+        with TemporaryDirectory(prefix="generation-native-", dir=root) as directory:
+            scratch = Path(directory)
+            receipt = bind(source, scratch)
+            if args[0] == "native":
+                native(source, report, scratch, receipt, args[1])
+            else:
+                delta = payload(scratch, "recoveryImplementation")
+                apply(source, delta, SPEC["testFirst"], reverse=True)
+                apply(source, delta, SPEC["final"])
+                save(report / "binding.json", receipt)
+    finally:
+        for name in ("go.work", "go.work.sum"):
+            (source / name).unlink(missing_ok=True)
+        project_tmp = source / ".tmp"
+        remains = sorted(path.name for path in project_tmp.iterdir()) if project_tmp.is_dir() else []
+        if project_tmp.is_dir() and not remains:
+            project_tmp.rmdir()
+        removed = scratch is not None and not scratch.exists()
+        save(report / "cleanup.json", {"scratchRemoved": removed, "projectFixtureNames": remains})
+        require(removed and not remains, "publication diagnostic has remaining scratch")
+
+
+if __name__ == "__main__":
+    main()
