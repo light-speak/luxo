@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 BASE = "73ad84d4ae117a62e9bbe81203e784727753878f"
 TREE = "7ad1c608923f0d46dedf51f136fbd30362bd1fc0"
 PATCH_SHA = "d34cbbdf21ad8c77a630acf0e9748edebfd3f2ee50315a552c184987a2e1279a"
-PROBE_SHA = "fab534812a2c312e0dad64b1f13faa93dc70b6caa9c381b1f97c267466c76e3c"
+PROBE_SHA = "6d62985b282f9df57254618d5329dea22e927ee1e69cd70354f5ab9d0ea99b43"
 PROBE_NAME = "TestProbeWindowsManagedInheritance"
 REQUIRED_TESTS = {
     "TestReplacePreservesWindowsAccessDescriptor",
@@ -74,7 +74,7 @@ def verify_native(source, report, scratch, receipt, probe=False):
         git(source, "apply", "--binary", patch)
         receipt["probePatchSHA256"] = PROBE_SHA
         arguments += ["-run=^" + PROBE_NAME + "$", "./internal/filepublish"]
-        required = {PROBE_NAME, PROBE_NAME + "/apply-dacl", PROBE_NAME + "/apply-unprotected"}
+        required = {PROBE_NAME, PROBE_NAME + "/apply-dacl", PROBE_NAME + "/apply-unprotected", PROBE_NAME + "/create-auto-inherit"}
     else:
         arguments += ["-coverprofile=" + str(coverage), "./internal/filepublish", "./pkg/lockfile"]
         required = REQUIRED_TESTS
