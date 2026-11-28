@@ -22,7 +22,7 @@ MANIFEST_SHA = "e21aed89d97950eef467955ecddff27069d17f3866cc6e4d4b48e28e22cf7666
 CONFIG = json.loads(MANIFEST.read_bytes())
 CPU = CONFIG["cpu"]
 PARENT = CONFIG["H"]["commit"]
-DIAGNOSTIC_PARENT = "73e08fd8dce6a4b6e2ca3dcb9fe732daf8b09ef9"
+DIAGNOSTIC_PARENT = "9307586ede6c8625efdf4d3a07d2bae449183f60"
 SLOTS = set(range(1, 5))
 API, RPC = "pkg/lux/api", "pkg/lux/rpc"
 PREFIX = "github.com/light-speak/luxo/"
@@ -108,7 +108,7 @@ def verify_original(metadata, archive):
 
 def probe():
     head, slot = git(ROOT, "rev-parse", "HEAD"), int(os.environ["SLOT"])
-    expected = sorted(str(path.relative_to(ROOT)) for path in (MANIFEST, Path(__file__).resolve()))
+    expected = [str(Path(__file__).resolve().relative_to(ROOT))]
     require(slot in SLOTS and os.environ.get("RUNNER_KIND") == "github-hosted" and
             os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_EVENT_NAME") == "push" and
             os.environ.get("GITHUB_REF") == REF and os.environ.get("GITHUB_SHA") == head and
@@ -155,6 +155,21 @@ def stock_overlay(source, package):
     return dict.fromkeys(fixtures, "")
 
 
+def narrow_overlay(source, package, case, binding):
+    fixtures = case["files"]
+    retained = binding["retained"]
+    expected = {}
+    for path in sorted((source / package).glob("*_test.go")):
+        relative = f"{package}/{path.name}"
+        spec = fixtures.get(path.name)
+        if spec is None:
+            expected[relative] = ""
+        elif spec["span"] is not None:
+            expected[relative] = retained[path.name]
+    require(len(expected) == binding["replaced"], "narrow overlay mapping is incomplete")
+    return expected
+
+
 def compile_one(runtime, projector, layout, go, tools, work, binary_set, arm, source):
     cases = [CONFIG["cases"][name] for name in BINARY_CASES[binary_set]]
     package = cases[0]["package"]
@@ -184,7 +199,8 @@ def compile_one(runtime, projector, layout, go, tools, work, binary_set, arm, so
         overlay_path = projection / "overlay.json"
         args = [wrapper, "test", "-trimpath", "-c", "-overlay=" + str(overlay_path), "./" + package,
                 "-o", directory / (stem + ".test")]
-        overlay = {f"{package}/{path.name}": binding["retained"].get(path.name, "") for path in (source / package).glob("*_test.go")}
+        overlay = narrow_overlay(source, package, case, binding)
+        save(evidence / "narrow-overlay-expected.json", overlay)
     trace = directory / "go-build.trace"
     with trace.open("xb") as log:
         compile_result = subprocess.run(args, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT)
