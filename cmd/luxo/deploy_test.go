@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,10 +198,86 @@ func TestHelmPublicationDoesNotReplaceChangedPath(t *testing.T) {
 	}
 	defer root.Close()
 	change := helmChartChange{path: path, previous: previous, backup: "backup.yaml"}
-	if err := applyHelmChange(root, change); err == nil || !strings.Contains(err.Error(), "changed during generation") {
+	if err := applyHelmChange(root, &change); err == nil || !strings.Contains(err.Error(), "changed during generation") {
 		t.Fatalf("replaced path accepted: %v", err)
 	}
 	assertDeployArtifactContains(t, path, "# handwritten")
+}
+
+func TestHelmRollbackPreservesConcurrentEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		previous bool
+		update   bool
+		edit     string
+	}{
+		{name: "retire", previous: true},
+		{name: "create", update: true},
+		{name: "replace", previous: true, update: true},
+		{name: "retirement recreated", previous: true, edit: "create"},
+		{name: "creation replaced", update: true, edit: "replace"},
+		{name: "replacement replaced", previous: true, update: true, edit: "replace"},
+		{name: "replacement edited in place", previous: true, update: true, edit: "write"},
+		{name: "replacement removed", previous: true, update: true, edit: "remove"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			root, err := os.OpenRoot(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			change := helmChartChange{path: "chart.yaml", backup: "previous.yaml"}
+			if tc.previous {
+				writeCoverageFile(t, change.path, "original")
+				change.previous, err = root.Lstat(change.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.update {
+				change.staged = "staged.yaml"
+				writeCoverageFile(t, change.staged, "generated")
+			}
+			if err := applyHelmChange(root, &change); err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit == "replace" || tc.edit == "remove" {
+				if err := root.Rename(change.path, "displaced.yaml"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.edit != "" && tc.edit != "remove" {
+				writeCoverageFile(t, change.path, "written independently")
+			}
+			err = rollbackHelmChanges(root, []helmChartChange{change})
+			if tc.edit == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if change.previous != nil {
+					assertDeployArtifactContains(t, change.path, "original")
+				} else if _, err := root.Lstat(change.path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("created path not rolled back: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), change.path) ||
+				(change.previous != nil && !strings.Contains(err.Error(), change.backup)) {
+				t.Fatalf("rollback did not report the conflict: %v", err)
+			}
+			if tc.edit == "remove" {
+				if _, err := root.Lstat(change.path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("removed path was recreated: %v", err)
+				}
+			} else {
+				assertDeployArtifactContains(t, change.path, "written independently")
+			}
+			if change.previous != nil {
+				assertDeployArtifactContains(t, change.backup, "original")
+			}
+		})
+	}
 }
 
 func prepareDeployProject(t *testing.T, module string) {

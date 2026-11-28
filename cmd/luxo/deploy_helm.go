@@ -20,10 +20,12 @@ import (
 const helmChartDirectory = "deploy/helm"
 
 type helmChartChange struct {
-	path     string
-	previous fs.FileInfo
-	staged   string
-	backup   string
+	path      string
+	previous  fs.FileInfo
+	staged    string
+	backup    string
+	saved     bool
+	installed fs.FileInfo
 }
 
 func publishHelmChart(ctx context.Context, files map[string][]byte) (paths, retired []string, err error) {
@@ -100,8 +102,8 @@ func applyHelmChart(root *os.Root, files map[string][]byte) (paths, retired []st
 	if err != nil {
 		return nil, nil, err
 	}
-	for i, change := range updates {
-		if err := applyHelmChange(root, change); err != nil {
+	for i := range updates {
+		if err := applyHelmChange(root, &updates[i]); err != nil {
 			rollbackErr := rollbackHelmChanges(root, updates[:i+1])
 			recovered = rollbackErr == nil
 			if !recovered {
@@ -248,41 +250,87 @@ func isOwnedHelmTemplate(root *os.Root, path string) (bool, error) {
 		errors.Join(readErr, file.Close())
 }
 
-func applyHelmChange(root *os.Root, change helmChartChange) error {
+func applyHelmChange(root *os.Root, change *helmChartChange) error {
 	current, err := root.Lstat(change.path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if (change.previous == nil && current != nil) ||
-		(change.previous != nil && (current == nil || !os.SameFile(change.previous, current) ||
-			current.Size() != change.previous.Size() || !current.ModTime().Equal(change.previous.ModTime()))) {
+	if !sameHelmOutput(change.previous, current) {
 		return fmt.Errorf("Helm output changed during generation: %s", change.path)
 	}
 	if change.previous != nil {
 		if err := root.Rename(change.path, change.backup); err != nil {
 			return fmt.Errorf("write %s: %w", change.path, err)
 		}
+		change.saved = true
 	}
 	if change.staged != "" {
+		staged, err := root.Lstat(change.staged)
+		if err != nil {
+			return fmt.Errorf("write %s: %w", change.path, err)
+		}
 		if err := root.Rename(change.staged, change.path); err != nil {
 			return fmt.Errorf("write %s: %w", change.path, err)
 		}
+		change.installed = staged
 	}
 	return nil
+}
+
+func sameHelmOutput(expected, current fs.FileInfo) bool {
+	if expected == nil || current == nil {
+		return expected == nil && current == nil
+	}
+	return os.SameFile(expected, current) && current.Mode() == expected.Mode() &&
+		current.Size() == expected.Size() && current.ModTime().Equal(expected.ModTime())
 }
 
 func rollbackHelmChanges(root *os.Root, changes []helmChartChange) error {
 	var result error
 	for _, change := range slices.Backward(changes) {
-		if change.previous != nil {
-			if _, err := root.Lstat(change.backup); !errors.Is(err, fs.ErrNotExist) {
-				result = errors.Join(result, root.Rename(change.backup, change.path))
+		if err := rollbackHelmChange(root, change); err != nil {
+			if change.saved {
+				err = fmt.Errorf("backup retained at %s: %w", change.backup, err)
 			}
-		} else if _, err := root.Lstat(change.staged); errors.Is(err, fs.ErrNotExist) {
-			result = errors.Join(result, root.Remove(change.path))
-		} else {
-			result = errors.Join(result, err)
+			result = errors.Join(result, fmt.Errorf("restore %s: %w", change.path, err))
 		}
 	}
 	return result
+}
+
+func rollbackHelmChange(root *os.Root, change helmChartChange) error {
+	if change.installed != nil {
+		if err := withdrawHelmOutput(root, change); err != nil {
+			return err
+		}
+	}
+	if change.saved {
+		// Restoring via a link fails atomically if another writer took the name.
+		return root.Link(change.backup, change.path)
+	}
+	return nil
+}
+
+func withdrawHelmOutput(root *os.Root, change helmChartChange) error {
+	current, err := root.Lstat(change.path)
+	if err != nil {
+		return err
+	}
+	if !sameHelmOutput(change.installed, current) {
+		return errors.New("output changed during rollback")
+	}
+	// Move the file into the private staging directory before discarding it.
+	// If the name changed after Lstat, keep that file and restore it if possible.
+	if err := root.Rename(change.path, change.staged); err != nil {
+		return err
+	}
+	moved, err := root.Lstat(change.staged)
+	if err != nil {
+		return err
+	}
+	if !sameHelmOutput(change.installed, moved) {
+		return errors.Join(fmt.Errorf("output changed during rollback, preserved at %s", change.staged),
+			root.Link(change.staged, change.path))
+	}
+	return nil
 }
