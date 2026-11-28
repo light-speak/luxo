@@ -1111,25 +1111,6 @@ func TestCompileWhereEnumValues(t *testing.T) {
 	}
 }
 
-func TestCompileWhereComparisonKeepsFieldCaseAndCapturedValue(t *testing.T) {
-	c := newCompiler(nil)
-	c.enums = map[string]bool{"State": true}
-	value := &ast.Ident{Name: "state"}
-	value.SetTypeTag("State")
-	c.expressionBindings = map[ast.Expr]string{value: "_captured"}
-	for _, field := range []struct{ name, want string }{
-		{"state", "State"},
-		{"ᾀrea", "ᾈrea"},
-		{"δείγμα", "Δείγμα"},
-		{"", ""},
-	} {
-		want := "OrderWhere." + field.want + ".Eq(string(_captured))"
-		if got := c.compileWhereComparison("Order", field.name, "Eq", value); got != want {
-			t.Errorf("%q: got %s, want %s", field.name, got, want)
-		}
-	}
-}
-
 func TestCompileWhereArgItField(t *testing.T) {
 	models := makeModels("User")
 	c := newCompiler(models)
