@@ -505,6 +505,37 @@ func TestLuviaAuthPrimaryAndConfirmationStayExclusive(t *testing.T) {
 		"inherited-other-key/after", "^inherited-other-key$/^after$")
 }
 
+func TestLuviaAuthUpgradeHeadersProfileKeepsExactlyTwelveLeaves(t *testing.T) {
+	rows := []string{
+		"anonymous-http/before", "anonymous-http/current", "bearer-http/before", "bearer-http/current",
+		"anonymous-get/before", "anonymous-get/current", "bearer-get/before", "bearer-get/current",
+		"bearer-ws/before", "bearer-ws/current", "query-ws/before", "query-ws/current",
+	}
+	verifyExactProfileInventory(t, mergeDestinationPackage, mergeDestinationControl, "luvia-auth-upgrade-headers",
+		"BenchmarkAuthUpgradeHeaders", rows, "query-ws/alternate")
+}
+
+func TestLuviaAuthUpgradeHeadersPrimaryAndConfirmationStayExclusive(t *testing.T) {
+	verifyExactProfileRouting(t, mergeDestinationPackage, mergeDestinationControl, "luvia-auth-upgrade-headers",
+		"BenchmarkAuthUpgradeHeaders", "anonymous-get/current", "^anonymous-get$/^current$")
+}
+
+const (
+	luviaLatencyProfile = "luvia-latency-percentiles"
+	luviaLatencyRoot    = "BenchmarkLatencyPercentiles"
+)
+
+func TestLuviaLatencyProfileKeepsExactlySixLeaves(t *testing.T) {
+	rows := []string{"small/previous", "small/current", "medium/previous", "medium/current", "cap/previous", "cap/current"}
+	verifyExactProfileInventory(t, mergeDestinationPackage, mergeDestinationControl, luviaLatencyProfile, luviaLatencyRoot,
+		rows, "small/alternate")
+}
+
+func TestLuviaLatencyPrimaryAndConfirmationStayExclusive(t *testing.T) {
+	verifyExactProfileRouting(t, mergeDestinationPackage, mergeDestinationControl, luviaLatencyProfile, luviaLatencyRoot,
+		"small/previous", "^small$/^previous$")
+}
+
 func exactProfileMeasurements(benchmark string, leaves []string) string {
 	var output strings.Builder
 	for _, leaf := range leaves {
