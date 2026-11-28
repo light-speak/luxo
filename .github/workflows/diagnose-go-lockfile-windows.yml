@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 1c5d134313eb028b16e212b09fb36e5e13bf22fc
+          ref: 773c6f8be0727663fa0119d072b3a0aa38b2b250
           path: .tmp/lockfile-source
           persist-credentials: false
       - uses: actions/setup-go@v7

@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from verify import IMPORT, PACKAGES, REQUIRED_TESTS, verify_coverage, verify_results
+from verify import IMPORT, PACKAGES, REQUIRED_PUBLICATION_BLOCKS, REQUIRED_TESTS, verify_coverage, verify_results
 
 
 def fixture(target):
@@ -37,14 +37,32 @@ class VerifyNativeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "failed test or package"):
             verify_results(jsonlines(events), "windows")
 
+    def test_requires_changed_destination_subtests_and_platform_specific_tests(self):
+        for target, test in (
+            ("linux", "TestReplaceRejectsNonRegularUnixPath"),
+            ("windows", "TestWindowsOpenExistingRejectsNonRegularMetadata"),
+            ("windows", "TestWindowsLinkTargetInheritsVolumeForRootRelativePath"),
+            ("windows", "TestReplaceExistingRejectsChangedDestination/replaced"),
+        ):
+            with self.subTest(target=target, test=test):
+                events = fixture(target)
+                event = next(event for event in events if event.get("Test") == test)
+                event["Action"] = "skip"
+                with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+                    verify_results(jsonlines(events), target)
+
     def test_requires_both_native_coverage_packages_and_mode(self):
         with TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             coverage = Path(tmp) / "coverage.out"
-            rows = [f"{IMPORT}{package}/probe.go:1.1,2.2 1 1\n" for package in PACKAGES]
+            rows = [f"{IMPORT}{PACKAGES[1]}/probe.go:1.1,2.2 1 1\n"]
+            rows.extend(f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} 1 1\n" for block in REQUIRED_PUBLICATION_BLOCKS["linux"])
             coverage.write_text("mode: atomic\n" + "".join(rows), encoding="utf-8")
-            verify_coverage(coverage, "atomic")
+            self.assertEqual(verify_coverage(coverage, "atomic", "linux"), REQUIRED_PUBLICATION_BLOCKS["linux"])
             with self.assertRaisesRegex(RuntimeError, "coverage mode differs"):
-                verify_coverage(coverage, "set")
-            coverage.write_text("mode: atomic\n" + rows[0], encoding="utf-8")
+                verify_coverage(coverage, "set", "linux")
+            coverage.write_text("mode: atomic\n" + rows[1], encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "missing profile"):
-                verify_coverage(coverage, "atomic")
+                verify_coverage(coverage, "atomic", "linux")
+            coverage.write_text("mode: atomic\n" + "".join(rows[:-1]) + rows[-1].replace("1 1\n", "1 0\n"), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "required publication block not covered: 181"):
+                verify_coverage(coverage, "atomic", "linux")

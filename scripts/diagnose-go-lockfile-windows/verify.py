@@ -9,14 +9,19 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-BASE = "1c5d134313eb028b16e212b09fb36e5e13bf22fc"
-BASE_TREE = "e2128b06102eb308112706b45345e7a3600e5426"
-BASE_MERGED_UTC = "2026-11-28T20:57:23Z"
-TREE = "53189f131b03430e1608a0bb2455c17cba78d1ab"
-PATCH_SHA = "82675e4616b964cc5afaf7071642c17a51c86c8eb113257d337ee461dda69ec0"
+BASE = "773c6f8be0727663fa0119d072b3a0aa38b2b250"
+BASE_TREE = "be1af85fefce7df4d824fa41595b4c27fece72e3"
+BASE_MERGED_UTC = "2026-11-28T21:20:58Z"
+TREE = "8bd65fe2f1add03ac3d39f1041df7c48266bcfe8"
+PATCH_SHA = "34b1959a2472aab1d78f02e929a73d67f1173415fb63bc18c8177a17026afc3a"
 BRANCH = "refs/heads/diagnostics/atomic-lockfile-windows"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
+CHANGED_DESTINATION_TESTS = {
+    "TestReplaceExistingRejectsChangedDestination",
+    "TestReplaceExistingRejectsChangedDestination/removed",
+    "TestReplaceExistingRejectsChangedDestination/replaced",
+}
 COMMON_LOCKFILE_TESTS = {
     "TestLoadNonExistent",
     "TestLoadUnreadable",
@@ -26,10 +31,11 @@ COMMON_LOCKFILE_TESTS = {
 }
 REQUIRED_TESTS = {
     "linux": {
-        PACKAGES[0]: {
+        PACKAGES[0]: CHANGED_DESTINATION_TESTS | {
             "TestReplacePreservesLinuxNamedACL",
             "TestReplacePreservesLinuxAbsentACLUnderInheritance",
             "TestLinuxReplaceRejectsUnwritableDirectory",
+            "TestReplaceRejectsNonRegularUnixPath",
         },
         PACKAGES[1]: COMMON_LOCKFILE_TESTS | {
             "TestSaveShortWritePreservesPreviousLock",
@@ -38,22 +44,30 @@ REQUIRED_TESTS = {
         },
     },
     "windows": {
-        PACKAGES[0]: {
+        PACKAGES[0]: CHANGED_DESTINATION_TESTS | {
             "TestReplacePreservesWindowsAccessDescriptor",
             "TestReplacePreservesWindowsAccessDescriptor/inherited",
             "TestReplacePreservesWindowsAccessDescriptor/protected",
             "TestReplacePreservesWindowsAccessDescriptor/managed-inheritance",
             "TestRegularFileWindowsAccessRetainsOwnerAndEnforcement",
+            "TestWindowsLinkTargetInheritsVolumeForRootRelativePath",
+            "TestWindowsOpenExistingRejectsNonRegularMetadata",
         },
         PACKAGES[1]: COMMON_LOCKFILE_TESTS,
     },
+}
+COMMON_PUBLICATION_BLOCKS = ("116.4,117.1", "124.3,125.1", "127.3,128.1", "150.3,151.1")
+REQUIRED_PUBLICATION_BLOCKS = {
+    "linux": COMMON_PUBLICATION_BLOCKS + ("181.4,182.1",),
+    "windows": COMMON_PUBLICATION_BLOCKS + ("204.3,205.1",),
 }
 PREVIOUS_WINDOWS = {
     "run": 46168105712, "attempt": 1, "artifact": 15272511277,
     "artifactSHA256": "60d21b0751fb265b1b8b59265012f3805a7fc6c5a72bcb2cee36a7908ad9a618",
     "base": "73ad84d4ae117a62e9bbe81203e784727753878f", "tree": "4c409abb9046b13fe162e198ce03f9054425eb23",
 }
-DARWIN = {"go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
+DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
+          "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
 
@@ -105,12 +119,19 @@ def verify_results(raw, target):
     return summaries
 
 
-def verify_coverage(coverage, mode):
+def verify_coverage(coverage, mode, target):
     lines = coverage.read_text(encoding="utf-8").splitlines()
     require(lines and lines[0] == "mode: " + mode, "coverage mode differs")
     for package in PACKAGES:
         prefix = IMPORT + package + "/"
         require(any(row.startswith(prefix) for row in lines[1:]), f"missing profile for {package}")
+    prefix = IMPORT + PACKAGES[0] + "/filepublish.go:"
+    required = REQUIRED_PUBLICATION_BLOCKS[target]
+    for block in required:
+        rows = [row.split() for row in lines[1:] if row.startswith(prefix + block + " ")]
+        require(len(rows) == 1 and len(rows[0]) == 3 and rows[0][1] == "1" and int(rows[0][2]) > 0,
+                f"required publication block not covered: {block}")
+    return required
 
 
 def verify_native(source, report, scratch, receipt, target):
@@ -148,14 +169,15 @@ def verify_native(source, report, scratch, receipt, target):
     raw = results.read_text(encoding="utf-8")
     require(executed.returncode == 0, raw[-15_000:])
     summaries = verify_results(raw, target)
-    verify_coverage(coverage, mode)
+    required_blocks = verify_coverage(coverage, mode, target)
     require(git(source, "write-tree") == TREE and not git(source, "diff", "--name-only"),
             "native tests changed bound source")
     require(not git(source, "ls-files", "--others", "--exclude-standard"), "native tests left untracked source")
     with (report / "functions.txt").open("wb") as output:
         subprocess.run(["go", "tool", "cover", "-func=" + str(coverage)], cwd=source,
                        env=env, stdout=output, check=True, timeout=30)
-    report_json(report / "passed.json", {"packages": summaries, "coverageMode": mode})
+    report_json(report / "passed.json", {"packages": summaries, "coverageMode": mode,
+                                        "requiredFilepublishBlocks": required_blocks})
     print(f"{target} amd64 verified both packages at {TREE}.")
 
 
