@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Encoder, decodeJSONValue } from './codec'
 import { LuxoError } from './error'
-import { decodeJSONEnvelope, encodeLuxoJSON, jsonNumber } from './json'
+import { decodeJSONEnvelope, encodeLuxoJSON, floatFromJSON, isJSONNumber, jsonNumber } from './json'
 import { decodeBinaryError, FetchTransport, jsonResponseError } from './transport'
 import type { TransportMode } from './transport'
 
@@ -330,6 +330,99 @@ describe.each(['json', 'binary'] as const)('%s HTTP error boundaries', mode => {
   })
 })
 
+describe('binary JSON without native raw JSON support', () => {
+  it('refreshes an unauthorized Binary response carrying ordinary data', async () => {
+    const restore = disableNativeJSONNumbers()
+    try {
+      for (const data of [undefined, '{"reason":"expired"}']) {
+        const refresh = vi.fn(async () => 'renewed')
+        const fetch = vi.fn()
+          .mockResolvedValueOnce(new Response(binaryError(401n, data), { status: 401 }))
+          .mockResolvedValueOnce(new Response(new Uint8Array([1]), { status: 200 }))
+        vi.stubGlobal('fetch', fetch)
+        const transport = new FetchTransport('http://localhost/luvia', { mode: 'binary', token: 'expired', onTokenExpired: refresh })
+        transport.setSchema({ echo: { id: 1 } })
+        await expect(transport.call('echo')).resolves.toEqual(new Uint8Array([1]))
+        expect(refresh).toHaveBeenCalledTimes(1)
+        expect(fetch).toHaveBeenCalledTimes(2)
+        expect(new Headers(fetch.mock.calls[1][1].headers).get('authorization')).toBe('Bearer renewed')
+      }
+    } finally { restore() }
+  })
+
+  it('retains Binary data and its exact numeric values without a refresh', async () => {
+    const restore = disableNativeJSONNumbers()
+    const source = '{"reason":"expired","__proto__":true,"id":9223372036854775807,"ratio":1.2300,"zeros":[-0,0],"exponent":1.2e+20}'
+    let data: unknown
+    try {
+      const fetch = vi.fn(async () => new Response(binaryError(401n, source), { status: 401 }))
+      vi.stubGlobal('fetch', fetch)
+      const transport = new FetchTransport('http://localhost/luvia', { mode: 'binary' })
+      transport.setSchema({ echo: { id: 1 } })
+      const error = await transport.call('echo').catch(cause => cause as LuxoError)
+      expect(error).toMatchObject(jsonError)
+      data = (error as LuxoError).data
+      const decoded = data as Record<string, unknown>
+      expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype)
+      expect(Object.hasOwn(decoded, '__proto__')).toBe(true)
+      expect(decoded.id).toBe(9223372036854775807n)
+      expect(isJSONNumber(decoded.ratio)).toBe(true)
+      expect(isJSONNumber({ rawJSON: '1.23' })).toBe(false)
+      expect(floatFromJSON(decoded.ratio)).toBe(1.23)
+      expect(decodeJSONValue(new TextEncoder().encode(source))).toEqual(decoded)
+    } finally { restore() }
+    expect(encodeLuxoJSON(data)).toBe(source)
+  })
+
+  it('decodes valid primitives, repeat keys and the exact Binary depth boundary', () => {
+    const restore = disableNativeJSONNumbers()
+    try {
+      const decode = (text: string) => decodeJSONValue(new TextEncoder().encode(text))
+      for (const [text, value] of [
+        [' -17 ', -17], ['false', false], ['true', true], ['null', null], ['[]', []], ['{}', {}],
+        ['"😀"', '😀'], ['{"a":0,"\\u0061":1}', { a: 1 }],
+      ] as const) expect(decode(text)).toEqual(value)
+      expect(decode('['.repeat(128) + '-0' + ']'.repeat(128))).toBeDefined()
+      expect(() => decode('{"a":' + '['.repeat(128) + '0' + ']'.repeat(128) + ',"a":1}')).toThrow('128')
+    } finally { restore() }
+  })
+
+  it('decodes Binary numbers when native JSON revivers omit the source', () => {
+    const nativeParse = JSON.parse
+    const parse = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => nativeParse(text,
+      reviver && function (this: unknown, key, value) { return reviver.call(this, key, value) }))
+    try {
+      const error = decodeBinaryError(binaryError(401n, '[9223372036854775807,1.2300]'), 401)
+      expect(error).toMatchObject(jsonError)
+      expect(error.data).toEqual([9223372036854775807n, { rawJSON: '1.2300' }])
+      expect(() => decodeJSONEnvelope('{"data":1.2300}')).toThrow('requires JSON.parse source access')
+    } finally { parse.mockRestore() }
+  })
+
+  it('does not refresh on malformed inner JSON in an unauthorized Binary response', async () => {
+    const restore = disableNativeJSONNumbers()
+    try {
+      for (const data of ['{"reason":1,}', '"\\uD800"', '['.repeat(129) + '0' + ']'.repeat(129)]) {
+        const refresh = vi.fn(async () => 'unused')
+        const fetch = vi.fn(async () => new Response(binaryError(401n, data), { status: 401 }))
+        vi.stubGlobal('fetch', fetch)
+        const transport = new FetchTransport('http://localhost/luvia', { mode: 'binary', onTokenExpired: refresh })
+        transport.setSchema({ echo: { id: 1 } })
+        await expect(transport.call('echo')).rejects.toMatchObject({ code: 401, error: 'ParseError' })
+        expect(refresh).not.toHaveBeenCalled()
+        expect(fetch).toHaveBeenCalledTimes(1)
+      }
+    } finally { restore() }
+  })
+})
+
+function disableNativeJSONNumbers(): () => void {
+  const names = ['rawJSON', 'isRawJSON']
+  const descriptors = Object.getOwnPropertyDescriptors(JSON)
+  for (const name of names) Object.defineProperty(JSON, name, { ...descriptors[name], value: undefined })
+  return () => { for (const name of names) Object.defineProperty(JSON, name, descriptors[name]) }
+}
+
 function writeErrorField(encoder: Encoder, field: number): void {
   if (field === 1) encoder.writeFieldInt(1, 401n)
   else if (field === 5) encoder.writeFieldString(5, '{"id":9223372036854775807,"ratio":1.5}')
@@ -342,11 +435,12 @@ function binaryFields(): Encoder {
   return encoder
 }
 
-function binaryError(code: bigint): Uint8Array<ArrayBuffer> {
+function binaryError(code: bigint, data?: string): Uint8Array<ArrayBuffer> {
   const encoder = new Encoder()
   encoder.writeFieldInt(1, code)
   encoder.writeFieldString(2, 'Unauthorized')
   encoder.writeFieldString(3, 'expired')
+  if (data !== undefined) encoder.writeFieldString(5, data)
   encoder.writeEnd()
   return new Uint8Array(encoder.bytes())
 }
