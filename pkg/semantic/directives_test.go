@@ -640,8 +640,38 @@ func TestDirectiveIndexFields(t *testing.T) {
 }
 
 func TestDirectiveDecimalParams(t *testing.T) {
-	result := analyze(t, `model Product { price: Float @decimal(precision: 10, scale: 2) }`)
-	expectNoErrors(t, result)
+	for _, annotation := range []string{
+		"@decimal", "@decimal(10)", "@decimal(10, 0)", "@decimal(10, scale: 2)",
+		"@decimal(precision: 10, scale: 2)", "@decimal(scale: -1000, precision: 1)",
+		"@decimal(precision: 1000, scale: 1000)", "@decimal(1, 1000)",
+	} {
+		expectNoErrors(t, analyze(t, "model Product { price: Float "+annotation+" }"))
+	}
+}
+
+func TestDirectiveDecimalRejectsInvalidParameters(t *testing.T) {
+	for _, sample := range []struct{ annotation, want string }{
+		{"@decimal(scale: 2)", "@decimal scale requires precision"},
+		{"@decimal(0, 2)", "@decimal precision must be an integer between 1 and 1000"},
+		{"@decimal(1001)", "@decimal precision must be an integer between 1 and 1000"},
+		{"@decimal(2, -1001)", "@decimal scale must be an integer between -1000 and 1000"},
+		{"@decimal(2, 1001)", "@decimal scale must be an integer between -1000 and 1000"},
+		{"@decimal(2, 1.5)", "@decimal scale must be an integer between -1000 and 1000"},
+		{"@decimal(precision: \"10\", scale: 2)", "@decimal precision must be an integer between 1 and 1000"},
+		{"@decimal(2, precision: 3)", "duplicate @decimal parameter 'precision'"},
+		{"@decimal(precision: 2, places: 1)", "unknown @decimal parameter 'places'"},
+		{"@decimal(2, 1, 1)", "@decimal expects at most two parameters"},
+	} {
+		t.Run(sample.annotation, func(t *testing.T) {
+			expectError(t, analyze(t, "model Product { price: Float "+sample.annotation+" }"), sample.want)
+		})
+	}
+}
+
+func TestDecimalDirectiveRejectsMissingArgumentValue(t *testing.T) {
+	if _, err := DecimalDirectiveArguments([]*ast.NamedArg{{Name: "precision"}}); err == nil {
+		t.Fatal("decimal argument without a value was accepted")
+	}
 }
 
 func TestDirectiveVectorDim(t *testing.T) {
