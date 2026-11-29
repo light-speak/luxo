@@ -12,11 +12,13 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "6fd414c56a4fd059b15d50ea302079add2bfad43"
-PATCH_SHA = "19710fc62649e9b2f10dc4b99276c79a660d57dcae2c4669723ac38d6b9fbe19"
+TREE = "d80b6ec2cc6d2fa95ef4fdae6bec4b41ab01b539"
+PATCH_SHA = "3208af719cd4f359d5e0aa70521c926d3cc3c1718cf19420eb42109c95063f8c"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
+STAT_PROBE_TEST = "TestWindowsCaptureWithRestrictedReparseHandle"
+STAT_PROBE_BLOCK = "38.4,39.1"
 CHANGED_DESTINATION_TESTS = {
     "TestReplaceExistingRejectsChangedDestination",
     "TestReplaceExistingRejectsChangedDestination/removed",
@@ -67,6 +69,8 @@ REQUIRED_TESTS = {
             "TestWindowsReplacePreservesInvalidDestinationError",
             "TestWindowsResolveTargetPreservesRemovedLinkError",
             "TestWindowsResolveTargetKeepsLinkBudgetAfterReplacement",
+            STAT_PROBE_TEST,
+            STAT_PROBE_TEST + "/restricted",
         },
         PACKAGES[1]: COMMON_LOCKFILE_TESTS,
     },
@@ -88,12 +92,12 @@ REQUIRED_WINDOWS_ACCESS_BLOCKS = (
 )
 MULTI_STATEMENT_BLOCKS = {("filepublish.go", "190.3,191.17"): 2, ("filepublish.go", "211.2,212.19"): 2}
 PREVIOUS_WINDOWS_FOLLOWUP = {
-    "artifact": 15287778634,
-    "artifactSHA256": "c17a20c0eb66f5c7075799df95a51f93fe2054945e7924f91ff3df9aa9e061e3",
+    "artifact": 15288158874,
+    "artifactSHA256": "e04d92f09b1dd56236ea453bab807240b5e610c15dd10cf1772ddde062fb422b",
     "attempt": 1,
-    "diagnostic": "51cb08090723010239ba8800c563b6988fab269e",
-    "run": 46207989085,
-    "tree": "14db2b9c66d0a7a39a5ab7aa29c660278e545699",
+    "diagnostic": "cf7f2c914a64d419735948aed2e5b788011428fb",
+    "run": 46208859861,
+    "tree": "6fd414c56a4fd059b15d50ea302079add2bfad43",
 }
 PREVIOUS_DUAL_NATIVE = {
     "run": 46192923958, "attempt": 1, "diagnostic": "2e9937465d971accc045cdc41bd5a3f4101c8575",
@@ -110,7 +114,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "51cb08090723010239ba8800c563b6988fab269e"
+DIAGNOSTIC_PARENT = "cf7f2c914a64d419735948aed2e5b788011428fb"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -589,6 +593,21 @@ def physical_coverage(coverage):
     return files
 
 
+def verify_restricted_stat_probe(raw, windows_profile):
+    marker = "restricted-reparse-stat="
+    events = (json.loads(row) for row in raw.splitlines() if row.strip())
+    outcomes = [event["Output"].partition(marker)[2].partition(" ")[0].strip() for event in events
+                if event.get("Package") == IMPORT + PACKAGES[0] and
+                event.get("Test") == STAT_PROBE_TEST + "/restricted" and event["Action"] == "output" and
+                marker in event.get("Output", "")]
+    require(len(outcomes) == 1 and outcomes[0] in
+            {"access-denied", "stat-succeeded", "inheritance-unavailable", "security-query-failed"},
+            "missing or invalid restricted reparse Stat observation")
+    hit = STAT_PROBE_BLOCK not in windows_profile["cold"]
+    require(outcomes[0] != "access-denied" or hit, "observed Stat denial did not hit the native block")
+    return {"outcome": outcomes[0], "nativeStatErrorBlockHit": hit}
+
+
 def verify_blocks(lines, filename, required):
     prefix = IMPORT + PACKAGES[0] + "/" + filename + ":"
     for block in required:
@@ -648,6 +667,8 @@ def verify_native(source, report, scratch, receipt, target):
     if target == "windows":
         passed["requiredWindowsAccessBlocks"] = REQUIRED_WINDOWS_ACCESS_BLOCKS
         passed["physicalCoverage"] = physical_coverage(coverage)
+        passed["windowsRestrictedReparseProbe"] = verify_restricted_stat_probe(
+            raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
         passed["previousWindowsAccessPhysicalStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values())
         passed["previousWindowsAccessCoveredStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values() if value[1])
         passed["inputScope"] = "owned files and handles, API-created descriptors, and resolver filesystem transitions"

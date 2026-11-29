@@ -202,6 +202,24 @@ class VerifyNativeTest(unittest.TestCase):
                         verify_coverage(coverage, "set", "windows")
 
 
+    def test_binds_native_stat_observation_and_coverage(self):
+        event = {"Package": IMPORT + PACKAGES[0], "Action": "output", "Test": verify.STAT_PROBE_TEST + "/restricted"}
+        cold = {"cold": [verify.STAT_PROBE_BLOCK]}
+        hot = {"cold": []}
+        for outcome in ("access-denied", "stat-succeeded", "inheritance-unavailable", "security-query-failed"):
+            with self.subTest(outcome=outcome):
+                observation = {**event, "Output": f"restricted-reparse-stat={outcome} (control=0x400)\n"}
+                profile = hot if outcome == "access-denied" else cold
+                self.assertEqual(verify.verify_restricted_stat_probe(jsonlines([observation]), profile),
+                                 {"outcome": outcome, "nativeStatErrorBlockHit": outcome == "access-denied"})
+        denied = {**event, "Output": "restricted-reparse-stat=access-denied (control=0x400)\n"}
+        with self.assertRaisesRegex(RuntimeError, "Stat denial did not hit"):
+            verify.verify_restricted_stat_probe(jsonlines([denied]), cold)
+        for observations in ([], [denied, denied], [{**denied, "Test": verify.STAT_PROBE_TEST}]):
+            with self.assertRaisesRegex(RuntimeError, "missing or invalid restricted reparse Stat observation"):
+                verify.verify_restricted_stat_probe(jsonlines(observations), hot)
+
+
 def windows_access_rows():
     return [f"{IMPORT}{PACKAGES[0]}/access_windows.go:{block} {value[0]} {int(value[1] or block in REQUIRED_WINDOWS_ACCESS_BLOCKS)}\n"
             for block, value in verify.PREVIOUS_WINDOWS_ACCESS_PROFILE.items()]
