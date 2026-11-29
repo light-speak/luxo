@@ -1,8 +1,8 @@
-name: Measure ordinary PR 83 prepared streams on original Xeon hosts
+name: Complete PR 83 ordinary prepared-stream evidence on 8573C
 
 on:
   push:
-    branches: [diagnostics/pr83-ordinary-gateway-timing]
+    branches: [diagnostics/pr83-gateway-8573c]
 
 permissions:
   actions: read
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-ordinary-gateway-timing'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-gateway-8573c'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Determine the prior native CPU role
+      - name: Route only the outstanding 8573C role
         id: route
         env:
           RUNNER_KIND: ${{ runner.environment }}
@@ -86,7 +86,7 @@ jobs:
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-ordinary-gateway-timing' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-gateway-8573c' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -97,7 +97,7 @@ jobs:
             scripts/diagnose-pr83-gateway
             scripts/diagnose-pr83-gateway-timing
           persist-credentials: false
-      - name: Verify signed same-run artifacts on both strict CPUs
+      - name: Verify new 8573C and reuse the signed 6975P-C attempt
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
