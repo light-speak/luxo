@@ -13,8 +13,8 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / ".tmp/pr84-xeon-live-evidence"
-PARENT = "2d561ed5f9267862e54b488de6da55b14b780d7e"
-BRANCH = "diagnostics/pr84-6975-live-layout"
+PARENT = "ca156d90daf02f43ff4bf1499fa0572b0d7cc983"
+BRANCH = "diagnostics/pr84-router-coverage"
 PREFIX = "pr84-6975-live-layout"
 REPO = "light-speak/luxo"
 SLOTS = (1, 2, 3, 4, 5, 6)
@@ -42,9 +42,8 @@ ANCHORS = {
     "boolean_item": ("binary.go", "values[i], off = value, off+consumed"),
 }
 COUNTS = re.compile(r"([^:]+):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)")
-PATHS = ["A\t.github/workflows/diagnose-pr84-xeon-live.yml",
-         "A\tscripts/diagnose-pr84-xeon-live/application.go.txt",
-         "A\tscripts/diagnose-pr84-xeon-live/run.py"]
+PATHS = ["A\t.github/workflows/diagnose-pr84-router-coverage.yml",
+         "M\tscripts/diagnose-pr84-xeon-live/run.py"]
 
 previous = HERE.parent / "diagnose-pr84-bhq-main197/run.py"
 spec = importlib.util.spec_from_file_location("previous_pr84_witness", previous)
@@ -229,7 +228,11 @@ def live(go, source, arm, work, modes):
     args = (go, "build", "-trimpath", "-buildvcs=false")
     call(*args, "-o", ordinary, app, cwd=source, env=env)
     inspect(go, ordinary, directory, work)
-    call(*args, "-cover", "-covermode=count", "-coverpkg=" + MODULE, "-o", covered, app, cwd=source, env=env)
+    main_package = call(go, "list", app, cwd=source, env=env).decode().strip()
+    require(main_package == "command-line-arguments", "wrong coverage executable package")
+    # The entry package installs the runtime exit hook for a coverage build.
+    call(*args, "-cover", "-covermode=count", "-coverpkg=" + MODULE + "," + main_package,
+         "-o", covered, app, cwd=source, env=env)
     locations = source_anchors(source)
     save(directory / "source-anchors.json", locations)
     for mode in modes:
@@ -238,6 +241,9 @@ def live(go, source, arm, work, modes):
         response = call(ordinary, mode, cwd=source, env=env)
         observed = call(covered, mode, cwd=source, env=dict(env, GOCOVERDIR=str(covers)))
         require(response == observed, "coverage build changed ordinary response")
+        require(all(len(files) == 1 and files[0].stat().st_size > 0 for files in
+                    (list(covers.glob("covmeta.*")), list(covers.glob("covcounters.*")))),
+                "coverage executable did not flush one process's data")
         path = directory / (mode + ".cover.txt")
         call(go, "tool", "covdata", "textfmt", "-i=" + str(covers), "-o=" + str(path), cwd=source, env=env)
         hits = coverage_counts(path.read_bytes(), locations)
@@ -328,8 +334,34 @@ def summarize():
     require(not red, "stock B/H performance regression remains; see authenticated legacy and live evidence")
 
 
+def replay_live():
+    head = bound_head()
+    go = shutil.which("go")
+    require(go is not None and os.environ["RUNNER_KIND"] == "github-hosted", "missing hosted Go")
+    require(tuple(call(go, "env", *GO_FIELDS).decode().splitlines()) == GO_VALUES, "wrong native Go toolchain")
+    modes = tuple(APP_OUTPUT)
+    OUT.mkdir(parents=True, exist_ok=False)
+    start = boot_id()
+    with TemporaryDirectory(prefix="pr84-router-coverage.", dir=OUT.parent) as temporary:
+        work = Path(temporary)
+        setup = work / "setup"
+        setup.mkdir()
+        os.environ.update(GOCACHE=str(work / "go-cache"), TMPDIR=str(setup), GOTMPDIR=str(setup))
+        sources = materialize(go, work)
+        for arm, source in sources.items():
+            live(go, source, arm, work, modes)
+        require(boot_id() == start, "boot changed")
+    require(not work.exists(), "owned coverage work remains")
+    save(OUT / "coverage-receipt.json", {"head": head, "boot": start, "modes": modes,
+         "go": GO_VALUES[0], "arms": {arm: CONFIG[arm] for arm in sources},
+         "scope": "public Router responses and physical coverage only; existing strict timing unchanged"})
+
+
 def main():
     check_inputs()
+    if sys.argv[1:] == ["--live-only"]:
+        replay_live()
+        return
     if sys.argv[1:] == ["--summarize"]:
         summarize()
         return
