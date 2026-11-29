@@ -1,0 +1,33 @@
+{
+  "base": "c4951dbe31cbd76afba325f15242fff8c715995b",
+  "productTree": "5e16dd0ddbc6d65810ce4d5d80c8197f9eee24a9",
+  "dartTree": "20197f46c2061596fd9ff5e7923ce6fe10c960ff",
+  "checkout": "1c5d134313eb028b16e212b09fb36e5e13bf22fc",
+  "baseDartTree": "608cc9d6e55b5e61e16060a6c1cf581b746c0ea3",
+  "productPatchSHA256": "c131b7991c806db22f682be679a5013401eb5111b3095d8902506cf10b6b4a24",
+  "nativePatchSHA256": "3840a8bb0fbecc81b9f4ee4ef6fb4cec6347e0bcbc39220907618240b27c75d1",
+  "nativePatchPaths": [
+    ".github/workflows/dart-release-windows.yml",
+    "packages/dart/bin/build.dart",
+    "packages/dart/bin/flutter.dart",
+    "packages/dart/lib/src/builder/artifact_publish.dart",
+    "packages/dart/lib/src/builder/selection_build.dart",
+    "packages/dart/lib/src/builder/snapshot_directory.dart",
+    "packages/dart/lib/src/builder/snapshot_names.dart",
+    "packages/dart/lib/src/builder/snapshot_posix.dart",
+    "packages/dart/lib/src/builder/snapshot_topology.dart",
+    "packages/dart/lib/src/builder/snapshot_windows.dart",
+    "packages/dart/test/select_fixture.dart",
+    "packages/dart/test/selection_build_test.dart"
+  ],
+  "fileSHA256": {
+    ".github/workflows/dart-release-windows.yml": "560d15c03e34a36b0ef378171563d550086c15c71a8f1ae4155972ba4625bcd1",
+    "packages/dart/test/selection_build_test.dart": "5874d6f7bc055a59236e041d158da822f80c3b7f65554d7eb8ad3f8d492768f6",
+    "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365",
+    "packages/dart/lib/src/builder/snapshot_windows.dart": "04bf75aa57f0a28e2beb1a2c0659cb687c20065cd02b432825d5466c2fe5b288"
+  },
+  "pubspecLockSHA256": "0d107eca2444e58cd48cb37abc48bf7115ed04f5101e6ba753ab13dea7e3f8bc",
+  "test": "snapshot refresh preserves an ambiguous hard-linked alias",
+  "sourceLine": 341,
+  "dartVersion": "3.13.4"
+}

@@ -1,0 +1,44 @@
+name: Dart snapshot hard-linked aliases on NTFS
+
+on:
+  push:
+    branches: [diagnostics/dart-snapshot-g-hardlink]
+    paths:
+      - '.github/workflows/dart-snapshot-g-hardlink.yml'
+      - '.github/diagnostics/dart-snapshot-g-hardlink/**'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-g-hardlink'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      DART_SUPPRESS_ANALYTICS: 'true'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: '1c5d134313eb028b16e212b09fb36e5e13bf22fc'
+          path: .tmp/dart-hardlink-base
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.4'
+      - name: Verify the real alias boundary and the retry
+        run: python -I -B .github/diagnostics/dart-snapshot-g-hardlink/qualify.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dart-snapshot-hardlink-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/dart-hardlink-evidence/
+          if-no-files-found: error
+          retention-days: 7
