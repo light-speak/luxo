@@ -614,7 +614,7 @@ PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语�
 
 使用 `--record-executed` 或 `--retry` 时，从开始检查到操作结束，须暂停其他未获取 Luxo PostgreSQL 迁移咨询锁的客户端所执行的冲突 DDL。直接调用 `migrate.Runner.Reconcile` 并指定 `RecordApplied` 或 `RetryMigration` 时，也须遵守此要求。
 
-如果已应用文件的 `DOWN` 段混用了两类语句，保留已记录文件，按依赖顺序新建补偿迁移。并发索引构建失败时，PostgreSQL 可能留下无效索引。重试前先检查并处理该索引。并发的 `CREATE INDEX IF NOT EXISTS` 只有在索引有效且属于目标表时才记为成功。
+如果已应用文件的 `DOWN` 段混用了两类语句，保留已记录文件，按依赖顺序新建补偿迁移。并发索引构建失败时，PostgreSQL 可能留下无效索引。重试前先检查并处理该索引。并发的 `CREATE INDEX IF NOT EXISTS` 遇到同名索引时，Luxo 必须核对有效性、所属表、唯一性和索引定义，才能记录成功。补记历史时执行同样的检查。无法确认匹配时，Luxo 会保留原索引和迁移历史。已有的表达式索引和部分索引无法仅凭 PostgreSQL 还原的 SQL 确认匹配。
 
 PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发生在语句成功尚未确认、语句已返回成功但历史未提交，或历史提交尚未确认三个阶段。重试前先核对受影响的数据库对象和迁移历史。保留已应用的迁移文件原样。
 

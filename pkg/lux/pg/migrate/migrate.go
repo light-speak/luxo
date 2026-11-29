@@ -464,8 +464,7 @@ const concurrentIndexExists = `EXISTS (
 		  AND i.indisvalid AND i.indisready AND i.indislive
 	)`
 
-// PostgreSQL may report success when IF NOT EXISTS skips an invalid index left
-// by an earlier failed concurrent build. Verify the index before writing history.
+// Check the physical index after PostgreSQL has successfully built it.
 func (r *migrationOperation) verifyConcurrentIndex(ctx context.Context, mode migrationMode, tableOID uint32) error {
 	var valid bool
 	err := r.db.QueryRow(ctx, "SELECT "+concurrentIndexExists, mode.index, mode.table, tableOID).Scan(&valid)
