@@ -285,5 +285,28 @@
     "MP",
     "PH",
     "AH"
-  ]
+  ],
+  "http2Direct": {
+    "cpu": "AMD EPYC 9V45 96-Core Processor",
+    "slots": [
+      6,
+      7,
+      8
+    ],
+    "fixtureSHA256": {
+      "pkg/lux/h2transport/handler_bench_test.go": "d2dbd1919f88fd102ba4547eb9f1d46b3b2046f61509b48f376c720dd669c017",
+      "pkg/lux/h2transport/queue_boundary_test.go": "f3d01c12237eb6b0086ca5a8c1d4c0fca186e5b1728746636015989717343edf"
+    },
+    "group": {
+      "package": "pkg/lux/h2transport",
+      "profile": "default",
+      "leaves": [
+        "BenchmarkHTTP1ProtocolDispatch-2",
+        "BenchmarkHTTPProtocolConfiguration-2",
+        "BenchmarkPriorKnowledgeConnectionLifecycle-2",
+        "BenchmarkQueueUnary-2"
+      ],
+      "selector": "^BenchmarkHTTP1ProtocolDispatch$|^BenchmarkHTTPProtocolConfiguration$|^BenchmarkPriorKnowledgeConnectionLifecycle$|^BenchmarkQueueUnary$"
+    }
+  }
 }

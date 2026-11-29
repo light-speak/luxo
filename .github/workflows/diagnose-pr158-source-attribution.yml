@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4, 5]
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SLOT: ${{ matrix.slot }}
       GOTOOLCHAIN: local

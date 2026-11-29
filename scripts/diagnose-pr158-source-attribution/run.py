@@ -23,6 +23,7 @@ CAPTURE_SHA = "b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9"
 MODES = {role: "compile-performance-baseline" for role in "AMP"} | {"H": "compile-performance"}
 PAIRS = ("AA", "MM", "PP", "HH", "AM", "MP", "PH", "AH")
 MANIFEST = json.loads((HERE / "manifest.json").read_bytes())
+HTTP2 = MANIFEST["http2Direct"]
 
 
 def load(name, path):
@@ -51,6 +52,18 @@ def check_manifest():
         for case in cases:
             require(case["leaves"] and len(set(case["leaves"])) == len(case["leaves"]),
                     f"Invalid benchmark leaves in {cpu}")
+    direct = HTTP2["group"]
+    require(HTTP2["cpu"] in routes and HTTP2["slots"] == [6, 7, 8]
+            and direct["package"] == "pkg/lux/h2transport" and direct["profile"] == "default"
+            and len(set(direct["leaves"])) == 4, "Changed direct HTTP/2 measurement scope")
+
+
+def slot_scope(slot):
+    cpus = list(MANIFEST["routes"])
+    if slot in HTTP2["slots"]:
+        return HTTP2["cpu"], "http2-direct"
+    require(1 <= slot <= len(cpus), "Unexpected CPU slot")
+    return cpus[slot - 1], "original"
 
 
 def bind_route():
@@ -65,10 +78,9 @@ def bind_route():
     require(len(cpu_names) == 1, "Missing or mixed runner CPU")
     cpu = cpu_names.pop()
     slot = int(os.environ["SLOT"])
-    require(1 <= slot <= len(MANIFEST["routes"]), "Unexpected CPU slot")
-    target = list(MANIFEST["routes"])[slot - 1]
+    target, scope = slot_scope(slot)
     receipt = {"commit": commit, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-               "slot": slot, "cpu": cpu, "target": target, "matched": cpu == target,
+               "slot": slot, "cpu": cpu, "target": target, "matched": cpu == target, "scope": scope,
                "bootID": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                "manifestSHA256": sha((HERE / "manifest.json").read_bytes())}
     if receipt["matched"]:
@@ -183,7 +195,7 @@ def run_group(gate, native, tools, go, work, out, arms, group, platform=None):
     return {"processes": count, "comparisons": result, "nativeTimingPerformed": True}
 
 
-def execute(terminal, harness, base_repo, head_repo, evidence, cpu, *, smoke=None):
+def execute(terminal, harness, base_repo, head_repo, evidence, cpu, *, scope="original", smoke=None):
     gate, native = reference(terminal, harness, cpu)
     go = shutil.which("go")
     require(go is not None, "Go compiler not found")
@@ -193,7 +205,10 @@ def execute(terminal, harness, base_repo, head_repo, evidence, cpu, *, smoke=Non
     else:
         require(observed[0] == "go1.27.4", "Wrong smoke-test toolchain")
     evidence.mkdir(parents=True, exist_ok=True)
-    entries = MANIFEST["routes"][cpu]
+    require(scope in ("original", "http2-direct"), "Unexpected benchmark scope")
+    direct = scope == "http2-direct"
+    require(not direct or cpu == HTTP2["cpu"], "Wrong CPU for direct HTTP/2 measurements")
+    entries = [HTTP2["group"]] if direct else MANIFEST["routes"][cpu]
     if smoke is not None:
         require(0 <= smoke < len(entries), "Smoke-test group is out of range")
         entries = entries[smoke:smoke + 1]
@@ -201,6 +216,10 @@ def execute(terminal, harness, base_repo, head_repo, evidence, cpu, *, smoke=Non
     with TemporaryDirectory(prefix="source-attribution-", dir=evidence.parent) as scratch:
         work = Path(scratch)
         arms = source.materialize(base_repo, head_repo, work, MANIFEST)
+        if direct:
+            for role, arm in arms.items():
+                for name, digest in HTTP2["fixtureSHA256"].items():
+                    require(sha((arm / name).read_bytes()) == digest, f"{role} HTTP/2 fixture differs: {name}")
         tools = gate.setup_tools(go, arms["H"], work, evidence)
         for arm in arms.values():
             (arm / ".tmp").mkdir()
@@ -215,7 +234,7 @@ def execute(terminal, harness, base_repo, head_repo, evidence, cpu, *, smoke=Non
     controls_passed = None if smoke is not None else all(
         result["controlsPassed"] for group in results for result in group["comparisons"].values()
     )
-    save(evidence / "run.json", {"cpu": cpu, "toolchain": dict(zip(gate.FIELDS, observed)), "groups": results,
+    save(evidence / "run.json", {"cpu": cpu, "scope": scope, "toolchain": dict(zip(gate.FIELDS, observed)), "groups": results,
                                  "originalRun": MANIFEST["formalRun"], "originalAttempt": MANIFEST["attempt"],
                                  "sourceArms": MANIFEST["sourceArms"], "formalGateWaived": False,
                                  "sameBinaryControlsPassed": controls_passed})
@@ -241,6 +260,7 @@ def main():
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--smoke", type=int, help="Build and enumerate one zero-indexed profile without timing")
+    parser.add_argument("--smoke-http2", action="store_true", help="Select the direct HTTP/2 smoke profile")
     parser.add_argument("--reference", type=Path, default=INPUTS / "reference")
     parser.add_argument("--harness", type=Path, default=INPUTS / "harness/scripts/diagnose-pr83-amd")
     parser.add_argument("--base-repo", type=Path, default=INPUTS / "A")
@@ -255,18 +275,21 @@ def main():
         return
     if args.smoke is not None:
         require(args.cpu is not None, "Expected a CPU route for selecting a smoke-test profile")
-        execute(args.reference, args.harness, args.base_repo, args.head_repo, args.evidence, args.cpu, smoke=args.smoke)
+        scope = "http2-direct" if args.smoke_http2 else "original"
+        execute(args.reference, args.harness, args.base_repo, args.head_repo, args.evidence, args.cpu,
+                scope=scope, smoke=args.smoke)
         return
+    require(not args.smoke_http2, "Direct smoke mode requires --smoke")
     route = bind_route()
     OUT.mkdir(parents=True, exist_ok=True)
     if args.probe:
         save(OUT / "route.json", route)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
             output.write(f"matched={str(route['matched']).lower()}\n")
-        print(f"Slot {route['slot']}: {route['cpu']} (target {route['target']})")
+        print(f"Slot {route['slot']}: {route['cpu']} (target {route['target']}, scope {route['scope']})")
         return
     require(route["matched"] and route == json.loads((OUT / "route.json").read_bytes()), "Runner changed after routing")
-    execute(args.reference, args.harness, args.base_repo, args.head_repo, args.evidence, route["cpu"])
+    execute(args.reference, args.harness, args.base_repo, args.head_repo, args.evidence, route["cpu"], scope=route["scope"])
 
 
 if __name__ == "__main__":
