@@ -1489,15 +1489,20 @@ func readBinaryDecimalArray(buf []byte, off, count int, meta ParamMeta) (any, in
 }
 
 func readBinaryBoolArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
-	values := make([]bool, count)
-	for i := range values {
-		value, consumed := codec.ReadBool(buf, off)
-		if consumed == 0 {
+	// The list header has already bounded off and count. Each Boolean is one byte.
+	if count > len(buf)-off {
+		return nil, 0, fmt.Errorf("param %s: truncated bool array", meta.Name)
+	}
+	end := off + count
+	payload := buf[off:end]
+	values := make([]bool, len(payload))
+	for i, value := range payload {
+		if value > 1 {
 			return nil, 0, fmt.Errorf("param %s: truncated bool array", meta.Name)
 		}
-		values[i], off = value, off+consumed
+		values[i] = value == 1
 	}
-	return values, off, nil
+	return values, end, nil
 }
 
 func readBinaryUUIDArray(buf []byte, off, count int) (any, int, error) {
