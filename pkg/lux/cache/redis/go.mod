@@ -1,6 +1,6 @@
 module github.com/light-speak/luxo/pkg/lux/cache/redis
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/containerd/errdefs v1.0.0
