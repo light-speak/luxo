@@ -50,13 +50,18 @@ func BenchmarkPreparedLookup(b *testing.B) {
 		for _, name := range []string{"Record", "Payload", "missing"} {
 			for _, before := range []bool{true, false} {
 				b.Run(fmt.Sprintf("fields=%d/%s/before=%t", count, name, before), func(b *testing.B) {
-					lookup := (*Schema).LookupModel
-					if before {
-						lookup = lookupModelBeforePrebuild
-					}
 					b.ReportAllocs()
+					if before {
+						for b.Loop() {
+							m := lookupModelBeforePrebuild(s, name)
+							if (m == nil) != (name == "missing") {
+								b.Fatal("invalid lookup")
+							}
+						}
+						return
+					}
 					for b.Loop() {
-						m := lookup(s, name)
+						m := s.LookupModel(name)
 						if (m == nil) != (name == "missing") {
 							b.Fatal("invalid lookup")
 						}
