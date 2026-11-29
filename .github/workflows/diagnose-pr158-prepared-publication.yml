@@ -1,0 +1,146 @@
+name: Qualify the PreparedLookup fixture for publication
+
+on:
+  push:
+    branches: [diagnostics/pr158-prepared-publication]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: ''
+  GOWORK: 'off'
+  CGO_ENABLED: '1'
+  GOAMD64: v1
+  LC_ALL: C
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-prepared-publication'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Match the qualified processor
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr158-terminal/prepared_lookup_publication.py probe
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr158-terminal-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 202058432ac56a93309d00ea00870ac820ab90d4
+          path: .tmp/pr158-prepared-publication-inputs/main
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: fdffbc8dcf74692c30b6598f6ce1fad545017b8d
+          path: .tmp/pr158-prepared-publication-inputs/head
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/pr158-prepared-publication-inputs/ancestor
+          persist-credentials: false
+      - name: Measure the exact fixture and ordinary application paths
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr158-terminal/prepared_lookup_publication.py native
+      - name: Remove owned source checkouts
+        if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/.tmp/pr158-prepared-publication-inputs" "$GITHUB_WORKSPACE/.tmp/pr158-terminal-harness"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr158-prepared-qualification-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr158-prepared-publication-report/
+          if-no-files-found: error
+          retention-days: 7
+
+  quality:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-prepared-publication'
+    name: Exact Go quality (${{ matrix.role }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [A, H]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    env:
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 202058432ac56a93309d00ea00870ac820ab90d4
+          path: .tmp/pr158-prepared-publication-inputs/main
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: fdffbc8dcf74692c30b6598f6ce1fad545017b8d
+          path: .tmp/pr158-prepared-publication-inputs/head
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/pr158-prepared-publication-inputs/ancestor
+          persist-credentials: false
+      - name: Verify the exact Go source
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: python3 -I -B scripts/diagnose-pr158-terminal/prepared_lookup_publication.py quality-${{ matrix.role }}
+      - name: Remove owned source checkouts
+        if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/.tmp/pr158-prepared-publication-inputs"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr158-prepared-qualification-Go-${{ matrix.role }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr158-prepared-publication-report/
+          if-no-files-found: error
+          retention-days: 7
