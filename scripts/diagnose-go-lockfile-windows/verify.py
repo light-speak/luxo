@@ -13,13 +13,14 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "66a4846b9484a9c28dd63bf54c9fa817dfc2d3b9"
-PATCH_SHA = "fecad1d421cbb7e742c722f2a27ca8ea8bc99df9503ed5743661bc92cf873a31"
+TREE = "0e2618090539352c684adbbb3d6b8a31f7a5163f"
+PATCH_SHA = "eeb53a9295294549bd7d2455063e9e103a8b0f0a1d3f41aec98ee9f10c74db57"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
 STAT_PROBE_TEST = "TestWindowsCaptureWithRestrictedReparseHandle"
 STAT_PROBE_BLOCK = "38.4,39.1"
+LOOPBACK_STAT_TEST = "TestWindowsCapturePropagatesLoopbackStatDenial"
 OPAQUE_PROBE_TEST = "TestWindowsNativeOpaqueCallbackAccessDescriptor"
 OPAQUE_PROBE_BLOCK = "54.2,54.146"
 NORMALIZER_ERROR_BLOCK = "185.2,185.66"
@@ -132,7 +133,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "9e665c5c78f75443cac0990a565a20d119e64723"
+DIAGNOSTIC_PARENT = "552b04d2a06e1623c47babae812deb770d6d7e5a"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -498,6 +499,7 @@ NEW_WINDOWS_BOUNDARY_TESTS = {'TestInspectOpenedTargetRejectsClosedHandle',
 for package, tests in PREVIOUS_WINDOWS_PASSED_TESTS.items():
     REQUIRED_TESTS["windows"][package] |= tests
 REQUIRED_TESTS["windows"][PACKAGES[0]] |= NEW_WINDOWS_BOUNDARY_TESTS | {"TestWindowsVerifyPropagatesAbsoluteComparisonError"}
+REQUIRED_TESTS["windows"][PACKAGES[0]].add(LOOPBACK_STAT_TEST)
 
 
 def require(condition, problem):
@@ -628,6 +630,22 @@ def verify_restricted_stat_probe(raw, windows_profile):
     return {"outcome": outcomes[0], "nativeStatErrorBlockHit": hit}
 
 
+def verify_loopback_stat_probe(raw, windows_profile):
+    marker = "loopback-stat="
+    observations = []
+    for row in raw.splitlines():
+        event = json.loads(row)
+        if (event["Action"] == "output" and event.get("Package") == IMPORT + PACKAGES[0]
+                and event.get("Test") == LOOPBACK_STAT_TEST and marker in event.get("Output", "")):
+            observations.append(event["Output"].partition(marker)[2].strip())
+    expected = r"access-denied \(control=0x[0-9a-f]+, op=GetFileInformationByHandle, source-preserved=1\)"
+    require(len(observations) == 1 and re.fullmatch(expected, observations[0]),
+            "missing native loopback Stat error and source preservation witness")
+    require(windows_profile["total"] == 104 and STAT_PROBE_BLOCK not in windows_profile["cold"],
+            "loopback Stat denial did not cover the production block")
+    return {"statDenied": True, "sourcePreserved": True, "nativeStatErrorBlockHit": True}
+
+
 def verify_opaque_callback_probe(raw, windows_profile):
     marker = "opaque-callback-sddl="
     events = [json.loads(row) for row in raw.splitlines() if row.strip()]
@@ -724,7 +742,7 @@ def verify_native(source, report, scratch, receipt, target):
     diagnostic = bind_diagnostic(Path.cwd())
     env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOENV="off",
                CGO_ENABLED="1" if linux else "0", TMPDIR=str(scratch), TMP=str(scratch),
-               TEMP=str(scratch), GOTMPDIR=str(scratch))
+               TEMP=str(scratch), GOTMPDIR=str(scratch), LUXO_TEST_WINDOWS_SMB_STAT="1")
     go = json.loads(subprocess.check_output(
         ["go", "env", "-json", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH", "CGO_ENABLED"],
         cwd=source, env=env
@@ -767,6 +785,8 @@ def verify_native(source, report, scratch, receipt, target):
         passed["requiredWindowsAccessBlocks"] = REQUIRED_WINDOWS_ACCESS_BLOCKS
         passed["physicalCoverage"] = physical_coverage(coverage)
         passed["windowsRestrictedReparseProbe"] = verify_restricted_stat_probe(
+            raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
+        passed["windowsLoopbackStatProbe"] = verify_loopback_stat_probe(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
         passed["windowsOpaqueCallbackProbe"] = verify_reproduced_callback_probe(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])

@@ -220,6 +220,20 @@ class VerifyNativeTest(unittest.TestCase):
                 verify.verify_restricted_stat_probe(jsonlines(observations), hot)
 
 
+    def test_requires_loopback_stat_denial_and_exact_coverage(self):
+        event = {"Package": IMPORT + PACKAGES[0], "Action": "output", "Test": verify.LOOPBACK_STAT_TEST,
+                 "Output": "loopback-stat=access-denied (control=0x8404, op=GetFileInformationByHandle, source-preserved=1)\n"}
+        profile = {"total": 104, "cold": ["33.3,34.1", "175.5,176.1"]}
+        self.assertEqual(verify.verify_loopback_stat_probe(jsonlines([event]), profile),
+                         {"statDenied": True, "sourcePreserved": True, "nativeStatErrorBlockHit": True})
+        for events in ([], [event, event], [{**event, "Test": "TestWrong"}],
+                       [{**event, "Output": event["Output"].replace("preserved=1", "preserved=0")}]):
+            with self.assertRaisesRegex(RuntimeError, "missing native loopback Stat"):
+                verify.verify_loopback_stat_probe(jsonlines(events), profile)
+        for changed in ({**profile, "total": 103}, {**profile, "cold": [verify.STAT_PROBE_BLOCK]}):
+            with self.assertRaisesRegex(RuntimeError, "did not cover the production block"):
+                verify.verify_loopback_stat_probe(jsonlines([event]), changed)
+
     def test_binds_real_native_callback_observation_to_physical_hit(self):
         control = callback_event("standard-control", "represented-stage-succeeded")
         for outcome in ("native-rejected", "not-retained", "represented-stage-rejected", "represented-stage-succeeded"):
