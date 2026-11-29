@@ -21,7 +21,6 @@ jobs:
         slot: [1, 2, 3, 4, 5]
     env:
       SLOT: ${{ matrix.slot }}
-      RUNNER_KIND: ${{ runner.environment }}
       GOTOOLCHAIN: local
       GOFLAGS: ''
       CGO_ENABLED: '1'

@@ -57,7 +57,7 @@ def bind_route():
     require(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
             and os.environ.get("GITHUB_EVENT_NAME") == "push"
             and os.environ.get("GITHUB_REF") == REF
-            and os.environ.get("RUNNER_KIND") == "github-hosted", "Wrong hosted diagnostic event")
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "Wrong hosted diagnostic event")
     commit = git(ROOT, "rev-parse", "HEAD").decode().strip()
     require(commit == os.environ["GITHUB_SHA"], "Unexpected diagnostic revision")
     cpu_names = {line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
