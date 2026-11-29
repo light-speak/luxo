@@ -411,7 +411,10 @@ func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments", "pg-builder-unique-assignments"},
 		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments/update/128/rejected-scan-2", "pg-builder-unique-assignments"},
 		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignmentsSibling-2", DefaultProfile},
-		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery/Empty-2", DefaultProfile},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery", "pg-bound-query"},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery/Empty-2", "pg-bound-query"},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuerySibling", DefaultProfile},
+		{"pkg/lux/dialect/pg", "BenchmarkBoundDatabaseQuery/Empty-2", DefaultProfile},
 		{"pkg/lux/pg", "BenchmarkRewrittenDuration", DefaultProfile},
 		{"pkg/lux/dialect/pg", "BenchmarkDurationWriteReject", DefaultProfile},
 		{"pkg/lux/dialect/pg", "BenchmarkDatabaseBinding/Empty-2", DefaultProfile},
@@ -421,7 +424,7 @@ func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 			t.Fatalf("%s/%s profile = %q, want %q", tc.pkg, tc.name, got, tc.want)
 		}
 	}
-	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments"} {
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments", "pg-bound-query"} {
 		if ValidPerformanceProfile("pkg/lux/dialect/pg", profile) {
 			t.Fatalf("the dialect package cannot compile concrete PG profile %s", profile)
 		}

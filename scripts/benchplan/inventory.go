@@ -601,11 +601,14 @@ func verifyCompactProfileLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, "Scalar", "List128Last", "AfterDecimal") {
 			return errors.New("PG duration write reject profile requires the three verified benchmark leaves")
 		}
-	case benchlayout.PGDatabaseBindingProfile:
-		const root = benchlayout.PGDatabaseBindingBenchmark
+	case benchlayout.PGDatabaseBindingProfile, benchlayout.PGBoundQueryProfile:
+		root := benchlayout.PGDatabaseBindingBenchmark
+		if profile == benchlayout.PGBoundQueryProfile {
+			root = benchlayout.PGBoundQueryBenchmark
+		}
 		if !verifiedBenchmarkLeaves(isolated[root], root, "Empty", "Plain1", "Plain4", "Plain128",
 			"Decimal", "Duration", "Pointer", "Null", "NamedDuration", "List1", "List128", "ListPointer128") {
-			return errors.New("PG database binding profile requires the 12 verified benchmark leaves")
+			return fmt.Errorf("%s requires the 12 verified benchmark leaves", root)
 		}
 	case benchlayout.PGUniqueAssignmentsProfile:
 		const root = benchlayout.PGUniqueAssignmentsBenchmark
