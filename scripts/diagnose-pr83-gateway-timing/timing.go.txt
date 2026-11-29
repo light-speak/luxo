@@ -1,0 +1,72 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+)
+
+const target = 200 * time.Millisecond
+
+type sample struct {
+	Mode        string
+	Iterations  int64
+	ElapsedNS   int64
+	Bytes       uint64
+	Allocations uint64
+}
+
+func measureBatch(router *api.Router, ctx context.Context, mode string, iterations int64) sample {
+	request := &api.Request{API: "watch"}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	for range iterations {
+		stream, err := router.PrepareInternalStream(ctx, request)
+		if err != nil {
+			log.Fatal(err)
+		}
+		stream.Close()
+	}
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if router.Streams.SubCount("watch") != 0 {
+		log.Fatal("prepared stream was not released")
+	}
+	return sample{mode, iterations, elapsed.Nanoseconds(), after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs}
+}
+
+func measure(router *api.Router, ctx context.Context, mode string) sample {
+	const limit = int64(1e9)
+	iterations := int64(1)
+	for {
+		result := measureBatch(router, ctx, mode, iterations)
+		if result.ElapsedNS >= target.Nanoseconds() {
+			return result
+		}
+		if iterations == limit {
+			log.Fatal("could not reach the fixed sampling duration")
+		}
+		// Use the Go benchmark calibration bounds while running an ordinary app.
+		next := target.Nanoseconds() * iterations / max(result.ElapsedNS, 1)
+		iterations = min(max(iterations+1, next+next/5), 100*iterations, limit)
+	}
+}
+
+func main() {
+	if len(os.Args) != 1 || runtime.GOMAXPROCS(0) != 2 {
+		log.Fatal("expected fixed ordinary sampling with GOMAXPROCS=2")
+	}
+	must(json.NewEncoder(os.Stdout).Encode(struct {
+		Go, OS, Architecture string
+		Procs                int
+		Cases                []sample
+	}{runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0),
+		[]sample{scenario("authenticated"), scenario("cleared")}}))
+}
