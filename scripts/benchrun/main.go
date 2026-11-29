@@ -86,7 +86,8 @@ func performancePackages(root, pkg, profile string) ([]string, error) {
 		return nil, err
 	}
 	switch profile {
-	case benchlayout.PGDurationWriteRejectProfile, benchlayout.PGDatabaseBindingProfile, benchlayout.PGUniqueAssignmentsProfile:
+	case benchlayout.PGDurationWriteRejectProfile, benchlayout.PGDatabaseBindingProfile,
+		benchlayout.PGUniqueAssignmentsProfile, benchlayout.PGBoundQueryProfile:
 		for _, physical := range packages {
 			if physical == benchlayout.PGPackage {
 				return []string{physical}, nil
