@@ -15,6 +15,8 @@ HERE = Path(__file__).resolve().parent
 old = runpy.run_path(str(HERE / "prepared_lookup_fixture.py"))
 t, p, ROOT, run, require, git, sha, save = (old[key] for key in ("t", "p", "ROOT", "run", "require", "git", "sha", "save"))
 PARENT = "91a56fade31ddfee4157d736a35e354bc744ff28"
+WORKFLOW_PARENT = "186763184c0bff440fdf109cbc3488e5a5be6e9a"
+WORKFLOW_PARENT_TREE = "bb21c4fe14a981adbea6dad058c79f0584c4d8cd"
 BRANCH = "refs/heads/diagnostics/pr158-prepared-publication"
 ANCESTOR = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 ANCESTOR_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
@@ -41,13 +43,14 @@ def route(native=False):
             os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and
             os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == BRANCH and
             os.environ.get("GITHUB_SHA") == git(ROOT, "rev-parse", "HEAD") and
-            git(ROOT, "show", "-s", "--format=%P", "HEAD") == PARENT,
+            git(ROOT, "show", "-s", "--format=%P", "HEAD") == WORKFLOW_PARENT and
+            git(ROOT, "rev-parse", f"{WORKFLOW_PARENT}^{{tree}}") == WORKFLOW_PARENT_TREE,
             "unexpected hosted event")
     prefix = HERE.relative_to(ROOT).as_posix()
     allowed = {".github/workflows/diagnose-pr158-prepared-publication.yml",
                *(f"{prefix}/{name}" for name in (Path(__file__).name, PATCH.name, "prepared_lookup_quality.sh"))}
-    require(set(git(ROOT, "diff", "--no-renames", "--name-status", PARENT, "HEAD").splitlines()) ==
-            {"A\t" + name for name in allowed}, "unexpected diagnostic paths")
+    require(git(ROOT, "diff", "--no-renames", "--name-status", WORKFLOW_PARENT, "HEAD") ==
+            f"M\t{prefix}/{Path(__file__).name}", "unexpected diagnostic paths")
     for path in allowed | {f"{prefix}/{name}" for name in ("run.py", "manifest.json", "prepared_lookup.py",
                          "prepared_lookup_fixture.py", "prepared-lookup.go.txt")}:
         require((ROOT / path).read_bytes() == run("git", "-C", ROOT, "show", f"HEAD:{path}"), f"checkout differs: {path}")
@@ -93,31 +96,29 @@ def materialize(work, roles, inputs=INPUTS):
     require(sha(data) == PATCH_SHA, "wrong publication fixture patch")
     patch = work / "fixture.patch"
     patch.write_bytes(data)
-    repo = work / "objects"
-    run("git", "clone", "--shared", "--no-checkout", inputs/"main", repo)
-    with (repo/".git/objects/info/alternates").open("a") as access:
-        for name in ("head", "ancestor"):
-            access.write(str(inputs/name/".git/objects") + "\n")
-    forward = git(repo, "merge-tree", "--write-tree", f"--merge-base={ANCESTOR}", HEAD, main)
-    require(forward == FORWARD_TREE, "latest product projection changed")
-    changed_tools = git(repo, "diff", "--name-only", MAIN_TREE, forward, "--",
-                        "scripts/benchrun/", "scripts/benchplan/", "scripts/benchgate/", "internal/benchlayout/")
-    require(all(name.endswith("_test.go") for name in changed_tools.splitlines()), "production gate tool inputs differ")
-    heads = {"A": MAIN_TREE, "H": forward}
     arms = {}
     for role in roles:
         lane = arms[role] = work / role
-        run("git", "clone", "--shared", "--no-checkout", repo, lane)
+        run("git", "clone", "--shared", "--no-checkout", inputs/"main", lane)
+        with (lane/".git/objects/info/alternates").open("a") as access:
+            for name in ("head", "ancestor"):
+                access.write(str(inputs/name/".git/objects") + "\n")
         git(lane, "checkout", "--detach", main)
-        git(lane, "read-tree", "--reset", "-u", heads[role])
+        forward = git(lane, "merge-tree", "--write-tree", f"--merge-base={ANCESTOR}", HEAD, main)
+        require(forward == FORWARD_TREE, "latest product projection changed")
+        changed_tools = git(lane, "diff", "--name-only", MAIN_TREE, forward, "--",
+                            "scripts/benchrun/", "scripts/benchplan/", "scripts/benchgate/", "internal/benchlayout/")
+        require(all(name.endswith("_test.go") for name in changed_tools.splitlines()), "production gate tool inputs differ")
+        base_tree = MAIN_TREE if role == "A" else forward
+        git(lane, "read-tree", "--reset", "-u", base_tree)
         original = (lane / old["FIXTURE"]).read_bytes()
         require(sha(old["direct_fixture"](original)) == DIRECT_SHA, "direct fixture provenance differs")
         git(lane, "apply", "--index", "--whitespace=error-all", patch)
-        require(git(lane, "diff", "--cached", "--name-status", heads[role]) == "M\t" + old["FIXTURE"] and
+        require(git(lane, "diff", "--cached", "--name-status", base_tree) == "M\t" + old["FIXTURE"] and
                 sha((lane / old["FIXTURE"]).read_bytes()) == DIRECT_SHA, "wrong fixture publication scope")
         verify_tree(lane, TREES[role])
     return arms, {"main": main, "mainTree": MAIN_TREE, "head": HEAD, "ancestor": ANCESTOR,
-                  "forwardTree": forward, "testedTrees": {role: TREES[role] for role in roles},
+                  "forwardTree": FORWARD_TREE, "testedTrees": {role: TREES[role] for role in roles},
                   "patchSHA256": PATCH_SHA, "fixtureSHA256": DIRECT_SHA, "compileProfileSHA256": PROFILE_SHA}
 
 
