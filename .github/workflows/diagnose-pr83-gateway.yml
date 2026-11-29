@@ -50,8 +50,18 @@ jobs:
         run: |
           set -euo pipefail
           cache=$(mktemp -d "$PWD/.tmp/gateway-module-cache.XXXXXXXX")
-          trap 'rm -rf -- "$cache"' EXIT
           export GOMODCACHE="$cache" GOWORK=off
+          cleanup_module_cache() {
+            local outcome=$?
+            trap - EXIT
+            if [[ -L "$cache" ]] || ! GOMODCACHE="$cache" go clean -modcache || [[ -e "$cache" || -L "$cache" ]]; then
+              echo 'Failed to remove the private Go module cache' >&2
+              exit 1
+            fi
+            printf 'module_cache_removed=true\n' > .tmp/gateway-cache-clean.txt
+            exit "$outcome"
+          }
+          trap cleanup_module_cache EXIT
           (cd .tmp/gateway-input && go mod download)
           python3 -I -B scripts/diagnose-pr83-gateway/probe.py .tmp/gateway-input --run .tmp/gateway-result
       - uses: actions/upload-artifact@v7.0.2
@@ -60,6 +70,7 @@ jobs:
           name: pr83-gateway-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
           path: |
             .tmp/gateway-cpu.txt
+            .tmp/gateway-cache-clean.txt
             .tmp/gateway-result/
           if-no-files-found: error
           retention-days: 7

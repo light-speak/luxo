@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 APP = HERE / "application.go.txt"
-APP_SHA = "cb69d880a030d6ed6e2890933726441fff3694e195da4234d4eb9658f7237fde"
+APP_SHA = "ba980b99c94766e9336dc42af7ea7e55284a7658d841a239db102bb1b6e5c603"
 PRODUCT = {
     "A": ("92d5aa60af9924978a7a917dc8be02c5b7df8679", "658ba5b1e778c8a091cef4042ed86c33e27c0041"),
     "H": ("d98fbc8653c10121eb51206b36334bf1c70ce801", "9078e21065a71cd0c2582c07b525e60725e1af64"),
