@@ -1,0 +1,243 @@
+{
+  "priorDartTree": "b4341e2f701cc1e18dc4e8a70fe6b34dd68f131c",
+  "priorHost": "Darwin arm64",
+  "priorEventsSHA256": "62b0b057990354a07cf93b0642c5a48de89e63624f9510b8e65c548e88aa25df",
+  "expectedNewCases": [
+    [
+      "test/selection_build_test.dart",
+      "POSIX close retires nested files and preserves a staged link target"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "POSIX close retries a marked directory after a native permission error"
+    ]
+  ],
+  "vmSuiteFiles": [
+    "test/artifact_publish_test.dart",
+    "test/buffered_http_response_test.dart",
+    "test/bytes_write_buffer_test.dart",
+    "test/codec_metadata_test.dart",
+    "test/codec_test.dart",
+    "test/codec_text_test.dart",
+    "test/codegen_test.dart",
+    "test/dart_launcher_source_test.dart",
+    "test/datetime_test.dart",
+    "test/deadline_test.dart",
+    "test/error_response_test.dart",
+    "test/error_test.dart",
+    "test/finite_float_test.dart",
+    "test/float_write_buffer_test.dart",
+    "test/flutter_commands_test.dart",
+    "test/generated_request_test.dart",
+    "test/go_interop_test.dart",
+    "test/http2_client_test.dart",
+    "test/http2_integration_test.dart",
+    "test/http2_socket_options_test.dart",
+    "test/http_cancellation_io_test.dart",
+    "test/http_cancellation_test.dart",
+    "test/http_endpoint_test.dart",
+    "test/http_protocol_test.dart",
+    "test/http_response_limit_test.dart",
+    "test/identifier_test.dart",
+    "test/int64_codec_test.dart",
+    "test/int64_json_test.dart",
+    "test/int64_stream_test.dart",
+    "test/int64_test.dart",
+    "test/json_binary_copy_test.dart",
+    "test/json_parameters_test.dart",
+    "test/protocol_conformance_test.dart",
+    "test/query_codegen_test.dart",
+    "test/readme_test.dart",
+    "test/schema_runtime_test.dart",
+    "test/select_analyzer_test.dart",
+    "test/select_builder_test.dart",
+    "test/select_rewrite_test.dart",
+    "test/selection_build_test.dart",
+    "test/selection_test.dart",
+    "test/transport_test.dart",
+    "test/types_test.dart",
+    "test/uint64_test.dart",
+    "test/unicode_test.dart",
+    "test/websocket_subscription_test.dart"
+  ],
+  "vmTestCount": 1289,
+  "vmNamesSHA256": "944c59b7299054b839b8a70fe72e66a8b5449fbaabdf0f961e591d2017a9c312",
+  "expectedSkip": {
+    "Linux": [
+      [
+        "test/selection_build_test.dart",
+        "0700 scratch accepts read-only and inherited deny ACLs"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "0770 scratch accepts read-only and inherited deny ACLs"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "macOS ACL trust rejects possible mutating and inherited traversal grants"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "macOS snapshot creation rejects deferred ACL inheritance and can retry"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot close retries after a Windows read-only file denies deletion"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot prepare retries after Windows denies scratch subdirectories"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh can retry after a read-only staged file rejects replacement"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh rejects a Windows junction and can retry"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh removes its temporary write after Darwin rename fails"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh retries a Windows directory rename after its child closes"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh retries a Windows read blocked by a byte-range lock"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot rejects cross-device shared scratch and retries privately"
+      ],
+      [
+        "test/websocket_subscription_test.dart",
+        "live Go expiry refresh and reconnect"
+      ],
+      [
+        "test/websocket_subscription_test.dart",
+        "live Go gateway stream expiry does not replay subscriptions"
+      ]
+    ],
+    "Windows": [
+      [
+        "test/flutter_commands_test.dart",
+        "Flutter CLI cleans its snapshot after EOF or native exit 0"
+      ],
+      [
+        "test/flutter_commands_test.dart",
+        "Flutter CLI cleans its snapshot after EOF or native exit 7"
+      ],
+      [
+        "test/flutter_commands_test.dart",
+        "Flutter CLI cleans its snapshot after EOF or native exit null"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "0700 scratch accepts read-only and inherited deny ACLs"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "0770 scratch accepts read-only and inherited deny ACLs"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "POSIX close retires nested files and preserves a staged link target"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "POSIX close retries a marked directory after a native permission error"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "failed initial move clears only its empty private staging directory"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "failed prepare keeps both errors when scratch cleanup is blocked"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "macOS ACL trust rejects possible mutating and inherited traversal grants"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "macOS snapshot creation rejects deferred ACL inheritance and can retry"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "shared project accepts its private build scratch directory"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "shared scratch restores retirement after an ordinary permission error"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot close retries when POSIX cannot open the child directory"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot close retries when POSIX cannot open the root directory"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot prepare retries after initial scratch creation is denied"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh can retry a managed directory to file after staging is denied"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh can retry a managed file to directory after staging is denied"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh checks links using the exact marked asset path"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh preserves a link in a formerly managed slot"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh preserves an ambiguous hard-linked alias"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh removes its temporary write after Darwin rename fails"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot refresh retries retirement after a staging permission error"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot rejects a project and scratch without a trusted anchor"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot rejects cross-device shared scratch and retries privately"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "snapshot scratch accepts a sticky shared directory"
+      ],
+      [
+        "test/selection_build_test.dart",
+        "trusted project retains a shared scratch workspace"
+      ],
+      [
+        "test/websocket_subscription_test.dart",
+        "live Go expiry refresh and reconnect"
+      ],
+      [
+        "test/websocket_subscription_test.dart",
+        "live Go gateway stream expiry does not replay subscriptions"
+      ]
+    ]
+  }
+}

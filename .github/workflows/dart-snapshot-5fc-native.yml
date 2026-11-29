@@ -1,4 +1,4 @@
-name: Dart POSIX snapshot close qualification
+name: Dart snapshot SDK and native qualification
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-5fc'
     name: Dart snapshot / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -23,10 +23,13 @@ jobs:
           - runner: ubuntu-24.04
             dart_abi: linux_x64
             python: python3
+          - runner: windows-2025
+            dart_abi: windows_x64
+            python: python
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 15
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/checkout@v7
@@ -39,13 +42,23 @@ jobs:
         with:
           sdk: '3.13.4'
 
-      - name: Verify POSIX close and real split-device recovery
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.9.0'
+          package-manager-cache: false
+
+      - name: Verify Dart SDK and snapshot operations
         env:
           EXPECTED_DART_ABI: ${{ matrix.dart_abi }}
           PINNED_DART_BASE_REPO: ${{ github.workspace }}/.tmp/dart-base
           PYTHONUTF8: '1'
           DART_SUPPRESS_ANALYTICS: 'true'
-        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify_close.py
+        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify_e.py
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
