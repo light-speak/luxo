@@ -51,6 +51,9 @@ func TestCompactFixturesMatchNativeProjectionsInBothArms(t *testing.T) {
 		{"pkg/lux/pg", "pg-builder-unique-assignments", map[string]string{
 			"query_methods_bench_test.go": "529fc6ef0e47dd9c3251840ad286187bf9986d4b65055c9c13440f6534c91fce",
 		}},
+		{"pkg/semantic", "semantic-identity-field-lookup", map[string]string{
+			"analyzer_bench_test.go": "3296dba49d96e77441508efa15c0bf81a40ccfbb00ab956626ff1187f1e2b032",
+		}},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {
 			for _, baseline := range []bool{true, false} {

@@ -45,7 +45,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"codegen-relation-loader\t^BenchmarkRelationLoaderGeneration$\n" +
 			"codegen-find-read\t^BenchmarkFindRead$\ncodegen-numeric-range\t^BenchmarkNumericRangeValidation$\n"},
 		{"pkg/semantic", "semantic-event-emits\t^BenchmarkCollectEventEmits$\nsemantic-event-snapshot\t^BenchmarkEventSnapshotContract$\n" +
-			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n"},
+			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n" +
+			"semantic-identity-field-lookup\t^BenchmarkIdentityInheritedFieldLookup$\n"},
 		{"pkg/lux", "lux-short-path\t^BenchmarkStrictFilterContract$|^BenchmarkDecimalAlignment$\n"},
 		{"pkg/lux/rpc", "rpc-owned-request\t^BenchmarkLRPCOwnedRequest$\n" +
 			"rpc-deadline-classification\t^BenchmarkRPCDeadlineClassification$\n" +
@@ -862,6 +863,15 @@ func verifyAPIBinaryListPayloadOverlay(t *testing.T, replace map[string]string, 
 		t.Fatal("API list projection is missing from the compilation fingerprint")
 	}
 	delete(replace, source)
+	correctness := filepath.Join(dir, "binary_boolean_array_test.go")
+	if replacement, present := replace[correctness]; !present || replacement != "" {
+		t.Fatal("API performance compilation retained Boolean array correctness tests")
+	}
+	const signature = "\napi-boolean-array-correctness-optional-v1 binary_boolean_array_test.go=f6de32358c9cb6ff62954e1904fb1b2bf4a372c090b87bf791d6b3556cc7d127\n"
+	if !strings.Contains(performanceProfile+"\n", signature) {
+		t.Fatal("Boolean array correctness fixture is missing from the compilation fingerprint")
+	}
+	delete(replace, correctness)
 	verifyAPIOverlay(t, replace, dir)
 }
 
@@ -888,6 +898,28 @@ func TestAPIBinaryListPayloadPerformanceBaselineUsesDirectCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifyAPIBinaryListPayloadOverlay(t, overlay.Replace, filepath.Join(root, benchlayout.APIPackage))
+}
+
+func TestAPIBooleanArrayOverlayRejectsUnverifiedFixture(t *testing.T) {
+	root := newBenchmarkRunTree(t)
+	pkg := filepath.Join(root, benchlayout.APIPackage)
+	for _, name := range apiIdentityFixtures {
+		writeBenchmarkRunFixture(t, root, filepath.Join(benchlayout.APIPackage, name), "package api")
+	}
+	name := filepath.Join(benchlayout.APIPackage, "binary_boolean_array_test.go")
+	writeBenchmarkRunFixture(t, root, name, "package api\nfunc BenchmarkNew() {}")
+	if _, err := writeAPIBenchmarkOverlay(pkg, filepath.Join(root, ".tmp")); err == nil || !strings.Contains(err.Error(), "Boolean array correctness fixture") {
+		t.Fatalf("changed Boolean correctness fixture returned %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.go", filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeAPIBenchmarkOverlay(pkg, filepath.Join(root, ".tmp")); err == nil || !strings.Contains(err.Error(), "fixture must be a regular file") {
+		t.Fatalf("symbolic link in Boolean correctness fixture returned %v", err)
+	}
 }
 
 func TestAPIBinaryListPayloadOverlayRejectsChangedSource(t *testing.T) {

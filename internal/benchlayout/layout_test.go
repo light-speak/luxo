@@ -338,6 +338,7 @@ func TestRelationAndEventBenchmarkProfilesRequireExactRoots(t *testing.T) {
 		{"pkg/semantic", "BenchmarkCollectEventEmits", "BenchmarkReachableEventEmits", "semantic-event-emits"},
 		{"pkg/semantic", "BenchmarkScopeLookup", "BenchmarkAnalyzeQueryValueScopes", "semantic-scope-lookup"},
 		{"pkg/semantic", "BenchmarkScopeLookupReadOnly", "BenchmarkAnalyzeLoopScopes", "semantic-scope-lookup"},
+		{"pkg/semantic", "BenchmarkIdentityInheritedFieldLookup", "BenchmarkAnalyzeLoopScopes", "semantic-identity-field-lookup"},
 	} {
 		if got := ProfileForBenchmark(tc.pkg, tc.root+"/nested-2"); got != tc.profile ||
 			!ValidPerformanceProfile(tc.pkg, tc.profile) || ValidPerformanceProfile("pkg/lux", tc.profile) {

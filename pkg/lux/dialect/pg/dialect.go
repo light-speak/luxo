@@ -106,7 +106,7 @@ func pgApplyDirective(base, luxoType string, directives []lux.DirectiveInfo) str
 		if hasDir(directives, "smallint") {
 			return "SMALLINT"
 		}
-	case "Float":
+	case "Float", "Decimal":
 		if hasDir(directives, "decimal") {
 			p := dirArg(directives, "decimal", "")
 			if p != "" {
