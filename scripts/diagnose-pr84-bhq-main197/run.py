@@ -1,4 +1,4 @@
-"""Compare the #84 Boolean decoder candidate against the original native B and H."""
+"""Qualify the Boolean decoder alone on the exact main after PR #198."""
 from base64 import b64decode
 import importlib.util
 import io
@@ -19,15 +19,13 @@ ROOT = INPUT.parents[1]
 OUT = ROOT / ".tmp/pr84-bhq-main197-evidence"
 CHECKOUT = ROOT / ".tmp/pr84-bhq-main197-inputs"
 HARNESS = ROOT / ".tmp/pr84-bhq-main197-harness/scripts/diagnose-pr83-amd"
-REF = "refs/heads/diagnostics/pr84-boolean-array-main197"
+REF = "refs/heads/diagnostics/pr84-boolean-array-main198"
 CONFIG = json.loads((INPUT / "manifest.json").read_bytes())
-MANIFEST_SHA = "f401ee576c58e53e417ae211fdfcc2650c91d8000d2d03b37130d6325e3e3756"
+MANIFEST_SHA = "4f9f748f08dba0d03a956f982569a37f90091c0e996c05bf52da1382b811b845"
 CANDIDATE = INPUT / "boolean-array.patch.b64"
 PATHS = ["M\t.github/workflows/diagnose-pr84-bhq-main197.yml",
-         "A\tscripts/diagnose-pr84-bhq-main197/boolean-array.patch.b64",
          "M\tscripts/diagnose-pr84-bhq-main197/manifest.json",
-         "M\tscripts/diagnose-pr84-bhq-main197/run.py",
-         "D\tscripts/diagnose-pr84-bhq-main197/test-split.patch.b64"]
+         "M\tscripts/diagnose-pr84-bhq-main197/run.py"]
 
 
 def require(ok, problem):
@@ -60,7 +58,7 @@ def select(names):
 
 def candidate_patch():
     data = b64decode(b"".join(CANDIDATE.read_bytes().split()), validate=True)
-    require(sha256(data).hexdigest() == CONFIG["C"]["patchSHA256"], "changed Boolean candidate patch")
+    require(sha256(data).hexdigest() == CONFIG["P"]["patchSHA256"], "changed Boolean candidate patch")
     return data
 
 
@@ -76,7 +74,11 @@ def check_config():
     require({name for name in collection["timed"] if "/Boolean/" in name} == booleans and
             len(collection["timed"]) == 13 and len(collection["original_timed"]) == 7 and
             set(collection["original_timed"]) <= set(collection["timed"]), "lost a Boolean or control leaf")
-    tests = CONFIG["C"]["tests"]
+    hot_cache = {"BenchmarkCacheResponseIntegrity/int/hit=true-2",
+                 "BenchmarkCacheResponseIntegrity/void/hit=true-2"}
+    require(hot_cache <= set(collection["timed"]) and CONFIG["historical"]["isolatedDoesNotClearPriorGates"],
+            "lost strict cache controls or historical scope")
+    tests = CONFIG["P"]["tests"]
     require(len(tests) == len(set(tests)) == 5 and all(re.fullmatch(r"Test\w+", name) for name in tests),
             "lost default-entry Boolean regression tests")
     for case in CONFIG["cases"].values():
@@ -148,8 +150,8 @@ def route():
 
 
 def authenticated_originals():
-    metadata = json.loads(call("gh", "api", "repos/light-speak/luxo/actions/runs/46198652699"))
-    require(metadata["head_sha"] == CONFIG["H"]["commit"] and metadata["run_attempt"] == 1 and
+    metadata = json.loads(call("gh", "api", "repos/light-speak/luxo/actions/runs/" + str(CONFIG["historical"]["failedStrictRun"])))
+    require(metadata["head_sha"] == CONFIG["historical"]["H"]["commit"] and metadata["run_attempt"] == 1 and
             metadata["status"] == "completed" and metadata["conclusion"] == "failure" and
             metadata["actor"]["login"] == "light-speak", "wrong original strict run")
     save(OUT / "original-run.json", {key: metadata[key] for key in
@@ -160,7 +162,7 @@ def authenticated_originals():
         require(not meta["expired"] and all(meta[key] == expected[key] for key in
                 ("id", "name", "digest", "size_in_bytes")) and
                 meta["workflow_run"]["id"] == expected["run"] and
-                meta["workflow_run"]["head_sha"] == CONFIG["H"]["commit"], "wrong original artifact")
+                meta["workflow_run"]["head_sha"] == CONFIG["historical"]["H"]["commit"], "wrong original artifact")
         path = OUT / (str(expected["id"]) + ".zip")
         path.write_bytes(call("gh", "api", endpoint + "/zip"))
         require(path.stat().st_size == expected["size_in_bytes"] and
@@ -168,7 +170,7 @@ def authenticated_originals():
         with ZipFile(path) as archive:
             require(archive.testzip() is None, "original CRC failure")
             revisions = archive.read("benchmark-revisions.txt").decode()
-            require(CONFIG["B"]["commit"] in revisions and CONFIG["H"]["commit"] in revisions,
+            require(CONFIG["historical"]["B"]["commit"] in revisions and CONFIG["historical"]["H"]["commit"] in revisions,
                     "original source binding changed")
             for case in CONFIG["cases"].values():
                 if case["original_artifact"] == expected["id"]:
@@ -202,41 +204,38 @@ def candidate_tree(repo, work, head):
                     ("apply", "--cached", "--binary", patch)):
         call("git", "--no-replace-objects", "-C", repo, *command, env=env)
     tree = call("git", "--no-replace-objects", "-C", repo, "write-tree", env=env).decode().strip()
-    require(tree == CONFIG["C"]["tree"] and
-            git(repo, "diff", "--no-renames", "--name-status", head, tree).splitlines() == CONFIG["C"]["changes"],
+    require(tree == CONFIG["P"]["tree"] and
+            git(repo, "diff", "--no-renames", "--name-status", head, tree).splitlines() == CONFIG["P"]["changes"],
             "wrong Boolean candidate tree or scope")
     return tree
 
 
+def verify_base(original, expected):
+    require(git(original, "rev-parse", "HEAD") == expected["commit"] and
+            git(original, "rev-parse", "HEAD^{tree}") == expected["tree"] and
+            not git(original, "status", "--porcelain"), "changed isolated main input")
+    require(not any(Path(name).name == ".gitattributes" for name in
+                    git(original, "ls-tree", "-r", "--name-only", "HEAD").splitlines()),
+            "archive attributes changed source materialization")
+
+
 def sources(go, work):
-    arms = {}
-    for role in ("B", "H"):
-        original = CHECKOUT / role
-        require(git(original, "rev-parse", "HEAD") == CONFIG[role]["commit"] and
-                git(original, "rev-parse", "HEAD^{tree}") == CONFIG[role]["tree"] and
-                not git(original, "status", "--porcelain"), "changed input " + role)
-        require(not any(Path(name).name == ".gitattributes" for name in
-                        git(original, "ls-tree", "-r", "--name-only", "HEAD").splitlines()),
-                "archive attributes changed source materialization")
-        arms[role] = work / role
-        archive_source(original, "HEAD", arms[role])
-    require(git(CHECKOUT / "H", "diff", "--name-status", CONFIG["B"]["commit"], "HEAD").splitlines() ==
-            ["M\tpkg/lux/api/trace.go", "M\tpkg/lux/api/trace_encoding_test.go"], "unexpected product scope")
-    require(git(CHECKOUT / "H", "show", "-s", "--format=%P", "HEAD").split() ==
-            [row["sha"] for row in CONFIG["H"]["parents"]], "unexpected head merge provenance")
-    arms["C"] = work / "C"
-    archive_source(CHECKOUT / "H", candidate_tree(CHECKOUT / "H", work, CONFIG["H"]["commit"]), arms["C"])
+    original = CHECKOUT / "A"
+    verify_base(original, CONFIG["A"])
+    arms = {role: work / role for role in ("A", "P")}
+    archive_source(original, "HEAD", arms["A"])
+    archive_source(original, candidate_tree(original, work, CONFIG["A"]["commit"]), arms["P"])
     for role, source in arms.items():
         for item in CONFIG["unchanged_sources"]:
             require(digest(source / item["path"]) == item["sha256_both"], "changed timed source")
         require(digest(source / "pkg/lux/api/trace_encoding_test.go") ==
-                CONFIG["B" if role == "B" else "H"]["trace_test_sha256"],
+                CONFIG["A"]["trace_test_sha256"],
                 "wrong trace test background")
-        if role == "C":
-            for path, expected in CONFIG["C"]["sources"].items():
+        if role == "P":
+            for path, expected in CONFIG["P"]["sources"].items():
                 require(digest(source / path) == expected, "changed Boolean candidate source")
         else:
-            require(digest(source / "pkg/lux/api/binary.go") == CONFIG["C"]["priorBinarySHA256"],
+            require(digest(source / "pkg/lux/api/binary.go") == CONFIG["P"]["priorBinarySHA256"],
                     "changed unchanged Boolean decoder input")
         (source / ".tmp").mkdir()
         call("sh", source / "scripts/setup-modules.sh", source, cwd=source)
@@ -256,7 +255,7 @@ def compile_case(runtime, go, tools, source, role, case, work, evidence):
     environment = dict(os.environ, PATH=str(work / "wrapper") + os.pathsep + os.environ["PATH"],
                        GOWORK=str(source / "go.work"), LUXO_WITNESS_REAL_GO=go,
                        LUXO_WITNESS_PROFILE_LOG=str(evidence))
-    command = "compile-performance-baseline" if role == "B" else "compile-performance"
+    command = "compile-performance-baseline" if role == "A" else "compile-performance"
     call(tools / "benchrun", command, source, binary_root, case["package"], case["profile"], env=environment)
     stem = case["package"].replace("/", "-")
     if case["profile"] != "default":
@@ -272,7 +271,7 @@ def compile_case(runtime, go, tools, source, role, case, work, evidence):
     return binary
 
 
-COMPARISONS = {"BH": ("B", "H"), "BC": ("B", "C"), "HC": ("H", "C")}
+COMPARISONS = {"AP": ("A", "P")}
 
 
 def plan_case(tools, case, path):
@@ -326,7 +325,7 @@ def case_result(runtime, go, tools, arms, key, work):
         path = directory / label
         cpu = runtime.CONFIG["cpu"]
         runtime.CONFIG = {**CONFIG, "cpu": cpu, "A": {"commit": CONFIG[left].get("commit", CONFIG[left]["tree"])}}
-        approval_root = arms["H"] if label == "BH" else work / "strict-unapproved"
+        approval_root = work / "strict-unapproved"
         gates = runtime.gate(tools, expected[label], approval_root, path, case["package"], case["timed"])
         report = (path / "AH-1.forward.gate.txt").read_text()
         result[label] = {"left": left, "right": right, "processes": 120, "gates": gates,
@@ -335,7 +334,7 @@ def case_result(runtime, go, tools, arms, key, work):
 
 
 def boolean_tests(raw):
-    expected = set(CONFIG["C"]["tests"])
+    expected = set(CONFIG["P"]["tests"])
     started, passed, package_passed = set(), set(), 0
     for line in raw.splitlines():
         event = json.loads(line)
@@ -358,7 +357,7 @@ def boolean_tests(raw):
 
 def test_candidate(go, source):
     env = dict(os.environ, GOWORK=str(source / "go.work"), GOFLAGS="")
-    selector = "^(" + "|".join(CONFIG["C"]["tests"]) + ")$"
+    selector = "^(" + "|".join(CONFIG["P"]["tests"]) + ")$"
     raw = OUT / "candidate-tests.jsonl"
     with raw.open("xb") as log, (OUT / "candidate-tests.stderr").open("xb") as errors:
         subprocess.run([go, "test", "-json", "-count=1", "-timeout=90s", "-run", selector, "./pkg/lux/api"],
@@ -385,19 +384,7 @@ def verify_results(results):
                     "invalid sample/gate receipt")
             require(all(code == 0 for name, code in gates.items() if name != "AH-1.forward"),
                     "a same-binary gate remains red")
-            if label == "HC":
-                require(not confirmed, "the Boolean candidate regressed H")
-            if label == "BC":
-                prior = {tuple(row) for row in case["BH"]["confirmed"] if "/Boolean/" not in row[0]}
-                require(set(map(tuple, confirmed)) <= prior,
-                        "candidate red in Boolean or a previously green control")
-
-def reproduced_original_boolean(status):
-    if status["cpu"] != CONFIG["required_cpu"]:
-        return False
-    original = {row["leaf"] for row in CONFIG["original_red_leaves"]}
-    return original <= {name for name, unit in status["results"]["collections"]["BH"]["confirmed"] if unit == "sec/op"}
-
+            require(not confirmed, "isolated main/candidate regressed a measured leaf")
 
 
 def replay(host):
@@ -413,13 +400,13 @@ def replay(host):
             preparation.mkdir()
             os.environ.update(TMPDIR=str(preparation), GOTMPDIR=str(preparation))
             arms = sources(go, work)
-            tools = runtime.build_tools(go, arms["H"], work)
+            tools = runtime.build_tools(go, arms["A"], work)
             approval = work / "strict-unapproved/scripts/benchgate"
             approval.mkdir(parents=True)
             save(approval / "approved-costs.json", {"version": 1, "approvals": []})
             for key in host["cases"]:
                 status["results"][key] = case_result(runtime, go, tools, arms, key, work)
-            status["candidate_tests"] = test_candidate(go, arms["C"])
+            status["candidate_tests"] = test_candidate(go, arms["P"])
             require(json.loads((OUT / "binding.json").read_bytes())["boot_id"] == host["boot_id"],
                     "runner rebooted before measurement")
         status["state"] = "complete"
@@ -434,7 +421,7 @@ def summarize():
     rows = json.loads(call("gh", "api", "repos/light-speak/luxo/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/artifacts?per_page=100"))["artifacts"]
     covered, boots, statuses, authenticated = set(), set(), [], []
     for slot in CONFIG["slots"]:
-        name = "pr84-boolean-array-main197-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + "-slot-" + str(slot)
+        name = "pr84-boolean-array-main198-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + "-slot-" + str(slot)
         found = [row for row in rows if row["name"] == name and not row["expired"] and
                  row["workflow_run"]["head_sha"] == os.environ["GITHUB_SHA"] and
                  row["workflow_run"]["id"] == int(os.environ["GITHUB_RUN_ID"])]
@@ -468,14 +455,13 @@ def summarize():
         statuses.append(status)
     report = {"authenticated_artifacts": authenticated, "authenticated_slots": statuses,
               "covered_cpu_routes": sorted(covered), "missing_cpu_routes": sorted(set(CONFIG["routes"]) - covered),
-              "reproduced_original_7763_slots": [row["slot"] for row in statuses if reproduced_original_boolean(row)]}
+              "historical": CONFIG["historical"], "doesNotClearHistoricalPR84": True}
     (ROOT / ".tmp").mkdir(exist_ok=True)
     save(ROOT / ".tmp/pr84-bhq-main197-summary.json", report)
     print(json.dumps(report, indent=2))
     require(CONFIG["required_cpu"] in covered, "missing exact required EPYC 7763 CPU route")
     for status in statuses:
         verify_results(status["results"])
-    require(report["reproduced_original_7763_slots"], "no matched EPYC 7763 reproduced both original Boolean rejections")
 
 
 def main():

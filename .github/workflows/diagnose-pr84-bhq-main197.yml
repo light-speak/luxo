@@ -1,8 +1,8 @@
-name: Verify PR 84 Boolean decoder on its original native CPU
+name: Qualify the independent Boolean decoder on main after PR 198
 
 on:
   push:
-    branches: [diagnostics/pr84-boolean-array-main197]
+    branches: [diagnostics/pr84-boolean-array-main198]
 
 permissions:
   actions: read
@@ -10,13 +10,13 @@ permissions:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-boolean-array-main197'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-boolean-array-main198'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 23
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4, 5, 6]
+        slot: [1, 2, 3, 4]
     env:
       GOTOOLCHAIN: local
       GOFLAGS: ''
@@ -53,21 +53,13 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
-          path: .tmp/pr84-bhq-main197-inputs/B
+          ref: e2fe99be50280007036f9048198e2bd60872d586
+          path: .tmp/pr84-bhq-main197-inputs/A
           persist-credentials: false
 
       - if: steps.route.outputs.matched == 'true'
-        uses: actions/checkout@v7
-        with:
-          ref: e79b749171ae9c93f313856ea6f9e8aee47425bb
-          path: .tmp/pr84-bhq-main197-inputs/H
-          fetch-depth: 2
-          persist-credentials: false
-
-      - if: steps.route.outputs.matched == 'true'
-        name: Replay stock B H and the Boolean decoder with original gates
-        timeout-minutes: 36
+        name: Compare exact main and isolated Boolean patch with original gates
+        timeout-minutes: 18
         env:
           RUNNER_KIND: ${{ runner.environment }}
           GH_TOKEN: ${{ github.token }}
@@ -77,14 +69,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr84-boolean-array-main197-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          name: pr84-boolean-array-main198-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
           path: .tmp/pr84-bhq-main197-evidence/
           if-no-files-found: error
           retention-days: 14
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-boolean-array-main197' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-boolean-array-main198' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -103,7 +95,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr84-boolean-array-main197-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: pr84-boolean-array-main198-summary-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/pr84-bhq-main197-summary.json
           if-no-files-found: warn
           retention-days: 14

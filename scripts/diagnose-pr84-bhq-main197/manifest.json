@@ -1,10 +1,10 @@
 {
-  "B": {
-    "commit": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+  "A": {
+    "commit": "e2fe99be50280007036f9048198e2bd60872d586",
     "trace_test_sha256": "fd9747cf063b1422c721ca86cdbf6b2a66db7f3cfeda22bfc1d4d070b6b1fc51",
-    "tree": "658ba5b1e778c8a091cef4042ed86c33e27c0041"
+    "tree": "b72508424d0fad36bf4501fdb756d9ba1b8e89a8"
   },
-  "C": {
+  "P": {
     "changes": [
       "M\tpkg/lux/api/binary.go",
       "M\tpkg/lux/api/binary_test.go"
@@ -22,24 +22,7 @@
       "TestBinaryListPreflightsElementPayload",
       "TestBinaryListPreflightKeepsItemValidation"
     ],
-    "tree": "87bb510516c3a02db7c28833757a0c876fcb3fc4"
-  },
-  "H": {
-    "commit": "e79b749171ae9c93f313856ea6f9e8aee47425bb",
-    "parents": [
-      {
-        "html_url": "https://github.com/light-speak/luxo/commit/7f1fe31db98977ace027147c82327ffe437f1eea",
-        "sha": "7f1fe31db98977ace027147c82327ffe437f1eea",
-        "url": "https://api.github.com/repos/light-speak/luxo/git/commits/7f1fe31db98977ace027147c82327ffe437f1eea"
-      },
-      {
-        "html_url": "https://github.com/light-speak/luxo/commit/92d5aa60af9924978a7a917dc8be02c5b7df8679",
-        "sha": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
-        "url": "https://api.github.com/repos/light-speak/luxo/git/commits/92d5aa60af9924978a7a917dc8be02c5b7df8679"
-      }
-    ],
-    "trace_test_sha256": "6cbd0b94dbcc1dd0e8a69f33f6030cb24a132e96aa59fbe7c4085db141bcb91e",
-    "tree": "1554948af03d3eb732b12aa309e813684bf51ccd"
+    "tree": "2ab970ca316f74745ffd93dbbc024f36c069d9e3"
   },
   "cases": {
     "collections": {
@@ -175,12 +158,45 @@
       ]
     }
   },
-  "compileProfileSHA256": "7e022a1f7a4c6de549ad015247647a2c1c97269f66d3b8bfcd23879c52b09011",
+  "compileProfileSHA256": "42fe1e97078b195f25efd2918795bbcca243e8ceb92137d2ac6b96af74eb2eba",
   "harness_revision": "5376367706e217b18a676dfe932004a0f5419a04",
   "harness_sha256": {
     "go-capture.py": "b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9",
     "manifest.json": "0c12129c702cf833c79f9e8d3269d1cfb7171d7cd54b1b6255c63a0598bc09a0",
     "run.py": "c01ed27ff3b3a361e86495611507a7f298bbda1fdbbcb9fa7144a2309e722eea"
+  },
+  "historical": {
+    "B": {
+      "commit": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+      "trace_test_sha256": "fd9747cf063b1422c721ca86cdbf6b2a66db7f3cfeda22bfc1d4d070b6b1fc51",
+      "tree": "658ba5b1e778c8a091cef4042ed86c33e27c0041"
+    },
+    "C": "87bb510516c3a02db7c28833757a0c876fcb3fc4",
+    "H": {
+      "commit": "e79b749171ae9c93f313856ea6f9e8aee47425bb",
+      "parents": [
+        {
+          "html_url": "https://github.com/light-speak/luxo/commit/7f1fe31db98977ace027147c82327ffe437f1eea",
+          "sha": "7f1fe31db98977ace027147c82327ffe437f1eea",
+          "url": "https://api.github.com/repos/light-speak/luxo/git/commits/7f1fe31db98977ace027147c82327ffe437f1eea"
+        },
+        {
+          "html_url": "https://github.com/light-speak/luxo/commit/92d5aa60af9924978a7a917dc8be02c5b7df8679",
+          "sha": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+          "url": "https://api.github.com/repos/light-speak/luxo/git/commits/92d5aa60af9924978a7a917dc8be02c5b7df8679"
+        }
+      ],
+      "trace_test_sha256": "6cbd0b94dbcc1dd0e8a69f33f6030cb24a132e96aa59fbe7c4085db141bcb91e",
+      "tree": "1554948af03d3eb732b12aa309e813684bf51ccd"
+    },
+    "diagnosticHead": "dd698b2728a9b06228e74410354eb92ee61a32f7",
+    "failedNativeArtifacts": [
+      15291303519,
+      15290979680
+    ],
+    "failedNativeRun": 46213267766,
+    "failedStrictRun": 46198652699,
+    "isolatedDoesNotClearPriorGates": true
   },
   "original_artifacts": [
     {
@@ -217,7 +233,7 @@
       "shard": 2
     }
   ],
-  "parent": "2d561ed5f9267862e54b488de6da55b14b780d7e",
+  "parent": "dd698b2728a9b06228e74410354eb92ee61a32f7",
   "required_cpu": "AMD EPYC 7763 64-Core Processor",
   "routes": {
     "AMD EPYC 7763 64-Core Processor": [
@@ -229,9 +245,7 @@
     1,
     2,
     3,
-    4,
-    5,
-    6
+    4
   ],
   "strict_attempt": 1,
   "strict_run": 46198652699,
