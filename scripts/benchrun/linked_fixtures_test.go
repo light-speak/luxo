@@ -58,7 +58,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
 			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
 			"pg-bound-query\t^BenchmarkBoundDatabaseQuery$\n" +
-			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n"},
+			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n" +
+			"pg-sql-trace\t^BenchmarkInactiveSQLTrace$|^BenchmarkSampledSQLTrace$\n"},
 		{"pkg/lux/dialect/pg", ""},
 		{"pkg/lux/queue", "queue-stream-name\t^BenchmarkQueueStreamName$\n"},
 	} {

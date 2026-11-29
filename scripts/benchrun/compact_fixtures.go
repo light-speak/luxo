@@ -29,6 +29,9 @@ const (
 	pgDurationProjectionSHA = "549c6791300094dbf71c0c220bbd6a1bd86b6d0c1e7c7b7da97b90506ae2b322"
 
 	pgDatabaseBindingProjectionSHA   = "8969f64e7d5a80f06b7bb2ab9f7900465de7e3ebcc3f09fd23a3996aad4ba862"
+	pgSQLTraceFixtureName            = "trace_test.go"
+	pgSQLTraceSourceSHA              = "c206a27d13c38ef936cba5c4303f60a7e7423006c18901629ca36da1795e7db2"
+	pgSQLTraceProjectionSHA          = "d98430ae89a21da392e789cd682dfed19282c8f046b0e6abc8ba6e1b37bdcc3a"
 	pgBoundQueryProjectionSHA        = "1a5c6700c1d3cf66b652ba4e747ddfb413bb6b6307f375758de264158799b9c3"
 	pgBoundQueryMethodsName          = "query_methods_test.go"
 	pgBoundQueryMethodsSourceSHA     = "40a0dc2975eccbe13111fca721e7443ae055be7de0221cc1ca3738c81eb4eee0"
@@ -57,7 +60,9 @@ const (
 		pgDurationFixtureName + "=" + pgBoundQueryProjectionSHA + " " + pgDurationSourceSHA + " " +
 		pgBoundQueryMethodsName + "=" + pgBoundQueryMethodsProjectionSHA + " " + pgBoundQueryMethodsSourceSHA +
 		"\n" + benchlayout.PGUniqueAssignmentsProfile + "-overlay-v1 " +
-		pgUniqueAssignmentsFixtureName + "=" + pgUniqueAssignmentsProjectionSHA + " " + pgUniqueAssignmentsSourceSHA
+		pgUniqueAssignmentsFixtureName + "=" + pgUniqueAssignmentsProjectionSHA + " " + pgUniqueAssignmentsSourceSHA +
+		"\n" + benchlayout.PGSQLTraceProfile + "-overlay-v1 " +
+		pgSQLTraceFixtureName + "=" + pgSQLTraceProjectionSHA + " " + pgSQLTraceSourceSHA
 )
 
 var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
@@ -94,6 +99,12 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 			keepLines: []benchmarkLineSpan{{1, 1}, {3, 3}, {5, 6}, {8, 10}, {14, 33}, {50, 63}}},
 		{name: pgBoundQueryMethodsName, sourceSHA: pgBoundQueryMethodsSourceSHA, projectionSHA: pgBoundQueryMethodsProjectionSHA,
 			keepLines: []benchmarkLineSpan{{1, 1}, {3, 4}, {8, 8}, {11, 11}, {13, 20}, {62, 98}}},
+	},
+	benchlayout.PGSQLTraceProfile: {
+		// Keep both original trace benchmarks, their sink, semantic guards, and source positions.
+		{name: pgSQLTraceFixtureName, sourceSHA: pgSQLTraceSourceSHA, projectionSHA: pgSQLTraceProjectionSHA,
+			keepLines: []benchmarkLineSpan{{1, 1}, {3, 3}, {5, 5}, {9, 9}, {11, 12}, {14, 14}, {16, 16},
+				{18, 38}, {121, 163}, {293, 316}}},
 	},
 	benchlayout.PGUniqueAssignmentsProfile: {
 		{name: pgUniqueAssignmentsFixtureName, sourceSHA: pgUniqueAssignmentsSourceSHA, projectionSHA: pgUniqueAssignmentsProjectionSHA,

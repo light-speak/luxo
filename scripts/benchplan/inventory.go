@@ -610,6 +610,13 @@ func verifyCompactProfileLeaves(profile string, isolated inventory) error {
 			"Decimal", "Duration", "Pointer", "Null", "NamedDuration", "List1", "List128", "ListPointer128") {
 			return fmt.Errorf("%s requires the 12 verified benchmark leaves", root)
 		}
+	case benchlayout.PGSQLTraceProfile:
+		for _, root := range []string{benchlayout.PGInactiveSQLTraceBenchmark, benchlayout.PGSampledSQLTraceBenchmark} {
+			leaves := isolated[root]
+			if _, ok := leaves[root+"-2"]; !ok || len(leaves) != 1 {
+				return errors.New("PG SQL trace profile requires both original benchmark leaves")
+			}
+		}
 	case benchlayout.PGUniqueAssignmentsProfile:
 		const root = benchlayout.PGUniqueAssignmentsBenchmark
 		builders := benchmarkCaseProduct([]string{"create", "update"}, []string{"1", "16", "128"})

@@ -41,6 +41,9 @@ func TestCompactFixturesMatchNativeProjectionsInBothArms(t *testing.T) {
 		{"pkg/lux/pg", "pg-database-binding", map[string]string{
 			"duration_bind_bench_test.go": "8969f64e7d5a80f06b7bb2ab9f7900465de7e3ebcc3f09fd23a3996aad4ba862",
 		}},
+		{"pkg/lux/pg", "pg-sql-trace", map[string]string{
+			"trace_test.go": "d98430ae89a21da392e789cd682dfed19282c8f046b0e6abc8ba6e1b37bdcc3a",
+		}},
 		{"pkg/lux/pg", "pg-bound-query", map[string]string{
 			"duration_bind_bench_test.go": "1a5c6700c1d3cf66b652ba4e747ddfb413bb6b6307f375758de264158799b9c3",
 			"query_methods_test.go":       "f52b588587f1b7ac49d8c825fc678d099384fd2025455972c8969963e137d175",
@@ -100,7 +103,7 @@ func TestPGIsolatedProfilesRequireConcreteAdapter(t *testing.T) {
 		t.Fatalf("expected a missing package error for an empty benchmark tree, got %v", err)
 	}
 	writeBenchmarkRunFixture(t, root, "pkg/lux/dialect/pg/read_only_test.go", "package pg")
-	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments", "pg-bound-query"} {
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments", "pg-bound-query", "pg-sql-trace"} {
 		t.Run(profile, func(t *testing.T) {
 			for _, command := range []string{"compile-performance", "compile-performance-baseline", "run-performance"} {
 				err := run([]string{command, root, filepath.Join(root, "bin"), "pkg/lux/pg", profile}, nil, io.Discard, io.Discard)
@@ -116,7 +119,7 @@ func TestPGIsolatedProfilesUseOnlyConcreteAdapter(t *testing.T) {
 	root := newBenchmarkRunTree(t)
 	writeBenchmarkRunFixture(t, root, "pkg/lux/dialect/pg/read_only_test.go", "package pg")
 	writeBenchmarkRunFixture(t, root, "pkg/lux/pg/adapter_test.go", "package pg")
-	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments", "pg-bound-query"} {
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments", "pg-bound-query", "pg-sql-trace"} {
 		got, err := performancePackages(root, benchlayout.PGPackage, profile)
 		if err != nil || !slices.Equal(got, []string{benchlayout.PGPackage}) {
 			t.Fatalf("%s benchmark packages = %v, %v", profile, got, err)
@@ -144,5 +147,30 @@ func TestCompactFixtureRejectsChangedFrozenPrevious(t *testing.T) {
 	_, cleanup, err := compileOverlay(root, "pkg/lux/api", false, "api-static-value-params")
 	if cleanup != nil || err == nil || !strings.Contains(err.Error(), "verified source") {
 		t.Fatalf("changed frozen previous reader accepted: %v", err)
+	}
+}
+
+func TestPGSQLTraceFixtureRejectsChangedSourceAndProjection(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("../..", benchlayout.PGPackage, pgSQLTraceFixtureName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"source", "projection"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := compactBenchmarkFixtures[benchlayout.PGSQLTraceProfile][0]
+			body := slices.Clone(source)
+			if mode == "source" {
+				body[0] = 'P'
+			} else {
+				fixture.keepLines = []benchmarkLineSpan{{1, 1}}
+			}
+			root := newBenchmarkRunTree(t)
+			path := filepath.Join(benchlayout.PGPackage, pgSQLTraceFixtureName)
+			writeBenchmarkRunFixture(t, root, path, string(body))
+			_, err := fixture.writeProjection(filepath.Join(root, path), root, projectCompactBenchmark)
+			if err == nil || !strings.Contains(err.Error(), "verified "+mode) {
+				t.Fatalf("changed SQL trace %s accepted: %v", mode, err)
+			}
+		})
 	}
 }

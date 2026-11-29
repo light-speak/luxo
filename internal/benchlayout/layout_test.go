@@ -477,3 +477,28 @@ func TestSealedCompilerProfilesRequireExactRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestPGSQLTraceProfileRequiresExactRootsAndPackage(t *testing.T) {
+	for _, root := range []string{PGInactiveSQLTraceBenchmark, PGSampledSQLTraceBenchmark} {
+		for _, name := range []string{root, root + "-2"} {
+			if got := ProfileForBenchmark(PGPackage, name); got != PGSQLTraceProfile {
+				t.Fatalf("SQL trace profile for %s = %q", name, got)
+			}
+		}
+		if ProfileForBenchmark(PGPackage, root+"Sibling") != DefaultProfile ||
+			ProfileForBenchmark("pkg/lux/dialect/pg", root) != DefaultProfile {
+			t.Fatal("SQL trace profile leaked into a sibling root or package")
+		}
+	}
+	if ProfileForBenchmark(PGPackage, "BenchmarkDurationScanTarget/days-2") != DefaultProfile ||
+		ValidPerformanceProfile("pkg/lux/dialect/pg", PGSQLTraceProfile) {
+		t.Fatal("SQL trace isolation changed the duration or dialect route")
+	}
+	want := IsolationSpec{PGSQLTraceProfile, "^BenchmarkInactiveSQLTrace$|^BenchmarkSampledSQLTrace$"}
+	for _, spec := range IsolationProfiles(PGPackage) {
+		if spec == want {
+			return
+		}
+	}
+	t.Fatal("SQL trace discovery lost an original root")
+}

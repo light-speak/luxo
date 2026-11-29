@@ -13,6 +13,9 @@ const (
 	PGDurationWriteReject        = "BenchmarkDurationWriteReject"
 	PGDatabaseBindingProfile     = "pg-database-binding"
 	PGDatabaseBindingBenchmark   = "BenchmarkDatabaseBinding"
+	PGSQLTraceProfile            = "pg-sql-trace"
+	PGInactiveSQLTraceBenchmark  = "BenchmarkInactiveSQLTrace"
+	PGSampledSQLTraceBenchmark   = "BenchmarkSampledSQLTrace"
 	PGBoundQueryProfile          = "pg-bound-query"
 	PGBoundQueryBenchmark        = "BenchmarkBoundDatabaseQuery"
 	PGUniqueAssignmentsProfile   = "pg-builder-unique-assignments"
@@ -187,6 +190,8 @@ func pgBenchmarkProfile(root string) string {
 		return PGDurationWriteRejectProfile
 	case PGDatabaseBindingBenchmark:
 		return PGDatabaseBindingProfile
+	case PGInactiveSQLTraceBenchmark, PGSampledSQLTraceBenchmark:
+		return PGSQLTraceProfile
 	case PGBoundQueryBenchmark:
 		return PGBoundQueryProfile
 	case PGUniqueAssignmentsBenchmark:
@@ -309,6 +314,7 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{PGDatabaseBindingProfile, "^" + PGDatabaseBindingBenchmark + "$"},
 			{PGBoundQueryProfile, "^" + PGBoundQueryBenchmark + "$"},
 			{PGUniqueAssignmentsProfile, "^" + PGUniqueAssignmentsBenchmark + "$"},
+			{PGSQLTraceProfile, "^" + PGInactiveSQLTraceBenchmark + "$|^" + PGSampledSQLTraceBenchmark + "$"},
 		}
 	case RPCPackage:
 		return []IsolationSpec{
