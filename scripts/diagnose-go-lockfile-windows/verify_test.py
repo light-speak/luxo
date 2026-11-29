@@ -159,6 +159,25 @@ class VerifyNativeTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     verify.bind_diagnostic(Path.cwd())
 
+    def test_requires_complete_verify_comparison_event(self):
+        events = [event for event in fixture("windows") if
+                  event.get("Test") != "TestWindowsVerifyPropagatesAbsoluteComparisonError"]
+        with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+            verify_results(jsonlines(events), "windows")
+
+    def test_requires_actual_compare_error_block(self):
+        with TemporaryDirectory(dir=TEST_TMP) as temporary:
+            coverage = Path(temporary) / "coverage.out"
+            rows = [f"{IMPORT}{PACKAGES[1]}/probe.go:1.1,2.2 1 1\n"]
+            rows += [f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} {MULTI_STATEMENT_BLOCKS.get(('filepublish.go', block), 1)} 1\n"
+                     for block in REQUIRED_PUBLICATION_BLOCKS["windows"]]
+            prefix = f"{IMPORT}{PACKAGES[0]}/access_windows.go:121.5,122.1 "
+            access = [row.rsplit(" ", 1)[0] + " 0\n" if row.startswith(prefix) else row
+                      for row in windows_access_rows()]
+            coverage.write_text("mode: set\n" + "".join(rows + access), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "required publication block not covered: access_windows.go:121"):
+                verify_coverage(coverage, "set", "windows")
+
 
 def windows_access_rows():
     return [f"{IMPORT}{PACKAGES[0]}/access_windows.go:{block} {value[0]} {int(value[1] or block in REQUIRED_WINDOWS_ACCESS_BLOCKS)}\n"

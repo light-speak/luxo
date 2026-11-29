@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "65727d3af47b35fe74c3de6b36dcf0424bb2335f"
-PATCH_SHA = "8fbd733801be78f2b278b703f806b3ac8c64fd89c0bf4cf09d9d8adc1044babe"
+TREE = "14db2b9c66d0a7a39a5ab7aa29c660278e545699"
+PATCH_SHA = "040b3530da879f8c8f9aa7b5b8f61fbdb273f31d4ea604aa729053729797f7a0"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -79,16 +79,16 @@ REQUIRED_PUBLICATION_BLOCKS = {
 }
 REQUIRED_WINDOWS_ACCESS_BLOCKS = (
     "29.3,30.1", "49.3,50.1", "89.3,89.47", "90.4,91.1", "92.3,92.80", "100.3,101.1",
-    "64.3,65.1", "109.4,110.1", "128.2,128.149",
+    "64.3,65.1", "109.4,110.1", "128.2,128.149", "121.5,122.1",
     "69.3,70.1", "134.3,135.1", "150.3,151.1", "154.3,155.1", "164.3,165.1", "168.3,169.1",
 )
 MULTI_STATEMENT_BLOCKS = {("filepublish.go", "190.3,191.17"): 2, ("filepublish.go", "211.2,212.19"): 2}
-PREVIOUS_WINDOWS_FOLLOWUP = {
-    "run": 46195517532, "attempt": 1, "job": 141135687356, "artifact": 15283880604,
-    "artifactSHA256": "d332745cd42722557b39cec7c08797f3adb8c7aaf052fdadfe16c52ea92872ef",
-    "diagnostic": "e89942df7920a215f4303a8ce489f4a141e32a12",
-    "tree": "8bd44f813ffdba2f3494941a0374950bd4f023e0",
-}
+PREVIOUS_WINDOWS_FOLLOWUP = {'artifact': 15287612412,
+ 'artifactSHA256': '5dbbbfd32893ddc51f6fd9f2f5cbd2ea5a8b465bd6155bf26d63be82dd30ac33',
+ 'attempt': 1,
+ 'diagnostic': '12232e9ff51000e5e1e55c8eb735a6feb21bcd8f',
+ 'run': 46205816180,
+ 'tree': '65727d3af47b35fe74c3de6b36dcf0424bb2335f'}
 PREVIOUS_DUAL_NATIVE = {
     "run": 46192923958, "attempt": 1, "diagnostic": "2e9937465d971accc045cdc41bd5a3f4101c8575",
     "tree": "8bd65fe2f1add03ac3d39f1041df7c48266bcfe8",
@@ -104,15 +104,22 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "e89942df7920a215f4303a8ce489f4a141e32a12"
+DIAGNOSTIC_PARENT = "12232e9ff51000e5e1e55c8eb735a6feb21bcd8f"
 DIAGNOSTIC_PATHS = (
-    ".github/workflows/diagnose-go-lockfile-windows.yml",
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
     "scripts/diagnose-go-lockfile-windows/verify_test.py",
 )
-PREVIOUS_WINDOWS_PASSED_TESTS = {'internal/filepublish': {'TestLinkNewPreservesPublishedFileOnCollision',
+PREVIOUS_WINDOWS_PASSED_TESTS = {'internal/filepublish': {'TestInspectOpenedTargetRejectsClosedHandle',
+                          'TestLinkNewPreservesPublishedFileOnCollision',
                           'TestOpenExistingRejectsDifferentIdentityAndClosedRoot',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms/absent-dacl',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms/absent-dacl/original',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms/absent-dacl/staged',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms/absolute',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms/absolute/original',
+                          'TestRegularFileWindowsAccessRejectsSnapshotForms/absolute/staged',
                           'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement',
                           'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/access-denied',
                           'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/access-mask',
@@ -134,10 +141,14 @@ PREVIOUS_WINDOWS_PASSED_TESTS = {'internal/filepublish': {'TestLinkNewPreservesP
                           'TestReplacePreservesWindowsAccessDescriptor/protected',
                           'TestReplaceReportsDestinationPathErrors',
                           'TestStageCleansUpWhenMetadataCannotBeApplied',
+                          'TestStagePreservesExplicitMode',
                           'TestStageReportsMissingDirectory',
                           'TestStageUsesRequestedDirectory',
                           'TestStageUsesRequestedDirectory/.',
                           'TestStageUsesRequestedDirectory/nested',
+                          'TestStageUsesSelectedCreateOperation',
+                          'TestWindowsAccessNormalizerPreservesNullDACL',
+                          'TestWindowsAccessReapplyRejectsMissingDACL',
                           'TestWindowsLinkTargetInheritsVolumeForRootRelativePath',
                           'TestWindowsOpenExistingRejectsNonRegularMetadata',
                           'TestWindowsReplacePreservesNativeSymlinkCycleError',
@@ -149,6 +160,9 @@ PREVIOUS_WINDOWS_PASSED_TESTS = {'internal/filepublish': {'TestLinkNewPreservesP
                           'TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/first',
                           'TestWindowsStagePreservesSourceWhenParentIsMissing',
                           'TestWindowsStageRejectsFileHandleWithoutReadControl',
+                          'TestWindowsStageRejectsInvalidNativeBasename',
+                          'TestWindowsStageRejectsInvalidNativeBasename/embedded-nul',
+                          'TestWindowsStageRejectsInvalidNativeBasename/unicode-length-limit',
                           'TestWindowsStageRejectsUnpreservedAccessMetadata',
                           'TestWindowsStageRejectsUnpreservedAccessMetadata/descriptor-mismatch',
                           'TestWindowsStageRejectsUnpreservedAccessMetadata/restore-denied'},
@@ -385,20 +399,20 @@ PREVIOUS_WINDOWS_ACCESS_PROFILE = {'100.3,101.1': [1, True],
  '124.5,125.1': [1, True],
  '128.2,128.149': [1, True],
  '132.2,133.16': [2, True],
- '134.3,135.1': [1, False],
+ '134.3,135.1': [1, True],
  '136.2,137.51': [2, True],
  '138.3,139.1': [1, True],
  '140.3,141.1': [1, True],
  '142.2,144.111': [3, True],
  '148.2,149.16': [2, True],
- '150.3,151.1': [1, False],
+ '150.3,151.1': [1, True],
  '152.2,153.16': [2, True],
- '154.3,155.1': [1, False],
+ '154.3,155.1': [1, True],
  '156.2,156.40': [1, True],
  '162.2,163.16': [2, True],
- '164.3,165.1': [1, False],
+ '164.3,165.1': [1, True],
  '166.2,167.16': [2, True],
- '168.3,169.1': [1, False],
+ '168.3,169.1': [1, True],
  '170.2,170.17': [1, True],
  '171.3,172.28': [2, True],
  '173.4,174.60': [2, True],
@@ -428,7 +442,7 @@ PREVIOUS_WINDOWS_ACCESS_PROFILE = {'100.3,101.1': [1, True],
  '62.2,63.16': [2, True],
  '64.3,65.1': [1, True],
  '66.2,68.16': [3, True],
- '69.3,70.1': [1, False],
+ '69.3,70.1': [1, True],
  '71.2,77.1': [6, True],
  '78.2,82.56': [6, True],
  '83.3,84.1': [1, True],
@@ -455,7 +469,7 @@ NEW_WINDOWS_BOUNDARY_TESTS = {'TestInspectOpenedTargetRejectsClosedHandle',
  'TestWindowsStageRejectsInvalidNativeBasename/unicode-length-limit'}
 for package, tests in PREVIOUS_WINDOWS_PASSED_TESTS.items():
     REQUIRED_TESTS["windows"][package] |= tests
-REQUIRED_TESTS["windows"][PACKAGES[0]] |= NEW_WINDOWS_BOUNDARY_TESTS
+REQUIRED_TESTS["windows"][PACKAGES[0]] |= NEW_WINDOWS_BOUNDARY_TESTS | {"TestWindowsVerifyPropagatesAbsoluteComparisonError"}
 
 
 def require(condition, problem):
