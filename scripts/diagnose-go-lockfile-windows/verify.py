@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "14db2b9c66d0a7a39a5ab7aa29c660278e545699"
-PATCH_SHA = "040b3530da879f8c8f9aa7b5b8f61fbdb273f31d4ea604aa729053729797f7a0"
+TREE = "6fd414c56a4fd059b15d50ea302079add2bfad43"
+PATCH_SHA = "19710fc62649e9b2f10dc4b99276c79a660d57dcae2c4669723ac38d6b9fbe19"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -64,6 +64,9 @@ REQUIRED_TESTS = {
             "TestWindowsReplacePreservesNativeSymlinkTargets/relative",
             "TestWindowsReplacePreservesNativeSymlinkTargets/absolute",
             "TestWindowsReplacePreservesNativeSymlinkCycleError",
+            "TestWindowsReplacePreservesInvalidDestinationError",
+            "TestWindowsResolveTargetPreservesRemovedLinkError",
+            "TestWindowsResolveTargetKeepsLinkBudgetAfterReplacement",
         },
         PACKAGES[1]: COMMON_LOCKFILE_TESTS,
     },
@@ -75,6 +78,7 @@ REQUIRED_PUBLICATION_BLOCKS = {
         "208.3,209.1", "38.4,39.1", "66.3,67.1", "120.3,121.1", "190.3,191.17",
         "194.3,194.32", "197.2,197.45", "198.3,199.1", "205.3,206.1", "211.2,212.19",
         "51.2,51.68", "51.70,51.95", "107.3,108.1", "162.3,163.1",
+        "185.4,186.1", "192.4,193.1", "200.2,200.98",
     ),
 }
 REQUIRED_WINDOWS_ACCESS_BLOCKS = (
@@ -83,12 +87,14 @@ REQUIRED_WINDOWS_ACCESS_BLOCKS = (
     "69.3,70.1", "134.3,135.1", "150.3,151.1", "154.3,155.1", "164.3,165.1", "168.3,169.1",
 )
 MULTI_STATEMENT_BLOCKS = {("filepublish.go", "190.3,191.17"): 2, ("filepublish.go", "211.2,212.19"): 2}
-PREVIOUS_WINDOWS_FOLLOWUP = {'artifact': 15287612412,
- 'artifactSHA256': '5dbbbfd32893ddc51f6fd9f2f5cbd2ea5a8b465bd6155bf26d63be82dd30ac33',
- 'attempt': 1,
- 'diagnostic': '12232e9ff51000e5e1e55c8eb735a6feb21bcd8f',
- 'run': 46205816180,
- 'tree': '65727d3af47b35fe74c3de6b36dcf0424bb2335f'}
+PREVIOUS_WINDOWS_FOLLOWUP = {
+    "artifact": 15287778634,
+    "artifactSHA256": "c17a20c0eb66f5c7075799df95a51f93fe2054945e7924f91ff3df9aa9e061e3",
+    "attempt": 1,
+    "diagnostic": "51cb08090723010239ba8800c563b6988fab269e",
+    "run": 46207989085,
+    "tree": "14db2b9c66d0a7a39a5ab7aa29c660278e545699",
+}
 PREVIOUS_DUAL_NATIVE = {
     "run": 46192923958, "attempt": 1, "diagnostic": "2e9937465d971accc045cdc41bd5a3f4101c8575",
     "tree": "8bd65fe2f1add03ac3d39f1041df7c48266bcfe8",
@@ -104,7 +110,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "12232e9ff51000e5e1e55c8eb735a6feb21bcd8f"
+DIAGNOSTIC_PARENT = "51cb08090723010239ba8800c563b6988fab269e"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -394,7 +400,7 @@ PREVIOUS_WINDOWS_ACCESS_PROFILE = {'100.3,101.1': [1, True],
  '116.4,117.1': [1, True],
  '118.3,118.21': [1, True],
  '119.4,120.18': [2, True],
- '121.5,122.1': [1, False],
+ '121.5,122.1': [1, True],
  '123.4,123.12': [1, True],
  '124.5,125.1': [1, True],
  '128.2,128.149': [1, True],
@@ -644,7 +650,7 @@ def verify_native(source, report, scratch, receipt, target):
         passed["physicalCoverage"] = physical_coverage(coverage)
         passed["previousWindowsAccessPhysicalStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values())
         passed["previousWindowsAccessCoveredStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values() if value[1])
-        passed["inputScope"] = "owned files/handles and API-created descriptor boundaries; no normal Save reachability inferred"
+        passed["inputScope"] = "owned files and handles, API-created descriptors, and resolver filesystem transitions"
     report_json(report / "passed.json", passed)
     print(f"{target} amd64 verified both packages at {TREE}.")
 

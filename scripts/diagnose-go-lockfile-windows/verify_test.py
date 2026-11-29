@@ -178,6 +178,29 @@ class VerifyNativeTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "required publication block not covered: access_windows.go:121"):
                 verify_coverage(coverage, "set", "windows")
 
+    def test_requires_native_resolver_error_events(self):
+        for test in ("TestWindowsReplacePreservesInvalidDestinationError",
+                     "TestWindowsResolveTargetPreservesRemovedLinkError",
+                     "TestWindowsResolveTargetKeepsLinkBudgetAfterReplacement"):
+            with self.subTest(test=test):
+                events = [event for event in fixture("windows") if event.get("Test") != test]
+                with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+                    verify_results(jsonlines(events), "windows")
+
+    def test_requires_native_resolver_error_blocks(self):
+        with TemporaryDirectory(dir=TEST_TMP) as temporary:
+            coverage = Path(temporary) / "coverage.out"
+            baseline = [f"{IMPORT}{PACKAGES[1]}/probe.go:1.1,2.2 1 1\n"]
+            baseline += [f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} {MULTI_STATEMENT_BLOCKS.get(('filepublish.go', block), 1)} 1\n"
+                         for block in REQUIRED_PUBLICATION_BLOCKS["windows"]]
+            for block in ("185.4,186.1", "192.4,193.1", "200.2,200.98"):
+                with self.subTest(block=block):
+                    prefix = f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} "
+                    changed = [line.rsplit(" ", 1)[0] + " 0\n" if line.startswith(prefix) else line for line in baseline]
+                    coverage.write_text("mode: set\n" + "".join(changed + windows_access_rows()), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "required publication block not covered: filepublish.go"):
+                        verify_coverage(coverage, "set", "windows")
+
 
 def windows_access_rows():
     return [f"{IMPORT}{PACKAGES[0]}/access_windows.go:{block} {value[0]} {int(value[1] or block in REQUIRED_WINDOWS_ACCESS_BLOCKS)}\n"
