@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -464,6 +465,75 @@ func (a *Analyzer) validateDirective(d *ast.Directive, ctx DirectiveContext, fie
 	if d.Name == "by" {
 		a.checkByArguments(d)
 	}
+	if d.Name == "decimal" {
+		if _, _, err := ParseDecimalDirectiveArguments(d.Args); err != nil {
+			a.addError(d.Pos, "%v", err)
+		}
+	}
+}
+
+// ParseDecimalDirectiveArguments binds and validates decimal precision and scale.
+// Zero precision means unconstrained. An omitted scale defaults to zero.
+func ParseDecimalDirectiveArguments(args []*ast.NamedArg) (precision, scale int, err error) {
+	names := [2]string{"precision", "scale"}
+	var values [2]ast.Expr
+	if len(args) > len(names) {
+		return 0, 0, fmt.Errorf("@decimal expects at most two parameters")
+	}
+	for position, arg := range args {
+		if arg == nil || arg.Value == nil {
+			return 0, 0, fmt.Errorf("missing @decimal argument")
+		}
+		switch arg.Name {
+		case "":
+		case "precision":
+			position = 0
+		case "scale":
+			position = 1
+		default:
+			return 0, 0, fmt.Errorf("unknown @decimal parameter '%s'", arg.Name)
+		}
+		if values[position] != nil {
+			return 0, 0, fmt.Errorf("duplicate @decimal parameter '%s'", names[position])
+		}
+		values[position] = arg.Value
+	}
+	return validateDecimalDirectiveArguments(values[0], values[1])
+}
+
+func validateDecimalDirectiveArguments(precisionArg, scaleArg ast.Expr) (int, int, error) {
+	if precisionArg == nil {
+		if scaleArg != nil {
+			return 0, 0, fmt.Errorf("@decimal scale requires precision")
+		}
+		return 0, 0, nil
+	}
+	precision, ok := decimalDirectiveInteger(precisionArg)
+	if !ok || precision < 1 || precision > 1000 {
+		return 0, 0, fmt.Errorf("@decimal precision must be an integer between 1 and 1000")
+	}
+	if scaleArg == nil {
+		return precision, 0, nil
+	}
+	scale, ok := decimalDirectiveInteger(scaleArg)
+	if !ok || scale < -1000 || scale > 1000 {
+		return 0, 0, fmt.Errorf("@decimal scale must be an integer between -1000 and 1000")
+	}
+	return precision, scale, nil
+}
+
+func decimalDirectiveInteger(expression ast.Expr) (int, bool) {
+	sign := 1
+	if unary, ok := expression.(*ast.UnaryExpr); ok && unary != nil && unary.Op == "-" {
+		sign = -1
+		expression = unary.Value
+	}
+	literal, ok := expression.(*ast.Literal)
+	if !ok || literal == nil || literal.Kind != token.Int {
+		return 0, false
+	}
+	value, err := strconv.ParseUint(literal.Value, 10, 16)
+	return sign * int(value), err == nil
 }
 
 func (a *Analyzer) checkByArguments(d *ast.Directive) {

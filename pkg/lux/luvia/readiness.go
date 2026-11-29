@@ -7,8 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -17,29 +15,23 @@ const (
 	maxReadinessChecks   = 8
 )
 
-// AddReadinessCheck registers a required dependency before Serve. The check
-// must honor context cancellation and return an error when the dependency is unavailable.
-func (g *Gateway) AddReadinessCheck(check func(context.Context) error) {
-	if check != nil {
-		g.readinessChecks = append(g.readinessChecks, check)
-	}
-}
-
 type readinessLifecycle interface {
 	http.Handler
 	stop()
 }
 
-func (g *Gateway) startReadiness() readinessLifecycle {
-	if len(g.readinessChecks) == 0 {
+func newReadiness(checks []func(context.Context) error) readinessLifecycle {
+	owned := make([]func(context.Context) error, 0, len(checks))
+	for _, check := range checks {
+		if check != nil {
+			owned = append(owned, check)
+		}
+	}
+	if len(owned) == 0 {
 		return &statelessReadiness{}
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
-	return &gatewayReadiness{
-		lifetime: lifetime,
-		cancel:   cancel,
-		checks:   append([]func(context.Context) error(nil), g.readinessChecks...),
-	}
+	return &gatewayReadiness{lifetime: lifetime, cancel: cancel, checks: owned}
 }
 
 type statelessReadiness struct{ stopped atomic.Bool }
@@ -58,9 +50,10 @@ type readinessCheckResult struct {
 
 // A batch owns the shared worker inputs in the pending result's allocation.
 type readinessCheckBatch struct {
-	result        readinessCheckResult
-	workerContext context.Context
-	cancel        context.CancelFunc
+	result  readinessCheckResult
+	workers sync.WaitGroup
+	next    atomic.Int64
+	cancel  context.CancelFunc
 }
 
 type gatewayReadiness struct {
@@ -98,7 +91,7 @@ func (r *gatewayReadiness) check(ctx context.Context) bool {
 	if time.Now().Before(r.expires) {
 		ready := r.ready
 		r.mu.Unlock()
-		return ready
+		return r.usableResult(ctx, ready)
 	}
 	pending := r.running
 	if pending == nil {
@@ -116,10 +109,15 @@ func (r *gatewayReadiness) check(ctx context.Context) bool {
 	// On timeout, leave the worker registered until it actually returns.
 	select {
 	case <-pending.done:
-		return pending.ready && ctx.Err() == nil && r.lifetime.Err() == nil
+		return r.usableResult(ctx, pending.ready)
 	default:
 		return false
 	}
+}
+
+// Cancellation can race with acquiring a cached or completed result.
+func (r *gatewayReadiness) usableResult(ctx context.Context, ready bool) bool {
+	return ready && ctx.Err() == nil && r.lifetime.Err() == nil
 }
 
 func (r *gatewayReadiness) startProbeLocked() *readinessCheckResult {
@@ -170,21 +168,35 @@ func (r *gatewayReadiness) probeBatch(batch *readinessCheckBatch) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	group, workerContext := errgroup.WithContext(ctx)
-	batch.workerContext = workerContext
-	group.SetLimit(maxReadinessChecks)
-	for _, probe := range r.checks {
-		if workerContext.Err() != nil {
-			break
-		}
-		group.Go(func() error {
-			if err := batch.workerContext.Err(); err != nil {
-				return err
-			}
-			return runReadinessCheck(batch.workerContext, probe, batch.cancel)
-		})
+	workerContext, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	workers := min(len(r.checks), maxReadinessChecks)
+	batch.next.Store(int64(workers))
+	batch.workers.Add(workers)
+	for index := range workers {
+		go r.runReadinessWorker(batch, workerContext, cancel, index)
 	}
-	return group.Wait() == nil && ctx.Err() == nil
+	batch.workers.Wait()
+	return workerContext.Err() == nil
+}
+
+func (r *gatewayReadiness) runReadinessWorker(
+	batch *readinessCheckBatch,
+	ctx context.Context,
+	cancel context.CancelCauseFunc,
+	index int,
+) {
+	defer batch.workers.Done()
+	for index < len(r.checks) && ctx.Err() == nil {
+		if err := runReadinessCheck(ctx, r.checks[index], batch.cancel); err != nil {
+			cancel(err)
+			return
+		}
+		if len(r.checks) <= maxReadinessChecks {
+			return
+		}
+		index = int(batch.next.Add(1) - 1)
+	}
 }
 
 var errReadinessCheckPanic = errors.New("readiness check panicked")

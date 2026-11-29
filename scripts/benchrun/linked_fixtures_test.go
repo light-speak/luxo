@@ -45,7 +45,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"codegen-relation-loader\t^BenchmarkRelationLoaderGeneration$\n" +
 			"codegen-find-read\t^BenchmarkFindRead$\ncodegen-numeric-range\t^BenchmarkNumericRangeValidation$\n"},
 		{"pkg/semantic", "semantic-event-emits\t^BenchmarkCollectEventEmits$\nsemantic-event-snapshot\t^BenchmarkEventSnapshotContract$\n" +
-			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n"},
+			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n" +
+			"semantic-identity-field-lookup\t^BenchmarkIdentityInheritedFieldLookup$\n"},
 		{"pkg/lux", "lux-short-path\t^BenchmarkStrictFilterContract$|^BenchmarkDecimalAlignment$\n"},
 		{"pkg/lux/rpc", "rpc-owned-request\t^BenchmarkLRPCOwnedRequest$\n" +
 			"rpc-deadline-classification\t^BenchmarkRPCDeadlineClassification$\n" +
@@ -57,7 +58,9 @@ func TestIsolationProfileCommand(t *testing.T) {
 		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n"},
 		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
 			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
-			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n"},
+			"pg-bound-query\t^BenchmarkBoundDatabaseQuery$\n" +
+			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n" +
+			"pg-sql-trace\t^BenchmarkInactiveSQLTrace$|^BenchmarkSampledSQLTrace$\n"},
 		{"pkg/lux/dialect/pg", ""},
 		{"pkg/lux/queue", "queue-stream-name\t^BenchmarkQueueStreamName$\n"},
 	} {
@@ -114,7 +117,7 @@ func TestLinkedOverlaysPreserveFixtureBoundaries(t *testing.T) {
 		{"pkg/lux/nats/queue", "queue-stream-name", func(t *testing.T, replace map[string]string, dir string) {
 			verifyNativePairedFixture(t, replace, dir, "nats_retry_bench_test.go", "0f0a5195bb203151b16c1ec768d139153e822c29c7143da8193de9369ac8d8e6")
 		}},
-		{benchlayout.APIPackage, benchlayout.APINonIdentityProfile, verifyAPIOverlay},
+		{benchlayout.APIPackage, benchlayout.APINonIdentityProfile, verifyAPIBinaryListPayloadOverlay},
 		{benchlayout.APIPackage, "api-request-log", verifyAPIRequestLogOverlay},
 		{benchlayout.LuxPackage, benchlayout.LuxShortPathProfile, verifyLuxShortPathOverlay},
 		{benchlayout.LuviaPackage, benchlayout.LuviaPrimaryTraceProfile, verifyLuviaOverlay},
@@ -837,6 +840,67 @@ func verifyAPIOverlay(t *testing.T, replace map[string]string, dir string) {
 		if replacement, present := replace[filepath.Join(dir, name)]; !present || replacement != "" {
 			t.Fatalf("API overlay did not omit %s", name)
 		}
+	}
+}
+
+func verifyAPIBinaryListPayloadOverlay(t *testing.T, replace map[string]string, dir string) {
+	t.Helper()
+	const (
+		fixture = "binary_payload_bench_test.go"
+		stock   = "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
+		direct  = "c6156066176bf4434082cb50189f404d513c58f09087f943b9f2e2b8aafc4325"
+	)
+	source := filepath.Join(dir, fixture)
+	projected, err := os.ReadFile(replace[source])
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(projected)) != direct {
+		t.Fatalf("API list fixture does not match the direct native witness: %v", err)
+	}
+	data, err := os.ReadFile(source)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != stock {
+		t.Fatalf("ordinary API fixture changed: %v", err)
+	}
+	if !strings.Contains(performanceProfile+"\n", "\napi-non-identity-overlay-v2 "+fixture+"="+direct+" "+stock+"\n") {
+		t.Fatal("API list projection is missing from the compilation fingerprint")
+	}
+	delete(replace, source)
+	verifyAPIOverlay(t, replace, dir)
+}
+
+func TestAPIBinaryListPayloadPerformanceBaselineUsesDirectCalls(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, cleanup, err := compileOverlay(root, benchlayout.APIPackage, true, benchlayout.APINonIdentityProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cleanup(); err != nil {
+			t.Error(err)
+		}
+	}()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overlay struct{ Replace map[string]string }
+	if err := json.Unmarshal(data, &overlay); err != nil {
+		t.Fatal(err)
+	}
+	verifyAPIBinaryListPayloadOverlay(t, overlay.Replace, filepath.Join(root, benchlayout.APIPackage))
+}
+
+func TestAPIBinaryListPayloadOverlayRejectsChangedSource(t *testing.T) {
+	root := newBenchmarkRunTree(t)
+	pkg := filepath.Join(root, benchlayout.APIPackage)
+	workspace := filepath.Join(root, ".tmp")
+	for _, name := range apiIdentityFixtures {
+		writeBenchmarkRunFixture(t, root, filepath.Join(benchlayout.APIPackage, name), "package api")
+	}
+	writeBenchmarkRunFixture(t, root, filepath.Join(benchlayout.APIPackage, "binary_payload_bench_test.go"), "package api")
+	if _, err := writeAPIBenchmarkOverlay(pkg, workspace); err == nil || !strings.Contains(err.Error(), "API binary list payload fixture: fixture does not match the verified source") {
+		t.Fatalf("changed API list fixture returned %v", err)
 	}
 }
 

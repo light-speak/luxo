@@ -22,7 +22,7 @@ type jsClient interface {
 	Publish(ctx context.Context, subject string, payload []byte) error
 	Flush(time.Duration) error
 	FlushWithContext(context.Context) error
-	serverJetStreamEnabled() bool
+	AccountInfo(context.Context) error
 }
 
 // jsStream abstracts the stream-level operations needed for Subscribe.
@@ -70,9 +70,9 @@ func (r *realJSClient) FlushWithContext(ctx context.Context) error {
 	return r.js.Conn().FlushWithContext(ctx)
 }
 
-func (r *realJSClient) serverJetStreamEnabled() bool {
-	enabled, _ := r.js.Conn().ConnectedServerJetStream()
-	return enabled
+func (r *realJSClient) AccountInfo(ctx context.Context) error {
+	_, err := r.js.AccountInfo(ctx)
+	return err
 }
 
 // realJSStream wraps jetstream.Stream to satisfy jsStream.
@@ -223,32 +223,6 @@ func (n *NATSQueue) ensureStream(ctx context.Context, queue string) (jsStream, e
 	return stream, nil
 }
 
-// CheckReady verifies the broker acknowledges the queue's connection.
-func (n *NATSQueue) CheckReady(ctx context.Context) error {
-	n.mu.Lock()
-	closed := n.closed
-	n.mu.Unlock()
-	if closed {
-		return fmt.Errorf("queue: closed")
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	return n.js.FlushWithContext(ctx)
-}
-
-// CheckDirectJetStreamReady verifies an ordinary connection to a server that
-// advertises JetStream. Use it when the queue connects directly to its managed
-// broker. The flag describes the server, while routed JetStream may be remote.
-func (n *NATSQueue) CheckDirectJetStreamReady(ctx context.Context) error {
-	if err := n.CheckReady(ctx); err != nil {
-		return err
-	}
-	if !n.js.serverJetStreamEnabled() {
-		return fmt.Errorf("queue: direct NATS server does not advertise JetStream")
-	}
-	return nil
-}
-
 // getOrCreateStream ensures the stream exists and returns the stream handle.
 // Unlike ensureStream, this always returns a usable stream (needed for Subscribe).
 func (n *NATSQueue) getOrCreateStream(ctx context.Context, queue string) (jsStream, error) {
@@ -267,6 +241,46 @@ func (n *NATSQueue) getOrCreateStream(ctx context.Context, queue string) (jsStre
 	n.streams[queue] = true
 	n.mu.Unlock()
 	return stream, nil
+}
+
+// ReadinessProbe selects a queue check once, before serving. Transport mode
+// uses the queue's existing permissions. JetStream mode also needs AccountInfo.
+func (n *NATSQueue) ReadinessProbe(jetStream string) (func(context.Context) error, error) {
+	switch jetStream {
+	case "false":
+		return n.CheckTransportReady, nil
+	case "true":
+		return n.CheckJetStreamReady, nil
+	default:
+		return nil, fmt.Errorf("JetStream readiness must be true or false")
+	}
+}
+
+// CheckTransportReady verifies that the NATS broker acknowledges the queue's
+// connection. It requires only Core NATS and does not inspect the account.
+func (n *NATSQueue) CheckTransportReady(ctx context.Context) error {
+	return n.checkReady(ctx, n.js.FlushWithContext)
+}
+
+// CheckJetStreamReady queries the account's JetStream service read-only.
+// The account must allow the JetStream account-info request and its reply.
+func (n *NATSQueue) CheckJetStreamReady(ctx context.Context) error {
+	return n.checkReady(ctx, n.js.AccountInfo)
+}
+
+func (n *NATSQueue) checkReady(ctx context.Context, probe func(context.Context) error) error {
+	n.mu.Lock()
+	closed := n.closed
+	n.mu.Unlock()
+	if closed {
+		return fmt.Errorf("queue: closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return probe(ctx)
 }
 
 // Publish sends a task to the named queue via JetStream.

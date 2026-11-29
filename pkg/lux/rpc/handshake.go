@@ -23,6 +23,13 @@ func protocolPreface() [12]byte {
 	return preface
 }
 
+// A readiness probe can distinguish an attempted exchange from a deadline
+// caught before sending the preface or after a successful reply.
+type handshakeExchangeDeadline struct{}
+
+func (handshakeExchangeDeadline) Error() string { return context.DeadlineExceeded.Error() }
+func (handshakeExchangeDeadline) Unwrap() error { return context.DeadlineExceeded }
+
 // initiateHandshake runs only for a newly dialed connection, never on pool hits.
 // Cancellation closes the connection instead of racing a deadline reset.
 func initiateHandshake(ctx context.Context, conn net.Conn, timeout time.Duration) error {
@@ -46,6 +53,9 @@ func initiateHandshake(ctx context.Context, conn net.Conn, timeout time.Duration
 	}
 	if err != nil {
 		if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
+			if contextErr == context.DeadlineExceeded {
+				return handshakeExchangeDeadline{}
+			}
 			return contextErr
 		}
 		return err

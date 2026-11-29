@@ -509,6 +509,16 @@ For explicit Go configuration, `RouterOptions.RequestLogSampleEvery` uses 100 wh
 #### NATS Task Retries and Dead Letters
 
 `queue.NATSQueue` uses JetStream, not the non-persistent Core NATS event broadcast.
+
+Generated applications, modules, and streaming gateways use `/ready` to check their
+NATS connections with the existing credentials. For a NATS queue, set
+`LUXO_NATS_JETSTREAM_READINESS=true` to also require a successful, read-only
+JetStream account-info request. Enable it for credentials allowed to publish
+`$JS.API.INFO` and receive its reply. The default queue check covers the broker
+connection. Generated Compose enables the stricter check for its managed broker.
+For an externally managed broker in Helm, explicitly set `nats.jetStreamReadiness`
+when the queue account has that permission. `/health` checks process liveness.
+
 `MaxRetries` bounds business delivery attempts. Once exhausted, subsequent deliveries
 only transfer the task to `<queue>.dlq`, including after worker restart. A failed
 DLQ creation or publication does not acknowledge the original. Transfer retries use
@@ -649,7 +659,7 @@ Luxo binds migration history and recovery state to PostgreSQL's `current_schema(
 
 For `--record-executed` or `--retry`, pause conflicting DDL from clients that do not acquire Luxo's PostgreSQL migration advisory lock. Keep it paused from the start of inspection until the action completes. The same requirement applies to direct calls to `migrate.Runner.Reconcile` with `RecordApplied` or `RetryMigration`.
 
-If a previously applied file has a mixed `DOWN` section, leave its recorded file intact and create new compensating migrations in dependency order. When a concurrent index build fails, PostgreSQL can leave an invalid index. Inspect and resolve that index before retrying. A concurrent `CREATE INDEX IF NOT EXISTS` only counts as successful if the index is valid and belongs to the intended table.
+If a previously applied file has a mixed `DOWN` section, leave its recorded file intact and create new compensating migrations in dependency order. When a concurrent index build fails, PostgreSQL can leave an invalid index. Inspect and resolve that index before retrying. A concurrent `CREATE INDEX IF NOT EXISTS` accepts an existing index only after checking its validity, table, uniqueness, and definition. The same checks apply when recording a recovered result. Luxo leaves the existing index and migration history intact if it cannot confirm a match. It cannot attest to the definition of an existing expression or partial index from PostgreSQL's reconstructed SQL alone.
 
 Standalone PostgreSQL statements and migration-history changes commit separately. An error can mean the statement returned without a confirmed success, PostgreSQL returned success but the history change remained uncommitted, or the history commit could not be confirmed. Check the affected database objects and the migration history before retrying.
 
@@ -685,17 +695,6 @@ Standalone PostgreSQL statements and migration-history changes commit separately
 - [ ] MCP Server (AI reads/writes .luxo projects natively)
 - [ ] luxo-ai (natural language → .luxo → running API)
 - [x] `luxo deploy helm` — Helm Chart generation
-
-Regenerate the Helm chart and service binaries together to use `/health` for
-liveness and `/ready` for readiness. The latter returns HTTP 503 when a required
-PostgreSQL connection, configured NATS broker connection, or LRPC listener is
-unavailable. The cluster gateway checks the LRPC handshake with each module.
-Probes share the target's connection budget and may replace an idle connection
-at the limit. A probe that cannot obtain a slot before its deadline reports
-unready.
-Modules check local dependencies so their readiness cannot depend on each other.
-Response caches still fall back to the origin. Readiness responses contain only
-a status and the service shares a probe result for up to one second.
 
 ## Contributing
 

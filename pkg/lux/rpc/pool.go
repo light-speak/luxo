@@ -112,7 +112,7 @@ func (p *Pool) Close() {
 // Receivers own each removed connection exclusively, so concurrent drains do
 // not double-close it. FIFO puts each published return within at most capacity
 // receives; a finite budget prevents ongoing returns from extending a drain.
-// Keep shutdown-only traversal out of the normal return path's stack frame.
+// Keep bounded idle traversal out of the normal return path's stack frame.
 //
 //go:noinline
 func (p *Pool) closeIdle() {

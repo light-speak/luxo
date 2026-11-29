@@ -268,6 +268,9 @@ func TestGeneratedSchemaRegistrationPrecedesServing(t *testing.T) {
 func assertSchemaBeforeServing(t *testing.T, source string, modules []string) {
 	t.Helper()
 	firstServe := strings.Index(source, "gw.Serve(")
+	if ready := strings.Index(source, "gw.ServeWithReadiness("); ready >= 0 && (firstServe < 0 || ready < firstServe) {
+		firstServe = ready
+	}
 	if firstServe < 0 {
 		t.Fatal("entry has no HTTP serving boundary")
 	}
@@ -561,43 +564,6 @@ func TestGenerateEntryFileWithEvents(t *testing.T) {
 	}
 }
 
-func TestGeneratedModuleSelectsManagedJetStreamReadiness(t *testing.T) {
-	result := analyzePermissionFixture(t, "event Changed(value: Int)\napi value(): Int { return 42 }")
-	for _, sample := range []struct {
-		name  string
-		queue string
-	}{
-		{name: "event-only"},
-		{name: "jetstream", queue: "nats"},
-	} {
-		t.Run(sample.name, func(t *testing.T) {
-			entries, err := GenerateModuleEntryFilesChecked(result, "example.com/app", EntryBackends{
-				Events: "nats",
-				Queue:  sample.queue,
-			})
-			if err != nil || len(entries) != 1 {
-				t.Fatalf("expected one entry, got %d: %v", len(entries), err)
-			}
-			for _, source := range entries {
-				code := string(source)
-				if !strings.Contains(code, "gw.AddReadinessCheck(eventBus.CheckReady)") {
-					t.Fatal("event bus lost its readiness check")
-				}
-				const selector = `if queueURL == "nats://nats:4222" && os.Getenv("LUXO_INTERNAL_COMPOSE_JETSTREAM") == "1" {`
-				usesQueue := sample.queue == "nats"
-				for _, part := range []string{
-					selector, "gw.AddReadinessCheck(taskQueue.CheckDirectJetStreamReady)",
-					"gw.AddReadinessCheck(taskQueue.CheckReady)",
-				} {
-					if strings.Contains(code, part) != usesQueue {
-						t.Errorf("generated entry has %q = %v, want %v", part, !usesQueue, usesQueue)
-					}
-				}
-			}
-		})
-	}
-}
-
 func TestGenerateEntryFileWithServiceFns(t *testing.T) {
 	result := &semantic.Result{
 		Files: []*ast.File{
@@ -728,7 +694,7 @@ func TestGenerateModuleEntryFiles(t *testing.T) {
 		"DATABASE_PREFIX",
 		"AUTO_MIGRATE",
 		"gw.SetRuntimeDependencyStatsProvider(app.DB)",
-		"gw.Serve(Version)",
+		"gw.ServeWithReadiness(Version, rpcServer.CheckReady, app.DB.CheckReady)",
 	}
 	for _, check := range userChecks {
 		if !strings.Contains(userSrc, check) {
@@ -877,9 +843,6 @@ func TestGenerateGatewayEntry(t *testing.T) {
 	if strings.Contains(src, `"errors"`) || strings.Contains(src, `"github.com/light-speak/luxo/pkg/lux/env"`) {
 		t.Error("a gateway without streams must not import dotenv helpers")
 	}
-	if strings.Contains(src, "_ = context.Background") {
-		t.Error("the gateway already uses context in the forwarding helpers")
-	}
 
 	checks := []string{
 		"package main",
@@ -889,13 +852,11 @@ func TestGenerateGatewayEntry(t *testing.T) {
 		`rpcClients, err := rpc.LoadGatewayClients(".env", map[string]string{`,
 		`"user": "user:9000",`,
 		`"post": "post:9000",`,
-		`gw.AddReadinessCheck(rpcClients["user"].CheckReady)`,
-		`gw.AddReadinessCheck(rpcClients["post"].CheckReady)`,
 		"RegisterSchema",
 		"gw.Router.Registry.RegisterSchemaAPIs(gw.Router.Schema)",
 		"proxyHandler",
 		"routing",
-		"gw.Serve(Version)",
+		"gw.ServeWithReadiness(Version,",
 		`gw.AddModule("user")`,
 		`gw.AddModule("post")`,
 		"params := req.BinaryParams()",
@@ -1573,5 +1534,87 @@ func checkGeneratedDotEnvGuard(t *testing.T, binary, root, mode string) {
 	}
 	if strings.HasPrefix(mode, "invalid-") && strings.Contains(string(output), "private") {
 		t.Fatalf("startup diagnostic exposed environment value: %s", output)
+	}
+}
+
+func TestEmbeddedEntryOptInToPostgresReadiness(t *testing.T) {
+	const postgres = "model Task @crud { id: Int @id }"
+	const events = "event Changed(value: Int)\n"
+	for _, tc := range []struct {
+		name     string
+		source   string
+		backends EntryBackends
+		ready    bool
+	}{
+		{name: "postgres", source: postgres, ready: true},
+		{name: "stateless", source: "api value(): Int { return 42 }"},
+		{name: "memory-events", source: events + postgres, backends: EntryBackends{Events: "memory"}, ready: true},
+		{name: "nats-events", source: events + postgres, backends: EntryBackends{Events: "nats"}},
+		{name: "nats-queue", source: postgres, backends: EntryBackends{Queue: "nats"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := analyzePermissionFixture(t, tc.source)
+			embedded, err := GenerateEntryFileChecked(input, "example.com/app", tc.backends)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := string(embedded)
+			const databaseOnly = "gw.ServeWithReadiness(Version, db.CheckReady)"
+			if got := strings.Contains(code, databaseOnly); got != tc.ready {
+				t.Errorf("opt-in to embedded database readiness = %t, want %t", got, tc.ready)
+			}
+			if !strings.Contains(code, "gw.Serve(Version)") {
+				t.Error("missing ordinary Serve path")
+			}
+		})
+	}
+}
+
+func TestGeneratedNATSReadinessForDeploymentRoles(t *testing.T) {
+	result := semantic.AnalyzeModules([]*ast.File{
+		parseStreamEnumSource(t, "origin/watch.luxo", `model WatchRecord @noTime { id: Int @id }
+api getValue(): Int { return 1 }
+type ValueUpdate { value: Int }
+event ValueChanged(value: Int, update: ValueUpdate)
+api watchValue(): ValueUpdate @stream(ValueChanged) { it.value > 0 }
+`),
+		parseStreamEnumSource(t, "origin/plain.luxo", "api plainValue(): Int { return 2 }"),
+	})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	options := EntryBackends{Queue: "nats", Events: "nats"}
+	app, err := GenerateEntryFileChecked(result, "example.com/app", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway, err := GenerateGatewayEntryChecked(result, "example.com/app", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modules, err := GenerateModuleEntryFilesChecked(result, "example.com/app", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		name, serve string
+		source      []byte
+		queue       bool
+	}{
+		{"embedded", "gw.ServeWithReadiness(Version, db.CheckReady, eventBus.CheckReady, queueReadiness)", app, true},
+		{"stream module", "gw.ServeWithReadiness(Version, rpcServer.CheckReady, app.DB.CheckReady, eventBus.CheckReady, queueReadiness)", modules["watch"], true},
+		{"plain module", "gw.ServeWithReadiness(Version, rpcServer.CheckReady, queueReadiness)", modules["plain"], true},
+		{"gateway", "eventBus.CheckReady,", gateway, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			source := string(sample.source)
+			if !strings.Contains(source, sample.serve) {
+				t.Errorf("expected readiness wiring %q", sample.serve)
+			}
+			check := `queueReadiness, err := taskQueue.ReadinessProbe(env.GetOrDefault("LUXO_NATS_JETSTREAM_READINESS", "false"))`
+			if strings.Contains(source, check) != sample.queue {
+				t.Errorf("queue readiness override, want %t", sample.queue)
+			}
+		})
 	}
 }

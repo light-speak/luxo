@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
@@ -134,7 +135,7 @@ func computeModelState(m *ast.ModelDecl, enums map[string]bool, dialect lux.Dial
 		}
 		col, err := buildColumnState(f, dialect)
 		if err != nil {
-			return nil, fmt.Errorf("%s: default for %s.%s: %w", f.Pos, m.Name, f.Name, err)
+			return nil, fmt.Errorf("%s: column definition for %s.%s: %w", f.Pos, m.Name, f.Name, err)
 		}
 		if col != nil {
 			ms.Columns[str.ToSnakeCase(f.Name)] = col
@@ -173,8 +174,12 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 	if f.Type.IsList {
 		cs.Type, cs.Nullable = dialect.ArrayColumnType(f.Type.Name), true
 	} else {
+		directives, err := extractDirectiveInfos(f.Directives)
+		if err != nil {
+			return nil, err
+		}
 		cs.Serial = hasDirective(f.Directives, "serial")
-		cs.Type = dialect.ColumnType(f.Type.Name, cs.Serial, extractDirectiveInfos(f.Directives))
+		cs.Type = dialect.ColumnType(f.Type.Name, cs.Serial, directives)
 		cs.Nullable = f.Type.Nullable
 		cs.PK = cs.Serial || hasDirective(f.Directives, "id")
 		cs.Unique = hasDirective(f.Directives, "unique")
@@ -261,18 +266,39 @@ func extractIndexFields(d *ast.Directive) []string {
 }
 
 // extractDirectiveInfos converts AST directives to the dialect-layer DirectiveInfo.
-func extractDirectiveInfos(directives []*ast.Directive) []lux.DirectiveInfo {
+func extractDirectiveInfos(directives []*ast.Directive) ([]lux.DirectiveInfo, error) {
 	var infos []lux.DirectiveInfo
 	for _, d := range directives {
 		info := lux.DirectiveInfo{Name: d.Name}
-		if len(d.Args) > 0 {
+		if d.Name == "decimal" {
+			precision, scale, err := semantic.ParseDecimalDirectiveArguments(d.Args)
+			if err != nil {
+				return nil, err
+			}
+			info.Arg = decimalColumnTypeArgs(precision, scale)
+		} else if len(d.Args) > 0 {
 			if lit, ok := d.Args[0].Value.(*ast.Literal); ok {
 				info.Arg = lit.Value
 			}
 		}
 		infos = append(infos, info)
 	}
-	return infos
+	return infos, nil
+}
+
+// decimalColumnTypeArgs uses the same spelling for omitted and explicit zero scale.
+func decimalColumnTypeArgs(precision, scale int) string {
+	if precision == 0 {
+		return ""
+	}
+	if scale == 0 {
+		return strconv.Itoa(precision)
+	}
+	var buffer [12]byte
+	arguments := strconv.AppendInt(buffer[:0], int64(precision), 10)
+	arguments = append(arguments, ',')
+	arguments = strconv.AppendInt(arguments, int64(scale), 10)
+	return string(arguments)
 }
 
 // DiffOp represents a single schema change operation.

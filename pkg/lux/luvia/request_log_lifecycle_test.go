@@ -26,7 +26,7 @@ func TestFailedGatewayStartupPreservesLogDrainError(t *testing.T) {
 		return nil
 	})
 	g.Router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/luvia", strings.NewReader(`{"$api":"health"}`)))
-	err := g.serve("test", nil)
+	err := g.serve("test", nil, nil)
 	if !errors.Is(err, io.ErrClosedPipe) || !strings.Contains(err.Error(), "DEPLOY_MODE") || !strings.Contains(err.Error(), "request log shutdown") {
 		t.Fatal("startup or drain error lost", err)
 	}
@@ -45,7 +45,7 @@ func TestFailedGatewayStartupDrainsRequestLogs(t *testing.T) {
 	g := NewWithOptions(api.RouterOptions{RequestLogging: true, RequestLogSampleEvery: 1, LogWriter: &out})
 	g.Router.Handle("health", func(_ context.Context, req *api.Request) error { req.Buf.AppendString("true"); return nil })
 	g.Router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/luvia", strings.NewReader(`{"$api":"health"}`)))
-	if err := g.serve("test", nil); err == nil {
+	if err := g.serve("test", nil, nil); err == nil {
 		t.Fatal("expected invalid deployment error")
 	}
 	if !strings.Contains(out.String(), "health") {

@@ -42,13 +42,16 @@ func NewNATSBus(url string) (*NATSBus, error) {
 	return &NATSBus{conn: conn}, nil
 }
 
-// CheckReady verifies the broker acknowledges this bus's connection.
+// CheckReady verifies that the broker acknowledges the bus connection.
 func (b *NATSBus) CheckReady(ctx context.Context) error {
 	b.mu.RLock()
 	closed := b.closed
 	b.mu.RUnlock()
 	if closed {
 		return coreevent.ErrBusClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()

@@ -105,6 +105,8 @@ func TestDurationFromValue(t *testing.T) {
 		{DurationValue{Valid: true, Months: 1}, 0, true},
 		{DurationValue{Valid: true, Microseconds: math.MaxInt64}, 0, true},
 		{DurationValue{Valid: true, Microseconds: math.MinInt64}, 0, true},
+		{DurationValue{Valid: true, Days: 1, Microseconds: math.MaxInt64}, 0, true},
+		{DurationValue{Valid: true, Days: -1, Microseconds: math.MinInt64}, 0, true},
 		{DurationValue{Valid: true, Days: math.MaxInt32}, 0, true},
 		{DurationValue{Valid: true, Days: math.MinInt32}, 0, true},
 		{DurationValue{Valid: true, Days: 106751992, Microseconds: math.MinInt64}, time.Duration((106751992*86400000000 - 9223372036854775808) * 1000), false},
@@ -202,6 +204,9 @@ func TestDurationPointerTargetDoesNotAllocate(t *testing.T) {
 }
 
 func FuzzDurationFromValueExactArithmetic(f *testing.F) {
+	const perDay = int64(86400000000)
+	const maxMicros = int64(math.MaxInt64 / 1000)
+	const edge = (math.MaxInt64 - maxMicros) / perDay
 	for _, seed := range []struct {
 		days   int32
 		micros int64
@@ -211,8 +216,17 @@ func FuzzDurationFromValueExactArithmetic(f *testing.F) {
 		{math.MaxInt32, math.MinInt64}, {math.MinInt32, math.MaxInt64},
 		{0, math.MaxInt64 / 1000}, {0, math.MaxInt64/1000 + 1},
 		{0, math.MinInt64 / 1000}, {0, math.MinInt64/1000 - 1},
+		// Multiplication fits but wrapped sums can look like valid durations.
+		{106751991, math.MaxInt64}, {-106751991, math.MinInt64},
 	} {
 		f.Add(seed.days, seed.micros)
+	}
+	for _, days := range []int64{edge, edge + 1} {
+		for _, result := range []int64{maxMicros - 1, maxMicros, maxMicros + 1} {
+			micros := result - days*perDay
+			f.Add(int32(days), micros)
+			f.Add(-int32(days), -micros)
+		}
 	}
 	f.Fuzz(func(t *testing.T, days int32, micros int64) {
 		// The independent oracle computes nanoseconds without intermediate overflow.

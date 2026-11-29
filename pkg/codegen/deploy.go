@@ -48,11 +48,6 @@ type composeBackends struct {
 	legacyRedis bool
 }
 
-const (
-	composeNATSURL               = "nats://nats:4222"
-	composeJetStreamReadinessEnv = "LUXO_INTERNAL_COMPOSE_JETSTREAM"
-)
-
 type composeModuleNames struct {
 	modules  []moduleInfo
 	services deploymentAliases
@@ -227,10 +222,10 @@ func writeComposeModule(b *bytes.Buffer, module moduleInfo, projectName string, 
 	b.WriteString("      APP_PORT: \"4000\"\n")
 	b.WriteString("      LUXO_PORT: \"9000\"\n")
 	if nats || backends.legacyNATS {
-		b.WriteString("      NATS_URL: " + composeNATSURL + "\n")
+		b.WriteString("      NATS_URL: nats://nats:4222\n")
 	}
 	if queueNATS {
-		b.WriteString("      " + composeJetStreamReadinessEnv + ": \"1\"\n")
+		b.WriteString("      " + natsJetStreamReadinessEnv + ": \"${" + natsJetStreamReadinessEnv + ":-true}\"\n")
 	}
 	if redis {
 		b.WriteString("      REDIS_URL: redis://redis:6379\n")
@@ -263,7 +258,7 @@ func writeComposeGateway(b *bytes.Buffer, names composeModuleNames, nats bool) {
 	b.WriteString("      APP_PORT: \"4000\"\n")
 	b.WriteString("      CORS_ORIGIN: \"${CORS_ORIGIN:-*}\"\n")
 	if nats {
-		b.WriteString("      NATS_URL: " + composeNATSURL + "\n")
+		b.WriteString("      NATS_URL: nats://nats:4222\n")
 	}
 	names.writeRPCAddresses(b, "")
 	writeComposeJWTEnvironment(b)

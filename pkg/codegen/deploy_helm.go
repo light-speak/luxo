@@ -312,6 +312,9 @@ func generateValuesYAML(modules []moduleInfo, projectName string, backends helmB
 	if backends.nats || backends.legacyEvents {
 		b.WriteString("nats:\n")
 		b.WriteString("  url: nats://nats:4222\n")
+		if backends.selection.Queue == "nats" {
+			b.WriteString("  jetStreamReadiness: false\n")
+		}
 		if backends.nats {
 			b.WriteString("  existingSecret: \"\"\n")
 		}
@@ -854,6 +857,10 @@ func generateModuleDeployment(m moduleInfo, resource, image string, backends hel
 	b.WriteString("              value: cluster\n")
 	if backends.selection.Queue == "nats" || backends.selection.Events == "nats" && m.usesEventBus() {
 		writeHelmBackendEnvironment(&b, "NATS_URL", "nats")
+	}
+	if backends.selection.Queue == "nats" {
+		b.WriteString("            - name: " + natsJetStreamReadinessEnv + "\n")
+		b.WriteString("              value: {{ .Values.nats.jetStreamReadiness | default false | quote }}\n")
 	}
 	if backends.cache && m.hasCache {
 		if backends.redis {

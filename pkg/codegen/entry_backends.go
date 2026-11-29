@@ -70,12 +70,7 @@ func writeBackendGuard(b *strings.Builder, name, selection string) {
 	if !backendEnabled(selection) {
 		selection = "none"
 	}
-	b.WriteString("\tif err := env.CheckBackend(")
-	writeEntryQuoted(b, name)
-	b.WriteString(", ")
-	writeEntryQuoted(b, selection)
-	b.WriteByte(')')
-	writeStartupRegistrationFailure(b, "backend selection")
+	writeStartupRegistration(b, "backend selection", fmt.Sprintf("env.CheckBackend(%q, %q)", name, selection))
 }
 
 func writeSelectedEventBus(b *strings.Builder, selection string) {
@@ -88,7 +83,6 @@ func writeSelectedEventBus(b *strings.Builder, selection string) {
 	writeRequiredNATSURL(b, "eventURL")
 	writeBackendInitialization(b, "eventBus", "event.NewNATSBus(eventURL)")
 	writeBackendCleanup(b, "eventBus", "event bus")
-	b.WriteString("\tgw.AddReadinessCheck(eventBus.CheckReady)\n")
 }
 
 func writeSelectedQueue(b *strings.Builder, selection string) {
@@ -101,10 +95,6 @@ func writeSelectedQueue(b *strings.Builder, selection string) {
 	} else {
 		writeRequiredNATSURL(b, "queueURL")
 		writeBackendInitialization(b, "taskQueue", "natsqueue.NewNATSQueue(queueURL, queue.DefaultConfig())")
-		// The Compose marker distinguishes its managed broker from external NATS routing.
-		fmt.Fprintf(b, "\tif queueURL == %q && os.Getenv(%q) == \"1\" {\n", composeNATSURL, composeJetStreamReadinessEnv)
-		b.WriteString("\t\tgw.AddReadinessCheck(taskQueue.CheckDirectJetStreamReady)\n")
-		b.WriteString("\t} else {\n\t\tgw.AddReadinessCheck(taskQueue.CheckReady)\n\t}\n")
 	}
 	writeBackendCleanup(b, "taskQueue", "task queue")
 }
@@ -134,5 +124,36 @@ func writeQueueBackendImports(b *strings.Builder, backend string) {
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/queue\"\n")
 	if backend == "nats" {
 		b.WriteString("\tnatsqueue \"github.com/light-speak/luxo/pkg/lux/nats/queue\"\n")
+	}
+}
+
+const natsJetStreamReadinessEnv = "LUXO_NATS_JETSTREAM_READINESS"
+
+type entryReadiness struct {
+	database  string
+	eventNATS bool
+	queueNATS bool
+}
+
+func (p entryReadiness) enabled() bool {
+	return p.database != "" || p.eventNATS || p.queueNATS
+}
+
+func (p entryReadiness) writeArguments(b *strings.Builder) {
+	if p.database != "" {
+		b.WriteString(", ")
+		b.WriteString(p.database)
+	}
+	if p.eventNATS {
+		b.WriteString(", eventBus.CheckReady")
+	}
+	if p.queueNATS {
+		b.WriteString(", queueReadiness")
+	}
+}
+
+func (p entryReadiness) writeQueueSelection(b *strings.Builder) {
+	if p.queueNATS {
+		writeBackendInitialization(b, "queueReadiness", "taskQueue.ReadinessProbe(env.GetOrDefault(\""+natsJetStreamReadinessEnv+"\", \"false\"))")
 	}
 }

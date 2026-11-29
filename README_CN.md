@@ -481,6 +481,14 @@ AppendJSON 成功必须返回合法 JSON，失败保留原始 dst 前缀并返�
 #### NATS 任务重试与死信
 
 `queue.NATSQueue` 使用 JetStream，不等同于非持久化的 Core NATS 事件广播。
+
+生成的应用、模块和流式网关通过 `/ready` 用现有凭据检查 NATS 连接。使用 NATS
+队列时，设置 `LUXO_NATS_JETSTREAM_READINESS=true` 可要求只读的 JetStream
+账户查询成功。只有允许发布 `$JS.API.INFO` 并接收回复的凭据才应启用该配置。
+队列默认探针检查 broker 连接。生成的 Compose 会为其自带的 broker 启用严格检查。
+Helm 使用外部 broker 时，请确认队列账户有上述权限，再显式启用
+`nats.jetStreamReadiness`。`/health` 检测进程存活。
+
 `MaxRetries` 限制业务处理的投递次数；耗尽后只尝试转存到 `<queue>.dlq`，
 不会因为转存失败或 worker 重启而重新执行业务 handler。转存的创建/发布失败
 不 ACK 原消息，按 `RetryDelay` 指数退避、最多间隔一分钟继续尝试；只有
@@ -614,7 +622,7 @@ PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语�
 
 使用 `--record-executed` 或 `--retry` 时，从开始检查到操作结束，须暂停其他未获取 Luxo PostgreSQL 迁移咨询锁的客户端所执行的冲突 DDL。直接调用 `migrate.Runner.Reconcile` 并指定 `RecordApplied` 或 `RetryMigration` 时，也须遵守此要求。
 
-如果已应用文件的 `DOWN` 段混用了两类语句，保留已记录文件，按依赖顺序新建补偿迁移。并发索引构建失败时，PostgreSQL 可能留下无效索引。重试前先检查并处理该索引。并发的 `CREATE INDEX IF NOT EXISTS` 只有在索引有效且属于目标表时才记为成功。
+如果已应用文件的 `DOWN` 段混用了两类语句，保留已记录文件，按依赖顺序新建补偿迁移。并发索引构建失败时，PostgreSQL 可能留下无效索引。重试前先检查并处理该索引。并发的 `CREATE INDEX IF NOT EXISTS` 遇到同名索引时，Luxo 必须核对有效性、所属表、唯一性和索引定义，才能记录成功。补记历史时执行同样的检查。无法确认匹配时，Luxo 会保留原索引和迁移历史。已有的表达式索引和部分索引无法仅凭 PostgreSQL 还原的 SQL 确认匹配。
 
 PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发生在语句成功尚未确认、语句已返回成功但历史未提交，或历史提交尚未确认三个阶段。重试前先核对受影响的数据库对象和迁移历史。保留已应用的迁移文件原样。
 
@@ -650,13 +658,6 @@ PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发
 - [ ] MCP Server（AI 直接读写 .luxo 项目）
 - [ ] luxo-ai（自然语言 → .luxo → 运行中的 API）
 - [x] `luxo deploy helm` — Helm Chart 生成
-
-请一起重新生成 Helm Chart 和服务二进制。`/health` 检测进程存活，`/ready`
-检测就绪。所需的 PostgreSQL 连接、已配置的 NATS 连接或 LRPC 监听不可用时，
-`/ready` 返回 HTTP 503。集群网关与每个模块做 LRPC 握手，探针与业务请求共用目标服务的连接配额。
-达到上限时，探针可以替换一条空闲连接，在期限内拿不到配额则报告未就绪。
-各模块只检查本地依赖，避免互相等待。响应缓存仍按原有规则回源。
-探针只返回状态，服务最多复用一秒的探测结果。
 
 ## 贡献
 

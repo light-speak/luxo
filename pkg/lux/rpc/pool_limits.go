@@ -219,6 +219,13 @@ func (p *Pool) checkReady(ctx context.Context) error {
 	}
 	conn, err := p.dialReserved(ctx)
 	if err != nil {
+		// An independent connection or preface failure can leave pre-outage
+		// sockets cached. Cancellation without a peer result preserves them.
+		contextErr := ctx.Err()
+		exchangeTimedOut := contextErr == context.DeadlineExceeded && errors.Is(err, handshakeExchangeDeadline{})
+		if !p.closed.Load() && (contextErr == nil || exchangeTimedOut) {
+			p.closeIdle()
+		}
 		return err
 	}
 	if replace {
