@@ -1,0 +1,132 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
+)
+
+type response struct {
+	header http.Header
+	body   bytes.Buffer
+	status int
+}
+
+func (w *response) Header() http.Header            { return w.header }
+func (w *response) WriteHeader(code int)           { w.status = code }
+func (w *response) Write(data []byte) (int, error) { return w.body.Write(data) }
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func binaryFixture(kind string, list bool) ([]byte, api.ParamMeta) {
+	var encoder codec.Encoder
+	encoder.WriteVarint(1)
+	encoder.WriteVarint(0)
+	encoder.WriteFieldHeader(1)
+	if list {
+		encoder.WriteVarint(128)
+		for i := range 128 {
+			encoder.WriteBool(i%2 == 0)
+		}
+	} else {
+		encoder.WriteInt(42)
+	}
+	encoder.WriteEnd()
+	return encoder.Bytes(), api.ParamMeta{Name: "value", Type: kind, IsList: list, FieldID: 1}
+}
+
+func handleTyped(request *api.Request, list bool) error {
+	if !request.BinaryMode || request.Params != nil || !request.HasParam("value") {
+		return fmt.Errorf("request did not use native parameter storage")
+	}
+	if list {
+		values, err := request.ParamBoolArray("value")
+		if err != nil || len(values) != 128 {
+			return fmt.Errorf("expected 128 Boolean values: %v", err)
+		}
+		for i, value := range values {
+			if value != (i%2 == 0) {
+				return fmt.Errorf("Boolean differs at %d", i)
+			}
+		}
+		request.Buf.B = codec.AppendSvarint(request.Buf.B, int64(len(values)))
+		return nil
+	}
+	value, err := request.ParamInt("value")
+	if err != nil || value != 42 {
+		return fmt.Errorf("unexpected typed Int %d: %v", value, err)
+	}
+	request.Buf.B = codec.AppendSvarint(request.Buf.B, value)
+	return nil
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		log.Fatal("expected disabled, enabled, slot, or boolean128")
+	}
+	mode := os.Args[1]
+	var logs bytes.Buffer
+	router := api.NewRouterWithOptions(api.RouterOptions{
+		RequestLogging: mode == "enabled", LogWriter: &logs,
+		SynchronousRequestLogs: true, RequestLogSampleEvery: 1,
+	})
+	must(router.Registry.Register("echo", 1))
+	body := []byte(`{"$api":"echo"}`)
+	var expected []byte
+	wantType := "application/json"
+	switch mode {
+	case "disabled", "enabled":
+		must(router.Registry.RegisterParams("echo", nil))
+		router.Handle("echo", func(_ context.Context, request *api.Request) error {
+			request.Buf.AppendString("42")
+			return nil
+		})
+		expected = []byte(`{"data":42}`)
+	case "slot", "boolean128":
+		list := mode == "boolean128"
+		kind := "Int"
+		expected = []byte{84}
+		wantType = "application/x-luxo"
+		if list {
+			kind, expected = "Boolean", []byte{0x80, 0x02}
+		}
+		var meta api.ParamMeta
+		body, meta = binaryFixture(kind, list)
+		must(router.Registry.RegisterParams("echo", []api.ParamMeta{meta}))
+		router.Handle("echo", func(_ context.Context, request *api.Request) error { return handleTyped(request, list) })
+	default:
+		log.Fatal("unknown fixture")
+	}
+	must(router.Prepare())
+	request, err := http.NewRequest(http.MethodPost, "/luvia", bytes.NewReader(body))
+	must(err)
+	request.Header.Set("Content-Type", "application/json")
+	if mode == "slot" || mode == "boolean128" {
+		request.Header.Set("Content-Type", "application/x-luxo")
+		request.Header.Set("X-Luxo-Mode", "binary")
+	}
+	writer := &response{header: make(http.Header)}
+	router.ServeHTTP(writer, request)
+	must(router.CloseRequestLogs(context.Background()))
+	if writer.status != http.StatusOK || writer.header.Get("Content-Type") != wantType || !bytes.Equal(writer.body.Bytes(), expected) {
+		log.Fatalf("response: status=%d body=%q wanted=%x", writer.status, writer.body.Bytes(), expected)
+	}
+	lines := strings.Count(logs.String(), "\n")
+	if mode == "enabled" && (lines != 1 || !strings.Contains(logs.String(), "echo") || !strings.Contains(logs.String(), "server=")) || mode != "enabled" && logs.Len() != 0 {
+		log.Fatal("unexpected completion log behavior")
+	}
+	must(json.NewEncoder(os.Stdout).Encode(map[string]any{"mode": mode, "status": writer.status, "bodyHex": hex.EncodeToString(writer.body.Bytes()), "logLines": lines}))
+}

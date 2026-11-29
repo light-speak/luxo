@@ -1,0 +1,107 @@
+name: Verify PR 84 legacy and live Router paths on native CPUs
+
+on:
+  push:
+    branches: [diagnostics/pr84-6975-live-layout]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-6975-live-layout'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      LC_ALL: C
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Match the exact CPU before setup
+        id: route
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr84-xeon-live/run.py --probe
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr84-bhq-main197-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/pr84-bhq-main197-inputs/B
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: e79b749171ae9c93f313856ea6f9e8aee47425bb
+          path: .tmp/pr84-bhq-main197-inputs/H
+          fetch-depth: 2
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        name: Run unchanged stock gates and ordinary Router witnesses
+        timeout-minutes: 25
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr84-xeon-live/run.py
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr84-6975-live-layout-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr84-xeon-live-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-6975-live-layout' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Authenticate every paired legacy and live route receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I -B scripts/diagnose-pr84-xeon-live/run.py --summarize
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr84-6975-live-layout-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr84-6975-live-summary.json
+          if-no-files-found: warn
+          retention-days: 14
