@@ -135,7 +135,8 @@ func verifyProfileLeaves(profile string, isolated inventory) error {
 		benchlayout.CodegenMigrationStateProfile, benchlayout.CodegenRelationLoaderProfile,
 		benchlayout.CodegenFindReadProfile, benchlayout.CodegenNumericRangeProfile:
 		return verifyCodegenProfileLeaves(profile, isolated)
-	case benchlayout.SemanticEventSnapshotProfile, benchlayout.SemanticEventEmitsProfile, benchlayout.SemanticScopeLookupProfile:
+	case benchlayout.SemanticEventSnapshotProfile, benchlayout.SemanticEventEmitsProfile,
+		benchlayout.SemanticScopeLookupProfile, benchlayout.SemanticIdentityFieldLookupProfile:
 		return verifySemanticProfileLeaves(profile, isolated)
 	case benchlayout.APILocalRouteExportProfile:
 		const root = benchlayout.APILocalRouteExportBenchmark
@@ -672,6 +673,11 @@ func verifySemanticProfileLeaves(profile string, isolated inventory) error {
 			if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 				return fmt.Errorf("scope lookup profile requires the nine verified %s leaves", root)
 			}
+		}
+	case benchlayout.SemanticIdentityFieldLookupProfile:
+		const root = benchlayout.SemanticIdentityFieldLookupBenchmark
+		if !verifiedBenchmarkLeaves(isolated[root], root, "Local/Previous", "Local/Current", "Inherited/Previous", "Inherited/Current") {
+			return errors.New("semantic identity field lookup profile requires all four verified benchmark leaves")
 		}
 	}
 	return nil

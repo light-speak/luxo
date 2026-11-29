@@ -85,6 +85,9 @@ const (
 	SemanticScopeLookupBenchmark         = "BenchmarkScopeLookup"
 	SemanticScopeLookupReadOnlyBenchmark = "BenchmarkScopeLookupReadOnly"
 
+	SemanticIdentityFieldLookupProfile   = "semantic-identity-field-lookup"
+	SemanticIdentityFieldLookupBenchmark = "BenchmarkIdentityInheritedFieldLookup"
+
 	CodegenFindReadProfile   = "codegen-find-read"
 	CodegenFindReadBenchmark = "BenchmarkFindRead"
 
@@ -209,6 +212,8 @@ func semanticBenchmarkProfile(root string) string {
 		return SemanticEventSnapshotProfile
 	case SemanticScopeLookupBenchmark, SemanticScopeLookupReadOnlyBenchmark:
 		return SemanticScopeLookupProfile
+	case SemanticIdentityFieldLookupBenchmark:
+		return SemanticIdentityFieldLookupProfile
 	default:
 		return DefaultProfile
 	}
@@ -372,6 +377,7 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{SemanticEventEmitsProfile, "^" + SemanticEventEmitsBenchmark + "$"},
 			{SemanticEventSnapshotProfile, "^" + SemanticEventSnapshotBenchmark + "$"},
 			{SemanticScopeLookupProfile, "^(" + SemanticScopeLookupBenchmark + "|" + SemanticScopeLookupReadOnlyBenchmark + ")$"},
+			{SemanticIdentityFieldLookupProfile, "^" + SemanticIdentityFieldLookupBenchmark + "$"},
 		}
 	default:
 		return nil

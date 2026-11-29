@@ -194,6 +194,41 @@ func TestScopeLookupProfileRequiresBothCompleteInventories(t *testing.T) {
 	}
 }
 
+func TestIdentityFieldLookupProfileRequiresBothCompleteInventories(t *testing.T) {
+	const pkg, profile = "pkg/semantic", "semantic-identity-field-lookup"
+	const lookup, sibling = "BenchmarkIdentityInheritedFieldLookup", "BenchmarkAnalyzeLoopScopes"
+	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
+	const first = lookup + "/Local/Previous" + measurement
+	const remaining = lookup + "/Local/Current" + measurement +
+		lookup + "/Inherited/Previous" + measurement + lookup + "/Inherited/Current" + measurement
+	const full = first + remaining
+	const unknown = lookup + "/Local/Unexpected" + measurement
+	root := benchmarkTempDir(t)
+	ordinary, isolated := root+"/ordinary.log", root+"/isolated.log"
+	args := []string{"--verify-profile-inventory", pkg, profile, ordinary, isolated}
+	for _, tc := range []struct {
+		name, ordinary, isolated string
+		valid                    bool
+	}{
+		{"complete", full, full, true},
+		{"missing isolated", full, remaining, false},
+		{"missing from both", remaining, remaining, false},
+		{"renamed in both", unknown + remaining, unknown + remaining, false},
+		{"extra in both", full + unknown, full + unknown, false},
+		{"duplicate", full, full + first, false},
+		{"extra default root", full, full + sibling + measurement, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFixture(t, ordinary, tc.ordinary+sibling+measurement+"PASS\n")
+			writeFixture(t, isolated, tc.isolated+"PASS\n")
+			if err := run(args, io.Discard); (err == nil) != tc.valid {
+				t.Fatalf("profile inventory returned %v, want valid=%t", err, tc.valid)
+			}
+		})
+	}
+	verifyPairedProfileBatches(t, root, pkg, profile, lookup, sibling, lookup+"/Inherited/Previous-2")
+}
+
 func verifyPairedProfileBatches(t *testing.T, dir, pkg, profile, root, defaultRoot, leaf string) {
 	t.Helper()
 	groups := []benchGroup{{Package: pkg, Name: root}, {Package: pkg, Name: defaultRoot}}

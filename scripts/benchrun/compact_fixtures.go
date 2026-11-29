@@ -44,6 +44,10 @@ const (
 	apiStreamSourceReleaseSourceSHA     = "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c"
 	apiStreamSourceReleaseProjectionSHA = "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62"
 
+	semanticIdentityFieldLookupFilename      = "analyzer_bench_test.go"
+	semanticIdentityFieldLookupSourceSHA     = "ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51"
+	semanticIdentityFieldLookupProjectionSHA = "3296dba49d96e77441508efa15c0bf81a40ccfbb00ab956626ff1187f1e2b032"
+
 	compactBenchmarkFingerprint = "\n" + benchlayout.APIStaticValueParamsProfile + "-overlay-v1 " +
 		staticValueFixtureName + "=" + staticValueProjectionSHA + " " + staticValueSourceSHA + " " +
 		staticRequestFixtureName + "=" + staticRequestProjectionSHA + " " + staticRequestSourceSHA + " " +
@@ -62,7 +66,9 @@ const (
 		"\n" + benchlayout.PGUniqueAssignmentsProfile + "-overlay-v1 " +
 		pgUniqueAssignmentsFixtureName + "=" + pgUniqueAssignmentsProjectionSHA + " " + pgUniqueAssignmentsSourceSHA +
 		"\n" + benchlayout.PGSQLTraceProfile + "-overlay-v1 " +
-		pgSQLTraceFixtureName + "=" + pgSQLTraceProjectionSHA + " " + pgSQLTraceSourceSHA
+		pgSQLTraceFixtureName + "=" + pgSQLTraceProjectionSHA + " " + pgSQLTraceSourceSHA +
+		"\n" + benchlayout.SemanticIdentityFieldLookupProfile + "-overlay-v1 " +
+		semanticIdentityFieldLookupFilename + "=" + semanticIdentityFieldLookupProjectionSHA + " " + semanticIdentityFieldLookupSourceSHA
 )
 
 var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
@@ -110,6 +116,10 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 		{name: pgUniqueAssignmentsFixtureName, sourceSHA: pgUniqueAssignmentsSourceSHA, projectionSHA: pgUniqueAssignmentsProjectionSHA,
 			imports:   []string{`"strconv"`, `"testing"`, `"github.com/light-speak/luxo/pkg/lux"`},
 			functions: []string{benchlayout.PGUniqueAssignmentsBenchmark, "scanCreateAssignment", "scanUpdateAssignment"}},
+	},
+	benchlayout.SemanticIdentityFieldLookupProfile: {
+		{name: semanticIdentityFieldLookupFilename, sourceSHA: semanticIdentityFieldLookupSourceSHA, projectionSHA: semanticIdentityFieldLookupProjectionSHA,
+			imports: []string{`"testing"`}, functions: []string{benchlayout.SemanticIdentityFieldLookupBenchmark, "previousIdentityFieldLookup"}},
 	},
 }
 
