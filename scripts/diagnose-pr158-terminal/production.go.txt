@@ -1,0 +1,171 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
+	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+	"github.com/light-speak/luxo/pkg/lux/jsonutil"
+	"github.com/light-speak/luxo/pkg/lux/rpc"
+	"github.com/light-speak/luxo/pkg/lux/schema"
+)
+
+const jsonObject = `{"ok":true}`
+
+type summary struct {
+	FloatBits uint64   `json:"floatBits"`
+	JSONWire  string   `json:"jsonWire"`
+	RawJSON   string   `json:"rawJSON"`
+	Models    []string `json:"models"`
+	RPCJSON   string   `json:"rpcJSON"`
+}
+
+func check(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func require(ok bool, failure string) {
+	if !ok {
+		log.Fatal(failure)
+	}
+}
+
+type response struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *response) Header() http.Header         { return w.header }
+func (w *response) WriteHeader(code int)        { w.status = code }
+func (w *response) Write(p []byte) (int, error) { return w.body.Write(p) }
+
+// The ordinary router supplies canonical fields for the JSON list and the
+// original JSON token for the public Float accessor.
+func routerJSON() string {
+	router := api.NewRouterWithOptions(api.RouterOptions{})
+	check(router.Registry.Register("echo", 1))
+	check(router.Registry.RegisterParams("echo", []api.ParamMeta{
+		{Name: "value", Type: "JSON", IsList: true, FieldID: 1},
+		{Name: "number", Type: "Float", FieldID: 2},
+	}))
+	var canonical []byte
+	router.Handle("echo", func(_ context.Context, request *api.Request) error {
+		value, err := request.ParamFloat("number")
+		if err != nil || math.Float64bits(value) != 1 {
+			return fmt.Errorf("unexpected request Float: %g (%v)", value, err)
+		}
+		canonical = bytes.Clone(request.BinaryParams())
+		request.Buf.AppendString("42")
+		return nil
+	})
+	check(router.Prepare())
+	request, err := http.NewRequest(http.MethodPost, "/luvia", strings.NewReader(`{"$id":1,"$api":"echo","value":[`+jsonObject+`],"number":5e-324}`))
+	check(err)
+	request.Header.Set("Content-Type", "application/json")
+	w := &response{header: make(http.Header)}
+	router.ServeHTTP(w, request)
+	var expected codec.Encoder
+	expected.WriteFieldHeader(1)
+	expected.WriteVarint(1)
+	expected.WriteBytes([]byte(jsonObject))
+	expected.WriteFieldHeader(2)
+	check(expected.WriteFloat(math.SmallestNonzeroFloat64))
+	expected.WriteEnd()
+	require(w.status == http.StatusOK && w.body.String() == "42" && bytes.Equal(canonical, expected.Bytes()), "JSON router output differs")
+	return hex.EncodeToString(canonical)
+}
+
+func schemaJSON() (string, []string) {
+	encoded := codec.AppendBytes(nil, []byte(jsonObject))
+	value, err := schema.BinaryScalarToJSON(nil, encoded, "JSON")
+	check(err)
+	require(string(value) == jsonObject, "raw JSON scalar differs")
+	result := []string{}
+	for _, count := range []int{2, 16} {
+		fields := make([]schema.Field, count)
+		for i := range fields {
+			fields[i] = schema.Field{ID: i + 1, Name: fmt.Sprintf("field%d", i), Type: schema.FieldInt}
+		}
+		definition := schema.New()
+		check(definition.RegisterType(&schema.TypeDecl{Name: "Payload", Fields: fields}))
+		check(definition.RegisterModel(&schema.Model{Name: "Record", Fields: fields}))
+		require(definition.LookupModel("missing") == nil, "unexpected model for missing name")
+		for _, name := range []string{"Record", "Payload"} {
+			model := definition.LookupModel(name)
+			require(model != nil && model.Name == name && len(model.Fields) == count, "lookup did not preserve metadata")
+			wire, err := definition.JSONToBinary(name, json.RawMessage(`{"field0":42}`))
+			check(err)
+			require(len(wire) != 0, "the model did not encode")
+			result = append(result, fmt.Sprintf("%d/%s/%x", count, name, wire))
+		}
+	}
+	return string(value), result
+}
+
+type errorJSON struct{}
+
+func (errorJSON) AppendJSON(dst []byte) ([]byte, error) {
+	return append(dst, jsonObject...), nil
+}
+
+func (errorJSON) AppendText(dst []byte, field string) ([]byte, bool) {
+	if field == "ok" {
+		return append(dst, "true"...), true
+	}
+	return dst, false
+}
+
+func rpcJSON() string {
+	router := api.NewRouterWithOptions(api.RouterOptions{})
+	check(router.Registry.Register("reject", 1))
+	check(router.Registry.RegisterParams("reject", nil))
+	router.Handle("reject", func(context.Context, *api.Request) error {
+		return luxerrors.New("Rejected", 422, "error.rejected").WithData(errorJSON{})
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	check(err)
+	server := rpc.NewServer(router)
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	client := rpc.NewClient(listener.Addr().String())
+	defer func() {
+		client.Close()
+		server.Close()
+		check(<-done)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = client.CallWithMaskContext(ctx, "", 1, nil, nil)
+	var remote *luxerrors.AppError
+	require(errors.As(err, &remote) && remote.Code == 422 && remote.Name == "Rejected" && remote.Data != nil, "unexpected RPC error")
+	data, err := remote.Data.AppendJSON(nil)
+	check(err)
+	require(string(data) == jsonObject, "RPC JSON data differs")
+	return string(data)
+}
+
+func main() {
+	value, err := jsonutil.ParseFloat64([]byte("5e-324"))
+	check(err)
+	bits := math.Float64bits(value)
+	require(bits == 1, "nonzero subnormal lost precision")
+	jsonWire := routerJSON()
+	raw, models := schemaJSON()
+	check(json.NewEncoder(os.Stdout).Encode(summary{bits, jsonWire, raw, models, rpcJSON()}))
+}

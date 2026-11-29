@@ -1,0 +1,35 @@
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+// This binary is linked for inspection and never executed by the diagnostic.
+// QueryRaw enters the same adapter binding path as generated batch queries.
+func main() {
+	ctx := context.Background()
+	db, err := pg.NewDB(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+	values := make([]time.Duration, 128)
+	for i := range values {
+		values[i] = time.Duration(i) * time.Microsecond
+	}
+	var arg any = values
+	if os.Getenv("DURATION_POINTER") != "" {
+		arg = &values
+	}
+	rows, err := pg.QueryRaw(ctx, db, "SELECT $1::interval[]", arg)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	defer rows.Close()
+}

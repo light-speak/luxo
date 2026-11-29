@@ -1,0 +1,649 @@
+{
+  "A": {
+    "commit": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+    "tree": "658ba5b1e778c8a091cef4042ed86c33e27c0041"
+  },
+  "H": {
+    "commit": "db23dac4014af0675c19aa4a5e90e273e020161b",
+    "tree": "bc76522322199d26b66b85362c61055db0be1319",
+    "parents": [
+      "fa8167da4d4606686e560838fb455c75bc72bc95",
+      "92d5aa60af9924978a7a917dc8be02c5b7df8679"
+    ]
+  },
+  "sourceSHA256": {
+    "go.mod": {
+      "A": "4c338424c45e5c076fc86297d61cc4db847acf2850a233016188ae1f1aa39687",
+      "H": "f7ce68164ad694b87cdbb4f3b8f9c827c7218b0a4f20bdbdff4cb3d5fea258fa"
+    },
+    "go.sum": {
+      "A": "1b169fcbace676d76ec5bf05a68474f05720916e38ca5c5bef67e5eafc724cd2",
+      "H": "21b707348c16032805ff918ff7e87ab3846366465cf962b7c5e97cbc5119ef93"
+    },
+    "pkg/codegen/compile.go": {
+      "A": "227f3b96901430520584ba4758bb9864747580593f35f23c7381e0a13100f4c9",
+      "H": "227f3b96901430520584ba4758bb9864747580593f35f23c7381e0a13100f4c9"
+    },
+    "pkg/codegen/gateway_proxy.go": {
+      "A": "909b6c991f89c8c105144c7e473ec26e3d63adc91b85e54e205ba8ba75d7ba51",
+      "H": "909b6c991f89c8c105144c7e473ec26e3d63adc91b85e54e205ba8ba75d7ba51"
+    },
+    "pkg/codegen/stream.go": {
+      "A": "dd4f7ad369cdf337bef0f7722756f469017077d6d23dcf3bf61f118169155e3e",
+      "H": "dd4f7ad369cdf337bef0f7722756f469017077d6d23dcf3bf61f118169155e3e"
+    },
+    "pkg/lux/api/async_task.go": {
+      "A": "29738adb1857a5f1a48c8053170e295f26ec605eb9f12d7da6805130cbbbaf8d",
+      "H": "29738adb1857a5f1a48c8053170e295f26ec605eb9f12d7da6805130cbbbaf8d"
+    },
+    "pkg/lux/api/async_task_bench_test.go": {
+      "A": "9368e194a05f1cb9bf70910090f7e2020d088b0cb40be0c7eab425e00c853def",
+      "H": "9368e194a05f1cb9bf70910090f7e2020d088b0cb40be0c7eab425e00c853def"
+    },
+    "pkg/lux/api/binary.go": {
+      "A": "6f52f1f9c662a9832a58a174f5212698af4ef0572e4e41ae0759e2d4988c9cbe",
+      "H": "6f52f1f9c662a9832a58a174f5212698af4ef0572e4e41ae0759e2d4988c9cbe"
+    },
+    "pkg/lux/api/binary_payload_bench_test.go": {
+      "A": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428",
+      "H": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
+    },
+    "pkg/lux/api/buf.go": {
+      "A": "a32a420f9654acbaf87d04924c532d84dffacd6f28104562412d66dd25114c1a",
+      "H": "a32a420f9654acbaf87d04924c532d84dffacd6f28104562412d66dd25114c1a"
+    },
+    "pkg/lux/api/buf_quote_test.go": {
+      "A": "f6f5f6869a72a6fd35c54b9ddff66dd341e9962d209a451cd3cc219193e274b9",
+      "H": "f6f5f6869a72a6fd35c54b9ddff66dd341e9962d209a451cd3cc219193e274b9"
+    },
+    "pkg/lux/api/json_params.go": {
+      "A": "b7303af766c6df347fcc2d6eb46f980816758adbbd767353f03f87e049054620",
+      "H": "b7303af766c6df347fcc2d6eb46f980816758adbbd767353f03f87e049054620"
+    },
+    "pkg/lux/api/json_unicode_bench_test.go": {
+      "A": "5817035db9aa72c1fee7246fd54f2839b224fa932d2ae11a01682e9fc4c51c64",
+      "H": "5817035db9aa72c1fee7246fd54f2839b224fa932d2ae11a01682e9fc4c51c64"
+    },
+    "pkg/lux/api/origin.go": {
+      "A": "6362f9f17392c608ac5faf9d0ec59a46e84b4f70566e58902b833795b4541900",
+      "H": "6362f9f17392c608ac5faf9d0ec59a46e84b4f70566e58902b833795b4541900"
+    },
+    "pkg/lux/api/request.go": {
+      "A": "5aa9eedd8b3c44f1d8d03ef9777b3a3489e1f4ca5f4d049073ec6ccdd7bafae1",
+      "H": "5aa9eedd8b3c44f1d8d03ef9777b3a3489e1f4ca5f4d049073ec6ccdd7bafae1"
+    },
+    "pkg/lux/api/request_log_async_test.go": {
+      "A": "ce47aebb7d132885536fe9eb2fb4a12b1f08d7b0d68ecc3b5f24b10b4dd720dc",
+      "H": "ce47aebb7d132885536fe9eb2fb4a12b1f08d7b0d68ecc3b5f24b10b4dd720dc"
+    },
+    "pkg/lux/api/request_text_bench_test.go": {
+      "A": "2ed059dc8ac149f4666b7e5a9323b258b360c69d1bec266554bd56706c3c62cd",
+      "H": "2ed059dc8ac149f4666b7e5a9323b258b360c69d1bec266554bd56706c3c62cd"
+    },
+    "pkg/lux/api/request_unicode_bench_test.go": {
+      "A": "19e7c0283fa89c679533f893b688eaacb345fd9bf01409017b15753759f7ddc4",
+      "H": "19e7c0283fa89c679533f893b688eaacb345fd9bf01409017b15753759f7ddc4"
+    },
+    "pkg/lux/api/request_unicode_reference_test.go": {
+      "A": "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb",
+      "H": "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb"
+    },
+    "pkg/lux/api/router.go": {
+      "A": "cd1c12633cd495e98f4b2bb55fe58a1905f2f94d6794c76d5480ebdb3f2e5cc6",
+      "H": "cd1c12633cd495e98f4b2bb55fe58a1905f2f94d6794c76d5480ebdb3f2e5cc6"
+    },
+    "pkg/lux/api/router_test.go": {
+      "A": "931955d9155acb7e92893306549cc8d8bcc246bc897c3ccb0fee4e36a3d11e42",
+      "H": "931955d9155acb7e92893306549cc8d8bcc246bc897c3ccb0fee4e36a3d11e42"
+    },
+    "pkg/lux/api/stream.go": {
+      "A": "d06a95564217fe586d247bdb7d94bb2b14f71cb95ef6585bf71dc24e5c3f4307",
+      "H": "d06a95564217fe586d247bdb7d94bb2b14f71cb95ef6585bf71dc24e5c3f4307"
+    },
+    "pkg/lux/api/stream_bench_test.go": {
+      "A": "7b25510f1e0dd365682002af9d64985a5a4700b6d1cc4b5371ca7f732517f8a7",
+      "H": "7b25510f1e0dd365682002af9d64985a5a4700b6d1cc4b5371ca7f732517f8a7"
+    },
+    "pkg/lux/api/websocket.go": {
+      "A": "38f74e7168665b73769a24d70de0021fa6126b37cfa1d5a5dc99ecc10f500648",
+      "H": "38f74e7168665b73769a24d70de0021fa6126b37cfa1d5a5dc99ecc10f500648"
+    },
+    "pkg/lux/api/websocket_upgrade_bench_test.go": {
+      "A": "1e6165b57bbe36b6c56ce3b22aa495abf471c9186ea984be59021687eda02fbb",
+      "H": "1e6165b57bbe36b6c56ce3b22aa495abf471c9186ea984be59021687eda02fbb"
+    },
+    "pkg/lux/codec/selectionmask.go": {
+      "A": "85b89c473e4f814c015d86b840d64cc995e7e41a15c4b0e7c57c7e1f4968bd17",
+      "H": "85b89c473e4f814c015d86b840d64cc995e7e41a15c4b0e7c57c7e1f4968bd17"
+    },
+    "pkg/lux/codec/wire.go": {
+      "A": "cac2dd90bdf4e61ebd4c83cbe5df5bfc31e10df9e0a5f7a2b8e9d027cff8562c",
+      "H": "cac2dd90bdf4e61ebd4c83cbe5df5bfc31e10df9e0a5f7a2b8e9d027cff8562c"
+    },
+    "pkg/lux/jsonutil/float_bench_test.go": {
+      "A": "1e641c70e81b62dbb750887b01f5c21e43f99fbb0715c22711be404e755a2d62",
+      "H": "1e641c70e81b62dbb750887b01f5c21e43f99fbb0715c22711be404e755a2d62"
+    },
+    "pkg/lux/jsonutil/jsonutil.go": {
+      "A": "0f43d22cfe8782a6b6cdc9f813805b7b3709df0905724d0ceceb715b5bb785d8",
+      "H": "0f43d22cfe8782a6b6cdc9f813805b7b3709df0905724d0ceceb715b5bb785d8"
+    },
+    "pkg/lux/jsonutil/object.go": {
+      "A": "06001981a4f4a459a0c0f8b7c9002f962dc4b060ad33b52dab5accb129e6fd13",
+      "H": "06001981a4f4a459a0c0f8b7c9002f962dc4b060ad33b52dab5accb129e6fd13"
+    },
+    "pkg/lux/jsonutil/scalar.go": {
+      "A": "06f3dc61365f90288ff703605b27fbffed8cb1ee1e7e7c4aa91b7b9af1c407d4",
+      "H": "8dc7ae6a0150c7dcaf3ab03dca8c066e0fd91b0635497af79cf4d3766d4450f4"
+    },
+    "pkg/lux/luvia/planner.go": {
+      "A": "39bb1a13d77e0355c6538469a5e96259ed85f809588699ea6778e45f5d36b66d",
+      "H": "39bb1a13d77e0355c6538469a5e96259ed85f809588699ea6778e45f5d36b66d"
+    },
+    "pkg/lux/luvia/planner_test.go": {
+      "A": "b6c167a7901aad28d8535ec431ea9f138dc21ea31a990a6c3567c7d8592d3481",
+      "H": "b6c167a7901aad28d8535ec431ea9f138dc21ea31a990a6c3567c7d8592d3481"
+    },
+    "pkg/lux/pg/bound_query.go": {
+      "A": "58aef861550545afee9d75848d366bbbf6c8a9f66bb73dcbb6b4b3c71a34fa7f",
+      "H": "58aef861550545afee9d75848d366bbbf6c8a9f66bb73dcbb6b4b3c71a34fa7f"
+    },
+    "pkg/lux/pg/db.go": {
+      "A": "8f3d3d2165644321decee6391f13671e87400e478fb0eabf5867e54c90bd1cda",
+      "H": "8f3d3d2165644321decee6391f13671e87400e478fb0eabf5867e54c90bd1cda"
+    },
+    "pkg/lux/pg/duration_bind.go": {
+      "A": "851c5d35fbc4fdce60ff46ecd83ec2f58342cbfe239601cb1e163bd98aa750d3",
+      "H": "851c5d35fbc4fdce60ff46ecd83ec2f58342cbfe239601cb1e163bd98aa750d3"
+    },
+    "pkg/lux/pg/duration_bind_bench_test.go": {
+      "A": "7031d417acd72838433daa1d1d19dcd920e602af5a84153521516e54b3fbb810",
+      "H": "7031d417acd72838433daa1d1d19dcd920e602af5a84153521516e54b3fbb810"
+    },
+    "pkg/lux/pg/go.mod": {
+      "A": "7d302fa247c23daa430f03597a63363022c5471587b98be2434b51f9adc5714f",
+      "H": "3c076eb53a586adb0c1655731aaafacdaacd384673a3069a8ec40c66bb57e3a7"
+    },
+    "pkg/lux/pg/go.sum": {
+      "A": "e9e0bafb20d663f044f8c8b4bd00bcb4818cf87564cff7812cc5c028aa3e21e8",
+      "H": "cc95b36a6b737124f1692797ec4dbd48637a1ad0731935d3c0b8f103d04b96c2"
+    },
+    "pkg/lux/pg/query_methods_test.go": {
+      "A": "40a0dc2975eccbe13111fca721e7443ae055be7de0221cc1ca3738c81eb4eee0",
+      "H": "40a0dc2975eccbe13111fca721e7443ae055be7de0221cc1ca3738c81eb4eee0"
+    },
+    "pkg/lux/rpc/error.go": {
+      "A": "416e9bf3699fbeca112743bfce593e609e7b0ccec4648b2f6ed17a05262935db",
+      "H": "416e9bf3699fbeca112743bfce593e609e7b0ccec4648b2f6ed17a05262935db"
+    },
+    "pkg/lux/rpc/error_data.go": {
+      "A": "b1a04d5c86a88e52cbafff156e72548834cf7a4ac13915f30f55f10232415b07",
+      "H": "b1a04d5c86a88e52cbafff156e72548834cf7a4ac13915f30f55f10232415b07"
+    },
+    "pkg/lux/rpc/error_data_bench_test.go": {
+      "A": "cf9bc86385b1c6d292d28d797e19ca9a6a9240f47b3597d1c402a3d481d53c12",
+      "H": "cf9bc86385b1c6d292d28d797e19ca9a6a9240f47b3597d1c402a3d481d53c12"
+    },
+    "pkg/lux/rpc/error_data_reuse_reference_test.go": {
+      "A": "8782748e80341a1de316b259327e502a79721eda913989e9d33982583aa5b390",
+      "H": "8782748e80341a1de316b259327e502a79721eda913989e9d33982583aa5b390"
+    },
+    "pkg/lux/schema/convert.go": {
+      "A": "bbaf7b4ed6a26e2926a06a90afd07730bb65674b0bb3f8b72a4edbf21ac896eb",
+      "H": "bbaf7b4ed6a26e2926a06a90afd07730bb65674b0bb3f8b72a4edbf21ac896eb"
+    },
+    "pkg/lux/schema/convert_json_bench_test.go": {
+      "A": "1fcb4baf91d48eedd35fa4fc01e048ecbe65c41e61fe9510def51ccbac8999e5",
+      "H": "1fcb4baf91d48eedd35fa4fc01e048ecbe65c41e61fe9510def51ccbac8999e5"
+    },
+    "pkg/lux/schema/convert_json_reference_test.go": {
+      "A": "47b7d8635a826b6de504dd77025d892c2400e70a6d1f3dcb55fc4d5c1c9ad8a2",
+      "H": "47b7d8635a826b6de504dd77025d892c2400e70a6d1f3dcb55fc4d5c1c9ad8a2"
+    },
+    "pkg/lux/schema/json_encode.go": {
+      "A": "0e862be36c6ef9029cf0af5747ba9aa41c2fdea5ad15e9f50faff67b57a1dd3a",
+      "H": "0e862be36c6ef9029cf0af5747ba9aa41c2fdea5ad15e9f50faff67b57a1dd3a"
+    },
+    "pkg/lux/schema/runtime.go": {
+      "A": "9b6ee3d3623f0f06ed600ea55126a6f10fdc138062025d5e16d13f7e6b061d47",
+      "H": "9b6ee3d3623f0f06ed600ea55126a6f10fdc138062025d5e16d13f7e6b061d47"
+    },
+    "pkg/lux/schema/runtime_bench_test.go": {
+      "A": "d3587ee46fd381a4e6ad83cd8388f90a322622414575d5f7d7b586e2f25efb07",
+      "H": "d3587ee46fd381a4e6ad83cd8388f90a322622414575d5f7d7b586e2f25efb07"
+    },
+    "scripts/benchrun/linked_fixtures.go": {
+      "A": "e8a38bc7f2c3da14086af08fa8661f625ffe705f74ef6dc520aae1e3954ee89b",
+      "H": "e8a38bc7f2c3da14086af08fa8661f625ffe705f74ef6dc520aae1e3954ee89b"
+    }
+  },
+  "profileSHA256": "7e022a1f7a4c6de549ad015247647a2c1c97269f66d3b8bfcd23879c52b09011",
+  "formalRun": [
+    46201839494,
+    1
+  ],
+  "formalProofSHA256": "39ac0b0b19f3df1dfe245202369cc129fab5246b54ca7794c064630c7c51093e",
+  "originalArtifacts": {
+    "03": {
+      "id": 15287039966,
+      "job": 141157375334,
+      "digest": "sha256:7717be2fc22863d430453c1518ec3184f21981e1869cd8ec397a59b738bb2c05",
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+    },
+    "04": {
+      "id": 15287377321,
+      "job": 141157375291,
+      "digest": "sha256:3f26dbb4145e442c3a3fddbfd7696d2f5cc388b1f06d57bf68a5436f0988f382",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "05": {
+      "id": 15287457083,
+      "job": 141157375300,
+      "digest": "sha256:cc9a97f07936bc98d6eb89b32c95bfdb5ba6facbef6fa0b509e96aefc31fe10f",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "06": {
+      "id": 15288185407,
+      "job": 141157375546,
+      "digest": "sha256:125eb3bfefd00693102834fa2642faaee6c52f765c6215a28ea9678247e40719",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "07": {
+      "id": 15288045120,
+      "job": 141157375344,
+      "digest": "sha256:c5005a04efd514565848f1d67af0dbd34bb8c188c0a0bfbb5928f8f9ee728544",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "08": {
+      "id": 15286394112,
+      "job": 141157375296,
+      "digest": "sha256:2da0f91bed145b76407a74914e9183265a4c455f94ead19bf04e64c2dd84789c",
+      "cpu": "AMD EPYC 9V74 80-Core Processor"
+    },
+    "09": {
+      "id": 15287081543,
+      "job": 141157375249,
+      "digest": "sha256:2e5e3e50eca5c3f1a7c35527189238cd3e749a58eb544e56bc571d06c29ce48c",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "10": {
+      "id": 15286947413,
+      "job": 141157375319,
+      "digest": "sha256:c213e5cad5953397bd948ceef2dc07bdd09d073a6f3ec2bafd9268654eacb24c",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "11": {
+      "id": 15286668840,
+      "job": 141157375274,
+      "digest": "sha256:c5f458d62d60044b5eaf3b92c5793f7e1ee29b9c2980c4f1aafe55cb0393089b",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "12": {
+      "id": 15287366361,
+      "job": 141157375257,
+      "digest": "sha256:2317de93b9419947a8c60ce9100613745275e84f0295926ce7bb938e6a31999d",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    },
+    "14": {
+      "id": 15286808578,
+      "job": 141157375318,
+      "digest": "sha256:367fc4caee987cb55f8f2563a88bc106f587082e993437088a50a21f22b0b67a",
+      "cpu": "AMD EPYC 7763 64-Core Processor"
+    },
+    "15": {
+      "id": 15287731275,
+      "job": 141157375336,
+      "digest": "sha256:8d7045dd1e327404307c8ef97b3eaa749079e10489773ee9569b13d6a616cfb0",
+      "cpu": "Intel(R) Xeon(R) 6975P-C"
+    }
+  },
+  "fileSHA256": {
+    "query.go.txt": "de798ac8b2c9a2731fb045637e9772a0f8daed877cd5eeec09000ed22a4b00a2",
+    "production.go.txt": "27efae498ce42f3908428af9e2707a99b6d1546606b81de243c82c0305c15f9c"
+  },
+  "openPG": [
+    "github.com/light-speak/luxo/pkg/lux/pg/BoundDatabaseQuery/List128-2",
+    "github.com/light-speak/luxo/pkg/lux/pg/BoundDatabaseQuery/ListPointer128-2"
+  ],
+  "PG": {
+    "B": "3e019b450d26774c90db27675c1f82be44521273",
+    "H": "d031eb8b4d1dcc1cb0ae46233896ff33f4566031"
+  },
+  "routes": {
+    "xeon6975p-c": {
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "cases": [
+        {
+          "package": "pkg/lux/api",
+          "profile": "api-non-identity",
+          "inventory": [
+            "BenchmarkAsyncTaskExecution-2",
+            "BenchmarkJSONQuoteInvalidCandidate/first1024/manual-strict-2",
+            "BenchmarkJSONQuoteInvalidCandidate/first1024/stdlib-2",
+            "BenchmarkJSONQuoteInvalidCandidate/first16/manual-strict-2",
+            "BenchmarkJSONQuoteInvalidCandidate/first16/stdlib-2",
+            "BenchmarkJSONQuoteInvalidCandidate/last1024/manual-strict-2",
+            "BenchmarkJSONQuoteInvalidCandidate/last1024/stdlib-2",
+            "BenchmarkJSONQuoteInvalidCandidate/last16/manual-strict-2",
+            "BenchmarkJSONQuoteInvalidCandidate/last16/stdlib-2",
+            "BenchmarkRawJSONArrayPool/empty/canonical-2",
+            "BenchmarkRawJSONArrayPool/empty/encode-2",
+            "BenchmarkRawJSONArrayPool/escaped128/canonical-2",
+            "BenchmarkRawJSONArrayPool/escaped128/encode-2",
+            "BenchmarkRawJSONArrayPool/integer/canonical-2",
+            "BenchmarkRawJSONArrayPool/integer/encode-2",
+            "BenchmarkRawJSONArrayPool/list128/canonical-2",
+            "BenchmarkRawJSONArrayPool/list128/encode-2",
+            "BenchmarkRawJSONArrayPool/nested100/canonical-2",
+            "BenchmarkRawJSONArrayPool/nested100/encode-2",
+            "BenchmarkRawJSONArrayPool/nested128/canonical-2",
+            "BenchmarkRawJSONArrayPool/nested128/encode-2",
+            "BenchmarkRawJSONArrayPool/object/canonical-2",
+            "BenchmarkRawJSONArrayPool/object/encode-2",
+            "BenchmarkRawJSONArrayPool/precision/canonical-2",
+            "BenchmarkRawJSONArrayPool/precision/encode-2",
+            "BenchmarkRawJSONArrayPool/unicode72KB/canonical-2",
+            "BenchmarkRawJSONArrayPool/unicode72KB/encode-2",
+            "BenchmarkSchemaQueryCheck/\"\"/guard=false-2",
+            "BenchmarkSchemaQueryCheck/\"\"/guard=true-2",
+            "BenchmarkSchemaQueryCheck/\"$schema\"/guard=false-2",
+            "BenchmarkSchemaQueryCheck/\"$schema\"/guard=true-2",
+            "BenchmarkSchemaQueryCheck/\"x=1\"/guard=false-2",
+            "BenchmarkSchemaQueryCheck/\"x=1\"/guard=true-2",
+            "BenchmarkStreamParamsLookupFloat/integer-control-2",
+            "BenchmarkStreamParamsLookupFloat/maximum-2",
+            "BenchmarkStreamParamsLookupFloat/ordinary-2",
+            "BenchmarkStreamParamsLookupFloat/subnormal-2",
+            "BenchmarkWSJSONEnvelopeUnicode/ascii1024/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/ascii1024/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/ascii16/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/ascii16/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/escaped/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/escaped/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/nested/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/nested/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/subscribe/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/subscribe/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/unicode1026/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/unicode1026/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/unicode24/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/unicode24/strict-2",
+            "BenchmarkWSJSONEnvelopeUnicode/unicode72000/before-2",
+            "BenchmarkWSJSONEnvelopeUnicode/unicode72000/strict-2",
+            "BenchmarkWSTextBoundaryScan/ascii1024-2",
+            "BenchmarkWSTextBoundaryScan/ascii16-2",
+            "BenchmarkWSTextBoundaryScan/unicode1026-2",
+            "BenchmarkWSTextBoundaryScan/unicode24-2",
+            "BenchmarkWSTextBoundaryScan/unicode72000-2"
+          ],
+          "timed": [
+            "BenchmarkAsyncTaskExecution-2",
+            "BenchmarkJSONQuoteInvalidCandidate/first1024/manual-strict-2",
+            "BenchmarkJSONQuoteInvalidCandidate/first16/manual-strict-2",
+            "BenchmarkRawJSONArrayPool/object/encode-2",
+            "BenchmarkSchemaQueryCheck/\"\"/guard=true-2",
+            "BenchmarkStreamParamsLookupFloat/integer-control-2",
+            "BenchmarkWSJSONEnvelopeUnicode/ascii1024/before-2",
+            "BenchmarkWSTextBoundaryScan/ascii16-2"
+          ]
+        },
+        {
+          "package": "pkg/lux/api",
+          "profile": "api-request-log",
+          "inventory": [
+            "BenchmarkRequestLogBoundary/disabled-2",
+            "BenchmarkRequestLogBoundary/full-2",
+            "BenchmarkRequestLogBoundary/synchronous-2",
+            "BenchmarkRequestLogBoundary/unsampled-2"
+          ],
+          "timed": [
+            "BenchmarkRequestLogBoundary/disabled-2"
+          ]
+        },
+        {
+          "package": "pkg/lux/jsonutil",
+          "profile": "default",
+          "inventory": [
+            "BenchmarkParseJSONFloat64/-0.0/after-2",
+            "BenchmarkParseJSONFloat64/-0.0/before-2",
+            "BenchmarkParseJSONFloat64/0/after-2",
+            "BenchmarkParseJSONFloat64/0/before-2",
+            "BenchmarkParseJSONFloat64/1.25/after-2",
+            "BenchmarkParseJSONFloat64/1.25/before-2",
+            "BenchmarkParseJSONFloat64/1.7976931348623157e308/after-2",
+            "BenchmarkParseJSONFloat64/1.7976931348623157e308/before-2",
+            "BenchmarkParseJSONFloat64/123456.789/after-2",
+            "BenchmarkParseJSONFloat64/123456.789/before-2",
+            "BenchmarkParseJSONFloat64/5e-324/after-2",
+            "BenchmarkParseJSONFloat64/5e-324/before-2"
+          ],
+          "timed": [
+            "BenchmarkParseJSONFloat64/5e-324/after-2"
+          ]
+        },
+        {
+          "package": "pkg/lux/rpc",
+          "profile": "default",
+          "inventory": [
+            "BenchmarkRPCJSONSharedValidation/72KiB/before-2",
+            "BenchmarkRPCJSONSharedValidation/72KiB/shared-2",
+            "BenchmarkRPCJSONSharedValidation/precision/before-2",
+            "BenchmarkRPCJSONSharedValidation/precision/shared-2",
+            "BenchmarkRPCJSONSharedValidation/small/before-2",
+            "BenchmarkRPCJSONSharedValidation/small/shared-2"
+          ],
+          "timed": [
+            "BenchmarkRPCJSONSharedValidation/small/shared-2"
+          ]
+        },
+        {
+          "package": "pkg/lux/schema",
+          "profile": "default",
+          "inventory": [
+            "BenchmarkPreparedLookup/fields=16/Payload/before=false-2",
+            "BenchmarkPreparedLookup/fields=16/Payload/before=true-2",
+            "BenchmarkPreparedLookup/fields=16/Record/before=false-2",
+            "BenchmarkPreparedLookup/fields=16/Record/before=true-2",
+            "BenchmarkPreparedLookup/fields=16/missing/before=false-2",
+            "BenchmarkPreparedLookup/fields=16/missing/before=true-2",
+            "BenchmarkPreparedLookup/fields=2/Payload/before=false-2",
+            "BenchmarkPreparedLookup/fields=2/Payload/before=true-2",
+            "BenchmarkPreparedLookup/fields=2/Record/before=false-2",
+            "BenchmarkPreparedLookup/fields=2/Record/before=true-2",
+            "BenchmarkPreparedLookup/fields=2/missing/before=false-2",
+            "BenchmarkPreparedLookup/fields=2/missing/before=true-2",
+            "BenchmarkRawJSONValidation/72KiB/before-2",
+            "BenchmarkRawJSONValidation/72KiB/checked-2",
+            "BenchmarkRawJSONValidation/Bytes_control/before-2",
+            "BenchmarkRawJSONValidation/Bytes_control/checked-2",
+            "BenchmarkRawJSONValidation/Int_control/before-2",
+            "BenchmarkRawJSONValidation/Int_control/checked-2",
+            "BenchmarkRawJSONValidation/list128/before-2",
+            "BenchmarkRawJSONValidation/list128/checked-2",
+            "BenchmarkRawJSONValidation/precision/before-2",
+            "BenchmarkRawJSONValidation/precision/checked-2",
+            "BenchmarkRawJSONValidation/small/before-2",
+            "BenchmarkRawJSONValidation/small/checked-2"
+          ],
+          "timed": [
+            "BenchmarkPreparedLookup/fields=16/Payload/before=false-2",
+            "BenchmarkPreparedLookup/fields=16/Record/before=false-2",
+            "BenchmarkPreparedLookup/fields=2/Payload/before=false-2",
+            "BenchmarkPreparedLookup/fields=2/Record/before=false-2",
+            "BenchmarkRawJSONValidation/list128/before-2",
+            "BenchmarkRawJSONValidation/small/before-2",
+            "BenchmarkRawJSONValidation/small/checked-2"
+          ]
+        }
+      ],
+      "production": true
+    },
+    "xeon8573c": {
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "cases": [
+        {
+          "package": "pkg/lux/api",
+          "profile": "api-non-identity",
+          "inventory": [
+            "BenchmarkBinaryListPayload/Boolean/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Boolean/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Boolean/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Boolean/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Boolean/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Bytes/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Bytes/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Bytes/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Bytes/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Bytes/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Bytes/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/DateTime/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/DateTime/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/DateTime/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/DateTime/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/DateTime/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/DateTime/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Duration/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Duration/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Duration/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Duration/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Duration/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Duration/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Enum/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Enum/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Enum/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Enum/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Enum/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Enum/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Float/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Float/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Int/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Int/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Int/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Int/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Int/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Int/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/JSON/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/JSON/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/JSON/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/JSON/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/JSON/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/JSON/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/Model/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/Model/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/Model/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/Model/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/Model/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/Model/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/String/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/String/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/String/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/String/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/String/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/String/count=128/version=1-2",
+            "BenchmarkBinaryListPayload/UUID/count=0/version=0-2",
+            "BenchmarkBinaryListPayload/UUID/count=0/version=1-2",
+            "BenchmarkBinaryListPayload/UUID/count=1/version=0-2",
+            "BenchmarkBinaryListPayload/UUID/count=1/version=1-2",
+            "BenchmarkBinaryListPayload/UUID/count=128/version=0-2",
+            "BenchmarkBinaryListPayload/UUID/count=128/version=1-2"
+          ],
+          "timed": [
+            "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2"
+          ]
+        }
+      ],
+      "production": false
+    },
+    "epyc9v74": {
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "cases": [
+        {
+          "package": "pkg/lux/api",
+          "profile": "api-non-identity",
+          "inventory": [
+            "BenchmarkOriginPolicyLookup/invalid_legacy-2",
+            "BenchmarkOriginPolicyLookup/published-2"
+          ],
+          "timed": [
+            "BenchmarkOriginPolicyLookup/published-2"
+          ]
+        }
+      ],
+      "production": false
+    },
+    "epyc7763": {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "cases": [
+        {
+          "package": "pkg/lux/api",
+          "profile": "api-non-identity",
+          "inventory": [
+            "BenchmarkStreamEncodingErrors/subscribers=1/checked=false-2",
+            "BenchmarkStreamEncodingErrors/subscribers=1/checked=true-2",
+            "BenchmarkStreamEncodingErrors/subscribers=64/checked=false-2",
+            "BenchmarkStreamEncodingErrors/subscribers=64/checked=true-2"
+          ],
+          "timed": [
+            "BenchmarkStreamEncodingErrors/subscribers=1/checked=true-2"
+          ]
+        },
+        {
+          "package": "pkg/lux/luvia",
+          "profile": "default",
+          "inventory": [
+            "BenchmarkPlanSelection/all-2",
+            "BenchmarkPlanSelection/nested-2"
+          ],
+          "timed": [
+            "BenchmarkPlanSelection/nested-2"
+          ]
+        },
+        {
+          "package": "pkg/lux/rpc",
+          "profile": "default",
+          "inventory": [
+            "BenchmarkRPCErrorReaderReuse/large_text/decode/before-2",
+            "BenchmarkRPCErrorReaderReuse/large_text/decode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/large_text/encode/before-2",
+            "BenchmarkRPCErrorReaderReuse/large_text/encode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/nested/decode/before-2",
+            "BenchmarkRPCErrorReaderReuse/nested/decode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/nested/encode/before-2",
+            "BenchmarkRPCErrorReaderReuse/nested/encode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/precision/decode/before-2",
+            "BenchmarkRPCErrorReaderReuse/precision/decode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/precision/encode/before-2",
+            "BenchmarkRPCErrorReaderReuse/precision/encode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/resource/decode/before-2",
+            "BenchmarkRPCErrorReaderReuse/resource/decode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/resource/encode/before-2",
+            "BenchmarkRPCErrorReaderReuse/resource/encode/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/text/absent/before-2",
+            "BenchmarkRPCErrorReaderReuse/text/absent/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/text/items/before-2",
+            "BenchmarkRPCErrorReaderReuse/text/items/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/text/label/before-2",
+            "BenchmarkRPCErrorReaderReuse/text/label/reuse-2",
+            "BenchmarkRPCErrorReaderReuse/text/number/before-2",
+            "BenchmarkRPCErrorReaderReuse/text/number/reuse-2"
+          ],
+          "timed": [
+            "BenchmarkRPCErrorReaderReuse/text/label/before-2"
+          ]
+        }
+      ],
+      "production": false
+    }
+  }
+}
