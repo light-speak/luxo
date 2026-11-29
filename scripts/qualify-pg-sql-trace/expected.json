@@ -1,0 +1,192 @@
+{
+  "Go": "go1.27.1",
+  "artifact_ids": [
+    15290445709,
+    15290336262,
+    15290316278
+  ],
+  "attempt": 2,
+  "benchmark_package": "pkg/lux/pg",
+  "branch": "diagnostics/pr191-sql-trace-qualification",
+  "candidate_tree": "d91c6d7ac6705afcde7be3e335706be9da5736ee",
+  "capture_origin_sha256": "b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9",
+  "capture_sha256": "59e77667039acbd8e265e5a8ef11aea721eaf83561043f7cc9461cfa2321196a",
+  "dependencies": {
+    "Go": "1.27.1 linux/amd64 GOAMD64=v1 CGO_ENABLED=1 normal flags",
+    "actions": [
+      "actions/checkout@v7",
+      "actions/setup-go@v7",
+      "actions/upload-artifact@v7.0.2"
+    ],
+    "gocyclo": "github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0 (existing CI dependency)",
+    "host_tools": [
+      "bash",
+      "git",
+      "python3",
+      "jq",
+      "gh",
+      "GNU binutils objcopy/ld",
+      "C compiler",
+      "curl",
+      "docker"
+    ],
+    "modules": "exact product/B/H go.mod/go.sum and scripts/setup-modules.sh from frozen Git trees",
+    "network": [
+      "GitHub exact commit checkout",
+      "GitHub Actions native artifact read",
+      "existing Go module proxy/checksums",
+      "host-only existing fixture image pulls"
+    ],
+    "quality_scope": {
+      "affected_tools": "race+atomic coverage for internal/benchlayout scripts/benchplan scripts/benchrun",
+      "nested_pg": "only three unchanged trace semantic guards with race",
+      "root": "go test -p=1 -cover ./pkg/...",
+      "unchanged_nested_test_suites": "not rerun by this tool-only lane; no claim of fresh adapter full-test coverage",
+      "vet": "root pkg/cmd/scripts/internal + CLI/PG/NATS/Redis/S3 explicit modules"
+    },
+    "services": [
+      "postgres:17-alpine",
+      "nats:2-alpine"
+    ]
+  },
+  "diagnostic_files": [
+    ".github/workflows/qualify-pg-sql-trace.yml",
+    "scripts/qualify-pg-sql-trace/capture-go.py",
+    "scripts/qualify-pg-sql-trace/expected.json",
+    "scripts/qualify-pg-sql-trace/product.patch.b64",
+    "scripts/qualify-pg-sql-trace/regression.patch.b64",
+    "scripts/qualify-pg-sql-trace/run.sh",
+    "scripts/qualify-sql-trace-go/library.sh",
+    "scripts/qualify-sql-trace-go/verify.sh"
+  ],
+  "distinct_boots": [
+    "dacda575-c831-427d-828f-46618a068377",
+    "6d88776c-7803-42b2-951c-99446a733254",
+    "e96fb28f-557e-4538-8515-3dd6078535ec"
+  ],
+  "expected_both_arms_sections": {
+    "rodata": "ddb78a2404b8013ec665a294a2dcf67703eafacbd3396e11a636e205aa773fbf",
+    "text": "500c69c61c636274a1f52654e6e2c521ae7390452edbbe9228b9f30359f856ef"
+  },
+  "expected_default_arm_sections": {
+    "B": {
+      "rodata": "08ae8b391253b4d628f2730eb1992b907a475f244e25a1d29f0ed68919cccce8",
+      "text": "59d65bbb8eeef20a658e4c57a433b9f275d52925c8a2f3d3bf4562c421533cdd"
+    },
+    "H": {
+      "rodata": "e20df1a20e4d73f18d5401882316c9386517e7b662cd91acfac31543e74fab64",
+      "text": "1cf7b1a06a617c5454fb6e9bbac5f421003b957c5e713743ebbdf9e255621248"
+    }
+  },
+  "formal_compiler_validation": "pending; no local builds",
+  "library_reference_blob": "09a1f9d03a4a0fac57202af7a90676a3516bd68f",
+  "library_reference_commit": "cb029872bded07318d4a6a4fc38ea169432acb45",
+  "library_sha256": "0a821120040f418e7ef67868cadf5ab8cc4b6607e30acd70f9f8c65a543b50ac",
+  "names": [
+    "BenchmarkInactiveSQLTrace-2",
+    "BenchmarkSampledSQLTrace-2"
+  ],
+  "native_artifacts": [
+    {
+      "archive_download_url": "https://api.github.com/repos/light-speak/luxo/actions/artifacts/15290445709/zip",
+      "boot_id": "dacda575-c831-427d-828f-46618a068377",
+      "created_at": "2026-11-29T01:38:09Z",
+      "digest": "sha256:d8efe8d2a03bcee4675f571cea6d3734f5fae7a124770026245710f28ca0fef4",
+      "expired": false,
+      "expires_at": "2026-12-13T01:38:07Z",
+      "id": 15290445709,
+      "name": "pr191-trace-declarations-46211538462-2-slot-6",
+      "node_id": "MDg6QXJ0aWZhY3QxNTI5MDQ0NTcwOQ==",
+      "size_in_bytes": 503622,
+      "slot": 6,
+      "updated_at": "2026-11-29T01:38:09Z",
+      "url": "https://api.github.com/repos/light-speak/luxo/actions/artifacts/15290445709",
+      "workflow_run": {
+        "head_branch": "diagnostics/pr191-trace-declarations-main197",
+        "head_repository_id": 1199679598,
+        "head_sha": "1ff39ea0ba5edce70569d87ca5baf53080033241",
+        "id": 46211538462,
+        "repository_id": 1199679598
+      }
+    },
+    {
+      "archive_download_url": "https://api.github.com/repos/light-speak/luxo/actions/artifacts/15290336262/zip",
+      "boot_id": "6d88776c-7803-42b2-951c-99446a733254",
+      "created_at": "2026-11-29T01:38:14Z",
+      "digest": "sha256:dcb0311a9e2a1a8d68468334af1139307d7e1043ade26ba7ff153c27b642e425",
+      "expired": false,
+      "expires_at": "2026-12-13T01:38:12Z",
+      "id": 15290336262,
+      "name": "pr191-trace-declarations-46211538462-2-slot-4",
+      "node_id": "MDg6QXJ0aWZhY3QxNTI5MDMzNjI2Mg==",
+      "size_in_bytes": 503663,
+      "slot": 4,
+      "updated_at": "2026-11-29T01:38:14Z",
+      "url": "https://api.github.com/repos/light-speak/luxo/actions/artifacts/15290336262",
+      "workflow_run": {
+        "head_branch": "diagnostics/pr191-trace-declarations-main197",
+        "head_repository_id": 1199679598,
+        "head_sha": "1ff39ea0ba5edce70569d87ca5baf53080033241",
+        "id": 46211538462,
+        "repository_id": 1199679598
+      }
+    },
+    {
+      "archive_download_url": "https://api.github.com/repos/light-speak/luxo/actions/artifacts/15290316278/zip",
+      "boot_id": "e96fb28f-557e-4538-8515-3dd6078535ec",
+      "created_at": "2026-11-29T01:38:05Z",
+      "digest": "sha256:3f0c3b6e88aaace6d17ed5b461eb66f890e5076e9014cf688b9948ac1c35f15c",
+      "expired": false,
+      "expires_at": "2026-12-13T01:38:04Z",
+      "id": 15290316278,
+      "name": "pr191-trace-declarations-46211538462-2-slot-3",
+      "node_id": "MDg6QXJ0aWZhY3QxNTI5MDMxNjI3OA==",
+      "size_in_bytes": 503467,
+      "slot": 3,
+      "updated_at": "2026-11-29T01:38:05Z",
+      "url": "https://api.github.com/repos/light-speak/luxo/actions/artifacts/15290316278",
+      "workflow_run": {
+        "head_branch": "diagnostics/pr191-trace-declarations-main197",
+        "head_repository_id": 1199679598,
+        "head_sha": "1ff39ea0ba5edce70569d87ca5baf53080033241",
+        "id": 46211538462,
+        "repository_id": 1199679598
+      }
+    }
+  ],
+  "native_head": "1ff39ea0ba5edce70569d87ca5baf53080033241",
+  "parent": "a2b5c4a091f7451761f7b99fe405665a107515fb",
+  "parent_tree": "b72508424d0fad36bf4501fdb756d9ba1b8e89a8",
+  "platform": "linux/amd64",
+  "product_files": [
+    "internal/benchlayout/layout_test.go",
+    "internal/benchlayout/profile.go",
+    "scripts/benchplan/inventory.go",
+    "scripts/benchplan/profiles_test.go",
+    "scripts/benchrun/compact_fixtures.go",
+    "scripts/benchrun/compact_fixtures_test.go",
+    "scripts/benchrun/linked_fixtures_test.go",
+    "scripts/benchrun/main.go"
+  ],
+  "product_patch_sha256": "b9343e38f6932e6e82dd9bcd21fa1a88dd739c5bf00ec27c95df1f67c10740be",
+  "profile": "pg-sql-trace",
+  "projected_fixture_sha256": "d98430ae89a21da392e789cd682dfed19282c8f046b0e6abc8ba6e1b37bdcc3a",
+  "proven_native_run": 46211538462,
+  "regression_patch_sha256": "6db6d4e219b60cd33dd99f13220b6bfa9c7ffe3d091d5db31119b67f6a2b8e55",
+  "required_formal_checks": [
+    "benchrun isolation-profile must report exactly both original roots",
+    "baseline/head compile-performance commands with pg-sql-trace produce complete paired inventory and exact fixture bytes/positions",
+    "benchplan --verify-profile-inventory for ordinary and isolated on both arms, reject missing/renamed/extra/unknown leaves",
+    "native .text and .rodata SHA match measured sections above, capture hot symbols/layout",
+    "root coverage; three affected tool packages race/vet/format/gocyclo on final source"
+  ],
+  "source_fixture_sha256": "c206a27d13c38ef936cba5c4303f60a7e7423006c18901629ca36da1795e7db2",
+  "source_pair": {
+    "B": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+    "H": "fb706e2235a15da88f6b8a2e8e5472742f4db098"
+  },
+  "source_trees": {
+    "B": "658ba5b1e778c8a091cef4042ed86c33e27c0041",
+    "H": "cec056dbd9be1aece1b47a9197ba76d75114a6a4"
+  }
+}
