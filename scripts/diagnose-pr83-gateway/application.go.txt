@@ -1,0 +1,116 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/auth"
+	"github.com/light-speak/luxo/pkg/lux/luvia"
+)
+
+type response struct {
+	header http.Header
+	body   bytes.Buffer
+	code   int
+}
+
+func (w *response) Header() http.Header            { return w.header }
+func (w *response) WriteHeader(code int)           { w.code = code }
+func (w *response) Write(data []byte) (int, error) { return w.body.Write(data) }
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func checkIdentity(ctx context.Context, actual any, authenticated bool) error {
+	claims := luvia.Identity(ctx)
+	if !authenticated {
+		if claims != nil || actual != nil || luvia.BearerToken(ctx) != "" {
+			return errors.New("anonymous identity or its bearer token was retained")
+		}
+		return nil
+	}
+	if claims == nil || claims.ID() != 42 || actual != claims || luvia.BearerToken(ctx) == "" {
+		return errors.New("authenticated identity was not propagated")
+	}
+	return nil
+}
+
+func main() {
+	if len(os.Args) != 2 || (os.Args[1] != "authenticated" && os.Args[1] != "cleared") {
+		log.Fatal("expected authenticated or cleared")
+	}
+	mode := os.Args[1]
+	authenticated := mode == "authenticated"
+	cfg := &auth.Config{Secret: "isolated local gateway fixture only", Expires: time.Hour}
+	token, err := auth.Sign(cfg, func(dst []byte) ([]byte, error) {
+		return append(dst, `{"id":42}`...), nil
+	})
+	must(err)
+	var logs bytes.Buffer
+	router := luvia.NewWithOptions(api.RouterOptions{
+		RequestLogging: true, LogWriter: &logs, RequestLogSampleEvery: 1,
+	}).Router
+	unaryCalls, preparedCalls := 0, 0
+	router.Handle("inspect", func(ctx context.Context, req *api.Request) error {
+		if err := checkIdentity(ctx, req.Buf.Identity, authenticated); err != nil {
+			return err
+		}
+		unaryCalls++
+		req.Buf.AppendString("true")
+		return nil
+	})
+	router.HandleStreamPrepared("watch", func(ctx context.Context, _ *api.Request, identity any) (api.PreparedStreamHandler, error) {
+		if err := checkIdentity(ctx, identity, authenticated); err != nil {
+			return nil, err
+		}
+		preparedCalls++
+		return func(context.Context, *api.Stream) error { return nil }, nil
+	})
+	must(router.Prepare())
+	final := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		router.ServeHTTP(w, r)
+		subscription, err := router.PrepareInternalStream(r.Context(), &api.Request{API: "watch"})
+		must(err)
+		subscription.Close()
+	})
+	clear := luvia.AuthMiddleware(cfg, final)
+	receive := luvia.AuthMiddleware(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		must(checkIdentity(r.Context(), luvia.Identity(r.Context()), true))
+		if authenticated {
+			final.ServeHTTP(w, r)
+			return
+		}
+		request := r.Clone(r.Context())
+		request.Header.Del("Authorization")
+		clear.ServeHTTP(w, request)
+	}))
+	request, err := http.NewRequest(http.MethodPost, "/luvia", strings.NewReader(`{"$api":"inspect"}`))
+	must(err)
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	writer := &response{header: make(http.Header)}
+	receive.ServeHTTP(writer, request)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	must(router.CloseRequestLogs(ctx))
+	dropped, failed := router.RequestLogStats()
+	if writer.code != http.StatusOK || writer.body.String() != `{"data":true}` ||
+		unaryCalls != 1 || preparedCalls != 1 || router.Streams.SubCount("watch") != 0 ||
+		dropped != 0 || failed != 0 || strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "inspect") {
+		log.Fatalf("unexpected public route or logger result: status=%d body=%q", writer.code, writer.body.String())
+	}
+	must(json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"mode": mode, "status": writer.code, "unary": unaryCalls, "prepared": preparedCalls, "logs": 1,
+	}))
+}

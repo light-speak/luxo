@@ -1,0 +1,65 @@
+name: Verify ordinary PR 83 Gateway and stream paths
+
+on:
+  push:
+    branches: [diagnostics/pr83-ordinary-gateway]
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-ordinary-gateway'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3]
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Record the assigned CPU
+        id: route
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | sort -u > .tmp/gateway-cpu.txt
+          test "$(wc -l < .tmp/gateway-cpu.txt)" -eq 1
+          if grep -Fqx -e 'INTEL(R) XEON(R) PLATINUM 8573C' -e 'Intel(R) Xeon(R) 6975P-C' .tmp/gateway-cpu.txt; then
+            echo 'matched=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: d98fbc8653c10121eb51206b36334bf1c70ce801
+          fetch-depth: 2
+          path: .tmp/gateway-input
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Run normal Gateway requests and verify physical execution
+        run: |
+          set -euo pipefail
+          cache=$(mktemp -d "$PWD/.tmp/gateway-module-cache.XXXXXXXX")
+          trap 'rm -rf -- "$cache"' EXIT
+          export GOMODCACHE="$cache" GOWORK=off
+          (cd .tmp/gateway-input && go mod download)
+          python3 -I -B scripts/diagnose-pr83-gateway/probe.py .tmp/gateway-input --run .tmp/gateway-result
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr83-gateway-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: |
+            .tmp/gateway-cpu.txt
+            .tmp/gateway-result/
+          if-no-files-found: error
+          retention-days: 7
