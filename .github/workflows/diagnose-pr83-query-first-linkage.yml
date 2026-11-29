@@ -1,0 +1,46 @@
+name: Capture PR 83 PostgreSQL QueryFirst linkage
+
+on:
+  push:
+    branches: [diagnostics/pr83-query-first-linkage]
+
+permissions:
+  contents: read
+
+jobs:
+  linkage:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-query-first-linkage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOAMD64: v1
+      CGO_ENABLED: '1'
+      GOFLAGS: ''
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr83-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Compile both frozen arms and capture link identity
+        run: python3 -I -B scripts/diagnose-pr83-query-first/linkage.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr83-query-first-linkage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr83-query-first-linkage/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
