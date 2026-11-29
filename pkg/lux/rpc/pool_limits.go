@@ -228,7 +228,12 @@ func (p *Pool) checkReady(ctx context.Context) error {
 		}
 		return err
 	}
-	if replace {
+	if err := p.readinessContextErr(ctx); err != nil {
+		conn.Close()
+		return err
+	}
+	discarded := p.pruneIdleSockets()
+	if replace || discarded {
 		p.Put(conn)
 	} else {
 		conn.Close()

@@ -104,7 +104,7 @@ func NewNamedClientWithOptions(name, addr string, options PoolOptions) (*Client,
 }
 
 // CheckReady verifies a fresh LRPC handshake within the shared connection
-// budget, without invoking a business operation.
+// budget and removes idle sockets with a pending transport event.
 func (c *Client) CheckReady(ctx context.Context) error {
 	return c.pool.checkReady(ctx)
 }

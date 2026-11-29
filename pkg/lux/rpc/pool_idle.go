@@ -1,0 +1,54 @@
+package rpc
+
+import (
+	"net"
+	"syscall"
+)
+
+// Take each entry from the FIFO before inspecting it so no request uses a socket
+// during its check. Healthy sockets go to the tail, after the original entries.
+func (p *Pool) pruneIdleSockets() bool {
+	idle := len(p.conns)
+	if idle == 0 {
+		return false
+	}
+	var probe idleSocketProbe
+	observe := probe.observe
+	discarded := false
+	for range idle {
+		select {
+		case conn := <-p.conns:
+			tracked := conn.(*poolConn)
+			if !tracked.state.CompareAndSwap(connIdle, connBorrowed) {
+				continue
+			}
+			if probe.reusable(tracked.Conn, observe) {
+				p.Put(tracked)
+			} else {
+				tracked.Close()
+				discarded = true
+			}
+		default:
+			return discarded
+		}
+	}
+	return discarded
+}
+
+type idleSocketProbe bool
+
+func (p *idleSocketProbe) observe(fd uintptr) { *p = idleSocketProbe(idleSocketHasNoEvent(fd)) }
+
+func (p *idleSocketProbe) reusable(conn net.Conn, observe func(uintptr)) bool {
+	socket, ok := conn.(syscall.Conn)
+	if !ok {
+		// Public Pool.Put also accepts opaque net.Conn implementations.
+		return true
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return false
+	}
+	*p = false
+	return raw.Control(observe) == nil && bool(*p)
+}

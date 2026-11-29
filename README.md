@@ -510,6 +510,8 @@ For explicit Go configuration, `RouterOptions.RequestLogSampleEvery` uses 100 wh
 
 `queue.NATSQueue` uses JetStream, not the non-persistent Core NATS event broadcast.
 
+The gateway caches each completed readiness check for up to one second.
+
 Generated applications, modules, and streaming gateways use `/ready` to check their
 NATS connections with the existing credentials. For a NATS queue, set
 `LUXO_NATS_JETSTREAM_READINESS=true` to also require a successful, read-only

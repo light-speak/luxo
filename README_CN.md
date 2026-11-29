@@ -482,6 +482,8 @@ AppendJSON 成功必须返回合法 JSON，失败保留原始 dst 前缀并返�
 
 `queue.NATSQueue` 使用 JetStream，不等同于非持久化的 Core NATS 事件广播。
 
+网关的每次就绪检查结果最多复用一秒。
+
 生成的应用、模块和流式网关通过 `/ready` 用现有凭据检查 NATS 连接。使用 NATS
 队列时，设置 `LUXO_NATS_JETSTREAM_READINESS=true` 可要求只读的 JetStream
 账户查询成功。只有允许发布 `$JS.API.INFO` 并接收回复的凭据才应启用该配置。

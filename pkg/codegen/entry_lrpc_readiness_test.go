@@ -51,8 +51,7 @@ func assertGeneratedCombinedReadiness(t *testing.T, result *semantic.Result) {
 		t.Fatal(err)
 	}
 	source := string(combined)
-	if !strings.Contains(source, "rpcReady = rpcServer.CheckReady") ||
-		!strings.Contains(source, "gw.ServeWithReadiness(Version, rpcReady, db.CheckReady)") ||
+	if !strings.Contains(source, "\t\terr = gw.ServeWithReadiness(Version, rpcServer.CheckReady, db.CheckReady)") ||
 		!strings.Contains(source, "gw.ServeWithReadiness(Version, db.CheckReady)") ||
 		strings.Contains(source, "].CheckReady") {
 		t.Error("combined entry must retain local checks in both deployment modes")
