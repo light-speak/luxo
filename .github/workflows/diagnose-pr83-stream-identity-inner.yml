@@ -95,6 +95,7 @@ jobs:
         with:
           fetch-depth: 2
           sparse-checkout: |
+            .github/workflows/diagnose-pr83-stream-identity-inner.yml
             scripts/diagnose-pr83-gateway
             scripts/diagnose-pr83-gateway-timing
             scripts/diagnose-pr83-stream-identity-inner

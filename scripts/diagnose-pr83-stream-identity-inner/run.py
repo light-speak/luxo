@@ -1,5 +1,7 @@
 """Time the genuine stream identity helper on the original 8573C runner."""
 
+from contextlib import contextmanager
+from hashlib import sha256
 import importlib.util
 import io
 import json
@@ -7,12 +9,15 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
+from zipfile import ZipFile
 import tarfile
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PARENT = "4ff487059fe612e3d8e96b8a39d828e7654c02da"
+PARENT = "e363f78faea815b772edd686f1b43eb62dc5e4a5"
+PUBLIC_HEAD = "4ff487059fe612e3d8e96b8a39d828e7654c02da"
 BRANCH = "diagnostics/pr83-stream-identity-inner"
 WORKFLOW = ".github/workflows/diagnose-pr83-stream-identity-inner.yml"
 PREFIX = "pr83-stream-identity-inner"
@@ -36,9 +41,9 @@ HISTORY = {
         "8fbfc08e75813aed811dfee695ac376667feb140bb180fc95b44dcb40971aaa8"),
     "projection": (15286275720, 46199014727, "2d443c9f3413f91918873514976d42974fdb1338",
         "844671c44366bb0e53554844e39836bf0c7454fae5982da7038cb11df119284c"),
-    "public8573": (15291525854, 46214614485, PARENT,
+    "public8573": (15291525854, 46214614485, PUBLIC_HEAD,
         "bb669bd49db4ce13b5e09674d5bfc67a614a4e68cfa00f59392f7d966124c35a"),
-    "publicBoth": (15292050023, 46214614485, PARENT,
+    "publicBoth": (15292050023, 46214614485, PUBLIC_HEAD,
         "bb3eb5c0ce9f36c3992143c3d8c20d55b5c671c2e8e8b6bdffea54e8d68ee637"),
 }
 
@@ -56,6 +61,14 @@ OUTPUT = ROOT/".tmp"/(PREFIX + "-evidence")
 SUMMARY = OUTPUT.parent/(PREFIX + "-summary.json")
 PROGRAM = HERE/"timing.go.txt"
 ADAPTER = HERE/"adapter.go.txt"
+PROJECTION_ZIP = HERE/"history-projection.zip"
+PROJECTION_META = HERE/"history-projection.json"
+PROJECTION_SIZE = 155612
+PROJECTION_METADATA_SHA = "fc5828c3b74d4ff64fd24fae5a9fe5ff61fe5119e5285cc576758a6e49dc88e8"
+RECOVERY_PATHS = [("M", WORKFLOW),
+    ("A", "scripts/diagnose-pr83-stream-identity-inner/history-projection.json"),
+    ("A", "scripts/diagnose-pr83-stream-identity-inner/history-projection.zip"),
+    ("M", "scripts/diagnose-pr83-stream-identity-inner/run.py")]
 FORMAL_NAMES = {
     f"{LEGACY}/{mode}/{side}-2" for mode in ("NoIdentity", "Identity", "Forwarded") for side in ("Before", "After")
 }
@@ -66,10 +79,11 @@ def bound_head():
     require(os.environ["GITHUB_SHA"] == head and os.environ["GITHUB_REPOSITORY"] == old.REPO and
             os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == "refs/heads/" + BRANCH,
             "unexpected identity timing event")
-    paths = [WORKFLOW, *[path.relative_to(ROOT).as_posix() for path in (ADAPTER, HERE/"run.py", PROGRAM)]]
+    paths = [WORKFLOW, *[path.relative_to(ROOT).as_posix() for path in
+             (ADAPTER, HERE/"run.py", PROGRAM, PROJECTION_META, PROJECTION_ZIP)]]
     require(git(ROOT, "show", "-s", "--format=%P", head) == PARENT and
             git(ROOT, "diff", "--no-renames", "--name-status", PARENT, head).splitlines() ==
-            ["A\t" + path for path in sorted(paths)], "unexpected identity timing parent or paths")
+            [kind + "\t" + path for kind, path in RECOVERY_PATHS], "unexpected identity timing parent or paths")
     for path in paths:
         require((ROOT/path).read_bytes() == call("git", "-C", ROOT, "show", f"{head}:{path}"),
                 f"diagnostic checkout changed: {path}")
@@ -84,9 +98,119 @@ def configure():
     old.NAMES = tuple(f"Benchmark{INNER}/{mode}-2" for mode in old.MODES)
 
 
+def projection_metadata(metadata):
+    identifier, run, head, expected = HISTORY["projection"]
+    require((metadata["id"], metadata["workflow_run"]["id"], metadata["workflow_run"]["head_sha"],
+             metadata["size_in_bytes"], metadata["digest"]) ==
+            (identifier, run, head, PROJECTION_SIZE, "sha256:" + expected), "projection metadata mismatch")
+    require(metadata["url"] == f"https://api.github.com/repos/{old.REPO}/actions/artifacts/{identifier}" and
+            metadata["archive_download_url"] == metadata["url"] + "/zip" and
+            metadata["workflow_run"]["repository_id"] == metadata["workflow_run"]["head_repository_id"] == 1199679598,
+            "projection metadata repository or URL changed")
+
+
+def unavailable(response):
+    if response.returncode != 1:
+        return None
+    try:
+        body = json.loads(response.stdout)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    status = str(body.get("status")) if isinstance(body, dict) else ""
+    message = {"404": "Not Found", "410": "Gone"}.get(status)
+    if message and body.get("message") == message and f"(HTTP {status})" in response.stderr.decode():
+        return int(status)
+    return None
+
+
+def projection_payload():
+    endpoint = f"repos/{old.REPO}/actions/artifacts/{HISTORY['projection'][0]}"
+    def request(path):
+        return subprocess.run(["gh", "api", path], cwd=ROOT, capture_output=True, timeout=120)
+    response = request(endpoint)
+    failure = response
+    reason = unavailable(response)
+    if response.returncode == 0:
+        metadata = json.loads(response.stdout)
+        projection_metadata(metadata)
+        if not metadata["expired"]:
+            archive = request(endpoint + "/zip")
+            if archive.returncode == 0:
+                return archive.stdout, metadata, {"kind": "github-live", "metadataCurrent": True}
+            failure = archive
+            reason = unavailable(archive)
+        else:
+            reason = "expired-live-metadata"
+    require(reason is not None, "projection lookup failed without verified unavailability: " +
+            failure.stderr.decode(errors="replace").strip())
+    metadata_bytes = PROJECTION_META.read_bytes()
+    require(sha256(metadata_bytes).hexdigest() == PROJECTION_METADATA_SHA,
+            "frozen official projection metadata bytes changed")
+    metadata = json.loads(metadata_bytes)
+    projection_metadata(metadata)
+    require(metadata["expired"] is False, "original projection metadata was not a usable snapshot")
+    transport = {"kind": "frozen-official-original", "metadataCurrent": False, "verifiedUnavailable": reason,
+                 "originalURL": metadata["url"], "originalMetadataSHA256": PROJECTION_METADATA_SHA}
+    return PROJECTION_ZIP.read_bytes(), metadata, transport
+
+
+@contextmanager
+def projection_archive():
+    raw, metadata, transport = projection_payload()
+    expected = HISTORY["projection"][3]
+    require(len(raw) == PROJECTION_SIZE and sha256(raw).hexdigest() == expected,
+            "projection archive size or SHA differs")
+    with ZipFile(io.BytesIO(raw)) as archive:
+        require(archive.testzip() is None and len(set(archive.namelist())) == len(archive.namelist()),
+                "projection archive CRC or members differ")
+        yield archive, transport | {"archiveSHA256": expected, "archiveSize": len(raw)}
+
+
+def projection_samples(archive):
+    runtime = old.original_tools(old.MEASURE_CPU, probe.PRODUCT)
+    names = tuple(f"{LEGACY}/Identity/{side}-2" for side in ("After", "Before"))
+    expected = [{"Name": name, "Package": PACKAGE} for name in names]
+    require(json.loads(archive.read("xeon-api/expected.json")) == {"Base": expected, "Head": expected},
+            "projection original timed selector changed")
+    rows = ["process\tblock\tpair\tcomparison\tmode\tside\tarm"]
+    for block, index, comparison, sides in runtime.schedule():
+        modes = ("stock", "projected") if (block + index) % 2 == 0 else ("projected", "stock")
+        for mode in modes:
+            for side in sides:
+                point = (len(rows), block, index, comparison, mode, ("left", "right")[side], comparison[side])
+                rows.append("\t".join(map(str, point)))
+    require(len(rows) == 241 and archive.read("xeon-api/order.tsv").decode().splitlines() == rows,
+            "projection original process order changed")
+    for mode in ("stock", "projected"):
+        for arm in ("A", "H"):
+            runtime.inventory(archive.read(f"xeon-api/{mode}/{arm}/inventory.raw"), FORMAL_NAMES,
+                              old.MEASURE_CPU, PACKAGE, one_iteration=True)
+        for comparison in ("AA", "HH", "AH"):
+            for group in (1, 2):
+                for side in ("left", "right"):
+                    runtime.inventory(archive.read(f"xeon-api/{mode}/{comparison}-{group}.{side}.raw"),
+                                      names, old.MEASURE_CPU, PACKAGE, repeats=10)
+    results = json.loads(archive.read("status.json"))["results"]["xeon-api"]["comparisons"]
+    require(set(results) == {"stock", "projected"}, "projection comparison modes changed")
+    for mode, wanted in (("stock", 1), ("projected", 0)):
+        result = results[mode]
+        require(result["processes"] == 120 and result["gates"].keys() == old.GATE_KEYS and
+                result["gates"]["AH-1.forward"] == wanted and all(
+                    value == 0 for key, value in result["gates"].items() if key != "AH-1.forward"),
+                "projection prior gates changed")
+    return {"originalProcesses": {"stock": 120, "projected": 120}, "timedNames": list(names),
+            "oneIterationNames": sorted(FORMAL_NAMES), "originalLeafSamples": 480,
+            "priorGatesPreserved": True}
+
+
 def authenticate_history():
     results = {}
     for role, (identifier, run, head, digest_value) in HISTORY.items():
+        if role == "projection":
+            with projection_archive() as (archive, transport):
+                results[role] = {"artifact": identifier, "digest": "sha256:" + digest_value,
+                                 **verify_prior(role, archive), "transport": transport}
+            continue
         endpoint = f"repos/{old.REPO}/actions/artifacts/{identifier}"
         meta = json.loads(call("gh", "api", endpoint))
         actual = (meta["id"], meta["workflow_run"]["id"], meta["workflow_run"]["head_sha"], meta["digest"])
@@ -109,11 +233,12 @@ def verify_prior(role, archive):
         return {"retainedSixLeafFamily": True, "confirmedTimingRemains": True}
     if role == "projection":
         route = json.loads(archive.read("route.json"))
-        require(route["cpu"] == old.MEASURE_CPU and
+        require(route["cpu"] == old.MEASURE_CPU and route["diagnostic"] == HISTORY["projection"][2] and
+                route["cases"] == ["xeon-api"] and
                 REGRESSION.encode() in archive.read("xeon-api/stock/AH-1.forward.gate.txt") and
                 archive.read("xeon-api/projected/AH-1.forward.gate.txt").startswith(b"performance gate passed:"),
                 "native stock/projected contrast changed")
-        return {"stockAndProjectionRetained": True, "boot": route["bootID"]}
+        return {"stockAndProjectionRetained": True, "boot": route["bootID"], **projection_samples(archive)}
     if role == "public8573":
         status = json.loads(archive.read("status.json"))
         require(status["route"]["cpu"] == old.MEASURE_CPU and status["processes"] == 120 and
@@ -122,7 +247,7 @@ def verify_prior(role, archive):
                 "previous native stream path is incomplete")
         return {"publicPrepareAndCloseMeasured": True, "boot": status["route"]["boot"]}
     data = json.loads(archive.read("pr83-gateway-timing-summary.json"))
-    require(data["head"] == PARENT and not data["missingCPUs"] and not data["failedSlots"] and
+    require(data["head"] == PUBLIC_HEAD and not data["missingCPUs"] and not data["failedSlots"] and
             len([slot for slot in data["reused6975P-C"]["slots"] if slot["route"]["matched"]]) == 7 and
             any(slot["route"]["matched"] for slot in data["slots"]),
             "public two-CPU evidence incomplete")
@@ -255,7 +380,16 @@ def verify_slot(meta, head, run, attempt, slot):
                    archive.read("samples/AH-2.check-targets.tsv")).decode().splitlines()
         require(status["result"] == json.loads(json.dumps(verdict)) and status["flaggedGroupTargets"] == flagged,
                 "strict evidence status mismatch")
-        require(json.loads(archive.read("history.json")).keys() == HISTORY.keys(), "missing historical evidence")
+        history = json.loads(archive.read("history.json"))
+        require(history.keys() == HISTORY.keys(), "missing historical evidence")
+        transport = history["projection"]["transport"]
+        require(transport["archiveSHA256"] == HISTORY["projection"][3] and
+                transport["archiveSize"] == PROJECTION_SIZE and
+                (transport["kind"] == "github-live" and transport["metadataCurrent"] is True or
+                 transport["kind"] == "frozen-official-original" and transport["metadataCurrent"] is False and
+                 transport["verifiedUnavailable"] in (404, 410, "expired-live-metadata") and
+                 transport["originalMetadataSHA256"] == PROJECTION_METADATA_SHA),
+                "historical projection transport differs")
         return result | {"verdict": verdict, "flaggedGroupTargets": flagged}
 
 
