@@ -1,8 +1,8 @@
-name: Diagnose PR 84 shard 05 on EPYC 9V45
+name: Compare PR 84 trace linkage on EPYC 9V45
 
 on:
   push:
-    branches: [diagnostics/pr84-9v45-shard05]
+    branches: [diagnostics/pr84-9v45-trace-linkage]
 
 permissions:
   actions: read
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-9v45-shard05'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-9v45-trace-linkage'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -37,7 +37,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: 5376367706e217b18a676dfe932004a0f5419a04
-          path: .tmp/pr204-native-harness
+          path: .tmp/pr84-native-harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -46,21 +46,21 @@ jobs:
           go-version: '1.27.1'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Run the original confirmation leaves with paired controls
+        name: Run the original confirmation leaves in two trace scopes
         timeout-minutes: 25
         run: python3 -I -B scripts/diagnose-pr84-9v45-shard05/run.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pr84-9v45-shard05-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
-          path: .tmp/pr84-9v45-shard05-native/
+          name: pr84-9v45-trace-linkage-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/pr84-9v45-trace-linkage-native/
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-9v45-shard05' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-9v45-trace-linkage' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: 5376367706e217b18a676dfe932004a0f5419a04
-          path: .tmp/pr204-native-harness
+          path: .tmp/pr84-native-harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - name: Verify paired samples and linked sections
@@ -81,8 +81,8 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pr84-9v45-shard05-summary-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/pr84-9v45-shard05-summary.json
+          name: pr84-9v45-trace-linkage-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr84-9v45-trace-linkage-summary.json
           if-no-files-found: warn
           retention-days: 7
           include-hidden-files: true

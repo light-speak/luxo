@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the original PR 84 shard 05 confirmation leaves against two frozen revisions."""
+"""Compare PR 84 shard 05 with the same benchmarks and different trace linkage."""
 
 from hashlib import sha256
 import io
@@ -17,13 +17,14 @@ from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OUT = ROOT / ".tmp/pr84-9v45-shard05-native"
-NAME = "pr84-9v45-shard05"
+OUT = ROOT / ".tmp/pr84-9v45-trace-linkage-native"
+NAME = "pr84-9v45-trace-linkage"
 REPO = "light-speak/luxo"
-REF = "refs/heads/diagnostics/pr84-9v45-shard05"
+REF = "refs/heads/diagnostics/pr84-9v45-trace-linkage"
 SLOTS = range(1, 9)
 BASE = "645a7e50ba3f7333352d56925ab44aa6e78d349e"
 HEAD = "961708c215ee6d65e158f28a303bf7e772374adc"
+DIAGNOSTIC_PARENT = "857608921dbc4b10e131d08ad1618de7238861eb"
 SOURCE = {
     "A": {"sha": BASE, "tree": "a19a07dec0b57e1477a34b49971bda58ec4218e7"},
     "H": {"sha": HEAD, "tree": "bf64c8d8e57053c4574a7e049bdb06b07c99ec5e"},
@@ -33,6 +34,7 @@ HARNESS_DIGESTS = {
     "run.py": "c01ed27ff3b3a361e86495611507a7f298bbda1fdbbcb9fa7144a2309e722eea",
     "manifest.json": "0c12129c702cf833c79f9e8d3269d1cfb7171d7cd54b1b6255c63a0598bc09a0",
     "go-capture.py": "b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9",
+    "project.py": "ecc0ff8fea2b3d38dd0ee843a35847ce6c6bd38c888cbe3f613158f2516bf872",
 }
 FILES = {
     ".github/workflows/diagnose-pr84-9v45-shard05.yml",
@@ -51,19 +53,63 @@ LEAVES = (
     "BenchmarkWSStreamIdentityEnvelope/json/former-api-2",
 )
 SELECTOR = "|".join("/".join(f"^{part}$" for part in name[:-2].split("/")) for name in LEAVES)
-HOT = r"BinaryErrorEnvelope|DecodeBinaryError$|readBinaryErrorFields$|validateBinaryError$|decodeFormerBinaryError$|benchmarkBinaryErrorDecode|WSStreamIdentityEnvelope|AppendJSONString$|AppendQuote\[go.shape.string\]$|DecodeDebugTrace$"
+TRACE_SYMBOLS = ("DecodeDebugTrace", "DecodeDebugTraceHeader", "decodeDebugTraceHeaderBytes", "decodeDebugSpan",
+                 "decodeDebugSpans", "readDebugSpanList", "validateDebugTraceByteBudget")
+HOT = (
+    r"BinaryErrorEnvelope|DecodeBinaryError$|readBinaryErrorFields$|validateBinaryError$|decodeFormerBinaryError$|"
+    r"benchmarkBinaryErrorDecode|WSStreamIdentityEnvelope|AppendJSONString$|AppendQuote\[go.shape.string\]$|"
+    + r"api\.(" + "|".join(TRACE_SYMBOLS) + ")$"
+)
 SYMBOLS = (b"BenchmarkWSStreamIdentityEnvelope", b"benchmarkBinaryErrorDecode", b"DecodeBinaryError")
-MODES = ("stock", "matched-trace-tests")
+MODES = ("trace-free", "trace-header")
+BENCH_ROOTS = {b"BenchmarkBinaryErrorEnvelope", b"BenchmarkWSStreamIdentityEnvelope"}
+HEADER_TEST = b"TestDebugTraceFailureMarkerValidation"
 TRACE_TEST = Path(PACKAGE) / "trace_encoding_test.go"
 TRACE_TEST_SHA = {
     "A": "fd9747cf063b1422c721ca86cdbf6b2a66db7f3cfeda22bfc1d4d070b6b1fc51",
     "H": "6cbd0b94dbcc1dd0e8a69f33f6030cb24a132e96aa59fbe7c4085db141bcb91e",
 }
-FIXTURE_SHA = {
-    "protocol_bench_test.go": "c693f55e6eb129196c5803be1aa625c075c5661d4ba50acb36dd375aae5bf10b",
-    "stream_bench_test.go": "7b25510f1e0dd365682002af9d64985a5a4700b6d1cc4b5371ca7f732517f8a7",
+FIXTURES = {
+    "protocol_bench_test.go": {
+        "sha256": "c693f55e6eb129196c5803be1aa625c075c5661d4ba50acb36dd375aae5bf10b",
+        "span": [[140, 257]],
+        "imports": ["bytes", "encoding/json", "fmt", "strings", "testing", "github.com/light-speak/luxo/pkg/lux/codec"],
+    },
+    "protocol_test.go": {
+        "sha256": "8165d6656b411e435829a04dd30de505851bc9ea476b30339a619e15b3675a53",
+        "span": [[21, 28]],
+        "imports": ["testing"],
+    },
+    "stream_bench_test.go": {
+        "sha256": "7b25510f1e0dd365682002af9d64985a5a4700b6d1cc4b5371ca7f732517f8a7",
+        "span": [[248, 284]],
+        "imports": ["strconv", "testing", "github.com/light-speak/luxo/pkg/lux/codec"],
+    },
 }
-OVERLAY_SHA = "13ed9b58f43344fc4beee5c168faad0ba0fb4ab7d411541d9005b76d559a45d0"
+TRACE_BENCH = "trace_encoding_bench_test.go"
+TRACE_BENCH_SPEC = {
+    "sha256": "86220a6087746796388289140f172dca68f30201f48c7107b7ef84f285b59a16",
+    "span": [[10, 30]],
+    "imports": ["fmt", "testing"],
+}
+HEADER_SPANS = {"A": [[140, 154]], "H": [[240, 254]]}
+PROJECTED_COMMON = {
+    "protocol_bench_test.go": "d0309e29fca5dd4264d3ecedbde331769c723e0e10fa6eb1f5e4c78abd4f007b",
+    "protocol_test.go": "e2b2122142a58e1a869be7ca14e3e9ede31ffc53a24d899f94e3dde5af7dcfaa",
+    "stream_bench_test.go": "c5e0e09c7ecc04ae42ab00fc547dd4b09a1bf54724c6d4117dcc21df189c47aa",
+}
+PROJECTED = {
+    "trace-free": PROJECTED_COMMON,
+    "trace-header": {
+        **PROJECTED_COMMON,
+        TRACE_BENCH: "18cb091710c69be77be76e182bbf9e86e29bdaa27db6e0b4e8002f16aa337283",
+        TRACE_TEST.name: "d1a72e99069d0cddc4345e1222addd7479075390d1736d419535953f1965ade2",
+    },
+}
+OVERLAY_SHA = {
+    "trace-free": "ac1d4377d6cd3b3e542aff0d5fa0de3d43848d6369c1039c2644fa770aec469c",
+    "trace-header": "b98f3bdc4c9e875e99dfa7e5d093e630924a3315cb8b5cdeb21327dfdd6ec155",
+}
 GO_FIELDS = ("GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOOS", "GOARCH", "GOAMD64", "CGO_ENABLED", "GOFLAGS", "GOTOOLCHAIN")
 NATIVE_GO = ("go1.27.1", "linux", "amd64", "linux", "amd64", "v1", "1", "", "local")
 BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
@@ -100,23 +146,25 @@ def binding():
     need(BASE in text(git("show", "-s", "--format=%P", HEAD)).split(), "formal product revisions are unrelated")
     need(set(text(git("diff", "--no-renames", "--name-only", BASE, HEAD)).splitlines())
          == {str(TRACE_TEST), f"{PACKAGE}/trace.go"}, "unexpected product delta")
-    for name, digest in FIXTURE_SHA.items():
+    for name, spec in {**FIXTURES, TRACE_BENCH: TRACE_BENCH_SPEC}.items():
         for role in SOURCE:
-            need(sha(git("show", f"{SOURCE[role]['sha']}:{PACKAGE}/{name}")) == digest, "formal measured fixture differs")
+            need(sha(git("show", f"{SOURCE[role]['sha']}:{PACKAGE}/{name}")) == spec["sha256"], "formal measured fixture differs")
     for row in SOURCE.values():
         need(text(git("rev-parse", row["sha"] + "^{tree}")) == row["tree"], "wrong formal product tree")
     return {"source": SOURCE, "formalRun": 46303924254, "formalAttempt": 1, "formalJob": 141480538413,
             "harness": HARNESS, "profile": PROFILE, "leaves": list(LEAVES), "selector": SELECTOR,
-            "traceCorrectnessSHA256": TRACE_TEST_SHA, "benchFixtureSHA256": FIXTURE_SHA}
+            "previousNativeRun": 46313365712, "traceCorrectnessSHA256": TRACE_TEST_SHA, "headerSpans": HEADER_SPANS,
+            "fixtureSourceSHA256": {name: spec["sha256"] for name, spec in {**FIXTURES, TRACE_BENCH: TRACE_BENCH_SPEC}.items()},
+            "projectedFixtureSHA256": PROJECTED, "overlaySHA256": OVERLAY_SHA}
 
 
 def activation():
     active = text(git("rev-parse", "HEAD"))
     need((os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
          == (active, REPO, "push", REF), "unexpected diagnostic event")
-    need(text(git("merge-base", HEAD, active)) == HEAD, "unexpected diagnostic ancestry")
-    need(set(text(git("diff", "--no-renames", "--name-status", HEAD, active)).splitlines())
-         == {"A\t" + path for path in FILES}, "unexpected diagnostic delta")
+    need(text(git("show", "-s", "--format=%P", active)) == DIAGNOSTIC_PARENT, "unexpected diagnostic parent")
+    need(set(text(git("diff", "--no-renames", "--name-status", DIAGNOSTIC_PARENT, active)).splitlines())
+         == {"M\t" + path for path in FILES}, "unexpected diagnostic delta")
     need(all((ROOT / path).read_bytes() == git("show", f"{active}:{path}") for path in FILES),
          "diagnostic checkout differs from its commit")
     return active, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
@@ -141,7 +189,7 @@ def route():
 
 
 def harness():
-    checkout = Path(os.environ.get("PR84_NATIVE_HARNESS", ROOT / ".tmp/pr204-native-harness")).resolve()
+    checkout = Path(os.environ.get("PR84_NATIVE_HARNESS", ROOT / ".tmp/pr84-native-harness")).resolve()
     need(text(git("rev-parse", "HEAD", cwd=checkout)) == HARNESS, "wrong paired harness commit")
     path = checkout / "scripts/diagnose-pr83-amd"
     need(all(sha((path / name).read_bytes()) == value for name, value in HARNESS_DIGESTS.items()), "paired harness source differs")
@@ -187,29 +235,56 @@ def plan(tools, output):
     return expected
 
 
-def compile_arm(go, tools, wrapper, runtime, role, source, work, output, native):
-    evidence, target = output / role, work / f"binary-{output.name}-{role}"
+def verify_projection(read, mode):
+    need(sha(read(STEM + ".overlay.json")) == OVERLAY_SHA[mode], "reviewed test overlay differs")
+    need(json.loads(read("projection.json")) == {"retained": PROJECTED[mode], "replaced": 129},
+         "reviewed test projection differs")
+    roots = read("roots.txt").splitlines()
+    required = BENCH_ROOTS
+    if mode == "trace-header":
+        required = required | {b"BenchmarkDebugTraceIDDecoding", HEADER_TEST}
+        need(read("header-check.raw").splitlines()[-1:] == [b"PASS"], "original header correctness test failed")
+    need(set(roots) == required and len(roots) == len(required), "compiled test roots differ")
+    name_prefix = "github.com/light-speak/luxo/pkg/lux/api."
+    linked = {row.rsplit(maxsplit=1)[-1].removeprefix(name_prefix)
+              for row in read("symbols.txt").decode().splitlines()} & set(TRACE_SYMBOLS)
+    if mode == "trace-free":
+        need(not linked, "a changed trace decoder was linked into the trace-free scope")
+    else:
+        need({"DecodeDebugTrace", "DecodeDebugTraceHeader"} <= linked, "a trace decoder was missing from the header scope")
+    return sorted(linked)
+
+
+def compile_arm(go, wrapper, runtime, projector, role, source, work, output, native):
+    mode = output.name
+    evidence = output / role
     evidence.mkdir()
-    command = "compile-performance-baseline" if role == "A" else "compile-performance"
-    call(tools / "benchrun", command, source, target, PACKAGE, PROFILE,
-         env={**os.environ, "PATH": str(wrapper.parent) + os.pathsep + os.environ["PATH"],
-              "LUXO_WITNESS_REAL_GO": go, "LUXO_WITNESS_PROFILE_LOG": str(evidence)})
-    binary = target / (STEM + ".test")
-    need(sha((evidence / (STEM + ".overlay.json")).read_bytes()) == OVERLAY_SHA, "formal compile overlay differs")
-    fixture_digest = sha((source / TRACE_TEST).read_bytes())
-    expected = TRACE_TEST_SHA[role if output.name == "stock" else "A"]
-    need(fixture_digest == expected, "trace correctness fixture was not isolated as specified")
-    write(evidence / "trace-fixture.json", {"path": str(TRACE_TEST), "sha256": fixture_digest})
+    build = work / f"binary-{mode}-{role}"
+    build.mkdir()
+    fixtures = FIXTURES.copy()
+    if mode == "trace-header":
+        fixtures[TRACE_BENCH] = TRACE_BENCH_SPEC
+        fixtures[TRACE_TEST.name] = {"sha256": TRACE_TEST_SHA[role], "span": HEADER_SPANS[role], "imports": ["testing"]}
+    projected = build / "fixtures"
+    write(evidence / "projection.json", projector(source, projected, PACKAGE, {"files": fixtures}))
+    binary = build / (STEM + ".test")
+    call(wrapper, "test", "-trimpath", "-c", f"-overlay={projected / 'overlay.json'}", "./" + PACKAGE, "-o", binary,
+         cwd=source, env={**os.environ, "GOWORK": str(source / "go.work"),
+                          "LUXO_WITNESS_REAL_GO": go, "LUXO_WITNESS_PROFILE_LOG": str(evidence)})
     info = call(go, "version", "-m", binary)
     need(info.splitlines()[0].endswith(b": go1.27.1") and b"\tbuild\tCGO_ENABLED=1\n" in info, "wrong linked Go compiler or CGO")
     if native:
         runtime["inspect_binary"](go, binary, evidence, HOT, work)
     else:
         (evidence / "buildinfo.txt").write_bytes(info)
-    names = call(binary, "-test.list=.*", cwd=source/PACKAGE).splitlines()
-    need(b"TestDebugTraceTextErrorPaths" in names and
-         (b"TestDebugTraceVersionUsesMatchingByteBudget" in names) == (output.name == "stock" and role == "H"),
-         "compiled trace correctness functions differ from the reviewed scope")
+        symbols = call(go, "tool", "nm", "-size", binary).decode().splitlines()
+        (evidence / "symbols.txt").write_text("\n".join(line for line in symbols if re.search(HOT, line)) + "\n")
+    cwd = source / PACKAGE
+    (evidence / "roots.txt").write_bytes(call(binary, "-test.list=.*", cwd=cwd))
+    if mode == "trace-header":
+        result = call(binary, "-test.run=^" + HEADER_TEST.decode() + "$", "-test.count=1", cwd=cwd)
+        (evidence / "header-check.raw").write_bytes(result)
+    verify_projection(lambda name: (evidence / name).read_bytes(), mode)
     raw = runtime["sample"](binary, source, PACKAGE, SELECTOR, "1x")
     headers = {key: value.rstrip() for key, value in (line.split(b": ", 1) for line in raw.splitlines()
                if line.startswith((b"goos: ", b"goarch: ", b"cpu: ")))}
@@ -235,7 +310,8 @@ def run(runtime, harness_path, route_record):
           "goSHA256": runtime["digest"](Path(go)), "host": text(call("uname", "-a"))})
     if native:
         (OUT / "lscpu.json").write_bytes(call("lscpu", "--json"))
-    with TemporaryDirectory(prefix="pr84-9v45-shard05-", dir=OUT.parent) as folder:
+    projector = runpy.run_path(str(harness_path / "project.py"))["project"]
+    with TemporaryDirectory(prefix="pr84-9v45-trace-linkage-", dir=OUT.parent) as folder:
         work = Path(folder)
         os.environ.update(TMPDIR=str(work), GOTMPDIR=str(work))
         arms = {role: work / role for role in SOURCE}
@@ -253,7 +329,7 @@ def run(runtime, harness_path, route_record):
         results = {}
         order = MODES if not native or route_record["slot"] % 2 else MODES[::-1]
         for mode in order:
-            results[mode] = execute_mode(go, tools, wrapper, runtime, arms, work, mode, native)
+            results[mode] = execute_mode(go, tools, wrapper, runtime, projector, arms, work, mode, native)
         if native:
             need(boot() == route_record["boot"], "runner changed during paired samples")
     result = {"native": native, "privateWorkRemoved": True, "modes": results, "modeOrder": order}
@@ -268,22 +344,12 @@ def dependency_inventory(raw):
     return [line for line in raw.splitlines() if not line.startswith(generated)]
 
 
-def execute_mode(go, tools, wrapper, runtime, arms, work, mode, native):
+def execute_mode(go, tools, wrapper, runtime, projector, arms, work, mode, native):
     output = OUT / mode
     output.mkdir()
     expected = plan(tools, output)
-    binaries = {}
-    common = (arms["A"] / TRACE_TEST).read_bytes()
-    for role, source in arms.items():
-        fixture = source / TRACE_TEST
-        original = fixture.read_bytes()
-        if mode != "stock":
-            fixture.write_bytes(common)
-        try:
-            binaries[role] = compile_arm(go, tools, wrapper, runtime, role, source, work, output, native)
-        finally:
-            if mode != "stock":
-                fixture.write_bytes(original)
+    binaries = {role: compile_arm(go, wrapper, runtime, projector, role, source, work, output, native)
+                for role, source in arms.items()}
     deps = STEM + ".dependencies.tsv"
     need(dependency_inventory((output / "A" / deps).read_bytes()) ==
          dependency_inventory((output / "H" / deps).read_bytes()), "timed dependency closure differs")
@@ -322,9 +388,10 @@ def verify_scope(archive, runtime, mode, result):
             point = (len(order), block, pair, comparison, ("left", "right")[side], comparison[side])
             order.append("\t".join(map(str, point)))
     need(read("samples/order.tsv").decode().splitlines() == order, "paired process order differs")
-    sections = {}
+    need(read("batch.tsv").decode() == f"{PACKAGE}\t{PROFILE}\t{SELECTOR}\n", "native selector differs")
+    sections, linkage = {}, {}
     for role in SOURCE:
-        need(sha(read(f"{role}/{STEM}.overlay.json")) == OVERLAY_SHA, "native fixture differs")
+        linkage[role] = verify_projection(lambda name: read(f"{role}/{name}"), mode)
         runtime["inventory"](read(f"{role}/inventory.raw"), LEAVES, CPU, PACKAGE, one_iteration=True)
         need(re.search(rb"\]\s+\.text\s+PROGBITS\s+", read(f"{role}/sections.txt")) and
              all(symbol in read(f"{role}/hot.txt") and symbol in read(f"{role}/symbols.txt") for symbol in SYMBOLS), "linked disassembly absent")
@@ -337,10 +404,6 @@ def verify_scope(archive, runtime, mode, result):
     deps = STEM + ".dependencies.tsv"
     need(dependency_inventory(read(f"A/{deps}")) == dependency_inventory(read(f"H/{deps}")),
          "compiled dependency closure differs")
-    for role in SOURCE:
-        fixture = json.loads(read(f"{role}/trace-fixture.json"))
-        expected = TRACE_TEST_SHA[role if mode == "stock" else "A"]
-        need(fixture == {"path": str(TRACE_TEST), "sha256": expected}, "native trace correctness fixture differs")
     for comparison in runtime["PAIRS"]:
         for block in (1, 2):
             for side in ("left", "right"):
@@ -350,7 +413,7 @@ def verify_scope(archive, runtime, mode, result):
         report = read(f"samples/{gate}.gate.txt").decode()
         need("performance gate passed:" in report if code == 0 else runtime["rejected_gate"](report, gate.split("-")[0]),
              "gate result and official evaluator disagree")
-    return {"codes": codes, "sections": sections, "textIdentical": sections["A"]["text"] == sections["H"]["text"],
+    return {"codes": codes, "sections": sections, "traceSymbols": linkage, "textIdentical": sections["A"]["text"] == sections["H"]["text"],
             "hotDisassemblyIdentical": read("A/hot.txt") == read("H/hot.txt")}
 
 
@@ -384,7 +447,7 @@ def summarize(runtime):
     failed = {entry["route"]["slot"]: [key for key, scope in entry["modes"].items() if any(scope["codes"].values())]
               for entry in matched}
     failed = {slot: keys for slot, keys in failed.items() if keys}
-    write(ROOT / ".tmp/pr84-9v45-shard05-summary.json", {**binding(), "slots": entries, "matched": len(matched),
+    write(ROOT / ".tmp/pr84-9v45-trace-linkage-summary.json", {**binding(), "slots": entries, "matched": len(matched),
           "missingCPU": missing, "failed": failed})
     need(not missing and not failed, "original runner unavailable, unstable controls, or confirmed regression")
 
@@ -402,7 +465,7 @@ def main():
     if mode == ["--summarize"]:
         summarize(runtime)
     elif mode == ["--preflight"]:
-        need(text(git("rev-parse", "HEAD")) == HEAD, "preflight checkout must be the original product head")
+        need(text(git("rev-parse", "HEAD")) == DIAGNOSTIC_PARENT, "preflight checkout must be the previous diagnostic commit")
         run(runtime, path, None)
     else:
         need(not mode, "use --probe, --preflight or --summarize")
