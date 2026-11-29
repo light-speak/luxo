@@ -338,6 +338,7 @@ func TestRelationAndEventBenchmarkProfilesRequireExactRoots(t *testing.T) {
 		{"pkg/semantic", "BenchmarkCollectEventEmits", "BenchmarkReachableEventEmits", "semantic-event-emits"},
 		{"pkg/semantic", "BenchmarkScopeLookup", "BenchmarkAnalyzeQueryValueScopes", "semantic-scope-lookup"},
 		{"pkg/semantic", "BenchmarkScopeLookupReadOnly", "BenchmarkAnalyzeLoopScopes", "semantic-scope-lookup"},
+		{"pkg/semantic", "BenchmarkIdentityInheritedFieldLookup", "BenchmarkAnalyzeLoopScopes", "semantic-identity-field-lookup"},
 	} {
 		if got := ProfileForBenchmark(tc.pkg, tc.root+"/nested-2"); got != tc.profile ||
 			!ValidPerformanceProfile(tc.pkg, tc.profile) || ValidPerformanceProfile("pkg/lux", tc.profile) {
@@ -411,7 +412,10 @@ func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments", "pg-builder-unique-assignments"},
 		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignments/update/128/rejected-scan-2", "pg-builder-unique-assignments"},
 		{"pkg/lux/pg", "BenchmarkBuilderUniqueAssignmentsSibling-2", DefaultProfile},
-		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery/Empty-2", DefaultProfile},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery", "pg-bound-query"},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuery/Empty-2", "pg-bound-query"},
+		{"pkg/lux/pg", "BenchmarkBoundDatabaseQuerySibling", DefaultProfile},
+		{"pkg/lux/dialect/pg", "BenchmarkBoundDatabaseQuery/Empty-2", DefaultProfile},
 		{"pkg/lux/pg", "BenchmarkRewrittenDuration", DefaultProfile},
 		{"pkg/lux/dialect/pg", "BenchmarkDurationWriteReject", DefaultProfile},
 		{"pkg/lux/dialect/pg", "BenchmarkDatabaseBinding/Empty-2", DefaultProfile},
@@ -421,7 +425,7 @@ func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 			t.Fatalf("%s/%s profile = %q, want %q", tc.pkg, tc.name, got, tc.want)
 		}
 	}
-	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments"} {
+	for _, profile := range []string{"pg-duration-write-reject", "pg-database-binding", "pg-builder-unique-assignments", "pg-bound-query"} {
 		if ValidPerformanceProfile("pkg/lux/dialect/pg", profile) {
 			t.Fatalf("the dialect package cannot compile concrete PG profile %s", profile)
 		}
@@ -473,4 +477,29 @@ func TestSealedCompilerProfilesRequireExactRoots(t *testing.T) {
 			t.Fatal("profile escaped exact root/package")
 		}
 	}
+}
+
+func TestPGSQLTraceProfileRequiresExactRootsAndPackage(t *testing.T) {
+	for _, root := range []string{PGInactiveSQLTraceBenchmark, PGSampledSQLTraceBenchmark} {
+		for _, name := range []string{root, root + "-2"} {
+			if got := ProfileForBenchmark(PGPackage, name); got != PGSQLTraceProfile {
+				t.Fatalf("SQL trace profile for %s = %q", name, got)
+			}
+		}
+		if ProfileForBenchmark(PGPackage, root+"Sibling") != DefaultProfile ||
+			ProfileForBenchmark("pkg/lux/dialect/pg", root) != DefaultProfile {
+			t.Fatal("SQL trace profile leaked into a sibling root or package")
+		}
+	}
+	if ProfileForBenchmark(PGPackage, "BenchmarkDurationScanTarget/days-2") != DefaultProfile ||
+		ValidPerformanceProfile("pkg/lux/dialect/pg", PGSQLTraceProfile) {
+		t.Fatal("SQL trace isolation changed the duration or dialect route")
+	}
+	want := IsolationSpec{PGSQLTraceProfile, "^BenchmarkInactiveSQLTrace$|^BenchmarkSampledSQLTrace$"}
+	for _, spec := range IsolationProfiles(PGPackage) {
+		if spec == want {
+			return
+		}
+	}
+	t.Fatal("SQL trace discovery lost an original root")
 }

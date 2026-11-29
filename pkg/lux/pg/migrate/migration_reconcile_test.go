@@ -60,6 +60,145 @@ func assertPendingMigrationSurvivesRestart(t *testing.T, direction string) {
 	assertNamedReconciliation(t, restarted, retryErr, direction)
 }
 
+func TestIntegrationConcurrentIndexDefinition(t *testing.T) {
+	const migration = `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS audit_idx ON audit_users (label);`
+	for _, tc := range []struct{ name, existing string }{
+		{"ordinary index", "CREATE INDEX audit_idx ON audit_users (label);"},
+		{"different key", "CREATE UNIQUE INDEX audit_idx ON audit_users (id);"},
+		{"different predicate", "CREATE UNIQUE INDEX audit_idx ON audit_users (label) WHERE id > 1;"},
+		{"different sort order", "CREATE UNIQUE INDEX audit_idx ON audit_users (label DESC);"},
+		{"different null handling", "CREATE UNIQUE INDEX audit_idx ON audit_users (label) NULLS NOT DISTINCT;"},
+		{"included column", "CREATE UNIQUE INDEX audit_idx ON audit_users (label) INCLUDE (id);"},
+		{"deferrable uniqueness", "ALTER TABLE audit_users ADD CONSTRAINT audit_idx UNIQUE (label) DEFERRABLE INITIALLY DEFERRED;"},
+		{"constraint owned index", "ALTER TABLE audit_users ADD CONSTRAINT audit_idx UNIQUE (label);"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := migrationAuditRunner(t)
+			auditExec(t, fixture.db, tc.existing)
+			original := concurrentIndexOID(t, fixture.db)
+			writeMigration(t, fixture.dir, auditChange, migration, "DROP INDEX CONCURRENTLY audit_idx;")
+			done, err := fixture.Up(t.Context())
+			if len(done) != 0 || err == nil || !strings.Contains(err.Error(), "definition") {
+				t.Fatalf("mismatched index reported as applied: done=%v err=%v", done, err)
+			}
+			assertConcurrentIndexUnchanged(t, fixture.db, original, 1)
+		})
+	}
+
+	t.Run("equivalent quoted column", func(t *testing.T) {
+		fixture := migrationAuditRunner(t)
+		auditExec(t, fixture.db, "CREATE UNIQUE INDEX audit_idx ON audit_users (label);")
+		original := concurrentIndexOID(t, fixture.db)
+		writeMigration(t, fixture.dir, auditChange, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS audit_idx
+			ON audit_users USING BTREE ("label" ASC NULLS LAST) NULLS DISTINCT;`, "DROP INDEX CONCURRENTLY audit_idx;")
+		auditUp(t, fixture.Runner, 1)
+		assertConcurrentIndexUnchanged(t, fixture.db, original, 2)
+	})
+
+	t.Run("distinct non-ASCII column names", func(t *testing.T) {
+		fixture := migrationAuditRunner(t)
+		auditExec(t, fixture.db, "ALTER TABLE audit_users ADD COLUMN \"label\u00a0\" text; CREATE UNIQUE INDEX audit_idx ON audit_users (label);")
+		original := concurrentIndexOID(t, fixture.db)
+		writeMigration(t, fixture.dir, auditChange, "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS audit_idx ON audit_users (label\u00a0);", "DROP INDEX CONCURRENTLY audit_idx;")
+		done, err := fixture.Up(t.Context())
+		if len(done) != 0 || err == nil || !strings.Contains(err.Error(), "definition") {
+			t.Fatalf("different UTF-8 column reported as applied: done=%v err=%v", done, err)
+		}
+		assertConcurrentIndexUnchanged(t, fixture.db, original, 1)
+	})
+
+	t.Run("new expression index", func(t *testing.T) {
+		fixture := migrationAuditRunner(t)
+		writeMigration(t, fixture.dir, auditChange, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS audit_idx
+			ON audit_users USING btree (LOWER("label") DESC NULLS FIRST) INCLUDE (id)
+			NULLS NOT DISTINCT WITH (fillfactor = 75) WHERE (id > 0);`, "DROP INDEX CONCURRENTLY audit_idx;")
+		auditUp(t, fixture.Runner, 1)
+		auditIndexAndHistory(t, fixture.db, true, 2)
+		auditSQLState(t, fixture.db.Exec(t.Context(), "INSERT INTO audit_users VALUES (2, 'ONE')"), "23505")
+	})
+
+	t.Run("unverifiable partial expression", func(t *testing.T) {
+		fixture := migrationAuditRunner(t)
+		auditExec(t, fixture.db, "ALTER TABLE audit_users ADD COLUMN score double precision;")
+		auditExec(t, fixture.db, `CREATE UNIQUE INDEX audit_idx ON audit_users
+			(label) WHERE score = '0.12345678901234567'::double precision;`)
+		original := concurrentIndexOID(t, fixture.db)
+		writeMigration(t, fixture.dir, auditChange, "SET extra_float_digits TO -3;", "SELECT 1;")
+		const standalone = "003_index.sql"
+		writeMigration(t, fixture.dir, standalone, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS audit_idx
+			ON audit_users (label) WHERE (score = '0.123456789012'::double precision);`, "DROP INDEX CONCURRENTLY audit_idx;")
+		done, err := fixture.Up(t.Context())
+		if len(done) != 1 || done[0] != auditChange || err == nil || !strings.Contains(err.Error(), "partial index") {
+			t.Fatalf("unverified definition advanced history: done=%v err=%v", done, err)
+		}
+		assertConcurrentIndexUnchanged(t, fixture.db, original, 2)
+	})
+}
+
+func TestIntegrationConcurrentIndexReconciliationRejectsMismatchedDefinition(t *testing.T) {
+	fixture := migrationAuditRunner(t)
+	ctx := t.Context()
+	const up = "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS audit_idx ON audit_users (label);"
+	writeMigration(t, fixture.dir, auditChange, up, "DROP INDEX CONCURRENTLY audit_idx;")
+	auditRejectHistory(t, fixture.db)
+	_, err := fixture.Up(ctx)
+	auditSQLState(t, err, "P0001")
+	attempt, err := fixture.PendingAttempt(ctx)
+	if err != nil || attempt == nil || attempt.HistoryCommitted {
+		t.Fatalf("pending attempt = %+v, %v", attempt, err)
+	}
+	auditExec(t, fixture.db, `DROP TRIGGER audit_reject_record ON _migrations;
+		DROP INDEX audit_idx; CREATE INDEX audit_idx ON audit_users (label);`)
+	original := concurrentIndexOID(t, fixture.db)
+	fixture.Close()
+	restarted := fixture.open(t, fixture.dir)
+	for _, action := range []ReconciliationAction{RecordApplied, RetryMigration} {
+		err := restarted.Reconcile(ctx, attempt.ID, action)
+		if err == nil || !strings.Contains(err.Error(), "definition") {
+			t.Fatalf("action %v accepted a mismatched index: %v", action, err)
+		}
+		assertConcurrentIndexUnchanged(t, restarted.db, original, 1)
+	}
+	auditExec(t, restarted.db, "DROP INDEX audit_idx; CREATE UNIQUE INDEX audit_idx ON audit_users (label);")
+	original = concurrentIndexOID(t, restarted.db)
+	if err := restarted.Reconcile(ctx, attempt.ID, RecordApplied); err != nil {
+		t.Fatal(err)
+	}
+	assertConcurrentIndexUnchanged(t, restarted.db, original, 2)
+	auditSQLState(t, restarted.db.Exec(ctx, "INSERT INTO audit_users VALUES (2, 'one')"), "23505")
+}
+
+func TestIntegrationRecordConcurrentIndexRejectsInvalidIncludeModifiers(t *testing.T) {
+	fixture := migrationAuditRunner(t)
+	attempt := interruptStandaloneBeforeDispatch(t, fixture, "SELECT 1;",
+		"CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_idx ON audit_users (label) INCLUDE (id ASC);")
+	restarted := fixture.open(t, fixture.dir)
+	auditExec(t, restarted.db, "CREATE INDEX audit_idx ON audit_users (label) INCLUDE (id);")
+	original := concurrentIndexOID(t, restarted.db)
+	err := restarted.Reconcile(t.Context(), attempt.ID, RecordApplied)
+	if err == nil || !strings.Contains(err.Error(), "definition") {
+		t.Fatalf("accepted invalid INCLUDE modifier: %v", err)
+	}
+	assertConcurrentIndexUnchanged(t, restarted.db, original, 2)
+}
+
+func concurrentIndexOID(t *testing.T, db DB) uint32 {
+	t.Helper()
+	var oid uint32
+	if err := db.QueryRow(t.Context(), "SELECT 'audit_idx'::regclass::oid").Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	return oid
+}
+
+func assertConcurrentIndexUnchanged(t *testing.T, db DB, oid uint32, history int) {
+	t.Helper()
+	auditIndexAndHistory(t, db, true, history)
+	if actual := concurrentIndexOID(t, db); actual != oid {
+		t.Fatalf("index identity changed from %d to %d", oid, actual)
+	}
+}
+
 func isPendingMigrationError(err error, direction string) bool {
 	if err == nil {
 		return false
