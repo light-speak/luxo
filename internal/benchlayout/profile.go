@@ -13,6 +13,9 @@ const (
 	PGDurationWriteReject        = "BenchmarkDurationWriteReject"
 	PGDatabaseBindingProfile     = "pg-database-binding"
 	PGDatabaseBindingBenchmark   = "BenchmarkDatabaseBinding"
+	PGSQLTraceProfile            = "pg-sql-trace"
+	PGInactiveSQLTraceBenchmark  = "BenchmarkInactiveSQLTrace"
+	PGSampledSQLTraceBenchmark   = "BenchmarkSampledSQLTrace"
 	PGBoundQueryProfile          = "pg-bound-query"
 	PGBoundQueryBenchmark        = "BenchmarkBoundDatabaseQuery"
 	PGUniqueAssignmentsProfile   = "pg-builder-unique-assignments"
@@ -81,6 +84,9 @@ const (
 	SemanticScopeLookupProfile           = "semantic-scope-lookup"
 	SemanticScopeLookupBenchmark         = "BenchmarkScopeLookup"
 	SemanticScopeLookupReadOnlyBenchmark = "BenchmarkScopeLookupReadOnly"
+
+	SemanticIdentityFieldLookupProfile   = "semantic-identity-field-lookup"
+	SemanticIdentityFieldLookupBenchmark = "BenchmarkIdentityInheritedFieldLookup"
 
 	CodegenFindReadProfile   = "codegen-find-read"
 	CodegenFindReadBenchmark = "BenchmarkFindRead"
@@ -187,6 +193,8 @@ func pgBenchmarkProfile(root string) string {
 		return PGDurationWriteRejectProfile
 	case PGDatabaseBindingBenchmark:
 		return PGDatabaseBindingProfile
+	case PGInactiveSQLTraceBenchmark, PGSampledSQLTraceBenchmark:
+		return PGSQLTraceProfile
 	case PGBoundQueryBenchmark:
 		return PGBoundQueryProfile
 	case PGUniqueAssignmentsBenchmark:
@@ -204,6 +212,8 @@ func semanticBenchmarkProfile(root string) string {
 		return SemanticEventSnapshotProfile
 	case SemanticScopeLookupBenchmark, SemanticScopeLookupReadOnlyBenchmark:
 		return SemanticScopeLookupProfile
+	case SemanticIdentityFieldLookupBenchmark:
+		return SemanticIdentityFieldLookupProfile
 	default:
 		return DefaultProfile
 	}
@@ -309,6 +319,7 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{PGDatabaseBindingProfile, "^" + PGDatabaseBindingBenchmark + "$"},
 			{PGBoundQueryProfile, "^" + PGBoundQueryBenchmark + "$"},
 			{PGUniqueAssignmentsProfile, "^" + PGUniqueAssignmentsBenchmark + "$"},
+			{PGSQLTraceProfile, "^" + PGInactiveSQLTraceBenchmark + "$|^" + PGSampledSQLTraceBenchmark + "$"},
 		}
 	case RPCPackage:
 		return []IsolationSpec{
@@ -366,6 +377,7 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{SemanticEventEmitsProfile, "^" + SemanticEventEmitsBenchmark + "$"},
 			{SemanticEventSnapshotProfile, "^" + SemanticEventSnapshotBenchmark + "$"},
 			{SemanticScopeLookupProfile, "^(" + SemanticScopeLookupBenchmark + "|" + SemanticScopeLookupReadOnlyBenchmark + ")$"},
+			{SemanticIdentityFieldLookupProfile, "^" + SemanticIdentityFieldLookupBenchmark + "$"},
 		}
 	default:
 		return nil

@@ -45,7 +45,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"codegen-relation-loader\t^BenchmarkRelationLoaderGeneration$\n" +
 			"codegen-find-read\t^BenchmarkFindRead$\ncodegen-numeric-range\t^BenchmarkNumericRangeValidation$\n"},
 		{"pkg/semantic", "semantic-event-emits\t^BenchmarkCollectEventEmits$\nsemantic-event-snapshot\t^BenchmarkEventSnapshotContract$\n" +
-			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n"},
+			"semantic-scope-lookup\t^(BenchmarkScopeLookup|BenchmarkScopeLookupReadOnly)$\n" +
+			"semantic-identity-field-lookup\t^BenchmarkIdentityInheritedFieldLookup$\n"},
 		{"pkg/lux", "lux-short-path\t^BenchmarkStrictFilterContract$|^BenchmarkDecimalAlignment$\n"},
 		{"pkg/lux/rpc", "rpc-owned-request\t^BenchmarkLRPCOwnedRequest$\n" +
 			"rpc-deadline-classification\t^BenchmarkRPCDeadlineClassification$\n" +
@@ -58,7 +59,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
 			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
 			"pg-bound-query\t^BenchmarkBoundDatabaseQuery$\n" +
-			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n"},
+			"pg-builder-unique-assignments\t^BenchmarkBuilderUniqueAssignments$\n" +
+			"pg-sql-trace\t^BenchmarkInactiveSQLTrace$|^BenchmarkSampledSQLTrace$\n"},
 		{"pkg/lux/dialect/pg", ""},
 		{"pkg/lux/queue", "queue-stream-name\t^BenchmarkQueueStreamName$\n"},
 	} {
