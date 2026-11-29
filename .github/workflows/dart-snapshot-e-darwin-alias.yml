@@ -1,0 +1,48 @@
+name: Dart snapshot hard-linked alias on Darwin
+
+on:
+  push:
+    branches: [diagnostics/dart-snapshot-e-darwin-alias]
+    paths:
+      - '.github/workflows/dart-snapshot-e-darwin-alias.yml'
+      - '.github/diagnostics/dart-snapshot-5fc/qualify_darwin_alias.py'
+
+permissions:
+  contents: read
+
+jobs:
+  alias:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-e-darwin-alias'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: '1c5d134313eb028b16e212b09fb36e5e13bf22fc'
+          path: .tmp/dart-base
+          persist-credentials: false
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.4'
+
+      - name: Verify the hard-linked alias on the native fixture volume
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          EXPECTED_DART_ABI: macos_arm64
+          DART_SUPPRESS_ANALYTICS: 'true'
+          PINNED_DART_BASE_REPO: ${{ github.workspace }}/.tmp/dart-base
+        run: python3 -I -B .github/diagnostics/dart-snapshot-5fc/qualify_darwin_alias.py
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dart-snapshot-e-darwin-alias-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/dart-snapshot-e-darwin-alias-evidence/
+          if-no-files-found: error
+          retention-days: 7
