@@ -1,0 +1,118 @@
+// A production-linked presence and timing witness for the exact prepared schema.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/schema"
+)
+
+const packagePath = "github.com/light-speak/luxo/pkg/lux/schema"
+
+var raw = json.RawMessage(`{"field0":42}`)
+var wantWire = []byte{0, 1, 84, 0}
+
+func require(ok bool) {
+	if !ok {
+		panic("prepared schema fixture changed")
+	}
+}
+
+func prepared(count int) *schema.Schema {
+	fields := make([]schema.Field, count)
+	for i := range fields {
+		fields[i] = schema.Field{ID: i + 1, Name: fmt.Sprintf("field%d", i), Type: schema.FieldInt}
+	}
+	s := schema.New()
+	require(s.RegisterType(&schema.TypeDecl{Name: "Payload", Fields: fields}) == nil)
+	require(s.RegisterModel(&schema.Model{Name: "Record", Fields: s.Types["Payload"].Fields}) == nil)
+	require(s.LookupModel("Record") == s.Models["Record"] && s.LookupModel("missing") == nil)
+	return s
+}
+
+func checkModel(s *schema.Schema, model *schema.Model, count int, name string) {
+	require(model != nil && model.Name == name && len(model.Fields) == count)
+	for i := range model.Fields {
+		field := &model.Fields[i]
+		require(field.Type == schema.FieldInt && field.ID == i+1 && field.Name == fmt.Sprintf("field%d", i))
+		require(model.FieldByID(i+1) == field && model.FieldByName(field.Name) == field)
+	}
+	wire, err := s.JSONToBinary(name, raw)
+	require(err == nil && bytes.Equal(wire, wantWire))
+}
+
+func checkPriority() {
+	s := prepared(2)
+	current := s.LookupModel("Payload")
+	model := &schema.Model{Name: "Payload", Fields: []schema.Field{{ID: 2, Name: "model", Type: schema.FieldInt}}}
+	require(current != nil && s.RegisterModel(model) == nil && s.LookupModel("Payload") == model)
+	require(s.Prepare() == nil && s.LookupModel("Payload") == model)
+	wire, err := s.JSONToBinary("Payload", json.RawMessage(`{"model":42}`))
+	require(err == nil && bytes.Equal(wire, []byte{0, 2, 84, 0}))
+}
+
+// Keep the timed driver discoverable while permitting ordinary LookupModel inlining.
+//
+//go:noinline
+func lookupBatch(s *schema.Schema, name string, model *schema.Model, n int) {
+	for range n {
+		require(s.LookupModel(name) == model)
+	}
+}
+
+//go:noinline
+func jsonBatch(s *schema.Schema, name string, n int) {
+	for range n {
+		wire, err := s.JSONToBinary(name, raw)
+		require(err == nil && len(wire) == len(wantWire))
+	}
+}
+
+func measure(name string, target time.Duration, batch func(int)) {
+	for n := 1; ; {
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		batch(n)
+		elapsed := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if elapsed >= target {
+			ops := float64(n)
+			fmt.Printf("Benchmark%s-2\t%d\t%.9g ns/op\t%.9g B/op\t%.9g allocs/op\n", name, n,
+				float64(elapsed)/ops, float64(after.TotalAlloc-before.TotalAlloc)/ops,
+				float64(after.Mallocs-before.Mallocs)/ops)
+			return
+		}
+		n *= max(2, min(100, int(target/max(time.Nanosecond, elapsed))))
+	}
+}
+
+func main() {
+	require(len(os.Args) == 3)
+	runtime.GOMAXPROCS(2)
+	checkPriority()
+	const sampleTime = 200 * time.Millisecond
+	require(os.Args[2] == "1x" || os.Args[2] == "200ms")
+	target := sampleTime
+	if os.Args[2] == "1x" {
+		target = 0
+	}
+	fmt.Printf("goos: %s\ngoarch: %s\npkg: %s\ncpu: %s\n", runtime.GOOS, runtime.GOARCH, packagePath, os.Args[1])
+	for _, count := range []int{2, 16} {
+		s := prepared(count)
+		for _, name := range []string{"Record", "Payload"} {
+			model := s.LookupModel(name)
+			checkModel(s, model, count, name)
+			label := fmt.Sprintf("fields=%d/%s", count, name)
+			measure("OrdinaryPreparedLookup/"+label, target, func(n int) { lookupBatch(s, name, model, n) })
+			measure("OrdinaryJSONToBinary/"+label, target, func(n int) { jsonBatch(s, name, n) })
+		}
+	}
+	fmt.Println("PASS")
+}

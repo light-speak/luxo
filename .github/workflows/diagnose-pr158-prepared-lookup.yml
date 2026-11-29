@@ -1,0 +1,70 @@
+name: Attribute PR 158 prepared lookup in an ordinary ELF
+
+on:
+  push:
+    branches: [diagnostics/pr158-prepared-lookup]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-prepared-lookup'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Match the original processor
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I -B scripts/diagnose-pr158-terminal/prepared_lookup.py --probe
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr158-terminal-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/pr158-terminal-inputs/A
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: db23dac4014af0675c19aa4a5e90e273e020161b
+          path: .tmp/pr158-terminal-inputs/H
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Compare the real model and type paths with same-arm controls
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr158-terminal/prepared_lookup.py
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr158-prepared-lookup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr158-prepared-lookup-evidence/
+          if-no-files-found: error
+          retention-days: 7
