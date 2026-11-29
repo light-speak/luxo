@@ -11,7 +11,7 @@ jobs:
   native-lockfile:
     name: ${{ matrix.target }} lockfile publication
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -22,10 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 6c670227a44449da80eed3073daaec61bc6625f5
+          ref: 645a7e50ba3f7333352d56925ab44aa6e78d349e
           path: .tmp/lockfile-source
           persist-credentials: false
       - uses: actions/checkout@v7
@@ -38,8 +39,8 @@ jobs:
         with:
           go-version-file: .tmp/lockfile-source/go.mod
           cache: false
-      - name: Verify replacement Stat error coverage and capture paired lockfile costs
-        run: ${{ matrix.python }} -I -B scripts/diagnose-lockfile-finalize/run.py
+      - name: Verify Windows metadata readers and paired lockfile costs
+        run: ${{ matrix.python }} -I -B scripts/diagnose-lockfile-finalize/go_readers.py
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
