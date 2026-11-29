@@ -335,6 +335,19 @@ class WindowsNormalizerTests(unittest.TestCase):
             verify.verify_native_normalizer(jsonlines([control, rejection]),
                                             {"cold": [verify.NORMALIZER_ERROR_BLOCK]})
 
+    def test_second_read_requires_the_exact_native_case_and_coverage(self):
+        observation = {"Action": "output", "Package": IMPORT + PACKAGES[0],
+                       "Test": verify.OPAQUE_PROBE_TEST + "/opaque-callback",
+                       "Output": "windows-verification-readback=sddl-unrepresentable first-represented=1\n"}
+        actual = verify.verify_native_second_read(jsonlines([observation]), {"cold": []})
+        self.assertTrue(actual["secondReadErrorBlockHit"])
+        for wrong in ([], [observation, observation], [{**observation, "Test": verify.OPAQUE_PROBE_TEST}]):
+            with self.subTest(wrong=wrong):
+                with self.assertRaisesRegex(RuntimeError, "native second read evidence differs"):
+                    verify.verify_native_second_read(jsonlines(wrong), {"cold": []})
+        with self.assertRaisesRegex(RuntimeError, "native second read block not covered"):
+            verify.verify_native_second_read(jsonlines([observation]), {"cold": [verify.READBACK_ERROR_BLOCK]})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
