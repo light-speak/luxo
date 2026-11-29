@@ -12,13 +12,17 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "d80b6ec2cc6d2fa95ef4fdae6bec4b41ab01b539"
-PATCH_SHA = "3208af719cd4f359d5e0aa70521c926d3cc3c1718cf19420eb42109c95063f8c"
+TREE = "a84962e715affd966fa4261c6c0ef3a0407ecc9f"
+PATCH_SHA = "58506e9dbe6c904aa852d7f16abc621170e854f2a31b26dfd432350dc9256680"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
 STAT_PROBE_TEST = "TestWindowsCaptureWithRestrictedReparseHandle"
 STAT_PROBE_BLOCK = "38.4,39.1"
+OPAQUE_PROBE_TEST = "TestWindowsNativeOpaqueCallbackAccessDescriptor"
+OPAQUE_PROBE_BLOCK = "54.2,54.146"
+PREVIOUS_WINDOWS_PROBE = {'run': 46211199582, 'attempt': 1, 'diagnostic': 'c0c1cbcf352421834870d414281451109ae41925', 'tree': 'd80b6ec2cc6d2fa95ef4fdae6bec4b41ab01b539', 'artifact': 15290052210, 'artifactSHA256': 'fa635116bdbc96dd3fa99ef57df593408e2e28a9209b98289400be5363ae1a13', 'tests': 278, 'accessStatements': [98, 104]}
+
 CHANGED_DESTINATION_TESTS = {
     "TestReplaceExistingRejectsChangedDestination",
     "TestReplaceExistingRejectsChangedDestination/removed",
@@ -71,6 +75,9 @@ REQUIRED_TESTS = {
             "TestWindowsResolveTargetKeepsLinkBudgetAfterReplacement",
             STAT_PROBE_TEST,
             STAT_PROBE_TEST + "/restricted",
+            OPAQUE_PROBE_TEST,
+            OPAQUE_PROBE_TEST + "/standard-control",
+            OPAQUE_PROBE_TEST + "/opaque-callback",
         },
         PACKAGES[1]: COMMON_LOCKFILE_TESTS,
     },
@@ -114,7 +121,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "cf7f2c914a64d419735948aed2e5b788011428fb"
+DIAGNOSTIC_PARENT = "c0c1cbcf352421834870d414281451109ae41925"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -528,6 +535,7 @@ def bind(source, scratch):
             "tree": TREE, "patchSHA256": PATCH_SHA, "changedPaths": paths,
             "previousWindows": PREVIOUS_WINDOWS, "previousDualNative": PREVIOUS_DUAL_NATIVE,
             "previousWindowsFollowup": PREVIOUS_WINDOWS_FOLLOWUP,
+            "previousWindowsProbe": PREVIOUS_WINDOWS_PROBE,
             "localDarwinVerification": DARWIN}
 
 
@@ -608,6 +616,29 @@ def verify_restricted_stat_probe(raw, windows_profile):
     return {"outcome": outcomes[0], "nativeStatErrorBlockHit": hit}
 
 
+def verify_opaque_callback_probe(raw, windows_profile):
+    marker = "opaque-callback-sddl="
+    events = [json.loads(row) for row in raw.splitlines() if row.strip()]
+    def observation(suffix):
+        outcomes = [event["Output"].partition(marker)[2].partition(" ")[0].strip()
+                    for event in events if event.get("Package") == IMPORT + PACKAGES[0] and
+                    event.get("Test") == OPAQUE_PROBE_TEST + suffix and event["Action"] == "output" and
+                    marker in event.get("Output", "")]
+        require(len(outcomes) == 1, "missing or duplicate native callback observation")
+        return outcomes[0]
+    require(observation("/standard-control") == "represented-stage-succeeded", "ordinary native ACE control failed")
+    outcome = observation("/opaque-callback")
+    require(outcome in {"native-rejected", "not-retained", "sddl-unrepresentable", "represented-stage-rejected",
+                        "represented-stage-succeeded"}, "unknown native callback outcome")
+    hit = OPAQUE_PROBE_BLOCK not in windows_profile["cold"]
+    require(outcome != "sddl-unrepresentable" or hit, "native SDDL rejection did not hit production propagation")
+    require(outcome not in {"native-rejected", "not-retained", "represented-stage-succeeded"} or not hit,
+            "callback did not reach a rejection but error block changed")
+    return {"outcome": outcome, "nativeSDDLRepresentationErrorBlockHit": hit,
+            "newErrorEvidence": hit, "notAnExemption": True,
+            "requiresReview": outcome == "represented-stage-rejected" and hit}
+
+
 def verify_blocks(lines, filename, required):
     prefix = IMPORT + PACKAGES[0] + "/" + filename + ":"
     for block in required:
@@ -668,6 +699,8 @@ def verify_native(source, report, scratch, receipt, target):
         passed["requiredWindowsAccessBlocks"] = REQUIRED_WINDOWS_ACCESS_BLOCKS
         passed["physicalCoverage"] = physical_coverage(coverage)
         passed["windowsRestrictedReparseProbe"] = verify_restricted_stat_probe(
+            raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
+        passed["windowsOpaqueCallbackProbe"] = verify_opaque_callback_probe(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
         passed["previousWindowsAccessPhysicalStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values())
         passed["previousWindowsAccessCoveredStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values() if value[1])

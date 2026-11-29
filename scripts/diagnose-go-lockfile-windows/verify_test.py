@@ -220,6 +220,60 @@ class VerifyNativeTest(unittest.TestCase):
                 verify.verify_restricted_stat_probe(jsonlines(observations), hot)
 
 
+    def test_binds_real_native_callback_observation_to_physical_hit(self):
+        control = callback_event("standard-control", "represented-stage-succeeded")
+        for outcome in ("native-rejected", "not-retained", "represented-stage-rejected", "represented-stage-succeeded"):
+            with self.subTest(outcome=outcome):
+                events = jsonlines([control, callback_event("opaque-callback", outcome)])
+                result = verify.verify_opaque_callback_probe(events, {"cold": [verify.OPAQUE_PROBE_BLOCK]})
+                self.assertFalse(result["newErrorEvidence"])
+                self.assertTrue(result["notAnExemption"])
+        events = jsonlines([control, callback_event("opaque-callback", "sddl-unrepresentable")])
+        result = verify.verify_opaque_callback_probe(events, {"cold": []})
+        self.assertTrue(result["newErrorEvidence"])
+        self.assertFalse(result["requiresReview"])
+        with self.assertRaisesRegex(RuntimeError, "did not hit production propagation"):
+            verify.verify_opaque_callback_probe(events, {"cold": [verify.OPAQUE_PROBE_BLOCK]})
+        for outcome in ("native-rejected", "not-retained", "represented-stage-succeeded"):
+            with self.subTest(outcome=outcome):
+                events = jsonlines([control, callback_event("opaque-callback", outcome)])
+                with self.assertRaisesRegex(RuntimeError, "error block changed"):
+                    verify.verify_opaque_callback_probe(events, {"cold": []})
+        events = jsonlines([control, callback_event("opaque-callback", "represented-stage-rejected")])
+        self.assertTrue(verify.verify_opaque_callback_probe(events, {"cold": []})["requiresReview"])
+
+    def test_rejects_missing_duplicate_or_unbound_native_callback_observation(self):
+        control = callback_event("standard-control", "represented-stage-succeeded")
+        sample = callback_event("opaque-callback", "sddl-unrepresentable")
+        for events in ([sample], [control], [control, sample, sample],
+                       [control, {**sample, "Package": IMPORT + PACKAGES[1]}],
+                       [control, {**sample, "Test": verify.OPAQUE_PROBE_TEST}],
+                       [control, {**sample, "Action": "pass"}]):
+            with self.subTest(events=events):
+                with self.assertRaisesRegex(RuntimeError, "missing or duplicate"):
+                    verify.verify_opaque_callback_probe(jsonlines(events), {"cold": []})
+        with self.assertRaisesRegex(RuntimeError, "ordinary native ACE control failed"):
+            verify.verify_opaque_callback_probe(jsonlines([
+                callback_event("standard-control", "native-rejected"), sample]), {"cold": []})
+        with self.assertRaisesRegex(RuntimeError, "unknown native callback outcome"):
+            verify.verify_opaque_callback_probe(jsonlines([
+                control, callback_event("opaque-callback", "unknown")]), {"cold": []})
+
+    def test_requires_new_native_callback_root_and_both_subtests(self):
+        for suffix in ("", "/standard-control", "/opaque-callback"):
+            events = [event for event in fixture("windows") if
+                      event.get("Test") != verify.OPAQUE_PROBE_TEST + suffix]
+            with self.subTest(suffix=suffix):
+                with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+                    verify_results(jsonlines(events), "windows")
+
+
+def callback_event(suffix, outcome):
+    return {"Package": IMPORT + PACKAGES[0], "Action": "output",
+            "Test": verify.OPAQUE_PROBE_TEST + "/" + suffix,
+            "Output": "opaque-callback-sddl=" + outcome + " (owned-file=true)\n"}
+
+
 def windows_access_rows():
     return [f"{IMPORT}{PACKAGES[0]}/access_windows.go:{block} {value[0]} {int(value[1] or block in REQUIRED_WINDOWS_ACCESS_BLOCKS)}\n"
             for block, value in verify.PREVIOUS_WINDOWS_ACCESS_PROFILE.items()]
