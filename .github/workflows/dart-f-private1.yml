@@ -1,0 +1,54 @@
+name: Exact F private-1 guarded native qualification
+on:
+  push:
+    branches: [diagnostics/dart-f-private1-guarded]
+    paths: ['.github/diagnostics/dart-f-private1/**', '.github/workflows/dart-f-private1.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-f-private1-guarded'
+    runs-on: macos-26
+    timeout-minutes: 330
+    env:
+      RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      DART_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify and prepare exact public inputs
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/.tmp/dart-f-evidence"
+          python3 -I -B .github/diagnostics/dart-f-private1/unpack_payload.py --archive .github/diagnostics/dart-f-private1/payload.zip --checksum .github/diagnostics/dart-f-private1/payload.sha256 --destination "$GITHUB_WORKSPACE/.tmp/dart-f-transport"
+          python3 -I -B "$GITHUB_WORKSPACE/.tmp/dart-f-transport/payload/hosted_adapter.py" --verify-offline
+          python3 -I -B "$GITHUB_WORKSPACE/.tmp/dart-f-transport/payload/fetch_resources.py" --destination "$GITHUB_WORKSPACE/.tmp/dart-f-public-resources"
+      - name: One guarded acquisition
+        timeout-minutes: 300
+        run: |
+          set -eu
+          export DART_BUNDLE="$GITHUB_WORKSPACE/.tmp/dart-f-transport/payload"
+          export DART_RESOURCES="$GITHUB_WORKSPACE/.tmp/dart-f-public-resources"
+          export DART_RUN="$GITHUB_WORKSPACE/.tmp/dart-f-evidence/capture"
+          export PUB_CACHE="$DART_RESOURCES/pub-cache"
+          /usr/bin/caffeinate -is /bin/sh -c 'exec python3 -I -B "$DART_BUNDLE/hosted_adapter.py" --bundle "$DART_BUNDLE" --sdk "$DART_RESOURCES/dart-sdk" --runtime "$DART_RUN" --assertion-pid "$PPID"'
+      - name: Clean only the matching owned public resources
+        if: always()
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/.tmp/dart-f-public-resources/owner.json" ]; then
+            python3 -I -B "$GITHUB_WORKSPACE/.tmp/dart-f-transport/payload/cleanup_resources.py" "$GITHUB_WORKSPACE/.tmp/dart-f-public-resources" --receipt "$GITHUB_WORKSPACE/.tmp/dart-f-evidence/resources-cleanup.json"
+          fi
+      - name: Clean only the matching owned unpacked transport
+        if: always()
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/.tmp/dart-f-transport/owner.json" ]; then
+            python3 -I -B .github/diagnostics/dart-f-private1/unpack_payload.py --destination "$GITHUB_WORKSPACE/.tmp/dart-f-transport" --cleanup-receipt "$GITHUB_WORKSPACE/.tmp/dart-f-evidence/transport-cleanup.json"
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dart-f-private1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/dart-f-evidence/
+          if-no-files-found: error
+          retention-days: 7
