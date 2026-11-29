@@ -1,0 +1,47 @@
+name: Verify the ordinary network-update application fixture
+
+on:
+  push:
+    branches: [diagnostics/pr158-ordinary]
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-ordinary'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      GOAMD64: v1
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/pr158-ordinary-base
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: db23dac4014af0675c19aa4a5e90e273e020161b
+          path: .tmp/pr158-ordinary-head
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify and inspect independent production-only builds
+        run: bash scripts/diagnose-pr158-terminal/ordinary.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr158-ordinary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr158-ordinary-evidence/
+          if-no-files-found: error
+          retention-days: 7

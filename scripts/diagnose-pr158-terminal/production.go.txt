@@ -87,7 +87,9 @@ func routerJSON() string {
 	expected.WriteFieldHeader(2)
 	check(expected.WriteFloat(math.SmallestNonzeroFloat64))
 	expected.WriteEnd()
-	require(w.status == http.StatusOK && w.body.String() == "42" && bytes.Equal(canonical, expected.Bytes()), "JSON router output differs")
+	if w.status != http.StatusOK || w.body.String() != `{"data":42}` || !bytes.Equal(canonical, expected.Bytes()) {
+		log.Fatalf("JSON router output differs: status=%d body=%q wire=%x, want wire=%x", w.status, w.body.String(), canonical, expected.Bytes())
+	}
 	return hex.EncodeToString(canonical)
 }
 
