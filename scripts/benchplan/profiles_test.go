@@ -101,13 +101,16 @@ func TestPairedBenchmarkProfilesRequireTheirExactInventories(t *testing.T) {
 }
 
 func TestPGAdapterProfilesRequireExactInventories(t *testing.T) {
-	const pkg, sibling = "pkg/lux/pg", "BenchmarkBoundDatabaseQuery"
+	const pkg, sibling = "pkg/lux/pg", "BenchmarkDurationScanTarget"
 	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
 	for _, tc := range []struct {
 		profile, root string
 		leaves        []string
 	}{
 		{"pg-database-binding", "BenchmarkDatabaseBinding",
+			[]string{"Empty", "Plain1", "Plain4", "Plain128", "Decimal", "Duration", "Pointer", "Null",
+				"NamedDuration", "List1", "List128", "ListPointer128"}},
+		{"pg-bound-query", "BenchmarkBoundDatabaseQuery",
 			[]string{"Empty", "Plain1", "Plain4", "Plain128", "Decimal", "Duration", "Pointer", "Null",
 				"NamedDuration", "List1", "List128", "ListPointer128"}},
 		{"pg-builder-unique-assignments", "BenchmarkBuilderUniqueAssignments",
@@ -1294,5 +1297,40 @@ func TestAPIJSONListMetadataKeepsBroadInventoryAndRoutesExclusively(t *testing.T
 				t.Fatal("accepted JSONList metadata measurements in the broad profile")
 			}
 		})
+	}
+}
+
+func TestPGSQLTraceProfileRequiresBothOriginalLeaves(t *testing.T) {
+	const pkg, profile = "pkg/lux/pg", "pg-sql-trace"
+	const inactive, sampled = "BenchmarkInactiveSQLTrace", "BenchmarkSampledSQLTrace"
+	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
+	first, second := inactive+measurement, sampled+measurement
+	full, sibling := first+second, "BenchmarkDurationScanTarget/days"+measurement
+	root := benchmarkTempDir(t)
+	ordinary, isolated := root+"/ordinary.log", root+"/isolated.log"
+	args := []string{"--verify-profile-inventory", pkg, profile, ordinary, isolated}
+	for _, tc := range []struct {
+		name, ordinary, isolated string
+		valid                    bool
+	}{
+		{"complete", full, full, true},
+		{"missing isolated", full, first, false},
+		{"missing both", first, first, false},
+		{"missing inactive both", second, second, false},
+		{"renamed both", inactive + "/other" + measurement + second, inactive + "/other" + measurement + second, false},
+		{"extra both", full + inactive + "/other" + measurement, full + inactive + "/other" + measurement, false},
+		{"duplicate", full, full + first, false},
+		{"unrelated", full, full + sibling, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFixture(t, ordinary, tc.ordinary+sibling+"PASS\n")
+			writeFixture(t, isolated, tc.isolated+"PASS\n")
+			if err := run(args, io.Discard); (err == nil) != tc.valid {
+				t.Fatalf("SQL trace inventory valid=%v: %v", tc.valid, err)
+			}
+		})
+	}
+	for _, name := range []string{inactive, sampled} {
+		verifyPairedProfileBatches(t, root, pkg, profile, name, "BenchmarkDurationScanTarget", name+"-2")
 	}
 }

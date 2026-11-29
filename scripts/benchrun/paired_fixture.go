@@ -43,6 +43,11 @@ type pairedBenchmarkFixture struct {
 	name, sourceSHA, projectionSHA string
 	imports, functions             []string
 	variables                      []string
+	keepLines                      []benchmarkLineSpan
+}
+
+type benchmarkLineSpan struct {
+	first, last int
 }
 
 var rpcPreparedFrameFixture = pairedBenchmarkFixture{
