@@ -99,6 +99,21 @@ func TestDebugTraceLargeHeaderValidatesBase64AndVersion(t *testing.T) {
 	}
 }
 
+func TestDebugTraceNewlinePaddedHeaderAllocatesOnlyDecodedSize(t *testing.T) {
+	snapshot := DebugTraceSnapshot{TraceID: "newline-padded"}
+	raw, err := EncodeDebugTrace(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoding := base64.RawURLEncoding
+	value := encoding.EncodeToString(raw)
+	value = value[:1] + "\r\n" + value[1:3] + "\n" + value[3:] + strings.Repeat("\r\n", encoding.EncodedLen(MaxDebugResponseTraceBytes)/2+1)
+	data, err := decodeDebugTraceHeaderBytes(value)
+	if err != nil || !bytes.Equal(data, raw) || cap(data) != len(raw) {
+		t.Fatalf("want %d decoded bytes with matching capacity, got %d/%d: %v", len(raw), len(data), cap(data), err)
+	}
+}
+
 func TestDebugTraceSpanListRejectsTruncatedValues(t *testing.T) {
 	var encoder codec.Encoder
 	encoder.WriteFieldHeader(3)

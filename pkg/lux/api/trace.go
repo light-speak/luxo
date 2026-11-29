@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -643,15 +642,26 @@ func DecodeDebugTraceHeader(value string) (DebugTraceSnapshot, error) {
 
 func decodeDebugTraceHeaderBytes(value string) ([]byte, error) {
 	encoding := base64.RawURLEncoding
-	if len(value) <= encoding.EncodedLen(MaxDebugResponseTraceBytes) {
+	limit := encoding.EncodedLen(MaxDebugResponseTraceBytes)
+	if len(value) <= limit {
 		return encoding.DecodeString(value)
 	}
-	reader := base64.NewDecoder(encoding, strings.NewReader(value))
-	var version [1]byte
-	if _, err := io.ReadFull(reader, version[:]); err != nil {
-		if err == io.EOF {
-			return nil, nil
+	// Decode the first quantum without allocating for the untrusted header.
+	var prefix [4]byte
+	var length, offset int
+	for offset < len(value) && length < len(prefix) {
+		b := value[offset]
+		offset++
+		if b != '\r' && b != '\n' {
+			prefix[length] = b
+			length++
 		}
+	}
+	if length == 0 {
+		return nil, nil
+	}
+	var version [3]byte
+	if _, err := encoding.Decode(version[:], prefix[:length]); err != nil {
 		return nil, err
 	}
 	if version[0] < 1 || version[0] > debugTraceVersion {
@@ -660,19 +670,22 @@ func decodeDebugTraceHeaderBytes(value string) ([]byte, error) {
 	if version[0] < debugTraceVersion {
 		return encoding.DecodeString(value)
 	}
-	// Read at most one decoded byte beyond the inclusive budget, even when the
-	// header contains CR/LF accepted by the base64 decoder.
-	data := make([]byte, MaxDebugResponseTraceBytes+1)
-	data[0] = version[0]
-	n, err := io.ReadFull(reader, data[1:])
-	switch err {
-	case nil:
-		return nil, errDebugTraceByteBudget
-	case io.EOF, io.ErrUnexpectedEOF:
-		return data[:n+1], nil
-	default:
+	// CR and LF do not contribute to the decoded size. Stop counting once the
+	// current version's budget is exceeded, before allocating the result.
+	for i := offset; i < len(value); i++ {
+		if value[i] != '\r' && value[i] != '\n' {
+			length++
+			if length > limit {
+				return nil, errDebugTraceByteBudget
+			}
+		}
+	}
+	data := make([]byte, encoding.DecodedLen(length))
+	n, err := encoding.Decode(data, []byte(value))
+	if err != nil {
 		return nil, err
 	}
+	return data[:n], nil
 }
 
 // EncodeDebugResponseEnvelope carries an unmodified response body and its
