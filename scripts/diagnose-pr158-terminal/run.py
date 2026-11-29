@@ -186,7 +186,7 @@ def materialize(work):
     return arms
 
 
-def setup_tools(go, head, work):
+def setup_tools(go, head, work, evidence=OUT):
     tools, wrapper, temp = work/'tools', work/'wrapper', work/'temp'
     for directory in (tools, wrapper, temp):
         directory.mkdir()
@@ -200,7 +200,7 @@ def setup_tools(go, head, work):
         cwd=head,env=os.environ|{'GOBIN':str(tools)})
     profile = run(tools/'benchrun','performance-profile')
     require(sha(profile) == CONFIG['profileSHA256'], 'original compile profile changed')
-    (OUT/'compile-profile.txt').write_bytes(profile)
+    (evidence/'compile-profile.txt').write_bytes(profile)
     return tools
 
 
@@ -223,7 +223,7 @@ def check_elf(runtime, go, binary, target, pattern, work):
     require(info and re.search(r':\s+go1\.27\.4$',info[0]), f'wrong linked toolchain: {binary.name}')
 
 
-def stock(runtime, go, tools, arms, work, path, case):
+def stock(runtime, go, tools, arms, work, path, case, verify_elf=None):
     plan, selector = expected(tools,path,case)
     package, profile, names = (case[key] for key in ('package','profile','timed'))
     stem = package.replace('/','-') + ('-'+profile if profile != 'default' else '')
@@ -243,6 +243,8 @@ def stock(runtime, go, tools, arms, work, path, case):
         runtime.inventory(sample,case['inventory'],runtime.CONFIG['cpu'],package,one_iteration=True)
         (dest/'inventory.raw').write_bytes(sample)
         check_elf(runtime,go,binary,dest,'|'.join(roots+[HOT[package]]),work)
+        if verify_elf is not None:
+            verify_elf(dest)
         binaries[role] = binary
     count = runtime.measure(arms,binaries,package,selector,names,path)
     return qualification(runtime,tools,arms['H'],path,plan,case,count)
