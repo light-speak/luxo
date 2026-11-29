@@ -1,0 +1,1044 @@
+{
+  "checkout": "645a7e50ba3f7333352d56925ab44aa6e78d349e",
+  "checkoutTree": "a19a07dec0b57e1477a34b49971bda58ec4218e7",
+  "checkoutDartTree": "608cc9d6e55b5e61e16060a6c1cf581b746c0ea3",
+  "checkoutReleaseWorkflowBlob": "83c7624ccfc92a8a92146d49e926b1c2fa2e88db",
+  "orthogonalOldBase": "1c5d134313eb028b16e212b09fb36e5e13bf22fc",
+  "canonicalCandidate": "602a204079706dbef2cf5c76fe688722f33d2755",
+  "candidateIndex": "7a40e63008cc9ee59d43936de304beac970733df",
+  "dartTree": "205b7b2e4e73eed25ffd195c7b5e637472df0ef1",
+  "candidatePatchSHA256": "6bed840ac134681a2d3652382b9940dab175e686a95dcab5dcf60fe908be5569",
+  "sourcePaths": [
+    ".github/workflows/dart-release-windows.yml",
+    "packages/dart/bin/build.dart",
+    "packages/dart/bin/flutter.dart",
+    "packages/dart/lib/src/builder/artifact_publish.dart",
+    "packages/dart/lib/src/builder/selection_build.dart",
+    "packages/dart/lib/src/builder/snapshot_directory.dart",
+    "packages/dart/lib/src/builder/snapshot_names.dart",
+    "packages/dart/lib/src/builder/snapshot_posix.dart",
+    "packages/dart/lib/src/builder/snapshot_topology.dart",
+    "packages/dart/lib/src/builder/snapshot_windows.dart",
+    "packages/dart/test/select_fixture.dart",
+    "packages/dart/test/selection_build_test.dart"
+  ],
+  "sourceSHA256": {
+    ".github/workflows/dart-release-windows.yml": "560d15c03e34a36b0ef378171563d550086c15c71a8f1ae4155972ba4625bcd1",
+    "packages/dart/bin/build.dart": "b86ae7d79cd288b03575ae513eaaac0649325c13ebc4bc78ff50d329a097d997",
+    "packages/dart/bin/flutter.dart": "050468180d1d143d8b43a4a676c052fd02b2f8fabe10f8e5bbef393ab0360add",
+    "packages/dart/lib/src/builder/artifact_publish.dart": "ebf01c17d8b29bff6831cdff8c043bbc6efb7b475bf81f71b6f3ab214d35abd7",
+    "packages/dart/lib/src/builder/selection_build.dart": "05d4c526c338b4d07b5639f677ed2da946db012aea0fa13691d043b0a968de4c",
+    "packages/dart/lib/src/builder/snapshot_directory.dart": "8c7ed4036df98e9dd1fc0cb0848340c58c30fd2cf620f3281faa3b331d4f7277",
+    "packages/dart/lib/src/builder/snapshot_names.dart": "037653ab16b3a1d0433a6f25fbcbb15a67ad75ec86410c57131ef4c973bcfd02",
+    "packages/dart/lib/src/builder/snapshot_posix.dart": "7007db2ada8cb93aebf7960e89f9b1a36679f73a6a0034ea9d3df2a3aff58ac0",
+    "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365",
+    "packages/dart/lib/src/builder/snapshot_windows.dart": "04bf75aa57f0a28e2beb1a2c0659cb687c20065cd02b432825d5466c2fe5b288",
+    "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
+    "packages/dart/test/selection_build_test.dart": "f167aabdd6af22312d17b854653e0d0d5bf08c210eb206f616d2aec448945cad"
+  },
+  "immutableWindowsSources": {
+    "packages/dart/lib/src/builder/snapshot_windows.dart": "04bf75aa57f0a28e2beb1a2c0659cb687c20065cd02b432825d5466c2fe5b288",
+    "packages/dart/lib/src/builder/snapshot_directory.dart": "8c7ed4036df98e9dd1fc0cb0848340c58c30fd2cf620f3281faa3b331d4f7277",
+    "packages/dart/lib/src/builder/snapshot_names.dart": "037653ab16b3a1d0433a6f25fbcbb15a67ad75ec86410c57131ef4c973bcfd02",
+    "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365"
+  },
+  "sdkVersion": "3.13.4",
+  "sdkRevision": "b530c21f7de367b94fb04787bfed9d8e989d75e8",
+  "dartABI": "windows_x64",
+  "lockSHA256": "0d107eca2444e58cd48cb37abc48bf7115ed04f5101e6ba753ab13dea7e3f8bc",
+  "releaseFiles": [
+    "test/artifact_publish_test.dart",
+    "test/selection_build_test.dart",
+    "test/dart_launcher_source_test.dart"
+  ],
+  "selectorSHA256": "573279471a8fac478b3470520ed24b98b4e91aab96adb7b7d25f65d2867f04b7",
+  "expectedTests": [
+    [
+      "test/artifact_publish_test.dart",
+      "closed prepared output rejects publication without changing the artifact"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared output accepts a root-level file and normalized relative names"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared output keeps an existing ordinary file unchanged"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared output preserves a project selected through its directory alias"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared output retains normal Unicode and long directory names"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared publication creates ordinary parents and keeps file bytes"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared publication moves only the exact native artifact name"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared publication preserves an exact escaped destination name"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared publication preserves ordinary in-project directory aliases"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared publication preserves the missing artifact error"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "prepared publication retains the exact project root"
+    ],
+    [
+      "test/artifact_publish_test.dart",
+      "two prepared publishers never replace the first completed artifact"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT guards a selected marked entry"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT preserves a literal escaped entry and cwd"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT preserves compiler exit for missing_import.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT preserves compiler exit for no_main.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT preserves compiler exit for no_main_\u4e2d\u6587.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT preserves compiler exit for syntax_error.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT respects active conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT respects inactive conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT respects mirrors conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher AOT respects overridden conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT guards a selected marked entry"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT preserves a literal escaped entry and cwd"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT preserves compiler exit for missing_import.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT preserves compiler exit for no_main.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT preserves compiler exit for no_main_\u4e2d\u6587.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT preserves compiler exit for syntax_error.g.dart"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT respects active conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT respects inactive conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT respects mirrors conditional selection"
+    ],
+    [
+      "test/dart_launcher_source_test.dart",
+      "launcher JIT respects overridden conditional selection"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "AOT artifact retains call-site selections after snapshot cleanup"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Darwin ACL policy refuses unknown tags, flag values and grants"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Windows directory page decodes bounded UTF-16 names and ignores dot entries"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Windows directory page rejects empty odd and out-of-bounds filename lengths"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Windows directory page rejects every non-ABI-aligned next record"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Windows directory page rejects incomplete first and following headers"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Windows directory page rejects overlapping and out-of-bounds next records"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "Windows directory page validates Windows components before following the next record"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "a missing Darwin snapshot ACL requires ENOENT"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "an unresolvable Dart path leaves the prior snapshot unchanged"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build can retry after package config omits the project"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build cannot close until an active refresh completes"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build close releases an unconsumed prepared output"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build ownership accepts a trailing directory separator"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build publication accepts an ordinary in-project temporary alias"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build refuses to clean a replacement workspace"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build rejects a client outside lib and cleans the snapshot"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "build rejects a regular scratch file and can retry"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "closing build rejects an in-flight output preparation"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "failed prepare cleans its snapshot and can retry"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "native refresh preserves distinct source names beginning with U+FEFF"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "release compilation failure publishes no artifact and cleans the snapshot"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "release output rejects overwrites and escapes before creating directories"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "release publication preserves an output created after validation"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "release publication reports a missing artifact error"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot close retries after a Windows read-only file denies deletion"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot copies the package graph on prepare and refresh"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot prepare retries after Windows denies scratch subdirectories"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot publishes its own staged artifact"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh can retry after a read-only staged file rejects replacement"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh can retry after source graph preparation fails"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh preserves a replaced managed directory"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh preserves a replaced managed file"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh preserves an ambiguous hard-linked alias"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh preserves an unowned staged directory"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh preserves an unowned staged file"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh recreates a missing shape parent"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh recreates absent managed shapes"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh rejects a Windows junction and can retry"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh replaces a managed directory to file"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh replaces a managed file to directory"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh replaces an empty managed directory"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh resolves actual spelling for directory to file"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh resolves actual spelling for file to directory"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retains a zero-length asset"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retains files under an aliased parent"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retires a file whose staging parent is absent"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retires a present managed file"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retires an already absent managed file"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retries a Windows directory rename after its child closes"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot refresh retries a Windows read blocked by a byte-range lock"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot rollback accepts a temporary file already removed"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot source filter preserves escaped native name identity"
+    ],
+    [
+      "test/selection_build_test.dart",
+      "snapshot workspace uses the exact project folder"
+    ]
+  ],
+  "expectedNamesSHA256": "d3f7acb7d6b402f5cc582d0148670f898e80b4765300137eb3610a4425266c87",
+  "minimumNativePositions": {
+    "snapshot_windows.dart": {
+      "hits": {
+        "all": [
+          19,
+          21,
+          22,
+          24,
+          25,
+          27,
+          28,
+          30,
+          31,
+          33,
+          34,
+          35,
+          37,
+          39,
+          41,
+          42,
+          43,
+          44,
+          47,
+          48,
+          49,
+          51,
+          53,
+          57,
+          60,
+          66,
+          73,
+          75,
+          76,
+          82,
+          83,
+          90,
+          91,
+          92,
+          93,
+          101,
+          102,
+          109,
+          111,
+          112,
+          114,
+          115,
+          118,
+          120,
+          125,
+          127,
+          131,
+          134,
+          135,
+          137,
+          141,
+          146,
+          149,
+          150,
+          152,
+          154,
+          156,
+          161,
+          167,
+          168,
+          175,
+          176,
+          177,
+          182,
+          184,
+          186,
+          188,
+          190,
+          191,
+          193,
+          197,
+          199,
+          200,
+          201,
+          202,
+          207,
+          210,
+          212,
+          215,
+          216,
+          217,
+          221,
+          225,
+          227,
+          229,
+          231,
+          234,
+          235,
+          237,
+          238,
+          241,
+          245,
+          247,
+          250,
+          252,
+          256,
+          258,
+          259,
+          261,
+          265,
+          266,
+          268,
+          270,
+          272,
+          277,
+          280,
+          282,
+          284,
+          285,
+          287,
+          288,
+          290,
+          292,
+          294,
+          295,
+          296,
+          299,
+          302,
+          306,
+          307,
+          309,
+          310,
+          311,
+          312,
+          314,
+          316,
+          318,
+          321,
+          325,
+          327,
+          329,
+          331,
+          333,
+          334,
+          339,
+          341,
+          343,
+          345,
+          348,
+          350,
+          352,
+          354,
+          356,
+          362,
+          364,
+          365,
+          367,
+          368,
+          369,
+          371,
+          373,
+          377,
+          379,
+          380,
+          381,
+          385,
+          386,
+          403,
+          407,
+          411,
+          415
+        ],
+        "positive": [
+          19,
+          21,
+          22,
+          24,
+          25,
+          27,
+          28,
+          30,
+          31,
+          33,
+          34,
+          35,
+          37,
+          39,
+          47,
+          48,
+          51,
+          53,
+          57,
+          60,
+          66,
+          73,
+          75,
+          76,
+          82,
+          83,
+          90,
+          91,
+          92,
+          93,
+          101,
+          102,
+          109,
+          111,
+          112,
+          114,
+          115,
+          118,
+          120,
+          125,
+          127,
+          131,
+          134,
+          135,
+          137,
+          141,
+          146,
+          149,
+          150,
+          152,
+          154,
+          156,
+          161,
+          167,
+          168,
+          175,
+          176,
+          177,
+          182,
+          184,
+          186,
+          188,
+          190,
+          191,
+          193,
+          197,
+          199,
+          200,
+          201,
+          202,
+          207,
+          210,
+          212,
+          215,
+          216,
+          217,
+          221,
+          225,
+          227,
+          229,
+          231,
+          234,
+          235,
+          237,
+          238,
+          241,
+          245,
+          247,
+          250,
+          252,
+          256,
+          258,
+          259,
+          261,
+          265,
+          266,
+          268,
+          270,
+          272,
+          277,
+          280,
+          282,
+          284,
+          285,
+          287,
+          288,
+          290,
+          292,
+          294,
+          295,
+          299,
+          302,
+          306,
+          307,
+          309,
+          310,
+          311,
+          312,
+          314,
+          316,
+          318,
+          321,
+          325,
+          327,
+          333,
+          334,
+          339,
+          341,
+          343,
+          345,
+          348,
+          350,
+          352,
+          354,
+          356,
+          362,
+          364,
+          365,
+          367,
+          368,
+          369,
+          371,
+          373,
+          377,
+          379,
+          380,
+          385,
+          386,
+          403,
+          407,
+          411,
+          415
+        ]
+      },
+      "branchHits": {
+        "all": [
+          19,
+          21,
+          24,
+          27,
+          30,
+          32,
+          40,
+          48,
+          52,
+          57,
+          60,
+          66,
+          80,
+          81,
+          90,
+          91,
+          100,
+          110,
+          113,
+          119,
+          125,
+          134,
+          141,
+          147,
+          148,
+          151,
+          155,
+          161,
+          166,
+          176,
+          177,
+          182,
+          186,
+          190,
+          192,
+          197,
+          207,
+          210,
+          213,
+          214,
+          220,
+          225,
+          229,
+          232,
+          233,
+          235,
+          240,
+          245,
+          248,
+          249,
+          251,
+          256,
+          258,
+          263,
+          264,
+          267,
+          271,
+          277,
+          281,
+          286,
+          293,
+          295,
+          301,
+          306,
+          308,
+          317,
+          320,
+          325,
+          329,
+          333,
+          339,
+          341,
+          345,
+          348,
+          352,
+          356,
+          363,
+          366,
+          368,
+          372,
+          377,
+          380,
+          385,
+          403,
+          407,
+          411,
+          415
+        ],
+        "positive": [
+          19,
+          21,
+          24,
+          27,
+          30,
+          32,
+          52,
+          57,
+          60,
+          66,
+          80,
+          81,
+          90,
+          91,
+          100,
+          110,
+          113,
+          119,
+          125,
+          134,
+          141,
+          147,
+          148,
+          151,
+          155,
+          161,
+          166,
+          176,
+          177,
+          182,
+          186,
+          190,
+          192,
+          197,
+          207,
+          210,
+          213,
+          214,
+          220,
+          225,
+          229,
+          232,
+          233,
+          235,
+          240,
+          245,
+          248,
+          249,
+          251,
+          256,
+          258,
+          264,
+          267,
+          271,
+          277,
+          281,
+          286,
+          293,
+          295,
+          301,
+          306,
+          308,
+          317,
+          320,
+          325,
+          333,
+          339,
+          341,
+          345,
+          348,
+          352,
+          356,
+          363,
+          366,
+          372,
+          377,
+          385,
+          403,
+          407,
+          411,
+          415
+        ]
+      }
+    },
+    "snapshot_names.dart": {
+      "hits": {
+        "all": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          32,
+          34,
+          35,
+          36,
+          38,
+          39,
+          40,
+          43,
+          44,
+          46,
+          47,
+          48,
+          50,
+          52,
+          53,
+          54,
+          56,
+          57,
+          58,
+          59,
+          60,
+          62
+        ],
+        "positive": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          32,
+          34,
+          35,
+          36,
+          38,
+          39,
+          40,
+          43,
+          44,
+          46,
+          47,
+          48,
+          50,
+          52,
+          53,
+          54,
+          56,
+          57,
+          58,
+          59,
+          60,
+          62
+        ]
+      },
+      "branchHits": {
+        "all": [
+          3,
+          9,
+          24,
+          32,
+          33,
+          35,
+          43,
+          52,
+          56,
+          59
+        ],
+        "positive": [
+          3,
+          9,
+          24,
+          32,
+          33,
+          35,
+          43,
+          52,
+          56,
+          59
+        ]
+      }
+    }
+  },
+  "addedPhysicalPositions": {
+    "snapshot_directory.dart": {
+      "hits": [
+        12,
+        14,
+        19
+      ]
+    },
+    "snapshot_topology.dart": {
+      "hits": [
+        341
+      ],
+      "branchHits": [
+        341
+      ]
+    }
+  },
+  "priorNativeRelease": {
+    "run": 46210332555,
+    "artifact": 15290236030,
+    "tree": "bd6f3d9779e0e12487dd37b78efee1a1deff11e6",
+    "archiveSHA256": "6a433586504eeda8c581d5405479ce4f68d549b64089f298a3aec41bf286ea82",
+    "eventsSHA256": "3a3497697652e9a5f61f0e66fb98901bc456f3ccfbc81510e9aaac3b66fd59f7",
+    "namesSHA256": "08d870402e572a424b3cb53a9a9d9ae2057b033526fbe6112e65cfd2e9e62db2",
+    "coverageSHA256": {
+      "test/artifact_publish_test.dart": "b00683a2dfad4575dbced495dfc63b5c3ab03d3ccce3b692b76e375ba39d1b7b",
+      "test/selection_build_test.dart": "83be8908eff648ad4c3ed2cefbf653f21c0c3968c60cb59a5cad74ca43605d8d",
+      "test/dart_launcher_source_test.dart": "1cc8cda36bff009a021fc302b63809edd176879b9f39569a0727a74e8031f554"
+    }
+  },
+  "priorHardLink": {
+    "run": 46306019727,
+    "artifact": 15327803102,
+    "tree": "5e16dd0ddbc6d65810ce4d5d80c8197f9eee24a9",
+    "coverageSHA256": "a42b7133a36f7a5670e9164ba497963bb75b9777465831a411fc22a1773c6e0b",
+    "archiveSHA256": "b95c656ad5f6e72edbc4b26f3cbcb149ebe750e444e710a3234a9ddba8d23afd",
+    "eventsSHA256": "0608c8ee92f80eb193bb335fff69403201d1347bea68ec333766c709833311b8"
+  },
+  "priorDarwinCombinedReceiptSHA256": "fdc614cd9438b66a8d4f1deffb97be3f639505e390caeef4adf3f0680c887241"
+}

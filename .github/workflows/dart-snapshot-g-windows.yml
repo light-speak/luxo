@@ -1,0 +1,44 @@
+name: Dart snapshot Windows release qualification
+
+on:
+  push:
+    branches: [diagnostics/dart-snapshot-g-windows]
+    paths:
+      - '.github/workflows/dart-snapshot-g-windows.yml'
+      - '.github/diagnostics/dart-snapshot-g-windows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-g-windows'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      DART_SUPPRESS_ANALYTICS: 'true'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: '645a7e50ba3f7333352d56925ab44aa6e78d349e'
+          path: .tmp/dart-snapshot-g-windows-base
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.4'
+      - name: Verify snapshot ownership, refresh, close and publication on NTFS
+        run: python -I -B .github/diagnostics/dart-snapshot-g-windows/qualify.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dart-snapshot-g-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/dart-snapshot-g-windows-evidence/
+          if-no-files-found: error
+          retention-days: 7
