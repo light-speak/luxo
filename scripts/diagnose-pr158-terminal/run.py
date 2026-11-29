@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 INPUT = Path(__file__).resolve().parent
 ROOT = INPUT.parents[1]
@@ -22,9 +23,10 @@ HARNESS_SHA = 'c01ed27ff3b3a361e86495611507a7f298bbda1fdbbcb9fa7144a2309e722eea'
 HARNESS_MANIFEST_SHA = '0c12129c702cf833c79f9e8d3269d1cfb7171d7cd54b1b6255c63a0598bc09a0'
 CAPTURE = INPUT.parent / 'diagnose-pr158/go-capture.py'
 CAPTURE_SHA = 'b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9'
-PARENT = '87023854f4b72ec8b8b68823337855aea02d3119'
+PARENT = '23725122e3b5fd45ab0ca5c1c175716b3711e445'
 REF = 'refs/heads/diagnostics/pr158-terminal-layout'
 WORKFLOW = '.github/workflows/diagnose-pr158-terminal-layout.yml'
+SLOTS = set(range(1, 7))
 MANIFEST = INPUT / 'manifest.json'
 MANIFEST_SHA = '0a8e5d8462e65b97e7e4ead2fef5afc45a7a67e45a4fdbfa9350c466deb76be2'
 CONFIG = json.loads(MANIFEST.read_bytes())
@@ -75,6 +77,7 @@ def validate_inputs():
              for key, route in CONFIG['routes'].items()} == {
                  'xeon6975p-c': [5, 18], 'xeon8573c': [1, 1], 'epyc9v74': [1, 1], 'epyc7763': [3, 3]},
             'expected ten stock profiles and 23 timed leaves')
+    require(len({route['cpu'] for route in CONFIG['routes'].values()}) == 4,'expected four distinct native CPUs')
     for route in CONFIG['routes'].values():
         keys = set()
         for case in route['cases']:
@@ -91,9 +94,9 @@ def bind_event():
     active = git(ROOT, 'rev-parse', 'HEAD')
     require(os.environ.get('GITHUB_REPOSITORY') == 'light-speak/luxo' and os.environ.get('GITHUB_EVENT_NAME') == 'push'
             and os.environ.get('GITHUB_REF') == REF and os.environ.get('GITHUB_SHA') == active, 'wrong diagnostic push')
-    names = [WORKFLOW, *(f'{INPUT.relative_to(ROOT)}/{name}' for name in ('run.py', 'manifest.json', *CONFIG['fileSHA256']))]
+    script = Path(__file__).resolve().relative_to(ROOT).as_posix()
     require(git(ROOT, 'show', '-s', '--format=%P', active) == PARENT and
-            git(ROOT, 'diff', '--no-renames', '--name-status', PARENT, active).splitlines() == ['A\t'+name for name in sorted(names)],
+            git(ROOT, 'diff', '--no-renames', '--name-status', PARENT, active).splitlines() == [f'M\t{WORKFLOW}',f'M\t{script}'],
             'unexpected diagnostic parent or paths')
     return active
 
@@ -108,13 +111,17 @@ def validate_compiler(observed):
     require(observed == COMPILER, 'wrong Go version, GOAMD64 or flags')
 
 
+def cpu_role(cpu):
+    return next((key for key,route in CONFIG['routes'].items() if route['cpu'] == cpu),None)
+
+
 def route_guard():
     active = bind_event()
-    requested = os.environ['ROUTE']
-    expected = CONFIG['routes'][requested]['cpu']
+    slot = int(os.environ['SLOT'])
     cpu = cpu_model(Path('/proc/cpuinfo').read_text())
-    require(os.environ.get('RUNNER_KIND') == 'github-hosted', 'expected hosted runner')
-    result = {'role': requested, 'cpu': cpu, 'expectedCPU': expected, 'matched': cpu == expected,
+    role = cpu_role(cpu)
+    require(os.environ.get('RUNNER_KIND') == 'github-hosted' and slot in SLOTS, 'expected hosted runner and assigned slot')
+    result = {'slot':slot, 'role':role, 'cpu':cpu, 'matched':role is not None,
               'commit': active, 'bootID': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
               'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
     if result['matched']:
@@ -241,6 +248,45 @@ def stock(runtime, go, tools, arms, work, path, case):
     return qualification(runtime,tools,arms['H'],path,plan,case,count)
 
 
+def compare_csv(tools, csv, inputs):
+    with csv.open('xb') as stats, csv.with_suffix('.warnings').open('xb') as warnings:
+        subprocess.run([tools/'benchstat','-alpha','0.01','-filter','.unit:(sec/op OR B/op OR allocs/op)',
+                        '-format','csv',f'base={inputs[0]}',f'head={inputs[1]}'],stdout=stats,stderr=warnings,check=True)
+
+
+def confirmation_files(runtime, tools, path, expected_plan, case, csvs):
+    primary = csvs[0]
+    targets = path/'AH-confirmation-targets.tsv'
+    targets.write_bytes(run(tools/'benchgate','--confirmation-targets',primary))
+    if not targets.stat().st_size:
+        return [primary]
+
+    batch, plan = path/'AH-confirmation-batch.tsv', path/'AH-confirmation-expected.json'
+    run(tools/'benchplan','--confirmation-plan',expected_plan,targets,batch,plan)
+    run(tools/'benchplan','--verify-profile-batch','confirmation',plan,batch)
+    selection = json.loads(plan.read_bytes())
+    wanted = {row['Name'] for row in selection['Base']}
+    require(selection['Base'] == selection['Head'] and wanted <= set(case['timed']) and
+            all(row['Package'] == case['package'] for row in selection['Base']), 'invalid confirmation leaves')
+
+    names = {name.encode() for name in wanted}
+    halves = []
+    for side in ('left','right'):
+        raw = (path/f'AH-2.{side}.raw').read_bytes()
+        runtime.inventory(raw,case['timed'],runtime.CONFIG['cpu'],case['package'],repeats=10)
+        selected = b''.join(line for line in raw.splitlines(keepends=True)
+                            if not line.startswith(b'Benchmark') or line.split(maxsplit=1)[0] in names)
+        runtime.inventory(selected,wanted,runtime.CONFIG['cpu'],case['package'],repeats=10)
+        narrowed, normal = path/f'AH-confirmation.{side}.raw', path/f'AH-confirmation.{side}.txt'
+        narrowed.write_bytes(selected)
+        run(tools/'benchplan','--normalize',narrowed,normal)
+        halves.append(normal)
+    run(tools/'benchplan','--verify',plan,*halves)
+    confirmation = path/'AH-confirmation.forward.csv'
+    compare_csv(tools,confirmation,halves)
+    return [primary,confirmation]
+
+
 def qualification(runtime, tools, head, path, expected_plan, case, count):
     statuses = {}
     for pair in ('AA','HH','AH'):
@@ -256,13 +302,15 @@ def qualification(runtime, tools, head, path, expected_plan, case, count):
             run(tools/'benchplan','--verify',expected_plan,*halves)
             for direction, order in ((('forward',halves),) if pair == 'AH' else (('forward',halves),('reverse',halves[::-1]))):
                 csv = path/f'{pair}-{block}.{direction}.csv'
-                with csv.open('xb') as stats,csv.with_suffix('.warnings').open('xb') as warnings:
-                    subprocess.run([tools/'benchstat','-alpha','0.01','-filter','.unit:(sec/op OR B/op OR allocs/op)',
-                                    '-format','csv',f'base={order[0]}',f'head={order[1]}'],stdout=stats,stderr=warnings,check=True)
+                compare_csv(tools,csv,order)
                 csvs.append(csv)
-        groups = [csvs] if pair == 'AH' else [[item] for item in csvs]
-        options = ['--approved-costs',head/'scripts/benchgate/approved-costs.json','--base-sha',CONFIG['A']['commit'],
-                   '--targeted-confirmation'] if pair == 'AH' else []
+        groups, options = [[item] for item in csvs], []
+        if pair == 'AH':
+            files = confirmation_files(runtime,tools,path,expected_plan,case,csvs)
+            groups = [files]
+            options = ['--approved-costs',head/'scripts/benchgate/approved-costs.json','--base-sha',CONFIG['A']['commit']]
+            if len(files) == 2:
+                options.append('--targeted-confirmation')
         for files in groups:
             log = files[0].with_suffix('.gate.txt')
             with log.open('xb') as output:
@@ -349,44 +397,89 @@ def execute(route):
             'stock or ordinary diagnostic still has an unresolved result')
 
 
-def summarize(directory):
-    active = bind_event()
-    seen, boots, outcomes, incomplete = set(), set(), [], []
-    for receipt in sorted(directory.glob('*/route.json')):
-        route = json.loads(receipt.read_bytes())
-        key, boot = route['role'], route['bootID']
-        require(key in CONFIG['routes'] and key not in seen and boot and boot not in boots and route['commit'] == active
-                and route['run'] == os.environ['GITHUB_RUN_ID'] and route['attempt'] == os.environ['GITHUB_RUN_ATTEMPT']
-                and route['expectedCPU'] == CONFIG['routes'][key]['cpu'] and route['matched'] == (route['cpu'] == route['expectedCPU']),
-                'wrong or duplicate hosted route receipt')
-        seen.add(key)
+def authenticate_artifact(meta, payload, active, run_id, attempt):
+    prefix = f'pr158-terminal-{run_id}-{attempt}-slot-'
+    suffix = meta['name'].removeprefix(prefix)
+    origin = meta['workflow_run']
+    require(meta['name'] == prefix+suffix and suffix in {str(slot) for slot in SLOTS} and not meta['expired'] and
+            origin['id'] == int(run_id) and origin['head_sha'] == active and
+            meta['size_in_bytes'] == len(payload) and meta['digest'] == 'sha256:'+sha(payload),
+            'unexpected hosted slot artifact identity or digest')
+    with ZipFile(io.BytesIO(payload)) as archive:
+        names = archive.namelist()
+        require(len(names) == len(set(names)) and archive.testzip() is None and 'route.json' in names,
+                'invalid hosted slot archive')
+        route = json.loads(archive.read('route.json'))
+        status = json.loads(archive.read('status.json')) if 'status.json' in names else None
+    require(route['slot'] == int(suffix), 'hosted receipt slot differs from artifact name')
+    return {'id':meta['id'],'digest':meta['digest'],'route':route,'status':status}
+
+
+def hosted_artifacts(active, run_id, attempt):
+    api = 'repos/light-speak/luxo/actions'
+    listing = json.loads(run('gh','api','--paginate','--slurp',f'{api}/runs/{run_id}/artifacts?per_page=100'))
+    prefix = f'pr158-terminal-{run_id}-{attempt}-slot-'
+    for page in listing:
+        for meta in page['artifacts']:
+            if meta['name'].startswith(prefix):
+                payload = run('gh','api',f'{api}/artifacts/{meta["id"]}/zip',timeout=60)
+                yield authenticate_artifact(meta,payload,active,run_id,attempt)
+
+
+def aggregate(artifacts, active, run_id, attempt):
+    seen, boots, roles, ids = set(),set(),set(),set()
+    receipts, outcomes, incomplete = [],[],[]
+    for artifact in artifacts:
+        route, result = artifact['route'],artifact['status']
+        slot, boot, role = route['slot'],route['bootID'],route['role']
+        require(type(slot) is int and slot in SLOTS-seen and boot and boot not in boots and artifact['id'] not in ids and
+                route['commit'] == active and route['run'] == run_id and route['attempt'] == attempt and
+                role == cpu_role(route['cpu']) and route['matched'] == (role is not None),
+                'wrong or duplicate hosted slot or boot receipt')
+        seen.add(slot)
         boots.add(boot)
-        status = receipt.with_name('status.json')
-        if not route['matched'] or not status.exists():
-            incomplete.append(key)
+        ids.add(artifact['id'])
+        receipts.append({'slot':slot,'bootID':boot,'cpu':route['cpu'],'role':role,'artifact':artifact['id'],'digest':artifact['digest']})
+        if role is None:
+            require(result is None,'unsupported CPU produced benchmark results')
             continue
-        result = json.loads(status.read_bytes())
-        cases = CONFIG['routes'][key]['cases']
+        if result is None:
+            incomplete.append(slot)
+            continue
+        cases = CONFIG['routes'][role]['cases']
         require(result['route'] == route and result['scratchRemoved'] and result['stockComplete'] and
-                len(result['cases']) == len(cases) and result['openPG'] == CONFIG['openPG'], 'incomplete stock evidence')
+                result['formalGateRemains'] is True and len(result['cases']) == len(cases) and result['openPG'] == CONFIG['openPG'],
+                'incomplete stock evidence')
         for case,row in zip(cases,result['cases']):
             validate_results(case,row)
-        if CONFIG['routes'][key]['production']:
+        if CONFIG['routes'][role]['production']:
             require(bool(result.get('ordinary')) != bool(result.get('ordinaryError')), 'missing ordinary application evidence')
-        outcomes.append({'route':key,'cases':result['cases'],'ordinary':result.get('ordinary'),
+        roles.add(role)
+        outcomes.append({'slot':slot,'role':role,'bootID':boot,'cases':result['cases'],'ordinary':result.get('ordinary'),
                          'ordinaryError':result.get('ordinaryError')})
-    incomplete.extend(sorted(set(CONFIG['routes'])-seen))
-    summary = {'scope':'Targeted attribution only','formalGateRemains':True,'openPG':CONFIG['openPG'],
-               'missingOrUnmatched':incomplete,'results':outcomes}
+    return {'scope':'Targeted attribution only','formalGateRemains':True,'openPG':CONFIG['openPG'],
+            'missingSlots':sorted(SLOTS-seen),'incompleteMatchedSlots':sorted(incomplete),
+            'missingRoles':sorted(set(CONFIG['routes'])-roles),'routes':sorted(receipts,key=lambda row:row['slot']),
+            'results':sorted(outcomes,key=lambda row:row['slot'])}
+
+
+def qualification_passed(summary):
+    return not (summary['missingSlots'] or summary['incompleteMatchedSlots'] or summary['missingRoles']) and all(
+        not item['ordinaryError'] and all(not any(x['gates'].values()) for x in item['cases']) for item in summary['results'])
+
+
+def summarize():
+    active = bind_event()
+    run_id, attempt = os.environ['GITHUB_RUN_ID'],os.environ['GITHUB_RUN_ATTEMPT']
+    summary = aggregate(hosted_artifacts(active,run_id,attempt),active,run_id,attempt)
     save(ROOT/'.tmp/pr158-terminal-summary.json',summary)
-    require(not incomplete and all(not item['ordinaryError'] and all(not any(x['gates'].values()) for x in item['cases'])
-                                   for item in outcomes), 'missing CPU, failed same-side controls or strict result still red')
+    require(qualification_passed(summary),'missing CPU, failed same-side controls or strict result still red')
 
 
 def main():
     validate_inputs()
-    if sys.argv[1:2] == ['--summarize']:
-        summarize(Path(sys.argv[2]))
+    if sys.argv[1:] == ['--summarize']:
+        summarize()
         return
     route = route_guard()
     if sys.argv[1:] == ['--probe']:

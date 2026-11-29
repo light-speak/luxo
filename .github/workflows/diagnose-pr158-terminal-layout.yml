@@ -18,9 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        route: [xeon6975p-c, epyc7763, xeon8573c, epyc9v74]
+        slot: [1, 2, 3, 4, 5, 6]
     env:
-      ROUTE: ${{ matrix.route }}
+      SLOT: ${{ matrix.slot }}
       GOTOOLCHAIN: local
       GOFLAGS: ''
       CGO_ENABLED: '1'
@@ -76,7 +76,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr158-terminal-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.route }}
+          name: pr158-terminal-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
           path: .tmp/pr158-terminal-evidence/
           if-no-files-found: error
           retention-days: 14
@@ -106,10 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .tmp
-          receipts=$(mktemp -d .tmp/pr158-terminal-receipts.XXXXXXXX)
-          trap 'rm -rf -- "$receipts"' EXIT
-          gh run download "$GITHUB_RUN_ID" --pattern "pr158-terminal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-*" --dir "$receipts"
-          python3 -I -B scripts/diagnose-pr158-terminal/run.py --summarize "$receipts"
+          python3 -I -B scripts/diagnose-pr158-terminal/run.py --summarize
 
       - if: always()
         uses: actions/upload-artifact@v7.0.2
