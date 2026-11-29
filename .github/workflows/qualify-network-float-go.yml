@@ -1,0 +1,75 @@
+name: Verify the JSON number validator on PR 158 before publication
+
+on:
+  push:
+    branches: [diagnostics/qualify-network-float-go]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/qualify-network-float-go'
+    name: Exact Go and JSON float verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    env:
+      PRODUCT_BASE: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+      PRODUCT_TREE: fc77e9d93c4a335d87af8dd887095d4b6b6f19dd
+      PRODUCT_PR: "158"
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: db23dac4014af0675c19aa4a5e90e273e020161b
+          fetch-depth: 2
+          path: .tmp/release-go-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Bind candidate and run root and targeted Go verification
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/qualify-network-float-go/verify.sh verify
+      - name: Clean and verify owned resources
+        if: always()
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/qualify-network-float-go/verify.sh cleanup
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-network-float-go-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/release-go-report/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
