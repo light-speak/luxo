@@ -314,5 +314,27 @@ def windows_access_rows():
             for block, value in verify.PREVIOUS_WINDOWS_ACCESS_PROFILE.items()]
 
 
+class WindowsNormalizerTests(unittest.TestCase):
+    def test_requires_both_observations_and_real_error_block(self):
+        def event(test, outcome):
+            return {"Action": "output", "Package": IMPORT + PACKAGES[0],
+                    "Test": verify.OPAQUE_PROBE_TEST + "/" + test,
+                    "Output": f"windows-normalizer={outcome} input-preserved=1\n"}
+
+        control = event("standard-control", "represented")
+        rejection = event("opaque-callback", "sddl-unrepresentable")
+        actual = verify.verify_native_normalizer(jsonlines([control, rejection]), {"cold": []})
+        self.assertTrue(actual["inputPreserved"])
+        self.assertTrue(actual["sddlErrorBlockHit"])
+        for wrong in ([control], [rejection], [control, rejection, rejection],
+                      [control, {**rejection, "Output": "windows-normalizer=sddl-unrepresentable input-preserved=0"}]):
+            with self.subTest(wrong=wrong):
+                with self.assertRaisesRegex(RuntimeError, "normalizer input and preservation"):
+                    verify.verify_native_normalizer(jsonlines(wrong), {"cold": []})
+        with self.assertRaisesRegex(RuntimeError, "normalizer error block not covered"):
+            verify.verify_native_normalizer(jsonlines([control, rejection]),
+                                            {"cold": [verify.NORMALIZER_ERROR_BLOCK]})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

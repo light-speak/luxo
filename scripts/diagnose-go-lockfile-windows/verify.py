@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "f975c0129b0b8e6b34f7dc2a6960e7fd75b97c8d"
-PATCH_SHA = "9c33d48a0ccad0be04df8edde56f840ad9475b27afc6aa75ad74a310b5eaad62"
+TREE = "97fde09dc6ea672eb516e7bcf57a19e890cd7fb4"
+PATCH_SHA = "bde12bc39a43de796d681e52cc1364c79ed403732acc367ee8cbde24b11c6135"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -22,6 +22,7 @@ STAT_PROBE_TEST = "TestWindowsCaptureWithRestrictedReparseHandle"
 STAT_PROBE_BLOCK = "38.4,39.1"
 OPAQUE_PROBE_TEST = "TestWindowsNativeOpaqueCallbackAccessDescriptor"
 OPAQUE_PROBE_BLOCK = "54.2,54.146"
+NORMALIZER_ERROR_BLOCK = "185.2,185.66"
 PREVIOUS_WINDOWS_PROBE = {'run': 46211199582, 'attempt': 1, 'diagnostic': 'c0c1cbcf352421834870d414281451109ae41925', 'tree': 'd80b6ec2cc6d2fa95ef4fdae6bec4b41ab01b539', 'artifact': 15290052210, 'artifactSHA256': 'fa635116bdbc96dd3fa99ef57df593408e2e28a9209b98289400be5363ae1a13', 'tests': 278, 'accessStatements': [98, 104]}
 PREVIOUS_WINDOWS_OPAQUE_FAILURES = (
     {"run": 46215682797, "attempt": 1, "diagnostic": "d21cb2603b4b65a0a8b3302fcce31fab26f9f92c",
@@ -130,7 +131,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "7aaad38f049be4470733eb41890f36ef09df3a08"
+DIAGNOSTIC_PARENT = "fcc2f96059b6a60225248373c77eeb6d272994a8"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -671,6 +672,26 @@ def verify_reproduced_callback_probe(raw, profile):
     return result
 
 
+def verify_native_normalizer(raw, profile):
+    marker = "windows-normalizer="
+    expected = {
+        OPAQUE_PROBE_TEST + "/standard-control": ["represented input-preserved=1"],
+        OPAQUE_PROBE_TEST + "/opaque-callback": ["sddl-unrepresentable input-preserved=1"],
+    }
+    observations = {test: [] for test in expected}
+    for row in raw.splitlines():
+        event = json.loads(row)
+        name = event.get("Test")
+        output = event.get("Output", "")
+        if (event["Action"] == "output" and event.get("Package") == IMPORT + PACKAGES[0]
+                and name in observations and marker in output):
+            observations[name].append(output.partition(marker)[2].strip())
+    require(observations == expected, "native normalizer input and preservation evidence differs")
+    require(NORMALIZER_ERROR_BLOCK not in profile["cold"], "native normalizer error block not covered")
+    return {"scope": "direct production normalizer with owned Windows snapshots", "inputPreserved": True,
+            "representedControlPassed": True, "sddlErrorBlockHit": True}
+
+
 def verify_blocks(lines, filename, required):
     prefix = IMPORT + PACKAGES[0] + "/" + filename + ":"
     for block in required:
@@ -733,6 +754,8 @@ def verify_native(source, report, scratch, receipt, target):
         passed["windowsRestrictedReparseProbe"] = verify_restricted_stat_probe(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
         passed["windowsOpaqueCallbackProbe"] = verify_reproduced_callback_probe(
+            raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
+        passed["windowsNormalizerProbe"] = verify_native_normalizer(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
         passed["previousWindowsAccessPhysicalStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values())
         passed["previousWindowsAccessCoveredStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values() if value[1])
