@@ -14,6 +14,10 @@ import (
 
 var errResponse = errors.New("invalid or oversized experimental unary HTTP response")
 
+// An untouched committed header is distinct from an uncommitted response.
+// This empty snapshot is read only and is never returned by Header.
+var emptyResponseHeader = http.Header{}
+
 // The compatibility bridge intentionally captures one bounded unary response.
 // It does not implement Hijacker, Flusher, server push or WebSocket Upgrade.
 type response struct {
@@ -58,7 +62,13 @@ func (r *response) release() {
 	r.body = nil
 }
 
-func (r *response) Header() http.Header { return r.header }
+func (r *response) Header() http.Header {
+	if r.header == nil {
+		r.header = make(http.Header)
+	}
+	return r.header
+}
+
 func (r *response) WriteHeader(status int) {
 	if r.status != 0 {
 		return
@@ -68,6 +78,10 @@ func (r *response) WriteHeader(status int) {
 		return
 	}
 	r.status = status
+	if r.header == nil {
+		r.committed = emptyResponseHeader
+		return
+	}
 	r.committed = r.header.Clone()
 }
 

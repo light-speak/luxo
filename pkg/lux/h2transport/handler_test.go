@@ -22,10 +22,25 @@ import (
 func TestHandlerBodylessResponsesKeepRealConnectionUsable(t *testing.T) {
 	metadata := strings.Repeat("~", 15<<10)
 	server, conn := newHandlerTestTCP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := w.(*response); !ok {
+		captured, ok := w.(*response)
+		if !ok {
 			t.Error("request bypassed the dedicated HTTP/2 writer")
+			return
 		}
 		switch r.URL.Path {
+		case "/implicit-empty-headers":
+			w.WriteHeader(http.StatusNoContent)
+			if captured.header != nil {
+				t.Error("response allocated a header map without a Header call")
+			}
+		case "/first-header-after-commit":
+			w.WriteHeader(http.StatusNoContent)
+			w.Header().Set("X-Response-Metadata", "late")
+		case "/mutated-header-after-commit":
+			header := w.Header()
+			header.Set("X-Response-Metadata", "committed")
+			w.WriteHeader(http.StatusNoContent)
+			header.Set("X-Response-Metadata", "late")
 		case "/head":
 			w.Header().Set("X-Response-Metadata", metadata)
 			_, _ = io.WriteString(w, "body")
@@ -61,6 +76,9 @@ func TestHandlerBodylessResponsesKeepRealConnectionUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, sample := range []handlerPeerExpectation{
+		{method: http.MethodGet, path: "/implicit-empty-headers", status: http.StatusNoContent},
+		{method: http.MethodGet, path: "/first-header-after-commit", status: http.StatusNoContent},
+		{method: http.MethodGet, path: "/mutated-header-after-commit", status: http.StatusNoContent, metadata: "committed"},
 		{method: http.MethodHead, path: "/head", status: http.StatusOK, length: "4", metadata: metadata},
 		{method: http.MethodGet, path: "/no-content", status: http.StatusNoContent},
 		{method: http.MethodGet, path: "/not-modified", status: http.StatusNotModified, length: "24", etag: `"beta"`},
