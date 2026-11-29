@@ -21,10 +21,21 @@
     "trace_test_sha256": "6cbd0b94dbcc1dd0e8a69f33f6030cb24a132e96aa59fbe7c4085db141bcb91e",
     "tree": "1554948af03d3eb732b12aa309e813684bf51ccd"
   },
-  "Q": {
-    "only_replaced": "pkg/lux/api/trace_encoding_test.go",
-    "replacement_blob": "fd50af4983a3c54de9c2244749feaa58ef17eb44",
-    "tree": "6f4800712e2b00ccb6b687409c57b35de3380710"
+  "T": {
+    "changes": [
+      "M\tpkg/lux/api/trace_encoding_test.go",
+      "A\tpkg/lux/api/trace_limits_test.go"
+    ],
+    "patchSHA256": "921e3601d33409eb4072eb782028800d92af144ee1fd4354ccb3d9aff48c5171",
+    "tests": [
+      "TestDebugTraceVersionUsesMatchingByteBudget",
+      "TestDebugTraceKeepsPublicSnapshotSpanCounts",
+      "TestDebugTraceHeaderKeepsCurrentBoundaryAndHistoricalValues",
+      "TestDebugTraceRejectsOutOfBudgetInputBeforeParsing",
+      "TestDebugTraceLargeHeaderValidatesBase64AndVersion",
+      "TestDebugTraceSpanListRejectsTruncatedValues"
+    ],
+    "tree": "a8ab9a1d5221d4d174d528d969fc09ba7428db1b"
   },
   "cases": {
     "collections": {
@@ -166,6 +177,31 @@
         "BenchmarkStaticParamSlot/previous-2"
       ]
     },
+    "short-guards": {
+      "guard_only": true,
+      "hot": "BenchmarkHTTPCompletionSampling|logHTTPCompletion|shouldLogRequest|BenchmarkStaticParamSlot|setParamSlotBeforeStatic|markParamPresent",
+      "inventory": [
+        "BenchmarkHTTPCompletionSampling/0-2",
+        "BenchmarkHTTPCompletionSampling/1-2",
+        "BenchmarkHTTPCompletionSampling/100-2",
+        "BenchmarkHTTPCompletionSampling/18446744073709551615-2",
+        "BenchmarkStaticParamSlot/previous-2",
+        "BenchmarkStaticParamSlot/static-2"
+      ],
+      "original_artifact": 15284693298,
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "roots": [
+        "BenchmarkHTTPCompletionSampling",
+        "BenchmarkStaticParamSlot"
+      ],
+      "timed": [
+        "BenchmarkHTTPCompletionSampling/1-2",
+        "BenchmarkHTTPCompletionSampling/100-2",
+        "BenchmarkHTTPCompletionSampling/18446744073709551615-2",
+        "BenchmarkStaticParamSlot/static-2"
+      ]
+    },
     "sql": {
       "hot": "BenchmarkSampledSQLTrace|TraceQueryStart|startTracedQuery|sqlFingerprint|sqlStatementMetadata|capturingDatabaseSink",
       "inventory": [
@@ -266,7 +302,8 @@
       "shard": 8
     }
   ],
-  "parent": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+  "parent": "6c83eb5c164162026e5bd0fa605cc3fe02056ac0",
+  "required_cpu": "Intel(R) Xeon(R) 6975P-C",
   "routes": {
     "AMD EPYC 7763 64-Core Processor": [
       "collections",
@@ -278,7 +315,8 @@
     ],
     "Intel(R) Xeon(R) 6975P-C": [
       "short",
-      "decoder"
+      "decoder",
+      "short-guards"
     ]
   },
   "slots": [

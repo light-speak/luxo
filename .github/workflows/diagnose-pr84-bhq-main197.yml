@@ -1,8 +1,8 @@
-name: Attribute PR 84 stock B H Q on the original native CPUs
+name: Verify PR 84 test file split on original native CPUs
 
 on:
   push:
-    branches: [diagnostics/pr84-bhq-main197]
+    branches: [diagnostics/pr84-test-split-main197]
 
 permissions:
   actions: read
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-bhq-main197'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-test-split-main197'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -66,7 +66,7 @@ jobs:
           persist-credentials: false
 
       - if: steps.route.outputs.matched == 'true'
-        name: Replay stock B H and diagnostic Q with original gates
+        name: Replay stock B H and the test split with original gates
         timeout-minutes: 36
         env:
           RUNNER_KIND: ${{ runner.environment }}
@@ -77,14 +77,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr84-bhq-main197-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          name: pr84-test-split-main197-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
           path: .tmp/pr84-bhq-main197-evidence/
           if-no-files-found: error
           retention-days: 14
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-bhq-main197' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-test-split-main197' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -94,7 +94,7 @@ jobs:
           sparse-checkout: scripts/diagnose-pr84-bhq-main197
           persist-credentials: false
 
-      - name: Authenticate every same-run receipt and require all three CPU routes
+      - name: Authenticate every same-run receipt and require the 6975P-C route
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -103,7 +103,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr84-bhq-main197-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: pr84-test-split-main197-summary-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/pr84-bhq-main197-summary.json
           if-no-files-found: warn
           retention-days: 14

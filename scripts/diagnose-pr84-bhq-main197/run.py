@@ -1,4 +1,5 @@
-"""Attribute the exact #84 stock B/H signal without changing its gate."""
+"""Compare the exact #84 test move against the original stock B and H."""
+from base64 import b64decode
 import importlib.util
 import io
 import json
@@ -18,11 +19,13 @@ ROOT = INPUT.parents[1]
 OUT = ROOT / ".tmp/pr84-bhq-main197-evidence"
 CHECKOUT = ROOT / ".tmp/pr84-bhq-main197-inputs"
 HARNESS = ROOT / ".tmp/pr84-bhq-main197-harness/scripts/diagnose-pr83-amd"
-REF = "refs/heads/diagnostics/pr84-bhq-main197"
+REF = "refs/heads/diagnostics/pr84-test-split-main197"
 CONFIG = json.loads((INPUT / "manifest.json").read_bytes())
-MANIFEST_SHA = "dd956b98c0d739400f806a76b9da169bfe487782566be96676f57b9c2210d0b3"
-PATHS = [".github/workflows/diagnose-pr84-bhq-main197.yml",
-         "scripts/diagnose-pr84-bhq-main197/manifest.json", "scripts/diagnose-pr84-bhq-main197/run.py"]
+MANIFEST_SHA = "964a62f7657ef5bdb91d394ae988b9b3557b442a37f090c7b17cd07c0de0e8f2"
+SPLIT = INPUT / "test-split.patch.b64"
+PATHS = ["M\t.github/workflows/diagnose-pr84-bhq-main197.yml",
+         "M\tscripts/diagnose-pr84-bhq-main197/manifest.json",
+         "M\tscripts/diagnose-pr84-bhq-main197/run.py", "A\tscripts/diagnose-pr84-bhq-main197/test-split.patch.b64"]
 
 
 def require(ok, problem):
@@ -53,11 +56,26 @@ def select(names):
                     for name in sorted(names))
 
 
+def split_patch():
+    data = b64decode(b"".join(SPLIT.read_bytes().split()), validate=True)
+    require(sha256(data).hexdigest() == CONFIG["T"]["patchSHA256"], "changed test split patch")
+    return data
+
+
 def check_config():
     require(digest(INPUT / "manifest.json") == MANIFEST_SHA, "changed manifest")
-    require(CONFIG["Q"]["only_replaced"] == "pkg/lux/api/trace_encoding_test.go", "Q changes product")
-    names = [name for case in CONFIG["cases"].values() for name in case["inventory"]]
-    require(len(names) == len(set(names)) == 87, "lost complete root inventory")
+    split_patch()
+    names = {name for case in CONFIG["cases"].values() for name in case["inventory"]}
+    require(len(names) == 87, "lost complete root inventory")
+    short, guards = (CONFIG["cases"][name] for name in ("short", "short-guards"))
+    require(all(short[key] == guards[key] for key in ("inventory", "roots", "profile", "package")) and
+            set(short["timed"]).isdisjoint(guards["timed"]) and
+            set(short["timed"]) | set(guards["timed"]) == set(short["inventory"]) and
+            CONFIG["routes"][CONFIG["required_cpu"]] == ["short", "decoder", "short-guards"],
+            "incomplete short families on the required CPU")
+    tests = CONFIG["T"]["tests"]
+    require(len(tests) == len(set(tests)) == 6 and all(re.fullmatch(r"TestDebugTrace\w+", name) for name in tests),
+            "lost moved regression tests")
     for case in CONFIG["cases"].values():
         require(len(case["timed"]) == len(set(case["timed"])) and
                 set(case["timed"]) <= set(case["inventory"]) and
@@ -97,7 +115,7 @@ def bind_diagnostic():
             os.environ.get("GITHUB_SHA") == active, "unexpected diagnostic event")
     require(git(ROOT, "show", "-s", "--format=%P", active) == CONFIG["parent"] and
             git(ROOT, "diff", "--name-status", CONFIG["parent"], active).splitlines() ==
-            ["A\t" + path for path in PATHS], "unexpected diagnostic parent or paths")
+            PATHS, "unexpected diagnostic parent or paths")
     return active
 
 
@@ -115,6 +133,7 @@ def route():
                 'VERSION_ID="24.04"' in Path("/etc/os-release").read_text().splitlines() and
                 call("getconf", "_NPROCESSORS_ONLN").strip() == b"4", "unexpected native host")
     row = {"slot": slot, "cpu": cpu, "cases": cases, "diagnostic": active,
+           "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
            "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
     OUT.mkdir(parents=True, exist_ok=True)
     if (OUT / "route.json").exists():
@@ -165,6 +184,26 @@ def runtime_for(cpu):
     return module
 
 
+def archive_source(repo, tree, target):
+    target.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(call("git", "--no-replace-objects", "-C", repo, "archive", tree))) as archive:
+        archive.extractall(target, filter="data")
+
+
+def split_tree(repo, work, head):
+    env = dict(os.environ, GIT_INDEX_FILE=str(work / "test-split.index"))
+    patch = work / "test-split.patch"
+    patch.write_bytes(split_patch())
+    for command in (("read-tree", head), ("apply", "--cached", "--check", "--binary", patch),
+                    ("apply", "--cached", "--binary", patch)):
+        call("git", "--no-replace-objects", "-C", repo, *command, env=env)
+    tree = call("git", "--no-replace-objects", "-C", repo, "write-tree", env=env).decode().strip()
+    require(tree == CONFIG["T"]["tree"] and
+            git(repo, "diff", "--no-renames", "--name-status", head, tree).splitlines() == CONFIG["T"]["changes"],
+            "test split changed production or wrong candidate tree")
+    return tree
+
+
 def sources(go, work):
     arms = {}
     for role in ("B", "H"):
@@ -175,28 +214,19 @@ def sources(go, work):
         require(not any(Path(name).name == ".gitattributes" for name in
                         git(original, "ls-tree", "-r", "--name-only", "HEAD").splitlines()),
                 "archive attributes changed source materialization")
-        target = work / role
-        target.mkdir()
-        with tarfile.open(fileobj=io.BytesIO(call("git", "-C", original, "archive", "HEAD"))) as archive:
-            archive.extractall(target, filter="data")
-        arms[role] = target
+        arms[role] = work / role
+        archive_source(original, "HEAD", arms[role])
     require(git(CHECKOUT / "H", "diff", "--name-status", CONFIG["B"]["commit"], "HEAD").splitlines() ==
             ["M\tpkg/lux/api/trace.go", "M\tpkg/lux/api/trace_encoding_test.go"], "unexpected product scope")
     require(git(CHECKOUT / "H", "show", "-s", "--format=%P", "HEAD").split() ==
             [row["sha"] for row in CONFIG["H"]["parents"]], "unexpected head merge provenance")
-    arms["Q"] = work / "Q"
-    shutil.copytree(arms["H"], arms["Q"], symlinks=True)
-    changed = CONFIG["Q"]["only_replaced"]
-    shutil.copyfile(arms["B"] / changed, arms["Q"] / changed)
-    for path in (arms["H"]).rglob("*"):
-        if path.is_file():
-            relative = path.relative_to(arms["H"])
-            wanted = arms["B"] / relative if str(relative) == changed else path
-            require((arms["Q"] / relative).read_bytes() == wanted.read_bytes(), "Q has another change")
+    arms["T"] = work / "T"
+    archive_source(CHECKOUT / "H", split_tree(CHECKOUT / "H", work, CONFIG["H"]["commit"]), arms["T"])
     for role, source in arms.items():
         for item in CONFIG["unchanged_sources"]:
             require(digest(source / item["path"]) == item["sha256_both"], "changed timed source")
-        require(digest(source / changed) == CONFIG["H" if role == "H" else "B"]["trace_test_sha256"],
+        require(digest(source / "pkg/lux/api/trace_encoding_test.go") ==
+                CONFIG["H" if role == "H" else "B"]["trace_test_sha256"],
                 "wrong trace test background")
         (source / ".tmp").mkdir()
         call("sh", source / "scripts/setup-modules.sh", source, cwd=source)
@@ -232,7 +262,7 @@ def compile_case(runtime, go, tools, source, role, case, work, evidence):
     return binary
 
 
-COMPARISONS = {"BH": ("B", "H"), "BQ": ("B", "Q"), "QH": ("Q", "H")}
+COMPARISONS = {"BH": ("B", "H"), "BT": ("B", "T"), "HT": ("H", "T")}
 
 
 def plan_case(tools, case, path):
@@ -294,6 +324,66 @@ def case_result(runtime, go, tools, arms, key, work):
     return result
 
 
+def moved_tests(raw):
+    expected = set(CONFIG["T"]["tests"])
+    started, passed, package_passed = set(), set(), 0
+    for line in raw.splitlines():
+        event = json.loads(line)
+        if event["Action"] == "build-output":
+            continue
+        require(event.get("Package") == "github.com/light-speak/luxo/pkg/lux/api" and
+                event["Action"] not in {"fail", "skip"}, "candidate test failed, skipped or ran in another package")
+        name = event.get("Test")
+        if name and event["Action"] in {"run", "pass"}:
+            require(name.split("/", 1)[0] in expected, "unexpected candidate test")
+            if name in expected:
+                states = started if event["Action"] == "run" else passed
+                require(name not in states, "duplicate candidate test event")
+                states.add(name)
+        elif not name and event["Action"] == "pass":
+            package_passed += 1
+    require(started == passed == expected and package_passed == 1, "missing moved candidate test result")
+    return sorted(passed)
+
+
+def test_candidate(go, source):
+    env = dict(os.environ, GOWORK=str(source / "go.work"), GOFLAGS="")
+    selector = "^(" + "|".join(CONFIG["T"]["tests"]) + ")$"
+    raw = OUT / "candidate-tests.jsonl"
+    with raw.open("xb") as log, (OUT / "candidate-tests.stderr").open("xb") as errors:
+        subprocess.run([go, "test", "-json", "-count=1", "-timeout=90s", "-run", selector, "./pkg/lux/api"],
+                       cwd=source, env=env, stdout=log, stderr=errors, timeout=360, check=True)
+    return moved_tests(raw.read_bytes())
+
+
+def verify_results(results):
+    for key, case in results.items():
+        require(set(case) == COMPARISONS.keys(), "missing comparison")
+        target = CONFIG["cases"][key]
+        leaves = {"github.com/light-speak/luxo/" + target["package"] + "/" + name.removeprefix("Benchmark")
+                  for name in target["timed"]}
+        for label, result in case.items():
+            keys = {f"{pair}-{block}.{direction}" for pair in ("AA", "HH") for block in (1, 2)
+                    for direction in ("forward", "reverse")} | {"AH-1.forward"}
+            gates, confirmed = result["gates"], result["confirmed"]
+            require((result["left"], result["right"]) == COMPARISONS[label] and
+                    result["processes"] == 120 and set(gates) == keys and
+                    all(type(code) is int and code in (0, 1) for code in gates.values()) and
+                    bool(gates["AH-1.forward"]) == bool(confirmed) and
+                    len(confirmed) == len(set(map(tuple, confirmed))) and
+                    all(name in leaves and unit in {"sec/op", "B/op", "allocs/op"} for name, unit in confirmed),
+                    "invalid sample/gate receipt")
+            require(all(code == 0 for name, code in gates.items() if label != "BH" or name != "AH-1.forward"),
+                    "a candidate or same-binary gate remains red")
+
+
+def reproduced_original_short(status):
+    if status["cpu"] != CONFIG["required_cpu"]:
+        return False
+    original = {row["leaf"] for row in CONFIG["original_red_leaves"] if row["cpu"] == status["cpu"]}
+    return original <= {name for name, unit in status["results"]["short"]["BH"]["confirmed"] if unit == "sec/op"}
+
+
 def replay(host):
     authenticated_originals()
     runtime = runtime_for(host["cpu"])
@@ -314,57 +404,63 @@ def replay(host):
             save(approval / "approved-costs.json", {"version": 1, "approvals": []})
             for key in host["cases"]:
                 status["results"][key] = case_result(runtime, go, tools, arms, key, work)
+            status["candidate_tests"] = test_candidate(go, arms["T"])
+            require(json.loads((OUT / "binding.json").read_bytes())["boot_id"] == host["boot_id"],
+                    "runner rebooted before measurement")
         status["state"] = "complete"
         status["private_work_and_cache_removed"] = True
     finally:
         save(OUT / "status.json", status)
-    controls = all(code == 0 for case in status["results"].values() for result in case.values()
-                   for name, code in result["gates"].items() if name != "AH-1.forward")
-    original = all(case["BH"]["gates"]["AH-1.forward"] == 0 for case in status["results"].values())
-    require(controls and original, "stock B/H remains red or a same-binary control failed; Q grants no waiver")
+    verify_results(status["results"])
 
 
 def summarize():
     bind_diagnostic()
     rows = json.loads(call("gh", "api", "repos/light-speak/luxo/actions/runs/" + os.environ["GITHUB_RUN_ID"] + "/artifacts?per_page=100"))["artifacts"]
-    covered, statuses, authenticated = set(), [], []
+    covered, boots, statuses, authenticated = set(), set(), [], []
     for slot in CONFIG["slots"]:
-        name = "pr84-bhq-main197-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + "-slot-" + str(slot)
+        name = "pr84-test-split-main197-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + "-slot-" + str(slot)
         found = [row for row in rows if row["name"] == name and not row["expired"] and
                  row["workflow_run"]["head_sha"] == os.environ["GITHUB_SHA"] and
                  row["workflow_run"]["id"] == int(os.environ["GITHUB_RUN_ID"])]
         require(len(found) == 1, "missing or duplicate authenticated slot")
         raw = call("gh", "api", "repos/light-speak/luxo/actions/artifacts/" + str(found[0]["id"]) + "/zip")
-        require("sha256:" + sha256(raw).hexdigest() == found[0]["digest"], "same-run digest mismatch")
+        require(len(raw) == found[0]["size_in_bytes"] and
+                "sha256:" + sha256(raw).hexdigest() == found[0]["digest"], "same-run digest mismatch")
         authenticated.append({key: found[0][key] for key in ("id", "name", "digest", "size_in_bytes")})
         with ZipFile(io.BytesIO(raw)) as archive:
-            require(archive.testzip() is None, "same-run CRC mismatch")
+            names = archive.namelist()
+            require(len(names) == len(set(names)) and archive.testzip() is None, "same-run CRC mismatch")
             status = json.loads(archive.read("status.json"))
+            require(json.loads(archive.read("route.json")) ==
+                    {name: status[name] for name in ("slot", "cpu", "cases", "diagnostic", "boot_id", "run", "attempt")},
+                    "native route and status differ")
+            if status["cases"]:
+                binding = json.loads(archive.read("binding.json"))
+                require(binding["config"] == CONFIG and binding["boot_id"] == status["boot_id"] and
+                        moved_tests(archive.read("candidate-tests.jsonl")) == status["candidate_tests"],
+                        "missing native candidate test or source evidence")
         require(status["diagnostic"] == os.environ["GITHUB_SHA"] and status["run"] == os.environ["GITHUB_RUN_ID"] and
                 status["attempt"] == os.environ["GITHUB_RUN_ATTEMPT"] and status["slot"] == slot and
-                status["cases"] == CONFIG["routes"].get(status["cpu"], []), "wrong same-run scope")
+                status["cases"] == CONFIG["routes"].get(status["cpu"], []) and
+                status["boot_id"] and status["boot_id"] not in boots, "wrong same-run scope")
+        boots.add(status["boot_id"])
         require(status["state"] == ("complete" if status["cases"] else "unsupported-cpu") and
                 set(status["results"]) == set(status["cases"]), "incomplete route")
         if status["cases"]:
             require(status["private_work_and_cache_removed"] is True, "private work/cache not cleaned")
             covered.add(status["cpu"])
         statuses.append(status)
-    report = {"authenticated_artifacts": authenticated, "authenticated_slots": statuses, "covered_cpu_routes": sorted(covered)}
+    report = {"authenticated_artifacts": authenticated, "authenticated_slots": statuses,
+              "covered_cpu_routes": sorted(covered), "missing_cpu_routes": sorted(set(CONFIG["routes"]) - covered),
+              "reproduced_original_6975_slots": [row["slot"] for row in statuses if reproduced_original_short(row)]}
     (ROOT / ".tmp").mkdir(exist_ok=True)
     save(ROOT / ".tmp/pr84-bhq-main197-summary.json", report)
     print(json.dumps(report, indent=2))
-    require(covered == set(CONFIG["routes"]), "missing exact native CPU route; no substitute host accepted")
+    require(CONFIG["required_cpu"] in covered, "missing exact required 6975P-C CPU route")
     for status in statuses:
-        for case in status["results"].values():
-            require(set(case) == {"BH", "BQ", "QH"}, "missing comparison")
-            for label, result in case.items():
-                keys = {f"{pair}-{block}.{direction}" for pair in ("AA", "HH") for block in (1, 2)
-                        for direction in ("forward", "reverse")} | {"AH-1.forward"}
-                require((result["left"], result["right"]) == COMPARISONS[label] and
-                        result["processes"] == 120 and set(result["gates"]) == keys and
-                        all(type(code) is int and code in (0, 1) for code in result["gates"].values()), "invalid sample/gate receipt")
-                require(all(code == 0 for name, code in result["gates"].items()
-                            if label == "BH" or name != "AH-1.forward"), "stock B/H or same-binary gate remains red")
+        verify_results(status["results"])
+    require(report["reproduced_original_6975_slots"], "no matched 6975P-C reproduced both original controls")
 
 
 def main():
