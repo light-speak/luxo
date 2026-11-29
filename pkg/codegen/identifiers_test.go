@@ -398,13 +398,28 @@ func TestExtendHashMethodFieldCollision(t *testing.T) {
 
 func TestEventFieldIndexesReset(t *testing.T) {
 	fields := []*ast.ParamDecl{{Name: "value", Type: &ast.TypeRef{Name: "Int"}}}
-	input := result(&ast.File{Events: []*ast.EventDecl{{Name: "First", Params: fields}, {Name: "Second", Params: fields}}})
-	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{EventFields: map[string]map[string]int{"First": {"value": 1}, "Second": {"value": 1}}}})
+	input := result(&ast.File{Events: []*ast.EventDecl{
+		{Name: "First", Params: fields},
+		{Name: "Empty"},
+		{Name: "Second", Params: fields},
+	}})
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{EventFields: map[string]map[string]int{"First": {"value": 1}, "Second": {"value": 2}}}})
 	if _, err := g.Generate(input, "generated", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.BuildSchemaJSON(input, nil); err != nil {
 		t.Fatal(err)
+	}
+
+	missing := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
+		EventFields: map[string]map[string]int{"First": {"value": 1}, "Second": {"other": 2}},
+	}})
+	const want = "event field Second.value has no stable ID"
+	if output, err := missing.Generate(input, "generated", nil); output != nil || err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("generation lost the second event's field scope: %v", err)
+	}
+	if schema, err := missing.BuildSchemaJSON(input, nil); schema != nil || err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("schema export lost the second event's field scope: %v", err)
 	}
 }
 

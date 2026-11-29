@@ -239,9 +239,14 @@ func (g *GeneratorContext) validateDeclaredFields(owner string, fields []*ast.Fi
 }
 
 func (g *GeneratorContext) validateEventFieldIdentifiers(event *ast.EventDecl, names *fieldNameValidation) error {
-	names.resetGoNames(len(event.Params))
-	for _, param := range event.Params {
-		if g.eventFieldID(event.Name, param.Name) == 0 {
+	params := event.Params
+	names.resetGoNames(len(params))
+	if len(params) == 0 {
+		return nil
+	}
+	fieldIDs := g.ids.EventFields[event.Name]
+	for _, param := range params {
+		if fieldIDs[param.Name] == 0 {
 			return fmt.Errorf("event field %s.%s has no stable ID", event.Name, param.Name)
 		}
 		name, err := names.addGoName(event.Name, param.Name)

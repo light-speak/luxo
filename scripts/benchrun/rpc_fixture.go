@@ -33,7 +33,9 @@ const (
 	// Discovery and sampling must consume the same benchmark compilation profile.
 	performanceProfile = "rpc-boundary-overlay-v2 " + rpcBoundarySHA +
 		compactBenchmarkFingerprint +
-		"\ncodec-reader-overlay-v1\napi-non-identity-overlay-v1\nluvia-primary-trace-overlay-v1\ncodegen-integer-literals-overlay-v1" +
+		"\ncodec-reader-overlay-v1" +
+		"\napi-non-identity-overlay-v2 " + apiBinaryListPayloadFixture + "=" + apiBinaryListPayloadProjectionSHA + " " + apiBinaryListPayloadSourceSHA +
+		"\nluvia-primary-trace-overlay-v1\ncodegen-integer-literals-overlay-v1" +
 		"\ncodegen-global-receiver-overlay-v1 " + codegenReceiverProjectionSHA +
 		"\nluvia-gateway-identity-overlay-v1 " + luviaGatewayIdentityProjectionSHA +
 		"\nlux-short-path-overlay-v1 " + luxFilterFixture + "=" + luxFilterProjectionSHA +
