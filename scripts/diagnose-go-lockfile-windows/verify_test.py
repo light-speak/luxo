@@ -2,15 +2,21 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+import os
 
+import verify
 from verify import IMPORT, MULTI_STATEMENT_BLOCKS, PACKAGES, REQUIRED_PUBLICATION_BLOCKS, REQUIRED_TESTS, REQUIRED_WINDOWS_ACCESS_BLOCKS, verify_coverage, verify_results
+
+TEST_TMP = Path(__file__).resolve().parents[2] / ".tmp"
 
 
 def fixture(target):
     events = []
     for package, tests in REQUIRED_TESTS[target].items():
         name = IMPORT + package
-        events.extend({"Package": name, "Action": "pass", "Test": test} for test in tests)
+        for test in tests:
+            events.extend({"Package": name, "Action": action, "Test": test} for action in ("run", "pass"))
         events.append({"Package": name, "Action": "pass"})
     return events
 
@@ -20,11 +26,21 @@ def jsonlines(events):
 
 
 class VerifyNativeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        TEST_TMP.mkdir(exist_ok=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        if TEST_TMP.is_dir() and not any(TEST_TMP.iterdir()):
+            TEST_TMP.rmdir()
+
     def test_requires_regressions_from_their_own_package(self):
         events = fixture("linux")
         self.assertEqual(set(verify_results(jsonlines(events), "linux")), set(PACKAGES))
-        missing = next(event for event in events if event.get("Test") == "TestSaveShortWritePreservesPreviousLock")
-        missing["Package"] = IMPORT + PACKAGES[0]
+        for event in events:
+            if event.get("Test") == "TestSaveShortWritePreservesPreviousLock":
+                event["Package"] = IMPORT + PACKAGES[0]
         with self.assertRaisesRegex(RuntimeError, "missing required tests"):
             verify_results(jsonlines(events), "linux")
 
@@ -52,18 +68,18 @@ class VerifyNativeTest(unittest.TestCase):
                 events = fixture(target)
                 event = next(event for event in events if event.get("Test") == test)
                 event["Action"] = "skip"
-                with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+                with self.assertRaisesRegex(RuntimeError, "skipped test"):
                     verify_results(jsonlines(events), target)
 
     def test_rejects_skipped_required_test_even_if_also_reported_as_passed(self):
         events = fixture("windows")
         events.append({"Package": IMPORT + PACKAGES[0], "Action": "skip",
                        "Test": "TestWindowsReplacePreservesNativeSymlinkCycleError"})
-        with self.assertRaisesRegex(RuntimeError, "skipped required tests"):
+        with self.assertRaisesRegex(RuntimeError, "skipped test"):
             verify_results(jsonlines(events), "windows")
 
     def test_requires_both_native_coverage_packages_and_mode(self):
-        with TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+        with TemporaryDirectory(dir=TEST_TMP) as tmp:
             coverage = Path(tmp) / "coverage.out"
             rows = [f"{IMPORT}{PACKAGES[1]}/probe.go:1.1,2.2 1 1\n"]
             rows.extend(f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} 1 1\n" for block in REQUIRED_PUBLICATION_BLOCKS["linux"])
@@ -79,15 +95,75 @@ class VerifyNativeTest(unittest.TestCase):
                 verify_coverage(coverage, "atomic", "linux")
 
     def test_requires_windows_access_blocks_from_the_access_source(self):
-        with TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+        with TemporaryDirectory(dir=TEST_TMP) as tmp:
             coverage = Path(tmp) / "coverage.out"
             rows = [f"{IMPORT}{PACKAGES[1]}/probe.go:1.1,2.2 1 1\n"]
             rows.extend(f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} {MULTI_STATEMENT_BLOCKS.get(('filepublish.go', block), 1)} 1\n"
                         for block in REQUIRED_PUBLICATION_BLOCKS["windows"])
-            access = [f"{IMPORT}{PACKAGES[0]}/access_windows.go:{block} 1 1\n"
-                      for block in REQUIRED_WINDOWS_ACCESS_BLOCKS]
+            access = windows_access_rows()
             coverage.write_text("mode: set\n" + "".join(rows + access), encoding="utf-8")
             self.assertEqual(verify_coverage(coverage, "set", "windows"), REQUIRED_PUBLICATION_BLOCKS["windows"])
-            coverage.write_text("mode: set\n" + "".join(rows + access[:-1]) + access[-1].replace("access_windows.go", "filepublish.go"), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "required publication block not covered: access_windows.go:128"):
+            prefix = f"{IMPORT}{PACKAGES[0]}/access_windows.go:{REQUIRED_WINDOWS_ACCESS_BLOCKS[-1]} "
+            changed = [row.replace("access_windows.go", "filepublish.go") if row.startswith(prefix) else row for row in access]
+            coverage.write_text("mode: set\n" + "".join(rows + changed), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "required publication block not covered: access_windows.go:168"):
                 verify_coverage(coverage, "set", "windows")
+
+    def test_rejects_any_skip_even_outside_required_names(self):
+        events = fixture("windows")
+        events.append({"Package": IMPORT + PACKAGES[0], "Action": "skip", "Test": "TestAnotherNativeBoundary"})
+        with self.assertRaisesRegex(RuntimeError, "skipped test"):
+            verify_results(jsonlines(events), "windows")
+
+    def test_requires_unique_run_and_pass(self):
+        events = fixture("windows")
+        duplicate = next(row.copy() for row in events if row.get("Test") and row["Action"] == "pass")
+        events.append(duplicate)
+        with self.assertRaisesRegex(RuntimeError, "unique test run/pass"):
+            verify_results(jsonlines(events), "windows")
+        events = [row for row in fixture("windows") if row["Action"] != "run"]
+        with self.assertRaisesRegex(RuntimeError, "missing required tests"):
+            verify_results(jsonlines(events), "windows")
+
+    def test_preserves_prior_windows_hits_and_physical_denominator(self):
+        with TemporaryDirectory(dir=TEST_TMP) as temporary:
+            coverage = Path(temporary) / "coverage.out"
+            common = [f"{IMPORT}{PACKAGES[1]}/probe.go:1.1,2.2 1 1\n"]
+            common += [f"{IMPORT}{PACKAGES[0]}/filepublish.go:{block} {MULTI_STATEMENT_BLOCKS.get(('filepublish.go', block), 1)} 1\n"
+                       for block in REQUIRED_PUBLICATION_BLOCKS["windows"]]
+            access = windows_access_rows()
+            selected = next(block for block, value in verify.PREVIOUS_WINDOWS_ACCESS_PROFILE.items()
+                            if value[1] and block not in REQUIRED_WINDOWS_ACCESS_BLOCKS)
+            prefix = f"{IMPORT}{PACKAGES[0]}/access_windows.go:{selected} "
+            cold = [row.rsplit(" ", 1)[0] + " 0\n" if row.startswith(prefix) else row for row in access]
+            coverage.write_text("mode: set\n" + "".join(common + cold), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "lost previous Windows access hit"):
+                verify_coverage(coverage, "set", "windows")
+            selected = next(block for block, value in verify.PREVIOUS_WINDOWS_ACCESS_PROFILE.items()
+                            if not value[1] and block not in REQUIRED_WINDOWS_ACCESS_BLOCKS)
+            prefix = f"{IMPORT}{PACKAGES[0]}/access_windows.go:{selected} "
+            coverage.write_text("mode: set\n" + "".join(common + [row for row in access if not row.startswith(prefix)]), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Windows access physical profile differs"):
+                verify_coverage(coverage, "set", "windows")
+
+    def test_fixed_diagnostic_parent_and_modified_paths(self):
+        active = "f" * 40
+        environment = {"GITHUB_REPOSITORY": "light-speak/luxo", "GITHUB_REF": verify.BRANCH,
+                       "GITHUB_EVENT_NAME": "push", "RUNNER_KIND": "github-hosted", "GITHUB_SHA": active}
+        answers = [active, verify.DIAGNOSTIC_PARENT, "\n".join("M\t" + path for path in verify.DIAGNOSTIC_PATHS)]
+        with patch.dict(os.environ, environment), patch.object(verify, "git", side_effect=answers):
+            self.assertEqual(verify.bind_diagnostic(Path.cwd()), active)
+        for wrong in ([active, "0" * 40], [active, verify.DIAGNOSTIC_PARENT,
+                       "\n".join("A\t" + path for path in verify.DIAGNOSTIC_PATHS)]):
+            with patch.dict(os.environ, environment), patch.object(verify, "git", side_effect=wrong):
+                with self.assertRaises(RuntimeError):
+                    verify.bind_diagnostic(Path.cwd())
+
+
+def windows_access_rows():
+    return [f"{IMPORT}{PACKAGES[0]}/access_windows.go:{block} {value[0]} {int(value[1] or block in REQUIRED_WINDOWS_ACCESS_BLOCKS)}\n"
+            for block, value in verify.PREVIOUS_WINDOWS_ACCESS_PROFILE.items()]
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -2,7 +2,7 @@ name: Native Windows lockfile publication verification
 
 on:
   push:
-    branches: [diagnostics/atomic-lockfile-windows]
+    branches: [diagnostics/lockfile-save-windows-boundaries-main197]
 
 permissions:
   contents: read
@@ -22,16 +22,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 773c6f8be0727663fa0119d072b3a0aa38b2b250
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
           path: .tmp/lockfile-source
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tmp/lockfile-source/go.mod
           cache: false
+      - name: Verify native diagnostic contract fixtures
+        run: ${{ matrix.python }} -B scripts/diagnose-go-lockfile-windows/verify_test.py
       - name: Verify native lockfile replacement and file access
         env:
           RUNNER_KIND: ${{ runner.environment }}

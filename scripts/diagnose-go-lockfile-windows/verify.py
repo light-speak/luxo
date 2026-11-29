@@ -1,5 +1,6 @@
 """Bind the current LockFile.Save tree and verify it on native hosted runners."""
 from base64 import b64decode
+from collections import Counter
 from hashlib import sha256
 import json
 import os
@@ -9,12 +10,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-BASE = "773c6f8be0727663fa0119d072b3a0aa38b2b250"
-BASE_TREE = "be1af85fefce7df4d824fa41595b4c27fece72e3"
-BASE_MERGED_UTC = "2026-11-28T21:20:58Z"
-TREE = "8bd44f813ffdba2f3494941a0374950bd4f023e0"
-PATCH_SHA = "24c0b71d7504220702c4aa73fe89fe697a34060b799080f0b1c4f11b7f65334c"
-BRANCH = "refs/heads/diagnostics/atomic-lockfile-windows"
+BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
+BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
+TREE = "65727d3af47b35fe74c3de6b36dcf0424bb2335f"
+PATCH_SHA = "8fbd733801be78f2b278b703f806b3ac8c64fd89c0bf4cf09d9d8adc1044babe"
+BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
 CHANGED_DESTINATION_TESTS = {
@@ -72,20 +72,22 @@ COMMON_PUBLICATION_BLOCKS = ("116.4,117.1", "124.3,125.1", "127.3,128.1", "150.3
 REQUIRED_PUBLICATION_BLOCKS = {
     "linux": COMMON_PUBLICATION_BLOCKS + ("181.4,182.1",),
     "windows": COMMON_PUBLICATION_BLOCKS + (
-        "204.3,205.1", "38.4,39.1", "66.3,67.1", "120.3,121.1", "186.3,187.17",
-        "190.3,190.32", "193.2,193.45", "194.3,195.1", "201.3,202.1", "207.2,208.19",
+        "208.3,209.1", "38.4,39.1", "66.3,67.1", "120.3,121.1", "190.3,191.17",
+        "194.3,194.32", "197.2,197.45", "198.3,199.1", "205.3,206.1", "211.2,212.19",
+        "51.2,51.68", "51.70,51.95", "107.3,108.1", "162.3,163.1",
     ),
 }
 REQUIRED_WINDOWS_ACCESS_BLOCKS = (
     "29.3,30.1", "49.3,50.1", "89.3,89.47", "90.4,91.1", "92.3,92.80", "100.3,101.1",
     "64.3,65.1", "109.4,110.1", "128.2,128.149",
+    "69.3,70.1", "134.3,135.1", "150.3,151.1", "154.3,155.1", "164.3,165.1", "168.3,169.1",
 )
-MULTI_STATEMENT_BLOCKS = {("filepublish.go", "186.3,187.17"): 2, ("filepublish.go", "207.2,208.19"): 2}
+MULTI_STATEMENT_BLOCKS = {("filepublish.go", "190.3,191.17"): 2, ("filepublish.go", "211.2,212.19"): 2}
 PREVIOUS_WINDOWS_FOLLOWUP = {
-    "run": 46194519121, "attempt": 1, "job": 141132587920, "artifact": 15282873008,
-    "artifactSHA256": "16467c77b31007a2292bc64620d2557377f959ee1d6bdaffac2a0bb4f8267bce",
-    "diagnostic": "ad387d26745e768c3fe30aaad1662c4e1fd39e1c",
-    "tree": "d494b3a099dfc50f1d91b0cb033166e5a34e39d5",
+    "run": 46195517532, "attempt": 1, "job": 141135687356, "artifact": 15283880604,
+    "artifactSHA256": "d332745cd42722557b39cec7c08797f3adb8c7aaf052fdadfe16c52ea92872ef",
+    "diagnostic": "e89942df7920a215f4303a8ce489f4a141e32a12",
+    "tree": "8bd44f813ffdba2f3494941a0374950bd4f023e0",
 }
 PREVIOUS_DUAL_NATIVE = {
     "run": 46192923958, "attempt": 1, "diagnostic": "2e9937465d971accc045cdc41bd5a3f4101c8575",
@@ -101,6 +103,359 @@ PREVIOUS_WINDOWS = {
 DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
+
+DIAGNOSTIC_PARENT = "e89942df7920a215f4303a8ce489f4a141e32a12"
+DIAGNOSTIC_PATHS = (
+    ".github/workflows/diagnose-go-lockfile-windows.yml",
+    "scripts/diagnose-go-lockfile-windows/product.patch.b64",
+    "scripts/diagnose-go-lockfile-windows/verify.py",
+    "scripts/diagnose-go-lockfile-windows/verify_test.py",
+)
+PREVIOUS_WINDOWS_PASSED_TESTS = {'internal/filepublish': {'TestLinkNewPreservesPublishedFileOnCollision',
+                          'TestOpenExistingRejectsDifferentIdentityAndClosedRoot',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/access-denied',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/access-mask',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/inherit-only',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/inheritance-control',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/inherited-entry',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/mandatory-label',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/owner',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/principal',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/propagation-markers',
+                          'TestRegularFileWindowsAccessRetainsOwnerAndEnforcement/protection',
+                          'TestReplaceAcceptsRelativeDestination',
+                          'TestReplaceExistingRejectsChangedDestination',
+                          'TestReplaceExistingRejectsChangedDestination/removed',
+                          'TestReplaceExistingRejectsChangedDestination/replaced',
+                          'TestReplacePreservesWindowsAccessDescriptor',
+                          'TestReplacePreservesWindowsAccessDescriptor/inherited',
+                          'TestReplacePreservesWindowsAccessDescriptor/managed-inheritance',
+                          'TestReplacePreservesWindowsAccessDescriptor/protected',
+                          'TestReplaceReportsDestinationPathErrors',
+                          'TestStageCleansUpWhenMetadataCannotBeApplied',
+                          'TestStageReportsMissingDirectory',
+                          'TestStageUsesRequestedDirectory',
+                          'TestStageUsesRequestedDirectory/.',
+                          'TestStageUsesRequestedDirectory/nested',
+                          'TestWindowsLinkTargetInheritsVolumeForRootRelativePath',
+                          'TestWindowsOpenExistingRejectsNonRegularMetadata',
+                          'TestWindowsReplacePreservesNativeSymlinkCycleError',
+                          'TestWindowsReplacePreservesNativeSymlinkTargets',
+                          'TestWindowsReplacePreservesNativeSymlinkTargets/absolute',
+                          'TestWindowsReplacePreservesNativeSymlinkTargets/relative',
+                          'TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles',
+                          'TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/existing',
+                          'TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles/first',
+                          'TestWindowsStagePreservesSourceWhenParentIsMissing',
+                          'TestWindowsStageRejectsFileHandleWithoutReadControl',
+                          'TestWindowsStageRejectsUnpreservedAccessMetadata',
+                          'TestWindowsStageRejectsUnpreservedAccessMetadata/descriptor-mismatch',
+                          'TestWindowsStageRejectsUnpreservedAccessMetadata/restore-denied'},
+ 'pkg/lockfile': {'FuzzReadLock',
+                  'FuzzReadLock/seed#0',
+                  'FuzzReadLock/seed#1',
+                  'FuzzReadLock/seed#2',
+                  'FuzzReadLock/seed#3',
+                  'FuzzReadLock/seed#4',
+                  'FuzzReadLock/seed#5',
+                  'FuzzReadLock/seed#6',
+                  'FuzzReadLock/seed#7',
+                  'TestAPIContractMetadataSurvivesJSONRoundTrip',
+                  'TestAPIID',
+                  'TestAPIParamID',
+                  'TestBreakingChangeString',
+                  'TestBreakingChangeString/changed',
+                  'TestBreakingChangeString/removed',
+                  'TestBreakingChangeString/required_addition',
+                  'TestBreakingChangesCoverAllWireEntities',
+                  'TestBreakingChangesDetectRemovedAPIDefaultAfterReload',
+                  'TestBreakingChangesDetectRemovedAPIDefaultAfterReload/nullable',
+                  'TestBreakingChangesDetectRemovedAPIDefaultAfterReload/required',
+                  'TestBreakingChangesProtectWireContracts',
+                  'TestBreakingChangesRejectsAddingRequiredNullableAPIParameter',
+                  'TestCRUDPluralCorrectionReservesOldIDs',
+                  'TestCRUDPluralNamesMatchGeneratedRoutes',
+                  'TestCRUDPluralNamesMatchGeneratedRoutes/Address',
+                  'TestCRUDPluralNamesMatchGeneratedRoutes/Box',
+                  'TestCRUDPluralNamesMatchGeneratedRoutes/Gateway',
+                  'TestCRUDPluralNamesMatchGeneratedRoutes/Quiz',
+                  'TestCRUDPluralNamesMatchGeneratedRoutes/TimeEntry',
+                  'TestClassifiedIdentifierLimits',
+                  'TestClassifiedIdentifierLimits/events',
+                  'TestClassifiedIdentifierLimits/models',
+                  'TestClassifiedIdentifierLimits/types',
+                  'TestCollectFieldNames',
+                  'TestDefaultAPIParametersRequireActiveUniqueIDs',
+                  'TestEmptyReservedOmitted',
+                  'TestEnsureAPIIDExistingWithNewParam',
+                  'TestEventFieldID',
+                  'TestExhaustedIdentifiersNeverPersistWrappedAssignments',
+                  'TestExhaustedIdentifiersNeverPersistWrappedAssignments/api',
+                  'TestExhaustedIdentifiersNeverPersistWrappedAssignments/model',
+                  'TestExhaustedIdentifiersNeverPersistWrappedAssignments/param',
+                  'TestExtensionBeforeModelPreservesWireContract',
+                  'TestFederationForeignKey',
+                  'TestFieldID',
+                  'TestFormatTypeRef',
+                  'TestFormatTypeRef/generic',
+                  'TestFormatTypeRef/nullable_list',
+                  'TestFormatTypeRef/scalar',
+                  'TestFormatTypeRef/tuple',
+                  'TestFormatTypeRef/void',
+                  'TestHasCrudDirective',
+                  'TestIdentifierSpacesAreIndependent',
+                  'TestInferredAPIParametersReceiveStableIDs',
+                  'TestInferredAPIParametersReceiveStableIDs/existsUserByIdIn',
+                  'TestInferredAPIParametersReceiveStableIDs/getUserByName',
+                  'TestInferredAPIParametersReceiveStableIDs/listTop5UsersByName',
+                  'TestInferredAPIParametersReceiveStableIDs/listUsersByAgeBetween',
+                  'TestInheritedFieldsKeepChildStableIDs',
+                  'TestInternalAPIHelperBoundaries',
+                  'TestLoadInvalidJSON',
+                  'TestLoadNonExistent',
+                  'TestLoadRejectsAmbiguousJSONMetadata',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"contract":null}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"contract":true,"contract":false}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"contrcat":true}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"id":2}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"param_types":{"id":null}}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"params":{"id":1,"id":2}}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"return_type":"\\ud800"}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"return_type":"�"}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1,"return_type":null}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"apis":{"a":{"id":1},"a":{"id":2}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"models":{"M":{"next_id":1,"fieldz":{}}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"models":{"M":{"next_id":2,"fields":{"id":1},"field_types":{"id":"Int","id":"String"}}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"models":{"M":{"next_id":3,"fields":{"id":1,"id":2}}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"models":{"\\ud800":{"next_id":1,"fields":{}}}}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"reserved_api_ids":[null]}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"reserved_api_ids":null}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"types":null}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"version":1,"ver\\u0073ion":2}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"version":1,"version":2}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"version":null}',
+                  'TestLoadRejectsAmbiguousJSONMetadata/{"versoin":2}',
+                  'TestLoadRejectsCorruptIdentifierAssignments',
+                  'TestLoadRejectsCorruptIdentifierAssignments/null',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":null}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"":{"id":1}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":null}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":-1}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":0}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1,"params":{"":1}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1,"params":{"x":0}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1,"params":{"x":1,"y":1}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1,"params":{"x":1},"reserved":[1]}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1,"params":{"x":2147483646}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1},"b":{"id":1}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"apis":{"a":{"id":1}},"reserved_api_ids":[1]}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"events":{"E":null}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"events":{"E":{"next_id":2,"fields":{"x":-1}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"models":null}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"models":{"":{"next_id":1}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"models":{"M":null}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"models":{"M":{"next_id":1,"fields":{"x":1}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"models":{"M":{"next_id":3,"fields":{"x":1,"y":1}}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"models":{"M":{"next_id":3,"reserved":[3]}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"reserved_api_ids":[0]}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"reserved_api_ids":[2,2]}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"types":{"T":null}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"types":{"T":{"next_id":0}}}',
+                  'TestLoadRejectsCorruptIdentifierAssignments/{"version":0}',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/duplicate-ID',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/duplicate-member',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/escaped-duplicate-member',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/fraction',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/inactive-ID',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/negative',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/non-integer',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/not-array',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/too-many',
+                  'TestLoadSealedDefaultsRejectsMalformedMetadata/zero',
+                  'TestLoadSealedMetadataPreservesLegacyAndCanonicalOrder',
+                  'TestLoadUnreadable',
+                  'TestLoadVersionCompatibility',
+                  'TestLockFileMaintenanceCoversExistingReservedIDs',
+                  'TestMissingWindowsLockParentStopsAtFilesystemBoundary',
+                  'TestMissingWindowsLockParentStopsAtFilesystemBoundary/access_denied_at_ancestor',
+                  'TestMissingWindowsLockParentStopsAtFilesystemBoundary/unavailable_volume',
+                  'TestModelLockUnmarshalRejectsInvalidInputAtomically',
+                  'TestMultipleFilesMultipleModels',
+                  'TestNamedLoadDiscoveryRejectsInvalidCallsAndDeduplicates',
+                  'TestNew',
+                  'TestReadLockOwnsNamesAndValues',
+                  'TestReadLockPreservesDecodedNames',
+                  'TestReadLockPreservesOmittedDefaults',
+                  'TestReadLockRejectsEveryDuplicateMember',
+                  'TestReadLockRejectsTruncationAndIncorrectTypes',
+                  'TestReadLockRoundTrip',
+                  'TestRemovedModelDoesNotRepairReservedCollision',
+                  'TestRoundTrip',
+                  'TestSaveAndLoad',
+                  'TestSaveDoesNotOverwriteWithCorruptAssignments',
+                  'TestSaveError',
+                  'TestSavePreservesDirectoryTarget',
+                  'TestSavePreservesReadOnlyLock',
+                  'TestSavePreservesSymbolicLinks',
+                  'TestSavePreservesSymbolicLinks/absolute',
+                  'TestSavePreservesSymbolicLinks/dangling',
+                  'TestSavePreservesSymbolicLinks/existing',
+                  'TestSavePublishesNewAndReplacementLocks',
+                  'TestSealedKindAndNewCasesAreBreaking',
+                  'TestSealedLockKindsRejectInvalidOwnership',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{"Outcome":{"kind":"sealed","next_id":1,"fields":{}}},"apis":{}}',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","kind":"sealed","next_id":1,"fields":{}}}}',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","next_id":2,"fields":{"Value":1}}}}',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"unknown","next_id":1,"fields":{}}}}',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{},"apis":{},"types":{"Outcome.Value":{"kind":"sealed","next_id":1,"fields":{}}}}',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{},"apis":{},"types":{"Outcome.Value":{"kind":"sealedVariant","next_id":2,"fields":{"value":1}}}}',
+                  'TestSealedLockKindsRejectInvalidOwnership/{"version":2,"models":{},"apis":{},"types":{"Value":{"kind":"sealedVariant","next_id":1,"fields":{}}}}',
+                  'TestSealedLockStandardJSONRoundTrip',
+                  'TestSealedMetadataCompatibilityReportsPreciseChanges',
+                  'TestSealedMetadataCompatibilityReportsPreciseChanges/default-removed',
+                  'TestSealedMetadataCompatibilityReportsPreciseChanges/kind-added',
+                  'TestSealedMetadataCompatibilityReportsPreciseChanges/kind-removed',
+                  'TestSealedMetadataCompatibilityReportsPreciseChanges/required-added',
+                  'TestSealedMetadataCompatibilityReportsPreciseChanges/variant-added',
+                  'TestSealedPayloadDefaultsPreserveInputCompatibility',
+                  'TestSealedTagsAndPayloadIDsSurviveEvolution',
+                  'TestSealedUpdateOwnsDeclarationMetadata',
+                  'TestSortReserved',
+                  'TestUpdateAPIs',
+                  'TestUpdateAPIsHonorsCrudOperationsAndExplicitOverrides',
+                  'TestUpdateAPIsIncludesInternalClusterEndpoints',
+                  'TestUpdateAPIsIncludesNamedLoadEndpoint',
+                  'TestUpdateAPIsInjectsPaginateParamIDs',
+                  'TestUpdateAPIsNeverReusesReservedParamIDs',
+                  'TestUpdateAPIsPreservesExisting',
+                  'TestUpdateAPIsWithCrud',
+                  'TestUpdateAPIsWithCrudUsesOnlyHandlerParams',
+                  'TestUpdateAPIsWithParams',
+                  'TestUpdateComputedFieldsReceiveStableIDs',
+                  'TestUpdateContractMetadataToleratesMissingRegisteredAPI',
+                  'TestUpdateDerivesCountersFromAssignments',
+                  'TestUpdateEventsNewEvent',
+                  'TestUpdateEventsNilEventsMap',
+                  'TestUpdateEventsPreservesExisting',
+                  'TestUpdateEventsRemovedEntirely',
+                  'TestUpdateEventsRemovedParam',
+                  'TestUpdateExhaustionDoesNotMutateOriginal',
+                  'TestUpdateExhaustionDoesNotMutateOriginal/api',
+                  'TestUpdateExhaustionDoesNotMutateOriginal/event',
+                  'TestUpdateExhaustionDoesNotMutateOriginal/model',
+                  'TestUpdateExhaustionDoesNotMutateOriginal/param',
+                  'TestUpdateExhaustionDoesNotMutateOriginal/type',
+                  'TestUpdateExistingModelKeepsIDs',
+                  'TestUpdateExtendsAssignsFieldIDs',
+                  'TestUpdateExtendsComputedReceivesStableID',
+                  'TestUpdateExtendsIdempotent',
+                  'TestUpdateExtendsMultipleModules',
+                  'TestUpdateExtendsParentNotDeclared',
+                  'TestUpdateFieldMetadataReusesCollectedFieldTypes',
+                  'TestUpdateModelRemovedEntirely',
+                  'TestUpdateNewModel',
+                  'TestUpdateOwnsEveryMutableMapAndSlice',
+                  'TestUpdateRejectsInvalidOriginal',
+                  'TestUpdateRejectsReservedFieldCollision',
+                  'TestUpdateRemovedFieldReserved',
+                  'TestUpdateRepeatedRemovalPreservesTombstones',
+                  'TestUpdateReservesRemovedAPIIDs',
+                  'TestUpdateTypesMultipleTypes',
+                  'TestUpdateTypesNewType',
+                  'TestUpdateTypesNilTypesMap',
+                  'TestUpdateTypesPreservesExistingIDs',
+                  'TestValidateNilAndFutureLock',
+                  'TestValidateRejectsNullInMemoryCatalogs'}}
+PREVIOUS_WINDOWS_ACCESS_PROFILE = {'100.3,101.1': [1, True],
+ '102.2,102.32': [1, True],
+ '103.3,104.1': [1, True],
+ '105.2,105.56': [1, True],
+ '108.3,108.50': [1, True],
+ '109.4,110.1': [1, True],
+ '111.3,112.17': [2, True],
+ '113.4,114.1': [1, False],
+ '115.3,115.33': [1, True],
+ '116.4,117.1': [1, True],
+ '118.3,118.21': [1, True],
+ '119.4,120.18': [2, True],
+ '121.5,122.1': [1, False],
+ '123.4,123.12': [1, True],
+ '124.5,125.1': [1, True],
+ '128.2,128.149': [1, True],
+ '132.2,133.16': [2, True],
+ '134.3,135.1': [1, False],
+ '136.2,137.51': [2, True],
+ '138.3,139.1': [1, True],
+ '140.3,141.1': [1, True],
+ '142.2,144.111': [3, True],
+ '148.2,149.16': [2, True],
+ '150.3,151.1': [1, False],
+ '152.2,153.16': [2, True],
+ '154.3,155.1': [1, False],
+ '156.2,156.40': [1, True],
+ '162.2,163.16': [2, True],
+ '164.3,165.1': [1, False],
+ '166.2,167.16': [2, True],
+ '168.3,169.1': [1, False],
+ '170.2,170.17': [1, True],
+ '171.3,172.28': [2, True],
+ '173.4,174.60': [2, True],
+ '175.5,176.1': [1, False],
+ '177.4,177.54': [1, True],
+ '178.5,179.1': [1, True],
+ '182.2,182.43': [1, True],
+ '183.3,184.1': [1, True],
+ '185.2,185.66': [1, False],
+ '23.2,24.1': [1, True],
+ '27.2,28.16': [2, True],
+ '29.3,30.1': [1, True],
+ '31.2,32.16': [2, True],
+ '33.3,34.1': [1, False],
+ '35.2,35.105': [1, True],
+ '36.3,37.17': [2, True],
+ '38.4,39.1': [1, False],
+ '40.3,40.43': [1, True],
+ '42.2,42.71': [1, True],
+ '46.2,48.16': [3, True],
+ '49.3,50.1': [1, True],
+ '51.2,51.45': [1, True],
+ '52.3,53.1': [1, True],
+ '54.2,54.146': [1, False],
+ '58.2,59.15': [2, True],
+ '60.3,61.1': [1, True],
+ '62.2,63.16': [2, True],
+ '64.3,65.1': [1, True],
+ '66.2,68.16': [3, True],
+ '69.3,70.1': [1, False],
+ '71.2,77.1': [6, True],
+ '78.2,82.56': [6, True],
+ '83.3,84.1': [1, True],
+ '85.2,88.16': [3, True],
+ '89.3,89.47': [1, True],
+ '90.4,91.1': [1, True],
+ '92.3,92.80': [1, True],
+ '94.2,94.47': [1, True],
+ '98.2,99.16': [2, True]}
+NEW_WINDOWS_BOUNDARY_TESTS = {'TestInspectOpenedTargetRejectsClosedHandle',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms/absent-dacl',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms/absent-dacl/original',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms/absent-dacl/staged',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms/absolute',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms/absolute/original',
+ 'TestRegularFileWindowsAccessRejectsSnapshotForms/absolute/staged',
+ 'TestStagePreservesExplicitMode',
+ 'TestStageUsesSelectedCreateOperation',
+ 'TestWindowsAccessNormalizerPreservesNullDACL',
+ 'TestWindowsAccessReapplyRejectsMissingDACL',
+ 'TestWindowsStageRejectsInvalidNativeBasename',
+ 'TestWindowsStageRejectsInvalidNativeBasename/embedded-nul',
+ 'TestWindowsStageRejectsInvalidNativeBasename/unicode-length-limit'}
+for package, tests in PREVIOUS_WINDOWS_PASSED_TESTS.items():
+    REQUIRED_TESTS["windows"][package] |= tests
+REQUIRED_TESTS["windows"][PACKAGES[0]] |= NEW_WINDOWS_BOUNDARY_TESTS
 
 
 def require(condition, problem):
@@ -118,6 +473,20 @@ def report_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
+def bind_diagnostic(source):
+    require(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
+            and os.environ.get("GITHUB_REF") == BRANCH
+            and os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and os.environ.get("RUNNER_KIND") == "github-hosted", "unexpected hosted workflow")
+    diagnostic = git(source, "rev-parse", "HEAD")
+    require(diagnostic == os.environ.get("GITHUB_SHA"), "wrong diagnostic checkout")
+    require(git(source, "show", "-s", "--format=%P", diagnostic) == DIAGNOSTIC_PARENT,
+            "wrong diagnostic parent")
+    require(git(source, "diff", "--name-status", DIAGNOSTIC_PARENT, diagnostic).splitlines()
+            == ["M\t" + path for path in DIAGNOSTIC_PATHS], "wrong diagnostic changed paths")
+    return diagnostic
+
+
 def bind(source, scratch):
     require(git(source, "rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [BASE, BASE_TREE], "wrong base SHA or tree")
     require(not git(source, "status", "--porcelain"), "source must start clean")
@@ -131,7 +500,7 @@ def bind(source, scratch):
     paths = git(source, "diff", "--cached", "--name-only").splitlines()
     git(source, "checkout-index", "--all", "--force")
     require(not git(source, "diff", "--name-only"), "working source differs")
-    return {"base": BASE, "baseTree": BASE_TREE, "baseMergedUTC": BASE_MERGED_UTC,
+    return {"base": BASE, "baseTree": BASE_TREE,
             "tree": TREE, "patchSHA256": PATCH_SHA, "changedPaths": paths,
             "previousWindows": PREVIOUS_WINDOWS, "previousDualNative": PREVIOUS_DUAL_NATIVE,
             "previousWindowsFollowup": PREVIOUS_WINDOWS_FOLLOWUP,
@@ -141,13 +510,19 @@ def bind(source, scratch):
 def verify_results(raw, target):
     events = [json.loads(row) for row in raw.splitlines() if row.strip()]
     require(not any(event["Action"] == "fail" for event in events), "native results contain a failed test or package")
+    require(not any(event["Action"] == "skip" for event in events), "native results contain a skipped test or package")
     summaries = {}
     for package, required in REQUIRED_TESTS[target].items():
         selected = [event for event in events if event.get("Package") == IMPORT + package]
         passed = {event["Test"] for event in selected if event["Action"] == "pass" and "Test" in event}
+        running = {event["Test"] for event in selected if event["Action"] == "run" and "Test" in event}
         skipped = {event["Test"] for event in selected if event["Action"] == "skip" and "Test" in event}
-        require(required <= passed, f"{package} missing required tests: {sorted(required - passed)}")
+        require(required <= passed and required <= running,
+                f"{package} missing required tests: {sorted((required - passed) | (required - running))}")
         require(not required & skipped, f"{package} skipped required tests: {sorted(required & skipped)}")
+        counts = Counter((event["Action"], event["Test"]) for event in selected if "Test" in event)
+        require(all(counts[(action, test)] == 1 for test in passed | running for action in ("run", "pass")),
+                f"{package} missing unique test run/pass")
         require(sum(event["Action"] == "pass" and "Test" not in event for event in selected) == 1,
                 f"{package} missing unique package pass")
         summaries[package] = {"passed": len(passed), "required": sorted(required), "skipped": sorted(skipped)}
@@ -164,7 +539,34 @@ def verify_coverage(coverage, mode, target):
     verify_blocks(lines[1:], "filepublish.go", required)
     if target == "windows":
         verify_blocks(lines[1:], "access_windows.go", REQUIRED_WINDOWS_ACCESS_BLOCKS)
+        verify_windows_preservation(lines[1:])
     return required
+
+
+def verify_windows_preservation(lines):
+    prefix = IMPORT + PACKAGES[0] + "/access_windows.go:"
+    rows = [row.split() for row in lines if row.startswith(prefix)]
+    require(all(len(row) == 3 for row in rows), "invalid Windows access coverage row")
+    actual = {row[0][len(prefix):]: (int(row[1]), int(row[2])) for row in rows}
+    require(len(rows) == len(actual) and set(actual) == set(PREVIOUS_WINDOWS_ACCESS_PROFILE) and
+            all(actual[block][0] == value[0] for block, value in PREVIOUS_WINDOWS_ACCESS_PROFILE.items()),
+            "Windows access physical profile differs")
+    for block, (_, was_covered) in PREVIOUS_WINDOWS_ACCESS_PROFILE.items():
+        require(not was_covered or actual[block][1] > 0, "lost previous Windows access hit: " + block)
+
+
+def physical_coverage(coverage):
+    files = {}
+    for row in coverage.read_text(encoding="utf-8").splitlines()[1:]:
+        position, statements, count = row.split()
+        name = position.rsplit(":", 1)[0]
+        current = files.setdefault(name, {"covered": 0, "total": 0, "cold": []})
+        current["total"] += int(statements)
+        if int(count) > 0:
+            current["covered"] += int(statements)
+        else:
+            current["cold"].append(position.rsplit(":", 1)[1])
+    return files
 
 
 def verify_blocks(lines, filename, required):
@@ -177,14 +579,11 @@ def verify_blocks(lines, filename, required):
 
 
 def verify_native(source, report, scratch, receipt, target):
+    require(target == "windows", "this diagnostic only accepts native Windows")
     linux = target == "linux"
     require(sys.platform == ("linux" if linux else "win32"), "wrong native platform")
     require(not linux or os.geteuid() != 0, "Linux permission tests need a non-root runner")
-    require(os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
-            and os.environ.get("GITHUB_REF") == BRANCH and os.environ.get("RUNNER_KIND") == "github-hosted",
-            "unexpected hosted workflow")
-    diagnostic = git(Path.cwd(), "rev-parse", "HEAD")
-    require(diagnostic == os.environ.get("GITHUB_SHA"), "wrong diagnostic checkout")
+    diagnostic = bind_diagnostic(Path.cwd())
     env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="", GOENV="off",
                CGO_ENABLED="1" if linux else "0", TMPDIR=str(scratch), TMP=str(scratch),
                TEMP=str(scratch), GOTMPDIR=str(scratch))
@@ -205,6 +604,10 @@ def verify_native(source, report, scratch, receipt, target):
                    workflowAttempt=os.environ["GITHUB_RUN_ATTEMPT"], diagnostic=diagnostic,
                    runner=os.environ["RUNNER_KIND"], race=linux, arguments=arguments)
     report_json(report / "binding.json", receipt)
+    formatted = subprocess.check_output(["gofmt", "-l", "internal/filepublish/access_windows_test.go"],
+                                        cwd=source, env=env, timeout=30)
+    (report / "format.txt").write_bytes(formatted)
+    require(not formatted.strip(), "Windows test formatting differs")
     results = report / "tests.jsonl"
     with results.open("wb") as log, (report / "stderr.log").open("wb") as errors:
         executed = subprocess.run(arguments, cwd=source, env=env, stdout=log, stderr=errors, timeout=300)
@@ -212,6 +615,9 @@ def verify_native(source, report, scratch, receipt, target):
     require(executed.returncode == 0, raw[-15_000:])
     summaries = verify_results(raw, target)
     required_blocks = verify_coverage(coverage, mode, target)
+    with (report / "vet.txt").open("wb") as output:
+        subprocess.run(["go", "vet", "-mod=readonly", "-p=1", *["./" + package for package in PACKAGES]],
+                       cwd=source, env=env, stdout=output, stderr=subprocess.STDOUT, check=True, timeout=120)
     require(git(source, "write-tree") == TREE and not git(source, "diff", "--name-only"),
             "native tests changed bound source")
     require(not git(source, "ls-files", "--others", "--exclude-standard"), "native tests left untracked source")
@@ -221,14 +627,17 @@ def verify_native(source, report, scratch, receipt, target):
     passed = {"packages": summaries, "coverageMode": mode, "requiredFilepublishBlocks": required_blocks}
     if target == "windows":
         passed["requiredWindowsAccessBlocks"] = REQUIRED_WINDOWS_ACCESS_BLOCKS
+        passed["physicalCoverage"] = physical_coverage(coverage)
+        passed["previousWindowsAccessPhysicalStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values())
+        passed["previousWindowsAccessCoveredStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values() if value[1])
+        passed["inputScope"] = "owned files/handles and API-created descriptor boundaries; no normal Save reachability inferred"
     report_json(report / "passed.json", passed)
     print(f"{target} amd64 verified both packages at {TREE}.")
 
 
 def main():
     args = sys.argv[1:]
-    require(args == ["binding"] or len(args) == 2 and args[0] == "native" and args[1] in REQUIRED_TESTS,
-            "select binding, native linux, or native windows")
+    require(args in (["binding"], ["native", "windows"]), "select binding or native windows")
     scratch_root = Path(".tmp").resolve()
     source = scratch_root / "lockfile-source"
     report = scratch_root / "lockfile-report"
