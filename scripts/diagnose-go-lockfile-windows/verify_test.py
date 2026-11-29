@@ -259,6 +259,19 @@ class VerifyNativeTest(unittest.TestCase):
             verify.verify_opaque_callback_probe(jsonlines([
                 control, callback_event("opaque-callback", "unknown")]), {"cold": []})
 
+    def test_requires_a_protected_acl_and_exact_restoration_for_each_native_callback_sample(self):
+        control = callback_event("standard-control", "represented-stage-succeeded")
+        sample = callback_event("opaque-callback", "sddl-unrepresentable")
+        cold = {"cold": []}
+        for replacement in (
+            {"Output": sample["Output"].replace(" protected-explicit=1", "")},
+            {"Output": sample["Output"].replace(" restored=1", " restored=0")},
+            {"Output": sample["Output"].replace(" retained=1", " retained=0")},
+        ):
+            with self.subTest(replacement=replacement):
+                with self.assertRaisesRegex(RuntimeError, "invalid protected native callback evidence"):
+                    verify.verify_opaque_callback_probe(jsonlines([control, {**sample, **replacement}]), cold)
+
     def test_requires_new_native_callback_root_and_both_subtests(self):
         for suffix in ("", "/standard-control", "/opaque-callback"):
             events = [event for event in fixture("windows") if
@@ -269,9 +282,10 @@ class VerifyNativeTest(unittest.TestCase):
 
 
 def callback_event(suffix, outcome):
+    retained = int(outcome not in {"native-rejected", "not-retained"})
     return {"Package": IMPORT + PACKAGES[0], "Action": "output",
             "Test": verify.OPAQUE_PROBE_TEST + "/" + suffix,
-            "Output": "opaque-callback-sddl=" + outcome + " (owned-file=true)\n"}
+            "Output": f"opaque-callback-sddl={outcome} protected-explicit=1 retained={retained} restored=1\n"}
 
 
 def windows_access_rows():

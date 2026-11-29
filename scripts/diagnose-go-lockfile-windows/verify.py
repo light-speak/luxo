@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "a84962e715affd966fa4261c6c0ef3a0407ecc9f"
-PATCH_SHA = "58506e9dbe6c904aa852d7f16abc621170e854f2a31b26dfd432350dc9256680"
+TREE = "5eb6f51836dd67ba07115f2ad9654714d88dcd3e"
+PATCH_SHA = "9975394a81fcda3cc35e18993be89520ff15d9eb73fe4cd5d293bf4ef1c730df"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -121,7 +121,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "c0c1cbcf352421834870d414281451109ae41925"
+DIAGNOSTIC_PARENT = "d21cb2603b4b65a0a8b3302fcce31fab26f9f92c"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -620,12 +620,16 @@ def verify_opaque_callback_probe(raw, windows_profile):
     marker = "opaque-callback-sddl="
     events = [json.loads(row) for row in raw.splitlines() if row.strip()]
     def observation(suffix):
-        outcomes = [event["Output"].partition(marker)[2].partition(" ")[0].strip()
+        outcomes = [event["Output"].partition(marker)[2].split()
                     for event in events if event.get("Package") == IMPORT + PACKAGES[0] and
                     event.get("Test") == OPAQUE_PROBE_TEST + suffix and event["Action"] == "output" and
                     marker in event.get("Output", "")]
         require(len(outcomes) == 1, "missing or duplicate native callback observation")
-        return outcomes[0]
+        fields = outcomes[0]
+        retained = int(bool(fields) and fields[0] not in {"native-rejected", "not-retained"})
+        require(len(fields) == 4 and fields[1:] == ["protected-explicit=1", f"retained={retained}", "restored=1"],
+                "invalid protected native callback evidence")
+        return fields[0]
     require(observation("/standard-control") == "represented-stage-succeeded", "ordinary native ACE control failed")
     outcome = observation("/opaque-callback")
     require(outcome in {"native-rejected", "not-retained", "sddl-unrepresentable", "represented-stage-rejected",
@@ -636,6 +640,7 @@ def verify_opaque_callback_probe(raw, windows_profile):
             "callback did not reach a rejection but error block changed")
     return {"outcome": outcome, "nativeSDDLRepresentationErrorBlockHit": hit,
             "newErrorEvidence": hit, "notAnExemption": True,
+            "protectedExplicitFixture": True, "restoredOriginalDescriptor": True,
             "requiresReview": outcome == "represented-stage-rejected" and hit}
 
 
