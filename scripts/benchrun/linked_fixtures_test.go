@@ -55,7 +55,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"rpc-frame-reuse\t^BenchmarkLRPCConnectionFrameReuseCandidate$\n" +
 			"rpc-handler-panic\t^BenchmarkHandlerPanicFormatting$\n" +
 			"rpc-pool-return-rejection\t^BenchmarkRPCPoolReturnRejection$\n"},
-		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n"},
+		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n" +
+			"h2-reserve-data\t^BenchmarkReserveData$\n"},
 		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
 			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
 			"pg-bound-query\t^BenchmarkBoundDatabaseQuery$\n" +

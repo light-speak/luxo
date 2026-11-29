@@ -1,0 +1,93 @@
+name: Check PR 83 HTTP/2 data reservation on EPYC 9V74
+
+on:
+  push:
+    branches: [diagnostics/pr83-h2-reserve-data]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - id: cpu
+        run: bash scripts/diagnose-pr83-reserve-data/run.sh --probe
+      - if: steps.cpu.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - if: steps.cpu.outputs.matched == 'true'
+        run: bash scripts/diagnose-pr83-reserve-data/run.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr83-reserve-data-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/pr83-reserve-data/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: always() && github.repository == 'light-speak/luxo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Verify all same-attempt evidence and require a matched result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WITNESS_STATUS: ${{ needs.witness.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          collection=$(mktemp -d .tmp/pr83-reserve-summary.XXXXXXXX)
+          trap 'rm -rf -- "$collection"' EXIT
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.expired == false)' > "$collection/artifacts.jsonl"
+          : > "$collection/route.jsonl"
+          : > "$collection/verdict.jsonl"
+          for slot in {1..8}; do
+            name="pr83-reserve-data-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$slot"
+            metadata=$(jq -ecs --arg name "$name" --arg head "$GITHUB_SHA" \
+              '[.[] | select(.name==$name and .workflow_run.head_sha==$head)] | select(length == 1) | .[0]' "$collection/artifacts.jsonl")
+            id=$(jq -er '.id | numbers' <<< "$metadata")
+            digest=$(jq -er '.digest | capture("^sha256:(?<hex>[0-9a-f]{64})$").hex' <<< "$metadata")
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$collection/slot.zip"
+            printf '%s  %s\n' "$digest" "$collection/slot.zip" | sha256sum -c -
+            route=$(unzip -p "$collection/slot.zip" route.json)
+            jq -ce --arg slot "$slot" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg sha "$GITHUB_SHA" \
+              'select(.slot==$slot and .run==$run and .attempt==$attempt and .head==$sha and (.boot|length)>0)' \
+              <<< "$route" >> "$collection/route.jsonl"
+            if jq -e .matched <<< "$route" > /dev/null; then
+              test "$(jq -r .model <<< "$route")" = 'AMD EPYC 9V74 80-Core Processor'
+              unzip -p "$collection/slot.zip" verdict.json | jq -ce --arg sha "$GITHUB_SHA" \
+                'select(.diagnostic==$sha and .base=="645a7e50ba3f7333352d56925ab44aa6e78d349e" and
+                        .head=="d6f320f923c546f8083e7db94b01a80c01cee512" and .sameBinaryBothDirections=="pass")' >> "$collection/verdict.jsonl"
+            fi
+          done
+          jq -e -s 'length==8 and ([.[].boot] | unique | length)==8' "$collection/route.jsonl"
+          test "$WITNESS_STATUS" = success
+          jq -s '{matched:length,stockConfirmed:([.[]|select(.stockExit==1)]|length),
+                  isolatedFailures:([.[]|select(.isolatedExit!=0)]|length)}' \
+            "$collection/verdict.jsonl" | tee .tmp/pr83-reserve-summary.json
+          jq -e '.stockConfirmed>0 and .isolatedFailures==0' .tmp/pr83-reserve-summary.json
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr83-reserve-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr83-reserve-summary.json
+          if-no-files-found: warn

@@ -449,6 +449,7 @@ func TestTransportRejectionAndReplacementProfiles(t *testing.T) {
 	for _, tc := range []struct{ pkg, other, root, leaf, profile string }{
 		{rpc, h2, "BenchmarkRPCPoolReturnRejection", "/full/after-2", "rpc-pool-return-rejection"},
 		{h2, rpc, "BenchmarkTaskDeadlineReplacement", "/128/conditional-2", "h2-task-deadline-replacement"},
+		{h2, rpc, "BenchmarkReserveData", "-2", "h2-reserve-data"},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {
 			if ProfileForBenchmark(tc.pkg, tc.root) != tc.profile ||
