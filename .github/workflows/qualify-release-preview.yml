@@ -1,0 +1,39 @@
+name: Build the composed release source preview
+
+on:
+  push:
+    branches: [diagnostics/release-composed-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/release-composed-build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          path: .tmp/release-preview-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify version bindings and build every Go release module
+        run: bash scripts/qualify-release-preview/verify.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: release-composed-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/release-preview-evidence/
+          if-no-files-found: error
+          retention-days: 7
