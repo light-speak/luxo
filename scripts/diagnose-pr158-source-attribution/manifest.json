@@ -1,0 +1,289 @@
+{
+  "formalRun": 46287146865,
+  "attempt": 1,
+  "base": "65ee0850c817c2b50f41c6f955c8b2d63aec7360",
+  "head": "a99dacfbcb74978ab672d84d7e4dbbccaeb3d311",
+  "sourceArms": [
+    {
+      "name": "A",
+      "tree": "a9c4cc4793e0167763b7f268a9ffcadcae49a9a6",
+      "changedPaths": []
+    },
+    {
+      "name": "M",
+      "tree": "d30d8d5c0eae96cfcbb4d624effbfc1e1d588930",
+      "changedPaths": [
+        "cmd/luxo/go.mod",
+        "cmd/luxo/go.sum",
+        "go.mod",
+        "go.sum",
+        "pkg/lux/cache/redis/go.mod",
+        "pkg/lux/cache/redis/go.sum",
+        "pkg/lux/nats/go.mod",
+        "pkg/lux/nats/go.sum",
+        "pkg/lux/pg/go.mod",
+        "pkg/lux/pg/go.sum",
+        "pkg/lux/storage/s3/go.mod",
+        "pkg/lux/storage/s3/go.sum",
+        "tests/go-consumer/go.mod"
+      ],
+      "classification": "dependency_manifests",
+      "patchSHA256": "44cad82f9ffa75255466e3a6e86f5f120395b0e5cf76a0967c6dc78b1305c7d1"
+    },
+    {
+      "name": "P",
+      "tree": "38e35fb1bc646dbfc23bd232d2dbcd70eaffa389",
+      "changedPaths": [
+        "pkg/codegen/init.go",
+        "pkg/lux/h2transport/http_server.go",
+        "pkg/lux/jsonutil/jsonutil.go",
+        "pkg/lux/jsonutil/scalar.go"
+      ],
+      "classification": "production_sources",
+      "patchSHA256": "1162d3cc0e49d8630bbeb3713c12ed171fb67b54bec95e7909582a622e26ba8e"
+    },
+    {
+      "name": "H",
+      "tree": "94a4910856a77e8de73f5c909c3fe910825a3263",
+      "changedPaths": [
+        "README.md",
+        "README_CN.md",
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/run_test.go",
+        "pkg/codegen/cache_policy_test.go",
+        "pkg/codegen/deploy_test.go",
+        "pkg/codegen/init_test.go",
+        "pkg/lux/h2transport/http_server_test.go",
+        "pkg/lux/jsonutil/jsonutil_test.go",
+        "pkg/lux/jsonutil/scalar_test.go",
+        "pkg/lux/schema/runtime_bench_test.go",
+        "scripts/benchrun/codec_reader_test.go",
+        "scripts/benchrun/main_test.go",
+        "scripts/modulecheck/module_test.go",
+        "scripts/modulecheck/workspace_test.go"
+      ],
+      "classification": "tests_and_docs",
+      "patchSHA256": "0bb2cf34d052727a08009589770e669c6cfc87425e4c6a156267e027dca27449"
+    }
+  ],
+  "routes": {
+    "AMD EPYC 7763 64-Core Processor": [
+      {
+        "package": "pkg/codegen",
+        "profile": "default",
+        "selector": "^BenchmarkWhereCondition$/^integer$|^BenchmarkWhereCondition$/^text$",
+        "leaves": [
+          "BenchmarkWhereCondition/integer-2",
+          "BenchmarkWhereCondition/text-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-canonical-json",
+        "selector": "^BenchmarkCanonicalJSONBytes$/^escaped$/^decode$|^BenchmarkCanonicalJSONBytes$/^list0$/^decode$|^BenchmarkCanonicalJSONBytes$/^list128$/^decode$",
+        "leaves": [
+          "BenchmarkCanonicalJSONBytes/escaped/decode-2",
+          "BenchmarkCanonicalJSONBytes/list0/decode-2",
+          "BenchmarkCanonicalJSONBytes/list128/decode-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-non-identity",
+        "selector": "^BenchmarkBinaryListPayload$/^Decimal$/^count=128$/^version=0$|^BenchmarkBinaryListPayload$/^Decimal$/^count=128$/^version=1$|^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=0$|^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=1$|^BenchmarkEventIdentityDispatch$/^subscribers=128$/^bytes=4096$/^identity=false$|^BenchmarkEventIdentityDispatch$/^subscribers=128$/^bytes=4096$/^identity=selection-public$|^BenchmarkEventIdentityDispatch$/^subscribers=128$/^bytes=8$/^identity=false$|^BenchmarkEventIdentityDispatch$/^subscribers=128$/^bytes=8$/^identity=selection-public$|^BenchmarkEventIdentityDispatch$/^subscribers=16$/^bytes=8$/^identity=false$|^BenchmarkEventIdentityDispatch$/^subscribers=16$/^bytes=8$/^identity=selection-public$|^BenchmarkExtendedParameterDecode$/^17$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^first\\.example,https:$/^$/^second\\.example,null$|^BenchmarkRawJSONArrayUnicode$/^small$/^strict$|^BenchmarkRouteResponseIdentity$/^configured=false$/^after$|^BenchmarkRouteResponseIdentity$/^configured=true$/^after$|^BenchmarkWSConnectionRegistrationCold$/^true$",
+        "leaves": [
+          "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+          "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+          "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+          "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+          "BenchmarkEventIdentityDispatch/subscribers=128/bytes=4096/identity=false-2",
+          "BenchmarkEventIdentityDispatch/subscribers=128/bytes=4096/identity=selection-public-2",
+          "BenchmarkEventIdentityDispatch/subscribers=128/bytes=8/identity=false-2",
+          "BenchmarkEventIdentityDispatch/subscribers=128/bytes=8/identity=selection-public-2",
+          "BenchmarkEventIdentityDispatch/subscribers=16/bytes=8/identity=false-2",
+          "BenchmarkEventIdentityDispatch/subscribers=16/bytes=8/identity=selection-public-2",
+          "BenchmarkExtendedParameterDecode/17-2",
+          "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+          "BenchmarkRawJSONArrayUnicode/small/strict-2",
+          "BenchmarkRouteResponseIdentity/configured=false/after-2",
+          "BenchmarkRouteResponseIdentity/configured=true/after-2",
+          "BenchmarkWSConnectionRegistrationCold/true-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/h2transport",
+        "profile": "default",
+        "selector": "^BenchmarkRequestHead$",
+        "leaves": [
+          "BenchmarkRequestHead-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/luvia",
+        "profile": "default",
+        "selector": "^BenchmarkResolveParameterIDs$/^1$/^stable$",
+        "leaves": [
+          "BenchmarkResolveParameterIDs/1/stable-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/rpc",
+        "profile": "default",
+        "selector": "^BenchmarkRPCErrorPanicIsolation$/^NoData$/^After$",
+        "leaves": [
+          "BenchmarkRPCErrorPanicIsolation/NoData/After-2"
+        ]
+      }
+    ],
+    "AMD EPYC 9V45 96-Core Processor": [
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-non-identity",
+        "selector": "^BenchmarkHTTPCompletionSampling$/^0$|^BenchmarkRequestPaginationBoundary$/^defaults$/^localJSON$|^BenchmarkSchemaQueryCheck$/^\"\"$/^guard=true$|^BenchmarkWSJSONErrorResponse$/^structured$/^after$",
+        "leaves": [
+          "BenchmarkHTTPCompletionSampling/0-2",
+          "BenchmarkRequestPaginationBoundary/defaults/localJSON-2",
+          "BenchmarkSchemaQueryCheck/\"\"/guard=true-2",
+          "BenchmarkWSJSONErrorResponse/structured/after-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/h2transport",
+        "profile": "default",
+        "selector": "^BenchmarkReserveData$",
+        "leaves": [
+          "BenchmarkReserveData-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/luvia",
+        "profile": "default",
+        "selector": "^BenchmarkHeartbeatEncodingComparison$/^0$/^current$",
+        "leaves": [
+          "BenchmarkHeartbeatEncodingComparison/0/current-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/rpc",
+        "profile": "default",
+        "selector": "^BenchmarkRPCErrorPanicRecovery$/^true$|^BenchmarkRPCErrorReaderReuse$/^precision$/^decode$/^reuse$|^BenchmarkRPCErrorReaderReuse$/^resource$/^decode$/^reuse$",
+        "leaves": [
+          "BenchmarkRPCErrorPanicRecovery/true-2",
+          "BenchmarkRPCErrorReaderReuse/precision/decode/reuse-2",
+          "BenchmarkRPCErrorReaderReuse/resource/decode/reuse-2"
+        ]
+      }
+    ],
+    "AMD EPYC 9V74 80-Core Processor": [
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-non-identity",
+        "selector": "^BenchmarkBinaryJSONDocuments$/^1$/^typed$|^BenchmarkRequestStaticJSONParams$/^DateTime$|^BenchmarkRequestStaticJSONParams$/^StringArray$/^one$",
+        "leaves": [
+          "BenchmarkBinaryJSONDocuments/1/typed-2",
+          "BenchmarkRequestStaticJSONParams/DateTime-2",
+          "BenchmarkRequestStaticJSONParams/StringArray/one-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/codec",
+        "profile": "default",
+        "selector": "^BenchmarkPublicNullableJSON$/^null$/^read$/^After$|^BenchmarkPublicNullableJSON$/^null$/^write$/^Before$|^BenchmarkPublicNullableJSON$/^object$/^write$/^After$|^BenchmarkPublicNullableJSON$/^object$/^write$/^Before$|^BenchmarkPublicNullableJSON$/^spaced-null$/^read$/^After$|^BenchmarkPublicNullableJSON$/^spaced-null$/^write$/^Before$",
+        "leaves": [
+          "BenchmarkPublicNullableJSON/null/read/After-2",
+          "BenchmarkPublicNullableJSON/null/write/Before-2",
+          "BenchmarkPublicNullableJSON/object/write/After-2",
+          "BenchmarkPublicNullableJSON/object/write/Before-2",
+          "BenchmarkPublicNullableJSON/spaced-null/read/After-2",
+          "BenchmarkPublicNullableJSON/spaced-null/write/Before-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/jsonutil",
+        "profile": "default",
+        "selector": "^BenchmarkParseObjectUnicode$/^duplicate2048$/^before$|^BenchmarkParseObjectUnicode$/^empty$/^before$",
+        "leaves": [
+          "BenchmarkParseObjectUnicode/duplicate2048/before-2",
+          "BenchmarkParseObjectUnicode/empty/before-2"
+        ]
+      }
+    ],
+    "INTEL(R) XEON(R) PLATINUM 8573C": [
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-non-identity",
+        "selector": "^BenchmarkRegistrySteadyRequest$/^params=1$/^json$|^BenchmarkRegistrySteadyRequest$/^params=16$/^json$|^BenchmarkWSJSONEnvelopeUnicode$/^ascii1024$/^before$|^BenchmarkWSJSONEnvelopeUnicode$/^unicode1026$/^before$|^BenchmarkWSJSONEnvelopeUnicode$/^unicode72000$/^before$|^BenchmarkWSTextBoundaryScan$/^ascii16$",
+        "leaves": [
+          "BenchmarkRegistrySteadyRequest/params=1/json-2",
+          "BenchmarkRegistrySteadyRequest/params=16/json-2",
+          "BenchmarkWSJSONEnvelopeUnicode/ascii1024/before-2",
+          "BenchmarkWSJSONEnvelopeUnicode/unicode1026/before-2",
+          "BenchmarkWSJSONEnvelopeUnicode/unicode72000/before-2",
+          "BenchmarkWSTextBoundaryScan/ascii16-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/h2transport",
+        "profile": "h2-task-deadline-replacement",
+        "selector": "^BenchmarkTaskDeadlineReplacement$/^128$/^conditional$|^BenchmarkTaskDeadlineReplacement$/^8$/^conditional$",
+        "leaves": [
+          "BenchmarkTaskDeadlineReplacement/128/conditional-2",
+          "BenchmarkTaskDeadlineReplacement/8/conditional-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/pg",
+        "profile": "default",
+        "selector": "^BenchmarkDurationScanTarget$/^days$|^BenchmarkDurationScanTarget$/^microseconds$|^BenchmarkDurationScanTarget$/^nullable_value$",
+        "leaves": [
+          "BenchmarkDurationScanTarget/days-2",
+          "BenchmarkDurationScanTarget/microseconds-2",
+          "BenchmarkDurationScanTarget/nullable_value-2"
+        ]
+      }
+    ],
+    "Intel(R) Xeon(R) 6975P-C": [
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-canonical-json",
+        "selector": "^BenchmarkCanonicalJSONValue$/^integerList1$/^after$|^BenchmarkCanonicalJSONValue$/^stringList1$/^after$",
+        "leaves": [
+          "BenchmarkCanonicalJSONValue/integerList1/after-2",
+          "BenchmarkCanonicalJSONValue/stringList1/after-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-non-identity",
+        "selector": "^BenchmarkAsyncTaskExecution$|^BenchmarkJSONQuoteInvalidCandidate$/^first1024$/^manual-strict$|^BenchmarkJSONQuoteInvalidCandidate$/^first16$/^manual-strict$|^BenchmarkJSONQuoteInvalidCandidate$/^last16$/^manual-strict$|^BenchmarkWebSocketUpgradeDetection$/^http$/^current$",
+        "leaves": [
+          "BenchmarkAsyncTaskExecution-2",
+          "BenchmarkJSONQuoteInvalidCandidate/first1024/manual-strict-2",
+          "BenchmarkJSONQuoteInvalidCandidate/first16/manual-strict-2",
+          "BenchmarkJSONQuoteInvalidCandidate/last16/manual-strict-2",
+          "BenchmarkWebSocketUpgradeDetection/http/current-2"
+        ]
+      },
+      {
+        "package": "pkg/lux/api",
+        "profile": "api-request-log",
+        "selector": "^BenchmarkRequestLogBoundary$/^disabled$",
+        "leaves": [
+          "BenchmarkRequestLogBoundary/disabled-2"
+        ]
+      }
+    ]
+  },
+  "compileProfileSHA256": "554ccdce7cf84f8997495d820569c3216a5efb76741aa0df0cdd7a94d65db341",
+  "comparisons": [
+    "AA",
+    "MM",
+    "PP",
+    "HH",
+    "AM",
+    "MP",
+    "PH",
+    "AH"
+  ]
+}

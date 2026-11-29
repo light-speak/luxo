@@ -1,0 +1,88 @@
+name: Attribute PR 158 dependency and source performance changes
+
+on:
+  push:
+    branches: [diagnostics/pr158-source-attribution]
+    paths:
+      - '.github/workflows/diagnose-pr158-source-attribution.yml'
+      - 'scripts/diagnose-pr158-source-attribution/**'
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-source-attribution'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5]
+    env:
+      SLOT: ${{ matrix.slot }}
+      RUNNER_KIND: ${{ runner.environment }}
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/diagnose-pr158-source-attribution
+
+      - name: Match the CPU recorded in the original performance run
+        id: route
+        run: python3 -I -B scripts/diagnose-pr158-source-attribution/run.py --probe
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 65ee0850c817c2b50f41c6f955c8b2d63aec7360
+          path: .tmp/pr158-source-attribution/inputs/A
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: a99dacfbcb74978ab672d84d7e4dbbccaeb3d311
+          path: .tmp/pr158-source-attribution/inputs/H
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr158-source-attribution/inputs/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr158-source-attribution/inputs/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+
+      - name: Compare the four trees and capture same-binary controls
+        if: steps.route.outputs.matched == 'true'
+        run: python3 -I -B scripts/diagnose-pr158-source-attribution/run.py
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr158-source-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr158-source-attribution/evidence/
+          if-no-files-found: error
+          retention-days: 14
