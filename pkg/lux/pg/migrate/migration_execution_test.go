@@ -694,6 +694,122 @@ func TestReconcilePropagatesInvalidPersistedExecutionBinding(t *testing.T) {
 	}
 }
 
+func TestReadConcurrentIndexDefinitionRejectsIncompleteSQL(t *testing.T) {
+	const prefix = "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON users "
+	for _, sql := range []string{
+		"DROP INDEX idx",
+		"CREATE VIEW idx AS SELECT 1",
+		"CREATE INDEX idx users (id)",
+		"CREATE INDEX idx ON (id)",
+		";" + prefix,
+		prefix + "(id",
+		prefix + "(id) INCLUDE (",
+		prefix + "(id) NULLS NOT",
+		prefix + "(id) WITH",
+		prefix + "(id) TABLESPACE",
+		prefix + "(id) WHERE;",
+		prefix + "(id) unexpected",
+	} {
+		if _, ok := readConcurrentIndexDefinition(sql); ok {
+			t.Errorf("accepted incomplete definition %q", sql)
+		}
+	}
+}
+
+func TestConcurrentIndexSectionPreservesNonASCIIIdentifierSuffix(t *testing.T) {
+	const SQL = "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (id) TABLESPACE data\u00a0"
+	for _, suffix := range []string{"", "\n-- ====== DOWN ======\nSELECT 1;"} {
+		got, err := migrationSection("-- ====== UP ======\n"+SQL+suffix, "UP")
+		if err != nil || got != SQL {
+			t.Fatalf("migration SQL changed: %q, %v", got, err)
+		}
+	}
+}
+
+func TestConcurrentIndexGuardDoesNotFoldUnicodeKeywordLookalikes(t *testing.T) {
+	sql := "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXIſTS idx ON users (id)"
+	mode, err := planMigrationSQL(sql)
+	if err != nil || !mode.autocommit || mode.index != "" {
+		t.Fatalf("non-PostgreSQL keyword recognized as index guard: %+v %v", mode, err)
+	}
+	cursor := migrationTokens{sql: sql}
+	header, ok := readConcurrentIndexHeader(&cursor)
+	if !ok || header.guardEnd != 0 {
+		t.Fatalf("recognized Unicode keyword lookalike: %+v", header)
+	}
+}
+
+func TestIndexDefinitionKeepsColumnSemantics(t *testing.T) {
+	for _, sample := range []struct {
+		name, want, got string
+		keys, match     bool
+	}{
+		{"quoted case", `"Label"`, `"Label"`, true, true},
+		{"unquoted case", "Label", `"Label"`, true, false},
+		{"same order", "a DESC NULLS LAST, b", "a DESC NULLS LAST,b", true, true},
+		{"incomplete nulls", "label NULLS", "label", true, false},
+		{"included columns", "ID, LABEL", "id,label", false, true},
+		{"invalid include order", "label ASC", "label", false, false},
+		{"invalid include nulls", "label NULLS LAST", "label", false, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			if got := sameIndexColumns(sample.want, sample.got, sample.keys); got != sample.match {
+				t.Errorf("compare column definitions: got %t, want %t", got, sample.match)
+			}
+		})
+	}
+}
+
+func TestConcurrentIndexMethodRetainsNonASCIISpelling(t *testing.T) {
+	want, wantOK := readConcurrentIndexDefinition("CREATE INDEX idx ON users USING É (id)")
+	got, gotOK := readConcurrentIndexDefinition(`CREATE INDEX idx ON users USING "É" (id)`)
+	if !wantOK || !gotOK || sameIndexDefinition(want, got) {
+		t.Fatalf("guessed case folding for a non-ASCII access method: %q and %q", want.method, got.method)
+	}
+}
+
+func TestConcurrentIndexRejectsUninspectableGuardAndDefinition(t *testing.T) {
+	op := migrationOperation{}
+	mode := migrationMode{index: "idx", table: "users"}
+	attempt := &storedMigrationAttempt{}
+	missingGuard := plannedMigration{sql: "CREATE INDEX CONCURRENTLY idx ON users (id)", mode: mode}
+	err := op.runMigrationAttemptSQL(t.Context(), missingGuard, attempt)
+	if err == nil || !strings.Contains(err.Error(), "cannot inspect the concurrent index definition") {
+		t.Fatalf("an incomplete plan reached dispatch: %v", err)
+	}
+	incomplete := plannedMigration{sql: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (id", mode: mode}
+	err = op.verifyExistingConcurrentIndex(t.Context(), incomplete, 0, 0, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot inspect the concurrent index definition") {
+		t.Fatalf("attempted to verify an incomplete index definition: %v", err)
+	}
+}
+
+func TestRecordComplexConcurrentIndexPropagatesNamespaceFailure(t *testing.T) {
+	cause := errors.New("fixture rejected execution namespace restoration")
+	runner := NewFromDB(&mockDB{execErr: cause}, t.TempDir())
+	migration := plannedMigration{
+		sql:  "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (lower(email));",
+		mode: migrationMode{index: "idx", table: "users"},
+	}
+	binding := migrationExecutionBinding{Version: 1, Tablespace: 1663, Targets: [2]migrationBoundObject{{OID: 4123}}}
+	err := runner.verifyRecordedMigration(t.Context(), migration, &storedMigrationAttempt{}, binding)
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "restore migration execution settings") {
+		t.Fatalf("complex index verification lost the namespace error: %v", err)
+	}
+}
+
+func TestRecordConcurrentIndexRequiresBoundExplicitTablespace(t *testing.T) {
+	migration := plannedMigration{
+		sql:  "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (id) TABLESPACE moved;",
+		mode: migrationMode{index: "idx", table: "users"},
+	}
+	op := migrationOperation{}
+	err := op.verifyExistingConcurrentIndex(t.Context(), migration, 4123, 0, nil)
+	if err == nil || !strings.Contains(err.Error(), "no recorded tablespace identity") {
+		t.Fatalf("rebound missing explicit tablespace: %v", err)
+	}
+}
+
 func TestRecordMigrationRejectsUnconfirmedIdentity(t *testing.T) {
 	cause := errors.New("fixture authorization lookup failed")
 	attempt := &storedMigrationAttempt{}
@@ -721,7 +837,10 @@ func TestRecordMigrationRejectsUnconfirmedIdentity(t *testing.T) {
 func TestRecordMigrationChecksBoundRoleAndIndexTogether(t *testing.T) {
 	fault := &pgconn.PgError{Code: "42501", Message: "fixture catalog read denied"}
 	attempt := &storedMigrationAttempt{executionRole: "1983"}
-	plan := plannedMigration{mode: migrationMode{index: "idx", table: "users"}}
+	plan := plannedMigration{
+		sql:  "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx ON users (email);",
+		mode: migrationMode{index: "idx", table: "users"},
+	}
 	binding := migrationExecutionBinding{Version: 1, Targets: [2]migrationBoundObject{{OID: 4123}}}
 	for _, sample := range []struct {
 		name, want      string
@@ -739,18 +858,21 @@ func TestRecordMigrationChecksBoundRoleAndIndexTogether(t *testing.T) {
 				queries++
 				hasRole := strings.Contains(query, "pg_catalog.to_regrole(")
 				hasIndex := strings.Contains(query, "pg_catalog.pg_index")
-				if !hasRole || !hasIndex || !strings.Contains(query, "CASE WHEN") {
+				if !hasRole || !hasIndex || !strings.Contains(query, "WHEN NOT identity.same_role THEN NULL") {
 					t.Errorf("role and index require one guarded catalog query, got %q", query)
 				}
 				return executionErrorRow(func(dest ...any) error {
 					if sample.err != nil {
 						return sample.err
 					}
-					if len(dest) != 2 {
+					if len(dest) != 5 {
 						return errors.New("expected role and index results from the same row")
 					}
 					*dest[0].(*bool) = sample.sameRole
 					*dest[1].(*bool) = sample.valid
+					*dest[2].(*string) = "CREATE UNIQUE INDEX idx ON public.users USING btree (email)"
+					*dest[3].(*bool) = true
+					*dest[4].(*bool) = true
 					return nil
 				})
 			}}

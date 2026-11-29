@@ -97,6 +97,8 @@ func planMigration(path, direction string, withChecksum bool, recordedChecksum *
 	return plannedMigration{name: filepath.Base(path), sql: sql, checksum: checksum, digest: digest, mode: mode}, nil
 }
 
+const migrationSQLWhitespace = " \t\r\n\f\v"
+
 func migrationSection(content, direction string) (string, error) {
 	marker := "-- ====== " + direction + " ======"
 	body := -1
@@ -109,7 +111,7 @@ func migrationSection(content, direction string) (string, error) {
 		token := content[i:end]
 		if strings.HasPrefix(token, "-- ======") && migrationHeaderStartsLine(content, i) {
 			if body >= 0 {
-				return strings.TrimSpace(content[body:i]), nil
+				return strings.Trim(content[body:i], migrationSQLWhitespace), nil
 			}
 			if strings.TrimSpace(token) == marker {
 				body = end
@@ -118,7 +120,7 @@ func migrationSection(content, direction string) (string, error) {
 		i = end
 	}
 	if body >= 0 {
-		return strings.TrimSpace(content[body:]), nil
+		return strings.Trim(content[body:], migrationSQLWhitespace), nil
 	}
 	return "", fmt.Errorf("section %s not found", direction)
 }
@@ -265,7 +267,7 @@ func (c *migrationTokens) next() string {
 			c.pos = end
 			continue
 		}
-		if strings.ContainsRune(" \t\r\n\f\v", rune(c.sql[c.pos])) {
+		if strings.ContainsRune(migrationSQLWhitespace, rune(c.sql[c.pos])) {
 			c.pos++
 			continue
 		}
@@ -292,7 +294,9 @@ func (c *migrationTokens) next() string {
 
 func (c *migrationTokens) accept(keyword string) bool {
 	start := c.pos
-	if strings.EqualFold(c.next(), keyword) {
+	token := c.next()
+	// Every keyword is ASCII. PostgreSQL does not fold Unicode lookalikes.
+	if len(token) == len(keyword) && strings.EqualFold(token, keyword) {
 		return true
 	}
 	c.pos = start
