@@ -22,6 +22,12 @@ var apiIdentityFixtures = []string{
 	"identity_value_test.go",
 }
 
+const (
+	apiBinaryListPayloadFixture       = "binary_payload_bench_test.go"
+	apiBinaryListPayloadSourceSHA     = "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
+	apiBinaryListPayloadProjectionSHA = "c6156066176bf4434082cb50189f404d513c58f09087f943b9f2e2b8aafc4325"
+)
+
 const luviaObservationFixture = "metrics_retention_test.go"
 
 var luviaPrimaryTraceFixtures = map[string]bool{
@@ -37,7 +43,38 @@ func writeAPIBenchmarkOverlay(pkg, workspace string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	source := filepath.Join(pkg, apiBinaryListPayloadFixture)
+	fixture := pairedBenchmarkFixture{
+		name: apiBinaryListPayloadFixture, sourceSHA: apiBinaryListPayloadSourceSHA, projectionSHA: apiBinaryListPayloadProjectionSHA,
+	}
+	path, err := fixture.writeProjection(source, workspace, projectAPIBinaryListPayload)
+	if err == nil {
+		replacements[source] = path
+	} else {
+		// Earlier revisions can lack the entire collection benchmark.
+		var sourceError *os.PathError
+		if !errors.As(err, &sourceError) || sourceError.Path != source || !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("API binary list payload fixture: %w", err)
+		}
+	}
 	return writeTestOverlay(workspace, replacements)
+}
+
+func projectAPIBinaryListPayload(_ string, data []byte, _ pairedBenchmarkFixture) ([]byte, error) {
+	// Keep the original fixture checks and use the original dispatchers directly only in the timed loop.
+	const stock = "\t\t\t\t\tfor b.Loop() {\n" +
+		"\t\t\t\t\t\tpayloadListValue, _, payloadListError = read(data, 0, meta)\n" +
+		"\t\t\t\t\t}\n"
+	const direct = "\t\t\t\t\tif version == 0 {\n" +
+		"\t\t\t\t\t\tfor b.Loop() {\n" +
+		"\t\t\t\t\t\t\tpayloadListValue, _, payloadListError = readBinaryListParamBeforePayload(data, 0, meta)\n" +
+		"\t\t\t\t\t\t}\n" +
+		"\t\t\t\t\t\treturn\n" +
+		"\t\t\t\t\t}\n" +
+		"\t\t\t\t\tfor b.Loop() {\n" +
+		"\t\t\t\t\t\tpayloadListValue, _, payloadListError = readBinaryListParam(data, 0, meta)\n" +
+		"\t\t\t\t\t}\n"
+	return bytes.Replace(data, []byte(stock), []byte(direct), 1), nil
 }
 
 func apiBenchmarkReplacements(pkg string) (map[string]string, error) {
