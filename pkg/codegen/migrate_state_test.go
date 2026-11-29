@@ -15,6 +15,70 @@ import (
 
 func pgDialect() lux.Dialect { return pg.Dialect{} }
 
+func TestDecimalMigrationPreservesPrecisionAndScale(t *testing.T) {
+	for _, sample := range []struct{ field, want string }{
+		{"Float @decimal", "DECIMAL"},
+		{"Float @decimal(10)", "DECIMAL(10)"},
+		{"Float @decimal(10, 0)", "DECIMAL(10)"},
+		{"Float @decimal(10, 2)", "DECIMAL(10,2)"},
+		{"Float @decimal(10, scale: 2)", "DECIMAL(10,2)"},
+		{"Float @decimal(precision: 10, scale: 2)", "DECIMAL(10,2)"},
+		{"Float @decimal(scale: -3, precision: 2)", "DECIMAL(2,-3)"},
+		{"Float @decimal(precision: 3, scale: 5)", "DECIMAL(3,5)"},
+		{"Decimal @decimal(precision: 10, scale: 2)", "DECIMAL(10,2)"},
+	} {
+		t.Run(sample.field, func(t *testing.T) {
+			input := analyzePermissionFixture(t, "model Line @noTime { amount: "+sample.field+" }")
+			desired, err := ComputeState(input, nil, pgDialect())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := desired.Models["Line"].Columns["amount"].Type; got != sample.want {
+				t.Errorf("column type = %q, want %q", got, sample.want)
+			}
+			up, _, err := GenerateMigrationSQL(mustMigrationDiff(t, &SchemaState{}, desired, nil), desired, pgDialect())
+			if err != nil || !strings.Contains(up, `"amount" `+sample.want+" NOT NULL") {
+				t.Fatalf("initial migration differs: %v\n%s", err, up)
+			}
+		})
+	}
+}
+
+func TestDecimalMigrationRepairsAnExistingPrecisionOnlyColumn(t *testing.T) {
+	desired, err := ComputeState(analyzePermissionFixture(t,
+		`model Line @noTime { amount: Float @decimal(precision: 10, scale: 2) }`), nil, pgDialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := &SchemaState{Models: map[string]*ModelState{
+		"Line": {Table: "lines", Columns: map[string]*ColumnState{"amount": {Type: "DECIMAL(10)"}}},
+	}}
+	ops := mustMigrationDiff(t, current, desired, nil)
+	up, down, err := GenerateMigrationSQL(ops, desired, pgDialect())
+	if err != nil || len(ops) != 1 || ops[0].Kind != AlterColumn ||
+		!strings.Contains(up, `ALTER COLUMN "amount" TYPE DECIMAL(10,2)`) ||
+		!strings.Contains(down, `ALTER COLUMN "amount" TYPE DECIMAL(10)`) {
+		t.Fatalf("expected one type change in each direction: %+v, %v\nUP\n%s\nDOWN\n%s", ops, err, up, down)
+	}
+}
+
+func TestDecimalMigrationRejectsInvalidColumnArguments(t *testing.T) {
+	result := &semantic.Result{Files: []*ast.File{{Models: []*ast.ModelDecl{{
+		Name: "Line",
+		Fields: []*ast.FieldDecl{{
+			Name: "amount",
+			Type: &ast.TypeRef{Name: "Float"},
+			Directives: []*ast.Directive{{Name: "decimal", Args: []*ast.NamedArg{{
+				Name: "scale", Value: &ast.Literal{Kind: token.Int, Value: "2"},
+			}}}},
+		}},
+	}}}}}
+	if state, err := ComputeState(result, nil, pgDialect()); state != nil || err == nil ||
+		!strings.Contains(err.Error(), "Line.amount") || !strings.Contains(err.Error(), "@decimal scale requires precision") {
+		t.Fatalf("migration accepted invalid decimal parameters: %v, %v", state, err)
+	}
+}
+
 func TestGenerateRejectsInvalidFieldDefaults(t *testing.T) {
 	for _, kind := range []string{"model", "type"} {
 		for _, field := range []string{`value: Int = "42"`, `value: Int = null`, `value: State = State.MISSING`, `value: Int = 1 + 2`} {
@@ -656,7 +720,10 @@ func TestExtractDirectiveInfos(t *testing.T) {
 		{Name: "varchar", Args: []*ast.NamedArg{{Value: &ast.Literal{Value: "100"}}}},
 		{Name: "index"},
 	}
-	infos := extractDirectiveInfos(dirs)
+	infos, err := extractDirectiveInfos(dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(infos) != 3 {
 		t.Fatalf("got %d infos, want 3", len(infos))
 	}
@@ -673,7 +740,10 @@ func TestExtractDirectiveInfosWithNonLiteralArg(t *testing.T) {
 	dirs := []*ast.Directive{
 		{Name: "ref", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "User"}}}},
 	}
-	infos := extractDirectiveInfos(dirs)
+	infos, err := extractDirectiveInfos(dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(infos) != 1 {
 		t.Fatalf("got %d infos, want 1", len(infos))
 	}
@@ -683,7 +753,10 @@ func TestExtractDirectiveInfosWithNonLiteralArg(t *testing.T) {
 }
 
 func TestExtractDirectiveInfosEmpty(t *testing.T) {
-	infos := extractDirectiveInfos(nil)
+	infos, err := extractDirectiveInfos(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(infos) != 0 {
 		t.Errorf("nil directives should return empty slice")
 	}

@@ -246,7 +246,25 @@ func (r *migrationOperation) originalMigrationHistory(ctx context.Context, name 
 }
 
 func (r *migrationOperation) runMigrationAttemptSQL(ctx context.Context, migration plannedMigration, attempt *storedMigrationAttempt) error {
-	if err := execMigrationStatement(ctx, r.db, migration.sql); err != nil {
+	statement := migration.sql
+	if migration.mode.index != "" {
+		c := migrationTokens{sql: statement}
+		header, ok := readConcurrentIndexHeader(&c)
+		if !ok || header.guardEnd == 0 {
+			return fmt.Errorf("cannot inspect the concurrent index definition for %s", migration.mode.index)
+		}
+		// Keep the journal tied to the original SQL. At execution only, remove
+		// the name guard so the server distinguishes a real build from a skip.
+		statement = statement[:header.guardStart] + statement[header.guardEnd:]
+	}
+	err := execMigrationStatement(ctx, r.db, statement)
+	if migration.mode.index != "" && migrationHasSQLState(err, "42P07") {
+		if err := r.verifyExistingConcurrentIndex(ctx, migration, 0, 0, nil); err != nil {
+			return fmt.Errorf("migration attempt %s: index already exists and migration history remains uncommitted: %w", attempt.ID, err)
+		}
+		return nil
+	}
+	if err != nil {
 		if errors.Is(err, errMigrationStringMode) {
 			return err
 		}
@@ -422,11 +440,17 @@ func validateRestoredMigrationNamespace(sameRole, sameSchemas, tempIndependent b
 func (r *migrationOperation) verifyRecordedMigration(ctx context.Context, migration plannedMigration, attempt *storedMigrationAttempt, binding migrationExecutionBinding) error {
 	target := binding.Targets[0].OID
 	if binding.Version != 0 && migration.mode.index != "" && target != 0 {
-		return r.verifyRecordedConcurrentIndex(ctx, migration.mode, target, attempt.executionRole)
+		plan := planMigrationExecution(migration.sql)
+		if !plan.tempIndependent {
+			// Expressions, collations and operator classes can depend on the original search path.
+			if err := r.restoreMigrationExecution(ctx, attempt, plan, binding); err != nil {
+				return err
+			}
+		}
+		return r.verifyExistingConcurrentIndex(ctx, migration, target, binding.Tablespace, &attempt.executionRole)
 	}
 	if binding.Version == 0 {
-		// Legacy guarded receipts lack a relation OID. Keep the original
-		// namespace check before inspecting an index by its recorded name.
+		// A legacy receipt has no table OID. Resolve it in the recorded namespace.
 		if err := r.restoreMigrationExecution(ctx, attempt, migrationExecutionPlan{}, binding); err != nil {
 			return err
 		}
@@ -442,22 +466,10 @@ func (r *migrationOperation) verifyRecordedMigration(ctx context.Context, migrat
 	if migration.mode.index == "" {
 		return nil
 	}
-	if binding.Version != 0 && target == 0 {
+	if binding.Version != 0 {
 		return errors.New("no recorded relation for the index; inspect the migration result before recording it")
 	}
-	return r.verifyConcurrentIndex(ctx, migration.mode, target)
-}
-
-func (r *migrationOperation) verifyRecordedConcurrentIndex(ctx context.Context, mode migrationMode, target uint32, role string) error {
-	var sameRole, valid bool
-	err := r.db.QueryRow(ctx, `
-		SELECT identity.same_role, CASE WHEN identity.same_role THEN `+concurrentIndexExists+` ELSE false END
-		FROM (SELECT `+migrationExecutionRole+` = $4 AS same_role) identity
-	`, mode.index, mode.table, target, role).Scan(&sameRole, &valid)
-	if err == nil && !sameRole {
-		return errMigrationExecutionRoleChanged
-	}
-	return concurrentIndexResult(mode, valid, err)
+	return r.verifyExistingConcurrentIndex(ctx, migration, target, binding.Tablespace, &attempt.executionRole)
 }
 
 func (r *migrationOperation) validateReconciliation(ctx context.Context, attempt *storedMigrationAttempt) (plannedMigration, error) {

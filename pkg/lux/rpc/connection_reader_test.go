@@ -201,6 +201,60 @@ func TestConnectionReaderStreamRejectsFurtherClientBytes(t *testing.T) {
 	}
 }
 
+func TestConnectionReaderQueuedStreamDetectsPeerClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := api.NewRouter()
+		if err := router.Registry.Register("wait", 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := router.Schema.RegisterAPI(&schema.API{ID: 2, Name: "watch", ReturnType: "Int", Stream: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan struct{})
+		stopped := make(chan error, 1)
+		router.Handle("wait", func(ctx context.Context, _ *api.Request) error {
+			close(started)
+			<-ctx.Done()
+			stopped <- ctx.Err()
+			return ctx.Err()
+		})
+		router.HandleStreamPrepared("watch", func(context.Context, *api.Request, any) (api.PreparedStreamHandler, error) {
+			t.Error("queued stream started after the peer closed")
+			return nil, nil
+		})
+		reader, peer := testConnectionReader(t, router)
+		if err := WriteFrame(peer, encodeRequestEnvelope(requestKindCall, "", encodeCallRequest(1, nil, nil))); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+		if err := WriteFrame(peer, encodeRequestEnvelope(requestKindStream, "", encodeCallRequest(2, nil, nil))); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		reader.mu.Lock()
+		queued := reader.queued && reader.pending.envelope.kind == requestKindStream
+		reader.mu.Unlock()
+		if !queued {
+			t.Fatal("stream was not queued behind the active call")
+		}
+		if err := peer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			if err != context.Canceled {
+				t.Fatalf("active call returned %v, want peer cancellation", err)
+			}
+		default:
+			t.Fatal("queued stream hid the peer close from the active call")
+		}
+	})
+}
+
 func TestConnectionReaderPartialNextFrameStillCancelsActiveHandler(t *testing.T) {
 	router := api.NewRouter()
 	if err := router.Registry.Register("wait", 1); err != nil {
