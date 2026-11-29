@@ -1,8 +1,8 @@
 {
   "A": {
-    "commit": "e2fe99be50280007036f9048198e2bd60872d586",
+    "commit": "202058432ac56a93309d00ea00870ac820ab90d4",
     "trace_test_sha256": "fd9747cf063b1422c721ca86cdbf6b2a66db7f3cfeda22bfc1d4d070b6b1fc51",
-    "tree": "b72508424d0fad36bf4501fdb756d9ba1b8e89a8"
+    "tree": "d91c6d7ac6705afcde7be3e335706be9da5736ee"
   },
   "P": {
     "changes": [
@@ -22,11 +22,11 @@
       "TestBinaryListPreflightsElementPayload",
       "TestBinaryListPreflightKeepsItemValidation"
     ],
-    "tree": "2ab970ca316f74745ffd93dbbc024f36c069d9e3"
+    "tree": "2c0deb9072cafd851e0959bc7725a262eb99889e"
   },
   "cases": {
     "collections": {
-      "hot": "BenchmarkBinaryListPayload|readBinaryListParam|readBinaryBoolArray|ReadBool|BenchmarkCacheResponseIntegrity|CacheResponsePolicy|cacheResponse|cacheKeyInNamespace",
+      "hot": "BenchmarkBinaryListPayload|readBinaryListParam|readBinaryBoolArray|ReadBool|BenchmarkCacheResponseIntegrity|CacheResponsePolicy|cacheResponse|cacheKeyInNamespace|readBinaryStringArray|readBinaryDecimalArray|decimal.NewFromString",
       "inventory": [
         "BenchmarkBinaryListPayload/Boolean/count=0/version=0-2",
         "BenchmarkBinaryListPayload/Boolean/count=0/version=1-2",
@@ -136,7 +136,12 @@
         "BenchmarkCacheResponseIntegrity/int/hit=false-2",
         "BenchmarkCacheResponseIntegrity/int/hit=true-2",
         "BenchmarkCacheResponseIntegrity/void/hit=false-2",
-        "BenchmarkCacheResponseIntegrity/void/hit=true-2"
+        "BenchmarkCacheResponseIntegrity/void/hit=true-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2"
       ]
     },
     "decoder": {
@@ -158,7 +163,12 @@
       ]
     }
   },
-  "compileProfileSHA256": "42fe1e97078b195f25efd2918795bbcca243e8ceb92137d2ac6b96af74eb2eba",
+  "compileProfileSHA256": "554ccdce7cf84f8997495d820569c3216a5efb76741aa0df0cdd7a94d65db341",
+  "direct_fixture": {
+    "directSHA256": "c6156066176bf4434082cb50189f404d513c58f09087f943b9f2e2b8aafc4325",
+    "path": "pkg/lux/api/binary_payload_bench_test.go",
+    "stockSHA256": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
+  },
   "harness_revision": "5376367706e217b18a676dfe932004a0f5419a04",
   "harness_sha256": {
     "go-capture.py": "b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9",
@@ -233,12 +243,13 @@
       "shard": 2
     }
   ],
-  "parent": "dd698b2728a9b06228e74410354eb92ee61a32f7",
+  "parent": "5387133b8071f092fb3cd5a240209548fea84744",
   "required_cpu": "AMD EPYC 7763 64-Core Processor",
   "routes": {
     "AMD EPYC 7763 64-Core Processor": [
       "collections",
-      "decoder"
+      "decoder",
+      "direct"
     ]
   },
   "slots": [
@@ -247,6 +258,16 @@
     3,
     4
   ],
+  "standalone_reference": {
+    "base": "e2fe99be50280007036f9048198e2bd60872d586",
+    "candidate": "2ab970ca316f74745ffd93dbbc024f36c069d9e3",
+    "diagnostic": "5387133b8071f092fb3cd5a240209548fea84744",
+    "digest": "sha256:4e6e0952c1192593d14c68aea105f09f5fc8ffe72d1e92015b99d8958866e313",
+    "id": 15292627422,
+    "job": 141204041676,
+    "run": 46215797531,
+    "size_in_bytes": 761945
+  },
   "strict_attempt": 1,
   "strict_run": 46198652699,
   "unchanged_sources": [

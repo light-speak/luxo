@@ -1,8 +1,8 @@
-name: Qualify the independent Boolean decoder on main after PR 198
+name: Attribute the frozen Decimal benchmark on main after PR 199
 
 on:
   push:
-    branches: [diagnostics/pr84-boolean-array-main198]
+    branches: [diagnostics/pr84-decimal-freeze-main199]
 
 permissions:
   actions: read
@@ -10,9 +10,9 @@ permissions:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-boolean-array-main198'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-decimal-freeze-main199'
     runs-on: ubuntu-24.04
-    timeout-minutes: 23
+    timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
@@ -53,13 +53,13 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: e2fe99be50280007036f9048198e2bd60872d586
+          ref: 202058432ac56a93309d00ea00870ac820ab90d4
           path: .tmp/pr84-bhq-main197-inputs/A
           persist-credentials: false
 
       - if: steps.route.outputs.matched == 'true'
-        name: Compare exact main and isolated Boolean patch with original gates
-        timeout-minutes: 18
+        name: Compare frozen and live Decimal with stock and direct calls
+        timeout-minutes: 32
         env:
           RUNNER_KIND: ${{ runner.environment }}
           GH_TOKEN: ${{ github.token }}
@@ -67,16 +67,20 @@ jobs:
         run: python3 -I -B scripts/diagnose-pr84-bhq-main197/run.py
 
       - if: always()
+        name: Remove owned source checkouts
+        run: rm -rf -- "$GITHUB_WORKSPACE/.tmp/pr84-bhq-main197-inputs" "$GITHUB_WORKSPACE/.tmp/pr84-bhq-main197-harness"
+
+      - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr84-boolean-array-main198-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          name: pr84-decimal-freeze-main199-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
           path: .tmp/pr84-bhq-main197-evidence/
           if-no-files-found: error
           retention-days: 14
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-boolean-array-main198' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-decimal-freeze-main199' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -95,7 +99,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr84-boolean-array-main198-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: pr84-decimal-freeze-main199-summary-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/pr84-bhq-main197-summary.json
           if-no-files-found: warn
           retention-days: 14
