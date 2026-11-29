@@ -28,6 +28,9 @@ func TestSignedNativeBenchmarkProjections(t *testing.T) {
 		{"pkg/lux/h2transport", "h2-task-deadline-replacement", map[string]string{
 			"scheduling_test.go": "ca6cb3a6f7508e703de80f936f274a143ccf9d516b9167f1b8e5c16a2c0b47b1",
 		}},
+		{"pkg/lux/h2transport", "h2-reserve-data", map[string]string{
+			"window_test.go": "31f00d34a2889896ba2f311c6056d388a804102c998a5e4790a479406cead7f9",
+		}},
 		{"pkg/semantic", "semantic-scope-lookup", map[string]string{"scope_bench_test.go": ""}},
 	} {
 		t.Run(tc.profile, func(t *testing.T) {

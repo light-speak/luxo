@@ -24,13 +24,18 @@ const (
 	h2DeadlineFixture                = "scheduling_test.go"
 	h2DeadlineSHA                    = "860773920d5e2bb0315c8478c1b6af8420e638d432904695fcc11ade21ecd791"
 	h2DeadlineProjection             = "ca6cb3a6f7508e703de80f936f274a143ccf9d516b9167f1b8e5c16a2c0b47b1"
+	h2ReserveDataFixture             = "window_test.go"
+	h2ReserveDataSHA                 = "acad2038722c9e5569443ffa2d7f04acc0d063b5a60e7e266eec719628fa91bf"
+	h2ReserveDataProjection          = "31f00d34a2889896ba2f311c6056d388a804102c998a5e4790a479406cead7f9"
 
 	transportBenchmarkFingerprint = "\n" + benchlayout.RPCPoolReturnRejectionProfile + "-overlay-v1 " +
 		rpcPoolReturnBenchmarkFile + "=" + rpcPoolReturnBenchmarkSHA + ":" + rpcPoolReturnBenchmarkProjection + " " +
 		rpcPoolReturnReferenceFile + "=" + rpcPoolReturnReferenceSHA + " " +
 		rpcPoolReturnLifecycleFile + "=" + rpcPoolReturnLifecycleSHA + ":" + rpcPoolReturnLifecycleProjection +
 		"\n" + benchlayout.H2TaskDeadlineReplacementProfile + "-overlay-v1 " +
-		h2DeadlineFixture + "=" + h2DeadlineSHA + ":" + h2DeadlineProjection
+		h2DeadlineFixture + "=" + h2DeadlineSHA + ":" + h2DeadlineProjection +
+		"\n" + benchlayout.H2ReserveDataProfile + "-overlay-v1 " +
+		h2ReserveDataFixture + "=" + h2ReserveDataSHA + ":" + h2ReserveDataProjection
 )
 
 type signedBenchmarkTestFile struct {
@@ -54,6 +59,12 @@ var signedTransportTestFiles = map[string]map[string]signedBenchmarkTestFile{
 		h2DeadlineFixture: {
 			h2DeadlineSHA, h2DeadlineProjection, "package h2transport\n\nimport (\n\t\"strconv\"\n\t\"testing\"\n\t\"time\"\n)\n\n",
 			[][2]int{{195, 226}},
+		},
+	},
+	benchlayout.H2ReserveDataProfile: {
+		h2ReserveDataFixture: {
+			h2ReserveDataSHA, h2ReserveDataProjection, "package h2transport\n\nimport \"testing\"\n\n",
+			[][2]int{{71, 80}},
 		},
 	},
 }
