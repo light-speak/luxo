@@ -1,0 +1,114 @@
+name: Qualify the exact semantic identity benchmark profile
+
+on:
+  push:
+    branches: [diagnostics/pr185-semantic-profile-qualification]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: ''
+  GOAMD64: v1
+  CGO_ENABLED: '1'
+  LC_ALL: C
+
+jobs:
+  source:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr185-semantic-profile-qualification'
+    name: Exact tool candidate with full root and Go checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    env:
+      PRODUCT_BASE: 202058432ac56a93309d00ea00870ac820ab90d4
+      PRODUCT_TREE: 3aaa55cf7b71b6184f30b1984704f82b0f85914d
+      PRODUCT_PR: 185-semantic-profile
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 202058432ac56a93309d00ea00870ac820ab90d4
+          fetch-depth: 1
+          path: .tmp/release-go-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Verify the exact tree, full root coverage, tools race, vet, and style
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/qualify-semantic-identity/run.sh source
+      - name: Verify owned Go caches and fixture cleanup
+        if: always()
+        env:
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: bash scripts/qualify-semantic-identity/run.sh cleanup
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: semantic-identity-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/release-go-report/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+  profile:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr185-semantic-profile-qualification'
+    name: Actual formal discovery and routing on main and integrated #185
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 202058432ac56a93309d00ea00870ac820ab90d4
+          fetch-depth: 0
+          path: .tmp/semantic-profile-git
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Discover stock and isolated leaves and verify actual plans
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: bash scripts/qualify-semantic-identity/run.sh profile
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: semantic-identity-formal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/semantic-profile-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
