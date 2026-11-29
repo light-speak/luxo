@@ -17,14 +17,14 @@ here = Path(__file__).resolve().parent
 base = runpy.run_path(str(here / "qualify.py"))
 linux = runpy.run_path(str(here / "qualify_linux.py"))
 require, git, digest = (base[key] for key in ("require", "git", "digest"))
-parent = "d1990459bc340e051356ee500887d789dea967c3"
+parent = "1965488e260b1d6a26c658e55f5a6ceea44cc51f"
 product_base = "1c5d134313eb028b16e212b09fb36e5e13bf22fc"
 base_tree = "e2128b06102eb308112706b45345e7a3600e5426"
 product_tree = "bd6f3d9779e0e12487dd37b78efee1a1deff11e6"
 dart_tree = "d0935fba010b56c814d5042534572aabf2f0033d"
 patch_sha = "8edd362848bcdbec0f3a59e629ac562fe0fd2f22969d9bd04c422002d0243b61"
 manifest_sha = "1d3968952cb7be11c105bfd2acdd437f18fbb8ff28055a53f222d295d1555134"
-new_files = ("qualify_e.py", "e-product.patch.b64", "e-full-sdk.json")
+e_files = ("qualify_e.py", "e-product.patch.b64", "e-full-sdk.json")
 windows_uri = "package:luxo_client/src/builder/snapshot_windows.dart"
 directory_uri = "package:luxo_client/src/builder/snapshot_directory.dart"
 windows_release_run = 46187089416
@@ -46,10 +46,10 @@ def assets(repo, offline):
                 and os.environ.get("GITHUB_REF") == base["BRANCH"] and os.environ.get("GITHUB_SHA") == head,
                 "expected the next hosted snapshot diagnostic commit")
         changes = set(git(repo, "diff", "--no-renames", "--name-status", parent, head).decode().splitlines())
-        expected = {f"M\t{base['WORKFLOW']}"} | {f"A\t{base['FIXTURE']}/{name}" for name in new_files}
+        expected = {f"M\t{base['WORKFLOW']}", f"M\t{base['FIXTURE']}/qualify_e.py"}
         require(changes == expected, "unexpected diagnostic scope")
         files = [base["WORKFLOW"]] + [f"{base['FIXTURE']}/{name}" for name in (
-            *new_files, "qualify.py", "qualify_linux.py", "pubspec.lock",
+            *e_files, "qualify.py", "qualify_linux.py", "pubspec.lock",
         )]
         for name in files:
             require((repo / name).read_bytes() == git(repo, "show", f"{head}:{name}"), f"checkout differs: {name}")

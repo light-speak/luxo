@@ -20,14 +20,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
-            dart_abi: linux_x64
-            python: python3
           - runner: windows-2025
             dart_abi: windows_x64
             python: python
     steps:
       - uses: actions/checkout@v7
+        # Preserve the exact blob bytes checked by the diagnostic binder.
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           fetch-depth: 2
           persist-credentials: false
