@@ -101,13 +101,16 @@ func TestPairedBenchmarkProfilesRequireTheirExactInventories(t *testing.T) {
 }
 
 func TestPGAdapterProfilesRequireExactInventories(t *testing.T) {
-	const pkg, sibling = "pkg/lux/pg", "BenchmarkBoundDatabaseQuery"
+	const pkg, sibling = "pkg/lux/pg", "BenchmarkDurationScanTarget"
 	const measurement = "-2 1 3 ns/op 0 B/op 0 allocs/op\n"
 	for _, tc := range []struct {
 		profile, root string
 		leaves        []string
 	}{
 		{"pg-database-binding", "BenchmarkDatabaseBinding",
+			[]string{"Empty", "Plain1", "Plain4", "Plain128", "Decimal", "Duration", "Pointer", "Null",
+				"NamedDuration", "List1", "List128", "ListPointer128"}},
+		{"pg-bound-query", "BenchmarkBoundDatabaseQuery",
 			[]string{"Empty", "Plain1", "Plain4", "Plain128", "Decimal", "Duration", "Pointer", "Null",
 				"NamedDuration", "List1", "List128", "ListPointer128"}},
 		{"pg-builder-unique-assignments", "BenchmarkBuilderUniqueAssignments",
