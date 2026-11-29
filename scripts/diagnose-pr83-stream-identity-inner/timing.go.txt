@@ -1,0 +1,143 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/auth"
+	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+	"github.com/light-speak/luxo/pkg/lux/luvia"
+)
+
+const target = 200 * time.Millisecond
+
+type sample struct {
+	Mode        string
+	Iterations  int64
+	ElapsedNS   int64
+	Bytes       uint64
+	Allocations uint64
+}
+
+type response struct{ header http.Header }
+
+func (w *response) Header() http.Header { return w.header }
+func (w *response) WriteHeader(int)     { log.Fatal("unexpected middleware response") }
+func (w *response) Write([]byte) (int, error) {
+	log.Fatal("unexpected middleware body")
+	return 0, nil
+}
+
+func must(ok bool, reason string) {
+	if !ok {
+		log.Fatal(reason)
+	}
+}
+
+func verifiedContext(authenticated bool) (context.Context, any) {
+	cfg := &auth.Config{Secret: "isolated local gateway fixture only", Expires: time.Hour}
+	token, err := auth.Sign(cfg, func(dst []byte) ([]byte, error) {
+		return append(dst, `{"id":42}`...), nil
+	})
+	must(err == nil, "sign fixture")
+	var captured context.Context
+	capture := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { captured = r.Context() })
+	clear := luvia.AuthMiddleware(cfg, capture)
+	receive := luvia.AuthMiddleware(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims := luvia.Identity(r.Context())
+		must(claims != nil && claims.ID() == 42 && luvia.BearerToken(r.Context()) == token, "auth fixture")
+		if authenticated {
+			capture.ServeHTTP(w, r)
+			return
+		}
+		request := r.Clone(r.Context())
+		request.Header.Del("Authorization")
+		clear.ServeHTTP(w, request)
+	}))
+	request, err := http.NewRequest(http.MethodPost, "/luvia", nil)
+	must(err == nil, "create fixture request")
+	request.Header.Set("Authorization", "Bearer "+token)
+	receive.ServeHTTP(&response{header: make(http.Header)}, request)
+	must(captured != nil, "middleware did not invoke the handler")
+	claims := luvia.Identity(captured)
+	if authenticated {
+		must(claims != nil && claims.ID() == 42 && luvia.BearerToken(captured) == token, "authenticated context differs")
+		return captured, claims
+	}
+	must(claims == nil && luvia.BearerToken(captured) == "", "old identity was retained")
+	return captured, nil
+}
+
+func verifyFailure(router *api.Router, ctx context.Context, identity any) {
+	rejected := errors.New("fixture preparation rejected")
+	router.HandleStreamPrepared("reject", func(context.Context, *api.Request, any) (api.PreparedStreamHandler, error) {
+		return nil, rejected
+	})
+	valid, got, err := api.WitnessPrepareStream(router, ctx, &api.Request{API: "reject"})
+	must(!valid && got == identity && err == rejected, "callback rejection did not preserve identity and error")
+
+	panicking := api.NewRouter()
+	panicking.IdentityExtractor = func(context.Context) any { panic("fixture extractor panic") }
+	panicking.HandleStreamPrepared("watch", func(context.Context, *api.Request, any) (api.PreparedStreamHandler, error) {
+		log.Fatal("preparation ran after the extractor panicked")
+		return nil, nil
+	})
+	valid, got, err = api.WitnessPrepareStream(panicking, ctx, &api.Request{API: "watch"})
+	must(!valid && got == nil && err == luxerrors.InternalError, "extractor panic did not map to the fixed internal error")
+}
+
+func measureBatch(router *api.Router, ctx context.Context, want any, mode string, iterations int64) sample {
+	request := &api.Request{API: "watch"}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	for range iterations {
+		valid, got, err := api.WitnessPrepareStream(router, ctx, request)
+		if !valid || got != want || err != nil {
+			log.Fatal("prepared identity or handler changed")
+		}
+	}
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	must(router.Streams.SubCount("watch") == 0, "inner helper reserved a subscription")
+	return sample{mode, iterations, elapsed.Nanoseconds(), after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs}
+}
+
+func scenario(mode string) sample {
+	ctx, want := verifiedContext(mode == "authenticated")
+	router := luvia.NewWithOptions(api.RouterOptions{}).Router
+	router.HandleStreamPrepared("watch", func(context.Context, *api.Request, any) (api.PreparedStreamHandler, error) {
+		return func(context.Context, *api.Stream) error { return nil }, nil
+	})
+	verifyFailure(router, ctx, want)
+	const limit = int64(1e9)
+	iterations := int64(1)
+	for {
+		result := measureBatch(router, ctx, want, mode, iterations)
+		if result.ElapsedNS >= target.Nanoseconds() {
+			return result
+		}
+		must(iterations < limit, "could not reach the fixed sampling duration")
+		next := target.Nanoseconds() * iterations / max(result.ElapsedNS, 1)
+		iterations = min(max(iterations+1, next+next/5), 100*iterations, limit)
+	}
+}
+
+func main() {
+	must(len(os.Args) == 1 && runtime.GOMAXPROCS(0) == 2, "expected fixed ordinary sampling with GOMAXPROCS=2")
+	err := json.NewEncoder(os.Stdout).Encode(struct {
+		Go, OS, Architecture string
+		Procs                int
+		Cases                []sample
+	}{runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0),
+		[]sample{scenario("authenticated"), scenario("cleared")}})
+	must(err == nil, "write sample")
+}

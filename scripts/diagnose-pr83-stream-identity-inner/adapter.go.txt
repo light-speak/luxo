@@ -1,0 +1,9 @@
+package api
+
+import "context"
+
+// WitnessPrepareStream is compiled into the disposable diagnostic copy only.
+func WitnessPrepareStream(rt *Router, ctx context.Context, req *Request) (bool, any, error) {
+	prepared, identity, err := rt.prepareStreamHandler(ctx, req)
+	return prepared.run != nil, identity, err
+}
