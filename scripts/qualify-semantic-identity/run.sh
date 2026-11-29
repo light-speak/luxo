@@ -11,7 +11,7 @@ ancestor=e2fe99be50280007036f9048198e2bd60872d586
 merged=0f8a7cdfc2298cfbb848b9810f646a1922c2ceb9
 integrated=555a4655fd684b6984b19efbf2406ed97087e67f
 candidate=3aaa55cf7b71b6184f30b1984704f82b0f85914d
-parent=c0705f9cd15f378ac94dc36ead18f44543dda308
+parent=bf036456014feed58c47e39184a2e5261c3c94b7
 package=pkg/semantic
 profile=semantic-identity-field-lookup
 benchmark=BenchmarkIdentityInheritedFieldLookup
@@ -45,11 +45,7 @@ check_diagnostic() {
     require test "${RUNNER_KIND:-}" = github-hosted
     require test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
     require test "$(git show -s --format=%P HEAD)" = "$parent"
-    diff -u <(printf '%s\n' \
-        $'A\t.github/workflows/qualify-semantic-identity.yml' \
-        $'A\tscripts/qualify-semantic-identity/run.sh' \
-        $'A\tscripts/qualify-semantic-identity/tool.patch.b64' \
-        $'A\tscripts/qualify-semantic-identity/verify-inventory.py') \
+    diff -u <(printf '%s\n' $'M\tscripts/qualify-semantic-identity/run.sh') \
         <(git diff --no-renames --name-status "$parent" HEAD)
     require test "$(go env GOVERSION GOHOSTOS GOHOSTARCH GOOS GOARCH GOAMD64 CGO_ENABLED GOFLAGS GOTOOLCHAIN)" = \
         $'go1.27.1\nlinux\namd64\nlinux\namd64\nv1\n1\n\nlocal'
@@ -179,10 +175,31 @@ compile_arm() {
     (cd "$work" && sha256sum identity.text identity.rodata) > "$out/inventory/$arm/identity-sections-sha256.txt"
 }
 
+clean_owned_module_cache() {
+    local owner=$1 cache="$1/go-mod"
+    require test ! -L "$owner" &&
+        require test ! -L "$cache" || return 1
+    if [[ -e "$cache" ]]; then
+        require test -d "$cache" &&
+            GOMODCACHE="$cache" GOTOOLCHAIN=local GOFLAGS= GOWORK=off go clean -modcache &&
+            require test ! -e "$cache" || return 1
+        printf 'Removed owned Go module cache %s\n' "$cache"
+    fi
+}
+
+clean_source() {
+    local status=0
+    require test ! -L "$root/.tmp"
+    clean_owned_module_cache "$scratch" || status=1
+    bash "$bundle/../qualify-sql-trace-go/library.sh" cleanup || status=1
+    return "$status"
+}
+
 clean_profile() {
     local status=$?
     trap - EXIT
     case "$work" in "$root"/.tmp/semantic-profile-work.*) ;; *) exit 1 ;; esac
+    clean_owned_module_cache "$work" || status=1
     rm -rf -- "$work" || status=1
     rm -f -- "$repo/go.work" "$repo/go.work.sum" || status=1
     test ! -e "$work" || status=1
@@ -222,7 +239,7 @@ formal_profile() {
 case "${1:-}" in
     check-payload) check_payload ;;
     source) verify ;;
-    cleanup) cleanup ;;
+    cleanup) clean_source ;;
     profile) formal_profile ;;
     *) exit 2 ;;
 esac
