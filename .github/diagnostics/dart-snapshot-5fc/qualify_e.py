@@ -17,7 +17,8 @@ here = Path(__file__).resolve().parent
 base = runpy.run_path(str(here / "qualify.py"))
 linux = runpy.run_path(str(here / "qualify_linux.py"))
 require, git, digest = (base[key] for key in ("require", "git", "digest"))
-parent = "1965488e260b1d6a26c658e55f5a6ceea44cc51f"
+parent = "566648e51c3500126acb0551aa9d7d3e01c3dbf5"
+branch = "refs/heads/diagnostics/dart-snapshot-5fc-linux-e"
 product_base = "1c5d134313eb028b16e212b09fb36e5e13bf22fc"
 base_tree = "e2128b06102eb308112706b45345e7a3600e5426"
 product_tree = "bd6f3d9779e0e12487dd37b78efee1a1deff11e6"
@@ -29,6 +30,7 @@ windows_uri = "package:luxo_client/src/builder/snapshot_windows.dart"
 directory_uri = "package:luxo_client/src/builder/snapshot_directory.dart"
 windows_release_run = 46187089416
 linux_close_run = 46193282391
+hard_link_test = ("test/selection_build_test.dart", "snapshot refresh preserves an ambiguous hard-linked alias")
 web_files = tuple(f"test/{name}_test.dart" for name in (
     "int64", "int64_codec", "int64_json", "socket_web", "uint64", "error_response",
     "json_parameters", "http_protocol", "codec_metadata", "codec", "codec_text", "unicode",
@@ -43,7 +45,7 @@ def assets(repo, offline):
         parents = git(repo, "rev-list", "--parents", "-n", "1", "HEAD").decode().split()
         require(parents == [head, parent] and os.environ.get("GITHUB_EVENT_NAME") == "push"
                 and os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
-                and os.environ.get("GITHUB_REF") == base["BRANCH"] and os.environ.get("GITHUB_SHA") == head,
+                and os.environ.get("GITHUB_REF") == branch and os.environ.get("GITHUB_SHA") == head,
                 "expected the next hosted snapshot diagnostic commit")
         changes = set(git(repo, "diff", "--no-renames", "--name-status", parent, head).decode().splitlines())
         expected = {f"M\t{base['WORKFLOW']}", f"M\t{base['FIXTURE']}/qualify_e.py"}
@@ -124,7 +126,36 @@ def report_tests(path):
     return suites, events
 
 
-def verify_full(path, manifest, system):
+def case_alias_probe(workspace):
+    require(workspace == workspace.resolve(strict=True), "expected the actual selection fixture root")
+    identity = base["stat_tuple"](workspace)
+    with tempfile.TemporaryDirectory(prefix="case-alias-", dir=workspace) as folder:
+        folder = Path(folder)
+        (folder / "Shape").write_bytes(b"")
+        original = (folder / "Shape").lstat()
+        require(original.st_dev == identity[0], "case alias probe crossed devices")
+        try:
+            alias = (folder / "shape").lstat()
+        except FileNotFoundError:
+            return {"workspace": identity, "aliases": False}
+        require(os.path.samestat(original, alias), "case alias probe resolved to an unrelated file")
+        return {"workspace": identity, "aliases": True}
+
+
+def require_case_alias_skip(path):
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    suites = {row["suite"]["id"] for row in rows if row["type"] == "suite" and
+              row["suite"]["path"] == hard_link_test[0] and row["suite"]["platform"] == "vm"}
+    tests = [row["test"]["id"] for row in rows if row["type"] == "testStart" and
+             row["test"]["suiteID"] in suites and row["test"]["name"] == hard_link_test[1] and
+             row["test"]["metadata"]["skip"] is False]
+    reasons = [row["message"] for row in rows if row["type"] == "print" and row.get("messageType") == "skip" and
+               row["testID"] in tests]
+    require(len(suites) == len(tests) == 1 and reasons == ["requires native case aliases"],
+            "wrong dynamic skip for the hard-link alias test")
+
+
+def verify_full(path, manifest, system, aliases=None):
     suites, events = report_tests(path)
     expected = {(name, "vm") for name in manifest["vmSuiteFiles"]}
     require(set(suites.values()) == expected and len(suites) == len(expected), "Dart VM file list differs")
@@ -134,7 +165,13 @@ def verify_full(path, manifest, system):
             and len(set(names)) == len(names), "Dart VM test inventory differs")
     skipped = sorted((file, name) for file, name, _status, skip in events if skip)
     expected_skips = [tuple(pair) for pair in manifest["expectedSkip"][system]]
-    require(skipped == expected_skips, f"Dart VM skips differ: {skipped}")
+    if system == "Linux":
+        require(type(aliases) is bool and hard_link_test in names and hard_link_test not in expected_skips,
+                "missing case alias fixture capability or hard-link test")
+        if not aliases:
+            require_case_alias_skip(path)
+            expected_skips.append(hard_link_test)
+    require(skipped == sorted(expected_skips), f"Dart VM skips differ: {skipped}")
     return {"passed": len(names) - len(skipped), "skipped": skipped, "namesSHA256": observed}
 
 
@@ -194,17 +231,25 @@ def qualify_linux(dart, package, output, env, receipt):
     with base["split_device_fixture"](workspace) as fixture:
         before = base["split_device_identity"](workspace, fixture)
         linux["validate_identity"](before, os.geteuid())
+        receipt["splitDeviceIdentity"] = before
         report = gate(dart, package, output, env | {base["FIXTURE_ENV"]: str(fixture)},
                       "split-device", (base["SPLIT_DEVICE"],), {"snapshot_directory.dart": (58,)},
                       {"snapshot_directory.dart": (57,)})
         linux["verify_test_source"](output / "split-device.stdout", package)
-        raw = output / "raw-split-device-coverage/selection_build_test.dart.vm.json"
+        raw = vm_coverage(output / "raw-split-device-coverage", linux["TEST"])
         positions = exact_source(raw, directory_uri)
         require(positions["hits"].get(58) == positions["branchHits"].get(57) == 1,
                 "expected exactly one native cross-device rejection")
         require(base["split_device_identity"](workspace, fixture) == before, "fixture identity changed")
     require(not fixture.exists(), "owned split-device fixture remains")
-    receipt.update(splitDevice=report, splitDeviceIdentity=before, ownedMountRemoved=True)
+    receipt.update(splitDevice=report, ownedMountRemoved=True)
+
+
+def vm_coverage(raw, test):
+    path = raw / (test + ".vm.json")
+    require(path.is_file() and path.resolve(strict=True) == path and list(raw.rglob("*.vm.json")) == [path],
+            "expected exactly one VM report at the real test path")
+    return path
 
 
 def exact_source(raw, uri):
@@ -226,6 +271,49 @@ def qualify_windows(dart, package, output, env, receipt):
     require(all(positions["hits"].get(line, 0) > 0 for line in (12, 14, 19)), "native Windows naming coverage is incomplete")
     receipt["windowsVMPositions"] = {kind: len(values) for kind, values in windows.items()}
     receipt["windowsNamingHits"] = {line: positions["hits"][line] for line in (12, 14, 19)}
+
+
+def wasm_environment(scratch, package, env, output):
+    require("NODE_OPTIONS" not in env, "unexpected inherited Node options")
+    preload = scratch / "wasm-node-location.cjs"
+    # The package:test Node Wasm launcher does not install the JS node preamble.
+    preload.write_text("""const { sep } = require('node:path');
+const { pathToFileURL } = require('node:url');
+if (globalThis.location == null) {
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { get href() { return pathToFileURL(process.cwd() + sep).href; } },
+  });
+}
+""", encoding="ascii")
+    wasm_env = env | {"NODE_OPTIONS": "--require " + json.dumps(str(preload))}
+    probe = base["record_command"](
+        ["node", "-p", "JSON.stringify({node: process.version, href: globalThis.location?.href})"],
+        package, wasm_env, output, "wasm-node-location", 30,
+    )
+    require(json.loads(probe.read_bytes()) == {"node": "v26.9.0", "href": package.as_uri() + "/"},
+            "Node Wasm launcher lacks an exact file URL for its working directory")
+    return wasm_env
+
+
+def verify_web(path):
+    suites, events = report_tests(path)
+    require(set(suites.values()) == {(name, "node") for name in web_files} and len(suites) == len(web_files) and
+            {file for file, _name, _status, _skip in events} == set(web_files) and
+            not any(skip for _file, _name, _status, skip in events), "incomplete Node web suite")
+    return {"passed": len(events), "suites": len(suites), "skipped": 0}
+
+
+def qualify_web(dart, package, scratch, output, env, receipt, failures):
+    receipt["webSDK"] = by_compiler = {}
+    for compiler in ("dart2js", "dart2wasm"):
+        try:
+            compiler_env = wasm_environment(scratch, package, env, output) if compiler == "dart2wasm" else env
+            web = base["record_command"]([dart, "test", "-p", "node", "-c", compiler, "-j", "1",
+                  "--reporter=json", *web_files], package, compiler_env, output, f"web-sdk-{compiler}", 7 * 60)
+            by_compiler[compiler] = verify_web(web)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            failures.append(f"web SDK {compiler}: {error}")
 
 
 def qualify(package, scratch, output, manifest, receipt):
@@ -251,21 +339,17 @@ def qualify(package, scratch, output, manifest, receipt):
     try:
         env = sdk_environment(scratch, package, env, output)
         record([dart, "analyze", "--fatal-infos"], package, env, output, "analyze", 5 * 60)
+        probe = case_alias_probe(source / ".tmp") if receipt["system"] == "Linux" else None
         full = record([dart, "test", "--concurrency=1", "--reporter=json"], package, env, output, "full-sdk", 18 * 60)
-        receipt["fullSDK"] = verify_full(full, manifest, receipt["system"])
+        if probe is not None:
+            require(case_alias_probe(source / ".tmp") == probe, "selection fixture capability changed")
+        receipt["fullSDK"] = verify_full(full, manifest, receipt["system"], None if probe is None else probe["aliases"])
+        if probe is not None:
+            receipt["hardLinkedAlias"] = {**probe, "nativeCoverage": "executed" if probe["aliases"] else "open"}
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         failures.append(f"full SDK: {error}")
     if receipt["system"] == "Linux":
-        try:
-            web = record([dart, "test", "-p", "node", "-c", "dart2js", "-c", "dart2wasm", "-j", "1",
-                          "--reporter=json", *web_files], package, env, output, "web-sdk", 7 * 60)
-            suites, events = report_tests(web)
-            require(set(suites.values()) == {(name, "node") for name in web_files} and len(suites) == len(web_files) * 2
-                    and events and not any(skip for _file, _name, _status, skip in events),
-                    "incomplete Node JavaScript and Wasm suite")
-            receipt["webSDK"] = {"passed": len(events), "suites": len(suites), "skipped": 0}
-        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
-            failures.append(f"web SDK: {error}")
+        qualify_web(dart, package, scratch, output, env, receipt, failures)
     for folder in (source / ".tmp", package / ".tmp"):
         entries = sorted(path.name for path in folder.iterdir()) if folder.exists() else []
         if entries:

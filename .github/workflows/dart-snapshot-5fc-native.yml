@@ -1,8 +1,8 @@
-name: Dart snapshot SDK and native qualification
+name: Dart snapshot Linux SDK and native qualification
 
 on:
   push:
-    branches: [diagnostics/dart-snapshot-5fc]
+    branches: [diagnostics/dart-snapshot-5fc-linux-e]
     paths:
       - '.github/workflows/dart-snapshot-5fc-native.yml'
       - '.github/diagnostics/dart-snapshot-5fc/**'
@@ -12,17 +12,10 @@ permissions:
 
 jobs:
   native:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-5fc'
-    name: Dart snapshot / ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-5fc-linux-e'
+    name: Dart snapshot / ubuntu-24.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            dart_abi: windows_x64
-            python: python
     steps:
       - uses: actions/checkout@v7
         # Preserve the exact blob bytes checked by the diagnostic binder.
@@ -56,16 +49,16 @@ jobs:
 
       - name: Verify Dart SDK and snapshot operations
         env:
-          EXPECTED_DART_ABI: ${{ matrix.dart_abi }}
+          EXPECTED_DART_ABI: linux_x64
           PINNED_DART_BASE_REPO: ${{ github.workspace }}/.tmp/dart-base
           PYTHONUTF8: '1'
           DART_SUPPRESS_ANALYTICS: 'true'
-        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-5fc/qualify_e.py
+        run: python3 -I -B .github/diagnostics/dart-snapshot-5fc/qualify_e.py
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: dart-snapshot-5fc-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: dart-snapshot-5fc-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/dart-snapshot-5fc-evidence/
           if-no-files-found: error
           retention-days: 7
