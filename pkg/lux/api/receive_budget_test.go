@@ -201,6 +201,24 @@ func TestReceiveBudgetPreservesPooledCapacity(t *testing.T) {
 	lease.release()
 }
 
+func TestReceiveBudgetRejectsPooledCapacityBeforeRead(t *testing.T) {
+	var used atomic.Int64
+	used.Store(4096)
+	lease := receiveLease{counter: &used, limit: 6144}
+	body := &countedBody{Reader: bytes.NewReader([]byte("payload"))}
+	buf, err := readBodyBufferBudget(body, make([]byte, 0, 4096), 32, &lease)
+	if !errors.Is(err, errReceiveCapacity) || len(buf) != 0 || cap(buf) != 4096 {
+		t.Fatalf("pooled buffer rejected incorrectly: len=%d cap=%d err=%v", len(buf), cap(buf), err)
+	}
+	if body.read != 0 || used.Load() != 4096 || lease.bytes != 0 {
+		t.Fatal("rejecting pooled capacity read the body or changed the budget")
+	}
+	lease.release()
+	if used.Load() != 4096 {
+		t.Fatal("releasing the rejected lease changed another request's reservation")
+	}
+}
+
 func TestBufferedReceiveBudgetRejectsWithoutConsuming(t *testing.T) {
 	var used atomic.Int64
 	used.Store(4)
