@@ -57,6 +57,12 @@ def bound_patch(path, expected):
     return data
 
 
+def load_verifier(path):
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    require(sha256(data).hexdigest() == VERIFIER_SHA, "Changed baseline verifier")
+    return runpy.run_path(str(path))
+
+
 def materialize(checkout, work, baseline, candidate):
     require(git(checkout, "rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [BASE, BASE_TREE],
             "Wrong base commit or tree")
@@ -200,9 +206,7 @@ def main():
     require(os.getenv("GITHUB_SHA") == head, "Wrong diagnostic SHA")
     baseline = bound_patch(REFERENCE / "product.patch.b64", BASELINE_SHA)
     candidate = bound_patch(HERE / "candidate.patch.b64", CANDIDATE_SHA)
-    verifier = REFERENCE / "verify.py"
-    require(sha256(verifier.read_bytes()).hexdigest() == VERIFIER_SHA, "Changed baseline verifier")
-    verify = runpy.run_path(str(verifier))
+    verify = load_verifier(REFERENCE / "verify.py")
     REPORT.mkdir()
     with TemporaryDirectory(prefix="lockfile-finalize-", dir=SCRATCH) as temp:
         work = Path(temp)
