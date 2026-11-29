@@ -9,6 +9,7 @@ import platform
 import runpy
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -17,7 +18,7 @@ here = Path(__file__).resolve().parent
 base = runpy.run_path(str(here / "qualify.py"))
 linux = runpy.run_path(str(here / "qualify_linux.py"))
 require, git, digest = (base[key] for key in ("require", "git", "digest"))
-parent = "1965488e260b1d6a26c658e55f5a6ceea44cc51f"
+parent = "566648e51c3500126acb0551aa9d7d3e01c3dbf5"
 product_base = "1c5d134313eb028b16e212b09fb36e5e13bf22fc"
 base_tree = "e2128b06102eb308112706b45345e7a3600e5426"
 product_tree = "bd6f3d9779e0e12487dd37b78efee1a1deff11e6"
@@ -46,7 +47,7 @@ def assets(repo, offline):
                 and os.environ.get("GITHUB_REF") == base["BRANCH"] and os.environ.get("GITHUB_SHA") == head,
                 "expected the next hosted snapshot diagnostic commit")
         changes = set(git(repo, "diff", "--no-renames", "--name-status", parent, head).decode().splitlines())
-        expected = {f"M\t{base['WORKFLOW']}", f"M\t{base['FIXTURE']}/qualify_e.py"}
+        expected = {f"M\t{base['FIXTURE']}/qualify_e.py"}
         require(changes == expected, "unexpected diagnostic scope")
         files = [base["WORKFLOW"]] + [f"{base['FIXTURE']}/{name}" for name in (
             *e_files, "qualify.py", "qualify_linux.py", "pubspec.lock",
@@ -228,6 +229,59 @@ def qualify_windows(dart, package, output, env, receipt):
     receipt["windowsNamingHits"] = {line: positions["hits"][line] for line in (12, 14, 19)}
 
 
+def clean_windows_module_cache(scratch, owner):
+    require(scratch.is_absolute() and scratch.parent == owner and scratch.name.startswith("dart-e-") and
+            scratch.resolve(strict=True) == scratch, "expected an owned Dart diagnostic scratch directory")
+    cache = scratch / "go-mod"
+    try:
+        cache_info = cache.lstat()
+    except FileNotFoundError:
+        return False
+    require(stat.S_ISDIR(cache_info.st_mode) and cache.resolve(strict=True) == cache and
+            cache_info.st_dev == scratch.stat().st_dev, "expected an owned module cache on the scratch volume")
+    pending = [(cache, cache_info)]
+    while pending:
+        path, info = pending.pop()
+        require(info.st_dev == cache_info.st_dev and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                "module cache crosses a filesystem boundary")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend((child, child.lstat()) for child in path.iterdir())
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unexpected link or device in module cache")
+    go = shutil.which("go")
+    require(go is not None, "Go is unavailable for module cache cleanup")
+    env = dict(os.environ, GOENV="off", GOWORK="off", GOTOOLCHAIN="local", GOFLAGS="", GOPROXY="off", GOSUMDB="off",
+               GOMODCACHE=str(cache), GOPATH=str(scratch / "go-path"), GOCACHE=str(scratch / "go-cache"))
+    bound = json.loads(subprocess.check_output([go, "env", "-json", "GOVERSION", "GOMODCACHE"],
+                                                cwd=scratch, env=env, timeout=30))
+    require(bound["GOVERSION"] == "go1.27.1" and Path(bound["GOMODCACHE"]) == cache,
+            "Go cleanup resolved a different toolchain or module cache")
+    subprocess.run([go, "clean", "-modcache"], cwd=scratch, env=env, check=True, timeout=90)
+    require(not cache.exists() and not cache.is_symlink(), "owned Go module cache remains")
+    return True
+
+
+def verify_windows_module_cache_cleanup(scratch):
+    with tempfile.TemporaryDirectory(prefix="dart-e-cleanup-", dir=scratch) as folder:
+        probe = Path(folder)
+        readonly = probe / "go-mod" / "module" / "source.txt"
+        readonly.parent.mkdir(parents=True)
+        readonly.write_bytes(b"readonly module source")
+        readonly.chmod(stat.S_IREAD)
+        sibling = probe / "keep.txt"
+        sibling.write_bytes(b"outside module cache")
+        try:
+            readonly.unlink()
+        except PermissionError as error:
+            require(error.winerror == 5 and readonly.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
+                    "native test did not reproduce a read-only unlink error")
+        else:
+            raise RuntimeError("native test could unlink the read-only file without Go cleanup")
+        require(clean_windows_module_cache(probe, scratch) and sibling.read_bytes() == b"outside module cache",
+                "native Go cleanup did not preserve the sibling file")
+    return {"ordinaryUnlinkWinError": 5, "moduleCacheRemoved": True, "siblingPreserved": True}
+
+
 def qualify(package, scratch, output, manifest, receipt):
     dart, version = base["verify_sdk"]()
     receipt.update(sdk=version, sdkRevision=base["DART_REVISION"], platform=platform.platform(),
@@ -236,6 +290,8 @@ def qualify(package, scratch, output, manifest, receipt):
     temp.mkdir()
     env = dict(os.environ, PUB_CACHE=str(scratch / "pub-cache"), TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
     receipt.update(verify_platform(package, env, output))
+    if receipt["system"] == "Windows":
+        receipt["windowsModuleCleanupProbe"] = verify_windows_module_cache_cleanup(scratch)
     require(base["FIXTURE_ENV"] not in env and "LUXO_WS_RENEWAL_URL" not in env,
             "expected a fresh runner without an inherited live-test fixture")
     record = base["record_command"]
@@ -320,8 +376,11 @@ def main():
             if scratch is not None:
                 require(not list((scratch / "src/.tmp").glob("dart-split-device-*")),
                         "owned mount needs hosted runner teardown")
+                if os.name == "nt":
+                    receipt["windowsModuleCacheRemoved"] = clean_windows_module_cache(scratch, root)
                 shutil.rmtree(scratch)
                 receipt["scratchRemoved"] = not scratch.exists()
+                require(receipt["scratchRemoved"], "owned Dart diagnostic scratch remains")
         except BaseException as error:
             receipt.update(status="failed", cleanupFailure=str(error))
             raise
