@@ -151,34 +151,48 @@ func DurationFromValue(value DurationValue) (time.Duration, error) {
 	if !value.Valid || value.Months != 0 {
 		return 0, errInvalidScanValue
 	}
-	micros, ok := intervalMicroseconds(value)
-	if !ok || micros < math.MinInt64/1000 || micros > math.MaxInt64/1000 {
-		return 0, errInvalidScanValue
+	days := int64(value.Days)
+	if uint64(days+maxFastIntervalDays) > 2*uint64(maxFastIntervalDays) {
+		return durationFromLargeInterval(days, value.Microseconds)
 	}
-	return time.Duration(micros * 1000), nil
+	// Both duration bounds shifted by the day component fit in int64.
+	// A wrapped sum therefore cannot land inside the valid duration range.
+	return durationFromMicroseconds(days*intervalMicrosecondsPerDay + value.Microseconds)
 }
 
-const intervalMicrosecondsPerDay = int64(24 * time.Hour / time.Microsecond)
+const (
+	intervalMicrosecondsPerDay = int64(24 * time.Hour / time.Microsecond)
+	maxDurationMicroseconds    = math.MaxInt64 / int64(time.Microsecond)
+	maxIntervalProductDays     = math.MaxInt64 / intervalMicrosecondsPerDay
+	maxFastIntervalDays        = (math.MaxInt64 - maxDurationMicroseconds) / intervalMicrosecondsPerDay
+)
 
-func intervalMicroseconds(value DurationValue) (int64, bool) {
-	days, micros := int64(value.Days), value.Microseconds
-	if days < math.MinInt64/intervalMicrosecondsPerDay || days > math.MaxInt64/intervalMicrosecondsPerDay {
-		return largeIntervalMicroseconds(days, micros)
+func durationFromMicroseconds(micros int64) (time.Duration, error) {
+	if uint64(micros)+uint64(maxDurationMicroseconds) > 2*uint64(maxDurationMicroseconds) {
+		return 0, errInvalidScanValue
 	}
-	daily := days * intervalMicrosecondsPerDay
-	total := daily + micros
-	// Overflow changes the sign of a sum whose operands have the same sign.
-	return total, (daily^total)&(micros^total) >= 0
+	return time.Duration(micros * int64(time.Microsecond)), nil
 }
 
 // Huge, oppositely signed components may cancel into a valid duration.
-func largeIntervalMicroseconds(days, micros int64) (int64, bool) {
+func durationFromLargeInterval(days, micros int64) (time.Duration, error) {
+	if uint64(days+maxIntervalProductDays) <= 2*uint64(maxIntervalProductDays) {
+		// Here the day component alone exceeds the duration range. Only an
+		// opposite sign can bring it back in range, and that sum cannot wrap.
+		if (days < 0) == (micros < 0) {
+			return 0, errInvalidScanValue
+		}
+		return durationFromMicroseconds(days*intervalMicrosecondsPerDay + micros)
+	}
 	var total, unit, partial big.Int
 	total.SetInt64(days)
 	unit.SetInt64(intervalMicrosecondsPerDay)
 	partial.SetInt64(micros)
 	total.Mul(&total, &unit).Add(&total, &partial)
-	return total.Int64(), total.IsInt64()
+	if !total.IsInt64() {
+		return 0, errInvalidScanValue
+	}
+	return durationFromMicroseconds(total.Int64())
 }
 
 // ValidateFloat rejects values outside the finite Luxo Float domain.
