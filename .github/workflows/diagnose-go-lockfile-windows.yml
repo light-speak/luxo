@@ -11,7 +11,7 @@ jobs:
   native-lockfile:
     name: ${{ matrix.target }} lockfile publication
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -22,23 +22,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 92d5aa60af9924978a7a917dc8be02c5b7df8679
+          ref: 6c670227a44449da80eed3073daaec61bc6625f5
           path: .tmp/lockfile-source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 552b04d2a06e1623c47babae812deb770d6d7e5a
+          path: .tmp/lockfile-reference
+          sparse-checkout: scripts/diagnose-go-lockfile-windows
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tmp/lockfile-source/go.mod
           cache: false
-      - name: Verify native diagnostic contract fixtures
-        run: ${{ matrix.python }} -B scripts/diagnose-go-lockfile-windows/verify_test.py
-      - name: Verify native lockfile replacement and file access
-        env:
-          RUNNER_KIND: ${{ runner.environment }}
-        run: ${{ matrix.python }} -I -B scripts/diagnose-go-lockfile-windows/verify.py native ${{ matrix.target }}
+      - name: Verify replacement Stat error coverage and capture paired lockfile costs
+        run: ${{ matrix.python }} -I -B scripts/diagnose-lockfile-finalize/run.py
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
