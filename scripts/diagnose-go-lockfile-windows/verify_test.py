@@ -272,6 +272,26 @@ class VerifyNativeTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "invalid protected native callback evidence"):
                     verify.verify_opaque_callback_probe(jsonlines([control, {**sample, **replacement}]), cold)
 
+    def test_requires_only_native_auto_inheritance_normalization_and_exact_restore(self):
+        control = callback_event("standard-control", "represented-stage-succeeded")
+        sample = callback_event("opaque-callback", "sddl-unrepresentable")
+        equivalent = sample["Output"].replace("0x9004->", "0x9404->")
+        result = verify.verify_reproduced_callback_probe(jsonlines([control, {**sample, "Output": equivalent}]), {"cold": []})
+        self.assertEqual(result["baselineControls"]["opaque-callback"], {"original": "0x9404", "normalized": "0x9404"})
+        for wrong, message in (
+            (sample["Output"].replace("0x9004", "0x8004"), "unexpected native DACL normalization"),
+            (sample["Output"].replace("->0x9404", "->0x9405"), "unexpected native DACL normalization"),
+            (sample["Output"].replace("0x9004->0x9404", "0x9404->0x9004"), "unexpected native DACL normalization"),
+            (sample["Output"].replace("restored-control=0x9404", "restored-control=0x9004"), "native restore did not match"),
+            (sample["Output"].replace("baseline-control=", "baseline-missing="), "invalid native DACL baseline"),
+        ):
+            with self.subTest(wrong=wrong):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    verify.verify_reproduced_callback_probe(jsonlines([control, {**sample, "Output": wrong}]), {"cold": []})
+        with self.assertRaisesRegex(RuntimeError, "previously observed native callback error was not reproduced"):
+            verify.verify_reproduced_callback_probe(jsonlines([
+                control, callback_event("opaque-callback", "represented-stage-succeeded")]), {"cold": [verify.OPAQUE_PROBE_BLOCK]})
+
     def test_requires_new_native_callback_root_and_both_subtests(self):
         for suffix in ("", "/standard-control", "/opaque-callback"):
             events = [event for event in fixture("windows") if
@@ -285,7 +305,8 @@ def callback_event(suffix, outcome):
     retained = int(outcome not in {"native-rejected", "not-retained"})
     return {"Package": IMPORT + PACKAGES[0], "Action": "output",
             "Test": verify.OPAQUE_PROBE_TEST + "/" + suffix,
-            "Output": f"opaque-callback-sddl={outcome} protected-explicit=1 retained={retained} restored=1\n"}
+            "Output": (f"opaque-callback-sddl={outcome} protected-explicit=1 retained={retained} restored=1 "
+                       "baseline-control=0x9004->0x9404 restored-control=0x9404\n")}
 
 
 def windows_access_rows():

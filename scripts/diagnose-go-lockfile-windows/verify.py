@@ -6,14 +6,15 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
 BASE = "92d5aa60af9924978a7a917dc8be02c5b7df8679"
 BASE_TREE = "658ba5b1e778c8a091cef4042ed86c33e27c0041"
-TREE = "5eb6f51836dd67ba07115f2ad9654714d88dcd3e"
-PATCH_SHA = "9975394a81fcda3cc35e18993be89520ff15d9eb73fe4cd5d293bf4ef1c730df"
+TREE = "f975c0129b0b8e6b34f7dc2a6960e7fd75b97c8d"
+PATCH_SHA = "9c33d48a0ccad0be04df8edde56f840ad9475b27afc6aa75ad74a310b5eaad62"
 BRANCH = "refs/heads/diagnostics/lockfile-save-windows-boundaries-main197"
 IMPORT = "github.com/light-speak/luxo/"
 PACKAGES = ("internal/filepublish", "pkg/lockfile")
@@ -22,6 +23,14 @@ STAT_PROBE_BLOCK = "38.4,39.1"
 OPAQUE_PROBE_TEST = "TestWindowsNativeOpaqueCallbackAccessDescriptor"
 OPAQUE_PROBE_BLOCK = "54.2,54.146"
 PREVIOUS_WINDOWS_PROBE = {'run': 46211199582, 'attempt': 1, 'diagnostic': 'c0c1cbcf352421834870d414281451109ae41925', 'tree': 'd80b6ec2cc6d2fa95ef4fdae6bec4b41ab01b539', 'artifact': 15290052210, 'artifactSHA256': 'fa635116bdbc96dd3fa99ef57df593408e2e28a9209b98289400be5363ae1a13', 'tests': 278, 'accessStatements': [98, 104]}
+PREVIOUS_WINDOWS_OPAQUE_FAILURES = (
+    {"run": 46215682797, "attempt": 1, "diagnostic": "d21cb2603b4b65a0a8b3302fcce31fab26f9f92c",
+     "artifact": 15291842774, "artifactSHA256": "a6b20dda7655deab45e848df82ecbb6648bdb8d1bb0bb5145368556ac796d3b6",
+     "failure": "ACE count changed", "nativeSDDLBlockHit": 0},
+    {"run": 46216754080, "attempt": 1, "diagnostic": "7aaad38f049be4470733eb41890f36ef09df3a08",
+     "artifact": 15292670445, "artifactSHA256": "aad06ed65b5ea83b34c763463ef27d4c4ed1b30f4dd726d0052fcc83a040cc04",
+     "failure": "restore differed from pre-normalized fingerprint", "nativeSDDLBlockHit": 1},
+)
 
 CHANGED_DESTINATION_TESTS = {
     "TestReplaceExistingRejectsChangedDestination",
@@ -121,7 +130,7 @@ DARWIN = {"tree": "53189f131b03430e1608a0bb2455c17cba78d1ab",
           "go": "go1.27.4", "os": "darwin", "arch": "arm64", "race": True,
           "statementCoveragePercent": {"pkg/lockfile": 99.9, "internal/filepublish": 93.1}}
 
-DIAGNOSTIC_PARENT = "d21cb2603b4b65a0a8b3302fcce31fab26f9f92c"
+DIAGNOSTIC_PARENT = "7aaad38f049be4470733eb41890f36ef09df3a08"
 DIAGNOSTIC_PATHS = (
     "scripts/diagnose-go-lockfile-windows/product.patch.b64",
     "scripts/diagnose-go-lockfile-windows/verify.py",
@@ -536,6 +545,7 @@ def bind(source, scratch):
             "previousWindows": PREVIOUS_WINDOWS, "previousDualNative": PREVIOUS_DUAL_NATIVE,
             "previousWindowsFollowup": PREVIOUS_WINDOWS_FOLLOWUP,
             "previousWindowsProbe": PREVIOUS_WINDOWS_PROBE,
+            "previousWindowsOpaqueFailures": PREVIOUS_WINDOWS_OPAQUE_FAILURES,
             "localDarwinVerification": DARWIN}
 
 
@@ -627,11 +637,20 @@ def verify_opaque_callback_probe(raw, windows_profile):
         require(len(outcomes) == 1, "missing or duplicate native callback observation")
         fields = outcomes[0]
         retained = int(bool(fields) and fields[0] not in {"native-rejected", "not-retained"})
-        require(len(fields) == 4 and fields[1:] == ["protected-explicit=1", f"retained={retained}", "restored=1"],
+        require(len(fields) == 6 and fields[1:4] == ["protected-explicit=1", f"retained={retained}", "restored=1"],
                 "invalid protected native callback evidence")
-        return fields[0]
-    require(observation("/standard-control") == "represented-stage-succeeded", "ordinary native ACE control failed")
-    outcome = observation("/opaque-callback")
+        baseline = re.fullmatch(r"baseline-control=(0x[0-9a-f]{4})->(0x[0-9a-f]{4})", fields[4])
+        require(baseline is not None, "invalid native DACL baseline controls")
+        original, normalized = (int(value, 16) for value in baseline.groups())
+        # DACL_PRESENT, DACL_PROTECTED and SELF_RELATIVE stay set. SetSecurityInfo
+        # may add the automatic inheritance flag once on the owned baseline.
+        require(original & 0x9004 == 0x9004 and normalized in (original, original | 0x0400),
+                "unexpected native DACL normalization")
+        require(fields[5] == f"restored-control={normalized:#x}", "native restore did not match the normalized control")
+        return fields[0], {"original": f"{original:#x}", "normalized": f"{normalized:#x}"}
+    ordinary, ordinary_controls = observation("/standard-control")
+    require(ordinary == "represented-stage-succeeded", "ordinary native ACE control failed")
+    outcome, callback_controls = observation("/opaque-callback")
     require(outcome in {"native-rejected", "not-retained", "sddl-unrepresentable", "represented-stage-rejected",
                         "represented-stage-succeeded"}, "unknown native callback outcome")
     hit = OPAQUE_PROBE_BLOCK not in windows_profile["cold"]
@@ -641,7 +660,15 @@ def verify_opaque_callback_probe(raw, windows_profile):
     return {"outcome": outcome, "nativeSDDLRepresentationErrorBlockHit": hit,
             "newErrorEvidence": hit, "notAnExemption": True,
             "protectedExplicitFixture": True, "restoredOriginalDescriptor": True,
+            "baselineControls": {"standard-control": ordinary_controls, "opaque-callback": callback_controls},
             "requiresReview": outcome == "represented-stage-rejected" and hit}
+
+
+def verify_reproduced_callback_probe(raw, profile):
+    result = verify_opaque_callback_probe(raw, profile)
+    require(result["outcome"] == "sddl-unrepresentable" and result["newErrorEvidence"],
+            "previously observed native callback error was not reproduced")
+    return result
 
 
 def verify_blocks(lines, filename, required):
@@ -705,7 +732,7 @@ def verify_native(source, report, scratch, receipt, target):
         passed["physicalCoverage"] = physical_coverage(coverage)
         passed["windowsRestrictedReparseProbe"] = verify_restricted_stat_probe(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
-        passed["windowsOpaqueCallbackProbe"] = verify_opaque_callback_probe(
+        passed["windowsOpaqueCallbackProbe"] = verify_reproduced_callback_probe(
             raw, passed["physicalCoverage"][IMPORT + PACKAGES[0] + "/access_windows.go"])
         passed["previousWindowsAccessPhysicalStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values())
         passed["previousWindowsAccessCoveredStatements"] = sum(value[0] for value in PREVIOUS_WINDOWS_ACCESS_PROFILE.values() if value[1])
