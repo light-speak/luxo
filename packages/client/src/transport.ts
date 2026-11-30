@@ -900,7 +900,7 @@ export class WsTransport implements Transport {
     responsePlan?: JSONResourcePlan
   }>()
   private seq: UInt64 = 0
-  private connectPromise: Promise<void> | null = null
+  private connectPromise: Promise<WebSocket> | null = null
   private rejectConnection: ((error: Error) => void) | null = null
   private token: string | undefined
   private readonly onTokenExpired?: () => Promise<string | null>
@@ -919,7 +919,7 @@ export class WsTransport implements Transport {
 
   constructor(private endpoint: string, options?: TransportOptions) {
     this.mode = options?.mode ?? 'json'
-    this.token = options?.token
+    this.token = options?.token || undefined
     this.onTokenExpired = options?.onTokenExpired
     this.observer = options?.observer
     this.timeout = options?.timeout ?? 30000
@@ -932,26 +932,39 @@ export class WsTransport implements Transport {
   }
   setMode(mode: TransportMode): void { this.mode = mode }
   setToken(token: string | null): void {
+    const next = token || undefined
+    const ws = this.ws
+    const rotate = ws && (this.token !== next ||
+      (!next && this.credentialRevision === 0 && new URL(ws.url, globalThis.location?.href).searchParams.has('token')))
     this.credentialRevision++
-    this.token = token ?? undefined
+    this.token = next
     this.authError = null
     this.refreshController?.abort()
+    if (!rotate) return
+    try { this.disconnect(ws, new LuxoError('CancelledError', 0, 'WebSocket credentials changed'), true) }
+    finally { ws.close() }
   }
 
-  private connect(signal?: AbortSignal): Promise<void> {
+  private connectionURL(): string {
+    if (!this.token && this.credentialRevision === 0) return this.endpoint
+    const url = new URL(this.endpoint, globalThis.location?.href)
+    if (this.token) url.searchParams.set('token', this.token)
+    else url.searchParams.delete('token')
+    return url.toString()
+  }
+
+  private connect(signal?: AbortSignal): Promise<WebSocket> {
     if (signal?.aborted) return Promise.reject(new LuxoError('CancelledError', 0, 'request cancelled'))
     if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
     if (this.refreshPromise) return this.waitForConnection(this.connectAfterRefresh(this.refreshPromise), signal)
     if (this.authError) return Promise.reject(this.authError)
-    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve()
+    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve(this.ws)
     if (this.connectPromise) return this.waitForConnection(this.connectPromise, signal)
     if (this.ws) return this.waitForConnection(this.replaceClosingSocket(this.ws), signal)
 
     let ws: WebSocket
     try {
-      const separator = this.endpoint.includes('?') ? '&' : '?'
-      const url = this.token ? `${this.endpoint}${separator}token=${encodeURIComponent(this.token)}` : this.endpoint
-      ws = new WebSocket(url)
+      ws = new WebSocket(this.connectionURL())
     } catch (error) {
       return Promise.reject(error)
     }
@@ -971,7 +984,7 @@ export class WsTransport implements Transport {
         this.rejectConnection = null
         this.reconnectAttempts = 0
         cancelTimeout()
-        resolve()
+        resolve(ws)
       }
       ws.onerror = () => {
         if (this.ws !== ws) return
@@ -992,7 +1005,7 @@ export class WsTransport implements Transport {
     return this.waitForConnection(this.connectPromise, signal)
   }
 
-  private waitForConnection(connection: Promise<void>, signal?: AbortSignal): Promise<void> {
+  private waitForConnection(connection: Promise<WebSocket>, signal?: AbortSignal): Promise<WebSocket> {
     if (!signal) return connection
     return (async () => {
       let abort: (() => void) | undefined
@@ -1002,7 +1015,7 @@ export class WsTransport implements Transport {
           signal.addEventListener('abort', abort, { once: true })
           if (signal.aborted) abort()
         })
-        await Promise.race([connection, cancelled])
+        return await Promise.race([connection, cancelled])
       } finally {
         if (abort) signal.removeEventListener('abort', abort)
       }
@@ -1025,7 +1038,7 @@ export class WsTransport implements Transport {
     this.disconnect(ws, error, true)
   }
 
-  private async connectAfterRefresh(refresh: Promise<void>): Promise<void> {
+  private async connectAfterRefresh(refresh: Promise<void>): Promise<WebSocket> {
     await refresh
     return this.connect()
   }
@@ -1064,7 +1077,7 @@ export class WsTransport implements Transport {
     }
   }
 
-  private replaceClosingSocket(ws: WebSocket): Promise<void> {
+  private replaceClosingSocket(ws: WebSocket): Promise<WebSocket> {
     try { this.disconnect(ws, new LuxoError('NetworkError', 0, 'WebSocket closed'), true) }
     finally { ws.close() }
     return this.connect()
@@ -1126,10 +1139,10 @@ export class WsTransport implements Transport {
     this.reconnectTimer = undefined
   }
 
-  private requireSocket(): WebSocket {
-    const ws = this.ws
-    if (!ws || ws.readyState !== WebSocket.OPEN) throw new LuxoError('NetworkError', 0, 'WebSocket is not connected')
-    return ws
+  private requireSocket(ws: WebSocket): void {
+    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+      throw new LuxoError('NetworkError', 0, 'WebSocket is not connected')
+    }
   }
 
   call(api: string, params?: RequestParameters, options?: CallOptions): Promise<unknown> {
@@ -1171,19 +1184,19 @@ export class WsTransport implements Transport {
   private async dispatchCall(api: string, params?: RequestParameters, options?: CallOptions): Promise<unknown> {
     if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    await this.connect(options?.signal)
+    const ws = await this.connect(options?.signal)
     if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
     const id = this.nextRequestID()
-    return this.createPendingCall(id, api, params, options?.signal, mode, jsonParams, meta)
+    return this.createPendingCall(ws, id, api, params, options?.signal, mode, jsonParams, meta)
   }
 
   private async dispatchGeneratedCall<P extends RequestValues>(api: string, codec: RequestEncoder<P>, params?: P, options?: CallOptions): Promise<unknown> {
     if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    await this.connect(options?.signal)
+    const ws = await this.connect(options?.signal)
     if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
     const body = prepareStaticBody(meta, mode, codec, params)
-    return this.createPendingCall(this.nextRequestID(), api, params, options?.signal, mode, jsonParams, meta, body)
+    return this.createPendingCall(ws, this.nextRequestID(), api, params, options?.signal, mode, jsonParams, meta, body)
   }
 
   private nextRequestID(): UInt64 {
@@ -1194,6 +1207,7 @@ export class WsTransport implements Transport {
   }
 
   private createPendingCall(
+    ws: WebSocket,
     id: UInt64,
     api: string,
     params: RequestParameters | undefined,
@@ -1207,7 +1221,7 @@ export class WsTransport implements Transport {
     const result = this.registerPendingCall(id, signal, responsePlan)
     if (!this.pending.has(id)) return result
     try {
-      this.sendCall(id, api, params, mode, jsonParams, meta, preparedBody)
+      this.sendCall(ws, id, api, params, mode, jsonParams, meta, preparedBody)
     } catch (error) {
       const pending = this.pending.get(id)
       if (pending) {
@@ -1248,8 +1262,8 @@ export class WsTransport implements Transport {
     })
   }
 
-  private sendCall(id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody): void {
-    const ws = this.requireSocket()
+  private sendCall(ws: WebSocket, id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody): void {
+    this.requireSocket(ws)
     if (mode === 'json') {
       const fragment = typeof preparedBody === 'string' ? preparedBody : generatedJSONParameters(params)
       const message = fragment === undefined
@@ -1268,18 +1282,18 @@ export class WsTransport implements Transport {
 
   async subscribe<T>(api: string, params: RequestParameters, decode: (data: unknown) => T, onData: (data: T) => void, observer?: StreamObserver): Promise<() => void> {
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    await this.connect()
-    return this.startSubscription(api, params, decode, onData, mode, jsonParams, meta, observer)
+    const ws = await this.connect()
+    return this.startSubscription(ws, api, params, decode, onData, mode, jsonParams, meta, observer)
   }
 
   async subscribeGenerated<P extends RequestValues, T>(api: string, codec: RequestEncoder<P>, params: P | undefined, decode: (data: unknown) => T, onData: (data: T) => void, observer?: StreamObserver): Promise<() => void> {
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    await this.connect()
+    const ws = await this.connect()
     const body = prepareStaticBody(meta, mode, codec, params)
-    return this.startSubscription(api, params, decode, onData, mode, jsonParams, meta, observer, body)
+    return this.startSubscription(ws, api, params, decode, onData, mode, jsonParams, meta, observer, body)
   }
 
-  private startSubscription<T>(api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody): Promise<() => void> {
+  private startSubscription<T>(ws: WebSocket, api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody): Promise<() => void> {
     const id = this.nextRequestID()
     const plan = mode === 'json' ? jsonParams.response(api) : opaqueJSONResource
     const subscription = this.createSubscription(id, mode, plan, decode, onData, observer)
@@ -1294,7 +1308,7 @@ export class WsTransport implements Transport {
       subscription.acknowledgement = { resolve, reject, cleanup: cancelTimeout }
       this.subscriptions.set(id, subscription)
       try {
-        this.sendSubscription(id, api, params, subscription.mode, jsonParams, meta, preparedBody)
+        this.sendSubscription(ws, id, api, params, subscription.mode, jsonParams, meta, preparedBody)
       } catch (error) {
         this.subscriptions.delete(id)
         subscription.acknowledgement.cleanup()
@@ -1334,8 +1348,8 @@ export class WsTransport implements Transport {
     this.ws.send(encodeLuxoJSON({ $unsub: id }))
   }
 
-  private sendSubscription(id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody): void {
-    const ws = this.requireSocket()
+  private sendSubscription(ws: WebSocket, id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody): void {
+    this.requireSocket(ws)
     if (mode === 'binary') {
       const enc = new Encoder()
 	  enc.writeRawBytes(new Uint8Array([BinaryFrame.subscribe]))
