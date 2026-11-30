@@ -3,7 +3,7 @@
     "mainBase": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
     "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
-    "defaultCandidateTree": "927f2a52a839368bb3bc9539e1af298cb8feb229"
+    "defaultCandidateTree": "ca52dc46a815762158d0b0ef3fb97029a80efaf2"
   },
   "go": {
     "GOVERSION": "go1.27.4",
@@ -31,7 +31,9 @@
     "save-s4b-main6856.patch.gz": "70551c29832b0a1309c645c20cbdbc01eb1dde769d9a9a05d3d00902e74b7288",
     "gen-s4b-main6856.patch.gz": "ef873d8fc1856efbe8dc390cdf2a5e31c01261f03b01aba6f49e363793789361",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
-    "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab"
+    "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
+    "gen-readdir-s4c-main6856.patch.gz": "50a4baf772841b2e50f33db9ff926211c31e05b64a2aa5f362470293536ae19c",
+    "gen-root-reuse-s4c-main6856.patch.gz": "593434fc32046bb7a65aac6f16c0fc65665459b574e457ecd5e0fbd34441e94f"
   },
   "historicalFixtureSHA256": {
     "lock-publication-bench-fixture.go": "c8e8037c4d6c4172e1060c2e6c4bef8891be97e6b86a9f8217c834460a2d6f13",
@@ -82,16 +84,18 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-main6856-full-cost",
-    "parent": "ee639e81588429c6436bf31842b1e1ea6454daf8",
+    "parent": "c94f945cf4d463d2a81c96a36dad325bbf9d39d0",
     "event": "push"
   },
   "sourceQualification": {
-    "defaultCandidate": "927f2a52a839368bb3bc9539e1af298cb8feb229",
-    "SaveDependency": "exact #216 S3 only; S4 composition is separately selectable",
+    "defaultCandidate": "ca52dc46a815762158d0b0ef3fb97029a80efaf2",
+    "SaveDependency": "exact published #216 S4c commit 0c2fe3393e0ab561ad826f27b143abcc316b8eca, tree 4a027a9b653d212860f06d76cc5ffd62ce3da7ab; common to both parent arms",
     "S4IncrementalFourGatesPassedPerParent": true,
-    "fullGoQualityStaging": "100d38579ae8341b4ef1b46324f9291b07b61006",
+    "fullGoQualityStaging": null,
     "wholeReleaseAccepted": false,
-    "zeroMeaning": "one valid type-only .luxo file, zero model/API modules; empty origin is a separate rejected-input case"
+    "zeroMeaning": "one valid type-only .luxo file, zero model/API modules; empty origin is a separate rejected-input case",
+    "historicalFullGoQualityStaging": "100d38579ae8341b4ef1b46324f9291b07b61006",
+    "fullGoQualityStatus": "Not run for this exact S4c composition; local named CLI regression and vet only"
   },
   "previousFailedIncrementalRun": {
     "run": 46434803348,
@@ -155,7 +159,7 @@
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "gen",
+      "candidateArm": "gen-root-reuse-s4c",
       "baseTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
       "suites": [
         "gen",
@@ -168,9 +172,9 @@
     },
     "parent": {
       "baseRole": "ParentGen",
-      "baseArm": "parent",
-      "candidateArm": "gen",
-      "baseTree": "3bbb06db14e416d9fbaa6f2542abac58f6e4abe9",
+      "baseArm": "gen-readdir-s4c",
+      "candidateArm": "gen-root-reuse-s4c",
+      "baseTree": "6bb5dce9cd5eddcdb15910eef4790d4c61b2f942",
       "suites": [
         "gen",
         "compose",
@@ -519,7 +523,132 @@
       ],
       "bundle": "gen-s4b-main6856.patch.gz",
       "patchSHA256": "172d1c9540e9d030df67e553e27cc68ad0f23d751d6d03ff47a851b4ac2fc1fe"
+    },
+    "gen-readdir-s4c": {
+      "tree": "6bb5dce9cd5eddcdb15910eef4790d4c61b2f942",
+      "goModBlob": "32172e8fd78ad651f2f87157e46ae8b947195422",
+      "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "go.mod",
+        "internal/filepublish/access_darwin.go",
+        "internal/filepublish/access_darwin_test.go",
+        "internal/filepublish/access_errors_darwin_test.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_unbound.go",
+        "internal/filepublish/access_windows.go",
+        "internal/filepublish/access_windows_test.go",
+        "internal/filepublish/darwin_acl_darwin.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/link_target_other.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go",
+        "pkg/lockfile/publication_identity_unix_test.go",
+        "pkg/lockfile/publication_test.go",
+        "pkg/lockfile/publication_unix_test.go"
+      ],
+      "bundle": "gen-readdir-s4c-main6856.patch.gz",
+      "patchSHA256": "cd0b8a971db9a74f6804a23dfdebfe88b054ac35306abd4a0da711c067d92a54"
+    },
+    "gen-root-reuse-s4c": {
+      "tree": "ca52dc46a815762158d0b0ef3fb97029a80efaf2",
+      "goModBlob": "32172e8fd78ad651f2f87157e46ae8b947195422",
+      "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "go.mod",
+        "internal/filepublish/access_darwin.go",
+        "internal/filepublish/access_darwin_test.go",
+        "internal/filepublish/access_errors_darwin_test.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_unbound.go",
+        "internal/filepublish/access_windows.go",
+        "internal/filepublish/access_windows_test.go",
+        "internal/filepublish/darwin_acl_darwin.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/link_target_other.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go",
+        "pkg/lockfile/publication_identity_unix_test.go",
+        "pkg/lockfile/publication_test.go",
+        "pkg/lockfile/publication_unix_test.go"
+      ],
+      "bundle": "gen-root-reuse-s4c-main6856.patch.gz",
+      "patchSHA256": "5238ca1989ade9c270f1869a3650a1d35f920185d16df26ef992ce03f6ff3865"
     }
   },
-  "diagnosticRunnerSHA256": "2b6c8133d5b7bdf15a196d7b12ff0993155aabb4ce26c53211901910b64900f3"
+  "diagnosticRunnerSHA256": "2b6c8133d5b7bdf15a196d7b12ff0993155aabb4ce26c53211901910b64900f3",
+  "rootReuseTransition": {
+    "officialSaveCommit": "0c2fe3393e0ab561ad826f27b143abcc316b8eca",
+    "officialSaveTree": "4a027a9b653d212860f06d76cc5ffd62ce3da7ab",
+    "rootIncrementPatchSHA256": "7bbd135a4b26eca1a92d1d2a15b5b75a8ec97488d9be3fb63dae5ab5719db4cd",
+    "beforeRootTree": "6bb5dce9cd5eddcdb15910eef4790d4c61b2f942",
+    "rootReuseTree": "ca52dc46a815762158d0b0ef3fb97029a80efaf2",
+    "parentScope": "Only the root reuse and cwd/object/original-path identity check on the identical S4c+Gen Readdir source; all original fixtures, same-arm controls and gates retained",
+    "releaseScope": "Original five suite groups against exact main6856; new S4c+Gen/root composition needs independent strict acceptance",
+    "localValidation": {
+      "platform": "darwin/arm64",
+      "go": "1.27.4",
+      "CGO_ENABLED": "0",
+      "namedPassCountIncludingSubtests": 121,
+      "vetExit": 0,
+      "fullQualityGate": false
+    },
+    "legacyOptionalScopes": "save-parent/standalone/save-s4b retain their original exact source arms; they are not the default S4c/root decision",
+    "priorFormalRun": {
+      "id": 46502964535,
+      "head": "c94f945cf4d463d2a81c96a36dad325bbf9d39d0",
+      "auditSHA256": "eb6e3bc7f44178358879ffddc3b7f5bc237d7c4b7df4e59d435aca17ad9659dd",
+      "candidateTree": "927f2a52a839368bb3bc9539e1af298cb8feb229",
+      "baseline": "main6856 for release; same S3 pre-Readdir for parent",
+      "releaseGroupsFailed": 5,
+      "parentGroupsPassed": 6,
+      "rawProcesses": 880,
+      "controlsPassed": true,
+      "resultsStillBindingToOriginalArms": true,
+      "notSupersededOrOffsetByThisUnmeasuredStage": true
+    },
+    "performanceMeasured": false,
+    "approvalApplied": false
+  }
 }
