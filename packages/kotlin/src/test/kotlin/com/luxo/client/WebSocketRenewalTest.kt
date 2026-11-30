@@ -10,6 +10,104 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class WebSocketRenewalTest {
     @Test
+    fun tokenRotationRetiresActiveSocketAndUsesOnlyTheExplicitCredential() = runBlocking {
+        for (mode in TransportMode.entries) {
+            val client = TestSocketClient()
+            val transport = LuxoWebSocket("ws://localhost/luvia/ws?%74oken=original&keep=x&token=second&keep=y", client,
+                autoReconnect = false, timeoutMillis = 1_000)
+            try {
+                transport.setMode(mode)
+                transport.setSchema(mapOf("echo" to APISchemaEntry(1), "watch" to APISchemaEntry(2)))
+                transport.connect()
+                val old = client.socket
+                assertEquals(listOf("original", "second"), old.request().url.queryParameterValues("token"))
+                old.open()
+                old.onText = { text ->
+                    val id = Json.parseToJsonElement(text).jsonObject.getValue("\$id")
+                    old.receive(buildJsonObject { put("\$sub", id); put("ok", true) }.toString())
+                }
+                old.onBinary = { bytes ->
+                    val decoder = LuxoDecoder(bytes.toByteArray())
+                    assertEquals(0x10L, decoder.readVarint())
+                    old.receive(frame(0x13, decoder.readVarint()))
+                }
+                val errors = mutableListOf<LuxoError>()
+                val cancel = transport.subscribe("watch", { it }, observer = StreamObserver(onError = { errors += it })) {
+                    fail("retired stream received data")
+                }
+                old.onText = {}
+                old.onBinary = {}
+                val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                    assertFailsWith<LuxoError> { transport.call("echo") }
+                }
+                assertEquals(2, old.sent)
+
+                transport.setToken("new")
+                assertEquals(1, old.cancels)
+                assertEquals("CancelledError", errors.single().error)
+                cancel()
+                assertEquals(2, old.sent)
+                assertEquals("CancelledError", withTimeout(500) { pending.await() }.error)
+                val updated = async(start = CoroutineStart.UNDISPATCHED) { transport.call("echo") }
+                val fresh = client.socket
+                assertNotSame(old, fresh)
+                assertEquals("Bearer new", fresh.request().header("Authorization"))
+                assertTrue(fresh.request().url.queryParameterValues("token").isEmpty())
+                assertEquals(listOf("x", "y"), fresh.request().url.queryParameterValues("keep"))
+                old.open()
+                old.failed()
+                if (mode == TransportMode.JSON) {
+                    fresh.onText = { text ->
+                        val id = Json.parseToJsonElement(text).jsonObject.getValue("\$id")
+                        fresh.receive(buildJsonObject { put("\$id", id); put("data", 42) }.toString())
+                    }
+                } else fresh.onBinary = { bytes ->
+                    val decoder = LuxoDecoder(bytes.toByteArray())
+                    assertEquals(LuxoBinaryProtocol.CALL_REQUEST.toLong(), decoder.readVarint())
+                    fresh.receive(frame(LuxoBinaryProtocol.CALL_SUCCESS, decoder.readVarint(), byteArrayOf(42)))
+                }
+                fresh.open()
+                val result = withTimeout(500) { updated.await() }
+                if (mode == TransportMode.JSON) assertEquals(JsonPrimitive(42), result)
+                else assertContentEquals(byteArrayOf(42), result as ByteArray)
+                transport.setToken("new")
+                assertEquals(0, fresh.cancels)
+                transport.setToken("")
+                transport.connect()
+                val anonymous = client.socket
+                assertNotSame(fresh, anonymous)
+                assertEquals(1, fresh.cancels)
+                assertNull(anonymous.request().header("Authorization"))
+                assertNull(anonymous.request().url.queryParameter("token"))
+            } finally { transport.close() }
+        }
+    }
+
+    @Test
+    fun tokenRotationCancelsTheUnfinishedHandshake() = runBlocking {
+        val client = TestSocketClient()
+        val transport = LuxoWebSocket("ws://localhost/luvia/ws", client, token = "old",
+            autoReconnect = false, timeoutMillis = 1_000)
+        try {
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<LuxoError> { transport.call("echo") }
+            }
+            val old = client.socket
+            transport.setToken("new")
+            assertEquals(1, old.cancels)
+            assertEquals("CancelledError", withTimeout(500) { waiting.await() }.error)
+            transport.connect()
+            val fresh = client.socket
+            assertNotSame(old, fresh)
+            old.open()
+            fresh.open()
+            assertEquals(0, old.sent)
+            assertEquals("Bearer new", fresh.request().header("Authorization"))
+        } finally { transport.close() }
+    }
+
+
+    @Test
     fun liveGoGatewayStreamExpiryNeverReplaysSubscriptions() = runBlocking {
         val endpoint = System.getenv("LUXO_WS_RENEWAL_URL")
         assumeTrue(endpoint != null && System.getenv("LUXO_WS_RENEWAL_STREAM") == "1", "requires owned Go stream fixture")
