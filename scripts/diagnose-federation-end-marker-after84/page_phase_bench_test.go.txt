@@ -1,0 +1,59 @@
+package luvia
+
+import (
+	"bytes"
+	"strconv"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/codec"
+)
+
+func BenchmarkFederationPage128Phases(b *testing.B) {
+	const rows = 128
+	canonical, model, _ := primaryKeysBenchmarkFixture(rows, 16, true, false)
+	trailer := []byte{88, 6, 20}
+	primary := append(bytes.Clone(canonical), trailer...)
+	key := model.PrimaryKeyField()
+	keys, end, ok := ExtractPrimaryKeyPage(primary, key, model)
+	if !ok || keys.Len() != rows || end != len(canonical) {
+		b.Fatal("canonical width-one page failed exact extraction")
+	}
+
+	b.Run("extract", func(b *testing.B) {
+		var extracted BinaryKeys
+		var extractedEnd int
+		var valid bool
+		b.ReportAllocs()
+		for b.Loop() {
+			extracted, extractedEnd, valid = ExtractPrimaryKeyPage(primary, key, model)
+		}
+		if !valid || extractedEnd != end || extracted.Len() != rows ||
+			extracted.fieldStart != keys.fieldStart || extracted.fieldEnd != keys.fieldEnd ||
+			!bytes.Equal(extracted.values, keys.values) {
+			b.Fatal("timed extraction changed the page boundary or keys")
+		}
+	})
+
+	blobs := make([][]byte, rows)
+	for i := range blobs {
+		blobs[i] = codec.AppendBytes(nil, []byte{0, 1, 2, 0})
+	}
+	columns := []ExtendColumnResult{{FieldID: 17, Blobs: blobs}}
+	for _, includeKey := range []bool{false, true} {
+		body := canonical
+		if !includeKey {
+			body = append(bytes.Clone(canonical[:keys.fieldStart]), canonical[keys.fieldEnd:]...)
+		}
+		want := append(AppendMergedColumnar(nil, body, columns), trailer...)
+		b.Run("merge/include-key="+strconv.FormatBool(includeKey), func(b *testing.B) {
+			dst := make([]byte, 0, len(want))
+			b.ReportAllocs()
+			for b.Loop() {
+				mergedDestinationSink = append(AppendMergedSelected(dst, primary[:end], columns, keys, includeKey), primary[end:]...)
+			}
+			if !bytes.Equal(mergedDestinationSink, want) {
+				b.Fatal("timed merge changed the canonical page bytes")
+			}
+		})
+	}
+}

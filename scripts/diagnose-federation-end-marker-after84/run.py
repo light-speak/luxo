@@ -103,13 +103,20 @@ def order():
 
 
 def paired(source, cpu, binaries, evidence, bin_dir):
-    expected = PRIMARY | DESTINATION | KEYS
-    (evidence / "order.tsv").write_text(order())
-    for group, pair, kind, side, role in schedule():
+    def collect(role):
         binary = binaries[role]
         data = sample(source, cpu, binary, "^BenchmarkMergeDestination$")
         data += sample(source, cpu, binary, PAIRED_STOCK)
         data += sample(source, cpu, binaries[role + "-merge"], PAIRED_MARKER)
+        return data
+
+    return collect_pairs(source, evidence, bin_dir, PRIMARY | DESTINATION | KEYS, collect)
+
+
+def collect_pairs(source, evidence, bin_dir, expected, collect):
+    (evidence / "order.tsv").write_text(order())
+    for group, pair, kind, side, role in schedule():
+        data = collect(role)
         check_inventory(data, expected, 1)
         with (evidence / f"g{group}-{kind}-{side}.txt").open("a") as stream:
             stream.write(data)
@@ -163,11 +170,12 @@ def event():
     need(git(WORKSPACE, "show", "-s", "--format=%P", head) == PARENT
          and git(WORKSPACE, "rev-parse", PARENT + "^{tree}") == SPEC["diagnosticParentTree"],
          "wrong exact diagnostic parent")
-    files = {f".github/workflows/diagnose-{NAME}.yml", *(str((DRIVER / name).relative_to(WORKSPACE)) for name in
-             ("run.py", "manifest.json", "E.patch.gz"))}
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
-    added = str((DRIVER / "F.patch.gz").relative_to(WORKSPACE))
-    need(changed == {"M\t" + path for path in files} | {"A\t" + added}, "unexpected Federation diagnostic files")
+    path = str(DRIVER.relative_to(WORKSPACE))
+    expected = {f"M\t.github/workflows/diagnose-{NAME}.yml",
+                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json")),
+                *(f"A\t{path}/{name}" for name in ("page_phases.py", SPEC["pagePhaseDiagnostic"]["fixture"]))}
+    need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
 
@@ -236,14 +244,14 @@ def native(evidence):
          "rawSHA256": {file.name: digest(file.read_bytes()) for file in sorted(evidence.iterdir()) if file.is_file()}})
 
 
-def targeted_stock_merge(read):
+def targeted_stock_merge(read, target=TARGET):
     units = ["ns/op", "B/op", "allocs/op"]
     result = {}
     for group, kind in product((1, 2), STRICT):
         sides = []
         for side in ("left", "right"):
             rows = [fields for line in read(f"g{group}-{kind}-{side}.txt").decode().splitlines()
-                    if (fields := line.split()) and fields[0] == TARGET]
+                    if (fields := line.split()) and fields[0] == target]
             need(len(rows) == 10 and all(len(row) == 8 and row[3::2] == units for row in rows),
                  "wrong targeted stock merge sample inventory")
             values = [tuple(map(float, row[2::2])) for row in rows]
@@ -352,6 +360,7 @@ if __name__ == "__main__":
         save(evidence / "route.json", row)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
             print(f"matched={str(row['matched']).lower()}", file=stream)
+            print(f"page_phases={str(row['cpu'] == SPEC['pagePhaseDiagnostic']['cpu']).lower()}", file=stream)
     elif sys.argv[1:] == ["--summary"]:
         summarize()
     else:
