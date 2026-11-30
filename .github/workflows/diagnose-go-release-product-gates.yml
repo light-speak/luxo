@@ -1,4 +1,4 @@
-name: Qualify exact Federation framing and merge end offsets
+name: Qualify exact Federation framing and single-column merges
 
 on:
   push:
@@ -17,12 +17,18 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: 8d4eb9a7c9f522e809972649fa938417e2a4cfc5
-            patch: 090722e55c144bffd9a984c709892c4a3ad09f59397d8b69a67343dfa8f05c29
+            tree: 04340fe66fc7c267f24b557a3584809d1b36380f
+            patch: c31050ed7f001d50b5c4566dcd4c4be97daa1891e8c7c1b33d81a834658f1d08
             packages: ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/luvia
             baseline_timeout: 75m
             regressions: >-
+              pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary
+              pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/zero
+              pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/one_byte
+              pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/last_one-byte_ID
+              pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/first_two-byte_ID
+              pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/empty_blob
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/canonical
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/two_bytes
@@ -68,9 +74,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 14e3b92382da0c6a4715cab3d546fe35716e8f5b
-      PRODUCT_BASE: 6113b686449ec103012cf4f026fc0696166b315f
-      BASE_TREE: 6f1b60d6241e459bda13913f11d91f586af7983c
+      DIAGNOSTIC_PARENT: 0f7c2623a8cc3e5b06119b80194c37634a0afeed
+      PRODUCT_BASE: 1cf3250b4478c3883c6ae2341fa35fe563d214db
+      BASE_TREE: 1ddf8f44ed21b8ea644907de5189c077f99f2468
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
