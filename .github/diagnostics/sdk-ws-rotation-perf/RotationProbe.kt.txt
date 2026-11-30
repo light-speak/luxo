@@ -17,6 +17,12 @@ object RotationProbe {
     private class Fixture(private val base: String, private val a: String, private val b: String) {
         private val client = OkHttpClient()
         private var sequence = 0
+        private var successfulCalls = 0
+
+        private fun progress() = buildJsonObject {
+            put("transports", sequence)
+            put("successfulCalls", successfulCalls)
+        }
 
         private fun socket(mode: TransportMode, scenario: String): LuxoWebSocket {
             val query = scenario == "start-query" || scenario == "clear-query"
@@ -41,17 +47,24 @@ object RotationProbe {
         }
 
         suspend fun trial(mode: TransportMode, scenario: String, iterations: Int, role: String): JsonObject {
+            val before = progress()
             val keep = scenario == "steady-token" || scenario == "same-token"
             val changed = scenario == "rotate" || scenario == "clear-query"
             val kept = if (keep) socket(mode, scenario) else null
             var elapsed = 0L
             var checksum = 0
             try {
-                if (kept != null) checkCall(kept, 17)
+                if (kept != null) {
+                    checkCall(kept, 17)
+                    successfulCalls++
+                }
                 repeat(iterations) {
                     var transport = kept ?: if (changed) socket(mode, scenario) else null
                     try {
-                        if (changed) checkCall(checkNotNull(transport), 17)
+                        if (changed) {
+                            checkCall(checkNotNull(transport), 17)
+                            successfulCalls++
+                        }
                         val start = System.nanoTime()
                         val active = transport ?: socket(mode, scenario).also { transport = it }
                         if (scenario == "same-token") active.setToken(a)
@@ -63,6 +76,7 @@ object RotationProbe {
                         }
                         checksum += checkCall(active, expected)
                         elapsed += System.nanoTime() - start
+                        successfulCalls++
                     } finally {
                         if (kept == null) transport?.close()
                     }
@@ -76,6 +90,8 @@ object RotationProbe {
                 put("iterations", iterations)
                 put("elapsedNs", elapsed)
                 put("checksum", checksum)
+                put("before", before)
+                put("after", progress())
             }
         }
 
@@ -102,6 +118,8 @@ object RotationProbe {
                     fixture.trial(mode, scenario, plan.getValue("warmup").jsonPrimitive.int, role)
                     results.add(fixture.trial(mode, scenario, count.jsonPrimitive.int, role))
                 }
+            }
+            for (mode in listOf(TransportMode.JSON, TransportMode.BINARY)) {
                 for ((scenario, count) in plan.getValue("changed").jsonObject) {
                     results.add(fixture.trial(mode, scenario, if (role == "H") count.jsonPrimitive.int else 1, role))
                 }

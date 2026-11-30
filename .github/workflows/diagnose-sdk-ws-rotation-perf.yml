@@ -105,7 +105,7 @@ jobs:
               cp "$DRIVER/RotationProbe.kt.txt" "$fixture"
               trap 'rm -f -- "$fixture"' EXIT
               export ROTATION_CLASSPATH="$FIXTURES/$role.classpath"
-              ./gradlew -I "$DRIVER/classpath.gradle" rotationProbeClasspath --no-daemon --no-build-cache --warning-mode fail +                | tee "$EVIDENCE/kotlin-$role-build.txt"
+              ./gradlew -I "$DRIVER/classpath.gradle" rotationProbeClasspath --no-daemon --no-build-cache --warning-mode fail | tee "$EVIDENCE/kotlin-$role-build.txt"
             )
           done
       - name: Sample correct requests in isolated processes with same-side controls
