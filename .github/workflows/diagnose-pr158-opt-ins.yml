@@ -1,0 +1,88 @@
+name: Qualify independent PR 158 follow-ups
+
+on:
+  push:
+    branches: [diagnostics/pr158-opt-ins]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-opt-ins'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SLOT: ${{ matrix.slot }}
+      GOTOOLCHAIN: local
+      GOAMD64: v1
+      CGO_ENABLED: '1'
+      GOFLAGS: ''
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Match an original CPU and scope
+        id: route
+        run: python3 -I -B scripts/diagnose-pr158-opt-ins/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Run isolated correctness and paired performance checks
+        timeout-minutes: 43
+        run: python3 -I -B scripts/diagnose-pr158-opt-ins/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr158-opt-ins-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/pr158-opt-ins-native/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr158-opt-ins' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Verify paired samples and linked sections
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr158-opt-ins/run.py --summarize
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr158-opt-ins-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr158-opt-ins-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+          include-hidden-files: true

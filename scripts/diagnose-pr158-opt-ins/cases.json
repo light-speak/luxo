@@ -1,0 +1,152 @@
+{
+  "float": {
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "package": "pkg/lux/jsonutil",
+    "profile": "default",
+    "fixture": "pkg/lux/jsonutil/float_bench_test.go",
+    "leaves": [
+      "BenchmarkParseJSONFloat64/-0.0/after-2",
+      "BenchmarkParseJSONFloat64/-0.0/before-2",
+      "BenchmarkParseJSONFloat64/0/after-2",
+      "BenchmarkParseJSONFloat64/0/before-2",
+      "BenchmarkParseJSONFloat64/1.25/after-2",
+      "BenchmarkParseJSONFloat64/1.25/before-2",
+      "BenchmarkParseJSONFloat64/1.7976931348623157e308/after-2",
+      "BenchmarkParseJSONFloat64/1.7976931348623157e308/before-2",
+      "BenchmarkParseJSONFloat64/123456.789/after-2",
+      "BenchmarkParseJSONFloat64/123456.789/before-2",
+      "BenchmarkParseJSONFloat64/5e-324/after-2",
+      "BenchmarkParseJSONFloat64/5e-324/before-2"
+    ],
+    "hot": "BenchmarkParseJSONFloat64|ParseFloat64|jsonNumberDigits|valid(JSONNumber|NumberText)|nonzeroMantissa",
+    "quality": {
+      "pkg/lux/jsonutil": [
+        "TestParseFloat64"
+      ]
+    },
+    "fuzz": "FuzzParseFloat64",
+    "prior": {
+      "run": 46211699912,
+      "attempt": 1,
+      "artifact": 15290681012,
+      "sha256": "85365c94fae4c95ce5642bd8e30579aa31fb3571236a4ddbb6bdbfef9b17e29e"
+    },
+    "paths": [
+      "pkg/lux/jsonutil/jsonutil.go",
+      "pkg/lux/jsonutil/jsonutil_test.go"
+    ],
+    "tree": "e5718a2a5d02c6309c525d5d72de749c29a3dd32",
+    "patchSHA256": "7e6c51fa98e3866c8af156d376073db7dcd125284f916f3215520ca6041fac3f",
+    "fixtureBlob": "9a8d30c3214d25882414be85a5e3ebe0cb4c0f67"
+  },
+  "h2c": {
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "package": "pkg/lux/h2transport",
+    "profile": "default",
+    "fixture": "pkg/lux/h2transport/handler_bench_test.go",
+    "leaves": [
+      "BenchmarkHTTP1ProtocolDispatch-2",
+      "BenchmarkHTTPProtocolConfiguration-2",
+      "BenchmarkPriorKnowledgeConnectionLifecycle-2"
+    ],
+    "hot": "Benchmark(HTTP1ProtocolDispatch|HTTPProtocolConfiguration|PriorKnowledgeConnectionLifecycle)|ConfigureHTTPServer|servePriorKnowledge|prefacedConn|httpProtocolHandler",
+    "quality": {
+      "pkg/lux/h2transport": [
+        "TestHTTPServerProtocolDispatch",
+        "TestHTTPServerRejectsTLSWithoutH2ALPN",
+        "TestPriorKnowledgeRejectsTLSBeforeHandoff",
+        "TestPriorKnowledgeRejectsUnavailableHandoff",
+        "TestHTTPServerIgnoresObsoleteHTTP2Upgrade"
+      ]
+    },
+    "candidateTests": [
+      "TestPriorKnowledgeHandoffAllocation",
+      "TestPrefacedConnPreservesReadResults",
+      "TestPriorKnowledgeHandoffRetainsBufferedFrames"
+    ],
+    "prior": {
+      "run": 46154770711,
+      "attempt": 1,
+      "artifact": 15266884898,
+      "sha256": "72dafbaa301b45940856206f6d020bc069d529278fe51251f58fb4c8a53c3273"
+    },
+    "paths": [
+      "pkg/lux/h2transport/http_server.go",
+      "pkg/lux/h2transport/http_server_test.go"
+    ],
+    "tree": "4da94dec38b48bd2d34ed813880ad933d257e41a",
+    "patchSHA256": "437a93948180d6541a3c6070f22849e4711c9f9bc5c69e0177e276590cf92d03",
+    "fixtureBlob": "b2eaa77fcd049cc5c492dfbfc068af219a92447e"
+  },
+  "base64": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "package": "pkg/lux/api",
+    "profile": "api-canonical-json",
+    "fixture": "pkg/lux/api/binary_bench_test.go",
+    "leaves": [
+      "BenchmarkCanonicalJSONBytes/empty/decode-2",
+      "BenchmarkCanonicalJSONBytes/empty/canonical-2",
+      "BenchmarkCanonicalJSONBytes/small/decode-2",
+      "BenchmarkCanonicalJSONBytes/small/canonical-2",
+      "BenchmarkCanonicalJSONBytes/escaped/decode-2",
+      "BenchmarkCanonicalJSONBytes/escaped/canonical-2",
+      "BenchmarkCanonicalJSONBytes/long72KB/decode-2",
+      "BenchmarkCanonicalJSONBytes/long72KB/canonical-2",
+      "BenchmarkCanonicalJSONBytes/escaped4096/decode-2",
+      "BenchmarkCanonicalJSONBytes/escaped4096/canonical-2",
+      "BenchmarkCanonicalJSONBytes/list0/decode-2",
+      "BenchmarkCanonicalJSONBytes/list0/canonical-2",
+      "BenchmarkCanonicalJSONBytes/list1/decode-2",
+      "BenchmarkCanonicalJSONBytes/list1/canonical-2",
+      "BenchmarkCanonicalJSONBytes/list128/decode-2",
+      "BenchmarkCanonicalJSONBytes/list128/canonical-2",
+      "BenchmarkCanonicalJSONBytes/escapedList128/decode-2",
+      "BenchmarkCanonicalJSONBytes/escapedList128/canonical-2"
+    ],
+    "hot": "BenchmarkCanonicalJSONBytes|parseBase64|decodeShortPlainBase64|ParseBase64|DecodeString|jsontext.*IsValid",
+    "quality": {
+      "pkg/lux/jsonutil": [
+        "TestParseBase64",
+        "TestParseBase64Array"
+      ],
+      "pkg/lux/api": [
+        "TestJSONBytesParametersRequireBase64Strings",
+        "TestJSONBytesParametersPreserveOwnedValues",
+        "TestJSONBytesParametersRejectIncompleteValues",
+        "TestJSONBytesParametersPreserveNullableAndMissing",
+        "TestJSONBytesListValuesAreIndependent",
+        "TestJSONBytesParametersPreserveCanonicalWire",
+        "TestJSONBytesListCountBoundary"
+      ]
+    },
+    "candidatePackage": "pkg/lux/jsonutil",
+    "candidateTests": [
+      "TestParseBase64PaddedQuantumBoundary"
+    ],
+    "prior": {
+      "run": 46197754496,
+      "attempt": 1,
+      "artifact": 15284484368,
+      "sha256": "369bd560df857a2f41ed384097259334beb0304d99a8650c7d3086632c70b629"
+    },
+    "paths": [
+      "pkg/lux/jsonutil/scalar.go",
+      "pkg/lux/jsonutil/scalar_test.go"
+    ],
+    "tree": "9162222306720fc656edb94d3a6afee365fbbe36",
+    "patchSHA256": "46b90ed70efc0e7e89cc4eb05d85987e9795f5b16ed8b08a4c272c2bc3caa077",
+    "fixtureBlob": "5983133bb9d0b47625b0242f8ff35ee9b7c40afd",
+    "official205": {
+      "run": 46348235500,
+      "attempt": 1,
+      "scope": "15",
+      "artifact": 15346500131,
+      "sha256": "3f0bd1ea3ab2a7f883209095c68aee16515519a120d07a4cc56cd693e4562fec",
+      "leaves": [
+        "BenchmarkCanonicalJSONBytes/empty/canonical-2",
+        "BenchmarkCanonicalJSONBytes/empty/decode-2",
+        "BenchmarkCanonicalJSONBytes/small/decode-2"
+      ]
+    }
+  }
+}
