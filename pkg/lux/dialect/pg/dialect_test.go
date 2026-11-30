@@ -58,6 +58,24 @@ func TestArrayColumnTypes(t *testing.T) {
 	}
 }
 
+func TestDecimalArrayColumnType(t *testing.T) {
+	for _, sample := range []struct {
+		precision, scale int
+		want             string
+	}{
+		{0, 0, "DECIMAL[]"},
+		{10, 0, "DECIMAL(10)[]"},
+		{10, 2, "DECIMAL(10,2)[]"},
+		{1000, -1000, "DECIMAL(1000,-1000)[]"},
+		{1000, 1000, "DECIMAL(1000,1000)[]"},
+	} {
+		got := d().DecimalArrayColumnType(sample.precision, sample.scale)
+		if got != sample.want {
+			t.Errorf("DecimalArrayColumnType(%d, %d) = %q, want %q", sample.precision, sample.scale, got, sample.want)
+		}
+	}
+}
+
 // ===== ColumnType — serial =====
 
 func TestColumnTypeSerial(t *testing.T) {
