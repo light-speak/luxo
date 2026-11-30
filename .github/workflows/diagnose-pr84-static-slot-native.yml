@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 5
+          fetch-depth: 7
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
@@ -58,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 5
+          fetch-depth: 7
           persist-credentials: false
       - name: Match an original Xeon Platinum 8573C runner
         id: route
@@ -115,7 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 5
+          fetch-depth: 7
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
