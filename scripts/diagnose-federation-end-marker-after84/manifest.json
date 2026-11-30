@@ -1,0 +1,115 @@
+{
+  "main": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+  "arms": {
+    "A": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
+    "C": "45bc840afccc4b96d842cbbaa7e64271a96ba127",
+    "D": "f4e0bdf8696c044fd5585f8834e1d7eca01e8f07"
+  },
+  "patches": {
+    "C": {
+      "sha256": "565fe326a522ebe713a55bca326723d1041361df0a544c6b9981d6c285831606",
+      "files": [
+        "pkg/codegen/gateway_proxy.go",
+        "pkg/lux/luvia/merger.go",
+        "pkg/lux/luvia/primary_keys_fuzz_test.go",
+        "pkg/lux/luvia/primary_keys_test.go",
+        "tests/sdk-interop/gateway_failure.go.txt"
+      ]
+    },
+    "D": {
+      "sha256": "d557c23cd89d59dbf38c0bd50b3672ce31c8e275d4d91f4aad3950a099f10543",
+      "files": [
+        "pkg/lux/luvia/response_skip.go"
+      ]
+    }
+  },
+  "fixtureSHA256": "c6a635e3a79f0a4941ce577b2b964a5c2a9e83a2b845170eb18a6d9727dce22a",
+  "oldEvidence": {
+    "B": {
+      "run": 46419189373,
+      "attempt": 1,
+      "productTree": "b4674097c4940f1d0eafe5005294fe1c13692830",
+      "compare": "A vs B",
+      "archive": "federation-end-marker-native.mpM6CK9E/corrected-attempt1",
+      "confirmedReadOnly": true,
+      "slots": [
+        {
+          "name": "federation-end-marker-1-a1",
+          "artifactId": 15378996798,
+          "archiveSHA256": "14badc946496ad35e0a77193c77944df19d00ca345e77490956b196e61c789cc",
+          "cpu": "Intel(R) Xeon(R) 6975P-C",
+          "confirmedDeltaNs": {
+            "column-small/keyLast=false": [
+              3.205,
+              3.12
+            ],
+            "column-small/keyLast=true": [
+              3.625,
+              3.525
+            ],
+            "row-small/keyLast=true": [
+              2.71,
+              2.81
+            ]
+          },
+          "sameBinaryControlExitCodes": {
+            "1-AA": 0,
+            "1-AA-reverse": 0,
+            "1-CC": 0,
+            "1-CC-reverse": 0,
+            "2-AA": 0,
+            "2-AA-reverse": 0,
+            "2-CC": 0,
+            "2-CC-reverse": 0
+          }
+        },
+        {
+          "name": "federation-end-marker-2-a1",
+          "artifactId": 15378747028,
+          "archiveSHA256": "06414ca10d3d5bab18f8aa391d41c2b4a9da2485317aa224bb7b79230f475fff",
+          "cpu": "Intel(R) Xeon(R) 6975P-C",
+          "confirmedDeltaNs": {
+            "column-small/keyLast=false": [
+              3.265,
+              3.29
+            ],
+            "column-small/keyLast=true": [
+              3.755,
+              3.545
+            ],
+            "row-small/keyLast=true": [
+              2.775,
+              2.895
+            ]
+          },
+          "sameBinaryControlExitCodes": {
+            "1-AA": 0,
+            "1-AA-reverse": 0,
+            "1-CC": 0,
+            "1-CC-reverse": 0,
+            "2-AA": 0,
+            "2-AA-reverse": 0,
+            "2-CC": 0,
+            "2-CC-reverse": 0
+          }
+        }
+      ]
+    },
+    "C": {
+      "Intel(R) Xeon(R) 6975P-C": {
+        "archive": 15382445015,
+        "digest": "sha256:db671241d62f5255e581ee3c2230fc297dece6cf4ac67a827c8a022d8342adb5",
+        "gateLines": []
+      },
+      "AMD EPYC 7763 64-Core Processor": {
+        "archive": 15381935639,
+        "digest": "sha256:10a8a12875f96d62de4b95e4850bcd5f7fb0ccb6fe5c8e24e2ef1b31f0a566b5",
+        "gateLines": [
+          "github.com/light-speak/luxo/pkg/lux/luvia/PrimaryKeys/row-small/keyLast=false/baseline=false-2 sec/op +5.45% (base=6.0715e-08 head=6.4025e-08 delta=+3.310000000000008e-09); confirmation github.com/light-speak/luxo/pkg/lux/luvia/PrimaryKeys/row-small/keyLast=false/baseline=false-2 sec/op +5.76% (base=6.0625e-08 head=6.412e-08 delta=+3.4949999999999926e-09)",
+          "github.com/light-speak/luxo/pkg/lux/luvia/PrimaryKeys/row-small/keyLast=true/baseline=false-2 sec/op +5.58% (base=5.794500000000001e-08 head=6.118000000000001e-08 delta=+3.235000000000002e-09); confirmation github.com/light-speak/luxo/pkg/lux/luvia/PrimaryKeys/row-small/keyLast=true/baseline=false-2 sec/op +5.49% (base=5.7975e-08 head=6.116e-08 delta=+3.1849999999999984e-09)"
+        ]
+      }
+    },
+    "oldCRun": 46423422490
+  }
+}

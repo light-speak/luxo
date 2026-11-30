@@ -1,0 +1,90 @@
+name: Qualify federation end markers after PR 84
+
+on:
+  push:
+    branches: [diagnostics/federation-end-marker-after84]
+    paths:
+      - '.github/workflows/diagnose-federation-end-marker-after84.yml'
+      - 'scripts/diagnose-federation-end-marker-after84/**'
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+  GOAMD64: v1
+  CGO_ENABLED: '0'
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-end-marker-after84'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Route on the original AMD and Intel models
+        id: route
+        run: python3 -I -B scripts/diagnose-federation-end-marker-after84/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+          path: .tmp/federation-after84-source
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Measure the exact baseline and both candidates
+        timeout-minutes: 48
+        env:
+          GOBIN: ${{ github.workspace }}/.tmp/federation-after84-bin
+          TMPDIR: ${{ github.workspace }}/.tmp/federation-after84-tmp
+        run: |
+          set -euo pipefail
+          mkdir -p "$GOBIN" "$TMPDIR"
+          python3 -I -B scripts/diagnose-federation-end-marker-after84/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: federation-end-marker-after84-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/federation-after84-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-end-marker-after84' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Authenticate both CPU models and every compatible comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .tmp
+          python3 -I -B scripts/diagnose-federation-end-marker-after84/run.py --summary
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: federation-end-marker-after84-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/federation-after84-summary.json
+          if-no-files-found: warn
+          retention-days: 14
