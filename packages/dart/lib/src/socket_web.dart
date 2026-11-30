@@ -65,6 +65,7 @@ class LuxoSocket {
 Future<LuxoSocket> connectSocket(
   String url, {
   Duration timeout = const Duration(seconds: 30),
+  Future<Never>? cancelled,
 }) async {
   final socket = web.WebSocket(url);
   final completer = Completer<void>();
@@ -79,7 +80,10 @@ Future<LuxoSocket> connectSocket(
   final errorSub = socket.onError.listen(fail);
   final closeSub = socket.onClose.listen(fail);
   try {
-    await withDeadline(completer.future, timeout);
+    final opening = cancelled == null
+        ? completer.future
+        : Future.any<void>([completer.future, cancelled]);
+    await withDeadline(opening, timeout);
     return LuxoSocket(socket);
   } catch (_) {
     socket.close();

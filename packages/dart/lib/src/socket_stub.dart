@@ -11,6 +11,7 @@ class LuxoSocket {
 Future<LuxoSocket> connectSocket(
   String url, {
   Duration timeout = const Duration(seconds: 30),
+  Future<Never>? cancelled,
 }) {
   throw UnsupportedError('WebSocket is not supported on this platform');
 }

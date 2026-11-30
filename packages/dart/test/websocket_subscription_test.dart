@@ -685,6 +685,7 @@ void main() {
   }
 
   _registerLiveTokenRenewal();
+  _registerTokenRotationTests();
   _registerTokenRenewalTests();
   _registerTokenRenewalFailures();
   test('missing JSON data retires only its operation', () async {
@@ -2369,6 +2370,127 @@ void _reject(WebSocket socket, TransportMode mode, BigInt id) {
         ? '{"\$sub":$id,"error":"Rejected","code":400,"message":"rejected"}'
         : [..._header(0x14, id), ...payload.bytes()],
   );
+}
+
+void _registerTokenRotationTests() {
+  test('token rotation cancels an in-progress handshake', () async {
+    final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final requested = Completer<void>();
+    final closed = Completer<void>();
+    final sockets = <Socket>[];
+    listener.listen((socket) {
+      sockets.add(socket);
+      socket.listen(
+        (_) {
+          if (!requested.isCompleted) requested.complete();
+        },
+        onDone: closed.complete,
+        onError: (Object error, StackTrace stack) {
+          if (!closed.isCompleted) closed.completeError(error, stack);
+        },
+      );
+    });
+    final transport = WsTransport(
+      'ws://${listener.address.host}:${listener.port}/luvia',
+      options: const TransportOptions(token: 'initial'),
+      autoReconnect: false,
+    );
+    try {
+      final pending = expectLater(
+        transport.call<Object>('echo'),
+        _error('CancelledError'),
+      );
+      await requested.future.timeout(const Duration(seconds: 2));
+      transport.setToken('updated');
+      await pending;
+      await closed.future.timeout(const Duration(seconds: 2));
+    } finally {
+      transport.close();
+      for (final socket in sockets) socket.destroy();
+      await listener.close();
+    }
+  });
+  for (final mode in TransportMode.values) {
+    test('$mode token rotation retires the connected socket', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final sockets = <WebSocket>[];
+      final queries = <Map<String, List<String>>>[];
+      final received = Completer<void>();
+      final retired = Completer<LuxoError>();
+      server.listen((request) async {
+        queries.add(request.uri.queryParametersAll);
+        final socket = await WebSocketTransformer.upgrade(request);
+        sockets.add(socket);
+        socket.listen((message) {
+          if (message is String) {
+            final frame = jsonDecode(message) as Map<String, dynamic>;
+            final id = BigInt.from(frame[r'$id'] as int);
+            if (frame.containsKey(r'$sub')) {
+              _ack(socket, mode, id);
+            } else if (identical(socket, sockets.first)) {
+              received.complete();
+            } else {
+              socket.add(jsonEncode({r'$id': frame[r'$id'], 'data': 42}));
+            }
+          } else {
+            final decoder = LuxoDecoder(
+              Uint8List.fromList(message as List<int>),
+            );
+            final kind = decoder.readUnsigned();
+            final id = decoder.readUnsigned();
+            if (kind == 0x10) {
+              _ack(socket, mode, BigInt.from(id));
+            } else if (identical(socket, sockets.first)) {
+              received.complete();
+            } else {
+              socket.add([2, id, 42]);
+            }
+          }
+        });
+      });
+      final transport = WsTransport(
+        'ws://${server.address.host}:${server.port}/luvia?region=one&region=two',
+        options: TransportOptions(mode: mode, token: 'initial'),
+        autoReconnect: false,
+        timeout: const Duration(seconds: 2),
+      )..setSchema({'echo': const APISchemaEntry(7)});
+      try {
+        final stop = await transport.subscribe(
+          'echo',
+          {},
+          (_) => fail('subscription unexpectedly replayed'),
+          decoder: (value) => value,
+          onError: retired.complete,
+        );
+        final pending = expectLater(
+          transport.call<int>('echo', decoder: _value),
+          _error('CancelledError'),
+        );
+        await received.future;
+        transport.setToken('initial');
+        expect(retired.isCompleted, isFalse);
+        transport.setToken('updated');
+        await pending;
+        expect((await retired.future).error, 'CancelledError');
+        expect(await transport.call<int>('echo', decoder: _value), 42);
+        stop();
+        transport.setToken('');
+        expect(await transport.call<int>('echo', decoder: _value), 42);
+        expect(queries.map((query) => query['token']).toList(), [
+          ['initial'],
+          ['updated'],
+          null,
+        ]);
+        for (final query in queries) {
+          expect(query['region'], ['one', 'two']);
+        }
+      } finally {
+        transport.close();
+        for (final socket in sockets) await socket.close();
+        await server.close(force: true);
+      }
+    });
+  }
 }
 
 void _registerTokenRenewalTests() {
