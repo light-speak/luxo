@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"golang.org/x/net/http2"
@@ -96,6 +97,50 @@ func TestResponseCaptureBoundaries(t *testing.T) {
 	r.WriteHeader(101)
 	if _, err := r.Write(nil); !errors.Is(err, errResponse) {
 		t.Fatal(err)
+	}
+}
+
+func TestResponseStandardHeaderEncodingAllocations(t *testing.T) {
+	for _, sample := range []struct {
+		name   string
+		header http.Header
+	}{
+		{"json", http.Header{"Content-Type": {"application/json"}}},
+		{"multiple", http.Header{"Content-Type": {"application/json"}, "Content-Length": {"2"}, "Date": {"Mon, 02 Jan 2006 15:04:05 GMT"}}},
+		{"mixed", http.Header{"cOnTeNt-TyPe": {"application/json"}, "cOnTeNt-LeNgTh": {"2"}, "DaTe": {"Mon, 02 Jan 2006 15:04:05 GMT"}}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			lowercase := make(http.Header, len(sample.header))
+			for name, values := range sample.header {
+				lowercase[strings.ToLower(name)] = values
+			}
+			encodeAllocs := func(header http.Header) float64 {
+				q, _ := testQueue(t, 1, 32)
+				w := newControlWriter(newDataWriter(q, nil, 32))
+				r := &response{header: header, body: []byte("{}")}
+				r.WriteHeader(http.StatusOK)
+				return testing.AllocsPerRun(100, func() {
+					if err := w.encodeResponseHead(r); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			lower, original := encodeAllocs(lowercase), encodeAllocs(sample.header)
+			if original > lower {
+				t.Fatalf("response headers allocated %.2f times, lowercase %.2f", original, lower)
+			}
+		})
+	}
+}
+
+func TestResponseHeaderNameFormatting(t *testing.T) {
+	for _, name := range []string{
+		"CONTENT-TYPE", "CONTENT-LENGTH", "DATE",
+		"Vary", "X-Request-ID", "X-Luxo-Example",
+	} {
+		if got, want := lowerResponseHeaderName(name), strings.ToLower(name); got != want {
+			t.Errorf("header %q normalized to %q, want %q", name, got, want)
+		}
 	}
 }
 

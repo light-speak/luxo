@@ -14,6 +14,10 @@ import (
 
 var errResponse = errors.New("invalid or oversized experimental unary HTTP response")
 
+// An untouched committed header is distinct from an uncommitted response.
+// This empty snapshot is read only and is never returned by Header.
+var emptyResponseHeader = http.Header{}
+
 // The compatibility bridge intentionally captures one bounded unary response.
 // It does not implement Hijacker, Flusher, server push or WebSocket Upgrade.
 type response struct {
@@ -58,7 +62,13 @@ func (r *response) release() {
 	r.body = nil
 }
 
-func (r *response) Header() http.Header { return r.header }
+func (r *response) Header() http.Header {
+	if r.header == nil {
+		r.header = make(http.Header)
+	}
+	return r.header
+}
+
 func (r *response) WriteHeader(status int) {
 	if r.status != 0 {
 		return
@@ -68,6 +78,10 @@ func (r *response) WriteHeader(status int) {
 		return
 	}
 	r.status = status
+	if r.header == nil {
+		r.committed = emptyResponseHeader
+		return
+	}
 	r.committed = r.header.Clone()
 }
 
@@ -181,7 +195,7 @@ func (w *controlWriter) encodeResponseHead(r *response) error {
 		size += uint64(len(length) + 32 + 14) // content-length
 	}
 	for name, values := range header {
-		name = strings.ToLower(name)
+		name = lowerResponseHeaderName(name)
 		if name == "content-length" && r.status == http.StatusNoContent {
 			continue
 		}
@@ -208,7 +222,7 @@ func (w *controlWriter) encodeResponseHead(r *response) error {
 		}
 	}
 	for name, values := range header {
-		name = strings.ToLower(name)
+		name = lowerResponseHeaderName(name)
 		if name == "content-length" {
 			continue
 		}
@@ -254,6 +268,35 @@ func (r *response) bodylessContentLength(header http.Header) (string, error) {
 		length = strconv.Itoa(r.headBytes)
 	}
 	return length, nil
+}
+
+func lowerResponseHeaderName(name string) string {
+	switch name {
+	case "Content-Type", "content-type":
+		return "content-type"
+	case "Content-Length", "content-length":
+		return "content-length"
+	case "Date", "date":
+		return "date"
+	default:
+		return lowerOtherResponseHeaderName(name)
+	}
+}
+
+func lowerOtherResponseHeaderName(name string) string {
+	var common string
+	switch len(name) {
+	case len("content-type"):
+		common = "content-type"
+	case len("content-length"):
+		common = "content-length"
+	case len("date"):
+		common = "date"
+	}
+	if common != "" && strings.EqualFold(name, common) {
+		return common
+	}
+	return strings.ToLower(name)
 }
 
 func validResponseHeader(name string, values []string, length string) bool {

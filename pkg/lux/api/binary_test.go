@@ -474,6 +474,120 @@ func TestBinaryDecimalRequestCompactOutput(t *testing.T) {
 	}
 }
 
+func TestBinaryDecimalListPreservesCoefficientAndExponent(t *testing.T) {
+	registry := NewAPIRegistry()
+	registry.Register("amounts", 1)
+	registry.RegisterParams("amounts", []ParamMeta{
+		{Name: "values", Type: "Decimal", FieldID: 1, IsList: true},
+		{Name: "next", Type: "Boolean", FieldID: 2},
+	})
+	texts := []string{
+		"42", "+42", "-42", "0", "-0.000", ".42", "+.42", "-.42", "42.", "01.2300",
+		"999999999999999999", "-99999999999999999", "9999999999999999999",
+		"12345678901234567890.123456789", "1.20e3", "-7.50E-8", ".7E+09", "1e2147483647", "1e-2147483648",
+	}
+	body := codec.AppendVarint([]byte{1, 0, 1}, uint64(len(texts)))
+	for _, text := range texts {
+		body = codec.AppendBytes(body, []byte(text))
+	}
+	body = append(body, 2, 1, 0)
+
+	request, err := registry.ParseBinaryRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(body)
+	values, err := request.ParamDecimalArray("values")
+	if err != nil || len(values) != len(texts) {
+		t.Fatalf("decoded %d values: %v", len(values), err)
+	}
+	for index, text := range texts {
+		want, err := decimal.NewFromString(text)
+		if err != nil {
+			t.Fatalf("invalid test input %q: %v", text, err)
+		}
+		got := values[index]
+		if got.Exponent() != want.Exponent() || got.Coefficient().Cmp(want.Coefficient()) != 0 {
+			t.Fatalf("%q: coefficient %v, exponent %d, want %v, %d",
+				text, got.Coefficient(), got.Exponent(), want.Coefficient(), want.Exponent())
+		}
+	}
+	if next, err := request.ParamBool("next"); err != nil || !next {
+		t.Fatalf("following parameter = %t, %v; want true, nil", next, err)
+	}
+}
+
+func TestBinaryDecimalListPreservesErrorClassification(t *testing.T) {
+	registry := NewAPIRegistry()
+	registry.Register("amounts", 1)
+	registry.RegisterParams("amounts", []ParamMeta{
+		{Name: "values", Type: "Decimal", FieldID: 1, IsList: true},
+	})
+	for _, test := range []struct {
+		name string
+		item []byte
+		want string
+	}{
+		{"empty", []byte{0}, "param values[1]: invalid decimal"},
+		{"sign-only", codec.AppendBytes(nil, []byte("+")), "param values[1]: invalid decimal"},
+		{"point-only", codec.AppendBytes(nil, []byte("-.")), "param values[1]: invalid decimal"},
+		{"two-points", codec.AppendBytes(nil, []byte("1.2.3")), "param values[1]: invalid decimal"},
+		{"whitespace", codec.AppendBytes(nil, []byte(" 42")), "param values[1]: invalid decimal"},
+		{"exponent-overflow", codec.AppendBytes(nil, []byte("1e2147483648")), "param values[1]: invalid decimal"},
+		{"adjusted-exponent-overflow", codec.AppendBytes(nil, []byte("1.0e-2147483648")), "param values[1]: invalid decimal"},
+		{"missing-exponent", codec.AppendBytes(nil, []byte("1e")), "param values[1]: invalid decimal"},
+		{"exponent-sign-only", codec.AppendBytes(nil, []byte("1e+")), "param values[1]: invalid decimal"},
+		{"duplicate-exponent", codec.AppendBytes(nil, []byte("1e2e3")), "param values[1]: invalid decimal"},
+		{"missing-mantissa", codec.AppendBytes(nil, []byte("e3")), "param values[1]: invalid decimal"},
+		{"only-point-mantissa", codec.AppendBytes(nil, []byte("+.e3")), "param values[1]: invalid decimal"},
+		{"valid-unicode", codec.AppendBytes(nil, []byte("４２")), "param values[1]: invalid decimal"},
+		{"invalid-utf8", codec.AppendBytes(nil, []byte{0xc0, 0xaf}), "param values: truncated decimal array"},
+		{"truncated", []byte{2, '4'}, "param values: truncated decimal array"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := codec.AppendBytes([]byte{1, 0, 1, 2}, []byte("42"))
+			body = append(body, test.item...)
+			request, err := registry.ParseBinaryRequest(body)
+			if request != nil || err == nil || err.Error() != test.want {
+				t.Fatalf("request = %v, error = %v; want nil, %q", request, err, test.want)
+			}
+		})
+	}
+}
+
+func FuzzBinaryDecimalListElement(f *testing.F) {
+	for _, seed := range []string{"", "42", "-.42", "1.2.3", "+", "1e-3", "9999999999999999999", "\xff"} {
+		f.Add([]byte(seed))
+	}
+	meta := ParamMeta{Name: "values", Type: "Decimal", IsList: true}
+	f.Fuzz(func(t *testing.T, text []byte) {
+		if len(text) > 256 {
+			t.Skip()
+		}
+		wire := codec.AppendBytes([]byte{1}, text)
+		value, consumed, err := readBinaryListParam(wire, 0, meta)
+		expectedText, n := codec.ReadString(wire, 1)
+		if n == 0 {
+			if value != nil || consumed != 0 || err == nil || err.Error() != "param values: truncated decimal array" {
+				t.Fatalf("expected truncated decimal array for %x, got consumed=%d err=%v", text, consumed, err)
+			}
+			return
+		}
+		expected, parseErr := decimal.NewFromString(expectedText)
+		if parseErr != nil {
+			if value != nil || consumed != 0 || err == nil || err.Error() != "param values[0]: invalid decimal" {
+				t.Fatalf("expected invalid decimal for %q, got consumed=%d err=%v", expectedText, consumed, err)
+			}
+			return
+		}
+		got, ok := value.([]decimal.Decimal)
+		if !ok || len(got) != 1 || consumed != len(wire) || err != nil ||
+			got[0].Exponent() != expected.Exponent() || got[0].Coefficient().Cmp(expected.Coefficient()) != 0 {
+			t.Fatalf("changed Decimal value or extent for %q, consumed=%d err=%v", expectedText, consumed, err)
+		}
+	})
+}
+
 func TestEncodeBinaryRequestPreservesMaskBytesAndBinaryTypes(t *testing.T) {
 	reg := NewAPIRegistry()
 	reg.Register("upload", 7)
