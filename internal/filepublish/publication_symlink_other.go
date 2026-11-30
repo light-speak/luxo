@@ -11,3 +11,7 @@ func publicationPathType(path string) (os.FileMode, error) {
 	}
 	return info.Mode() & (os.ModeDir | os.ModeSymlink), nil
 }
+
+func publicationReadlink(path string) (string, error) {
+	return os.Readlink(path)
+}

@@ -13,7 +13,7 @@ import (
 // Replace writes data beside path and renames the completed file into place.
 // It preserves existing permission bits and follows a destination symbolic link.
 func Replace(path string, data []byte, mode os.FileMode) (err error) {
-	path, err = resolveTarget(path, os.Readlink)
+	path, err = resolveTarget(path, publicationReadlink)
 	if err != nil {
 		return err
 	}
@@ -220,16 +220,4 @@ func resolveTarget(path string, readlink func(string) (string, error)) (string, 
 		return "", err
 	}
 	return "", &os.PathError{Op: "open", Path: original, Err: errors.New("too many symbolic links")}
-}
-
-func linkTarget(path, link string) string {
-	if filepath.IsAbs(link) || filepath.VolumeName(link) != "" {
-		return link
-	}
-	if link != "" && os.IsPathSeparator(link[0]) {
-		return filepath.VolumeName(path) + link
-	}
-	// Keep the kernel's resolution order for parent components in links.
-	dir, _ := filepath.Split(path)
-	return dir + link
 }

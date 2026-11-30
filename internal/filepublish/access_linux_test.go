@@ -6,6 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -137,7 +140,8 @@ func TestPublicationPathTypeMatchesLinuxLstat(t *testing.T) {
 	if err := unix.Mkfifo(fifo, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{regular, directory, link, dangling, fifo, missing, regular + "/", missing + "\x00"} {
+	for _, path := range []string{regular, directory, link, dangling, fifo, missing,
+		filepath.Join(missing, "leaf"), regular + "/", missing + "\x00"} {
 		observed, err := publicationPathType(path)
 		baseline, baselineErr := os.Lstat(path)
 		if baselineErr == nil {
@@ -146,11 +150,84 @@ func TestPublicationPathTypeMatchesLinuxLstat(t *testing.T) {
 			}
 			continue
 		}
+		if runtime.GOOS == "linux" && errors.Is(baselineErr, os.ErrNotExist) {
+			if observed != 0 || err != unix.ENOENT {
+				t.Errorf("missing path %q: mode=%v, error=%v, want bare ENOENT", path, observed, err)
+			}
+			continue
+		}
 		var actual, expected *os.PathError
 		if observed != 0 || !errors.As(err, &actual) || !errors.As(baselineErr, &expected) ||
 			actual.Op != expected.Op || actual.Path != expected.Path || !errors.Is(actual.Err, expected.Err) {
 			t.Errorf("path %q: mode=%v, error=%v, want %v", path, observed, err, baselineErr)
 		}
+	}
+}
+
+func TestReplaceMissingParentKeepsOpenPathError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing-parent", "lock")
+	parent, _ := filepath.Split(path)
+	err := Replace(path, nil, 0644)
+	var pathError *os.PathError
+	if !errors.Is(err, os.ErrNotExist) || !errors.As(err, &pathError) ||
+		pathError.Op != "open" || pathError.Path != parent {
+		t.Fatalf("publication without a parent = %v, want open error on %q", err, parent)
+	}
+}
+
+func TestPublicationReadlinkMatchesLinuxReadlink(t *testing.T) {
+	directory := t.TempDir()
+	regular := filepath.Join(directory, "regular")
+	if err := os.WriteFile(regular, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(directory, "missing")
+	paths := []string{directory, regular, regular + "/", missing, missing + "\x00"}
+	for _, size := range []int{1, 127, 128, 129, 255, 256, 513} {
+		path := filepath.Join(directory, "link-"+strconv.Itoa(size))
+		if err := os.Symlink(strings.Repeat("x", size), path); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	for _, path := range paths {
+		got, err := publicationReadlink(path)
+		want, baselineErr := os.Readlink(path)
+		if got != want {
+			t.Fatalf("readlink %q returned %d bytes, want %d", path, len(got), len(want))
+		}
+		if baselineErr == nil {
+			if err != nil {
+				t.Fatalf("readlink %q = %v", path, err)
+			}
+			continue
+		}
+		var actual, expected *os.PathError
+		if !errors.As(err, &actual) || !errors.As(baselineErr, &expected) ||
+			actual.Op != expected.Op || actual.Path != expected.Path || !errors.Is(actual.Err, expected.Err) {
+			t.Fatalf("readlink %q = %v, want %v", path, err, baselineErr)
+		}
+	}
+}
+
+func TestReplacePreservesSymlinkAtReadlinkBufferBoundary(t *testing.T) {
+	directory := t.TempDir()
+	targetName := strings.Repeat("x", 128)
+	target, link := filepath.Join(directory, targetName), filepath.Join(directory, "link")
+	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetName, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(link, []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != targetName {
+		t.Fatalf("published link = %q, %v, want %q", got, err, targetName)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "new" {
+		t.Fatalf("published target = %q, %v", got, err)
 	}
 }
 

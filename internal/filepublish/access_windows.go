@@ -10,6 +10,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func linkTarget(path, link string) string {
+	if filepath.IsAbs(link) || filepath.VolumeName(link) != "" {
+		return link
+	}
+	if link != "" && os.IsPathSeparator(link[0]) {
+		return filepath.VolumeName(path) + link
+	}
+	// Keep the kernel's resolution order for parent components in links.
+	dir, _ := filepath.Split(path)
+	return dir + link
+}
+
 const windowsAccessInformation = windows.OWNER_SECURITY_INFORMATION | windows.GROUP_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION | windows.LABEL_SECURITY_INFORMATION
 
 type windowsAccess struct {
