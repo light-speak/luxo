@@ -1,0 +1,38 @@
+name: Measure exact atomic Save cost on native Linux
+
+on:
+  push:
+    branches: [diagnostics/atomic-save-linux-cost]
+
+permissions:
+  contents: read
+
+jobs:
+  atomic-save-cost:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-linux-cost'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: off
+      CGO_ENABLED: '0'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run the exact Save pairs and independent fsync attribution
+        run: python3 -I -B scripts/diagnose-atomic-save-linux-cost/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-save-linux-cost-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-linux-cost-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

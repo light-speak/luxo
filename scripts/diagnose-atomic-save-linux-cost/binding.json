@@ -1,0 +1,28 @@
+{
+  "base": "df04239d0cf234fd9d0067ca141bfad056315b33",
+  "baseTree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+  "saveTree": "8a0cd4391cf4b9a40f4cb3f84a91c5134f6373a5",
+  "savePatchSHA256": "f556837bbc7516842a3848cbd9bc9574a57ee44b4deaadb5740224861a0d8dfd",
+  "originalFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
+  "checkedFixtureSHA256": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
+  "publisherSHA256": "4f1f225711cea69b0e67de5e5e7c7eae11d5f437a2c7a4ff91ac60ddbd69e393",
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "historical": {
+    "go": "go1.27.1 darwin/arm64",
+    "base": "92d5aa60af9924978a7a917dc8be02c5b7df8679",
+    "saveTree": "4219204c5ca48f864a3a4be60daa22321b534c5d",
+    "receiptSHA256": "f970641143dbd0c1d21f662dea1285df40f00a9e87b86f3a02195163af82864a",
+    "checkedFixtureSHA256": "f7cdaffac60d303b2669c43e9d42644fcd0332247d3683e48666e6c4859be048",
+    "rawSHA256": "c919a1b6af6d8bfba333d2251be6afbee41615f8c416e092b07fbdb4714ff0dc",
+    "appliesToCurrentGate": false
+  },
+  "sourceQualification": {"run": 46416487745, "job": 141840385560, "artifact": 15377403822}
+}
