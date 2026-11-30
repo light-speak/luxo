@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure first-publication file sync against the exact serial predecessors."""
+"""Measure exact FileInfo enumeration at Gen replace/8 and Compose repeat/1."""
 
 from base64 import b64decode
 from contextlib import ExitStack
@@ -39,16 +39,17 @@ SAVE_SUITES = ("save", "save-fallback")
 FALLBACKS = ("fresh", "live-link", "dangling-link", "reject-directory")
 
 
+FOCUSED_LEAVES = {"gen": ("replace", 8), "compose": ("repeat", 1)}
+
+
 def cases(suite):
-    bench = BENCHMARKS[suite]
-    if suite in ("save", "single-new-file"):
-        return {bench: True}
-    if suite == "save-fallback":
-        return {f"{bench}/{leaf}": True for leaf in FALLBACKS}
-    if suite == "changed":
-        return {f"{bench}/{kind}/{count}": True for kind in ("gen", "compose") for count in (1, 8)}
-    return {f"{bench}/{phase}/{count}": phase not in ADVISORY
-            for count in (1, 8) for phase in PHASES[suite]}
+    phase, count = FOCUSED_LEAVES[suite]
+    return {f"{BENCHMARKS[suite]}/{phase}/{count}": True}
+
+
+def benchmark_filter(suite):
+    phase, count = FOCUSED_LEAVES[suite]
+    return f"^{BENCHMARKS[suite]}$/^{phase}$/^{count}$"
 
 
 def input_bytes(manifest, path):
@@ -105,7 +106,25 @@ def checkout_layer(manifest, scope, resources, work):
     return {scope["baseRole"]: base, "Gen": head}
 
 
+def prepare_regression(source, role, manifest):
+    overlay = manifest["realRegressionOverlay"]
+    patch = b64decode(overlay["patchBase64"], validate=True)
+    require(checksum(patch) == overlay["patchSHA256"], "wrong real regression overlay")
+    if role != "Gen":
+        payload = source.parent / "regression-tests.patch"
+        payload.write_bytes(patch)
+        cmd("git", "apply", "--check", "--whitespace=error-all", payload, cwd=source)
+        cmd("git", "apply", "--whitespace=error-all", payload, cwd=source)
+    require(checksum((source / overlay["path"]).read_bytes()) == overlay["fileSHA256"],
+            "arms do not compile the same real regression source")
+    save(OUT / f"test-overlay-{role}.json", {"productionTreeBeforeOverlay":
+         manifest["candidate"]["tree"] if role == "Gen" else manifest["candidate"]["relativeTo"],
+         "testOverlaySHA256": overlay["patchSHA256"], "fileSHA256": overlay["fileSHA256"],
+         "baselineWorktreeIncludesTestOnlyOverlay": role != "Gen"})
+
+
 def compile_cli(source, role, tools, manifest, suite):
+    prepare_regression(source, role, manifest)
     cli, pg = source / "cmd/luxo", source / "pkg/lux/pg"
     suites = {"single-new-file": ("single-new-file-bench",), "changed": ("changed-outputs",)}
     for fixture in suites.get(suite, ("gen-bench", "compose-bench")):
@@ -132,6 +151,27 @@ replace (
     binary = tools / role
     cmd("go", "test", "-mod=readonly", "-c", "-p=1", "-trimpath", "-o", binary, ".", cwd=cli, env=env)
     return binary
+
+
+def functional_preflight(programs, sources, disk, cpu):
+    replacement = "TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup"
+    directory = "TestGenerationPublicationRejectsDirectoryRecordBeforePruning"
+    evidence = {}
+    for role, binary in programs.items():
+        names = (replacement, directory)
+        pattern = "^(?:" + "|".join(re.escape(name) for name in names) + ")$"
+        arguments = ["-test.run=" + pattern, "-test.bench=^$", "-test.count=1", "-test.cpu=1", "-test.v"]
+        command = ["taskset", "-c", str(cpu), binary, *arguments]
+        proc = subprocess.run(command, cwd=sources[role] / "cmd/luxo",
+                              env={**os.environ, "TMPDIR": str(disk)}, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        (OUT / f"functional-{role}.txt").write_text(proc.stdout)
+        passed = set(re.findall(r"^--- PASS: (\S+) \(", proc.stdout, re.MULTILINE))
+        require(proc.returncode == 0 and passed == set(names) and "--- SKIP:" not in proc.stdout and
+                "PASS" in proc.stdout.splitlines(), f"real directory regression failed or skipped for {role}")
+        evidence[role] = {"tests": names, "command": [str(value) for value in command],
+                          "exit": proc.returncode, "binarySHA256": checksum(binary.read_bytes())}
+    save(OUT / "functional.json", evidence)
 
 
 def parse_output(raw, suite, iterations):
@@ -161,7 +201,7 @@ def parse_output(raw, suite, iterations):
 
 def measure(role, suite, binary, source, disk, cpu, output):
     iterations = 100 if suite in SAVE_SUITES else 3
-    arguments = ["-test.run=^$", f"-test.bench=^{BENCHMARKS[suite]}$", f"-test.benchtime={iterations}x",
+    arguments = ["-test.run=^$", f"-test.bench={benchmark_filter(suite)}", f"-test.benchtime={iterations}x",
                  "-test.count=1", "-test.cpu=1", "-test.benchmem"]
     directory = source if suite in SAVE_SUITES else source / "cmd/luxo"
     proc = subprocess.run(["taskset", "-c", str(cpu), binary, *arguments], cwd=directory,
@@ -224,6 +264,7 @@ def evaluate(suite, scope, tools, programs, sources, disk, cpu, mount):
 
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
+    require(checksum(Path(__file__).read_bytes()) == manifest["diagnosticRunnerSHA256"], "wrong exact diagnostic runner")
     suite = os.environ["ATOMIC_TIMING_SUITE"]
     scope_name = os.environ["ATOMIC_TIMING_COMPARISON"]
     scope = manifest["comparisonScopes"][scope_name]
@@ -279,6 +320,7 @@ def run():
         digests = {role: checksum(binary.read_bytes()) for role, binary in programs.items()}
         require(len(set(digests.values())) == 2, "expected distinct exact-arms benchmark binaries")
         save(OUT / "binary-sha256.json", digests)
+        functional_preflight(programs, sources, disk, cpu)
         code = evaluate(suite, scope_name, tools, programs, sources, disk, cpu, mount)
         require(digests == {role: checksum(binary.read_bytes()) for role, binary in programs.items()},
                 "benchmark binaries changed during measurement")

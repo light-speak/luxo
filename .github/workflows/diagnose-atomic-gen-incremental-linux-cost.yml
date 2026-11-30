@@ -1,23 +1,23 @@
-name: Measure bounded sync for first atomic publication
+name: Measure FileInfo enumeration in atomic Gen and Compose
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-final-linux-cost]
+    branches: [diagnostics/atomic-gen-readdir-linux-cost]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-final-linux-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-readdir-linux-cost'
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        comparison: [rooted, stage-name]
-        suite: [gen, compose, single-new-file, changed]
+        comparison: [stage-name]
+        suite: [gen, compose]
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-final-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-readdir-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
