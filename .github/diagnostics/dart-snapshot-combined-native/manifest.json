@@ -4,9 +4,9 @@
   "checkoutDartTree": "608cc9d6e55b5e61e16060a6c1cf581b746c0ea3",
   "checkoutReleaseWorkflowBlob": "83c7624ccfc92a8a92146d49e926b1c2fa2e88db",
   "orthogonalOldBase": "1c5d134313eb028b16e212b09fb36e5e13bf22fc",
-  "canonicalCandidate": "676fa929e50089c81bd7121fceead93e63d6d2b5",
-  "candidateIndex": "676fa929e50089c81bd7121fceead93e63d6d2b5",
-  "dartTree": "f12e609adea8b9bc45031aa9d925d26cd3aace8e",
+  "canonicalCandidate": "39f5bb33c567eba6ca65ab46ec0f0850286afe8b",
+  "candidateIndex": "39f5bb33c567eba6ca65ab46ec0f0850286afe8b",
+  "dartTree": "7e3b4fb24f9846f2676057a138d32f3bbefae15f",
   "candidatePatchSHA256": "eaa0247a56bda0c688fd2f33835076f3b19f7e4786f04fcd60300baaa67122e1",
   "sourcePaths": [
     "packages/dart/bin/build.dart",
@@ -29,7 +29,7 @@
     "packages/dart/lib/src/builder/selection_build.dart": "2e738c2d7f25c1642019b885c90dbc36480cc573c0a4d85184d1fc517d218979",
     "packages/dart/lib/src/builder/snapshot_directory.dart": "24d1bd7d3cb6af9ab3db5be01d9dac6908dd779739877efe785f1591fe71989a",
     "packages/dart/lib/src/builder/snapshot_names.dart": "6b9f65dc3ef64db6739394a6ef5e61b8bb8321bf5f0f6d390879f274cffd8ba4",
-    "packages/dart/lib/src/builder/snapshot_posix.dart": "02c61f8247bd4c6e699e8937591c2f6e8b2f4f2d7728f70d005eaf6bddec6d4d",
+    "packages/dart/lib/src/builder/snapshot_posix.dart": "04708c82369ab388cecab8ecc3c7b152eae80d6036dc527fadaf8f69568bfc1a",
     "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365",
     "packages/dart/lib/src/builder/snapshot_windows.dart": "684d1be29a134952db9c5794af39c1d3cae78aa47279c93a88d8fa64f27a785d",
     "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
@@ -2560,5 +2560,62 @@
       350
     ],
     "otherPositionsProjectedByVerifiedEqualSource": true
+  },
+  "posixDescriptor": {
+    "windowsTree": "676fa929e50089c81bd7121fceead93e63d6d2b5",
+    "windowsDartTree": "f12e609adea8b9bc45031aa9d925d26cd3aace8e",
+    "sourcePath": "packages/dart/lib/src/builder/snapshot_posix.dart",
+    "beforeSHA256": "02c61f8247bd4c6e699e8937591c2f6e8b2f4f2d7728f70d005eaf6bddec6d4d",
+    "afterSHA256": "04708c82369ab388cecab8ecc3c7b152eae80d6036dc527fadaf8f69568bfc1a",
+    "patchSHA256": "0b5dd10c50f00117066c09d6a494d7c28a714e4471d678bba5fdc5ee4a005fe5",
+    "patchTransportSHA256": "edede2c29cd304b2b668292194fb4d15263518ffa14c07609c919fc1fb4fdaa1",
+    "adoptionPositions": {
+      "openDirectoryDescriptor": {
+        "line": 499,
+        "source": "readable = _openDirectoryDescriptor(name, errno, path);"
+      },
+      "transferOwnershipToDirectoryStream": {
+        "line": 503,
+        "source": "final stream = _snapshotOpenDirectoryStream(readable);"
+      },
+      "readDirectoryStream": {
+        "line": 514,
+        "source": "final entry = _snapshotReadDirectoryStream(stream);"
+      },
+      "validateNativeName": {
+        "line": 531,
+        "source": "validateSnapshotComponent(value, windows: Platform.isWindows);"
+      },
+      "closeDirectoryStream": {
+        "line": 535,
+        "source": "if (_snapshotCloseDirectoryStream(stream) != 0) {"
+      }
+    },
+    "darwinRepeatedClose": {
+      "name": "POSIX close retires nested files and preserves a staged link target",
+      "sourceSHA256": "19e0ab7015baae0dfeb3d2955d7a98b9fb036313b8b6fbf3bc3a3a43bd956792"
+    }
+  },
+  "priorWindowsFixedNative": {
+    "run": 46350126363,
+    "attempt": 1,
+    "head": "66e928a2e0310f74244b92c74430956f2dbea65c",
+    "artifactBindings": {
+      "windows_x64": {
+        "artifact": 15346057643,
+        "digest": "sha256:534b0afb54f237af09331ae71806592b8d065aa50560b24d19cb293be43d94c7",
+        "tests": 88
+      },
+      "macos_arm64": {
+        "artifact": 15346505823,
+        "digest": "sha256:9a8a04baa86feb3a21b70cd3aecb07fa578eeb12b2f5d092005184bb5a3c2bee",
+        "tests": 28
+      },
+      "linux_x64": {
+        "artifact": 15345489502,
+        "digest": "sha256:8f08b9c43427a60624b090e4455de95438003f50a9f3ce5e7975108f6dfd0dfb",
+        "tests": 28
+      }
+    }
   }
 }

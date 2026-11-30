@@ -126,6 +126,29 @@ def verify_coverage(reports, minimum, added):
                    for field, counts in groups.items()} for name, groups in merged.items()}
 
 
+def bind_posix_descriptor(checkout, runtime, git, env, manifest, windows_tree):
+    descriptor = manifest["posixDescriptor"]
+    require(windows_tree == descriptor["windowsTree"], "wrong Windows-fixed intermediate tree")
+    require(execute(git + ["rev-parse", windows_tree + ":packages/dart"], checkout, env)
+            == descriptor["windowsDartTree"], "wrong Windows-fixed intermediate Dart tree")
+    source = checkout / descriptor["sourcePath"]
+    require(digest(source.read_bytes()) == descriptor["beforeSHA256"], "wrong POSIX descriptor input")
+    encoded = (INPUTS / "posix-descriptor.patch.b64").read_bytes()
+    require(digest(encoded) == descriptor["patchTransportSHA256"], "encoded POSIX descriptor overlay changed")
+    overlay = b64decode(b"".join(encoded.split()), validate=True)
+    require(digest(overlay) == descriptor["patchSHA256"], "POSIX descriptor overlay changed")
+    patch = runtime / "posix-descriptor.patch"
+    with patch.open("xb") as transport:
+        transport.write(overlay)
+    execute(git + ["apply", "--check", "--index", str(patch)], checkout, env)
+    execute(git + ["apply", "--index", str(patch)], checkout, env)
+    tree = execute(git + ["write-tree"], checkout, env)
+    require(execute(git + ["diff", "--no-renames", "--name-only", windows_tree, tree], checkout, env).splitlines()
+            == [descriptor["sourcePath"]], "POSIX descriptor overlay moved outside the reviewed file")
+    require(digest(source.read_bytes()) == descriptor["afterSHA256"], "wrong applied POSIX descriptor source")
+    return tree
+
+
 def bind_checkout(checkout, runtime, git, env, manifest):
     patch = runtime / "source.patch"
     encoded = (INPUTS / "source.patch.b64").read_bytes()
@@ -160,7 +183,8 @@ def bind_checkout(checkout, runtime, git, env, manifest):
     execute(git + ["apply", "--index", str(overlay)], checkout, env)
     require(execute(git + ["diff", "--cached", "--name-only"], checkout, env).splitlines()
             == manifest["sourcePaths"], "overlay left the pinned source scope")
-    tree = execute(git + ["write-tree"], checkout, env)
+    windows_tree = execute(git + ["write-tree"], checkout, env)
+    tree = bind_posix_descriptor(checkout, runtime, git, env, manifest, windows_tree)
     require(tree == manifest["candidateIndex"], "unexpected candidate index")
     require(execute(git + ["rev-parse", tree + ":packages/dart"], checkout, env) == manifest["dartTree"],
             "unexpected candidate Dart tree")
@@ -235,6 +259,8 @@ def main():
         "rawCoverageSHA256": {name: digest(data) for name, data in raw.items()}, "physicalCoverage": verified,
         "priorNativeRelease": manifest["priorNativeRelease"], "priorHardLink": manifest["priorHardLink"],
         "priorNativeH": manifest["priorNativeH"],
+        "sourcePosixDescriptor": manifest["posixDescriptor"],
+        "priorWindowsFixedNative": manifest["priorWindowsFixedNative"],
         "temporaryCacheRemoved": True,
     }
     (evidence / "receipt.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

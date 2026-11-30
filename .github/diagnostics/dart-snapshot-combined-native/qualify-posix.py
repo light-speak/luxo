@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+from urllib.parse import unquote, urljoin, urlsplit
 
 INPUTS = Path(__file__).resolve().parent
 HARNESS = runpy.run_path(str(INPUTS / "qualify.py"))
@@ -105,6 +106,30 @@ def split_device(dart, package, env, evidence, scope):
     return result | {"ownedMountRemoved": True}
 
 
+def descriptor_adoption(package, report, descriptor):
+    config = package / ".dart_tool/package_config.json"
+    packages = json.loads(config.read_bytes())["packages"]
+    local = [item for item in packages if item["name"] == "luxo_client"]
+    require(len(local) == 1 and local[0]["packageUri"] == "lib/", "wrong Dart package resolution")
+    root = urlsplit(urljoin(config.as_uri(), local[0]["rootUri"]))
+    require(root.scheme == "file" and not (root.netloc or root.query or root.fragment)
+            and Path(unquote(root.path)).resolve(strict=True) == package, "Dart VM used another package")
+    relative = Path(descriptor["sourcePath"]).relative_to("packages/dart")
+    source = package / relative
+    require(source.resolve(strict=True) == source and digest(source.read_bytes()) == descriptor["afterSHA256"],
+            "wrong physical POSIX descriptor source")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    coverage = scan_coverage([report], {source.name})[source.name]["hits"]
+    hits = {}
+    for operation, point in descriptor["adoptionPositions"].items():
+        line = point["line"]
+        require(lines[line - 1].strip() == point["source"] and coverage.get(line, 0) > 0,
+                f"native directory enumeration did not reach {operation}: {line}")
+        hits[operation] = {"line": line, "count": coverage[line]}
+    return {"sourcePath": descriptor["sourcePath"], "sourceSHA256": descriptor["afterSHA256"],
+            "packageBoundToCheckout": True, "physicalHits": hits}
+
+
 def main():
     system = platform.system()
     architecture = platform.machine()
@@ -135,8 +160,16 @@ def main():
         record([dart, "pub", "get", "--enforce-lockfile"], package, env, evidence, "locked-pub-get", 180)
         require(digest((package / "pubspec.lock").read_bytes()) == manifest["lockSHA256"], "Dart lock changed")
         record([dart, "analyze", "--fatal-infos"], package, env, evidence, "analyze", 180)
-        tests, _ = native_tests(dart, package, env, evidence, "posix-release", scope["names"])
+        tests, release_raw = native_tests(dart, package, env, evidence, "posix-release", scope["names"])
         require(tests["namesSHA256"] == scope["namesSHA256"], "test names differ from the source manifest")
+        descriptor = manifest["posixDescriptor"]
+        adoption = {"release": descriptor_adoption(package, release_raw, descriptor)}
+        if system == "Darwin":
+            repeat = descriptor["darwinRepeatedClose"]
+            require(repeat["name"] in scope["names"] and digest((package / TEST_FILE).read_bytes()) == repeat["sourceSHA256"],
+                    "wrong Darwin repeated-close fixture")
+            repeated, repeated_raw = native_tests(dart, package, env, evidence, "posix-repeated-close", [repeat["name"]])
+            adoption["darwinRepeatedClose"] = repeated | descriptor_adoption(package, repeated_raw, descriptor)
         split = split_device(dart, package, env, evidence, scope) if system == "Linux" else None
         source_bytes(checkout, manifest)
         require(execute(git + ["write-tree"], checkout, env) == index
@@ -157,7 +190,9 @@ def main():
               "platform": platform.platform(), "run": os.environ["GITHUB_RUN_ID"],
               "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "diagnostic": os.environ["GITHUB_SHA"],
               "manifestSHA256": digest((INPUTS / "manifest.json").read_bytes()), "posix": tests,
-              "splitDevice": split, "skipped": 0, "temporaryCacheRemoved": not runtime.exists() and not dart_tool.exists()}
+              "splitDevice": split, "posixDescriptorAdoption": adoption,
+              "priorWindowsFixedNative": manifest["priorWindowsFixedNative"],
+              "skipped": 0, "temporaryCacheRemoved": not runtime.exists() and not dart_tool.exists()}
     require(result["temporaryCacheRemoved"], "native cache cleanup failed")
     (evidence / "receipt.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result), flush=True)
