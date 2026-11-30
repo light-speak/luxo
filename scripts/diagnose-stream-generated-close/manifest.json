@@ -9,31 +9,17 @@
     }
   },
   "candidate": {
-    "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
+    "tree": "f6b858ce8da923af7392ad9fb551fbb0d08006d2",
     "paths": [
       "internal/streamrelease/release.go",
       "internal/streamrelease/release_test.go",
-      "pkg/codegen/auth_subject_integration_test.go",
-      "pkg/codegen/compile_default_test.go",
-      "pkg/codegen/entry.go",
-      "pkg/codegen/entry_test.go",
-      "pkg/codegen/stream_lifecycle_test.go",
-      "pkg/codegen/stream_params_test.go",
-      "pkg/codegen/stream_visibility_test.go",
-      "pkg/lux/api/router.go",
-      "pkg/lux/api/stream.go",
       "pkg/lux/api/stream_forward_test.go",
       "pkg/lux/api/stream_prepare.go",
-      "pkg/lux/api/websocket.go",
-      "pkg/lux/api/websocket_subscriptions.go",
-      "pkg/lux/api/websocket_subscriptions_test.go",
       "pkg/lux/rpc/client.go",
-      "pkg/lux/rpc/stream_termination_test.go",
-      "tests/sdk-interop/deployment.go.txt",
-      "tests/sdk-interop/main_test.go"
+      "pkg/lux/rpc/public_boundary_test.go"
     ],
-    "patchSHA256": "d52fd097a42fb7ac5b122b5da83baabb77d9f094767137952ebc730c70409873",
-    "compressedSHA256": "129ba98a6ded7eff0859bf89b6de5113ec1b34a0c1e07d4552544bdcf50beffa"
+    "patchSHA256": "9a883d999287360e39b1c48830e01940c18362ebe09af97e0fc9881e0085c9ab",
+    "compressedSHA256": "72b002c1216c8d12b249ec871585ad8ca89168b49a03d8550d8683736c14d9c7"
   },
   "fixtureBlobs": {
     "pkg/lux/api/stream_prepare_bench_test.go": "dbf3cc14ad35c56dbcf60c8356545de8f21b630e",
@@ -43,7 +29,7 @@
   },
   "cases": {
     "close": {
-      "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
+      "tree": "f6b858ce8da923af7392ad9fb551fbb0d08006d2",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -56,7 +42,7 @@
         "BenchmarkGeneratedGatewayTCPDisconnect/Owned=1-2",
         "BenchmarkGeneratedGatewayTCPDisconnect/Owned=24-2"
       ],
-      "hot": "BenchmarkGeneratedGatewayTCPDisconnect|generatedGatewayClose|rpcStreamProxy|relayRPCStream|Subscription.*Close|connectionSubscriptions.*close|releaseStreamSource|invokeStreamSourceRelease",
+      "hot": "BenchmarkGeneratedGatewayTCPDisconnect|generatedGatewayClose|rpcStreamProxy|relayRPCStream|Subscription.*Close|connectionSubscriptions.*close|releaseStreamSource|invokeStreamSourceRelease|Subscription.*closeManaged|forwardedSubscription.*StreamReleaseCallback",
       "quality": {
         "pkg/lux/api": [
           "TestConnectionSubscriptionsCloseReleasesBeforeCancel",
@@ -187,6 +173,63 @@
         }
       ],
       "strictVerdict": null
+    },
+    "currentCorrectness": {
+      "run": 46515804909,
+      "attempt": 1,
+      "head": "e696cf029cf348eae2343dfc14d95d6cc17d22cc",
+      "artifact": 15426141180,
+      "artifactSHA256": "sha256:235c2555ba90654fb688e39953df9fae4b8c3c6037e4105764a92727523ea7ae",
+      "c3Tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
+      "c3RegressionOnlyTree": "316473c712cc3ded36a6c105dd5abf856b7c4ae7",
+      "c4Tree": "f6b858ce8da923af7392ad9fb551fbb0d08006d2",
+      "expectedRed": "TestManagedForwardedWebSocketStopsConnectionCallback",
+      "redAssertion": "managed release did not stop the redundant callback before cancellation",
+      "passedTotals": {
+        "c3": 28,
+        "c4": 29
+      },
+      "go": "go1.27.4 linux/amd64 CGO_ENABLED=1 GOAMD64=v1",
+      "previousRejectedFixture": {
+        "run": 46513373541,
+        "artifact": 15425466138,
+        "sha256": "1f446f05842e480b2655ec8519e2d8936cc812648d000255aa64da790003167a",
+        "source": "Public test timed out waiting on pool wake without registered waiter. Pool.signal intentionally skips idle wake."
+      }
+    },
+    "c3TimedFailure": {
+      "run": 46498903267,
+      "attempt": 1,
+      "head": "3e1454c04628e1fb4974de33f0138d68410d8848",
+      "candidateTree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
+      "matchedSlot": 6,
+      "artifact": 15419621291,
+      "artifactSHA256": "6d2faece182753958f8c0ebd83f35acd67b47fb14695b8cbe4e23e723a38989e",
+      "summaryArtifact": 15418521531,
+      "summarySHA256": "6a39e9033588bf53b672a0fa4e5d744791dbcf92aa921f9d8089887411548a98",
+      "leaf": "BenchmarkGeneratedGatewayTCPDisconnect/Owned=24-2",
+      "metric": "B/op",
+      "primaryDelta": 58,
+      "confirmationDelta": 84,
+      "sameSideControlsPassed": true,
+      "conclusion": "failure"
+    },
+    "c3SetupProfile": {
+      "run": 46504665767,
+      "attempt": 2,
+      "head": "c5c2d620e33627a69c8b6ef18905baca8ae2ec69",
+      "candidateTree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
+      "summaryArtifact": 15421234461,
+      "summarySHA256": "31368fb813a980ff19278b143fe6e1ad5a3cc19a39fc2d65ab6c8b8d47a17dcd",
+      "artifact": 15421311596,
+      "artifactSHA256": "82f92f239c391faaea82b9822a8406e8c65cee44c7ee16a42917259b4ad7c30d",
+      "setupDeltasPerSubscriptionBytes": {
+        "generatedRunClosure": 48,
+        "forwardedReleaseMethodClosure": 16
+      },
+      "wholeProcessProfileOnly": true,
+      "excludedByTimedFixture": true,
+      "eligibleToOffsetTimedRegression": false
     }
   },
   "diagnosticFixtures": {
@@ -200,7 +243,8 @@
     "officialMergeBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
     "exactMainBase": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
     "exactCurrentSyntheticTree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
-    "exactTypedTree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280"
+    "exactTypedTree": "f6b858ce8da923af7392ad9fb551fbb0d08006d2",
+    "writerOwnedC3Tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280"
   },
   "generatedProxy": {
     "source": "pkg/codegen/entry.go",
@@ -347,50 +391,7 @@
     "isolatedProcesses": 122,
     "strictVerdict": "failed"
   },
-  "roleBindings": {
-    "base": {
-      "product": "A",
-      "tree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
-      "gatewayFixtureSHA256": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
-      "generatedProxy": {
-        "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
-        "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4"
-      }
-    },
-    "candidate": {
-      "product": "C3",
-      "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
-      "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
-      "generatedProxy": {
-        "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
-        "sha256": "64f6bfce9307cd0a38cbea286fa0b6c799aa20dc2e2d3e6c1c7354970f839ef6"
-      }
-    }
-  },
   "candidateOnlyDependency": "github.com/light-speak/luxo/internal/streamrelease\tgithub.com/light-speak/luxo\t\trelease.go",
-  "comparison": {
-    "kind": "AC",
-    "semanticArms": {
-      "A": "A",
-      "H": "C3"
-    },
-    "releaseAcceptance": false,
-    "previousCandidate": {
-      "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
-      "comparisons": [
-        {
-          "kind": "AC",
-          "run": 46480635072,
-          "head": "44fb097e8a3ea23961d48efd88fb36d0176bda79"
-        },
-        {
-          "kind": "HC",
-          "run": 46477835344,
-          "head": "2ce3e15b279c3286b682de88a47828c2243ab992"
-        }
-      ]
-    }
-  },
   "candidateIntermediate": {
     "tree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
     "paths": [
@@ -401,5 +402,96 @@
     ],
     "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e",
     "compressedSHA256": "3317def6fe64d2f98763223abbeffe1228b9d439be31da1c646fbdad4d329fcc"
+  },
+  "candidateTyped": {
+    "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
+    "paths": [
+      "internal/streamrelease/release.go",
+      "internal/streamrelease/release_test.go",
+      "pkg/codegen/auth_subject_integration_test.go",
+      "pkg/codegen/compile_default_test.go",
+      "pkg/codegen/entry.go",
+      "pkg/codegen/entry_test.go",
+      "pkg/codegen/stream_lifecycle_test.go",
+      "pkg/codegen/stream_params_test.go",
+      "pkg/codegen/stream_visibility_test.go",
+      "pkg/lux/api/router.go",
+      "pkg/lux/api/stream.go",
+      "pkg/lux/api/stream_forward_test.go",
+      "pkg/lux/api/stream_prepare.go",
+      "pkg/lux/api/websocket.go",
+      "pkg/lux/api/websocket_subscriptions.go",
+      "pkg/lux/api/websocket_subscriptions_test.go",
+      "pkg/lux/rpc/client.go",
+      "pkg/lux/rpc/stream_termination_test.go",
+      "tests/sdk-interop/deployment.go.txt",
+      "tests/sdk-interop/main_test.go"
+    ],
+    "patchSHA256": "d52fd097a42fb7ac5b122b5da83baabb77d9f094767137952ebc730c70409873",
+    "compressedSHA256": "129ba98a6ded7eff0859bf89b6de5113ec1b34a0c1e07d4552544bdcf50beffa"
+  },
+  "comparisons": {
+    "AC4": {
+      "kind": "AC",
+      "semanticArms": {
+        "A": "A",
+        "H": "C4"
+      },
+      "roles": {
+        "base": {
+          "product": "A",
+          "tree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+          "gatewayFixtureSHA256": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
+          "generatedProxy": {
+            "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
+            "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4"
+          }
+        },
+        "candidate": {
+          "product": "C4",
+          "tree": "f6b858ce8da923af7392ad9fb551fbb0d08006d2",
+          "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
+          "generatedProxy": {
+            "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
+            "sha256": "64f6bfce9307cd0a38cbea286fa0b6c799aa20dc2e2d3e6c1c7354970f839ef6"
+          }
+        }
+      },
+      "releaseAcceptance": false
+    },
+    "HC4": {
+      "kind": "HC",
+      "semanticArms": {
+        "A": "H",
+        "H": "C4"
+      },
+      "roles": {
+        "base": {
+          "product": "H",
+          "tree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
+          "gatewayFixtureSHA256": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
+          "generatedProxy": {
+            "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
+            "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4"
+          }
+        },
+        "candidate": {
+          "product": "C4",
+          "tree": "f6b858ce8da923af7392ad9fb551fbb0d08006d2",
+          "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
+          "generatedProxy": {
+            "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
+            "sha256": "64f6bfce9307cd0a38cbea286fa0b6c799aa20dc2e2d3e6c1c7354970f839ef6"
+          }
+        }
+      },
+      "releaseAcceptance": false
+    }
+  },
+  "measurementBoundary": {
+    "setup": "open and confirm all owned streams before StartTimer",
+    "measured": "ordinary WebSocket client CloseNow until the HTTP handler returns",
+    "postcondition": "verify remote producer exits and empty gateway registrations after StopTimer",
+    "protocol": "same-side forward/reverse controls and matched cross blocks stay unchanged; each comparison is independently gated"
   }
 }
