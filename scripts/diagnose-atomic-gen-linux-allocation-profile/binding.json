@@ -1,0 +1,182 @@
+{
+  "product": {
+    "mainBase": "223bc3e108c5ae6127e9314a1f0190f22794589e",
+    "mainTree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+    "defaultCandidateTree": "f516753716c8d86063c42b5649afac25400948c5",
+    "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
+  },
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "inputsSHA256": {
+    "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "gen-bench.go.txt": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+    "compose-bench.go.txt": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+    "fstat-223bc3e.patch.gz": "793860bea41fed710a19d97a008caa89db16ab371c165734ca8cbac2c09eec65"
+  },
+  "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
+  "profileRunnerSHA256": "2c23f6cb04671a30f85992f3ae56480e522d7d0abc1f13d105ff90de7670d846",
+  "event": {
+    "repository": "light-speak/luxo",
+    "ref": "refs/heads/diagnostics/atomic-gen-linux-allocation-profile",
+    "parent": "099f30a7dfc7cd024cde84e26e49bc96f3a99be8",
+    "event": "push"
+  },
+  "sourceArms": {
+    "main": {
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "tree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+      "paths": []
+    },
+    "fstat": {
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "tree": "f516753716c8d86063c42b5649afac25400948c5",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "bundle": "fstat-223bc3e.patch.gz",
+      "patchSHA256": "65b521b8dbc968050438d457ba0c72f68828286d5248ed8d0531be90c2629881"
+    }
+  },
+  "comparisonScopes": {
+    "release": {
+      "baseRole": "Main",
+      "baseArm": "main",
+      "candidateArm": "fstat",
+      "baseTree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+      "suites": [
+        "gen",
+        "compose"
+      ],
+      "equivalentAllLeaves": false
+    }
+  },
+  "caseProfiles": {
+    "short": {
+      "suites": [
+        "gen",
+        "compose"
+      ],
+      "cases": {
+        "gen": [
+          "BenchmarkCLIGenerationPublicationAudit/replace/8"
+        ],
+        "compose": [
+          "BenchmarkCLIComposePublicationAudit/repeat/1"
+        ]
+      }
+    }
+  },
+  "profileProtocol": {
+    "purpose": "allocation attribution only, no timing or release acceptance",
+    "processes": 4,
+    "iterationsPerProcess": 1,
+    "memProfileRate": 1,
+    "profstackdepth": 256,
+    "boundary": "Standard process-lifetime allocation profile, including fixture setup, one untimed production priming call, one selected B.Loop command, assertions and teardown. Root-focused views still include priming plus target; no per-op normalization or timed-only claim.",
+    "cases": {
+      "gen": {
+        "benchmark": "BenchmarkCLIGenerationPublicationAudit/replace/8",
+        "rootRegex": "runGen$"
+      },
+      "compose": {
+        "benchmark": "BenchmarkCLIComposePublicationAudit/repeat/1",
+        "rootRegex": "runDeployCompose(Context)?$"
+      }
+    },
+    "noTimingInference": true,
+    "noNormalization": true,
+    "sourceInstrumentation": false,
+    "metrics": [
+      "alloc_objects",
+      "alloc_space"
+    ],
+    "profileByteLimit": 16777216,
+    "toolBuild": {
+      "package": "cmd/pprof",
+      "toolchain": "same go1.27.4 SDK",
+      "outsideProfileProcesses": true,
+      "externalDependencyInstall": false
+    }
+  },
+  "fixtureCallSites": {
+    "gen": {
+      "originalFixtureSHA256": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+      "setupProductionCallLines": [
+        31
+      ],
+      "loopProductionCallLines": [
+        41
+      ],
+      "untimedPrimingInvocations": 1,
+      "selectedLoopInvocations": 1,
+      "knownProductionInvocationsPerProcess": 2,
+      "helperAndAssertionsIncludedInWholeProfile": true,
+      "rootFocusStillIncludesUntimedPriming": true
+    },
+    "compose": {
+      "originalFixtureSHA256": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+      "setupProductionCallLines": [
+        50
+      ],
+      "loopProductionCallLines": [
+        65
+      ],
+      "untimedPrimingInvocations": 1,
+      "selectedLoopInvocations": 1,
+      "knownProductionInvocationsPerProcess": 2,
+      "helperAndAssertionsIncludedInWholeProfile": true,
+      "rootFocusStillIncludesUntimedPriming": true
+    }
+  },
+  "priorNativeQualification": {
+    "run": 46532261909,
+    "head": "099f30a7dfc7cd024cde84e26e49bc96f3a99be8",
+    "functionalArtifactID": 15433296546,
+    "functionalArtifactSHA256": "58bbdb77be1da7b9b78c4e6d99ba68d2f98ccfb583d8b26b3d7a34025034b756",
+    "productFinalTree": "f516753716c8d86063c42b5649afac25400948c5",
+    "unitPassed": 276,
+    "unitRequired": 15,
+    "cliRequiredPassed": 19,
+    "notReexecutedHere": true
+  },
+  "oldCostEvidenceUnchanged": {
+    "run": 46532261909,
+    "strictScopesNotReplaced": true,
+    "approvedCostsApplied": false
+  }
+}

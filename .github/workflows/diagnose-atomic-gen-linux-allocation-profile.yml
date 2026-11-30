@@ -1,0 +1,42 @@
+name: Attribute Gen allocations on exact main223 and Fstat
+
+on:
+  push:
+    branches: [diagnostics/atomic-gen-linux-allocation-profile]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  allocation-profile:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-linux-allocation-profile'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: off
+      CGO_ENABLED: '0'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+      ATOMIC_TIMING_PROFILE: short
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Capture four diagnostic allocation profiles
+        env:
+          TMPDIR: ${{ github.workspace }}/.tmp
+        run: python3 -I -B scripts/diagnose-atomic-gen-linux-allocation-profile/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-gen-linux-allocation-profile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-gen-linux-allocation-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
