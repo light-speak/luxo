@@ -1,0 +1,42 @@
+{
+  "diagnosticParent": "fd75aaf2e16ba672390d4fe422efc7f7bdc0837b",
+  "ref": "refs/heads/diagnostics/atomic-gen-install-phases",
+  "main": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
+  "mainTree": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
+  "moduleBlobs": [
+    "32172e8fd78ad651f2f87157e46ae8b947195422",
+    "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+  ],
+  "patches": {
+    "save": {
+      "before": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
+      "after": "011a15b8da0a32a4637a68be69faa8f981e10326",
+      "bundle": "save.patch.gz",
+      "sha256": "7962ae40b23cf9390d56c2783057a94bf186c6557d520eeb23d0866d51b0c35e",
+      "bundleSHA256": "4150c63ec08530c500aabfd23bc359bf26c37d5e9580406ba7bfc7571fb27ac3"
+    },
+    "old-gen": {
+      "before": "011a15b8da0a32a4637a68be69faa8f981e10326",
+      "after": "168d23933872e16809e08fa510b3a1d1f2c6b24d",
+      "bundle": "old-gen.patch.gz",
+      "sha256": "cb5540080c5280d2d28501540040e43b1e0baa65f682470735903c9cc573dadf",
+      "bundleSHA256": "759cc77f9dd97025db5daa77e50b5630ffa1178d6693e87504569e6bcf307806"
+    },
+    "install-first": {
+      "before": "168d23933872e16809e08fa510b3a1d1f2c6b24d",
+      "after": "5d1687dcd22bd9584163e861a83d396b810d97a1",
+      "bundle": "install-first.patch.gz",
+      "sha256": "963faca59b74334b8b169ca8170211c3f1c0bb728cb51dca981c60ecd2567b63",
+      "bundleSHA256": "f2356c0cd5277b2314897369fbc3e4fcc1b660cd44306eb803c4343b84049e8e"
+    }
+  },
+  "frozenFixtureAndProbeInputs": {
+    "scripts/diagnose-atomic-gen-incremental-linux-cost/gen-bench.go.txt": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+    "scripts/diagnose-atomic-gen-incremental-linux-cost/compose-bench.go.txt": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+    "scripts/diagnose-atomic-gen-install-phases/prepare-publication-phases.py": "02fc808d92d7356f26a56782eb1224265e19e3465921cb3663b6bf36d7c8821f",
+    "scripts/diagnose-atomic-gen-install-phases/publication-phase.go.txt": "a90eed22b019750b36e4f83ce3c7d3694339190ae3464e1f365b74a5f06ca071",
+    "scripts/diagnose-atomic-gen-install-phases/run-publication-phases.py": "24b37ce597cf27fe0de3019c901c2223a859fcaa13a23ec19c98bbd57c40da91"
+  },
+  "diagnosticEvidenceOnly": true,
+  "strictTimingDiagnosticUsed": false
+}

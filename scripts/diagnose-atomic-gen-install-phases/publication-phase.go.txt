@@ -1,0 +1,55 @@
+// Package publicationphaseprobe supports isolated CLI phase diagnosis.
+package publicationphaseprobe
+
+import (
+	"encoding/json"
+	"os"
+	"sync"
+	"time"
+)
+
+type phase struct {
+	Count int   `json:"count"`
+	NS    int64 `json:"inclusiveNs"`
+}
+
+var mu sync.Mutex
+var totals = make(map[string]phase)
+
+func Reset() {
+	mu.Lock()
+	clear(totals)
+	mu.Unlock()
+}
+
+func Begin(name string) func() {
+	start := time.Now()
+	return func() {
+		elapsed := time.Since(start).Nanoseconds()
+		mu.Lock()
+		p := totals[name]
+		p.Count++
+		p.NS += elapsed
+		totals[name] = p
+		mu.Unlock()
+	}
+}
+
+func Call(name string, operation func() error) error {
+	defer Begin(name)()
+	return operation()
+}
+
+func Sync(name string, file *os.File) error {
+	return Call(name, file.Sync)
+}
+
+func JSON() string {
+	mu.Lock()
+	defer mu.Unlock()
+	data, err := json.Marshal(totals)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
