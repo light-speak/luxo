@@ -1,4 +1,4 @@
-name: Qualify atomic generation with shared lock error handling
+name: Qualify atomic publication with the fixed staging name
 
 on:
   push:
@@ -16,9 +16,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-gen-compose-lock-encode
-            tree: 5c1e82719edf03cc235b23c30cb147ae9ecdb8d0
-            patch: c495ab1dad59a59c66102bdcd722f9effb164865d9e776581b1d5aff8c4f1994
+          - candidate: atomic-save-staging-name
+            tree: b57bcde83d36a203784dd8918283cac5325a5fd9
+            patch: 7962ae40b23cf9390d56c2783057a94bf186c6557d520eeb23d0866d51b0c35e
+            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
+            packages: ./pkg/lockfile
+            race_packages: ./pkg/lockfile ./internal/filepublish
+            baseline_timeout: 6m
+            regressions: >-
+              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
+              pkg/lockfile:TestSavePublishesReplacementWithoutTruncatingOpenLock
+              pkg/lockfile:TestSavePreservesSymbolicLinks
+              pkg/lockfile:TestSaveShortWriteCleansStaging
+              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
+              internal/filepublish:TestReplacePreservesLinuxNamedACL
+              internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
+              internal/filepublish:TestPublicationSymlinkMatchesLinuxLstat
+              internal/filepublish:TestStageUsesRequestedDirectory/.
+              internal/filepublish:TestStageUsesRequestedDirectory/nested
+            cli_regressions: >-
+              TestGenQuotedModulePathRegenerationRemovesStaleFiles
+              TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
+              TestDeployGeneratesProjectArtifacts
+            gateway_regressions: ''
+          - candidate: atomic-gen-compose-staging-name
+            tree: c189a1172e1585f17d43c3dbc574e4d8418cd654
+            patch: 094d77b2ba37b414f885b12869345f2170e52bbeb3c4f056b801ece20326eb24
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -30,6 +53,8 @@ jobs:
               pkg/lockfile:TestSaveShortWritePreservesPreviousLock
               internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
               internal/filepublish:TestPublicationSymlinkMatchesLinuxLstat
+              internal/filepublish:TestStageUsesRequestedDirectory/.
+              internal/filepublish:TestStageUsesRequestedDirectory/nested
             cli_regressions: >-
               TestGenKeepsPreviousArtifactsOnSchemaOutputFailure
               TestGenFailurePreservesPublishedProject
