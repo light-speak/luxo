@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure complete final atomic Save directly against the current main."""
+"""Measure the exact S2 atomic Save against main and the staging-name Save."""
 
 from contextlib import ExitStack
 import gzip
@@ -34,18 +34,24 @@ def subjects(manifest, resources, scratch, baseline):
     checkout = ENGINE["checkout"]
     arms = {name: resources.enter_context(checkout(scratch / name, source["main"])) for name in ("A", "C")}
     previous = manifest["saveBeforeStagingName"]
+    stock = manifest["stockSave"]
+    s2 = manifest["s2Save"]
     final_save = product_patch(manifest, scratch, "anchor.patch.gz", previous["patchSHA256"])
     stage_name = product_patch(manifest, scratch, "stage-name.patch.gz", previous["stageNamePatchSHA256"])
+    shared_stat = product_patch(manifest, scratch, "shared-fstat.patch.gz", s2["patchSHA256"])
     left = arms["A"]
     right = arms["C"]
     apply_patch(right, final_save)
     require(cmd("git", "write-tree", cwd=right) == previous["tree"], "wrong baseline Save tree")
     apply_patch(right, stage_name)
+    require(cmd("git", "write-tree", cwd=right) == stock["tree"], "wrong staging-name Save tree")
+    apply_patch(right, shared_stat)
     baseline_tree = source["mainTree"]
     baseline_modules = source["baseModuleBlobs"]
-    if baseline == "final-save":
+    if baseline == "save":
         apply_patch(left, final_save)
-        baseline_tree = previous["tree"]
+        apply_patch(left, stage_name)
+        baseline_tree = stock["tree"]
         baseline_modules = source["candidateModuleBlobs"]
     for path, tree, modules in ((left, baseline_tree, baseline_modules), (right, source["candidateTree"], source["candidateModuleBlobs"])):
         require(cmd("git", "write-tree", cwd=path) == tree, "wrong product tree")
@@ -56,7 +62,10 @@ def subjects(manifest, resources, scratch, baseline):
     diff = cmd("git", "diff", "--cached", "--name-only", source["main"], cwd=arms["C"]).splitlines()
     require(diff == source["proposalPaths"], "unexpected final Save product paths")
     incremental = cmd("git", "diff", "--cached", "--name-only", previous["tree"], cwd=right).splitlines()
-    require(incremental == previous["stageNamePaths"], "unexpected staging-name product paths")
+    require(incremental == sorted(set(previous["stageNamePaths"]) | set(s2["paths"])),
+            "unexpected staging-name or shared stat product paths")
+    require(cmd("git", "diff", "--cached", "--name-only", stock["tree"], cwd=right).splitlines() == s2["paths"],
+            "unexpected shared stat product paths")
     return arms
 
 
@@ -190,16 +199,21 @@ def measure_fsync(candidate, tools, cpu, disk, filesystem, fixture):
 
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo"
+            and os.environ.get("GITHUB_REF") == "refs/heads/diagnostics/atomic-save-anchored",
+            "wrong hosted workflow")
     suite = os.environ["ATOMIC_ANCHORED_SUITE"]
     baseline = os.environ["ATOMIC_SAVE_COMPARISON"]
-    require(suite in ("replacement", "fallback", "correctness"), "unknown Save diagnostic suite")
-    require(baseline in ("main", "final-save"), "unknown Save diagnostic baseline")
-    require(suite != "correctness" or baseline == "final-save", "wrong correctness workspace")
+    require(suite in ("replacement", "fallback"), "unknown Save diagnostic suite")
+    require(baseline in ("main", "save"), "unknown Save diagnostic baseline")
     go = manifest["go"]
     require(json.loads(cmd("go", "env", "-json", *go)) == go and os.environ["GOMAXPROCS"] == "1" and
             not os.getenv("GOFLAGS"), "wrong native toolchain or overrides")
     revision = os.environ["GITHUB_SHA"]
-    require(cmd("git", "rev-parse", "HEAD") == revision, "wrong diagnostic checkout")
+    require(cmd("git", "rev-parse", "HEAD") == revision
+            and cmd("git", "show", "-s", "--format=%P", "HEAD") == manifest["diagnosticParent"],
+            "wrong diagnostic checkout or parent")
     input_bytes(manifest, SHARED / "run.py")
     source = manifest["source"]
     cmd("git", "fetch", "--depth=1", "--no-tags", "origin", source["main"])
@@ -218,19 +232,7 @@ def run():
         save(OUT / "source.json", {**manifest, "workflow": revision, "suite": suite, "actualGo": go,
                                    "baseline": baseline, "cpuAffinity": cpu, "filesystem": filesystem,
                                    "uname": cmd("uname", "-a")})
-        if suite == "correctness":
-            return correctness(arms["C"])
         return performance(suite, arms, tools, cpu, disk, filesystem, manifest, baseline)
-
-
-def correctness(candidate):
-    packages = ("./internal/filepublish", "./pkg/lockfile")
-    checks = {"correctness.txt": ("go", "test", "-count=1", "-cover", "-p=1", *packages),
-              "vet.txt": ("go", "vet", "-p=1", *packages)}
-    for report, args in checks.items():
-        with (OUT / report).open("w") as output:
-            subprocess.run(args, cwd=candidate, check=True, stdout=output, stderr=subprocess.STDOUT)
-    return 0
 
 
 if __name__ == "__main__":

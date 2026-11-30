@@ -1,4 +1,4 @@
-name: Qualify atomic Save staging-name cost
+name: Qualify atomic Save shared descriptor stat
 
 on:
   push:
@@ -10,26 +10,24 @@ permissions:
 jobs:
   anchored-save:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
-    name: Staging name ${{ matrix.baseline }} ${{ matrix.suite }}
+    name: Shared descriptor stat ${{ matrix.baseline }} ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - suite: correctness
-            baseline: final-save
           - suite: replacement
-            baseline: final-save
+            baseline: save
           - suite: fallback
-            baseline: final-save
+            baseline: save
           - suite: replacement
             baseline: main
           - suite: fallback
             baseline: main
     env:
       GOTOOLCHAIN: local
-      GOWORK: off
+      GOWORK: 'off'
       GOAMD64: v1
       GOMAXPROCS: '1'
       CGO_ENABLED: '0'
@@ -38,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
@@ -48,8 +47,60 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-save-name-${{ matrix.baseline }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-save-s2-${{ matrix.baseline }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  native:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
+    name: Shared descriptor stat native / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-amd64
+            python: python
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+            python: python3
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            python: python3
+          - runner: macos-26
+            platform: darwin-arm64
+            python: python3
+    env:
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: '1cf3250b4478c3883c6ae2341fa35fe563d214db'
+          path: .tmp/atomic-save-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Qualify S2 publication, access and physical coverage
+        env:
+          ATOMIC_SAVE_PLATFORM: ${{ matrix.platform }}
+        run: ${{ matrix.python }} -I -B scripts/diagnose-atomic-save-anchored/verify-native.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-save-s2-native-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-evidence/
           if-no-files-found: error
           retention-days: 7

@@ -1,9 +1,9 @@
 {
   "source": {
-    "main": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
-    "mainTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
-    "candidateTree": "9045964726ee2df4a21fd96b1ff3f335411a07ae",
-    "candidatePatchSHA256": "dc181986a2eb6b123162cb8f3037edaf90c355798f92eadcf7b8aa5d21a832d0",
+    "main": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
+    "mainTree": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
+    "candidateTree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
+    "candidatePatchSHA256": "fc60ab1b0dc89bc0674815387153e51fa41a7d2d2730005f95c75a8f9f7c0572",
     "baseModuleBlobs": [
       "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
       "9bdebe12f9c858c55dbe99e5852953f056cdc161"
@@ -32,6 +32,7 @@
       "internal/filepublish/open_flags_unix_test.go",
       "internal/filepublish/publication_symlink_linux.go",
       "internal/filepublish/publication_symlink_other.go",
+      "internal/filepublish/save_source_other.go",
       "pkg/lockfile/lockfile.go",
       "pkg/lockfile/publication_identity_unix_test.go",
       "pkg/lockfile/publication_test.go",
@@ -52,7 +53,8 @@
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
     "anchor.patch.gz": "59cf88fd65e2cb21b64fccbe07825eace1b88e805ae5b7b7065052ab67b67da2",
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
-    "stage-name.patch.gz": "4458ef8d642aa7c5886963c892132b0f7d20e8f44a2b5c69138d7b2a3c62055a"
+    "stage-name.patch.gz": "4458ef8d642aa7c5886963c892132b0f7d20e8f44a2b5c69138d7b2a3c62055a",
+    "shared-fstat.patch.gz": "58e5cee72437db68594e8025187e1af1b2564b7da4fd3b3dab4a109063faddf2"
   },
   "strictProtocol": {
     "replacementFixture": "exact previous checked BenchmarkSaveLoad, 100 ops per process",
@@ -68,10 +70,13 @@
     "pairsPerBlock": 10,
     "samePinnedCPUAndDiskMount": true,
     "noCostOffsetsBetweenLeaves": true,
-    "directUnoptimizedMainVersusFinalSave": true,
     "durationAndAllocationCostsReportedDirectly": true,
     "priorNumbersNotSubtracted": true,
-    "fsyncSeparatelyTimedOnCandidate": true
+    "fsyncSeparatelyTimedOnCandidate": true,
+    "directComparisons": [
+      "1cf3250 main -> S2",
+      "011a15b8 staging-name Save -> S2"
+    ]
   },
   "optimizedIncrementalEvidence": {
     "run": 46430759508,
@@ -133,7 +138,7 @@
     "previousReplacementAndRaceDoNotQualifyThisRevision": true
   },
   "saveBeforeStagingName": {
-    "tree": "f94e9b2b217d9e18f3908426ca04a8ba81b34a62",
+    "tree": "cf25d5316e56ff7f3a41771416011d4dbe8bbd05",
     "patchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
     "stageNamePatchSHA256": "f7a0d8bb8734a5f25d98ca88349bb57389ba86e9fea138dd0758263c59f81263",
     "stageNamePaths": [
@@ -156,5 +161,116 @@
       }
     },
     "appliedApproval": false
-  }
+  },
+  "diagnosticParent": "4813d0bc4928e75ef2c0e5864ed5981b319cb8fe",
+  "sourceLayers": [
+    {
+      "bundle": "anchor.patch.gz",
+      "tree": "cf25d5316e56ff7f3a41771416011d4dbe8bbd05",
+      "patchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
+      "paths": [
+        "go.mod",
+        "internal/filepublish/access_darwin.go",
+        "internal/filepublish/access_darwin_test.go",
+        "internal/filepublish/access_errors_darwin_test.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_unbound.go",
+        "internal/filepublish/access_windows.go",
+        "internal/filepublish/access_windows_test.go",
+        "internal/filepublish/darwin_acl_darwin.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/publication_identity_unix_test.go",
+        "pkg/lockfile/publication_test.go",
+        "pkg/lockfile/publication_unix_test.go"
+      ]
+    },
+    {
+      "bundle": "stage-name.patch.gz",
+      "tree": "011a15b8da0a32a4637a68be69faa8f981e10326",
+      "patchSHA256": "f7a0d8bb8734a5f25d98ca88349bb57389ba86e9fea138dd0758263c59f81263",
+      "paths": [
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go"
+      ]
+    },
+    {
+      "bundle": "shared-fstat.patch.gz",
+      "tree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
+      "patchSHA256": "47ae2ad3f531b6b0746e799983644f368390bdde6afd11e419d94605d0c7d167",
+      "paths": [
+        "internal/filepublish/access_darwin.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_unbound.go",
+        "internal/filepublish/access_windows.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/save_source_other.go"
+      ]
+    }
+  ],
+  "stockSave": {
+    "tree": "011a15b8da0a32a4637a68be69faa8f981e10326",
+    "paths": [
+      "go.mod",
+      "internal/filepublish/access_darwin.go",
+      "internal/filepublish/access_darwin_test.go",
+      "internal/filepublish/access_errors_darwin_test.go",
+      "internal/filepublish/access_fault_linux_test.go",
+      "internal/filepublish/access_linux.go",
+      "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/access_unbound.go",
+      "internal/filepublish/access_windows.go",
+      "internal/filepublish/access_windows_test.go",
+      "internal/filepublish/darwin_acl_darwin.go",
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/filepublish_test.go",
+      "internal/filepublish/open_flags_other.go",
+      "internal/filepublish/open_flags_unix.go",
+      "internal/filepublish/open_flags_unix_test.go",
+      "internal/filepublish/publication_symlink_linux.go",
+      "internal/filepublish/publication_symlink_other.go",
+      "pkg/lockfile/lockfile.go",
+      "pkg/lockfile/publication_identity_unix_test.go",
+      "pkg/lockfile/publication_test.go",
+      "pkg/lockfile/publication_unix_test.go"
+    ]
+  },
+  "s2Save": {
+    "tree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
+    "patchSHA256": "47ae2ad3f531b6b0746e799983644f368390bdde6afd11e419d94605d0c7d167",
+    "paths": [
+      "internal/filepublish/access_darwin.go",
+      "internal/filepublish/access_fault_linux_test.go",
+      "internal/filepublish/access_linux.go",
+      "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/access_unbound.go",
+      "internal/filepublish/access_windows.go",
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/save_source_other.go"
+    ]
+  },
+  "previousStageNameEvidence": {
+    "run": 46441859314,
+    "head": "4813d0bc4928e75ef2c0e5864ed5981b319cb8fe",
+    "scope": "Preserved adverse direct A to S; candidate S to S2 remains unmeasured.",
+    "evidence": "atomic-save-stage-name.qaPyeoGI/attempt1/authenticated.json",
+    "evidenceSHA256": "e4b1d6d10280ce86ca54125ca7150a213b723819cd68889f1eca2a2133d5b5ab"
+  },
+  "nativeCoverageAuthority": {
+    "run": 46445001710,
+    "head": "ac86ac508474799e04e9c5aa578f3bb629786c61",
+    "receiptSHA256": "c1f60f6d27d2871f5506c95f5ede8be2fdcedbba8f63b8549af7bca54e82a388",
+    "windowsWholeFilepublishNoUncovered": true
+  },
+  "nativeCoverageFloorSHA256": "587cd782354d0d9361878d305c5888504b37f8bf325f6c60e260db497c03ced4"
 }
