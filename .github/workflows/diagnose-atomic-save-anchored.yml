@@ -1,4 +1,4 @@
-name: Qualify atomic Save shared descriptor stat
+name: Qualify atomic Save directory observation
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   anchored-save:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
-    name: Shared descriptor stat ${{ matrix.baseline }} ${{ matrix.suite }}
+    name: Directory observation ${{ matrix.baseline }} ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -18,9 +18,9 @@ jobs:
       matrix:
         include:
           - suite: replacement
-            baseline: save
+            baseline: s2
           - suite: fallback
-            baseline: save
+            baseline: s2
           - suite: replacement
             baseline: main
           - suite: fallback
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-save-s2-${{ matrix.baseline }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-save-s3-${{ matrix.baseline }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
@@ -55,7 +55,7 @@ jobs:
 
   native:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
-    name: Shared descriptor stat native / ${{ matrix.platform }}
+    name: Directory observation native / ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -86,21 +86,21 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: '1cf3250b4478c3883c6ae2341fa35fe563d214db'
+          ref: '6856d6fadc8e19f72b9e05d554e9ee2e565c0085'
           path: .tmp/atomic-save-product
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Qualify S2 publication, access and physical coverage
+      - name: Qualify S3 publication, access and physical coverage
         env:
           ATOMIC_SAVE_PLATFORM: ${{ matrix.platform }}
         run: ${{ matrix.python }} -I -B scripts/diagnose-atomic-save-anchored/verify-native.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-save-s2-native-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-save-s3-native-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-evidence/
           if-no-files-found: error
           retention-days: 7

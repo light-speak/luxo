@@ -1,9 +1,9 @@
 {
   "source": {
-    "main": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
-    "mainTree": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
-    "candidateTree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
-    "candidatePatchSHA256": "b48dbbac982fcdb186e9a3d3ca7840f717113d26e60e2ca5445f49c75c3219f8",
+    "main": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+    "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+    "candidateTree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
+    "candidatePatchSHA256": "de7423264002ccf065c3fef87b655647e85c03f9929c8189b249cd158448acd3",
     "baseModuleBlobs": [
       "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
       "9bdebe12f9c858c55dbe99e5852953f056cdc161"
@@ -51,10 +51,9 @@
   "inputsSHA256": {
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
-    "anchor.patch.gz": "59cf88fd65e2cb21b64fccbe07825eace1b88e805ae5b7b7065052ab67b67da2",
+    "anchor.patch.gz": "8abcbf8e51826d3ceb40aeed1e2911c833b52504ccb32edba0c488e89c077689",
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
-    "stage-name.patch.gz": "4458ef8d642aa7c5886963c892132b0f7d20e8f44a2b5c69138d7b2a3c62055a",
-    "shared-fstat.patch.gz": "e049326d8febc15a885c99962d545c8f2315f1fa9e95014ef22b9e8c0b638c9a"
+    "shared-fstat.patch.gz": "6ce8e31b810bf3758bbee7e03baceb1f8946d423965e8ac37e4715b727d9fcd4"
   },
   "strictProtocol": {
     "replacementFixture": "exact previous checked BenchmarkSaveLoad, 100 ops per process",
@@ -74,8 +73,8 @@
     "priorNumbersNotSubtracted": true,
     "fsyncSeparatelyTimedOnCandidate": true,
     "directComparisons": [
-      "1cf3250 main -> S2",
-      "011a15b8 staging-name Save -> S2"
+      "6856d6fadc8e19f72b9e05d554e9ee2e565c0085 main -> S3",
+      "f7d9676a5e45a15625319925fe3a5d2a9974c16e S2 -> S3"
     ]
   },
   "optimizedIncrementalEvidence": {
@@ -137,15 +136,6 @@
     "fallbackArtifact": 15383131970,
     "previousReplacementAndRaceDoNotQualifyThisRevision": true
   },
-  "saveBeforeStagingName": {
-    "tree": "cf25d5316e56ff7f3a41771416011d4dbe8bbd05",
-    "patchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
-    "stageNamePatchSHA256": "f7a0d8bb8734a5f25d98ca88349bb57389ba86e9fea138dd0758263c59f81263",
-    "stageNamePaths": [
-      "internal/filepublish/filepublish.go",
-      "internal/filepublish/filepublish_test.go"
-    ]
-  },
   "previousDirectSaveEvidence": {
     "run": 46433785099,
     "head": "4aaa82784aaf1065b6f1d3a4ba7ede2c0d5cd8dd",
@@ -162,12 +152,12 @@
     },
     "appliedApproval": false
   },
-  "diagnosticParent": "49b9cf04f0cfff34e17d3d34658c29520bbacfe7",
+  "diagnosticParent": "211f9b8ed898e3369ad68e9b98d1726e1da49a8c",
   "sourceLayers": [
     {
       "bundle": "anchor.patch.gz",
-      "tree": "cf25d5316e56ff7f3a41771416011d4dbe8bbd05",
-      "patchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
+      "tree": "f7d9676a5e45a15625319925fe3a5d2a9974c16e",
+      "patchSHA256": "b48dbbac982fcdb186e9a3d3ca7840f717113d26e60e2ca5445f49c75c3219f8",
       "paths": [
         "go.mod",
         "internal/filepublish/access_darwin.go",
@@ -187,6 +177,7 @@
         "internal/filepublish/open_flags_unix_test.go",
         "internal/filepublish/publication_symlink_linux.go",
         "internal/filepublish/publication_symlink_other.go",
+        "internal/filepublish/save_source_other.go",
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/publication_identity_unix_test.go",
         "pkg/lockfile/publication_test.go",
@@ -194,32 +185,21 @@
       ]
     },
     {
-      "bundle": "stage-name.patch.gz",
-      "tree": "011a15b8da0a32a4637a68be69faa8f981e10326",
-      "patchSHA256": "f7a0d8bb8734a5f25d98ca88349bb57389ba86e9fea138dd0758263c59f81263",
-      "paths": [
-        "internal/filepublish/filepublish.go",
-        "internal/filepublish/filepublish_test.go"
-      ]
-    },
-    {
       "bundle": "shared-fstat.patch.gz",
-      "tree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
-      "patchSHA256": "eece0c85c0eedbbde307783294f5a51592bef9dc8b91610ae7e55502add8579e",
+      "tree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
+      "patchSHA256": "b6dd5fd3587bbcc4816ad2b214414d08a36cc7149b0a87f6c5fd955981c69deb",
       "paths": [
-        "internal/filepublish/access_darwin.go",
-        "internal/filepublish/access_fault_linux_test.go",
-        "internal/filepublish/access_linux.go",
         "internal/filepublish/access_linux_test.go",
-        "internal/filepublish/access_unbound.go",
-        "internal/filepublish/access_windows.go",
         "internal/filepublish/filepublish.go",
-        "internal/filepublish/save_source_other.go"
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go"
       ]
     }
   ],
   "stockSave": {
-    "tree": "011a15b8da0a32a4637a68be69faa8f981e10326",
+    "tree": "f7d9676a5e45a15625319925fe3a5d2a9974c16e",
     "paths": [
       "go.mod",
       "internal/filepublish/access_darwin.go",
@@ -239,24 +219,11 @@
       "internal/filepublish/open_flags_unix_test.go",
       "internal/filepublish/publication_symlink_linux.go",
       "internal/filepublish/publication_symlink_other.go",
+      "internal/filepublish/save_source_other.go",
       "pkg/lockfile/lockfile.go",
       "pkg/lockfile/publication_identity_unix_test.go",
       "pkg/lockfile/publication_test.go",
       "pkg/lockfile/publication_unix_test.go"
-    ]
-  },
-  "s2Save": {
-    "tree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
-    "patchSHA256": "eece0c85c0eedbbde307783294f5a51592bef9dc8b91610ae7e55502add8579e",
-    "paths": [
-      "internal/filepublish/access_darwin.go",
-      "internal/filepublish/access_fault_linux_test.go",
-      "internal/filepublish/access_linux.go",
-      "internal/filepublish/access_linux_test.go",
-      "internal/filepublish/access_unbound.go",
-      "internal/filepublish/access_windows.go",
-      "internal/filepublish/filepublish.go",
-      "internal/filepublish/save_source_other.go"
     ]
   },
   "previousStageNameEvidence": {
@@ -267,12 +234,12 @@
     "evidenceSHA256": "e4b1d6d10280ce86ca54125ca7150a213b723819cd68889f1eca2a2133d5b5ab"
   },
   "nativeCoverageAuthority": {
-    "run": 46445001710,
-    "head": "ac86ac508474799e04e9c5aa578f3bb629786c61",
-    "receiptSHA256": "c1f60f6d27d2871f5506c95f5ede8be2fdcedbba8f63b8549af7bca54e82a388",
+    "run": 46465780942,
+    "head": "211f9b8ed898e3369ad68e9b98d1726e1da49a8c",
+    "receiptSHA256": "7b07da856cc6a4cc62061a1bed69edadd4f7867a22cd6cb30e6cba0dac7767c5",
     "windowsWholeFilepublishNoUncovered": true
   },
-  "nativeCoverageFloorSHA256": "ba0d092f7949d30fc6b4efdfca36cd53341d7eb4b23f2e3a38097cdc7a34971d",
+  "nativeCoverageFloorSHA256": "eccecbd93a7a611b0935d8a3771d22168afee2fc5eecb0d4d2b57ee0ae88618b",
   "previousSharedDescriptorStatAttempt": {
     "run": 46462355597,
     "head": "49b9cf04f0cfff34e17d3d34658c29520bbacfe7",
@@ -285,5 +252,26 @@
     "linuxNamedTestsPassedWithoutTwoPriorNativeBlocks": true,
     "stageReplacementNativeRegression": "TestStageReplacementPreservesLinuxNamedACL",
     "productionChangesForThisReplay": false
+  },
+  "s3Save": {
+    "tree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
+    "paths": [
+      "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/filepublish_test.go",
+      "internal/filepublish/open_flags_unix_test.go",
+      "internal/filepublish/publication_symlink_linux.go",
+      "internal/filepublish/publication_symlink_other.go"
+    ],
+    "patchSHA256": "b6dd5fd3587bbcc4816ad2b214414d08a36cc7149b0a87f6c5fd955981c69deb"
+  },
+  "previousS2NativeAndComparison": {
+    "run": 46465780942,
+    "head": "211f9b8ed898e3369ad68e9b98d1726e1da49a8c",
+    "tree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
+    "mainReplacement": 3,
+    "mainFallback": 11,
+    "saveReplacementControlFailed": true,
+    "scope": "Archived previous stage and benchmark protocol. No approval transfers to S3."
   }
 }

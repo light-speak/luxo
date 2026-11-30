@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the exact S2 atomic Save against main and the staging-name Save."""
+"""Measure exact S3 against main and the tested S2 source."""
 
 from contextlib import ExitStack
 import gzip
@@ -33,25 +33,23 @@ def subjects(manifest, resources, scratch, baseline):
     source = manifest["source"]
     checkout = ENGINE["checkout"]
     arms = {name: resources.enter_context(checkout(scratch / name, source["main"])) for name in ("A", "C")}
-    previous = manifest["saveBeforeStagingName"]
-    stock = manifest["stockSave"]
-    s2 = manifest["s2Save"]
-    final_save = product_patch(manifest, scratch, "anchor.patch.gz", previous["patchSHA256"])
-    stage_name = product_patch(manifest, scratch, "stage-name.patch.gz", previous["stageNamePatchSHA256"])
-    shared_stat = product_patch(manifest, scratch, "shared-fstat.patch.gz", s2["patchSHA256"])
+    s2, s3 = manifest["sourceLayers"]
+    require(s2["tree"] == manifest["stockSave"]["tree"] and s3["tree"] == source["candidateTree"],
+            "wrong S2/S3 source layers")
+    s2_patch = product_patch(manifest, scratch, s2["bundle"], s2["patchSHA256"])
+    s3_patch = product_patch(manifest, scratch, s3["bundle"], s3["patchSHA256"])
     left = arms["A"]
     right = arms["C"]
-    apply_patch(right, final_save)
-    require(cmd("git", "write-tree", cwd=right) == previous["tree"], "wrong baseline Save tree")
-    apply_patch(right, stage_name)
-    require(cmd("git", "write-tree", cwd=right) == stock["tree"], "wrong staging-name Save tree")
-    apply_patch(right, shared_stat)
+    apply_patch(right, s2_patch)
+    require(cmd("git", "write-tree", cwd=right) == s2["tree"], "wrong S2 Save tree")
+    require(cmd("git", "diff", "--cached", "--name-only", source["main"], cwd=right).splitlines() == s2["paths"],
+            "unexpected S2 Save paths")
+    apply_patch(right, s3_patch)
     baseline_tree = source["mainTree"]
     baseline_modules = source["baseModuleBlobs"]
-    if baseline == "save":
-        apply_patch(left, final_save)
-        apply_patch(left, stage_name)
-        baseline_tree = stock["tree"]
+    if baseline == "s2":
+        apply_patch(left, s2_patch)
+        baseline_tree = s2["tree"]
         baseline_modules = source["candidateModuleBlobs"]
     for path, tree, modules in ((left, baseline_tree, baseline_modules), (right, source["candidateTree"], source["candidateModuleBlobs"])):
         require(cmd("git", "write-tree", cwd=path) == tree, "wrong product tree")
@@ -61,11 +59,8 @@ def subjects(manifest, resources, scratch, baseline):
                 "a product arm changed the underlying benchmark fixture")
     diff = cmd("git", "diff", "--cached", "--name-only", source["main"], cwd=arms["C"]).splitlines()
     require(diff == source["proposalPaths"], "unexpected final Save product paths")
-    incremental = cmd("git", "diff", "--cached", "--name-only", previous["tree"], cwd=right).splitlines()
-    require(incremental == sorted(set(previous["stageNamePaths"]) | set(s2["paths"])),
-            "unexpected staging-name or shared stat product paths")
-    require(cmd("git", "diff", "--cached", "--name-only", stock["tree"], cwd=right).splitlines() == s2["paths"],
-            "unexpected shared stat product paths")
+    require(cmd("git", "diff", "--cached", "--name-only", s2["tree"], cwd=right).splitlines() == s3["paths"],
+            "unexpected directory observation product paths")
     return arms
 
 
@@ -206,7 +201,7 @@ def run():
     suite = os.environ["ATOMIC_ANCHORED_SUITE"]
     baseline = os.environ["ATOMIC_SAVE_COMPARISON"]
     require(suite in ("replacement", "fallback"), "unknown Save diagnostic suite")
-    require(baseline in ("main", "save"), "unknown Save diagnostic baseline")
+    require(baseline in ("main", "s2"), "unknown Save diagnostic baseline")
     go = manifest["go"]
     require(json.loads(cmd("go", "env", "-json", *go)) == go and os.environ["GOMAXPROCS"] == "1" and
             not os.getenv("GOFLAGS"), "wrong native toolchain or overrides")
