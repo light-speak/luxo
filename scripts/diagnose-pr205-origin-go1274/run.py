@@ -1,0 +1,196 @@
+"""Rebind the original EPYC waiter to Origin and CORS on the release candidate."""
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import gzip
+import json
+import os
+import re
+import runpy
+import shutil
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+NAME = 'pr205-origin-go1274'
+WORK = ROOT / '.tmp' / NAME
+OUT = WORK / 'evidence'
+QUALITY = WORK / 'quality'
+REPO = 'light-speak/luxo'
+GO = 'go1.27.4'
+SPEC = json.loads((HERE / 'manifest.json').read_bytes())
+FILES = {f'.github/workflows/diagnose-{NAME}.yml', *(f'scripts/diagnose-{NAME}/{name}' for name in
+         ('run.py', 'manifest.json', 'stock.patch.gz', 'origin.patch.gz', 'origin_idna_witness_bench_test.go.txt'))}
+
+
+def need(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def run(*args, cwd=ROOT, env=None, data=None):
+    return subprocess.check_output(args, cwd=cwd, env=env, input=data)
+
+
+def git(*args, cwd=ROOT, env=None, data=None):
+    return run('git', '--no-replace-objects', *args, cwd=cwd, env=env, data=data).decode().strip()
+
+
+def replay(work):
+    env = {**os.environ, 'GIT_INDEX_FILE': str(work / 'product.index')}
+    last = SPEC['sources']['A']['revision']
+    git('read-tree', last, env=env)
+    for role, name in [('H', 'stock'), ('C', 'origin')]:
+        file = SPEC['patches'][name]
+        patch = gzip.decompress((HERE / (name + '.patch.gz')).read_bytes())
+        need(digest(patch) == file['sha256'], 'wrong source patch')
+        git('apply', '--cached', '--whitespace=error-all', '-', env=env, data=patch)
+        git('diff', '--cached', '--check', last, env=env)
+        current = git('write-tree', env=env)
+        need(current == SPEC['sources'][role]['tree']
+             and git('diff', '--cached', '--name-only', last, env=env).splitlines() == file['paths'],
+             'wrong computed Origin product tree')
+        last = current
+    for arm in SPEC['sources'].values():
+        revision = arm['revision']
+        need(git('rev-parse', revision + '^{tree}') == arm['tree']
+             and all(git('rev-parse', f'{revision}:{path}') == blob for path, blob in SPEC['fixtures'].items()),
+             'stock fixture or tool changed')
+    return SPEC['sources']
+
+
+def verify_quality(read, event):
+    need(json.loads(read('status.json')) == {'event': event, 'candidate': SPEC['sources']['C'], 'go': GO},
+         'wrong exact Origin quality source')
+    rows = [json.loads(line) for line in read('race.jsonl').splitlines() if line.startswith(b'{')]
+    expected = {(f'github.com/{REPO}/{pkg}', method)
+                for pkg, tests in SPEC['tests'].items() for method in [None, *tests]}
+    passed = {(row.get('Package'), row.get('Test')) for row in rows if row.get('Action') == 'pass'}
+    need(expected <= passed and not any(row.get('Action') == 'fail' for row in rows),
+         'Origin or real CORS tests were not passed')
+    read('vet.txt')
+    return SPEC['tests']
+
+
+def valid_dependencies(read, base, case):
+    stem = base['stem'](case)
+    package = f"github.com/{REPO}/{case['package']}"
+    probe = SPEC['syntaxFixture']['name'].encode()
+    graphs, modules = {}, {}
+    for role in SPEC['sources']:
+        info = read(f'{role}/buildinfo.txt').splitlines()
+        modules[role] = [line.decode() for line in info if line.startswith(b'\tdep\t')]
+        deps = read(f'{role}/{stem}.dependencies.tsv').splitlines()
+        prefix = (package + '.test\t').encode()
+        names = [row for row in deps if row.startswith(prefix)]
+        need(len(names) == 1, 'unrecognized generated Go test main')
+        graphs[role] = [entry for entry in deps if not entry.startswith(prefix)]
+        net, text = SPEC['idnaModules'][role]
+        need(any(line.startswith(f'golang.org/x/net/idna\tgolang.org/x/net\t{net}\t'.encode()) for line in deps)
+             and any(line.startswith(f'golang.org/x/text/unicode/norm\tgolang.org/x/text\t{text}\t'.encode()) for line in deps),
+             'different IDNA or normalization dependencies')
+        files = (path for row in deps for path in row.rsplit(b'\t', 1)[-1].split(b','))
+        listed = any(path.rsplit(b'/', 1)[-1] == probe for path in files)
+        need(listed == (case['id'] == 'idna'), 'supplemental IDNA fixture entered a stock binary or was dropped')
+        need(not re.search(rb'(?m)^\s*LUXO_ORIGIN_BASELINE=', read(f'{role}/buildinfo.txt')),
+             'unexpected native Origin override')
+        symbols = read(f'{role}/symbols.txt')
+        need(all(root.split('/')[0].encode() in symbols for root in case['leaves']),
+             'missing linked benchmark roots')
+    need(bool(modules['H']) and modules['H'] == modules['C'] and graphs['H'] == graphs['C'],
+         'Origin change altered the H/C linked module or package inventory')
+    return modules
+
+
+def classify(case, evidence):
+    prefix = f"github.com/{REPO}/{case['package']}/"
+    focus = {prefix + leaf.removeprefix('Benchmark') for leaf in case['focus']}
+    confirmed = {pair: evidence['confirmed'].get(pair, []) for pair in ('AC', 'HC')}
+    targeted = {pair: [row for row in confirmed[pair] if row[0] in focus] for pair in case['focusPairs']}
+    valid = not evidence['controlFailures']
+    return {'valid': valid, 'focusedPassed': valid and not any(targeted.values()),
+            'allMeasuredPassed': valid and not any(confirmed.values()), 'targetedConfirmed': targeted,
+            'allCandidateConfirmed': confirmed, 'raw': evidence}
+
+
+def configure(checkout=WORK / 'engine'):
+    receipt = SPEC['engine']
+    directory = checkout / receipt['path']
+    need(git('rev-parse', 'HEAD', cwd=checkout) == receipt['commit']
+         and all(digest((directory / name).read_bytes()) == checksum for name, checksum in receipt['files'].items()),
+         'wrong published Decimal diagnostic engine')
+    impl = runpy.run_path(str(directory / 'run.py'))['main'].__globals__
+
+    def quality():
+        event = impl['event']()
+        QUALITY.mkdir(parents=True)
+        need(run('go', 'env', 'GOVERSION', 'CGO_ENABLED').splitlines() == [GO.encode(), b'1'], 'wrong Go or cgo')
+        base = impl['engine']()
+        with TemporaryDirectory(prefix='origin-quality-', dir=WORK) as name:
+            work = Path(name)
+            replay(work)
+            candidate = base['materialize'](work)['C']
+            env = {**os.environ, 'GOWORK': str(candidate / 'go.work'), 'TMPDIR': name, 'GOTMPDIR': name}
+            packages = ['./' + package for package in SPEC['tests']]
+            selector = '^(' + '|'.join(test for tests in SPEC['tests'].values() for test in tests) + ')$'
+            with (QUALITY / 'race.jsonl').open('xb') as log:
+                subprocess.run(['go', 'test', '-race', '-json', '-count=1', '-timeout=5m',
+                                '-run', selector, *packages], cwd=candidate, env=env, stdout=log,
+                               stderr=subprocess.STDOUT, check=True)
+            (QUALITY / 'vet.txt').write_bytes(run('go', 'vet', *packages, cwd=candidate, env=env))
+            need(not run('gofmt', '-s', '-l', *SPEC['patches']['origin']['paths'], cwd=candidate, env=env),
+                 'Origin candidate files need formatting')
+        impl['write'](QUALITY / 'status.json', {'event': event, 'candidate': SPEC['sources']['C'], 'go': GO})
+        verify_quality(lambda name: (QUALITY / name).read_bytes(), event)
+
+    def native():
+        route = impl['route']()
+        need(route['matched'] and json.loads((OUT / 'route.json').read_bytes()) == route, 'wrong routed physical host')
+        base = impl['engine']()
+        go = shutil.which('go')
+        wanted = base['TOOLS'] | base['C_FLAGS']
+        need(go and not os.environ.get('GOMAXPROCS') and 'LUXO_ORIGIN_BASELINE' not in os.environ,
+             'missing Go or unexpected CPU or Origin override')
+        settings = json.loads(run(go, 'env', '-json', *wanted, 'GOGCCFLAGS'))
+        need(all(settings.get(name) == value for name, value in wanted.items()), 'native compiler inputs differ')
+        impl['write'](OUT / 'compiler.json', {'env': settings, 'goSHA256': digest(Path(go).read_bytes()),
+                       'ccVersion': run(settings['CC'], '--version').decode(), 'image': os.environ['ImageVersion']})
+        impl['write'](OUT / 'binding.json', SPEC)
+        (OUT / 'lscpu.json').write_bytes(run('lscpu', '--json'))
+        with TemporaryDirectory(prefix='origin-native-', dir=WORK) as name:
+            work = Path(name)
+            os.environ.update(TMPDIR=name, GOTMPDIR=name)
+            replay(work)
+            gate, runtime = base['harness'](impl['CPU'])
+            arms = base['materialize'](work)
+            need((arms['H'] / 'go.work').read_bytes() == (arms['C'] / 'go.work').read_bytes(),
+                 'candidate changed Go module workspace')
+            tools = gate['setup_tools'](go, arms['C'], work, OUT)
+            reports = {name: impl['measure'](base, gate, runtime, tools, go, work, arms, SPEC['scopes'][name])
+                       for name in ('stock', 'cors')}
+            supplement = work / 'idna-source'
+            supplement.mkdir()
+            fallback = base['materialize'](supplement)
+            fixture = SPEC['syntaxFixture']
+            payload = (HERE / (fixture['name'] + '.txt')).read_bytes()
+            need(digest(payload) == fixture['sha256'], 'IDNA witness fixture changed')
+            for arm in fallback.values():
+                with (arm / 'pkg/lux/api' / fixture['name']).open('xb') as stream:
+                    stream.write(payload)
+            reports['idna'] = impl['measure'](base, gate, runtime, tools, go, work, fallback, SPEC['scopes']['idna'])
+        need(impl['route']() == route, 'physical runner changed during sampling')
+        impl['write'](OUT / 'result.json', {'route': route, 'scopes': reports, 'workRemoved': True})
+
+    impl.update(ROOT=ROOT, NAME=NAME, REF='refs/heads/diagnostics/' + NAME + '-route', WORK=WORK, OUT=OUT, QUALITY=QUALITY,
+                HERE=HERE, SPEC=SPEC, FILES=FILES, run=run, git=git, replay=replay, classify=classify,
+                quality=quality, verify_quality=verify_quality, native=native, valid_dependencies=valid_dependencies,
+                verified_prior=lambda: SPEC['previousEvidence'])
+    return impl
+
+
+if __name__ == '__main__':
+    configure()['main']()
