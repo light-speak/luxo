@@ -148,6 +148,19 @@ def bind_checkout(checkout, runtime, git, env, manifest):
     paths = execute(git + ["diff", "--cached", "--name-only"], checkout, env).splitlines()
     require(paths == manifest["sourcePaths"], "candidate left the pinned source scope")
     tree = execute(git + ["write-tree"], checkout, env)
+    require(tree == manifest["priorCandidateIndex"], "unexpected prior candidate index")
+    encoded_overlay = (INPUTS / "windows-enumeration.patch.b64").read_bytes()
+    require(digest(encoded_overlay) == manifest["windowsEnumerationTransportSHA256"], "encoded overlay changed")
+    overlay_bytes = b64decode(b"".join(encoded_overlay.split()), validate=True)
+    require(digest(overlay_bytes) == manifest["windowsEnumerationPatchSHA256"], "overlay changed")
+    overlay = runtime / "windows-enumeration.patch"
+    with overlay.open("xb") as transport:
+        transport.write(overlay_bytes)
+    execute(git + ["apply", "--check", "--index", str(overlay)], checkout, env)
+    execute(git + ["apply", "--index", str(overlay)], checkout, env)
+    require(execute(git + ["diff", "--cached", "--name-only"], checkout, env).splitlines()
+            == manifest["sourcePaths"], "overlay left the pinned source scope")
+    tree = execute(git + ["write-tree"], checkout, env)
     require(tree == manifest["candidateIndex"], "unexpected candidate index")
     require(execute(git + ["rev-parse", tree + ":packages/dart"], checkout, env) == manifest["dartTree"],
             "unexpected candidate Dart tree")
