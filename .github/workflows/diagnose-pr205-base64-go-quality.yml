@@ -179,6 +179,7 @@ jobs:
           go test -race -coverprofile=base64-race-coverage.out ./pkg/lux/jsonutil ./pkg/lux/api -v -count=1 -timeout=240s \
             | tee "$GO_QUALITY_EVIDENCE/base64-race.log"
           for tc in TestParseBase64 TestParseBase64PaddedQuantumBoundary TestParseBase64Array \
+            TestParseBase64ArrayTokenBoundaries TestParseBase64ArrayTokenErrors \
             TestJSONBytesParametersRequireBase64Strings TestJSONBytesParametersPreserveOwnedValues \
             TestJSONBytesParametersRejectIncompleteValues TestJSONBytesParametersPreserveNullableAndMissing \
             TestJSONBytesListValuesAreIndependent TestJSONBytesParametersPreserveCanonicalWire \
@@ -186,6 +187,14 @@ jobs:
             grep -F -- "--- PASS: $tc " "$GO_QUALITY_EVIDENCE/base64-race.log" >/dev/null
           done
           go tool cover -func=base64-race-coverage.out > "$GO_QUALITY_EVIDENCE/base64-race-coverage.txt"
+
+      - name: Run the Base64 parameter fuzz contract
+        run: |
+          set -euo pipefail
+          go test -json -run=^$ -fuzz=^FuzzJSONBase64Parameter$ -fuzztime=1000x -parallel=1 ./pkg/lux/api \
+            | tee "$GO_QUALITY_EVIDENCE/base64-fuzz.jsonl"
+          jq -e -s 'any(.[]; .Action == "pass" and .Test == "FuzzJSONBase64Parameter")' \
+            "$GO_QUALITY_EVIDENCE/base64-fuzz.jsonl" >/dev/null
 
       - name: Vet
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
@@ -277,7 +286,7 @@ jobs:
       - name: Seal the checked candidate and coverage outputs
         run: |
           set -euo pipefail
-          test "$(git write-tree)" = 9162222306720fc656edb94d3a6afee365fbbe36
+          test "$(git write-tree)" = 93a119b42e728c8d984e6053aa5f384b083a320b
           git diff --quiet -- .
           cp coverage.out codegen-coverage.out h2-race-coverage.out base64-race-coverage.out \
             s3-coverage.out redis-coverage.out \
