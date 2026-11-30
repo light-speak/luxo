@@ -1,0 +1,321 @@
+name: Verify Base64 follow-up Go quality on PR 205
+
+on:
+  push:
+    branches: [diagnostics/pr205-base64-go-quality]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  go-quality:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-base64-go-quality'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: .tmp/pr205-base64-go-quality-C
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+
+    env:
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      NATS_URL: nats://127.0.0.1:4222
+      STORAGE_ENDPOINT: 127.0.0.1:9000
+      STORAGE_REGION: us-east-1
+      STORAGE_ACCESS_KEY: luxo-ci-storage
+      STORAGE_SECRET_KEY: luxo-ci-storage-secret
+      STORAGE_BUCKET: luxo-ci-storage
+      STORAGE_USE_SSL: "false"
+
+      REDIS_URL: redis://127.0.0.1:6379/0
+      LUXO_TEST_MIGRATION_TABLESPACE: luxo_ci_migration
+      GOTOOLCHAIN: local
+      GO_QUALITY_EVIDENCE: ${{ github.workspace }}/.tmp/pr205-base64-go-quality-evidence
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+
+      - name: Authenticate the native 7763 evidence and materialize the exact candidate
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr205-base64-go-quality/materialize.py
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Verify the expected Go host
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOOS)" = linux
+          test "$(go env GOARCH)" = amd64
+          test "$(go env CGO_ENABLED)" = 1
+          go env -json GOVERSION GOOS GOARCH CGO_ENABLED | tee "$GO_QUALITY_EVIDENCE/go.json"
+
+      - name: Provision the real PostgreSQL and Redis fixtures
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          REDIS_SERVICE: ${{ job.services.redis.id }}
+        run: |
+          set -euo pipefail
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$POSTGRES_SERVICE")" = healthy
+          test "$(docker exec "$REDIS_SERVICE" redis-cli ping)" = PONG
+          docker exec --user postgres "$POSTGRES_SERVICE" mkdir -m 700 /tmp/luxo-ci-migration-tablespace
+          docker exec --user postgres "$POSTGRES_SERVICE" psql --no-psqlrc --username=postgres \
+            --dbname=luxo_test --set=ON_ERROR_STOP=1 \
+            --command="CREATE TABLESPACE luxo_ci_migration LOCATION '/tmp/luxo-ci-migration-tablespace'"
+          result=$(docker exec --user postgres "$POSTGRES_SERVICE" psql --no-psqlrc --username=postgres \
+            --dbname=luxo_test --set=ON_ERROR_STOP=1 --no-align --tuples-only \
+            --command="SELECT spcname FROM pg_tablespace WHERE spcname = 'luxo_ci_migration'")
+          test "$result" = "$LUXO_TEST_MIGRATION_TABLESPACE"
+
+      - name: Start NATS with JetStream and verify readiness
+        run: |
+          set -euo pipefail
+          docker run --detach --name luxo-ci-nats \
+            --publish 127.0.0.1:4222:4222 \
+            --publish 127.0.0.1:8222:8222 \
+            nats:2-alpine -js -m 8222
+          curl --fail --silent --show-error --retry 20 --retry-all-errors \
+            --retry-delay 1 --connect-timeout 2 --max-time 5 \
+            http://127.0.0.1:8222/healthz
+          curl --fail --silent --show-error --connect-timeout 2 --max-time 5 \
+            http://127.0.0.1:8222/jsz | jq --exit-status \
+            '.disabled != true and .config.max_memory > 0 and .config.max_storage > 0'
+
+      - name: Checkout pinned MinIO source
+        uses: actions/checkout@v7
+        with:
+          repository: minio/minio
+          ref: 7aac2a2c5b7c882e68c1ce017d8256be2feea27f
+          path: .tmp/pr205-base64-go-quality-C/.tmp/minio-source
+          persist-credentials: false
+
+      - name: Build pinned MinIO test image
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp/minio-image
+          (cd .tmp/minio-source && GOWORK=off CGO_ENABLED=0 go build -mod=readonly -p=2 -o ../minio-image/minio .)
+          printf 'FROM scratch\nCOPY minio /minio\nENTRYPOINT ["/minio"]\n' > .tmp/minio-image/Dockerfile
+          docker build --tag luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f .tmp/minio-image
+
+      - name: Start MinIO and verify readiness
+        run: |
+          set -euo pipefail
+          docker run --detach --name luxo-ci-minio \
+            --publish 127.0.0.1:9000:9000 \
+            --memory 512m --cpus 1 --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /data:rw,size=128m \
+            -e "MINIO_ROOT_USER=$STORAGE_ACCESS_KEY" \
+            -e "MINIO_ROOT_PASSWORD=$STORAGE_SECRET_KEY" \
+            luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f \
+            server /data
+          curl --fail --silent --show-error --retry 20 --retry-all-errors \
+            --retry-delay 1 --connect-timeout 2 --max-time 5 \
+            "http://$STORAGE_ENDPOINT/minio/health/ready"
+
+      - name: Record the test container images
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          REDIS_SERVICE: ${{ job.services.redis.id }}
+        run: |
+          set -euo pipefail
+          docker inspect --format '{{.Config.Image}} {{.Image}}' "$POSTGRES_SERVICE" "$REDIS_SERVICE"             luxo-ci-nats luxo-ci-minio > "$GO_QUALITY_EVIDENCE/container-images.txt"
+
+      - name: Configure local module graph
+        run: sh scripts/setup-modules.sh .
+
+      - name: Validate HTTP/2 behavior and race coverage
+        run: |
+          set -euo pipefail
+          go test -race -coverprofile=h2-race-coverage.out ./pkg/lux/h2transport -v -count=1 -timeout=240s \
+            | tee "$GO_QUALITY_EVIDENCE/h2-race.log"
+          grep -F -- '--- PASS: TestHandlerStandardResponseHeadersOnOneConnection ' "$GO_QUALITY_EVIDENCE/h2-race.log" >/dev/null
+          go tool cover -func=h2-race-coverage.out | tail -1 | tee "$GO_QUALITY_EVIDENCE/h2-race-coverage.txt"
+          awk '$1 == "total:" && $2 == "(statements)" && $3 == "100.0%" {passed=1} END {exit !passed}' \
+            "$GO_QUALITY_EVIDENCE/h2-race-coverage.txt"
+
+      - name: Validate JSON Bytes behavior and race coverage
+        run: |
+          set -euo pipefail
+          go test -race -coverprofile=base64-race-coverage.out ./pkg/lux/jsonutil ./pkg/lux/api -v -count=1 -timeout=240s \
+            | tee "$GO_QUALITY_EVIDENCE/base64-race.log"
+          for tc in TestParseBase64 TestParseBase64PaddedQuantumBoundary TestParseBase64Array \
+            TestJSONBytesParametersRequireBase64Strings TestJSONBytesParametersPreserveOwnedValues \
+            TestJSONBytesParametersRejectIncompleteValues TestJSONBytesParametersPreserveNullableAndMissing \
+            TestJSONBytesListValuesAreIndependent TestJSONBytesParametersPreserveCanonicalWire \
+            TestJSONBytesListCountBoundary; do
+            grep -F -- "--- PASS: $tc " "$GO_QUALITY_EVIDENCE/base64-race.log" >/dev/null
+          done
+          go tool cover -func=base64-race-coverage.out > "$GO_QUALITY_EVIDENCE/base64-race-coverage.txt"
+
+      - name: Vet
+        run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
+
+      - name: Gofmt check
+        run: sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/
+
+      - name: Gocyclo check
+        run: |
+          go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
+          go version -m "$(command -v gocyclo)"
+          sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Build
+        run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
+
+      - name: Run tests with coverage
+        run: |
+          set -euo pipefail
+          listed_packages=$(go list ./pkg/... ./cmd/... ./scripts/... ./internal/...)
+          go list ./pkg/... > "$GO_QUALITY_EVIDENCE/root-packages.txt"
+          codegen_package=$(go list ./pkg/codegen)
+          packages=()
+          while IFS= read -r package; do
+            if [[ "$package" != "$codegen_package" ]]; then
+              packages+=("$package")
+            fi
+          done <<< "$listed_packages"
+          go test -v -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
+
+      - name: Run CLI module tests
+        run: go test ./cmd/luxo/... -v -timeout=5m -count=1
+
+      - name: Check generated Go interoperability fixture
+        run: go test ./tests/sdk-interop -count=1
+
+      - name: Run code generator tests with coverage
+        run: |
+          set -euo pipefail
+          go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
+          IFS= read -r coverage_mode < coverage.out
+          IFS= read -r codegen_mode < codegen-coverage.out
+          test "$coverage_mode" = "$codegen_mode"
+          tail -n +2 codegen-coverage.out >> coverage.out
+
+      - name: Verify independent adapters against this core revision
+        run: |
+          set -euo pipefail
+          go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s -v | tee "$GO_QUALITY_EVIDENCE/s3.log"
+          go test -race ./pkg/lux/cache/redis/... -coverprofile=redis-coverage.out -count=1 -timeout=120s -v | tee "$GO_QUALITY_EVIDENCE/redis.log"
+          go test -race ./pkg/lux/nats/... -coverprofile=nats-coverage.out -count=1 -timeout=120s -v | tee "$GO_QUALITY_EVIDENCE/nats.log"
+          go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m -v | tee "$GO_QUALITY_EVIDENCE/pg.log"
+
+      - name: Check real-service tests ran
+        run: |
+          set -euo pipefail
+          grep -F -- '--- PASS: TestS3IntegrationObjectURLRoundTrip ' "$GO_QUALITY_EVIDENCE/s3.log" >/dev/null
+          grep -F -- '--- PASS: TestS3IntegrationUploadDeleteRoundTrip ' "$GO_QUALITY_EVIDENCE/s3.log" >/dev/null
+          grep -F -- '--- PASS: TestRedisCache_EmptyStoredValue ' "$GO_QUALITY_EVIDENCE/redis.log" >/dev/null
+          grep -F -- '--- PASS: TestNATSBusGoexitPreservesSubscription ' "$GO_QUALITY_EVIDENCE/nats.log" >/dev/null
+          grep -F -- '--- PASS: TestIntegrationRetryPreservesIndexTablespace ' "$GO_QUALITY_EVIDENCE/pg.log" >/dev/null
+
+      - name: Coverage summary
+        run: |
+          set -euo pipefail
+          go tool cover -func=coverage.out | tail -1
+
+      - name: Coverage floor (minimum 95.0%)
+        run: |
+          set -euo pipefail
+          TOTAL=$(go tool cover -func=coverage.out | awk '
+            $1 == "total:" {
+              count++
+              if (NF != 3 || $2 != "(statements)" || $3 !~ /^[0-9]+([.][0-9]+)?%$/) invalid = 1
+              sub(/%$/, "", $3)
+              total = $3 + 0
+            }
+            END {
+              if (count != 1 || invalid || total < 0 || total > 100) exit 1
+              print total
+            }')
+          echo "Total coverage: ${TOTAL}%"
+          if ! awk -v total="$TOTAL" 'BEGIN { exit !(total >= 95.0) }'; then
+            echo "::error::Coverage ${TOTAL}% is below 95.0% floor"
+            exit 1
+          fi
+          echo "Coverage ${TOTAL}% meets floor"
+
+      - name: Seal the checked candidate and coverage outputs
+        run: |
+          set -euo pipefail
+          test "$(git write-tree)" = 9162222306720fc656edb94d3a6afee365fbbe36
+          git diff --quiet -- .
+          cp coverage.out codegen-coverage.out h2-race-coverage.out base64-race-coverage.out \
+            s3-coverage.out redis-coverage.out \
+            nats-coverage.out pg-coverage.out "$GO_QUALITY_EVIDENCE/"
+          go tool cover -func=coverage.out | tail -1 > "$GO_QUALITY_EVIDENCE/coverage.txt"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr205-base64-go-quality-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-base64-go-quality-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stop MinIO test container
+        if: always()
+        working-directory: .
+        run: |
+          docker logs luxo-ci-minio || true
+          docker rm --force luxo-ci-minio || true
+
+      - name: Stop NATS test container
+        if: always()
+        working-directory: .
+        run: |
+          docker logs luxo-ci-nats || true
+          docker rm --force luxo-ci-nats || true
+
+      - name: Remove the test image and temporary source worktree
+        if: always()
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cleanup_failed=0
+          if docker image inspect luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f >/dev/null 2>&1; then
+            docker image rm luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f || cleanup_failed=1
+          fi
+          if [ -f .tmp/pr205-base64-go-quality-C/.git ]; then
+            git worktree remove --force .tmp/pr205-base64-go-quality-C || cleanup_failed=1
+          fi
+          exit "$cleanup_failed"
