@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -70,16 +71,19 @@ func (Dialect) ArrayColumnType(luxoType string) string {
 	return pgBaseType(luxoType) + "[]"
 }
 
-// DecimalArrayColumnType applies a normalized @decimal modifier to each array element.
-func (Dialect) DecimalArrayColumnType(arguments string) string {
-	return pgDecimalColumnType(arguments, "[]")
-}
-
-func pgDecimalColumnType(arguments, suffix string) string {
-	if arguments == "" {
-		return "DECIMAL" + suffix
+// DecimalArrayColumnType applies validated @decimal parameters to each array element.
+func (Dialect) DecimalArrayColumnType(precision, scale int) string {
+	if precision == 0 {
+		return "DECIMAL[]"
 	}
-	return "DECIMAL(" + arguments + ")" + suffix
+	var storage [24]byte
+	columnType := append(storage[:0], "DECIMAL("...)
+	columnType = strconv.AppendInt(columnType, int64(precision), 10)
+	if scale != 0 {
+		columnType = append(columnType, ',')
+		columnType = strconv.AppendInt(columnType, int64(scale), 10)
+	}
+	return string(append(columnType, ")[]"...))
 }
 
 func pgBaseType(name string) string {
@@ -120,7 +124,11 @@ func pgApplyDirective(base, luxoType string, directives []lux.DirectiveInfo) str
 		}
 	case "Float", "Decimal":
 		if hasDir(directives, "decimal") {
-			return pgDecimalColumnType(dirArg(directives, "decimal", ""), "")
+			p := dirArg(directives, "decimal", "")
+			if p != "" {
+				return "DECIMAL(" + p + ")"
+			}
+			return "DECIMAL"
 		}
 	case "String":
 		if hasDir(directives, "inet") {

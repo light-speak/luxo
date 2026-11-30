@@ -223,11 +223,13 @@ func decimalListColumnType(f *ast.FieldDecl, dialect lux.Dialect) (string, error
 	if precision == 0 && f.Type.Name == "Decimal" {
 		return dialect.ArrayColumnType(f.Type.Name), nil
 	}
-	typed, ok := dialect.(interface{ DecimalArrayColumnType(arguments string) string })
+	typed, ok := dialect.(interface {
+		DecimalArrayColumnType(precision, scale int) string
+	})
 	if !ok {
 		return "", fmt.Errorf("dialect %q does not support @decimal on [%s]", dialect.Name(), f.Type.Name)
 	}
-	return typed.DecimalArrayColumnType(decimalColumnTypeArgs(precision, scale)), nil
+	return typed.DecimalArrayColumnType(precision, scale), nil
 }
 
 // collectIndexes extracts all index definitions from a model.
