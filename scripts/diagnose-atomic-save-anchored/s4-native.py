@@ -15,13 +15,15 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / ".tmp/atomic-save-s4-evidence"
+INITIAL_DIAGNOSTIC = "1687be72e605e2f897171a98774d85a15ac011ef"
 CARRIER = "573267113c3d8fe21e7d471434b7adf049106ccc"
 CARRIER_PARENT = "2efb3cb86f4fe317df7bcccf6402ecdd7ae1ab31"
 BRANCH = "refs/heads/diagnostics/atomic-save-s4"
+WORKFLOW = ".github/workflows/diagnose-atomic-save-s4.yml"
 BINDING_SHA = "f5e833ff8599e6edef29a6caf2bcb9983a590fd2940797c3f22483c7394184f1"
 PREFIX = "github.com/light-speak/luxo/"
 SYMLINK = "internal/filepublish/publication_symlink_linux.go"
-ADDED_PATHS = {".github/workflows/diagnose-atomic-save-s4.yml", *(
+ADDED_PATHS = {WORKFLOW, *(
     str((HERE / name).relative_to(ROOT)) for name in ("s4-native.py", "s4-binding.json",
                                                     "s4a-enoent.patch.gz", "s4b-stack-readlink.patch.gz"))}
 
@@ -38,8 +40,12 @@ def require(ok, reason):
 def verified_inputs():
     require(tuple(os.environ.get(key) for key in ("RUNNER_ENVIRONMENT", "GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "GITHUB_REF")) ==
             ("github-hosted", "push", "light-speak/luxo", BRANCH), "wrong hosted workflow")
-    require(git("rev-parse", "HEAD", "HEAD^", "HEAD^^").decode().splitlines() ==
-            [os.environ["GITHUB_SHA"], CARRIER, CARRIER_PARENT], "wrong workflow revision or carrier ancestry")
+    require(git("rev-parse", "HEAD", "HEAD^", "HEAD^^", "HEAD^^^").decode().splitlines() ==
+            [os.environ["GITHUB_SHA"], INITIAL_DIAGNOSTIC, CARRIER, CARRIER_PARENT],
+            "wrong workflow revision or carrier ancestry")
+    require(set(git("diff", "--no-renames", "--name-status", INITIAL_DIAGNOSTIC, "HEAD").decode().splitlines()) ==
+            {"M\t" + WORKFLOW, "M\t" + str(Path(__file__).resolve().relative_to(ROOT))},
+            "diagnostic retry changed a bound case or fixture")
     require(set(git("diff", "--no-renames", "--name-status", CARRIER, "HEAD").decode().splitlines()) ==
             {"A\t" + path for path in ADDED_PATHS}, "diagnostic changed an existing source, driver or fixture")
     git("diff", "--exit-code", "HEAD", "--")
@@ -86,9 +92,9 @@ def quality(candidate, comparison):
     packages = ("./internal/filepublish", "./pkg/lockfile")
     coverage = OUT / "coverage.out"
     tests = OUT / "tests.jsonl"
-    with tests.open("wb") as stream:
+    with tests.open("wb") as stream, (OUT / "tests.stderr.txt").open("wb") as diagnostics:
         subprocess.run(("go", "test", "-count=1", "-json", "-covermode=set", f"-coverprofile={coverage}", *packages),
-                       cwd=candidate, stdout=stream, stderr=subprocess.STDOUT, check=True)
+                       cwd=candidate, stdout=stream, stderr=diagnostics, check=True)
     passed = set()
     for line in tests.read_text().splitlines():
         row = json.loads(line)
