@@ -73,7 +73,7 @@ class LuxoWebSocket(
     // Subscription allocation and enqueue share the lifecycle lock, not the data path.
     private val connectionLock = Any()
     private var connecting = false
-    private var connectionReady = CompletableDeferred<Unit>()
+    private var connectionReady = CompletableDeferred<WebSocket>()
     private var credentialRevision = 0L
     private var renewalReady: CompletableDeferred<Unit>? = null
     private var renewalJob: Job? = null
@@ -91,15 +91,32 @@ class LuxoWebSocket(
         currentSchema = snapshot
     }
     override fun setMode(mode: TransportMode) { currentMode = mode }
-    override fun setToken(token: String) = synchronized(connectionLock) {
-        credentialRevision++
-        currentToken = token
-        authError = null
-        renewalJob?.cancel()
-        renewalJob = null
-        renewalReady?.complete(Unit)
-        renewalReady = null
-        if (!closed && !connected && autoReconnect) scheduleReconnect()
+    override fun setToken(token: String) {
+        val retired = synchronized(connectionLock) {
+            if (closed) return
+            val oldSocket = ws.takeIf { currentToken != token }
+            credentialRevision++
+            currentToken = token
+            authError = null
+            renewalJob?.cancel()
+            renewalJob = null
+            val renewal = renewalReady
+            renewalReady = null
+            val state = oldSocket?.let { socket ->
+                ws = null
+                reconnectAttempt = 0
+                val error = LuxoError("CancelledError", 0, "WebSocket credentials changed")
+                val observers = disconnectObservers()
+                failPending(error)
+                Triple(socket, observers, error)
+            }
+            renewal?.complete(Unit)
+            if (!connected && autoReconnect) scheduleReconnect()
+            state
+        } ?: return
+        val (socket, observers, error) = retired
+        socket.cancel()
+        notifyDisconnected(observers, error)
     }
 
     override suspend fun call(api: String, params: Map<String, Any?>): Any = callRequest(api, params, null)
@@ -107,10 +124,10 @@ class LuxoWebSocket(
     override suspend fun call(api: String, request: GeneratedRequest): Any = callRequest(api, emptyMap(), request)
 
     private suspend fun callRequest(api: String, params: Map<String, Any?>, generated: GeneratedRequest?): Any {
-        awaitConnection()
+        val socket = awaitConnection()
         val id = nextWebSocketRequestID(requestIdCounter)
         return try {
-            val deferred = sendCall(id, api, params, generated, currentCoroutineContext())
+            val deferred = sendCall(socket, id, api, params, generated, currentCoroutineContext())
             try {
                 withTimeout(timeoutMillis) { deferred.await() }
             } catch (_: TimeoutCancellationException) {
@@ -123,9 +140,9 @@ class LuxoWebSocket(
     }
 
     private fun sendCall(
-        id: Long, api: String, params: Map<String, Any?>, generated: GeneratedRequest?, context: CoroutineContext,
+        socket: WebSocket, id: Long, api: String, params: Map<String, Any?>, generated: GeneratedRequest?,
+        context: CoroutineContext,
     ): CompletableDeferred<Any> {
-        val socket = requireSocket()
         val responseSchema = currentSchema[api]?.takeIf { it.responseType != null }
         val message: Any = if (currentMode == TransportMode.BINARY) {
             val meta = requireSchema(api)
@@ -170,15 +187,28 @@ class LuxoWebSocket(
     private fun openSocket() {
         try {
             val request = Request.Builder().url(url)
-                .apply { currentToken?.let { header("Authorization", "Bearer $it") } }.build()
+            val credential = currentToken
+            if (credential != null) {
+                if ('?' in url) request.url(withoutEndpointToken(request.build().url))
+                if (credential.isNotEmpty()) request.header("Authorization", "Bearer $credential")
+            }
             // OkHttp's asynchronous callbacks cannot observe a half-installed socket.
-            ws = client.newWebSocket(request, listener)
+            ws = client.newWebSocket(request.build(), listener)
         } catch (error: Exception) {
             failPending(LuxoError("ConnectionError", 0, "WebSocket connection failed: ${error.message}"))
         }
     }
 
-    private suspend fun awaitConnection() {
+    private fun withoutEndpointToken(endpoint: HttpUrl): HttpUrl {
+        val encoded = endpoint.encodedQuery ?: return endpoint
+        if ((0 until endpoint.querySize).none { endpoint.queryParameterName(it) == "token" }) return endpoint
+        // Compare decoded names, but preserve the encoding and order of unrelated parameters.
+        val retained = encoded.split('&').filterIndexed { index, _ -> endpoint.queryParameterName(index) != "token" }
+        val query = if (retained.isEmpty()) null else retained.joinToString("&")
+        return endpoint.newBuilder().encodedQuery(query).build()
+    }
+
+    private suspend fun awaitConnection(): WebSocket {
         if (closed) throw LuxoError("ConnectionError", 0, "WebSocket closed by client")
         val renewal = synchronized(connectionLock) { renewalReady }
         renewal?.await()
@@ -188,7 +218,7 @@ class LuxoWebSocket(
             connect()
             connectionReady
         }
-        try {
+        return try {
             withTimeout(timeoutMillis) { ready.await() }
         } catch (_: TimeoutCancellationException) {
             throw LuxoError("TimeoutError", 0, "connection timed out after ${timeoutMillis}ms")
@@ -234,7 +264,7 @@ class LuxoWebSocket(
         connected = true
         connecting = false
         reconnectAttempt = 0
-        connectionReady.complete(Unit)
+        connectionReady.complete(socket)
     }
 
     private fun disconnected(socket: WebSocket, error: LuxoError, subscriptionError: LuxoError? = null, expired: Boolean = false) {
@@ -243,9 +273,7 @@ class LuxoWebSocket(
             if (ws !== socket) return
             ws = null
             failure = subscriptionError ?: LuxoError("NetworkError", 0, error.message)
-            val observers = subscriptions.values.mapNotNull {
-                if (it.acknowledgement == null) it.observer?.onError else null
-            }
+            val observers = disconnectObservers()
             failPending(error, failure)
             if (expired) {
                 authError = error
@@ -255,6 +283,11 @@ class LuxoWebSocket(
             observers
         }
         notifyDisconnected(observers, failure)
+    }
+
+    // Capture only established observers while holding the lifecycle lock.
+    private fun disconnectObservers(): List<(LuxoError) -> Unit> = subscriptions.values.mapNotNull {
+        if (it.acknowledgement == null) it.observer?.onError else null
     }
 
     private fun notifyDisconnected(observers: List<(LuxoError) -> Unit>, error: LuxoError) {
@@ -492,10 +525,9 @@ class LuxoWebSocket(
         api: String, decoder: (Any) -> T, params: Map<String, Any?>,
         observer: StreamObserver?, handler: (T) -> Unit, generated: GeneratedRequest?,
     ): () -> Unit {
-        awaitConnection()
+        val socket = awaitConnection()
         val acknowledgement = CompletableDeferred<() -> Unit>()
         val id = synchronized(connectionLock) {
-            val socket = requireSocket()
             val id = nextWebSocketRequestID(requestIdCounter)
             val mode = currentMode
             val responseSchema = currentSchema[api]?.takeIf { it.responseType != null }
@@ -577,12 +609,6 @@ class LuxoWebSocket(
 
     private fun requireSchema(api: String): APISchemaEntry = currentSchema[api]
         ?: throw LuxoError("ConfigError", 0, "no schema for API \"$api\" — binary mode requires schema")
-
-    private fun requireSocket(): WebSocket {
-        val socket = ws
-        if (socket == null || !connected || closed) throw LuxoError("ConnectionError", 0, "WebSocket is not connected")
-        return socket
-    }
 
     private fun validateEncodingSocket(socket: WebSocket) {
         if (ws !== socket) throw LuxoError("ConnectionError", 0, "WebSocket connection changed while encoding")
