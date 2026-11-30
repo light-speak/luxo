@@ -1,0 +1,193 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lockfile"
+)
+
+func BenchmarkCLIGenerationPublicationAudit(b *testing.B) {
+	transactional := publicationAuditTransactional(b)
+	for _, modules := range []int{1, 8} {
+		for _, phase := range []string{"first", "replace", "schema-error"} {
+			b.Run(fmt.Sprintf("%s/%d", phase, modules), func(b *testing.B) {
+				benchmarkGenerationPublication(b, phase, modules, transactional)
+			})
+		}
+	}
+}
+
+func benchmarkGenerationPublication(b *testing.B, phase string, modules int, transactional bool) {
+	enterCacheGenerationScratch(b)
+	quietModuleGeneration(b)
+	setupPublicationBenchmark(b, modules)
+	if phase != "first" {
+		if err := runGen(nil, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+	var blocked map[string]string
+	if phase == "schema-error" {
+		blocked = preparePublicationAuditFailure(b)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		err := runGen(nil, nil)
+		b.StopTimer()
+		checkPublicationBenchmark(b, phase, modules, err)
+		assertComposeAuditNoTransaction(b)
+		switch phase {
+		case "first":
+			resetPublicationBenchmark(b)
+		case "schema-error":
+			checkPublicationAuditFailure(b, blocked, transactional)
+			resetPublicationAuditFailure(b)
+			blocked = preparePublicationAuditFailure(b)
+		}
+		b.StartTimer()
+	}
+}
+
+func setupPublicationBenchmark(b *testing.B, modules int) {
+	b.Helper()
+	b.Setenv("DATABASE_DRIVER", "pg")
+	for _, key := range []string{"LUXO_EVENT_BACKEND", "LUXO_QUEUE_BACKEND", "LUXO_CACHE_BACKEND"} {
+		b.Setenv(key, "none")
+	}
+	if err := os.WriteFile("go.mod", []byte("module example.com/publication\n\ngo 1.27.1\n"), 0600); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.Mkdir("origin", 0700); err != nil {
+		b.Fatal(err)
+	}
+	for index := range modules {
+		path := filepath.Join("origin", fmt.Sprintf("mod%02d.luxo", index))
+		writeComposeAuditFile(b, path, publicationAuditOrigin(index, ""), 0600)
+	}
+}
+
+func checkPublicationBenchmark(b *testing.B, phase string, modules int, result error) {
+	b.Helper()
+	info, err := os.Stat("luxo.schema.json")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if phase == "schema-error" {
+		if result == nil || !strings.Contains(result.Error(), "export schema") || !info.IsDir() {
+			b.Fatalf("generation result = %v, schema is dir=%t", result, info.IsDir())
+		}
+		return
+	}
+	if result != nil || !info.Mode().IsRegular() {
+		b.Fatalf("generation result = %v, schema mode=%v", result, info.Mode())
+	}
+	lock, err := lockfile.Load("luxo.lock")
+	if err != nil {
+		b.Fatal(err)
+	}
+	if len(lock.Models) != modules {
+		b.Fatalf("lock contains %d model(s), want %d", len(lock.Models), modules)
+	}
+	for index := range modules {
+		path := filepath.Join("lucis", fmt.Sprintf("mod%02d", index), "main.gen.go")
+		if len(readComposeAuditFile(b, path)) == 0 {
+			b.Fatalf("empty generated entry %s", path)
+		}
+	}
+}
+
+func resetPublicationBenchmark(b *testing.B) {
+	b.Helper()
+	cwd, err := os.Getwd()
+	if err != nil || filepath.Base(filepath.Dir(cwd)) != ".tmp" ||
+		!strings.HasPrefix(filepath.Base(cwd), "cache-module-generation-") {
+		b.Fatalf("unexpected generation benchmark directory %q: %v", cwd, err)
+	}
+	for _, path := range []string{"service", "lucis", "internal", "luxo.schema.json", "luxo.lock"} {
+		if err := os.RemoveAll(filepath.Join(cwd, path)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func publicationAuditOrigin(index int, extra string) string {
+	return fmt.Sprintf("model Record%d @noTime { id: Int @id name: String%s } api probe%d(): Int { return %d }", index, extra, index, index)
+}
+
+func preparePublicationAuditFailure(b *testing.B) map[string]string {
+	b.Helper()
+	if err := os.Remove("luxo.schema.json"); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.Mkdir("luxo.schema.json", 0700); err != nil {
+		b.Fatal(err)
+	}
+	writeComposeAuditFile(b, filepath.Join("luxo.schema.json", "keep.txt"), "keep existing schema path\n", 0600)
+	writeComposeAuditFile(b, "origin/mod00.luxo", publicationAuditOrigin(0, " nickname: String"), 0600)
+	return publicationAuditSnapshot(b)
+}
+
+func checkPublicationAuditFailure(b *testing.B, before map[string]string, transactional bool) {
+	b.Helper()
+	if string(readComposeAuditFile(b, filepath.Join("luxo.schema.json", "keep.txt"))) != "keep existing schema path\n" {
+		b.Fatal("blocked generation changed the schema-path sentinel")
+	}
+	if transactional {
+		if !maps.Equal(before, publicationAuditSnapshot(b)) {
+			b.Fatal("blocked generation changed a published artifact")
+		}
+	} else if !strings.Contains(string(readComposeAuditFile(b, "luxo.lock")), `"nickname"`) {
+		b.Fatal("blocked baseline did not expose its updated lock before failing")
+	}
+}
+
+func resetPublicationAuditFailure(b *testing.B) {
+	b.Helper()
+	resetPublicationBenchmark(b)
+	writeComposeAuditFile(b, "origin/mod00.luxo", publicationAuditOrigin(0, ""), 0600)
+	if err := runGen(nil, nil); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func publicationAuditTransactional(b *testing.B) bool {
+	b.Helper()
+	_, err := os.Stat("gen_transaction.go")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		b.Fatal(err)
+	}
+	return err == nil
+}
+
+func publicationAuditSnapshot(b *testing.B) map[string]string {
+	b.Helper()
+	snapshot := make(map[string]string)
+	err := filepath.WalkDir(".", func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data := []byte(nil)
+		if info.Mode().IsRegular() {
+			data, err = os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+		}
+		snapshot[path] = fmt.Sprintf("%o:%s", info.Mode(), data)
+		return nil
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return snapshot
+}

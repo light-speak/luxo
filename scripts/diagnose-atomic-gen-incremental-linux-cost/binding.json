@@ -1,0 +1,110 @@
+{
+  "product": {
+    "mainBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+    "mainTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
+    "saveTree": "f94e9b2b217d9e18f3908426ca04a8ba81b34a62",
+    "genTree": "a677af9b4b82f6b1fecb6b0fdab619f55433eafc",
+    "savePatchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
+    "genPatchSHA256": "14b0aa95b989febddef08a8f4f6c6ab8842d7d77ad104399fec4b6844c4b2da0",
+    "goModBlob": "32172e8fd78ad651f2f87157e46ae8b947195422",
+    "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
+    "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
+    "genPaths": [
+      "cmd/luxo/cli_test.go",
+      "cmd/luxo/deploy.go",
+      "cmd/luxo/deploy_test.go",
+      "cmd/luxo/deploy_unix_test.go",
+      "cmd/luxo/gen.go",
+      "cmd/luxo/gen_plan.go",
+      "cmd/luxo/gen_publication_darwin_test.go",
+      "cmd/luxo/gen_publication_test.go",
+      "cmd/luxo/gen_publication_unix_test.go",
+      "cmd/luxo/gen_publish.go",
+      "cmd/luxo/gen_publish_test.go",
+      "cmd/luxo/gen_transaction.go",
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/open_flags_other.go",
+      "internal/filepublish/open_flags_unix.go",
+      "internal/filepublish/open_flags_unix_test.go",
+      "pkg/lockfile/lockfile.go",
+      "pkg/lockfile/lockfile_test.go"
+    ]
+  },
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "inputsSHA256": {
+    "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
+    "final-save.patch.gz": "59cf88fd65e2cb21b64fccbe07825eace1b88e805ae5b7b7065052ab67b67da2",
+    "gen.patch.gz": "fa5650f8160f29f9fd51e0105c255ee293364913c8bdb6220f978fd9d10d0771",
+    "gen-bench.go.txt": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+    "compose-bench.go.txt": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+    "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377"
+  },
+  "historicalFixtureSHA256": {
+    "lock-publication-bench-fixture.go": "c8e8037c4d6c4172e1060c2e6c4bef8891be97e6b86a9f8217c834460a2d6f13",
+    "compose-publication-bench-fixture.go": "610222812164ca98f9fd83fb116afec4faf96b1a47f9da4ed9278b60ccd4e840"
+  },
+  "strictProtocol": {
+    "nativeLinux": true,
+    "perSuiteBilateralControls": [
+      "Save/Save",
+      "Gen/Gen"
+    ],
+    "independentProductBlocks": [
+      "primary",
+      "confirmation"
+    ],
+    "pairsPerBlock": 10,
+    "order": "AB/BA",
+    "iterationsPerArm": {
+      "save": 100,
+      "gen": 3,
+      "compose": 3,
+      "save-fallback": 100
+    },
+    "oldStrictSaveRun": 46421794654,
+    "priorApprovalApplied": false,
+    "multiplyConfirmedRegressionEvaluator": "same repository benchgate and pinned benchstat as prior Atomic Save workflow",
+    "scope": "Direct equivalent paired timing on exact final Save/Gen binaries; earlier standalone measurements are provenance only.",
+    "priorNumbersNotUsedForArithmetic": true
+  },
+  "fixtureScopes": {
+    "save": "The same previously checked BenchmarkSaveLoad with real Save and Load, one hundred operations per process.",
+    "gen": "Strict first and replace at 1 and 8 modules. Each process runs actual runGen and checks disk schema, lock and generated entries. Schema rejection comparisons have different observable prior-write behavior and are reported separately. The candidate preserves snapshot bytes/modes; the old arm must expose the new field in the lock; both preserve the blocker directory and its sentinel.",
+    "compose": "Strict first and repeat at 1 and 8 modules with the same protected .dockerignore fixture. Actual Cobra invocation checks Docker/Compose bytes and ignore rules. First with absent ignore intentionally differs because candidate creates it. The blocked directory/sentinel remains; old code may still write Dockerfile while candidate preserves the full snapshot. These leaves are reported separately from strict gate.",
+    "rollbackBoundary": "Historical blocked-path fixtures exercise full-command rejection and its resulting filesystem state. No historical timed full-command fixture forced a failure after partial application. Separate functional CLI rollback/recovery assertions have passing CI evidence.",
+    "save-fallback": "Existing exact Save fixture for fresh regular file, live and dangling links, and directory rejection, now compares both final publication subjects with the same bytes, link/target identity, retained restricted mode and untouched sentinel assertions."
+  },
+  "sourceQuality": {
+    "genRun": 46421794144,
+    "genArtifact": 15379493797,
+    "saveRun": 46416487745,
+    "saveArtifact": 15377403822
+  },
+  "event": {
+    "repository": "light-speak/luxo",
+    "ref": "refs/heads/diagnostics/atomic-gen-final-linux-cost",
+    "parent": "f2894b41a17db21a7d54ae24034605ce13d5c9be",
+    "event": "push"
+  },
+  "sourceQualification": {
+    "canonicalDiagnosticParent": "082b8b93c9acccb93bdc9614feab0f97ea70222f",
+    "canonicalDiagnosticTree": "71bffd48941455db8919648bbc27e0d007106b7d",
+    "canonicalBindingSHA256": "7534e2dd4d925d897eadf9d1e1939789fd51d15896c91f15a256495d7c00c956",
+    "exactBuildOrTimingDoneByThisStage": false,
+    "priorGoOnOlderSubjects": {
+      "genRun": 46421794144,
+      "genArtifact": 15379493797,
+      "saveRun": 46416487745,
+      "saveArtifact": 15377403822
+    }
+  }
+}

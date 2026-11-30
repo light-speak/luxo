@@ -1,0 +1,198 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const (
+	composeAuditDockerfile = "Dockerfile"
+	composeAuditYAML       = "docker-compose.yml"
+	composeAuditIgnore     = ".dockerignore"
+	composeAuditRules      = ".env\n.env.local\n"
+	composeAuditOldDocker  = "FROM scratch\n"
+)
+
+func BenchmarkCLIComposePublicationAudit(b *testing.B) {
+	transactional := publicationAuditTransactional(b)
+	for _, count := range []int{1, 8} {
+		for _, phase := range []string{"first", "first-new-ignore", "repeat", "blocked-output"} {
+			b.Run(fmt.Sprintf("%s/%d", phase, count), func(b *testing.B) {
+				benchmarkComposePublication(b, phase, count, transactional)
+			})
+		}
+	}
+}
+
+func benchmarkComposePublication(b *testing.B, phase string, count int, transactional bool) {
+	enterCacheGenerationScratch(b)
+	quietModuleGeneration(b)
+	setupComposeAuditProject(b, count)
+	rootCmd.SetArgs([]string{"deploy", "compose"})
+	b.Cleanup(func() { rootCmd.SetArgs(nil) })
+	// Cobra's shared child command retains its context across subbenchmarks.
+	run := func() error { return rootCmd.ExecuteContext(context.Background()) }
+
+	var priorDocker, priorCompose []byte
+	var blocked map[string]string
+	switch phase {
+	case "first":
+		writeComposeAuditFile(b, composeAuditIgnore, composeAuditRules, 0644)
+	case "repeat":
+		writeComposeAuditFile(b, composeAuditIgnore, "local-cache/\n"+composeAuditRules, 0644)
+		if err := run(); err != nil {
+			b.Fatal(err)
+		}
+		priorDocker = readComposeAuditFile(b, composeAuditDockerfile)
+		priorCompose = readComposeAuditFile(b, composeAuditYAML)
+	case "blocked-output":
+		writeComposeAuditFile(b, composeAuditDockerfile, composeAuditOldDocker, 0755)
+		if err := os.Mkdir(composeAuditYAML, 0700); err != nil {
+			b.Fatal(err)
+		}
+		writeComposeAuditFile(b, filepath.Join(composeAuditYAML, "keep.txt"), "preserve this directory\n", 0600)
+		blocked = publicationAuditSnapshot(b)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		err := run()
+		b.StopTimer()
+		if phase == "blocked-output" {
+			checkComposeAuditBlocked(b, err, transactional, count)
+			if transactional && !maps.Equal(blocked, publicationAuditSnapshot(b)) {
+				b.Fatal("blocked deployment changed a published artifact")
+			}
+			writeComposeAuditFile(b, composeAuditDockerfile, composeAuditOldDocker, 0755)
+		} else {
+			if err != nil {
+				b.Fatal(err)
+			}
+			checkComposeAuditSuccess(b, count, transactional || phase == "first", priorDocker, priorCompose)
+			if phase == "first" || phase == "first-new-ignore" {
+				clearComposeAuditOutput(b)
+				if phase == "first" {
+					writeComposeAuditFile(b, composeAuditIgnore, composeAuditRules, 0644)
+				}
+			}
+		}
+		assertComposeAuditNoTransaction(b)
+		b.StartTimer()
+	}
+}
+
+func setupComposeAuditProject(b *testing.B, count int) {
+	b.Helper()
+	writeComposeAuditFile(b, "go.mod", "module example.com/compose-audit\n\ngo 1.27.1\n", 0600)
+	if err := os.Mkdir("origin", 0700); err != nil {
+		b.Fatal(err)
+	}
+	for index := range count {
+		path := filepath.Join("origin", fmt.Sprintf("mod%02d.luxo", index))
+		source := fmt.Sprintf("model Item%d @noTime { id: Int @id name: String } api value%d(): Int { return %d }", index, index, index)
+		writeComposeAuditFile(b, path, source, 0600)
+	}
+}
+
+func checkComposeAuditSuccess(b *testing.B, count int, transactional bool, priorDocker, priorCompose []byte) {
+	b.Helper()
+	docker := readComposeAuditFile(b, composeAuditDockerfile)
+	compose := readComposeAuditFile(b, composeAuditYAML)
+	for index := range count {
+		module := fmt.Sprintf("mod%02d", index)
+		if !bytes.Contains(docker, []byte("./lucis/"+module+"/")) || !bytes.Contains(compose, []byte("target: "+module+"-run")) {
+			b.Fatalf("deployment does not contain module %s", module)
+		}
+	}
+	if priorDocker != nil {
+		if !bytes.Equal(docker, priorDocker) || !bytes.Equal(compose, priorCompose) ||
+			string(readComposeAuditFile(b, composeAuditIgnore)) != "local-cache/\n"+composeAuditRules {
+			b.Fatal("repeat deployment changed complete files")
+		}
+	} else if transactional {
+		if string(readComposeAuditFile(b, composeAuditIgnore)) != composeAuditRules {
+			b.Fatal("fresh deployment did not protect the local environment files")
+		}
+	} else {
+		assertComposeAuditMissing(b, composeAuditIgnore)
+	}
+}
+
+func checkComposeAuditBlocked(b *testing.B, err error, transactional bool, count int) {
+	b.Helper()
+	if err == nil || !strings.Contains(err.Error(), "write "+composeAuditYAML) {
+		b.Fatalf("blocked deployment returned %v", err)
+	}
+	if string(readComposeAuditFile(b, filepath.Join(composeAuditYAML, "keep.txt"))) != "preserve this directory\n" {
+		b.Fatal("blocked output directory was changed")
+	}
+	assertComposeAuditMissing(b, composeAuditIgnore)
+	docker := readComposeAuditFile(b, composeAuditDockerfile)
+	if string(docker) == composeAuditOldDocker {
+		return
+	}
+	if transactional {
+		b.Fatal("blocked transactional deployment changed the old Dockerfile")
+	}
+	// Baseline map iteration may write the complete Dockerfile before the error.
+	for index := range count {
+		if !bytes.Contains(docker, []byte(fmt.Sprintf("./lucis/mod%02d/", index))) {
+			b.Fatalf("blocked baseline wrote an unexpected Dockerfile: %q", docker)
+		}
+	}
+}
+
+func assertComposeAuditNoTransaction(b *testing.B) {
+	b.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".luxo-gen") || strings.HasPrefix(entry.Name(), ".luxo-stage-") {
+			b.Fatalf("deployment left transaction artifact %q", entry.Name())
+		}
+	}
+}
+
+func clearComposeAuditOutput(b *testing.B) {
+	b.Helper()
+	cwd, err := os.Getwd()
+	if err != nil || filepath.Base(filepath.Dir(cwd)) != ".tmp" || !strings.HasPrefix(filepath.Base(cwd), "cache-module-generation-") {
+		b.Fatalf("unexpected deployment benchmark directory %q: %v", cwd, err)
+	}
+	for _, path := range []string{composeAuditDockerfile, composeAuditYAML, composeAuditIgnore} {
+		if err := os.Remove(filepath.Join(cwd, path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			b.Fatal(err)
+		}
+	}
+}
+
+func assertComposeAuditMissing(b *testing.B, path string) {
+	b.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		b.Fatalf("%s exists or could not be checked: %v", path, err)
+	}
+}
+
+func readComposeAuditFile(b *testing.B, path string) []byte {
+	b.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return data
+}
+
+func writeComposeAuditFile(b *testing.B, path, data string, mode os.FileMode) {
+	b.Helper()
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		b.Fatal(err)
+	}
+}
