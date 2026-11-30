@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay only the four confirmed leaves using the formal stock profiles."""
+"""Replay the remaining confirmed leaves using the formal stock profiles."""
 
 from hashlib import sha256
 import json
@@ -26,11 +26,29 @@ SOURCE = {
 ENGINE = "0bbbe20156af2fccc04f41e0b7401c06446bacc5"
 ENGINE_SHA = "6cffaa566f25e2e027b82edc9598255ce732293b355a0313c6f73a4538ea5efc"
 PROFILE_SHA = "7d212d3a143c70f8978c46ccd56b12e5aaa184cb06bdb061b1dbade9a1e5dad3"
-SLOTS = range(1, 4)
+SLOTS = range(1, 5)
 FILES = {f".github/workflows/diagnose-{NAME}.yml", str(Path(__file__).relative_to(ROOT))}
 REF = "refs/heads/diagnostics/" + NAME
 REPO = "light-speak/luxo"
+DIAGNOSTIC_PARENT = "a1d7276703d0bb871f4f24a337d179ae2bf08f3c"
 FORMAL_RUN = 46330758742
+QUALIFIED_RUNNER = {'run': 46335844321,
+ 'attempt': 1,
+ 'diagnostic': 'a1d7276703d0bb871f4f24a337d179ae2bf08f3c',
+ 'scope': '08',
+ 'cpu': 'AMD EPYC 7763 64-Core Processor',
+ 'artifacts': [{'artifact': 15339594429,
+                'digest': 'sha256:2d8d45686ef834c371508dabd4825b428338f31977bbe99204413fadfe6014e3',
+                'boot': '4f757e3b-23c2-4bef-be10-ca78d90ff6ce',
+                'slot': 1},
+               {'artifact': 15340545392,
+                'digest': 'sha256:7a20bd46adf7e5ac9714321ac7073331c176ebdad84e259b9806749ed2468fae',
+                'boot': '4534dcf4-f056-4f63-8121-a9170552f507',
+                'slot': 2},
+               {'artifact': 15339504557,
+                'digest': 'sha256:aa4fd8a405c965d7d357d47d2ed8fac39ff5b69a2537ffa4bff62b2467fa643e',
+                'boot': 'bd6e815b-a171-4046-b7be-aefcbdeaa9eb',
+                'slot': 3}]}
 FORMAL = {
     "01": {"artifact": 15338666490, "logSHA256": "94a88f95b653776a06c0663a7cc6098c954a0c87c7d27f58038dd7ccad99bd6b",
            "sha256": "625768ac5875da309b179dda65321408ef5cd1a04acc6b182cb739d0f4e6ec05"},
@@ -80,9 +98,6 @@ def scopes(Scope):
         "07": Scope("AMD EPYC 9V74 80-Core Processor", 141560607159, "pkg/lux/rpc", "default",
                     ("BenchmarkRPCErrorReaderReuse/text/label/reuse",), "BenchmarkRPCErrorReaderReuse",
                     r"BenchmarkRPCErrorReaderReuse|benchmarkRPCErrorReaderText|rpcErrorData.*AppendText|decodeTracedResponse|api\.DecodeDebugTrace"),
-        "08": Scope("AMD EPYC 7763 64-Core Processor", 141560607301, "pkg/lux/api", "api-non-identity",
-                    ("BenchmarkNullableRootJSON/empty-text/plain", "BenchmarkNullableRootJSON/empty-text/present"),
-                    "BenchmarkNullableRootJSON", r"NullableRootJSON|convertBinaryToJSON|api\.DecodeDebugTrace"),
     }
 
 
@@ -90,9 +105,9 @@ def activation():
     active = text(git("rev-parse", "HEAD"))
     keys = ("GITHUB_SHA", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF")
     need(tuple(os.environ[key] for key in keys) == (active, REPO, "push", REF), "unexpected diagnostic event")
-    need(text(git("show", "-s", "--format=%P", active)) == HEAD, "unexpected diagnostic parent")
-    delta = set(text(git("diff", "--no-renames", "--name-status", HEAD, active)).splitlines())
-    need(delta == {"A\t" + path for path in FILES}, "unexpected diagnostic delta")
+    need(text(git("show", "-s", "--format=%P", active)) == DIAGNOSTIC_PARENT, "unexpected diagnostic parent")
+    delta = set(text(git("diff", "--no-renames", "--name-status", DIAGNOSTIC_PARENT, active)).splitlines())
+    need(delta == {"M\t" + path for path in FILES}, "unexpected diagnostic delta")
     need(all((ROOT / path).read_bytes() == git("show", f"{active}:{path}") for path in FILES),
          "diagnostic checkout differs from its commit")
     return active, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
@@ -110,6 +125,7 @@ def binding(engine):
         need(text(git("rev-parse", revision + "^{tree}")) == arm["tree"], "wrong formal product tree")
         need(all(sha(git("show", f"{revision}:{path}")) == digest for path, digest in FIXTURES.items()), "formal benchmark fixture differs")
     return {"source": SOURCE, "formalSource": {"base": BASE, "head": FORMAL_HEAD, "headTree": FORMAL_TREE},
+            "previouslyQualifiedRunner": QUALIFIED_RUNNER,
             "formalRun": FORMAL_RUN, "formalAttempt": 1, "harness": engine["HARNESS"],
             "pairedEngine": ENGINE, "pairedEngineSHA256": ENGINE_SHA, "formalArtifacts": FORMAL,
             "compilerEnvironment": C_ENV, "fixtureSHA256": FIXTURES, "overlaySHA256": OVERLAYS,
