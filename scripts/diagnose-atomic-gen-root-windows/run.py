@@ -25,10 +25,11 @@ def sha(data):
 
 
 def cmd(*arguments, cwd=ROOT, env=None):
-    proc = subprocess.run(arguments, cwd=cwd, env=env, text=True,
+    proc = subprocess.run(arguments, cwd=cwd, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    require(proc.returncode == 0, "command failed: " + " ".join(map(str, arguments)) + "\n" + proc.stderr)
-    return proc.stdout.strip()
+    require(proc.returncode == 0, "command failed: " + " ".join(map(str, arguments)) + "\n" +
+            proc.stderr.decode("utf-8", errors="backslashreplace"))
+    return proc.stdout.decode("utf-8").strip()
 
 
 def save(name, data):
@@ -90,9 +91,10 @@ def run():
     args = ["go", "test", "-mod=readonly", "-json", "-count=1", "-timeout=10m",
             "-coverprofile=" + str(OUT / "cli.cover"), "-run", manifest["testPattern"], "."]
     save("command.json", {"argv": args, "cwd": str(modules[1])})
-    proc = subprocess.run(args, cwd=modules[1], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (OUT / "tests.jsonl").write_text(proc.stdout, encoding="utf-8")
-    events = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+    proc = subprocess.run(args, cwd=modules[1], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (OUT / "tests.jsonl").write_bytes(proc.stdout)
+    test_output = proc.stdout.decode("utf-8")
+    events = [json.loads(line) for line in test_output.splitlines() if line.startswith("{")]
     passed = {event["Test"] for event in events if event.get("Action") == "pass" and "Test" in event}
     save("passed.json", sorted(passed))
     require(proc.returncode == 0, "native Gen tests failed; preserve raw output")
@@ -118,6 +120,8 @@ def run():
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=False)
+    save("started.json", {"workflow": os.getenv("GITHUB_SHA"),
+                          "driverSHA256": sha(Path(__file__).read_bytes())})
     try:
         run()
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

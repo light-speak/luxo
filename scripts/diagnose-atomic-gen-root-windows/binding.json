@@ -1,7 +1,7 @@
 {
-  "parent": "f15d6b37035bf171d0dd680cfaefc39a55c272be",
+  "parent": "77dd64e4ed76f1bb2ed2a005b0721fed55729529",
   "ref": "refs/heads/diagnostics/atomic-gen-root-windows",
-  "driverSHA256": "1d685dc40def839aca4d824216a8344af9f55fe881fecb3c3fd5e50659370a35",
+  "driverSHA256": "a32425bf15a6a89bf4edf469dbcacd671553338d951cb8b5f4c5d7194e487ffb",
   "mainCommit": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
   "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
   "go": {
