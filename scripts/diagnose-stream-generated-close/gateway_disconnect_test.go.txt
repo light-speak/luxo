@@ -3,9 +3,11 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,20 +22,22 @@ import (
 const gatewayDefaultStreamQuota = 24
 
 type generatedGatewayClose struct {
-	gateway  *api.Router
-	url      string
-	pending  chan chan struct{}
-	started  chan struct{}
-	finished chan struct{}
+	gateway        *api.Router
+	url            string
+	pending        chan chan struct{}
+	started        chan struct{}
+	finished       chan struct{}
+	prepareFailure chan error
 }
 
 func startGeneratedGatewayClose(tb testing.TB) *generatedGatewayClose {
 	tb.Helper()
 	f := &generatedGatewayClose{
-		gateway:  api.NewRouter(),
-		pending:  make(chan chan struct{}, 1),
-		started:  make(chan struct{}, gatewayDefaultStreamQuota),
-		finished: make(chan struct{}, gatewayDefaultStreamQuota),
+		gateway:        api.NewRouter(),
+		pending:        make(chan chan struct{}, 1),
+		started:        make(chan struct{}, gatewayDefaultStreamQuota),
+		finished:       make(chan struct{}, gatewayDefaultStreamQuota),
+		prepareFailure: make(chan error, 1),
 	}
 	backend := api.NewRouter()
 	for _, router := range []*api.Router{backend, f.gateway} {
@@ -51,7 +55,17 @@ func startGeneratedGatewayClose(tb testing.TB) *generatedGatewayClose {
 		return ctx.Err()
 	})
 	remote := startGeneratedGatewayCloseBackend(tb, backend)
-	f.gateway.HandleStreamForwarded("watch", rpcStreamProxy(remote, f.gateway, "watch"))
+	prepare := rpcStreamProxy(remote, f.gateway, "watch")
+	f.gateway.HandleStreamForwarded("watch", func(ctx context.Context, req *api.Request, identity any) (api.PreparedStreamSource, error) {
+		source, err := prepare(ctx, req, identity)
+		if err != nil && !errors.Is(err, rpc.ErrPoolExhausted) {
+			select {
+			case f.prepareFailure <- err:
+			default:
+			}
+		}
+		return source, err
+	})
 	if err := f.gateway.Prepare(); err != nil {
 		tb.Fatal(err)
 	}
@@ -124,7 +138,7 @@ func (f *generatedGatewayClose) open(tb testing.TB, streams int) (s generatedGat
 	}
 	for i := byte(1); i <= byte(streams); i++ {
 		if reply := s.subscribe(tb, i); !bytes.Equal(reply, []byte{api.BinaryFrameSubscribeSuccess, i}) {
-			tb.Fatalf("subscription %d rejected: %x", i, reply)
+			f.failSubscription(tb, s.ctx, i, reply)
 		}
 	}
 	for range streams {
@@ -135,6 +149,38 @@ func (f *generatedGatewayClose) open(tb testing.TB, streams int) (s generatedGat
 	}
 	ready = true
 	return s
+}
+
+func (f *generatedGatewayClose) failSubscription(tb testing.TB, ctx context.Context, id byte, reply []byte) {
+	tb.Helper()
+	select {
+	case err := <-f.prepareFailure:
+		tb.Logf("gateway subscription prepare failed: %T %v", err, err)
+	default:
+		tb.Log("generator preparation did not return an unexpected error before rejection")
+	}
+	tb.Logf("setup context error: %v; backend starts pending: %d", ctx.Err(), len(f.started))
+	for _, path := range []string{
+		"/proc/net/sockstat",
+		"/proc/sys/net/ipv4/ip_local_port_range",
+		"/proc/sys/net/ipv4/tcp_tw_reuse",
+		"/proc/sys/net/ipv4/tcp_max_tw_buckets",
+	} {
+		if contents, err := os.ReadFile(path); err == nil {
+			tb.Logf("%s: %s", path, strings.TrimSpace(string(contents)))
+		} else {
+			tb.Logf("%s: %v", path, err)
+		}
+	}
+	if limits, err := os.ReadFile("/proc/self/limits"); err == nil {
+		for line := range strings.SplitSeq(string(limits), "\n") {
+			if strings.HasPrefix(line, "Max open files") {
+				tb.Log(line)
+				break
+			}
+		}
+	}
+	tb.Fatalf("subscription %d rejected: %x", id, reply)
 }
 
 func (s generatedGatewayCloseSession) subscribe(tb testing.TB, id byte) []byte {

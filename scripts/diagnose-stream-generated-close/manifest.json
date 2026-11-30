@@ -129,10 +129,22 @@
       "summaryArtifactSHA256": "sha256:c47d1e82c0d83137dfaa0d275905d056165f0e60f75daa0d17b90889479d061d",
       "conclusion": "failure",
       "candidateTree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf"
+    },
+    "generatedTCPBenchmarkAborted": {
+      "run": 46451398156,
+      "attempt": 1,
+      "head": "e0e57f13620d3a66b213b612324fc918b2017756",
+      "artifact": 15395072170,
+      "artifactSHA256": "sha256:72986a729cb389a40babcff236bb17b36a62f99fa80a0790741ddf3bf823559e",
+      "summaryArtifact": 15394198871,
+      "summarySHA256": "sha256:19e7b34fe13a2edb2e0365917de89d77fc2a18d080ea77aa0ee7d854dede0e60",
+      "completedProcesses": 18,
+      "abortedArm": "AA-1 pair 4 right A",
+      "strictVerdict": null
     }
   },
   "diagnosticFixtures": {
-    "gateway_disconnect_test.go": "5c0727b58adc3e84dd8cdb42a3c073891a88b8b6390af747ec38f6e0b39f0611",
+    "gateway_disconnect_test.go": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
     "generate_proxy_test.go": "273a38200d39f54dd9706a3a0526a03763717dfa2543b124bfcb09cb5d2d0060"
   },
   "projection": {

@@ -9,9 +9,9 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "58d20198d4128dc0b3ea568525acb80a7161e9c4"
+PARENT = "e0e57f13620d3a66b213b612324fc918b2017756"
 MAIN = "6113b686449ec103012cf4f026fc0696166b315f"
-MANIFEST_SHA = "41e28833c1a80b31c53caa2c9bced92f571824f4f9ce19ad620075ab219503ca"
+MANIFEST_SHA = "9ee5c33ab2a5c2edbd43b0a6298fbc5f9debff59c673ae60e4df9cf165e5d3de"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -104,10 +104,8 @@ def controller():
                       scopeOnly=True)
         return report
 
-    added = {f".github/workflows/diagnose-{NAME}.yml",
-             *(str((HERE / name).relative_to(ROOT))
-               for name in ("run.py", "manifest.json", GATEWAY + ".txt", GENERATOR + ".txt"))}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=set(), ADDED=added, FILES=added,
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", GATEWAY + ".txt")}
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(), FILES=modified,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)
     return driver
