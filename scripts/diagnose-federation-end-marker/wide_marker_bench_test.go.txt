@@ -1,0 +1,72 @@
+package luvia
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/codec"
+)
+
+func BenchmarkFederationMarkerWidth(b *testing.B) {
+	for _, sample := range []struct {
+		shape string
+		rows  int
+	}{{"row", 1}, {"list", 1}, {"list", 128}, {"page", 128}} {
+		canonical, model, registry := primaryKeysBenchmarkFixture(sample.rows, 16, sample.shape != "row", false)
+		key := model.PrimaryKeyField()
+		blobs := make([][]byte, sample.rows)
+		for i := range blobs {
+			blobs[i] = codec.AppendBytes(nil, []byte{0, 1, 2, 0})
+		}
+		columns := []ExtendColumnResult{{FieldID: 17, Blobs: blobs}}
+		var trailer []byte
+		if sample.shape == "page" {
+			trailer = []byte{88, 6, 20}
+		}
+		extract := func(data []byte) (BinaryKeys, int, bool) {
+			switch sample.shape {
+			case "row":
+				keys, ok := ExtractPrimaryKeys(data, key, model, registry)
+				return keys, len(data), ok
+			case "page":
+				return ExtractPrimaryKeyPage(data, key, model)
+			default:
+				keys, ok := ExtractPrimaryKeyColumn(data, key, model)
+				return keys, len(data), ok
+			}
+		}
+		keys, _, ok := extract(append(bytes.Clone(canonical), trailer...))
+		if !ok || keys.Len() != sample.rows {
+			b.Fatal("canonical fixture failed key extraction")
+		}
+		for _, includeKey := range []bool{false, true} {
+			body := canonical
+			if !includeKey {
+				body = append(bytes.Clone(canonical[:keys.fieldStart]), canonical[keys.fieldEnd:]...)
+			}
+			want := append(AppendMergedColumnar(nil, body, columns), trailer...)
+			for _, width := range []int{1, 2, 10} {
+				b.Run(fmt.Sprintf("%s/rows=%d/include-key=%t/width=%d", sample.shape, sample.rows, includeKey, width), func(b *testing.B) {
+					primary := append(bytes.Clone(canonical[:len(canonical)-1]), bytes.Repeat([]byte{0x80}, width-1)...)
+					primary = append(primary, 0)
+					bodyEnd := len(primary)
+					primary = append(primary, trailer...)
+					dst := make([]byte, 0, len(want))
+					keys, end, ok := extract(primary)
+					if !ok || keys.Len() != sample.rows || end != bodyEnd {
+						b.Fatalf("width %d failed exact frame extraction", width)
+					}
+					if got := append(AppendMergedSelected(dst, primary[:end], columns, keys, includeKey), primary[end:]...); !bytes.Equal(got, want) {
+						b.Fatal("merge output disagrees with the canonical marker fixture")
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						keys, end, _ := extract(primary)
+						mergedDestinationSink = append(AppendMergedSelected(dst, primary[:end], columns, keys, includeKey), primary[end:]...)
+					}
+				})
+			}
+		}
+	}
+}

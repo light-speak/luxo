@@ -1,0 +1,52 @@
+name: Qualify federation end-marker handling
+
+on:
+  push:
+    branches: [diagnostics/federation-end-marker-native]
+
+permissions:
+  contents: read
+
+jobs:
+  federation:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-end-marker-native'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2]
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOAMD64: v1
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          path: .tmp/federation-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify and measure the canonical and wide marker paths
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          GOBIN: ${{ github.workspace }}/.tmp/federation-bin
+          TMPDIR: ${{ github.workspace }}/.tmp/federation-tmp
+        run: |
+          set -euo pipefail
+          test "$RUNNER_KIND" = github-hosted
+          mkdir -p "$GOBIN" "$TMPDIR"
+          python3 -I -B scripts/diagnose-federation-end-marker/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: federation-end-marker-${{ matrix.slot }}-a${{ github.run_attempt }}
+          path: .tmp/federation-evidence
+          if-no-files-found: error
