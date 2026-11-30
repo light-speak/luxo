@@ -1,4 +1,4 @@
-"""Measure and verify both exact Binary Float candidates on one physical CPU model."""
+"""Qualify the exact Binary Float and Decimal candidates on one physical CPU model."""
 from base64 import b64decode
 from collections import Counter
 from io import BytesIO
@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 WORK = ROOT / '.tmp/pr205-pr84-binary-float'
 EVIDENCE = WORK / 'evidence'
-PARENT = 'e288d354fa7e55f42c3807d3107a396c70990ee7'
+PARENT = '00cc7c4f3b86e531a0c0f56c45f0da641c8d9388'
 REF = 'refs/heads/diagnostics/pr205-pr84-binary-float'
 NAME = 'pr205-pr84-binary-float'
 CPU = 'AMD EPYC 7763 64-Core Processor'
@@ -26,6 +26,10 @@ PROFILE = 'api-non-identity'
 PACKAGE = 'pkg/lux/api'
 CODEC = 'pkg/lux/codec'
 PAIRS = ('AA', 'HH', 'FF', 'AH', 'AF', 'HF')
+LIST_DISPATCH = 'readBinaryListParam'
+LEGACY_DISPATCH = 'readBinaryListParamBeforePayload'
+ARRAY_HELPERS = ('readBinaryDecimalArray','readBinaryFloatArray','readBinaryStringArray')
+LINKED_SYMBOLS = (LIST_DISPATCH, LEGACY_DISPATCH, *ARRAY_HELPERS)
 CASES = json.loads((HERE/'float-manifest.json').read_bytes())
 base = runpy.run_path(str(HERE/'run.py'))['execute'].__globals__
 BEFORE = base['MANIFEST']
@@ -35,7 +39,9 @@ ERRORS = (ValueError, RuntimeError, OSError, KeyError, BadZipFile, subprocess.Su
 TESTS = {
     PACKAGE: ('TestBinaryFloatListPayloadPreservesBitsAndExtent', 'TestReadBinaryFloatArrayBoundsAndFinite',
               'TestBinaryFloatListRejectsInvalidHeaderAndShortPayload', 'TestBinaryFloatRejectsNonFiniteRequestValues',
-              'TestBinaryListPreflightsElementPayload', 'TestBinaryListPreflightKeepsItemValidation'),
+              'TestBinaryListPreflightsElementPayload', 'TestBinaryListPreflightKeepsItemValidation',
+              'TestBinaryDecimalListPayloadPreservesValuesAndExtent', 'TestBinaryDecimalListPayloadRejectsInvalidElements',
+              'TestBinaryTextListsPreserveNondecimalValues'),
     CODEC: ('TestFixed64', 'TestFixed64Short', 'TestFiniteFloatWireBoundaries', 'TestNonFiniteFloatReadersReject'),
 }
 
@@ -46,9 +52,7 @@ def event():
     need(tuple(os.environ.get(key) for key in keys) == (base['REPO'], 'push', REF, head, 'github-hosted')
          and git('show', '-s', '--format=%P', head) == PARENT, 'wrong diagnostic event or parent')
     scripts = 'scripts/diagnose-pr205-dependency-layer/'
-    files = {'.github/workflows/diagnose-pr205-pr84-binary-float.yml',
-             *(scripts+name for name in ('run.py','binary-float.py','float-manifest.json',
-                                         'float-product.patch.b64','float-websocket-D.patch.b64'))}
+    files = {scripts+name for name in ('binary-float.py','float-manifest.json','float-product.patch.b64')}
     need(set(git('diff','--no-renames','--name-only',PARENT,head).splitlines())==files
          and all((ROOT/path).read_bytes()==run('git','--no-replace-objects','show',f'{head}:{path}') for path in files),
          'unexpected or uncommitted diagnostic files')
@@ -67,7 +71,7 @@ def load_scope(number):
               for item, count, version in product(('Float', 'Decimal'), (0, 1, 128), (0, 1))]
     case = {'id':f'float-{number}-stock', 'route':'epyc7763', 'package':PACKAGE, 'profile':PROFILE,
             'leaves':leaves + scope['siblings'],
-            'hotSymbols':[r'readBinaryFloatArray|readBinaryListParam(?:BeforePayload)?|ReadFixed64']}
+            'hotSymbols':[r'|'.join((*LINKED_SYMBOLS,'ReadFixed64'))]}
     original = scope['original']
     out = EVIDENCE / number
     base.update(SOURCE=source, TOOLS=TOOLS | {'GOVERSION':scope['go']}, OUT=out, MANIFEST=BEFORE | {
@@ -140,6 +144,41 @@ def original(scope, metadata=None, raw=None):
         base['SOURCE'] = old
 
 
+def verify_prior_native(meta, raw):
+    prior = CASES['priorNative']
+    summary = prior['summary']
+    event = prior['event']
+    identity = meta['workflow_run']
+    need((meta['id'],meta['name'],meta['expired'],meta['size_in_bytes'],meta['digest'],
+          identity['id'],identity['head_sha'],identity['repository_id']) ==
+         (summary['artifact'],f"{NAME}-summary-{event['run']}-{event['attempt']}",False,len(raw),summary['digest'],
+          int(event['run']),event['head'],1199679598) and 'sha256:'+digest(raw)==summary['digest'],
+         'wrong earlier native summary')
+    with ZipFile(BytesIO(raw)) as archive:
+        need(archive.namelist()==['summary.json'] and archive.testzip() is None, 'invalid earlier native archive')
+        receipt = json.loads(archive.read('summary.json'))
+    need(receipt['event']==event and receipt['uniqueBoots'] and not receipt['artifactErrors']
+         and receipt['formalGateWaived'] is False, 'wrong earlier run identity')
+    need(set(receipt['scopes'])==set(CASES['scopes']) and all(
+        state['valid'] and state['floatQualified'] and not state['allMeasuredQualified']
+        for state in receipt['scopes'].values()), 'earlier measured regressions were omitted')
+    matched = {}
+    for slot in receipt['slots']:
+        if slot['route']['matched']:
+            route = slot['route']
+            need(route['cpu']==CPU and all(route[field]==value for field,value in event.items()), 'wrong earlier CPU route')
+            matched[str(route['slot'])] = {'artifact':slot['artifact'],'digest':slot['digest'],
+                                          'confirmed':{name:result['native']['confirmed']
+                                                       for name,result in slot['results'].items()}}
+    need(matched==prior['slots'], 'earlier native failures or raw artifacts differ')
+    return prior
+
+
+def prior_native():
+    endpoint = f"{base['API']}/artifacts/{CASES['priorNative']['summary']['artifact']}"
+    return verify_prior_native(json.loads(run('gh','api',endpoint)), run('gh','api',endpoint+'/zip'))
+
+
 def correctness(data):
     events = [json.loads(line) for line in data.splitlines() if line.startswith(b'{')]
     passed = {(row.get('Package'), row.get('Test')) for row in events if row.get('Action') == 'pass'}
@@ -166,15 +205,47 @@ def dependency_list(data):
     return [line for line in data.decode().splitlines() if line.startswith(('\tdep\t','\t=>\t'))]
 
 
+def decoded_calls(body):
+    return [match.group(1).rsplit('.',1)[-1] for match in re.finditer(r'\bCALL\s+(\S+)\(SB\)',body)]
+
+
+def array_symbols(assembly, symbols, role):
+    parsed = {}
+    for body in re.split(r'(?m)^TEXT ',assembly)[1:]:
+        key = body.split(maxsplit=1)[0].split('(SB)')[0].rsplit('.',1)[-1]
+        if key in LINKED_SYMBOLS:
+            need(key not in parsed and '\n' in body,'duplicate or empty Go disassembly')
+            parsed[key] = body
+    named = {}
+    for line in symbols.splitlines():
+        address, size, symbol_type, name = line.split(maxsplit=3)
+        key = name.rsplit('.',1)[-1]
+        if key in LINKED_SYMBOLS:
+            need(key not in named and symbol_type.lower()=='t' and int(size)>0,'invalid ELF symbol')
+            named[key] = {'address':address,'size':int(size)}
+    need(set(parsed)==set(named)==set(LINKED_SYMBOLS),'missing Float or Decimal disassembly')
+    current_calls = decoded_calls(parsed[LIST_DISPATCH])
+    legacy_calls = decoded_calls(parsed[LEGACY_DISPATCH])
+    need('readBinaryFloatArray' in current_calls and 'readBinaryFloatArray' in legacy_calls
+         and 'readBinaryStringArray' in current_calls and 'readBinaryStringArray' in legacy_calls,
+         'changed shared Float or String dispatch')
+    need(('readBinaryDecimalArray' in current_calls)==(role=='F')
+         and 'readBinaryDecimalArray' not in legacy_calls,'wrong Decimal dispatch route')
+    return {name:entry | {'objdumpSHA256':digest(parsed[name].encode()),'calls':decoded_calls(parsed[name])}
+            for name,entry in named.items()}
+
+
 def link_witness(read):
     applied = {arm:dependency_list(read(f'{arm}/buildinfo.txt')) for arm in 'AHF'}
-    need(applied['H'] and applied['H'] == applied['F'], 'Float implementation changed linked dependencies')
+    need(applied['H'] and applied['H']==applied['F'],'candidate changed linked dependencies')
+    paths = {}
     for arm in 'AHF':
         overlay = json.loads(read(f'{arm}/pkg-lux-api-api-non-identity.overlay.json'))
-        need(overlay == CASES['linkedOverlay'], 'stock API benchmark overlay differs')
+        need(overlay==CASES['linkedOverlay'],'stock API benchmark overlay differs')
         asm = read(f'{arm}/hot.txt').decode()
-        need('readBinaryFloatArray' in asm and 'BenchmarkBinaryListPayload' in asm, 'missing Float decode linkage')
-    return applied
+        need('BenchmarkBinaryListPayload' in asm,'missing Binary list benchmark')
+        paths[arm] = array_symbols(asm,read(f'{arm}/symbols.txt').decode(),arm)
+    return {'modules':applied,'symbols':paths}
 
 
 def execute(number, binding):
@@ -203,14 +274,15 @@ def execute(number, binding):
         binaries = base['compile_case'](gate,native,tools,go,work,arms,selected,target)
         read = lambda name:(target/name).read_bytes()
         linkage = base['verify_compilation'](read,selected)
-        save(target/'linked-modules.json',link_witness(read))
+        save(target/'linked-paths.json',link_witness(read))
         base['sample'](native,binaries,arms,selected,target)
         result = {'linkage':linkage,'pairs':{pair:base['comparison'](
             gate,native,arms,tools,expected,selected,target,pair) for pair in PAIRS[3:]}}
         save(target/'comparison.json',result)
     need(base['route']()==binding,'host changed during timing')
     save(out/'summary.json', {'route':binding,'sources':source,'case':case,'result':result,
-                              'patchSHA256':CASES['product']['sha256'],'scratchRemoved':True,'formalGateWaived':False})
+                              'patchSHA256':CASES['product']['sha256'],'scratchRemoved':True,'formalGateWaived':False,
+                              'priorNativeSummarySHA256':CASES['priorNative']['summary']['digest']})
 
 
 class ScopeArchive:
@@ -229,7 +301,9 @@ def verify_scope_archive(archive, number, binding, official):
     compiler = json.loads(scoped.read('compiler.json'))
     need(report['route']==binding and report['sources']==source and report['case']==case
          and report['scratchRemoved'] and report['formalGateWaived'] is False
-         and report['patchSHA256']==CASES['product']['sha256'], 'wrong archived source or scope')
+         and report['patchSHA256']==CASES['product']['sha256']
+         and report['priorNativeSummarySHA256']==CASES['priorNative']['summary']['digest'],
+         'wrong archived source or scope')
     need(compiler['image'] and compiler['ccVersion'] and re.fullmatch('[0-9a-f]{64}',compiler['goSHA256'])
          and all(compiler['env'].get(key)==val for key,val in (base['TOOLS'] | base['C_FLAGS']).items()),
          'wrong archived compiler environment')
@@ -240,10 +314,11 @@ def verify_scope_archive(archive, number, binding, official):
                         'formatted':CASES['product']['paths']}
     need(json.loads(scoped.read('quality.json'))==expected_quality,'incomplete archived Go quality')
     read = lambda name:scoped.read(f"{case['id']}/{name}")
-    need(json.loads(read('linked-modules.json'))==link_witness(read), 'different linked module evidence')
+    paths = link_witness(read)
+    need(json.loads(read('linked-paths.json'))==paths, 'different linked module or symbol evidence')
     gate, native = base['harness'](binding['cpu'])
     result = base['verify_scope'](scoped,case,report['result'],gate,native,compare_module_sections=False)
-    return classify(case, scope['focus'], result)
+    return classify(case, scope['focus'], result) | {'linkedArrayPaths':paths['symbols']}
 
 
 def classify(case, focus, result):
@@ -293,6 +368,10 @@ def summarize():
     run_id, attempt = (binding[key] for key in ('run','attempt'))
     items = json.loads(run('gh','api',f"{base['API']}/runs/{run_id}/artifacts?per_page=100"))['artifacts']
     originals = {}
+    try:
+        prior = prior_native()
+    except ERRORS as error:
+        prior = {'error':str(error)}
     for number in CASES['scopes']:
         scope, _, _, _ = load_scope(number)
         try:
@@ -320,9 +399,9 @@ def summarize():
                           'allMeasuredQualified':qualified and all(
                               row['results'][number]['allMeasuredQualified'] for row in matches)}
     save(WORK/'summary.json', {'event':binding,'slots':slots,'artifactErrors':errors,'uniqueBoots':unique,
-                              'original':originals,'scopes':reports,'formalGateWaived':False})
-    need(all(report['allMeasuredQualified'] for report in reports.values()),
-         'a Binary Float diagnostic scope is incomplete, invalid, or has a confirmed regression')
+                              'original':originals,'priorNative':prior,'scopes':reports,'formalGateWaived':False})
+    need('error' not in prior and all(report['allMeasuredQualified'] for report in reports.values()),
+         'a Binary list diagnostic scope is incomplete, invalid, or has a confirmed regression')
 
 
 def main():

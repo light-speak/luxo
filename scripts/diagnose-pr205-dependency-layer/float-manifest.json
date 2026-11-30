@@ -16,13 +16,206 @@
   },
   "oldBinaryBlob": "b855b204824d9e1df9cb8f3447352bc9506c897b",
   "oldBinaryTestBlob": "f475590619f5bebcee272821942c8f80f2c82bd0",
+  "priorNative": {
+    "candidateTrees": {
+      "205": "d561835a3c7b5523aca8a0fc41385d8c09e5adf3",
+      "84": "36de7fb746f8848f485f5e6a9193bdb8f0a0ad5c"
+    },
+    "event": {
+      "attempt": "2",
+      "head": "00cc7c4f3b86e531a0c0f56c45f0da641c8d9388",
+      "run": "46377188539"
+    },
+    "slots": {
+      "3": {
+        "artifact": 15358962186,
+        "confirmed": {
+          "205": {
+            "AF": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=0/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/OriginPolicyInitialization/https://first.example,https://second.example,null-2",
+                "sec/op"
+              ]
+            ],
+            "AH": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/OriginPolicyInitialization/https://first.example,https://second.example,null-2",
+                "sec/op"
+              ]
+            ],
+            "HF": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=0/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ]
+            ]
+          },
+          "84": {
+            "AF": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+                "sec/op"
+              ]
+            ],
+            "AH": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=1/version=1-2",
+                "sec/op"
+              ]
+            ]
+          }
+        },
+        "digest": "sha256:b28d410ed042acba0d2aec509f8b0c9e31677ae9cedaff37acc4f1f6ec6a6532"
+      },
+      "6": {
+        "artifact": 15359381282,
+        "confirmed": {
+          "205": {
+            "AF": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=0/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/OriginPolicyInitialization/https://first.example,https://second.example,null-2",
+                "sec/op"
+              ]
+            ],
+            "AH": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=1-2",
+                "sec/op"
+              ]
+            ],
+            "HF": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=0/version=1-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ]
+            ]
+          },
+          "84": {
+            "AF": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+                "sec/op"
+              ]
+            ],
+            "AH": [
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+                "sec/op"
+              ],
+              [
+                "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=1/version=1-2",
+                "sec/op"
+              ]
+            ]
+          }
+        },
+        "digest": "sha256:6dbcf7b1beef0d9a3fa60977b5681be0a6329e853a9358e44c07bda3785b0af4"
+      }
+    },
+    "summary": {
+      "artifact": 15359900196,
+      "digest": "sha256:79ab9bb0ec518eb898940967c7e035152ffae40d3278f49c0bab665fd1e84e5d"
+    }
+  },
   "product": {
     "file": "float-product.patch.b64",
     "paths": [
       "pkg/lux/api/binary.go",
       "pkg/lux/api/binary_test.go"
     ],
-    "sha256": "1d576d4488336b4fb1a0c7094aa59e7b1d57a598aa16e28fe28e82f9f35fa233"
+    "sha256": "0f6c579ec2b0464113ae3507d9106a74fdff2622a2c61a89d96e4ad10805334f"
   },
   "scopes": {
     "205": {
@@ -30,7 +223,7 @@
         "revision": "eac40330133a7230475fd5239adf671c3866fb10",
         "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
       },
-      "candidateTree": "d561835a3c7b5523aca8a0fc41385d8c09e5adf3",
+      "candidateTree": "db1474c20dfb7b309b6456db893a2b5d9f0c65f1",
       "focus": [
         "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
         "BenchmarkBinaryListPayload/Float/count=128/version=1-2"
@@ -97,7 +290,7 @@
         "revision": "645a7e50ba3f7333352d56925ab44aa6e78d349e",
         "tree": "a19a07dec0b57e1477a34b49971bda58ec4218e7"
       },
-      "candidateTree": "36de7fb746f8848f485f5e6a9193bdb8f0a0ad5c",
+      "candidateTree": "6020c2da74839c7a3b796a5d268722c670594ee1",
       "focus": [
         "BenchmarkBinaryListPayload/Float/count=1/version=1-2"
       ],
