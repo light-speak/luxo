@@ -1,59 +1,59 @@
-name: Qualify atomic Save S4c against main 6856d6f
+name: Qualify independent PR 158 opt-ins against main 223bc3e
 
 on:
   push:
-    branches: [diagnostics/go-release-product-gates]
+    branches: [diagnostics/go-pr158-opt-ins-quality]
     paths:
       - '.github/workflows/diagnose-go-release-product-gates.yml'
-      - 'scripts/diagnose-go-release-gates/atomic-save-s4c-main6856.patch.gz'
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr158-opt-ins-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-save-s4c-main6856
-            tree: 4a027a9b653d212860f06d76cc5ffd62ce3da7ab
-            patch: e8f7d9fc175f0d7fd2151c6124b2b3decc6a234834fcac10321db62a34a5ffed
-            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
-            packages: ./pkg/lockfile
-            race_packages: ./pkg/lockfile ./internal/filepublish
+          - candidate: retained-h2
+            tree: 8c973141e4e274fadcdc00fc4aa1202d15420d19
+            patch: 437a93948180d6541a3c6070f22849e4711c9f9bc5c69e0177e276590cf92d03
+            go_mod: 1eb772f9b31adcf766375b67f037c54e78baf38e
+            packages: ./pkg/lux/h2transport
+            race_packages: ./pkg/lux/h2transport
             baseline_timeout: 6m
             regressions: >-
-              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
-              pkg/lockfile:TestSavePublishesReplacementWithoutTruncatingOpenLock
-              pkg/lockfile:TestSavePreservesSymbolicLinks
-              pkg/lockfile:TestSaveShortWriteCleansStaging
-              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
-              internal/filepublish:TestReplacePreservesLinuxNamedACL
-              internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
-              internal/filepublish:TestPublicationPathTypeMatchesLinuxLstat
-              internal/filepublish:TestPublicationReadlinkMatchesLinuxReadlink
-              internal/filepublish:TestReplaceMissingParentKeepsOpenPathError
-              internal/filepublish:TestReplacePreservesSymlinkAtReadlinkBufferBoundary
-              internal/filepublish:TestReplaceRejectsDirectoryInSearchOnlyParent
-              internal/filepublish:TestReplaceReportsDestinationPathErrors
-              internal/filepublish:TestOpenExistingRejectsObservedDirectory
-              internal/filepublish:TestStageUsesRequestedDirectory/.
-              internal/filepublish:TestStageUsesRequestedDirectory/nested
-              internal/filepublish:TestReplaceExistingRejectsChangedDestination
-              internal/filepublish:TestLinuxSaveRejectsReplacementBetweenObservationAndOpen
-              internal/filepublish:TestLinuxSaveUsesAccessFromOpenedInode
-              internal/filepublish:TestLinuxSavePreservesSourceStatError
-              internal/filepublish:TestLinuxACLReadFaults/save-stat
-              internal/filepublish:TestLinuxACLReadFaults/save-acl
-              internal/filepublish:TestStageReplacementPreservesLinuxNamedACL
-            cli_regressions: >-
-              TestGenQuotedModulePathRegenerationRemovesStaleFiles
-              TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
-              TestDeployGeneratesProjectArtifacts
+              pkg/lux/h2transport:TestHTTPServerProtocolDispatch
+              pkg/lux/h2transport:TestHTTPServerRejectsTLSWithoutH2ALPN
+              pkg/lux/h2transport:TestPriorKnowledgeRejectsTLSBeforeHandoff
+              pkg/lux/h2transport:TestPriorKnowledgeRejectsUnavailableHandoff
+              pkg/lux/h2transport:TestHTTPServerIgnoresObsoleteHTTP2Upgrade
+              pkg/lux/h2transport:TestTLSConnectionCancellationKeepsListener
+              pkg/lux/h2transport:TestPriorKnowledgeHandoffAllocation
+              pkg/lux/h2transport:TestPrefacedConnPreservesReadResults
+              pkg/lux/h2transport:TestPriorKnowledgeHandoffRetainsBufferedFrames
+            cli_regressions: ''
+            gateway_regressions: ''
+          - candidate: retained-json-float
+            tree: a796be75432ffd4fe72f6dfe8753278b92af3395
+            patch: c7427509a917594eff6f519b80bb4889be89ef435492e82c8a129484ece5d555
+            go_mod: 1eb772f9b31adcf766375b67f037c54e78baf38e
+            packages: ./pkg/lux/jsonutil
+            race_packages: ./pkg/lux/jsonutil
+            baseline_timeout: 6m
+            regressions: >-
+              pkg/lux/jsonutil:TestParseFloat64
+              pkg/lux/jsonutil:TestParseFloat64TextMatchesBytes
+              pkg/lux/jsonutil:TestParseFloat64ArrayLimit
+              pkg/lux/jsonutil:TestCheckJSONDepthBudget
+              pkg/lux/jsonutil:TestValidUTF8JSON
+              pkg/lux/jsonutil:TestJSONDepthAfterWidePrefix
+              pkg/lux/jsonutil:TestGenericJSONDepthQuotedText
+              pkg/lux/jsonutil:FuzzParseFloat64
+            cli_regressions: ''
             gateway_regressions: ''
     timeout-minutes: 120
     defaults:
@@ -87,9 +87,10 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
-      BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
-      BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      PRODUCT_BASE: 223bc3e108c5ae6127e9314a1f0190f22794589e
+      BASE_TREE: 9d270f009cf9ea7b99b09185afd5075aa2587d87
+      BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
+      BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
@@ -132,10 +133,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "3b2f09618b604e85c55822367588e2048b4e6983"
-          test "$(git diff --no-renames --name-status HEAD^ HEAD)" = "$(printf '%s\n' \
-            $'M\t.github/workflows/diagnose-go-release-product-gates.yml' \
-            $'A\tscripts/diagnose-go-release-gates/atomic-save-s4c-main6856.patch.gz')"
+          test "$(git show -s --format=%P HEAD)" = "5a471fc39b6b5aba18be946e5bf65b79d8c0fbd3"
+          test "$(git diff --no-renames --name-status HEAD^ HEAD)" = $'M\t.github/workflows/diagnose-go-release-product-gates.yml'
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
@@ -143,16 +142,19 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$PRODUCT_BASE"
           test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$BASE_TREE"
           test "$(git rev-parse FETCH_HEAD:go.mod)" = "$BASE_GO_MOD"
+          test "$(git rev-parse FETCH_HEAD:go.sum)" = "$BASE_GO_SUM"
           git worktree add --detach .tmp/product-baseline "$PRODUCT_BASE"
           git worktree add --detach .tmp/product-candidate "$PRODUCT_BASE"
           git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
           test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
           test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
+          test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$BASE_GO_SUM"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
             --arg goMod "$PRODUCT_GO_MOD" --arg baselineGoMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
-            '{workflow:$workflow,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,patchSHA256:$patch}' \
+            --arg goSum "$BASE_GO_SUM" \
+            '{workflow:$workflow,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,goSum:$goSum,baselineGoSum:$goSum,patchSHA256:$patch}' \
             > "$GO_QUALITY_EVIDENCE/source.json"
           git -C .tmp/product-candidate diff --cached --name-status "$PRODUCT_BASE" \
             > "$GO_QUALITY_EVIDENCE/paths.tsv"
@@ -275,6 +277,21 @@ jobs:
           selected=$(go list -m -f '{{.Version}}' github.com/ebitengine/purego)
           test "$selected" = v0.10.1
           printf 'github.com/ebitengine/purego %s direct\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/native-dependency.txt"
+
+      - name: Verify the retained optimization dependency graph
+        if: startsWith(matrix.candidate, 'retained-')
+        run: |
+          set -euo pipefail
+          while read -r module version; do
+            selected=$(go list -m -f '{{.Version}}' "$module")
+            test "$selected" = "$version"
+            printf '%s %s\n' "$module" "$selected"
+          done <<'MODULES' > "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
+          golang.org/x/net v0.63.0
+          golang.org/x/text v0.44.0
+          golang.org/x/sys v0.50.0
+          MODULES
+          cat "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
 
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
