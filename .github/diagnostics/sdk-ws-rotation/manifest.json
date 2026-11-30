@@ -1,0 +1,88 @@
+{
+  "checkout": "df04239d0cf234fd9d0067ca141bfad056315b33",
+  "baseTree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+  "sourceReplaySHA256": "5b9e26161f9f2e4aac77f0e2585c2382152e5499051a3e55e3b637db870194c2",
+  "product": {
+    "typescript": {
+      "tree": "022e41211af66a6d3428961dbae93b1d4b8e4242",
+      "paths": [
+        "packages/client/src/transport.test.ts",
+        "packages/client/src/transport.ts"
+      ],
+      "blobs": {
+        "packages/client/src/transport.test.ts": "615bf94add7cbd8ff4f2ab1d3e86eb30edf38b90",
+        "packages/client/src/transport.ts": "7e0e491109310c914f3de8a0df540d75b17b0475"
+      },
+      "patchSHA256": "4d0a9f6e061949e2b53dd4c24a4d34dba67e29b2d3b5fb940f70830c1314f1b2",
+      "transportSHA256": "2222d46a0a61fa437324563cfa36a58db59f8fa1c83e77fec1c02101ff096f68",
+      "historicalCommit": "eb000cc4f6647a69cc240da5f88afa264aaf6d00"
+    },
+    "dart": {
+      "tree": "94654926b7e43579cff7652eebba36e67ab7b925",
+      "paths": [
+        "packages/dart/lib/src/socket_io.dart",
+        "packages/dart/lib/src/socket_stub.dart",
+        "packages/dart/lib/src/socket_web.dart",
+        "packages/dart/lib/src/transport.dart",
+        "packages/dart/test/websocket_subscription_test.dart"
+      ],
+      "blobs": {
+        "packages/dart/lib/src/socket_io.dart": "a53fb7b7aa1238215dce40936aa1a4fff63c7fcd",
+        "packages/dart/lib/src/socket_stub.dart": "044eaac2a7c5d3ac7985d83b27d121ae86b13092",
+        "packages/dart/lib/src/socket_web.dart": "4d0d3fc3833c4e770b8202b0482e3aaa021fd20f",
+        "packages/dart/lib/src/transport.dart": "fc26aa7451d879c150ff937c00ce53b61c9763ac",
+        "packages/dart/test/websocket_subscription_test.dart": "2df5099613c288dd3808313cce11a31d69ed88b5"
+      },
+      "patchSHA256": "692b0fa378d1135d21f547f4346ac1d5a93920cf9f4479a467b08e174c3a7e9a",
+      "transportSHA256": "accd4cb553d900042762ad5d0a42fa827082b911dd45274a39f4b07ff0c21470",
+      "historicalCommit": "3e51c53c700ce99c9788c4b8c43de24d79ca8f14"
+    },
+    "kotlin": {
+      "tree": "febb66b32c5b9483b5be63a18d14b29e13d83f02",
+      "paths": [
+        "packages/kotlin/src/main/kotlin/com/luxo/client/LuxoWebSocket.kt",
+        "packages/kotlin/src/test/kotlin/com/luxo/client/WebSocketPrecisionTest.kt",
+        "packages/kotlin/src/test/kotlin/com/luxo/client/WebSocketRenewalTest.kt"
+      ],
+      "blobs": {
+        "packages/kotlin/src/main/kotlin/com/luxo/client/LuxoWebSocket.kt": "febede9a55cb08b3c1ed0863397481e26037fd05",
+        "packages/kotlin/src/test/kotlin/com/luxo/client/WebSocketPrecisionTest.kt": "3bac8a017d2102cf4ed35e2d3e0a520b6c2fc2b7",
+        "packages/kotlin/src/test/kotlin/com/luxo/client/WebSocketRenewalTest.kt": "bffd1f4ba88f1b7076b1a18befda62a9c953cea2"
+      },
+      "patchSHA256": "30e5929fa1d752776e94b1c7495358d6c1e257f67283ce68e5a3e01a7ec85e11",
+      "transportSHA256": "328f2279b20161615fbcdcd85a18ad483b9b258eb438b257923d8705170c1bc9",
+      "historicalCommit": "3ec6def74fe76bb84cca82f370e24b226d297045"
+    }
+  },
+  "goFixtureSHA256": {
+    "gateway.go.txt": "9a5ca71ba4c12493f92016cf5a919bd3867c8260dd31c53ec83768c6abc1f8af",
+    "rotation.mjs": "f4666695b3b9cdc746e75b64f5d7a4fc8cd46400223a006037bfb7a03877bcd7"
+  },
+  "testNames": {
+    "typescript": [
+      "rotates a connected json socket after setToken",
+      "rotates a connected binary socket after setToken",
+      "clears an endpoint credential while a connection is pending",
+      "keeps a call bound to the socket that completed its connection wait",
+      "publishes exactly one credential from the explicit option"
+    ],
+    "dart": [
+      "token rotation cancels an in-progress handshake",
+      "TransportMode.json token rotation retires the connected socket",
+      "TransportMode.binary token rotation retires the connected socket"
+    ],
+    "dartWeb": [
+      "web socket preserves text and sends only the typed-data view",
+      "web socket decodes text and ArrayBuffer messages and completes on close",
+      "local close finishes the stream and removes event listeners",
+      "closing an unconsumed socket does not wait for a stream listener",
+      "canceling the message subscription closes the browser socket",
+      "connection failure is reported instead of selecting the platform stub",
+      "unsupported message data produces an explicit stream error"
+    ],
+    "kotlin": [
+      "tokenRotationRetiresActiveSocketAndUsesOnlyTheExplicitCredential",
+      "tokenRotationCancelsTheUnfinishedHandshake"
+    ]
+  }
+}

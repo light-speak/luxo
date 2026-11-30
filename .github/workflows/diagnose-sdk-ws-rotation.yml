@@ -1,0 +1,155 @@
+name: SDK credential rotation diagnostic
+
+on:
+  push:
+    branches: [diagnostics/sdk-ws-rotation]
+    paths:
+      - .github/workflows/diagnose-sdk-ws-rotation.yml
+      - .github/diagnostics/sdk-ws-rotation/**
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rotation:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/sdk-ws-rotation'
+    name: Credential rotation (${{ matrix.sdk }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [typescript, dart, kotlin]
+    env:
+      ROTATION_SDK: ${{ matrix.sdk }}
+      ROTATION_CANDIDATE: ${{ github.workspace }}/.tmp/sdk-ws-candidate
+      ROTATION_INPUTS: ${{ github.workspace }}/.github/diagnostics/sdk-ws-rotation
+      ROTATION_EVIDENCE: ${{ github.workspace }}/.tmp/sdk-ws-evidence
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          path: .tmp/sdk-ws-candidate
+          persist-credentials: false
+
+      - name: Apply and verify the independent candidate tree
+        run: python3 -I -B "$ROTATION_INPUTS/verify.py" bind
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .tmp/sdk-ws-candidate/go.mod
+          cache: false
+
+      - name: Configure local Go modules for SDK fixtures
+        working-directory: .tmp/sdk-ws-candidate
+        run: sh scripts/setup-modules.sh .
+
+      - uses: pnpm/action-setup@v6
+        if: matrix.sdk == 'typescript'
+        with:
+          version: '11.9.0'
+
+      - uses: actions/setup-node@v7
+        if: matrix.sdk != 'kotlin'
+        with:
+          node-version-file: .tmp/sdk-ws-candidate/.node-version
+
+      - name: Verify Node toolchain
+        if: matrix.sdk != 'kotlin'
+        working-directory: .tmp/sdk-ws-candidate
+        run: sh scripts/check-node.sh
+
+      - name: Test, build and type-check TypeScript SDK
+        if: matrix.sdk == 'typescript'
+        working-directory: .tmp/sdk-ws-candidate/packages/client
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test --reporter=json --outputFile "$ROTATION_EVIDENCE/typescript.json"
+          pnpm build
+          pnpm typecheck
+
+      - name: Test TypeScript credentials against a Go gateway
+        if: matrix.sdk == 'typescript'
+        working-directory: .tmp/sdk-ws-candidate
+        run: |
+          mkdir -p "$ROTATION_CANDIDATE/.tmp"
+          fixture="$(mktemp -d "$ROTATION_CANDIDATE/.tmp/ws-rotation-gateway.XXXXXXXX")"
+          trap 'rm -r -- "$fixture"' EXIT
+          cp "$ROTATION_INPUTS/gateway.go.txt" "$fixture/gateway.go"
+          cp "$ROTATION_INPUTS/rotation.mjs" "$fixture/rotation.mjs"
+          go build -trimpath -o "$fixture/gateway" "$fixture/gateway.go"
+          python3 -c 'import json,sys; json.dump({"roles":{"candidate":{"directory":sys.argv[1]}}}, sys.stdout)' \
+            "$ROTATION_CANDIDATE/packages/client/dist" > "$fixture/plan.json"
+          node "$fixture/rotation.mjs" "$fixture/plan.json" > "$ROTATION_EVIDENCE/gateway.json"
+
+      - uses: dart-lang/setup-dart@v1
+        if: matrix.sdk == 'dart'
+        with:
+          sdk: '3.13.4'
+
+      - name: Verify Dart, analyze and test the VM suite
+        if: matrix.sdk == 'dart'
+        working-directory: .tmp/sdk-ws-candidate/packages/dart
+        run: |
+          dart_version="$(dart --version 2>&1)"
+          printf '%s\n' "$dart_version"
+          case "$dart_version" in
+            'Dart SDK version: 3.13.4 (stable) '*) ;;
+            *) exit 1 ;;
+          esac
+          dart pub get
+          dart analyze --fatal-infos
+          dart test --concurrency=1 --reporter=json > "$ROTATION_EVIDENCE/dart-vm.jsonl"
+
+      - name: Test Dart JavaScript and Wasm SDK and WebSocket adapter
+        if: matrix.sdk == 'dart'
+        working-directory: .tmp/sdk-ws-candidate/packages/dart
+        run: |
+          for compiler in dart2js dart2wasm; do
+            dart test -p node -c "$compiler" -j 1 --reporter=json \
+              test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart \
+              test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart test/json_parameters_test.dart \
+              test/http_protocol_test.dart test/codec_metadata_test.dart test/codec_test.dart test/codec_text_test.dart \
+              test/unicode_test.dart > "$ROTATION_EVIDENCE/dart-$compiler.jsonl"
+          done
+
+      - uses: actions/setup-java@v6
+        if: matrix.sdk == 'kotlin'
+        with:
+          distribution: temurin
+          java-version: '26'
+          check-latest: true
+
+      - name: Test Kotlin SDK and validate the Gradle plugin
+        if: matrix.sdk == 'kotlin'
+        working-directory: .tmp/sdk-ws-candidate/packages/kotlin
+        run: |
+          test "$(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -d ' ' -f1)" = "7a9ce74cff467ca1bf60a4fcd9f05185acceda4d0f382434d393e17864262c5d"
+          ./gradlew --version
+          ./gradlew build :gradle-plugin:validatePlugins --no-daemon --no-build-cache --warning-mode fail
+          cp build/test-results/test/TEST-com.luxo.client.{WebSocketRenewalTest,WebSocketPrecisionTest}.xml "$ROTATION_EVIDENCE/"
+
+      - name: Test generated Kotlin SDK against the Go gateway
+        if: matrix.sdk == 'kotlin'
+        working-directory: .tmp/sdk-ws-candidate
+        run: |
+          go run ./tests/sdk-interop -run -gateway -- ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build --project-cache-dir .tmp/gradle-cache --no-daemon --warning-mode fail | tee "$ROTATION_EVIDENCE/kotlin-gateway.log"
+
+      - name: Verify named tests and record source and report digests
+        run: python3 -I -B "$ROTATION_INPUTS/verify.py" verify
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: sdk-ws-rotation-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/sdk-ws-evidence/
+          if-no-files-found: error
+          retention-days: 14

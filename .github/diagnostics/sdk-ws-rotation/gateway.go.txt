@@ -1,0 +1,134 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/auth"
+	"github.com/light-speak/luxo/pkg/lux/luvia"
+)
+
+type connectionKey struct{}
+
+type attempt struct {
+	count   int
+	gate    chan struct{}
+	release sync.Once
+}
+
+type fixture struct {
+	mu       sync.Mutex
+	attempts map[string]*attempt
+	next     http.Handler
+}
+
+func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("case")
+	f.mu.Lock()
+	a := f.attempts[key]
+	if a == nil {
+		a = &attempt{gate: make(chan struct{})}
+		f.attempts[key] = a
+	}
+	if r.URL.Path != "/luvia" {
+		count := a.count
+		f.mu.Unlock()
+		if r.URL.Path == "/release" {
+			a.release.Do(func() { close(a.gate) })
+		}
+		fmt.Fprintln(w, count)
+		return
+	}
+	a.count++
+	connection := a.count
+	f.mu.Unlock()
+	if connection == 1 && r.URL.Query().Has("hold") {
+		select {
+		case <-a.gate:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	ctx := context.WithValue(r.Context(), connectionKey{}, connection)
+	f.next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func identity(ctx context.Context, req *api.Request) error {
+	value := int64(ctx.Value(connectionKey{}).(int))
+	if claims := luvia.Identity(ctx); claims != nil {
+		value += (claims.ID() * 16)
+	}
+	if req.BinaryMode {
+		req.Buf.AppendByte(byte(value))
+	} else {
+		req.Buf.AppendInt(value)
+	}
+	return nil
+}
+
+func sign(cfg *auth.Config, id int64) string {
+	token, err := auth.Sign(cfg, func(b []byte) ([]byte, error) {
+		b = append(b, `{"id":`...)
+		b = strconv.AppendInt(b, id, 10)
+		return append(b, '}'), nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return token
+}
+
+func serve() error {
+	cfg := &auth.Config{Secret: "ws-rotation-loopback-fixture-only", Expires: time.Hour}
+	router := luvia.New().Router
+	router.Handle("identity", identity)
+	if err := router.Registry.Register("identity", 71); err != nil {
+		return err
+	}
+	if err := router.Registry.RegisterParams("identity", nil); err != nil {
+		return err
+	}
+	handler := &fixture{
+		attempts: make(map[string]*attempt),
+		next:     api.TraceMiddleware(luvia.AuthMiddleware(cfg, router)),
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	info := map[string]string{"base": "http://" + listener.Addr().String(), "a": sign(cfg, 1), "b": sign(cfg, 2)}
+	if err := json.NewEncoder(os.Stdout).Encode(info); err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		return err
+	}
+	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func main() {
+	if err := serve(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
