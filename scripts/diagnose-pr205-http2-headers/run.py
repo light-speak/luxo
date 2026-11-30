@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 BASE = "eac40330133a7230475fd5239adf671c3866fb10"
 HEAD = "7ac12dea78a26553304cae22d8e32f961925a8cf"
+DIAGNOSTIC_PARENT = "2f4efbcf567140648b666368398385d635e88126"
 TREES = {
     "A": "4987c612b9711f23bffee4da25ccd106cdfe5cca",
     "H": "4e99833a08a4cb9a8fe94a81c1be97231fbd834b",
@@ -80,7 +81,8 @@ def verify_inputs(repo, hosted):
         expected = ("light-speak/luxo", "push", WORKFLOW_REF, active)
         names = ("GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_SHA")
         require(tuple(os.environ.get(key) for key in names) == expected, "unexpected diagnostic event")
-        require(git(repo, "rev-parse", "HEAD^") == HEAD, "incorrect hosted diagnostic parent")
+        require(git(repo, "rev-parse", "HEAD^") == DIAGNOSTIC_PARENT and
+                git(repo, "rev-parse", "HEAD^^") == HEAD, "incorrect hosted diagnostic ancestry")
 
 
 def setup_roles(repo, scratch, out, go_env, registered):
@@ -142,14 +144,16 @@ def build_probes(arms, scratch, out, go_env, cases):
 
 
 def read_sample(raw, leaf, count):
-    lines = raw.decode().splitlines()
+    lines = raw.decode().removesuffix("\n").split("\n")
     rows = [line.split() for line in lines if line.startswith("Benchmark")]
     require(len(rows) == 1 and rows[0][:2] == [leaf, str(count)] and lines[-1] == "PASS", "incorrect benchmark sample")
     units = {rows[0][i + 1]: rows[0][i] for i in range(2, len(rows[0]), 2)}
     require(set(units) == {"ns/op", "B/op", "allocs/op"}, "invalid benchmark metrics")
-    cpu = [line[5:] for line in lines if line.startswith("cpu: ")]
-    require(len(cpu) == 1, "benchmark CPU missing")
-    return cpu[0], {"time": float(units["ns/op"]), "bytes": int(units["B/op"]), "allocs": int(units["allocs/op"])}
+    cpu = [line for line in lines if line.startswith("cpu:")]
+    require(len(cpu) == 1 and cpu[0].startswith("cpu: "), "invalid benchmark CPU field")
+    model = cpu[0][5:].rstrip(" \t")
+    require(model, "empty benchmark CPU model")
+    return model, {"time": float(units["ns/op"]), "bytes": int(units["B/op"]), "allocs": int(units["allocs/op"])}
 
 
 def collect(arms, binaries, directory, go_env, case, expected_cpu):
