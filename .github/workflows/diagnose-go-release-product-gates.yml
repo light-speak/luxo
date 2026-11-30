@@ -1,4 +1,4 @@
-name: Qualify atomic generation with the unified lock encoder
+name: Qualify atomic generation with shared lock error handling
 
 on:
   push:
@@ -16,30 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-save-final
-            tree: f94e9b2b217d9e18f3908426ca04a8ba81b34a62
-            patch: 78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac
-            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
-            packages: ./pkg/lockfile
-            race_packages: ./pkg/lockfile ./internal/filepublish
-            baseline_timeout: 6m
-            regressions: >-
-              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
-              pkg/lockfile:TestSavePublishesReplacementWithoutTruncatingOpenLock
-              pkg/lockfile:TestSavePreservesSymbolicLinks
-              pkg/lockfile:TestSaveShortWriteCleansStaging
-              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
-              internal/filepublish:TestReplacePreservesLinuxNamedACL
-              internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
-              internal/filepublish:TestPublicationSymlinkMatchesLinuxLstat
-            cli_regressions: >-
-              TestGenQuotedModulePathRegenerationRemovesStaleFiles
-              TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
-              TestDeployGeneratesProjectArtifacts
-            gateway_regressions: ''
-          - candidate: atomic-gen-compose-after-final-save
-            tree: a677af9b4b82f6b1fecb6b0fdab619f55433eafc
-            patch: d6521daa90f417152945a67e7b9595582a2735d547947d0211cb8d860bd960cc
+          - candidate: atomic-gen-compose-lock-encode
+            tree: 5c1e82719edf03cc235b23c30cb147ae9ecdb8d0
+            patch: c495ab1dad59a59c66102bdcd722f9effb164865d9e776581b1d5aff8c4f1994
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -98,8 +77,8 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
-      BASE_TREE: d7a83a49b78139c562393b4f5b85b82fdde4a7fc
+      PRODUCT_BASE: 6113b686449ec103012cf4f026fc0696166b315f
+      BASE_TREE: 6f1b60d6241e459bda13913f11d91f586af7983c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
