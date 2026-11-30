@@ -1,0 +1,38 @@
+name: Verify HTTP/2 standard response headers
+
+on:
+  push:
+    branches: [diagnostics/pr205-http2-standard-headers]
+
+permissions:
+  contents: read
+
+jobs:
+  allocation:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-http2-standard-headers'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOFLAGS: ''
+      GOAMD64: v1
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Check the candidate and compare Linux response header allocations
+        run: python3 -I -B scripts/diagnose-pr205-http2-headers/run.py --hosted
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr205-http2-headers-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-http2-headers-evidence/
+          if-no-files-found: error
+          retention-days: 7
