@@ -1,0 +1,26 @@
+{
+  "main": "4cf644e9168a4648b25f7f13adfc042c61cb017b",
+  "mainTree": "82cc70b41085a383aa2ef39fa6b0571dc7f8e95a",
+  "productTree": "f576c9cfedd4287db8f1590d615da261d03b51b6",
+  "productPaths": [
+    "cmd/luxo/cli_test.go",
+    "cmd/luxo/gen.go"
+  ],
+  "productPatchSHA256": "23f376089afa20243ad4d4ddc1131d55fc8640a9c71c3c99e40c6c0d52ddc9c4",
+  "mainInputs": {
+    ".github/workflows/test.yml": "71b21a59e52843a3985a34ec589c6770567a2055",
+    ".github/actions/setup-modules/action.yml": "07740fd2b3ce4a474be4cd0c0839d5c99b265f1d",
+    "scripts/setup-modules.sh": "d9f282b35fa9be87516dbcda8317669f83eb23e3"
+  },
+  "windows": {
+    "head": "f99d44d65e32a0e69ece01e04dd65bf46c87b844",
+    "tree": "1f6fda5e9ac23ee77e6b2ec5998790e346166ed8",
+    "run": 46351825739,
+    "attempt": 1,
+    "job": 141626891026,
+    "artifact": 15346916266,
+    "artifactSHA256": "a7ab8d27fd784b7c15487406f3fdae017eebd444a1b712585c161f1067ba4cf6",
+    "manifestSHA256": "cd8a4a76ab3e361181ec8b5cd6631962486e865f3f569ceefdf80f300764b165",
+    "conclusion": "success"
+  }
+}
