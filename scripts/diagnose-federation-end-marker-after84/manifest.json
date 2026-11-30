@@ -3,7 +3,7 @@
   "arms": {
     "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
     "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
-    "G": "f02ca892a40264d77cc1efd7caa52af3241b1856"
+    "G": "7ea0d2f02afabfdcdaafd4dbbe872a3471d05386"
   },
   "patches": {
     "F": {
@@ -19,10 +19,12 @@
       ]
     },
     "G": {
-      "sha256": "51733d15d317cf72551d4a55cbccd8e2f5a6063a689d6fc9ecdf8bd984866564",
+      "sha256": "ea86255df480b1c8a160cf4575e9f72a9b9a48264f392fa980e656ce97da24e9",
       "files": [
         "pkg/lux/codec/columnar.go",
-        "pkg/lux/codec/columnar_skip_test.go"
+        "pkg/lux/codec/columnar_skip_test.go",
+        "pkg/lux/luvia/merger.go",
+        "pkg/lux/luvia/merger_test.go"
       ]
     }
   },
@@ -188,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "62aa0ae25d2a173b1bde5ff22272e872ac1c2718",
-  "diagnosticParentTree": "683b07b1445f8157ae296ac7945c1798efa59383",
+  "diagnosticParent": "ce7e6344060de8d460a2a63975944bd65928f721",
+  "diagnosticParentTree": "78291bf32c18428073af8d840a9c1b940c1f58c6",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -260,7 +262,7 @@
   "armRoles": {
     "A": "main",
     "F": "prior F2 draft",
-    "G": "counted wide-read candidate"
+    "G": "Federation-only short scan and one row merge boundary"
   },
   "priorF2NativeFailure": {
     "event": {
@@ -291,6 +293,113 @@
       "small",
       "wide",
       "mixed"
+    ]
+  },
+  "priorF3NativeFailure": {
+    "event": {
+      "diagnostic": "ce7e6344060de8d460a2a63975944bd65928f721",
+      "run": 46498932544,
+      "attempt": 1
+    },
+    "arms": {
+      "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+      "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
+      "G": "f02ca892a40264d77cc1efd7caa52af3241b1856"
+    },
+    "allSameBinaryControlsPassed": true,
+    "bothOriginalCPUModels": false,
+    "quality": {
+      "id": 15418283620,
+      "beforeUncoveredBlocks": 15,
+      "afterUncoveredBlocks": 15
+    },
+    "matched": [
+      {
+        "slot": 1,
+        "cpu": "Intel(R) Xeon(R) 6975P-C",
+        "artifacts": {
+          "page": {
+            "id": 15419147997,
+            "sha256": "e0a1355621926ac61eb6abe54e84e4afd1529798e643839abc735d589fe1fdab",
+            "confirmed": {
+              "AF": 9,
+              "AG": 1,
+              "FG": 0
+            }
+          },
+          "codec": {
+            "id": 15420680522,
+            "sha256": "31ed163490561a61a3438c146398dd07b010a33fbd6f28a0f5e11e62d4c05f8d",
+            "confirmed": {
+              "AF": 0,
+              "AG": 7,
+              "FG": 7
+            }
+          }
+        }
+      },
+      {
+        "slot": 2,
+        "cpu": "Intel(R) Xeon(R) 6975P-C",
+        "artifacts": {
+          "page": {
+            "id": 15418977586,
+            "sha256": "8c8d1da3b5eb7a565b59cda1456155bbabd2c44f73e96600a0a58b414fd4eeeb",
+            "confirmed": {
+              "AF": 9,
+              "AG": 1,
+              "FG": 0
+            }
+          },
+          "codec": {
+            "id": 15418613800,
+            "sha256": "b32f6e78d06ac5b11c3e447088283a94ed4c419e9818cbffe3028b9e2b4c661a",
+            "confirmed": {
+              "AF": 0,
+              "AG": 7,
+              "FG": 7
+            }
+          }
+        }
+      },
+      {
+        "slot": 5,
+        "cpu": "Intel(R) Xeon(R) 6975P-C",
+        "artifacts": {
+          "page": {
+            "id": 15417279477,
+            "sha256": "318ef9e2d7039d9bd2682db33a21e0ab5ac937a7b292ed422161a526ef3fbe91",
+            "confirmed": {
+              "AF": 9,
+              "AG": 1,
+              "FG": 0
+            }
+          },
+          "codec": {
+            "id": 15420995109,
+            "sha256": "b3a861718bc67f64d65f5ea21d2c21ca21332e56d1dd99e75dc9c63daeb1070a",
+            "confirmed": {
+              "AF": 0,
+              "AG": 7,
+              "FG": 6
+            }
+          }
+        }
+      }
+    ]
+  },
+  "pageIntScope": {
+    "scopeOnly": true,
+    "fixtureSHA256": "650a5d349abb21d1ee6073743e518c9c8da71c1145c913857c82aff70d66d83a",
+    "rows": 128,
+    "fields": 16,
+    "kinds": [
+      "wide",
+      "mixed"
+    ],
+    "maskCases": [
+      "false",
+      "true"
     ]
   }
 }

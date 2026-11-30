@@ -49,6 +49,7 @@ jobs:
           cache: false
       - if: steps.route.outputs.matched == 'true'
         name: Pair main and the F2 draft with the integer-scan candidate
+        id: stock_pairs
         timeout-minutes: 48
         env:
           GOBIN: ${{ github.workspace }}/.tmp/federation-after84-bin
@@ -77,6 +78,21 @@ jobs:
         with:
           name: federation-int-columns-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
           path: .tmp/federation-int-columns-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+      - if: always() && steps.stock_pairs.outcome == 'success'
+        name: Check wide and mixed integers on the Federation page path
+        timeout-minutes: 10
+        env:
+          GOBIN: ${{ github.workspace }}/.tmp/federation-after84-bin
+          TMPDIR: ${{ github.workspace }}/.tmp/federation-after84-tmp
+        run: python3 -I -B scripts/diagnose-federation-end-marker-after84/page_int.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && steps.stock_pairs.outcome == 'success'
+        with:
+          name: federation-page-int-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/federation-page-int-evidence/
           if-no-files-found: error
           retention-days: 14
 

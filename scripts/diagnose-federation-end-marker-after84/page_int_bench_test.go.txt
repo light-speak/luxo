@@ -1,0 +1,70 @@
+package luvia
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/codec"
+)
+
+func BenchmarkFederationIntPage(b *testing.B) {
+	const rows, fields = 128, 16
+	_, model, _ := primaryKeysBenchmarkFixture(rows, fields, true, false)
+	key := model.PrimaryKeyField()
+	blobs := make([][]byte, rows)
+	for i := range blobs {
+		blobs[i] = codec.AppendBytes(nil, []byte{0, 1, 2, 0})
+	}
+	cols := []ExtendColumnResult{{FieldID: fields + 1, Blobs: blobs}}
+	trailer := []byte{88, 6, 20}
+	header := append(codec.AppendVarint(nil, rows), 0)
+	for _, kind := range []string{"wide", "mixed"} {
+		body := bytes.Clone(header)
+		var keyEnd int
+		for _, field := range model.Fields {
+			body = codec.AppendVarint(body, uint64(field.ID))
+			for row := range rows {
+				value := int64(42)
+				// Key values stay unique. Alternate early and late wide values
+				// across mixed non-key columns to exercise both fallback points.
+				if field.PrimaryKey || kind == "wide" || row%17 == (field.ID%2)*16 {
+					value = math.MaxInt64 - int64(row)
+				}
+				body = codec.AppendSvarint(body, value)
+			}
+			if field.PrimaryKey {
+				keyEnd = len(body)
+			}
+		}
+		page := append(append(bytes.Clone(body), 0), trailer...)
+		columnsEnd := len(body) + 1
+		for _, includeKey := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%s/include-key=%t", kind, includeKey), func(b *testing.B) {
+				want := bytes.Clone(body)
+				if !includeKey {
+					want = append(bytes.Clone(header), body[keyEnd:]...)
+				}
+				want = codec.AppendVarint(want, fields+1)
+				for _, blob := range blobs {
+					want = append(want, blob...)
+				}
+				want = append(append(want, 0), trailer...)
+				dst := make([]byte, 0, len(want))
+				keys, end, ok := ExtractPrimaryKeyPage(page, key, model)
+				if !ok || end != columnsEnd || keys.Len() != rows {
+					b.Fatal("invalid integer page fixture")
+				}
+				if got := append(AppendMergedSelected(dst, page[:end], cols, keys, includeKey), page[end:]...); !bytes.Equal(got, want) {
+					b.Fatal("integer page merge changed the wire")
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					keys, end, _ := ExtractPrimaryKeyPage(page, key, model)
+					mergedDestinationSink = append(AppendMergedSelected(dst, page[:end], cols, keys, includeKey), page[end:]...)
+				}
+			})
+		}
+	}
+}

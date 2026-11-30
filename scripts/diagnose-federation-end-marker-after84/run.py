@@ -173,8 +173,8 @@ def event():
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
     path = str(DRIVER.relative_to(WORKSPACE))
     expected = {f"M\t.github/workflows/diagnose-{NAME}.yml",
-                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz", "G.patch.gz")),
-                f"A\t{path}/codec_int.py"}
+                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "G.patch.gz")),
+                *(f"A\t{path}/{name}" for name in ("page_int.py", "page_int_bench_test.go.txt"))}
     need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
