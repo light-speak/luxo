@@ -196,7 +196,7 @@
     "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4",
     "generatorTest": "TestWriteDiagnosticGatewayProxy"
   },
-  "networkSamplerSHA256": "9e194d898199eae153cbc25b949fe97bae3a43295f730afd043489eece750b87",
+  "networkSamplerSHA256": "7dd322deda4b2eaf31d12378f6c340a6cdfbd0f7ae2dc253596de81a91c5c5ed",
   "namespacePreflight": {
     "command": [
       "/bin/true"
@@ -241,5 +241,72 @@
     },
     "preservesExistingBenchmarkGuards": true,
     "releaseAcceptance": false
+  },
+  "limitRestoration": {
+    "scope": [
+      "RLIMIT_NOFILE",
+      "RLIMIT_STACK"
+    ],
+    "afterDroppingPrivileges": true,
+    "checkFullIdentityAfterRestoration": true,
+    "priorOfficialPreflight": {
+      "event": {
+        "attempt": 1,
+        "head": "c93c56985cb1ef24238270b7378ba6ef92cf841f",
+        "run": 46461027342
+      },
+      "selectedArtifacts": [
+        {
+          "id": 15399545273,
+          "name": "stream-generated-close-witness-46461027342-1-6",
+          "digest": "sha256:b3720c132e6d5c9156b5ebc10f2e78a2bd91a48c6becd7823b9df16b702195ee",
+          "size_in_bytes": 1235
+        },
+        {
+          "id": 15399225815,
+          "name": "stream-generated-close-witness-summary-46461027342-1",
+          "digest": "sha256:b5596ab184757f81afdd743f691fa38df9576f7b6c14b106bf14bb9c9b9c56be",
+          "size_in_bytes": 3668
+        },
+        {
+          "id": 15397917782,
+          "name": "stream-generated-close-witness-46461027342-1-4",
+          "digest": "sha256:1d229840efadf43768cac824cb11da39a1f459cfa2c1d26b3e1ffa91c6eaa7fa",
+          "size_in_bytes": 1235
+        }
+      ],
+      "selectedJobLogsSHA256": {
+        "141996959876": "ce2fa95f2be6615d9d0a9ec9504a53f194a42af0c7e8024f06608cdbc8dc77f3",
+        "141996960086": "c3cbfa9c985daeb62d8920dc976f8868244c593dc8077cf18299942f6cfce2a0",
+        "141997167317": "8e6542295bd746d0b7d11246b571e9618b663fc72477f36beabdebb04a34772c"
+      },
+      "matchedSlots": [
+        4,
+        6
+      ],
+      "verifiedExactDifferences": {
+        "limits.RLIMIT_NOFILE": {
+          "expected": [
+            65536,
+            65536
+          ],
+          "observed": [
+            1024,
+            1048576
+          ]
+        },
+        "limits.RLIMIT_STACK": {
+          "expected": [
+            16777216,
+            -1
+          ],
+          "observed": [
+            8388608,
+            -1
+          ]
+        }
+      },
+      "benchmarkProcessesStarted": 0
+    }
   }
 }

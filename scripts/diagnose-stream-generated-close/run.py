@@ -10,9 +10,9 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "4cea6cd0be5da94df70e1abf75ef55543221cefa"
+PARENT = "c93c56985cb1ef24238270b7378ba6ef92cf841f"
 MAIN = "6113b686449ec103012cf4f026fc0696166b315f"
-MANIFEST_SHA = "944f652eb94c95771cce6713e20bc9a28532be66ebaf3abc757e091b7dd393d7"
+MANIFEST_SHA = "c1de5e73bcb436b8ec6c72c2a699fc5076687733f54ee7a04ce322de782df160"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -123,8 +123,7 @@ def controller():
                       scopeOnly=True)
         return report
 
-    modified = {f".github/workflows/diagnose-{NAME}.yml",
-                *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", NETWORK))}
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", NETWORK)}
     driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(),
                   FILES=modified,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,

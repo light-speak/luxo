@@ -21,6 +21,7 @@ exec /usr/bin/setpriv --reuid "$1" --regid "$2" "$3" --no-new-privs \
     --inh-caps=-all --ambient-caps=-all --bounding-set=-all /usr/bin/python3 -I -B "$4"
 """
 LIMITS = ("RLIMIT_NOFILE", "RLIMIT_NPROC", "RLIMIT_AS", "RLIMIT_STACK")
+RESTORABLE_LIMITS = ("RLIMIT_NOFILE", "RLIMIT_STACK")
 SYSCTLS = ("ip_local_port_range", "tcp_tw_reuse", "tcp_max_tw_buckets", "tcp_ehash_entries")
 COUNTERS = ("TW", "TWKilled", "TCPTimeWaitOverflow")
 
@@ -86,9 +87,31 @@ def checked_detail(condition, phase, message, fields):
         raise RuntimeError(message)
 
 
+def restore_runner_limits(expected, current):
+    # This runs after setpriv. Reject any other drift before changing a limit.
+    differences = identity_differences(expected, current)
+    allowed = {"limits." + name for name in RESTORABLE_LIMITS}
+    if not differences or differences.keys() - allowed:
+        return current, {}
+
+    adjustments = {name: tuple(expected["limits"][name]) for name in RESTORABLE_LIMITS
+                   if "limits." + name in differences}
+    for name, target in adjustments.items():
+        inherited_hard = current["limits"][name][1]
+        within_hard_limit = inherited_hard == resource.RLIM_INFINITY or all(0 <= limit <= inherited_hard for limit in target)
+        checked_detail(within_hard_limit, "identity", f"cannot restore {name} within the inherited hard limit",
+                       differences)
+    for name, target in adjustments.items():
+        try:
+            resource.setrlimit(getattr(resource, name), target)
+        except (OSError, ValueError) as error:
+            checked_detail(False, "identity", f"could not restore the runner's {name}: {error}", differences)
+    return identity(), differences
+
+
 def execute():
     payload = json.load(sys.stdin)
-    current = identity()
+    current, restored = restore_runner_limits(payload["identity"], identity())
     net = namespace()
     if not (current == payload["identity"] and current["uid"] > 0 and current["gid"] > 0
             and os.geteuid() == current["uid"] and os.getegid() == current["gid"]):
@@ -109,6 +132,8 @@ def execute():
     result = measured.returncode if measured.returncode >= 0 else 128 - measured.returncode
     evidence = {"identity": current, "parentNamespace": payload["namespace"], "namespace": net,
                 "settings": settings, "start": start, "end": tcp_counters(), "returnCode": result}
+    if restored:
+        evidence["restoredLimits"] = restored
     sys.stderr.buffer.write(MARKER + json.dumps(evidence, sort_keys=True).encode() + b"\n")
     return result
 
