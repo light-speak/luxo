@@ -1,0 +1,56 @@
+{
+  "parent": "f15d6b37035bf171d0dd680cfaefc39a55c272be",
+  "branch": "refs/heads/diagnostics/atomic-gen-root-linux-fstat",
+  "mainCommit": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+  "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+  "source": {
+    "bundle": "scripts/diagnose-go-release-gates/atomic-gen-main6856.patch.gz",
+    "gzipSHA256": "593434fc32046bb7a65aac6f16c0fc65665459b574e457ecd5e0fbd34441e94f",
+    "patchSHA256": "5238ca1989ade9c270f1869a3650a1d35f920185d16df26ef992ce03f6ff3865",
+    "tree": "ca52dc46a815762158d0b0ef3fb97029a80efaf2"
+  },
+  "overlay": {
+    "bundle": "tests-only.patch.gz",
+    "gzipSHA256": "d077d83430b96e032fce8ae1fa5f04a98644438a0ecc6edfd1bf555ac5ab5e49",
+    "patchSHA256": "a92659d6fdea400275fd5ce26cc169c07fd7eb6f63762bd777074ac438f4c971",
+    "tree": "e8f6dadc255cb52bda40add9f070a412bb5d0490",
+    "paths": [
+      "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+      "cmd/luxo/gen_project_fstat_fault_linux_test.go"
+    ]
+  },
+  "moduleBlobs": [
+    "32172e8fd78ad651f2f87157e46ae8b947195422",
+    "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+  ],
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "requiredTests": [
+    "TestGenerationPlanCwdFstatFault",
+    "TestGenerationPlanCwdFstatFault/control",
+    "TestGenerationPlanCwdFstatFault/eio",
+    "TestGenerationPlanRechecksProjectAccess",
+    "TestGenerationPlanRechecksProjectAccess/read_removed",
+    "TestGenerationPlanRechecksProjectAccess/search_removed_after_cwd_change",
+    "TestGenerationPlanRejectsChangedProjectDirectory",
+    "TestGenerationPlanRejectsChangedProjectDirectory/different_cwd",
+    "TestGenerationPlanRejectsChangedProjectDirectory/renamed_directory",
+    "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path",
+    "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path_and_cwd",
+    "TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename",
+    "TestGenQuotedModulePathMatchesPlain"
+  ],
+  "helperStatementCount": 20,
+  "helperSourcePrefix": "github.com/light-speak/luxo/cmd/luxo/gen_plan.go:",
+  "requiredFstatErrorBlock": "github.com/light-speak/luxo/cmd/luxo/gen_plan.go:58.3,59.1",
+  "scope": "Linux amd64 only; explicit PID-bound locked-thread exact SYS_FSTAT/fd seccomp child; anonymous fd witness and reservation; exact ca52 production unchanged; no performance or full release qualification",
+  "performanceMeasured": false,
+  "approvalApplied": false
+}

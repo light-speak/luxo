@@ -1,0 +1,142 @@
+name: Qualify atomic Gen cwd fstat on Linux
+
+on:
+  push:
+    branches: [diagnostics/atomic-gen-root-linux-fstat]
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux-amd64:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-root-linux-fstat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      EVIDENCE: ${{ github.workspace }}/.tmp/atomic-gen-root-linux-fstat-evidence
+      PRODUCT: ${{ github.workspace }}/.tmp/atomic-gen-root-linux-fstat-product
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: '6856d6fadc8e19f72b9e05d554e9ee2e565c0085'
+          path: .tmp/atomic-gen-root-linux-fstat-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Authenticate exact production and test-only source
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PYCODE'
+          import gzip, hashlib, json, os, subprocess, sys
+          from pathlib import Path
+          root, product, out = Path.cwd(), Path(os.environ['PRODUCT']), Path(os.environ['EVIDENCE'])
+          out.mkdir(parents=True, exist_ok=False)
+          (out/'started.json').write_text(json.dumps({'workflow':os.environ['GITHUB_SHA']})+'\n', encoding='utf-8')
+          def need(value, reason):
+              if not value: raise ValueError(reason)
+          def git(*args, cwd=root):
+              return subprocess.check_output(['git',*args],cwd=cwd).decode('utf-8').strip()
+          here=root/'scripts/diagnose-atomic-gen-root-linux-fstat'
+          binding=json.loads((here/'binding.json').read_text(encoding='utf-8'))
+          need(sys.platform=='linux' and os.environ['GITHUB_REF']==binding['branch'], 'wrong native platform or ref')
+          need(git('rev-parse','HEAD')==os.environ['GITHUB_SHA'], 'wrong carrier checkout')
+          header=git('cat-file','-p','HEAD').split('\n\n',1)[0]
+          need([s for s in header.splitlines() if s.startswith('parent ')]==['parent '+binding['parent']], 'wrong raw parent')
+          expected=sorted(['.github/workflows/diagnose-atomic-gen-root-linux-fstat.yml',
+              'scripts/diagnose-atomic-gen-root-linux-fstat/binding.json',
+              'scripts/diagnose-atomic-gen-root-linux-fstat/tests-only.patch.gz'])
+          need(git('diff','--name-only',binding['parent'],'HEAD').splitlines()==expected, 'carrier crossed its scope')
+          actual=json.loads(subprocess.check_output(['go','env','-json',*binding['go']]).decode('utf-8'))
+          need(actual==binding['go'] and not os.getenv('GOFLAGS'), 'wrong native Go environment')
+          need(git('rev-parse','HEAD',cwd=product)==binding['mainCommit'] and git('write-tree',cwd=product)==binding['mainTree'], 'wrong original main')
+          for label, layer, base in [('product',binding['source'],root),('tests',binding['overlay'],here)]:
+              packed=(base/layer['bundle']).read_bytes()
+              need(hashlib.sha256(packed).hexdigest()==layer['gzipSHA256'],'wrong compressed '+label)
+              raw=gzip.decompress(packed)
+              need(hashlib.sha256(raw).hexdigest()==layer['patchSHA256'],'wrong raw '+label)
+              patch=out/(label+'.patch'); patch.write_bytes(raw)
+              git('apply','--index','--whitespace=error-all',str(patch),cwd=product)
+              need(git('write-tree',cwd=product)==layer['tree'],'wrong '+label+' tree')
+          changed=git('diff','--cached','--name-only',binding['source']['tree'],cwd=product).splitlines()
+          need(changed==binding['overlay']['paths'] and all(s.endswith('_test.go') for s in changed),'tests changed production')
+          need(git('rev-parse',':go.mod',':go.sum',cwd=product).splitlines()==binding['moduleBlobs'],'wrong module graph')
+          (out/'source.json').write_text(json.dumps({**binding,'workflow':os.environ['GITHUB_SHA'],'actualGo':actual},indent=2)+'\n',encoding='utf-8')
+          (out/'test-scratch').mkdir()
+          PYCODE
+      - name: Run named CLI and isolated fd-specific child regressions
+        working-directory: .tmp/atomic-gen-root-linux-fstat-product
+        run: |
+          set -euo pipefail
+          export GOWORK="$PWD/go.work"
+          export TMPDIR="$EVIDENCE/test-scratch"
+          sh scripts/setup-modules.sh .
+          test "$(realpath "$(go list -m -f '{{.Dir}}' github.com/light-speak/luxo)")" = "$(realpath .)"
+          test "$(realpath "$(go list -m -f '{{.Dir}}' github.com/light-speak/luxo/pkg/lux/pg)")" = "$(realpath pkg/lux/pg)"
+          status=0
+          go test -mod=readonly -json -count=1 -timeout=6m \
+            -coverprofile="$EVIDENCE/cli.cover" \
+            -run '^(TestGenerationPlan(CwdFstatFault|RechecksProjectAccess|RejectsChangedProjectDirectory|KeepsPreparationErrorAfterDirectoryRename)|TestGenQuotedModulePathMatchesPlain)$' \
+            ./cmd/luxo > "$EVIDENCE/tests.jsonl" 2>&1 || status=$?
+          printf '%s\n' "$status" > "$EVIDENCE/test-exit.txt"
+          test "$status" -eq 0
+      - name: Verify exact PASS names, EIO witness and helper blocks
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PYCODE'
+          import json, os, re, subprocess
+          from pathlib import Path
+          root, product, out=Path.cwd(),Path(os.environ['PRODUCT']),Path(os.environ['EVIDENCE'])
+          binding=json.loads((root/'scripts/diagnose-atomic-gen-root-linux-fstat/binding.json').read_text(encoding='utf-8'))
+          events=[json.loads(s) for s in (out/'tests.jsonl').read_bytes().decode('utf-8').splitlines() if s.startswith('{')]
+          passed={e['Test'] for e in events if e.get('Action')=='pass' and 'Test' in e}
+          missing=sorted(set(binding['requiredTests'])-passed)
+          bad=[e for e in events if e.get('Action') in ('fail','skip','build-fail')]
+          text=''.join(e.get('Output','') for e in events)
+          blocks=[]
+          for line in (out/'cli.cover').read_text(encoding='utf-8').splitlines():
+              if not line.startswith(binding['helperSourcePrefix']): continue
+              site,n,count=line.split(); start=int(site.split(':',1)[1].split('.',1)[0])
+              if 45<=start<=71: blocks.append({'site':site,'statements':int(n),'count':int(count)})
+          total=sum(b['statements'] for b in blocks)
+          uncovered=[b['site'] for b in blocks if b['count']==0]
+          eio=[b for b in blocks if b['site']==binding['requiredFstatErrorBlock'] and b['count']>0]
+          markers={mode:re.findall(r'verified controlled cwd fstat '+mode+r' targetFD=(\d+) reserved=\[([\d ]+)\]',text) for mode in ('control','eio')}
+          valid_slots=all(rows and all(int(fd)==int(slots.split()[-1]) for fd,slots in rows) for rows in markers.values())
+          precise='confirmed cwd File.Stat op=stat path=. errorsIsEIO=true targetFD=' in text
+          result={'missingTests':missing,'badEvents':bad,'helperStatements':total,'uncoveredBlocks':uncovered,
+              'fstatErrorBlockHit':bool(eio),'anonymousReservations':markers,'exactEioWitness':precise,
+              'filterScope':'PID-bound child, locked thread, exact amd64/SYS_FSTAT/fd only; no TSYNC',
+              'performanceMeasured':False,'fullGenReleaseQualified':False}
+          (out/'result.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
+          if missing or bad or total!=binding['helperStatementCount'] or uncovered or not eio or not precise or not valid_slots:
+              raise SystemExit('native fd/coverage qualification failed; inspect result and raw')
+          subprocess.run(['git','diff','--exit-code','--'],cwd=product,check=True)
+          tree=subprocess.check_output(['git','write-tree'],cwd=product).decode('ascii').strip()
+          if tree!=binding['overlay']['tree'] or list((out/'test-scratch').iterdir()):
+              raise SystemExit('source changed or owned scratch retained')
+          PYCODE
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-gen-root-linux-fstat-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-gen-root-linux-fstat-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
