@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -98,13 +99,31 @@ def dart_report(path, filename, platform, names):
     check_named(names, cases, path.name)
 
 
+def dart_node_report(path, names):
+    # The GitHub reporter keeps trace collection off for Node/Wasm suite bootstrap.
+    success = re.compile(r"✅ \[Node\.js, (Dart2Js|Dart2Wasm)\] (test/[^:]+\.dart): (.+)")
+    completed = re.compile(r"🎉 (\d+) tests passed\.")
+    cases = {"Dart2Js": [], "Dart2Wasm": []}
+    totals = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if match := success.fullmatch(line):
+            compiler, suite, title = match.groups()
+            cases[compiler].append((suite, title))
+        if match := completed.fullmatch(line):
+            totals.append(int(match[1]))
+    require(totals == [648], f"{path.name}: expected one clean 648-test completion")
+    for compiler, tests in cases.items():
+        require(len(tests) == len(set(tests)) == 324, f"{compiler}: incomplete or duplicate passing cases")
+        web = [(title, True) for suite, title in tests if suite == "test/socket_web_test.dart"]
+        check_named(names, web, compiler)
+    require(set(cases["Dart2Js"]) == set(cases["Dart2Wasm"]), "Dart JS and Wasm test inventories differ")
+
+
 def dart_reports(evidence, names):
-    vm = "dart-vm.jsonl"
+    vm, node = "dart-vm.jsonl", "dart-node.log"
     dart_report(evidence / vm, "websocket_subscription_test.dart", "vm", names["dart"])
-    web = ["dart-dart2js.jsonl", "dart-dart2wasm.jsonl"]
-    for filename in web:
-        dart_report(evidence / filename, "socket_web_test.dart", "node", names["dartWeb"])
-    return [vm, *web]
+    dart_node_report(evidence / node, names["dartWeb"])
+    return [vm, node]
 
 
 def kotlin_cases(evidence, simple_name):
@@ -144,9 +163,16 @@ def main():
     workspace = Path(os.environ["GITHUB_WORKSPACE"])
     revision = os.environ["GITHUB_SHA"]
     require(git(workspace, "rev-parse", "HEAD") == revision, "diagnostic checkout mismatch")
+    parent = "39238e3ff92e247c643d93fbfde9ea1249f5ed82"
     header = git(workspace, "cat-file", "-p", "HEAD").split("\n\n", 1)[0].splitlines()
-    require([line for line in header if line.startswith("parent ")] == [f"parent {manifest['checkout']}"],
-            "diagnostic must be a single commit on the pinned checkout")
+    require([line for line in header if line.startswith("parent ")] == [f"parent {parent}"],
+            "wrong reporter correction parent")
+    prior = git(workspace, "cat-file", "-p", parent).split("\n\n", 1)[0].splitlines()
+    require([line for line in prior if line.startswith("parent ")] == [f"parent {manifest['checkout']}"],
+            "original diagnostic is detached from the pinned checkout")
+    changed = git(workspace, "diff", "--name-only", "--no-renames", parent, "HEAD").splitlines()
+    require(changed == [".github/diagnostics/sdk-ws-rotation/verify.py", ".github/workflows/diagnose-sdk-ws-rotation.yml"],
+            "reporter correction changed diagnostic inputs")
     for name, sha in manifest["goFixtureSHA256"].items():
         require(digest((inputs / name).read_bytes()) == sha, f"Go fixture digest mismatch: {name}")
 

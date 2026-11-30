@@ -32,6 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: actions/checkout@v7
@@ -113,13 +114,11 @@ jobs:
         if: matrix.sdk == 'dart'
         working-directory: .tmp/sdk-ws-candidate/packages/dart
         run: |
-          for compiler in dart2js dart2wasm; do
-            dart test -p node -c "$compiler" -j 1 --reporter=json \
-              test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart \
-              test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart test/json_parameters_test.dart \
-              test/http_protocol_test.dart test/codec_metadata_test.dart test/codec_test.dart test/codec_text_test.dart \
-              test/unicode_test.dart > "$ROTATION_EVIDENCE/dart-$compiler.jsonl"
-          done
+          dart test -p node -c dart2js -c dart2wasm -j 1 \
+            test/int64_test.dart test/int64_codec_test.dart test/int64_json_test.dart \
+            test/socket_web_test.dart test/uint64_test.dart test/error_response_test.dart test/json_parameters_test.dart \
+            test/http_protocol_test.dart test/codec_metadata_test.dart test/codec_test.dart test/codec_text_test.dart \
+            test/unicode_test.dart | tee "$ROTATION_EVIDENCE/dart-node.log"
 
       - uses: actions/setup-java@v6
         if: matrix.sdk == 'kotlin'
