@@ -17,7 +17,7 @@ BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
 DRIVER = Path(__file__).resolve().parent
 SHAPES = (("row", 1), ("list", 1), ("list", 128), ("page", 128))
 FLAG = ("false", "true")
-PRIMARY = {f"BenchmarkFederationPrimaryMerge/{shape}/rows={rows}/include-key={key}-2"
+PRIMARY = {f"BenchmarkFederationMarkerWidth/{shape}/rows={rows}/include-key={key}/width=1-2"
            for (shape, rows), key in product(SHAPES, FLAG)}
 DESTINATION = {f"BenchmarkMergeDestination/columnar={shape}/rows={rows}/direct={direct}-2"
                for (shape, rows), direct in product((("false", 1), ("true", 1), ("true", 128)), FLAG)}
@@ -82,12 +82,15 @@ def paired(source, cpu, binaries, evidence, bin_dir):
             turn = (group + pair) % len(kinds)
             for kind in kinds[turn:] + kinds[:turn]:
                 for index in ((0, 1) if (pair + group) % 2 else (1, 0)):
-                    binary = binaries[route[kind][index]]
-                    data = sample(source, cpu, binary, "^(BenchmarkFederationPrimaryMerge|BenchmarkMergeDestination)$")
+                    role = route[kind][index]
+                    binary = binaries[role]
+                    data = sample(source, cpu, binary, "^BenchmarkMergeDestination$")
                     data += sample(source, cpu, binary, "^BenchmarkPrimaryKeys$/.*/.*/^baseline=false$")
-                    check_inventory(data, PRIMARY | DESTINATION | KEYS, 1)
+                    data += sample(source, cpu, binaries[role + "-merge"],
+                                   "^BenchmarkFederationMarkerWidth$/.*/.*/.*/^width=1$")
                     with files[kind, ("left", "right")[index]].open("a") as target:
                         target.write(data)
+                    check_inventory(data, PRIMARY | DESTINATION | KEYS, 1)
         for kind in route:
             names = [files[kind, side].name for side in ("left", "right")]
             expected = PRIMARY | DESTINATION | KEYS
@@ -102,6 +105,17 @@ def paired(source, cpu, binaries, evidence, bin_dir):
     gate = check(source, [str(bin_dir / "benchgate"),
                          str(group_csvs[1]), str(group_csvs[2])], evidence / "strict-performance-gate.txt")
     return controls, gate
+
+def compile_federation(source, ordinary, merge):
+    command = ("go", "test", "-trimpath", "-buildvcs=false", "-c", "-o")
+    run(source, *command, str(ordinary), "./pkg/lux/luvia")
+    fixture = source / "pkg/lux/luvia/marker_width_diagnostic_test.go"
+    assert not fixture.exists()
+    shutil.copyfile(DRIVER / "wide_marker_bench_test.go.txt", fixture)
+    try:
+        run(source, *command, str(merge), "./pkg/lux/luvia")
+    finally:
+        fixture.unlink()
 
 def main():
     workspace = Path(os.environ["GITHUB_WORKSPACE"])
@@ -120,28 +134,26 @@ def main():
     (evidence / "environment.txt").write_text(output(source, "uname", "-a") + output(source, "lscpu"))
     run(source, "go", "install", BENCHSTAT)
     run(source, "go", "build", "-trimpath", "-o", str(bin_dir / "benchgate"), "./scripts/benchgate")
-    binaries = {name: bin_dir / f"{name}.test" for name in ("before", "candidate", "wide")}
-    command = ("go", "test", "-trimpath", "-buildvcs=false", "-c", "-o")
-    run(source, *command, str(binaries["before"]), "./pkg/lux/luvia")
+    binaries = {name: bin_dir / f"{name}.test" for name in
+                ("before", "candidate", "before-merge", "candidate-merge")}
+    compile_federation(source, binaries["before"], binaries["before-merge"])
     patch = gzip.decompress((DRIVER / "candidate.patch.gz").read_bytes())
     assert sha256(patch).hexdigest() == PATCH_SHA
     git(source, "apply", "--index", "--whitespace=error", "-", input=patch)
     assert git(source, "write-tree") == CANDIDATE_TREE
-    run(source, *command, str(binaries["candidate"]), "./pkg/lux/luvia")
-    wide_fixture = source / "pkg/lux/luvia/marker_width_diagnostic_test.go"
-    shutil.copyfile(DRIVER / "wide_marker_bench_test.go.txt", wide_fixture)
-    run(source, *command, str(binaries["wide"]), "./pkg/lux/luvia")
-    wide_fixture.unlink()
+    compile_federation(source, binaries["candidate"], binaries["candidate-merge"])
     (evidence / "source.json").write_text(json.dumps({
         "base": BASE, "baseTree": BASE_TREE, "candidateTree": CANDIDATE_TREE,
         "diagnosticCommit": os.environ["GITHUB_SHA"], "patchSHA256": PATCH_SHA, "cpus": cpu,
         "binaries": {key: sha256(binary.read_bytes()).hexdigest() for key, binary in binaries.items()},
-        "benchstat": BENCHSTAT, "stockSet": sorted(PRIMARY | DESTINATION | KEYS),
+        "benchstat": BENCHSTAT, "stockSet": sorted(DESTINATION | KEYS), "mergeSet": sorted(PRIMARY),
+        "mergeFixtureSHA256": sha256((DRIVER / "wide_marker_bench_test.go.txt").read_bytes()).hexdigest(),
         "wideSet": sorted(WIDE), "wideMode": "absolute-candidate-only",
         "go": "go1.27.4", "blocks": 2, "pairsPerBlock": 10, "benchtime": "200ms",
     }, indent=2) + "\n")
     for group in (1, 2):
-        wide = "".join(sample(source, cpu, binaries["wide"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
+        wide = "".join(sample(source, cpu, binaries["candidate-merge"], "^BenchmarkFederationMarkerWidth$")
+                       for _ in range(3))
         check_inventory(wide, WIDE, 3)
         (evidence / f"width-absolute-g{group}.txt").write_text(wide)
     controls, gate = paired(source, cpu, binaries, evidence, bin_dir)
