@@ -1,0 +1,38 @@
+name: Attribute atomic Save S4c replacement allocations
+
+on:
+  push:
+    branches: [diagnostics/atomic-save-s4c-load-profile]
+
+permissions:
+  contents: read
+
+jobs:
+  replacement-profile:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-s4c-load-profile'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Profile exact SaveLoad on both release sources
+        run: python3 -I -B scripts/diagnose-atomic-save-anchored/s4c-replacement-profile.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-save-s4c-load-profile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-s4c-load-profile/
+          if-no-files-found: error
+          retention-days: 7

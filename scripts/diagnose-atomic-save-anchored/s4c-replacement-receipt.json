@@ -1,0 +1,175 @@
+{
+  "artifact": {
+    "id": 15417271467,
+    "run": 46499992895,
+    "attempt": 1,
+    "sha256": "f014a7036e41f5fcd8cd18c2bb8eb5dffb6f50a6b94102702a88ab0d95e9bd67",
+    "size": 37666
+  },
+  "rawFilesSHA256": {
+    "source.json": "c4e2dfff53d2de789b0fe3ff572bdb7987e668aa87419913b44ba31210c54560",
+    "result.json": "a2d6263393df527af70839c5dfcb897b4ff4fb0eed96e38a14deb2a37ef8b186",
+    "fsync.json": "f2424c6b064d7d6ffd77c525938764ea92b69581ca5f68f3aa03ee38dcdedb02",
+    "primary.csv": "96f9384322063013ce16922d3ebfb6c1471ccdee8bedd1ccaacb4e06acc70811",
+    "confirmation.csv": "fc370735971a6f2bd48a23c8ecd0068d41c2c8a6f9f4cc80be44ce18fef3157d",
+    "binary-sha256.json": "59854d04540df4378f438bf73d475b28878de4772b0821b29d0b7f7d3a6e7363"
+  },
+  "workflow": "a8fba72bc5fd5247b8dd4880e9396e66234e0c57",
+  "sourceTrees": {
+    "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+    "C": "4a027a9b653d212860f06d76cc5ffd62ce3da7ab"
+  },
+  "go": {
+    "CGO_ENABLED": "0",
+    "GOAMD64": "v1",
+    "GOARCH": "amd64",
+    "GOHOSTARCH": "amd64",
+    "GOHOSTOS": "linux",
+    "GOOS": "linux",
+    "GOVERSION": "go1.27.4"
+  },
+  "cpuModel": "AMD EPYC 9V45 96-Core Processor",
+  "filesystem": {
+    "target": "/",
+    "source": "/dev/nvme0n1p1",
+    "fstype": "ext4",
+    "maj:min": "259:1",
+    "device": 66305
+  },
+  "strict": {
+    "controlsPassed": true,
+    "gateExit": 1,
+    "benchstat": {
+      "primary": {
+        "sec/op": {
+          "baseline": 0.000319637,
+          "candidate": 0.0006723265,
+          "delta": 0.00035268949999999995,
+          "benchstatP": "p=0.000 n=10"
+        },
+        "B/op": {
+          "baseline": 97363.5,
+          "candidate": 98540.0,
+          "delta": 1176.5,
+          "benchstatP": "p=0.000 n=10"
+        },
+        "allocs/op": {
+          "baseline": 1138.0,
+          "candidate": 1164.0,
+          "delta": 26.0,
+          "benchstatP": "p=0.000 n=10"
+        }
+      },
+      "confirmation": {
+        "sec/op": {
+          "baseline": 0.000279334,
+          "candidate": 0.0006894265000000001,
+          "delta": 0.0004100925000000001,
+          "benchstatP": "p=0.000 n=10"
+        },
+        "B/op": {
+          "baseline": 97353.0,
+          "candidate": 98540.0,
+          "delta": 1187.0,
+          "benchstatP": "p=0.000 n=10"
+        },
+        "allocs/op": {
+          "baseline": 1138.0,
+          "candidate": 1164.0,
+          "delta": 26.0,
+          "benchstatP": "p=0.000 n=10"
+        }
+      }
+    },
+    "pairDeltas": {
+      "AA": {
+        "ns/op": {
+          "median": 107661.0,
+          "maxPositive": 218844.0
+        },
+        "B/op": {
+          "median": 32.0,
+          "maxPositive": 53.0
+        },
+        "allocs/op": {
+          "median": 0.0,
+          "maxPositive": 0
+        }
+      },
+      "primary": {
+        "ns/op": {
+          "median": 323915.5,
+          "maxPositive": 508159.0
+        },
+        "B/op": {
+          "median": 1155.0,
+          "maxPositive": 1219.0
+        },
+        "allocs/op": {
+          "median": 26.0,
+          "maxPositive": 26.0
+        }
+      },
+      "CC": {
+        "ns/op": {
+          "median": -166145.0,
+          "maxPositive": 1358025.0
+        },
+        "B/op": {
+          "median": 0.0,
+          "maxPositive": 32.0
+        },
+        "allocs/op": {
+          "median": 0.0,
+          "maxPositive": 0
+        }
+      },
+      "confirmation": {
+        "ns/op": {
+          "median": 404793.5,
+          "maxPositive": 4281997.0
+        },
+        "B/op": {
+          "median": 1187.0,
+          "maxPositive": 1219.0
+        },
+        "allocs/op": {
+          "median": 26.0,
+          "maxPositive": 26.0
+        }
+      }
+    },
+    "baselineAllowanceApplied": false
+  },
+  "independentCandidateFsync": {
+    "samples": [
+      {
+        "ns/op": 816229.0,
+        "fsync-ns/op": 442125.0,
+        "fsync/op": 1.0,
+        "B/op": 98508.0,
+        "allocs/op": 1164.0
+      },
+      {
+        "ns/op": 562487.0,
+        "fsync-ns/op": 242575.0,
+        "fsync/op": 1.0,
+        "B/op": 98540.0,
+        "allocs/op": 1164.0
+      },
+      {
+        "ns/op": 716839.0,
+        "fsync-ns/op": 399078.0,
+        "fsync/op": 1.0,
+        "B/op": 98508.0,
+        "allocs/op": 1164.0
+      }
+    ],
+    "candidateBinarySHA256": "74464889d8bc4e583b1e7b2901486a818e6eedfa22bbc5717e68369c03b87732",
+    "overlaySHA256": [
+      "37fbcdd34d5a0b98356bd400ce17487789d7bb9803c34fbd033a8eefd0906bd1",
+      "f5902843ef921162c32fdda83ceaa4282d2452edc793b3052ecedca03cb17227"
+    ],
+    "outsideStrictGate": true
+  }
+}
