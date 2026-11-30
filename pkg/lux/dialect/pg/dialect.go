@@ -70,6 +70,18 @@ func (Dialect) ArrayColumnType(luxoType string) string {
 	return pgBaseType(luxoType) + "[]"
 }
 
+// DecimalArrayColumnType applies a normalized @decimal modifier to each array element.
+func (Dialect) DecimalArrayColumnType(arguments string) string {
+	return pgDecimalColumnType(arguments) + "[]"
+}
+
+func pgDecimalColumnType(arguments string) string {
+	if arguments == "" {
+		return "DECIMAL"
+	}
+	return "DECIMAL(" + arguments + ")"
+}
+
 func pgBaseType(name string) string {
 	switch name {
 	case "Int":
@@ -108,11 +120,7 @@ func pgApplyDirective(base, luxoType string, directives []lux.DirectiveInfo) str
 		}
 	case "Float", "Decimal":
 		if hasDir(directives, "decimal") {
-			p := dirArg(directives, "decimal", "")
-			if p != "" {
-				return "DECIMAL(" + p + ")"
-			}
-			return "DECIMAL"
+			return pgDecimalColumnType(dirArg(directives, "decimal", ""))
 		}
 	case "String":
 		if hasDir(directives, "inet") {
@@ -211,6 +219,9 @@ func pgUsingClause(column, newType string) string {
 		return column + "::" + newType
 	}
 	if strings.HasPrefix(newType, "DECIMAL") {
+		if strings.HasSuffix(newType, "[]") {
+			return column + "::" + newType
+		}
 		return column + "::DECIMAL"
 	}
 	return "" // TEXT, VARCHAR — implicit cast

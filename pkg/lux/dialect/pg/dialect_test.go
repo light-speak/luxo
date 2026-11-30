@@ -376,6 +376,16 @@ func TestAlterColumnTypeDecimal(t *testing.T) {
 	}
 }
 
+func TestAlterColumnTypeDecimalArray(t *testing.T) {
+	for _, columnType := range []string{"DECIMAL[]", "DECIMAL(10,2)[]"} {
+		got := d().AlterColumnType("products", "amounts", columnType)
+		want := "ALTER TABLE \"products\" ALTER COLUMN \"amounts\" TYPE " + columnType + " USING \"amounts\"::" + columnType + ";\n"
+		if got != want {
+			t.Errorf("alter type = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestAlterColumnTypeText(t *testing.T) {
 	got := d().AlterColumnType("users", "name", "TEXT")
 	// TEXT should NOT have a USING clause (implicit cast)

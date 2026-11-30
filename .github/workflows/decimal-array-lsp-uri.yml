@@ -1,0 +1,106 @@
+name: Decimal array and LSP URI regressions
+on:
+  push:
+    branches: [diagnostics/decimal-array-lsp-uri]
+
+permissions:
+  contents: read
+
+jobs:
+  decimal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/luxo_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/setup-modules
+      - name: Reproduce codegen and PostgreSQL failures on the parent sources
+        run: |
+          set -euo pipefail
+          git restore --source HEAD^ -- pkg/codegen/migrate_state.go pkg/lux/dialect/pg/dialect.go
+          mkdir -p .tmp
+          if go test -count=1 -v -run '^TestDecimalArrayMigrationPreservesPrecisionAndScale$' ./pkg/codegen > .tmp/decimal-codegen-red.log 2>&1; then
+            cat .tmp/decimal-codegen-red.log
+            exit 1
+          fi
+          cat .tmp/decimal-codegen-red.log
+          grep -F 'want {Type:DECIMAL(10,2)[]' .tmp/decimal-codegen-red.log
+          if go test -count=1 -v -run '^TestMigrationCLIWithPostgreSQL$/^decimal_array_precision$' ./cmd/luxo > .tmp/decimal-pg-red.log 2>&1; then
+            cat .tmp/decimal-pg-red.log
+            exit 1
+          fi
+          cat .tmp/decimal-pg-red.log
+          grep -F 'verify omitted "accounts.amounts expected numeric(10,2)[], found numeric[]"' .tmp/decimal-pg-red.log
+          git restore --source HEAD -- pkg/codegen/migrate_state.go pkg/lux/dialect/pg/dialect.go
+      - name: Verify SQL generation and PostgreSQL 18.7 migration
+        run: |
+          set -euo pipefail
+          go test -count=1 -cover -v -run 'Decimal|JSONMigrationColumnTypes' ./pkg/codegen ./pkg/lux/dialect/pg
+          go test -count=1 -race -v -run '^TestMigrationCLIWithPostgreSQL$' ./cmd/luxo | tee .tmp/decimal-pg-green.log
+          grep -E -- '--- PASS: TestMigrationCLIWithPostgreSQL/decimal_array_precision ' .tmp/decimal-pg-green.log
+          go vet ./pkg/codegen ./pkg/lux/dialect/pg ./cmd/luxo
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d luxo_test -Atc 'SHOW server_version'
+
+  lsp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Reproduce unopened sibling failure on the parent sources
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          git restore --source HEAD^ -- pkg/lsp/document.go
+          mkdir -p .tmp
+          if go test -count=1 -v -run '^TestDefinitionInUnopenedSiblingWithEscapedPath$' ./pkg/lsp > .tmp/lsp-red.log 2>&1; then
+            cat .tmp/lsp-red.log
+            exit 1
+          fi
+          cat .tmp/lsp-red.log
+          grep -E 'unexpected diagnostic:|expected analyzed API and its unopened sibling|definition response =' .tmp/lsp-red.log
+          git restore --source HEAD -- pkg/lsp/document.go
+      - name: Verify URI conversions and unopened sibling resolution
+        run: |
+          go test -count=1 -v -run '^(TestURIToPath|TestPathToURI|TestWindowsDriveFileURIs|TestDefinitionInUnopenedSiblingWithEscapedPath)$' ./pkg/lsp
+      - name: Run full LSP race and coverage suite
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          go test -race -cover -count=1 ./pkg/lsp ./cmd/luxo-lsp
+          go vet ./pkg/lsp ./cmd/luxo-lsp

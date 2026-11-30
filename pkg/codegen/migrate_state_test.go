@@ -44,6 +44,47 @@ func TestDecimalMigrationPreservesPrecisionAndScale(t *testing.T) {
 	}
 }
 
+func TestDecimalArrayMigrationPreservesPrecisionAndScale(t *testing.T) {
+	for _, sample := range []struct{ field, want string }{
+		{"[Decimal]", "DECIMAL[]"},
+		{"[Decimal] @decimal", "DECIMAL[]"},
+		{"[Decimal] @decimal(10, 0)", "DECIMAL(10)[]"},
+		{"[Decimal] @decimal(10, 2)", "DECIMAL(10,2)[]"},
+		{"[Decimal] @decimal(scale: -3, precision: 2)", "DECIMAL(2,-3)[]"},
+		{"[Decimal]? @decimal(precision: 3, scale: 5)", "DECIMAL(3,5)[]"},
+	} {
+		t.Run(sample.field, func(t *testing.T) {
+			input := analyzePermissionFixture(t, "model Line @noTime { amounts: "+sample.field+" }")
+			dialect := pgDialect()
+			desired, err := ComputeState(input, nil, dialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ColumnState{Type: sample.want, Nullable: true}
+			if got := *desired.Models["Line"].Columns["amounts"]; got != want {
+				t.Errorf("column = %+v, want %+v", got, want)
+			}
+			up, _, err := GenerateMigrationSQL(mustMigrationDiff(t, &SchemaState{}, desired, nil), desired, dialect)
+			if err != nil || !strings.Contains(up, `"amounts" `+sample.want+"\n") {
+				t.Fatalf("initial migration differs: %v\n%s", err, up)
+			}
+		})
+	}
+}
+
+// Expose only the base Dialect methods to model backends without native array typmods.
+type unqualifiedArrayDialect struct{ lux.Dialect }
+
+func TestDecimalArrayMigrationRejectsUnsupportedDialect(t *testing.T) {
+	dialect := unqualifiedArrayDialect{pgDialect()}
+	input := analyzePermissionFixture(t, "model Line @noTime { amounts: [Decimal] @decimal(10, 2) }")
+	state, err := ComputeState(input, nil, dialect)
+	if state != nil || err == nil || !strings.Contains(err.Error(), "Line.amounts") ||
+		!strings.Contains(err.Error(), "does not support @decimal precision on [Decimal]") {
+		t.Fatalf("unsupported array precision was accepted: %v, %v", state, err)
+	}
+}
+
 func TestDecimalMigrationRepairsAnExistingPrecisionOnlyColumn(t *testing.T) {
 	desired, err := ComputeState(analyzePermissionFixture(t,
 		`model Line @noTime { amount: Float @decimal(precision: 10, scale: 2) }`), nil, pgDialect())
@@ -63,19 +104,21 @@ func TestDecimalMigrationRepairsAnExistingPrecisionOnlyColumn(t *testing.T) {
 }
 
 func TestDecimalMigrationRejectsInvalidColumnArguments(t *testing.T) {
-	result := &semantic.Result{Files: []*ast.File{{Models: []*ast.ModelDecl{{
-		Name: "Line",
-		Fields: []*ast.FieldDecl{{
-			Name: "amount",
-			Type: &ast.TypeRef{Name: "Float"},
-			Directives: []*ast.Directive{{Name: "decimal", Args: []*ast.NamedArg{{
-				Name: "scale", Value: &ast.Literal{Kind: token.Int, Value: "2"},
-			}}}},
-		}},
-	}}}}}
-	if state, err := ComputeState(result, nil, pgDialect()); state != nil || err == nil ||
-		!strings.Contains(err.Error(), "Line.amount") || !strings.Contains(err.Error(), "@decimal scale requires precision") {
-		t.Fatalf("migration accepted invalid decimal parameters: %v, %v", state, err)
+	for _, fieldType := range []*ast.TypeRef{{Name: "Float"}, {Name: "Decimal", IsList: true}} {
+		result := &semantic.Result{Files: []*ast.File{{Models: []*ast.ModelDecl{{
+			Name: "Line",
+			Fields: []*ast.FieldDecl{{
+				Name: "amount",
+				Type: fieldType,
+				Directives: []*ast.Directive{{Name: "decimal", Args: []*ast.NamedArg{{
+					Name: "scale", Value: &ast.Literal{Kind: token.Int, Value: "2"},
+				}}}},
+			}},
+		}}}}}
+		if state, err := ComputeState(result, nil, pgDialect()); state != nil || err == nil ||
+			!strings.Contains(err.Error(), "Line.amount") || !strings.Contains(err.Error(), "@decimal scale requires precision") {
+			t.Fatalf("migration accepted invalid decimal parameters: %v, %v", state, err)
+		}
 	}
 }
 

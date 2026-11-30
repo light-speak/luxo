@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/light-speak/luxo/pkg/codegen"
 	pgdialect "github.com/light-speak/luxo/pkg/lux/dialect/pg"
 	"github.com/light-speak/luxo/pkg/lux/pg"
@@ -710,6 +712,7 @@ func TestMigrationCLIWithPostgreSQL(t *testing.T) {
 		{"apply_and_report", testMigrationCLIApplyAndReport},
 		{"verify_table_drift", testMigrationCLIVerifyTableDrift},
 		{"verify_column_drift", testMigrationCLIVerifyColumnDrift},
+		{"decimal_array_precision", testMigrationCLIDecimalArrayPrecision},
 		{"verify_before_migration", testMigrationCLIVerifyBeforeMigration},
 		{"sql_failure", testMigrationCLISQLFailurePreservesCommittedSteps},
 		{"invalid_rollback_count", testMigrationDownInvalidCountPreservesAppliedSchema},
@@ -957,6 +960,45 @@ func testMigrationCLIVerifyColumnDrift(t *testing.T, db *pg.DB) {
 	assertMigrationCLIVerifyDrift(t, command, "pending migration:", "missing column: accounts.name")
 	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 2)
 	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 2)
+}
+
+func testMigrationCLIDecimalArrayPrecision(t *testing.T, db *pg.DB) {
+	const origin = `model Account @noTime { id: Int @id @serial amounts: [Decimal]%s }`
+	command := newMigrationCLICommand(t)
+	change := func(annotation string) {
+		t.Helper()
+		writeCoverageFile(t, "origin/account.luxo", fmt.Sprintf(origin, annotation))
+		if err := runMigrateDiff(command, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("")
+	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 1)
+	ctx := t.Context()
+	if _, err := pg.Exec(ctx, db, "INSERT INTO accounts(amounts) VALUES (ARRAY[12.3456, -2.6789])"); err != nil {
+		t.Fatal(err)
+	}
+
+	change(" @decimal(10, 2)")
+	assertMigrationCLIVerifyDrift(t, command, "pending migration:", "accounts.amounts expected numeric(10,2)[], found numeric[]")
+	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 2)
+	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 2)
+	assertStoredAmounts := func(query string) {
+		t.Helper()
+		got, err := pg.QueryScalar[string](ctx, db, query)
+		if err != nil || got != "{12.35,-2.68}" {
+			t.Fatalf("stored amounts = %q, want rounded numeric elements: %v", got, err)
+		}
+	}
+	assertStoredAmounts("SELECT amounts::text FROM accounts WHERE id = 1")
+	assertStoredAmounts("INSERT INTO accounts(amounts) VALUES (ARRAY[12.3456, -2.6789]) RETURNING amounts::text")
+	_, err := pg.Exec(ctx, db, "INSERT INTO accounts(amounts) VALUES (ARRAY[99999999.995])")
+	var overflow *pgconn.PgError
+	if !errors.As(err, &overflow) || overflow.Code != "22003" {
+		t.Fatalf("expected numeric overflow, got %v", err)
+	}
+	assertMigrationCLICommand(t, db, command, runMigrateDown, []string{"1"}, 1)
+	assertMigrationCLIVerifyDrift(t, command, "accounts.amounts expected numeric(10,2)[], found numeric[]")
 }
 
 func testMigrationCLIVerifyBeforeMigration(t *testing.T, db *pg.DB) {
