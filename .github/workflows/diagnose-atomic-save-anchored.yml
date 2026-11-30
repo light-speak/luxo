@@ -1,4 +1,4 @@
-name: Qualify Linux Save path observation
+name: Measure total final atomic Save cost against main
 
 on:
   push:
@@ -10,15 +10,13 @@ permissions:
 jobs:
   anchored-save:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
-    name: Save observation ${{ matrix.suite }}
+    name: Final Save cost ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - suite: correctness
-            cgo: '1'
           - suite: replacement
             cgo: '0'
           - suite: fallback
