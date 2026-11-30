@@ -4,7 +4,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -802,20 +801,12 @@ func URIToPath(uri string) string {
 	if err != nil {
 		return stripped
 	}
-	if runtime.GOOS == "windows" && strings.HasPrefix(parsed.Path, "/") {
-		path := filepath.FromSlash(parsed.Path[1:])
-		if filepath.IsAbs(path) && len(filepath.VolumeName(path)) == 2 {
-			return path
-		}
-	}
-	return parsed.Path
+	return localFilePath(parsed.Path)
 }
 
 // PathToURI converts a filesystem path to a file:// URI.
 func PathToURI(path string) string {
-	if runtime.GOOS == "windows" && filepath.IsAbs(path) && len(filepath.VolumeName(path)) == 2 {
-		path = "/" + filepath.ToSlash(path)
-	}
+	path = fileURIPath(path)
 	if strings.HasPrefix(path, "/") {
 		file := url.URL{Path: path}
 		return "file://" + file.EscapedPath()
