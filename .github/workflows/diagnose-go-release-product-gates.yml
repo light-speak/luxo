@@ -1,4 +1,4 @@
-name: Qualify the PR 83 and PR 84 Go release candidates
+name: Qualify the merged readiness and network dependency candidate
 
 on:
   push:
@@ -16,32 +16,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: pr83
-            tree: a752f5f749cc22118c428cab9b72bb3defa71fd6
-            patch: 386002a5ddcb3131f16be6cdde8cf04df6a6b98fb5c561c16ae22ccc579ba568
-            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
+          - candidate: pr205
+            tree: b58c2bd225f7bf423e37a6fd5603157d981a7276
+            patch: df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed
+            packages: ./pkg/lux/h2transport ./pkg/lux/jsonutil ./pkg/lux/luvia ./pkg/lux/rpc ./pkg/lux/rpc/internal/idleprobe ./pkg/lux/rpc/readiness
             regressions: >-
-              TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
-              TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
-              TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
-              TestDecodeSingleFieldMaskKeepsNestedSelection
-              TestAsyncRequestLogsAbnormalWriterPreservesFirstError
-              TestAsyncRequestLogsAbnormalWriterDrainsAndStops
-          - candidate: pr84
-            tree: 8d750ac8c912856085149d060e194d4cf2be2c25
-            patch: b9ee4df027ca93306d434287729d89a77b3764a1431d922c9439702f96e47f9d
-            packages: ./pkg/lux/api ./pkg/lux/rpc
-            regressions: >-
-              TestDebugTraceVersionUsesMatchingByteBudget
-              TestDebugTraceKeepsPublicSnapshotSpanCounts
-              TestDebugTraceHeaderKeepsCurrentBoundaryAndHistoricalValues
-              TestDebugTraceRejectsOutOfBudgetInputBeforeParsing
-              TestDebugTraceLargeHeaderValidatesBase64AndVersion
-              TestDebugTraceNewlinePaddedHeaderAllocatesOnlyDecodedSize
-              TestDebugTraceSpanListFraming
-              TestRPCErrorTextReusesExactCapacity
-              TestWebSocketUpgradeHeaderVariants/connection_suffix
-              TestWebSocketUpgradeHeaderVariants/connection_suffix_missing_comma
+              TestHandlerStandardResponseHeadersOnOneConnection
+              TestResponseStandardHeaderEncodingAllocations
+              TestResponseHeaderNameFormatting
+              TestParseBase64ArrayTokenBoundaries
+              TestParseBase64ArrayTokenErrors
+              TestIdleSocketProbe
+              TestClientProbeHonorsCancellation
+              TestGatewayReadinessWithRPCUpstreamRecovery
+              TestLRPCReadinessAfterRestartWithoutFailedProbe
+              TestLRPCReadinessKeepsHealthyIdleConnections
+              TestLRPCReadinessCancellationAfterHandshakeKeepsIdleConnection
+              TestLRPCReadinessDiscardsIdleAfterHandshakeDeadline
     timeout-minutes: 120
     defaults:
       run:
@@ -74,9 +65,10 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: d39061caa6fb7432e4d837d3de7d033153c73c2b
-      BASE_TREE: 13ba576433c83f0f4a0f5f277e92185b128a3c14
-      BASE_GO_MOD: 3a9c3912c9ec798a5443045f8b68140a0083a4b9
+      PRODUCT_BASE: 5b022bc0df844072261c4d81fd510538a5fc3866
+      BASE_TREE: ebda5c810a5b78e905c3533cbc073d21eed991d3
+      BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      PRODUCT_GO_MOD: a0daae94486a8080f141570f59b4eb5dad59c498
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
@@ -124,12 +116,12 @@ jobs:
           git worktree add --detach .tmp/product-candidate "$PRODUCT_BASE"
           git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
           test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
-          test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$BASE_GO_MOD"
+          test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
-            --arg goMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
-            '{workflow:$workflow,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,patchSHA256:$patch}' \
+            --arg goMod "$PRODUCT_GO_MOD" --arg baselineGoMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
+            '{workflow:$workflow,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,patchSHA256:$patch}' \
             > "$GO_QUALITY_EVIDENCE/source.json"
           git -C .tmp/product-candidate diff --cached --name-status "$PRODUCT_BASE" \
             > "$GO_QUALITY_EVIDENCE/paths.tsv"
@@ -221,6 +213,25 @@ jobs:
 
       - name: Configure local module graph
         run: sh scripts/setup-modules.sh .
+
+      - name: Verify network dependency selection and socket implementations
+        run: |
+          set -euo pipefail
+          selected=$(go list -m -f '{{.Version}}' golang.org/x/sys)
+          test "$selected" = v0.50.0
+          printf 'golang.org/x/sys %s\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/network-dependency.txt"
+          go list -deps ./pkg/lux/rpc/internal/idleprobe | grep -xF golang.org/x/sys/unix
+          while read -r target_os target_arch; do
+            CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build ./pkg/lux/rpc/...
+            printf '%s/%s\n' "$target_os" "$target_arch" | tee -a "$GO_QUALITY_EVIDENCE/socket-builds.txt"
+          done <<'TARGETS'
+          aix ppc64
+          darwin arm64
+          linux amd64
+          linux arm64
+          windows amd64
+          windows arm64
+          TARGETS
 
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
