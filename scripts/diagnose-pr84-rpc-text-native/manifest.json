@@ -1,0 +1,80 @@
+{
+  "diagnosticParent": "e995aac7e6c2c3173d57879ea418d118e60c7103",
+  "base": "645a7e50ba3f7333352d56925ab44aa6e78d349e",
+  "baseTree": "a19a07dec0b57e1477a34b49971bda58ec4218e7",
+  "head": "e995aac7e6c2c3173d57879ea418d118e60c7103",
+  "headTree": "60c533fbaab3390abb67b7ac5ca1aa7d7c0d2cba",
+  "formalHead": "a18031f1c3d9f395989cc9ae197568ef788f3a24",
+  "formalRun": 46330758742,
+  "formalAttempt": 1,
+  "priorNative": {
+    "diagnostic": "5a3382d9664291ef9cf2ab0c73b57cc61bb3337f",
+    "run": 46336785815,
+    "attempt": 1,
+    "slot": 2,
+    "artifact": 15340705985,
+    "sha256": "8b40f84ef2faf96b15ae70db716a3ed23284e9b91611f2c13e30f210256510b8",
+    "boot": "3780d4f2-673d-47c4-a5c4-70d7da4b045b"
+  },
+  "candidateTree": "a75b090f1454379212880947b11c2d2131735265",
+  "candidatePatchSHA256": "3ba0c30db99d49f0dd872313b83bb61949b92ff2cac53a93e3d3ca0e6909742c",
+  "candidatePaths": [
+    "pkg/lux/rpc/error_data.go",
+    "pkg/lux/rpc/error_data_test.go"
+  ],
+  "compileProfileSHA256": "7d212d3a143c70f8978c46ccd56b12e5aaa184cb06bdb061b1dbade9a1e5dad3",
+  "overlaySHA256": "1ed917899c87524c8984d393b70c48fd8bc6c141a9c83f6f3cce6109e4ece23e",
+  "engine": "afb5dc7b68ee5c154bcd00f2d87938f6f136f8ea",
+  "engineSHA256": "edc2043e9299e464c47803526e212902963c10699fff72c35d30994330f71a32",
+  "routes": {
+    "epyc9v74": "AMD EPYC 9V74 80-Core Processor"
+  },
+  "slots": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "scopes": {
+    "07": {
+      "artifact": 15338896511,
+      "sha256": "1b378273afb2c626f1596484b1a0f2aad281e923ee1ddc8fa4dbf0dff3bc71a1",
+      "profile": "default",
+      "selector": "^BenchmarkRPCErrorReaderReuse$/^text$/^label$/^reuse$",
+      "leaves": [
+        "BenchmarkRPCErrorReaderReuse/text/label/reuse-2"
+      ],
+      "symbols": "BenchmarkRPCErrorReaderReuse|benchmarkRPCErrorReaderText|rpcErrorData.*AppendText|rpcJSONField|jsonutil\\.BorrowReader|AppendUnquote",
+      "route": "epyc9v74"
+    }
+  },
+  "stockTextFixture": {
+    "path": "pkg/lux/rpc/error_data_bench_test.go",
+    "sha256": "cf9bc86385b1c6d292d28d797e19ca9a6a9240f47b3597d1c402a3d481d53c12",
+    "rawNumber": "123456789012345678901234567890.12345678901234567890"
+  },
+  "supplemental": {
+    "07-raw": {
+      "route": "epyc9v74",
+      "profile": "default",
+      "linkedFrom": "07",
+      "selector": "^BenchmarkRPCErrorReaderReuse$/^text$/^number$/^reuse$",
+      "leaves": [
+        "BenchmarkRPCErrorReaderReuse/text/number/reuse-2"
+      ]
+    },
+    "07-text": {
+      "route": "epyc9v74",
+      "profile": "default",
+      "fixture": "rpc_text_override_fixture.go.txt",
+      "fixtureSHA256": "b096b6f947c043ecbb5b1daee410f86b88228841f84e710c2df8db625b3dd500",
+      "installedAs": "rpc_text_override_witness_test.go",
+      "selector": "^BenchmarkRPCErrorTextOverrideBoundary$/^escaped-unicode$|^BenchmarkRPCErrorTextOverrideBoundary$/^plain-ascii$",
+      "leaves": [
+        "BenchmarkRPCErrorTextOverrideBoundary/escaped-unicode-2",
+        "BenchmarkRPCErrorTextOverrideBoundary/plain-ascii-2"
+      ],
+      "symbols": "BenchmarkRPCErrorTextOverrideBoundary|rpcErrorData.*AppendText|rpcJSONField|AppendUnquote"
+    }
+  }
+}

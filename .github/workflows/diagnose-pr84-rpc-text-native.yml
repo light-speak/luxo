@@ -1,0 +1,133 @@
+name: Qualify PR 84 RPC text handling on EPYC 9V74
+
+on:
+  push:
+    branches: [diagnostics/pr84-rpc-text-native]
+    paths:
+      - '.github/workflows/diagnose-pr84-rpc-text-native.yml'
+      - 'scripts/diagnose-pr84-rpc-text-native/**'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-rpc-text-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    name: Native RPC witness (${{ matrix.slot }})
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    env:
+      SLOT: ${{ matrix.slot }}
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: scripts/diagnose-pr84-rpc-text-native
+
+      - uses: actions/checkout@v7
+        with:
+          ref: afb5dc7b68ee5c154bcd00f2d87938f6f136f8ea
+          path: .tmp/pr84-rpc-text-native/inputs/engine
+          sparse-checkout: scripts/diagnose-pr143-rpc-native
+          persist-credentials: false
+
+      - name: Match the original EPYC 9V74 CPU
+        id: route
+        run: python3 -I -B scripts/diagnose-pr84-rpc-text-native/run.py --probe
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 645a7e50ba3f7333352d56925ab44aa6e78d349e
+          path: .tmp/pr84-rpc-text-native/inputs/A
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: e995aac7e6c2c3173d57879ea418d118e60c7103
+          path: .tmp/pr84-rpc-text-native/inputs/H
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr84-rpc-text-native/inputs/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr84-rpc-text-native/inputs/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+
+      - name: Compare the three exact RPC text implementations on one runner
+        if: steps.route.outputs.matched == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr84-rpc-text-native/run.py
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr84-rpc-text-native-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr84-rpc-text-native/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-rpc-text-native' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: scripts/diagnose-pr84-rpc-text-native
+
+      - uses: actions/checkout@v7
+        with:
+          ref: afb5dc7b68ee5c154bcd00f2d87938f6f136f8ea
+          path: .tmp/pr84-rpc-text-native/inputs/engine
+          sparse-checkout: scripts/diagnose-pr143-rpc-native
+          persist-credentials: false
+
+      - name: Verify matched routes and artifact identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr84-rpc-text-native/run.py --summarize
+
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr84-rpc-text-native-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr84-rpc-text-native/summary.json
+          if-no-files-found: warn
+          retention-days: 14
