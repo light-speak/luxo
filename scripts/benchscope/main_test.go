@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -174,6 +175,9 @@ func TestListProductionInputsRejectsRemovedWorkingDirectory(t *testing.T) {
 	if !errors.Is(err, os.ErrNotExist) || inputs != nil {
 		t.Fatalf("removed working directory: inputs=%v error=%v", inputs, err)
 	}
+	if output := moduleGoOutput(".", []string{"mod", "graph"}); output != nil {
+		t.Fatalf("missing absolute module directory returned graph: %v", output)
+	}
 }
 
 func TestRunScopeWritesSortedAffectedPackages(t *testing.T) {
@@ -325,4 +329,184 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write failure")
+}
+
+func TestSelectAffectedPackagesNarrowsOnlyVerifiedRootIndirectMarkers(t *testing.T) {
+	t.Setenv("GOFLAGS", "-trimpath")
+	const indirect = `module example.com/root
+
+go 1.27.4
+
+require example.com/leaf v1.0.0
+require example.com/dep v1.0.0 // indirect
+
+replace example.com/dep => ./dep
+replace example.com/leaf => ./leaf
+`
+	const direct = `module example.com/root
+
+go 1.27.4
+
+require (
+	example.com/dep v1.0.0
+	example.com/leaf v1.0.0
+)
+
+replace example.com/dep => ./dep
+replace example.com/leaf => ./leaf
+`
+	tests := []struct {
+		name      string
+		headMod   string
+		extra     string
+		headFiles map[string]string
+		goFlags   string
+		workspace string
+		narrow    bool
+	}{
+		{name: "same module graph and root directives", headMod: direct, narrow: true},
+		{name: "same selected workspace", headMod: direct, workspace: "go 1.27.4\n\nuse .\n", narrow: true},
+		{name: "both workspace inputs invalid", headMod: direct, workspace: "invalid_workspace\n"},
+		{name: "unsupported require comment", headMod: strings.Replace(direct, "dep v1.0.0", "dep v1.0.0 // other", 1)},
+		{name: "unterminated require block", headMod: "module example.com/root\n\nrequire (\nexample.com/dep v1.0.0\n"},
+		{name: "unreadable dependency sums", headMod: direct, headFiles: map[string]string{"go.sum/nested": "not a sum file\n"}},
+		{name: "version changed", headMod: strings.Replace(direct, "dep v1.0.0", "dep v1.1.0", 1)},
+		{name: "go directive changed", headMod: strings.Replace(direct, "go 1.27.4", "go 1.27.3", 1)},
+		{name: "other directive changed", headMod: direct + "\nexclude example.com/leaf v1.2.0\n"},
+		{name: "malformed go.mod", headMod: direct + "\nunknown_directive\n"},
+		{name: "duplicate requirement", headMod: direct + "\nrequire example.com/dep v1.0.0\n"},
+		{name: "no marker changed", headMod: indirect},
+		{name: "nested module changed", headMod: direct, extra: "dep/go.mod"},
+		{name: "dependency sums changed", headMod: direct, headFiles: map[string]string{"go.sum": "unmatched\n"}},
+		{name: "workspace differs", headMod: direct, headFiles: map[string]string{"go.work": "go 1.27.4\nuse .\n"}},
+		{name: "workspace sums differ", headMod: direct, headFiles: map[string]string{"go.work.sum": "unmatched\n"}},
+		{name: "vendor can affect effective scope", headMod: direct, headFiles: map[string]string{"vendor/modules.txt": ""}},
+		{name: "unknown Go flags", headMod: direct, goFlags: "-modfile=alternate.mod"},
+		{name: "non-require source changes", headMod: direct + "// unrelated comment\n"},
+		{name: "changed graph at same selected versions", headMod: direct, headFiles: map[string]string{
+			"dep/go.mod": "module example.com/dep\n\ngo 1.27.4\n\nrequire example.com/leaf v1.0.0\n",
+		}},
+		{name: "module graph unavailable", headMod: direct, headFiles: map[string]string{"dep/go.mod": "invalid\n"}},
+	}
+	benchmarks := []string{"pkg/lux/codec", "pkg/parser"}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.goFlags != "" {
+				t.Setenv("GOFLAGS", test.goFlags)
+			}
+			if test.workspace != "" {
+				t.Setenv("GOENV", "off")
+				t.Setenv("GOFLAGS", "")
+			}
+			dir := scopeTestDirectory(t)
+			base, head := filepath.Join(dir, "base"), filepath.Join(dir, "head")
+			for root, mod := range map[string]string{base: indirect, head: test.headMod} {
+				for name, data := range map[string]string{
+					"go.mod": mod, "dep/go.mod": "module example.com/dep\n\ngo 1.27.4\n",
+					"leaf/go.mod": "module example.com/leaf\n\ngo 1.27.4\n",
+				} {
+					file := filepath.Join(root, name)
+					if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					writeScopeFile(t, file, data)
+				}
+				if test.workspace != "" {
+					writeScopeFile(t, filepath.Join(root, "go.work"), test.workspace)
+				}
+			}
+			for name, data := range test.headFiles {
+				file := filepath.Join(head, name)
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeScopeFile(t, file, data)
+			}
+
+			changed := []string{"go.mod", "pkg/shared/old.go", "pkg/shared/new.go"}
+			if test.extra != "" {
+				changed = append(changed, test.extra)
+			}
+			calls := 0
+			lister := func(root, packagePath string) ([]string, error) {
+				calls++
+				if packagePath == "pkg/parser" {
+					if root == base {
+						return []string{"pkg/shared/old.go"}, nil
+					}
+					return []string{"pkg/shared/new.go"}, nil
+				}
+				return []string{"pkg/lux/codec/codec.go"}, nil
+			}
+			want, wantCalls := benchmarks, 0
+			if test.narrow {
+				want, wantCalls = []string{"pkg/parser"}, len(benchmarks)*2
+			}
+			got, err := selectAffectedPackages(base, head, changed, benchmarks, lister)
+			if err != nil || !reflect.DeepEqual(got, want) || calls != wantCalls {
+				t.Fatalf("affected = %v, closure calls = %d, error = %v, want %v with %d calls", got, calls, err, want, wantCalls)
+			}
+		})
+	}
+}
+
+func TestModuleGoOutputRejectsIncompleteEvidence(t *testing.T) {
+	dir := scopeTestDirectory(t)
+	writeScopeFile(t, filepath.Join(dir, "go.mod"), "module example.com/scope\n\ngo 1.27.4\n")
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	if output := moduleGoOutput(dir+"\x00", []string{"mod", "graph"}); output != nil {
+		t.Fatalf("invalid workspace yielded module graph: %v", output)
+	}
+	if output := moduleGoOutput(dir, []string{"mod", "edit", "-fmt"}); output != nil {
+		t.Fatalf("a silent Go command yielded module graph evidence: %v", output)
+	}
+}
+
+func TestIndirectMarkerProofDoesNotWriteWorkspaceSums(t *testing.T) {
+	dir, err := filepath.Abs(scopeTestDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := filepath.Join(dir, "proxy")
+	version := filepath.Join(proxy, "example.com", "benchscope-dependency", "@v")
+	if err := os.MkdirAll(version, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeScopeFile(t, filepath.Join(version, "v1.0.0.mod"), "module example.com/benchscope-dependency\n\ngo 1.27.4\n")
+	writeScopeFile(t, filepath.Join(version, "v1.0.0.info"), `{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`)
+	proxyPath := filepath.ToSlash(proxy)
+	if !strings.HasPrefix(proxyPath, "/") {
+		proxyPath = "/" + proxyPath
+	}
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOPROXY", (&url.URL{Scheme: "file", Path: proxyPath}).String())
+	t.Setenv("GOMODCACHE", filepath.Join(dir, "module-cache"))
+	t.Setenv("GOSUMDB", "off")
+
+	base, head := filepath.Join(dir, "base"), filepath.Join(dir, "head")
+	for _, arm := range []string{base, head} {
+		if err := os.Mkdir(arm, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mod := "module example.com/root\n\ngo 1.27.4\n\nrequire example.com/benchscope-dependency v1.0.0"
+		if arm == base {
+			mod += " // indirect"
+		}
+		writeScopeFile(t, filepath.Join(arm, "go.mod"), mod+"\n")
+		writeScopeFile(t, filepath.Join(arm, "go.work"), "go 1.27.4\n\nuse .\n")
+	}
+
+	equivalent := onlyIndirectMarkersChanged(base, head)
+	for _, arm := range []string{base, head} {
+		for _, name := range []string{"go.sum", "go.work.sum"} {
+			if _, err := os.Stat(filepath.Join(arm, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("read-only module proof created %s in %s: %v", name, filepath.Base(arm), err)
+			}
+		}
+	}
+	if !equivalent {
+		t.Error("unchanged module graph did not preserve the affected scope")
+	}
 }

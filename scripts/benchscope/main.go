@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -74,7 +73,7 @@ func runScope(args []string, output io.Writer, lister dependencyLister) error {
 
 func selectAffectedPackages(baseRoot, headRoot string, changed, benchmarks []string, lister dependencyLister) ([]string, error) {
 	benchmarks = uniqueSorted(benchmarks)
-	if moduleDependenciesChanged(changed) {
+	if moduleDependenciesChanged(baseRoot, headRoot, changed) {
 		return benchmarks, nil
 	}
 	changedSet := stringSet(changed)
@@ -116,15 +115,10 @@ func listProductionInputs(root, packagePath string) ([]string, error) {
 	for _, path := range packages {
 		args = append(args, "./"+path)
 	}
-	command := exec.Command("go", args...)
-	command.Dir = absoluteRoot
-	workspace := "off"
-	if _, err := os.Stat(filepath.Join(absoluteRoot, "go.work")); err == nil {
-		workspace = filepath.Join(absoluteRoot, "go.work")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	command, err := workspaceGoCommand(absoluteRoot, args...)
+	if err != nil {
 		return nil, err
 	}
-	command.Env = append(os.Environ(), "GOWORK="+workspace)
 	result, err := command.Output()
 	if err != nil {
 		return nil, err
@@ -201,16 +195,6 @@ func isTestVariant(packageInfo listedPackage) bool {
 
 func outsideRoot(path string) bool {
 	return path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator)) || filepath.IsAbs(path)
-}
-
-func moduleDependenciesChanged(changed []string) bool {
-	for _, file := range changed {
-		switch filepath.Base(filepath.Clean(file)) {
-		case "go.mod", "go.sum", "go.work", "go.work.sum":
-			return true
-		}
-	}
-	return false
 }
 
 func stringSet(values []string) map[string]struct{} {
