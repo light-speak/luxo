@@ -1,12 +1,12 @@
-name: Qualify PR 84 static parameter slots on Xeon 8573C
+name: Qualify isolated PR 84 static parameter slots on Xeon 8573C
 
 on:
   push:
     branches: [diagnostics/pr84-static-slot-native]
     paths:
       - '.github/workflows/diagnose-pr84-static-slot-native.yml'
-      - 'scripts/diagnose-pr84-static-slot-native/run.py'
-      - 'scripts/diagnose-pr84-upgrade-native/run.py'
+      - 'scripts/diagnose-pr84-static-slot-native/profile.py'
+      - 'scripts/diagnose-pr84-static-slot-native/slot-profile.patch.gz'
 
 permissions:
   actions: read
@@ -29,14 +29,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 7
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.1'
           cache: false
-      - name: Verify the setter contract and binary decoding
-        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/run.py --correctness
+      - uses: actions/checkout@v7
+        with:
+          ref: 790c845895713857b1bdd635a3f1763f309fe1aa
+          path: .tmp/pr84-upgrade-inputs/tooling
+          persist-credentials: false
+      - name: Verify the tools, both benchmark leaves and the setter contract
+        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/profile.py --correctness
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -58,11 +63,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 7
+          fetch-depth: 8
           persist-credentials: false
       - name: Match an original Xeon Platinum 8573C runner
         id: route
-        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/run.py --probe
+        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/profile.py --probe
       - if: steps.route.outputs.matched == 'true'
         uses: actions/setup-go@v7
         with:
@@ -96,9 +101,15 @@ jobs:
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
-        name: Sample stock A and H and the exact candidate on the same runner
+        uses: actions/checkout@v7
+        with:
+          ref: 790c845895713857b1bdd635a3f1763f309fe1aa
+          path: .tmp/pr84-upgrade-inputs/tooling
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Sample both isolated leaves for A, H and D on the same runner
         timeout-minutes: 27
-        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/run.py
+        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/profile.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -115,7 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 7
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
@@ -139,7 +150,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CORRECTNESS_JOB_RESULT: ${{ needs.correctness.result }}
-        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/run.py --summarize
+        run: python3 -I -B scripts/diagnose-pr84-static-slot-native/profile.py --summarize
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
