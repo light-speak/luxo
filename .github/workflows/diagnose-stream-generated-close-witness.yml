@@ -45,7 +45,7 @@ jobs:
         run: python3 -I -B scripts/diagnose-stream-generated-close/network_sample.py --preflight
       - if: steps.route.outputs.matched == 'true'
         name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 6113b686449ec103012cf4f026fc0696166b315f
+        run: git fetch --depth=1 --no-tags origin 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
@@ -94,7 +94,7 @@ jobs:
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 6113b686449ec103012cf4f026fc0696166b315f
+        run: git fetch --depth=1 --no-tags origin 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       - name: Verify paired generated gateway samples
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,5 +1,6 @@
 """Measure generated gateway disconnect with the pinned paired-close driver."""
 
+from gzip import decompress
 from hashlib import sha256
 import json
 import os
@@ -10,15 +11,16 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "c93c56985cb1ef24238270b7378ba6ef92cf841f"
-MAIN = "6113b686449ec103012cf4f026fc0696166b315f"
-MANIFEST_SHA = "c1de5e73bcb436b8ec6c72c2a699fc5076687733f54ee7a04ce322de782df160"
+PARENT = "8c329ac46b2ca13fbb22efdd453102b685bbf2da"
+MAIN = "6856d6fadc8e19f72b9e05d554e9ee2e565c0085"
+MANIFEST_SHA = "7816b5bcc7a63c833c5327f13696c19e47e3c89bfbc02efb95f91efd2553ead8"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
 GENERATOR = "generate_proxy_test.go"
 NETWORK = "network_sample.py"
 PATCH = "../diagnose-stream-close-production/stream-callbacks.patch.gz"
+TYPED_PATCH = "typed-tcp-close.patch.gz"
 
 
 def require(condition, message):
@@ -34,6 +36,39 @@ def fixture(manifest, name):
     content = (HERE / (name + ".txt")).read_bytes()
     require(digest(content) == manifest["diagnosticFixtures"][name], "wrong diagnostic fixture " + name)
     return content
+
+
+def gateway_fixture(gateway, binding):
+    if binding["product"] == "C":
+        old = (b'f.gateway.HandleStreamForwarded("watch", func(ctx context.Context, req *api.Request, '
+               b'identity any) (api.PreparedStreamSource, error) {')
+        new = (b'f.gateway.HandleRPCStreamForwarded("watch", func(ctx context.Context, req *api.Request, '
+               b'identity any) (api.PreparedRPCStreamSource, error) {')
+        require(gateway.count(old) == 1, "unexpected original gateway registration")
+        gateway = gateway.replace(old, new)
+    require(digest(gateway) == binding["gatewayFixtureSHA256"], "wrong gateway fixture for product arm")
+    return gateway
+
+
+def apply_product_patch(start, entry, filename, index, repo, object_env):
+    compressed = (HERE / filename).read_bytes()
+    require(digest(compressed) == entry["compressedSHA256"], "wrong compressed product patch")
+    patch = decompress(compressed)
+    require(digest(patch) == entry["patchSHA256"], "wrong product patch")
+    env = {**(os.environ if object_env is None else object_env), "GIT_INDEX_FILE": str(index.resolve())}
+
+    def git(*args, data=None):
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=repo, env=env, input=data).strip().decode()
+
+    git("read-tree", start)
+    git("apply", "--cached", "--check", "--whitespace=error-all", "-", data=patch)
+    git("apply", "--cached", "--whitespace=error-all", "-", data=patch)
+    tree = git("write-tree")
+    require(tree == entry["tree"]
+            and git("diff", "--cached", "--no-renames", "--name-only", start).splitlines() == entry["paths"],
+            "wrong product tree or changed path inventory")
+    git("diff", "--cached", "--check", start)
+    return tree
 
 
 def generate_proxy(go, source, dest, role, generator, proxy):
@@ -65,8 +100,13 @@ def controller():
     manifest = stream["load_manifest"]()
     require(set(manifest["diagnosticFixtures"]) == {GATEWAY, GENERATOR}, "wrong diagnostic fixture inventory")
     gateway, generator = (fixture(manifest, name) for name in (GATEWAY, GENERATOR))
-    proxy = manifest["generatedProxy"]
-    require(manifest["fixtureBlobs"][proxy["source"]] == proxy["sourceBlob"], "generator source not pinned")
+    source, projected, product = (manifest[key] for key in ("base", "projectedBase", "candidate"))
+    bindings = manifest["roleBindings"]
+    require(bindings["base"]["tree"] == projected["tree"] and bindings["candidate"]["tree"] == product["tree"]
+            and manifest["comparison"]["semanticArms"] == {"A": "H", "H": "C"}
+            and manifest["comparison"]["kind"] == "HC", "wrong source comparison")
+    rendered = {role: gateway_fixture(gateway, binding) for role, binding in bindings.items()}
+    proxies = {role: {**manifest["generatedProxy"], **binding["generatedProxy"]} for role, binding in bindings.items()}
     driver = stream["stream_driver"]()
     network = HERE / NETWORK
     require(digest(network.read_bytes()) == manifest["networkSamplerSHA256"], "wrong namespace launcher source")
@@ -75,15 +115,47 @@ def controller():
         driver[key] for key in ("materialize", "compare", "check_build", "verify_group")
     )
 
-    def materialize_gateway(tree, source):
-        materialize(tree, source)
-        with (source / "pkg/lux/api" / GATEWAY).open("xb") as handle:
-            handle.write(gateway)
+    def checked_source(tree, repo, object_env, bindings):
+        expected = source["lockfiles"] | manifest["fixtureBlobs"] | bindings
+        require(all(driver["revision"]("rev-parse", f"{tree}:{path}", cwd=repo, env=object_env) == blob
+                    for path, blob in expected.items()), "wrong compiler fixture, generator or lockfile blob")
+
+    def baseline_tree(index, repo=ROOT, object_env=None):
+        require(driver["revision"]("rev-parse", MAIN + "^{tree}", cwd=repo, env=object_env) == source["tree"],
+                "wrong current main tree")
+        checked_source(source["tree"], repo, object_env, {})
+        tree = apply_product_patch(source["tree"], projected, PATCH, index, repo, object_env)
+        proxy = proxies["base"]
+        checked_source(tree, repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
+        return tree
+
+    def product_tree(group, index, repo=ROOT, object_env=None):
+        before = baseline_tree(index, repo, object_env)
+        tree = apply_product_patch(before, product, TYPED_PATCH, index, repo, object_env)
+        proxy = proxies["candidate"]
+        checked_source(tree, repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
+        require(tree == manifest["cases"][group]["tree"], "wrong candidate case tree")
+        return tree
+
+    def baseline_binding():
+        return {"baseRevision": MAIN, "baseRevisionTree": source["tree"], "baseTree": projected["tree"],
+                "basePatchSHA256": projected["patchSHA256"], "candidateTree": product["tree"],
+                "candidatePatchSHA256": product["patchSHA256"], "comparison": manifest["comparison"],
+                "fixtureBlobs": manifest["fixtureBlobs"], "sourceArms": bindings,
+                "baselineLockfiles": source["lockfiles"], "priorEvidence": manifest["prior"],
+                "wholeReleaseAcceptance": False}
+
+    def materialize_gateway(tree, dest):
+        role, = (role for role, binding in bindings.items() if binding["tree"] == tree)
+        materialize(tree, dest)
+        with (dest / "pkg/lux/api" / GATEWAY).open("xb") as handle:
+            handle.write(rendered[role])
 
     def compare_gateways(go, runtime, tools, wrapper, case, base, candidate, dest, work):
         for role, source in (("base", base), ("candidate", candidate)):
-            require((source / "pkg/lux/api" / GATEWAY).read_bytes() == gateway, "common gateway fixture changed")
-            generate_proxy(go, source, dest, role, generator, proxy)
+            require((source / "pkg/lux/api" / GATEWAY).read_bytes() == rendered[role], "linked gateway fixture changed")
+            (dest / f"gateway-{role}.go.txt").write_bytes(rendered[role])
+            generate_proxy(go, source, dest, role, generator, proxies[role])
         original = runtime["sample"]
         runtime["sample"] = isolation["wrap"](original, base, candidate, dest / "network-samples.jsonl")
         try:
@@ -92,14 +164,26 @@ def controller():
             runtime["sample"] = original
 
     def check_timed_paths(read, case, runtime):
-        overlay = check_build(read, case, runtime)
         stem = "pkg-lux-api-api-non-identity"
+        dependency = manifest["candidateOnlyDependency"].encode() + b"\n"
+
+        def read_shared_closure(path):
+            data = read(path)
+            if path == f"candidate/{stem}.dependencies.tsv":
+                require(data.splitlines(keepends=True).count(dependency) == 1,
+                        "missing or repeated typed close dependency")
+                return data.replace(dependency, b"", 1)
+            if path == f"base/{stem}.dependencies.tsv":
+                require(dependency not in data.splitlines(keepends=True), "baseline unexpectedly linked typed close")
+            return data
+
+        overlay = check_build(read_shared_closure, case, runtime)
         for role in ("base", "candidate"):
             symbols = read(f"{role}/symbols.txt")
             require(all(symbol in symbols for symbol in (b"BenchmarkGeneratedGatewayTCPDisconnect", b"rpcStreamProxy",
                         b"(*Subscription).Close", b"(*connectionSubscriptions).close")), "timed binary missed actual close")
             projection = read(f"{role}/{stem}.overlay.json")
-            require(all(name.encode() not in projection for name in (GATEWAY, proxy["output"])),
+            require(all(name.encode() not in projection for name in (GATEWAY, proxies[role]["output"])),
                     "compiler profile excluded generated gateway source")
         return overlay
 
@@ -112,10 +196,12 @@ def controller():
                 and preflight["returnCode"] == 0, "missing matched-host /bin/true preflight evidence")
         isolation["check_telemetry"](preflight["telemetry"])
         for role in ("base", "candidate"):
+            proxy = proxies[role]
             require(digest(archive.read(f"{group}/generated-{role}.go.txt")) == proxy["sha256"]
+                    and digest(archive.read(f"{group}/gateway-{role}.go.txt")) == bindings[role]["gatewayFixtureSHA256"]
                     and f"--- PASS: {proxy['generatorTest']} ".encode() in archive.read(f"{group}/generate-{role}.log"),
                     "missing per-arm gateway generation evidence")
-        report.update(generatedProxy=proxy, diagnosticFixtures=manifest["diagnosticFixtures"],
+        report.update(generatedProxies=proxies, diagnosticFixtures=manifest["diagnosticFixtures"],
                       primaryBoundary="client CloseNow through WebSocket HTTP handler return",
                       networkIsolation=isolation["verify"](lambda path: archive.read(f"{group}/{path}"),
                                                           result["processes"]),
@@ -124,8 +210,12 @@ def controller():
         return report
 
     modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", NETWORK)}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(),
-                  FILES=modified,
+    modified.add(f".github/workflows/diagnose-{NAME}.yml")
+    added = {str((HERE / TYPED_PATCH).relative_to(ROOT))}
+    fixtures = {str((HERE / name).resolve().relative_to(ROOT)) for name in (GATEWAY + ".txt", GENERATOR + ".txt", PATCH)}
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=added,
+                  FILES=modified | added | fixtures, BASE_TREE=projected["tree"],
+                  baseline_tree=baseline_tree, product_tree=product_tree, baseline_binding=baseline_binding,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)
     return driver

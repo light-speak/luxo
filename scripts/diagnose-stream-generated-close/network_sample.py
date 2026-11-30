@@ -249,7 +249,7 @@ def verify(read, processes):
     records = [json.loads(line) for line in read("network-samples.jsonl").splitlines()]
     order = list(csv.DictReader(read("samples/order.tsv").decode().splitlines(), delimiter="\t"))
     require(len(order) == processes == 120 and len(records) == processes + 2, "wrong network-isolated process inventory")
-    expected = [(arm, "-test.benchtime=1x", read(f"{role}/full-inventory.raw"))
+    expected = [(arm, "-test.benchtime=1x", read(f"{role}/discovery.raw"))
                 for role, arm in (("base", "A"), ("candidate", "H"))]
     raw, offsets = {}, defaultdict(int)
     for step in order:

@@ -1,38 +1,49 @@
 {
   "base": {
-    "revision": "6113b686449ec103012cf4f026fc0696166b315f",
-    "tree": "6f1b60d6241e459bda13913f11d91f586af7983c",
-    "compileProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+    "revision": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+    "tree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+    "compileProfileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36",
     "lockfiles": {
       "go.mod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
       "go.sum": "9bdebe12f9c858c55dbe99e5852953f056cdc161"
     }
   },
   "candidate": {
-    "tree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf",
+    "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
     "paths": [
+      "internal/streamrelease/release.go",
+      "internal/streamrelease/release_test.go",
+      "pkg/codegen/auth_subject_integration_test.go",
+      "pkg/codegen/compile_default_test.go",
+      "pkg/codegen/entry.go",
+      "pkg/codegen/entry_test.go",
+      "pkg/codegen/stream_lifecycle_test.go",
+      "pkg/codegen/stream_params_test.go",
+      "pkg/codegen/stream_visibility_test.go",
+      "pkg/lux/api/router.go",
+      "pkg/lux/api/stream.go",
+      "pkg/lux/api/stream_forward_test.go",
       "pkg/lux/api/stream_prepare.go",
-      "pkg/lux/api/stream_prepare_test.go",
+      "pkg/lux/api/websocket.go",
+      "pkg/lux/api/websocket_subscriptions.go",
       "pkg/lux/api/websocket_subscriptions_test.go",
-      "pkg/lux/rpc/stream_termination_test.go"
+      "pkg/lux/rpc/client.go",
+      "pkg/lux/rpc/stream_termination_test.go",
+      "tests/sdk-interop/deployment.go.txt",
+      "tests/sdk-interop/main_test.go"
     ],
-    "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e",
-    "compressedSHA256": "3317def6fe64d2f98763223abbeffe1228b9d439be31da1c646fbdad4d329fcc"
+    "patchSHA256": "b4dfa4854879be8f439885b46fc2e14700423e7d09df318883f2e146ae83a768",
+    "compressedSHA256": "11e5d9ff2a34c8a129c806974ffa13ec31acd01239ae36195dbf3e81f7d46706"
   },
   "fixtureBlobs": {
     "pkg/lux/api/stream_prepare_bench_test.go": "dbf3cc14ad35c56dbcf60c8356545de8f21b630e",
     "pkg/lux/api/stream_bench_test.go": "37d2e416705f0577302f0c5ffce032c40f8db08d",
     "pkg/lux/rpc/stream_termination_bench_test.go": "57b8d4b48ebd7c412f4e29ad2d386221519a16cc",
-    "pkg/codegen/entry.go": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
-    "pkg/codegen/stream_lifecycle_test.go": "0161b4684d3a645cb0d1ca72c9dcab4937d364d1",
-    "pkg/lux/api/websocket.go": "1437c0cc6a96accb9542f9be2e8276dcdc4f3360",
-    "pkg/lux/api/websocket_subscriptions.go": "f55b832bfa51b16daf093d0e0df3f16c428fa62c",
-    "pkg/lux/rpc/client.go": "2b03d89c10406c4c4f96184baf5f41eeba3853c7",
     "pkg/lux/rpc/pool_limits.go": "36e3fb5a39e09fa75cbb36545b7c68b4742d61e6"
   },
   "cases": {
     "close": {
-      "tree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf",
+      "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -45,19 +56,22 @@
         "BenchmarkGeneratedGatewayTCPDisconnect/Owned=1-2",
         "BenchmarkGeneratedGatewayTCPDisconnect/Owned=24-2"
       ],
-      "hot": "BenchmarkGeneratedGatewayTCPDisconnect|generatedGatewayClose|rpcStreamProxy|relayRPCStream|Subscription.*Close|connectionSubscriptions.*close|releaseStreamSource",
+      "hot": "BenchmarkGeneratedGatewayTCPDisconnect|generatedGatewayClose|rpcStreamProxy|relayRPCStream|Subscription.*Close|connectionSubscriptions.*close|releaseStreamSource|invokeStreamSourceRelease",
       "quality": {
         "pkg/lux/api": [
           "TestConnectionSubscriptionsCloseReleasesBeforeCancel",
           "TestConnectionSubscriptionsDoNotRemoveReplacement",
           "TestForwardedReleasePanicIsIsolatedAtEveryExit",
           "TestInternalStreamReleaseCanReenterClose",
-          "TestGeneratedGatewayTCPDisconnect"
+          "TestGeneratedGatewayTCPDisconnect",
+          "TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit",
+          "TestConnectionSubscriptionsConcurrentCloseAndWriterExit"
         ]
       },
       "candidateTests": [
-        "TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit",
-        "TestConnectionSubscriptionsConcurrentCloseAndWriterExit"
+        "TestForwardedTCPReleaseRequiresExactManagedParent",
+        "TestRejectedRPCForwardingWaitsForIsolatedCleanup",
+        "TestConnectionSubscriptionsWaitsForTypedReleaseAndContinuesAfterPanic"
       ]
     }
   },
@@ -182,12 +196,9 @@
     "officialPRHead": "c2f0a7f13afebf64a7d2b4fb28e9beeccbf0d91c",
     "officialMergeRevision": "e57979ec2cd54e21a5686a2a239a1b38febbfc77",
     "officialMergeBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
-    "exactMainBase": "6113b686449ec103012cf4f026fc0696166b315f",
-    "exactCurrentSyntheticTree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf",
-    "packageOnlyDelta": [
-      "packages/client/src/transport.test.ts",
-      "packages/client/src/transport.ts"
-    ]
+    "exactMainBase": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+    "exactCurrentSyntheticTree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
+    "exactTypedTree": "ec61422a24101bdccd24644be66ccdf9600f7482"
   },
   "generatedProxy": {
     "source": "pkg/codegen/entry.go",
@@ -196,7 +207,7 @@
     "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4",
     "generatorTest": "TestWriteDiagnosticGatewayProxy"
   },
-  "networkSamplerSHA256": "7dd322deda4b2eaf31d12378f6c340a6cdfbd0f7ae2dc253596de81a91c5c5ed",
+  "networkSamplerSHA256": "1f67b2386f46a10c3be7c81cca5919360465a513a312e0afdbefabc0e9a5eef3",
   "namespacePreflight": {
     "command": [
       "/bin/true"
@@ -308,5 +319,71 @@
       },
       "benchmarkProcessesStarted": 0
     }
+  },
+  "inventoryArchiveName": "discovery.raw",
+  "previousIsolationVerification": {
+    "event": {
+      "run": 46462341372,
+      "attempt": 1,
+      "head": "8c329ac46b2ca13fbb22efdd453102b685bbf2da"
+    },
+    "matchedArtifact": 15399058926,
+    "matchedArtifactDigest": "sha256:26ff067a351ba5052ea77d1474671bfd59526678990f2f7165a037c7b10d6870",
+    "summaryArtifact": 15400029601,
+    "summaryArtifactDigest": "sha256:012821e21ea8d03ec8026ef607f24d8f19b7c5cc1f25b5e2e7d83ca940b43c9f",
+    "independentlyReplayedGateCodes": {
+      "AA-1.forward": 0,
+      "AA-1.reverse": 0,
+      "AA-2.forward": 0,
+      "AA-2.reverse": 0,
+      "AH-1.forward": 1,
+      "HH-1.forward": 0,
+      "HH-1.reverse": 0,
+      "HH-2.forward": 0,
+      "HH-2.reverse": 0
+    },
+    "isolatedProcesses": 122,
+    "strictVerdict": "failed"
+  },
+  "projectedBase": {
+    "tree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
+    "paths": [
+      "pkg/lux/api/stream_prepare.go",
+      "pkg/lux/api/stream_prepare_test.go",
+      "pkg/lux/api/websocket_subscriptions_test.go",
+      "pkg/lux/rpc/stream_termination_test.go"
+    ],
+    "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e",
+    "compressedSHA256": "3317def6fe64d2f98763223abbeffe1228b9d439be31da1c646fbdad4d329fcc"
+  },
+  "roleBindings": {
+    "base": {
+      "product": "H",
+      "tree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
+      "gatewayFixtureSHA256": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
+      "generatedProxy": {
+        "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
+        "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4"
+      }
+    },
+    "candidate": {
+      "product": "C",
+      "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
+      "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
+      "generatedProxy": {
+        "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
+        "sha256": "64f6bfce9307cd0a38cbea286fa0b6c799aa20dc2e2d3e6c1c7354970f839ef6"
+      }
+    }
+  },
+  "candidateOnlyDependency": "github.com/light-speak/luxo/internal/streamrelease\tgithub.com/light-speak/luxo\t\trelease.go",
+  "comparison": {
+    "kind": "HC",
+    "semanticArms": {
+      "A": "H",
+      "H": "C"
+    },
+    "pendingReleaseComparison": "AC",
+    "releaseAcceptance": false
   }
 }
