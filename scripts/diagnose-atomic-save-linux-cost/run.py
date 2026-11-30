@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure exact Save variants and retain independent fsync attribution."""
+"""Measure exact Save variants, then separately capture fsync and allocation evidence."""
 from contextlib import ExitStack, contextmanager
 import gzip
 import hashlib
@@ -23,6 +23,9 @@ UNITS = ("ns/op", "B/op", "allocs/op")
 PAIRS = 10
 ARGS = ("-test.run=^$", "-test.bench=^BenchmarkSaveLoad$", "-test.benchtime=100x",
         "-test.count=1", "-test.cpu=1", "-test.benchmem")
+PROFILE_PAIRS = 4
+PROFILE_ITERATIONS = 1000
+PROFILE_METRICS = ("alloc_objects", "alloc_space")
 
 
 def require(condition, reason):
@@ -107,9 +110,17 @@ def mount_identity(path):
     return {**mount, "device": path.stat().st_dev}
 
 
-def measure(binary, cpu, scratch, output, diagnostic=False):
+def measure(binary, cpu, scratch, output, diagnostic=False, *, profile=None):
     env = {**os.environ, "TMPDIR": str(scratch)}
-    sample = subprocess.run(["taskset", "-c", str(cpu), binary, *ARGS], cwd=ROOT, env=env,
+    arguments = ARGS
+    iterations = 100
+    if profile is not None:
+        require(not diagnostic, "allocation profiling requires an unmodified measurement binary")
+        iterations = PROFILE_ITERATIONS
+        arguments = tuple(f"-test.benchtime={iterations}x" if flag == "-test.benchtime=100x" else flag
+                          for flag in ARGS)
+        arguments += ("-test.memprofilerate=1", f"-test.memprofile={profile}")
+    sample = subprocess.run(["taskset", "-c", str(cpu), binary, *arguments], cwd=ROOT, env=env,
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     raw = sample.stdout.strip()
     output.write_text(raw + "\n")
@@ -120,7 +131,8 @@ def measure(binary, cpu, scratch, output, diagnostic=False):
     require(len(rows) == 1, "missing or duplicate benchmark result")
     row = rows[0]
     allowed = set(UNITS) | ({"fsync/op", "fsync-ns/op"} if diagnostic else set())
-    require(row[0] in ("BenchmarkSaveLoad", "BenchmarkSaveLoad-1") and row[1] == "100", "wrong benchmark sample")
+    require(row[0] in ("BenchmarkSaveLoad", "BenchmarkSaveLoad-1") and row[1] == str(iterations),
+            "wrong benchmark sample")
     require(len(row) == 2 + 2 * len(allowed) and set(row[3::2]) == allowed, "wrong metric columns")
     values = {unit: float(value) for unit, value in zip(row[3::2], row[2::2])}
     require(all(math.isfinite(value) and value >= 0 for value in values.values()) and values["ns/op"] > 0,
@@ -150,6 +162,61 @@ def measure_pairs(label, first, second, cpu, scratch, filesystem):
     save(directory / "paired.json", pairs)
     return paths, {unit: {"median": statistics.median(row["delta"][unit] for row in pairs),
                           "maxPositive": max(0, *(row["delta"][unit] for row in pairs))} for unit in UNITS}
+
+
+def report_allocations(output, metric, profiles, baselines=()):
+    args = ["go", "tool", "pprof", "-top", "-symbolize=none", "-nodecount=60",
+            "-nodefraction=0", "-edgefraction=0", f"-sample_index={metric}"]
+    args.extend(f"-base={profile}" for profile in baselines)
+    args.extend(profiles)
+    with output.open("w") as stream, output.with_suffix(".stderr.txt").open("w") as errors:
+        subprocess.run(args, cwd=ROOT, text=True, check=True, stdout=stream, stderr=errors)
+
+
+def capture_allocations(a, candidate, cpu, scratch, filesystem):
+    directory = OUT / "allocation-profile"
+    directory.mkdir()
+    pairs = []
+    arms = {"A": a, "Save": candidate}
+    profiles = {arm: [] for arm in arms}
+    for pair in range(1, PROFILE_PAIRS + 1):
+        order = tuple(arms) if pair % 2 else tuple(reversed(arms))
+        capture = {"order": order, "profiles": {}}
+        for arm in order:
+            require(mount_identity(scratch) == filesystem, "allocation-profile filesystem changed")
+            label = f"{pair:02}-{arm}"
+            path = directory / f"{label}.pb.gz"
+            raw = directory / f"{label}.raw.txt"
+            measure(arms[arm], cpu, scratch, raw, profile=path)
+            require(bool(gzip.decompress(path.read_bytes())), f"empty allocation profile: {path.name}")
+            profiles[arm].append(path)
+            capture["profiles"][arm] = {"path": path.name, "sha256": checksum(path.read_bytes()),
+                                        "stdout": raw.name, "stdoutSHA256": checksum(raw.read_bytes())}
+        pairs.append(capture)
+    require(mount_identity(scratch) == filesystem, "allocation-profile filesystem changed")
+
+    for metric in PROFILE_METRICS:
+        for arm, paths in profiles.items():
+            report_allocations(directory / f"{arm}.{metric}.txt", metric, paths)
+        for pair, (before, after) in enumerate(zip(profiles["A"], profiles["Save"]), 1):
+            report_allocations(directory / f"{pair:02}-Save-minus-A.{metric}.txt", metric, [after], [before])
+        report_allocations(directory / f"Save-minus-A.{metric}.txt", metric, profiles["Save"], profiles["A"])
+
+    save(directory / "profile.json", {
+        "rate": 1,
+        "iterationsPerArm": PROFILE_ITERATIONS,
+        "pairs": pairs,
+        "sampleTypes": PROFILE_METRICS,
+        "cumulativeProcessScopeIncludesSetup": True,
+        "normalizationApplied": False,
+        "appliesToStrictGate": False,
+        "binarySHA256": {arm: checksum(binary.read_bytes()) for arm, binary in arms.items()},
+        "sourceSHA256": checksum((OUT / "source.json").read_bytes()),
+        "strictResultSHA256": checksum((OUT / "exact-save.json").read_bytes()),
+        "fsyncResultSHA256": checksum((OUT / "result.json").read_bytes()),
+        "reportSHA256": {path.name: checksum(path.read_bytes()) for path in sorted(directory.glob("*.txt"))
+                         if not path.name.endswith(".raw.txt")},
+    })
 
 
 def gate(tools, label, paths):
@@ -257,6 +324,9 @@ def run():
             "samples": attribution,
         }
         save(OUT / "result.json", result)
+        capture_allocations(a, s, cpu, disk, filesystem)
+        require(binaries == {binary.name: checksum(binary.read_bytes()) for binary in products},
+                "benchmark binary changed during allocation profiling")
         return 0 if code == 0 and passed_controls else 1
 
 

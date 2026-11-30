@@ -26,7 +26,7 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Run the exact Save pairs and independent fsync attribution
+      - name: Run the exact Save pairs before fsync and allocation attribution
         run: python3 -I -B scripts/diagnose-atomic-save-linux-cost/run.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
