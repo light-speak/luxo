@@ -1,0 +1,514 @@
+{
+  "sources": {
+    "A": {
+      "revision": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+      "tree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c"
+    },
+    "H": {
+      "revision": "546dad1b19f8967db68f45d238e0e48b2b5f11b9",
+      "tree": "546dad1b19f8967db68f45d238e0e48b2b5f11b9"
+    },
+    "C": {
+      "revision": "5e579ccd193ac01dd4fa03a94ea768af86280f90",
+      "tree": "5e579ccd193ac01dd4fa03a94ea768af86280f90"
+    }
+  },
+  "engine": {
+    "commit": "9a10d3fe1a144ed04a8b88982b875ab101e23221",
+    "path": "scripts/diagnose-pr205-decimal-go1274",
+    "files": {
+      "run.py": "edd213b1e2bbcf493a005363b2d7219c071ffa137151913469a004629d506d62",
+      "manifest.json": "83a6eade65abae0f08b19b4a304b5696c0ec1e319d7d4c2291852ad79fb10bee"
+    }
+  },
+  "legacy": {
+    "commit": "ccfde1db2c912f08d6dce225f43aa86354803def",
+    "path": "scripts/diagnose-pr205-dependency-layer",
+    "files": {
+      "run.py": "c08d2bb6c8a3e35083d9d5e7d3386ab26ee2619d847fd13116e5744210e9afd6",
+      "manifest.json": "606437c5948e657430ae737c6ed22dc1952feb45aec86964cbfc645209989671",
+      "binary-float.py": "b8918a5fb4ce630253f09e4247db2c031b69dd3cb149e92bab9e4c7808238e5a",
+      "float-manifest.json": "f4d3bfb47a86df556f7c634150aff0a2816f752e80ffd971aab119380ac571f0"
+    }
+  },
+  "go": "go1.27.4",
+  "gateTree": "c0cfa2c9fbe059b6b2a598be6f016988535f509b",
+  "compileProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+  "fixtures": {
+    "pkg/lux/api/binary_bench_test.go": "5983133bb9d0b47625b0242f8ff35ee9b7c40afd",
+    "pkg/lux/api/binary_payload_bench_test.go": "c5b1ef454e14edb529f1844311ec0c0eeddea465",
+    "pkg/lux/api/binary_payload_reference_test.go": "4ceaaf37e8a8c0d8aa655fcaf63b491624f0cb8f",
+    "pkg/lux/codec/wire.go": "27e55713e54666c65df8f871f88f0e6042abb8ae",
+    "scripts/benchrun/linked_fixtures.go": "4321bc04f4772078a2d02efa6a104e733d532d0b",
+    "pkg/lux/api/websocket_upgrade_bench_test.go": "e261662dcf43a8fd1ae4b26eadd24b97daea8e41",
+    "pkg/lux/luvia/cors_bench_test.go": "aa957f0c013cb0917c589eacf433d595c4d0b292"
+  },
+  "tests": {
+    "pkg/lux/api": [
+      "TestOriginPolicyNormalization",
+      "TestOriginPolicyInvalidValues",
+      "TestOriginPolicyHeaderAndPortBoundaries",
+      "TestOriginPolicyConcurrentPublication",
+      "TestOriginPolicyConcurrentPreparePublication",
+      "TestWSOrigins",
+      "TestWSFullOriginPolicy",
+      "FuzzBinaryDecimalListElement",
+      "TestBinaryDecimalListPreservesCoefficientAndExponent",
+      "TestBinaryDecimalListPreservesErrorClassification",
+      "TestBinaryListPreflightsElementPayload",
+      "TestBinaryListPreflightKeepsItemValidation",
+      "TestOriginPolicyPrepareAndRetry",
+      "TestOriginPolicySharedSnapshot",
+      "TestOriginPolicyNilResetsLegacyStartupPolicy",
+      "TestParseBinaryRequestDecodesFieldMaskFromSchema"
+    ],
+    "pkg/lux/luvia": [
+      "TestCORSOriginPolicyCanonicalAndIDNA",
+      "TestCORSOriginListsAndRejections",
+      "TestInvalidOriginStopsGatewayStartup",
+      "TestCORSOriginPolicyOverHTTPVersions"
+    ]
+  },
+  "idnaModules": {
+    "A": [
+      "v0.58.0",
+      "v0.41.0"
+    ],
+    "H": [
+      "v0.63.0",
+      "v0.44.0"
+    ],
+    "C": [
+      "v0.63.0",
+      "v0.44.0"
+    ]
+  },
+  "scopes": {
+    "stock": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "api[.](ParseOriginPolicy|parseOrigin|normalizeOriginHost|isPlainASCIIOriginHost)|x/net/idna[.].*(ToASCII|process|validateAndMap|validateLabel)",
+        "readBinaryListParam|readBinaryListParamBeforePayload|readBinaryDecimalArray|parseShortBinaryDecimal|readBinaryFloatArray|readBinaryStringArray",
+        "configuredOriginPolicy|legacyOriginPolicy|originAuthority"
+      ],
+      "id": "stock",
+      "leaves": [
+        "BenchmarkBinaryListPayload/Float/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=1-2",
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+        "BenchmarkOriginPolicyInitialization/*-2",
+        "BenchmarkOriginPolicyInitialization/*,invalid-2",
+        "BenchmarkOriginPolicyStartup/published-2",
+        "BenchmarkOriginPolicyLookup/published-2"
+      ],
+      "focus": [
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+        "BenchmarkOriginPolicyInitialization/*-2",
+        "BenchmarkOriginPolicyInitialization/*,invalid-2",
+        "BenchmarkOriginPolicyStartup/published-2",
+        "BenchmarkOriginPolicyLookup/published-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2"
+      ],
+      "focusPairs": [
+        "AC",
+        "HC"
+      ]
+    },
+    "cors": {
+      "route": "epyc7763",
+      "package": "pkg/lux/luvia",
+      "profile": "default",
+      "hotSymbols": [
+        "api[.](ParseOriginPolicy|parseOrigin|normalizeOriginHost|isPlainASCIIOriginHost)|x/net/idna[.].*(ToASCII|process|validateAndMap|validateLabel)"
+      ],
+      "id": "cors",
+      "leaves": [
+        "BenchmarkCORSOriginPolicy/exact-warm-2",
+        "BenchmarkCORSOriginPolicy/wildcard-warm-2",
+        "BenchmarkCORSOriginPolicy/preflight-2",
+        "BenchmarkCORSOriginPolicy/invalid-2"
+      ],
+      "focus": [
+        "BenchmarkCORSOriginPolicy/exact-warm-2",
+        "BenchmarkCORSOriginPolicy/wildcard-warm-2"
+      ],
+      "focusPairs": [
+        "AC",
+        "HC"
+      ]
+    },
+    "idna": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "api[.](ParseOriginPolicy|parseOrigin|normalizeOriginHost|isPlainASCIIOriginHost)|x/net/idna[.].*(ToASCII|process|validateAndMap|validateLabel)",
+        "configuredOriginPolicy|legacyOriginPolicy|originAuthority"
+      ],
+      "id": "idna",
+      "leaves": [
+        "BenchmarkOriginPolicyIDNAFallback/ace-2",
+        "BenchmarkOriginPolicyIDNAFallback/hyphen-2",
+        "BenchmarkOriginPolicyIDNAFallback/unicode-2",
+        "BenchmarkOriginPolicyIDNAFallback/uppercase-2"
+      ],
+      "focus": [
+        "BenchmarkOriginPolicyIDNAFallback/ace-2",
+        "BenchmarkOriginPolicyIDNAFallback/hyphen-2",
+        "BenchmarkOriginPolicyIDNAFallback/unicode-2",
+        "BenchmarkOriginPolicyIDNAFallback/uppercase-2"
+      ],
+      "focusPairs": [
+        "HC"
+      ]
+    },
+    "syntax": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "readBinaryListParam|readBinaryListParamBeforePayload|readBinaryDecimalArray|parseShortBinaryDecimal|readBinaryFloatArray|readBinaryStringArray"
+      ],
+      "id": "syntax",
+      "leaves": [
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/current_dispatch-2"
+      ],
+      "focus": [
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/current_dispatch-2"
+      ],
+      "focusPairs": [
+        "AC",
+        "HC"
+      ]
+    }
+  },
+  "patches": {
+    "stock": {
+      "paths": [
+        "cmd/luxo/go.mod",
+        "cmd/luxo/go.sum",
+        "go.mod",
+        "go.sum",
+        "pkg/lux/cache/redis/go.mod",
+        "pkg/lux/cache/redis/go.sum",
+        "pkg/lux/h2transport/handler.go",
+        "pkg/lux/h2transport/handler_test.go",
+        "pkg/lux/h2transport/response.go",
+        "pkg/lux/h2transport/response_test.go",
+        "pkg/lux/jsonutil/scalar.go",
+        "pkg/lux/jsonutil/scalar_test.go",
+        "pkg/lux/nats/go.mod",
+        "pkg/lux/nats/go.sum",
+        "pkg/lux/pg/go.mod",
+        "pkg/lux/pg/go.sum",
+        "pkg/lux/storage/s3/go.mod",
+        "pkg/lux/storage/s3/go.sum"
+      ],
+      "sha256": "df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed"
+    },
+    "combined": {
+      "paths": [
+        "pkg/lux/api/binary.go",
+        "pkg/lux/api/binary_test.go",
+        "pkg/lux/api/origin_test.go",
+        "pkg/lux/luvia/cors_test.go"
+      ],
+      "sha256": "09a371667e1a6fd05d4ee55c9c593fc1c5b27f45fc4420ec1bd06f383104f455"
+    }
+  },
+  "previousEvidence": {
+    "originSpecificNative": {
+      "attempt": 1,
+      "run": 46356370205,
+      "two7763": [
+        {
+          "artifact": 15348950469,
+          "digest": "sha256:8b3e0f2cc71cf5cb3a89e10a10f15933e3ecf22420c75983e7fce12535e275b5",
+          "fallbackFixtureSHA256": "9197a39b9e4f00f799ea924fb641bc402bd7eccc34f2091c612331e55ab95008",
+          "independentLeftoverFloat": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=0-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=1-2",
+              "sec/op"
+            ]
+          ],
+          "sources": {
+            "A": {
+              "revision": "eac40330133a7230475fd5239adf671c3866fb10",
+              "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
+            },
+            "D": {
+              "revision": "807a5b0bf014c1daf3abca284c9a7d4cf3fca953",
+              "tree": "c988b5e9634c45d2cd2cfebe3c962bdc462bbc45"
+            },
+            "E": {
+              "revision": "4cdb7c940b53488488c81900f41a6c6007f4fd08",
+              "tree": "4cdb7c940b53488488c81900f41a6c6007f4fd08"
+            }
+          }
+        },
+        {
+          "artifact": 15348294309,
+          "digest": "sha256:ef31e3b541796aabad76d4ddf9146d2f1594b889ed7d89e38f15226d2769a003",
+          "fallbackFixtureSHA256": "9197a39b9e4f00f799ea924fb641bc402bd7eccc34f2091c612331e55ab95008",
+          "independentLeftoverFloat": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=0-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=1-2",
+              "sec/op"
+            ]
+          ],
+          "sources": {
+            "A": {
+              "revision": "eac40330133a7230475fd5239adf671c3866fb10",
+              "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
+            },
+            "D": {
+              "revision": "807a5b0bf014c1daf3abca284c9a7d4cf3fca953",
+              "tree": "c988b5e9634c45d2cd2cfebe3c962bdc462bbc45"
+            },
+            "E": {
+              "revision": "4cdb7c940b53488488c81900f41a6c6007f4fd08",
+              "tree": "4cdb7c940b53488488c81900f41a6c6007f4fd08"
+            }
+          }
+        }
+      ],
+      "verification": "Offline repair of old fallback verifier; original stock Float failures preserved."
+    },
+    "localRaw": [
+      {
+        "artifact": 15348950469,
+        "local": "pr205-origin2-base64-strict.dQMJSNoV/origin-slot4.zip",
+        "digest": "sha256:8b3e0f2cc71cf5cb3a89e10a10f15933e3ecf22420c75983e7fce12535e275b5"
+      },
+      {
+        "artifact": 15348294309,
+        "local": "pr205-origin2-base64-strict.dQMJSNoV/origin-slot5.zip",
+        "digest": "sha256:ef31e3b541796aabad76d4ddf9146d2f1594b889ed7d89e38f15226d2769a003"
+      }
+    ],
+    "retainedDecimalAndOriginFailures": {
+      "artifact": 15370353676,
+      "digest": "sha256:15ff48fcfe5bd28969e4f6bcd70f5d3f9d0ce5410b329b4c45c742f21307252d",
+      "event": {
+        "attempt": "1",
+        "head": "ccfde1db2c912f08d6dce225f43aa86354803def",
+        "run": "46396733597"
+      }
+    },
+    "requiredToDownloadAgain": false,
+    "sameProductOriginGo1274": {
+      "sources": {
+        "A": {
+          "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
+          "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c"
+        },
+        "C": {
+          "revision": "b7186b957f2b5128a81075ad7e569ad8ddfb67c5",
+          "tree": "b7186b957f2b5128a81075ad7e569ad8ddfb67c5"
+        },
+        "H": {
+          "revision": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83",
+          "tree": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83"
+        }
+      },
+      "event": {
+        "attempt": "2",
+        "head": "3b08577832fccff8a4ab460e275f1d4667f0cea8",
+        "run": "46413877707"
+      },
+      "summary": {
+        "id": 15377444640,
+        "digest": "sha256:dba6d70ba2179d38b5b1ef76ff3aadc93f538eb0b02dc140db462999de26d9f6"
+      },
+      "match": {
+        "route": {
+          "attempt": "2",
+          "bootID": "993d73c8-c502-4d3b-b661-a4620a621e2b",
+          "cpu": "AMD EPYC 7763 64-Core Processor",
+          "head": "3b08577832fccff8a4ab460e275f1d4667f0cea8",
+          "matched": true,
+          "run": "46413877707",
+          "slot": 7
+        },
+        "id": 15378575465,
+        "digest": "sha256:a76c4b7de0d27c7c0b45fc536d451acc9bb9ed8d685634eb1a29b04e200e4f45"
+      },
+      "scopeResults": {
+        "cors": {
+          "allMeasuredPassed": true,
+          "focusedPassed": true
+        },
+        "idna": {
+          "allMeasuredPassed": true,
+          "focusedPassed": true
+        },
+        "stock": {
+          "allMeasuredPassed": true,
+          "focusedPassed": true
+        }
+      }
+    },
+    "combinedOnPreviousMain": {
+      "run": 46421410109,
+      "attempt": 1,
+      "diagnostic": "7534c73e603c3142f605bc508376fd45d2d13b91",
+      "sources": {
+        "A": {
+          "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
+          "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c"
+        },
+        "H": {
+          "revision": "a2cef0b18cfdba3089f653bbc087b832493f95c0",
+          "tree": "a2cef0b18cfdba3089f653bbc087b832493f95c0"
+        },
+        "C": {
+          "revision": "b7186b957f2b5128a81075ad7e569ad8ddfb67c5",
+          "tree": "b7186b957f2b5128a81075ad7e569ad8ddfb67c5"
+        }
+      },
+      "sameProductPatchSHA256": {
+        "stock": "df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed",
+        "combined": "ba7cd846c1a521ae8cb9e239390025abe546495fe773bfd81f14bcf8082f5f70"
+      }
+    },
+    "currentStillRed": {
+      "event": {
+        "head": "d7495c3f5c3ae7893cebab88f39f26a55455ace7",
+        "run": "46428481371",
+        "attempt": "1"
+      },
+      "sources": {
+        "A": {
+          "revision": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+          "tree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc"
+        },
+        "H": {
+          "revision": "eaa4fcaa3b4d58bb0536d6e9be384aa1c750b9ae",
+          "tree": "eaa4fcaa3b4d58bb0536d6e9be384aa1c750b9ae"
+        },
+        "C": {
+          "revision": "968ed84bff66dfa9e29ac1dc09094e7f09a167fb",
+          "tree": "968ed84bff66dfa9e29ac1dc09094e7f09a167fb"
+        }
+      },
+      "summaryArtifact": 15387686852,
+      "summaryDigest": "sha256:f786012fcb74506f6d0676a122f161a9287bf72ff12f95d90d82bdd9e61b2218",
+      "verifiedMatchedSlots": [
+        {
+          "slot": 7,
+          "id": 15386334864,
+          "digest": "sha256:6d7c2bcbacea1e3efaa32dd3e9499fa9cf4493164466e5ba24e1f5690dbfa2c4"
+        },
+        {
+          "slot": 8,
+          "id": 15385644862,
+          "digest": "sha256:48d759319b755c144d254f17f202666783479e7b12d8a314462e49d69ac3ad93"
+        }
+      ],
+      "enforcedExactOldVerdict": {
+        "stock": {
+          "focusedPassed": false,
+          "allMeasuredPassed": false
+        },
+        "cors": {
+          "focusedPassed": true,
+          "allMeasuredPassed": true
+        },
+        "idna": {
+          "focusedPassed": true,
+          "allMeasuredPassed": false
+        },
+        "syntax": {
+          "focusedPassed": true,
+          "allMeasuredPassed": true
+        }
+      }
+    },
+    "exactOriginCandidateStillRed": {
+      "run": 46441830301,
+      "head": "2adc03a05331af2d91348eaf781479aba6c6cf4a",
+      "summaryArtifact": 15393173564,
+      "summarySHA256": "f5ec57172768fb157bb67585bca460b6d11492c6534667187111135a857ec4c9",
+      "isolated": "A\u2192E Unicode initialization only; both EPYC witnesses, same-arm controls passed",
+      "flagsUnchanged": true
+    }
+  },
+  "supplementalFixtures": {
+    "idna": {
+      "name": "origin_idna_witness_bench_test.go",
+      "sha256": "9197a39b9e4f00f799ea924fb641bc402bd7eccc34f2091c612331e55ab95008"
+    },
+    "syntax": {
+      "name": "binary_decimal_probe_test.go",
+      "sha256": "4f7c2ff90546de69b849010bd0a5da36452855ea08ed07e7bd0a89c0db055131"
+    }
+  },
+  "compilerToolSource": {
+    "base": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+    "baseTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
+    "stockTree": "eaa4fcaa3b4d58bb0536d6e9be384aa1c750b9ae"
+  }
+}

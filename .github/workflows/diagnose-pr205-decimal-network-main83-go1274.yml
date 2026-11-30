@@ -1,0 +1,173 @@
+name: Qualify PR 205 network and Decimal on current main
+
+on:
+  push:
+    branches: [diagnostics/pr205-decimal-network-main6856-go1274]
+    paths:
+      - '.github/workflows/diagnose-pr205-decimal-network-main83-go1274.yml'
+      - 'scripts/diagnose-pr205-decimal-network-main83-go1274/**'
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOAMD64: v1
+  CGO_ENABLED: '1'
+  GOFLAGS: ''
+  GOEXPERIMENT: ''
+  GOWORK: 'off'
+  LC_ALL: C
+
+jobs:
+  correctness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-decimal-network-main6856-go1274'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ccfde1db2c912f08d6dce225f43aa86354803def
+          path: .tmp/pr205-decimal-network-main83-go1274/legacy
+          sparse-checkout: scripts/diagnose-pr205-dependency-layer
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 9a10d3fe1a144ed04a8b88982b875ab101e23221
+          path: .tmp/pr205-decimal-network-main83-go1274/engine
+          sparse-checkout: scripts/diagnose-pr205-decimal-go1274
+          persist-credentials: false
+      - name: Verify Decimal, Origin and CORS under race detection
+        run: python3 -I -B scripts/diagnose-pr205-decimal-network-main83-go1274/run.py --correctness
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr205-decimal-network-main83-go1274-quality-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-decimal-network-main83-go1274/quality/
+          if-no-files-found: error
+          retention-days: 14
+
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-decimal-network-main6856-go1274'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 9a10d3fe1a144ed04a8b88982b875ab101e23221
+          path: .tmp/pr205-decimal-network-main83-go1274/engine
+          sparse-checkout: scripts/diagnose-pr205-decimal-go1274
+          persist-credentials: false
+      - name: Match the original AMD EPYC 7763 runner
+        id: route
+        run: python3 -I -B scripts/diagnose-pr205-decimal-network-main83-go1274/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ccfde1db2c912f08d6dce225f43aa86354803def
+          path: .tmp/pr205-decimal-network-main83-go1274/legacy
+          sparse-checkout: scripts/diagnose-pr205-dependency-layer
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr205-decimal-network-main83-go1274/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr205-decimal-network-main83-go1274/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Fetch the original compiler tool source
+        run: git fetch --depth=1 --no-tags --no-write-fetch-head origin 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+      - if: steps.route.outputs.matched == 'true'
+        name: Sample stock API, CORS, IDNA and Decimal syntax binaries
+        timeout-minutes: 72
+        run: python3 -I -B scripts/diagnose-pr205-decimal-network-main83-go1274/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr205-decimal-network-main83-go1274-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr205-decimal-network-main83-go1274/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: [correctness, witness]
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-decimal-network-main6856-go1274' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ccfde1db2c912f08d6dce225f43aa86354803def
+          path: .tmp/pr205-decimal-network-main83-go1274/legacy
+          sparse-checkout: scripts/diagnose-pr205-dependency-layer
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr205-decimal-network-main83-go1274/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr205-decimal-network-main83-go1274/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 9a10d3fe1a144ed04a8b88982b875ab101e23221
+          path: .tmp/pr205-decimal-network-main83-go1274/engine
+          sparse-checkout: scripts/diagnose-pr205-decimal-go1274
+          persist-credentials: false
+      - name: Authenticate the four scopes and all controls
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORRECTNESS_JOB_RESULT: ${{ needs.correctness.result }}
+        run: python3 -I -B scripts/diagnose-pr205-decimal-network-main83-go1274/run.py --summarize
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr205-decimal-network-main83-go1274-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-decimal-network-main83-go1274/summary.json
+          if-no-files-found: warn
+          retention-days: 14
