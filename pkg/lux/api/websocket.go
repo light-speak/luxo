@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,15 +87,24 @@ func (c *wsConn) write(ctx context.Context, kind websocket.MessageType, data []b
 // IsWebSocketUpgrade checks the HTTP upgrade tokens using ASCII case folding.
 // The WebSocket handshake still validates the method, key, version, and origin.
 func IsWebSocketUpgrade(r *http.Request) bool {
+	const websocketToken = "websocket"
 	upgrade := r.Header["Upgrade"]
 	if len(upgrade) == 0 {
 		return false
 	}
-	if (len(upgrade) != 1 || upgrade[0] != "websocket") && !httpguts.HeaderValuesContainsToken(upgrade, "websocket") {
+	// A shorter single value cannot contain the token. At exactly its length,
+	// a match consists only of ASCII letters with no whitespace or separators.
+	if len(upgrade) == 1 && len(upgrade[0]) <= len(websocketToken) {
+		value := upgrade[0]
+		if len(value) < len(websocketToken) || (value != websocketToken && !strings.EqualFold(value, websocketToken)) {
+			return false
+		}
+	} else if !httpguts.HeaderValuesContainsToken(upgrade, websocketToken) {
 		return false
 	}
 	connection := r.Header["Connection"]
-	return len(connection) == 1 && connection[0] == "Upgrade" ||
+	// A comma boundary makes the final Upgrade token complete.
+	return len(connection) == 1 && (connection[0] == "Upgrade" || strings.HasSuffix(connection[0], ", Upgrade")) ||
 		httpguts.HeaderValuesContainsToken(connection, "upgrade")
 }
 

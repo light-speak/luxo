@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
+	"unicode/utf8"
 
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
@@ -30,6 +31,14 @@ func (d *rpcErrorData) AppendText(dst []byte, field string) ([]byte, bool) {
 	if value := rpcJSONField(d.text, field); value != nil {
 		if bytes.Equal(value, []byte("null")) {
 			return dst, false
+		}
+		if len(value) >= 2 && value[0] == '"' {
+			// Lookup has already parsed the string token. Plain UTF-8 needs
+			// only the text bytes, so exact destination capacity can be reused.
+			plain := value[1 : len(value)-1]
+			if bytes.IndexByte(plain, '\\') < 0 && utf8.Valid(plain) {
+				return append(dst, plain...), true
+			}
 		}
 		result, err := jsontext.AppendUnquote(dst, value)
 		return result, err == nil

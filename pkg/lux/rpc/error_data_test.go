@@ -94,13 +94,30 @@ func TestRPCErrorDataDecoding(t *testing.T) {
 	data := codec.AppendBytes([]byte{4}, []byte(rpcPrecisionJSON))
 	// Only text that differs from raw JSON needs a separate representation.
 	text := codec.AppendBytes([]byte{5}, []byte(`{"label":"精度 café"}`))
+	escaped := codec.AppendBytes([]byte{5}, []byte(`{"lab\u0065l":"\u7cbe\u5ea6 caf\u00e9"}`))
 	for _, body := range [][]byte{
 		rpcErrorBody(fields[0], fields[1], fields[2], data, text),
 		rpcErrorBody(text, data, fields[2], fields[1], fields[0]),
+		rpcErrorBody(fields[0], fields[1], fields[2], data, escaped),
 	} {
 		value := requireRPCPrecisionData(t, decodeError(body))
 		clear(body)
 		requireRPCPrecisionData(t, value)
+	}
+}
+
+func TestRPCErrorTextReusesExactCapacity(t *testing.T) {
+	encoded, err := encodeApplicationError(luxerrors.New("PrecisionRejected", 422, "error.precision").WithData(rpcPrecisionData{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := requireRPCPrecisionData(t, decodeError(encoded[1:])).Data
+	const prefix, want = "prefix:", "精度 café"
+	dst := make([]byte, len(prefix), len(prefix)+len(want))
+	copy(dst, prefix)
+	got, found := data.AppendText(dst, "label")
+	if !found || string(got) != prefix+want || &got[0] != &dst[0] {
+		t.Fatalf("plain override failed to reuse destination: %q (found %t)", got, found)
 	}
 }
 
