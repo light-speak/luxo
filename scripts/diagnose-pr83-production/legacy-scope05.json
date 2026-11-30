@@ -1,0 +1,67 @@
+{
+  "sourceA": "645a7e50ba3f7333352d56925ab44aa6e78d349e",
+  "sourceH": "4ef1b1a267ab24b35c1e97cdf752756c3ca14196",
+  "fixtureSHA256": "a8baa2bb62c85fb6a1df655ea75350cb1c445e559788a018bb28eb8e1aba2177",
+  "verifiedIdenticalFunctions": [
+    {
+      "file": "pkg/lux/api/request_text_bench_test.go",
+      "function": "jsonTextBoundaryFixtures",
+      "fileHash": "2ed059dc8ac149f4666b7e5a9323b258b360c69d1bec266554bd56706c3c62cd",
+      "functionHash": "ba778c9b9a00645d735dad13e63e633310516195d38fed400920f878ebb91f49"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_bench_test.go",
+      "function": "jsonUnicodeRequestFixtures",
+      "fileHash": "19e7c0283fa89c679533f893b688eaacb345fd9bf01409017b15753759f7ddc4",
+      "functionHash": "5550321ca1620063fc6aa7ad05245b4b9382ebd82cf78419cd6c7844b78030d8"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_reference_test.go",
+      "function": "isStreamMsgBeforeUnicode",
+      "fileHash": "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb",
+      "functionHash": "6bab0866d6505a47aa3bb10948ee856c2f51e0d75687a7c802051b49c1498b39"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_reference_test.go",
+      "function": "matchStreamKeyBeforeUnicode",
+      "fileHash": "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb",
+      "functionHash": "362c9441bbd4c2c7dfd83e4b4c4d45a1fb01615b1dacc9056894d3b351066b7d"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_reference_test.go",
+      "function": "hasColonBeforeUnicode",
+      "fileHash": "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb",
+      "functionHash": "5af8da7c2f22ef65ad9512e4f0df297c643b9c21eeb87fcb6e9ed0b5a02703c2"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_reference_test.go",
+      "function": "parseWSEnvelopeBeforeUnicode",
+      "fileHash": "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb",
+      "functionHash": "eb3b752c3a19ea2eac199b3c86965edb18b5c8fe636170b9df85c857bd398f39"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_bench_test.go",
+      "function": "parseWSEnvelopeUnicode",
+      "fileHash": "19e7c0283fa89c679533f893b688eaacb345fd9bf01409017b15753759f7ddc4",
+      "functionHash": "b04a5a695072831178b82abe0bdcbaadc54949a3ae4b99a6a14cbd1e9a127bf6"
+    },
+    {
+      "file": "pkg/lux/api/request_unicode_bench_test.go",
+      "function": "BenchmarkWSJSONEnvelopeUnicode",
+      "fileHash": "19e7c0283fa89c679533f893b688eaacb345fd9bf01409017b15753759f7ddc4",
+      "functionHash": "a60726090c341707d68b1d8b1f9deb5588fe2add395f69d91ff418c9af413efc"
+    }
+  ],
+  "measurementLeaves": [
+    "BenchmarkWSJSONEnvelopeUnicode/ascii1024/before-2",
+    "BenchmarkWSJSONEnvelopeUnicode/ascii1024/strict-2"
+  ],
+  "originalArtifactIDs": [
+    15345309577,
+    15346305472
+  ],
+  "originalCPU": "Intel(R) Xeon(R) 6975P-C",
+  "stockAndProjectionHaveSeparateGates": true,
+  "fileCompiled": false,
+  "performanceMeasured": false
+}

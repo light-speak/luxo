@@ -1,0 +1,131 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/light-speak/luxo/pkg/lux/jsonutil"
+)
+
+type jsonUnicodeFixture = struct{ name, body string }
+
+func jsonTextBoundaryFixtures() []struct{ name, body string } {
+	return []struct{ name, body string }{
+		{"ascii16", `{"$id":1,"$api":"text","value":"abcdefghijklmnop"}`},
+		{"ascii1024", `{"$id":1,"$api":"text","value":"` + strings.Repeat("a", 1024) + `"}`},
+		{"unicode24", `{"$id":1,"$api":"text","value":"` + strings.Repeat("東京", 4) + `"}`},
+		{"unicode1026", `{"$id":1,"$api":"text","value":"` + strings.Repeat("東京", 171) + `"}`},
+		{"unicode72000", `{"$id":1,"$api":"text","value":"` + strings.Repeat("東京", 12000) + `"}`},
+	}
+}
+
+func jsonUnicodeRequestFixtures() []jsonUnicodeFixture {
+	return append(jsonTextBoundaryFixtures(),
+		jsonUnicodeFixture{"escaped", `{"$id":1,"$api":"text","n\u0061me":"\uD800\uDC00"}`},
+		jsonUnicodeFixture{"nested", `{"$id":1,"$api":"text","raw":{"items":[{"id":123456789012345678901234567890,"text":"東京"},{"id":1e9999}]}}`},
+	)
+}
+
+func isStreamMsgBeforeUnicode(data []byte) bool {
+	depth := 0
+	inString, escape := false, false
+	for i := 0; i < len(data); i++ {
+		if escape {
+			escape = false
+			continue
+		}
+		ch := data[i]
+		if inString {
+			if ch == '\\' {
+				escape = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '{':
+			depth++
+		case '}':
+			depth--
+		case '"':
+			if depth == 1 && matchStreamKeyBeforeUnicode(data, i) {
+				return true
+			}
+			inString = true
+		}
+	}
+	return false
+}
+
+func matchStreamKeyBeforeUnicode(data []byte, i int) bool {
+	if i+1 >= len(data) || data[i+1] != '$' {
+		return false
+	}
+	if i+6 <= len(data) && data[i+2] == 's' && data[i+3] == 'u' && data[i+4] == 'b' && data[i+5] == '"' {
+		return hasColonBeforeUnicode(data, i+6)
+	}
+	if i+8 <= len(data) && data[i+2] == 'u' && data[i+3] == 'n' && data[i+4] == 's' && data[i+5] == 'u' && data[i+6] == 'b' && data[i+7] == '"' {
+		return hasColonBeforeUnicode(data, i+8)
+	}
+	return false
+}
+
+func hasColonBeforeUnicode(data []byte, pos int) bool {
+	for pos < len(data) {
+		if data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\n' || data[pos] == '\r' {
+			pos++
+			continue
+		}
+		return data[pos] == ':'
+	}
+	return false
+}
+
+func parseWSEnvelopeBeforeUnicode(data []byte) (map[string]json.RawMessage, bool, error) {
+	if !utf8.Valid(data) {
+		return nil, false, errInvalidJSONUTF8
+	}
+	stream := isStreamMsgBeforeUnicode(data)
+	var raw map[string]json.RawMessage
+	err := json.Unmarshal(data, &raw)
+	return raw, stream, err
+}
+
+func parseWSEnvelopeUnicode(data []byte) (map[string]json.RawMessage, bool, error) {
+	raw, err := jsonutil.ParseObject(data)
+	return raw, isStreamRequest(raw), err
+}
+
+func BenchmarkWSJSONEnvelopeUnicode(b *testing.B) {
+	fixtures := append(jsonUnicodeRequestFixtures(), jsonUnicodeFixture{"subscribe", `{"$id":1,"$sub":"watch","value":"東京"}`})
+	for _, fixture := range fixtures {
+		data := []byte(fixture.body)
+		old, oldStream, oldErr := parseWSEnvelopeBeforeUnicode(data)
+		current, currentStream, err := parseWSEnvelopeUnicode(data)
+		if oldErr != nil || err != nil || oldStream != currentStream || len(old) != len(current) {
+			b.Fatal("invalid envelope fixture")
+		}
+		for key, value := range old {
+			if !bytes.Equal(value, current[key]) {
+				b.Fatal("envelope value changed")
+			}
+		}
+		for _, version := range []struct {
+			name  string
+			parse func([]byte) (map[string]json.RawMessage, bool, error)
+		}{{"before", parseWSEnvelopeBeforeUnicode}, {"strict", parseWSEnvelopeUnicode}} {
+			b.Run(fixture.name+"/"+version.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, _, err := version.parse(data); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

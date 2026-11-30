@@ -1,4 +1,4 @@
-name: Compare the combined PR 83 candidate on the original native profiles
+name: Qualify PR 83 single-field decoding and isolate the legacy benchmark
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
   witness:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-production'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 6
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
@@ -54,7 +54,7 @@ jobs:
           cache: false
       - if: steps.route.outputs.matched == 'true'
         name: Compare A H and the combined candidate on stock profiles
-        timeout-minutes: 31
+        timeout-minutes: 41
         run: python3 -I -B scripts/diagnose-pr83-production/run.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 6
+          fetch-depth: 8
           persist-credentials: false
       - uses: actions/checkout@v7
         with:

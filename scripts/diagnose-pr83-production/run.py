@@ -23,10 +23,28 @@ OUT = ROOT / ".tmp" / (NAME + "-native")
 SUMMARY = OUT.parent / (NAME + "-summary.json")
 BASE = "645a7e50ba3f7333352d56925ab44aa6e78d349e"
 HEAD = "4ef1b1a267ab24b35c1e97cdf752756c3ca14196"
+DIAGNOSTIC_PARENT = "8e84f752aa367d2783d0b6d0b241e8eed79f98d1"
+PREVIOUS_PRODUCT = "a3f84905b5be1c41c985a6ab0efe9d2165f4db8d"
+SINGLE_SELECTION = {
+    "tree": "26d5521c37abae126dcd4c0d7b51684055275dc3",
+    "sha256": "70ba0628bb90b82513eb9734066f145ac5f9a316e12df0b376efe2baabe75e26",
+}
+LEGACY_FIXTURE = "request_ws_envelope_reference_bench_test.go.txt"
+LEGACY_RECEIPT = "legacy-scope05.json"
+LEGACY_INPUT = json.loads((HERE / LEGACY_RECEIPT).read_bytes())
+PREVIOUS_PRODUCTION_RUN = 46349361651
+REQUIRED_QUALITY = {
+    "pkg/lux/api": ("TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult",
+                    "TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs",
+                    "TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap",
+                    "TestDecodeSingleFieldMaskKeepsNestedSelection",
+                    "TestParseBinaryRequestDecodesFieldMaskFromSchema"),
+    "pkg/lux/codec": ("TestSelectionMaskCountsDepthForEachSibling",),
+}
 SOURCE = {
     "A": {"sha": BASE, "tree": "a19a07dec0b57e1477a34b49971bda58ec4218e7"},
     "H": {"sha": HEAD, "tree": "81f806f21c98c989475de115056dac2042ef751e"},
-    "C": {"sha": HEAD, "tree": "a3f84905b5be1c41c985a6ab0efe9d2165f4db8d"},
+    "C": {"sha": HEAD, "tree": SINGLE_SELECTION["tree"]},
 }
 ENGINE = "0bbbe20156af2fccc04f41e0b7401c06446bacc5"
 ENGINE_SHA = "6cffaa566f25e2e027b82edc9598255ce732293b355a0313c6f73a4538ea5efc"
@@ -37,11 +55,14 @@ CANDIDATE_PATCHES = {
     "scope08": {"tree": "9bbe83534ee9b52053fa10f5bb7f3d5e57a2ddea",
                 "sha256": "703280d02088088c434a6443a3334b18c7f90a2c871ac8ab7537e5d788226096"},
 }
-CANDIDATE_PATHS = ["pkg/lux/api/binary.go", "pkg/lux/api/router.go"]
+CANDIDATE_PATHS = ["pkg/lux/api/binary.go", "pkg/lux/api/binary_test.go", "pkg/lux/api/router.go"]
 PAIRS = ("AA", "HH", "CC", "AH", "AC", "HC")
 SLOTS = range(1, 7)
 FILES = {f".github/workflows/diagnose-{NAME}.yml",
-         *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "scope01.patch.gz", "scope08.patch.gz"))}
+         *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "scope01.patch.gz", "scope08.patch.gz",
+                                                                "scope08-single.patch.gz", LEGACY_FIXTURE, LEGACY_RECEIPT))}
+ADDITIONS = {str((HERE / name).relative_to(ROOT)) for name in ("scope08-single.patch.gz", LEGACY_FIXTURE, LEGACY_RECEIPT)}
+MODIFICATIONS = {f".github/workflows/diagnose-{NAME}.yml", str((HERE / "run.py").relative_to(ROOT))}
 REF = "refs/heads/diagnostics/" + NAME
 REPO = "light-speak/luxo"
 FORMAL_RUN = 46313958809
@@ -154,7 +175,7 @@ def scopes(Scope):
         "08": Scope(AMD, FORMAL["08"]["job"], PACKAGE, "api-non-identity",
                     tuple(f"BenchmarkBinarySelection/width={width}/selected=1/branches=0/request" for width in widths)
                     + ("BenchmarkHTTPCompletionSampling/0",), "BenchmarkBinarySelection",
-                    r"BenchmarkBinarySelection|BenchmarkHTTPCompletionSampling|ParseBinaryRequestInto|decodeFieldMask|logHTTPCompletion"),
+                    r"BenchmarkBinarySelection|BenchmarkHTTPCompletionSampling|ParseBinaryRequestInto|decodeFieldMask|allocateSingleSelectedField|logHTTPCompletion"),
     }
 
 
@@ -162,9 +183,10 @@ def activation():
     active = text(git("rev-parse", "HEAD"))
     keys = ("GITHUB_SHA", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF")
     need(tuple(os.environ[key] for key in keys) == (active, REPO, "push", REF), "unexpected diagnostic event")
-    need(text(git("show", "-s", "--format=%P", active)) == HEAD, "unexpected diagnostic parent")
-    delta = set(text(git("diff", "--no-renames", "--name-status", HEAD, active)).splitlines())
-    need(delta == {"A\t" + path for path in FILES}, "unexpected diagnostic delta")
+    need(text(git("show", "-s", "--format=%P", active)) == DIAGNOSTIC_PARENT, "unexpected diagnostic parent")
+    delta = set(text(git("diff", "--no-renames", "--name-status", DIAGNOSTIC_PARENT, active)).splitlines())
+    need(delta == ({"A\t" + path for path in ADDITIONS} | {"M\t" + path for path in MODIFICATIONS}),
+         "unexpected diagnostic delta")
     need(all((ROOT / path).read_bytes() == git("show", f"{active}:{path}") for path in FILES),
          "diagnostic checkout differs from its commit")
     return active, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
@@ -174,6 +196,7 @@ def binding(engine):
     need(text(git("merge-base", BASE, HEAD)) == BASE, "formal product revisions are unrelated")
     need(set(text(git("diff", "--no-renames", "--name-only", BASE, HEAD)).splitlines()) == DIFF, "unexpected product delta")
     replay_candidate()
+    check_legacy_sources()
     for role, arm in SOURCE.items():
         revision = arm["tree"] if role == "C" else arm["sha"]
         need(text(git("rev-parse", revision + "^{tree}")) == arm["tree"], "wrong formal product tree")
@@ -185,7 +208,9 @@ def binding(engine):
              "HTTP completion fixture differs")
     return {"source": SOURCE, "formalRun": FORMAL_RUN, "formalAttempt": 1, "harness": engine["HARNESS"],
             "pairedEngine": ENGINE, "pairedEngineSHA256": ENGINE_SHA, "formalArtifacts": FORMAL,
-            "candidatePatches": CANDIDATE_PATCHES, "candidatePaths": CANDIDATE_PATHS, "priorRuns": FOLLOWUP,
+            "candidatePatches": CANDIDATE_PATCHES | {"scope08-single": SINGLE_SELECTION},
+            "previousProductionTree": PREVIOUS_PRODUCT, "previousProductionRun": PREVIOUS_PRODUCTION_RUN,
+            "candidatePaths": CANDIDATE_PATHS, "priorRuns": FOLLOWUP, "legacyScope05": LEGACY_INPUT,
             "historicalNative": PREVIOUS_NATIVE, "scope08Controls": [name + "-2" for name in SCOPE08_CONTROLS],
             "scope05": {"before": "historical baseline parser", "strict": "current production parser"},
             "compilerEnvironment": C_ENV, "fixtureSHA256": FIXTURES, "logFixtureSHA256": LOG_FIXTURE_SHA,
@@ -221,8 +246,32 @@ def check_compiler_receipt(data):
 
 def candidate_bytes(scope):
     patch = gzip.decompress((HERE / (scope + ".patch.gz")).read_bytes())
-    need(sha(patch) == CANDIDATE_PATCHES[scope]["sha256"], "candidate patch SHA differs")
+    receipt = SINGLE_SELECTION if scope == "scope08-single" else CANDIDATE_PATCHES[scope]
+    need(sha(patch) == receipt["sha256"], "candidate patch SHA differs")
     return patch
+
+
+def legacy_body(data, name):
+    found = re.findall(rb"^func " + name.encode() + rb"\([^\n]+\n.*?^}(?=\n)", data, re.M | re.S)
+    need(len(found) == 1, f"legacy comparison function missing or repeated: {name}")
+    return found[0]
+
+
+def check_legacy_sources():
+    fixture = (HERE / LEGACY_FIXTURE).read_bytes()
+    need((LEGACY_INPUT["sourceA"], LEGACY_INPUT["sourceH"], LEGACY_INPUT["originalCPU"],
+          LEGACY_INPUT["fixtureSHA256"]) == (BASE, HEAD, INTEL, sha(fixture)), "wrong incoming legacy fixture binding")
+    entries = LEGACY_INPUT["verifiedIdenticalFunctions"]
+    need(len(entries) == len({item["function"] for item in entries}) == 8, "wrong legacy function inventory")
+    for item in entries:
+        fragment = legacy_body(fixture, item["function"])
+        need(sha(fragment) == item["functionHash"], "wrong legacy fixture function digest")
+        for role in SOURCE:
+            payload = git("show", f"{SOURCE[role]['tree']}:{item['file']}")
+            need(sha(payload) == item["fileHash"] and legacy_body(payload, item["function"]) == fragment,
+                 "legacy fixture differs from measured source")
+    need(b"type jsonUnicodeFixture = struct{ name, body string }\n" in fixture,
+         "wrong Unicode fixture type")
 
 
 def replay_candidate():
@@ -240,7 +289,8 @@ def replay_candidate():
 
         for scope, receipt in CANDIDATE_PATCHES.items():
             need(apply((scope,)) == receipt["tree"], "individual candidate tree differs")
-        tree = apply(CANDIDATE_PATCHES)
+        need(apply(CANDIDATE_PATCHES) == PREVIOUS_PRODUCT, "prior combined candidate tree differs")
+        tree = apply((*CANDIDATE_PATCHES, "scope08-single"))
     need(tree == SOURCE["C"]["tree"] and text(git("diff", "--name-only", HEAD, tree)).splitlines() == CANDIDATE_PATHS,
          "combined candidate tree or changed paths differ")
     return tree
@@ -306,6 +356,8 @@ def gate_pair(runtime, tools, expected, case, arms, output, pair):
 def execute_scope(engine, go, tools, wrapper, runtime, arms, work, key, case, native):
     output = OUT / key
     output.mkdir()
+    if native and key == "08":
+        candidate_quality(go, arms["C"], output)
     expected = engine["plan"](tools, output, case)
     binaries = {role: engine["compile_arm"](go, tools, wrapper, runtime, role, source, work, output, case, native)
                 for role, source in arms.items()}
@@ -318,6 +370,13 @@ def execute_scope(engine, go, tools, wrapper, runtime, arms, work, key, case, na
     if not native:
         return {"discovered": case.leaves}
     result = sample_case(runtime, tools, expected, case, arms, binaries, output)
+    if key == "05":
+        try:
+            result["legacyIsolated"] = execute_legacy(engine, go, tools, wrapper, runtime, arms, work, output, case)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            result["legacyIsolated"] = {"failure": str(error), "kind": type(error).__name__}
+            if isinstance(error, subprocess.CalledProcessError) and error.output:
+                (output / "legacy-command.stdout").write_bytes(error.output)
     if key == "08":
         controls, control = output / "controls", case._replace(selectors=SCOPE08_CONTROLS)
         controls.mkdir()
@@ -333,6 +392,82 @@ def execute_scope(engine, go, tools, wrapper, runtime, arms, work, key, case, na
     return result
 
 
+def verify_quality(read):
+    raw = read("candidate-race.jsonl")
+    results = [json.loads(line) for line in raw.splitlines()]
+    expected = {(f"github.com/light-speak/luxo/{package}", method)
+                for package, methods in REQUIRED_QUALITY.items() for method in methods}
+    passed = {(row["Package"], row["Test"]) for row in results if row.get("Action") == "pass" and "Test" in row}
+    need(expected <= passed and not any(row.get("Action") == "fail" for row in results),
+         "missing or failed API and codec correctness tests")
+    status = json.loads(read("candidate-quality.json"))
+    need(status == {"productTree": SOURCE["C"]["tree"], "race": 0, "vet": 0}, "wrong targeted quality status")
+    read("candidate-vet.log")
+
+
+def candidate_quality(go, source, output):
+    env = {**os.environ, "GOWORK": str(source / "go.work")}
+    packages = tuple("./" + name for name in REQUIRED_QUALITY)
+    pattern = r"^Test(Decode(FieldMask|SingleFieldMask)|ParseBinaryRequest(FieldMask|DecodesFieldMask|DecodesNestedFieldMask|WithFieldMask)|SplitSelectionMask|SelectionMask|AppendSelectionMask|FieldMask)"
+    with (output / "candidate-race.jsonl").open("xb") as raw, (output / "candidate-race.stderr.log").open("xb") as errors:
+        subprocess.run([go, "test", "-race", "-cover", "-count=1", "-json", "-run", pattern, *packages],
+                       cwd=source, env=env, stdout=raw, stderr=errors, timeout=360, check=True)
+    with (output / "candidate-vet.log").open("xb") as vet:
+        subprocess.run([go, "vet", *packages], cwd=source, env=env, stdout=vet, stderr=subprocess.STDOUT,
+                       timeout=180, check=True)
+    (output / "candidate-quality.json").write_text(json.dumps({"productTree": SOURCE["C"]["tree"], "race": 0, "vet": 0}))
+    verify_quality(lambda name: (output / name).read_bytes())
+
+
+def isolated_tests(role):
+    source = SOURCE[role]["tree"]
+    names = text(git("ls-tree", "-r", "--name-only", source, "--", PACKAGE)).splitlines()
+    tests = {name: "" for name in names if Path(name).parent == Path(PACKAGE) and name.endswith("_test.go")}
+    retained = f"{PACKAGE}/request_unicode_bench_test.go"
+    need(retained in tests, "missing original fixture file in package")
+    tests[retained] = LEGACY_INPUT["fixtureSHA256"]
+    return tests
+
+
+def compile_legacy(go, wrapper, runtime, role, source, work, output, case):
+    evidence = output / role
+    evidence.mkdir()
+    overlay = work / f"legacy-{role}.json"
+    fixture = work / "isolated_envelope_test.go"
+    replacement = {str(source / name): str(fixture) if digest else ""
+                   for name, digest in isolated_tests(role).items()}
+    overlay.write_text(json.dumps({"Replace": replacement}, sort_keys=True))
+    binary = work / f"legacy-{role}" / (case.stem + ".test")
+    binary.parent.mkdir()
+    env = {**os.environ, "GOWORK": str(source / "go.work"), "LUXO_WITNESS_REAL_GO": go,
+           "LUXO_WITNESS_PROFILE_LOG": str(evidence)}
+    call(wrapper, "test", "-trimpath", "-c", f"-overlay={overlay}", "./" + case.package, "-o", binary, cwd=source, env=env)
+    name = evidence / (case.stem + ".overlay.json")
+    need(json.loads(name.read_bytes()) == isolated_tests(role), "captured projection differs from expected test files")
+    deps = evidence / (case.stem + ".dependencies.tsv")
+    raw_deps = deps.with_suffix(".raw.tsv")
+    deps.rename(raw_deps)
+    deps.write_bytes(normalized_dependencies(raw_deps.read_bytes(), case.package))
+    listed = call(binary, "-test.list=.*", cwd=source / case.package).decode().splitlines()
+    need(listed == ["BenchmarkWSJSONEnvelopeUnicode"], "isolated binary exposes other test entry points")
+    (evidence / "test-list.txt").write_text("\n".join(listed) + "\n")
+    runtime["inspect_binary"](go, binary, evidence, case.hot, work)
+    raw = runtime["sample"](binary, source, case.package, case.selector, "1x")
+    runtime["inventory"](raw, case.leaves, case.cpu, case.package, one_iteration=True)
+    (evidence / "inventory.raw").write_bytes(raw)
+    return binary
+
+
+def execute_legacy(engine, go, tools, wrapper, runtime, arms, work, parent, case):
+    need(list(case.leaves) == LEGACY_INPUT["measurementLeaves"], "isolated fixture timed leaves differ from stock")
+    output = parent / "legacy-isolated"
+    output.mkdir()
+    (work / "isolated_envelope_test.go").write_bytes((HERE / LEGACY_FIXTURE).read_bytes())
+    expected = engine["plan"](tools, output, case)
+    binaries = {role: compile_legacy(go, wrapper, runtime, role, source, work, output, case) for role, source in arms.items()}
+    return sample_case(runtime, tools, expected, case, arms, binaries, output)
+
+
 def sample_case(runtime, tools, expected, case, arms, binaries, output):
     samples = output / "samples"
     samples.mkdir()
@@ -342,12 +477,16 @@ def sample_case(runtime, tools, expected, case, arms, binaries, output):
     return {"processes": count, "comparisons": comparisons}
 
 
-def verify_binaries(read, runtime, key, case):
+def verify_binaries(read, runtime, key, case, isolated=False):
     overlays, dependencies, sections = [], [], {}
     for role in SOURCE:
         path = f"{role}/{case.stem}"
         overlay = read(path + ".overlay.json")
-        need(sha(overlay) == OVERLAYS[key], "archived compiler overlay differs")
+        if isolated:
+            need(json.loads(overlay) == isolated_tests(role) and read(f"{role}/test-list.txt") == b"BenchmarkWSJSONEnvelopeUnicode\n",
+                 "archived isolated test fixture differs")
+        else:
+            need(sha(overlay) == OVERLAYS[key], "archived compiler overlay differs")
         normalized = read(path + ".dependencies.tsv")
         need(normalized == normalized_dependencies(read(path + ".dependencies.raw.tsv"), case.package),
              "archived compiler dependency normalization differs")
@@ -401,7 +540,21 @@ def verify_scope(archive, runtime, key, case, result):
         return archive.read(f"{key}/{name}")
     verdict = verify_samples(read, runtime, case, result)
     verdict["sections"] = verify_binaries(read, runtime, key, case)
+    if key == "05":
+        def read_legacy(name):
+            return read(f"legacy-isolated/{name}")
+        projected = result["legacyIsolated"]
+        if "failure" in projected:
+            need(set(projected) == {"failure", "kind"} and projected["failure"], "invalid isolated failure record")
+            verdict["legacyIsolated"] = projected
+            verdict["codes"]["legacy-isolated/run"] = 1
+        else:
+            isolated = verify_samples(read_legacy, runtime, case, projected)
+            isolated["sections"] = verify_binaries(read_legacy, runtime, key, case, isolated=True)
+            verdict["legacyIsolated"] = isolated
+            verdict["codes"].update({f"legacy-isolated/{name}": code for name, code in isolated["codes"].items()})
     if key == "08":
+        verify_quality(read)
         control, witness = case._replace(selectors=SCOPE08_CONTROLS), result["controls"]
         need(witness["binarySHA256"] == {role: data["fileSHA256"] for role, data in verdict["sections"].items()},
              "additional scope 08 controls did not reuse the original three binaries")
