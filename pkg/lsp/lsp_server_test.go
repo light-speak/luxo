@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -674,6 +678,52 @@ func TestDefinitionSymbol(t *testing.T) {
 	resp := requestDefinition(server, output, "file:///test.luxo", Position{Line: 1, Character: 23})
 	if !strings.Contains(resp, "test.luxo") {
 		t.Error("expected file URI in definition response for symbol")
+	}
+}
+
+func TestDefinitionInUnopenedSiblingWithEscapedPath(t *testing.T) {
+	for _, project := range []string{"project#part %23", "project?query"} {
+		t.Run(project, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.Contains(project, "?") {
+				t.Skip("Windows file names cannot contain '?'")
+			}
+			dir := filepath.Join(cacheEditorProject(t), project, "origin", "main")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			const api = `api readAnswer(): Int { return answer() }`
+			for name, source := range map[string]string{
+				"api.luxo":    api,
+				"helper.luxo": `fn answer(): Int { return 42 }`,
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uriPath := filepath.ToSlash(dir)
+			if runtime.GOOS == "windows" {
+				uriPath = "/" + uriPath
+			}
+			apiURI := (&url.URL{Scheme: "file", Path: uriPath + "/api.luxo"}).String()
+			helperURI := (&url.URL{Scheme: "file", Path: uriPath + "/helper.luxo"}).String()
+			server, output := newTestServer()
+			openDoc(server, output, apiURI, api)
+			doc := server.docs.Get(apiURI)
+			if doc == nil || doc.Result == nil || len(doc.Result.Files) != 2 || server.docs.Get(helperURI) != nil {
+				t.Fatal("expected analyzed API and its unopened sibling")
+			}
+			for _, diagnostic := range doc.Diagnostics() {
+				if diagnostic.Severity == 1 {
+					t.Fatalf("unexpected diagnostic: %s", diagnostic.Message)
+				}
+			}
+			response := requestDefinition(server, output, apiURI, Position{Character: strings.Index(api, "answer()")})
+			_, body, ok := strings.Cut(response, "\r\n\r\n")
+			var result struct{ Result Location }
+			if !ok || json.Unmarshal([]byte(body), &result) != nil || result.Result.URI != helperURI {
+				t.Fatalf("definition response = %q, want URI %q", response, helperURI)
+			}
+		})
 	}
 }
 

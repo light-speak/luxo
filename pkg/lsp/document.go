@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -187,25 +188,17 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []*Document {
 	for _, doc := range openDocs {
 		p := URIToPath(doc.URI)
 		openPaths[p] = true
-		dir := filepath.Dir(p)
 		// Walk up to find origin/ parent
-		for dir != "/" && dir != "." {
-			base := filepath.Base(dir)
-			if base == "origin" {
+		for dir := filepath.Dir(p); dir != "."; {
+			if filepath.Base(dir) == "origin" {
 				originDirs[dir] = true
 				break
 			}
-			// Also check if current dir IS inside origin/
 			parent := filepath.Dir(dir)
-			if filepath.Base(parent) == "origin" {
-				originDirs[parent] = true
+			if parent == dir {
 				break
 			}
 			dir = parent
-		}
-		// If file is directly in origin/
-		if filepath.Base(filepath.Dir(p)) == "origin" {
-			originDirs[filepath.Dir(p)] = true
 		}
 	}
 
@@ -801,20 +794,31 @@ func tokenPosToRange(p token.Position, length int) Range {
 
 // URIToPath converts a file:// URI to a filesystem path.
 func URIToPath(uri string) string {
-	if strings.HasPrefix(uri, "file://") {
-		parsed, err := url.Parse(uri)
-		if err == nil {
-			return parsed.Path
-		}
-		return strings.TrimPrefix(uri, "file://")
+	stripped, ok := strings.CutPrefix(uri, "file://")
+	if !ok {
+		return uri
 	}
-	return uri
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		return stripped
+	}
+	if runtime.GOOS == "windows" && strings.HasPrefix(parsed.Path, "/") {
+		path := filepath.FromSlash(parsed.Path[1:])
+		if filepath.IsAbs(path) && len(filepath.VolumeName(path)) == 2 {
+			return path
+		}
+	}
+	return parsed.Path
 }
 
 // PathToURI converts a filesystem path to a file:// URI.
 func PathToURI(path string) string {
+	if runtime.GOOS == "windows" && filepath.IsAbs(path) && len(filepath.VolumeName(path)) == 2 {
+		path = "/" + filepath.ToSlash(path)
+	}
 	if strings.HasPrefix(path, "/") {
-		return "file://" + path
+		file := url.URL{Path: path}
+		return "file://" + file.EscapedPath()
 	}
 	return path
 }
