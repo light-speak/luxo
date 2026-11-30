@@ -223,17 +223,25 @@ async function waitForSchemaPolling(file: string, registered: () => StatWatcher 
 it('rebuilds generated files and cached app transforms for a schema-only change in Vite build watch', async () => {
   const fixture = project()
   const registration = vi.spyOn(fs, 'watchFile')
-  const written: string[] = []
+  const written: { bundle: string, client?: string }[] = []
   const readBundle = () => readFileSync(join(fixture.root, 'dist/app.mjs'), 'utf8')
-  const bundle = () => written.at(-1)
+  const bundle = () => written.at(-1)?.bundle
+  const outputFor = (from: number, hasMe: boolean) => vi.waitFor(() => {
+    const output = written.find((build, index) => index >= from && build.client?.includes('  me<') === hasMe)
+    if (!output) throw new Error(`No completed build with the expected generated client after output ${from}`)
+    return output.bundle
+  }, polling)
   let watchBuild: Awaited<ReturnType<typeof build>> | undefined
   try {
     const watcher = watchBuild = await build({
       ...fixture.config,
       plugins: [...(fixture.config.plugins ?? []), {
         name: 'observe-written-watch-bundle',
-        // Read the completed output before a later rebuild can clear its directory.
-        writeBundle() { written.push(readBundle()) },
+        // Capture the bundle and its generated client before another rebuild starts.
+        writeBundle() {
+          const client = existsSync(fixture.clientFile) ? fixture.client() : undefined
+          written.push({ bundle: readBundle(), client })
+        },
       }],
       build: {
         watch: { chokidar: watchOptions }, minify: false, lib: { entry: 'entry.ts', formats: ['es'], fileName: 'app' },
@@ -260,23 +268,22 @@ it('rebuilds generated files and cached app transforms for a schema-only change 
         }
       })
     }
-    await vi.waitFor(() => expect(written).not.toHaveLength(0), polling)
-    expect(bundle()).not.toContain('$select')
+    expect(await outputFor(0, false)).not.toContain('$select')
     const before = written.length
     await nextSave()
-    fixture.save(updatedSchema)
-    await vi.waitFor(() => expect(written.length).toBeGreaterThan(before), polling)
-    expect(errors).toEqual([])
-    expect(fixture.client()).toContain('  me<')
-    expect(bundle()).toContain('$select')
-    const rendered = written.length
+    // An unchanged save can finish another build before the new schema is saved.
+    fixture.save(originalSchema)
+    expect(await outputFor(before, false)).not.toContain('$select')
     await nextSave()
+    fixture.save(updatedSchema)
+    expect(await outputFor(before, true)).toContain('$select')
+    expect(errors).toEqual([])
+    await nextSave()
+    const rendered = written.length
     rmSync(fixture.clientFile)
     expect(existsSync(fixture.clientFile)).toBe(false)
     fixture.save(updatedSchema)
-    await vi.waitFor(() => expect(written.length).toBeGreaterThan(rendered), polling)
-    expect(fixture.client()).toContain('  me<')
-    expect(bundle()).toContain('$select')
+    expect(await outputFor(rendered, true)).toContain('$select')
     await nextSave()
     const beforeMalformed = bundle()
     fixture.writeSchema('{')
@@ -286,17 +293,13 @@ it('rebuilds generated files and cached app transforms for a schema-only change 
     expect(readBundle()).toBe(beforeMalformed)
     const failed = written.length
     fixture.save(originalSchema)
-    await vi.waitFor(() => expect(written.length).toBeGreaterThan(failed), polling)
-    expect(fixture.client()).not.toContain('  me<')
-    expect(bundle()).not.toContain('$select')
+    expect(await outputFor(failed, false)).not.toContain('$select')
     const beforeReplace = written.length
     await nextSave()
     const replacement = `${fixture.schema}.next`
     writeFileSync(replacement, JSON.stringify(updatedSchema))
     renameSync(replacement, fixture.schema)
-    await vi.waitFor(() => expect(written.length).toBeGreaterThan(beforeReplace), polling)
-    expect(fixture.client()).toContain('  me<')
-    expect(bundle()).toContain('$select')
+    expect(await outputFor(beforeReplace, true)).toContain('$select')
     const previousClient = fixture.client()
     const previousBundle = bundle()
     await nextSave()
