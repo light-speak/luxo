@@ -1,4 +1,4 @@
-name: Qualify atomic save and generation publication
+name: Qualify the retained HTTP/2 and JSON Float optimizations
 
 on:
   push:
@@ -16,52 +16,42 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-save
-            tree: 8a0cd4391cf4b9a40f4cb3f84a91c5134f6373a5
-            patch: f556837bbc7516842a3848cbd9bc9574a57ee44b4deaadb5740224861a0d8dfd
-            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
-            packages: ./pkg/lockfile
-            race_packages: ./pkg/lockfile ./internal/filepublish
+          - candidate: retained-h2
+            tree: 03dd23a0af7c609b84f77570b8b42a9058abadc0
+            patch: 437a93948180d6541a3c6070f22849e4711c9f9bc5c69e0177e276590cf92d03
+            go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
+            packages: ./pkg/lux/h2transport
+            race_packages: ./pkg/lux/h2transport
             baseline_timeout: 6m
             regressions: >-
-              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
-              pkg/lockfile:TestSavePublishesReplacementWithoutTruncatingOpenLock
-              pkg/lockfile:TestSavePreservesSymbolicLinks
-              pkg/lockfile:TestSaveShortWriteCleansStaging
-              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
-              internal/filepublish:TestReplacePreservesLinuxNamedACL
-              internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
-            cli_regressions: >-
-              TestGenQuotedModulePathRegenerationRemovesStaleFiles
-              TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
-              TestDeployGeneratesProjectArtifacts
+              pkg/lux/h2transport:TestHTTPServerProtocolDispatch
+              pkg/lux/h2transport:TestHTTPServerRejectsTLSWithoutH2ALPN
+              pkg/lux/h2transport:TestPriorKnowledgeRejectsTLSBeforeHandoff
+              pkg/lux/h2transport:TestPriorKnowledgeRejectsUnavailableHandoff
+              pkg/lux/h2transport:TestHTTPServerIgnoresObsoleteHTTP2Upgrade
+              pkg/lux/h2transport:TestTLSConnectionCancellationKeepsListener
+              pkg/lux/h2transport:TestPriorKnowledgeHandoffAllocation
+              pkg/lux/h2transport:TestPrefacedConnPreservesReadResults
+              pkg/lux/h2transport:TestPriorKnowledgeHandoffRetainsBufferedFrames
+            cli_regressions: ''
             gateway_regressions: ''
-          - candidate: atomic-gen-compose
-            tree: 6367fd0285820ecc1195eef6f1847e3cf98ba231
-            patch: c5b17660e2fdd0be578868ad0544cd7ae92d9afcf227e7e125086f793385d74b
-            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
-            packages: ./pkg/lockfile
-            race_packages: ./pkg/lockfile ./internal/filepublish
+          - candidate: retained-json-float
+            tree: 9f478fe61de37c1f47224c07d3392fe2d462424b
+            patch: c7427509a917594eff6f519b80bb4889be89ef435492e82c8a129484ece5d555
+            go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
+            packages: ./pkg/lux/jsonutil
+            race_packages: ./pkg/lux/jsonutil
             baseline_timeout: 6m
             regressions: >-
-              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
-              pkg/lockfile:TestSaveShortWriteCleansStaging
-              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
-              internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
-            cli_regressions: >-
-              TestGenKeepsPreviousArtifactsOnSchemaOutputFailure
-              TestGenFailurePreservesPublishedProject
-              TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure
-              TestDeployComposeRestoresPartiallyPublishedFiles
-              TestGenerationPublicationCommitAndRollback
-              TestGenerationPublicationRecoversInterruptedStages/prepared
-              TestGenerationPublicationRecoversInterruptedStages/partially_published
-              TestGenerationPublicationRecoversInterruptedStages/committed
-              TestGenerationPublicationRecoversAfterProcessExit/prepared
-              TestGenerationPublicationRecoversAfterProcessExit/partially_applied
-              TestGenerationPublicationRecoversAfterProcessExit/committed
-              TestDeployComposeRecoversBeforePlanningNewOutputs/invalid_origin
-              TestDeployComposeRecoversBeforePlanningNewOutputs/no_modules
+              pkg/lux/jsonutil:TestParseFloat64
+              pkg/lux/jsonutil:TestParseFloat64TextMatchesBytes
+              pkg/lux/jsonutil:TestParseFloat64ArrayLimit
+              pkg/lux/jsonutil:TestCheckJSONDepthBudget
+              pkg/lux/jsonutil:TestValidUTF8JSON
+              pkg/lux/jsonutil:TestJSONDepthAfterWidePrefix
+              pkg/lux/jsonutil:TestGenericJSONDepthQuotedText
+              pkg/lux/jsonutil:FuzzParseFloat64
+            cli_regressions: ''
             gateway_regressions: ''
     timeout-minutes: 120
     defaults:
@@ -95,9 +85,10 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
-      BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
-      BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      PRODUCT_BASE: 3954702ba65b2d27df51f6ac155ac48a5c5f86f9
+      BASE_TREE: a2cef0b18cfdba3089f653bbc087b832493f95c0
+      BASE_GO_MOD: a0daae94486a8080f141570f59b4eb5dad59c498
+      BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
@@ -146,11 +137,13 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$PRODUCT_BASE"
           test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$BASE_TREE"
           test "$(git rev-parse FETCH_HEAD:go.mod)" = "$BASE_GO_MOD"
+          test "$(git rev-parse FETCH_HEAD:go.sum)" = "$BASE_GO_SUM"
           git worktree add --detach .tmp/product-baseline "$PRODUCT_BASE"
           git worktree add --detach .tmp/product-candidate "$PRODUCT_BASE"
           git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
           test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
           test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
+          test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$BASE_GO_SUM"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
@@ -269,6 +262,7 @@ jobs:
           TARGETS
 
       - name: Verify the direct publisher dependency
+        if: startsWith(matrix.candidate, 'atomic-')
         run: |
           set -euo pipefail
           go mod edit -json go.mod > "$GO_QUALITY_EVIDENCE/go-mod.json"
@@ -278,6 +272,21 @@ jobs:
           selected=$(go list -m -f '{{.Version}}' github.com/ebitengine/purego)
           test "$selected" = v0.10.1
           printf 'github.com/ebitengine/purego %s direct\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/native-dependency.txt"
+
+      - name: Verify the retained optimization dependency graph
+        if: startsWith(matrix.candidate, 'retained-')
+        run: |
+          set -euo pipefail
+          while read -r module version; do
+            selected=$(go list -m -f '{{.Version}}' "$module")
+            test "$selected" = "$version"
+            printf '%s %s\n' "$module" "$selected"
+          done <<'MODULES' > "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
+          golang.org/x/net v0.63.0
+          golang.org/x/text v0.44.0
+          golang.org/x/sys v0.50.0
+          MODULES
+          cat "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
 
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
