@@ -2,8 +2,8 @@
   "source": {
     "main": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
     "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
-    "candidateTree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
-    "candidatePatchSHA256": "de7423264002ccf065c3fef87b655647e85c03f9929c8189b249cd158448acd3",
+    "candidateTree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+    "candidatePatchSHA256": "51fcfa187113d5b3b70d5ceb19b4719d8375bfff4be326e3aee217a3811657ca",
     "baseModuleBlobs": [
       "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
       "9bdebe12f9c858c55dbe99e5852953f056cdc161"
@@ -53,7 +53,7 @@
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
     "anchor.patch.gz": "8abcbf8e51826d3ceb40aeed1e2911c833b52504ccb32edba0c488e89c077689",
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
-    "shared-fstat.patch.gz": "6ce8e31b810bf3758bbee7e03baceb1f8946d423965e8ac37e4715b727d9fcd4"
+    "shared-fstat.patch.gz": "2780d0737e66cedb11dabc07ee6ae87a9abd637bb2f2be07effe761053f7212d"
   },
   "strictProtocol": {
     "replacementFixture": "exact previous checked BenchmarkSaveLoad, 100 ops per process",
@@ -152,7 +152,7 @@
     },
     "appliedApproval": false
   },
-  "diagnosticParent": "211f9b8ed898e3369ad68e9b98d1726e1da49a8c",
+  "diagnosticParent": "729f1328df2d71f52a7f866e612cc5221e687e6a",
   "sourceLayers": [
     {
       "bundle": "anchor.patch.gz",
@@ -186,10 +186,11 @@
     },
     {
       "bundle": "shared-fstat.patch.gz",
-      "tree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
-      "patchSHA256": "b6dd5fd3587bbcc4816ad2b214414d08a36cc7149b0a87f6c5fd955981c69deb",
+      "tree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+      "patchSHA256": "b0fb0d7d84bd256789ef375068b1a08953961cab58c9f68f5a751749a48badc6",
       "paths": [
         "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_windows_test.go",
         "internal/filepublish/filepublish.go",
         "internal/filepublish/filepublish_test.go",
         "internal/filepublish/open_flags_unix_test.go",
@@ -239,7 +240,7 @@
     "receiptSHA256": "7b07da856cc6a4cc62061a1bed69edadd4f7867a22cd6cb30e6cba0dac7767c5",
     "windowsWholeFilepublishNoUncovered": true
   },
-  "nativeCoverageFloorSHA256": "eccecbd93a7a611b0935d8a3771d22168afee2fc5eecb0d4d2b57ee0ae88618b",
+  "nativeCoverageFloorSHA256": "a6d346cea4071f3cd1282808c63d1dbfb4a1dd26f2920b9b05eee1deec3c936b",
   "previousSharedDescriptorStatAttempt": {
     "run": 46462355597,
     "head": "49b9cf04f0cfff34e17d3d34658c29520bbacfe7",
@@ -254,16 +255,17 @@
     "productionChangesForThisReplay": false
   },
   "s3Save": {
-    "tree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
+    "tree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
     "paths": [
       "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/access_windows_test.go",
       "internal/filepublish/filepublish.go",
       "internal/filepublish/filepublish_test.go",
       "internal/filepublish/open_flags_unix_test.go",
       "internal/filepublish/publication_symlink_linux.go",
       "internal/filepublish/publication_symlink_other.go"
     ],
-    "patchSHA256": "b6dd5fd3587bbcc4816ad2b214414d08a36cc7149b0a87f6c5fd955981c69deb"
+    "patchSHA256": "b0fb0d7d84bd256789ef375068b1a08953961cab58c9f68f5a751749a48badc6"
   },
   "previousS2NativeAndComparison": {
     "run": 46465780942,
@@ -273,5 +275,40 @@
     "mainFallback": 11,
     "saveReplacementControlFailed": true,
     "scope": "Archived previous stage and benchmark protocol. No approval transfers to S3."
+  },
+  "coverageCoordinateCorrection": {
+    "run": 46477983576,
+    "head": "729f1328df2d71f52a7f866e612cc5221e687e6a",
+    "candidateTree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
+    "oldProjectedBlock": "github.com/light-speak/luxo/internal/filepublish/filepublish.go:210.4,211.1",
+    "actualBlock": "github.com/light-speak/luxo/internal/filepublish/filepublish.go:210.4,210.20",
+    "sameStatement": "return path, nil",
+    "oldBlockCountRetained": true,
+    "windowsStillRequiresRootedOpenError": "github.com/light-speak/luxo/internal/filepublish/filepublish.go:34.3,35.1",
+    "authenticatedPlatforms": {
+      "linux-amd64": {
+        "artifact": 15405588830,
+        "actualEquivalentStatementHits": 7,
+        "independentRootedOpenErrorHits": 1
+      },
+      "linux-arm64": {
+        "artifact": 15405578964,
+        "actualEquivalentStatementHits": 7,
+        "independentRootedOpenErrorHits": 1
+      },
+      "windows-amd64": {
+        "artifact": 15404894486,
+        "actualEquivalentStatementHits": 1,
+        "independentRootedOpenErrorHits": 0
+      }
+    }
+  },
+  "windowsRootedWriteDeniedRegression": {
+    "sourceTree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+    "previousSourceTree": "94a1c44419a7ac5362ab9d1fceb00481e51a29d4",
+    "onlyProductPathChanged": "internal/filepublish/access_windows_test.go",
+    "requiredTest": "TestWindowsReplaceRejectsExistingFileThatDeniesWrite",
+    "liveWindowsDACL": true,
+    "pendingNativeExecution": true
   }
 }
