@@ -36,7 +36,7 @@ api readAlpha(id: Int): Int {
 		if !strings.Contains(source, peer+" = rpc.NewNamedClient(") || !strings.Contains(source, ".NewRemoteLoaders(") {
 			t.Errorf("%s lost its remote loader", sample.module)
 		}
-		if !strings.Contains(source, "gw.ServeWithReadiness(Version, rpcServer.CheckReady, app.DB.CheckReady)") || strings.Contains(source, peer+".CheckReady") {
+		if !strings.Contains(source, "gw.ServeWithReadiness(Version, rpcServer.CheckReady, app.DB.CheckReady)") || strings.Contains(source, rpcReadinessImport) {
 			t.Errorf("%s readiness must check its own RPC and DB", sample.module)
 		}
 	}
@@ -53,10 +53,12 @@ func assertGeneratedCombinedReadiness(t *testing.T, result *semantic.Result) {
 	source := string(combined)
 	if !strings.Contains(source, "\t\terr = gw.ServeWithReadiness(Version, rpcServer.CheckReady, db.CheckReady)") ||
 		!strings.Contains(source, "gw.ServeWithReadiness(Version, db.CheckReady)") ||
-		strings.Contains(source, "].CheckReady") {
+		strings.Contains(source, rpcReadinessImport) {
 		t.Error("combined entry must retain local checks in both deployment modes")
 	}
 }
+
+const rpcReadinessImport = "github.com/light-speak/luxo/pkg/lux/rpc/readiness"
 
 func assertGeneratedGatewayReadiness(t *testing.T, result *semantic.Result) {
 	t.Helper()
@@ -64,11 +66,11 @@ func assertGeneratedGatewayReadiness(t *testing.T, result *semantic.Result) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(gateway), "gw.ServeWithReadiness(Version,") {
+	if !strings.Contains(string(gateway), "gw.ServeWithReadiness(Version,") || !strings.Contains(string(gateway), rpcReadinessImport) {
 		t.Fatal("gateway did not expose readiness")
 	}
 	for _, module := range []string{"alpha", "beta"} {
-		if strings.Count(string(gateway), "rpcClients[\""+module+"\"].CheckReady") != 1 {
+		if strings.Count(string(gateway), "readiness.ClientProbe(rpcClients[\""+module+"\"])") != 1 {
 			t.Errorf("gateway must probe %s once", module)
 		}
 	}

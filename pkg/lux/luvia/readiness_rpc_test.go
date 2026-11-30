@@ -10,6 +10,7 @@ import (
 
 	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/rpc"
+	"github.com/light-speak/luxo/pkg/lux/rpc/readiness"
 )
 
 func TestGatewayReadinessWithRPCUpstreamRecovery(t *testing.T) {
@@ -24,7 +25,7 @@ func TestGatewayReadinessWithRPCUpstreamRecovery(t *testing.T) {
 	t.Cleanup(secondaryClient.Close)
 
 	module := buildTestReadinessMux(t, primaryServer.CheckReady)
-	gateway := buildTestReadinessMux(t, primaryClient.CheckReady, secondaryClient.CheckReady)
+	gateway := buildTestReadinessMux(t, readiness.ClientProbe(primaryClient), readiness.ClientProbe(secondaryClient))
 
 	// The second socket accepts TCP connections, but nobody speaks LRPC yet.
 	awaitReadinessStatus(t, module, http.StatusOK)

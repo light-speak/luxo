@@ -1,4 +1,6 @@
-package rpc
+//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+
+package idleprobe
 
 import (
 	"testing"
@@ -6,7 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestAIXIdleSocketProbe(t *testing.T) {
+func TestIdleSocketProbe(t *testing.T) {
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -14,7 +16,7 @@ func TestAIXIdleSocketProbe(t *testing.T) {
 	defer unix.Close(pair[0])
 	defer unix.Close(pair[1])
 
-	if !idleSocketHasNoEvent(uintptr(pair[0])) {
+	if !SocketIdle(uintptr(pair[0])) {
 		t.Fatal("healthy blocking socket was not reusable")
 	}
 	if err := unix.SetNonblock(pair[0], true); err != nil {
@@ -23,7 +25,7 @@ func TestAIXIdleSocketProbe(t *testing.T) {
 	if n, err := unix.Write(pair[1], []byte{'x'}); n != 1 || err != nil {
 		t.Fatalf("want one pending byte, wrote %d: %v", n, err)
 	}
-	if idleSocketHasNoEvent(uintptr(pair[0])) {
+	if SocketIdle(uintptr(pair[0])) {
 		t.Fatal("socket with unsolicited data was reusable")
 	}
 	var data [1]byte
@@ -33,7 +35,7 @@ func TestAIXIdleSocketProbe(t *testing.T) {
 	if err := unix.Shutdown(pair[1], unix.SHUT_WR); err != nil {
 		t.Fatal(err)
 	}
-	if idleSocketHasNoEvent(uintptr(pair[0])) {
+	if SocketIdle(uintptr(pair[0])) {
 		t.Fatal("socket after peer write shutdown was reusable")
 	}
 }

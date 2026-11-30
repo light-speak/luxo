@@ -14,6 +14,7 @@ import (
 	"time"
 
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+	"github.com/light-speak/luxo/pkg/lux/rpc/internal/idleprobe"
 )
 
 func boundedTestPool(t *testing.T) *Pool {
@@ -136,7 +137,7 @@ func TestPoolReadinessWaitUsesCallerDeadline(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		if err := p.checkReady(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		if err := p.checkReady(ctx, idleprobe.SocketIdle); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("readiness wait returned %v", err)
 		}
 		if elapsed := time.Since(start); elapsed != 10*time.Millisecond {

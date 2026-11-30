@@ -5,11 +5,13 @@ import (
 	"syscall"
 	"testing"
 	"testing/synctest"
+
+	"github.com/light-speak/luxo/pkg/lux/rpc/internal/idleprobe"
 )
 
 func TestReadinessPruneKeepsOpaqueConnection(t *testing.T) {
 	p := boundedTestPool(t)
-	if p.pruneIdleSockets() || len(p.conns) != 1 || p.open.Load() != 1 {
+	if p.pruneIdleSockets(idleprobe.SocketIdle) || len(p.conns) != 1 || p.open.Load() != 1 {
 		t.Fatalf("opaque connection changed: idle=%d open=%d", len(p.conns), p.open.Load())
 	}
 }
@@ -22,7 +24,7 @@ func TestReadinessPruneSkipsConnectionAlreadyClosed(t *testing.T) {
 	}
 	p.Put(conn)
 	conn.Close()
-	if p.pruneIdleSockets() || len(p.conns) != 0 || p.open.Load() != 0 {
+	if p.pruneIdleSockets(idleprobe.SocketIdle) || len(p.conns) != 0 || p.open.Load() != 0 {
 		t.Fatalf("closed queue entry changed ownership: idle=%d open=%d", len(p.conns), p.open.Load())
 	}
 }
@@ -31,7 +33,7 @@ func TestReadinessPruneDropsSocketWithoutDescriptor(t *testing.T) {
 	p := NewPool("unused", 1)
 	t.Cleanup(p.Close)
 	p.Put(new(net.TCPConn))
-	if !p.pruneIdleSockets() || len(p.conns) != 0 || p.open.Load() != 0 {
+	if !p.pruneIdleSockets(idleprobe.SocketIdle) || len(p.conns) != 0 || p.open.Load() != 0 {
 		t.Fatalf("invalid socket was retained: idle=%d open=%d", len(p.conns), p.open.Load())
 	}
 }
@@ -50,7 +52,7 @@ func TestReadinessPruneWhileOtherRequestBorrowsIdle(t *testing.T) {
 		p.Put(second)
 
 		drained := make(chan bool, 1)
-		go func() { drained <- p.pruneIdleSockets() }()
+		go func() { drained <- p.pruneIdleSockets(idleprobe.SocketIdle) }()
 		<-first.started
 		borrowed, err := p.Get()
 		close(first.release)

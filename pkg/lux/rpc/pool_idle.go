@@ -7,12 +7,12 @@ import (
 
 // Take each entry from the FIFO before inspecting it so no request uses a socket
 // during its check. Healthy sockets go to the tail, after the original entries.
-func (p *Pool) pruneIdleSockets() bool {
+func (p *Pool) pruneIdleSockets(socketIdle func(uintptr) bool) bool {
 	idle := len(p.conns)
 	if idle == 0 {
 		return false
 	}
-	var probe idleSocketProbe
+	probe := idleSocketProbe{socketIdle: socketIdle}
 	observe := probe.observe
 	discarded := false
 	for range idle {
@@ -35,9 +35,12 @@ func (p *Pool) pruneIdleSockets() bool {
 	return discarded
 }
 
-type idleSocketProbe bool
+type idleSocketProbe struct {
+	socketIdle func(uintptr) bool
+	result     bool
+}
 
-func (p *idleSocketProbe) observe(fd uintptr) { *p = idleSocketProbe(idleSocketHasNoEvent(fd)) }
+func (p *idleSocketProbe) observe(fd uintptr) { p.result = p.socketIdle(fd) }
 
 func (p *idleSocketProbe) reusable(conn net.Conn, observe func(uintptr)) bool {
 	socket, ok := conn.(syscall.Conn)
@@ -49,6 +52,6 @@ func (p *idleSocketProbe) reusable(conn net.Conn, observe func(uintptr)) bool {
 	if err != nil {
 		return false
 	}
-	*p = false
-	return raw.Control(observe) == nil && bool(*p)
+	p.result = false
+	return raw.Control(observe) == nil && p.result
 }

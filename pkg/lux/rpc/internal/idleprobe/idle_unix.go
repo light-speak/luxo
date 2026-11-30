@@ -1,10 +1,10 @@
 //go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
 
-package rpc
+package idleprobe
 
 import "golang.org/x/sys/unix"
 
-func idleSocketHasNoEvent(fd uintptr) bool {
+func SocketIdle(fd uintptr) bool {
 	var pending [1]byte
 	_, _, err := unix.Recvfrom(int(fd), pending[:], unix.MSG_DONTWAIT|unix.MSG_PEEK)
 	// An idle RPC socket has no pending bytes. EOF, unsolicited bytes, and

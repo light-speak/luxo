@@ -1308,6 +1308,7 @@ func TestGeneratedEntriesRegisterStreams(t *testing.T) {
 	if !strings.Contains(gateway, "alert_luxo.RegisterStreams(gw.Router, eventBus, nil)") {
 		t.Fatalf("gateway entry does not register streams:\n%s", gateway)
 	}
+	assertNoUnaryGatewayProxy(t, gateway)
 	for name, source := range map[string]string{"embedded": embedded, "module": module, "gateway": gateway} {
 		if strings.Contains(source, "alert_luxo.RegisterHandlers(") {
 			t.Errorf("%s references unary handlers in a stream-only module", name)
@@ -1371,6 +1372,7 @@ func TestGeneratedEntriesBridgeNativeStreamsThroughRPC(t *testing.T) {
 	if strings.Contains(gateway, "case <-subscription.Errors():") {
 		t.Fatal("terminal errors must not skip buffered stream messages")
 	}
+	assertNoUnaryGatewayProxy(t, gateway)
 	if strings.Count(gateway, "rpc.LoadGatewayClients(") != 1 ||
 		strings.Contains(gateway, "env.Load(") || strings.Contains(gateway, `"errors"`) ||
 		strings.Contains(gateway, "rpc.NewNamedClient") || strings.Contains(gateway, "_SERVICE_ADDR") {
@@ -1412,6 +1414,22 @@ func TestGenerateGatewayEntryNoCrudModel(t *testing.T) {
 	// Should not have CRUD routes
 	if strings.Contains(src, `"getUser"`) {
 		t.Errorf("non-crud model should not have routes:\n%s", src)
+	}
+	if !strings.Contains(src, `readiness.ClientProbe(rpcClients["user"])`) {
+		t.Fatal("a routeless gateway must still check its upstream")
+	}
+	assertNoUnaryGatewayProxy(t, src)
+}
+
+func assertNoUnaryGatewayProxy(t *testing.T, source string) {
+	t.Helper()
+	for _, unused := range []string{
+		"routing := ", "func proxyHandler(", "func proxyResolve(",
+		`"bytes"`, `"sync"`, `"github.com/light-speak/luxo/pkg/lux/codec"`, `"github.com/light-speak/luxo/pkg/lux/schema"`,
+	} {
+		if strings.Contains(source, unused) {
+			t.Errorf("gateway generated unused unary routing code %q", unused)
+		}
 	}
 }
 

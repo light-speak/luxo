@@ -1,4 +1,4 @@
-package rpc
+package idleprobe
 
 import (
 	"unsafe"
@@ -8,7 +8,7 @@ import (
 
 var idleWSAPoll = windows.NewLazySystemDLL("ws2_32.dll").NewProc("WSAPoll")
 
-func idleSocketHasNoEvent(fd uintptr) bool {
+func SocketIdle(fd uintptr) bool {
 	// WSAPOLLFD uses a pointer-sized SOCKET and two SHORT fields.
 	poll := struct {
 		fd      uintptr

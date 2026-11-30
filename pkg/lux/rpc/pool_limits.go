@@ -199,7 +199,7 @@ func (p *Pool) wait(ctx context.Context) (net.Conn, error) {
 	}
 }
 
-func (p *Pool) checkReady(ctx context.Context) error {
+func (p *Pool) checkReady(ctx context.Context, socketIdle func(uintptr) bool) error {
 	if err := p.readinessContextErr(ctx); err != nil {
 		return err
 	}
@@ -232,7 +232,7 @@ func (p *Pool) checkReady(ctx context.Context) error {
 		conn.Close()
 		return err
 	}
-	discarded := p.pruneIdleSockets()
+	discarded := p.pruneIdleSockets(socketIdle)
 	if replace || discarded {
 		p.Put(conn)
 	} else {
