@@ -48,7 +48,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Pair current main and the F5 draft with the direct column candidate
+        name: Pair current main and the F2 draft with the F5 integer scan
         id: stock_pairs
         timeout-minutes: 48
         env:

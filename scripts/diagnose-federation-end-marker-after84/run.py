@@ -1,3 +1,5 @@
+"""Qualify F5 integer column skipping against current main and F2."""
+
 from collections import Counter
 from hashlib import sha256
 from itertools import product
