@@ -1,4 +1,4 @@
-name: Qualify exact compact Federation pagination boundaries
+name: Qualify exact Federation framing and bounded integer scanning
 
 on:
   push:
@@ -17,12 +17,17 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: 87238ca1a0db848bd412158eec3b24df0de36f8f
-            patch: 2f1b1739ab4ca6bb09b334bd4b896ad796e3d594babf33183343b762b30d9329
-            packages: ./pkg/lux/luvia ./pkg/codegen
-            race_packages: ./pkg/lux/luvia
+            tree: f02ca892a40264d77cc1efd7caa52af3241b1856
+            patch: 97892c6b9eea64850c30c32f41e7c70392c704329bbe362bd78514a69327c734
+            packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
+            race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
             regressions: >-
+              pkg/lux/codec:TestSkipColumnIntExactBoundaries
+              pkg/lux/codec:TestSkipColumnIntShortRunBeforeWideValue
+              pkg/lux/codec:TestSkipColumnIntOverflowAndOverlong
+              pkg/lux/codec:TestSkipColumnIntWidthTransitions
+              pkg/lux/codec:FuzzSkipColumnIntExactBoundaries
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/zero
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/one_byte
@@ -77,7 +82,7 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 4f3608898958e703fe31d5ba9177a757c9d9020d
+      DIAGNOSTIC_PARENT: cae28e1325a225eaf2e408c61f5467a4ec4843b6
       PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
@@ -280,6 +285,15 @@ jobs:
             > "$GO_QUALITY_EVIDENCE/federation-fuzz-tests.jsonl"
           jq -e -s 'any(.[]; .Action == "pass" and .Package == "github.com/light-speak/luxo/pkg/lux/luvia" and .Test == "FuzzPrimaryKeysCompleteParent")' \
             "$GO_QUALITY_EVIDENCE/federation-fuzz-tests.jsonl" >/dev/null
+
+      - name: Run the integer column framing fuzz target
+        run: |
+          set -euo pipefail
+          go test -json -count=1 -timeout=2m -run '^$' \
+            -fuzz '^FuzzSkipColumnIntExactBoundaries$' -fuzztime=3s -parallel=2 ./pkg/lux/codec \
+            > "$GO_QUALITY_EVIDENCE/codec-int-fuzz-tests.jsonl"
+          jq -e -s 'any(.[]; .Action == "pass" and .Package == "github.com/light-speak/luxo/pkg/lux/codec" and .Test == "FuzzSkipColumnIntExactBoundaries")' \
+            "$GO_QUALITY_EVIDENCE/codec-int-fuzz-tests.jsonl" >/dev/null
 
       - name: Vet
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
