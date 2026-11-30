@@ -13,7 +13,9 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BRANCH = "refs/heads/diagnostics/atomic-save-s4c"
+BRANCH = "refs/heads/diagnostics/atomic-save-s4c-windows"
+WINDOWS_WORKFLOW = ".github/workflows/diagnose-atomic-save-s4c-windows.yml"
+PUBLISHED_S4C = "a8fba72bc5fd5247b8dd4880e9396e66234e0c57"
 WORKFLOW = ".github/workflows/diagnose-atomic-save-s4c.yml"
 CARRIER_HISTORY = (
     "ff158ba7df32515d8b26605284ae0866a9c1c880",
@@ -22,7 +24,7 @@ CARRIER_HISTORY = (
     "2efb3cb86f4fe317df7bcccf6402ecdd7ae1ab31",
 )
 BINDING = "s4c-binding.json"
-BINDING_SHA = "69e25cf54c9f6627ca70625eafe3a42ea4aeeb00f95ef9bd2b6beb32ca272bd7"
+BINDING_SHA = "dcef8b9bdbd723bfed256df8d28e40716d8911c237f225005dec739209824786"
 FLOOR = "s4c-native-coverage.json.gz"
 OUT = ROOT / ".tmp/atomic-save-linux-cost-evidence"
 
@@ -36,23 +38,33 @@ def git(*args):
     return subprocess.check_output(("git", "--no-replace-objects", *args), cwd=ROOT)
 
 
+def original_paths(root, here):
+    original_additions = {WORKFLOW, *((here / name).relative_to(root).as_posix() for name in (
+        BINDING, FLOOR, "s4c-platform-link.patch.gz", "s4c-qualify.py"))}
+    return {"A\t" + item for item in original_additions} | {"M\t" + (here / "verify-native.py").relative_to(root).as_posix()}
+
+
 def verified_binding():
     context = ("RUNNER_ENVIRONMENT", "GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "GITHUB_REF")
     require(tuple(os.environ.get(key) for key in context) ==
             ("github-hosted", "push", "light-speak/luxo", BRANCH), "wrong hosted workflow")
-    ancestry = ("HEAD", "HEAD^", "HEAD^^", "HEAD^^^", "HEAD^^^^")
-    require(git("rev-parse", *ancestry).decode().splitlines() == [os.environ["GITHUB_SHA"], *CARRIER_HISTORY],
-            "wrong workflow revision or carrier chain")
-    added = {WORKFLOW, *(str((HERE / name).relative_to(ROOT)) for name in (
-        BINDING, FLOOR, "s4c-platform-link.patch.gz", "s4c-qualify.py"))}
-    allowed = {"A\t" + item for item in added} | {"M\t" + str((HERE / "verify-native.py").relative_to(ROOT))}
-    require(set(git("diff", "--no-renames", "--name-status", CARRIER_HISTORY[0], "HEAD").decode().splitlines())
-            == allowed, "carrier protocol, fixture or unrelated path changed")
+    ancestry = ("HEAD", "HEAD^", "HEAD^^", "HEAD^^^", "HEAD^^^^", "HEAD^^^^^")
+    require(git("rev-parse", *ancestry).decode().splitlines() ==
+            [os.environ["GITHUB_SHA"], PUBLISHED_S4C, *CARRIER_HISTORY], "wrong workflow revision or carrier chain")
+    names = "--no-renames", "--name-status"
+    require(set(git("diff", *names, CARRIER_HISTORY[0], PUBLISHED_S4C).decode().splitlines())
+            == original_paths(ROOT, HERE), "original S4c carrier protocol, fixture or path changed")
+    script, binding_path = ((HERE / name).relative_to(ROOT).as_posix() for name in ("s4c-qualify.py", BINDING))
+    retry_paths = {"A\t" + WINDOWS_WORKFLOW, "M\t" + script, "M\t" + binding_path}
+    require(set(git("diff", *names, PUBLISHED_S4C, "HEAD").decode().splitlines()) == retry_paths,
+            "Windows replay changed its native driver, payload, floor or unrelated path")
     git("diff", "--exit-code", "HEAD", "--")
     raw = (HERE / BINDING).read_bytes()
     require(sha256(raw).hexdigest() == BINDING_SHA, "wrong S4c binding")
     binding = json.loads(raw)
-    require(binding["diagnosticParent"] == CARRIER_HISTORY[0], "wrong binding parent")
+    previous = json.loads(git("show", f"{PUBLISHED_S4C}:{binding_path}"))
+    require(previous["diagnosticParent"] == CARRIER_HISTORY[0] and
+            binding == {**previous, "diagnosticParent": PUBLISHED_S4C}, "Windows replay altered the exact S4c binding")
     for name, expected in binding["carrierInputsSHA256"].items():
         data = (ROOT / name).read_bytes()
         require(data == git("show", f"{CARRIER_HISTORY[0]}:{name}") and sha256(data).hexdigest() == expected,
