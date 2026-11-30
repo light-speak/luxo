@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -174,6 +176,49 @@ func TestParseBase64Array(t *testing.T) {
 	for _, raw := range []string{"[", "[null]", `[[1]]`, `["AQI=","AQI="]`, `["AQI=","@@@"]`, `["AQI=","\uD800"]`} {
 		if values, err := ParseBase64Array([]byte(raw), 1); err == nil || values != nil {
 			t.Errorf("accepted invalid base64 array: %s / %x", raw, values)
+		}
+	}
+}
+
+func TestParseBase64ArrayTokenBoundaries(t *testing.T) {
+	input := []byte(" \r\n[\t\"AQI=\" , \"A\\r\\nQI=\" , \"\\u0041QI=\" , \"AB==\" , \"\"\n]  ")
+	values, err := ParseBase64Array(input, 5)
+	clear(input)
+	if err != nil || len(values) != 5 {
+		t.Fatalf("array with whitespace and escaped tokens: %v, %v", values, err)
+	}
+	for i, text := range []string{"AQI=", "A\r\nQI=", "AQI=", "AB==", ""} {
+		want, err := base64.StdEncoding.DecodeString(text)
+		got := values[i]
+		if err != nil || got == nil || !bytes.Equal(got, want) || cap(got) != base64.StdEncoding.DecodedLen(len(text)) {
+			t.Fatalf("item %d: decoded %x with capacity %d, want %x, error %v", i, got, cap(got), want, err)
+		}
+	}
+	spare := append(values[0], 0xff)
+	spare[0] = 0xff
+	if !bytes.Equal(values[1], []byte{1, 2}) || !bytes.Equal(values[2], []byte{1, 2}) {
+		t.Fatal("array items share writable storage")
+	}
+}
+
+func TestParseBase64ArrayTokenErrors(t *testing.T) {
+	for _, test := range []struct {
+		raw   string
+		limit int
+		want  error
+	}{
+		{`[null]`, 1, errExpectedBase64},
+		{`["AQI=", "AA?="]`, 2, base64.CorruptInputError(2)},
+		{`["AQI=", "AA?="]`, 1, errArrayLimit},
+		{`["AQI=", "\uD800"]`, 1, nil},
+		{"[\"A\nQI=\"]", 1, nil},
+		{`["AQI="] true`, 1, errTrailingArray},
+	} {
+		values, err := ParseBase64Array([]byte(test.raw), test.limit)
+		var syntax *jsontext.SyntacticError
+		if values != nil || err == nil || test.want != nil && err != test.want ||
+			test.want == nil && !errors.As(err, &syntax) {
+			t.Errorf("%q, limit %d: got %x / %v, want %v", test.raw, test.limit, values, err, test.want)
 		}
 	}
 }

@@ -116,9 +116,11 @@ func ParseBase64Array(raw []byte, limit int) ([][]byte, error) {
 	})
 }
 
-// validated is true only for a complete value from the strict array reader.
+// The strict array reader supplies a validated token without boundary whitespace.
 func parseBase64(raw []byte, validated bool) ([]byte, error) {
-	raw = bytes.Trim(raw, " \t\r\n")
+	if !validated {
+		raw = bytes.Trim(raw, " \t\r\n")
+	}
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return nil, errExpectedBase64
 	}
