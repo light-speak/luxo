@@ -1,4 +1,4 @@
-name: Qualify exact Federation framing and one-pass integer scanning
+name: Qualify exact Federation framing and direct column copying
 
 on:
   push:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: 173b20fb5348b68e241aff989e51195df9675938
-            patch: 99f257f7370da00c2617bebd25894539775ef0ca1dfde4f8de40800169d849e3
+            tree: c26d2f1f48c97de1dd657a36cd8d5ed6ce285d2d
+            patch: aa7a0ebbf1c54673c97fe6ad77b10be689ad979856605a4d7b9a33931a94a73d
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
@@ -37,6 +37,11 @@ jobs:
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/last_one-byte_ID
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/first_two-byte_ID
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/empty_blob
+              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs
+              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/zero
+              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/one_byte
+              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/two_bytes
+              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/full_width
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/canonical
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/two_bytes
@@ -85,12 +90,12 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 55efa35a97bf1319d056fe8266100415e694d1c8
-      PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
-      BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
-      BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
-      BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
-      PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      DIAGNOSTIC_PARENT: 717f261417af7ac771c2f28064068d1510f232f3
+      PRODUCT_BASE: 223bc3e108c5ae6127e9314a1f0190f22794589e
+      BASE_TREE: 9d270f009cf9ea7b99b09185afd5075aa2587d87
+      BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
+      BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
+      PRODUCT_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
