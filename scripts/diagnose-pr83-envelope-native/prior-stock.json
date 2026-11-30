@@ -1,0 +1,131 @@
+{
+  "original": {
+    "artifact": 15332072546,
+    "attempt": 1,
+    "batch": "pkg/lux/api\tapi-non-identity\t^BenchmarkWSJSONEnvelopeUnicode$/^ascii1024$/^before$",
+    "digest": "sha256:0bba8711ba1211b14af7d1fa23c9eed0d94b550aef69a9b4df02011b05631104",
+    "gate": "confirmed performance regression: github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2 sec/op +7.37% (base=2.543e-06 head=2.7305000000000004e-06 delta=+1.8750000000000032e-07); confirmation github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2 sec/op +5.79% (base=2.5295e-06 head=2.6760000000000003e-06 delta=+1.465000000000002e-07)",
+    "run": 46313958809
+  },
+  "previous": {
+    "artifact": 15347990097,
+    "attempt": 1,
+    "digest": "sha256:4197461f66a56fb3b65ea54b54bbaae12aa4270e61dff45857f8b9f7a6177a45",
+    "run": 46352703583,
+    "source": {
+      "A": {
+        "sha": "645a7e50ba3f7333352d56925ab44aa6e78d349e",
+        "tree": "a19a07dec0b57e1477a34b49971bda58ec4218e7"
+      },
+      "C": {
+        "sha": "4ef1b1a267ab24b35c1e97cdf752756c3ca14196",
+        "tree": "26d5521c37abae126dcd4c0d7b51684055275dc3"
+      },
+      "H": {
+        "sha": "4ef1b1a267ab24b35c1e97cdf752756c3ca14196",
+        "tree": "81f806f21c98c989475de115056dac2042ef751e"
+      }
+    },
+    "witnesses": [
+      {
+        "artifact": 15346778534,
+        "broadConfirmed": {
+          "AC": [
+            {
+              "leaf": "github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2",
+              "metric": "sec/op"
+            }
+          ],
+          "AH": [
+            {
+              "leaf": "github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2",
+              "metric": "sec/op"
+            }
+          ],
+          "HC": []
+        },
+        "digest": "sha256:0239c5fafe408e3e94755874fdc38c64c8c8d0d02b92996f77cd36d03c8239a8",
+        "isolatedConfirmed": {
+          "AC": [],
+          "AH": [],
+          "HC": []
+        },
+        "route": {
+          "attempt": "1",
+          "boot": "2acaa914-6401-4b89-83dc-f3bb3cf63021",
+          "cpu": "Intel(R) Xeon(R) 6975P-C",
+          "head": "4a7cdb06328d9165bb1560fb552dcc90c2f8faa8",
+          "matched": true,
+          "run": "46352703583",
+          "slot": 2
+        }
+      },
+      {
+        "artifact": 15346904009,
+        "broadConfirmed": {
+          "AC": [
+            {
+              "leaf": "github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2",
+              "metric": "sec/op"
+            }
+          ],
+          "AH": [
+            {
+              "leaf": "github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2",
+              "metric": "sec/op"
+            }
+          ],
+          "HC": []
+        },
+        "digest": "sha256:5b4034e71157fb9975efdef6860c83e63fc8488cc4b44bbc0ac6a501cad95849",
+        "isolatedConfirmed": {
+          "AC": [],
+          "AH": [],
+          "HC": []
+        },
+        "route": {
+          "attempt": "1",
+          "boot": "96f76df0-ed06-4b22-b6f7-202ee2fc3ba8",
+          "cpu": "Intel(R) Xeon(R) 6975P-C",
+          "head": "4a7cdb06328d9165bb1560fb552dcc90c2f8faa8",
+          "matched": true,
+          "run": "46352703583",
+          "slot": 3
+        }
+      },
+      {
+        "artifact": 15346604029,
+        "broadConfirmed": {
+          "AC": [
+            {
+              "leaf": "github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2",
+              "metric": "sec/op"
+            }
+          ],
+          "AH": [
+            {
+              "leaf": "github.com/light-speak/luxo/pkg/lux/api/WSJSONEnvelopeUnicode/ascii1024/before-2",
+              "metric": "sec/op"
+            }
+          ],
+          "HC": []
+        },
+        "digest": "sha256:c84befc5b3bed948d6e7bffc4a7df3da0745160162be7187ff9d6de8a6cc14f0",
+        "isolatedConfirmed": {
+          "AC": [],
+          "AH": [],
+          "HC": []
+        },
+        "route": {
+          "attempt": "1",
+          "boot": "2a2c98f6-1b78-4fb9-ae7d-7f67cdf35477",
+          "cpu": "Intel(R) Xeon(R) 6975P-C",
+          "head": "4a7cdb06328d9165bb1560fb552dcc90c2f8faa8",
+          "matched": true,
+          "run": "46352703583",
+          "slot": 5
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,111 @@
+name: Qualify the production WebSocket envelope profile on Intel 6975P-C
+
+on:
+  push:
+    branches: [diagnostics/pr83-envelope-profile-native]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-envelope-profile-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    name: Native envelope profile witness (${{ matrix.slot }})
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      SLOT: ${{ matrix.slot }}
+      GOTOOLCHAIN: local
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      CGO_ENABLED: '1'
+      GOFLAGS: ''
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 4a7cdb06328d9165bb1560fb552dcc90c2f8faa8
+          path: .tmp/pr83-envelope-profile-native/previous
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0bbbe20156af2fccc04f41e0b7401c06446bacc5
+          path: .tmp/pr83-envelope-profile-native/engine
+          sparse-checkout: scripts/diagnose-pr83-query-first
+          persist-credentials: false
+      - name: Match the original Intel runner
+        id: route
+        run: python3 -I -B scripts/diagnose-pr83-envelope-native/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr83-envelope-profile-native/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Compare all sixteen leaves across the exact A H and C trees
+        run: python3 -I -B scripts/diagnose-pr83-envelope-native/run.py
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr83-envelope-profile-native-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/pr83-envelope-profile-native-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-envelope-profile-native' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 4a7cdb06328d9165bb1560fb552dcc90c2f8faa8
+          path: .tmp/pr83-envelope-profile-native/previous
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0bbbe20156af2fccc04f41e0b7401c06446bacc5
+          path: .tmp/pr83-envelope-profile-native/engine
+          sparse-checkout: scripts/diagnose-pr83-query-first
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr83-envelope-profile-native/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Authenticate the paired evidence and require valid original-CPU results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr83-envelope-native/run.py --summarize
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr83-envelope-profile-native-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr83-envelope-profile-native-summary.json
+          if-no-files-found: warn
+          retention-days: 14
