@@ -364,12 +364,12 @@ def summarize(stock, pairing, runtime, case):
     write(OUT.with_name(NAME + '-summary.json'), {
         'event': event, 'official': old, 'candidate': CANDIDATE, 'stockWitnesses': MANIFEST['stockWitnesses'],
         'previousDiagnostics': MANIFEST['previousDiagnostics'],
-        'scope07Passed': bool(matched and not errors and not any(failed.values())),
+        f'scope{SCOPE}Passed': bool(matched and not errors and not any(failed.values())),
         'outsideScopeStillOpen': MANIFEST['outsideScopeStillOpen'], 'correctness': correctness,
         'routes': entries, 'errors': errors, 'failedCandidateOrSameSideGates': failed,
     })
     need(matched and not errors and not any(failed.values()),
-         'scope07 unavailable on the original CPU or a candidate or same-side gate failed')
+         f'scope{SCOPE} unavailable on the original CPU or a candidate or same-side gate failed')
 
 
 def main():
