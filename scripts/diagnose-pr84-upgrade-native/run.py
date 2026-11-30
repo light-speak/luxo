@@ -26,7 +26,7 @@ CANDIDATE = MANIFEST['candidate']
 SCOPE = MANIFEST['scope']
 HEAD = '65a63709f25dc0584fd2bb208c179aa27878257b'
 HEAD_TREE = 'a75b090f1454379212880947b11c2d2131735265'
-ORIGINAL_DIAGNOSTIC = 'd4bbf0c4404ce09fc62d7b99ae63c3a895f815db'
+PREVIOUS_DIAGNOSTIC = 'e017616da340a4b6398d4ab3d9a367d19149667b'
 BASE = '645a7e50ba3f7333352d56925ab44aa6e78d349e'
 CPU = 'Intel(R) Xeon(R) 6975P-C'
 REPO = 'light-speak/luxo'
@@ -41,7 +41,10 @@ TESTS = ('TestWebSocketUpgradeHeaderVariants', 'TestWebSocketRejectedHandshakeRe
          'TestWSUpgradeViaHTTP')
 VARIANTS = ('no_upgrade', 'h2c', 'short_token', 'wrong_equal_length', 'lowercase', 'mixed_case', 'uppercase',
             'spaces', 'protocol_list', 'repeated_headers', 'prefix', 'suffix', 'quoted', 'versioned',
-            'unicode_case', 'unicode_equal_byte_length', 'missing_connection', 'wrong_connection')
+            'unicode_case', 'unicode_equal_byte_length', 'missing_connection', 'wrong_connection',
+            'connection_suffix', 'connection_suffix_no_ows', 'connection_suffix_tab_ows', 'connection_suffix_folded',
+            'connection_repeated_suffix', 'connection_suffix_missing_comma', 'connection_suffix_extended',
+            'connection_suffix_quoted', 'connection_suffix_with_h2c')
 ERRORS = (BadZipFile, KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError)
 
 
@@ -69,12 +72,12 @@ def write(path, data):
 
 
 def verify_diagnostic_inputs(revision, parent):
-    need(parent == ORIGINAL_DIAGNOSTIC, 'wrong diagnostic repair parent')
+    need(parent == PREVIOUS_DIAGNOSTIC, 'wrong diagnostic follow-up parent')
     need(git('rev-parse', HEAD + '^{tree}').decode().strip() == HEAD_TREE, 'wrong PR product tree')
     changes = set(git('diff', '--no-renames', '--name-status', HEAD, revision).decode().splitlines())
     need(changes == {'A\t' + name for name in FILES}, 'wrong diagnostic input paths')
-    repair = set(git('diff', '--no-renames', '--name-status', ORIGINAL_DIAGNOSTIC, revision).decode().splitlines())
-    need(repair == {'M\t' + WORKFLOW, f'M\t{SCRIPTS}/run.py'}, 'unexpected change in the diagnostic repair')
+    repair = set(git('diff', '--no-renames', '--name-status', PREVIOUS_DIAGNOSTIC, revision).decode().splitlines())
+    need(repair == {'M\t' + name for name in FILES}, 'unexpected diagnostic follow-up changes')
     need(all((ROOT / name).read_bytes() == git('show', f'{revision}:{name}') for name in FILES),
          'diagnostic input bytes differ from the checked-out revision')
 
@@ -360,6 +363,7 @@ def summarize(stock, pairing, runtime, case):
     }
     write(OUT.with_name(NAME + '-summary.json'), {
         'event': event, 'official': old, 'candidate': CANDIDATE, 'stockWitnesses': MANIFEST['stockWitnesses'],
+        'previousDiagnostics': MANIFEST['previousDiagnostics'],
         'scope07Passed': bool(matched and not errors and not any(failed.values())),
         'outsideScopeStillOpen': MANIFEST['outsideScopeStillOpen'], 'correctness': correctness,
         'routes': entries, 'errors': errors, 'failedCandidateOrSameSideGates': failed,

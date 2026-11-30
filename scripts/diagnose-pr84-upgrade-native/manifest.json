@@ -1,9 +1,12 @@
 {
   "scope": "07",
   "candidate": {
-    "tree": "e84731a1c4e7f0e14ba96a1ac43c9732f17ce59d",
-    "patchSHA256": "2965f2ea4e690a0219f8912ee5daf45c0bcfc677558f6a271ed59f287e1713be",
-    "paths": ["pkg/lux/api/websocket.go", "pkg/lux/api/websocket_upgrade_test.go"]
+    "tree": "1fa509d8da93bd3503b5b6d882a91b74f91787ed",
+    "patchSHA256": "ecbec395b0e3e64cca7bd4765cbaadacdc12dfffcbf3e354fdb4bc17ac3f4d92",
+    "paths": [
+      "pkg/lux/api/websocket.go",
+      "pkg/lux/api/websocket_upgrade_test.go"
+    ]
   },
   "stockWitnesses": {
     "run": 46349526189,
@@ -26,6 +29,28 @@
       "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
       "artifact": 15345998109,
       "sha256": "36bde4386fc9cee80f73f39c09f6cc95b17e91e6a3e02f935b99f1cdf6738407"
+    }
+  },
+  "previousDiagnostics": {
+    "activationFailure": {
+      "attempt": 1,
+      "diagnostic": "d4bbf0c4404ce09fc62d7b99ae63c3a895f815db",
+      "run": 46352704045,
+      "samplesCollected": false
+    },
+    "previousCandidate": {
+      "event": {
+        "attempt": 1,
+        "diagnostic": "e017616da340a4b6398d4ab3d9a367d19149667b",
+        "run": 46353299613
+      },
+      "tree": "e84731a1c4e7f0e14ba96a1ac43c9732f17ce59d",
+      "summaryArtifact": 15348265493,
+      "summaryDigest": "sha256:7d6ea86b2c17d9a3c665c466d470da308f7ec1fbf041f604eaf859716fad5f68",
+      "remainingConfirmed": [
+        "BenchmarkWebSocketUpgradeDetection/lowercase/current-2"
+      ],
+      "scope07Passed": false
     }
   }
 }
