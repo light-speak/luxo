@@ -1,0 +1,188 @@
+{
+  "base": {
+    "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
+    "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+    "compileProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+    "lockfiles": {
+      "go.mod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+      "go.sum": "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+    }
+  },
+  "candidate": {
+    "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+    "paths": [
+      "pkg/lux/api/stream_prepare.go",
+      "pkg/lux/api/stream_prepare_test.go",
+      "pkg/lux/api/websocket_subscriptions_test.go",
+      "pkg/lux/rpc/stream_termination_test.go"
+    ],
+    "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e",
+    "compressedSHA256": "3317def6fe64d2f98763223abbeffe1228b9d439be31da1c646fbdad4d329fcc"
+  },
+  "fixtureBlobs": {
+    "pkg/lux/api/stream_prepare_bench_test.go": "dbf3cc14ad35c56dbcf60c8356545de8f21b630e",
+    "pkg/lux/api/stream_bench_test.go": "37d2e416705f0577302f0c5ffce032c40f8db08d",
+    "pkg/lux/rpc/stream_termination_bench_test.go": "57b8d4b48ebd7c412f4e29ad2d386221519a16cc"
+  },
+  "cases": {
+    "release": {
+      "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+      "package": "pkg/lux/api",
+      "profile": "api-stream-source-release",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaves": [
+        "BenchmarkStreamSourceReleaseRecovery/1/After-2",
+        "BenchmarkStreamSourceReleaseRecovery/1/Before-2",
+        "BenchmarkStreamSourceReleaseRecovery/64/After-2",
+        "BenchmarkStreamSourceReleaseRecovery/64/Before-2"
+      ],
+      "callbackIsolationLeaves": [
+        "BenchmarkStreamSourceReleaseRecovery/1/After-2",
+        "BenchmarkStreamSourceReleaseRecovery/64/After-2"
+      ],
+      "hot": "BenchmarkStreamSourceReleaseRecovery|releaseStreamSource",
+      "quality": {
+        "pkg/lux/api": [
+          "TestForwardedReleasePanicIsIsolatedAtEveryExit",
+          "TestInternalStreamReleaseCanReenterClose",
+          "TestForwardedStreamACKAndCapacityCleanup",
+          "TestWSSubscriptionACKFailureCleansRegistration"
+        ]
+      },
+      "candidateTests": [
+        "TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit",
+        "TestConnectionSubscriptionsConcurrentCloseAndWriterExit"
+      ],
+      "cold": {
+        "name": "BenchmarkStreamSourceReleaseRecovery/1/After",
+        "selector": "^BenchmarkStreamSourceReleaseRecovery$/^1$/^After$"
+      }
+    },
+    "preparation": {
+      "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaves": [
+        "BenchmarkInternalStreamClose/CanceledStart-2",
+        "BenchmarkInternalStreamClose/Closed-2",
+        "BenchmarkInternalStreamClose/Forwarded-2",
+        "BenchmarkInternalStreamClose/Prepared-2",
+        "BenchmarkPreparedStreamLifecycle/Binary-2",
+        "BenchmarkPreparedStreamLifecycle/JSON-2",
+        "BenchmarkStreamIdentityRecovery/Forwarded/After-2",
+        "BenchmarkStreamIdentityRecovery/Forwarded/Before-2",
+        "BenchmarkStreamIdentityRecovery/Identity/After-2",
+        "BenchmarkStreamIdentityRecovery/Identity/Before-2",
+        "BenchmarkStreamIdentityRecovery/NoIdentity/After-2",
+        "BenchmarkStreamIdentityRecovery/NoIdentity/Before-2",
+        "BenchmarkStreamPreparation-2",
+        "BenchmarkWSStreamLifetime/waiting=false/complete=false/independent=false-2",
+        "BenchmarkWSStreamLifetime/waiting=false/complete=false/independent=true-2",
+        "BenchmarkWSStreamLifetime/waiting=false/complete=true/independent=false-2",
+        "BenchmarkWSStreamLifetime/waiting=false/complete=true/independent=true-2",
+        "BenchmarkWSStreamLifetime/waiting=true/complete=false/independent=false-2",
+        "BenchmarkWSStreamLifetime/waiting=true/complete=false/independent=true-2",
+        "BenchmarkWSStreamLifetime/waiting=true/complete=true/independent=false-2",
+        "BenchmarkWSStreamLifetime/waiting=true/complete=true/independent=true-2",
+        "BenchmarkWSStreamSlowRemovalLifetime-2"
+      ],
+      "callbackIsolationLeaves": [
+        "BenchmarkStreamIdentityRecovery/Forwarded/After-2",
+        "BenchmarkStreamIdentityRecovery/Identity/After-2",
+        "BenchmarkStreamIdentityRecovery/NoIdentity/After-2",
+        "BenchmarkStreamPreparation-2"
+      ],
+      "hot": "BenchmarkStreamPreparation|BenchmarkStreamIdentityRecovery|prepareStreamHandler|streamPreparationTask",
+      "quality": {
+        "pkg/lux/api": [
+          "TestPreparedStreamPanicRejectsSubscription",
+          "TestWSStreamIdentityPanicDoesNotCloseConnection",
+          "TestStreamIdentityPanicRejectsBeforePreparation"
+        ]
+      },
+      "candidateTests": [
+        "TestPreparedStreamGoexitRejectsSubscription",
+        "TestWSPreparationGoexitKeepsConnection",
+        "TestInvalidStreamRegistrationPreservesExtractedIdentity"
+      ],
+      "cold": {
+        "name": "BenchmarkStreamPreparation",
+        "selector": "^BenchmarkStreamPreparation$"
+      },
+      "affectedLifecycleLeaves": [
+        "BenchmarkInternalStreamClose/CanceledStart-2",
+        "BenchmarkInternalStreamClose/Forwarded-2",
+        "BenchmarkInternalStreamClose/Prepared-2",
+        "BenchmarkPreparedStreamLifecycle/Binary-2",
+        "BenchmarkPreparedStreamLifecycle/JSON-2"
+      ]
+    },
+    "rpc": {
+      "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+      "package": "pkg/lux/rpc",
+      "profile": "default",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaves": [
+        "BenchmarkRPCStreamDataBoundary/1-2",
+        "BenchmarkRPCStreamDataBoundary/1024-2",
+        "BenchmarkRPCStreamDataBoundary/4096-2",
+        "BenchmarkRPCStreamDataBoundary/8-2",
+        "BenchmarkRPCStreamTerminalLifecycle/failure=false/checked=false-2",
+        "BenchmarkRPCStreamTerminalLifecycle/failure=false/checked=true-2",
+        "BenchmarkRPCStreamTerminalLifecycle/failure=true/checked=false-2",
+        "BenchmarkRPCStreamTerminalLifecycle/failure=true/checked=true-2"
+      ],
+      "callbackIsolationLeaves": [],
+      "hot": "BenchmarkRPCStreamTerminalLifecycle|BenchmarkRPCStreamDataBoundary|processStream|readLoop",
+      "quality": {
+        "pkg/lux/rpc": [
+          "TestRPCStreamIdentityFailureRejectsBeforeACK",
+          "TestForwardedACKFailureReleasesRealRPCSource"
+        ]
+      },
+      "candidateTests": [
+        "TestStreamPreparationGoexitReturnsRPCError"
+      ]
+    }
+  },
+  "modules": {
+    "golang.org/x/net": "v0.58.0",
+    "golang.org/x/sys": "v0.47.0",
+    "golang.org/x/text": "v0.41.0"
+  },
+  "linkedNetwork": {
+    "golang.org/x/net": "v0.58.0",
+    "golang.org/x/text": "v0.41.0"
+  },
+  "prior": {
+    "strictQuality": {
+      "run": 46413580005,
+      "attempt": 1,
+      "artifact": 15377775359,
+      "artifactSHA256": "sha256:d24171eb9d480649836cc4aa369878497ce45d7fae8977703da96960c5bdb911",
+      "source": {
+        "workflow": "aab9e09f352f9f968d01289514a4a2130a724639",
+        "candidate": "stream-callbacks",
+        "base": "df04239d0cf234fd9d0067ca141bfad056315b33",
+        "baseTree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+        "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+        "goMod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+        "baselineGoMod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+        "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e"
+      }
+    },
+    "historicalRelease": {
+      "run": 46178017633,
+      "attempt": 1,
+      "head": "45cb0f4d9124886410e7db287b5db732721b12dc",
+      "go": "go1.27.1",
+      "scope": "prior api-non-identity stock and independently projected release",
+      "artifacts": [
+        15276118085,
+        15276920603
+      ],
+      "newAcceptance": false
+    }
+  }
+}
