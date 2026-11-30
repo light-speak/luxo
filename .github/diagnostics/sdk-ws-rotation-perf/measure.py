@@ -20,10 +20,10 @@ OLD = HERE.with_name("sdk-ws-rotation")
 PLAN = HERE / "plan.json"
 SPEC = json.loads(PLAN.read_bytes())
 MANIFEST = json.loads((OLD / "manifest.json").read_bytes())
-PARENT = "d70ea017e7f3e3fba71e0a5a7b7fb13a70971aef"
+PARENT = "089772c1ed9dc73e62738825167a16f8777ed537"
+PRIOR_PARENT = "d70ea017e7f3e3fba71e0a5a7b7fb13a70971aef"
 QUALITY_HEAD = "fed7294e33a6f6b30d5806e5708161fd75e49548"
 REF = "refs/heads/diagnostics/sdk-ws-rotation-perf"
-REVISED_PROBES = ('measure.py', 'probe.mjs', 'RotationProbe.kt.txt')
 QUALITY = {
     "typescript": [15376659061, "sha256:6169c774809d77385aa07fa6d9ad26496fc49c9da61c9461ced2afc52c6eeaaf"],
     "kotlin": [15378168817, "sha256:7de96789fe484f2156f2cae9d77378b8201541ca3f38ba2ce736b9d3e621d89a"],
@@ -56,12 +56,12 @@ def bind(sdk, arms, out):
     need(tuple(os.environ[key] for key in keys) == (head, "light-speak/luxo", "push", REF, "github-hosted")
          and git(ROOT, "show", "-s", "--format=%P", "HEAD") == PARENT, "unexpected performance diagnostic event")
     previous = git(ROOT, "cat-file", "-p", PARENT).split("\n\n", 1)[0]
-    need([line for line in previous.splitlines() if line.startswith("parent ")] == ["parent " + QUALITY_HEAD],
-         "wrong original quality diagnostic parent")
-    paths = {str((HERE / filename).relative_to(ROOT)) for filename in REVISED_PROBES}
-    paths.add(".github/workflows/diagnose-sdk-ws-rotation-perf.yml")
+    need([line for line in previous.splitlines() if line.startswith("parent ")] == ["parent " + PRIOR_PARENT],
+         "wrong previous qualified performance ancestry")
+    paths = {str((HERE / "measure.py").relative_to(ROOT)), str((OLD / "manifest.json").relative_to(ROOT)),
+             ".github/workflows/diagnose-sdk-ws-rotation-perf.yml"}
     need(set(git(ROOT, "diff", "--no-renames", "--name-status", PARENT, "HEAD").splitlines())
-         == {"M\t" + path for path in paths}, "the qualified fixture or independent product inputs changed")
+         == {"M\t" + path for path in paths}, "re-anchor changed a probe, plan or product patch")
     quality = MANIFEST["product"][sdk]
     need(hash_file(OLD / "gateway.go.txt") == MANIFEST["goFixtureSHA256"]["gateway.go.txt"],
          "exact Go gateway fixture changed")
@@ -77,14 +77,19 @@ def bind(sdk, arms, out):
     verify_sources(sdk, arms)
     write(out / "source.json", {
         "event": {"head": head, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]},
-        "sdk": sdk, "base": MANIFEST["baseTree"], "candidate": quality,
+        "sdk": sdk, "checkout": MANIFEST["checkout"], "base": MANIFEST["baseTree"], "candidate": quality,
+        "gatewayRuntimeObjects": MANIFEST["gatewayRuntimeObjects"],
         "quality": {"run": 46417561847, "attempt": 1, "head": QUALITY_HEAD, "artifact": QUALITY[sdk][0],
-                    "artifactDigest": QUALITY[sdk][1]},
+                    "artifactDigest": QUALITY[sdk][1], "checkout": MANIFEST["priorGatewayBase"],
+                    "appliesToCurrentGoGateway": False},
         "qualifiedManifestSHA256": hash_file(OLD / "manifest.json"), "planSHA256": hash_file(PLAN),
     })
 
 
 def verify_sources(sdk, arms):
+    runtime = MANIFEST["gatewayRuntimeObjects"]
+    need(all(git(arm, "rev-parse", "HEAD:" + path) == oid
+             for arm in arms.values() for path, oid in runtime.items()), "unexpected current Go gateway source")
     quality = MANIFEST["product"][sdk]
     need(git(arms["A"], "write-tree") == MANIFEST["baseTree"]
          and git(arms["H"], "write-tree") == quality["tree"]
@@ -290,4 +295,8 @@ if __name__ == "__main__":
         bind(sdk, arms, out)
     else:
         need(mode == "measure" and len(extra) == 2, "wrong performance invocation")
+        direct = ("pkg/lux/api", "pkg/lux/auth", "pkg/lux/luvia", "pkg/lux/rpc")
+        runtime = MANIFEST["gatewayRuntimeObjects"]
+        linked = (out / "gateway-package-trees.tsv").read_text(encoding="utf-8").splitlines()
+        need(linked == [f"{path}\t{runtime[path]}" for path in direct], "gateway did not resolve the current Go packages")
         benchmark(sdk, arms, out, *(Path(location) for location in extra))
