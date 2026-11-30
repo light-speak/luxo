@@ -1,4 +1,4 @@
-name: Qualify PR 83 with the optimized handler success path
+name: Qualify atomic generation with the unified lock encoder
 
 on:
   push:
@@ -16,29 +16,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: pr83-handler-success
-            tree: f4914aedc3dc550988c5971ff5757cd48484a90b
-            patch: f4fa310f4107fcf967ac01141c64b23bde25be7f84ae72dc8629106291541ed9
-            go_mod: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
-            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
-            race_packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
+          - candidate: atomic-gen-compose-encode
+            tree: c654dba6994f11991efc399d140822d3b92dba8e
+            patch: c6cde35ba9bdad0e2cf3846b253645e443d21986ed597982f6e07d9e235b26e5
+            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
+            packages: ./pkg/lockfile
+            race_packages: ./pkg/lockfile ./internal/filepublish
             baseline_timeout: 6m
             regressions: >-
-              pkg/lux/api:TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
-              pkg/lux/api:TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
-              pkg/lux/api:TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
-              pkg/lux/api:TestDecodeSingleFieldMaskKeepsNestedSelection
-              pkg/lux/api:TestAsyncRequestLogsAbnormalWriterPreservesFirstError
-              pkg/lux/api:TestAsyncRequestLogsAbnormalWriterDrainsAndStops
-              scripts/benchrun:TestAPIRequestLogProjection
-              pkg/lux/api:TestHandlerPanicDoesNotFormatPayload
-              pkg/lux/api:TestHTTPHandlerResponseBufferOwnership
-              pkg/lux/api:TestWSHandlerResponseBufferOwnership
-              pkg/lux/api:TestConcurrentHandlerBufferFailureDoesNotLeakPrivateCause
-              pkg/lux/api:TestSchemaLessJSONHandlerKeepsNullResponse
-              pkg/lux/api:TestRouterHandlerError
-              pkg/lux/api:TestRouterHandlerPanicRecovery
-            cli_regressions: ''
+              pkg/lockfile:TestEncodeUsesStableLockFormat
+              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
+              pkg/lockfile:TestSaveShortWriteCleansStaging
+              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
+              internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
+            cli_regressions: >-
+              TestGenKeepsPreviousArtifactsOnSchemaOutputFailure
+              TestGenFailurePreservesPublishedProject
+              TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure
+              TestDeployComposeRestoresPartiallyPublishedFiles
+              TestGenerationPublicationCommitAndRollback
+              TestGenerationPublicationRecoversInterruptedStages/prepared
+              TestGenerationPublicationRecoversInterruptedStages/partially_published
+              TestGenerationPublicationRecoversInterruptedStages/committed
+              TestGenerationPublicationRecoversAfterProcessExit/prepared
+              TestGenerationPublicationRecoversAfterProcessExit/partially_applied
+              TestGenerationPublicationRecoversAfterProcessExit/committed
+              TestDeployComposeRecoversBeforePlanningNewOutputs/invalid_origin
+              TestDeployComposeRecoversBeforePlanningNewOutputs/no_modules
             gateway_regressions: ''
     timeout-minutes: 120
     defaults:
@@ -75,7 +79,6 @@ jobs:
       PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
       BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
-      BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
@@ -124,13 +127,11 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$PRODUCT_BASE"
           test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$BASE_TREE"
           test "$(git rev-parse FETCH_HEAD:go.mod)" = "$BASE_GO_MOD"
-          test "$(git rev-parse FETCH_HEAD:go.sum)" = "$BASE_GO_SUM"
           git worktree add --detach .tmp/product-baseline "$PRODUCT_BASE"
           git worktree add --detach .tmp/product-candidate "$PRODUCT_BASE"
           git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
           test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
           test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
-          test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$BASE_GO_SUM"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
@@ -249,7 +250,6 @@ jobs:
           TARGETS
 
       - name: Verify the direct publisher dependency
-        if: startsWith(matrix.candidate, 'atomic-')
         run: |
           set -euo pipefail
           go mod edit -json go.mod > "$GO_QUALITY_EVIDENCE/go-mod.json"
@@ -259,21 +259,6 @@ jobs:
           selected=$(go list -m -f '{{.Version}}' github.com/ebitengine/purego)
           test "$selected" = v0.10.1
           printf 'github.com/ebitengine/purego %s direct\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/native-dependency.txt"
-
-      - name: Verify the retained optimization dependency graph
-        if: startsWith(matrix.candidate, 'retained-')
-        run: |
-          set -euo pipefail
-          while read -r module version; do
-            selected=$(go list -m -f '{{.Version}}' "$module")
-            test "$selected" = "$version"
-            printf '%s %s\n' "$module" "$selected"
-          done <<'MODULES' > "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
-          golang.org/x/net v0.63.0
-          golang.org/x/text v0.44.0
-          golang.org/x/sys v0.50.0
-          MODULES
-          cat "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
 
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
@@ -410,22 +395,6 @@ jobs:
             --base "$PRODUCT_BASE" --before "$GO_QUALITY_EVIDENCE/baseline.cover" \
             --after coverage.out --output "$GO_QUALITY_EVIDENCE/coverage-delta.json" \
             "${packages[@]}"
-
-      - name: Verify the previously covered linked fixture block still executes
-        if: matrix.candidate == 'pr83-handler-success'
-        run: |
-          set -euo pipefail
-          block='github.com/light-speak/luxo/scripts/benchrun/linked_fixtures.go:139.3,139.18'
-          for profile in baseline.cover coverage.out affected-race.cover; do
-            awk -v block="$block" '
-              $1 == block {
-                rows++
-                if (NF != 3 || $2 != 1 || $3 !~ /^[1-9][0-9]*$/) bad = 1
-              }
-              END { if (rows != 1 || bad) exit 1 }
-            ' "$GO_QUALITY_EVIDENCE/$profile"
-            printf '%s retains coverage of %s\n' "$profile" "$block"
-          done
 
       - name: Coverage floor (minimum 95.0%)
         run: |
