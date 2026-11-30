@@ -111,7 +111,7 @@ func jsonStringEnd(raw []byte, start int) int {
 // underflow while preserving signed zero. It never reflects over a destination.
 func ParseFloat64(raw []byte) (float64, error) {
 	raw = bytes.Trim(raw, " \t\r\n")
-	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) || !json.Valid(raw) {
+	if !validJSONNumber(raw) {
 		return 0, fmt.Errorf("expected a JSON number")
 	}
 	value, err := strconv.ParseFloat(string(raw), 64)
@@ -128,7 +128,7 @@ func ParseFloat64(raw []byte) (float64, error) {
 // The byte entry remains separate so byte callers do not copy before validation.
 func ParseFloat64Text(raw string) (float64, error) {
 	raw = strings.Trim(raw, " \t\r\n")
-	if !validNumberText(raw) {
+	if !validJSONNumber(raw) {
 		return 0, fmt.Errorf("expected a JSON number")
 	}
 	value, err := strconv.ParseFloat(raw, 64)
@@ -141,9 +141,9 @@ func ParseFloat64Text(raw string) (float64, error) {
 	return value, nil
 }
 
-// Validate just the numeric token without borrowing a general JSON decoder or
-// copying the string into a decoder-owned byte buffer. Rounding stays in strconv.
-func validNumberText(raw string) bool {
+// Validate only the JSON number grammar on the caller's bytes or string.
+// Rounding stays in strconv.
+func validJSONNumber[T ~string | ~[]byte](raw T) bool {
 	i := 0
 	if len(raw) > 0 && raw[0] == '-' {
 		i++
@@ -157,12 +157,12 @@ func validNumberText(raw string) bool {
 		if raw[i] < '1' || raw[i] > '9' {
 			return false
 		}
-		i = numberTextDigits(raw, i)
+		i = jsonNumberDigits(raw, i)
 	}
 	if i < len(raw) && raw[i] == '.' {
 		i++
 		start := i
-		i = numberTextDigits(raw, i)
+		i = jsonNumberDigits(raw, i)
 		if i == start {
 			return false
 		}
@@ -173,7 +173,7 @@ func validNumberText(raw string) bool {
 			i++
 		}
 		start := i
-		i = numberTextDigits(raw, i)
+		i = jsonNumberDigits(raw, i)
 		if i == start {
 			return false
 		}
@@ -181,7 +181,7 @@ func validNumberText(raw string) bool {
 	return i == len(raw)
 }
 
-func numberTextDigits(raw string, i int) int {
+func jsonNumberDigits[T ~string | ~[]byte](raw T, i int) int {
 	for i < len(raw) && raw[i] >= '0' && raw[i] <= '9' {
 		i++
 	}

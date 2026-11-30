@@ -164,20 +164,30 @@ func FuzzParseFloat64(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		got, err := ParseFloat64(raw)
 		text, textErr := ParseFloat64Text(string(raw))
-		if (err == nil) != (textErr == nil) || math.Float64bits(got) != math.Float64bits(text) {
-			t.Fatalf("text/bytes float mismatch for %q", raw)
+		want, valid := referenceFloat64(raw)
+		if (err == nil) != valid || (textErr == nil) != valid {
+			t.Fatalf("%q: byte error %v, text error %v, reference valid=%t", raw, err, textErr, valid)
 		}
-		if err != nil {
-			return
-		}
-		var want float64
-		if err := json.Unmarshal(raw, &want); err != nil {
-			t.Fatalf("accepted malformed numeric token %q", raw)
-		}
-		if math.Float64bits(got) != math.Float64bits(want) {
-			t.Fatalf("different rounding for %q", raw)
+		if valid && (math.Float64bits(got) != math.Float64bits(want) || math.Float64bits(text) != math.Float64bits(want)) {
+			t.Fatalf("%q: byte %g, text %g, reference %g", raw, got, text, want)
 		}
 	})
+}
+
+func referenceFloat64(raw []byte) (float64, bool) {
+	token := strings.Trim(string(raw), " \t\r\n")
+	if token == "null" {
+		return 0, false
+	}
+	var value float64
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return 0, false
+	}
+	mantissa := token
+	if exponent := strings.IndexAny(token, "eE"); exponent >= 0 {
+		mantissa = token[:exponent]
+	}
+	return value, value != 0 || !strings.ContainsAny(mantissa, "123456789")
 }
 
 type testStruct struct {
