@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure complete atomic Gen and Compose source comparisons against exact main 6856."""
+"""Measure exact atomic Gen source comparisons with the original strict protocol."""
 
 from base64 import b64decode
 from contextlib import ExitStack
@@ -40,9 +40,10 @@ ADVISORY = {"schema-error", "blocked-output", "first-new-ignore"}
 SAVE_SUITES = ("save", "save-fallback")
 FALLBACKS = ("fresh", "live-link", "dangling-link", "reject-directory")
 ACTIVE_EQUIVALENT = False
+ACTIVE_CASES = None
 
 
-def cases(suite):
+def all_cases(suite):
     bench = BENCHMARKS[suite]
     if suite in ("save", "single-new-file"):
         return {bench: True}
@@ -56,6 +57,33 @@ def cases(suite):
         return {f"{bench}/{kind}/{count}": True for kind in ("gen", "compose") for count in (1, 8)}
     return {f"{bench}/{phase}/{count}": (phase not in ADVISORY or ACTIVE_EQUIVALENT)
             for count in (1, 8) for phase in PHASES[suite]}
+
+
+def cases(suite):
+    inventory = all_cases(suite)
+    if ACTIVE_CASES is None:
+        return inventory
+    selected = ACTIVE_CASES[suite]
+    require(isinstance(selected, list) and len(selected) == 1 and selected[0] in inventory,
+            "short profile must select one existing leaf")
+    return {selected[0]: inventory[selected[0]]}
+
+
+def configure_profile(manifest, scope, suite):
+    name = os.environ.get("ATOMIC_TIMING_PROFILE", "short")
+    profile = manifest["caseProfiles"][name]
+    require(suite in BENCHMARKS and suite in scope["suites"] and suite in profile["suites"],
+            "wrong suite for comparison or profile")
+    global ACTIVE_EQUIVALENT, ACTIVE_CASES
+    ACTIVE_EQUIVALENT, ACTIVE_CASES = scope["equivalentAllLeaves"], profile["cases"]
+    cases(suite)
+    return name
+
+
+def benchmark_pattern(suite):
+    if ACTIVE_CASES is None:
+        return f"^{BENCHMARKS[suite]}$"
+    return "/".join("^" + re.escape(part) + "$" for part in next(iter(cases(suite))).split("/"))
 
 
 def input_bytes(manifest, path):
@@ -144,7 +172,7 @@ def parse_output(raw, suite, iterations):
 
 def measure(role, suite, binary, source, disk, cpu, output):
     iterations = 100 if suite in SAVE_SUITES else 3
-    arguments = ["-test.run=^$", f"-test.bench=^{BENCHMARKS[suite]}$", f"-test.benchtime={iterations}x",
+    arguments = ["-test.run=^$", f"-test.bench={benchmark_pattern(suite)}", f"-test.benchtime={iterations}x",
                  "-test.count=1", "-test.cpu=1", "-test.benchmem"]
     directory = source if suite in SAVE_SUITES else source / "cmd/luxo"
     proc = subprocess.run(["taskset", "-c", str(cpu), binary, *arguments], cwd=directory,
@@ -205,19 +233,7 @@ def evaluate(suite, scope, tools, programs, sources, disk, cpu, mount):
     return 0 if code == 0 and passed else 1
 
 
-def run():
-    manifest = json.loads((HERE / "binding.json").read_text())
-    require(checksum(Path(__file__).read_bytes()) == manifest["diagnosticRunnerSHA256"], "wrong exact diagnostic runner")
-    suite = os.environ["ATOMIC_TIMING_SUITE"]
-    scope_name = os.environ["ATOMIC_TIMING_COMPARISON"]
-    scope = manifest["comparisonScopes"][scope_name]
-    require(suite in BENCHMARKS and suite in scope["suites"], "wrong suite for comparison")
-    global ACTIVE_EQUIVALENT
-    ACTIVE_EQUIVALENT = scope["equivalentAllLeaves"]
-    require(scope["baseArm"] in manifest["sourceArms"] and scope["candidateArm"] in manifest["sourceArms"], "wrong exact source arms")
-    go = json.loads(cmd("go", "env", "-json", *manifest["go"]))
-    require(go == manifest["go"] and os.environ["GOMAXPROCS"] == "1" and not os.getenv("GOFLAGS"),
-            "wrong native timing environment")
+def event(manifest):
     revision = os.environ["GITHUB_SHA"]
     expected = manifest["event"]
     require((os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"]) ==
@@ -232,6 +248,21 @@ def run():
     cmd("git", "fetch", "--depth=1", "--no-tags", "origin", project["mainBase"])
     require(cmd("git", "rev-parse", "FETCH_HEAD") == project["mainBase"] and
             cmd("git", "rev-parse", "FETCH_HEAD^{tree}") == project["mainTree"], "wrong exact base")
+    return revision
+
+
+def run():
+    manifest = json.loads((HERE / "binding.json").read_text())
+    require(checksum(Path(__file__).read_bytes()) == manifest["diagnosticRunnerSHA256"], "wrong exact diagnostic runner")
+    suite = os.environ["ATOMIC_TIMING_SUITE"]
+    scope_name = os.environ["ATOMIC_TIMING_COMPARISON"]
+    scope = manifest["comparisonScopes"][scope_name]
+    profile_name = configure_profile(manifest, scope, suite)
+    require(scope["baseArm"] in manifest["sourceArms"] and scope["candidateArm"] in manifest["sourceArms"], "wrong exact source arms")
+    go = json.loads(cmd("go", "env", "-json", *manifest["go"]))
+    require(go == manifest["go"] and os.environ["GOMAXPROCS"] == "1" and not os.getenv("GOFLAGS"),
+            "wrong native timing environment")
+    revision = event(manifest)
     cpu = min(os.sched_getaffinity(0))
     with TemporaryDirectory(prefix="atomic-gen-incremental-", dir=ROOT / ".tmp") as tmp, ExitStack() as resources:
         work = Path(tmp)
@@ -243,7 +274,7 @@ def run():
         mount = ENGINE["mount_identity"](disk)
         require(all(ENGINE["mount_identity"](path) == mount for path in (*sources.values(), tools, OUT)),
                 "benchmark sources, binaries and scratch must share one disk mount")
-        save(OUT / "source.json", {**manifest, "suite": suite, "comparison": scope_name, "workflow": revision,
+        save(OUT / "source.json", {**manifest, "suite": suite, "comparison": scope_name, "workflow": revision, "profile": profile_name,
                                    "runID": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
                                    "cpuAffinity": cpu, "filesystem": mount, "uname": cmd("uname", "-a")})
         cmd("go", "build", "-p=1", "-o", tools / "benchgate", "./scripts/benchgate", cwd=baseline)

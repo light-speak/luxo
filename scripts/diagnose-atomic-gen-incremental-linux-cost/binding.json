@@ -1,10 +1,9 @@
 {
   "product": {
-    "mainBase": "156ba7f16d619d5df9e53d1d4210c8a61853fc82",
-    "mainTree": "149bce135a66d5a41f4e0df62dbcc4961050f84b",
-    "defaultCandidateTree": "6e488c56e4c1fc2789173e49d61830c93b8ec7bc",
-    "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
-    "legacyMainBaseKeyMeaning": "Exact common PR216 checkout origin; not a main branch baseline."
+    "mainBase": "223bc3e108c5ae6127e9314a1f0190f22794589e",
+    "mainTree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+    "defaultCandidateTree": "f516753716c8d86063c42b5649afac25400948c5",
+    "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
     "GOVERSION": "go1.27.4",
@@ -23,61 +22,28 @@
     "changed-outputs.go.txt": "2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
-    "gen-compose-pr216.patch.gz": "b47b63a73358b78bcff66c33725b1360929d1e15193c33cbfbe37b037ffd9a3c"
+    "ordinary-gen-223bc3e.patch.gz": "057ce892ff347b9f38d6a7ef13f87e9bf7789342ed9031ca4e92e2cbe614862d",
+    "fstat-223bc3e.patch.gz": "793860bea41fed710a19d97a008caa89db16ab371c165734ca8cbac2c09eec65"
   },
-  "diagnosticRunnerSHA256": "2b6c8133d5b7bdf15a196d7b12ff0993155aabb4ce26c53211901910b64900f3",
-  "strictProtocol": {
-    "nativeLinux": true,
-    "independentProductBlocks": [
-      "primary",
-      "confirmation"
-    ],
-    "pairsPerBlock": 10,
-    "order": "AB/BA",
-    "priorApprovalApplied": false,
-    "multiplyConfirmedRegressionEvaluator": "same repository benchgate and pinned benchstat as prior Atomic Save workflow",
-    "priorNumbersNotUsedForArithmetic": true,
-    "perSuiteBilateralControls": [
-      "Save216/Save216",
-      "Gen/Gen"
-    ],
-    "iterationsPerArm": {
-      "gen": 3,
-      "compose": 3,
-      "changed": 3,
-      "zero": 3,
-      "directory": 3,
-      "save": 100
-    },
-    "scope": "Exact PR216 156ba7f to the Gen/Compose composition 6e488c56, six independent suites. Existing same-arm bilateral forward/reverse controls and primary/confirmation gates unchanged. Non-equivalent error leaves remain advisory.",
-    "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred."
-  },
-  "fixtureScopes": {
-    "save": "The same previously checked BenchmarkSaveLoad with real Save and Load, one hundred operations per process.",
-    "gen": "Strict first and replace at 1 and 8 modules. Each process runs actual runGen and checks disk schema, lock and generated entries. Schema rejection comparisons have different observable prior-write behavior and are reported separately. The candidate preserves snapshot bytes/modes; the old arm must expose the new field in the lock; both preserve the blocker directory and its sentinel.",
-    "compose": "Strict first and repeat at 1 and 8 modules with the same protected .dockerignore fixture. Actual Cobra invocation checks Docker/Compose bytes and ignore rules. First with absent ignore intentionally differs because candidate creates it. The blocked directory/sentinel remains; old code may still write Dockerfile while candidate preserves the full snapshot. These leaves are reported separately from strict gate.",
-    "rollbackBoundary": "Historical blocked-path fixtures exercise full-command rejection and its resulting filesystem state. No historical timed full-command fixture forced a failure after partial application. Separate functional CLI rollback/recovery assertions have passing CI evidence.",
-    "changed": "Both subjects first create the full output. The Gen leaf changes a compiled API body literal without changing its wire contract. The Compose leaf renames one origin module, changing both published targets without changing the effective Docker ignore. All changes and assertions are outside timing.",
-    "directory": "Rename one origin module to a fresh name before every timed run, keep old service model outputs byte/mode/inode-identical, require stale lucis entries to disappear, and verify new generated outputs and no transaction names. Initial project has 1 or 8 modules.",
-    "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
-  },
+  "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
+  "functionalRunnerSHA256": "3cdfec46f06b8d2bca4e9b28de2a1bcd2d0279c6b08efbedfb1071a5ad6e8896",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-pr216-cost",
-    "parent": "c6e21da234dfdc403d450eee8256eeb93035f0bf",
+    "ref": "refs/heads/diagnostics/atomic-gen-linux-fstat-cost",
+    "parent": "f51e8c4d447923b770a1b06c3d95141a385b082e",
     "event": "push"
   },
   "sourceArms": {
-    "save216": {
-      "tree": "149bce135a66d5a41f4e0df62dbcc4961050f84b",
-      "goModBlob": "32172e8fd78ad651f2f87157e46ae8b947195422",
-      "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
+    "main": {
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "tree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
       "paths": []
     },
-    "gen-compose216": {
-      "tree": "6e488c56e4c1fc2789173e49d61830c93b8ec7bc",
-      "goModBlob": "32172e8fd78ad651f2f87157e46ae8b947195422",
-      "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
+    "ordinary-gen": {
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "tree": "f8749556c8b5757d3d7592cb31f598e6ff1963d8",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -102,16 +68,67 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "gen-compose-pr216.patch.gz",
-      "patchSHA256": "496f565f83418f421a16b30e1bde1711c31daeb72462c69ec3a5b32598727b8a"
+      "bundle": "ordinary-gen-223bc3e.patch.gz",
+      "patchSHA256": "500f45b6927ca15f9b2473f8cfd8124f53f7938e2fad3bb548f2a747dcd58783"
+    },
+    "fstat": {
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "tree": "f516753716c8d86063c42b5649afac25400948c5",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "bundle": "fstat-223bc3e.patch.gz",
+      "patchSHA256": "65b521b8dbc968050438d457ba0c72f68828286d5248ed8d0531be90c2629881"
     }
   },
   "comparisonScopes": {
-    "pr216": {
-      "baseRole": "Save216",
-      "baseArm": "save216",
-      "candidateArm": "gen-compose216",
-      "baseTree": "149bce135a66d5a41f4e0df62dbcc4961050f84b",
+    "fstat-parent": {
+      "baseRole": "OrdinaryGen",
+      "baseArm": "ordinary-gen",
+      "candidateArm": "fstat",
+      "baseTree": "f8749556c8b5757d3d7592cb31f598e6ff1963d8",
+      "suites": [
+        "gen",
+        "compose",
+        "changed",
+        "zero",
+        "directory",
+        "save"
+      ],
+      "equivalentAllLeaves": true
+    },
+    "release": {
+      "baseRole": "Main",
+      "baseArm": "main",
+      "candidateArm": "fstat",
+      "baseTree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
       "suites": [
         "gen",
         "compose",
@@ -123,12 +140,123 @@
       "equivalentAllLeaves": false
     }
   },
+  "caseProfiles": {
+    "short": {
+      "suites": [
+        "gen",
+        "compose",
+        "save"
+      ],
+      "cases": {
+        "gen": [
+          "BenchmarkCLIGenerationPublicationAudit/replace/8"
+        ],
+        "compose": [
+          "BenchmarkCLIComposePublicationAudit/repeat/1"
+        ],
+        "save": [
+          "BenchmarkSaveLoad"
+        ]
+      }
+    },
+    "full": {
+      "suites": [
+        "gen",
+        "compose",
+        "changed",
+        "zero",
+        "directory",
+        "save"
+      ],
+      "cases": null
+    }
+  },
+  "strictProtocol": {
+    "nativeLinux": true,
+    "independentProductBlocks": [
+      "primary",
+      "confirmation"
+    ],
+    "pairsPerBlock": 10,
+    "order": "AB/BA",
+    "priorApprovalApplied": false,
+    "multiplyConfirmedRegressionEvaluator": "same repository benchgate and pinned benchstat as prior Atomic Save workflow",
+    "priorNumbersNotUsedForArithmetic": true,
+    "perSuiteBilateralControls": [
+      "exact baseline/exact baseline",
+      "exact Fstat/exact Fstat"
+    ],
+    "iterationsPerArm": {
+      "gen": 3,
+      "compose": 3,
+      "changed": 3,
+      "zero": 3,
+      "directory": 3,
+      "save": 100
+    },
+    "scope": "Short profile keeps one original equivalent leaf per Gen/Compose/Save suite; full dispatch retains all original six groups. Both scopes keep AA/GG forward/reverse and ten-pair primary/confirmation with unchanged evaluator.",
+    "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred.",
+    "comparisonBudgetsTransferred": false
+  },
+  "fixtureScopes": {
+    "save": "The same previously checked BenchmarkSaveLoad with real Save and Load, one hundred operations per process.",
+    "gen": "Strict first and replace at 1 and 8 modules. Each process runs actual runGen and checks disk schema, lock and generated entries. Schema rejection comparisons have different observable prior-write behavior and are reported separately. The candidate preserves snapshot bytes/modes; the old arm must expose the new field in the lock; both preserve the blocker directory and its sentinel.",
+    "compose": "Strict first and repeat at 1 and 8 modules with the same protected .dockerignore fixture. Actual Cobra invocation checks Docker/Compose bytes and ignore rules. First with absent ignore intentionally differs because candidate creates it. The blocked directory/sentinel remains; old code may still write Dockerfile while candidate preserves the full snapshot. These leaves are reported separately from strict gate.",
+    "rollbackBoundary": "Historical blocked-path fixtures exercise full-command rejection and its resulting filesystem state. No historical timed full-command fixture forced a failure after partial application. Separate functional CLI rollback/recovery assertions have passing CI evidence.",
+    "changed": "Both subjects first create the full output. The Gen leaf changes a compiled API body literal without changing its wire contract. The Compose leaf renames one origin module, changing both published targets without changing the effective Docker ignore. All changes and assertions are outside timing.",
+    "directory": "Rename one origin module to a fresh name before every timed run, keep old service model outputs byte/mode/inode-identical, require stale lucis entries to disappear, and verify new generated outputs and no transaction names. Initial project has 1 or 8 modules.",
+    "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
+  },
   "sourceQualification": {
     "wholeReleaseAccepted": false,
-    "performanceMeasured": false,
     "priorApprovalApplied": false,
-    "productionDependency": "Exact #216 head156ba7f including its existing approved-costs file, retained byte-identically. Shared Save serialization/open helpers change in the candidate; hence independent ordinary Save measurement. Existing approvals do not cover this new delta.",
-    "nativeTests": "Official Windows46513585252 and Linux46514606287 test layers replayed on identical ca52 production blobs; final test-layer combination needs its own full qualification.",
-    "retainedPriorEvidence": "Prior main6856 five red groups and original root comparison remain bound to their original inputs, not replaced or offset by this new unmeasured scope."
+    "performanceMeasured": false,
+    "scope": "Exact main223 plus original Gen/Compose, then exact seven-file Linux fstat candidate. Parent and main comparisons remain separate. Short results cannot qualify full six-suite matrix.",
+    "nativeFunctional": "Separate Linux job; no functional work is added to timing-host per-side process flow.",
+    "saveFixture": "Original 465219 checked-stock SaveLoad fixture, 100x, includes error checks; not byte-identical unchecked stock benchmark or ordinary200ms protocol."
+  },
+  "nativeFunctional": {
+    "unit": {
+      "github.com/light-speak/luxo/internal/filepublish": [
+        "TestStageObservedReplacementPreservesSourceAndDirectory",
+        "TestStageObservedReplacementRejectsChangedSourceBeforeStaging",
+        "TestStageObservedReplacementKeepsOpenErrors/missing",
+        "TestStageObservedReplacementKeepsOpenErrors/directory",
+        "TestStageObservedReplacementKeepsOpenErrors/closed-root",
+        "TestStageObservedReplacementUsesFreshLinuxAccess",
+        "TestLinuxACLReadFaults/save-stat",
+        "TestLinuxACLReadFaults/save-acl",
+        "TestStageReplacementPreservesLinuxNamedACL",
+        "TestLinuxSaveRejectsReplacementBetweenObservationAndOpen",
+        "TestLinuxSaveUsesAccessFromOpenedInode",
+        "TestLinuxSavePreservesSourceStatError",
+        "TestReplacePreservesLinuxNamedACL",
+        "TestReplacePreservesLinuxAbsentACLUnderInheritance"
+      ],
+      "github.com/light-speak/luxo/pkg/lockfile": [
+        "TestSavePublishesNewAndReplacementLocks"
+      ]
+    },
+    "cli": [
+      "TestGenerationPublicationCommitAndRollback",
+      "TestGenerationPublicationRejectsAliasedDestinations",
+      "TestGenerationPublicationPreservesOutputSymlinks",
+      "TestGenerationPublicationRejectsOutputLinkOutsideRoot",
+      "TestGenerationPublicationRollbackPreservesReplacedDestination",
+      "TestGenerationPublicationNeverFollowsRetargetedLinkInRollback",
+      "TestGenerationPublicationRejectsReplacedPrivateStagingDirectory",
+      "TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup",
+      "TestGenerationPublicationRecoversInterruptedStages/prepared",
+      "TestGenerationPublicationRecoversInterruptedStages/partially_published",
+      "TestGenerationPublicationRecoversInterruptedStages/committed",
+      "TestGenerationPublicationRecoversAfterProcessExit/prepared",
+      "TestGenerationPublicationRecoversAfterProcessExit/partially_applied",
+      "TestGenerationPublicationRecoversAfterProcessExit/committed",
+      "TestGenerationPlanRejectsChangedProjectDirectory/different_cwd",
+      "TestGenerationPlanRejectsChangedProjectDirectory/renamed_directory",
+      "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path",
+      "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path_and_cwd",
+      "TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename"
+    ]
   }
 }
