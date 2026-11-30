@@ -1,0 +1,153 @@
+{
+  "compileProfileSHA256": "7d212d3a143c70f8978c46ccd56b12e5aaa184cb06bdb061b1dbade9a1e5dad3",
+  "fixtures": {
+    "pkg/lux/api/binary_bench_test.go": "5983133bb9d0b47625b0242f8ff35ee9b7c40afd",
+    "pkg/lux/api/binary_payload_bench_test.go": "c5b1ef454e14edb529f1844311ec0c0eeddea465",
+    "pkg/lux/api/binary_payload_reference_test.go": "4ceaaf37e8a8c0d8aa655fcaf63b491624f0cb8f",
+    "pkg/lux/codec/wire.go": "27e55713e54666c65df8f871f88f0e6042abb8ae",
+    "scripts/benchrun/linked_fixtures.go": "98e5eb8edc3bffbdb9895831ef4f2061981e5edb"
+  },
+  "linkedOverlay": {
+    "pkg/lux/api/binary_payload_bench_test.go": "c6156066176bf4434082cb50189f404d513c58f09087f943b9f2e2b8aafc4325",
+    "pkg/lux/api/identity_reader_bench_test.go": "",
+    "pkg/lux/api/identity_reader_fuzz_test.go": "",
+    "pkg/lux/api/identity_reader_test.go": "",
+    "pkg/lux/api/identity_value_test.go": ""
+  },
+  "oldBinaryBlob": "b855b204824d9e1df9cb8f3447352bc9506c897b",
+  "oldBinaryTestBlob": "f475590619f5bebcee272821942c8f80f2c82bd0",
+  "product": {
+    "file": "float-product.patch.b64",
+    "paths": [
+      "pkg/lux/api/binary.go",
+      "pkg/lux/api/binary_test.go"
+    ],
+    "sha256": "1d576d4488336b4fb1a0c7094aa59e7b1d57a598aa16e28fe28e82f9f35fa233"
+  },
+  "scopes": {
+    "205": {
+      "base": {
+        "revision": "eac40330133a7230475fd5239adf671c3866fb10",
+        "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
+      },
+      "candidateTree": "d561835a3c7b5523aca8a0fc41385d8c09e5adf3",
+      "focus": [
+        "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=1-2"
+      ],
+      "go": "go1.27.4",
+      "headTree": "9162222306720fc656edb94d3a6afee365fbbe36",
+      "original": {
+        "artifact": 15345981801,
+        "attempt": 1,
+        "batch": [
+          "pkg/lux/api\tapi-non-identity\t^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=0$|^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=1$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^app\\.example$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^first\\.example,https:$/^$/^second\\.example,null$",
+          "pkg/lux/pg\tdefault\t^BenchmarkDecimalBinding$/^Decimal$"
+        ],
+        "confirmed": [
+          {
+            "leaf": "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+            "package": "pkg/lux/api",
+            "profile": "api-non-identity"
+          },
+          {
+            "leaf": "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+            "package": "pkg/lux/api",
+            "profile": "api-non-identity"
+          },
+          {
+            "leaf": "BenchmarkOriginPolicyInitialization/https://app.example-2",
+            "package": "pkg/lux/api",
+            "profile": "api-non-identity"
+          },
+          {
+            "leaf": "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+            "package": "pkg/lux/api",
+            "profile": "api-non-identity"
+          },
+          {
+            "leaf": "BenchmarkDecimalBinding/Decimal-2",
+            "package": "pkg/lux/pg",
+            "profile": "default"
+          }
+        ],
+        "cpu": "AMD EPYC 7763 64-Core Processor",
+        "digest": "sha256:b680c9896a39e9bdf4545337d7dd3541a841d13cf711afa8123948b69b95657a",
+        "job": 141616330939,
+        "run": 46348235500,
+        "scope": "03",
+        "tested": {
+          "revision": "807a5b0bf014c1daf3abca284c9a7d4cf3fca953",
+          "tree": "c988b5e9634c45d2cd2cfebe3c962bdc462bbc45"
+        }
+      },
+      "siblings": [
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2"
+      ],
+      "stockHead": {
+        "checkout": "head205",
+        "revision": "d8c2fe595f5f9d1d8ab8650473205cdffae59e1e",
+        "tree": "9162222306720fc656edb94d3a6afee365fbbe36"
+      }
+    },
+    "84": {
+      "base": {
+        "checkout": "base84",
+        "revision": "645a7e50ba3f7333352d56925ab44aa6e78d349e",
+        "tree": "a19a07dec0b57e1477a34b49971bda58ec4218e7"
+      },
+      "candidateTree": "36de7fb746f8848f485f5e6a9193bdb8f0a0ad5c",
+      "focus": [
+        "BenchmarkBinaryListPayload/Float/count=1/version=1-2"
+      ],
+      "go": "go1.27.1",
+      "headPatch": {
+        "file": "float-websocket-D.patch.b64",
+        "paths": [
+          "pkg/lux/api/websocket.go",
+          "pkg/lux/api/websocket_upgrade_test.go"
+        ],
+        "sha256": "ecbec395b0e3e64cca7bd4765cbaadacdc12dfffcbf3e354fdb4bc17ac3f4d92"
+      },
+      "headTree": "1fa509d8da93bd3503b5b6d882a91b74f91787ed",
+      "original": {
+        "artifact": 15344636782,
+        "attempt": 1,
+        "batch": [
+          "pkg/lux/api\tapi-non-identity\t^BenchmarkBinaryListPayload$/^Decimal$/^count=128$/^version=0$|^BenchmarkBinaryListPayload$/^Decimal$/^count=128$/^version=1$|^BenchmarkBinaryListPayload$/^Float$/^count=1$/^version=1$",
+          "pkg/lux/rpc\tdefault\t^BenchmarkRPCPoolCloseSafetyReverse$/^parallel$/^before$"
+        ],
+        "confirmed": [
+          {
+            "leaf": "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+            "package": "pkg/lux/api"
+          },
+          {
+            "leaf": "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+            "package": "pkg/lux/api"
+          },
+          {
+            "leaf": "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+            "package": "pkg/lux/api"
+          }
+        ],
+        "cpu": "AMD EPYC 7763 64-Core Processor",
+        "digest": "sha256:2b86a503d9dc7fe2f07d484298812a2d0d27ed32c3e9c779a2e81516dbbb998d",
+        "run": 46343379364,
+        "scope": "02",
+        "tested": {
+          "checkout": "head84",
+          "revision": "65a63709f25dc0584fd2bb208c179aa27878257b",
+          "tree": "a75b090f1454379212880947b11c2d2131735265"
+        }
+      },
+      "siblings": [],
+      "stockHead": {
+        "checkout": "head84",
+        "revision": "65a63709f25dc0584fd2bb208c179aa27878257b",
+        "tree": "a75b090f1454379212880947b11c2d2131735265"
+      }
+    }
+  }
+}

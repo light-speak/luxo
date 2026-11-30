@@ -245,7 +245,7 @@ def verify_compilation(read, case):
         dependencies = read(suffix + '.dependencies.tsv').decode().splitlines()
         prefixes = {line.split('\t',1)[0] for line in dependencies}
         info = read(f'{role}/buildinfo.txt')
-        need(info.splitlines()[0].endswith(b': go1.27.4') and all(f'\tbuild\t{name}={TOOLS[name]}\n'.encode() in info
+        need(info.splitlines()[0].endswith(f": {TOOLS['GOVERSION']}".encode()) and all(f'\tbuild\t{name}={TOOLS[name]}\n'.encode() in info
              for name in ('GOOS','GOARCH','GOAMD64','CGO_ENABLED')), 'wrong linked Go compiler')
         elf = json.loads(read(f'{role}/elf.json'))
         need(set(elf) == {'fileSHA256','text','rodata'} and all(re.fullmatch('[0-9a-f]{64}',v) for v in elf.values()),

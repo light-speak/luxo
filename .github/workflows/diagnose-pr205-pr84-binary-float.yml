@@ -1,0 +1,131 @@
+name: Qualify the Binary Float candidates for PRs 205 and 84 on EPYC 7763
+
+on:
+  push:
+    branches: [diagnostics/pr205-pr84-binary-float]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-pr84-binary-float'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    name: Native Binary Float witness (${{ matrix.slot }})
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      SLOT: ${{ matrix.slot }}
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      GOFLAGS: ''
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      LC_ALL: C
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Match the original EPYC 7763 host
+        id: route
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/binary-float.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr205-pr84-binary-float/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr205-pr84-binary-float/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: d8c2fe595f5f9d1d8ab8650473205cdffae59e1e
+          path: .tmp/pr205-pr84-binary-float/head205
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify PR 205 correctness and collect A, H, F on Go 1.27.4
+        if: steps.route.outputs.matched == 'true'
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/binary-float.py 205
+      - if: ${{ !cancelled() && steps.route.outputs.matched == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          ref: 645a7e50ba3f7333352d56925ab44aa6e78d349e
+          path: .tmp/pr205-pr84-binary-float/base84
+          persist-credentials: false
+      - if: ${{ !cancelled() && steps.route.outputs.matched == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          ref: 65a63709f25dc0584fd2bb208c179aa27878257b
+          path: .tmp/pr205-pr84-binary-float/head84
+          persist-credentials: false
+      - if: ${{ !cancelled() && steps.route.outputs.matched == 'true' }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Verify PR 84 correctness and collect A, D, D plus Float on Go 1.27.1
+        if: ${{ !cancelled() && steps.route.outputs.matched == 'true' }}
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/binary-float.py 84
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr205-pr84-binary-float-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr205-pr84-binary-float/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-pr84-binary-float' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr205-pr84-binary-float/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr205-pr84-binary-float/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Authenticate original and current scopes independently
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/binary-float.py --summarize
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr205-pr84-binary-float-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-pr84-binary-float/summary.json
+          if-no-files-found: warn
+          retention-days: 14
