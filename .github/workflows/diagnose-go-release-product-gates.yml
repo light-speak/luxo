@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: stream-guarded-close
-            tree: bcfbc73fcb59948100881e995181680f9ba1ccec
-            patch: 2337fc6e80b84672be6bc01fefc22cb516cab55efa1f12ff622691311482f7d7
+            tree: 56ae3ccee4242b73a3a3eddeb7977c9cbc97e280
+            patch: b7bbe196c422d5a01d022ecfe96415877c140d33bdd6a65c5ef48069dfd32292
             go_mod: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
             go_sum: 9bdebe12f9c858c55dbe99e5852953f056cdc161
             packages: ./pkg/lux/api ./pkg/lux/rpc ./pkg/codegen
@@ -28,6 +28,7 @@ jobs:
               internal/streamrelease:TestReleaseBindsTransportAndCancellationParent
               pkg/lux/api:TestRPCForwardedStreamCanceledBeforePreparation
               pkg/lux/rpc:TestServerCloseTerminatesRPCStreamWithIndependentVerifierContext
+              pkg/lux/api:TestWebSocketWriterReleasesManagedSourceInline
               pkg/lux/api:TestForwardedTCPReleaseRequiresExactManagedParent
               pkg/lux/api:TestRejectedRPCForwardingWaitsForIsolatedCleanup
               pkg/lux/api:TestConnectionSubscriptionsWaitsForTypedReleaseAndContinuesAfterPanic
@@ -94,7 +95,8 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 271e625653c6dd89e556c4bd31742c187b6cf666
+      DIAGNOSTIC_PARENT: a0cf352d0dff0ef06e9b9525790a7d9d58c9d805
+      PREVIOUS_DIAGNOSTIC: 271e625653c6dd89e556c4bd31742c187b6cf666
       FIRST_DIAGNOSTIC: 86f6225110763a25acc7a4fe26d11da29beb78d0
       PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
@@ -135,7 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -145,10 +147,12 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          test "$(git show -s --format=%P "$DIAGNOSTIC_PARENT")" = "$FIRST_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$DIAGNOSTIC_PARENT")" = "$PREVIOUS_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$PREVIOUS_DIAGNOSTIC")" = "$FIRST_DIAGNOSTIC"
           test "$(git show -s --format=%P "$FIRST_DIAGNOSTIC")" = "$PRODUCT_BASE"
           test "$(git diff --name-status --no-renames "$DIAGNOSTIC_PARENT" HEAD)" = \
-            "$(printf 'M\t%s' .github/workflows/diagnose-go-release-product-gates.yml)"
+            "$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml \
+              scripts/diagnose-go-release-gates/stream-guarded-close.patch.gz)"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
