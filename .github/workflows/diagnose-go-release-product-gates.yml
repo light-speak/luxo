@@ -17,14 +17,23 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: f02ca892a40264d77cc1efd7caa52af3241b1856
-            patch: 97892c6b9eea64850c30c32f41e7c70392c704329bbe362bd78514a69327c734
+            tree: 7ea0d2f02afabfdcdaafd4dbbe872a3471d05386
+            patch: eed9fff0b5b2fe3c682907c6c6c549c64c7da5a230a42db93697969f8a3b5647
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
             regressions: >-
               pkg/lux/codec:TestSkipColumnIntExactBoundaries
-              pkg/lux/codec:TestSkipColumnIntShortRunBeforeWideValue
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn/bounded
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn/short
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn/first-word
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn/later-word
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn/tail
+              pkg/lux/codec:TestTrySkipSingleByteIntColumn/overflow
+              pkg/lux/luvia:TestExtractPrimaryKeyPageShortAndMixedColumn
+              pkg/lux/luvia:TestExtractPrimaryKeyPageShortAndMixedColumn/short
+              pkg/lux/luvia:TestExtractPrimaryKeyPageShortAndMixedColumn/mixed
               pkg/lux/codec:TestSkipColumnIntOverflowAndOverlong
               pkg/lux/codec:TestSkipColumnIntWidthTransitions
               pkg/lux/codec:FuzzSkipColumnIntExactBoundaries
@@ -82,7 +91,7 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: cae28e1325a225eaf2e408c61f5467a4ec4843b6
+      DIAGNOSTIC_PARENT: 2743e15a95694cb9760e4b8702d2d9c25a35bcfa
       PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
