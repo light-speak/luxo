@@ -1,0 +1,61 @@
+name: Native Save and Gen publication on the release Go toolchain
+
+on:
+  push:
+    branches: [diagnostics/atomic-save-gen-go1274]
+    paths:
+      - '.github/workflows/diagnose-atomic-save-gen-go1274.yml'
+      - '.github/diagnostics/atomic-save-gen-go1274/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-gen-go1274'
+    name: Atomic publication / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-amd64
+            python: python
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+            python: python3
+          - runner: macos-26
+            platform: darwin-arm64
+            python: python3
+    env:
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 'df04239d0cf234fd9d0067ca141bfad056315b33'
+          path: .tmp/atomic-save-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Qualify Save coverage and Gen rollback in dependency order
+        env:
+          ATOMIC_SAVE_PLATFORM: ${{ matrix.platform }}
+        run: ${{ matrix.python }} -I -B .github/diagnostics/atomic-save-gen-go1274/verify.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-save-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-evidence/
+          if-no-files-found: error
+          retention-days: 7
