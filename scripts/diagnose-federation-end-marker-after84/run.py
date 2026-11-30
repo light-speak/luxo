@@ -19,11 +19,14 @@ DRIVER = Path(__file__).resolve().parent
 WORKSPACE = DRIVER.parents[1]
 SPEC = json.loads((DRIVER / "manifest.json").read_bytes())
 BASE = SPEC["main"]
+PARENT = SPEC["diagnosticParent"]
 CPUS = ("AMD EPYC 7763 64-Core Processor", "Intel(R) Xeon(R) 6975P-C")
 SLOTS = range(1, 9)
 BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
-PAIRS = ("AA", "CC", "DD", "AC", "AD", "CD")
-SAME = ("AA", "CC", "DD")
+PAIRS = ("AA", "DD", "EE", "AD", "AE", "DE")
+SAME = ("AA", "DD", "EE")
+STRICT = ("AD", "AE", "DE")
+REQUIRED = ("AE", "DE")
 PAIRED_STOCK = "^BenchmarkPrimaryKeys$/.*/.*/^baseline=false$"
 PAIRED_MARKER = "^BenchmarkFederationMarkerWidth$/.*/.*/.*/^width=1$"
 SHAPES = (("row", 1), ("list", 1), ("list", 128), ("page", 128))
@@ -119,7 +122,7 @@ def paired(source, cpu, binaries, evidence, bin_dir):
         else:
             groups[group, kind] = stats
     gates = {kind: check(source, [str(bin_dir / "benchgate"), *(str(groups[group, kind]) for group in (1, 2))],
-                         evidence / f"strict-{kind}.gate.txt") for kind in ("AC", "AD", "CD")}
+                         evidence / f"strict-{kind}.gate.txt") for kind in STRICT}
     return controls, gates
 
 
@@ -154,12 +157,14 @@ def event():
     names = ("GITHUB_SHA", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF", "RUNNER_ENVIRONMENT")
     need(tuple(os.environ[key] for key in names) == (head, REPO, "push", BRANCH, "github-hosted"),
          "wrong hosted diagnostic event")
-    need(git(WORKSPACE, "show", "-s", "--format=%P", head) == BASE
-         and git(WORKSPACE, "rev-parse", BASE + "^{tree}") == SPEC["arms"]["A"], "wrong exact current main")
+    need(git(WORKSPACE, "show", "-s", "--format=%P", head) == PARENT
+         and git(WORKSPACE, "rev-parse", PARENT + "^{tree}") == SPEC["diagnosticParentTree"],
+         "wrong exact diagnostic parent")
     files = {f".github/workflows/diagnose-{NAME}.yml", *(str((DRIVER / name).relative_to(WORKSPACE)) for name in
-             ("run.py", "manifest.json", "C.patch.gz", "D.patch.gz", "wide_marker_bench_test.go.txt"))}
-    changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", BASE, head).splitlines())
-    need(changed == {"A\t" + path for path in files}, "unexpected Federation diagnostic files")
+             ("run.py", "manifest.json", "D.patch.gz"))}
+    changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
+    added = str((DRIVER / "E.patch.gz").relative_to(WORKSPACE))
+    need(changed == {"M\t" + path for path in files} | {"A\t" + added}, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
 
@@ -187,14 +192,18 @@ def apply(source, arm):
     git(source, "diff", "--cached", "--check", last)
 
 
+def baseline(source):
+    need(git(source, "rev-parse", "HEAD") == BASE and git(source, "write-tree") == SPEC["arms"]["A"]
+         and git(source, "status", "--porcelain") == "", "wrong exact clean baseline")
+
+
 def native(evidence):
     event_route = route()
     need(event_route["matched"] and json.loads((evidence / "route.json").read_bytes()) == event_route,
          "native route changed or does not match one of the original CPUs")
     source = WORKSPACE / ".tmp/federation-after84-source"
     bin_dir = Path(os.environ["GOBIN"])
-    need(git(source, "rev-parse", "HEAD") == BASE and git(source, "write-tree") == SPEC["arms"]["A"]
-         and git(source, "status", "--porcelain") == "", "wrong exact clean baseline")
+    baseline(source)
     settings = output(source, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "CGO_ENABLED").split()
     need(settings == ["go1.27.4", "linux", "amd64", "v1", "0"], "wrong toolchain")
     cpus = sorted(os.sched_getaffinity(0))
@@ -213,9 +222,9 @@ def native(evidence):
     save(evidence / "source.json", {"binding": SPEC, "route": event_route, "affinity": affinity, "go": settings,
          "binaries": {key: digest(binary.read_bytes()) for key, binary in binaries.items()},
          "benchstat": BENCHSTAT, "stockSet": sorted(DESTINATION | KEYS), "mergeSet": sorted(PRIMARY),
-         "wideSet": sorted(WIDE), "wideMode": "absolute-D-only", "benchtime": "200ms"})
+         "wideSet": sorted(WIDE), "wideMode": "absolute-E-only", "benchtime": "200ms"})
     for group in (1, 2):
-        wide = "".join(sample(source, affinity, binaries["D-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
+        wide = "".join(sample(source, affinity, binaries["E-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
         check_inventory(wide, WIDE, 3)
         (evidence / f"width-absolute-g{group}.txt").write_text(wide)
     controls, gates = paired(source, affinity, binaries, evidence, bin_dir)
@@ -232,7 +241,7 @@ def read_native(archive, row):
     need(receipt["binding"] == SPEC and receipt["route"] == row and receipt["benchstat"] == BENCHSTAT
          and receipt["go"] == ["go1.27.4", "linux", "amd64", "v1", "0"] and receipt["benchtime"] == "200ms"
          and receipt["stockSet"] == sorted(KEYS | DESTINATION) and receipt["mergeSet"] == sorted(PRIMARY)
-         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-D-only", "wrong native source binding")
+         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-E-only", "wrong native source binding")
     need(set(receipt["binaries"]) == {arm + suffix for arm, suffix in product(SPEC["arms"], ("", "-merge"))}
          and all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in receipt["binaries"].values()), "missing timed binary digests")
     verdict = json.loads(read("verdict.json"))
@@ -250,7 +259,7 @@ def read_native(archive, row):
         need(re.findall(r"(?m)^cpu: (.+?)\s*$", data) == [row["cpu"]] * 3, "physical CPU differs in width samples")
     controls, gates = verdict["sameBinaryControls"], verdict["strictGates"]
     need(set(controls) == {f"{group}-{kind}{reverse}" for group, kind, reverse in product((1, 2), SAME, ("", "-reverse"))}
-         and set(gates) == {"AC", "AD", "CD"}
+         and set(gates) == set(STRICT)
          and all(type(v) is int and v in (0, 1) for v in (*controls.values(), *gates.values())),
          "strict comparator or same-side receipts missing")
     for group, result in {**controls, **{f"strict-{kind}": value for kind, value in gates.items()}}.items():
@@ -266,6 +275,10 @@ def read_native(archive, row):
 
 def summarize():
     active = event()
+    source = WORKSPACE / ".tmp/federation-after84-source"
+    baseline(source)
+    for arm in ("D", "E"):
+        apply(source, arm)
     api = f"repos/{REPO}/actions"
     assets = json.loads(output(WORKSPACE, "gh", "api", f"{api}/runs/{active['run']}/artifacts?per_page=100"))["artifacts"]
     slots, errors = [], []
@@ -298,7 +311,7 @@ def summarize():
     unique = len({item["route"]["boot"] for item in slots}) == len(slots)
     both = {item["route"]["cpu"] for item in matched} == set(CPUS)
     passed = not errors and unique and both and all(not any(item["report"]["sameBinaryControls"].values())
-             and all(item["report"]["strictGates"][kind] == 0 for kind in ("AD", "CD")) for item in matched)
+             and all(item["report"]["strictGates"][kind] == 0 for kind in REQUIRED) for item in matched)
     save(WORKSPACE / ".tmp/federation-after84-summary.json", {"event": active, "binding": SPEC, "slots": slots,
          "uniqueBoots": unique, "bothOriginalCPUModels": both, "errors": errors, "passed": passed, "formalGateWaived": False})
     need(passed, "required original CPU unavailable or unresolved candidate, control, or artifact result")

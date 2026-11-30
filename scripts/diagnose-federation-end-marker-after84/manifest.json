@@ -1,25 +1,27 @@
 {
-  "main": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+  "main": "6113b686449ec103012cf4f026fc0696166b315f",
   "arms": {
-    "A": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
-    "C": "45bc840afccc4b96d842cbbaa7e64271a96ba127",
-    "D": "f4e0bdf8696c044fd5585f8834e1d7eca01e8f07"
+    "A": "6f1b60d6241e459bda13913f11d91f586af7983c",
+    "D": "c87ad3695b73e465ac54d41ff085ffab3a938e8b",
+    "E": "8d4eb9a7c9f522e809972649fa938417e2a4cfc5"
   },
   "patches": {
-    "C": {
-      "sha256": "565fe326a522ebe713a55bca326723d1041361df0a544c6b9981d6c285831606",
+    "D": {
+      "sha256": "72c9bc836623b09d77ff0fcbe2e2e1d5cea437c32759e027229a31ef9ce43537",
       "files": [
         "pkg/codegen/gateway_proxy.go",
         "pkg/lux/luvia/merger.go",
         "pkg/lux/luvia/primary_keys_fuzz_test.go",
         "pkg/lux/luvia/primary_keys_test.go",
+        "pkg/lux/luvia/response_skip.go",
         "tests/sdk-interop/gateway_failure.go.txt"
       ]
     },
-    "D": {
-      "sha256": "d557c23cd89d59dbf38c0bd50b3672ce31c8e275d4d91f4aad3950a099f10543",
+    "E": {
+      "sha256": "8c0022d645c21833a6af7666fbceb04c48b29260d49b8497169ab11f98fccff3",
       "files": [
-        "pkg/lux/luvia/response_skip.go"
+        "pkg/lux/luvia/merger.go",
+        "pkg/lux/luvia/primary_keys_test.go"
       ]
     }
   },
@@ -110,6 +112,46 @@
         ]
       }
     },
-    "oldCRun": 46423422490
-  }
+    "oldCRun": 46423422490,
+    "after84D": {
+      "main": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+      "arms": {
+        "A": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
+        "C": "45bc840afccc4b96d842cbbaa7e64271a96ba127",
+        "D": "f4e0bdf8696c044fd5585f8834e1d7eca01e8f07"
+      },
+      "timing": {
+        "run": 46429687722,
+        "attempt": 1,
+        "diagnostic": "4e3a04d4b25155c1498bfadf9527988cdd7438c4",
+        "summaryArtifact": 15387408316,
+        "summaryArchiveSHA256": "2337fb440a67c7799646aedc80b18e772d99b4b8700258f53b8fb86f90c8e427",
+        "all48SameBinaryControlsClean": true,
+        "matchedIntelSlots": [
+          1,
+          2,
+          6,
+          8
+        ],
+        "epyc7763Matched": false,
+        "actualADRegression": "MergeDestination/columnar=true/rows=1/direct=true-2",
+        "candidateDeltaNs": [
+          0.795,
+          0.925
+        ],
+        "pairedComparatorCDPassed": true
+      },
+      "quality": {
+        "run": 46429701471,
+        "attempt": 1,
+        "diagnostic": "14e3b92382da0c6a4715cab3d546fe35716e8f5b",
+        "artifact": 15385369106,
+        "artifactDigest": "sha256:fdbb94f984bad8baba9b39745afd19fc112845c5ea4a39615271ffb040210ceb",
+        "sourceTree": "f4e0bdf8696c044fd5585f8834e1d7eca01e8f07"
+      },
+      "scope": "Only the archived A/C/D trees at 6080. C and these results establish attribution, with no E authorization."
+    }
+  },
+  "diagnosticParent": "4e3a04d4b25155c1498bfadf9527988cdd7438c4",
+  "diagnosticParentTree": "ae509377c712034e8f9f21c8620ce27a1e9ddb11"
 }

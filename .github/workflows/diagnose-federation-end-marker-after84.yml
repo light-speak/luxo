@@ -1,4 +1,4 @@
-name: Qualify federation end markers after PR 84
+name: Qualify Federation merge end offsets
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+          ref: 6113b686449ec103012cf4f026fc0696166b315f
           path: .tmp/federation-after84-source
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -48,7 +48,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Measure the exact baseline and both candidates
+        name: Measure the exact baseline, prior candidate and merge offset fix
         timeout-minutes: 48
         env:
           GOBIN: ${{ github.workspace }}/.tmp/federation-after84-bin
@@ -74,6 +74,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 6113b686449ec103012cf4f026fc0696166b315f
+          path: .tmp/federation-after84-source
           persist-credentials: false
       - name: Authenticate both CPU models and every compatible comparison
         env:
