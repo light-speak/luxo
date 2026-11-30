@@ -838,6 +838,49 @@ func TestLRPCReadinessCanceledHandshakeKeepsIdleConnections(t *testing.T) {
 	}
 }
 
+func TestLRPCReadinessCancellationAfterHandshakeKeepsIdleConnection(t *testing.T) {
+	_, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
+	client := NewClient(addr)
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	idle := cacheReadinessTestConnections(t, client, ctx, 1)[0]
+
+	// Unregistering the shutdown callback comes after dialReserved accepts the
+	// fresh TCP handshake. Cancel there, before readiness checks the idle queue.
+	client.pool.lifetime = readinessStopContext{Context: client.pool.lifetime, onStop: cancel}
+	err := CheckClientReady(ctx, client, func(uintptr) bool {
+		t.Error("canceled readiness inspected an idle connection")
+		return true
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("readiness did not propagate cancellation after handshake: %v", err)
+	}
+	if len(client.pool.conns) != 1 || client.pool.open.Load() != 1 || idle.state.Load() != connIdle {
+		t.Fatalf("canceled readiness changed idle/open or retained the fresh socket: %d/%d, idle state %d",
+			len(client.pool.conns), client.pool.open.Load(), idle.state.Load())
+	}
+}
+
+type readinessStopContext struct {
+	context.Context
+	onStop func()
+}
+
+// Route context.AfterFunc registration through this test context.
+func (readinessStopContext) Value(any) any { return nil }
+
+func (ctx readinessStopContext) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(ctx.Context, f)
+	return func() bool {
+		stopped := stop()
+		if stopped {
+			ctx.onStop()
+		}
+		return stopped
+	}
+}
+
 func primeReadinessIdleConnection(t *testing.T) (*Client, string) {
 	t.Helper()
 	server, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
