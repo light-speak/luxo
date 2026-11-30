@@ -202,6 +202,15 @@
         "linux/amd64": 4.84
       },
       "reason": "2026-10-31用户确认：Linux/amd64 的 PR #64、CI run 41114686013 两组各十轮已测组合增量；仅此固定 main 与样例，platformNanoseconds 不扩大其他平台的旧预算，内存上限不增加。旧实现缺少当前严格校验，不视为等价功能对照；不是完整请求或全部载荷上限。 成本涉及关闭检查及有界观测保留，保留错误/总请求计数。"
+    },
+    {
+      "id": "beta-atomic-lockfile-SaveLoad-2-main6856",
+      "baseSHA": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+      "package": "github.com/light-speak/luxo/pkg/lockfile",
+      "benchmark": "SaveLoad-2",
+      "maxBytes": 1586,
+      "maxAllocs": 27,
+      "reason": "审查范围为 PR #216 的 0c2fe3393e0ab561ad826f27b143abcc316b8eca（产品树 4a027a9b653d212860f06d76cc5ffd62ce3da7ab）相对指定基线，在 AMD EPYC 7763、Go 1.27.4、Linux amd64 上的普通默认 SaveLoad-2。Run 46503858470 attempt 1 的产物 15423306752 记录了 -test.cpu=2、200ms 下两组各十对交错样本。两组的中位分配增量分别为 1585.5 B/op 和 1553 B/op，均增加 27 allocs/op。预算仅含原子发布、文件身份校验和访问元数据保留的分配成本。The reviewed scope is PR #216 at 0c2fe3393e0ab561ad826f27b143abcc316b8eca (product tree 4a027a9b653d212860f06d76cc5ffd62ce3da7ab) against this baseline for the ordinary default SaveLoad-2 on AMD EPYC 7763, Go 1.27.4, Linux amd64. Run 46503858470 attempt 1, artifact 15423306752, records two groups of ten interleaved pairs at -test.cpu=2 and 200ms. The median allocation increases are 1585.5 and 1553 B/op, with 27 extra allocations in each group. The budget covers allocation costs for atomic publication, file identity checks, and access metadata preservation."
     }
   ]
 }
