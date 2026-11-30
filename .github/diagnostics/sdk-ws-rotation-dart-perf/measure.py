@@ -20,9 +20,10 @@ OLD = HERE.with_name("sdk-ws-rotation")
 PLAN = HERE / "plan.json"
 SPEC = json.loads(PLAN.read_bytes())
 MANIFEST = json.loads((OLD / "manifest.json").read_bytes())
-PARENT = "fed7294e33a6f6b30d5806e5708161fd75e49548"
+PARENT = "0a788698f30d594a11ba442133b40ae4d01738b0"
+QUALITY_HEAD = "fed7294e33a6f6b30d5806e5708161fd75e49548"
 REF = "refs/heads/diagnostics/sdk-ws-rotation-dart-perf"
-FILES = ("measure.py", "plan.json", "probe.dart.txt")
+REVISED_PROBES = ('measure.py', 'probe.dart.txt')
 QUALITY = {"dart": [15378796881, "sha256:4a57051a5957ca8f4eb50b9fb0ccf1bb6cd5601425f6890b5e8ccc7aad5d7235"]}
 PAIRS = ("AA", "HH", "AH")
 SAMPLES = 10
@@ -51,10 +52,12 @@ def bind(sdk, arms, out):
     keys = ("GITHUB_SHA", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF", "RUNNER_ENVIRONMENT")
     need(tuple(os.environ[key] for key in keys) == (head, "light-speak/luxo", "push", REF, "github-hosted")
          and git(ROOT, "show", "-s", "--format=%P", "HEAD") == PARENT, "unexpected performance diagnostic event")
-    paths = {str((HERE / name).relative_to(ROOT)) for name in FILES} | {
-        ".github/workflows/diagnose-sdk-ws-rotation-dart-perf.yml"}
+    previous = git(ROOT, "cat-file", "-p", PARENT).split("\n\n", 1)[0]
+    need([line for line in previous.splitlines() if line.startswith("parent ")] == ["parent " + QUALITY_HEAD],
+         "wrong original quality diagnostic parent")
+    paths = {str((HERE / filename).relative_to(ROOT)) for filename in REVISED_PROBES}
     need(set(git(ROOT, "diff", "--no-renames", "--name-status", PARENT, "HEAD").splitlines())
-         == {"A\t" + path for path in paths}, "the qualified fixture or independent product inputs changed")
+         == {"M\t" + path for path in paths}, "the qualified fixture or independent product inputs changed")
     quality = MANIFEST["product"][sdk]
     need(hash_file(OLD / "gateway.go.txt") == MANIFEST["goFixtureSHA256"]["gateway.go.txt"],
          "exact Go gateway fixture changed")
@@ -71,7 +74,7 @@ def bind(sdk, arms, out):
     write(out / "source.json", {
         "event": {"head": head, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]},
         "sdk": sdk, "base": MANIFEST["baseTree"], "candidate": quality,
-        "quality": {"run": 46417561847, "attempt": 1, "head": PARENT, "artifact": QUALITY[sdk][0],
+        "quality": {"run": 46417561847, "attempt": 1, "head": QUALITY_HEAD, "artifact": QUALITY[sdk][0],
                     "artifactDigest": QUALITY[sdk][1]},
         "qualifiedManifestSHA256": hash_file(OLD / "manifest.json"), "planSHA256": hash_file(PLAN),
     })
@@ -110,23 +113,42 @@ def collect(gateway, command):
         return native
 
 
+def expected_trials(role):
+    progress = {"transports": 0, "successfulCalls": 0}
+
+    def advance(scenario, count):
+        keep = scenario in ("steady-token", "same-token")
+        changed = scenario in SPEC["changed"]
+        return {"transports": progress["transports"] + (1 if keep else count),
+                "successfulCalls": progress["successfulCalls"] + count + (1 if keep else count if changed else 0)}
+
+    for phase in ("equivalent", "changed"):
+        for mode in SPEC["modes"]:
+            for scenario, iterations in SPEC[phase].items():
+                identity = 1 if scenario == "start-anonymous" else 17
+                if phase == "equivalent":
+                    progress = advance(scenario, SPEC["warmup"])
+                elif role == "H":
+                    identity = {"rotate": 34, "clear-query": 2}[scenario]
+                else:
+                    iterations = 1
+                before = progress
+                progress = advance(scenario, iterations)
+                yield mode, scenario, iterations, identity, before, progress
+
+
 def validate(report, sdk, role):
     need(sdk == "dart" and report["role"] == role and report["engine"].startswith("3.13.4 (stable)"),
          "wrong native Dart SDK executable or runtime")
+    expected = list(expected_trials(role))
+    need(len(report["results"]) == len(expected), "incomplete SDK/transport case inventory")
     observed = {}
-    for row in report["results"]:
-        mode, scenario = row["mode"], row["scenario"]
-        need(mode in SPEC["modes"] and (mode, scenario) not in observed, "invalid or repeated SDK sample")
-        changed = scenario in SPEC["changed"]
-        count = (SPEC["changed"][scenario] if role == "H" else 1) if changed else SPEC["equivalent"][scenario]
-        identity = {"start-anonymous": 1}.get(scenario, 17)
-        if changed and role == "H":
-            identity = {"rotate": 34, "clear-query": 2}[scenario]
+    for row, (mode, scenario, count, identity, before, after) in zip(report["results"], expected):
+        need((row["mode"], row["scenario"]) == (mode, scenario) and row["before"] == before and row["after"] == after,
+             "SDK trial order or completed-call/transport prehistory differs")
         need(row["iterations"] == count and row["checksum"] == identity * count
              and type(row["elapsedNs"]) is int and row["elapsedNs"] > 0, "wrong call count, identity or timing")
         observed[mode, scenario] = row["elapsedNs"] / count
-    expected = {(m, s) for m in SPEC["modes"] for s in SPEC["equivalent"] | SPEC["changed"]}
-    need(observed.keys() == expected, "missing complete SDK/transport case inventory")
     return observed
 
 
@@ -231,6 +253,7 @@ def benchmark(sdk, arms, out, gateway, fixtures):
                   "maximumNs": max(log["nsPerCorrectRotation"][key] for log in rotation)}
             for key in rotation[0]["nsPerCorrectRotation"]},
         "baselineRotationOracle": "old identity on connection 1, excluded from timing comparison",
+        "prehistory": "both wire modes completed all equivalent trials before any changed trial",
     })
     verify_sources(sdk, arms)
     need(not confirmed and not any(controls.values()), "same-side control or confirmed equivalent timing regression")

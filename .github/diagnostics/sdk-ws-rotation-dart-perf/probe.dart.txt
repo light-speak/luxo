@@ -8,8 +8,14 @@ class Fixture {
   final Uri base;
   final String a, b, role;
   int sequence = 0;
+  int successfulCalls = 0;
 
   Fixture(this.base, this.a, this.b, this.role);
+
+  Map<String, int> progress() => {
+    'transports': sequence,
+    'successfulCalls': successfulCalls,
+  };
 
   WsTransport open(TransportMode mode, String scenario) {
     final query = scenario == 'start-query' || scenario == 'clear-query';
@@ -39,17 +45,24 @@ class Fixture {
     String scenario,
     int iterations,
   ) async {
+    final before = progress();
     final keep = scenario == 'steady-token' || scenario == 'same-token';
     final changed = scenario == 'rotate' || scenario == 'clear-query';
     final kept = keep ? open(mode, scenario) : null;
     final timer = Stopwatch();
     var checksum = 0;
     try {
-      if (kept != null) await checkCall(kept, 17);
+      if (kept != null) {
+        await checkCall(kept, 17);
+        successfulCalls++;
+      }
       for (var i = 0; i < iterations; i++) {
         var socket = kept ?? (changed ? open(mode, scenario) : null);
         try {
-          if (changed) await checkCall(socket!, 17);
+          if (changed) {
+            await checkCall(socket!, 17);
+            successfulCalls++;
+          }
           timer.start();
           final active = socket ??= open(mode, scenario);
           if (scenario == 'same-token') active.setToken(a);
@@ -60,6 +73,7 @@ class Fixture {
               : initial;
           checksum += await checkCall(active, expected);
           timer.stop();
+          successfulCalls++;
         } finally {
           if (kept == null) socket?.close();
         }
@@ -73,6 +87,8 @@ class Fixture {
       'iterations': iterations,
       'elapsedNs': (timer.elapsedTicks * 1000000000 / timer.frequency).round(),
       'checksum': checksum,
+      'before': before,
+      'after': progress(),
     };
   }
 }
@@ -87,13 +103,15 @@ Future<void> main(List<String> args) async {
   if (base.host != '127.0.0.1') throw StateError('gateway is not loopback');
   final fixture = Fixture(base, info['a']!, info['b']!, role);
   final results = <Map<String, Object>>[];
+  final equivalent = plan['equivalent'] as Map<String, Object?>;
+  final changed = plan['changed'] as Map<String, Object?>;
   for (final mode in [TransportMode.json, TransportMode.binary]) {
-    final equivalent = plan['equivalent'] as Map<String, Object?>;
-    final changed = plan['changed'] as Map<String, Object?>;
     for (final entry in equivalent.entries) {
       await fixture.trial(mode, entry.key, plan['warmup'] as int);
       results.add(await fixture.trial(mode, entry.key, entry.value as int));
     }
+  }
+  for (final mode in [TransportMode.json, TransportMode.binary]) {
     for (final entry in changed.entries) {
       final count = role == 'H' ? entry.value as int : 1;
       results.add(await fixture.trial(mode, entry.key, count));
