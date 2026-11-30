@@ -70,6 +70,17 @@ func TestGoAdapterCandidateBindings(t *testing.T) {
 	}
 }
 
+func TestCLIDarwinPublicationDependency(t *testing.T) {
+	// The independently installed CLI must retain the Darwin file publication
+	// dependency when Go prunes the module graph outside the workspace.
+	requirement := regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/ebitengine/purego\s+(v[^\s]+)`)
+	core := requirement.FindStringSubmatch(readQualityFile(t, "../go.mod"))
+	cli := requirement.FindStringSubmatch(readQualityFile(t, "../cmd/luxo/go.mod"))
+	if len(core) != 2 || len(cli) != 2 || cli[1] != core[1] {
+		t.Fatalf("Darwin publication requires the same purego version in core and CLI: core=%q, CLI=%q", core, cli)
+	}
+}
+
 func TestGoModuleReleaseTagsDocumented(t *testing.T) {
 	version := "v" + candidateVersion(t)
 	for _, document := range []string{"../README.md", "../README_CN.md"} {
