@@ -1,4 +1,4 @@
-name: Qualify trace and HTTP/2 release candidates
+name: Qualify a Go release candidate
 
 on:
   push:
@@ -16,16 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: trace
-            revision: 961708c215ee6d65e158f28a303bf7e772374adc
-            tree: e1de3770c8c4ee5ff1828459af5cec37204ffaa9
-            patch: 093b687972075b60ac7d2d637e73579ed00013e02c3caca62b23243f522b7e3f
+          - candidate: boolean
+            revision: 1e1c6f751d773cd47c7300277159ff714d00f9d9
+            tree: 52437ffbbebc024f1acce9d8097bf132bef4ed4a
+            patch: c9138898cede95c3d458700866b4d67889ec79548b22e5c6cda5566e913739ae
             package: ./pkg/lux/api
-          - candidate: h2
-            revision: 892336be56dfa17a97c1c2cfd1d2d39a8fe9ad4d
-            tree: 4e99833a08a4cb9a8fe94a81c1be97231fbd834b
-            patch: 945bb341526d28082e97a07a507884fb73bddb30369e905e69a22afcbbf12f58
-            package: ./pkg/lux/h2transport
     services:
       postgres:
         image: postgres:17-alpine
