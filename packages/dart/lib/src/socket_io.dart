@@ -20,6 +20,7 @@ class LuxoSocket {
 Future<LuxoSocket> connectSocket(
   String url, {
   Duration timeout = const Duration(seconds: 30),
+  Future<Never>? cancelled,
 }) async {
   final client = HttpClient();
   var opening = true;
@@ -34,7 +35,10 @@ Future<LuxoSocket> connectSocket(
       }
       return LuxoSocket(socket);
     });
-    return await withDeadline(connection, timeout);
+    final pending = cancelled == null
+        ? connection
+        : Future.any<LuxoSocket>([connection, cancelled]);
+    return await withDeadline(pending, timeout);
   } finally {
     opening = false;
     // Upgraded sockets are detached; failed TCP/TLS/HTTP handshakes remain owned.
