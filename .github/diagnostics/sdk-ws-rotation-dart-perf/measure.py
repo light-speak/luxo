@@ -20,10 +20,10 @@ OLD = HERE.with_name("sdk-ws-rotation")
 PLAN = HERE / "plan.json"
 SPEC = json.loads(PLAN.read_bytes())
 MANIFEST = json.loads((OLD / "manifest.json").read_bytes())
-PARENT = "0a788698f30d594a11ba442133b40ae4d01738b0"
+PARENT = "83e3db77d42af18ce93c01e389a70e06d376e816"
+PRIOR_PARENT = "0a788698f30d594a11ba442133b40ae4d01738b0"
 QUALITY_HEAD = "fed7294e33a6f6b30d5806e5708161fd75e49548"
 REF = "refs/heads/diagnostics/sdk-ws-rotation-dart-perf"
-REVISED_PROBES = ('measure.py', 'probe.dart.txt')
 QUALITY = {"dart": [15378796881, "sha256:4a57051a5957ca8f4eb50b9fb0ccf1bb6cd5601425f6890b5e8ccc7aad5d7235"]}
 PAIRS = ("AA", "HH", "AH")
 SAMPLES = 10
@@ -53,11 +53,12 @@ def bind(sdk, arms, out):
     need(tuple(os.environ[key] for key in keys) == (head, "light-speak/luxo", "push", REF, "github-hosted")
          and git(ROOT, "show", "-s", "--format=%P", "HEAD") == PARENT, "unexpected performance diagnostic event")
     previous = git(ROOT, "cat-file", "-p", PARENT).split("\n\n", 1)[0]
-    need([line for line in previous.splitlines() if line.startswith("parent ")] == ["parent " + QUALITY_HEAD],
-         "wrong original quality diagnostic parent")
-    paths = {str((HERE / filename).relative_to(ROOT)) for filename in REVISED_PROBES}
+    need([line for line in previous.splitlines() if line.startswith("parent ")] == ["parent " + PRIOR_PARENT],
+         "wrong previous qualified performance ancestry")
+    paths = {str((HERE / "measure.py").relative_to(ROOT)), str((OLD / "manifest.json").relative_to(ROOT)),
+             ".github/workflows/diagnose-sdk-ws-rotation-dart-perf.yml"}
     need(set(git(ROOT, "diff", "--no-renames", "--name-status", PARENT, "HEAD").splitlines())
-         == {"M\t" + path for path in paths}, "the qualified fixture or independent product inputs changed")
+         == {"M\t" + path for path in paths}, "re-anchor changed a probe, plan or product patch")
     quality = MANIFEST["product"][sdk]
     need(hash_file(OLD / "gateway.go.txt") == MANIFEST["goFixtureSHA256"]["gateway.go.txt"],
          "exact Go gateway fixture changed")
@@ -73,14 +74,19 @@ def bind(sdk, arms, out):
     verify_sources(sdk, arms)
     write(out / "source.json", {
         "event": {"head": head, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]},
-        "sdk": sdk, "base": MANIFEST["baseTree"], "candidate": quality,
+        "sdk": sdk, "checkout": MANIFEST["checkout"], "base": MANIFEST["baseTree"], "candidate": quality,
+        "gatewayRuntimeObjects": MANIFEST["gatewayRuntimeObjects"],
         "quality": {"run": 46417561847, "attempt": 1, "head": QUALITY_HEAD, "artifact": QUALITY[sdk][0],
-                    "artifactDigest": QUALITY[sdk][1]},
+                    "artifactDigest": QUALITY[sdk][1], "checkout": MANIFEST["priorGatewayBase"],
+                    "appliesToCurrentGoGateway": False},
         "qualifiedManifestSHA256": hash_file(OLD / "manifest.json"), "planSHA256": hash_file(PLAN),
     })
 
 
 def verify_sources(sdk, arms):
+    runtime = MANIFEST["gatewayRuntimeObjects"]
+    need(all(git(arm, "rev-parse", "HEAD:" + path) == oid
+             for arm in arms.values() for path, oid in runtime.items()), "unexpected current Go gateway source")
     quality = MANIFEST["product"][sdk]
     need(git(arms["A"], "write-tree") == MANIFEST["baseTree"]
          and git(arms["H"], "write-tree") == quality["tree"]
@@ -269,4 +275,8 @@ if __name__ == "__main__":
         bind(sdk, arms, out)
     else:
         need(mode == "measure" and len(extra) == 2, "wrong performance invocation")
+        direct = ("pkg/lux/api", "pkg/lux/auth", "pkg/lux/luvia", "pkg/lux/rpc")
+        runtime = MANIFEST["gatewayRuntimeObjects"]
+        linked = (out / "gateway-package-trees.tsv").read_text(encoding="utf-8").splitlines()
+        need(linked == [f"{path}\t{runtime[path]}" for path in direct], "gateway did not resolve the current Go packages")
         benchmark(sdk, arms, out, *(Path(location) for location in extra))

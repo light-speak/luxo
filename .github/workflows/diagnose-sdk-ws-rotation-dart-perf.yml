@@ -39,12 +39,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          ref: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
           path: .tmp/sdk-ws-performance/base
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          ref: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
           path: .tmp/sdk-ws-performance/candidate
           persist-credentials: false
       - name: Authenticate and prepare the exact independent source arms
@@ -61,6 +61,10 @@ jobs:
           cp .github/diagnostics/sdk-ws-rotation/gateway.go.txt "$FIXTURES/gateway.go"
           cd "$BASELINE"
           sh scripts/setup-modules.sh .
+          for pkg in pkg/lux/api pkg/lux/auth pkg/lux/luvia pkg/lux/rpc; do
+            test "$(go list -f '{{.Dir}}' "github.com/light-speak/luxo/$pkg")" = "$BASELINE/$pkg"
+            printf '%s\t%s\n' "$pkg" "$(git rev-parse "HEAD:$pkg")"
+          done > "$EVIDENCE/gateway-package-trees.tsv"
           go build -trimpath -o "$FIXTURES/gateway" "$FIXTURES/gateway.go"
           GOBIN="$FIXTURES" go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70
           go version -m "$FIXTURES/gateway" "$FIXTURES/benchstat" > "$EVIDENCE/go-builds.txt"

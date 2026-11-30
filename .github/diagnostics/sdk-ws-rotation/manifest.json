@@ -1,10 +1,10 @@
 {
-  "checkout": "df04239d0cf234fd9d0067ca141bfad056315b33",
-  "baseTree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
-  "sourceReplaySHA256": "5b9e26161f9f2e4aac77f0e2585c2382152e5499051a3e55e3b637db870194c2",
+  "checkout": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+  "baseTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
+  "sourceReplaySHA256": "def2df4d4137aae4f909c458caf85cd10a3ec918698632c41afd21115dd7578b",
   "product": {
     "typescript": {
-      "tree": "022e41211af66a6d3428961dbae93b1d4b8e4242",
+      "tree": "6f1b60d6241e459bda13913f11d91f586af7983c",
       "paths": [
         "packages/client/src/transport.test.ts",
         "packages/client/src/transport.ts"
@@ -18,7 +18,7 @@
       "historicalCommit": "eb000cc4f6647a69cc240da5f88afa264aaf6d00"
     },
     "dart": {
-      "tree": "94654926b7e43579cff7652eebba36e67ab7b925",
+      "tree": "1564469aacc1a44f65b94cff17de93f3ac286779",
       "paths": [
         "packages/dart/lib/src/socket_io.dart",
         "packages/dart/lib/src/socket_stub.dart",
@@ -38,7 +38,7 @@
       "historicalCommit": "3e51c53c700ce99c9788c4b8c43de24d79ca8f14"
     },
     "kotlin": {
-      "tree": "febb66b32c5b9483b5be63a18d14b29e13d83f02",
+      "tree": "4250d888c9a9a443dcbf1147e4d7b1da571fb16e",
       "paths": [
         "packages/kotlin/src/main/kotlin/com/luxo/client/LuxoWebSocket.kt",
         "packages/kotlin/src/test/kotlin/com/luxo/client/WebSocketPrecisionTest.kt",
@@ -84,5 +84,16 @@
       "tokenRotationRetiresActiveSocketAndUsesOnlyTheExplicitCredential",
       "tokenRotationCancelsTheUnfinishedHandshake"
     ]
-  }
+  },
+  "gatewayRuntimeObjects": {
+    "go.mod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+    "go.sum": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
+    "scripts/setup-modules.sh": "d9f282b35fa9be87516dbcda8317669f83eb23e3",
+    "pkg/lux/auth": "e6419cfc79aa0e4e005d967f37ada73847c214e9",
+    "pkg/lux/luvia": "e46d4585149f7fe5f585da1b94de457881ccc0c2",
+    "pkg/lux/api": "8b082078354b6d2bee2e010adcb43a55e8aee368",
+    "pkg/lux/rpc": "52f5c98f4826bf8b015af4befa24bcc108d83cf9",
+    "tests/sdk-interop": "4230e46689f121dcd69570bc3b8a76e2b65fc069"
+  },
+  "priorGatewayBase": "df04239d0cf234fd9d0067ca141bfad056315b33"
 }
