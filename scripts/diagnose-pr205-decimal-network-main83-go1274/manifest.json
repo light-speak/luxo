@@ -9,8 +9,8 @@
       "tree": "546dad1b19f8967db68f45d238e0e48b2b5f11b9"
     },
     "C": {
-      "revision": "36cf05e171d30b844586902d476364742ff1fe69",
-      "tree": "36cf05e171d30b844586902d476364742ff1fe69"
+      "revision": "823cd3272208987609156d702444a07c5b681c80",
+      "tree": "823cd3272208987609156d702444a07c5b681c80"
     }
   },
   "engine": {
@@ -269,7 +269,7 @@
         "pkg/lux/api/origin_test.go",
         "pkg/lux/luvia/cors_test.go"
       ],
-      "sha256": "98112083402a2e7f950783ddc2abf3493b531bdbb1d0b44127e859d148bb609b"
+      "sha256": "350de8312b390efc4837dd30bd80b34f033963f075901f188dee7dc7374b785d"
     }
   },
   "previousEvidence": {
@@ -529,6 +529,139 @@
           "digest": "sha256:30f2d112d126aa75d7b289e4b18476a86612c48d892bdf2ee82f956b467afdb6"
         }
       ]
+    },
+    "originLookupFallbackSplit": {
+      "event": {
+        "attempt": "1",
+        "head": "d54a0b0f48fe75f9e9ad905ec56004042551be21",
+        "run": "46485942005"
+      },
+      "summary": {
+        "id": 15415551782,
+        "digest": "sha256:804b225aefc97143c3214d783f5139372529dd0df18ac862371416e0976e821c"
+      },
+      "match": {
+        "slot": 8,
+        "id": 15414677512,
+        "digest": "sha256:10e66c47a8cb85a02da5e7bb94d861adc06694a823d11e29b15d1188c99004ee"
+      },
+      "sources": {
+        "A": {
+          "revision": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+          "tree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c"
+        },
+        "C": {
+          "revision": "36cf05e171d30b844586902d476364742ff1fe69",
+          "tree": "36cf05e171d30b844586902d476364742ff1fe69"
+        },
+        "H": {
+          "revision": "546dad1b19f8967db68f45d238e0e48b2b5f11b9",
+          "tree": "546dad1b19f8967db68f45d238e0e48b2b5f11b9"
+        }
+      },
+      "scopeResults": {
+        "cors": {
+          "allMeasuredPassed": false,
+          "focusedPassed": false
+        },
+        "idna": {
+          "allMeasuredPassed": true,
+          "focusedPassed": true
+        },
+        "stock": {
+          "allMeasuredPassed": false,
+          "focusedPassed": false
+        },
+        "syntax": {
+          "allMeasuredPassed": true,
+          "focusedPassed": true
+        }
+      },
+      "originLookupPublishedPositivePairedDeltaNS": {
+        "AC": [],
+        "HC": [
+          0.6245,
+          0.625
+        ]
+      },
+      "originLookupPublishedMedianNS": {
+        "AH": [
+          [
+            4.064,
+            2.81
+          ],
+          [
+            4.0625,
+            2.8065
+          ]
+        ],
+        "AC": [
+          [
+            4.0635,
+            3.4395
+          ],
+          [
+            4.0595,
+            3.439
+          ]
+        ]
+      },
+      "confirmed": {
+        "cors": {},
+        "idna": {},
+        "stock": {
+          "AH": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=0-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=1/version=1-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=0-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Decimal/count=128/version=1-2",
+              "sec/op"
+            ]
+          ],
+          "HC": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/OriginPolicyLookup/published-2",
+              "sec/op"
+            ]
+          ]
+        },
+        "syntax": {
+          "AH": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryDecimalSyntax/integer/count=1/current_dispatch-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryDecimalSyntax/integer/count=128/current_dispatch-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryDecimalSyntax/integer/count=128/old_dispatch-2",
+              "sec/op"
+            ]
+          ]
+        }
+      },
+      "controlFailures": {
+        "cors": [
+          "AC/AA-2.reverse",
+          "AH/AA-2.reverse"
+        ],
+        "idna": [],
+        "stock": [],
+        "syntax": []
+      },
+      "candidateTimingsNotInherited": true
     }
   },
   "supplementalFixtures": {
@@ -547,14 +680,25 @@
     "stockTree": "eaa4fcaa3b4d58bb0536d6e9be384aa1c750b9ae"
   },
   "diagnosticParent": {
-    "revision": "4844072b1671e0c950321548fcfb1aa13e787d7a",
-    "tree": "ec36f79100657760b12a479d6bd6f68974bf8c3f"
+    "revision": "d54a0b0f48fe75f9e9ad905ec56004042551be21",
+    "tree": "141233f369214d1bdc852892e0750bb2e27e622f"
   },
   "productCandidate": {
-    "label": "D",
+    "label": "E",
     "engineRole": "C",
     "parentCommit": "dcc035301e7fe10c5f7fb1eda0a3fd473355cbca",
-    "previousTree": "5e579ccd193ac01dd4fa03a94ea768af86280f90",
-    "originPatchSHA256": "a12aced98d6cb0dfa20256a0eddf36563de8c07d4b64e92070d0dbf1567ca6c7"
+    "previousTree": "36cf05e171d30b844586902d476364742ff1fe69",
+    "originPatchSHA256": "5b4ad7e233cbd6b1b99a3817c444cb703f4061109a641cc3b3bfe8d2bf31f767",
+    "productPRPatchSHA256": "37468d20e8b5bb3664c9dc348b2b226624612423e21bedc6b08f329d7df16acb",
+    "nativeInlineEvidence": {
+      "scope": "stock",
+      "function": "BenchmarkOriginPolicyLookup.func1",
+      "CGO_ENABLED": "1",
+      "affectsTimingVerdict": false
+    }
+  },
+  "diagnosticPredecessor": {
+    "revision": "4844072b1671e0c950321548fcfb1aa13e787d7a",
+    "tree": "ec36f79100657760b12a479d6bd6f68974bf8c3f"
   }
 }

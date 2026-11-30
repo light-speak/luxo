@@ -50,9 +50,12 @@ def event():
          'unexpected diagnostic provenance')
     base = SPEC['sources']['A']
     parent = SPEC['diagnosticParent']
+    predecessor = SPEC['diagnosticPredecessor']
     need(git('show', '-s', '--format=%P', head) == parent['revision']
          and git('rev-parse', parent['revision'] + '^{tree}') == parent['tree']
-         and git('show', '-s', '--format=%P', parent['revision']) == base['revision']
+         and git('show', '-s', '--format=%P', parent['revision']) == predecessor['revision']
+         and git('rev-parse', predecessor['revision'] + '^{tree}') == predecessor['tree']
+         and git('show', '-s', '--format=%P', predecessor['revision']) == base['revision']
          and git('rev-parse', base['revision'] + '^{tree}') == base['tree']
          and git('rev-parse', base['revision'] + ':scripts/benchgate') == SPEC['gateTree'],
          'wrong diagnostic parent, source tree or original evaluator')
@@ -170,6 +173,28 @@ def classify(case, evidence):
             'allCandidateConfirmed': confirmed, 'raw': evidence}
 
 
+def published_lookup_assembly(read):
+    compiler = json.loads(read('compiler.json'))['env']
+    symbol = f'github.com/{REPO}/pkg/lux/api.BenchmarkOriginPolicyLookup.func1(SB)'
+    header = f'TEXT {symbol} '.encode()
+    arms = {}
+    for role in SPEC['sources']:
+        raw = read(f'stock/{role}/hot.txt')
+        _, found, rest = raw.partition(header)
+        if not found:
+            arms[role] = {'observed': None, 'hotSHA256': digest(raw)}
+            continue
+        body = rest.partition(b'\n\n')[0]
+        rows = body.decode().splitlines()
+        lookup = [row.strip() for row in rows if re.search(r'\bCALL\s+.*\.configuredOriginPolicy\(SB\)', row)]
+        fallback = [row.strip() for row in rows if re.search(r'\bCALL\s+.*\.legacyOriginPolicy\(SB\)', row)]
+        loads = [row.strip() for row in rows if re.search(r'\bMOVQ\s+0x118\([A-Z0-9]+\),', row)]
+        arms[role] = {'observed': not lookup and len(fallback) == len(loads) == 1,
+                      'hotSHA256': digest(raw), 'symbolSHA256': digest(header + body),
+                      'lookupCalls': lookup, 'fallbackCalls': fallback, 'snapshotLoads': loads}
+    return {'symbol': symbol, 'CGO_ENABLED': compiler['CGO_ENABLED'], 'arms': arms}
+
+
 def configure(checkout=WORK / 'engine'):
     receipt = SPEC['engine']
     directory = checkout / receipt['path']
@@ -177,6 +202,12 @@ def configure(checkout=WORK / 'engine'):
          and all(digest((directory / name).read_bytes()) == checksum for name, checksum in receipt['files'].items()),
          'wrong published Decimal diagnostic engine')
     impl = runpy.run_path(str(directory / 'run.py'))['main'].__globals__
+    verify_native = impl['verify_native']
+
+    def verify_with_assembly(base, gate, runtime, archive, binding):
+        report = verify_native(base, gate, runtime, archive, binding)
+        report['stock']['publishedLookupAssembly'] = published_lookup_assembly(archive.read)
+        return report
 
     def quality():
         event = impl['event']()
@@ -242,7 +273,7 @@ def configure(checkout=WORK / 'engine'):
     impl.update(ROOT=ROOT, NAME=NAME, REF=REF, WORK=WORK, OUT=OUT, QUALITY=QUALITY,
                 HERE=HERE, SPEC=SPEC, FILES=FILES, run=run, git=git, event=event, replay=replay, classify=classify,
                 quality=quality, verify_quality=verify_quality, native=native, valid_dependencies=valid_dependencies,
-                verified_prior=lambda: SPEC['previousEvidence'])
+                verify_native=verify_with_assembly, verified_prior=lambda: SPEC['previousEvidence'])
     return impl
 
 
