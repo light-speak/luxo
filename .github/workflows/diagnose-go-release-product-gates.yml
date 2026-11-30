@@ -1,4 +1,4 @@
-name: Qualify exact federation framing and scalar rows after PR 84
+name: Qualify exact Federation framing and merge end offsets
 
 on:
   push:
@@ -17,13 +17,16 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: f4e0bdf8696c044fd5585f8834e1d7eca01e8f07
-            patch: 72c9bc836623b09d77ff0fcbe2e2e1d5cea437c32759e027229a31ef9ce43537
+            tree: 8d4eb9a7c9f522e809972649fa938417e2a4cfc5
+            patch: 090722e55c144bffd9a984c709892c4a3ad09f59397d8b69a67343dfa8f05c29
             packages: ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/luvia
             baseline_timeout: 75m
             regressions: >-
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
+              pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/canonical
+              pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/two_bytes
+              pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/ten_bytes
               pkg/lux/luvia:TestPrimaryKeysRequireCompleteParent
               pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn
               pkg/lux/luvia:TestSkipResponseNestedFrames
@@ -65,9 +68,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: aab9e09f352f9f968d01289514a4a2130a724639
-      PRODUCT_BASE: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
-      BASE_TREE: d7a83a49b78139c562393b4f5b85b82fdde4a7fc
+      DIAGNOSTIC_PARENT: 14e3b92382da0c6a4715cab3d546fe35716e8f5b
+      PRODUCT_BASE: 6113b686449ec103012cf4f026fc0696166b315f
+      BASE_TREE: 6f1b60d6241e459bda13913f11d91f586af7983c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
