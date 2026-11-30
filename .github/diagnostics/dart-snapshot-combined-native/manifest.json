@@ -1,12 +1,12 @@
 {
-  "checkout": "4cf644e9168a4648b25f7f13adfc042c61cb017b",
-  "checkoutTree": "82cc70b41085a383aa2ef39fa6b0571dc7f8e95a",
+  "checkout": "df04239d0cf234fd9d0067ca141bfad056315b33",
+  "checkoutTree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
   "checkoutDartTree": "608cc9d6e55b5e61e16060a6c1cf581b746c0ea3",
   "checkoutReleaseWorkflowBlob": "83c7624ccfc92a8a92146d49e926b1c2fa2e88db",
   "orthogonalOldBase": "1c5d134313eb028b16e212b09fb36e5e13bf22fc",
-  "canonicalCandidate": "39f5bb33c567eba6ca65ab46ec0f0850286afe8b",
-  "candidateIndex": "39f5bb33c567eba6ca65ab46ec0f0850286afe8b",
-  "dartTree": "7e3b4fb24f9846f2676057a138d32f3bbefae15f",
+  "canonicalCandidate": "285e9a58b3a86ee5776733de35bd6be707a3f292",
+  "candidateIndex": "285e9a58b3a86ee5776733de35bd6be707a3f292",
+  "dartTree": "f029765c9398b2ac390a35e8063a80226ab1f107",
   "candidatePatchSHA256": "eaa0247a56bda0c688fd2f33835076f3b19f7e4786f04fcd60300baaa67122e1",
   "sourcePaths": [
     "packages/dart/bin/build.dart",
@@ -25,15 +25,15 @@
     ".github/workflows/dart-release-windows.yml": "062bb91ebad991f130f3f56c05d887c388d99a5abecffce8f062b9682bc04b59",
     "packages/dart/bin/build.dart": "b86ae7d79cd288b03575ae513eaaac0649325c13ebc4bc78ff50d329a097d997",
     "packages/dart/bin/flutter.dart": "050468180d1d143d8b43a4a676c052fd02b2f8fabe10f8e5bbef393ab0360add",
-    "packages/dart/lib/src/builder/artifact_publish.dart": "9e214f0d0d3cc8b783cf9c9d5d6c9748fa47d471cc3f7ad0207c5a95a3d1396e",
+    "packages/dart/lib/src/builder/artifact_publish.dart": "a59aeb244a778adfb054a2f137542914a5eeec90adc684a23f740bb55f803ded",
     "packages/dart/lib/src/builder/selection_build.dart": "2e738c2d7f25c1642019b885c90dbc36480cc573c0a4d85184d1fc517d218979",
     "packages/dart/lib/src/builder/snapshot_directory.dart": "24d1bd7d3cb6af9ab3db5be01d9dac6908dd779739877efe785f1591fe71989a",
     "packages/dart/lib/src/builder/snapshot_names.dart": "6b9f65dc3ef64db6739394a6ef5e61b8bb8321bf5f0f6d390879f274cffd8ba4",
-    "packages/dart/lib/src/builder/snapshot_posix.dart": "04708c82369ab388cecab8ecc3c7b152eae80d6036dc527fadaf8f69568bfc1a",
+    "packages/dart/lib/src/builder/snapshot_posix.dart": "b38c51067edc7c81018a983900695eb68b97dc9a08cfcc083468b6dbba92fc6e",
     "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365",
     "packages/dart/lib/src/builder/snapshot_windows.dart": "684d1be29a134952db9c5794af39c1d3cae78aa47279c93a88d8fa64f27a785d",
     "packages/dart/test/select_fixture.dart": "8928cc9983c72cd48743b42fd61e1154fddc7a9b5c12524177658d0ae8b75a3f",
-    "packages/dart/test/selection_build_test.dart": "19e0ab7015baae0dfeb3d2955d7a98b9fb036313b8b6fbf3bc3a3a43bd956792"
+    "packages/dart/test/selection_build_test.dart": "31ee684483e5af73534d46a306d17cd558b9b8d93dbff86bf490c00b89a84e04"
   },
   "immutableWindowsSources": {
     "packages/dart/lib/src/builder/snapshot_topology.dart": "0de91eb4974f3c1ac92403a06fb3827bb46f5db21e1be5e55aca40e91f9ad365"
@@ -2485,7 +2485,7 @@
       "splitDeviceTests": 0
     }
   },
-  "priorCandidateIndex": "2a55ff8e0f441890866e2f8bd7bf715b27b0f434",
+  "priorCandidateIndex": "664e0371883fbcda6e577a4b53d04f3e2eaee92d",
   "windowsEnumerationPatchSHA256": "3ef5a60a9f5cb0a1a034d193780f9cc229e02568962323d4f4b7f05261906589",
   "windowsEnumerationTransportSHA256": "a7b018346f4c5813055f59555ba9f6c80ecb77fd450dbef1a71db8efcb2bb68a",
   "windowsEnumerationPositions": {
@@ -2562,7 +2562,7 @@
     "otherPositionsProjectedByVerifiedEqualSource": true
   },
   "posixDescriptor": {
-    "windowsTree": "676fa929e50089c81bd7121fceead93e63d6d2b5",
+    "windowsTree": "90fd978c5bcb5f12adc30898a881be10e0d5b303",
     "windowsDartTree": "f12e609adea8b9bc45031aa9d925d26cd3aace8e",
     "sourcePath": "packages/dart/lib/src/builder/snapshot_posix.dart",
     "beforeSHA256": "02c61f8247bd4c6e699e8937591c2f6e8b2f4f2d7728f70d005eaf6bddec6d4d",
@@ -2571,30 +2571,31 @@
     "patchTransportSHA256": "edede2c29cd304b2b668292194fb4d15263518ffa14c07609c919fc1fb4fdaa1",
     "adoptionPositions": {
       "openDirectoryDescriptor": {
-        "line": 499,
-        "source": "readable = _openDirectoryDescriptor(name, errno, path);"
+        "line": 476,
+        "source": "final readable = _openDirectoryDescriptor(dot, errno, path);"
       },
       "transferOwnershipToDirectoryStream": {
-        "line": 503,
+        "line": 524,
         "source": "final stream = _snapshotOpenDirectoryStream(readable);"
       },
       "readDirectoryStream": {
-        "line": 514,
+        "line": 535,
         "source": "final entry = _snapshotReadDirectoryStream(stream);"
       },
       "validateNativeName": {
-        "line": 531,
+        "line": 552,
         "source": "validateSnapshotComponent(value, windows: Platform.isWindows);"
       },
       "closeDirectoryStream": {
-        "line": 535,
+        "line": 556,
         "source": "if (_snapshotCloseDirectoryStream(stream) != 0) {"
       }
     },
     "darwinRepeatedClose": {
       "name": "POSIX close retires nested files and preserves a staged link target",
-      "sourceSHA256": "19e0ab7015baae0dfeb3d2955d7a98b9fb036313b8b6fbf3bc3a3a43bd956792"
-    }
+      "sourceSHA256": "31ee684483e5af73534d46a306d17cd558b9b8d93dbff86bf490c00b89a84e04"
+    },
+    "candidateSourceSHA256": "b38c51067edc7c81018a983900695eb68b97dc9a08cfcc083468b6dbba92fc6e"
   },
   "priorWindowsFixedNative": {
     "run": 46350126363,
@@ -2615,6 +2616,137 @@
         "artifact": 15345489502,
         "digest": "sha256:8f08b9c43427a60624b090e4455de95438003f50a9f3ce5e7975108f6dfd0dfb",
         "tests": 28
+      }
+    }
+  },
+  "priorC2Native": {
+    "run": 46364628653,
+    "attempt": 1,
+    "diagnosticHead": "03c00f80c527bd5fce8f59059526472ed20e2c03",
+    "productTree": "39f5bb33c567eba6ca65ab46ec0f0850286afe8b",
+    "dartTree": "7e3b4fb24f9846f2676057a138d32f3bbefae15f",
+    "platforms": {
+      "linux_x64": {
+        "passed": 28,
+        "descriptorHits": {
+          "openDirectoryDescriptor": {
+            "line": 499,
+            "count": 2
+          },
+          "transferOwnershipToDirectoryStream": {
+            "line": 503,
+            "count": 2
+          },
+          "readDirectoryStream": {
+            "line": 514,
+            "count": 2
+          },
+          "validateNativeName": {
+            "line": 531,
+            "count": 2
+          },
+          "closeDirectoryStream": {
+            "line": 535,
+            "count": 3
+          }
+        },
+        "artifact": 15351667096,
+        "sha256": "d684cf06e2da1baecc495be212ee00cd5200d658f60edf0fbc4df33f3ff9fbbc",
+        "additionalCrossDeviceTests": 1
+      },
+      "macos_arm64": {
+        "passed": 28,
+        "descriptorHits": {
+          "openDirectoryDescriptor": {
+            "line": 499,
+            "count": 2
+          },
+          "transferOwnershipToDirectoryStream": {
+            "line": 503,
+            "count": 2
+          },
+          "readDirectoryStream": {
+            "line": 514,
+            "count": 2
+          },
+          "validateNativeName": {
+            "line": 531,
+            "count": 2
+          },
+          "closeDirectoryStream": {
+            "line": 535,
+            "count": 3
+          }
+        },
+        "artifact": 15351633147,
+        "sha256": "0a426e4682d8c70da0ed0bdb92dd01682fe069f641cb5e1b42a397fee01861fa",
+        "additionalRepeatedCloseTests": 1
+      },
+      "windows_x64": {
+        "passed": 88,
+        "volume": "NTFS",
+        "artifact": 15351603448,
+        "sha256": "275289f47ddc158182e0234ca0846b734598d50eb810c37a9467b1c0b39642ea"
+      }
+    },
+    "receiptSHA256": "0fe93426fbe964ec33e0bc99bfaed827e636ba99c265920b70833650d1cf7867"
+  },
+  "posixCloseScratch": {
+    "baseRoot": "768b2fcbf5eb45340c88ec1840871fa02e90d238",
+    "baseDartTree": "7e3b4fb24f9846f2676057a138d32f3bbefae15f",
+    "patchSHA256": "ca40974853c54567ec6f183495f6a1f51ccf515df0d3407149854c2dfde35c4c",
+    "patchTransportSHA256": "4a205660cca4a773084f433693d9f4c2d5179cf03842d7c57c3242526e1d4d76",
+    "paths": [
+      "packages/dart/lib/src/builder/artifact_publish.dart",
+      "packages/dart/lib/src/builder/snapshot_posix.dart",
+      "packages/dart/test/selection_build_test.dart"
+    ],
+    "sourceBytes": {
+      "packages/dart/lib/src/builder/artifact_publish.dart": {
+        "before": "9e214f0d0d3cc8b783cf9c9d5d6c9748fa47d471cc3f7ad0207c5a95a3d1396e",
+        "candidate": "a59aeb244a778adfb054a2f137542914a5eeec90adc684a23f740bb55f803ded"
+      },
+      "packages/dart/lib/src/builder/snapshot_posix.dart": {
+        "before": "04708c82369ab388cecab8ecc3c7b152eae80d6036dc527fadaf8f69568bfc1a",
+        "candidate": "b38c51067edc7c81018a983900695eb68b97dc9a08cfcc083468b6dbba92fc6e"
+      },
+      "packages/dart/test/selection_build_test.dart": {
+        "before": "19e0ab7015baae0dfeb3d2955d7a98b9fb036313b8b6fbf3bc3a3a43bd956792",
+        "candidate": "31ee684483e5af73534d46a306d17cd558b9b8d93dbff86bf490c00b89a84e04"
+      }
+    },
+    "physicalPositions": {
+      "packages/dart/lib/src/builder/snapshot_posix.dart": {
+        "startScratch": {
+          "line": 458,
+          "source": "final stat = _allocate(_PosixDirectory._statBytes);"
+        },
+        "readRootDevice": {
+          "line": 460,
+          "source": "final device = _directory._statDevice(stat);"
+        },
+        "checkFreshChildDevice": {
+          "line": 494,
+          "source": "if (child._directory._statDevice(stat) != device) {"
+        },
+        "releaseDot": {
+          "line": 465,
+          "source": "_free(dot);"
+        },
+        "releaseStat": {
+          "line": 468,
+          "source": "_free(stat);"
+        }
+      },
+      "packages/dart/lib/src/builder/artifact_publish.dart": {
+        "populateStatFromFreshDescriptor": {
+          "line": 284,
+          "source": "if (_fstat(fd, memory) != 0) {"
+        },
+        "readDeviceFromStat": {
+          "line": 260,
+          "source": "return _readStatDevice(memory);"
+        }
       }
     }
   }

@@ -106,7 +106,7 @@ def split_device(dart, package, env, evidence, scope):
     return result | {"ownedMountRemoved": True}
 
 
-def descriptor_adoption(package, report, descriptor):
+def require_checkout_package(package):
     config = package / ".dart_tool/package_config.json"
     packages = json.loads(config.read_bytes())["packages"]
     local = [item for item in packages if item["name"] == "luxo_client"]
@@ -114,20 +114,35 @@ def descriptor_adoption(package, report, descriptor):
     root = urlsplit(urljoin(config.as_uri(), local[0]["rootUri"]))
     require(root.scheme == "file" and not (root.netloc or root.query or root.fragment)
             and Path(unquote(root.path)).resolve(strict=True) == package, "Dart VM used another package")
-    relative = Path(descriptor["sourcePath"]).relative_to("packages/dart")
+
+
+def physical_hits(package, report, path, source_sha, points):
+    relative = Path(path).relative_to("packages/dart")
     source = package / relative
-    require(source.resolve(strict=True) == source and digest(source.read_bytes()) == descriptor["afterSHA256"],
-            "wrong physical POSIX descriptor source")
+    require(source.resolve(strict=True) == source and digest(source.read_bytes()) == source_sha,
+            f"wrong physical POSIX source: {path}")
     lines = source.read_text(encoding="utf-8").splitlines()
     coverage = scan_coverage([report], {source.name})[source.name]["hits"]
     hits = {}
-    for operation, point in descriptor["adoptionPositions"].items():
+    for operation, point in points.items():
         line = point["line"]
         require(lines[line - 1].strip() == point["source"] and coverage.get(line, 0) > 0,
-                f"native directory enumeration did not reach {operation}: {line}")
+                f"native cleanup did not reach {operation}: {line}")
         hits[operation] = {"line": line, "count": coverage[line]}
-    return {"sourcePath": descriptor["sourcePath"], "sourceSHA256": descriptor["afterSHA256"],
+    return {"sourcePath": path, "sourceSHA256": source_sha,
             "packageBoundToCheckout": True, "physicalHits": hits}
+
+
+def descriptor_adoption(package, report, descriptor):
+    require_checkout_package(package)
+    return physical_hits(package, report, descriptor["sourcePath"], descriptor["candidateSourceSHA256"],
+                         descriptor["adoptionPositions"])
+
+
+def scratch_adoption(package, report, scratch):
+    require_checkout_package(package)
+    return {path: physical_hits(package, report, path, scratch["sourceBytes"][path]["candidate"], points)
+            for path, points in scratch["physicalPositions"].items()}
 
 
 def main():
@@ -164,12 +179,15 @@ def main():
         require(tests["namesSHA256"] == scope["namesSHA256"], "test names differ from the source manifest")
         descriptor = manifest["posixDescriptor"]
         adoption = {"release": descriptor_adoption(package, release_raw, descriptor)}
+        scratch = manifest["posixCloseScratch"]
+        scratch_hits = {"release": scratch_adoption(package, release_raw, scratch)}
         if system == "Darwin":
             repeat = descriptor["darwinRepeatedClose"]
             require(repeat["name"] in scope["names"] and digest((package / TEST_FILE).read_bytes()) == repeat["sourceSHA256"],
                     "wrong Darwin repeated-close fixture")
             repeated, repeated_raw = native_tests(dart, package, env, evidence, "posix-repeated-close", [repeat["name"]])
             adoption["darwinRepeatedClose"] = repeated | descriptor_adoption(package, repeated_raw, descriptor)
+            scratch_hits["darwinRepeatedClose"] = scratch_adoption(package, repeated_raw, scratch)
         split = split_device(dart, package, env, evidence, scope) if system == "Linux" else None
         source_bytes(checkout, manifest)
         require(execute(git + ["write-tree"], checkout, env) == index
@@ -191,6 +209,7 @@ def main():
               "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "diagnostic": os.environ["GITHUB_SHA"],
               "manifestSHA256": digest((INPUTS / "manifest.json").read_bytes()), "posix": tests,
               "splitDevice": split, "posixDescriptorAdoption": adoption,
+              "posixCloseScratchAdoption": scratch_hits, "priorC2Native": manifest["priorC2Native"],
               "priorWindowsFixedNative": manifest["priorWindowsFixedNative"],
               "skipped": 0, "temporaryCacheRemoved": not runtime.exists() and not dart_tool.exists()}
     require(result["temporaryCacheRemoved"], "native cache cleanup failed")
