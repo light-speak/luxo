@@ -1,0 +1,84 @@
+{
+  "carrierTree": "c1d84243c0210caf4dff34a49b1b9d3d660cea56",
+  "carrierFilesSHA256": {
+    "scripts/diagnose-atomic-save-anchored/binding.json": "3bf28333d18efba2baca9baa9e4f389f8bf898772ac76a9d32553c794fe23057",
+    "scripts/diagnose-atomic-save-anchored/run.py": "8c7e5cf8462fc0ef9e18a010d9511a3670e6e97c1104d7f482b0a46f3fa29285",
+    "scripts/diagnose-atomic-save-anchored/fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
+    "scripts/diagnose-atomic-save-anchored/profile-fallback.py": "9ab290b494543b6e5eae358ca0b57039ea6c8a9f7702ed44ef173f6fbb4f86cf",
+    "scripts/diagnose-atomic-save-linux-cost/run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "scripts/diagnose-atomic-save-linux-cost/checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60"
+  },
+  "s3": {
+    "commit": "32e0d2f02922820c3228adef485cb271ee839022",
+    "tree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1"
+  },
+  "sourceLayers": [
+    {
+      "product": "S4a",
+      "parentTree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+      "tree": "214eaa4c08955a606506b501f5136db119907f5f",
+      "bundle": "s4a-enoent.patch.gz",
+      "patchSHA256": "a16e227a3263350ab59a1355219f9c77427e211adb0eefbe3e6c9517194b4bf1",
+      "paths": [
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/publication_symlink_linux.go"
+      ]
+    },
+    {
+      "product": "S4b",
+      "parentTree": "214eaa4c08955a606506b501f5136db119907f5f",
+      "tree": "8e59f9ec2faa43396f687875dcbf04954373f2e3",
+      "bundle": "s4b-stack-readlink.patch.gz",
+      "patchSHA256": "6b1c6fb9f2d4a22ce76e52ca06f087c3b0f61c6ef481a185e1e8386332792f7b",
+      "paths": [
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go"
+      ]
+    }
+  ],
+  "inputsSHA256": {
+    "s4a-enoent.patch.gz": "8d1e78eed126c8d0837a57d36e6f9081076433ad9989653f501ae107eeb48bd9",
+    "s4b-stack-readlink.patch.gz": "a8561b434eaf3317daa8dd26258193b28e406b8a23053374bf213360618fb61f"
+  },
+  "comparisons": {
+    "s3-s4a": {
+      "products": {
+        "A": "S3",
+        "C": "S4a"
+      },
+      "profile": "fresh",
+      "requiredTests": [
+        "internal/filepublish:TestPublicationPathTypeMatchesLinuxLstat",
+        "internal/filepublish:TestReplaceMissingParentKeepsOpenPathError",
+        "internal/filepublish:TestReplacePreservesSymlinkAndKernelParentResolution",
+        "internal/filepublish:TestReplaceRejectsLinkCycleWithoutCreatingAStage",
+        "pkg/lockfile:TestSavePreservesSymbolicLinks"
+      ],
+      "fullCoverage": [
+        "publicationPathType"
+      ]
+    },
+    "s4a-s4b": {
+      "products": {
+        "A": "S4a",
+        "C": "S4b"
+      },
+      "profile": "live-link",
+      "requiredTests": [
+        "internal/filepublish:TestPublicationPathTypeMatchesLinuxLstat",
+        "internal/filepublish:TestReplaceMissingParentKeepsOpenPathError",
+        "internal/filepublish:TestReplacePreservesSymlinkAndKernelParentResolution",
+        "internal/filepublish:TestReplaceRejectsLinkCycleWithoutCreatingAStage",
+        "pkg/lockfile:TestSavePreservesSymbolicLinks",
+        "internal/filepublish:TestPublicationReadlinkMatchesLinuxReadlink",
+        "internal/filepublish:TestReplacePreservesSymlinkAtReadlinkBufferBoundary"
+      ],
+      "fullCoverage": [
+        "publicationPathType",
+        "publicationReadlink"
+      ]
+    }
+  }
+}
