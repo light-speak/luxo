@@ -682,6 +682,8 @@ func parseFile(path string) (*ast.File, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
+	// Schema module names use slash-separated paths across platforms.
+	path = filepath.ToSlash(path)
 	l := lexer.New(string(content), path)
 	tokens, lexErrs := l.Tokenize()
 	if len(lexErrs) > 0 {
