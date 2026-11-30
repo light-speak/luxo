@@ -1,5 +1,5 @@
 {
-  "parent": "77dd64e4ed76f1bb2ed2a005b0721fed55729529",
+  "parent": "32b76fd6bbe582c9dd2e0a398675e38588f2afc5",
   "ref": "refs/heads/diagnostics/atomic-gen-root-windows",
   "driverSHA256": "a32425bf15a6a89bf4edf469dbcacd671553338d951cb8b5f4c5d7194e487ffb",
   "mainCommit": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
@@ -19,9 +19,9 @@
   },
   "testOverlay": {
     "bundle": "tests-only.patch.gz",
-    "gzipSHA256": "89e618c0078a2d0c97d0a7d05e96e30ff895418a4eb3610b97f78759910b5a19",
-    "patchSHA256": "c89c861fac9f931a43f41d8439863dd9346e3e741669fa67e22c189310be0fea",
-    "tree": "d0e4085cb63e32d05b5864f7f1ea8d880526c9cb",
+    "gzipSHA256": "ef317de4663123f67d1bcb6a5508337735d86a46f345a04b8655022a21c35407",
+    "patchSHA256": "1d20447a8882f09336c1a41474d454208956b68690a075e9a789fda9f7afc4ff",
+    "tree": "37edea34b980bd4110faa9b251cec57b5b06bacd",
     "paths": [
       "cmd/luxo/gen_project_identity_other_test.go",
       "cmd/luxo/gen_project_identity_windows_test.go",
