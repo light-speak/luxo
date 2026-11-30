@@ -1230,6 +1230,33 @@ func TestAPIJSONListMetadataCompleteInventory(t *testing.T) {
 		"BenchmarkJSONListMetadata", leaves, "filters/2/metadata")
 }
 
+func TestAPIWebSocketJSONEnvelopeInventory(t *testing.T) {
+	const pkg, profile = "pkg/lux/api", "api-websocket-json-envelope"
+	const envelope, neighbor = "BenchmarkWSJSONEnvelopeUnicode", "BenchmarkJSONRequestUnicode"
+	leaves := benchmarkCaseProduct(
+		[]string{"ascii16", "ascii1024", "unicode24", "unicode1026", "unicode72000", "escaped", "nested", "subscribe"},
+		[]string{"before", "strict"})
+	verifyExactProfileInventory(t, pkg, neighbor, profile, envelope, leaves, "subscribe/unverified")
+
+	dir := benchmarkTempDir(t)
+	ordinary, broad := dir+"/ordinary.log", dir+"/broad.log"
+	full := exactProfileMeasurements(envelope, leaves)
+	control := exactProfileMeasurements(neighbor, []string{"ascii1024/strict"})
+	writeFixture(t, ordinary, full+control+"PASS\n")
+	args := []string{"--verify-profile-inventory", pkg, "api-non-identity", ordinary, broad}
+	writeFixture(t, broad, full+control+"PASS\n")
+	if err := run(args, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, leaf := range leaves {
+		missing := strings.Replace(full, exactProfileMeasurements(envelope, []string{leaf}), "", 1)
+		writeFixture(t, broad, missing+control+"PASS\n")
+		if err := run(args, io.Discard); err == nil {
+			t.Fatalf("broad discovery accepted a missing WebSocket JSON envelope leaf %s", leaf)
+		}
+	}
+}
+
 func TestAPIStreamSourceReleaseInventoriesAndSampling(t *testing.T) {
 	const pkg, profile = "pkg/lux/api", "api-stream-source-release"
 	const root, neighbor = "BenchmarkStreamSourceReleaseRecovery", "BenchmarkStreamPreparation"

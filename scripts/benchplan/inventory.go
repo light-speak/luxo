@@ -301,6 +301,14 @@ func verifyAPIWholeFixtureLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, "1/Before", "1/After", "64/Before", "64/After") {
 			return errors.New("API stream source release profile requires the four verified benchmark leaves")
 		}
+	case benchlayout.APIWebSocketJSONEnvelopeProfile:
+		const root = benchlayout.APIWebSocketJSONEnvelopeBenchmark
+		leaves := benchmarkCaseProduct(
+			[]string{"ascii16", "ascii1024", "unicode24", "unicode1026", "unicode72000", "escaped", "nested", "subscribe"},
+			[]string{"before", "strict"})
+		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
+			return errors.New("API WebSocket JSON envelope profile requires the sixteen verified benchmark leaves")
+		}
 	case benchlayout.APIJSONQuoteCandidateProfile:
 		const root = benchlayout.APIJSONQuoteCandidateBenchmark
 		leaves := benchmarkCaseProduct([]string{"empty", "ascii16", "ascii1024", "unicode24", "unicode1026", "escapes24", "html"},
@@ -336,13 +344,12 @@ func verifyAPINonIdentityCompanions(ordinary, isolated inventory) error {
 	// exclusively to their corresponding sampling binaries.
 	for root, leaves := range ordinary {
 		switch benchlayout.ProfileForBenchmark(benchlayout.APIPackage, root) {
-		case benchlayout.APIStaticValueParamsProfile:
-			fallthrough
-		case benchlayout.APILocalRouteExportProfile, benchlayout.APICanonicalJSONProfile,
+		case benchlayout.APIStaticValueParamsProfile, benchlayout.APIStaticParamSlotProfile,
+			benchlayout.APILocalRouteExportProfile, benchlayout.APICanonicalJSONProfile,
 			benchlayout.APIBinaryParamLookupProfile, benchlayout.APIRequestLogProfile,
 			benchlayout.APIHandlerPanicProfile, benchlayout.APIWebSocketRegistrationsProfile, benchlayout.APIResponseOriginRunProfile,
 			benchlayout.APIBodyReadProfile, benchlayout.APIJSONQuoteCandidateProfile, benchlayout.APIJSONListMetadataProfile,
-			benchlayout.APIStreamSourceReleaseProfile:
+			benchlayout.APIStreamSourceReleaseProfile, benchlayout.APIWebSocketJSONEnvelopeProfile:
 			if !maps.Equal(leaves, isolated[root]) {
 				return fmt.Errorf("API non-identity profile must retain the ordinary %s inventory", root)
 			}
@@ -581,6 +588,11 @@ func leafNames(leaves map[string]struct{}) []string {
 
 func verifyCompactProfileLeaves(profile string, isolated inventory) error {
 	switch profile {
+	case benchlayout.APIStaticParamSlotProfile:
+		const root = benchlayout.APIStaticParamSlotBenchmark
+		if !verifiedBenchmarkLeaves(isolated[root], root, "previous", "static") {
+			return errors.New("API static param slot profile requires both verified benchmark leaves")
+		}
 	case benchlayout.APIStaticValueParamsProfile:
 		const root = benchlayout.APIStaticValueParams
 		inputs := []string{"Bytes", "Decimal", "Duration", "RawJSON/short", "RawJSON/72KB", "UUID"}
