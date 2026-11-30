@@ -19,6 +19,7 @@ need, git, run, digest, save = (base[name] for name in ('need', 'git', 'run', 'd
 WORK = base['ROOT'] / '.tmp/pr205-origin'
 OUT = WORK / 'evidence'
 PRIOR_HEAD = '33fc29ea6ed1b1f74ecd3f0ff8aeb0a52e767dd7'
+DIAGNOSTIC_PARENT = '28216dbaf38ec30c3bbf895bf89fdf321cceb0c5'
 PRIOR_NATIVE = {'run': 46351564482, 'attempt': 1, 'slot': 2, 'artifact': 15346638325,
                 'digest': 'sha256:181579991152b0261b3ec57aa7f1c545b5b25db962968fdb7bcece5f1d6f817b'}
 CPU = 'AMD EPYC 7763 64-Core Processor'
@@ -49,7 +50,7 @@ def event():
     fields = ('GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_SHA', 'RUNNER_ENVIRONMENT')
     need(tuple(os.environ.get(key) for key in fields) == (base['REPO'], 'push', base['REF'], head, 'github-hosted'),
          'wrong Origin diagnostic event')
-    need(git('show', '-s', '--format=%P', head) == PRIOR_HEAD, 'wrong previous attribution head')
+    need(git('show', '-s', '--format=%P', head) == DIAGNOSTIC_PARENT, 'wrong previous Origin diagnostic head')
     return {'head': head, 'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
 
 
@@ -92,10 +93,26 @@ def bind_inputs(index):
     base['SOURCE'] = SOURCE
 
 
+def normalize_test_main(raw, package):
+    rows = raw.splitlines(keepends=True)
+    test_main = f'github.com/light-speak/luxo/{package}.test'.encode()
+    prefix = test_main + b'\tgithub.com/light-speak/luxo\t\t'
+    need(rows and rows[-1].startswith(prefix) and
+         sum(row.partition(b'\t')[0] == test_main for row in rows) == 1, 'wrong generated Go test-main row')
+    path = rows[-1][len(prefix):]
+    match = re.fullmatch(
+        rb'(/home/runner/work/luxo/luxo/\.tmp/pr205-origin/origin-[a-z0-9_]{8}/go-cache)/'
+        rb'([0-9a-f]{2})/([0-9a-f]{64})-d\n', path)
+    need(match is not None and match[2] == match[3][:2], 'wrong generated Go test-main cache path')
+    return b''.join(rows[:-1]) + prefix + b'<generated-test-main>\n', match[1], path.decode().rstrip('\n')
+
+
 def check_dependency_graph(read, case):
     stem = base['stem'](case)
-    d, e = (read(f'{role}/{stem}.dependencies.tsv') for role in 'DE')
-    need(d and d == e, 'Origin changed the selected Go package graph')
+    left, right = (normalize_test_main(read(f'{role}/{stem}.dependencies.tsv'), case['package']) for role in 'DE')
+    d, d_cache, d_main = left
+    e, e_cache, e_main = right
+    need(d == e and d_cache == e_cache, 'Origin changed the selected Go package graph')
     dep_rows = [[line for line in read(f'{r}/buildinfo.txt').splitlines() if line.startswith(b'\tdep\t')] for r in 'DE']
     need(dep_rows[0] and dep_rows[0] == dep_rows[1], 'Origin changed linked module versions or checksums')
     for arm, net, text in (('A', b'v0.58.0', b'v0.41.0'), ('D', b'v0.63.0', b'v0.44.0'), ('E', b'v0.63.0', b'v0.44.0')):
@@ -105,7 +122,8 @@ def check_dependency_graph(read, case):
         need(any(line.startswith(b'golang.org/x/net/idna\tgolang.org/x/net\t'+net+b'\t') for line in selected)
              and any(line.startswith(b'golang.org/x/text/unicode/norm\tgolang.org/x/text\t'+text+b'\t') for line in selected),
              'wrong linked IDNA normalization dependencies')
-    return {'selectedGraphSHA256': digest(d), 'linkedModulesSHA256': digest(b'\n'.join(dep_rows[0]))}
+    return {'selectedGraphSHA256': digest(d), 'linkedModulesSHA256': digest(b'\n'.join(dep_rows[0])),
+            'generatedTestMain': {'D': d_main, 'E': e_main}}
 
 
 def original_scope():
