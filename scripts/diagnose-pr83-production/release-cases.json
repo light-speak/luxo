@@ -1,0 +1,200 @@
+{
+  "base": {
+    "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
+    "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+    "profileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+    "lockfiles": {
+      "go.mod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+      "go.sum": "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+    }
+  },
+  "candidate": {
+    "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+    "paths": [
+      "internal/benchlayout/layout_test.go",
+      "internal/benchlayout/profile.go",
+      "pkg/lux/api/binary.go",
+      "pkg/lux/api/binary_test.go",
+      "pkg/lux/api/request_log_async.go",
+      "pkg/lux/api/request_log_async_test.go",
+      "scripts/benchplan/inventory.go",
+      "scripts/benchplan/profiles_test.go",
+      "scripts/benchrun/linked_fixtures_test.go",
+      "scripts/benchrun/main.go",
+      "scripts/benchrun/transport_fixtures.go",
+      "scripts/benchrun/transport_fixtures_test.go"
+    ],
+    "patchSHA256": "38542dacea183f5906fa463d1523fac56db516eff727552a2b01245739461717",
+    "profileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36"
+  },
+  "cases": {
+    "01": {
+      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "package": "pkg/lux/api",
+      "profile": "api-handler-panic",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "leaves": [
+        "BenchmarkHandlerResponseBuffer/BusinessError-2",
+        "BenchmarkHandlerResponseBuffer/Bytes4KiB-2",
+        "BenchmarkHandlerResponseBuffer/Empty-2",
+        "BenchmarkHandlerResponseBuffer/Int-2"
+      ],
+      "fixture": "pkg/lux/api/handler_panic_bench_test.go",
+      "fixtureBlob": "4713856e078cd642fa388baa9fa308e58b19ed5d",
+      "hot": "BenchmarkHandlerResponseBuffer|callHandler",
+      "quality": {
+        "pkg/lux/api": [
+          "TestRouterHandlerPanicRecovery",
+          "TestHandlerPanicDoesNotFormatPayload"
+        ]
+      }
+    },
+    "05": {
+      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "package": "pkg/lux/api",
+      "profile": "api-websocket-json-envelope",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "leaves": [
+        "BenchmarkWSJSONEnvelopeUnicode/ascii1024/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/ascii1024/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/ascii16/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/ascii16/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/escaped/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/escaped/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/nested/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/nested/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/subscribe/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/subscribe/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/unicode1026/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/unicode1026/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/unicode24/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/unicode24/strict-2",
+        "BenchmarkWSJSONEnvelopeUnicode/unicode72000/before-2",
+        "BenchmarkWSJSONEnvelopeUnicode/unicode72000/strict-2"
+      ],
+      "fixture": "pkg/lux/api/request_unicode_bench_test.go",
+      "fixtureBlob": "86bd2b2d21e2e9d98194df720ec546ea8b8936cc",
+      "hot": "BenchmarkWSJSONEnvelopeUnicode|parseWSEnvelopeBeforeUnicode|parseWSEnvelopeUnicode",
+      "quality": {
+        "pkg/lux/api": [
+          "TestWSTextRejectsInvalidUnicodeBeforeDispatch",
+          "TestPreparedStreamRejectsInvalidJSONEnvelope"
+        ]
+      }
+    },
+    "08": {
+      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaves": [
+        "BenchmarkBinarySelection/width=1/selected=1/branches=0/tree-2",
+        "BenchmarkBinarySelection/width=1/selected=1/branches=0/request-2",
+        "BenchmarkBinarySelection/width=16/selected=1/branches=0/tree-2",
+        "BenchmarkBinarySelection/width=16/selected=1/branches=0/request-2",
+        "BenchmarkBinarySelection/width=16/selected=16/branches=0/tree-2",
+        "BenchmarkBinarySelection/width=16/selected=16/branches=0/request-2",
+        "BenchmarkBinarySelection/width=128/selected=1/branches=0/tree-2",
+        "BenchmarkBinarySelection/width=128/selected=1/branches=0/request-2",
+        "BenchmarkBinarySelection/width=128/selected=128/branches=0/tree-2",
+        "BenchmarkBinarySelection/width=128/selected=128/branches=0/request-2",
+        "BenchmarkBinarySelection/width=1/selected=1/branches=2/tree-2",
+        "BenchmarkBinarySelection/width=1/selected=1/branches=2/request-2",
+        "BenchmarkBinarySelection/width=16/selected=16/branches=4/tree-2",
+        "BenchmarkBinarySelection/width=16/selected=16/branches=4/request-2",
+        "BenchmarkBinarySelection/width=1/selected=1/branches=16/tree-2",
+        "BenchmarkBinarySelection/width=1/selected=1/branches=16/request-2",
+        "BenchmarkHTTPCompletionSampling/0-2",
+        "BenchmarkHTTPCompletionSampling/1-2",
+        "BenchmarkHTTPCompletionSampling/100-2",
+        "BenchmarkHTTPCompletionSampling/18446744073709551615-2"
+      ],
+      "fixture": "pkg/lux/api/binary_selection_bench_test.go",
+      "fixtureBlob": "c247223c698fa0d067e187d9f0a0605152992133",
+      "hot": "BenchmarkBinarySelection|BenchmarkHTTPCompletionSampling|ParseBinaryRequestInto|decodeFieldMask|allocateSingleSelectedField|logHTTPCompletion",
+      "quality": {
+        "pkg/lux/api": [
+          "TestDecodeFieldMaskInvalidSchemaDoesNotPanic",
+          "TestHTTPCompletionSamplingKeepsErrorsAndSequence"
+        ]
+      },
+      "candidateTests": [
+        "TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult",
+        "TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs",
+        "TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap",
+        "TestDecodeSingleFieldMaskKeepsNestedSelection",
+        "TestAsyncRequestLogsAbnormalWriterPreservesFirstError",
+        "TestAsyncRequestLogsAbnormalWriterDrainsAndStops"
+      ]
+    }
+  },
+  "fixtures": {
+    "pkg/lux/api/binary_selection_bench_test.go": {
+      "base": "c247223c698fa0d067e187d9f0a0605152992133",
+      "candidate": "c247223c698fa0d067e187d9f0a0605152992133"
+    },
+    "pkg/lux/api/binary_selection_test.go": {
+      "base": "51fe52c78f2bd2443e12486e47555ea709cf1bf9",
+      "candidate": "51fe52c78f2bd2443e12486e47555ea709cf1bf9"
+    },
+    "pkg/lux/api/handler_panic_bench_test.go": {
+      "base": "4713856e078cd642fa388baa9fa308e58b19ed5d",
+      "candidate": "4713856e078cd642fa388baa9fa308e58b19ed5d"
+    },
+    "pkg/lux/api/request_log_async_test.go": {
+      "base": "c729a53d15ec5ad7d8eaa5192a6d0d4a86a30625",
+      "candidate": "ec6427869afde16367dc99a034908ab29fc3e57b"
+    },
+    "pkg/lux/h2transport/window_test.go": {
+      "base": "8f107465693c11b254d86a7148ac06bc9c3b6765",
+      "candidate": "8f107465693c11b254d86a7148ac06bc9c3b6765"
+    },
+    "pkg/lux/api/request_text_bench_test.go": {
+      "base": "e92e15020513e10df163c20eb87984975fe14bb1",
+      "candidate": "e92e15020513e10df163c20eb87984975fe14bb1"
+    },
+    "pkg/lux/api/request_unicode_bench_test.go": {
+      "base": "86bd2b2d21e2e9d98194df720ec546ea8b8936cc",
+      "candidate": "86bd2b2d21e2e9d98194df720ec546ea8b8936cc"
+    },
+    "pkg/lux/api/request_unicode_reference_test.go": {
+      "base": "992253f599acf7573f1be03bb9c0169b7042a0b6",
+      "candidate": "992253f599acf7573f1be03bb9c0169b7042a0b6"
+    }
+  },
+  "modules": {
+    "golang.org/x/net": "v0.58.0",
+    "golang.org/x/sys": "v0.47.0",
+    "golang.org/x/text": "v0.41.0"
+  },
+  "linkedNetwork": {
+    "golang.org/x/net": "v0.58.0",
+    "golang.org/x/text": "v0.41.0"
+  },
+  "priorEvidence": {
+    "exactCurrentQuality": {
+      "run": 46406066035,
+      "attempt": 1,
+      "artifact": 15372063977,
+      "digest": "sha256:669518c632ed8c5ca8fbe5ce4cda5b3a1adcce298ac288086cc45b35eafac74b"
+    },
+    "originalStrict": {
+      "run": 46313958809,
+      "attempt": 1,
+      "scope01": 15331564843,
+      "scope05": 15332072546,
+      "scope08": 15331739656
+    },
+    "olderToolchainSingleSelection": {
+      "run": 46352703583,
+      "attempt": 1,
+      "nativeSummary": 15347990097
+    },
+    "olderToolchainIsolatedEnvelope": {
+      "run": 46378176199,
+      "attempt": 2,
+      "sameArmFailureRetained": true
+    },
+    "replaceFullAffectedQualification": false
+  }
+}
