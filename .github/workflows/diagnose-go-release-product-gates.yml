@@ -1,4 +1,4 @@
-name: Qualify the retained HTTP/2 and JSON Float optimizations
+name: Qualify PR 83 with the optimized handler success path
 
 on:
   push:
@@ -16,41 +16,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: retained-h2
-            tree: 03dd23a0af7c609b84f77570b8b42a9058abadc0
-            patch: 437a93948180d6541a3c6070f22849e4711c9f9bc5c69e0177e276590cf92d03
-            go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
-            packages: ./pkg/lux/h2transport
-            race_packages: ./pkg/lux/h2transport
+          - candidate: pr83-handler-success
+            tree: f4914aedc3dc550988c5971ff5757cd48484a90b
+            patch: f4fa310f4107fcf967ac01141c64b23bde25be7f84ae72dc8629106291541ed9
+            go_mod: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
+            race_packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
             baseline_timeout: 6m
             regressions: >-
-              pkg/lux/h2transport:TestHTTPServerProtocolDispatch
-              pkg/lux/h2transport:TestHTTPServerRejectsTLSWithoutH2ALPN
-              pkg/lux/h2transport:TestPriorKnowledgeRejectsTLSBeforeHandoff
-              pkg/lux/h2transport:TestPriorKnowledgeRejectsUnavailableHandoff
-              pkg/lux/h2transport:TestHTTPServerIgnoresObsoleteHTTP2Upgrade
-              pkg/lux/h2transport:TestTLSConnectionCancellationKeepsListener
-              pkg/lux/h2transport:TestPriorKnowledgeHandoffAllocation
-              pkg/lux/h2transport:TestPrefacedConnPreservesReadResults
-              pkg/lux/h2transport:TestPriorKnowledgeHandoffRetainsBufferedFrames
-            cli_regressions: ''
-            gateway_regressions: ''
-          - candidate: retained-json-float
-            tree: 9f478fe61de37c1f47224c07d3392fe2d462424b
-            patch: c7427509a917594eff6f519b80bb4889be89ef435492e82c8a129484ece5d555
-            go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
-            packages: ./pkg/lux/jsonutil
-            race_packages: ./pkg/lux/jsonutil
-            baseline_timeout: 6m
-            regressions: >-
-              pkg/lux/jsonutil:TestParseFloat64
-              pkg/lux/jsonutil:TestParseFloat64TextMatchesBytes
-              pkg/lux/jsonutil:TestParseFloat64ArrayLimit
-              pkg/lux/jsonutil:TestCheckJSONDepthBudget
-              pkg/lux/jsonutil:TestValidUTF8JSON
-              pkg/lux/jsonutil:TestJSONDepthAfterWidePrefix
-              pkg/lux/jsonutil:TestGenericJSONDepthQuotedText
-              pkg/lux/jsonutil:FuzzParseFloat64
+              pkg/lux/api:TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
+              pkg/lux/api:TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
+              pkg/lux/api:TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
+              pkg/lux/api:TestDecodeSingleFieldMaskKeepsNestedSelection
+              pkg/lux/api:TestAsyncRequestLogsAbnormalWriterPreservesFirstError
+              pkg/lux/api:TestAsyncRequestLogsAbnormalWriterDrainsAndStops
+              scripts/benchrun:TestAPIRequestLogProjection
+              pkg/lux/api:TestHandlerPanicDoesNotFormatPayload
+              pkg/lux/api:TestHTTPHandlerResponseBufferOwnership
+              pkg/lux/api:TestWSHandlerResponseBufferOwnership
+              pkg/lux/api:TestConcurrentHandlerBufferFailureDoesNotLeakPrivateCause
+              pkg/lux/api:TestSchemaLessJSONHandlerKeepsNullResponse
+              pkg/lux/api:TestRouterHandlerError
+              pkg/lux/api:TestRouterHandlerPanicRecovery
             cli_regressions: ''
             gateway_regressions: ''
     timeout-minutes: 120
@@ -85,10 +72,10 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 3954702ba65b2d27df51f6ac155ac48a5c5f86f9
-      BASE_TREE: a2cef0b18cfdba3089f653bbc087b832493f95c0
-      BASE_GO_MOD: a0daae94486a8080f141570f59b4eb5dad59c498
-      BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
+      PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
+      BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
+      BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
@@ -423,6 +410,22 @@ jobs:
             --base "$PRODUCT_BASE" --before "$GO_QUALITY_EVIDENCE/baseline.cover" \
             --after coverage.out --output "$GO_QUALITY_EVIDENCE/coverage-delta.json" \
             "${packages[@]}"
+
+      - name: Verify the previously covered linked fixture block still executes
+        if: matrix.candidate == 'pr83-handler-success'
+        run: |
+          set -euo pipefail
+          block='github.com/light-speak/luxo/scripts/benchrun/linked_fixtures.go:139.3,139.18'
+          for profile in baseline.cover coverage.out affected-race.cover; do
+            awk -v block="$block" '
+              $1 == block {
+                rows++
+                if (NF != 3 || $2 != 1 || $3 !~ /^[1-9][0-9]*$/) bad = 1
+              }
+              END { if (rows != 1 || bad) exit 1 }
+            ' "$GO_QUALITY_EVIDENCE/$profile"
+            printf '%s retains coverage of %s\n' "$profile" "$block"
+          done
 
       - name: Coverage floor (minimum 95.0%)
         run: |
