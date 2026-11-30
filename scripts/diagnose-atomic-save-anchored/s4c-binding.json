@@ -1,0 +1,176 @@
+{
+  "diagnosticParent": "ff158ba7df32515d8b26605284ae0866a9c1c880",
+  "source": {
+    "main": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+    "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+    "candidateTree": "4a027a9b653d212860f06d76cc5ffd62ce3da7ab",
+    "candidatePatchSHA256": "e8f7d9fc175f0d7fd2151c6124b2b3decc6a234834fcac10321db62a34a5ffed",
+    "baseModuleBlobs": [
+      "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+      "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+    ],
+    "candidateModuleBlobs": [
+      "32172e8fd78ad651f2f87157e46ae8b947195422",
+      "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+    ],
+    "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
+    "proposalPaths": [
+      "go.mod",
+      "internal/filepublish/access_darwin.go",
+      "internal/filepublish/access_darwin_test.go",
+      "internal/filepublish/access_errors_darwin_test.go",
+      "internal/filepublish/access_fault_linux_test.go",
+      "internal/filepublish/access_linux.go",
+      "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/access_unbound.go",
+      "internal/filepublish/access_windows.go",
+      "internal/filepublish/access_windows_test.go",
+      "internal/filepublish/darwin_acl_darwin.go",
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/filepublish_test.go",
+      "internal/filepublish/link_target_other.go",
+      "internal/filepublish/open_flags_other.go",
+      "internal/filepublish/open_flags_unix.go",
+      "internal/filepublish/open_flags_unix_test.go",
+      "internal/filepublish/publication_symlink_linux.go",
+      "internal/filepublish/publication_symlink_other.go",
+      "internal/filepublish/save_source_other.go",
+      "pkg/lockfile/lockfile.go",
+      "pkg/lockfile/publication_identity_unix_test.go",
+      "pkg/lockfile/publication_test.go",
+      "pkg/lockfile/publication_unix_test.go"
+    ]
+  },
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "nativeCoverageFloorSHA256": "f388550fd72383e059e42e831fc7e6fdd6fda7e852631f8e9ef1f6d44ccd3d54",
+  "sourceLayers": [
+    {
+      "bundle": "anchor.patch.gz",
+      "tree": "f7d9676a5e45a15625319925fe3a5d2a9974c16e",
+      "patchSHA256": "b48dbbac982fcdb186e9a3d3ca7840f717113d26e60e2ca5445f49c75c3219f8",
+      "paths": [
+        "go.mod",
+        "internal/filepublish/access_darwin.go",
+        "internal/filepublish/access_darwin_test.go",
+        "internal/filepublish/access_errors_darwin_test.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_unbound.go",
+        "internal/filepublish/access_windows.go",
+        "internal/filepublish/access_windows_test.go",
+        "internal/filepublish/darwin_acl_darwin.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/publication_identity_unix_test.go",
+        "pkg/lockfile/publication_test.go",
+        "pkg/lockfile/publication_unix_test.go"
+      ]
+    },
+    {
+      "bundle": "shared-fstat.patch.gz",
+      "tree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+      "patchSHA256": "b0fb0d7d84bd256789ef375068b1a08953961cab58c9f68f5a751749a48badc6",
+      "paths": [
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/access_windows_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go"
+      ]
+    },
+    {
+      "product": "S4a",
+      "parentTree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+      "tree": "214eaa4c08955a606506b501f5136db119907f5f",
+      "bundle": "s4a-enoent.patch.gz",
+      "patchSHA256": "a16e227a3263350ab59a1355219f9c77427e211adb0eefbe3e6c9517194b4bf1",
+      "paths": [
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/publication_symlink_linux.go"
+      ]
+    },
+    {
+      "product": "S4b",
+      "parentTree": "214eaa4c08955a606506b501f5136db119907f5f",
+      "tree": "8e59f9ec2faa43396f687875dcbf04954373f2e3",
+      "bundle": "s4b-stack-readlink.patch.gz",
+      "patchSHA256": "6b1c6fb9f2d4a22ce76e52ca06f087c3b0f61c6ef481a185e1e8386332792f7b",
+      "paths": [
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/publication_symlink_linux.go",
+        "internal/filepublish/publication_symlink_other.go"
+      ]
+    },
+    {
+      "product": "S4c",
+      "parentTree": "8e59f9ec2faa43396f687875dcbf04954373f2e3",
+      "tree": "4a027a9b653d212860f06d76cc5ffd62ce3da7ab",
+      "bundle": "s4c-platform-link.patch.gz",
+      "patchSHA256": "65cdacfe572c60d66710522399a3b05d61ed8aa26b258431bb29c20e24a20052",
+      "paths": [
+        "internal/filepublish/access_windows.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/link_target_other.go"
+      ]
+    }
+  ],
+  "inputsSHA256": {
+    "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
+    "anchor.patch.gz": "8abcbf8e51826d3ceb40aeed1e2911c833b52504ccb32edba0c488e89c077689",
+    "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
+    "shared-fstat.patch.gz": "2780d0737e66cedb11dabc07ee6ae87a9abd637bb2f2be07effe761053f7212d",
+    "s4a-enoent.patch.gz": "8d1e78eed126c8d0837a57d36e6f9081076433ad9989653f501ae107eeb48bd9",
+    "s4b-stack-readlink.patch.gz": "a8561b434eaf3317daa8dd26258193b28e406b8a23053374bf213360618fb61f",
+    "s4c-platform-link.patch.gz": "e45b9a0e3cda8aeb93ffcc4642838d547f74ab2808ae30c1d35ac0e3cfd569db"
+  },
+  "sourceS3": {
+    "commit": "32e0d2f02922820c3228adef485cb271ee839022",
+    "tree": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1"
+  },
+  "previousIncrementalProof": {
+    "run": 46490844533,
+    "head": "ff158ba7df32515d8b26605284ae0866a9c1c880",
+    "productTree": "8e59f9ec2faa43396f687875dcbf04954373f2e3",
+    "scope": "S3 to S4a and S4a to S4b, replacement and fallback"
+  },
+  "previousMainAllocationFailure": {
+    "reference": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+    "candidate": "a48890f2f36c8e5acc24db80e6cb8f4d8294a4a1",
+    "case": "BenchmarkSaveLoad",
+    "twoGroupPositiveBPerOp": [
+      1465.5,
+      1470
+    ],
+    "allocsPerOp": 27,
+    "appliedAsAllowance": false
+  },
+  "carrierInputsSHA256": {
+    "scripts/diagnose-atomic-save-anchored/run.py": "8c7e5cf8462fc0ef9e18a010d9511a3670e6e97c1104d7f482b0a46f3fa29285",
+    "scripts/diagnose-atomic-save-anchored/binding.json": "3bf28333d18efba2baca9baa9e4f389f8bf898772ac76a9d32553c794fe23057",
+    "scripts/diagnose-atomic-save-anchored/native-coverage.json.gz": "a6d346cea4071f3cd1282808c63d1dbfb4a1dd26f2920b9b05eee1deec3c936b",
+    "scripts/diagnose-atomic-save-anchored/s4-binding.json": "f5e833ff8599e6edef29a6caf2bcb9983a590fd2940797c3f22483c7394184f1",
+    "scripts/diagnose-atomic-save-anchored/fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
+    "scripts/diagnose-atomic-save-linux-cost/run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "scripts/diagnose-atomic-save-linux-cost/checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60"
+  }
+}

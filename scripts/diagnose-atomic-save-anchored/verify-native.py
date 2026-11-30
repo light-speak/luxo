@@ -112,6 +112,9 @@ def verify_publication(source, env, evidence, scope, target, flags, mode):
             f"-coverprofile={coverage}", *PACKAGES], source, env, evidence, "save-publication", 540)
     cases = tests_report(evidence, scope["tests"])
     measured = coverage_report(coverage.read_bytes(), scope["coverageSites"], mode)
+    absent = scope.get("platformFilesAbsent", ())
+    require(not any(path in measured["observedStatementsByFile"] for path in absent),
+            "unexpected physical coverage for a different platform source file")
     functions = capture(["go", "tool", "cover", "-func=" + str(coverage)], source, env, timeout=60)
     (evidence / "save-publication-functions.txt").write_text(functions + "\n", encoding="utf-8")
     for name in scope["fullyCoveredFunctions"]:
@@ -125,7 +128,7 @@ def verify_publication(source, env, evidence, scope, target, flags, mode):
     return {"publication": cases, "coverage": measured, "fullFunctions": scope["fullyCoveredFunctions"]}
 
 
-def verify(source, workspace, evidence, env, manifest, target, scope, runtime):
+def verify(source, workspace, evidence, env, manifest, target, scope, runtime, binding_sha):
     caller = root_command(workspace, env)
     root = root_command(source, env)
     require(caller("rev-parse", "HEAD") == os.environ["GITHUB_SHA"]
@@ -160,7 +163,7 @@ def verify(source, workspace, evidence, env, manifest, target, scope, runtime):
                 "diagnostic": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
                 "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "go": dict(zip(names, go_env)), "target": target,
                 "machine": platform.platform(), "filesystem": disk, "race": bool(flags),
-                "manifestSHA256": digest((INPUTS / "binding.json").read_bytes()),
+                "manifestSHA256": binding_sha,
                 "nativeFloorSHA256": manifest["nativeCoverageFloorSHA256"]}
     save(evidence / "native-identity.json", identity)
     result = verify_publication(source, env, evidence, scope, target, flags, mode)
@@ -168,17 +171,18 @@ def verify(source, workspace, evidence, env, manifest, target, scope, runtime):
     return identity | result
 
 
-def main():
+def main(branch=BRANCH, binding_name="binding.json", floor_name="native-coverage.json.gz"):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("GITHUB_EVENT_NAME") == "push"
-            and os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_REF") == BRANCH,
+            and os.environ.get("GITHUB_REPOSITORY") == "light-speak/luxo" and os.environ.get("GITHUB_REF") == branch,
             "wrong hosted workflow")
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
     scratch = workspace / ".tmp"
     source = scratch / "atomic-save-product"
     evidence = scratch / "atomic-save-evidence"
     require(all(path.resolve() == path for path in (scratch, source, evidence)), "unexpected redirected scratch")
-    manifest = json.loads((INPUTS / "binding.json").read_bytes())
-    floor = (INPUTS / "native-coverage.json.gz").read_bytes()
+    binding = (INPUTS / binding_name).read_bytes()
+    manifest = json.loads(binding)
+    floor = (INPUTS / floor_name).read_bytes()
     require(digest(floor) == manifest["nativeCoverageFloorSHA256"], "wrong physical coverage input")
     native = json.loads(decompress(floor))
     target = os.environ["ATOMIC_SAVE_PLATFORM"]
@@ -195,7 +199,7 @@ def main():
             env = {key: value for key, value in os.environ.items() if key not in ("GOOS", "GOARCH", "GOWORK", "GOROOT")}
             env.update(paths, TEMP=paths["TMPDIR"], TMP=paths["TMPDIR"], GOTOOLCHAIN="local", GOENV="off", GOFLAGS="",
                        GOWORK="off", CGO_ENABLED="0" if target == "windows-amd64" else "1")
-            result = verify(source, workspace, evidence, env, manifest, target, native[target], runtime)
+            result = verify(source, workspace, evidence, env, manifest, target, native[target], runtime, digest(binding))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         (evidence / "failure.txt").write_text(str(error) + "\n", encoding="utf-8")
         raise

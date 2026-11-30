@@ -1,0 +1,99 @@
+name: Qualify atomic Save S4c
+
+on:
+  push:
+    branches: [diagnostics/atomic-save-s4c]
+
+permissions:
+  contents: read
+
+jobs:
+  anchored-save:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-s4c'
+    name: Atomic Save S4c ${{ matrix.baseline }} ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [replacement, fallback]
+        baseline: [main, s2, s4b]
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+      CGO_ENABLED: '0'
+      ATOMIC_ANCHORED_SUITE: ${{ matrix.suite }}
+      ATOMIC_SAVE_COMPARISON: ${{ matrix.baseline }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Qualify the exact independent Save candidates
+        run: python3 -I -B scripts/diagnose-atomic-save-anchored/s4c-qualify.py strict
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-save-s4c-${{ matrix.baseline }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-linux-cost-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  native:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-s4c'
+    name: Atomic Save S4c native / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-amd64
+            python: python
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+            python: python3
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            python: python3
+          - runner: macos-26
+            platform: darwin-arm64
+            python: python3
+    env:
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: '6856d6fadc8e19f72b9e05d554e9ee2e565c0085'
+          path: .tmp/atomic-save-product
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Qualify S4c publication, access and physical coverage
+        env:
+          ATOMIC_SAVE_PLATFORM: ${{ matrix.platform }}
+        run: ${{ matrix.python }} -I -B scripts/diagnose-atomic-save-anchored/s4c-qualify.py native
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: atomic-save-s4c-native-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-evidence/
+          if-no-files-found: error
+          retention-days: 7
