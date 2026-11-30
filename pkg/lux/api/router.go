@@ -872,18 +872,14 @@ func (rt *Router) callHandler(fn HandlerFunc, ctx context.Context, req *Request)
 	if req.Buf != buf {
 		return errHandlerResponseBuffer
 	}
-	if len(buf.B) == 0 && rt.declaresResponseValue(req.API) {
-		return errHandlerEmptyResponse
+	if len(buf.B) == 0 {
+		if schema := rt.Schema; schema != nil {
+			if definition := schema.APIs[req.API]; definition != nil && definition.ReturnType != "" {
+				return errHandlerEmptyResponse
+			}
+		}
 	}
 	return nil
-}
-
-func (rt *Router) declaresResponseValue(name string) bool {
-	if rt.Schema == nil {
-		return false
-	}
-	definition := rt.Schema.APIs[name]
-	return definition != nil && definition.ReturnType != ""
 }
 
 // writeAppError writes a structured error response with i18n translation and traceId.

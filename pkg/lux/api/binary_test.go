@@ -1113,6 +1113,91 @@ func TestParseBinaryRequestDecodesFieldMaskFromSchema(t *testing.T) {
 	}
 }
 
+func TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult(t *testing.T) {
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{
+		{ID: codec.MaxSelectionFieldID, Name: "highest"},
+		{ID: 9, Name: "child", Relation: true},
+		{ID: 8, Name: "variant", Type: schema.FieldSealed},
+		{ID: 1, Name: "first"},
+		{ID: 128, Name: "far"},
+	}}
+	for _, field := range model.Fields {
+		t.Run(field.Name, func(t *testing.T) {
+			bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, field.ID))
+			mask := testSelectionMask(bitmap)
+			first, err := decodeFieldMask(mask, model, nil, 0)
+			if err != nil || len(first) != 1 || first[0].Name != field.Name {
+				t.Fatalf("single field %d = %#v, error = %v", field.ID, first, err)
+			}
+			nested := field.Relation || field.Type == schema.FieldSealed
+			if (first[0].Children != nil) != nested || len(first[0].Children) != 0 {
+				t.Fatalf("field %s has unexpected children: %#v", field.Name, first[0].Children)
+			}
+			second, err := decodeFieldMask(mask, model, nil, 0)
+			if err != nil || len(second) != 1 || first[0] == second[0] {
+				t.Fatalf("second decode did not produce an independent field: %#v, error = %v", second, err)
+			}
+			first[0].Name = "changed"
+			first[0].Children = nil
+			first[0] = nil
+			if second[0] == nil || second[0].Name != field.Name || (second[0].Children != nil) != nested {
+				t.Fatalf("second decode changed after writing the first result: %#v", second)
+			}
+		})
+	}
+}
+
+func TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs(t *testing.T) {
+	bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, 128))
+	mask := testSelectionMask(bitmap)
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{
+		{ID: 9, Name: "near"},
+		{ID: 1, Name: "first"},
+	}}
+	fields, err := decodeFieldMask(mask, model, nil, 0)
+	if fields != nil || err == nil || err.Error() != "field mask for Record contains an unknown field ID" {
+		t.Fatalf("unknown selected ID: %#v, %v", fields, err)
+	}
+	model.Fields = append(model.Fields, schema.Field{ID: 128, Name: "one"},
+		schema.Field{ID: 2, Name: "unselected"}, schema.Field{ID: 128, Name: "duplicate"})
+	fields, err = decodeFieldMask(mask, model, nil, 0)
+	if fields != nil || err == nil || err.Error() != "field mask for Record matches duplicate schema field IDs" {
+		t.Fatalf("duplicate selected ID: %#v, %v", fields, err)
+	}
+	bitmap = testutil.Bytes(t)(codec.FieldMaskSet(nil, 9))
+	fields, err = decodeFieldMask(testSelectionMask(bitmap), model, nil, 0)
+	if err != nil || len(fields) != 1 || fields[0].Name != "near" {
+		t.Fatalf("unselected duplicates changed the selection: %#v, %v", fields, err)
+	}
+}
+
+func TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap(t *testing.T) {
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{{ID: 1, Name: "first"}}}
+	for _, mask := range [][]byte{{2, 0x01}, {2, 0x01, 0}} {
+		fields, err := decodeFieldMask(mask, model, nil, 0)
+		if fields != nil || err == nil || err.Error() != "invalid field mask for Record" {
+			t.Fatalf("noncanonical single selection %x: %#v, %v", mask, fields, err)
+		}
+	}
+}
+
+func TestDecodeSingleFieldMaskKeepsNestedSelection(t *testing.T) {
+	schemas := schema.New()
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{
+		{ID: 9, Name: "child", Relation: true, TypeName: "Record"},
+		{ID: 1, Name: "first"},
+	}}
+	schemas.RegisterModel(model)
+	bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, 9))
+	mask := testSelectionMask(bitmap, codec.SelectionMaskChild{FieldID: 9, Mask: testSelectionMask([]byte{1})})
+	fields, err := decodeFieldMask(mask, model, schemas, 0)
+	if err != nil || len(fields) != 1 || fields[0].Name != "child" ||
+		len(fields[0].Children) != 1 || fields[0].Children[0].Name != "first" ||
+		fields[0].Children[0].Children != nil {
+		t.Fatalf("nested single selection changed: %#v, %v", fields, err)
+	}
+}
+
 func TestDecodeFieldMaskMissingMetadata(t *testing.T) {
 	reg := NewAPIRegistry()
 	if fields, err := reg.decodeFieldMask("missing", testSelectionMask([]byte{1})); err != nil || fields != nil {

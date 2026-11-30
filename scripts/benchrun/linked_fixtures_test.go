@@ -1020,6 +1020,9 @@ func TestAPIRequestLogProjection(t *testing.T) {
 		"\ntype interruptedRequestLogWriter struct {\n}\n")
 	baseSHA := fmt.Sprintf("%x", sha256.Sum256(base))
 	headSHA := fmt.Sprintf("%x", sha256.Sum256(head))
+	if got, err := apiRequestLogProjection(base, baseSHA, headSHA); err != nil || got != nil {
+		t.Fatalf("already projected request-log fixture returned %q, %v", got, err)
+	}
 	before := bytes.Clone(head)
 	if got, err := apiRequestLogProjection(head, baseSHA, headSHA); err != nil || !bytes.Equal(got, base) {
 		t.Fatalf("request-log projection = %q, %v", got, err)
