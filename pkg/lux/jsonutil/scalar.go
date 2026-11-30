@@ -123,6 +123,9 @@ func parseBase64(raw []byte, validated bool) ([]byte, error) {
 		return nil, errExpectedBase64
 	}
 	text := raw[1 : len(raw)-1]
+	if len(text) == 0 {
+		return []byte{}, nil
+	}
 	if bytes.IndexByte(text, '\\') >= 0 {
 		var scratch [128]byte
 		unquoted, err := jsontext.AppendUnquote(scratch[:0], raw)
@@ -130,14 +133,41 @@ func parseBase64(raw []byte, validated bool) ([]byte, error) {
 			return nil, err
 		}
 		text = unquoted
-	} else if !validated && !jsontext.Value(raw).IsValid() {
-		return nil, errExpectedBase64
+	} else if !validated {
+		if len(text) <= maxShortBase64Text && len(text)%4 == 0 {
+			return decodeShortPlainBase64(raw, text)
+		}
+		if !jsontext.Value(raw).IsValid() {
+			return nil, errExpectedBase64
+		}
 	}
 	value := make([]byte, base64.StdEncoding.DecodedLen(len(text)))
 	n, err := base64.StdEncoding.Decode(value, text)
 	if err != nil {
 		return nil, err
 	}
+	return value[:n], nil
+}
+
+const maxShortBase64Text = 64
+
+func decodeShortPlainBase64(raw, text []byte) ([]byte, error) {
+	var scratch [maxShortBase64Text / 4 * 3]byte
+	n, err := base64.StdEncoding.Decode(scratch[:], text)
+	if err != nil {
+		if !jsontext.Value(raw).IsValid() {
+			return nil, errExpectedBase64
+		}
+		return nil, err
+	}
+	size := base64.StdEncoding.DecodedLen(len(text))
+	// Padding removes at most two decoded bytes. Both encoded lengths are
+	// multiples of four, so skipping any raw CR or LF costs a full group.
+	if n < size-2 {
+		return nil, errExpectedBase64
+	}
+	value := make([]byte, size)
+	copy(value, scratch[:n])
 	return value[:n], nil
 }
 

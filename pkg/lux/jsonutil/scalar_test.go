@@ -2,6 +2,7 @@ package jsonutil
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"math"
 	"slices"
@@ -111,6 +112,47 @@ func TestParseBase64(t *testing.T) {
 	for _, raw := range []string{"", "null", "[]", "[1,2]", `"@@@"`, `"AQI="true`, `"\uD800"`, "\"\xff\"", "\"A\nQI=\"", `"a"b"`} {
 		if value, err := ParseBase64([]byte(raw)); err == nil || value != nil {
 			t.Errorf("accepted invalid bytes: %s / %x", raw, value)
+		}
+	}
+}
+
+func TestParseBase64PaddedQuantumBoundary(t *testing.T) {
+	for size := 0; size <= 52; size++ {
+		want := bytes.Repeat([]byte{0xb7}, size)
+		text := base64.StdEncoding.EncodeToString(want)
+		raw := []byte(" \t\"" + text + "\"\r\n")
+		got, err := ParseBase64(raw)
+		clear(raw)
+		if err != nil || got == nil || !bytes.Equal(got, want) ||
+			cap(got) != base64.StdEncoding.DecodedLen(len(text)) {
+			t.Fatalf("%d bytes: decoded %x with capacity %d, error %v", size, got, cap(got), err)
+		}
+	}
+
+	for _, text := range []string{"AB==", "AQJ="} {
+		want, err := base64.StdEncoding.DecodeString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ParseBase64([]byte("\"" + text + "\""))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("padding bits %q decoded as %x, error %v, want %x", text, got, err, want)
+		}
+	}
+	for _, text := range []string{
+		"\r\n\r\n", "AQI=\n", "AQI=\r\n", "AQI=\r\n\r", "AQI=\r\n\r\n",
+		"AA\nA", "AA\t=", "AA\"=", "AQI=\xff",
+	} {
+		value, err := ParseBase64([]byte("\"" + text + "\""))
+		if value != nil || err != errExpectedBase64 {
+			t.Errorf("invalid JSON string %q decoded as %x, error %v", text, value, err)
+		}
+	}
+	for _, text := range []string{"A", "AA?=", "AA==AA==", "caf\u00e9"} {
+		_, want := base64.StdEncoding.DecodeString(text)
+		value, err := ParseBase64([]byte("\"" + text + "\""))
+		if want == nil || value != nil || err != want {
+			t.Errorf("invalid Base64 string %q decoded as %x, error %v, want %v", text, value, err, want)
 		}
 	}
 }
