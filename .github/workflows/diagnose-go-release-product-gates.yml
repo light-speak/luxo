@@ -1,4 +1,4 @@
-name: Qualify exact Federation framing and bounded integer scanning
+name: Qualify exact Federation framing and one-pass integer scanning
 
 on:
   push:
@@ -17,20 +17,14 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: 7ea0d2f02afabfdcdaafd4dbbe872a3471d05386
-            patch: eed9fff0b5b2fe3c682907c6c6c549c64c7da5a230a42db93697969f8a3b5647
+            tree: 173b20fb5348b68e241aff989e51195df9675938
+            patch: 99f257f7370da00c2617bebd25894539775ef0ca1dfde4f8de40800169d849e3
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
             regressions: >-
               pkg/lux/codec:TestSkipColumnIntExactBoundaries
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn/bounded
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn/short
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn/first-word
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn/later-word
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn/tail
-              pkg/lux/codec:TestTrySkipSingleByteIntColumn/overflow
+              pkg/lux/codec:TestSkipColumnIntBatchedMixedBoundaries
               pkg/lux/luvia:TestExtractPrimaryKeyPageShortAndMixedColumn
               pkg/lux/luvia:TestExtractPrimaryKeyPageShortAndMixedColumn/short
               pkg/lux/luvia:TestExtractPrimaryKeyPageShortAndMixedColumn/mixed
@@ -91,7 +85,7 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 2743e15a95694cb9760e4b8702d2d9c25a35bcfa
+      DIAGNOSTIC_PARENT: 55efa35a97bf1319d056fe8266100415e694d1c8
       PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
