@@ -12,7 +12,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = 'pr83-production'
-PARENT = '131fc820e62d1dae39410f00c0af2a91d4c770cb'
+PARENT = '303baac08d5729a698e765ef503347b4030bf7b2'
 DRIVER = 'dccb1fcde360b6b0f5d06445517c7fcb0315fb9b'
 DRIVER_SHA = 'e1205213b37dbf2b8b3a95bc104f56e5100daf4959536860305398d1f4a906eb'
 CONFIG = json.loads((HERE / 'release-cases.json').read_bytes())

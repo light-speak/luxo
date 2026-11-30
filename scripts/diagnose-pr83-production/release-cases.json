@@ -9,7 +9,7 @@
     }
   },
   "candidate": {
-    "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
+    "tree": "1a74f431946ec80f898c9aefbf3d513ccdc16fbf",
     "paths": [
       "internal/benchlayout/layout_test.go",
       "internal/benchlayout/profile.go",
@@ -25,12 +25,12 @@
       "scripts/benchrun/transport_fixtures.go",
       "scripts/benchrun/transport_fixtures_test.go"
     ],
-    "patchSHA256": "8ededaaf5cc7fe5855af395907f06da2178e942ae8976f0ccc49dd2fe8a395e2",
+    "patchSHA256": "ad262e2c0b5fb185d3bccbb0fcd445c2c7a2d63888cfa337c7319200ee6de607",
     "profileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36"
   },
   "cases": {
     "01": {
-      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
+      "tree": "1a74f431946ec80f898c9aefbf3d513ccdc16fbf",
       "package": "pkg/lux/api",
       "profile": "api-handler-panic",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -58,7 +58,7 @@
       ]
     },
     "05": {
-      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
+      "tree": "1a74f431946ec80f898c9aefbf3d513ccdc16fbf",
       "package": "pkg/lux/api",
       "profile": "api-websocket-json-envelope",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -91,7 +91,7 @@
       }
     },
     "08": {
-      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
+      "tree": "1a74f431946ec80f898c9aefbf3d513ccdc16fbf",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -235,6 +235,12 @@
       "missingScopes": [
         "08"
       ]
+    },
+    "directGuardFirstRun": {
+      "run": 46427581538,
+      "head": "303baac08d5729a698e765ef503347b4030bf7b2",
+      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
+      "result": "Scope 08 passed on two EPYC 7763 hosts. Scope 01 BusinessError repeatedly slowed by 0.308\u20130.358 ns on three Xeon 6975P-C hosts with clean controls. Scope 05 passed."
     }
   }
 }

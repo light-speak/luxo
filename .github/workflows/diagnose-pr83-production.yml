@@ -1,4 +1,4 @@
-name: Qualify the PR 83 release candidate on Go 1.27.4
+name: Qualify PR 83 named handler errors on Go 1.27.4
 
 on:
   push:
