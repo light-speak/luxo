@@ -23,6 +23,9 @@ func TestWebSocketUpgradeHeaderVariants(t *testing.T) {
 		allowed             bool
 	}{
 		{"no_upgrade", nil, []string{"Upgrade"}, false},
+		{"h2c", []string{"h2c"}, []string{"Upgrade"}, false},
+		{"short_token", []string{"websocke"}, []string{"Upgrade"}, false},
+		{"wrong_equal_length", []string{"websockex"}, []string{"Upgrade"}, false},
 		{"lowercase", []string{"websocket"}, []string{"Upgrade"}, true},
 		{"mixed_case", []string{"WebSocket"}, []string{"upGRade"}, true},
 		{"uppercase", []string{"WEBSOCKET"}, []string{"UPGRADE"}, true},
@@ -34,10 +37,26 @@ func TestWebSocketUpgradeHeaderVariants(t *testing.T) {
 		{"quoted", []string{`"websocket"`}, []string{"Upgrade"}, false},
 		{"versioned", []string{"websocket/13"}, []string{"Upgrade"}, false},
 		{"unicode_case", []string{"websocKet"}, []string{"Upgrade"}, false},
+		{"unicode_equal_byte_length", []string{"websoſet"}, []string{"Upgrade"}, false},
 		{"missing_connection", []string{"websocket"}, nil, false},
 		{"wrong_connection", []string{"websocket"}, []string{"keep-alive"}, false},
+		{"connection_suffix", []string{"websocket"}, []string{"keep-alive, extra, Upgrade"}, true},
+		{"connection_suffix_no_ows", []string{"websocket"}, []string{"keep-alive,Upgrade"}, true},
+		{"connection_suffix_tab_ows", []string{"websocket"}, []string{"keep-alive,\tUpgrade\t"}, true},
+		{"connection_suffix_folded", []string{"websocket"}, []string{"keep-alive, upgrade"}, true},
+		{"connection_repeated_suffix", []string{"websocket"}, []string{"keep-alive", "extra, Upgrade"}, true},
+		{"connection_suffix_missing_comma", []string{"websocket"}, []string{"keep-alive Upgrade"}, false},
+		{"connection_suffix_extended", []string{"websocket"}, []string{"keep-alive, UpgradeX"}, false},
+		{"connection_suffix_quoted", []string{"websocket"}, []string{`keep-alive, "Upgrade"`}, false},
+		{"connection_suffix_with_h2c", []string{"h2c"}, []string{"keep-alive, Upgrade"}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.Header["Upgrade"] = test.upgrade
+			request.Header["Connection"] = test.connection
+			if got := IsWebSocketUpgrade(request); got != test.allowed {
+				t.Fatalf("dispatch predicate returned %t for Upgrade %q and Connection %q", got, test.upgrade, test.connection)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			client := &http.Client{Transport: upgradeHeaderTransport{transport, test.upgrade, test.connection}}
