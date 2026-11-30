@@ -1,15 +1,15 @@
-name: Qualify PR 83 with the optimized handler success path
+name: Qualify the exact PR 83 direct guard after PR 84
 
 on:
   push:
-    branches: [diagnostics/go-release-product-gates]
+    branches: [diagnostics/go-pr83-after84-quality]
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr83-after84-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: pr83-handler-success
-            tree: f4914aedc3dc550988c5971ff5757cd48484a90b
-            patch: f4fa310f4107fcf967ac01141c64b23bde25be7f84ae72dc8629106291541ed9
+            tree: 1a74f431946ec80f898c9aefbf3d513ccdc16fbf
+            patch: ad262e2c0b5fb185d3bccbb0fcd445c2c7a2d63888cfa337c7319200ee6de607
             go_mod: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
             packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
             race_packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
@@ -36,6 +36,7 @@ jobs:
               pkg/lux/api:TestWSHandlerResponseBufferOwnership
               pkg/lux/api:TestConcurrentHandlerBufferFailureDoesNotLeakPrivateCause
               pkg/lux/api:TestSchemaLessJSONHandlerKeepsNullResponse
+              pkg/lux/api:TestTypedEmptyResponseRealHTTPAndWebSocket
               pkg/lux/api:TestRouterHandlerError
               pkg/lux/api:TestRouterHandlerPanicRecovery
             cli_regressions: ''
@@ -72,8 +73,9 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
-      BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
+      DIAGNOSTIC_PARENT: be89c1cf4e70c26ce55a018102f217ddc96869ec
+      PRODUCT_BASE: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+      BASE_TREE: d7a83a49b78139c562393b4f5b85b82fdde4a7fc
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
@@ -109,6 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -117,6 +120,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
+          expected=$(printf 'M\t%s\nM\t%s\n' \
+            .github/workflows/diagnose-go-release-product-gates.yml \
+            "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz")
+          test "$(git diff --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
@@ -367,6 +375,21 @@ jobs:
           for test_name in "${tests[@]}"; do
             grep -Fx -- "$test_name" "$GO_QUALITY_EVIDENCE/go-interop-passed.txt"
           done
+
+      - name: Generate and check the standalone Go consumer module
+        run: |
+          set -euo pipefail
+          go build -o .tmp/luxo-consumer-check ./cmd/luxo
+          cp -R tests/go-consumer .tmp/go-consumer
+          cd .tmp/go-consumer
+          ../luxo-consumer-check gen
+          export GOWORK=off
+          go mod tidy
+          go list ./... > "$GO_QUALITY_EVIDENCE/go-consumer-packages.txt"
+          test -s "$GO_QUALITY_EVIDENCE/go-consumer-packages.txt"
+          go vet ./...
+          go build ./...
+          go test -json -count=1 ./... > "$GO_QUALITY_EVIDENCE/go-consumer-tests.jsonl"
 
       - name: Run code generator tests with coverage
         run: |
