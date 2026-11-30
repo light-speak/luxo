@@ -52,7 +52,7 @@
   ],
   "exactReplayForwardAndInverse": true,
   "previousStrictRedRun": 46443399279,
-  "diagnosticParent": "a6f0fbc8835e2211a04cabaa5f19fbeb26091077",
+  "diagnosticParent": "6646473cd0b5ef18fc10e1d068c66fa75e32a552",
   "ref": "refs/heads/diagnostics/stream-rpc-attribution",
   "priorRed": {
     "run": 46443399279,

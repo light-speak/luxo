@@ -1,5 +1,6 @@
 """Retain a direct A/H comparison and isolate compiled test-file effects."""
 
+from functools import partial
 from gzip import decompress
 from hashlib import sha256
 import inspect
@@ -137,6 +138,8 @@ def execute(identity):
           digest(driver_py.read_bytes()) == MANIFEST["driverSHA256"], "wrong original paired driver")
     driver = runpy.run_path(str(driver_py))["compile_arm"].__globals__
     driver.update(ROOT=ROOT, OUT=OUT, ROLES=ROLES, PROFILE_SHA=MANIFEST["compilerProfileSHA256"])
+    # The borrowed Git helper binds its default directory when it is loaded.
+    driver["git"] = partial(driver["git"], cwd=ROOT)
     runtime, helper = driver["harness"]()
     runtime = extend_pairs(runtime)
     runtime["CONFIG"] = {**runtime["CONFIG"], "cpu": MANIFEST["cpu"]}
