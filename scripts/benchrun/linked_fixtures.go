@@ -26,6 +26,8 @@ const (
 	apiBinaryListPayloadFixture       = "binary_payload_bench_test.go"
 	apiBinaryListPayloadSourceSHA     = "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
 	apiBinaryListPayloadProjectionSHA = "c6156066176bf4434082cb50189f404d513c58f09087f943b9f2e2b8aafc4325"
+	apiBooleanArrayCorrectnessFixture = "binary_boolean_array_test.go"
+	apiBooleanArrayCorrectnessSHA     = "f6de32358c9cb6ff62954e1904fb1b2bf4a372c090b87bf791d6b3556cc7d127"
 )
 
 const luviaObservationFixture = "metrics_retention_test.go"
@@ -42,6 +44,18 @@ func writeAPIBenchmarkOverlay(pkg, workspace string) (string, error) {
 	replacements, err := apiBenchmarkReplacements(pkg)
 	if err != nil {
 		return "", err
+	}
+	// Older source trees lack the correctness fixture. Exclude only the audited test-only source.
+	correctness := filepath.Join(pkg, apiBooleanArrayCorrectnessFixture)
+	data, err := readRegularTestFixture(correctness)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return "", fmt.Errorf("API Boolean array correctness fixture: %w", err)
+	case fmt.Sprintf("%x", sha256.Sum256(data)) != apiBooleanArrayCorrectnessSHA:
+		return "", errors.New("API Boolean array correctness fixture differs from the verified source")
+	default:
+		replacements[correctness] = ""
 	}
 	source := filepath.Join(pkg, apiBinaryListPayloadFixture)
 	fixture := pairedBenchmarkFixture{
