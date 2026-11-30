@@ -1,0 +1,61 @@
+name: Dart combined snapshot native release qualification
+
+on:
+  push:
+    branches: [diagnostics/dart-snapshot-combined-native]
+    paths:
+      - '.github/workflows/dart-snapshot-combined-native.yml'
+      - '.github/diagnostics/dart-snapshot-combined-native/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/dart-snapshot-combined-native'
+    name: Dart combined / ${{ matrix.abi }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            abi: windows_x64
+            python: python
+            driver: qualify.py
+          - runner: ubuntu-24.04
+            abi: linux_x64
+            python: python3
+            driver: qualify-posix.py
+          - runner: macos-26
+            abi: macos_arm64
+            python: python3
+            driver: qualify-posix.py
+    env:
+      PYTHONUTF8: '1'
+      DART_SUPPRESS_ANALYTICS: 'true'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: '4cf644e9168a4648b25f7f13adfc042c61cb017b'
+          path: .tmp/dart-snapshot-combined-native-base
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.4'
+      - name: Verify exact native snapshot and publication
+        run: ${{ matrix.python }} -I -B .github/diagnostics/dart-snapshot-combined-native/${{ matrix.driver }}
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dart-snapshot-combined-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/dart-snapshot-combined-native-evidence/
+          if-no-files-found: error
+          retention-days: 7
