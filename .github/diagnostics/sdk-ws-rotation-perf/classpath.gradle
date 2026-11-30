@@ -1,0 +1,10 @@
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    project.tasks.register("rotationProbeClasspath") {
+        dependsOn(project.tasks.named("testClasses"))
+        doLast {
+            new File(System.getenv("ROTATION_CLASSPATH")).text =
+                project.sourceSets.test.runtimeClasspath.asPath + "\n"
+        }
+    }
+}

@@ -1,0 +1,114 @@
+package com.luxo.client
+
+import java.io.File
+import java.net.URI
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+
+object RotationProbe {
+    private class Fixture(private val base: String, private val a: String, private val b: String) {
+        private val client = OkHttpClient()
+        private var sequence = 0
+
+        private fun socket(mode: TransportMode, scenario: String): LuxoWebSocket {
+            val query = scenario == "start-query" || scenario == "clear-query"
+            val url = base.replaceFirst("http://", "ws://") + "/luvia?case=kt-${++sequence}&region=local"
+            val endpoint = if (query) "$url&t%6Fken=$a" else url
+            val token = if (query || scenario == "start-anonymous") null else a
+            return LuxoWebSocket(endpoint, client, token = token, autoReconnect = false, timeoutMillis = 3_000)
+                .also {
+                    it.setMode(mode)
+                    it.setSchema(mapOf("identity" to APISchemaEntry(71)))
+                }
+        }
+
+        private suspend fun checkCall(socket: LuxoWebSocket, expected: Int): Int {
+            val actual = when (val value = socket.call("identity")) {
+                is JsonPrimitive -> value.int
+                is ByteArray -> value.single().toInt()
+                else -> error("wrong WebSocket response type: ${value.javaClass.name}")
+            }
+            check(actual == expected) { "identity and connection: expected $expected, got $actual" }
+            return actual
+        }
+
+        suspend fun trial(mode: TransportMode, scenario: String, iterations: Int, role: String): JsonObject {
+            val keep = scenario == "steady-token" || scenario == "same-token"
+            val changed = scenario == "rotate" || scenario == "clear-query"
+            val kept = if (keep) socket(mode, scenario) else null
+            var elapsed = 0L
+            var checksum = 0
+            try {
+                if (kept != null) checkCall(kept, 17)
+                repeat(iterations) {
+                    var transport = kept ?: if (changed) socket(mode, scenario) else null
+                    try {
+                        if (changed) checkCall(checkNotNull(transport), 17)
+                        val start = System.nanoTime()
+                        val active = transport ?: socket(mode, scenario).also { transport = it }
+                        if (scenario == "same-token") active.setToken(a)
+                        if (changed) active.setToken(if (scenario == "rotate") b else "")
+                        val expected = when {
+                            changed && role == "H" -> if (scenario == "rotate") 34 else 2
+                            scenario == "start-anonymous" -> 1
+                            else -> 17
+                        }
+                        checksum += checkCall(active, expected)
+                        elapsed += System.nanoTime() - start
+                    } finally {
+                        if (kept == null) transport?.close()
+                    }
+                }
+            } finally {
+                kept?.close()
+            }
+            return buildJsonObject {
+                put("mode", mode.name.lowercase())
+                put("scenario", scenario)
+                put("iterations", iterations)
+                put("elapsedNs", elapsed)
+                put("checksum", checksum)
+            }
+        }
+
+        fun close() {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
+    @JvmStatic
+    fun main(args: Array<String>) = runBlocking {
+        val role = args[0]
+        check(role == "A" || role == "H")
+        val plan = Json.parseToJsonElement(File(args[1]).readText()).jsonObject
+        val info = Json.parseToJsonElement(readln()).jsonObject
+        fun info(name: String) = info.getValue(name).jsonPrimitive.content
+        val base = info("base")
+        check(URI.create(base).host == "127.0.0.1")
+        val fixture = Fixture(base, info("a"), info("b"))
+        val results = mutableListOf<JsonObject>()
+        try {
+            for (mode in listOf(TransportMode.JSON, TransportMode.BINARY)) {
+                for ((scenario, count) in plan.getValue("equivalent").jsonObject) {
+                    fixture.trial(mode, scenario, plan.getValue("warmup").jsonPrimitive.int, role)
+                    results.add(fixture.trial(mode, scenario, count.jsonPrimitive.int, role))
+                }
+                for ((scenario, count) in plan.getValue("changed").jsonObject) {
+                    results.add(fixture.trial(mode, scenario, if (role == "H") count.jsonPrimitive.int else 1, role))
+                }
+            }
+        } finally {
+            fixture.close()
+        }
+        println("""{"role":"$role","engine":"${System.getProperty("java.runtime.version")}","results":$results}""")
+    }
+}

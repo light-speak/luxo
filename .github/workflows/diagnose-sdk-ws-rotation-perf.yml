@@ -1,0 +1,121 @@
+name: Measure exact SDK WebSocket credential rotation
+
+on:
+  push:
+    branches: [diagnostics/sdk-ws-rotation-perf]
+    paths:
+      - .github/workflows/diagnose-sdk-ws-rotation-perf.yml
+      - .github/diagnostics/sdk-ws-rotation-perf/**
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  performance:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/sdk-ws-rotation-perf'
+    name: WebSocket timing (${{ matrix.sdk }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [typescript, kotlin]
+    env:
+      SDK: ${{ matrix.sdk }}
+      BASELINE: ${{ github.workspace }}/.tmp/sdk-ws-performance/base
+      CANDIDATE: ${{ github.workspace }}/.tmp/sdk-ws-performance/candidate
+      FIXTURES: ${{ github.workspace }}/.tmp/sdk-ws-performance/fixtures
+      EVIDENCE: ${{ github.workspace }}/.tmp/sdk-ws-performance/evidence
+      DRIVER: ${{ github.workspace }}/.github/diagnostics/sdk-ws-rotation-perf
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          path: .tmp/sdk-ws-performance/base
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          path: .tmp/sdk-ws-performance/candidate
+          persist-credentials: false
+      - name: Authenticate and prepare the exact independent source arms
+        run: python3 -I -B "$DRIVER/measure.py" bind "$SDK" "$BASELINE" "$CANDIDATE" "$EVIDENCE"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compile the verified Go gateway and pinned benchstat
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.4
+          mkdir "$FIXTURES"
+          cp .github/diagnostics/sdk-ws-rotation/gateway.go.txt "$FIXTURES/gateway.go"
+          cd "$BASELINE"
+          sh scripts/setup-modules.sh .
+          go build -trimpath -o "$FIXTURES/gateway" "$FIXTURES/gateway.go"
+          GOBIN="$FIXTURES" go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70
+          go version -m "$FIXTURES/gateway" "$FIXTURES/benchstat" > "$EVIDENCE/go-builds.txt"
+      - uses: pnpm/action-setup@v6
+        if: matrix.sdk == 'typescript'
+        with:
+          version: '11.9.0'
+      - uses: actions/setup-node@v7
+        if: matrix.sdk == 'typescript'
+        with:
+          node-version-file: .tmp/sdk-ws-performance/base/.node-version
+      - name: Build both real TypeScript ESM bundles from the frozen lock
+        if: matrix.sdk == 'typescript'
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v26.9.0
+          test "$(pnpm --version)" = 11.9.0
+          for arm in "$BASELINE" "$CANDIDATE"; do
+            (cd "$arm/packages/client" && pnpm install --frozen-lockfile && pnpm build)
+          done
+      - uses: actions/setup-java@v6
+        if: matrix.sdk == 'kotlin'
+        with:
+          distribution: temurin
+          java-version: '26.0.2'
+          check-latest: true
+      - name: Compile both Kotlin SDKs and obtain their separate JVM classpaths
+        if: matrix.sdk == 'kotlin'
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | tee "$EVIDENCE/java-version.txt"
+          grep -F '26.0.2.1' "$EVIDENCE/java-version.txt"
+          for role in A H; do
+            arm="$BASELINE"
+            if [[ "$role" = H ]]; then arm="$CANDIDATE"; fi
+            (
+              cd "$arm/packages/kotlin"
+              test "$(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -d ' ' -f1)" = "7a9ce74cff467ca1bf60a4fcd9f05185acceda4d0f382434d393e17864262c5d"
+              grep -Fx 'kotlin = "2.4.20"' gradle/libs.versions.toml
+              fixture="src/test/kotlin/com/luxo/client/RotationProbe.kt"
+              test ! -e "$fixture"
+              cp "$DRIVER/RotationProbe.kt.txt" "$fixture"
+              trap 'rm -f -- "$fixture"' EXIT
+              export ROTATION_CLASSPATH="$FIXTURES/$role.classpath"
+              ./gradlew -I "$DRIVER/classpath.gradle" rotationProbeClasspath --no-daemon --no-build-cache --warning-mode fail +                | tee "$EVIDENCE/kotlin-$role-build.txt"
+            )
+          done
+      - name: Sample correct requests in isolated processes with same-side controls
+        timeout-minutes: 20
+        run: |
+          python3 -I -B "$DRIVER/measure.py" measure "$SDK" "$BASELINE" "$CANDIDATE" "$EVIDENCE" "$FIXTURES/gateway" "$FIXTURES"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: sdk-ws-rotation-perf-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/sdk-ws-performance/evidence/
+          if-no-files-found: error
+          retention-days: 14

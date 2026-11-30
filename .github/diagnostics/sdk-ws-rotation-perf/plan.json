@@ -1,0 +1,15 @@
+{
+  "modes": ["json", "binary"],
+  "warmup": 16,
+  "equivalent": {
+    "start-anonymous": 32,
+    "start-token": 32,
+    "start-query": 32,
+    "steady-token": 256,
+    "same-token": 128
+  },
+  "changed": {
+    "rotate": 16,
+    "clear-query": 16
+  }
+}
