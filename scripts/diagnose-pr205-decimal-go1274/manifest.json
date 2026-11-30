@@ -9,8 +9,8 @@
       "tree": "a2cef0b18cfdba3089f653bbc087b832493f95c0"
     },
     "C": {
-      "revision": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83",
-      "tree": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83"
+      "revision": "c4754e39311c07b3c5a9722542d73c1e1be41254",
+      "tree": "c4754e39311c07b3c5a9722542d73c1e1be41254"
     }
   },
   "go": "go1.27.4",
@@ -161,9 +161,10 @@
     "decimal": {
       "paths": [
         "pkg/lux/api/binary.go",
-        "pkg/lux/api/binary_test.go"
+        "pkg/lux/api/decimal_binary.go",
+        "pkg/lux/api/decimal_binary_test.go"
       ],
-      "sha256": "d4424850798d02bae50c670a5b4744f7402a8783798f748a9e41aa1489dc6bb8"
+      "sha256": "e465eba754111c710125689426af16b9140093a8de6efa58437d6ef3ddc6d063"
     }
   }
 }

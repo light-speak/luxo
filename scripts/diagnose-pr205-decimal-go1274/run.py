@@ -27,9 +27,12 @@ PACKAGE = 'pkg/lux/api'
 GO = 'go1.27.4'
 PAIRS = ('AA', 'HH', 'CC', 'AH', 'AC', 'HC')
 SLOTS = range(1, 9)
+PREVIOUS_DIAGNOSTIC = '9a10d3fe1a144ed04a8b88982b875ab101e23221'
 SPEC = json.loads((HERE / 'manifest.json').read_bytes())
 FILES = {f'.github/workflows/diagnose-{NAME}.yml', *(f'scripts/diagnose-{NAME}/{name}' for name in
          ('run.py', 'manifest.json', 'stock.patch.gz', 'decimal.patch.gz', 'binary_decimal_probe_test.go.txt'))}
+REVISION_FILES = {f'.github/workflows/diagnose-{NAME}.yml', *(f'scripts/diagnose-{NAME}/{name}' for name in
+                  ('run.py', 'manifest.json', 'decimal.patch.gz'))}
 ERRORS = (BadZipFile, KeyError, ValueError, OSError, RuntimeError, subprocess.SubprocessError)
 
 
@@ -62,12 +65,15 @@ def event():
     need(tuple(os.environ[key] for key in names) == (head, REPO, 'push', REF, 'github-hosted'),
          'unexpected diagnostic provenance')
     base = SPEC['sources']['A']
-    need(git('show', '-s', '--format=%P', head) == base['revision']
+    need(git('show', '-s', '--format=%P', head) == PREVIOUS_DIAGNOSTIC
+         and git('show', '-s', '--format=%P', PREVIOUS_DIAGNOSTIC) == base['revision']
          and git('rev-parse', base['revision'] + '^{tree}') == base['tree']
          and git('rev-parse', base['revision'] + ':scripts/benchgate') == SPEC['gateTree'],
          'wrong diagnostic parent, source tree or original evaluator')
     need(set(git('diff', '--no-renames', '--name-status', base['revision'], head).splitlines())
          == {'A\t' + path for path in FILES}
+         and set(git('diff', '--no-renames', '--name-status', PREVIOUS_DIAGNOSTIC, head).splitlines())
+         == {'M\t' + path for path in REVISION_FILES}
          and all((ROOT / path).read_bytes() == run('git', 'show', f'{head}:{path}') for path in FILES),
          'unexpected diagnostic changes')
     return {'head': head, 'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
