@@ -1,15 +1,15 @@
-name: Qualify the exact PR 205 combined release candidate
+name: Qualify the exact PR 205 candidate after PR 84
 
 on:
   push:
-    branches: [diagnostics/go-pr205-combined-quality]
+    branches: [diagnostics/go-pr205-combined-after84-quality]
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr205-combined-quality'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr205-combined-after84-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - candidate: pr205-combined
-            tree: b7186b957f2b5128a81075ad7e569ad8ddfb67c5
+            tree: 968ed84bff66dfa9e29ac1dc09094e7f09a167fb
             patch: c6cb2364309fd286931659a52d6bfd2d17a11240eec63e6f293a8c90b454da8c
             go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
             go_sum: 273f01e855e0efeba803684087281f6f097176ff
@@ -82,9 +82,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: be89c1cf4e70c26ce55a018102f217ddc96869ec
-      PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
-      BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
+      DIAGNOSTIC_PARENT: 12587876630b87b56dc85fa18afc92da97df7b0e
+      PRODUCT_BASE: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+      BASE_TREE: d7a83a49b78139c562393b4f5b85b82fdde4a7fc
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
@@ -131,9 +131,7 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          expected=$(printf 'M\t%s\nA\t%s\n' \
-            .github/workflows/diagnose-go-release-product-gates.yml \
-            "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz")
+          expected=$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml)
           test "$(git diff --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
