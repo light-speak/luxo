@@ -163,14 +163,19 @@ def execute(identity):
                         *MANIFEST["moduleVersions"], cwd=source, env=env).decode().splitlines())
             check(mods == MANIFEST["moduleVersions"], "wrong selected modules")
         check(len({(path / "go.work").read_bytes() for path in arms.values()}) == 1, "wrong module workspace")
+        tooling = MANIFEST["compilerTooling"]
+        check(git("rev-parse", tooling["revision"] + "^{tree}") == tooling["tree"],
+              "wrong original compiler-tool source")
+        tool_source = work / "compiler-tool-source"
+        driver["materialize"](tooling["tree"], tool_source)
         tools = work / "tools"
         tools.mkdir()
         for name in ("benchplan", "benchrun", "benchgate"):
-            call(go, "build", "-p", "1", "-o", tools / name, "./scripts/" + name, cwd=arms["A"])
-        call(go, "install", driver["BENCHSTAT"], cwd=arms["A"], env={**os.environ, "GOBIN": str(tools)})
+            call(go, "build", "-p", "1", "-o", tools / name, "./scripts/" + name, cwd=tool_source)
+        call(go, "install", driver["BENCHSTAT"], cwd=tool_source, env={**os.environ, "GOBIN": str(tools)})
         profile = call(tools / "benchrun", "performance-profile")
-        check(digest(profile) == MANIFEST["compilerProfileSHA256"], "original compiler profile changed")
         (OUT / "compile-profile.txt").write_bytes(profile)
+        check(digest(profile) == MANIFEST["compilerProfileSHA256"], "original compiler profile changed")
         save(OUT / "tools.json", {p.name: runtime["digest"](p) for p in tools.iterdir()})
         wrapper = work / "wrapper/go"
         wrapper.parent.mkdir()

@@ -40,8 +40,10 @@ jobs:
         id: route
         run: python3 -I -B scripts/diagnose-stream-rpc-attribution/run.py --probe
       - if: steps.route.outputs.matched == 'true'
-        name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 1cf3250b4478c3883c6ae2341fa35fe563d214db
+        name: Fetch the exact RPC products and original compiler tools
+        run: |
+          git fetch --depth=1 --no-tags --no-write-fetch-head origin 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+          git fetch --depth=1 --no-tags origin 1cf3250b4478c3883c6ae2341fa35fe563d214db
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:

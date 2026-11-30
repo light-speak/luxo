@@ -52,7 +52,7 @@
   ],
   "exactReplayForwardAndInverse": true,
   "previousStrictRedRun": 46443399279,
-  "diagnosticParent": "6646473cd0b5ef18fc10e1d068c66fa75e32a552",
+  "diagnosticParent": "cf420c6e48d4d5408e81ae4715936bf723eac04d",
   "ref": "refs/heads/diagnostics/stream-rpc-attribution",
   "priorRed": {
     "run": 46443399279,
@@ -113,5 +113,9 @@
   },
   "driverCommit": "dccb1fcde360b6b0f5d06445517c7fcb0315fb9b",
   "driverSHA256": "e1205213b37dbf2b8b3a95bc104f56e5100daf4959536860305398d1f4a906eb",
-  "compilerProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60"
+  "compilerProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+  "compilerTooling": {
+    "revision": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+    "tree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc"
+  }
 }
