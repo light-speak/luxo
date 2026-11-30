@@ -1,0 +1,442 @@
+{
+  "source": {
+    "A": {
+      "revision": "eac40330133a7230475fd5239adf671c3866fb10",
+      "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
+    },
+    "M": {
+      "revision": "892336be56dfa17a97c1c2cfd1d2d39a8fe9ad4d",
+      "tree": "be6385f14e94ca45672ce5875054427d7e327d5a"
+    },
+    "D": {
+      "revision": "807a5b0bf014c1daf3abca284c9a7d4cf3fca953",
+      "tree": "c988b5e9634c45d2cd2cfebe3c962bdc462bbc45"
+    }
+  },
+  "officialRun": 46348235500,
+  "officialAttempt": 1,
+  "scopes": {
+    "02": {
+      "artifact": 15345897830,
+      "digest": "sha256:397e6e4e89caa7724230f654c9e04f5482a9e36a8711afe373514aca45c9337d",
+      "job": 141616330953,
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "batch": [
+        "pkg/codegen\tdefault\t^BenchmarkCompileFloatEmission$/^negated_literal$|^BenchmarkCompileFloatEmission$/^negated_parameter$",
+        "pkg/lux/api\tapi-static-value-params\t^BenchmarkStaticValueParams$/^DateTimeArray$/^0$/^JSON$/^previous$|^BenchmarkStaticValueParams$/^DateTimeArray$/^1$/^JSON$/^previous$|^BenchmarkStaticValueParams$/^DateTimeArray$/^1$/^JSON$/^static$|^BenchmarkStaticValueParams$/^RawJSONArray$/^1$/^JSON$/^static$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/codegen",
+          "leaf": "BenchmarkCompileFloatEmission/negated_literal-2",
+          "profile": "default"
+        },
+        {
+          "package": "pkg/codegen",
+          "leaf": "BenchmarkCompileFloatEmission/negated_parameter-2",
+          "profile": "default"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkStaticValueParams/DateTimeArray/0/JSON/previous-2",
+          "profile": "api-static-value-params"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkStaticValueParams/DateTimeArray/1/JSON/previous-2",
+          "profile": "api-static-value-params"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkStaticValueParams/DateTimeArray/1/JSON/static-2",
+          "profile": "api-static-value-params"
+        }
+      ]
+    },
+    "03": {
+      "artifact": 15345981801,
+      "digest": "sha256:b680c9896a39e9bdf4545337d7dd3541a841d13cf711afa8123948b69b95657a",
+      "job": 141616330939,
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "batch": [
+        "pkg/lux/api\tapi-non-identity\t^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=0$|^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=1$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^app\\.example$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^first\\.example,https:$/^$/^second\\.example,null$",
+        "pkg/lux/pg\tdefault\t^BenchmarkDecimalBinding$/^Decimal$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkOriginPolicyInitialization/https://app.example-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/pg",
+          "leaf": "BenchmarkDecimalBinding/Decimal-2",
+          "profile": "default"
+        }
+      ]
+    },
+    "05": {
+      "artifact": 15345608922,
+      "digest": "sha256:8c533c821382eaf2e89db47f838301978d288351c0cd5db9a378681e67723fdb",
+      "job": 141616331063,
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "batch": [
+        "pkg/lux/api\tapi-canonical-json\t^BenchmarkCanonicalJSONValue$/^integerList1$/^after$|^BenchmarkCanonicalJSONValue$/^integerList1$/^before$|^BenchmarkCanonicalJSONValue$/^list1$/^after$|^BenchmarkCanonicalJSONValue$/^list1$/^before$|^BenchmarkCanonicalJSONValue$/^stringList1$/^after$|^BenchmarkCanonicalJSONValue$/^stringList1$/^before$",
+        "pkg/lux/h2transport\tdefault\t^BenchmarkHTTP1ProtocolDispatch$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkCanonicalJSONValue/integerList1/after-2",
+          "profile": "api-canonical-json"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkCanonicalJSONValue/list1/after-2",
+          "profile": "api-canonical-json"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkCanonicalJSONValue/stringList1/after-2",
+          "profile": "api-canonical-json"
+        }
+      ]
+    },
+    "07": {
+      "artifact": 15346052372,
+      "digest": "sha256:0b48b19ea4ed3df180e9c87c973ba76d6ce1ece9520580e45b100cd2ffab78a6",
+      "job": 141616331002,
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "batch": [
+        "pkg/lux/api\tapi-non-identity\t^BenchmarkBinaryRequestIDBounds$/^empty$/^decode$|^BenchmarkHandlerDetachedResponseBuffer$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkBinaryRequestIDBounds/empty/decode-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkHandlerDetachedResponseBuffer-2",
+          "profile": "api-non-identity"
+        }
+      ]
+    },
+    "08": {
+      "artifact": 15345997503,
+      "digest": "sha256:0fca3e474c71c73f2cd6042c7cea8415e4fb47030414bafc4f3b9cd377e7b96e",
+      "job": 141616330946,
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "batch": [
+        "pkg/lux/luvia\tluvia-convenience-keys\t^BenchmarkConvenienceKeyParentValidation$/^column-small$/^keyLast=true$/^current$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/luvia",
+          "leaf": "BenchmarkConvenienceKeyParentValidation/column-small/keyLast=true/current-2",
+          "profile": "luvia-convenience-keys"
+        }
+      ]
+    },
+    "09": {
+      "artifact": 15346206554,
+      "digest": "sha256:d44ef956dcd80286e84fd353def7b94fc8e0a887cfdb0e4783b4baf43b8dfa60",
+      "job": 141616331026,
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "batch": [
+        "pkg/lux/api\tapi-non-identity\t^BenchmarkInternalStreamClose$/^Closed$|^BenchmarkWSStreamIdentityEnvelope$/^binary$/^former-api$|^BenchmarkWSStreamIdentityEnvelope$/^binary$/^small-id$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkInternalStreamClose/Closed-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkWSStreamIdentityEnvelope/binary/former-api-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkWSStreamIdentityEnvelope/binary/small-id-2",
+          "profile": "api-non-identity"
+        }
+      ]
+    },
+    "10": {
+      "artifact": 15345897902,
+      "digest": "sha256:f511397ce542dee49cf018233fa2241f4e949a0e6770a586d4a5e704cfaaf59a",
+      "job": 141616331021,
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "batch": [
+        "pkg/lux/pg\tdefault\t^BenchmarkDecimalQueryControl$/^Empty$/^Bound$",
+        "pkg/lux/pg\tpg-bound-query\t^BenchmarkBoundDatabaseQuery$/^Decimal$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/pg",
+          "leaf": "BenchmarkBoundDatabaseQuery/Decimal-2",
+          "profile": "pg-bound-query"
+        },
+        {
+          "package": "pkg/lux/pg",
+          "leaf": "BenchmarkDecimalQueryControl/Empty/Bound-2",
+          "profile": "default"
+        }
+      ]
+    },
+    "12": {
+      "artifact": 15346177026,
+      "digest": "sha256:fa5ce3f443946d6ccb81405e82df7e1458162d98dfd8ba4849d8223fd0ad52d3",
+      "job": 141616330956,
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "batch": [
+        "pkg/lux/api\tapi-non-identity\t^BenchmarkCacheExecutionDependencyCollection$/^models=1$|^BenchmarkCacheExecutionDependencyCollection$/^models=128$"
+      ],
+      "confirmed": [
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkCacheExecutionDependencyCollection/models=1-2",
+          "profile": "api-non-identity"
+        },
+        {
+          "package": "pkg/lux/api",
+          "leaf": "BenchmarkCacheExecutionDependencyCollection/models=128-2",
+          "profile": "api-non-identity"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "epyc7763-api-api-canonical-json",
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-canonical-json",
+      "scopes": [
+        "05"
+      ],
+      "leaves": [
+        "BenchmarkCanonicalJSONValue/integerList1/after-2",
+        "BenchmarkCanonicalJSONValue/list1/after-2",
+        "BenchmarkCanonicalJSONValue/stringList1/after-2"
+      ],
+      "selector": "^BenchmarkCanonicalJSONValue$/^integerList1$/^after$|^BenchmarkCanonicalJSONValue$/^list1$/^after$|^BenchmarkCanonicalJSONValue$/^stringList1$/^after$"
+    },
+    {
+      "id": "epyc7763-api-api-non-identity",
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "scopes": [
+        "03"
+      ],
+      "leaves": [
+        "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2"
+      ],
+      "selector": "^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=0$|^BenchmarkBinaryListPayload$/^Float$/^count=128$/^version=1$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^app\\.example$|^BenchmarkOriginPolicyInitialization$/^https:$/^$/^first\\.example,https:$/^$/^second\\.example,null$"
+    },
+    {
+      "id": "epyc7763-luvia-luvia-convenience-keys",
+      "route": "epyc7763",
+      "package": "pkg/lux/luvia",
+      "profile": "luvia-convenience-keys",
+      "scopes": [
+        "08"
+      ],
+      "leaves": [
+        "BenchmarkConvenienceKeyParentValidation/column-small/keyLast=true/current-2"
+      ],
+      "selector": "^BenchmarkConvenienceKeyParentValidation$/^column-small$/^keyLast=true$/^current$"
+    },
+    {
+      "id": "epyc7763-pg-default",
+      "route": "epyc7763",
+      "package": "pkg/lux/pg",
+      "profile": "default",
+      "scopes": [
+        "03"
+      ],
+      "leaves": [
+        "BenchmarkDecimalBinding/Decimal-2"
+      ],
+      "selector": "^BenchmarkDecimalBinding$/^Decimal$"
+    },
+    {
+      "id": "epyc9v45-codegen-default",
+      "route": "epyc9v45",
+      "package": "pkg/codegen",
+      "profile": "default",
+      "scopes": [
+        "02"
+      ],
+      "leaves": [
+        "BenchmarkCompileFloatEmission/negated_literal-2",
+        "BenchmarkCompileFloatEmission/negated_parameter-2"
+      ],
+      "selector": "^BenchmarkCompileFloatEmission$/^negated_literal$|^BenchmarkCompileFloatEmission$/^negated_parameter$"
+    },
+    {
+      "id": "epyc9v45-api-api-non-identity",
+      "route": "epyc9v45",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "scopes": [
+        "07"
+      ],
+      "leaves": [
+        "BenchmarkBinaryRequestIDBounds/empty/decode-2",
+        "BenchmarkHandlerDetachedResponseBuffer-2"
+      ],
+      "selector": "^BenchmarkBinaryRequestIDBounds$/^empty$/^decode$|^BenchmarkHandlerDetachedResponseBuffer$"
+    },
+    {
+      "id": "epyc9v45-api-api-static-value-params",
+      "route": "epyc9v45",
+      "package": "pkg/lux/api",
+      "profile": "api-static-value-params",
+      "scopes": [
+        "02"
+      ],
+      "leaves": [
+        "BenchmarkStaticValueParams/DateTimeArray/0/JSON/previous-2",
+        "BenchmarkStaticValueParams/DateTimeArray/1/JSON/previous-2",
+        "BenchmarkStaticValueParams/DateTimeArray/1/JSON/static-2"
+      ],
+      "selector": "^BenchmarkStaticValueParams$/^DateTimeArray$/^0$/^JSON$/^previous$|^BenchmarkStaticValueParams$/^DateTimeArray$/^1$/^JSON$/^previous$|^BenchmarkStaticValueParams$/^DateTimeArray$/^1$/^JSON$/^static$"
+    },
+    {
+      "id": "epyc9v74-api-api-non-identity",
+      "route": "epyc9v74",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "scopes": [
+        "09"
+      ],
+      "leaves": [
+        "BenchmarkInternalStreamClose/Closed-2",
+        "BenchmarkWSStreamIdentityEnvelope/binary/former-api-2",
+        "BenchmarkWSStreamIdentityEnvelope/binary/small-id-2"
+      ],
+      "selector": "^BenchmarkInternalStreamClose$/^Closed$|^BenchmarkWSStreamIdentityEnvelope$/^binary$/^former-api$|^BenchmarkWSStreamIdentityEnvelope$/^binary$/^small-id$"
+    },
+    {
+      "id": "xeon6975-api-api-non-identity",
+      "route": "xeon6975",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "scopes": [
+        "12"
+      ],
+      "leaves": [
+        "BenchmarkCacheExecutionDependencyCollection/models=1-2",
+        "BenchmarkCacheExecutionDependencyCollection/models=128-2"
+      ],
+      "selector": "^BenchmarkCacheExecutionDependencyCollection$/^models=1$|^BenchmarkCacheExecutionDependencyCollection$/^models=128$"
+    },
+    {
+      "id": "xeon6975-pg-default",
+      "route": "xeon6975",
+      "package": "pkg/lux/pg",
+      "profile": "default",
+      "scopes": [
+        "10"
+      ],
+      "leaves": [
+        "BenchmarkDecimalQueryControl/Empty/Bound-2"
+      ],
+      "selector": "^BenchmarkDecimalQueryControl$/^Empty$/^Bound$"
+    },
+    {
+      "id": "xeon6975-pg-pg-bound-query",
+      "route": "xeon6975",
+      "package": "pkg/lux/pg",
+      "profile": "pg-bound-query",
+      "scopes": [
+        "10"
+      ],
+      "leaves": [
+        "BenchmarkBoundDatabaseQuery/Decimal-2"
+      ],
+      "selector": "^BenchmarkBoundDatabaseQuery$/^Decimal$"
+    }
+  ],
+  "routes": {
+    "xeon6975": "Intel(R) Xeon(R) 6975P-C",
+    "epyc7763": "AMD EPYC 7763 64-Core Processor",
+    "epyc9v45": "AMD EPYC 9V45 96-Core Processor",
+    "epyc9v74": "AMD EPYC 9V74 80-Core Processor"
+  },
+  "compileProfileSHA256": "7d212d3a143c70f8978c46ccd56b12e5aaa184cb06bdb061b1dbade9a1e5dad3",
+  "modulePaths": [
+    "cmd/luxo/go.mod",
+    "cmd/luxo/go.sum",
+    "go.mod",
+    "go.sum",
+    "pkg/lux/cache/redis/go.mod",
+    "pkg/lux/cache/redis/go.sum",
+    "pkg/lux/nats/go.mod",
+    "pkg/lux/nats/go.sum",
+    "pkg/lux/pg/go.mod",
+    "pkg/lux/pg/go.sum",
+    "pkg/lux/storage/s3/go.mod",
+    "pkg/lux/storage/s3/go.sum"
+  ],
+  "http2Paths": [
+    "pkg/lux/h2transport/handler.go",
+    "pkg/lux/h2transport/handler_test.go",
+    "pkg/lux/h2transport/response.go",
+    "pkg/lux/h2transport/response_test.go"
+  ],
+  "fixtureSHA256": {
+    "pkg/codegen/float_literal_bench_test.go": "c127171d81e47ea417b8141e1839fe3dbf0cf9f1435ccb90a5e641b27e09a76f",
+    "pkg/lux/api/binary_bench_test.go": "25c281c1a5ccccd2a4d16f5ba13c243a743faef715481622248e5c33e7ee4b07",
+    "pkg/lux/api/binary_ids_bench_test.go": "8354526c8082f08dab3f6d72d133f3f92b96a6b10811a60dcb3a84a3301bd88d",
+    "pkg/lux/api/binary_payload_bench_test.go": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428",
+    "pkg/lux/api/cache_dependencies_bench_test.go": "69dd6bf66f6b81ae2320762a6794bc70fb1a007851e6dd4fe0837ab3924fba14",
+    "pkg/lux/api/handler_panic_bench_test.go": "01122e4a09e5c6d6a20018f47566fb801ad4888db504fd9d2c932be56146e302",
+    "pkg/lux/api/request_value_bench_test.go": "2ea96ad21f5f589de2c05897c969c1e6c7d21a854654f84b3d27b5a9b337406b",
+    "pkg/lux/api/stream_bench_test.go": "7b25510f1e0dd365682002af9d64985a5a4700b6d1cc4b5371ca7f732517f8a7",
+    "pkg/lux/api/stream_prepare_bench_test.go": "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c",
+    "pkg/lux/api/websocket_upgrade_bench_test.go": "1e6165b57bbe36b6c56ce3b22aa495abf471c9186ea984be59021687eda02fbb",
+    "pkg/lux/luvia/convenience_keys_bench_test.go": "4cf2aad420bbd711bc30b5c1a2b7909470d4a7acf29b02958cb9a08c1c8bd748",
+    "pkg/lux/pg/decimal_bind_bench_test.go": "c9856fa5247312baebca74c1e995df69ba87e752310230ac8e081afdae6c55dc",
+    "pkg/lux/pg/duration_bind_bench_test.go": "7031d417acd72838433daa1d1d19dcd920e602af5a84153521516e54b3fbb810"
+  },
+  "previousModuleOnly": {
+    "run": 46309401843,
+    "attempt": 1,
+    "scope": "05",
+    "artifact": 15330804347,
+    "digest": "sha256:59ff4ca1df0cba814577799581704c8d2dd34cae8562b6c6d97b0f4e357b37cf",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "profile": "api-canonical-json",
+    "confirmedLeaves": [
+      "BenchmarkCanonicalJSONValue/integerList1/after-2",
+      "BenchmarkCanonicalJSONValue/stringList1/after-2"
+    ]
+  },
+  "separateScope": [
+    "15"
+  ]
+}

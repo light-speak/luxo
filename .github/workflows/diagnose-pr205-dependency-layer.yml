@@ -1,0 +1,106 @@
+name: Attribute the PR 205 confirmed regressions on the original CPUs
+
+on:
+  push:
+    branches: [diagnostics/pr205-dependency-layer]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-dependency-layer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    name: Native dependency attribution (${{ matrix.slot }})
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      SLOT: ${{ matrix.slot }}
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      GOFLAGS: ''
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Match the original four-CPU runner
+        id: route
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr205-dependency-layer/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr205-dependency-layer/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compile and time the exact failed leaves across A, M, and D
+        if: steps.route.outputs.matched == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/run.py
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr205-dependency-layer-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr205-dependency-layer/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-dependency-layer' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: b0e512516a919f7736b5e9b07972405c78a43eb2
+          path: .tmp/pr205-dependency-layer/reference
+          sparse-checkout: |
+            scripts/diagnose-pr158
+            scripts/diagnose-pr158-terminal
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr205-dependency-layer/harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Verify CPU-specific artefacts and original gate results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/run.py --summarize
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr205-dependency-layer-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-dependency-layer/summary.json
+          if-no-files-found: warn
+          retention-days: 14
