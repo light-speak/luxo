@@ -3,7 +3,7 @@
   "arms": {
     "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
     "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
-    "G": "7ea0d2f02afabfdcdaafd4dbbe872a3471d05386"
+    "G": "173b20fb5348b68e241aff989e51195df9675938"
   },
   "patches": {
     "F": {
@@ -19,7 +19,7 @@
       ]
     },
     "G": {
-      "sha256": "ea86255df480b1c8a160cf4575e9f72a9b9a48264f392fa980e656ce97da24e9",
+      "sha256": "7fa32f3f348b0088c29c1c7fdfcee570e8614ae08d555493755702d3f0652ba1",
       "files": [
         "pkg/lux/codec/columnar.go",
         "pkg/lux/codec/columnar_skip_test.go",
@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "ce7e6344060de8d460a2a63975944bd65928f721",
-  "diagnosticParentTree": "78291bf32c18428073af8d840a9c1b940c1f58c6",
+  "diagnosticParent": "75d6a86dfe202c33b0b539267b4aa492664a27f6",
+  "diagnosticParentTree": "e6e261d57c92a086c6ecfddf65c387d09e24da0a",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -262,7 +262,7 @@
   "armRoles": {
     "A": "main",
     "F": "prior F2 draft",
-    "G": "Federation-only short scan and one row merge boundary"
+    "G": "Federation-only one-pass validated integer column skip and row merge boundary"
   },
   "priorF2NativeFailure": {
     "event": {
@@ -401,5 +401,177 @@
       "false",
       "true"
     ]
+  },
+  "priorF4NativeFailure": {
+    "event": {
+      "run": 46507454576,
+      "attempt": 1,
+      "diagnostic": "75d6a86dfe202c33b0b539267b4aa492664a27f6"
+    },
+    "arms": {
+      "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+      "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
+      "G": "7ea0d2f02afabfdcdaafd4dbbe872a3471d05386"
+    },
+    "artifacts": [
+      {
+        "id": 15420554277,
+        "name": "federation-end-marker-after84-46507454576-1-slot-1",
+        "digest": "sha256:1fea1102af3f26c30254afc75c049fbc91991070a312f1744dcb5823857df257"
+      },
+      {
+        "id": 15424265099,
+        "name": "federation-end-marker-after84-46507454576-1-slot-2",
+        "digest": "sha256:1e1fb7ecf9d57027a6399ce1cb56a4698cd74e135e50bb66916669095da05261"
+      },
+      {
+        "id": 15423258653,
+        "name": "federation-end-marker-after84-46507454576-1-slot-3",
+        "digest": "sha256:91ef78a937892a7797deaac991185ba9aabdffbe59801d1cde4044ec3d9a24a0"
+      },
+      {
+        "id": 15423219038,
+        "name": "federation-end-marker-after84-46507454576-1-slot-4",
+        "digest": "sha256:639cf4b0d24a09f85965aa0f70a7b6531d0d0cde34b52a4552d2d154ed56cee4"
+      },
+      {
+        "id": 15422519298,
+        "name": "federation-end-marker-after84-46507454576-1-slot-5",
+        "digest": "sha256:17388461ca6eeb920cc61a640399b58b8eaf22fbbd6dac2487848a3d5abe7fd6"
+      },
+      {
+        "id": 15421188447,
+        "name": "federation-end-marker-after84-46507454576-1-slot-6",
+        "digest": "sha256:75f2d57ae17ab688b1a14cc2d6c0bf4930ae2de33d1beb923d03b3ccb48caca7"
+      },
+      {
+        "id": 15423453186,
+        "name": "federation-end-marker-after84-46507454576-1-slot-7",
+        "digest": "sha256:22966c2c33bd29d5aeb11e2f4be84c30101801f86bbf730bedf55469c7b930e2"
+      },
+      {
+        "id": 15421487236,
+        "name": "federation-end-marker-after84-46507454576-1-slot-8",
+        "digest": "sha256:0bd374111d3efab2aa2ed2f8db17d63f21498b341dfcc6aad2bd5a54246df54f"
+      },
+      {
+        "id": 15425071591,
+        "name": "federation-end-marker-after84-summary-46507454576-1",
+        "digest": "sha256:97cc208c00657056abaea043ad62dad9ba5ac867b8024986eca0235471f1d759"
+      },
+      {
+        "id": 15423229947,
+        "name": "federation-int-columns-46507454576-1-slot-2",
+        "digest": "sha256:1bfd6ef1cf58490e5a524df3b755e69c67ff44e99f95f8b01d277d63589cd7bc"
+      },
+      {
+        "id": 15425680298,
+        "name": "federation-int-columns-46507454576-1-slot-3",
+        "digest": "sha256:e352329b34fc9a57315309d13761d6f56e108349a42f5ec623ff2e0761b06e8d"
+      },
+      {
+        "id": 15423898898,
+        "name": "federation-int-columns-46507454576-1-slot-4",
+        "digest": "sha256:468ecbbe121bda74905988fa2c5b58b0a9f70ecb58896f1a43fdb453cf9a5032"
+      },
+      {
+        "id": 15424361220,
+        "name": "federation-int-columns-46507454576-1-slot-5",
+        "digest": "sha256:85affb37a3a24aa5bddf12272a4450c2e915a25d758e893f5dc67b72776f61f3"
+      },
+      {
+        "id": 15423654384,
+        "name": "federation-int-columns-46507454576-1-slot-7",
+        "digest": "sha256:a3493f8e78c9d8546ae5191966de110d75cade8320601c08b05fc4429f336485"
+      },
+      {
+        "id": 15426015174,
+        "name": "federation-page-int-46507454576-1-slot-2",
+        "digest": "sha256:66ed89e7534047d21fea3de7b25f9605247998a9c2b1823bb8b7ca27d3e6db01"
+      },
+      {
+        "id": 15425405525,
+        "name": "federation-page-int-46507454576-1-slot-3",
+        "digest": "sha256:13fb58b648505c62060ca2112d7ed226cd8d05763fcbf0de8ccdcf5d7c33b59b"
+      },
+      {
+        "id": 15424301689,
+        "name": "federation-page-int-46507454576-1-slot-4",
+        "digest": "sha256:9a5b821a45ec85a8c14a7de6c24ff6b60b20136fcb7f1315a186928580848a48"
+      },
+      {
+        "id": 15424631468,
+        "name": "federation-page-int-46507454576-1-slot-5",
+        "digest": "sha256:a9c0b0c67cfff660228c04dd6ef795691cfa3ad55e1d22c6ac7b6239df63545e"
+      },
+      {
+        "id": 15425795196,
+        "name": "federation-page-int-46507454576-1-slot-7",
+        "digest": "sha256:4de69bcf1b90725bd30b48baa04f57139b6a4e8c33461d2d0e1b0d1ace932399"
+      }
+    ],
+    "matched": {
+      "Intel(R) Xeon(R) 6975P-C": [
+        2,
+        3,
+        4,
+        7
+      ],
+      "AMD EPYC 7763 64-Core Processor": [
+        5
+      ]
+    },
+    "all180SameBinaryControlsPassed": true,
+    "stock": {
+      "AG": {
+        "slot": 5,
+        "leaf": "FederationMarkerWidth/list/rows=1/include-key=true/width=1-2",
+        "confirmedDeltaNS": [
+          17.3,
+          16.95
+        ]
+      }
+    },
+    "codec": {
+      "allCandidateComparisonsPassed": true
+    },
+    "page": {
+      "AG": {
+        "Intel(R) Xeon(R) 6975P-C": {
+          "wideDeltaPercent": [
+            44.22,
+            45.24
+          ],
+          "mixedDeltaPercent": [
+            11.77,
+            12.52
+          ]
+        },
+        "AMD EPYC 7763 64-Core Processor": {
+          "wideDeltaPercent": [
+            11.12,
+            13.2
+          ],
+          "mixedDeltaPercent": [
+            9.04,
+            10.46
+          ]
+        }
+      },
+      "FG": {
+        "AMD EPYC 7763 64-Core Processor": {
+          "mixedDeltaPercent": [
+            7.59,
+            7.83
+          ]
+        }
+      }
+    },
+    "quality": {
+      "run": 46507466395,
+      "artifact": 15425350046,
+      "archiveSHA256": "611578d9ab8cb812171f2b004376cc6681dc75c67387753803d16c5cab76e5c2"
+    },
+    "passing": false
   }
 }
