@@ -1,4 +1,4 @@
-name: Qualify exact Federation framing and direct column copying
+name: Qualify the exact F5 Federation integer scan
 
 on:
   push:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: c26d2f1f48c97de1dd657a36cd8d5ed6ce285d2d
-            patch: aa7a0ebbf1c54673c97fe6ad77b10be689ad979856605a4d7b9a33931a94a73d
+            tree: d53266f0f0ad790a5961b40961f693ff962176f7
+            patch: ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
@@ -37,11 +37,6 @@ jobs:
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/last_one-byte_ID
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/first_two-byte_ID
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/empty_blob
-              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs
-              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/zero
-              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/one_byte
-              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/two_bytes
-              pkg/lux/luvia:TestAppendMergedColumnarMultipleBlobs/full_width
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/canonical
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/two_bytes
@@ -90,7 +85,7 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 717f261417af7ac771c2f28064068d1510f232f3
+      DIAGNOSTIC_PARENT: d5415b0c49fb6c7ee8ef5eaa4b2fc63cac5cc0f0
       PRODUCT_BASE: 223bc3e108c5ae6127e9314a1f0190f22794589e
       BASE_TREE: 9d270f009cf9ea7b99b09185afd5075aa2587d87
       BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
