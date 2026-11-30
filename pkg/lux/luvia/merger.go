@@ -30,7 +30,8 @@ func Merge(primary []byte, extends []ExtendResult) []byte {
 	return AppendMerged(nil, primary, extends)
 }
 
-// AppendMerged appends already validated messages to caller-owned storage.
+// AppendMerged appends already validated messages with a one-byte end marker
+// to caller-owned storage.
 // Source buffers must not overlap dst's backing array and remain unchanged.
 // With sufficient capacity, no intermediate merged message is allocated.
 func AppendMerged(dst, primary []byte, extends []ExtendResult) []byte {
@@ -82,9 +83,13 @@ type ExtendResult struct {
 // or per-key allocation.
 type BinaryKeys struct {
 	count      int
-	values     []byte
+	values     []byte // When non-nil, its capacity stops before the validated terminator.
 	fieldStart int
 	fieldEnd   int
+}
+
+func (k BinaryKeys) bodyEnd() int {
+	return k.fieldEnd - len(k.values) + cap(k.values)
 }
 
 // Len returns the number of encoded keys.
@@ -118,11 +123,19 @@ func ExtractPrimaryKeys(primary []byte, keyField *schema.Field, model *schema.Mo
 	}
 	dec := codec.NewDecoder(primary)
 	dec.ReadArenaSize()
-	var keys BinaryKeys
+	var keyFieldStart, keyValueStart, keyFieldEnd int
 	for {
 		fieldStart := dec.Offset()
 		if !dec.NextField() {
-			break
+			if dec.Finish() != nil || keyFieldEnd == 0 {
+				return BinaryKeys{}, false
+			}
+			return BinaryKeys{
+				count:      1,
+				values:     primary[keyValueStart:keyFieldEnd:fieldStart],
+				fieldStart: keyFieldStart,
+				fieldEnd:   keyFieldEnd,
+			}, true
 		}
 		fieldID := dec.FieldID()
 		field := model.FieldByID(fieldID)
@@ -134,16 +147,12 @@ func ExtractPrimaryKeys(primary []byte, keyField *schema.Field, model *schema.Mo
 			return BinaryKeys{}, false
 		}
 		if fieldID == keyField.ID {
-			if keys.count != 0 {
+			if keyFieldEnd != 0 {
 				return BinaryKeys{}, false
 			}
-			keys = BinaryKeys{count: 1, values: primary[start:dec.Offset()], fieldStart: fieldStart, fieldEnd: dec.Offset()}
+			keyFieldStart, keyValueStart, keyFieldEnd = fieldStart, start, dec.Offset()
 		}
 	}
-	if dec.Finish() != nil || keys.count == 0 {
-		return BinaryKeys{}, false
-	}
-	return keys, true
 }
 
 // ExtractID reads the id field from a primary binary response using schema type info.
@@ -263,18 +272,30 @@ func extractPrimaryKeyColumn(data []byte, keyField *schema.Field, model *schema.
 		return BinaryKeys{}, 0, false
 	}
 	r := codec.NewColumnarReader(data)
-	if r.Err() != nil || (!page && r.Count() == 0) {
+	count := r.Count()
+	if r.Err() != nil || (!page && count == 0) {
 		return BinaryKeys{}, 0, false
 	}
-	var keys BinaryKeys
+	var keyFieldStart, keyValueStart, keyFieldEnd int
 	for {
 		columnStart := r.Offset()
 		if !r.NextColumn() {
-			end, size := codec.ReadVarint(data, columnStart)
-			if r.Err() != nil || size <= 0 || end != 0 || (!page && columnStart+size != len(data)) || (keys.count == 0 && r.Count() != 0) {
+			end := r.Offset()
+			if r.Err() != nil || (!page && end != len(data)) {
 				return BinaryKeys{}, 0, false
 			}
-			return keys, columnStart + size, true
+			if keyFieldEnd == 0 {
+				if count != 0 {
+					return BinaryKeys{}, 0, false
+				}
+				return BinaryKeys{}, end, true
+			}
+			return BinaryKeys{
+				count:      count,
+				values:     data[keyValueStart:keyFieldEnd:columnStart],
+				fieldStart: keyFieldStart,
+				fieldEnd:   keyFieldEnd,
+			}, end, true
 		}
 		field := model.FieldByID(r.FieldID())
 		if field == nil {
@@ -286,10 +307,11 @@ func extractPrimaryKeyColumn(data []byte, keyField *schema.Field, model *schema.
 			return BinaryKeys{}, 0, false
 		}
 		if field.ID == keyField.ID {
-			if keys.fieldEnd != 0 {
+			// The field header advances the offset even when the column has no rows.
+			if keyFieldEnd != 0 {
 				return BinaryKeys{}, 0, false
 			}
-			keys = BinaryKeys{count: r.Count(), values: data[start:r.Offset()], fieldStart: columnStart, fieldEnd: r.Offset()}
+			keyFieldStart, keyValueStart, keyFieldEnd = columnStart, start, r.Offset()
 		}
 	}
 }
@@ -365,33 +387,55 @@ func MergeColumnar(primary []byte, extends []ExtendColumnResult) []byte {
 	return AppendMergedColumnar(nil, primary, extends)
 }
 
-// AppendMergedColumnar appends validated columns directly to owned output.
+// AppendMergedColumnar appends validated columns with a one-byte end marker
+// directly to owned output.
 // A row uses the same field layout with exactly one blob per extend field.
 // Source buffers must not overlap dst's backing array and remain unchanged.
 func AppendMergedColumnar(dst, primary []byte, extends []ExtendColumnResult) []byte {
-	return appendMergedColumnar(dst, nil, primary, extends)
+	return appendMergedColumnar(dst, nil, primary, extends, len(primary))
 }
 
 // AppendMergedSelected omits a federation-only primary key while appending
 // validated fields. keys must come from the same unchanged primary message.
 // It copies each retained byte once, without decoding or an intermediate buffer.
 func AppendMergedSelected(dst, primary []byte, extends []ExtendColumnResult, keys BinaryKeys, includeKey bool) []byte {
-	if includeKey || keys.count == 0 {
+	if keys.count == 0 {
 		return AppendMergedColumnar(dst, primary, extends)
 	}
-	return appendMergedColumnar(dst, primary[:keys.fieldStart], primary[keys.fieldEnd:], extends)
+	var prefix []byte
+	start := 0
+	if !includeKey {
+		prefix, start = primary[:keys.fieldStart], keys.fieldEnd
+	}
+	// Keep the verified field boundary. A preceding payload byte can also
+	// have its high bit set.
+	return appendMergedColumnar(dst, prefix, primary[start:], extends, keys.bodyEnd()-start)
 }
 
-func appendMergedColumnar(dst, prefix, primary []byte, extends []ExtendColumnResult) []byte {
+func appendMergedColumnar(dst, prefix, primary []byte, extends []ExtendColumnResult, primaryEnd int) []byte {
 	if len(extends) == 0 {
 		return append(append(dst, prefix...), primary...)
 	}
 
-	primaryEnd := len(primary)
-	if primaryEnd > 0 && primary[primaryEnd-1] == 0 {
+	// A validated boundary precedes the complete marker. With no boundary,
+	// the ordinary caller passes len(primary) for the one-byte marker check.
+	if primaryEnd == len(primary) && primaryEnd > 0 && primary[primaryEnd-1] == 0 {
 		primaryEnd--
 	}
-	totalSize := len(prefix) + primaryEnd + 1
+	totalSize := len(prefix) + primaryEnd + 1 // includes the new end marker
+	if len(extends) == 1 {
+		ext := &extends[0]
+		if fieldID := uint64(ext.FieldID); len(ext.Blobs) == 1 && fieldID > 0 && fieldID < 0x80 {
+			// One blob with a one-byte field ID needs no sizing or output loop.
+			blob := ext.Blobs[0]
+			result := slices.Grow(dst, totalSize+1+len(blob))
+			result = append(result, prefix...)
+			result = append(result, primary[:primaryEnd]...)
+			result = append(result, byte(fieldID))
+			result = append(result, blob...)
+			return append(result, 0)
+		}
+	}
 	for _, ext := range extends {
 		if len(ext.Blobs) == 0 {
 			continue
@@ -403,7 +447,6 @@ func appendMergedColumnar(dst, prefix, primary []byte, extends []ExtendColumnRes
 	}
 	result := slices.Grow(dst, totalSize)
 	result = append(result, prefix...)
-	// Copy primary WITHOUT end marker
 	result = append(result, primary[:primaryEnd]...)
 
 	// Append extend columns

@@ -536,6 +536,44 @@ func TestProxySuccessfulMergeKeepsBytes(t *testing.T) {
 	}
 }
 
+func TestProxyAcceptsNonMinimalPrimaryEndMarker(t *testing.T) {
+	for _, shape := range []string{"row", "list", "page", "empty-list"} {
+		t.Run(shape, func(t *testing.T) {
+			list, empty := shape != "row", shape == "empty-list"
+			s := proxyTestSchema(t, list, 1)
+			s.APIs["parent"].Paginated = shape == "page"
+			primary := proxyTestPrimary(list, true)
+			if empty {
+				primary = []byte{0, 0, 0}
+			}
+			body := bytes.Clone(primary[:len(primary)-1])
+			primary = append(primary[:len(primary)-1], 0x80, 0x80, 0)
+			var trailer []byte
+			if shape == "page" {
+				trailer = []byte{88, 6, 20}
+				primary = append(primary, trailer...)
+			}
+			child := []byte{0, 0, 0}
+			client := proxyTestRPC(t, s, map[string]api.HandlerFunc{
+				"parent": proxyTestResponse(primary),
+				"svc:resolve:Child:parentId": proxyTestResponse(codec.AppendBytes([]byte{1}, child)),
+			})
+			request := &api.Request{FieldMask: proxyTestMask(t, 1), Buf: &api.ResponseBuf{}}
+			if err := proxyHandler(client, s, "parent", map[string]*rpc.Client{"child": client})(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			want := primary
+			if !empty {
+				want = append(codec.AppendBytes(append(body, 2), child), 0)
+				want = append(want, trailer...)
+			}
+			if !bytes.Equal(request.Buf.B, want) {
+				t.Fatalf("merged response: got %x, want %x", request.Buf.B, want)
+			}
+		})
+	}
+}
+
 func TestProxyParallelFailureCancelsPendingRPC(t *testing.T) {
 	for _, list := range []bool{false, true} {
 		t.Run(fmt.Sprint(list), func(t *testing.T) {

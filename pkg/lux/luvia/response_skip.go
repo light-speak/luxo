@@ -27,7 +27,9 @@ func skipResponseField(dec *codec.Decoder, field *schema.Field, registry *schema
 		}
 		return skipScalarResponseList(dec, field)
 	}
-	if field.Type == schema.FieldBool {
+	if field.Type == schema.FieldInt && !field.Nullable {
+		dec.SkipVarint()
+	} else if field.Type == schema.FieldBool {
 		if !field.Nullable || dec.ReadBool() {
 			dec.ReadBool()
 		}

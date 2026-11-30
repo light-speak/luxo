@@ -35,6 +35,81 @@ func TestPrimaryKeysRequireCompleteParent(t *testing.T) {
 	}
 }
 
+func TestAppendMergedSelectedWithResolvedRow(t *testing.T) {
+	registry, model := primaryKeysTestSchema()
+	canonical := primaryKeysTestMessage(false, false)
+	child := []byte{0, 1, 14, 0}
+	extends := []ExtendColumnResult{{FieldID: 3, Blobs: [][]byte{codec.AppendBytes(nil, child)}}}
+	want := []byte{0x77, 0, 2, 0, 3, 4, 0, 1, 14, 0, 0}
+	for _, tc := range []struct {
+		name   string
+		marker []byte
+	}{
+		{"canonical", []byte{0}},
+		{"two bytes", []byte{0x80, 0}},
+		{"ten bytes", append(bytes.Repeat([]byte{0x80}, 9), 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary := append(bytes.Clone(canonical[:len(canonical)-1]), tc.marker...)
+			original := bytes.Clone(primary)
+			keys, ok := ExtractPrimaryKeys(primary, model.PrimaryKeyField(), model, registry)
+			if !ok {
+				t.Fatal("primary row did not yield its key")
+			}
+			// Preserve the destination prefix and tail field, omit the fetched key,
+			// and append the complete child before the final marker.
+			got := AppendMergedSelected([]byte{0x77}, primary, extends, keys, false)
+			if !bytes.Equal(got, want) || !bytes.Equal(primary, original) {
+				t.Fatalf("merged = %x, want %x; source = %x, want %x", got, want, primary, original)
+			}
+		})
+	}
+}
+
+func TestAppendMergedSelectedPageBoundaries(t *testing.T) {
+	_, model := primaryKeysTestSchema()
+	header := []byte{1, 0}
+	key := codec.AppendSvarint([]byte{1}, 1<<63-1)
+	tail := []byte{2, 0}
+	metadata := []byte{0, 2, 20}
+	extends := []ExtendColumnResult{{FieldID: 3, Blobs: [][]byte{{2, 0, 0}}}}
+	resolved := []byte{3, 2, 0, 0, 0}
+	for _, keyLast := range []bool{false, true} {
+		fields := [][]byte{key, tail}
+		if keyLast {
+			fields = [][]byte{tail, key}
+		}
+		body := bytes.Join(append([][]byte{header}, fields...), nil)
+		for _, marker := range [][]byte{{0}, {0x80, 0}, append(bytes.Repeat([]byte{0x80}, 9), 0)} {
+			page := bytes.Join([][]byte{body, marker, metadata, {0xaa}}, nil)
+			original := bytes.Clone(page)
+			data := page[:len(page)-1]
+			keys, end, ok := ExtractPrimaryKeyPage(data, model.PrimaryKeyField(), model)
+			if !ok || keys.Len() != 1 || end != len(body)+len(marker) {
+				t.Fatalf("page extraction failed: keys=%+v end=%d ok=%t", keys, end, ok)
+			}
+			if got, want := keys.EncodeParam(9), bytes.Join([][]byte{{9, 1}, key[1:], {0}}, nil); !bytes.Equal(got, want) {
+				t.Fatalf("key parameter = %x, want %x", got, want)
+			}
+			for _, includeKey := range []bool{false, true} {
+				wantBody := bytes.Join([][]byte{header, tail}, nil)
+				if includeKey {
+					wantBody = body
+				}
+				want := bytes.Join([][]byte{{0x77}, wantBody, resolved, metadata}, nil)
+				got := AppendMergedSelected([]byte{0x77}, data[:end], extends, keys, includeKey)
+				got = append(got, data[end:]...)
+				if !bytes.Equal(got, want) || !bytes.Equal(page, original) {
+					t.Fatalf("merge keyLast=%t includeKey=%t marker=%x: %x, want %x; source %x", keyLast, includeKey, marker, got, want, page)
+				}
+			}
+			if got, want := keys.fieldEnd-len(keys.values)+cap(keys.values), len(body); got != want {
+				t.Fatalf("key values reach byte %d, want verified marker at %d", got, want)
+			}
+		}
+	}
+}
+
 func TestConvenienceKeysRequireCompleteParent(t *testing.T) {
 	_, model := primaryKeysTestSchema()
 	for _, columnar := range []bool{false, true} {
@@ -156,6 +231,53 @@ func TestPrimaryKeyColumnSkipsNullableCells(t *testing.T) {
 		if _, ok := ExtractPrimaryKeyColumn(bad, model.PrimaryKeyField(), model); ok {
 			t.Fatal("invalid nullable marker accepted")
 		}
+	}
+}
+
+func TestPrimaryKeyPageEmptyKeyColumn(t *testing.T) {
+	_, model := primaryKeysTestSchema()
+	key := model.PrimaryKeyField()
+	marker := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0}
+	metadata := []byte{0, 2, 20}
+	for _, tc := range []struct {
+		name    string
+		columns []byte
+		hasKey  bool
+	}{
+		{name: "absent", columns: []byte{0, 0}},
+		{name: "absent with tail column", columns: []byte{0, 0, 2}},
+		{name: "present", columns: []byte{0, 0, 1}, hasKey: true},
+		{name: "present with tail column", columns: []byte{0, 0, 1, 2}, hasKey: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyEnd := len(tc.columns)
+			page := append(append(tc.columns, marker...), metadata...)
+			keys, end, ok := ExtractPrimaryKeyPage(page, key, model)
+			if !ok || end != bodyEnd+len(marker) || keys.Len() != 0 || len(keys.values) != 0 {
+				t.Fatalf("empty page: keys=%+v end=%d ok=%t", keys, end, ok)
+			}
+			if tc.hasKey {
+				if keys.fieldStart != 2 || keys.fieldEnd != 3 || keys.values == nil || keys.bodyEnd() != bodyEnd {
+					t.Fatalf("key column did not retain its span and bounded empty values: %+v", keys)
+				}
+			} else if keys.fieldStart != 0 || keys.fieldEnd != 0 || keys.values != nil {
+				t.Fatalf("absent key column got a span or backing buffer: %+v", keys)
+			}
+			if got := keys.EncodeParam(9); !bytes.Equal(got, []byte{9, 0, 0}) {
+				t.Fatalf("empty list parameter = %x", got)
+			}
+			for _, includeKey := range []bool{false, true} {
+				got := AppendMergedSelected([]byte{0x77}, page[:end], nil, keys, includeKey)
+				got = append(got, page[end:]...)
+				if want := append([]byte{0x77}, page...); !bytes.Equal(got, want) {
+					t.Fatalf("empty page changed: %x, want %x", got, want)
+				}
+			}
+		})
+	}
+	duplicate := append(append([]byte{0, 0, 1, 1}, marker...), metadata...)
+	if keys, end, ok := ExtractPrimaryKeyPage(duplicate, key, model); ok || end != 0 || keys.values != nil {
+		t.Fatalf("duplicate empty key columns: keys=%+v end=%d ok=%t", keys, end, ok)
 	}
 }
 

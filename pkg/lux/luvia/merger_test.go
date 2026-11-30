@@ -78,6 +78,44 @@ func TestAppendMergedNoExtends(t *testing.T) {
 	}
 }
 
+func TestAppendMergedColumnarSingleBlobBoundary(t *testing.T) {
+	primary := []byte{1, 0, 1, 84, 0}
+	child := []byte{4, 0, 1, 2, 0}
+	for _, tt := range []struct {
+		name string
+		id   int
+		wire []byte
+		blob []byte
+	}{
+		{"zero", 0, []byte{0}, child},
+		{"one byte", 1, []byte{1}, child},
+		{"last one-byte ID", 127, []byte{127}, child},
+		{"first two-byte ID", 128, []byte{0x80, 1}, child},
+		{"empty blob", 17, []byte{17}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			beforePrimary, beforeBlob := bytes.Clone(primary), bytes.Clone(tt.blob)
+			columns := []ExtendColumnResult{{FieldID: tt.id, Blobs: [][]byte{tt.blob}}}
+			want := append([]byte{0xaa}, primary[:len(primary)-1]...)
+			want = append(want, tt.wire...)
+			want = append(want, tt.blob...)
+			want = append(want, 0)
+			dst := make([]byte, 1, len(want))
+			dst[0] = 0xaa
+			var got []byte
+			allocs := testing.AllocsPerRun(100, func() {
+				got = AppendMergedColumnar(dst, primary, columns)
+			})
+			if !bytes.Equal(got, want) || &got[0] != &dst[0] || allocs != 0 {
+				t.Fatalf("merge = %x, want %x, allocations = %g", got, want, allocs)
+			}
+			if !bytes.Equal(primary, beforePrimary) || !bytes.Equal(tt.blob, beforeBlob) {
+				t.Fatal("merge modified borrowed bytes")
+			}
+		})
+	}
+}
+
 func TestAppendMergedOwnedBufferAllocations(t *testing.T) {
 	primary := []byte{0, 1, 84, 0}
 	child := []byte{4, 0, 1, 2, 0}
