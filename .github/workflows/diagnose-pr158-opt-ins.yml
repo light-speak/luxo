@@ -1,4 +1,4 @@
-name: Qualify PR 158 follow-ups on the reconciled network tree
+name: Qualify each PR 158 opt-in against current main
 
 on:
   push:
@@ -34,8 +34,8 @@ jobs:
         id: route
         run: python3 -I -B scripts/diagnose-pr158-opt-ins/run.py --probe
       - if: steps.route.outputs.matched == 'true'
-        name: Fetch the exact source parent for the network baseline
-        run: git fetch --depth=1 --no-tags origin df04239d0cf234fd9d0067ca141bfad056315b33
+        name: Fetch the exact current main baseline
+        run: git fetch --depth=1 --no-tags origin 223bc3e108c5ae6127e9314a1f0190f22794589e
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
@@ -77,8 +77,8 @@ jobs:
           path: .tmp/pr204-native-harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
-      - name: Fetch the exact source parent for the network baseline
-        run: git fetch --depth=1 --no-tags origin df04239d0cf234fd9d0067ca141bfad056315b33
+      - name: Fetch the exact current main baseline
+        run: git fetch --depth=1 --no-tags origin 223bc3e108c5ae6127e9314a1f0190f22794589e
       - name: Verify paired samples and linked sections
         env:
           GH_TOKEN: ${{ github.token }}

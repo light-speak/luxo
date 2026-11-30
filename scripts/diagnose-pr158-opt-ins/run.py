@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Qualify each retained PR 158 product change on the reconciled PR 205 tree."""
+"""Qualify each retained PR 158 change on the exact current main tree."""
 
 from base64 import b64decode
 from collections import Counter
 from hashlib import sha256
 from io import BytesIO
+from math import isfinite
 import json
 import os
 from pathlib import Path
@@ -24,20 +25,20 @@ REF = f'refs/heads/diagnostics/{NAME}'
 REPO = 'light-speak/luxo'
 REPO_ID = 1199679598
 OUT = ROOT / '.tmp' / (NAME + '-native')
-PARENT = 'c0a56db74d7b76b9e232fc008257657c3f78c7dd'
-BASE_REVISION = 'df04239d0cf234fd9d0067ca141bfad056315b33'
-BASE_REVISION_TREE = '71bcfafea9eea9ecbc687e1f2972fa334b236f4c'
-BASE_TREE = 'a2cef0b18cfdba3089f653bbc087b832493f95c0'
-BASE_PATCH = 'dependency-base.patch.b64'
-BASE_PATCH_SHA = 'df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed'
-BASE_GO_MOD = 'a0daae94486a8080f141570f59b4eb5dad59c498'
+PARENT = 'dccb1fcde360b6b0f5d06445517c7fcb0315fb9b'
+BASE_REVISION = '223bc3e108c5ae6127e9314a1f0190f22794589e'
+BASE_TREE = '9d270f009cf9ea7b99b09185afd5075aa2587d87'
+BASE_GO_MOD = '1eb772f9b31adcf766375b67f037c54e78baf38e'
 BASE_GO_SUM = '273f01e855e0efeba803684087281f6f097176ff'
+COMPILER_TREES = {'scripts/benchrun': '2931ec304f836f12ee38e463c999783457e7d788', 'scripts/benchplan': '4018c43d6109994980837b5f706b9952d68a64ae', 'internal/benchlayout': '936a4aece8e942a523ffad5eb0cb3613c2b02019'}
+PRIOR = {'event': {'head': 'dccb1fcde360b6b0f5d06445517c7fcb0315fb9b', 'run': 46408229416, 'attempt': 2}, 'summary': {'artifact': 15376300039, 'digest': 'sha256:fda271ebbd0a75127fc1cae9e63026147cfe1ebfa83cd671f980ac2f9f12b416'},
+         'baseTree': 'a2cef0b18cfdba3089f653bbc087b832493f95c0', 'productTrees': {'float': '9f478fe61de37c1f47224c07d3392fe2d462424b', 'h2c': '03dd23a0af7c609b84f77570b8b42a9058abadc0'}}
 CASES = json.loads((HERE / 'cases.json').read_bytes())
 SLOTS = range(1, 9)
 SCRIPT_DIR = f'scripts/diagnose-{NAME}'
 MODIFIED = {f'.github/workflows/diagnose-{NAME}.yml', f'{SCRIPT_DIR}/run.py',
-            f'{SCRIPT_DIR}/cases.json', f'{SCRIPT_DIR}/float.patch.b64'}
-ADDED = {f'{SCRIPT_DIR}/{BASE_PATCH}'}
+            f'{SCRIPT_DIR}/cases.json'}
+ADDED = set()
 FILES = MODIFIED | ADDED | {f'{SCRIPT_DIR}/{group}.patch.b64' for group in CASES}
 HARNESS = '5376367706e217b18a676dfe932004a0f5419a04'
 HARNESS_DIGESTS = {
@@ -45,7 +46,7 @@ HARNESS_DIGESTS = {
     'manifest.json': '0c12129c702cf833c79f9e8d3269d1cfb7171d7cd54b1b6255c63a0598bc09a0',
     'go-capture.py': 'b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9',
 }
-PROFILE_SHA = '5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60'
+PROFILE_SHA = 'a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36'
 BENCHSTAT = 'golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70'
 TOOLCHAIN = dict(GOVERSION='go1.27.4', GOHOSTOS='linux', GOHOSTARCH='amd64', GOOS='linux', GOARCH='amd64',
                  GOAMD64='v1', CGO_ENABLED='1', GOFLAGS='', GOTOOLCHAIN='local', CC='gcc', CXX='g++',
@@ -141,18 +142,19 @@ def apply_tree(start, patch_name, patch_sha, index, repo, object_env):
     return tree, env
 
 
-def baseline_tree(index, repo=ROOT, object_env=None):
-    require(revision('rev-parse', BASE_REVISION + '^{tree}', cwd=repo, env=object_env) == BASE_REVISION_TREE,
-            'wrong source parent tree')
-    tree, env = apply_tree(BASE_REVISION, BASE_PATCH, BASE_PATCH_SHA, index, repo, object_env)
-    require(tree == BASE_TREE and all(revision('rev-parse', f'{tree}:{name}', cwd=repo, env=env) == blob
-            for name, blob in {'go.mod': BASE_GO_MOD, 'go.sum': BASE_GO_SUM}.items()), 'wrong reconciled baseline')
-    return tree
+def baseline_tree(_index, repo=ROOT, object_env=None):
+    require(revision('rev-parse', BASE_REVISION + '^{tree}', cwd=repo, env=object_env) == BASE_TREE,
+            'wrong exact main tree')
+    bindings = {'go.mod': BASE_GO_MOD, 'go.sum': BASE_GO_SUM} | COMPILER_TREES
+    require(all(revision('rev-parse', f'{BASE_TREE}:{name}', cwd=repo, env=object_env) == blob
+                for name, blob in bindings.items()), 'wrong exact main lock or compiler source')
+    return BASE_TREE
 
 
 def baseline_binding():
-    return {'baseRevision': BASE_REVISION, 'baseRevisionTree': BASE_REVISION_TREE, 'baseTree': BASE_TREE,
-            'basePatchSHA256': BASE_PATCH_SHA, 'baseGoMod': BASE_GO_MOD, 'baseGoSum': BASE_GO_SUM}
+    return {'baseRevision': BASE_REVISION, 'baseRevisionTree': BASE_TREE, 'baseTree': BASE_TREE,
+            'baseGoMod': BASE_GO_MOD, 'baseGoSum': BASE_GO_SUM, 'compilerTrees': COMPILER_TREES,
+            'mergedNetworkRevision': BASE_REVISION, 'priorScopedEvidence': PRIOR}
 
 
 def product_tree(group, index, repo=ROOT, object_env=None):
@@ -371,6 +373,45 @@ def verify_route(row, active, slot):
             and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', row['boot']), 'wrong stored runner route')
 
 
+NUMBER = r'-?[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?'
+WARNING = re.compile(
+    r'unconfirmed performance variation: (\S+) (sec/op|B/op|allocs/op) (\+[0-9]+(?:\.[0-9]+)?%|\?) '
+    rf'\(base=({NUMBER}) head=({NUMBER}) delta=\+({NUMBER})\)'
+)
+
+
+def successful_gate_report(transcript, gate, case):
+    lines = transcript.splitlines()
+    grouped = gate == 'AH-1.forward'
+    suffix = (' confirmed across two sample groups' if grouped
+              else '; primary sample group clean without confirmation')
+    count = len(case['leaves'])
+    footer = f'performance gate passed: {count} time and {count*2} allocation comparisons{suffix}'
+    if not transcript.endswith('\n') or not lines or lines[-1] != footer:
+        return False
+    warnings = lines[:-1]
+    if not grouped:
+        return not warnings
+    if warnings != sorted(warnings):
+        return False
+    prefix = f"github.com/light-speak/luxo/{case['package']}/"
+    leaves = {prefix + name.removeprefix('Benchmark') for name in case['leaves']}
+    seen = set()
+    for line in warnings:
+        match = WARNING.fullmatch(line)
+        if not match:
+            return False
+        leaf, unit, change, before, after, delta = match.groups()
+        base, head, amount = map(float, (before, after, delta))
+        if (leaf not in leaves or (leaf, unit) in seen
+                or not all(map(isfinite, (base, head, amount)))
+                or not 0 <= base < head or head - base != amount
+                or (change == '?' and base != 0)):
+            return False
+        seen.add((leaf, unit))
+    return True
+
+
 def verify_samples(read, case, runtime, result):
     codes = result['codes']
     require(result['processes'] == 120 and codes.keys() == runtime['CONTROLS'] | {'AH-1.forward'}
@@ -389,7 +430,7 @@ def verify_samples(read, case, runtime, result):
                                      case['cpu'], case['package'], repeats=10)
     for gate, code in codes.items():
         transcript = read(f'samples/{gate}.gate.txt').decode()
-        require(transcript.startswith('performance gate passed:') if code == 0
+        require(successful_gate_report(transcript, gate, case) if code == 0
                 else runtime['rejected_gate'](transcript, gate.split('-')[0]), 'gate result does not match original evaluator')
     allowed = {f'github.com/light-speak/luxo/{case["package"]}/{leaf.removeprefix("Benchmark")}' for leaf in case['leaves']}
     confirmed = re.findall(r'^confirmed performance regression: (\S+) (\S+) ',
