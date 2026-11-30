@@ -20,6 +20,7 @@ func TestIsolationProfileCommand(t *testing.T) {
 	for _, tc := range []struct{ pkg, want string }{
 		{"pkg/lux/api", "api-non-identity\t.\napi-local-route-export\t^BenchmarkLocalRouteExport$\n" +
 			"api-static-value-params\t^BenchmarkStaticValueParams$\n" +
+			"api-static-param-slot\t^BenchmarkStaticParamSlot$\n" +
 			"api-canonical-json\t^BenchmarkCanonicalJSON(Structured|Typed|Bytes|Float|Value|Integer)$\n" +
 			"api-binary-param-lookup\t^BenchmarkBinaryParamLookup$\n" +
 			"api-request-log\t^BenchmarkRequestLogBoundary$|^BenchmarkRequestLogDelivered$\n" +
@@ -30,7 +31,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"api-body-read\t^BenchmarkBodyRead$|^BenchmarkBodyReadReverse$\n" +
 			"api-json-quote-candidate\t^BenchmarkJSONQuoteCandidate$\n" +
 			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n" +
-			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n"},
+			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n" +
+			"api-websocket-json-envelope\t^BenchmarkWSJSONEnvelopeUnicode$\n"},
 		{"pkg/lux/luvia", "luvia-primary-trace\t^BenchmarkPrimaryKeys$|^BenchmarkTraceEncodingComparison$\n" +
 			"luvia-gateway-identity\t^BenchmarkGatewayIdentity$\n" +
 			"luvia-auth-middleware\t^BenchmarkAuthMiddlewareIsolation$\n" +
