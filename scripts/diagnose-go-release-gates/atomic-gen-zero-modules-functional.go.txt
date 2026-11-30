@@ -1,0 +1,92 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lockfile"
+)
+
+func TestAtomicPublicationZeroModules(t *testing.T) {
+	t.Run("gen", func(t *testing.T) {
+		run := prepareAtomicChangedPublication(t, "gen", 0)
+		writeAtomicChangeFile(t, "origin/empty.luxo", "type Payload { value: String }")
+		for range 2 {
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			checkZeroGeneration(t)
+		}
+	})
+	for _, phase := range []string{"first", "repeat"} {
+		t.Run("compose/"+phase, func(t *testing.T) {
+			run, check := prepareZeroCompose(t, phase)
+			for range 2 {
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+				check()
+			}
+		})
+	}
+}
+
+func checkZeroGeneration(t testing.TB) {
+	t.Helper()
+	lock, err := lockfile.Load("luxo.lock")
+	if err != nil || len(lock.Models) != 0 {
+		t.Fatalf("zero-module lock = %v, %v", lock, err)
+	}
+	if data, err := os.ReadFile("luxo.schema.json"); err != nil || len(data) == 0 {
+		t.Fatalf("zero-module schema = %q, %v", data, err)
+	}
+}
+
+func prepareZeroCompose(t testing.TB, phase string) (func() error, func()) {
+	t.Helper()
+	run := prepareAtomicChangedPublication(t, "compose", 0)
+	writeAtomicChangeFile(t, "origin/empty.luxo", "type Payload { value: String }")
+	if phase == "repeat" {
+		for _, path := range []string{"Dockerfile", "docker-compose.yml"} {
+			writeAtomicChangeFile(t, path, "retain zero-module output: "+path)
+		}
+	}
+	before := make(map[string]os.FileInfo)
+	for _, path := range []string{"Dockerfile", "docker-compose.yml", ".dockerignore"} {
+		info, err := os.Lstat(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		before[path] = info
+	}
+	return run, func() {
+		for path, expected := range before {
+			info, err := os.Lstat(path)
+			if expected == nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("zero-module deployment created %s: %v", path, err)
+				}
+				continue
+			}
+			want := "retain zero-module output: " + path
+			if path == ".dockerignore" {
+				want = atomicChangeIgnore
+			}
+			data, readErr := os.ReadFile(path)
+			if err != nil || readErr != nil || !os.SameFile(info, expected) || info.Mode() != expected.Mode() || string(data) != want {
+				t.Fatalf("zero-module deployment changed %s: %v, %v", path, err, readErr)
+			}
+		}
+		entries, err := os.ReadDir(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".luxo-gen") || strings.HasPrefix(entry.Name(), ".luxo-stage-") {
+				t.Fatalf("zero-module deployment retained transaction %s", entry.Name())
+			}
+		}
+	}
+}

@@ -1,27 +1,27 @@
-name: Qualify atomic Save S3 against main 6856d6f
+name: Qualify atomic Gen and Compose against main 6856d6f
 
 on:
   push:
-    branches: [diagnostics/go-release-product-gates]
+    branches: [diagnostics/go-atomic-gen-readdir-quality]
     paths:
       - '.github/workflows/diagnose-go-release-product-gates.yml'
-      - 'scripts/diagnose-go-release-gates/atomic-save-s3-main6856.patch.gz'
+      - 'scripts/diagnose-go-release-gates/atomic-gen-main6856.patch.gz'
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-atomic-gen-readdir-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-save-s3-main6856
-            tree: 94a1c44419a7ac5362ab9d1fceb00481e51a29d4
-            patch: de7423264002ccf065c3fef87b655647e85c03f9929c8189b249cd158448acd3
+          - candidate: atomic-gen-main6856
+            tree: 927f2a52a839368bb3bc9539e1af298cb8feb229
+            patch: ed2f1db54aa9ce127674264428e42285e13c342f7ef9763ece74435c5a456494
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -47,10 +47,39 @@ jobs:
               internal/filepublish:TestLinuxACLReadFaults/save-stat
               internal/filepublish:TestLinuxACLReadFaults/save-acl
               internal/filepublish:TestStageReplacementPreservesLinuxNamedACL
+              pkg/lockfile:TestEncodeUsesStableLockFormat
+              internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
             cli_regressions: >-
               TestGenQuotedModulePathRegenerationRemovesStaleFiles
               TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
               TestDeployGeneratesProjectArtifacts
+              TestGenKeepsPreviousArtifactsOnSchemaOutputFailure
+              TestGenFailurePreservesPublishedProject
+              TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure
+              TestDeployComposeRestoresPartiallyPublishedFiles
+              TestGenerationPublicationCommitAndRollback
+              TestGenerationInstallConsumesPrivateSlot
+              TestGenerationInstallReportsBlockedCleanupFirst
+              TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup
+              TestGenerationPublicationRejectsDirectoryRecordBeforePruning
+              TestGenerationPublicationChecksOwnershipBeforeDetaching
+              TestGenerationPublicationResumesPrivateCleanupAfterSyncError
+              TestGenerationPublicationRestoresPointerAfterFsyncError
+              TestGenerationPublicationRejectsInvalidRecoveryRecords
+              TestGenerationPublicationRecoversInterruptedStages/prepared
+              TestGenerationPublicationRecoversInterruptedStages/partially_published
+              TestGenerationPublicationRecoversInterruptedStages/committed
+              TestGenerationPublicationRecoversAfterProcessExit/prepared
+              TestGenerationPublicationRecoversAfterProcessExit/partially_applied
+              TestGenerationPublicationRecoversAfterProcessExit/committed
+              TestDeployComposeRecoversBeforePlanningNewOutputs/invalid_origin
+              TestDeployComposeRecoversBeforePlanningNewOutputs/no_modules
+              TestAtomicPublicationChangesExistingOutputs/gen
+              TestAtomicPublicationChangesExistingOutputs/compose
+              TestAtomicPublicationZeroModules/gen
+              TestAtomicPublicationZeroModules/compose/first
+              TestAtomicPublicationZeroModules/compose/repeat
+              TestAtomicGenerationDirectoryChange
             gateway_regressions: ''
     timeout-minutes: 120
     defaults:
@@ -128,6 +157,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "3b2f09618b604e85c55822367588e2048b4e6983"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
@@ -338,6 +368,28 @@ jobs:
             fi
           done <<< "$listed_packages"
           go test -v -covermode=set -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
+
+      - name: Bind the original real changed-output directory regression
+        run: |
+          set -euo pipefail
+          source="$GITHUB_WORKSPACE/.github/diagnostics/atomic-save-stage-name-native/changed-outputs.go.txt"
+          expected=2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194
+          printf '%s  %s\n' "$expected" "$source" | sha256sum -c
+          target=cmd/luxo/diagnostic_changed_outputs_test.go
+          test ! -e "$target"
+          cp "$source" "$target"
+          source="$GITHUB_WORKSPACE/scripts/diagnose-go-release-gates/atomic-gen-zero-modules-functional.go.txt"
+          expected=72b09c83f9a77d29a6ab637b208aceffc3422a1a8040dc6f97fdda709dd5b430
+          printf '%s  %s\n' "$expected" "$source" | sha256sum -c
+          target=cmd/luxo/diagnostic_zero_modules_test.go
+          test ! -e "$target"
+          cp "$source" "$target"
+          source="$GITHUB_WORKSPACE/scripts/diagnose-go-release-gates/atomic-gen-directory-change-functional.go.txt"
+          expected=c26640dc63177faf4310c17b74a6668ee959a4086a017dc1e722c0cb0d605db1
+          printf '%s  %s\n' "$expected" "$source" | sha256sum -c
+          target=cmd/luxo/diagnostic_directory_change_test.go
+          test ! -e "$target"
+          cp "$source" "$target"
 
       - name: Run CLI module tests and verify named publication regressions
         run: |
