@@ -1,4 +1,4 @@
-name: Measure rooted directory records in final atomic publication
+name: Measure bounded sync for first atomic publication
 
 on:
   push:
@@ -16,13 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { comparison: release, suite: save }
-          - { comparison: release, suite: save-fallback }
-          - { comparison: release, suite: gen }
-          - { comparison: release, suite: compose }
-          - { comparison: directory-entry, suite: gen }
-          - { comparison: directory-entry, suite: compose }
+        comparison: [rooted, stage-name]
+        suite: [gen, compose, single-new-file, changed]
     env:
       GOTOOLCHAIN: local
       GOWORK: off

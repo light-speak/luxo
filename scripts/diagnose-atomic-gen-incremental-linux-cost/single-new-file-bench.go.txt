@@ -1,0 +1,46 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+)
+
+func BenchmarkGenerationPublicationSingleNewFile(b *testing.B) {
+	enterCacheGenerationScratch(b)
+	const path = "luxo.schema.json"
+	payload := []byte("{\"schema\":\"" + strings.Repeat("x", 4096) + "\"}\n")
+	operations := []generationFile{{path: path, data: payload, action: replaceGeneratedFile}}
+	b.ReportAllocs()
+	for b.Loop() {
+		err := withGenerationProject(b.Context(), func(root *os.Root) error {
+			journal, err := prepareGenerationPublication(b.Context(), root, operations)
+			if err != nil {
+				return err
+			}
+			return commitGenerationPublication(b.Context(), root, journal, applyGenerationEntry)
+		})
+		b.StopTimer()
+		if err != nil {
+			b.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(data, payload) {
+			b.Fatalf("single output mismatch: %v", err)
+		}
+		entries, err := os.ReadDir(".")
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".luxo-gen") || strings.HasPrefix(entry.Name(), ".luxo-stage-") {
+				b.Fatalf("unexpected publication artifact: %s", entry.Name())
+			}
+		}
+		if err := os.Remove(path); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+	}
+}
