@@ -17,6 +17,7 @@ WORK = ROOT / '.tmp' / NAME
 OUT = WORK / 'evidence'
 QUALITY = WORK / 'quality'
 REPO = 'light-speak/luxo'
+REF = 'refs/heads/diagnostics/pr205-decimal-network-main6856-go1274'
 GO = 'go1.27.4'
 SPEC = json.loads((HERE / 'manifest.json').read_bytes())
 SUPPLEMENTS = SPEC['supplementalFixtures']
@@ -40,6 +41,30 @@ def run(*args, cwd=ROOT, env=None, data=None):
 
 def git(*args, cwd=ROOT, env=None, data=None):
     return run('git', '--no-replace-objects', *args, cwd=cwd, env=env, data=data).decode().strip()
+
+
+def event():
+    head = git('rev-parse', 'HEAD')
+    names = ('GITHUB_SHA', 'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF', 'RUNNER_ENVIRONMENT')
+    need(tuple(os.environ[key] for key in names) == (head, REPO, 'push', REF, 'github-hosted'),
+         'unexpected diagnostic provenance')
+    base = SPEC['sources']['A']
+    parent = SPEC['diagnosticParent']
+    need(git('show', '-s', '--format=%P', head) == parent['revision']
+         and git('rev-parse', parent['revision'] + '^{tree}') == parent['tree']
+         and git('show', '-s', '--format=%P', parent['revision']) == base['revision']
+         and git('rev-parse', base['revision'] + '^{tree}') == base['tree']
+         and git('rev-parse', base['revision'] + ':scripts/benchgate') == SPEC['gateTree'],
+         'wrong diagnostic parent, source tree or original evaluator')
+    updates = {f'.github/workflows/diagnose-{NAME}.yml', *(f'scripts/diagnose-{NAME}/{path}' for path in
+               ('run.py', 'manifest.json', 'combined.patch.gz'))}
+    need(set(git('diff', '--no-renames', '--name-status', parent['revision'], head).splitlines())
+         == {'M\t' + path for path in updates}
+         and set(git('diff', '--no-renames', '--name-status', base['revision'], head).splitlines())
+         == {'A\t' + path for path in FILES}
+         and all((ROOT / path).read_bytes() == run('git', 'show', f'{head}:{path}') for path in FILES),
+         'unexpected diagnostic changes')
+    return {'head': head, 'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
 
 
 def replay(work):
@@ -214,8 +239,8 @@ def configure(checkout=WORK / 'engine'):
         need(impl['route']() == route, 'physical runner changed during sampling')
         impl['write'](OUT / 'result.json', {'route': route, 'scopes': reports, 'workRemoved': True})
 
-    impl.update(ROOT=ROOT, NAME=NAME, REF='refs/heads/diagnostics/pr205-decimal-network-main6856-go1274', WORK=WORK, OUT=OUT, QUALITY=QUALITY,
-                HERE=HERE, SPEC=SPEC, FILES=FILES, run=run, git=git, replay=replay, classify=classify,
+    impl.update(ROOT=ROOT, NAME=NAME, REF=REF, WORK=WORK, OUT=OUT, QUALITY=QUALITY,
+                HERE=HERE, SPEC=SPEC, FILES=FILES, run=run, git=git, event=event, replay=replay, classify=classify,
                 quality=quality, verify_quality=verify_quality, native=native, valid_dependencies=valid_dependencies,
                 verified_prior=lambda: SPEC['previousEvidence'])
     return impl

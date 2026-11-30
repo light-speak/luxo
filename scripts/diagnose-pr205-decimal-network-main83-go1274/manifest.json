@@ -9,8 +9,8 @@
       "tree": "546dad1b19f8967db68f45d238e0e48b2b5f11b9"
     },
     "C": {
-      "revision": "5e579ccd193ac01dd4fa03a94ea768af86280f90",
-      "tree": "5e579ccd193ac01dd4fa03a94ea768af86280f90"
+      "revision": "36cf05e171d30b844586902d476364742ff1fe69",
+      "tree": "36cf05e171d30b844586902d476364742ff1fe69"
     }
   },
   "engine": {
@@ -265,10 +265,11 @@
       "paths": [
         "pkg/lux/api/binary.go",
         "pkg/lux/api/binary_test.go",
+        "pkg/lux/api/origin.go",
         "pkg/lux/api/origin_test.go",
         "pkg/lux/luvia/cors_test.go"
       ],
-      "sha256": "09a371667e1a6fd05d4ee55c9c593fc1c5b27f45fc4420ec1bd06f383104f455"
+      "sha256": "98112083402a2e7f950783ddc2abf3493b531bdbb1d0b44127e859d148bb609b"
     }
   },
   "previousEvidence": {
@@ -494,6 +495,40 @@
       "summarySHA256": "f5ec57172768fb157bb67585bca460b6d11492c6534667187111135a857ec4c9",
       "isolated": "A\u2192E Unicode initialization only; both EPYC witnesses, same-arm controls passed",
       "flagsUnchanged": true
+    },
+    "originLookupBeforeFallbackSplit": {
+      "run": 46475078346,
+      "attempt": 1,
+      "head": "4844072b1671e0c950321548fcfb1aa13e787d7a",
+      "sources": {
+        "A": {
+          "revision": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+          "tree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c"
+        },
+        "H": {
+          "revision": "546dad1b19f8967db68f45d238e0e48b2b5f11b9",
+          "tree": "546dad1b19f8967db68f45d238e0e48b2b5f11b9"
+        },
+        "C": {
+          "revision": "5e579ccd193ac01dd4fa03a94ea768af86280f90",
+          "tree": "5e579ccd193ac01dd4fa03a94ea768af86280f90"
+        }
+      },
+      "candidateCommit": "dcc035301e7fe10c5f7fb1eda0a3fd473355cbca",
+      "stockOriginLookupConfirmedHC": true,
+      "candidateTimingsNotInherited": true,
+      "matched": [
+        {
+          "slot": 1,
+          "artifact": 15409790287,
+          "digest": "sha256:a4c37320cc2dee2cc750e2ae23dfd587713380a05906c4fe5866b94e72f9d287"
+        },
+        {
+          "slot": 8,
+          "artifact": 15407638520,
+          "digest": "sha256:30f2d112d126aa75d7b289e4b18476a86612c48d892bdf2ee82f956b467afdb6"
+        }
+      ]
     }
   },
   "supplementalFixtures": {
@@ -510,5 +545,16 @@
     "base": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
     "baseTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
     "stockTree": "eaa4fcaa3b4d58bb0536d6e9be384aa1c750b9ae"
+  },
+  "diagnosticParent": {
+    "revision": "4844072b1671e0c950321548fcfb1aa13e787d7a",
+    "tree": "ec36f79100657760b12a479d6bd6f68974bf8c3f"
+  },
+  "productCandidate": {
+    "label": "D",
+    "engineRole": "C",
+    "parentCommit": "dcc035301e7fe10c5f7fb1eda0a3fd473355cbca",
+    "previousTree": "5e579ccd193ac01dd4fa03a94ea768af86280f90",
+    "originPatchSHA256": "a12aced98d6cb0dfa20256a0eddf36563de8c07d4b64e92070d0dbf1567ca6c7"
   }
 }
