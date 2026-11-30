@@ -1,0 +1,69 @@
+package transportprobe
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/h2transport"
+	"golang.org/x/net/http2"
+)
+
+func BenchmarkDependencyPriorKnowledgeReuseCustomHeaders(b *testing.B) {
+	const payload = `{"data":22}`
+	server, err := h2transport.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		header := w.Header()
+		header.Set("Content-Type", "application/json")
+		header["vArY"] = []string{"Accept"}
+		header["x-ReQuEsT-Id"] = []string{"req-22"}
+		header["x-LuXo-ExAmPlE"] = []string{"custom"}
+		_, _ = io.WriteString(w, payload)
+	}))
+	if err != nil {
+		b.Fatal(err)
+	}
+	listener := httptest.NewUnstartedServer(nil)
+	if err := server.ConfigureHTTPServer(listener.Config); err != nil {
+		b.Fatal(err)
+	}
+	listener.Start()
+	b.Cleanup(func() { _ = server.Close(); listener.Close() })
+	conn, err := net.DialTimeout("tcp", listener.Listener.Addr().String(), time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { conn.Close() })
+	peer, err := (&http2.Transport{}).NewClientConn(conn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { peer.Close() })
+	request, err := http.NewRequestWithContext(b.Context(), http.MethodPost, listener.URL, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	requestOnce := func() {
+		response, err := peer.RoundTrip(request)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if length, err := io.Copy(io.Discard, response.Body); err != nil || length != int64(len(payload)) {
+			b.Fatalf("HTTP/2 JSON response size: %d %v", length, err)
+		}
+		if response.Header.Get("Content-Type") != "application/json" || response.Header.Get("Vary") != "Accept" ||
+			response.Header.Get("X-Request-Id") != "req-22" || response.Header.Get("X-Luxo-Example") != "custom" {
+			b.Fatal("HTTP/2 response lost its headers")
+		}
+		if err := response.Body.Close(); err != nil || response.StatusCode != http.StatusOK || response.ProtoMajor != 2 {
+			b.Fatalf("HTTP/2 response %d/%d: %v", response.ProtoMajor, response.StatusCode, err)
+		}
+	}
+	requestOnce()
+	b.ReportAllocs()
+	for b.Loop() {
+		requestOnce()
+	}
+}

@@ -1,0 +1,38 @@
+name: Qualify mixed-case HTTP/2 response headers
+
+on:
+  push:
+    branches: [diagnostics/pr205-http2-mixed-headers]
+
+permissions:
+  contents: read
+
+jobs:
+  allocation:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-http2-mixed-headers'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOFLAGS: ''
+      GOAMD64: v1
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Check the candidate and qualify native response header timing and allocation
+        run: python3 -I -B scripts/diagnose-pr205-http2-mixed/run.py --hosted
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr205-http2-mixed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-http2-mixed-evidence/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,112 @@
+package transportprobe
+
+import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/h2transport"
+	"golang.org/x/net/http2"
+)
+
+var transportSink *http2.Transport
+
+func BenchmarkDependencyTransportObject(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		transportSink = &http2.Transport{}
+	}
+}
+
+func BenchmarkDependencyPriorKnowledgeReuse(b *testing.B) {
+	benchmarkDependencyPriorKnowledgeReuse(b, false, "")
+}
+
+func BenchmarkDependencyPriorKnowledgeReuseWithContentType(b *testing.B) {
+	benchmarkDependencyPriorKnowledgeReuse(b, true, "")
+}
+
+func BenchmarkDependencyPriorKnowledgeReuseResponseHeaders(b *testing.B) {
+	for _, style := range []string{"multiple", "mixed"} {
+		b.Run(style, func(b *testing.B) { benchmarkDependencyPriorKnowledgeReuse(b, true, style) })
+	}
+}
+
+func benchmarkDependencyPriorKnowledgeReuse(b *testing.B, useContentType bool, style string) {
+	const payload = `{"data":22}`
+	const date = "Mon, 02 Jan 2006 15:04:05 GMT"
+	length := strconv.Itoa(len(payload))
+	var expectedStatus = http.StatusNoContent
+	if useContentType {
+		expectedStatus = http.StatusOK
+	}
+	server, err := h2transport.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if useContentType {
+			header := w.Header()
+			switch style {
+			case "multiple":
+				header.Set("Content-Type", "application/json")
+				header.Set("Content-Length", length)
+				header.Set("Date", date)
+			case "mixed":
+				header["cOnTeNt-TyPe"] = []string{"application/json"}
+				header["cOnTeNt-LeNgTh"] = []string{length}
+				header["DaTe"] = []string{date}
+			default:
+				header.Set("Content-Type", "application/json")
+			}
+			_, _ = io.WriteString(w, payload)
+			return
+		}
+		w.WriteHeader(expectedStatus)
+	}))
+	if err != nil {
+		b.Fatal(err)
+	}
+	listener := httptest.NewUnstartedServer(nil)
+	if err := server.ConfigureHTTPServer(listener.Config); err != nil {
+		b.Fatal(err)
+	}
+	listener.Start()
+	b.Cleanup(func() { _ = server.Close(); listener.Close() })
+	conn, err := net.DialTimeout("tcp", listener.Listener.Addr().String(), time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { conn.Close() })
+	peer, err := (&http2.Transport{}).NewClientConn(conn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { peer.Close() })
+	request, err := http.NewRequestWithContext(b.Context(), http.MethodPost, listener.URL, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	requestOnce := func() {
+		response, err := peer.RoundTrip(request)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if useContentType {
+			if length, err := io.Copy(io.Discard, response.Body); err != nil || length != int64(len(payload)) || response.Header.Get("Content-Type") != "application/json" {
+				b.Fatalf("HTTP/2 JSON response size/type: %d %q %v", length, response.Header.Get("Content-Type"), err)
+			}
+			if style != "" && (response.ContentLength != int64(len(payload)) || response.Header.Get("Date") != date) {
+				b.Fatalf("HTTP/2 JSON response lost content length/date: %d %q", response.ContentLength, response.Header.Get("Date"))
+			}
+		}
+		if err := response.Body.Close(); err != nil || response.StatusCode != expectedStatus || response.ProtoMajor != 2 {
+			b.Fatalf("HTTP/2 response %d/%d: %v", response.ProtoMajor, response.StatusCode, err)
+		}
+	}
+	requestOnce()
+	b.ReportAllocs()
+	for b.Loop() {
+		requestOnce()
+	}
+}
