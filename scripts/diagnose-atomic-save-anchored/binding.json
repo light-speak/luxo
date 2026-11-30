@@ -2,8 +2,8 @@
   "source": {
     "main": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
     "mainTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
-    "candidateTree": "f94e9b2b217d9e18f3908426ca04a8ba81b34a62",
-    "candidatePatchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
+    "candidateTree": "9045964726ee2df4a21fd96b1ff3f335411a07ae",
+    "candidatePatchSHA256": "dc181986a2eb6b123162cb8f3037edaf90c355798f92eadcf7b8aa5d21a832d0",
     "baseModuleBlobs": [
       "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
       "9bdebe12f9c858c55dbe99e5852953f056cdc161"
@@ -51,7 +51,8 @@
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
     "anchor.patch.gz": "59cf88fd65e2cb21b64fccbe07825eace1b88e805ae5b7b7065052ab67b67da2",
-    "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377"
+    "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
+    "stage-name.patch.gz": "4458ef8d642aa7c5886963c892132b0f7d20e8f44a2b5c69138d7b2a3c62055a"
   },
   "strictProtocol": {
     "replacementFixture": "exact previous checked BenchmarkSaveLoad, 100 ops per process",
@@ -130,5 +131,30 @@
     "fallbackRegressions": 9,
     "fallbackArtifact": 15383131970,
     "previousReplacementAndRaceDoNotQualifyThisRevision": true
+  },
+  "saveBeforeStagingName": {
+    "tree": "f94e9b2b217d9e18f3908426ca04a8ba81b34a62",
+    "patchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
+    "stageNamePatchSHA256": "f7a0d8bb8734a5f25d98ca88349bb57389ba86e9fea138dd0758263c59f81263",
+    "stageNamePaths": [
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/filepublish_test.go"
+    ]
+  },
+  "previousDirectSaveEvidence": {
+    "run": 46433785099,
+    "head": "4aaa82784aaf1065b6f1d3a4ba7ede2c0d5cd8dd",
+    "candidate": "f94e9b2b217d9e18f3908426ca04a8ba81b34a62",
+    "artifacts": {
+      "replacement": {
+        "id": 15386852101,
+        "digest": "1e2a5144d1daaa249666b09e7a497a79601c2890c5696698b4c014fe95f73232"
+      },
+      "fallback": {
+        "id": 15386411859,
+        "digest": "c5d86b3f4ec0cb476da1e061e06a6c11453dbe7796512ce0e309e24b7a11d789"
+      }
+    },
+    "appliedApproval": false
   }
 }

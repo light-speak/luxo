@@ -1,4 +1,4 @@
-name: Measure total final atomic Save cost against main
+name: Qualify atomic Save staging-name cost
 
 on:
   push:
@@ -10,24 +10,31 @@ permissions:
 jobs:
   anchored-save:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
-    name: Final Save cost ${{ matrix.suite }}
+    name: Staging name ${{ matrix.baseline }} ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
+          - suite: correctness
+            baseline: final-save
           - suite: replacement
-            cgo: '0'
+            baseline: final-save
           - suite: fallback
-            cgo: '0'
+            baseline: final-save
+          - suite: replacement
+            baseline: main
+          - suite: fallback
+            baseline: main
     env:
       GOTOOLCHAIN: local
       GOWORK: off
       GOAMD64: v1
       GOMAXPROCS: '1'
-      CGO_ENABLED: ${{ matrix.cgo }}
+      CGO_ENABLED: '0'
       ATOMIC_ANCHORED_SUITE: ${{ matrix.suite }}
+      ATOMIC_SAVE_COMPARISON: ${{ matrix.baseline }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,7 +48,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-save-anchored-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-save-name-${{ matrix.baseline }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error

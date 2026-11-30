@@ -29,25 +29,47 @@ def input_bytes(manifest, path):
     return data
 
 
-def subjects(manifest, resources, scratch):
+def subjects(manifest, resources, scratch, baseline):
     source = manifest["source"]
     checkout = ENGINE["checkout"]
     arms = {name: resources.enter_context(checkout(scratch / name, source["main"])) for name in ("A", "C")}
-    patch = scratch / "final-save.patch"
-    data = gzip.decompress(input_bytes(manifest, HERE / "anchor.patch.gz"))
-    require(sha(data) == source["candidatePatchSHA256"], "wrong final product patch")
-    patch.write_bytes(data)
-    cmd("git", "apply", "--index", "--whitespace=error-all", patch, cwd=arms["C"])
-    for arm, tree_key, module_key in (("A", "mainTree", "baseModuleBlobs"), ("C", "candidateTree", "candidateModuleBlobs")):
-        path = arms[arm]
-        require(cmd("git", "write-tree", cwd=path) == source[tree_key], f"wrong {arm} product tree")
-        require(cmd("git", "rev-parse", ":go.mod", ":go.sum", cwd=path).splitlines() == source[module_key],
-                f"wrong {arm} product module graph")
+    previous = manifest["saveBeforeStagingName"]
+    final_save = product_patch(manifest, scratch, "anchor.patch.gz", previous["patchSHA256"])
+    stage_name = product_patch(manifest, scratch, "stage-name.patch.gz", previous["stageNamePatchSHA256"])
+    left = arms["A"]
+    right = arms["C"]
+    apply_patch(right, final_save)
+    require(cmd("git", "write-tree", cwd=right) == previous["tree"], "wrong baseline Save tree")
+    apply_patch(right, stage_name)
+    baseline_tree = source["mainTree"]
+    baseline_modules = source["baseModuleBlobs"]
+    if baseline == "final-save":
+        apply_patch(left, final_save)
+        baseline_tree = previous["tree"]
+        baseline_modules = source["candidateModuleBlobs"]
+    for path, tree, modules in ((left, baseline_tree, baseline_modules), (right, source["candidateTree"], source["candidateModuleBlobs"])):
+        require(cmd("git", "write-tree", cwd=path) == tree, "wrong product tree")
+        require(cmd("git", "rev-parse", ":go.mod", ":go.sum", cwd=path).splitlines() == modules,
+                "wrong product module graph")
         require(sha((path / ENGINE["FIXTURE"]).read_bytes()) == source["originalSaveFixtureSHA256"],
                 "a product arm changed the underlying benchmark fixture")
     diff = cmd("git", "diff", "--cached", "--name-only", source["main"], cwd=arms["C"]).splitlines()
     require(diff == source["proposalPaths"], "unexpected final Save product paths")
+    incremental = cmd("git", "diff", "--cached", "--name-only", previous["tree"], cwd=right).splitlines()
+    require(incremental == previous["stageNamePaths"], "unexpected staging-name product paths")
     return arms
+
+
+def product_patch(manifest, scratch, name, expected):
+    data = gzip.decompress(input_bytes(manifest, HERE / name))
+    require(sha(data) == expected, f"wrong source patch {name}")
+    patch = scratch / name.removesuffix(".gz")
+    patch.write_bytes(data)
+    return patch
+
+
+def apply_patch(source, patch):
+    cmd("git", "apply", "--index", "--whitespace=error-all", patch, cwd=source)
 
 
 def parse_fallback(raw):
@@ -122,7 +144,7 @@ def strict_pairs(collect, programs, tools, cpu, disk, filesystem):
             "sameArmAndCrossArmPairDeltas": paired, "previousMainToSaveApprovalApplied": False}
 
 
-def performance(suite, arms, tools, cpu, disk, filesystem, manifest):
+def performance(suite, arms, tools, cpu, disk, filesystem, manifest, baseline):
     compiler = ENGINE["compile_benchmark"]
     cmd("go", "build", "-p=1", "-o", tools / "benchgate", "./scripts/benchgate", cwd=arms["A"])
     cmd("go", "install", ENGINE["BENCHSTAT"], cwd=arms["A"], env={**os.environ, "GOBIN": str(tools)})
@@ -145,7 +167,7 @@ def performance(suite, arms, tools, cpu, disk, filesystem, manifest):
     result = strict_pairs(collect, programs, tools, cpu, disk, filesystem)
     require(fingerprints == {role: sha(path.read_bytes()) for role, path in programs.items()}, "binary changed during testing")
     save(OUT / "result.json", result)
-    if suite == "replacement":
+    if suite == "replacement" and baseline == "main":
         timed = measure_fsync(arms["C"], tools, cpu, disk, filesystem, data)
         save(OUT / "fsync.json", timed)
     return 0 if result["strictGateExit"] == 0 and result["controlsPassed"] else 1
@@ -169,7 +191,10 @@ def measure_fsync(candidate, tools, cpu, disk, filesystem, fixture):
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
     suite = os.environ["ATOMIC_ANCHORED_SUITE"]
-    require(suite in ("replacement", "fallback"), "unknown Save diagnostic suite")
+    baseline = os.environ["ATOMIC_SAVE_COMPARISON"]
+    require(suite in ("replacement", "fallback", "correctness"), "unknown Save diagnostic suite")
+    require(baseline in ("main", "final-save"), "unknown Save diagnostic baseline")
+    require(suite != "correctness" or baseline == "final-save", "wrong correctness workspace")
     go = manifest["go"]
     require(json.loads(cmd("go", "env", "-json", *go)) == go and os.environ["GOMAXPROCS"] == "1" and
             not os.getenv("GOFLAGS"), "wrong native toolchain or overrides")
@@ -183,7 +208,7 @@ def run():
     cpu = min(os.sched_getaffinity(0))
     with TemporaryDirectory(prefix="atomic-save-anchored-", dir=ROOT / ".tmp") as work, ExitStack() as resources:
         work = Path(work)
-        arms = subjects(manifest, resources, work)
+        arms = subjects(manifest, resources, work, baseline)
         disk, tools = work / "measurements", work / "tools"
         disk.mkdir()
         tools.mkdir()
@@ -191,8 +216,21 @@ def run():
         require(all(ENGINE["mount_identity"](path) == filesystem for path in (*arms.values(), tools, OUT)),
                 "sources, binaries and scratch do not share the same filesystem")
         save(OUT / "source.json", {**manifest, "workflow": revision, "suite": suite, "actualGo": go,
-                                   "cpuAffinity": cpu, "filesystem": filesystem, "uname": cmd("uname", "-a")})
-        return performance(suite, arms, tools, cpu, disk, filesystem, manifest)
+                                   "baseline": baseline, "cpuAffinity": cpu, "filesystem": filesystem,
+                                   "uname": cmd("uname", "-a")})
+        if suite == "correctness":
+            return correctness(arms["C"])
+        return performance(suite, arms, tools, cpu, disk, filesystem, manifest, baseline)
+
+
+def correctness(candidate):
+    packages = ("./internal/filepublish", "./pkg/lockfile")
+    checks = {"correctness.txt": ("go", "test", "-count=1", "-cover", "-p=1", *packages),
+              "vet.txt": ("go", "vet", "-p=1", *packages)}
+    for report, args in checks.items():
+        with (OUT / report).open("w") as output:
+            subprocess.run(args, cwd=candidate, check=True, stdout=output, stderr=subprocess.STDOUT)
+    return 0
 
 
 if __name__ == "__main__":
