@@ -220,9 +220,10 @@ def stream_driver():
     paths = {f".github/workflows/diagnose-{NAME}.yml",
              *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", PATCH))}
     driver.update(HERE=HERE, ROOT=ROOT, NAME=NAME, REF="refs/heads/diagnostics/stream-callbacks-after84-perf",
-                  PARENT="ff7cc1821f0835903487415db99f3e785a32833d",
+                  PARENT="36f504ced4e258bdbfd4a1e513b4e48fbe0220d0",
                   OUT=ROOT / ".tmp" / (NAME + "-native"), SLOTS=range(1, 7),
-                  MODIFIED={str(Path(__file__).resolve().relative_to(ROOT))}, ADDED=set(), FILES=paths,
+                  MODIFIED={str(Path(__file__).resolve().relative_to(ROOT)), f".github/workflows/diagnose-{NAME}.yml"},
+                  ADDED=set(), FILES=paths,
                   CASES=manifest["cases"], BASE_TREE=source["tree"], PROFILE_SHA=source["compileProfileSHA256"],
                   NETWORK=manifest["linkedNetwork"], MODULES=manifest["modules"],
                   baseline_tree=baseline_tree, product_tree=product_tree, baseline_binding=baseline_binding,

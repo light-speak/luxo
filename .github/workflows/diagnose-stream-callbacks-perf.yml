@@ -41,6 +41,9 @@ jobs:
         id: route
         run: python3 -I -B scripts/diagnose-stream-callbacks/run.py --probe
       - if: steps.route.outputs.matched == 'true'
+        name: Fetch the exact stream benchmark baseline
+        run: git fetch --depth=1 --no-tags origin 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+      - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
           ref: 5376367706e217b18a676dfe932004a0f5419a04
@@ -87,6 +90,8 @@ jobs:
           path: .tmp/pr204-native-harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
+      - name: Fetch the exact stream benchmark baseline
+        run: git fetch --depth=1 --no-tags origin 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
       - name: Verify ordinary gates and separate callback isolation samples
         env:
           GH_TOKEN: ${{ github.token }}
