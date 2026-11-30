@@ -9,7 +9,7 @@
     }
   },
   "candidate": {
-    "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
+    "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
     "paths": [
       "internal/benchlayout/layout_test.go",
       "internal/benchlayout/profile.go",
@@ -25,12 +25,12 @@
       "scripts/benchrun/transport_fixtures.go",
       "scripts/benchrun/transport_fixtures_test.go"
     ],
-    "patchSHA256": "f4fa310f4107fcf967ac01141c64b23bde25be7f84ae72dc8629106291541ed9",
+    "patchSHA256": "54b19103ce685027d549d450098e299009cda94bbc6befbe9117c4beebd61ca8",
     "profileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36"
   },
   "cases": {
     "01": {
-      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
+      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
       "package": "pkg/lux/api",
       "profile": "api-handler-panic",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -58,7 +58,7 @@
       ]
     },
     "05": {
-      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
+      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
       "package": "pkg/lux/api",
       "profile": "api-websocket-json-envelope",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -91,7 +91,7 @@
       }
     },
     "08": {
-      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
+      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -180,12 +180,6 @@
     "golang.org/x/text": "v0.41.0"
   },
   "priorEvidence": {
-    "exactCurrentQuality": {
-      "run": 46406066035,
-      "attempt": 1,
-      "artifact": 15372063977,
-      "digest": "sha256:669518c632ed8c5ca8fbe5ce4cda5b3a1adcce298ac288086cc45b35eafac74b"
-    },
     "originalStrict": {
       "run": 46313958809,
       "attempt": 1,
@@ -212,6 +206,22 @@
       "artifact": 15375898235,
       "digest": "sha256:f82c0b75d8a6833496ba6f9ff1b63a3eb026f3d0fa6494bb8401f14d8c7c4c56",
       "handlerEmptyTimeRegressionRetained": true
+    },
+    "priorBa9ExactQuality": {
+      "run": 46406066035,
+      "attempt": 1,
+      "artifact": 15372063977,
+      "digest": "sha256:669518c632ed8c5ca8fbe5ce4cda5b3a1adcce298ac288086cc45b35eafac74b",
+      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4"
+    },
+    "precedingGo1274ProductionCandidate": {
+      "run": 46417082990,
+      "attempt": 1,
+      "head": "ac72636aebada0fd4d796086dafe6620e8cb030d",
+      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
+      "summaryArtifact": 15378820446,
+      "summarySHA256": "sha256:fdbf54e3d152964c0c11b8dc25b29c00b096d54a6fd2dfefa798553e1e0277d0",
+      "confirmedEpycWidth16TreeRegressionRetained": true
     }
   }
 }
