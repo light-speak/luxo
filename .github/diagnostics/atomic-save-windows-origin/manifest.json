@@ -1,0 +1,81 @@
+{
+  "main": "4cf644e9168a4648b25f7f13adfc042c61cb017b",
+  "fixPaths": [
+    "cmd/luxo/cli_test.go",
+    "cmd/luxo/gen.go"
+  ],
+  "windowsProductPatchSHA256": "23f376089afa20243ad4d4ddc1131d55fc8640a9c71c3c99e40c6c0d52ddc9c4",
+  "trees": {
+    "main": "82cc70b41085a383aa2ef39fa6b0571dc7f8e95a",
+    "save": "1b491184331f73eff374243feef2c3f17c9efa2a",
+    "origin": "f576c9cfedd4287db8f1590d615da261d03b51b6",
+    "both": "88f0116bca403177b7bc1f19ab2bee6da5fa5a1b",
+    "originTestOnly": "25b0b6577a1c8cd6ea664fa98f1a5da2fbc7238d"
+  },
+  "windowsProductBundleSHA256": "0fe6e1ce6a4a09e8addb7cea70ec158a4c917071c81a31c81e34037e2cdba50c",
+  "workflowParent": "575f186a5eaadd5f2ebaa9b09df41636a6ce1b61",
+  "originalEvidence": {
+    "run": 46350675236,
+    "attempt": 1,
+    "job": 141623221971,
+    "artifact": 15346655038,
+    "artifactSHA256": "ebd660e4a7390a84c2023d2f547a7bc317680e85b904fbb4b635f6f7e0779806",
+    "cliLogSHA256": "48a5b08ececfb4bae8c6857cbf06c719a49c63e186ea185913cbdf4e273e9823"
+  },
+  "originalFailure": {
+    "failedTests": [
+      "TestDeployGeneratesProjectArtifacts",
+      "TestDeployGeneratesProjectArtifacts/compose/",
+      "TestDeployGeneratesProjectArtifacts/compose/\"example.com/deploy-probe\"",
+      "TestDeployGeneratesProjectArtifacts/compose/deploy-probe",
+      "TestDeployGeneratesProjectArtifacts/compose/example.com/deploy-probe",
+      "TestDeployGeneratesProjectArtifacts/helm/",
+      "TestDeployGeneratesProjectArtifacts/helm/\"example.com/deploy-probe\"",
+      "TestDeployGeneratesProjectArtifacts/helm/deploy-probe",
+      "TestDeployGeneratesProjectArtifacts/helm/example.com/deploy-probe",
+      "TestGenQuotedModulePathRegenerationRemovesStaleFiles",
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride",
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride/non-nullable_default_removed",
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride/nullable_default_removed",
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride/required_nullable_added"
+    ],
+    "leafSignatures": {
+      "TestDeployGeneratesProjectArtifacts/compose/": [
+        "compose-module-output-missing"
+      ],
+      "TestDeployGeneratesProjectArtifacts/compose/\"example.com/deploy-probe\"": [
+        "compose-module-output-missing"
+      ],
+      "TestDeployGeneratesProjectArtifacts/compose/deploy-probe": [
+        "compose-module-output-missing"
+      ],
+      "TestDeployGeneratesProjectArtifacts/compose/example.com/deploy-probe": [
+        "compose-module-output-missing"
+      ],
+      "TestDeployGeneratesProjectArtifacts/helm/": [
+        "helm-separator-in-template-name"
+      ],
+      "TestDeployGeneratesProjectArtifacts/helm/\"example.com/deploy-probe\"": [
+        "helm-separator-in-template-name"
+      ],
+      "TestDeployGeneratesProjectArtifacts/helm/deploy-probe": [
+        "helm-separator-in-template-name"
+      ],
+      "TestDeployGeneratesProjectArtifacts/helm/example.com/deploy-probe": [
+        "helm-separator-in-template-name"
+      ],
+      "TestGenQuotedModulePathRegenerationRemovesStaleFiles": [
+        "generated-go-backslash"
+      ],
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride/non-nullable_default_removed": [
+        "generated-go-backslash"
+      ],
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride/nullable_default_removed": [
+        "generated-go-backslash"
+      ],
+      "TestGenRejectsBreakingAPIParameterOmissionWithoutOverride/required_nullable_added": [
+        "generated-go-backslash"
+      ]
+    }
+  }
+}
