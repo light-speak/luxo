@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -809,6 +810,15 @@ func TestForwardedACKFailureReleasesRealRPCSource(t *testing.T) {
 }
 
 func TestRPCStreamIdentityFailureRejectsBeforeACK(t *testing.T) {
+	testRPCStreamIdentityFailureRejectsBeforeACK(t, func() { panic("private identity detail") })
+}
+
+func TestStreamPreparationGoexitReturnsRPCError(t *testing.T) {
+	testRPCStreamIdentityFailureRejectsBeforeACK(t, runtime.Goexit)
+}
+
+func testRPCStreamIdentityFailureRejectsBeforeACK(t *testing.T, fail func()) {
+	t.Helper()
 	router := api.NewRouter()
 	if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"}); err != nil {
 		t.Fatal(err)
@@ -819,7 +829,7 @@ func TestRPCStreamIdentityFailureRejectsBeforeACK(t *testing.T) {
 	var extracted, prepared atomic.Int32
 	router.IdentityExtractor = func(context.Context) any {
 		if extracted.Add(1) == 1 {
-			panic("private identity detail")
+			fail()
 		}
 		return int64(42)
 	}

@@ -3,9 +3,35 @@ package api
 import (
 	"context"
 	"math"
+	"runtime"
 	"sync"
 	"testing"
 )
+
+func TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit(t *testing.T) {
+	hub := NewStreamHub()
+	var items connectionSubscriptions
+	first, second := 0, 0
+	for i, release := range []func(){
+		func() { first++; runtime.Goexit() },
+		func() { second++ },
+	} {
+		sub := hub.subscribePreparedMode("watch", nil, nil, nil, true, nil, nil, preparedStream{release: release})
+		items.add(uint64(i), "watch", sub)
+	}
+	done := make(chan struct{})
+	returned := false
+	go func() {
+		defer close(done)
+		items.close(hub)
+		returned = true
+	}()
+	<-done
+	items.close(hub)
+	if !returned || first != 1 || second != 1 || hub.SubCount("watch") != 0 {
+		t.Fatalf("connection cleanup incomplete: returned=%v releases=%d,%d remaining=%d", returned, first, second, hub.SubCount("watch"))
+	}
+}
 
 func TestConnectionSubscriptionsDoNotRemoveReplacement(t *testing.T) {
 	var items connectionSubscriptions

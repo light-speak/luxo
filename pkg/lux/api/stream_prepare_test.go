@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -265,6 +266,94 @@ func TestPreparedStreamPanicRejectsSubscription(t *testing.T) {
 				t.Fatalf("panic accepted or exposed: %v %v", stream, err)
 			}
 		})
+	}
+}
+
+func TestPreparedStreamGoexitRejectsSubscription(t *testing.T) {
+	for _, kind := range []string{"identity", "native", "event", "forwarded"} {
+		t.Run(kind, func(t *testing.T) {
+			router := preparedInputRouter(t, true)
+			switch kind {
+			case "identity":
+				router.IdentityExtractor = func(context.Context) any {
+					runtime.Goexit()
+					return nil
+				}
+			case "native":
+				router.HandleStreamPrepared("watch", func(context.Context, *Request, any) (PreparedStreamHandler, error) {
+					runtime.Goexit()
+					return nil, nil
+				})
+			case "event":
+				RegisterEventStream(router, "watch", func(context.Context, *Request, any) (int, error) {
+					runtime.Goexit()
+					return 0, nil
+				})
+			case "forwarded":
+				router.HandleStreamForwarded("watch", func(context.Context, *Request, any) (PreparedStreamSource, error) {
+					runtime.Goexit()
+					return PreparedStreamSource{}, nil
+				})
+			}
+			done := make(chan struct{})
+			var stream *InternalStream
+			var err error
+			go func() {
+				defer close(done)
+				stream, err = router.PrepareInternalStream(t.Context(), &Request{API: "watch"})
+			}()
+			<-done
+			if stream != nil || err != luxerrors.InternalError || router.Streams.SubCount("watch") != 0 {
+				t.Fatalf("abnormal preparation did not return an internal error: stream=%v error=%v", stream, err)
+			}
+		})
+	}
+}
+
+func TestWSPreparationGoexitKeepsConnection(t *testing.T) {
+	for _, binary := range []bool{false, true} {
+		t.Run(fmt.Sprintf("binary=%t", binary), func(t *testing.T) {
+			router := preparedInputRouter(t, true)
+			var called atomic.Bool
+			router.IdentityExtractor = func(context.Context) any {
+				if !called.Swap(true) {
+					runtime.Goexit()
+				}
+				return nil
+			}
+			ctx, conn := newInMemoryWebSocket(t, router)
+			mode, first := preparedSubscribeFrame(t, router, `"state":"OPEN"`, binary)
+			writeWSFrame(t, ctx, conn, mode, first)
+			requirePreparedSubscriptionError(t, ctx, conn, binary, 500)
+			if router.Streams.SubCount("watch") != 0 {
+				t.Fatal("abnormal preparation retained a subscriber")
+			}
+			second := []byte(`{"$id":2,"$sub":"watch","state":"OPEN"}`)
+			ack, data := []byte(`{"$sub":2,"ok":true}`), []byte(`{"$stream":2,"data":7}`)
+			if binary {
+				second = first
+				second[1] = 2
+				ack = []byte{BinaryFrameSubscribeSuccess, 2}
+				data = codec.AppendSvarint([]byte{BinaryFrameStream, 2}, 7)
+			}
+			writeWSFrame(t, ctx, conn, mode, second)
+			requireWSFrame(t, ctx, conn, mode, ack)
+			requireWSFrame(t, ctx, conn, mode, data)
+		})
+	}
+}
+
+func TestInvalidStreamRegistrationPreservesExtractedIdentity(t *testing.T) {
+	router := NewRouter()
+	router.HandleStreamNative("watch", nil)
+	ctx, request := t.Context(), &Request{API: "watch"}
+	want := new(int64(42))
+	if prepared, identity, err := router.prepareStreamHandler(ctx, request); prepared.valid() || identity != nil || err == nil {
+		t.Fatalf("invalid registration without identity: %v %v %v", prepared.valid(), identity, err)
+	}
+	router.IdentityExtractor = func(context.Context) any { return want }
+	if prepared, identity, err := router.prepareStreamHandler(ctx, request); prepared.valid() || identity != want || err == nil {
+		t.Fatalf("invalid registration with identity: %v %v %v", prepared.valid(), identity, err)
 	}
 }
 
