@@ -259,6 +259,96 @@ func TestSchemaFreeRouterStreamBoundary(t *testing.T) {
 	}
 }
 
+func TestManagedForwardedWebSocketStopsConnectionCallback(t *testing.T) {
+	_, client, started, stopped := cancellationSourceServer(t)
+	gateway := api.NewRouter()
+	if err := gateway.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gateway.Registry.RegisterSchemaAPIs(gateway.Schema); err != nil {
+		t.Fatal(err)
+	}
+	var stoppedBeforeCancel atomic.Bool
+	gateway.HandleRPCStreamForwarded("watch", func(ctx context.Context, _ *api.Request, _ any) (api.PreparedRPCStreamSource, error) {
+		return observedForwardedTCP(ctx, client, &stoppedBeforeCancel)
+	})
+	if err := gateway.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(gateway)
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if err := ws.Write(ctx, websocket.MessageBinary, []byte{api.BinaryFrameSubscribe, 1, 1, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	kind, ack, err := ws.Read(ctx)
+	if err != nil || kind != websocket.MessageBinary || !bytes.Equal(ack, []byte{api.BinaryFrameSubscribeSuccess, 1}) {
+		t.Fatalf("stream acknowledgment: kind=%v, payload=%x, err=%v", kind, ack, err)
+	}
+	waitForRPCStreamSignal(t, ctx, started)
+	// Release notifications are sent only when a pool waiter is registered.
+	client.pool.waiters.Add(1)
+	defer client.pool.waiters.Add(-1)
+	if err := ws.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	waitForRPCStreamSignal(t, ctx, client.pool.wake)
+	waitForRPCStreamSignal(t, ctx, stopped)
+	if client.pool.open.Load() != 0 || client.pool.streams.Load() != 0 {
+		t.Fatal("managed release retained a TCP pool slot")
+	}
+	if !stoppedBeforeCancel.Load() {
+		t.Fatal("managed release did not stop the redundant callback before cancellation")
+	}
+}
+
+// Use the ordinary pool and stream handshake, leaving out the reader so that
+// its finish path cannot call stop on behalf of the WebSocket release.
+func observedForwardedTCP(parent context.Context, client *Client, stopped *atomic.Bool) (api.PreparedRPCStreamSource, error) {
+	conn, err := client.pool.getStreamContext(parent)
+	if err != nil {
+		return api.PreparedRPCStreamSource{}, err
+	}
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		conn.Close()
+		return api.PreparedRPCStreamSource{}, err
+	}
+	if err := writePreparedFrame(conn, prepareCallFrame(requestKindStream, "", 1, nil, nil)); err != nil {
+		conn.Close()
+		return api.PreparedRPCStreamSource{}, err
+	}
+	ack, err := ReadFrame(conn, nil)
+	if err == nil {
+		err = validateStreamAck(ack)
+	}
+	if err != nil {
+		conn.Close()
+		return api.PreparedRPCStreamSource{}, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	sub := &Subscription{conn: conn, cancel: cancel}
+	stop := context.AfterFunc(ctx, sub.closeConnection)
+	sub.stop = func() bool {
+		if !stop() {
+			return false
+		}
+		stopped.Store(ctx.Err() == nil)
+		return true
+	}
+	source := api.NewPreparedRPCStreamSource(sub.forwardedRelease(parent))
+	source.Run = func(ctx context.Context, _ *api.Stream) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return source, nil
+}
+
 func schemaFreeStreamRouter(t *testing.T) *api.Router {
 	t.Helper()
 	router := api.NewRouter()

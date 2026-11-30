@@ -6,7 +6,109 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
+
+func TestWebSocketWriterReleasesManagedSourceInline(t *testing.T) {
+	for _, sample := range []struct {
+		name   string
+		direct bool
+	}{{"managed panic", true}, {"application Goexit", false}} {
+		t.Run(sample.name, func(t *testing.T) {
+			router := NewRouter()
+			var items connectionSubscriptions
+			calls, fromWriter := 0, false
+			ctx, cancel := context.WithCancel(t.Context())
+			release := func() {
+				calls++
+				var callers [32]uintptr
+				frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+				for {
+					frame, more := frames.Next()
+					if frame.Function == "github.com/light-speak/luxo/pkg/lux/api.(*Router).writeSubscription" {
+						fromWriter = true
+					}
+					if !more {
+						break
+					}
+				}
+				if sample.direct {
+					panic("private simulated managed release failure")
+				}
+				runtime.Goexit()
+			}
+			sub, _, writer := router.Streams.subscribePreparedWS(ctx, "watch", nil, nil, nil, true,
+				preparedStream{release: release, directClose: sample.direct})
+			items.add(1, "watch", sub)
+			cancel()
+			done := make(chan bool, 1)
+			go func() {
+				returned := false
+				defer func() { done <- returned }()
+				router.writeSubscription(writer, nil, "watch", 1, sub, &items)
+				returned = true
+			}()
+			returned := <-done
+			items.close(router.Streams)
+			if !returned || fromWriter != sample.direct || calls != 1 || router.Streams.SubCount("watch") != 0 {
+				t.Fatalf("writer returned=%v, inline=%v, releases=%d, remaining=%d",
+					returned, fromWriter, calls, router.Streams.SubCount("watch"))
+			}
+		})
+	}
+}
+
+func TestConnectionSubscriptionsWaitsForTypedReleaseAndContinuesAfterPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewStreamHub()
+		var items connectionSubscriptions
+		releasing := make(chan struct{})
+		resume := make(chan struct{})
+		var releases []int
+		for i, release := range []func(){
+			func() {
+				items.close(hub)
+				if count := hub.SubCount("watch"); count != 2 {
+					t.Errorf("remaining subscriptions during first release=%d, want 2", count)
+				}
+				releases = append(releases, 0)
+				close(releasing)
+				<-resume
+				// Inject a panic at the trusted boundary to keep the defensive recovery covered.
+				panic("private simulated TCP cleanup error")
+			},
+			func() { releases = append(releases, 1); runtime.Goexit() },
+			func() { releases = append(releases, 2) },
+		} {
+			sub := hub.subscribePreparedMode("watch", nil, nil, nil, true, nil, nil,
+				preparedStream{release: release, directClose: i != 1})
+			items.add(uint64(i), "watch", sub)
+		}
+		returned := make(chan struct{})
+		go func() {
+			items.close(hub)
+			close(returned)
+		}()
+		<-releasing
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Error("connection returned before the first release completed")
+		default:
+		}
+		close(resume)
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Error("connection did not complete after a typed panic and isolated Goexit")
+		}
+		items.close(hub)
+		if len(releases) != 3 || releases[0] != 0 || releases[1] != 1 || releases[2] != 2 || hub.SubCount("watch") != 0 {
+			t.Fatalf("release order=%v or remaining=%d", releases, hub.SubCount("watch"))
+		}
+	})
+}
 
 func TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit(t *testing.T) {
 	hub := NewStreamHub()

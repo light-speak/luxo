@@ -3,11 +3,15 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
+	"github.com/light-speak/luxo/internal/streamrelease"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
@@ -16,6 +20,99 @@ func forwardedTestRouter() *Router {
 	router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"})
 	router.Registry.RegisterSchemaAPIs(router.Schema)
 	return router
+}
+
+type customForwardedParent struct {
+	context.Context
+	values []string // A custom context need not be comparable.
+}
+
+type forwardedTestRelease func()
+
+func (release forwardedTestRelease) StreamReleaseCallback(bool) func() { return release }
+
+func TestForwardedTCPReleaseRequiresExactManagedParent(t *testing.T) {
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	other, stopOther := context.WithCancel(parent)
+	defer stopOther()
+	for _, sample := range []struct {
+		name    string
+		source  context.Context
+		tcp     *net.TCPConn
+		managed bool
+		inline  bool
+	}{
+		{"managed TCP", parent, new(net.TCPConn), true, true},
+		{"public internal stream", parent, new(net.TCPConn), false, false},
+		{"different standard parent", other, new(net.TCPConn), true, false},
+		{"custom parent", customForwardedParent{Context: parent}, new(net.TCPConn), true, false},
+		{"custom transport", parent, nil, true, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			router := forwardedTestRouter()
+			closed := 0
+			router.HandleRPCStreamForwarded("watch", func(context.Context, *Request, any) (PreparedRPCStreamSource, error) {
+				source := NewPreparedRPCStreamSource(streamrelease.New(sample.source, sample.tcp, forwardedTestRelease(func() { closed++ })))
+				source.Run = func(context.Context, *Stream) error { return nil }
+				return source, nil
+			})
+			if err := router.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			prepared, _, err := router.prepareStreamHandlerMode(parent, &Request{API: "watch"}, sample.managed)
+			if err != nil || prepared.directClose != sample.inline {
+				t.Fatalf("inline release=%v, want %v, preparation error=%v", prepared.directClose, sample.inline, err)
+			}
+			sub := router.Streams.subscribePreparedMode("watch", nil, nil, nil, true, nil, nil, prepared)
+			var connection connectionSubscriptions
+			connection.add(1, "watch", sub)
+			connection.close(router.Streams)
+			connection.close(router.Streams)
+			if closed != 1 || router.Streams.SubCount("watch") != 0 {
+				t.Fatalf("release count=%d, remaining=%d", closed, router.Streams.SubCount("watch"))
+			}
+		})
+	}
+}
+
+func TestRPCForwardedStreamCanceledBeforePreparation(t *testing.T) {
+	router := forwardedTestRouter()
+	called := false
+	router.HandleRPCStreamForwarded("watch", func(context.Context, *Request, any) (PreparedRPCStreamSource, error) {
+		called = true
+		return PreparedRPCStreamSource{}, nil
+	})
+	parent, cancel := context.WithCancel(t.Context())
+	cancel()
+	stream, err := router.PrepareInternalStream(parent, &Request{API: "watch"})
+	if !errors.Is(err, context.Canceled) || stream != nil || called || router.Streams.SubCount("watch") != 0 {
+		t.Fatalf("canceled typed forwarding: stream=%v, error=%v, callback called=%v", stream, err, called)
+	}
+}
+
+func TestRejectedRPCForwardingWaitsForIsolatedCleanup(t *testing.T) {
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rejection := errors.New("remote subscription rejected")
+	for _, preparationError := range []error{rejection, nil} {
+		router := forwardedTestRouter()
+		closed := 0
+		router.HandleRPCStreamForwarded("watch", func(context.Context, *Request, any) (PreparedRPCStreamSource, error) {
+			return NewPreparedRPCStreamSource(streamrelease.New(parent, new(net.TCPConn), forwardedTestRelease(func() {
+				closed++
+				runtime.Goexit()
+			}))), preparationError
+		})
+		prepared, _, err := router.prepareStreamHandlerMode(parent, &Request{API: "watch"}, true)
+		if err == nil || preparationError == nil && !strings.Contains(err.Error(), "incomplete source") ||
+			preparationError != nil && !errors.Is(err, preparationError) {
+			t.Fatalf("preparation error=%v, want %v or incomplete source", err, preparationError)
+		}
+		if closed != 1 || prepared.valid() || prepared.release != nil {
+			t.Fatalf("rejected source escaped cleanup: closed=%d, prepared=%+v", closed, prepared)
+		}
+	}
 }
 
 func TestForwardedStreamResourceOwnership(t *testing.T) {

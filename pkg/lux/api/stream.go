@@ -28,6 +28,7 @@ type StreamSub struct {
 	Identity     any                // authenticated user (nil if no @auth)
 	FieldMask    []byte             // which fields the client wants
 	Binary       bool               // negotiated Luxo binary mode
+	directClose  bool               // immutable RPC close mode for connection teardown
 	cancel       context.CancelFunc // cancel this sub's producer
 	cancelWriter context.CancelFunc // optional WS writer; independent of completion
 	sendMu       sync.RWMutex       // native Send vs. hub-owned channel close
@@ -398,6 +399,7 @@ func (h *StreamHub) subscribePreparedMode(apiName string, params map[string]any,
 		Identity:     identity,
 		FieldMask:    fieldMask,
 		Binary:       binary,
+		directClose:  prepared.directClose,
 		cancel:       cancel,
 		cancelWriter: cancelWriter,
 		release:      prepared.release,

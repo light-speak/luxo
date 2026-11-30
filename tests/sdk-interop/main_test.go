@@ -198,7 +198,7 @@ func TestFixtureGatewayRequiresActualGeneratedProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"func proxyHandler(", "func rpcStreamProxy(", "client.CallWithMaskTargetContext(", "client.SubscribeContext("} {
+	for _, fragment := range []string{"func proxyHandler(", "func rpcStreamProxy(", "client.CallWithMaskTargetContext(", "client.SubscribeForwardedStream("} {
 		if !bytes.Contains(files["gateway_proxy.gen.go"], []byte(fragment)) {
 			t.Errorf("missing real generated proxy: %s", fragment)
 		}

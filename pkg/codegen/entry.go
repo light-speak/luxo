@@ -1024,7 +1024,7 @@ func GenerateGatewayEntryChecked(result *semantic.Result, modulePath string, opt
 func writeGatewayNativeStreamWiring(b *strings.Builder, modules []moduleInfo) {
 	for _, module := range modules {
 		for _, apiName := range module.nativeStreams {
-			fmt.Fprintf(b, "\tgw.Router.HandleStreamForwarded(%q, rpcStreamProxy(rpcClients[%q], gw.Router, %q))\n", apiName, module.name, apiName)
+			fmt.Fprintf(b, "\tgw.Router.HandleRPCStreamForwarded(%q, rpcStreamProxy(rpcClients[%q], gw.Router, %q))\n", apiName, module.name, apiName)
 		}
 	}
 	if gatewayHasNativeStreams(modules) {
@@ -1037,14 +1037,14 @@ func writeGatewayRPCStreamProxy(b *strings.Builder, modules []moduleInfo) {
 		return
 	}
 	b.WriteString("\n\n// rpcStreamProxy bridges a client WebSocket subscription to its owning service.\n")
-	b.WriteString("func rpcStreamProxy(client *rpc.Client, router *api.Router, apiName string) api.StreamForwardPrepareFunc {\n")
+	b.WriteString("func rpcStreamProxy(client *rpc.Client, router *api.Router, apiName string) api.RPCStreamForwardPrepareFunc {\n")
 	b.WriteString("\tapiMeta := router.Schema.APIs[apiName]\n")
-	b.WriteString("\treturn func(ctx context.Context, req *api.Request, _ any) (api.PreparedStreamSource, error) {\n")
-	b.WriteString("\t\tif client == nil || apiMeta == nil { return api.PreparedStreamSource{}, fmt.Errorf(\"gateway: missing stream service or API %s\", apiName) }\n")
-	b.WriteString("\t\tsubscription, err := client.SubscribeContext(ctx, luvia.BearerToken(ctx), apiMeta.ID, req.FieldMask, req.BinaryParams())\n")
-	b.WriteString("\t\tif err != nil { return api.PreparedStreamSource{}, err }\n")
-	b.WriteString("\t\treturn api.PreparedStreamSource{Close: subscription.Close, Run: func(ctx context.Context, stream *api.Stream) error {\n")
-	b.WriteString("\t\t\treturn relayRPCStream(ctx, subscription, router, apiName, stream)\n\t\t}}, nil\n\t}\n}\n\n")
+	b.WriteString("\treturn func(ctx context.Context, req *api.Request, _ any) (api.PreparedRPCStreamSource, error) {\n")
+	b.WriteString("\t\tif client == nil || apiMeta == nil { return api.PreparedRPCStreamSource{}, fmt.Errorf(\"gateway: missing stream service or API %s\", apiName) }\n")
+	b.WriteString("\t\tsubscription, source, err := client.SubscribeForwardedStream(ctx, luvia.BearerToken(ctx), apiMeta.ID, req.FieldMask, req.BinaryParams())\n")
+	b.WriteString("\t\tif err != nil { return api.PreparedRPCStreamSource{}, err }\n")
+	b.WriteString("\t\tsource.Run = func(ctx context.Context, stream *api.Stream) error {\n")
+	b.WriteString("\t\t\treturn relayRPCStream(ctx, subscription, router, apiName, stream)\n\t\t}\n\t\treturn source, nil\n\t}\n}\n\n")
 	b.WriteString("func relayRPCStream(ctx context.Context, subscription *rpc.Subscription, router *api.Router, apiName string, stream *api.Stream) error {\n")
 	b.WriteString("\tfor {\n\t\tselect {\n\t\tcase data, ok := <-subscription.Messages():\n")
 	b.WriteString("\t\t\tif !ok { return subscription.Err() }\n")

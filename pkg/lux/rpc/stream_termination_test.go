@@ -710,6 +710,62 @@ func cancellationSourceServer(t *testing.T) (*api.Router, *Client, <-chan struct
 	return router, client, started, stopped
 }
 
+func TestForwardedReleaseRequiresConcreteNativeTCP(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	raw := new(net.TCPConn)
+	for _, sample := range []struct {
+		name string
+		conn net.Conn
+		tcp  bool
+	}{
+		{"native TCP", &poolConn{Conn: raw}, true},
+		{"custom close around TCP", &poolConn{Conn: &poolLifecycleConn{Conn: raw}}, false},
+		{"unmanaged connection", raw, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			subscription := &Subscription{conn: sample.conn}
+			release := subscription.forwardedRelease(ctx)
+			if release.Callback() == nil || release.HasManagedParent(ctx) != sample.tcp {
+				t.Fatal("forwarding release does not match its transport")
+			}
+		})
+	}
+}
+
+func TestSubscribeForwardedStreamOwnsRealTCP(t *testing.T) {
+	_, client, started, stopped := cancellationSourceServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stream, source, err := client.SubscribeForwardedStream(ctx, "", 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.forwardedRelease(ctx).HasManagedParent(ctx) || source.Run != nil {
+		t.Fatal("prepared source did not preserve its TCP ownership or started a relay")
+	}
+	waitForRPCStreamSignal(t, ctx, started)
+	stream.Close()
+	waitForRPCStreamSignal(t, ctx, stopped)
+	if client.pool.open.Load() != 0 || client.pool.streams.Load() != 0 {
+		t.Fatal("closing the subscription retained the TCP pool reservation")
+	}
+	cancel()
+	if stream, _, err := client.SubscribeForwardedStream(ctx, "", 1, nil, nil); stream != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled forwarding acquisition: subscription=%v, err=%v", stream, err)
+	}
+}
+
+func waitForRPCStreamSignal(t *testing.T, ctx context.Context, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func TestForwardedCancellationReleasesRealRPCSource(t *testing.T) {
 	backend, client, started, stopped := cancellationSourceServer(t)
 	deadline, stop := context.WithTimeout(t.Context(), 5*time.Second)
@@ -941,6 +997,54 @@ func TestSlowForwardedCleanupPanicReleasesOtherRPCSources(t *testing.T) {
 	}
 	if releases.Load() != 2 || gateway.Streams.SubCount("watch") != 0 {
 		t.Fatal("batch cleanup incomplete")
+	}
+}
+
+func TestServerCloseTerminatesRPCStreamWithIndependentVerifierContext(t *testing.T) {
+	router := api.NewRouter()
+	if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the verified context alive while the server closes its connection.
+	verified, cancelVerified := context.WithCancel(t.Context())
+	defer cancelVerified()
+	router.InternalRequestContext = func(context.Context, string) (context.Context, error) {
+		return verified, nil
+	}
+	server := NewServer(router)
+	client := NewClient(startTestRPCServer(t, server))
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	subscription, err := client.SubscribeContext(ctx, "verified-stream", 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Close()
+	if count := router.Streams.SubCount("watch"); count != 1 {
+		t.Fatalf("acknowledged stream count = %d, want 1", count)
+	}
+
+	closed := make(chan struct{})
+	go func() { server.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("server shutdown blocked on a stream with an independent verifier context")
+	}
+	if count := router.Streams.SubCount("watch"); count != 0 || verified.Err() != nil {
+		t.Fatalf("after shutdown: subscriptions=%d, verifier context=%v", count, verified.Err())
+	}
+	select {
+	case message, ok := <-subscription.Messages():
+		if ok {
+			t.Fatalf("idle stream sent a message during shutdown: %x", message)
+		}
+	case <-ctx.Done():
+		t.Fatal("client stream did not end after server shutdown")
 	}
 }
 

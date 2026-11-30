@@ -6,10 +6,11 @@ import "sync"
 // Only the connection read loop adds entries or closes the set; write pumps
 // remove their own entries concurrently. No lock is taken per stream message.
 type connectionSubscriptions struct {
-	mu       sync.Mutex
-	items    []connectionSubscription
-	lastID   uint64
-	reserved bool
+	mu        sync.Mutex
+	items     []connectionSubscription
+	lastID    uint64
+	reserved  bool
+	managedWS bool // only set by serveWebSocket for subscriptions using its authCtx
 }
 
 type connectionSubscription struct {
@@ -76,6 +77,18 @@ func (s *connectionSubscriptions) close(hub *StreamHub) {
 	s.mu.Unlock()
 	// Release the connection lock before acquiring the hub lock or cancelling.
 	for _, item := range items {
-		hub.Unsubscribe(item.apiName, item.sub)
+		hub.unsubscribeWebSocket(item.apiName, item.sub)
+	}
+}
+
+// The connection and its writer can compete to own cleanup. Only an acquired
+// release with proven framework ownership can run on either caller.
+func (h *StreamHub) unsubscribeWebSocket(apiName string, sub *StreamSub) {
+	if release := h.cancelSubscription(apiName, sub); release != nil {
+		if sub.directClose {
+			invokeStreamSourceRelease(release)
+		} else {
+			releaseStreamSource(release)
+		}
 	}
 }
