@@ -103,6 +103,17 @@ func NewNamedClientWithOptions(name, addr string, options PoolOptions) (*Client,
 	return &Client{name: name, pool: pool}, nil
 }
 
+// CheckClientReady verifies a fresh LRPC handshake within the shared connection
+// budget and removes idle sockets with a pending transport event.
+// socketIdle must check a borrowed descriptor without blocking, consuming data,
+// or retaining the descriptor. Most callers should use readiness.ClientProbe.
+func CheckClientReady(ctx context.Context, client *Client, socketIdle func(uintptr) bool) error {
+	if socketIdle == nil {
+		return errors.New("rpc readiness requires an idle socket probe")
+	}
+	return client.pool.checkReady(ctx, socketIdle)
+}
+
 // LoadGatewayClients loads an optional dotenv file and configures one named
 // client and pool per target. Process values override dotenv values. Each
 // default address can be overridden by the uppercase target's _SERVICE_ADDR key.

@@ -206,7 +206,8 @@ func writeComposeHealthcheck(b *bytes.Buffer, command string) {
 }
 
 func writeComposeModule(b *bytes.Buffer, module moduleInfo, projectName string, backends composeBackends, names composeModuleNames) {
-	nats := backends.selection.Queue == "nats" || backends.selection.Events == "nats" && module.usesEventBus()
+	queueNATS := backends.selection.Queue == "nats"
+	nats := queueNATS || backends.selection.Events == "nats" && module.usesEventBus()
 	cache := backendEnabled(backends.selection.Cache) && module.hasCache
 	redis := cache && backends.selection.Cache == "redis"
 	fmt.Fprintf(b, "  %s:\n    build: { context: ., target: %s-run }\n", names.services.name(module.name), names.stages.name(module.name))
@@ -222,6 +223,9 @@ func writeComposeModule(b *bytes.Buffer, module moduleInfo, projectName string, 
 	b.WriteString("      LUXO_PORT: \"9000\"\n")
 	if nats || backends.legacyNATS {
 		b.WriteString("      NATS_URL: nats://nats:4222\n")
+	}
+	if queueNATS {
+		b.WriteString("      " + natsJetStreamReadinessEnv + ": \"${" + natsJetStreamReadinessEnv + ":-true}\"\n")
 	}
 	if redis {
 		b.WriteString("      REDIS_URL: redis://redis:6379\n")

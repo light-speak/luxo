@@ -16,7 +16,8 @@ func TestValidUTF8JSON(t *testing.T) {
 			t.Errorf("rejected valid raw JSON %s", raw)
 		}
 	}
-	for _, raw := range [][]byte{nil, []byte(""), []byte("{"), []byte("NaN"), []byte("true false"), {'"', 0xff, '"'}} {
+	shortTruncated := strings.Repeat("[", MaxJSONDepth+1) + strings.Repeat("]", MaxJSONDepth)
+	for _, raw := range [][]byte{nil, []byte(""), []byte("{"), []byte("NaN"), []byte("true false"), {'"', 0xff, '"'}, []byte(shortTruncated)} {
 		if ValidUTF8JSON(raw) {
 			t.Errorf("accepted invalid raw JSON %q", raw)
 		}

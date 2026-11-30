@@ -414,3 +414,96 @@ func TestNATSQueuePreservesLegacyBacklog(t *testing.T) {
 		t.Fatalf("unexpected replacement stream: %v", err)
 	}
 }
+
+func TestNATSQueueReadinessBroker(t *testing.T) {
+	owned, err := NewNATSQueue(natsTestURL(t), DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owned.Close()
+	borrowed, err := NewNATSQueueFromConn(owned.conn, DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer borrowed.Close()
+	for _, q := range []*NATSQueue{owned, borrowed} {
+		if err := q.CheckTransportReady(t.Context()); err != nil {
+			t.Fatalf("transport readiness: %v", err)
+		}
+		if err := q.CheckJetStreamReady(t.Context()); err != nil {
+			t.Fatalf("JetStream readiness: %v", err)
+		}
+	}
+}
+
+func TestNATSQueueReadinessSeparatesTransportAndAccountCapabilities(t *testing.T) {
+	client := &probeTestJSClient{mockJSClient: newMockJSClient()}
+	q := &NATSQueue{js: client, cfg: testConfig()}
+	transport, err := q.ReadinessProbe("false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transport(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if client.transportChecks != 1 || client.jetStreamChecks != 0 {
+		t.Fatal("transport readiness consulted the JetStream account")
+	}
+	account, err := q.ReadinessProbe("true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := account(t.Context()); !errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount) {
+		t.Fatalf("JetStream readiness lost the missing account capability: %v", err)
+	}
+	if client.transportChecks != 1 || client.jetStreamChecks != 1 {
+		t.Fatal("JetStream readiness ran an unexpected transport check")
+	}
+	checks := []func(context.Context) error{q.CheckTransportReady, q.CheckJetStreamReady}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, check := range checks {
+		if err := check(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("queue readiness lost caller cancellation: %v", err)
+		}
+	}
+	if err := q.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		if err := check(t.Context()); err == nil || err.Error() != "queue: closed" {
+			t.Fatalf("readiness after closing queue = %v", err)
+		}
+	}
+	if client.transportChecks != 1 || client.jetStreamChecks != 1 {
+		t.Fatal("closed queue sent a readiness request")
+	}
+}
+
+type probeTestJSClient struct {
+	*mockJSClient
+	transportChecks, jetStreamChecks int
+}
+
+func (c *probeTestJSClient) FlushWithContext(ctx context.Context) error {
+	c.transportChecks++
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("unbounded transport probe")
+	}
+	return ctx.Err()
+}
+
+func (c *probeTestJSClient) AccountInfo(ctx context.Context) error {
+	c.jetStreamChecks++
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("unbounded JetStream probe")
+	}
+	return jetstream.ErrJetStreamNotEnabledForAccount
+}
+
+func TestReadinessProbeRejectsInvalidMode(t *testing.T) {
+	var q NATSQueue
+	if probe, err := q.ReadinessProbe("invalid"); probe != nil || err == nil {
+		t.Fatalf("invalid readiness mode = %v", err)
+	}
+}

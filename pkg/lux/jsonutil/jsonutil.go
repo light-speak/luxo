@@ -14,12 +14,15 @@ import (
 // MaxJSONDepth counts object/array containers from an independent JSON root.
 const MaxJSONDepth = 128
 
+// Every valid container needs both an opening and a closing delimiter.
+const minOverDepthJSONSize = 2 * (MaxJSONDepth + 1)
+
 var errJSONDepth = fmt.Errorf("JSON nesting exceeds %d levels", MaxJSONDepth)
 
 // CheckJSONDepth checks only a previously validated value's container budget.
 // Nil represents an absent previous value. It neither copies nor decodes data.
 func CheckJSONDepth(raw []byte) error {
-	if len(raw) >= 2*(MaxJSONDepth+1) && !WithinJSONDepth(raw) {
+	if len(raw) >= minOverDepthJSONSize && !withinJSONDepth(raw) {
 		return errJSONDepth
 	}
 	return nil
@@ -39,18 +42,21 @@ func CloneJSONValue(raw []byte) (json.RawMessage, error) {
 // surrogate escapes, without decoding numbers or changing duplicate-name
 // semantics. Empty input is not JSON null. Containers are limited to MaxJSONDepth.
 func ValidUTF8JSON(raw []byte) bool {
-	return WithinJSONDepth(raw) && jsontext.Value(raw).IsValid(jsontext.AllowDuplicateNames(true))
+	if len(raw) >= minOverDepthJSONSize && !withinJSONDepth(raw) {
+		return false
+	}
+	return jsontext.Value(raw).IsValid(jsontext.AllowDuplicateNames(true))
 }
 
 // WithinJSONDepth checks only the container budget; callers must also validate
 // syntax and Unicode. It is useful after jsontext has already read a value.
 // Scalars consume no depth, and container-like text inside strings is ignored.
 func WithinJSONDepth(raw []byte) bool {
-	// Every valid container needs two delimiters. Ordinary small values need no
-	// extra scan; deeply malformed input is still rejected by the syntax reader.
-	if len(raw) < 2*(MaxJSONDepth+1) {
-		return true
-	}
+	return len(raw) < minOverDepthJSONSize || withinJSONDepth(raw)
+}
+
+// withinJSONDepth scans inputs at least minOverDepthJSONSize bytes long.
+func withinJSONDepth(raw []byte) bool {
 	// A syntactically valid string root has no containers, regardless of length.
 	if raw[0] == '"' {
 		return true

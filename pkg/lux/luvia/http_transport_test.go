@@ -302,7 +302,7 @@ func TestGatewayRejectsNilRouteBeforeTransportStartup(t *testing.T) {
 			gateway.Router.Handle("missing", nil)
 			quit := make(chan os.Signal, 1)
 			quit <- os.Interrupt
-			err := gateway.serve("nil-route-test", quit)
+			err := gateway.serve("nil-route-test", quit, nil)
 			if err == nil || !strings.Contains(err.Error(), `"missing"`) {
 				t.Fatalf("route validation did not precede transport startup: %v", err)
 			}

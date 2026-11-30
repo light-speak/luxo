@@ -312,6 +312,9 @@ func generateValuesYAML(modules []moduleInfo, projectName string, backends helmB
 	if backends.nats || backends.legacyEvents {
 		b.WriteString("nats:\n")
 		b.WriteString("  url: nats://nats:4222\n")
+		if backends.selection.Queue == "nats" {
+			b.WriteString("  jetStreamReadiness: false\n")
+		}
 		if backends.nats {
 			b.WriteString("  existingSecret: \"\"\n")
 		}
@@ -645,7 +648,7 @@ func generateGatewayDeployment(nats bool) []byte {
 	b.WriteString("            periodSeconds: 10\n")
 	b.WriteString("          readinessProbe:\n")
 	b.WriteString("            httpGet:\n")
-	b.WriteString("              path: /health\n")
+	b.WriteString("              path: /ready\n")
 	b.WriteString("              port: http\n")
 	b.WriteString("            initialDelaySeconds: 3\n")
 	b.WriteString("            periodSeconds: 5\n")
@@ -855,6 +858,10 @@ func generateModuleDeployment(m moduleInfo, resource, image string, backends hel
 	if backends.selection.Queue == "nats" || backends.selection.Events == "nats" && m.usesEventBus() {
 		writeHelmBackendEnvironment(&b, "NATS_URL", "nats")
 	}
+	if backends.selection.Queue == "nats" {
+		b.WriteString("            - name: " + natsJetStreamReadinessEnv + "\n")
+		b.WriteString("              value: {{ .Values.nats.jetStreamReadiness | default false | quote }}\n")
+	}
 	if backends.cache && m.hasCache {
 		if backends.redis {
 			writeHelmBackendEnvironment(&b, "REDIS_URL", "redis")
@@ -872,7 +879,7 @@ func generateModuleDeployment(m moduleInfo, resource, image string, backends hel
 	b.WriteString("            periodSeconds: 10\n")
 	b.WriteString("          readinessProbe:\n")
 	b.WriteString("            httpGet:\n")
-	b.WriteString("              path: /health\n")
+	b.WriteString("              path: /ready\n")
 	b.WriteString("              port: http\n")
 	b.WriteString("            initialDelaySeconds: 3\n")
 	b.WriteString("            periodSeconds: 5\n")

@@ -16,6 +16,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/cache"
 	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/rpc/internal/idleprobe"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
@@ -33,6 +34,166 @@ func (l *acceptTestListener) Close() error {
 }
 
 type temporaryAcceptError struct{ permanent bool }
+
+func TestLRPCReadiness(t *testing.T) {
+	server := NewServer(api.NewRouter())
+	if err := server.CheckReady(t.Context()); err == nil {
+		t.Fatal("unstarted LRPC server reported ready")
+	}
+	client := NewClient(startTestRPCServer(t, server))
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := CheckClientReady(ctx, client, idleprobe.SocketIdle); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.CheckReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if open := client.pool.open.Load(); open != 0 {
+		t.Fatalf("readiness used the business connection pool: open=%d", open)
+	}
+	stop, stopCancel := context.WithCancel(t.Context())
+	stopCancel()
+	if err := CheckClientReady(stop, client, idleprobe.SocketIdle); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checked client readiness after cancellation: %v", err)
+	}
+	if err := server.CheckReady(stop); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checked server readiness after cancellation: %v", err)
+	}
+	server.Close()
+	if server.CheckReady(ctx) == nil || CheckClientReady(ctx, client, idleprobe.SocketIdle) == nil {
+		t.Fatal("stopped LRPC listener reported ready")
+	}
+	client.Close()
+	if err := CheckClientReady(ctx, client, idleprobe.SocketIdle); !errors.Is(err, errPoolClosed) {
+		t.Fatalf("closed client readiness: %v", err)
+	}
+}
+
+func TestLRPCReadinessRequiresSocketProbe(t *testing.T) {
+	client := NewClient("unused")
+	t.Cleanup(client.Close)
+	if err := CheckClientReady(t.Context(), client, nil); err == nil {
+		t.Fatal("readiness accepted a missing idle socket probe")
+	}
+	if client.pool.open.Load() != 0 {
+		t.Fatal("readiness took a connection slot without an idle socket probe")
+	}
+}
+
+func TestLRPCReadinessClosesHandshakeWhenClientCloses(t *testing.T) {
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	deadline := time.Now().Add(3 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+
+	client := NewClient(listener.Addr().String())
+	t.Cleanup(client.Close)
+	readiness := make(chan error, 1)
+	go func() { readiness <- CheckClientReady(ctx, client, idleprobe.SocketIdle) }()
+
+	peer, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var preface [12]byte
+	if _, err := io.ReadFull(peer, preface[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePreface(preface); err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	if _, err := peer.Read(preface[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("closing the client did not release the pending readiness socket: %v", err)
+	}
+	select {
+	case err := <-readiness:
+		if !errors.Is(err, errPoolClosed) {
+			t.Fatalf("closed client readiness = %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("readiness completed after its deadline: %v", ctx.Err())
+	}
+	if open := client.pool.open.Load(); open != 0 {
+		t.Fatalf("closed readiness left %d reservations", open)
+	}
+}
+
+func TestLRPCReadinessAtConnectionLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		maxOpen int
+		idle    bool
+	}{
+		{"borrowed", 2, false},
+		{"full idle", 2, true},
+		{"idle with headroom", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			counted := &rpcResponseListener{Listener: listener}
+			addr := startTestRPCListener(t, NewServer(api.NewRouter()), counted)
+			options := DefaultPoolOptions()
+			options.MaxOpen, options.MaxIdle, options.MaxWaiters = tc.maxOpen, 2, 0
+			client, err := NewNamedClientWithOptions("ready", addr, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var held [2]net.Conn
+			for i := range held {
+				conn, err := client.pool.GetContext(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held[i] = conn
+				t.Cleanup(func() { _ = conn.Close() })
+			}
+			if tc.idle {
+				for _, conn := range held {
+					client.pool.Put(conn)
+				}
+			}
+			err = CheckClientReady(ctx, client, idleprobe.SocketIdle)
+			if !tc.idle {
+				if accepted := counted.accepted.Load(); accepted != 2 {
+					t.Fatalf("readiness opened an extra connection: accepted=%d, want 2", accepted)
+				}
+				if !errors.Is(err, ErrPoolExhausted) {
+					t.Fatalf("readiness with both connections borrowed = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if accepted, open, idle := counted.accepted.Load(), client.pool.open.Load(), len(client.pool.conns); accepted != 3 || open != 2 || idle != 2 {
+				t.Fatalf("readiness should make a fresh handshake and preserve idle capacity: accepted=%d open=%d idle=%d", accepted, open, idle)
+			}
+			if closed := held[0].(*poolConn).state.Load()&connClosed != 0; closed != (tc.maxOpen == 2) {
+				t.Fatalf("closed an idle socket = %t at limit %d", closed, tc.maxOpen)
+			}
+		})
+	}
+}
 
 type startupValidationListener struct {
 	net.Listener
@@ -522,4 +683,269 @@ func TestServerCloseCancelsRunningUnaryHandler(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("client did not finish")
 	}
+}
+
+func TestLRPCReadinessClosesStaleIdleConnectionsOnPeerFailure(t *testing.T) {
+	server := NewServer(api.NewRouter())
+	client := NewClient(startTestRPCServer(t, server))
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	idle, err := client.pool.GetContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrowed, err := client.pool.GetContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { borrowed.Close() })
+	client.pool.Put(idle)
+
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if err := CheckClientReady(stopped, client, idleprobe.SocketIdle); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled check: %v", err)
+	}
+	if len(client.pool.conns) != 1 || client.pool.open.Load() != 2 {
+		t.Fatal("a canceled check discarded a healthy connection")
+	}
+	server.Close()
+	if err := CheckClientReady(ctx, client, idleprobe.SocketIdle); err == nil || ctx.Err() != nil {
+		t.Fatalf("expected an independent peer failure: %v", err)
+	}
+	if len(client.pool.conns) != 0 || client.pool.open.Load() != 1 {
+		t.Fatalf("failed handshake retained stale idle sockets: %d idle, %d open",
+			len(client.pool.conns), client.pool.open.Load())
+	}
+	if borrowed.(*poolConn).state.Load()&connClosing != 0 {
+		t.Fatal("readiness closed a borrowed connection")
+	}
+}
+
+func TestLRPCReadinessAfterRestartWithoutFailedProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		maxOpen int
+	}{
+		{"spare slot", 3},
+		{"full pool", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
+			opts := DefaultPoolOptions()
+			opts.MaxIdle = 2
+			opts.MaxOpen = tc.maxOpen
+			client, err := NewNamedClientWithOptions("test", addr, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			idle := cacheReadinessTestConnections(t, client, ctx, 2)
+			server.Close()
+
+			startReadinessBusinessServer(t, addr)
+			if err := CheckClientReady(ctx, client, idleprobe.SocketIdle); err != nil {
+				t.Fatalf("restarted peer is not ready: %v", err)
+			}
+			for _, conn := range idle {
+				if conn.state.Load()&connClosed == 0 {
+					t.Error("readiness returned a closed peer socket to the idle queue")
+				}
+			}
+			if body, err := client.Call(1, nil); !bytes.Equal(body, []byte{22}) || err != nil {
+				t.Fatalf("first business call after successful readiness: %x, %v", body, err)
+			}
+		})
+	}
+}
+
+func TestLRPCReadinessKeepsHealthyIdleConnections(t *testing.T) {
+	_, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
+	client := NewClient(addr)
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	idle := cacheReadinessTestConnections(t, client, ctx, 2)
+	if err := CheckClientReady(ctx, client, idleprobe.SocketIdle); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.pool.conns) != len(idle) || client.pool.open.Load() != int64(len(idle)) {
+		t.Fatalf("healthy probe changed idle/open counts: %d/%d", len(client.pool.conns), client.pool.open.Load())
+	}
+	for _, conn := range idle {
+		if conn.state.Load() != connIdle {
+			t.Fatalf("healthy connection left idle state: %d", conn.state.Load())
+		}
+	}
+}
+
+func cacheReadinessTestConnections(t testing.TB, client *Client, ctx context.Context, count int) []*poolConn {
+	t.Helper()
+	sockets := make([]*poolConn, 0, count)
+	for range count {
+		conn, err := client.pool.GetContext(ctx)
+		if err != nil {
+			for _, opened := range sockets {
+				opened.Close()
+			}
+			t.Fatal(err)
+		}
+		sockets = append(sockets, conn.(*poolConn))
+	}
+	for _, conn := range sockets {
+		client.pool.Put(conn)
+	}
+	return sockets
+}
+
+func TestLRPCReadinessDiscardsIdleAfterHandshakeDeadline(t *testing.T) {
+	client, addr := primeReadinessIdleConnection(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	listener, result := holdReadinessHandshake(t, client, addr, ctx)
+	deadline, _ := ctx.Deadline()
+	if err := <-result; !errors.Is(err, context.DeadlineExceeded) || time.Now().Before(deadline) {
+		t.Fatalf("readiness did not wait for its deadline: %v", err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	idle := len(client.pool.conns)
+	startReadinessBusinessServer(t, addr)
+	if err := CheckClientReady(t.Context(), client, idleprobe.SocketIdle); err != nil {
+		t.Fatalf("restarted peer is not ready: %v", err)
+	}
+	if body, err := client.Call(1, nil); !bytes.Equal(body, []byte{22}) || err != nil {
+		t.Fatalf("first business call after successful readiness with %d old idle sockets: %x, %v", idle, body, err)
+	}
+}
+
+func TestLRPCReadinessCanceledHandshakeKeepsIdleConnections(t *testing.T) {
+	client, addr := primeReadinessIdleConnection(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, result := holdReadinessHandshake(t, client, addr, ctx)
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("readiness did not propagate cancellation: %v", err)
+	}
+	if len(client.pool.conns) != 1 || client.pool.open.Load() != 1 {
+		t.Fatalf("canceled readiness changed idle/open: %d/%d", len(client.pool.conns), client.pool.open.Load())
+	}
+}
+
+func TestLRPCReadinessCancellationAfterHandshakeKeepsIdleConnection(t *testing.T) {
+	_, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
+	client := NewClient(addr)
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	idle := cacheReadinessTestConnections(t, client, ctx, 1)[0]
+
+	// Unregistering the shutdown callback comes after dialReserved accepts the
+	// fresh TCP handshake. Cancel there, before readiness checks the idle queue.
+	client.pool.lifetime = readinessStopContext{Context: client.pool.lifetime, onStop: cancel}
+	err := CheckClientReady(ctx, client, func(uintptr) bool {
+		t.Error("canceled readiness inspected an idle connection")
+		return true
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("readiness did not propagate cancellation after handshake: %v", err)
+	}
+	if len(client.pool.conns) != 1 || client.pool.open.Load() != 1 || idle.state.Load() != connIdle {
+		t.Fatalf("canceled readiness changed idle/open or retained the fresh socket: %d/%d, idle state %d",
+			len(client.pool.conns), client.pool.open.Load(), idle.state.Load())
+	}
+}
+
+type readinessStopContext struct {
+	context.Context
+	onStop func()
+}
+
+// Route context.AfterFunc registration through this test context.
+func (readinessStopContext) Value(any) any { return nil }
+
+func (ctx readinessStopContext) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(ctx.Context, f)
+	return func() bool {
+		stopped := stop()
+		if stopped {
+			ctx.onStop()
+		}
+		return stopped
+	}
+}
+
+func primeReadinessIdleConnection(t *testing.T) (*Client, string) {
+	t.Helper()
+	server, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
+	client := NewClient(addr)
+	t.Cleanup(client.Close)
+	if body, err := client.Call(1, nil); !bytes.Equal(body, []byte{22}) || err != nil {
+		t.Fatalf("prime idle connection: %x, %v", body, err)
+	}
+	if len(client.pool.conns) != 1 {
+		t.Fatal("business call did not leave an idle connection")
+	}
+	server.Close()
+	return client, addr
+}
+
+func startReadinessBusinessServer(t *testing.T, addr string) (*Server, string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := api.NewRouter()
+	if err := router.Registry.Register("value", 1); err != nil {
+		listener.Close()
+		t.Fatal(err)
+	}
+	router.Handle("value", func(_ context.Context, req *api.Request) error {
+		req.Buf.B = append(req.Buf.B, 22)
+		return nil
+	})
+	server := NewServer(router)
+	return server, startTestRPCListener(t, server, listener)
+}
+
+func holdReadinessHandshake(t *testing.T, client *Client, addr string, ctx context.Context) (*net.TCPListener, <-chan error) {
+	t.Helper()
+	address, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenTCP("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	deadline := time.Now().Add(3 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- CheckClientReady(ctx, client, idleprobe.SocketIdle) }()
+	socket, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { socket.Close() })
+	if err := socket.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var preface [12]byte
+	if _, err := io.ReadFull(socket, preface[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := validatePreface(preface); err != nil {
+		t.Fatal(err)
+	}
+	return listener, result
 }

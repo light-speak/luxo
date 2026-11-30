@@ -581,7 +581,7 @@ func serveWithPendingShutdown(t *testing.T, gw *Gateway, version string) {
 	// Queue shutdown before startup, without signalling the entire test process.
 	quit := make(chan os.Signal, 1)
 	quit <- syscall.SIGINT
-	if err := gw.serve(version, quit); err != nil {
+	if err := gw.serve(version, quit, nil); err != nil {
 		t.Fatalf("Serve should shut down cleanly: %v", err)
 	}
 	if gw.server == nil {

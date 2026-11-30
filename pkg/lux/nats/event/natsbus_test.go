@@ -1103,3 +1103,27 @@ func TestNATSSubscriptionContinuesAfterSlowConsumer(t *testing.T) {
 		t.Fatalf("diagnostic failed: dropped=%d failed=%d", dropped, failed)
 	}
 }
+
+func TestNATSBusReadiness(t *testing.T) {
+	bus, err := NewNATSBus(natsURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bus.Close() })
+	if err := bus.CheckReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := bus.CheckReady(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("event readiness lost caller cancellation: %v", err)
+	}
+	bus.conn.Close()
+	if err := bus.CheckReady(t.Context()); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("event readiness after closing the NATS connection = %v", err)
+	}
+	_ = bus.Close()
+	if err := bus.CheckReady(t.Context()); err == nil || err.Error() != "event: bus is closed" {
+		t.Fatalf("event readiness after closing the bus = %v", err)
+	}
+}

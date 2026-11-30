@@ -381,6 +381,11 @@ func checkComposeBackends(t *testing.T, manifest []byte, natsConsumers []string,
 	for _, name := range []string{"watch", "order", "read", "gateway"} {
 		service := config.Services[name]
 		checkComposeServiceConnection(t, name, "NATS_URL", "nats://nats:4222", service.Environment, service.DependsOn["nats"].Condition, slices.Contains(natsConsumers, name))
+		const natsQueueProbe = "LUXO_NATS_JETSTREAM_READINESS"
+		strict, hasStrict := service.Environment[natsQueueProbe]
+		if hasStrict != (jetstream && name != "gateway") || hasStrict && strict != "${LUXO_NATS_JETSTREAM_READINESS:-true}" {
+			t.Errorf("%s JetStream readiness = %q, present=%t", name, strict, hasStrict)
+		}
 		checkComposeServiceConnection(t, name, "REDIS_URL", "redis://redis:6379", service.Environment, service.DependsOn["redis"].Condition, redis && name == "read")
 		if name != "read" && service.Environment["LUXO_CACHE_PROJECT"] != "" {
 			t.Fatalf("service %s got cache settings", name)
