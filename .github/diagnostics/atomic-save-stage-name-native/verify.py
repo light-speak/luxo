@@ -116,7 +116,8 @@ def verify_publication(source, env, evidence, spec, target, flags, mode, label):
     measured = coverage_report(coverage.read_bytes(), scope["coverageSites"])
     functions = capture(["go", "tool", "cover", "-func=" + str(coverage)], source, env, timeout=60)
     (evidence / f"{label}-publication-functions.txt").write_text(functions + "\n", encoding="utf-8")
-    names = ("stagingName", "Encode") if label == "generation" else ("stagingName",)
+    staging = spec.get("stagingNameFunction", "stagingName")
+    names = (staging, "Encode") if label == "generation" else (staging,)
     for name in names:
         pattern = r"(?m)^[^\n]+?\s+" + re.escape(name) + r"\s+100\.0%$"
         require(re.search(pattern, functions) is not None, f"{label}: {name} statement coverage is incomplete")
@@ -147,7 +148,8 @@ def verify_green(raw, names, spec):
     interruption = {"TestGenerationPublicationRecoversInterruptedStages/" + name for name in
                     ("staging", "local_stage_before_prepared", "prepared", "partially_published",
                      "all_outputs_published", "committed", "rolled_back")}
-    leaves = recovery | process | interruption
+    changed = {spec["changedTest"] + "/" + kind for kind in ("gen", "compose")}
+    leaves = recovery | process | interruption | changed
     require(all(passed[name] == 1 for name in leaves), "missing recovery leaf evidence")
     return {"topLevel": len(names), "recoveryLeaves": sorted(leaves), "skipped": [], "eventsSHA256": digest(raw)}
 
@@ -175,11 +177,24 @@ def verify_generation(source, env, evidence, spec, target, flags, mode):
     coverage = evidence / "generation.cover"
     command = cli_test(names, flags)
     command[2:2] = [f"-covermode={mode}", f"-coverprofile={coverage}"]
-    record(command, source, env, evidence, "generation", 540)
+    fixture = (INPUTS / "changed-outputs.go.txt").read_bytes()
+    require(digest(fixture) == spec["changedFixtureSHA256"], "wrong changed-output test")
+    target_path = source / "cmd/luxo/diagnostic_changed_outputs_test.go"
+    with target_path.open("xb") as handle:
+        handle.write(fixture)
+    try:
+        record(command, source, env, evidence, "generation", 540)
+    finally:
+        target_path.unlink()
     passed = verify_green((evidence / "generation.stdout").read_bytes(), names, spec)
     measured = verify_generation_coverage(coverage.read_bytes(), mode, spec["coverageFiles"], spec["recordStatCoverage"][target])
     record(["go", "tool", "cover", "-func=" + str(coverage)], source, env, evidence, "generation-cover-functions", 45)
-    return {"tree": spec["tree"], "selected": passed, "coverage": measured}
+    functions = (evidence / "generation-cover-functions.stdout").read_text(encoding="utf-8")
+    for name in spec["syncFunctions"]:
+        require(re.search(r"(?m)^.*\s+" + re.escape(name) + r"\s+100\.0%$", functions) is not None,
+                f"file sync statement coverage is incomplete: {name}")
+    return {"tree": spec["tree"], "selected": passed, "coverage": measured,
+            "changedFixtureSHA256": spec["changedFixtureSHA256"], "coveredSyncFunctions": spec["syncFunctions"]}
 
 
 def verify(source, workspace, evidence, env, manifest, target, runtime):

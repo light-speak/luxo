@@ -1,0 +1,155 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const (
+	atomicChangeFirst  = 27183
+	atomicChangeSecond = 63317
+	atomicChangeIgnore = "local-cache/\n.env\n.env.local\n"
+)
+
+func TestAtomicPublicationChangesExistingOutputs(t *testing.T) {
+	for _, kind := range []string{"gen", "compose"} {
+		t.Run(kind, func(t *testing.T) {
+			run := prepareAtomicChangedPublication(t, kind, 1)
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			checkAtomicChangedPublication(t, kind, false)
+			changeAtomicPublicationInput(t, kind, true)
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			checkAtomicChangedPublication(t, kind, true)
+		})
+	}
+}
+
+func BenchmarkAtomicPublicationChangedOutputs(b *testing.B) {
+	for _, kind := range []string{"gen", "compose"} {
+		for _, modules := range []int{1, 8} {
+			b.Run(fmt.Sprintf("%s/%d", kind, modules), func(b *testing.B) {
+				benchmarkAtomicChangedPublication(b, kind, modules)
+			})
+		}
+	}
+}
+
+func benchmarkAtomicChangedPublication(b *testing.B, kind string, modules int) {
+	quietModuleGeneration(b)
+	run := prepareAtomicChangedPublication(b, kind, modules)
+	if err := run(); err != nil {
+		b.Fatal(err)
+	}
+	checkAtomicChangedPublication(b, kind, false)
+	toSecond := true
+	changeAtomicPublicationInput(b, kind, toSecond)
+	b.ReportAllocs()
+	for b.Loop() {
+		err := run()
+		b.StopTimer()
+		if err != nil {
+			b.Fatal(err)
+		}
+		checkAtomicChangedPublication(b, kind, toSecond)
+		toSecond = !toSecond
+		changeAtomicPublicationInput(b, kind, toSecond)
+		b.StartTimer()
+	}
+}
+
+func prepareAtomicChangedPublication(t testing.TB, kind string, modules int) func() error {
+	t.Helper()
+	enterCacheGenerationScratch(t)
+	t.Setenv("DATABASE_DRIVER", "pg")
+	for _, item := range []string{"LUXO_EVENT_BACKEND", "LUXO_CACHE_BACKEND", "LUXO_QUEUE_BACKEND"} {
+		t.Setenv(item, "none")
+	}
+	writeAtomicChangeFile(t, "go.mod", "module example.com/atomic-change\n\ngo 1.27.4\n")
+	if err := os.Mkdir("origin", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for index := range modules {
+		name := fmt.Sprintf("mod%02d", index)
+		writeAtomicChangeFile(t, filepath.Join("origin", name+".luxo"), atomicChangedOrigin(index, atomicChangeFirst))
+	}
+	if kind == "gen" {
+		return func() error { return runGen(nil, nil) }
+	}
+	writeAtomicChangeFile(t, ".dockerignore", atomicChangeIgnore)
+	rootCmd.SetArgs([]string{"deploy", "compose"})
+	t.Cleanup(func() { rootCmd.SetArgs(nil) })
+	return func() error { return rootCmd.ExecuteContext(context.Background()) }
+}
+
+func atomicChangedOrigin(index, value int) string {
+	return fmt.Sprintf("model Item%d @noTime { id: Int @id name: String } api probe%d(): Int { return %d }",
+		index, index, value)
+}
+
+func writeAtomicChangeFile(t testing.TB, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func changeAtomicPublicationInput(t testing.TB, kind string, toSecond bool) {
+	t.Helper()
+	if kind == "gen" {
+		value := atomicChangeFirst
+		if toSecond {
+			value = atomicChangeSecond
+		}
+		writeAtomicChangeFile(t, filepath.Join("origin", "mod00.luxo"), atomicChangedOrigin(0, value))
+		return
+	}
+	previous, next := "mod00", "modnew"
+	if !toSecond {
+		previous, next = next, previous
+	}
+	if err := os.Rename(filepath.Join("origin", previous+".luxo"), filepath.Join("origin", next+".luxo")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkAtomicChangedPublication(t testing.TB, kind string, toSecond bool) {
+	t.Helper()
+	if kind == "gen" {
+		value, previous := atomicChangeFirst, atomicChangeSecond
+		if toSecond {
+			value, previous = previous, value
+		}
+		assertAtomicChangedContent(t, filepath.Join("service", "mod00", "luxo", "handler.gen.go"),
+			fmt.Sprint(value), fmt.Sprint(previous))
+	} else {
+		next, previous := "mod00", "modnew"
+		if toSecond {
+			next, previous = previous, next
+		}
+		assertAtomicChangedContent(t, "Dockerfile", "./lucis/"+next+"/", "./lucis/"+previous+"/")
+		assertAtomicChangedContent(t, "docker-compose.yml", "target: "+next+"-run", "target: "+previous+"-run")
+		data, err := os.ReadFile(".dockerignore")
+		if err != nil || string(data) != atomicChangeIgnore {
+			t.Fatalf("effective Docker rules changed: %q, %v", data, err)
+		}
+	}
+	if _, err := os.Lstat(".luxo-gen-transaction"); !os.IsNotExist(err) {
+		t.Fatalf("transaction space remained after successful publication: %v", err)
+	}
+}
+
+func assertAtomicChangedContent(t testing.TB, path, included, excluded string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(data, []byte(included)) || bytes.Contains(data, []byte(excluded)) {
+		t.Fatalf("%s did not publish %q and remove %q: %v", path, included, excluded, err)
+	}
+}

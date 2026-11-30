@@ -1,4 +1,4 @@
-name: Native rooted directory records and atomic publication on Go 1.27.4
+name: Native bounded first-publication sync on Go 1.27.4
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   native:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
-    name: Rooted directory publication / ${{ matrix.platform }}
+    name: Bounded first-publication sync / ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:

@@ -1,4 +1,4 @@
-name: Qualify atomic publication with rooted directory records
+name: Qualify atomic publication with bounded file sync
 
 on:
   push:
@@ -40,8 +40,8 @@ jobs:
               TestDeployGeneratesProjectArtifacts
             gateway_regressions: ''
           - candidate: atomic-gen-compose-staging-name
-            tree: 25120c258fe86402bcf02b47ed25b5b683d7d4db
-            patch: 3fbd6c44a8be3953a7e444ca9b4b21b282183aef36498f0e438698487d78369b
+            tree: 22dbbbe46e02b081abb095a3582461a423e96f86
+            patch: 9fd379088280856ebcf621d849a9933652dac55817f359318a9b3fbaf503969b
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -62,6 +62,9 @@ jobs:
               TestDeployComposeRestoresPartiallyPublishedFiles
               TestGenerationPublicationCommitAndRollback
               TestGenerationInstallConsumesPrivateSlot
+              TestGenerationPublicationJoinsFailedStageSyncsBeforeRecovery
+              TestWriteGenerationStageBatchKeepsWriteErrorOrder
+              TestSyncGenerationStagesBoundsConcurrentFiles
               TestGenerationInstallReportsBlockedCleanupFirst
               TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup
               TestGenerationPublicationChecksOwnershipBeforeDetaching
