@@ -1,7 +1,8 @@
 import fs, { type Stats, type StatWatcher } from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
-import { build, createServer, type InlineConfig, type ViteDevServer } from 'vite'
+import { build, createServer, resolveConfig, transformWithEsbuild, type InlineConfig, type Rollup, type ViteDevServer } from 'vite'
 import { expect, it, vi } from 'vitest'
 import type { LuxoSchema } from '@luxojs/client'
 import { luxo, type LuxoPluginOptions } from './index'
@@ -42,14 +43,15 @@ export async function view(client: LuxoClient) { return (await client.me()).name
 if (import.meta.hot) import.meta.hot.accept()
 export const clientType = LuxoClient
 `)
+  const plugin = luxo({ schema: '../schema.json', outDir: 'luxo', ...options })
   const config: InlineConfig = {
     root, configFile: false, logLevel: 'silent', cacheDir: join(directory, 'vite-cache'),
-    plugins: [luxo({ schema: '../schema.json', outDir: 'luxo', ...options })],
+    plugins: [plugin],
     optimizeDeps: { noDiscovery: true, include: [] },
   }
   const clientFile = join(root, 'luxo/client.ts')
   return {
-    config, root, schema, save, clientFile, writeSchema,
+    config, plugin, root, schema, save, clientFile, writeSchema,
     client: () => readFileSync(clientFile, 'utf8'),
     clean: () => rmSync(directory, { recursive: true, force: true }),
   }
@@ -192,6 +194,82 @@ function hasSchemaReadError(errors: readonly unknown[], matches: (cause: Error) 
   return errors.some(error => error instanceof AggregateError && error.errors.some((cause: unknown) =>
     cause instanceof Error && cause.cause instanceof Error && matches(cause.cause)))
 }
+
+it('registers the cached module hook only for Rollup build watch', async () => {
+  const fixture = project()
+  try {
+    const { plugin } = fixture
+    await resolveConfig(fixture.config, 'build')
+    expect(plugin).not.toHaveProperty('shouldTransformCachedModule')
+    await resolveConfig({ ...fixture.config, build: { watch: {} } }, 'build')
+    expect(plugin.shouldTransformCachedModule).toBeTypeOf('function')
+    // Rolldown-based Vite exposes the resolved options even when the project does not set them.
+    const build = { watch: {}, rolldownOptions: {} }
+    await resolveConfig({ ...fixture.config, build }, 'build')
+    expect(plugin).not.toHaveProperty('shouldTransformCachedModule')
+  } finally {
+    fixture.clean()
+  }
+})
+
+it('keeps cached transforms on the generated schema revision when build watch invalidates first', async () => {
+  const fixture = project()
+  // Rollup can rebuild on its ordinary watcher before its transform-dependency watcher invalidates entry.ts.
+  const { rollup } = createRequire(import.meta.resolve('vite'))('rollup') as { rollup: typeof Rollup.rollup }
+  const entry = join(fixture.root, 'entry.ts')
+  const plain = join(fixture.root, 'plain.ts')
+  const transformed = vi.fn((code: string, id: string) => transformWithEsbuild(code, id, { loader: 'ts' }))
+  let cache: Rollup.RollupCache | undefined
+  const rebuild = async () => {
+    const result = await rollup({
+      input: { entry, plain }, cache, plugins: [fixture.plugin,
+        { name: 'compile-and-count-transforms', transform: transformed }],
+    })
+    try {
+      const { output } = await result.generate({ format: 'es' })
+      const bundle = output.find(chunk => chunk.type === 'chunk' && chunk.facadeModuleId === entry)
+      if (!bundle || bundle.type !== 'chunk') throw new Error('expected a bundle for entry.ts')
+      cache = result.cache
+      return bundle.code
+    } finally {
+      await result.close()
+    }
+  }
+  const expectOnlyEntry = () => expect(transformed.mock.calls.map(([, id]) => id)).toEqual([entry])
+  try {
+    await resolveConfig({ ...fixture.config, build: { watch: {} } }, 'build')
+    expect(await rebuild()).not.toContain('$select')
+    expect(fixture.client()).not.toContain('  me<')
+
+    transformed.mockClear()
+    const replacement = `${fixture.schema}.next`
+    writeFileSync(replacement, JSON.stringify(updatedSchema))
+    renameSync(replacement, fixture.schema)
+    const updated = await rebuild()
+    expect(fixture.client()).toContain('  me<')
+    expect(updated).toContain('$select')
+    expectOnlyEntry()
+
+    transformed.mockClear()
+    const generatedAt = statSync(fixture.clientFile).mtimeMs
+    fixture.save(updatedSchema)
+    expect(await rebuild()).toBe(updated)
+    expect(statSync(fixture.clientFile).mtimeMs).toBe(generatedAt)
+    expect(transformed).not.toHaveBeenCalled()
+
+    rmSync(fixture.schema)
+    await expect(rebuild()).rejects.toThrow('No schema available')
+    expect(fixture.client()).toContain('  me<')
+    expect(transformed).not.toHaveBeenCalled()
+
+    fixture.save(originalSchema)
+    expect(await rebuild()).not.toContain('$select')
+    expect(fixture.client()).not.toContain('  me<')
+    expectOnlyEntry()
+  } finally {
+    fixture.clean()
+  }
+})
 
 async function waitForSchemaPolling(file: string, registered: () => StatWatcher | undefined) {
   const mode = statSync(file).mode & 0o777
