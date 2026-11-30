@@ -2,8 +2,10 @@ from collections import Counter
 from hashlib import sha256
 from itertools import product
 from io import BytesIO
+from math import isfinite
 from zipfile import BadZipFile, ZipFile
 from pathlib import Path
+from statistics import median
 import gzip
 import json
 import os
@@ -23,10 +25,11 @@ PARENT = SPEC["diagnosticParent"]
 CPUS = ("AMD EPYC 7763 64-Core Processor", "Intel(R) Xeon(R) 6975P-C")
 SLOTS = range(1, 9)
 BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
-PAIRS = ("AA", "DD", "EE", "AD", "AE", "DE")
-SAME = ("AA", "DD", "EE")
-STRICT = ("AD", "AE", "DE")
-REQUIRED = ("AE", "DE")
+PAIRS = ("AA", "EE", "FF", "AE", "AF", "EF")
+SAME = ("AA", "EE", "FF")
+STRICT = ("AE", "AF", "EF")
+REQUIRED = ("AF", "EF")
+TARGET = "BenchmarkMergeDestination/columnar=true/rows=1/direct=true-2"
 PAIRED_STOCK = "^BenchmarkPrimaryKeys$/.*/.*/^baseline=false$"
 PAIRED_MARKER = "^BenchmarkFederationMarkerWidth$/.*/.*/.*/^width=1$"
 SHAPES = (("row", 1), ("list", 1), ("list", 128), ("page", 128))
@@ -161,9 +164,9 @@ def event():
          and git(WORKSPACE, "rev-parse", PARENT + "^{tree}") == SPEC["diagnosticParentTree"],
          "wrong exact diagnostic parent")
     files = {f".github/workflows/diagnose-{NAME}.yml", *(str((DRIVER / name).relative_to(WORKSPACE)) for name in
-             ("run.py", "manifest.json", "D.patch.gz"))}
+             ("run.py", "manifest.json", "E.patch.gz"))}
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
-    added = str((DRIVER / "E.patch.gz").relative_to(WORKSPACE))
+    added = str((DRIVER / "F.patch.gz").relative_to(WORKSPACE))
     need(changed == {"M\t" + path for path in files} | {"A\t" + added}, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
@@ -222,15 +225,36 @@ def native(evidence):
     save(evidence / "source.json", {"binding": SPEC, "route": event_route, "affinity": affinity, "go": settings,
          "binaries": {key: digest(binary.read_bytes()) for key, binary in binaries.items()},
          "benchstat": BENCHSTAT, "stockSet": sorted(DESTINATION | KEYS), "mergeSet": sorted(PRIMARY),
-         "wideSet": sorted(WIDE), "wideMode": "absolute-E-only", "benchtime": "200ms"})
+         "wideSet": sorted(WIDE), "wideMode": "absolute-F-only", "benchtime": "200ms"})
     for group in (1, 2):
-        wide = "".join(sample(source, affinity, binaries["E-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
+        wide = "".join(sample(source, affinity, binaries["F-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
         check_inventory(wide, WIDE, 3)
         (evidence / f"width-absolute-g{group}.txt").write_text(wide)
     controls, gates = paired(source, affinity, binaries, evidence, bin_dir)
     need(route() == event_route, "native host changed before sampling finished")
     save(evidence / "verdict.json", {"sameBinaryControls": controls, "strictGates": gates,
          "rawSHA256": {file.name: digest(file.read_bytes()) for file in sorted(evidence.iterdir()) if file.is_file()}})
+
+
+def targeted_stock_merge(read):
+    units = ["ns/op", "B/op", "allocs/op"]
+    result = {}
+    for group, kind in product((1, 2), STRICT):
+        sides = []
+        for side in ("left", "right"):
+            rows = [fields for line in read(f"g{group}-{kind}-{side}.txt").decode().splitlines()
+                    if (fields := line.split()) and fields[0] == TARGET]
+            need(len(rows) == 10 and all(len(row) == 8 and row[3::2] == units for row in rows),
+                 "wrong targeted stock merge sample inventory")
+            values = [tuple(map(float, row[2::2])) for row in rows]
+            need(all(row[0] > 0 and all(isfinite(item) and item >= 0 for item in row) for row in values),
+                 "invalid targeted stock merge samples")
+            sides.append(list(zip(*values)))
+        result[f"{group}-{kind}"] = {
+            unit: {"beforeMedian": median(left), "candidateMedian": median(right),
+                   "maximumPositivePair": max(0, *(b-a for a, b in zip(left, right)))}
+            for unit, left, right in zip(units, *sides)}
+    return result
 
 
 def read_native(archive, row):
@@ -241,7 +265,7 @@ def read_native(archive, row):
     need(receipt["binding"] == SPEC and receipt["route"] == row and receipt["benchstat"] == BENCHSTAT
          and receipt["go"] == ["go1.27.4", "linux", "amd64", "v1", "0"] and receipt["benchtime"] == "200ms"
          and receipt["stockSet"] == sorted(KEYS | DESTINATION) and receipt["mergeSet"] == sorted(PRIMARY)
-         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-E-only", "wrong native source binding")
+         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-F-only", "wrong native source binding")
     need(set(receipt["binaries"]) == {arm + suffix for arm, suffix in product(SPEC["arms"], ("", "-merge"))}
          and all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in receipt["binaries"].values()), "missing timed binary digests")
     verdict = json.loads(read("verdict.json"))
@@ -269,6 +293,7 @@ def read_native(archive, row):
             r"performance gate (?:rejected|requires confirmation for) [1-9][0-9]* regression(?: candidate)?\(s\)", final))),
             "unrecognized archived strict gate result")
     return {"strictGates": gates, "sameBinaryControls": controls,
+            "targetedStockMerge": targeted_stock_merge(read),
             "confirmed": {kind: re.findall(r"(?m)^confirmed performance regression: (.+)$", read(f"strict-{kind}.gate.txt").decode())
                           for kind in gates}}
 
@@ -277,7 +302,7 @@ def summarize():
     active = event()
     source = WORKSPACE / ".tmp/federation-after84-source"
     baseline(source)
-    for arm in ("D", "E"):
+    for arm in ("E", "F"):
         apply(source, arm)
     api = f"repos/{REPO}/actions"
     assets = json.loads(output(WORKSPACE, "gh", "api", f"{api}/runs/{active['run']}/artifacts?per_page=100"))["artifacts"]

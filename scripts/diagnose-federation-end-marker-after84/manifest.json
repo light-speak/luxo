@@ -1,13 +1,13 @@
 {
-  "main": "6113b686449ec103012cf4f026fc0696166b315f",
+  "main": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "arms": {
-    "A": "6f1b60d6241e459bda13913f11d91f586af7983c",
-    "D": "c87ad3695b73e465ac54d41ff085ffab3a938e8b",
-    "E": "8d4eb9a7c9f522e809972649fa938417e2a4cfc5"
+    "A": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
+    "E": "cc65713acedf54b0149f43cb561e1c0c64025685",
+    "F": "04340fe66fc7c267f24b557a3584809d1b36380f"
   },
   "patches": {
-    "D": {
-      "sha256": "72c9bc836623b09d77ff0fcbe2e2e1d5cea437c32759e027229a31ef9ce43537",
+    "E": {
+      "sha256": "090722e55c144bffd9a984c709892c4a3ad09f59397d8b69a67343dfa8f05c29",
       "files": [
         "pkg/codegen/gateway_proxy.go",
         "pkg/lux/luvia/merger.go",
@@ -17,11 +17,11 @@
         "tests/sdk-interop/gateway_failure.go.txt"
       ]
     },
-    "E": {
-      "sha256": "8c0022d645c21833a6af7666fbceb04c48b29260d49b8497169ab11f98fccff3",
+    "F": {
+      "sha256": "229e52858106d6a590ac7ad0da375a00686e7baf7e42fa82c346ca9a5660f821",
       "files": [
         "pkg/lux/luvia/merger.go",
-        "pkg/lux/luvia/primary_keys_test.go"
+        "pkg/lux/luvia/merger_test.go"
       ]
     }
   },
@@ -150,8 +150,43 @@
         "sourceTree": "f4e0bdf8696c044fd5585f8834e1d7eca01e8f07"
       },
       "scope": "Only the archived A/C/D trees at 6080. C and these results establish attribution, with no E authorization."
+    },
+    "E": {
+      "sourceMain": "6113b686449ec103012cf4f026fc0696166b315f",
+      "tree": "8d4eb9a7c9f522e809972649fa938417e2a4cfc5",
+      "native": {
+        "run": 46445018119,
+        "attempt": 1,
+        "diagnostic": "e8444cbff5225afbb2f68bf2f14c20a39a05a06b",
+        "summaryArtifact": 15393996614,
+        "digest": "sha256:71a74f8cfe3aedf44a8cce2b1eafa0fc5c7bae7325100277e6b772dd426af900",
+        "matchedXeonFailedSlots": [
+          3,
+          5,
+          7,
+          8
+        ],
+        "matchedEPYCPassedSlots": [
+          2,
+          6
+        ],
+        "sameBinaryControlsClean": 72,
+        "confirmedLeaf": "MergeDestination/columnar=true/rows=1/direct=true-2",
+        "medianDeltaNsRange": [
+          1.01,
+          1.15
+        ]
+      },
+      "quality": {
+        "run": 46445031107,
+        "attempt": 1,
+        "diagnostic": "0f7c2623a8cc3e5b06119b80194c37634a0afeed",
+        "artifact": 15392163702,
+        "digest": "sha256:55c0ee9dce1dbf1adfa94421b1230496056770231884c8197706a9fa050173f3"
+      },
+      "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "4e3a04d4b25155c1498bfadf9527988cdd7438c4",
-  "diagnosticParentTree": "ae509377c712034e8f9f21c8620ce27a1e9ddb11"
+  "diagnosticParent": "e8444cbff5225afbb2f68bf2f14c20a39a05a06b",
+  "diagnosticParentTree": "a5618e0de76521f06f10ba85e3f2498afb7b1c85"
 }
