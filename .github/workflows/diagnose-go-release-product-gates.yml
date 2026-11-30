@@ -1,4 +1,4 @@
-name: Qualify exact Federation framing and single-column merges
+name: Qualify exact compact Federation pagination boundaries
 
 on:
   push:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: 04340fe66fc7c267f24b557a3584809d1b36380f
-            patch: c31050ed7f001d50b5c4566dcd4c4be97daa1891e8c7c1b33d81a834658f1d08
+            tree: 87238ca1a0db848bd412158eec3b24df0de36f8f
+            patch: 2f1b1739ab4ca6bb09b334bd4b896ad796e3d594babf33183343b762b30d9329
             packages: ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/luvia
             baseline_timeout: 75m
@@ -34,7 +34,10 @@ jobs:
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/two_bytes
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/ten_bytes
               pkg/lux/luvia:TestPrimaryKeysRequireCompleteParent
+              pkg/lux/luvia:TestAppendMergedSelectedPageBoundaries
               pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn
+              pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn/absent_with_tail_column
+              pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn/present_with_tail_column
               pkg/lux/luvia:TestSkipResponseNestedFrames
               pkg/lux/luvia:TestSkipResponseBooleanAndNestedColumnArray
               pkg/lux/luvia:FuzzPrimaryKeysCompleteParent
@@ -74,9 +77,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 0f7c2623a8cc3e5b06119b80194c37634a0afeed
-      PRODUCT_BASE: 1cf3250b4478c3883c6ae2341fa35fe563d214db
-      BASE_TREE: 1ddf8f44ed21b8ea644907de5189c077f99f2468
+      DIAGNOSTIC_PARENT: 4f3608898958e703fe31d5ba9177a757c9d9020d
+      PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
+      BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
