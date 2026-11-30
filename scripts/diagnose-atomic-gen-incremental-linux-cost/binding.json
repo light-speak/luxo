@@ -73,8 +73,12 @@
     "oldStrictSaveRun": 46421794654,
     "priorApprovalApplied": false,
     "multiplyConfirmedRegressionEvaluator": "same repository benchgate and pinned benchstat as prior Atomic Save workflow",
-    "scope": "Direct equivalent paired timing on exact final Save/Gen binaries; earlier standalone measurements are provenance only.",
-    "priorNumbersNotUsedForArithmetic": true
+    "scope": "Same strict four equivalent Gen and Compose leaves with two per-scope paired blocks on both the release Save base and the direct install-first predecessor. Existing Save and fallback scopes remain. Other fixture leaves remain available as raw diagnostics.",
+    "priorNumbersNotUsedForArithmetic": true,
+    "directBilateralControls": [
+      "InstallFirst/InstallFirst",
+      "Gen/Gen"
+    ]
   },
   "fixtureScopes": {
     "save": "The same previously checked BenchmarkSaveLoad with real Save and Load, one hundred operations per process.",
@@ -86,7 +90,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-final-linux-cost",
-    "parent": "fd75aaf2e16ba672390d4fe422efc7f7bdc0837b",
+    "parent": "db3226c503856b7a0bd51047c29393b296d637b4",
     "event": "push"
   },
   "sourceQualification": {
@@ -128,6 +132,72 @@
     "previousEncoderOnlyRun": 46443279438,
     "previousEncoderOnlyDiagnostic": "fd75aaf2e16ba672390d4fe422efc7f7bdc0837b",
     "stageNameCanonicalRun": 46445001502,
-    "stageNameNativeRun": 46445001710
+    "stageNameNativeRun": 46445001710,
+    "installFirstTiming": {
+      "run": 46449867149,
+      "attempt": 1,
+      "head": "db3226c503856b7a0bd51047c29393b296d637b4",
+      "raw": [
+        {
+          "id": 15394605498,
+          "name": "atomic-gen-final-gen-46449867149-1",
+          "digest": "sha256:bc4616e73e18dc5756b64eddbfe62ea7b8614cfece210595cbc851545d92c095"
+        },
+        {
+          "id": 15394131720,
+          "name": "atomic-gen-final-compose-46449867149-1",
+          "digest": "sha256:c8d68d0f9f401d9f8ae54dd76c897a0f9cb961f3bbfc0fc4c3f9f8283d71d796"
+        },
+        {
+          "id": 15393062906,
+          "name": "atomic-gen-final-save-46449867149-1",
+          "digest": "sha256:999c8e8ccbc6d5128caf02fb1026362c9dc549a6074804ad73aeee3f2efd54b0"
+        },
+        {
+          "id": 15391933299,
+          "name": "atomic-gen-final-save-fallback-46449867149-1",
+          "digest": "sha256:39a176833a14d0746f31c24905577381ae765d5dac0831fa7127b1b01f1bed81"
+        }
+      ],
+      "logsSHA256": "3a0643530e37bfec867c50ae9d3cb5d91d98609b08bf0dbd7569938f786e97e1"
+    }
+  },
+  "comparisonScopes": {
+    "release": {
+      "baseRole": "Save",
+      "baseTree": "011a15b8da0a32a4637a68be69faa8f981e10326",
+      "suites": [
+        "save",
+        "save-fallback",
+        "gen",
+        "compose"
+      ]
+    },
+    "directory-entry": {
+      "baseRole": "InstallFirst",
+      "baseTree": "5d1687dcd22bd9584163e861a83d396b810d97a1",
+      "suites": [
+        "gen",
+        "compose"
+      ]
+    }
+  },
+  "candidate": {
+    "tree": "25120c258fe86402bcf02b47ed25b5b683d7d4db",
+    "relativeTo": "5d1687dcd22bd9584163e861a83d396b810d97a1",
+    "paths": [
+      "cmd/luxo/gen_transaction.go"
+    ],
+    "patchSHA256": "b09a8e5205b543b2e55a17bcbd8d9f5bcfdc90deb8e6e3cc763f59f05546e58f",
+    "patchBase64": "ZGlmZiAtLWdpdCBhL2NtZC9sdXhvL2dlbl90cmFuc2FjdGlvbi5nbyBiL2NtZC9sdXhvL2dlbl90cmFuc2FjdGlvbi5nbwppbmRleCA0YTI4Y2NlOTI3ODFmNmI2MTQ2MzQzMjlhMmMxZjlhYWQ3OWFkZWQxLi44YzZhNWM3Y2M5ZGU5YmE5MDRhNTI1YjRjODdlNzMyZWJkNDQzMmI3IDEwMDY0NAotLS0gYS9jbWQvbHV4by9nZW5fdHJhbnNhY3Rpb24uZ28KKysrIGIvY21kL2x1eG8vZ2VuX3RyYW5zYWN0aW9uLmdvCkBAIC0zNTUsNyArMzU1LDE0IEBAIGZ1bmMgbGlzdEdlbmVyYXRpb25SZWNvcmRzKHJvb3QgKm9zLlJvb3QsIHRyYW5zYWN0aW9uICpnZW5lcmF0aW9uVHJhbnNhY3Rpb24pIChbCiAJCWlmICFrbm93bkdlbmVyYXRpb25SZWNvcmQobmFtZSkgfHwgIWVudHJ5LlR5cGUoKS5Jc1JlZ3VsYXIoKSB7CiAJCQlyZXR1cm4gbmlsLCBmbXQuRXJyb3JmKCJ1bnJlY29nbml6ZWQgZ2VuZXJhdGlvbiB0cmFuc2FjdGlvbiBvYmplY3QgJXEiLCBuYW1lKQogCQl9Ci0JCWluZm8sIGVyciA6PSByb290LkxzdGF0KG5hbWUpCisJCXZhciBpbmZvIG9zLkZpbGVJbmZvCisJCWlmIHJ1bnRpbWUuR09PUyA9PSAibGludXgiIHx8IHJ1bnRpbWUuR09PUyA9PSAiZGFyd2luIiB7CisJCQkvLyBBIFJvb3Qtb3BlbmVkIGRpcmVjdG9yeSBhbHJlYWR5IGNvbGxlY3RlZCBhIG5vLWZvbGxvdyBzdGF0CisJCQkvLyBvbiBpdHMgZGVzY3JpcHRvci4gUmVtb3ZhbCBzdGlsbCBjaGVja3MgdGhlIGN1cnJlbnQgaWRlbnRpdHkuCisJCQlpbmZvLCBlcnIgPSBlbnRyeS5JbmZvKCkKKwkJfSBlbHNlIHsKKwkJCWluZm8sIGVyciA9IHJvb3QuTHN0YXQobmFtZSkKKwkJfQogCQlpZiBlcnIgIT0gbmlsIHsKIAkJCXJldHVybiBuaWwsIGVycgogCQl9Cg=="
+  },
+  "rootedDirectoryQuality": {
+    "sourceReceiptSHA256": "2fb7dee7e1ec9d77daa4c1a4a48a7f6b83460819541c351ca463d0034274e3c1",
+    "exactTree": "25120c258fe86402bcf02b47ed25b5b683d7d4db",
+    "nativeBranches": [
+      "linux-amd64 root-open directory entry",
+      "darwin-arm64 root-open directory entry",
+      "windows-amd64 rooted Lstat"
+    ]
   }
 }

@@ -1,4 +1,4 @@
-name: Measure final Gen and Compose costs after atomic Save
+name: Measure rooted directory records in final atomic publication
 
 on:
   push:
@@ -10,13 +10,19 @@ permissions:
 jobs:
   incremental-cost:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-final-linux-cost'
-    name: Incremental ${{ matrix.suite }}
+    name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        suite: [save, save-fallback, gen, compose]
+        include:
+          - { comparison: release, suite: save }
+          - { comparison: release, suite: save-fallback }
+          - { comparison: release, suite: gen }
+          - { comparison: release, suite: compose }
+          - { comparison: directory-entry, suite: gen }
+          - { comparison: directory-entry, suite: compose }
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -24,6 +30,7 @@ jobs:
       GOAMD64: v1
       GOMAXPROCS: '1'
       ATOMIC_TIMING_SUITE: ${{ matrix.suite }}
+      ATOMIC_TIMING_COMPARISON: ${{ matrix.comparison }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,12 +39,12 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Compare Save with the exact dependent Gen and Compose revision
+      - name: Compare the selected exact source arms
         run: python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/run.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-final-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-final-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Measure the exact Gen and Compose layer over independently staged Save."""
+"""Measure the exact Gen and Compose candidate on Save and install-first predecessors."""
 
+from base64 import b64decode
 from contextlib import ExitStack
 import gzip
 import json
@@ -52,10 +53,10 @@ def input_bytes(manifest, path):
     return data
 
 
-def checkout_layer(manifest, resources, work):
+def checkout_layer(manifest, scope, resources, work):
     project = manifest["product"]
     checkout = ENGINE["checkout"]
-    base = resources.enter_context(checkout(work / "save", project["mainBase"]))
+    base = resources.enter_context(checkout(work / "base", project["mainBase"]))
     head = resources.enter_context(checkout(work / "gen", project["mainBase"]))
     save_patch = work / "save.patch"
     gen_patch = work / "gen.patch"
@@ -66,19 +67,30 @@ def checkout_layer(manifest, resources, work):
     for source in (base, head):
         cmd("git", "apply", "--index", "--whitespace=error-all", save_patch, cwd=source)
         require(cmd("git", "write-tree", cwd=source) == project["saveTree"], "wrong Save product tree")
-    cmd("git", "apply", "--index", "--whitespace=error-all", gen_patch, cwd=head)
-    require(cmd("git", "write-tree", cwd=head) == project["genTree"], "wrong incremental Gen product tree")
+    for source in (base, head) if scope["baseRole"] == "InstallFirst" else (head,):
+        cmd("git", "apply", "--index", "--whitespace=error-all", gen_patch, cwd=source)
+        require(cmd("git", "write-tree", cwd=source) == project["genTree"], "wrong install-first predecessor tree")
+    require(cmd("git", "write-tree", cwd=base) == scope["baseTree"], "wrong comparison base tree")
+    candidate = manifest["candidate"]
+    require(candidate["relativeTo"] == project["genTree"], "wrong candidate base")
+    candidate_patch = work / "directory-entry.patch"
+    candidate_patch.write_bytes(b64decode(candidate["patchBase64"], validate=True))
+    require(checksum(candidate_patch.read_bytes()) == candidate["patchSHA256"], "wrong directory-entry patch")
+    cmd("git", "apply", "--index", "--whitespace=error-all", candidate_patch, cwd=head)
+    require(cmd("git", "write-tree", cwd=head) == candidate["tree"], "wrong candidate tree")
+    incremental = cmd("git", "diff", "--cached", "--no-renames", "--name-only", project["genTree"], cwd=head).splitlines()
+    require(incremental == candidate["paths"], "unexpected directory-entry product paths")
     for source in (base, head):
         require(cmd("git", "rev-parse", ":go.mod", cwd=source) == project["goModBlob"] and
                 cmd("git", "rev-parse", ":go.sum", cwd=source) == project["goSumBlob"],
                 "the product arms do not resolve the same root module graph")
         require(checksum((source / ENGINE["FIXTURE"]).read_bytes()) == project["originalSaveFixtureSHA256"],
                 "a product arm changed the repository SaveLoad fixture")
-    require(not (base / "cmd/luxo/gen_transaction.go").exists() and
+    require((base / "cmd/luxo/gen_transaction.go").is_file() == (scope["baseRole"] == "InstallFirst") and
             (head / "cmd/luxo/gen_transaction.go").is_file(), "wrong CLI publication subjects")
     paths = cmd("git", "diff", "--cached", "--no-renames", "--name-only", project["saveTree"], cwd=head).splitlines()
     require(paths == project["genPaths"], "unexpected independent Gen paths")
-    return {"Save": base, "Gen": head}
+    return {scope["baseRole"]: base, "Gen": head}
 
 
 def compile_cli(source, role, tools, manifest):
@@ -176,11 +188,13 @@ def collect(label, roles, suite, programs, sources, disk, cpu, mount):
     return datasets
 
 
-def evaluate(suite, tools, programs, sources, disk, cpu, mount):
+def evaluate(suite, scope, tools, programs, sources, disk, cpu, mount):
     gate, decision = ENGINE["gate"], ENGINE["evaluate"]
     controls, comparison = {}, {}
-    schedules = (("AA", ("Save", "Save")), ("primary", ("Save", "Gen")),
-                 ("GG", ("Gen", "Gen")), ("confirmation", ("Save", "Gen")))
+    base_role, candidate_role = sources
+    roles = (base_role, candidate_role)
+    schedules = (("AA", (base_role, base_role)), ("primary", roles),
+                 ("GG", (candidate_role, candidate_role)), ("confirmation", roles))
     for label, roles in schedules:
         data = collect(label, roles, suite, programs, sources, disk, cpu, mount)
         comparison[label] = gate(tools, label, data)
@@ -190,7 +204,7 @@ def evaluate(suite, tools, programs, sources, disk, cpu, mount):
                                "reverse": decision(tools, label + "-reverse", reverse)}
     code = decision(tools, "exact-incremental", comparison["primary"], comparison["confirmation"])
     passed = not any(status for pair in controls.values() for status in pair.values())
-    save(OUT / "result.json", {"suite": suite, "cases": cases(suite), "strictGateExit": code,
+    save(OUT / "result.json", {"suite": suite, "comparison": scope, "cases": cases(suite), "strictGateExit": code,
                                "controls": controls, "controlsPassed": passed, "approvalApplied": False})
     return 0 if code == 0 and passed else 1
 
@@ -198,7 +212,11 @@ def evaluate(suite, tools, programs, sources, disk, cpu, mount):
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
     suite = os.environ["ATOMIC_TIMING_SUITE"]
-    require(suite in BENCHMARKS, "unknown timing suite")
+    scope_name = os.environ["ATOMIC_TIMING_COMPARISON"]
+    scope = manifest["comparisonScopes"][scope_name]
+    require(suite in BENCHMARKS and suite in scope["suites"], "wrong suite for comparison")
+    require(scope["baseRole"] == ("Save" if scope_name == "release" else "InstallFirst"),
+            "unexpected comparison role")
     go = json.loads(cmd("go", "env", "-json", *manifest["go"]))
     require(go == manifest["go"] and os.environ["GOMAXPROCS"] == "1" and not os.getenv("GOFLAGS"),
             "wrong native timing environment")
@@ -218,18 +236,19 @@ def run():
     cpu = min(os.sched_getaffinity(0))
     with TemporaryDirectory(prefix="atomic-gen-incremental-", dir=ROOT / ".tmp") as tmp, ExitStack() as resources:
         work = Path(tmp)
-        sources = checkout_layer(manifest, resources, work)
+        sources = checkout_layer(manifest, scope, resources, work)
+        baseline = sources[scope["baseRole"]]
         disk, tools = work / "measurements", work / "tools"
         disk.mkdir()
         tools.mkdir()
         mount = ENGINE["mount_identity"](disk)
         require(all(ENGINE["mount_identity"](path) == mount for path in (*sources.values(), tools, OUT)),
                 "benchmark sources, binaries and scratch must share one disk mount")
-        save(OUT / "source.json", {**manifest, "suite": suite, "workflow": revision,
+        save(OUT / "source.json", {**manifest, "suite": suite, "comparison": scope_name, "workflow": revision,
                                    "runID": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
                                    "cpuAffinity": cpu, "filesystem": mount, "uname": cmd("uname", "-a")})
-        cmd("go", "build", "-p=1", "-o", tools / "benchgate", "./scripts/benchgate", cwd=sources["Save"])
-        cmd("go", "install", ENGINE["BENCHSTAT"], cwd=sources["Save"], env={**os.environ, "GOBIN": str(tools)})
+        cmd("go", "build", "-p=1", "-o", tools / "benchgate", "./scripts/benchgate", cwd=baseline)
+        cmd("go", "install", ENGINE["BENCHSTAT"], cwd=baseline, env={**os.environ, "GOBIN": str(tools)})
         if suite == "save":
             fixture = input_bytes(manifest, SHARED / "checked-save-bench.go.txt")
             programs = {role: ENGINE["compile_benchmark"](source, role, tools, {ENGINE["FIXTURE"]: fixture})
@@ -245,9 +264,9 @@ def run():
         else:
             programs = {role: compile_cli(source, role, tools, manifest) for role, source in sources.items()}
         digests = {role: checksum(binary.read_bytes()) for role, binary in programs.items()}
-        require(len(set(digests.values())) == 2, "expected distinct Save and Gen binaries")
+        require(len(set(digests.values())) == 2, "expected distinct exact-arms benchmark binaries")
         save(OUT / "binary-sha256.json", digests)
-        code = evaluate(suite, tools, programs, sources, disk, cpu, mount)
+        code = evaluate(suite, scope_name, tools, programs, sources, disk, cpu, mount)
         require(digests == {role: checksum(binary.read_bytes()) for role, binary in programs.items()},
                 "benchmark binaries changed during measurement")
         return code
