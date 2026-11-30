@@ -163,19 +163,23 @@ def main():
     workspace = Path(os.environ["GITHUB_WORKSPACE"])
     revision = os.environ["GITHUB_SHA"]
     require(git(workspace, "rev-parse", "HEAD") == revision, "diagnostic checkout mismatch")
-    parent = "39238e3ff92e247c643d93fbfde9ea1249f5ed82"
+    parent = "fed7294e33a6f6b30d5806e5708161fd75e49548"
     header = git(workspace, "cat-file", "-p", "HEAD").split("\n\n", 1)[0].splitlines()
     require([line for line in header if line.startswith("parent ")] == [f"parent {parent}"],
-            "wrong reporter correction parent")
+            "wrong SDK gateway re-anchor parent")
     prior = git(workspace, "cat-file", "-p", parent).split("\n\n", 1)[0].splitlines()
-    require([line for line in prior if line.startswith("parent ")] == [f"parent {manifest['checkout']}"],
-            "original diagnostic is detached from the pinned checkout")
+    require([line for line in prior if line.startswith("parent ")] == ["parent 39238e3ff92e247c643d93fbfde9ea1249f5ed82"],
+            "wrong original reporter diagnostic ancestry")
     changed = git(workspace, "diff", "--name-only", "--no-renames", parent, "HEAD").splitlines()
-    require(changed == [".github/diagnostics/sdk-ws-rotation/verify.py", ".github/workflows/diagnose-sdk-ws-rotation.yml"],
-            "reporter correction changed diagnostic inputs")
+    require(changed == [".github/diagnostics/sdk-ws-rotation/manifest.json",
+                        ".github/diagnostics/sdk-ws-rotation/verify.py",
+                        ".github/workflows/diagnose-sdk-ws-rotation.yml"], "re-anchor changed diagnostic fixture inputs")
     for name, sha in manifest["goFixtureSHA256"].items():
         require(digest((inputs / name).read_bytes()) == sha, f"Go fixture digest mismatch: {name}")
 
+    runtime = manifest["gatewayRuntimeObjects"]
+    require(all(git(candidate, "rev-parse", "HEAD:" + path) == oid for path, oid in runtime.items()),
+            "unexpected current Go gateway source")
     product = manifest["product"][sdk]
     source = {
         "diagnostic": revision,
@@ -187,6 +191,7 @@ def main():
         "baseTree": manifest["baseTree"],
         "manifestSHA256": digest(manifest_path.read_bytes()),
         "sourceReplaySHA256": manifest["sourceReplaySHA256"],
+        "gatewayRuntimeObjects": runtime,
         "sdk": sdk,
         "product": product,
     }
@@ -206,6 +211,12 @@ def main():
         reports = dart_reports(evidence, names)
     else:
         reports = kotlin_reports(evidence, names[sdk])
+    if sdk != "dart":
+        link = "gateway-package-trees.tsv"
+        direct = ("pkg/lux/api", "pkg/lux/auth", "pkg/lux/luvia", "pkg/lux/rpc")
+        linked = (evidence / link).read_text(encoding="utf-8").splitlines()
+        require(linked == [f"{path}\t{runtime[path]}" for path in direct], "gateway did not link the current Go packages")
+        reports.append(link)
     save_json(evidence / "verification.json", {
         **source,
         "namedTests": names[sdk] if sdk != "dart" else {"vm": names["dart"], "node": names["dartWeb"]},
