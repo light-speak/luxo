@@ -11,8 +11,8 @@ import subprocess
 
 BASE = "df04239d0cf234fd9d0067ca141bfad056315b33"
 BASE_TREE = "71bcfafea9eea9ecbc687e1f2972fa334b236f4c"
-CANDIDATE_TREE = "b4674097c4940f1d0eafe5005294fe1c13692830"
-PATCH_SHA = "793f33c0c2e5ccbde41efab036afa4de3523426a6edb64777fe7108f79361ded"
+CANDIDATE_TREE = "eb5c35a82cc250be8490b04e7151d2975506392e"
+PATCH_SHA = "565fe326a522ebe713a55bca326723d1041361df0a544c6b9981d6c285831606"
 BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
 DRIVER = Path(__file__).resolve().parent
 SHAPES = (("row", 1), ("list", 1), ("list", 128), ("page", 128))
