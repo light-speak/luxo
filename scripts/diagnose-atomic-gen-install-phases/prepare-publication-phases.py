@@ -78,7 +78,7 @@ def prepare(root, canonical):
         text = one(raw.decode(), "import (\n", "import (\n" + IMPORT)
         text = one(text, f"\t\terr := {call}\n\t\tb.StopTimer()",
                    f'\t\tpublicationphaseprobe.Reset()\n\t\terr := {call}\n\t\tb.StopTimer()\n'
-                   '\t\tb.Logf("LUXO_PUBLICATION_PHASE %s %s", b.Name(), publicationphaseprobe.JSON())')
+                   '\t\tfmt.Fprintf(os.Stderr, "LUXO_PUBLICATION_PHASE %s %s\\n", b.Name(), publicationphaseprobe.JSON())')
         path = root / "cmd/luxo" / f"publication_phase_{suite}_test.go"
         if path.exists():
             raise ValueError(f"unexpected diagnostic file: {path}")
