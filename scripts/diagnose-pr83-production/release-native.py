@@ -9,7 +9,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = 'pr83-production'
-PARENT = '4a7cdb06328d9165bb1560fb552dcc90c2f8faa8'
+PARENT = 'e0591d9fc3b5faa01a7f616afc0b87a91b52aa4a'
 DRIVER = 'dccb1fcde360b6b0f5d06445517c7fcb0315fb9b'
 DRIVER_SHA = 'e1205213b37dbf2b8b3a95bc104f56e5100daf4959536860305398d1f4a906eb'
 CONFIG = json.loads((HERE / 'release-cases.json').read_bytes())
@@ -51,11 +51,11 @@ def load_driver():
                 'candidateTree': CANDIDATE['tree'], 'candidatePatchSHA256': CANDIDATE['patchSHA256'],
                 'candidateCompileProfileSHA256': CANDIDATE['profileSHA256'], 'priorEvidence': CONFIG['priorEvidence']}
 
-    modified = {f'.github/workflows/diagnose-{NAME}.yml'}
-    added = {str((HERE / name).relative_to(ROOT)) for name in ('release-native.py', 'release-cases.json', 'release.patch.b64')}
+    workflow = f'.github/workflows/diagnose-{NAME}.yml'
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ('release-native.py', 'release-cases.json', 'release.patch.b64')}
     driver.update(HERE=HERE, ROOT=ROOT, NAME=NAME, REF=f'refs/heads/diagnostics/{NAME}',
                   PARENT=PARENT, OUT=ROOT / '.tmp' / (NAME + '-native'), SLOTS=range(1, 7),
-                  MODIFIED=modified, ADDED=added, FILES=modified | added, CASES=CONFIG['cases'],
+                  MODIFIED=modified, ADDED=set(), FILES=modified | {workflow}, CASES=CONFIG['cases'],
                   BASE_TREE=BASE['tree'], PROFILE_SHA=BASE['profileSHA256'],
                   NETWORK=CONFIG['linkedNetwork'], MODULES=CONFIG['modules'],
                   baseline_tree=baseline_tree, baseline_binding=baseline_binding, product_tree=product_tree)

@@ -9,7 +9,7 @@
     }
   },
   "candidate": {
-    "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+    "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
     "paths": [
       "internal/benchlayout/layout_test.go",
       "internal/benchlayout/profile.go",
@@ -17,6 +17,7 @@
       "pkg/lux/api/binary_test.go",
       "pkg/lux/api/request_log_async.go",
       "pkg/lux/api/request_log_async_test.go",
+      "pkg/lux/api/router.go",
       "scripts/benchplan/inventory.go",
       "scripts/benchplan/profiles_test.go",
       "scripts/benchrun/linked_fixtures_test.go",
@@ -24,12 +25,12 @@
       "scripts/benchrun/transport_fixtures.go",
       "scripts/benchrun/transport_fixtures_test.go"
     ],
-    "patchSHA256": "38542dacea183f5906fa463d1523fac56db516eff727552a2b01245739461717",
+    "patchSHA256": "f4fa310f4107fcf967ac01141c64b23bde25be7f84ae72dc8629106291541ed9",
     "profileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36"
   },
   "cases": {
     "01": {
-      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
       "package": "pkg/lux/api",
       "profile": "api-handler-panic",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -47,10 +48,17 @@
           "TestRouterHandlerPanicRecovery",
           "TestHandlerPanicDoesNotFormatPayload"
         ]
-      }
+      },
+      "candidateTests": [
+        "TestHTTPHandlerResponseBufferOwnership",
+        "TestWSHandlerResponseBufferOwnership",
+        "TestConcurrentHandlerBufferFailureDoesNotLeakPrivateCause",
+        "TestSchemaLessJSONHandlerKeepsNullResponse",
+        "TestRouterHandlerError"
+      ]
     },
     "05": {
-      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
       "package": "pkg/lux/api",
       "profile": "api-websocket-json-envelope",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -83,7 +91,7 @@
       }
     },
     "08": {
-      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "tree": "f4914aedc3dc550988c5971ff5757cd48484a90b",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -195,6 +203,15 @@
       "attempt": 2,
       "sameArmFailureRetained": true
     },
-    "replaceFullAffectedQualification": false
+    "replaceFullAffectedQualification": false,
+    "previousGo1274ReleaseCandidate": {
+      "attempt": 1,
+      "head": "e0591d9fc3b5faa01a7f616afc0b87a91b52aa4a",
+      "run": 46410460233,
+      "tree": "ba9ce6553f8dcbbfe4e4747be7cd4890686924a4",
+      "artifact": 15375898235,
+      "digest": "sha256:f82c0b75d8a6833496ba6f9ff1b63a3eb026f3d0fa6494bb8401f14d8c7c4c56",
+      "handlerEmptyTimeRegressionRetained": true
+    }
   }
 }
