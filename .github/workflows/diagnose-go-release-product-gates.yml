@@ -1,4 +1,4 @@
-name: Qualify the PR 83 Go release candidate
+name: Qualify stream callbacks and federation framing
 
 on:
   push:
@@ -16,18 +16,43 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: pr83
-            tree: ba9ce6553f8dcbbfe4e4747be7cd4890686924a4
-            patch: 38542dacea183f5906fa463d1523fac56db516eff727552a2b01245739461717
-            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
+          - candidate: stream-callbacks
+            tree: 412081606e0686b7833e4472f7f1bd4accedcaf7
+            patch: 067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e
+            packages: ./pkg/lux/api ./pkg/lux/rpc
+            race_packages: ./pkg/lux/api ./pkg/lux/rpc
+            baseline_timeout: 6m
             regressions: >-
-              TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
-              TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
-              TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
-              TestDecodeSingleFieldMaskKeepsNestedSelection
-              TestAsyncRequestLogsAbnormalWriterPreservesFirstError
-              TestAsyncRequestLogsAbnormalWriterDrainsAndStops
-              TestAPIRequestLogProjection
+              pkg/lux/api:TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit
+              pkg/lux/api:TestConnectionSubscriptionsConcurrentCloseAndWriterExit
+              pkg/lux/api:TestPreparedStreamGoexitRejectsSubscription
+              pkg/lux/api:TestWSPreparationGoexitKeepsConnection
+              pkg/lux/api:TestInvalidStreamRegistrationPreservesExtractedIdentity
+              pkg/lux/api:TestPreparedStreamPanicRejectsSubscription
+              pkg/lux/api:TestWSStreamIdentityPanicDoesNotCloseConnection
+              pkg/lux/api:TestStreamIdentityPanicRejectsBeforePreparation
+              pkg/lux/api:TestForwardedReleasePanicIsIsolatedAtEveryExit
+              pkg/lux/api:TestInternalStreamReleaseCanReenterClose
+              pkg/lux/api:TestForwardedStreamACKAndCapacityCleanup
+              pkg/lux/api:TestWSSubscriptionACKFailureCleansRegistration
+              pkg/lux/rpc:TestStreamPreparationGoexitReturnsRPCError
+              pkg/lux/rpc:TestRPCStreamIdentityFailureRejectsBeforeACK
+              pkg/lux/rpc:TestForwardedACKFailureReleasesRealRPCSource
+            gateway_regressions: ''
+          - candidate: federation
+            tree: b4674097c4940f1d0eafe5005294fe1c13692830
+            patch: 793f33c0c2e5ccbde41efab036afa4de3523426a6edb64777fe7108f79361ded
+            packages: ./pkg/lux/luvia ./pkg/codegen
+            race_packages: ./pkg/lux/luvia
+            baseline_timeout: 75m
+            regressions: >-
+              pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
+              pkg/lux/luvia:TestPrimaryKeysRequireCompleteParent
+              pkg/lux/luvia:FuzzPrimaryKeysCompleteParent
+            gateway_regressions: >-
+              TestGeneratedGatewayExtensionFailures
+              TestGeneratedGatewayExtensionProtocol
+              TestGeneratedGatewayPrimaryKeys
     timeout-minutes: 120
     defaults:
       run:
@@ -68,7 +93,10 @@ jobs:
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
       COVERED_PACKAGES: ${{ matrix.packages }}
+      RACE_PACKAGES: ${{ matrix.race_packages }}
+      BASELINE_TIMEOUT: ${{ matrix.baseline_timeout }}
       REQUIRED_TESTS: ${{ matrix.regressions }}
+      GATEWAY_TESTS: ${{ matrix.gateway_regressions }}
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DATABASE_USER: postgres
@@ -235,23 +263,41 @@ jobs:
           set -euo pipefail
           sh scripts/setup-modules.sh .
           read -ra packages <<< "$COVERED_PACKAGES"
-          go test -json -count=1 -timeout=6m -covermode=set \
+          go test -json -count=1 -timeout="$BASELINE_TIMEOUT" -covermode=set \
             -coverprofile="$GO_QUALITY_EVIDENCE/baseline.cover" "${packages[@]}" \
             > "$GO_QUALITY_EVIDENCE/baseline-tests.jsonl"
 
       - name: Check affected packages and named regressions under race detection
         run: |
           set -euo pipefail
-          read -ra packages <<< "$COVERED_PACKAGES"
+          read -ra packages <<< "$RACE_PACKAGES"
           go test -race -json -count=1 -timeout=10m \
             -coverprofile="$GO_QUALITY_EVIDENCE/affected-race.cover" "${packages[@]}" \
             > "$GO_QUALITY_EVIDENCE/affected-race-tests.jsonl"
-          jq -r 'select(.Action == "pass" and .Test != null) | .Test' \
-            "$GO_QUALITY_EVIDENCE/affected-race-tests.jsonl" > "$GO_QUALITY_EVIDENCE/affected-race-passed.txt"
+          jq -r 'select(.Action == "pass" and .Test != null) | [.Package, .Test] | @tsv' \
+            "$GO_QUALITY_EVIDENCE/affected-race-tests.jsonl" > "$GO_QUALITY_EVIDENCE/affected-race-passed.tsv"
           read -ra tests <<< "$REQUIRED_TESTS"
-          for tc in "${tests[@]}"; do
-            grep -Fx -- "$tc" "$GO_QUALITY_EVIDENCE/affected-race-passed.txt"
+          for regression in "${tests[@]}"; do
+            package="github.com/light-speak/luxo/${regression%%:*}"
+            test_name="${regression#*:}"
+            grep -Fx -- "$package"$'\t'"$test_name" "$GO_QUALITY_EVIDENCE/affected-race-passed.tsv"
           done
+
+      - name: Run the federation primary key framing fuzz target
+        if: matrix.candidate == 'federation'
+        run: |
+          set -euo pipefail
+          seeds=$(awk -F '\t' '
+            $1 == "github.com/light-speak/luxo/pkg/lux/luvia" &&
+            $2 ~ /^FuzzPrimaryKeysCompleteParent\/seed#[0-9]+$/ { count++ }
+            END { print count + 0 }
+          ' "$GO_QUALITY_EVIDENCE/affected-race-passed.tsv")
+          test "$seeds" -eq 16
+          go test -json -count=1 -timeout=2m -run '^$' \
+            -fuzz '^FuzzPrimaryKeysCompleteParent$' -fuzztime=3s -parallel=2 ./pkg/lux/luvia \
+            > "$GO_QUALITY_EVIDENCE/federation-fuzz-tests.jsonl"
+          jq -e -s 'any(.[]; .Action == "pass" and .Package == "github.com/light-speak/luxo/pkg/lux/luvia" and .Test == "FuzzPrimaryKeysCompleteParent")' \
+            "$GO_QUALITY_EVIDENCE/federation-fuzz-tests.jsonl" >/dev/null
 
       - name: Vet
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
@@ -286,7 +332,15 @@ jobs:
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
       - name: Check generated Go interoperability fixture
-        run: go test ./tests/sdk-interop -count=1
+        run: |
+          set -euo pipefail
+          go test -json -count=1 ./tests/sdk-interop > "$GO_QUALITY_EVIDENCE/go-interop-tests.jsonl"
+          jq -r 'select(.Action == "pass" and .Package == "github.com/light-speak/luxo/tests/sdk-interop" and .Test != null) | .Test' \
+            "$GO_QUALITY_EVIDENCE/go-interop-tests.jsonl" > "$GO_QUALITY_EVIDENCE/go-interop-passed.txt"
+          read -ra tests <<< "$GATEWAY_TESTS"
+          for test_name in "${tests[@]}"; do
+            grep -Fx -- "$test_name" "$GO_QUALITY_EVIDENCE/go-interop-passed.txt"
+          done
 
       - name: Run code generator tests with coverage
         run: |
