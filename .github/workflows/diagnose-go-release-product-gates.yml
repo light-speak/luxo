@@ -1,4 +1,4 @@
-name: Qualify atomic Gen and Compose against main 6856d6f
+name: Qualify exact Gen Compose on PR216 156ba7f
 
 on:
   push:
@@ -20,8 +20,8 @@ jobs:
       matrix:
         include:
           - candidate: atomic-gen-main6856
-            tree: ca52dc46a815762158d0b0ef3fb97029a80efaf2
-            patch: 5238ca1989ade9c270f1869a3650a1d35f920185d16df26ef992ce03f6ff3865
+            tree: 6e488c56e4c1fc2789173e49d61830c93b8ec7bc
+            patch: 496f565f83418f421a16b30e1bde1711c31daeb72462c69ec3a5b32598727b8a
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -122,9 +122,9 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
-      BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
-      BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      PRODUCT_BASE: 156ba7f16d619d5df9e53d1d4210c8a61853fc82
+      BASE_TREE: 149bce135a66d5a41f4e0df62dbcc4961050f84b
+      BASE_GO_MOD: 32172e8fd78ad651f2f87157e46ae8b947195422
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
@@ -166,7 +166,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git cat-file -p HEAD | sed -n '1,/^$/s/^parent //p')" = "ad4e017d87aac29845682289190a5f6f56890fa9"
+          test "$(git cat-file -p HEAD | sed -n '1,/^$/s/^parent //p')" = "f15d6b37035bf171d0dd680cfaefc39a55c272be"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
