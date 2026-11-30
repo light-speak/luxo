@@ -1,4 +1,4 @@
-name: Qualify Linux anchored Save observation
+name: Qualify Linux Save path observation
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   anchored-save:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-save-anchored'
-    name: Anchored Save ${{ matrix.suite }}
+    name: Save observation ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
