@@ -1,6 +1,7 @@
 """Measure generated gateway disconnect with the pinned paired-close driver."""
 
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import runpy
@@ -9,9 +10,9 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "4cb0abea292ef8e4209c8ae0989a0054753b6608"
+PARENT = "4cea6cd0be5da94df70e1abf75ef55543221cefa"
 MAIN = "6113b686449ec103012cf4f026fc0696166b315f"
-MANIFEST_SHA = "c1c79562e370996d939a0d2c85ea36e338f38dbfcc2458ec7892186fb3eac5b9"
+MANIFEST_SHA = "944f652eb94c95771cce6713e20bc9a28532be66ebaf3abc757e091b7dd393d7"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -104,6 +105,12 @@ def controller():
 
     def verify_generated(archive, group, result, runtime):
         report = verify_group(archive, group, result, runtime)
+        preflight = json.loads(archive.read("namespace-preflight.json"))
+        require(preflight["passed"] is True and not preflight["rejections"]
+                and preflight["command"] == manifest["namespacePreflight"]["command"]
+                and preflight["route"] == json.loads(archive.read("route.json"))
+                and preflight["returnCode"] == 0, "missing matched-host /bin/true preflight evidence")
+        isolation["check_telemetry"](preflight["telemetry"])
         for role in ("base", "candidate"):
             require(digest(archive.read(f"{group}/generated-{role}.go.txt")) == proxy["sha256"]
                     and f"--- PASS: {proxy['generatorTest']} ".encode() in archive.read(f"{group}/generate-{role}.log"),
@@ -112,13 +119,14 @@ def controller():
                       primaryBoundary="client CloseNow through WebSocket HTTP handler return",
                       networkIsolation=isolation["verify"](lambda path: archive.read(f"{group}/{path}"),
                                                           result["processes"]),
+                      namespacePreflight=preflight,
                       scopeOnly=True)
         return report
 
-    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json")}
-    added = {str(network.relative_to(ROOT))}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=added,
-                  FILES=modified | added,
+    modified = {f".github/workflows/diagnose-{NAME}.yml",
+                *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", NETWORK))}
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(),
+                  FILES=modified,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)
     return driver

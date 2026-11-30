@@ -14,6 +14,7 @@ from types import FunctionType
 
 
 MARKER = b"luxo-network-sample "
+REJECTION = b"luxo-network-rejection "
 SETUP = """
 /usr/sbin/ip link set dev lo up
 exec /usr/bin/setpriv --reuid "$1" --regid "$2" "$3" --no-new-privs \
@@ -59,19 +60,50 @@ def tcp_counters():
     return {"timeWait": int(tcp["tw"]), **{name: int(values[name]) for name in COUNTERS}}
 
 
+def public_identity(current):
+    return {**current, "cgroup": sha256(current["cgroup"].encode()).hexdigest()}
+
+
+def identity_differences(expected, current):
+    old, new = public_identity(expected), public_identity(current)
+    fields = {key: {"expected": old[key], "observed": new[key]} for key in old
+              if key != "limits" and old[key] != new[key]}
+    for name in LIMITS:
+        if old["limits"][name] != new["limits"][name]:
+            fields["limits." + name] = {"expected": old["limits"][name], "observed": new["limits"][name]}
+    for name, effective in (("uid", os.geteuid()), ("gid", os.getegid())):
+        if effective != current[name]:
+            fields["effective_" + name] = {"expected": current[name], "observed": effective}
+        if current[name] <= 0:
+            fields["unprivileged_" + name] = {"expected": "positive", "observed": current[name]}
+    return fields
+
+
+def checked_detail(condition, phase, message, fields):
+    if not condition:
+        sys.stderr.buffer.write(REJECTION + json.dumps({"phase": phase, "differences": fields},
+                                                       sort_keys=True).encode() + b"\n")
+        raise RuntimeError(message)
+
+
 def execute():
     payload = json.load(sys.stdin)
     current = identity()
     net = namespace()
-    require(current == payload["identity"] and current["uid"] > 0 and current["gid"] > 0
-            and os.geteuid() == current["uid"] and os.getegid() == current["gid"],
-            "network namespace changed the benchmark user, CPU or process limits")
-    require(net != payload["namespace"] and socket.if_nameindex() == [(1, "lo")],
-            "expected a fresh loopback-only network namespace")
+    if not (current == payload["identity"] and current["uid"] > 0 and current["gid"] > 0
+            and os.geteuid() == current["uid"] and os.getegid() == current["gid"]):
+        checked_detail(False, "identity", "network namespace changed the benchmark user, CPU or process limits",
+                       identity_differences(payload["identity"], current))
+    interfaces = socket.if_nameindex()
+    checked_detail(net != payload["namespace"] and interfaces == [(1, "lo")], "namespace",
+                   "expected a fresh loopback-only network namespace",
+                   {"parentNamespace": payload["namespace"], "observedNamespace": net, "interfaces": interfaces})
     settings = tcp_settings()
-    require(settings == payload["settings"], f"isolated TCP settings differ from the parent kernel: {settings}")
+    checked_detail(settings == payload["settings"], "tcp-settings", "isolated TCP settings differ from the parent kernel",
+                   {key: {"expected": payload["settings"][key], "observed": observed}
+                    for key, observed in settings.items() if observed != payload["settings"][key]})
     start = tcp_counters()
-    require(not any(start.values()), "new network namespace contains prior TCP TIME_WAIT state")
+    checked_detail(not any(start.values()), "tcp-start", "new network namespace contains prior TCP TIME_WAIT state", start)
     measured = subprocess.run(payload["command"], cwd=payload["cwd"], env=payload["environment"],
                               check=False, stdin=subprocess.DEVNULL)
     result = measured.returncode if measured.returncode >= 0 else 128 - measured.returncode
@@ -95,9 +127,7 @@ def check_telemetry(row):
     return peak_upper_bound
 
 
-def wrap(sample, base, candidate, evidence):
-    require(sample.__code__.co_names == ("call",) and not sample.__code__.co_freevars,
-            "pinned benchmark command has a new dependency")
+def launcher():
     parent = identity()
     parent_net, settings = namespace(), tcp_settings()
     # A negative count identifies the shared initial TCP hash table in the child.
@@ -106,11 +136,61 @@ def wrap(sample, base, candidate, evidence):
     groups = "--groups=" + ",".join(str(group) for group in parent["groups"]) if parent["groups"] else "--clear-groups"
     command = ["/usr/bin/sudo", "-n", "/usr/bin/unshare", "--net", "--", "/bin/sh", "-eu", "-c", SETUP,
                "luxo-loopback", str(parent["uid"]), str(parent["gid"]), groups, str(Path(__file__).resolve())]
+    return command, {"identity": parent, "namespace": parent_net, "settings": settings}
+
+
+def request_context(context, argv, cwd):
+    return {**context, "environment": dict(os.environ), "cwd": os.fspath(cwd),
+            "command": [os.fspath(arg) for arg in argv]}
+
+
+def preflight(output):
+    route = json.loads((output / "route.json").read_bytes())
+    require(route["groups"] == ["close"], "wrong matched-host preflight route")
+    report = {"route": route, "command": ["/bin/true"], "passed": False, "rejections": []}
+    try:
+        command, original = launcher()
+        request = request_context(original, report["command"], output)
+        completed = subprocess.run(command, input=json.dumps(request).encode(), capture_output=True,
+                                   check=False, timeout=30)
+        report["returnCode"] = completed.returncode
+        telemetry = []
+        for line in completed.stderr.splitlines(keepends=True):
+            if line.startswith(MARKER):
+                telemetry.append(json.loads(line[len(MARKER):]))
+            elif line.startswith(REJECTION):
+                report["rejections"].append(json.loads(line[len(REJECTION):]))
+            else:
+                sys.stderr.buffer.write(line)
+        for rejection in report["rejections"]:
+            print("Namespace preflight differences:", json.dumps(rejection, sort_keys=True), file=sys.stderr)
+        require(completed.returncode == 0 and not completed.stdout and len(telemetry) == 1 and not report["rejections"],
+                "matched-host /bin/true namespace preflight rejected")
+        row, = telemetry
+        require(row["identity"] == original["identity"] and row["settings"] == original["settings"]
+                and row["parentNamespace"] == original["namespace"] and row["returnCode"] == 0,
+                "namespace preflight telemetry does not match the original process")
+        check_telemetry(row)
+        report["telemetry"] = {**row, "identity": public_identity(row["identity"])}
+        report["passed"] = True
+    except (RuntimeError, OSError, subprocess.SubprocessError, KeyError, ValueError) as error:
+        report["error"] = str(error)
+        failure = {"error": report["error"], "stage": "namespace-preflight", "rejections": report["rejections"]}
+        (output / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
+        raise
+    finally:
+        (output / "namespace-preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+
+
+def wrap(sample, base, candidate, evidence):
+    require(sample.__code__.co_names == ("call",) and not sample.__code__.co_freevars,
+            "pinned benchmark command has a new dependency")
+    command, initial = launcher()
+    parent, parent_net, settings = (initial[key] for key in ("identity", "namespace", "settings"))
     roles = {base / "pkg/lux/api": "A", candidate / "pkg/lux/api": "H"}
 
     def in_fresh_namespace(*args, cwd):
-        request = {"identity": parent, "namespace": parent_net, "settings": settings, "environment": dict(os.environ),
-                   "cwd": os.fspath(cwd), "command": [os.fspath(arg) for arg in args]}
+        request = request_context(initial, args, cwd)
         run = subprocess.run(command, input=json.dumps(request).encode(), capture_output=True, check=False, timeout=190)
         telemetry = []
         for line in run.stderr.splitlines(keepends=True):
@@ -167,4 +247,8 @@ def verify(read, processes):
 
 
 if __name__ == "__main__":
-    sys.exit(execute())
+    if sys.argv[1:] == ["--preflight"]:
+        preflight(Path(__file__).resolve().parents[2] / ".tmp/stream-generated-close-witness-native")
+    else:
+        require(not sys.argv[1:], "unknown namespace sampler command")
+        sys.exit(execute())

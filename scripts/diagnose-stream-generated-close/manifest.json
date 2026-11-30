@@ -196,5 +196,50 @@
     "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4",
     "generatorTest": "TestWriteDiagnosticGatewayProxy"
   },
-  "networkSamplerSHA256": "b322d91752f5836b5100f61b8ad92cad6cee77997ecd3da816ca4a8c1cb355ed"
+  "networkSamplerSHA256": "9e194d898199eae153cbc25b949fe97bae3a43295f730afd043489eece750b87",
+  "namespacePreflight": {
+    "command": [
+      "/bin/true"
+    ],
+    "beforeGoSetup": true,
+    "oldFailure": {
+      "run": 46458011110,
+      "attempt": 1,
+      "head": "4cea6cd0be5da94df70e1abf75ef55543221cefa",
+      "selectedArtifacts": [
+        {
+          "id": 15396469524,
+          "name": "stream-generated-close-witness-summary-46458011110-1",
+          "digest": "sha256:ef3d1d1016fc328700901f2ccc9ca4b1675a0928e6514c43126d1db21e2a670d",
+          "size_in_bytes": 3694,
+          "workflow_run": {
+            "id": 46458011110,
+            "repository_id": 1199679598,
+            "head_repository_id": 1199679598,
+            "head_branch": "diagnostics/stream-generated-close-witness",
+            "head_sha": "4cea6cd0be5da94df70e1abf75ef55543221cefa"
+          }
+        },
+        {
+          "id": 15395779717,
+          "name": "stream-generated-close-witness-46458011110-1-6",
+          "digest": "sha256:a6a68fb6f17a8dc9d58601cbfd0972cf54620817a9eabfacf190a4b376348a03",
+          "size_in_bytes": 283514,
+          "workflow_run": {
+            "id": 46458011110,
+            "repository_id": 1199679598,
+            "head_repository_id": 1199679598,
+            "head_branch": "diagnostics/stream-generated-close-witness",
+            "head_sha": "4cea6cd0be5da94df70e1abf75ef55543221cefa"
+          }
+        }
+      ],
+      "selectedJobLogsSHA256": {
+        "141986199106": "5ed5a83ba8dd8a4ada86ea633e358022cfd1f7c59c4eace8beb21b20cd770a63",
+        "141992138720": "cfb1fd23097386fa2256e5d7fc469fb7b3ba686b8d05e271c40310925ed258a7"
+      }
+    },
+    "preservesExistingBenchmarkGuards": true,
+    "releaseAcceptance": false
+  }
 }

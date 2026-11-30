@@ -41,6 +41,9 @@ jobs:
         id: route
         run: python3 -I -B scripts/diagnose-stream-generated-close/run.py --probe
       - if: steps.route.outputs.matched == 'true'
+        name: Check the matched runner namespace before setting up Go
+        run: python3 -I -B scripts/diagnose-stream-generated-close/network_sample.py --preflight
+      - if: steps.route.outputs.matched == 'true'
         name: Fetch the exact stream benchmark baseline
         run: git fetch --depth=1 --no-tags origin 6113b686449ec103012cf4f026fc0696166b315f
       - if: steps.route.outputs.matched == 'true'
