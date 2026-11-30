@@ -21,7 +21,7 @@ need, git, run, digest, save = (base[key] for key in ('need','git','run','digest
 ROOT = base['ROOT']
 WORK = ROOT/'.tmp/pr205-base64-array'
 OUT = WORK/'evidence'
-PARENT = 'e48a820a79655f5d93eb46e5e3eaf76846a3d984'
+PARENT = 'e288d354fa7e55f42c3807d3107a396c70990ee7'
 F_TREE = '701a8d290f67e9e5ad44d888745f050b5fb30d3d'
 PATCH = '318847fad57f11b305207d51077e82ff7ed7dfa599e9a25971b087ac20fec769'
 SOURCE = {'A': base['SOURCE']['A'],
@@ -201,14 +201,32 @@ def implementation(read):
     return {'hot':result,'graphSHA256':digest(graphs[0][0]),'linkedModulesSHA256':digest(b'\n'.join(modules[0]))}
 
 
-def execute(binding):
-    attach_head()
+def verified_compiler():
     go = shutil.which('go')
     need(go is not None and not os.environ.get('GOMAXPROCS'),'wrong native Go environment')
     compiler = json.loads(run(go,'env','-json',*TOOLS,'GOGCCFLAGS'))
     need(all(compiler[k]==v for k,v in TOOLS.items()),'wrong native compiler')
     save(OUT/'compiler.json',{'env':compiler,'goSHA256':sha256(Path(go).read_bytes()).hexdigest(),
                               'image':os.environ.get('ImageVersion'),'ccVersion':run(compiler['CC'],'--version').decode()})
+    return go
+
+
+def execute_correctness():
+    binding = event()
+    attach_head()
+    go = verified_compiler()
+    with TemporaryDirectory(prefix='correctness-',dir=WORK) as temp:
+        work = Path(temp)
+        bind_source(work/'inputs.index')
+        correctness(go,base['materialize'](work),work)
+    save(OUT/'correctness-source.json',{'event':binding,'sources':SOURCE,'patchSHA256':PATCH,
+                                        'artifactsVerified':verified_correctness(lambda name:(OUT/name).read_bytes()),
+                                        'scratchRemoved':True,'benchmarkSamples':0})
+
+
+def execute(binding):
+    attach_head()
+    go = verified_compiler()
     save(OUT/'original-15.json',authenticate_official())
     with TemporaryDirectory(prefix='base64-',dir=WORK) as temp:
         work = Path(temp)
@@ -305,9 +323,12 @@ def main():
     if mode==['--summarize']:
         summarize()
         return
+    OUT.mkdir(parents=True,exist_ok=True)
+    if mode==['--correctness']:
+        execute_correctness()
+        return
     need(mode in ([],['--probe']),'unknown diagnostic mode')
     binding=base['route']()
-    OUT.mkdir(parents=True,exist_ok=True)
     if mode:
         save(OUT/'route.json',binding)
         with Path(os.environ['GITHUB_OUTPUT']).open('a') as out:

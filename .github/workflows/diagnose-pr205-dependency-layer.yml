@@ -9,6 +9,42 @@ permissions:
   contents: read
 
 jobs:
+  correctness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-dependency-layer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      CGO_ENABLED: '1'
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      GOFLAGS: ''
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: d8c2fe595f5f9d1d8ab8650473205cdffae59e1e
+          path: .tmp/pr205-base64-array/head-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify Go behavior, race, generation, fuzz, and vet
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/base64-array.py --correctness
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr205-base64-array-correctness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-base64-array/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
   witness:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-dependency-layer'
     runs-on: ubuntu-24.04
@@ -30,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 9
+          fetch-depth: 10
           persist-credentials: false
       - name: Match the exact EPYC 7763 runner
         id: route
@@ -83,7 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 9
+          fetch-depth: 10
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
