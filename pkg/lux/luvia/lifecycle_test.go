@@ -22,7 +22,7 @@ func TestWaitForShutdownWaitsForSignal(t *testing.T) {
 		gw := &Gateway{server: &http.Server{}}
 		gw.server.RegisterOnShutdown(func() { serveErr <- http.ErrServerClosed })
 		done := make(chan error, 1)
-		go func() { done <- gw.waitForShutdown(quit, serveErr, time.Second) }()
+		go func() { done <- gw.waitForShutdown(quit, serveErr, time.Second, nil) }()
 		synctest.Wait()
 		assertShutdownPending(t, done)
 		quit <- syscall.SIGTERM
@@ -38,7 +38,7 @@ func TestWaitForShutdownServerExit(t *testing.T) {
 		t.Run(result.Error(), func(t *testing.T) {
 			serveErr := make(chan error, 1)
 			serveErr <- result
-			err := New().waitForShutdown(nil, serveErr, time.Second)
+			err := New().waitForShutdown(nil, serveErr, time.Second, nil)
 			if result == http.ErrServerClosed {
 				if err != nil {
 					t.Fatal(err)
@@ -58,7 +58,7 @@ func TestWaitForShutdownServerFailureAfterSignal(t *testing.T) {
 		serveErr := make(chan error, 1)
 		gw := &Gateway{server: &http.Server{}}
 		gw.server.RegisterOnShutdown(func() { serveErr <- want })
-		if err := gw.waitForShutdown(quit, serveErr, time.Second); !errors.Is(err, want) {
+		if err := gw.waitForShutdown(quit, serveErr, time.Second, nil); !errors.Is(err, want) {
 			t.Fatalf("waitForShutdown = %v, want %v", err, want)
 		}
 	})
@@ -69,7 +69,7 @@ func TestWaitForShutdownDrainsActiveRequest(t *testing.T) {
 		gw, serveErr, release, response := blockedRequestGateway(t)
 		quit := make(chan os.Signal, 1)
 		done := make(chan error, 1)
-		go func() { done <- gw.waitForShutdown(quit, serveErr, time.Minute) }()
+		go func() { done <- gw.waitForShutdown(quit, serveErr, time.Minute, nil) }()
 		quit <- syscall.SIGTERM
 		synctest.Wait()
 		assertShutdownPending(t, done)
@@ -89,7 +89,7 @@ func TestWaitForShutdownHonorsTimeout(t *testing.T) {
 		quit := make(chan os.Signal, 1)
 		quit <- syscall.SIGINT
 		start := time.Now()
-		err := gw.waitForShutdown(quit, serveErr, 7*time.Second)
+		err := gw.waitForShutdown(quit, serveErr, 7*time.Second, nil)
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 7*time.Second {
 			t.Fatalf("shutdown error = %v, elapsed = %s", err, time.Since(start))
 		}

@@ -481,6 +481,16 @@ AppendJSON 成功必须返回合法 JSON，失败保留原始 dst 前缀并返�
 #### NATS 任务重试与死信
 
 `queue.NATSQueue` 使用 JetStream，不等同于非持久化的 Core NATS 事件广播。
+
+网关的每次就绪检查结果最多复用一秒。
+
+生成的应用、模块和流式网关通过 `/ready` 用现有凭据检查 NATS 连接。使用 NATS
+队列时，设置 `LUXO_NATS_JETSTREAM_READINESS=true` 可要求只读的 JetStream
+账户查询成功。只有允许发布 `$JS.API.INFO` 并接收回复的凭据才应启用该配置。
+队列默认探针检查 broker 连接。生成的 Compose 会为其自带的 broker 启用严格检查。
+Helm 使用外部 broker 时，请确认队列账户有上述权限，再显式启用
+`nats.jetStreamReadiness`。`/health` 检测进程存活。
+
 `MaxRetries` 限制业务处理的投递次数；耗尽后只尝试转存到 `<queue>.dlq`，
 不会因为转存失败或 worker 重启而重新执行业务 handler。转存的创建/发布失败
 不 ACK 原消息，按 `RetryDelay` 指数退避、最多间隔一分钟继续尝试；只有

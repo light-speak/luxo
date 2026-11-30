@@ -21,6 +21,8 @@ type jsClient interface {
 	// Publish publishes a message to a subject.
 	Publish(ctx context.Context, subject string, payload []byte) error
 	Flush(time.Duration) error
+	FlushWithContext(context.Context) error
+	AccountInfo(context.Context) error
 }
 
 // jsStream abstracts the stream-level operations needed for Subscribe.
@@ -62,6 +64,15 @@ func (r *realJSClient) Publish(ctx context.Context, subject string, payload []by
 
 func (r *realJSClient) Flush(timeout time.Duration) error {
 	return r.js.Conn().FlushTimeout(timeout)
+}
+
+func (r *realJSClient) FlushWithContext(ctx context.Context) error {
+	return r.js.Conn().FlushWithContext(ctx)
+}
+
+func (r *realJSClient) AccountInfo(ctx context.Context) error {
+	_, err := r.js.AccountInfo(ctx)
+	return err
 }
 
 // realJSStream wraps jetstream.Stream to satisfy jsStream.
@@ -230,6 +241,46 @@ func (n *NATSQueue) getOrCreateStream(ctx context.Context, queue string) (jsStre
 	n.streams[queue] = true
 	n.mu.Unlock()
 	return stream, nil
+}
+
+// ReadinessProbe selects a queue check once, before serving. Transport mode
+// uses the queue's existing permissions. JetStream mode also needs AccountInfo.
+func (n *NATSQueue) ReadinessProbe(jetStream string) (func(context.Context) error, error) {
+	switch jetStream {
+	case "false":
+		return n.CheckTransportReady, nil
+	case "true":
+		return n.CheckJetStreamReady, nil
+	default:
+		return nil, fmt.Errorf("JetStream readiness must be true or false")
+	}
+}
+
+// CheckTransportReady verifies that the NATS broker acknowledges the queue's
+// connection. It requires only Core NATS and does not inspect the account.
+func (n *NATSQueue) CheckTransportReady(ctx context.Context) error {
+	return n.checkReady(ctx, n.js.FlushWithContext)
+}
+
+// CheckJetStreamReady queries the account's JetStream service read-only.
+// The account must allow the JetStream account-info request and its reply.
+func (n *NATSQueue) CheckJetStreamReady(ctx context.Context) error {
+	return n.checkReady(ctx, n.js.AccountInfo)
+}
+
+func (n *NATSQueue) checkReady(ctx context.Context, probe func(context.Context) error) error {
+	n.mu.Lock()
+	closed := n.closed
+	n.mu.Unlock()
+	if closed {
+		return fmt.Errorf("queue: closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return probe(ctx)
 }
 
 // Publish sends a task to the named queue via JetStream.

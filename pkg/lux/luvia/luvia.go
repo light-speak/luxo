@@ -83,14 +83,25 @@ func (g *Gateway) SetRuntimeDependencyStatsProvider(provider lux.RuntimeDependen
 // If APP_TLS_CERT and APP_TLS_KEY are set, uses HTTP/2 with TLS.
 // Handles SIGTERM/SIGINT for graceful shutdown — drains active connections.
 func (g *Gateway) Serve(version string) error {
+	return g.serveWithSignals(version, nil)
+}
+
+// ServeWithReadiness starts the gateway with a GET /ready endpoint. Each check
+// must honor context cancellation and report an error for an unavailable
+// dependency. Nil checks are ignored. Without checks, /ready tracks shutdown.
+func (g *Gateway) ServeWithReadiness(version string, checks ...func(context.Context) error) error {
+	return g.serveWithSignals(version, newReadiness(checks))
+}
+
+func (g *Gateway) serveWithSignals(version string, readiness readinessLifecycle) error {
 	// Register before startup so signals received while initializing are retained.
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(quit)
-	return g.serve(version, quit)
+	return g.serve(version, quit, readiness)
 }
 
-func (g *Gateway) serve(version string, quit <-chan os.Signal) (serveResult error) {
+func (g *Gateway) serve(version string, quit <-chan os.Signal, readiness readinessLifecycle) (serveResult error) {
 	// Logs are best-effort diagnostics, but drain failures remain visible to the
 	// process owner. This also releases the worker when startup fails.
 	defer func() {
@@ -100,6 +111,9 @@ func (g *Gateway) serve(version string, quit <-chan os.Signal) (serveResult erro
 			serveResult = errors.Join(serveResult, fmt.Errorf("request log shutdown: %w", err))
 		}
 	}()
+	if readiness != nil {
+		defer readiness.stop()
+	}
 	shutdownTimeout, err := positiveDurationEnv("GRACEFUL_TIMEOUT", 30*time.Second)
 	if err != nil {
 		return err
@@ -118,7 +132,7 @@ func (g *Gateway) serve(version string, quit <-chan os.Signal) (serveResult erro
 			return err
 		}
 	}
-	mux, port, err := g.buildMux(version)
+	mux, port, err := g.buildMux(version, readiness)
 	if err != nil {
 		return err
 	}
@@ -151,7 +165,7 @@ func (g *Gateway) serve(version string, quit <-chan os.Signal) (serveResult erro
 	}
 
 	g.server = server
-	return g.waitForShutdown(quit, serveErr, shutdownTimeout)
+	return g.waitForShutdown(quit, serveErr, shutdownTimeout, readiness)
 }
 
 func validateDeploymentMode() error {
@@ -263,7 +277,7 @@ func positiveDurationEnv(name string, fallback time.Duration) (time.Duration, er
 }
 
 // waitForShutdown blocks until SIGTERM, SIGINT, or a server failure, then gracefully shuts down.
-func (g *Gateway) waitForShutdown(quit <-chan os.Signal, serveErr <-chan error, timeout time.Duration) error {
+func (g *Gateway) waitForShutdown(quit <-chan os.Signal, serveErr <-chan error, timeout time.Duration, readiness readinessLifecycle) error {
 	var sig os.Signal
 	select {
 	case err := <-serveErr:
@@ -272,6 +286,9 @@ func (g *Gateway) waitForShutdown(quit <-chan os.Signal, serveErr <-chan error, 
 		}
 		return fmt.Errorf("serve: %w", err)
 	case sig = <-quit:
+		if readiness != nil {
+			readiness.stop()
+		}
 	}
 	fmt.Printf("\n  Received %s, shutting down...\n", sig)
 
@@ -290,7 +307,7 @@ func (g *Gateway) waitForShutdown(quit <-chan os.Signal, serveErr <-chan error, 
 
 // buildMux creates the HTTP mux with all routes and middleware.
 // Returns the mux and the port string. Extracted for testability.
-func (g *Gateway) buildMux(version string) (*http.ServeMux, string, error) {
+func (g *Gateway) buildMux(version string, readiness http.Handler) (*http.ServeMux, string, error) {
 	policy, err := configureWebSocketOrigins(g.Router, envOr("CORS_ORIGIN", "*"))
 	if err != nil {
 		return nil, "", fmt.Errorf("CORS_ORIGIN: %w", err)
@@ -313,6 +330,9 @@ func (g *Gateway) buildMux(version string) (*http.ServeMux, string, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handleHealth)
+	if readiness != nil {
+		mux.Handle("GET /ready", readiness)
+	}
 
 	// i18n — load translations (non-fatal if missing)
 	translator := i18n.New(envOr("APP_LOCALE", "en"))

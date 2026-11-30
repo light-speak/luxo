@@ -15,7 +15,7 @@ import (
 	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
-func TestCompactFixturesMatchNativeProjectionsInBothArms(t *testing.T) {
+func TestCompactFixturesMatchBoundProjectionsInBothArms(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -29,11 +29,20 @@ func TestCompactFixturesMatchNativeProjectionsInBothArms(t *testing.T) {
 			"request_value_test.go":            "5e977cca9dd55aff5c1c5a02a6a862c5b6c8ac21d275dd055c23cd893394f769",
 			"request_legacy_reference_test.go": "7b9c4f7403501466b38d166e0c52b986c214a0c6e1ee3b26c6efe7a49d6251e5",
 		}},
+		{"pkg/lux/api", "api-static-param-slot", map[string]string{
+			"request_value_bench_test.go":     "21c8c795c292baf7ef5447f4db33fb9d2df71e0732e7256b13b8560a29463320",
+			"request_value_reference_test.go": "4ef82704e6ff1bc55e7ceae464a6ba91ab7af2c238dcb6ca9e670fac1475a027",
+		}},
 		{"pkg/lux/rpc", "rpc-frame-reuse", map[string]string{
 			"frame_prepared_bench_test.go": "c7407c7b91bd9a0f352f7059b64df3a97274f4904563c12f7fde6a3e9a683ad5",
 		}},
 		{"pkg/lux/pg", "pg-duration-write-reject", map[string]string{
 			"duration_bind_bench_test.go": "549c6791300094dbf71c0c220bbd6a1bd86b6d0c1e7c7b7da97b90506ae2b322",
+		}},
+		{"pkg/lux/api", "api-websocket-json-envelope", map[string]string{
+			"request_text_bench_test.go":        "599f41f20e340eb36a0f4809eb5dcce31bcd802cc2567a6946a819c9cac85852",
+			"request_unicode_bench_test.go":     "97df96fc9a10dc2b587318378e4fdd2d64c2718caa3648e0199eeb82a1af4cf8",
+			"request_unicode_reference_test.go": "2509aea04aec808f1dde1fd7cc36b514d1dce939753ecb0f532d173acca8cb72",
 		}},
 		{"pkg/lux/api", "api-stream-source-release", map[string]string{
 			"stream_prepare_bench_test.go": "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62",
@@ -92,7 +101,7 @@ func verifyCompactFixtureOverlay(t *testing.T, root, pkg, profile string, fixtur
 		}
 		got := fmt.Sprintf("%x", sha256.Sum256(rendered))
 		if got != witness || !strings.Contains(performanceProfile, name+"="+witness) {
-			t.Fatalf("fixture %s differs from its bound native witness: %s", name, got)
+			t.Fatalf("fixture %s differs from its bound projection: %s", name, got)
 		}
 		delete(data.Replace, path)
 	}
@@ -145,11 +154,18 @@ func TestProjectCompactBenchmarkRejectsMalformedFixture(t *testing.T) {
 }
 
 func TestCompactFixtureRejectsChangedFrozenPrevious(t *testing.T) {
-	root := newBenchmarkRunTree(t)
-	writeBenchmarkRunFixture(t, root, "pkg/lux/api/request_legacy_reference_test.go", "package api")
-	_, cleanup, err := compileOverlay(root, "pkg/lux/api", false, "api-static-value-params")
-	if cleanup != nil || err == nil || !strings.Contains(err.Error(), "verified source") {
-		t.Fatalf("changed frozen previous reader accepted: %v", err)
+	for _, tc := range []struct{ profile, file string }{
+		{"api-static-value-params", "request_legacy_reference_test.go"},
+		{"api-static-param-slot", "request_value_reference_test.go"},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			root := newBenchmarkRunTree(t)
+			writeBenchmarkRunFixture(t, root, filepath.Join(benchlayout.APIPackage, tc.file), "package api")
+			_, cleanup, err := compileOverlay(root, benchlayout.APIPackage, false, tc.profile)
+			if cleanup != nil || err == nil || !strings.Contains(err.Error(), "verified source") {
+				t.Fatalf("changed frozen previous fixture accepted: %v", err)
+			}
+		})
 	}
 }
 

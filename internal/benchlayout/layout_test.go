@@ -193,6 +193,9 @@ func TestAPIAndLuviaProfilesPreserveTheirOtherReaders(t *testing.T) {
 		{APIPackage, "BenchmarkStreamPreparation", APINonIdentityProfile},
 		{RPCPackage, "BenchmarkStreamSourceReleaseRecovery", DefaultProfile},
 		{APIPackage, "BenchmarkStreamAPIClassification/binary-2", APINonIdentityProfile},
+		{APIPackage, "BenchmarkWSJSONEnvelopeUnicode/ascii1024/before-2", "api-websocket-json-envelope"},
+		{APIPackage, "BenchmarkWSJSONEnvelopeUnicode/subscribe/strict-2", "api-websocket-json-envelope"},
+		{APIPackage, "BenchmarkJSONRequestUnicode/ascii1024/before-2", APINonIdentityProfile},
 		{APIPackage, "BenchmarkWSJSONSubscriptionMetadata", APINonIdentityProfile},
 		{RPCPackage, "BenchmarkJSONListMetadata", DefaultProfile},
 		{RPCPackage, "BenchmarkResponseOriginRun", DefaultProfile},
@@ -265,6 +268,7 @@ func TestAPIAndLuviaProfilesPreserveTheirOtherReaders(t *testing.T) {
 		{APINonIdentityProfile, "."},
 		{APILocalRouteExportProfile, "^BenchmarkLocalRouteExport$"},
 		{"api-static-value-params", "^BenchmarkStaticValueParams$"},
+		{"api-static-param-slot", "^BenchmarkStaticParamSlot$"},
 		{APICanonicalJSONProfile, "^BenchmarkCanonicalJSON(Structured|Typed|Bytes|Float|Value|Integer)$"},
 		{APIBinaryParamLookupProfile, "^BenchmarkBinaryParamLookup$"},
 		{APIRequestLogProfile, "^BenchmarkRequestLogBoundary$|^BenchmarkRequestLogDelivered$"},
@@ -276,6 +280,7 @@ func TestAPIAndLuviaProfilesPreserveTheirOtherReaders(t *testing.T) {
 		{"api-json-quote-candidate", "^BenchmarkJSONQuoteCandidate$"},
 		{"api-json-list-metadata", "^BenchmarkJSONListMetadata$"},
 		{"api-stream-source-release", "^BenchmarkStreamSourceReleaseRecovery$"},
+		{"api-websocket-json-envelope", "^BenchmarkWSJSONEnvelopeUnicode$"},
 	}
 	if !reflect.DeepEqual(apiProfiles, wantAPI) || ValidPerformanceProfile(RPCPackage, APIBinaryParamLookupProfile) ||
 		ValidPerformanceProfile(RPCPackage, APIRequestLogProfile) {
@@ -396,7 +401,11 @@ func TestReadinessBenchmarkProfileIsolation(t *testing.T) {
 func TestIntelBenchmarkProfilesKeepRootsAndPackagesIndependent(t *testing.T) {
 	for _, tc := range []struct{ pkg, name, want string }{
 		{"pkg/lux/api", "BenchmarkStaticValueParams/Bytes/JSON/previous-2", "api-static-value-params"},
-		{"pkg/lux/api", "BenchmarkStaticParamSlot/static-2", APINonIdentityProfile},
+		{"pkg/lux/api", "BenchmarkStaticParamSlot", "api-static-param-slot"},
+		{"pkg/lux/api", "BenchmarkStaticParamSlot/static-2", "api-static-param-slot"},
+		{"pkg/lux/api", "BenchmarkStaticParamSlot/previous-2", "api-static-param-slot"},
+		{"pkg/lux/api", "BenchmarkStaticParamSlotSibling-2", APINonIdentityProfile},
+		{"pkg/lux/rpc", "BenchmarkStaticParamSlot/static-2", DefaultProfile},
 		{"pkg/lux/api", "BenchmarkHandlerResponseBufferSibling-2", APINonIdentityProfile},
 		{"pkg/lux/rpc", "BenchmarkHandlerResponseBuffer/Int-2", DefaultProfile},
 		{"pkg/lux/api", "BenchmarkIdentitySubjectVisibility/value/reference-2", APIIdentityConditionProfile},

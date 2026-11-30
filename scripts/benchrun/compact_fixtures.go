@@ -22,6 +22,10 @@ const (
 	staticLegacyFixtureName    = "request_legacy_reference_test.go"
 	staticLegacyFixtureSHA     = "7b9c4f7403501466b38d166e0c52b986c214a0c6e1ee3b26c6efe7a49d6251e5"
 
+	staticParamSlotProjectionSHA = "21c8c795c292baf7ef5447f4db33fb9d2df71e0732e7256b13b8560a29463320"
+	staticParamSlotReferenceName = "request_value_reference_test.go"
+	staticParamSlotReferenceSHA  = "4ef82704e6ff1bc55e7ceae464a6ba91ab7af2c238dcb6ca9e670fac1475a027"
+
 	rpcFrameReuseProjectionSHA = "c7407c7b91bd9a0f352f7059b64df3a97274f4904563c12f7fde6a3e9a683ad5"
 
 	pgDurationFixtureName   = "duration_bind_bench_test.go"
@@ -44,6 +48,16 @@ const (
 	apiStreamSourceReleaseSourceSHA     = "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c"
 	apiStreamSourceReleaseProjectionSHA = "cee24dfcfa86a19886246a63abe792d49a781778e0808002f0354d804911eb62"
 
+	apiWSEnvelopeTextFixture            = "request_text_bench_test.go"
+	apiWSEnvelopeTextSourceSHA          = "2ed059dc8ac149f4666b7e5a9323b258b360c69d1bec266554bd56706c3c62cd"
+	apiWSEnvelopeTextProjectionSHA      = "599f41f20e340eb36a0f4809eb5dcce31bcd802cc2567a6946a819c9cac85852"
+	apiWSEnvelopeBenchmarkFixture       = "request_unicode_bench_test.go"
+	apiWSEnvelopeBenchmarkSourceSHA     = "19e7c0283fa89c679533f893b688eaacb345fd9bf01409017b15753759f7ddc4"
+	apiWSEnvelopeBenchmarkProjectionSHA = "97df96fc9a10dc2b587318378e4fdd2d64c2718caa3648e0199eeb82a1af4cf8"
+	apiWSEnvelopeReferenceFixture       = "request_unicode_reference_test.go"
+	apiWSEnvelopeReferenceSourceSHA     = "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb"
+	apiWSEnvelopeReferenceProjectionSHA = "2509aea04aec808f1dde1fd7cc36b514d1dce939753ecb0f532d173acca8cb72"
+
 	semanticIdentityFieldLookupFilename      = "analyzer_bench_test.go"
 	semanticIdentityFieldLookupSourceSHA     = "ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51"
 	semanticIdentityFieldLookupProjectionSHA = "3296dba49d96e77441508efa15c0bf81a40ccfbb00ab956626ff1187f1e2b032"
@@ -52,6 +66,9 @@ const (
 		staticValueFixtureName + "=" + staticValueProjectionSHA + " " + staticValueSourceSHA + " " +
 		staticRequestFixtureName + "=" + staticRequestProjectionSHA + " " + staticRequestSourceSHA + " " +
 		staticLegacyFixtureName + "=" + staticLegacyFixtureSHA +
+		"\n" + benchlayout.APIStaticParamSlotProfile + "-overlay-v1 " +
+		staticValueFixtureName + "=" + staticParamSlotProjectionSHA + " " + staticValueSourceSHA + " " +
+		staticParamSlotReferenceName + "=" + staticParamSlotReferenceSHA +
 		"\n" + benchlayout.RPCFrameReuseProfile + "-overlay-v1 " +
 		rpcPreparedFrameFilename + "=" + rpcFrameReuseProjectionSHA + " " + rpcPreparedFrameSourceSHA +
 		"\n" + benchlayout.PGDurationWriteRejectProfile + "-overlay-v1 " +
@@ -67,6 +84,10 @@ const (
 		pgUniqueAssignmentsFixtureName + "=" + pgUniqueAssignmentsProjectionSHA + " " + pgUniqueAssignmentsSourceSHA +
 		"\n" + benchlayout.PGSQLTraceProfile + "-overlay-v1 " +
 		pgSQLTraceFixtureName + "=" + pgSQLTraceProjectionSHA + " " + pgSQLTraceSourceSHA +
+		"\n" + benchlayout.APIWebSocketJSONEnvelopeProfile + "-overlay-v1 " +
+		apiWSEnvelopeTextFixture + "=" + apiWSEnvelopeTextProjectionSHA + " " + apiWSEnvelopeTextSourceSHA + " " +
+		apiWSEnvelopeBenchmarkFixture + "=" + apiWSEnvelopeBenchmarkProjectionSHA + " " + apiWSEnvelopeBenchmarkSourceSHA + " " +
+		apiWSEnvelopeReferenceFixture + "=" + apiWSEnvelopeReferenceProjectionSHA + " " + apiWSEnvelopeReferenceSourceSHA +
 		"\n" + benchlayout.SemanticIdentityFieldLookupProfile + "-overlay-v1 " +
 		semanticIdentityFieldLookupFilename + "=" + semanticIdentityFieldLookupProjectionSHA + " " + semanticIdentityFieldLookupSourceSHA
 )
@@ -80,6 +101,12 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 		// The native build used the entire frozen previous reader without registering extra benchmarks.
 		{name: staticLegacyFixtureName, sourceSHA: staticLegacyFixtureSHA, projectionSHA: staticLegacyFixtureSHA},
 	},
+	benchlayout.APIStaticParamSlotProfile: {
+		// Preserve both slot setters and the original benchmark source positions.
+		{name: staticValueFixtureName, sourceSHA: staticValueSourceSHA, projectionSHA: staticParamSlotProjectionSHA,
+			keepLines: []benchmarkLineSpan{{1, 1}, {3, 3}, {7, 7}, {12, 12}, {14, 31}}},
+		{name: staticParamSlotReferenceName, sourceSHA: staticParamSlotReferenceSHA, projectionSHA: staticParamSlotReferenceSHA},
+	},
 	benchlayout.RPCFrameReuseProfile: {
 		{name: rpcPreparedFrameFilename, sourceSHA: rpcPreparedFrameSourceSHA, projectionSHA: rpcFrameReuseProjectionSHA,
 			functions: []string{"prepareReusedFrameCandidate", benchlayout.RPCFrameReuseBenchmark}},
@@ -88,6 +115,15 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 		{name: pgDurationFixtureName, sourceSHA: pgDurationSourceSHA, projectionSHA: pgDurationProjectionSHA,
 			imports:   []string{`"errors"`, `"testing"`, `"time"`, `"github.com/shopspring/decimal"`},
 			functions: []string{benchlayout.PGDurationWriteReject}},
+	},
+	benchlayout.APIWebSocketJSONEnvelopeProfile: {
+		// Keep the same envelope fixtures and parser calls while removing unrelated benchmark roots.
+		{name: apiWSEnvelopeTextFixture, sourceSHA: apiWSEnvelopeTextSourceSHA, projectionSHA: apiWSEnvelopeTextProjectionSHA,
+			keepLines: []benchmarkLineSpan{{1, 1}, {3, 3}, {6, 6}, {9, 9}, {11, 19}}},
+		{name: apiWSEnvelopeBenchmarkFixture, sourceSHA: apiWSEnvelopeBenchmarkSourceSHA, projectionSHA: apiWSEnvelopeBenchmarkProjectionSHA,
+			keepLines: []benchmarkLineSpan{{1, 1}, {3, 5}, {9, 9}, {11, 12}, {14, 21}, {49, 82}}},
+		{name: apiWSEnvelopeReferenceFixture, sourceSHA: apiWSEnvelopeReferenceSourceSHA, projectionSHA: apiWSEnvelopeReferenceProjectionSHA,
+			keepLines: []benchmarkLineSpan{{1, 1}, {3, 4}, {7, 8}, {38, 103}}},
 	},
 	benchlayout.APIStreamSourceReleaseProfile: {
 		{name: apiStreamSourceReleaseFilename, sourceSHA: apiStreamSourceReleaseSourceSHA, projectionSHA: apiStreamSourceReleaseProjectionSHA,

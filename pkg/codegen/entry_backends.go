@@ -126,3 +126,34 @@ func writeQueueBackendImports(b *strings.Builder, backend string) {
 		b.WriteString("\tnatsqueue \"github.com/light-speak/luxo/pkg/lux/nats/queue\"\n")
 	}
 }
+
+const natsJetStreamReadinessEnv = "LUXO_NATS_JETSTREAM_READINESS"
+
+type entryReadiness struct {
+	database  string
+	eventNATS bool
+	queueNATS bool
+}
+
+func (p entryReadiness) enabled() bool {
+	return p.database != "" || p.eventNATS || p.queueNATS
+}
+
+func (p entryReadiness) writeArguments(b *strings.Builder) {
+	if p.database != "" {
+		b.WriteString(", ")
+		b.WriteString(p.database)
+	}
+	if p.eventNATS {
+		b.WriteString(", eventBus.CheckReady")
+	}
+	if p.queueNATS {
+		b.WriteString(", queueReadiness")
+	}
+}
+
+func (p entryReadiness) writeQueueSelection(b *strings.Builder) {
+	if p.queueNATS {
+		writeBackendInitialization(b, "queueReadiness", "taskQueue.ReadinessProbe(env.GetOrDefault(\""+natsJetStreamReadinessEnv+"\", \"false\"))")
+	}
+}

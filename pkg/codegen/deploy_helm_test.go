@@ -210,6 +210,8 @@ func TestHelmCheckedBackendSelection(t *testing.T) {
 		}{
 			{"gateway", "NATS_URL", sample.gatewayNATS},
 			{"module-user", "NATS_URL", sample.watchNATS},
+			{"module-user", "LUXO_NATS_JETSTREAM_READINESS", sample.selection.Queue == "nats"},
+			{"gateway", "LUXO_NATS_JETSTREAM_READINESS", false},
 			{"module-user", "LUXO_CACHE_PROJECT", false},
 			{"module-read", "REDIS_URL", sample.redis},
 			{"module-read", "LUXO_CACHE_PROJECT", true},
@@ -345,6 +347,44 @@ func TestHelmGatewayDeployment(t *testing.T) {
 		if !strings.Contains(dep, check) {
 			t.Errorf("gateway-deployment.yaml missing %q", check)
 		}
+	}
+}
+
+func TestHelmDeploymentReadinessAndLivenessProbes(t *testing.T) {
+	helm := GenerateHelmFiles(makeHelmResult("user", "post"), "myapp")
+	type probe struct {
+		HTTPGet struct {
+			Path string `yaml:"path"`
+			Port string `yaml:"port"`
+		} `yaml:"httpGet"`
+	}
+	for _, deployment := range []string{"gateway", "module-user", "module-post"} {
+		t.Run(deployment, func(t *testing.T) {
+			file := helm.Files["templates/"+deployment+"-deployment.yaml"]
+			const start = "          livenessProbe:\n"
+			const end = "          resources:\n"
+			index := bytes.Index(file, []byte(start))
+			if index < 0 {
+				t.Fatal("missing liveness probe")
+			}
+			block, _, found := bytes.Cut(file[index:], []byte(end))
+			if !found {
+				t.Fatal("missing resource boundary after probes")
+			}
+			var probes struct {
+				Liveness  probe `yaml:"livenessProbe"`
+				Readiness probe `yaml:"readinessProbe"`
+			}
+			if err := yaml.Unmarshal(block, &probes); err != nil {
+				t.Fatal(err)
+			}
+			if got := probes.Liveness.HTTPGet; got.Path != "/health" || got.Port != "http" {
+				t.Errorf("liveness probe = %+v, want /health on http", got)
+			}
+			if got := probes.Readiness.HTTPGet; got.Path != "/ready" || got.Port != "http" {
+				t.Errorf("readiness probe = %+v, want /ready on http", got)
+			}
+		})
 	}
 }
 

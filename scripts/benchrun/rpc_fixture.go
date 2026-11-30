@@ -35,6 +35,7 @@ const (
 		compactBenchmarkFingerprint +
 		"\ncodec-reader-overlay-v1" +
 		"\napi-non-identity-overlay-v2 " + apiBinaryListPayloadFixture + "=" + apiBinaryListPayloadProjectionSHA + " " + apiBinaryListPayloadSourceSHA +
+		"\napi-boolean-array-correctness-optional-v1 " + apiBooleanArrayCorrectnessFixture + "=" + apiBooleanArrayCorrectnessSHA +
 		"\nluvia-primary-trace-overlay-v1\ncodegen-integer-literals-overlay-v1" +
 		"\ncodegen-global-receiver-overlay-v1 " + codegenReceiverProjectionSHA +
 		"\nluvia-gateway-identity-overlay-v1 " + luviaGatewayIdentityProjectionSHA +

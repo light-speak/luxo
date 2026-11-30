@@ -509,6 +509,18 @@ For explicit Go configuration, `RouterOptions.RequestLogSampleEvery` uses 100 wh
 #### NATS Task Retries and Dead Letters
 
 `queue.NATSQueue` uses JetStream, not the non-persistent Core NATS event broadcast.
+
+The gateway caches each completed readiness check for up to one second.
+
+Generated applications, modules, and streaming gateways use `/ready` to check their
+NATS connections with the existing credentials. For a NATS queue, set
+`LUXO_NATS_JETSTREAM_READINESS=true` to also require a successful, read-only
+JetStream account-info request. Enable it for credentials allowed to publish
+`$JS.API.INFO` and receive its reply. The default queue check covers the broker
+connection. Generated Compose enables the stricter check for its managed broker.
+For an externally managed broker in Helm, explicitly set `nats.jetStreamReadiness`
+when the queue account has that permission. `/health` checks process liveness.
+
 `MaxRetries` bounds business delivery attempts. Once exhausted, subsequent deliveries
 only transfer the task to `<queue>.dlq`, including after worker restart. A failed
 DLQ creation or publication does not acknowledge the original. Transfer retries use

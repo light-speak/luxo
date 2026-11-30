@@ -22,6 +22,8 @@ const (
 	PGUniqueAssignmentsBenchmark = "BenchmarkBuilderUniqueAssignments"
 	APIStaticValueParamsProfile  = "api-static-value-params"
 	APIStaticValueParams         = "BenchmarkStaticValueParams"
+	APIStaticParamSlotProfile    = "api-static-param-slot"
+	APIStaticParamSlotBenchmark  = "BenchmarkStaticParamSlot"
 )
 
 const (
@@ -125,6 +127,8 @@ const (
 	APIJSONListMetadataBenchmark       = "BenchmarkJSONListMetadata"
 	APIStreamSourceReleaseProfile      = "api-stream-source-release"
 	APIStreamSourceReleaseBenchmark    = "BenchmarkStreamSourceReleaseRecovery"
+	APIWebSocketJSONEnvelopeProfile    = "api-websocket-json-envelope"
+	APIWebSocketJSONEnvelopeBenchmark  = "BenchmarkWSJSONEnvelopeUnicode"
 
 	LuviaMergeDestinationProfile   = "luvia-merge-destination"
 	LuviaMergeDestinationBenchmark = "BenchmarkMergeDestination"
@@ -279,15 +283,18 @@ func apiBenchmarkProfile(root string) string {
 		return APIJSONListMetadataProfile
 	case APIStreamSourceReleaseBenchmark:
 		return APIStreamSourceReleaseProfile
+	case APIWebSocketJSONEnvelopeBenchmark:
+		return APIWebSocketJSONEnvelopeProfile
+	case APIStaticValueParams:
+		return APIStaticValueParamsProfile
+	case APIStaticParamSlotBenchmark:
+		return APIStaticParamSlotProfile
 	}
 	if root == APIRequestLogBoundaryBenchmark || root == APIRequestLogDeliveredBenchmark {
 		return APIRequestLogProfile
 	}
 	if root == APIBinaryParamLookupBenchmark {
 		return APIBinaryParamLookupProfile
-	}
-	if root == APIStaticValueParams {
-		return APIStaticValueParamsProfile
 	}
 	if root == APILocalRouteExportBenchmark {
 		return APILocalRouteExportProfile
@@ -340,6 +347,7 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{APINonIdentityProfile, "."},
 			{APILocalRouteExportProfile, "^" + APILocalRouteExportBenchmark + "$"},
 			{APIStaticValueParamsProfile, "^" + APIStaticValueParams + "$"},
+			{APIStaticParamSlotProfile, "^" + APIStaticParamSlotBenchmark + "$"},
 			{APICanonicalJSONProfile, "^" + apiCanonicalJSONPrefix + "(" + strings.Join(apiCanonicalJSONFamilies, "|") + ")$"},
 			{APIBinaryParamLookupProfile, "^" + APIBinaryParamLookupBenchmark + "$"},
 			{APIRequestLogProfile, "^" + APIRequestLogBoundaryBenchmark + "$|^" + APIRequestLogDeliveredBenchmark + "$"},
@@ -351,6 +359,7 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{APIJSONQuoteCandidateProfile, "^" + APIJSONQuoteCandidateBenchmark + "$"},
 			{APIJSONListMetadataProfile, "^" + APIJSONListMetadataBenchmark + "$"},
 			{APIStreamSourceReleaseProfile, "^" + APIStreamSourceReleaseBenchmark + "$"},
+			{APIWebSocketJSONEnvelopeProfile, "^" + APIWebSocketJSONEnvelopeBenchmark + "$"},
 		}
 	case LuviaPackage:
 		return []IsolationSpec{

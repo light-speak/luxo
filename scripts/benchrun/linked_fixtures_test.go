@@ -20,6 +20,7 @@ func TestIsolationProfileCommand(t *testing.T) {
 	for _, tc := range []struct{ pkg, want string }{
 		{"pkg/lux/api", "api-non-identity\t.\napi-local-route-export\t^BenchmarkLocalRouteExport$\n" +
 			"api-static-value-params\t^BenchmarkStaticValueParams$\n" +
+			"api-static-param-slot\t^BenchmarkStaticParamSlot$\n" +
 			"api-canonical-json\t^BenchmarkCanonicalJSON(Structured|Typed|Bytes|Float|Value|Integer)$\n" +
 			"api-binary-param-lookup\t^BenchmarkBinaryParamLookup$\n" +
 			"api-request-log\t^BenchmarkRequestLogBoundary$|^BenchmarkRequestLogDelivered$\n" +
@@ -30,7 +31,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"api-body-read\t^BenchmarkBodyRead$|^BenchmarkBodyReadReverse$\n" +
 			"api-json-quote-candidate\t^BenchmarkJSONQuoteCandidate$\n" +
 			"api-json-list-metadata\t^BenchmarkJSONListMetadata$\n" +
-			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n"},
+			"api-stream-source-release\t^BenchmarkStreamSourceReleaseRecovery$\n" +
+			"api-websocket-json-envelope\t^BenchmarkWSJSONEnvelopeUnicode$\n"},
 		{"pkg/lux/luvia", "luvia-primary-trace\t^BenchmarkPrimaryKeys$|^BenchmarkTraceEncodingComparison$\n" +
 			"luvia-gateway-identity\t^BenchmarkGatewayIdentity$\n" +
 			"luvia-auth-middleware\t^BenchmarkAuthMiddlewareIsolation$\n" +
@@ -863,6 +865,15 @@ func verifyAPIBinaryListPayloadOverlay(t *testing.T, replace map[string]string, 
 		t.Fatal("API list projection is missing from the compilation fingerprint")
 	}
 	delete(replace, source)
+	correctness := filepath.Join(dir, "binary_boolean_array_test.go")
+	if replacement, present := replace[correctness]; !present || replacement != "" {
+		t.Fatal("API performance compilation retained Boolean array correctness tests")
+	}
+	const signature = "\napi-boolean-array-correctness-optional-v1 binary_boolean_array_test.go=f6de32358c9cb6ff62954e1904fb1b2bf4a372c090b87bf791d6b3556cc7d127\n"
+	if !strings.Contains(performanceProfile+"\n", signature) {
+		t.Fatal("Boolean array correctness fixture is missing from the compilation fingerprint")
+	}
+	delete(replace, correctness)
 	verifyAPIOverlay(t, replace, dir)
 }
 
@@ -889,6 +900,28 @@ func TestAPIBinaryListPayloadPerformanceBaselineUsesDirectCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifyAPIBinaryListPayloadOverlay(t, overlay.Replace, filepath.Join(root, benchlayout.APIPackage))
+}
+
+func TestAPIBooleanArrayOverlayRejectsUnverifiedFixture(t *testing.T) {
+	root := newBenchmarkRunTree(t)
+	pkg := filepath.Join(root, benchlayout.APIPackage)
+	for _, name := range apiIdentityFixtures {
+		writeBenchmarkRunFixture(t, root, filepath.Join(benchlayout.APIPackage, name), "package api")
+	}
+	name := filepath.Join(benchlayout.APIPackage, "binary_boolean_array_test.go")
+	writeBenchmarkRunFixture(t, root, name, "package api\nfunc BenchmarkNew() {}")
+	if _, err := writeAPIBenchmarkOverlay(pkg, filepath.Join(root, ".tmp")); err == nil || !strings.Contains(err.Error(), "Boolean array correctness fixture") {
+		t.Fatalf("changed Boolean correctness fixture returned %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.go", filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeAPIBenchmarkOverlay(pkg, filepath.Join(root, ".tmp")); err == nil || !strings.Contains(err.Error(), "fixture must be a regular file") {
+		t.Fatalf("symbolic link in Boolean correctness fixture returned %v", err)
+	}
 }
 
 func TestAPIBinaryListPayloadOverlayRejectsChangedSource(t *testing.T) {
