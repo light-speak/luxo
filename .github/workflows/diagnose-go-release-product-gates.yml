@@ -1,43 +1,53 @@
-name: Qualify PR 83 with the optimized handler success path
+name: Qualify the exact PR 205 combined release candidate
 
 on:
   push:
-    branches: [diagnostics/go-release-product-gates]
+    branches: [diagnostics/go-pr205-combined-quality]
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr205-combined-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - candidate: pr83-handler-success
-            tree: f4914aedc3dc550988c5971ff5757cd48484a90b
-            patch: f4fa310f4107fcf967ac01141c64b23bde25be7f84ae72dc8629106291541ed9
-            go_mod: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
-            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
-            race_packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
+          - candidate: pr205-combined
+            tree: b7186b957f2b5128a81075ad7e569ad8ddfb67c5
+            patch: c6cb2364309fd286931659a52d6bfd2d17a11240eec63e6f293a8c90b454da8c
+            go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
+            go_sum: 273f01e855e0efeba803684087281f6f097176ff
+            packages: ./pkg/lux/api ./pkg/lux/luvia ./pkg/lux/h2transport ./pkg/lux/jsonutil
+            race_packages: ./pkg/lux/api ./pkg/lux/luvia ./pkg/lux/h2transport ./pkg/lux/jsonutil
             baseline_timeout: 6m
             regressions: >-
-              pkg/lux/api:TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
-              pkg/lux/api:TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
-              pkg/lux/api:TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
-              pkg/lux/api:TestDecodeSingleFieldMaskKeepsNestedSelection
-              pkg/lux/api:TestAsyncRequestLogsAbnormalWriterPreservesFirstError
-              pkg/lux/api:TestAsyncRequestLogsAbnormalWriterDrainsAndStops
-              scripts/benchrun:TestAPIRequestLogProjection
-              pkg/lux/api:TestHandlerPanicDoesNotFormatPayload
-              pkg/lux/api:TestHTTPHandlerResponseBufferOwnership
-              pkg/lux/api:TestWSHandlerResponseBufferOwnership
-              pkg/lux/api:TestConcurrentHandlerBufferFailureDoesNotLeakPrivateCause
-              pkg/lux/api:TestSchemaLessJSONHandlerKeepsNullResponse
-              pkg/lux/api:TestRouterHandlerError
-              pkg/lux/api:TestRouterHandlerPanicRecovery
+              pkg/lux/api:TestPlainASCIIOriginHostMatchesIDNA
+              pkg/lux/api:TestOriginPolicyNormalization
+              pkg/lux/api:TestOriginPolicyInvalidValues
+              pkg/lux/api:TestOriginPolicyHeaderAndPortBoundaries
+              pkg/lux/api:TestOriginPolicyConcurrentPublication
+              pkg/lux/api:TestOriginPolicyConcurrentPreparePublication
+              pkg/lux/api:TestWSOrigins
+              pkg/lux/api:TestWSFullOriginPolicy
+              pkg/lux/api:FuzzBinaryDecimalListElement
+              pkg/lux/api:TestBinaryDecimalListPreservesCoefficientAndExponent
+              pkg/lux/api:TestBinaryDecimalListPreservesErrorClassification
+              pkg/lux/api:TestBinaryListPreflightsElementPayload
+              pkg/lux/api:TestBinaryListPreflightKeepsItemValidation
+              pkg/lux/luvia:TestCORSOriginPolicyCanonicalAndIDNA
+              pkg/lux/luvia:TestCORSOriginListsAndRejections
+              pkg/lux/luvia:TestInvalidOriginStopsGatewayStartup
+              pkg/lux/luvia:TestCORSOriginPolicyOverHTTPVersions
+              pkg/lux/h2transport:TestHandlerStandardResponseHeadersOnOneConnection
+              pkg/lux/h2transport:TestResponseStandardHeaderEncodingAllocations
+              pkg/lux/h2transport:TestResponseHeaderNameFormatting
+              pkg/lux/jsonutil:TestParseBase64PaddedQuantumBoundary
+              pkg/lux/jsonutil:TestParseBase64ArrayTokenBoundaries
+              pkg/lux/jsonutil:TestParseBase64ArrayTokenErrors
             cli_regressions: ''
             gateway_regressions: ''
     timeout-minutes: 120
@@ -72,11 +82,13 @@ jobs:
           --health-retries=5
 
     env:
+      DIAGNOSTIC_PARENT: be89c1cf4e70c26ce55a018102f217ddc96869ec
       PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
       BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
+      PRODUCT_GO_SUM: ${{ matrix.go_sum }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
@@ -109,6 +121,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -117,6 +130,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
+          expected=$(printf 'M\t%s\nA\t%s\n' \
+            .github/workflows/diagnose-go-release-product-gates.yml \
+            "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz")
+          test "$(git diff --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
@@ -130,12 +148,13 @@ jobs:
           git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
           test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
           test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
-          test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$BASE_GO_SUM"
+          test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$PRODUCT_GO_SUM"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
             --arg goMod "$PRODUCT_GO_MOD" --arg baselineGoMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
-            '{workflow:$workflow,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,patchSHA256:$patch}' \
+            --arg goSum "$PRODUCT_GO_SUM" --arg baselineGoSum "$BASE_GO_SUM" --arg parent "$DIAGNOSTIC_PARENT" \
+            '{workflow:$workflow,diagnosticParent:$parent,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,goSum:$goSum,baselineGoSum:$baselineGoSum,patchSHA256:$patch}' \
             > "$GO_QUALITY_EVIDENCE/source.json"
           git -C .tmp/product-candidate diff --cached --name-status "$PRODUCT_BASE" \
             > "$GO_QUALITY_EVIDENCE/paths.tsv"
@@ -229,12 +248,20 @@ jobs:
         run: sh scripts/setup-modules.sh .
 
       - name: Verify network dependency selection and socket implementations
-        if: matrix.candidate == 'pr205'
         run: |
           set -euo pipefail
-          selected=$(go list -m -f '{{.Version}}' golang.org/x/sys)
-          test "$selected" = v0.50.0
-          printf 'golang.org/x/sys %s\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/network-dependency.txt"
+          while read -r module version; do
+            selected=$(go list -m -f '{{.Version}}' "$module")
+            test "$selected" = "$version"
+            printf '%s %s\n' "$module" "$selected"
+          done <<'MODULES' > "$GO_QUALITY_EVIDENCE/network-dependency.txt"
+          golang.org/x/crypto v0.59.0
+          golang.org/x/net v0.63.0
+          golang.org/x/sync v0.25.0
+          golang.org/x/sys v0.50.0
+          golang.org/x/text v0.44.0
+          MODULES
+          cat "$GO_QUALITY_EVIDENCE/network-dependency.txt"
           go list -deps ./pkg/lux/rpc/internal/idleprobe | grep -xF golang.org/x/sys/unix
           while read -r target_os target_arch; do
             CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build ./pkg/lux/rpc/...
@@ -247,33 +274,6 @@ jobs:
           windows amd64
           windows arm64
           TARGETS
-
-      - name: Verify the direct publisher dependency
-        if: startsWith(matrix.candidate, 'atomic-')
-        run: |
-          set -euo pipefail
-          go mod edit -json go.mod > "$GO_QUALITY_EVIDENCE/go-mod.json"
-          jq -e '.Require | map(select(.Path == "github.com/ebitengine/purego")) |
-            length == 1 and .[0].Version == "v0.10.1" and .[0].Indirect != true' \
-            "$GO_QUALITY_EVIDENCE/go-mod.json" >/dev/null
-          selected=$(go list -m -f '{{.Version}}' github.com/ebitengine/purego)
-          test "$selected" = v0.10.1
-          printf 'github.com/ebitengine/purego %s direct\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/native-dependency.txt"
-
-      - name: Verify the retained optimization dependency graph
-        if: startsWith(matrix.candidate, 'retained-')
-        run: |
-          set -euo pipefail
-          while read -r module version; do
-            selected=$(go list -m -f '{{.Version}}' "$module")
-            test "$selected" = "$version"
-            printf '%s %s\n' "$module" "$selected"
-          done <<'MODULES' > "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
-          golang.org/x/net v0.63.0
-          golang.org/x/text v0.44.0
-          golang.org/x/sys v0.50.0
-          MODULES
-          cat "$GO_QUALITY_EVIDENCE/retained-network-dependencies.txt"
 
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
@@ -301,21 +301,20 @@ jobs:
             grep -Fx -- "$package"$'\t'"$test_name" "$GO_QUALITY_EVIDENCE/affected-race-passed.tsv"
           done
 
-      - name: Run the federation primary key framing fuzz target
-        if: matrix.candidate == 'federation'
+      - name: Fuzz Decimal list wire decoding against the reference
         run: |
           set -euo pipefail
           seeds=$(awk -F '\t' '
-            $1 == "github.com/light-speak/luxo/pkg/lux/luvia" &&
-            $2 ~ /^FuzzPrimaryKeysCompleteParent\/seed#[0-9]+$/ { count++ }
+            $1 == "github.com/light-speak/luxo/pkg/lux/api" &&
+            $2 ~ /^FuzzBinaryDecimalListElement\/seed#[0-9]+$/ { count++ }
             END { print count + 0 }
           ' "$GO_QUALITY_EVIDENCE/affected-race-passed.tsv")
-          test "$seeds" -eq 16
+          test "$seeds" -eq 8
           go test -json -count=1 -timeout=2m -run '^$' \
-            -fuzz '^FuzzPrimaryKeysCompleteParent$' -fuzztime=3s -parallel=2 ./pkg/lux/luvia \
-            > "$GO_QUALITY_EVIDENCE/federation-fuzz-tests.jsonl"
-          jq -e -s 'any(.[]; .Action == "pass" and .Package == "github.com/light-speak/luxo/pkg/lux/luvia" and .Test == "FuzzPrimaryKeysCompleteParent")' \
-            "$GO_QUALITY_EVIDENCE/federation-fuzz-tests.jsonl" >/dev/null
+            -fuzz '^FuzzBinaryDecimalListElement$' -fuzztime=3s -parallel=2 ./pkg/lux/api \
+            > "$GO_QUALITY_EVIDENCE/decimal-fuzz-tests.jsonl"
+          jq -e -s 'any(.[]; .Action == "pass" and .Package == "github.com/light-speak/luxo/pkg/lux/api" and .Test == "FuzzBinaryDecimalListElement")' \
+            "$GO_QUALITY_EVIDENCE/decimal-fuzz-tests.jsonl" >/dev/null
 
       - name: Vet
         run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
@@ -368,6 +367,21 @@ jobs:
             grep -Fx -- "$test_name" "$GO_QUALITY_EVIDENCE/go-interop-passed.txt"
           done
 
+      - name: Generate and check the standalone Go consumer module
+        run: |
+          set -euo pipefail
+          go build -o .tmp/luxo-consumer-check ./cmd/luxo
+          cp -R tests/go-consumer .tmp/go-consumer
+          cd .tmp/go-consumer
+          ../luxo-consumer-check gen
+          export GOWORK=off
+          go mod tidy
+          go list ./... > "$GO_QUALITY_EVIDENCE/go-consumer-packages.txt"
+          test -s "$GO_QUALITY_EVIDENCE/go-consumer-packages.txt"
+          go vet ./...
+          go build ./...
+          go test -json -count=1 ./... > "$GO_QUALITY_EVIDENCE/go-consumer-tests.jsonl"
+
       - name: Run code generator tests with coverage
         run: |
           set -euo pipefail
@@ -410,22 +424,6 @@ jobs:
             --base "$PRODUCT_BASE" --before "$GO_QUALITY_EVIDENCE/baseline.cover" \
             --after coverage.out --output "$GO_QUALITY_EVIDENCE/coverage-delta.json" \
             "${packages[@]}"
-
-      - name: Verify the previously covered linked fixture block still executes
-        if: matrix.candidate == 'pr83-handler-success'
-        run: |
-          set -euo pipefail
-          block='github.com/light-speak/luxo/scripts/benchrun/linked_fixtures.go:139.3,139.18'
-          for profile in baseline.cover coverage.out affected-race.cover; do
-            awk -v block="$block" '
-              $1 == block {
-                rows++
-                if (NF != 3 || $2 != 1 || $3 !~ /^[1-9][0-9]*$/) bad = 1
-              }
-              END { if (rows != 1 || bad) exit 1 }
-            ' "$GO_QUALITY_EVIDENCE/$profile"
-            printf '%s retains coverage of %s\n' "$profile" "$block"
-          done
 
       - name: Coverage floor (minimum 95.0%)
         run: |
