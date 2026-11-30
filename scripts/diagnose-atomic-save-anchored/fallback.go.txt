@@ -1,0 +1,130 @@
+package lockfile
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func BenchmarkSaveTargetFallback(b *testing.B) {
+	for _, scenario := range []string{"fresh", "live-link", "dangling-link", "reject-directory"} {
+		b.Run(scenario, func(b *testing.B) {
+			benchmarkSaveTargetFallback(b, scenario)
+		})
+	}
+}
+
+func benchmarkSaveTargetFallback(b *testing.B, scenario string) {
+	directory := b.TempDir()
+	lf := fallbackBenchmarkLock()
+	golden := filepath.Join(directory, "golden.lock")
+	if err := lf.Save(golden); err != nil {
+		b.Fatal(err)
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		b.Fatal(err)
+	}
+	path := filepath.Join(directory, "luxo.lock")
+	target := prepareFallbackTarget(b, lf, scenario, path)
+	b.ReportAllocs()
+	for b.Loop() {
+		err := lf.Save(path)
+		b.StopTimer()
+		checkFallbackOutput(b, scenario, path, target, want, err)
+		if scenario == "fresh" || scenario == "dangling-link" {
+			if err := os.Remove(target); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.StartTimer()
+	}
+}
+
+func fallbackBenchmarkLock() *LockFile {
+	lf := New()
+	for i := range 10 {
+		ml := &ModelLock{NextID: 21, Fields: make(map[string]int, 20)}
+		for j := 1; j <= 20; j++ {
+			ml.Fields["field_"+string(rune('0'+j))] = j
+		}
+		lf.Models["Model"+string(rune('A'+i))] = ml
+	}
+	return lf
+}
+
+const fallbackTargetName = "target.lock"
+const fallbackSentinel = "keep this directory\n"
+
+func prepareFallbackTarget(b *testing.B, lf *LockFile, scenario, path string) string {
+	b.Helper()
+	switch scenario {
+	case "live-link", "dangling-link":
+		target := filepath.Join(filepath.Dir(path), fallbackTargetName)
+		if scenario == "live-link" {
+			if err := lf.Save(target); err != nil {
+				b.Fatal(err)
+			}
+			if err := os.Chmod(target, 0600); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := os.Symlink(fallbackTargetName, path); err != nil {
+			b.Fatal(err)
+		}
+		return target
+	case "reject-directory":
+		if err := os.Mkdir(path, 0700); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "keep"), []byte(fallbackSentinel), 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return path
+}
+
+func checkFallbackOutput(b *testing.B, scenario, path, target string, want []byte, result error) {
+	b.Helper()
+	if scenario == "reject-directory" {
+		data, err := os.ReadFile(filepath.Join(path, "keep"))
+		if !errors.Is(result, syscall.EISDIR) || err != nil || string(data) != fallbackSentinel {
+			b.Fatalf("directory fallback = %v, sentinel = %q, %v", result, data, err)
+		}
+	} else {
+		checkFallbackLock(b, scenario, path, target, want, result)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".luxo-stage-") {
+			b.Fatalf("fallback left a staged file: %s", entry.Name())
+		}
+	}
+}
+
+func checkFallbackLock(b *testing.B, scenario, path, target string, want []byte, result error) {
+	b.Helper()
+	if result != nil {
+		b.Fatal(result)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(data, want) {
+		b.Fatalf("fallback published invalid lock bytes: %v", err)
+	}
+	if scenario == "live-link" || scenario == "dangling-link" {
+		if name, err := os.Readlink(path); err != nil || name != fallbackTargetName {
+			b.Fatalf("fallback changed the link to %q: %v", name, err)
+		}
+	}
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() || (scenario == "live-link" && info.Mode().Perm() != 0600) {
+		b.Fatalf("fallback published unexpected mode: %v, %v", info, err)
+	}
+}

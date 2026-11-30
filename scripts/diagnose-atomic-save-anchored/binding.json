@@ -1,0 +1,119 @@
+{
+  "source": {
+    "main": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+    "mainTree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
+    "saveTree": "79f0ff61d668a212ef7f5299dd612721cd0ba964",
+    "candidateTree": "2faf51d671d65195820a3bd667b230077006f339",
+    "savePatchSHA256": "f556837bbc7516842a3848cbd9bc9574a57ee44b4deaadb5740224861a0d8dfd",
+    "anchorPatchSHA256": "390422a8419c9008197e31c5642f1001d0e5b36c8909356f724522cf08f9fb92",
+    "moduleBlobs": [
+      "32172e8fd78ad651f2f87157e46ae8b947195422",
+      "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+    ],
+    "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
+    "proposalPaths": [
+      "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/filepublish.go"
+    ]
+  },
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "inputsSHA256": {
+    "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "save.patch.gz": "09c2636de2e5a0b84d9679cb7f2935a110be90e4fc0b633b97782921db9efdd8",
+    "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
+    "anchor.patch.gz": "7bef74b66f8438e3cd6654d295b4d666d7f94f5344bd0a30eb2737e53443dfc4",
+    "coverage_delta.py": "df618693d3d48321bc9859cb6c9be7e4f185cd61da588fe496975d05240418fb",
+    "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377"
+  },
+  "commonRaceTests": [
+    "github.com/light-speak/luxo/internal/filepublish:TestReplacePreservesLinuxNamedACL",
+    "github.com/light-speak/luxo/internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance",
+    "github.com/light-speak/luxo/internal/filepublish:TestReplacePreservesSymlinkAndKernelParentResolution",
+    "github.com/light-speak/luxo/internal/filepublish:TestReplaceRejectsLinkCycleWithoutCreatingAStage",
+    "github.com/light-speak/luxo/internal/filepublish:TestReplaceRejectsNonRegularUnixPath",
+    "github.com/light-speak/luxo/internal/filepublish:TestOpenExistingKeepsWriteOnlyNonblockingFlags",
+    "github.com/light-speak/luxo/internal/filepublish:TestOpenExistingRejectsDifferentIdentityAndClosedRoot",
+    "github.com/light-speak/luxo/internal/filepublish:TestReplaceExistingRejectsChangedDestination",
+    "github.com/light-speak/luxo/internal/filepublish:TestLinkNewPreservesPublishedFileOnCollision",
+    "github.com/light-speak/luxo/internal/filepublish:TestStageCleansUpWhenMetadataCannotBeApplied",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSavePublishesNewAndReplacementLocks",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSavePreservesSymbolicLinks",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSavePreservesDirectoryTarget",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSavePublishesReplacementWithoutTruncatingOpenLock",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSaveShortWritePreservesPreviousLock",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSaveShortWriteCleansStaging",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSaveResolvesLinkedParentBeforeDotDot",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSaveReportsSymbolicLinkCycle",
+    "github.com/light-speak/luxo/pkg/lockfile:TestSaveDoesNotOverwriteWithCorruptAssignments"
+  ],
+  "candidateRaceTests": [
+    "github.com/light-speak/luxo/internal/filepublish:TestLinuxAnchoredObservationAdmitsOnlyExistingRegularFiles",
+    "github.com/light-speak/luxo/internal/filepublish:TestLinuxObservedPublicationRejectsReplacedLeaf",
+    "github.com/light-speak/luxo/internal/filepublish:TestLinuxObservedPublicationRetainsAnchoredParent"
+  ],
+  "strictProtocol": {
+    "replacementFixture": "exact previous checked BenchmarkSaveLoad, 100 ops per process",
+    "fallbackFixture": "fresh file, live symlink retaining mode/target, dangling symlink retaining target, and directory rejection preserving sentinel, each 100 ops per process",
+    "controls": [
+      "H/H both directions",
+      "C/C both directions"
+    ],
+    "comparisonBlocks": [
+      "primary",
+      "confirmation"
+    ],
+    "pairsPerBlock": 10,
+    "samePinnedCPUAndDiskMount": true,
+    "noCostOffsetsBetweenLeaves": true
+  },
+  "historicUnoptimizedSave": {
+    "source": {
+      "base": "df04239d0cf234fd9d0067ca141bfad056315b33",
+      "saveTree": "8a0cd4391cf4b9a40f4cb3f84a91c5134f6373a5"
+    },
+    "originalStrictRun": 46421794654,
+    "profileStrictRun": 46424389862,
+    "profileArtifact": 15380856320,
+    "receiptSHA256": "33b1343d7b4d844dc9e2dda5488929292860eb782c0b0ff64f5425e732463f49",
+    "qualifiedOriginalControls": true,
+    "profileStrictConfirmedCosts": {
+      "primary": {
+        "ns/op": {
+          "median": 189337.0,
+          "maxPositive": 223244.0
+        },
+        "B/op": {
+          "median": 1982.5,
+          "maxPositive": 2072.0
+        },
+        "allocs/op": {
+          "median": 31.0,
+          "maxPositive": 31.0
+        }
+      },
+      "confirmation": {
+        "ns/op": {
+          "median": 157744.0,
+          "maxPositive": 169487.0
+        },
+        "B/op": {
+          "median": 2072.0,
+          "maxPositive": 2072.0
+        },
+        "allocs/op": {
+          "median": 31.0,
+          "maxPositive": 31.0
+        }
+      }
+    },
+    "costsDoNotTransferToCurrentCandidate": true
+  }
+}
