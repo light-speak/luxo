@@ -1,53 +1,33 @@
-name: Qualify stream callbacks and federation framing
+name: Qualify exact federation framing and scalar rows after PR 84
 
 on:
   push:
-    branches: [diagnostics/go-release-product-gates]
+    branches: [diagnostics/go-federation-after84-quality]
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-federation-after84-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - candidate: stream-callbacks
-            tree: 412081606e0686b7833e4472f7f1bd4accedcaf7
-            patch: 067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e
-            packages: ./pkg/lux/api ./pkg/lux/rpc
-            race_packages: ./pkg/lux/api ./pkg/lux/rpc
-            baseline_timeout: 6m
-            regressions: >-
-              pkg/lux/api:TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit
-              pkg/lux/api:TestConnectionSubscriptionsConcurrentCloseAndWriterExit
-              pkg/lux/api:TestPreparedStreamGoexitRejectsSubscription
-              pkg/lux/api:TestWSPreparationGoexitKeepsConnection
-              pkg/lux/api:TestInvalidStreamRegistrationPreservesExtractedIdentity
-              pkg/lux/api:TestPreparedStreamPanicRejectsSubscription
-              pkg/lux/api:TestWSStreamIdentityPanicDoesNotCloseConnection
-              pkg/lux/api:TestStreamIdentityPanicRejectsBeforePreparation
-              pkg/lux/api:TestForwardedReleasePanicIsIsolatedAtEveryExit
-              pkg/lux/api:TestInternalStreamReleaseCanReenterClose
-              pkg/lux/api:TestForwardedStreamACKAndCapacityCleanup
-              pkg/lux/api:TestWSSubscriptionACKFailureCleansRegistration
-              pkg/lux/rpc:TestStreamPreparationGoexitReturnsRPCError
-              pkg/lux/rpc:TestRPCStreamIdentityFailureRejectsBeforeACK
-              pkg/lux/rpc:TestForwardedACKFailureReleasesRealRPCSource
-            gateway_regressions: ''
           - candidate: federation
-            tree: b4674097c4940f1d0eafe5005294fe1c13692830
-            patch: 793f33c0c2e5ccbde41efab036afa4de3523426a6edb64777fe7108f79361ded
+            tree: f4e0bdf8696c044fd5585f8834e1d7eca01e8f07
+            patch: 72c9bc836623b09d77ff0fcbe2e2e1d5cea437c32759e027229a31ef9ce43537
             packages: ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/luvia
             baseline_timeout: 75m
             regressions: >-
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
               pkg/lux/luvia:TestPrimaryKeysRequireCompleteParent
+              pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn
+              pkg/lux/luvia:TestSkipResponseNestedFrames
+              pkg/lux/luvia:TestSkipResponseBooleanAndNestedColumnArray
               pkg/lux/luvia:FuzzPrimaryKeysCompleteParent
             gateway_regressions: >-
               TestGeneratedGatewayExtensionFailures
@@ -85,9 +65,11 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
-      BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
+      DIAGNOSTIC_PARENT: aab9e09f352f9f968d01289514a4a2130a724639
+      PRODUCT_BASE: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
+      BASE_TREE: d7a83a49b78139c562393b4f5b85b82fdde4a7fc
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      BASE_GO_SUM: 9bdebe12f9c858c55dbe99e5852953f056cdc161
       PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
@@ -120,6 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -128,6 +111,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
+          expected=$(printf 'M\t%s\nM\t%s\n' \
+            .github/workflows/diagnose-go-release-product-gates.yml \
+            "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz")
+          test "$(git diff --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
@@ -135,11 +123,13 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$PRODUCT_BASE"
           test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$BASE_TREE"
           test "$(git rev-parse FETCH_HEAD:go.mod)" = "$BASE_GO_MOD"
+          test "$(git rev-parse FETCH_HEAD:go.sum)" = "$BASE_GO_SUM"
           git worktree add --detach .tmp/product-baseline "$PRODUCT_BASE"
           git worktree add --detach .tmp/product-candidate "$PRODUCT_BASE"
           git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
           test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
           test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
+          test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$BASE_GO_SUM"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
@@ -237,26 +227,6 @@ jobs:
       - name: Configure local module graph
         run: sh scripts/setup-modules.sh .
 
-      - name: Verify network dependency selection and socket implementations
-        if: matrix.candidate == 'pr205'
-        run: |
-          set -euo pipefail
-          selected=$(go list -m -f '{{.Version}}' golang.org/x/sys)
-          test "$selected" = v0.50.0
-          printf 'golang.org/x/sys %s\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/network-dependency.txt"
-          go list -deps ./pkg/lux/rpc/internal/idleprobe | grep -xF golang.org/x/sys/unix
-          while read -r target_os target_arch; do
-            CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build ./pkg/lux/rpc/...
-            printf '%s/%s\n' "$target_os" "$target_arch" | tee -a "$GO_QUALITY_EVIDENCE/socket-builds.txt"
-          done <<'TARGETS'
-          aix ppc64
-          darwin arm64
-          linux amd64
-          linux arm64
-          windows amd64
-          windows arm64
-          TARGETS
-
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
         run: |
@@ -341,6 +311,21 @@ jobs:
           for test_name in "${tests[@]}"; do
             grep -Fx -- "$test_name" "$GO_QUALITY_EVIDENCE/go-interop-passed.txt"
           done
+
+      - name: Generate and check the standalone Go consumer module
+        run: |
+          set -euo pipefail
+          go build -o .tmp/luxo-consumer-check ./cmd/luxo
+          cp -R tests/go-consumer .tmp/go-consumer
+          cd .tmp/go-consumer
+          ../luxo-consumer-check gen
+          export GOWORK=off
+          go mod tidy
+          go list ./... > "$GO_QUALITY_EVIDENCE/go-consumer-packages.txt"
+          test -s "$GO_QUALITY_EVIDENCE/go-consumer-packages.txt"
+          go vet ./...
+          go build ./...
+          go test -json -count=1 ./... > "$GO_QUALITY_EVIDENCE/go-consumer-tests.jsonl"
 
       - name: Run code generator tests with coverage
         run: |
