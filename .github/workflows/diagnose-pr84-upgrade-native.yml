@@ -3,9 +3,6 @@ name: Qualify PR 84 WebSocket upgrade detection on Xeon 6975P-C
 on:
   push:
     branches: [diagnostics/pr84-upgrade-native]
-    paths:
-      - '.github/workflows/diagnose-pr84-upgrade-native.yml'
-      - 'scripts/diagnose-pr84-upgrade-native/**'
 
 permissions:
   actions: read
@@ -28,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
@@ -57,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Match an original Xeon 6975P-C runner
         id: route
@@ -114,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/checkout@v7
         with:

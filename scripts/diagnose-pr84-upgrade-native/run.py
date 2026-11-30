@@ -26,7 +26,7 @@ CANDIDATE = MANIFEST['candidate']
 SCOPE = MANIFEST['scope']
 HEAD = '65a63709f25dc0584fd2bb208c179aa27878257b'
 HEAD_TREE = 'a75b090f1454379212880947b11c2d2131735265'
-PREVIOUS_DIAGNOSTIC = 'e017616da340a4b6398d4ab3d9a367d19149667b'
+PREVIOUS_DIAGNOSTIC = 'e773f42c646ae990f2d584b30c915a4bc6cc357f'
 BASE = '645a7e50ba3f7333352d56925ab44aa6e78d349e'
 CPU = 'Intel(R) Xeon(R) 6975P-C'
 REPO = 'light-speak/luxo'
@@ -77,7 +77,7 @@ def verify_diagnostic_inputs(revision, parent):
     changes = set(git('diff', '--no-renames', '--name-status', HEAD, revision).decode().splitlines())
     need(changes == {'A\t' + name for name in FILES}, 'wrong diagnostic input paths')
     repair = set(git('diff', '--no-renames', '--name-status', PREVIOUS_DIAGNOSTIC, revision).decode().splitlines())
-    need(repair == {'M\t' + name for name in FILES}, 'unexpected diagnostic follow-up changes')
+    need(repair == {'M\t' + WORKFLOW, f'M\t{SCRIPTS}/run.py'}, 'unexpected diagnostic follow-up changes')
     need(all((ROOT / name).read_bytes() == git('show', f'{revision}:{name}') for name in FILES),
          'diagnostic input bytes differ from the checked-out revision')
 
