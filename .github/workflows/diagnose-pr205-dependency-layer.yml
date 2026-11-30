@@ -1,4 +1,4 @@
-name: Attribute the PR 205 confirmed regressions on the original CPUs
+name: Qualify PR 205 OriginPolicy on the original EPYC 7763
 
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-dependency-layer'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    name: Native dependency attribution (${{ matrix.slot }})
+    name: Native OriginPolicy qualification (${{ matrix.slot }})
     strategy:
       fail-fast: false
       matrix:
@@ -32,14 +32,14 @@ jobs:
         with:
           fetch-depth: 6
           persist-credentials: false
-      - name: Match the original four-CPU runner
+      - name: Match the exact EPYC 7763 runner
         id: route
-        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/run.py --probe
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/origin.py --probe
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
           ref: b0e512516a919f7736b5e9b07972405c78a43eb2
-          path: .tmp/pr205-dependency-layer/reference
+          path: .tmp/pr205-origin/reference
           sparse-checkout: |
             scripts/diagnose-pr158
             scripts/diagnose-pr158-terminal
@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: 5376367706e217b18a676dfe932004a0f5419a04
-          path: .tmp/pr205-dependency-layer/harness
+          path: .tmp/pr205-origin/harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -56,16 +56,16 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Compile and time the exact failed leaves across A, M, and D
+      - name: Measure stock OriginPolicy and separate IDNA fallback
         if: steps.route.outputs.matched == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/run.py
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/origin.py
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr205-dependency-layer-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
-          path: .tmp/pr205-dependency-layer/evidence/
+          name: pr205-origin-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/pr205-origin/evidence/
           if-no-files-found: error
           retention-days: 14
 
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: b0e512516a919f7736b5e9b07972405c78a43eb2
-          path: .tmp/pr205-dependency-layer/reference
+          path: .tmp/pr205-origin/reference
           sparse-checkout: |
             scripts/diagnose-pr158
             scripts/diagnose-pr158-terminal
@@ -90,17 +90,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: 5376367706e217b18a676dfe932004a0f5419a04
-          path: .tmp/pr205-dependency-layer/harness
+          path: .tmp/pr205-origin/harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
-      - name: Verify CPU-specific artefacts and original gate results
+      - name: Authenticate original scope and native OriginPolicy receipts
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/run.py --summarize
+        run: python3 -I -B scripts/diagnose-pr205-dependency-layer/origin.py --summarize
       - if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: pr205-dependency-layer-summary-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/pr205-dependency-layer/summary.json
+          name: pr205-origin-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-origin/summary.json
           if-no-files-found: warn
           retention-days: 14

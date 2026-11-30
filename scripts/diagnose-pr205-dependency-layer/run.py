@@ -217,7 +217,8 @@ def stem(case):
 def compile_case(gate, native, tools, go, work, arms, case, out):
     package, profile = case['package'], case['profile']
     roots = {leaf.split('/')[0].removesuffix('-2') for leaf in case['leaves']}
-    pattern = '|'.join(sorted(roots | {r'h2transport[.].*(encodeResponseHead|lowerResponseHeaderName|execute|WriteHeader)'}))
+    pattern = '|'.join(sorted(roots | set(case.get('hotSymbols', ())) |
+                              {r'h2transport[.].*(encodeResponseHead|lowerResponseHeaderName|execute|WriteHeader)'}))
     binaries = {}
     for role, source in arms.items():
         evidence, destination = out / role, work / f"{case['id']}-{role}"
@@ -322,7 +323,7 @@ def execute(binding):
                              'formalGateWaived':False,'scratchRemoved':True})
 
 
-def verify_scope(archive, case, record, gate, native):
+def verify_scope(archive, case, record, gate, native, compare_module_sections=True):
     def read(name):
         return archive.read(f"{case['id']}/{name}")
     need(read('order.tsv').decode().splitlines() == order_lines(), 'different sample schedule')
@@ -347,9 +348,11 @@ def verify_scope(archive, case, record, gate, native):
         need([list(failure) for failure in actual] == result['confirmed'], 'archived confirmed regression differs')
         if actual:
             reds[pair] = result['confirmed']
-    return {'controlFailures':controls, 'confirmed':reds, 'links':linkage,
-            'moduleToProductCodeSectionsEqual': all(linkage['M']['elf'][part] == linkage['D']['elf'][part]
-                                                    for part in ('text','rodata'))}
+    evidence = {'controlFailures':controls, 'confirmed':reds, 'links':linkage}
+    if compare_module_sections:
+        evidence['moduleToProductCodeSectionsEqual'] = all(linkage['M']['elf'][part] == linkage['D']['elf'][part]
+                                                           for part in ('text','rodata'))
+    return evidence
 
 
 def verify_slot(archive, route):
