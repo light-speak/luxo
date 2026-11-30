@@ -1,0 +1,103 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:luxo_client/luxo_client.dart';
+
+class Fixture {
+  final Uri base;
+  final String a, b, role;
+  int sequence = 0;
+
+  Fixture(this.base, this.a, this.b, this.role);
+
+  WsTransport open(TransportMode mode, String scenario) {
+    final query = scenario == 'start-query' || scenario == 'clear-query';
+    final endpoint = base.replace(scheme: 'ws', path: '/luvia');
+    final suffix = '?case=dart-${++sequence}&region=local';
+    final credential = query ? '&t%6Fken=${Uri.encodeQueryComponent(a)}' : '';
+    final token = query || scenario == 'start-anonymous' ? null : a;
+    return WsTransport(
+      '$endpoint$suffix$credential',
+      options: TransportOptions(mode: mode, token: token),
+      autoReconnect: false,
+      timeout: const Duration(seconds: 3),
+    )..setSchema({'identity': const APISchemaEntry(71)});
+  }
+
+  Future<int> checkCall(WsTransport socket, int expected) async {
+    final value = await socket.call<Object>('identity');
+    final actual = value is Uint8List ? value.single : value as int;
+    if (actual != expected) {
+      throw StateError('identity and connection: expected $expected, got $actual');
+    }
+    return actual;
+  }
+
+  Future<Map<String, Object>> trial(
+    TransportMode mode,
+    String scenario,
+    int iterations,
+  ) async {
+    final keep = scenario == 'steady-token' || scenario == 'same-token';
+    final changed = scenario == 'rotate' || scenario == 'clear-query';
+    final kept = keep ? open(mode, scenario) : null;
+    final timer = Stopwatch();
+    var checksum = 0;
+    try {
+      if (kept != null) await checkCall(kept, 17);
+      for (var i = 0; i < iterations; i++) {
+        var socket = kept ?? (changed ? open(mode, scenario) : null);
+        try {
+          if (changed) await checkCall(socket!, 17);
+          timer.start();
+          final active = socket ??= open(mode, scenario);
+          if (scenario == 'same-token') active.setToken(a);
+          if (changed) active.setToken(scenario == 'rotate' ? b : '');
+          final initial = scenario == 'start-anonymous' ? 1 : 17;
+          final expected = changed && role == 'H'
+              ? (scenario == 'rotate' ? 34 : 2)
+              : initial;
+          checksum += await checkCall(active, expected);
+          timer.stop();
+        } finally {
+          if (kept == null) socket?.close();
+        }
+      }
+    } finally {
+      kept?.close();
+    }
+    return {
+      'mode': mode.name,
+      'scenario': scenario,
+      'iterations': iterations,
+      'elapsedNs': (timer.elapsedTicks * 1000000000 / timer.frequency).round(),
+      'checksum': checksum,
+    };
+  }
+}
+
+Future<void> main(List<String> args) async {
+  final role = args[0];
+  if (role != 'A' && role != 'H') throw StateError('invalid role');
+  final plan = jsonDecode(File(args[1]).readAsStringSync()) as Map<String, Object?>;
+  final info = (jsonDecode(stdin.readLineSync()!) as Map<String, Object?>)
+      .cast<String, String>();
+  final base = Uri.parse(info['base']!);
+  if (base.host != '127.0.0.1') throw StateError('gateway is not loopback');
+  final fixture = Fixture(base, info['a']!, info['b']!, role);
+  final results = <Map<String, Object>>[];
+  for (final mode in [TransportMode.json, TransportMode.binary]) {
+    final equivalent = plan['equivalent'] as Map<String, Object?>;
+    final changed = plan['changed'] as Map<String, Object?>;
+    for (final entry in equivalent.entries) {
+      await fixture.trial(mode, entry.key, plan['warmup'] as int);
+      results.add(await fixture.trial(mode, entry.key, entry.value as int));
+    }
+    for (final entry in changed.entries) {
+      final count = role == 'H' ? entry.value as int : 1;
+      results.add(await fixture.trial(mode, entry.key, count));
+    }
+  }
+  print(jsonEncode({'role': role, 'engine': Platform.version, 'results': results}));
+}

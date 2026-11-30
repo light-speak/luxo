@@ -1,0 +1,102 @@
+name: Measure exact Dart VM WebSocket credential rotation
+
+on:
+  push:
+    branches: [diagnostics/sdk-ws-rotation-dart-perf]
+    paths:
+      - .github/workflows/diagnose-sdk-ws-rotation-dart-perf.yml
+      - .github/diagnostics/sdk-ws-rotation-dart-perf/**
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  performance:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/sdk-ws-rotation-dart-perf'
+    name: WebSocket timing (${{ matrix.sdk }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [dart]
+    env:
+      SDK: ${{ matrix.sdk }}
+      BASELINE: ${{ github.workspace }}/.tmp/sdk-ws-performance/base
+      CANDIDATE: ${{ github.workspace }}/.tmp/sdk-ws-performance/candidate
+      FIXTURES: ${{ github.workspace }}/.tmp/sdk-ws-performance/fixtures
+      EVIDENCE: ${{ github.workspace }}/.tmp/sdk-ws-performance/evidence
+      DRIVER: ${{ github.workspace }}/.github/diagnostics/sdk-ws-rotation-dart-perf
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          path: .tmp/sdk-ws-performance/base
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: df04239d0cf234fd9d0067ca141bfad056315b33
+          path: .tmp/sdk-ws-performance/candidate
+          persist-credentials: false
+      - name: Authenticate and prepare the exact independent source arms
+        run: python3 -I -B "$DRIVER/measure.py" bind "$SDK" "$BASELINE" "$CANDIDATE" "$EVIDENCE"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compile the verified Go gateway and pinned benchstat
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.4
+          mkdir "$FIXTURES"
+          cp .github/diagnostics/sdk-ws-rotation/gateway.go.txt "$FIXTURES/gateway.go"
+          cd "$BASELINE"
+          sh scripts/setup-modules.sh .
+          go build -trimpath -o "$FIXTURES/gateway" "$FIXTURES/gateway.go"
+          GOBIN="$FIXTURES" go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70
+          go version -m "$FIXTURES/gateway" "$FIXTURES/benchstat" > "$EVIDENCE/go-builds.txt"
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.4'
+      - name: Compile both real Dart WebSocket clients with one resolved dependency lock
+        run: |
+          set -euo pipefail
+          dart --version 2>&1 | tee "$EVIDENCE/dart-version.txt"
+          grep -F 'Dart SDK version: 3.13.4 (stable)' "$EVIDENCE/dart-version.txt"
+          (cd "$BASELINE/packages/dart" && dart pub get)
+          cp "$BASELINE/packages/dart/pubspec.lock" "$CANDIDATE/packages/dart/pubspec.lock"
+          (cd "$CANDIDATE/packages/dart" && dart pub get --enforce-lockfile)
+          cmp "$BASELINE/packages/dart/pubspec.lock" "$CANDIDATE/packages/dart/pubspec.lock"
+          for role in A H; do
+            arm="$BASELINE"
+            if [[ "$role" = H ]]; then arm="$CANDIDATE"; fi
+            (
+              cd "$arm/packages/dart"
+              mkdir -p .tmp
+              fixture=.tmp/rotation_probe.dart
+              test ! -e "$fixture"
+              cp "$DRIVER/probe.dart.txt" "$fixture"
+              trap 'rm -f -- "$fixture"' EXIT
+              dart compile exe "$fixture" -o "$FIXTURES/probe-$role"
+            )
+          done
+      - name: Sample correct requests in isolated processes with same-side controls
+        timeout-minutes: 20
+        run: |
+          python3 -I -B "$DRIVER/measure.py" measure "$SDK" "$BASELINE" "$CANDIDATE" "$EVIDENCE" "$FIXTURES/gateway" "$FIXTURES"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: sdk-ws-rotation-dart-perf-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/sdk-ws-performance/evidence/
+          if-no-files-found: error
+          retention-days: 14
