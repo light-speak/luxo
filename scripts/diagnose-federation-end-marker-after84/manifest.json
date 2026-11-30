@@ -2,12 +2,12 @@
   "main": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
   "arms": {
     "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
-    "F": "69b20edcf1a781c99c8ca04ad4fec926759f3f71",
-    "G": "87238ca1a0db848bd412158eec3b24df0de36f8f"
+    "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
+    "G": "f02ca892a40264d77cc1efd7caa52af3241b1856"
   },
   "patches": {
     "F": {
-      "sha256": "c31050ed7f001d50b5c4566dcd4c4be97daa1891e8c7c1b33d81a834658f1d08",
+      "sha256": "2f1b1739ab4ca6bb09b334bd4b896ad796e3d594babf33183343b762b30d9329",
       "files": [
         "pkg/codegen/gateway_proxy.go",
         "pkg/lux/luvia/merger.go",
@@ -19,11 +19,10 @@
       ]
     },
     "G": {
-      "sha256": "e2ba8295427dc9edcf5235d9d63eedd85dfc9168fd9ff231b77d032b8b0859c1",
+      "sha256": "51733d15d317cf72551d4a55cbccd8e2f5a6063a689d6fc9ecdf8bd984866564",
       "files": [
-        "pkg/lux/luvia/merger.go",
-        "pkg/lux/luvia/primary_keys_fuzz_test.go",
-        "pkg/lux/luvia/primary_keys_test.go"
+        "pkg/lux/codec/columnar.go",
+        "pkg/lux/codec/columnar_skip_test.go"
       ]
     }
   },
@@ -189,8 +188,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "bc4d3749f741a605c6501d12ba48a081fed57052",
-  "diagnosticParentTree": "293f539d35f4fd6a8b0f08babaa01db48bd13ed3",
+  "diagnosticParent": "62aa0ae25d2a173b1bde5ff22272e872ac1c2718",
+  "diagnosticParentTree": "683b07b1445f8157ae296ac7945c1798efa59383",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -257,5 +256,41 @@
       },
       "releaseAcceptance": false
     }
+  },
+  "armRoles": {
+    "A": "main",
+    "F": "prior F2 draft",
+    "G": "counted wide-read candidate"
+  },
+  "priorF2NativeFailure": {
+    "event": {
+      "diagnostic": "62aa0ae25d2a173b1bde5ff22272e872ac1c2718",
+      "run": 46481383477,
+      "attempt": 1
+    },
+    "arms": {
+      "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+      "F": "69b20edcf1a781c99c8ca04ad4fec926759f3f71",
+      "G": "87238ca1a0db848bd412158eec3b24df0de36f8f"
+    },
+    "summaryArtifact": 15411926035,
+    "summaryDigest": "sha256:f0d55b101155089b3a3eab41c97e13c5fb4a4ca27a20d11e90ed6b72f008cf36",
+    "passed": false
+  },
+  "codecScope": {
+    "benchmarkSourceBlob": "9ec6911fb5f1456348e5f3ac691633468431410c",
+    "fixtureFunctionSHA256": "a5d51c9208cd7fe6725304e9eeeaa57c558821a356290365bfea757bf42b53e0",
+    "scopeOnly": true,
+    "benchmarkVariant": "baseline=false",
+    "counts": [
+      1,
+      16,
+      128
+    ],
+    "kinds": [
+      "small",
+      "wide",
+      "mixed"
+    ]
   }
 }

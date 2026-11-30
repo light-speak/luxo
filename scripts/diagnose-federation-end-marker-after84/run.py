@@ -173,8 +173,8 @@ def event():
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
     path = str(DRIVER.relative_to(WORKSPACE))
     expected = {f"M\t.github/workflows/diagnose-{NAME}.yml",
-                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz")),
-                f"A\t{path}/G.patch.gz"}
+                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz", "G.patch.gz")),
+                f"A\t{path}/codec_int.py"}
     need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
@@ -233,7 +233,7 @@ def native(evidence):
     save(evidence / "source.json", {"binding": SPEC, "route": event_route, "affinity": affinity, "go": settings,
          "binaries": {key: digest(binary.read_bytes()) for key, binary in binaries.items()},
          "benchstat": BENCHSTAT, "stockSet": sorted(DESTINATION | KEYS), "mergeSet": sorted(PRIMARY),
-         "wideSet": sorted(WIDE), "wideMode": "absolute-F2-only", "benchtime": "200ms"})
+         "wideSet": sorted(WIDE), "wideMode": "absolute-candidate-only", "benchtime": "200ms"})
     for group in (1, 2):
         wide = "".join(sample(source, affinity, binaries["G-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
         check_inventory(wide, WIDE, 3)
@@ -273,7 +273,7 @@ def read_native(archive, row):
     need(receipt["binding"] == SPEC and receipt["route"] == row and receipt["benchstat"] == BENCHSTAT
          and receipt["go"] == ["go1.27.4", "linux", "amd64", "v1", "0"] and receipt["benchtime"] == "200ms"
          and receipt["stockSet"] == sorted(KEYS | DESTINATION) and receipt["mergeSet"] == sorted(PRIMARY)
-         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-F2-only", "wrong native source binding")
+         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-candidate-only", "wrong native source binding")
     need(set(receipt["binaries"]) == {arm + suffix for arm, suffix in product(SPEC["arms"], ("", "-merge"))}
          and all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in receipt["binaries"].values()), "missing timed binary digests")
     verdict = json.loads(read("verdict.json"))
