@@ -47,11 +47,15 @@ func TestDecimalMigrationPreservesPrecisionAndScale(t *testing.T) {
 func TestDecimalArrayMigrationPreservesPrecisionAndScale(t *testing.T) {
 	for _, sample := range []struct{ field, want string }{
 		{"[Decimal]", "DECIMAL[]"},
+		{"[Decimal] @index", "DECIMAL[]"},
 		{"[Decimal] @decimal", "DECIMAL[]"},
 		{"[Decimal] @decimal(10, 0)", "DECIMAL(10)[]"},
 		{"[Decimal] @decimal(10, 2)", "DECIMAL(10,2)[]"},
 		{"[Decimal] @decimal(scale: -3, precision: 2)", "DECIMAL(2,-3)[]"},
 		{"[Decimal]? @decimal(precision: 3, scale: 5)", "DECIMAL(3,5)[]"},
+		{"[Float]", "DOUBLE PRECISION[]"},
+		{"[Float] @decimal", "DECIMAL[]"},
+		{"[Float] @decimal(10, 2)", "DECIMAL(10,2)[]"},
 	} {
 		t.Run(sample.field, func(t *testing.T) {
 			input := analyzePermissionFixture(t, "model Line @noTime { amounts: "+sample.field+" }")
@@ -80,7 +84,7 @@ func TestDecimalArrayMigrationRejectsUnsupportedDialect(t *testing.T) {
 	input := analyzePermissionFixture(t, "model Line @noTime { amounts: [Decimal] @decimal(10, 2) }")
 	state, err := ComputeState(input, nil, dialect)
 	if state != nil || err == nil || !strings.Contains(err.Error(), "Line.amounts") ||
-		!strings.Contains(err.Error(), "does not support @decimal precision on [Decimal]") {
+		!strings.Contains(err.Error(), "does not support @decimal on [Decimal]") {
 		t.Fatalf("unsupported array precision was accepted: %v, %v", state, err)
 	}
 }

@@ -817,7 +817,8 @@ func PathToURI(path string) string {
 		path = "/" + filepath.ToSlash(path)
 	}
 	if strings.HasPrefix(path, "/") {
-		return (&url.URL{Scheme: "file", Path: path}).String()
+		file := url.URL{Path: path}
+		return "file://" + file.EscapedPath()
 	}
 	return path
 }

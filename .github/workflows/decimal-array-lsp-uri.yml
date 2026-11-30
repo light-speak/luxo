@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
@@ -39,7 +39,7 @@ jobs:
       - name: Reproduce codegen and PostgreSQL failures on the parent sources
         run: |
           set -euo pipefail
-          git restore --source HEAD^ -- pkg/codegen/migrate_state.go pkg/lux/dialect/pg/dialect.go
+          git restore --source 1cf3250b4478c3883c6ae2341fa35fe563d214db -- pkg/codegen/migrate_state.go pkg/lux/dialect/pg/dialect.go
           mkdir -p .tmp
           if go test -count=1 -v -run '^TestDecimalArrayMigrationPreservesPrecisionAndScale$' ./pkg/codegen > .tmp/decimal-codegen-red.log 2>&1; then
             cat .tmp/decimal-codegen-red.log
@@ -59,7 +59,9 @@ jobs:
           set -euo pipefail
           go test -count=1 -cover -v -run 'Decimal|JSONMigrationColumnTypes' ./pkg/codegen ./pkg/lux/dialect/pg
           go test -count=1 -race -v -run '^TestMigrationCLIWithPostgreSQL$' ./cmd/luxo | tee .tmp/decimal-pg-green.log
-          grep -E -- '--- PASS: TestMigrationCLIWithPostgreSQL/decimal_array_precision ' .tmp/decimal-pg-green.log
+          for scenario in decimal_array_precision float_array_decimal; do
+            grep -F -- "--- PASS: TestMigrationCLIWithPostgreSQL/$scenario " .tmp/decimal-pg-green.log
+          done
           go vet ./pkg/codegen ./pkg/lux/dialect/pg ./cmd/luxo
           docker exec ${{ job.services.postgres.id }} psql -U postgres -d luxo_test -Atc 'SHOW server_version'
 
@@ -76,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
@@ -86,7 +88,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          git restore --source HEAD^ -- pkg/lsp/document.go
+          git restore --source 1cf3250b4478c3883c6ae2341fa35fe563d214db -- pkg/lsp/document.go
           mkdir -p .tmp
           if go test -count=1 -v -run '^TestDefinitionInUnopenedSiblingWithEscapedPath$' ./pkg/lsp > .tmp/lsp-red.log 2>&1; then
             cat .tmp/lsp-red.log
@@ -104,3 +106,42 @@ jobs:
           set -euo pipefail
           go test -race -cover -count=1 ./pkg/lsp ./cmd/luxo-lsp
           go vet ./pkg/lsp ./cmd/luxo-lsp
+
+  allocations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare local generator and URI allocation counts
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          paths=(pkg/codegen/migrate_state.go pkg/lux/dialect/pg/dialect.go pkg/lsp/document.go)
+          go version
+          lscpu
+          for side in base fixed; do
+            if [[ "$side" == base ]]; then
+              git restore --source 1cf3250b4478c3883c6ae2341fa35fe563d214db -- "${paths[@]}"
+            else
+              git restore --source HEAD -- "${paths[@]}"
+            fi
+            go test -c -o ".tmp/migration-$side" ./pkg/codegen
+            go test -c -o ".tmp/lsp-$side" ./pkg/lsp
+          done
+          for pair in 1 2 3 4 5 6; do
+            sides=(base fixed)
+            if (( pair % 2 == 0 )); then sides=(fixed base); fi
+            for side in "${sides[@]}"; do
+              printf 'pair=%s side=%s\n' "$pair" "$side"
+              for suite in migration lsp; do
+                GOMAXPROCS=1 ".tmp/$suite-$side" -test.run='^$' -test.bench='^BenchmarkDiagnostic' -test.benchmem -test.benchtime=100ms -test.count=1
+              done
+            done
+          done

@@ -72,14 +72,14 @@ func (Dialect) ArrayColumnType(luxoType string) string {
 
 // DecimalArrayColumnType applies a normalized @decimal modifier to each array element.
 func (Dialect) DecimalArrayColumnType(arguments string) string {
-	return pgDecimalColumnType(arguments) + "[]"
+	return pgDecimalColumnType(arguments, "[]")
 }
 
-func pgDecimalColumnType(arguments string) string {
+func pgDecimalColumnType(arguments, suffix string) string {
 	if arguments == "" {
-		return "DECIMAL"
+		return "DECIMAL" + suffix
 	}
-	return "DECIMAL(" + arguments + ")"
+	return "DECIMAL(" + arguments + ")" + suffix
 }
 
 func pgBaseType(name string) string {
@@ -120,7 +120,7 @@ func pgApplyDirective(base, luxoType string, directives []lux.DirectiveInfo) str
 		}
 	case "Float", "Decimal":
 		if hasDir(directives, "decimal") {
-			return pgDecimalColumnType(dirArg(directives, "decimal", ""))
+			return pgDecimalColumnType(dirArg(directives, "decimal", ""), "")
 		}
 	case "String":
 		if hasDir(directives, "inet") {
