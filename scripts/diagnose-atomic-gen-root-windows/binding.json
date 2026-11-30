@@ -1,0 +1,63 @@
+{
+  "parent": "f15d6b37035bf171d0dd680cfaefc39a55c272be",
+  "ref": "refs/heads/diagnostics/atomic-gen-root-windows",
+  "driverSHA256": "1d685dc40def839aca4d824216a8344af9f55fe881fecb3c3fd5e50659370a35",
+  "mainCommit": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+  "mainTree": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOOS": "windows",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "source": {
+    "bundle": "scripts/diagnose-go-release-gates/atomic-gen-main6856.patch.gz",
+    "gzipSHA256": "593434fc32046bb7a65aac6f16c0fc65665459b574e457ecd5e0fbd34441e94f",
+    "patchSHA256": "5238ca1989ade9c270f1869a3650a1d35f920185d16df26ef992ce03f6ff3865",
+    "tree": "ca52dc46a815762158d0b0ef3fb97029a80efaf2"
+  },
+  "testOverlay": {
+    "bundle": "tests-only.patch.gz",
+    "gzipSHA256": "89e618c0078a2d0c97d0a7d05e96e30ff895418a4eb3610b97f78759910b5a19",
+    "patchSHA256": "c89c861fac9f931a43f41d8439863dd9346e3e741669fa67e22c189310be0fea",
+    "tree": "d0e4085cb63e32d05b5864f7f1ea8d880526c9cb",
+    "paths": [
+      "cmd/luxo/gen_project_identity_other_test.go",
+      "cmd/luxo/gen_project_identity_windows_test.go",
+      "cmd/luxo/gen_publication_test.go"
+    ]
+  },
+  "moduleBlobs": [
+    "32172e8fd78ad651f2f87157e46ae8b947195422",
+    "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+  ],
+  "testPattern": "^(TestGenerationPlan(RejectsChangedProjectDirectory|KeepsPreparationErrorAfterDirectoryChange|PreservesWindowsBlockedRename)|TestGenQuotedModulePathMatchesPlain|TestGenWithoutModuleFilePreservesServiceOnlyMode|TestGenUpdatesProjectLinkedArtifacts|TestGenerationPublication(CommitAndRollback|RecoversAfterProcessExit|GuardSpansProcesses))$",
+  "requiredTests": [
+    "TestGenerationPlanRejectsChangedProjectDirectory",
+    "TestGenerationPlanRejectsChangedProjectDirectory/different_cwd",
+    "TestGenerationPlanKeepsPreparationErrorAfterDirectoryChange",
+    "TestGenerationPlanPreservesWindowsBlockedRename",
+    "TestGenerationPlanPreservesWindowsBlockedRename/renamed_directory",
+    "TestGenerationPlanPreservesWindowsBlockedRename/replaced_path",
+    "TestGenerationPlanPreservesWindowsBlockedRename/replaced_path_and_cwd",
+    "TestGenQuotedModulePathMatchesPlain",
+    "TestGenWithoutModuleFilePreservesServiceOnlyMode",
+    "TestGenUpdatesProjectLinkedArtifacts",
+    "TestGenerationPublicationCommitAndRollback",
+    "TestGenerationPublicationCommitAndRollback/commit",
+    "TestGenerationPublicationCommitAndRollback/rollback",
+    "TestGenerationPublicationRecoversAfterProcessExit",
+    "TestGenerationPublicationRecoversAfterProcessExit/prepared",
+    "TestGenerationPublicationRecoversAfterProcessExit/partially_applied",
+    "TestGenerationPublicationRecoversAfterProcessExit/committed",
+    "TestGenerationPublicationGuardSpansProcesses"
+  ],
+  "nonWindowsOnlyTests": [
+    "TestGenerationPlanRejectsChangedProjectDirectory/renamed_directory",
+    "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path",
+    "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path_and_cwd",
+    "TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename"
+  ],
+  "scope": "Native Windows Gen root identity, native blocked-rename error/ownership preservation and selected normal transaction/recovery paths. Save-only Windows results do not qualify this scope. No timing and no full release qualification."
+}
