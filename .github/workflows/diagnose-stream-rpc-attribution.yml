@@ -1,0 +1,68 @@
+name: Attribute RPC data-boundary timing on Go 1.27.4
+
+on:
+  push:
+    branches: [diagnostics/stream-rpc-attribution]
+
+permissions:
+  contents: read
+
+jobs:
+  attribution:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/stream-rpc-attribution'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      SLOT: ${{ matrix.slot }}
+      GOTOOLCHAIN: local
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      CGO_ENABLED: '1'
+      GOFLAGS: ''
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: dccb1fcde360b6b0f5d06445517c7fcb0315fb9b
+          path: .tmp/pr83-paired-driver
+          sparse-checkout: scripts/diagnose-pr158-opt-ins
+          persist-credentials: false
+      - name: Match the original AMD EPYC 7763
+        id: route
+        run: python3 -I -B scripts/diagnose-stream-rpc-attribution/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        name: Fetch the exact stream benchmark baseline
+        run: git fetch --depth=1 --no-tags origin 1cf3250b4478c3883c6ae2341fa35fe563d214db
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Compare main, shared tests and the PR projection
+        timeout-minutes: 55
+        run: python3 -I -B scripts/diagnose-stream-rpc-attribution/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stream-rpc-attribution-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/stream-rpc-attribution-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
