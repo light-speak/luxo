@@ -562,12 +562,22 @@ func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, d
 	if !ok {
 		return nil, fmt.Errorf("invalid field mask for %s", model.Name)
 	}
+	count := countFieldMaskBits(fieldMask)
+	if count > len(model.Fields) {
+		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
+	}
+	if count == 1 && len(children) == 0 {
+		// A validated canonical bitmap ends in a nonzero byte.
+		last := len(fieldMask) - 1
+		id := last*8 + bits.TrailingZeros8(fieldMask[last]) + 1
+		return allocateSingleSelectedField(model, id)
+	}
 	// Only nested selections need an ID index; scalar-only masks never use it.
 	var selectedByID map[int]*selection.Field
 	if len(children) > 0 {
 		selectedByID = make(map[int]*selection.Field)
 	}
-	fields, err := allocateSelectedFields(fieldMask, model, selectedByID)
+	fields, err := allocateSelectedFields(fieldMask, count, model, selectedByID)
 	if err != nil {
 		return nil, err
 	}
@@ -596,11 +606,7 @@ func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, d
 	return fields, nil
 }
 
-func allocateSelectedFields(mask []byte, model *schema.Model, relations map[int]*selection.Field) ([]*selection.Field, error) {
-	count := countFieldMaskBits(mask)
-	if count > len(model.Fields) {
-		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
-	}
+func allocateSelectedFields(mask []byte, count int, model *schema.Model, relations map[int]*selection.Field) ([]*selection.Field, error) {
 	// Each request owns one contiguous node block and its pointer view. Neither
 	// the registered schema nor another decoded tree shares mutable nodes.
 	nodes := make([]selection.Field, count)
@@ -627,6 +633,28 @@ func allocateSelectedFields(mask []byte, model *schema.Model, relations map[int]
 		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
 	}
 	return fields, nil
+}
+
+func allocateSingleSelectedField(model *schema.Model, id int) ([]*selection.Field, error) {
+	var match *schema.Field
+	for i := range model.Fields {
+		field := &model.Fields[i]
+		if field.ID != id {
+			continue
+		}
+		if match != nil {
+			return nil, fmt.Errorf("field mask for %s matches duplicate schema field IDs", model.Name)
+		}
+		match = field
+	}
+	if match == nil {
+		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
+	}
+	field := &selection.Field{Name: match.Name}
+	if match.Relation || match.Type == schema.FieldSealed {
+		field.Children = []*selection.Field{}
+	}
+	return []*selection.Field{field}, nil
 }
 
 func countFieldMaskBits(mask []byte) int {

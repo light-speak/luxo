@@ -1207,6 +1207,12 @@ func TestTransportRejectionAndReplacementInventoriesAndRouting(t *testing.T) {
 	verifyExactProfileRouting(t, h2, "BenchmarkRequestHead", h2Profile, h2Root, "128/conditional", "^128$/^conditional$")
 }
 
+func TestReserveDataInventoryAndRouting(t *testing.T) {
+	const pkg, root, profile = "pkg/lux/h2transport", "BenchmarkReserveData", "h2-reserve-data"
+	verifyExactProfileInventory(t, pkg, "BenchmarkRequestHead", profile, root, []string{""}, "alternate")
+	verifyExactProfileRouting(t, pkg, "BenchmarkRequestHead", profile, root, "", "")
+}
+
 func TestSealedCompilerProfilesKeepAllLeavesAndRouteConfirmation(t *testing.T) {
 	for _, tc := range []struct {
 		pkg, control, profile, root, target, filter string

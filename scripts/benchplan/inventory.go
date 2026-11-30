@@ -184,6 +184,11 @@ func verifyProfileLeaves(profile string, isolated inventory) error {
 		if !verifiedBenchmarkLeaves(isolated[root], root, leaves...) {
 			return errors.New("HTTP/2 deadline replacement profile requires the six verified benchmark leaves")
 		}
+	case benchlayout.H2ReserveDataProfile:
+		const root = benchlayout.H2ReserveDataBenchmark
+		if !verifiedBenchmarkLeaves(isolated[root], root, "") {
+			return errors.New("HTTP/2 data reservation profile requires the verified benchmark leaf")
+		}
 	case benchlayout.QueueStreamNameProfile:
 		return verifyPairedBenchmarkInventory(isolated, benchlayout.QueueStreamNameBenchmark, "tasks", "email.send", "email_send")
 	case benchlayout.LuviaConvenienceKeysProfile:
@@ -428,9 +433,7 @@ func verifyCodegenProfileLeaves(profile string, isolated inventory) error {
 		}
 	case benchlayout.CodegenFindReadProfile:
 		const root = benchlayout.CodegenFindReadBenchmark
-		if leaves := isolated[root]; len(leaves) != 1 {
-			return errors.New("codegen find read profile requires the verified root benchmark")
-		} else if _, ok := leaves[root+"-2"]; !ok {
+		if !verifiedBenchmarkLeaves(isolated[root], root, "") {
 			return errors.New("codegen find read profile requires the verified root benchmark")
 		}
 	case benchlayout.CodegenNumericRangeProfile:
@@ -493,7 +496,11 @@ func verifiedBenchmarkLeaves(leaves map[string]struct{}, root string, cases ...s
 		return false
 	}
 	for _, name := range cases {
-		if _, ok := leaves[root+"/"+name+"-2"]; !ok {
+		leaf := root
+		if name != "" {
+			leaf += "/" + name
+		}
+		if _, ok := leaves[leaf+"-2"]; !ok {
 			return false
 		}
 	}
@@ -625,8 +632,7 @@ func verifyCompactProfileLeaves(profile string, isolated inventory) error {
 		}
 	case benchlayout.PGSQLTraceProfile:
 		for _, root := range []string{benchlayout.PGInactiveSQLTraceBenchmark, benchlayout.PGSampledSQLTraceBenchmark} {
-			leaves := isolated[root]
-			if _, ok := leaves[root+"-2"]; !ok || len(leaves) != 1 {
+			if !verifiedBenchmarkLeaves(isolated[root], root, "") {
 				return errors.New("PG SQL trace profile requires both original benchmark leaves")
 			}
 		}

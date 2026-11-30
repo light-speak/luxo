@@ -57,7 +57,8 @@ func TestIsolationProfileCommand(t *testing.T) {
 			"rpc-frame-reuse\t^BenchmarkLRPCConnectionFrameReuseCandidate$\n" +
 			"rpc-handler-panic\t^BenchmarkHandlerPanicFormatting$\n" +
 			"rpc-pool-return-rejection\t^BenchmarkRPCPoolReturnRejection$\n"},
-		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n"},
+		{"pkg/lux/h2transport", "h2-task-deadline-replacement\t^BenchmarkTaskDeadlineReplacement$\n" +
+			"h2-reserve-data\t^BenchmarkReserveData$\n"},
 		{"pkg/lux/pg", "pg-duration-write-reject\t^BenchmarkDurationWriteReject$\n" +
 			"pg-database-binding\t^BenchmarkDatabaseBinding$\n" +
 			"pg-bound-query\t^BenchmarkBoundDatabaseQuery$\n" +
@@ -1052,6 +1053,9 @@ func TestAPIRequestLogProjection(t *testing.T) {
 		"\ntype interruptedRequestLogWriter struct {\n}\n")
 	baseSHA := fmt.Sprintf("%x", sha256.Sum256(base))
 	headSHA := fmt.Sprintf("%x", sha256.Sum256(head))
+	if got, err := apiRequestLogProjection(base, baseSHA, headSHA); err != nil || got != nil {
+		t.Fatalf("already projected request-log fixture returned %q, %v", got, err)
+	}
 	before := bytes.Clone(head)
 	if got, err := apiRequestLogProjection(head, baseSHA, headSHA); err != nil || !bytes.Equal(got, base) {
 		t.Fatalf("request-log projection = %q, %v", got, err)
