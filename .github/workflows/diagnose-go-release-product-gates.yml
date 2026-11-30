@@ -1,8 +1,11 @@
-name: Qualify atomic publication with bounded file sync
+name: Qualify atomic Save S3 against main 6856d6f
 
 on:
   push:
     branches: [diagnostics/go-release-product-gates]
+    paths:
+      - '.github/workflows/diagnose-go-release-product-gates.yml'
+      - 'scripts/diagnose-go-release-gates/atomic-save-s3-main6856.patch.gz'
 
 permissions:
   contents: read
@@ -16,9 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-save-staging-name
-            tree: 011a15b8da0a32a4637a68be69faa8f981e10326
-            patch: 7962ae40b23cf9390d56c2783057a94bf186c6557d520eeb23d0866d51b0c35e
+          - candidate: atomic-save-s3-main6856
+            tree: 94a1c44419a7ac5362ab9d1fceb00481e51a29d4
+            patch: de7423264002ccf065c3fef87b655647e85c03f9929c8189b249cd158448acd3
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -31,54 +34,23 @@ jobs:
               pkg/lockfile:TestSaveShortWritePreservesPreviousLock
               internal/filepublish:TestReplacePreservesLinuxNamedACL
               internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
-              internal/filepublish:TestPublicationSymlinkMatchesLinuxLstat
+              internal/filepublish:TestPublicationPathTypeMatchesLinuxLstat
+              internal/filepublish:TestReplaceRejectsDirectoryInSearchOnlyParent
+              internal/filepublish:TestReplaceReportsDestinationPathErrors
+              internal/filepublish:TestOpenExistingRejectsObservedDirectory
               internal/filepublish:TestStageUsesRequestedDirectory/.
               internal/filepublish:TestStageUsesRequestedDirectory/nested
+              internal/filepublish:TestReplaceExistingRejectsChangedDestination
+              internal/filepublish:TestLinuxSaveRejectsReplacementBetweenObservationAndOpen
+              internal/filepublish:TestLinuxSaveUsesAccessFromOpenedInode
+              internal/filepublish:TestLinuxSavePreservesSourceStatError
+              internal/filepublish:TestLinuxACLReadFaults/save-stat
+              internal/filepublish:TestLinuxACLReadFaults/save-acl
+              internal/filepublish:TestStageReplacementPreservesLinuxNamedACL
             cli_regressions: >-
               TestGenQuotedModulePathRegenerationRemovesStaleFiles
               TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
               TestDeployGeneratesProjectArtifacts
-            gateway_regressions: ''
-          - candidate: atomic-gen-compose-staging-name
-            tree: 22dbbbe46e02b081abb095a3582461a423e96f86
-            patch: 9fd379088280856ebcf621d849a9933652dac55817f359318a9b3fbaf503969b
-            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
-            packages: ./pkg/lockfile
-            race_packages: ./pkg/lockfile ./internal/filepublish
-            baseline_timeout: 6m
-            regressions: >-
-              pkg/lockfile:TestEncodeUsesStableLockFormat
-              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
-              pkg/lockfile:TestSaveShortWriteCleansStaging
-              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
-              internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
-              internal/filepublish:TestPublicationSymlinkMatchesLinuxLstat
-              internal/filepublish:TestStageUsesRequestedDirectory/.
-              internal/filepublish:TestStageUsesRequestedDirectory/nested
-            cli_regressions: >-
-              TestGenKeepsPreviousArtifactsOnSchemaOutputFailure
-              TestGenFailurePreservesPublishedProject
-              TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure
-              TestDeployComposeRestoresPartiallyPublishedFiles
-              TestGenerationPublicationCommitAndRollback
-              TestGenerationInstallConsumesPrivateSlot
-              TestGenerationPublicationJoinsFailedStageSyncsBeforeRecovery
-              TestWriteGenerationStageBatchKeepsWriteErrorOrder
-              TestSyncGenerationStagesBoundsConcurrentFiles
-              TestGenerationInstallReportsBlockedCleanupFirst
-              TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup
-              TestGenerationPublicationChecksOwnershipBeforeDetaching
-              TestGenerationPublicationResumesPrivateCleanupAfterSyncError
-              TestGenerationPublicationRestoresPointerAfterFsyncError
-              TestGenerationPublicationRejectsInvalidRecoveryRecords
-              TestGenerationPublicationRecoversInterruptedStages/prepared
-              TestGenerationPublicationRecoversInterruptedStages/partially_published
-              TestGenerationPublicationRecoversInterruptedStages/committed
-              TestGenerationPublicationRecoversAfterProcessExit/prepared
-              TestGenerationPublicationRecoversAfterProcessExit/partially_applied
-              TestGenerationPublicationRecoversAfterProcessExit/committed
-              TestDeployComposeRecoversBeforePlanningNewOutputs/invalid_origin
-              TestDeployComposeRecoversBeforePlanningNewOutputs/no_modules
             gateway_regressions: ''
     timeout-minutes: 120
     defaults:
@@ -112,8 +84,8 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 1cf3250b4478c3883c6ae2341fa35fe563d214db
-      BASE_TREE: 1ddf8f44ed21b8ea644907de5189c077f99f2468
+      PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
+      BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
