@@ -1,4 +1,4 @@
-name: Qualify the merged readiness and network dependency candidate
+name: Qualify the PR 83 Go release candidate
 
 on:
   push:
@@ -16,23 +16,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: pr205
-            tree: b58c2bd225f7bf423e37a6fd5603157d981a7276
-            patch: df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed
-            packages: ./pkg/lux/h2transport ./pkg/lux/jsonutil ./pkg/lux/luvia ./pkg/lux/rpc ./pkg/lux/rpc/internal/idleprobe ./pkg/lux/rpc/readiness
+          - candidate: pr83
+            tree: ba9ce6553f8dcbbfe4e4747be7cd4890686924a4
+            patch: 38542dacea183f5906fa463d1523fac56db516eff727552a2b01245739461717
+            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
             regressions: >-
-              TestHandlerStandardResponseHeadersOnOneConnection
-              TestResponseStandardHeaderEncodingAllocations
-              TestResponseHeaderNameFormatting
-              TestParseBase64ArrayTokenBoundaries
-              TestParseBase64ArrayTokenErrors
-              TestIdleSocketProbe
-              TestClientProbeHonorsCancellation
-              TestGatewayReadinessWithRPCUpstreamRecovery
-              TestLRPCReadinessAfterRestartWithoutFailedProbe
-              TestLRPCReadinessKeepsHealthyIdleConnections
-              TestLRPCReadinessCancellationAfterHandshakeKeepsIdleConnection
-              TestLRPCReadinessDiscardsIdleAfterHandshakeDeadline
+              TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
+              TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
+              TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
+              TestDecodeSingleFieldMaskKeepsNestedSelection
+              TestAsyncRequestLogsAbnormalWriterPreservesFirstError
+              TestAsyncRequestLogsAbnormalWriterDrainsAndStops
+              TestAPIRequestLogProjection
     timeout-minutes: 120
     defaults:
       run:
@@ -65,10 +60,10 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 5b022bc0df844072261c4d81fd510538a5fc3866
-      BASE_TREE: ebda5c810a5b78e905c3533cbc073d21eed991d3
+      PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
+      BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
-      PRODUCT_GO_MOD: a0daae94486a8080f141570f59b4eb5dad59c498
+      PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
@@ -215,6 +210,7 @@ jobs:
         run: sh scripts/setup-modules.sh .
 
       - name: Verify network dependency selection and socket implementations
+        if: matrix.candidate == 'pr205'
         run: |
           set -euo pipefail
           selected=$(go list -m -f '{{.Version}}' golang.org/x/sys)
