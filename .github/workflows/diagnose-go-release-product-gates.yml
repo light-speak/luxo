@@ -1,4 +1,4 @@
-name: Qualify a Go release candidate
+name: Qualify the PR 83 and PR 84 Go release candidates
 
 on:
   push:
@@ -8,19 +8,46 @@ permissions:
   contents: read
 
 jobs:
-  verification:
+  go-quality:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
+    name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 95
     strategy:
       fail-fast: false
       matrix:
         include:
-          - candidate: boolean
-            revision: 1e1c6f751d773cd47c7300277159ff714d00f9d9
-            tree: 52437ffbbebc024f1acce9d8097bf132bef4ed4a
-            patch: c9138898cede95c3d458700866b4d67889ec79548b22e5c6cda5566e913739ae
-            package: ./pkg/lux/api
+          - candidate: pr83
+            tree: a752f5f749cc22118c428cab9b72bb3defa71fd6
+            patch: 386002a5ddcb3131f16be6cdde8cf04df6a6b98fb5c561c16ae22ccc579ba568
+            packages: ./pkg/lux/api ./internal/benchlayout ./scripts/benchplan ./scripts/benchrun
+            regressions: >-
+              TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult
+              TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs
+              TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap
+              TestDecodeSingleFieldMaskKeepsNestedSelection
+              TestAsyncRequestLogsAbnormalWriterPreservesFirstError
+              TestAsyncRequestLogsAbnormalWriterDrainsAndStops
+          - candidate: pr84
+            tree: 8d750ac8c912856085149d060e194d4cf2be2c25
+            patch: b9ee4df027ca93306d434287729d89a77b3764a1431d922c9439702f96e47f9d
+            packages: ./pkg/lux/api ./pkg/lux/rpc
+            regressions: >-
+              TestDebugTraceVersionUsesMatchingByteBudget
+              TestDebugTraceKeepsPublicSnapshotSpanCounts
+              TestDebugTraceHeaderKeepsCurrentBoundaryAndHistoricalValues
+              TestDebugTraceRejectsOutOfBudgetInputBeforeParsing
+              TestDebugTraceLargeHeaderValidatesBase64AndVersion
+              TestDebugTraceNewlinePaddedHeaderAllocatesOnlyDecodedSize
+              TestDebugTraceSpanListFraming
+              TestRPCErrorTextReusesExactCapacity
+              TestWebSocketUpgradeHeaderVariants/connection_suffix
+              TestWebSocketUpgradeHeaderVariants/connection_suffix_missing_comma
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: .tmp/product-candidate
+
     services:
       postgres:
         image: postgres:17-alpine
@@ -29,83 +56,324 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: luxo_test
         ports:
-          - '5432:5432'
+          - 5432:5432
         options: >-
           --health-cmd="pg_isready -U postgres -d luxo_test"
           --health-interval=5s
           --health-timeout=3s
           --health-retries=5
+
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+
     env:
-      PRODUCT_BASE: ${{ matrix.revision }}
+      PRODUCT_BASE: d39061caa6fb7432e4d837d3de7d033153c73c2b
+      BASE_TREE: 13ba576433c83f0f4a0f5f277e92185b128a3c14
+      BASE_GO_MOD: 3a9c3912c9ec798a5443045f8b68140a0083a4b9
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
-      PACKAGE: ${{ matrix.package }}
-      GOTOOLCHAIN: local
-      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/luxo_test?sslmode=disable
+      COVERED_PACKAGES: ${{ matrix.packages }}
+      REQUIRED_TESTS: ${{ matrix.regressions }}
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_PREFIX: luxo_test
+      DATABASE_SSL: disable
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
       NATS_URL: nats://127.0.0.1:4222
+      STORAGE_ENDPOINT: 127.0.0.1:9000
+      STORAGE_REGION: us-east-1
+      STORAGE_ACCESS_KEY: luxo-ci-storage
+      STORAGE_SECRET_KEY: luxo-ci-storage-secret
+      STORAGE_BUCKET: luxo-ci-storage
+      STORAGE_USE_SSL: "false"
+
+      REDIS_URL: redis://127.0.0.1:6379/0
+      LUXO_TEST_MIGRATION_TABLESPACE: luxo_ci_migration
+      GOTOOLCHAIN: local
+      GO_QUALITY_EVIDENCE: ${{ github.workspace }}/.tmp/product-evidence
+
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Materialize the exact staged product
+
+      - name: Materialize and authenticate the exact baseline and candidate
+        working-directory: .
         run: |
           set -euo pipefail
-          mkdir -p .tmp/evidence
+          mkdir -p "$GO_QUALITY_EVIDENCE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
           git fetch --depth=1 --no-tags origin "$PRODUCT_BASE"
           test "$(git rev-parse FETCH_HEAD)" = "$PRODUCT_BASE"
-          git worktree add --detach .tmp/qualified "$PRODUCT_BASE"
-          git -C .tmp/qualified apply --index "$patch"
-          test "$(git -C .tmp/qualified write-tree)" = "$PRODUCT_TREE"
-          printf '%s\n' "$PRODUCT_BASE" "$PRODUCT_TREE" "$PATCH_SHA256" > .tmp/evidence/binding.txt
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$BASE_TREE"
+          test "$(git rev-parse FETCH_HEAD:go.mod)" = "$BASE_GO_MOD"
+          git worktree add --detach .tmp/product-baseline "$PRODUCT_BASE"
+          git worktree add --detach .tmp/product-candidate "$PRODUCT_BASE"
+          git -C .tmp/product-candidate apply --index --whitespace=error-all "$patch"
+          test "$(git -C .tmp/product-candidate write-tree)" = "$PRODUCT_TREE"
+          test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$BASE_GO_MOD"
+          git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
+          jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
+            --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
+            --arg goMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
+            '{workflow:$workflow,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,patchSHA256:$patch}' \
+            > "$GO_QUALITY_EVIDENCE/source.json"
+          git -C .tmp/product-candidate diff --cached --name-status "$PRODUCT_BASE" \
+            > "$GO_QUALITY_EVIDENCE/paths.tsv"
+
       - uses: actions/setup-go@v7
         with:
-          go-version-file: .tmp/qualified/go.mod
+          go-version: '1.27.4'
           cache: false
-      - name: Configure the module graph
-        working-directory: .tmp/qualified
-        run: sh scripts/setup-modules.sh "$PWD"
-      - name: Start isolated NATS
+
+      - name: Verify the expected Go host
         run: |
           set -euo pipefail
-          docker run --detach --rm --name luxo-go-gate-nats \
-            --publish 127.0.0.1:4222:4222 --publish 127.0.0.1:8222:8222 \
-            --tmpfs /data:rw,size=256m nats:2.10-alpine -js -sd /data -m 8222
+          test "$(go env GOVERSION)" = go1.27.4
+          test "$(go env GOOS)" = linux
+          test "$(go env GOARCH)" = amd64
+          test "$(go env CGO_ENABLED)" = 1
+          go env -json GOVERSION GOOS GOARCH CGO_ENABLED | tee "$GO_QUALITY_EVIDENCE/go.json"
+
+      - name: Provision the real PostgreSQL and Redis fixtures
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          REDIS_SERVICE: ${{ job.services.redis.id }}
+        run: |
+          set -euo pipefail
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$POSTGRES_SERVICE")" = healthy
+          test "$(docker exec "$REDIS_SERVICE" redis-cli ping)" = PONG
+          docker exec --user postgres "$POSTGRES_SERVICE" mkdir -m 700 /tmp/luxo-ci-migration-tablespace
+          docker exec --user postgres "$POSTGRES_SERVICE" psql --no-psqlrc --username=postgres \
+            --dbname=luxo_test --set=ON_ERROR_STOP=1 \
+            --command="CREATE TABLESPACE luxo_ci_migration LOCATION '/tmp/luxo-ci-migration-tablespace'"
+          result=$(docker exec --user postgres "$POSTGRES_SERVICE" psql --no-psqlrc --username=postgres \
+            --dbname=luxo_test --set=ON_ERROR_STOP=1 --no-align --tuples-only \
+            --command="SELECT spcname FROM pg_tablespace WHERE spcname = 'luxo_ci_migration'")
+          test "$result" = "$LUXO_TEST_MIGRATION_TABLESPACE"
+
+      - name: Start NATS with JetStream and verify readiness
+        run: |
+          set -euo pipefail
+          docker run --detach --name luxo-ci-nats \
+            --publish 127.0.0.1:4222:4222 \
+            --publish 127.0.0.1:8222:8222 \
+            nats:2-alpine -js -m 8222
           curl --fail --silent --show-error --retry 20 --retry-all-errors \
-            --retry-delay 1 --max-time 5 http://127.0.0.1:8222/jsz | jq -e '.disabled != true and .config.max_memory > 0'
-      - name: Go coverage and affected package race tests
-        working-directory: .tmp/qualified
+            --retry-delay 1 --connect-timeout 2 --max-time 5 \
+            http://127.0.0.1:8222/healthz
+          curl --fail --silent --show-error --connect-timeout 2 --max-time 5 \
+            http://127.0.0.1:8222/jsz | jq --exit-status \
+            '.disabled != true and .config.max_memory > 0 and .config.max_storage > 0'
+
+      - name: Checkout pinned MinIO source
+        uses: actions/checkout@v7
+        with:
+          repository: minio/minio
+          ref: 7aac2a2c5b7c882e68c1ce017d8256be2feea27f
+          path: .tmp/product-candidate/.tmp/minio-source
+          persist-credentials: false
+
+      - name: Build pinned MinIO test image
         run: |
           set -euo pipefail
-          go env -json GOVERSION GOOS GOARCH CGO_ENABLED > ../evidence/go-env.json
-          go test -p 2 -count=1 -json -cover -coverprofile=../evidence/root.cover -timeout=65m ./pkg/... > ../evidence/root-tests.jsonl
-          go tool cover -func=../evidence/root.cover > ../evidence/coverage.txt
-          go test -race -json -count=1 -timeout=10m "$PACKAGE" > ../evidence/focused-race.jsonl
-      - name: Verify source and run Go lint
-        working-directory: .tmp/qualified
+          mkdir -p .tmp/minio-image
+          (cd .tmp/minio-source && GOWORK=off CGO_ENABLED=0 go build -mod=readonly -p=2 -o ../minio-image/minio .)
+          printf 'FROM scratch\nCOPY minio /minio\nENTRYPOINT ["/minio"]\n' > .tmp/minio-image/Dockerfile
+          docker build --tag luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f .tmp/minio-image
+
+      - name: Start MinIO and verify readiness
         run: |
           set -euo pipefail
-          git diff --exit-code
+          docker run --detach --name luxo-ci-minio \
+            --publish 127.0.0.1:9000:9000 \
+            --memory 512m --cpus 1 --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /data:rw,size=128m \
+            -e "MINIO_ROOT_USER=$STORAGE_ACCESS_KEY" \
+            -e "MINIO_ROOT_PASSWORD=$STORAGE_SECRET_KEY" \
+            luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f \
+            server /data
+          curl --fail --silent --show-error --retry 20 --retry-all-errors \
+            --retry-delay 1 --connect-timeout 2 --max-time 5 \
+            "http://$STORAGE_ENDPOINT/minio/health/ready"
+
+      - name: Record the test container images
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+          REDIS_SERVICE: ${{ job.services.redis.id }}
+        run: |
+          set -euo pipefail
+          docker inspect --format '{{.Config.Image}} {{.Image}}' "$POSTGRES_SERVICE" "$REDIS_SERVICE" \
+            luxo-ci-nats luxo-ci-minio > "$GO_QUALITY_EVIDENCE/container-images.txt"
+
+      - name: Configure local module graph
+        run: sh scripts/setup-modules.sh .
+
+      - name: Capture affected statement coverage on the exact baseline
+        working-directory: .tmp/product-baseline
+        run: |
+          set -euo pipefail
+          sh scripts/setup-modules.sh .
+          read -ra packages <<< "$COVERED_PACKAGES"
+          go test -json -count=1 -timeout=6m -covermode=set \
+            -coverprofile="$GO_QUALITY_EVIDENCE/baseline.cover" "${packages[@]}" \
+            > "$GO_QUALITY_EVIDENCE/baseline-tests.jsonl"
+
+      - name: Check affected packages and named regressions under race detection
+        run: |
+          set -euo pipefail
+          read -ra packages <<< "$COVERED_PACKAGES"
+          go test -race -json -count=1 -timeout=10m \
+            -coverprofile="$GO_QUALITY_EVIDENCE/affected-race.cover" "${packages[@]}" \
+            > "$GO_QUALITY_EVIDENCE/affected-race-tests.jsonl"
+          jq -r 'select(.Action == "pass" and .Test != null) | .Test' \
+            "$GO_QUALITY_EVIDENCE/affected-race-tests.jsonl" > "$GO_QUALITY_EVIDENCE/affected-race-passed.txt"
+          read -ra tests <<< "$REQUIRED_TESTS"
+          for tc in "${tests[@]}"; do
+            grep -Fx -- "$tc" "$GO_QUALITY_EVIDENCE/affected-race-passed.txt"
+          done
+
+      - name: Vet
+        run: go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
+
+      - name: Gofmt check
+        run: sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/
+
+      - name: Gocyclo check
+        run: |
+          go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
+          go version -m "$(command -v gocyclo)"
+          sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
+
+      - name: Build
+        run: go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...
+
+      - name: Run tests with coverage
+        run: |
+          set -euo pipefail
+          listed_packages=$(go list ./pkg/... ./cmd/... ./scripts/... ./internal/...)
+          go list ./pkg/... > "$GO_QUALITY_EVIDENCE/root-packages.txt"
+          codegen_package=$(go list ./pkg/codegen)
+          packages=()
+          while IFS= read -r package; do
+            if [[ "$package" != "$codegen_package" ]]; then
+              packages+=("$package")
+            fi
+          done <<< "$listed_packages"
+          go test -v -covermode=set -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
+
+      - name: Run CLI module tests
+        run: go test ./cmd/luxo/... -v -timeout=5m -count=1
+
+      - name: Check generated Go interoperability fixture
+        run: go test ./tests/sdk-interop -count=1
+
+      - name: Run code generator tests with coverage
+        run: |
+          set -euo pipefail
+          go test ./pkg/codegen -v -covermode=set -coverprofile=codegen-coverage.out -timeout=75m -count=1
+          IFS= read -r coverage_mode < coverage.out
+          IFS= read -r codegen_mode < codegen-coverage.out
+          test "$coverage_mode" = "$codegen_mode"
+          tail -n +2 codegen-coverage.out >> coverage.out
+
+      - name: Verify independent adapters against this core revision
+        run: |
+          set -euo pipefail
+          go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s -v | tee "$GO_QUALITY_EVIDENCE/s3.log"
+          go test -race ./pkg/lux/cache/redis/... -coverprofile=redis-coverage.out -count=1 -timeout=120s -v | tee "$GO_QUALITY_EVIDENCE/redis.log"
+          go test -race ./pkg/lux/nats/... -coverprofile=nats-coverage.out -count=1 -timeout=120s -v | tee "$GO_QUALITY_EVIDENCE/nats.log"
+          go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m -v | tee "$GO_QUALITY_EVIDENCE/pg.log"
+
+      - name: Check real-service tests ran
+        run: |
+          set -euo pipefail
+          grep -F -- '--- PASS: TestS3IntegrationObjectURLRoundTrip ' "$GO_QUALITY_EVIDENCE/s3.log" >/dev/null
+          grep -F -- '--- PASS: TestS3IntegrationUploadDeleteRoundTrip ' "$GO_QUALITY_EVIDENCE/s3.log" >/dev/null
+          grep -F -- '--- PASS: TestRedisCache_EmptyStoredValue ' "$GO_QUALITY_EVIDENCE/redis.log" >/dev/null
+          grep -F -- '--- PASS: TestNATSBusGoexitPreservesSubscription ' "$GO_QUALITY_EVIDENCE/nats.log" >/dev/null
+          grep -F -- '--- PASS: TestIntegrationRetryPreservesIndexTablespace ' "$GO_QUALITY_EVIDENCE/pg.log" >/dev/null
+
+      - name: Preserve raw coverage and check affected statement blocks
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT_BASE"
           test "$(git write-tree)" = "$PRODUCT_TREE"
-          go vet -p 2 ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/... > ../evidence/vet.log 2>&1
-          sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/ > ../evidence/format.log 2>&1
-          GOBIN="$PWD/../lint-bin" go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
-          PATH="$PWD/../lint-bin:$PATH" sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/ > ../evidence/complexity.log 2>&1
-      - name: Stop isolated NATS
-        if: always()
+          git diff --exit-code -- .
+          cp coverage.out codegen-coverage.out s3-coverage.out redis-coverage.out \
+            nats-coverage.out pg-coverage.out "$GO_QUALITY_EVIDENCE/"
+          go tool cover -func=coverage.out > "$GO_QUALITY_EVIDENCE/coverage.txt"
+          go tool cover -func="$GO_QUALITY_EVIDENCE/baseline.cover" > "$GO_QUALITY_EVIDENCE/baseline-coverage.txt"
+          tail -1 "$GO_QUALITY_EVIDENCE/coverage.txt"
+          read -ra packages <<< "$COVERED_PACKAGES"
+          python3 -I -B "$GITHUB_WORKSPACE/scripts/diagnose-go-release-gates/coverage_delta.py" \
+            --base "$PRODUCT_BASE" --before "$GO_QUALITY_EVIDENCE/baseline.cover" \
+            --after coverage.out --output "$GO_QUALITY_EVIDENCE/coverage-delta.json" \
+            "${packages[@]}"
+
+      - name: Coverage floor (minimum 95.0%)
         run: |
-          if docker container inspect luxo-go-gate-nats >/dev/null 2>&1; then
-            docker stop --time 5 luxo-go-gate-nats
+          set -euo pipefail
+          TOTAL=$(go tool cover -func=coverage.out | awk '
+            $1 == "total:" {
+              count++
+              if (NF != 3 || $2 != "(statements)" || $3 !~ /^[0-9]+([.][0-9]+)?%$/) invalid = 1
+              sub(/%$/, "", $3)
+              total = $3 + 0
+            }
+            END {
+              if (count != 1 || invalid || total < 0 || total > 100) exit 1
+              print total
+            }')
+          echo "Total coverage: ${TOTAL}%"
+          if ! awk -v total="$TOTAL" 'BEGIN { exit !(total >= 95.0) }'; then
+            echo "::error::Coverage ${TOTAL}% is below 95.0% floor"
+            exit 1
           fi
-          test -z "$(docker ps -aq --filter name=^/luxo-go-gate-nats$)"
+          echo "Coverage ${TOTAL}% meets floor"
+
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: go-release-gate-${{ matrix.candidate }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/evidence/
+          path: .tmp/product-evidence/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+      - name: Clean up services and candidate worktrees
+        if: always()
+        working-directory: .
+        run: |
+          set -euo pipefail
+          cleanup_failed=0
+          for service in luxo-ci-minio luxo-ci-nats; do
+            if docker container inspect "$service" >/dev/null 2>&1; then
+              docker logs "$service" || true
+              docker rm --force --volumes "$service" || cleanup_failed=1
+            fi
+          done
+          image=luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f
+          if docker image inspect "$image" >/dev/null 2>&1; then
+            docker image rm "$image" || cleanup_failed=1
+          fi
+          for checkout in .tmp/product-baseline .tmp/product-candidate; do
+            if [ -f "$checkout/.git" ]; then
+              git worktree remove --force "$checkout" || cleanup_failed=1
+            fi
+          done
+          rm -f .tmp/candidate.patch
+          exit "$cleanup_failed"
