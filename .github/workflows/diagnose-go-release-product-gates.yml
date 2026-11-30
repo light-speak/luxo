@@ -20,8 +20,8 @@ jobs:
       matrix:
         include:
           - candidate: atomic-gen-main6856
-            tree: 927f2a52a839368bb3bc9539e1af298cb8feb229
-            patch: ed2f1db54aa9ce127674264428e42285e13c342f7ef9763ece74435c5a456494
+            tree: ca52dc46a815762158d0b0ef3fb97029a80efaf2
+            patch: 5238ca1989ade9c270f1869a3650a1d35f920185d16df26ef992ce03f6ff3865
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -50,6 +50,15 @@ jobs:
               pkg/lockfile:TestEncodeUsesStableLockFormat
               internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
             cli_regressions: >-
+              TestGenerationPlanRejectsChangedProjectDirectory
+              TestGenerationPlanRejectsChangedProjectDirectory/different_cwd
+              TestGenerationPlanRejectsChangedProjectDirectory/renamed_directory
+              TestGenerationPlanRejectsChangedProjectDirectory/replaced_path
+              TestGenerationPlanRejectsChangedProjectDirectory/replaced_path_and_cwd
+              TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename
+              TestGenQuotedModulePathMatchesPlain
+              TestGenWithoutModuleFilePreservesServiceOnlyMode
+              TestGenUpdatesProjectLinkedArtifacts
               TestGenQuotedModulePathRegenerationRemovesStaleFiles
               TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
               TestDeployGeneratesProjectArtifacts
@@ -157,7 +166,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git cat-file -p HEAD | sed -n '1,/^$/s/^parent //p')" = "685667051f3502f4d5141f742cad480a9ba26701"
+          test "$(git cat-file -p HEAD | sed -n '1,/^$/s/^parent //p')" = "ad4e017d87aac29845682289190a5f6f56890fa9"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
