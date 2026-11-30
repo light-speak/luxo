@@ -12,7 +12,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = 'pr83-production'
-PARENT = 'ac72636aebada0fd4d796086dafe6620e8cb030d'
+PARENT = '131fc820e62d1dae39410f00c0af2a91d4c770cb'
 DRIVER = 'dccb1fcde360b6b0f5d06445517c7fcb0315fb9b'
 DRIVER_SHA = 'e1205213b37dbf2b8b3a95bc104f56e5100daf4959536860305398d1f4a906eb'
 CONFIG = json.loads((HERE / 'release-cases.json').read_bytes())
@@ -100,7 +100,7 @@ def load_driver():
 
     workflow = f'.github/workflows/diagnose-{NAME}.yml'
     inputs = {str((HERE / name).relative_to(ROOT)) for name in ('release-native.py', 'release-cases.json', 'release.patch.b64')}
-    modified = inputs
+    modified = inputs | {workflow}
     driver.update(HERE=HERE, ROOT=ROOT, NAME=NAME, REF=f'refs/heads/diagnostics/{NAME}',
                   PARENT=PARENT, OUT=ROOT / '.tmp' / (NAME + '-native'), SLOTS=range(1, 7),
                   MODIFIED=modified, ADDED=set(), FILES=inputs | {workflow}, CASES=CONFIG['cases'],

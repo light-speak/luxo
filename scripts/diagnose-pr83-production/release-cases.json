@@ -1,7 +1,7 @@
 {
   "base": {
-    "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
-    "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+    "revision": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+    "tree": "d7a83a49b78139c562393b4f5b85b82fdde4a7fc",
     "profileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
     "lockfiles": {
       "go.mod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
@@ -9,7 +9,7 @@
     }
   },
   "candidate": {
-    "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
+    "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
     "paths": [
       "internal/benchlayout/layout_test.go",
       "internal/benchlayout/profile.go",
@@ -25,12 +25,12 @@
       "scripts/benchrun/transport_fixtures.go",
       "scripts/benchrun/transport_fixtures_test.go"
     ],
-    "patchSHA256": "54b19103ce685027d549d450098e299009cda94bbc6befbe9117c4beebd61ca8",
+    "patchSHA256": "8ededaaf5cc7fe5855af395907f06da2178e942ae8976f0ccc49dd2fe8a395e2",
     "profileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36"
   },
   "cases": {
     "01": {
-      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
+      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
       "package": "pkg/lux/api",
       "profile": "api-handler-panic",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -58,7 +58,7 @@
       ]
     },
     "05": {
-      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
+      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
       "package": "pkg/lux/api",
       "profile": "api-websocket-json-envelope",
       "cpu": "Intel(R) Xeon(R) 6975P-C",
@@ -91,7 +91,7 @@
       }
     },
     "08": {
-      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
+      "tree": "fc02ed9c8ad6e092249548ee05918c83c38767f2",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -222,6 +222,19 @@
       "summaryArtifact": 15378820446,
       "summarySHA256": "sha256:fdbf54e3d152964c0c11b8dc25b29c00b096d54a6fd2dfefa798553e1e0277d0",
       "confirmedEpycWidth16TreeRegressionRetained": true
+    },
+    "precedingBulkMaskCandidate": {
+      "run": 46422302561,
+      "attempt": 1,
+      "head": "131fc820e62d1dae39410f00c0af2a91d4c770cb",
+      "tree": "28447f2b61ebd8d4511a868c9499ef0590a4d463",
+      "summaryArtifact": 15379494335,
+      "summarySHA256": "sha256:fd43c9d1eeef145979363f8a29ac869e1a3742cc629ecd815c9074b9f41eb34b",
+      "confirmedIntelHandlerEmptySlot": 2,
+      "webSocketSameArmFailureSlot": 6,
+      "missingScopes": [
+        "08"
+      ]
     }
   }
 }
