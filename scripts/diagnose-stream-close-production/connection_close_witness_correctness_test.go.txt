@@ -1,0 +1,57 @@
+package api
+
+import (
+	"context"
+	"runtime"
+	"slices"
+	"testing"
+)
+
+func TestConnectionCloseProductionWitnessIsolation(t *testing.T) {
+	hub := NewStreamHub()
+	var items connectionSubscriptions
+	var subs []*StreamSub
+	var contexts []context.Context
+	var calls []int
+	for i := range 4 {
+		release := func() {
+			calls = append(calls, i)
+			if !items.mu.TryLock() {
+				t.Error("release held the connection lock")
+				return
+			}
+			items.mu.Unlock()
+			if !hub.mu.TryLock() {
+				t.Error("release held the hub lock")
+				return
+			}
+			hub.mu.Unlock()
+			if hub.SubCount("watch") != len(subs)-i-1 {
+				t.Error("close detached a later subscription early")
+			}
+			items.close(hub)
+			hub.Unsubscribe("watch", subs[i])
+			switch i {
+			case 0, 2:
+				runtime.Goexit()
+			case 1:
+				panic("witness release failure")
+			}
+		}
+		sub, producer, writer := hub.subscribePreparedWS(t.Context(), "watch", nil, nil, nil, true,
+			preparedStream{release: release})
+		items.add(uint64(i), "watch", sub)
+		subs = append(subs, sub)
+		contexts = append(contexts, producer, writer)
+	}
+	items.close(hub)
+	items.close(hub)
+	if !slices.Equal(calls, []int{0, 1, 2, 3}) || hub.SubCount("watch") != 0 || len(items.items) != 0 {
+		t.Fatalf("close left subscriptions or skipped/repeated release: %v", calls)
+	}
+	for _, ctx := range contexts {
+		if ctx.Err() != context.Canceled {
+			t.Fatal("close left a producer or writer active")
+		}
+	}
+}

@@ -1,0 +1,96 @@
+package api
+
+import (
+	"context"
+	"strconv"
+	"testing"
+)
+
+const witnessConnectionSubscriptions = 64
+
+type connectionCloseWitness struct {
+	hub      *StreamHub
+	items    connectionSubscriptions
+	released int
+}
+
+func (w *connectionCloseWitness) prepare(ctx context.Context, owned int) {
+	w.hub = NewStreamHub()
+	w.released = 0
+	release := func() { w.released++ }
+	for i := range witnessConnectionSubscriptions {
+		var source preparedStream
+		if i < owned {
+			source.release = release
+		}
+		sub, _, _ := w.hub.subscribePreparedWS(ctx, "watch", nil, nil, nil, true, source)
+		w.items.add(uint64(i), "watch", sub)
+	}
+}
+
+func (w *connectionCloseWitness) check(b *testing.B, owned int) {
+	b.Helper()
+	if w.released != owned || len(w.items.items) != 0 || w.hub.SubCount("watch") != 0 {
+		b.Fatalf("close did not release exactly %d sources: %d", owned, w.released)
+	}
+}
+
+func BenchmarkConnectionCloseProductionWitness(b *testing.B) {
+	for _, owned := range []int{0, 1, 64} {
+		b.Run("Owned="+strconv.Itoa(owned), func(b *testing.B) {
+			b.Run("Connection", func(b *testing.B) {
+				benchmarkConnectionCloseWitness(b, owned)
+			})
+			if owned != 0 {
+				b.Run("Repeated", func(b *testing.B) {
+					benchmarkRepeatedSourceCloseWitness(b, owned)
+				})
+			}
+		})
+	}
+}
+
+func benchmarkConnectionCloseWitness(b *testing.B, owned int) {
+	const batchSize = 16
+	var batch [batchSize]connectionCloseWitness
+	next := len(batch)
+	prepared := false
+	b.ReportAllocs()
+	for b.Loop() {
+		if next == len(batch) {
+			b.StopTimer()
+			for i := range batch {
+				if prepared {
+					batch[i].check(b, owned)
+				}
+				batch[i].prepare(b.Context(), owned)
+			}
+			next, prepared = 0, true
+			b.StartTimer()
+		}
+		sample := &batch[next]
+		sample.items.close(sample.hub)
+		next++
+	}
+	for i := range batch {
+		sample := &batch[i]
+		if i >= next {
+			sample.items.close(sample.hub)
+		}
+		sample.check(b, owned)
+	}
+}
+
+func benchmarkRepeatedSourceCloseWitness(b *testing.B, owned int) {
+	called := 0
+	release := func() { called++ }
+	b.ReportAllocs()
+	for b.Loop() {
+		for range owned {
+			releaseStreamSource(release)
+		}
+	}
+	if called != b.N*owned {
+		b.Fatalf("repeated cleanup released %d sources, want %d", called, b.N*owned)
+	}
+}

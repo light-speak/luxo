@@ -1,0 +1,106 @@
+name: Measure actual WebSocket connection teardown
+
+on:
+  push:
+    branches: [diagnostics/stream-close-production-witness]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/stream-close-production-witness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      SLOT: ${{ matrix.slot }}
+      GOTOOLCHAIN: local
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      CGO_ENABLED: '1'
+      GOFLAGS: ''
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: dccb1fcde360b6b0f5d06445517c7fcb0315fb9b
+          path: .tmp/pr83-paired-driver
+          sparse-checkout: scripts/diagnose-pr158-opt-ins
+          persist-credentials: false
+      - name: Match the original AMD EPYC 7763
+        id: route
+        run: python3 -I -B scripts/diagnose-stream-close-production/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        name: Fetch the exact stream benchmark baseline
+        run: git fetch --depth=1 --no-tags origin 6113b686449ec103012cf4f026fc0696166b315f
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Measure matched connection close and repeated release
+        timeout-minutes: 55
+        run: python3 -I -B scripts/diagnose-stream-close-production/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stream-close-production-witness-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/stream-close-production-witness-native/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/stream-close-production-witness' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: dccb1fcde360b6b0f5d06445517c7fcb0315fb9b
+          path: .tmp/pr83-paired-driver
+          sparse-checkout: scripts/diagnose-pr158-opt-ins
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Fetch the exact stream benchmark baseline
+        run: git fetch --depth=1 --no-tags origin 6113b686449ec103012cf4f026fc0696166b315f
+      - name: Verify paired close and callback samples
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-stream-close-production/run.py --summarize
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: stream-close-production-witness-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/stream-close-production-witness-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+          include-hidden-files: true
