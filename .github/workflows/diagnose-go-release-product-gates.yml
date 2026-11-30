@@ -1,4 +1,4 @@
-name: Qualify guarded RPC stream teardown against main 6856d6f
+name: Qualify managed RPC stream teardown against main 6856d6f
 
 on:
   push:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: stream-guarded-close
-            tree: 56ae3ccee4242b73a3a3eddeb7977c9cbc97e280
-            patch: b7bbe196c422d5a01d022ecfe96415877c140d33bdd6a65c5ef48069dfd32292
+            tree: 4fe372f7008b6ec4045099acd9a7c2e7c9de31be
+            patch: b537321c4532c26ddfb4397005463d0b5efb2ef1e37b515a22b64094045dcdda
             go_mod: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
             go_sum: 9bdebe12f9c858c55dbe99e5852953f056cdc161
             packages: ./pkg/lux/api ./pkg/lux/rpc ./pkg/codegen
@@ -26,6 +26,8 @@ jobs:
             baseline_timeout: 75m
             regressions: >-
               internal/streamrelease:TestReleaseBindsTransportAndCancellationParent
+              internal/streamrelease:TestZeroReleaseHasNoCallback
+              pkg/lux/rpc:TestManagedForwardedWebSocketStopsConnectionCallback
               pkg/lux/api:TestRPCForwardedStreamCanceledBeforePreparation
               pkg/lux/rpc:TestServerCloseTerminatesRPCStreamWithIndependentVerifierContext
               pkg/lux/api:TestWebSocketWriterReleasesManagedSourceInline
@@ -95,8 +97,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: a0cf352d0dff0ef06e9b9525790a7d9d58c9d805
-      PREVIOUS_DIAGNOSTIC: 271e625653c6dd89e556c4bd31742c187b6cf666
+      DIAGNOSTIC_PARENT: 99ab8dfee906c809e37c4f823724fc22b58a4d41
+      PREVIOUS_DIAGNOSTIC: a0cf352d0dff0ef06e9b9525790a7d9d58c9d805
+      COVERAGE_DIAGNOSTIC: 271e625653c6dd89e556c4bd31742c187b6cf666
       FIRST_DIAGNOSTIC: 86f6225110763a25acc7a4fe26d11da29beb78d0
       PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
@@ -137,7 +140,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -148,7 +151,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
           test "$(git show -s --format=%P "$DIAGNOSTIC_PARENT")" = "$PREVIOUS_DIAGNOSTIC"
-          test "$(git show -s --format=%P "$PREVIOUS_DIAGNOSTIC")" = "$FIRST_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$PREVIOUS_DIAGNOSTIC")" = "$COVERAGE_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$COVERAGE_DIAGNOSTIC")" = "$FIRST_DIAGNOSTIC"
           test "$(git show -s --format=%P "$FIRST_DIAGNOSTIC")" = "$PRODUCT_BASE"
           test "$(git diff --name-status --no-renames "$DIAGNOSTIC_PARENT" HEAD)" = \
             "$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml \
@@ -173,11 +177,28 @@ jobs:
           test "$(git -C .tmp/product-candidate rev-parse :go.mod)" = "$PRODUCT_GO_MOD"
           test "$(git -C .tmp/product-candidate rev-parse :go.sum)" = "$PRODUCT_GO_SUM"
           git -C .tmp/product-candidate diff --cached --check "$PRODUCT_BASE"
+          # The prior race and native inputs belong to the exact tree without the new unit test.
+          coverage_test=internal/streamrelease/release_test.go
+          prior_tree=f6b858ce8da923af7392ad9fb551fbb0d08006d2
+          test "$(git -C .tmp/product-candidate rev-parse ":$coverage_test")" = f8123917cd3bab34d854ce02a629d23e08819546
+          prior_blob=$(git -C .tmp/product-candidate show ":$coverage_test" | sed -n '1,33p' | git hash-object -w --stdin)
+          test "$prior_blob" = 233719b7470593c5e620cda678c2da2ad3af7513
+          projection_index="$PWD/.tmp/prior-c4.index"
+          test ! -e "$projection_index"
+          GIT_INDEX_FILE="$projection_index" git -C .tmp/product-candidate read-tree "$PRODUCT_TREE"
+          GIT_INDEX_FILE="$projection_index" git -C .tmp/product-candidate update-index --cacheinfo 100644 "$prior_blob" "$coverage_test"
+          test "$(GIT_INDEX_FILE="$projection_index" git -C .tmp/product-candidate write-tree)" = "$prior_tree"
+          rm -- "$projection_index"
           jq -n --arg workflow "$GITHUB_SHA" --arg candidate "$CANDIDATE" \
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
             --arg goMod "$PRODUCT_GO_MOD" --arg baselineGoMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
             --arg goSum "$PRODUCT_GO_SUM" --arg baselineGoSum "$BASE_GO_SUM" --arg parent "$DIAGNOSTIC_PARENT" \
-            '{workflow:$workflow,diagnosticParent:$parent,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,goSum:$goSum,baselineGoSum:$baselineGoSum,patchSHA256:$patch}' \
+            --arg priorC4Tree "$prior_tree" --arg testOnlyPath "$coverage_test" \
+            --argjson priorRaceRun 46515804909 --argjson priorRaceArtifact 15426141180 \
+            --arg priorRaceSHA256 sha256:235c2555ba90654fb688e39953df9fae4b8c3c6037e4105764a92727523ea7ae \
+            --argjson nativeRun 46516699707 \
+            --arg nativeProfile 'pkg/lux/api:api-non-identity; internal/streamrelease is imported without its test files' \
+            '{workflow:$workflow,diagnosticParent:$parent,candidate:$candidate,base:$base,baseTree:$baseTree,tree:$tree,goMod:$goMod,baselineGoMod:$baselineGoMod,goSum:$goSum,baselineGoSum:$baselineGoSum,patchSHA256:$patch,priorC4:{tree:$priorC4Tree,testOnlyPath:$testOnlyPath,race:{run:$priorRaceRun,artifact:$priorRaceArtifact,artifactSHA256:$priorRaceSHA256},nativeInput:{run:$nativeRun,profile:$nativeProfile}}}' \
             > "$GO_QUALITY_EVIDENCE/source.json"
           git -C .tmp/product-candidate diff --cached --name-status "$PRODUCT_BASE" \
             > "$GO_QUALITY_EVIDENCE/paths.tsv"
