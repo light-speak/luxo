@@ -172,7 +172,8 @@ def event():
          "wrong exact diagnostic parent")
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
     path = str(DRIVER.relative_to(WORKSPACE))
-    expected = {f"M\t{path}/{name}" for name in ("run.py", "manifest.json")}
+    expected = {f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz", "G.patch.gz")}
+    expected.add(f"M\t.github/workflows/diagnose-{NAME}.yml")
     need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 

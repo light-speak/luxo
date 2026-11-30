@@ -39,7 +39,7 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
+          ref: 223bc3e108c5ae6127e9314a1f0190f22794589e
           path: .tmp/federation-after84-source
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -48,7 +48,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Pair main and the F2 draft with the integer-scan candidate
+        name: Pair current main and the F5 draft with the direct column candidate
         id: stock_pairs
         timeout-minutes: 48
         env:
@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
+          ref: 223bc3e108c5ae6127e9314a1f0190f22794589e
           path: .tmp/federation-after84-source
           persist-credentials: false
       - name: Authenticate both CPU models and every compatible comparison

@@ -1,15 +1,17 @@
 {
-  "main": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+  "main": "223bc3e108c5ae6127e9314a1f0190f22794589e",
   "arms": {
-    "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
-    "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
-    "G": "173b20fb5348b68e241aff989e51195df9675938"
+    "A": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+    "F": "d53266f0f0ad790a5961b40961f693ff962176f7",
+    "G": "c26d2f1f48c97de1dd657a36cd8d5ed6ce285d2d"
   },
   "patches": {
     "F": {
-      "sha256": "2f1b1739ab4ca6bb09b334bd4b896ad796e3d594babf33183343b762b30d9329",
+      "sha256": "ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd",
       "files": [
         "pkg/codegen/gateway_proxy.go",
+        "pkg/lux/codec/columnar.go",
+        "pkg/lux/codec/columnar_skip_test.go",
         "pkg/lux/luvia/merger.go",
         "pkg/lux/luvia/merger_test.go",
         "pkg/lux/luvia/primary_keys_fuzz_test.go",
@@ -19,12 +21,11 @@
       ]
     },
     "G": {
-      "sha256": "7fa32f3f348b0088c29c1c7fdfcee570e8614ae08d555493755702d3f0652ba1",
+      "sha256": "d2b6c8e2e9108cde0347c34fff48d525c8678b1d6874db7f40b71680219fc1bf",
       "files": [
-        "pkg/lux/codec/columnar.go",
-        "pkg/lux/codec/columnar_skip_test.go",
         "pkg/lux/luvia/merger.go",
-        "pkg/lux/luvia/merger_test.go"
+        "pkg/lux/luvia/merger_test.go",
+        "pkg/lux/luvia/primary_keys_test.go"
       ]
     }
   },
@@ -190,8 +191,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "12cd97264fa8a8439f3f6c8ea78819a9c21e554a",
-  "diagnosticParentTree": "6ea1e5b968631ec9aab3874cc553dd94daefaf6d",
+  "diagnosticParent": "610571c341c4aa517b1b96a91a52df754b8b0edc",
+  "diagnosticParentTree": "d4ebfa35675f305d05be8ea83312d71b4d645fd5",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -260,9 +261,9 @@
     }
   },
   "armRoles": {
-    "A": "main",
-    "F": "prior F2 draft",
-    "G": "Federation-only one-pass validated integer column skip and row merge boundary"
+    "A": "current main with the updated network graph",
+    "F": "F5 one-pass integer scan replayed on current main",
+    "G": "F6 single-column multi-blob copy replayed on the same main"
   },
   "priorF2NativeFailure": {
     "event": {
@@ -573,5 +574,66 @@
       "archiveSHA256": "611578d9ab8cb812171f2b004376cc6681dc75c67387753803d16c5cab76e5c2"
     },
     "passing": false
+  },
+  "priorF5Qualification": {
+    "base": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
+    "arms": {
+      "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+      "F": "87238ca1a0db848bd412158eec3b24df0de36f8f",
+      "G": "173b20fb5348b68e241aff989e51195df9675938"
+    },
+    "event": {
+      "diagnostic": "610571c341c4aa517b1b96a91a52df754b8b0edc",
+      "run": 46518499802,
+      "attempt": 1
+    },
+    "summaryArtifact": {
+      "id": 15430526676,
+      "name": "federation-end-marker-after84-summary-46518499802-1",
+      "digest": "sha256:5f41af5a507a88aa6c9a46560e5f2fa4c929848462d6317f5f30bf660e2a627f",
+      "size_in_bytes": 10994
+    },
+    "failedStockArtifact": {
+      "id": 15428937444,
+      "name": "federation-end-marker-after84-46518499802-1-slot-7",
+      "digest": "sha256:aa2d599eb0e306a4309caf2653e2a81c070c301e0bc71b0b9a9393c090e75171",
+      "size_in_bytes": 116267
+    },
+    "singleFailure": "AMD EPYC 7763 MergeDestination/columnar=true/rows=128/direct=true-2",
+    "deltaNS": [
+      37.15,
+      39.4
+    ],
+    "sameBinaryControls": {
+      "codec": 72,
+      "page": 72,
+      "stock": 72
+    },
+    "codecAndPageStrictPassed": true,
+    "fullGoArtifact": {
+      "id": 15428902116,
+      "name": "go-release-gate-federation-46517283592-1",
+      "digest": "sha256:8cfcb0b6e233f9a32216e2c61d48b897e2e77bc65211414e9e742daeeb3fe6ae",
+      "size_in_bytes": 1291297
+    },
+    "archivalReadOnlyReceiptSHA256": "785d72d3d81ef8fd5032d52dac07f73dd5e213c1a82753bb1f2937a9323a3f6b",
+    "scope": "Historical results on the prior tree only. No measurements transfer to the updated network graph."
+  },
+  "currentModuleGraph": {
+    "go": "1.27.4",
+    "blobs": {
+      "cmd/luxo/go.mod": "43132fdd1d801ef1742c91bfe27ec812ec2d8030",
+      "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
+      "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
+      "pkg/lux/cache/redis/go.mod": "0a2b5b1d8b51c056e68b0065d7aa237fd6a25f86",
+      "pkg/lux/cache/redis/go.sum": "aa2a608064520bb859e062522632218b4b2e4a92",
+      "pkg/lux/nats/go.mod": "6639fb4b32a0d69b7651b965901d956fa87b10a5",
+      "pkg/lux/nats/go.sum": "9837eb17efac1fc77e764bf8d45edf4511d9c62b",
+      "pkg/lux/pg/go.mod": "45924f93c47a392fcd91c00712fa05c4e81b2869",
+      "pkg/lux/pg/go.sum": "5cc7a02cd4b401e6371f630851cfd24afe28fc51",
+      "pkg/lux/storage/s3/go.mod": "41cb8e0e5d70377d310fdc1d6c57e1a317daac26",
+      "pkg/lux/storage/s3/go.sum": "dec13de841cd68e946329184d3a3eb7598b45745"
+    }
   }
 }
