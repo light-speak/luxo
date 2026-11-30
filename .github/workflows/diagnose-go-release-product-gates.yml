@@ -1,15 +1,15 @@
-name: Qualify the exact PR 205 candidate after PR 84
+name: Qualify PR 205 Origin lookup and authority quality
 
 on:
   push:
-    branches: [diagnostics/go-pr205-combined-after84-quality]
+    branches: [diagnostics/go-pr205-origin-authority-after84-quality]
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr205-combined-after84-quality'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-pr205-origin-authority-after84-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: pr205-combined
-            tree: 968ed84bff66dfa9e29ac1dc09094e7f09a167fb
-            patch: c6cb2364309fd286931659a52d6bfd2d17a11240eec63e6f293a8c90b454da8c
+            tree: 2ca3993195ea5a56f9c319f0cd29b20d75340ba1
+            patch: 8b08252cc8ae20371f44a71f84902b5a92e4b05a1e695e5eded5ce0af67d9223
             go_mod: a0daae94486a8080f141570f59b4eb5dad59c498
             go_sum: 273f01e855e0efeba803684087281f6f097176ff
             packages: ./pkg/lux/api ./pkg/lux/luvia ./pkg/lux/h2transport ./pkg/lux/jsonutil
@@ -31,6 +31,9 @@ jobs:
               pkg/lux/api:TestOriginPolicyHeaderAndPortBoundaries
               pkg/lux/api:TestOriginPolicyConcurrentPublication
               pkg/lux/api:TestOriginPolicyConcurrentPreparePublication
+              pkg/lux/api:TestOriginPolicyPrepareAndRetry
+              pkg/lux/api:TestOriginPolicySharedSnapshot
+              pkg/lux/api:TestOriginPolicyNilResetsLegacyStartupPolicy
               pkg/lux/api:TestWSOrigins
               pkg/lux/api:TestWSFullOriginPolicy
               pkg/lux/api:FuzzBinaryDecimalListElement
@@ -82,7 +85,7 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 12587876630b87b56dc85fa18afc92da97df7b0e
+      DIAGNOSTIC_PARENT: 2817759ef271dd03650c30e23d52e09e58dc8b27
       PRODUCT_BASE: 6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d
       BASE_TREE: d7a83a49b78139c562393b4f5b85b82fdde4a7fc
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
@@ -131,7 +134,7 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          expected=$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml)
+          expected=$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml scripts/diagnose-go-release-gates/pr205-combined.patch.gz)
           test "$(git diff --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
