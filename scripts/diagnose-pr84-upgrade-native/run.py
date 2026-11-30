@@ -26,13 +26,15 @@ CANDIDATE = MANIFEST['candidate']
 SCOPE = MANIFEST['scope']
 HEAD = '65a63709f25dc0584fd2bb208c179aa27878257b'
 HEAD_TREE = 'a75b090f1454379212880947b11c2d2131735265'
+ORIGINAL_DIAGNOSTIC = 'd4bbf0c4404ce09fc62d7b99ae63c3a895f815db'
 BASE = '645a7e50ba3f7333352d56925ab44aa6e78d349e'
 CPU = 'Intel(R) Xeon(R) 6975P-C'
 REPO = 'light-speak/luxo'
 PACKAGE = 'pkg/lux/api'
 SLOTS = range(1, 7)
-FILES = {'scripts/' + NAME + '/' + name for name in ('run.py', 'manifest.json', 'candidate.patch.gz')}
-FILES.add('.github/workflows/diagnose-' + NAME + '.yml')
+SCRIPTS = f'scripts/diagnose-{NAME}'
+WORKFLOW = f'.github/workflows/diagnose-{NAME}.yml'
+FILES = {WORKFLOW, *(f'{SCRIPTS}/{name}' for name in ('run.py', 'manifest.json', 'candidate.patch.gz'))}
 STOCK = '2953586a6d804693df32de36fdf1217421fca9d2'
 PAIRING = '8e84f752aa367d2783d0b6d0b241e8eed79f98d1'
 TESTS = ('TestWebSocketUpgradeHeaderVariants', 'TestWebSocketRejectedHandshakeReleasesConnectionSlot',
@@ -66,17 +68,23 @@ def write(path, data):
         file.write('\n')
 
 
+def verify_diagnostic_inputs(revision, parent):
+    need(parent == ORIGINAL_DIAGNOSTIC, 'wrong diagnostic repair parent')
+    need(git('rev-parse', HEAD + '^{tree}').decode().strip() == HEAD_TREE, 'wrong PR product tree')
+    changes = set(git('diff', '--no-renames', '--name-status', HEAD, revision).decode().splitlines())
+    need(changes == {'A\t' + name for name in FILES}, 'wrong diagnostic input paths')
+    repair = set(git('diff', '--no-renames', '--name-status', ORIGINAL_DIAGNOSTIC, revision).decode().splitlines())
+    need(repair == {'M\t' + WORKFLOW, f'M\t{SCRIPTS}/run.py'}, 'unexpected change in the diagnostic repair')
+    need(all((ROOT / name).read_bytes() == git('show', f'{revision}:{name}') for name in FILES),
+         'diagnostic input bytes differ from the checked-out revision')
+
+
 def activation():
     revision = git('rev-parse', 'HEAD').decode().strip()
     names = ('GITHUB_SHA', 'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF')
     need(tuple(os.environ[key] for key in names) == (revision, REPO, 'push', 'refs/heads/diagnostics/' + NAME),
          'wrong diagnostic provenance')
-    need(git('show', '-s', '--format=%P', revision).decode().strip() == HEAD
-         and git('rev-parse', HEAD + '^{tree}').decode().strip() == HEAD_TREE
-         and set(git('diff', '--no-renames', '--name-status', HEAD, revision).decode().splitlines())
-         == {'A\t' + name for name in FILES}
-         and all((ROOT / name).read_bytes() == git('show', f'{revision}:{name}') for name in FILES),
-         'diagnostic differs from its declared inputs')
+    verify_diagnostic_inputs(revision, git('show', '-s', '--format=%P', revision).decode().strip())
     return {'diagnostic': revision, 'run': int(os.environ['GITHUB_RUN_ID']),
             'attempt': int(os.environ['GITHUB_RUN_ATTEMPT'])}
 
