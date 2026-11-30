@@ -94,7 +94,8 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
+      DIAGNOSTIC_PARENT: 271e625653c6dd89e556c4bd31742c187b6cf666
+      FIRST_DIAGNOSTIC: 86f6225110763a25acc7a4fe26d11da29beb78d0
       PRODUCT_BASE: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
       BASE_TREE: 6b7fe8ae79f3f168e261a13405cca9f61a94e38c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
@@ -134,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -144,7 +145,10 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          test "$DIAGNOSTIC_PARENT" = "$PRODUCT_BASE"
+          test "$(git show -s --format=%P "$DIAGNOSTIC_PARENT")" = "$FIRST_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$FIRST_DIAGNOSTIC")" = "$PRODUCT_BASE"
+          test "$(git diff --name-status --no-renames "$DIAGNOSTIC_PARENT" HEAD)" = \
+            "$(printf 'M\t%s' .github/workflows/diagnose-go-release-product-gates.yml)"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
