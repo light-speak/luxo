@@ -1,11 +1,11 @@
 {
   "product": {
-    "mainBase": "6113b686449ec103012cf4f026fc0696166b315f",
-    "mainTree": "6f1b60d6241e459bda13913f11d91f586af7983c",
-    "saveTree": "ecdacf7ff6ae12684be18266c6dba163a8ac204d",
-    "genTree": "5c1e82719edf03cc235b23c30cb147ae9ecdb8d0",
-    "savePatchSHA256": "78bf6549e24f0cae800dc6c55e45ede2524ad3f21487d47015e11c9da5c801ac",
-    "genPatchSHA256": "aedf39c41e5fb70a72717f1e1bc01c03ecee9585dd8f7584008062976742bea6",
+    "mainBase": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
+    "mainTree": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
+    "saveTree": "011a15b8da0a32a4637a68be69faa8f981e10326",
+    "genTree": "5d1687dcd22bd9584163e861a83d396b810d97a1",
+    "savePatchSHA256": "7962ae40b23cf9390d56c2783057a94bf186c6557d520eeb23d0866d51b0c35e",
+    "genPatchSHA256": "482de190af4b09eb66e5340d0a07a75c60271e17d7d905bbcb72a12db556695f",
     "goModBlob": "32172e8fd78ad651f2f87157e46ae8b947195422",
     "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
@@ -42,8 +42,8 @@
   "inputsSHA256": {
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
-    "final-save.patch.gz": "59cf88fd65e2cb21b64fccbe07825eace1b88e805ae5b7b7065052ab67b67da2",
-    "gen.patch.gz": "466667624cd8cdbb1fea4393eb98c9e6c01b629e56a5f36d66cf6021f704c155",
+    "final-save.patch.gz": "4150c63ec08530c500aabfd23bc359bf26c37d5e9580406ba7bfc7571fb27ac3",
+    "gen.patch.gz": "7955f9ce8dd010ac4c50cb8cfcccdce2cf46f3e4736cad5f597de0887171b7f5",
     "gen-bench.go.txt": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
     "compose-bench.go.txt": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377"
@@ -86,20 +86,19 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-final-linux-cost",
-    "parent": "dcc6ae52ed76693608970051993fb4c3391c9688",
+    "parent": "fd75aaf2e16ba672390d4fe422efc7f7bdc0837b",
     "event": "push"
   },
   "sourceQualification": {
-    "currentCanonicalDiagnosticParent": "9e07da34d56371a3c500eba7da16c2d03ce8d565",
-    "currentCanonicalDiagnosticTree": "14ee596bc050852f5c2a60ca8ae3f245d3d0633c",
-    "currentCanonicalBindingSHA256": "0c502e1a5460b74fbcd98a75f3419b36834993b0b01941fc8cdee8c7cac9341b",
-    "previousCoverageFailure": {
-      "run": 46416487745,
-      "artifact": 15377788432,
-      "zipSHA256": "b6a6985d05b38ce7347192244633a0a39487942e10a754e717283230105a5949",
-      "uncoveredPhysicalBlock": "pkg/lockfile/lockfile.go:165.3,166.1"
-    },
-    "currentNativeQualificationPending": true
+    "canonicalDiagnosticTree": "b78b4ddc6ae1af4146bd0fc7482f63ba4757cce6",
+    "canonicalDiagnosticParent": "ac86ac508474799e04e9c5aa578f3bb629786c61",
+    "canonicalBindingSHA256": "c294c2d5c008b0bc08be4237724a82839890ef0627e9c403ae6bf345d5937e0f",
+    "productSourceProofSHA256": "80ef679f29287e1d41b836992f169659a70d9d4aa8bd805b375a0f77017508ff",
+    "newOnlyPaths": [
+      "cmd/luxo/gen_publish.go",
+      "cmd/luxo/gen_publish_test.go"
+    ],
+    "localNativeQualification": false
   },
   "previousFailedIncrementalRun": {
     "run": 46434803348,
@@ -124,5 +123,11 @@
     "genArtifact": 15379493797,
     "saveRun": 46416487745,
     "saveArtifact": 15377403822
+  },
+  "retainedPredecessorEvidence": {
+    "previousEncoderOnlyRun": 46443279438,
+    "previousEncoderOnlyDiagnostic": "fd75aaf2e16ba672390d4fe422efc7f7bdc0837b",
+    "stageNameCanonicalRun": 46445001502,
+    "stageNameNativeRun": 46445001710
   }
 }
