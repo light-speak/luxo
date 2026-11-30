@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -256,6 +257,67 @@ func TestHandlerGoexitKeepsPeerAndWorkersUsable(t *testing.T) {
 	}
 	if server.budget.used.Load() != 0 || server.streams.used.Load() != 0 {
 		t.Fatal("Goexit leaked capacity", server.budget.used.Load(), server.streams.used.Load())
+	}
+}
+
+func TestHandlerStandardResponseHeadersOnOneConnection(t *testing.T) {
+	const (
+		payload = `{"data":22}`
+		date    = "Mon, 02 Jan 2006 15:04:05 GMT"
+	)
+	length := strconv.Itoa(len(payload))
+	_, peer := newHandlerTestPeer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(*response); !ok {
+			t.Error("request bypassed the dedicated HTTP/2 writer")
+			return
+		}
+		header := w.Header()
+		if r.URL.Path == "/mixed" {
+			header["cOnTeNt-TyPe"] = []string{"application/json"}
+			header["cOnTeNt-LeNgTh"] = []string{length}
+			header["DaTe"] = []string{date}
+			header["X-Repeat"] = []string{"first"}
+			header["x-RePeAt"] = []string{"second"}
+		} else {
+			header.Set("Content-Type", "application/json")
+			if r.URL.Path == "/multiple" {
+				header.Set("Content-Length", length)
+				header.Set("Date", date)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		header.Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, payload)
+	}))
+	for _, path := range []string{"/json", "/multiple", "/mixed"} {
+		t.Run(path[1:], func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.test"+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := peer.RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(result.Body)
+			if closeErr := result.Body.Close(); closeErr != nil || err != nil {
+				t.Fatal(err, closeErr)
+			}
+			if result.StatusCode != http.StatusOK || result.ProtoMajor != 2 || string(body) != payload ||
+				result.ContentLength != int64(len(payload)) || !slices.Equal(result.Header.Values("Content-Type"), []string{"application/json"}) {
+				t.Fatalf("unexpected JSON response: %d HTTP/%s %q %v", result.StatusCode, result.Proto, body, result.Header)
+			}
+			if path != "/json" && result.Header.Get("Date") != date {
+				t.Fatal("response lost its Date", result.Header)
+			}
+			if path == "/mixed" {
+				values := result.Header.Values("X-Repeat")
+				slices.Sort(values)
+				if !slices.Equal(values, []string{"first", "second"}) {
+					t.Fatal("response lost repeated header values", values)
+				}
+			}
+		})
 	}
 }
 

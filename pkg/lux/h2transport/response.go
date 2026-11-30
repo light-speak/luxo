@@ -195,7 +195,7 @@ func (w *controlWriter) encodeResponseHead(r *response) error {
 		size += uint64(len(length) + 32 + 14) // content-length
 	}
 	for name, values := range header {
-		name = strings.ToLower(name)
+		name = lowerResponseHeaderName(name)
 		if name == "content-length" && r.status == http.StatusNoContent {
 			continue
 		}
@@ -222,7 +222,7 @@ func (w *controlWriter) encodeResponseHead(r *response) error {
 		}
 	}
 	for name, values := range header {
-		name = strings.ToLower(name)
+		name = lowerResponseHeaderName(name)
 		if name == "content-length" {
 			continue
 		}
@@ -268,6 +268,35 @@ func (r *response) bodylessContentLength(header http.Header) (string, error) {
 		length = strconv.Itoa(r.headBytes)
 	}
 	return length, nil
+}
+
+func lowerResponseHeaderName(name string) string {
+	switch name {
+	case "Content-Type", "content-type":
+		return "content-type"
+	case "Content-Length", "content-length":
+		return "content-length"
+	case "Date", "date":
+		return "date"
+	default:
+		return lowerOtherResponseHeaderName(name)
+	}
+}
+
+func lowerOtherResponseHeaderName(name string) string {
+	var common string
+	switch len(name) {
+	case len("content-type"):
+		common = "content-type"
+	case len("content-length"):
+		common = "content-length"
+	case len("date"):
+		common = "date"
+	}
+	if common != "" && strings.EqualFold(name, common) {
+		return common
+	}
+	return strings.ToLower(name)
 }
 
 func validResponseHeader(name string, values []string, length string) bool {
