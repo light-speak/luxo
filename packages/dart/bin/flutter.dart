@@ -28,6 +28,7 @@ Future<int> _run(
   String flutter,
   List<String> arguments,
 ) async {
+  build.requireWorkspace();
   final child = await Process.start(flutter, [
     'run',
     '--machine',
