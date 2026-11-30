@@ -11,9 +11,9 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "2ce3e15b279c3286b682de88a47828c2243ab992"
+PARENT = "44fb097e8a3ea23961d48efd88fb36d0176bda79"
 MAIN = "6856d6fadc8e19f72b9e05d554e9ee2e565c0085"
-MANIFEST_SHA = "e5313a227e74129058fc294a673f42166e69cc6158155dfcae7867e3d2069983"
+MANIFEST_SHA = "32ec5efcc969a3496b9f547591e158973703cef8bd55a5b69eb798b915b6a67a"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -39,7 +39,7 @@ def fixture(manifest, name):
 
 
 def gateway_fixture(gateway, binding):
-    if binding["product"] == "C":
+    if binding["product"] == "C3":
         old = (b'f.gateway.HandleStreamForwarded("watch", func(ctx context.Context, req *api.Request, '
                b'identity any) (api.PreparedStreamSource, error) {')
         new = (b'f.gateway.HandleRPCStreamForwarded("watch", func(ctx context.Context, req *api.Request, '
@@ -103,8 +103,8 @@ def controller():
     source, intermediate, product = (manifest[key] for key in ("base", "candidateIntermediate", "candidate"))
     bindings = manifest["roleBindings"]
     require(bindings["base"]["tree"] == source["tree"] and bindings["candidate"]["tree"] == product["tree"]
-            and bindings["base"]["product"] == "A" and bindings["candidate"]["product"] == "C"
-            and manifest["comparison"]["semanticArms"] == {"A": "A", "H": "C"}
+            and bindings["base"]["product"] == "A" and bindings["candidate"]["product"] == "C3"
+            and manifest["comparison"]["semanticArms"] == {"A": "A", "H": "C3"}
             and manifest["comparison"]["kind"] == "AC", "wrong source comparison")
     rendered = {role: gateway_fixture(gateway, binding) for role, binding in bindings.items()}
     proxies = {role: {**manifest["generatedProxy"], **binding["generatedProxy"]} for role, binding in bindings.items()}
@@ -213,9 +213,9 @@ def controller():
                       scopeOnly=True)
         return report
 
-    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json")}
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", TYPED_PATCH)}
     inherited = {str((HERE / name).resolve().relative_to(ROOT))
-                 for name in (GATEWAY + ".txt", GENERATOR + ".txt", PATCH, TYPED_PATCH, NETWORK)}
+                 for name in (GATEWAY + ".txt", GENERATOR + ".txt", PATCH, NETWORK)}
     inherited.add(f".github/workflows/diagnose-{NAME}.yml")
     driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(),
                   FILES=modified | inherited, BASE_TREE=source["tree"],

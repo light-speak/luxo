@@ -9,7 +9,7 @@
     }
   },
   "candidate": {
-    "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
+    "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
     "paths": [
       "internal/streamrelease/release.go",
       "internal/streamrelease/release_test.go",
@@ -32,8 +32,8 @@
       "tests/sdk-interop/deployment.go.txt",
       "tests/sdk-interop/main_test.go"
     ],
-    "patchSHA256": "b4dfa4854879be8f439885b46fc2e14700423e7d09df318883f2e146ae83a768",
-    "compressedSHA256": "11e5d9ff2a34c8a129c806974ffa13ec31acd01239ae36195dbf3e81f7d46706"
+    "patchSHA256": "d52fd097a42fb7ac5b122b5da83baabb77d9f094767137952ebc730c70409873",
+    "compressedSHA256": "129ba98a6ded7eff0859bf89b6de5113ec1b34a0c1e07d4552544bdcf50beffa"
   },
   "fixtureBlobs": {
     "pkg/lux/api/stream_prepare_bench_test.go": "dbf3cc14ad35c56dbcf60c8356545de8f21b630e",
@@ -43,7 +43,7 @@
   },
   "cases": {
     "close": {
-      "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
+      "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -71,7 +71,9 @@
         "TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit",
         "TestForwardedTCPReleaseRequiresExactManagedParent",
         "TestRejectedRPCForwardingWaitsForIsolatedCleanup",
-        "TestConnectionSubscriptionsWaitsForTypedReleaseAndContinuesAfterPanic"
+        "TestConnectionSubscriptionsWaitsForTypedReleaseAndContinuesAfterPanic",
+        "TestRPCForwardedStreamCanceledBeforePreparation",
+        "TestWebSocketWriterReleasesManagedSourceInline"
       ]
     }
   },
@@ -198,7 +200,7 @@
     "officialMergeBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
     "exactMainBase": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
     "exactCurrentSyntheticTree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
-    "exactTypedTree": "ec61422a24101bdccd24644be66ccdf9600f7482"
+    "exactTypedTree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280"
   },
   "generatedProxy": {
     "source": "pkg/codegen/entry.go",
@@ -356,8 +358,8 @@
       }
     },
     "candidate": {
-      "product": "C",
-      "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
+      "product": "C3",
+      "tree": "56ae3ccee4242b73a3a3eddeb7977c9cbc97e280",
       "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
       "generatedProxy": {
         "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -370,14 +372,24 @@
     "kind": "AC",
     "semanticArms": {
       "A": "A",
-      "H": "C"
+      "H": "C3"
     },
-    "companion": {
-      "kind": "HC",
-      "run": 46477835344,
-      "head": "2ce3e15b279c3286b682de88a47828c2243ab992"
-    },
-    "releaseAcceptance": false
+    "releaseAcceptance": false,
+    "previousCandidate": {
+      "tree": "ec61422a24101bdccd24644be66ccdf9600f7482",
+      "comparisons": [
+        {
+          "kind": "AC",
+          "run": 46480635072,
+          "head": "44fb097e8a3ea23961d48efd88fb36d0176bda79"
+        },
+        {
+          "kind": "HC",
+          "run": 46477835344,
+          "head": "2ce3e15b279c3286b682de88a47828c2243ab992"
+        }
+      ]
+    }
   },
   "candidateIntermediate": {
     "tree": "a9ef6620f98b679f6b4da9100244b4203dd0370a",
