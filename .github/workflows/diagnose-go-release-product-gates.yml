@@ -157,7 +157,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "3b2f09618b604e85c55822367588e2048b4e6983"
+          test "$(git cat-file -p HEAD | sed -n '1,/^$/s/^parent //p')" = "685667051f3502f4d5141f742cad480a9ba26701"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
