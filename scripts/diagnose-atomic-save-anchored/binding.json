@@ -2,8 +2,8 @@
   "source": {
     "main": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
     "mainTree": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
-    "candidateTree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
-    "candidatePatchSHA256": "fc60ab1b0dc89bc0674815387153e51fa41a7d2d2730005f95c75a8f9f7c0572",
+    "candidateTree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
+    "candidatePatchSHA256": "b48dbbac982fcdb186e9a3d3ca7840f717113d26e60e2ca5445f49c75c3219f8",
     "baseModuleBlobs": [
       "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
       "9bdebe12f9c858c55dbe99e5852953f056cdc161"
@@ -54,7 +54,7 @@
     "anchor.patch.gz": "59cf88fd65e2cb21b64fccbe07825eace1b88e805ae5b7b7065052ab67b67da2",
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
     "stage-name.patch.gz": "4458ef8d642aa7c5886963c892132b0f7d20e8f44a2b5c69138d7b2a3c62055a",
-    "shared-fstat.patch.gz": "58e5cee72437db68594e8025187e1af1b2564b7da4fd3b3dab4a109063faddf2"
+    "shared-fstat.patch.gz": "e049326d8febc15a885c99962d545c8f2315f1fa9e95014ef22b9e8c0b638c9a"
   },
   "strictProtocol": {
     "replacementFixture": "exact previous checked BenchmarkSaveLoad, 100 ops per process",
@@ -162,7 +162,7 @@
     },
     "appliedApproval": false
   },
-  "diagnosticParent": "4813d0bc4928e75ef2c0e5864ed5981b319cb8fe",
+  "diagnosticParent": "49b9cf04f0cfff34e17d3d34658c29520bbacfe7",
   "sourceLayers": [
     {
       "bundle": "anchor.patch.gz",
@@ -204,8 +204,8 @@
     },
     {
       "bundle": "shared-fstat.patch.gz",
-      "tree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
-      "patchSHA256": "47ae2ad3f531b6b0746e799983644f368390bdde6afd11e419d94605d0c7d167",
+      "tree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
+      "patchSHA256": "eece0c85c0eedbbde307783294f5a51592bef9dc8b91610ae7e55502add8579e",
       "paths": [
         "internal/filepublish/access_darwin.go",
         "internal/filepublish/access_fault_linux_test.go",
@@ -246,8 +246,8 @@
     ]
   },
   "s2Save": {
-    "tree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
-    "patchSHA256": "47ae2ad3f531b6b0746e799983644f368390bdde6afd11e419d94605d0c7d167",
+    "tree": "eaa1462f369f49f5847da560e8a91943eca7ffd2",
+    "patchSHA256": "eece0c85c0eedbbde307783294f5a51592bef9dc8b91610ae7e55502add8579e",
     "paths": [
       "internal/filepublish/access_darwin.go",
       "internal/filepublish/access_fault_linux_test.go",
@@ -272,5 +272,18 @@
     "receiptSHA256": "c1f60f6d27d2871f5506c95f5ede8be2fdcedbba8f63b8549af7bca54e82a388",
     "windowsWholeFilepublishNoUncovered": true
   },
-  "nativeCoverageFloorSHA256": "587cd782354d0d9361878d305c5888504b37f8bf325f6c60e260db497c03ced4"
+  "nativeCoverageFloorSHA256": "ba0d092f7949d30fc6b4efdfca36cd53341d7eb4b23f2e3a38097cdc7a34971d",
+  "previousSharedDescriptorStatAttempt": {
+    "run": 46462355597,
+    "head": "49b9cf04f0cfff34e17d3d34658c29520bbacfe7",
+    "candidateTree": "4b96fa9428b432e9adf6f8bf32cdd9211c0a0bec",
+    "archiveReceiptSHA256": "96b765863cc8485884bb3ad67ada04e14e426258bab7ebd09f5e9d0fdd8e0c8c",
+    "confirmedDirectMainRegressionsRemainAdverse": {
+      "replacement": 3,
+      "fallback": 11
+    },
+    "linuxNamedTestsPassedWithoutTwoPriorNativeBlocks": true,
+    "stageReplacementNativeRegression": "TestStageReplacementPreservesLinuxNamedACL",
+    "productionChangesForThisReplay": false
+  }
 }
