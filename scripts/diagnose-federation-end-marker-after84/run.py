@@ -25,10 +25,10 @@ PARENT = SPEC["diagnosticParent"]
 CPUS = ("AMD EPYC 7763 64-Core Processor", "Intel(R) Xeon(R) 6975P-C")
 SLOTS = range(1, 9)
 BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
-PAIRS = ("AA", "EE", "FF", "AE", "AF", "EF")
-SAME = ("AA", "EE", "FF")
-STRICT = ("AE", "AF", "EF")
-REQUIRED = ("AF", "EF")
+PAIRS = ("AA", "FF", "GG", "AF", "AG", "FG")
+SAME = ("AA", "FF", "GG")
+STRICT = ("AF", "AG", "FG")
+REQUIRED = ("AG", "FG")
 TARGET = "BenchmarkMergeDestination/columnar=true/rows=1/direct=true-2"
 PAIRED_STOCK = "^BenchmarkPrimaryKeys$/.*/.*/^baseline=false$"
 PAIRED_MARKER = "^BenchmarkFederationMarkerWidth$/.*/.*/.*/^width=1$"
@@ -173,8 +173,8 @@ def event():
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
     path = str(DRIVER.relative_to(WORKSPACE))
     expected = {f"M\t.github/workflows/diagnose-{NAME}.yml",
-                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json")),
-                *(f"A\t{path}/{name}" for name in ("page_phases.py", SPEC["pagePhaseDiagnostic"]["fixture"]))}
+                *(f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz")),
+                f"A\t{path}/G.patch.gz"}
     need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
@@ -233,9 +233,9 @@ def native(evidence):
     save(evidence / "source.json", {"binding": SPEC, "route": event_route, "affinity": affinity, "go": settings,
          "binaries": {key: digest(binary.read_bytes()) for key, binary in binaries.items()},
          "benchstat": BENCHSTAT, "stockSet": sorted(DESTINATION | KEYS), "mergeSet": sorted(PRIMARY),
-         "wideSet": sorted(WIDE), "wideMode": "absolute-F-only", "benchtime": "200ms"})
+         "wideSet": sorted(WIDE), "wideMode": "absolute-F2-only", "benchtime": "200ms"})
     for group in (1, 2):
-        wide = "".join(sample(source, affinity, binaries["F-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
+        wide = "".join(sample(source, affinity, binaries["G-merge"], "^BenchmarkFederationMarkerWidth$") for _ in range(3))
         check_inventory(wide, WIDE, 3)
         (evidence / f"width-absolute-g{group}.txt").write_text(wide)
     controls, gates = paired(source, affinity, binaries, evidence, bin_dir)
@@ -273,7 +273,7 @@ def read_native(archive, row):
     need(receipt["binding"] == SPEC and receipt["route"] == row and receipt["benchstat"] == BENCHSTAT
          and receipt["go"] == ["go1.27.4", "linux", "amd64", "v1", "0"] and receipt["benchtime"] == "200ms"
          and receipt["stockSet"] == sorted(KEYS | DESTINATION) and receipt["mergeSet"] == sorted(PRIMARY)
-         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-F-only", "wrong native source binding")
+         and receipt["wideSet"] == sorted(WIDE) and receipt["wideMode"] == "absolute-F2-only", "wrong native source binding")
     need(set(receipt["binaries"]) == {arm + suffix for arm, suffix in product(SPEC["arms"], ("", "-merge"))}
          and all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in receipt["binaries"].values()), "missing timed binary digests")
     verdict = json.loads(read("verdict.json"))
@@ -302,6 +302,8 @@ def read_native(archive, row):
             "unrecognized archived strict gate result")
     return {"strictGates": gates, "sameBinaryControls": controls,
             "targetedStockMerge": targeted_stock_merge(read),
+            "targetedPage": {name: targeted_stock_merge(read, name) for name in sorted(PRIMARY)
+                             if name.startswith("BenchmarkFederationMarkerWidth/page/")},
             "confirmed": {kind: re.findall(r"(?m)^confirmed performance regression: (.+)$", read(f"strict-{kind}.gate.txt").decode())
                           for kind in gates}}
 
@@ -310,7 +312,7 @@ def summarize():
     active = event()
     source = WORKSPACE / ".tmp/federation-after84-source"
     baseline(source)
-    for arm in ("E", "F"):
+    for arm in ("F", "G"):
         apply(source, arm)
     api = f"repos/{REPO}/actions"
     assets = json.loads(output(WORKSPACE, "gh", "api", f"{api}/runs/{active['run']}/artifacts?per_page=100"))["artifacts"]
@@ -360,7 +362,6 @@ if __name__ == "__main__":
         save(evidence / "route.json", row)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
             print(f"matched={str(row['matched']).lower()}", file=stream)
-            print(f"page_phases={str(row['cpu'] == SPEC['pagePhaseDiagnostic']['cpu']).lower()}", file=stream)
     elif sys.argv[1:] == ["--summary"]:
         summarize()
     else:

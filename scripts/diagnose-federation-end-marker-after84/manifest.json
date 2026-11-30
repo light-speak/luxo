@@ -1,27 +1,29 @@
 {
-  "main": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
+  "main": "6856d6fadc8e19f72b9e05d554e9ee2e565c0085",
   "arms": {
-    "A": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
-    "E": "cc65713acedf54b0149f43cb561e1c0c64025685",
-    "F": "04340fe66fc7c267f24b557a3584809d1b36380f"
+    "A": "6b7fe8ae79f3f168e261a13405cca9f61a94e38c",
+    "F": "69b20edcf1a781c99c8ca04ad4fec926759f3f71",
+    "G": "87238ca1a0db848bd412158eec3b24df0de36f8f"
   },
   "patches": {
-    "E": {
-      "sha256": "090722e55c144bffd9a984c709892c4a3ad09f59397d8b69a67343dfa8f05c29",
+    "F": {
+      "sha256": "c31050ed7f001d50b5c4566dcd4c4be97daa1891e8c7c1b33d81a834658f1d08",
       "files": [
         "pkg/codegen/gateway_proxy.go",
         "pkg/lux/luvia/merger.go",
+        "pkg/lux/luvia/merger_test.go",
         "pkg/lux/luvia/primary_keys_fuzz_test.go",
         "pkg/lux/luvia/primary_keys_test.go",
         "pkg/lux/luvia/response_skip.go",
         "tests/sdk-interop/gateway_failure.go.txt"
       ]
     },
-    "F": {
-      "sha256": "229e52858106d6a590ac7ad0da375a00686e7baf7e42fa82c346ca9a5660f821",
+    "G": {
+      "sha256": "e2ba8295427dc9edcf5235d9d63eedd85dfc9168fd9ff231b77d032b8b0859c1",
       "files": [
         "pkg/lux/luvia/merger.go",
-        "pkg/lux/luvia/merger_test.go"
+        "pkg/lux/luvia/primary_keys_fuzz_test.go",
+        "pkg/lux/luvia/primary_keys_test.go"
       ]
     }
   },
@@ -187,65 +189,73 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "8eb9b63f37ca367e02941b86b879d20b14342802",
-  "diagnosticParentTree": "2eb72ae515f8561d2c9a33fb2d06937aec9a84d8",
-  "pagePhaseDiagnostic": {
-    "cpu": "AMD EPYC 7763 64-Core Processor",
-    "fixture": "page_phase_bench_test.go.txt",
-    "fixtureSHA256": "d45ad541d77d7dd2c13b337ed34af6c556b27ab71dbe7f99582495242a3794a9",
-    "priorStrictRun": {
-      "run": 46452360154,
-      "attempt": 1,
-      "head": "8eb9b63f37ca367e02941b86b879d20b14342802",
-      "raw": [
-        {
-          "id": 15397531126,
-          "name": "federation-end-marker-after84-46452360154-1-slot-3",
-          "digest": "sha256:b59f92415d86c7789c90dfb85afc97e875349114fe31b5ad99fa3ecfaa5fd515"
-        },
-        {
-          "id": 15397108064,
-          "name": "federation-end-marker-after84-summary-46452360154-1",
-          "digest": "sha256:349a252e44b1320570cda00ac399448ecac384d0fe4d81f3d807b9670096927d"
-        },
-        {
-          "id": 15395968359,
-          "name": "federation-end-marker-after84-46452360154-1-slot-7",
-          "digest": "sha256:93b403b3ae6ffab49d26383f68ea30c68e47f0b63fb8ccb579d52cfaae0a87c0"
-        },
-        {
-          "id": 15395734102,
-          "name": "federation-end-marker-after84-46452360154-1-slot-5",
-          "digest": "sha256:4af072fcda12f0fd9c48694d75f7b6d15c6c1a243bde4faf422a6445ac0f5038"
-        },
-        {
-          "id": 15395203191,
-          "name": "federation-end-marker-after84-46452360154-1-slot-2",
-          "digest": "sha256:3ac62dd493b5a5307edb0d507780cd4ce1a0f72396d095ad0f1094d103ba8c88"
-        },
-        {
-          "id": 15394542598,
-          "name": "federation-end-marker-after84-46452360154-1-slot-1",
-          "digest": "sha256:102061e809fc571cbed242915bbfc626ba30235987e272be6eb8f95fcee3eb28"
-        },
-        {
-          "id": 15394223177,
-          "name": "federation-end-marker-after84-46452360154-1-slot-6",
-          "digest": "sha256:7d67b9aca4e98172ff76a9d8c8ac926b6306e2117e5c5db4c2c3d2cbc5557c4c"
-        },
-        {
-          "id": 15393454352,
-          "name": "federation-end-marker-after84-46452360154-1-slot-8",
-          "digest": "sha256:8891ff9e312a034afcfc37d9d11eac2d1fa1e3c58030ecd47482ef9248dadb41"
-        },
-        {
-          "id": 15393439438,
-          "name": "federation-end-marker-after84-46452360154-1-slot-4",
-          "digest": "sha256:f31c17e302835a139de282a67543addba12f9d74d40e4a6c0ec12c6115cff953"
-        }
-      ],
-      "logsSHA256": "a0c223ea289ba85eb30ddcdf754b3fb00e718bf9c59b980909070f4cb4faafc4"
-    },
-    "releaseAcceptance": false
+  "diagnosticParent": "bc4d3749f741a605c6501d12ba48a081fed57052",
+  "diagnosticParentTree": "293f539d35f4fd6a8b0f08babaa01db48bd13ed3",
+  "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
+  "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
+  "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
+  "historicalAComparedWithF": {
+    "native": 46452360154,
+    "pagePhases": 46459217561,
+    "quality": 46457435588,
+    "pagePhaseProtocol": {
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "fixture": "page_phase_bench_test.go.txt",
+      "fixtureSHA256": "d45ad541d77d7dd2c13b337ed34af6c556b27ab71dbe7f99582495242a3794a9",
+      "priorStrictRun": {
+        "run": 46452360154,
+        "attempt": 1,
+        "head": "8eb9b63f37ca367e02941b86b879d20b14342802",
+        "raw": [
+          {
+            "id": 15397531126,
+            "name": "federation-end-marker-after84-46452360154-1-slot-3",
+            "digest": "sha256:b59f92415d86c7789c90dfb85afc97e875349114fe31b5ad99fa3ecfaa5fd515"
+          },
+          {
+            "id": 15397108064,
+            "name": "federation-end-marker-after84-summary-46452360154-1",
+            "digest": "sha256:349a252e44b1320570cda00ac399448ecac384d0fe4d81f3d807b9670096927d"
+          },
+          {
+            "id": 15395968359,
+            "name": "federation-end-marker-after84-46452360154-1-slot-7",
+            "digest": "sha256:93b403b3ae6ffab49d26383f68ea30c68e47f0b63fb8ccb579d52cfaae0a87c0"
+          },
+          {
+            "id": 15395734102,
+            "name": "federation-end-marker-after84-46452360154-1-slot-5",
+            "digest": "sha256:4af072fcda12f0fd9c48694d75f7b6d15c6c1a243bde4faf422a6445ac0f5038"
+          },
+          {
+            "id": 15395203191,
+            "name": "federation-end-marker-after84-46452360154-1-slot-2",
+            "digest": "sha256:3ac62dd493b5a5307edb0d507780cd4ce1a0f72396d095ad0f1094d103ba8c88"
+          },
+          {
+            "id": 15394542598,
+            "name": "federation-end-marker-after84-46452360154-1-slot-1",
+            "digest": "sha256:102061e809fc571cbed242915bbfc626ba30235987e272be6eb8f95fcee3eb28"
+          },
+          {
+            "id": 15394223177,
+            "name": "federation-end-marker-after84-46452360154-1-slot-6",
+            "digest": "sha256:7d67b9aca4e98172ff76a9d8c8ac926b6306e2117e5c5db4c2c3d2cbc5557c4c"
+          },
+          {
+            "id": 15393454352,
+            "name": "federation-end-marker-after84-46452360154-1-slot-8",
+            "digest": "sha256:8891ff9e312a034afcfc37d9d11eac2d1fa1e3c58030ecd47482ef9248dadb41"
+          },
+          {
+            "id": 15393439438,
+            "name": "federation-end-marker-after84-46452360154-1-slot-4",
+            "digest": "sha256:f31c17e302835a139de282a67543addba12f9d74d40e4a6c0ec12c6115cff953"
+          }
+        ],
+        "logsSHA256": "a0c223ea289ba85eb30ddcdf754b3fb00e718bf9c59b980909070f4cb4faafc4"
+      },
+      "releaseAcceptance": false
+    }
   }
 }

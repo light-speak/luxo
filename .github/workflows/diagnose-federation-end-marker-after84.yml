@@ -1,4 +1,4 @@
-name: Qualify Federation single-column merges
+name: Qualify compact Federation pagination boundaries
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: 1cf3250b4478c3883c6ae2341fa35fe563d214db
+          ref: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
           path: .tmp/federation-after84-source
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -48,7 +48,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Measure the exact baseline, prior candidate and single-column merge fix
+        name: Pair main and Federation F with the compact pagination candidate
         timeout-minutes: 48
         env:
           GOBIN: ${{ github.workspace }}/.tmp/federation-after84-bin
@@ -57,25 +57,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$GOBIN" "$TMPDIR"
           python3 -I -B scripts/diagnose-federation-end-marker-after84/run.py
-      - if: steps.route.outputs.page_phases == 'true'
-        name: Measure extraction and merging of 128-row pages on AMD
-        timeout-minutes: 12
-        env:
-          GOBIN: ${{ github.workspace }}/.tmp/federation-after84-bin
-          TMPDIR: ${{ github.workspace }}/.tmp/federation-after84-tmp
-        run: python3 -I -B scripts/diagnose-federation-end-marker-after84/page_phases.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: federation-end-marker-after84-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
           path: .tmp/federation-after84-evidence/
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v7.0.2
-        if: always() && steps.route.outputs.page_phases == 'true'
-        with:
-          name: federation-page-phases-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
-          path: .tmp/federation-page-phase-evidence/
           if-no-files-found: error
           retention-days: 14
 
@@ -91,7 +77,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 1cf3250b4478c3883c6ae2341fa35fe563d214db
+          ref: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
           path: .tmp/federation-after84-source
           persist-credentials: false
       - name: Authenticate both CPU models and every compatible comparison
@@ -106,16 +92,4 @@ jobs:
           name: federation-end-marker-after84-summary-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/federation-after84-summary.json
           if-no-files-found: warn
-          retention-days: 14
-      - if: always()
-        name: Authenticate the AMD page phase samples separately
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I -B scripts/diagnose-federation-end-marker-after84/page_phases.py --summary
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: federation-page-phases-summary-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/federation-page-phase-summary.json
-          if-no-files-found: error
           retention-days: 14
