@@ -1,0 +1,114 @@
+{
+  "02": {
+    "fixture": "binary_payload_bench_test.go",
+    "controls": [
+      "BenchmarkBinaryListPayload/Float/count=1/version=0-2"
+    ],
+    "hot": "BenchmarkBinaryListPayload|readBinaryListParam|binaryListPayloadFits|readBinary(String|Float)Array|decimal.NewFromString|codec.Read(Float|String)|runtime.makeslice|DecodeDebugTrace|DecodeDebugTraceHeader",
+    "symbols": [
+      "BenchmarkBinaryListPayload",
+      "readBinaryListParam",
+      "readBinaryStringArray",
+      "readBinaryFloatArray",
+      "DecodeDebugTrace"
+    ],
+    "tests": [
+      "TestBinaryListPreflightsElementPayload",
+      "TestBinaryListPreflightKeepsItemValidation"
+    ],
+    "artifact": 15344636782,
+    "archiveSHA256": "2b86a503d9dc7fe2f07d484298812a2d0d27ed32c3e9c779a2e81516dbbb998d",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "formal": [
+      "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+      "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+      "BenchmarkBinaryListPayload/Float/count=1/version=1-2"
+    ],
+    "fixtureSHA256": "c035ddd7a9784d8dc800b672e87c2547b841582eaaeeb2778f5d146a91cfd428"
+  },
+  "03": {
+    "fixture": "stream_prepare_bench_test.go",
+    "controls": [
+      "BenchmarkStreamIdentityRecovery/Forwarded/After-2",
+      "BenchmarkStreamIdentityRecovery/Identity/After-2",
+      "BenchmarkStreamIdentityRecovery/NoIdentity/After-2"
+    ],
+    "hot": "BenchmarkStreamIdentityRecovery|beforeIdentityRecovery|identityFromCtx|prepareStreamHandler|prepareForwardedStream|testing.\\(\\*B\\).Loop$",
+    "symbols": [
+      "BenchmarkStreamIdentityRecovery",
+      "prepareStreamHandler",
+      "beforeIdentityRecovery"
+    ],
+    "tests": [
+      "TestStreamIdentityPanicRejectsBeforePreparation",
+      "TestWSStreamIdentityPanicDoesNotCloseConnection"
+    ],
+    "artifact": 15344440445,
+    "archiveSHA256": "220f00d39cd7b12a75e698f9fef7a74c451f11c3ba7c17bef0aad1954c8dc998",
+    "cpu": "AMD EPYC 9V45 96-Core Processor",
+    "formal": [
+      "BenchmarkStreamIdentityRecovery/Forwarded/Before-2",
+      "BenchmarkStreamIdentityRecovery/Identity/Before-2",
+      "BenchmarkStreamIdentityRecovery/NoIdentity/Before-2"
+    ],
+    "fixtureSHA256": "71d073fb21f01aa5ca1050846b66cab1ea7df608f83f3cda5cbd9f268d47297c",
+    "replace": "\t\t\tbefore := func() (preparedStream, any, error) {\n\t\t\t\tgot := router.identityFromCtx(ctx)\n\t\t\t\tprepared, err := router.beforeIdentityRecovery(ctx, req, got)\n\t\t\t\treturn prepared, got, err\n\t\t\t}\n\t\t\tafter := func() (preparedStream, any, error) { return router.prepareStreamHandler(ctx, req) }\n\t\t\tfor _, version := range []struct {\n\t\t\t\tname string\n\t\t\t\trun  func() (preparedStream, any, error)\n\t\t\t}{{\"Before\", before}, {\"After\", after}} {\n\t\t\t\tb.Run(version.name, func(b *testing.B) {\n\t\t\t\t\tb.ReportAllocs()\n\t\t\t\t\tfor b.Loop() {\n\t\t\t\t\t\tprepared, got, err := version.run()\n\t\t\t\t\t\tif err != nil || got != want || prepared.run == nil {\n\t\t\t\t\t\t\tb.Fatal(\"preparation changed\")\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t})\n\t\t\t}\n",
+    "with": "\t\t\tb.Run(\"Before\", func(b *testing.B) {\n\t\t\t\tb.ReportAllocs()\n\t\t\t\tfor b.Loop() {\n\t\t\t\t\tgot := router.identityFromCtx(ctx)\n\t\t\t\t\tprepared, err := router.beforeIdentityRecovery(ctx, req, got)\n\t\t\t\t\tif err != nil || got != want || prepared.run == nil {\n\t\t\t\t\t\tb.Fatal(\"preparation changed\")\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t})\n\t\t\tb.Run(\"After\", func(b *testing.B) {\n\t\t\t\tb.ReportAllocs()\n\t\t\t\tfor b.Loop() {\n\t\t\t\t\tprepared, got, err := router.prepareStreamHandler(ctx, req)\n\t\t\t\t\tif err != nil || got != want || prepared.run == nil {\n\t\t\t\t\t\tb.Fatal(\"preparation changed\")\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t})\n",
+    "projectedSHA256": "a28e63ed6084e18d243660feb5212304016aea9f7f36cbe4ac3c6a92acd195b9"
+  },
+  "07": {
+    "fixture": "websocket_upgrade_bench_test.go",
+    "controls": [
+      "BenchmarkWebSocketUpgradeDetection/http/current-2",
+      "BenchmarkWebSocketUpgradeDetection/list/before-2"
+    ],
+    "hot": "BenchmarkWebSocketUpgradeDetection|IsWebSocketUpgrade|webSocketUpgradeBeforeTokens|HeaderValuesContainsToken|mapaccess1_faststr|testing.\\(\\*B\\).Loop$",
+    "symbols": [
+      "BenchmarkWebSocketUpgradeDetection",
+      "IsWebSocketUpgrade"
+    ],
+    "tests": [
+      "TestWebSocketUpgradeHeaderVariants",
+      "TestWSUpgradeViaHTTP"
+    ],
+    "artifact": 15343584915,
+    "archiveSHA256": "b9b605219741e849997701c83d04fd64227ccd5dff8342ed13212ffa213d9503",
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "formal": [
+      "BenchmarkWebSocketUpgradeDetection/h2c/current-2",
+      "BenchmarkWebSocketUpgradeDetection/list/current-2",
+      "BenchmarkWebSocketUpgradeDetection/lowercase/current-2",
+      "BenchmarkWebSocketUpgradeDetection/mixed/current-2"
+    ],
+    "fixtureSHA256": "1e6165b57bbe36b6c56ce3b22aa495abf471c9186ea984be59021687eda02fbb",
+    "replace": "\t\tfor _, candidate := range []struct {\n\t\t\tname  string\n\t\t\tcheck func(*http.Request) bool\n\t\t}{{\"before\", webSocketUpgradeBeforeTokens}, {\"current\", IsWebSocketUpgrade}} {\n\t\t\tb.Run(sample.name+\"/\"+candidate.name, func(b *testing.B) {\n\t\t\t\tb.ReportAllocs()\n\t\t\t\tfor b.Loop() {\n\t\t\t\t\twebSocketUpgradeSink = candidate.check(request)\n\t\t\t\t}\n\t\t\t})\n\t\t}\n",
+    "with": "\t\tb.Run(sample.name+\"/before\", func(b *testing.B) {\n\t\t\tb.ReportAllocs()\n\t\t\tfor b.Loop() {\n\t\t\t\twebSocketUpgradeSink = webSocketUpgradeBeforeTokens(request)\n\t\t\t}\n\t\t})\n\t\tb.Run(sample.name+\"/current\", func(b *testing.B) {\n\t\t\tb.ReportAllocs()\n\t\t\tfor b.Loop() {\n\t\t\t\twebSocketUpgradeSink = IsWebSocketUpgrade(request)\n\t\t\t}\n\t\t})\n",
+    "projectedSHA256": "ddf29f4f3edf3fc9dba906e2080a53fdbfaaabb58ce396a60475bc39c4b7212d"
+  },
+  "08": {
+    "fixture": "request_value_bench_test.go",
+    "controls": [
+      "BenchmarkStaticParamSlot/previous-2"
+    ],
+    "hot": "BenchmarkStaticParamSlot|[sS]etParamSlot|paramSlot|markParamPresent|gcWriteBarrier|testing.\\(\\*B\\).Loop$",
+    "symbols": [
+      "BenchmarkStaticParamSlot",
+      "SetParamSlot"
+    ],
+    "tests": [
+      "TestSetParamSlotSingleInt",
+      "TestSetParamSlotAccumulateInt",
+      "TestSetParamSlotNullTransitions"
+    ],
+    "artifact": 15344217381,
+    "archiveSHA256": "5739dea83929eeae4b46d6dede0cc8e9783cf5d7a0d3e4edaedfd2bfa33b117c",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "formal": [
+      "BenchmarkStaticParamSlot/static-2"
+    ],
+    "fixtureSHA256": "2ea96ad21f5f589de2c05897c969c1e6c7d21a854654f84b3d27b5a9b337406b",
+    "replace": "\tfor _, method := range []struct {\n\t\tname string\n\t\tset  func(*Request, int, any)\n\t}{\n\t\t{\"previous\", (*Request).setParamSlotBeforeStatic},\n\t\t{\"static\", (*Request).SetParamSlot},\n\t} {\n\t\tb.Run(method.name, func(b *testing.B) {\n\t\t\tvar req Request\n\t\t\tb.ReportAllocs()\n\t\t\tfor b.Loop() {\n\t\t\t\treq.paramSlots[0] = nil\n\t\t\t\tmethod.set(&req, 0, int64(42))\n\t\t\t}\n\t\t})\n\t}\n",
+    "with": "\tb.Run(\"previous\", func(b *testing.B) {\n\t\tvar req Request\n\t\tb.ReportAllocs()\n\t\tfor b.Loop() {\n\t\t\treq.paramSlots[0] = nil\n\t\t\treq.setParamSlotBeforeStatic(0, int64(42))\n\t\t}\n\t})\n\tb.Run(\"static\", func(b *testing.B) {\n\t\tvar req Request\n\t\tb.ReportAllocs()\n\t\tfor b.Loop() {\n\t\t\treq.paramSlots[0] = nil\n\t\t\treq.SetParamSlot(0, int64(42))\n\t\t}\n\t})\n",
+    "projectedSHA256": "dbde8a2bde8f5ac3b7a2bd91e06df50007f2d89061f164d2eed399d29b6ef137"
+  }
+}
