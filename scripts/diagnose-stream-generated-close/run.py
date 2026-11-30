@@ -9,13 +9,14 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "e0e57f13620d3a66b213b612324fc918b2017756"
+PARENT = "4cb0abea292ef8e4209c8ae0989a0054753b6608"
 MAIN = "6113b686449ec103012cf4f026fc0696166b315f"
-MANIFEST_SHA = "9ee5c33ab2a5c2edbd43b0a6298fbc5f9debff59c673ae60e4df9cf165e5d3de"
+MANIFEST_SHA = "c1c79562e370996d939a0d2c85ea36e338f38dbfcc2458ec7892186fb3eac5b9"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
 GENERATOR = "generate_proxy_test.go"
+NETWORK = "network_sample.py"
 PATCH = "../diagnose-stream-close-production/stream-callbacks.patch.gz"
 
 
@@ -66,6 +67,9 @@ def controller():
     proxy = manifest["generatedProxy"]
     require(manifest["fixtureBlobs"][proxy["source"]] == proxy["sourceBlob"], "generator source not pinned")
     driver = stream["stream_driver"]()
+    network = HERE / NETWORK
+    require(digest(network.read_bytes()) == manifest["networkSamplerSHA256"], "wrong namespace launcher source")
+    isolation = runpy.run_path(str(network))
     materialize, compare, check_build, verify_group = (
         driver[key] for key in ("materialize", "compare", "check_build", "verify_group")
     )
@@ -79,7 +83,12 @@ def controller():
         for role, source in (("base", base), ("candidate", candidate)):
             require((source / "pkg/lux/api" / GATEWAY).read_bytes() == gateway, "common gateway fixture changed")
             generate_proxy(go, source, dest, role, generator, proxy)
-        return compare(go, runtime, tools, wrapper, case, base, candidate, dest, work)
+        original = runtime["sample"]
+        runtime["sample"] = isolation["wrap"](original, base, candidate, dest / "network-samples.jsonl")
+        try:
+            return compare(go, runtime, tools, wrapper, case, base, candidate, dest, work)
+        finally:
+            runtime["sample"] = original
 
     def check_timed_paths(read, case, runtime):
         overlay = check_build(read, case, runtime)
@@ -101,11 +110,15 @@ def controller():
                     "missing per-arm gateway generation evidence")
         report.update(generatedProxy=proxy, diagnosticFixtures=manifest["diagnosticFixtures"],
                       primaryBoundary="client CloseNow through WebSocket HTTP handler return",
+                      networkIsolation=isolation["verify"](lambda path: archive.read(f"{group}/{path}"),
+                                                          result["processes"]),
                       scopeOnly=True)
         return report
 
-    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", GATEWAY + ".txt")}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(), FILES=modified,
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json")}
+    added = {str(network.relative_to(ROOT))}
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=added,
+                  FILES=modified | added,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)
     return driver

@@ -141,6 +141,36 @@
       "completedProcesses": 18,
       "abortedArm": "AA-1 pair 4 right A",
       "strictVerdict": null
+    },
+    "generatedTCPSetupDiagnostics": {
+      "run": 46454468179,
+      "attempt": 1,
+      "head": "4cb0abea292ef8e4209c8ae0989a0054753b6608",
+      "summaryArtifact": 15396122125,
+      "summarySHA256": "sha256:8b444ef74e79297309f6843e2d4612e974a8b764cf3e656568eac301a8c0d2e7",
+      "failedSlots": [
+        {
+          "slot": 3,
+          "artifact": 15395642820,
+          "artifactSHA256": "sha256:dbf6a66f7b0cf7bd4200aeb2f1fd5c36837b6e2bdef79d305281b4c9ccc73704",
+          "completedProcesses": 18,
+          "process": 19,
+          "arm": "A",
+          "timeWait": 65509,
+          "timeWaitCap": 65536
+        },
+        {
+          "slot": 4,
+          "artifact": 15395407048,
+          "artifactSHA256": "sha256:7cd2abb321c4f049d00f301e346a3b0de575d8400b4746b0f44b9543a88710d6",
+          "completedProcesses": 20,
+          "process": 21,
+          "arm": "H",
+          "timeWait": 65509,
+          "timeWaitCap": 65536
+        }
+      ],
+      "strictVerdict": null
     }
   },
   "diagnosticFixtures": {
@@ -165,5 +195,6 @@
     "output": "generated_rpc_stream_proxy_test.go",
     "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4",
     "generatorTest": "TestWriteDiagnosticGatewayProxy"
-  }
+  },
+  "networkSamplerSHA256": "b322d91752f5836b5100f61b8ad92cad6cee77997ecd3da816ca4a8c1cb355ed"
 }
