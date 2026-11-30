@@ -21,9 +21,9 @@ need, git, run, digest, save = (base[key] for key in ('need','git','run','digest
 ROOT = base['ROOT']
 WORK = ROOT/'.tmp/pr205-base64-array'
 OUT = WORK/'evidence'
-PARENT = 'e288d354fa7e55f42c3807d3107a396c70990ee7'
-F_TREE = '701a8d290f67e9e5ad44d888745f050b5fb30d3d'
-PATCH = '318847fad57f11b305207d51077e82ff7ed7dfa599e9a25971b087ac20fec769'
+PARENT = '87df8d5fa21b83aa680d3607cf2a4ff9f7f73772'
+F_TREE = '93a119b42e728c8d984e6053aa5f384b083a320b'
+PATCH = 'e940bd0561b8463550aca6adecbfe5fde0ec1cf7a8f27917224713df776bc072'
 SOURCE = {'A': base['SOURCE']['A'],
           'H': {'revision':'d8c2fe595f5f9d1d8ab8650473205cdffae59e1e','tree':'9162222306720fc656edb94d3a6afee365fbbe36'},
           'F': {'revision':F_TREE,'tree':F_TREE}}
@@ -175,6 +175,17 @@ def normalized_deps(raw):
     return b''.join(rows[:-1])+prefix+b'<generated-test-main>\n',cache[1]
 
 
+def trim_guard(decoder):
+    trim = re.findall(r'(?m)^.*?\b(0x[0-9a-f]+)\s+[0-9a-f]+\s+CALL bytes\.Trim\(SB\)',decoder)
+    branches = re.findall(r'(?m)^.*TEST[LB] DI, DI[^\n]*\n[^\n]*?\b(0x[0-9a-f]+)\s+[0-9a-f]+\s+JNE (0x[0-9a-f]+)',decoder)
+    if len(trim)!=1:
+        return None
+    bypass = [(start,end) for start,end in branches if int(start,16)<int(trim[0],16)<int(end,16)]
+    if len(bypass)!=1:
+        return None
+    return {'trim':trim[0],'validatedBranch':bypass[0][0],'validatedTarget':bypass[0][1]}
+
+
 def implementation(read):
     stem = base['stem'](CASE)
     graphs = [normalized_deps(read(f'{r}/{stem}.dependencies.tsv')) for r in 'HF']
@@ -190,14 +201,17 @@ def implementation(read):
             need(len(offsets)==1,f'{arm}: missing compiled {name}')
             return offsets[0]
         array, decoder = block('ParseBase64Array.func1'),block('parseBase64')
-        trim = 'CALL bytes.Trim(SB)' in decoder
-        need('CALL github.com/light-speak/luxo/pkg/lux/jsonutil.parseBase64(SB)' in array
-             and trim is (arm!='F'),f'{arm}: wrong compiled array/Trim path')
+        decode_call = 'CALL github.com/light-speak/luxo/pkg/lux/jsonutil.parseBase64(SB)'
+        public_call = 'CALL github.com/light-speak/luxo/pkg/lux/jsonutil.ParseBase64(SB)'
+        api = block('decodeJSONBytesParam')
+        guard = trim_guard(decoder)
+        need(decode_call in array and 'CALL bytes.Trim(SB)' in decoder,
+             f'{arm}: missing expected array decoder or scalar trim')
         if arm=='F':
-            need(re.search(r'(?m)\bscalar\.go:103\s+.*CALL bytes\.Trim\(SB\)',hot) is not None,
-                 'candidate lost retained scalar Trim path')
+            need(decode_call in api and public_call not in api and guard is not None,
+                 'candidate did not preserve the inlined scalar wrapper and skip trim for validated tokens')
         result[arm] = {'arrayCallbackSHA256':digest(array.encode()),'decoderSHA256':digest(decoder.encode()),
-                       'decoderCallsTrim':trim}
+                       'scalarDirectCall':decode_call in api,'arrayTrimBypass':guard}
     return {'hot':result,'graphSHA256':digest(graphs[0][0]),'linkedModulesSHA256':digest(b'\n'.join(modules[0]))}
 
 
