@@ -33,13 +33,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          parent=c5c2d620e33627a69c8b6ef18905baca8ae2ec69
+          parent=96c0d87409cf03443a16276b2f630bc397a356c7
           base=6856d6fadc8e19f72b9e05d554e9ee2e565c0085
           base_tree=6b7fe8ae79f3f168e261a13405cca9f61a94e38c
           intermediate_tree=a9ef6620f98b679f6b4da9100244b4203dd0370a
           c3_tree=56ae3ccee4242b73a3a3eddeb7977c9cbc97e280
-          red_tree=4c0775f9f856e12387477ad6dc39f980fa8d3f66
-          c4_tree=3465a448297a6e35cb77357cbd7cc6cb8cbe97d0
+          red_tree=316473c712cc3ded36a6c105dd5abf856b7c4ae7
+          c4_tree=f6b858ce8da923af7392ad9fb551fbb0d08006d2
           intermediate_archive=scripts/diagnose-stream-close-production/stream-callbacks.patch.gz
           c3_archive=scripts/diagnose-stream-generated-close/typed-tcp-close.patch.gz
           red_archive=scripts/diagnose-stream-close-order-c4/regression-on-c3.patch.gz
@@ -58,8 +58,8 @@ jobs:
           sha256sum -c - <<EOF | tee "$proof/patches.log"
           3317def6fe64d2f98763223abbeffe1228b9d439be31da1c646fbdad4d329fcc  $intermediate_archive
           129ba98a6ded7eff0859bf89b6de5113ec1b34a0c1e07d4552544bdcf50beffa  $c3_archive
-          d7553d93ca33cfa04e74090a223cbb4b56bb89d77e264fdcad411c77b9438f9d  $red_archive
-          ed19a30db2558a375ea64b2e3c7cf8a0d2d4c844b3147faabd9bb7164a42ecbc  $c4_archive
+          a95d90b436cb11ab094a3c54d315177ac7f6cb13ab7cd7d9bfc07453cd955a5d  $red_archive
+          72b002c1216c8d12b249ec871585ad8ca89168b49a03d8550d8683736c14d9c7  $c4_archive
           EOF
           gzip -cd "$intermediate_archive" > "$intermediate_patch"
           gzip -cd "$c3_archive" > "$c3_patch"
@@ -68,8 +68,8 @@ jobs:
           sha256sum -c - <<EOF | tee -a "$proof/patches.log"
           067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e  $intermediate_patch
           d52fd097a42fb7ac5b122b5da83baabb77d9f094767137952ebc730c70409873  $c3_patch
-          e3faf9d443b4b90f7a2521f4ed25b7c56cc02f5c034a6b96448ff6715ccd8387  $red_patch
-          7af7cb1cc98b02274e794677df8494cba93baa535930e88caad9a241efa21f0a  $c4_patch
+          1f1ad489e5c3965fcf1d7aae68c7bc22ecb3fd3ab89670c3b22990e895b25c77  $red_patch
+          9a883d999287360e39b1c48830e01940c18362ebe09af97e0fc9881e0085c9ab  $c4_patch
           EOF
           git fetch --depth=1 --no-tags origin "$base"
           test "$(git rev-parse "$base^{tree}")" = "$base_tree"
@@ -106,7 +106,7 @@ jobs:
           log, name = sys.argv[1:]
           with open(log, encoding='utf-8') as stream:
               events = [json.loads(line) for line in stream]
-          expected = 'managed release did not stop the redundant callback before cancellation and return the TCP slot'
+          expected = 'managed release did not stop the redundant callback before cancellation'
           stops = [event.get('Test') for event in events if event.get('Action') == 'fail' and event.get('Test')]
           assert stops == [name], stops
           assert any(event.get('Test') == name and expected in event.get('Output', '') for event in events), events
