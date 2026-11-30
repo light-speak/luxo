@@ -1,0 +1,148 @@
+name: Qualify PR 84 WebSocket upgrade detection on Xeon 6975P-C
+
+on:
+  push:
+    branches: [diagnostics/pr84-upgrade-native]
+    paths:
+      - '.github/workflows/diagnose-pr84-upgrade-native.yml'
+      - 'scripts/diagnose-pr84-upgrade-native/**'
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOAMD64: v1
+  CGO_ENABLED: '1'
+  GOFLAGS: ''
+  GOEXPERIMENT: ''
+  GOWORK: 'off'
+  LC_ALL: C
+
+jobs:
+  correctness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-upgrade-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Verify the candidate predicate and real HTTP handshakes
+        run: python3 -I -B scripts/diagnose-pr84-upgrade-native/run.py --correctness
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr84-upgrade-native-correctness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr84-upgrade-native-correctness/
+          if-no-files-found: error
+          retention-days: 14
+
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-upgrade-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6]
+    env:
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Match an original Xeon 6975P-C runner
+        id: route
+        run: python3 -I -B scripts/diagnose-pr84-upgrade-native/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 645a7e50ba3f7333352d56925ab44aa6e78d349e
+          path: .tmp/pr84-upgrade-inputs/baseline
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 2953586a6d804693df32de36fdf1217421fca9d2
+          path: .tmp/pr84-upgrade-inputs/stock
+          sparse-checkout: scripts/diagnose-pr84-four-scope
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 8e84f752aa367d2783d0b6d0b241e8eed79f98d1
+          path: .tmp/pr84-upgrade-inputs/pairing
+          sparse-checkout: scripts/diagnose-pr83-production
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Sample stock A and H and the exact candidate on the same runner
+        timeout-minutes: 27
+        run: python3 -I -B scripts/diagnose-pr84-upgrade-native/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr84-upgrade-native-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/pr84-upgrade-native/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: [correctness, witness]
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr84-upgrade-native' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 2953586a6d804693df32de36fdf1217421fca9d2
+          path: .tmp/pr84-upgrade-inputs/stock
+          sparse-checkout: scripts/diagnose-pr84-four-scope
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 8e84f752aa367d2783d0b6d0b241e8eed79f98d1
+          path: .tmp/pr84-upgrade-inputs/pairing
+          sparse-checkout: scripts/diagnose-pr83-production
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr204-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Verify exact native evidence and separate correctness results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORRECTNESS_JOB_RESULT: ${{ needs.correctness.result }}
+        run: python3 -I -B scripts/diagnose-pr84-upgrade-native/run.py --summarize
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr84-upgrade-native-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr84-upgrade-native-summary.json
+          if-no-files-found: warn
+          retention-days: 14

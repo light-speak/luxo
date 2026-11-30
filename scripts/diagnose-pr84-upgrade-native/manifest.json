@@ -1,0 +1,31 @@
+{
+  "scope": "07",
+  "candidate": {
+    "tree": "e84731a1c4e7f0e14ba96a1ac43c9732f17ce59d",
+    "patchSHA256": "2965f2ea4e690a0219f8912ee5daf45c0bcfc677558f6a271ed59f287e1713be",
+    "paths": ["pkg/lux/api/websocket.go", "pkg/lux/api/websocket_upgrade_test.go"]
+  },
+  "stockWitnesses": {
+    "run": 46349526189,
+    "attempt": 1,
+    "head": "2953586a6d804693df32de36fdf1217421fca9d2",
+    "scope07": {
+      "15346201939": "0182975566beeabbda6bf3c364716cea476c0b71ae2dfd34d87044e086af3463",
+      "15345978911": "294faef2b117bd571762bcc9642b43b3649c4742c5cabb7434c5f17f4652be76"
+    }
+  },
+  "outsideScopeStillOpen": {
+    "02": {
+      "leaf": "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "artifact": 15346690475,
+      "sha256": "d0d2bd45e131ed27b42d41c8805d677ca98435da134e5093ad2ed904238181c3"
+    },
+    "08": {
+      "leaf": "BenchmarkStaticParamSlot/static-2",
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "artifact": 15345998109,
+      "sha256": "36bde4386fc9cee80f73f39c09f6cc95b17e91e6a3e02f935b99f1cdf6738407"
+    }
+  }
+}
