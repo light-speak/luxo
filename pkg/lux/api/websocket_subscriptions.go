@@ -84,11 +84,12 @@ func (s *connectionSubscriptions) close(hub *StreamHub) {
 // The connection and its writer can compete to own cleanup. Only an acquired
 // release with proven framework ownership can run on either caller.
 func (h *StreamHub) unsubscribeWebSocket(apiName string, sub *StreamSub) {
-	if release := h.cancelSubscription(apiName, sub); release != nil {
-		if sub.directClose {
-			invokeStreamSourceRelease(release)
-		} else {
-			releaseStreamSource(release)
-		}
+	if release := h.cancelSubscription(apiName, sub); release.callback != nil {
+		release.run()
+	} else if sub != nil && sub.directClose {
+		// The producer, writer or slow-subscriber removal may own the release.
+		// Application releases are isolated and may reenter subscription cleanup.
+		sub.releaseMu.Lock()
+		sub.releaseMu.Unlock()
 	}
 }

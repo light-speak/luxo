@@ -230,6 +230,20 @@ func (rt *Router) streamInputValues(req *Request) map[string]any {
 	return binaryStreamParams(req)
 }
 
+type pendingStreamRelease struct {
+	callback func()
+	managed  *sync.Mutex
+}
+
+func (r pendingStreamRelease) run() {
+	if r.managed == nil {
+		releaseStreamSource(r.callback)
+		return
+	}
+	defer r.managed.Unlock()
+	invokeStreamSourceRelease(r.callback)
+}
+
 // Cleanup is best-effort after ownership removal. Never retry a partially run
 // callback or let one failure skip other subscriptions' resource releases.
 func releaseStreamSource(release func()) {

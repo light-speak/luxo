@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 func TestWebSocketWriterReleasesManagedSourceInline(t *testing.T) {
@@ -54,6 +55,61 @@ func TestWebSocketWriterReleasesManagedSourceInline(t *testing.T) {
 				t.Fatalf("writer returned=%v, inline=%v, releases=%d, remaining=%d",
 					returned, fromWriter, calls, router.Streams.SubCount("watch"))
 			}
+		})
+	}
+}
+
+func TestConnectionCloseWaitsForClaimedManagedRelease(t *testing.T) {
+	for _, owner := range []string{"writer", "producer", "slow subscriber"} {
+		t.Run(owner, func(t *testing.T) {
+			router := NewRouter()
+			var items connectionSubscriptions
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started, resume, closing := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			released, disconnected := make(chan struct{}), make(chan struct{})
+			sub, _, writer := router.Streams.subscribePreparedWS(parent, "watch", nil, nil, nil, true,
+				preparedStream{directClose: true, release: func() {
+					close(started)
+					<-resume
+					if parent.Err() != nil {
+						t.Error("connection canceled the parent during managed release")
+					}
+				}})
+			items.add(1, "watch", sub)
+			go func() {
+				defer close(released)
+				switch owner {
+				case "writer":
+					sub.stopWriting()
+					router.writeSubscription(writer, nil, "watch", 1, sub, &items)
+				case "producer":
+					router.Streams.finish("watch", sub, nil)
+				case "slow subscriber":
+					router.Streams.removeSlowSubscribers("watch", []*StreamSub{sub})
+				}
+			}()
+			<-started
+			stop := sub.cancelWriter
+			sub.cancelWriter = func() {
+				stop()
+				close(closing)
+			}
+			go func() {
+				defer close(disconnected)
+				defer cancel()
+				items.close(router.Streams)
+			}()
+			<-closing
+			select {
+			case <-disconnected:
+				t.Error("connection returned with the managed release still running")
+			case <-time.After(10 * time.Millisecond):
+				// The connection has started teardown while the claimant is paused.
+			}
+			close(resume)
+			<-released
+			<-disconnected
 		})
 	}
 }
