@@ -1,0 +1,169 @@
+{
+  "sources": {
+    "A": {
+      "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
+      "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c"
+    },
+    "H": {
+      "revision": "a2cef0b18cfdba3089f653bbc087b832493f95c0",
+      "tree": "a2cef0b18cfdba3089f653bbc087b832493f95c0"
+    },
+    "C": {
+      "revision": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83",
+      "tree": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83"
+    }
+  },
+  "go": "go1.27.4",
+  "gateTree": "c0cfa2c9fbe059b6b2a598be6f016988535f509b",
+  "compileProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+  "legacy": {
+    "commit": "ccfde1db2c912f08d6dce225f43aa86354803def",
+    "path": "scripts/diagnose-pr205-dependency-layer",
+    "files": {
+      "run.py": "c08d2bb6c8a3e35083d9d5e7d3386ab26ee2619d847fd13116e5744210e9afd6",
+      "manifest.json": "606437c5948e657430ae737c6ed22dc1952feb45aec86964cbfc645209989671",
+      "binary-float.py": "b8918a5fb4ce630253f09e4247db2c031b69dd3cb149e92bab9e4c7808238e5a",
+      "float-manifest.json": "f4d3bfb47a86df556f7c634150aff0a2816f752e80ffd971aab119380ac571f0"
+    }
+  },
+  "previousWitness": {
+    "artifact": 15370353676,
+    "digest": "sha256:15ff48fcfe5bd28969e4f6bcd70f5d3f9d0ce5410b329b4c45c742f21307252d",
+    "event": {
+      "attempt": "1",
+      "head": "ccfde1db2c912f08d6dce225f43aa86354803def",
+      "run": "46396733597"
+    }
+  },
+  "fixtures": {
+    "pkg/lux/api/binary_bench_test.go": "5983133bb9d0b47625b0242f8ff35ee9b7c40afd",
+    "pkg/lux/api/binary_payload_bench_test.go": "c5b1ef454e14edb529f1844311ec0c0eeddea465",
+    "pkg/lux/api/binary_payload_reference_test.go": "4ceaaf37e8a8c0d8aa655fcaf63b491624f0cb8f",
+    "pkg/lux/codec/wire.go": "27e55713e54666c65df8f871f88f0e6042abb8ae",
+    "scripts/benchrun/linked_fixtures.go": "4321bc04f4772078a2d02efa6a104e733d532d0b",
+    "pkg/lux/api/websocket_upgrade_bench_test.go": "e261662dcf43a8fd1ae4b26eadd24b97daea8e41"
+  },
+  "tests": [
+    "FuzzBinaryDecimalListElement",
+    "TestBinaryDecimalListPreservesCoefficientAndExponent",
+    "TestBinaryDecimalListPreservesErrorClassification",
+    "TestBinaryListPreflightsElementPayload",
+    "TestBinaryListPreflightKeepsItemValidation"
+  ],
+  "syntaxFixture": {
+    "name": "binary_decimal_probe_test.go",
+    "sha256": "4f7c2ff90546de69b849010bd0a5da36452855ea08ed07e7bd0a89c0db055131"
+  },
+  "scopes": {
+    "stock": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "readBinaryListParam|readBinaryListParamBeforePayload|readBinaryDecimalArray|parseShortBinaryDecimal|readBinaryFloatArray|readBinaryStringArray"
+      ],
+      "id": "stock",
+      "leaves": [
+        "BenchmarkBinaryListPayload/Float/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2"
+      ],
+      "focus": [
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2"
+      ]
+    },
+    "syntax": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "readBinaryListParam|readBinaryListParamBeforePayload|readBinaryDecimalArray|parseShortBinaryDecimal|readBinaryFloatArray|readBinaryStringArray"
+      ],
+      "id": "syntax",
+      "leaves": [
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/current_dispatch-2"
+      ],
+      "focus": [
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/integer/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/signed_fraction/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/long_fixed/count=128/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=1/current_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/old_dispatch-2",
+        "BenchmarkBinaryDecimalSyntax/scientific/count=128/current_dispatch-2"
+      ]
+    }
+  },
+  "patches": {
+    "stock": {
+      "paths": [
+        "cmd/luxo/go.mod",
+        "cmd/luxo/go.sum",
+        "go.mod",
+        "go.sum",
+        "pkg/lux/cache/redis/go.mod",
+        "pkg/lux/cache/redis/go.sum",
+        "pkg/lux/h2transport/handler.go",
+        "pkg/lux/h2transport/handler_test.go",
+        "pkg/lux/h2transport/response.go",
+        "pkg/lux/h2transport/response_test.go",
+        "pkg/lux/jsonutil/scalar.go",
+        "pkg/lux/jsonutil/scalar_test.go",
+        "pkg/lux/nats/go.mod",
+        "pkg/lux/nats/go.sum",
+        "pkg/lux/pg/go.mod",
+        "pkg/lux/pg/go.sum",
+        "pkg/lux/storage/s3/go.mod",
+        "pkg/lux/storage/s3/go.sum"
+      ],
+      "sha256": "df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed"
+    },
+    "decimal": {
+      "paths": [
+        "pkg/lux/api/binary.go",
+        "pkg/lux/api/binary_test.go"
+      ],
+      "sha256": "d4424850798d02bae50c670a5b4744f7402a8783798f748a9e41aa1489dc6bb8"
+    }
+  }
+}
