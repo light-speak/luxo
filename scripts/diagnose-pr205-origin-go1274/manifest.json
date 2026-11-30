@@ -1,0 +1,302 @@
+{
+  "sources": {
+    "A": {
+      "revision": "df04239d0cf234fd9d0067ca141bfad056315b33",
+      "tree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c"
+    },
+    "H": {
+      "revision": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83",
+      "tree": "2cbd8f29728e95bf44cfd5d33fc9c7713fc9ea83"
+    },
+    "C": {
+      "revision": "b7186b957f2b5128a81075ad7e569ad8ddfb67c5",
+      "tree": "b7186b957f2b5128a81075ad7e569ad8ddfb67c5"
+    }
+  },
+  "engine": {
+    "commit": "9a10d3fe1a144ed04a8b88982b875ab101e23221",
+    "path": "scripts/diagnose-pr205-decimal-go1274",
+    "files": {
+      "run.py": "edd213b1e2bbcf493a005363b2d7219c071ffa137151913469a004629d506d62",
+      "manifest.json": "83a6eade65abae0f08b19b4a304b5696c0ec1e319d7d4c2291852ad79fb10bee"
+    }
+  },
+  "legacy": {
+    "commit": "ccfde1db2c912f08d6dce225f43aa86354803def",
+    "path": "scripts/diagnose-pr205-dependency-layer",
+    "files": {
+      "run.py": "c08d2bb6c8a3e35083d9d5e7d3386ab26ee2619d847fd13116e5744210e9afd6",
+      "manifest.json": "606437c5948e657430ae737c6ed22dc1952feb45aec86964cbfc645209989671",
+      "binary-float.py": "b8918a5fb4ce630253f09e4247db2c031b69dd3cb149e92bab9e4c7808238e5a",
+      "float-manifest.json": "f4d3bfb47a86df556f7c634150aff0a2816f752e80ffd971aab119380ac571f0"
+    }
+  },
+  "go": "go1.27.4",
+  "gateTree": "c0cfa2c9fbe059b6b2a598be6f016988535f509b",
+  "compileProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+  "fixtures": {
+    "pkg/lux/api/binary_bench_test.go": "5983133bb9d0b47625b0242f8ff35ee9b7c40afd",
+    "pkg/lux/api/binary_payload_bench_test.go": "c5b1ef454e14edb529f1844311ec0c0eeddea465",
+    "pkg/lux/api/binary_payload_reference_test.go": "4ceaaf37e8a8c0d8aa655fcaf63b491624f0cb8f",
+    "pkg/lux/codec/wire.go": "27e55713e54666c65df8f871f88f0e6042abb8ae",
+    "scripts/benchrun/linked_fixtures.go": "4321bc04f4772078a2d02efa6a104e733d532d0b",
+    "pkg/lux/api/websocket_upgrade_bench_test.go": "e261662dcf43a8fd1ae4b26eadd24b97daea8e41",
+    "pkg/lux/luvia/cors_bench_test.go": "aa957f0c013cb0917c589eacf433d595c4d0b292"
+  },
+  "tests": {
+    "pkg/lux/api": [
+      "TestPlainASCIIOriginHostMatchesIDNA",
+      "TestOriginPolicyNormalization",
+      "TestOriginPolicyInvalidValues",
+      "TestOriginPolicyHeaderAndPortBoundaries",
+      "TestOriginPolicyConcurrentPublication",
+      "TestOriginPolicyConcurrentPreparePublication",
+      "TestWSOrigins",
+      "TestWSFullOriginPolicy"
+    ],
+    "pkg/lux/luvia": [
+      "TestCORSOriginPolicyCanonicalAndIDNA",
+      "TestCORSOriginListsAndRejections",
+      "TestInvalidOriginStopsGatewayStartup",
+      "TestCORSOriginPolicyOverHTTPVersions"
+    ]
+  },
+  "syntaxFixture": {
+    "name": "origin_idna_witness_bench_test.go",
+    "sha256": "9197a39b9e4f00f799ea924fb641bc402bd7eccc34f2091c612331e55ab95008"
+  },
+  "idnaModules": {
+    "A": [
+      "v0.58.0",
+      "v0.41.0"
+    ],
+    "H": [
+      "v0.63.0",
+      "v0.44.0"
+    ],
+    "C": [
+      "v0.63.0",
+      "v0.44.0"
+    ]
+  },
+  "scopes": {
+    "stock": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "api[.](ParseOriginPolicy|parseOrigin|normalizeOriginHost|isPlainASCIIOriginHost)|x/net/idna[.].*(ToASCII|process|validateAndMap|validateLabel)"
+      ],
+      "id": "stock",
+      "leaves": [
+        "BenchmarkBinaryListPayload/Float/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Float/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Decimal/count=128/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=0/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=0/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=1/version=1-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=0-2",
+        "BenchmarkBinaryListPayload/Boolean/count=128/version=1-2",
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+        "BenchmarkOriginPolicyInitialization/*-2",
+        "BenchmarkOriginPolicyInitialization/*,invalid-2",
+        "BenchmarkOriginPolicyStartup/published-2",
+        "BenchmarkOriginPolicyLookup/published-2"
+      ],
+      "focus": [
+        "BenchmarkOriginPolicyInitialization/https://app.example-2",
+        "BenchmarkOriginPolicyInitialization/https://first.example,https://second.example,null-2",
+        "BenchmarkOriginPolicyInitialization/*-2",
+        "BenchmarkOriginPolicyInitialization/*,invalid-2",
+        "BenchmarkOriginPolicyStartup/published-2",
+        "BenchmarkOriginPolicyLookup/published-2"
+      ],
+      "focusPairs": [
+        "AC",
+        "HC"
+      ]
+    },
+    "cors": {
+      "route": "epyc7763",
+      "package": "pkg/lux/luvia",
+      "profile": "default",
+      "hotSymbols": [
+        "api[.](ParseOriginPolicy|parseOrigin|normalizeOriginHost|isPlainASCIIOriginHost)|x/net/idna[.].*(ToASCII|process|validateAndMap|validateLabel)"
+      ],
+      "id": "cors",
+      "leaves": [
+        "BenchmarkCORSOriginPolicy/exact-warm-2",
+        "BenchmarkCORSOriginPolicy/wildcard-warm-2",
+        "BenchmarkCORSOriginPolicy/preflight-2",
+        "BenchmarkCORSOriginPolicy/invalid-2"
+      ],
+      "focus": [
+        "BenchmarkCORSOriginPolicy/exact-warm-2",
+        "BenchmarkCORSOriginPolicy/wildcard-warm-2"
+      ],
+      "focusPairs": [
+        "AC",
+        "HC"
+      ]
+    },
+    "idna": {
+      "route": "epyc7763",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "hotSymbols": [
+        "api[.](ParseOriginPolicy|parseOrigin|normalizeOriginHost|isPlainASCIIOriginHost)|x/net/idna[.].*(ToASCII|process|validateAndMap|validateLabel)"
+      ],
+      "id": "idna",
+      "leaves": [
+        "BenchmarkOriginPolicyIDNAFallback/ace-2",
+        "BenchmarkOriginPolicyIDNAFallback/hyphen-2",
+        "BenchmarkOriginPolicyIDNAFallback/unicode-2",
+        "BenchmarkOriginPolicyIDNAFallback/uppercase-2"
+      ],
+      "focus": [
+        "BenchmarkOriginPolicyIDNAFallback/ace-2",
+        "BenchmarkOriginPolicyIDNAFallback/hyphen-2",
+        "BenchmarkOriginPolicyIDNAFallback/unicode-2",
+        "BenchmarkOriginPolicyIDNAFallback/uppercase-2"
+      ],
+      "focusPairs": [
+        "HC"
+      ]
+    }
+  },
+  "patches": {
+    "stock": {
+      "paths": [
+        "cmd/luxo/go.mod",
+        "cmd/luxo/go.sum",
+        "go.mod",
+        "go.sum",
+        "pkg/lux/api/binary.go",
+        "pkg/lux/api/binary_test.go",
+        "pkg/lux/cache/redis/go.mod",
+        "pkg/lux/cache/redis/go.sum",
+        "pkg/lux/h2transport/handler.go",
+        "pkg/lux/h2transport/handler_test.go",
+        "pkg/lux/h2transport/response.go",
+        "pkg/lux/h2transport/response_test.go",
+        "pkg/lux/jsonutil/scalar.go",
+        "pkg/lux/jsonutil/scalar_test.go",
+        "pkg/lux/nats/go.mod",
+        "pkg/lux/nats/go.sum",
+        "pkg/lux/pg/go.mod",
+        "pkg/lux/pg/go.sum",
+        "pkg/lux/storage/s3/go.mod",
+        "pkg/lux/storage/s3/go.sum"
+      ],
+      "sha256": "af29eb60f639285b49158ad3e58102d8d0a39d8e5f514594963b8422cd07d079"
+    },
+    "origin": {
+      "paths": [
+        "pkg/lux/api/origin.go",
+        "pkg/lux/api/origin_test.go",
+        "pkg/lux/luvia/cors_test.go"
+      ],
+      "sha256": "ca24855fd28584bb75ddbdada674833657ec4f5d4b11383623a8e5ec5d968c7f"
+    }
+  },
+  "previousEvidence": {
+    "originSpecificNative": {
+      "attempt": 1,
+      "run": 46356370205,
+      "two7763": [
+        {
+          "artifact": 15348950469,
+          "digest": "sha256:8b3e0f2cc71cf5cb3a89e10a10f15933e3ecf22420c75983e7fce12535e275b5",
+          "fallbackFixtureSHA256": "9197a39b9e4f00f799ea924fb641bc402bd7eccc34f2091c612331e55ab95008",
+          "independentLeftoverFloat": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=0-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=1-2",
+              "sec/op"
+            ]
+          ],
+          "sources": {
+            "A": {
+              "revision": "eac40330133a7230475fd5239adf671c3866fb10",
+              "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
+            },
+            "D": {
+              "revision": "807a5b0bf014c1daf3abca284c9a7d4cf3fca953",
+              "tree": "c988b5e9634c45d2cd2cfebe3c962bdc462bbc45"
+            },
+            "E": {
+              "revision": "4cdb7c940b53488488c81900f41a6c6007f4fd08",
+              "tree": "4cdb7c940b53488488c81900f41a6c6007f4fd08"
+            }
+          }
+        },
+        {
+          "artifact": 15348294309,
+          "digest": "sha256:ef31e3b541796aabad76d4ddf9146d2f1594b889ed7d89e38f15226d2769a003",
+          "fallbackFixtureSHA256": "9197a39b9e4f00f799ea924fb641bc402bd7eccc34f2091c612331e55ab95008",
+          "independentLeftoverFloat": [
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=0-2",
+              "sec/op"
+            ],
+            [
+              "github.com/light-speak/luxo/pkg/lux/api/BinaryListPayload/Float/count=128/version=1-2",
+              "sec/op"
+            ]
+          ],
+          "sources": {
+            "A": {
+              "revision": "eac40330133a7230475fd5239adf671c3866fb10",
+              "tree": "4987c612b9711f23bffee4da25ccd106cdfe5cca"
+            },
+            "D": {
+              "revision": "807a5b0bf014c1daf3abca284c9a7d4cf3fca953",
+              "tree": "c988b5e9634c45d2cd2cfebe3c962bdc462bbc45"
+            },
+            "E": {
+              "revision": "4cdb7c940b53488488c81900f41a6c6007f4fd08",
+              "tree": "4cdb7c940b53488488c81900f41a6c6007f4fd08"
+            }
+          }
+        }
+      ],
+      "verification": "Offline repair of old fallback verifier; original stock Float failures preserved."
+    },
+    "localRaw": [
+      {
+        "artifact": 15348950469,
+        "local": "pr205-origin2-base64-strict.dQMJSNoV/origin-slot4.zip",
+        "digest": "sha256:8b3e0f2cc71cf5cb3a89e10a10f15933e3ecf22420c75983e7fce12535e275b5"
+      },
+      {
+        "artifact": 15348294309,
+        "local": "pr205-origin2-base64-strict.dQMJSNoV/origin-slot5.zip",
+        "digest": "sha256:ef31e3b541796aabad76d4ddf9146d2f1594b889ed7d89e38f15226d2769a003"
+      }
+    ],
+    "retainedDecimalAndOriginFailures": {
+      "artifact": 15370353676,
+      "digest": "sha256:15ff48fcfe5bd28969e4f6bcd70f5d3f9d0ce5410b329b4c45c742f21307252d",
+      "event": {
+        "attempt": "1",
+        "head": "ccfde1db2c912f08d6dce225f43aa86354803def",
+        "run": "46396733597"
+      }
+    },
+    "requiredToDownloadAgain": false
+  }
+}
