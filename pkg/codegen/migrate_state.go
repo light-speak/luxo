@@ -172,7 +172,16 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 	// lists preserve the distinction between NULL and an empty array.
 	cs := &ColumnState{}
 	if f.Type.IsList {
-		cs.Type, cs.Nullable = dialect.ArrayColumnType(f.Type.Name), true
+		cs.Nullable = true
+		if len(f.Directives) != 0 && (f.Type.Name == "Decimal" || f.Type.Name == "Float") {
+			columnType, err := decimalListColumnType(f, dialect)
+			if err != nil {
+				return nil, err
+			}
+			cs.Type = columnType
+		} else {
+			cs.Type = dialect.ArrayColumnType(f.Type.Name)
+		}
 	} else {
 		directives, err := extractDirectiveInfos(f.Directives)
 		if err != nil {
@@ -199,6 +208,28 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		}
 	}
 	return cs, nil
+}
+
+// decimalListColumnType applies @decimal to each numeric array element.
+func decimalListColumnType(f *ast.FieldDecl, dialect lux.Dialect) (string, error) {
+	directive := findDirective(f.Directives, "decimal")
+	if directive == nil {
+		return dialect.ArrayColumnType(f.Type.Name), nil
+	}
+	precision, scale, err := semantic.ParseDecimalDirectiveArguments(directive.Args)
+	if err != nil {
+		return "", err
+	}
+	if precision == 0 && f.Type.Name == "Decimal" {
+		return dialect.ArrayColumnType(f.Type.Name), nil
+	}
+	typed, ok := dialect.(interface {
+		DecimalArrayColumnType(precision, scale int) string
+	})
+	if !ok {
+		return "", fmt.Errorf("dialect %q does not support @decimal on [%s]", dialect.Name(), f.Type.Name)
+	}
+	return typed.DecimalArrayColumnType(precision, scale), nil
 }
 
 // collectIndexes extracts all index definitions from a model.
