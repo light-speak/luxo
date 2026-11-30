@@ -1,4 +1,4 @@
-name: Qualify stream callbacks and federation framing
+name: Qualify atomic save and generation publication
 
 on:
   push:
@@ -16,43 +16,53 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: stream-callbacks
-            tree: 412081606e0686b7833e4472f7f1bd4accedcaf7
-            patch: 067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e
-            packages: ./pkg/lux/api ./pkg/lux/rpc
-            race_packages: ./pkg/lux/api ./pkg/lux/rpc
+          - candidate: atomic-save
+            tree: 8a0cd4391cf4b9a40f4cb3f84a91c5134f6373a5
+            patch: f556837bbc7516842a3848cbd9bc9574a57ee44b4deaadb5740224861a0d8dfd
+            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
+            packages: ./pkg/lockfile
+            race_packages: ./pkg/lockfile ./internal/filepublish
             baseline_timeout: 6m
             regressions: >-
-              pkg/lux/api:TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit
-              pkg/lux/api:TestConnectionSubscriptionsConcurrentCloseAndWriterExit
-              pkg/lux/api:TestPreparedStreamGoexitRejectsSubscription
-              pkg/lux/api:TestWSPreparationGoexitKeepsConnection
-              pkg/lux/api:TestInvalidStreamRegistrationPreservesExtractedIdentity
-              pkg/lux/api:TestPreparedStreamPanicRejectsSubscription
-              pkg/lux/api:TestWSStreamIdentityPanicDoesNotCloseConnection
-              pkg/lux/api:TestStreamIdentityPanicRejectsBeforePreparation
-              pkg/lux/api:TestForwardedReleasePanicIsIsolatedAtEveryExit
-              pkg/lux/api:TestInternalStreamReleaseCanReenterClose
-              pkg/lux/api:TestForwardedStreamACKAndCapacityCleanup
-              pkg/lux/api:TestWSSubscriptionACKFailureCleansRegistration
-              pkg/lux/rpc:TestStreamPreparationGoexitReturnsRPCError
-              pkg/lux/rpc:TestRPCStreamIdentityFailureRejectsBeforeACK
-              pkg/lux/rpc:TestForwardedACKFailureReleasesRealRPCSource
+              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
+              pkg/lockfile:TestSavePublishesReplacementWithoutTruncatingOpenLock
+              pkg/lockfile:TestSavePreservesSymbolicLinks
+              pkg/lockfile:TestSaveShortWriteCleansStaging
+              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
+              internal/filepublish:TestReplacePreservesLinuxNamedACL
+              internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
+            cli_regressions: >-
+              TestGenQuotedModulePathRegenerationRemovesStaleFiles
+              TestGenRejectsBreakingAPIParameterOmissionWithoutOverride
+              TestDeployGeneratesProjectArtifacts
             gateway_regressions: ''
-          - candidate: federation
-            tree: b4674097c4940f1d0eafe5005294fe1c13692830
-            patch: 793f33c0c2e5ccbde41efab036afa4de3523426a6edb64777fe7108f79361ded
-            packages: ./pkg/lux/luvia ./pkg/codegen
-            race_packages: ./pkg/lux/luvia
-            baseline_timeout: 75m
+          - candidate: atomic-gen-compose
+            tree: 6367fd0285820ecc1195eef6f1847e3cf98ba231
+            patch: c5b17660e2fdd0be578868ad0544cd7ae92d9afcf227e7e125086f793385d74b
+            go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
+            packages: ./pkg/lockfile
+            race_packages: ./pkg/lockfile ./internal/filepublish
+            baseline_timeout: 6m
             regressions: >-
-              pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow
-              pkg/lux/luvia:TestPrimaryKeysRequireCompleteParent
-              pkg/lux/luvia:FuzzPrimaryKeysCompleteParent
-            gateway_regressions: >-
-              TestGeneratedGatewayExtensionFailures
-              TestGeneratedGatewayExtensionProtocol
-              TestGeneratedGatewayPrimaryKeys
+              pkg/lockfile:TestSavePublishesNewAndReplacementLocks
+              pkg/lockfile:TestSaveShortWriteCleansStaging
+              pkg/lockfile:TestSaveShortWritePreservesPreviousLock
+              internal/filepublish:TestOpenExistingKeepsAccessAndNonblockingFlags
+            cli_regressions: >-
+              TestGenKeepsPreviousArtifactsOnSchemaOutputFailure
+              TestGenFailurePreservesPublishedProject
+              TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure
+              TestDeployComposeRestoresPartiallyPublishedFiles
+              TestGenerationPublicationCommitAndRollback
+              TestGenerationPublicationRecoversInterruptedStages/prepared
+              TestGenerationPublicationRecoversInterruptedStages/partially_published
+              TestGenerationPublicationRecoversInterruptedStages/committed
+              TestGenerationPublicationRecoversAfterProcessExit/prepared
+              TestGenerationPublicationRecoversAfterProcessExit/partially_applied
+              TestGenerationPublicationRecoversAfterProcessExit/committed
+              TestDeployComposeRecoversBeforePlanningNewOutputs/invalid_origin
+              TestDeployComposeRecoversBeforePlanningNewOutputs/no_modules
+            gateway_regressions: ''
     timeout-minutes: 120
     defaults:
       run:
@@ -88,7 +98,7 @@ jobs:
       PRODUCT_BASE: df04239d0cf234fd9d0067ca141bfad056315b33
       BASE_TREE: 71bcfafea9eea9ecbc687e1f2972fa334b236f4c
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
-      PRODUCT_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
+      PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}
       PATCH_SHA256: ${{ matrix.patch }}
       CANDIDATE: ${{ matrix.candidate }}
@@ -97,6 +107,7 @@ jobs:
       BASELINE_TIMEOUT: ${{ matrix.baseline_timeout }}
       REQUIRED_TESTS: ${{ matrix.regressions }}
       GATEWAY_TESTS: ${{ matrix.gateway_regressions }}
+      CLI_TESTS: ${{ matrix.cli_regressions }}
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DATABASE_USER: postgres
@@ -257,6 +268,17 @@ jobs:
           windows arm64
           TARGETS
 
+      - name: Verify the direct publisher dependency
+        run: |
+          set -euo pipefail
+          go mod edit -json go.mod > "$GO_QUALITY_EVIDENCE/go-mod.json"
+          jq -e '.Require | map(select(.Path == "github.com/ebitengine/purego")) |
+            length == 1 and .[0].Version == "v0.10.1" and .[0].Indirect != true' \
+            "$GO_QUALITY_EVIDENCE/go-mod.json" >/dev/null
+          selected=$(go list -m -f '{{.Version}}' github.com/ebitengine/purego)
+          test "$selected" = v0.10.1
+          printf 'github.com/ebitengine/purego %s direct\n' "$selected" | tee "$GO_QUALITY_EVIDENCE/native-dependency.txt"
+
       - name: Capture affected statement coverage on the exact baseline
         working-directory: .tmp/product-baseline
         run: |
@@ -328,8 +350,16 @@ jobs:
           done <<< "$listed_packages"
           go test -v -covermode=set -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
 
-      - name: Run CLI module tests
-        run: go test ./cmd/luxo/... -v -timeout=5m -count=1
+      - name: Run CLI module tests and verify named publication regressions
+        run: |
+          set -euo pipefail
+          go test -json -timeout=5m -count=1 ./cmd/luxo/... > "$GO_QUALITY_EVIDENCE/cli-tests.jsonl"
+          jq -r 'select(.Action == "pass" and .Package == "github.com/light-speak/luxo/cmd/luxo" and .Test != null) | .Test' \
+            "$GO_QUALITY_EVIDENCE/cli-tests.jsonl" > "$GO_QUALITY_EVIDENCE/cli-passed.txt"
+          read -ra tests <<< "$CLI_TESTS"
+          for test_name in "${tests[@]}"; do
+            grep -Fx -- "$test_name" "$GO_QUALITY_EVIDENCE/cli-passed.txt"
+          done
 
       - name: Check generated Go interoperability fixture
         run: |
