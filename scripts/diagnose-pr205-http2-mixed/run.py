@@ -2,6 +2,7 @@
 """Qualify PR #205 mixed response headers against exact A/H/C controls on one host."""
 
 import argparse
+from collections import Counter
 import gzip
 from hashlib import sha256
 import json
@@ -11,6 +12,7 @@ import re
 from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
+from time import monotonic_ns
 
 BASE = "eac40330133a7230475fd5239adf671c3866fb10"
 HEAD = "7ac12dea78a26553304cae22d8e32f961925a8cf"
@@ -25,6 +27,15 @@ GO_VERSION = "go1.27.4"
 PACKAGE = "./pkg/lux/h2transport"
 LIFECYCLE_BLOB = "b2eaa77fcd049cc5c492dfbfc068af219a92447e"
 WORKFLOW_REF = "refs/heads/diagnostics/pr205-http2-mixed-headers"
+LIFECYCLE_REF = "refs/heads/diagnostics/pr205-linux-lifecycle"
+LIFECYCLE_PARENT = "3023671079184dc9c839a7692a54266accab8200"
+HISTORICAL_LINUX_CPU = "Intel(R) Xeon(R) 6975P-C"
+FAILED_LINUX_CPU = "INTEL(R) XEON(R) PLATINUM 8573C"
+PREVIOUS_FAILURE = {
+    "run": 46342220717, "attempt": 1, "job": 141596284398, "head": LIFECYCLE_PARENT,
+    "artifact": 15342564628, "sha256": "3796622d6c41f8d19205447709925603a5268c31699259dcb9118e20943689a7",
+    "cpu": FAILED_LINUX_CPU, "sample": "lifecycle/2-9-AD-1.raw",
+}
 PAIRS = ("AA", "HH", "CC", "DD", "AD", "HD", "CD")
 CONTROL_PAIRS = ("AA", "HH", "CC", "DD")
 BENCHSTAT = "golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70"
@@ -75,7 +86,7 @@ def input_bytes(name):
     return gzip.decompress(data) if name.endswith(".gz") else data
 
 
-def verify_inputs(repo, hosted):
+def verify_inputs(repo, hosted, lifecycle_only=False):
     for name, digest in INPUTS.items():
         require(sha256(input_bytes(name)).hexdigest() == digest, f"incorrect input {name}")
     for role, revision in (("A", BASE), ("H", HEAD)):
@@ -83,13 +94,15 @@ def verify_inputs(repo, hosted):
     git(repo, "merge-base", "--is-ancestor", BASE, HEAD)
     if hosted:
         active = git(repo, "rev-parse", "HEAD")
-        expected = ("light-speak/luxo", "push", WORKFLOW_REF, active)
+        ref = LIFECYCLE_REF if lifecycle_only else WORKFLOW_REF
+        expected = ("light-speak/luxo", "push", ref, active)
         names = ("GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_SHA")
         require(tuple(os.environ.get(key) for key in names) == expected, "unexpected diagnostic event")
-        require(git(repo, "rev-parse", "HEAD^") == HEAD, "incorrect hosted diagnostic parent")
+        parent = LIFECYCLE_PARENT if lifecycle_only else HEAD
+        require(git(repo, "rev-parse", "HEAD^") == parent, "incorrect hosted diagnostic parent")
 
 
-def setup_roles(repo, scratch, out, go_env, registered):
+def setup_roles(repo, scratch, out, go_env, registered, lifecycle_only=False):
     arms, identities = {}, {}
     standard_patch = "standard-response-headers.patch.gz"
     roles = (
@@ -99,7 +112,7 @@ def setup_roles(repo, scratch, out, go_env, registered):
         ("D", HEAD, (standard_patch, "mixed-header-candidate.patch.gz")),
         ("R", HEAD, (standard_patch, "mixed-header-regression.patch.gz")),
     )
-    for role, revision, patches in roles:
+    for role, revision, patches in (roles[:-1] if lifecycle_only else roles):
         worktree = scratch / role
         arms[role] = worktree
         git(repo, "worktree", "add", "--detach", str(worktree), revision)
@@ -138,12 +151,13 @@ def validate_tests(arms, out, go_env):
 
 def build_probes(arms, scratch, out, go_env, cases):
     fixture = {}
-    for name in ("original", "supplemental", "custom"):
+    probe_names = {CASES[case][0] for case in cases}
+    for name in sorted(probe_names - {"lifecycle"}):
         fixture[name] = scratch / f"{name}_test.go"
         fixture[name].write_bytes((SOURCE_DIR / f"{name}-warm_test.go.txt").read_bytes())
     binaries = {}
     for role in ("A", "H", "C", "D"):
-        for name in sorted({CASES[case][0] for case in cases}):
+        for name in sorted(probe_names):
             binary = scratch / f"{role}-{name}.test"
             target = PACKAGE if name == "lifecycle" else str(fixture[name])
             run("go", "test", "-p=2", "-trimpath", "-c", "-o", str(binary), target, cwd=arms[role],
@@ -167,7 +181,71 @@ def read_sample(raw, leaf, count):
     return model, {"time": float(units["ns/op"]), "bytes": int(units["B/op"]), "allocs": int(units["allocs/op"])}
 
 
-def collect(arms, binaries, directory, go_env, case, expected_cpu):
+def read_proc(relative):
+    try:
+        return (Path("/proc") / relative).read_text()
+    except OSError:
+        return None
+
+
+def kernel_tcp_counters(raw):
+    if raw is None:
+        return None
+    tables = [line.split()[1:] for line in raw.splitlines() if line.startswith("TcpExt:")]
+    if len(tables) != 2 or len(tables[0]) != len(tables[1]):
+        return None
+    counters = ("ListenOverflows", "ListenDrops", "SyncookiesSent", "TCPReqQFullDrop",
+                "TCPBacklogDrop", "TCPTimeouts", "TCPAbortOnTimeout")
+    return {name: int(value) for name, value in zip(*tables) if name in counters and value.isdigit()}
+
+
+def loopback_port_states(port):
+    loopback = {"0100007F", "00000000000000000000000001000000", "0000000000000000FFFF00000100007F"}
+    names = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1",
+             "05": "FIN_WAIT2", "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT",
+             "09": "LAST_ACK", "0A": "LISTEN", "0B": "CLOSING", "0C": "NEW_SYN_RECV"}
+    endpoint = f"{port:04X}"
+    capture = {}
+    for family in ("tcp", "tcp6"):
+        raw = read_proc(f"net/{family}")
+        if raw is None:
+            capture[family] = None
+            continue
+        local, peer = Counter(), Counter()
+        for line in raw.splitlines()[1:]:
+            cols = line.split()
+            if len(cols) < 4:
+                continue
+            for field, states in ((cols[1], local), (cols[2], peer)):
+                address, _, sample_port = field.partition(":")
+                if sample_port == endpoint and address in loopback:
+                    states[names.get(cols[3], cols[3])] += 1
+        capture[family] = {"localStates": dict(local), "peerStates": dict(peer)}
+    return capture
+
+
+def socket_snapshot():
+    raw = read_proc("net/sockstat")
+    return {"monotonicNS": monotonic_ns(), "sockstat": raw.splitlines() if raw is not None else None,
+            "tcpExt": kernel_tcp_counters(read_proc("net/netstat"))}
+
+
+def record_socket_sample(directory, sample, role, before, proc):
+    after = socket_snapshot()
+    record = {"sample": sample, "role": role, "status": proc.returncode, "beforeProcess": before, "afterProcess": after}
+    first, last = before["tcpExt"], after["tcpExt"]
+    if first is not None and last is not None:
+        record["tcpExtDelta"] = {name: last[name] - value for name, value in first.items() if name in last}
+    if proc.returncode:
+        match = re.search(rb"dial tcp (?:127\.0\.0\.1|\[::1\]):([0-9]+):", proc.stdout)
+        if match and 0 < int(match[1]) <= 65535:
+            record["loopbackDestinationPort"] = int(match[1])
+            record["loopbackSocketStatesAfterExit"] = loopback_port_states(int(match[1]))
+    with (directory / "socket-samples.jsonl").open("a") as stream:
+        stream.write(json.dumps(record) + "\n")
+
+
+def collect(arms, binaries, directory, go_env, case, expected_cpu, socket_trace=False):
     name, selector, leaf, count = CASES[case]
     directory.mkdir()
     results = []
@@ -180,8 +258,14 @@ def collect(arms, binaries, directory, go_env, case, expected_cpu):
                 for side in order:
                     role = pair[side]
                     log = directory / f"{group}-{number}-{pair}-{side}.raw"
+                    before = socket_snapshot() if socket_trace else None
                     proc = run(binaries[role, name], "-test.run=^$", f"-test.bench={selector}", "-test.benchmem",
-                               f"-test.benchtime={count}x", "-test.cpu=2", cwd=arms[role], env=go_env, log=log)
+                               f"-test.benchtime={count}x", "-test.cpu=2", cwd=arms[role], env=go_env, log=log,
+                               expected=None if socket_trace else 0)
+                    if socket_trace:
+                        record_socket_sample(directory, log.name, role, before, proc)
+                        require(proc.returncode == 0, f"{log.name} ({role}) exited {proc.returncode}:\n"
+                                + proc.stdout.decode(errors="replace"))
                     cpu, values[side] = read_sample(proc.stdout, leaf, count)
                     require(cpu == expected_cpu, f"sample CPU changed in {log.name}: {cpu!r}")
                 results.append({"group": group, "pair": number, "arms": pair, "order": order, "values": values})
@@ -301,23 +385,29 @@ def main():
     parser.add_argument("--repo", type=Path, default=SOURCE_DIR.parents[1])
     parser.add_argument("--out", type=Path, help="fresh output directory below the repository .tmp")
     parser.add_argument("--hosted", action="store_true", help="use the Linux diagnostic workflow")
+    parser.add_argument("--linux-lifecycle-only", action="store_true", help="time the original Linux lifecycle fixture only")
     parser.add_argument("--checks-only", action="store_true", help="run red/green, race and vet before collecting allocation samples separately")
     parser.add_argument("--preflight", action="store_true", help="verify source and fixture identities without running Go")
     args = parser.parse_args()
     repo = args.repo.resolve()
     require(Path(git(repo, "rev-parse", "--show-toplevel")).resolve() == repo, "repo must be the Git project root")
-    verify_inputs(repo, args.hosted and not args.preflight)
+    require(not args.linux_lifecycle_only or (args.hosted and not args.checks_only), "lifecycle-only requires the hosted Linux protocol")
+    verify_inputs(repo, args.hosted and not args.preflight, args.linux_lifecycle_only)
     if args.preflight:
         print(json.dumps({"trees": TREES, "inputs": INPUTS, "cases": CASES}, indent=2))
         return
     require(args.hosted or args.out, "choose a fresh --out under the Git project .tmp")
     tmp = (repo / ".tmp").resolve()
     require(tmp.parent == repo, "project .tmp must stay inside the repository")
-    out = (args.out or (tmp / "pr205-http2-mixed-evidence")).resolve()
+    directory_name = "pr205-linux-lifecycle-evidence" if args.linux_lifecycle_only else "pr205-http2-mixed-evidence"
+    out = (args.out or (tmp / directory_name)).resolve()
     require(tmp in out.parents, "output must be inside the project .tmp")
     out.mkdir(parents=True)
-    cases = tuple(CASES)
-    write_json(out, "fixture.json", {"uncompressedInputSHA256": INPUTS, "cases": {case: CASES[case] for case in cases}})
+    cases = ("lifecycle",) if args.linux_lifecycle_only else tuple(CASES)
+    fixture = {"uncompressedInputSHA256": INPUTS, "cases": {case: CASES[case] for case in cases}}
+    if args.linux_lifecycle_only:
+        fixture["previousFailure"] = PREVIOUS_FAILURE
+    write_json(out, "fixture.json", fixture)
     with TemporaryDirectory(dir=tmp, prefix="pr205-mixed-work-") as directory:
         scratch = Path(directory)
         go_env = {**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off", "GOFLAGS": "", "CGO_ENABLED": "1",
@@ -330,20 +420,29 @@ def main():
         registered = []
         try:
             cpu = host_profile(repo, out, args.hosted, go_env)
-            arms = setup_roles(repo, scratch, out, go_env, registered)
-            validate_tests(arms, out, go_env)
+            if args.linux_lifecycle_only:
+                eligible = cpu in (HISTORICAL_LINUX_CPU, FAILED_LINUX_CPU)
+                write_json(out, "route.json", {"cpu": cpu, "eligible": eligible,
+                                               "historicalLinuxCPUMatches": cpu == HISTORICAL_LINUX_CPU})
+                require(eligible, f"no lifecycle evidence on unrelated CPU {cpu!r}")
+                limits = ("sys/net/ipv4/ip_local_port_range", "sys/net/ipv4/ip_local_reserved_ports",
+                          "sys/net/ipv4/tcp_tw_reuse", "sys/net/ipv4/tcp_max_syn_backlog", "sys/net/core/somaxconn")
+                write_json(out, "socket-environment.json", {name: read_proc(name) for name in limits})
+            arms = setup_roles(repo, scratch, out, go_env, registered, args.linux_lifecycle_only)
+            if not args.linux_lifecycle_only:
+                validate_tests(arms, out, go_env)
             if args.checks_only:
                 return
             binaries = build_probes(arms, scratch, out, go_env, cases)
             tools = build_tools(arms["H"], scratch, out, go_env)
             summaries = {}
             for case in cases:
-                rows = collect(arms, binaries, out / case, go_env, case, cpu)
+                rows = collect(arms, binaries, out / case, go_env, case, cpu, args.linux_lifecycle_only)
                 summaries[case] = summarize(case, rows)
                 summaries[case]["gates"] = strict_gates(tools, out / case, case, go_env)
                 summaries[case]["originalAllocationBoundsPassed"] = original_allocation_bounds(case, summaries[case]["groups"])
                 write_json(out / case, "summary.json", summaries[case])
-            write_json(out, "summary.json", {"nativeCPU": cpu, "historicalLinuxCPUMatches": cpu == "Intel(R) Xeon(R) 6975P-C",
+            write_json(out, "summary.json", {"nativeCPU": cpu, "historicalLinuxCPUMatches": cpu == HISTORICAL_LINUX_CPU,
                                             "platform": "linux/amd64" if args.hosted else "darwin/arm64", "cases": summaries})
             require(all(item["sameBinaryCountControlsStable"] and item["originalAllocationBoundsPassed"] and
                         all(gate["pass"] for gate in item["gates"].values())

@@ -1,15 +1,15 @@
-name: Qualify mixed-case HTTP/2 response headers
+name: Diagnose HTTP/2 connection lifecycle on Linux
 
 on:
   push:
-    branches: [diagnostics/pr205-http2-mixed-headers]
+    branches: [diagnostics/pr205-linux-lifecycle]
 
 permissions:
   contents: read
 
 jobs:
   allocation:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-http2-mixed-headers'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr205-linux-lifecycle'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -21,18 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Check the candidate and qualify native response header timing and allocation
-        run: python3 -I -B scripts/diagnose-pr205-http2-mixed/run.py --hosted
+      - name: Run the original Linux connection lifecycle fixture
+        run: python3 -I -B scripts/diagnose-pr205-http2-mixed/run.py --hosted --linux-lifecycle-only
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pr205-http2-mixed-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/pr205-http2-mixed-evidence/
+          name: pr205-linux-lifecycle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr205-linux-lifecycle-evidence/
           if-no-files-found: error
           retention-days: 7
