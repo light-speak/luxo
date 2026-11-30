@@ -5,8 +5,10 @@ from gzip import decompress
 from hashlib import sha256
 import inspect
 import json
+from math import isfinite
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 
@@ -20,6 +22,44 @@ DRIVER_SHA = "e1205213b37dbf2b8b3a95bc104f56e5100daf4959536860305398d1f4a906eb"
 MANIFEST_SHA = "a4de4c215e958da8c9736ee60ded337ee64fb691240989a5a3e68cfb11843fe1"
 PATCH = "stream-callbacks.patch.gz"
 UNITS = ("ns/op", "B/op", "allocs/op")
+NUMBER = r'-?[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?'
+WARNING = re.compile(
+    r'unconfirmed performance variation: (\S+) (sec/op|B/op|allocs/op) (\+[0-9]+(?:\.[0-9]+)?%|\?) '
+    rf'\(base=({NUMBER}) head=({NUMBER}) delta=\+({NUMBER})\)'
+)
+
+
+def successful_gate_report(transcript, gate, case):
+    lines = transcript.splitlines()
+    grouped = gate == 'AH-1.forward'
+    suffix = (' confirmed across two sample groups' if grouped
+              else '; primary sample group clean without confirmation')
+    count = len(case['leaves'])
+    footer = f'performance gate passed: {count} time and {count*2} allocation comparisons{suffix}'
+    if not transcript.endswith('\n') or not lines or lines[-1] != footer:
+        return False
+    warnings = lines[:-1]
+    if not grouped:
+        return not warnings
+    if warnings != sorted(warnings):
+        return False
+    prefix = f"github.com/light-speak/luxo/{case['package']}/"
+    leaves = {prefix + name.removeprefix('Benchmark') for name in case['leaves']}
+    seen = set()
+    for line in warnings:
+        match = WARNING.fullmatch(line)
+        if not match:
+            return False
+        leaf, unit, change, before, after, delta = match.groups()
+        base, head, amount = map(float, (before, after, delta))
+        if (leaf not in leaves or (leaf, unit) in seen
+                or not all(map(isfinite, (base, head, amount)))
+                or not 0 <= base < head or head - base != amount
+                or (change == '?' and base != 0)):
+            return False
+        seen.add((leaf, unit))
+    return True
+
 
 
 def require(condition, reason):
@@ -172,6 +212,15 @@ def stream_driver():
     require(check_build.count(prior_check) == 1, "unexpected pinned profile verifier")
     exec(compile(check_build.replace(prior_check, rpc_check), str(script), "exec"), driver)
 
+    # A success footer may follow canonical unconfirmed-variation warnings.
+    # Keep the original paired gate, rejection parser and status codes.
+    verify_samples = inspect.getsource(driver["verify_samples"])
+    old_check = "transcript.startswith('performance gate passed:') if code == 0"
+    new_check = "successful_gate_report(transcript, gate, case) if code == 0"
+    require(verify_samples.count(old_check) == 1, "unexpected pinned successful gate verifier")
+    driver["successful_gate_report"] = successful_gate_report
+    exec(compile(verify_samples.replace(old_check, new_check), str(script), "exec"), driver)
+
     compile_arm, compare, verify_group = (driver[name] for name in ("compile_arm", "compare", "verify_group"))
     binaries = {}
 
@@ -220,9 +269,9 @@ def stream_driver():
     paths = {f".github/workflows/diagnose-{NAME}.yml",
              *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", PATCH))}
     driver.update(HERE=HERE, ROOT=ROOT, NAME=NAME, REF="refs/heads/diagnostics/stream-callbacks-after84-perf",
-                  PARENT="36f504ced4e258bdbfd4a1e513b4e48fbe0220d0",
+                  PARENT="eae134ad115c158031ba213f75d9209905bd1a6a",
                   OUT=ROOT / ".tmp" / (NAME + "-native"), SLOTS=range(1, 7),
-                  MODIFIED={str(Path(__file__).resolve().relative_to(ROOT)), f".github/workflows/diagnose-{NAME}.yml"},
+                  MODIFIED={str(Path(__file__).resolve().relative_to(ROOT))},
                   ADDED=set(), FILES=paths,
                   CASES=manifest["cases"], BASE_TREE=source["tree"], PROFILE_SHA=source["compileProfileSHA256"],
                   NETWORK=manifest["linkedNetwork"], MODULES=manifest["modules"],
