@@ -1,11 +1,11 @@
 {
-  "diagnosticParent": "25403eab74378c804470e2306784eae29b63f6e9",
-  "base": "6113b686449ec103012cf4f026fc0696166b315f",
-  "baseTree": "6f1b60d6241e459bda13913f11d91f586af7983c",
+  "diagnosticParent": "ac86ac508474799e04e9c5aa578f3bb629786c61",
+  "base": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
+  "baseTree": "1ddf8f44ed21b8ea644907de5189c077f99f2468",
   "go": "go1.27.4",
   "goSumBlob": "9bdebe12f9c858c55dbe99e5852953f056cdc161",
   "save": {
-    "tree": "b57bcde83d36a203784dd8918283cac5325a5fd9",
+    "tree": "011a15b8da0a32a4637a68be69faa8f981e10326",
     "paths": [
       "go.mod",
       "internal/filepublish/access_darwin.go",
@@ -1565,7 +1565,7 @@
     ]
   },
   "generation": {
-    "tree": "c189a1172e1585f17d43c3dbc574e4d8418cd654",
+    "tree": "25120c258fe86402bcf02b47ed25b5b683d7d4db",
     "paths": [
       "cmd/luxo/cli_test.go",
       "cmd/luxo/deploy.go",
@@ -1597,9 +1597,9 @@
       "cmd/luxo/gen_publication_darwin_test.go": "77788af61a73d925a6751de70cb4e6376a04922a",
       "cmd/luxo/gen_publication_test.go": "7aa81575d910179ec275427397792f98fc344bf5",
       "cmd/luxo/gen_publication_unix_test.go": "e858a2a8b1a23f99dc4df052812bc8aa6fc56a09",
-      "cmd/luxo/gen_publish.go": "fcc86ca96513b6d3bc075047439587e3cfd75375",
-      "cmd/luxo/gen_publish_test.go": "99b11058542d3127c6d84ee15439c5d069db0d6b",
-      "cmd/luxo/gen_transaction.go": "4a28cce92781f6b614634329a2c1f9aad79aded1",
+      "cmd/luxo/gen_publish.go": "08d98029f041271569ddf7f63e591297f8b5c52c",
+      "cmd/luxo/gen_publish_test.go": "e8e4dde6ae99ac0bd82dcc2c35edce13f6e33d12",
+      "cmd/luxo/gen_transaction.go": "8c6a5c7cc9de9ba904a525b4c87e732ebd4432b7",
       "internal/filepublish/filepublish.go": "1102261b40ec47b33dca2488dc1028df6e77cdc2",
       "internal/filepublish/open_flags_other.go": "c55a7b9c79db500624be2b2107c497851c8e7dbc",
       "internal/filepublish/open_flags_unix.go": "e0c8a98624d47cf4e3be12c81181d4ad942a8a10",
@@ -1607,8 +1607,8 @@
       "pkg/lockfile/lockfile.go": "2a93cd1c6266d926b606d274d1b3798d31895f82",
       "pkg/lockfile/lockfile_test.go": "9cdbc60a802cb17da3e885d65339df6e02e38867"
     },
-    "patchSHA256": "cb5540080c5280d2d28501540040e43b1e0baa65f682470735903c9cc573dadf",
-    "bundleSHA256": "759cc77f9dd97025db5daa77e50b5630ffa1178d6693e87504569e6bcf307806",
+    "patchSHA256": "2318c4aa7788a40f30a0dfac4fc453b4e5dd20be126f4c5a5e255807b42f3def",
+    "bundleSHA256": "ed7d75768516240d4eb83729aae81462d29f3ba4b533a0f6dbd19c1743c9d86c",
     "native": {
       "windows-amd64": {
         "tests": [
@@ -3191,7 +3191,9 @@
         "TestGenerationPublicationRollbackPreservesReplacedDestination",
         "TestHelmInstallationPreservesDestinationCreatedAfterValidation",
         "TestHelmPublicationDoesNotReplaceChangedPath",
-        "TestHelmRollbackPreservesConcurrentEdits"
+        "TestHelmRollbackPreservesConcurrentEdits",
+        "TestGenerationInstallConsumesPrivateSlot",
+        "TestGenerationInstallReportsBlockedCleanupFirst"
       ],
       "linux-amd64": [
         "TestDeployComposeAndGenPreserveInterruptedJournalWithOversizedMarker",
@@ -3278,7 +3280,9 @@
         "TestGenerationPublicationRetriesPrivateCleanupAfterPermissionFailure",
         "TestGenerationPublicationRetriesPrivateOwnerCreationFailure",
         "TestGenerationPublicationRetriesUnreadableActiveMarker",
-        "TestGenerationPublicationSyncsCommittedStageAndWitnessTogether"
+        "TestGenerationPublicationSyncsCommittedStageAndWitnessTogether",
+        "TestGenerationInstallConsumesPrivateSlot",
+        "TestGenerationInstallReportsBlockedCleanupFirst"
       ],
       "darwin-arm64": [
         "TestDeployComposeAndGenPreserveInterruptedJournalWithOversizedMarker",
@@ -3366,11 +3370,33 @@
         "TestGenerationPublicationRetriesPrivateOwnerCreationFailure",
         "TestGenerationPublicationRetriesUnreadableActiveMarker",
         "TestGenerationPublicationSyncsCommittedStageAndWitnessTogether",
-        "TestGenNewArtifactInheritsDestinationACL"
+        "TestGenNewArtifactInheritsDestinationACL",
+        "TestGenerationInstallConsumesPrivateSlot",
+        "TestGenerationInstallReportsBlockedCleanupFirst"
       ]
+    },
+    "recordStatCoverage": {
+      "linux-amd64": {
+        "file": "gen_transaction.go",
+        "line": 362,
+        "column": 4,
+        "path": "rooted"
+      },
+      "darwin-arm64": {
+        "file": "gen_transaction.go",
+        "line": 362,
+        "column": 4,
+        "path": "rooted"
+      },
+      "windows-amd64": {
+        "file": "gen_transaction.go",
+        "line": 364,
+        "column": 4,
+        "path": "fallback"
+      }
     }
   },
-  "canonicalCombinedPatchSHA256": "094d77b2ba37b414f885b12869345f2170e52bbeb3c4f056b801ece20326eb24",
+  "canonicalCombinedPatchSHA256": "3fbd6c44a8be3953a7e444ca9b4b21b282183aef36498f0e438698487d78369b",
   "previousNative": {
     "run": 46412281264,
     "head": "1a9b59953b3ec6df2ebef82b543fe4af1e7f0571",
@@ -3478,5 +3504,15 @@
       }
     },
     "note": "Unchanged old positive blocks must stay positive. Physical profiles and every superseded coordinate are retained. New stagingName and shared Encode must each have 100% function statement coverage as applicable."
+  },
+  "previousRootedDirectoryEvidence": {
+    "officialTimingRun": 46449867149,
+    "revision": "db3226c503856b7a0bd51047c29393b296d637b4",
+    "unoptimizedGenTree": "5d1687dcd22bd9584163e861a83d396b810d97a1",
+    "onUnoptimizedGenPatchSHA256": "b09a8e5205b543b2e55a17bcbd8d9f5bcfdc90deb8e6e3cc763f59f05546e58f",
+    "darwinAllocationProfileSHA256s": {
+      "gen-replace8.pprof": "29d5d04036db930cb4e409986a1a4eb8e1e4e9a30f4d61fa0f6cb1cc401bcd8f",
+      "compose-repeat1.pprof": "6c68aa78c6682874c79f58cf9f256427cecfd51daa32c052f437d7224258e2d0"
+    }
   }
 }

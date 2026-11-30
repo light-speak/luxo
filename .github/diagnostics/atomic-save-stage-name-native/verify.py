@@ -152,16 +152,22 @@ def verify_green(raw, names, spec):
     return {"topLevel": len(names), "recoveryLeaves": sorted(leaves), "skipped": [], "eventsSHA256": digest(raw)}
 
 
-def verify_generation_coverage(raw, mode, expected):
+def verify_generation_coverage(raw, mode, expected, stat):
     lines = raw.decode("utf-8").splitlines()
     require(lines and lines[0] == "mode: " + mode, "wrong generation coverage mode")
-    found = set()
+    found, stat_blocks = set(), []
+    point = stat["line"], stat["column"]
     for line in lines[1:]:
-        block = re.fullmatch(re.escape(IMPORT) + r"/(\w+\.go):\d+\.\d+,\d+\.\d+ \d+ (\d+)", line)
-        if block and int(block[2]):
-            found.add(block[1])
+        block = re.fullmatch(re.escape(IMPORT) + r"/(\w+\.go):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)", line)
+        if not block or not int(block[7]):
+            continue
+        found.add(block[1])
+        if block[1] == stat["file"] and tuple(map(int, block.group(2, 3))) <= point < tuple(map(int, block.group(4, 5))):
+            stat_blocks.append(line)
     require(set(expected) <= found, f"missing positive generation coverage: {sorted(set(expected) - found)}")
-    return {"positiveRequiredFiles": sorted(expected), "coverageSHA256": digest(raw)}
+    require(len(stat_blocks) == 1, f"record stat did not execute exactly one coverage block: {stat}")
+    return {"positiveRequiredFiles": sorted(expected), "coverageSHA256": digest(raw),
+            "recordStat": stat | {"block": stat_blocks[0]}}
 
 
 def verify_generation(source, env, evidence, spec, target, flags, mode):
@@ -171,7 +177,7 @@ def verify_generation(source, env, evidence, spec, target, flags, mode):
     command[2:2] = [f"-covermode={mode}", f"-coverprofile={coverage}"]
     record(command, source, env, evidence, "generation", 540)
     passed = verify_green((evidence / "generation.stdout").read_bytes(), names, spec)
-    measured = verify_generation_coverage(coverage.read_bytes(), mode, spec["coverageFiles"])
+    measured = verify_generation_coverage(coverage.read_bytes(), mode, spec["coverageFiles"], spec["recordStatCoverage"][target])
     record(["go", "tool", "cover", "-func=" + str(coverage)], source, env, evidence, "generation-cover-functions", 45)
     return {"tree": spec["tree"], "selected": passed, "coverage": measured}
 

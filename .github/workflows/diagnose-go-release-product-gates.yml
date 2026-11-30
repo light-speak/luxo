@@ -1,4 +1,4 @@
-name: Qualify atomic publication with the fixed staging name
+name: Qualify atomic publication with rooted directory records
 
 on:
   push:
@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - candidate: atomic-save-staging-name
-            tree: b57bcde83d36a203784dd8918283cac5325a5fd9
+            tree: 011a15b8da0a32a4637a68be69faa8f981e10326
             patch: 7962ae40b23cf9390d56c2783057a94bf186c6557d520eeb23d0866d51b0c35e
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
@@ -40,8 +40,8 @@ jobs:
               TestDeployGeneratesProjectArtifacts
             gateway_regressions: ''
           - candidate: atomic-gen-compose-staging-name
-            tree: c189a1172e1585f17d43c3dbc574e4d8418cd654
-            patch: 094d77b2ba37b414f885b12869345f2170e52bbeb3c4f056b801ece20326eb24
+            tree: 25120c258fe86402bcf02b47ed25b5b683d7d4db
+            patch: 3fbd6c44a8be3953a7e444ca9b4b21b282183aef36498f0e438698487d78369b
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -61,6 +61,13 @@ jobs:
               TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure
               TestDeployComposeRestoresPartiallyPublishedFiles
               TestGenerationPublicationCommitAndRollback
+              TestGenerationInstallConsumesPrivateSlot
+              TestGenerationInstallReportsBlockedCleanupFirst
+              TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup
+              TestGenerationPublicationChecksOwnershipBeforeDetaching
+              TestGenerationPublicationResumesPrivateCleanupAfterSyncError
+              TestGenerationPublicationRestoresPointerAfterFsyncError
+              TestGenerationPublicationRejectsInvalidRecoveryRecords
               TestGenerationPublicationRecoversInterruptedStages/prepared
               TestGenerationPublicationRecoversInterruptedStages/partially_published
               TestGenerationPublicationRecoversInterruptedStages/committed
@@ -102,8 +109,8 @@ jobs:
           --health-retries=5
 
     env:
-      PRODUCT_BASE: 6113b686449ec103012cf4f026fc0696166b315f
-      BASE_TREE: 6f1b60d6241e459bda13913f11d91f586af7983c
+      PRODUCT_BASE: 1cf3250b4478c3883c6ae2341fa35fe563d214db
+      BASE_TREE: 1ddf8f44ed21b8ea644907de5189c077f99f2468
       BASE_GO_MOD: c9c6920cd49a955f1f7f29e73df7ada4793df0cd
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
       PRODUCT_TREE: ${{ matrix.tree }}

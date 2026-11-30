@@ -1,4 +1,4 @@
-name: Native staging name and atomic publication on Go 1.27.4
+name: Native rooted directory records and atomic publication on Go 1.27.4
 
 on:
   push:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   native:
     if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-release-product-gates'
-    name: Staging name publication / ${{ matrix.platform }}
+    name: Rooted directory publication / ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: '6113b686449ec103012cf4f026fc0696166b315f'
+          ref: '1cf3250b4478c3883c6ae2341fa35fe563d214db'
           path: .tmp/atomic-save-product
           persist-credentials: false
       - uses: actions/setup-go@v7
