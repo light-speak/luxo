@@ -1,0 +1,222 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/rpc"
+	"github.com/light-speak/luxo/pkg/lux/schema"
+	"nhooyr.io/websocket"
+)
+
+const gatewayDefaultStreamQuota = 24
+
+type generatedGatewayClose struct {
+	gateway  *api.Router
+	url      string
+	pending  chan chan struct{}
+	started  chan struct{}
+	finished chan struct{}
+}
+
+func startGeneratedGatewayClose(tb testing.TB) *generatedGatewayClose {
+	tb.Helper()
+	f := &generatedGatewayClose{
+		gateway:  api.NewRouter(),
+		pending:  make(chan chan struct{}, 1),
+		started:  make(chan struct{}, gatewayDefaultStreamQuota),
+		finished: make(chan struct{}, gatewayDefaultStreamQuota),
+	}
+	backend := api.NewRouter()
+	for _, router := range []*api.Router{backend, f.gateway} {
+		if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"}); err != nil {
+			tb.Fatal(err)
+		}
+		if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	backend.HandleStreamNative("watch", func(ctx context.Context, _ *api.StreamParams, _ any, _ *api.Stream) error {
+		f.started <- struct{}{}
+		<-ctx.Done()
+		f.finished <- struct{}{}
+		return ctx.Err()
+	})
+	remote := startGeneratedGatewayCloseBackend(tb, backend)
+	f.gateway.HandleStreamForwarded("watch", rpcStreamProxy(remote, f.gateway, "watch"))
+	if err := f.gateway.Prepare(); err != nil {
+		tb.Fatal(err)
+	}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case done := <-f.pending:
+			defer close(done)
+			f.gateway.ServeHTTP(w, r)
+		case <-r.Context().Done():
+		}
+	}))
+	tb.Cleanup(gateway.Close)
+	f.url = "ws" + strings.TrimPrefix(gateway.URL, "http")
+	return f
+}
+
+func startGeneratedGatewayCloseBackend(tb testing.TB, router *api.Router) *rpc.Client {
+	tb.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	server := rpc.NewServer(router)
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	tb.Cleanup(func() {
+		server.Close()
+		if err := <-served; err != nil {
+			tb.Error(err)
+		}
+	})
+	options := rpc.DefaultPoolOptions()
+	if options.MaxOpen != 32 || options.UnaryReserve != 0 {
+		tb.Fatal("default RPC pool budget changed", options)
+	}
+	client, err := rpc.NewNamedClientWithOptions("gateway-close", listener.Addr().String(), options)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(client.Close)
+	return client
+}
+
+type generatedGatewayCloseSession struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	client   *websocket.Conn
+	returned <-chan struct{}
+}
+
+func (f *generatedGatewayClose) open(tb testing.TB, streams int) (s generatedGatewayCloseSession) {
+	tb.Helper()
+	s.ctx, s.cancel = context.WithTimeout(tb.Context(), 10*time.Second)
+	ready := false
+	defer func() {
+		if !ready {
+			if s.client != nil {
+				_ = s.client.CloseNow()
+			}
+			s.cancel()
+		}
+	}()
+	done := make(chan struct{})
+	f.pending <- done
+	s.returned = done
+	var err error
+	s.client, _, err = websocket.Dial(s.ctx, f.url, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	for i := byte(1); i <= byte(streams); i++ {
+		if reply := s.subscribe(tb, i); !bytes.Equal(reply, []byte{api.BinaryFrameSubscribeSuccess, i}) {
+			tb.Fatalf("subscription %d rejected: %x", i, reply)
+		}
+	}
+	for range streams {
+		waitGeneratedGatewayClose(tb, s.ctx, f.started)
+	}
+	if count := f.gateway.Streams.SubCount("watch"); count != streams {
+		tb.Fatalf("gateway has %d active subscriptions, want %d", count, streams)
+	}
+	ready = true
+	return s
+}
+
+func (s generatedGatewayCloseSession) subscribe(tb testing.TB, id byte) []byte {
+	tb.Helper()
+	if err := s.client.Write(s.ctx, websocket.MessageBinary, []byte{api.BinaryFrameSubscribe, id, 1, 0, 0}); err != nil {
+		tb.Fatal(err)
+	}
+	kind, reply, err := s.client.Read(s.ctx)
+	if err != nil || kind != websocket.MessageBinary {
+		tb.Fatalf("subscription %d returned %v, %v", id, kind, err)
+	}
+	return reply
+}
+
+func waitGeneratedGatewayClose(tb testing.TB, ctx context.Context, signal <-chan struct{}) {
+	tb.Helper()
+	select {
+	case <-signal:
+	case <-ctx.Done():
+		tb.Fatal(ctx.Err())
+	}
+}
+
+func (s generatedGatewayCloseSession) disconnect(tb testing.TB) {
+	if err := s.client.CloseNow(); err != nil {
+		tb.Fatal(err)
+	}
+	waitGeneratedGatewayClose(tb, s.ctx, s.returned)
+}
+
+func (f *generatedGatewayClose) verifyClosed(tb testing.TB, s generatedGatewayCloseSession, streams int) {
+	tb.Helper()
+	defer s.cancel()
+	for range streams {
+		waitGeneratedGatewayClose(tb, s.ctx, f.finished)
+	}
+	if count := f.gateway.Streams.SubCount("watch"); count != 0 {
+		tb.Fatalf("gateway retains %d subscriptions after handler return", count)
+	}
+}
+
+func TestGeneratedGatewayTCPDisconnect(t *testing.T) {
+	fixture := startGeneratedGatewayClose(t)
+	for _, count := range []int{1, gatewayDefaultStreamQuota, gatewayDefaultStreamQuota} {
+		testGeneratedGatewayTCPDisconnect(t, fixture, count)
+	}
+}
+
+func testGeneratedGatewayTCPDisconnect(t *testing.T, fixture *generatedGatewayClose, count int) {
+	t.Helper()
+	session := fixture.open(t, count)
+	defer session.cancel()
+	defer session.client.CloseNow()
+	if count == gatewayDefaultStreamQuota {
+		id := byte(count + 1)
+		reply := session.subscribe(t, id)
+		if len(reply) < 3 || reply[0] != api.BinaryFrameSubscribeError || reply[1] != id {
+			t.Fatalf("subscription past default quota got %x", reply)
+		}
+		failure, err := api.DecodeBinaryError(reply[2:], 0)
+		if err != nil || failure.Code != 503 || failure.Name != "LRPCPoolBusy" {
+			t.Fatalf("default quota rejection = %v, %v", failure, err)
+		}
+	}
+	session.disconnect(t)
+	fixture.verifyClosed(t, session, count)
+}
+
+func BenchmarkGeneratedGatewayTCPDisconnect(b *testing.B) {
+	for _, count := range []int{1, gatewayDefaultStreamQuota} {
+		b.Run("Owned="+strconv.Itoa(count), func(b *testing.B) {
+			fixture := startGeneratedGatewayClose(b)
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				session := fixture.open(b, count)
+				b.StartTimer()
+				session.disconnect(b)
+				b.StopTimer()
+				fixture.verifyClosed(b, session, count)
+				b.StartTimer()
+			}
+		})
+	}
+}

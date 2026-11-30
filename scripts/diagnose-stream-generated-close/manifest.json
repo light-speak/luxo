@@ -1,0 +1,157 @@
+{
+  "base": {
+    "revision": "6113b686449ec103012cf4f026fc0696166b315f",
+    "tree": "6f1b60d6241e459bda13913f11d91f586af7983c",
+    "compileProfileSHA256": "5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60",
+    "lockfiles": {
+      "go.mod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+      "go.sum": "9bdebe12f9c858c55dbe99e5852953f056cdc161"
+    }
+  },
+  "candidate": {
+    "tree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf",
+    "paths": [
+      "pkg/lux/api/stream_prepare.go",
+      "pkg/lux/api/stream_prepare_test.go",
+      "pkg/lux/api/websocket_subscriptions_test.go",
+      "pkg/lux/rpc/stream_termination_test.go"
+    ],
+    "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e",
+    "compressedSHA256": "3317def6fe64d2f98763223abbeffe1228b9d439be31da1c646fbdad4d329fcc"
+  },
+  "fixtureBlobs": {
+    "pkg/lux/api/stream_prepare_bench_test.go": "dbf3cc14ad35c56dbcf60c8356545de8f21b630e",
+    "pkg/lux/api/stream_bench_test.go": "37d2e416705f0577302f0c5ffce032c40f8db08d",
+    "pkg/lux/rpc/stream_termination_bench_test.go": "57b8d4b48ebd7c412f4e29ad2d386221519a16cc",
+    "pkg/codegen/entry.go": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
+    "pkg/codegen/stream_lifecycle_test.go": "0161b4684d3a645cb0d1ca72c9dcab4937d364d1",
+    "pkg/lux/api/websocket.go": "1437c0cc6a96accb9542f9be2e8276dcdc4f3360",
+    "pkg/lux/api/websocket_subscriptions.go": "f55b832bfa51b16daf093d0e0df3f16c428fa62c",
+    "pkg/lux/rpc/client.go": "2b03d89c10406c4c4f96184baf5f41eeba3853c7",
+    "pkg/lux/rpc/pool_limits.go": "36e3fb5a39e09fa75cbb36545b7c68b4742d61e6"
+  },
+  "cases": {
+    "close": {
+      "tree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf",
+      "package": "pkg/lux/api",
+      "profile": "api-non-identity",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "leaves": [
+        "BenchmarkGeneratedGatewayTCPDisconnect/Owned=1-2",
+        "BenchmarkGeneratedGatewayTCPDisconnect/Owned=24-2"
+      ],
+      "callbackIsolationLeaves": [],
+      "affectedLifecycleLeaves": [
+        "BenchmarkGeneratedGatewayTCPDisconnect/Owned=1-2",
+        "BenchmarkGeneratedGatewayTCPDisconnect/Owned=24-2"
+      ],
+      "hot": "BenchmarkGeneratedGatewayTCPDisconnect|generatedGatewayClose|rpcStreamProxy|relayRPCStream|Subscription.*Close|connectionSubscriptions.*close|releaseStreamSource",
+      "quality": {
+        "pkg/lux/api": [
+          "TestConnectionSubscriptionsCloseReleasesBeforeCancel",
+          "TestConnectionSubscriptionsDoNotRemoveReplacement",
+          "TestForwardedReleasePanicIsIsolatedAtEveryExit",
+          "TestInternalStreamReleaseCanReenterClose",
+          "TestGeneratedGatewayTCPDisconnect"
+        ]
+      },
+      "candidateTests": [
+        "TestConnectionSubscriptionsCloseContinuesAfterSourceGoexit",
+        "TestConnectionSubscriptionsConcurrentCloseAndWriterExit"
+      ]
+    }
+  },
+  "modules": {
+    "golang.org/x/net": "v0.58.0",
+    "golang.org/x/sys": "v0.47.0",
+    "golang.org/x/text": "v0.41.0"
+  },
+  "linkedNetwork": {
+    "golang.org/x/net": "v0.58.0",
+    "golang.org/x/text": "v0.41.0"
+  },
+  "prior": {
+    "strictQuality": {
+      "run": 46413580005,
+      "attempt": 1,
+      "artifact": 15377775359,
+      "artifactSHA256": "sha256:d24171eb9d480649836cc4aa369878497ce45d7fae8977703da96960c5bdb911",
+      "source": {
+        "workflow": "aab9e09f352f9f968d01289514a4a2130a724639",
+        "candidate": "stream-callbacks",
+        "base": "df04239d0cf234fd9d0067ca141bfad056315b33",
+        "baseTree": "71bcfafea9eea9ecbc687e1f2972fa334b236f4c",
+        "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+        "goMod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+        "baselineGoMod": "c9c6920cd49a955f1f7f29e73df7ada4793df0cd",
+        "patchSHA256": "067c2abaeb3a6baec1493b0ef39ba74d0d264fff3188de9286a99f417cb5934e"
+      }
+    },
+    "historicalRelease": {
+      "run": 46178017633,
+      "attempt": 1,
+      "head": "45cb0f4d9124886410e7db287b5db732721b12dc",
+      "go": "go1.27.1",
+      "scope": "prior api-non-identity stock and independently projected release",
+      "artifacts": [
+        15276118085,
+        15276920603
+      ],
+      "newAcceptance": false
+    },
+    "firstFullNative": {
+      "run": 46418849380,
+      "baseline": "df04239d0cf234fd9d0067ca141bfad056315b33",
+      "tree": "412081606e0686b7833e4472f7f1bd4accedcaf7",
+      "scope": "Old base only, three independently verified AMD EPYC 7763 witnesses."
+    },
+    "preservedAfter84Native": {
+      "run": 46434431406,
+      "head": "eae134ad115c158031ba213f75d9209905bd1a6a",
+      "baseline": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+      "candidateTree": "2534a263cb99f1fd9cde2c4620ea4285f12987e2",
+      "officialSummaryArtifact": 15390120022,
+      "officialSummaryDigest": "sha256:6e01a4664d58e2aa136ab4112a7f9c1a93419fcda6794bd3c313542a915cef0c",
+      "matched": [
+        15388136863,
+        15389491397
+      ],
+      "previousCostsNotInherited": true,
+      "original34LeafGateUnchanged": true
+    },
+    "realWSCallbackWitness": {
+      "run": 46444509200,
+      "attempt": 2,
+      "head": "58d20198d4128dc0b3ea568525acb80a7161e9c4",
+      "matchedArtifact": 15393360666,
+      "matchedArtifactSHA256": "sha256:46fe374c5d8d96066ee35c4fcbf8437290f6bef0bf1720349b0619088ee8fca7",
+      "summaryArtifact": 15391564960,
+      "summaryArtifactSHA256": "sha256:c47d1e82c0d83137dfaa0d275905d056165f0e60f75daa0d17b90889479d061d",
+      "conclusion": "failure",
+      "candidateTree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf"
+    }
+  },
+  "diagnosticFixtures": {
+    "gateway_disconnect_test.go": "5c0727b58adc3e84dd8cdb42a3c073891a88b8b6390af747ec38f6e0b39f0611",
+    "generate_proxy_test.go": "273a38200d39f54dd9706a3a0526a03763717dfa2543b124bfcb09cb5d2d0060"
+  },
+  "projection": {
+    "GitHubPR": 210,
+    "officialPRHead": "c2f0a7f13afebf64a7d2b4fb28e9beeccbf0d91c",
+    "officialMergeRevision": "e57979ec2cd54e21a5686a2a239a1b38febbfc77",
+    "officialMergeBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+    "exactMainBase": "6113b686449ec103012cf4f026fc0696166b315f",
+    "exactCurrentSyntheticTree": "6e6e9e63db6a3aa8e9f3aae6afea43f71506f4cf",
+    "packageOnlyDelta": [
+      "packages/client/src/transport.test.ts",
+      "packages/client/src/transport.ts"
+    ]
+  },
+  "generatedProxy": {
+    "source": "pkg/codegen/entry.go",
+    "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
+    "output": "generated_rpc_stream_proxy_test.go",
+    "sha256": "fe54f684a7dec84d6dfb62605e6eda16e89566a62e93ed1789a6d2c9010a9ec4",
+    "generatorTest": "TestWriteDiagnosticGatewayProxy"
+  }
+}

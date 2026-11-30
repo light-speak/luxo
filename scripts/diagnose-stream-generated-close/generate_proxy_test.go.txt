@@ -1,0 +1,26 @@
+package codegen
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestWriteDiagnosticGatewayProxy(t *testing.T) {
+	var source strings.Builder
+	source.WriteString(`package api_test
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/luvia"
+	"github.com/light-speak/luxo/pkg/lux/rpc"
+)
+`)
+	writeGatewayRPCStreamProxy(&source, []moduleInfo{{nativeStreams: []string{"watch"}}})
+	if err := os.WriteFile(os.Getenv("LUXO_DIAGNOSTIC_GATEWAY_PROXY"), []byte(source.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
