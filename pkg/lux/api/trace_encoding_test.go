@@ -114,19 +114,41 @@ func TestDebugTraceNewlinePaddedHeaderAllocatesOnlyDecodedSize(t *testing.T) {
 	}
 }
 
-func TestDebugTraceSpanListRejectsTruncatedValues(t *testing.T) {
+func TestDebugTraceSpanListFraming(t *testing.T) {
 	var encoder codec.Encoder
 	encoder.WriteFieldHeader(3)
 	if err := encoder.WriteArrayHeader(1); err != nil {
 		t.Fatal(err)
 	}
-	length := len(encoder.Bytes())
+	start := len(encoder.Bytes())
 	encoder.WriteBytes([]byte("span"))
-	for _, end := range []int{length, len(encoder.Bytes()) - 1} {
-		data := append([]byte{debugTraceVersion}, encoder.Bytes()[:end]...)
-		if _, err := DecodeDebugTrace(data); err == nil {
-			t.Fatal("accepted truncated span framing")
-		}
+	payload := encoder.Bytes()
+	for _, test := range []struct {
+		name string
+		end  int
+		want []byte
+	}{
+		{name: "missing value", end: start},
+		{name: "truncated value", end: len(payload) - 1},
+		{name: "complete value", end: len(payload), want: payload[start:]},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := payload[:test.end]
+			dec := codec.NewDecoder(data)
+			if !dec.NextField() || dec.FieldID() != 3 {
+				t.Fatalf("expected the span-list field, got %d: %v", dec.FieldID(), dec.Err())
+			}
+			spans, count := readDebugSpanList(dec, data)
+			if test.want == nil {
+				if spans != nil || count != 0 || dec.Err() == nil {
+					t.Fatalf("accepted truncated span framing: %x, count=%d, error=%v", spans, count, dec.Err())
+				}
+				return
+			}
+			if !bytes.Equal(spans, test.want) || count != 1 || dec.Err() != nil {
+				t.Fatalf("span framing = %x, count=%d, error=%v, want %x and one span", spans, count, dec.Err(), test.want)
+			}
+		})
 	}
 }
 
