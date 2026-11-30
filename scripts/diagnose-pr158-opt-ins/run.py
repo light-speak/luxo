@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify each retained PR 158 product change in isolation on the published PR 205 tree."""
+"""Qualify each retained PR 158 product change on the reconciled PR 205 tree."""
 
 from base64 import b64decode
 from collections import Counter
@@ -24,28 +24,35 @@ REF = f'refs/heads/diagnostics/{NAME}'
 REPO = 'light-speak/luxo'
 REPO_ID = 1199679598
 OUT = ROOT / '.tmp' / (NAME + '-native')
-BASE = '807a5b0bf014c1daf3abca284c9a7d4cf3fca953'
-BASE_TREE = 'c988b5e9634c45d2cd2cfebe3c962bdc462bbc45'
+PARENT = 'c0a56db74d7b76b9e232fc008257657c3f78c7dd'
+BASE_REVISION = 'df04239d0cf234fd9d0067ca141bfad056315b33'
+BASE_REVISION_TREE = '71bcfafea9eea9ecbc687e1f2972fa334b236f4c'
+BASE_TREE = 'a2cef0b18cfdba3089f653bbc087b832493f95c0'
+BASE_PATCH = 'dependency-base.patch.b64'
+BASE_PATCH_SHA = 'df8bf33b2b4e20778f33315e96d72eb171b2a45219283bdb27f27f1417faffed'
+BASE_GO_MOD = 'a0daae94486a8080f141570f59b4eb5dad59c498'
+BASE_GO_SUM = '273f01e855e0efeba803684087281f6f097176ff'
 CASES = json.loads((HERE / 'cases.json').read_bytes())
 SLOTS = range(1, 9)
-FILES = {f'.github/workflows/diagnose-{NAME}.yml', f'scripts/diagnose-{NAME}/run.py', f'scripts/diagnose-{NAME}/cases.json'}
-FILES.update(f'scripts/diagnose-{NAME}/{group}.patch.b64' for group in CASES)
+SCRIPT_DIR = f'scripts/diagnose-{NAME}'
+MODIFIED = {f'.github/workflows/diagnose-{NAME}.yml', f'{SCRIPT_DIR}/run.py',
+            f'{SCRIPT_DIR}/cases.json', f'{SCRIPT_DIR}/float.patch.b64'}
+ADDED = {f'{SCRIPT_DIR}/{BASE_PATCH}'}
+FILES = MODIFIED | ADDED | {f'{SCRIPT_DIR}/{group}.patch.b64' for group in CASES}
 HARNESS = '5376367706e217b18a676dfe932004a0f5419a04'
 HARNESS_DIGESTS = {
     'run.py': 'c01ed27ff3b3a361e86495611507a7f298bbda1fdbbcb9fa7144a2309e722eea',
     'manifest.json': '0c12129c702cf833c79f9e8d3269d1cfb7171d7cd54b1b6255c63a0598bc09a0',
     'go-capture.py': 'b93cb28f2b092f63a07543a71cd39d46f3f28044d73f3547aaf16078c2d07db9',
 }
-PROFILE_SHA = '7d212d3a143c70f8978c46ccd56b12e5aaa184cb06bdb061b1dbade9a1e5dad3'
+PROFILE_SHA = '5fbbb966708290648515692f3a3251869a7b51b1967123e84c6bd80fca778f60'
 BENCHSTAT = 'golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70'
 TOOLCHAIN = dict(GOVERSION='go1.27.4', GOHOSTOS='linux', GOHOSTARCH='amd64', GOOS='linux', GOARCH='amd64',
                  GOAMD64='v1', CGO_ENABLED='1', GOFLAGS='', GOTOOLCHAIN='local', CC='gcc', CXX='g++',
                  CGO_CFLAGS='-O2 -g', CGO_CPPFLAGS='', CGO_CXXFLAGS='-O2 -g', CGO_LDFLAGS='-O2 -g')
 ROLES = {'A': 'base', 'H': 'candidate'}
 NETWORK = {'golang.org/x/net': 'v0.63.0', 'golang.org/x/text': 'v0.44.0'}
-RELEASE_BASE = 'eac40330133a7230475fd5239adf671c3866fb10'
-RELEASE_TREE = '4987c612b9711f23bffee4da25ccd106cdfe5cca'
-RELEASE_NETWORK = {'golang.org/x/net': 'v0.58.0', 'golang.org/x/text': 'v0.41.0'}
+MODULES = NETWORK | {'golang.org/x/sys': 'v0.50.0'}
 HANDLED = (BadZipFile, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
@@ -79,10 +86,11 @@ def revision(*args, cwd=ROOT, env=None):
 def event():
     active = revision('rev-parse', 'HEAD')
     require(tuple(os.environ[key] for key in ('GITHUB_SHA', 'GITHUB_REPOSITORY', 'GITHUB_EVENT_NAME', 'GITHUB_REF')) ==
-            (active, REPO, 'push', REF) and revision('show', '-s', '--format=%P', active) == BASE,
+            (active, REPO, 'push', REF) and revision('show', '-s', '--format=%P', active) == PARENT,
             'wrong diagnostic commit, parent, or event')
-    require(set(revision('diff', '--no-renames', '--name-status', BASE, active).splitlines()) ==
-            {'A\t' + name for name in FILES} and all((ROOT / name).read_bytes() == git('show', f'{active}:{name}') for name in FILES),
+    require(set(revision('diff', '--no-renames', '--name-status', PARENT, active).splitlines()) ==
+            ({'M\t' + name for name in MODIFIED} | {'A\t' + name for name in ADDED})
+            and all((ROOT / name).read_bytes() == git('show', f'{active}:{name}') for name in FILES),
             'wrong diagnostic paths or checkout')
     return {'head': active, 'run': int(os.environ['GITHUB_RUN_ID']), 'attempt': int(os.environ['GITHUB_RUN_ATTEMPT'])}
 
@@ -120,24 +128,43 @@ def harness():
     return runpy.run_path(str(path / 'run.py'))['measure'].__globals__, path / 'go-capture.py'
 
 
-def product_tree(group, index, repo=ROOT, object_env=None):
-    case = CASES[group]
-    encoded = (HERE / f'{group}.patch.b64').read_bytes()
+def apply_tree(start, patch_name, patch_sha, index, repo, object_env):
+    encoded = (HERE / patch_name).read_bytes()
     patch = b64decode(b''.join(encoded.splitlines()), validate=True)
-    require(digest(patch) == case['patchSHA256'], 'wrong product patch')
+    require(digest(patch) == patch_sha, 'wrong source patch')
     env = {**(object_env if object_env is not None else os.environ), 'GIT_INDEX_FILE': str(index.resolve())}
-    require(revision('rev-parse', BASE + '^{tree}', cwd=repo, env=env) == BASE_TREE, 'wrong baseline tree')
-    git('read-tree', BASE, cwd=repo, env=env)
+    git('read-tree', start, cwd=repo, env=env)
     subprocess.run(['git', '--no-replace-objects', 'apply', '--cached', '--whitespace=error-all', '-'], input=patch,
                    check=True, cwd=repo, env=env)
     tree = revision('write-tree', cwd=repo, env=env)
-    paths = revision('diff', '--cached', '--no-renames', '--name-only', BASE, cwd=repo, env=env).splitlines()
+    git('diff', '--cached', '--check', start, cwd=repo, env=env)
+    return tree, env
+
+
+def baseline_tree(index, repo=ROOT, object_env=None):
+    require(revision('rev-parse', BASE_REVISION + '^{tree}', cwd=repo, env=object_env) == BASE_REVISION_TREE,
+            'wrong source parent tree')
+    tree, env = apply_tree(BASE_REVISION, BASE_PATCH, BASE_PATCH_SHA, index, repo, object_env)
+    require(tree == BASE_TREE and all(revision('rev-parse', f'{tree}:{name}', cwd=repo, env=env) == blob
+            for name, blob in {'go.mod': BASE_GO_MOD, 'go.sum': BASE_GO_SUM}.items()), 'wrong reconciled baseline')
+    return tree
+
+
+def baseline_binding():
+    return {'baseRevision': BASE_REVISION, 'baseRevisionTree': BASE_REVISION_TREE, 'baseTree': BASE_TREE,
+            'basePatchSHA256': BASE_PATCH_SHA, 'baseGoMod': BASE_GO_MOD, 'baseGoSum': BASE_GO_SUM}
+
+
+def product_tree(group, index, repo=ROOT, object_env=None):
+    case = CASES[group]
+    tree, env = apply_tree(BASE_TREE, f'{group}.patch.b64', case['patchSHA256'], index, repo, object_env)
+    paths = revision('diff', '--cached', '--no-renames', '--name-only', BASE_TREE, cwd=repo, env=env).splitlines()
     require(tree == case['tree'] and paths == case['paths'], 'wrong isolated product tree or paths')
-    for ref in (BASE, tree):
+    for ref in (BASE_TREE, tree):
         require(revision('rev-parse', f'{ref}:{case["fixture"]}', cwd=repo, env=env) == case['fixtureBlob'],
                 'wrong benchmark fixture')
     for name in ('go.mod', 'go.sum'):
-        require(git('show', f'{BASE}:{name}', cwd=repo, env=env) == git('show', f'{tree}:{name}', cwd=repo, env=env),
+        require(git('show', f'{BASE_TREE}:{name}', cwd=repo, env=env) == git('show', f'{tree}:{name}', cwd=repo, env=env),
                 'candidate dependency lock differs')
     return tree
 
@@ -193,13 +220,10 @@ def verify_quality(read, case, role):
         require(b'PASS' in read(f'{role}.fuzz.log').splitlines(), 'Float fuzz did not pass')
 
 
-def quality(go, group, case, source, role, dest):
+def quality(go, case, source, role, dest):
     selected = required_tests(case, role)
     packages = ['./' + pkg for pkg in selected]
-    tests = sorted(set.union(*selected.values()))
     args = ['test', '-race', '-cover', '-json', '-count=1']
-    if group == 'base64':
-        args += ['-run', '^(' + '|'.join(tests) + ')$']
     commands = [('race.jsonl', args + packages), ('vet.log', ['vet', *packages])]
     if 'fuzz' in case:
         commands.append(('fuzz.log', ['test', '-run=^$', '-fuzz=^' + case['fuzz'] + '$', '-fuzztime=25s', '-parallel=2',
@@ -215,7 +239,7 @@ def quality(go, group, case, source, role, dest):
     verify_quality(lambda filename: (dest / filename).read_bytes(), case, role)
 
 
-def check_build(read, case, runtime, release=False):
+def check_build(read, case, runtime):
     name = 'pkg-' + case['package'].removeprefix('pkg/').replace('/', '-')
     stem = name if case['profile'] == 'default' else name + '-' + case['profile']
     overlays = {role: read(f'{role}/{stem}.overlay.json') for role in ROLES.values()}
@@ -231,16 +255,14 @@ def check_build(read, case, runtime, release=False):
                 'wrong linked Go compiler')
         resolved = dict(re.findall(rb'^\s*dep\s+(\S+)\s+(\S+)', info, re.M))
         if case['package'] != 'pkg/lux/jsonutil':
-            versions = RELEASE_NETWORK if role == 'base' and release else NETWORK
-            require(all(resolved.get(dep.encode()) == ver.encode() for dep, ver in versions.items()), 'wrong linked network dependencies')
+            require(all(resolved.get(dep.encode()) == ver.encode() for dep, ver in NETWORK.items()), 'wrong linked network dependencies')
         require(read(f'{role}/hot.txt') and read(f'{role}/symbols.txt')
                 and b'.text' in read(f'{role}/sections.txt') and b'.rodata' in read(f'{role}/sections.txt'), 'incomplete linked evidence')
         generated = ('github.com/light-speak/luxo/' + case['package'] + '.test\t').encode()
         closure.append([row for row in read(f'{role}/{stem}.dependencies.tsv').splitlines() if not row.startswith(generated)])
         runtime['inventory'](read(f'{role}/discovery.raw'), case['leaves'], case['cpu'], case['package'], one_iteration=True)
     require(all(closure), 'missing linked dependency closure')
-    if not release:
-        require(closure[0] == closure[1], 'isolated patch changed dependency closure')
+    require(closure[0] == closure[1], 'isolated patch changed dependency closure')
     return digest(overlays['base'])
 
 
@@ -263,15 +285,19 @@ def compile_arm(go, runtime, tools, wrapper, case, work, dest, source, arm):
     return binary
 
 
-def compare(go, runtime, tools, wrapper, group, case, base, candidate, dest, work):
-    runtime['CONFIG'] = {**runtime['CONFIG'], 'cpu': case['cpu'], 'A': {'commit': BASE}}
+def group_binding(case):
+    return {**baseline_binding(), 'candidateTree': case['tree'], 'case': case,
+            'roles': ROLES, 'compileProfileSHA256': PROFILE_SHA}
+
+
+def compare(go, runtime, tools, wrapper, case, base, candidate, dest, work):
+    runtime['CONFIG'] = {**runtime['CONFIG'], 'cpu': case['cpu'], 'A': {'commit': BASE_TREE}}
     arms = {'A': base, 'H': candidate}
-    save(dest / 'binding.json', {'base': BASE, 'baseTree': BASE_TREE, 'candidateTree': case['tree'],
-                                'case': case, 'roles': ROLES, 'compileProfileSHA256': PROFILE_SHA})
+    save(dest / 'binding.json', group_binding(case))
     guard = dest / 'quality'
     guard.mkdir()
     for arm, source in arms.items():
-        quality(go, group, case, source, ROLES[arm], guard)
+        quality(go, case, source, ROLES[arm], guard)
     require((base / 'go.work').read_bytes() == (candidate / 'go.work').read_bytes(), 'candidate module workspace changed')
     selected = prepare_plan(tools / 'benchplan', case, dest)
     binaries = {arm: compile_arm(go, runtime, tools, wrapper, case, work, dest, source, arm) for arm, source in arms.items()}
@@ -281,50 +307,6 @@ def compare(go, runtime, tools, wrapper, group, case, base, candidate, dest, wor
     package, leaves = case['package'], case['leaves']
     processes = runtime['measure'](arms, binaries, package, selector(leaves), leaves, samples)
     codes = runtime['gate'](tools, selected, candidate, samples, package, leaves)
-    result = {'processes': processes, 'codes': codes, 'overlaySHA256': overlay}
-    if group == 'base64':
-        save(dest / 'isolated-result.json', result)
-        result['release'] = compare_release(go, runtime, tools, wrapper, case, candidate, binaries['H'], dest, work)
-    return result
-
-
-def release_case(case):
-    leaves = case['official205']['leaves']
-    require(len(leaves) == len(set(leaves)) == 3 and set(leaves) <= set(case['leaves']), 'wrong release confirmation leaves')
-    return {**case, 'leaves': leaves}
-
-
-def read_release(read, path):
-    return read(path if path.startswith('candidate/') else 'release/' + path)
-
-
-def compare_release(go, runtime, tools, wrapper, case, candidate, candidate_binary, dest, work):
-    require(revision('rev-parse', RELEASE_BASE + '^{tree}') == RELEASE_TREE
-            and revision('rev-parse', f'{RELEASE_BASE}:{case["fixture"]}') == case['fixtureBlob'], 'wrong release baseline or fixture')
-    runtime['CONFIG'] = {**runtime['CONFIG'], 'A': {'commit': RELEASE_BASE}}
-    output = dest / 'release'
-    output.mkdir()
-    stage = work / 'release'
-    stage.mkdir()
-    baseline = stage / 'baseline'
-    materialize(RELEASE_BASE, baseline)
-    guard = output / 'quality'
-    guard.mkdir()
-    quality(go, 'base64', case, baseline, 'base', guard)
-    base_binary = compile_arm(go, runtime, tools, wrapper, case, stage, output, baseline, 'A')
-    read = lambda path: (dest / path).read_bytes()
-    overlay = check_build(lambda path: read_release(read, path), case, runtime, release=True)
-    official = release_case(case)
-    selected = prepare_plan(tools / 'benchplan', official, output)
-    samples = output / 'samples'
-    samples.mkdir()
-    arms = {'A': baseline, 'H': candidate}
-    binaries = {'A': base_binary, 'H': candidate_binary}
-    package, leaves = official['package'], official['leaves']
-    processes = runtime['measure'](arms, binaries, package, selector(leaves), leaves, samples)
-    codes = runtime['gate'](tools, selected, candidate, samples, package, leaves)
-    save(output / 'binding.json', {'base': RELEASE_BASE, 'tree': RELEASE_TREE, 'candidateTree': case['tree'],
-                                   'official': case['official205'], 'roles': ROLES})
     return {'processes': processes, 'codes': codes, 'overlaySHA256': overlay}
 
 
@@ -343,7 +325,12 @@ def execute(row):
         work = Path(folder)
         os.environ.update(TMPDIR=str(work), GOTMPDIR=str(work))
         base = work / 'baseline'
-        materialize(BASE, base)
+        materialize(baseline_tree(work / 'baseline.index'), base)
+        module_env = dict(os.environ, GOWORK=str(base / 'go.work'))
+        selected = dict(line.split() for line in call(go, 'list', '-m', '-f', '{{.Path}} {{.Version}}',
+                        *MODULES, cwd=base, env=module_env).decode().splitlines())
+        require(selected == MODULES, 'wrong selected modules on reconciled baseline')
+        save(OUT / 'module-selection.json', selected)
         tools = work / 'tools'
         tools.mkdir()
         for name in ('benchplan', 'benchrun', 'benchgate'):
@@ -366,15 +353,14 @@ def execute(row):
                     tree = product_tree(group, stage / 'candidate.index')
                     candidate = stage / 'candidate'
                     materialize(tree, candidate)
-                    results[group] = compare(go, runtime, tools, wrapper, group, CASES[group], base, candidate, dest, stage)
+                    results[group] = compare(go, runtime, tools, wrapper, CASES[group], base, candidate, dest, stage)
                 except HANDLED as error:
                     results[group] = {'failure': str(error), 'type': type(error).__name__}
                     if isinstance(error, subprocess.CalledProcessError) and error.output:
                         (dest / 'failed-command.stdout').write_bytes(error.output)
         require(boot() == row['boot'], 'runner changed during testing')
     save(OUT / 'result.json', {'route': row, 'groups': results, 'scratchRemoved': True})
-    require(all('codes' in result and not any(result['codes'].values())
-                and not any(result.get('release', {}).get('codes', {}).values()) for result in results.values()),
+    require(all('codes' in result and not any(result['codes'].values()) for result in results.values()),
             'isolated quality, paired control or performance check failed')
 
 
@@ -419,24 +405,11 @@ def verify_group(archive, group, result, runtime):
     def read(path):
         return archive.read(f'{group}/{path}')
 
-    require(json.loads(read('binding.json')) ==
-            {'base': BASE, 'baseTree': BASE_TREE, 'candidateTree': case['tree'], 'roles': ROLES,
-             'case': case, 'compileProfileSHA256': PROFILE_SHA}, 'wrong group source binding')
+    require(json.loads(read('binding.json')) == group_binding(case), 'wrong group source binding')
     for role in ROLES.values():
         verify_quality(lambda name: read('quality/' + name), case, role)
     require(result['overlaySHA256'] == check_build(read, case, runtime), 'wrong recorded overlay hash')
-    verified = verify_samples(read, case, runtime, result)
-    if group == 'base64':
-        old = result['release']
-        release = lambda path: read('release/' + path)
-        require(json.loads(release('binding.json')) ==
-                {'base': RELEASE_BASE, 'tree': RELEASE_TREE, 'candidateTree': case['tree'],
-                 'official': case['official205'], 'roles': ROLES}, 'wrong release confirmation source binding')
-        verify_quality(lambda path: release('quality/' + path), case, 'base')
-        require(old['overlaySHA256'] == check_build(lambda path: read_release(read, path), case, runtime, release=True),
-                'wrong release compile overlay hash')
-        verified['release'] = verify_samples(release, release_case(case), runtime, old)
-    return verified
+    return verify_samples(read, case, runtime, result)
 
 
 def artifact(meta, raw, active):
@@ -462,6 +435,7 @@ def verify_slot(archive, route_record, runtime):
             and result['groups'].keys() == set(route_record['groups']) and compiler['go'] == TOOLCHAIN and compiler['image']
             and compiler['cc'] and re.fullmatch(r'[0-9a-f]{64}', compiler['goSHA256'])
             and digest(archive.read('compile-profile.txt')) == PROFILE_SHA
+            and json.loads(archive.read('module-selection.json')) == MODULES
             and not any(path.endswith(('.test', '.elf', '.exe')) for path in archive.namelist()), 'incomplete runner result')
     return {group: (data if 'failure' in data else verify_group(archive, group, data, runtime))
             for group, data in result['groups'].items()}
@@ -471,6 +445,11 @@ def summarize():
     active = event()
     runtime, _ = harness()
     run, attempt = active['run'], active['attempt']
+    with TemporaryDirectory(prefix=NAME + '-verify-', dir=OUT.parent) as folder:
+        stage = Path(folder)
+        baseline_tree(stage / 'baseline.index')
+        for group in CASES:
+            product_tree(group, stage / f'{group}.index')
     assets = json.loads(call('gh', 'api', f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'))['artifacts']
     entries, errors, passed = [], [], set()
     for slot in SLOTS:
@@ -486,8 +465,7 @@ def summarize():
                 entries.append(entry)
                 entry['groups'] = verify_slot(archive, route_record, runtime)
                 for group, result in entry['groups'].items():
-                    if (group == 'failure' or 'failure' in result or any(result['codes'].values())
-                            or any(result.get('release', {}).get('codes', {}).values())):
+                    if group == 'failure' or 'failure' in result or any(result['codes'].values()):
                         errors.append({'slot': slot, 'group': group, 'result': result})
                     else:
                         passed.add(group)
@@ -496,7 +474,8 @@ def summarize():
     require(len({entry['route']['boot'] for entry in entries}) == len(entries), 'repeated boot IDs')
     missing = sorted(set(CASES) - passed)
     save(ROOT / '.tmp' / f'{NAME}-summary.json',
-         {'event': active, 'base': BASE, 'cases': CASES, 'slots': entries, 'missingOrFailedGroups': missing, 'errors': errors})
+         {'event': active, **baseline_binding(), 'cases': CASES, 'slots': entries,
+          'missingOrFailedGroups': missing, 'errors': errors})
     require(not missing and not errors, 'isolated group, control, hosted route or evidence failed')
 
 

@@ -1,4 +1,4 @@
-name: Qualify independent PR 158 follow-ups
+name: Qualify PR 158 follow-ups on the reconciled network tree
 
 on:
   push:
@@ -33,6 +33,9 @@ jobs:
       - name: Match an original CPU and scope
         id: route
         run: python3 -I -B scripts/diagnose-pr158-opt-ins/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        name: Fetch the exact source parent for the network baseline
+        run: git fetch --depth=1 --no-tags origin df04239d0cf234fd9d0067ca141bfad056315b33
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
@@ -74,6 +77,8 @@ jobs:
           path: .tmp/pr204-native-harness
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
+      - name: Fetch the exact source parent for the network baseline
+        run: git fetch --depth=1 --no-tags origin df04239d0cf234fd9d0067ca141bfad056315b33
       - name: Verify paired samples and linked sections
         env:
           GH_TOKEN: ${{ github.token }}
