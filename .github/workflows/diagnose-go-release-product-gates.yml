@@ -1,11 +1,11 @@
-name: Qualify atomic Save S3 against main 6856d6f
+name: Qualify atomic Save S4c against main 6856d6f
 
 on:
   push:
     branches: [diagnostics/go-release-product-gates]
     paths:
       - '.github/workflows/diagnose-go-release-product-gates.yml'
-      - 'scripts/diagnose-go-release-gates/atomic-save-s3-main6856.patch.gz'
+      - 'scripts/diagnose-go-release-gates/atomic-save-s4c-main6856.patch.gz'
 
 permissions:
   contents: read
@@ -19,9 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - candidate: atomic-save-s3-main6856
-            tree: 94a1c44419a7ac5362ab9d1fceb00481e51a29d4
-            patch: de7423264002ccf065c3fef87b655647e85c03f9929c8189b249cd158448acd3
+          - candidate: atomic-save-s4c-main6856
+            tree: 4a027a9b653d212860f06d76cc5ffd62ce3da7ab
+            patch: e8f7d9fc175f0d7fd2151c6124b2b3decc6a234834fcac10321db62a34a5ffed
             go_mod: 32172e8fd78ad651f2f87157e46ae8b947195422
             packages: ./pkg/lockfile
             race_packages: ./pkg/lockfile ./internal/filepublish
@@ -35,6 +35,9 @@ jobs:
               internal/filepublish:TestReplacePreservesLinuxNamedACL
               internal/filepublish:TestReplacePreservesLinuxAbsentACLUnderInheritance
               internal/filepublish:TestPublicationPathTypeMatchesLinuxLstat
+              internal/filepublish:TestPublicationReadlinkMatchesLinuxReadlink
+              internal/filepublish:TestReplaceMissingParentKeepsOpenPathError
+              internal/filepublish:TestReplacePreservesSymlinkAtReadlinkBufferBoundary
               internal/filepublish:TestReplaceRejectsDirectoryInSearchOnlyParent
               internal/filepublish:TestReplaceReportsDestinationPathErrors
               internal/filepublish:TestOpenExistingRejectsObservedDirectory
@@ -120,6 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -128,6 +132,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "3b2f09618b604e85c55822367588e2048b4e6983"
+          test "$(git diff --no-renames --name-status HEAD^ HEAD)" = "$(printf '%s\n' \
+            $'M\t.github/workflows/diagnose-go-release-product-gates.yml' \
+            $'A\tscripts/diagnose-go-release-gates/atomic-save-s4c-main6856.patch.gz')"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
