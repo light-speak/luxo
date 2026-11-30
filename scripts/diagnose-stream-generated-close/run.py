@@ -11,9 +11,9 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = "stream-generated-close-witness"
-PARENT = "8c329ac46b2ca13fbb22efdd453102b685bbf2da"
+PARENT = "2ce3e15b279c3286b682de88a47828c2243ab992"
 MAIN = "6856d6fadc8e19f72b9e05d554e9ee2e565c0085"
-MANIFEST_SHA = "7816b5bcc7a63c833c5327f13696c19e47e3c89bfbc02efb95f91efd2553ead8"
+MANIFEST_SHA = "e5313a227e74129058fc294a673f42166e69cc6158155dfcae7867e3d2069983"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -100,11 +100,12 @@ def controller():
     manifest = stream["load_manifest"]()
     require(set(manifest["diagnosticFixtures"]) == {GATEWAY, GENERATOR}, "wrong diagnostic fixture inventory")
     gateway, generator = (fixture(manifest, name) for name in (GATEWAY, GENERATOR))
-    source, projected, product = (manifest[key] for key in ("base", "projectedBase", "candidate"))
+    source, intermediate, product = (manifest[key] for key in ("base", "candidateIntermediate", "candidate"))
     bindings = manifest["roleBindings"]
-    require(bindings["base"]["tree"] == projected["tree"] and bindings["candidate"]["tree"] == product["tree"]
-            and manifest["comparison"]["semanticArms"] == {"A": "H", "H": "C"}
-            and manifest["comparison"]["kind"] == "HC", "wrong source comparison")
+    require(bindings["base"]["tree"] == source["tree"] and bindings["candidate"]["tree"] == product["tree"]
+            and bindings["base"]["product"] == "A" and bindings["candidate"]["product"] == "C"
+            and manifest["comparison"]["semanticArms"] == {"A": "A", "H": "C"}
+            and manifest["comparison"]["kind"] == "AC", "wrong source comparison")
     rendered = {role: gateway_fixture(gateway, binding) for role, binding in bindings.items()}
     proxies = {role: {**manifest["generatedProxy"], **binding["generatedProxy"]} for role, binding in bindings.items()}
     driver = stream["stream_driver"]()
@@ -120,17 +121,17 @@ def controller():
         require(all(driver["revision"]("rev-parse", f"{tree}:{path}", cwd=repo, env=object_env) == blob
                     for path, blob in expected.items()), "wrong compiler fixture, generator or lockfile blob")
 
-    def baseline_tree(index, repo=ROOT, object_env=None):
+    def baseline_tree(_index, repo=ROOT, object_env=None):
         require(driver["revision"]("rev-parse", MAIN + "^{tree}", cwd=repo, env=object_env) == source["tree"],
                 "wrong current main tree")
-        checked_source(source["tree"], repo, object_env, {})
-        tree = apply_product_patch(source["tree"], projected, PATCH, index, repo, object_env)
         proxy = proxies["base"]
-        checked_source(tree, repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
-        return tree
+        checked_source(source["tree"], repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
+        return source["tree"]
 
     def product_tree(group, index, repo=ROOT, object_env=None):
         before = baseline_tree(index, repo, object_env)
+        before = apply_product_patch(before, intermediate, PATCH, index, repo, object_env)
+        checked_source(before, repo, object_env, {})
         tree = apply_product_patch(before, product, TYPED_PATCH, index, repo, object_env)
         proxy = proxies["candidate"]
         checked_source(tree, repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
@@ -138,9 +139,12 @@ def controller():
         return tree
 
     def baseline_binding():
-        return {"baseRevision": MAIN, "baseRevisionTree": source["tree"], "baseTree": projected["tree"],
-                "basePatchSHA256": projected["patchSHA256"], "candidateTree": product["tree"],
-                "candidatePatchSHA256": product["patchSHA256"], "comparison": manifest["comparison"],
+        return {"baseRevision": MAIN, "baseRevisionTree": source["tree"], "baseTree": source["tree"],
+                "candidateTree": product["tree"], "comparison": manifest["comparison"],
+                "candidatePatchChain": [
+                    {"fromTree": source["tree"], "toTree": intermediate["tree"], "patchSHA256": intermediate["patchSHA256"]},
+                    {"fromTree": intermediate["tree"], "toTree": product["tree"], "patchSHA256": product["patchSHA256"]},
+                ],
                 "fixtureBlobs": manifest["fixtureBlobs"], "sourceArms": bindings,
                 "baselineLockfiles": source["lockfiles"], "priorEvidence": manifest["prior"],
                 "wholeReleaseAcceptance": False}
@@ -209,12 +213,12 @@ def controller():
                       scopeOnly=True)
         return report
 
-    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", NETWORK)}
-    modified.add(f".github/workflows/diagnose-{NAME}.yml")
-    added = {str((HERE / TYPED_PATCH).relative_to(ROOT))}
-    fixtures = {str((HERE / name).resolve().relative_to(ROOT)) for name in (GATEWAY + ".txt", GENERATOR + ".txt", PATCH)}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=added,
-                  FILES=modified | added | fixtures, BASE_TREE=projected["tree"],
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json")}
+    inherited = {str((HERE / name).resolve().relative_to(ROOT))
+                 for name in (GATEWAY + ".txt", GENERATOR + ".txt", PATCH, TYPED_PATCH, NETWORK)}
+    inherited.add(f".github/workflows/diagnose-{NAME}.yml")
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{NAME}", MODIFIED=modified, ADDED=set(),
+                  FILES=modified | inherited, BASE_TREE=source["tree"],
                   baseline_tree=baseline_tree, product_tree=product_tree, baseline_binding=baseline_binding,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)
