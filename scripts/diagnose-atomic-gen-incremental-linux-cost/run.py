@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure first-publication file sync against the exact serial predecessors."""
+"""Measure complete atomic Gen and Compose source comparisons against exact main 6856."""
 
 from base64 import b64decode
 from contextlib import ExitStack
@@ -33,10 +33,13 @@ BENCHMARKS = {
     "compose": "BenchmarkCLIComposePublicationAudit",
     "single-new-file": "BenchmarkGenerationPublicationSingleNewFile",
     "changed": "BenchmarkAtomicPublicationChangedOutputs",
+    "zero": "BenchmarkAtomicPublicationZeroModules",
+    "directory": "BenchmarkAtomicGenerationDirectoryChange",
 }
 ADVISORY = {"schema-error", "blocked-output", "first-new-ignore"}
 SAVE_SUITES = ("save", "save-fallback")
 FALLBACKS = ("fresh", "live-link", "dangling-link", "reject-directory")
+ACTIVE_EQUIVALENT = False
 
 
 def cases(suite):
@@ -45,9 +48,13 @@ def cases(suite):
         return {bench: True}
     if suite == "save-fallback":
         return {f"{bench}/{leaf}": True for leaf in FALLBACKS}
+    if suite == "directory":
+        return {f"{bench}/{count}": True for count in (1, 8)}
+    if suite == "zero":
+        return {f"{bench}/{kind}/{phase}/0": True for kind, phases in (("gen", ("first", "replace")), ("compose", ("first", "repeat"))) for phase in phases}
     if suite == "changed":
         return {f"{bench}/{kind}/{count}": True for kind in ("gen", "compose") for count in (1, 8)}
-    return {f"{bench}/{phase}/{count}": phase not in ADVISORY
+    return {f"{bench}/{phase}/{count}": (phase not in ADVISORY or ACTIVE_EQUIVALENT)
             for count in (1, 8) for phase in PHASES[suite]}
 
 
@@ -59,55 +66,31 @@ def input_bytes(manifest, path):
 
 def checkout_layer(manifest, scope, resources, work):
     project = manifest["product"]
-    checkout = ENGINE["checkout"]
-    base = resources.enter_context(checkout(work / "base", project["mainBase"]))
-    head = resources.enter_context(checkout(work / "gen", project["mainBase"]))
-    save_patch = work / "save.patch"
-    gen_patch = work / "gen.patch"
-    save_patch.write_bytes(gzip.decompress(input_bytes(manifest, HERE / "final-save.patch.gz")))
-    gen_patch.write_bytes(gzip.decompress(input_bytes(manifest, HERE / "gen.patch.gz")))
-    for patch, key in ((save_patch, "savePatchSHA256"), (gen_patch, "genPatchSHA256")):
-        require(checksum(patch.read_bytes()) == project[key], f"wrong product payload {patch.name}")
-    for source in (base, head):
-        cmd("git", "apply", "--index", "--whitespace=error-all", save_patch, cwd=source)
-        require(cmd("git", "write-tree", cwd=source) == project["saveTree"], "wrong Save product tree")
-    for source in (base, head) if scope["baseRole"] != "Save" else (head,):
-        cmd("git", "apply", "--index", "--whitespace=error-all", gen_patch, cwd=source)
-        require(cmd("git", "write-tree", cwd=source) == project["genTree"], "wrong install-first predecessor tree")
-    candidate = manifest["candidate"]
-    for role, source in ((scope["baseRole"], base), ("Gen", head)):
-        if role == "Save":
-            continue
-        for layer_role, layer in (("Rooted", manifest["rooted"]), ("StageName", manifest["stageName"]),
-                                  ("Gen", candidate)):
-            layer_patch = work / f"{layer_role}.patch"
-            layer_patch.write_bytes(b64decode(layer["patchBase64"], validate=True))
-            require(checksum(layer_patch.read_bytes()) == layer["patchSHA256"] and
-                    cmd("git", "write-tree", cwd=source) == layer["relativeTo"], "wrong publication layer predecessor")
-            cmd("git", "apply", "--index", "--whitespace=error-all", layer_patch, cwd=source)
-            require(cmd("git", "write-tree", cwd=source) == layer["tree"], "wrong publication layer tree")
-            incremental = cmd("git", "diff", "--cached", "--no-renames", "--name-only",
-                              layer["relativeTo"], cwd=source).splitlines()
-            require(incremental == layer["paths"], "unexpected publication layer paths")
-            if role == layer_role:
-                break
-    require(cmd("git", "write-tree", cwd=base) == scope["baseTree"], "wrong exact timing base tree")
-    for source in (base, head):
-        require(cmd("git", "rev-parse", ":go.mod", cwd=source) == project["goModBlob"] and
-                cmd("git", "rev-parse", ":go.sum", cwd=source) == project["goSumBlob"],
-                "the product arms do not resolve the same root module graph")
-        require(checksum((source / ENGINE["FIXTURE"]).read_bytes()) == project["originalSaveFixtureSHA256"],
-                "a product arm changed the repository SaveLoad fixture")
-    require((base / "cmd/luxo/gen_transaction.go").is_file() == (scope["baseRole"] != "Save") and
-            (head / "cmd/luxo/gen_transaction.go").is_file(), "wrong CLI publication subjects")
-    paths = cmd("git", "diff", "--cached", "--no-renames", "--name-only", project["saveTree"], cwd=head).splitlines()
-    require(paths == project["genPaths"], "unexpected independent Gen paths")
-    return {scope["baseRole"]: base, "Gen": head}
+    sources = {}
+    for role, arm_name in ((scope["baseRole"], scope["baseArm"]), ("Gen", scope["candidateArm"])):
+        arm = manifest["sourceArms"][arm_name]
+        source = resources.enter_context(ENGINE["checkout"](work / role, project["mainBase"]))
+        if "bundle" in arm:
+            raw = gzip.decompress(input_bytes(manifest, HERE / arm["bundle"]))
+            require(checksum(raw) == arm["patchSHA256"], "wrong exact source payload")
+            patch = work / (role + ".patch")
+            patch.write_bytes(raw)
+            cmd("git", "apply", "--index", "--whitespace=error-all", patch, cwd=source)
+        require(cmd("git", "write-tree", cwd=source) == arm["tree"], "wrong exact source tree")
+        require(cmd("git", "diff", "--cached", "--no-renames", "--name-only", project["mainBase"], cwd=source).splitlines() == arm["paths"], "source payload crossed its scope")
+        require(cmd("git", "rev-parse", ":go.mod", cwd=source) == arm["goModBlob"] and
+                cmd("git", "rev-parse", ":go.sum", cwd=source) == arm["goSumBlob"], "source module binding changed")
+        require(checksum((source / ENGINE["FIXTURE"]).read_bytes()) == project["originalSaveFixtureSHA256"], "original fixture drift")
+        sources[role] = source
+    require(manifest["sourceArms"][scope["baseArm"]]["tree"] == scope["baseTree"], "wrong comparison baseline")
+    return sources
 
 
 def compile_cli(source, role, tools, manifest, suite):
     cli, pg = source / "cmd/luxo", source / "pkg/lux/pg"
-    suites = {"single-new-file": ("single-new-file-bench",), "changed": ("changed-outputs",)}
+    suites = {"single-new-file": ("single-new-file-bench",), "changed": ("changed-outputs",),
+              "zero": ("gen-bench", "compose-bench", "changed-outputs", "zero-modules"),
+              "directory": ("gen-bench", "compose-bench", "changed-outputs", "directory-change")}
     for fixture in suites.get(suite, ("gen-bench", "compose-bench")):
         path = cli / f"incremental_{fixture.replace('-', '_')}_test.go"
         require(not path.exists(), f"benchmark fixture would overwrite {path.name}")
@@ -224,19 +207,22 @@ def evaluate(suite, scope, tools, programs, sources, disk, cpu, mount):
 
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
+    require(checksum(Path(__file__).read_bytes()) == manifest["diagnosticRunnerSHA256"], "wrong exact diagnostic runner")
     suite = os.environ["ATOMIC_TIMING_SUITE"]
     scope_name = os.environ["ATOMIC_TIMING_COMPARISON"]
     scope = manifest["comparisonScopes"][scope_name]
     require(suite in BENCHMARKS and suite in scope["suites"], "wrong suite for comparison")
-    require(scope["baseRole"] == {"release": "Save", "rooted": "Rooted", "stage-name": "StageName"}[scope_name],
-            "unexpected comparison role")
+    global ACTIVE_EQUIVALENT
+    ACTIVE_EQUIVALENT = scope["equivalentAllLeaves"]
+    require(scope["baseArm"] in manifest["sourceArms"] and scope["candidateArm"] in manifest["sourceArms"], "wrong exact source arms")
     go = json.loads(cmd("go", "env", "-json", *manifest["go"]))
     require(go == manifest["go"] and os.environ["GOMAXPROCS"] == "1" and not os.getenv("GOFLAGS"),
             "wrong native timing environment")
     revision = os.environ["GITHUB_SHA"]
     expected = manifest["event"]
     require((os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF"], os.environ["GITHUB_EVENT_NAME"]) ==
-            (expected["repository"], expected["ref"], expected["event"]), "unexpected workflow event")
+            (expected["repository"], expected["ref"], os.environ["GITHUB_EVENT_NAME"]), "unexpected workflow event")
+    require(os.environ["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch"), "wrong diagnostic event")
     require(cmd("git", "rev-parse", "HEAD") == revision, "wrong diagnostic checkout")
     header = cmd("git", "cat-file", "-p", "HEAD").split("\n\n", 1)[0]
     require([line for line in header.splitlines() if line.startswith("parent ")] ==

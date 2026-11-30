@@ -1,23 +1,34 @@
-name: Measure bounded sync for first atomic publication
+name: Measure complete atomic Gen and Compose on main 6856
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-final-linux-cost]
+    branches: [diagnostics/atomic-gen-main6856-full-cost]
+  workflow_dispatch:
+    inputs:
+      comparison:
+        type: choice
+        default: full-default
+        options: [full-default, release, parent, save-parent, standalone, save-s4b]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-final-linux-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-main6856-full-cost'
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        comparison: [rooted, stage-name]
-        suite: [gen, compose, single-new-file, changed]
+        comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'full-default' && format('["{0}"]', inputs.comparison) || '["release","parent"]') }}
+        suite: [gen, compose, changed, zero, directory, single-new-file]
+        exclude:
+          - {comparison: release, suite: single-new-file}
+          - {comparison: save-parent, suite: single-new-file}
+          - {comparison: standalone, suite: single-new-file}
+          - {comparison: save-s4b, suite: single-new-file}
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -39,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-final-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-main6856-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error

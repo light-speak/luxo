@@ -1,0 +1,107 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type atomicDirectoryOutput struct {
+	data []byte
+	info os.FileInfo
+}
+
+func TestAtomicGenerationDirectoryChange(t *testing.T) {
+	run := prepareAtomicChangedPublication(t, "gen", 1)
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	current := "mod00"
+	for index := range 2 {
+		before := snapshotAtomicDirectory(t, current)
+		next := fmt.Sprintf("modmove%03d", index)
+		changeAtomicGenerationDirectory(t, current, next)
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+		checkAtomicGenerationDirectory(t, next, before)
+		current = next
+	}
+}
+
+func BenchmarkAtomicGenerationDirectoryChange(b *testing.B) {
+	for _, modules := range []int{1, 8} {
+		b.Run(fmt.Sprintf("%d", modules), func(b *testing.B) {
+			run := prepareAtomicChangedPublication(b, "gen", modules)
+			if err := run(); err != nil {
+				b.Fatal(err)
+			}
+			current, index := "mod00", 0
+			before := snapshotAtomicDirectory(b, current)
+			next := fmt.Sprintf("modmove%03d", index)
+			changeAtomicGenerationDirectory(b, current, next)
+			b.ReportAllocs()
+			for b.Loop() {
+				err := run()
+				b.StopTimer()
+				if err != nil {
+					b.Fatal(err)
+				}
+				checkAtomicGenerationDirectory(b, next, before)
+				assertComposeAuditNoTransaction(b)
+				current, index = next, index+1
+				before = snapshotAtomicDirectory(b, current)
+				next = fmt.Sprintf("modmove%03d", index)
+				changeAtomicGenerationDirectory(b, current, next)
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+func changeAtomicGenerationDirectory(t testing.TB, before, after string) {
+	t.Helper()
+	if err := os.Rename(filepath.Join("origin", before+".luxo"), filepath.Join("origin", after+".luxo")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func snapshotAtomicDirectory(t testing.TB, module string) map[string]atomicDirectoryOutput {
+	t.Helper()
+	result := make(map[string]atomicDirectoryOutput)
+	for _, pattern := range []string{"service/%s/luxo/model.gen.go", "lucis/%s/main.gen.go"} {
+		path := fmt.Sprintf(pattern, module)
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) == 0 {
+			t.Fatalf("missing generated output %s: %v", path, err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result[path] = atomicDirectoryOutput{data, info}
+	}
+	return result
+}
+
+func checkAtomicGenerationDirectory(t testing.TB, current string, before map[string]atomicDirectoryOutput) {
+	t.Helper()
+	snapshotAtomicDirectory(t, current)
+	for path, expected := range before {
+		if strings.HasPrefix(path, "lucis/") {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale module entry survived directory change: %s, %v", path, err)
+			}
+			continue
+		}
+		data, readErr := os.ReadFile(path)
+		info, err := os.Lstat(path)
+		if readErr != nil || err != nil || !bytes.Equal(data, expected.data) || info.Mode() != expected.info.Mode() || !os.SameFile(info, expected.info) {
+			t.Fatalf("changed retained directory output %s: %v, %v", path, readErr, err)
+		}
+	}
+}
