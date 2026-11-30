@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -68,6 +69,21 @@ func (Dialect) ColumnType(luxoType string, serial bool, directives []lux.Directi
 // e.g. [String] → TEXT[], [Int] → BIGINT[], [UUID] → UUID[].
 func (Dialect) ArrayColumnType(luxoType string) string {
 	return pgBaseType(luxoType) + "[]"
+}
+
+// DecimalArrayColumnType applies validated @decimal parameters to each array element.
+func (Dialect) DecimalArrayColumnType(precision, scale int) string {
+	if precision == 0 {
+		return "DECIMAL[]"
+	}
+	var storage [24]byte
+	columnType := append(storage[:0], "DECIMAL("...)
+	columnType = strconv.AppendInt(columnType, int64(precision), 10)
+	if scale != 0 {
+		columnType = append(columnType, ',')
+		columnType = strconv.AppendInt(columnType, int64(scale), 10)
+	}
+	return string(append(columnType, ")[]"...))
 }
 
 func pgBaseType(name string) string {
@@ -211,6 +227,9 @@ func pgUsingClause(column, newType string) string {
 		return column + "::" + newType
 	}
 	if strings.HasPrefix(newType, "DECIMAL") {
+		if strings.HasSuffix(newType, "[]") {
+			return column + "::" + newType
+		}
 		return column + "::DECIMAL"
 	}
 	return "" // TEXT, VARCHAR — implicit cast

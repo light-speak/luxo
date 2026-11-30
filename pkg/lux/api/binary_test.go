@@ -474,6 +474,120 @@ func TestBinaryDecimalRequestCompactOutput(t *testing.T) {
 	}
 }
 
+func TestBinaryDecimalListPreservesCoefficientAndExponent(t *testing.T) {
+	registry := NewAPIRegistry()
+	registry.Register("amounts", 1)
+	registry.RegisterParams("amounts", []ParamMeta{
+		{Name: "values", Type: "Decimal", FieldID: 1, IsList: true},
+		{Name: "next", Type: "Boolean", FieldID: 2},
+	})
+	texts := []string{
+		"42", "+42", "-42", "0", "-0.000", ".42", "+.42", "-.42", "42.", "01.2300",
+		"999999999999999999", "-99999999999999999", "9999999999999999999",
+		"12345678901234567890.123456789", "1.20e3", "-7.50E-8", ".7E+09", "1e2147483647", "1e-2147483648",
+	}
+	body := codec.AppendVarint([]byte{1, 0, 1}, uint64(len(texts)))
+	for _, text := range texts {
+		body = codec.AppendBytes(body, []byte(text))
+	}
+	body = append(body, 2, 1, 0)
+
+	request, err := registry.ParseBinaryRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(body)
+	values, err := request.ParamDecimalArray("values")
+	if err != nil || len(values) != len(texts) {
+		t.Fatalf("decoded %d values: %v", len(values), err)
+	}
+	for index, text := range texts {
+		want, err := decimal.NewFromString(text)
+		if err != nil {
+			t.Fatalf("invalid test input %q: %v", text, err)
+		}
+		got := values[index]
+		if got.Exponent() != want.Exponent() || got.Coefficient().Cmp(want.Coefficient()) != 0 {
+			t.Fatalf("%q: coefficient %v, exponent %d, want %v, %d",
+				text, got.Coefficient(), got.Exponent(), want.Coefficient(), want.Exponent())
+		}
+	}
+	if next, err := request.ParamBool("next"); err != nil || !next {
+		t.Fatalf("following parameter = %t, %v; want true, nil", next, err)
+	}
+}
+
+func TestBinaryDecimalListPreservesErrorClassification(t *testing.T) {
+	registry := NewAPIRegistry()
+	registry.Register("amounts", 1)
+	registry.RegisterParams("amounts", []ParamMeta{
+		{Name: "values", Type: "Decimal", FieldID: 1, IsList: true},
+	})
+	for _, test := range []struct {
+		name string
+		item []byte
+		want string
+	}{
+		{"empty", []byte{0}, "param values[1]: invalid decimal"},
+		{"sign-only", codec.AppendBytes(nil, []byte("+")), "param values[1]: invalid decimal"},
+		{"point-only", codec.AppendBytes(nil, []byte("-.")), "param values[1]: invalid decimal"},
+		{"two-points", codec.AppendBytes(nil, []byte("1.2.3")), "param values[1]: invalid decimal"},
+		{"whitespace", codec.AppendBytes(nil, []byte(" 42")), "param values[1]: invalid decimal"},
+		{"exponent-overflow", codec.AppendBytes(nil, []byte("1e2147483648")), "param values[1]: invalid decimal"},
+		{"adjusted-exponent-overflow", codec.AppendBytes(nil, []byte("1.0e-2147483648")), "param values[1]: invalid decimal"},
+		{"missing-exponent", codec.AppendBytes(nil, []byte("1e")), "param values[1]: invalid decimal"},
+		{"exponent-sign-only", codec.AppendBytes(nil, []byte("1e+")), "param values[1]: invalid decimal"},
+		{"duplicate-exponent", codec.AppendBytes(nil, []byte("1e2e3")), "param values[1]: invalid decimal"},
+		{"missing-mantissa", codec.AppendBytes(nil, []byte("e3")), "param values[1]: invalid decimal"},
+		{"only-point-mantissa", codec.AppendBytes(nil, []byte("+.e3")), "param values[1]: invalid decimal"},
+		{"valid-unicode", codec.AppendBytes(nil, []byte("４２")), "param values[1]: invalid decimal"},
+		{"invalid-utf8", codec.AppendBytes(nil, []byte{0xc0, 0xaf}), "param values: truncated decimal array"},
+		{"truncated", []byte{2, '4'}, "param values: truncated decimal array"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := codec.AppendBytes([]byte{1, 0, 1, 2}, []byte("42"))
+			body = append(body, test.item...)
+			request, err := registry.ParseBinaryRequest(body)
+			if request != nil || err == nil || err.Error() != test.want {
+				t.Fatalf("request = %v, error = %v; want nil, %q", request, err, test.want)
+			}
+		})
+	}
+}
+
+func FuzzBinaryDecimalListElement(f *testing.F) {
+	for _, seed := range []string{"", "42", "-.42", "1.2.3", "+", "1e-3", "9999999999999999999", "\xff"} {
+		f.Add([]byte(seed))
+	}
+	meta := ParamMeta{Name: "values", Type: "Decimal", IsList: true}
+	f.Fuzz(func(t *testing.T, text []byte) {
+		if len(text) > 256 {
+			t.Skip()
+		}
+		wire := codec.AppendBytes([]byte{1}, text)
+		value, consumed, err := readBinaryListParam(wire, 0, meta)
+		expectedText, n := codec.ReadString(wire, 1)
+		if n == 0 {
+			if value != nil || consumed != 0 || err == nil || err.Error() != "param values: truncated decimal array" {
+				t.Fatalf("expected truncated decimal array for %x, got consumed=%d err=%v", text, consumed, err)
+			}
+			return
+		}
+		expected, parseErr := decimal.NewFromString(expectedText)
+		if parseErr != nil {
+			if value != nil || consumed != 0 || err == nil || err.Error() != "param values[0]: invalid decimal" {
+				t.Fatalf("expected invalid decimal for %q, got consumed=%d err=%v", expectedText, consumed, err)
+			}
+			return
+		}
+		got, ok := value.([]decimal.Decimal)
+		if !ok || len(got) != 1 || consumed != len(wire) || err != nil ||
+			got[0].Exponent() != expected.Exponent() || got[0].Coefficient().Cmp(expected.Coefficient()) != 0 {
+			t.Fatalf("changed Decimal value or extent for %q, consumed=%d err=%v", expectedText, consumed, err)
+		}
+	})
+}
+
 func TestEncodeBinaryRequestPreservesMaskBytesAndBinaryTypes(t *testing.T) {
 	reg := NewAPIRegistry()
 	reg.Register("upload", 7)
@@ -1110,6 +1224,91 @@ func TestParseBinaryRequestDecodesFieldMaskFromSchema(t *testing.T) {
 	}
 	if len(req.Select) != 1 || req.Select[0].Name != "name" {
 		t.Fatalf("request selection = %#v", req.Select)
+	}
+}
+
+func TestDecodeSingleFieldMaskMatchesSparseIDsAndOwnsResult(t *testing.T) {
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{
+		{ID: codec.MaxSelectionFieldID, Name: "highest"},
+		{ID: 9, Name: "child", Relation: true},
+		{ID: 8, Name: "variant", Type: schema.FieldSealed},
+		{ID: 1, Name: "first"},
+		{ID: 128, Name: "far"},
+	}}
+	for _, field := range model.Fields {
+		t.Run(field.Name, func(t *testing.T) {
+			bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, field.ID))
+			mask := testSelectionMask(bitmap)
+			first, err := decodeFieldMask(mask, model, nil, 0)
+			if err != nil || len(first) != 1 || first[0].Name != field.Name {
+				t.Fatalf("single field %d = %#v, error = %v", field.ID, first, err)
+			}
+			nested := field.Relation || field.Type == schema.FieldSealed
+			if (first[0].Children != nil) != nested || len(first[0].Children) != 0 {
+				t.Fatalf("field %s has unexpected children: %#v", field.Name, first[0].Children)
+			}
+			second, err := decodeFieldMask(mask, model, nil, 0)
+			if err != nil || len(second) != 1 || first[0] == second[0] {
+				t.Fatalf("second decode did not produce an independent field: %#v, error = %v", second, err)
+			}
+			first[0].Name = "changed"
+			first[0].Children = nil
+			first[0] = nil
+			if second[0] == nil || second[0].Name != field.Name || (second[0].Children != nil) != nested {
+				t.Fatalf("second decode changed after writing the first result: %#v", second)
+			}
+		})
+	}
+}
+
+func TestDecodeSingleFieldMaskRejectsUnknownAndDuplicateIDs(t *testing.T) {
+	bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, 128))
+	mask := testSelectionMask(bitmap)
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{
+		{ID: 9, Name: "near"},
+		{ID: 1, Name: "first"},
+	}}
+	fields, err := decodeFieldMask(mask, model, nil, 0)
+	if fields != nil || err == nil || err.Error() != "field mask for Record contains an unknown field ID" {
+		t.Fatalf("unknown selected ID: %#v, %v", fields, err)
+	}
+	model.Fields = append(model.Fields, schema.Field{ID: 128, Name: "one"},
+		schema.Field{ID: 2, Name: "unselected"}, schema.Field{ID: 128, Name: "duplicate"})
+	fields, err = decodeFieldMask(mask, model, nil, 0)
+	if fields != nil || err == nil || err.Error() != "field mask for Record matches duplicate schema field IDs" {
+		t.Fatalf("duplicate selected ID: %#v, %v", fields, err)
+	}
+	bitmap = testutil.Bytes(t)(codec.FieldMaskSet(nil, 9))
+	fields, err = decodeFieldMask(testSelectionMask(bitmap), model, nil, 0)
+	if err != nil || len(fields) != 1 || fields[0].Name != "near" {
+		t.Fatalf("unselected duplicates changed the selection: %#v, %v", fields, err)
+	}
+}
+
+func TestDecodeSingleFieldMaskStillRejectsNoncanonicalBitmap(t *testing.T) {
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{{ID: 1, Name: "first"}}}
+	for _, mask := range [][]byte{{2, 0x01}, {2, 0x01, 0}} {
+		fields, err := decodeFieldMask(mask, model, nil, 0)
+		if fields != nil || err == nil || err.Error() != "invalid field mask for Record" {
+			t.Fatalf("noncanonical single selection %x: %#v, %v", mask, fields, err)
+		}
+	}
+}
+
+func TestDecodeSingleFieldMaskKeepsNestedSelection(t *testing.T) {
+	schemas := schema.New()
+	model := &schema.Model{Name: "Record", Fields: []schema.Field{
+		{ID: 9, Name: "child", Relation: true, TypeName: "Record"},
+		{ID: 1, Name: "first"},
+	}}
+	schemas.RegisterModel(model)
+	bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, 9))
+	mask := testSelectionMask(bitmap, codec.SelectionMaskChild{FieldID: 9, Mask: testSelectionMask([]byte{1})})
+	fields, err := decodeFieldMask(mask, model, schemas, 0)
+	if err != nil || len(fields) != 1 || fields[0].Name != "child" ||
+		len(fields[0].Children) != 1 || fields[0].Children[0].Name != "first" ||
+		fields[0].Children[0].Children != nil {
+		t.Fatalf("nested single selection changed: %#v, %v", fields, err)
 	}
 }
 

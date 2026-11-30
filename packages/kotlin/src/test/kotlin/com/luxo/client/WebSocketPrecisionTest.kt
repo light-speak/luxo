@@ -372,6 +372,7 @@ internal class TestSocket(private val request: Request, private val listener: We
     var sent = 0
     var acceptSend = true
     var closes = 0
+    var cancels = 0
     var lastCloseCode: Int? = null
 
     fun open() = listener.onOpen(this, Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(101).message("upgrade").build())
@@ -386,5 +387,5 @@ internal class TestSocket(private val request: Request, private val listener: We
     override fun send(text: String): Boolean { sent++; onText(text); return acceptSend }
     override fun send(bytes: ByteString): Boolean { sent++; onBinary(bytes); return acceptSend }
     override fun close(code: Int, reason: String?): Boolean { closes++; lastCloseCode = code; return true }
-    override fun cancel() {}
+    override fun cancel() { cancels++ }
 }

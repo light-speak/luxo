@@ -132,7 +132,7 @@ func compileOverlay(root, packagePath string, baseline bool, profile string) (st
 		return codecReaderOverlay(root)
 	case benchlayout.RPCOwnedRequestProfile, benchlayout.RPCDeadlineProfile, benchlayout.RPCNilContextGuardProfile, benchlayout.RPCPreparedFrameProfile, benchlayout.RPCHandlerPanicProfile:
 		return rpcBenchmarkOverlay(root, packagePath, profile)
-	case benchlayout.RPCPoolReturnRejectionProfile, benchlayout.H2TaskDeadlineReplacementProfile:
+	case benchlayout.RPCPoolReturnRejectionProfile, benchlayout.H2TaskDeadlineReplacementProfile, benchlayout.H2ReserveDataProfile:
 		return transportBenchmarkOverlay(root, packagePath, profile)
 	case benchlayout.QueueStreamNameProfile:
 		return pairedBenchmarkOverlay(root, packagePath, profile, queueStreamNameFixture)

@@ -58,6 +58,8 @@ const (
 	H2TransportPackage                 = "pkg/lux/h2transport"
 	H2TaskDeadlineReplacementProfile   = "h2-task-deadline-replacement"
 	H2TaskDeadlineReplacementBenchmark = "BenchmarkTaskDeadlineReplacement"
+	H2ReserveDataProfile               = "h2-reserve-data"
+	H2ReserveDataBenchmark             = "BenchmarkReserveData"
 	QueuePackage                       = "pkg/lux/queue"
 	NATSQueuePackage                   = "pkg/lux/nats/queue"
 	QueueStreamNameProfile             = "queue-stream-name"
@@ -172,8 +174,11 @@ func ProfileForBenchmark(pkg, name string) string {
 	case RPCPackage:
 		return rpcBenchmarkProfile(root)
 	case H2TransportPackage:
-		if root == H2TaskDeadlineReplacementBenchmark {
+		switch root {
+		case H2TaskDeadlineReplacementBenchmark:
 			return H2TaskDeadlineReplacementProfile
+		case H2ReserveDataBenchmark:
+			return H2ReserveDataProfile
 		}
 	case QueuePackage:
 		if root == QueueStreamNameBenchmark {
@@ -339,7 +344,10 @@ func IsolationProfiles(pkg string) []IsolationSpec {
 			{RPCPoolReturnRejectionProfile, "^" + RPCPoolReturnRejectionBenchmark + "$"},
 		}
 	case H2TransportPackage:
-		return []IsolationSpec{{H2TaskDeadlineReplacementProfile, "^" + H2TaskDeadlineReplacementBenchmark + "$"}}
+		return []IsolationSpec{
+			{H2TaskDeadlineReplacementProfile, "^" + H2TaskDeadlineReplacementBenchmark + "$"},
+			{H2ReserveDataProfile, "^" + H2ReserveDataBenchmark + "$"},
+		}
 	case QueuePackage:
 		return []IsolationSpec{{QueueStreamNameProfile, "^" + QueueStreamNameBenchmark + "$"}}
 	case APIPackage:

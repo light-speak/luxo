@@ -12,6 +12,8 @@ func TestOriginPolicyNormalization(t *testing.T) {
 		{"https://app.example", "HTTPS://APP.EXAMPLE:0443"},
 		{"http://app.example:80", "http://app.example"},
 		{"https://[2001:db8::1]", "https://[2001:0db8:0:0:0:0:0:1]:443"},
+		{"https://[::ffff:192.0.2.1]", "https://[0:0:0:0:0:ffff:c000:201]:443"},
+		{"https://192.0.2.1", "https://192.0.2.1:443"},
 		{"https://xn--bcher-kva.example", "https://bücher.example"},
 		{" https://first.example, https://second.example:8443 ", "https://second.example:8443"},
 		{"https://app.example:0", "https://app.example:000"},

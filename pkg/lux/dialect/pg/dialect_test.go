@@ -58,6 +58,24 @@ func TestArrayColumnTypes(t *testing.T) {
 	}
 }
 
+func TestDecimalArrayColumnType(t *testing.T) {
+	for _, sample := range []struct {
+		precision, scale int
+		want             string
+	}{
+		{0, 0, "DECIMAL[]"},
+		{10, 0, "DECIMAL(10)[]"},
+		{10, 2, "DECIMAL(10,2)[]"},
+		{1000, -1000, "DECIMAL(1000,-1000)[]"},
+		{1000, 1000, "DECIMAL(1000,1000)[]"},
+	} {
+		got := d().DecimalArrayColumnType(sample.precision, sample.scale)
+		if got != sample.want {
+			t.Errorf("DecimalArrayColumnType(%d, %d) = %q, want %q", sample.precision, sample.scale, got, sample.want)
+		}
+	}
+}
+
 // ===== ColumnType — serial =====
 
 func TestColumnTypeSerial(t *testing.T) {
@@ -373,6 +391,16 @@ func TestAlterColumnTypeDecimal(t *testing.T) {
 	got := d().AlterColumnType("products", "price", "DECIMAL(10,2)")
 	if !strings.Contains(got, "USING \"price\"::DECIMAL") {
 		t.Errorf("DECIMAL should have USING clause: %q", got)
+	}
+}
+
+func TestAlterColumnTypeDecimalArray(t *testing.T) {
+	for _, columnType := range []string{"DECIMAL[]", "DECIMAL(10,2)[]"} {
+		got := d().AlterColumnType("products", "amounts", columnType)
+		want := "ALTER TABLE \"products\" ALTER COLUMN \"amounts\" TYPE " + columnType + " USING \"amounts\"::" + columnType + ";\n"
+		if got != want {
+			t.Errorf("alter type = %q, want %q", got, want)
+		}
 	}
 }
 

@@ -141,6 +141,46 @@ func TestCORSOriginListsAndRejections(t *testing.T) {
 	}
 }
 
+func TestCORSOriginPolicyCanonicalAndIDNA(t *testing.T) {
+	t.Setenv("CORS_ORIGIN", "https://app.example, https://xn--bcher-kva.example")
+	server := httptest.NewServer(testCORSMiddleware(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})))
+	defer server.Close()
+	client := server.Client()
+
+	for _, test := range []struct {
+		origin string
+		status int
+	}{
+		{"https://app.example", http.StatusAccepted},
+		{"https://APP.example:443", http.StatusAccepted},
+		{"https://bücher.example", http.StatusAccepted},
+		{"https://other.example", http.StatusForbidden},
+	} {
+		t.Run(test.origin, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Origin", test.origin)
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+
+			var wantOrigin string
+			if test.status == http.StatusAccepted {
+				wantOrigin = test.origin
+			}
+			if got := response.Header.Get("Access-Control-Allow-Origin"); response.StatusCode != test.status || got != wantOrigin {
+				t.Fatalf("status and CORS origin = (%d, %q), want (%d, %q)", response.StatusCode, got, test.status, wantOrigin)
+			}
+		})
+	}
+}
+
 func TestInvalidOriginStopsGatewayStartup(t *testing.T) {
 	for _, configured := range []string{"https://app.example/path", "*,bad", "null,", "https://app.example:65536"} {
 		t.Setenv("CORS_ORIGIN", configured)

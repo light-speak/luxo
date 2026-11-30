@@ -443,9 +443,14 @@ func DecodeDebugTrace(data []byte) (DebugTraceSnapshot, error) {
 		return DebugTraceSnapshot{}, fmt.Errorf("invalid debug trace envelope")
 	}
 	version := data[0]
-	dec := codec.NewDecoder(data[1:])
+	if err := validateDebugTraceByteBudget(version, len(data)); err != nil {
+		return DebugTraceSnapshot{}, err
+	}
+	payload := data[1:]
+	dec := codec.NewDecoder(payload)
 	var snapshot DebugTraceSnapshot
-	var spanData [][]byte
+	var spanData []byte
+	var spanCount int
 	for dec.NextField() {
 		switch dec.FieldID() {
 		case 1:
@@ -453,7 +458,7 @@ func DecodeDebugTrace(data []byte) (DebugTraceSnapshot, error) {
 		case 2:
 			snapshot.Duration = time.Duration(dec.ReadInt())
 		case 3:
-			spanData = dec.ReadBytesArray()
+			spanData, spanCount = readDebugSpanList(dec, payload)
 		case 4:
 			snapshot.Truncated = dec.ReadBool()
 		case 5:
@@ -471,19 +476,57 @@ func DecodeDebugTrace(data []byte) (DebugTraceSnapshot, error) {
 	if (snapshot.TraceID == "" && !snapshot.EncodingFailed) || snapshot.Duration < 0 {
 		return DebugTraceSnapshot{}, fmt.Errorf("invalid debug trace metadata")
 	}
-	snapshot.Spans = make([]DebugSpan, len(spanData))
-	for i := range spanData {
-		span, err := decodeDebugSpan(spanData[i])
-		if err != nil {
-			return DebugTraceSnapshot{}, err
-		}
-		snapshot.Spans[i] = span
-		if version == 1 {
-			snapshot.Spans[i].ID = uint32(i + 1)
-			snapshot.Spans[i].FieldPath = snapshot.Spans[i].Field
+	spans, err := decodeDebugSpans(spanData, spanCount, version)
+	if err != nil {
+		return DebugTraceSnapshot{}, err
+	}
+	snapshot.Spans = spans
+	return snapshot, nil
+}
+
+var errDebugTraceByteBudget = errors.New("debug trace exceeds maximum encoded size")
+
+func validateDebugTraceByteBudget(version byte, size int) error {
+	// Only the current encoder imposed a byte ceiling on public trace snapshots.
+	if version == debugTraceVersion && size > MaxDebugResponseTraceBytes {
+		return errDebugTraceByteBudget
+	}
+	return nil
+}
+
+// Validate the outer framing and retain a borrowed window for the final span list.
+// Legacy duplicate fields keep their last-value semantics.
+func readDebugSpanList(dec *codec.Decoder, payload []byte) ([]byte, int) {
+	count := dec.ReadArrayLength()
+	if !dec.CheckElementBytes(count, 1) {
+		return nil, 0
+	}
+	start := dec.Offset()
+	for range count {
+		_ = dec.ReadBytes()
+		if dec.Err() != nil {
+			return nil, 0
 		}
 	}
-	return snapshot, nil
+	return payload[start:dec.Offset()], count
+}
+
+func decodeDebugSpans(data []byte, count int, version byte) ([]DebugSpan, error) {
+	dec := codec.NewDecoder(data)
+	// Public snapshots may exceed the session limit. Grow only for decoded spans.
+	spans := make([]DebugSpan, 0, min(count, maxDebugTraceSpans))
+	for i := range count {
+		span, err := decodeDebugSpan(dec.ReadBytes())
+		if err != nil {
+			return nil, err
+		}
+		if version == 1 {
+			span.ID = uint32(i + 1)
+			span.FieldPath = span.Field
+		}
+		spans = append(spans, span)
+	}
+	return spans, nil
 }
 
 func decodeDebugSpan(data []byte) (DebugSpan, error) {
@@ -590,11 +633,59 @@ func EncodeDebugTraceHeader(snapshot DebugTraceSnapshot) (string, error) {
 
 // DecodeDebugTraceHeader decodes a trace response header.
 func DecodeDebugTraceHeader(value string) (DebugTraceSnapshot, error) {
-	data, err := base64.RawURLEncoding.DecodeString(value)
+	data, err := decodeDebugTraceHeaderBytes(value)
 	if err != nil {
 		return DebugTraceSnapshot{}, fmt.Errorf("decode debug trace header: %w", err)
 	}
 	return DecodeDebugTrace(data)
+}
+
+func decodeDebugTraceHeaderBytes(value string) ([]byte, error) {
+	encoding := base64.RawURLEncoding
+	limit := encoding.EncodedLen(MaxDebugResponseTraceBytes)
+	if len(value) <= limit {
+		return encoding.DecodeString(value)
+	}
+	// Decode the first quantum without allocating for the untrusted header.
+	var prefix [4]byte
+	var length, offset int
+	for offset < len(value) && length < len(prefix) {
+		b := value[offset]
+		offset++
+		if b != '\r' && b != '\n' {
+			prefix[length] = b
+			length++
+		}
+	}
+	if length == 0 {
+		return nil, nil
+	}
+	var version [3]byte
+	if _, err := encoding.Decode(version[:], prefix[:length]); err != nil {
+		return nil, err
+	}
+	if version[0] < 1 || version[0] > debugTraceVersion {
+		return nil, fmt.Errorf("invalid debug trace envelope")
+	}
+	if version[0] < debugTraceVersion {
+		return encoding.DecodeString(value)
+	}
+	// CR and LF do not contribute to the decoded size. Stop counting once the
+	// current version's budget is exceeded, before allocating the result.
+	for i := offset; i < len(value); i++ {
+		if value[i] != '\r' && value[i] != '\n' {
+			length++
+			if length > limit {
+				return nil, errDebugTraceByteBudget
+			}
+		}
+	}
+	data := make([]byte, encoding.DecodedLen(length))
+	n, err := encoding.Decode(data, []byte(value))
+	if err != nil {
+		return nil, err
+	}
+	return data[:n], nil
 }
 
 // EncodeDebugResponseEnvelope carries an unmodified response body and its

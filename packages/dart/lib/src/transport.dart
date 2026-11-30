@@ -903,6 +903,17 @@ final class _PendingCall {
   _PendingCall(this.mode, this.response);
 }
 
+final class _SocketAttempt {
+  final ready = Completer<LuxoSocket>();
+  final cancelled = Completer<Never>();
+
+  void retire(LuxoError reason) {
+    if (ready.isCompleted) return;
+    cancelled.completeError(reason);
+    ready.completeError(reason);
+  }
+}
+
 class _Subscription<T> {
   final JSONResponseSchema? response;
   final T Function(Object?) decoder;
@@ -972,7 +983,7 @@ class WsTransport implements Transport {
   final _pending = <Object, _PendingCall>{};
   late final _jsonResponses = JSONSocketDecoder(_responseSchemaFor);
   var _subscriptions = <Object, _Subscription<Object?>>{};
-  Completer<void>? _connecting;
+  _SocketAttempt? _connecting;
 
   // Reconnection state
   final bool _autoReconnect;
@@ -1002,30 +1013,41 @@ class WsTransport implements Transport {
   void setMode(TransportMode mode) => _mode = mode;
   @override
   void setToken(String token) {
+    final changed = _token != token;
     _credentialRevision++;
     _token = token;
     _authError = null;
     final abort = _refreshAbort;
     if (abort != null && !abort.isCompleted) abort.complete();
+    if (!changed) return;
+    const reason = LuxoError(
+      'CancelledError',
+      0,
+      'WebSocket credentials changed',
+    );
+    _retireSocketAttempt(reason);
+    final ws = _ws;
+    if (ws != null) _disconnected(ws, reason);
   }
 
-  Future<void> _connect() {
+  Future<LuxoSocket> _connect() {
     if (_closed)
       return Future.error(LuxoError('NetworkError', 0, 'WebSocket closed'));
     final refresh = _refreshing;
     if (refresh != null) return _connectAfterRefresh(refresh);
     final failure = _authError;
     if (failure != null) return Future.error(failure);
-    if (_ws != null) return Future.value();
+    final ws = _ws;
+    if (ws != null) return Future.value(ws);
     final pending = _connecting;
-    if (pending != null) return pending.future;
-    final ready = Completer<void>();
-    _connecting = ready;
-    unawaited(_open(ready));
-    return ready.future;
+    if (pending != null) return pending.ready.future;
+    final attempt = _SocketAttempt();
+    _connecting = attempt;
+    unawaited(_open(attempt));
+    return attempt.ready.future;
   }
 
-  Future<void> _connectAfterRefresh(Future<void> refresh) async {
+  Future<LuxoSocket> _connectAfterRefresh(Future<void> refresh) async {
     await refresh;
     return _connect();
   }
@@ -1080,20 +1102,30 @@ class WsTransport implements Transport {
     return null;
   }
 
-  Future<void> _open(Completer<void> ready) async {
+  String _connectionURL() {
+    final token = _token;
+    if (token == null) return endpoint;
+    final url = Uri.parse(endpoint);
+    final query = <String, Object>{...url.queryParametersAll};
+    if (token.isEmpty) {
+      query.remove('token');
+    } else {
+      query['token'] = token;
+    }
+    return url.replace(queryParameters: query).toString();
+  }
+
+  Future<void> _open(_SocketAttempt attempt) async {
     LuxoSocket? connected;
+    final ready = attempt.ready;
     try {
-      final uri = Uri.parse(endpoint);
-      final url = _token == null
-          ? endpoint
-          : uri
-                .replace(
-                  queryParameters: {...uri.queryParameters, 'token': _token!},
-                )
-                .toString();
-      final ws = await connectSocket(url, timeout: timeout);
+      final ws = await connectSocket(
+        _connectionURL(),
+        timeout: timeout,
+        cancelled: attempt.cancelled.future,
+      );
       connected = ws;
-      if (_closed) {
+      if (!identical(_connecting, attempt)) {
         throw LuxoError('NetworkError', 0, 'WebSocket closed');
       }
       _ws = ws;
@@ -1102,7 +1134,7 @@ class WsTransport implements Transport {
       _reconnectTimer = null;
       _reconnectAttempts = 0; // Reset backoff on successful connect
       _listenWs(ws);
-      ready.complete();
+      ready.complete(ws);
     } catch (e) {
       if (connected != null) {
         if (identical(_ws, connected)) _ws = null;
@@ -1120,7 +1152,7 @@ class WsTransport implements Transport {
         );
       }
     } finally {
-      if (identical(_connecting, ready)) _connecting = null;
+      if (identical(_connecting, attempt)) _connecting = null;
     }
   }
 
@@ -1206,8 +1238,8 @@ class WsTransport implements Transport {
     final mode = _mode;
     final meta = _schema[api];
     final requests = _jsonRequests;
-    await _connect();
-    final ws = _requireSocket();
+    final ws = await _connect();
+    _checkActiveSocket(ws);
     final id = _requestIDs.next();
     final pending = _PendingCall(mode, meta?.response);
     final completer = pending.completer;
@@ -1524,8 +1556,8 @@ class WsTransport implements Transport {
     final mode = _mode;
     final meta = _schema[api];
     final requests = _jsonRequests;
-    await _connect();
-    final ws = _requireSocket();
+    final ws = await _connect();
+    _checkActiveSocket(ws);
     final id = _requestIDs.next();
     final acknowledgement = Completer<void Function()>();
     final subscription = _Subscription<T>(
@@ -1659,8 +1691,11 @@ class WsTransport implements Transport {
     }
   }
 
-  LuxoSocket _requireSocket() =>
-      _ws ?? (throw LuxoError('NetworkError', 0, 'WebSocket closed'));
+  void _checkActiveSocket(LuxoSocket socket) {
+    if (!identical(_ws, socket)) {
+      throw LuxoError('NetworkError', 0, 'WebSocket closed');
+    }
+  }
 
   void _sendSubscription(
     LuxoSocket ws,
@@ -1699,13 +1734,16 @@ class WsTransport implements Transport {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     final error = LuxoError('NetworkError', 0, 'WebSocket closed');
-    final connecting = _connecting;
-    _connecting = null;
-    if (connecting != null && !connecting.isCompleted)
-      connecting.completeError(error);
+    _retireSocketAttempt(error);
     _retirePending(error);
     final ws = _ws;
     _ws = null;
     if (ws != null) unawaited(ws.close());
+  }
+
+  void _retireSocketAttempt(LuxoError reason) {
+    final connecting = _connecting;
+    _connecting = null;
+    connecting?.retire(reason);
   }
 }

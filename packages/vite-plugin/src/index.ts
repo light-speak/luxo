@@ -1,4 +1,4 @@
-import type { HmrContext, ModuleNode, Plugin, ViteDevServer } from 'vite'
+import type { HmrContext, ModuleNode, Plugin, Rollup, ViteDevServer } from 'vite'
 import { hash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
@@ -29,9 +29,20 @@ export async function generateSDK(options: LuxoPluginOptions = {}, projectRoot =
 /** Luxo Vite plugin — compile-time field tracking + type generation */
 export function luxo(options: LuxoPluginOptions = {}): Plugin {
   const build = new PluginBuild(options)
-  return {
+  const plugin: Plugin = {
     name: 'luxo', enforce: 'pre',
-    configResolved: config => build.configure(config.root),
+    configResolved(config) {
+      const cachedWatch = config.command === 'build' && Boolean(config.build.watch) &&
+        !('rolldownOptions' in config.build) && !('rolldownVersion' in (this?.meta ?? {}))
+      build.configure(config.root, cachedWatch)
+      if (cachedWatch && build.schemaFile) {
+        // Rollup can start a build before its transform watcher invalidates the module cache.
+        plugin.shouldTransformCachedModule = ({ meta }) =>
+          build.schemaChangedSince(meta.luxoLocalSchemaRevision) ? true : null
+      } else {
+        delete plugin.shouldTransformCachedModule
+      }
+    },
     configureServer: server => build.serve(server),
     buildStart() {
       if (build.schemaFile) this.addWatchFile(build.schemaFile)
@@ -49,6 +60,7 @@ export function luxo(options: LuxoPluginOptions = {}): Plugin {
     buildEnd: error => error ? build.close() : undefined,
     closeBundle: () => build.close(),
   }
+  return plugin
 }
 
 class PluginBuild {
@@ -65,6 +77,7 @@ class PluginBuild {
   private readonly pendingWrites = new Map<string, string>()
   private stopWatchingDeletedSchema?: () => void
   private activeLocal = false
+  private watchBuild = false
   schemaFile?: string
 
   constructor(private readonly options: LuxoPluginOptions) {
@@ -72,13 +85,14 @@ class PluginBuild {
     this.schemaFile = localSchemaFile(options, this.root)
   }
 
-  configure(root: string): void {
+  configure(root: string, watchBuild: boolean): void {
     if (root !== this.root) {
       this.generatedLocal = undefined
       this.generatedFiles.clear()
       this.pendingWrites.clear()
     }
     this.root = root
+    this.watchBuild = watchBuild
     this.generatedDir = resolve(root, this.options.outDir || 'src/luxo')
     this.schemaFile = localSchemaFile(this.options, root)
   }
@@ -101,7 +115,16 @@ class PluginBuild {
     })
   }
 
-  async transform(code: string, id: string, sourceID: string, watchSchema?: () => void): Promise<ReturnType<typeof renderMappedSource> | null> {
+  schemaChangedSince(previous: unknown): boolean {
+    return this.watchBuild && previous !== undefined && previous !== this.localSchemaRevision()
+  }
+
+  private localSchemaRevision(): string | null {
+    const schema = this.generatedLocal
+    return schema ? (schema.revision ??= hash('sha256', schema.bytes)) : null
+  }
+
+  async transform(code: string, id: string, sourceID: string, watchSchema?: () => void): Promise<Rollup.TransformResult> {
     if (isInsideDirectory(sourceID, this.generatedDir)) {
       if (!this.server) watchSchema?.()
       return null
@@ -109,15 +132,21 @@ class PluginBuild {
     if (!this.schema || !this.identity) return null
     // Analyze field access and inject $select.
     const current = this.identity
+    let watchedSchema = false
     const edits = await analyzeVerifiedEdits(code, id, this.schema, calls => {
       this.callers.add(sourceID)
       return current.identify(sourceID, code, calls)
     }, watchSchema && (() => {
       if (this.server) this.sources.add(sourceID)
-      else watchSchema()
+      else {
+        watchSchema()
+        watchedSchema = this.watchBuild
+      }
     }))
     if (this.identity !== current) throw new Error(`[luxo] Schema changed during selection analysis: ${id}`)
-    return edits ? renderMappedSource(code, sourceID, edits) : null
+    const transformed = edits ? renderMappedSource(code, sourceID, edits) : null
+    if (!watchedSchema) return transformed
+    return { ...transformed, meta: { luxoLocalSchemaRevision: this.localSchemaRevision() } }
   }
 
   async invalidate(file: string, event: 'create' | 'update' | 'delete'): Promise<void> {
@@ -320,6 +349,7 @@ function isInsideDirectory(file: string, directory: string): boolean {
 interface LocalSchema {
   schema: LuxoSchema
   bytes: Buffer
+  revision?: string
 }
 
 interface LoadedSchema {

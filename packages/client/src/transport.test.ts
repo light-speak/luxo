@@ -4346,6 +4346,94 @@ describe('WsTransport access token renewal', () => {
     socket.onclose?.({ code: 4001 })
   }
 
+  it.each(['json', 'binary'] as const)('rotates a connected %s socket after setToken', async mode => {
+    const transport = new WsTransport('ws://localhost/luvia?region=local', { mode, token: 'initial' })
+    const onError = vi.fn()
+    transport.setSchema({ live: { id: 71 } })
+    try {
+      const pending = transport.call('live').catch((error: unknown) => error)
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await vi.advanceTimersByTimeAsync(0)
+      const subscription = transport.subscribe('live', {}, value => value, () => {}, { onError })
+      await vi.advanceTimersByTimeAsync(0)
+      old.message(mode === 'json' ? '{"$sub":2,"ok":true}' : sequenceFrame(0x13, 2n, []).buffer)
+      const stop = await subscription
+      transport.setToken('initial')
+      expect(old.readyState).toBe(FakeWebSocket.OPEN)
+      expect(onError).not.toHaveBeenCalled()
+      transport.setToken('updated')
+      expect(old.readyState).toBe(3)
+      expect(await pending).toMatchObject({ error: 'CancelledError' })
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'CancelledError' }))
+      const next = transport.call('live').catch((error: unknown) => error)
+      const replacement = FakeWebSocket.instances[1]
+      expect(replacement.url).toBe('ws://localhost/luvia?region=local&token=updated')
+      replacement.open()
+      await vi.advanceTimersByTimeAsync(0)
+      stop()
+      expect(replacement.sent).toHaveLength(1)
+      replacement.message(mode === 'json' ? '{"$id":3,"data":42}' : sequenceFrame(0x02, 3n, [84]).buffer)
+      await expect(next).resolves.toEqual(mode === 'json' ? 42 : new Uint8Array([84]))
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { transport.close() }
+  })
+
+  it('clears an endpoint credential while a connection is pending', async () => {
+    const transport = new WsTransport('ws://localhost/luvia?token=initial&region=local')
+    try {
+      const pending = transport.call('live').catch((error: unknown) => error)
+      const old = FakeWebSocket.instances[0]
+      transport.setToken(null)
+      expect(old.readyState).toBe(3)
+      expect(await pending).toMatchObject({ error: 'CancelledError' })
+      const next = transport.call('live').catch((error: unknown) => error)
+      const replacement = FakeWebSocket.instances[1]
+      expect(replacement.url).toBe('ws://localhost/luvia?region=local')
+      old.open()
+      replacement.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(old.sent).toHaveLength(0)
+      replacement.message('{"$id":1,"data":42}')
+      await expect(next).resolves.toBe(42)
+    } finally { transport.close() }
+  })
+
+  it('keeps a call bound to the socket that completed its connection wait', async () => {
+    const transport = new WsTransport('ws://localhost/luvia', { token: 'initial' })
+    try {
+      const pending = transport.call('live').catch((error: unknown) => error)
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      transport.setToken('updated')
+      const next = transport.call('live').catch((error: unknown) => error)
+      const replacement = FakeWebSocket.instances[1]
+      expect(replacement).toBeDefined()
+      replacement.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(old.sent).toHaveLength(0)
+      expect(replacement.sent).toHaveLength(1)
+      expect(await pending).toMatchObject({ error: 'NetworkError' })
+      replacement.message('{"$id":2,"data":42}')
+      await expect(next).resolves.toBe(42)
+    } finally { transport.close() }
+  })
+
+  it('publishes exactly one credential from the explicit option', async () => {
+    const transport = new WsTransport('ws://localhost/luvia?token=initial&region=local&token=second', { token: 'updated' })
+    try {
+      const pending = transport.call('live').catch((error: unknown) => error)
+      const socket = FakeWebSocket.instances[0]
+      const url = new URL(socket.url)
+      expect(url.searchParams.getAll('token')).toEqual(['updated'])
+      expect(url.searchParams.get('region')).toBe('local')
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      socket.message('{"$id":1,"data":42}')
+      await expect(pending).resolves.toBe(42)
+    } finally { transport.close() }
+  })
+
   it.each(['close', 'clear-token'] as const)('honors %s before the deferred renewal callback starts', async action => {
     const onTokenExpired = vi.fn(async () => 'stale')
     const transport = new WsTransport('ws://localhost/api?existing=1', { token: 'old', onTokenExpired })
