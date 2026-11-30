@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 'df04239d0cf234fd9d0067ca141bfad056315b33'
+          ref: '6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d'
           path: .tmp/dart-snapshot-combined-native-base
           persist-credentials: false
       - uses: dart-lang/setup-dart@v1

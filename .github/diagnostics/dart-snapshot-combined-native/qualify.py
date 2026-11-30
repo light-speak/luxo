@@ -149,27 +149,27 @@ def bind_posix_descriptor(checkout, runtime, git, env, manifest, windows_tree):
     return tree
 
 
-def bind_posix_close_scratch(checkout, runtime, git, env, manifest, c2_tree):
-    scratch = manifest["posixCloseScratch"]
-    require(c2_tree == scratch["baseRoot"] and execute(
+def bind_posix_held_fd(checkout, runtime, git, env, manifest, c2_tree):
+    held_fd = manifest["posixHeldFd"]
+    require(c2_tree == held_fd["baseRoot"] and execute(
         git + ["rev-parse", c2_tree + ":packages/dart"], checkout, env,
-    ) == scratch["baseDartTree"], "wrong C2 scratch input tree")
-    for path, binding in scratch["sourceBytes"].items():
+    ) == held_fd["baseDartTree"], "wrong C2 held-descriptor input tree")
+    for path, binding in held_fd["sourceBytes"].items():
         require(digest((checkout / path).read_bytes()) == binding["before"], f"changed C2 source: {path}")
-    encoded = (INPUTS / "posix-close-scratch.patch.b64").read_bytes()
-    require(digest(encoded) == scratch["patchTransportSHA256"], "encoded scratch overlay changed")
+    encoded = (INPUTS / "posix-held-fd.patch.b64").read_bytes()
+    require(digest(encoded) == held_fd["patchTransportSHA256"], "encoded held-descriptor overlay changed")
     overlay = b64decode(b"".join(encoded.split()), validate=True)
-    require(digest(overlay) == scratch["patchSHA256"], "scratch overlay changed")
-    patch = runtime / "posix-close-scratch.patch"
+    require(digest(overlay) == held_fd["patchSHA256"], "held-descriptor overlay changed")
+    patch = runtime / "posix-held-fd.patch"
     with patch.open("xb") as transport:
         transport.write(overlay)
     execute(git + ["apply", "--check", "--index", str(patch)], checkout, env)
     execute(git + ["apply", "--index", str(patch)], checkout, env)
     tree = execute(git + ["write-tree"], checkout, env)
     require(execute(git + ["diff", "--no-renames", "--name-only", c2_tree, tree], checkout, env).splitlines()
-            == scratch["paths"], "scratch overlay left the reviewed source scope")
-    for path, binding in scratch["sourceBytes"].items():
-        require(digest((checkout / path).read_bytes()) == binding["candidate"], f"changed C3 source: {path}")
+            == held_fd["paths"], "held-descriptor overlay left the reviewed source scope")
+    for path, binding in held_fd["sourceBytes"].items():
+        require(digest((checkout / path).read_bytes()) == binding["candidate"], f"changed C6 source: {path}")
     return tree
 
 
@@ -209,7 +209,7 @@ def bind_checkout(checkout, runtime, git, env, manifest):
             == manifest["sourcePaths"], "overlay left the pinned source scope")
     windows_tree = execute(git + ["write-tree"], checkout, env)
     c2_tree = bind_posix_descriptor(checkout, runtime, git, env, manifest, windows_tree)
-    tree = bind_posix_close_scratch(checkout, runtime, git, env, manifest, c2_tree)
+    tree = bind_posix_held_fd(checkout, runtime, git, env, manifest, c2_tree)
     require(tree == manifest["candidateIndex"], "unexpected candidate index")
     require(execute(git + ["rev-parse", tree + ":packages/dart"], checkout, env) == manifest["dartTree"],
             "unexpected candidate Dart tree")
@@ -285,8 +285,9 @@ def main():
         "priorNativeRelease": manifest["priorNativeRelease"], "priorHardLink": manifest["priorHardLink"],
         "priorNativeH": manifest["priorNativeH"],
         "sourcePosixDescriptor": manifest["posixDescriptor"],
-        "sourcePosixCloseScratch": manifest["posixCloseScratch"],
+        "sourcePosixHeldFd": manifest["posixHeldFd"],
         "priorWindowsFixedNative": manifest["priorWindowsFixedNative"], "priorC2Native": manifest["priorC2Native"],
+        "priorC3Native": manifest["priorC3Native"],
         "temporaryCacheRemoved": True,
     }
     (evidence / "receipt.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

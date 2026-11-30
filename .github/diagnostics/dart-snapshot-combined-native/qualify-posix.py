@@ -139,10 +139,10 @@ def descriptor_adoption(package, report, descriptor):
                          descriptor["adoptionPositions"])
 
 
-def scratch_adoption(package, report, scratch):
+def held_fd_adoption(package, report, held_fd):
     require_checkout_package(package)
-    return {path: physical_hits(package, report, path, scratch["sourceBytes"][path]["candidate"], points)
-            for path, points in scratch["physicalPositions"].items()}
+    return {path: physical_hits(package, report, path, held_fd["sourceBytes"][path]["candidate"], points)
+            for path, points in held_fd["physicalPositions"].items()}
 
 
 def main():
@@ -179,15 +179,15 @@ def main():
         require(tests["namesSHA256"] == scope["namesSHA256"], "test names differ from the source manifest")
         descriptor = manifest["posixDescriptor"]
         adoption = {"release": descriptor_adoption(package, release_raw, descriptor)}
-        scratch = manifest["posixCloseScratch"]
-        scratch_hits = {"release": scratch_adoption(package, release_raw, scratch)}
+        held_fd = manifest["posixHeldFd"]
+        held_fd_hits = {"release": held_fd_adoption(package, release_raw, held_fd)}
         if system == "Darwin":
             repeat = descriptor["darwinRepeatedClose"]
             require(repeat["name"] in scope["names"] and digest((package / TEST_FILE).read_bytes()) == repeat["sourceSHA256"],
                     "wrong Darwin repeated-close fixture")
             repeated, repeated_raw = native_tests(dart, package, env, evidence, "posix-repeated-close", [repeat["name"]])
             adoption["darwinRepeatedClose"] = repeated | descriptor_adoption(package, repeated_raw, descriptor)
-            scratch_hits["darwinRepeatedClose"] = scratch_adoption(package, repeated_raw, scratch)
+            held_fd_hits["darwinRepeatedClose"] = held_fd_adoption(package, repeated_raw, held_fd)
         split = split_device(dart, package, env, evidence, scope) if system == "Linux" else None
         source_bytes(checkout, manifest)
         require(execute(git + ["write-tree"], checkout, env) == index
@@ -209,8 +209,8 @@ def main():
               "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "diagnostic": os.environ["GITHUB_SHA"],
               "manifestSHA256": digest((INPUTS / "manifest.json").read_bytes()), "posix": tests,
               "splitDevice": split, "posixDescriptorAdoption": adoption,
-              "posixCloseScratchAdoption": scratch_hits, "priorC2Native": manifest["priorC2Native"],
-              "priorWindowsFixedNative": manifest["priorWindowsFixedNative"],
+              "posixHeldFdAdoption": held_fd_hits, "priorC2Native": manifest["priorC2Native"],
+              "priorWindowsFixedNative": manifest["priorWindowsFixedNative"], "priorC3Native": manifest["priorC3Native"],
               "skipped": 0, "temporaryCacheRemoved": not runtime.exists() and not dart_tool.exists()}
     require(result["temporaryCacheRemoved"], "native cache cleanup failed")
     (evidence / "receipt.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
