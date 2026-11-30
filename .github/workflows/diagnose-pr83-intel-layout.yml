@@ -1,0 +1,101 @@
+name: Diagnose PR 83 API timing on Intel 6975P-C
+
+on:
+  push:
+    branches: [diagnostics/pr83-intel-layout]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-intel-layout'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3]
+    env:
+      SLOT: ${{ matrix.slot }}
+      GOTOOLCHAIN: local
+      GOAMD64: v1
+      GOEXPERIMENT: ''
+      CGO_ENABLED: '1'
+      GOFLAGS: ''
+      GOWORK: 'off'
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0bbbe20156af2fccc04f41e0b7401c06446bacc5
+          path: .tmp/pr83-remaining-engine
+          sparse-checkout: scripts/diagnose-pr83-query-first
+          persist-credentials: false
+      - name: Match the original Intel 6975P-C
+        id: route
+        run: python3 -I -B scripts/diagnose-pr83-intel-layout/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr83-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - if: steps.route.outputs.matched == 'true'
+        name: Interleave stock and isolated aligned API samples
+        timeout-minutes: 26
+        run: python3 -I -B scripts/diagnose-pr83-intel-layout/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr83-intel-layout-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/pr83-intel-layout-native/
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pr83-intel-layout' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 0bbbe20156af2fccc04f41e0b7401c06446bacc5
+          path: .tmp/pr83-remaining-engine
+          sparse-checkout: scripts/diagnose-pr83-query-first
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5376367706e217b18a676dfe932004a0f5419a04
+          path: .tmp/pr83-native-harness
+          sparse-checkout: scripts/diagnose-pr83-amd
+          persist-credentials: false
+      - name: Verify stock gates and report isolated linker evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-pr83-intel-layout/run.py --summarize
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pr83-intel-layout-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pr83-intel-layout-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+          include-hidden-files: true
