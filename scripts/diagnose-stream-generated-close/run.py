@@ -11,11 +11,11 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BRANCH = "stream-generated-close-c7-4a34073"
+BRANCH = "stream-generated-close-c8-4a34073"
 WORKFLOW = f".github/workflows/diagnose-{BRANCH}.yml"
-PARENT = "1610365ba4f747bd9574d94bf1bd7f45e516fc94"
+PARENT = "9d3d18ae83535834ffdc5fda4920fe8b1a9fe1cf"
 MAIN = "4a34073c82bb71356187556a7830570c8da20a0a"
-MANIFEST_SHA = "4a8adf7a3f426e37131c12f0d634cdd08408c4d9d33117af9c099bb911ab8466"
+MANIFEST_SHA = "c5c50f3c0ff82d16afd7927344cd1a4a30fe5e6bca0a568caa75cbc58443eb01"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -23,6 +23,7 @@ GENERATOR = "generate_proxy_test.go"
 NETWORK = "network_sample.py"
 C6_PATCH = "c6-on-latest-main.patch.gz"
 C7_PATCH = "c7-after-c6.patch.gz"
+C8_PATCH = "c8-after-c7.patch.gz"
 
 
 def require(condition, message):
@@ -41,7 +42,7 @@ def fixture(manifest, name):
 
 
 def gateway_fixture(gateway, binding):
-    if binding["product"] in {"C6", "C7"}:
+    if binding["product"] in {"C7", "C8"}:
         old = (b'f.gateway.HandleStreamForwarded("watch", func(ctx context.Context, req *api.Request, '
                b'identity any) (api.PreparedStreamSource, error) {')
         new = (b'f.gateway.HandleRPCStreamForwarded("watch", func(ctx context.Context, req *api.Request, '
@@ -93,30 +94,30 @@ def generate_proxy(go, source, dest, role, generator, proxy):
 
 
 def controller(comparison):
-    base_products = {"AC7": "A", "C6C7": "C6"}
-    require(comparison in base_products, "unknown C7 comparison")
+    base_products = {"AC8": "A", "C7C8": "C7"}
+    require(comparison in base_products, "unknown C8 comparison")
     base_product = base_products[comparison]
-    name = "stream-generated-close-c7-" + comparison.lower()
+    name = "stream-generated-close-c8-" + comparison.lower()
     borrowed = ROOT / STREAM_WRAPPER
     wrapper = borrowed.read_bytes()
     previous = subprocess.check_output(["git", "--no-replace-objects", "show", f"{PARENT}:{STREAM_WRAPPER}"], cwd=ROOT)
     require(wrapper == previous and digest(wrapper) == STREAM_WRAPPER_SHA, "wrong source-bound stream driver")
     stream = runpy.run_path(str(borrowed))["stream_driver"].__globals__
-    stream.update(HERE=HERE, ROOT=ROOT, NAME=name, BASE=MAIN, MANIFEST_SHA=MANIFEST_SHA, PATCH=C7_PATCH)
+    stream.update(HERE=HERE, ROOT=ROOT, NAME=name, BASE=MAIN, MANIFEST_SHA=MANIFEST_SHA, PATCH=C8_PATCH)
     manifest = stream["load_manifest"]()
     require(set(manifest["diagnosticFixtures"]) == {GATEWAY, GENERATOR}, "wrong diagnostic fixture inventory")
     gateway, generator = (fixture(manifest, name) for name in (GATEWAY, GENERATOR))
-    source, previous, product = (
-        manifest[key] for key in ("base", "candidatePrevious", "candidate")
+    source, c6, c7, product = (
+        manifest[key] for key in ("base", "candidatePrevious", "candidateIntermediate", "candidate")
     )
     recipe = manifest["comparisons"][comparison]
     bindings = recipe["roles"]
-    base_tree = source["tree"] if base_product == "A" else previous["tree"]
+    base_tree = source["tree"] if base_product == "A" else c7["tree"]
     require(bindings["base"]["tree"] == base_tree and bindings["candidate"]["tree"] == product["tree"]
-            and bindings["base"]["product"] == base_product and bindings["candidate"]["product"] == "C7"
-            and recipe["semanticArms"] == {"A": base_product, "H": "C7"}
+            and bindings["base"]["product"] == base_product and bindings["candidate"]["product"] == "C8"
+            and recipe["semanticArms"] == {"A": base_product, "H": "C8"}
             and recipe["kind"] == ("AC" if base_product == "A" else "HC"), "wrong source comparison")
-    managed_roles = {role for role, binding in bindings.items() if binding["product"] in {"C6", "C7"}}
+    managed_roles = {role for role, binding in bindings.items() if binding["product"] in {"C7", "C8"}}
     rendered = {role: gateway_fixture(gateway, binding) for role, binding in bindings.items()}
     proxies = {role: {**manifest["generatedProxy"], **binding["generatedProxy"]} for role, binding in bindings.items()}
     driver = stream["stream_driver"]()
@@ -124,10 +125,12 @@ def controller(comparison):
 
     def require_release_cases(case, role):
         observed = required_tests(case, role)
-        if role == "candidate":
+        if role == "candidate" or base_product == "C7":
             observed.setdefault("pkg/lux/rpc", set()).add(case["candidateRPCRegression"])
-        if role == "base" and base_product == "C6":
-            observed.setdefault("pkg/lux/api", set()).add("TestStreamHubUnsubscribeRunsOwnedRelease")
+        if role == "candidate":
+            observed.setdefault("pkg/lux/api", set()).add(case["candidateCloseRegression"])
+        elif base_product == "C7":
+            observed.setdefault("pkg/lux/api", set()).update(case["candidateTests"])
         return observed
 
     driver["required_tests"] = require_release_cases
@@ -149,33 +152,37 @@ def controller(comparison):
         checked_source(source["tree"], repo, object_env, {})
         return source["tree"]
 
-    def c6_tree(index, repo, object_env):
+    def c7_tree(index, repo, object_env):
         base = main_tree(repo, object_env)
-        return apply_product_patch(base, previous, C6_PATCH, index, repo, object_env)
+        inherited = apply_product_patch(base, c6, C6_PATCH, index, repo, object_env)
+        checked_source(inherited, repo, object_env, {})
+        return apply_product_patch(inherited, c7, C7_PATCH, index, repo, object_env)
 
     def baseline_tree(index, repo=ROOT, object_env=None):
-        tree = main_tree(repo, object_env) if base_product == "A" else c6_tree(index, repo, object_env)
+        tree = main_tree(repo, object_env) if base_product == "A" else c7_tree(index, repo, object_env)
         proxy = proxies["base"]
         checked_source(tree, repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
         return tree
 
     def product_tree(group, index, repo=ROOT, object_env=None):
-        before = c6_tree(index, repo, object_env)
+        before = c7_tree(index, repo, object_env)
         checked_source(before, repo, object_env, {})
-        tree = apply_product_patch(before, product, C7_PATCH, index, repo, object_env)
+        tree = apply_product_patch(before, product, C8_PATCH, index, repo, object_env)
         proxy = proxies["candidate"]
         checked_source(tree, repo, object_env, {proxy["source"]: proxy["sourceBlob"]})
         require(tree == manifest["cases"][group]["tree"], "wrong candidate case tree")
         return tree
 
     def baseline_binding():
-        c6BaselinePatch = {"fromTree": source["tree"], "toTree": previous["tree"], "patchSHA256": previous["patchSHA256"]}
-        c7_patch = {"fromTree": previous["tree"], "toTree": product["tree"], "patchSHA256": product["patchSHA256"]}
+        def patch_step(before, entry):
+            return {"fromTree": before["tree"], "toTree": entry["tree"], "patchSHA256": entry["patchSHA256"]}
+
+        previous_patches = [patch_step(source, c6), patch_step(c6, c7)]
         return {"baseRevision": MAIN, "baseRevisionTree": source["tree"], "baseTree": base_tree,
-                "basePatchSHA256": previous["patchSHA256"] if base_product == "C6" else None,
-                "basePatchChain": [c6BaselinePatch] if base_product == "C6" else [],
+                "basePatchSHA256": c7["patchSHA256"] if base_product == "C7" else None,
+                "basePatchChain": previous_patches if base_product == "C7" else [],
                 "candidateTree": product["tree"], "comparison": recipe,
-                "candidatePatchChain": [c6BaselinePatch, c7_patch],
+                "candidatePatchChain": [*previous_patches, patch_step(c7, product)],
                 "fixtureBlobs": manifest["fixtureBlobs"], "sourceArms": bindings,
                 "measurementBoundary": manifest["measurementBoundary"], "prProjection": manifest["projection"],
                 "compilerSourceProof": manifest["compilerSourceProof"],
@@ -250,9 +257,9 @@ def controller(comparison):
         return report
 
     modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json")}
-    added = {WORKFLOW, *(str((HERE / name).relative_to(ROOT)) for name in (C6_PATCH, C7_PATCH))}
+    added = {WORKFLOW, str((HERE / C8_PATCH).relative_to(ROOT))}
     inherited = {STREAM_WRAPPER, *(str((HERE / name).relative_to(ROOT))
-                                  for name in (GATEWAY + ".txt", GENERATOR + ".txt", NETWORK))}
+                                  for name in (GATEWAY + ".txt", GENERATOR + ".txt", NETWORK, C6_PATCH, C7_PATCH))}
     driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{BRANCH}", MODIFIED=modified, ADDED=added,
                   FILES=modified | inherited | added, BASE_TREE=base_tree,
                   baseline_tree=baseline_tree, product_tree=product_tree, baseline_binding=baseline_binding,
