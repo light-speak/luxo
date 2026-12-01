@@ -39,6 +39,17 @@ BENCHMARKS = {
 ADVISORY = {"schema-error", "blocked-output", "first-new-ignore"}
 SAVE_SUITES = ("save", "save-fallback")
 FALLBACKS = ("fresh", "live-link", "dangling-link", "reject-directory")
+SAVE_CONTROL_TREES = {
+    "MarkerGen": "1d7052a9ffe56669e28d8c03044c6237599b9f06",
+    "Gen": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
+}
+SAVE_CONTROL_PATHS = [
+    "cmd/luxo/deploy.go",
+    "cmd/luxo/gen.go",
+    "cmd/luxo/gen_plan.go",
+    "cmd/luxo/gen_publish.go",
+    "cmd/luxo/gen_publish_test.go",
+]
 ACTIVE_EQUIVALENT = False
 ACTIVE_CASES = None
 
@@ -251,6 +262,27 @@ def event(manifest):
     return revision
 
 
+def verify_binary_identity(suite, scope, profile, sources, digests):
+    require(len(digests) == 2 and digests.keys() == sources.keys() and
+            all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in digests.values()),
+            "invalid exact-arms binary evidence")
+    same = len(set(digests.values())) == 1
+    if (suite, scope, profile) != ("save", "structure-parent", "short"):
+        require(not same, "expected distinct exact-arms benchmark binaries")
+        return {"kind": "distinct"}
+
+    # The two arms differ only inside the independent CLI module. The root
+    # Save benchmark deliberately compiles an identical module and fixture.
+    require(sources.keys() == SAVE_CONTROL_TREES.keys(), "wrong Save control roles")
+    trees = {role: cmd("git", "write-tree", cwd=source) for role, source in sources.items()}
+    require(trees == SAVE_CONTROL_TREES, "wrong Save control trees")
+    changed = cmd("git", "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r",
+                  trees["MarkerGen"], trees["Gen"], cwd=sources["Gen"]).splitlines()
+    require(changed == SAVE_CONTROL_PATHS, "Save control changed outside its verified CLI paths")
+    require(same, "expected identical binaries for the verified Save control")
+    return {"kind": "same-binary-control", "trees": trees, "changedPaths": changed}
+
+
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
     require(checksum(Path(__file__).read_bytes()) == manifest["diagnosticRunnerSHA256"], "wrong exact diagnostic runner")
@@ -294,8 +326,9 @@ def run():
         else:
             programs = {role: compile_cli(source, role, tools, manifest, suite) for role, source in sources.items()}
         digests = {role: checksum(binary.read_bytes()) for role, binary in programs.items()}
-        require(len(set(digests.values())) == 2, "expected distinct exact-arms benchmark binaries")
         save(OUT / "binary-sha256.json", digests)
+        identity = verify_binary_identity(suite, scope_name, profile_name, sources, digests)
+        save(OUT / "binary-identity.json", identity)
         code = evaluate(suite, scope_name, tools, programs, sources, disk, cpu, mount)
         require(digests == {role: checksum(binary.read_bytes()) for role, binary in programs.items()},
                 "benchmark binaries changed during measurement")

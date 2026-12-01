@@ -27,12 +27,12 @@
     "marker-main5c7efde.patch.gz": "6de6c57dc8a911ea4e027fa2f49441b563fffa5967df0f780d1fb4f2247f13b4",
     "path-plan-main5c7efde.patch.gz": "242a96b0819745c6160b5db310b9dc040bd34baa3037d9a7843c34dcaaa0f104"
   },
-  "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
+  "diagnosticRunnerSHA256": "a48b7f80a8e42584cbbe3c9e10e079c3d6dfaae57f974bf3d2166f962a9f51b9",
   "functionalRunnerSHA256": "3cdfec46f06b8d2bca4e9b28de2a1bcd2d0279c6b08efbedfb1071a5ad6e8896",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
-    "parent": "b923b85a5133d5912f8b3476847d2ed66687e6ab",
+    "ref": "refs/heads/diagnostics/atomic-save-identical-inputs",
+    "parent": "747e87e0e6bd227f02056882f5c270d3e3af93d4",
     "event": "push"
   },
   "sourceArms": {
