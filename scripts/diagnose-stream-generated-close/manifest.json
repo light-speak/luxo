@@ -1,7 +1,7 @@
 {
   "base": {
-    "revision": "5c7efde7ef118176d295be7400308acfda301b2f",
-    "tree": "29c906440528d5914e9b93a0406bac406fbee390",
+    "revision": "4a34073c82bb71356187556a7830570c8da20a0a",
+    "tree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
     "compileProfileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36",
     "lockfiles": {
       "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
@@ -9,7 +9,7 @@
     }
   },
   "candidate": {
-    "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+    "tree": "0e6cfe73d01f4e3578f5e0e05cb92208e1760d17",
     "patchSHA256": "19fa002ad619daca652254d1f14590496835138bd2c91591038dc8e2071a7c56",
     "compressedSHA256": "2b09e8d3e929082b2fb87e8c0d9dc7a8562e5f772a79706f0c61c8560513a3ae",
     "paths": [
@@ -27,7 +27,7 @@
   },
   "cases": {
     "close": {
-      "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+      "tree": "0e6cfe73d01f4e3578f5e0e05cb92208e1760d17",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -427,6 +427,23 @@
       "diagnosticOnly": true,
       "finding": "The phase trace did not identify a repeatable product-owned allocation source for the strict teardown result.",
       "carryMeasuredVerdictForward": false
+    },
+    "confirmedStrictAllocationFailure46554941949": {
+      "baseRevision": "5c7efde7ef118176d295be7400308acfda301b2f",
+      "baseTree": "29c906440528d5914e9b93a0406bac406fbee390",
+      "c5Tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
+      "candidateTree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+      "attempt": 1,
+      "run": 46554941949,
+      "summaryArtifact": 15445665088,
+      "mainMatchedArtifact": 15445445219,
+      "c5MatchedArtifact": 15445540155,
+      "medianByteDeltas": [
+        43,
+        39.5
+      ],
+      "diagnosticOnly": false,
+      "carryMeasuredVerdictForward": false
     }
   },
   "diagnosticFixtures": {
@@ -435,12 +452,12 @@
   },
   "projection": {
     "githubPR": 210,
-    "mainRevision": "5c7efde7ef118176d295be7400308acfda301b2f",
-    "mainTree": "29c906440528d5914e9b93a0406bac406fbee390",
-    "priorC5Tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
-    "candidateTree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+    "mainRevision": "4a34073c82bb71356187556a7830570c8da20a0a",
+    "mainTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+    "priorC5Tree": "d5d2b39f061697726ca7e65bea86a84479824cb8",
+    "candidateTree": "0e6cfe73d01f4e3578f5e0e05cb92208e1760d17",
     "fullProductPatchSHA256": "cbf063516d9062c37dee1cc6f5a74192e3724c3599f31ddac9a8ca848c1343e5",
-    "candidateTreeBeforeCoverage": "754cc3ae56be92439393b2268c26d0ce238e7f9e",
+    "candidateTreeBeforeCoverage": "22428393725347c76c3ccfbb6baca70235329a48",
     "coverageTestOnly": {
       "path": "pkg/lux/api/stream_lifecycle_test.go",
       "test": "TestStreamHubUnsubscribeRunsOwnedRelease",
@@ -602,7 +619,7 @@
       "roles": {
         "base": {
           "product": "A",
-          "tree": "29c906440528d5914e9b93a0406bac406fbee390",
+          "tree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
           "gatewayFixtureSHA256": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
           "generatedProxy": {
             "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
@@ -611,7 +628,7 @@
         },
         "candidate": {
           "product": "C6",
-          "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+          "tree": "0e6cfe73d01f4e3578f5e0e05cb92208e1760d17",
           "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
           "generatedProxy": {
             "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -630,7 +647,7 @@
       "roles": {
         "base": {
           "product": "C5",
-          "tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
+          "tree": "d5d2b39f061697726ca7e65bea86a84479824cb8",
           "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
           "generatedProxy": {
             "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -639,7 +656,7 @@
         },
         "candidate": {
           "product": "C6",
-          "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+          "tree": "0e6cfe73d01f4e3578f5e0e05cb92208e1760d17",
           "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
           "generatedProxy": {
             "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -670,7 +687,7 @@
   },
   "managedCloseDependency": "github.com/light-speak/luxo/internal/streamrelease\tgithub.com/light-speak/luxo\t\trelease.go",
   "candidatePrevious": {
-    "tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
+    "tree": "d5d2b39f061697726ca7e65bea86a84479824cb8",
     "patchSHA256": "5674bf26f3bd49c2754b1e213c7181d1bac07cfb0a4a0acf2bce3326299da349",
     "compressedSHA256": "24ebc778dccc27ec06025445ab4010f4aaf933998d9461463b18a84f794af070",
     "paths": [
@@ -697,5 +714,19 @@
       "tests/sdk-interop/deployment.go.txt",
       "tests/sdk-interop/main_test.go"
     ]
+  },
+  "timedSizeClassDiagnosis": {
+    "diagnosticOnly": true,
+    "sourceSHA256": "ce7b0158ea5c5b0911cfb14ba50c0f1fdc631bf86ec6a5b5530d0f3aaac0ba20",
+    "prefix": "BenchmarkGeneratedGatewayTCPDisconnect/",
+    "scriptSHA256": {
+      "sizeclass-overlay.py": "872ab41a6bcb97cf4068e3b2c011c2c76cda85858b6cb9cd40fea7f0e2e5c8fa",
+      "sizeclass-go-relay.py": "023517b33ad4f876cfbf3724c0ca241fe023d8c202c2e8466b1a23e493bb1803",
+      "sizeclass-aggregate.py": "3d2fa61ac5d60eed4836b678c77bda77772ddc4fe35164603801f4fbf8ea8521",
+      "verify.py": "b86f27ef603a3463ab436f04722a2130cd1aff8145043a02f1538b78eed64990",
+      "sizeclass-same-runner.py": "10d2a14ef31a415548a5dd2c86749dd52ecc96a88fdfed4e673294e5f68e3444"
+    },
+    "schedule": "Same strict CPU, fresh namespaces, AA/AH/HH two blocks, ten processes per side; stock and probe pairs sequential in same job",
+    "priorStrictResult": "Observed and retained separately; do not infer release acceptance from diagnostic"
   }
 }

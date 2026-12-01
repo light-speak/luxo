@@ -6,16 +6,17 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BRANCH = "stream-generated-close-witness-c5"
+BRANCH = "stream-generated-close-sizeclass-4a34073"
 WORKFLOW = f".github/workflows/diagnose-{BRANCH}.yml"
-PARENT = "755a0d2a3508dcaf3ef5df968323c47d4570dccf"
-MAIN = "5c7efde7ef118176d295be7400308acfda301b2f"
-MANIFEST_SHA = "def0fa666ee2eb5ee906f0e945b82d3d9fde473c2e6805c20465df3dba360246"
+PARENT = "1610365ba4f747bd9574d94bf1bd7f45e516fc94"
+MAIN = "4a34073c82bb71356187556a7830570c8da20a0a"
+MANIFEST_SHA = "ff06c11b5dab716cd3718f86ddfe1e07ba175026299d42f4cd9256c88c326c3f"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -96,7 +97,9 @@ def controller(comparison):
     base_products = {"AC6": "A", "C5C6": "C5"}
     require(comparison in base_products, "unknown C6 comparison")
     base_product = base_products[comparison]
-    name = "stream-generated-close-c6-" + comparison.lower()
+    mode = os.environ["STREAM_CLOSE_ALLOC_MODE"]
+    require(mode in {"stock", "probe"}, "unknown benchmark instrumentation mode")
+    name = BRANCH + "-" + mode + "-" + comparison.lower()
     borrowed = ROOT / STREAM_WRAPPER
     wrapper = borrowed.read_bytes()
     previous = subprocess.check_output(["git", "--no-replace-objects", "show", f"{PARENT}:{STREAM_WRAPPER}"], cwd=ROOT)
@@ -104,6 +107,14 @@ def controller(comparison):
     stream = runpy.run_path(str(borrowed))["stream_driver"].__globals__
     stream.update(HERE=HERE, ROOT=ROOT, NAME=name, BASE=MAIN, MANIFEST_SHA=MANIFEST_SHA, PATCH=C6_PATCH)
     manifest = stream["load_manifest"]()
+    probe = manifest["timedSizeClassDiagnosis"]
+    scripts = probe["scriptSHA256"]
+    require(probe["diagnosticOnly"] is True and set(scripts) ==
+            {"sizeclass-overlay.py", "sizeclass-go-relay.py", "sizeclass-aggregate.py", "sizeclass-same-runner.py", "verify.py"},
+            "wrong size-class diagnostic scope")
+    require(all(digest((HERE / k).read_bytes()) == v for k, v in scripts.items()),
+            "size-class diagnostic inputs changed")
+    breakdown = runpy.run_path(str(HERE / "sizeclass-aggregate.py"))["summarize"]
     require(set(manifest["diagnosticFixtures"]) == {GATEWAY, GENERATOR}, "wrong diagnostic fixture inventory")
     gateway, generator = (fixture(manifest, name) for name in (GATEWAY, GENERATOR))
     source, previous, product = (
@@ -169,6 +180,7 @@ def controller(comparison):
                 "measurementBoundary": manifest["measurementBoundary"], "prProjection": manifest["projection"],
                 "compilerSourceProof": manifest["compilerSourceProof"],
                 "baselineLockfiles": source["lockfiles"], "priorEvidence": manifest["prior"],
+                "allocationProbeMode": mode, "allocationProbeInputs": probe,
                 "wholeReleaseAcceptance": False}
 
     def materialize_gateway(tree, dest):
@@ -184,9 +196,39 @@ def controller(comparison):
             generate_proxy(go, source, dest, role, generator, proxies[role])
         original = runtime["sample"]
         runtime["sample"] = isolation["wrap"](original, base, candidate, dest / "network-samples.jsonl")
+        original_compile = driver["compile_arm"]
+        relay = go
+        environment = {}
+        if mode == "probe":
+            goroot = driver["call"](go, "env", "GOROOT").decode().strip()
+            std = work / "testing-sizeclass"
+            std.mkdir()
+            driver["call"](sys.executable, "-I", "-B", HERE / "sizeclass-overlay.py", goroot, std)
+            relay = std / "go-probe"
+            shutil.copyfile(HERE / "sizeclass-go-relay.py", relay)
+            relay.chmod(0o700)
+            environment = {"LUXO_PROBE_REAL_GO": go, "LUXO_PROBE_TESTING_OVERLAY": str(std / "testing-overlay.json"),
+                           "LUXO_BENCH_SIZECLASS": probe["prefix"]}
+            require(not (environment.keys() & os.environ.keys()), "inherited allocation probe settings")
+            os.environ.update(environment)
+
+        def compile_with_symbols(_go, runtime, tools, wrapper, case, work, dest, source, arm):
+            observed = {**case, "hot": case["hot"] + "|luxoBenchmarkClassProbe"}
+            return original_compile(str(relay), runtime, tools, wrapper, observed, work, dest, source, arm)
+
+        driver["compile_arm"] = compile_with_symbols
         try:
-            return compare(go, runtime, tools, wrapper, case, base, candidate, dest, work)
+            result = compare(go, runtime, tools, wrapper, case, base, candidate, dest, work)
+            if mode == "probe":
+                samples = dest / "samples"
+                report = breakdown(lambda path: (samples / path).read_text())
+                report["testingProbeSHA256"] = digest((std / "benchmark.go").read_bytes())
+                driver["save"](dest / "allocation-size-classes.json", report)
+            return result
         finally:
+            driver["compile_arm"] = original_compile
+            for key in environment:
+                os.environ.pop(key, None)
             runtime["sample"] = original
 
     def check_timed_paths(read, case, runtime):
@@ -211,6 +253,13 @@ def controller(comparison):
                         b"(*Subscription).Close", b"(*connectionSubscriptions).close")), "timed binary missed actual close")
             if role in managed_roles:
                 require(b"(*Subscription).closeManaged" in symbols, "timed binary missed managed close")
+            require((b"luxoBenchmarkClassProbe" in symbols) == (mode == "probe"),
+                    "stock/probe benchmark binary mismatch")
+            if mode == "probe":
+                observed = json.loads(read(f"{role}/testing-sizeclass-overlay.json"))
+                require(observed["testingSourceSHA256"] == probe["sourceSHA256"]
+                        and observed["joinedEntryCount"] == len(json.loads(read(f"{role}/{stem}.overlay.json"))) + 1,
+                        "wrong stdlib overlay or changed fixture entry count")
             projection = read(f"{role}/{stem}.overlay.json")
             require(all(name.encode() not in projection for name in (GATEWAY, proxies[role]["output"])),
                     "compiler profile excluded generated gateway source")
@@ -236,13 +285,25 @@ def controller(comparison):
                                                           result["processes"]),
                       namespacePreflight=preflight,
                       scopeOnly=True)
+        report["allocationProbeMode"] = mode
+        if mode == "probe":
+            counted = json.loads(archive.read(f"{group}/allocation-size-classes.json"))
+            replay = breakdown(lambda path: archive.read(f"{group}/samples/{path}").decode())
+            expected_probe_hashes = {
+                json.loads(archive.read(f"{group}/{role}/testing-sizeclass-overlay.json"))["testingProbeSHA256"]
+                for role in ("base", "candidate")
+            }
+            require(expected_probe_hashes == {counted["testingProbeSHA256"]}, "probe source differs between arms")
+            require(all(counted[k] == v for k,v in replay.items()), "size-class raw replay mismatch")
+            report["allocationSizeClassesSHA256"] = digest(archive.read(f"{group}/allocation-size-classes.json"))
         return report
 
-    modified = {WORKFLOW, *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", C6_PATCH))}
+    modified = {str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json")}
+    added = {WORKFLOW, *(str((HERE / name).relative_to(ROOT)) for name in scripts)}
     inherited = {STREAM_WRAPPER, *(str((HERE / name).relative_to(ROOT))
-                                  for name in (GATEWAY + ".txt", GENERATOR + ".txt", NETWORK, C5_PATCH))}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{BRANCH}", MODIFIED=modified, ADDED=set(),
-                  FILES=modified | inherited, BASE_TREE=base_tree,
+                                  for name in (GATEWAY + ".txt", GENERATOR + ".txt", NETWORK, C5_PATCH, C6_PATCH))}
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{BRANCH}", MODIFIED=modified, ADDED=added,
+                  FILES=modified | inherited | added, BASE_TREE=base_tree,
                   baseline_tree=baseline_tree, product_tree=product_tree, baseline_binding=baseline_binding,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)
