@@ -17,7 +17,7 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: d53266f0f0ad790a5961b40961f693ff962176f7
+            tree: b1f3a49ecc6fd4a7356cd4dae316ebacdcafcc55
             patch: ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
@@ -85,9 +85,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: d5415b0c49fb6c7ee8ef5eaa4b2fc63cac5cc0f0
-      PRODUCT_BASE: 223bc3e108c5ae6127e9314a1f0190f22794589e
-      BASE_TREE: 9d270f009cf9ea7b99b09185afd5075aa2587d87
+      DIAGNOSTIC_PARENT: 3e4bee26b5a4367b466eb2741032f64f16871312
+      PRODUCT_BASE: 9041fdf9db4d9d240e0b26726978160b3105f020
+      BASE_TREE: 8c973141e4e274fadcdc00fc4aa1202d15420d19
       BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
       BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
       PRODUCT_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
@@ -132,10 +132,8 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          expected=$(printf 'M\t%s\nM\t%s\n' \
-            .github/workflows/diagnose-go-release-product-gates.yml \
-            "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz")
-          test "$(git diff --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
+          expected=$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml)
+          test "$(git diff --no-renames --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | sha256sum -c
