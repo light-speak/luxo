@@ -1,15 +1,15 @@
-name: Qualify current Compose publication against main
+name: Qualify current Gen publication against main
 
 on:
   push:
-    branches: [diagnostics/gen-compose-repeat-8181497]
+    branches: [diagnostics/gen-retention-direct-8181497]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-repeat-8181497'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-retention-direct-8181497'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         comparison: [release]
-        suite: [compose]
+        suite: [gen]
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-repeat-8181497'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-retention-direct-8181497'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -134,6 +134,27 @@ jobs:
               'sourceBlob': binding['nativeInventoryCoverage']['sourceBlobs'][fault['file']],
               'physicalBlocks': blocks, 'separateInstrumentedBinary': True,
           }) + '\n')
+          gen = binding['nativeGenRetentionCoverage']
+          assert gen['candidateTree'] == binding['nativeFunctionalMode']['candidateTree']
+          assert set(gen['faultSubtests']) <= passed, 'native Gen I/O fault subtests did not pass under coverage'
+          gen_prefix = 'github.com/light-speak/luxo/cmd/luxo/' + gen['file'] + ':'
+          gen_blocks = {}
+          for span in gen['physicalSpans']:
+              matches = [line for line in profile[1:] if line.startswith(gen_prefix + span + ' ')]
+              assert len(matches) == 1, f'missing or duplicate Gen coverage block {span}'
+              fields = matches[0].split()
+              assert len(fields) == 3 and int(fields[1]) > 0 and int(fields[2]) >= 0
+              gen_blocks[span] = matches[0]
+          missed = [span for span, line in gen_blocks.items() if int(line.split()[-1]) == 0]
+          assert set(missed) <= set(gen['pendingFreshStatSpans']), 'previously covered Gen branch missed on Linux'
+          (out / 'native-gen-retention-coverage.json').write_text(json.dumps({
+              'candidateTree': gen['candidateTree'], 'passedFaultSubtests': gen['faultSubtests'],
+              'sourceBlob': binding['nativeInventoryCoverage']['sourceBlobs'][gen['file']],
+              'physicalBlocks': gen_blocks, 'unresolvedReleaseBlocks': missed,
+              'retentionCoverageComplete': not missed, 'wholeReleaseApproved': False,
+          }) + '\n')
+          if missed:
+              print('Gen release coverage still requires the listed fresh stat I/O case:', missed)
           binary = result['binarySHA256']
           baseline = result['baselineBinarySHA256']
           assert re.fullmatch(r'[a-f0-9]{64}', baseline) and baseline != binary
