@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -50,6 +51,40 @@ func transactionBenchmarkRead(ctx context.Context, tx *DB) error {
 		return fmt.Errorf("unexpected transaction response: %d", value)
 	}
 	return nil
+}
+
+func BenchmarkTransactionRollbackBoundary(b *testing.B) {
+	db := testDB(b)
+	ctx := b.Context()
+	abort := errors.New("rollback benchmark")
+	fail := func(tx *DB) error {
+		if err := transactionBenchmarkRead(ctx, tx); err != nil {
+			return err
+		}
+		return abort
+	}
+	b.Run("root", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := db.Tx(ctx, fail); err != abort {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("savepoint-with-outer-commit", func(b *testing.B) {
+		operation := func(tx *DB) error {
+			if err := tx.Tx(ctx, fail); err != abort {
+				return fmt.Errorf("unexpected savepoint error: %v", err)
+			}
+			return nil
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := db.Tx(ctx, operation); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 // previousPoolTransaction preserves the old implementation for a non-nested

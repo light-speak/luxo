@@ -3,11 +3,13 @@ package pg
 import (
 	"context"
 	"errors"
+	"net"
 	"runtime"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type lifecycleTransaction struct {
@@ -186,6 +188,165 @@ func TestNestedTransactionRollbackKeepsOuterUsable(t *testing.T) {
 	count, err = db.QueryScalar[int64](ctx, "SELECT COUNT(*) FROM users WHERE name='rolled-back'")
 	if err != nil || count != 0 {
 		t.Fatalf("savepoint rollback retained a write: count=%d, err=%v", count, err)
+	}
+}
+
+func TestNestedTransactionRollbackSurvivesContextCancellation(t *testing.T) {
+	for _, mode := range []string{"callback-error", "callback-success"} {
+		t.Run(mode, func(t *testing.T) { assertCanceledSavepointRollsBack(t, mode) })
+	}
+}
+
+func assertCanceledSavepointRollsBack(t *testing.T, mode string) {
+	t.Helper()
+	db := testDB(t)
+	ctx := t.Context()
+	err := db.Tx(ctx, func(outer *DB) error {
+		innerCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		err := outer.Tx(innerCtx, func(inner *DB) error {
+			if err := insertTransactionUser(innerCtx, inner, "canceled-inner"); err != nil {
+				return err
+			}
+			cancel()
+			if mode == "callback-error" {
+				return innerCtx.Err()
+			}
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("inner transaction error = %v", err)
+		}
+		return insertTransactionUser(ctx, outer, "outer-commit")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := db.QueryScalar[int64](ctx, "SELECT COUNT(*) FROM users WHERE name='canceled-inner'")
+	if err != nil || count != 0 {
+		t.Fatalf("canceled savepoint committed: count=%d, err=%v", count, err)
+	}
+	count, err = db.QueryScalar[int64](ctx, "SELECT COUNT(*) FROM users WHERE name='outer-commit'")
+	if err != nil || count != 1 {
+		t.Fatalf("outer transaction did not commit: count=%d, err=%v", count, err)
+	}
+}
+
+type failingSavepoint struct {
+	pgx.Tx
+	cause error
+	mode  string
+}
+
+func (tx failingSavepoint) Begin(ctx context.Context) (pgx.Tx, error) {
+	inner, err := tx.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx.Tx = inner
+	return tx, nil
+}
+
+func (tx failingSavepoint) Rollback(ctx context.Context) error {
+	if tx.mode == "commit" {
+		return tx.Tx.Rollback(ctx)
+	}
+	if tx.mode == "socket-closed" {
+		if err := tx.Tx.Conn().PgConn().Conn().Close(); err != nil {
+			return errors.Join(tx.cause, err)
+		}
+	}
+	return tx.cause
+}
+
+func (tx failingSavepoint) Commit(ctx context.Context) error {
+	if tx.mode == "commit" {
+		return tx.cause
+	}
+	return tx.Tx.Commit(ctx)
+}
+
+func TestNestedTransactionFinalizationFailurePreventsOuterCommit(t *testing.T) {
+	for _, mode := range []string{"rollback", "commit", "socket-closed"} {
+		t.Run(mode, func(t *testing.T) { assertUncertainSavepointAbortsOuter(t, mode) })
+	}
+}
+
+func assertUncertainSavepointAbortsOuter(t *testing.T, mode string) {
+	t.Helper()
+	db := testDB(t)
+	ctx := t.Context()
+	outer, err := db.conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outer.Rollback(ctx)
+	callbackError := errors.New("abort inner transaction")
+	finalizeError := errors.New("savepoint finalization not confirmed")
+	wrapper := &DB{pool: db.pool, conn: failingSavepoint{Tx: outer, cause: finalizeError, mode: mode}}
+	err = wrapper.Tx(ctx, func(inner *DB) error {
+		if err := insertTransactionUser(ctx, inner, "uncertain-inner"); err != nil {
+			return err
+		}
+		if mode != "commit" {
+			return callbackError
+		}
+		return nil
+	})
+	if !errors.Is(err, finalizeError) || mode != "commit" && !errors.Is(err, callbackError) {
+		t.Errorf("inner transaction discarded an error: %v", err)
+	}
+	if mode == "socket-closed" && !errors.Is(err, net.ErrClosed) {
+		t.Errorf("inner transaction discarded connection close error: %v", err)
+	}
+	if err := outer.Commit(ctx); err == nil {
+		t.Error("outer transaction committed after unconfirmed savepoint finalization")
+	}
+	count, err := db.QueryScalar[int64](ctx, "SELECT COUNT(*) FROM users")
+	if err != nil || count != 0 {
+		t.Fatalf("unexpected persisted writes after failed savepoint: count=%d, err=%v", count, err)
+	}
+}
+
+func TestTransactionCommitFailurePreservesPostgresError(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, db, `CREATE TABLE deferred_keys (id bigint UNIQUE DEFERRABLE INITIALLY DEFERRED)`); err != nil {
+		t.Fatal(err)
+	}
+	err := db.Tx(ctx, func(tx *DB) error {
+		if _, err := Exec(ctx, tx, `INSERT INTO deferred_keys VALUES (1), (1)`); err != nil {
+			t.Fatalf("deferred constraint failed before commit: %v", err)
+		}
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("commit error = %v, want unique violation", err)
+	}
+	count, err := db.QueryScalar[int64](ctx, `SELECT COUNT(*) FROM deferred_keys`)
+	if err != nil || count != 0 {
+		t.Fatalf("failed commit persisted data: count=%d, err=%v", count, err)
+	}
+}
+
+func TestTransactionCancellationBeforeCommitDiscardsWrites(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := db.Tx(ctx, func(tx *DB) error {
+		if err := insertTransactionUser(ctx, tx, "canceled-root"); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	})
+	if err != context.Canceled {
+		t.Fatalf("transaction error = %v, want clean rollback after cancellation", err)
+	}
+	count, err := db.QueryScalar[int64](t.Context(), `SELECT COUNT(*) FROM users`)
+	if err != nil || count != 0 {
+		t.Fatalf("canceled transaction persisted data: count=%d, err=%v", count, err)
 	}
 }
 
