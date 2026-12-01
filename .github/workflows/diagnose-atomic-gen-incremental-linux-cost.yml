@@ -1,8 +1,8 @@
-name: Qualify batched staging and parent checks on original Gen and Compose workloads
+name: Qualify rooted resolver parent checks on original Gen and Compose workloads
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-batch-parent-cost]
+    branches: [diagnostics/atomic-gen-resolver-parent-kind-cost]
   workflow_dispatch:
     inputs:
       comparison:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-batch-parent-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-resolver-parent-kind-cost'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -76,14 +76,14 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-batch-parent-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-resolver-parent-kind-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-batch-parent-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-resolver-parent-kind-cost'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-batch-parent-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-resolver-parent-kind-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
