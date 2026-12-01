@@ -1,15 +1,15 @@
-name: Qualify current Gen and Compose publication against main
+name: Qualify current Compose publication against main
 
 on:
   push:
-    branches: [diagnostics/gen-compose-direct-8181497]
+    branches: [diagnostics/gen-compose-repeat-8181497]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-direct-8181497'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-repeat-8181497'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         comparison: [release]
-        suite: [gen, compose]
+        suite: [compose]
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-direct-8181497'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-repeat-8181497'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -113,6 +113,27 @@ jobs:
           assert unit and all(row.get('Action') not in ('fail', 'skip') for row in unit)
           cli = (out / 'native-cli.txt').read_text()
           assert not re.search(r'^\s*--- (FAIL|SKIP):', cli, re.M)
+          binding = json.loads(Path('scripts/diagnose-atomic-gen-incremental-linux-cost/binding.json').read_text())
+          fault = binding['nativeComposeFaultCoverage']
+          assert fault['candidateTree'] == binding['nativeFunctionalMode']['candidateTree']
+          inventory = [json.loads(line) for line in (out / 'native-inventory.jsonl').read_text().splitlines() if line.startswith('{')]
+          passed = {row.get('Test') for row in inventory if row.get('Action') == 'pass'}
+          assert set(fault['subtests']) <= passed, 'native Compose I/O fault subtests did not pass under coverage'
+          profile = (out / 'native-inventory.cover').read_text().splitlines()
+          assert profile[0] == 'mode: set'
+          prefix = 'github.com/light-speak/luxo/cmd/luxo/' + fault['file'] + ':'
+          blocks = {}
+          for span in fault['requiredSpans']:
+              matches = [line for line in profile[1:] if line.startswith(prefix + span + ' ')]
+              assert len(matches) == 1, f'missing or duplicate Compose fault coverage {span}'
+              fields = matches[0].split()
+              assert len(fields) == 3 and int(fields[1]) > 0 and int(fields[2]) > 0, f'Compose fault branch missed {span}'
+              blocks[span] = matches[0]
+          (out / 'native-compose-fault-coverage.json').write_text(json.dumps({
+              'candidateTree': fault['candidateTree'], 'passedSubtests': fault['subtests'],
+              'sourceBlob': binding['nativeInventoryCoverage']['sourceBlobs'][fault['file']],
+              'physicalBlocks': blocks, 'separateInstrumentedBinary': True,
+          }) + '\n')
           binary = result['binarySHA256']
           baseline = result['baselineBinarySHA256']
           assert re.fullmatch(r'[a-f0-9]{64}', baseline) and baseline != binary
