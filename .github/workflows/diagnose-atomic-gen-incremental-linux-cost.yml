@@ -1,14 +1,14 @@
-name: Diagnose Linux stage identity on original Gen and Compose workloads
+name: Diagnose ordered staged writes on original Gen and Compose workloads
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-stage-identity-cost]
+    branches: [diagnostics/atomic-gen-ordered-stage-cost]
   workflow_dispatch:
     inputs:
       comparison:
         type: choice
-        default: both-scopes
-        options: [both-scopes, structure-parent, release]
+        default: structure-parent
+        options: [structure-parent]
       profile:
         type: choice
         default: full
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-stage-identity-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-ordered-stage-cost'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'both-scopes' && format('["{0}"]', inputs.comparison) || '["structure-parent","release"]') }}
+        comparison: [structure-parent]
         suite: [gen, compose]
     env:
       GOTOOLCHAIN: local
@@ -51,14 +51,14 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-stage-identity-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-ordered-stage-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-stage-identity-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-ordered-stage-cost'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-stage-identity-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-ordered-stage-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
