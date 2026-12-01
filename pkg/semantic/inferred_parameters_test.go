@@ -3,6 +3,10 @@ package semantic
 import (
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 const inferredParameterModel = `
@@ -83,6 +87,40 @@ func TestInferredAPIsRejectMissingOrderField(t *testing.T) {
 	}
 }
 
+func TestSignedInferredAPIsReportRejectedNames(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		signature  string
+		diagnostic string
+	}{
+		{"listItemsBy", "(score: Int): [Item]", "missing field name after By"},
+		{"listItemsBy", "(): [Item]", "missing field name after By"},
+		{"listItemsByOrderByScore", "(): [Item]", "missing field name after By"},
+		{"listTop999999999999999999999999999999Items", "(): [Item]", "invalid limit"},
+		{"listFirst999999999999999999999999999999ItemsByScore", "(score: Int): [Item]", "invalid limit"},
+		{"listItemsByMissing", "(score: Int): [Item]", "unknown field 'missing'"},
+		{"listItemsOrderByMissing", "(): [Item]", "unknown field 'missing'"},
+		{"listItemsByScoreAnd", "(score: Int): [Item]", "missing field name after And"},
+	} {
+		t.Run(test.name+test.signature, func(t *testing.T) {
+			result := analyze(t, inferredParameterModel+"api "+test.name+test.signature)
+			declaration := result.Files[0].APIs[0]
+			if len(result.Errors) != 1 || result.Errors[0].Pos != declaration.Pos ||
+				!strings.Contains(result.Errors[0].Message, test.diagnostic) {
+				t.Fatalf("want one API diagnostic at %v containing %q; got %v", declaration.Pos, test.diagnostic, result.Errors)
+			}
+		})
+	}
+}
+
+func TestStreamContractDoesNotInferQueryParametersFromItsName(t *testing.T) {
+	expectNoErrors(t, analyze(t, inferredParameterModel+`
+event Changed(value: Int)
+api getItem(score: Int): Int @stream(Changed)
+api listItemsBy(score: Int): Int @stream(Changed)
+`))
+}
+
 func TestMissingInferredOrderDiagnosticRequiresAModelAndAction(t *testing.T) {
 	for _, name := range []string{"searchOrderBy", "listMissingOrderBy", "listOrderBy"} {
 		t.Run(name, func(t *testing.T) {
@@ -131,4 +169,110 @@ func TestInferredParametersValidateInheritedFields(t *testing.T) {
 model Item : Base @noTime { name: String }
 api getItemById(key: String): Item`
 	expectError(t, analyze(t, source), "inferred parameter")
+}
+
+func TestSignedInferredAPIsResolveInheritedFieldsAcrossFiles(t *testing.T) {
+	files := []*ast.File{
+		parseFileWithName(t, "interface Ranked { rank: Int }", "ranked.luxo"),
+		parseFileWithName(t, "model Item : Ranked @noTime { id: Int @id }", "item.luxo"),
+		parseFileWithName(t, `
+model Other : Ranked @noTime { id: Int @id }
+api listOthersOrderByRank(): [Other]
+api getOtherByRank(rank: Int): Other
+`, "other.luxo"),
+	}
+	expectNoErrors(t, Analyze(files))
+}
+
+func TestSignedInferredCompleteFieldKeepsOperatorParameterTypes(t *testing.T) {
+	const model = `model Item @noTime { id: Int @id score: Int scoreIn: Boolean }
+`
+	for _, signature := range []string{"(): [Item]", "(values: [Int]): [Item]"} {
+		expectNoErrors(t, analyze(t, model+"api listItemsByScoreIn"+signature))
+	}
+	expectError(t, analyze(t, model+"api listItemsByScoreIn(value: Boolean): [Item]"), "inferred parameter")
+}
+
+func TestInferredNameFieldResolverKeepsInterleavedDeclarations(t *testing.T) {
+	declaration := func(name, file, field string) *ast.ModelDecl {
+		return &ast.ModelDecl{Name: name, Pos: token.Position{File: file, Line: 1}, Fields: []*ast.FieldDecl{{Name: field}}}
+	}
+	first := declaration("Item", "item.luxo", "alpha")
+	other := declaration("Other", "other.luxo", "beta")
+	shadow := declaration("Item", "shadow.luxo", "gamma")
+	inherited := declaration("Item", "item.luxo", "rank")
+	inherited.Parents = []string{"Ranked"}
+	extension := declaration("Item", "", "label")
+	wrongCount := declaration("Item", "item.luxo", "alpha")
+	wrongCount.Fields = append(wrongCount.Fields, &ast.FieldDecl{Name: "extra"})
+	unresolved := declaration("Unknown", "unknown.luxo", "omega")
+	wrongKind := declaration("EnumLike", "enum.luxo", "tag")
+	a := newAnalyzer()
+	a.types["EnumLike"] = &ResolvedType{Kind: TypeEnum, Pos: wrongKind.Pos}
+	a.types["Item"] = &ResolvedType{Kind: TypeModel, Pos: first.Pos, Fields: map[string]*FieldInfo{"alpha": {Name: "alpha"}}}
+	a.types["Other"] = &ResolvedType{Kind: TypeModel, Pos: other.Pos, Fields: map[string]*FieldInfo{"beta": {Name: "beta"}}}
+	lookup := inferredNameFieldResolver{analyzer: a}
+	for _, test := range []struct {
+		model      *ast.ModelDecl
+		name, want string
+	}{
+		{first, "Alpha", "alpha"}, {first, "Missing", ""}, {other, "Beta", "beta"},
+		{shadow, "Gamma", "gamma"}, {first, "Alpha", "alpha"}, {inherited, "Rank", "rank"},
+		{extension, "Label", "label"}, {wrongCount, "Extra", "extra"}, {other, "Beta", "beta"},
+		{unresolved, "Omega", "omega"}, {wrongKind, "Tag", "tag"},
+	} {
+		got, ok := lookup.find(test.model, test.name)
+		want, wantOK := stockInferredNameFieldForTest(a, test.model, test.name)
+		if got != test.want || ok != (test.want != "") || got != want || ok != wantOK {
+			t.Fatalf("model %s/%s field %s = (%q,%v), stock (%q,%v)", test.model.Name, test.model.Pos.File, test.name, got, ok, want, wantOK)
+		}
+	}
+}
+
+func stockInferredNameFieldForTest(a *Analyzer, model *ast.ModelDecl, name string) (string, bool) {
+	resolved := a.types[model.Name]
+	if len(model.Parents) != 0 || model.Pos.File == "" || resolved == nil || resolved.Kind != TypeModel || resolved.Pos != model.Pos || len(resolved.Fields) != len(model.Fields) {
+		return inferred.MatchNameField(model, name)
+	}
+	if field, ok := inferred.LookupNameField(resolved.Fields, name); ok {
+		return field.Name, true
+	}
+	return "", false
+}
+
+func TestInferredNameFieldResolverDoesNotAllocateOrOutlivePass(t *testing.T) {
+	model := &ast.ModelDecl{Name: "Item", Pos: token.Position{File: "item.luxo", Line: 1}, Fields: []*ast.FieldDecl{{Name: "score"}, {Name: "scoreIn"}}}
+	a := newAnalyzer()
+	a.types["Item"] = &ResolvedType{Kind: TypeModel, Pos: model.Pos, Fields: map[string]*FieldInfo{"score": {Name: "score"}, "scoreIn": {Name: "scoreIn"}}}
+	models := map[string]*ast.ModelDecl{"Item": model}
+	if got := testing.AllocsPerRun(20, func() {
+		lookup := inferredNameFieldResolver{analyzer: a}
+		if issue := inferred.CheckName("listItemsByScoreIn", models, nil, lookup.find); issue.Kind != inferred.NameValid {
+			t.Fatal(issue)
+		}
+	}); got != 0 {
+		t.Fatalf("pass-local field resolver allocations = %v", got)
+	}
+	// A later pass on the same source pointer must select its fresh index.
+	model.Fields = []*ast.FieldDecl{{Name: "changed"}}
+	a.types["Item"].Fields = map[string]*FieldInfo{"changed": {Name: "changed"}}
+	later := inferredNameFieldResolver{analyzer: a}
+	if got, ok := later.find(model, "Changed"); !ok || got != "changed" {
+		t.Fatalf("later pass retained an old field index: %q,%v", got, ok)
+	}
+}
+
+func TestSignedInferredNamesKeepInterleavedModelCatalogs(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+model Text @noTime { id: Int @id label: String }
+model Number @noTime { id: Int @id count: Int }
+interface Ranked { rank: Int }
+model Entry : Ranked @noTime { id: Int @id }
+api getTextByLabel(value: String): Text
+api getNumberByCount(value: Int): Number
+api listTextsByLabel(): [Text]
+api getEntryByRank(value: Int): Entry
+api listNumbersOrderByCount(): [Number]
+api listTextsOrderByLabel(): [Text]
+`))
 }

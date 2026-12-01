@@ -332,6 +332,32 @@ func TestGenerateStreamFileLuxoMatcher(t *testing.T) {
 	}
 }
 
+func TestGeneratedNamedStreamDoesNotRegisterInferredUnaryHandler(t *testing.T) {
+	file := parseStreamEnumSource(t, "stream.luxo", `
+model Item @noTime { id: Int @id }
+event Changed(value: Int)
+api getItem(score: Int): Int @stream(Changed)
+`)
+	result := semantic.Analyze([]*ast.File{file})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	ids := completeFixtureAPIIDs(result, StableIDs{
+		ModelFields: map[string]map[string]int{"Item": {"id": 1}},
+		EventFields: map[string]map[string]int{"Changed": {"value": 1}},
+	})
+	generated, err := Generate(result, "generated", GeneratorConfig{IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(generated.Files["stream.gen.go"]), `router.RequireStream("getItem")`) {
+		t.Fatal("generated stream registration is missing")
+	}
+	if strings.Contains(string(generated.Files["handler.gen.go"]), "handleGetItem") {
+		t.Fatal("stream was emitted as a unary inferred query")
+	}
+}
+
 func TestGenerateTypedStreamRegistersMatcher(t *testing.T) {
 	result := &semantic.Result{Files: []*ast.File{{
 		Name: "test.luxo",

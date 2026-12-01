@@ -203,8 +203,11 @@ func (a *Analyzer) runDeclarationPass(files []*ast.File) {
 
 func (a *Analyzer) runTypePass(files []*ast.File) {
 	// Pass 2: resolve inheritance, fields, directives, and module visibility.
+	hasModelInheritance := false
 	for _, file := range files {
-		a.resolveInheritance(file)
+		if a.resolveInheritance(file) {
+			hasModelInheritance = true
+		}
 	}
 	a.checkInheritanceCycles(files)
 	for _, file := range files {
@@ -212,7 +215,7 @@ func (a *Analyzer) runTypePass(files []*ast.File) {
 	}
 	a.resolveGenericInstanceFields()
 	a.validateComputedFields(files)
-	a.validateInferredParameters(files)
+	a.validateInferredParameters(files, hasModelInheritance)
 	if a.moduleMap != nil {
 		a.validateFederationExtendFields()
 		a.checkModuleVisibility()

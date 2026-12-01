@@ -164,84 +164,124 @@ type InferClause struct {
 // Returns nil if the name doesn't match any known pattern.
 func Parse(name string, models map[string]*ast.ModelDecl) *InferredAPI {
 	result := &InferredAPI{}
-
-	rest := extractActionPrefix(name, result)
-	if result.Action == "" {
+	if CheckName(name, models, result, nil).Kind != NameValid {
 		return nil
 	}
-
-	// Split off OrderBy section
-	orderIdx := strings.LastIndex(rest, "OrderBy")
-	if orderIdx > 0 {
-		result.OrderBy, result.OrderDesc = ParseOrderBy(rest[orderIdx+7:])
-		if result.OrderBy == "" {
-			return nil
-		}
-		rest = rest[:orderIdx]
-	}
-
-	// Extract model name: before "By"
-	byIdx := strings.Index(rest, "By")
-	var modelPart, fieldsPart string
-	if byIdx > 0 {
-		modelPart = rest[:byIdx]
-		fieldsPart = rest[byIdx+2:]
-		if fieldsPart == "" {
-			return nil
-		}
-	} else {
-		modelPart = rest
-	}
-
-	// Resolve model name
-	modelName := modelPart
-	if _, ok := models[modelName]; !ok {
-		modelName = Singularize(modelPart)
-	}
-	if _, ok := models[modelName]; !ok {
-		return nil
-	}
-	result.ModelName = modelName
-	model := models[modelName]
-
-	// Parse field clauses with Or support
-	if fieldsPart != "" {
-		groups := parseClauseGroups(fieldsPart, model)
-		if groups == nil {
-			return nil
-		}
-		result.Groups = groups
-	}
-
-	// Validate OrderBy field
-	if result.OrderBy != "" && !hasField(model, result.OrderBy) {
-		return nil
-	}
-
 	return result
 }
 
+type NameIssueKind uint8
+
+const (
+	NameValid NameIssueKind = iota
+	NameUnrecognized
+	NameInvalidLimit
+	NameMissingField
+	NameUnknownField
+)
+
+// NameIssue describes a rejected query name. Detail names a clause or a field.
+type NameIssue struct {
+	Kind   NameIssueKind
+	Detail string
+}
+
+// NameFieldLookup resolves a field spelling to an existing model field name.
+type NameFieldLookup func(*ast.ModelDecl, string) (string, bool)
+
+// CheckName validates an inferred query name. A nil result validates without
+// constructing a query or its clause lists. A nil lookup reads the declaration.
+func CheckName(name string, models map[string]*ast.ModelDecl, result *InferredAPI, lookup NameFieldLookup) NameIssue {
+	if lookup == nil {
+		lookup = MatchNameField
+	}
+	var groups *[]ClauseGroup
+	if result == nil {
+		result = &InferredAPI{}
+	} else {
+		groups = &result.Groups
+	}
+
+	rest, limitValid := extractActionPrefix(name, result)
+	if result.Action == "" {
+		return NameIssue{Kind: NameUnrecognized}
+	}
+
+	var order string
+	orderIdx := strings.LastIndex(rest, "OrderBy")
+	if orderIdx > 0 {
+		order = rest[orderIdx+len("OrderBy"):]
+		rest = rest[:orderIdx]
+	}
+
+	byIdx := strings.Index(rest, "By")
+	modelPart, fieldsPart := rest, ""
+	if byIdx > 0 {
+		modelPart, fieldsPart = rest[:byIdx], rest[byIdx+len("By"):]
+	}
+
+	modelName := modelPart
+	model, ok := models[modelName]
+	if !ok {
+		modelName = Singularize(modelPart)
+		model, ok = models[modelName]
+	}
+	if !ok {
+		return NameIssue{Kind: NameUnrecognized}
+	}
+	if !limitValid {
+		return NameIssue{Kind: NameInvalidLimit}
+	}
+	if byIdx > 0 && fieldsPart == "" {
+		return NameIssue{Kind: NameMissingField, Detail: "By"}
+	}
+	result.ModelName = modelName
+
+	if orderIdx > 0 {
+		field, descending := splitOrderDirection(order)
+		if field == "" {
+			return NameIssue{Kind: NameMissingField, Detail: "OrderBy"}
+		}
+		result.OrderBy, ok = lookup(model, field)
+		if !ok {
+			return NameIssue{Kind: NameUnknownField, Detail: str.LowerFirst(field)}
+		}
+		result.OrderDesc = descending
+	}
+	if invalid := parseClauseGroups(fieldsPart, model, groups, lookup); invalid != "" {
+		for _, separator := range []string{"And", "Or"} {
+			if strings.HasSuffix(invalid, separator) {
+				return NameIssue{Kind: NameMissingField, Detail: separator}
+			}
+		}
+		return NameIssue{Kind: NameUnknownField, Detail: str.LowerFirst(invalid)}
+	}
+
+	return NameIssue{}
+}
+
 // extractActionPrefix parses the action (get/list/count/exists/delete) and optional TopN.
-func extractActionPrefix(name string, result *InferredAPI) string {
+func extractActionPrefix(name string, result *InferredAPI) (string, bool) {
 	for _, prefix := range []string{"list", "get", "count", "exists", "delete"} {
 		if !strings.HasPrefix(name, prefix) || len(name) <= len(prefix) {
 			continue
 		}
 		after := name[len(prefix):]
+		limitValid := true
 		if prefix == "list" {
-			after = extractTopN(after, result)
+			after, limitValid = extractTopN(after, result)
 		}
 		initial, _ := utf8.DecodeRuneInString(after)
 		if unicode.IsUpper(initial) {
 			result.Action = prefix
-			return after
+			return after, limitValid
 		}
 	}
-	return ""
+	return "", false
 }
 
 // extractTopN parses Top10 or First5 from the string, sets result.TopN.
-func extractTopN(s string, result *InferredAPI) string {
+func extractTopN(s string, result *InferredAPI) (string, bool) {
 	for _, keyword := range []string{"Top", "First"} {
 		if !strings.HasPrefix(s, keyword) {
 			continue
@@ -253,42 +293,52 @@ func extractTopN(s string, result *InferredAPI) string {
 		}
 		if numEnd > numStart {
 			n, err := strconv.Atoi(s[numStart:numEnd])
-			if err != nil {
-				return ""
-			}
 			result.TopN = n
-			return s[numEnd:]
+			return s[numEnd:], err == nil
 		}
 	}
-	return s
+	return s, true
 }
 
 // parseClauseGroups splits by Or, then each group by And.
 // "EmailOrPhone" → [{email}] OR [{phone}]
 // "NameAndRoleOrEmail" → [{name,role}] OR [{email}]
-func parseClauseGroups(s string, model *ast.ModelDecl) []ClauseGroup {
-	orParts := SplitBySeparator(s, "Or")
-	var groups []ClauseGroup
-
-	for _, part := range orParts {
-		andParts := SplitBySeparator(part, "And")
+func parseClauseGroups(s string, model *ast.ModelDecl, groups *[]ClauseGroup, lookup NameFieldLookup) string {
+	for s != "" {
+		var part string
+		part, s = cutClause(s, "Or")
 		var clauses []InferClause
-		for _, ap := range andParts {
-			clause := parseOneClause(ap, model)
-			if clause == nil {
-				return nil
+		for part != "" {
+			var field string
+			field, part = cutClause(part, "And")
+			clause, ok := parseOneClause(field, model, lookup)
+			if !ok {
+				return field
 			}
-			clauses = append(clauses, *clause)
+			if groups != nil {
+				clauses = append(clauses, clause)
+			}
 		}
-		groups = append(groups, ClauseGroup{Clauses: clauses})
+		if groups != nil {
+			*groups = append(*groups, ClauseGroup{Clauses: clauses})
+		}
 	}
-	return groups
+	return ""
 }
 
 // SplitBySeparator splits "EmailAndRole" by "And" or "EmailOrPhone" by "Or".
 // Ensures separator is between two uppercase-starting parts.
 func SplitBySeparator(s, sep string) []string {
 	var parts []string
+	for s != "" {
+		var part string
+		part, s = cutClause(s, sep)
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+func cutClause(s, sep string) (string, string) {
 	for offset := 0; len(sep) > 0 && offset < len(s); {
 		found := strings.Index(s[offset:], sep)
 		if found < 0 {
@@ -300,74 +350,141 @@ func SplitBySeparator(s, sep string) []string {
 		if idx > 0 && after < len(s) {
 			next, _ := utf8.DecodeRuneInString(s[after:])
 			if unicode.IsUpper(next) {
-				parts = append(parts, s[:idx])
-				s = s[after:]
-				offset = 0
-				continue
+				return s[:idx], s[after:]
 			}
 		}
 		offset = after
 	}
-	if s != "" {
-		parts = append(parts, s)
-	}
-	return parts
+	return s, ""
 }
 
-// Operator suffixes in order of longest-first to avoid prefix conflicts.
-var operatorSuffixes = []struct {
-	suffix string
-	op     string
-}{
-	// Comparison — longest first
-	{"GreaterThanEqual", "gte"},
-	{"LessThanEqual", "lte"},
-	{"GreaterThan", "gt"},
-	{"LessThan", "lt"},
-	// Time-semantic aliases
-	{"After", "gt"},
+// Suffixes share a compact table; each final-byte bucket retains the
+// original operator priority, including overlapping NotIn/In and NotLike/Like.
+type operatorSuffix struct {
+	suffix, op string
+}
+
+var operatorSuffixes = [...]operatorSuffix{
 	{"Before", "lt"},
-	// String matching
+	{"IgnoreCase", "ignoreCase"},
+	{"NotLike", "notLike"},
+	{"Like", "like"},
+	{"True", "true"},
+	{"False", "false"},
 	{"NotContaining", "notContaining"},
+	{"Containing", "containing"},
 	{"StartingWith", "startswith"},
 	{"EndingWith", "endswith"},
-	{"Containing", "containing"},
-	{"IgnoreCase", "ignoreCase"},
-	// Null checks
+	{"GreaterThanEqual", "gte"},
+	{"LessThanEqual", "lte"},
 	{"IsNotNull", "isNotNull"},
 	{"IsNull", "isNull"},
 	{"NotNull", "isNotNull"},
-	// Range
+	{"GreaterThan", "gt"},
+	{"LessThan", "lt"},
 	{"Between", "between"},
-	// Set membership
 	{"NotIn", "notIn"},
 	{"In", "in"},
-	// String pattern
-	{"NotLike", "notLike"},
-	{"Like", "like"},
-	// Negation
+	{"After", "gt"},
 	{"Not", "ne"},
-	// Boolean
-	{"True", "true"},
-	{"False", "false"},
+}
+
+// Two byte offsets per ASCII letter avoid26 permanent slice headers.
+var operatorSuffixBuckets = [26][2]uint8{
+	'e' - 'a': {0, 6},
+	'g' - 'a': {6, 8},
+	'h' - 'a': {8, 10},
+	'l' - 'a': {10, 15},
+	'n' - 'a': {15, 20},
+	'r' - 'a': {20, 21},
+	't' - 'a': {21, 22},
+}
+
+func operatorSuffixesForName(name string) []operatorSuffix {
+	if len(name) == 0 {
+		return nil
+	}
+	last := name[len(name)-1]
+	if last < 'a' || last > 'z' {
+		return nil
+	}
+	bounds := operatorSuffixBuckets[last-'a']
+	return operatorSuffixes[bounds[0]:bounds[1]]
 }
 
 // parseOneClause parses "TitleContaining" or "Email" or "PublishedTrue".
-func parseOneClause(s string, model *ast.ModelDecl) *InferClause {
-	for _, op := range operatorSuffixes {
+func parseOneClause(s string, model *ast.ModelDecl, lookup NameFieldLookup) (InferClause, bool) {
+	for _, op := range operatorSuffixesForName(s) {
 		if strings.HasSuffix(s, op.suffix) {
-			field := str.LowerFirst(s[:len(s)-len(op.suffix)])
-			if hasField(model, field) {
-				return &InferClause{Field: field, Op: op.op}
+			if field, ok := lookup(model, s[:len(s)-len(op.suffix)]); ok {
+				return InferClause{Field: field, Op: op.op}, true
 			}
 		}
 	}
 	// Default: eq
-	field := str.LowerFirst(s)
-	if hasField(model, field) {
-		return &InferClause{Field: field, Op: "eq"}
+	if field, ok := lookup(model, s); ok {
+		return InferClause{Field: field, Op: "eq"}, true
 	}
-	return nil
+	return InferClause{}, false
+}
+
+// MatchNameField reads declaration fields using the inferred field spelling.
+func MatchNameField(model *ast.ModelDecl, name string) (string, bool) {
+	var buffer [64]byte
+	written, tail := foldNameFieldInitial(buffer[:], name)
+	length := written + len(tail)
+	if length <= len(buffer) {
+		copy(buffer[written:], tail)
+		for _, field := range model.Fields {
+			if field.Name == string(buffer[:length]) {
+				return field.Name, true
+			}
+		}
+		return "", false
+	}
+	for _, field := range model.Fields {
+		stored := field.Name
+		if len(stored) == length && stored[:written] == string(buffer[:written]) && stored[written:] == tail {
+			return stored, true
+		}
+	}
+	return "", false
+}
+
+// LookupNameField reuses a field index without allocating a temporary key.
+func LookupNameField[T any](fields map[string]T, name string) (T, bool) {
+	var buffer [64]byte
+	written, tail := foldNameFieldInitial(buffer[:], name)
+	length := written + len(tail)
+	if length <= len(buffer) {
+		copy(buffer[written:], tail)
+		field, ok := fields[string(buffer[:length])]
+		return field, ok
+	}
+	for stored, field := range fields {
+		if len(stored) == length && stored[:written] == string(buffer[:written]) && stored[written:] == tail {
+			return field, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
+func foldNameFieldInitial(buffer []byte, name string) (int, string) {
+	if len(name) != 0 && name[0] < utf8.RuneSelf {
+		initial := name[0]
+		if initial >= 'A' && initial <= 'Z' {
+			initial += 'a' - 'A'
+		}
+		buffer[0] = initial
+		return 1, name[1:]
+	}
+	initial, size := utf8.DecodeRuneInString(name)
+	if size == 0 {
+		return 0, ""
+	}
+	written := utf8.EncodeRune(buffer, unicode.ToLower(initial))
+	return written, name[size:]
 }
 
 // Singularize strips trailing 's' for simple English plurals.
@@ -445,18 +562,9 @@ func ParseOrderExpression(expression ast.Expr) (string, bool, string) {
 }
 
 // hasField checks if model has a field with the given name.
-func hasField(m *ast.ModelDecl, name string) bool {
-	for _, f := range m.Fields {
-		if f.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 // Contract derives schema metadata without mutating the source declaration.
 func Contract(api *ast.ApiDecl, models map[string]*ast.ModelDecl) *ast.ApiDecl {
-	if !needsContract(api) {
+	if !IsNameDerivedDeclaration(api) {
 		return api
 	}
 	inf := Parse(api.Name, models)
@@ -483,7 +591,8 @@ func Contract(api *ast.ApiDecl, models map[string]*ast.ModelDecl) *ast.ApiDecl {
 	return &contract
 }
 
-func needsContract(api *ast.ApiDecl) bool {
+// IsNameDerivedDeclaration excludes APIs that own their separate contracts.
+func IsNameDerivedDeclaration(api *ast.ApiDecl) bool {
 	return api.Body == nil && !hasDirective(api.Directives, "native") && !hasDirective(api.Directives, "stream")
 }
 
@@ -491,7 +600,7 @@ func needsContract(api *ast.ApiDecl) bool {
 func ModelsForAPIs(files []*ast.File) map[string]*ast.ModelDecl {
 	for _, file := range files {
 		for _, api := range file.APIs {
-			if needsContract(api) {
+			if IsNameDerivedDeclaration(api) {
 				return Models(files)
 			}
 		}
@@ -600,6 +709,15 @@ func hasDirective(directives []*ast.Directive, name string) bool {
 // Models indexes local models and extension stubs for compile-time name resolution.
 func Models(files []*ast.File) map[string]*ast.ModelDecl {
 	models := make(map[string]*ast.ModelDecl)
+	if IndexModelDeclarations(files, models) {
+		resolveInheritedModels(models, files)
+	}
+	return models
+}
+
+// IndexModelDeclarations indexes source declarations and reports whether any
+// model needs inherited fields added by Models.
+func IndexModelDeclarations(files []*ast.File, models map[string]*ast.ModelDecl) bool {
 	hasInheritance := false
 	for _, file := range files {
 		for _, model := range file.Models {
@@ -612,8 +730,5 @@ func Models(files []*ast.File) map[string]*ast.ModelDecl {
 			}
 		}
 	}
-	if hasInheritance {
-		resolveInheritedModels(models, files)
-	}
-	return models
+	return hasInheritance
 }

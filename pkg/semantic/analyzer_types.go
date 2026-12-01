@@ -50,8 +50,13 @@ func (a *Analyzer) isBareTypeTestSubject(expr ast.Expr, scope *Scope) bool {
 
 // ========== Pass 2: Resolve Inheritance ==========
 
-func (a *Analyzer) resolveInheritance(file *ast.File) {
+func (a *Analyzer) resolveInheritance(file *ast.File) bool {
+	hasInheritance := false
 	for _, m := range file.Models {
+		if len(m.Parents) == 0 {
+			continue
+		}
+		hasInheritance = true
 		typ := a.types[m.Name]
 		if typ == nil || a.rejectedTypeDeclarations[typeDeclarationKey{model: m}] {
 			continue
@@ -73,6 +78,7 @@ func (a *Analyzer) resolveInheritance(file *ast.File) {
 			typ.Parents = append(typ.Parents, parent)
 		}
 	}
+	return hasInheritance
 }
 
 func (a *Analyzer) checkInheritanceCycles(files []*ast.File) {
@@ -941,13 +947,8 @@ func (a *Analyzer) validateStreamMatcherType(pos token.Position, source, name st
 // validateBareAPI checks that APIs without body or @native have a valid inferred name.
 // Validates: action prefix + known model + valid field segments after By.
 func (a *Analyzer) validateBareAPI(api *ast.ApiDecl) {
-	if api.Body != nil || len(api.Params) > 0 || api.ReturnType != nil {
+	if len(api.Params) > 0 || api.ReturnType != nil || !inferred.IsNameDerivedDeclaration(api) {
 		return
-	}
-	for _, d := range api.Directives {
-		if d.Name == "native" {
-			return
-		}
 	}
 
 	name := api.Name

@@ -4,8 +4,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
+	"unsafe"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -84,9 +88,41 @@ func TestParseReadsTheCompleteUnicodeModelInitial(t *testing.T) {
 }
 
 func TestParseDoesNotDropIncompleteQueryClauses(t *testing.T) {
-	for _, name := range []string{"getUserBy", "listUsersOrderBy", "listUsersOrderByDesc", "listTop" + strings.Repeat("9", 30) + "Users"} {
+	for _, name := range []string{
+		"getUserBy", "listUsersOrderBy", "listUsersOrderByDesc", "listUsersByNameAnd", "listUsersByTrue",
+		"listTop" + strings.Repeat("9", 30) + "Users",
+	} {
 		if got := Parse(name, queryModels()); got != nil {
 			t.Errorf("incomplete or out-of-range query %q became %+v", name, got)
+		}
+	}
+}
+
+func TestCheckNameResolvesUnicodeFieldsAcrossBothModes(t *testing.T) {
+	for _, test := range []struct{ upper, stored string }{
+		{"Key", "key"},
+		{"𐐀value", "𐐨value"},
+		{"É" + strings.Repeat("x", 64), "é" + strings.Repeat("x", 64)},
+	} {
+		models := map[string]*ast.ModelDecl{"User": {Name: "User", Fields: []*ast.FieldDecl{{Name: test.stored}}}}
+		name := "listUsersBy" + test.upper + "OrderBy" + test.upper + "Desc"
+		fields := map[string]string{test.stored: test.stored}
+		lookup := func(_ *ast.ModelDecl, name string) (string, bool) {
+			return LookupNameField(fields, name)
+		}
+		if issue := CheckName(name, models, nil, lookup); issue.Kind != NameValid {
+			t.Fatalf("check %q: %+v", name, issue)
+		}
+		if got, ok := LookupNameField(fields, test.upper+"Missing"); ok || got != "" {
+			t.Fatalf("lookup accepted unrecognized field %q", got)
+		}
+		if got := Parse("listUsersOrderBy"+test.upper+"Missing", models); got != nil {
+			t.Fatalf("parse accepted unrecognized field: %+v", got)
+		}
+		query := Parse(name, models)
+		if query == nil || query.OrderBy != test.stored || !query.OrderDesc ||
+			len(query.Groups) != 1 || len(query.Groups[0].Clauses) != 1 || query.Groups[0].Clauses[0].Field != test.stored {
+			t.Fatalf("parse %q: %+v", name, query)
 		}
 	}
 }
@@ -451,5 +487,152 @@ func TestMutationArgumentContract(t *testing.T) {
 				t.Fatal("mutation metadata contract changed", where, message)
 			}
 		})
+	}
+}
+
+func TestCheckNameValidationKeepsOperatorLookupPrecedence(t *testing.T) {
+	models := map[string]*ast.ModelDecl{"User": {Name: "User", Fields: []*ast.FieldDecl{
+		{Name: "score", Type: &ast.TypeRef{Name: "Int"}},
+		{Name: "scoreIn", Type: &ast.TypeRef{Name: "Boolean"}},
+	}}}
+	calls := 0
+	lookup := func(model *ast.ModelDecl, name string) (string, bool) {
+		calls++
+		if name != "Score" {
+			t.Fatalf("validation did not preserve operator lookup precedence: %q", name)
+		}
+		return MatchNameField(model, name)
+	}
+	if issue := CheckName("listUsersByScoreIn", models, nil, lookup); issue.Kind != NameValid || calls != 1 {
+		t.Fatalf("operator validation = %+v, %d lookups", issue, calls)
+	}
+}
+
+func TestCheckNameValidationKeepsCompiledOperatorPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		clause, field, op, fieldType string
+		parameters                   int
+		list                         bool
+	}{
+		{"ScoreIn", "score", "in", "Int", 1, true},
+		{"ScoreBetween", "score", "between", "Int", 2, false},
+		{"ActiveTrue", "active", "true", "Boolean", 0, false},
+	} {
+		t.Run(test.clause, func(t *testing.T) {
+			models := queryModels()
+			models["User"].Fields = append(models["User"].Fields,
+				&ast.FieldDecl{Name: "score", Type: &ast.TypeRef{Name: "Int"}},
+				&ast.FieldDecl{Name: "scoreIn", Type: &ast.TypeRef{Name: "Boolean"}},
+				&ast.FieldDecl{Name: "scoreBetween", Type: &ast.TypeRef{Name: "String"}},
+				&ast.FieldDecl{Name: "activeTrue", Type: &ast.TypeRef{Name: "Int"}},
+			)
+			name := "listUsersBy" + test.clause
+			if issue := CheckName(name, models, nil, nil); issue.Kind != NameValid {
+				t.Fatal(issue)
+			}
+			query := Parse(name, models)
+			if query == nil || len(query.Groups) != 1 || len(query.Groups[0].Clauses) != 1 {
+				t.Fatalf("compiled query = %+v", query)
+			}
+			clause := query.Groups[0].Clauses[0]
+			if clause.Field != test.field || clause.Op != test.op {
+				t.Fatalf("operator precedence changed: %+v", clause)
+			}
+			api := &ast.ApiDecl{Name: name}
+			contract := Contract(api, models)
+			if len(contract.Params) != test.parameters || len(api.Params) != 0 {
+				t.Fatalf("compiled parameters = %+v; source mutated = %+v", contract.Params, api.Params)
+			}
+			for _, param := range contract.Params {
+				if param.Type.Name != test.fieldType || param.Type.IsList != test.list {
+					t.Fatalf("compiled parameter type = %+v", param.Type)
+				}
+			}
+		})
+	}
+}
+
+func TestOperatorBucketsOnlyVisitMatchingFinalByte(t *testing.T) {
+	visited := make(map[string]bool)
+	for last := byte('a'); last <= 'z'; last++ {
+		for _, op := range operatorSuffixesForName(string([]byte{'X', last})) {
+			if op.suffix[len(op.suffix)-1] != last || visited[op.suffix] {
+				t.Fatalf("bucket %q contained a wrong or duplicate suffix %q", last, op.suffix)
+			}
+			visited[op.suffix] = true
+		}
+	}
+	if len(visited) != 22 || len(operatorSuffixes) != 22 {
+		t.Fatalf("bucket inventory = %d, table = %d; want22", len(visited), len(operatorSuffixes))
+	}
+	for _, name := range []string{"", "ScoreIN", "Scoreé", "Score\xff", "Score0"} {
+		if got := operatorSuffixesForName(name); len(got) != 0 {
+			t.Fatalf("unexpected suffix bucket for %q: %v", name, got)
+		}
+	}
+}
+
+func TestOperatorBucketsKeepOriginalOverlappingPrecedence(t *testing.T) {
+	original := []string{"GreaterThanEqual", "LessThanEqual", "GreaterThan", "LessThan", "After", "Before", "NotContaining", "StartingWith", "EndingWith", "Containing", "IgnoreCase", "IsNotNull", "IsNull", "NotNull", "Between", "NotIn", "In", "NotLike", "Like", "Not", "True", "False"}
+	ops := make(map[string]string)
+	for _, op := range operatorSuffixes {
+		ops[op.suffix] = op.op
+	}
+	for _, suffix := range original {
+		t.Run(suffix, func(t *testing.T) {
+			clauseName := "Score" + suffix
+			model := &ast.ModelDecl{Name: "User"}
+			wantField, wantOp := "", ""
+			for _, candidate := range original {
+				if strings.HasSuffix(clauseName, candidate) {
+					field := str.LowerFirst(strings.TrimSuffix(clauseName, candidate))
+					model.Fields = append(model.Fields, &ast.FieldDecl{Name: field, Type: &ast.TypeRef{Name: "Int"}})
+					if wantField == "" {
+						wantField, wantOp = field, ops[candidate]
+					}
+				}
+			}
+			model.Fields = append(model.Fields, &ast.FieldDecl{Name: str.LowerFirst(clauseName), Type: &ast.TypeRef{Name: "Boolean"}})
+			models := map[string]*ast.ModelDecl{"User": model}
+			name := "listUsersBy" + clauseName
+			if issue := CheckName(name, models, nil, nil); issue.Kind != NameValid {
+				t.Fatal(issue)
+			}
+			query := Parse(name, models)
+			if query == nil || len(query.Groups) != 1 || len(query.Groups[0].Clauses) != 1 {
+				t.Fatalf("query = %+v", query)
+			}
+			if got := query.Groups[0].Clauses[0]; got.Field != wantField || got.Op != wantOp {
+				t.Fatalf("overlapping suffix precedence = %+v, want %s/%s", got, wantField, wantOp)
+			}
+		})
+	}
+}
+
+func TestOperatorBucketsHaveCompactStaticStorage(t *testing.T) {
+	data, index := unsafe.Sizeof(operatorSuffixes), unsafe.Sizeof(operatorSuffixBuckets)
+	if data != 22*2*unsafe.Sizeof("") || index != 26*2 {
+		t.Fatalf("operator static table = %d + %d bytes", data, index)
+	}
+	t.Logf("operator static table: entries=%d index=%d total=%d bytes", data, index, data+index)
+}
+
+func TestFoldNameFieldInitialKeepsUnicodeAndEmptySemantics(t *testing.T) {
+	names := []string{"", "ASCII", "already", "0value", "\x00tail", "Key", "𐐀value", "É" + strings.Repeat("x", 65), "\xc3tail", "\xfftail"}
+	for initial := range 256 {
+		names = append(names, string([]byte{byte(initial)})+"Tail")
+	}
+	for _, name := range names {
+		var got, want [64]byte
+		written, tail := foldNameFieldInitial(got[:], name)
+		initial, size := utf8.DecodeRuneInString(name)
+		expectedWritten, expectedTail := 0, ""
+		if size != 0 {
+			expectedWritten = utf8.EncodeRune(want[:], unicode.ToLower(initial))
+			expectedTail = name[size:]
+		}
+		if written != expectedWritten || tail != expectedTail || string(got[:written]) != string(want[:expectedWritten]) {
+			t.Fatalf("fold %q = (%x,%q), want (%x,%q)", name, got[:written], tail, want[:expectedWritten], expectedTail)
+		}
 	}
 }

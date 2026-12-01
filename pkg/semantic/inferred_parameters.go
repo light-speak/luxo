@@ -8,46 +8,78 @@ import (
 
 // Explicit parameters bind positionally to name-derived clauses. Native and
 // body APIs own their arguments; omitted parameters retain automatic inference.
-// Signature-bearing declarations also report a missing inferred sort field.
-func (a *Analyzer) validateInferredParameters(files []*ast.File) {
+// Signed inferred APIs must pass the same name grammar as code generation.
+func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInheritance bool) {
+	directModels := make(map[string]*ast.ModelDecl)
+	fieldLookup := inferredNameFieldResolver{analyzer: a}
 	var models map[string]*ast.ModelDecl
 	for _, file := range files {
 		for _, api := range file.APIs {
-			if api.Body != nil || len(api.Params) == 0 && api.ReturnType == nil || hasNamedDirective(api.Directives, "native") {
-				continue
-			}
-			if len(api.Params) == 0 {
-				a.validateMissingOrderField(api)
+			if len(api.Params) == 0 && api.ReturnType == nil || !inferred.IsNameDerivedDeclaration(api) {
 				continue
 			}
 			if models == nil {
-				models = inferred.Models(files)
+				if hasModelInheritance {
+					models = inferred.Models(files)
+				} else {
+					inferred.IndexModelDeclarations(files, directModels)
+					models = directModels
+				}
 			}
-			query := inferred.Parse(api.Name, models)
-			if query == nil {
-				a.validateMissingOrderField(api)
-				continue
+			var query inferred.InferredAPI
+			var parsed *inferred.InferredAPI
+			if len(api.Params) != 0 {
+				parsed = &query
 			}
-			expected := inferred.Parameters(query, models[query.ModelName])
-			a.validateInferredParameterTypes(api, expected)
+			issue := inferred.CheckName(api.Name, models, parsed, fieldLookup.find)
+			if issue.Kind == inferred.NameValid {
+				if parsed != nil {
+					expected := inferred.Parameters(parsed, models[parsed.ModelName])
+					a.validateInferredParameterTypes(api, expected)
+				}
+			} else {
+				a.reportRejectedInferredName(api.Pos, api.Name, issue)
+			}
 		}
 	}
 }
 
-func (a *Analyzer) validateMissingOrderField(api *ast.ApiDecl) {
-	index := inferred.MissingOrderField(api.Name)
-	if index < 0 {
-		return
+// One type pass owns this resolver. Declaration metadata and resolved field
+// maps are complete before validation and remain unchanged until it returns.
+type inferredNameFieldResolver struct {
+	analyzer *Analyzer
+	model    *ast.ModelDecl
+	fields   map[string]*FieldInfo
+}
+
+func (lookup *inferredNameFieldResolver) find(model *ast.ModelDecl, name string) (string, bool) {
+	if lookup.model != model {
+		lookup.model, lookup.fields = model, nil
+		resolved := lookup.analyzer.types[model.Name]
+		// Only reuse the index for this exact declaration. Effective inherited
+		// models and extension stubs retain their declaration-field lookup.
+		if len(model.Parents) == 0 && model.Pos.File != "" && resolved != nil && resolved.Kind == TypeModel &&
+			resolved.Pos == model.Pos && len(resolved.Fields) == len(model.Fields) {
+			lookup.fields = resolved.Fields
+		}
 	}
-	rest, ok := extractActionPrefix(api.Name)
-	if !ok {
-		return
+	if lookup.fields == nil {
+		return inferred.MatchNameField(model, name)
 	}
-	rest = stripTopFirstPrefix(rest)
-	model, _ := a.findModelInName(rest)
-	modelEnd := len(api.Name) - len(rest) + len(model)
-	if model != "" && modelEnd <= index {
-		a.reportIncompleteOrderClause(api.Pos, api.Name, api.Name[modelEnd:index])
+	if field, ok := inferred.LookupNameField(lookup.fields, name); ok {
+		return field.Name, true
+	}
+	return "", false
+}
+
+func (a *Analyzer) reportRejectedInferredName(pos token.Position, name string, issue inferred.NameIssue) {
+	switch issue.Kind {
+	case inferred.NameInvalidLimit:
+		a.addError(pos, "inferred API '%s' has an invalid limit after Top or First", name)
+	case inferred.NameMissingField:
+		a.addError(pos, "inferred API '%s' is incomplete — missing field name after %s", name, issue.Detail)
+	case inferred.NameUnknownField:
+		a.addError(pos, "inferred API '%s' — unknown field '%s'", name, issue.Detail)
 	}
 }
 
@@ -56,7 +88,7 @@ func (a *Analyzer) reportIncompleteOrderClause(pos token.Position, apiName, befo
 	if beforeOrder == "By" {
 		clause = "By"
 	}
-	a.addError(pos, "inferred API '%s' is incomplete — missing field name after %s", apiName, clause)
+	a.reportRejectedInferredName(pos, apiName, inferred.NameIssue{Kind: inferred.NameMissingField, Detail: clause})
 }
 
 func (a *Analyzer) validateInferredParameterTypes(api *ast.ApiDecl, expected []*ast.ParamDecl) {
