@@ -66,7 +66,7 @@ def validate_events(raw, binding):
     return sorted(passed)
 
 
-def validate_coverage(source, raw, binding):
+def validate_coverage(source, raw, binding, package=PACKAGE, subdir="cmd/luxo"):
     require(raw.startswith("mode: set\n"), "wrong native coverage mode")
     selected = {path: [] for path in binding["coverageAnchors"]}
     for row in raw.splitlines()[1:]:
@@ -74,12 +74,12 @@ def validate_coverage(source, raw, binding):
         if not match:
             continue
         name, first, last, num, hits = match.groups()
-        path = name.removeprefix(PACKAGE + "/")
+        path = name.removeprefix(package + "/")
         if path in selected:
             selected[path].append((int(first), int(last), int(num), int(hits), row))
     observed = {}
     for path, anchors in binding["coverageAnchors"].items():
-        code = (source / "cmd/luxo" / path).read_text(encoding="utf-8").splitlines()
+        code = (source / subdir / path).read_text(encoding="utf-8").splitlines()
         for anchor in anchors:
             lines = [line for line, text in enumerate(code, 1) if text.strip() == anchor]
             require(len(lines) == 1, f"missing or ambiguous coverage anchor {anchor}")
@@ -128,6 +128,55 @@ def run_tests(source, cli, pg, workspace, work, manifest):
                          "performanceMeasured": False, "wholeGenReleaseQualified": False})
 
 
+def validate_filepublish_events(raw, binding, validator):
+    passed, skipped = validator(raw, binding)
+    events = [json.loads(line) for line in raw.splitlines() if line.startswith("{")]
+    require(any(row.get("Action") == "pass" and "Test" not in row for row in events),
+            "missing completed filepublish package PASS")
+    return passed, skipped
+
+
+def run_filepublish(source, work, manifest):
+    binding = manifest["windowsFilepublish"]
+    adapter = HERE / "windows-functional.py"
+    D["input_bytes"](manifest, adapter)
+    validators = runpy.run_path(str(adapter))
+    require(cmd("git", "rev-parse", ":internal/filepublish/filepublish.go", cwd=source) ==
+            binding["coverageSourceBlob"], "wrong current filepublish production blob")
+    scratch = work / "filepublish-scratch"
+    scratch.mkdir()
+    env = {**os.environ, "GOWORK": "off", "TMPDIR": str(scratch),
+           "TMP": str(scratch), "TEMP": str(scratch)}
+    coverage_path = OUT / "filepublish.cover"
+    args = ["go", "test", "-mod=readonly", "-p=1", "-json", "-count=1", "-timeout=8m",
+            "-coverprofile=" + str(coverage_path), "./internal/filepublish"]
+    save("filepublish-command.json", {"argv": args, "cwd": str(source),
+                                      "fullPackage": True, "performanceMeasured": False})
+    proc = subprocess.run(args, cwd=source, env=env, text=True, encoding="utf-8",
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (OUT / "filepublish-tests.jsonl").write_text(proc.stdout, encoding="utf-8")
+    require(proc.returncode == 0, "current native filepublish tests failed; preserve raw")
+    passed, skipped = validate_filepublish_events(proc.stdout, binding, validators["validate_events"])
+    coverage_raw = coverage_path.read_text(encoding="utf-8")
+    stages = validators["validate_coverage"](coverage_raw, binding)
+    anchors = validate_coverage(source, coverage_raw, binding,
+                                MODULE + "/internal/filepublish", "internal/filepublish")
+    require(not list(scratch.iterdir()), "filepublish tests retained owned scratch")
+    require(cmd("git", "write-tree", cwd=source) == manifest["product"]["defaultCandidateTree"],
+            "filepublish source index drift")
+    cmd("git", "diff", "--exit-code", "--", cwd=source)
+    save("filepublish-result.json", {"sourceTree": manifest["product"]["defaultCandidateTree"],
+                                    "requiredPassed": binding["requiredTests"],
+                                    "passedIncludingSubtests": sorted(passed), "skipped": skipped,
+                                    "stagePathCoverageBlocks": stages, "newFunctionAnchors": anchors,
+                                    "fullPackage": True, "performanceMeasured": False})
+    result = json.loads((OUT / "result.json").read_text(encoding="utf-8"))
+    result["filepublishNativePassed"] = True
+    result["filepublishResult"] = "filepublish-result.json"
+    result["priorUnchangedFilepublishProofApplied"] = False
+    save("result.json", result)
+
+
 def run():
     manifest = json.loads((HERE / "windows-stage-identity.json").read_text(encoding="utf-8"))
     binding = manifest["windowsFunctional"]
@@ -150,6 +199,7 @@ def run():
                              "performanceMeasured": False})
         source, cli, pg, workspace = source_and_workspace(manifest, resources, work)
         run_tests(source, cli, pg, workspace, work, manifest)
+        run_filepublish(source, work, manifest)
 
 
 if __name__ == "__main__":
