@@ -1,4 +1,4 @@
-name: Qualify the exact F5 Federation integer scan
+name: Qualify the exact Federation single-extension row copy
 
 on:
   push:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: b1f3a49ecc6fd4a7356cd4dae316ebacdcafcc55
-            patch: ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd
+            tree: f87ca9d884d4af887cc64e22cb83905173e99b9e
+            patch: 0a0bd2d7638c1916aabff49c450456f9d10494fc5b4b106ce241aa58ed369e96
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
@@ -31,6 +31,16 @@ jobs:
               pkg/lux/codec:TestSkipColumnIntOverflowAndOverlong
               pkg/lux/codec:TestSkipColumnIntWidthTransitions
               pkg/lux/codec:FuzzSkipColumnIntExactBoundaries
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/first_one-byte_ID
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/last_one-byte_ID
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/first_two-byte_ID
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/empty_payload
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/no_primary
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/primary_without_end_marker
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/multiple_extensions
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/zero_ID
+              pkg/lux/luvia:TestAppendMergedRowSingleExtension/negative_ID
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/zero
               pkg/lux/luvia:TestAppendMergedColumnarSingleBlobBoundary/one_byte
@@ -85,9 +95,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 3e4bee26b5a4367b466eb2741032f64f16871312
-      PRODUCT_BASE: 9041fdf9db4d9d240e0b26726978160b3105f020
-      BASE_TREE: 8c973141e4e274fadcdc00fc4aa1202d15420d19
+      DIAGNOSTIC_PARENT: a11305c375dab5de998e240c224c77bff0484975
+      PRODUCT_BASE: 5c7efde7ef118176d295be7400308acfda301b2f
+      BASE_TREE: 29c906440528d5914e9b93a0406bac406fbee390
       BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
       BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
       PRODUCT_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
@@ -132,7 +142,9 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          expected=$(printf 'M\t%s\n' .github/workflows/diagnose-go-release-product-gates.yml)
+          expected=$(printf 'M\t%s\nM\t%s\n' \
+            .github/workflows/diagnose-go-release-product-gates.yml \
+            "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz")
           test "$(git diff --no-renames --name-status "$DIAGNOSTIC_PARENT" HEAD)" = "$expected"
           patch="$PWD/.tmp/candidate.patch"
           gzip -dc "scripts/diagnose-go-release-gates/$CANDIDATE.patch.gz" > "$patch"
