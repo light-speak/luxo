@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestReplaceKeepsWindowsWriteAccessWhenExistingHandleDeniesReadSharing(t *testing.T) {
+func TestReplaceKeepsWindowsLockWhenExistingHandleDeniesReadSharing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "luxo.lock")
 	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
@@ -29,12 +29,18 @@ func TestReplaceKeepsWindowsWriteAccessWhenExistingHandleDeniesReadSharing(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(handle)
-	if file, err := os.OpenFile(path, os.O_RDWR, 0); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		if file != nil {
-			file.Close()
-		}
-		t.Fatalf("fixture read/write open = %v, want a sharing violation", err)
+	err = Replace(path, []byte("new"), 0644)
+	if closeErr := windows.CloseHandle(handle); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("replacement with unavailable sharing = %v, want a sharing violation", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+		t.Fatalf("rejected replacement left %q, %v", data, err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 {
+		t.Fatalf("rejected replacement left temporary files: %v, %v", entries, err)
 	}
 	if err := Replace(path, []byte("new"), 0644); err != nil {
 		t.Fatal(err)

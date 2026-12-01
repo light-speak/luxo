@@ -59,16 +59,23 @@ func TestCompareOpenedContentsRejectsChangedNamesAndHandles(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer file.Close()
-			if sample.failure == os.ErrClosed {
+			wantErr := sample.failure
+			if wantErr == os.ErrClosed {
 				if err := file.Close(); err != nil {
 					t.Fatal(err)
 				}
+				_, statErr := file.Stat()
+				var pathErr *os.PathError
+				if !errors.As(statErr, &pathErr) {
+					t.Fatalf("stat on the closed handle = %v, want a file error", statErr)
+				}
+				wantErr = pathErr.Err
 			}
 			_, same, err := compareOpenedContents(root, sample.destination, file, before, data)
-			if same || err == nil || (sample.failure != nil && !errors.Is(err, sample.failure)) {
+			if same || err == nil || (wantErr != nil && !errors.Is(err, wantErr)) {
 				t.Fatalf("stale comparison = %v, %v", same, err)
 			}
-			if sample.failure == nil {
+			if wantErr == nil {
 				var pathErr *os.PathError
 				if !errors.As(err, &pathErr) || pathErr.Op != "publish" {
 					t.Fatalf("stale identity did not return a publication error: %v", err)
