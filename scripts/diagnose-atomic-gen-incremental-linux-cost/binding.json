@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "defaultCandidateTree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
+    "defaultCandidateTree": "8510130a2288b155245f5283d99a2b678b8a36fc",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -24,14 +24,15 @@
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
     "ordered-stage-main5ca81041.patch.gz": "f002a2e1509805c02ef2346ed3738178a5cfaab617d00902c3c3c899069ced4c",
-    "batch-parent-main5ca81041.patch.gz": "b3336616a2b226ea59c2b2936a0ec18e8788a7ed4eec8b7c516cac07dec45d52"
+    "batch-parent-main5ca81041.patch.gz": "b3336616a2b226ea59c2b2936a0ec18e8788a7ed4eec8b7c516cac07dec45d52",
+    "resolver-parent-kind-main5ca81041.patch.gz": "e9491a03efe7a0f44b15b3ab69457d1fe251c38c177f98b5e68ab11382e03ceb"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-batch-parent-release-cost",
-    "parent": "101fc48383615a30495e3511db96f232b3953727",
+    "parent": "f6b587cde4b4deab8ab2b21749f3ff3e748fe343",
     "event": "push"
   },
   "sourceArms": {
@@ -41,8 +42,8 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
-    "batch-parent": {
-      "tree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
+    "resolver-parent-kind": {
+      "tree": "8510130a2288b155245f5283d99a2b678b8a36fc",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -84,8 +85,8 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "batch-parent-main5ca81041.patch.gz",
-      "patchSHA256": "b4f64631bdefb864319075c7824819befd25fd6f00fb80ae716d185261b0b827",
+      "bundle": "resolver-parent-kind-main5ca81041.patch.gz",
+      "patchSHA256": "9a1c9e507e055dbf21b0e059f12c370a5bddd1978968ccb245a3795d6ac9d74d",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
@@ -94,7 +95,7 @@
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "batch-parent",
+      "candidateArm": "resolver-parent-kind",
       "baseTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
       "suites": [
         "gen",
@@ -139,7 +140,7 @@
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
       "exact main/exact main",
-      "exact batch-parent candidate/exact batch-parent candidate"
+      "exact resolver-parent-kind candidate/exact resolver-parent-kind candidate"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -167,8 +168,8 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Direct release-only main5ca8104 versus batch-parent04e3a44a; original 8 strict/equivalent and 6 advisory leaves.",
-    "nativeFunctional": "Reused only exact 04e3a44a/Go1.27.4 validated 78 CLI/18 unit, UID/EUID 1001, without rerunning incremental.",
+    "scope": "Direct main5ca8104 versus resolver-parent-kind8510. Original 8 strict/equivalent and 6 advisory leaves.",
+    "nativeFunctional": "Exact 8510 native Linux unit/CLI artifacts and ELF from 46627363259. Previous incremental timing suites remain separately invalid because of same-arm controls.",
     "saveFixture": "Save and Save-fallback have a separate exact qualification, intentionally outside this two-suite carrier."
   },
   "nativeFunctional": {
@@ -426,14 +427,14 @@
     }
   },
   "nativeFunctionalEvidence": {
-    "run": 46621889381,
+    "run": 46627363259,
     "attempt": 1,
-    "head": "101fc48383615a30495e3511db96f232b3953727",
-    "job": 142553486953,
-    "artifactID": 15473935608,
-    "artifactSHA256": "sha256:ef33e9347cc810c89225a50f838f2cb1d54516ae49ba3a9a8e3d8f0d508bbb8d",
-    "candidateTree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
-    "candidateBinarySHA256": "3ec44965c1592b069f19cb28f96e33d3e35ae0cb207e543e60d7b32126479ba8",
+    "head": "86754de7272e691c01f678c9cc52afe769ef8c0d",
+    "job": 142572488827,
+    "artifactID": 15476540626,
+    "artifactSHA256": "sha256:5a65daa22860036e14742366d9813a02d6f04b2537655548e1bf1360f63f5fa2",
+    "candidateTree": "8510130a2288b155245f5283d99a2b678b8a36fc",
+    "candidateBinarySHA256": "7b3a1c4956da023be02e1b018637098ce4e986703b048b2e8608e7e086351f05",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "linux",
@@ -444,9 +445,9 @@
       "CGO_ENABLED": "0"
     },
     "unitRequired": 18,
-    "cliRequired": 78,
+    "cliRequired": 80,
     "unitPassed": 279,
-    "cliPassed": 137,
+    "cliPassed": 139,
     "uid": 1001,
     "euid": 1001,
     "noFailOrSkip": true,
@@ -464,5 +465,13 @@
     "rawProcessesVerified": 160,
     "sameSideDirectionsPassed": 8,
     "directNewComparisonRequired": true
+  },
+  "historicalDirectAndIncrementalEvidence": {
+    "directOldRun": 46623409618,
+    "priorConfirmedComposeMetrics": 12,
+    "resolverIncrementRun": 46627363259,
+    "resolverIncrementControlsPassed": 6,
+    "resolverIncrementControlsTotal": 8,
+    "preservedIndependently": true
   }
 }
