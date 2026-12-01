@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "4a34073c82bb71356187556a7830570c8da20a0a",
     "mainTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
-    "defaultCandidateTree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
+    "defaultCandidateTree": "40d922318a043ef51e6fc21fa177841674bf20fb",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -22,15 +22,15 @@
     "changed-outputs.go.txt": "2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
-    "path-plan-main4a34073.patch.gz": "2394249c55c03553a4ec30e844d4e799377f8db0402f20ddc6a0b27e41c9950b",
-    "anchor-main4a34073.patch.gz": "0666e93d5f9638139f37efb16a3f2a6c58b1cb9053ea1811a121a581c1132a15"
+    "anchor-main4a34073.patch.gz": "0666e93d5f9638139f37efb16a3f2a6c58b1cb9053ea1811a121a581c1132a15",
+    "record-path-main4a34073.patch.gz": "32b06c6c13cc9289f181a039dd2ed02a4873c3f18bbd9e5d26ecda3d5b03fbc3"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
-    "parent": "747e87e0e6bd227f02056882f5c270d3e3af93d4",
+    "parent": "384cd86bd50b2293290752ef45f3249441855343",
     "event": "push"
   },
   "sourceArms": {
@@ -40,43 +40,7 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
-    "path-plan": {
-      "tree": "23e082b8c166c19aa338eb1333824f872eae3463",
-      "paths": [
-        "cmd/luxo/cli_test.go",
-        "cmd/luxo/deploy.go",
-        "cmd/luxo/deploy_test.go",
-        "cmd/luxo/deploy_unix_test.go",
-        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
-        "cmd/luxo/gen.go",
-        "cmd/luxo/gen_plan.go",
-        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
-        "cmd/luxo/gen_project_identity_other_test.go",
-        "cmd/luxo/gen_project_identity_windows_test.go",
-        "cmd/luxo/gen_publication_darwin_test.go",
-        "cmd/luxo/gen_publication_test.go",
-        "cmd/luxo/gen_publication_unix_test.go",
-        "cmd/luxo/gen_publish.go",
-        "cmd/luxo/gen_publish_test.go",
-        "cmd/luxo/gen_transaction.go",
-        "internal/filepublish/access_fault_linux_test.go",
-        "internal/filepublish/access_linux.go",
-        "internal/filepublish/access_linux_test.go",
-        "internal/filepublish/filepublish.go",
-        "internal/filepublish/filepublish_test.go",
-        "internal/filepublish/open_flags_other.go",
-        "internal/filepublish/open_flags_unix.go",
-        "internal/filepublish/open_flags_unix_test.go",
-        "internal/filepublish/save_source_other.go",
-        "pkg/lockfile/lockfile.go",
-        "pkg/lockfile/lockfile_test.go"
-      ],
-      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "bundle": "path-plan-main4a34073.patch.gz",
-      "patchSHA256": "51587699b8634139a521ef41ddc2e541058d07153117e061db151f6fa5d24ca2"
-    },
-    "anchor": {
+    "d88": {
       "tree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
       "paths": [
         "cmd/luxo/cli_test.go",
@@ -111,14 +75,50 @@
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "bundle": "anchor-main4a34073.patch.gz",
       "patchSHA256": "1331d5643fb51c0c2f3df4b578ddeac5c5bf0a6f935d845d6d47ab9d0e974e25"
+    },
+    "record-path": {
+      "tree": "40d922318a043ef51e6fc21fa177841674bf20fb",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "bundle": "record-path-main4a34073.patch.gz",
+      "patchSHA256": "f08bdda56754c25ea992ac314abb3c113c9ff4a205e27f88bcabf9bef00634ed",
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
   },
   "comparisonScopes": {
     "structure-parent": {
-      "baseRole": "PathPlanGen",
-      "baseArm": "path-plan",
-      "candidateArm": "anchor",
-      "baseTree": "23e082b8c166c19aa338eb1333824f872eae3463",
+      "baseRole": "D88Gen",
+      "baseArm": "d88",
+      "candidateArm": "record-path",
+      "baseTree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
       "suites": [
         "gen",
         "compose"
@@ -128,7 +128,7 @@
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "anchor",
+      "candidateArm": "record-path",
       "baseTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
       "suites": [
         "gen",
@@ -151,6 +151,13 @@
           "BenchmarkCLIComposePublicationAudit/repeat/1"
         ]
       }
+    },
+    "full": {
+      "suites": [
+        "gen",
+        "compose"
+      ],
+      "cases": null
     }
   },
   "strictProtocol": {
@@ -166,7 +173,7 @@
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
       "exact baseline/exact baseline",
-      "exact anchor candidate/exact anchor candidate"
+      "exact record-path candidate/exact record-path candidate"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -176,7 +183,7 @@
       "directory": 3,
       "save": 100
     },
-    "scope": "Only original Gen replace/8 and Compose repeat/1 in two exact current-main scopes. AA/GG both directions, ten-pair primary/confirmation, sampler and evaluator unchanged. Full release matrix is not exposed or qualified by this carrier.",
+    "scope": "Full profile keeps all original Gen first/replace/schema-error and Compose first/repeat/blocked-output/first-new-ignore at1/8. Original validity classification is retained: release has8 strict success leaves and6 non-equivalent advisory leaves; equivalent d88 parent has all14 strict. Short retains original replace8/repeat1. AA/GG both directions,10-pair primary/confirmation, fixed evaluator and thresholds unchanged. No Save or invented timed recovery leaf.",
     "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred.",
     "comparisonBudgetsTransferred": false
   },
@@ -193,9 +200,9 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Exact current main4a plus the already verified b646 product blobs, followed by the exact d88 two-file immutable anchor-path reuse. Whole-product and incremental comparisons remain separate; no old budget or measurements transferred.",
+    "scope": "Exact current main4a and exact d88 compared independently against exact40d9. Only private derived path text is reused; all original live observations, syncs, file lifetimes, JSON bytes and recovery format remain. No prior cost approvals transferred.",
     "nativeFunctional": "Separate Linux job; no functional work is added to timing-host per-side process flow.",
-    "saveFixture": "Not sampled by this carrier. The old exact parent/save closure repair does not authorize new source epochs."
+    "saveFixture": "Not sampled: Source delta only CLI, root Save remains unchanged. No old same-binary exception is applied."
   },
   "nativeFunctional": {
     "unit": {
@@ -253,19 +260,29 @@
       "TestGenerationAnchorPathPreservesLookupFailures",
       "TestGenerationPublicationKeepsAnchorLinkFailure/backup",
       "TestGenerationPublicationKeepsAnchorLinkFailure/new-file",
-      "TestGenerationAnchorPathReuseAllocationDifference"
+      "TestGenerationAnchorPathReuseAllocationDifference",
+      "TestGenerationEntryRecordTextKeepsJournalBytes",
+      "TestGenerationRecordPathMatchesOriginalJoin",
+      "TestGenerationRecordPathReuseAllocations",
+      "TestGenerationEntryRetainsPreparedRecordText",
+      "TestGenerationRecordPathKeepsFreshIdentity"
     ]
   },
   "sourceEpoch": {
     "main": "4a34073c82bb71356187556a7830570c8da20a0a",
-    "oldBase": "5c7efde7ef118176d295be7400308acfda301b2f",
-    "oldBeforeTree": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
-    "oldCandidateTree": "d88fb9da902d174c5ccf130432e039ce40a924c3",
-    "rebasedBeforeTree": "23e082b8c166c19aa338eb1333824f872eae3463",
-    "candidateTree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
-    "genChangedBlobsByteIdentical": true,
-    "candidateTwoFileDeltaByteIdentical": true,
-    "currentEpochNativeTestsPending": true,
+    "mainTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+    "oldCandidateD88": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
+    "localCandidate": "40d922318a043ef51e6fc21fa177841674bf20fb",
+    "sourceProof": "69 original function bodies unchanged;7 normalize to original filesystem sequences; journal public fields unchanged. Local Darwin allocation triage only, no time acceptance.",
+    "localBeforeCandidateOriginalAllocationPairs": 2,
+    "localCases": [
+      "gen first8",
+      "gen replace8",
+      "compose first1",
+      "compose repeat1"
+    ],
+    "currentEpochLinuxFunctionalPending": true,
+    "currentEpochLinuxPerformancePending": true,
     "wholeReleaseUnqualified": true
   }
 }

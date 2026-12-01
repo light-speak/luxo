@@ -1,4 +1,4 @@
-name: Diagnose Linux Gen anchor path reuse on exact main4a34073
+name: Diagnose Linux Gen record path reuse across original first and repeat workloads
 
 on:
   push:
@@ -9,6 +9,10 @@ on:
         type: choice
         default: both-scopes
         options: [both-scopes, structure-parent, release]
+      profile:
+        type: choice
+        default: full
+        options: [full, short]
 
 permissions:
   contents: read
@@ -31,7 +35,7 @@ jobs:
       CGO_ENABLED: '0'
       GOAMD64: v1
       GOMAXPROCS: '1'
-      ATOMIC_TIMING_PROFILE: short
+      ATOMIC_TIMING_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}
       ATOMIC_TIMING_SUITE: ${{ matrix.suite }}
       ATOMIC_TIMING_COMPARISON: ${{ matrix.comparison }}
     steps:
@@ -47,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-anchor-short-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-record-text-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
@@ -78,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-anchor-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-record-text-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
