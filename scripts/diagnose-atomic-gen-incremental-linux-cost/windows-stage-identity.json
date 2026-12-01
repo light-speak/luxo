@@ -2,13 +2,13 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-batch-parent-windows",
-    "parent": "8cfcedaade106ba75007001a8cbe468dd9803341"
+    "parent": "dbcbc663440b7331313788fe55366c9686198e14"
   },
   "product": {
     "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "defaultCandidateTree": "888757d80f732b82a0ab37e74806715c56b06d9e",
-    "patchSHA256": "71dedbef44baa1b52c46f8c0f390bdef94ab63bd6e47f44dd76c9332c3d3b25a",
+    "defaultCandidateTree": "a81a88b3bf889686bd1e9dd52ca9ec34a41a2771",
+    "patchSHA256": "c020bc881839495be8de5b8a8ee3786efd90766e299e5ef66050f341f4826d90",
     "changedPaths": [
       "cmd/luxo/cli_test.go",
       "cmd/luxo/deploy.go",
@@ -99,7 +99,7 @@
       "internal/filepublish/access_linux_test.go": "b8dafe3cf823f577344b83e1ead951bf4a08e525",
       "internal/filepublish/access_windows.go": "9392494b6464cdf2c3176a9d0f7531c5c40f5538",
       "internal/filepublish/filepublish.go": "f344efec7881071b3a695f7dd3cb59e93501ba21",
-      "internal/filepublish/filepublish_test.go": "28ecb1b121d4f3ef8d1cc13159fe54ad037c87a3",
+      "internal/filepublish/filepublish_test.go": "088e115eec44f4ed15cff3d5ebea6ad78b1530bb",
       "internal/filepublish/open_flags_other.go": "c55a7b9c79db500624be2b2107c497851c8e7dbc",
       "internal/filepublish/open_flags_unix.go": "e0c8a98624d47cf4e3be12c81181d4ad942a8a10",
       "internal/filepublish/open_flags_unix_test.go": "9b4624fb357437a2868eb755a9a34431f2100e51",
@@ -124,7 +124,7 @@
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "inputsSHA256": {
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
-    "windows-stage-identity.patch.gz": "fce1f48a2ededf7c48c976704c11aebdd0adec02975c544139e5e840e3dcabd7",
+    "windows-stage-identity.patch.gz": "df47790360552b1ad2ad835e51c778ab2a58a748939b74cf1097b9bb92d9ea4b",
     "windows-stage-identity_test.go.txt": "3105fb7f2009219f0e9431aeb77ec5a9d77a07215e59e97cfc74367c515d6b11",
     "windows-functional.py": "be3ae8f40ee5e4a9702ebcad98c7263110d2ea985b81509b083e2c30bbc79f61"
   },
@@ -324,15 +324,18 @@
     "oldEightNamesAndNineAnchorsRetained": true,
     "currentFilepublishUnchangedProofRejected": true,
     "newNativeRunRequired": true,
-    "lastNativeCarrier": "8cfcedaade106ba75007001a8cbe468dd9803341",
-    "lastNativeRun": 46633651991,
-    "lastNativeProductTree": "b9ec38ebb4076b68b66f828d7d57bcef7c42186e",
-    "lastNativeIsNotNewCandidateEvidence": true
+    "lastNativeCarrier": "dbcbc663440b7331313788fe55366c9686198e14",
+    "lastNativeRun": 46645708600,
+    "lastNativeProductTree": "888757d80f732b82a0ab37e74806715c56b06d9e",
+    "lastNativeIsNotNewCandidateEvidence": true,
+    "lastOverallConclusion": "failure",
+    "lastCLIPassed18AndAnchors21": true,
+    "lastFilepublishTestShapeFailuresPreserved": true
   },
   "sourceComposition": {
     "runtimeGoBase": "8510130a2288b155245f5283d99a2b678b8a36fc",
     "fullCombinedBase": "06198ec8a26a72377ff7a777d9e7e2be98f228b4",
-    "fullCandidate": "888757d80f732b82a0ab37e74806715c56b06d9e",
+    "fullCandidate": "a81a88b3bf889686bd1e9dd52ca9ec34a41a2771",
     "GoProductionChanges": [
       "cmd/luxo/gen_transaction.go"
     ],
@@ -342,6 +345,16 @@
     ],
     "existingDartPaths": 11,
     "DartNotExecutedOrInstalled": true,
-    "performanceMeasured": false
+    "performanceMeasured": false,
+    "WindowsTestOnlyCorrection": {
+      "base": "888757d80f732b82a0ab37e74806715c56b06d9e",
+      "tree": "a81a88b3bf889686bd1e9dd52ca9ec34a41a2771",
+      "patchSHA256": "3a0dff593bc0973ae521f54e619f308be9397b2cc63dc220d144ba541a54e180",
+      "paths": [
+        "internal/filepublish/filepublish_test.go"
+      ],
+      "productionUnchanged": true,
+      "WindowsParentOpenExactErrorAndSecondCloseWitness": true
+    }
   }
 }
