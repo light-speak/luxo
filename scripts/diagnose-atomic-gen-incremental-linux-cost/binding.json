@@ -30,8 +30,8 @@
   "functionalRunnerSHA256": "d730f74fa397a07a58c73a3ed143aac34e4d2fe046ea53bfcd16c5c40cf8d057",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/gen-leaf-incremental-amd64",
-    "parent": "0b203273e4c15088afea49e7ad120d06ed61847a",
+    "ref": "refs/heads/diagnostics/gen-compose-leaf-full",
+    "parent": "14b8ab4546baad8f4b6ace956bd033b38d3af130",
     "event": "push"
   },
   "sourceArms": {
@@ -164,14 +164,20 @@
       "patchSHA256": "7f3f15653dae2a4e1bd4aec7d3ca198cd09f14d660591bd973bd48f6df72e1a1",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
+    },
+    "main": {
+      "tree": "ec6cbec088606e821da22e9ddf0804837f3d2eef",
+      "paths": [],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
   },
   "comparisonScopes": {
     "release": {
       "baseRole": "Main",
-      "baseArm": "marker",
+      "baseArm": "main",
       "candidateArm": "leaf",
-      "baseTree": "e6432cf13c2fc30921a44b171e62e40f85989e15",
+      "baseTree": "ec6cbec088606e821da22e9ddf0804837f3d2eef",
       "suites": [
         "gen",
         "compose"
@@ -180,9 +186,9 @@
     },
     "structure-parent": {
       "baseRole": "Main",
-      "baseArm": "marker",
+      "baseArm": "main",
       "candidateArm": "leaf",
-      "baseTree": "e6432cf13c2fc30921a44b171e62e40f85989e15",
+      "baseTree": "ec6cbec088606e821da22e9ddf0804837f3d2eef",
       "suites": [
         "gen",
         "compose"
@@ -225,8 +231,8 @@
     "multiplyConfirmedRegressionEvaluator": "same repository benchgate and pinned benchstat as prior Atomic Save workflow",
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
-      "exact marker candidate self-comparison",
-      "exact leaf candidate self-comparison"
+      "exact main self-comparison",
+      "exact candidate self-comparison"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -237,7 +243,7 @@
       "save": 100,
       "save-fallback": 100
     },
-    "scope": "Incremental original protocol. Full14 Gen/Compose leaves 1/8. Four sample blocks per suite, native same-version two-way controls, original thresholds.",
+    "scope": "Original full release cost protocol, all 14 Gen/Compose 1/8 leaves and original strict thresholds, 80 processes for each suite.",
     "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred.",
     "comparisonBudgetsTransferred": false
   },
@@ -251,11 +257,11 @@
     "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
   },
   "sourceQualification": {
-    "scope": "Exact incremental leaf metadata change in the transactional candidate. Original 8 strict and 6 advisory Gen and Compose leaves. Go 1.27.4, native amd64 and unchanged gate.",
+    "scope": "Exact a317 main versus current Gen and Compose publication candidate. Original eight strict and six advisory cases, exact current native binary and existing gate.",
     "priorApprovalApplied": false,
     "wholeReleaseAccepted": false,
-    "nativeLeafRaceRun": 46693152966,
-    "performanceMeasured": false
+    "performanceMeasured": false,
+    "physicalLeafRun": 46693152966
   },
   "nativeFunctional": {
     "unit": {
@@ -384,9 +390,8 @@
   "sourceEpoch": {
     "main": "a317aa645d788e5dda8a0ba75e01877d7bac64b8",
     "mainTree": "ec6cbec088606e821da22e9ddf0804837f3d2eef",
-    "baselineTree": "e6432cf13c2fc30921a44b171e62e40f85989e15",
     "candidateTree": "1f97ffc0bd982e70abcaab4535eb7782dddc853d",
-    "samePatchBase": true,
+    "previousExactIncrementalRun": 46694029830,
     "wholeReleaseUnqualified": true
   },
   "windowsFunctional": {
