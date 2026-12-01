@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "55eaf4895514fe2ddec44c2554bf7c33c6565ad8",
-  "diagnosticParentTree": "0097d1e7d06f007a1794a6199762ce2686189712",
+  "diagnosticParent": "205385f95cff0b82190386b72702629cbb27c283",
+  "diagnosticParentTree": "349766daf11384d1acd81c234d1789fde707808b",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -867,6 +867,25 @@
     "formalAMDListPositiveGroups": [
       "+4.51%",
       "+6.79%"
+    ]
+  },
+  "routingSupplement": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "originalWindowsUnchanged": true,
+    "fullProtocol": true,
+    "independentFullTwoCPUAcceptance": false,
+    "complements": {
+      "run": 46563124512,
+      "attempt": 1,
+      "head": "205385f95cff0b82190386b72702629cbb27c283",
+      "carrierTree": "349766daf11384d1acd81c234d1789fde707808b"
+    },
+    "requiredJointReview": [
+      "Exact role trees",
+      "Complete Intel and AMD raw scopes",
+      "Unique boot per witness",
+      "All same-side controls and AG/FG",
+      "Original per-scope thresholds"
     ]
   }
 }

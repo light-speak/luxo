@@ -2,7 +2,7 @@ name: Qualify Federation framing and bounded integer scans
 
 on:
   push:
-    branches: [diagnostics/federation-column-error-check]
+    branches: [diagnostics/federation-column-error-check-amd]
     paths:
       - '.github/workflows/diagnose-federation-end-marker-after84.yml'
       - 'scripts/diagnose-federation-end-marker-after84/**'
@@ -19,7 +19,7 @@ env:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-column-error-check'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-column-error-check-amd'
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     strategy:
@@ -33,7 +33,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Route on the original AMD and Intel models
+      - name: Route on the original AMD EPYC 7763 model only
         id: route
         run: python3 -I -B scripts/diagnose-federation-end-marker-after84/run.py --probe
       - if: steps.route.outputs.matched == 'true'
@@ -98,7 +98,7 @@ jobs:
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-column-error-check' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-column-error-check-amd' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -111,7 +111,7 @@ jobs:
           ref: 4a34073c82bb71356187556a7830570c8da20a0a
           path: .tmp/federation-after84-source
           persist-credentials: false
-      - name: Authenticate both CPU models and every compatible comparison
+      - name: Authenticate AMD supplement routes and all compatible comparisons
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
