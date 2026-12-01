@@ -29,6 +29,70 @@ def cli_passes(raw, names):
     return passed
 
 
+def validate_inventory_coverage(source, raw, binding):
+    require(raw.startswith("mode: set\n"), "wrong native inventory coverage mode")
+    package = "github.com/light-speak/luxo/cmd/luxo/"
+    rows = {}
+    pattern = re.compile(r"(.+\.go):(\d+)\.\d+,(\d+)\.\d+ (\d+) (\d+)")
+    for line in raw.splitlines()[1:]:
+        match = pattern.fullmatch(line)
+        require(match is not None, "malformed native coverage row")
+        path, first, last, statements, hits = match.groups()
+        name = path.removeprefix(package)
+        rows.setdefault(name, []).append((int(first), int(last), int(statements), int(hits), line))
+    full = {}
+    for name, expected in binding["fullFiles"].items():
+        selected = rows.get(name, [])
+        require(selected and len({r[4] for r in selected}) == len(selected), "missing or duplicate inventory coverage")
+        total = sum(r[2] for r in selected)
+        covered = sum(r[2] for r in selected if r[3] > 0)
+        require(total == covered == expected, f"uncovered native inventory statements {name}")
+        full[name] = {"covered": covered, "total": total, "blocks": [r[4] for r in selected]}
+    anchors = {}
+    for name, values in binding["anchors"].items():
+        code = (source / "cmd/luxo" / name).read_text().splitlines()
+        for value in values:
+            lines = [i for i, text in enumerate(code, 1) if text.strip() == value]
+            require(len(lines) == 1, "missing or ambiguous native owner anchor")
+            positive = [r[4] for r in rows.get(name, []) if r[0] <= lines[0] <= r[1] and r[2] > 0 and r[3] > 0]
+            require(positive, f"uncovered native owner/cleanup anchor {value}")
+            anchors[value] = positive
+    return {"fullFiles": full, "anchors": anchors}
+
+
+def collect_inventory_coverage(source, tools, work, manifest):
+    binding = manifest["nativeInventoryCoverage"]
+    require(cmd("git", "write-tree", cwd=source) == binding["candidateTree"], "wrong inventory coverage tree")
+    for name, blob in binding["sourceBlobs"].items():
+        require(cmd("git", "rev-parse", ":cmd/luxo/" + name, cwd=source) == blob, "wrong inventory coverage source")
+    env = {**os.environ, "GOWORK": str(tools / "Gen.work"), "TMPDIR": str(work)}
+    actual_go = json.loads(cmd("go", "env", "-json", *binding["go"], cwd=source / "cmd/luxo", env=env))
+    require(actual_go == manifest["go"] == binding["go"], "inventory coverage toolchain drift")
+    pattern = "^(" + "|".join(re.escape(n) for n in binding["requiredTests"]) + ")$"
+    coverage = OUT / "native-inventory.cover"
+    args = ["go", "test", "-mod=readonly", "-p=1", "-json", "-count=1", "-timeout=3m",
+            "-run=" + pattern, "-coverprofile=" + str(coverage), "."]
+    save(OUT / "inventory-command.json", {"argv": args, "cwd": str(source / "cmd/luxo"),
+                                         "actualGo": actual_go, "sourceTree": binding["candidateTree"],
+                                         "separateInstrumentedBinary": True, "performanceMeasured": False})
+    result = subprocess.run(args, cwd=source / "cmd/luxo", env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (OUT / "native-inventory.jsonl").write_text(result.stdout)
+    require(result.returncode == 0, "native inventory coverage tests failed; preserve raw")
+    events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    require(events and all(row.get("Package") == "github.com/light-speak/luxo/cmd/luxo" for row in events), "wrong inventory coverage package")
+    require(not any(row.get("Action") in ("fail", "skip") for row in events), "native inventory coverage failed or skipped")
+    passed = {row["Test"] for row in events if row.get("Action") == "pass" and "Test" in row}
+    require(set(binding["requiredTests"]) <= passed, "missing native inventory coverage PASS")
+    require(any(row.get("Action") == "pass" and "Test" not in row for row in events), "missing inventory package PASS")
+    proof = validate_inventory_coverage(source, coverage.read_text(), binding)
+    require(cmd("git", "write-tree", cwd=source) == binding["candidateTree"], "inventory source index drift")
+    save(OUT / "native-inventory-result.json", {**proof, "requiredPassed": binding["requiredTests"],
+                                             "sourceTree": binding["candidateTree"], "actualGo": actual_go,
+                                             "performanceMeasured": False})
+    return proof
+
+
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
     require(checksum(Path(__file__).read_bytes()) == manifest["functionalRunnerSHA256"], "wrong functional runner")
@@ -63,8 +127,11 @@ def run():
         require(result.returncode == 0, "native CLI identity/recovery checks failed")
         cli_passed = cli_passes(result.stdout, names)
         require(checksum(binary.read_bytes()) == binary_sha, "functional binary changed")
+        inventory = collect_inventory_coverage(source, tools, work, manifest)
+        require(checksum(binary.read_bytes()) == binary_sha, "coverage changed the native timing binary")
         save(OUT / "result.json", {"unitRequired": sorted(required), "unitPassed": sorted(passed),
                                   "cliRequired": names, "cliPassed": sorted(cli_passed), "binarySHA256": binary_sha,
+                                  "inventoryCoverage": inventory, "inventoryCoverageResult": "native-inventory-result.json",
                                   "nativeFunctionalPassed": True, "performanceMeasured": False})
     return 0
 
