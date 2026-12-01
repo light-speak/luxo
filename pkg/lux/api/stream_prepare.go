@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
 
+	"github.com/light-speak/luxo/internal/streamrelease"
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/luxolog"
 )
@@ -22,7 +24,7 @@ type StreamPrepareFunc func(context.Context, *Request, any) (PreparedStreamHandl
 // PreparedStreamSource owns a ready remote subscription. Run starts forwarding
 // only after ACK. Close must release resources without requiring Run to start;
 // the router invokes it once, outside hub locks, including failed admission.
-// A panic is logged without its payload and does not interrupt other releases.
+// A panic or abnormal exit is logged without a payload. Other releases continue.
 // The application remains responsible for resources left by its failed cleanup.
 type PreparedStreamSource struct {
 	Run   PreparedStreamHandler
@@ -34,22 +36,41 @@ type PreparedStreamSource struct {
 // If it returns an error with Close set, the router still performs that cleanup.
 type StreamForwardPrepareFunc func(context.Context, *Request, any) (PreparedStreamSource, error)
 
+// PreparedRPCStreamSource is a remote subscription owned by the RPC client.
+// Run forwards data after ACK. The RPC client supplies the release operation.
+type PreparedRPCStreamSource struct {
+	Run     PreparedStreamHandler
+	release streamrelease.Release
+}
+
+// NewPreparedRPCStreamSource binds a release supplied by the RPC client.
+func NewPreparedRPCStreamSource(release streamrelease.Release) PreparedRPCStreamSource {
+	return PreparedRPCStreamSource{release: release}
+}
+
+// RPCStreamForwardPrepareFunc is the generated RPC forwarding preparation.
+type RPCStreamForwardPrepareFunc func(context.Context, *Request, any) (PreparedRPCStreamSource, error)
+
 type streamHandlerRoute struct {
 	handler        StreamHandlerFunc
 	prepare        StreamPrepareFunc
 	eventPrepare   func(context.Context, *Request, any) (func(*StreamSub), error)
 	forwardPrepare StreamForwardPrepareFunc
+	rpcPrepare     RPCStreamForwardPrepareFunc
 }
 
 type preparedStream struct {
-	run     PreparedStreamHandler
-	bind    func(*StreamSub)
-	release func()
+	run         PreparedStreamHandler
+	bind        func(*StreamSub)
+	release     func()
+	directClose bool // safe only for a framework-owned WS connection teardown
 }
 
 func (p preparedStream) valid() bool { return p.run != nil || p.bind != nil }
 
 func (r streamHandlerRoute) preparesInputs() bool { return r.prepare != nil || r.eventPrepare != nil }
+
+func (r streamHandlerRoute) forwards() bool { return r.forwardPrepare != nil || r.rpcPrepare != nil }
 
 // HandleStreamPrepared registers a synchronous preparation boundary for a native
 // stream. Errors reject the subscription, not an already acknowledged stream.
@@ -65,38 +86,113 @@ func (rt *Router) HandleStreamForwarded(apiName string, prepare StreamForwardPre
 	rt.streamHandlers[apiName] = streamHandlerRoute{forwardPrepare: prepare}
 }
 
-func (rt *Router) prepareStreamHandler(ctx context.Context, req *Request) (prepared preparedStream, identity any, err error) {
-	defer func() {
-		if recover() != nil {
-			// Do not format arbitrary panic values or expose them to clients.
-			prepared, identity, err = preparedStream{}, nil, luxerrors.InternalError
-		}
-	}()
-	identity = rt.identityFromCtx(ctx)
+// HandleRPCStreamForwarded registers a generated RPC forwarding boundary.
+func (rt *Router) HandleRPCStreamForwarded(apiName string, prepare RPCStreamForwardPrepareFunc) {
+	rt.streamHandlers[apiName] = streamHandlerRoute{rpcPrepare: prepare}
+}
+
+func (rt *Router) prepareStreamHandler(ctx context.Context, req *Request) (preparedStream, any, error) {
+	return rt.prepareStreamHandlerMode(ctx, req, false)
+}
+
+func (rt *Router) prepareStreamHandlerMode(ctx context.Context, req *Request, managedWS bool) (preparedStream, any, error) {
 	route, registered := rt.streamHandlers[req.API]
+	hasPreparation := route.preparesInputs() || route.forwards()
+	missingImplementation := registered && route.handler == nil && !hasPreparation
+	if !hasPreparation && rt.IdentityExtractor == nil && IdentityExtractor == nil {
+		if missingImplementation {
+			return preparedStream{}, nil, missingStreamImplementation(req.API)
+		}
+		return preparedStream{}, nil, nil
+	}
+	task := streamPreparationTasks.Get().(*streamPreparationTask)
+	task.input = streamPreparationInput{router: rt, route: route, ctx: ctx, req: req, missingImplementation: missingImplementation, managedWS: managedWS}
+	task.result = streamPreparationResult{err: luxerrors.InternalError}
+	task.done.Add(1)
+	go task.runTask()
+	task.done.Wait()
+	result := task.result
+	task.input = streamPreparationInput{}
+	task.result = streamPreparationResult{}
+	streamPreparationTasks.Put(task)
+	return result.prepared, result.identity, result.err
+}
+
+type streamPreparationInput struct {
+	ctx                   context.Context
+	router                *Router
+	req                   *Request
+	route                 streamHandlerRoute
+	missingImplementation bool
+	managedWS             bool
+}
+
+type streamPreparationResult struct {
+	prepared preparedStream
+	identity any
+	err      error
+}
+
+type streamPreparationTask struct {
+	done    sync.WaitGroup
+	runTask func()
+	input   streamPreparationInput
+	result  streamPreparationResult
+}
+
+var streamPreparationTasks = sync.Pool{New: func() any {
+	task := new(streamPreparationTask)
+	task.runTask = task.run
+	return task
+}}
+
+func (t *streamPreparationTask) run() {
+	defer t.done.Done()
+	// Leave the private error in place if application code panics or exits
+	// this goroutine. The caller waits before returning its borrowed request.
+	defer func() { _ = recover() }()
+	input := t.input
+	identity := input.router.identityFromCtx(input.ctx)
+	prepared, err := input.route.prepareHandler(input.ctx, input.req, identity, input.missingImplementation, input.managedWS)
+	t.result = streamPreparationResult{prepared: prepared, identity: identity, err: err}
+}
+
+func (route streamHandlerRoute) prepareHandler(ctx context.Context, req *Request, identity any, missingImplementation, managedWS bool) (preparedStream, error) {
 	if route.forwardPrepare != nil {
-		prepared, err = prepareForwardedStream(ctx, req, identity, route.forwardPrepare)
-		return prepared, identity, err
+		return prepareForwardedStream(ctx, req, identity, route.forwardPrepare)
+	}
+	if route.rpcPrepare != nil {
+		if err := ctx.Err(); err != nil {
+			return preparedStream{}, err
+		}
+		source, err := route.rpcPrepare(ctx, req, identity)
+		release, directClose := source.release.CallbackFor(ctx, managedWS)
+		prepared := preparedStream{run: source.Run, release: release, directClose: directClose}
+		return finishForwardedPreparation(req.API, prepared, err)
 	}
 	if route.eventPrepare != nil {
 		bind, err := route.eventPrepare(ctx, req, identity)
-		return preparedStream{bind: bind}, identity, err
+		return preparedStream{bind: bind}, err
 	}
 	prepare := route.prepare
 	if prepare == nil {
-		if registered && route.handler == nil {
-			return preparedStream{}, identity, fmt.Errorf("api: stream %q has no registered implementation", req.API)
+		if missingImplementation {
+			return preparedStream{}, missingStreamImplementation(req.API)
 		}
-		return preparedStream{}, identity, nil
+		return preparedStream{}, nil
 	}
 	handler, err := prepare(ctx, req, identity)
 	if err != nil {
-		return preparedStream{}, identity, err
+		return preparedStream{}, err
 	}
 	if handler == nil {
-		return preparedStream{}, identity, fmt.Errorf("api: stream %q preparation returned no handler", req.API)
+		return preparedStream{}, fmt.Errorf("api: stream %q preparation returned no handler", req.API)
 	}
-	return preparedStream{run: handler}, identity, nil
+	return preparedStream{run: handler}, nil
+}
+
+func missingStreamImplementation(apiName string) error {
+	return fmt.Errorf("api: stream %q has no registered implementation", apiName)
 }
 
 func prepareForwardedStream(ctx context.Context, req *Request, identity any, prepare StreamForwardPrepareFunc) (preparedStream, error) {
@@ -104,16 +200,20 @@ func prepareForwardedStream(ctx context.Context, req *Request, identity any, pre
 		return preparedStream{}, err
 	}
 	source, err := prepare(ctx, req, identity)
-	if err == nil && (source.Run == nil || source.Close == nil) {
-		err = fmt.Errorf("api: stream %q preparation returned an incomplete source", req.API)
+	return finishForwardedPreparation(req.API, preparedStream{run: source.Run, release: source.Close}, err)
+}
+
+func finishForwardedPreparation(apiName string, prepared preparedStream, err error) (preparedStream, error) {
+	if err == nil && (prepared.run == nil || prepared.release == nil) {
+		err = fmt.Errorf("api: stream %q preparation returned an incomplete source", apiName)
 	}
 	if err != nil {
-		if source.Close != nil {
-			releaseStreamSource(source.Close)
+		if prepared.release != nil {
+			releaseStreamSource(prepared.release)
 		}
 		return preparedStream{}, err
 	}
-	return preparedStream{run: source.Run, release: source.Close}, nil
+	return prepared, nil
 }
 
 func preparedStreamFieldMask(req *Request, prepared preparedStream) []byte {
@@ -124,19 +224,68 @@ func preparedStreamFieldMask(req *Request, prepared preparedStream) []byte {
 }
 
 func (rt *Router) streamInputValues(req *Request) map[string]any {
-	if route := rt.streamHandlers[req.API]; route.preparesInputs() || route.forwardPrepare != nil {
+	if route := rt.streamHandlers[req.API]; route.preparesInputs() || route.forwards() {
 		return nil
 	}
 	return binaryStreamParams(req)
 }
 
+type pendingStreamRelease struct {
+	callback func()
+	managed  *sync.Mutex
+}
+
+func (r pendingStreamRelease) run() {
+	if r.managed == nil {
+		releaseStreamSource(r.callback)
+		return
+	}
+	defer r.managed.Unlock()
+	invokeStreamSourceRelease(r.callback)
+}
+
 // Cleanup is best-effort after ownership removal. Never retry a partially run
 // callback or let one failure skip other subscriptions' resource releases.
 func releaseStreamSource(release func()) {
+	cleanup := streamSourceCleanups.Get().(*streamSourceCleanup)
+	cleanup.release = release
+	cleanup.done.Add(1)
+	go cleanup.runTask()
+	cleanup.done.Wait()
+	streamSourceCleanups.Put(cleanup)
+}
+
+type streamSourceCleanup struct {
+	done    sync.WaitGroup
+	release func()
+	runTask func()
+}
+
+var streamSourceCleanups = sync.Pool{New: func() any {
+	cleanup := new(streamSourceCleanup)
+	// Reuse the bound entry point for each isolated callback.
+	cleanup.runTask = cleanup.run
+	return cleanup
+}}
+
+func (c *streamSourceCleanup) run() {
+	defer c.done.Done()
+	release := c.release
+	c.release = nil
+	invokeStreamSourceRelease(release)
+}
+
+// Invoke with the same panic boundary in either teardown mode. Arbitrary
+// application callbacks still require a separate goroutine to contain Goexit.
+func invokeStreamSourceRelease(release func()) {
+	returned := false
 	defer func() {
 		if recover() != nil {
 			luxolog.Error("stream source cleanup panicked; resources may require application cleanup")
+		} else if !returned {
+			luxolog.Error("stream source cleanup exited without returning; resources may require application cleanup")
 		}
 	}()
 	release()
+	returned = true
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,65 @@ import (
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
+
+func TestSubscriptionReusesFrameHeader(t *testing.T) {
+	var wire bytes.Buffer
+	for _, frame := range [][]byte{
+		{statusOK},
+		{statusStream, 7, 8},
+		{statusStream, 9},
+		{statusStreamComplete},
+	} {
+		if err := WriteFrame(&wire, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn := &streamHeaderRecorder{wire: bytes.NewReader(wire.Bytes())}
+	client := NewClient("unused")
+	t.Cleanup(client.Close)
+	client.pool.Put(conn)
+	tracked, err := client.pool.GetContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.expectedHeader = &tracked.(*poolConn).streamHeader[0]
+	client.pool.Put(tracked)
+	sub, err := client.SubscribeContext(t.Context(), "", 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	var messages [][]byte
+	for body := range sub.Messages() {
+		messages = append(messages, body)
+	}
+	if sub.Err() != nil || len(messages) != 2 || !bytes.Equal(messages[0], []byte{7, 8}) || !bytes.Equal(messages[1], []byte{9}) {
+		t.Fatalf("stream result = %v, terminal error = %v", messages, sub.Err())
+	}
+	if conn.headers != 4 || conn.otherHeader {
+		t.Fatalf("header reads = %d, other storage used = %t", conn.headers, conn.otherHeader)
+	}
+}
+
+type streamHeaderRecorder struct {
+	net.Conn
+	wire           *bytes.Reader
+	expectedHeader *byte
+	headers        int
+	otherHeader    bool
+}
+
+func (c *streamHeaderRecorder) Read(p []byte) (int, error) {
+	if len(p) == 4 {
+		c.headers++
+		c.otherHeader = c.otherHeader || &p[0] != c.expectedHeader
+	}
+	return c.wire.Read(p)
+}
+
+func (*streamHeaderRecorder) Write(p []byte) (int, error) { return len(p), nil }
+func (*streamHeaderRecorder) Close() error                { return nil }
+func (*streamHeaderRecorder) SetDeadline(time.Time) error { return nil }
 
 func TestPreparedStreamBusinessErrorBeforeACK(t *testing.T) {
 	router := api.NewRouter()
@@ -709,6 +769,62 @@ func cancellationSourceServer(t *testing.T) (*api.Router, *Client, <-chan struct
 	return router, client, started, stopped
 }
 
+func TestForwardedReleaseRequiresConcreteNativeTCP(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	raw := new(net.TCPConn)
+	for _, sample := range []struct {
+		name string
+		conn net.Conn
+		tcp  bool
+	}{
+		{"native TCP", &poolConn{Conn: raw}, true},
+		{"custom close around TCP", &poolConn{Conn: &poolLifecycleConn{Conn: raw}}, false},
+		{"unmanaged connection", raw, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			subscription := &Subscription{conn: sample.conn}
+			release := subscription.forwardedRelease(ctx)
+			if release.Callback() == nil || release.HasManagedParent(ctx) != sample.tcp {
+				t.Fatal("forwarding release does not match its transport")
+			}
+		})
+	}
+}
+
+func TestSubscribeForwardedStreamOwnsRealTCP(t *testing.T) {
+	_, client, started, stopped := cancellationSourceServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stream, source, err := client.SubscribeForwardedStream(ctx, "", 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if !stream.forwardedRelease(ctx).HasManagedParent(ctx) || source.Run != nil {
+		t.Fatal("prepared source did not preserve its TCP ownership or started a relay")
+	}
+	waitForRPCStreamSignal(t, ctx, started)
+	stream.Close()
+	waitForRPCStreamSignal(t, ctx, stopped)
+	if client.pool.open.Load() != 0 || client.pool.streams.Load() != 0 {
+		t.Fatal("closing the subscription retained the TCP pool reservation")
+	}
+	cancel()
+	if stream, _, err := client.SubscribeForwardedStream(ctx, "", 1, nil, nil); stream != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled forwarding acquisition: subscription=%v, err=%v", stream, err)
+	}
+}
+
+func waitForRPCStreamSignal(t *testing.T, ctx context.Context, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func TestForwardedCancellationReleasesRealRPCSource(t *testing.T) {
 	backend, client, started, stopped := cancellationSourceServer(t)
 	deadline, stop := context.WithTimeout(t.Context(), 5*time.Second)
@@ -809,6 +925,15 @@ func TestForwardedACKFailureReleasesRealRPCSource(t *testing.T) {
 }
 
 func TestRPCStreamIdentityFailureRejectsBeforeACK(t *testing.T) {
+	testRPCStreamIdentityFailureRejectsBeforeACK(t, func() { panic("private identity detail") })
+}
+
+func TestStreamPreparationGoexitReturnsRPCError(t *testing.T) {
+	testRPCStreamIdentityFailureRejectsBeforeACK(t, runtime.Goexit)
+}
+
+func testRPCStreamIdentityFailureRejectsBeforeACK(t *testing.T, fail func()) {
+	t.Helper()
 	router := api.NewRouter()
 	if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"}); err != nil {
 		t.Fatal(err)
@@ -819,7 +944,7 @@ func TestRPCStreamIdentityFailureRejectsBeforeACK(t *testing.T) {
 	var extracted, prepared atomic.Int32
 	router.IdentityExtractor = func(context.Context) any {
 		if extracted.Add(1) == 1 {
-			panic("private identity detail")
+			fail()
 		}
 		return int64(42)
 	}
@@ -931,6 +1056,54 @@ func TestSlowForwardedCleanupPanicReleasesOtherRPCSources(t *testing.T) {
 	}
 	if releases.Load() != 2 || gateway.Streams.SubCount("watch") != 0 {
 		t.Fatal("batch cleanup incomplete")
+	}
+}
+
+func TestServerCloseTerminatesRPCStreamWithIndependentVerifierContext(t *testing.T) {
+	router := api.NewRouter()
+	if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the verified context alive while the server closes its connection.
+	verified, cancelVerified := context.WithCancel(t.Context())
+	defer cancelVerified()
+	router.InternalRequestContext = func(context.Context, string) (context.Context, error) {
+		return verified, nil
+	}
+	server := NewServer(router)
+	client := NewClient(startTestRPCServer(t, server))
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	subscription, err := client.SubscribeContext(ctx, "verified-stream", 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Close()
+	if count := router.Streams.SubCount("watch"); count != 1 {
+		t.Fatalf("acknowledged stream count = %d, want 1", count)
+	}
+
+	closed := make(chan struct{})
+	go func() { server.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("server shutdown blocked on a stream with an independent verifier context")
+	}
+	if count := router.Streams.SubCount("watch"); count != 0 || verified.Err() != nil {
+		t.Fatalf("after shutdown: subscriptions=%d, verifier context=%v", count, verified.Err())
+	}
+	select {
+	case message, ok := <-subscription.Messages():
+		if ok {
+			t.Fatalf("idle stream sent a message during shutdown: %x", message)
+		}
+	case <-ctx.Done():
+		t.Fatal("client stream did not end after server shutdown")
 	}
 }
 

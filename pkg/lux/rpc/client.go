@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/light-speak/luxo/internal/streamrelease"
 	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/env"
@@ -77,6 +78,13 @@ func (s *Subscription) Err() error {
 func (s *Subscription) Close() {
 	s.cancel()
 	s.closeConnection()
+}
+
+func (s *Subscription) closeManaged() {
+	// The framework owns the parent and the TCP connection. Avoid scheduling
+	// the same close through cancellation when this caller closes it itself.
+	s.stop()
+	s.Close()
 }
 
 func (s *Subscription) closeConnection() {
@@ -222,7 +230,7 @@ func (c *Client) SubscribeContext(ctx context.Context, bearerToken string, apiID
 		subscription.finish(fmt.Errorf("rpc: stream write: %w", err))
 		return nil, err
 	}
-	ack, err := ReadFrame(conn, nil)
+	ack, err := readFrame(conn, nil, streamFrameHeader(conn))
 	if err != nil {
 		if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
 			err = contextErr
@@ -238,6 +246,36 @@ func (c *Client) SubscribeContext(ctx context.Context, bearerToken string, apiID
 	return subscription, nil
 }
 
+// SubscribeForwardedStream opens a stream and supplies its owned cleanup to a
+// generated gateway. The original context and transport determine eligibility
+// for synchronous WebSocket connection teardown.
+func (c *Client) SubscribeForwardedStream(ctx context.Context, bearerToken string, apiID int, fieldMask, params []byte) (*Subscription, api.PreparedRPCStreamSource, error) {
+	subscription, err := c.SubscribeContext(ctx, bearerToken, apiID, fieldMask, params)
+	if err != nil {
+		return nil, api.PreparedRPCStreamSource{}, err
+	}
+	return subscription, api.NewPreparedRPCStreamSource(subscription.forwardedRelease(ctx)), nil
+}
+
+func (s *Subscription) forwardedRelease(parent context.Context) streamrelease.Release {
+	var tcp *net.TCPConn
+	if pooled, ok := s.conn.(*poolConn); ok {
+		tcp, _ = pooled.Conn.(*net.TCPConn)
+	}
+	return streamrelease.New(parent, tcp, (*forwardedSubscription)(s))
+}
+
+// Keep the managed close method out of Subscription's public method set.
+type forwardedSubscription Subscription
+
+func (s *forwardedSubscription) StreamReleaseCallback(managed bool) func() {
+	subscription := (*Subscription)(s)
+	if managed {
+		return subscription.closeManaged
+	}
+	return subscription.Close
+}
+
 func validateStreamAck(frame []byte) error {
 	if len(frame) == 0 {
 		return fmt.Errorf("rpc: empty stream acknowledgment")
@@ -251,9 +289,17 @@ func validateStreamAck(frame []byte) error {
 	return nil
 }
 
+func streamFrameHeader(conn net.Conn) *[4]byte {
+	if pooled, ok := conn.(*poolConn); ok {
+		return &pooled.streamHeader
+	}
+	return new([4]byte)
+}
+
 func (s *Subscription) readLoop(ctx context.Context) {
+	header := streamFrameHeader(s.conn)
 	for {
-		frame, err := ReadFrame(s.conn, nil)
+		frame, err := readFrame(s.conn, nil, header)
 		if err != nil {
 			if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
 				s.finish(contextErr)

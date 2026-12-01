@@ -28,10 +28,13 @@ type StreamSub struct {
 	Identity     any                // authenticated user (nil if no @auth)
 	FieldMask    []byte             // which fields the client wants
 	Binary       bool               // negotiated Luxo binary mode
+	directClose  bool               // immutable RPC close mode for connection teardown
+	closed       bool               // protected by sendMu
+	connHasClaim bool               // the disconnect owns the release, protected by hub.mu
 	cancel       context.CancelFunc // cancel this sub's producer
 	cancelWriter context.CancelFunc // optional WS writer; independent of completion
 	sendMu       sync.RWMutex       // native Send vs. hub-owned channel close
-	closed       bool               // protected by sendMu
+	releaseMu    sync.Mutex         // held only while a claimed managed release is pending
 	result       error              // terminal result, protected by sendMu
 	onClose      func()             // typed event detachment, called under hub.mu
 	release      func()             // remote resource release, called outside hub.mu
@@ -264,13 +267,13 @@ func (s *InternalStream) Err() error {
 // Close removes the subscription and cancels its handler context. Resource
 // callbacks run outside the lifecycle gate so cleanup can safely reenter Close.
 func (s *InternalStream) Close() {
-	var release func()
+	var release pendingStreamRelease
 	s.once.Do(func() {
-		release = s.hub.cancelSubscription(s.apiName, s.sub)
+		release, _ = s.hub.cancelSubscription(s.apiName, s.sub, cancelStream)
 		s.startOnce.Do(func() { s.run = nil })
 	})
-	if release != nil {
-		releaseStreamSource(release)
+	if release.callback != nil {
+		release.run()
 	}
 }
 
@@ -299,7 +302,7 @@ func (s *Stream) Send(data []byte) error {
 // close is called once under the hub's write lock. Event dispatch already holds
 // the hub read lock; only native Send needs the per-subscription lock as well.
 // Lock order is hub.mu -> sendMu; Send never acquires hub.mu.
-func (s *StreamSub) close(err error) func() {
+func (s *StreamSub) close(err error) pendingStreamRelease {
 	if s.onClose != nil {
 		s.onClose()
 		s.onClose = nil
@@ -312,8 +315,14 @@ func (s *StreamSub) close(err error) func() {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	release := s.release
+	release := pendingStreamRelease{callback: s.release}
 	s.release = nil
+	if release.callback != nil && s.directClose {
+		// Publish the claim before releasing hub.mu. A disconnect that loses
+		// the claim can now wait without holding the hub or connection lock.
+		s.releaseMu.Lock()
+		release.managed = &s.releaseMu
+	}
 	return release
 }
 
@@ -398,6 +407,7 @@ func (h *StreamHub) subscribePreparedMode(apiName string, params map[string]any,
 		Identity:     identity,
 		FieldMask:    fieldMask,
 		Binary:       binary,
+		directClose:  prepared.directClose,
 		cancel:       cancel,
 		cancelWriter: cancelWriter,
 		release:      prepared.release,
@@ -419,14 +429,24 @@ func (h *StreamHub) subscribePreparedMode(apiName string, params map[string]any,
 
 // Unsubscribe removes a subscriber.
 func (h *StreamHub) Unsubscribe(apiName string, sub *StreamSub) {
-	if release := h.cancelSubscription(apiName, sub); release != nil {
-		releaseStreamSource(release)
+	if release, _ := h.cancelSubscription(apiName, sub, cancelStream); release.callback != nil {
+		release.run()
 	}
 }
 
+type subscriptionCancelOrigin uint8
+
+const (
+	cancelStream subscriptionCancelOrigin = iota
+	cancelWebSocketSubscription
+	cancelWebSocketWriter
+	cancelWebSocketConnection
+)
+
 // Return the removed resource without invoking application code while callers
-// still hold their own lifecycle gates. The hub state is complete on return.
-func (h *StreamHub) cancelSubscription(apiName string, sub *StreamSub) func() {
+// still hold their own lifecycle gates. WebSocket callers may need to wait for
+// another managed owner after dropping the hub lock.
+func (h *StreamHub) cancelSubscription(apiName string, sub *StreamSub, origin subscriptionCancelOrigin) (pendingStreamRelease, bool) {
 	// Stop the writer before closing Ch. Otherwise it can observe the closed
 	// queue while its context is live and emit cancellation as an Internal end.
 	// A completed producer is already absent from the hub, but its writer may
@@ -436,7 +456,19 @@ func (h *StreamHub) cancelSubscription(apiName string, sub *StreamSub) func() {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.finishLocked(apiName, sub, context.Canceled)
+	release := h.finishLocked(apiName, sub, context.Canceled)
+	if origin == cancelStream || sub == nil || !sub.directClose {
+		return release, false
+	}
+	if release.callback == nil {
+		return release, origin != cancelWebSocketWriter || !sub.connHasClaim
+	}
+	if origin == cancelWebSocketConnection {
+		// The connection already detached this registration. Its read loop
+		// holds the parent context until this exact release has returned.
+		sub.connHasClaim = true
+	}
+	return release, false
 }
 
 func (s *StreamSub) stopWriting() {
@@ -451,12 +483,12 @@ func (h *StreamHub) finish(apiName string, sub *StreamSub, err error) {
 	h.mu.Lock()
 	release := h.finishLocked(apiName, sub, err)
 	h.mu.Unlock()
-	if release != nil {
-		releaseStreamSource(release)
+	if release.callback != nil {
+		release.run()
 	}
 }
 
-func (h *StreamHub) finishLocked(apiName string, sub *StreamSub, err error) func() {
+func (h *StreamHub) finishLocked(apiName string, sub *StreamSub, err error) pendingStreamRelease {
 
 	subs := h.subs[apiName]
 	for i, s := range subs {
@@ -471,7 +503,7 @@ func (h *StreamHub) finishLocked(apiName string, sub *StreamSub, err error) func
 			return sub.close(err)
 		}
 	}
-	return nil
+	return pendingStreamRelease{}
 }
 
 // Dispatch sends data to matching subscribers and propagates encoding failures.
@@ -612,11 +644,11 @@ func (h *StreamHub) removeSlowSubscribers(apiName string, slow []*StreamSub) {
 		return
 	}
 	h.mu.Lock()
-	var releases []func()
+	var releases []pendingStreamRelease
 	defer func() {
 		h.mu.Unlock()
 		for _, release := range releases {
-			releaseStreamSource(release)
+			release.run()
 		}
 	}()
 
@@ -629,7 +661,7 @@ func (h *StreamHub) removeSlowSubscribers(apiName string, slow []*StreamSub) {
 	for _, sub := range subs {
 		if _, remove := slowSet[sub]; remove {
 			sub.stopWriting()
-			if release := sub.close(ErrStreamFull); release != nil {
+			if release := sub.close(ErrStreamFull); release.callback != nil {
 				releases = append(releases, release)
 			}
 			continue
