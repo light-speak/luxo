@@ -174,6 +174,9 @@ func Parse(name string, models map[string]*ast.ModelDecl) *InferredAPI {
 	orderIdx := strings.LastIndex(rest, "OrderBy")
 	if orderIdx > 0 {
 		result.OrderBy, result.OrderDesc = ParseOrderBy(rest[orderIdx+7:])
+		if result.OrderBy == "" {
+			return nil
+		}
 		rest = rest[:orderIdx]
 	}
 
@@ -183,6 +186,9 @@ func Parse(name string, models map[string]*ast.ModelDecl) *InferredAPI {
 	if byIdx > 0 {
 		modelPart = rest[:byIdx]
 		fieldsPart = rest[byIdx+2:]
+		if fieldsPart == "" {
+			return nil
+		}
 	} else {
 		modelPart = rest
 	}
@@ -225,7 +231,8 @@ func extractActionPrefix(name string, result *InferredAPI) string {
 		if prefix == "list" {
 			after = extractTopN(after, result)
 		}
-		if len(after) > 0 && unicode.IsUpper(rune(after[0])) {
+		initial, _ := utf8.DecodeRuneInString(after)
+		if unicode.IsUpper(initial) {
 			result.Action = prefix
 			return after
 		}
@@ -245,7 +252,10 @@ func extractTopN(s string, result *InferredAPI) string {
 			numEnd++
 		}
 		if numEnd > numStart {
-			n, _ := strconv.Atoi(s[numStart:numEnd])
+			n, err := strconv.Atoi(s[numStart:numEnd])
+			if err != nil {
+				return ""
+			}
 			result.TopN = n
 			return s[numEnd:]
 		}

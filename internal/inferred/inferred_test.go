@@ -70,6 +70,27 @@ func TestParsePreservesDeclaredModelNames(t *testing.T) {
 	}
 }
 
+func TestParseReadsTheCompleteUnicodeModelInitial(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		valid bool
+	}{{"𐐀lbum", true}, {"École", true}, {"école", false}} {
+		model := &ast.ModelDecl{Name: test.name, Fields: []*ast.FieldDecl{{Name: "id"}}}
+		got := Parse("get"+test.name+"ById", map[string]*ast.ModelDecl{test.name: model})
+		if (got != nil) != test.valid {
+			t.Errorf("inference for %q returned %+v", test.name, got)
+		}
+	}
+}
+
+func TestParseDoesNotDropIncompleteQueryClauses(t *testing.T) {
+	for _, name := range []string{"getUserBy", "listUsersOrderBy", "listUsersOrderByDesc", "listTop" + strings.Repeat("9", 30) + "Users"} {
+		if got := Parse(name, queryModels()); got != nil {
+			t.Errorf("incomplete or out-of-range query %q became %+v", name, got)
+		}
+	}
+}
+
 func TestSeparatorScansPastFieldTextAndReadsUnicode(t *testing.T) {
 	for _, sample := range []struct {
 		input, separator string
