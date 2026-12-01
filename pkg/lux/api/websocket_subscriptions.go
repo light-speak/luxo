@@ -77,16 +77,16 @@ func (s *connectionSubscriptions) close(hub *StreamHub) {
 	s.mu.Unlock()
 	// Release the connection lock before acquiring the hub lock or cancelling.
 	for _, item := range items {
-		hub.unsubscribeWebSocket(item.apiName, item.sub)
+		hub.unsubscribeWebSocket(item.apiName, item.sub, cancelWebSocketConnection)
 	}
 }
 
 // The connection and its writer can compete to own cleanup. Only an acquired
 // release with proven framework ownership can run on either caller.
-func (h *StreamHub) unsubscribeWebSocket(apiName string, sub *StreamSub) {
-	if release := h.cancelSubscription(apiName, sub); release.callback != nil {
+func (h *StreamHub) unsubscribeWebSocket(apiName string, sub *StreamSub, origin subscriptionCancelOrigin) {
+	if release, wait := h.cancelSubscription(apiName, sub, origin); release.callback != nil {
 		release.run()
-	} else if sub != nil && sub.directClose {
+	} else if wait {
 		// The producer, writer or slow-subscriber removal may own the release.
 		// Application releases are isolated and may reenter subscription cleanup.
 		sub.releaseMu.Lock()

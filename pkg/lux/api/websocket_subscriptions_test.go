@@ -60,6 +60,75 @@ func TestWebSocketWriterReleasesManagedSourceInline(t *testing.T) {
 }
 
 func TestConnectionCloseWaitsForClaimedManagedRelease(t *testing.T) {
+	checkWebSocketCleanupWaitsForManagedRelease(t, func(router *Router, items *connectionSubscriptions) {
+		items.close(router.Streams)
+	})
+}
+
+func TestExplicitUnsubscribeWaitsForClaimedManagedRelease(t *testing.T) {
+	checkWebSocketCleanupWaitsForManagedRelease(t, func(router *Router, items *connectionSubscriptions) {
+		router.unsubscribeWS(items, 1)
+	})
+}
+
+func TestDisconnectedWriterLeavesOnlyItsClaimedReleaseToConnection(t *testing.T) {
+	router := NewRouter()
+	var items connectionSubscriptions
+	parent, cancel := context.WithCancel(t.Context())
+	releasing, resume, disconnected := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	firstCalls, secondCalls := 0, 0
+	first, _, firstWriter := router.Streams.subscribePreparedWS(parent, "watch", nil, nil, nil, true,
+		preparedStream{directClose: true, release: func() {
+			firstCalls++
+			close(releasing)
+			<-resume
+			if parent.Err() != nil {
+				t.Error("connection canceled the parent while owning the release")
+			}
+		}})
+	second, _, secondWriter := router.Streams.subscribePreparedWS(parent, "watch", nil, nil, nil, true,
+		preparedStream{directClose: true, release: func() { secondCalls++ }})
+	items.add(1, "watch", first)
+	items.add(2, "watch", second)
+	go func() {
+		defer close(disconnected)
+		defer cancel()
+		items.close(router.Streams)
+	}()
+	wait, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	resumeRelease := sync.OnceFunc(func() { close(resume) })
+	defer resumeRelease()
+	requireUpgradeHandlerFinished(t, wait, releasing)
+
+	firstReturned, secondReturned := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(firstReturned)
+		router.writeSubscription(firstWriter, nil, "watch", 1, first, &items)
+	}()
+	select {
+	case <-firstReturned:
+	case <-wait.Done():
+		t.Fatal("first writer waited for the release already owned by disconnect")
+	}
+	second.stopWriting()
+	go func() {
+		defer close(secondReturned)
+		router.writeSubscription(secondWriter, nil, "watch", 2, second, &items)
+	}()
+	requireUpgradeHandlerFinished(t, wait, secondReturned)
+	if secondCalls != 1 || parent.Err() != nil {
+		t.Fatalf("unclaimed release count=%d, parent error=%v", secondCalls, parent.Err())
+	}
+	resumeRelease()
+	requireUpgradeHandlerFinished(t, wait, disconnected)
+	if firstCalls != 1 || secondCalls != 1 || router.Streams.SubCount("watch") != 0 {
+		t.Fatalf("release counts=%d/%d or subscriptions remain", firstCalls, secondCalls)
+	}
+}
+
+func checkWebSocketCleanupWaitsForManagedRelease(t *testing.T, cleanup func(*Router, *connectionSubscriptions)) {
+	t.Helper()
 	for _, owner := range []string{"writer", "producer", "slow subscriber"} {
 		t.Run(owner, func(t *testing.T) {
 			router := NewRouter()
@@ -98,20 +167,40 @@ func TestConnectionCloseWaitsForClaimedManagedRelease(t *testing.T) {
 			go func() {
 				defer close(disconnected)
 				defer cancel()
-				items.close(router.Streams)
+				cleanup(router, &items)
 			}()
 			<-closing
 			select {
 			case <-disconnected:
-				t.Error("connection returned with the managed release still running")
+				t.Error("WebSocket cleanup returned with the managed release still running")
 			case <-time.After(10 * time.Millisecond):
-				// The connection has started teardown while the claimant is paused.
+				// Cleanup has started teardown while the claimant is paused.
 			}
 			close(resume)
 			<-released
 			<-disconnected
 		})
 	}
+}
+
+func TestExplicitUnsubscribeAllowsApplicationReleaseReentry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewRouter()
+		var items connectionSubscriptions
+		var sub *StreamSub
+		released := false
+		sub, _, _ = router.Streams.subscribePreparedWS(t.Context(), "watch", nil, nil, nil, true,
+			preparedStream{release: func() {
+				router.unsubscribeWS(&items, 1)
+				router.Streams.Unsubscribe("watch", sub)
+				released = true
+			}})
+		items.add(1, "watch", sub)
+		router.unsubscribeWS(&items, 1)
+		if !released || router.Streams.SubCount("watch") != 0 {
+			t.Fatal("application release did not complete after reentering unsubscribe")
+		}
+	})
 }
 
 func TestConnectionSubscriptionsWaitsForTypedReleaseAndContinuesAfterPanic(t *testing.T) {

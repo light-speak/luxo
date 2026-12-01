@@ -20,6 +20,65 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
+func TestSubscriptionReusesFrameHeader(t *testing.T) {
+	var wire bytes.Buffer
+	for _, frame := range [][]byte{
+		{statusOK},
+		{statusStream, 7, 8},
+		{statusStream, 9},
+		{statusStreamComplete},
+	} {
+		if err := WriteFrame(&wire, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn := &streamHeaderRecorder{wire: bytes.NewReader(wire.Bytes())}
+	client := NewClient("unused")
+	t.Cleanup(client.Close)
+	client.pool.Put(conn)
+	tracked, err := client.pool.GetContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.expectedHeader = &tracked.(*poolConn).streamHeader[0]
+	client.pool.Put(tracked)
+	sub, err := client.SubscribeContext(t.Context(), "", 1, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	var messages [][]byte
+	for body := range sub.Messages() {
+		messages = append(messages, body)
+	}
+	if sub.Err() != nil || len(messages) != 2 || !bytes.Equal(messages[0], []byte{7, 8}) || !bytes.Equal(messages[1], []byte{9}) {
+		t.Fatalf("stream result = %v, terminal error = %v", messages, sub.Err())
+	}
+	if conn.headers != 4 || conn.otherHeader {
+		t.Fatalf("header reads = %d, other storage used = %t", conn.headers, conn.otherHeader)
+	}
+}
+
+type streamHeaderRecorder struct {
+	net.Conn
+	wire           *bytes.Reader
+	expectedHeader *byte
+	headers        int
+	otherHeader    bool
+}
+
+func (c *streamHeaderRecorder) Read(p []byte) (int, error) {
+	if len(p) == 4 {
+		c.headers++
+		c.otherHeader = c.otherHeader || &p[0] != c.expectedHeader
+	}
+	return c.wire.Read(p)
+}
+
+func (*streamHeaderRecorder) Write(p []byte) (int, error) { return len(p), nil }
+func (*streamHeaderRecorder) Close() error                { return nil }
+func (*streamHeaderRecorder) SetDeadline(time.Time) error { return nil }
+
 func TestPreparedStreamBusinessErrorBeforeACK(t *testing.T) {
 	router := api.NewRouter()
 	router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"})

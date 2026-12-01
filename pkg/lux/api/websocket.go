@@ -423,7 +423,7 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 		err = rt.writeWSJSONSubscriptionSuccess(ctx, ws, id)
 	}
 	if err != nil {
-		rt.Streams.Unsubscribe(apiName, sub)
+		rt.Streams.unsubscribeWebSocket(apiName, sub, cancelWebSocketSubscription)
 		connSubs.remove(id, sub)
 		return
 	}
@@ -433,13 +433,13 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 
 func (rt *Router) unsubscribeWS(connSubs *connectionSubscriptions, id uint64) {
 	if item, ok := connSubs.take(id); ok {
-		rt.Streams.Unsubscribe(item.apiName, item.sub)
+		rt.Streams.unsubscribeWebSocket(item.apiName, item.sub, cancelWebSocketSubscription)
 	}
 }
 
 func (rt *Router) writeSubscription(ctx context.Context, ws *wsConn, apiName string, id uint64, sub *StreamSub, connSubs *connectionSubscriptions) {
 	defer connSubs.remove(id, sub)
-	defer rt.Streams.unsubscribeWebSocket(apiName, sub)
+	defer rt.Streams.unsubscribeWebSocket(apiName, sub, cancelWebSocketWriter)
 	var err error
 	if sub.Binary {
 		err = WritePumpBinary(ctx, ws, id, sub)

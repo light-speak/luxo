@@ -30,6 +30,7 @@ type StreamSub struct {
 	Binary       bool               // negotiated Luxo binary mode
 	directClose  bool               // immutable RPC close mode for connection teardown
 	closed       bool               // protected by sendMu
+	connHasClaim bool               // the disconnect owns the release, protected by hub.mu
 	cancel       context.CancelFunc // cancel this sub's producer
 	cancelWriter context.CancelFunc // optional WS writer; independent of completion
 	sendMu       sync.RWMutex       // native Send vs. hub-owned channel close
@@ -268,7 +269,7 @@ func (s *InternalStream) Err() error {
 func (s *InternalStream) Close() {
 	var release pendingStreamRelease
 	s.once.Do(func() {
-		release = s.hub.cancelSubscription(s.apiName, s.sub)
+		release, _ = s.hub.cancelSubscription(s.apiName, s.sub, cancelStream)
 		s.startOnce.Do(func() { s.run = nil })
 	})
 	if release.callback != nil {
@@ -428,14 +429,24 @@ func (h *StreamHub) subscribePreparedMode(apiName string, params map[string]any,
 
 // Unsubscribe removes a subscriber.
 func (h *StreamHub) Unsubscribe(apiName string, sub *StreamSub) {
-	if release := h.cancelSubscription(apiName, sub); release.callback != nil {
+	if release, _ := h.cancelSubscription(apiName, sub, cancelStream); release.callback != nil {
 		release.run()
 	}
 }
 
+type subscriptionCancelOrigin uint8
+
+const (
+	cancelStream subscriptionCancelOrigin = iota
+	cancelWebSocketSubscription
+	cancelWebSocketWriter
+	cancelWebSocketConnection
+)
+
 // Return the removed resource without invoking application code while callers
-// still hold their own lifecycle gates. The hub state is complete on return.
-func (h *StreamHub) cancelSubscription(apiName string, sub *StreamSub) pendingStreamRelease {
+// still hold their own lifecycle gates. WebSocket callers may need to wait for
+// another managed owner after dropping the hub lock.
+func (h *StreamHub) cancelSubscription(apiName string, sub *StreamSub, origin subscriptionCancelOrigin) (pendingStreamRelease, bool) {
 	// Stop the writer before closing Ch. Otherwise it can observe the closed
 	// queue while its context is live and emit cancellation as an Internal end.
 	// A completed producer is already absent from the hub, but its writer may
@@ -445,7 +456,19 @@ func (h *StreamHub) cancelSubscription(apiName string, sub *StreamSub) pendingSt
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.finishLocked(apiName, sub, context.Canceled)
+	release := h.finishLocked(apiName, sub, context.Canceled)
+	if origin == cancelStream || sub == nil || !sub.directClose {
+		return release, false
+	}
+	if release.callback == nil {
+		return release, origin != cancelWebSocketWriter || !sub.connHasClaim
+	}
+	if origin == cancelWebSocketConnection {
+		// The connection already detached this registration. Its read loop
+		// holds the parent context until this exact release has returned.
+		sub.connHasClaim = true
+	}
+	return release, false
 }
 
 func (s *StreamSub) stopWriting() {

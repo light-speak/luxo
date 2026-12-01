@@ -230,7 +230,7 @@ func (c *Client) SubscribeContext(ctx context.Context, bearerToken string, apiID
 		subscription.finish(fmt.Errorf("rpc: stream write: %w", err))
 		return nil, err
 	}
-	ack, err := ReadFrame(conn, nil)
+	ack, err := readFrame(conn, nil, streamFrameHeader(conn))
 	if err != nil {
 		if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
 			err = contextErr
@@ -289,9 +289,17 @@ func validateStreamAck(frame []byte) error {
 	return nil
 }
 
+func streamFrameHeader(conn net.Conn) *[4]byte {
+	if pooled, ok := conn.(*poolConn); ok {
+		return &pooled.streamHeader
+	}
+	return new([4]byte)
+}
+
 func (s *Subscription) readLoop(ctx context.Context) {
+	header := streamFrameHeader(s.conn)
 	for {
-		frame, err := ReadFrame(s.conn, nil)
+		frame, err := readFrame(s.conn, nil, header)
 		if err != nil {
 			if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
 				s.finish(contextErr)

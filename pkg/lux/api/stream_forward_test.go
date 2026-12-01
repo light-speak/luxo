@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/light-speak/luxo/internal/streamrelease"
 	"github.com/light-speak/luxo/pkg/lux/schema"
@@ -217,5 +218,77 @@ func TestForwardedStreamACKAndCapacityCleanup(t *testing.T) {
 		if stream, err := router.PrepareInternalStream(t.Context(), &Request{API: "watch"}); err == nil || stream != nil || closed != 2 {
 			t.Fatal("capacity failure leaked resource")
 		}
+	}
+}
+
+type failedSubscriptionACK struct {
+	context.Context
+	started chan<- struct{}
+	fail    <-chan struct{}
+}
+
+func (c failedSubscriptionACK) Err() error {
+	close(c.started)
+	<-c.fail
+	return context.Canceled
+}
+
+func TestFailedSubscriptionACKWaitsForClaimedManagedRelease(t *testing.T) {
+	router := forwardedTestRouter()
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	writing, fail := make(chan struct{}), make(chan struct{})
+	releasing, complete := make(chan struct{}), make(chan struct{})
+	returned, released := make(chan struct{}), make(chan struct{})
+	router.HandleRPCStreamForwarded("watch", func(context.Context, *Request, any) (PreparedRPCStreamSource, error) {
+		source := NewPreparedRPCStreamSource(streamrelease.New(parent, new(net.TCPConn), forwardedTestRelease(func() {
+			close(releasing)
+			<-complete
+			if parent.Err() != nil {
+				t.Error("connection canceled its parent during managed release")
+			}
+		})))
+		source.Run = func(context.Context, *Stream) error {
+			t.Error("producer started after acknowledgement failed")
+			return nil
+		}
+		return source, nil
+	})
+	subscriptions := connectionSubscriptions{managedWS: true}
+	other := router.Streams.Subscribe("other", nil, nil, nil, nil)
+	subscriptions.add(2, "other", other)
+	defer router.Streams.Unsubscribe("other", other)
+	ws := &wsConn{ctx: parent, operationCtx: failedSubscriptionACK{parent, writing, fail}}
+	go func() {
+		defer close(returned)
+		defer cancel()
+		router.startWSSubscription(parent, ws, &subscriptions, 1, &Request{API: "watch"}, nil, true)
+	}()
+	<-writing
+	sub := subscriptions.items[1].sub
+	go func() {
+		defer close(released)
+		router.Streams.removeSlowSubscribers("watch", []*StreamSub{sub})
+	}()
+	<-releasing
+	stopping := make(chan struct{})
+	stop := sub.cancelWriter
+	sub.cancelWriter = func() {
+		stop()
+		close(stopping)
+	}
+	close(fail)
+	<-stopping
+	select {
+	case <-returned:
+		t.Error("failed acknowledgement returned before managed release completed")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(complete)
+	<-released
+	<-returned
+	if router.Streams.SubCount("watch") != 0 || router.Streams.SubCount("other") != 1 ||
+		len(subscriptions.items) != 1 || subscriptions.items[0].sub != other {
+		t.Fatal("failed acknowledgement did not preserve the unrelated subscription")
 	}
 }
