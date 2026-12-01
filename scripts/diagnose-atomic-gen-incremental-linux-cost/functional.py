@@ -117,6 +117,9 @@ def run():
         tools.mkdir()
         binary = D["compile_cli"](source, "Gen", tools, manifest, "gen")
         binary_sha = checksum(binary.read_bytes())
+        baseline_binary = D["compile_cli"](sources[scope["baseRole"]], "Main", tools, manifest, "gen")
+        baseline_sha = checksum(baseline_binary.read_bytes())
+        require(baseline_sha != binary_sha, "exact comparison binaries must differ")
         names = manifest["nativeFunctional"]["cli"]
         parents = sorted({name.split("/")[0] for name in names})
         pattern = "^(" + "|".join(re.escape(name) for name in parents) + ")$"
@@ -131,6 +134,7 @@ def run():
         require(checksum(binary.read_bytes()) == binary_sha, "coverage changed the native timing binary")
         save(OUT / "result.json", {"unitRequired": sorted(required), "unitPassed": sorted(passed),
                                   "cliRequired": names, "cliPassed": sorted(cli_passed), "binarySHA256": binary_sha,
+                                  "baselineBinarySHA256": baseline_sha,
                                   "inventoryCoverage": inventory, "inventoryCoverageResult": "native-inventory-result.json",
                                   "nativeFunctionalPassed": True, "performanceMeasured": False})
     return 0
