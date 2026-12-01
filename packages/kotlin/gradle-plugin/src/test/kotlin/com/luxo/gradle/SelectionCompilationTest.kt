@@ -2,12 +2,33 @@ package com.luxo.gradle
 
 import java.io.File
 import java.nio.file.Files
+import java.util.jar.JarFile
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import org.gradle.testkit.runner.GradleRunner
 
 class SelectionCompilationTest {
+    @Test
+    fun `published SDK jar includes the repository license`() =
+        assertRepositoryLicense("luxo.testPluginJar")
+
+    @Test
+    fun `published Gradle plugin jar includes the repository license`() =
+        assertRepositoryLicense("luxo.testGradlePluginJar")
+
+    private fun assertRepositoryLicense(jarProperty: String) {
+        val license = File(System.getProperty("luxo.testRootProjectDir"), "../../LICENSE").readBytes()
+        JarFile(File(System.getProperty(jarProperty))).use { jar ->
+            val entry = assertNotNull(jar.getJarEntry("META-INF/LICENSE"), "Missing repository license in ${jar.name}")
+            jar.getInputStream(entry).use {
+                assertContentEquals(license, it.readBytes(), "Repository license differs in ${jar.name}")
+            }
+        }
+    }
+
     @Test
     fun `normal Gradle compilation injects calls and updates after source changes`() {
         val root = Files.createTempDirectory(File(".tmp").apply { mkdirs() }.toPath(), "selection-consumer-").toFile()
