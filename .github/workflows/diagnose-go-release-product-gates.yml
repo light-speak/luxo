@@ -1,4 +1,4 @@
-name: Qualify managed RPC release ordering against main 9041fdf
+name: Qualify managed RPC release ordering against main 0e1139a
 
 on:
   push:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: stream-guarded-close
-            tree: 91586b295dbd56050534d66a702d6b32a4175c6d
-            patch: 0a851e40dc692a9bd024da51bb85d338bfba639f220a3f9d19921cba56f690ef
+            tree: 914cdf85235e2fbaee1972c4b2061aae197ff3e2
+            patch: cbf063516d9062c37dee1cc6f5a74192e3724c3599f31ddac9a8ca848c1343e5
             go_mod: 1eb772f9b31adcf766375b67f037c54e78baf38e
             go_sum: 273f01e855e0efeba803684087281f6f097176ff
             packages: ./pkg/lux/api ./pkg/lux/rpc ./pkg/codegen
@@ -40,6 +40,7 @@ jobs:
               pkg/lux/api:TestFailedSubscriptionACKWaitsForClaimedManagedRelease
               pkg/lux/api:TestExplicitUnsubscribeWaitsForClaimedManagedRelease
               pkg/lux/api:TestExplicitUnsubscribeAllowsApplicationReleaseReentry
+              pkg/lux/api:TestStreamHubUnsubscribeRunsOwnedRelease
               pkg/lux/api:TestPreparedStreamGoexitRejectsSubscription
               pkg/lux/api:TestWSPreparationGoexitKeepsConnection
               pkg/lux/api:TestInvalidStreamRegistrationPreservesExtractedIdentity
@@ -101,15 +102,16 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: 9eb6519729d565ffc36eca00a870ffda4aebbd12
+      DIAGNOSTIC_PARENT: d2606d1f114a987b25b8854f8d2dee8fcde0c06c
+      C6_DIAGNOSTIC: 9eb6519729d565ffc36eca00a870ffda4aebbd12
       C4_DIAGNOSTIC: 8116b2e96d37b9bc24d49ae6aa906045c356a4eb
       WRITER_DIAGNOSTIC: 99ab8dfee906c809e37c4f823724fc22b58a4d41
       PREVIOUS_DIAGNOSTIC: a0cf352d0dff0ef06e9b9525790a7d9d58c9d805
       COVERAGE_DIAGNOSTIC: 271e625653c6dd89e556c4bd31742c187b6cf666
       FIRST_DIAGNOSTIC: 86f6225110763a25acc7a4fe26d11da29beb78d0
       DIAGNOSTIC_ROOT: 6856d6fadc8e19f72b9e05d554e9ee2e565c0085
-      PRODUCT_BASE: 9041fdf9db4d9d240e0b26726978160b3105f020
-      BASE_TREE: 8c973141e4e274fadcdc00fc4aa1202d15420d19
+      PRODUCT_BASE: 0e1139abc2d14442507f1100c7fbac511cd67cc6
+      BASE_TREE: 061802cc80eaaa4ef0719ce65af6655011b42bb7
       BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
       BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
       PRODUCT_GO_MOD: ${{ matrix.go_mod }}
@@ -147,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 8
+          fetch-depth: 9
           persist-credentials: false
 
       - name: Materialize and authenticate the exact baseline and candidate
@@ -157,7 +159,8 @@ jobs:
           mkdir -p "$GO_QUALITY_EVIDENCE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$DIAGNOSTIC_PARENT"
-          test "$(git show -s --format=%P "$DIAGNOSTIC_PARENT")" = "$C4_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$DIAGNOSTIC_PARENT")" = "$C6_DIAGNOSTIC"
+          test "$(git show -s --format=%P "$C6_DIAGNOSTIC")" = "$C4_DIAGNOSTIC"
           test "$(git show -s --format=%P "$C4_DIAGNOSTIC")" = "$WRITER_DIAGNOSTIC"
           test "$(git show -s --format=%P "$WRITER_DIAGNOSTIC")" = "$PREVIOUS_DIAGNOSTIC"
           test "$(git show -s --format=%P "$PREVIOUS_DIAGNOSTIC")" = "$COVERAGE_DIAGNOSTIC"
@@ -191,8 +194,8 @@ jobs:
             --arg base "$PRODUCT_BASE" --arg baseTree "$BASE_TREE" --arg tree "$PRODUCT_TREE" \
             --arg goMod "$PRODUCT_GO_MOD" --arg baselineGoMod "$BASE_GO_MOD" --arg patch "$PATCH_SHA256" \
             --arg goSum "$PRODUCT_GO_SUM" --arg baselineGoSum "$BASE_GO_SUM" --arg parent "$DIAGNOSTIC_PARENT" \
-            --arg c6PRParent 1eb52e865bda0af6e04ee910b6ae687aab56ff63 --arg c6PRProjectionTree 9e6df99ca0029d6ac88e4444f3297a1fda4a9aaa \
-            --arg priorC5Tree 39cf58350db08180815eb3b1595dcfa141b274c5 --argjson priorC5NativeRun 46532617447 \
+            --arg c6PRParent 1eb52e865bda0af6e04ee910b6ae687aab56ff63 --arg c6PRProjectionTree ba23ab1085e2b2f8ff40ddade86cba992fac6166 \
+            --arg priorC5Tree 2690a8ae8232335f68dbcf542314e53066df7863 --argjson priorC5NativeRun 46532617447 \
             --arg prHead 7068eb633105cf45a9235970f5fa6521c6f5a022 --arg priorCurrentC4Tree ecf478947c34a1e724fca5020f3decc662a65306 \
             --argjson priorCurrentC4NativeRun 46530076960 --arg priorCurrentC4NativeHead a9b024a5d8f716bc2520a34628541bc89c55401a \
             --argjson priorC4GoRun 46517778197 --argjson priorC4GoArtifact 15426769583 \
