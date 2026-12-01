@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-resolver-parent-kind-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-resolver-parent-kind-cost' && github.event_name == 'workflow_dispatch'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
