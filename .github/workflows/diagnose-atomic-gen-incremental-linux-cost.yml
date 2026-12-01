@@ -2,14 +2,14 @@ name: Qualify current Gen and Compose publication against main
 
 on:
   push:
-    branches: [diagnostics/gen-compose-shared-direct-8181497]
+    branches: [diagnostics/gen-compose-root-identity-cb4a]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-shared-direct-8181497'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-root-identity-cb4a'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-shared-direct-8181497'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-root-identity-cb4a'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -166,6 +166,8 @@ jobs:
               print('binary=' + binary, file=output)
               print('baseline=' + baseline, file=output)
           PYBIND
+      - name: Verify physical project root and Compose identity coverage
+        run: python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/project-identity.py .tmp/atomic-save-linux-cost-evidence
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
