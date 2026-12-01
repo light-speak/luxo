@@ -16,12 +16,13 @@ from zipfile import BadZipFile, ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME = HERE.name.removeprefix("diagnose-")
-REF = "refs/heads/diagnostics/" + NAME
+REF = "refs/heads/diagnostics/federation-single-list-amd-column-error-check"
 SPEC = json.loads((HERE / "manifest.json").read_bytes())
 ORIGINAL = HERE.parent / "diagnose-federation-end-marker-after84"
-CARRIER_FILES = {".github/workflows/diagnose-" + NAME + ".yml",
-                 *(str((HERE / name).relative_to(ROOT)) for name in (
-                     "run.py", "manifest.json", "phases_test.go.txt", "F2.patch.gz"))}
+MODIFIED = {".github/workflows/diagnose-" + NAME + ".yml",
+            *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json"))}
+ADDED = {str((HERE / name).relative_to(ROOT)) for name in ("single-extension.patch.gz", "column-extractor.patch.gz")}
+CARRIER_FILES = MODIFIED | ADDED
 EVIDENCE = ROOT / ".tmp" / (NAME + "-evidence")
 SUMMARY = ROOT / ".tmp" / (NAME + "-summary.json")
 GO = ["go1.27.4", "linux", "amd64", "v1", "0"]
@@ -58,7 +59,7 @@ def event():
          and git("rev-parse", parent + "^{tree}").decode().strip() == SPEC["carrierParentTree"],
          "wrong hosted AMD diagnostic parent")
     changed = set(git("diff", "--no-renames", "--name-status", parent, head).decode().splitlines())
-    need(changed == {"A\t" + name for name in CARRIER_FILES}, "wrong AMD diagnostic path inventory")
+    need(changed == ({"M\t" + name for name in MODIFIED} | {"A\t" + name for name in ADDED}), "wrong AMD diagnostic path inventory")
     need(all((ROOT / name).read_bytes() == git("show", f"{head}:{name}") for name in CARRIER_FILES),
          "dirty AMD diagnostic checkout")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}

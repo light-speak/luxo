@@ -2,7 +2,7 @@ name: Locate Federation single-row list costs on AMD
 
 on:
   push:
-    branches: [diagnostics/federation-single-list-amd]
+    branches: [diagnostics/federation-single-list-amd-column-error-check]
 
 permissions:
   actions: read
@@ -16,7 +16,7 @@ env:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-single-list-amd'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-single-list-amd-column-error-check'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -63,7 +63,7 @@ jobs:
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-single-list-amd' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-single-list-amd-column-error-check' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
