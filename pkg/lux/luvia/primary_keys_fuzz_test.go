@@ -13,6 +13,7 @@ func FuzzPrimaryKeysCompleteParent(f *testing.F) {
 		for _, keyLast := range []bool{false, true} {
 			valid := primaryKeysTestMessage(columnar, keyLast)
 			f.Add(valid, columnar)
+			f.Add(append(bytes.Clone(valid[:len(valid)-1]), 0x80, 0), columnar)
 			f.Add(valid[:len(valid)-1], columnar)
 			f.Add(append(bytes.Clone(valid), 0), columnar)
 		}
@@ -24,7 +25,7 @@ func FuzzPrimaryKeysCompleteParent(f *testing.F) {
 		}
 		want, valid := primaryKeysReference(data, columnar)
 		got, ok := primaryKeysTestExtract(data, columnar, model, registry)
-		if ok != valid || ok && (got.count != want.count || !bytes.Equal(got.values, want.values)) {
+		if ok != valid || ok && (got.count != want.count || got.bodyEnd() != want.bodyEnd || !bytes.Equal(got.values, want.values)) {
 			t.Fatalf("key extraction disagrees with independent framing reader: ok=%v want=%v data=%x", ok, valid, data)
 		}
 		if columnar {
@@ -50,49 +51,57 @@ func FuzzPrimaryKeysCompleteParent(f *testing.F) {
 	})
 }
 
+type primaryKeysReferenceResult struct {
+	count   int
+	values  []byte
+	bodyEnd int
+}
+
 // The oracle uses only encoding/binary and a fixed two-Int schema. It does not
 // call the production decoder, skip helpers or key extraction implementation.
-func primaryKeysReference(data []byte, columnar bool) (BinaryKeys, bool) {
+func primaryKeysReference(data []byte, columnar bool) (primaryKeysReferenceResult, bool) {
 	offset, count := 0, uint64(1)
 	if columnar {
 		value, size := binary.Uvarint(data)
 		if size <= 0 || value == 0 || value > codec.MaxColumnarRecords {
-			return BinaryKeys{}, false
+			return primaryKeysReferenceResult{}, false
 		}
 		offset, count = size, value
 	}
 	arena, size := binary.Uvarint(data[offset:])
 	if size <= 0 || arena > codec.MaxArenaSize {
-		return BinaryKeys{}, false
+		return primaryKeysReferenceResult{}, false
 	}
 	offset += size
 	if arena > uint64(len(data)-offset) {
-		return BinaryKeys{}, false
+		return primaryKeysReferenceResult{}, false
 	}
-	var keys BinaryKeys
+	var keys primaryKeysReferenceResult
 	for offset < len(data) {
+		fieldStart := offset
 		id, size := binary.Uvarint(data[offset:])
 		if size <= 0 {
-			return BinaryKeys{}, false
+			return primaryKeysReferenceResult{}, false
 		}
 		offset += size
 		if id == 0 {
+			keys.bodyEnd = fieldStart
 			return keys, keys.count != 0 && offset == len(data)
 		}
 		if id > 2 || id == 1 && keys.count != 0 {
-			return BinaryKeys{}, false
+			return primaryKeysReferenceResult{}, false
 		}
 		start := offset
 		for range count {
 			_, size = binary.Uvarint(data[offset:])
 			if size <= 0 {
-				return BinaryKeys{}, false
+				return primaryKeysReferenceResult{}, false
 			}
 			offset += size
 		}
 		if id == 1 {
-			keys = BinaryKeys{count: int(count), values: data[start:offset]}
+			keys = primaryKeysReferenceResult{count: int(count), values: data[start:offset]}
 		}
 	}
-	return BinaryKeys{}, false
+	return primaryKeysReferenceResult{}, false
 }

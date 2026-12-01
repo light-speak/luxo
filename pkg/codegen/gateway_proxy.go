@@ -142,7 +142,7 @@ func proxyPrimaryKeys(primary []byte, list bool, plan *luvia.QueryPlan, model *s
 		if !ok {
 			reader := codec.NewColumnarReader(primary)
 			// Only a complete empty list is a successful response without keys.
-			ok = reader.Err() == nil && reader.Count() == 0 && reader.Offset() == len(primary)-1 && primary[len(primary)-1] == 0
+			ok = reader.Count() == 0 && !reader.NextColumn() && reader.Err() == nil && reader.Offset() == len(primary)
 		}
 	} else {
 		keys, ok = luvia.ExtractPrimaryKeys(primary, plan.PrimaryKeyField, model, s)
