@@ -1,13 +1,13 @@
 {
-  "main": "5c7efde7ef118176d295be7400308acfda301b2f",
+  "main": "4a34073c82bb71356187556a7830570c8da20a0a",
   "arms": {
-    "A": "29c906440528d5914e9b93a0406bac406fbee390",
-    "F": "af2ac32f64527cf9dbb6a528d484b25d6092687f",
-    "G": "f87ca9d884d4af887cc64e22cb83905173e99b9e"
+    "A": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+    "F": "4e1e3088bca28003f715d531db40dbba0561d6b2",
+    "G": "2ccd41b318e6a30512c56ac20257f0343b72134b"
   },
   "patches": {
     "F": {
-      "sha256": "ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd",
+      "sha256": "0a0bd2d7638c1916aabff49c450456f9d10494fc5b4b106ce241aa58ed369e96",
       "files": [
         "pkg/codegen/gateway_proxy.go",
         "pkg/lux/codec/columnar.go",
@@ -21,10 +21,10 @@
       ]
     },
     "G": {
-      "sha256": "c8c15dfc17bfd6caf2630771ee282c66da42517615db19dc935e1e56ded217d9",
+      "sha256": "64f6c62274be10a3144e3d799cfca60fea23c2ada0010f92c1cdd5493f8ca2b9",
       "files": [
         "pkg/lux/luvia/merger.go",
-        "pkg/lux/luvia/merger_test.go"
+        "pkg/lux/luvia/primary_keys_test.go"
       ]
     }
   },
@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "f63d31a8c0846c1cb9df3dc9e8d418d63581966e",
-  "diagnosticParentTree": "507c68eb00b87dcf5f2b89308546dd341689b9c6",
+  "diagnosticParent": "55eaf4895514fe2ddec44c2554bf7c33c6565ad8",
+  "diagnosticParentTree": "0097d1e7d06f007a1794a6199762ce2686189712",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -260,9 +260,9 @@
     }
   },
   "armRoles": {
-    "A": "current main with JSON number parsing and the CLI indirect dependency declaration",
-    "F": "F5 validated integer scan replayed on current main",
-    "G": "the same F5 with single short-field row extension copying"
+    "A": "current main",
+    "F": "G, the previously qualified F5 single-extension tree",
+    "G": "H, G plus column extractor cleanup"
   },
   "priorF2NativeFailure": {
     "event": {
@@ -817,5 +817,56 @@
       "digest": "sha256:3e1e317dbd47428c8af01e2638837d7857ef0869195730b3541c132013517cb3"
     },
     "carryMeasuredVerdictForward": false
+  },
+  "priorSingleExtensionAndAMDPhase": {
+    "formalSingleExtension": {
+      "event": {
+        "diagnostic": "55eaf4895514fe2ddec44c2554bf7c33c6565ad8",
+        "run": 46554052392,
+        "attempt": 1
+      },
+      "source": {
+        "A": "29c906440528d5914e9b93a0406bac406fbee390",
+        "F": "af2ac32f64527cf9dbb6a528d484b25d6092687f",
+        "G": "f87ca9d884d4af887cc64e22cb83905173e99b9e",
+        "base": "5c7efde7ef118176d295be7400308acfda301b2f"
+      },
+      "summary": {
+        "id": 15443519244,
+        "digest": "sha256:12901199263d9050f27a12ff5bf6442041f2b07ebb0f525f9484a9998f4ef2c3"
+      }
+    },
+    "separateAMDListFailure": {
+      "event": {
+        "diagnostic": "f3d1788e72651715ee8af68bb54ebc26f6e0690d",
+        "run": 46561531538,
+        "attempt": 1
+      },
+      "roles": {
+        "A": "main",
+        "F": "F2",
+        "G": "F5"
+      },
+      "trees": {
+        "A": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+        "F": "eb9bdb6c09c7a8a9dcdf38cc2211b2c1096b5a6d",
+        "G": "46fdf8cf696d27228739c6d8c732d0c0443dc1fd"
+      },
+      "summary": {
+        "id": 15445504707,
+        "digest": "sha256:102d89a76544f1a86e9f02aa89aa8281c480dc1936676a53db7dd1199cb42fc0"
+      },
+      "raw": {
+        "slot": 7,
+        "id": 15445508313,
+        "digest": "sha256:b361790e1fba374ac86b6af5cfdb16654d39e877677523cb0b32d7970272b986"
+      },
+      "stockTranscript": "confirmed performance regression: github.com/light-speak/luxo/pkg/lux/luvia/FederationMarkerWidth/list/rows=1/include-key=false/width=1-2 sec/op +5.24% (base=3.3860000000000003e-07 head=3.5635e-07 delta=+1.7749999999999957e-08); confirmation github.com/light-speak/luxo/pkg/lux/luvia/FederationMarkerWidth/list/rows=1/include-key=false/width=1-2 sec/op +5.63% (base=3.3845e-07 head=3.575e-07 delta=+1.9050000000000002e-08)"
+    },
+    "carryMeasuredVerdictForward": false,
+    "formalAMDListPositiveGroups": [
+      "+4.51%",
+      "+6.79%"
+    ]
   }
 }

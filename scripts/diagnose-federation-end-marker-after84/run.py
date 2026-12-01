@@ -16,7 +16,7 @@ import shutil
 import subprocess
 
 NAME = "federation-end-marker-after84"
-BRANCH = "refs/heads/diagnostics/" + NAME
+BRANCH = "refs/heads/diagnostics/federation-column-error-check"
 REPO = "light-speak/luxo"
 REPO_ID = 1199679598
 DRIVER = Path(__file__).resolve().parent
