@@ -159,16 +159,23 @@ func (b *ChanBus) dispatchListeners(name string, state *dispatchState) {
 		h := state.handlers[state.next]
 		state.next++ // A terminated listener is failed, never invoked a second time.
 		// The final listener takes ownership; all earlier listeners get copies.
-		var value any
-		if state.next == len(state.handlers) {
-			value = state.payload.takePayload()
-		} else {
-			value = state.payload.copyPayload()
-		}
-		if err := InvokeHandler(h, context.Background(), value); err != nil {
+		if err := deliverSnapshot(h, state.payload, state.next == len(state.handlers)); err != nil {
 			b.reports.Submit(name, "handler error", err)
 		}
 	}
+}
+
+func deliverSnapshot(h Handler, snapshot Snapshot, final bool) (err error) {
+	// Snapshot clone callbacks run on the dispatcher just like event handlers.
+	defer func() {
+		if r := recover(); r != nil {
+			err = panicerror.New("event handler panic: ", r)
+		}
+	}()
+	if final {
+		return h(context.Background(), snapshot.takePayload())
+	}
+	return h(context.Background(), snapshot.copyPayload())
 }
 
 // InvokeHandler calls handler with panic recovery to prevent one handler from killing the dispatcher.
