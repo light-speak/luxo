@@ -124,6 +124,39 @@ func TestChanBusSingleListenerTransfersSnapshot(t *testing.T) {
 	}
 }
 
+type snapshotFixture func() (Snapshot, error)
+
+func (fixture snapshotFixture) SnapshotEvent() (Snapshot, error) { return fixture() }
+
+func TestChanBusRecoversSnapshotClonePanic(t *testing.T) {
+	bus := NewChanBus(2)
+	var first, final []byte
+	for _, received := range []*[]byte{&first, &final} {
+		err := bus.On("probe", func(_ context.Context, raw any) error {
+			*received = append(*received, raw.([]byte)[0])
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer bus.Close()
+	broken := snapshotFixture(func() (Snapshot, error) {
+		return NewSnapshot([]byte{42}, func([]byte) []byte { panic("clone failed") })
+	})
+	for _, payload := range []any{broken, []byte{7}} {
+		if err := bus.Emit(t.Context(), "probe", payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bus.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, []byte{7}) || !bytes.Equal(final, []byte{42, 7}) {
+		t.Fatalf("dispatch lost or duplicated deliveries: first=%v final=%v", first, final)
+	}
+}
+
 func TestSnapshotRequiresCloneContract(t *testing.T) {
 	if owned, err := NewSnapshot(42, nil); owned != nil || !errors.Is(err, ErrInvalidSnapshot) {
 		t.Fatalf("missing clone accepted: %v %v", owned, err)
