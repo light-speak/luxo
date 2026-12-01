@@ -1,4 +1,4 @@
-"""Qualify F5 integer column skipping against current main and F2."""
+"""Qualify a single-extension row copy against current main and F5."""
 
 from collections import Counter
 from hashlib import sha256
@@ -32,6 +32,9 @@ SAME = ("AA", "FF", "GG")
 STRICT = ("AF", "AG", "FG")
 REQUIRED = ("AG", "FG")
 TARGET = "BenchmarkMergeDestination/columnar=true/rows=1/direct=true-2"
+ROW_TARGET = "BenchmarkMergeDestination/columnar=false/rows=1/direct=true-2"
+ROW_SYMBOL = "github.com/light-speak/luxo/pkg/lux/luvia.AppendMerged"
+ROW_CALLER = "github.com/light-speak/luxo/pkg/lux/luvia.benchmarkMergeDestination.func1"
 PAIRED_STOCK = "^BenchmarkPrimaryKeys$/.*/.*/^baseline=false$"
 PAIRED_MARKER = "^BenchmarkFederationMarkerWidth$/.*/.*/.*/^width=1$"
 SHAPES = (("row", 1), ("list", 1), ("list", 128), ("page", 128))
@@ -149,6 +152,23 @@ def compile_federation(source, ordinary, merge):
     finally:
         fixture.unlink()
 
+def row_layout(source, binary):
+    wanted = {ROW_SYMBOL, ROW_CALLER, "runtime.memmove"}
+    metrics = {}
+    for line in output(source, "go", "tool", "nm", "-size", str(binary)).splitlines():
+        fields = line.split()
+        if len(fields) == 4 and fields[3] in wanted:
+            address = int(fields[0], 16)
+            metrics[fields[3]] = {"address": address, "mod64": address % 64, "textBytes": int(fields[1])}
+    need(set(metrics) == wanted, "compiled row benchmark symbols missing")
+    objdump = output(source, "go", "tool", "objdump", "-s", "^" + re.escape(ROW_CALLER) + "$", str(binary))
+    calls = [int(match, 16) for match in re.findall(
+        rf"(?m)^\s*\S+:\d+\s+(0x[0-9a-f]+)\s+\S+\s+CALL\s+{re.escape(ROW_SYMBOL)}\(SB\)\s*$", objdump)]
+    need(calls, "compiled row benchmark does not call AppendMerged")
+    return {"binarySHA256": digest(binary.read_bytes()), "symbols": metrics,
+            "appendMergedCallAddresses": calls, "appendMergedCallMod64": [call % 64 for call in calls]}
+
+
 def digest(raw):
     return sha256(raw).hexdigest()
 
@@ -174,7 +194,7 @@ def event():
          "wrong exact diagnostic parent")
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
     path = str(DRIVER.relative_to(WORKSPACE))
-    expected = {f"M\t{path}/{name}" for name in ("run.py", "manifest.json")}
+    expected = {f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz", "G.patch.gz")}
     expected.add(f"M\t.github/workflows/diagnose-{NAME}.yml")
     need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
@@ -240,6 +260,7 @@ def native(evidence):
         check_inventory(wide, WIDE, 3)
         (evidence / f"width-absolute-g{group}.txt").write_text(wide)
     controls, gates = paired(source, affinity, binaries, evidence, bin_dir)
+    save(evidence / "row-layout.json", {arm: row_layout(source, binaries[arm]) for arm in SPEC["arms"]})
     need(route() == event_route, "native host changed before sampling finished")
     save(evidence / "verdict.json", {"sameBinaryControls": controls, "strictGates": gates,
          "rawSHA256": {file.name: digest(file.read_bytes()) for file in sorted(evidence.iterdir()) if file.is_file()}})
@@ -281,6 +302,17 @@ def read_native(archive, row):
     checksums = verdict["rawSHA256"]
     need(set(checksums) == set(archive.namelist()) - {"verdict.json"}
          and all(digest(read(name)) == sha for name, sha in checksums.items()), "native raw artifact incomplete or changed")
+    layout = json.loads(read("row-layout.json"))
+    need(set(layout) == set(SPEC["arms"]), "wrong row layout arms")
+    for arm, entry in layout.items():
+        symbols, calls = entry["symbols"], entry["appendMergedCallAddresses"]
+        need(entry["binarySHA256"] == receipt["binaries"][arm]
+             and set(symbols) == {ROW_SYMBOL, ROW_CALLER, "runtime.memmove"}
+             and all(row["textBytes"] > 0 and row["mod64"] == row["address"] % 64 for row in symbols.values())
+             and calls and entry["appendMergedCallMod64"] == [address % 64 for address in calls]
+             and all(symbols[ROW_CALLER]["address"] <= address <
+                     symbols[ROW_CALLER]["address"] + symbols[ROW_CALLER]["textBytes"] for address in calls),
+             "row layout is not bound to the timed stock binary")
     need(read("order.tsv").decode() == order(), "paired process order changed")
     for group, kind, side in product((1, 2), PAIRS, ("left", "right")):
         data = read(f"g{group}-{kind}-{side}.txt").decode()
@@ -303,6 +335,8 @@ def read_native(archive, row):
             "unrecognized archived strict gate result")
     return {"strictGates": gates, "sameBinaryControls": controls,
             "targetedStockMerge": targeted_stock_merge(read),
+            "targetedRowMerge": targeted_stock_merge(read, ROW_TARGET),
+            "rowLayout": layout,
             "targetedPage": {name: targeted_stock_merge(read, name) for name in sorted(PRIMARY)
                              if name.startswith("BenchmarkFederationMarkerWidth/page/")},
             "confirmed": {kind: re.findall(r"(?m)^confirmed performance regression: (.+)$", read(f"strict-{kind}.gate.txt").decode())

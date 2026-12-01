@@ -39,7 +39,7 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: 9041fdf9db4d9d240e0b26726978160b3105f020
+          ref: 5c7efde7ef118176d295be7400308acfda301b2f
           path: .tmp/federation-after84-source
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -48,7 +48,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Pair current main and the F2 draft with the F5 integer scan
+        name: Pair current main and F5 with the single-extension row patch
         id: stock_pairs
         timeout-minutes: 48
         env:
@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 9041fdf9db4d9d240e0b26726978160b3105f020
+          ref: 5c7efde7ef118176d295be7400308acfda301b2f
           path: .tmp/federation-after84-source
           persist-credentials: false
       - name: Authenticate both CPU models and every compatible comparison

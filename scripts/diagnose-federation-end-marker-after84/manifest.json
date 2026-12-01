@@ -1,15 +1,17 @@
 {
-  "main": "9041fdf9db4d9d240e0b26726978160b3105f020",
+  "main": "5c7efde7ef118176d295be7400308acfda301b2f",
   "arms": {
-    "A": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
-    "F": "9d9e2e887155818f91f17a3da7e2de5eb9e9615d",
-    "G": "b1f3a49ecc6fd4a7356cd4dae316ebacdcafcc55"
+    "A": "29c906440528d5914e9b93a0406bac406fbee390",
+    "F": "af2ac32f64527cf9dbb6a528d484b25d6092687f",
+    "G": "f87ca9d884d4af887cc64e22cb83905173e99b9e"
   },
   "patches": {
     "F": {
-      "sha256": "b4866982b678d6078f457618cbb55a82a2447e3dc980632d47527e4bdd81755f",
+      "sha256": "ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd",
       "files": [
         "pkg/codegen/gateway_proxy.go",
+        "pkg/lux/codec/columnar.go",
+        "pkg/lux/codec/columnar_skip_test.go",
         "pkg/lux/luvia/merger.go",
         "pkg/lux/luvia/merger_test.go",
         "pkg/lux/luvia/primary_keys_fuzz_test.go",
@@ -19,10 +21,8 @@
       ]
     },
     "G": {
-      "sha256": "79d4f3b4e87481913812caf710c6e8630f1bc6a5fe998390f43084dece673c78",
+      "sha256": "c8c15dfc17bfd6caf2630771ee282c66da42517615db19dc935e1e56ded217d9",
       "files": [
-        "pkg/lux/codec/columnar.go",
-        "pkg/lux/codec/columnar_skip_test.go",
         "pkg/lux/luvia/merger.go",
         "pkg/lux/luvia/merger_test.go"
       ]
@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "152f31545dc523b321e8e493535df226f85835ec",
-  "diagnosticParentTree": "7ac89ce5486fa80bfc98a5c259a886a3a3c26aee",
+  "diagnosticParent": "f63d31a8c0846c1cb9df3dc9e8d418d63581966e",
+  "diagnosticParentTree": "507c68eb00b87dcf5f2b89308546dd341689b9c6",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -260,9 +260,9 @@
     }
   },
   "armRoles": {
-    "A": "current main including the reviewed HTTP/2 server header handling",
-    "F": "F2 replayed on current main",
-    "G": "F5 one-pass validated integer scan replayed on the same main"
+    "A": "current main with JSON number parsing and the CLI indirect dependency declaration",
+    "F": "F5 validated integer scan replayed on current main",
+    "G": "the same F5 with single short-field row extension copying"
   },
   "priorF2NativeFailure": {
     "event": {
@@ -621,7 +621,7 @@
   "currentModuleGraph": {
     "go": "1.27.4",
     "blobs": {
-      "cmd/luxo/go.mod": "43132fdd1d801ef1742c91bfe27ec812ec2d8030",
+      "cmd/luxo/go.mod": "cd512815206425eba9956eaaa46bc6ec3e8222a7",
       "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
       "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
@@ -763,5 +763,59 @@
       "digest": "sha256:0f3e5d4594ff897040c760c6e32a8273a5da68f53ee785a8833f4a4ac9640490"
     },
     "scope": "Historical measurements on the pre-HTTP/2 main only; source transport inputs changed and the same-side control failed."
+  },
+  "priorF5On9041": {
+    "base": "9041fdf9db4d9d240e0b26726978160b3105f020",
+    "arms": {
+      "A": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
+      "F": "9d9e2e887155818f91f17a3da7e2de5eb9e9615d",
+      "G": "b1f3a49ecc6fd4a7356cd4dae316ebacdcafcc55"
+    },
+    "event": {
+      "diagnostic": "f63d31a8c0846c1cb9df3dc9e8d418d63581966e",
+      "run": 46545206102,
+      "attempt": 1
+    },
+    "cleanIntelRowDirectFailure": [
+      {
+        "artifact": 15441490686,
+        "slot": 3,
+        "digest": "sha256:8c4cdddbbc7c1a3018f1b35a673c9291ebde64a18c0fbedd124d1e9c1e362e2d",
+        "confirmed": [
+          "confirmed performance regression: github.com/light-speak/luxo/pkg/lux/luvia/MergeDestination/columnar=false/rows=1/direct=true-2 sec/op +8.01% (base=1.1105e-08 head=1.1995000000000001e-08 delta=+8.900000000000017e-10); confirmation github.com/light-speak/luxo/pkg/lux/luvia/MergeDestination/columnar=false/rows=1/direct=true-2 sec/op +8.59% (base=1.1065e-08 head=1.2015000000000002e-08 delta=+9.500000000000019e-10)"
+        ]
+      },
+      {
+        "artifact": 15441114668,
+        "slot": 5,
+        "digest": "sha256:e02792b42df1765887900e45adff77a6b2c6d0aec9201b3940621a0f157f291f",
+        "confirmed": [
+          "confirmed performance regression: github.com/light-speak/luxo/pkg/lux/luvia/MergeDestination/columnar=false/rows=1/direct=true-2 sec/op +5.35% (base=1.1035e-08 head=1.1625e-08 delta=+5.900000000000007e-10); confirmation github.com/light-speak/luxo/pkg/lux/luvia/MergeDestination/columnar=false/rows=1/direct=true-2 sec/op +6.99% (base=1.102e-08 head=1.1790000000000002e-08 delta=+7.700000000000013e-10)"
+        ]
+      },
+      {
+        "artifact": 15439634898,
+        "slot": 8,
+        "digest": "sha256:ea200746bc1623eb460574cfd88a8ef9f160e2abf94b2ed64928aa96a6afffec",
+        "confirmed": [
+          "confirmed performance regression: github.com/light-speak/luxo/pkg/lux/luvia/MergeDestination/columnar=false/rows=1/direct=true-2 sec/op +7.57% (base=1.1025000000000001e-08 head=1.186e-08 delta=+8.349999999999989e-10); confirmation github.com/light-speak/luxo/pkg/lux/luvia/MergeDestination/columnar=false/rows=1/direct=true-2 sec/op +5.49% (base=1.0925e-08 head=1.1524999999999999e-08 delta=+5.999999999999988e-10)"
+        ]
+      }
+    ],
+    "separateIntelControlFailure": {
+      "artifact": 15440829213,
+      "slot": 6,
+      "digest": "sha256:9657cd20ea0b4e4d2800f1b832842d1ca7c45bf72a17e3f23084a2ccdce2e7f0",
+      "controls": [
+        "candidate performance regression: github.com/light-speak/luxo/pkg/lux/luvia/PrimaryKeys/row-wide/keyLast=true/baseline=false-2 sec/op +6.46% (base=2.0885000000000002e-07 head=2.2235000000000003e-07 delta=+1.3500000000000008e-08)"
+      ]
+    },
+    "historicalGo": {
+      "run": 46545217117,
+      "head": "a11305c375dab5de998e240c224c77bff0484975",
+      "artifact": 15441076388,
+      "digest": "sha256:3e1e317dbd47428c8af01e2638837d7857ef0869195730b3541c132013517cb3"
+    },
+    "carryMeasuredVerdictForward": false
   }
 }
