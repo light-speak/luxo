@@ -1,8 +1,8 @@
 {
   "product": {
-    "mainBase": "2905454d0dc3b9eb7cf3c57a5669d01bb24861ce",
-    "mainTree": "a8deb67d501b278b37485390b092112a5dd3a03a",
-    "defaultCandidateTree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+    "mainBase": "80532159aa3162bb2f6e7fc0fa739880e44439df",
+    "mainTree": "dd5a2b680aadf4a22609418e76cfd9f887383efe",
+    "defaultCandidateTree": "3d260a9f75561c2c82698683086f9b4131dacce0",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -22,26 +22,27 @@
     "changed-outputs.go.txt": "2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
-    "record-path-main2905454.patch.gz": "9156421782afdc02ab7f35d5beeea14c2c9895c2c23aeaeeaea80067c8167891",
-    "stage-path-main2905454.patch.gz": "a56ea652d282a71d05921c9864f83833216df822476e27e8d69a23a93a4fbdcf"
+    "stage-path-main80532159.patch.gz": "be6cde46ea1e6357e59c5367a3fc49a69b56d071dc0ce5b6589a7b58aa73b464",
+    "private-record-stat-main80532159.patch.gz": "78c5469e7b65b7d0ac6d20904c06a15a500b1442439e1c8d736734bad6a5d0fb",
+    "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
-    "parent": "c54026bcd956b339fbe5f646ee91d942524f47ff",
+    "ref": "refs/heads/diagnostics/atomic-gen-private-record-stat-cost",
+    "parent": "7d2b1b3aee96e075e5e1f4fa4128e216743d7c49",
     "event": "push"
   },
   "sourceArms": {
     "main": {
-      "tree": "a8deb67d501b278b37485390b092112a5dd3a03a",
+      "tree": "dd5a2b680aadf4a22609418e76cfd9f887383efe",
       "paths": [],
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
-    "record-path": {
-      "tree": "0cff2e9b404c1a18ccfa5c65de882ccd9d536093",
+    "stage-path": {
+      "tree": "d15ab3b7bd882064c2aea986d4fffc4626699db3",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -71,13 +72,13 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "record-path-main2905454.patch.gz",
-      "patchSHA256": "2417770ff2a733c89a60ed76bb23367597df1bc1f371c6a2448fa09113579551",
+      "bundle": "stage-path-main80532159.patch.gz",
+      "patchSHA256": "6a8b2a41fd2fffdd79080b03eb1c9c04ce33cf3dba24c12d2b7082d9b4a67c85",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
-    "stage-path": {
-      "tree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+    "private-record-stat": {
+      "tree": "3d260a9f75561c2c82698683086f9b4131dacce0",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -94,6 +95,9 @@
         "cmd/luxo/gen_publication_unix_test.go",
         "cmd/luxo/gen_publish.go",
         "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_record_observation_linux.go",
+        "cmd/luxo/gen_record_observation_linux_test.go",
+        "cmd/luxo/gen_record_observation_other.go",
         "cmd/luxo/gen_transaction.go",
         "internal/filepublish/access_fault_linux_test.go",
         "internal/filepublish/access_linux.go",
@@ -107,36 +111,32 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "stage-path-main2905454.patch.gz",
-      "patchSHA256": "0456a409f751f8192e0a7b25098baf2b151ade27701d5d2fba123def5530cbaa",
+      "bundle": "private-record-stat-main80532159.patch.gz",
+      "patchSHA256": "aca12b9a92a0394e85e0c6ae1c90e30a70965a532c854490ee8967041e50eec2",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
   },
   "comparisonScopes": {
     "structure-parent": {
-      "baseRole": "RecordPathGen",
-      "baseArm": "record-path",
-      "candidateArm": "stage-path",
-      "baseTree": "0cff2e9b404c1a18ccfa5c65de882ccd9d536093",
+      "baseRole": "StagePathGen",
+      "baseArm": "stage-path",
+      "candidateArm": "private-record-stat",
+      "baseTree": "d15ab3b7bd882064c2aea986d4fffc4626699db3",
       "suites": [
         "gen",
-        "compose",
-        "save",
-        "save-fallback"
+        "compose"
       ],
       "equivalentAllLeaves": true
     },
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "stage-path",
-      "baseTree": "a8deb67d501b278b37485390b092112a5dd3a03a",
+      "candidateArm": "private-record-stat",
+      "baseTree": "dd5a2b680aadf4a22609418e76cfd9f887383efe",
       "suites": [
         "gen",
-        "compose",
-        "save",
-        "save-fallback"
+        "compose"
       ],
       "equivalentAllLeaves": false
     }
@@ -159,9 +159,7 @@
     "full": {
       "suites": [
         "gen",
-        "compose",
-        "save",
-        "save-fallback"
+        "compose"
       ],
       "cases": null
     }
@@ -179,7 +177,7 @@
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
       "exact baseline/exact baseline",
-      "exact stage-path candidate/exact stage-path candidate"
+      "exact private-record-stat candidate/exact private-record-stat candidate"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -190,7 +188,7 @@
       "save": 100,
       "save-fallback": 100
     },
-    "scope": "Full original Gen first/replace/schema-error and Compose first/repeat/blocked-output/first-new-ignore at1/8 plus original SaveLoad and all four SaveTargetFallback leaves. AA/GG both directions,10-pair primary/confirmation, fixed evaluator and thresholds unchanged. Release keeps8 strict Gen/Compose success leaves plus5 equivalent strict Save leaves and6 advisory Gen/Compose leaves; equivalent40d9 parent keeps all19 strict. Short remains original Gen replace8/Compose repeat1 only. No timed recovery invented.",
+    "scope": "Full original Gen/Compose14 leaves at1/8. Incremental3ba has all14 strict; main805 keeps8 strict success leaves and6 original advisory leaves. AA/GG both directions,10-pair primary/confirmation, original fixed3x and thresholds unchanged. No repeated Save or invented recovery timing.",
     "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred.",
     "comparisonBudgetsTransferred": false
   },
@@ -207,9 +205,9 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Pinned main2905454 and its rebased40d9 tree0cff2e9b compare separately against rebased stage-path tree3ba27dfd. Only staging basename/path construction changes from40d9. All file I/O, ACL, identity observations, syncs, cleanup and recovery format remain; no prior cost approval transferred.",
-    "nativeFunctional": "Separate Linux job; no functional work is added to timing-host per-side process flow.",
-    "saveFixture": "SaveLoad uses the original checked fixture overlay, differing from the current source fixture only by error checks. SaveTargetFallback uses its original standalone fixture. Both use fixed100x, not PR216 ordinary200ms. All five leaves strictly sampled on both scopes with original gate, no approved-cost or same-binary exception."
+    "scope": "Exact main805 compares independently against rebased3ba d15ab3b7 and candidate3d260a9f. All0b production blobs are retained on the newbase. Only5 CLI files change from3ba; no entity metadata cache or observation is removed. OptionalLinuxO_PATH scalar observation is closed before second confirmation; stockRoot.Remove and fallback stay.",
+    "nativeFunctional": "Original17 unit required points and39 CLI required names retained, plus exact newFD/permission checks and existing private sync/permission recovery leaves; same source-only loader and original driver.",
+    "saveFixture": "Not repeated: every tracked file outsidecmd/luxo, Save runtime/package/module inputs and sharedfilepublish are byte-identical across the rebased baseline and candidate. Existing46588267811/46590590974 Save100x evidence remains in its fixedmain290 epoch; no new budget or future-base transfer."
   },
   "nativeFunctional": {
     "unit": {
@@ -274,26 +272,42 @@
       "TestGenerationRecordPathMatchesOriginalJoin",
       "TestGenerationRecordPathReuseAllocations",
       "TestGenerationEntryRetainsPreparedRecordText",
-      "TestGenerationRecordPathKeepsFreshIdentity"
+      "TestGenerationRecordPathKeepsFreshIdentity",
+      "TestPrivateRecordObservationKeepsPathError",
+      "TestPrivateRecordObservationFallsBackOnClosedRoot",
+      "TestPrivateRecordObservationUsesStockIdentityForWrappedInfo",
+      "TestPrivateRecordObservationLeavesFDForSecondConfirmation",
+      "TestPrivateRecordObservationLeavesFDForSecondConfirmation/1",
+      "TestPrivateRecordObservationLeavesFDForSecondConfirmation/0",
+      "TestGenerationPublicationResumesPrivateCleanupAfterSyncError/journal_removal",
+      "TestGenerationPublicationResumesPrivateCleanupAfterSyncError/private_record_removal",
+      "TestGenerationPublicationRestoresPointerAfterFsyncError",
+      "TestGenerationPublicationRetriesPrivateCleanupAfterPermissionFailure"
     ]
   },
   "sourceEpoch": {
-    "main": "2905454d0dc3b9eb7cf3c57a5669d01bb24861ce",
-    "mainTree": "a8deb67d501b278b37485390b092112a5dd3a03a",
-    "incrementalBaselineTree": "0cff2e9b404c1a18ccfa5c65de882ccd9d536093",
-    "candidateTree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+    "main": "80532159aa3162bb2f6e7fc0fa739880e44439df",
+    "mainTree": "dd5a2b680aadf4a22609418e76cfd9f887383efe",
+    "baselineTree": "d15ab3b7bd882064c2aea986d4fffc4626699db3",
+    "candidateTree": "3d260a9f75561c2c82698683086f9b4131dacce0",
     "incrementalPaths": [
-      "internal/filepublish/filepublish.go",
-      "internal/filepublish/filepublish_test.go"
+      "cmd/luxo/gen_publish_test.go",
+      "cmd/luxo/gen_record_observation_linux.go",
+      "cmd/luxo/gen_record_observation_linux_test.go",
+      "cmd/luxo/gen_record_observation_other.go",
+      "cmd/luxo/gen_transaction.go"
     ],
-    "parentRootProductPatchSHA256": "0456a409f751f8192e0a7b25098baf2b151ade27701d5d2fba123def5530cbaa",
-    "parentRootIncrementalPatchSHA256": "2230960b065775442a52c3d5f25f20f69c63d0839b25ad4cde5e3a40e9108734",
+    "untrackedNativeProbesExcluded": true,
+    "noSaveRuntimeDelta": true,
+    "windows41FilepublishEvidenceNotNewCLIQualification": true,
+    "newNativeLinuxPending": true,
+    "newNativePerformancePending": true,
     "wholeReleaseUnqualified": true,
-    "currentEpochLinuxFunctionalPending": true,
-    "currentEpochLinuxPerformancePending": true,
-    "currentEpochWindowsPending": true,
-    "oldMain4aEpochRetainedOnly": true,
-    "rebasedBaselinePatchSHA256": "2417770ff2a733c89a60ed76bb23367597df1bc1f371c6a2448fa09113579551"
+    "rebasedFromMain290": {
+      "baseline": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+      "candidate": "0b0dbbe8fc734634f31993ce3821a46ce3a16b27"
+    },
+    "noAutomaticRebase": true
   },
   "windowsFunctional": {
     "driverSHA256": "1041423d7af8309e1d31bc5aa12b4df1a852c7691ae86f888d90d20c13c60c8f",
@@ -373,5 +387,21 @@
     "coverageSourceBlob": "83099b389daa934cb4d88188260cd976aa79b9ce",
     "existingOptionalSkippedSubtestsRecorded": true,
     "performanceMeasured": false
+  },
+  "qaTemplateBinding": {
+    "path": "pkg/codegen/gateway_proxy.go",
+    "blob": "2cde3547c31d52c9780efa8a3426198bf56cff25",
+    "bytes": 11246,
+    "sha256": "fc8dd1a774c80583d1a12327453c115dbc504bf8be470cda3ea57d4bdb6c854f",
+    "allThreeTreesSameNonemptyTemplate": true,
+    "requiredTokens": [
+      "proxyPrimaryKeys",
+      "!reader.NextColumn"
+    ],
+    "noLocalRegeneration": true,
+    "rootObservedWitnessSHA256": {
+      "gateway-federation-in-benchmark.txt": "bda3792cb86462ae7a47c7888430d21930d20cfee6d6fc50148293364d7d8d56",
+      "gateway-template-binding.log": "11dac8fddef945bff0ad94cd835ac352bb14440b25ac522d9cde15d8378ec859"
+    }
   }
 }
