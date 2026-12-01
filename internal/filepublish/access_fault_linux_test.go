@@ -28,14 +28,19 @@ const linuxACLFaultIdentity = "LUXO_TEST_ACL_FAULT_IDENTITY"
 // cannot be reused for any other file during coverage teardown.
 var linuxACLFaultFiles [2]*os.File
 
-const linuxACLUnsupportedParent = "LUXO_TEST_UNSUPPORTED_ACL_PARENT"
+const linuxACLPublicationParent = "LUXO_TEST_ACL_PUBLICATION_PARENT"
 
 func TestLinuxReplaceOnUnsupportedACL(t *testing.T) {
-	if marker := os.Getenv(linuxACLUnsupportedParent); marker != "" {
+	runLinuxACLPublicationChild(t, verifyLinuxReplaceOnUnsupportedACL)
+}
+
+func runLinuxACLPublicationChild(t *testing.T, verify func(*testing.T)) {
+	t.Helper()
+	if marker := os.Getenv(linuxACLPublicationParent); marker != "" {
 		if marker != strconv.Itoa(os.Getppid()) {
 			t.Fatal("unexpected ACL fault test parent")
 		}
-		verifyLinuxReplaceOnUnsupportedACL(t)
+		verify(t)
 		return
 	}
 	executable, err := os.Executable()
@@ -45,12 +50,12 @@ func TestLinuxReplaceOnUnsupportedACL(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	args := linuxACLFaultChildArgs(t)
-	args[0] = "-test.run=^TestLinuxReplaceOnUnsupportedACL$"
+	args[0] = "-test.run=^" + t.Name() + "$"
 	child := exec.CommandContext(ctx, executable, args...)
-	child.Env = append(os.Environ(), linuxACLUnsupportedParent+"="+strconv.Itoa(os.Getpid()))
+	child.Env = append(os.Environ(), linuxACLPublicationParent+"="+strconv.Itoa(os.Getpid()))
 	output, err := child.CombinedOutput()
 	if err != nil {
-		t.Fatalf("isolated unsupported ACL test: %v\n%s", err, output)
+		t.Fatalf("isolated ACL publication test: %v\n%s", err, output)
 	}
 }
 
@@ -82,6 +87,60 @@ func verifyLinuxReplaceOnUnsupportedACL(t *testing.T) {
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("left staged files: %v, %v", entries, err)
 	}
+}
+
+func TestLinuxReplacePropagatesComparisonStatFailure(t *testing.T) {
+	runLinuxACLPublicationChild(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "lock")
+		if err := os.WriteFile(path, []byte("old"), 0640); err != nil {
+			t.Fatal(err)
+		}
+		before := linuxTestStat(t, path)
+		runtime.LockOSThread()
+		installLinuxACLFault(t, -1, uint32(unix.SYS_FSTAT), unix.EIO, false)
+		err := Replace(path, []byte("new"), 0600)
+		var pathErr *os.PathError
+		if !errors.Is(err, unix.EIO) || !errors.As(err, &pathErr) || pathErr.Op != "stat" {
+			t.Fatalf("comparison stat failure = %v", err)
+		}
+		after := linuxTestStat(t, path)
+		if before.Ino != after.Ino || before.Mode != after.Mode {
+			t.Fatal("failed comparison replaced the original file")
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "old" {
+			t.Fatalf("failed comparison left %q, %v", got, err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+			t.Fatalf("failed comparison left temporary files: %v, %v", entries, err)
+		}
+	})
+}
+
+func TestLinuxUnsupportedACLStagePropagatesProbeFailure(t *testing.T) {
+	runLinuxACLPublicationChild(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "stage")
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0640)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linuxACLFaultFiles[0] = file
+		setLinuxTestACL(t, path, testACLAttribute)
+		before, acl := linuxTestStat(t, path), getLinuxTestACL(t, path)
+		wanted := linuxAccess{mode: 0600, uid: before.Uid, gid: before.Gid, aclUnsupported: true}
+		runtime.LockOSThread()
+		installLinuxACLFault(t, int(file.Fd()), uint32(unix.SYS_FGETXATTR), unix.EIO, false)
+		err = wanted.restore(file)
+		var pathErr *os.PathError
+		if !errors.Is(err, unix.EIO) || !errors.As(err, &pathErr) || pathErr.Op != "preserve access metadata" {
+			t.Fatalf("stage probe failure = %v", err)
+		}
+		after := linuxTestStat(t, path)
+		if before.Mode != after.Mode || before.Uid != after.Uid || before.Gid != after.Gid ||
+			!bytes.Equal(acl, getLinuxTestACL(t, path)) {
+			t.Fatal("failed stage probe changed access metadata")
+		}
+	})
 }
 
 func TestLinuxACLReadFaults(t *testing.T) {
