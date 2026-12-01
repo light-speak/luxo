@@ -1,15 +1,15 @@
-name: Qualify the exact Federation single-extension row copy
+name: Qualify exact Federation column validation on current main
 
 on:
   push:
-    branches: [diagnostics/go-federation-after84-quality]
+    branches: [diagnostics/go-federation-column-error-check-quality]
 
 permissions:
   contents: read
 
 jobs:
   go-quality:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-federation-after84-quality'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/go-federation-column-error-check-quality'
     name: Qualify ${{ matrix.candidate }}
     runs-on: ubuntu-24.04
     strategy:
@@ -17,8 +17,8 @@ jobs:
       matrix:
         include:
           - candidate: federation
-            tree: f87ca9d884d4af887cc64e22cb83905173e99b9e
-            patch: 0a0bd2d7638c1916aabff49c450456f9d10494fc5b4b106ce241aa58ed369e96
+            tree: 2ccd41b318e6a30512c56ac20257f0343b72134b
+            patch: 67a66add4dd0dcd27c7591bfca97aeed1d84a37ebf90be29f5de990c159ace80
             packages: ./pkg/lux/codec ./pkg/lux/luvia ./pkg/codegen
             race_packages: ./pkg/lux/codec ./pkg/lux/luvia
             baseline_timeout: 75m
@@ -53,6 +53,7 @@ jobs:
               pkg/lux/luvia:TestAppendMergedSelectedWithResolvedRow/ten_bytes
               pkg/lux/luvia:TestPrimaryKeysRequireCompleteParent
               pkg/lux/luvia:TestAppendMergedSelectedPageBoundaries
+              pkg/lux/luvia:TestPrimaryKeyPageRejectsColumnErrorAfterValidKey
               pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn
               pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn/absent_with_tail_column
               pkg/lux/luvia:TestPrimaryKeyPageEmptyKeyColumn/present_with_tail_column
@@ -95,9 +96,9 @@ jobs:
           --health-retries=5
 
     env:
-      DIAGNOSTIC_PARENT: a11305c375dab5de998e240c224c77bff0484975
-      PRODUCT_BASE: 5c7efde7ef118176d295be7400308acfda301b2f
-      BASE_TREE: 29c906440528d5914e9b93a0406bac406fbee390
+      DIAGNOSTIC_PARENT: 85a30d72742ac8dc8bea3548438ca3f487a78c09
+      PRODUCT_BASE: 4a34073c82bb71356187556a7830570c8da20a0a
+      BASE_TREE: b0a246304a61e9af62ec80f86ddbcd69e27de8e4
       BASE_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
       BASE_GO_SUM: 273f01e855e0efeba803684087281f6f097176ff
       PRODUCT_GO_MOD: 1eb772f9b31adcf766375b67f037c54e78baf38e
