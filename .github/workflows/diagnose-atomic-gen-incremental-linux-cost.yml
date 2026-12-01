@@ -1,8 +1,8 @@
-name: Diagnose ordered staged writes on original Gen and Compose workloads
+name: Qualify batched staging and parent checks on original Gen and Compose workloads
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-ordered-stage-cost]
+    branches: [diagnostics/atomic-gen-batch-parent-cost]
   workflow_dispatch:
     inputs:
       comparison:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-ordered-stage-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-batch-parent-cost'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -48,19 +48,46 @@ jobs:
           cache: false
       - name: Compare the selected exact source arms
         run: python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/run.py
+      - name: Authenticate baseline and current native CLI binaries
+        if: always()
+        env:
+          EXPECTED_CANDIDATE_BINARY: ${{ needs.linux-functional.outputs.binary }}
+        run: |
+          python3 -I -B - <<'PYBIND'
+          import json, os, re
+          from pathlib import Path
+          manifest = json.loads(Path('scripts/diagnose-atomic-gen-incremental-linux-cost/binding.json').read_text())
+          out = Path('.tmp/atomic-save-linux-cost-evidence')
+          source = json.loads((out / 'source.json').read_text())
+          binaries = json.loads((out / 'binary-sha256.json').read_text())
+          expected = manifest['nativeBaselineEvidence']
+          scope = manifest['comparisonScopes']['structure-parent']
+          candidate = os.environ['EXPECTED_CANDIDATE_BINARY']
+          assert re.fullmatch(r'[a-f0-9]{64}', candidate)
+          assert source['product']['defaultCandidateTree'] == manifest['product']['defaultCandidateTree']
+          assert source['go'] == manifest['go'] == expected['go']
+          assert source['sourceArms'][scope['baseArm']]['tree'] == scope['baseTree'] == expected['tree']
+          assert binaries == {scope['baseRole']: expected['binarySHA256'], 'Gen': candidate}
+          (out / 'native-binary-binding.json').write_text(json.dumps({
+              'proof': expected, 'candidateTree': manifest['product']['defaultCandidateTree'],
+              'candidateBinarySHA256': candidate, 'bothBinariesAuthenticated': True,
+          }) + '\n')
+          PYBIND
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-ordered-stage-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-batch-parent-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-ordered-stage-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-batch-parent-cost'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      binary: ${{ steps.identity.outputs.binary }}
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -78,11 +105,30 @@ jobs:
       - name: Verify native Linux ACL identity and recovery paths
         env:
           TMPDIR: ${{ github.workspace }}/.tmp
-        run: python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/functional.py
+        run: |
+          test "$(id -u)" -ne 0
+          python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/functional.py
+      - name: Bind the native CLI binary and unprivileged runner
+        id: identity
+        run: |
+          python3 -I -B - <<'PYBIND'
+          import json, os, re
+          from pathlib import Path
+          assert os.geteuid() > 0
+          out = Path('.tmp/atomic-save-linux-cost-evidence')
+          result = json.loads((out / 'result.json').read_text())
+          binary = result['binarySHA256']
+          assert result['nativeFunctionalPassed'] and re.fullmatch(r'[a-f0-9]{64}', binary)
+          (out / 'native-runner.json').write_text(json.dumps({
+              'euid': os.geteuid(), 'uid': os.getuid(), 'egid': os.getegid(), 'binarySHA256': binary,
+          }) + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('binary=' + binary, file=output)
+          PYBIND
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-ordered-stage-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-batch-parent-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
