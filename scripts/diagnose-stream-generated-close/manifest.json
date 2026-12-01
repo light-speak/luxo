@@ -1,7 +1,7 @@
 {
   "base": {
-    "revision": "9041fdf9db4d9d240e0b26726978160b3105f020",
-    "tree": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
+    "revision": "5c7efde7ef118176d295be7400308acfda301b2f",
+    "tree": "29c906440528d5914e9b93a0406bac406fbee390",
     "compileProfileSHA256": "a8aa6a1a2c5e955d0dc2d7369380dd9863719ceb6c77d2a561441bd4ec7a1e36",
     "lockfiles": {
       "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
@@ -9,11 +9,12 @@
     }
   },
   "candidate": {
-    "tree": "91586b295dbd56050534d66a702d6b32a4175c6d",
-    "patchSHA256": "3609aca45182c2711714b25f6cc2a2353024543db22c88417b0b4cede245921e",
-    "compressedSHA256": "66a59481da79d3a58f5fb57cf9ad6450039c16d10eaaa94f67f6cfc32b823a7e",
+    "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+    "patchSHA256": "19fa002ad619daca652254d1f14590496835138bd2c91591038dc8e2071a7c56",
+    "compressedSHA256": "2b09e8d3e929082b2fb87e8c0d9dc7a8562e5f772a79706f0c61c8560513a3ae",
     "paths": [
       "pkg/lux/api/stream_forward_test.go",
+      "pkg/lux/api/stream_lifecycle_test.go",
       "pkg/lux/api/websocket.go",
       "pkg/lux/api/websocket_subscriptions_test.go"
     ]
@@ -26,7 +27,7 @@
   },
   "cases": {
     "close": {
-      "tree": "91586b295dbd56050534d66a702d6b32a4175c6d",
+      "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
       "package": "pkg/lux/api",
       "profile": "api-non-identity",
       "cpu": "AMD EPYC 7763 64-Core Processor",
@@ -60,7 +61,8 @@
         "TestConnectionCloseWaitsForClaimedManagedRelease",
         "TestFailedSubscriptionACKWaitsForClaimedManagedRelease",
         "TestExplicitUnsubscribeWaitsForClaimedManagedRelease",
-        "TestExplicitUnsubscribeAllowsApplicationReleaseReentry"
+        "TestExplicitUnsubscribeAllowsApplicationReleaseReentry",
+        "TestStreamHubUnsubscribeRunsOwnedRelease"
       ]
     }
   },
@@ -351,6 +353,80 @@
         "qualifyingAttempt": 2,
         "carryMeasuredVerdictForward": false
       }
+    },
+    "c6On9041": {
+      "revision": "9041fdf9db4d9d240e0b26726978160b3105f020",
+      "tree": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
+      "c5Tree": "39cf58350db08180815eb3b1595dcfa141b274c5",
+      "candidateTree": "91586b295dbd56050534d66a702d6b32a4175c6d",
+      "projection": {
+        "githubPR": 210,
+        "prHead": "1eb52e865bda0af6e04ee910b6ae687aab56ff63",
+        "mergeBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
+        "mainRevision": "9041fdf9db4d9d240e0b26726978160b3105f020",
+        "mainTree": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
+        "priorC5Tree": "39cf58350db08180815eb3b1595dcfa141b274c5",
+        "candidateTree": "91586b295dbd56050534d66a702d6b32a4175c6d",
+        "candidateUnmergedPRTree": "9e6df99ca0029d6ac88e4444f3297a1fda4a9aaa",
+        "stagedPRPatchSHA256": "3609aca45182c2711714b25f6cc2a2353024543db22c88417b0b4cede245921e"
+      },
+      "event": {
+        "attempt": 1,
+        "head": "755a0d2a3508dcaf3ef5df968323c47d4570dccf",
+        "run": 46543333769
+      },
+      "summary": {
+        "artifact": 15440092202,
+        "digest": "sha256:203bb8b70d31a028ecb389b3c8ab1424f4c3f18812cb5ccd76cda656551f0853"
+      },
+      "metric": "GeneratedGatewayTCPDisconnect/Owned=24-2 B/op",
+      "nativeCPU": "AMD EPYC 7763 64-Core Processor",
+      "matchedRaw": {
+        "artifact": 15440281353,
+        "digest": "sha256:f3af498639993e11f55bffa1fe3c7f759e3616963c146631505636c184e76100"
+      },
+      "mainComparisonConfirmedMedianDeltas": [
+        43,
+        50.5
+      ],
+      "intermediateComparisonPassed": true,
+      "carryMeasuredVerdictForward": false
+    },
+    "exactCurrentCloseAllocationPhase": {
+      "event": {
+        "attempt": 2,
+        "head": "680148b2abd59c4d9ad4f9a1e11be7ce8e59e2f1",
+        "run": 46551304679
+      },
+      "source": {
+        "base": {
+          "revision": "5c7efde7ef118176d295be7400308acfda301b2f",
+          "tree": "29c906440528d5914e9b93a0406bac406fbee390"
+        },
+        "candidateTree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907"
+      },
+      "artifacts": [
+        {
+          "artifact": 15441903228,
+          "digest": "sha256:f26ce0dc39e416e71ba292ac2659839cf29026c2678d87c096e137962625659a"
+        },
+        {
+          "artifact": 15441983128,
+          "digest": "sha256:b32d7b45497a68bf1a0eb05f5f57d1db432af45a931824aca3e84d572e9b8954"
+        },
+        {
+          "artifact": 15442446793,
+          "digest": "sha256:70f160c64f22b08cb51f0911c7237db1c743f384ba3fa97259d611a326e15f34"
+        },
+        {
+          "artifact": 15441503700,
+          "digest": "sha256:ed26061ef3e210268fcef3118311f50346c75c3bf62f737b373c2d76d5826204"
+        }
+      ],
+      "authenticatedProcesses": 36,
+      "diagnosticOnly": true,
+      "finding": "The phase trace did not identify a repeatable product-owned allocation source for the strict teardown result.",
+      "carryMeasuredVerdictForward": false
     }
   },
   "diagnosticFixtures": {
@@ -359,14 +435,17 @@
   },
   "projection": {
     "githubPR": 210,
-    "prHead": "1eb52e865bda0af6e04ee910b6ae687aab56ff63",
-    "mergeBase": "6080c8b4fc2ba35fcf4e1a66f88bb0d947dde00d",
-    "mainRevision": "9041fdf9db4d9d240e0b26726978160b3105f020",
-    "mainTree": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
-    "priorC5Tree": "39cf58350db08180815eb3b1595dcfa141b274c5",
-    "candidateTree": "91586b295dbd56050534d66a702d6b32a4175c6d",
-    "candidateUnmergedPRTree": "9e6df99ca0029d6ac88e4444f3297a1fda4a9aaa",
-    "stagedPRPatchSHA256": "3609aca45182c2711714b25f6cc2a2353024543db22c88417b0b4cede245921e"
+    "mainRevision": "5c7efde7ef118176d295be7400308acfda301b2f",
+    "mainTree": "29c906440528d5914e9b93a0406bac406fbee390",
+    "priorC5Tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
+    "candidateTree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+    "fullProductPatchSHA256": "cbf063516d9062c37dee1cc6f5a74192e3724c3599f31ddac9a8ca848c1343e5",
+    "candidateTreeBeforeCoverage": "754cc3ae56be92439393b2268c26d0ce238e7f9e",
+    "coverageTestOnly": {
+      "path": "pkg/lux/api/stream_lifecycle_test.go",
+      "test": "TestStreamHubUnsubscribeRunsOwnedRelease",
+      "sha256": "b61d3556cbda8f150a08a6f63d5bcf670b8a1cdcd7f3d12b02a0fcd750b725d8"
+    }
   },
   "generatedProxy": {
     "source": "pkg/codegen/entry.go",
@@ -523,7 +602,7 @@
       "roles": {
         "base": {
           "product": "A",
-          "tree": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
+          "tree": "29c906440528d5914e9b93a0406bac406fbee390",
           "gatewayFixtureSHA256": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
           "generatedProxy": {
             "sourceBlob": "5d8c15ef15ebfe1bb0193eca66ff2ece11c4057d",
@@ -532,7 +611,7 @@
         },
         "candidate": {
           "product": "C6",
-          "tree": "91586b295dbd56050534d66a702d6b32a4175c6d",
+          "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
           "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
           "generatedProxy": {
             "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -551,7 +630,7 @@
       "roles": {
         "base": {
           "product": "C5",
-          "tree": "39cf58350db08180815eb3b1595dcfa141b274c5",
+          "tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
           "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
           "generatedProxy": {
             "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -560,7 +639,7 @@
         },
         "candidate": {
           "product": "C6",
-          "tree": "91586b295dbd56050534d66a702d6b32a4175c6d",
+          "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
           "gatewayFixtureSHA256": "a5259b25c63333bd42b367acf20a8d0859348bac17da020ffc12de79bd9a681d",
           "generatedProxy": {
             "sourceBlob": "3aeb433beece086e5e0a635b06a35cadd835b818",
@@ -591,7 +670,7 @@
   },
   "managedCloseDependency": "github.com/light-speak/luxo/internal/streamrelease\tgithub.com/light-speak/luxo\t\trelease.go",
   "candidatePrevious": {
-    "tree": "39cf58350db08180815eb3b1595dcfa141b274c5",
+    "tree": "ab9346136c211693d2fe7f5f8ba34591a4255245",
     "patchSHA256": "5674bf26f3bd49c2754b1e213c7181d1bac07cfb0a4a0acf2bce3326299da349",
     "compressedSHA256": "24ebc778dccc27ec06025445ab4010f4aaf933998d9461463b18a84f794af070",
     "paths": [

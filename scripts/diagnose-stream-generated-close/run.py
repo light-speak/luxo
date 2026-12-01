@@ -13,9 +13,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BRANCH = "stream-generated-close-witness-c5"
 WORKFLOW = f".github/workflows/diagnose-{BRANCH}.yml"
-PARENT = "0a4934dcd3ec7fcfbe6eeffa581ff7a797e4a6e2"
-MAIN = "9041fdf9db4d9d240e0b26726978160b3105f020"
-MANIFEST_SHA = "ba19740d29358b7acede1f0eb7e3b9f11b563b44f9ea0e20d3224f2429ad8a99"
+PARENT = "755a0d2a3508dcaf3ef5df968323c47d4570dccf"
+MAIN = "5c7efde7ef118176d295be7400308acfda301b2f"
+MANIFEST_SHA = "def0fa666ee2eb5ee906f0e945b82d3d9fde473c2e6805c20465df3dba360246"
 STREAM_WRAPPER = "scripts/diagnose-stream-callbacks/run.py"
 STREAM_WRAPPER_SHA = "09f0eaa62572c6b69f2119f83c5aedfed11154630501ef9f77fb793749c0276a"
 GATEWAY = "gateway_disconnect_test.go"
@@ -238,12 +238,11 @@ def controller(comparison):
                       scopeOnly=True)
         return report
 
-    modified = {WORKFLOW, *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json"))}
-    added = {str((HERE / name).relative_to(ROOT)) for name in (C5_PATCH, C6_PATCH)}
+    modified = {WORKFLOW, *(str((HERE / name).relative_to(ROOT)) for name in ("run.py", "manifest.json", C6_PATCH))}
     inherited = {STREAM_WRAPPER, *(str((HERE / name).relative_to(ROOT))
-                                  for name in (GATEWAY + ".txt", GENERATOR + ".txt", NETWORK))}
-    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{BRANCH}", MODIFIED=modified, ADDED=added,
-                  FILES=modified | added | inherited, BASE_TREE=base_tree,
+                                  for name in (GATEWAY + ".txt", GENERATOR + ".txt", NETWORK, C5_PATCH))}
+    driver.update(PARENT=PARENT, REF=f"refs/heads/diagnostics/{BRANCH}", MODIFIED=modified, ADDED=set(),
+                  FILES=modified | inherited, BASE_TREE=base_tree,
                   baseline_tree=baseline_tree, product_tree=product_tree, baseline_binding=baseline_binding,
                   materialize=materialize_gateway, compare=compare_gateways, check_build=check_timed_paths,
                   verify_group=verify_generated)

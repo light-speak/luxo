@@ -54,7 +54,7 @@ jobs:
           done
       - if: steps.route.outputs.matched == 'true'
         name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 9041fdf9db4d9d240e0b26726978160b3105f020
+        run: git fetch --depth=1 --no-tags origin 5c7efde7ef118176d295be7400308acfda301b2f
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
@@ -121,7 +121,7 @@ jobs:
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 9041fdf9db4d9d240e0b26726978160b3105f020
+        run: git fetch --depth=1 --no-tags origin 5c7efde7ef118176d295be7400308acfda301b2f
       - name: Qualify the main and C5 comparisons independently
         env:
           GH_TOKEN: ${{ github.token }}
