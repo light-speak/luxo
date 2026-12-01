@@ -15,6 +15,35 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestReplaceKeepsWindowsWriteAccessWhenExistingHandleDeniesReadSharing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "luxo.lock")
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	if file, err := os.OpenFile(path, os.O_RDWR, 0); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		if file != nil {
+			file.Close()
+		}
+		t.Fatalf("fixture read/write open = %v, want a sharing violation", err)
+	}
+	if err := Replace(path, []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "new" {
+		t.Fatalf("published file = %q, %v", data, err)
+	}
+}
+
 func TestReplacePreservesWindowsAccessDescriptor(t *testing.T) {
 	for _, name := range []string{"inherited", "protected", "managed-inheritance"} {
 		t.Run(name, func(t *testing.T) {

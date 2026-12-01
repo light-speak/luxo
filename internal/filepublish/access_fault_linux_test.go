@@ -28,12 +28,68 @@ const linuxACLFaultIdentity = "LUXO_TEST_ACL_FAULT_IDENTITY"
 // cannot be reused for any other file during coverage teardown.
 var linuxACLFaultFiles [2]*os.File
 
+const linuxACLUnsupportedParent = "LUXO_TEST_UNSUPPORTED_ACL_PARENT"
+
+func TestLinuxReplaceOnUnsupportedACL(t *testing.T) {
+	if marker := os.Getenv(linuxACLUnsupportedParent); marker != "" {
+		if marker != strconv.Itoa(os.Getppid()) {
+			t.Fatal("unexpected ACL fault test parent")
+		}
+		verifyLinuxReplaceOnUnsupportedACL(t)
+		return
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	args := linuxACLFaultChildArgs(t)
+	args[0] = "-test.run=^TestLinuxReplaceOnUnsupportedACL$"
+	child := exec.CommandContext(ctx, executable, args...)
+	child.Env = append(os.Environ(), linuxACLUnsupportedParent+"="+strconv.Itoa(os.Getpid()))
+	output, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("isolated unsupported ACL test: %v\n%s", err, output)
+	}
+}
+
+func verifyLinuxReplaceOnUnsupportedACL(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	if err := os.WriteFile(path, []byte("old"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	before := linuxTestStat(t, path)
+	runtime.LockOSThread()
+	installLinuxACLFault(t, -1, uint32(unix.SYS_FGETXATTR), unix.EOPNOTSUPP, false)
+	if err := Replace(path, []byte("old"), 0600); err != nil {
+		t.Fatalf("save identical lock: %v", err)
+	}
+	if unchanged := linuxTestStat(t, path); unchanged.Ino != before.Ino {
+		t.Fatal("saving identical contents replaced the inode")
+	}
+	if err := Replace(path, []byte("updated"), 0600); err != nil {
+		t.Fatalf("save updated lock: %v", err)
+	}
+	after := linuxTestStat(t, path)
+	if after.Ino == before.Ino || after.Uid != before.Uid || after.Gid != before.Gid || after.Mode != before.Mode {
+		t.Fatalf("replacement identity or metadata: %+v, before %+v", after, before)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "updated" {
+		t.Fatalf("replacement contents = %q, %v", got, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("left staged files: %v, %v", entries, err)
+	}
+}
+
 func TestLinuxACLReadFaults(t *testing.T) {
 	if mode := os.Getenv(linuxACLFaultMode); mode != "" {
 		runLinuxACLFaultChild(t, mode)
 		return
 	}
-	for _, mode := range []string{"retry-budget", "fetch-error", "verification-read", "save-stat", "save-acl"} {
+	for _, mode := range []string{"retry-budget", "fetch-error", "unsupported-fetch", "verification-read", "save-stat", "save-acl"} {
 		t.Run(mode, func(t *testing.T) { runLinuxACLFaultProcess(t, mode) })
 	}
 }
@@ -101,20 +157,7 @@ func runLinuxACLFaultChild(t *testing.T, mode string) {
 	if err != nil || parent != os.Getppid() || parent == os.Getpid() {
 		t.Fatal("ACL fault filter is restricted to the explicitly spawned child")
 	}
-	fault, fetchOnly := unix.EIO, true
-	number := uint32(unix.SYS_FGETXATTR)
-	switch mode {
-	case "retry-budget":
-		fault = unix.ERANGE
-	case "fetch-error":
-	case "verification-read", "save-acl":
-		fetchOnly = false
-	case "save-stat":
-		fetchOnly = false
-		number = uint32(unix.SYS_FSTAT)
-	default:
-		t.Fatal("unknown ACL fault case")
-	}
+	fault, fetchOnly, number := linuxACLFaultParameters(t, mode)
 	// Do not unlock: this thread and its filter must never return to other work.
 	runtime.LockOSThread()
 	target, witness, before := linuxACLFaultDescriptors(t)
@@ -133,9 +176,10 @@ func runLinuxACLFaultChild(t *testing.T, mode string) {
 		err = before.restore(target)
 	} else {
 		var acl []byte
-		acl, err = readLinuxACL(int(target.Fd()))
-		if acl != nil {
-			t.Fatalf("failed fetch returned ACL bytes: %x", acl)
+		var unsupported bool
+		acl, unsupported, err = readLinuxACL(int(target.Fd()))
+		if acl != nil || unsupported {
+			t.Fatalf("failed fetch returned ACL bytes or lost the supported state: %x, %v", acl, unsupported)
 		}
 	}
 	if !errors.Is(err, fault) {
@@ -152,6 +196,27 @@ func runLinuxACLFaultChild(t *testing.T, mode string) {
 		t.Fatalf("unfiltered duplicate descriptor changed metadata: %+v, %v", got, err)
 	}
 	t.Logf("verified ACL syscall fault %s", mode)
+}
+
+func linuxACLFaultParameters(t *testing.T, mode string) (unix.Errno, bool, uint32) {
+	t.Helper()
+	fault, fetchOnly := unix.EIO, true
+	number := uint32(unix.SYS_FGETXATTR)
+	switch mode {
+	case "retry-budget":
+		fault = unix.ERANGE
+	case "fetch-error":
+	case "unsupported-fetch":
+		fault = unix.EOPNOTSUPP
+	case "verification-read", "save-acl":
+		fetchOnly = false
+	case "save-stat":
+		fetchOnly = false
+		number = uint32(unix.SYS_FSTAT)
+	default:
+		t.Fatal("unknown ACL fault case")
+	}
+	return fault, fetchOnly, number
 }
 
 func checkLinuxSaveAccessFault(t *testing.T, mode string, target, witness *os.File, fault error) {
@@ -237,6 +302,9 @@ func linuxACLFaultFilter(fd int, number uint32, fault unix.Errno, fetchOnly bool
 	}
 	if !fetchOnly {
 		filter[8] = filter[12]
+	}
+	if fd < 0 {
+		filter[4] = unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JA, K: 3}
 	}
 	return filter
 }

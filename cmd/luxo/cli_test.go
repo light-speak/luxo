@@ -1390,6 +1390,30 @@ func TestEntryCleanupPreservesUnownedFiles(t *testing.T) {
 	}
 }
 
+func TestGenLeavesIdenticalLockInPlace(t *testing.T) {
+	prepareCoverageGeneration(t)
+	generate := func() os.FileInfo {
+		t.Helper()
+		if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat("luxo.lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	first := generate()
+	second := generate()
+	if !os.SameFile(first, second) || !first.ModTime().Equal(second.ModTime()) {
+		t.Fatal("unchanged generation replaced the lock")
+	}
+	writeCoverageFile(t, "origin/user/additional.luxo", "model Added @noTime { id: Int @id label: String }")
+	if third := generate(); os.SameFile(second, third) {
+		t.Fatal("schema change did not publish a new lock")
+	}
+}
+
 func TestGenKeepsSystemAndBusinessEntriesDistinct(t *testing.T) {
 	writeGlobalGenerationProject(t, map[string]string{
 		"app":     "api appValue(): Int { return 1 }",

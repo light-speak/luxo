@@ -19,10 +19,11 @@ const (
 var emptyLinuxACLValue byte
 
 type linuxAccess struct {
-	mode uint32
-	uid  uint32
-	gid  uint32
-	acl  []byte
+	mode           uint32
+	uid            uint32
+	gid            uint32
+	aclUnsupported bool
+	acl            []byte
 }
 
 func openForSave(root *os.Root, name string, expected os.FileInfo) (*os.File, os.FileInfo, error) {
@@ -46,8 +47,30 @@ func stageExisting(root *os.Root, name string, data []byte, previous *os.File, e
 func captureLinuxSaveAccess(root *os.Root, name string, file *os.File, expected os.FileInfo) (linuxAccess, error) {
 	defer runtime.KeepAlive(file)
 	fd := int(file.Fd())
+	info, err := statLinuxSaveTarget(root, name, file, fd, expected)
+	if err != nil {
+		return linuxAccess{}, err
+	}
+	access, err := linuxAccessFromStat(fd, uint32(info.Mode), info.Uid, info.Gid)
+	if err != nil {
+		return linuxAccess{}, &os.PathError{Op: "read access metadata", Path: file.Name(), Err: err}
+	}
+	return access, nil
+}
+
+func observeComparisonFile(root *os.Root, name string, file *os.File, expected os.FileInfo) (os.FileInfo, bool, error) {
+	defer runtime.KeepAlive(file)
+	info, err := statLinuxSaveTarget(root, name, file, int(file.Fd()), expected)
+	if err != nil {
+		return nil, false, err
+	}
+	observed := expected.Sys().(*syscall.Stat_t)
+	return expected, info.Size == observed.Size && info.Mtim == observed.Mtim, nil
+}
+
+func statLinuxSaveTarget(root *os.Root, name string, file *os.File, fd int, expected os.FileInfo) (syscall.Stat_t, error) {
 	if fd < 0 {
-		return linuxAccess{}, &os.PathError{Op: "stat", Path: file.Name(), Err: os.ErrClosed}
+		return syscall.Stat_t{}, &os.PathError{Op: "stat", Path: file.Name(), Err: os.ErrClosed}
 	}
 	var info syscall.Stat_t
 	var err error = syscall.EINTR
@@ -55,17 +78,13 @@ func captureLinuxSaveAccess(root *os.Root, name string, file *os.File, expected 
 		err = syscall.Fstat(fd, &info)
 	}
 	if err != nil {
-		return linuxAccess{}, &os.PathError{Op: "stat", Path: file.Name(), Err: err}
+		return syscall.Stat_t{}, &os.PathError{Op: "stat", Path: file.Name(), Err: err}
 	}
 	observed, ok := expected.Sys().(*syscall.Stat_t)
 	if !ok || info.Mode&syscall.S_IFMT != syscall.S_IFREG || info.Dev != observed.Dev || info.Ino != observed.Ino {
-		return linuxAccess{}, changedTarget(root, name)
+		return syscall.Stat_t{}, changedTarget(root, name)
 	}
-	acl, err := readLinuxACL(fd)
-	if err != nil {
-		return linuxAccess{}, &os.PathError{Op: "read access metadata", Path: file.Name(), Err: err}
-	}
-	return linuxAccess{mode: uint32(info.Mode & 0777), uid: info.Uid, gid: info.Gid, acl: acl}, nil
+	return info, nil
 }
 
 func captureAccess(file *os.File) (stageAccess, error) {
@@ -85,21 +104,28 @@ func readLinuxAccess(fd int) (linuxAccess, error) {
 	if info.Mode&unix.S_IFMT != unix.S_IFREG {
 		return linuxAccess{}, errors.New("access metadata source must be a regular file")
 	}
-	acl, err := readLinuxACL(fd)
+	return linuxAccessFromStat(fd, uint32(info.Mode), info.Uid, info.Gid)
+}
+
+func linuxAccessFromStat(fd int, mode, uid, gid uint32) (linuxAccess, error) {
+	acl, unsupported, err := readLinuxACL(fd)
 	if err != nil {
 		return linuxAccess{}, err
 	}
-	return linuxAccess{mode: info.Mode & 0777, uid: info.Uid, gid: info.Gid, acl: acl}, nil
+	return linuxAccess{mode: mode & 0777, uid: uid, gid: gid, aclUnsupported: unsupported, acl: acl}, nil
 }
 
-func readLinuxACL(fd int) ([]byte, error) {
-	for range 3 {
+func readLinuxACL(fd int) ([]byte, bool, error) {
+	for attempt := range 3 {
 		size, err := linuxACLDataCall(unix.SYS_FGETXATTR, fd, nil)
 		if errors.Is(err, unix.ENODATA) {
-			return nil, nil
+			return nil, false, nil
+		}
+		if attempt == 0 && errors.Is(err, unix.EOPNOTSUPP) {
+			return nil, true, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		acl := make([]byte, size)
 		size, err = linuxACLDataCall(unix.SYS_FGETXATTR, fd, acl)
@@ -107,11 +133,11 @@ func readLinuxACL(fd int) ([]byte, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return acl[:size], nil
+		return acl[:size], false, nil
 	}
-	return nil, unix.ERANGE
+	return nil, false, unix.ERANGE
 }
 
 // The fixed attribute name already ends in NUL. The get and set calls use
@@ -152,6 +178,11 @@ func (access linuxAccess) restoreAndVerify(fd int) error {
 	if err := unix.Fstat(fd, &info); err != nil {
 		return err
 	}
+	if access.aclUnsupported {
+		if err := verifyLinuxACLUnsupported(fd); err != nil {
+			return err
+		}
+	}
 	if info.Uid != access.uid || info.Gid != access.gid {
 		if err := unix.Fchown(fd, int(access.uid), int(access.gid)); err != nil {
 			return err
@@ -164,13 +195,17 @@ func (access linuxAccess) restoreAndVerify(fd int) error {
 	if err != nil {
 		return err
 	}
-	if got.mode != access.mode || got.uid != access.uid || got.gid != access.gid || !bytes.Equal(got.acl, access.acl) {
+	if got.mode != access.mode || got.uid != access.uid || got.gid != access.gid ||
+		got.aclUnsupported != access.aclUnsupported || !bytes.Equal(got.acl, access.acl) {
 		return errors.New("staged file access metadata differs from the original")
 	}
 	return nil
 }
 
 func (access linuxAccess) restorePermissions(fd int) error {
+	if access.aclUnsupported {
+		return unix.Fchmod(fd, access.mode)
+	}
 	if len(access.acl) != 0 {
 		// Setting a POSIX access ACL updates the associated mode bits together.
 		_, err := linuxACLDataCall(unix.SYS_FSETXATTR, fd, access.acl)
@@ -182,4 +217,18 @@ func (access linuxAccess) restorePermissions(fd int) error {
 		return err
 	}
 	return unix.Fchmod(fd, access.mode)
+}
+
+// Confirm capabilities before changing mode on a stage that might have
+// inherited an ACL. An empty ACL on a supporting filesystem is different.
+func verifyLinuxACLUnsupported(fd int) error {
+	_, err := linuxACLDataCall(unix.SYS_FGETXATTR, fd, nil)
+	switch {
+	case errors.Is(err, unix.EOPNOTSUPP):
+		return nil
+	case err == nil, errors.Is(err, unix.ENODATA):
+		return errors.New("staged file supports access ACLs but the original does not")
+	default:
+		return err
+	}
 }

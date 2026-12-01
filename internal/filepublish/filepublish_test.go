@@ -1,6 +1,7 @@
 package filepublish
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,124 @@ import (
 	"syscall"
 	"testing"
 )
+
+func TestReplaceLeavesMultiblockContentsInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "luxo.lock")
+	data := bytes.Repeat([]byte("lock"), 9000)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("identical content changed the file identity: %v", err)
+	}
+}
+
+func TestCompareOpenedContentsRejectsChangedNamesAndHandles(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	data := []byte("lock")
+	for _, name := range []string{"original", "different"} {
+		if err := root.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := root.Lstat("original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		name, opened, destination string
+		failure                   error
+	}{
+		{"missing name", "original", "missing", os.ErrNotExist},
+		{"replaced name", "original", "different", nil},
+		{"different handle", "different", "original", nil},
+		{"closed handle", "original", "original", os.ErrClosed},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			file, err := root.Open(sample.opened)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if sample.failure == os.ErrClosed {
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, same, err := compareOpenedContents(root, sample.destination, file, before, data)
+			if same || err == nil || (sample.failure != nil && !errors.Is(err, sample.failure)) {
+				t.Fatalf("stale comparison = %v, %v", same, err)
+			}
+			if sample.failure == nil {
+				var pathErr *os.PathError
+				if !errors.As(err, &pathErr) || pathErr.Op != "publish" {
+					t.Fatalf("stale identity did not return a publication error: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestFileContentsEqualReportsShortAndFailedReads(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same, err := fileContentsEqual(file, []byte("longer")); same || err != nil {
+		t.Errorf("short read = %v, %v", same, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := fileContentsEqual(file, []byte("longer")); same || !errors.Is(err, os.ErrClosed) {
+		t.Errorf("closed read = %v, %v", same, err)
+	}
+}
+
+func TestCompareOpenedContentsRejectsAGrownPrefix(t *testing.T) {
+	for _, sample := range []struct{ name, original string }{{"empty", ""}, {"prefix", "lock"}} {
+		t.Run(sample.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if err := root.WriteFile("lock", []byte(sample.original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := root.Lstat("lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := root.WriteFile("lock", []byte(sample.original+"more"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			after, err := root.Lstat("lock")
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("fixture must grow the same file: %v", err)
+			}
+			file, err := root.Open("lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if _, same, err := compareOpenedContents(root, "lock", file, before, []byte(sample.original)); same || err != nil {
+				t.Fatalf("grew the same file but comparison = %v, %v", same, err)
+			}
+		})
+	}
+}
 
 func TestLinkNewPreservesPublishedFileOnCollision(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
@@ -107,7 +226,7 @@ func TestStageReportsMissingDirectory(t *testing.T) {
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openTarget(root, "lock"); !errors.Is(err, os.ErrClosed) {
+	if _, _, _, err := openTarget(root, "lock", nil); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("target lookup on closed root = %v, want closed-file error", err)
 	}
 }
@@ -316,7 +435,7 @@ func TestReplaceExistingRejectsChangedDestination(t *testing.T) {
 				wantPath = &os.PathError{Op: "publish", Path: filepath.Join(root.Name(), "lock")}
 				wantEntries++
 			}
-			previous, info, err := openTarget(root, "original")
+			previous, info, _, err := openTarget(root, "original", nil)
 			if err != nil || previous == nil {
 				t.Fatalf("open earlier destination = %v, %v", previous, err)
 			}

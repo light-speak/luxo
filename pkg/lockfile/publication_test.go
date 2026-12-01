@@ -45,6 +45,57 @@ func TestSavePublishesNewAndReplacementLocks(t *testing.T) {
 	assertOnlyLockDirectoryEntry(t, dir)
 }
 
+func TestSaveLeavesAnIdenticalLockInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "luxo.lock")
+	lock := New()
+	if err := lock.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("saving identical contents replaced the lock")
+	}
+	assertOnlyLockDirectoryEntry(t, filepath.Dir(path))
+}
+
+func TestSavePreservesWritableLockWithoutReadAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "luxo.lock")
+	lock := New()
+	if err := lock.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0200); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(path, 0600); err != nil {
+			t.Error(err)
+		}
+	})
+	if file, err := os.Open(path); err == nil {
+		file.Close()
+		t.Skip("filesystem permits reading a write-only file")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if err := lock.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0200 {
+		t.Fatalf("publication changed the write-only permission: %v, %v", info, err)
+	}
+}
+
 func TestSavePreservesSymbolicLinks(t *testing.T) {
 	for _, kind := range []string{"existing", "dangling", "absolute"} {
 		t.Run(kind, func(t *testing.T) {

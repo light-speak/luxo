@@ -57,7 +57,7 @@ func TestDarwinReplaceExistingRejectsChangedPathAndCleansStage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := openDarwinTestRoot(t)
 			writeDarwinAccessFixture(t, filepath.Join(root.Name(), "lock"))
-			previous, info, err := openTarget(root, "lock")
+			previous, info, _, err := openTarget(root, "lock", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +92,7 @@ func TestDarwinReplaceExistingRejectsChangedPathAndCleansStage(t *testing.T) {
 func TestDarwinReplaceExistingClosesSourceAfterStageFailure(t *testing.T) {
 	root := openDarwinTestRoot(t)
 	writeDarwinAccessFixture(t, filepath.Join(root.Name(), "lock"))
-	previous, info, err := openTarget(root, "lock")
+	previous, info, _, err := openTarget(root, "lock", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
