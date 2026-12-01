@@ -16,7 +16,7 @@ import shutil
 import subprocess
 
 NAME = "federation-end-marker-after84"
-BRANCH = "refs/heads/diagnostics/federation-column-error-check"
+BRANCH = "refs/heads/diagnostics/federation-parser-placement"
 REPO = "light-speak/luxo"
 REPO_ID = 1199679598
 DRIVER = Path(__file__).resolve().parent
@@ -33,6 +33,7 @@ STRICT = ("AF", "AG", "FG")
 REQUIRED = ("AG", "FG")
 TARGET = "BenchmarkMergeDestination/columnar=true/rows=1/direct=true-2"
 ROW_TARGET = "BenchmarkMergeDestination/columnar=false/rows=1/direct=true-2"
+COLUMNAR_128_TARGET = "BenchmarkMergeDestination/columnar=true/rows=128/direct=true-2"
 ROW_SYMBOL = "github.com/light-speak/luxo/pkg/lux/luvia.AppendMerged"
 ROW_CALLER = "github.com/light-speak/luxo/pkg/lux/luvia.benchmarkMergeDestination.func1"
 PAIRED_STOCK = "^BenchmarkPrimaryKeys$/.*/.*/^baseline=false$"
@@ -336,6 +337,7 @@ def read_native(archive, row):
     return {"strictGates": gates, "sameBinaryControls": controls,
             "targetedStockMerge": targeted_stock_merge(read),
             "targetedRowMerge": targeted_stock_merge(read, ROW_TARGET),
+            "targetedColumnar128Direct": targeted_stock_merge(read, COLUMNAR_128_TARGET),
             "rowLayout": layout,
             "targetedPage": {name: targeted_stock_merge(read, name) for name in sorted(PRIMARY)
                              if name.startswith("BenchmarkFederationMarkerWidth/page/")},

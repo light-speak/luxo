@@ -2,12 +2,12 @@
   "main": "4a34073c82bb71356187556a7830570c8da20a0a",
   "arms": {
     "A": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
-    "F": "4e1e3088bca28003f715d531db40dbba0561d6b2",
-    "G": "2ccd41b318e6a30512c56ac20257f0343b72134b"
+    "F": "2ccd41b318e6a30512c56ac20257f0343b72134b",
+    "G": "e98177f8db7ccc73eeaed33ae9e9595f908fb878"
   },
   "patches": {
     "F": {
-      "sha256": "0a0bd2d7638c1916aabff49c450456f9d10494fc5b4b106ce241aa58ed369e96",
+      "sha256": "67a66add4dd0dcd27c7591bfca97aeed1d84a37ebf90be29f5de990c159ace80",
       "files": [
         "pkg/codegen/gateway_proxy.go",
         "pkg/lux/codec/columnar.go",
@@ -21,10 +21,10 @@
       ]
     },
     "G": {
-      "sha256": "64f6c62274be10a3144e3d799cfca60fea23c2ada0010f92c1cdd5493f8ca2b9",
+      "sha256": "2c3c8dbc9625c5207807c101940c12d7521237b0ef6e6ae81afa81c4d093eb51",
       "files": [
         "pkg/lux/luvia/merger.go",
-        "pkg/lux/luvia/primary_keys_test.go"
+        "pkg/lux/luvia/response_skip.go"
       ]
     }
   },
@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "55eaf4895514fe2ddec44c2554bf7c33c6565ad8",
-  "diagnosticParentTree": "0097d1e7d06f007a1794a6199762ce2686189712",
+  "diagnosticParent": "205385f95cff0b82190386b72702629cbb27c283",
+  "diagnosticParentTree": "349766daf11384d1acd81c234d1789fde707808b",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -261,8 +261,8 @@
   },
   "armRoles": {
     "A": "current main",
-    "F": "G, the previously qualified F5 single-extension tree",
-    "G": "H, G plus column extractor cleanup"
+    "F": "H column error check",
+    "G": "placement after H"
   },
   "priorF2NativeFailure": {
     "event": {
@@ -868,5 +868,148 @@
       "+4.51%",
       "+6.79%"
     ]
+  },
+  "sourceContinuity": {
+    "trees": {
+      "A": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+      "G": "4e1e3088bca28003f715d531db40dbba0561d6b2",
+      "H": "2ccd41b318e6a30512c56ac20257f0343b72134b",
+      "placement": "e98177f8db7ccc73eeaed33ae9e9595f908fb878"
+    },
+    "historicalSourcePatchSHA256": {
+      "AtoG": "0a0bd2d7638c1916aabff49c450456f9d10494fc5b4b106ce241aa58ed369e96",
+      "GtoH": "64f6c62274be10a3144e3d799cfca60fea23c2ada0010f92c1cdd5493f8ca2b9"
+    },
+    "currentMeasuredSourcePatchSHA256": {
+      "AtoH": "67a66add4dd0dcd27c7591bfca97aeed1d84a37ebf90be29f5de990c159ace80",
+      "HtoPlacement": "2c3c8dbc9625c5207807c101940c12d7521237b0ef6e6ae81afa81c4d093eb51"
+    },
+    "semanticComparisons": {
+      "AA": "main same side",
+      "FF": "H same side",
+      "GG": "placement same side",
+      "AF": "main to H historical comparator on current runners",
+      "AG": "main to placement",
+      "FG": "H to placement"
+    },
+    "unchangedOriginalScope": true
+  },
+  "previousColumnErrorCheckEvidence": {
+    "runtimeH": {
+      "fullIntel": {
+        "event": {
+          "diagnostic": "205385f95cff0b82190386b72702629cbb27c283",
+          "run": 46563124512,
+          "attempt": 1
+        },
+        "summary": {
+          "id": 15449126628,
+          "digest": "sha256:ca9e0997a003a4a173db283dd770e4d6663e259caa76513a11f2007b40843948",
+          "passed": false
+        },
+        "actualCPUs": {
+          "Intel(R) Xeon(R) 6975P-C": 4
+        }
+      },
+      "amdFull": {
+        "event": {
+          "diagnostic": "71608f86a84a1a877b7a9573053d77c2bcfe8efe",
+          "run": 46566703676,
+          "attempt": 2
+        },
+        "summary": {
+          "id": 15450631654,
+          "digest": "sha256:436090aa1f6fb819ecbb1452fa33c7a52b9460fc1433ceae81d91fe889fc4821",
+          "passed": false
+        },
+        "matchedRaw": {
+          "id": 15449249277,
+          "digest": "sha256:b73cbe752326861779dca0828531917026125f1e817a7661eda0da332c4748a5"
+        },
+        "confirmed128Direct": {
+          "AG": [
+            [
+              "BenchmarkMergeDestination/columnar=true/rows=128/direct=true-2",
+              "ns/op"
+            ]
+          ],
+          "FG": [
+            [
+              "BenchmarkMergeDestination/columnar=true/rows=128/direct=true-2",
+              "ns/op"
+            ]
+          ]
+        },
+        "confirmed128DirectMedians": {
+          "1-AG": {
+            "base": 459.4,
+            "candidate": 495.75,
+            "delta": 36.35000000000002,
+            "unroundedPercent": 7.912494558119287,
+            "maxPositivePair": 56.89999999999998,
+            "display": "+7.91%",
+            "p": "p=0.002 n=10"
+          },
+          "2-AG": {
+            "base": 459.0,
+            "candidate": 497.5,
+            "delta": 38.5,
+            "unroundedPercent": 8.38779956427016,
+            "maxPositivePair": 75.39999999999998,
+            "display": "+8.39%",
+            "p": "p=0.002 n=10"
+          },
+          "1-FG": {
+            "base": 458.75,
+            "candidate": 495.45,
+            "delta": 36.69999999999999,
+            "unroundedPercent": 8.000000000000007,
+            "maxPositivePair": 70.69999999999999,
+            "display": "+8.00%",
+            "p": "p=0.000 n=10"
+          },
+          "2-FG": {
+            "base": 459.1,
+            "candidate": 496.05,
+            "delta": 36.94999999999999,
+            "unroundedPercent": 8.048355478109336,
+            "maxPositivePair": 56.49999999999994,
+            "display": "+8.05%",
+            "p": "p=0.000 n=10"
+          }
+        }
+      },
+      "goQuality": {
+        "event": {
+          "diagnostic": "154977f7d6c2388c13027299d84ef06df17d1d96",
+          "run": 46564551852,
+          "attempt": 1
+        },
+        "artifact": {
+          "id": 15448103149,
+          "digest": "sha256:164b20177cd445bef53204d1e619c0e033952cf15f80c81a1e8c29585012212e"
+        }
+      },
+      "amdPhase": {
+        "event": {
+          "diagnostic": "b97b5a430aed98821632e49041ada4917be249b7",
+          "run": 46563139534,
+          "attempt": 1
+        },
+        "summary": {
+          "id": 15446297493,
+          "digest": "sha256:e670c6b8e708c03b971eee698fc9ca42c21d939b10f8fad830b4ab4f2c961c2e",
+          "passed": true
+        }
+      }
+    },
+    "placementCompileOnly": {
+      "stockSHA256": "68033be84023067587c4f3c428cef09b0846c028d17ff28adc1e1a264a21c9a0",
+      "gatewaySHA256": "1cef5651c711d5772e3b6f449e1c4b9e525b9f23b29dd19887980d6fc520c5d8",
+      "sixStockPaths": 6,
+      "unchangedNormalizedSampleInstructions": true,
+      "original128MergeLoopLayoutRestored": true,
+      "carryMeasuredVerdictForward": false
+    }
   }
 }

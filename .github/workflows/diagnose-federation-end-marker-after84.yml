@@ -2,7 +2,7 @@ name: Qualify Federation framing and bounded integer scans
 
 on:
   push:
-    branches: [diagnostics/federation-column-error-check]
+    branches: [diagnostics/federation-parser-placement]
     paths:
       - '.github/workflows/diagnose-federation-end-marker-after84.yml'
       - 'scripts/diagnose-federation-end-marker-after84/**'
@@ -19,7 +19,7 @@ env:
 
 jobs:
   witness:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-column-error-check'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-parser-placement'
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     strategy:
@@ -48,7 +48,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - if: steps.route.outputs.matched == 'true'
-        name: Qualify current main and the single-extension candidate against the column extractor patch
+        name: Qualify parser placement against current main and the column error check
         id: stock_pairs
         timeout-minutes: 48
         env:
@@ -98,7 +98,7 @@ jobs:
 
   qualification:
     needs: witness
-    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-column-error-check' }}
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-parser-placement' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
