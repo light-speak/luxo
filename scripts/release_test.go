@@ -93,6 +93,17 @@ func TestGoModuleReleaseTagsDocumented(t *testing.T) {
 	}
 }
 
+func TestNPMPackagesIncludeRepositoryLicense(t *testing.T) {
+	want := readQualityFile(t, "../LICENSE")
+	for _, name := range []string{"client", "react", "vite-plugin"} {
+		t.Run(name, func(t *testing.T) {
+			if got := readQualityFile(t, "../packages/"+name+"/LICENSE"); got != want {
+				t.Errorf("%s license differs from the repository license", name)
+			}
+		})
+	}
+}
+
 func TestKotlinCandidateVersionBindings(t *testing.T) {
 	version := candidateVersion(t)
 	build := readQualityFile(t, "../packages/kotlin/build.gradle.kts")
