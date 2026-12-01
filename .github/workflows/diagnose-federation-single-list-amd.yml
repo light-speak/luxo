@@ -1,0 +1,86 @@
+name: Locate Federation single-row list costs on AMD
+
+on:
+  push:
+    branches: [diagnostics/federation-single-list-amd]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+  GOAMD64: v1
+  CGO_ENABLED: '0'
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-single-list-amd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Route only the original AMD EPYC 7763 model
+        id: route
+        run: python3 -I -B scripts/diagnose-federation-single-list-amd/run.py --probe
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: 4a34073c82bb71356187556a7830570c8da20a0a
+          path: .tmp/federation-single-list-amd-source
+          persist-credentials: false
+      - if: steps.route.outputs.matched == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Pair unchanged stock and phase binaries in alternating order
+        if: steps.route.outputs.matched == 'true'
+        env:
+          GOBIN: ${{ github.workspace }}/.tmp/federation-single-list-amd-bin
+          TMPDIR: ${{ github.workspace }}/.tmp/federation-single-list-amd-tmp
+        run: |
+          set -euo pipefail
+          mkdir -p "$GOBIN" "$TMPDIR"
+          python3 -I -B scripts/diagnose-federation-single-list-amd/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: federation-single-list-amd-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/federation-single-list-amd-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/federation-single-list-amd' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Authenticate at least one complete AMD witness and retain every failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .tmp
+          python3 -I -B scripts/diagnose-federation-single-list-amd/run.py --summary
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: federation-single-list-amd-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/federation-single-list-amd-summary.json
+          if-no-files-found: error
+          retention-days: 14

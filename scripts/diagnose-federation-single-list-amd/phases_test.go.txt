@@ -1,0 +1,99 @@
+package luvia
+
+import (
+	"bytes"
+	"math"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/schema"
+)
+
+type oneRowListPhase struct {
+	primary []byte
+	model   *schema.Model
+	key     *schema.Field
+	keys    BinaryKeys
+	columns []ExtendColumnResult
+	want    []byte
+}
+
+func newOneRowListPhase(t testing.TB) oneRowListPhase {
+	t.Helper()
+	const fieldCount = 16
+	primary, model, _ := primaryKeysBenchmarkFixture(1, fieldCount, true, false)
+	r := codec.NewColumnarReader(primary)
+	if r.Count() != 1 || r.ArenaSize() != 0 || r.Err() != nil {
+		t.Fatal("stock list requires exactly one row and no arena")
+	}
+	for id := 1; id <= fieldCount; id++ {
+		if !r.NextColumn() || r.FieldID() != id {
+			t.Fatalf("stock field %d is missing or out of order", id)
+		}
+		wantValue, wantWidth := int64(42), 1
+		if id == 1 {
+			wantValue, wantWidth = math.MaxInt64, 10
+		}
+		value, width := codec.ReadSvarint(primary, r.Offset())
+		if value != wantValue || width != wantWidth {
+			t.Fatalf("stock field %d = %d in %d bytes, want %d in %d bytes", id, value, width, wantValue, wantWidth)
+		}
+		r.SkipColumnInt()
+	}
+	if r.Offset() != len(primary)-1 || r.NextColumn() || r.Err() != nil || r.Offset() != len(primary) {
+		t.Fatal("stock list must end with exactly one byte of column terminator")
+	}
+	key := model.PrimaryKeyField()
+	keys, ok := ExtractPrimaryKeyColumn(primary, key, model)
+	if !ok || keys.Len() != 1 || keys.fieldStart != 2 || keys.fieldEnd != 13 ||
+		!bytes.Equal(keys.values, primary[3:13]) {
+		t.Fatal("stock extractor did not return the exact primary key")
+	}
+	blob := codec.AppendBytes(nil, []byte{0, 1, 2, 0})
+	columns := []ExtendColumnResult{{FieldID: 17, Blobs: [][]byte{blob}}}
+	want := append(bytes.Clone(primary[:keys.fieldStart]), primary[keys.fieldEnd:len(primary)-1]...)
+	want = append(want, 17)
+	want = append(want, blob...)
+	want = append(want, 0)
+	if got := AppendMergedSelected(make([]byte, 0, len(want)), primary, columns, keys, false); !bytes.Equal(got, want) {
+		t.Fatal("stock merge does not copy the exact expected wire bytes")
+	}
+	return oneRowListPhase{primary, model, key, keys, columns, want}
+}
+
+func TestFederationOneRowListPhaseFixture(t *testing.T) {
+	f := newOneRowListPhase(t)
+	for _, bad := range [][]byte{f.primary[:len(f.primary)-1], append(bytes.Clone(f.primary), 1)} {
+		if _, ok := ExtractPrimaryKeyColumn(bad, f.key, f.model); ok {
+			t.Fatal("extractor accepted an absent terminator or a byte after the terminator")
+		}
+	}
+}
+
+func BenchmarkFederationOneRowListPhases(b *testing.B) {
+	f := newOneRowListPhase(b)
+
+	b.Run("extract", func(b *testing.B) {
+		var found BinaryKeys
+		var ok bool
+		b.ReportAllocs()
+		for b.Loop() {
+			found, ok = ExtractPrimaryKeyColumn(f.primary, f.key, f.model)
+		}
+		if !ok || found.Len() != 1 || found.fieldStart != f.keys.fieldStart ||
+			found.fieldEnd != f.keys.fieldEnd || !bytes.Equal(found.values, f.keys.values) {
+			b.Fatal("timed extraction changed the validated key")
+		}
+	})
+
+	b.Run("merge", func(b *testing.B) {
+		dst := make([]byte, 0, len(f.want))
+		b.ReportAllocs()
+		for b.Loop() {
+			mergedDestinationSink = AppendMergedSelected(dst, f.primary, f.columns, f.keys, false)
+		}
+		if !bytes.Equal(mergedDestinationSink, f.want) {
+			b.Fatal("timed merge changed the canonical column bytes")
+		}
+	})
+}

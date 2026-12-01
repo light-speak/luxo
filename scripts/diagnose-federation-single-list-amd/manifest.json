@@ -1,0 +1,97 @@
+{
+  "main": "4a34073c82bb71356187556a7830570c8da20a0a",
+  "carrierParent": "55eaf4895514fe2ddec44c2554bf7c33c6565ad8",
+  "carrierParentTree": "0097d1e7d06f007a1794a6199762ce2686189712",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "arms": {
+    "A": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+    "F": "eb9bdb6c09c7a8a9dcdf38cc2211b2c1096b5a6d",
+    "G": "46fdf8cf696d27228739c6d8c732d0c0443dc1fd"
+  },
+  "armRoles": {
+    "A": "main",
+    "F": "F2",
+    "G": "F5"
+  },
+  "patches": {
+    "F": {
+      "file": "F2.patch.gz",
+      "parentFile": false,
+      "sha256": "b4866982b678d6078f457618cbb55a82a2447e3dc980632d47527e4bdd81755f",
+      "paths": [
+        "pkg/codegen/gateway_proxy.go",
+        "pkg/lux/luvia/merger.go",
+        "pkg/lux/luvia/merger_test.go",
+        "pkg/lux/luvia/primary_keys_fuzz_test.go",
+        "pkg/lux/luvia/primary_keys_test.go",
+        "pkg/lux/luvia/response_skip.go",
+        "tests/sdk-interop/gateway_failure.go.txt"
+      ]
+    },
+    "G": {
+      "file": "F.patch.gz",
+      "parentFile": true,
+      "sha256": "ad097ff0bb8b056598d0fe47ce7545ab74cbdc22a911c8cf2fa8e05766458fcd",
+      "paths": [
+        "pkg/codegen/gateway_proxy.go",
+        "pkg/lux/codec/columnar.go",
+        "pkg/lux/codec/columnar_skip_test.go",
+        "pkg/lux/luvia/merger.go",
+        "pkg/lux/luvia/merger_test.go",
+        "pkg/lux/luvia/primary_keys_fuzz_test.go",
+        "pkg/lux/luvia/primary_keys_test.go",
+        "pkg/lux/luvia/response_skip.go",
+        "tests/sdk-interop/gateway_failure.go.txt"
+      ]
+    }
+  },
+  "fixtures": {
+    "anchor": "c6a635e3a79f0a4941ce577b2b964a5c2a9e83a2b845170eb18a6d9727dce22a",
+    "phases": "d312eaaae7c26bedd926e02773ca312f0f49e5d7eb4e5f32096d9bfe6e408e88"
+  },
+  "pinnedParentFiles": {
+    "run.py": "1713758ef734b7f0eb9c04801552367d9685638f489fdd028394c734ae9c8ff8",
+    "manifest.json": "bb67d0470c338f864e7865ac4c077cbccd044b0f69763454388196cf6286ec48",
+    "F.patch.gz": "b64e9539b3ba2ceb3793c3618b2ef2365fa75ee0935376687a24422b493a9107",
+    "wide_marker_bench_test.go.txt": "c6a635e3a79f0a4941ce577b2b964a5c2a9e83a2b845170eb18a6d9727dce22a"
+  },
+  "inputBlobs": {
+    "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+    "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
+    "pkg/lux/luvia/primary_keys_bench_test.go": "b5a7d51dd6281e2083c3d4508ac7b2668a420de7",
+    "scripts/benchgate": "58dd2b533ff1dc042016748ce9565a1603943239"
+  },
+  "scope": "Single-row list extraction and merge, with the unchanged combined anchor in its own binary.",
+  "formalProtocol": {
+    "go": "1.27.4",
+    "benchtime": "200ms",
+    "groups": 2,
+    "pairsPerGroup": 10,
+    "alpha": 0.01,
+    "timeThresholdPercent": 5,
+    "allocationThresholdPercent": 0,
+    "singleScopeDiagnosticOnly": true
+  },
+  "priorOfficialResult": {
+    "event": {
+      "diagnostic": "55eaf4895514fe2ddec44c2554bf7c33c6565ad8",
+      "run": 46554052392,
+      "attempt": 1
+    },
+    "summary": {
+      "id": 15443519244,
+      "digest": "sha256:12901199263d9050f27a12ff5bf6442041f2b07ebb0f525f9484a9998f4ef2c3"
+    },
+    "amdArtifact": 15443807977,
+    "leaf": "FederationMarkerWidth/list/rows=1/include-key=false/width=1-2",
+    "aToF5PositivePercent": [
+      "+4.57%",
+      "+4.39%"
+    ],
+    "aToSingleExtensionPositivePercent": [
+      "+4.51%",
+      "+6.79%"
+    ],
+    "carryMeasuredVerdictForward": false
+  }
+}
