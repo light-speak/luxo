@@ -2,13 +2,13 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-batch-parent-windows",
-    "parent": "8271c26c705b847b331cc7d0cad3a47e828c3f41"
+    "parent": "9a8b73f7c828fd39884840a66a0d2d7fe1caf5bf"
   },
   "product": {
     "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "defaultCandidateTree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
-    "patchSHA256": "b4f64631bdefb864319075c7824819befd25fd6f00fb80ae716d185261b0b827",
+    "defaultCandidateTree": "b9ec38ebb4076b68b66f828d7d57bcef7c42186e",
+    "patchSHA256": "634a3446330cbaee3f0670a0f78b2d3e4a4db95efaea673067899d8e89e4e596",
     "changedPaths": [
       "cmd/luxo/cli_test.go",
       "cmd/luxo/deploy.go",
@@ -57,21 +57,22 @@
       "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
       "pkg/lux/pg/go.mod": "45924f93c47a392fcd91c00712fa05c4e81b2869",
       "pkg/lux/pg/go.sum": "5cc7a02cd4b401e6371f630851cfd24afe28fc51",
-      "cmd/luxo/gen_publish.go": "37aca1aace4b8ebdf4b7ef723a01e9209d815836",
+      "cmd/luxo/gen_publish.go": "0f28171386bedbf4d6dc08ca075c5cffd187f710",
       "cmd/luxo/gen_stage_identity_other.go": "2f33514fd6b40f10eaa73bff5a6e43751658c6d1",
       "cmd/luxo/gen_stage_identity_test.go": "1a52f950035220d8aba4e1efe8f79ba77c0dccd9",
       "cmd/luxo/gen_publish_test.go": "90f120d570efea2f1e1b0a8b1e2d77aeb46057e9",
       "internal/filepublish/filepublish.go": "f344efec7881071b3a695f7dd3cb59e93501ba21",
       "internal/filepublish/save_source_other.go": "583b05a24e95d43dd1d793e6d68f9782c0bdfe32",
       "internal/filepublish/access_windows.go": "9392494b6464cdf2c3176a9d0f7531c5c40f5538",
-      "internal/filepublish/filepublish_test.go": "ba6e153007af223707d742cdda01bc2a540b448d",
-      "cmd/luxo/gen_parent_observation_other.go": "d31cf7e5b8b0c9fa75a1f70780c67da333e301a3"
+      "internal/filepublish/filepublish_test.go": "a87a7fc86bc104ae9c9a05ef215d77c8f80a3765",
+      "cmd/luxo/gen_parent_observation_other.go": "d31cf7e5b8b0c9fa75a1f70780c67da333e301a3",
+      "cmd/luxo/gen_parent_observation_test.go": "37e366b7ad8c50783d6e55e72e5398b956bd569d"
     }
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "inputsSHA256": {
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
-    "windows-stage-identity.patch.gz": "b3336616a2b226ea59c2b2936a0ec18e8788a7ed4eec8b7c516cac07dec45d52",
+    "windows-stage-identity.patch.gz": "b8d6202388edc57fb7aeb1e5cc13635e7273eb7d7bc60a756b999926fb7d940c",
     "windows-stage-identity_test.go.txt": "3105fb7f2009219f0e9431aeb77ec5a9d77a07215e59e97cfc74367c515d6b11",
     "windows-functional.py": "be3ae8f40ee5e4a9702ebcad98c7263110d2ea985b81509b083e2c30bbc79f61"
   },
@@ -178,12 +179,17 @@
       "TestWindowsAccessNormalizerPreservesNullDACL",
       "TestWindowsVerifyPropagatesAbsoluteComparisonError",
       "TestWindowsNativeOpaqueCallbackAccessDescriptor",
-      "TestWriteObservedReplacementStageKeepsOriginalAndReturnsOwnedFile"
+      "TestWriteObservedReplacementStageKeepsOriginalAndReturnsOwnedFile",
+      "TestWriteObservedReplacementStageKeepsOpenErrors",
+      "TestWriteObservedReplacementStageKeepsOpenErrors/missing",
+      "TestWriteObservedReplacementStageKeepsOpenErrors/directory",
+      "TestWriteObservedReplacementStageKeepsOpenErrors/closed-root"
     ],
     "stagePathTests": [
       "TestStagePathMatchesJoinedName",
       "TestStagePathAvoidsIntermediateNameAllocation",
-      "TestWriteObservedReplacementStageKeepsOriginalAndReturnsOwnedFile"
+      "TestWriteObservedReplacementStageKeepsOriginalAndReturnsOwnedFile",
+      "TestWriteObservedReplacementStageKeepsOpenErrors"
     ],
     "coverageFunctions": {
       "StagingName": {
@@ -200,6 +206,11 @@
         "start": 130,
         "end": 150,
         "blocks": 5
+      },
+      "WriteObservedReplacementStageOpenError": {
+        "start": 90,
+        "end": 91,
+        "blocks": 1
       }
     },
     "coverageSourceBlob": "f344efec7881071b3a695f7dd3cb59e93501ba21",
@@ -223,6 +234,10 @@
     "onlyBaselineScopeReference": true,
     "oldEightNamesAndNineAnchorsRetained": true,
     "currentFilepublishUnchangedProofRejected": true,
-    "newNativeRunRequired": true
+    "newNativeRunRequired": true,
+    "lastNativeCarrier": "9a8b73f7c828fd39884840a66a0d2d7fe1caf5bf",
+    "lastNativeRun": 46625895243,
+    "lastNativeProductTree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
+    "lastNativeIsNotNewCandidateEvidence": true
   }
 }
