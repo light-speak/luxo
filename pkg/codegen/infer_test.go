@@ -18,6 +18,25 @@ func inferModels(ms ...*ast.ModelDecl) map[string]*ast.ModelDecl {
 	return m
 }
 
+func TestGeneratedInferredManagedTimestampHandlers(t *testing.T) {
+	runGeneratedFixture(t, `
+model Item { id: Int @id }
+model ArchivedItem @noTime @soft { id: Int @id }
+api getItemByCreatedAt(value: DateTime): Item
+api listItemsByUpdatedAtNotIn
+api listItemsByCreatedAtBetweenOrIdOrderByUpdatedAtDesc(from: DateTime, until: DateTime, id: Int): [Item]
+api listArchivedItemsByDeletedAtIsNullOrderByDeletedAtDesc
+`, `package generated
+import "github.com/light-speak/luxo/pkg/lux/api"
+var _ func(*App) api.HandlerFunc = handleGetItemByCreatedAt
+var _ func(*App) api.HandlerFunc = handleListItemsByUpdatedAtNotIn
+var _ func(*App) api.HandlerFunc = handleListItemsByCreatedAtBetweenOrIdOrderByUpdatedAtDesc
+var _ func(*App) api.HandlerFunc = handleListArchivedItemsByDeletedAtIsNullOrderByDeletedAtDesc
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"Item": {"id": 1}, "ArchivedItem": {"id": 1, "deletedAt": 2},
+	}})
+}
+
 func TestInferAPIBasic(t *testing.T) {
 	models := inferModels(
 		testModel("User", nil, []*ast.FieldDecl{

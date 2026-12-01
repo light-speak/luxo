@@ -220,11 +220,6 @@ func (a *Analyzer) runTypePass(files []*ast.File) {
 		a.validateFederationExtendFields()
 		a.checkModuleVisibility()
 	}
-	for _, file := range files {
-		for _, api := range file.APIs {
-			a.validateBareAPI(api)
-		}
-	}
 }
 
 func (a *Analyzer) runBodyPass(files []*ast.File) {

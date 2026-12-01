@@ -244,7 +244,12 @@ func CheckName(name string, models map[string]*ast.ModelDecl, result *InferredAP
 		}
 		result.OrderBy, ok = lookup(model, field)
 		if !ok {
-			return NameIssue{Kind: NameUnknownField, Detail: str.LowerFirst(field)}
+			if result.Action == "list" {
+				result.OrderBy = ManagedTimestampName(model, field)
+			}
+			if result.OrderBy == "" {
+				return NameIssue{Kind: NameUnknownField, Detail: str.LowerFirst(field)}
+			}
 		}
 		result.OrderDesc = descending
 	}
@@ -425,7 +430,47 @@ func parseOneClause(s string, model *ast.ModelDecl, lookup NameFieldLookup) (Inf
 	if field, ok := lookup(model, s); ok {
 		return InferClause{Field: field, Op: "eq"}, true
 	}
+	return parseManagedTimestampClause(s, model)
+}
+
+// Declared names keep their existing interpretation, including names ending
+// in an operator. Managed columns are tried only after declaration matching.
+func parseManagedTimestampClause(spelling string, model *ast.ModelDecl) (InferClause, bool) {
+	for _, operator := range operatorSuffixesForName(spelling) {
+		if !strings.HasSuffix(spelling, operator.suffix) {
+			continue
+		}
+		switch operator.op {
+		case "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull", "isNotNull":
+			if field := ManagedTimestampName(model, spelling[:len(spelling)-len(operator.suffix)]); field != "" {
+				return InferClause{Field: field, Op: operator.op}, true
+			}
+		}
+	}
+	if field := ManagedTimestampName(model, spelling); field != "" {
+		return InferClause{Field: field, Op: "eq"}, true
+	}
 	return InferClause{}, false
+}
+
+// ManagedTimestampName resolves the implicit database columns of a model.
+// Callers check declared fields first so their name and type stay authoritative.
+func ManagedTimestampName(model *ast.ModelDecl, spelling string) string {
+	switch spelling {
+	case "createdAt", "CreatedAt":
+		if !hasDirective(model.Directives, "noTime") {
+			return "createdAt"
+		}
+	case "updatedAt", "UpdatedAt":
+		if !hasDirective(model.Directives, "noTime") {
+			return "updatedAt"
+		}
+	case "deletedAt", "DeletedAt":
+		if hasDirective(model.Directives, "soft") {
+			return "deletedAt"
+		}
+	}
+	return ""
 }
 
 // MatchNameField reads declaration fields using the inferred field spelling.
@@ -505,18 +550,6 @@ func Singularize(s string) string {
 func ParseOrderBy(s string) (string, bool) {
 	field, descending := splitOrderDirection(s)
 	return str.LowerFirst(field), descending
-}
-
-// MissingOrderField locates the final OrderBy marker when it has no field.
-func MissingOrderField(name string) int {
-	index := strings.LastIndex(name, "OrderBy")
-	if index < 0 {
-		return -1
-	}
-	if field, _ := splitOrderDirection(name[index+len("OrderBy"):]); field != "" {
-		return -1
-	}
-	return index
 }
 
 func splitOrderDirection(s string) (string, bool) {
@@ -671,12 +704,24 @@ func ParamName(clause InferClause) string {
 
 // FieldType returns a copy of the AST TypeRef for a model field.
 func FieldType(m *ast.ModelDecl, name string) *ast.TypeRef {
-	for _, f := range m.Fields {
-		if f.Name == name && f.Type != nil {
-			return &ast.TypeRef{Name: f.Type.Name}
-		}
+	if field := StorageFieldType(m, name); field != nil {
+		return &ast.TypeRef{Name: field.Name}
 	}
 	return &ast.TypeRef{Name: "String"}
+}
+
+// StorageFieldType preserves the declaration's complete type for SQL lowering.
+// Managed timestamps have scalar DateTime storage outside the wire model.
+func StorageFieldType(m *ast.ModelDecl, name string) *ast.TypeRef {
+	for _, f := range m.Fields {
+		if f.Name == name && f.Type != nil {
+			return f.Type
+		}
+	}
+	if timestamp := ManagedTimestampName(m, name); timestamp != "" {
+		return &ast.TypeRef{Name: "DateTime", Nullable: timestamp == "deletedAt"}
+	}
+	return nil
 }
 
 // InvalidSoftDeleteTimestamp checks effective fields after inheritance expansion.
@@ -715,6 +760,9 @@ func Models(files []*ast.File) map[string]*ast.ModelDecl {
 	return models
 }
 
+// Synthetic remote declarations share this read-only storage policy.
+var remoteProjectionDirectives = []*ast.Directive{{Name: "noTime"}}
+
 // IndexModelDeclarations indexes source declarations and reports whether any
 // model needs inherited fields added by Models.
 func IndexModelDeclarations(files []*ast.File, models map[string]*ast.ModelDecl) bool {
@@ -726,7 +774,11 @@ func IndexModelDeclarations(files []*ast.File, models map[string]*ast.ModelDecl)
 		}
 		for _, extension := range file.Extends {
 			if models[extension.Name] == nil {
-				models[extension.Name] = &ast.ModelDecl{Name: extension.Name, Fields: extension.Fields}
+				// A remote projection exposes only its declared fields.
+				models[extension.Name] = &ast.ModelDecl{
+					Name: extension.Name, Fields: extension.Fields,
+					Directives: remoteProjectionDirectives,
+				}
 			}
 		}
 	}

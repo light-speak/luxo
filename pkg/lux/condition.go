@@ -178,6 +178,11 @@ func (f TimeField) Between(from, to time.Time) Condition {
 // In returns a condition matching any of the timestamps.
 func (f TimeField) In(vs ...time.Time) Condition { return scalarInCondition(f.col, vs) }
 
+// NotIn returns a condition excluding the supplied timestamps.
+func (f TimeField) NotIn(vs ...time.Time) Condition {
+	return &notInCond{col: f.col, vals: scalarConditionValues(vs)}
+}
+
 // InEnum binds named string values without an intermediate string slice.
 func (f StringField) InEnum[E ~string](vs ...E) Condition {
 	vals := make([]any, len(vs))
@@ -188,11 +193,15 @@ func (f StringField) InEnum[E ~string](vs ...E) Condition {
 }
 
 func scalarInCondition[T any](column string, values []T) Condition {
+	return &inCond{col: column, vals: scalarConditionValues(values)}
+}
+
+func scalarConditionValues[T any](values []T) []any {
 	vals := make([]any, len(values))
 	for i, value := range values {
 		vals[i] = value
 	}
-	return &inCond{col: column, vals: vals}
+	return vals
 }
 
 // UUIDField provides typed conditions for UUID columns.

@@ -6,16 +6,15 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
-// Explicit parameters bind positionally to name-derived clauses. Native and
-// body APIs own their arguments; omitted parameters retain automatic inference.
-// Signed inferred APIs must pass the same name grammar as code generation.
+// All inferred declarations share the generator's name grammar. Explicit
+// parameters bind positionally; omitted parameters retain automatic inference.
 func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInheritance bool) {
 	directModels := make(map[string]*ast.ModelDecl)
 	fieldLookup := inferredNameFieldResolver{analyzer: a}
 	var models map[string]*ast.ModelDecl
 	for _, file := range files {
 		for _, api := range file.APIs {
-			if len(api.Params) == 0 && api.ReturnType == nil || !inferred.IsNameDerivedDeclaration(api) {
+			if !inferred.IsNameDerivedDeclaration(api) {
 				continue
 			}
 			if models == nil {
@@ -37,8 +36,10 @@ func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInherit
 					expected := inferred.Parameters(parsed, models[parsed.ModelName])
 					a.validateInferredParameterTypes(api, expected)
 				}
-			} else {
+			} else if issue.Kind != inferred.NameUnrecognized {
 				a.reportRejectedInferredName(api.Pos, api.Name, issue)
+			} else if parsed == nil && api.ReturnType == nil {
+				a.reportUnrecognizedBareInferredName(api)
 			}
 		}
 	}
@@ -83,12 +84,22 @@ func (a *Analyzer) reportRejectedInferredName(pos token.Position, name string, i
 	}
 }
 
-func (a *Analyzer) reportIncompleteOrderClause(pos token.Position, apiName, beforeOrder string) {
-	clause := "OrderBy"
-	if beforeOrder == "By" {
-		clause = "By"
+func (a *Analyzer) reportUnrecognizedBareInferredName(api *ast.ApiDecl) {
+	rest, ok := extractActionPrefix(api.Name)
+	if !ok {
+		a.addError(api.Pos, "inferred API '%s' must start with get/list/count/exists/delete + ModelName", api.Name)
+		return
 	}
-	a.reportRejectedInferredName(pos, apiName, inferred.NameIssue{Kind: inferred.NameMissingField, Detail: clause})
+	rest = stripTopFirstPrefix(rest)
+	name, _ := a.findModelInName(rest)
+	switch {
+	case name == "":
+		a.addError(api.Pos, "inferred API '%s' does not reference a known model", api.Name)
+	case len(name) < len(rest):
+		a.addError(api.Pos, "inferred API '%s' — expected 'By' after model name", api.Name)
+	default:
+		a.addError(api.Pos, "inferred API '%s' cannot be inferred; use an explicit body or @native", api.Name)
+	}
 }
 
 func (a *Analyzer) validateInferredParameterTypes(api *ast.ApiDecl, expected []*ast.ParamDecl) {

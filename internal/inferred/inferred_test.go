@@ -127,24 +127,6 @@ func TestCheckNameResolvesUnicodeFieldsAcrossBothModes(t *testing.T) {
 	}
 }
 
-func TestMissingOrderFieldUsesFinalOrderMarker(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		offset int
-	}{
-		{"listUsers", -1},
-		{"listUsersOrderByName", -1},
-		{"listUsersOrderByNameDesc", -1},
-		{"listUsersOrderBy", len("listUsers")},
-		{"listUsersOrderByAsc", len("listUsers")},
-		{"listUsersOrderByOrderByDesc", len("listUsersOrderBy")},
-	} {
-		if got := MissingOrderField(test.name); got != test.offset {
-			t.Errorf("MissingOrderField(%q) = %d, want %d", test.name, got, test.offset)
-		}
-	}
-}
-
 func TestSeparatorScansPastFieldTextAndReadsUnicode(t *testing.T) {
 	for _, sample := range []struct {
 		input, separator string
@@ -272,6 +254,13 @@ func TestModelsAndFieldTypeOwnership(t *testing.T) {
 	if models["User"] != local || models["Remote"].Fields[0].Name != "id" {
 		t.Fatal(models)
 	}
+	if Parse("listUsersOrderByCreatedAt", models) == nil || Parse("listRemotesOrderByCreatedAt", models) != nil ||
+		Parse("getRemoteByUpdatedAt", models) != nil {
+		t.Fatal("only concrete models may infer undeclared timestamp columns")
+	}
+	if Parse("getUserOrderByCreatedAt", models) != nil {
+		t.Fatal("only inferred lists use managed timestamp ordering")
+	}
 	copy := FieldType(local, "name")
 	copy.Name = "Boolean"
 	if local.Fields[0].Type.Name != "String" {
@@ -279,6 +268,37 @@ func TestModelsAndFieldTypeOwnership(t *testing.T) {
 	}
 	if fallback := FieldType(local, "missing"); fallback.Name != "String" {
 		t.Fatal(fallback)
+	}
+}
+
+func TestInferredManagedTimestampsPreserveDeclaredNames(t *testing.T) {
+	models := queryModels()
+	model := models["User"]
+	model.Fields = append(model.Fields, &ast.FieldDecl{Name: "createdAtIn", Type: &ast.TypeRef{Name: "String"}})
+	query := Parse("listUsersByCreatedAtIn", models)
+	if query == nil || query.Groups[0].Clauses[0] != (InferClause{Field: "createdAtIn", Op: "eq"}) {
+		t.Fatalf("the declared field must win over implicit CreatedAt + In: %+v", query)
+	}
+	for name, clause := range map[string]InferClause{
+		"getUserByCreatedAt":              {Field: "createdAt", Op: "eq"},
+		"getUserByUpdatedAtBefore":        {Field: "updatedAt", Op: "lt"},
+		"listUsersByCreatedAtNotIn":       {Field: "createdAt", Op: "notIn"},
+		"listUsersByUpdatedAtGreaterThan": {Field: "updatedAt", Op: "gt"},
+	} {
+		query := Parse(name, models)
+		if query == nil || query.Groups[0].Clauses[0] != clause {
+			t.Fatalf("%q did not resolve to %v: %+v", name, clause, query)
+		}
+	}
+	if typ := StorageFieldType(model, "createdAt"); typ.Name != "DateTime" || typ.Nullable {
+		t.Fatalf("createdAt is a non-null DateTime: %+v", typ)
+	}
+	model.Directives = []*ast.Directive{{Name: "noTime"}, {Name: "soft"}}
+	if typ := StorageFieldType(model, "deletedAt"); typ.Name != "DateTime" || !typ.Nullable {
+		t.Fatalf("deletedAt is a nullable DateTime: %+v", typ)
+	}
+	if typ := StorageFieldType(model, "createdAt"); typ != nil {
+		t.Fatalf("unexpected createdAt storage with @noTime: %+v", typ)
 	}
 }
 

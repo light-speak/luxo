@@ -113,6 +113,49 @@ func TestSignedInferredAPIsReportRejectedNames(t *testing.T) {
 	}
 }
 
+func TestBareInferredAPIsReportRejectedNames(t *testing.T) {
+	for _, test := range []struct{ name, diagnostic string }{
+		{"listItemsOrderByMissing", "unknown field 'missing'"},
+		{"listTop999999999999999999999999999999Items", "invalid limit"},
+		{"listFirst999999999999999999999999999999ItemsByScore", "invalid limit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := analyze(t, inferredParameterModel+"api "+test.name)
+			if len(result.Errors) != 1 || result.Errors[0].Pos != result.Files[0].APIs[0].Pos ||
+				!strings.Contains(result.Errors[0].Message, test.diagnostic) {
+				t.Fatalf("expected one diagnostic %q at the bare API declaration; got %v", test.diagnostic, result.Errors)
+			}
+		})
+	}
+	expectError(t, analyze(t, "model OrderBy @noTime { id: Int @id }\napi listOrderBy"), "cannot be inferred")
+}
+
+func TestInferredManagedTimestampsFollowStorage(t *testing.T) {
+	for _, test := range []struct{ model, api, diagnostic string }{
+		{"", "getItemByCreatedAt(value: DateTime): Item", ""},
+		{"", "listItemsOrderByUpdatedAtDesc(): [Item]", ""},
+		{"", "listItemsByCreatedAtBetween(from: DateTime, to: DateTime): [Item]", ""},
+		{"", "listItemsByUpdatedAtNotIn(values: [DateTime]): [Item]", ""},
+		{"", "getItemByCreatedAt(value: String): Item", "expected DateTime"},
+		{"", "getItemByCreatedAtContaining(value: String): Item", "unknown field"},
+		{"", "listItemsOrderByDeletedAt", "unknown field 'deletedAt'"},
+		{"@noTime", "getItemByUpdatedAt", "unknown field 'updatedAt'"},
+		{"@noTime", "listItemsOrderByCreatedAt(): [Item]", "unknown field 'createdAt'"},
+		{"@noTime @soft", "listItemsOrderByDeletedAt(): [Item]", ""},
+		{"@soft", "listItemsByDeletedAtIsNull", ""},
+	} {
+		t.Run(test.api+" "+test.model, func(t *testing.T) {
+			result := analyze(t, "model Item "+test.model+" { id: Int @id }\napi "+test.api)
+			if test.diagnostic == "" {
+				expectNoErrors(t, result)
+			} else {
+				expectError(t, result, test.diagnostic)
+			}
+		})
+	}
+	expectNoErrors(t, analyze(t, "model Item @noTime { id: Int @id createdAt: DateTime }\napi getItemByCreatedAt(value: DateTime): Item"))
+}
+
 func TestStreamContractDoesNotInferQueryParametersFromItsName(t *testing.T) {
 	expectNoErrors(t, analyze(t, inferredParameterModel+`
 event Changed(value: Int)
