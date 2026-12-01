@@ -95,11 +95,12 @@ func groupQueryInput(expression ast.Expr, model string, scope *Scope) bool {
 	if !ok {
 		return false
 	}
-	if ident.Name == model {
-		return true
+	symbol := scope.LookupReadOnly(ident.Name)
+	if symbol == nil {
+		// checkIdentExpr falls back to the registered type when there is no binding.
+		return ident.Name == model
 	}
-	symbol := scope.Lookup(ident.Name)
-	return symbol != nil && symbol.Type != nil && symbol.Type.Kind == TypeQueryBuilder
+	return symbol.Type != nil && (symbol.Type.Kind == TypeQueryBuilder || symbol.Kind == SymModel && ident.Name == model)
 }
 
 // A query lambda contains one expression, not executable per-row statements.

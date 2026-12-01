@@ -660,6 +660,21 @@ func TestTypedGroupedQueryRejectsInvalidProjection(t *testing.T) {
 	}
 }
 
+func TestTypedGroupRequiresQueryBinding(t *testing.T) {
+	const projection = `return Item.groupBy { it.value }.select { Summary { count: it.count() } }`
+	const definitions = `model Item @noTime { id: Int @id value: Int }
+type Summary { count: Int }
+`
+	t.Run("model instance", func(t *testing.T) {
+		result := analyze(t, definitions+`api grouped(row: Item): [Summary] { val Item = row `+projection+` }`)
+		expectError(t, result, "requires a model query")
+	})
+	t.Run("query alias", func(t *testing.T) {
+		result := analyze(t, definitions+`api grouped(): [Summary] { val Item = Item.where(id > 0) `+projection+` }`)
+		expectNoErrors(t, result)
+	})
+}
+
 func TestTypedGroupedQueryKeysAndAggregates(t *testing.T) {
 	for _, test := range []struct{ name, fieldType, expression string }{
 		{"count", "Int", "group.count()"},
