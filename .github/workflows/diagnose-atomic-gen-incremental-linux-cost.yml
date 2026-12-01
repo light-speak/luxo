@@ -1,4 +1,4 @@
-name: Diagnose Linux Gen immutable paths and initial reservation on exact main5c7efde
+name: Diagnose Linux Gen anchor path reuse on exact main4a34073
 
 on:
   push:
@@ -7,12 +7,8 @@ on:
     inputs:
       comparison:
         type: choice
-        default: full-default
-        options: [full-default, structure-parent, fstat-parent, release]
-      profile:
-        type: choice
-        default: short
-        options: [short, full]
+        default: both-scopes
+        options: [both-scopes, structure-parent, release]
 
 permissions:
   contents: read
@@ -27,15 +23,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'full-default' && format('["{0}"]', inputs.comparison) || '["structure-parent","release"]') }}
-        suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.profile == 'full' && '["gen","compose","changed","zero","directory","save"]' || '["gen","compose","save"]') }}
+        comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'both-scopes' && format('["{0}"]', inputs.comparison) || '["structure-parent","release"]') }}
+        suite: [gen, compose]
     env:
       GOTOOLCHAIN: local
       GOWORK: off
       CGO_ENABLED: '0'
       GOAMD64: v1
       GOMAXPROCS: '1'
-      ATOMIC_TIMING_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'short' }}
+      ATOMIC_TIMING_PROFILE: short
       ATOMIC_TIMING_SUITE: ${{ matrix.suite }}
       ATOMIC_TIMING_COMPARISON: ${{ matrix.comparison }}
     steps:
@@ -51,7 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-path-plan-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'short' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-anchor-short-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
@@ -82,7 +78,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-path-plan-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-anchor-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error

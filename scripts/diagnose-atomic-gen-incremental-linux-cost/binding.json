@@ -1,8 +1,8 @@
 {
   "product": {
-    "mainBase": "5c7efde7ef118176d295be7400308acfda301b2f",
-    "mainTree": "29c906440528d5914e9b93a0406bac406fbee390",
-    "defaultCandidateTree": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
+    "mainBase": "4a34073c82bb71356187556a7830570c8da20a0a",
+    "mainTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+    "defaultCandidateTree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -22,66 +22,26 @@
     "changed-outputs.go.txt": "2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
-    "ordinary-gen-223bc3e.patch.gz": "057ce892ff347b9f38d6a7ef13f87e9bf7789342ed9031ca4e92e2cbe614862d",
-    "fstat-223bc3e.patch.gz": "793860bea41fed710a19d97a008caa89db16ab371c165734ca8cbac2c09eec65",
-    "marker-main5c7efde.patch.gz": "6de6c57dc8a911ea4e027fa2f49441b563fffa5967df0f780d1fb4f2247f13b4",
-    "path-plan-main5c7efde.patch.gz": "242a96b0819745c6160b5db310b9dc040bd34baa3037d9a7843c34dcaaa0f104"
+    "path-plan-main4a34073.patch.gz": "2394249c55c03553a4ec30e844d4e799377f8db0402f20ddc6a0b27e41c9950b",
+    "anchor-main4a34073.patch.gz": "0666e93d5f9638139f37efb16a3f2a6c58b1cb9053ea1811a121a581c1132a15"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
-  "functionalRunnerSHA256": "3cdfec46f06b8d2bca4e9b28de2a1bcd2d0279c6b08efbedfb1071a5ad6e8896",
+  "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
-    "parent": "b923b85a5133d5912f8b3476847d2ed66687e6ab",
+    "parent": "747e87e0e6bd227f02056882f5c270d3e3af93d4",
     "event": "push"
   },
   "sourceArms": {
     "main": {
+      "tree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+      "paths": [],
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "29c906440528d5914e9b93a0406bac406fbee390",
-      "paths": []
-    },
-    "marker": {
-      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "1d7052a9ffe56669e28d8c03044c6237599b9f06",
-      "paths": [
-        "cmd/luxo/cli_test.go",
-        "cmd/luxo/deploy.go",
-        "cmd/luxo/deploy_test.go",
-        "cmd/luxo/deploy_unix_test.go",
-        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
-        "cmd/luxo/gen.go",
-        "cmd/luxo/gen_plan.go",
-        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
-        "cmd/luxo/gen_project_identity_other_test.go",
-        "cmd/luxo/gen_project_identity_windows_test.go",
-        "cmd/luxo/gen_publication_darwin_test.go",
-        "cmd/luxo/gen_publication_test.go",
-        "cmd/luxo/gen_publication_unix_test.go",
-        "cmd/luxo/gen_publish.go",
-        "cmd/luxo/gen_publish_test.go",
-        "cmd/luxo/gen_transaction.go",
-        "internal/filepublish/access_fault_linux_test.go",
-        "internal/filepublish/access_linux.go",
-        "internal/filepublish/access_linux_test.go",
-        "internal/filepublish/filepublish.go",
-        "internal/filepublish/filepublish_test.go",
-        "internal/filepublish/open_flags_other.go",
-        "internal/filepublish/open_flags_unix.go",
-        "internal/filepublish/open_flags_unix_test.go",
-        "internal/filepublish/save_source_other.go",
-        "pkg/lockfile/lockfile.go",
-        "pkg/lockfile/lockfile_test.go"
-      ],
-      "bundle": "marker-main5c7efde.patch.gz",
-      "patchSHA256": "122bd0b50755c3267c45b783e6a550dfa272cb237284c8a13e833af2b3a7719d"
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
     "path-plan": {
-      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
+      "tree": "23e082b8c166c19aa338eb1333824f872eae3463",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -111,13 +71,13 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "path-plan-main5c7efde.patch.gz",
-      "patchSHA256": "66ddd20de91d82a2bd2a0a97b137873c0e8f94baad29f5878c8c41855220df3e"
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "bundle": "path-plan-main4a34073.patch.gz",
+      "patchSHA256": "51587699b8634139a521ef41ddc2e541058d07153117e061db151f6fa5d24ca2"
     },
-    "fstat": {
-      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "23729a149768faa87c2c1ca1f42dbd544359f631",
+    "anchor": {
+      "tree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -147,53 +107,32 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "fstat-223bc3e.patch.gz",
-      "patchSHA256": "65b521b8dbc968050438d457ba0c72f68828286d5248ed8d0531be90c2629881"
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "bundle": "anchor-main4a34073.patch.gz",
+      "patchSHA256": "1331d5643fb51c0c2f3df4b578ddeac5c5bf0a6f935d845d6d47ab9d0e974e25"
     }
   },
   "comparisonScopes": {
     "structure-parent": {
-      "baseRole": "MarkerGen",
-      "baseArm": "marker",
-      "candidateArm": "path-plan",
-      "baseTree": "1d7052a9ffe56669e28d8c03044c6237599b9f06",
+      "baseRole": "PathPlanGen",
+      "baseArm": "path-plan",
+      "candidateArm": "anchor",
+      "baseTree": "23e082b8c166c19aa338eb1333824f872eae3463",
       "suites": [
         "gen",
-        "compose",
-        "changed",
-        "zero",
-        "directory",
-        "save"
-      ],
-      "equivalentAllLeaves": true
-    },
-    "fstat-parent": {
-      "baseRole": "FstatGen",
-      "baseArm": "fstat",
-      "candidateArm": "path-plan",
-      "baseTree": "23729a149768faa87c2c1ca1f42dbd544359f631",
-      "suites": [
-        "gen",
-        "compose",
-        "changed",
-        "zero",
-        "directory",
-        "save"
+        "compose"
       ],
       "equivalentAllLeaves": true
     },
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "path-plan",
-      "baseTree": "29c906440528d5914e9b93a0406bac406fbee390",
+      "candidateArm": "anchor",
+      "baseTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
       "suites": [
         "gen",
-        "compose",
-        "changed",
-        "zero",
-        "directory",
-        "save"
+        "compose"
       ],
       "equivalentAllLeaves": false
     }
@@ -202,8 +141,7 @@
     "short": {
       "suites": [
         "gen",
-        "compose",
-        "save"
+        "compose"
       ],
       "cases": {
         "gen": [
@@ -211,22 +149,8 @@
         ],
         "compose": [
           "BenchmarkCLIComposePublicationAudit/repeat/1"
-        ],
-        "save": [
-          "BenchmarkSaveLoad"
         ]
       }
-    },
-    "full": {
-      "suites": [
-        "gen",
-        "compose",
-        "changed",
-        "zero",
-        "directory",
-        "save"
-      ],
-      "cases": null
     }
   },
   "strictProtocol": {
@@ -242,7 +166,7 @@
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
       "exact baseline/exact baseline",
-      "exact Fstat/exact Fstat"
+      "exact anchor candidate/exact anchor candidate"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -252,7 +176,7 @@
       "directory": 3,
       "save": 100
     },
-    "scope": "Short profile keeps one original equivalent leaf per Gen/Compose/Save suite; full dispatch retains all original six groups. Both scopes keep AA/GG forward/reverse and ten-pair primary/confirmation with unchanged evaluator.",
+    "scope": "Only original Gen replace/8 and Compose repeat/1 in two exact current-main scopes. AA/GG both directions, ten-pair primary/confirmation, sampler and evaluator unchanged. Full release matrix is not exposed or qualified by this carrier.",
     "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred.",
     "comparisonBudgetsTransferred": false
   },
@@ -269,9 +193,9 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Exact main223 plus original Gen/Compose, then exact seven-file Linux fstat candidate. Parent and main comparisons remain separate. Short results cannot qualify full six-suite matrix.",
+    "scope": "Exact current main4a plus the already verified b646 product blobs, followed by the exact d88 two-file immutable anchor-path reuse. Whole-product and incremental comparisons remain separate; no old budget or measurements transferred.",
     "nativeFunctional": "Separate Linux job; no functional work is added to timing-host per-side process flow.",
-    "saveFixture": "Original 465219 checked-stock SaveLoad fixture, 100x, includes error checks; not byte-identical unchecked stock benchmark or ordinary200ms protocol."
+    "saveFixture": "Not sampled by this carrier. The old exact parent/save closure repair does not authorize new source epochs."
   },
   "nativeFunctional": {
     "unit": {
@@ -323,19 +247,25 @@
       "TestGenerationPublicationApplierFollowsEachTransaction",
       "TestGenerationPlanReserveKeepsExistingWrites",
       "TestGenerationPlanBatchAllocations",
-      "TestGenerationPlanInitialReserveMatchesAppendCapacity"
+      "TestGenerationPlanInitialReserveMatchesAppendCapacity",
+      "TestGenerationAnchorPathReadsReplacementIdentity",
+      "TestGenerationAnchorPathRejectsChangedType",
+      "TestGenerationAnchorPathPreservesLookupFailures",
+      "TestGenerationPublicationKeepsAnchorLinkFailure/backup",
+      "TestGenerationPublicationKeepsAnchorLinkFailure/new-file",
+      "TestGenerationAnchorPathReuseAllocationDifference"
     ]
   },
   "sourceEpoch": {
-    "main": "5c7efde7ef118176d295be7400308acfda301b2f",
-    "oldMain223EvidenceRetainedNotTransferred": true,
-    "localTDDTree": "94a49819352397b6ae4cc248effc3e2abdbb61e9",
+    "main": "4a34073c82bb71356187556a7830570c8da20a0a",
+    "oldBase": "5c7efde7ef118176d295be7400308acfda301b2f",
+    "oldBeforeTree": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
+    "oldCandidateTree": "d88fb9da902d174c5ccf130432e039ce40a924c3",
+    "rebasedBeforeTree": "23e082b8c166c19aa338eb1333824f872eae3463",
+    "candidateTree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
+    "genChangedBlobsByteIdentical": true,
+    "candidateTwoFileDeltaByteIdentical": true,
     "currentEpochNativeTestsPending": true,
-    "wholeReleaseUnqualified": true,
-    "previous0eRetained": true,
-    "newDependencyPaths": [
-      "cmd/luxo/go.mod",
-      "scripts/release_test.go"
-    ]
+    "wholeReleaseUnqualified": true
   }
 }

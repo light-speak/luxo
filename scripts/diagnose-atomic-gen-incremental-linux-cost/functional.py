@@ -36,7 +36,7 @@ def run():
     go = json.loads(cmd("go", "env", "-json", *manifest["go"]))
     require(go == manifest["go"] and os.environ["GOMAXPROCS"] == "1" and not os.getenv("GOFLAGS"), "wrong native functional environment")
     revision = D["event"](manifest)
-    scope = manifest["comparisonScopes"]["fstat-parent"]
+    scope = manifest["comparisonScopes"]["structure-parent"]
     with TemporaryDirectory(prefix="atomic-gen-fstat-functional-", dir=ROOT / ".tmp") as tmp, ExitStack() as resources:
         work = Path(tmp)
         sources = D["checkout_layer"](manifest, scope, resources, work)
