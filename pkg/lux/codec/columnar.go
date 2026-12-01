@@ -15,7 +15,9 @@
 package codec
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -731,6 +733,51 @@ func (r *ColumnarReader) SkipColumnInt() {
 		off += n
 	}
 	r.off = off
+}
+
+// SkipColumnIntBatched skips an int64 column, consuming consecutive short
+// values in one load and checking longer varint widths without decoding values.
+func (r *ColumnarReader) SkipColumnIntBatched() {
+	if r.err != nil {
+		return
+	}
+	if r.count < 8 {
+		r.SkipColumnInt()
+		return
+	}
+	const continuationBits = 0x8080_8080_8080_8080
+	data := r.buf[r.off:]
+	for index := 0; index < r.count; index++ {
+		var width int
+		if len(data) >= 8 {
+			continuations := binary.LittleEndian.Uint64(data) & continuationBits
+			if r.count-index >= 8 && continuations&0x80 == 0 {
+				// With no continuation, TrailingZeros64 returns 64 and
+				// all eight one-byte values can be consumed together.
+				short := bits.TrailingZeros64(continuations) / 8
+				data = data[short:]
+				index += short - 1
+				continue
+			}
+			if ends := continuations ^ continuationBits; ends != 0 {
+				width = bits.TrailingZeros64(ends)/8 + 1
+			} else if len(data) > 8 && data[8] < 0x80 {
+				width = 9
+			} else if len(data) > 9 && data[9] <= 1 {
+				// The tenth byte may use only bit 63 and must terminate.
+				width = 10
+			}
+		} else {
+			_, width = ReadVarint(data, 0)
+		}
+		if width <= 0 {
+			r.off = len(r.buf) - len(data)
+			r.err = fmt.Errorf("codec: truncated int column at record %d", index)
+			return
+		}
+		data = data[width:]
+	}
+	r.off = len(r.buf) - len(data)
 }
 
 // SkipColumnFloat skips count float64 values without allocating.

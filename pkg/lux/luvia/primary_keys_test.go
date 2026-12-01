@@ -234,6 +234,25 @@ func TestPrimaryKeyColumnSkipsNullableCells(t *testing.T) {
 	}
 }
 
+func TestPrimaryKeyPageRejectsColumnErrorAfterValidKey(t *testing.T) {
+	_, model := primaryKeysTestSchema()
+	key := model.PrimaryKeyField()
+	prefix := []byte{1, 0, 1, 2, 2} // One row, key 1, followed by column 2.
+	metadata := []byte{0, 2, 20}
+	valid := append(append(bytes.Clone(prefix), 0, 0), metadata...)
+	if keys, end, ok := ExtractPrimaryKeyPage(valid, key, model); !ok || keys.Len() != 1 || end != len(prefix)+2 {
+		t.Fatalf("valid page: keys=%v end=%d ok=%t", keys, end, ok)
+	}
+	bad := append(bytes.Clone(prefix), bytes.Repeat([]byte{0x80}, 10)...)
+	bad = append(bad, 0)
+	if keys, ok := ExtractPrimaryKeyColumn(bad, key, model); ok || keys.Len() != 0 {
+		t.Fatalf("malformed column list: keys=%v ok=%t", keys, ok)
+	}
+	if keys, end, ok := ExtractPrimaryKeyPage(append(bad, metadata...), key, model); ok || keys.Len() != 0 || end != 0 {
+		t.Fatalf("malformed page: keys=%v end=%d ok=%t", keys, end, ok)
+	}
+}
+
 func TestPrimaryKeyPageEmptyKeyColumn(t *testing.T) {
 	_, model := primaryKeysTestSchema()
 	key := model.PrimaryKeyField()

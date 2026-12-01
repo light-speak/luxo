@@ -32,6 +32,27 @@ func TestSkipColumnIntExactBoundaries(t *testing.T) {
 	}
 }
 
+func TestSkipColumnIntBatchedMixedBoundaries(t *testing.T) {
+	for _, prefix := range []int{0, 7, 8, 15, 16} {
+		for width := 1; width <= 10; width++ {
+			short := bytes.Repeat([]byte{0x7f}, prefix)
+			data := append(bytes.Clone(short), bytes.Repeat([]byte{0x80}, width-1)...)
+			data = append(data, 0x01)
+			checkColumnIntSkip(t, append(bytes.Clone(data), 0xff, 0x00), prefix+1)
+			checkColumnIntSkip(t, append(bytes.Clone(data), bytes.Repeat([]byte{0x7f}, 8)...), prefix+9)
+			for end := len(short); end < len(data); end++ {
+				checkColumnIntSkip(t, data[:end], prefix+9)
+			}
+		}
+	}
+	failed := NewColumnarReader(nil)
+	original := failed
+	failed.SkipColumnIntBatched()
+	if failed.Offset() != original.Offset() || failed.Err() != original.Err() {
+		t.Fatal("batched skip changed an invalid reader")
+	}
+}
+
 func TestSkipColumnIntOverflowAndOverlong(t *testing.T) {
 	for prefix := range 17 {
 		for terminal := range 256 {
@@ -62,13 +83,21 @@ func checkColumnIntSkip(t *testing.T, data []byte, count int) {
 	// A nonzero initial offset verifies that the skip does not assume the
 	// column starts at the beginning of the containing response buffer.
 	padded := append([]byte{0xff, 0xff}, data...)
-	r := ColumnarReader{buf: padded, count: count, off: 2}
-	r.SkipColumnInt()
-	if r.Offset() != want+2 || (r.Err() == nil) != (index == count) {
-		t.Fatalf("skip offset=%d err=%v; want offset=%d valid=%v data=%x count=%d", r.Offset(), r.Err(), want+2, index == count, data, count)
-	}
-	if index != count && r.Err().Error() != fmt.Sprintf("codec: truncated int column at record %d", index) {
-		t.Fatalf("wrong failing record: %v", r.Err())
+	for _, variant := range []struct {
+		name string
+		skip func(*ColumnarReader)
+	}{
+		{"scalar", (*ColumnarReader).SkipColumnInt},
+		{"batched", (*ColumnarReader).SkipColumnIntBatched},
+	} {
+		r := ColumnarReader{buf: padded, count: count, off: 2}
+		variant.skip(&r)
+		if r.Offset() != want+2 || (r.Err() == nil) != (index == count) {
+			t.Fatalf("%s skip offset=%d err=%v; want offset=%d valid=%v data=%x count=%d", variant.name, r.Offset(), r.Err(), want+2, index == count, data, count)
+		}
+		if index != count && r.Err().Error() != fmt.Sprintf("codec: truncated int column at record %d", index) {
+			t.Fatalf("%s wrong failing record: %v", variant.name, r.Err())
+		}
 	}
 }
 

@@ -39,24 +39,28 @@ func AppendMerged(dst, primary []byte, extends []ExtendResult) []byte {
 		return append(dst, primary...)
 	}
 
-	// Calculate total size for pre-allocation
-	totalSize := len(primary) // includes arena header + fields + 0x00
+	primaryEnd := len(primary)
+	if primaryEnd > 0 && primary[primaryEnd-1] == 0 {
+		primaryEnd--
+	}
+	// A single extension with a one-byte field ID has a fixed framing size.
+	if len(extends) == 1 {
+		ext := extends[0]
+		if len(ext.Data) != 0 && uint64(ext.FieldID) < 1<<7 {
+			result := append(slices.Grow(dst, primaryEnd+len(ext.Data)+2), primary[:primaryEnd]...)
+			result = append(result, byte(ext.FieldID))
+			result = append(result, ext.Data...)
+			return append(result, 0)
+		}
+	}
+
+	totalSize := primaryEnd + 1 // includes the new end marker
 	for _, ext := range extends {
 		if len(ext.Data) > 0 {
 			totalSize += max(1, (bits.Len64(uint64(ext.FieldID))+6)/7) + len(ext.Data) // fieldID varint + value bytes
 		}
 	}
-	if len(primary) == 0 || primary[len(primary)-1] != 0 {
-		totalSize++
-	}
-	result := slices.Grow(dst, totalSize)
-
-	// Copy primary response WITHOUT the trailing end marker (0x00)
-	if len(primary) > 0 && primary[len(primary)-1] == 0x00 {
-		result = append(result, primary[:len(primary)-1]...)
-	} else {
-		result = append(result, primary...)
-	}
+	result := append(slices.Grow(dst, totalSize), primary[:primaryEnd]...)
 
 	// Append each extend field: [fieldID varint][value data]
 	for _, ext := range extends {
@@ -265,111 +269,6 @@ func ExtractPrimaryKeyPage(data []byte, keyField *schema.Field, model *schema.Mo
 		return BinaryKeys{}, 0, false
 	}
 	return keys, end, true
-}
-
-func extractPrimaryKeyColumn(data []byte, keyField *schema.Field, model *schema.Model, page bool) (BinaryKeys, int, bool) {
-	if len(data) == 0 || keyField == nil || model == nil || !isFederationKeyType(keyField.Type) || keyField.Nullable || keyField.IsList {
-		return BinaryKeys{}, 0, false
-	}
-	r := codec.NewColumnarReader(data)
-	count := r.Count()
-	if r.Err() != nil || (!page && count == 0) {
-		return BinaryKeys{}, 0, false
-	}
-	var keyFieldStart, keyValueStart, keyFieldEnd int
-	for {
-		columnStart := r.Offset()
-		if !r.NextColumn() {
-			end := r.Offset()
-			if r.Err() != nil || (!page && end != len(data)) {
-				return BinaryKeys{}, 0, false
-			}
-			if keyFieldEnd == 0 {
-				if count != 0 {
-					return BinaryKeys{}, 0, false
-				}
-				return BinaryKeys{}, end, true
-			}
-			return BinaryKeys{
-				count:      count,
-				values:     data[keyValueStart:keyFieldEnd:columnStart],
-				fieldStart: keyFieldStart,
-				fieldEnd:   keyFieldEnd,
-			}, end, true
-		}
-		field := model.FieldByID(r.FieldID())
-		if field == nil {
-			return BinaryKeys{}, 0, false
-		}
-		start := r.Offset()
-		skipColumnarColumn(r, field)
-		if r.Err() != nil {
-			return BinaryKeys{}, 0, false
-		}
-		if field.ID == keyField.ID {
-			// The field header advances the offset even when the column has no rows.
-			if keyFieldEnd != 0 {
-				return BinaryKeys{}, 0, false
-			}
-			keyFieldStart, keyValueStart, keyFieldEnd = columnStart, start, r.Offset()
-		}
-	}
-}
-
-// skipColumnarColumn advances past all values in a column without allocating.
-func skipColumnarColumn(r *codec.ColumnarReader, f *schema.Field) {
-	if f.IsList {
-		if f.Nullable {
-			r.SkipColumnBytesPtr()
-		} else {
-			r.SkipColumnBytes()
-		}
-		return
-	}
-	switch f.Type {
-	case schema.FieldDateTime:
-		if f.Nullable {
-			r.SkipColumnDateTimePtr()
-		} else {
-			r.SkipColumnDateTime()
-		}
-	case schema.FieldInt, schema.FieldDuration:
-		if f.Nullable {
-			r.SkipColumnIntPtr()
-		} else {
-			r.SkipColumnInt()
-		}
-	case schema.FieldFloat:
-		if f.Nullable {
-			r.SkipColumnFloatPtr()
-		} else {
-			r.SkipColumnFloat()
-		}
-	case schema.FieldString, schema.FieldEnum, schema.FieldDecimal:
-		if f.Nullable {
-			r.SkipColumnStringPtr()
-		} else {
-			r.SkipColumnString()
-		}
-	case schema.FieldBool:
-		if f.Nullable {
-			r.SkipColumnBoolPtr()
-		} else {
-			r.SkipColumnBool()
-		}
-	case schema.FieldUUID:
-		if f.Nullable {
-			r.SkipColumnUUIDPtr()
-		} else {
-			r.SkipColumnUUID()
-		}
-	default:
-		if f.Nullable {
-			r.SkipColumnBytesPtr()
-		} else {
-			r.SkipColumnBytes()
-		}
-	}
 }
 
 // MergeColumnar appends extend field columns to a columnar-encoded response.

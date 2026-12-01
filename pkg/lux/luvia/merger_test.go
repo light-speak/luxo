@@ -116,6 +116,49 @@ func TestAppendMergedColumnarSingleBlobBoundary(t *testing.T) {
 	}
 }
 
+func TestAppendMergedRowSingleExtension(t *testing.T) {
+	primary := []byte{0, 1, 84, 0}
+	child := []byte{4, 0, 1, 2, 0}
+	for _, tt := range []struct {
+		name       string
+		primary    []byte
+		extensions []ExtendResult
+		wire       []byte
+	}{
+		{"first one-byte ID", primary, []ExtendResult{{FieldID: 1, Data: child}}, []byte{0, 1, 84, 1, 4, 0, 1, 2, 0, 0}},
+		{"last one-byte ID", primary, []ExtendResult{{FieldID: 127, Data: child}}, []byte{0, 1, 84, 127, 4, 0, 1, 2, 0, 0}},
+		{"first two-byte ID", primary, []ExtendResult{{FieldID: 128, Data: child}}, []byte{0, 1, 84, 0x80, 1, 4, 0, 1, 2, 0, 0}},
+		{"empty payload", primary, []ExtendResult{{FieldID: 17}}, primary},
+		{"no primary", nil, []ExtendResult{{FieldID: 17, Data: child}}, []byte{17, 4, 0, 1, 2, 0, 0}},
+		{"primary without end marker", primary[:3], []ExtendResult{{FieldID: 17, Data: child}}, []byte{0, 1, 84, 17, 4, 0, 1, 2, 0, 0}},
+		{"multiple extensions", primary, []ExtendResult{{FieldID: 17, Data: child}, {FieldID: 128, Data: []byte{0x46}}}, []byte{0, 1, 84, 17, 4, 0, 1, 2, 0, 0x80, 1, 0x46, 0}},
+		{"zero ID", primary, []ExtendResult{{FieldID: 0, Data: child}}, []byte{0, 1, 84, 0, 4, 0, 1, 2, 0, 0}},
+		{"negative ID", nil, []ExtendResult{{FieldID: -1, Data: []byte{2}}}, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 0}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := bytes.Clone(tt.primary)
+			originalChild := bytes.Clone(child)
+			want := append([]byte{0xaa, 0xbb}, tt.wire...)
+			dst := make([]byte, 2, len(want))
+			copy(dst, want[:2])
+			var got []byte
+			allocs := testing.AllocsPerRun(10, func() {
+				got = AppendMerged(dst, tt.primary, tt.extensions)
+			})
+			if !bytes.Equal(got, want) || &got[0] != &dst[0] || allocs != 0 {
+				t.Fatalf("reused destination = %x, want %x, allocations = %g", got, want, allocs)
+			}
+			dst = []byte{0xaa, 0xbb}
+			if grown := AppendMerged(dst, tt.primary, tt.extensions); !bytes.Equal(grown, want) {
+				t.Fatalf("grown destination = %x, want %x", grown, want)
+			}
+			if !bytes.Equal(tt.primary, before) || !bytes.Equal(child, originalChild) {
+				t.Fatal("merge modified borrowed source buffers")
+			}
+		})
+	}
+}
+
 func TestAppendMergedOwnedBufferAllocations(t *testing.T) {
 	primary := []byte{0, 1, 84, 0}
 	child := []byte{4, 0, 1, 2, 0}
@@ -1395,6 +1438,45 @@ func TestExtractPrimaryKeyPage(t *testing.T) {
 		if _, _, ok := ExtractPrimaryKeyPage(invalid, key, model); ok {
 			t.Fatalf("invalid page accepted: %x", invalid)
 		}
+	}
+}
+
+func TestExtractPrimaryKeyPageShortAndMixedColumn(t *testing.T) {
+	const count = 17
+	registry := schema.New()
+	if err := registry.RegisterModel(&schema.Model{Name: "Item", Fields: []schema.Field{
+		{ID: 1, Name: "id", Type: schema.FieldInt, PrimaryKey: true},
+		{ID: 2, Name: "active", Type: schema.FieldBool},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	model := registry.Models["Item"]
+	for _, test := range []struct {
+		name string
+		last int64
+	}{
+		{"short", -64},
+		{"mixed", math.MinInt64},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values := codec.AppendSvarint(bytes.Repeat([]byte{0x7f}, count-1), test.last)
+			page := append([]byte{count, 0, 1}, values...)
+			page = append(page, 2)
+			page = append(page, bytes.Repeat([]byte{1}, count)...)
+			page = append(page, 0x80, 0)
+			columnsEnd := len(page)
+			page = append(page, 2, 4, 6)
+			keys, end, ok := ExtractPrimaryKeyPage(page, model.PrimaryKeyField(), model)
+			if !ok || end != columnsEnd || keys.Len() != count || !bytes.Equal(keys.values, values) {
+				t.Fatalf("page keys=%v end=%d valid=%v", keys, end, ok)
+			}
+			if test.last == math.MinInt64 {
+				page[3+len(values)-1] = 2
+				if _, _, ok := ExtractPrimaryKeyPage(page, model.PrimaryKeyField(), model); ok {
+					t.Fatal("overflowing key was accepted")
+				}
+			}
+		})
 	}
 }
 
