@@ -1110,7 +1110,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: light-speak/luxo-swift
-          ref: 476e861a3b8a76e4bf7a4ece676f4be75fa10013
+          ref: 376b4ca299069c43c7343f2b9d9285ed26e85f0d
           path: .tmp/luxo-swift
           persist-credentials: false
 
