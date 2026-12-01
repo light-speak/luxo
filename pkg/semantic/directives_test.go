@@ -861,7 +861,7 @@ model User @withAuth {
 	expectError(t, result, "requires parameter 'stores'")
 }
 
-// ========== validateBareAPI / validateFieldSegments / splitByAndOr Tests ==========
+// ========== Bare inferred APIs ==========
 
 func TestBareAPIValidByField(t *testing.T) {
 	// getUserByEmail — email exists on User → no error
@@ -997,7 +997,7 @@ api getUserNameSuffix
 }
 
 func TestBareAPIOrderByValid(t *testing.T) {
-	// listUsersOrderByName — OrderBy is accepted without field validation → no error
+	// listUsersOrderByName — OrderBy refers to the declared name field → no error
 	result := analyze(t, `
 model User {
   name: String
@@ -1008,7 +1008,7 @@ api listUsersOrderByName
 }
 
 func TestBareAPIWithBody(t *testing.T) {
-	// API with body is skipped by validateBareAPI → no error
+	// API with body defines its own contract → no error
 	result := analyze(t, `
 model User {
   email: String
@@ -1021,80 +1021,11 @@ api getUser(): Int {
 }
 
 func TestBareAPIWithNativeDirective(t *testing.T) {
-	// @native API is skipped by validateBareAPI → no error
+	// @native API defines its own contract → no error
 	result := analyze(t, `
 api oauthCallback(): Int @native
 `)
 	expectNoErrors(t, result)
-}
-
-// ========== splitByAndOr unit tests ==========
-
-func TestSplitByAndOrSimple(t *testing.T) {
-	parts := splitByAndOr("EmailAndNameOrAge")
-	want := []string{"Email", "Name", "Age"}
-	if len(parts) != len(want) {
-		t.Fatalf("splitByAndOr(%q) = %v, want %v", "EmailAndNameOrAge", parts, want)
-	}
-	for i, p := range parts {
-		if p != want[i] {
-			t.Errorf("parts[%d] = %q, want %q", i, p, want[i])
-		}
-	}
-}
-
-func TestSplitByAndOrSingleSegment(t *testing.T) {
-	parts := splitByAndOr("Email")
-	if len(parts) != 1 || parts[0] != "Email" {
-		t.Errorf("splitByAndOr(%q) = %v, want [Email]", "Email", parts)
-	}
-}
-
-func TestSplitByAndOrOnlyAnd(t *testing.T) {
-	parts := splitByAndOr("EmailAndName")
-	want := []string{"Email", "Name"}
-	if len(parts) != 2 || parts[0] != want[0] || parts[1] != want[1] {
-		t.Errorf("splitByAndOr(%q) = %v, want %v", "EmailAndName", parts, want)
-	}
-}
-
-func TestSplitByAndOrOnlyOr(t *testing.T) {
-	parts := splitByAndOr("EmailOrName")
-	want := []string{"Email", "Name"}
-	if len(parts) != 2 || parts[0] != want[0] || parts[1] != want[1] {
-		t.Errorf("splitByAndOr(%q) = %v, want %v", "EmailOrName", parts, want)
-	}
-}
-
-func TestSplitByAndOrEmpty(t *testing.T) {
-	parts := splitByAndOr("")
-	if len(parts) != 0 {
-		t.Errorf("splitByAndOr(%q) = %v, want []", "", parts)
-	}
-}
-
-func TestSplitByAndOrLeadingAnd(t *testing.T) {
-	// "AndName" — no lowercase char before "And", not a word boundary, kept as one segment
-	parts := splitByAndOr("AndName")
-	if len(parts) != 1 || parts[0] != "AndName" {
-		t.Errorf("splitByAndOr(%q) = %v, want [AndName]", "AndName", parts)
-	}
-}
-
-func TestSplitByAndOrFieldWithOr(t *testing.T) {
-	// "OrderId" — "Or" inside field name, should NOT split
-	parts := splitByAndOr("OrderId")
-	if len(parts) != 1 || parts[0] != "OrderId" {
-		t.Errorf("splitByAndOr(%q) = %v, want [OrderId]", "OrderId", parts)
-	}
-}
-
-func TestSplitByAndOrFieldWithAnd(t *testing.T) {
-	// "SandyEmail" — "And" inside field name, should NOT split
-	parts := splitByAndOr("SandyEmail")
-	if len(parts) != 1 || parts[0] != "SandyEmail" {
-		t.Errorf("splitByAndOr(%q) = %v, want [SandyEmail]", "SandyEmail", parts)
-	}
 }
 
 // ========== @upload Directive ==========

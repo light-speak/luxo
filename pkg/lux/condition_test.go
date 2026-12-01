@@ -1042,3 +1042,17 @@ func TestTimeFieldLtGt(t *testing.T) {
 		t.Errorf("Gt: %s", sqlGt)
 	}
 }
+
+func TestTimeFieldNotIn(t *testing.T) {
+	field := NewTimeField("updated_at")
+	first := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	second := first.Add(time.Second)
+	sql, args := field.NotIn(first, second).ToSQL(3)
+	if sql != "updated_at NOT IN ($3, $4)" || !reflect.DeepEqual(args, []any{first, second}) {
+		t.Fatalf("unexpected timestamp predicate %q %v", sql, args)
+	}
+	sql, args = field.NotIn().ToSQL(3)
+	if sql != "TRUE" || len(args) != 0 {
+		t.Fatalf("unexpected empty timestamp predicate %q %v", sql, args)
+	}
+}

@@ -11,12 +11,19 @@ func BenchmarkParseQueryName(b *testing.B) {
 	for _, field := range []string{"name", "role", "email"} {
 		model.Fields = append(model.Fields, &ast.FieldDecl{Name: field, Type: &ast.TypeRef{Name: "String"}})
 	}
-	models := map[string]*ast.ModelDecl{"User": model}
-	for _, name := range []string{"getUserByName", "listUsersByNameAndRoleOrEmail"} {
-		b.Run(name, func(b *testing.B) {
+	models := map[string]*ast.ModelDecl{"User": model, "École": {Name: "École", Fields: model.Fields}}
+	for _, test := range []struct {
+		name, model string
+	}{
+		{"getUserByName", "User"},
+		{"listUsersByNameAndRoleOrEmail", "User"},
+		{"listTop5UsersOrderByNameDesc", "User"},
+		{"listÉcoleByName", "École"},
+	} {
+		b.Run(test.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if result := Parse(name, models); result == nil || result.ModelName != "User" {
+				if result := Parse(test.name, models); result == nil || result.ModelName != test.model {
 					b.Fatal("valid query lost its model")
 				}
 			}

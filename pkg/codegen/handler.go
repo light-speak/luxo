@@ -878,7 +878,7 @@ func collectInferredAPIs(result *semantic.Result) (map[string]*ast.ModelDecl, []
 	var apis []*ast.ApiDecl
 	for _, file := range result.Files {
 		for _, api := range file.APIs {
-			if api.Body == nil && !hasDirective(api.Directives, "native") {
+			if inferred.IsNameDerivedDeclaration(api) {
 				apis = append(apis, api)
 			}
 		}

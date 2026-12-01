@@ -480,12 +480,6 @@ func getFieldTypeRef(model *ast.ModelDecl, name string) *ast.TypeRef {
 	return inferred.FieldType(model, name)
 }
 
-// getFieldTypeRefRaw returns the original TypeRef from the model field (for fieldConditionType).
 func getFieldTypeRefRaw(m *ast.ModelDecl, name string) *ast.TypeRef {
-	for _, f := range m.Fields {
-		if f.Name == name {
-			return f.Type
-		}
-	}
-	return nil
+	return inferred.StorageFieldType(m, name)
 }

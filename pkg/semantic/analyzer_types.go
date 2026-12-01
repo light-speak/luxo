@@ -50,8 +50,13 @@ func (a *Analyzer) isBareTypeTestSubject(expr ast.Expr, scope *Scope) bool {
 
 // ========== Pass 2: Resolve Inheritance ==========
 
-func (a *Analyzer) resolveInheritance(file *ast.File) {
+func (a *Analyzer) resolveInheritance(file *ast.File) bool {
+	hasInheritance := false
 	for _, m := range file.Models {
+		if len(m.Parents) == 0 {
+			continue
+		}
+		hasInheritance = true
 		typ := a.types[m.Name]
 		if typ == nil || a.rejectedTypeDeclarations[typeDeclarationKey{model: m}] {
 			continue
@@ -73,6 +78,7 @@ func (a *Analyzer) resolveInheritance(file *ast.File) {
 			typ.Parents = append(typ.Parents, parent)
 		}
 	}
+	return hasInheritance
 }
 
 func (a *Analyzer) checkInheritanceCycles(files []*ast.File) {
@@ -938,36 +944,6 @@ func (a *Analyzer) validateStreamMatcherType(pos token.Position, source, name st
 		source, name, typeName, source, name, typeName)
 }
 
-// validateBareAPI checks that APIs without body or @native have a valid inferred name.
-// Validates: action prefix + known model + valid field segments after By.
-func (a *Analyzer) validateBareAPI(api *ast.ApiDecl) {
-	if api.Body != nil || len(api.Params) > 0 || api.ReturnType != nil {
-		return
-	}
-	for _, d := range api.Directives {
-		if d.Name == "native" {
-			return
-		}
-	}
-
-	name := api.Name
-	rest, ok := extractActionPrefix(name)
-	if !ok {
-		a.addError(api.Pos, "inferred API '%s' must start with get/list/count/exists/delete + ModelName", name)
-		return
-	}
-
-	rest = stripTopFirstPrefix(rest)
-
-	modelName, modelType := a.findModelInName(rest)
-	if modelName == "" {
-		a.addError(api.Pos, "inferred API '%s' does not reference a known model", name)
-		return
-	}
-
-	a.validateAfterModel(api.Pos, name, rest[len(modelName):], modelType)
-}
-
 // extractActionPrefix extracts the rest after a valid action prefix.
 func extractActionPrefix(name string) (string, bool) {
 	for _, p := range []string{"list", "get", "count", "exists", "delete"} {
@@ -1011,142 +987,6 @@ func (a *Analyzer) findModelInName(rest string) (string, *ResolvedType) {
 		}
 	}
 	return bestName, bestType
-}
-
-// validateAfterModel validates the part after the model name (By/OrderBy + fields).
-func (a *Analyzer) validateAfterModel(pos token.Position, apiName, afterModel string, modelType *ResolvedType) {
-	if afterModel == "" {
-		return // "listUsers" — valid
-	}
-	if strings.HasPrefix(afterModel, "OrderBy") {
-		return // "listUsersOrderByNameDesc" — valid
-	}
-	if !strings.HasPrefix(afterModel, "By") {
-		a.addError(pos, "inferred API '%s' — expected 'By' after model name", apiName)
-		return
-	}
-
-	afterBy := afterModel[2:]
-
-	// Strip trailing OrderBy... clause before field validation
-	if idx := strings.Index(afterBy, "OrderBy"); idx > 0 {
-		afterBy = afterBy[:idx]
-	}
-
-	if afterBy == "" {
-		a.addError(pos, "inferred API '%s' is incomplete — missing field name after By", apiName)
-		return
-	}
-	if strings.HasSuffix(afterBy, "And") || strings.HasSuffix(afterBy, "Or") {
-		suffix := afterBy[len(afterBy)-2:]
-		if strings.HasSuffix(afterBy, "And") {
-			suffix = "And"
-		}
-		a.addError(pos, "inferred API '%s' is incomplete — missing field name after %s", apiName, suffix)
-		return
-	}
-
-	if modelType.Fields != nil {
-		a.validateFieldSegments(pos, apiName, afterBy, modelType)
-	}
-}
-
-// validateFieldSegments checks that each field reference in a By-clause exists in the model.
-func (a *Analyzer) validateFieldSegments(pos token.Position, apiName, afterBy string, model *ResolvedType) {
-	// Known operator suffixes to strip before field matching
-	opSuffixes := []string{
-		"GreaterThanEqual", "LessThanEqual", "GreaterThan", "LessThan",
-		"NotContaining", "StartingWith", "EndingWith", "Containing",
-		"IsNotNull", "IsNull", "NotNull", "Between", "NotIn", "In",
-		"NotLike", "Like", "IgnoreCase", "Not", "True", "False",
-		"After", "Before", "OrderBy",
-	}
-
-	// Split by And/Or
-	segments := splitByAndOr(afterBy)
-
-	for _, seg := range segments {
-		// Strip operator suffix
-		field := seg
-		for _, op := range opSuffixes {
-			if strings.HasSuffix(field, op) {
-				field = field[:len(field)-len(op)]
-				break
-			}
-		}
-
-		if field == "" {
-			continue // operator-only segment like "True"/"IsNull"
-		}
-
-		// Lowercase first char to match field names
-		fieldName := lowerFirstIdentifier(field)
-		// Check explicit fields + implicit timestamp fields
-		if _, ok := model.Fields[fieldName]; !ok {
-			if fieldName != "createdAt" && fieldName != "updatedAt" && fieldName != "deletedAt" {
-				a.addError(pos, "inferred API '%s' — unknown field '%s'", apiName, fieldName)
-			}
-		}
-	}
-}
-
-// splitByAndOr splits "EmailAndNameOrAge" into ["Email", "Name", "Age"].
-// splitByAndOr splits "EmailAndNameOrAge" into ["Email", "Name", "Age"].
-// Only splits at PascalCase boundaries: the char before "And"/"Or" must be lowercase
-// and the char after must be uppercase, to avoid splitting field names like "OrderId".
-func splitByAndOr(s string) []string {
-	var parts []string
-	for len(s) > 0 {
-		idx, sepLen := findAndOrBoundary(s)
-		if idx < 0 {
-			parts = append(parts, s)
-			break
-		}
-		if idx > 0 {
-			parts = append(parts, s[:idx])
-		}
-		s = s[idx+sepLen:]
-	}
-	return parts
-}
-
-// findAndOrBoundary finds the first "And"/"Or" at a PascalCase word boundary.
-func findAndOrBoundary(s string) (int, int) {
-	for i := 0; i < len(s); i++ {
-		// Check "And" at position i
-		if i+3 <= len(s) && s[i:i+3] == "And" {
-			if isPascalBoundary(s, i, 3) {
-				return i, 3
-			}
-		}
-		// Check "Or" at position i
-		if i+2 <= len(s) && s[i:i+2] == "Or" {
-			if isPascalBoundary(s, i, 2) {
-				return i, 2
-			}
-		}
-	}
-	return -1, 0
-}
-
-// isPascalBoundary checks if the separator at position idx is at a PascalCase word boundary.
-func isPascalBoundary(s string, idx, sepLen int) bool {
-	// Must not be at the start (need a preceding field)
-	if idx == 0 {
-		return false
-	}
-	// Char before must be lowercase (end of previous field name)
-	prev, _ := utf8.DecodeLastRuneInString(s[:idx])
-	if !unicode.IsLower(prev) {
-		return false
-	}
-	// Char after separator must be uppercase (start of next field) or end of string
-	after := idx + sepLen
-	if after >= len(s) {
-		return true // trailing And/Or
-	}
-	next, _ := utf8.DecodeRuneInString(s[after:])
-	return unicode.IsUpper(next)
 }
 
 // validateNativeReturnType checks that @native APIs declare a return type.
@@ -1443,14 +1283,6 @@ func directiveIdentifierArg(directive *ast.Directive, index int) string {
 		return ""
 	}
 	return identifier.Name
-}
-
-func lowerFirstIdentifier(value string) string {
-	if value == "" {
-		return ""
-	}
-	r, size := utf8.DecodeRuneInString(value)
-	return string(unicode.ToLower(r)) + value[size:]
 }
 
 func upperFirstIdentifier(value string) string {

@@ -408,12 +408,6 @@ func TestAnalyzerStreamAndInferredTypeValidationEdgeCases(t *testing.T) {
 	if got := stripTopFirstPrefix("First45Users"); got != "Users" {
 		t.Fatalf("First prefix = %q", got)
 	}
-	modelType := &ResolvedType{Kind: TypeModel, Name: "User", Fields: map[string]*FieldInfo{"name": {Name: "name", Type: analyzer.types["String"]}}}
-	analyzer.validateAfterModel(token.Position{}, "listUsersByNameOrderByCreatedAt", "ByNameOrderByCreatedAt", modelType)
-	analyzer.validateAfterModel(token.Position{}, "listUsersByTrue", "ByTrue", modelType)
-	if isPascalBoundary("AndName", 0, 3) || isPascalBoundary("XAndName", 1, 3) || !isPascalBoundary("xAnd", 1, 3) {
-		t.Fatal("Pascal boundary validation is inconsistent")
-	}
 	analyzer.validateFunctionResult(&ast.FnDecl{
 		ReturnType: &ast.TypeRef{Name: "Result", IsList: true},
 		Directives: []*ast.Directive{{Name: "native"}},
@@ -811,8 +805,7 @@ func TestFederationIdentifierHelpers(t *testing.T) {
 	if directiveIdentifierArg(directive, 0) != "" || directiveIdentifierArg(directive, 1) != "" {
 		t.Fatal("invalid directive identifiers were accepted")
 	}
-	if lowerFirstIdentifier("") != "" || upperFirstIdentifier("") != "" ||
-		lowerFirstIdentifier("Üser") != "üser" || upperFirstIdentifier("über") != "Über" {
+	if upperFirstIdentifier("") != "" || upperFirstIdentifier("über") != "Über" {
 		t.Fatal("Unicode identifier case conversion failed")
 	}
 }

@@ -246,10 +246,7 @@ func (a *Analyzer) managedOrderField(model, name string) bool {
 	for _, file := range a.files {
 		for _, declaration := range file.Models {
 			if declaration.Name == model {
-				if name == "deletedAt" {
-					return hasModelDirective(declaration.Directives, "soft")
-				}
-				return !hasModelDirective(declaration.Directives, "noTime")
+				return inferred.ManagedTimestampName(declaration, name) != ""
 			}
 		}
 	}
