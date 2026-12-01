@@ -1,9 +1,9 @@
 {
-  "main": "223bc3e108c5ae6127e9314a1f0190f22794589e",
+  "main": "9041fdf9db4d9d240e0b26726978160b3105f020",
   "arms": {
-    "A": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
-    "F": "ba39b3188a963b6c40d88c5406373b9cf8a9e6a6",
-    "G": "d53266f0f0ad790a5961b40961f693ff962176f7"
+    "A": "8c973141e4e274fadcdc00fc4aa1202d15420d19",
+    "F": "9d9e2e887155818f91f17a3da7e2de5eb9e9615d",
+    "G": "b1f3a49ecc6fd4a7356cd4dae316ebacdcafcc55"
   },
   "patches": {
     "F": {
@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "80c138f3f4b44689cb980e5cfba9719a44992659",
-  "diagnosticParentTree": "146dbe18fceb8be10329a28f2fb26759f010a3e8",
+  "diagnosticParent": "152f31545dc523b321e8e493535df226f85835ec",
+  "diagnosticParentTree": "7ac89ce5486fa80bfc98a5c259a886a3a3c26aee",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -260,7 +260,7 @@
     }
   },
   "armRoles": {
-    "A": "current main with the updated network graph",
+    "A": "current main including the reviewed HTTP/2 server header handling",
     "F": "F2 replayed on current main",
     "G": "F5 one-pass validated integer scan replayed on the same main"
   },
@@ -714,5 +714,54 @@
     },
     "conclusion": "failure",
     "acceptanceTransferred": false
+  },
+  "priorF5On223bc3": {
+    "base": "223bc3e108c5ae6127e9314a1f0190f22794589e",
+    "arms": {
+      "A": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+      "F": "ba39b3188a963b6c40d88c5406373b9cf8a9e6a6",
+      "G": "d53266f0f0ad790a5961b40961f693ff962176f7"
+    },
+    "event": {
+      "diagnostic": "152f31545dc523b321e8e493535df226f85835ec",
+      "run": 46538274445,
+      "attempt": 1
+    },
+    "stockControl": {
+      "slot": 8,
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "artifact": {
+        "digest": "sha256:70b7e88ef9c6a97252f4689e51e29daf747ef878b110a8d9cb609d7ef2f8df36",
+        "id": 15436797856,
+        "name": "federation-end-marker-after84-46538274445-1-slot-8",
+        "size_in_bytes": 119383,
+        "workflow_run": {
+          "head_branch": "diagnostics/federation-end-marker-after84",
+          "head_repository_id": 1199679598,
+          "head_sha": "152f31545dc523b321e8e493535df226f85835ec",
+          "id": 46538274445,
+          "repository_id": 1199679598
+        }
+      },
+      "block": "1-AA-reverse",
+      "sample": "BenchmarkMergeDestination/columnar=true/rows=128/direct=true-2",
+      "medianNS": [
+        477.6,
+        504.1
+      ],
+      "deltaNS": 26.5,
+      "deltaPercent": 5.55,
+      "confirmationBlockMedianNS": [
+        482.25,
+        484.15
+      ]
+    },
+    "goQuality": {
+      "run": 46538284252,
+      "head": "3e4bee26b5a4367b466eb2741032f64f16871312",
+      "artifact": 15437500791,
+      "digest": "sha256:0f3e5d4594ff897040c760c6e32a8273a5da68f53ee785a8833f4a4ac9640490"
+    },
+    "scope": "Historical measurements on the pre-HTTP/2 main only; source transport inputs changed and the same-side control failed."
   }
 }

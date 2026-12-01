@@ -39,7 +39,7 @@ jobs:
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
-          ref: 223bc3e108c5ae6127e9314a1f0190f22794589e
+          ref: 9041fdf9db4d9d240e0b26726978160b3105f020
           path: .tmp/federation-after84-source
           persist-credentials: false
       - if: steps.route.outputs.matched == 'true'
@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 223bc3e108c5ae6127e9314a1f0190f22794589e
+          ref: 9041fdf9db4d9d240e0b26726978160b3105f020
           path: .tmp/federation-after84-source
           persist-credentials: false
       - name: Authenticate both CPU models and every compatible comparison
