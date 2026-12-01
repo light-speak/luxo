@@ -13,7 +13,8 @@ import (
 func (c *compiler) compileTypedGroup(plan *ast.GroupProjection) string {
 	var b strings.Builder
 	chain := flattenChain(plan.Input)
-	if root, ok := chain[0].expr.(*ast.Ident); ok && root.Name == plan.Model {
+	_, local := c.vars[plan.Model]
+	if root, ok := chain[0].expr.(*ast.Ident); ok && root.Name == plan.Model && !local {
 		links := chain[1:]
 		if len(links) == 0 || links[0].method != "where" {
 			links = append([]chainLink{{method: "where"}}, links...)

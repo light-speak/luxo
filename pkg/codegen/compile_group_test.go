@@ -1,9 +1,13 @@
 package codegen
 
 import (
-	"github.com/light-speak/luxo/pkg/ast"
+	goast "go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
 )
 
 func TestGroupScanScalarMappings(t *testing.T) {
@@ -136,8 +140,7 @@ func TestBooleanQueryHTTP(t *testing.T){
 }
 `
 
-func TestGeneratedTypedGroupedQuery(t *testing.T) {
-	runGeneratedFixture(t, `
+const typedGroupModels = `
 enum SaleState { OPEN CLOSED }
 model Sale @noTime {
  id: Int @id
@@ -151,6 +154,113 @@ type SaleSummary {
  state: SaleState
  minimum: Int?
 }
+`
+
+const groupedLexicalBindingAPIs = `
+api summarizeShadowedScopeAppend(): [SaleSummary] @scope(eligible) {
+ val Sale = Sale.where(state: SaleState.OPEN)
+ return Sale.where { it.points != 6 }.groupBy { it.state }.select { SaleSummary {
+  count: it.count(), state: it.key, minimum: it.min { it.optional }
+ } }
+}
+api summarizeShadowExit(inside: Boolean): [SaleSummary] {
+ if inside {
+  val Sale = Sale.where { it.points >= 6 }
+  return Sale.where { it.points < 9 }.groupBy { it.state }.select { SaleSummary {
+   count: it.count(), state: it.key, minimum: it.min { it.optional }
+  } }
+ }
+ return Sale.groupBy { it.state }.select { SaleSummary {
+  count: it.count(), state: it.key, minimum: it.min { it.optional }
+ } }
+}
+`
+
+func typedGroupFixtureIDs() StableIDs {
+	return StableIDs{ModelFields: map[string]map[string]int{
+		"Sale":        {"id": 1, "state": 2, "points": 3, "optional": 4},
+		"SaleSummary": {"count": 1, "state": 2, "minimum": 3},
+	}}
+}
+
+func TestFormalGenerateGroupLexicalBindings(t *testing.T) {
+	input := analyzePermissionFixture(t, typedGroupModels+groupedLexicalBindingAPIs)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, typedGroupFixtureIDs())
+	generated, err := mustNewGenerator(t, GeneratorConfig{Driver: DriverPG, IDs: ids}).Generate(input, "generated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := generated.Files["handler.gen.go"]
+	positions := token.NewFileSet()
+	file, err := parser.ParseFile(positions, "handler.gen.go", handler, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups [][]string
+	goast.Inspect(file, func(node goast.Node) bool {
+		selector, ok := node.(*goast.SelectorExpr)
+		if !ok || selector.Sel.Name != "GroupBy" {
+			return true
+		}
+		groups = append(groups, generatedGroupPredicates(selector.X, handler, positions))
+		return true
+	})
+	want := [][]string{
+		{".Points.Gte(6)", ".State.Eq(", ".Points.Neq(6)"},
+		{".Points.Gte(6)", ".Points.Lt(9)"},
+		nil,
+	}
+	if len(groups) != len(want) {
+		t.Fatalf("grouped queries: got %v, want %v", groups, want)
+	}
+	for i, predicates := range want {
+		where := strings.Join(groups[i], "\n")
+		if len(groups[i]) != len(predicates) {
+			t.Errorf("group %d predicates: got %v, want %v", i, groups[i], predicates)
+		}
+		for _, predicate := range predicates {
+			if !strings.Contains(where, predicate) {
+				t.Errorf("group %d lost predicate %q: %v", i, predicate, groups[i])
+			}
+		}
+	}
+}
+
+func generatedGroupPredicates(receiver goast.Expr, source []byte, positions *token.FileSet) []string {
+	var predicates []string
+	for {
+		switch expr := receiver.(type) {
+		case *goast.CallExpr:
+			method, ok := expr.Fun.(*goast.SelectorExpr)
+			if !ok || method.Sel.Name != "Where" {
+				return predicates
+			}
+			for _, arg := range expr.Args {
+				start := positions.Position(arg.Pos()).Offset
+				end := positions.Position(arg.End()).Offset
+				predicates = append(predicates, string(source[start:end]))
+			}
+			receiver = method.X
+		case *goast.Ident:
+			if expr.Obj == nil {
+				return predicates
+			}
+			declaration, ok := expr.Obj.Decl.(*goast.AssignStmt)
+			if !ok || len(declaration.Lhs) != 1 || len(declaration.Rhs) != 1 {
+				return predicates
+			}
+			receiver = declaration.Rhs[0]
+		default:
+			return predicates
+		}
+	}
+}
+
+func TestGeneratedTypedGroupedQuery(t *testing.T) {
+	runGeneratedFixture(t, typedGroupModels+`
 api summarizeSales(): [SaleSummary] {
  return Sale.groupBy { it.state }.select { SaleSummary {
   count: it.count(), state: it.key, minimum: it.min { it.optional }
@@ -173,6 +283,12 @@ api summarizeViaVariable(): [SaleSummary] {
   count: it.count(), state: it.key, minimum: it.min { it.optional }
  } }
  return summary
+}
+api summarizeShadowedBuilder(): [SaleSummary] {
+ val Sale = Sale.where { row -> row.points >= 6 }
+ return Sale.groupBy { it.state }.select { SaleSummary {
+  count: it.count(), state: it.key, minimum: it.min { it.optional }
+ } }
 }
 api summarizeLambda(): [SaleSummary] {
  return Sale.where { it.points >= 6 }.groupBy { it.state }.select { SaleSummary {
@@ -222,10 +338,7 @@ api summarizeEnumFunction(state: SaleState = SaleState.OPEN): [SaleSummary] {
   count: it.count(), state: it.key, minimum: it.min { it.optional }
  } }
 }
-`, typedGroupAssertions+typedGroupRequestHelper, StableIDs{ModelFields: map[string]map[string]int{
-		"Sale":        {"id": 1, "state": 2, "points": 3, "optional": 4},
-		"SaleSummary": {"count": 1, "state": 2, "minimum": 3},
-	}})
+`+groupedLexicalBindingAPIs, typedGroupAssertions+typedGroupRequestHelper, typedGroupFixtureIDs())
 }
 
 const typedGroupAssertions = `package generated
@@ -251,7 +364,7 @@ func newTypedGroupFixture(t testing.TB)(*api.Router,*pg.DB){
 func TestTypedGroupHTTP(t *testing.T){
  router,db:=newTypedGroupFixture(t)
  var err error
- for _,name:=range []string{"summarizeSales","summarizeViaFunction","summarizeFiltered","summarizeViaVariable","summarizeLambda","summarizeNamedLambda","summarizeScoped","summarizeScopedVariable","summarizeHaving","summarizeHavingNull","summarizeEnumParameter","summarizeEnumNamed"}{for _,binary:=range []bool{false,true}{t.Run(fmt.Sprintf("%s/%v",name,binary),func(t *testing.T){
+ for _,name:=range []string{"summarizeSales","summarizeViaFunction","summarizeFiltered","summarizeViaVariable","summarizeShadowedBuilder","summarizeLambda","summarizeNamedLambda","summarizeScoped","summarizeScopedVariable","summarizeHaving","summarizeHavingNull","summarizeEnumParameter","summarizeEnumNamed"}{for _,binary:=range []bool{false,true}{t.Run(fmt.Sprintf("%s/%v",name,binary),func(t *testing.T){
   response:=groupedResponse(t,router,name,"count,state,minimum",[]byte{7},binary)
   if response.Code!=200{t.Fatalf("status=%d body=%s",response.Code,response.Body.String())}
   var values []SaleSummary
@@ -264,7 +377,7 @@ func TestTypedGroupHTTP(t *testing.T){
   if len(values)!=wantGroups{t.Fatalf("missing grouped output: %+v",values)}
   wantState:=SaleStateOPEN;if name=="summarizeHavingNull"{wantState=SaleStateCLOSED}
   if wantGroups==1&&values[0].State!=wantState{t.Fatalf("wrong logical grouping: %+v",values)}
-  wantOpen:=int64(2);if name=="summarizeLambda"||name=="summarizeNamedLambda"||name=="summarizeScoped"||name=="summarizeScopedVariable"{wantOpen=1}
+  wantOpen:=int64(2);if name=="summarizeShadowedBuilder"||name=="summarizeLambda"||name=="summarizeNamedLambda"||name=="summarizeScoped"||name=="summarizeScopedVariable"{wantOpen=1}
   for _,value:=range values{switch value.State{
    case SaleStateOPEN:if value.Count!=wantOpen||value.Minimum==nil||*value.Minimum!=3{t.Fatalf("open: %+v",value)}
    case SaleStateCLOSED:if value.Count!=1||value.Minimum!=nil{t.Fatalf("closed: %+v",value)}
@@ -273,7 +386,35 @@ func TestTypedGroupHTTP(t *testing.T){
  })}}
  testGroupedSelection(t,router)
  testEnumQueryParameters(t,router)
+ testGroupedLexicalBindings(t,router)
  testGroupedErrorsAndEmpty(t,router,db)
+}
+func testGroupedLexicalBindings(t *testing.T,router *api.Router){
+ t.Helper()
+ for _,sample:=range []struct{
+  name string
+  args map[string]any
+  groups int
+  open,closed int64
+ }{
+  {"summarizeShadowedScopeAppend",nil,0,0,0},
+  {"summarizeShadowExit",map[string]any{"inside":true},1,1,0},
+  {"summarizeShadowExit",map[string]any{"inside":false},2,2,1},
+ }{for _,binary:=range []bool{false,true}{t.Run(fmt.Sprintf("%s/%v/%v",sample.name,sample.args["inside"],binary),func(t *testing.T){
+  response:=groupedResponse(t,router,sample.name,"count,state,minimum",[]byte{7},binary,sample.args)
+  if response.Code!=200{t.Fatal(response.Code,response.Body.String())}
+  var values []SaleSummary
+  if binary{var err error;values,err=ReadColumnarSaleSummary(response.Body.Bytes());if err!=nil{t.Fatal(err)}}else{
+   var envelope struct{Data []SaleSummary};if err:=json.Unmarshal(response.Body.Bytes(),&envelope);err!=nil{t.Fatal(err)};values=envelope.Data
+  }
+  var open,closed int64
+  for _,value:=range values{switch value.State{
+   case SaleStateOPEN:open+=value.Count
+   case SaleStateCLOSED:closed+=value.Count
+   default:t.Fatalf("unknown state: %+v",value)
+  }}
+  if len(values)!=sample.groups||open!=sample.open||closed!=sample.closed{t.Fatalf("wrong grouped counts: %+v",values)}
+ })}}
 }
 func BenchmarkTypedGroupHTTP(b *testing.B){
  router,_:=newTypedGroupFixture(b)
