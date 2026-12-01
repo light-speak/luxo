@@ -190,8 +190,8 @@
       "scope": "Historical at exact 6113 A/E. No prior result substitutes for fresh A/F or E/F."
     }
   },
-  "diagnosticParent": "205385f95cff0b82190386b72702629cbb27c283",
-  "diagnosticParentTree": "349766daf11384d1acd81c234d1789fde707808b",
+  "diagnosticParent": "781f44042c6f6de1d5a08bea3035fe628b47354a",
+  "diagnosticParentTree": "84458f7b9a8236c6fd2d486476ea031e186ee84d",
   "previousExactMain": "1cf3250b4478c3883c6ae2341fa35fe563d214db",
   "previousExactF": "04340fe66fc7c267f24b557a3584809d1b36380f",
   "previousExactF2": "e385513e62b3c42baa9622308d3c4aa52e7d211f",
@@ -1011,5 +1011,48 @@
       "original128MergeLoopLayoutRestored": true,
       "carryMeasuredVerdictForward": false
     }
+  },
+  "routingSupplement": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "originalWindowsUnchanged": true,
+    "fullProtocol": true,
+    "independentFullTwoCPUAcceptance": false,
+    "complements": {
+      "run": 46574898627,
+      "attempt": 1,
+      "head": "781f44042c6f6de1d5a08bea3035fe628b47354a",
+      "carrierTree": "84458f7b9a8236c6fd2d486476ea031e186ee84d"
+    },
+    "knownIntelStockWitnesses": [
+      {
+        "slot": 8,
+        "raw": {
+          "id": 15453317372,
+          "digest": "sha256:a7f6ac9abf7ee2cc0dc55adef9c8f780c0066b5b97f327b90421801a5233808d"
+        }
+      },
+      {
+        "slot": 1,
+        "raw": {
+          "id": 15452887410,
+          "digest": "sha256:5824b61655dd8af2ba975dd628bc4a0e7633b4a9226ed3e82704c7b9c3f61fc8"
+        }
+      }
+    ],
+    "knownExactStockAndMarkerBinarySHA256": {
+      "A": "cb8d2118d79b461aee12aead356a43f8a38c8d92d8d0225dc81f56bd831b002e",
+      "A-merge": "569a095e7ead0e7afae7d0fd618a9f4f1501f4ad6abc06efd5d16afdede68e2e",
+      "F": "ede47683c60abc4621b1a48a97058e31d13d2ccfd3539c49181d820bb1d3b2e3",
+      "F-merge": "6c05ec39ea53107a3b27af4cb70e754e29b90bca90c821ed472744bb202fc1eb",
+      "G": "68033be84023067587c4f3c428cef09b0846c028d17ff28adc1e1a264a21c9a0",
+      "G-merge": "9a23dd5e97073701eb58bd4220a0c1da65a832c1e2210b07b6050999ea4df554"
+    },
+    "stockBinaryReferenceDoesNotSupersedeRuntime": true,
+    "requiredJointReview": [
+      "Exact role trees and same test/compiler profile",
+      "Both CPU families and distinct measured boot IDs",
+      "Original 24 stock, 9 codec, 4 live page leaves",
+      "A to placement and H to placement with same-side controls passed"
+    ]
   }
 }

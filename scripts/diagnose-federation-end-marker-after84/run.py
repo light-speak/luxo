@@ -16,7 +16,7 @@ import shutil
 import subprocess
 
 NAME = "federation-end-marker-after84"
-BRANCH = "refs/heads/diagnostics/federation-parser-placement"
+BRANCH = "refs/heads/diagnostics/federation-parser-placement-amd"
 REPO = "light-speak/luxo"
 REPO_ID = 1199679598
 DRIVER = Path(__file__).resolve().parent
@@ -195,10 +195,14 @@ def event():
          "wrong exact diagnostic parent")
     changed = set(git(WORKSPACE, "diff", "--no-renames", "--name-status", PARENT, head).splitlines())
     path = str(DRIVER.relative_to(WORKSPACE))
-    expected = {f"M\t{path}/{name}" for name in ("run.py", "manifest.json", "F.patch.gz", "G.patch.gz")}
+    expected = {f"M\t{path}/{name}" for name in ("run.py", "manifest.json")}
     expected.add(f"M\t.github/workflows/diagnose-{NAME}.yml")
     need(changed == expected, "unexpected Federation diagnostic files")
     return {"diagnostic": head, "run": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
+
+
+def matches_cpu(cpu):
+    return cpu == CPUS[0] == SPEC["routingSupplement"]["cpu"]
 
 
 def route():
@@ -206,10 +210,10 @@ def route():
             if line.startswith("model name")}
     slot = int(os.environ["SLOT"])
     need(slot in SLOTS, "wrong native matrix slot")
-    if cpu in CPUS:
+    if matches_cpu(cpu):
         need(output(WORKSPACE, "uname", "-sm").strip() == "Linux x86_64"
              and 'VERSION_ID="24.04"' in Path("/etc/os-release").read_text().splitlines(), "wrong hosted runner OS")
-    return {**event(), "slot": slot, "cpu": cpu, "matched": cpu in CPUS,
+    return {**event(), "slot": slot, "cpu": cpu, "matched": matches_cpu(cpu),
             "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
 
 
@@ -369,7 +373,7 @@ def summarize():
                      and not any(entry.endswith(".test") for entry in entries), "invalid archived native files")
                 row = json.loads(archive.read("route.json"))
                 need(all(row[key] == value for key, value in active.items()) and row["slot"] == slot
-                     and row["matched"] is (row["cpu"] in CPUS) and re.fullmatch(r"[0-9a-f-]{36}", row["boot"]),
+                     and row["matched"] is matches_cpu(row["cpu"]) and re.fullmatch(r"[0-9a-f-]{36}", row["boot"]),
                      "invalid archived native route")
                 item = {"route": row, "artifact": meta["id"], "digest": meta["digest"]}
                 slots.append(item)
@@ -381,12 +385,13 @@ def summarize():
             errors.append({"slot": slot, "error": str(error)})
     matched = [slot for slot in slots if "report" in slot]
     unique = len({item["route"]["boot"] for item in slots}) == len(slots)
-    both = {item["route"]["cpu"] for item in matched} == set(CPUS)
-    passed = not errors and unique and both and all(not any(item["report"]["sameBinaryControls"].values())
+    has_amd = bool(matched)
+    passed = not errors and unique and has_amd and all(not any(item["report"]["sameBinaryControls"].values())
              and all(item["report"]["strictGates"][kind] == 0 for kind in REQUIRED) for item in matched)
     save(WORKSPACE / ".tmp/federation-after84-summary.json", {"event": active, "binding": SPEC, "slots": slots,
-         "uniqueBoots": unique, "bothOriginalCPUModels": both, "errors": errors, "passed": passed, "formalGateWaived": False})
-    need(passed, "required original CPU unavailable or unresolved candidate, control, or artifact result")
+         "uniqueBoots": unique, "bothOriginalCPUModels": False, "amdRoutingQualified": has_amd,
+         "amdSupplementOnly": True, "errors": errors, "passed": passed, "formalGateWaived": False})
+    need(passed, "no complete AMD 7763 witness or unresolved candidate, control, or artifact result")
 
 
 if __name__ == "__main__":
