@@ -1,8 +1,8 @@
 {
   "product": {
-    "mainBase": "4a34073c82bb71356187556a7830570c8da20a0a",
-    "mainTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
-    "defaultCandidateTree": "40d922318a043ef51e6fc21fa177841674bf20fb",
+    "mainBase": "2905454d0dc3b9eb7cf3c57a5669d01bb24861ce",
+    "mainTree": "a8deb67d501b278b37485390b092112a5dd3a03a",
+    "defaultCandidateTree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -22,62 +22,26 @@
     "changed-outputs.go.txt": "2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
-    "anchor-main4a34073.patch.gz": "0666e93d5f9638139f37efb16a3f2a6c58b1cb9053ea1811a121a581c1132a15",
-    "record-path-main4a34073.patch.gz": "32b06c6c13cc9289f181a039dd2ed02a4873c3f18bbd9e5d26ecda3d5b03fbc3"
+    "record-path-main2905454.patch.gz": "9156421782afdc02ab7f35d5beeea14c2c9895c2c23aeaeeaea80067c8167891",
+    "stage-path-main2905454.patch.gz": "a56ea652d282a71d05921c9864f83833216df822476e27e8d69a23a93a4fbdcf"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
-    "parent": "384cd86bd50b2293290752ef45f3249441855343",
+    "parent": "c54026bcd956b339fbe5f646ee91d942524f47ff",
     "event": "push"
   },
   "sourceArms": {
     "main": {
-      "tree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+      "tree": "a8deb67d501b278b37485390b092112a5dd3a03a",
       "paths": [],
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
-    "d88": {
-      "tree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
-      "paths": [
-        "cmd/luxo/cli_test.go",
-        "cmd/luxo/deploy.go",
-        "cmd/luxo/deploy_test.go",
-        "cmd/luxo/deploy_unix_test.go",
-        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
-        "cmd/luxo/gen.go",
-        "cmd/luxo/gen_plan.go",
-        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
-        "cmd/luxo/gen_project_identity_other_test.go",
-        "cmd/luxo/gen_project_identity_windows_test.go",
-        "cmd/luxo/gen_publication_darwin_test.go",
-        "cmd/luxo/gen_publication_test.go",
-        "cmd/luxo/gen_publication_unix_test.go",
-        "cmd/luxo/gen_publish.go",
-        "cmd/luxo/gen_publish_test.go",
-        "cmd/luxo/gen_transaction.go",
-        "internal/filepublish/access_fault_linux_test.go",
-        "internal/filepublish/access_linux.go",
-        "internal/filepublish/access_linux_test.go",
-        "internal/filepublish/filepublish.go",
-        "internal/filepublish/filepublish_test.go",
-        "internal/filepublish/open_flags_other.go",
-        "internal/filepublish/open_flags_unix.go",
-        "internal/filepublish/open_flags_unix_test.go",
-        "internal/filepublish/save_source_other.go",
-        "pkg/lockfile/lockfile.go",
-        "pkg/lockfile/lockfile_test.go"
-      ],
-      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "bundle": "anchor-main4a34073.patch.gz",
-      "patchSHA256": "1331d5643fb51c0c2f3df4b578ddeac5c5bf0a6f935d845d6d47ab9d0e974e25"
-    },
     "record-path": {
-      "tree": "40d922318a043ef51e6fc21fa177841674bf20fb",
+      "tree": "0cff2e9b404c1a18ccfa5c65de882ccd9d536093",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -107,32 +71,72 @@
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "record-path-main4a34073.patch.gz",
-      "patchSHA256": "f08bdda56754c25ea992ac314abb3c113c9ff4a205e27f88bcabf9bef00634ed",
+      "bundle": "record-path-main2905454.patch.gz",
+      "patchSHA256": "2417770ff2a733c89a60ed76bb23367597df1bc1f371c6a2448fa09113579551",
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
+    },
+    "stage-path": {
+      "tree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "bundle": "stage-path-main2905454.patch.gz",
+      "patchSHA256": "0456a409f751f8192e0a7b25098baf2b151ade27701d5d2fba123def5530cbaa",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
   },
   "comparisonScopes": {
     "structure-parent": {
-      "baseRole": "D88Gen",
-      "baseArm": "d88",
-      "candidateArm": "record-path",
-      "baseTree": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
+      "baseRole": "RecordPathGen",
+      "baseArm": "record-path",
+      "candidateArm": "stage-path",
+      "baseTree": "0cff2e9b404c1a18ccfa5c65de882ccd9d536093",
       "suites": [
         "gen",
-        "compose"
+        "compose",
+        "save",
+        "save-fallback"
       ],
       "equivalentAllLeaves": true
     },
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "record-path",
-      "baseTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
+      "candidateArm": "stage-path",
+      "baseTree": "a8deb67d501b278b37485390b092112a5dd3a03a",
       "suites": [
         "gen",
-        "compose"
+        "compose",
+        "save",
+        "save-fallback"
       ],
       "equivalentAllLeaves": false
     }
@@ -155,7 +159,9 @@
     "full": {
       "suites": [
         "gen",
-        "compose"
+        "compose",
+        "save",
+        "save-fallback"
       ],
       "cases": null
     }
@@ -173,7 +179,7 @@
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
       "exact baseline/exact baseline",
-      "exact record-path candidate/exact record-path candidate"
+      "exact stage-path candidate/exact stage-path candidate"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -181,9 +187,10 @@
       "changed": 3,
       "zero": 3,
       "directory": 3,
-      "save": 100
+      "save": 100,
+      "save-fallback": 100
     },
-    "scope": "Full profile keeps all original Gen first/replace/schema-error and Compose first/repeat/blocked-output/first-new-ignore at1/8. Original validity classification is retained: release has8 strict success leaves and6 non-equivalent advisory leaves; equivalent d88 parent has all14 strict. Short retains original replace8/repeat1. AA/GG both directions,10-pair primary/confirmation, fixed evaluator and thresholds unchanged. No Save or invented timed recovery leaf.",
+    "scope": "Full original Gen first/replace/schema-error and Compose first/repeat/blocked-output/first-new-ignore at1/8 plus original SaveLoad and all four SaveTargetFallback leaves. AA/GG both directions,10-pair primary/confirmation, fixed evaluator and thresholds unchanged. Release keeps8 strict Gen/Compose success leaves plus5 equivalent strict Save leaves and6 advisory Gen/Compose leaves; equivalent40d9 parent keeps all19 strict. Short remains original Gen replace8/Compose repeat1 only. No timed recovery invented.",
     "saveProtocolBoundary": "BenchmarkSaveLoad uses 100 fixed iterations per process in this reused native harness. It is not the PR216 ordinary 200ms sampling protocol; no old distribution or approval is transferred.",
     "comparisonBudgetsTransferred": false
   },
@@ -200,9 +207,9 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Exact current main4a and exact d88 compared independently against exact40d9. Only private derived path text is reused; all original live observations, syncs, file lifetimes, JSON bytes and recovery format remain. No prior cost approvals transferred.",
+    "scope": "Pinned main2905454 and its rebased40d9 tree0cff2e9b compare separately against rebased stage-path tree3ba27dfd. Only staging basename/path construction changes from40d9. All file I/O, ACL, identity observations, syncs, cleanup and recovery format remain; no prior cost approval transferred.",
     "nativeFunctional": "Separate Linux job; no functional work is added to timing-host per-side process flow.",
-    "saveFixture": "Not sampled: Source delta only CLI, root Save remains unchanged. No old same-binary exception is applied."
+    "saveFixture": "SaveLoad uses the original checked fixture overlay, differing from the current source fixture only by error checks. SaveTargetFallback uses its original standalone fixture. Both use fixed100x, not PR216 ordinary200ms. All five leaves strictly sampled on both scopes with original gate, no approved-cost or same-binary exception."
   },
   "nativeFunctional": {
     "unit": {
@@ -220,7 +227,9 @@
         "TestLinuxSaveUsesAccessFromOpenedInode",
         "TestLinuxSavePreservesSourceStatError",
         "TestReplacePreservesLinuxNamedACL",
-        "TestReplacePreservesLinuxAbsentACLUnderInheritance"
+        "TestReplacePreservesLinuxAbsentACLUnderInheritance",
+        "TestStagePathMatchesJoinedName",
+        "TestStagePathAvoidsIntermediateNameAllocation"
       ],
       "github.com/light-speak/luxo/pkg/lockfile": [
         "TestSavePublishesNewAndReplacementLocks"
@@ -269,20 +278,100 @@
     ]
   },
   "sourceEpoch": {
-    "main": "4a34073c82bb71356187556a7830570c8da20a0a",
-    "mainTree": "b0a246304a61e9af62ec80f86ddbcd69e27de8e4",
-    "oldCandidateD88": "4ad6f6da16b98164d0f4aa740342786b53bce22a",
-    "localCandidate": "40d922318a043ef51e6fc21fa177841674bf20fb",
-    "sourceProof": "69 original function bodies unchanged;7 normalize to original filesystem sequences; journal public fields unchanged. Local Darwin allocation triage only, no time acceptance.",
-    "localBeforeCandidateOriginalAllocationPairs": 2,
-    "localCases": [
-      "gen first8",
-      "gen replace8",
-      "compose first1",
-      "compose repeat1"
+    "main": "2905454d0dc3b9eb7cf3c57a5669d01bb24861ce",
+    "mainTree": "a8deb67d501b278b37485390b092112a5dd3a03a",
+    "incrementalBaselineTree": "0cff2e9b404c1a18ccfa5c65de882ccd9d536093",
+    "candidateTree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+    "incrementalPaths": [
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/filepublish_test.go"
     ],
+    "parentRootProductPatchSHA256": "0456a409f751f8192e0a7b25098baf2b151ade27701d5d2fba123def5530cbaa",
+    "parentRootIncrementalPatchSHA256": "2230960b065775442a52c3d5f25f20f69c63d0839b25ad4cde5e3a40e9108734",
+    "wholeReleaseUnqualified": true,
     "currentEpochLinuxFunctionalPending": true,
     "currentEpochLinuxPerformancePending": true,
-    "wholeReleaseUnqualified": true
+    "currentEpochWindowsPending": true,
+    "oldMain4aEpochRetainedOnly": true,
+    "rebasedBaselinePatchSHA256": "2417770ff2a733c89a60ed76bb23367597df1bc1f371c6a2448fa09113579551"
+  },
+  "windowsFunctional": {
+    "driverSHA256": "1041423d7af8309e1d31bc5aa12b4df1a852c7691ae86f888d90d20c13c60c8f",
+    "go": {
+      "GOVERSION": "go1.27.4",
+      "GOHOSTOS": "windows",
+      "GOHOSTARCH": "amd64",
+      "GOOS": "windows",
+      "GOARCH": "amd64",
+      "GOAMD64": "v1",
+      "CGO_ENABLED": "0"
+    },
+    "requiredTests": [
+      "TestLinkNewPreservesPublishedFileOnCollision",
+      "TestStageCleansUpWhenMetadataCannotBeApplied",
+      "TestReplaceReportsDestinationPathErrors",
+      "TestStageReportsMissingDirectory",
+      "TestStageUsesRequestedDirectory",
+      "TestStagePathMatchesJoinedName",
+      "TestStagePathAvoidsIntermediateNameAllocation",
+      "TestStagePreservesExplicitMode",
+      "TestStageUsesSelectedCreateOperation",
+      "TestReplaceAcceptsRelativeDestination",
+      "TestInspectOpenedTargetRejectsClosedHandle",
+      "TestOpenExistingRejectsDifferentIdentityAndClosedRoot",
+      "TestOpenExistingRejectsObservedDirectory",
+      "TestReplaceExistingRejectsChangedDestination",
+      "TestStageObservedReplacementPreservesSourceAndDirectory",
+      "TestStageObservedReplacementRejectsChangedSourceBeforeStaging",
+      "TestStageObservedReplacementKeepsOpenErrors",
+      "TestReplacePreservesWindowsAccessDescriptor",
+      "TestRegularFileWindowsAccessRetainsOwnerAndEnforcement",
+      "TestWindowsLinkTargetInheritsVolumeForRootRelativePath",
+      "TestWindowsOpenExistingRejectsNonRegularMetadata",
+      "TestWindowsReplaceRejectsDirectoryThatDeniesNewFiles",
+      "TestWindowsReplaceRejectsExistingFileThatDeniesWrite",
+      "TestWindowsStageRejectsFileHandleWithoutReadControl",
+      "TestWindowsStagePreservesSourceWhenParentIsMissing",
+      "TestWindowsStageRejectsUnpreservedAccessMetadata",
+      "TestWindowsReplacePreservesNativeSymlinkTargets",
+      "TestWindowsReplacePreservesNativeSymlinkCycleError",
+      "TestWindowsCaptureWithRestrictedReparseHandle",
+      "TestWindowsReplacementAccessPropagatesSourceStatError",
+      "TestWindowsReplacementAccessPropagatesControlReaderError",
+      "TestWindowsAccessNormalizerPropagatesACEReaderError",
+      "TestWindowsReplacePreservesInvalidDestinationError",
+      "TestWindowsResolveTargetPreservesRemovedLinkError",
+      "TestWindowsResolveTargetKeepsLinkBudgetAfterReplacement",
+      "TestWindowsStageRejectsInvalidNativeBasename",
+      "TestWindowsAccessReapplyRejectsMissingDACL",
+      "TestRegularFileWindowsAccessRejectsSnapshotForms",
+      "TestWindowsAccessNormalizerPreservesNullDACL",
+      "TestWindowsVerifyPropagatesAbsoluteComparisonError",
+      "TestWindowsNativeOpaqueCallbackAccessDescriptor"
+    ],
+    "stagePathTests": [
+      "TestStagePathMatchesJoinedName",
+      "TestStagePathAvoidsIntermediateNameAllocation"
+    ],
+    "coverageFunctions": {
+      "StagingName": {
+        "start": 101,
+        "end": 105,
+        "blocks": 1
+      },
+      "fillStagingName": {
+        "start": 106,
+        "end": 115,
+        "blocks": 1
+      },
+      "stagingPath": {
+        "start": 116,
+        "end": 136,
+        "blocks": 5
+      }
+    },
+    "coverageSourceBlob": "83099b389daa934cb4d88188260cd976aa79b9ce",
+    "existingOptionalSkippedSubtestsRecorded": true,
+    "performanceMeasured": false
   }
 }

@@ -1,4 +1,4 @@
-name: Diagnose Linux Gen record path reuse across original first and repeat workloads
+name: Diagnose Linux staging path reuse across Gen Compose and Save
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'both-scopes' && format('["{0}"]', inputs.comparison) || '["structure-parent","release"]') }}
-        suite: [gen, compose]
+        suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.profile == 'short' && '["gen","compose"]' || '["gen","compose","save","save-fallback"]') }}
     env:
       GOTOOLCHAIN: local
       GOWORK: off
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-record-text-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-stage-path-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'full' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-record-text-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-stage-path-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
