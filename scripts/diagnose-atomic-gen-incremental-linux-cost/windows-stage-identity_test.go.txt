@@ -1,0 +1,48 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestWindowsNewGenerationStageCleansOwnedFileAfterAnchorCollision(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	transaction, err := prepareGenerationTransaction(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := ".luxo-stage-" + strings.Repeat("A", 26)
+	anchor := transaction.record(name)
+	const contents = "independently created anchor"
+	if err := root.WriteFile(anchor, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := root.Lstat(anchor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	entry := generationEntry{
+		Path: "luxo.lock", Destination: "luxo.lock", Stage: name,
+		stageRecordPath: anchor, Action: replaceGeneratedFile,
+	}
+	file, err := openNewGenerationStage(root, transaction, entry)
+	if file != nil {
+		file.Close()
+		t.Fatal("anchor collision returned a stage handle")
+	}
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("anchor collision returned %v, want os.ErrExist", err)
+	}
+	if _, err := root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed publication left its owned stage: %v", err)
+	}
+	current, err := root.Lstat(anchor)
+	if err != nil || !os.SameFile(original, current) {
+		t.Fatalf("failed publication changed the unowned anchor identity: %v", err)
+	}
+	assertAddProjectSnapshot(t, before)
+}

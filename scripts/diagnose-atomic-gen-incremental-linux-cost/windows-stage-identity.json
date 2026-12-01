@@ -1,0 +1,121 @@
+{
+  "event": {
+    "repository": "light-speak/luxo",
+    "ref": "refs/heads/diagnostics/atomic-gen-stage-path-windows",
+    "parent": "0ea7436069b1ccfed0b6369b13faf89c00f591dc"
+  },
+  "product": {
+    "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
+    "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
+    "defaultCandidateTree": "339100de34a6a6426432a0ab7a9897dc8e54c22a",
+    "patchSHA256": "4db2933e55c24509d48461582d369a4e2633e92da2cd3af2e9c2fbc517be64aa",
+    "changedPaths": [
+      "cmd/luxo/cli_test.go",
+      "cmd/luxo/deploy.go",
+      "cmd/luxo/deploy_test.go",
+      "cmd/luxo/deploy_unix_test.go",
+      "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+      "cmd/luxo/gen.go",
+      "cmd/luxo/gen_plan.go",
+      "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+      "cmd/luxo/gen_project_identity_other_test.go",
+      "cmd/luxo/gen_project_identity_windows_test.go",
+      "cmd/luxo/gen_publication_darwin_test.go",
+      "cmd/luxo/gen_publication_test.go",
+      "cmd/luxo/gen_publication_unix_test.go",
+      "cmd/luxo/gen_publish.go",
+      "cmd/luxo/gen_publish_test.go",
+      "cmd/luxo/gen_record_observation_linux.go",
+      "cmd/luxo/gen_record_observation_linux_test.go",
+      "cmd/luxo/gen_record_observation_other.go",
+      "cmd/luxo/gen_stage_identity_linux.go",
+      "cmd/luxo/gen_stage_identity_linux_test.go",
+      "cmd/luxo/gen_stage_identity_other.go",
+      "cmd/luxo/gen_stage_identity_test.go",
+      "cmd/luxo/gen_transaction.go",
+      "internal/filepublish/access_fault_linux_test.go",
+      "internal/filepublish/access_linux.go",
+      "internal/filepublish/access_linux_test.go",
+      "internal/filepublish/filepublish.go",
+      "internal/filepublish/filepublish_test.go",
+      "internal/filepublish/open_flags_other.go",
+      "internal/filepublish/open_flags_unix.go",
+      "internal/filepublish/open_flags_unix_test.go",
+      "internal/filepublish/save_source_other.go",
+      "pkg/lockfile/lockfile.go",
+      "pkg/lockfile/lockfile_test.go"
+    ],
+    "sourceBlobs": {
+      "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
+      "cmd/luxo/go.mod": "cd512815206425eba9956eaaa46bc6ec3e8222a7",
+      "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
+      "pkg/lux/pg/go.mod": "45924f93c47a392fcd91c00712fa05c4e81b2869",
+      "pkg/lux/pg/go.sum": "5cc7a02cd4b401e6371f630851cfd24afe28fc51",
+      "cmd/luxo/gen_publish.go": "f9e5839fa62abc78c20b8d307a2d945236da2d63",
+      "cmd/luxo/gen_stage_identity_other.go": "2f33514fd6b40f10eaa73bff5a6e43751658c6d1",
+      "cmd/luxo/gen_stage_identity_test.go": "1a52f950035220d8aba4e1efe8f79ba77c0dccd9",
+      "cmd/luxo/gen_publish_test.go": "6b5cf7c0224bf68c042a12da86f4d1d36a428783",
+      "internal/filepublish/filepublish.go": "83099b389daa934cb4d88188260cd976aa79b9ce"
+    }
+  },
+  "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
+  "inputsSHA256": {
+    "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "windows-stage-identity.patch.gz": "bcd68075dd38251c63ef87ae6ce8f87e5a516a1311b202d0391fb106997d6848",
+    "windows-stage-identity_test.go.txt": "3105fb7f2009219f0e9431aeb77ec5a9d77a07215e59e97cfc74367c515d6b11"
+  },
+  "windowsFunctional": {
+    "driverSHA256": "48fcfc0db969e38c80ab3d1b9ccd66c091d7e94f5e6229b557de446a94ebcb3c",
+    "go": {
+      "CGO_ENABLED": "0",
+      "GOAMD64": "v1",
+      "GOARCH": "amd64",
+      "GOHOSTARCH": "amd64",
+      "GOHOSTOS": "windows",
+      "GOOS": "windows",
+      "GOVERSION": "go1.27.4"
+    },
+    "requiredTests": [
+      "TestNewGenerationStageIdentityRetainsOpenedFile",
+      "TestNewGenerationStageIdentityRejectsNilFile",
+      "TestGenerationPublicationCommitAndRollback",
+      "TestGenerationPublicationCommitAndRollback/rollback",
+      "TestGenerationPublicationCommitAndRollback/commit",
+      "TestGenerationPublicationDiscardsPartialStageBatch",
+      "TestWindowsNewGenerationStageCleansOwnedFileAfterAnchorCollision"
+    ],
+    "coverageAnchors": {
+      "gen_stage_identity_other.go": [
+        "return file.Stat()",
+        "return sameGenerationPath(owned, observed)"
+      ],
+      "gen_publish.go": [
+        "owned, err = captureGenerationStageIdentity(file)",
+        "observed = true",
+        "removed, cleanupErr := removeGenerationStageMatching(root, path, matches)",
+        "cleanupErr = syncGenerationDirectory(root, filepath.Dir(path))",
+        "if err := anchorNewGenerationFileAt(root, transaction, path, entry.Stage, entry.stageRecordPath, matches); err != nil {"
+      ]
+    }
+  },
+  "reusedFilepublish": {
+    "oldSourceTree": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+    "run": 46589126264,
+    "attempt": 1,
+    "job": 142442285105,
+    "zip": 15458313455,
+    "zipSHA256": "cb3efcd49d9a96593a7e26e4165ac41564023232184f71d6e4436a41794c999c",
+    "unchangedTreeAndModuleBlobs": {
+      "internal/filepublish": "cd6ffcc37d3783402c66183e62c2df947d51d8d7",
+      "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
+      "cmd/luxo/go.mod": "cd512815206425eba9956eaaa46bc6ec3e8222a7",
+      "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
+      "pkg/lux/pg/go.mod": "45924f93c47a392fcd91c00712fa05c4e81b2869",
+      "pkg/lux/pg/go.sum": "5cc7a02cd4b401e6371f630851cfd24afe28fc51"
+    },
+    "nativePasses": 78,
+    "physicalStageBlocks": 7
+  }
+}

@@ -1,4 +1,4 @@
-name: Qualify exact staging path construction on native Windows
+name: Qualify the Gen stage identity on native Windows
 
 on:
   push:
@@ -29,8 +29,8 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Verify exact staging paths and all native filepublish tests
-        run: python -I -X utf8 -B scripts/diagnose-atomic-gen-incremental-linux-cost/windows-functional.py
+      - name: Verify the exact Gen stage identity and rollback
+        run: python -I -X utf8 -B scripts/diagnose-atomic-gen-incremental-linux-cost/windows-stage-identity.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
