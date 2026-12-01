@@ -1018,8 +1018,18 @@ func (a *Analyzer) validateAfterModel(pos token.Position, apiName, afterModel st
 	if afterModel == "" {
 		return // "listUsers" — valid
 	}
-	if strings.HasPrefix(afterModel, "OrderBy") {
-		return // "listUsersOrderByNameDesc" — valid
+	if order := strings.Index(afterModel, "OrderBy"); order >= 0 {
+		beforeOrder := afterModel[:order]
+		if beforeOrder == "" || strings.HasPrefix(beforeOrder, "By") {
+			if index := inferred.MissingOrderField(afterModel[order:]); index >= 0 {
+				a.reportIncompleteOrderClause(pos, apiName, afterModel[:order+index])
+				return
+			}
+			if beforeOrder == "" {
+				return
+			}
+			afterModel = beforeOrder
+		}
 	}
 	if !strings.HasPrefix(afterModel, "By") {
 		a.addError(pos, "inferred API '%s' — expected 'By' after model name", apiName)
@@ -1027,11 +1037,6 @@ func (a *Analyzer) validateAfterModel(pos token.Position, apiName, afterModel st
 	}
 
 	afterBy := afterModel[2:]
-
-	// Strip trailing OrderBy... clause before field validation
-	if idx := strings.Index(afterBy, "OrderBy"); idx > 0 {
-		afterBy = afterBy[:idx]
-	}
 
 	if afterBy == "" {
 		a.addError(pos, "inferred API '%s' is incomplete — missing field name after By", apiName)

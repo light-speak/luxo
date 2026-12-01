@@ -1,6 +1,9 @@
 package semantic
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const inferredParameterModel = `
 model Item @noTime {
@@ -59,6 +62,40 @@ func TestInferredParametersRejectUnusedOrMissingArguments(t *testing.T) {
 	}
 }
 
+func TestInferredAPIsRejectMissingOrderField(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		signature string
+		clause    string
+	}{
+		{"listItemsOrderBy", "", "OrderBy"},
+		{"listItemsOrderByDesc", "", "OrderBy"},
+		{"listItemsOrderByAsc", "(): [Item]", "OrderBy"},
+		{"listItemsByScoreOrderBy", "", "OrderBy"},
+		{"listItemsByScoreOrderByDesc", "(score: Int): [Item]", "OrderBy"},
+		{"listItemsBy", "", "By"},
+		{"listItemsByOrderBy", "", "By"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := analyze(t, inferredParameterModel+"api "+test.name+test.signature)
+			expectError(t, result, "inferred API '"+test.name+"' is incomplete — missing field name after "+test.clause)
+		})
+	}
+}
+
+func TestMissingInferredOrderDiagnosticRequiresAModelAndAction(t *testing.T) {
+	for _, name := range []string{"searchOrderBy", "listMissingOrderBy", "listOrderBy"} {
+		t.Run(name, func(t *testing.T) {
+			source := inferredParameterModel + "model OrderBy @noTime { id: Int @id }\napi " + name + "(): [Item]"
+			for _, err := range analyze(t, source).Errors {
+				if strings.Contains(err.Message, "missing field name after OrderBy") {
+					t.Fatalf("diagnosed a suffix outside an inferred query: %s", err.Message)
+				}
+			}
+		})
+	}
+}
+
 func TestInferredParametersKeepPositionalAndNativeContracts(t *testing.T) {
 	for _, source := range []string{
 		`api getItemById(key: Int): Item`,
@@ -67,6 +104,10 @@ func TestInferredParametersKeepPositionalAndNativeContracts(t *testing.T) {
 		`api listItemsByScoreBetween(lower: Int, upper: Int): [Item]`,
 		`api listItemsByIdOrScore(key: Int, score: Int): [Item]`,
 		`api listItemsByIdIn(ids: [Int]): [Item]`,
+		`api listItemsOrderByScoreAsc(): [Item]`,
+		`api listItemsByScoreOrderByIdDesc(score: Int): [Item]`,
+		`api listItemsOrderByDesc(): [Item] @native`,
+		`api listItemsOrderBy(): Int { return 1 }`,
 		`api getItem(id: Int): Item @native`,
 		`api getItem(id: Int): Item { return Item.find(id: id) }`,
 	} {

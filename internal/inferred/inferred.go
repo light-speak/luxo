@@ -386,13 +386,30 @@ func Singularize(s string) string {
 
 // ParseOrderBy parses "CreatedAtDesc" → ("createdAt", true)
 func ParseOrderBy(s string) (string, bool) {
+	field, descending := splitOrderDirection(s)
+	return str.LowerFirst(field), descending
+}
+
+// MissingOrderField locates the final OrderBy marker when it has no field.
+func MissingOrderField(name string) int {
+	index := strings.LastIndex(name, "OrderBy")
+	if index < 0 {
+		return -1
+	}
+	if field, _ := splitOrderDirection(name[index+len("OrderBy"):]); field != "" {
+		return -1
+	}
+	return index
+}
+
+func splitOrderDirection(s string) (string, bool) {
 	if strings.HasSuffix(s, "Desc") {
-		return str.LowerFirst(s[:len(s)-4]), true
+		return s[:len(s)-4], true
 	}
 	if strings.HasSuffix(s, "Asc") {
-		return str.LowerFirst(s[:len(s)-3]), false
+		return s[:len(s)-3], false
 	}
-	return str.LowerFirst(s), false
+	return s, false
 }
 
 // ParseOrderExpression accepts a field or it.field with an optional asc/desc suffix.

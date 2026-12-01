@@ -91,6 +91,24 @@ func TestParseDoesNotDropIncompleteQueryClauses(t *testing.T) {
 	}
 }
 
+func TestMissingOrderFieldUsesFinalOrderMarker(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		offset int
+	}{
+		{"listUsers", -1},
+		{"listUsersOrderByName", -1},
+		{"listUsersOrderByNameDesc", -1},
+		{"listUsersOrderBy", len("listUsers")},
+		{"listUsersOrderByAsc", len("listUsers")},
+		{"listUsersOrderByOrderByDesc", len("listUsersOrderBy")},
+	} {
+		if got := MissingOrderField(test.name); got != test.offset {
+			t.Errorf("MissingOrderField(%q) = %d, want %d", test.name, got, test.offset)
+		}
+	}
+}
+
 func TestSeparatorScansPastFieldTextAndReadsUnicode(t *testing.T) {
 	for _, sample := range []struct {
 		input, separator string
