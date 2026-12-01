@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "defaultCandidateTree": "9b684d30f2563229844647c11dfd963c8e7ef25b",
+    "defaultCandidateTree": "30cb51ac6b3c79860e3463de6220800e0e3a4f08",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -27,14 +27,15 @@
     "batch-parent-main5ca81041.patch.gz": "b3336616a2b226ea59c2b2936a0ec18e8788a7ed4eec8b7c516cac07dec45d52",
     "resolver-parent-kind-main5ca81041.patch.gz": "e9491a03efe7a0f44b15b3ab69457d1fe251c38c177f98b5e68ab11382e03ceb",
     "marker-inventory-main5ca81041.patch.gz": "07c5d9f12411cd72ffb71fae40df61410297ebf03f3f811581f592134bcd081c",
-    "fused-stage-main5ca81041.patch.gz": "292f7c8dcb2cb2f548aca7f3ce73e944ddbf4b8a5ff845315c1425c972d3dab4"
+    "fused-stage-main5ca81041.patch.gz": "292f7c8dcb2cb2f548aca7f3ce73e944ddbf4b8a5ff845315c1425c972d3dab4",
+    "parent-stack-main5ca81041.patch.gz": "bb31301bfa57017be13d448a923a99ed350d2b2fbf74afce0f9e97592402351d"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "9119bcdad21d2898893ad12046d3a4da6e2d0a006406d4557fe32f8035942af5",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-fused-stage-release-gate",
-    "parent": "c30be959469513db55a0956aa732c2b0a3643af6",
+    "ref": "refs/heads/diagnostics/atomic-gen-parent-stack-release-gate",
+    "parent": "3f50322140bf4ebc7a019fe4c029da2db7ccda64",
     "event": "push"
   },
   "sourceArms": {
@@ -214,13 +215,78 @@
       "patchSHA256": "d656a920649a1c1b09e2b9bcd4faca7cf2f06821c74712e0609c2320f1403cbb",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
+    },
+    "parent-stack-combined": {
+      "tree": "30cb51ac6b3c79860e3463de6220800e0e3a4f08",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_inventory_linux.go",
+        "cmd/luxo/gen_inventory_linux_test.go",
+        "cmd/luxo/gen_parent_observation_fallback_test.go",
+        "cmd/luxo/gen_parent_observation_linux.go",
+        "cmd/luxo/gen_parent_observation_linux_test.go",
+        "cmd/luxo/gen_parent_observation_other.go",
+        "cmd/luxo/gen_parent_observation_test.go",
+        "cmd/luxo/gen_parent_stat_linux_amd64.go",
+        "cmd/luxo/gen_parent_stat_linux_arm64.go",
+        "cmd/luxo/gen_parent_stat_linux_other.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_record_observation_linux.go",
+        "cmd/luxo/gen_record_observation_linux_test.go",
+        "cmd/luxo/gen_record_observation_other.go",
+        "cmd/luxo/gen_record_observation_other_test.go",
+        "cmd/luxo/gen_stage_identity_linux.go",
+        "cmd/luxo/gen_stage_identity_linux_test.go",
+        "cmd/luxo/gen_stage_identity_other.go",
+        "cmd/luxo/gen_stage_identity_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "packages/dart/bin/build.dart",
+        "packages/dart/bin/flutter.dart",
+        "packages/dart/lib/src/builder/artifact_publish.dart",
+        "packages/dart/lib/src/builder/selection_build.dart",
+        "packages/dart/lib/src/builder/snapshot_directory.dart",
+        "packages/dart/lib/src/builder/snapshot_names.dart",
+        "packages/dart/lib/src/builder/snapshot_posix.dart",
+        "packages/dart/lib/src/builder/snapshot_topology.dart",
+        "packages/dart/lib/src/builder/snapshot_windows.dart",
+        "packages/dart/test/select_fixture.dart",
+        "packages/dart/test/selection_build_test.dart",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "bundle": "parent-stack-main5ca81041.patch.gz",
+      "patchSHA256": "1a7d88f07b8f86f314f059f93e87bdcf12782565c11868c59e6154610fa2ec01",
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
   },
   "comparisonScopes": {
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "fused-stage-combined",
+      "candidateArm": "parent-stack-combined",
       "baseTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
       "suites": [
         "gen",
@@ -231,7 +297,7 @@
     "structure-parent": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "fused-stage-combined",
+      "candidateArm": "parent-stack-combined",
       "baseTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
       "suites": [
         "gen",
@@ -276,7 +342,7 @@
     "priorNumbersNotUsedForArithmetic": true,
     "perSuiteBilateralControls": [
       "exact main/exact main",
-      "exact c565 candidate/exact c565 candidate"
+      "exact updated candidate/exact updated candidate"
     ],
     "iterationsPerArm": {
       "gen": 3,
@@ -304,9 +370,9 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Direct main5ca versus exact c565, original full14 Gen/Compose leaves:8 strict/equivalent and6 advisory. No new custom profile.",
-    "nativeFunctional": "Exact c565 native Linux amd64 run46655923892,89 CLI/18 unit requirements,no fail/skip; real uninstrumented ELF and separate physical coverage verified.",
-    "saveFixture": "Save and fallback are outside this two-suite carrier; no old distribution or budget transferred."
+    "scope": "Main 5ca81041 against updated transaction candidate. Original full Gen and Compose shape and gate. Candidate includes separately reviewed Linux ACL and stack parent path changes.",
+    "preciseParentRaceRun": 46681734939,
+    "sameRunNativeRequired": true
   },
   "nativeFunctional": {
     "unit": {
@@ -425,21 +491,18 @@
       "TestGenerationTransactionOwnerPathKeepsFreshIdentity",
       "TestGenerationNewEntrySharesPrivateStagePathAllocation",
       "TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup/small_inventory",
-      "TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup/batch_inventory"
+      "TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup/batch_inventory",
+      "TestGenerationParentObservationPathSyscallParity",
+      "TestGenerationParentObservationShortNamesDoNotAllocate"
     ]
   },
   "sourceEpoch": {
     "main": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "baselineTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "candidateTree": "c565336c0b6cc6f05be41e6be5c8a0704efb8c44",
-    "noAutomaticRebase": true,
-    "nativeProofReusedFromRun": 46655923892,
+    "priorNativeFormalCandidate": "9b684d30f2563229844647c11dfd963c8e7ef25b",
+    "candidateTree": "30cb51ac6b3c79860e3463de6220800e0e3a4f08",
     "mainComparisonOnly": true,
-    "noIncrementalOrSaveOrWindowsRerun": true,
-    "wholeReleaseUnqualified": true,
-    "sourceRuntimeScope": "Gen/Compose candidate includes typed Linux inventory and immutable owner path. Optional parallel batch-writes trial is not included.",
-    "strictCostPending": true
+    "fullReleaseUnqualified": true
   },
   "windowsFunctional": {
     "driverSHA256": "1041423d7af8309e1d31bc5aa12b4df1a852c7691ae86f888d90d20c13c60c8f",
@@ -564,7 +627,7 @@
     "numbersNotUsedForArithmeticOrApproval": true
   },
   "nativeInventoryCoverage": {
-    "candidateTree": "9b684d30f2563229844647c11dfd963c8e7ef25b",
+    "candidateTree": "30cb51ac6b3c79860e3463de6220800e0e3a4f08",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "linux",
@@ -615,7 +678,7 @@
   },
   "nativeFunctionalMode": {
     "sameRunJob": "linux-functional",
-    "candidateTree": "9b684d30f2563229844647c11dfd963c8e7ef25b",
+    "candidateTree": "30cb51ac6b3c79860e3463de6220800e0e3a4f08",
     "mustBeUnprivileged": true,
     "rejectFailuresAndSkips": true
   }

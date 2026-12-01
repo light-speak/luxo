@@ -2,14 +2,14 @@ name: Qualify exact Gen and Compose release candidate
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-fused-stage-release-gate]
+    branches: [diagnostics/atomic-gen-parent-stack-release-gate]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-fused-stage-release-gate'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-parent-stack-release-gate'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -65,14 +65,14 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-fused-stage-release-full-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-parent-stack-release-full-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-fused-stage-release-gate'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-parent-stack-release-gate'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-fused-stage-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-parent-stack-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
