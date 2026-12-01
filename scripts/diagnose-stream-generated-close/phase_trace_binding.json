@@ -1,0 +1,77 @@
+{
+  "base": {
+    "revision": "5c7efde7ef118176d295be7400308acfda301b2f",
+    "tree": "29c906440528d5914e9b93a0406bac406fbee390"
+  },
+  "candidate": {
+    "tree": "cc2d78acce3b53b726c39ea7917afeadb4cd5907",
+    "patchSHA256": "cbf063516d9062c37dee1cc6f5a74192e3724c3599f31ddac9a8ca848c1343e5",
+    "compressedSHA256": "edc2c1d64ddb6f2611dbe5822d58097ba0d41fbea79f1d3b18e409d8d7f4d2e8",
+    "paths": [
+      "internal/streamrelease/release.go",
+      "internal/streamrelease/release_test.go",
+      "pkg/codegen/auth_subject_integration_test.go",
+      "pkg/codegen/compile_default_test.go",
+      "pkg/codegen/entry.go",
+      "pkg/codegen/entry_test.go",
+      "pkg/codegen/stream_lifecycle_test.go",
+      "pkg/codegen/stream_params_test.go",
+      "pkg/codegen/stream_visibility_test.go",
+      "pkg/lux/api/router.go",
+      "pkg/lux/api/stream.go",
+      "pkg/lux/api/stream_forward_test.go",
+      "pkg/lux/api/stream_lifecycle_test.go",
+      "pkg/lux/api/stream_prepare.go",
+      "pkg/lux/api/stream_prepare_test.go",
+      "pkg/lux/api/websocket.go",
+      "pkg/lux/api/websocket_subscriptions.go",
+      "pkg/lux/api/websocket_subscriptions_test.go",
+      "pkg/lux/rpc/client.go",
+      "pkg/lux/rpc/public_boundary_test.go",
+      "pkg/lux/rpc/stream_termination_test.go",
+      "tests/sdk-interop/deployment.go.txt",
+      "tests/sdk-interop/main_test.go"
+    ]
+  },
+  "retainedCoverRegression": "TestStreamHubUnsubscribeRunsOwnedRelease",
+  "prProjectionTree": "ba23ab1085e2b2f8ff40ddade86cba992fac6166",
+  "moduleBlobs": {
+    "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+    "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
+    "cmd/luxo/go.mod": "cd512815206425eba9956eaaa46bc6ec3e8222a7",
+    "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
+    "scripts/release_test.go": "cfcec7c0470445ba39b7aab4e32f2d8174e54ef1"
+  },
+  "sourceContinuity": {
+    "previousBase": "0e1139abc2d14442507f1100c7fbac511cd67cc6",
+    "previousCandidate": "914cdf85235e2fbaee1972c4b2061aae197ff3e2",
+    "onlyNewMainPaths": [
+      "cmd/luxo/go.mod",
+      "scripts/release_test.go"
+    ]
+  },
+  "originalStrict": {
+    "run": 46543333769,
+    "attempt": 1,
+    "head": "755a0d2a3508dcaf3ef5df968323c47d4570dccf",
+    "summary": 15440092202,
+    "artifact": 15440281353,
+    "scope": "Owned=24 B/op both sample groups",
+    "medianByteDeltas": [
+      43,
+      50.5
+    ],
+    "formalAcceptance": false
+  },
+  "inputSHA256": {
+    "phase_trace_test.go.txt": "2597bc005f3a0770311a1cc1e931ef8151944d0500979103bf8078a066ff6564",
+    "allocation_trace.py": "b95ba273f75677a5ff4b5241a0ed9e0de3082a8f655407dab6d474a2895e5f46",
+    "phase_trace_product.patch.gz": "edc2c1d64ddb6f2611dbe5822d58097ba0d41fbea79f1d3b18e409d8d7f4d2e8",
+    "run.py": "12a6d49db9fee7fb628f2da95e82206c2ba958633632160002fcd0f419a59a62",
+    "manifest.json": "ba19740d29358b7acede1f0eb7e3b9f11b563b44f9ea0e20d3224f2429ad8a99",
+    "network_sample.py": "1f67b2386f46a10c3be7c81cca5919360465a513a312e0afdbefabc0e9a5eef3",
+    "gateway_disconnect_test.go.txt": "4e6e4acfddfbbcee8b92d333f9a0f5b34777ea40afa97985471de0a99607a34d",
+    "generate_proxy_test.go.txt": "273a38200d39f54dd9706a3a0526a03763717dfa2543b124bfcb09cb5d2d0060"
+  },
+  "onlyDiagnostic": true
+}

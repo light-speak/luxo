@@ -1,0 +1,73 @@
+package api_test
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"runtime"
+	"runtime/trace"
+	"testing"
+)
+
+var disconnectTraceOutput = flag.String("luxo-disconnect-trace", "", "write one allocation trace for generated gateway disconnect")
+
+func BenchmarkGeneratedGatewayTCPDisconnectAllocationPhases(b *testing.B) {
+	if *disconnectTraceOutput == "" {
+		b.Skip("allocation trace output flag is required")
+	}
+	if b.N != 1 {
+		b.Fatal("allocation tracing requires one measured iteration")
+	}
+	b.StopTimer()
+	b.ReportAllocs()
+	const owned = gatewayDefaultStreamQuota
+	fixture := startGeneratedGatewayClose(b)
+	for range 3 {
+		warm := fixture.open(b, owned)
+		warm.disconnect(b)
+		fixture.verifyClosed(b, warm, owned)
+	}
+	file, err := os.OpenFile(*disconnectTraceOutput, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			b.Error(err)
+		}
+	}()
+	if err := trace.Start(file); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+
+	type phaseReport struct {
+		name         string
+		count, bytes uint64
+	}
+	var reports [5]phaseReport
+	capture := func(index int, name string, work func()) {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		trace.WithRegion(b.Context(), name, work)
+		runtime.ReadMemStats(&after)
+		reports[index] = phaseReport{name, after.Mallocs - before.Mallocs, after.TotalAlloc - before.TotalAlloc}
+	}
+	func() {
+		defer trace.Stop()
+		capture(0, "phase/observer-before", func() {})
+		var session generatedGatewayCloseSession
+		capture(1, "phase/setup", func() { session = fixture.open(b, owned) })
+		capture(2, "phase/close", func() {
+			b.StartTimer()
+			session.disconnect(b)
+			b.StopTimer()
+		})
+		capture(3, "phase/verify", func() { fixture.verifyClosed(b, session, owned) })
+		capture(4, "phase/observer-after", func() {})
+	}()
+	for _, report := range reports {
+		fmt.Printf("LUXO_ALLOC_PHASE %s %d %d\n", report.name, report.count, report.bytes)
+	}
+}
