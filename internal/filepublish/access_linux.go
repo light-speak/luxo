@@ -6,11 +6,17 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-const accessACLName = "system.posix_acl_access"
+const (
+	accessACLName        = "system.posix_acl_access"
+	accessACLNameCString = accessACLName + "\x00"
+)
+
+var emptyLinuxACLValue byte
 
 type linuxAccess struct {
 	mode uint32
@@ -88,7 +94,7 @@ func readLinuxAccess(fd int) (linuxAccess, error) {
 
 func readLinuxACL(fd int) ([]byte, error) {
 	for range 3 {
-		size, err := unix.Fgetxattr(fd, accessACLName, nil)
+		size, err := linuxACLDataCall(unix.SYS_FGETXATTR, fd, nil)
 		if errors.Is(err, unix.ENODATA) {
 			return nil, nil
 		}
@@ -96,7 +102,7 @@ func readLinuxACL(fd int) ([]byte, error) {
 			return nil, err
 		}
 		acl := make([]byte, size)
-		size, err = unix.Fgetxattr(fd, accessACLName, acl)
+		size, err = linuxACLDataCall(unix.SYS_FGETXATTR, fd, acl)
 		if errors.Is(err, unix.ERANGE) {
 			continue
 		}
@@ -106,6 +112,31 @@ func readLinuxACL(fd int) ([]byte, error) {
 		return acl[:size], nil
 	}
 	return nil, unix.ERANGE
+}
+
+// The fixed attribute name already ends in NUL. The get and set calls use
+// the same Linux syscall arguments as x/sys without copying that name.
+func linuxACLDataCall(operation uintptr, fd int, value []byte) (int, error) {
+	buffer := unsafe.SliceData(value)
+	if len(value) == 0 {
+		buffer = &emptyLinuxACLValue
+	}
+	n, _, errno := syscall.Syscall6(operation, uintptr(fd),
+		uintptr(unsafe.Pointer(unsafe.StringData(accessACLNameCString))),
+		uintptr(unsafe.Pointer(buffer)), uintptr(len(value)), 0, 0)
+	if errno != 0 {
+		return int(n), errno
+	}
+	return int(n), nil
+}
+
+func removeLinuxACL(fd int) error {
+	_, _, errno := syscall.Syscall(unix.SYS_FREMOVEXATTR, uintptr(fd),
+		uintptr(unsafe.Pointer(unsafe.StringData(accessACLNameCString))), 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 func (access linuxAccess) restore(file *os.File) error {
@@ -142,11 +173,12 @@ func (access linuxAccess) restoreAndVerify(fd int) error {
 func (access linuxAccess) restorePermissions(fd int) error {
 	if len(access.acl) != 0 {
 		// Setting a POSIX access ACL updates the associated mode bits together.
-		return unix.Fsetxattr(fd, accessACLName, access.acl, 0)
+		_, err := linuxACLDataCall(unix.SYS_FSETXATTR, fd, access.acl)
+		return err
 	}
 	// An inherited ACL can exist behind a zero mask on the new inode.
 	// Remove it before restoring nonzero group permissions.
-	if err := unix.Fremovexattr(fd, accessACLName); err != nil && !errors.Is(err, unix.ENODATA) {
+	if err := removeLinuxACL(fd); err != nil && !errors.Is(err, unix.ENODATA) {
 		return err
 	}
 	return unix.Fchmod(fd, access.mode)

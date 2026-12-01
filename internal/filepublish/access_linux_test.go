@@ -16,6 +16,40 @@ import (
 
 const testACLAttribute = "system.posix_acl_access"
 
+func TestLinuxReadAbsentACLHasNoNameAllocation(t *testing.T) {
+	root := linuxSaveTestRoot(t)
+	file, err := root.Open("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	fd := int(file.Fd())
+	if err := unix.Fremovexattr(fd, testACLAttribute); err != nil && !errors.Is(err, unix.ENODATA) {
+		t.Fatal(err)
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		value, err := readLinuxACL(fd)
+		if value != nil || err != nil {
+			t.Fatalf("absent ACL = %x, %v", value, err)
+		}
+	}); n != 0 {
+		t.Fatalf("reading an absent ACL allocated %g times, want zero", n)
+	}
+	runtime.KeepAlive(file)
+}
+
+func TestLinuxFixedACLSyscallsPreserveBadDescriptorErrors(t *testing.T) {
+	if _, err := readLinuxACL(-1); !errors.Is(err, unix.EBADF) {
+		t.Errorf("reading ACL with a bad descriptor = %v", err)
+	}
+	for _, acl := range [][]byte{nil, {1}} {
+		access := linuxAccess{acl: acl}
+		if err := access.restorePermissions(-1); !errors.Is(err, unix.EBADF) {
+			t.Errorf("restoring ACL %x with a bad descriptor = %v", acl, err)
+		}
+	}
+}
+
 func TestLinuxSaveRejectsReplacementBetweenObservationAndOpen(t *testing.T) {
 	root := linuxSaveTestRoot(t)
 	expected, err := root.Lstat("lock")
