@@ -91,6 +91,8 @@ def run():
     binding = manifest["windowsFunctional"]
     verify_binding(manifest)
     require(sys.platform == "win32", "native Windows execution required")
+    require(sys.flags.isolated and sys.flags.utf8_mode == 1,
+            "native Windows runner requires isolated Python in explicit UTF-8 mode")
     actual_go = json.loads(cmd("go", "env", "-json", *binding["go"]))
     require(actual_go == binding["go"] and os.environ.get("GOMAXPROCS") == "1"
             and not os.getenv("GOFLAGS"), "wrong native Windows environment")
@@ -100,7 +102,8 @@ def run():
         sources = D["checkout_layer"](manifest, manifest["comparisonScopes"]["structure-parent"], resources, work)
         save("source.json", {**manifest, "workflow": revision, "actualGo": actual_go,
                              "runID": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-                             "nativeWindowsOnly": True, "performanceMeasured": False})
+                             "nativeWindowsOnly": True, "pythonUTF8Mode": sys.flags.utf8_mode,
+                             "performanceMeasured": False})
         test_source(sources["Gen"], work, manifest)
 
 

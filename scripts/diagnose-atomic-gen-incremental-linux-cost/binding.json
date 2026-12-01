@@ -29,8 +29,8 @@
   "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
-    "parent": "c54026bcd956b339fbe5f646ee91d942524f47ff",
+    "ref": "refs/heads/diagnostics/atomic-gen-stage-path-windows",
+    "parent": "7d2b1b3aee96e075e5e1f4fa4128e216743d7c49",
     "event": "push"
   },
   "sourceArms": {
@@ -296,7 +296,7 @@
     "rebasedBaselinePatchSHA256": "2417770ff2a733c89a60ed76bb23367597df1bc1f371c6a2448fa09113579551"
   },
   "windowsFunctional": {
-    "driverSHA256": "1041423d7af8309e1d31bc5aa12b4df1a852c7691ae86f888d90d20c13c60c8f",
+    "driverSHA256": "be3ae8f40ee5e4a9702ebcad98c7263110d2ea985b81509b083e2c30bbc79f61",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "windows",
