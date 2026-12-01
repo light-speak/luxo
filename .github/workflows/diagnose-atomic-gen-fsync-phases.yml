@@ -1,0 +1,82 @@
+name: Observe atomic Gen and Compose sync phases
+
+on:
+  push:
+    branches: [diagnostics/atomic-gen-fsync-phases]
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-fsync-phases'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2]
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+      ATOMIC_FSYNC_SLOT: ${{ matrix.slot }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Capture exact phases on the original Intel and disk profile
+        run: python3 -I -B scripts/diagnose-atomic-gen-fsync-phases/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gen-fsync-phases-status-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: .tmp/atomic-gen-fsync-phases/status/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gen-fsync-phases-raw-${{ github.run_id }}-${{ github.run_attempt }}-slot-${{ matrix.slot }}
+          path: |
+            .tmp/atomic-gen-fsync-phases/raw/
+            .tmp/atomic-gen-fsync-phases/failure.txt
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  qualification:
+    needs: witness
+    if: ${{ always() && github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-fsync-phases' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Authenticate routing and observed sample inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/diagnose-atomic-gen-fsync-phases/run.py --qualify
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gen-fsync-phases-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .tmp/atomic-gen-fsync-phases/summary.json
+            .tmp/atomic-gen-fsync-phases/failure.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,123 @@
+package filepublish
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// This observer is only linked into the isolated, synchronous CLI fixture.
+// Keep gathering and formatting records outside File.Sync's timed interval.
+type generationFsyncEvent struct {
+	kind       string
+	name       string
+	fileSyncNS int64
+	observerNS int64
+	failed     bool
+	pcs        [24]uintptr
+	depth      int
+}
+
+var generationFsync struct {
+	active   bool
+	timed    bool
+	overflow bool
+	used     int
+	events   [1024]generationFsyncEvent
+}
+
+func GenerationFsyncBegin() time.Time {
+	generationFsync.timed = os.Getenv("ATOMIC_FSYNC_PROBE_MODE") == "timed"
+	generationFsync.used = 0
+	generationFsync.overflow = false
+	generationFsync.active = true
+	return time.Now()
+}
+
+func GenerationFsyncEnd(start time.Time) time.Duration {
+	elapsed := time.Since(start)
+	generationFsync.active = false
+	return elapsed
+}
+
+func GenerationFsyncProbe(file *os.File, kind string) error {
+	if !generationFsync.active {
+		return file.Sync()
+	}
+	var before, observed time.Time
+	if generationFsync.timed {
+		before = time.Now()
+	}
+	err := file.Sync()
+	var elapsed int64
+	if generationFsync.timed {
+		observed = time.Now()
+		elapsed = observed.Sub(before).Nanoseconds()
+	}
+	if generationFsync.used == len(generationFsync.events) {
+		generationFsync.overflow = true
+		return err
+	}
+	event := &generationFsync.events[generationFsync.used]
+	generationFsync.used++
+	*event = generationFsyncEvent{kind: kind, name: file.Name(), fileSyncNS: elapsed, failed: err != nil}
+	event.depth = runtime.Callers(2, event.pcs[:])
+	if generationFsync.timed {
+		event.observerNS = time.Since(observed).Nanoseconds()
+	}
+	return err
+}
+
+func GenerationFsyncReport(leaf string, wall time.Duration) error {
+	if generationFsync.overflow {
+		return fmt.Errorf("file sync observation overflow for %s", leaf)
+	}
+	type observation struct {
+		Kind             string   `json:"kind"`
+		PrivateDirectory bool     `json:"privateDirectory"`
+		FileSyncNS       int64    `json:"fileSyncNs"`
+		ObserverNS       int64    `json:"observerNs"`
+		Failed           bool     `json:"failed"`
+		Callers          []string `json:"callers"`
+	}
+	observations := make([]observation, 0, generationFsync.used)
+	for _, event := range generationFsync.events[:generationFsync.used] {
+		if event.depth <= 0 || event.depth == len(event.pcs) {
+			return fmt.Errorf("invalid file sync observation stack depth %d", event.depth)
+		}
+		entry := observation{Kind: event.kind, PrivateDirectory: strings.HasPrefix(filepath.Base(filepath.Clean(event.name)), ".luxo-gen-private-"),
+			FileSyncNS: event.fileSyncNS, ObserverNS: event.observerNS, Failed: event.failed}
+		frames := runtime.CallersFrames(event.pcs[:event.depth])
+		for {
+			frame, more := frames.Next()
+			entry.Callers = append(entry.Callers, frame.Function)
+			if !more {
+				break
+			}
+		}
+		observations = append(observations, entry)
+	}
+	// These brackets are a same-process measurement of clock overhead. They
+	// run after the benchmark stops timing and do not replace any real Sync.
+	var calibration [16]int64
+	for i := range calibration {
+		t := time.Now()
+		calibration[i] = time.Since(t).Nanoseconds()
+	}
+	payload, err := json.Marshal(struct {
+		Leaf           string        `json:"leaf"`
+		ObservedWallNS int64         `json:"observedWallNs"`
+		Timed          bool          `json:"timed"`
+		Observations   []observation `json:"observations"`
+		ClockPairNS    [16]int64     `json:"clockPairNs"`
+	}{leaf, wall.Nanoseconds(), generationFsync.timed, observations, calibration})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(os.Stderr, "LUXO_FSYNC %s\n", payload)
+	return err
+}

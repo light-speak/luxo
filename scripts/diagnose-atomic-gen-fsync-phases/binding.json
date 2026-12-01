@@ -1,0 +1,145 @@
+{
+  "parent": "7d2b1b3aee96e075e5e1f4fa4128e216743d7c49",
+  "repositoryID": 1199679598,
+  "event": {
+    "repository": "light-speak/luxo",
+    "ref": "refs/heads/diagnostics/atomic-gen-fsync-phases",
+    "event": "push"
+  },
+  "slots": [
+    1,
+    2
+  ],
+  "sources": {
+    "A": {
+      "commit": "2905454d0dc3b9eb7cf3c57a5669d01bb24861ce",
+      "tree": "a8deb67d501b278b37485390b092112a5dd3a03a",
+      "paths": [],
+      "overlayInputs": {
+        "internal/filepublish/filepublish.go": "e28d8746b045b2f91914988fbb663d221b74418c13a4f5a92df427719522eabc",
+        "cmd/luxo/incremental_gen_bench_test.go": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+        "cmd/luxo/incremental_compose_bench_test.go": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+        "internal/filepublish/zz_diagnostic_fsync.go": null
+      },
+      "overlayOutputs": {
+        "internal/filepublish/zz_diagnostic_fsync.go": "e061d507402de9a62dba21f72a703de3f647336816c84fe3a325dfdfedf339b6",
+        "internal/filepublish/filepublish.go": "4a24243ed91118ee34b9bad7e0b3f70b423a841ff08bcdad1b1581f22a1c62d6",
+        "cmd/luxo/incremental_gen_bench_test.go": "1ed12db39791e5be0ad9f7440ce2d447ed5c3a90b5ff83d9942ba0aed891bcee",
+        "cmd/luxo/incremental_compose_bench_test.go": "07c8b3aff1a56aec7e1c2d89ea37fb1abdf4ce0b7c15d788f28e3b4e4b77aa25"
+      }
+    },
+    "C": {
+      "tree": "0b0dbbe8fc734634f31993ce3821a46ce3a16b27",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_record_observation_linux.go",
+        "cmd/luxo/gen_record_observation_linux_test.go",
+        "cmd/luxo/gen_record_observation_other.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "overlayInputs": {
+        "internal/filepublish/filepublish.go": "6a0f80492fe40701e89af218ed4f04e827417949c9bfc88d6b47895e2cfbe3ff",
+        "cmd/luxo/gen_publish.go": "9fcbfeed401fa456583d9b336be1bc7271a63e67bf6888be8d65c09b69237d2c",
+        "cmd/luxo/gen_transaction.go": "743389b1be7ea1080725c72b41dd3272630259287669f2628b00f7da990d11ed",
+        "cmd/luxo/incremental_gen_bench_test.go": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+        "cmd/luxo/incremental_compose_bench_test.go": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+        "internal/filepublish/zz_diagnostic_fsync.go": null
+      },
+      "overlayOutputs": {
+        "internal/filepublish/zz_diagnostic_fsync.go": "e061d507402de9a62dba21f72a703de3f647336816c84fe3a325dfdfedf339b6",
+        "internal/filepublish/filepublish.go": "b686cd42bec96d5353a41763514206ca711e5dbd019c6a80128723b5ec83528e",
+        "cmd/luxo/gen_publish.go": "f96bef60d0f3e2ff3a9be589252297e3aa1550f7a7ac6addf6130d031f5909ee",
+        "cmd/luxo/gen_transaction.go": "88c8f192f731ac7c0f1e5f677f9d8a225b4a28c4224bd19a85da916b5540ed18",
+        "cmd/luxo/incremental_gen_bench_test.go": "1ed12db39791e5be0ad9f7440ce2d447ed5c3a90b5ff83d9942ba0aed891bcee",
+        "cmd/luxo/incremental_compose_bench_test.go": "07c8b3aff1a56aec7e1c2d89ea37fb1abdf4ce0b7c15d788f28e3b4e4b77aa25"
+      }
+    }
+  },
+  "previousCandidate": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+  "candidatePatchSHA256": "aca12b9a92a0394e85e0c6ae1c90e30a70965a532c854490ee8967041e50eec2",
+  "candidateIncrementalPaths": [
+    "cmd/luxo/gen_publish_test.go",
+    "cmd/luxo/gen_record_observation_linux.go",
+    "cmd/luxo/gen_record_observation_linux_test.go",
+    "cmd/luxo/gen_record_observation_other.go",
+    "cmd/luxo/gen_transaction.go"
+  ],
+  "hardware": {
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "mount": {
+      "target": "/",
+      "source": "/dev/mapper/cow-root",
+      "fstype": "ext4"
+    }
+  },
+  "go": {
+    "GOVERSION": "go1.27.4",
+    "GOHOSTOS": "linux",
+    "GOHOSTARCH": "amd64",
+    "GOOS": "linux",
+    "GOARCH": "amd64",
+    "GOAMD64": "v1",
+    "CGO_ENABLED": "0"
+  },
+  "inputsSHA256": {
+    "scripts/diagnose-atomic-gen-incremental-linux-cost/run.py": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
+    "scripts/diagnose-atomic-save-linux-cost/run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
+    "scripts/diagnose-atomic-gen-incremental-linux-cost/gen-bench.go.txt": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
+    "scripts/diagnose-atomic-gen-incremental-linux-cost/compose-bench.go.txt": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+    "scripts/diagnose-atomic-gen-fsync-phases/probe.go.txt": "e061d507402de9a62dba21f72a703de3f647336816c84fe3a325dfdfedf339b6",
+    "scripts/diagnose-atomic-gen-fsync-phases/run.py": "5745da2a52bda153c0297cc232752f1aeacdf4037aa3250a296919050abd8f84",
+    "scripts/diagnose-atomic-gen-fsync-phases/fd-safe.patch.gz": "78c5469e7b65b7d0ac6d20904c06a15a500b1442439e1c8d736734bad6a5d0fb"
+  },
+  "priorFormalEvidence": {
+    "run": 46588267811,
+    "attempt": 1,
+    "artifact": 15457974005,
+    "candidate": "3ba27dfd575e22f35716bc8ec50fc76054503fee",
+    "acceptanceTransferred": false
+  },
+  "schedule": {
+    "pairedGroups": 2,
+    "pairsEach": 10,
+    "pairedPerSuite": [
+      "AA",
+      "CC",
+      "AC"
+    ],
+    "calibrationPairsEach": 4,
+    "operationsEachProcessPerLeaf": 3,
+    "pairedPurpose": "phase observation only",
+    "recoveryLeaves": "outside intentionally successful diagnostic windows"
+  },
+  "analysisLimits": {
+    "fileSyncLatencyIncludesGoWrapper": true,
+    "noPerSyscallCostSubtracted": true,
+    "originalFormalGateUnchanged": true,
+    "noCrossRunnerPooling": true,
+    "approvedCostInferred": false
+  }
+}
