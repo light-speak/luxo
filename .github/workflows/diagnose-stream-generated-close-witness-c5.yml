@@ -1,4 +1,4 @@
-name: Measure managed C5 gateway TCP teardown against main and C4
+name: Measure managed C6 gateway TCP teardown against main and C5
 
 on:
   push:
@@ -41,20 +41,20 @@ jobs:
         id: route
         run: |
           set -euo pipefail
-          for comparison in AC5 C4C5; do
+          for comparison in AC6 C5C6; do
             STREAM_CLOSE_COMPARISON="$comparison" python3 -I -B scripts/diagnose-stream-generated-close/run.py --probe
           done
-          cmp .tmp/stream-generated-close-c5-ac5-native/route.json .tmp/stream-generated-close-c5-c4c5-native/route.json
+          cmp .tmp/stream-generated-close-c6-ac6-native/route.json .tmp/stream-generated-close-c6-c5c6-native/route.json
       - if: steps.route.outputs.matched == 'true'
         name: Check the matched runner namespace before setting up Go
         run: |
           set -euo pipefail
-          for comparison in AC5 C4C5; do
+          for comparison in AC6 C5C6; do
             STREAM_CLOSE_COMPARISON="$comparison" python3 -I -B scripts/diagnose-stream-generated-close/run.py --network-preflight
           done
       - if: steps.route.outputs.matched == 'true'
         name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 223bc3e108c5ae6127e9314a1f0190f22794589e
+        run: git fetch --depth=1 --no-tags origin 9041fdf9db4d9d240e0b26726978160b3105f020
       - if: steps.route.outputs.matched == 'true'
         uses: actions/checkout@v7
         with:
@@ -72,9 +72,9 @@ jobs:
         timeout-minutes: 55
         run: |
           set -euo pipefail
-          order=(AC5 C4C5)
+          order=(AC6 C5C6)
           if (( SLOT % 2 == 0 )); then
-            order=(C4C5 AC5)
+            order=(C5C6 AC6)
           fi
           status=0
           for comparison in "${order[@]}"; do
@@ -84,16 +84,16 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: stream-generated-close-c5-ac5-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
-          path: .tmp/stream-generated-close-c5-ac5-native/
+          name: stream-generated-close-c6-ac6-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/stream-generated-close-c6-ac6-native/
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: stream-generated-close-c5-c4c5-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
-          path: .tmp/stream-generated-close-c5-c4c5-native/
+          name: stream-generated-close-c6-c5c6-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: .tmp/stream-generated-close-c6-c5c6-native/
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
@@ -121,22 +121,22 @@ jobs:
           sparse-checkout: scripts/diagnose-pr83-amd
           persist-credentials: false
       - name: Fetch the exact stream benchmark baseline
-        run: git fetch --depth=1 --no-tags origin 223bc3e108c5ae6127e9314a1f0190f22794589e
-      - name: Qualify the main and C4 comparisons independently
+        run: git fetch --depth=1 --no-tags origin 9041fdf9db4d9d240e0b26726978160b3105f020
+      - name: Qualify the main and C5 comparisons independently
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           status=0
-          for comparison in AC5 C4C5; do
+          for comparison in AC6 C5C6; do
             STREAM_CLOSE_COMPARISON="$comparison" python3 -I -B scripts/diagnose-stream-generated-close/run.py --summarize || status=1
           done
           exit "$status"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: stream-generated-close-c5-summary-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/stream-generated-close-c5-*-summary.json
+          name: stream-generated-close-c6-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/stream-generated-close-c6-*-summary.json
           if-no-files-found: warn
           retention-days: 7
           include-hidden-files: true
