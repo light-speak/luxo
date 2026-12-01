@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "defaultCandidateTree": "888757d80f732b82a0ab37e74806715c56b06d9e",
+    "defaultCandidateTree": "c565336c0b6cc6f05be41e6be5c8a0704efb8c44",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -27,14 +27,14 @@
     "ordered-stage-main5ca81041.patch.gz": "f002a2e1509805c02ef2346ed3738178a5cfaab617d00902c3c3c899069ced4c",
     "batch-parent-main5ca81041.patch.gz": "b3336616a2b226ea59c2b2936a0ec18e8788a7ed4eec8b7c516cac07dec45d52",
     "resolver-parent-kind-main5ca81041.patch.gz": "e9491a03efe7a0f44b15b3ab69457d1fe251c38c177f98b5e68ab11382e03ceb",
-    "marker-inventory-main5ca81041.patch.gz": "fce1f48a2ededf7c48c976704c11aebdd0adec02975c544139e5e840e3dcabd7"
+    "marker-inventory-main5ca81041.patch.gz": "07c5d9f12411cd72ffb71fae40df61410297ebf03f3f811581f592134bcd081c"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
-  "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
+  "functionalRunnerSHA256": "9119bcdad21d2898893ad12046d3a4da6e2d0a006406d4557fe32f8035942af5",
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-resolver-parent-kind-cost",
-    "parent": "86754de7272e691c01f678c9cc52afe769ef8c0d",
+    "parent": "57e1c33618ea2c0f28623e6d96b4134bba1d2b33",
     "event": "push"
   },
   "sourceArms": {
@@ -227,7 +227,7 @@
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
     "marker-inventory-combined": {
-      "tree": "888757d80f732b82a0ab37e74806715c56b06d9e",
+      "tree": "c565336c0b6cc6f05be41e6be5c8a0704efb8c44",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -235,6 +235,8 @@
         "cmd/luxo/deploy_unix_test.go",
         "cmd/luxo/diagnostic_root_project_access_unix_test.go",
         "cmd/luxo/gen.go",
+        "cmd/luxo/gen_inventory_linux.go",
+        "cmd/luxo/gen_inventory_linux_test.go",
         "cmd/luxo/gen_parent_observation_fallback_test.go",
         "cmd/luxo/gen_parent_observation_linux.go",
         "cmd/luxo/gen_parent_observation_linux_test.go",
@@ -281,7 +283,7 @@
         "pkg/lockfile/lockfile_test.go"
       ],
       "bundle": "marker-inventory-main5ca81041.patch.gz",
-      "patchSHA256": "71dedbef44baa1b52c46f8c0f390bdef94ab63bd6e47f44dd76c9332c3d3b25a",
+      "patchSHA256": "07775fd48217d4ef1e7310d721d43cf4f732d43d0b993beac001c05f01eacc18",
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     }
@@ -363,9 +365,9 @@
     "wholeReleaseAccepted": false,
     "priorApprovalApplied": false,
     "performanceMeasured": false,
-    "scope": "Exact main5ca source closure; batch-parent04e3 versus resolver-parent-kind8510, two CLI files.",
-    "nativeFunctional": "Keep 78 native CLI/18 unit tests and add both resolver tests, all run with a real non-root UID.",
-    "saveFixture": "No Save execution in this carrier. Run46623121164 measured Save and fallback on 04e3; exact Save source and dependencies match 8510."
+    "scope": "Exact main5ca source closure and c565 typed inventory/owner candidate. Push performs native functional qualification only. Original timing jobs remain dispatch-only; no timing triggered by this push.",
+    "nativeFunctional": "Keep all previous82 CLI/18 unit requirements; add6 Linux inventory and1 owner identity tests. Preserve uninstrumented native ELF recipe and run. Separate exact-source diagnostic cover verifies Linux inventory and owner retention.",
+    "saveFixture": "Original native filepublish and lockfile tests retained; no Save performance sample or budget transfer."
   },
   "nativeFunctional": {
     "unit": {
@@ -434,7 +436,7 @@
       "TestGenerationRecordPathKeepsFreshIdentity",
       "TestPrivateRecordObservationKeepsPathError",
       "TestPrivateRecordObservationFallsBackOnClosedRoot",
-      "TestPrivateRecordObservationUsesStockIdentityForWrappedInfo",
+      "TestPrivateRecordObservationRejectsWrappedIdentity",
       "TestPrivateRecordObservationLeavesFDForSecondConfirmation",
       "TestPrivateRecordObservationLeavesFDForSecondConfirmation/1",
       "TestPrivateRecordObservationLeavesFDForSecondConfirmation/0",
@@ -474,26 +476,40 @@
       "TestGenerationResolverRetainsDeepLeafLinkAndNonDirectoryErrors",
       "TestGenerationResolverReducesDeepParentAllocations",
       "TestGenerationRecordInventoryKeepsIndependentFreshIdentities",
-      "TestGenerationMarkerReadsUseIndependentBuffers"
+      "TestGenerationMarkerReadsUseIndependentBuffers",
+      "TestLinuxGenerationInventoryAvoidsPerRecordHeapObjects",
+      "TestLinuxGenerationInventoryMatchesDescriptorReaddir",
+      "TestLinuxGenerationInventorySkipsVanishedName",
+      "TestLinuxGenerationInventoryMatchesDescriptorErrors",
+      "TestLinuxGenerationInventoryRetriesInterruptedIO",
+      "TestLinuxGenerationInventoryRejectsMalformedDirents",
+      "TestGenerationTransactionOwnerPathKeepsFreshIdentity"
     ]
   },
   "sourceEpoch": {
     "main": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
     "baselineTree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
-    "candidateTree": "8510130a2288b155245f5283d99a2b678b8a36fc",
-    "incrementalPaths": [
-      "cmd/luxo/gen_parent_observation_test.go",
-      "cmd/luxo/gen_publish.go"
-    ],
+    "candidateTree": "c565336c0b6cc6f05be41e6be5c8a0704efb8c44",
     "noAutomaticRebase": true,
     "noInstrumentedSamplerOrParallelIO": true,
     "nativeAndTimingPending": true,
     "wholeReleaseUnqualified": true,
     "priorMainCostNotWaived": true,
-    "incrementalPatchSHA256": "28cc58d4d9f122412903cafc1e5017ce49402b824bb6b93771df14cf5ddd9157",
-    "saveTimingRequiresExactRebinding": false,
-    "noSaveRuntimeDelta": true
+    "windowsQualified": {
+      "run": 46652827938,
+      "attempt": 1,
+      "head": "04eb4b94a8ba570090075d7cd0ee32998522177e",
+      "artifact": 15491020877,
+      "artifactSHA256": "sha256:15677796230f699c8241ed1c5eebf9930aa8a84ce65907e65a1c08aa11db1576",
+      "candidateTree": "c565336c0b6cc6f05be41e6be5c8a0704efb8c44"
+    },
+    "previousLinuxNative": {
+      "run": 46642664565,
+      "head": "57e1c33618ea2c0f28623e6d96b4134bba1d2b33",
+      "candidateTree": "888757d80f732b82a0ab37e74806715c56b06d9e",
+      "newCandidateNotCoveredByPriorELF": true
+    }
   },
   "windowsFunctional": {
     "driverSHA256": "1041423d7af8309e1d31bc5aa12b4df1a852c7691ae86f888d90d20c13c60c8f",
@@ -664,5 +680,55 @@
     "candidate": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
     "compose": "confirmed regression",
     "reusedAs8510Measurement": false
+  },
+  "nativeInventoryCoverage": {
+    "candidateTree": "c565336c0b6cc6f05be41e6be5c8a0704efb8c44",
+    "go": {
+      "GOVERSION": "go1.27.4",
+      "GOHOSTOS": "linux",
+      "GOHOSTARCH": "amd64",
+      "GOOS": "linux",
+      "GOARCH": "amd64",
+      "GOAMD64": "v1",
+      "CGO_ENABLED": "0"
+    },
+    "requiredTests": [
+      "TestLinuxGenerationInventoryAvoidsPerRecordHeapObjects",
+      "TestLinuxGenerationInventoryMatchesDescriptorReaddir",
+      "TestLinuxGenerationInventorySkipsVanishedName",
+      "TestLinuxGenerationInventoryMatchesDescriptorErrors",
+      "TestLinuxGenerationInventoryRetriesInterruptedIO",
+      "TestLinuxGenerationInventoryRejectsMalformedDirents",
+      "TestGenerationTransactionOwnerPathKeepsFreshIdentity",
+      "TestGenerationRecordInventoryKeepsIndependentFreshIdentities",
+      "TestPrivateRecordObservationKeepsPathError",
+      "TestPrivateRecordObservationFallsBackOnClosedRoot",
+      "TestPrivateRecordObservationRejectsWrappedIdentity",
+      "TestPrivateRecordObservationLeavesFDForSecondConfirmation",
+      "TestPrivateRecordObservationAfterNameChanges",
+      "TestGenerationPublicationPreservesPrivateRecordReplacedDuringCleanup",
+      "TestGenerationPublicationResumesPrivateCleanupAfterSyncError"
+    ],
+    "sourceBlobs": {
+      "gen_inventory_linux.go": "042e9914fee67ccf0a8c7e574ed38ef31fa1f058",
+      "gen_record_observation_linux.go": "57be464f86930830092bc8c9fce6061f48e83336",
+      "gen_transaction.go": "b950d1700222005b27fe4456cb162f236a9e6f31"
+    },
+    "fullFiles": {
+      "gen_inventory_linux.go": 61,
+      "gen_record_observation_linux.go": 18
+    },
+    "anchors": {
+      "gen_transaction.go": [
+        "return &generationTransaction{",
+        "owner, err := root.Lstat(transaction.ownerPath)",
+        "n, err := readGenerationMarkerInto(root, transaction.ownerPath, owner, &marker)",
+        "entries, err := readGenerationRecordDirectory(directory)",
+        "if err := removeObservedGenerationRecord(recordsRoot, nil, record); err != nil {",
+        "if err := removeObservedGenerationRecord(root, observations, record); err != nil {"
+      ]
+    },
+    "separateInstrumentedBinary": true,
+    "timingBinaryUnchangedRecipe": true
   }
 }
