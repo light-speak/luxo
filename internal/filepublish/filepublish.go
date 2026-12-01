@@ -2,16 +2,19 @@
 package filepublish
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 )
 
 // Replace writes data beside path and renames the completed file into place.
-// It preserves existing permission bits and follows a destination symbolic link.
+// It preserves existing access metadata, follows a destination symbolic link
+// and leaves an identical file in place.
 func Replace(path string, data []byte, mode os.FileMode) (err error) {
 	path, err = resolveTarget(path, publicationReadlink)
 	if err != nil {
@@ -29,7 +32,7 @@ func Replace(path string, data []byte, mode os.FileMode) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	previous, info, err := openTarget(root, name)
+	previous, info, same, err := openTarget(root, name, data)
 	if err != nil {
 		return err
 	}
@@ -40,7 +43,48 @@ func Replace(path string, data []byte, mode os.FileMode) (err error) {
 		}
 		return errors.Join(LinkNew(root, staged, name), root.Remove(staged))
 	}
+	if same {
+		return previous.Close()
+	}
 	return replaceExisting(root, name, data, previous, info)
+}
+
+func compareOpenedContents(root *os.Root, name string, file *os.File, expected os.FileInfo, data []byte) (os.FileInfo, bool, error) {
+	opened, stable, err := observeComparisonFile(root, name, file, expected)
+	if err != nil || !stable {
+		return opened, false, err
+	}
+	same, err := fileContentsEqual(file, data)
+	if !same || err != nil {
+		return opened, same, err
+	}
+	current, err := root.Lstat(name)
+	if err != nil {
+		return opened, false, err
+	}
+	if !os.SameFile(current, opened) {
+		return opened, false, changedTarget(root, name)
+	}
+	return opened, current.Size() == opened.Size() && current.ModTime().Equal(opened.ModTime()), nil
+}
+
+func fileContentsEqual(file *os.File, data []byte) (bool, error) {
+	var buffer [16 * 1024]byte
+	for offset := 0; offset < len(data); {
+		size := min(len(data)-offset, len(buffer))
+		block := buffer[:size]
+		if _, err := file.ReadAt(block, int64(offset)); err != nil {
+			if errors.Is(err, io.EOF) {
+				return false, nil
+			}
+			return false, err
+		}
+		if !bytes.Equal(block, data[offset:offset+size]) {
+			return false, nil
+		}
+		offset += size
+	}
+	return true, nil
 }
 
 // Stage writes and syncs an exclusively created file. The caller owns the
@@ -142,15 +186,27 @@ func replaceExisting(root *os.Root, name string, data []byte, previous *os.File,
 	return root.Rename(staged, name)
 }
 
-func openTarget(root *os.Root, path string) (*os.File, os.FileInfo, error) {
+func openTarget(root *os.Root, path string, data []byte) (*os.File, os.FileInfo, bool, error) {
 	info, err := root.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil, false, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return openForSave(root, path, info)
+	if info.Mode().IsRegular() && info.Size() == int64(len(data)) {
+		file, err := root.OpenFile(path, openExistingReadWriteFlags, 0)
+		if err == nil {
+			opened, same, err := compareOpenedContents(root, path, file, info, data)
+			if err != nil {
+				return nil, nil, false, errors.Join(err, file.Close())
+			}
+			return file, opened, same, nil
+		}
+		// Keep the original write authorization when the optional read cannot open.
+	}
+	file, info, err := openForSave(root, path, info)
+	return file, info, false, err
 }
 
 // OpenExisting opens the regular file observed by an earlier Lstat for write
@@ -162,6 +218,8 @@ func OpenExisting(root *os.Root, path string, expected os.FileInfo) (*os.File, o
 	}
 	return inspectOpenedTarget(root, path, file, expected)
 }
+
+const openExistingReadWriteFlags = openExistingFlags&^os.O_WRONLY | os.O_RDWR
 
 func openExistingFile(root *os.Root, path string, expected os.FileInfo) (*os.File, error) {
 	if expected.IsDir() {

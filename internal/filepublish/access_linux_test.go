@@ -28,9 +28,9 @@ func TestLinuxReadAbsentACLHasNoNameAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := testing.AllocsPerRun(100, func() {
-		value, err := readLinuxACL(fd)
-		if value != nil || err != nil {
-			t.Fatalf("absent ACL = %x, %v", value, err)
+		value, unsupported, err := readLinuxACL(fd)
+		if value != nil || unsupported || err != nil {
+			t.Fatalf("absent ACL = %x, unsupported %v, error %v", value, unsupported, err)
 		}
 	}); n != 0 {
 		t.Fatalf("reading an absent ACL allocated %g times, want zero", n)
@@ -39,7 +39,7 @@ func TestLinuxReadAbsentACLHasNoNameAllocation(t *testing.T) {
 }
 
 func TestLinuxFixedACLSyscallsPreserveBadDescriptorErrors(t *testing.T) {
-	if _, err := readLinuxACL(-1); !errors.Is(err, unix.EBADF) {
+	if _, unsupported, err := readLinuxACL(-1); unsupported || !errors.Is(err, unix.EBADF) {
 		t.Errorf("reading ACL with a bad descriptor = %v", err)
 	}
 	for _, acl := range [][]byte{nil, {1}} {
@@ -47,6 +47,31 @@ func TestLinuxFixedACLSyscallsPreserveBadDescriptorErrors(t *testing.T) {
 		if err := access.restorePermissions(-1); !errors.Is(err, unix.EBADF) {
 			t.Errorf("restoring ACL %x with a bad descriptor = %v", acl, err)
 		}
+	}
+}
+
+func TestLinuxUnsupportedSourceRejectsAnACLSupportingStage(t *testing.T) {
+	root := linuxSaveTestRoot(t)
+	file, err := root.Open("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	original, err := readLinuxAccess(int(file.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.aclUnsupported {
+		t.Skip("requires a filesystem with ACL support")
+	}
+	unsupported := original
+	unsupported.acl, unsupported.aclUnsupported = nil, true
+	path, err := stageWithAccess(root, ".", []byte("updated"), stageAccess{verify: unsupported.restore})
+	if path != "" || err == nil || !strings.Contains(err.Error(), "staged file supports access ACLs") {
+		t.Fatalf("staged access with mismatched capability: %q, %v", path, err)
+	}
+	if entries, err := os.ReadDir(root.Name()); err != nil || len(entries) != 1 || entries[0].Name() != "lock" {
+		t.Fatalf("failed stage left a new file: %v, %v", entries, err)
 	}
 }
 
@@ -91,7 +116,7 @@ func TestLinuxSaveRejectsReplacementBetweenObservationAndOpen(t *testing.T) {
 
 func TestLinuxSaveUsesAccessFromOpenedInode(t *testing.T) {
 	root := linuxSaveTestRoot(t)
-	previous, expected, err := openTarget(root, "lock")
+	previous, expected, _, err := openTarget(root, "lock", nil)
 	if err != nil || previous == nil {
 		t.Fatalf("open source = %v, %v", previous, err)
 	}
@@ -118,7 +143,7 @@ func TestLinuxSaveUsesAccessFromOpenedInode(t *testing.T) {
 
 func TestLinuxSavePreservesSourceStatError(t *testing.T) {
 	root := linuxSaveTestRoot(t)
-	previous, expected, err := openTarget(root, "lock")
+	previous, expected, _, err := openTarget(root, "lock", nil)
 	if err != nil || previous == nil {
 		t.Fatalf("open source = %v, %v", previous, err)
 	}
@@ -410,7 +435,7 @@ func TestLinuxStageRejectsInvalidAccessSources(t *testing.T) {
 	if err := (linuxAccess{}).restore(directory); !errors.Is(err, unix.EBADF) {
 		t.Errorf("restore access on a closed file = %v", err)
 	}
-	if acl, err := readLinuxACL(-1); acl != nil || !errors.Is(err, unix.EBADF) {
+	if acl, unsupported, err := readLinuxACL(-1); acl != nil || unsupported || !errors.Is(err, unix.EBADF) {
 		t.Errorf("read ACL on a closed descriptor = %x, %v", acl, err)
 	}
 	entries, err := os.ReadDir(root.Name())
