@@ -25,6 +25,8 @@ type poolConn struct {
 	net.Conn
 	pool  *Pool
 	state atomic.Uint32
+	// The stream borrower reads the acknowledgment before starting its reader.
+	streamHeader [4]byte
 	// Only the current borrower accesses this buffer.
 	requestBuf []byte
 }

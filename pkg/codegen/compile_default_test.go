@@ -90,7 +90,7 @@ func TestAcceptedDefinitionRuns(t *testing.T){
  if err:=RegisterSchema(gateway.Schema);err!=nil{t.Fatal(err)}
  if err:=gateway.Registry.RegisterSchemaAPIs(gateway.Schema);err!=nil{t.Fatal(err)}
  if err:=RegisterStreams(gateway,nil,nil);err!=nil{t.Fatalf("pre-registered gateway conflict: %v",err)}
- gateway.HandleStreamForwarded("watch",rpcStreamProxy(remote,gateway,"watch"))
+ gateway.HandleRPCStreamForwarded("watch",rpcStreamProxy(remote,gateway,"watch"))
  if err:=gateway.Prepare();err!=nil{t.Fatal(err)}
  forwarded:=httptest.NewServer(gateway);defer forwarded.Close()
  checkCapacityStreamRejects(t,server.URL)

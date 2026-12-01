@@ -150,7 +150,7 @@ func newNativeVisibilityGateway(t *testing.T, client *rpc.Client) *api.Router {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"watch", "watchList"} {
-		gateway.HandleStreamForwarded(name, rpcStreamProxy(client, gateway, name))
+		gateway.HandleRPCStreamForwarded(name, rpcStreamProxy(client, gateway, name))
 	}
 	if err := gateway.Prepare(); err != nil {
 		t.Fatal(err)

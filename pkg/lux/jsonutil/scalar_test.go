@@ -2,7 +2,10 @@ package jsonutil
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -115,6 +118,47 @@ func TestParseBase64(t *testing.T) {
 	}
 }
 
+func TestParseBase64PaddedQuantumBoundary(t *testing.T) {
+	for size := 0; size <= 52; size++ {
+		want := bytes.Repeat([]byte{0xb7}, size)
+		text := base64.StdEncoding.EncodeToString(want)
+		raw := []byte(" \t\"" + text + "\"\r\n")
+		got, err := ParseBase64(raw)
+		clear(raw)
+		if err != nil || got == nil || !bytes.Equal(got, want) ||
+			cap(got) != base64.StdEncoding.DecodedLen(len(text)) {
+			t.Fatalf("%d bytes: decoded %x with capacity %d, error %v", size, got, cap(got), err)
+		}
+	}
+
+	for _, text := range []string{"AB==", "AQJ="} {
+		want, err := base64.StdEncoding.DecodeString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ParseBase64([]byte("\"" + text + "\""))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("padding bits %q decoded as %x, error %v, want %x", text, got, err, want)
+		}
+	}
+	for _, text := range []string{
+		"\r\n\r\n", "AQI=\n", "AQI=\r\n", "AQI=\r\n\r", "AQI=\r\n\r\n",
+		"AA\nA", "AA\t=", "AA\"=", "AQI=\xff",
+	} {
+		value, err := ParseBase64([]byte("\"" + text + "\""))
+		if value != nil || err != errExpectedBase64 {
+			t.Errorf("invalid JSON string %q decoded as %x, error %v", text, value, err)
+		}
+	}
+	for _, text := range []string{"A", "AA?=", "AA==AA==", "caf\u00e9"} {
+		_, want := base64.StdEncoding.DecodeString(text)
+		value, err := ParseBase64([]byte("\"" + text + "\""))
+		if want == nil || value != nil || err != want {
+			t.Errorf("invalid Base64 string %q decoded as %x, error %v, want %v", text, value, err, want)
+		}
+	}
+}
+
 func TestParseBase64Array(t *testing.T) {
 	input := []byte(`["AQI=","\u0041QI=","", "AQI="]`)
 	values, err := ParseBase64Array(input, 4)
@@ -132,6 +176,49 @@ func TestParseBase64Array(t *testing.T) {
 	for _, raw := range []string{"[", "[null]", `[[1]]`, `["AQI=","AQI="]`, `["AQI=","@@@"]`, `["AQI=","\uD800"]`} {
 		if values, err := ParseBase64Array([]byte(raw), 1); err == nil || values != nil {
 			t.Errorf("accepted invalid base64 array: %s / %x", raw, values)
+		}
+	}
+}
+
+func TestParseBase64ArrayTokenBoundaries(t *testing.T) {
+	input := []byte(" \r\n[\t\"AQI=\" , \"A\\r\\nQI=\" , \"\\u0041QI=\" , \"AB==\" , \"\"\n]  ")
+	values, err := ParseBase64Array(input, 5)
+	clear(input)
+	if err != nil || len(values) != 5 {
+		t.Fatalf("array with whitespace and escaped tokens: %v, %v", values, err)
+	}
+	for i, text := range []string{"AQI=", "A\r\nQI=", "AQI=", "AB==", ""} {
+		want, err := base64.StdEncoding.DecodeString(text)
+		got := values[i]
+		if err != nil || got == nil || !bytes.Equal(got, want) || cap(got) != base64.StdEncoding.DecodedLen(len(text)) {
+			t.Fatalf("item %d: decoded %x with capacity %d, want %x, error %v", i, got, cap(got), want, err)
+		}
+	}
+	spare := append(values[0], 0xff)
+	spare[0] = 0xff
+	if !bytes.Equal(values[1], []byte{1, 2}) || !bytes.Equal(values[2], []byte{1, 2}) {
+		t.Fatal("array items share writable storage")
+	}
+}
+
+func TestParseBase64ArrayTokenErrors(t *testing.T) {
+	for _, test := range []struct {
+		raw   string
+		limit int
+		want  error
+	}{
+		{`[null]`, 1, errExpectedBase64},
+		{`["AQI=", "AA?="]`, 2, base64.CorruptInputError(2)},
+		{`["AQI=", "AA?="]`, 1, errArrayLimit},
+		{`["AQI=", "\uD800"]`, 1, nil},
+		{"[\"A\nQI=\"]", 1, nil},
+		{`["AQI="] true`, 1, errTrailingArray},
+	} {
+		values, err := ParseBase64Array([]byte(test.raw), test.limit)
+		var syntax *jsontext.SyntacticError
+		if values != nil || err == nil || test.want != nil && err != test.want ||
+			test.want == nil && !errors.As(err, &syntax) {
+			t.Errorf("%q, limit %d: got %x / %v, want %v", test.raw, test.limit, values, err, test.want)
 		}
 	}
 }

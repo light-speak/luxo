@@ -115,6 +115,7 @@ import (
     "encoding/json"
     "errors"
     "net"
+    "net/http"
     "net/http/httptest"
     "strings"
     "testing"
@@ -135,7 +136,7 @@ func TestBridgeRejectsBeforeWebSocketACK(t *testing.T){
   backend.HandleStreamPrepared("watch",func(context.Context,*api.Request,any)(api.PreparedStreamHandler,error){return nil,luxerrors.New("Rejected",422,"error.rejected").WithData(rawErrorData{})})
   client:=startStreamBackend(t,backend)
   gateway:=api.NewRouter();gateway.Schema.RegisterAPI(&schema.API{ID:1,Name:"watch",Stream:true,ReturnType:"Int"});gateway.Registry.RegisterSchemaAPIs(gateway.Schema)
-  gateway.HandleStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
+  gateway.HandleRPCStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
   server:=httptest.NewServer(gateway);defer server.Close()
   ctx,cancel:=context.WithTimeout(t.Context(),3*time.Second);defer cancel()
   conn,_,err:=websocket.Dial(ctx,"ws"+strings.TrimPrefix(server.URL,"http"),nil);if err!=nil{t.Fatal(err)};defer conn.CloseNow()
@@ -162,7 +163,7 @@ func TestBridgeTerminalOrder(t *testing.T) {
         client := startStreamBackend(t,backend)
         gateway:=api.NewRouter()
         gateway.Schema.RegisterAPI(&schema.API{ID:1,Name:"watch",Stream:true})
-        gateway.HandleStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
+        gateway.HandleRPCStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
         ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second)
         sub,err:=gateway.OpenInternalStream(ctx,&api.Request{API:"watch"})
         if err!=nil{cancel();t.Fatal(err)}
@@ -187,7 +188,7 @@ func TestBridgeRejectsEmptyRPCStreamData(t *testing.T) {
  client:=startStreamBackend(t,backend)
  gateway:=api.NewRouter()
  if err:=gateway.Schema.RegisterAPI(&schema.API{ID:1,Name:"watch",Stream:true,ReturnType:"Int"});err!=nil{t.Fatal(err)}
- gateway.HandleStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
+ gateway.HandleRPCStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
  ctx,cancel:=context.WithTimeout(t.Context(),3*time.Second);defer cancel()
  sub,err:=gateway.OpenInternalStream(ctx,&api.Request{API:"watch"});if err!=nil{t.Fatal(err)};defer sub.Close()
  count:=0
@@ -205,8 +206,12 @@ func TestBridgePoolQuotaAcrossWebSocket(t *testing.T) {
 	}
 }
 func testBridgePoolQuota(t *testing.T, binary bool) {
-	gateway, deliveries := quotaBridgeRouter(t)
-	server := httptest.NewServer(gateway)
+	gateway, deliveries, stopped := quotaBridgeRouter(t)
+	finished := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gateway.ServeHTTP(w, r)
+		finished <- struct{}{}
+	}))
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -236,11 +241,20 @@ func testBridgePoolQuota(t *testing.T, binary bool) {
 	bridgeQuotaWrite(t, ctx, conn, binary, "{\"$unsub\":1}", []byte{api.BinaryFrameUnsubscribe, 1})
 	restored := bridgeQuotaExchange(t, ctx, conn, binary, "{\"$id\":3,\"$sub\":\"watch\"}", []byte{api.BinaryFrameSubscribe, 3, 1, 0, 0})
 	bridgeQuotaACK(t, restored, binary, 3)
+	bridgeQuotaWait(t, ctx, stopped)
 	restoredOutput := bridgeQuotaDelivery(t, ctx, deliveries)
 	restoredOutput <- []byte{18}
 	bridgeQuotaData(t, bridgeQuotaRead(t, ctx, conn, binary), binary, 3, 9)
+	if err := conn.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	bridgeQuotaWait(t, ctx, finished)
+	bridgeQuotaWait(t, ctx, stopped)
+	if count := gateway.Streams.SubCount("watch"); count != 0 {
+		t.Fatalf("disconnect retained %d subscriptions", count)
+	}
 }
-func quotaBridgeRouter(t *testing.T) (*api.Router, <-chan chan []byte) {
+func quotaBridgeRouter(t *testing.T) (*api.Router, <-chan chan []byte, <-chan struct{}) {
 	t.Helper()
 	backend, gateway := api.NewRouter(), api.NewRouter()
 	for _, router := range []*api.Router{backend, gateway} {
@@ -254,7 +268,9 @@ func quotaBridgeRouter(t *testing.T) (*api.Router, <-chan chan []byte) {
 		}
 	}
 	deliveries := make(chan chan []byte, 2)
+	stopped := make(chan struct{}, 2)
 	backend.HandleStreamNative("watch", func(ctx context.Context, _ *api.StreamParams, _ any, stream *api.Stream) error {
+		defer func() { stopped <- struct{}{} }()
 		output := make(chan []byte, 1)
 		select {
 		case deliveries <- output:
@@ -276,9 +292,17 @@ func quotaBridgeRouter(t *testing.T) (*api.Router, <-chan chan []byte) {
 	options := rpc.DefaultPoolOptions()
 	options.MaxIdle, options.MaxOpen, options.UnaryReserve = 2, 2, 1
 	client := startStreamBackend(t, backend, options)
-	gateway.HandleStreamForwarded("watch", rpcStreamProxy(client, gateway, "watch"))
+	gateway.HandleRPCStreamForwarded("watch", rpcStreamProxy(client, gateway, "watch"))
 	gateway.Handle("ping", proxyHandler(client, gateway.Schema, "ping", map[string]*rpc.Client{"quota": client}))
-	return gateway, deliveries
+	return gateway, deliveries, stopped
+}
+func bridgeQuotaWait(t *testing.T, ctx context.Context, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 }
 func bridgeQuotaDelivery(t *testing.T, ctx context.Context, deliveries <-chan chan []byte) chan []byte {
 	t.Helper()
@@ -401,11 +425,11 @@ func TestBridgeMissingRouteAndCancellation(t *testing.T){
     router.Schema.RegisterAPI(&schema.API{ID:1,Name:"watch",Stream:true})
     client:=rpc.NewClient("127.0.0.1:1")
     defer client.Close()
-    for _,prepare:=range []api.StreamForwardPrepareFunc{rpcStreamProxy(nil,router,"watch"),rpcStreamProxy(client,router,"missing")}{
+    for _,prepare:=range []api.RPCStreamForwardPrepareFunc{rpcStreamProxy(nil,router,"watch"),rpcStreamProxy(client,router,"missing")}{
         if _,err:=prepare(t.Context(),&api.Request{API:"watch"},nil);err==nil{t.Fatal("missing route silently completed")}
     }
     ctx,cancel:=context.WithCancel(t.Context());cancel()
-    router.HandleStreamForwarded("watch",rpcStreamProxy(client,router,"watch"))
+    router.HandleRPCStreamForwarded("watch",rpcStreamProxy(client,router,"watch"))
     sub,err:=router.OpenInternalStream(ctx,&api.Request{API:"watch"})
     if sub!=nil||!errors.Is(err,context.Canceled){t.Fatalf("cancelled bridge accepted: %v %v",sub,err)}
 }

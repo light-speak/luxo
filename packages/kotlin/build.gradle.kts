@@ -15,6 +15,12 @@ base {
     archivesName.set("luxo-client")
 }
 
+tasks.jar {
+    from(rootProject.file("../../LICENSE")) {
+        into("META-INF")
+    }
+}
+
 java {
     sourceCompatibility = JavaVersion.VERSION_1_8
     targetCompatibility = JavaVersion.VERSION_1_8

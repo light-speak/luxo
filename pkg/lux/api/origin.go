@@ -158,10 +158,14 @@ func (rt *Router) SetOriginPolicy(policy *OriginPolicy) {
 	rt.originPolicy.Store(policy)
 }
 
-func (rt *Router) configuredOriginPolicy() (*OriginPolicy, error) {
-	if policy := rt.originPolicy.Load(); policy != nil {
-		return policy, nil
+func (rt *Router) configuredOriginPolicy() (policy *OriginPolicy, err error) {
+	if policy = rt.originPolicy.Load(); policy == nil {
+		policy, err = rt.legacyOriginPolicy()
 	}
+	return
+}
+
+func (rt *Router) legacyOriginPolicy() (*OriginPolicy, error) {
 	if len(rt.WSOrigins) == 0 {
 		return &defaultOriginPolicy, nil
 	}

@@ -154,7 +154,7 @@ func preparedTestDeployment(t *testing.T,forward bool)(*api.Router,*preparedReso
     t.Cleanup(func(){client.Close();service.Close();if err:=<-done;err!=nil{t.Error(err)}})
     gateway,_,err:=preparedTestRouter("");if err!=nil{t.Fatal(err)}
     gateway.IdentityExtractor=hooks.IdentityExtractor
-    gateway.HandleStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
+    gateway.HandleRPCStreamForwarded("watch",rpcStreamProxy(client,gateway,"watch"))
     return gateway,resolver,backend
 }
 func TestPreparedACK(t *testing.T){

@@ -280,10 +280,11 @@ func (rt *Router) Validate() error {
 		return err
 	}
 	for name, route := range rt.streamHandlers {
-		if route.handler == nil && !route.preparesInputs() && route.forwardPrepare == nil {
+		hasPreparation := route.preparesInputs() || route.forwards()
+		if route.handler == nil && !hasPreparation {
 			return fmt.Errorf("api: stream %q has no registered implementation", name)
 		}
-		if route.preparesInputs() || route.forwardPrepare != nil {
+		if hasPreparation {
 			if _, err := rt.Registry.localJSONDefinition(name); err != nil {
 				return err
 			}

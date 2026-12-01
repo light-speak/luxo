@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/light-speak/luxo/internal/filepublish"
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
@@ -142,7 +143,7 @@ func Load(path string) (*LockFile, error) {
 	return lf, nil
 }
 
-// Save writes the lock file to disk as formatted JSON.
+// Save stages the formatted JSON beside its destination before replacing it.
 func (lf *LockFile) Save(path string) error {
 	if err := lf.Validate(); err != nil {
 		return err
@@ -154,7 +155,7 @@ func (lf *LockFile) Save(path string) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0644)
+	return filepublish.Replace(path, data, 0644)
 }
 
 // Update synchronizes the lock with an analyzed AST, preserving removed IDs.

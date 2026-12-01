@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/bits"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -1503,17 +1505,98 @@ func readBinaryStringArray(buf []byte, off, count int, meta ParamMeta, decimalTy
 func readBinaryDecimalArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {
 	values := make([]decimal.Decimal, count)
 	for i := range values {
-		value, consumed := codec.ReadString(buf, off)
-		if consumed == 0 {
-			return nil, 0, fmt.Errorf("param %s: truncated decimal array", meta.Name)
+		text, consumed := codec.ReadBytes(buf, off)
+		var parsed decimal.Decimal
+		ok := false
+		if len(text) > 0 && len(text) <= 18 {
+			parsed, ok = parseShortBinaryDecimal(text)
 		}
-		parsed, err := decimal.NewFromString(value)
-		if err != nil {
-			return nil, 0, fmt.Errorf("param %s[%d]: invalid decimal", meta.Name, i)
+		if !ok {
+			if consumed == 0 || !utf8.Valid(text) {
+				return nil, 0, fmt.Errorf("param %s: truncated decimal array", meta.Name)
+			}
+			var err error
+			parsed, err = decimal.NewFromString(string(text))
+			if err != nil {
+				return nil, 0, fmt.Errorf("param %s[%d]: invalid decimal", meta.Name, i)
+			}
 		}
 		values[i], off = parsed, off+consumed
 	}
 	return values, off, nil
+}
+
+// parseShortBinaryDecimal decodes nonempty ASCII text of at most 18 bytes.
+// This bound leaves room in int64 for every coefficient and exponent digit.
+func parseShortBinaryDecimal(text []byte) (decimal.Decimal, bool) {
+	negative := text[0] == '-'
+	if negative || text[0] == '+' {
+		text = text[1:]
+	}
+	if len(text) == 0 || len(text) == 1 && text[0] == '.' {
+		return decimal.Decimal{}, false
+	}
+	var coefficient, exponent int64
+	point := -1
+	end := len(text)
+mantissa:
+	for index, char := range text {
+		digit := char - '0'
+		switch {
+		case digit <= 9:
+			coefficient = coefficient*10 + int64(digit)
+		case char == '.' && point < 0:
+			point = index
+		case char == 'e' || char == 'E':
+			if index == 0 || point == 0 && index == 1 {
+				return decimal.Decimal{}, false
+			}
+			var ok bool
+			exponent, ok = parseShortBinaryExponent(text[index+1:])
+			if !ok {
+				return decimal.Decimal{}, false
+			}
+			end = index
+			break mantissa
+		default:
+			return decimal.Decimal{}, false
+		}
+	}
+	if point >= 0 {
+		exponent -= int64(end - point - 1)
+	}
+	if exponent < math.MinInt32 {
+		return decimal.Decimal{}, false
+	}
+	if negative {
+		coefficient = -coefficient
+	}
+	return decimal.New(coefficient, int32(exponent)), true
+}
+
+func parseShortBinaryExponent(text []byte) (int64, bool) {
+	if len(text) == 0 {
+		return 0, false
+	}
+	negative := text[0] == '-'
+	if negative || text[0] == '+' {
+		text = text[1:]
+	}
+	if len(text) == 0 {
+		return 0, false
+	}
+	var exponent int64
+	for _, char := range text {
+		digit := char - '0'
+		if digit > 9 {
+			return 0, false
+		}
+		exponent = exponent*10 + int64(digit)
+	}
+	if negative {
+		exponent = -exponent
+	}
+	return exponent, exponent >= math.MinInt32 && exponent <= math.MaxInt32
 }
 
 func readBinaryBoolArray(buf []byte, off, count int, meta ParamMeta) (any, int, error) {

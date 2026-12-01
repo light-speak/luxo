@@ -161,7 +161,7 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	defer ws.writeDeadline.close()
 
 	// Track this connection's stream subscriptions for cleanup on disconnect
-	var connSubs connectionSubscriptions
+	connSubs := connectionSubscriptions{managedWS: true}
 	defer connSubs.close(rt.Streams)
 	var readDeadline wsWriteDeadline
 	defer readDeadline.close()
@@ -324,7 +324,7 @@ func (rt *Router) parseJSONSubscription(raw map[string]json.RawMessage) (*Reques
 	if err := rt.prepareRequest(req, false); err != nil {
 		return nil, nil, err
 	}
-	if rt.streamHandlers[req.API].forwardPrepare != nil {
+	if rt.streamHandlers[req.API].forwards() {
 		return req, nil, nil
 	}
 	canonical, err := rt.Registry.ParseBinaryRequest(req.BinaryRequest())
@@ -391,7 +391,7 @@ func (rt *Router) handleWSStreamBinary(ctx context.Context, ws *wsConn, data []b
 
 func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs *connectionSubscriptions, id uint64, req *Request, params map[string]any, binary bool) {
 	apiName := req.API
-	prepared, identity, err := rt.prepareStreamHandler(ctx, req)
+	prepared, identity, err := rt.prepareStreamHandlerMode(ctx, req, connSubs.managedWS)
 	if err != nil {
 		if binary {
 			rt.writeWSBinarySubscriptionError(ctx, ws, id, err)
@@ -423,7 +423,7 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 		err = rt.writeWSJSONSubscriptionSuccess(ctx, ws, id)
 	}
 	if err != nil {
-		rt.Streams.Unsubscribe(apiName, sub)
+		rt.Streams.unsubscribeWebSocket(apiName, sub, cancelWebSocketSubscription)
 		connSubs.remove(id, sub)
 		return
 	}
@@ -433,13 +433,13 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 
 func (rt *Router) unsubscribeWS(connSubs *connectionSubscriptions, id uint64) {
 	if item, ok := connSubs.take(id); ok {
-		rt.Streams.Unsubscribe(item.apiName, item.sub)
+		rt.Streams.unsubscribeWebSocket(item.apiName, item.sub, cancelWebSocketSubscription)
 	}
 }
 
 func (rt *Router) writeSubscription(ctx context.Context, ws *wsConn, apiName string, id uint64, sub *StreamSub, connSubs *connectionSubscriptions) {
 	defer connSubs.remove(id, sub)
-	defer rt.Streams.Unsubscribe(apiName, sub)
+	defer rt.Streams.unsubscribeWebSocket(apiName, sub, cancelWebSocketWriter)
 	var err error
 	if sub.Binary {
 		err = WritePumpBinary(ctx, ws, id, sub)

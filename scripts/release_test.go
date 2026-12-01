@@ -37,12 +37,19 @@ func TestSDKCandidateVersions(t *testing.T) {
 			}
 		})
 	}
-	var dart struct{ Version string }
+	var dart struct {
+		Version      string
+		Dependencies map[string]string
+	}
 	if err := yaml.Unmarshal([]byte(readQualityFile(t, "../packages/dart/pubspec.yaml")), &dart); err != nil {
 		t.Fatal(err)
 	}
 	if dart.Version != version {
 		t.Errorf("Dart version = %s, want %s", dart.Version, version)
+	}
+	http2 := strings.TrimSpace(dart.Dependencies["http2"])
+	if http2 == "" || regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$`).MatchString(http2) {
+		t.Errorf("Dart http2 requires a compatible version range for pub publication, got %q", http2)
 	}
 }
 
@@ -70,6 +77,17 @@ func TestGoAdapterCandidateBindings(t *testing.T) {
 	}
 }
 
+func TestCLIDarwinPublicationDependency(t *testing.T) {
+	// The independently installed CLI must retain the Darwin file publication
+	// dependency when Go prunes the module graph outside the workspace.
+	requirement := regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/ebitengine/purego\s+(v[^\s]+)`)
+	core := requirement.FindStringSubmatch(readQualityFile(t, "../go.mod"))
+	cli := requirement.FindStringSubmatch(readQualityFile(t, "../cmd/luxo/go.mod"))
+	if len(core) != 2 || len(cli) != 2 || cli[1] != core[1] {
+		t.Fatalf("Darwin publication requires the same purego version in core and CLI: core=%q, CLI=%q", core, cli)
+	}
+}
+
 func TestGoModuleReleaseTagsDocumented(t *testing.T) {
 	version := "v" + candidateVersion(t)
 	for _, document := range []string{"../README.md", "../README_CN.md"} {
@@ -79,6 +97,17 @@ func TestGoModuleReleaseTagsDocumented(t *testing.T) {
 				t.Errorf("%s must document the independent module tag %s/%s", document, module, version)
 			}
 		}
+	}
+}
+
+func TestNPMPackagesIncludeRepositoryLicense(t *testing.T) {
+	want := readQualityFile(t, "../LICENSE")
+	for _, name := range []string{"client", "react", "vite-plugin"} {
+		t.Run(name, func(t *testing.T) {
+			if got := readQualityFile(t, "../packages/"+name+"/LICENSE"); got != want {
+				t.Errorf("%s license differs from the repository license", name)
+			}
+		})
 	}
 }
 

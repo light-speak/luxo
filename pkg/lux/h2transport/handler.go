@@ -99,7 +99,7 @@ func (c *candidateConnection) execute(task *requestTask) (result *response, err 
 			request.Trailer.Add(field.Name, field.Value)
 		}
 	}
-	result = &response{header: make(http.Header), limit: c.limits.MaxResponseBodyBytes, budget: c.budget}
+	result = &response{limit: c.limits.MaxResponseBodyBytes, budget: c.budget}
 	if request.Method == http.MethodHead {
 		result.headBytes = -1
 	}

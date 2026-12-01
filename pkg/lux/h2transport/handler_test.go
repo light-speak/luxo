@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,10 +23,25 @@ import (
 func TestHandlerBodylessResponsesKeepRealConnectionUsable(t *testing.T) {
 	metadata := strings.Repeat("~", 15<<10)
 	server, conn := newHandlerTestTCP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := w.(*response); !ok {
+		captured, ok := w.(*response)
+		if !ok {
 			t.Error("request bypassed the dedicated HTTP/2 writer")
+			return
 		}
 		switch r.URL.Path {
+		case "/implicit-empty-headers":
+			w.WriteHeader(http.StatusNoContent)
+			if captured.header != nil {
+				t.Error("response allocated a header map without a Header call")
+			}
+		case "/first-header-after-commit":
+			w.WriteHeader(http.StatusNoContent)
+			w.Header().Set("X-Response-Metadata", "late")
+		case "/mutated-header-after-commit":
+			header := w.Header()
+			header.Set("X-Response-Metadata", "committed")
+			w.WriteHeader(http.StatusNoContent)
+			header.Set("X-Response-Metadata", "late")
 		case "/head":
 			w.Header().Set("X-Response-Metadata", metadata)
 			_, _ = io.WriteString(w, "body")
@@ -61,6 +77,9 @@ func TestHandlerBodylessResponsesKeepRealConnectionUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, sample := range []handlerPeerExpectation{
+		{method: http.MethodGet, path: "/implicit-empty-headers", status: http.StatusNoContent},
+		{method: http.MethodGet, path: "/first-header-after-commit", status: http.StatusNoContent},
+		{method: http.MethodGet, path: "/mutated-header-after-commit", status: http.StatusNoContent, metadata: "committed"},
 		{method: http.MethodHead, path: "/head", status: http.StatusOK, length: "4", metadata: metadata},
 		{method: http.MethodGet, path: "/no-content", status: http.StatusNoContent},
 		{method: http.MethodGet, path: "/not-modified", status: http.StatusNotModified, length: "24", etag: `"beta"`},
@@ -238,6 +257,67 @@ func TestHandlerGoexitKeepsPeerAndWorkersUsable(t *testing.T) {
 	}
 	if server.budget.used.Load() != 0 || server.streams.used.Load() != 0 {
 		t.Fatal("Goexit leaked capacity", server.budget.used.Load(), server.streams.used.Load())
+	}
+}
+
+func TestHandlerStandardResponseHeadersOnOneConnection(t *testing.T) {
+	const (
+		payload = `{"data":22}`
+		date    = "Mon, 02 Jan 2006 15:04:05 GMT"
+	)
+	length := strconv.Itoa(len(payload))
+	_, peer := newHandlerTestPeer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(*response); !ok {
+			t.Error("request bypassed the dedicated HTTP/2 writer")
+			return
+		}
+		header := w.Header()
+		if r.URL.Path == "/mixed" {
+			header["cOnTeNt-TyPe"] = []string{"application/json"}
+			header["cOnTeNt-LeNgTh"] = []string{length}
+			header["DaTe"] = []string{date}
+			header["X-Repeat"] = []string{"first"}
+			header["x-RePeAt"] = []string{"second"}
+		} else {
+			header.Set("Content-Type", "application/json")
+			if r.URL.Path == "/multiple" {
+				header.Set("Content-Length", length)
+				header.Set("Date", date)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		header.Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, payload)
+	}))
+	for _, path := range []string{"/json", "/multiple", "/mixed"} {
+		t.Run(path[1:], func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.test"+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := peer.RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(result.Body)
+			if closeErr := result.Body.Close(); closeErr != nil || err != nil {
+				t.Fatal(err, closeErr)
+			}
+			if result.StatusCode != http.StatusOK || result.ProtoMajor != 2 || string(body) != payload ||
+				result.ContentLength != int64(len(payload)) || !slices.Equal(result.Header.Values("Content-Type"), []string{"application/json"}) {
+				t.Fatalf("unexpected JSON response: %d HTTP/%s %q %v", result.StatusCode, result.Proto, body, result.Header)
+			}
+			if path != "/json" && result.Header.Get("Date") != date {
+				t.Fatal("response lost its Date", result.Header)
+			}
+			if path == "/mixed" {
+				values := result.Header.Values("X-Repeat")
+				slices.Sort(values)
+				if !slices.Equal(values, []string{"first", "second"}) {
+					t.Fatal("response lost repeated header values", values)
+				}
+			}
+		})
 	}
 }
 

@@ -439,6 +439,28 @@ func TestStreamUnsubscribeReleasesStoredReferences(t *testing.T) {
 	}
 }
 
+func TestStreamHubUnsubscribeRunsOwnedRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewStreamHub()
+		var sub *StreamSub
+		released := 0
+		sub = hub.subscribePreparedMode("watch", nil, nil, nil, false, nil, nil, preparedStream{
+			release: func() {
+				released++
+				if hub.SubCount("watch") != 0 {
+					t.Error("release ran before subscription removal")
+				}
+				hub.Unsubscribe("watch", sub)
+			},
+		})
+		hub.Unsubscribe("watch", sub)
+		hub.Unsubscribe("watch", sub)
+		if released != 1 {
+			t.Fatalf("Unsubscribe returned after %d releases, want 1", released)
+		}
+	})
+}
+
 func TestNativeStreamCancelledContextDoesNotQueue(t *testing.T) {
 	hub := NewStreamHub()
 	ctx, cancel := context.WithCancel(context.Background())

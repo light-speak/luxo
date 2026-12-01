@@ -24,6 +24,12 @@ repositories {
     mavenCentral()
 }
 
+tasks.jar {
+    from(rootProject.file("../../LICENSE")) {
+        into("META-INF")
+    }
+}
+
 dependencies {
     compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin-api:${libs.versions.kotlin.get()}")
     testImplementation("org.jetbrains.kotlin:kotlin-gradle-plugin-api:${libs.versions.kotlin.get()}")
@@ -38,7 +44,7 @@ tasks.test {
     dependsOn(tasks.jar)
     inputs.files(rootProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }, tasks.jar.flatMap { it.archiveFile })
     inputs.files(rootProject.file("build.gradle.kts"), rootProject.file("settings.gradle.kts"),
-        rootProject.file("gradle/libs.versions.toml"), rootProject.file("../../VERSION"))
+        rootProject.file("gradle/libs.versions.toml"), rootProject.file("../../VERSION"), rootProject.file("../../LICENSE"))
     inputs.file(rootProject.file("../../pkg/lux/codec/testdata/protocol-v1.json"))
     inputs.files(rootProject.file("gradlew"), rootProject.file("gradlew.bat"),
         rootProject.file("gradle/wrapper/gradle-wrapper.properties"), rootProject.file("gradle/wrapper/gradle-wrapper.jar"))
