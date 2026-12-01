@@ -2,13 +2,13 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/atomic-gen-batch-parent-windows",
-    "parent": "9a8b73f7c828fd39884840a66a0d2d7fe1caf5bf"
+    "parent": "8cfcedaade106ba75007001a8cbe468dd9803341"
   },
   "product": {
     "mainBase": "5ca810416157dc4e61344aa3f3b493b2291f9d39",
     "mainTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
-    "defaultCandidateTree": "b9ec38ebb4076b68b66f828d7d57bcef7c42186e",
-    "patchSHA256": "634a3446330cbaee3f0670a0f78b2d3e4a4db95efaea673067899d8e89e4e596",
+    "defaultCandidateTree": "888757d80f732b82a0ab37e74806715c56b06d9e",
+    "patchSHA256": "71dedbef44baa1b52c46f8c0f390bdef94ab63bd6e47f44dd76c9332c3d3b25a",
     "changedPaths": [
       "cmd/luxo/cli_test.go",
       "cmd/luxo/deploy.go",
@@ -47,32 +47,84 @@
       "internal/filepublish/open_flags_unix.go",
       "internal/filepublish/open_flags_unix_test.go",
       "internal/filepublish/save_source_other.go",
+      "packages/dart/bin/build.dart",
+      "packages/dart/bin/flutter.dart",
+      "packages/dart/lib/src/builder/artifact_publish.dart",
+      "packages/dart/lib/src/builder/selection_build.dart",
+      "packages/dart/lib/src/builder/snapshot_directory.dart",
+      "packages/dart/lib/src/builder/snapshot_names.dart",
+      "packages/dart/lib/src/builder/snapshot_posix.dart",
+      "packages/dart/lib/src/builder/snapshot_topology.dart",
+      "packages/dart/lib/src/builder/snapshot_windows.dart",
+      "packages/dart/test/select_fixture.dart",
+      "packages/dart/test/selection_build_test.dart",
       "pkg/lockfile/lockfile.go",
       "pkg/lockfile/lockfile_test.go"
     ],
     "sourceBlobs": {
-      "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
-      "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
-      "cmd/luxo/go.mod": "cd512815206425eba9956eaaa46bc6ec3e8222a7",
-      "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
-      "pkg/lux/pg/go.mod": "45924f93c47a392fcd91c00712fa05c4e81b2869",
-      "pkg/lux/pg/go.sum": "5cc7a02cd4b401e6371f630851cfd24afe28fc51",
+      "cmd/luxo/cli_test.go": "8f86eab0c3e1077d876dc85531c6a0b9fdac7615",
+      "cmd/luxo/deploy.go": "ea5edf01515606f239aae70d5b0efcb12312103e",
+      "cmd/luxo/deploy_test.go": "f2a14815d84e03530922ac4e5a91531793245495",
+      "cmd/luxo/deploy_unix_test.go": "b456f35727ef2f3a8f0cf273c1b820ad4def1ab7",
+      "cmd/luxo/diagnostic_root_project_access_unix_test.go": "306892e9e7b25527df5a6f6cb1aafd470235ee3d",
+      "cmd/luxo/gen.go": "2175fd9e123b76a5d5f99db4c6c05e8a1923c7ce",
+      "cmd/luxo/gen_parent_observation_fallback_test.go": "640e53b48edb8db05f6074d7473a59860423297b",
+      "cmd/luxo/gen_parent_observation_linux.go": "0c52d1f1fc9d6f307e8b550df7ba081db8962dae",
+      "cmd/luxo/gen_parent_observation_linux_test.go": "d7992899a07dff4be1f058adc1ad43bc1e7be832",
+      "cmd/luxo/gen_parent_observation_other.go": "d31cf7e5b8b0c9fa75a1f70780c67da333e301a3",
+      "cmd/luxo/gen_parent_observation_test.go": "37e366b7ad8c50783d6e55e72e5398b956bd569d",
+      "cmd/luxo/gen_plan.go": "3e8c19df576e7e93fd80cfc541baa34e4528bef2",
+      "cmd/luxo/gen_project_fstat_fault_linux_test.go": "4b31ed3134916de362ac8e1f27c14cf1289f495a",
+      "cmd/luxo/gen_project_identity_other_test.go": "ed1e0465b0c085b8f322a6c5d76d24d5bcfb18e8",
+      "cmd/luxo/gen_project_identity_windows_test.go": "4653687fa75b501f3a3cf2f6f9b3887553ce326d",
+      "cmd/luxo/gen_publication_darwin_test.go": "77788af61a73d925a6751de70cb4e6376a04922a",
+      "cmd/luxo/gen_publication_test.go": "36245c3416dc4b0c9bc3c443768293005e0cd977",
+      "cmd/luxo/gen_publication_unix_test.go": "e858a2a8b1a23f99dc4df052812bc8aa6fc56a09",
       "cmd/luxo/gen_publish.go": "0f28171386bedbf4d6dc08ca075c5cffd187f710",
+      "cmd/luxo/gen_publish_test.go": "0de89a65eae8143f79b1c3886bfe986ca077cbcd",
+      "cmd/luxo/gen_record_observation_linux.go": "dc5ecd485b66fce35b565ca70f06617418cb96bf",
+      "cmd/luxo/gen_record_observation_linux_test.go": "4b2d6a2e1320cacbb4a851008c16191355aa0df6",
+      "cmd/luxo/gen_record_observation_other.go": "1e34d1458f909acaa789ef4355c3d733d9f5fa2e",
+      "cmd/luxo/gen_stage_identity_linux.go": "dcf1b223e2a12631e9325eaec612f12c4dada768",
+      "cmd/luxo/gen_stage_identity_linux_test.go": "964dc7ad2aac5c6adfc99557774b5c36ebb05585",
       "cmd/luxo/gen_stage_identity_other.go": "2f33514fd6b40f10eaa73bff5a6e43751658c6d1",
       "cmd/luxo/gen_stage_identity_test.go": "1a52f950035220d8aba4e1efe8f79ba77c0dccd9",
-      "cmd/luxo/gen_publish_test.go": "90f120d570efea2f1e1b0a8b1e2d77aeb46057e9",
-      "internal/filepublish/filepublish.go": "f344efec7881071b3a695f7dd3cb59e93501ba21",
-      "internal/filepublish/save_source_other.go": "583b05a24e95d43dd1d793e6d68f9782c0bdfe32",
+      "cmd/luxo/gen_transaction.go": "c14fcc2d8074a6b1cc283edc25a5d76540544762",
+      "cmd/luxo/go.mod": "cd512815206425eba9956eaaa46bc6ec3e8222a7",
+      "cmd/luxo/go.sum": "5e5d26d99dd681157c0442f2d41e4cb3a96c7f20",
+      "go.mod": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "go.sum": "273f01e855e0efeba803684087281f6f097176ff",
+      "internal/filepublish/access_fault_linux_test.go": "941468137e0a7580072360424755ff90ead5ba35",
+      "internal/filepublish/access_linux.go": "0bdd972956ddd27f2acbb26879181ae32386a76f",
+      "internal/filepublish/access_linux_test.go": "b8dafe3cf823f577344b83e1ead951bf4a08e525",
       "internal/filepublish/access_windows.go": "9392494b6464cdf2c3176a9d0f7531c5c40f5538",
-      "internal/filepublish/filepublish_test.go": "a87a7fc86bc104ae9c9a05ef215d77c8f80a3765",
-      "cmd/luxo/gen_parent_observation_other.go": "d31cf7e5b8b0c9fa75a1f70780c67da333e301a3",
-      "cmd/luxo/gen_parent_observation_test.go": "37e366b7ad8c50783d6e55e72e5398b956bd569d"
+      "internal/filepublish/filepublish.go": "f344efec7881071b3a695f7dd3cb59e93501ba21",
+      "internal/filepublish/filepublish_test.go": "28ecb1b121d4f3ef8d1cc13159fe54ad037c87a3",
+      "internal/filepublish/open_flags_other.go": "c55a7b9c79db500624be2b2107c497851c8e7dbc",
+      "internal/filepublish/open_flags_unix.go": "e0c8a98624d47cf4e3be12c81181d4ad942a8a10",
+      "internal/filepublish/open_flags_unix_test.go": "9b4624fb357437a2868eb755a9a34431f2100e51",
+      "internal/filepublish/save_source_other.go": "583b05a24e95d43dd1d793e6d68f9782c0bdfe32",
+      "packages/dart/bin/build.dart": "244dc878ae869df98cbdb9b5289e012f9831e882",
+      "packages/dart/bin/flutter.dart": "27754313ff3c3fb0c5f450c590729778f0ff93bc",
+      "packages/dart/lib/src/builder/artifact_publish.dart": "15ffb6ce36936cc377c54d1cca6d4ad7c1f74a5b",
+      "packages/dart/lib/src/builder/selection_build.dart": "a9eb4d6adf7e448c3d03036b2197475d33e6f695",
+      "packages/dart/lib/src/builder/snapshot_directory.dart": "0f0a659da4dafe3530d57198d0992e30bb67976d",
+      "packages/dart/lib/src/builder/snapshot_names.dart": "b7bb07a195570abed4a1604fa07ee024ecf61265",
+      "packages/dart/lib/src/builder/snapshot_posix.dart": "3d9a6ade487d5f0d794d5cacaeded8dabd841a2e",
+      "packages/dart/lib/src/builder/snapshot_topology.dart": "cc1b2893ea2713c1d43fb151cc3a6f2d2615f6b5",
+      "packages/dart/lib/src/builder/snapshot_windows.dart": "c2f49f7af16b1e6bc1fecaa5fe4ec3b68a88d6ac",
+      "packages/dart/test/select_fixture.dart": "501c8c7482c6d330fdd72f3f97a478b10ac51fd8",
+      "packages/dart/test/selection_build_test.dart": "3c11235e89d87081e1960a02f1e716eb6c30fe32",
+      "pkg/lockfile/lockfile.go": "2a93cd1c6266d926b606d274d1b3798d31895f82",
+      "pkg/lockfile/lockfile_test.go": "9cdbc60a802cb17da3e885d65339df6e02e38867",
+      "pkg/lux/pg/go.mod": "45924f93c47a392fcd91c00712fa05c4e81b2869",
+      "pkg/lux/pg/go.sum": "5cc7a02cd4b401e6371f630851cfd24afe28fc51"
     }
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "inputsSHA256": {
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
-    "windows-stage-identity.patch.gz": "b8d6202388edc57fb7aeb1e5cc13635e7273eb7d7bc60a756b999926fb7d940c",
+    "windows-stage-identity.patch.gz": "fce1f48a2ededf7c48c976704c11aebdd0adec02975c544139e5e840e3dcabd7",
     "windows-stage-identity_test.go.txt": "3105fb7f2009219f0e9431aeb77ec5a9d77a07215e59e97cfc74367c515d6b11",
     "windows-functional.py": "be3ae8f40ee5e4a9702ebcad98c7263110d2ea985b81509b083e2c30bbc79f61"
   },
@@ -103,7 +155,9 @@
       "TestGenerationParentObservationLeavesShallowPathsUntouched/service/model.gen.go",
       "TestGenerationParentObservationLeavesShallowPathsUntouched/service/user/model.gen.go",
       "TestGenerationParentObservationKeepsFlatColdPath",
-      "TestGenerationParentObservationLeavesNoncanonicalPathsUntouched"
+      "TestGenerationParentObservationLeavesNoncanonicalPathsUntouched",
+      "TestGenerationMarkerReadsUseIndependentBuffers",
+      "TestGenerationRecordInventoryKeepsIndependentFreshIdentities"
     ],
     "coverageAnchors": {
       "gen_stage_identity_other.go": [
@@ -123,6 +177,17 @@
       ],
       "gen_parent_observation_other.go": [
         "return false, nil"
+      ],
+      "gen_transaction.go": [
+        "prefixLength := len(generationMarkerPrefix)",
+        "n, err := readGenerationMarkerInto(root, path, owner, &marker)",
+        "n, err := readGenerationMarkerInto(root, generationTransactionPath, active, &marker)",
+        "n, readErr := file.ReadAt(marker[:], 0)",
+        "records := entries[:0:len(entries)]",
+        "info, err = root.Lstat(name)",
+        "records = append(records, info)",
+        "clear(entries[len(records):])",
+        "record := generationOwnedRecord{name: info.Name(), info: info}"
       ]
     }
   },
@@ -183,7 +248,16 @@
       "TestWriteObservedReplacementStageKeepsOpenErrors",
       "TestWriteObservedReplacementStageKeepsOpenErrors/missing",
       "TestWriteObservedReplacementStageKeepsOpenErrors/directory",
-      "TestWriteObservedReplacementStageKeepsOpenErrors/closed-root"
+      "TestWriteObservedReplacementStageKeepsOpenErrors/closed-root",
+      "TestWriteObservedReplacementStageKeepsCreateErrors",
+      "TestWriteObservedReplacementStageKeepsCreateErrors/missing",
+      "TestWriteObservedReplacementStageKeepsCreateErrors/private/retained/child",
+      "TestWriteStageWithAccessCleansVerificationAndWriteErrors",
+      "TestWriteStageWithAccessCleansVerificationAndWriteErrors/verify",
+      "TestWriteStageWithAccessCleansVerificationAndWriteErrors/write",
+      "TestOpenExistingReadOnlyKeepsOpenErrors",
+      "TestOpenExistingReadOnlyKeepsOpenErrors/missing",
+      "TestOpenExistingReadOnlyKeepsOpenErrors/closed-root"
     ],
     "stagePathTests": [
       "TestStagePathMatchesJoinedName",
@@ -211,6 +285,21 @@
         "start": 90,
         "end": 91,
         "blocks": 1
+      },
+      "WriteStageCreateError": {
+        "start": 176,
+        "end": 177,
+        "blocks": 1
+      },
+      "WriteStageCleanupError": {
+        "start": 185,
+        "end": 186,
+        "blocks": 1
+      },
+      "ReadOnlyOpenError": {
+        "start": 246,
+        "end": 247,
+        "blocks": 1
       }
     },
     "coverageSourceBlob": "f344efec7881071b3a695f7dd3cb59e93501ba21",
@@ -235,9 +324,24 @@
     "oldEightNamesAndNineAnchorsRetained": true,
     "currentFilepublishUnchangedProofRejected": true,
     "newNativeRunRequired": true,
-    "lastNativeCarrier": "9a8b73f7c828fd39884840a66a0d2d7fe1caf5bf",
-    "lastNativeRun": 46625895243,
-    "lastNativeProductTree": "04e3a44ab426908af1b118043dda7b28e1b9b6f3",
+    "lastNativeCarrier": "8cfcedaade106ba75007001a8cbe468dd9803341",
+    "lastNativeRun": 46633651991,
+    "lastNativeProductTree": "b9ec38ebb4076b68b66f828d7d57bcef7c42186e",
     "lastNativeIsNotNewCandidateEvidence": true
+  },
+  "sourceComposition": {
+    "runtimeGoBase": "8510130a2288b155245f5283d99a2b678b8a36fc",
+    "fullCombinedBase": "06198ec8a26a72377ff7a777d9e7e2be98f228b4",
+    "fullCandidate": "888757d80f732b82a0ab37e74806715c56b06d9e",
+    "GoProductionChanges": [
+      "cmd/luxo/gen_transaction.go"
+    ],
+    "newGenTests": [
+      "TestGenerationMarkerReadsUseIndependentBuffers",
+      "TestGenerationRecordInventoryKeepsIndependentFreshIdentities"
+    ],
+    "existingDartPaths": 11,
+    "DartNotExecutedOrInstalled": true,
+    "performanceMeasured": false
   }
 }
