@@ -31,8 +31,8 @@
   "functionalRunnerSHA256": "ecfc228ba62cf24af66b75b3645ad26df8d143015af57ddbdc85379bd4135e86",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-batch-parent-cost",
-    "parent": "de2278164eee5a6e42826d68a9513bb7aa49aab3",
+    "ref": "refs/heads/diagnostics/atomic-gen-batch-parent-save-cost",
+    "parent": "101fc48383615a30495e3511db96f232b3953727",
     "event": "push"
   },
   "sourceArms": {
@@ -178,37 +178,34 @@
     }
   },
   "comparisonScopes": {
-    "structure-parent": {
+    "release-save": {
+      "baseRole": "Main",
+      "baseArm": "main",
+      "candidateArm": "batch-parent",
+      "baseTree": "0295f1340b54a339d3fa830dff86cffd57f91cbb",
+      "suites": [
+        "save",
+        "save-fallback"
+      ],
+      "equivalentAllLeaves": true
+    },
+    "save-incremental": {
       "baseRole": "OrderedStageGen",
       "baseArm": "ordered-stage",
       "candidateArm": "batch-parent",
       "baseTree": "1f307bff1218a9fc991fd355900b20277ffb070f",
       "suites": [
-        "gen",
-        "compose"
+        "save",
+        "save-fallback"
       ],
       "equivalentAllLeaves": true
     }
   },
   "caseProfiles": {
-    "short": {
-      "suites": [
-        "gen",
-        "compose"
-      ],
-      "cases": {
-        "gen": [
-          "BenchmarkCLIGenerationPublicationAudit/replace/8"
-        ],
-        "compose": [
-          "BenchmarkCLIComposePublicationAudit/repeat/1"
-        ]
-      }
-    },
     "full": {
       "suites": [
-        "gen",
-        "compose"
+        "save",
+        "save-fallback"
       ],
       "cases": null
     }
