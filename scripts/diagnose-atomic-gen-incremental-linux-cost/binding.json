@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "cb4a1609107fbd3b5b5ee2f8aa5586db03930324",
     "mainTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
-    "defaultCandidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "defaultCandidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -23,14 +23,14 @@
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
-    "gen-compose-scope-main8181497.patch.gz": "8ff498bdf7d65690cdea7000f429f86f669cc27b343783fbcd75edd54209e633"
+    "gen-compose-scope-main8181497.patch.gz": "58a0a97c80839a546df284153d3ab0305d7ed144e4edac5be472ea3a8dbdf135"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "d730f74fa397a07a58c73a3ed143aac34e4d2fe046ea53bfcd16c5c40cf8d057",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/gen-compose-root-identity-cb4a",
-    "parent": "db1e78ff07287438dbf6a8f9765ec43639eb10c4",
+    "ref": "refs/heads/diagnostics/gen-compose-root-io-cb4a",
+    "parent": "3c92b7319b5fcd094465e8dde47c060dbcd58610",
     "event": "push"
   },
   "sourceArms": {
@@ -41,7 +41,7 @@
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
     "product": {
-      "tree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+      "tree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -80,6 +80,7 @@
         "cmd/luxo/gen_record_observation_other_test.go",
         "cmd/luxo/gen_retained_fault_linux_test.go",
         "cmd/luxo/gen_retained_test.go",
+        "cmd/luxo/gen_root_open_fault_linux_test.go",
         "cmd/luxo/gen_stage_identity_linux.go",
         "cmd/luxo/gen_stage_identity_linux_test.go",
         "cmd/luxo/gen_stage_identity_other.go",
@@ -102,7 +103,7 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "bundle": "gen-compose-scope-main8181497.patch.gz",
-      "patchSHA256": "3b9ddca3a37e455d237aa330db168a167689da6777e78217152a8e0661e4cfcf"
+      "patchSHA256": "7c282fd1932a66faa9bb6e130ff1674defa4191e00c8a4a59a0e650b2f32f777"
     }
   },
   "comparisonScopes": {
@@ -176,7 +177,7 @@
     "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
   },
   "sourceQualification": {
-    "scope": "Same-run Linux native ACL, project identity, record and retention coverage before original two strict suites.",
+    "scope": "Same-run unprivileged Linux amd64 native full required lists, seven root opening error children and all existing physical identity/retention blocks before the unchanged full Gen/Compose suites.",
     "priorApprovalApplied": false,
     "wholeReleaseAccepted": false,
     "performanceMeasured": false
@@ -375,7 +376,15 @@
       "TestGenerationRootIdentityPropagatesRootErrors",
       "TestGenerationRootIdentityPropagatesRootErrors/closed_root",
       "TestGenerationRootIdentityPropagatesRootErrors/missing_relative_name",
-      "TestGenerationPlanCwdFstatFault/entry-eio"
+      "TestGenerationPlanCwdFstatFault/entry-eio",
+      "TestGenerationRootOpeningErrorBoundaries",
+      "TestGenerationRootOpeningErrorBoundaries/open_cwd",
+      "TestGenerationRootOpeningErrorBoundaries/getwd",
+      "TestGenerationRootOpeningErrorBoundaries/resolve_cwd",
+      "TestGenerationRootOpeningErrorBoundaries/open_root",
+      "TestGenerationRootOpeningErrorBoundaries/close_without_root",
+      "TestGenerationRootOpeningErrorBoundaries/close_with_root",
+      "TestGenerationRootOpeningErrorBoundaries/validate_root"
     ]
   },
   "sourceEpoch": {
@@ -383,13 +392,14 @@
     "mainTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
     "defaultCandidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
-    "previousProductTree": "7b9de20ceb252c9a28a76a6f526bddbf84ac3e75",
-    "previousSameSourceNativeRun": 46761020612,
+    "previousProductTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "previousSameSourceNativeRun": 46765331366,
     "previousDualFormalRun": 46757199715,
-    "wholeReleaseUnqualified": true
+    "wholeReleaseUnqualified": true,
+    "previousNativePhysicalProjectIdentityPassed": false
   },
   "nativeInventoryCoverage": {
-    "candidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "linux",
@@ -470,7 +480,8 @@
       "TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename",
       "TestDeployInputErrorsPreserveProject",
       "TestDeployComposeRejectsDifferentPlanningDirectory",
-      "TestGenerationRootIdentityPropagatesRootErrors"
+      "TestGenerationRootIdentityPropagatesRootErrors",
+      "TestGenerationRootOpeningErrorBoundaries"
     ],
     "sourceBlobs": {
       "gen_inventory_linux.go": "0ea58419c5ec667d75d27b754d880247c9a3b32a",
@@ -485,7 +496,8 @@
       "gen_publication_test.go": "ee91808b1e341c3f502171b951029e43b255c1bc",
       "gen_record_observation_linux_test.go": "4bd1b0bfd9226722e13dc6bac9b7b0ccbfa40875",
       "deploy_test.go": "2701f22ca514b18a169f251da4175a4df4fccc95",
-      "gen_project_fstat_fault_linux_test.go": "4c01ad4913093c821fce07450e66c513b435cf7e"
+      "gen_project_fstat_fault_linux_test.go": "4c01ad4913093c821fce07450e66c513b435cf7e",
+      "gen_root_open_fault_linux_test.go": "e29a6d198a7b708a4c93ad7cccd47890c0db5bb8"
     },
     "fullFiles": {
       "gen_inventory_linux.go": 61,
@@ -506,13 +518,13 @@
   },
   "nativeFunctionalMode": {
     "sameRunJob": "linux-functional",
-    "candidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "mustBeUnprivileged": true,
     "rejectFailuresAndSkips": true
   },
   "sameRunBaselineBinary": true,
   "nativeComposeFaultCoverage": {
-    "candidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "file": "deploy.go",
     "requiredSpans": [
       "205.3,206.1",
@@ -526,7 +538,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeGenRetentionCoverage": {
-    "candidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "file": "gen_publish.go",
     "physicalSpans": [
       "347.2,347.20",
@@ -586,7 +598,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeComposeRetentionCoverage": {
-    "candidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "file": "deploy.go",
     "physicalSpans": [
       "152.2,153.16",
@@ -653,7 +665,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeProjectIdentityCoverage": {
-    "candidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
     "runnerSHA256": "beb99325f66149c2b8657e09e7caab6a11d460ff836fffe0db7691866466be4c",
     "sections": {
       "rootOpening": {
@@ -731,11 +743,18 @@
       "TestGenerationRootIdentityPropagatesRootErrors",
       "TestGenerationRootIdentityPropagatesRootErrors/closed_root",
       "TestGenerationRootIdentityPropagatesRootErrors/missing_relative_name",
+      "TestGenerationRootOpeningErrorBoundaries",
+      "TestGenerationRootOpeningErrorBoundaries/close_with_root",
+      "TestGenerationRootOpeningErrorBoundaries/close_without_root",
+      "TestGenerationRootOpeningErrorBoundaries/getwd",
+      "TestGenerationRootOpeningErrorBoundaries/open_cwd",
+      "TestGenerationRootOpeningErrorBoundaries/open_root",
+      "TestGenerationRootOpeningErrorBoundaries/resolve_cwd",
+      "TestGenerationRootOpeningErrorBoundaries/validate_root",
       "TestPrivateRecordObservationMissingNameDoesNotAllocate"
     ],
     "nativeUnobservedUntilRun": [
-      "Root initialization open/close and exact mismatch propagation",
-      "Subject root and named path errors plus entry stat and Compose post-plan rejection"
+      "Seven root opening error-boundary children and original physical denominator must pass in this run; prior 060d root-opening coverage was incomplete."
     ],
     "mustBeCompleteBeforeFormalTiming": true
   },
