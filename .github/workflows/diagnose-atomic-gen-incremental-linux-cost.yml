@@ -1,14 +1,14 @@
-name: Diagnose Linux Gen Fstat on exact main223
+name: Diagnose Linux Gen immutable paths and initial reservation on exact main5c7efde
 
 on:
   push:
-    branches: [diagnostics/atomic-gen-linux-fstat-cost]
+    branches: [diagnostics/atomic-gen-path-plan-cost]
   workflow_dispatch:
     inputs:
       comparison:
         type: choice
         default: full-default
-        options: [full-default, fstat-parent, release]
+        options: [full-default, structure-parent, fstat-parent, release]
       profile:
         type: choice
         default: short
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-linux-fstat-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-path-plan-cost'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'full-default' && format('["{0}"]', inputs.comparison) || '["fstat-parent","release"]') }}
+        comparison: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.comparison != 'full-default' && format('["{0}"]', inputs.comparison) || '["structure-parent","release"]') }}
         suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.profile == 'full' && '["gen","compose","changed","zero","directory","save"]' || '["gen","compose","save"]') }}
     env:
       GOTOOLCHAIN: local
@@ -51,14 +51,14 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-fstat-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'short' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-path-plan-${{ github.event_name == 'workflow_dispatch' && inputs.profile || 'short' }}-${{ matrix.comparison }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-linux-fstat-cost'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/atomic-gen-path-plan-cost'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: atomic-gen-fstat-functional-${{ github.run_id }}-${{ github.run_attempt }}
+          name: atomic-gen-path-plan-functional-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/atomic-save-linux-cost-evidence/
           include-hidden-files: true
           if-no-files-found: error

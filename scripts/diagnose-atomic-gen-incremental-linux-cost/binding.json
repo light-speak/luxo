@@ -1,8 +1,8 @@
 {
   "product": {
-    "mainBase": "223bc3e108c5ae6127e9314a1f0190f22794589e",
-    "mainTree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
-    "defaultCandidateTree": "f516753716c8d86063c42b5649afac25400948c5",
+    "mainBase": "5c7efde7ef118176d295be7400308acfda301b2f",
+    "mainTree": "29c906440528d5914e9b93a0406bac406fbee390",
+    "defaultCandidateTree": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -23,27 +23,29 @@
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
     "ordinary-gen-223bc3e.patch.gz": "057ce892ff347b9f38d6a7ef13f87e9bf7789342ed9031ca4e92e2cbe614862d",
-    "fstat-223bc3e.patch.gz": "793860bea41fed710a19d97a008caa89db16ab371c165734ca8cbac2c09eec65"
+    "fstat-223bc3e.patch.gz": "793860bea41fed710a19d97a008caa89db16ab371c165734ca8cbac2c09eec65",
+    "marker-main5c7efde.patch.gz": "6de6c57dc8a911ea4e027fa2f49441b563fffa5967df0f780d1fb4f2247f13b4",
+    "path-plan-main5c7efde.patch.gz": "242a96b0819745c6160b5db310b9dc040bd34baa3037d9a7843c34dcaaa0f104"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "3cdfec46f06b8d2bca4e9b28de2a1bcd2d0279c6b08efbedfb1071a5ad6e8896",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/atomic-gen-linux-fstat-cost",
-    "parent": "f51e8c4d447923b770a1b06c3d95141a385b082e",
+    "ref": "refs/heads/diagnostics/atomic-gen-path-plan-cost",
+    "parent": "b923b85a5133d5912f8b3476847d2ed66687e6ab",
     "event": "push"
   },
   "sourceArms": {
     "main": {
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+      "tree": "29c906440528d5914e9b93a0406bac406fbee390",
       "paths": []
     },
-    "ordinary-gen": {
+    "marker": {
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "f8749556c8b5757d3d7592cb31f598e6ff1963d8",
+      "tree": "1d7052a9ffe56669e28d8c03044c6237599b9f06",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -61,20 +63,61 @@
         "cmd/luxo/gen_publish.go",
         "cmd/luxo/gen_publish_test.go",
         "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
         "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
         "internal/filepublish/open_flags_other.go",
         "internal/filepublish/open_flags_unix.go",
         "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
         "pkg/lockfile/lockfile.go",
         "pkg/lockfile/lockfile_test.go"
       ],
-      "bundle": "ordinary-gen-223bc3e.patch.gz",
-      "patchSHA256": "500f45b6927ca15f9b2473f8cfd8124f53f7938e2fad3bb548f2a747dcd58783"
+      "bundle": "marker-main5c7efde.patch.gz",
+      "patchSHA256": "122bd0b50755c3267c45b783e6a550dfa272cb237284c8a13e833af2b3a7719d"
+    },
+    "path-plan": {
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "tree": "b6460cede457ff1bdd52d6a6d7e7e0a8d812930c",
+      "paths": [
+        "cmd/luxo/cli_test.go",
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_plan.go",
+        "cmd/luxo/gen_project_fstat_fault_linux_test.go",
+        "cmd/luxo/gen_project_identity_other_test.go",
+        "cmd/luxo/gen_project_identity_windows_test.go",
+        "cmd/luxo/gen_publication_darwin_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publication_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_transaction.go",
+        "internal/filepublish/access_fault_linux_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/access_linux_test.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/open_flags_other.go",
+        "internal/filepublish/open_flags_unix.go",
+        "internal/filepublish/open_flags_unix_test.go",
+        "internal/filepublish/save_source_other.go",
+        "pkg/lockfile/lockfile.go",
+        "pkg/lockfile/lockfile_test.go"
+      ],
+      "bundle": "path-plan-main5c7efde.patch.gz",
+      "patchSHA256": "66ddd20de91d82a2bd2a0a97b137873c0e8f94baad29f5878c8c41855220df3e"
     },
     "fstat": {
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
-      "tree": "f516753716c8d86063c42b5649afac25400948c5",
+      "tree": "23729a149768faa87c2c1ca1f42dbd544359f631",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -109,11 +152,26 @@
     }
   },
   "comparisonScopes": {
+    "structure-parent": {
+      "baseRole": "MarkerGen",
+      "baseArm": "marker",
+      "candidateArm": "path-plan",
+      "baseTree": "1d7052a9ffe56669e28d8c03044c6237599b9f06",
+      "suites": [
+        "gen",
+        "compose",
+        "changed",
+        "zero",
+        "directory",
+        "save"
+      ],
+      "equivalentAllLeaves": true
+    },
     "fstat-parent": {
-      "baseRole": "OrdinaryGen",
-      "baseArm": "ordinary-gen",
-      "candidateArm": "fstat",
-      "baseTree": "f8749556c8b5757d3d7592cb31f598e6ff1963d8",
+      "baseRole": "FstatGen",
+      "baseArm": "fstat",
+      "candidateArm": "path-plan",
+      "baseTree": "23729a149768faa87c2c1ca1f42dbd544359f631",
       "suites": [
         "gen",
         "compose",
@@ -127,8 +185,8 @@
     "release": {
       "baseRole": "Main",
       "baseArm": "main",
-      "candidateArm": "fstat",
-      "baseTree": "9d270f009cf9ea7b99b09185afd5075aa2587d87",
+      "candidateArm": "path-plan",
+      "baseTree": "29c906440528d5914e9b93a0406bac406fbee390",
       "suites": [
         "gen",
         "compose",
@@ -256,7 +314,28 @@
       "TestGenerationPlanRejectsChangedProjectDirectory/renamed_directory",
       "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path",
       "TestGenerationPlanRejectsChangedProjectDirectory/replaced_path_and_cwd",
-      "TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename"
+      "TestGenerationPlanKeepsPreparationErrorAfterDirectoryRename",
+      "TestGenerationTransactionMarkerMatchesExactly",
+      "TestGenerationTransactionMarkerMatchAllocations",
+      "TestGenerationPublicationRejectsExactMarkerFormatChanges",
+      "TestGenerationEntryApplierInstallRecordText",
+      "TestGenerationEntryApplierInstallRecordAllocations",
+      "TestGenerationPublicationApplierFollowsEachTransaction",
+      "TestGenerationPlanReserveKeepsExistingWrites",
+      "TestGenerationPlanBatchAllocations",
+      "TestGenerationPlanInitialReserveMatchesAppendCapacity"
+    ]
+  },
+  "sourceEpoch": {
+    "main": "5c7efde7ef118176d295be7400308acfda301b2f",
+    "oldMain223EvidenceRetainedNotTransferred": true,
+    "localTDDTree": "94a49819352397b6ae4cc248effc3e2abdbb61e9",
+    "currentEpochNativeTestsPending": true,
+    "wholeReleaseUnqualified": true,
+    "previous0eRetained": true,
+    "newDependencyPaths": [
+      "cmd/luxo/go.mod",
+      "scripts/release_test.go"
     ]
   }
 }
