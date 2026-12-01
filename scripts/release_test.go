@@ -37,12 +37,19 @@ func TestSDKCandidateVersions(t *testing.T) {
 			}
 		})
 	}
-	var dart struct{ Version string }
+	var dart struct {
+		Version      string
+		Dependencies map[string]string
+	}
 	if err := yaml.Unmarshal([]byte(readQualityFile(t, "../packages/dart/pubspec.yaml")), &dart); err != nil {
 		t.Fatal(err)
 	}
 	if dart.Version != version {
 		t.Errorf("Dart version = %s, want %s", dart.Version, version)
+	}
+	http2 := strings.TrimSpace(dart.Dependencies["http2"])
+	if http2 == "" || regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$`).MatchString(http2) {
+		t.Errorf("Dart http2 requires a compatible version range for pub publication, got %q", http2)
 	}
 }
 
