@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -147,6 +148,77 @@ func TestComposeAndDockerModuleNameCollisions(t *testing.T) {
 			t.Errorf("Compose service %s references missing stage %s", service, stage)
 		}
 	}
+}
+
+func TestGenerateDeployFilesLargeProject(t *testing.T) {
+	modules := largeDeployModuleNames()
+	files, err := GenerateDeployFilesChecked(makeHelmResult(modules...), "large", EntryBackends{Queue: "nats"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files == nil {
+		t.Fatal("no deployment files were generated")
+	}
+	const initialCapacity = 64 << 10
+	if len(files.Dockerfile) <= initialCapacity || len(files.DockerCompose) <= initialCapacity {
+		t.Fatalf("large fixture must grow both outputs: Dockerfile %d bytes, Compose %d bytes", len(files.Dockerfile), len(files.DockerCompose))
+	}
+	var compose struct {
+		Services map[string]struct {
+			Build       struct{ Target string }
+			Environment map[string]string
+			DependsOn   map[string]struct{ Condition string } `yaml:"depends_on"`
+		}
+		Volumes map[string]struct{}
+	}
+	if err := yaml.Unmarshal(files.DockerCompose, &compose); err != nil {
+		t.Fatal(err)
+	}
+	if len(compose.Services) != len(modules)+3 {
+		t.Fatalf("services = %d, want %d", len(compose.Services), len(modules)+3)
+	}
+	if _, ok := compose.Volumes["natsdata"]; !ok {
+		t.Error("Compose output omitted final JetStream volume")
+	}
+	gateway := compose.Services["gateway"]
+	if gateway.Environment["GATEWAY_SERVICE_ADDR"] != "${GATEWAY_SERVICE_ADDR:-module-gateway:9000}" {
+		t.Error("gateway lost the RPC address for the renamed module")
+	}
+	docker := string(files.Dockerfile)
+	if !strings.HasSuffix(docker, "COPY --from=gateway /service /usr/local/bin/service\nENTRYPOINT [\"service\"]\n") {
+		t.Error("Dockerfile omitted the end of the gateway runtime stage")
+	}
+
+	for _, module := range modules {
+		service, stage, entry := module, module, "lucis/"+module
+		switch module {
+		case "gateway":
+			service, stage, entry = "module-gateway", "module-gateway", "lucis/modules/gateway"
+		case "postgres":
+			service = "module-postgres"
+		case "builder":
+			stage = "module-builder"
+		}
+		if target := compose.Services[service].Build.Target; target != stage+"-run" {
+			t.Errorf("service %s target = %q, want %s-run", service, target, stage)
+		}
+		if depended := gateway.DependsOn[service].Condition; depended != "service_started" {
+			t.Errorf("gateway dependency %s = %q, want service_started", service, depended)
+		}
+		if !strings.Contains(docker, "FROM builder AS "+stage+"\nRUN CGO_ENABLED=0 go build -o /service ./"+entry+"/\n") ||
+			!strings.Contains(docker, "FROM alpine:3.20 AS "+stage+"-run\nWORKDIR /app\nCOPY --from="+stage+" /service /usr/local/bin/service\n") {
+			t.Errorf("Dockerfile omitted the exact build or runtime stage for %s", module)
+		}
+	}
+}
+
+func largeDeployModuleNames() []string {
+	modules := make([]string, 300)
+	copy(modules, []string{"gateway", "postgres", "builder"})
+	for i := 3; i < len(modules); i++ {
+		modules[i] = fmt.Sprintf("service_%03d", i)
+	}
+	return modules
 }
 
 func TestComposeOptionalNamesWithoutInfrastructure(t *testing.T) {
