@@ -2,14 +2,14 @@ name: Qualify current Gen and Compose publication against main
 
 on:
   push:
-    branches: [diagnostics/gen-compose-inventory-main39536]
+    branches: [diagnostics/gen-compose-stage-journal-main39536]
 
 permissions:
   contents: read
 
 jobs:
   incremental-cost:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-inventory-main39536'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-stage-journal-main39536'
     needs: linux-functional
     name: ${{ matrix.comparison }} / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   linux-functional:
-    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-inventory-main39536'
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-stage-journal-main39536'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:

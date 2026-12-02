@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "39536ef4d36b588ca732b3ed7936351147c642ba",
     "mainTree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
-    "defaultCandidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "defaultCandidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -23,14 +23,14 @@
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
-    "gen-compose-scope-main8181497.patch.gz": "54317088cd127e3198ca5739e4187c965260905aeb0c160bf07612cda26cf5fc"
+    "gen-compose-scope-main8181497.patch.gz": "ce051d7ee5ad8b2722b3f74848fced99ba845c23176f23fa53e687aea09dbd38"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "87439b48df1e3d54b023371e8c611fc757999352265ba3479505de8c043cf4c6",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/gen-compose-inventory-main39536",
-    "parent": "ea321896db8aa59a1f28740da4a64a5b96368d9e",
+    "ref": "refs/heads/diagnostics/gen-compose-stage-journal-main39536",
+    "parent": "5901e733688a496287923516a9eaf996c18a367f",
     "event": "push"
   },
   "sourceArms": {
@@ -41,7 +41,7 @@
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
     "product": {
-      "tree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+      "tree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -57,6 +57,8 @@
         "cmd/luxo/gen_apply_identity_test.go",
         "cmd/luxo/gen_inventory_linux.go",
         "cmd/luxo/gen_inventory_linux_test.go",
+        "cmd/luxo/gen_journal_encoding.go",
+        "cmd/luxo/gen_journal_encoding_test.go",
         "cmd/luxo/gen_parent_observation_fallback_test.go",
         "cmd/luxo/gen_parent_observation_linux.go",
         "cmd/luxo/gen_parent_observation_linux_test.go",
@@ -79,8 +81,16 @@
         "cmd/luxo/gen_record_observation_other.go",
         "cmd/luxo/gen_record_observation_other_test.go",
         "cmd/luxo/gen_retained_fault_linux_test.go",
+        "cmd/luxo/gen_retained_metadata_linux.go",
+        "cmd/luxo/gen_retained_metadata_linux_test.go",
+        "cmd/luxo/gen_retained_metadata_other.go",
         "cmd/luxo/gen_retained_test.go",
         "cmd/luxo/gen_root_open_fault_linux_test.go",
+        "cmd/luxo/gen_stage_cleanup_alloc_linux_test.go",
+        "cmd/luxo/gen_stage_cleanup_linux.go",
+        "cmd/luxo/gen_stage_cleanup_linux_test.go",
+        "cmd/luxo/gen_stage_cleanup_other.go",
+        "cmd/luxo/gen_stage_cleanup_test.go",
         "cmd/luxo/gen_stage_identity_linux.go",
         "cmd/luxo/gen_stage_identity_linux_test.go",
         "cmd/luxo/gen_stage_identity_other.go",
@@ -103,7 +113,7 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "bundle": "gen-compose-scope-main8181497.patch.gz",
-      "patchSHA256": "0ec2604853866ab4860da93cfc9bebd893390eaa661529e295e8a3666c1c1293"
+      "patchSHA256": "5630103607d2e28b2c7f009d57b47c9f75ee1b93d4847ab4c77e0fe4e6af523b"
     }
   },
   "comparisonScopes": {
@@ -177,7 +187,7 @@
     "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
   },
   "sourceQualification": {
-    "scope": "Same-run original native lists plus the three inventory lifetime/allocation regressions, all retained physical denominators and exact current main/product ELF before unchanged full Gen/Compose comparisons.",
+    "scope": "Same-run original native functional and coverage requirements plus retained metadata, named stage observation, and Compose journal encoding. Timed baseline and product ELFs must match the same-run native builds before any unchanged formal Gen/Compose comparison result can qualify.",
     "priorApprovalApplied": false,
     "wholeReleaseAccepted": false,
     "performanceMeasured": false
@@ -399,24 +409,83 @@
       "TestGenerationNoticesPreserveDisplayBytes",
       "TestLinuxGenerationInventoryAvoidsTemporaryLongNameCopies",
       "TestLinuxGenerationInventoryNamesSurviveInputReuse",
-      "TestLinuxGenerationInventoryCopiesOnlyObservedNames"
+      "TestLinuxGenerationInventoryCopiesOnlyObservedNames",
+      "TestRetainedMetadataAvoidsFreshFileInfoAllocation",
+      "TestRetainedMetadataKeepsFreshBoundaries",
+      "TestRetainedMetadataKeepsFreshBoundaries/different_inode",
+      "TestRetainedMetadataKeepsFreshBoundaries/leaf_link",
+      "TestRetainedMetadataKeepsFreshBoundaries/linked_parent",
+      "TestRetainedMetadataKeepsFreshBoundaries/missing",
+      "TestRetainedMetadataKeepsFreshBoundaries/mode",
+      "TestRetainedMetadataKeepsFreshBoundaries/mtime_seconds_and_nanoseconds",
+      "TestRetainedMetadataKeepsFreshBoundaries/nonregular_leaf",
+      "TestRetainedMetadataKeepsFreshBoundaries/same-sized_changed_contents",
+      "TestRetainedMetadataKeepsFreshBoundaries/size",
+      "TestRetainedMetadataKeepsFreshBoundaries/unchanged",
+      "TestRetainedMetadataKeepsFullModeAndWideTimestamps",
+      "TestRetainedMetadataKeepsPermissionsAndStockPaths",
+      "TestRetainedMetadataKeepsTerminalStatErrorBeforeClose",
+      "TestRetainedMetadataReleasesOptionalDescriptors",
+      "TestRetainedMetadataReleasesOptionalDescriptors/0",
+      "TestRetainedMetadataReleasesOptionalDescriptors/1",
+      "TestRetainedMetadataReleasesOptionalDescriptors/2",
+      "TestRetainedMetadataReleasesOptionalDescriptors/3",
+      "TestGenerationStageCleanupAvoidsDeepFileInfoAllocation",
+      "TestGenerationStageCleanupKeepsClosedRootError",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/directory",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/link",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/missing",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/owned",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/replacement",
+      "TestGenerationStageCleanupKeepsRootedRemovalError",
+      "TestGenerationStageCleanupKeepsTerminalStatFault",
+      "TestGenerationStageCleanupRejectsWrappedIdentity",
+      "TestGenerationStageCleanupUsesRootedFallbackForPathSpellings",
+      "TestGenerationStageLeafObservationFallsBackWithFewDescriptors",
+      "TestGenerationStageLeafObservationFallsBackWithFewDescriptors/0",
+      "TestGenerationStageLeafObservationFallsBackWithFewDescriptors/1",
+      "TestGenerationStageLeafObservationFallsBackWithFewDescriptors/2",
+      "TestGenerationStageLeafObservationKeepsStockFallbacks",
+      "TestDeployComposePersistsExactGenerationJournal",
+      "TestGenerationComposeJournalAllocatesOnlyResult",
+      "TestGenerationJournalEncodingMatchesJSONMarshal",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/backup_invalid_UTF-8",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/default_scope",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/destination_escaping",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/empty_directories",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/empty_entries",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/long_value",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/more_entries",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/new_format",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/nil_entries",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/non-replacement",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/path_escapes",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/single_entry",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/specific_ignore",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/stage_html_escaping",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/three_entries",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/two_entries",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/unknown_action",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/unknown_scope",
+      "TestGenerationJournalEncodingMatchesJSONMarshal/with_directories"
     ]
   },
   "sourceEpoch": {
     "mainBase": "39536ef4d36b588ca732b3ed7936351147c642ba",
     "mainTree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
-    "defaultCandidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "defaultCandidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
-    "previousProductTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "previousProductTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "previousDualFormalRun": 46757199715,
     "wholeReleaseUnqualified": true,
     "previousNativePhysicalProjectIdentityPassed": true,
-    "previousFormalRun": 46780419876,
-    "previousNativeRun": 46780419876,
+    "previousFormalRun": 46796007851,
+    "previousNativeRun": 46796007851,
     "previousEvidenceIsHistoricalOnly": true
   },
   "nativeInventoryCoverage": {
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "linux",
@@ -502,7 +571,25 @@
       "TestGenerationNoticesPreserveDisplayBytes",
       "TestLinuxGenerationInventoryAvoidsTemporaryLongNameCopies",
       "TestLinuxGenerationInventoryNamesSurviveInputReuse",
-      "TestLinuxGenerationInventoryCopiesOnlyObservedNames"
+      "TestLinuxGenerationInventoryCopiesOnlyObservedNames",
+      "TestRetainedMetadataAvoidsFreshFileInfoAllocation",
+      "TestRetainedMetadataKeepsFreshBoundaries",
+      "TestRetainedMetadataKeepsPermissionsAndStockPaths",
+      "TestRetainedMetadataKeepsFullModeAndWideTimestamps",
+      "TestRetainedMetadataReleasesOptionalDescriptors",
+      "TestRetainedMetadataKeepsTerminalStatErrorBeforeClose",
+      "TestGenerationStageCleanupAvoidsDeepFileInfoAllocation",
+      "TestGenerationStageCleanupKeepsClosedRootError",
+      "TestGenerationStageCleanupKeepsFreshTypeAndIdentity",
+      "TestGenerationStageCleanupKeepsRootedRemovalError",
+      "TestGenerationStageCleanupKeepsTerminalStatFault",
+      "TestGenerationStageCleanupRejectsWrappedIdentity",
+      "TestGenerationStageCleanupUsesRootedFallbackForPathSpellings",
+      "TestGenerationStageLeafObservationFallsBackWithFewDescriptors",
+      "TestGenerationStageLeafObservationKeepsStockFallbacks",
+      "TestDeployComposePersistsExactGenerationJournal",
+      "TestGenerationComposeJournalAllocatesOnlyResult",
+      "TestGenerationJournalEncodingMatchesJSONMarshal"
     ],
     "sourceBlobs": {
       "gen_inventory_linux.go": "18995423cfeab8dcb955e5a5b86339f315344199",
@@ -510,7 +597,7 @@
       "gen_transaction.go": "e54b4c44754d9684e5e33f8289135c0e58bd8e6f",
       "deploy.go": "02e9b4ba4843016d53f85a5c5341a5c3fb73b1b2",
       "deploy_retained_fault_linux_test.go": "3dd917b4cbfd0e6c6e98ed8f30a5863a2bcd0408",
-      "gen_publish.go": "c6b1acb11e49e809b6605473814a6989ed4ffc7c",
+      "gen_publish.go": "4d60f3bd4cdad151ba073ef546b1b049d5849de2",
       "gen_retained_test.go": "80f610a4f8ccc664185a990bce7b2272e47e0312",
       "gen_retained_fault_linux_test.go": "199e44d18d7d036708353c30bf49c20ac48cf8e6",
       "gen_plan.go": "689edf5d228a6b44fbfbc4b0955200ccf02b3bad",
@@ -519,11 +606,24 @@
       "deploy_test.go": "2701f22ca514b18a169f251da4175a4df4fccc95",
       "gen_project_fstat_fault_linux_test.go": "4c01ad4913093c821fce07450e66c513b435cf7e",
       "gen_root_open_fault_linux_test.go": "e29a6d198a7b708a4c93ad7cccd47890c0db5bb8",
-      "gen_inventory_linux_test.go": "9453094952eb8785901a804ece979da1ce58b83a"
+      "gen_inventory_linux_test.go": "9453094952eb8785901a804ece979da1ce58b83a",
+      "gen_journal_encoding.go": "5b7d33520895306f88532b211c507bf3c4c6abc1",
+      "gen_journal_encoding_test.go": "e7b18675bd6a5e5241caf1257fe102d741cd1161",
+      "gen_retained_metadata_linux.go": "2fded5ab86f30744eebae35b038b68fe4dbddb7d",
+      "gen_retained_metadata_linux_test.go": "f5d5a1961195adf8ce71dac1a9770a27d6601779",
+      "gen_retained_metadata_other.go": "5ef31501d5fdc6e66db07b5623b46f798a97c2b8",
+      "gen_stage_cleanup_alloc_linux_test.go": "aa8d4489f0d46eb4f7672aabb222fba90550ff63",
+      "gen_stage_cleanup_linux.go": "12d4be50f48738bd0bb651149bcef38e26d06b10",
+      "gen_stage_cleanup_linux_test.go": "7dd9e0d0d2d92fb7df6a38e91dea42efb84ea0a7",
+      "gen_stage_cleanup_other.go": "acf40ca85b1dc9e7b8bb94f4b6b110a97192fffe",
+      "gen_stage_cleanup_test.go": "8d92051c45e4a8206bb42f4de03a7951040fe1d4"
     },
     "fullFiles": {
       "gen_inventory_linux.go": 61,
-      "gen_record_observation_linux.go": 18
+      "gen_record_observation_linux.go": 18,
+      "gen_retained_metadata_linux.go": 31,
+      "gen_stage_cleanup_linux.go": 24,
+      "gen_journal_encoding.go": 29
     },
     "anchors": {
       "gen_transaction.go": [
@@ -540,13 +640,13 @@
   },
   "nativeFunctionalMode": {
     "sameRunJob": "linux-functional",
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "mustBeUnprivileged": true,
     "rejectFailuresAndSkips": true
   },
   "sameRunBaselineBinary": true,
   "nativeComposeFaultCoverage": {
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "file": "deploy.go",
     "requiredSpans": [
       "205.3,206.1",
@@ -560,7 +660,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeGenRetentionCoverage": {
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "file": "gen_publish.go",
     "physicalSpans": [
       "347.2,347.20",
@@ -616,7 +716,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeComposeRetentionCoverage": {
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "file": "deploy.go",
     "physicalSpans": [
       "152.2,153.16",
@@ -679,7 +779,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeProjectIdentityCoverage": {
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "runnerSHA256": "beb99325f66149c2b8657e09e7caab6a11d460ff836fffe0db7691866466be4c",
     "sections": {
       "rootOpening": {
@@ -752,7 +852,7 @@
       }
     },
     "sourceBlobs": {
-      "gen_publish.go": "c6b1acb11e49e809b6605473814a6989ed4ffc7c",
+      "gen_publish.go": "4d60f3bd4cdad151ba073ef546b1b049d5849de2",
       "gen_plan.go": "689edf5d228a6b44fbfbc4b0955200ccf02b3bad",
       "deploy.go": "02e9b4ba4843016d53f85a5c5341a5c3fb73b1b2"
     },
@@ -802,7 +902,7 @@
     "historicalOnly": true
   },
   "nativeObservedSyncCoverage": {
-    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
+    "candidateTree": "13b8d938421f0e958717e0ae7d4309bb15e4d19b",
     "requiredTests": [
       "TestSyncObservedFileChecksCurrentMetadata",
       "TestSyncObservedFileRejectsDifferentIdentity",
@@ -902,5 +1002,120 @@
     "scope": "104 long names in the real inventory entry; not whole Gen/Compose or a native amd64 qualification",
     "nativeQualificationTransferred": false,
     "noPerformanceBudgetTransfer": true
+  },
+  "nativeStageJournalCoverageWitnesses": {
+    "retained": {
+      "file": "gen_retained_metadata_linux.go",
+      "sourceBlob": "2fded5ab86f30744eebae35b038b68fe4dbddb7d",
+      "fullPhysicalStatements": 31,
+      "rawCoverageSHA256": "d1c03dc3ca54272ee6d622dae39ac47a62481e15aab855d883250be9e7b29ab9",
+      "receiptSHA256": "45b101c87ddcf6f07c1689c0f43288862e4a4fd8ce8c09cbc21f9bef4ae26379",
+      "requiredTests": [
+        "TestRetainedMetadataAvoidsFreshFileInfoAllocation",
+        "TestRetainedMetadataKeepsFreshBoundaries",
+        "TestRetainedMetadataKeepsPermissionsAndStockPaths",
+        "TestRetainedMetadataKeepsFullModeAndWideTimestamps",
+        "TestRetainedMetadataReleasesOptionalDescriptors",
+        "TestRetainedMetadataKeepsTerminalStatErrorBeforeClose"
+      ],
+      "requiredPassEvents": [
+        "TestRetainedMetadataAvoidsFreshFileInfoAllocation",
+        "TestRetainedMetadataKeepsFreshBoundaries",
+        "TestRetainedMetadataKeepsFreshBoundaries/different_inode",
+        "TestRetainedMetadataKeepsFreshBoundaries/leaf_link",
+        "TestRetainedMetadataKeepsFreshBoundaries/linked_parent",
+        "TestRetainedMetadataKeepsFreshBoundaries/missing",
+        "TestRetainedMetadataKeepsFreshBoundaries/mode",
+        "TestRetainedMetadataKeepsFreshBoundaries/mtime_seconds_and_nanoseconds",
+        "TestRetainedMetadataKeepsFreshBoundaries/nonregular_leaf",
+        "TestRetainedMetadataKeepsFreshBoundaries/same-sized_changed_contents",
+        "TestRetainedMetadataKeepsFreshBoundaries/size",
+        "TestRetainedMetadataKeepsFreshBoundaries/unchanged",
+        "TestRetainedMetadataKeepsFullModeAndWideTimestamps",
+        "TestRetainedMetadataKeepsPermissionsAndStockPaths",
+        "TestRetainedMetadataKeepsTerminalStatErrorBeforeClose",
+        "TestRetainedMetadataReleasesOptionalDescriptors",
+        "TestRetainedMetadataReleasesOptionalDescriptors/0",
+        "TestRetainedMetadataReleasesOptionalDescriptors/1",
+        "TestRetainedMetadataReleasesOptionalDescriptors/2",
+        "TestRetainedMetadataReleasesOptionalDescriptors/3"
+      ],
+      "existingMeasurementsHistoricalOnly": true
+    },
+    "stages": {
+      "file": "gen_stage_cleanup_linux.go",
+      "sourceBlob": "12d4be50f48738bd0bb651149bcef38e26d06b10",
+      "fullPhysicalStatements": 24,
+      "rawCoverageSHA256": "debbaa9299f543d85eb486291d12b0351c4f33a9df68aed33a5398da1eb1f9c4",
+      "receiptSHA256": "389f73e9c05e09c79cdb6041c83fc12eec54bf382a49deb15812850000427e52",
+      "requiredTests": [
+        "TestGenerationStageCleanupAvoidsDeepFileInfoAllocation",
+        "TestGenerationStageCleanupKeepsClosedRootError",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity",
+        "TestGenerationStageCleanupKeepsRootedRemovalError",
+        "TestGenerationStageCleanupKeepsTerminalStatFault",
+        "TestGenerationStageCleanupRejectsWrappedIdentity",
+        "TestGenerationStageCleanupUsesRootedFallbackForPathSpellings",
+        "TestGenerationStageLeafObservationFallsBackWithFewDescriptors",
+        "TestGenerationStageLeafObservationKeepsStockFallbacks"
+      ],
+      "requiredPassEvents": [
+        "TestGenerationStageCleanupAvoidsDeepFileInfoAllocation",
+        "TestGenerationStageCleanupKeepsClosedRootError",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/directory",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/link",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/missing",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/owned",
+        "TestGenerationStageCleanupKeepsFreshTypeAndIdentity/replacement",
+        "TestGenerationStageCleanupKeepsRootedRemovalError",
+        "TestGenerationStageCleanupKeepsTerminalStatFault",
+        "TestGenerationStageCleanupRejectsWrappedIdentity",
+        "TestGenerationStageCleanupUsesRootedFallbackForPathSpellings",
+        "TestGenerationStageLeafObservationFallsBackWithFewDescriptors",
+        "TestGenerationStageLeafObservationFallsBackWithFewDescriptors/0",
+        "TestGenerationStageLeafObservationFallsBackWithFewDescriptors/1",
+        "TestGenerationStageLeafObservationFallsBackWithFewDescriptors/2",
+        "TestGenerationStageLeafObservationKeepsStockFallbacks"
+      ],
+      "existingMeasurementsHistoricalOnly": true
+    },
+    "compose": {
+      "file": "gen_journal_encoding.go",
+      "sourceBlob": "5b7d33520895306f88532b211c507bf3c4c6abc1",
+      "fullPhysicalStatements": 29,
+      "rawCoverageSHA256": "a7931cc22c1d645e008a897113f4a3607266e8a7244544ea23225185a2ff334b",
+      "receiptSHA256": "af21187092a19c45767c76ffcca53f1d02cf5ebe376cc9e6d8d90c16825e41a0",
+      "requiredTests": [
+        "TestDeployComposePersistsExactGenerationJournal",
+        "TestGenerationComposeJournalAllocatesOnlyResult",
+        "TestGenerationJournalEncodingMatchesJSONMarshal"
+      ],
+      "requiredPassEvents": [
+        "TestDeployComposePersistsExactGenerationJournal",
+        "TestGenerationComposeJournalAllocatesOnlyResult",
+        "TestGenerationJournalEncodingMatchesJSONMarshal",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/backup_invalid_UTF-8",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/default_scope",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/destination_escaping",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/empty_directories",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/empty_entries",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/long_value",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/more_entries",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/new_format",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/nil_entries",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/non-replacement",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/path_escapes",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/single_entry",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/specific_ignore",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/stage_html_escaping",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/three_entries",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/two_entries",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/unknown_action",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/unknown_scope",
+        "TestGenerationJournalEncodingMatchesJSONMarshal/with_directories"
+      ],
+      "existingMeasurementsHistoricalOnly": true
+    }
   }
 }
