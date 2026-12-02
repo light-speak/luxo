@@ -30,7 +30,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-observed-sync-cb4a",
-    "parent": "18af729ff27e10a5ba81dbe6a18c8b6195f61ed1",
+    "parent": "c55b2caac7db540f1672f2a446ea544d1eb68d74",
     "event": "push"
   },
   "sourceArms": {
@@ -660,7 +660,7 @@
       "300.2,300.68",
       "301.3,302.1",
       "303.2,303.34",
-      "231.2,231.113"
+      "231.2,232.1"
     ],
     "faultSubtests": [
       "TestDeployComposeRetainedPropagatesNativeIOFaults/file_sync",
