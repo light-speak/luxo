@@ -11,6 +11,38 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestOpenDirectoryRequiresKernelDirectoryType(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("file", []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := OpenDirectory(root, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, statErr := directory.Stat()
+	if err := directory.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if statErr != nil || !info.IsDir() {
+		t.Fatalf("root directory handle = %v, %v", info, statErr)
+	}
+	file, err := OpenDirectory(root, "file")
+	if file != nil {
+		_ = file.Close()
+	}
+	if file != nil || !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("opening a regular file as a directory = %v, %v; want ENOTDIR", file, err)
+	}
+	if data, err := root.ReadFile("file"); err != nil || string(data) != "old" {
+		t.Fatalf("directory check changed the regular file: %q, %v", data, err)
+	}
+}
+
 func TestReplacePreservesSymlinkAndKernelParentResolution(t *testing.T) {
 	for _, name := range []string{"relative with a linked parent", "absolute"} {
 		t.Run(name, func(t *testing.T) {
@@ -208,7 +240,7 @@ func TestReplaceRejectsNonRegularUnixPath(t *testing.T) {
 	}
 }
 
-func TestOpenExistingKeepsWriteOnlyNonblockingFlags(t *testing.T) {
+func TestOpenExistingKeepsAccessAndNonblockingFlags(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -222,30 +254,48 @@ func TestOpenExistingKeepsWriteOnlyNonblockingFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, opened, err := OpenExisting(root, name, info)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if !opened.Mode().IsRegular() || !os.SameFile(opened, info) {
-		t.Fatal("opened file does not match the observed regular file")
-	}
-	connection, err := file.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var flags int
-	var flagErr error
-	if err := connection.Control(func(fd uintptr) { flags, flagErr = unix.FcntlInt(fd, unix.F_GETFL, 0) }); err != nil {
-		t.Fatal(err)
-	}
-	if flagErr != nil {
-		t.Fatal(flagErr)
-	}
-	const mask = unix.O_ACCMODE | unix.O_NONBLOCK
-	const want = unix.O_WRONLY | unix.O_NONBLOCK
-	if got := flags & mask; got != want {
-		t.Fatalf("selected open flags = %#x, want %#x", got, want)
+	for _, tt := range []struct {
+		name   string
+		open   func(*os.Root, string, os.FileInfo) (*os.File, os.FileInfo, error)
+		access int
+	}{
+		{"write", OpenExisting, unix.O_WRONLY},
+		{"read", OpenExistingReadOnly, unix.O_RDONLY},
+		{"verified-read", func(root *os.Root, name string, expected os.FileInfo) (*os.File, os.FileInfo, error) {
+			file, err := OpenVerifiedExistingReadOnly(root, name, expected)
+			if err != nil {
+				return nil, nil, err
+			}
+			return file, expected, nil
+		}, unix.O_RDONLY},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			file, opened, err := tt.open(root, name, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if !opened.Mode().IsRegular() || !os.SameFile(opened, info) {
+				t.Fatal("opened file does not match the observed regular file")
+			}
+			connection, err := file.SyscallConn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var flags int
+			var flagErr error
+			if err := connection.Control(func(fd uintptr) { flags, flagErr = unix.FcntlInt(fd, unix.F_GETFL, 0) }); err != nil {
+				t.Fatal(err)
+			}
+			if flagErr != nil {
+				t.Fatal(flagErr)
+			}
+			const mask = unix.O_ACCMODE | unix.O_NONBLOCK
+			want := tt.access | unix.O_NONBLOCK
+			if got := flags & mask; got != want {
+				t.Fatalf("selected open flags = %#x, want %#x", got, want)
+			}
+		})
 	}
 	if data, err := root.ReadFile(name); err != nil || string(data) != "old" {
 		t.Fatalf("existing contents = %q, %v", data, err)

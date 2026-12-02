@@ -35,11 +35,23 @@ func openForSave(root *os.Root, name string, expected os.FileInfo) (*os.File, os
 }
 
 func stageExisting(root *os.Root, name string, data []byte, previous *os.File, expected os.FileInfo) (string, error) {
+	return stageObservedReplacement(root, ".", name, data, previous, expected)
+}
+
+func stageObservedReplacement(root *os.Root, dir, name string, data []byte, previous *os.File, expected os.FileInfo) (string, error) {
 	access, err := captureLinuxSaveAccess(root, name, previous, expected)
 	if err != nil {
 		return "", err
 	}
-	return stageWithAccess(root, ".", data, stageAccess{verify: access.restore})
+	return stageWithAccess(root, dir, data, stageAccess{verify: access.restore})
+}
+
+func writeObservedReplacementStage(root *os.Root, dir, name string, data []byte, previous *os.File, expected os.FileInfo) (string, *os.File, error) {
+	access, err := captureLinuxSaveAccess(root, name, previous, expected)
+	if err != nil {
+		return "", nil, err
+	}
+	return writeStageWithAccess(root, dir, data, stageAccess{verify: access.restore})
 }
 
 // The caller owns file. Use the same descriptor observation for identity and
@@ -66,6 +78,33 @@ func observeComparisonFile(root *os.Root, name string, file *os.File, expected o
 	}
 	observed := expected.Sys().(*syscall.Stat_t)
 	return expected, info.Size == observed.Size && info.Mtim == observed.Mtim, nil
+}
+
+func verifyOpenedReadIdentity(root *os.Root, path string, file *os.File, expected os.FileInfo) error {
+	if !os.SameFile(expected, expected) {
+		_, err := openedTargetInfo(root, path, file, expected)
+		return err
+	}
+	defer runtime.KeepAlive(file)
+	_, err := statLinuxSaveTarget(root, path, file, int(file.Fd()), expected)
+	return err
+}
+
+func syncTargetMetadataMatches(root *os.Root, path string, file *os.File, expected os.FileInfo) (bool, error) {
+	if !os.SameFile(expected, expected) {
+		_, err := openedTargetInfo(root, path, file, expected)
+		return false, err
+	}
+	defer runtime.KeepAlive(file)
+	info, err := statLinuxSaveTarget(root, path, file, int(file.Fd()), expected)
+	if err != nil {
+		return false, err
+	}
+	observed := expected.Sys().(*syscall.Stat_t)
+	// These are the Linux mode bits exposed by FileInfo.Mode for a regular file.
+	const modeMask = syscall.S_ISUID | syscall.S_ISGID | syscall.S_ISVTX | 0777
+	return info.Size == observed.Size && info.Mode&modeMask == observed.Mode&modeMask &&
+		info.Mtim == observed.Mtim, nil
 }
 
 func statLinuxSaveTarget(root *os.Root, name string, file *os.File, fd int, expected os.FileInfo) (syscall.Stat_t, error) {
