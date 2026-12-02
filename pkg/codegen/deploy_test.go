@@ -206,7 +206,7 @@ func TestGenerateDeployFilesLargeProject(t *testing.T) {
 			t.Errorf("gateway dependency %s = %q, want service_started", service, depended)
 		}
 		if !strings.Contains(docker, "FROM builder AS "+stage+"\nRUN CGO_ENABLED=0 go build -o /service ./"+entry+"/\n") ||
-			!strings.Contains(docker, "FROM alpine:3.20 AS "+stage+"-run\nWORKDIR /app\nCOPY --from="+stage+" /service /usr/local/bin/service\n") {
+			!strings.Contains(docker, "FROM alpine:3.24 AS "+stage+"-run\nWORKDIR /app\nCOPY --from="+stage+" /service /usr/local/bin/service\n") {
 			t.Errorf("Dockerfile omitted the exact build or runtime stage for %s", module)
 		}
 	}
@@ -286,8 +286,8 @@ func TestGenerateDeployFiles_Basic(t *testing.T) {
 		"FROM builder AS user",
 		"FROM builder AS post",
 		"FROM builder AS gateway",
-		"FROM alpine:3.20 AS user-run",
-		"FROM alpine:3.20 AS post-run",
+		"FROM alpine:3.24 AS user-run",
+		"FROM alpine:3.24 AS post-run",
 		"CGO_ENABLED=0 go build",
 		"./lucis/user/",
 		"./lucis/post/",
@@ -565,7 +565,7 @@ func TestGenerateDockerfile_MultiModuleBuildStages(t *testing.T) {
 		if !strings.Contains(df, "FROM builder AS "+m.name) {
 			t.Errorf("missing build stage for %s", m.name)
 		}
-		if !strings.Contains(df, "FROM alpine:3.20 AS "+m.name+"-run") {
+		if !strings.Contains(df, "FROM alpine:3.24 AS "+m.name+"-run") {
 			t.Errorf("missing runtime stage for %s", m.name)
 		}
 	}
@@ -574,7 +574,7 @@ func TestGenerateDockerfile_MultiModuleBuildStages(t *testing.T) {
 	if !strings.Contains(df, "FROM builder AS gateway") {
 		t.Error("missing gateway build stage")
 	}
-	if !strings.Contains(df, "FROM alpine:3.20 AS gateway-run") {
+	if !strings.Contains(df, "FROM alpine:3.24 AS gateway-run") {
 		t.Error("missing gateway runtime stage")
 	}
 }

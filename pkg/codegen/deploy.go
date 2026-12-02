@@ -87,13 +87,14 @@ const (
 	dockerBuildDirectory    = "\nRUN CGO_ENABLED=0 go build -o /service ./"
 	dockerBuildSuffix       = "/\n\n"
 	dockerGatewayBuild      = "FROM builder AS gateway" + dockerBuildDirectory + "lucis/gateway" + dockerBuildSuffix
-	dockerModuleRunPrefix   = "FROM alpine:3.20 AS "
+	dockerRuntimeImage      = "alpine:3.24"
+	dockerModuleRunPrefix   = "FROM " + dockerRuntimeImage + " AS "
 	dockerServiceSource     = "-run\nWORKDIR /app\nCOPY --from="
 	dockerServiceBinary     = " /service /usr/local/bin/service\n"
 	dockerModuleRunSuffix   = dockerServiceBinary +
 		"COPY --from=builder /app/migrations/ /app/migrations/\n" +
 		"ENTRYPOINT [\"service\"]\n\n"
-	dockerGatewayRun = "FROM alpine:3.20 AS gateway-run\n" +
+	dockerGatewayRun = "FROM " + dockerRuntimeImage + " AS gateway-run\n" +
 		"COPY --from=gateway" + dockerServiceBinary +
 		"ENTRYPOINT [\"service\"]\n"
 )
