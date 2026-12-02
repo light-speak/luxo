@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -43,6 +44,61 @@ func TestDecimalParameterRange(t *testing.T) {
 		}
 		if lux.CompareDecimal(value, decimal.NewFromBigInt(decoded.Int, decoded.Exp)) != 0 {
 			t.Fatal("numeric binary changed the value", sample)
+		}
+	}
+}
+
+func TestSmallDecimalBindingAllocations(t *testing.T) {
+	args := []any{decimal.New(123, -2)}
+	sink := func() {
+		var err error
+		decimalBindingSink, err = bindArguments(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count := testing.AllocsPerRun(100, sink); count > 4 {
+		t.Fatalf("small Decimal binding allocated %.2f times, want at most four", count)
+	}
+	got := decimalBindingSink[0].(pgtype.Numeric)
+	if !got.Valid || got.Exp != -2 || got.Int.Int64() != 123 {
+		t.Fatal("Decimal binding changed the value", got)
+	}
+}
+
+func TestDecimalCoefficientWordBounds(t *testing.T) {
+	for _, sample := range []struct {
+		coefficient string
+		exponent    int32
+		valid       bool
+	}{
+		{"18446744073709551615", 131052, true},
+		{"-18446744073709551615", 131052, true},
+		{"18446744073709551615", 131053, false},
+		{"18446744073709551616", 131052, true},
+		{"18446744073709551616", 131053, false},
+		{"18446744073709551615", -16383, true},
+		{"18446744073709551615", -16384, false},
+		{"18446744073709551610", -16384, true},
+	} {
+		coefficient, ok := new(big.Int).SetString(sample.coefficient, 10)
+		if !ok {
+			t.Fatal(sample)
+		}
+		original := decimal.NewFromBigInt(coefficient, sample.exponent)
+		got, err := bindDecimal(original)
+		if !sample.valid {
+			if !errors.Is(err, ErrDecimalRange) {
+				t.Fatal("expected numeric range rejection", sample, err)
+			}
+			continue
+		}
+		if err != nil || !got.Valid || lux.CompareDecimal(original, decimal.NewFromBigInt(got.Int, got.Exp)) != 0 {
+			t.Fatal("numeric value changed", sample, got, err)
+		}
+		got.Int.SetInt64(0)
+		if original.Coefficient().Cmp(coefficient) != 0 {
+			t.Fatal("binding changed the owned input", sample)
 		}
 	}
 }
