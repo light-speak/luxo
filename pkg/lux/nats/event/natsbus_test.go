@@ -3,6 +3,7 @@ package event
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"github.com/nats-io/nats.go"
@@ -716,6 +717,98 @@ func TestNATSBusTLSURLRejectsPlainPeer(t *testing.T) {
 	}
 }
 
+func TestNATSOptionsTLSConfigRequiresTLS(t *testing.T) {
+	address, stopped := startPlainNATSPeer(t)
+	options := nats.GetDefaultOptions()
+	options.Url = address
+	options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	conn, err := options.Connect()
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, nats.ErrSecureConnWanted) {
+		t.Fatalf("TLS configuration must reject the plaintext broker: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("TLS rejection left the connection open")
+	}
+}
+
+func TestNATSBusSubscriptionAfterReconnect(t *testing.T) {
+	address := os.Getenv("NATS_URL")
+	if address == "" {
+		t.Skip("requires an explicit isolated NATS_URL")
+	}
+	bus, err := NewNATSBus(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bus.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	subject := fmt.Sprintf("audit.reconnect.%d", time.Now().UnixNano())
+	received := make(chan string, 2)
+	if err := bus.On(subject, func(_ context.Context, value any) error {
+		select {
+		case received <- string(value.([]byte)):
+			return nil
+		default:
+			return errors.New("unexpected delivery after reconnect")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	secure := strings.HasPrefix(address, "tls://")
+	checkNATSReconnectDelivery(t, ctx, bus, subject, received, "before", secure)
+	reconnected := make(chan struct{}, 1)
+	bus.conn.SetReconnectHandler(func(*nats.Conn) {
+		select {
+		case reconnected <- struct{}{}:
+		default:
+		}
+	})
+	if err := bus.conn.ForceReconnect(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reconnected:
+	case <-ctx.Done():
+		t.Fatal("did not reconnect:", ctx.Err())
+	}
+	checkNATSReconnectDelivery(t, ctx, bus, subject, received, "after", secure)
+}
+
+func checkNATSReconnectDelivery(t *testing.T, ctx context.Context, bus *NATSBus, subject string, received <-chan string, phase string, secure bool) {
+	t.Helper()
+	if err := bus.CheckReady(ctx); err != nil {
+		t.Fatalf("%s reconnect: %v", phase, err)
+	}
+	if secure {
+		state, err := bus.conn.TLSConnectionState()
+		if err != nil || !state.HandshakeComplete || len(state.VerifiedChains) == 0 {
+			t.Fatalf("%s reconnect: broker TLS verification failed: %v", phase, err)
+		}
+	}
+	if err := bus.Emit(ctx, subject, []byte(phase)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-received:
+		if got != phase {
+			t.Fatalf("received %q, want %q", got, phase)
+		}
+	case <-ctx.Done():
+		t.Fatalf("%s reconnect: delivery timed out: %v", phase, ctx.Err())
+	}
+}
+
 func TestNATSBusGoexitDuringDrainKeepsBufferedEvents(t *testing.T) {
 	bus, err := NewNATSBus(natsURL(t))
 	if err != nil {
@@ -967,11 +1060,32 @@ func TestNATSBusOutboundOnlyCloseFlushesPublications(t *testing.T) {
 }
 
 func TestNATSBusCloseReportsFlushTimeout(t *testing.T) {
+	address, stopped := startPlainNATSPeer(t)
+	bus, err := NewNATSBus(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.Close(); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("flush timeout lost: %v", err)
+	}
+	if err := bus.Close(); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("repeated close lost timeout: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("timed out close left connection open")
+	}
+}
+
+// startPlainNATSPeer responds to the initial handshake and leaves later flushes unanswered.
+func startPlainNATSPeer(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { _ = listener.Close() })
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -995,21 +1109,7 @@ func TestNATSBusCloseReportsFlushTimeout(t *testing.T) {
 			}
 		}
 	}()
-	bus, err := NewNATSBus("nats://" + listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bus.Close(); !errors.Is(err, nats.ErrTimeout) {
-		t.Fatalf("flush timeout lost: %v", err)
-	}
-	if err := bus.Close(); !errors.Is(err, nats.ErrTimeout) {
-		t.Fatalf("repeated close lost timeout: %v", err)
-	}
-	select {
-	case <-stopped:
-	case <-time.After(time.Second):
-		t.Fatal("timed out close left connection open")
-	}
+	return "nats://" + listener.Addr().String(), stopped
 }
 
 func TestNATSBusRejectsBadSubjectAndPreservesSubscribedCloseFailure(t *testing.T) {

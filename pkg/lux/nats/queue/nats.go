@@ -133,7 +133,7 @@ func NewNATSQueue(url string, cfg Config) (*NATSQueue, error) {
 	}
 	js, err := jetstream.New(conn)
 	if err != nil {
-		// nats.go v1.53.1 only returns option errors; none are passed here. Keep propagation for upgrades.
+		// nats.go v1.56.0 only returns option errors; none are passed here. Keep propagation for upgrades.
 		conn.Close()
 		return nil, fmt.Errorf("queue jetstream: %w", err)
 	}
@@ -157,7 +157,7 @@ func NewNATSQueueFromConn(conn *nats.Conn, cfg Config) (*NATSQueue, error) {
 	}
 	js, err := jetstream.New(conn)
 	if err != nil {
-		// nats.go v1.53.1 only returns option errors; none are passed here. Keep propagation for upgrades.
+		// nats.go v1.56.0 only returns option errors; none are passed here. Keep propagation for upgrades.
 		return nil, fmt.Errorf("queue jetstream: %w", err)
 	}
 	return &NATSQueue{
