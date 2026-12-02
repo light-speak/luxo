@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -668,6 +669,14 @@ func TestReplaceExistingRejectsChangedDestination(t *testing.T) {
 				t.Fatalf("destination entries = %v, %v, want %d original entries", files, err, wantEntries)
 			}
 		})
+	}
+}
+
+func TestStagingPathWithTrailingSeparator(t *testing.T) {
+	dir := filepath.Join("private", "nested")
+	staged := StagingPath(dir + string(os.PathSeparator))
+	if filepath.Dir(staged) != dir || !strings.HasPrefix(filepath.Base(staged), stagingNamePrefix) {
+		t.Fatalf("staging path %q does not name a private file under %q", staged, dir)
 	}
 }
 

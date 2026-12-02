@@ -9,7 +9,12 @@ func openForSave(root *os.Root, name string, expected os.FileInfo) (*os.File, os
 }
 
 func syncTargetMetadataMatches(root *os.Root, path string, file *os.File, expected os.FileInfo) (bool, error) {
-	return stockSyncTargetMetadataMatches(root, path, file, expected)
+	opened, err := openedTargetInfo(root, path, file, expected)
+	if err != nil {
+		return false, err
+	}
+	return opened.Size() == expected.Size() && opened.Mode() == expected.Mode() &&
+		opened.ModTime().Equal(expected.ModTime()), nil
 }
 
 func verifyOpenedReadIdentity(root *os.Root, path string, file *os.File, expected os.FileInfo) error {
