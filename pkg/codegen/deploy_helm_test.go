@@ -15,6 +15,39 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestHelmPreservesProjectScalars(t *testing.T) {
+	for _, project := range []string{"001", "1e3", "null", "true", "my-app"} {
+		t.Run(project, func(t *testing.T) {
+			helm, err := GenerateHelmFilesChecked(makeHelmResult("user"), project, EntryBackends{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var chart map[string]any
+			if err := yaml.Unmarshal(helm.Files["Chart.yaml"], &chart); err != nil {
+				t.Fatal(err)
+			}
+			var values struct {
+				Global   map[string]any
+				Image    map[string]any
+				Database map[string]any
+			}
+			if err := yaml.Unmarshal(helm.Files["values.yaml"], &values); err != nil {
+				t.Fatal(err)
+			}
+			for field, value := range map[string]any{
+				"name":               chart["name"],
+				"global.projectName": values.Global["projectName"],
+				"image.repository":   values.Image["repository"],
+				"database.prefix":    values.Database["prefix"],
+			} {
+				if value != project {
+					t.Errorf("%s = %v (%T), want string %q", field, value, value, project)
+				}
+			}
+		})
+	}
+}
+
 func TestHelmReferencesExistingJWTSecretForApplicationServices(t *testing.T) {
 	helm := GenerateHelmFiles(makeHelmResult("user", "post"), "myapp")
 	var values struct {
@@ -249,7 +282,7 @@ func TestHelmChartYAML(t *testing.T) {
 	chart := string(helm.Files["Chart.yaml"])
 	checks := []string{
 		"apiVersion: v2",
-		"name: myapp",
+		`name: "myapp"`,
 		"type: application",
 		"version: 0.1.0",
 		"appVersion:",
@@ -267,7 +300,7 @@ func TestHelmValuesYAML_AllModulesListed(t *testing.T) {
 
 	values := string(helm.Files["values.yaml"])
 	checks := []string{
-		"projectName: myapp",
+		`projectName: "myapp"`,
 		"gateway:",
 		"modules:",
 		"  user:",
@@ -276,7 +309,7 @@ func TestHelmValuesYAML_AllModulesListed(t *testing.T) {
 		"database:",
 		"user: postgres",
 		"password: postgres",
-		"prefix: myapp",
+		`prefix: "myapp"`,
 		"redis:",
 		"ingress:",
 		"replicas:",
@@ -764,7 +797,7 @@ func TestHelmNormalizeChartNameApplied(t *testing.T) {
 	result := makeHelmResult("user")
 	helm := GenerateHelmFiles(result, "My_App")
 	chart := string(helm.Files["Chart.yaml"])
-	if !strings.Contains(chart, "name: my-app") {
+	if !strings.Contains(chart, `name: "my-app"`) {
 		t.Errorf("Chart.yaml should use normalized name, got:\n%s", chart)
 	}
 }

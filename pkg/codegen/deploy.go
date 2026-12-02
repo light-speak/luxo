@@ -3,6 +3,7 @@ package codegen
 import (
 	"bytes"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -263,8 +264,9 @@ func generateDockerCompose(modules []moduleInfo, projectName string, backends co
 		b.WriteString(composeRedisRestart)
 		b.WriteString(infra.redis)
 	}
+	prefix := composeDatabasePrefix{projectName: projectName}
 	for _, module := range modules {
-		writeComposeModule(b, module, projectName, backends, names)
+		writeComposeModule(b, module, &prefix, backends, names)
 	}
 	writeComposeGateway(b, names, infra.gatewayNATS)
 	b.WriteString(composeVolumes)
@@ -310,7 +312,7 @@ func composeOutputSize(projectName string, backends composeBackends, names compo
 
 func composeModuleSize(module moduleInfo, projectSize, serviceSize, stageSize, jwtSize int, backends composeBackends) int {
 	size := len(composeModuleIndent) + serviceSize + len(composeModuleStage) + stageSize + len(composeModuleEnvironment) +
-		projectSize + len(composeModulePorts) + jwtSize + len(composeDependsOn) + len(composePostgresDependency) + len("\n")
+		projectSize + len(`""`) + len(composeModulePorts) + jwtSize + len(composeDependsOn) + len(composePostgresDependency) + len("\n")
 	queueNATS, nats, cache, redis := backends.moduleSettings(module)
 	if nats || backends.legacyNATS {
 		size += len(composeNATSEnvironment)
@@ -338,14 +340,30 @@ func (backends composeBackends) moduleSettings(module moduleInfo) (queueNATS, na
 	return
 }
 
-func writeComposeModule(b *bytes.Buffer, module moduleInfo, projectName string, backends composeBackends, names composeModuleNames) {
+type composeDatabasePrefix struct {
+	projectName string
+	start, end  int
+}
+
+func (prefix *composeDatabasePrefix) writeTo(b *bytes.Buffer) {
+	if prefix.end != 0 {
+		b.Write(b.Bytes()[prefix.start:prefix.end])
+		return
+	}
+	// Quote once and use offsets so buffer growth cannot invalidate the reference.
+	prefix.start = b.Len()
+	b.Write(strconv.AppendQuote(b.AvailableBuffer(), prefix.projectName))
+	prefix.end = b.Len()
+}
+
+func writeComposeModule(b *bytes.Buffer, module moduleInfo, prefix *composeDatabasePrefix, backends composeBackends, names composeModuleNames) {
 	queueNATS, nats, cache, redis := backends.moduleSettings(module)
 	b.WriteString(composeModuleIndent)
 	b.WriteString(names.services.name(module.name))
 	b.WriteString(composeModuleStage)
 	b.WriteString(names.stages.name(module.name))
 	b.WriteString(composeModuleEnvironment)
-	b.WriteString(projectName)
+	prefix.writeTo(b)
 	b.WriteString(composeModulePorts)
 	if nats || backends.legacyNATS {
 		b.WriteString(composeNATSEnvironment)
