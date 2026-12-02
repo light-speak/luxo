@@ -325,7 +325,7 @@ func (a *Analyzer) checkNameVisibility(name string, mi *ModuleInfo, pos token.Po
 		return
 	}
 	// built-in types are always visible
-	if _, isBuiltin := BuiltinTypes()[name]; isBuiltin {
+	if IsBuiltinTypeName(name) {
 		return
 	}
 	// check ownership

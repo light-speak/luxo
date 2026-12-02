@@ -336,6 +336,20 @@ func TestAnalyzerRegistersBuiltinsWithoutAllocatingEachSymbol(t *testing.T) {
 	}
 }
 
+func TestBuiltinVisibilityDoesNotAllocate(t *testing.T) {
+	analyzer := New()
+	module := &ModuleInfo{Name: "example"}
+	var position token.Position
+	allocations := testing.AllocsPerRun(20, func() {
+		analyzer.checkNameVisibility("Int", module, position)
+		analyzer.checkNameVisibility("String", module, position)
+		analyzer.checkNameVisibility("Page", module, position)
+	})
+	if allocations != 0 {
+		t.Fatalf("built-in visibility checks allocated %.0f objects", allocations)
+	}
+}
+
 func TestFindClosestUsesExistingNamesWithoutAllocating(t *testing.T) {
 	analyzer := New()
 	analyzer.scope.Define(&Symbol{Name: "retentionLimit", Kind: SymVariable})
