@@ -93,6 +93,68 @@ def collect_inventory_coverage(source, tools, work, manifest):
     return proof
 
 
+def validate_observed_sync_coverage(source, raw, binding):
+    require(raw.startswith("mode: set\n"), "wrong observed sync coverage mode")
+    package = "github.com/light-speak/luxo/internal/filepublish/"
+    rows = {}
+    pattern = re.compile(r"(.+\.go):(\d+)\.\d+,(\d+)\.\d+ (\d+) (\d+)")
+    for line in raw.splitlines()[1:]:
+        match = pattern.fullmatch(line)
+        require(match is not None, "malformed observed sync coverage row")
+        path, first, last, statements, hits = match.groups()
+        require(path.startswith(package), "wrong observed sync coverage package")
+        name = path.removeprefix(package)
+        rows.setdefault(name, []).append((int(first), int(last), int(statements), int(hits), line))
+    scopes = {}
+    for name, scope in binding["sections"].items():
+        first, last = scope["lineRange"]
+        code = (source / "internal/filepublish" / scope["file"]).read_text().splitlines()
+        require(code[first - 1].startswith("func " + scope["function"] + "("), "wrong observed sync function")
+        selected = [row for row in rows.get(scope["file"], []) if first <= row[0] and row[1] <= last]
+        require(selected and len(selected) == len({row[4] for row in selected}), "missing or duplicate observed sync coverage")
+        for anchor in scope["expectedCoverageLines"]:
+            require(any(row[0] <= anchor <= row[1] for row in selected), "missing observed sync branch")
+        uncovered = [row[4] for row in selected if row[2] and not row[3]]
+        scopes[name] = {"blocks": [row[4] for row in selected], "uncoveredBlocks": uncovered,
+                        "statements": sum(row[2] for row in selected),
+                        "coveredStatements": sum(row[2] for row in selected if row[3])}
+    return {"scopes": scopes, "coverageComplete": all(not row["uncoveredBlocks"] for row in scopes.values())}
+
+
+def collect_observed_sync_coverage(source, work, manifest):
+    binding = manifest["nativeObservedSyncCoverage"]
+    require(cmd("git", "write-tree", cwd=source) == binding["candidateTree"], "wrong observed sync source tree")
+    for name, blob in binding["sourceBlobs"].items():
+        require(cmd("git", "rev-parse", ":internal/filepublish/" + name, cwd=source) == blob,
+                "wrong observed sync source blob")
+    env = {**os.environ, "GOWORK": "off", "TMPDIR": str(work)}
+    actual_go = json.loads(cmd("go", "env", "-json", *manifest["go"], cwd=source, env=env))
+    require(actual_go == manifest["go"], "wrong observed sync native toolchain")
+    coverage = OUT / "native-observed-sync.cover"
+    args = ["go", "test", "-mod=readonly", "-p=1", "-json", "-count=1", "-timeout=3m",
+            "-coverprofile=" + str(coverage), "./internal/filepublish"]
+    save(OUT / "observed-sync-command.json", {"argv": args, "cwd": str(source), "actualGo": actual_go,
+            "sourceTree": binding["candidateTree"], "separateInstrumentedBinary": True, "performanceMeasured": False})
+    result = subprocess.run(args, cwd=source, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    (OUT / "native-observed-sync.jsonl").write_text(result.stdout)
+    require(result.returncode == 0, "observed sync coverage failed; preserve raw")
+    events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    package = "github.com/light-speak/luxo/internal/filepublish"
+    require(events and all(row.get("Package") == package for row in events), "wrong observed sync package")
+    require(not any(row.get("Action") in {"fail", "skip"} for row in events), "observed sync coverage failed or skipped")
+    passed = {row["Test"] for row in events if row.get("Action") == "pass" and "Test" in row}
+    require(set(binding["requiredTests"]) <= passed, "missing observed sync coverage PASS")
+    require(any(row.get("Action") == "pass" and "Test" not in row for row in events), "missing observed sync package PASS")
+    proof = validate_observed_sync_coverage(source, coverage.read_text(), binding)
+    save(OUT / "native-observed-sync-coverage.json", {**proof, "sourceTree": binding["candidateTree"],
+         "sourceBlobs": binding["sourceBlobs"], "requiredPassed": binding["requiredTests"],
+         "descriptorFaultModes": binding["descriptorFaultModes"], "actualGo": actual_go,
+         "separateInstrumentedBinary": True, "performanceMeasured": False})
+    require(proof["coverageComplete"], "observed sync physical branches missing; preserve raw")
+    require(cmd("git", "write-tree", cwd=source) == binding["candidateTree"], "observed sync source index drift")
+    return proof
+
+
 def run():
     manifest = json.loads((HERE / "binding.json").read_text())
     require(checksum(Path(__file__).read_bytes()) == manifest["functionalRunnerSHA256"], "wrong functional runner")
@@ -132,10 +194,12 @@ def run():
         require(checksum(binary.read_bytes()) == binary_sha, "functional binary changed")
         inventory = collect_inventory_coverage(source, tools, work, manifest)
         require(checksum(binary.read_bytes()) == binary_sha, "coverage changed the native timing binary")
+        sync_coverage = collect_observed_sync_coverage(source, work, manifest)
         save(OUT / "result.json", {"unitRequired": sorted(required), "unitPassed": sorted(passed),
                                   "cliRequired": names, "cliPassed": sorted(cli_passed), "binarySHA256": binary_sha,
                                   "baselineBinarySHA256": baseline_sha,
                                   "inventoryCoverage": inventory, "inventoryCoverageResult": "native-inventory-result.json",
+                                  "observedSyncCoverage": sync_coverage, "observedSyncCoverageResult": "native-observed-sync-coverage.json",
                                   "nativeFunctionalPassed": True, "performanceMeasured": False})
     return 0
 

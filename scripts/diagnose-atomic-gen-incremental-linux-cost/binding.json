@@ -2,7 +2,7 @@
   "product": {
     "mainBase": "cb4a1609107fbd3b5b5ee2f8aa5586db03930324",
     "mainTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
-    "defaultCandidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "defaultCandidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -23,14 +23,14 @@
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
-    "gen-compose-scope-main8181497.patch.gz": "58a0a97c80839a546df284153d3ab0305d7ed144e4edac5be472ea3a8dbdf135"
+    "gen-compose-scope-main8181497.patch.gz": "91e528e7b27250f5fdf18acd615b8873d910725cafbd212a3d8b512bf0b9f63b"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
-  "functionalRunnerSHA256": "d730f74fa397a07a58c73a3ed143aac34e4d2fe046ea53bfcd16c5c40cf8d057",
+  "functionalRunnerSHA256": "87439b48df1e3d54b023371e8c611fc757999352265ba3479505de8c043cf4c6",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/gen-compose-root-io-cb4a",
-    "parent": "3c92b7319b5fcd094465e8dde47c060dbcd58610",
+    "ref": "refs/heads/diagnostics/gen-compose-observed-sync-cb4a",
+    "parent": "18af729ff27e10a5ba81dbe6a18c8b6195f61ed1",
     "event": "push"
   },
   "sourceArms": {
@@ -41,7 +41,7 @@
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
     "product": {
-      "tree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+      "tree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -103,7 +103,7 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "bundle": "gen-compose-scope-main8181497.patch.gz",
-      "patchSHA256": "7c282fd1932a66faa9bb6e130ff1674defa4191e00c8a4a59a0e650b2f32f777"
+      "patchSHA256": "2d80f1e17b90f29645f4a22ee3952c7867ad1c2d50c65c60109822831ade3231"
     }
   },
   "comparisonScopes": {
@@ -177,7 +177,7 @@
     "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
   },
   "sourceQualification": {
-    "scope": "Same-run unprivileged Linux amd64 native full required lists, seven root opening error children and all existing physical identity/retention blocks before the unchanged full Gen/Compose suites.",
+    "scope": "Same-run original native Linux lists, original mapped identity/retention denominators, new notification and observed-sync native physical coverage before unchanged full release Gen/Compose protocols.",
     "priorApprovalApplied": false,
     "wholeReleaseAccepted": false,
     "performanceMeasured": false
@@ -205,7 +205,18 @@
         "TestOpenExistingReadOnlyKeepsOpenErrors",
         "TestLinuxUnsupportedSourceRejectsAnACLSupportingStage",
         "TestLinuxUnsupportedACLStagePropagatesProbeFailure",
-        "TestLinuxACLReadFaults/write-source-close"
+        "TestLinuxACLReadFaults/write-source-close",
+        "TestSyncObservedFileChecksCurrentMetadata",
+        "TestSyncObservedFileRejectsDifferentIdentity",
+        "TestLinuxSyncObservedFilePreservesWriteAuthorization",
+        "TestLinuxSyncTargetMetadataDoesNotAllocateFileInfo",
+        "TestLinuxSyncObservedFilePropagatesDescriptorErrors",
+        "TestSyncObservedFileChecksCurrentMetadata/unchanged",
+        "TestSyncObservedFileChecksCurrentMetadata/size",
+        "TestSyncObservedFileChecksCurrentMetadata/mtime",
+        "TestSyncObservedFileChecksCurrentMetadata/mode",
+        "TestSyncObservedFileRejectsDifferentIdentity/different_inode",
+        "TestSyncObservedFileRejectsDifferentIdentity/wrapped_file_info"
       ],
       "github.com/light-speak/luxo/pkg/lockfile": [
         "TestSavePublishesNewAndReplacementLocks"
@@ -384,22 +395,23 @@
       "TestGenerationRootOpeningErrorBoundaries/open_root",
       "TestGenerationRootOpeningErrorBoundaries/close_without_root",
       "TestGenerationRootOpeningErrorBoundaries/close_with_root",
-      "TestGenerationRootOpeningErrorBoundaries/validate_root"
+      "TestGenerationRootOpeningErrorBoundaries/validate_root",
+      "TestGenerationNoticesPreserveDisplayBytes"
     ]
   },
   "sourceEpoch": {
     "mainBase": "cb4a1609107fbd3b5b5ee2f8aa5586db03930324",
     "mainTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
-    "defaultCandidateTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
+    "defaultCandidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
-    "previousProductTree": "060d4a344806651dd02c8efeda8c3aaec8d83c41",
-    "previousSameSourceNativeRun": 46765331366,
+    "previousProductTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "previousSameSourceNativeRun": 46768677589,
     "previousDualFormalRun": 46757199715,
     "wholeReleaseUnqualified": true,
-    "previousNativePhysicalProjectIdentityPassed": false
+    "previousNativePhysicalProjectIdentityPassed": true
   },
   "nativeInventoryCoverage": {
-    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "linux",
@@ -481,19 +493,20 @@
       "TestDeployInputErrorsPreserveProject",
       "TestDeployComposeRejectsDifferentPlanningDirectory",
       "TestGenerationRootIdentityPropagatesRootErrors",
-      "TestGenerationRootOpeningErrorBoundaries"
+      "TestGenerationRootOpeningErrorBoundaries",
+      "TestGenerationNoticesPreserveDisplayBytes"
     ],
     "sourceBlobs": {
       "gen_inventory_linux.go": "0ea58419c5ec667d75d27b754d880247c9a3b32a",
       "gen_record_observation_linux.go": "ab807def6a95875837cdbe1aa52fd1d9c9e70cda",
       "gen_transaction.go": "e54b4c44754d9684e5e33f8289135c0e58bd8e6f",
-      "deploy.go": "5b5a946972f751f3346f8985a5f3cd5249a8d67c",
+      "deploy.go": "02e9b4ba4843016d53f85a5c5341a5c3fb73b1b2",
       "deploy_retained_fault_linux_test.go": "3dd917b4cbfd0e6c6e98ed8f30a5863a2bcd0408",
-      "gen_publish.go": "a9af02b4c4798b8b44a3ef7b01998ca7e47c94cb",
+      "gen_publish.go": "c6b1acb11e49e809b6605473814a6989ed4ffc7c",
       "gen_retained_test.go": "80f610a4f8ccc664185a990bce7b2272e47e0312",
       "gen_retained_fault_linux_test.go": "199e44d18d7d036708353c30bf49c20ac48cf8e6",
-      "gen_plan.go": "78a65ae5346036f60f141be323b3b2f1ade6919a",
-      "gen_publication_test.go": "ee91808b1e341c3f502171b951029e43b255c1bc",
+      "gen_plan.go": "689edf5d228a6b44fbfbc4b0955200ccf02b3bad",
+      "gen_publication_test.go": "6dd44f942570cc9ccd303580f5ed413b72aec976",
       "gen_record_observation_linux_test.go": "4bd1b0bfd9226722e13dc6bac9b7b0ccbfa40875",
       "deploy_test.go": "2701f22ca514b18a169f251da4175a4df4fccc95",
       "gen_project_fstat_fault_linux_test.go": "4c01ad4913093c821fce07450e66c513b435cf7e",
@@ -518,17 +531,17 @@
   },
   "nativeFunctionalMode": {
     "sameRunJob": "linux-functional",
-    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "mustBeUnprivileged": true,
     "rejectFailuresAndSkips": true
   },
   "sameRunBaselineBinary": true,
   "nativeComposeFaultCoverage": {
-    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "file": "deploy.go",
     "requiredSpans": [
       "205.3,206.1",
-      "305.3,306.1"
+      "298.3,299.1"
     ],
     "subtests": [
       "TestDeployComposeRetainedPropagatesNativeIOFaults/file_sync",
@@ -538,7 +551,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeGenRetentionCoverage": {
-    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "file": "gen_publish.go",
     "physicalSpans": [
       "347.2,347.20",
@@ -572,20 +585,16 @@
       "399.2,399.74",
       "405.2,407.16",
       "408.3,409.1",
-      "410.2,411.16",
-      "412.3,413.1",
-      "414.2,414.63",
-      "415.3,416.1",
-      "417.2,417.47",
-      "421.2,423.16",
-      "424.3,425.1",
-      "426.2,427.25",
-      "428.3,429.1",
-      "430.2,430.12",
-      "434.2,435.71",
-      "436.3,437.1",
-      "438.2,438.76",
-      "442.2,445.1"
+      "414.2,416.16",
+      "417.3,418.1",
+      "419.2,420.25",
+      "421.3,422.1",
+      "423.2,423.12",
+      "427.2,428.71",
+      "429.3,430.1",
+      "431.2,431.76",
+      "435.2,438.1",
+      "410.2,410.109"
     ],
     "faultSubtests": [
       "TestGenRetainedPlanPropagatesNativeIOFaults/initial_read",
@@ -598,7 +607,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeComposeRetentionCoverage": {
-    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "file": "deploy.go",
     "physicalSpans": [
       "152.2,153.16",
@@ -636,26 +645,22 @@
       "223.2,224.10",
       "225.3,226.1",
       "227.2,227.37",
-      "231.2,232.16",
-      "233.3,234.1",
-      "235.2,235.54",
-      "236.3,237.1",
-      "238.2,238.66",
-      "244.2,245.25",
+      "237.2,238.25",
+      "239.3,240.1",
+      "241.2,241.31",
+      "245.2,245.16",
       "246.3,247.1",
-      "248.2,248.31",
-      "252.2,252.16",
-      "253.3,254.1",
-      "255.2,255.73",
-      "298.2,299.16",
-      "300.3,301.1",
-      "302.2,302.15",
-      "302.17,302.57",
-      "303.2,304.16",
-      "305.3,306.1",
-      "307.2,307.68",
-      "308.3,309.1",
-      "310.2,310.34"
+      "248.2,248.73",
+      "291.2,292.16",
+      "293.3,294.1",
+      "295.2,295.15",
+      "295.17,295.57",
+      "296.2,297.16",
+      "298.3,299.1",
+      "300.2,300.68",
+      "301.3,302.1",
+      "303.2,303.34",
+      "231.2,231.113"
     ],
     "faultSubtests": [
       "TestDeployComposeRetainedPropagatesNativeIOFaults/file_sync",
@@ -665,48 +670,48 @@
     "separateInstrumentedBinary": true
   },
   "nativeProjectIdentityCoverage": {
-    "candidateTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "runnerSHA256": "beb99325f66149c2b8657e09e7caab6a11d460ff836fffe0db7691866466be4c",
     "sections": {
       "rootOpening": {
         "file": "gen_publish.go",
         "function": "openGenerationRoot",
         "lineRange": [
-          1470,
-          1506
+          1463,
+          1499
         ],
         "expectedCoverageLines": [
-          1473,
-          1486,
-          1478,
-          1498,
-          1502
+          1466,
+          1479,
+          1471,
+          1491,
+          1495
         ]
       },
       "sharedProjectIdentity": {
         "file": "gen_plan.go",
         "function": "checkGenerationRootIdentity",
         "lineRange": [
-          63,
-          76
+          77,
+          90
         ],
         "expectedCoverageLines": [
-          64,
-          68,
-          72
+          78,
+          82,
+          86
         ]
       },
       "postPlanningProjectCheck": {
         "file": "gen_plan.go",
         "function": "checkGenerationProject",
         "lineRange": [
-          45,
-          61
+          59,
+          75
         ],
         "expectedCoverageLines": [
-          51,
-          56,
-          60
+          65,
+          70,
+          74
         ]
       },
       "composeSuccessfulPlanBoundary": {
@@ -720,12 +725,27 @@
           67,
           68
         ]
+      },
+      "generationNotice": {
+        "file": "gen_plan.go",
+        "function": "writeGenerationNotice",
+        "lineRange": [
+          43,
+          55
+        ],
+        "expectedCoverageLines": [
+          44,
+          46,
+          47,
+          49,
+          54
+        ]
       }
     },
     "sourceBlobs": {
-      "gen_publish.go": "a9af02b4c4798b8b44a3ef7b01998ca7e47c94cb",
-      "gen_plan.go": "78a65ae5346036f60f141be323b3b2f1ade6919a",
-      "deploy.go": "5b5a946972f751f3346f8985a5f3cd5249a8d67c"
+      "gen_publish.go": "c6b1acb11e49e809b6605473814a6989ed4ffc7c",
+      "gen_plan.go": "689edf5d228a6b44fbfbc4b0955200ccf02b3bad",
+      "deploy.go": "02e9b4ba4843016d53f85a5c5341a5c3fb73b1b2"
     },
     "requiredTestEvents": [
       "TestDeployComposeRejectsDifferentPlanningDirectory",
@@ -751,10 +771,11 @@
       "TestGenerationRootOpeningErrorBoundaries/open_root",
       "TestGenerationRootOpeningErrorBoundaries/resolve_cwd",
       "TestGenerationRootOpeningErrorBoundaries/validate_root",
-      "TestPrivateRecordObservationMissingNameDoesNotAllocate"
+      "TestPrivateRecordObservationMissingNameDoesNotAllocate",
+      "TestGenerationNoticesPreserveDisplayBytes"
     ],
     "nativeUnobservedUntilRun": [
-      "Seven root opening error-boundary children and original physical denominator must pass in this run; prior 060d root-opening coverage was incomplete."
+      "Re-run all existing project identity scopes at mapped coordinates plus short/long notification branches on this exact native candidate."
     ],
     "mustBeCompleteBeforeFormalTiming": true
   },
@@ -769,5 +790,96 @@
       "202.3,203.1",
       "302.3,303.1"
     ]
+  },
+  "nativeObservedSyncCoverage": {
+    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "requiredTests": [
+      "TestSyncObservedFileChecksCurrentMetadata",
+      "TestSyncObservedFileRejectsDifferentIdentity",
+      "TestLinuxSyncObservedFilePreservesWriteAuthorization",
+      "TestLinuxSyncTargetMetadataDoesNotAllocateFileInfo",
+      "TestLinuxSyncObservedFilePropagatesDescriptorErrors",
+      "TestSyncObservedFileChecksCurrentMetadata/unchanged",
+      "TestSyncObservedFileChecksCurrentMetadata/size",
+      "TestSyncObservedFileChecksCurrentMetadata/mtime",
+      "TestSyncObservedFileChecksCurrentMetadata/mode",
+      "TestSyncObservedFileRejectsDifferentIdentity/different_inode",
+      "TestSyncObservedFileRejectsDifferentIdentity/wrapped_file_info"
+    ],
+    "descriptorFaultModes": [
+      "stat",
+      "sync",
+      "close"
+    ],
+    "sourceBlobs": {
+      "filepublish.go": "2fcc97200a90d3949aca4a18e646224deaa73338",
+      "access_linux.go": "cd8d339195cd765fa5c3b8c45a7d96f35f11170d",
+      "save_source_other.go": "bd0cec5b8aa3bef92abce348ce418de2d8f46ee0",
+      "filepublish_test.go": "45ed4d0d329bea025103aea754a30d58a715ae93",
+      "access_linux_test.go": "9c6b4fda171e6a2a499a64b05af7de2f2aec4756",
+      "access_fault_linux_test.go": "8447f748b307545cdaff94c944418a17c74545fa"
+    },
+    "separateInstrumentedBinary": true,
+    "timingBinaryUnchangedRecipe": true,
+    "mustPassBeforeFormalTiming": true,
+    "childEvidence": "The pinned test runs all three descriptor faults in an isolated child. Its successful output is suppressed by the original helper; parent PASS and child coverage are required, not invented child JSON PASS events.",
+    "sections": {
+      "syncObservedFile": {
+        "file": "filepublish.go",
+        "function": "SyncObservedFile",
+        "lineRange": [
+          317,
+          331
+        ],
+        "expectedCoverageLines": [
+          318,
+          323,
+          328,
+          330
+        ]
+      },
+      "linuxMetadataMatch": {
+        "file": "access_linux.go",
+        "function": "syncTargetMetadataMatches",
+        "lineRange": [
+          83,
+          97
+        ],
+        "expectedCoverageLines": [
+          84,
+          85,
+          88,
+          90
+        ]
+      },
+      "openedTargetIdentity": {
+        "file": "filepublish.go",
+        "function": "openedTargetInfo",
+        "lineRange": [
+          375,
+          384
+        ],
+        "expectedCoverageLines": [
+          376,
+          378,
+          380,
+          381,
+          383
+        ]
+      },
+      "stockFallbackIdentityFailure": {
+        "file": "filepublish.go",
+        "function": "stockSyncTargetMetadataMatches",
+        "lineRange": [
+          333,
+          337
+        ],
+        "expectedCoverageLines": [
+          334,
+          336
+        ],
+        "scopeLimit": "Linux requires the real wrapped-identity fallback error. The stock matching-result return serves non-Linux native paths and is not falsely required as Linux production coverage."
+      }
+    }
   }
 }
