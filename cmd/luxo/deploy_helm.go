@@ -28,6 +28,88 @@ type helmChartChange struct {
 	installed fs.FileInfo
 }
 
+func findGeneratedHelmArtifact(root *os.Root) (path string, err error) {
+	deploy, err := openExistingDeploymentRoot(root, "deploy")
+	if err != nil || deploy == nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, deploy.Close()) }()
+	chart, err := openExistingDeploymentRoot(deploy, "helm")
+	if err != nil || chart == nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, chart.Close()) }()
+	if name, err := findGeneratedDeploymentFile(chart, "Chart.yaml", "values.yaml"); err != nil || name != "" {
+		return filepath.Join(helmChartDirectory, name), err
+	}
+	templates, err := openExistingDeploymentRoot(chart, "templates")
+	if err != nil || templates == nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, templates.Close()) }()
+	name, err := findGeneratedHelmTemplate(templates)
+	if err != nil || name != "" {
+		return filepath.Join(helmChartDirectory, "templates", name), err
+	}
+	return "", nil
+}
+
+func openExistingDeploymentRoot(root *os.Root, path string) (*os.Root, error) {
+	info, err := root.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	name := filepath.Join(root.Name(), path)
+	if !info.IsDir() {
+		return nil, fmt.Errorf("deployment output path must be a real directory: %s", name)
+	}
+	dir, err := root.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("open deployment directory %s: %w", name, err)
+	}
+	opened, err := dir.Lstat(".")
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	if !os.SameFile(info, opened) {
+		return nil, errors.Join(fmt.Errorf("deployment output path changed while inspecting %s", name), dir.Close())
+	}
+	return dir, nil
+}
+
+func findGeneratedHelmTemplate(root *os.Root) (name string, err error) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	for {
+		entries, err := dir.ReadDir(32)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !isHelmModuleTemplate(name) {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return "", err
+			}
+			if owned, err := observeDeploymentFile(root, name, info); err != nil || owned {
+				return name, err
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return findGeneratedDeploymentFile(root, "gateway-deployment.yaml", "gateway-service.yaml")
+		}
+	}
+}
+
 func publishHelmChart(ctx context.Context, files map[string][]byte) (paths, retired []string, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -240,6 +322,10 @@ func isOwnedHelmTemplate(root *os.Root, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return readDeploymentMarker(file)
+}
+
+func readDeploymentMarker(file *os.File) (bool, error) {
 	var header [len(codegen.HelmGeneratedFileComment) + 2]byte
 	n, readErr := io.ReadFull(file, header[:])
 	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {

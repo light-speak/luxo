@@ -1,12 +1,156 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/codegen"
+	"github.com/spf13/cobra"
 )
+
+func TestDeployEmptyModulesRejectExistingGeneratedArtifacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, artifact string
+		customizeChart         bool
+	}{
+		{"compose", "compose", "Dockerfile", false},
+		{"helm", "helm", "deploy/helm/Chart.yaml", false},
+		{"customized Helm metadata", "helm", "deploy/helm/templates/module-", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			if _, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) }); err != nil {
+				t.Fatal(err)
+			}
+			for _, module := range []string{"user", "post"} {
+				if err := os.Remove(filepath.Join("origin", module+".luxo")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+			if tc.customizeChart {
+				writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: customized\nversion: 0.1.0\n")
+				writeCoverageFile(t, "deploy/helm/values.yaml", "# deployment-specific values\n")
+			}
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
+			if err == nil || !strings.Contains(err.Error(), "stale") || !strings.Contains(err.Error(), tc.artifact) || output != "" {
+				t.Fatalf("existing deployment was reported as current: %v, output=%q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployEmptyModulesKeepsHandwrittenArtifacts(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+	writeCoverageFile(t, "Dockerfile", "FROM scratch\n")
+	writeCoverageFile(t, "docker-compose.yml", "services: {}\n")
+	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: handwritten\nversion: 0.1.0\n")
+	writeCoverageFile(t, "deploy/helm/values.yaml", "retries: 3\n")
+	const marker = codegen.HelmGeneratedFileComment + "\n"
+	writeCoverageFile(t, "deploy/helm/templates/other.yaml", marker)
+	writeCoverageFile(t, "deploy/helm/templates/module-custom-job.yaml", marker)
+	writeCoverageFile(t, "deploy/helm/templates/module-custom-service.yaml", "# handwritten\n"+marker)
+	before := addProjectSnapshot(t)
+	for _, target := range []string{"compose", "helm"} {
+		output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{target}) })
+		if err != nil || !strings.Contains(output, "No modules found") {
+			t.Fatalf("%s rejected handwritten deployment inputs: %v, output=%q", target, err, output)
+		}
+		assertAddProjectSnapshot(t, before)
+	}
+}
+
+func TestDeployHelmCanceledCommandKeepsExistingChart(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: original\n")
+	before := addProjectSnapshot(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	output, err := captureCLIResponse(t, func() error { return runDeploy(cmd, []string{"helm"}) })
+	if !errors.Is(err, context.Canceled) || output != "" {
+		t.Fatalf("canceled Helm deployment returned %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployEmptyModulesReportsUninspectableArtifacts(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	for _, tc := range []struct{ target, path string }{
+		{"compose", "docker-compose.yml"},
+		{"helm", "deploy/helm/templates/module-retired-service.yaml"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+			writeCoverageFile(t, tc.path, codegen.HelmGeneratedFileComment+"\r\n")
+			before := addProjectSnapshot(t)
+			t.Run("denied", func(t *testing.T) {
+				restrictCoveragePath(t, filepath.FromSlash(tc.path), 0000)
+				output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), filepath.Base(tc.path)) || output != "" {
+					t.Fatalf("artifact observation failure was lost: %v, output=%q", err, output)
+				}
+			})
+			assertAddProjectSnapshot(t, before)
+			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
+			if err == nil || !strings.Contains(err.Error(), "stale") || output != "" {
+				t.Fatalf("CRLF generation header was not recognized: %v, output=%q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployEmptyModulesRejectsNonRegularOutputs(t *testing.T) {
+	for _, tc := range []struct{ target, path, note, errorText string }{
+		{"compose", "Dockerfile", "Dockerfile/notes", "regular file"},
+		{"helm", "deploy/helm/Chart.yaml", "deploy/helm/Chart.yaml/notes", "regular file"},
+		{"helm", "deploy/helm/templates", "deploy/helm/templates", "real directory"},
+	} {
+		t.Run(tc.target+"/"+filepath.Base(tc.path), func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+			writeCoverageFile(t, tc.note, "keep these notes")
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
+			if err == nil || !strings.Contains(err.Error(), tc.errorText) || !strings.Contains(err.Error(), filepath.Base(tc.path)) || output != "" {
+				t.Fatalf("nonregular deployment path was accepted: %v, output=%q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployEmptyModulesHelmDetectsGeneratedGateway(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+	const artifact = "deploy/helm/templates/gateway-service.yaml"
+	writeCoverageFile(t, artifact, codegen.HelmGeneratedFileComment+"\n")
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeployHelm(context.Background()) })
+	if err == nil || !strings.Contains(err.Error(), "stale") || !strings.Contains(err.Error(), artifact) || output != "" {
+		t.Fatalf("existing gateway artifact was reported as current: %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	output, err = captureCLIResponse(t, func() error { return runDeployHelm(ctx) })
+	if !errors.Is(err, context.Canceled) || output != "" {
+		t.Fatalf("canceled deployment was reported as current: %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
 
 func TestDeployGeneratesProjectArtifacts(t *testing.T) {
 	for _, target := range []string{"compose", "helm"} {
