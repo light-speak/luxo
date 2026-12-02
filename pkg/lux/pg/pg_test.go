@@ -197,6 +197,24 @@ func TestNewDBPreservesURIQuerySpaces(t *testing.T) {
 	}
 }
 
+func TestNewDBIgnoresURIFragment(t *testing.T) {
+	for _, tc := range []struct{ name, dsn, want string }{
+		{"query spaces", "postgresql://test@127.0.0.1:5432/test?application_name=backup+worker%2Bblue&sslmode=disable#run", "backup worker+blue"},
+		{"escaped hash", "postgres://test@127.0.0.1:5432/test?application_name=backup%23blue&sslmode=disable#run", "backup#blue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := NewDBWithConfig(t.Context(), tc.dsn, lux.DBConfig{Pool: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(db.Close)
+			if got := db.Pool().Config().ConnConfig.RuntimeParams["application_name"]; got != tc.want {
+				t.Fatalf("application_name = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNewDBFromPool(t *testing.T) {
 	db := testDB(t)
 	db2 := NewDBFromPool(db.Pool())

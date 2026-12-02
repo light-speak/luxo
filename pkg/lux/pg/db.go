@@ -48,7 +48,7 @@ func NewDB(ctx context.Context, connString string) (*DB, error) {
 
 // NewDBWithConfig creates a new DB with explicit configuration.
 func NewDBWithConfig(ctx context.Context, connString string, cfg lux.DBConfig) (*DB, error) {
-	poolCfg, err := pgxpool.ParseConfig(pgdsn.PreserveURIQuerySpaces(connString))
+	poolCfg, err := pgxpool.ParseConfig(pgdsn.NormalizeURI(connString))
 	if err != nil {
 		return nil, fmt.Errorf("pg: parse config: %w", err)
 	}

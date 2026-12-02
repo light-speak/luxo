@@ -46,7 +46,7 @@ type pgPublicHandoff struct {
 
 // NewPGDB creates a PGDB from a connection URL.
 func NewPGDB(ctx context.Context, url string) (*PGDB, error) {
-	config, err := pgxpool.ParseConfig(pgdsn.PreserveURIQuerySpaces(url))
+	config, err := pgxpool.ParseConfig(pgdsn.NormalizeURI(url))
 	opened := time.Now()
 	var pool *pgxpool.Pool
 	if err == nil {

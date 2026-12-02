@@ -775,7 +775,7 @@ func EnsureDatabase(ctx context.Context) error {
 	// Connect to default "postgres" database
 	adminCfg := cfg
 	adminCfg.DBName = "postgres"
-	conn, err := pgx.Connect(ctx, pgdsn.PreserveURIQuerySpaces(adminCfg.ConnectionString()))
+	conn, err := pgx.Connect(ctx, pgdsn.NormalizeURI(adminCfg.ConnectionString()))
 	if err != nil {
 		return fmt.Errorf("ensure db: connect to postgres: %w", err)
 	}
