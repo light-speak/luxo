@@ -38,6 +38,31 @@ func TestComposeInheritsJWTEnvironmentForApplicationServices(t *testing.T) {
 	}
 }
 
+func TestComposePreservesDatabasePrefix(t *testing.T) {
+	for _, project := range []string{"001", "1e3", "null", "true", "my-app"} {
+		t.Run(project, func(t *testing.T) {
+			files, err := GenerateDeployFilesChecked(makeHelmResult("user", "post"), project, EntryBackends{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var compose struct {
+				Services map[string]struct {
+					Environment map[string]any `yaml:"environment"`
+				} `yaml:"services"`
+			}
+			if err := yaml.Unmarshal(files.DockerCompose, &compose); err != nil {
+				t.Fatal(err)
+			}
+			for _, service := range []string{"user", "post"} {
+				value := compose.Services[service].Environment["DATABASE_PREFIX"]
+				if value != project {
+					t.Errorf("%s DATABASE_PREFIX = %v (%T), want string %q", service, value, value, project)
+				}
+			}
+		})
+	}
+}
+
 func TestGeneratedToolchainMatchesCoreModule(t *testing.T) {
 	data, err := os.ReadFile("../../go.mod")
 	if err != nil {
@@ -152,7 +177,8 @@ func TestComposeAndDockerModuleNameCollisions(t *testing.T) {
 
 func TestGenerateDeployFilesLargeProject(t *testing.T) {
 	modules := largeDeployModuleNames()
-	files, err := GenerateDeployFilesChecked(makeHelmResult(modules...), "large", EntryBackends{Queue: "nats"})
+	const project = "001"
+	files, err := GenerateDeployFilesChecked(makeHelmResult(modules...), project, EntryBackends{Queue: "nats"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +224,9 @@ func TestGenerateDeployFilesLargeProject(t *testing.T) {
 			service = "module-postgres"
 		case "builder":
 			stage = "module-builder"
+		}
+		if prefix := compose.Services[service].Environment["DATABASE_PREFIX"]; prefix != project {
+			t.Errorf("service %s database prefix = %q, want %q", service, prefix, project)
 		}
 		if target := compose.Services[service].Build.Target; target != stage+"-run" {
 			t.Errorf("service %s target = %q, want %s-run", service, target, stage)
@@ -314,7 +343,7 @@ func TestGenerateDeployFiles_Basic(t *testing.T) {
 		"DATABASE_DRIVER: pg",
 		"POSTGRES_USER: ${DATABASE_USER:-postgres}",
 		"POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-postgres}",
-		"DATABASE_PREFIX: myapp",
+		`DATABASE_PREFIX: "myapp"`,
 		"APP_PORT:",
 		"LUXO_PORT:",
 		"GATEWAY_PORT",
