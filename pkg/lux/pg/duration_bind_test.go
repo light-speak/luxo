@@ -90,6 +90,54 @@ type durationQueryRewriter struct {
 func (r durationQueryRewriter) RewriteQuery(context.Context, *pgx.Conn, string, []any) (string, []any, error) {
 	return "SELECT $1::interval", r.values, r.err
 }
+func TestBindNamedQueryRewriterAllocatesOnlyArgumentSlice(t *testing.T) {
+	for _, value := range []pgx.QueryRewriter{
+		pgx.NamedArgs{"elapsed": time.Microsecond},
+		pgx.StrictNamedArgs{"elapsed": time.Microsecond},
+	} {
+		args := []any{value}
+		ctx := t.Context()
+		if count := testing.AllocsPerRun(100, func() {
+			bound, err := bindArguments(args)
+			if err != nil || len(bound) != 1 || &bound[0] == &args[0] {
+				t.Fatal("invalid named argument binding", bound, err)
+			}
+		}); count != 1 {
+			t.Fatalf("%T: named binding allocated %g times, want 1", value, count)
+		}
+		bound, err := bindArguments(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := "SELECT $$@literal$$, '�', @elapsed::interval, @elapsed::interval"
+		wantSQL, wantArgs, err := value.RewriteQuery(ctx, nil, query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, actual, err := bound[0].(pgx.QueryRewriter).RewriteQuery(ctx, nil, query, nil)
+		if err != nil || sql != wantSQL || len(actual) != 1 || len(wantArgs) != 1 ||
+			actual[0] != wantArgs[0] || actual[0] != time.Microsecond {
+			t.Fatal("named rewrite changed SQL or argument", sql, actual, err)
+		}
+	}
+}
+
+func TestBindStrictNamedQueryRewriterRetainsDriverErrors(t *testing.T) {
+	value := pgx.StrictNamedArgs{"extra": time.Microsecond}
+	bound, err := bindArguments([]any{value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"SELECT 1", "SELECT @missing::interval"} {
+		ctx := t.Context()
+		_, _, want := value.RewriteQuery(ctx, nil, query, nil)
+		sql, actual, err := bound[0].(pgx.QueryRewriter).RewriteQuery(ctx, nil, query, nil)
+		if want == nil || err == nil || err.Error() != want.Error() || sql != "" || actual != nil {
+			t.Fatal("strict named rewrite error changed", query, sql, actual, err, want)
+		}
+	}
+}
+
 func TestDurationQueryRewriterCannotBypassBinding(t *testing.T) {
 	for _, input := range []pgx.QueryRewriter{
 		pgx.NamedArgs{"elapsed": time.Duration(1001)},
