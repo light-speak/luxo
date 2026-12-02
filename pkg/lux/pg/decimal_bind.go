@@ -9,6 +9,12 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+const (
+	numericIntegerDigitLimit = 131072
+	numericScaleLimit        = 16383
+	uint64DecimalDigitLimit  = 20
+)
+
 // ErrDecimalRange indicates a value outside PostgreSQL's numeric storage range.
 var ErrDecimalRange = errors.New("pg: decimal exceeds numeric storage range")
 
@@ -17,16 +23,22 @@ func bindDecimal(value decimal.Decimal) (pgtype.Numeric, error) {
 		return pgtype.Numeric{Int: new(big.Int), Valid: true}, nil
 	}
 	exponent := value.Exponent()
-	if exponent > 131071 {
+	if exponent >= numericIntegerDigitLimit {
 		return pgtype.Numeric{}, ErrDecimalRange
 	}
 	coefficient := value.Coefficient()
+	// A 64-bit magnitude fits in 20 decimal digits. Within this exponent
+	// range, neither integer precision nor scale requires normalization.
+	if exponent >= -numericScaleLimit && exponent <= numericIntegerDigitLimit-uint64DecimalDigitLimit &&
+		coefficient.BitLen() <= 64 {
+		return pgtype.Numeric{Int: coefficient, Exp: exponent, Valid: true}, nil
+	}
 	digits := strings.TrimPrefix(coefficient.String(), "-")
-	if int64(len(digits))+int64(exponent) > 131072 {
+	if int64(len(digits))+int64(exponent) > numericIntegerDigitLimit {
 		return pgtype.Numeric{}, ErrDecimalRange
 	}
-	if exponent < -16383 {
-		extra := -16383 - int64(exponent)
+	if exponent < -numericScaleLimit {
+		extra := -numericScaleLimit - int64(exponent)
 		if extra > int64(len(digits)) {
 			return pgtype.Numeric{}, ErrDecimalRange
 		}
@@ -37,7 +49,7 @@ func bindDecimal(value decimal.Decimal) (pgtype.Numeric, error) {
 		}
 		divisor := new(big.Int).Exp(big.NewInt(10), big.NewInt(extra), nil)
 		coefficient.Quo(coefficient, divisor)
-		exponent = -16383
+		exponent = -numericScaleLimit
 	}
 	return pgtype.Numeric{Int: coefficient, Exp: exponent, Valid: true}, nil
 }

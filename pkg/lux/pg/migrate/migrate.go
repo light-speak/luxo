@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/light-speak/luxo/pkg/lux"
+	"github.com/light-speak/luxo/pkg/lux/pg/internal/pgdsn"
 )
 
 // Runner executes migrations against a database.
@@ -774,7 +775,7 @@ func EnsureDatabase(ctx context.Context) error {
 	// Connect to default "postgres" database
 	adminCfg := cfg
 	adminCfg.DBName = "postgres"
-	conn, err := pgx.Connect(ctx, adminCfg.ConnectionString())
+	conn, err := pgx.Connect(ctx, pgdsn.NormalizeURI(adminCfg.ConnectionString()))
 	if err != nil {
 		return fmt.Errorf("ensure db: connect to postgres: %w", err)
 	}

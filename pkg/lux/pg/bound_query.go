@@ -2,12 +2,12 @@ package pg
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/shopspring/decimal"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/shopspring/decimal"
 )
 
 func (db *DB) queryBound(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
@@ -72,6 +72,10 @@ func bindArgument(value any) (any, bool, error) {
 		return value, false, validateDurationArgument(value)
 	case int64, string, bool, float64:
 		return value, false, nil
+	case pgx.NamedArgs:
+		return checkedNamedQueryRewriter[pgx.NamedArgs](value), true, nil
+	case pgx.StrictNamedArgs:
+		return checkedNamedQueryRewriter[pgx.StrictNamedArgs](value), true, nil
 	case pgx.QueryRewriter:
 		return checkedQueryRewriter{source: value}, true, nil
 	default:
@@ -103,7 +107,20 @@ func bindArguments(args []any) ([]any, error) {
 type checkedQueryRewriter struct{ source pgx.QueryRewriter }
 
 func (r checkedQueryRewriter) RewriteQuery(ctx context.Context, connection *pgx.Conn, query string, args []any) (string, []any, error) {
-	query, values, err := r.source.RewriteQuery(ctx, connection, query, args)
+	return bindRewrittenQuery(r.source.RewriteQuery(ctx, connection, query, args))
+}
+
+// Retain pgx's SQL rewriting while storing the named argument map directly.
+type checkedNamedQueryRewriter[T interface {
+	pgx.QueryRewriter
+	pgx.NamedArgs | pgx.StrictNamedArgs
+}] map[string]any
+
+func (r checkedNamedQueryRewriter[T]) RewriteQuery(ctx context.Context, connection *pgx.Conn, query string, args []any) (string, []any, error) {
+	return bindRewrittenQuery(T(r).RewriteQuery(ctx, connection, query, args))
+}
+
+func bindRewrittenQuery(query string, values []any, err error) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
