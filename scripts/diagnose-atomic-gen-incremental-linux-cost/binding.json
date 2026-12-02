@@ -1,8 +1,8 @@
 {
   "product": {
-    "mainBase": "cb4a1609107fbd3b5b5ee2f8aa5586db03930324",
-    "mainTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
-    "defaultCandidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "mainBase": "39536ef4d36b588ca732b3ed7936351147c642ba",
+    "mainTree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
+    "defaultCandidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2"
   },
   "go": {
@@ -23,25 +23,25 @@
     "fallback.go.txt": "78cc4352e57fac7f7177874474a6e033873b19787dc3d5a85a272aa832736377",
     "run.py": "757cd8c22771f70590457ba4f2245aabe6fa61ab5558b0f4710fea2c6d51e000",
     "checked-save-bench.go.txt": "5f8803bd7b3d4b7e2236c18be6252b63242099efce33f656e36bda93b8a86f60",
-    "gen-compose-scope-main8181497.patch.gz": "91e528e7b27250f5fdf18acd615b8873d910725cafbd212a3d8b512bf0b9f63b"
+    "gen-compose-scope-main8181497.patch.gz": "54317088cd127e3198ca5739e4187c965260905aeb0c160bf07612cda26cf5fc"
   },
   "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
   "functionalRunnerSHA256": "87439b48df1e3d54b023371e8c611fc757999352265ba3479505de8c043cf4c6",
   "event": {
     "repository": "light-speak/luxo",
-    "ref": "refs/heads/diagnostics/gen-compose-observed-sync-cb4a",
-    "parent": "c55b2caac7db540f1672f2a446ea544d1eb68d74",
+    "ref": "refs/heads/diagnostics/gen-compose-inventory-main39536",
+    "parent": "ea321896db8aa59a1f28740da4a64a5b96368d9e",
     "event": "push"
   },
   "sourceArms": {
     "main": {
-      "tree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
+      "tree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
       "paths": [],
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff"
     },
     "product": {
-      "tree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+      "tree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
       "paths": [
         "cmd/luxo/cli_test.go",
         "cmd/luxo/deploy.go",
@@ -103,7 +103,7 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "bundle": "gen-compose-scope-main8181497.patch.gz",
-      "patchSHA256": "2d80f1e17b90f29645f4a22ee3952c7867ad1c2d50c65c60109822831ade3231"
+      "patchSHA256": "0ec2604853866ab4860da93cfc9bebd893390eaa661529e295e8a3666c1c1293"
     }
   },
   "comparisonScopes": {
@@ -111,7 +111,7 @@
       "baseRole": "Main",
       "baseArm": "main",
       "candidateArm": "product",
-      "baseTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
+      "baseTree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
       "suites": [
         "gen",
         "compose"
@@ -122,7 +122,7 @@
       "baseRole": "Main",
       "baseArm": "main",
       "candidateArm": "product",
-      "baseTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
+      "baseTree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
       "suites": [
         "gen",
         "compose"
@@ -177,7 +177,7 @@
     "zero": "New separate valid type-only schema, zero model/API modules; Gen first/replace and Compose first/repeat. Both-arm functional checks retain output identities/bytes and reject leaked transaction names."
   },
   "sourceQualification": {
-    "scope": "Same-run original native Linux lists, original mapped identity/retention denominators, new notification and observed-sync native physical coverage before unchanged full release Gen/Compose protocols.",
+    "scope": "Same-run original native lists plus the three inventory lifetime/allocation regressions, all retained physical denominators and exact current main/product ELF before unchanged full Gen/Compose comparisons.",
     "priorApprovalApplied": false,
     "wholeReleaseAccepted": false,
     "performanceMeasured": false
@@ -396,22 +396,27 @@
       "TestGenerationRootOpeningErrorBoundaries/close_without_root",
       "TestGenerationRootOpeningErrorBoundaries/close_with_root",
       "TestGenerationRootOpeningErrorBoundaries/validate_root",
-      "TestGenerationNoticesPreserveDisplayBytes"
+      "TestGenerationNoticesPreserveDisplayBytes",
+      "TestLinuxGenerationInventoryAvoidsTemporaryLongNameCopies",
+      "TestLinuxGenerationInventoryNamesSurviveInputReuse",
+      "TestLinuxGenerationInventoryCopiesOnlyObservedNames"
     ]
   },
   "sourceEpoch": {
-    "mainBase": "cb4a1609107fbd3b5b5ee2f8aa5586db03930324",
-    "mainTree": "7695e17ef79ff7cce4e3c31775539cee2fea2076",
-    "defaultCandidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "mainBase": "39536ef4d36b588ca732b3ed7936351147c642ba",
+    "mainTree": "73d5e3c1b8a5b090210b589dafcf3af06c826580",
+    "defaultCandidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "originalSaveFixtureSHA256": "fe37e3244788688c77fa602471df439045ac5bca5129af78f55d6909085d42d2",
-    "previousProductTree": "4ab69649f531d0f96105f75dc76db70cd49797cb",
-    "previousSameSourceNativeRun": 46768677589,
+    "previousProductTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
     "previousDualFormalRun": 46757199715,
     "wholeReleaseUnqualified": true,
-    "previousNativePhysicalProjectIdentityPassed": true
+    "previousNativePhysicalProjectIdentityPassed": true,
+    "previousFormalRun": 46780419876,
+    "previousNativeRun": 46780419876,
+    "previousEvidenceIsHistoricalOnly": true
   },
   "nativeInventoryCoverage": {
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "go": {
       "GOVERSION": "go1.27.4",
       "GOHOSTOS": "linux",
@@ -494,10 +499,13 @@
       "TestDeployComposeRejectsDifferentPlanningDirectory",
       "TestGenerationRootIdentityPropagatesRootErrors",
       "TestGenerationRootOpeningErrorBoundaries",
-      "TestGenerationNoticesPreserveDisplayBytes"
+      "TestGenerationNoticesPreserveDisplayBytes",
+      "TestLinuxGenerationInventoryAvoidsTemporaryLongNameCopies",
+      "TestLinuxGenerationInventoryNamesSurviveInputReuse",
+      "TestLinuxGenerationInventoryCopiesOnlyObservedNames"
     ],
     "sourceBlobs": {
-      "gen_inventory_linux.go": "0ea58419c5ec667d75d27b754d880247c9a3b32a",
+      "gen_inventory_linux.go": "18995423cfeab8dcb955e5a5b86339f315344199",
       "gen_record_observation_linux.go": "ab807def6a95875837cdbe1aa52fd1d9c9e70cda",
       "gen_transaction.go": "e54b4c44754d9684e5e33f8289135c0e58bd8e6f",
       "deploy.go": "02e9b4ba4843016d53f85a5c5341a5c3fb73b1b2",
@@ -510,7 +518,8 @@
       "gen_record_observation_linux_test.go": "4bd1b0bfd9226722e13dc6bac9b7b0ccbfa40875",
       "deploy_test.go": "2701f22ca514b18a169f251da4175a4df4fccc95",
       "gen_project_fstat_fault_linux_test.go": "4c01ad4913093c821fce07450e66c513b435cf7e",
-      "gen_root_open_fault_linux_test.go": "e29a6d198a7b708a4c93ad7cccd47890c0db5bb8"
+      "gen_root_open_fault_linux_test.go": "e29a6d198a7b708a4c93ad7cccd47890c0db5bb8",
+      "gen_inventory_linux_test.go": "9453094952eb8785901a804ece979da1ce58b83a"
     },
     "fullFiles": {
       "gen_inventory_linux.go": 61,
@@ -531,13 +540,13 @@
   },
   "nativeFunctionalMode": {
     "sameRunJob": "linux-functional",
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "mustBeUnprivileged": true,
     "rejectFailuresAndSkips": true
   },
   "sameRunBaselineBinary": true,
   "nativeComposeFaultCoverage": {
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "file": "deploy.go",
     "requiredSpans": [
       "205.3,206.1",
@@ -551,7 +560,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeGenRetentionCoverage": {
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "file": "gen_publish.go",
     "physicalSpans": [
       "347.2,347.20",
@@ -607,7 +616,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeComposeRetentionCoverage": {
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "file": "deploy.go",
     "physicalSpans": [
       "152.2,153.16",
@@ -670,7 +679,7 @@
     "separateInstrumentedBinary": true
   },
   "nativeProjectIdentityCoverage": {
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "runnerSHA256": "beb99325f66149c2b8657e09e7caab6a11d460ff836fffe0db7691866466be4c",
     "sections": {
       "rootOpening": {
@@ -775,7 +784,7 @@
       "TestGenerationNoticesPreserveDisplayBytes"
     ],
     "nativeUnobservedUntilRun": [
-      "Re-run all existing project identity scopes at mapped coordinates plus short/long notification branches on this exact native candidate."
+      "All old root/notice/caller/observed-sync physical checks must pass again on the exact new main/product source; older raw supplies only coordinate mapping."
     ],
     "mustBeCompleteBeforeFormalTiming": true
   },
@@ -789,10 +798,11 @@
     "shiftedComposeFaultSpans": [
       "202.3,203.1",
       "302.3,303.1"
-    ]
+    ],
+    "historicalOnly": true
   },
   "nativeObservedSyncCoverage": {
-    "candidateTree": "a15f711c3aa1e7cc27d44459ceffba90d9e93fb4",
+    "candidateTree": "6df4466a68a362e291162be7cfc6c448922ebc1f",
     "requiredTests": [
       "TestSyncObservedFileChecksCurrentMetadata",
       "TestSyncObservedFileRejectsDifferentIdentity",
@@ -881,5 +891,16 @@
         "scopeLimit": "Linux requires the real wrapped-identity fallback error. The stock matching-result return serves non-Linux native paths and is not falsely required as Linux production coverage."
       }
     }
+  },
+  "inventoryOptimizationWitness": {
+    "sourceTree": "a9f99803e9042c724339d788e44599ff3be8b9f5",
+    "targetFilesBlobIdentical": true,
+    "receiptSHA256": "a4e910622881cba59bee31a551a3aeadb8c9860380c038c4779905ccebed9887",
+    "nativePlatform": "Linux arm64",
+    "redAllocations": 105,
+    "candidateAllocations": 1,
+    "scope": "104 long names in the real inventory entry; not whole Gen/Compose or a native amd64 qualification",
+    "nativeQualificationTransferred": false,
+    "noPerformanceBudgetTransfer": true
   }
 }
