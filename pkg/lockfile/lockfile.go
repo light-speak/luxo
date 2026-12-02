@@ -145,17 +145,26 @@ func Load(path string) (*LockFile, error) {
 
 // Save stages the formatted JSON beside its destination before replacing it.
 func (lf *LockFile) Save(path string) error {
-	if err := lf.Validate(); err != nil {
-		return err
-	}
-	lf.sortReserved()
-	data, err := json.MarshalIndent(lf, "", "  ")
+	data, err := lf.Encode()
 	if err != nil {
-		// Unreachable for the validated fixed lock types; retain encoder error propagation.
 		return err
 	}
-	data = append(data, '\n')
 	return filepublish.Replace(path, data, 0644)
+}
+
+// Encode validates the lock and returns the formatted JSON used by Save.
+// It sorts reserved IDs in place before encoding.
+func (lf *LockFile) Encode() ([]byte, error) {
+	var data []byte
+	err := lf.Validate()
+	if err == nil {
+		lf.sortReserved()
+		data, err = json.MarshalIndent(lf, "", "  ")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // Update synchronizes the lock with an analyzed AST, preserving removed IDs.

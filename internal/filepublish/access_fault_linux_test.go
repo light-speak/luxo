@@ -23,6 +23,7 @@ import (
 const linuxACLFaultMode = "LUXO_TEST_ACL_FAULT_MODE"
 const linuxACLFaultParent = "LUXO_TEST_ACL_FAULT_PARENT"
 const linuxACLFaultIdentity = "LUXO_TEST_ACL_FAULT_IDENTITY"
+const linuxACLFaultSource = "LUXO_TEST_ACL_FAULT_SOURCE"
 
 // Keep child-only descriptors open until process exit so the filtered fd
 // cannot be reused for any other file during coverage teardown.
@@ -32,6 +33,92 @@ const linuxACLPublicationParent = "LUXO_TEST_ACL_PUBLICATION_PARENT"
 
 func TestLinuxReplaceOnUnsupportedACL(t *testing.T) {
 	runLinuxACLPublicationChild(t, verifyLinuxReplaceOnUnsupportedACL)
+}
+
+func TestLinuxSyncObservedFilePropagatesDescriptorErrors(t *testing.T) {
+	runLinuxACLPublicationChild(t, func(t *testing.T) {
+		// Exercise each fault on a separate locked thread. Each filter is
+		// restricted to the private file descriptor opened by this call.
+		for _, check := range []struct {
+			operation string
+			trap      uint32
+		}{
+			{"stat", uint32(unix.SYS_FSTAT)},
+			{"sync", uint32(unix.SYS_FSYNC)},
+			{"close", uint32(unix.SYS_CLOSE)},
+		} {
+			t.Run(check.operation, func(t *testing.T) {
+				root, err := os.OpenRoot(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				if err := root.WriteFile("original", []byte("fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				expected, err := root.Lstat("original")
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtime.LockOSThread()
+				fd, path := probeLinuxWriteCloseDescriptor(t, root, expected)
+				installLinuxACLFault(t, fd, check.trap, unix.EIO, false)
+				err = SyncObservedFile(root, "original", expected, errors.New("metadata changed"))
+				var pathErr *os.PathError
+				if !errors.Is(err, unix.EIO) || !errors.As(err, &pathErr) || pathErr.Op != check.operation || pathErr.Path != path {
+					t.Fatalf("observed sync returned %v; want %s EIO for %s", err, check.operation, path)
+				}
+			})
+		}
+	})
+}
+
+func TestLinuxVerifiedReadOnlyPreservesStatAndCloseErrors(t *testing.T) {
+	runLinuxACLPublicationChild(t, func(t *testing.T) {
+		for _, name := range []string{"stat", "stat and close"} {
+			t.Run(name, func(t *testing.T) {
+				testLinuxVerifiedReadOnlyStatFailure(t, name == "stat and close")
+			})
+		}
+	})
+}
+
+func testLinuxVerifiedReadOnlyStatFailure(t *testing.T, closeFault bool) {
+	t.Helper()
+	root := linuxSaveTestRoot(t)
+	expected, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	probe, _, err := OpenExistingReadOnly(root, "lock", expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, path := int(probe.Fd()), probe.Name()
+	if err := probe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	installLinuxACLFault(t, fd, uint32(unix.SYS_FSTAT), unix.EIO, false)
+	if closeFault {
+		installLinuxACLFault(t, fd, uint32(unix.SYS_CLOSE), unix.EBUSY, false)
+	}
+	file, err := OpenVerifiedExistingReadOnly(root, "lock", expected)
+	if file != nil {
+		_ = file.Close()
+	}
+	var first *os.PathError
+	if file != nil || !errors.Is(err, unix.EIO) || !errors.As(err, &first) || first.Op != "stat" || first.Path != path {
+		t.Fatalf("verified read-only = %v, %v; want stat EIO for %s", file, err, path)
+	}
+	if closeFault && !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("read identity error lost the close failure: %v", err)
+	}
+	if !closeFault {
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
+			t.Fatalf("failed identity check left fd %d open: %v", fd, err)
+		}
+	}
 }
 
 func runLinuxACLPublicationChild(t *testing.T, verify func(*testing.T)) {
@@ -86,6 +173,48 @@ func verifyLinuxReplaceOnUnsupportedACL(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("left staged files: %v, %v", entries, err)
+	}
+	verifyLinuxObservedStagesWithoutACL(t, dir)
+}
+
+func verifyLinuxObservedStagesWithoutACL(t *testing.T, dir string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	observed, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("candidate")
+	synced, err := StageObservedReplacement(root, ".", "lock", data, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, output, err := WriteObservedReplacementStage(root, ".", "lock", data, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(output.Sync(), output.Close()); err != nil {
+		t.Fatal(err)
+	}
+	original := linuxTestStat(t, filepath.Join(dir, "lock"))
+	for _, path := range []string{synced, written} {
+		info := linuxTestStat(t, filepath.Join(dir, path))
+		if info.Mode != original.Mode || info.Uid != original.Uid || info.Gid != original.Gid {
+			t.Fatalf("stage %q inherited incorrect metadata", path)
+		}
+		if content, err := root.ReadFile(path); err != nil || !bytes.Equal(content, data) {
+			t.Fatalf("stage %q = %q, %v", path, content, err)
+		}
+		if err := root.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if content, err := root.ReadFile("lock"); err != nil || string(content) != "updated" {
+		t.Fatalf("staging changed the visible lock: %q, %v", content, err)
 	}
 }
 
@@ -148,7 +277,7 @@ func TestLinuxACLReadFaults(t *testing.T) {
 		runLinuxACLFaultChild(t, mode)
 		return
 	}
-	for _, mode := range []string{"retry-budget", "fetch-error", "unsupported-fetch", "verification-read", "save-stat", "save-acl"} {
+	for _, mode := range []string{"retry-budget", "fetch-error", "unsupported-fetch", "verification-read", "save-stat", "save-acl", "write-source-close"} {
 		t.Run(mode, func(t *testing.T) { runLinuxACLFaultProcess(t, mode) })
 	}
 }
@@ -180,7 +309,8 @@ func runLinuxACLFaultProcess(t *testing.T, mode string) {
 	child.ExtraFiles = []*os.File{file}
 	identity := strconv.FormatUint(uint64(wantInfo.Dev), 10) + ":" + strconv.FormatUint(wantInfo.Ino, 10)
 	child.Env = append(os.Environ(), linuxACLFaultMode+"="+mode,
-		linuxACLFaultParent+"="+strconv.Itoa(os.Getpid()), linuxACLFaultIdentity+"="+identity)
+		linuxACLFaultParent+"="+strconv.Itoa(os.Getpid()), linuxACLFaultIdentity+"="+identity,
+		linuxACLFaultSource+"="+path)
 	output, err := child.CombinedOutput()
 	if err != nil || !bytes.Contains(output, []byte("verified ACL syscall fault "+mode)) {
 		t.Fatalf("isolated ACL fault %s: %v\n%s", mode, err, output)
@@ -220,6 +350,11 @@ func runLinuxACLFaultChild(t *testing.T, mode string) {
 	// Do not unlock: this thread and its filter must never return to other work.
 	runtime.LockOSThread()
 	target, witness, before := linuxACLFaultDescriptors(t)
+	if mode == "write-source-close" {
+		checkLinuxWriteSourceCloseFault(t, target, before)
+		t.Logf("verified ACL syscall fault %s", mode)
+		return
+	}
 	installLinuxACLFault(t, int(target.Fd()), number, fault, fetchOnly)
 	if mode == "save-stat" || mode == "save-acl" {
 		checkLinuxSaveAccessFault(t, mode, target, witness, fault)
@@ -272,10 +407,107 @@ func linuxACLFaultParameters(t *testing.T, mode string) (unix.Errno, bool, uint3
 	case "save-stat":
 		fetchOnly = false
 		number = uint32(unix.SYS_FSTAT)
+	case "write-source-close":
+		fetchOnly = false
 	default:
 		t.Fatal("unknown ACL fault case")
 	}
 	return fault, fetchOnly, number
+}
+
+func checkLinuxWriteSourceCloseFault(t *testing.T, target *os.File, before linuxAccess) {
+	t.Helper()
+	source := os.Getenv(linuxACLFaultSource)
+	root, err := os.OpenRoot(filepath.Dir(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	expected, err := root.Lstat("original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	witness, err := target.Stat()
+	if err != nil || !os.SameFile(witness, expected) {
+		t.Fatalf("source name does not match inherited private file: %v", err)
+	}
+	prepareLinuxWriteCloseFixture(t, root, expected)
+	fd, closePath := probeLinuxWriteCloseDescriptor(t, root, expected)
+	// No concurrent I/O is started. Keep the rejected-close descriptor open
+	// until child exit, so coverage teardown cannot reuse the filtered fd.
+	installLinuxACLFault(t, fd, uint32(unix.SYS_CLOSE), unix.EIO, false)
+	path, stage, err := WriteObservedReplacementStage(root, "private", "original", []byte("new"), expected)
+	if stage != nil {
+		_ = stage.Close()
+	}
+	var pathError *os.PathError
+	if path != "" || stage != nil || !errors.Is(err, unix.EIO) || !errors.As(err, &pathError) ||
+		pathError.Op != "close" || pathError.Path != closePath {
+		t.Fatalf("source close failure = %q, %v, %v; want empty stage and close EIO", path, stage, err)
+	}
+	assertLinuxWriteCloseCleanup(t, root, expected, fd, before)
+}
+
+func prepareLinuxWriteCloseFixture(t *testing.T, root *os.Root, expected os.FileInfo) {
+	t.Helper()
+	if err := root.Mkdir("private", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("private/retained", []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Warm the identical public path before reserving the next source fd.
+	path, stage, err := WriteObservedReplacementStage(root, "private", "original", []byte("warm"), expected)
+	if err != nil || stage == nil {
+		t.Fatalf("unfiltered stage preparation = %q, %v, %v", path, stage, err)
+	}
+	if err := errors.Join(stage.Close(), root.Remove(path)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func probeLinuxWriteCloseDescriptor(t *testing.T, root *os.Root, expected os.FileInfo) (int, string) {
+	t.Helper()
+	file, _, err := openForSave(root, "original", expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, path := int(file.Fd()), file.Name()
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
+		t.Fatalf("source fd %d was not released before filtering: %v", fd, err)
+	}
+	return fd, path
+}
+
+func assertLinuxWriteCloseCleanup(t *testing.T, root *os.Root, expected os.FileInfo, fd int, before linuxAccess) {
+	t.Helper()
+	var pinned unix.Stat_t
+	want := expected.Sys().(*syscall.Stat_t)
+	if err := unix.Fstat(fd, &pinned); err != nil || pinned.Dev != uint64(want.Dev) || pinned.Ino != want.Ino {
+		t.Fatalf("rejected close did not retain the exact source fd: %+v, %v", pinned, err)
+	}
+	access, err := readLinuxAccess(fd)
+	if err != nil || access.mode != before.mode || access.uid != before.uid || access.gid != before.gid ||
+		!bytes.Equal(access.acl, before.acl) {
+		t.Fatalf("source close failure changed access metadata: %+v, %v", access, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root.Name(), "private"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "retained" {
+		t.Fatalf("source close failure retained a private stage: %v, %v", entries, err)
+	}
+	if data, err := root.ReadFile("private/retained"); err != nil || string(data) != "retained" {
+		t.Fatalf("source close failure changed the retained sibling: %q, %v", data, err)
+	}
+	actual, err := root.Lstat("original")
+	if err != nil || !os.SameFile(actual, expected) {
+		t.Fatalf("source close failure changed the original identity: %v", err)
+	}
+	if data, err := root.ReadFile("original"); err != nil || string(data) != "old" {
+		t.Fatalf("source close failure changed the original contents: %q, %v", data, err)
+	}
 }
 
 func checkLinuxSaveAccessFault(t *testing.T, mode string, target, witness *os.File, fault error) {
@@ -294,6 +526,19 @@ func checkLinuxSaveAccessFault(t *testing.T, mode string, target, witness *os.Fi
 	if !errors.Is(err, fault) || !errors.As(err, &pathError) ||
 		pathError.Op != wantOp || pathError.Path != target.Name() {
 		t.Fatalf("save %s fault returned %v, want %s and %v", mode, err, wantOp, fault)
+	}
+	_, err = stageObservedReplacement(root, ".", "lock", []byte("new"), target, expected)
+	if !errors.Is(err, fault) || !errors.As(err, &pathError) ||
+		pathError.Op != wantOp || pathError.Path != target.Name() {
+		t.Fatalf("observed stage %s fault returned %v, want %s and %v", mode, err, wantOp, fault)
+	}
+	path, stage, err := writeObservedReplacementStage(root, ".", "lock", []byte("new"), target, expected)
+	if stage != nil {
+		_ = stage.Close()
+	}
+	if path != "" || stage != nil || !errors.Is(err, fault) || !errors.As(err, &pathError) ||
+		pathError.Op != wantOp || pathError.Path != target.Name() {
+		t.Fatalf("written stage %s fault returned %q, %v, %v; want original access error", mode, path, stage, err)
 	}
 }
 

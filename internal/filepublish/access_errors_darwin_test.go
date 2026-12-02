@@ -209,6 +209,10 @@ func TestDarwinMetadataRejectsNativeDescriptorErrors(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
+	path, staged, err := writeObservedReplacementStage(root, ".", ".", []byte("new"), file, nil)
+	if path != "" || staged != nil || !errors.Is(err, unix.EBADF) {
+		t.Fatalf("write stage with closed metadata source = %q, %v, %v", path, staged, err)
+	}
 	if err := api.restoreAccess(file, darwinAccess{}); !errors.Is(err, unix.EBADF) {
 		t.Errorf("restore access on closed file = %v", err)
 	}

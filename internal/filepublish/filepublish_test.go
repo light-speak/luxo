@@ -3,12 +3,103 @@ package filepublish
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func TestSyncObservedFileChecksCurrentMetadata(t *testing.T) {
+	changed := errors.New("expected file metadata changed")
+	for _, check := range []struct {
+		name   string
+		mutate func(*os.Root) error
+		want   error
+	}{
+		{name: "unchanged"},
+		{name: "size", mutate: func(root *os.Root) error {
+			return root.WriteFile("observed", []byte("longer"), 0600)
+		}, want: changed},
+		{name: "mtime", mutate: func(root *os.Root) error {
+			stamp := time.Unix(1_000_000, 0)
+			return root.Chtimes("observed", stamp, stamp)
+		}, want: changed},
+		{name: "mode", mutate: func(root *os.Root) error {
+			return root.Chmod("observed", 0640)
+		}, want: changed},
+	} {
+		if runtime.GOOS == "windows" && check.name == "mode" {
+			continue // Windows maps Unix write bits differently and denies a read-only open for writing.
+		}
+		t.Run(check.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := root.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := root.WriteFile("observed", []byte("test"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := root.Lstat("observed")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if check.mutate != nil {
+				if err := check.mutate(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := SyncObservedFile(root, "observed", expected, changed); !errors.Is(err, check.want) {
+				t.Fatalf("sync returned %v, want %v", err, check.want)
+			}
+		})
+	}
+}
+
+func TestSyncObservedFileRejectsDifferentIdentity(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"observed", "replacement"} {
+		if err := root.WriteFile(name, []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expected, err := root.Lstat("observed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := errors.New("expected file metadata changed")
+	for _, check := range []struct {
+		name, target string
+		expected     os.FileInfo
+	}{
+		{name: "different inode", target: "replacement", expected: expected},
+		{name: "wrapped file info", target: "observed", expected: struct{ os.FileInfo }{expected}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			got := SyncObservedFile(root, check.target, check.expected, changed)
+			want := changedTarget(root, check.target)
+			var pathErr *os.PathError
+			if !errors.As(got, &pathErr) || pathErr.Op != "publish" || got.Error() != want.Error() || errors.Is(got, changed) {
+				t.Fatalf("sync returned %v, want identity error %v", got, want)
+			}
+		})
+	}
+	if err := SyncObservedFile(root, "missing", expected, changed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sync missing file returned %v, want file not found", err)
+	}
+}
 
 func TestReplaceLeavesMultiblockContentsInPlace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "luxo.lock")
@@ -101,7 +192,7 @@ func TestFileContentsEqualReportsShortAndFailedReads(t *testing.T) {
 	}
 }
 
-func TestCompareOpenedContentsRejectsAGrownPrefix(t *testing.T) {
+func TestObservedContentsEqualRejectsAGrownPrefix(t *testing.T) {
 	for _, sample := range []struct{ name, original string }{{"empty", ""}, {"prefix", "lock"}} {
 		t.Run(sample.name, func(t *testing.T) {
 			root, err := os.OpenRoot(t.TempDir())
@@ -123,15 +214,42 @@ func TestCompareOpenedContentsRejectsAGrownPrefix(t *testing.T) {
 			if err != nil || !os.SameFile(before, after) {
 				t.Fatalf("fixture must grow the same file: %v", err)
 			}
-			file, err := root.Open("lock")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer file.Close()
-			if _, same, err := compareOpenedContents(root, "lock", file, before, []byte(sample.original)); same || err != nil {
+			if same, err := ObservedContentsEqual(root, "lock", before, []byte(sample.original)); same || err != nil {
 				t.Fatalf("grew the same file but comparison = %v, %v", same, err)
 			}
 		})
+	}
+}
+
+func TestReadObservedContentsEqualPreservesReadPermissionError(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	data := []byte("private")
+	if err := root.WriteFile("ignore", data, 0200); err != nil {
+		t.Fatal(err)
+	}
+	info, err := root.Lstat("ignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same, err := ObservedContentsEqual(root, "ignore", info, data); same || err != nil {
+		t.Errorf("optional comparison = %v, %v", same, err)
+	}
+	if same, err := ReadObservedContentsEqual(root, "ignore", info, data[:0]); same || err != nil {
+		t.Errorf("a size mismatch should not open the file: %v, %v", same, err)
+	}
+	if same, err := ReadObservedContentsEqual(root, "ignore", info, data); same || !errors.Is(err, os.ErrPermission) {
+		t.Errorf("required comparison = %v, %v", same, err)
 	}
 }
 
@@ -238,6 +356,36 @@ func TestStageReportsMissingDirectory(t *testing.T) {
 	}
 }
 
+func TestWritePrivateStageReturnsOwnedFileForSync(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("nested", 0700); err != nil {
+		t.Fatal(err)
+	}
+	path, file, err := WritePrivateStage(root, "nested", []byte("staged"), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := root.Lstat(path)
+	if err != nil || !os.SameFile(info, listed) || filepath.Dir(path) != "nested" {
+		t.Fatalf("stage %q does not identify the owned file: %v", path, err)
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := root.ReadFile(path); err != nil || string(got) != "staged" {
+		t.Fatalf("staged content = %q, %v", got, err)
+	}
+}
+
 func TestStageUsesRequestedDirectory(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
@@ -264,6 +412,56 @@ func TestStageUsesRequestedDirectory(t *testing.T) {
 				t.Fatalf("staged content = %q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestStagePathMatchesJoinedName(t *testing.T) {
+	stop := errors.New("test stage opener")
+	namePattern := regexp.MustCompile(`^\.luxo-stage-[A-Z2-7]{26}$`)
+	for _, dir := range []string{
+		"", ".", "./", "..", "nested", "nested/child", "nested//child/",
+		"nested/../other", "目录", "name\x00", "name\xff", "/", "/absolute",
+		`nested\`, `nested\child`, `C:`, `C:\`, `C:\private`, `C:drive-relative`,
+		`relative:`, `\`, `\\server\share`, `\\?\C:\private`, `\\.\pipe\private`,
+	} {
+		var opened string
+		access := stageAccess{create: func(_ *os.Root, path string) (*os.File, error) {
+			opened = path
+			return nil, stop
+		}}
+		if staged, err := stageWithAccess(nil, dir, nil, access); staged != "" || err != stop {
+			t.Fatalf("stage in %q = %q, %v", dir, staged, err)
+		}
+		const nameLength = len(".luxo-stage-") + 26
+		if len(opened) < nameLength {
+			t.Fatalf("stage in %q opened short path %q", dir, opened)
+		}
+		name := opened[len(opened)-nameLength:]
+		if !namePattern.MatchString(name) || opened != filepath.Join(dir, name) {
+			t.Errorf("stage in %q opened %q, want a joined staging name", dir, opened)
+		}
+	}
+}
+
+func TestStagePathAvoidsIntermediateNameAllocation(t *testing.T) {
+	const dir = ".luxo-generation-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	stop := errors.New("test stage opener")
+	var opened string
+	access := stageAccess{create: func(_ *os.Root, path string) (*os.File, error) {
+		opened = path
+		return nil, stop
+	}}
+	legacy := testing.AllocsPerRun(100, func() {
+		opened = filepath.Join(dir, StagingName())
+	})
+	current := testing.AllocsPerRun(100, func() {
+		staged, err := stageWithAccess(nil, dir, nil, access)
+		if staged != "" || err != stop {
+			t.Fatalf("stage opened %q and returned %q, %v", opened, staged, err)
+		}
+	})
+	if current >= legacy {
+		t.Fatalf("stage path allocations = %g, want fewer than separate name and join (%g)", current, legacy)
 	}
 }
 
@@ -470,5 +668,436 @@ func TestReplaceExistingRejectsChangedDestination(t *testing.T) {
 				t.Fatalf("destination entries = %v, %v, want %d original entries", files, err, wantEntries)
 			}
 		})
+	}
+}
+
+func TestStageObservedReplacementPreservesSourceAndDirectory(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("private", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("source", []byte("old"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := root.Lstat("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := StageObservedReplacement(root, "private", "source", []byte("new"), expected)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		if staged != "" || !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("unsupported staging left %q", staged)
+		}
+	} else {
+		if err != nil || filepath.Dir(staged) != "private" {
+			t.Fatalf("private staging = %q, %v", staged, err)
+		}
+		info, err := root.Lstat(staged)
+		if err != nil || !info.Mode().IsRegular() || os.SameFile(info, expected) || info.Mode().Perm() != expected.Mode().Perm() {
+			t.Fatalf("staged metadata = %v, %v, want a distinct inode with mode %o", info, err, expected.Mode().Perm())
+		}
+		if data, err := root.ReadFile(staged); err != nil || string(data) != "new" {
+			t.Fatalf("staged contents = %q, %v", data, err)
+		}
+	}
+	actual, err := root.Lstat("source")
+	if err != nil || !os.SameFile(actual, expected) || actual.Mode() != expected.Mode() {
+		t.Fatalf("source identity or mode changed: %v, %v", actual, err)
+	}
+	if data, err := root.ReadFile("source"); err != nil || string(data) != "old" {
+		t.Fatalf("source contents = %q, %v", data, err)
+	}
+}
+
+func TestWriteObservedReplacementStageKeepsOriginalAndReturnsOwnedFile(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("access metadata is unsupported")
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("private", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("source", []byte("original"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := root.Lstat("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, pending, err := WriteObservedReplacementStage(root, "private", "source", []byte("replacement"), prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(pending.Sync(), pending.Close()); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := root.Lstat(path)
+	if err != nil || filepath.Dir(path) != "private" || os.SameFile(actual, prior) || actual.Mode() != prior.Mode() {
+		t.Fatalf("staged file = %v, %v; want separate inode with mode %v", actual, err, prior.Mode())
+	}
+	if data, err := root.ReadFile(path); err != nil || string(data) != "replacement" {
+		t.Fatalf("staged bytes = %q, %v", data, err)
+	}
+	if data, err := root.ReadFile("source"); err != nil || string(data) != "original" {
+		t.Fatalf("existing bytes changed to %q, %v", data, err)
+	}
+}
+
+func TestStageObservedReplacementRejectsChangedSourceBeforeStaging(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("source", []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("blocked", []byte("sentinel"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := root.Lstat("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Rename("source", "earlier"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("source", []byte("foreign"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := StageObservedReplacement(root, "blocked/child", "source", []byte("new"), expected)
+	var pathError *os.PathError
+	if staged != "" || !errors.As(err, &pathError) || pathError.Op != "publish" || pathError.Path != filepath.Join(root.Name(), "source") {
+		t.Fatalf("changed source = %q, %v, want source identity error before blocked staging", staged, err)
+	}
+	for name, want := range map[string]string{"earlier": "old", "source": "foreign", "blocked": "sentinel"} {
+		if data, err := root.ReadFile(name); err != nil || string(data) != want {
+			t.Fatalf("file %s = %q, %v, want %q", name, data, err, want)
+		}
+	}
+	if entries, err := os.ReadDir(root.Name()); err != nil || len(entries) != 3 {
+		t.Fatalf("identity error left entries %v, %v", entries, err)
+	}
+}
+
+func TestStageObservedReplacementKeepsOpenErrors(t *testing.T) {
+	for _, state := range []string{"missing", "directory", "closed-root"} {
+		t.Run(state, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if err := root.WriteFile("source", []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if state == "directory" {
+				if err := root.Remove("source"); err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Mkdir("source", 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expected, err := root.Lstat("source")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == "missing" {
+				err = root.Remove("source")
+			} else if state == "closed-root" {
+				err = root.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, _, want := OpenExisting(root, "source", expected)
+			if file != nil {
+				file.Close()
+			}
+			staged, got := StageObservedReplacement(root, "private", "source", nil, expected)
+			var actual, baseline *os.PathError
+			if staged != "" || !errors.As(got, &actual) || !errors.As(want, &baseline) || actual.Op != baseline.Op || actual.Path != baseline.Path || !errors.Is(got, baseline.Err) {
+				t.Fatalf("opening %s = %q, %v, want %v", state, staged, got, want)
+			}
+		})
+	}
+}
+
+func TestWriteObservedReplacementStageKeepsOpenErrors(t *testing.T) {
+	for _, state := range []string{"missing", "directory", "closed-root"} {
+		t.Run(state, func(t *testing.T) {
+			root, expected := writeStageOpenErrorFixture(t, state)
+			file, _, want := OpenExisting(root, "source", expected)
+			if file != nil {
+				file.Close()
+				t.Fatal("original open unexpectedly returned an owned handle")
+			}
+			path, pending, got := WriteObservedReplacementStage(root, "private", "source", []byte("replacement"), expected)
+			if pending != nil {
+				pending.Close()
+				t.Fatal("source open failure returned a staged handle")
+			}
+			var actual, baseline *os.PathError
+			if path != "" || !errors.As(got, &actual) || !errors.As(want, &baseline) ||
+				actual.Op != baseline.Op || actual.Path != baseline.Path || !errors.Is(got, baseline.Err) {
+				t.Fatalf("opening %s = %q, %v; want original path error %v", state, path, got, want)
+			}
+			assertWriteStageOpenFailureRetainsFixture(t, root, expected, state)
+		})
+	}
+}
+
+func writeStageOpenErrorFixture(t *testing.T, state string) (*os.Root, os.FileInfo) {
+	t.Helper()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := root.Mkdir("private", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"source", "private/retained"} {
+		if err := root.WriteFile(name, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state == "directory" {
+		if err := root.Remove("source"); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Mkdir("source", 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expected, err := root.Lstat("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state == "missing" {
+		err = root.Remove("source")
+	} else if state == "closed-root" {
+		err = root.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, expected
+}
+
+func assertWriteStageOpenFailureRetainsFixture(t *testing.T, root *os.Root, expected os.FileInfo, state string) {
+	t.Helper()
+	private := filepath.Join(root.Name(), "private")
+	entries, err := os.ReadDir(private)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "retained" {
+		t.Fatalf("source open failure changed the staging directory: %v, %v", entries, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(private, "retained")); err != nil || string(data) != "old" {
+		t.Fatalf("source open failure changed the retained sibling: %q, %v", data, err)
+	}
+	path := filepath.Join(root.Name(), "source")
+	actual, err := os.Lstat(path)
+	if state == "missing" {
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing source was recreated: %v, %v", actual, err)
+		}
+		return
+	}
+	if err != nil || !os.SameFile(actual, expected) {
+		t.Fatalf("source identity changed after open failure: %v, %v", actual, err)
+	}
+	if state != "directory" {
+		if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+			t.Fatalf("source contents changed after open failure: %q, %v", data, err)
+		}
+	}
+}
+
+func TestWriteObservedReplacementStageKeepsCreateErrors(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("access metadata is unsupported")
+	}
+	for _, dir := range []string{"missing", "private/retained/child"} {
+		t.Run(dir, func(t *testing.T) {
+			root, expected := writeStageOpenErrorFixture(t, "present")
+			probePath := filepath.Join(dir, "probe")
+			var probe *os.File
+			var want error
+			if runtime.GOOS == "windows" {
+				// The Windows stage opens the parent before creating the file with its security descriptor.
+				parent, _ := filepath.Split(probePath)
+				probe, want = root.Open(parent)
+			} else {
+				probe, want = root.OpenFile(probePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			}
+			if probe != nil {
+				_ = probe.Close()
+				t.Fatal("stage create fixture unexpectedly succeeded")
+			}
+			path, stage, got := WriteObservedReplacementStage(root, dir, "source", []byte("new"), expected)
+			if stage != nil {
+				_ = stage.Close()
+			}
+			var actual, baseline *os.PathError
+			if path != "" || stage != nil || !errors.As(got, &actual) || !errors.As(want, &baseline) ||
+				actual.Op != baseline.Op || !errors.Is(got, baseline.Err) {
+				t.Fatalf("stage create failure = %q, %v, %v; want original error %v", path, stage, got, want)
+			}
+			samePath := actual.Path == baseline.Path
+			if runtime.GOOS != "windows" {
+				samePath = filepath.Dir(actual.Path) == filepath.Dir(baseline.Path)
+			}
+			if !samePath {
+				t.Fatalf("stage create failure named %q; want path matching %q", actual.Path, baseline.Path)
+			}
+			assertWriteStageOpenFailureRetainsFixture(t, root, expected, "present")
+		})
+	}
+}
+
+func TestWriteStageWithAccessCleansVerificationAndWriteErrors(t *testing.T) {
+	for _, fault := range []string{"verify", "write"} {
+		t.Run(fault, func(t *testing.T) {
+			root, expected := writeStageOpenErrorFixture(t, "present")
+			want := errors.New("stage verifier rejected metadata")
+			if fault == "write" {
+				want = readOnlyStageWriteError(t, root)
+			}
+			var created *os.File
+			access := stageAccess{create: func(selected *os.Root, path string) (*os.File, error) {
+				var err error
+				created, err = selected.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+				if err != nil || fault != "write" {
+					return created, err
+				}
+				if err := created.Close(); err != nil {
+					return nil, err
+				}
+				created, err = selected.Open(path)
+				return created, err
+			}}
+			if fault == "verify" {
+				access.verify = func(*os.File) error { return want }
+			}
+			path, stage, got := writeStageWithAccess(root, "private", []byte("new"), access)
+			if stage != nil {
+				_ = stage.Close()
+			}
+			if path != "" || stage != nil || !errors.Is(got, want) || created == nil {
+				t.Fatalf("stage %s failure = %q, %v, %v; want %v", fault, path, stage, got, want)
+			}
+			if fault == "write" {
+				var writeError *os.PathError
+				if !errors.As(got, &writeError) || writeError.Op != "write" || writeError.Path != created.Name() {
+					t.Fatalf("stage write failure lost its original operation: %v", got)
+				}
+			}
+			if err := created.Close(); !errors.Is(err, os.ErrClosed) {
+				t.Fatalf("failed stage handle remained open: %v", err)
+			}
+			assertWriteStageOpenFailureRetainsFixture(t, root, expected, "present")
+		})
+	}
+}
+
+func readOnlyStageWriteError(t *testing.T, root *os.Root) error {
+	t.Helper()
+	file, err := root.Open("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.Write([]byte("new"))
+	if closeErr := file.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	var pathError *os.PathError
+	if !errors.As(err, &pathError) || pathError.Op != "write" {
+		t.Fatalf("read-only write fixture returned %v", err)
+	}
+	return pathError.Err
+}
+
+func TestOpenExistingReadOnlyKeepsOpenErrors(t *testing.T) {
+	for _, state := range []string{"missing", "closed-root"} {
+		t.Run(state, func(t *testing.T) {
+			root, expected := writeStageOpenErrorFixture(t, state)
+			probe, want := root.OpenFile("source", openExistingReadOnlyFlags, 0)
+			if probe != nil {
+				_ = probe.Close()
+				t.Fatal("read-only open fixture unexpectedly succeeded")
+			}
+			file, observed, got := OpenExistingReadOnly(root, "source", expected)
+			if file != nil {
+				_ = file.Close()
+			}
+			var actual, baseline *os.PathError
+			if file != nil || observed != nil || !errors.As(got, &actual) || !errors.As(want, &baseline) ||
+				actual.Op != baseline.Op || actual.Path != baseline.Path || !errors.Is(got, baseline.Err) {
+				t.Fatalf("read-only %s open = %v, %v, %v; want original error %v", state, file, observed, got, want)
+			}
+			file, got = OpenVerifiedExistingReadOnly(root, "source", expected)
+			if file != nil {
+				_ = file.Close()
+			}
+			if file != nil || !errors.As(got, &actual) || actual.Op != baseline.Op ||
+				actual.Path != baseline.Path || !errors.Is(got, baseline.Err) {
+				t.Fatalf("verified read-only %s open = %v, %v; want original error %v", state, file, got, want)
+			}
+			assertWriteStageOpenFailureRetainsFixture(t, root, expected, state)
+		})
+	}
+}
+
+func TestOpenVerifiedExistingReadOnlyMatchesIdentity(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"source", "another"} {
+		if err := root.WriteFile(name, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expected, err := root.Lstat("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("source", []byte("new contents on the same inode"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := OpenVerifiedExistingReadOnly(root, "source", expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, readErr := io.ReadAll(file)
+	if err := errors.Join(readErr, file.Close()); err != nil || string(data) != "new contents on the same inode" {
+		t.Fatalf("reading the same inode = %q, %v", data, err)
+	}
+	for _, test := range []struct {
+		name     string
+		expected os.FileInfo
+	}{
+		{"another", expected},
+		{"source", struct{ os.FileInfo }{expected}},
+	} {
+		file, err := OpenVerifiedExistingReadOnly(root, test.name, test.expected)
+		if file != nil {
+			_ = file.Close()
+		}
+		var changed *os.PathError
+		if file != nil || !errors.As(err, &changed) || changed.Op != "publish" ||
+			changed.Path != filepath.Join(root.Name(), test.name) {
+			t.Fatalf("read %q bypassed the stock identity check: %v, %v", test.name, file, err)
+		}
 	}
 }

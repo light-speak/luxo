@@ -268,6 +268,23 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 }
 
+func TestEncodeUsesStableLockFormat(t *testing.T) {
+	lf := New()
+	lf.ReservedAPI = []int{9, 4}
+	data, err := lf.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"version\": 2,\n  \"models\": {},\n  \"apis\": {},\n  \"reserved_api_ids\": [\n    4,\n    9\n  ]\n}\n"
+	if string(data) != want {
+		t.Fatalf("encoded lock = %q, want %q", data, want)
+	}
+	lf.ReservedAPI = []int{4, 4}
+	if data, err := lf.Encode(); err == nil || data != nil {
+		t.Fatalf("invalid lock encoded as %q with error %v", data, err)
+	}
+}
+
 func TestUpdateNewModel(t *testing.T) {
 	lf := New()
 	f := files(

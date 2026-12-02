@@ -10,6 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func comparisonReadUnavailable(err error) bool {
+	// An existing handle can deny reads while permitting writes and replacement.
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
 func linkTarget(path, link string) string {
 	if filepath.IsAbs(link) || filepath.VolumeName(link) != "" {
 		return link

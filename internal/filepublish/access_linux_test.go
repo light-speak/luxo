@@ -16,6 +16,107 @@ import (
 
 const testACLAttribute = "system.posix_acl_access"
 
+func TestLinuxSyncObservedFilePreservesWriteAuthorization(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("access checks require an unprivileged process")
+	}
+	root := linuxSaveTestRoot(t)
+	if err := root.Chmod("lock", 0200); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := errors.New("metadata changed")
+	if err := SyncObservedFile(root, "lock", expected, changed); err != nil {
+		t.Fatalf("sync write-only file: %v", err)
+	}
+	if err := root.Chmod("lock", 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncObservedFile(root, "lock", expected, changed); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("sync read-only file returned %v, want permission denied", err)
+	}
+}
+
+func TestLinuxVerifiedReadOnlyRequiresReadAuthorization(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("access checks require an unprivileged process")
+	}
+	root := linuxSaveTestRoot(t)
+	if err := root.Chmod("lock", 0200); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := OpenVerifiedExistingReadOnly(root, "lock", expected)
+	if file != nil {
+		_ = file.Close()
+	}
+	if file != nil || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("verified read-only open = %v, %v; want permission denied", file, err)
+	}
+}
+
+func TestLinuxVerifiedReadOnlyAvoidsFileInfoAllocation(t *testing.T) {
+	root := linuxSaveTestRoot(t)
+	expected, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stock := testing.AllocsPerRun(40, func() {
+		file, _, err := OpenExistingReadOnly(root, "lock", expected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	verified := testing.AllocsPerRun(40, func() {
+		file, err := OpenVerifiedExistingReadOnly(root, "lock", expected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if verified >= stock {
+		t.Fatalf("verified read-only allocated %g objects, stock allocated %g", verified, stock)
+	}
+}
+
+func TestLinuxSyncTargetMetadataDoesNotAllocateFileInfo(t *testing.T) {
+	root := linuxSaveTestRoot(t)
+	expected, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := openExistingFile(root, "lock", expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if n := testing.AllocsPerRun(100, func() {
+		same, err := syncTargetMetadataMatches(root, "lock", file, expected)
+		if !same || err != nil {
+			t.Fatalf("expected the current file metadata: %t, %v", same, err)
+		}
+	}); n != 0 {
+		t.Fatalf("current metadata check made %g allocations", n)
+	}
+	if err := file.Chmod(expected.Mode() | os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := syncTargetMetadataMatches(root, "lock", file, expected); same || err != nil {
+		t.Fatalf("sticky bit change returned %t, %v", same, err)
+	}
+}
+
 func TestLinuxReadAbsentACLHasNoNameAllocation(t *testing.T) {
 	root := linuxSaveTestRoot(t)
 	file, err := root.Open("lock")
@@ -643,4 +744,39 @@ func linuxTestStat(t *testing.T, path string) unix.Stat_t {
 		t.Fatal(err)
 	}
 	return stat
+}
+
+func TestStageObservedReplacementUsesFreshLinuxAccess(t *testing.T) {
+	root := linuxSaveTestRoot(t)
+	if err := root.Mkdir("private", 0700); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := root.Lstat("lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root.Name(), "lock")
+	setLinuxTestACL(t, path, testACLAttribute)
+	wantInfo, wantACL := linuxTestStat(t, path), getLinuxTestACL(t, path)
+	if len(wantACL) == 0 || wantInfo.Mode&0777 == uint32(expected.Mode().Perm()) {
+		t.Fatal("fixture must change source access after the original observation")
+	}
+	staged, err := StageObservedReplacement(root, "private", "lock", []byte("new"), expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedPath := filepath.Join(root.Name(), staged)
+	gotInfo := linuxTestStat(t, stagedPath)
+	if filepath.Dir(staged) != "private" || gotInfo.Mode != wantInfo.Mode || gotInfo.Uid != wantInfo.Uid || gotInfo.Gid != wantInfo.Gid || gotInfo.Ino == wantInfo.Ino {
+		t.Fatalf("staged metadata = %+v, want a private distinct inode with %+v", gotInfo, wantInfo)
+	}
+	if gotACL := getLinuxTestACL(t, stagedPath); !bytes.Equal(gotACL, wantACL) {
+		t.Fatalf("staged ACL = %x, want %x", gotACL, wantACL)
+	}
+	if data, err := root.ReadFile("lock"); err != nil || string(data) != "old" {
+		t.Fatalf("source contents = %q, %v", data, err)
+	}
+	if gotInfo := linuxTestStat(t, path); gotInfo.Dev != wantInfo.Dev || gotInfo.Ino != wantInfo.Ino || gotInfo.Mode != wantInfo.Mode || gotInfo.Uid != wantInfo.Uid || gotInfo.Gid != wantInfo.Gid || !bytes.Equal(getLinuxTestACL(t, path), wantACL) {
+		t.Fatal("staging changed the source inode or access")
+	}
 }
