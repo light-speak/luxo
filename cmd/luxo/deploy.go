@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/filepublish"
 	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/spf13/cobra"
 )
@@ -83,8 +85,9 @@ func runDeployCompose() error {
 		return err
 	}
 	if deploy == nil {
-		fmt.Println("No modules found / 未找到模块")
-		return nil
+		return reportNoDeployModules(func(root *os.Root) (string, error) {
+			return findGeneratedDeploymentFile(root, "Dockerfile", "docker-compose.yml")
+		})
 	}
 
 	green := "\033[32m"
@@ -140,8 +143,10 @@ func runDeployHelm(ctx context.Context) error {
 		return err
 	}
 	if helm == nil {
-		fmt.Println("No modules found / 未找到模块")
-		return nil
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return reportNoDeployModules(findGeneratedHelmArtifact)
 	}
 
 	green := "\033[32m"
@@ -161,4 +166,54 @@ func runDeployHelm(ctx context.Context) error {
 	fmt.Printf("\n%s✓ Helm chart generated%s\n", green, reset)
 	fmt.Printf("  Run: helm install %s deploy/helm/\n\n", projectName)
 	return nil
+}
+
+func reportNoDeployModules(find func(*os.Root) (string, error)) error {
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	path, findErr := find(root)
+	if err := rejectStaleDeploymentArtifact(path, errors.Join(findErr, root.Close())); err != nil {
+		return err
+	}
+	fmt.Println("No modules found / 未找到模块")
+	return nil
+}
+
+func rejectStaleDeploymentArtifact(path string, err error) error {
+	if err != nil {
+		return fmt.Errorf("inspect existing deployment artifacts: %w", err)
+	}
+	if path != "" {
+		return fmt.Errorf("no runtime modules found. Existing Luxo deployment artifact %q is stale. Review or retire the previous deployment before applying it", filepath.ToSlash(path))
+	}
+	return nil
+}
+
+func findGeneratedDeploymentFile(root *os.Root, names ...string) (string, error) {
+	for _, name := range names {
+		info, err := root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if owned, err := observeDeploymentFile(root, name, info); err != nil || owned {
+			return name, err
+		}
+	}
+	return "", nil
+}
+
+func observeDeploymentFile(root *os.Root, name string, info os.FileInfo) (bool, error) {
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("deployment artifact must be a regular file: %s", filepath.Join(root.Name(), name))
+	}
+	file, _, err := filepublish.OpenExistingReadOnly(root, name, info)
+	if err != nil {
+		return false, err
+	}
+	return readDeploymentMarker(file)
 }
