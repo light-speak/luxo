@@ -38,6 +38,31 @@ func TestComposeInheritsJWTEnvironmentForApplicationServices(t *testing.T) {
 	}
 }
 
+func TestComposePreservesDatabasePrefix(t *testing.T) {
+	for _, project := range []string{"001", "1e3", "null", "true", "my-app"} {
+		t.Run(project, func(t *testing.T) {
+			files, err := GenerateDeployFilesChecked(makeHelmResult("user", "post"), project, EntryBackends{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var compose struct {
+				Services map[string]struct {
+					Environment map[string]any `yaml:"environment"`
+				} `yaml:"services"`
+			}
+			if err := yaml.Unmarshal(files.DockerCompose, &compose); err != nil {
+				t.Fatal(err)
+			}
+			for _, service := range []string{"user", "post"} {
+				value := compose.Services[service].Environment["DATABASE_PREFIX"]
+				if value != project {
+					t.Errorf("%s DATABASE_PREFIX = %v (%T), want string %q", service, value, value, project)
+				}
+			}
+		})
+	}
+}
+
 func TestGeneratedToolchainMatchesCoreModule(t *testing.T) {
 	data, err := os.ReadFile("../../go.mod")
 	if err != nil {
@@ -152,7 +177,8 @@ func TestComposeAndDockerModuleNameCollisions(t *testing.T) {
 
 func TestGenerateDeployFilesLargeProject(t *testing.T) {
 	modules := largeDeployModuleNames()
-	files, err := GenerateDeployFilesChecked(makeHelmResult(modules...), "large", EntryBackends{Queue: "nats"})
+	const project = "001"
+	files, err := GenerateDeployFilesChecked(makeHelmResult(modules...), project, EntryBackends{Queue: "nats"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +225,9 @@ func TestGenerateDeployFilesLargeProject(t *testing.T) {
 		case "builder":
 			stage = "module-builder"
 		}
+		if prefix := compose.Services[service].Environment["DATABASE_PREFIX"]; prefix != project {
+			t.Errorf("service %s database prefix = %q, want %q", service, prefix, project)
+		}
 		if target := compose.Services[service].Build.Target; target != stage+"-run" {
 			t.Errorf("service %s target = %q, want %s-run", service, target, stage)
 		}
@@ -206,7 +235,7 @@ func TestGenerateDeployFilesLargeProject(t *testing.T) {
 			t.Errorf("gateway dependency %s = %q, want service_started", service, depended)
 		}
 		if !strings.Contains(docker, "FROM builder AS "+stage+"\nRUN CGO_ENABLED=0 go build -o /service ./"+entry+"/\n") ||
-			!strings.Contains(docker, "FROM alpine:3.20 AS "+stage+"-run\nWORKDIR /app\nCOPY --from="+stage+" /service /usr/local/bin/service\n") {
+			!strings.Contains(docker, "FROM alpine:3.24 AS "+stage+"-run\nWORKDIR /app\nCOPY --from="+stage+" /service /usr/local/bin/service\n") {
 			t.Errorf("Dockerfile omitted the exact build or runtime stage for %s", module)
 		}
 	}
@@ -286,8 +315,8 @@ func TestGenerateDeployFiles_Basic(t *testing.T) {
 		"FROM builder AS user",
 		"FROM builder AS post",
 		"FROM builder AS gateway",
-		"FROM alpine:3.20 AS user-run",
-		"FROM alpine:3.20 AS post-run",
+		"FROM alpine:3.24 AS user-run",
+		"FROM alpine:3.24 AS post-run",
 		"CGO_ENABLED=0 go build",
 		"./lucis/user/",
 		"./lucis/post/",
@@ -314,7 +343,7 @@ func TestGenerateDeployFiles_Basic(t *testing.T) {
 		"DATABASE_DRIVER: pg",
 		"POSTGRES_USER: ${DATABASE_USER:-postgres}",
 		"POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-postgres}",
-		"DATABASE_PREFIX: myapp",
+		`DATABASE_PREFIX: "myapp"`,
 		"APP_PORT:",
 		"LUXO_PORT:",
 		"GATEWAY_PORT",
@@ -565,7 +594,7 @@ func TestGenerateDockerfile_MultiModuleBuildStages(t *testing.T) {
 		if !strings.Contains(df, "FROM builder AS "+m.name) {
 			t.Errorf("missing build stage for %s", m.name)
 		}
-		if !strings.Contains(df, "FROM alpine:3.20 AS "+m.name+"-run") {
+		if !strings.Contains(df, "FROM alpine:3.24 AS "+m.name+"-run") {
 			t.Errorf("missing runtime stage for %s", m.name)
 		}
 	}
@@ -574,7 +603,7 @@ func TestGenerateDockerfile_MultiModuleBuildStages(t *testing.T) {
 	if !strings.Contains(df, "FROM builder AS gateway") {
 		t.Error("missing gateway build stage")
 	}
-	if !strings.Contains(df, "FROM alpine:3.20 AS gateway-run") {
+	if !strings.Contains(df, "FROM alpine:3.24 AS gateway-run") {
 		t.Error("missing gateway runtime stage")
 	}
 }

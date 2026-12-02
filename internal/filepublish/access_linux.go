@@ -92,7 +92,8 @@ func verifyOpenedReadIdentity(root *os.Root, path string, file *os.File, expecte
 
 func syncTargetMetadataMatches(root *os.Root, path string, file *os.File, expected os.FileInfo) (bool, error) {
 	if !os.SameFile(expected, expected) {
-		return stockSyncTargetMetadataMatches(root, path, file, expected)
+		_, err := openedTargetInfo(root, path, file, expected)
+		return false, err
 	}
 	defer runtime.KeepAlive(file)
 	info, err := statLinuxSaveTarget(root, path, file, int(file.Fd()), expected)

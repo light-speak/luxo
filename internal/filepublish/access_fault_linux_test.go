@@ -277,7 +277,7 @@ func TestLinuxACLReadFaults(t *testing.T) {
 		runLinuxACLFaultChild(t, mode)
 		return
 	}
-	for _, mode := range []string{"retry-budget", "fetch-error", "unsupported-fetch", "verification-read", "save-stat", "save-acl", "write-source-close"} {
+	for _, mode := range []string{"retry-budget", "fetch-error", "unsupported-fetch", "verification-read", "save-stat", "save-acl", "write-source-close", "stage-source-close"} {
 		t.Run(mode, func(t *testing.T) { runLinuxACLFaultProcess(t, mode) })
 	}
 }
@@ -350,8 +350,8 @@ func runLinuxACLFaultChild(t *testing.T, mode string) {
 	// Do not unlock: this thread and its filter must never return to other work.
 	runtime.LockOSThread()
 	target, witness, before := linuxACLFaultDescriptors(t)
-	if mode == "write-source-close" {
-		checkLinuxWriteSourceCloseFault(t, target, before)
+	if mode == "write-source-close" || mode == "stage-source-close" {
+		checkLinuxStageSourceCloseFault(t, target, before, mode)
 		t.Logf("verified ACL syscall fault %s", mode)
 		return
 	}
@@ -407,7 +407,7 @@ func linuxACLFaultParameters(t *testing.T, mode string) (unix.Errno, bool, uint3
 	case "save-stat":
 		fetchOnly = false
 		number = uint32(unix.SYS_FSTAT)
-	case "write-source-close":
+	case "write-source-close", "stage-source-close":
 		fetchOnly = false
 	default:
 		t.Fatal("unknown ACL fault case")
@@ -415,7 +415,7 @@ func linuxACLFaultParameters(t *testing.T, mode string) (unix.Errno, bool, uint3
 	return fault, fetchOnly, number
 }
 
-func checkLinuxWriteSourceCloseFault(t *testing.T, target *os.File, before linuxAccess) {
+func checkLinuxStageSourceCloseFault(t *testing.T, target *os.File, before linuxAccess, mode string) {
 	t.Helper()
 	source := os.Getenv(linuxACLFaultSource)
 	root, err := os.OpenRoot(filepath.Dir(source))
@@ -436,9 +436,15 @@ func checkLinuxWriteSourceCloseFault(t *testing.T, target *os.File, before linux
 	// No concurrent I/O is started. Keep the rejected-close descriptor open
 	// until child exit, so coverage teardown cannot reuse the filtered fd.
 	installLinuxACLFault(t, fd, uint32(unix.SYS_CLOSE), unix.EIO, false)
-	path, stage, err := WriteObservedReplacementStage(root, "private", "original", []byte("new"), expected)
-	if stage != nil {
-		_ = stage.Close()
+	var path string
+	var stage *os.File
+	if mode == "stage-source-close" {
+		path, err = StageObservedReplacement(root, "private", "original", []byte("new"), expected)
+	} else {
+		path, stage, err = WriteObservedReplacementStage(root, "private", "original", []byte("new"), expected)
+		if stage != nil {
+			_ = stage.Close()
+		}
 	}
 	var pathError *os.PathError
 	if path != "" || stage != nil || !errors.Is(err, unix.EIO) || !errors.As(err, &pathError) ||
@@ -456,7 +462,7 @@ func prepareLinuxWriteCloseFixture(t *testing.T, root *os.Root, expected os.File
 	if err := root.WriteFile("private/retained", []byte("retained"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Warm the identical public path before reserving the next source fd.
+	// Warm the shared stage setup before reserving the next source fd.
 	path, stage, err := WriteObservedReplacementStage(root, "private", "original", []byte("warm"), expected)
 	if err != nil || stage == nil {
 		t.Fatalf("unfiltered stage preparation = %q, %v, %v", path, stage, err)

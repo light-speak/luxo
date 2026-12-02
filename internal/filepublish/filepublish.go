@@ -158,7 +158,10 @@ func StageObservedReplacement(root *os.Root, dir, name string, data []byte, expe
 		return "", err
 	}
 	staged, err := stageObservedReplacement(root, dir, name, data, previous, observed)
-	return staged, errors.Join(err, previous.Close())
+	if err = errors.Join(err, previous.Close()); err != nil && staged != "" {
+		return "", errors.Join(err, root.Remove(staged))
+	}
+	return staged, err
 }
 
 // WriteObservedReplacementStage returns a private stage with verified access
@@ -214,7 +217,7 @@ func StagingPath(dir string) string {
 		return string(leaf)
 	}
 	last := dir[len(dir)-1]
-	if os.PathSeparator == '\\' && (last == ':' || os.IsPathSeparator(last)) {
+	if os.IsPathSeparator(last) || last == ':' && os.PathSeparator == '\\' {
 		// Join handles Windows drive-relative paths and trailing separators.
 		return filepath.Join(dir, string(leaf))
 	}
@@ -344,15 +347,6 @@ func SyncObservedFile(root *os.Root, path string, expected os.FileInfo, metadata
 		return metadataChanged
 	}
 	return file.Sync()
-}
-
-func stockSyncTargetMetadataMatches(root *os.Root, path string, file *os.File, expected os.FileInfo) (bool, error) {
-	opened, err := openedTargetInfo(root, path, file, expected)
-	if err != nil {
-		return false, err
-	}
-	return opened.Size() == expected.Size() && opened.Mode() == expected.Mode() &&
-		opened.ModTime().Equal(expected.ModTime()), nil
 }
 
 const openExistingReadWriteFlags = openExistingFlags&^os.O_WRONLY | os.O_RDWR

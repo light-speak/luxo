@@ -167,12 +167,12 @@ func TestDeployGeneratesProjectArtifacts(t *testing.T) {
 				}
 				if target == "compose" {
 					assertDeployArtifactContains(t, "Dockerfile", "FROM golang:1.27.4-alpine", "./lucis/user/", "./lucis/post/", "./lucis/gateway/")
-					assertDeployArtifactContains(t, "docker-compose.yml", "container_name: "+name+"-pg", "DATABASE_PREFIX: "+name, "target: user-run", "target: post-run", "target: gateway-run")
+					assertDeployArtifactContains(t, "docker-compose.yml", "container_name: "+name+"-pg", `DATABASE_PREFIX: "`+name+`"`, "target: user-run", "target: post-run", "target: gateway-run")
 					if !strings.Contains(output, "Deploy files generated") {
 						t.Fatalf("missing compose completion: %s", output)
 					}
 				} else {
-					assertDeployArtifactContains(t, "deploy/helm/Chart.yaml", "apiVersion: v2", "name: "+name)
+					assertDeployArtifactContains(t, "deploy/helm/Chart.yaml", "apiVersion: v2", `name: "`+name+`"`)
 					for _, module := range []string{"user", "post"} {
 						for _, kind := range []string{"deployment", "service"} {
 							assertDeployArtifactContains(t, "deploy/helm/templates/module-"+module+"-"+kind+".yaml", "apiVersion:")
