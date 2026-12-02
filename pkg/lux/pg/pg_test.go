@@ -171,6 +171,32 @@ func TestNewDBAndClose(t *testing.T) {
 	}
 }
 
+func TestNewDBPreservesURIQuerySpaces(t *testing.T) {
+	query := url.Values{
+		"sslmode":          {"disable"},
+		"application_name": {"backup worker+blue"},
+		"search_path":      {`"Tenant ""blue""",public`},
+	}
+	dsn := &url.URL{
+		Scheme: "postgresql", User: url.UserPassword("user+test", "password+test"),
+		Host: "127.0.0.1:5432", Path: "/shared+db", RawQuery: query.Encode(),
+	}
+	db, err := NewDBWithConfig(t.Context(), dsn.String(), lux.DBConfig{Pool: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	config := db.Pool().Config().ConnConfig
+	for _, name := range []string{"application_name", "search_path"} {
+		if got, want := config.RuntimeParams[name], query.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if config.User != "user+test" || config.Password != "password+test" || config.Database != "shared+db" {
+		t.Fatal("URI query handling changed credentials or the database name")
+	}
+}
+
 func TestNewDBFromPool(t *testing.T) {
 	db := testDB(t)
 	db2 := NewDBFromPool(db.Pool())

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/light-speak/luxo/pkg/lux/pg/internal/pgdsn"
 )
 
 const pgLockID = 707813578
@@ -45,7 +46,7 @@ type pgPublicHandoff struct {
 
 // NewPGDB creates a PGDB from a connection URL.
 func NewPGDB(ctx context.Context, url string) (*PGDB, error) {
-	config, err := pgxpool.ParseConfig(url)
+	config, err := pgxpool.ParseConfig(pgdsn.PreserveURIQuerySpaces(url))
 	opened := time.Now()
 	var pool *pgxpool.Pool
 	if err == nil {

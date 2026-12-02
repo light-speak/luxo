@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/light-speak/luxo/pkg/lux"
+	"github.com/light-speak/luxo/pkg/lux/pg/internal/pgdsn"
 )
 
 // Rows is a type alias for pgx.Rows, so generated code does not import pgx directly.
@@ -47,7 +48,7 @@ func NewDB(ctx context.Context, connString string) (*DB, error) {
 
 // NewDBWithConfig creates a new DB with explicit configuration.
 func NewDBWithConfig(ctx context.Context, connString string, cfg lux.DBConfig) (*DB, error) {
-	poolCfg, err := pgxpool.ParseConfig(connString)
+	poolCfg, err := pgxpool.ParseConfig(pgdsn.PreserveURIQuerySpaces(connString))
 	if err != nil {
 		return nil, fmt.Errorf("pg: parse config: %w", err)
 	}
