@@ -30,7 +30,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-release-c2d0d75",
-    "parent": "37089a9f0acbab2dba1020ac2f0439d7eae9a675",
+    "parent": "dc2dd28ac01965ca7cc24c87230e66ab5e50fe3a",
     "event": "push"
   },
   "sourceArms": {
@@ -1135,7 +1135,8 @@
       "TestLinuxVerifiedReadOnlyRequiresReadAuthorization",
       "TestLinuxVerifiedReadOnlyAvoidsFileInfoAllocation",
       "TestOpenVerifiedExistingReadOnlyMatchesIdentity",
-      "TestReadObservedContentsEqualPreservesReadPermissionError"
+      "TestReadObservedContentsEqualPreservesReadPermissionError",
+      "TestLinuxACLReadFaults/stage-source-close"
     ],
     "descriptorFaultModes": [
       "stat",
@@ -1143,12 +1144,12 @@
       "close"
     ],
     "sourceBlobs": {
-      "filepublish.go": "63eca39c17a0b075c64bcdd0872aa0e02926c8aa",
-      "access_linux.go": "0c8025109a3e404a7eb7afa387a50a6727a15ffe",
-      "save_source_other.go": "2d4322639ac9e6d2185807551a1ebc34c0164d44",
-      "filepublish_test.go": "89155ac27c884038651f731b1db33993ee4a2c36",
+      "filepublish.go": "d6ad794be3511ffddbbb653f00bc9f5808258148",
+      "access_linux.go": "62c0d4c14af72ed7335f89a7e06f2c3d70ec9db4",
+      "save_source_other.go": "6c9049838ddccf3078fd76a168af373f2fbe6af0",
+      "filepublish_test.go": "5465bd1ba26a2dc40c8e28d01fc347128fbd59f1",
       "access_linux_test.go": "6ab16d46b846b749b952366a1df0a6d5dcad60e8",
-      "access_fault_linux_test.go": "59de20bf62b1c5345410f913b4a05b595d722513"
+      "access_fault_linux_test.go": "b6e2b51ec75a1e9c182cef8662f4791bfd30a177"
     },
     "separateInstrumentedBinary": true,
     "timingBinaryUnchangedRecipe": true,
@@ -1159,14 +1160,14 @@
         "file": "filepublish.go",
         "function": "SyncObservedFile",
         "lineRange": [
-          333,
-          347
+          336,
+          350
         ],
         "expectedCoverageLines": [
-          334,
-          339,
-          344,
-          346
+          337,
+          342,
+          347,
+          349
         ]
       },
       "linuxMetadataMatch": {
@@ -1174,42 +1175,30 @@
         "function": "syncTargetMetadataMatches",
         "lineRange": [
           93,
-          107
+          108
         ],
         "expectedCoverageLines": [
           94,
           95,
-          98,
-          100
+          96,
+          99,
+          101
         ]
       },
       "openedTargetIdentity": {
         "file": "filepublish.go",
         "function": "openedTargetInfo",
         "lineRange": [
+          398,
+          407
+        ],
+        "expectedCoverageLines": [
+          399,
+          401,
+          403,
           404,
-          413
-        ],
-        "expectedCoverageLines": [
-          405,
-          407,
-          409,
-          410,
-          412
+          406
         ]
-      },
-      "stockFallbackIdentityFailure": {
-        "file": "filepublish.go",
-        "function": "stockSyncTargetMetadataMatches",
-        "lineRange": [
-          349,
-          353
-        ],
-        "expectedCoverageLines": [
-          350,
-          352
-        ],
-        "scopeLimit": "Linux requires the real wrapped-identity fallback error. The stock matching-result return serves non-Linux native paths and is not falsely required as Linux production coverage."
       },
       "writePrivateStage": {
         "file": "filepublish.go",
@@ -1237,11 +1226,11 @@
         "file": "filepublish.go",
         "function": "OpenVerifiedExistingReadOnly",
         "lineRange": [
-          375,
-          384
+          369,
+          378
         ],
         "expectedCoverageLines": [
-          376
+          370
         ]
       },
       "ObservedContentsEqual": {
@@ -1282,6 +1271,22 @@
           75,
           77,
           78
+        ]
+      },
+      "stageObservedReplacement": {
+        "file": "filepublish.go",
+        "function": "StageObservedReplacement",
+        "lineRange": [
+          155,
+          165
+        ],
+        "expectedCoverageLines": [
+          156,
+          158,
+          160,
+          161,
+          162,
+          164
         ]
       }
     }
