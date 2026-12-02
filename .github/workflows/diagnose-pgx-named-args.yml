@@ -1,0 +1,40 @@
+name: Diagnose pgx timing on native Linux amd64
+
+on:
+  push:
+    branches: [diagnostics/pgx-named-args-amd64-55df837]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/pgx-named-args-amd64-55df837'
+    name: ${{ matrix.scope }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [codec, pg-bind, pg-rewrite]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run exact inputs on one runner
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          DIAGNOSTIC_SCOPE: ${{ matrix.scope }}
+        run: python3 -I -B scripts/diagnose-pgx-named-args/run.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pgx-named-args-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/pgx-named-args-result
+          if-no-files-found: error
+          retention-days: 7
