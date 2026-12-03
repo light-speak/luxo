@@ -15,6 +15,29 @@ import (
 	"testing"
 )
 
+func TestDeployComposeKeepsReadOnlyEffectiveIgnore(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	contents := "# Keep the existing rules\n" + composeEnvironmentRules
+	writeCoverageFile(t, composeDockerfileIgnore, contents)
+	if err := os.Chmod(composeDockerfileIgnore, 0400); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := os.Lstat(composeDockerfileIgnore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+			t.Fatal(err)
+		}
+		current, err := os.Lstat(composeDockerfileIgnore)
+		if err != nil || !os.SameFile(observed, current) || current.Mode().Perm() != 0400 {
+			t.Fatalf("Compose changed the retained ignore file: %v", err)
+		}
+		assertPublicationContent(t, composeDockerfileIgnore, contents)
+	}
+}
+
 func TestDeployEmptyModulesRejectsLinkedOutputs(t *testing.T) {
 	for _, tc := range []struct{ target, path, link, errorText string }{
 		{"compose", "Dockerfile", "handwritten", "regular file"},

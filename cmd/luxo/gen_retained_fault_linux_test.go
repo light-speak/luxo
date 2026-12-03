@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"runtime"
@@ -16,6 +17,29 @@ import (
 )
 
 const genRetainedFaultMode = "LUXO_TEST_GEN_RETAINED_FAULT"
+
+func TestGenerationGuardRetriesWhenTheNameDisappearsAtOpen(t *testing.T) {
+	const mode = "LUXO_TEST_GEN_GUARD_OPEN_RACE"
+	if os.Getenv(mode) == "" {
+		runGenerationApplyIdentityChild(t, "^TestGenerationGuardRetriesWhenTheNameDisappearsAtOpen$", mode+"=1", t.TempDir())
+		return
+	}
+	requireCLIFaultChild(t)
+	writeCoverageFile(t, generationGuardPath, generationGuardMarker)
+	root := openPublicationTestRoot(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checkpoint := &cliTestCheckpoint{Context: ctx, at: 2, reached: cancel}
+	runtime.LockOSThread()
+	installGenerationTestIOFault(t, unix.SYS_OPENAT, unix.ENOENT)
+	guard, err := acquireGenerationGuard(checkpoint, root)
+	if guard != nil {
+		guard.Close()
+	}
+	if !errors.Is(err, context.Canceled) || checkpoint.checks != 2 {
+		t.Fatalf("guard open race returned %v after %d attempts", err, checkpoint.checks)
+	}
+}
 
 func TestGenRetainedPlanPropagatesNativeIOFaults(t *testing.T) {
 	if mode := os.Getenv(genRetainedFaultMode); mode != "" {
@@ -237,13 +261,6 @@ func TestGenerationPublicationRollsBackWhenRetainedLockModeChanges(t *testing.T)
 		t.Fatalf("publication did not reject modified lock metadata: %v", err)
 	}
 	assertAddProjectSnapshot(t, before)
-}
-
-func requireCLIFaultChild(t *testing.T) {
-	t.Helper()
-	if os.Getenv(generationApplyIdentityFaultChild+"_PARENT") != strconv.Itoa(os.Getppid()) || runtime.GOMAXPROCS(0) != 1 {
-		t.Fatal("deployment fault is restricted to the explicit single-thread child")
-	}
 }
 
 func installRetainedTestIOFault(t *testing.T, trap uint32, target ...int) {

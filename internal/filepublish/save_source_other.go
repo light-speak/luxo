@@ -42,5 +42,6 @@ func observeComparisonFile(root *os.Root, name string, file *os.File, expected o
 	if !opened.Mode().IsRegular() || !os.SameFile(opened, expected) {
 		return nil, false, changedTarget(root, name)
 	}
-	return opened, opened.Size() == expected.Size() && opened.ModTime().Equal(expected.ModTime()), nil
+	return opened, opened.Size() == expected.Size() && opened.Mode() == expected.Mode() &&
+		opened.ModTime().Equal(expected.ModTime()), nil
 }

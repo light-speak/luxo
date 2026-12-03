@@ -62,7 +62,8 @@ func TestGenerationPendingRecoveryIgnoresReplacementAndRemovalEntries(t *testing
 	old := filepath.Join(parent, "old.gen.go")
 	output := filepath.Join(parent, "new.gen.go")
 	writeCoverageFile(t, schema, "previous schema")
-	writeCoverageFile(t, old, "previous model")
+	const previous = publicationTestGeneratedHeader + "previous model"
+	writeCoverageFile(t, old, previous)
 	journal, _ := planPublicationTest(t, root, []generationFile{
 		{path: schema, action: replaceGeneratedFile, data: []byte("updated schema")},
 		{path: old, action: removeGeneratedFile},
@@ -75,7 +76,7 @@ func TestGenerationPendingRecoveryIgnoresReplacementAndRemovalEntries(t *testing
 	visible := linkPendingVisibleStage(t, root, journal.transaction, entry)
 	finishPendingRecovery(t, journal, entry)
 	assertPublicationContent(t, schema, "previous schema")
-	assertPublicationContent(t, old, "previous model")
+	assertPublicationContent(t, old, previous)
 	assertPublicationContent(t, visible, "external stage bytes")
 }
 

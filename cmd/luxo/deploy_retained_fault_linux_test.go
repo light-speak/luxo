@@ -15,6 +15,77 @@ import (
 
 const composeRetainedFaultMode = "LUXO_TEST_COMPOSE_RETAINED_FAULT"
 
+func TestDeployComposeRequiresRetainedIgnoreSync(t *testing.T) {
+	const mode = "LUXO_TEST_COMPOSE_RETAINED_IGNORE_SYNC"
+	if scenario := os.Getenv(mode); scenario != "" {
+		requireCLIFaultChild(t)
+		testRetainedComposeIgnoreSync(t, scenario)
+		return
+	}
+	for _, scenario := range []string{"repeat", "changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			runGenerationApplyIdentityChild(t, "^TestDeployComposeRequiresRetainedIgnoreSync$", mode+"="+scenario, t.TempDir())
+		})
+	}
+}
+
+func testRetainedComposeIgnoreSync(t *testing.T, scenario string) {
+	t.Helper()
+	deploy := prepareRetainedComposeOutputs(t)
+	before := addProjectSnapshot(t)
+	if scenario == "changed" {
+		deploy.Dockerfile = append(deploy.Dockerfile, '\n')
+		testChangedComposeIgnoreSync(t, deploy, before)
+		return
+	}
+	runtime.LockOSThread()
+	checkpoint := &cliTestCheckpoint{
+		Context: t.Context(), at: 6, reached: func() { installRetainedTestIOFault(t, unix.SYS_FSYNC) },
+	}
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(checkpoint, root, deploy)
+		if journal.transaction != nil {
+			t.Fatal("publication began before syncing the retained ignore")
+		}
+		return err
+	})
+	if !errors.Is(err, unix.EIO) || !strings.Contains(err.Error(), "sync retained Docker ignore") {
+		t.Fatalf("publication did not preserve the retained ignore sync error: %v", err)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func testChangedComposeIgnoreSync(t *testing.T, deploy *codegen.DeployFiles, before map[string]string) {
+	t.Helper()
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, deploy)
+		if err != nil {
+			return err
+		}
+		applied := errors.New("publication began before syncing the retained ignore")
+		fault := make(chan error, 1)
+		go func() {
+			defer close(fault)
+			// Exiting retires this thread and leaves recovery free of the injected fault.
+			runtime.LockOSThread()
+			installRetainedTestIOFault(t, unix.SYS_FSYNC)
+			fault <- commitGenerationPublication(t.Context(), root, journal, func(*os.Root, *generationTransaction, generationEntry) error {
+				return applied
+			})
+		}()
+		commitErr, ran := <-fault
+		if !ran || errors.Is(commitErr, applied) || !errors.Is(commitErr, unix.EIO) ||
+			!strings.Contains(commitErr.Error(), "sync retained Docker ignore") {
+			t.Errorf("publication did not preserve the retained ignore sync error: %v", commitErr)
+		}
+		return restoreGenerationPublication(root)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
 func TestDeployComposeRetainedPropagatesNativeIOFaults(t *testing.T) {
 	if mode := os.Getenv(composeRetainedFaultMode); mode != "" {
 		requireCLIFaultChild(t)

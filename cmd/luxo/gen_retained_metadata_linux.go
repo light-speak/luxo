@@ -32,7 +32,8 @@ func observeComparisonPath(root *os.Root, path string, expected os.FileInfo) (fi
 	if kind != unix.S_IFREG || uint64(current.Dev) != uint64(previous.Dev) || uint64(current.Ino) != uint64(previous.Ino) {
 		return filepublish.ComparisonPathIdentityChanged, nil
 	}
-	if current.Size != previous.Size || current.Mtim.Sec != previous.Mtim.Sec || current.Mtim.Nsec != previous.Mtim.Nsec {
+	if current.Size != previous.Size || current.Mode != previous.Mode ||
+		current.Mtim.Sec != previous.Mtim.Sec || current.Mtim.Nsec != previous.Mtim.Nsec {
 		return filepublish.ComparisonPathMetadataChanged, nil
 	}
 	return filepublish.ComparisonPathUnchanged, nil

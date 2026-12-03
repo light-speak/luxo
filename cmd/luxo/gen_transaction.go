@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -22,6 +23,9 @@ const (
 	generationMaxMarkerSize  = len(generationMarkerPrefix) + len(generationPrivatePrefix) + generationMaxTokenLength + 1
 )
 
+// Publication checks run after staging and immediately before applying outputs.
+type generationPublicationCheck func(ctx context.Context, publishing bool) error
+
 type generationTransaction struct {
 	path       string
 	ownerPath  string
@@ -29,7 +33,7 @@ type generationTransaction struct {
 	directory  os.FileInfo
 	owner      os.FileInfo
 	scope      generationPublicationScope
-	revalidate func() error
+	revalidate generationPublicationCheck
 }
 
 func newGenerationTransaction(path string, directory, owner os.FileInfo) *generationTransaction {

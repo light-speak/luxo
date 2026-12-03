@@ -164,8 +164,8 @@ func prepareComposePublication(ctx context.Context, root *os.Root, deploy *codeg
 		}
 	}
 	operations := composePublicationOperations(deploy, ignore.path, data)
-	return prepareScopedGenerationPublication(ctx, root, operations, composePublicationScope, func() error {
-		return ignore.revalidatePublication(root, data)
+	return prepareScopedGenerationPublication(ctx, root, operations, composePublicationScope, func(ctx context.Context, publishing bool) error {
+		return ignore.revalidatePublication(ctx, root, data, publishing)
 	})
 }
 
@@ -213,7 +213,7 @@ func retainCurrentComposeOutputs(ctx context.Context, root *os.Root, deploy *cod
 			return false, err
 		}
 	}
-	if err := ignore.revalidateRetained(root); err != nil {
+	if err := ignore.syncRetained(ctx, root); err != nil {
 		return false, err
 	}
 	return true, ctx.Err()
@@ -291,11 +291,15 @@ func (snapshot composeIgnoreSnapshot) revalidate(root *os.Root) error {
 	return nil
 }
 
-func (snapshot composeIgnoreSnapshot) revalidatePublication(root *os.Root, update []byte) error {
+func (snapshot composeIgnoreSnapshot) revalidatePublication(ctx context.Context, root *os.Root, update []byte, publishing bool) error {
 	if err := snapshot.revalidate(root); err != nil || snapshot.info == nil {
 		return err
 	}
 	if update == nil {
+		if publishing {
+			// New outputs depend on the existing rules surviving a crash.
+			return snapshot.syncRetained(ctx, root)
+		}
 		return snapshot.revalidateRetained(root)
 	}
 	// For an existing ignore, the update consists of the original bytes
@@ -311,7 +315,23 @@ func (snapshot composeIgnoreSnapshot) revalidatePublication(root *os.Root, updat
 	return snapshot.revalidate(root)
 }
 
-func (snapshot composeIgnoreSnapshot) revalidateRetained(root *os.Root) (err error) {
+func (snapshot composeIgnoreSnapshot) revalidateRetained(root *os.Root) error {
+	return snapshot.checkRetained(root, false)
+}
+
+func (snapshot composeIgnoreSnapshot) syncRetained(ctx context.Context, root *os.Root) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := snapshot.checkRetained(root, true); err != nil {
+		return fmt.Errorf("sync retained Docker ignore %s: %w", snapshot.path, err)
+	}
+	return nil
+}
+
+var errComposeIgnoreChanged = errors.New("Docker ignore rules changed during generation")
+
+func (snapshot composeIgnoreSnapshot) checkRetained(root *os.Root, durable bool) (err error) {
 	reader, opened, err := filepublish.OpenExistingReadOnly(root, snapshot.path, snapshot.info)
 	if err != nil {
 		return err
@@ -322,7 +342,10 @@ func (snapshot composeIgnoreSnapshot) revalidateRetained(root *os.Root) (err err
 		return err
 	}
 	if !present || !sameComposeFileObservation(snapshot.info, opened) {
-		return fmt.Errorf("Docker ignore rules changed during generation (%s)", snapshot.path)
+		return fmt.Errorf("%w (%s)", errComposeIgnoreChanged, snapshot.path)
+	}
+	if durable {
+		return errors.Join(syncComposeIgnore(root, snapshot.path, reader, opened), snapshot.revalidate(root))
 	}
 	return snapshot.revalidate(root)
 }

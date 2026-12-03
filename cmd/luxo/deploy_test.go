@@ -357,10 +357,11 @@ func TestDeployComposeRetainedOutputsHonorCancellation(t *testing.T) {
 		name  string
 		check int
 	}{
-		{"before observations", 1},
-		{"before writable confirmation", 3},
-		{"before directory confirmation", 5},
-		{"before reporting success", 6},
+		{name: "before observations", check: 1},
+		{name: "before writable confirmation", check: 3},
+		{name: "before directory confirmation", check: 5},
+		{name: "before ignore confirmation", check: 6},
+		{name: "before reporting success", check: 7},
 	} {
 		t.Run(phase.name, func(t *testing.T) {
 			deploy := prepareRetainedComposeOutputs(t)
@@ -413,6 +414,41 @@ func TestDeployComposeCurrentIgnoreAllowsFirstPublication(t *testing.T) {
 		if data, err := os.ReadFile(path); err != nil || len(data) == 0 {
 			t.Fatalf("first publication left %s empty: %v", path, err)
 		}
+	}
+}
+
+func TestDeployComposeRechecksRetainedIgnoreBeforePublishingChanges(t *testing.T) {
+	for _, reason := range []string{"removed", "canceled"} {
+		t.Run(reason, func(t *testing.T) {
+			deploy := prepareRetainedComposeOutputs(t)
+			deploy.Dockerfile = append(deploy.Dockerfile, '\n')
+			before := addProjectSnapshot(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := withGenerationProject(t.Context(), func(root *os.Root) error {
+				journal, err := prepareComposePublication(ctx, root, deploy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if reason == "removed" {
+					if err := os.Remove(composeDockerIgnore); err != nil {
+						t.Fatal(err)
+					}
+					delete(before, composeDockerIgnore)
+				} else {
+					cancel()
+				}
+				return commitGenerationPublication(ctx, root, journal, applyGenerationEntry)
+			})
+			if reason == "removed" {
+				if err == nil || !strings.Contains(err.Error(), "effective Docker ignore file changed") {
+					t.Fatalf("missing retained ignore returned %v", err)
+				}
+			} else if !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled publication returned %v", err)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
 	}
 }
 
@@ -589,7 +625,7 @@ func TestDeployComposeRevalidatesIgnoreBeforePublishing(t *testing.T) {
 					return err
 				}
 				operations := composePublicationOperations(&codegen.DeployFiles{}, ignore.path, data)
-				_, err = prepareScopedGenerationPublication(t.Context(), root, operations, composePublicationScope, func() error {
+				_, err = prepareScopedGenerationPublication(t.Context(), root, operations, composePublicationScope, func(context.Context, bool) error {
 					writeCoverageFile(t, test.changed, userRules)
 					return ignore.revalidate(root)
 				})
@@ -712,7 +748,7 @@ func TestDeployComposePreparedIgnoreKeepsReadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = snapshot.revalidatePublication(root, []byte(original+composeEnvironmentRuleSuffix))
+	err = snapshot.revalidatePublication(t.Context(), root, []byte(original+composeEnvironmentRuleSuffix), false)
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("read error from the observed ignore was lost: %v", err)
 	}
