@@ -1842,20 +1842,16 @@ func resolveGenerationPath(root *os.Root, path string, action generationFileActi
 	if !validGenerationPath(path) {
 		return resolveGenerationComponents(root, ".", strings.Split(path, string(filepath.Separator)), 0)
 	}
-	start := 0
 	leaf := generationLeafUnobserved
-	observed, err := observeDeepGenerationParents(root, path)
+	start, err := observeGenerationParentPrefix(root, path, true)
 	if err != nil {
 		return resolvedGenerationDestination{}, err
 	}
-	if observed {
-		if !needIdentity {
-			leaf, err = observeGenerationLeaf(root, path)
-			if err != nil {
-				return resolvedGenerationDestination{}, err
-			}
+	if !needIdentity && start != 0 && start == strings.LastIndexByte(path, filepath.Separator)+1 {
+		leaf, err = observeGenerationLeaf(root, path)
+		if err != nil {
+			return resolvedGenerationDestination{}, err
 		}
-		start = strings.LastIndexByte(path, filepath.Separator) + 1
 	}
 	for {
 		next := strings.IndexByte(path[start:], filepath.Separator)

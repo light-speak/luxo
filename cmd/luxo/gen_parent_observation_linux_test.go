@@ -218,6 +218,71 @@ func TestGenerationSparseParentObservationMatchesStock(t *testing.T) {
 	}
 }
 
+func TestGenerationResolverObservesMissingParentsWithoutRestat(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("service/user", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"missing/user/luxo/model.gen.go", "service/user/missing/nested/model.gen.go"} {
+		t.Run(path, func(t *testing.T) {
+			stock := testing.AllocsPerRun(20, func() {
+				for i := range len(path) {
+					if path[i] == '/' {
+						if _, err := generationPathInfo(root, path[:i]); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if _, err := generationPathInfo(root, path); err != nil {
+					t.Fatal(err)
+				}
+			})
+			actual := testing.AllocsPerRun(20, func() {
+				got, err := resolveGenerationDestination(root, path, replaceGeneratedFile)
+				if err != nil || !got.direct || got.path != path || got.info != nil {
+					t.Fatalf("missing destination = %+v, %v", got, err)
+				}
+			})
+			t.Logf("sparse destination allocations: stock=%g actual=%g", stock, actual)
+			if actual >= stock {
+				t.Fatalf("sparse destination must allocate less than rooted metadata checks: got %g, stock %g", actual, stock)
+			}
+		})
+	}
+}
+
+func TestGenerationResolverFollowsParentLinkAfterObservedPrefix(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("service/user/physical", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink("physical", "service/user/alias"); err != nil {
+		t.Fatal(err)
+	}
+	const physical = "service/user/physical/model.gen.go"
+	if err := root.WriteFile(physical, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const logical = "service/user/alias/model.gen.go"
+	name, info, err := inspectGenerationDestination(root, logical, replaceGeneratedFile)
+	if err != nil || name != physical || info == nil || !info.Mode().IsRegular() {
+		t.Fatalf("linked parent resolved to %q, %v, %v", name, info, err)
+	}
+	entry := generationEntry{Path: logical, Destination: physical, Action: replaceGeneratedFile}
+	assertGenerationCheckedDestinationParity(t, root, entry)
+}
+
 func TestGenerationParentObservationKeepsDirectoryPermissions(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("POSIX permission comparisons require an unprivileged process")

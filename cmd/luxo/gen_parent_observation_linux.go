@@ -20,24 +20,36 @@ const (
 // Every type observation reopens its intermediate directories with the same
 // readable, no-follow flags as Root.Lstat; no child descriptor is retained.
 func observeDeepGenerationParents(root *os.Root, path string) (observed bool, closeErr error) {
+	start, err := observeGenerationParentPrefix(root, path, false)
+	return start != 0 && start == strings.LastIndexByte(path, '/')+1, err
+}
+
+// The resolver can continue past a missing prefix. Every later prefix starts
+// another walk from the root so it can observe names created in the meantime.
+// A link, other type, or inconclusive lookup leaves that component to the
+// stock resolver.
+func observeGenerationParentPrefix(root *os.Root, path string, allowMissing bool) (start int, closeErr error) {
 	if strings.Count(path, "/") < 3 || strings.IndexByte(path, 0) >= 0 || !validGenerationPath(path) {
-		return false, nil
+		return 0, nil
 	}
 	directory, err := root.OpenFile(".", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
 	if err != nil {
-		return false, nil
+		return 0, nil
 	}
 	defer func() { closeErr = errors.Join(closeErr, directory.Close()) }()
 	for index := range len(path) {
 		if path[index] != '/' {
 			continue
 		}
-		kind, statErr, closeErr := generationPathKindAt(int(directory.Fd()), path[:index], true)
-		if closeErr != nil || statErr != nil || kind != unix.S_IFDIR {
-			return false, closeErr
+		kind, statErr, closeErr := walkGenerationPathKindAt(int(directory.Fd()), path[:index], true, allowMissing, nil)
+		directoryObserved := statErr == nil && kind == unix.S_IFDIR
+		missingObserved := allowMissing && statErr == unix.ENOENT
+		if closeErr != nil || (!directoryObserved && !missingObserved) {
+			return start, closeErr
 		}
+		start = index + 1
 	}
-	return true, nil
+	return start, nil
 }
 
 func checkGenerationParentsAfterObservation(root *os.Root, path string) error {
