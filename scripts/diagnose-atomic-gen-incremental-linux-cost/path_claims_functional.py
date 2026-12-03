@@ -59,7 +59,11 @@ def main():
                     and REQUIRED <= set(passed), "native focused test failed or skipped")
             require(sha256(binary.read_bytes()).hexdigest() == binary_sha, "functional binary changed")
             results[arm] = {"sha256":binary_sha, "testsPassed":sorted(passed)}
-        require(results["Main"]["testsPassed"] == results["Gen"]["testsPassed"], "unequal test inventory")
+        base_tests = set(results["Main"]["testsPassed"])
+        trial_tests = set(results["Gen"]["testsPassed"])
+        new_test = "TestInspectGenerationOperationsSkipsWithoutClaimingAPath/redirect_after_direct"
+        require(new_test not in base_tests and trial_tests == base_tests | {new_test},
+                "the path-index candidate must keep every baseline test and add the late redirect case")
     save(OUT / "result.json", {
         "nativeFunctionalPassed":True, "sourceTrees":{
             scope["baseRole"]: scope["baseTree"],

@@ -31,7 +31,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-path-claims-c2d0d75",
-    "parent": "76994d32c63cb80bbcaf25990e3b89cc3eb88e8c",
+    "parent": "f11019de4cb77cd366cc09fdd0833c302b7a575a",
     "event": "push"
   },
   "sourceArms": {
