@@ -139,6 +139,10 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 			continue
 		}
 		if !sameResolvedType(elementType, actual) {
+			if conflictingModelChannelABI(elementType, actual) {
+				a.addError(item.GetPos(), "list elements use incompatible Go model channel payload representations / 列表元素的 Go 模型通道载荷表示不兼容")
+				continue
+			}
 			a.addError(item.GetPos(), "list element type mismatch: expected '%s', got '%s' / 列表元素类型不匹配：需要 '%s'，得到 '%s'",
 				formatResolvedType(elementType), formatResolvedType(actual),
 				formatResolvedType(elementType), formatResolvedType(actual))
@@ -208,6 +212,7 @@ func sameResolvedType(left, right *ResolvedType) bool {
 
 func sameResolvedTypeIgnoringNullability(left, right *ResolvedType) bool {
 	return left.Name == right.Name && left.Kind == right.Kind && left.IsList == right.IsList &&
+		left.legacyModelChannel == right.legacyModelChannel &&
 		typeArgsAssignable(left.TypeArgs, right.TypeArgs) && typeArgsAssignable(right.TypeArgs, left.TypeArgs)
 }
 
@@ -411,7 +416,8 @@ func isTypeAssignable(expected, actual *ResolvedType) bool {
 		if expected.Kind != actual.Kind && (expected.Kind == TypeVoid || actual.Kind == TypeVoid) {
 			return false
 		}
-		return typeArgsAssignable(expected.TypeArgs, actual.TypeArgs)
+		return expected.legacyModelChannel == actual.legacyModelChannel &&
+			typeArgsAssignable(expected.TypeArgs, actual.TypeArgs)
 	}
 	return actual.inheritsFrom(expected.Name)
 }
@@ -1085,9 +1091,26 @@ func (a *Analyzer) checkFunctionArguments(call *ast.CallExpr, fn *ast.FnDecl, ar
 		if !repeated {
 			assigned[position] = true
 		}
-		a.checkFunctionArgumentType(argument, argTypes[index], fn.Params[position])
+		a.checkDeclaredFunctionArgumentType(argument, argTypes[index], fn, fn.Params[position])
 	}
 	a.checkMissingFunctionArguments(call, fn, assigned)
+}
+
+func (a *Analyzer) checkDeclaredFunctionArgumentType(argument *ast.NamedArg, actual *ResolvedType, fn *ast.FnDecl, param *ast.ParamDecl) {
+	if actual == nil || actual.Name != builtinChannelName || param.Type == nil || param.Type.Name != builtinChannelName {
+		a.checkFunctionArgumentType(argument, actual, param)
+		return
+	}
+	context := allowLocalChannel
+	if hasNamedDirective(fn.Directives, "native") {
+		context |= nativeChannelModelValues
+	}
+	expected := a.resolveTypeRefInContext(param.Type, param.Pos, context)
+	if conflictingModelChannelABI(expected, actual) {
+		a.addError(argument.Value.GetPos(), "channel argument '%s' has an incompatible Go model payload representation / 通道参数 '%s' 的 Go 模型载荷表示不兼容", param.Name, param.Name)
+		return
+	}
+	a.checkResolvedFunctionArgumentType(argument, actual, expected, param.Name)
 }
 
 func functionParameterPositions(params []*ast.ParamDecl) map[string]int {
@@ -2131,6 +2154,10 @@ func (a *Analyzer) mergeWhenBranchType(current, next *ResolvedType, pos token.Po
 	}
 	if isNullType(next) {
 		return current.AsNullable()
+	}
+	if conflictingModelChannelABI(current, next) {
+		a.addError(pos, "when branches use incompatible Go model channel payload representations / when 分支的 Go 模型通道载荷表示不兼容")
+		return current
 	}
 	if !sameResolvedTypeIgnoringNullability(current, next) {
 		a.addError(pos, "when branches must return compatible types, got '%s' and '%s' / when 分支必须返回兼容类型，得到 '%s' 和 '%s'",

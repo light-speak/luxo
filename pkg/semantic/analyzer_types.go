@@ -1081,6 +1081,10 @@ func (a *Analyzer) resolveFnTypes(file *ast.File) {
 			if !hasNamedDirective(fn.Directives, "service") {
 				context |= allowLocalChannel
 			}
+			if ref := fn.ReturnType; ref.Name == builtinResultName && len(ref.TypeArgs) == 1 &&
+				ref.TypeArgs[0] != nil && ref.TypeArgs[0].Name == builtinChannelName && hasNamedDirective(fn.Directives, "native") {
+				context |= nativeChannelModelValues
+			}
 			sym.Type = a.resolveTypeRefInContext(fn.ReturnType, fn.Pos, context)
 		}
 		a.validateFunctionParameters(fn)
@@ -1391,6 +1395,9 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 		result.TypeArgs = make([]*ResolvedType, len(ref.TypeArgs))
 		for index, arg := range ref.TypeArgs {
 			result.TypeArgs[index] = a.resolveTypeRefInContext(arg, pos, context&^allowNativeResult)
+		}
+		if context&nativeChannelModelValues != 0 && result.Name == builtinChannelName && len(result.TypeArgs) == 1 {
+			result.legacyModelChannel = nativeModelChannelPayload(result.TypeArgs[0])
 		}
 		a.registerGenericInstance(result, ref, pos)
 	}

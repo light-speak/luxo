@@ -494,6 +494,13 @@ func (c *compiler) goTypeForExpr(expr ast.Expr) string {
 	if !ok {
 		return ""
 	}
+	return c.localGoTypeForValType(value)
+}
+
+func (c *compiler) localGoTypeForValType(value valType) string {
+	if value.isChan && !value.isList && !value.nullable && c.channelNeedsModelReferences(value.typeRef) {
+		return compiledFunctionGoType(value.typeRef, c.models)
+	}
 	return goTypeForValType(value)
 }
 
@@ -1488,6 +1495,9 @@ func (c *compiler) compileMember(e *ast.MemberExpr) string {
 		}
 	}
 	obj := c.compileMaterializedValue(e.Object, nil)
+	if receive, ok := e.Object.(*ast.UnaryExpr); ok && receive.Op == "<-" {
+		obj = "(" + obj + ")"
+	}
 	return c.structuredMemberValue(e, fmt.Sprintf("%s.%s", obj, str.Capitalize(e.Field)))
 }
 
@@ -2510,6 +2520,9 @@ func (c *compiler) compileUnary(e *ast.UnaryExpr) string {
 		if nested, ok := e.Value.(*ast.UnaryExpr); ok && nested.Op == "-" {
 			operand = "(" + operand + ")"
 		}
+	}
+	if e.Op == "<-" && e.IsModelType() && !e.IsListType() && c.channelUsesModelValues(e.Value) {
+		return "new(<-" + operand + ")"
 	}
 	return compileUnaryOperation(e, operand)
 }
@@ -3662,13 +3675,13 @@ func (c *compiler) newAwaitTask(name string, value ast.Expr) awaitTask {
 	task := awaitTask{varName: name, source: value, isQuery: c.isModelQuery(value)}
 	if task.isQuery {
 		task.valueType = c.resolveQueryType(value)
-		task.goType = goTypeForValType(task.valueType)
+		task.goType = c.localGoTypeForValType(task.valueType)
 	} else {
 		valueType, ok := c.valTypeFromExpr(value)
 		if ok {
 			valueType.isValue = false // Await bindings preserve model identity.
 			task.valueType = valueType
-			task.goType = goTypeForValType(valueType)
+			task.goType = c.localGoTypeForValType(valueType)
 		}
 	}
 	if task.goType == "" {

@@ -12,6 +12,7 @@ type typeContext uint8
 const (
 	allowLocalChannel typeContext = 1 << iota
 	allowNativeResult
+	nativeChannelModelValues
 )
 
 func (a *Analyzer) resolveTypeParameters(declaration *ast.TypeDecl) []string {

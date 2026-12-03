@@ -75,6 +75,8 @@ func (a *Analyzer) checkChannelSend(channel, value *ResolvedType, pos token.Posi
 	element := channelElement(channel)
 	if element == nil {
 		a.addError(pos, "send requires Channel<T> / 发送操作需要 Channel<T>")
+	} else if conflictingModelChannelABI(element, value) {
+		a.addError(pos, "channel send uses an incompatible Go model channel payload representation / 发送值的 Go 模型通道载荷表示不兼容")
 	} else if value == nil || !isTypeAssignable(element, value) {
 		a.addError(pos, "channel element type mismatch / 通道发送值与元素类型不匹配")
 	}

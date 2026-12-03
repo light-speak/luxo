@@ -188,7 +188,7 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 	sub.compileVal(&local)
 	if value, known := sub.vars[local.Name]; known {
 		task.valueType = value
-		task.goType = goTypeForValType(value)
+		task.goType = c.localGoTypeForValType(value)
 	}
 	if task.goType == initialType {
 		if aggregate, ok := c.awaitAggregate(0, task); ok {
