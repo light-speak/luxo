@@ -34,6 +34,10 @@ func writeScalarTypeImports(b *strings.Builder, body string) {
 	wanted := generatedPackageBit("json") | generatedPackageBit("time") |
 		generatedPackageBit("uuid") | generatedPackageBit("decimal")
 	packages := scanGeneratedPackages(body, wanted)
+	writeScalarImports(b, packages)
+}
+
+func writeScalarImports(b *strings.Builder, packages generatedImports) {
 	for _, imp := range []struct{ name, path string }{
 		{"json", "encoding/json"}, {"time", "time"},
 		{"uuid", "github.com/google/uuid"}, {"decimal", "github.com/shopspring/decimal"},

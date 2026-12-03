@@ -52,9 +52,6 @@ func (g *GeneratorContext) generateEventFile(result *semantic.Result, packageNam
 		b.WriteString("\t\"fmt\"\n")
 	}
 	if len(events) > 0 {
-		if eventsUseObjects(events, objects) {
-			b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
-		}
 		b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux/codec\"\n")
 	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/event\"\n")
@@ -105,16 +102,19 @@ func (g *GeneratorContext) generateEventFile(result *semantic.Result, packageNam
 	body := b.String()
 	var out strings.Builder
 	out.WriteString(importPrefix)
-	writeEventBodyImports(&out, body)
+	writeEventBodyImports(&out, body, eventsUseObjects(events, objects))
 	out.WriteString(")\n\n")
 	out.WriteString(body)
 	return []byte(out.String())
 }
 
 // Imports follow generated references, including expressions nested in listeners.
-func writeEventBodyImports(b *strings.Builder, body string) {
-	writeScalarTypeImports(b, body)
+func writeEventBodyImports(b *strings.Builder, body string, usesObjects bool) {
 	packages := generatedPackages(body)
+	writeScalarImports(b, packages)
+	if usesObjects || packages.has("api") {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
+	}
 	for _, name := range []string{"bytes", "strconv", "strings"} {
 		if packages.has(name) {
 			fmt.Fprintf(b, "\t%q\n", name)
