@@ -1,4 +1,4 @@
-name: Compare retained Gen outputs on native Linux
+name: Compare Gen path observations on native Linux
 
 on:
   push:
@@ -17,13 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - comparison: published-gen-retained
+          - comparison: published-gen-path-observation
             suite: gen
-          - comparison: published-gen-retained
+          - comparison: published-gen-path-observation
             suite: changed
-          - comparison: published-main-gen-retained
+          - comparison: published-main-gen-path-observation
             suite: gen
-          - comparison: published-main-gen-retained
+          - comparison: published-main-gen-path-observation
             suite: changed
     env:
       GOTOOLCHAIN: local
