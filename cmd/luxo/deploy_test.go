@@ -348,7 +348,9 @@ func TestDeployComposePublishesCompleteSetWhenOneOutputChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := addProjectSnapshot(t)
-	dockerfile, err := os.Lstat(composeDockerfile)
+	// Root.Lstat captures the file identity immediately on Windows.
+	root := openPublicationTestRoot(t)
+	dockerfile, err := root.Lstat(composeDockerfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +364,7 @@ func TestDeployComposePublishesCompleteSetWhenOneOutputChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAddProjectSnapshot(t, before)
-	current, err := os.Lstat(composeDockerfile)
+	current, err := root.Lstat(composeDockerfile)
 	if err != nil || os.SameFile(dockerfile, current) {
 		t.Fatalf("changed publication did not replace the complete set: %v", err)
 	}
