@@ -19,6 +19,11 @@ func TestAtomicPublicationChangesExistingOutputs(t *testing.T) {
 	for _, kind := range []string{"gen", "compose"} {
 		t.Run(kind, func(t *testing.T) {
 			run := prepareAtomicChangedPublication(t, kind, 1)
+			if kind == "gen" {
+				rootCmd.SetArgs([]string{"gen"})
+				t.Cleanup(func() { rootCmd.SetArgs(nil) })
+				run = func() error { return rootCmd.ExecuteContext(context.Background()) }
+			}
 			if err := run(); err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +72,7 @@ func benchmarkAtomicChangedPublication(b *testing.B, kind string, modules int) {
 
 func prepareAtomicChangedPublication(t testing.TB, kind string, modules int) func() error {
 	t.Helper()
-	enterCacheGenerationScratch(t)
+	enterFixedGenerationScratch(t)
 	t.Setenv("DATABASE_DRIVER", "pg")
 	for _, item := range []string{"LUXO_EVENT_BACKEND", "LUXO_CACHE_BACKEND", "LUXO_QUEUE_BACKEND"} {
 		t.Setenv(item, "none")

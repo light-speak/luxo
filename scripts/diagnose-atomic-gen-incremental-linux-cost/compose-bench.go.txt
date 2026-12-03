@@ -21,7 +21,16 @@ const (
 )
 
 func BenchmarkCLIComposePublicationAudit(b *testing.B) {
-	transactional := publicationAuditTransactional(b)
+	var transactional bool
+	switch os.Getenv("LUXO_DIAGNOSTIC_COMPOSE_MODE") {
+	case "":
+		transactional = publicationAuditTransactional(b)
+	case "0":
+	case "1":
+		transactional = true
+	default:
+		b.Fatal("invalid bound Compose publication mode")
+	}
 	for _, count := range []int{1, 8} {
 		for _, phase := range []string{"first", "first-new-ignore", "repeat", "blocked-output"} {
 			b.Run(fmt.Sprintf("%s/%d", phase, count), func(b *testing.B) {
