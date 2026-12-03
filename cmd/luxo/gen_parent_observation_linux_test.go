@@ -149,6 +149,75 @@ func TestGenerationParentObservationDoesNotReuseChildDirectories(t *testing.T) {
 	assertGenerationParentObservation(t, root, path)
 }
 
+func TestGenerationSparseParentObservationAllocations(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	for _, sample := range []struct{ parent, path string }{
+		{"", "service/user/luxo/model.gen.go"},
+		{"service", "service/user/luxo/nested/model.gen.go"},
+		{"service/user", "service/user/luxo/model.gen.go"},
+	} {
+		t.Run(sample.path+"/"+sample.parent, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if sample.parent != "" {
+				if err := root.MkdirAll(sample.parent, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			baseline := testing.AllocsPerRun(20, func() {
+				if observed, err := observeDeepGenerationParents(root, sample.path); observed || err != nil {
+					t.Fatalf("preliminary parent observation = %v, %v", observed, err)
+				}
+				if err := originalGenerationParentsForTest(root, sample.path); err != nil {
+					t.Fatal(err)
+				}
+			})
+			candidate := testing.AllocsPerRun(20, func() {
+				if err := checkGenerationParents(root, sample.path); err != nil {
+					t.Fatal(err)
+				}
+			})
+			t.Logf("missing parent allocations: stock=%g candidate=%g", baseline, candidate)
+			if candidate >= baseline {
+				t.Fatalf("missing parent check allocated %g times, stock %g", candidate, baseline)
+			}
+		})
+	}
+}
+
+func TestGenerationSparseParentObservationMatchesStock(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("service/user", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink("user", "service/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("service/user/file", []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"missing/user/luxo/model.gen.go",
+		"service/missing/luxo/nested/model.gen.go",
+		"service/user/missing/model.gen.go",
+		"service/link/luxo/model.gen.go",
+		"service/user/file/model.gen.go",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertGenerationParentObservation(t, root, path)
+		})
+	}
+}
+
 func TestGenerationParentObservationKeepsDirectoryPermissions(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("POSIX permission comparisons require an unprivileged process")

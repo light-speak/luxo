@@ -53,16 +53,33 @@ func Replace(path string, data []byte, mode os.FileMode) (err error) {
 // ObservedContentsEqual compares a regular file to data without replacing it.
 // The comparison is valid only while the original rooted observation holds.
 func ObservedContentsEqual(root *os.Root, name string, expected os.FileInfo, data []byte) (bool, error) {
-	return observedContentsEqual(root, name, expected, data, false)
+	return observedContentsEqual(root, name, expected, data, false, nil)
+}
+
+// ObservedPathStatus records a completed final lookup, or requests the usual
+// rooted lookup when the optimized observation could not finish.
+type ObservedPathStatus uint8
+
+const (
+	ComparisonPathUnobserved ObservedPathStatus = iota
+	ComparisonPathUnchanged
+	ComparisonPathMetadataChanged
+	ComparisonPathIdentityChanged
+)
+
+// ObservedContentsEqualWithPathCheck allows an equivalent final observation
+// after a successful comparison. An unfinished observation falls back to Lstat.
+func ObservedContentsEqualWithPathCheck(root *os.Root, name string, expected os.FileInfo, data []byte, check func(*os.Root, string, os.FileInfo) (ObservedPathStatus, error)) (bool, error) {
+	return observedContentsEqual(root, name, expected, data, false, check)
 }
 
 // ReadObservedContentsEqual compares data against the observed file and
 // propagates permission errors when opening it for a required read.
 func ReadObservedContentsEqual(root *os.Root, name string, expected os.FileInfo, data []byte) (bool, error) {
-	return observedContentsEqual(root, name, expected, data, true)
+	return observedContentsEqual(root, name, expected, data, true, nil)
 }
 
-func observedContentsEqual(root *os.Root, name string, expected os.FileInfo, data []byte, readRequired bool) (same bool, err error) {
+func observedContentsEqual(root *os.Root, name string, expected os.FileInfo, data []byte, readRequired bool, check func(*os.Root, string, os.FileInfo) (ObservedPathStatus, error)) (same bool, err error) {
 	if !expected.Mode().IsRegular() || expected.Size() != int64(len(data)) {
 		return false, nil
 	}
@@ -75,11 +92,11 @@ func observedContentsEqual(root *os.Root, name string, expected os.FileInfo, dat
 		return false, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	_, same, err = compareOpenedContents(root, name, file, expected, data)
+	_, same, err = compareOpenedContents(root, name, file, expected, data, check)
 	return same, err
 }
 
-func compareOpenedContents(root *os.Root, name string, file *os.File, expected os.FileInfo, data []byte) (os.FileInfo, bool, error) {
+func compareOpenedContents(root *os.Root, name string, file *os.File, expected os.FileInfo, data []byte, check func(*os.Root, string, os.FileInfo) (ObservedPathStatus, error)) (os.FileInfo, bool, error) {
 	opened, stable, err := observeComparisonFile(root, name, file, expected)
 	if err != nil || !stable {
 		return opened, false, err
@@ -87,6 +104,20 @@ func compareOpenedContents(root *os.Root, name string, file *os.File, expected o
 	same, err := fileContentsEqual(file, data)
 	if !same || err != nil {
 		return opened, same, err
+	}
+	if check != nil {
+		status, err := check(root, name, opened)
+		if err != nil {
+			return opened, false, err
+		}
+		switch status {
+		case ComparisonPathUnchanged:
+			return opened, true, nil
+		case ComparisonPathMetadataChanged:
+			return opened, false, nil
+		case ComparisonPathIdentityChanged:
+			return opened, false, changedTarget(root, name)
+		}
 	}
 	current, err := root.Lstat(name)
 	if err != nil {
@@ -308,7 +339,7 @@ func openTarget(root *os.Root, path string, data []byte) (*os.File, os.FileInfo,
 	if info.Mode().IsRegular() && info.Size() == int64(len(data)) {
 		file, err := root.OpenFile(path, openExistingReadWriteFlags, 0)
 		if err == nil {
-			opened, same, err := compareOpenedContents(root, path, file, info, data)
+			opened, same, err := compareOpenedContents(root, path, file, info, data, nil)
 			if err != nil {
 				return nil, nil, false, errors.Join(err, file.Close())
 			}

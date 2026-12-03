@@ -366,7 +366,7 @@ func retainCurrentGenerationOutputs(ctx context.Context, root *os.Root, operatio
 			return false, err
 		}
 		operation := operations[output.operationIndex]
-		same, err := filepublish.ObservedContentsEqual(root, output.destination, output.previous, operation.data)
+		same, err := compareGenerationFileContents(root, output.destination, output.previous, operation.data)
 		if err != nil {
 			return false, operation.failureContext().wrap(err)
 		}
@@ -436,7 +436,7 @@ func retainedGenerationContentsEqual(root *os.Root, destination string, expected
 	if err != nil || !sameGenerationOutputObservation(expected, current) {
 		return false, err
 	}
-	return filepublish.ObservedContentsEqual(root, destination, current, data)
+	return compareGenerationFileContents(root, destination, current, data)
 }
 
 func sameGenerationOutputObservation(previous, current os.FileInfo) bool {
@@ -554,7 +554,7 @@ func retainGenerationPlanOutput(root *os.Root, journal *generationJournal, opera
 	// The schema was already compared with the lock. Both still go through
 	// fresh write-access and final content checks before the commit marker.
 	if operation.path != "luxo.schema.json" {
-		same, err := filepublish.ObservedContentsEqual(root, planned.destination, planned.previous, operation.data)
+		same, err := compareGenerationFileContents(root, planned.destination, planned.previous, operation.data)
 		if err != nil || !same {
 			return false, err
 		}
@@ -2007,7 +2007,7 @@ func checkGenerationParents(root *os.Root, path string) error {
 	if observed {
 		return closeErr
 	}
-	err := checkGenerationParentsOriginal(root, path)
+	err := checkGenerationParentsAfterObservation(root, path)
 	if closeErr != nil {
 		return errors.Join(err, closeErr)
 	}
@@ -2022,6 +2022,10 @@ func checkGenerationParentsOriginal(root *os.Root, path string) error {
 	if err := checkGenerationParentsOriginal(root, directory); err != nil {
 		return err
 	}
+	return checkGenerationParentDirectory(root, directory)
+}
+
+func checkGenerationParentDirectory(root *os.Root, directory string) error {
 	info, err := generationPathInfo(root, directory)
 	if err != nil {
 		return err
