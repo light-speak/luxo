@@ -753,9 +753,7 @@ func (visitor Visitor) walkExpr(e Expr) {
 			visitor.walkExpr(item)
 		}
 	case *ObjectExpr:
-		for _, f := range v.Fields {
-			visitor.walkExpr(f.Value)
-		}
+		visitor.walkObjectFields(v.Fields)
 	case *WhenExpr:
 		visitor.walkExpr(v.Subject)
 		for _, b := range v.Branches {
@@ -780,6 +778,14 @@ func (visitor Visitor) walkExpr(e Expr) {
 		Walk(v.Body, visitor)
 	case *ForStmt:
 		visitor.walkForExpression(v)
+	}
+}
+
+func (visitor Visitor) walkObjectFields(fields []*NamedArg) {
+	for _, field := range fields {
+		if field != nil {
+			visitor.walkExpr(field.Value)
+		}
 	}
 }
 

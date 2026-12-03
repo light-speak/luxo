@@ -3,6 +3,7 @@ package semantic
 import (
 	"slices"
 
+	"github.com/light-speak/luxo/internal/arith"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/token"
 )
@@ -103,6 +104,44 @@ func (a *Analyzer) sealedCollectionMayRepeat(collection ast.Expr) bool {
 	default:
 		return true
 	}
+}
+
+func sealedCollectionEmpty(collection ast.Expr) bool {
+	switch values := collection.(type) {
+	case *ast.ListExpr:
+		return len(values.Items) == 0
+	case *ast.RangeExpr:
+		start, startKnown := sealedRangeBound(values.Start)
+		end, endKnown := sealedRangeBound(values.End)
+		return startKnown && endKnown && start.value > end.value
+	default:
+		return false
+	}
+}
+
+// Repeated-execution checks may reach a nested range before type checking
+// records its constant bounds. Fold integer literals with the same arithmetic.
+func sealedRangeBound(expr ast.Expr) (integerConstant, bool) {
+	if value, ok := literalIntegerConstant(expr); ok {
+		return value, value.kind == "Int"
+	}
+	switch value := expr.(type) {
+	case *ast.BinaryExpr:
+		left, leftKnown := sealedRangeBound(value.Left)
+		right, rightKnown := sealedRangeBound(value.Right)
+		if leftKnown && rightKnown {
+			result, err, known := foldIntegerBinary(value.Op, left, right)
+			return result, known && err == nil
+		}
+	case *ast.UnaryExpr:
+		if value.Op == "-" {
+			if operand, known := sealedRangeBound(value.Value); known {
+				result, err := arith.Neg(operand.value)
+				return integerConstant{result, operand.kind}, err == nil
+			}
+		}
+	}
+	return integerConstant{}, false
 }
 
 type sealedExit uint8
@@ -238,6 +277,9 @@ func sealedIsTrue(expr ast.Expr) bool {
 // A loop condition is reevaluated. A range or collection expression is not,
 // and the iteration binding is introduced only after that expression.
 func sealedProofIteration(loop *ast.ForStmt, name string, result bool, mode sealedBlockMode) sealedFlow {
+	if loop.VarName != "" && sealedCollectionEmpty(loop.Collection) {
+		return sealedFlow{}
+	}
 	if loop.VarName != "" && loop.VarName == name {
 		name = ""
 	}
@@ -333,11 +375,16 @@ func sealedProofExpr(expr ast.Expr, name string) sealedFlow {
 	case *ast.CallExpr:
 		return sealedProofArguments(e.Args, name, sealedProofExpr(e.Func, name))
 	case *ast.BinaryExpr:
+		left := sealedProofExpr(e.Left, name)
+		evaluated, known := logicalRightEvaluated(e)
+		if known && !evaluated {
+			return left
+		}
 		right := sealedProofExpr(e.Right, name)
-		if e.Op == "&&" || e.Op == "||" {
+		if !known {
 			right = right.either(next)
 		}
-		return sealedProofExpr(e.Left, name).then(right)
+		return left.then(right)
 	case *ast.UnaryExpr:
 		operand := sealedProofExpr(e.Value, name)
 		if e.Op == "throw" {
@@ -375,9 +422,7 @@ func sealedProofValueExpr(expr ast.Expr, name string, flow sealedFlow) sealedFlo
 			flow = flow.then(sealedProofExpr(item, name))
 		}
 	case *ast.ObjectExpr:
-		for _, field := range e.Fields {
-			flow = flow.then(sealedProofExpr(field.Value, name))
-		}
+		return sealedProofArguments(e.Fields, name, flow)
 	case *ast.TemplateString:
 		for _, part := range e.Parts {
 			flow = flow.then(sealedProofExpr(part, name))

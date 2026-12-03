@@ -1874,13 +1874,12 @@ func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedTyp
 	if e.Op == "is" {
 		return a.checkTypeTestExpr(e, left, scope)
 	}
-	rightScope := scope
+	var right *ResolvedType
 	if e.Op == "&&" || e.Op == "||" {
-		if narrowed := narrowCondition(e.Left, e.Op == "&&", scope, nil); narrowed != nil {
-			rightScope = narrowed
-		}
+		right = a.checkLogicalRightOperand(e, scope)
+	} else {
+		right = a.checkExpr(e.Right, scope)
 	}
-	right := a.checkExpr(e.Right, rightScope)
 	if e.Op == "<-" {
 		return a.checkChannelSend(left, right, e.Pos)
 	}
@@ -1889,6 +1888,36 @@ func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedTyp
 		return a.types["Boolean"]
 	}
 	return a.checkBinaryOp(e.Op, left, right, e.Pos)
+}
+
+func (a *Analyzer) checkLogicalRightOperand(expr *ast.BinaryExpr, scope *Scope) *ResolvedType {
+	if narrowed := narrowCondition(expr.Left, expr.Op == "&&", scope, nil); narrowed != nil {
+		scope = narrowed
+	}
+	if !a.tracksSealedProofs() {
+		return a.checkExpr(expr.Right, scope)
+	}
+	evaluated, known := logicalRightEvaluated(expr)
+	if !known || evaluated || sealedProofReadsOnly(expr.Right) {
+		return a.checkExpr(expr.Right, scope)
+	}
+	// Keep syntax and type diagnostics on the skipped path without merging its writes.
+	previous, writes := a.sealedProofBoundary, a.sealedWriteVersion
+	right := a.checkSkippedLogicalOperand(expr.Right, scope)
+	a.sealedProofBoundary, a.sealedWriteVersion = previous, writes
+	return right
+}
+
+func (a *Analyzer) checkSkippedLogicalOperand(expr ast.Expr, scope *Scope) *ResolvedType {
+	// A root when already isolates effects between its branches and merges only at the end.
+	if branch, ok := expr.(*ast.WhenExpr); ok && scope.hasSealedProof() {
+		result := a.checkWhenFlow(branch, scope, true, false)
+		a.recordCheckedExpression(branch, result)
+		return result
+	}
+	child := scope.Child()
+	a.sealedProofBoundary = child
+	return a.checkExpr(expr, child)
 }
 
 func (a *Analyzer) checkUnaryExpr(e *ast.UnaryExpr, scope *Scope) *ResolvedType {
@@ -1992,6 +2021,10 @@ func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *Reso
 	if !a.tracksSealedProofs() || !scope.hasSealedProof() {
 		return a.checkWhenBranches(e, scope, required)
 	}
+	return a.checkWhenFlow(e, scope, required, true)
+}
+
+func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, required, mergeProofs bool) *ResolvedType {
 	conditionScope := scope
 	previous := a.sealedProofBoundary
 	writes := a.sealedWriteVersion
@@ -2010,7 +2043,7 @@ func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *Reso
 	}
 	result := a.checkWhenBranches(e, conditionScope, required)
 	a.sealedProofBoundary = previous
-	if a.sealedWriteVersion != writes {
+	if mergeProofs && a.sealedWriteVersion != writes {
 		a.mergeSealedProofWrites(scope, func(name string) bool {
 			return sealedProofWhen(e, name).writes&sealedNext != 0
 		})

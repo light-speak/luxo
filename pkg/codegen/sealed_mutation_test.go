@@ -183,6 +183,29 @@ fn repeat(value: Outcome): Int {
  }
  return total
 }
+fn skippedPaths(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Ready -> {
+   for item in [] { current = Outcome.Pending() }
+   for item in (2+3)..(1+2) { current = Outcome.Pending() }
+   val selected = true || (when {
+    true -> { current = Outcome.Pending() true }
+    else -> false
+   })
+   var total = 0
+   for item in [1,2] {
+    val rejected = false && (when {
+     true -> { current = Outcome.Pending() true }
+     else -> false
+    })
+    total += current.value + item
+   }
+   total + current.value
+  }
+  else -> 0
+ }
+}
 fn firstMatch(value: Outcome): Int {
  var current = value
  return when(current) {
@@ -252,6 +275,10 @@ func TestPayloadViewsFollowBindings(t *testing.T) {
  got, err = (&App{}).repeat(t.Context(), value)
  if err != nil || got != 8 {
   t.Fatalf("repeat = %d, %v; want 8", got, err)
+ }
+ got, err = (&App{}).skippedPaths(t.Context(), value)
+ if err != nil || got != 24 {
+  t.Fatalf("skippedPaths = %d, %v; want 24", got, err)
  }
  got, err = (&App{}).firstMatch(t.Context(), value)
  if err != nil || got != 8 {

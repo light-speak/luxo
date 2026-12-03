@@ -575,6 +575,184 @@ fn probe(value: Outcome): Int {
 	expectError(t, result, "has no field")
 }
 
+func TestSealedProofSurvivesEmptyLoops(t *testing.T) {
+	for _, collection := range []string{"[]", "2..1", "(2+3)..(1+2)", "(-(1+2))..(-4)"} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/nested=%v", collection, nested), func(t *testing.T) {
+				body := "for unused in " + collection + " { current = Outcome.Pending() }"
+				if nested {
+					body = "for item in [1,2] { total += current.value + item\n " + body + "\n }"
+				}
+				result := analyze(t, sealedProofAfterStatement(body))
+				expectNoErrors(t, result)
+			})
+		}
+	}
+}
+
+func TestSealedProofAccountsForRangeHeaderWrites(t *testing.T) {
+	result := analyze(t, sealedProofAfterStatement(`for unused in (when {
+    true -> { current = Outcome.Pending() 2 }
+    else -> 2
+   })..1 {}`))
+	expectError(t, result, "has no field")
+}
+
+func TestSealedProofAccountsForUnknownCollectionSize(t *testing.T) {
+	result := analyze(t, sealedProofAfterStatement(`val items = [1,2]
+   for item in items { current = Outcome.Pending() }`))
+	expectError(t, result, "has no field")
+}
+
+func TestSealedProofSurvivesSkippedLogicalOperand(t *testing.T) {
+	for _, tc := range []struct {
+		prefix   string
+		executes bool
+	}{
+		{"true ||", false},
+		{"false &&", false},
+		{"true &&", true},
+		{"false ||", true},
+		{"stop ||", true},
+	} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/nested=%v", tc.prefix, nested), func(t *testing.T) {
+				body := "val taken = " + tc.prefix + ` (when {
+     true -> {
+      current = Outcome.Pending()
+      true
+     }
+     else -> false
+    })`
+				if nested {
+					body = "for item in [1,2] { total += current.value + item\n " + body + "\n }"
+				}
+				result := analyze(t, sealedProofAfterStatement(body))
+				if tc.executes {
+					expectError(t, result, "has no field")
+				} else {
+					expectNoErrors(t, result)
+				}
+			})
+		}
+	}
+}
+
+func TestSkippedLogicalOperandStillReportsItsTypeErrors(t *testing.T) {
+	result := analyze(t, sealedProofAfterStatement(`val taken = true || (when {
+    true -> {
+     current = Outcome.Pending()
+     42
+    }
+    else -> 0
+   })`))
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "Boolean") {
+		t.Fatalf("expected the skipped operand's Boolean diagnostic, got %v", result.Errors)
+	}
+}
+
+func TestSkippedLogicalOperandChecksItsOwnProofs(t *testing.T) {
+	for _, right := range []string{
+		`when {
+     true -> { current = Outcome.Pending() current.value > 0 }
+     else -> false
+    }`,
+		`when {
+     (when { true -> { current = Outcome.Pending() true } else -> false }) -> current.value > 0
+     else -> false
+    }`,
+		`when(when { true -> { current = Outcome.Pending() true } else -> false }) {
+     true -> current.value > 0
+     else -> false
+    }`,
+		`(when { true -> { current = Outcome.Pending() true } else -> false }) == (current.value > 0)`,
+	} {
+		t.Run(right, func(t *testing.T) {
+			result := analyze(t, sealedProofAfterStatement("val taken = true || ("+right+")"))
+			if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "has no field") {
+				t.Fatalf("expected a diagnostic only after the assignment inside the skipped operand, got %v", result.Errors)
+			}
+		})
+	}
+	result := analyze(t, sealedProofAfterStatement("val taken = true || current.value > 0"))
+	expectNoErrors(t, result)
+}
+
+func TestSealedProofStillDiagnosesMissingObjectFieldsInLoop(t *testing.T) {
+	valid := analyze(t, "type Envelope { amount: Int }\n"+sealedProofAfterStatement(`for item in [1,2] {
+    val envelope = Envelope { amount: current.value + item }
+   }`))
+	expectNoErrors(t, valid)
+	ret := valid.Files[0].Functions[0].Body.Stmts[2].(*ast.ReturnStmt)
+	match := ret.Value.(*ast.WhenExpr)
+	branch := match.Branches[0].Body.(*ast.LambdaExpr).Body
+	loop := branch.Stmts[0].(*ast.ForStmt)
+	object := loop.Body.Stmts[0].(*ast.ValStmt).Value.(*ast.ObjectExpr)
+	object.Fields = append([]*ast.NamedArg{nil}, object.Fields...)
+	result := Analyze(valid.Files)
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "object field entry requires a name and value") {
+		t.Fatalf("expected object field diagnostic, got %v", result.Errors)
+	}
+}
+
+func BenchmarkAnalyzeSealedReachability(b *testing.B) {
+	for _, sample := range []struct{ name, body string }{
+		{"empty-list", `for unused in [] { current = Outcome.Pending() }`},
+		{"empty-range", `for unused in (2+3)..(1+2) { current = Outcome.Pending() }`},
+		{"short-circuit", `val skipped = true || (when {
+     true -> { current = Outcome.Pending() true }
+     else -> false
+    })`},
+		{"short-circuit-composed", `val skipped = true || ((when {
+     true -> { current = Outcome.Pending() true }
+     else -> false
+    }) == (before > 0))`},
+	} {
+		var source strings.Builder
+		source.WriteString(sealedConstructorDeclaration)
+		for i := range 128 {
+			fmt.Fprintf(&source, `
+fn reach%d(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Success -> {
+   val before = current.value
+   %s
+   before
+  }
+  else -> 0
+ }
+}
+`, i, sample.body)
+		}
+		file := parseFile(b, source.String())
+		b.Run(sample.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if result := Analyze([]*ast.File{file}); len(result.Errors) != 0 {
+					b.Fatal(result.Errors)
+				}
+			}
+		})
+	}
+}
+
+func sealedProofAfterStatement(body string) string {
+	return sealedConstructorDeclaration + `
+fn probe(value: Outcome, stop: Boolean): Int {
+ var current = value
+ var total = 0
+ return when(current) {
+  is Success -> {
+   ` + body + `
+   total + current.value
+  }
+  else -> 0
+ }
+}
+`
+}
+
 func TestSealedPayloadProofAccountsForAnyMatchWrites(t *testing.T) {
 	result := analyze(t, sealedConstructorDeclaration+`
 fn probe(value: Outcome): Int {
@@ -735,6 +913,7 @@ func TestSealedProofFlowHandlesIncompleteAndTerminatedBlocks(t *testing.T) {
 	redirect := &ast.ReturnStmt{}
 	block := &ast.Block{Stmts: []ast.Stmt{redirect, assign}}
 	transaction := &ast.TransactionExpr{Body: &ast.Block{Stmts: []ast.Stmt{assign}}}
+	object := &ast.ObjectExpr{TypeName: "Envelope", Fields: []*ast.NamedArg{nil, {Name: "value", Value: transaction}}}
 	branch := &ast.LambdaExpr{Params: []string{"current"}, Body: transaction.Body}
 	for _, tc := range []struct {
 		name string
@@ -746,6 +925,7 @@ func TestSealedProofFlowHandlesIncompleteAndTerminatedBlocks(t *testing.T) {
 		{"terminated sequence", sealedFlow{exits: sealedReturn}.then(sealedProofStmt(assign, "current", sealedPlainBlock, true)), sealedFlow{exits: sealedReturn}},
 		{"non-executable declaration", sealedProofStmt(&ast.OnDecl{}, "current", sealedPlainBlock, true), sealedFlow{exits: sealedNext}},
 		{"transaction write", sealedProofExpr(transaction, "current"), sealedFlow{exits: sealedNext, writes: sealedNext}},
+		{"incomplete object before a write", sealedProofExpr(object, "current"), sealedFlow{exits: sealedNext, writes: sealedNext}},
 		{"channel receive binding shadow", sealedProofBranch(branch, "current", true), sealedFlow{exits: sealedNext}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

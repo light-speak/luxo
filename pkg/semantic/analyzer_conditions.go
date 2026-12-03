@@ -5,6 +5,18 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+// The Boolean right operand is conditional until the left value is known.
+func logicalRightEvaluated(expr *ast.BinaryExpr) (evaluated, known bool) {
+	if expr.Op != "&&" && expr.Op != "||" {
+		return true, true
+	}
+	literal, ok := expr.Left.(*ast.Literal)
+	if !ok || literal.Kind != token.True && literal.Kind != token.False {
+		return false, false
+	}
+	return (literal.Kind == token.True) == (expr.Op == "&&"), true
+}
+
 // Only facts guaranteed by the taken branch can narrow its lexical bindings.
 // Allocate a short-circuit scope only when a nullable binding actually narrows.
 func narrowCondition(expr ast.Expr, truth bool, parent, narrowed *Scope) *Scope {
