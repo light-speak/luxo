@@ -78,6 +78,8 @@ type Analyzer struct {
 	callTarget                 ast.Expr // exact callee being checked, not its nested receivers
 	resultOperand              int      // positive while checking the direct operand of Result<T>?
 	expectedReturn             *ResolvedType
+	sealedProofBoundary        *Scope        // Branches and closures update their own sealed facts.
+	sealedWriteVersion         uint64        // Avoid rescanning paths that checked no sealed assignment.
 	voidResult                 *ResolvedType // Read-only Void metadata, allocated once per analysis.
 	files                      []*ast.File
 	currentFile                *ast.File // file being analyzed in Pass 4

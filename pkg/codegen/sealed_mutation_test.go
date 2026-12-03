@@ -154,6 +154,64 @@ fn probe(value: Outcome?): Int {
   is Pending -> 0
  }
 }
+fn exclusive(value: Outcome, update: Boolean): Int {
+ return when(value) {
+  is Ready -> {
+   var alias = value
+   when {
+    update -> {
+     alias = Outcome.Pending()
+     0
+    }
+    else -> alias.value
+   }
+  }
+  else -> 0
+ }
+}
+fn repeat(value: Outcome): Int {
+ var current = value
+ var total = 0
+ for item in [1,2] {
+  when(current) {
+   is Ready -> {
+    total += current.value + item
+    current = Outcome.Pending()
+   }
+   else -> {}
+  }
+ }
+ return total
+}
+fn firstMatch(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Ready -> {
+   var amount = 0
+   val found = [1,2].any {
+    amount = current.value + it
+    current = Outcome.Pending()
+    true
+   }
+   when { found -> amount else -> 0 }
+  }
+  else -> 0
+ }
+}
+fn oneIteration(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Ready -> {
+   var amount = 0
+   for item in 1..1 {
+    amount = current.value + item
+    current = Outcome.Pending()
+   }
+   amount
+  }
+  else -> 0
+ }
+}
 fn shadow(value: Outcome): Int {
  var current = value
  return when(current) {
@@ -184,6 +242,24 @@ func TestPayloadViewsFollowBindings(t *testing.T) {
  got, err = (&App{}).shadow(t.Context(), value)
  if err != nil || got != 7 {
   t.Fatalf("shadow = %d, %v", got, err)
+ }
+ for update, want := range map[bool]int64{false: 7, true: 0} {
+  got, err = (&App{}).exclusive(t.Context(), value, update)
+  if err != nil || got != want {
+   t.Fatalf("exclusive(%v) = %d, %v; want %d", update, got, err, want)
+  }
+ }
+ got, err = (&App{}).repeat(t.Context(), value)
+ if err != nil || got != 8 {
+  t.Fatalf("repeat = %d, %v; want 8", got, err)
+ }
+ got, err = (&App{}).firstMatch(t.Context(), value)
+ if err != nil || got != 8 {
+  t.Fatalf("firstMatch = %d, %v; want 8", got, err)
+ }
+ got, err = (&App{}).oneIteration(t.Context(), value)
+ if err != nil || got != 8 {
+  t.Fatalf("oneIteration = %d, %v; want 8", got, err)
  }
 }
 `, StableIDs{ModelFields: map[string]map[string]int{

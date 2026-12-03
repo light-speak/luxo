@@ -1989,6 +1989,36 @@ func (a *Analyzer) checkWhenExpr(e *ast.WhenExpr, scope *Scope) *ResolvedType {
 }
 
 func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
+	if !a.tracksSealedProofs() || !scope.hasSealedProof() {
+		return a.checkWhenBranches(e, scope, required)
+	}
+	conditionScope := scope
+	previous := a.sealedProofBoundary
+	writes := a.sealedWriteVersion
+	if !sealedProofReadsOnly(e.Subject) {
+		conditionScope = scope.Child()
+	} else {
+		for _, branch := range e.Branches {
+			if !sealedProofReadsOnly(branch.Condition) {
+				conditionScope = scope.Child()
+				break
+			}
+		}
+	}
+	if conditionScope != scope {
+		a.sealedProofBoundary = conditionScope
+	}
+	result := a.checkWhenBranches(e, conditionScope, required)
+	a.sealedProofBoundary = previous
+	if a.sealedWriteVersion != writes {
+		a.mergeSealedProofWrites(scope, func(name string) bool {
+			return sealedProofWhen(e, name).writes&sealedNext != 0
+		})
+	}
+	return result
+}
+
+func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
 	if isChannelSelect(e) {
 		return a.checkChannelSelect(e, scope, required)
 	}
@@ -2000,6 +2030,8 @@ func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *Reso
 	_, awaitedSubject := e.Subject.(*ast.AwaitExpr)
 	literal, literalSubject := e.Subject.(*ast.Literal)
 	staticNullSubject := isNullType(subjectType) && (awaitedSubject || literalSubject && literal.Kind == token.Null)
+	boundSubject, _ := e.Subject.(*ast.Ident)
+	narrowSubject := boundSubject != nil && subjectType != nil && subjectType.Kind == TypeSealed
 	// check duplicate branches
 	seenBranches := map[string]bool{}
 	for _, b := range e.Branches {
@@ -2014,14 +2046,19 @@ func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *Reso
 		}
 		if b.Condition != nil {
 			a.checkWhenCondition(b.Condition, e.Subject, subjectType, scope)
+			// Patterns still compare the originally evaluated subject. A
+			// condition that may have replaced the binding cannot prove it.
+			if narrowSubject && sealedProofExpr(b.Condition, boundSubject.Name).writes&sealedNext != 0 {
+				narrowSubject = false
+			}
 		}
 		if b.Body != nil {
 			// sealed variant narrowing: inject variant fields into subject
 			branchScope := scope
-			if b.IsType != "" && subjectType != nil && subjectType.Kind == TypeSealed {
+			if b.IsType != "" && narrowSubject {
 				branchScope = a.injectSealedVariantFields(scope, subjectType, b.IsType, e.Subject)
 			}
-			bodyType := a.checkWhenBranch(b.Body, branchScope, required)
+			bodyType := a.checkWhenBranchInScope(b.Body, branchScope, required, branchScope != scope)
 			resultType = a.mergeWhenBranchType(resultType, bodyType, b.Body.GetPos())
 		}
 	}

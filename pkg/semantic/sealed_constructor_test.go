@@ -368,6 +368,394 @@ fn probe(value: Outcome?): Outcome {
 	}
 }
 
+func TestSealedAliasKeepsItsProofInAnExclusiveBranch(t *testing.T) {
+	result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome, update: Boolean): Int {
+ return when(value) {
+  is Success -> {
+   var alias = value
+   when {
+    update -> {
+     alias = Outcome.Pending()
+     0
+    }
+    else -> alias.value
+   }
+  }
+  is Failure -> 0
+  is Pending -> 0
+ }
+}
+`)
+	expectNoErrors(t, result)
+}
+
+func TestSealedPayloadProofAccountsForRepeatedExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name, statement string
+	}{
+		{"loop", `for item in [1,2] {
+    total += current.value + item
+    current = Outcome.Pending()
+   }`},
+		{"collecting loop", `val totals = for item in [1,2] {
+    total += current.value + item
+    current = Outcome.Pending()
+    return total
+   }`},
+		{"collection callback", `[1,2].forEach {
+    total += current.value + it
+    current = Outcome.Pending()
+   }`},
+		{"continue after write", `for item in [1,2] {
+    total += current.value + item
+    if total > 0 {
+     current = Outcome.Pending()
+     continue
+    }
+   }`},
+		{"callback return after write", `[1,2].map {
+    total += current.value + it
+    current = Outcome.Pending()
+    return total
+   }`},
+		{"any continues after false", `val found = [1,2].any {
+    total += current.value + it
+    current = Outcome.Pending()
+    false
+   }`},
+		{"break from nested loop", `for item in [1,2] {
+    total += current.value + item
+    for nested in [1,2] {
+     current = Outcome.Pending()
+     break
+    }
+   }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome): Int {
+ var current = value
+ var total = 0
+ return when(current) {
+  is Success -> {
+   `+tc.statement+`
+   total
+  }
+  is Failure -> 0
+  is Pending -> 0
+ }
+}
+`)
+			expectError(t, result, "has no field")
+		})
+	}
+}
+
+func TestRepeatedSealedPayloadProofKeepsReachableGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"write before break", `for item in [1,2] {
+    total += current.value + item
+    current = Outcome.Pending()
+    break
+   }`},
+		{"one iteration", `for item in [1] {
+    total += current.value + item
+    current = Outcome.Pending()
+   }`},
+		{"one callback invocation", `[1].forEach {
+    total += current.value + it
+    current = Outcome.Pending()
+   }`},
+		{"one range iteration", `for item in 1..1 {
+    total += current.value + item
+    current = Outcome.Pending()
+   }`},
+		{"any stops at true tail", `val found = [1,2].any {
+    total += current.value + it
+    current = Outcome.Pending()
+    true
+   }`},
+		{"any stops at conditional return", `val found = [1,2].any {
+    total += current.value + it
+    if stop {
+     current = Outcome.Pending()
+     return true
+    }
+    false
+   }`},
+		{"conditional break", `for item in [1,2] {
+    total += current.value + item
+    if stop {
+     current = Outcome.Pending()
+     break
+    }
+   }`},
+		{"local shadow", `for item in [1,2] {
+    total += current.value + item
+    var current = Outcome.Pending()
+    current = Outcome.Pending()
+   }`},
+		{"callback parameter shadow", `[1,2].forEach { current -> total += current }`},
+		{"loop binding shadow", `for current in 0..1 {
+    total += current
+    var other = Outcome.Success(current)
+    other = Outcome.Pending()
+   }`},
+		{"condition with no iterations", `for false { current = Outcome.Pending() }`},
+		{"throws after write", `for item in [1,2] {
+    total += current.value + item
+    if stop {
+     current = Outcome.Pending()
+     throw error.NotFound
+    }
+   }`},
+		{"unreachable write", `for item in [1,2] {
+    total += current.value + item
+    if false { current = Outcome.Pending() }
+   }`},
+		{"callback parameter in loop", `for item in [1,2] {
+    total += current.value + item
+    [1,2].forEach { current -> total += current }
+   }`},
+		{"independent async snapshot", `for item in [1,2] {
+    total += current.value + item
+    async { current = Outcome.Pending() }
+   }`},
+		{"fresh per-iteration proof", `for item in [1,2] {
+    when(current) {
+     is Success -> {
+      total += current.value + item
+      current = Outcome.Pending()
+     }
+     is Failure -> {}
+     is Pending -> {}
+    }
+   }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome, stop: Boolean): Int {
+ var current = value
+ var total = 0
+ return when(current) {
+  is Success -> {
+   `+tc.body+`
+   total
+  }
+  is Failure -> 0
+  is Pending -> 0
+ }
+}
+`)
+			expectNoErrors(t, result)
+		})
+	}
+}
+
+func TestSealedPayloadProofAccountsForLoopExitWrites(t *testing.T) {
+	result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Success -> {
+   for item in [1,2] {
+    current = Outcome.Pending()
+    break
+   }
+   current.value
+  }
+  is Failure -> 0
+  is Pending -> 0
+ }
+}
+`)
+	expectError(t, result, "has no field")
+}
+
+func TestSealedPayloadProofAccountsForAnyMatchWrites(t *testing.T) {
+	result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Success -> {
+   val found = [1,2].any {
+    current = Outcome.Pending()
+    true
+   }
+   current.value
+  }
+  else -> 0
+ }
+}
+`)
+	expectError(t, result, "has no field")
+}
+
+func TestSealedPayloadProofUsesCurrentMatchBinding(t *testing.T) {
+	result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome, update: Boolean): Int {
+ var current = value
+ return when(current) {
+  (when {
+   update -> {
+    current = Outcome.Pending()
+    Outcome.Failure("different")
+   }
+   else -> Outcome.Pending()
+  }) -> 0
+  is Success -> current.value
+  else -> 0
+ }
+}
+`)
+	expectError(t, result, "has no field")
+}
+
+func TestSealedPayloadProofAccountsForAllSelectOperands(t *testing.T) {
+	result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome, update: Boolean, ch: Channel<Int>): Int {
+ var current = value
+ return when(current) {
+  is Success -> {
+   when {
+    <-ch -> { current.value }
+    <-(when {
+     update -> {
+      current = Outcome.Pending()
+      ch
+     }
+     else -> ch
+    }) -> 0
+    else -> 0
+   }
+  }
+  else -> 0
+ }
+}
+`)
+	expectError(t, result, "has no field")
+}
+
+func TestSealedPayloadProofTracksNestedExpressionEffects(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"yield expression", `val selected = for item in [1,2] {
+    current = Outcome.Pending()
+    yield item
+   }`},
+		{"callback nested in branch", `when {
+    flag -> [1,2].forEach { item -> current = Outcome.Pending() }
+    else -> {}
+   }`},
+		{"literal match guard", `when {
+    false -> {}
+    true -> { current = Outcome.Pending() }
+    else -> {}
+   }`},
+		{"literal if guard", `if true { current = Outcome.Pending() }`},
+		{"while entry condition", `for (when {
+    flag -> {
+     current = Outcome.Pending()
+     true
+    }
+    else -> false
+   }) { break }`},
+		{"short circuit", `val flagOrChanged = flag || (when {
+    flag -> false
+    else -> {
+     current = Outcome.Pending()
+     true
+    }
+   })`},
+		{"event argument", `emit Changed(value: when {
+    flag -> {
+     current = Outcome.Pending()
+     1
+    }
+    else -> 2
+   })`},
+		{"object field", `val box = Envelope { value: when {
+    flag -> {
+     current = Outcome.Pending()
+     1
+    }
+    else -> 2
+   } }`},
+		{"template part", `val description = "${when {
+    flag -> {
+     current = Outcome.Pending()
+     1
+    }
+    else -> 2
+   }}"`},
+		{"fallback", `val number = fallback ?: (when {
+    flag -> {
+     current = Outcome.Pending()
+     1
+    }
+    else -> throw error.NotFound
+   })`},
+		{"bang guard", `flag !: throw error.NotFound
+   current = Outcome.Pending()`},
+		{"await statement", `await { current = Outcome.Pending() }`},
+		{"transaction", `transaction { current = Outcome.Pending() }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := analyze(t, sealedConstructorDeclaration+`
+type Envelope { value: Int }
+event Changed(value: Int)
+fn probe(value: Outcome, flag: Boolean, fallback: Int?): Int {
+ var current = value
+ var total = 0
+ return when (current) {
+  is Success -> {
+   for item in [1,2] {
+    total += current.value + item
+    `+tc.body+`
+   }
+   total
+  }
+  else -> 0
+ }
+}
+`)
+			if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "has no field") {
+				t.Fatalf("expected one missing-field diagnostic, got %v", result.Errors)
+			}
+		})
+	}
+}
+
+func TestSealedProofFlowHandlesIncompleteAndTerminatedBlocks(t *testing.T) {
+	assign := &ast.AssignStmt{Target: &ast.Ident{Name: "current"}}
+	redirect := &ast.ReturnStmt{}
+	block := &ast.Block{Stmts: []ast.Stmt{redirect, assign}}
+	transaction := &ast.TransactionExpr{Body: &ast.Block{Stmts: []ast.Stmt{assign}}}
+	branch := &ast.LambdaExpr{Params: []string{"current"}, Body: transaction.Body}
+	for _, tc := range []struct {
+		name string
+		flow sealedFlow
+		want sealedFlow
+	}{
+		{"no block", sealedProofBlock(nil, "current", sealedPlainBlock), sealedFlow{exits: sealedNext}},
+		{"unreachable assignment", sealedProofBlock(block, "current", sealedPlainBlock), sealedFlow{exits: sealedReturn}},
+		{"terminated sequence", sealedFlow{exits: sealedReturn}.then(sealedProofStmt(assign, "current", sealedPlainBlock, true)), sealedFlow{exits: sealedReturn}},
+		{"non-executable declaration", sealedProofStmt(&ast.OnDecl{}, "current", sealedPlainBlock, true), sealedFlow{exits: sealedNext}},
+		{"transaction write", sealedProofExpr(transaction, "current"), sealedFlow{exits: sealedNext, writes: sealedNext}},
+		{"channel receive binding shadow", sealedProofBranch(branch, "current", true), sealedFlow{exits: sealedNext}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.flow != tc.want {
+				t.Fatalf("flow = %#v; want %#v", tc.flow, tc.want)
+			}
+		})
+	}
+}
+
 func TestSealedConstructorRejectsMissingASTValues(t *testing.T) {
 	for _, mutate := range []func(*ast.CallExpr){
 		func(call *ast.CallExpr) { call.Args = []*ast.NamedArg{nil} },

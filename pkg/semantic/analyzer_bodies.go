@@ -214,13 +214,7 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 		a.checkValStmt(s, scope)
 
 	case *ast.IfStmt:
-		condition := a.checkExpr(s.Condition, scope)
-		if condition != nil && !condition.IsNonNullBoolean() {
-			a.addError(s.Pos, "if condition requires non-null Boolean / if 条件必须是非空 Boolean")
-		}
-		childScope := scope.Child()
-		narrowCondition(s.Condition, true, scope, childScope)
-		a.checkBlock(s.Then, childScope)
+		a.checkIfStmt(s, scope)
 
 	case *ast.ForStmt:
 		a.checkForStmt(s, scope)
@@ -263,6 +257,26 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 	}
 }
 
+func (a *Analyzer) checkIfStmt(s *ast.IfStmt, scope *Scope) {
+	condition := a.checkExpr(s.Condition, scope)
+	if condition != nil && !condition.IsNonNullBoolean() {
+		a.addError(s.Pos, "if condition requires non-null Boolean / if 条件必须是非空 Boolean")
+	}
+	child := scope.Child()
+	narrowCondition(s.Condition, true, scope, child)
+	previous := a.sealedProofBoundary
+	writes := a.sealedWriteVersion
+	a.sealedProofBoundary = child
+	a.checkBlock(s.Then, child)
+	a.sealedProofBoundary = previous
+	literal, _ := s.Condition.(*ast.Literal)
+	if a.sealedWriteVersion != writes && (literal == nil || literal.Kind != token.False) {
+		a.mergeSealedProofWrites(scope, func(name string) bool {
+			return sealedProofBlock(s.Then, name, sealedPlainBlock).writes&sealedNext != 0
+		})
+	}
+}
+
 func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	var exprType, binding *ResolvedType
 	if _, channel := channelConstructor(s.Value); channel {
@@ -299,10 +313,9 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	if pos.Line == 0 {
 		pos = s.Pos // fallback for older AST without NamePos
 	}
-	if s.Type == nil && hasSealedPayloadView(binding) {
-		exprType = binding
+	if a.defineVariable(scope, s.Name, exprType, pos, s.Mutable) && s.Type == nil && hasSealedPayloadView(binding) {
+		scope.Narrow(s.Name, binding)
 	}
-	a.defineVariable(scope, s.Name, exprType, pos, s.Mutable)
 }
 
 func (a *Analyzer) rejectAwaitTupleBinding(statement *ast.ValStmt, await *ast.AwaitExpr, result *ResolvedType) bool {
@@ -320,13 +333,15 @@ func (a *Analyzer) rejectAwaitTupleBinding(statement *ast.ValStmt, await *ast.Aw
 }
 
 // Failed declarations preserve the earlier binding; discards bind no name.
-func (a *Analyzer) defineVariable(scope *Scope, name string, typ *ResolvedType, pos token.Position, mutable bool) {
+func (a *Analyzer) defineVariable(scope *Scope, name string, typ *ResolvedType, pos token.Position, mutable bool) bool {
 	if name == "_" {
-		return
+		return false
 	}
 	if !scope.Define(&Symbol{Name: name, Kind: SymVariable, Type: typ, Pos: pos, Mutable: mutable}) {
 		a.addError(pos, "duplicate variable binding '%s' in the same scope / 同一作用域重复声明变量 '%s'", name, name)
+		return false
 	}
+	return true
 }
 
 // defineDestructured unpacks a tuple type into individual variables.
@@ -362,10 +377,15 @@ func (a *Analyzer) checkAssignStmt(s *ast.AssignStmt, scope *Scope) {
 		if s.Op == "=" {
 			ident.NarrowedTag = false
 		}
-		scope.invalidateNarrowing(ident.Name)
-		if sym := scope.Lookup(ident.Name); sym != nil {
+		sym := scope.Lookup(ident.Name)
+		if sym != nil && sym.Type != nil && sym.Type.Kind == TypeSealed {
+			a.sealedWriteVersion++
+			a.invalidateSealedProof(scope, ident.Name)
+		} else {
+			scope.invalidateNarrowing(ident.Name)
+		}
+		if sym != nil {
 			if sym.Type != nil {
-				sym.Type = a.nominalValueType(sym.Type)
 				if s.Op == "=" {
 					a.setExprResolvedType(s.Target, sym.Type)
 				}
@@ -431,6 +451,12 @@ func (a *Analyzer) checkForStmt(s *ast.ForStmt, scope *Scope) *ResolvedType {
 
 func (a *Analyzer) checkForBody(s *ast.ForStmt, scope *Scope, required bool) *ResolvedType {
 	childScope := scope.Child()
+	previous := a.sealedProofBoundary
+	writes := a.sealedWriteVersion
+	a.sealedProofBoundary = childScope
+	if s.VarName == "" {
+		a.maskLoopSealedProofs(s, childScope, required)
+	}
 	if s.Collection != nil {
 		collType := a.checkExpr(s.Collection, childScope)
 		if s.VarName == "" && collType != nil && !collType.IsNonNullBoolean() {
@@ -444,11 +470,18 @@ func (a *Analyzer) checkForBody(s *ast.ForStmt, scope *Scope, required bool) *Re
 				Type: itemType,
 				Pos:  s.Pos,
 			})
+			a.maskLoopSealedProofs(s, childScope, required)
 		}
 	}
 	a.loopDepth++
 	a.checkResultBlock(s.Body, childScope, required)
 	a.loopDepth--
+	a.sealedProofBoundary = previous
+	if a.sealedWriteVersion != writes {
+		a.mergeSealedProofWrites(scope, func(name string) bool {
+			return sealedProofLoop(s, name, required, sealedPlainBlock).writes&sealedNext != 0
+		})
+	}
 	return a.inferForExprType(s.Body)
 }
 

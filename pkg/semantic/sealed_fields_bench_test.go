@@ -47,3 +47,54 @@ func BenchmarkAnalyzeSealedPayloads(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkAnalyzeSealedPayloadFlow(b *testing.B) {
+	for _, sample := range []struct {
+		prefix, body string
+	}{
+		{"", `
+   for item in items {
+    if item > 0 { total += current.value }
+   }
+   val alias = current
+   val offset = when { choose -> current.value else -> alias.value }
+   total + offset
+`},
+		{"any/", `
+   val found = [1,2].any {
+    total += current.value + it
+    current = Outcome.Pending()
+    true
+   }
+   total
+`},
+	} {
+		for _, count := range []int{1, 128} {
+			var source strings.Builder
+			source.WriteString("sealed Outcome { Ready(value: Int) Pending }\n")
+			for i := range count {
+				fmt.Fprintf(&source, `
+fn probe%d(value: Outcome, items: [Int], choose: Boolean): Int {
+ var current = value
+ return when(current) {
+  is Ready -> {
+   var total = 0
+   %s
+  }
+  is Pending -> 0
+ }
+}
+`, i, sample.body)
+			}
+			file := parseFile(b, source.String())
+			b.Run(fmt.Sprintf("%s%d", sample.prefix, count), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if result := Analyze([]*ast.File{file}); len(result.Errors) != 0 {
+						b.Fatal(result.Errors)
+					}
+				}
+			})
+		}
+	}
+}
