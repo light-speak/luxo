@@ -31,7 +31,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-path-claims-c2d0d75",
-    "parent": "27ed1cb8a6b6fbb1be3f106c82a0c77e0077b467",
+    "parent": "66867cbf11c33c3efca50c35d4241680d5324b63",
     "event": "push"
   },
   "sourceArms": {
@@ -597,6 +597,37 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "composeMode": "0"
+    },
+    "reviewGenStateChanges": {
+      "commit": "a66264a031d44d6b2a938fc0a312556e59d4a243",
+      "tree": "d8e3ea09cf3ffd79b37801fe4c8050bbea8a62a4",
+      "parents": [
+        "6d54439e96b94faed5bd99cc4044f5131cd058d0"
+      ],
+      "compareBase": "6d54439e96b94faed5bd99cc4044f5131cd058d0",
+      "paths": [
+        "cmd/luxo/diagnostic_root_project_access_unix_test.go",
+        "cmd/luxo/gen.go",
+        "cmd/luxo/gen_apply_identity_linux_test.go",
+        "cmd/luxo/gen_parent_observation_linux.go",
+        "cmd/luxo/gen_parent_observation_linux_test.go",
+        "cmd/luxo/gen_pending_stage_unix_test.go",
+        "cmd/luxo/gen_preparation_boundary_unix_test.go",
+        "cmd/luxo/gen_publication_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_retained_fault_linux_test.go",
+        "cmd/luxo/gen_retained_metadata_linux.go",
+        "cmd/luxo/gen_retained_metadata_linux_test.go",
+        "cmd/luxo/gen_retained_test.go",
+        "internal/filepublish/access_linux.go",
+        "internal/filepublish/filepublish.go",
+        "internal/filepublish/filepublish_test.go",
+        "internal/filepublish/save_source_other.go"
+      ],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "composeMode": "0"
     }
   },
   "comparisonScopes": {
@@ -832,6 +863,36 @@
       "baseRole": "Main",
       "baseArm": "reviewMain",
       "candidateArm": "reviewGenPairedRoot",
+      "baseTree": "d75b234f3fa0521ed991a7bb743729e2bba1cb22",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": false,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-gen-state-changes": {
+      "baseRole": "Main",
+      "baseArm": "reviewGenPairedRoot",
+      "candidateArm": "reviewGenStateChanges",
+      "baseTree": "50fb97465c0da98516ce924d9d6cd1d7dc01063c",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": true,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-main-gen-state-changes": {
+      "baseRole": "Main",
+      "baseArm": "reviewMain",
+      "candidateArm": "reviewGenStateChanges",
       "baseTree": "d75b234f3fa0521ed991a7bb743729e2bba1cb22",
       "suites": [
         "gen",

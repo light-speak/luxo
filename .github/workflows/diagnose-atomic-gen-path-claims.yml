@@ -17,13 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - comparison: published-gen-paired-root
+          - comparison: published-gen-state-changes
             suite: gen
-          - comparison: published-gen-paired-root
+          - comparison: published-gen-state-changes
             suite: changed
-          - comparison: published-main-gen-paired-root
+          - comparison: published-main-gen-state-changes
             suite: gen
-          - comparison: published-main-gen-paired-root
+          - comparison: published-main-gen-state-changes
             suite: changed
     env:
       GOTOOLCHAIN: local
