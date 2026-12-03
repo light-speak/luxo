@@ -132,11 +132,9 @@ func (g *GeneratorContext) generateCompiledEventValues(result *semantic.Result, 
 	var b strings.Builder
 	writeHeader(&b, packageName, "value_event.gen.go")
 	b.WriteString("import (\n\"fmt\"\n\"github.com/light-speak/luxo/pkg/lux/codec\"\n\"github.com/light-speak/luxo/pkg/lux/event\"\n")
-	if generatedPackages(body.String()).has("api") {
-		b.WriteString("\"github.com/light-speak/luxo/pkg/lux/api\"\n")
-	}
-	writeEventBodyImports(&b, body.String())
+	source := body.String()
+	writeEventBodyImports(&b, source, false)
 	b.WriteString(")\n\n")
-	b.WriteString(body.String())
+	b.WriteString(source)
 	return []byte(b.String())
 }
