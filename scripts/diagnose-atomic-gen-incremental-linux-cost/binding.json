@@ -31,7 +31,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-path-claims-c2d0d75",
-    "parent": "b9d4a1ce9f7b770bfff0926ec5838d3c76726c09",
+    "parent": "59387d5cb3db597eaf08107a4fc82d26e4d42c46",
     "event": "push"
   },
   "sourceArms": {
@@ -499,6 +499,22 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "composeMode": "1"
+    },
+    "reviewGenRetained": {
+      "commit": "99cf2ea1082e68f0f07bd5ce07d1a5dda286f85f",
+      "tree": "f9e2477ec829926c1c3acfad288bfa52ed5595ac",
+      "parents": [
+        "4f195816753d0b97a6a5ff5575dbcd2f88d474e2"
+      ],
+      "compareBase": "4f195816753d0b97a6a5ff5575dbcd2f88d474e2",
+      "paths": [
+        "cmd/luxo/gen_publication_mutation_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_retained_test.go"
+      ],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "composeMode": "0"
     }
   },
   "comparisonScopes": {
@@ -576,6 +592,36 @@
         "gen"
       ],
       "equivalentAllLeaves": true,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-gen-retained": {
+      "baseRole": "Main",
+      "baseArm": "reviewGen",
+      "candidateArm": "reviewGenRetained",
+      "baseTree": "529f586541640a6ada38c28cf4d6efa85cee3d83",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": true,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-main-gen-retained": {
+      "baseRole": "Main",
+      "baseArm": "reviewMain",
+      "candidateArm": "reviewGenRetained",
+      "baseTree": "d75b234f3fa0521ed991a7bb743729e2bba1cb22",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": false,
       "fixtureSuffixWidth": 10,
       "equalSourcePathWidth": true,
       "publishedHeads": true,
