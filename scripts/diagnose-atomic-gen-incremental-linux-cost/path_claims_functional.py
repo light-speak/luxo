@@ -26,6 +26,36 @@ PATTERN = r"^(TestGenerationPublicationRejectsAliasedDestinations|TestInspectGen
 BASE_BINARY = "f8715abcc31998093450cb0922c61f0528fecb5076c7f2a6dfdf27d18336aead"
 
 
+def compare_path_widths(binary, cwd, scratch):
+    cpu = min(os.sched_getaffinity(0))
+    samples = []
+    for trial in range(6):
+        row = {}
+        order = ("9", "10") if trial % 2 == 0 else ("10", "9")
+        for width in order:
+            options = [
+                "taskset", "-c", str(cpu), binary, "-test.run=^$",
+                "-test.bench=^BenchmarkCLIGenerationPublicationAudit$/^first$/^1$",
+                "-test.benchtime=3x", "-test.cpu=1", "-test.benchmem",
+            ]
+            result = subprocess.run(options, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=120,
+                                    env={**os.environ, "TMPDIR": str(scratch),
+                                         "LUXO_DIAGNOSTIC_FIXTURE_WIDTH": width})
+            raw = result.stdout
+            (OUT / f"width-{trial + 1}-{width}.log").write_text(raw)
+            assert result.returncode == 0 and "PASS" in raw.splitlines()
+            line, = re.findall(r"^BenchmarkCLIGenerationPublicationAudit/first/1(?:-1)?[ \t]+(.+)$", raw, re.M)
+            count, ns, ns_unit, nbytes, bytes_unit, count_allocs, alloc_unit = line.split()
+            assert count == "3" and (ns_unit, bytes_unit, alloc_unit) == ("ns/op", "B/op", "allocs/op")
+            row[width] = {"nanoseconds": float(ns), "bytes": float(nbytes), "allocs": float(count_allocs)}
+        samples.append(row)
+    (OUT / "path-width-calibration.json").write_text(json.dumps({
+        "sameBinarySHA256": sha256(binary.read_bytes()).hexdigest(), "cpu": cpu, "onlyVariable": "scratch suffix width",
+        "iterations": 3, "order": "AB/BA", "samples": samples,
+    }, indent=2) + "\n")
+
+
 def main():
     OUT.mkdir(parents=True)
     manifest = json.loads((HERE / "binding.json").read_bytes())
@@ -64,6 +94,7 @@ def main():
         new_test = "TestInspectGenerationOperationsSkipsWithoutClaimingAPath/redirect_after_direct"
         require(new_test not in base_tests and trial_tests == base_tests | {new_test},
                 "the path-index candidate must keep every baseline test and add the late redirect case")
+        compare_path_widths(tools / scope["baseRole"], sources[scope["baseRole"]] / "cmd/luxo", scratch)
     save(OUT / "result.json", {
         "nativeFunctionalPassed":True, "sourceTrees":{
             scope["baseRole"]: scope["baseTree"],

@@ -71,6 +71,7 @@ jobs:
       CGO_ENABLED: '0'
       GOAMD64: v1
       GOMAXPROCS: '1'
+      LUXO_DIAGNOSTIC_FIXTURE_WIDTH: "10"
       ATOMIC_TIMING_PROFILE: full
       ATOMIC_TIMING_SUITE: ${{ matrix.suite }}
       ATOMIC_TIMING_COMPARISON: path-claims

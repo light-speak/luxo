@@ -32,7 +32,7 @@ func BenchmarkCLIComposePublicationAudit(b *testing.B) {
 }
 
 func benchmarkComposePublication(b *testing.B, phase string, count int, transactional bool) {
-	enterCacheGenerationScratch(b)
+	enterFixedGenerationScratch(b)
 	quietModuleGeneration(b)
 	setupComposeAuditProject(b, count)
 	rootCmd.SetArgs([]string{"deploy", "compose"})

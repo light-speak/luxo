@@ -24,7 +24,7 @@ func BenchmarkCLIGenerationPublicationAudit(b *testing.B) {
 }
 
 func benchmarkGenerationPublication(b *testing.B, phase string, modules int, transactional bool) {
-	enterCacheGenerationScratch(b)
+	enterFixedGenerationScratch(b)
 	quietModuleGeneration(b)
 	setupPublicationBenchmark(b, modules)
 	if phase != "first" {
@@ -190,4 +190,34 @@ func publicationAuditSnapshot(b *testing.B) map[string]string {
 		b.Fatal(err)
 	}
 	return snapshot
+}
+
+// The controlled comparison keeps both test arms at the same pathname length.
+func enterFixedGenerationScratch(b *testing.B) {
+	b.Helper()
+	root, err := filepath.Abs(filepath.Join("..", "..", ".tmp"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0755); err != nil {
+		b.Fatal(err)
+	}
+	suffix := "0000000000"
+	switch os.Getenv("LUXO_DIAGNOSTIC_FIXTURE_WIDTH") {
+	case "", "10":
+	case "9":
+		suffix = "000000000"
+	default:
+		b.Fatal("invalid diagnostic pathname width")
+	}
+	directory := filepath.Join(root, "cache-module-generation-"+suffix)
+	if err := os.Mkdir(directory, 0700); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := os.RemoveAll(directory); err != nil {
+			b.Error(err)
+		}
+	})
+	b.Chdir(directory)
 }

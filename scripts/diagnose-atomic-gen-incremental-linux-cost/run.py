@@ -97,7 +97,7 @@ def checkout_layer(manifest, scope, resources, work):
     sources = {}
     for role, arm_name in ((scope["baseRole"], scope["baseArm"]), ("Gen", scope["candidateArm"])):
         arm = manifest["sourceArms"][arm_name]
-        source = resources.enter_context(ENGINE["checkout"](work / role, project["mainBase"]))
+        source = resources.enter_context(ENGINE["checkout"](work / role.ljust(4, "_"), project["mainBase"]))
         if "bundle" in arm:
             raw = gzip.decompress(input_bytes(manifest, HERE / arm["bundle"]))
             require(checksum(raw) == arm["patchSHA256"], "wrong exact source payload")
@@ -111,6 +111,7 @@ def checkout_layer(manifest, scope, resources, work):
         require(checksum((source / ENGINE["FIXTURE"]).read_bytes()) == project["originalSaveFixtureSHA256"], "original fixture drift")
         sources[role] = source
     require(manifest["sourceArms"][scope["baseArm"]]["tree"] == scope["baseTree"], "wrong comparison baseline")
+    require(len({len(os.fsencode(path)) for path in sources.values()}) == 1, "unequal benchmark source path lengths")
     return sources
 
 
@@ -258,6 +259,9 @@ def run():
     scope_name = os.environ["ATOMIC_TIMING_COMPARISON"]
     scope = manifest["comparisonScopes"][scope_name]
     profile_name = configure_profile(manifest, scope, suite)
+    if "fixtureSuffixWidth" in scope:
+        require(os.environ.get("LUXO_DIAGNOSTIC_FIXTURE_WIDTH") == str(scope["fixtureSuffixWidth"]),
+                "wrong controlled benchmark fixture width")
     require(scope["baseArm"] in manifest["sourceArms"] and scope["candidateArm"] in manifest["sourceArms"], "wrong exact source arms")
     go = json.loads(cmd("go", "env", "-json", *manifest["go"]))
     require(go == manifest["go"] and os.environ["GOMAXPROCS"] == "1" and not os.getenv("GOFLAGS"),

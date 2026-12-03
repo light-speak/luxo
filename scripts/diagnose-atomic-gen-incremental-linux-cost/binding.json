@@ -15,8 +15,8 @@
     "CGO_ENABLED": "0"
   },
   "inputsSHA256": {
-    "gen-bench.go.txt": "85e86695a427433ceea454613fd099568df6e5616389d18208a80e85da09e3ba",
-    "compose-bench.go.txt": "14bb80e04fe08e3405b1c26b1409faa87f62ad065ca74379414664d06d2f9c29",
+    "gen-bench.go.txt": "d04b148f2a7fbdfeaba308cabc5b4f23036234946dfdb05434dde9a3c52a822d",
+    "compose-bench.go.txt": "13aa81b1160d0d9dd45b1673158df6b33ef37bd85a45b5792d37fafe62f7485a",
     "changed-outputs.go.txt": "2253a54c85fe8770721bc401c6437a2c80b02f28ec9f1fb2510326cf50a18194",
     "zero-modules.go.txt": "4440630e11fc25ecc1d9712b4651ab619ff0b29400ffa95df699570d0230fac2",
     "directory-change.go.txt": "92d3756d17573cff6040675ac4bf02691cdbda269eea05c22d4894f5a599bcab",
@@ -26,12 +26,12 @@
     "gen-compose-scope-main8181497.patch.gz": "9501fe1c4f3a189c743960848f20fe76bd6c169d34366e6922efa9a7daefc3f3",
     "path-claims-c2d0d75.patch.gz": "28a578e05a38e3f8eb676a8dbea986efd13ae534a59e2a4ae4f86c8f25ec42a6"
   },
-  "diagnosticRunnerSHA256": "91d4389cb0c950dd512bb2035717d162c7e80d996343398633441653d70e2186",
+  "diagnosticRunnerSHA256": "3a8140ce513a3d6b8562204e0c6c8e42441cb2cf18e21c810e7aa388ced0030f",
   "functionalRunnerSHA256": "87439b48df1e3d54b023371e8c611fc757999352265ba3479505de8c043cf4c6",
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-path-claims-c2d0d75",
-    "parent": "f11019de4cb77cd366cc09fdd0833c302b7a575a",
+    "parent": "46975b7b24a6db32fe6bb9ec49861f1417df5cbc",
     "event": "push"
   },
   "sourceArms": {
@@ -340,7 +340,9 @@
         "gen",
         "compose"
       ],
-      "equivalentAllLeaves": true
+      "equivalentAllLeaves": true,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true
     }
   },
   "caseProfiles": {
