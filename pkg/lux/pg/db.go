@@ -24,13 +24,17 @@ type Rows = pgx.Rows
 // ScanFunc scans the current row into a T. Generated per-model with zero reflection.
 type ScanFunc[T any] func(rows Rows) (*T, error)
 
-// conn is the internal interface satisfied by both *pgxpool.Pool and pgx.Tx.
-// Not exported — generated code never sees this.
+// conn is the query surface shared by the pool, root transactions and savepoints.
 type conn interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+type transaction interface {
+	conn
+	Commit(context.Context) error
+	Rollback(context.Context) error
 }
 
 // DB wraps a pgx connection pool or transaction.
@@ -91,25 +95,41 @@ func (db *DB) Pool() *pgxpool.Pool {
 // context and rolls back on error, cancellation, panic, or Goexit. Panics propagate.
 // A nested call uses a savepoint on the current connection, not a new pool
 // transaction, so releasing it never commits independently of its parent.
-func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) (err error) {
-	pgxTx, err := db.conn.Begin(ctx)
+func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
+	switch current := db.conn.(type) {
+	case pgx.Tx:
+		return db.runSavepoint(ctx, current, fn)
+	case *savepoint:
+		if current.closed {
+			return fmt.Errorf("pg: begin tx: %w", pgx.ErrTxClosed)
+		}
+		return db.runSavepoint(ctx, current.tx, fn)
+	}
+	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("pg: begin tx: %w", err)
 	}
+	return db.runTransaction(ctx, tx, fn)
+}
 
-	txDB := &DB{pool: db.pool, conn: pgxTx}
+func (db *DB) runTransaction(ctx context.Context, tx transaction, fn func(*DB) error) (err error) {
+	txDB := &DB{pool: db.pool, conn: tx}
 	returned := false
 	defer func() {
 		if returned && err == nil {
 			err = ctx.Err()
 		}
 		if !returned || err != nil {
-			err = db.rollbackTransaction(ctx, pgxTx, err)
+			err = rollbackTransaction(ctx, tx, err)
 			return
 		}
-		err = pgxTx.Commit(ctx)
+		err = tx.Commit(ctx)
 		if err != nil {
-			err = db.discardUnconfirmedSavepoint(ctx, err)
+			if sp, nested := tx.(*savepoint); nested {
+				cleanupCtx, cancel := transactionCleanupContext(ctx)
+				defer cancel()
+				err = discardTxConnection(cleanupCtx, sp.tx, err)
+			}
 		}
 	}()
 
@@ -118,32 +138,26 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) (err error) {
 	return
 }
 
-func (db *DB) rollbackTransaction(ctx context.Context, tx pgx.Tx, cause error) error {
+func rollbackTransaction(ctx context.Context, tx transaction, cause error) error {
 	// A savepoint must remain recoverable if the operation is canceled while
 	// rolling back. For a root transaction pgx discards the connection on failure.
-	if _, nested := db.conn.(pgx.Tx); nested || ctx.Err() != nil {
+	sp, nested := tx.(*savepoint)
+	if nested || ctx.Err() != nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), transactionCleanupTimeout)
+		ctx, cancel = transactionCleanupContext(ctx)
 		defer cancel()
 	}
 	if err := tx.Rollback(ctx); err != nil {
-		return db.discardUnconfirmedSavepoint(ctx, errors.Join(cause, fmt.Errorf("pg: rollback tx: %w", err)))
+		cause = errors.Join(cause, fmt.Errorf("pg: rollback tx: %w", err))
+		if nested {
+			return discardTxConnection(ctx, sp.tx, cause)
+		}
 	}
 	return cause
 }
 
-func (db *DB) discardUnconfirmedSavepoint(ctx context.Context, cause error) error {
-	parent, nested := db.conn.(pgx.Tx)
-	if !nested {
-		return cause
-	}
-	// Only a nested failure leaves the parent holding a possibly dirty connection.
-	closeCtx, cancel := context.WithTimeout(ctx, transactionCleanupTimeout)
-	defer cancel()
-	if err := parent.Conn().Close(closeCtx); err != nil {
-		return errors.Join(cause, fmt.Errorf("pg: close tx connection: %w", err))
-	}
-	return cause
+func transactionCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), transactionCleanupTimeout)
 }
 
 // QueryRows executes a SELECT and scans all rows using the provided scan function.
