@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"syscall"
@@ -39,6 +40,59 @@ func observeDeepGenerationParents(root *os.Root, path string) (observed bool, cl
 	return true, nil
 }
 
+func checkGenerationParentsAfterObservation(root *os.Root, path string) error {
+	start, err := observeSparseGenerationParents(root, path)
+	if err != nil || start < 0 {
+		return err
+	}
+	if start == 0 {
+		return checkGenerationParentsOriginal(root, path)
+	}
+	for i := start; i < len(path); i++ {
+		if path[i] == '/' {
+			if err := checkGenerationParentDirectory(root, path[:i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Reobserve every prefix from the root, even when an earlier lookup found it
+// missing. Incomplete optional traversals resume stock lookups at that prefix.
+func observeSparseGenerationParents(root *os.Root, path string) (int, error) {
+	if generationParentFstatatTrap == 0 || strings.Count(path, "/") < 3 ||
+		strings.IndexByte(path, 0) >= 0 || !validGenerationPath(path) {
+		return 0, nil
+	}
+	directory, err := root.OpenFile(".", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return 0, nil
+	}
+	defer directory.Close()
+	fd := int(directory.Fd())
+	for i := range len(path) {
+		if path[i] != '/' {
+			continue
+		}
+		prefix := path[:i]
+		kind, err, _ := walkGenerationPathKindAt(fd, prefix, false, true, nil)
+		if err == unix.ENOENT {
+			continue
+		}
+		if err != nil {
+			return -1, &os.PathError{Op: "statat", Path: prefix, Err: err}
+		}
+		if kind == 0 {
+			return i, nil
+		}
+		if kind != unix.S_IFDIR {
+			return -1, fmt.Errorf("%s: %w", prefix, errGenerationParentChanged)
+		}
+	}
+	return -1, nil
+}
+
 // The parent pass has closed its descriptor before this fresh leaf lookup.
 // An inconclusive walk delegates to Root.Lstat. Once the terminal stat runs,
 // its result takes priority over temporary closes, as it does in Root.Lstat.
@@ -73,6 +127,10 @@ func generationPathKindAt(root int, path string, retryStat bool) (kind uint32, s
 }
 
 func generationPathKindAtWithStat(root int, path string, retryStat bool, info *unix.Stat_t) (kind uint32, statErr, closeErr error) {
+	return walkGenerationPathKindAt(root, path, retryStat, false, info)
+}
+
+func walkGenerationPathKindAt(root int, path string, retryStat, acceptMissingParent bool, info *unix.Stat_t) (kind uint32, statErr, closeErr error) {
 	current := root
 	defer func() {
 		if current != root {
@@ -92,6 +150,9 @@ func generationPathKindAtWithStat(root int, path string, retryStat bool, info *u
 		}
 		next, err := openGenerationObservationParent(current, component)
 		if err != nil {
+			if acceptMissingParent && err == unix.ENOENT {
+				return 0, err, nil
+			}
 			return 0, nil, nil
 		}
 		previous := current

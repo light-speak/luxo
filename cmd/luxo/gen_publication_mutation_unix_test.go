@@ -84,6 +84,36 @@ func TestGenerationPublicationRetriesOutputParentSyncAfterStaging(t *testing.T) 
 	assertPublicationMissing(t, stage, journal.transaction.path, generationTransactionPath, generationGuardPath)
 }
 
+func TestGenMixedPublicationRollsBackWhenRetainedParentCannotSync(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions require a non-root user")
+	}
+	enterCacheGenerationScratch(t)
+	changed := filepath.FromSlash("lucis/user/main.gen.go")
+	parent := filepath.FromSlash("service/user/luxo")
+	retained := filepath.Join(parent, "model.gen.go")
+	writeCoverageFile(t, changed, "old entry")
+	writeCoverageFile(t, retained, "unchanged model")
+	writeCoverageFile(t, "luxo.schema.json", "unchanged schema")
+	writeCoverageFile(t, "luxo.lock", "unchanged lock")
+	ops := []generationFile{
+		{path: retained, data: []byte("unchanged model"), action: replaceGeneratedFile},
+		{path: changed, data: []byte("new entry"), action: replaceGeneratedFile},
+		{path: "luxo.schema.json", data: []byte("unchanged schema"), action: replaceGeneratedFile},
+		{path: "luxo.lock", data: []byte("unchanged lock"), action: replaceGeneratedFile},
+	}
+	err := commitMixedGenerationAfterExternalChange(t, ops, changed, func() {
+		restrictCoveragePath(t, parent, 0300)
+	})
+	var pathErr *os.PathError
+	if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Op != "openat" || pathErr.Path != parent {
+		t.Fatalf("retained parent sync = %v, want open permission error for %q", err, parent)
+	}
+	assertPublicationContent(t, changed, "old entry")
+	assertPublicationContent(t, retained, "unchanged model")
+	assertPublicationMissing(t, generationTransactionPath, generationGuardPath)
+}
+
 func restrictDirectoryAfterStage(t *testing.T, root *os.Root, trigger, blocked string) context.Context {
 	t.Helper()
 	observed := false

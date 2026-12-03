@@ -76,6 +76,164 @@ func TestRetainedMetadataAvoidsFreshFileInfoAllocation(t *testing.T) {
 	}
 }
 
+func TestGenerationComparisonReducesPathObservationAllocations(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	root, _, data := retainedMetadataFixture(t)
+	for _, path := range []string{"service/user/luxo/other.gen.go", retainedMetadataPath} {
+		t.Run(path, func(t *testing.T) {
+			if err := root.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := root.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allocations := func(compare func(*os.Root, string, os.FileInfo, []byte) (bool, error)) float64 {
+				return testing.AllocsPerRun(20, func() {
+					if same, err := compare(root, path, info, data); !same || err != nil {
+						t.Fatalf("compare: %v, %v", same, err)
+					}
+				})
+			}
+			stock := allocations(filepublish.ObservedContentsEqual)
+			candidate := allocations(compareGenerationFileContents)
+			t.Logf("post-read path check allocations: stock=%v candidate=%v", stock, candidate)
+			if candidate >= stock {
+				t.Fatalf("post-read path check allocated %v times, stock %v", candidate, stock)
+			}
+		})
+	}
+}
+
+func TestGenerationComparisonPreservesObservedPostReadChanges(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	for _, sample := range []struct {
+		name string
+		edit func(*os.Root) error
+		same bool
+		op   string
+	}{
+		{"mode", func(root *os.Root) error { return root.Chmod(retainedMetadataPath, 0400) }, true, ""},
+		{"size", func(root *os.Root) error { return root.WriteFile(retainedMetadataPath, []byte("short"), 0600) }, false, ""},
+		{"mtime", func(root *os.Root) error {
+			stamp := time.Unix(2000000000, 123456789)
+			return root.Chtimes(retainedMetadataPath, stamp, stamp)
+		}, false, ""},
+		{"missing", func(root *os.Root) error { return root.Remove(retainedMetadataPath) }, false, "statat"},
+		{"leaf link", func(root *os.Root) error {
+			if err := root.Rename(retainedMetadataPath, retainedMetadataPath+".old"); err != nil {
+				return err
+			}
+			return root.Symlink(filepath.Base(retainedMetadataPath)+".old", retainedMetadataPath)
+		}, false, "publish"},
+		{"linked parent", func(root *os.Root) error {
+			parent := filepath.Dir(retainedMetadataPath)
+			if err := root.Rename(parent, parent+".old"); err != nil {
+				return err
+			}
+			return root.Symlink(filepath.Base(parent)+".old", parent)
+		}, true, ""},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			root, expected, data := retainedMetadataFixture(t)
+			probed := false
+			same, err := filepublish.ObservedContentsEqualWithPathCheck(root, retainedMetadataPath, expected, data,
+				func(root *os.Root, path string, observed os.FileInfo) (filepublish.ObservedPathStatus, error) {
+					probed = true
+					if err := sample.edit(root); err != nil {
+						t.Fatal(err)
+					}
+					return observeComparisonPath(root, path, observed)
+				})
+			if !probed || same != sample.same {
+				t.Fatalf("post-read comparison = %v, %v, checked=%v", same, err, probed)
+			}
+			if sample.op == "" && err != nil {
+				t.Fatal(err)
+			}
+			if sample.op != "" {
+				var pathErr *os.PathError
+				if !errors.As(err, &pathErr) || pathErr.Op != sample.op {
+					t.Fatalf("post-read error = %v, want operation %q", err, sample.op)
+				}
+				if sample.op == "statat" && (pathErr.Path != retainedMetadataPath || !errors.Is(pathErr.Err, unix.ENOENT)) {
+					t.Fatalf("terminal missing error differed: %+v", pathErr)
+				}
+			}
+		})
+	}
+}
+
+func TestGenerationComparisonDoesNotRetryAnObservedReplacement(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	root, expected, data := retainedMetadataFixture(t)
+	same, err := filepublish.ObservedContentsEqualWithPathCheck(root, retainedMetadataPath, expected, data,
+		func(root *os.Root, path string, observed os.FileInfo) (filepublish.ObservedPathStatus, error) {
+			if err := root.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := root.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			status, err := observeComparisonPath(root, path, observed)
+			if restoreErr := root.Rename(path+".old", path); restoreErr != nil {
+				t.Fatal(restoreErr)
+			}
+			return status, err
+		})
+	var pathErr *os.PathError
+	if same || !errors.As(err, &pathErr) || pathErr.Op != "publish" {
+		t.Fatalf("observed replacement was lost: %v, %v", same, err)
+	}
+}
+
+func TestGenerationComparisonTerminalFailureBeforeClose(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	const mode = "LUXO_TEST_GEN_COMPARISON_PATH_FAULT"
+	if os.Getenv(mode) == "" {
+		runGenerationApplyIdentityChild(t, "^TestGenerationComparisonTerminalFailureBeforeClose$", mode+"=1", t.TempDir())
+		return
+	}
+	requireCLIFaultChild(t)
+	writeCoverageFile(t, generationLeafFaultPath, "generated content")
+	root := openPublicationTestRoot(t)
+	expected, err := root.Lstat(generationLeafFaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	var slots [3]int
+	for i := range slots {
+		slots[i], err = unix.Eventfd(0, unix.EFD_CLOEXEC)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, fd := range slots {
+		if err := unix.Close(fd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installGenerationLeafFaults(t, slots[0], slots[1])
+	state, err := observeComparisonPath(root, generationLeafFaultPath, expected)
+	var pathErr *os.PathError
+	if state != filepublish.ComparisonPathUnobserved || !errors.As(err, &pathErr) ||
+		pathErr.Op != "statat" || pathErr.Path != generationLeafFaultPath || !errors.Is(err, unix.EINTR) {
+		t.Fatalf("post-read comparison lost the terminal error: %v, %v", state, err)
+	}
+	if _, err := unix.FcntlInt(uintptr(slots[0]), unix.F_GETFD, 0); err != nil {
+		t.Fatalf("close fault was not observed: %v", err)
+	}
+}
+
 func TestRetainedMetadataKeepsFreshBoundaries(t *testing.T) {
 	for _, sample := range []struct {
 		name   string

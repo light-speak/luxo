@@ -163,7 +163,7 @@ func TestCompareOpenedContentsRejectsChangedNamesAndHandles(t *testing.T) {
 				}
 				wantErr = pathErr.Err
 			}
-			_, same, err := compareOpenedContents(root, sample.destination, file, before, data)
+			_, same, err := compareOpenedContents(root, sample.destination, file, before, data, nil)
 			if same || err == nil || (wantErr != nil && !errors.Is(err, wantErr)) {
 				t.Fatalf("stale comparison = %v, %v", same, err)
 			}
@@ -172,6 +172,62 @@ func TestCompareOpenedContentsRejectsChangedNamesAndHandles(t *testing.T) {
 				if !errors.As(err, &pathErr) || pathErr.Op != "publish" {
 					t.Fatalf("stale identity did not return a publication error: %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestObservedContentsEqualWithPathCheckPreservesResults(t *testing.T) {
+	failedLookup := errors.New("terminal observation failed")
+	for _, sample := range []struct {
+		name  string
+		state ObservedPathStatus
+		err   error
+		same  bool
+	}{
+		{"fallback", ComparisonPathUnobserved, nil, true},
+		{"unchanged", ComparisonPathUnchanged, nil, true},
+		{"changed metadata", ComparisonPathMetadataChanged, nil, false},
+		{"changed identity", ComparisonPathIdentityChanged, nil, false},
+		{"terminal error", ComparisonPathUnobserved, failedLookup, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			data := []byte("lock")
+			if err := root.WriteFile("lock", data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := root.Lstat("lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			check := func(gotRoot *os.Root, name string, opened os.FileInfo) (ObservedPathStatus, error) {
+				calls++
+				if gotRoot != root || name != "lock" || !os.SameFile(opened, expected) {
+					t.Fatalf("post-read check: %v %q %v", gotRoot, name, opened)
+				}
+				return sample.state, sample.err
+			}
+			same, err := ObservedContentsEqualWithPathCheck(root, "lock", expected, []byte("miss"), check)
+			if same || err != nil || calls != 0 {
+				t.Fatalf("a content mismatch ran the post-read check: %v, %v, calls=%d", same, err, calls)
+			}
+			same, err = ObservedContentsEqualWithPathCheck(root, "lock", expected, data, check)
+			if same != sample.same || calls != 1 {
+				t.Fatalf("post-read check = %v, %v, calls=%d", same, err, calls)
+			}
+			if sample.state == ComparisonPathIdentityChanged {
+				var pathErr *os.PathError
+				if !errors.As(err, &pathErr) || pathErr.Op != "publish" || pathErr.Path != filepath.Join(root.Name(), "lock") {
+					t.Fatalf("changed identity error = %v", err)
+				}
+			} else if !errors.Is(err, sample.err) {
+				t.Fatalf("post-read error = %v, want %v", err, sample.err)
 			}
 		})
 	}

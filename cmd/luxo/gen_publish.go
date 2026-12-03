@@ -79,6 +79,7 @@ type generationJournal struct {
 	Directories   []generationDirectory
 	transaction   *generationTransaction
 	unchangedLock *unchangedGenerationLock
+	retained      []retainedGenerationOutput
 }
 
 func withGenerationPublication(ctx context.Context, generate func() error) error {
@@ -373,7 +374,7 @@ func retainCurrentGenerationOutputs(ctx context.Context, root *os.Root, operatio
 			return false, err
 		}
 		operation := operations[output.operationIndex]
-		same, err := filepublish.ObservedContentsEqual(root, output.destination, output.previous, operation.data)
+		same, err := compareGenerationFileContents(root, output.destination, output.previous, operation.data)
 		if err != nil {
 			return false, operation.failureContext().wrap(err)
 		}
@@ -443,7 +444,7 @@ func retainedGenerationContentsEqual(root *os.Root, destination string, expected
 	if err != nil || !sameGenerationOutputObservation(expected, current) {
 		return false, err
 	}
-	return filepublish.ObservedContentsEqual(root, destination, current, data)
+	return compareGenerationFileContents(root, destination, current, data)
 }
 
 func sameGenerationOutputObservation(previous, current os.FileInfo) bool {
@@ -463,6 +464,11 @@ type unchangedGenerationLock struct {
 	previous    os.FileInfo
 }
 
+type retainedGenerationOutput struct {
+	operation generationFile
+	planned   plannedGenerationFile
+}
+
 func observeUnchangedGenerationLock(root *os.Root, operation generationFile, planned plannedGenerationFile) (*unchangedGenerationLock, error) {
 	if planned.previous == nil || operation.action != replaceGeneratedFile {
 		return nil, nil
@@ -471,6 +477,10 @@ func observeUnchangedGenerationLock(root *os.Root, operation generationFile, pla
 	if err != nil || !same {
 		return nil, err
 	}
+	return syncUnchangedGenerationLock(root, operation, planned)
+}
+
+func syncUnchangedGenerationLock(root *os.Root, operation generationFile, planned plannedGenerationFile) (*unchangedGenerationLock, error) {
 	// The journal does not publish this lock. Confirm the retained inode is
 	// durable before committing the generated outputs that depend on it.
 	if err := filepublish.SyncObservedFile(root, planned.destination, planned.previous, errGenerationRetainedOutputChanged); err != nil {
@@ -495,9 +505,84 @@ func (lock *unchangedGenerationLock) revalidate(root *os.Root) error {
 	return nil
 }
 
+const generationSpecialModeBits = os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+
+// A change to either schema artifact must still republish the complete set.
+// Retain matching outputs only when both artifacts already match the plan.
+func generationPlanKeepsSchemaContract(ctx context.Context, root *os.Root, operations []generationFile, plan []plannedGenerationFile) (bool, error) {
+	var schemaArtifacts [2]*plannedGenerationFile
+	for i := range plan {
+		planned := &plan[i]
+		switch operations[planned.operationIndex].path {
+		case "luxo.schema.json":
+			schemaArtifacts[0] = planned
+		case "luxo.lock":
+			schemaArtifacts[1] = planned
+		}
+	}
+	for _, planned := range schemaArtifacts {
+		if planned == nil || planned.previous == nil || planned.previous.Mode()&generationSpecialModeBits != 0 ||
+			planned.previous.Size() != int64(len(operations[planned.operationIndex].data)) {
+			return false, nil
+		}
+	}
+	for _, planned := range schemaArtifacts {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		operation := operations[planned.operationIndex]
+		same, err := filepublish.ObservedContentsEqual(root, planned.destination, planned.previous, operation.data)
+		if err != nil {
+			return false, operation.failureContext().wrap(err)
+		}
+		if !same {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func retainGenerationPlanOutput(root *os.Root, journal *generationJournal, operation generationFile, planned plannedGenerationFile, retainMatching bool) (bool, error) {
+	if operation.path == "luxo.lock" {
+		var lock *unchangedGenerationLock
+		var err error
+		if retainMatching {
+			lock, err = syncUnchangedGenerationLock(root, operation, planned)
+		} else {
+			lock, err = observeUnchangedGenerationLock(root, operation, planned)
+		}
+		journal.unchangedLock = lock
+		return lock != nil, err
+	}
+	// A replacement write can change these bits. Keep that path for files
+	// whose mode has special permissions.
+	if !retainMatching || operation.action != replaceGeneratedFile || planned.previous == nil || planned.previous.Mode()&generationSpecialModeBits != 0 {
+		return false, nil
+	}
+	// The schema was already compared with the lock. Both still go through
+	// fresh write-access and final content checks before the commit marker.
+	if operation.path != "luxo.schema.json" {
+		same, err := compareGenerationFileContents(root, planned.destination, planned.previous, operation.data)
+		if err != nil || !same {
+			return false, err
+		}
+	}
+	if err := syncRetainedGenerationOutput(root, operation, planned); err != nil {
+		return false, err
+	}
+	// The transaction will not modify this file, so recovery needs no entry
+	// for it. Keep the observation for the final check before commit.
+	journal.retained = append(journal.retained, retainedGenerationOutput{operation: operation, planned: planned})
+	return true, nil
+}
+
 func stageGenerationPlan(ctx context.Context, root *os.Root, transaction *generationTransaction, operations []generationFile, plan []plannedGenerationFile, writes []plannedGenerationWrite, replacements *generationReplacementBatch, witnesses *generationDirectoryWitnessBatch) (_ generationJournal, _ []plannedGenerationWrite, err error) {
 	journal := generationJournal{Format: generationFormat, Scope: transaction.scope, transaction: transaction}
 	if err := transaction.checkDirectory(root); err != nil {
+		return journal, nil, err
+	}
+	retainMatching, err := generationPlanKeepsSchemaContract(ctx, root, operations, plan)
+	if err != nil {
 		return journal, nil, err
 	}
 	if replacements != nil {
@@ -523,15 +608,12 @@ func stageGenerationPlan(ctx context.Context, root *os.Root, transaction *genera
 		}
 		operation := operations[planned.operationIndex]
 		path, destination := operation.path, planned.destination
-		if path == "luxo.lock" {
-			lock, err := observeUnchangedGenerationLock(root, operation, planned)
-			if err != nil {
-				return journal, nil, operation.failureContext().wrap(err)
-			}
-			if lock != nil {
-				journal.unchangedLock = lock
-				continue
-			}
+		retained, err := retainGenerationPlanOutput(root, &journal, operation, planned, retainMatching)
+		if err != nil {
+			return journal, nil, operation.failureContext().wrap(err)
+		}
+		if retained {
+			continue
 		}
 		entry, err := stageGenerationEntry(root, transaction, operation, destination, planned.previous, index, replacements)
 		if err != nil {
@@ -970,6 +1052,11 @@ func commitGenerationPublication(ctx context.Context, root *os.Root, journal gen
 	if err := applyGenerationPublication(ctx, root, journal, apply); err != nil {
 		return errors.Join(err, restoreGenerationPublication(root))
 	}
+	if len(journal.retained) != 0 {
+		if err := revalidateRetainedPlanOutputs(ctx, root, journal.retained); err != nil {
+			return errors.Join(err, restoreGenerationPublication(root))
+		}
+	}
 	if lock := journal.unchangedLock; lock != nil {
 		if err := lock.revalidate(root); err != nil {
 			return errors.Join(lock.operation.failureContext().wrap(err), restoreGenerationPublication(root))
@@ -979,6 +1066,18 @@ func commitGenerationPublication(ctx context.Context, root *os.Root, journal gen
 		return errors.Join(err, restoreGenerationPublication(root))
 	}
 	return finishCommittedGeneration(root, journal)
+}
+
+func revalidateRetainedPlanOutputs(ctx context.Context, root *os.Root, retained []retainedGenerationOutput) error {
+	for _, output := range retained {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := revalidateRetainedGenerationOutput(root, output.operation, output.planned); err != nil {
+			return output.operation.failureContext().wrap(err)
+		}
+	}
+	return ctx.Err()
 }
 
 func finishCommittedGeneration(root *os.Root, journal generationJournal) error {
@@ -1007,6 +1106,9 @@ func applyGenerationPublication(ctx context.Context, root *os.Root, journal gene
 	}
 	if lock := journal.unchangedLock; lock != nil {
 		parents[filepath.Dir(lock.destination)] = struct{}{}
+	}
+	for _, output := range journal.retained {
+		parents[filepath.Dir(output.planned.destination)] = struct{}{}
 	}
 	// Before the commit marker, the durable journal owns rollback. Only
 	// after every output parent is synced can the new set be committed.
@@ -1962,7 +2064,7 @@ func checkGenerationParents(root *os.Root, path string) error {
 	if observed {
 		return closeErr
 	}
-	err := checkGenerationParentsOriginal(root, path)
+	err := checkGenerationParentsAfterObservation(root, path)
 	if closeErr != nil {
 		return errors.Join(err, closeErr)
 	}
@@ -1977,6 +2079,10 @@ func checkGenerationParentsOriginal(root *os.Root, path string) error {
 	if err := checkGenerationParentsOriginal(root, directory); err != nil {
 		return err
 	}
+	return checkGenerationParentDirectory(root, directory)
+}
+
+func checkGenerationParentDirectory(root *os.Root, directory string) error {
 	info, err := generationPathInfo(root, directory)
 	if err != nil {
 		return err
