@@ -68,7 +68,7 @@ func (c *compiler) aggregateValueType(expr ast.Expr, model string, link chainLin
 	}
 }
 
-func (c *compiler) emitMixedAggregateGroup(group awaitAggregateGroup, base string, specs []string) bool {
+func (c *compiler) emitMixedAggregateGroup(group awaitAggregateGroup, base, specs string) bool {
 	mixed := false
 	targets := make([]string, len(group.tasks))
 	for i, task := range group.tasks {
@@ -79,8 +79,6 @@ func (c *compiler) emitMixedAggregateGroup(group awaitAggregateGroup, base strin
 	if !mixed {
 		return false
 	}
-	c.write("g.Go(func() error {")
-	c.write("\treturn %s.AggregateBatchTo(gctx, []%s.AggregateDestination{%s}, %s)", base, c.dbPackage(), strings.Join(targets, ", "), strings.Join(specs, ", "))
-	c.write("})")
+	c.write("\treturn %s.AggregateBatchTo(gctx, []%s.AggregateDestination{%s}, %s)", base, c.dbPackage(), strings.Join(targets, ", "), specs)
 	return true
 }

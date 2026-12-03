@@ -221,12 +221,16 @@ func (c *compiler) writeClosureError(indent, expression string) {
 
 func (c *compiler) errorCompiler() *compiler {
 	sub := c.subCompiler()
-	sub.inFunction = true
-	sub.functionResult = nil
-	sub.inAsync = false
-	sub.valueClosure = false
-	sub.closureError = ""
+	sub.useTaskErrorReturn()
 	return sub
+}
+
+func (c *compiler) useTaskErrorReturn() {
+	c.inFunction = true
+	c.functionResult = nil
+	c.inAsync = false
+	c.valueClosure = false
+	c.closureError = ""
 }
 
 func (c *compiler) compileValueBranch(expr ast.Expr) {

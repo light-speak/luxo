@@ -3990,7 +3990,7 @@ func TestAwaitAggregateRejectsRemoteModel(t *testing.T) {
 	c.generator = mustNewGenerator(t, GeneratorConfig{Events: &EventContext{ModelModule: map[string]string{"Task": "task"}}})
 	c.api.Pos.File = "origin/project.luxo"
 	task := c.newAwaitTask("total", modelAggregateCall("Task", "count", ""))
-	if _, ok := c.awaitAggregate(0, task); ok {
+	if _, ok := c.awaitAggregate(0, task, &strings.Builder{}); ok {
 		t.Fatal("remote model aggregate was accepted for local SQL fusion")
 	}
 }
@@ -4024,7 +4024,7 @@ func TestAwaitAggregateConditionSafety(t *testing.T) {
 			t.Fatalf("unsafe aggregate condition was accepted: %+v", arg)
 		}
 	}
-	if _, ok := c.awaitAggregateConditions("Task", []chainLink{{method: "orderBy"}}); ok {
+	if _, _, ok := c.awaitAggregateConditions("Task", []chainLink{{method: "orderBy"}}, &strings.Builder{}); ok {
 		t.Fatal("non-where query modifier was accepted for aggregate fusion")
 	}
 }

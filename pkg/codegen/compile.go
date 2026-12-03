@@ -3731,12 +3731,13 @@ func (c *compiler) emitAwaitTasks(tasks []awaitTask) {
 }
 
 type awaitAggregate struct {
-	taskIndex  int
-	varName    string
-	model      string
-	function   string
-	column     string
-	conditions []string
+	taskIndex   int
+	varName     string
+	model       string
+	function    string
+	column      string
+	conditions  []string
+	preparation string
 }
 
 type awaitAggregateGroup struct {
@@ -3749,10 +3750,23 @@ func (c *compiler) awaitAggregateGroups(tasks []awaitTask) []awaitAggregateGroup
 	if c.api != nil && hasDirective(c.api.Directives, "scope") {
 		return nil
 	}
+	queries := 0
+	for _, task := range tasks {
+		if task.isQuery {
+			queries++
+			if queries == 2 {
+				break
+			}
+		}
+	}
+	if queries < 2 {
+		return nil
+	}
 	byModel := make(map[string]int)
 	groups := make([]awaitAggregateGroup, 0, len(tasks)/2)
+	var scratch strings.Builder
 	for index, task := range tasks {
-		aggregate, ok := c.awaitAggregate(index, task)
+		aggregate, ok := c.awaitAggregate(index, task, &scratch)
 		if !ok {
 			continue
 		}
@@ -3782,7 +3796,10 @@ func finalizeAwaitAggregateGroups(groups []awaitAggregateGroup) []awaitAggregate
 	return result
 }
 
-func (c *compiler) awaitAggregate(taskIndex int, task awaitTask) (awaitAggregate, bool) {
+func (c *compiler) awaitAggregate(taskIndex int, task awaitTask, scratch *strings.Builder) (awaitAggregate, bool) {
+	if !task.isQuery {
+		return awaitAggregate{}, false
+	}
 	if task.body != "" {
 		if task.aggregate == nil {
 			return awaitAggregate{}, false
@@ -3792,7 +3809,7 @@ func (c *compiler) awaitAggregate(taskIndex int, task awaitTask) (awaitAggregate
 		return aggregate, true
 	}
 	chain := flattenChain(task.source)
-	if !task.isQuery || len(chain) < 2 {
+	if len(chain) < 2 {
 		return awaitAggregate{}, false
 	}
 	root, ok := chain[0].expr.(*ast.Ident)
@@ -3807,11 +3824,14 @@ func (c *compiler) awaitAggregate(taskIndex int, task awaitTask) (awaitAggregate
 	if !ok {
 		return awaitAggregate{}, false
 	}
-	conditions, ok := c.awaitAggregateConditions(root.Name, chain[1:len(chain)-1])
+	conditions, preparation, ok := c.awaitAggregateConditions(root.Name, chain[1:len(chain)-1], scratch)
 	if !ok {
 		return awaitAggregate{}, false
 	}
-	return awaitAggregate{taskIndex: taskIndex, varName: task.varName, model: root.Name, function: terminal.method, column: column, conditions: conditions}, true
+	return awaitAggregate{
+		taskIndex: taskIndex, varName: task.varName, model: root.Name, function: terminal.method,
+		column: column, conditions: conditions, preparation: preparation,
+	}, true
 }
 
 func aggregateTerminal(link chainLink) (string, bool) {
@@ -3829,21 +3849,32 @@ func aggregateTerminal(link chainLink) (string, bool) {
 	}
 }
 
-func (c *compiler) awaitAggregateConditions(model string, links []chainLink) ([]string, bool) {
+func (c *compiler) awaitAggregateConditions(model string, links []chainLink, scratch *strings.Builder) ([]string, string, bool) {
+	if len(links) == 0 {
+		return nil, "", true
+	}
+	// Keep the bindings of the original query. Any guards and temporaries
+	// belong in the emitted aggregate task and are discarded if fusion fails.
+	// Reset drops the backing storage so previously captured text stays valid.
+	scratch.Reset()
+	sub := *c
+	sub.b = scratch
+	sub.useTaskErrorReturn()
 	var conditions []string
 	for _, link := range links {
 		if link.method != "where" {
-			return nil, false
+			return nil, "", false
 		}
 		for _, arg := range link.args {
-			condition, ok := c.awaitAggregateCondition(model, arg)
+			condition, ok := sub.awaitAggregateCondition(model, arg)
 			if !ok {
-				return nil, false
+				return nil, "", false
 			}
 			conditions = append(conditions, condition)
 		}
 	}
-	return conditions, true
+	c.resultTmp = sub.resultTmp
+	return conditions, scratch.String(), true
 }
 
 func (c *compiler) awaitAggregateCondition(model string, arg *ast.NamedArg) (string, bool) {
@@ -3962,17 +3993,34 @@ func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup) {
 	for index, task := range group.tasks {
 		specs[index] = c.compileAggregateSpec(task)
 	}
-	if c.emitMixedAggregateGroup(group, base, specs) {
+	arguments := strings.Join(specs, ", ")
+	c.write("g.Go(func() error {")
+	c.emitAwaitAggregatePreparation(group.tasks, base, arguments)
+	if c.emitMixedAggregateGroup(group, base, arguments) {
+		c.write("})")
 		return
 	}
-	c.write("g.Go(func() error {")
-	c.write("\t%s, err := %s.AggregateBatch(gctx, %s)", result, base, strings.Join(specs, ", "))
+	c.write("\t%s, err := %s.AggregateBatch(gctx, %s)", result, base, arguments)
 	c.write("\tif err != nil { return err }")
 	for index, task := range group.tasks {
 		c.write("\t%s = %s[%d]", c.bindings.name(task.varName), result, index)
 	}
 	c.write("\treturn nil")
 	c.write("})")
+}
+
+func (c *compiler) emitAwaitAggregatePreparation(tasks []awaitAggregate, base, arguments string) {
+	usesContext := strings.Contains(base, "ctx") || strings.Contains(arguments, "ctx")
+	for _, task := range tasks {
+		usesContext = usesContext || strings.Contains(task.preparation, "ctx")
+	}
+	if usesContext {
+		c.write("\tctx := gctx")
+		c.write("\t_ = ctx")
+	}
+	for _, task := range tasks {
+		c.b.WriteString(task.preparation)
+	}
 }
 
 func (c *compiler) compileAggregateSpec(task awaitAggregate) string {
