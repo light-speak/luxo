@@ -400,6 +400,57 @@ func TestRuntimeApprovalEligibilityIsExact(t *testing.T) {
 	}
 }
 
+func TestPostgresSavepointAllocationApproval(t *testing.T) {
+	const base = "72a8b5a5951c9bbee62aa356713c86032fc7ab81"
+	const pkg = "github.com/light-speak/luxo/pkg/lux/pg"
+	const nested = "TransactionRollbackBoundary/savepoint-with-outer-commit-2"
+	const linux = "goos: linux\ngoarch: amd64\n"
+	const darwin = "goos: darwin\ngoarch: arm64\n"
+
+	costs, err := loadApprovedCosts("approved-costs.json", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := costs[costKey{pkg, nested}]
+	otherBenchmark := cost
+	otherBenchmark.Benchmark = "TransactionRollbackBoundary/root-2"
+	noPlatform := cost
+	noPlatform.Platform = ""
+	otherPlatform := cost
+	otherPlatform.Package = "github.com/light-speak/luxo/pkg/semantic"
+	otherPlatform.Platform = "darwin/arm64"
+	for _, invalid := range []approvedCost{otherBenchmark, noPlatform, otherPlatform} {
+		if err := invalid.validate(); err == nil {
+			t.Errorf("unreviewed cost accepted: %+v", invalid)
+		}
+	}
+
+	for _, sample := range []struct {
+		name, base, benchmark, primaryPlatform, confirmPlatform, timeDelta string
+		bytes, allocs                                                      float64
+		pass                                                               bool
+	}{
+		{"both measured bounds", base, nested, linux, linux, "~", 45, 1, true},
+		{"different base", approvedBase, nested, linux, linux, "~", 45, 1, false},
+		{"different sample", base, "TransactionRollbackBoundary/root-2", linux, linux, "~", 45, 1, false},
+		{"missing primary platform", base, nested, "", linux, "~", 45, 1, false},
+		{"different confirmation platform", base, nested, linux, darwin, "~", 45, 1, false},
+		{"extra byte", base, nested, linux, linux, "~", 46, 1, false},
+		{"extra allocation", base, nested, linux, linux, "~", 45, 2, false},
+		{"time regression", base, nested, linux, linux, "+6%", 45, 1, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			report := allocationCostCSV(pkg, sample.benchmark, sample.timeDelta, 2626, sample.bytes, 45, sample.allocs)
+			primary := writeRunInput(t, sample.primaryPlatform+report)
+			confirmation := writeRunInput(t, sample.confirmPlatform+report)
+			err := run([]string{"--approved-costs", "approved-costs.json", "--base-sha", sample.base, primary, confirmation}, io.Discard)
+			if (err == nil) != sample.pass {
+				t.Fatalf("gate error = %v, want pass=%t", err, sample.pass)
+			}
+		})
+	}
+}
+
 func TestRejectedCostReportsExactMeasurements(t *testing.T) {
 	policy := writeRunInput(t, approvedPolicy)
 	primary := writeRunInput(t, compilerCostCSV("~", 257.5, 2))

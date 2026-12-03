@@ -211,6 +211,16 @@
       "maxBytes": 1586,
       "maxAllocs": 27,
       "reason": "审查范围为 PR #216 的 0c2fe3393e0ab561ad826f27b143abcc316b8eca（产品树 4a027a9b653d212860f06d76cc5ffd62ce3da7ab）相对指定基线，在 AMD EPYC 7763、Go 1.27.4、Linux amd64 上的普通默认 SaveLoad-2。Run 46503858470 attempt 1 的产物 15423306752 记录了 -test.cpu=2、200ms 下两组各十对交错样本。两组的中位分配增量分别为 1585.5 B/op 和 1553 B/op，均增加 27 allocs/op。预算仅含原子发布、文件身份校验和访问元数据保留的分配成本。The reviewed scope is PR #216 at 0c2fe3393e0ab561ad826f27b143abcc316b8eca (product tree 4a027a9b653d212860f06d76cc5ffd62ce3da7ab) against this baseline for the ordinary default SaveLoad-2 on AMD EPYC 7763, Go 1.27.4, Linux amd64. Run 46503858470 attempt 1, artifact 15423306752, records two groups of ten interleaved pairs at -test.cpu=2 and 200ms. The median allocation increases are 1585.5 and 1553 B/op, with 27 extra allocations in each group. The budget covers allocation costs for atomic publication, file identity checks, and access metadata preservation."
+    },
+    {
+      "id": "beta-pg-release-rolled-back-savepoint-main72a8b5a",
+      "baseSHA": "72a8b5a5951c9bbee62aa356713c86032fc7ab81",
+      "package": "github.com/light-speak/luxo/pkg/lux/pg",
+      "benchmark": "TransactionRollbackBoundary/savepoint-with-outer-commit-2",
+      "platform": "linux/amd64",
+      "maxBytes": 45,
+      "maxAllocs": 1,
+      "reason": "必要正确性成本仅限 PR #243 修复 8fd21e439b9aa680e4f837e33b9d913a0c850d28 的本样例。Linux amd64、AMD EPYC 7763、Go 1.27.4 上，run 47127240118 attempt 1 的认证产物 15733387170 中两组各十对样本，最大单对正差分别 40 和 45 B，均增加 1 次分配。pgx 在同一次往返处理新增的 RELEASE 响应，立即释放服务器的保存点。耗时和其他事务样例继续按原门禁检查。 This correctness cost is scoped to the exact nested rollback sample of PR #243 fix 8fd21e4 against the stated baseline on Linux amd64. Artifact 15733387170 from run 47127240118 attempt 1 recorded maximum paired allocation increases of 40 B and 45 B across two ten-pair sets, each with 1 added allocation for the RELEASE response in the same round trip. Timing and all other transaction cases retain their gates."
     }
   ]
 }
