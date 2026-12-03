@@ -77,7 +77,7 @@ func observeComparisonFile(root *os.Root, name string, file *os.File, expected o
 		return nil, false, err
 	}
 	observed := expected.Sys().(*syscall.Stat_t)
-	return expected, info.Size == observed.Size && info.Mtim == observed.Mtim, nil
+	return expected, info.Size == observed.Size && info.Mode == observed.Mode && info.Mtim == observed.Mtim, nil
 }
 
 func verifyOpenedReadIdentity(root *os.Root, path string, file *os.File, expected os.FileInfo) error {

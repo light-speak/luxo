@@ -342,6 +342,8 @@ func TestMigrationCLISetupFailuresPreserveProject(t *testing.T) {
 		modes := []string{"env_directory", "invalid_port"}
 		if command.schema {
 			modes = []string{"env_directory", "mysql", "unknown", "invalid_origin"}
+		} else if command.name == "verify" {
+			modes = append(modes, "mysql", "unknown")
 		}
 		for _, mode := range modes {
 			t.Run(command.name+"/"+mode, func(t *testing.T) {
@@ -714,6 +716,7 @@ func TestMigrationCLIWithPostgreSQL(t *testing.T) {
 		{"decimal_array_precision", testMigrationCLIDecimalArrayPrecision},
 		{"float_array_decimal", testMigrationCLIFloatArrayDecimal},
 		{"verify_before_migration", testMigrationCLIVerifyBeforeMigration},
+		{"verify_invalid_origin", testMigrationCLIVerifyInvalidOrigin},
 		{"sql_failure", testMigrationCLISQLFailurePreservesCommittedSteps},
 		{"invalid_rollback_count", testMigrationDownInvalidCountPreservesAppliedSchema},
 		{"valid_rollback_count", testMigrationDownValidCountUsesRequestedLimit},
@@ -1060,6 +1063,19 @@ func testMigrationCLIVerifyBeforeMigration(t *testing.T, db *pg.DB) {
 	if err != nil || exists {
 		t.Errorf("verify created migration history: exists=%v error=%v", exists, err)
 	}
+}
+
+func testMigrationCLIVerifyInvalidOrigin(t *testing.T, db *pg.DB) {
+	command := prepareMigrationCLIVerifySchema(t)
+	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 1)
+	writeCoverageFile(t, "origin/account.luxo", "model {")
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runMigrateVerify(command, nil) })
+	if err == nil || !strings.Contains(err.Error(), "parse") || strings.Contains(output, "Tables and columns match") {
+		t.Fatalf("verify did not report the origin parser error: output=%q error=%v", output, err)
+	}
+	assertAddProjectSnapshot(t, before)
+	assertMigrationCLIHistory(t, db, 1)
 }
 
 func assertMigrationCLIVerifyDrift(t *testing.T, command *cobra.Command, want ...string) {

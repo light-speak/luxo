@@ -136,6 +136,36 @@ func TestMigrationGenerationLockSerializesAndCleans(t *testing.T) {
 	}
 }
 
+func TestMigrationGenerationLockCancellationAfterAcquire(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	observed := generationCancellationCheckpoint{Context: ctx, cancel: cancel, check: func() bool {
+		if _, err := os.Lstat(migrationGenerationLockPath); errors.Is(err, os.ErrNotExist) {
+			return false
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}}
+	err := withMigrationGenerationLock(observed, func() error {
+		t.Error("cancelled owner entered the migration critical section")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("migration lock after acquiring = %v, want cancellation", err)
+	}
+	assertPublicationMissing(t, filepath.Dir(migrationGenerationLockPath), migrationGenerationLockPath)
+	called := false
+	if err := withMigrationGenerationLock(t.Context(), func() error {
+		called = true
+		return nil
+	}); err != nil || !called {
+		t.Fatalf("migration lock retry = %v, callback called %v", err, called)
+	}
+	assertPublicationMissing(t, migrationGenerationLockPath)
+}
+
 func TestMigrationGenerationLockCancellationAndObsoleteInode(t *testing.T) {
 	enterCacheGenerationScratch(t)
 	root, err := os.OpenRoot(".")

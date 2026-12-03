@@ -213,6 +213,155 @@ func TestDeployHelmTemplateWriteFailureRestoresPreviousChart(t *testing.T) {
 	assertAddProjectSnapshot(t, before)
 }
 
+func TestDeployHelmDirectoryPreparationErrorsLeaveProjectUnchanged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires unprivileged directory permissions")
+	}
+	for _, tc := range []struct {
+		name, path, problem string
+		mode                os.FileMode
+	}{
+		{"cannot open project root", ".", "open .", 0100},
+		{"cannot create deployment directory", ".", "mkdir deploy", 0500},
+		{"cannot inspect chart directory", "deploy", "deploy/helm", 0400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			if tc.path == "deploy" {
+				writeCoverageFile(t, "deploy/custom.yaml", "# existing deployment settings\n")
+			}
+			before := addProjectSnapshot(t)
+			if !t.Run("blocked", func(t *testing.T) {
+				restrictCoveragePath(t, tc.path, tc.mode)
+				output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) })
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), tc.problem) || output != "" {
+					t.Fatalf("directory preparation returned %v, output=%q", err, output)
+				}
+			}) {
+				return
+			}
+			assertAddProjectSnapshot(t, before)
+			if _, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) }); err != nil {
+				t.Fatal(err)
+			}
+			assertDeployArtifactContains(t, "deploy/helm/templates/module-post-service.yaml", ".Values.modules.post")
+			assertHelmPublicationClean(t)
+		})
+	}
+}
+
+func TestDeployHelmDirectoryPermissionChangesKeepChart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires unprivileged directory permissions")
+	}
+	prepareDeployProject(t, "example.com/deploy-probe")
+	if _, err := captureCLIResponse(t, func() error { return runDeployHelm(t.Context()) }); err != nil {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	t.Run("chart cannot be reopened after locking", func(t *testing.T) {
+		// The lock is acquired before the chart loses read permission.
+		checkpoint := &cliTestCheckpoint{Context: t.Context(), at: 4, reached: func() {
+			restrictCoveragePath(t, helmChartDirectory, 0300)
+		}}
+		output, err := captureCLIResponse(t, func() error { return runDeployHelm(checkpoint) })
+		var pathErr *os.PathError
+		if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Path != helmChartDirectory ||
+			!strings.Contains(err.Error(), "write "+helmChartDirectory) || output != "" {
+			t.Fatalf("reopening Helm chart returned %v, output=%q", err, output)
+		}
+	})
+	// Rooted lock cleanup can also fail while the chart is unreadable.
+	// With permissions restored, the next invocation recovers the lock.
+	if _, err := captureCLIResponse(t, func() error { return runDeployHelm(t.Context()) }); err != nil {
+		t.Fatal(err)
+	}
+	assertAddProjectSnapshot(t, before)
+	assertHelmPublicationClean(t)
+	t.Run("current templates cannot be listed", func(t *testing.T) {
+		chart, err := os.OpenRoot(helmChartDirectory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer chart.Close()
+		restrictCoveragePath(t, helmChartDirectory+"/templates", 0100)
+		files := map[string][]byte{"Chart.yaml": []byte("name: updated\n")}
+		paths, retired, err := applyHelmChart(chart, files)
+		var pathErr *os.PathError
+		if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Path != "templates" ||
+			len(paths) != 0 || len(retired) != 0 {
+			t.Fatalf("retired template listing returned paths=%v, retired=%v, error=%v", paths, retired, err)
+		}
+	})
+	assertAddProjectSnapshot(t, before)
+	assertHelmPublicationClean(t)
+}
+
+func TestHelmPreparationPropagatesDeniedStagePermissions(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires unprivileged directory permissions")
+	}
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "Chart.yaml", "name: previous\n")
+	writeCoverageFile(t, "private/backup.yaml", "name: recovery\n")
+	root := openPublicationTestRoot(t)
+	files := map[string][]byte{"Chart.yaml": []byte("name: replacement\n")}
+	before := addProjectSnapshot(t)
+	t.Run("cannot create stage", func(t *testing.T) {
+		restrictCoveragePath(t, ".", 0500)
+		paths, retired, err := applyHelmChart(root, files)
+		if !errors.Is(err, os.ErrPermission) || len(paths) != 0 || len(retired) != 0 {
+			t.Fatalf("creating stage returned paths=%v, retired=%v, error=%v", paths, retired, err)
+		}
+	})
+	t.Run("stage loses write permission", func(t *testing.T) {
+		restrictCoveragePath(t, "private", 0500)
+		updates, retired, err := prepareHelmChanges(root, "private", []string{"Chart.yaml"}, files)
+		if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "write Chart.yaml") ||
+			len(updates) != 0 || len(retired) != 0 {
+			t.Fatalf("staging returned updates=%v, retired=%v, error=%v", updates, retired, err)
+		}
+	})
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestHelmApplyReportsTargetLookupPermission(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires unprivileged directory permissions")
+	}
+	enterCacheGenerationScratch(t)
+	const path = "templates/module-post-service.yaml"
+	writeCoverageFile(t, path, "# current service\n")
+	root := openPublicationTestRoot(t)
+	previous, err := root.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := helmChartChange{path: path, previous: previous, backup: "backup.yaml"}
+	before := addProjectSnapshot(t)
+	t.Run("cannot recheck current target", func(t *testing.T) {
+		restrictCoveragePath(t, "templates", 0400)
+		if err := applyHelmChange(root, &change); !errors.Is(err, os.ErrPermission) || change.saved {
+			t.Fatalf("target lookup returned %v, backup saved=%t", err, change.saved)
+		}
+	})
+	assertAddProjectSnapshot(t, before)
+}
+
+func assertHelmPublicationClean(t *testing.T) {
+	t.Helper()
+	assertPublicationMissing(t, helmChartDirectory+"/.luxo-helm.lock.tmp")
+	entries, err := os.ReadDir(helmChartDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".luxo-helm-") {
+			t.Errorf("private Helm staging directory remains: %s", entry.Name())
+		}
+	}
+}
+
 func TestDeployHelmRetainsSymlinkForRetiredModule(t *testing.T) {
 	prepareDeployProject(t, "example.com/deploy-probe")
 	if err := runDeployHelm(t.Context()); err != nil {

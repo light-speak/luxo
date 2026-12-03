@@ -251,6 +251,57 @@ func TestDeployHelmUsesGenerationBackendSelection(t *testing.T) {
 		"name: LUXO_CACHE_ORIGIN_CONCURRENCY", "name: LUXO_CACHE_ORIGIN_MAX_WAITERS", "name: LUXO_CACHE_ORIGIN_WAIT_TIMEOUT")
 }
 
+func TestDeployHelmPreservesChartWhenTargetIsNotRegular(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, "deploy/helm/Chart.yaml/notes", "manual notes\n")
+	writeCoverageFile(t, "deploy/helm/values.yaml", "existing: true\n")
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) })
+	if err == nil || !strings.Contains(err.Error(), "Chart.yaml: Helm output must be a regular file") || output != "" {
+		t.Fatalf("invalid Helm target returned %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployHelmFilesystemPermissionFailuresKeepPreviousChart(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	const chart = "deploy/helm/Chart.yaml"
+	const templates = "deploy/helm/templates"
+	const stale = templates + "/module-retired-service.yaml"
+	for _, tc := range []struct {
+		name, path string
+		mode       os.FileMode
+	}{
+		{"read-only chart", chart, 0400},
+		{"unreadable templates directory", templates, 0100},
+		{"unreadable retired template", stale, 0000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			writeCoverageFile(t, chart, "apiVersion: v2\nname: original\n")
+			writeCoverageFile(t, stale, codegen.HelmGeneratedFileComment+"\nkind: Service\n")
+			before := addProjectSnapshot(t)
+			if !t.Run("blocked", func(t *testing.T) {
+				restrictCoveragePath(t, filepath.FromSlash(tc.path), tc.mode)
+				output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) })
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), filepath.Base(tc.path)) || output != "" {
+					t.Fatalf("Helm did not preserve the filesystem failure: %v, output=%q", err, output)
+				}
+			}) {
+				return
+			}
+			assertAddProjectSnapshot(t, before)
+			if _, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) }); err != nil {
+				t.Fatal(err)
+			}
+			assertDeployArtifactContains(t, "deploy/helm/templates/module-post-service.yaml", ".Values.modules.post")
+			assertPublicationMissing(t, stale)
+		})
+	}
+}
+
 func TestDeployHelmRemovesOnlyStaleGeneratedModuleTemplates(t *testing.T) {
 	prepareDeployProject(t, "example.com/deploy-probe")
 	if err := runDeployHelm(t.Context()); err != nil {
@@ -379,6 +430,61 @@ func TestHelmInstallationPreservesDestinationCreatedAfterValidation(t *testing.T
 			}
 		})
 	}
+}
+
+func TestHelmMissingStagedFileCanRestorePreviousChart(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	const path = "Chart.yaml"
+	writeCoverageFile(t, path, "name: previous\n")
+	previous, err := root.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := helmChartChange{path: path, previous: previous, backup: "backup.yaml", staged: "staged.yaml"}
+	writeCoverageFile(t, change.staged, "name: replacement\n")
+	if err := root.Remove(change.staged); err != nil {
+		t.Fatal(err)
+	}
+	err = applyHelmChange(root, &change)
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "write "+path) ||
+		!change.saved || change.installed != nil {
+		t.Fatalf("lost staged file returned %v, backup saved=%t, installed=%v", err, change.saved, change.installed)
+	}
+	if err := rollbackHelmChanges(root, []helmChartChange{change}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := root.Lstat(path)
+	if err != nil || !os.SameFile(previous, after) {
+		t.Fatalf("rollback did not restore the original chart inode: %v", err)
+	}
+	assertPublicationContent(t, path, "name: previous\n")
+}
+
+func TestHelmRollbackKeepsBackupWhenWithdrawalIsBlocked(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	const path = "Chart.yaml"
+	writeCoverageFile(t, path, "name: previous\n")
+	previous, err := root.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := helmChartChange{path: path, previous: previous, backup: "private/old", staged: "private/new"}
+	writeCoverageFile(t, change.staged, "name: replacement\n")
+	if err := applyHelmChange(root, &change); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, change.staged+".withdrawn/editor-note", "keep this directory\n")
+	before := addProjectSnapshot(t)
+	err = rollbackHelmChanges(root, []helmChartChange{change})
+	var linkErr *os.LinkError
+	if err == nil || !errors.As(err, &linkErr) || !strings.Contains(err.Error(), "backup retained at "+change.backup) {
+		t.Fatalf("blocked withdrawal masked the recovery backup: %v", err)
+	}
+	assertAddProjectSnapshot(t, before)
+	assertPublicationContent(t, change.backup, "name: previous\n")
+	assertPublicationContent(t, path, "name: replacement\n")
 }
 
 func TestHelmRollbackPreservesConcurrentEdits(t *testing.T) {

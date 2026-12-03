@@ -140,3 +140,32 @@ func installGeneratedClosePolicy() error {
 	}
 	return nil
 }
+
+func TestGenerationRecoveryPreservesRawSymlinkDestination(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	const destination = "lock-\xff"
+	const logical = "luxo.lock"
+	writeCoverageFile(t, destination, "previous lock")
+	if err := os.Symlink(destination, logical); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := prepareGenerationPublication(t.Context(), root, []generationFile{{
+		path: logical, data: []byte("new lock"), action: replaceGeneratedFile,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyGenerationEntry(root, journal.transaction, journal.Entries[0]); err != nil {
+		t.Fatal(err)
+	}
+	assertPublicationContent(t, destination, "new lock")
+	if err := withGenerationPublication(t.Context(), func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	assertPublicationContent(t, destination, "previous lock")
+	if target, err := os.Readlink(logical); err != nil || target != destination {
+		t.Fatalf("recovered symlink: %q, %v", target, err)
+	}
+	assertPublicationMissing(t, "lock-\uFFFD", journal.transaction.path, generationTransactionPath, generationGuardPath)
+}
