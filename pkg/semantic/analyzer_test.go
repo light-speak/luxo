@@ -2938,19 +2938,19 @@ func TestInjectSealedVariantFieldsFoundWithFieldsDirect(t *testing.T) {
 		},
 	}
 	scope := NewScope()
+	binding := &Symbol{Name: "r", Kind: SymVariable, Type: sealedType}
+	scope.Define(binding)
 	subject := &ast.Ident{Name: "r"}
 
 	result := a.injectSealedVariantFields(scope, sealedType, "Ok", subject)
 	if result == scope {
 		t.Error("expected new child scope when variant found")
 	}
-	// check that variant fields are accessible
-	sym := result.Lookup("r")
-	if sym == nil {
-		t.Fatal("expected 'r' symbol in narrowed scope")
+	if result.Lookup("r") != binding {
+		t.Fatal("sealed narrowing must preserve the existing binding")
 	}
-	if sym.Type == nil || len(sym.Type.Fields) != 2 {
-		t.Errorf("expected 2 fields in narrowed type, got %v", sym.Type)
+	if narrowed := result.LookupNarrowed("r"); narrowed == nil || len(narrowed.Fields) != 2 {
+		t.Errorf("expected 2 fields in narrowed type, got %v", narrowed)
 	}
 }
 

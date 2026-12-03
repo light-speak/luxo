@@ -312,6 +312,38 @@ api probe(value: Outcome): Int {
 	expectError(t, result, "has no field")
 }
 
+func TestSealedPayloadViewDoesNotOutliveItsProof(t *testing.T) {
+	for _, sample := range []struct {
+		name  string
+		guard string
+	}{
+		{"reassigned alias", "var alias = current\nalias = Outcome.Pending()\nalias.value"},
+		{"reassigned nested subject", `when(current) {
+   is Success -> { current = Outcome.Pending() }
+   is Failure -> {}
+   is Pending -> {}
+  }
+  current.value`},
+		{"mixed value branches", `val alias = when { flag -> current else -> Outcome.Pending() }
+  alias.value`},
+		{"computed receiver", `(when { flag -> current else -> Outcome.Pending() }).value`},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, sealedConstructorDeclaration+`
+fn probe(value: Outcome, flag: Boolean): Int {
+ var current = value
+ return when(current) {
+  is Success -> { `+sample.guard+` }
+  is Failure -> 0
+  is Pending -> 0
+ }
+}
+`)
+			expectError(t, result, "has no field")
+		})
+	}
+}
+
 func TestNullableSealedWhenPreservesNarrowedValueTag(t *testing.T) {
 	result := analyze(t, sealedConstructorDeclaration+`
 fn probe(value: Outcome?): Outcome {

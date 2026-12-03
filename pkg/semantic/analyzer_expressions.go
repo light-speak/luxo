@@ -19,7 +19,7 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 	case *ast.Literal:
 		resolved = a.checkLiteralExpr(e)
 	case *ast.Ident:
-		resolved = a.checkIdentExpr(e, scope)
+		resolved = a.nominalValueType(a.checkIdentExpr(e, scope))
 	case *ast.MemberExpr:
 		e.EnumConstant = false
 		e.DeclaredField = false
@@ -56,7 +56,23 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 		resolved = a.checkCompositeExpr(expr, scope)
 	}
 
-	// Write type tag into AST node for codegen to read
+	a.recordCheckedExpression(expr, resolved)
+	return resolved
+}
+
+// Only a lexical identifier can carry a payload view into a member or alias.
+func (a *Analyzer) checkExprBinding(expr ast.Expr, scope *Scope) (resolved, binding *ResolvedType) {
+	if ident, ok := expr.(*ast.Ident); ok {
+		binding = a.checkIdentExpr(ident, scope)
+		resolved = a.nominalValueType(binding)
+		a.recordCheckedExpression(ident, resolved)
+		return resolved, binding
+	}
+	return a.checkExpr(expr, scope), nil
+}
+
+// Write the nominal type tag used by codegen, then check its value constraints.
+func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType) {
 	if resolved != nil {
 		a.setExprResolvedType(expr, resolved)
 		if !resolved.Nullable && !resolved.IsList {
@@ -69,7 +85,6 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
 		}
 	}
-	return resolved
 }
 
 // checkCompositeExpr handles composite expression types (list, object, range, transaction, template).
@@ -547,7 +562,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	if a.checkBuiltinNamespaceMember(e, scope) {
 		return nil
 	}
-	objType := a.checkExpr(e.Object, scope)
+	objType, binding := a.checkExprBinding(e.Object, scope)
 	if objType == nil {
 		return nil
 	}
@@ -594,7 +609,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	if a.rejectInstanceQueryReceiver(e, objType, scope) {
 		return nil
 	}
-	if result, ok := a.resolveMemberMethod(e, objType, scope); ok {
+	if result, ok := a.resolveMemberMethod(e, objType, binding, scope); ok {
 		return result
 	}
 
@@ -645,9 +660,12 @@ func (a *Analyzer) warnStringContains(e *ast.MemberExpr, objType *ResolvedType) 
 	}
 }
 
-// resolveMemberMethod attempts to resolve the member access as a built-in method call.
+// resolveMemberMethod checks lexically proven sealed fields and built-in members.
 // Returns (result, true) if resolved, (nil, false) if it should fall through to field access.
-func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType *ResolvedType, scope *Scope) (*ResolvedType, bool) {
+func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *ResolvedType, scope *Scope) (*ResolvedType, bool) {
+	if hasSealedPayloadView(binding) && binding.Fields[e.Field] != nil {
+		return a.resolveFieldAccess(e, binding), true
+	}
 	// Debug chains preserve the receiver, including lists.
 	if isDebugMethod(e.Field) {
 		if !objType.IsList && objType.LookupField(e.Field) != nil {

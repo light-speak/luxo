@@ -264,11 +264,11 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 }
 
 func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
-	var exprType *ResolvedType
+	var exprType, binding *ResolvedType
 	if _, channel := channelConstructor(s.Value); channel {
 		exprType = a.checkChannelInitializer(s, scope)
 	} else {
-		exprType = a.checkExpr(s.Value, scope)
+		exprType, binding = a.checkExprBinding(s.Value, scope)
 	}
 	if exprType != nil && exprType.Kind == TypeVoid {
 		a.addError(s.Pos, "void operation cannot initialize a variable / 无返回值操作不能初始化变量")
@@ -293,13 +293,16 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	}
 	if len(s.Names) > 0 {
 		a.defineDestructured(s, exprType, scope)
-	} else {
-		pos := s.NamePos
-		if pos.Line == 0 {
-			pos = s.Pos // fallback for older AST without NamePos
-		}
-		a.defineVariable(scope, s.Name, exprType, pos, s.Mutable)
+		return
 	}
+	pos := s.NamePos
+	if pos.Line == 0 {
+		pos = s.Pos // fallback for older AST without NamePos
+	}
+	if s.Type == nil && hasSealedPayloadView(binding) {
+		exprType = binding
+	}
+	a.defineVariable(scope, s.Name, exprType, pos, s.Mutable)
 }
 
 func (a *Analyzer) rejectAwaitTupleBinding(statement *ast.ValStmt, await *ast.AwaitExpr, result *ResolvedType) bool {
@@ -360,14 +363,17 @@ func (a *Analyzer) checkAssignStmt(s *ast.AssignStmt, scope *Scope) {
 			ident.NarrowedTag = false
 		}
 		scope.invalidateNarrowing(ident.Name)
-		if declared := scope.ResolvedTypeOf(ident.Name); declared != nil {
-			if s.Op == "=" {
-				a.setExprResolvedType(s.Target, declared)
+		if sym := scope.Lookup(ident.Name); sym != nil {
+			if sym.Type != nil {
+				sym.Type = a.nominalValueType(sym.Type)
+				if s.Op == "=" {
+					a.setExprResolvedType(s.Target, sym.Type)
+				}
+				targetType = sym.Type
 			}
-			targetType = declared
-		}
-		if sym := scope.Lookup(ident.Name); sym != nil && sym.Kind == SymVariable && !sym.Mutable {
-			a.addError(s.Pos, "cannot assign to immutable variable '%s' (declared with val) / 不能给不可变变量 '%s' 赋值（使用 val 声明）", ident.Name, ident.Name)
+			if sym.Kind == SymVariable && !sym.Mutable {
+				a.addError(s.Pos, "cannot assign to immutable variable '%s' (declared with val) / 不能给不可变变量 '%s' 赋值（使用 val 声明）", ident.Name, ident.Name)
+			}
 		}
 	}
 	if s.Op != "=" {

@@ -137,3 +137,57 @@ func TestInspect(t *testing.T) {
 	}
 }
 `
+
+func TestGeneratedSealedPayloadViewsFollowBindings(t *testing.T) {
+	runGeneratedFixture(t, `sealed Outcome { Ready(value: Int) Changed(value: Int) Pending }
+fn probe(value: Outcome?): Int {
+ return when(value) {
+  null -> 0
+  is Ready -> {
+   var alias = value
+   val before = alias?.value ?: 0
+   alias = Outcome.Changed(value: before + 1)
+   val next = when(alias) { is Changed -> alias.value else -> 0 }
+   next + value.value
+  }
+  is Changed -> value.value
+  is Pending -> 0
+ }
+}
+fn shadow(value: Outcome): Int {
+ var current = value
+ return when(current) {
+  is Ready -> {
+   when(current) {
+    is Ready -> {
+     var current = Outcome.Changed(value: 88)
+     current = Outcome.Pending()
+    }
+    else -> {}
+   }
+   current.value
+  }
+  else -> 0
+ }
+}
+`, `package generated
+import "testing"
+func TestPayloadViewsFollowBindings(t *testing.T) {
+ var value Outcome
+ if err := value.ReadJSONInput([]byte("{\"Ready\":{\"value\":7}}")); err != nil {
+  t.Fatal(err)
+ }
+ got, err := (&App{}).probe(t.Context(), &value)
+ if err != nil || got != 15 || value.AsVariant1().F1 != 7 {
+  t.Fatalf("probe = %d, %v, original = %v", got, err, value)
+ }
+ got, err = (&App{}).shadow(t.Context(), value)
+ if err != nil || got != 7 {
+  t.Fatalf("shadow = %d, %v", got, err)
+ }
+}
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"Outcome":       {"Ready": 1, "Changed": 2, "Pending": 3},
+		"Outcome.Ready": {"value": 1}, "Outcome.Changed": {"value": 1},
+	}})
+}
