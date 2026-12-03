@@ -19,18 +19,17 @@ func generationApplyIdentityMatches(root *os.Root, transaction *generationTransa
 	if entry.Action != replaceGeneratedFile || generationParentFstatatTrap == 0 || strings.Count(destination, "/") < 3 || strings.IndexByte(destination, 0) >= 0 || !validGenerationPath(destination) {
 		return stockGenerationApplyIdentityMatches(root, transaction, entry, destination)
 	}
-	current, err := readObservedGenerationApplyIdentity(root, destination, "")
+	var directory *os.File
+	defer closeGenerationApplyDirectory(&directory)
+	current, err := readObservedGenerationApplyIdentity(root, &directory, destination, "", true)
 	if err != nil {
 		return false, false, err
 	}
 	var original generationApplyIdentity
 	if entry.Backup != "" {
 		path := generationRecordPath(transaction, entry.Backup, entry.backupRecordPath)
-		if validGenerationPrivateName(transaction.path) && validGenerationAnchor(entry.Backup, "old-") {
-			original, err = readObservedGenerationApplyIdentity(root, path, entry.Backup)
-		} else {
-			original, err = readStockGenerationApplyIdentity(root, path, entry.Backup)
-		}
+		observe := validGenerationPrivateName(transaction.path) && validGenerationAnchor(entry.Backup, "old-")
+		original, err = readObservedGenerationApplyIdentity(root, &directory, path, entry.Backup, observe)
 		if err != nil {
 			return false, false, err
 		}
@@ -42,20 +41,26 @@ func generationApplyIdentityMatches(root *os.Root, transaction *generationTransa
 // Keep the raw stat buffer out of the shallow fallback's stack frame.
 //
 //go:noinline
-func readObservedGenerationApplyIdentity(root *os.Root, path, anchor string) (generationApplyIdentity, error) {
-	if strings.IndexByte(path, 0) >= 0 {
+func readObservedGenerationApplyIdentity(root *os.Root, directory **os.File, path, anchor string, observe bool) (generationApplyIdentity, error) {
+	if !observe || strings.IndexByte(path, 0) >= 0 {
+		closeGenerationApplyDirectory(directory)
 		return readStockGenerationApplyIdentity(root, path, anchor)
 	}
-	directory, err := root.OpenFile(".", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
-	if err != nil {
-		return readStockGenerationApplyIdentity(root, path, anchor)
+	if *directory == nil {
+		file, err := root.OpenFile(".", os.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
+		if err != nil {
+			return readStockGenerationApplyIdentity(root, path, anchor)
+		}
+		*directory = file
 	}
+	// Reuse only the project root. The walker opens and closes every child
+	// directory independently and observes the terminal name afresh.
 	var info unix.Stat_t
-	kind, statErr, _ := generationPathKindAtWithStat(int(directory.Fd()), path, false, &info)
-	_ = directory.Close()
+	kind, statErr, _ := generationPathKindAtWithStat(int((*directory).Fd()), path, false, &info)
 	// A completed terminal stat outranks temporary Close failures. Otherwise
 	// release every optional descriptor before the original rooted fallback.
 	if kind == 0 && statErr == nil {
+		closeGenerationApplyDirectory(directory)
 		return readStockGenerationApplyIdentity(root, path, anchor)
 	}
 	if statErr == unix.ENOENT && anchor == "" {
@@ -68,6 +73,13 @@ func readObservedGenerationApplyIdentity(root *os.Root, path, anchor string) (ge
 		return generationApplyIdentity{}, fmt.Errorf("generation recovery anchor %q is not a regular file", anchor)
 	}
 	return generationApplyIdentity{device: uint64(info.Dev), inode: uint64(info.Ino), present: true, comparable: true}, nil
+}
+
+func closeGenerationApplyDirectory(directory **os.File) {
+	if *directory != nil {
+		_ = (*directory).Close()
+		*directory = nil
+	}
 }
 
 func readStockGenerationApplyIdentity(root *os.Root, path, anchor string) (generationApplyIdentity, error) {

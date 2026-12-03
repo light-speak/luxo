@@ -51,6 +51,37 @@ func TestGenerationApplyIdentityAvoidsFileInfoAllocation(t *testing.T) {
 	}
 }
 
+func TestGenerationApplyIdentityReusesOnlyRootForPair(t *testing.T) {
+	if generationParentFstatatTrap == 0 {
+		t.Skip("direct stat ABI is enabled on Linux amd64 and arm64")
+	}
+	root, transaction, paired := newGenerationApplyIdentityFixture(t)
+	if err := root.WriteFile(paired.backupRecordPath, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Link(paired.backupRecordPath, paired.Destination); err != nil {
+		t.Fatal(err)
+	}
+	single := paired
+	single.Backup, single.backupRecordPath = "", ""
+	singleAllocations := testing.AllocsPerRun(20, func() {
+		present, matches, err := generationApplyIdentityMatches(root, transaction, &single, single.Destination)
+		if present || matches || err != nil {
+			t.Fatalf("new-file lookup of an occupied destination = (%v, %v, %v)", present, matches, err)
+		}
+	})
+	pairedAllocations := testing.AllocsPerRun(20, func() {
+		present, matches, err := generationApplyIdentityMatches(root, transaction, &paired, paired.Destination)
+		if !present || !matches || err != nil {
+			t.Fatalf("existing file and matching backup = (%v, %v, %v)", present, matches, err)
+		}
+	})
+	t.Logf("fresh destination and backup allocations: single=%g paired=%g", singleAllocations, pairedAllocations)
+	if pairedAllocations != singleAllocations {
+		t.Fatalf("a second observation allocated %g objects, want no additional allocation", pairedAllocations-singleAllocations)
+	}
+}
+
 func TestGenerationApplyIdentityKeepsPermissionAndParentLinkFallback(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission parity requires an unprivileged process")
@@ -188,8 +219,8 @@ func testGenerationApplyIdentityFaultChild(t *testing.T, phase string) {
 			t.Fatal(err)
 		}
 	}
-	// The four-parent current walk ends in slot2; the one-parent anchor in
-	// slot1. No directory descriptor survives from one observation to the next.
+	// The four-parent current walk ends in slot2 and the one-parent anchor
+	// in slot1. Only the root can remain open between walks.
 	faultFD, closeFD, wantPath := slots[1], -1, entry.backupRecordPath
 	if phase == "current with close" {
 		faultFD, closeFD, wantPath = slots[2], slots[0], entry.Destination
