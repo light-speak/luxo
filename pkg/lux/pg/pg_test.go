@@ -514,11 +514,14 @@ func TestSoftDeleteWithoutCache(t *testing.T) {
 	if _, err := InsertReturning(t.Context(), db, scanUser, "users", []string{"id", "name", "email"}, []any{id, "delete", "delete@test.com"}); err != nil {
 		t.Fatal(err)
 	}
+	q := NewQuery(db, "users", scanUser, []lux.Condition{lux.NewUUIDField("id").Eq(id)})
 	for _, want := range []int64{1, 0} {
-		q := NewQuery(db, "users", scanUser, []lux.Condition{lux.NewUUIDField("id").Eq(id)})
 		if count, err := q.SoftDelete(t.Context()); err != nil || count != want {
 			t.Fatalf("soft delete count=%d error=%v; want %d", count, err, want)
 		}
+	}
+	if row, err := q.First(t.Context()); err != nil || row == nil || row.ID != id {
+		t.Fatalf("reused query returned row=%v error=%v; want the retained deleted row", row, err)
 	}
 	if count, err := QueryScalar[int64](t.Context(), db, "SELECT COUNT(*) FROM users WHERE id=$1 AND deleted_at IS NOT NULL", id); err != nil || count != 1 {
 		t.Fatalf("retained deleted row count=%d error=%v", count, err)
@@ -567,8 +570,11 @@ func TestQueryAll(t *testing.T) {
 		)
 	}
 
-	q := NewQuery[testUser](db, "users", scanUser, nil)
-	users, err := q.OrderBy("name ASC").All(ctx)
+	q := NewQuery[testUser](db, "users", scanUser, nil).OrderBy("name ASC")
+	if first, err := q.First(ctx); err != nil || first == nil || first.Name != "a" {
+		t.Fatalf("first = %v, error = %v; want a", first, err)
+	}
+	users, err := q.All(ctx)
 	if err != nil {
 		t.Fatalf("all: %v", err)
 	}

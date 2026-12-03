@@ -41,6 +41,7 @@ const (
 
 type pairedBenchmarkFixture struct {
 	name, sourceSHA, projectionSHA string
+	alternateSourceSHA             string
 	imports, functions             []string
 	variables                      []string
 	keepLines                      []benchmarkLineSpan
@@ -166,7 +167,7 @@ func (fixture pairedBenchmarkFixture) writeProjection(path, workspace string,
 		return "", err
 	}
 	sourceSHA := sha256.Sum256(source)
-	if hex.EncodeToString(sourceSHA[:]) != fixture.sourceSHA {
+	if actual := hex.EncodeToString(sourceSHA[:]); actual != fixture.sourceSHA && actual != fixture.alternateSourceSHA {
 		return "", errors.New("fixture does not match the verified source")
 	}
 	projected, err := render(path, source, fixture)

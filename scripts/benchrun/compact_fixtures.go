@@ -39,6 +39,7 @@ const (
 	pgBoundQueryProjectionSHA        = "1a5c6700c1d3cf66b652ba4e747ddfb413bb6b6307f375758de264158799b9c3"
 	pgBoundQueryMethodsName          = "query_methods_test.go"
 	pgBoundQueryMethodsSourceSHA     = "40a0dc2975eccbe13111fca721e7443ae055be7de0221cc1ca3738c81eb4eee0"
+	pgBoundQueryMethodsNoMutationSHA = "238a2d583d2b4d58b8065dceb209672e084ffaef704699a86adfa034cbe06710"
 	pgBoundQueryMethodsProjectionSHA = "f52b588587f1b7ac49d8c825fc678d099384fd2025455972c8969963e137d175"
 	pgUniqueAssignmentsFixtureName   = "query_methods_bench_test.go"
 	pgUniqueAssignmentsSourceSHA     = "6349849dc666666600b4ea427f13856a6fea3250f0c2a7b611e1177ffe14fa4d"
@@ -79,7 +80,7 @@ const (
 		pgDurationFixtureName + "=" + pgDatabaseBindingProjectionSHA + " " + pgDurationSourceSHA +
 		"\n" + benchlayout.PGBoundQueryProfile + "-overlay-v1 " +
 		pgDurationFixtureName + "=" + pgBoundQueryProjectionSHA + " " + pgDurationSourceSHA + " " +
-		pgBoundQueryMethodsName + "=" + pgBoundQueryMethodsProjectionSHA + " " + pgBoundQueryMethodsSourceSHA +
+		pgBoundQueryMethodsName + "=" + pgBoundQueryMethodsProjectionSHA + " " + pgBoundQueryMethodsSourceSHA + " " + pgBoundQueryMethodsNoMutationSHA +
 		"\n" + benchlayout.PGUniqueAssignmentsProfile + "-overlay-v1 " +
 		pgUniqueAssignmentsFixtureName + "=" + pgUniqueAssignmentsProjectionSHA + " " + pgUniqueAssignmentsSourceSHA +
 		"\n" + benchlayout.PGSQLTraceProfile + "-overlay-v1 " +
@@ -140,7 +141,9 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 		{name: pgDurationFixtureName, sourceSHA: pgDurationSourceSHA, projectionSHA: pgBoundQueryProjectionSHA,
 			keepLines: []benchmarkLineSpan{{1, 1}, {3, 3}, {5, 6}, {8, 10}, {14, 33}, {50, 63}}},
 		{name: pgBoundQueryMethodsName, sourceSHA: pgBoundQueryMethodsSourceSHA, projectionSHA: pgBoundQueryMethodsProjectionSHA,
-			keepLines: []benchmarkLineSpan{{1, 1}, {3, 4}, {8, 8}, {11, 11}, {13, 20}, {62, 98}}},
+			// Only the FirstRequired assertion on discarded lines changed.
+			alternateSourceSHA: pgBoundQueryMethodsNoMutationSHA,
+			keepLines:          []benchmarkLineSpan{{1, 1}, {3, 4}, {8, 8}, {11, 11}, {13, 20}, {62, 98}}},
 	},
 	benchlayout.PGSQLTraceProfile: {
 		// Keep both original trace benchmarks, their sink, semantic guards, and source positions.
