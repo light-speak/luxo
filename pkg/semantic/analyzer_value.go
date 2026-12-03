@@ -2,6 +2,18 @@ package semantic
 
 import "github.com/light-speak/luxo/pkg/ast"
 
+type whenResultUsage uint8
+
+const (
+	whenStatement whenResultUsage = iota
+	whenDiscardedValue
+	whenMergedValue
+)
+
+// A return in a discarded when arm exits that arm and discards its operand.
+// Keep this marker in the existing scoped return context.
+var discardedWhenReturn = &ResolvedType{}
+
 func (a *Analyzer) checkIsolatedLoopBlock(block *ast.Block, scope *Scope) {
 	previous := a.loopDepth
 	a.loopDepth = 0
@@ -33,16 +45,16 @@ func (a *Analyzer) voidResultType() *ResolvedType {
 
 // A branch block has its own return boundary. Its result is the first
 // unconditional return or the final expression, never an implicit zero value.
-func (a *Analyzer) checkWhenBranch(expr ast.Expr, scope *Scope, required bool) *ResolvedType {
-	return a.checkWhenBranchInScope(expr, scope, required, false)
+func (a *Analyzer) checkWhenBranch(expr ast.Expr, scope *Scope, usage whenResultUsage) *ResolvedType {
+	return a.checkWhenBranchInScope(expr, scope, usage, false)
 }
 
-func (a *Analyzer) checkWhenBranchInScope(expr ast.Expr, scope *Scope, required, ownsScope bool) *ResolvedType {
+func (a *Analyzer) checkWhenBranchInScope(expr ast.Expr, scope *Scope, usage whenResultUsage, ownsScope bool) *ResolvedType {
 	if block, ok := expr.(*ast.LambdaExpr); ok {
 		if !ownsScope {
 			scope = scope.Child()
 		}
-		return a.checkWhenBlock(block, scope, required)
+		return a.checkWhenBlock(block, scope, usage)
 	}
 	if a.tracksSealedProofs() && !sealedProofReadsOnly(expr) && scope.hasSealedProof() {
 		if !ownsScope {
@@ -52,18 +64,37 @@ func (a *Analyzer) checkWhenBranchInScope(expr ast.Expr, scope *Scope, required,
 		a.sealedProofBoundary = scope
 		defer func() { a.sealedProofBoundary = previous }()
 	}
-	result := a.checkExpr(expr, scope)
-	if required && isVoidResult(result) {
+	var result *ResolvedType
+	if usage == whenMergedValue {
+		result = a.checkExpr(expr, scope)
+	} else {
+		result = a.checkDiscardedWhenValue(expr, scope)
+	}
+	if usage != whenStatement && isVoidResult(result) {
 		a.addError(expr.GetPos(), "when branch must produce a value / when 值分支必须产生结果")
 	}
 	return result
 }
 
-func (a *Analyzer) checkWhenBlock(block *ast.LambdaExpr, child *Scope, required bool) *ResolvedType {
+func (a *Analyzer) checkDiscardedWhenValue(expr ast.Expr, scope *Scope) *ResolvedType {
+	if branch, ok := expr.(*ast.WhenExpr); ok {
+		// Preserve the DSL value requirements of this expression position.
+		result := a.checkWhen(branch, scope, whenDiscardedValue)
+		a.recordCheckedExpression(branch, result)
+		return result
+	}
+	return a.checkExpr(expr, scope)
+}
+
+func (a *Analyzer) checkWhenBlock(block *ast.LambdaExpr, child *Scope, usage whenResultUsage) *ResolvedType {
 	previousReturn, previousDepth := a.expectedReturn, a.loopDepth
 	proofBoundary := a.sealedProofBoundary
 	a.sealedProofBoundary = child
 	a.expectedReturn = nil
+	if usage != whenMergedValue {
+		a.expectedReturn = discardedWhenReturn
+	}
+	required := usage != whenStatement
 	if required {
 		a.loopDepth = 0
 	}
@@ -81,7 +112,7 @@ func (a *Analyzer) checkWhenBlock(block *ast.LambdaExpr, child *Scope, required 
 	}
 	if result != nil {
 		if required {
-			a.checkCollectionReturns(block.Body, result)
+			a.checkCollectionReturns(block.Body, result, usage == whenMergedValue)
 		}
 		a.setExprResolvedType(block, result)
 	}
@@ -99,7 +130,11 @@ func (a *Analyzer) checkResultBlock(block *ast.Block, scope *Scope, required boo
 			break
 		}
 		if last, ok := statement.(*ast.ExprStmt); ok && required && i == len(block.Stmts)-1 {
-			a.checkExpr(last.Expr, scope)
+			if a.expectedReturn == discardedWhenReturn {
+				a.checkDiscardedWhenValue(last.Expr, scope)
+			} else {
+				a.checkExpr(last.Expr, scope)
+			}
 		} else {
 			a.checkStmt(statement, scope)
 		}

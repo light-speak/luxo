@@ -158,7 +158,7 @@ func TestTypedCollectionLambdaRejectsInvalidValues(t *testing.T) {
 
 func TestCollectionReturnsRejectVoidAST(t *testing.T) {
 	analyzer := New()
-	analyzer.checkCollectionReturns(&ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{}}}, analyzer.types["Int"])
+	analyzer.checkCollectionReturns(&ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{}}}, analyzer.types["Int"], true)
 	if len(analyzer.errors) != 1 {
 		t.Fatalf("missing return value was accepted: %v", analyzer.errors)
 	}

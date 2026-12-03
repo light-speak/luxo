@@ -1934,7 +1934,7 @@ func (a *Analyzer) checkLogicalRightOperand(expr *ast.BinaryExpr, scope *Scope) 
 func (a *Analyzer) checkSkippedLogicalOperand(expr ast.Expr, scope *Scope) *ResolvedType {
 	// A root when already isolates effects between its branches and merges only at the end.
 	if branch, ok := expr.(*ast.WhenExpr); ok && scope.hasSealedProof() {
-		result := a.checkWhenFlow(branch, scope, true, false)
+		result := a.checkWhenFlow(branch, scope, whenMergedValue, false)
 		a.recordCheckedExpression(branch, result)
 		return result
 	}
@@ -2037,17 +2037,17 @@ func (a *Analyzer) checkElvisExpr(e *ast.ElvisExpr, scope *Scope) *ResolvedType 
 }
 
 func (a *Analyzer) checkWhenExpr(e *ast.WhenExpr, scope *Scope) *ResolvedType {
-	return a.checkWhen(e, scope, true)
+	return a.checkWhen(e, scope, whenMergedValue)
 }
 
-func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
+func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, usage whenResultUsage) *ResolvedType {
 	if !a.tracksSealedProofs() || !scope.hasSealedProof() {
-		return a.checkWhenBranches(e, scope, required)
+		return a.checkWhenBranches(e, scope, usage)
 	}
-	return a.checkWhenFlow(e, scope, required, true)
+	return a.checkWhenFlow(e, scope, usage, true)
 }
 
-func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, required, mergeProofs bool) *ResolvedType {
+func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, usage whenResultUsage, mergeProofs bool) *ResolvedType {
 	conditionScope := scope
 	previous := a.sealedProofBoundary
 	writes := a.sealedWriteVersion
@@ -2064,7 +2064,7 @@ func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, required, mergeP
 	if conditionScope != scope {
 		a.sealedProofBoundary = conditionScope
 	}
-	result := a.checkWhenBranches(e, conditionScope, required)
+	result := a.checkWhenBranches(e, conditionScope, usage)
 	a.sealedProofBoundary = previous
 	if mergeProofs && a.sealedWriteVersion != writes {
 		a.mergeSealedProofWrites(scope, func(name string) bool {
@@ -2074,9 +2074,9 @@ func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, required, mergeP
 	return result
 }
 
-func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
+func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenResultUsage) *ResolvedType {
 	if isChannelSelect(e) {
-		return a.checkChannelSelect(e, scope, required)
+		return a.checkChannelSelect(e, scope, usage)
 	}
 	var subjectType *ResolvedType
 	var resultType *ResolvedType
@@ -2114,17 +2114,17 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, required boo
 			if b.IsType != "" && narrowSubject {
 				branchScope = a.injectSealedVariantFields(scope, subjectType, b.IsType, e.Subject)
 			}
-			bodyType := a.checkWhenBranchInScope(b.Body, branchScope, required, branchScope != scope)
-			resultType = a.mergeWhenBranchType(resultType, bodyType, b.Body.GetPos())
+			bodyType := a.checkWhenBranchInScope(b.Body, branchScope, usage, branchScope != scope)
+			resultType = a.mergeWhenBranchType(resultType, bodyType, b.Body.GetPos(), usage == whenMergedValue)
 		}
 	}
 	if e.Else != nil {
-		elseType := a.checkWhenBranch(e.Else, scope, required)
-		resultType = a.mergeWhenBranchType(resultType, elseType, e.Else.GetPos())
+		elseType := a.checkWhenBranch(e.Else, scope, usage)
+		resultType = a.mergeWhenBranchType(resultType, elseType, e.Else.GetPos(), usage == whenMergedValue)
 	}
 	// sealed exhaustiveness check
 	a.checkWhenExhaustive(e, subjectType)
-	a.checkEmptySealedWhen(e, subjectType, required)
+	a.checkEmptySealedWhen(e, subjectType, usage != whenStatement)
 	return resultType
 }
 
@@ -2142,7 +2142,7 @@ func (a *Analyzer) checkWhenCondition(condition, subjectExpr ast.Expr, subject *
 	}
 }
 
-func (a *Analyzer) mergeWhenBranchType(current, next *ResolvedType, pos token.Position) *ResolvedType {
+func (a *Analyzer) mergeWhenBranchType(current, next *ResolvedType, pos token.Position, merged bool) *ResolvedType {
 	if next == nil {
 		return current
 	}
@@ -2155,11 +2155,16 @@ func (a *Analyzer) mergeWhenBranchType(current, next *ResolvedType, pos token.Po
 	if isNullType(next) {
 		return current.AsNullable()
 	}
-	if conflictingModelChannelABI(current, next) {
-		a.addError(pos, "when branches use incompatible Go model channel payload representations / when 分支的 Go 模型通道载荷表示不兼容")
-		return current
+	compatible := sameResolvedTypeIgnoringNullability(current, next)
+	if !compatible && conflictingModelChannelABI(current, next) {
+		if merged {
+			a.addError(pos, "when branches use incompatible Go model channel payload representations / when 分支的 Go 模型通道载荷表示不兼容")
+			return current
+		}
+		// Each discarded branch evaluates independently of the other Go result types.
+		compatible = sameTypeIgnoringModelChannelABI(current, next)
 	}
-	if !sameResolvedTypeIgnoringNullability(current, next) {
+	if !compatible {
 		a.addError(pos, "when branches must return compatible types, got '%s' and '%s' / when 分支必须返回兼容类型，得到 '%s' 和 '%s'",
 			formatResolvedType(current), formatResolvedType(next), formatResolvedType(current), formatResolvedType(next))
 		return current
@@ -2313,8 +2318,13 @@ func (a *Analyzer) checkComparisonTypes(op string, left, right *ResolvedType, po
 	}
 	if left.IsList == right.IsList {
 		if left.Kind == right.Kind && left.Name == right.Name {
-			if left.Kind == TypeSealed && (op == "==" || op == "!=") {
-				a.checkSealedEquality(left, pos)
+			if op == "==" || op == "!=" {
+				if left.Kind == TypeSealed {
+					a.checkSealedEquality(left, pos)
+				}
+				if left.Name == builtinChannelName && conflictingModelChannelABI(left, right) {
+					a.addError(pos, "comparison uses an incompatible Go model channel payload representation / 比较使用了不兼容的 Go 模型通道载荷表示")
+				}
 			}
 			return
 		}

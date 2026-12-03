@@ -108,6 +108,7 @@ func TestChannelABIMatchingNullablePayload(t *testing.T) {
 fn relay(queue: Channel<Item?>): Result<Int> @native
 fn mixed(queue: Channel<Item?>): Int { return relay(queue)? }
 fn nativeQueue(): Result<Channel<Item?>> @native
+fn sameQueue(ordinary: Channel<Item?>): Boolean { return ordinary == nativeQueue()? }
 fn choose(flag: Boolean, ordinary: Channel<Item?>): Int {
  val native = nativeQueue()?
  val selected = when { flag -> ordinary else -> native }
@@ -126,6 +127,8 @@ func TestSameRepresentation(t *testing.T){
  queue<-&Item{Id:7}
  native<-nil
  app:=&App{Resolver:resolver{native:native}}
+ if result,err:=app.sameQueue(t.Context(),native);err!=nil||!result{t.Fatal(result,err)}
+ if result,err:=app.sameQueue(t.Context(),queue);err!=nil||result{t.Fatal(result,err)}
  if result,err:=app.mixed(t.Context(),queue);err!=nil||result!=7{t.Fatal(result,err)}
  if result,err:=app.choose(t.Context(),false,queue);err!=nil||result!=-1{t.Fatal(result,err)}
 }`, StableIDs{ModelFields: map[string]map[string]int{"Item": {"id": 1}}})
@@ -322,4 +325,53 @@ func TestNullableLegacyChannels(t *testing.T){
  select {case <-firstModel:t.Fatal("first model channel was closed"); default:}
  select {case <-secondScalar:t.Fatal("second scalar channel was closed"); default:}
 }`, StableIDs{ModelFields: map[string]map[string]int{"Item": {"id": 1}}})
+}
+
+func TestChannelABIDiscardedWhenBranches(t *testing.T) {
+	runGeneratedFixture(t, `model Item @noTime { id: Int @id }
+fn nativeQueue(): Result<Channel<Item>> @native
+fn discardWhen(flag: Boolean, ordinary: Channel<Item>): Int {
+ when { flag -> ordinary else -> nativeQueue()? }
+ return 7
+}
+fn discardSelect(ready: Channel<Int>, ordinary: Channel<Item>): Int {
+ when { <-ready -> { ordinary } else -> nativeQueue()? }
+ return 8
+}
+fn discardNestedWhen(flag: Boolean, nested: Boolean, ordinary: Channel<Item>): Int {
+ when { flag -> when { nested -> ordinary else -> nativeQueue()? } else -> ordinary }
+ return 9
+}
+fn discardBranchReturn(flag: Boolean, nested: Boolean, ordinary: Channel<Item>): Int {
+ when { flag -> { return when { nested -> ordinary else -> nativeQueue()? } } else -> ordinary }
+ return 10
+}`, `package generated
+import("context";"errors";"testing")
+type discardedChannelResolver struct{ calls int; err error }
+func(r *discardedChannelResolver) NativeQueue(context.Context)(chan Item,error){
+ r.calls++
+ return make(chan Item),r.err
+}
+var _ NativeResolver = (*discardedChannelResolver)(nil)
+func TestDiscardedChannelBranches(t *testing.T){
+ ctx:=t.Context()
+ resolver:=&discardedChannelResolver{}
+ app:=&App{Resolver:resolver}
+ ordinary:=make(chan *Item)
+ ready:=make(chan int64,1)
+ ready<-1
+ if got,err:=app.discardWhen(ctx,true,ordinary);err!=nil||got!=7||resolver.calls!=0{t.Fatal(got,err,resolver.calls)}
+ if got,err:=app.discardSelect(ctx,ready,ordinary);err!=nil||got!=8||resolver.calls!=0{t.Fatal(got,err,resolver.calls)}
+ if got,err:=app.discardWhen(ctx,false,ordinary);err!=nil||got!=7||resolver.calls!=1{t.Fatal(got,err,resolver.calls)}
+ if got,err:=app.discardSelect(ctx,ready,ordinary);err!=nil||got!=8||resolver.calls!=2{t.Fatal(got,err,resolver.calls)}
+ if got,err:=app.discardNestedWhen(ctx,true,true,ordinary);err!=nil||got!=9||resolver.calls!=2{t.Fatal(got,err,resolver.calls)}
+ if got,err:=app.discardNestedWhen(ctx,true,false,ordinary);err!=nil||got!=9||resolver.calls!=3{t.Fatal(got,err,resolver.calls)}
+ if got,err:=app.discardBranchReturn(ctx,true,false,ordinary);err!=nil||got!=10||resolver.calls!=4{t.Fatal(got,err,resolver.calls)}
+ sentinel:=errors.New("native queue failed")
+ resolver.err=sentinel
+ if _,err:=app.discardWhen(ctx,false,ordinary);!errors.Is(err,sentinel)||resolver.calls!=5{t.Fatal(err,resolver.calls)}
+ if _,err:=app.discardSelect(ctx,ready,ordinary);!errors.Is(err,sentinel)||resolver.calls!=6{t.Fatal(err,resolver.calls)}
+ if _,err:=app.discardBranchReturn(ctx,true,false,ordinary);!errors.Is(err,sentinel)||resolver.calls!=7{t.Fatal(err,resolver.calls)}
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"Item": {"id": 1}}})
 }

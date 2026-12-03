@@ -23,3 +23,24 @@ func conflictingModelChannelABI(left, right *ResolvedType) bool {
 	}
 	return false
 }
+
+// sameTypeIgnoringModelChannelABI compares the DSL types of discarded branches.
+// Like sameResolvedTypeIgnoringNullability, only the outer nullability is ignored.
+func sameTypeIgnoringModelChannelABI(left, right *ResolvedType) bool {
+	if left.Name != right.Name || left.Kind != right.Kind || left.IsList != right.IsList {
+		return false
+	}
+	if len(left.TypeArgs) == 0 || len(right.TypeArgs) == 0 {
+		return true
+	}
+	if len(left.TypeArgs) != len(right.TypeArgs) {
+		return false
+	}
+	for index, argument := range left.TypeArgs {
+		other := right.TypeArgs[index]
+		if argument != nil && other != nil && (argument.Nullable != other.Nullable || !sameTypeIgnoringModelChannelABI(argument, other)) {
+			return false
+		}
+	}
+	return true
+}

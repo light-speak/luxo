@@ -144,7 +144,7 @@ func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, member *ast.Mem
 		a.validateReturnValue(lambda.Pos, a.types["Boolean"], output)
 		output = a.types["Boolean"]
 	}
-	a.checkCollectionReturns(lambda.Body, output)
+	a.checkCollectionReturns(lambda.Body, output, true)
 	a.setExprResolvedType(lambda, output)
 	return output
 }
@@ -160,7 +160,7 @@ func (a *Analyzer) checkForEachLambda(lambda *ast.LambdaExpr, receiver ast.Expr,
 	a.inLambda, a.expectedReturn = true, output
 	a.checkRepeatingCollectionBlock(lambda.Body, receiver, child, parameter, sealedPlainBlock)
 	a.inLambda, a.expectedReturn = previousLambda, previousReturn
-	a.checkCollectionReturns(lambda.Body, output)
+	a.checkCollectionReturns(lambda.Body, output, true)
 	a.setExprResolvedType(lambda, output)
 }
 
@@ -200,7 +200,7 @@ func collectionResultExpr(body *ast.Block) ast.Expr {
 	return blockResultExpr(body)
 }
 
-func (a *Analyzer) checkCollectionReturns(body *ast.Block, expected *ResolvedType) {
+func (a *Analyzer) checkCollectionReturns(body *ast.Block, expected *ResolvedType, merged bool) {
 	for _, statement := range body.Stmts {
 		switch value := statement.(type) {
 		case *ast.ReturnStmt:
@@ -210,12 +210,15 @@ func (a *Analyzer) checkCollectionReturns(body *ast.Block, expected *ResolvedTyp
 				}
 				a.addError(value.Pos, "collection lambda must return a value / 集合 lambda 必须返回值")
 			} else {
-				a.validateReturnValue(value.Pos, expected, a.resolvedExprType(value.Value))
+				actual := a.resolvedExprType(value.Value)
+				if merged || actual == nil || actual.Nullable && !expected.Nullable || !sameTypeIgnoringModelChannelABI(expected, actual) {
+					a.validateReturnValue(value.Pos, expected, actual)
+				}
 			}
 		case *ast.IfStmt:
-			a.checkCollectionReturns(value.Then, expected)
+			a.checkCollectionReturns(value.Then, expected, merged)
 		case *ast.ForStmt:
-			a.checkCollectionReturns(value.Body, expected)
+			a.checkCollectionReturns(value.Body, expected, merged)
 		}
 		if isTerminating(statement) {
 			return

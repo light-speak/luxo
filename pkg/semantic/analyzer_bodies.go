@@ -224,6 +224,10 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 		a.checkForStmt(s, scope)
 
 	case *ast.ReturnStmt:
+		if a.expectedReturn == discardedWhenReturn {
+			a.checkDiscardedWhenValue(s.Value, scope)
+			break
+		}
 		if s.Value == nil {
 			if a.expectedReturn != nil && a.expectedReturn.Kind != TypeVoid {
 				a.addError(s.GetPos(), "return expects '%s', got 'Void' / 返回值需要 '%s'，得到 'Void'", formatResolvedType(a.expectedReturn), formatResolvedType(a.expectedReturn))
@@ -249,7 +253,7 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 	case *ast.ExprStmt:
 		switch expression := s.Expr.(type) {
 		case *ast.WhenExpr:
-			a.setExprResolvedType(expression, a.checkWhen(expression, scope, false))
+			a.setExprResolvedType(expression, a.checkWhen(expression, scope, whenStatement))
 		case *ast.BangElvisExpr:
 			a.checkBangElvisGuard(expression, scope)
 			a.setExprResolvedType(expression, &ResolvedType{Kind: TypeVoid, Name: "Void"})

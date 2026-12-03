@@ -8,6 +8,9 @@ fn nativeRead(input: Channel<Entry>): Result<Int> @native
 fn nativeNext(): Result<Channel<Entry>> @native
 fn nativeNullable(input: Channel<Entry?>): Result<Int> @native
 fn nativeNested(input: Channel<Channel<Entry>>): Result<Int> @native
+fn nativeNestedNext(): Result<Channel<Channel<Entry>>> @native
+fn nativeNullableNestedNext(): Result<Channel<Channel<Entry>?>> @native
+fn nativeNullableNext(): Result<Channel<Entry?>> @native
 `
 	for _, sample := range []struct {
 		name, source, diagnostic string
@@ -20,6 +23,66 @@ fn nativeNested(input: Channel<Channel<Entry>>): Result<Int> @native
    selected.close()
    return 1
   }`, "when branches use incompatible Go model channel"},
+		{"mixed select value", `fn mixed(ready: Channel<Int>, ch: Channel<Entry>): Int {
+   val selected = when { <-ready -> { ch } else -> nativeNext()? }
+   selected.close()
+   return 1
+  }`, "when branches use incompatible Go model channel"},
+		{"discarded when preserves logical type check", `fn mixed(flag: Boolean, ch: Channel<Int>) {
+   when { flag -> ch else -> nativeNext()? }
+  }`, "when branches must return compatible types"},
+		{"discarded when recognizes the same logical channel type", `fn mixed(flag: Boolean, ch: Channel<Channel<Entry>>) {
+   when { flag -> nativeNestedNext()? else -> ch }
+  }`, ""},
+		{"discarded when preserves nested element nullability", `fn mixed(flag: Boolean, ch: Channel<Channel<Entry>>) {
+   when { flag -> ch else -> nativeNullableNestedNext()? }
+  }`, "when branches must return compatible types"},
+		{"discarded select preserves logical type check", `fn mixed(ready: Channel<Int>) {
+   when { <-ready -> { ready } else -> nativeNext()? }
+  }`, "when branches must return compatible types"},
+		{"discarded select recognizes the same logical channel type", `fn mixed(ready: Channel<Int>, ch: Channel<Entry>) {
+   when { <-ready -> { ch } else -> nativeNext()? }
+  }`, ""},
+		{"discarded nested when recognizes the same logical channel type", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> when { nested -> ch else -> nativeNext()? } else -> ch }
+  }`, ""},
+		{"discarded nested return recognizes the same logical channel type", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> { return when { nested -> ch else -> nativeNext()? } } else -> ch }
+  }`, ""},
+		{"discarded nested block recognizes the same logical channel type", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> when { nested -> { if flag { return nativeNext()? } ch } else -> ch } else -> ch }
+  }`, ""},
+		{"discarded nested block checks the implicit expression", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> when { nested -> { when { flag -> nativeNext()? else -> ch } } else -> ch } else -> ch }
+  }`, ""},
+		{"discarded nested when preserves the DSL branch value requirement", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> when { nested -> {} else -> ch } else -> ch }
+  }`, "when branch must produce a value"},
+		{"discarded nested block preserves the DSL return type check", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> when { nested -> { if flag { return 1 } ch } else -> ch } else -> ch }
+  }`, "return expects 'Channel<Entry>', got 'Int'"},
+		{"assignment in discarded block still checks the model channel representation", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>) {
+   when { flag -> { val selected = when { nested -> ch else -> nativeNext()? } selected.close() } else -> ch }
+  }`, "when branches use incompatible Go model channel"},
+		{"nested valued return still checks Go representation", `fn mixed(flag: Boolean, nested: Boolean, ch: Channel<Entry>): Channel<Entry> {
+   return when { flag -> { return when { nested -> ch else -> nativeNext()? } } else -> ch }
+  }`, "when branches use incompatible Go model channel"},
+		{"mixed channel equality", `fn mixed(ch: Channel<Entry>): Boolean {
+   return ch == nativeNext()?
+  }`, "comparison uses an incompatible Go model channel payload representation"},
+		{"mixed nested channel inequality", `fn mixed(ch: Channel<Channel<Entry>>): Boolean {
+   return ch != nativeNestedNext()?
+  }`, "comparison uses an incompatible Go model channel payload representation"},
+		{"same nullable payload comparison", `fn compatible(ch: Channel<Entry?>): Boolean {
+   return ch == nativeNullableNext()?
+  }`, ""},
+		{"legacy payload comparison", `fn compatible(): Boolean {
+   val ch = nativeNext()?
+   return ch == ch
+  }`, ""},
+		{"legacy payload null comparison", `fn compatible(): Boolean {
+   return nativeNext()? == null
+  }`, ""},
 		{"native returned from ordinary", `fn mixed(): Channel<Entry> { return nativeNext()? }`, "return uses an incompatible Go model channel"},
 		{"native assigned to ordinary binding", `fn mixed(ordinary: Channel<Entry>) {
  val native = nativeNext()?
@@ -56,6 +119,27 @@ fn nativeNested(input: Channel<Channel<Entry>>): Result<Int> @native
 				return
 			}
 			expectError(t, result, sample.diagnostic)
+		})
+	}
+}
+
+func TestSameTypeIgnoringModelChannelABI(t *testing.T) {
+	model := &ResolvedType{Name: "Entry", Kind: TypeModel}
+	channel := &ResolvedType{Name: builtinChannelName, Kind: TypeGeneric, TypeArgs: []*ResolvedType{model}}
+	for _, sample := range []struct {
+		name string
+		left *ResolvedType
+		want bool
+	}{
+		{"different element type", &ResolvedType{Name: builtinChannelName, Kind: TypeGeneric, TypeArgs: []*ResolvedType{{Name: "Int", Kind: TypeInt}}}, false},
+		{"unresolved arguments", &ResolvedType{Name: builtinChannelName, Kind: TypeGeneric}, true},
+		{"incorrect arity", &ResolvedType{Name: builtinChannelName, Kind: TypeGeneric, TypeArgs: []*ResolvedType{model, model}}, false},
+		{"unresolved argument", &ResolvedType{Name: builtinChannelName, Kind: TypeGeneric, TypeArgs: []*ResolvedType{nil}}, true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			if got := sameTypeIgnoringModelChannelABI(sample.left, channel); got != sample.want {
+				t.Fatalf("got %v, want %v", got, sample.want)
+			}
 		})
 	}
 }

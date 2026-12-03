@@ -95,7 +95,7 @@ func isChannelSelect(expr *ast.WhenExpr) bool {
 	return false
 }
 
-func (a *Analyzer) checkChannelSelect(expr *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
+func (a *Analyzer) checkChannelSelect(expr *ast.WhenExpr, scope *Scope, usage whenResultUsage) *ResolvedType {
 	type selection struct {
 		body    ast.Expr
 		element *ResolvedType
@@ -113,19 +113,19 @@ func (a *Analyzer) checkChannelSelect(expr *ast.WhenExpr, scope *Scope, required
 	}
 	var result *ResolvedType
 	for _, branch := range selections {
-		body := a.checkChannelBranch(branch.body, branch.element, scope, required)
-		result = a.mergeWhenBranchType(result, body, expr.Pos)
+		body := a.checkChannelBranch(branch.body, branch.element, scope, usage)
+		result = a.mergeWhenBranchType(result, body, expr.Pos, usage == whenMergedValue)
 	}
 	if expr.Else != nil {
-		result = a.mergeWhenBranchType(result, a.checkWhenBranch(expr.Else, scope, required), expr.Pos)
+		result = a.mergeWhenBranchType(result, a.checkWhenBranch(expr.Else, scope, usage), expr.Pos, usage == whenMergedValue)
 	}
 	return result
 }
 
-func (a *Analyzer) checkChannelBranch(expr ast.Expr, element *ResolvedType, scope *Scope, required bool) *ResolvedType {
+func (a *Analyzer) checkChannelBranch(expr ast.Expr, element *ResolvedType, scope *Scope, usage whenResultUsage) *ResolvedType {
 	lambda, ok := expr.(*ast.LambdaExpr)
 	if !ok {
-		return a.checkWhenBranch(expr, scope, required)
+		return a.checkWhenBranch(expr, scope, usage)
 	}
 	if len(lambda.Params) > 1 {
 		a.addError(lambda.Pos, "receive branch accepts at most one value / 接收分支最多接受一个值参数")
@@ -134,5 +134,5 @@ func (a *Analyzer) checkChannelBranch(expr ast.Expr, element *ResolvedType, scop
 	if len(lambda.Params) == 1 {
 		child.Define(&Symbol{Name: lambda.Params[0], Kind: SymVariable, Type: element})
 	}
-	return a.checkWhenBlock(lambda, child, required)
+	return a.checkWhenBlock(lambda, child, usage)
 }
