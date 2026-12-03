@@ -17,23 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - comparison: published-gen-sparse-resolver
+          - comparison: published-gen-paired-root
             suite: gen
-          - comparison: published-gen-sparse-resolver
+          - comparison: published-gen-paired-root
             suite: changed
-          - comparison: published-main-gen-sparse-resolver
+          - comparison: published-main-gen-paired-root
             suite: gen
-          - comparison: published-main-gen-sparse-resolver
-            suite: changed
-          - comparison: published-compose-aligned
-            suite: compose
-          - comparison: published-compose-aligned
-            suite: changed
-          - comparison: published-compose-aligned-gen
-            suite: gen
-          - comparison: published-main-compose-aligned
-            suite: compose
-          - comparison: published-main-compose-aligned
+          - comparison: published-main-gen-paired-root
             suite: changed
     env:
       GOTOOLCHAIN: local
