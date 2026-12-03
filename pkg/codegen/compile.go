@@ -2137,15 +2137,6 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 	if bin.Op == "in" {
 		return c.compileWhereMembership(modelName, field, bin)
 	}
-	if literal, ok := bin.Right.(*ast.Literal); ok && literal.Kind == token.Null {
-		switch bin.Op {
-		case "==":
-			return fmt.Sprintf("%sWhere.%s.IsNull()", modelName, str.Capitalize(field))
-		case "!=":
-			return fmt.Sprintf("%sWhere.%s.IsNotNull()", modelName, str.Capitalize(field))
-		}
-	}
-
 	op := ""
 	switch bin.Op {
 	case "==":
@@ -2170,6 +2161,9 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 // Enum parameters and computed values use the same SQL representation as literals.
 func (c *compiler) compileWhereComparison(model, field, operator string, expr ast.Expr) string {
 	value := c.compileExpr(expr)
+	if (value == "nil" || expr.IsNullable()) && (operator == "Eq" || operator == "Neq") {
+		return c.compileNullableWhereComparison(model, field, operator, expr, value)
+	}
 	prefix, suffix := "(", ")"
 	if c.isWhereEnum(expr) {
 		prefix, suffix = "(string(", "))"
@@ -2193,6 +2187,24 @@ func (c *compiler) compileWhereComparison(model, field, operator string, expr as
 	out.WriteString(value)
 	out.WriteString(suffix)
 	return out.String()
+}
+
+func (c *compiler) compileNullableWhereComparison(model, field, operator string, expr ast.Expr, value string) string {
+	column := model + "Where." + str.Capitalize(field)
+	nullComparison := ".IsNull()"
+	if operator == "Neq" {
+		nullComparison = ".IsNotNull()"
+	}
+	if value == "nil" {
+		return column + nullComparison
+	}
+	// Evaluate the bound expression once, at its original position in the SQL predicate.
+	bound := "*_value"
+	if c.isWhereEnum(expr) {
+		bound = "string(*_value)"
+	}
+	return fmt.Sprintf("func() lux.Condition { _value := %s; if _value == nil { return %s%s }; return %s.%s(%s) }()",
+		value, column, nullComparison, column, operator, bound)
 }
 
 func (c *compiler) isWhereEnum(expr ast.Expr) bool {
