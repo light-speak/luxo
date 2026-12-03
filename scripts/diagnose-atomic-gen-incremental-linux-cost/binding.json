@@ -31,7 +31,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-path-claims-c2d0d75",
-    "parent": "58cef6751a16aebe07bac93174411099816c76ee",
+    "parent": "8b10ea4e969d233680661fcb3004821b5ceab600",
     "event": "push"
   },
   "sourceArms": {
@@ -537,6 +537,51 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "composeMode": "0"
+    },
+    "reviewGenSparseResolver": {
+      "commit": "7943f43668d62b23a1caa61a0fb0451ac2fb1efc",
+      "tree": "e80eb6b2881bb6ba910690db4b232a1766abf30d",
+      "parents": [
+        "1182f6f9407589caf2df3e112cf1cf21c3c59fd5"
+      ],
+      "compareBase": "1182f6f9407589caf2df3e112cf1cf21c3c59fd5",
+      "paths": [
+        "cmd/luxo/gen_parent_observation_linux.go",
+        "cmd/luxo/gen_parent_observation_linux_test.go",
+        "cmd/luxo/gen_parent_observation_other.go",
+        "cmd/luxo/gen_publish.go"
+      ],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "composeMode": "0"
+    },
+    "reviewComposeAligned": {
+      "commit": "998adc7c4b3f955487d05dffdff9a6ba27716a0e",
+      "tree": "7e1969f931fe03567780eaa89c2cc0468c945eae",
+      "parents": [
+        "5f5b84641eaaba5b3f38c684baaf156a161861b8",
+        "1182f6f9407589caf2df3e112cf1cf21c3c59fd5"
+      ],
+      "compareBase": "1182f6f9407589caf2df3e112cf1cf21c3c59fd5",
+      "paths": [
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_retained_fault_linux_test.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/gen_journal_encoding.go",
+        "cmd/luxo/gen_journal_encoding_test.go",
+        "cmd/luxo/gen_persistence_unix_test.go",
+        "cmd/luxo/gen_preparation_boundary_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_record_observation_linux_test.go",
+        "cmd/luxo/gen_retained_fault_linux_test.go",
+        "cmd/luxo/gen_retained_test.go",
+        "cmd/luxo/gen_transaction.go"
+      ],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "composeMode": "1"
     }
   },
   "comparisonScopes": {
@@ -678,6 +723,80 @@
       "equalSourcePathWidth": true,
       "publishedHeads": true,
       "changedKind": "gen"
+    },
+    "published-gen-sparse-resolver": {
+      "baseRole": "Main",
+      "baseArm": "reviewGenPathObservation",
+      "candidateArm": "reviewGenSparseResolver",
+      "baseTree": "d40b4dcac8b57fb7e459fa7c6b140984c75b02de",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": true,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-main-gen-sparse-resolver": {
+      "baseRole": "Main",
+      "baseArm": "reviewMain",
+      "candidateArm": "reviewGenSparseResolver",
+      "baseTree": "d75b234f3fa0521ed991a7bb743729e2bba1cb22",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": false,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-compose-aligned": {
+      "baseRole": "Main",
+      "baseArm": "reviewGenPathObservation",
+      "candidateArm": "reviewComposeAligned",
+      "baseTree": "d40b4dcac8b57fb7e459fa7c6b140984c75b02de",
+      "suites": [
+        "compose",
+        "changed"
+      ],
+      "equivalentAllLeaves": false,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "compose"
+    },
+    "published-compose-aligned-gen": {
+      "baseRole": "Main",
+      "baseArm": "reviewGenPathObservation",
+      "candidateArm": "reviewComposeAligned",
+      "baseTree": "d40b4dcac8b57fb7e459fa7c6b140984c75b02de",
+      "suites": [
+        "gen"
+      ],
+      "equivalentAllLeaves": true,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-main-compose-aligned": {
+      "baseRole": "Main",
+      "baseArm": "reviewMain",
+      "candidateArm": "reviewComposeAligned",
+      "baseTree": "d75b234f3fa0521ed991a7bb743729e2bba1cb22",
+      "suites": [
+        "compose",
+        "changed"
+      ],
+      "equivalentAllLeaves": false,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "compose"
     }
   },
   "caseProfiles": {

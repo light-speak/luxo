@@ -1,4 +1,4 @@
-name: Compare Gen path observations on native Linux
+name: Compare sparse generation and aligned Compose on native Linux
 
 on:
   push:
@@ -17,13 +17,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - comparison: published-gen-path-observation
+          - comparison: published-gen-sparse-resolver
             suite: gen
-          - comparison: published-gen-path-observation
+          - comparison: published-gen-sparse-resolver
             suite: changed
-          - comparison: published-main-gen-path-observation
+          - comparison: published-main-gen-sparse-resolver
             suite: gen
-          - comparison: published-main-gen-path-observation
+          - comparison: published-main-gen-sparse-resolver
+            suite: changed
+          - comparison: published-compose-aligned
+            suite: compose
+          - comparison: published-compose-aligned
+            suite: changed
+          - comparison: published-compose-aligned-gen
+            suite: gen
+          - comparison: published-main-compose-aligned
+            suite: compose
+          - comparison: published-main-compose-aligned
             suite: changed
     env:
       GOTOOLCHAIN: local
