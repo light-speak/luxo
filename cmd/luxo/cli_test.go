@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 	"github.com/light-speak/luxo/pkg/parser"
 	"github.com/light-speak/luxo/pkg/semantic"
+	"github.com/spf13/cobra"
 )
 
 func enterCacheGenerationScratch(t testing.TB) {
@@ -43,6 +46,222 @@ func enterCacheGenerationScratch(t testing.TB) {
 		}
 	})
 	t.Chdir(directory)
+}
+
+type cliTestCheckpoint struct {
+	context.Context
+	at      int
+	checks  int
+	reached func()
+}
+
+// Use the real context checks to place a cancellation or concurrent file
+// change between operations without adding a production test hook.
+func (ctx *cliTestCheckpoint) Err() error {
+	ctx.checks++
+	if ctx.checks == ctx.at {
+		ctx.reached()
+	}
+	return ctx.Context.Err()
+}
+
+func setCLITestACL(t *testing.T, path, entry string) {
+	t.Helper()
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.CommandContext(t.Context(), "/bin/chmod", "+a", entry, absolute).CombinedOutput(); err != nil {
+		t.Fatalf("set ACL on %s: %v\n%s", path, err, output)
+	}
+	t.Cleanup(func() {
+		if output, err := exec.Command("/bin/chmod", "-a", entry, absolute).CombinedOutput(); err != nil {
+			t.Errorf("restore ACL on %s: %v\n%s", path, err, output)
+		}
+	})
+}
+
+func TestGenCanceledCommandPreservesProject(t *testing.T) {
+	prepareCoverageGeneration(t)
+	if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, "origin/user/additional.luxo", "model Added @noTime { id: Int @id }")
+	before := addProjectSnapshot(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	output, err := captureCLIResponse(t, func() error { return runGen(cmd, nil) })
+	if !errors.Is(err, context.Canceled) || output != "" {
+		t.Fatalf("canceled generation returned %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestGenKeepsPreviousArtifactsOnSchemaOutputFailure(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, "luxo.schema.json/notes", "existing directory contents")
+
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
+	if err == nil || !strings.Contains(err.Error(), "export schema") {
+		t.Errorf("schema output failure: %v %q", err, output)
+	}
+	if output != "" {
+		t.Errorf("generated success output before commit: %q", output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestGenKeepsAlreadyCurrentOutputs(t *testing.T) {
+	prepareDeployProject(t, "example.com/generation-repeat")
+	runGenerationForRetentionTest(t)
+	previous := generatedOutputObservations(t)
+	before := addProjectSnapshot(t)
+	runGenerationForRetentionTest(t)
+	assertAddProjectSnapshot(t, before)
+	for path, info := range previous {
+		current, err := os.Lstat(path)
+		if err != nil || !os.SameFile(info, current) || !info.ModTime().Equal(current.ModTime()) {
+			t.Fatalf("identical generated output was replaced: %s, %v", path, err)
+		}
+	}
+}
+
+func TestGenPublishesCompleteSetAfterSchemaChanges(t *testing.T) {
+	prepareDeployProject(t, "example.com/generation-repeat")
+	runGenerationForRetentionTest(t)
+	previous := generatedOutputObservations(t)
+	const schemaPath = "origin/user.luxo"
+	original, err := os.ReadFile(schemaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(original), "name: String\n", "name: String\nemail: String\n", 1)
+	if changed == string(original) {
+		t.Fatal("fixture did not add the schema field")
+	}
+	writeCoverageFile(t, schemaPath, changed)
+	runGenerationForRetentionTest(t)
+	assertDeployArtifactContains(t, "luxo.schema.json", "email")
+	assertDeployArtifactContains(t, filepath.Join("service", "user", "luxo", "model.gen.go"), "Email")
+	oldEntrypoint := previous[filepath.Join("lucis", "post", "main.gen.go")]
+	current, err := os.Lstat(filepath.Join("lucis", "post", "main.gen.go"))
+	if oldEntrypoint == nil || err != nil || os.SameFile(oldEntrypoint, current) {
+		t.Fatalf("schema change did not publish the complete set: %v", err)
+	}
+	assertPublicationMissing(t, generationTransactionPath, generationGuardPath)
+}
+
+func TestGenKeepsAlreadyCurrentLinkedOutput(t *testing.T) {
+	prepareDeployProject(t, "example.com/generation-repeat")
+	runGenerationForRetentionTest(t)
+	const generated = "luxo.schema.json"
+	const destination = "retained-schema.json"
+	if err := os.Rename(generated, destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(destination, generated); err != nil {
+		t.Fatal(err)
+	}
+	target, err := os.Lstat(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	runGenerationForRetentionTest(t)
+	assertAddProjectSnapshot(t, before)
+	current, err := os.Lstat(destination)
+	if err != nil || !os.SameFile(target, current) {
+		t.Fatalf("current link target was replaced: %v", err)
+	}
+	if link, err := os.Readlink(generated); err != nil || link != destination {
+		t.Fatalf("generated output link changed: %q, %v", link, err)
+	}
+}
+
+func TestGenRetainedPlanRejectsRetargetedLink(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	const generated = "luxo.schema.json"
+	const retained = "schema-before.json"
+	const replacement = "schema-after.json"
+	const contents = "unchanged schema"
+	writeCoverageFile(t, retained, contents)
+	writeCoverageFile(t, replacement, contents)
+	if err := os.Symlink(retained, generated); err != nil {
+		t.Fatal(err)
+	}
+	ops := []generationFile{{path: generated, data: []byte(contents), action: replaceGeneratedFile}}
+	checkpoint := &cliTestCheckpoint{Context: t.Context(), at: 3, reached: func() {
+		if err := os.Remove(generated); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(replacement, generated); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		return publishGeneratedFilesAtRoot(checkpoint, root, ops)
+	})
+	if err == nil || !strings.Contains(err.Error(), "destination changed since preparation") {
+		t.Fatalf("retargeted output accepted: %v", err)
+	}
+	assertPublicationContent(t, retained, contents)
+	assertPublicationContent(t, replacement, contents)
+	assertPublicationMissing(t, generationTransactionPath, generationGuardPath)
+}
+
+func TestGenRetainedPlanPreservesWritePermissionError(t *testing.T) {
+	prepareDeployProject(t, "example.com/generation-repeat")
+	runGenerationForRetentionTest(t)
+	output := filepath.Join("service", "user", "luxo", "model.gen.go")
+	if err := os.Chmod(output, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := os.OpenFile(output, os.O_WRONLY, 0); err == nil {
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("filesystem permits writing a read-only file")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	response, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "model.gen.go") || response != "" {
+		t.Fatalf("current output write failure was hidden: %v, %q", err, response)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func runGenerationForRetentionTest(t *testing.T) {
+	t.Helper()
+	if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func generatedOutputObservations(t *testing.T) map[string]os.FileInfo {
+	t.Helper()
+	outputs := make(map[string]os.FileInfo)
+	err := filepath.WalkDir(".", func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if strings.HasSuffix(path, ".gen.go") || path == "luxo.lock" || path == "luxo.schema.json" {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			outputs[path] = info
+		}
+		return nil
+	})
+	if err != nil || len(outputs) < 4 {
+		t.Fatalf("generation fixture observed %d outputs: %v", len(outputs), err)
+	}
+	return outputs
 }
 
 func TestAddPreservesExistingModuleFiles(t *testing.T) {
@@ -275,7 +494,7 @@ func prepareAddProject(t *testing.T) {
 	}
 }
 
-func addProjectSnapshot(t *testing.T) map[string]string {
+func addProjectSnapshot(t *testing.T, excludedPaths ...string) map[string]string {
 	t.Helper()
 	files := make(map[string]string)
 	err := filepath.WalkDir(".", func(path string, entry os.DirEntry, err error) error {
@@ -284,6 +503,9 @@ func addProjectSnapshot(t *testing.T) map[string]string {
 		}
 		if entry.IsDir() {
 			files[path] = "directory"
+			return nil
+		}
+		if slices.Contains(excludedPaths, path) {
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -1313,16 +1535,18 @@ func TestSplitLinesContent(t *testing.T) {
 }
 
 func TestCleanStaleGenFiles(t *testing.T) {
-	dir := t.TempDir()
+	enterCacheGenerationScratch(t)
+	dir := "."
+	const generated = "// Code generated by luxo. DO NOT EDIT.\npackage x\n"
 	// Stale generated file — its declaration was removed from the origin,
 	// so this run's Files map no longer contains it.
 	stale := filepath.Join(dir, "error.gen.go")
-	if err := os.WriteFile(stale, []byte("package x\n"), 0644); err != nil {
+	if err := os.WriteFile(stale, []byte(generated), 0644); err != nil {
 		t.Fatal(err)
 	}
 	// Freshly written generated file — must be kept.
 	kept := filepath.Join(dir, "model.gen.go")
-	if err := os.WriteFile(kept, []byte("package x\n"), 0644); err != nil {
+	if err := os.WriteFile(kept, []byte(generated), 0644); err != nil {
 		t.Fatal(err)
 	}
 	// Handwritten file — never touched, even without .gen. suffix match.
@@ -1331,7 +1555,7 @@ func TestCleanStaleGenFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, err := cleanStaleGenFiles(dir, map[string][]byte{"model.gen.go": nil})
+	removed, err := visitStaleGenFiles(dir, map[string][]byte{"model.gen.go": nil}, os.Remove)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1351,7 +1575,7 @@ func TestCleanStaleGenFiles(t *testing.T) {
 
 func TestEntryCleanupPreservesUnownedFiles(t *testing.T) {
 	enterCacheGenerationScratch(t)
-	if err := cleanStaleEntryFiles(nil, false); err != nil {
+	if err := visitStaleEntryFiles(nil, false, os.Remove); err != nil {
 		t.Fatal(err)
 	}
 	const marked = "// Code generated by luxo. DO NOT EDIT.\npackage main\n"
@@ -1369,7 +1593,7 @@ func TestEntryCleanupPreservesUnownedFiles(t *testing.T) {
 	if err := os.Symlink("active", "lucis/linked"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanStaleEntryFiles(map[string][]byte{"active": nil}, true); err != nil {
+	if err := visitStaleEntryFiles(map[string][]byte{"active": nil}, true, os.Remove); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"active", "app", "gateway", "manual", "other", "linked"} {
@@ -1380,7 +1604,7 @@ func TestEntryCleanupPreservesUnownedFiles(t *testing.T) {
 	if _, err := os.Stat("lucis/old/main.gen.go"); !os.IsNotExist(err) {
 		t.Fatalf("stale entry remains: %v", err)
 	}
-	if err := cleanStaleEntryFiles(nil, false); err != nil {
+	if err := visitStaleEntryFiles(nil, false, os.Remove); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"active", "app", "gateway"} {
@@ -1476,7 +1700,7 @@ func TestEntryCleanupMatchesFilesystemCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	caseSensitive := errors.Is(err, os.ErrNotExist)
-	if err := cleanStaleEntryFiles(map[string][]byte{"gateway": nil}, true); err != nil {
+	if err := visitStaleEntryFiles(map[string][]byte{"gateway": nil}, true, os.Remove); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"lucis/App/main.gen.go", "lucis/modules/Gateway/main.gen.go"} {
@@ -1503,14 +1727,14 @@ func TestMarkedEntryCleanupIgnoresNonRegularFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"missing", "directory", "linked"} {
-		if removed, err := removeMarkedEntry(path); removed || err != nil {
+		if removed, err := visitMarkedEntry(path, os.Remove); removed || err != nil {
 			t.Fatalf("cleanup %s = %v, %v", path, removed, err)
 		}
 	}
 	if raw, err := os.ReadFile("target"); err != nil || string(raw) != marker {
 		t.Fatalf("link target changed: %q, %v", raw, err)
 	}
-	if removed, err := removeMarkedEntry("target/child"); removed || err == nil {
+	if removed, err := visitMarkedEntry("target/child", os.Remove); removed || err == nil {
 		t.Fatalf("invalid parent error lost: %v, %v", removed, err)
 	}
 }
@@ -1523,7 +1747,7 @@ func TestEntryCleanupRejectsLinkedRoot(t *testing.T) {
 	if err := os.Symlink("outside", "lucis"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanStaleEntryFiles(nil, false); err == nil {
+	if err := visitStaleEntryFiles(nil, false, os.Remove); err == nil {
 		t.Fatal("cleanup followed a linked root")
 	}
 }
@@ -1731,7 +1955,7 @@ func TestLockUpdateFailurePreservesPersistedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := []*ast.File{{Models: []*ast.ModelDecl{{Name: "User", Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}}}}}}
-	got, err := updateLockFileAndReturn(input)
+	got, err := prepareUpdatedLockFile(input)
 	if err == nil || got != nil || !strings.Contains(err.Error(), "update luxo.lock") {
 		t.Fatalf("exhausted lock update succeeded: %v", err)
 	}
@@ -1753,7 +1977,7 @@ func TestLockReadFailurePreservesPersistedFile(t *testing.T) {
 			if err := os.WriteFile("luxo.lock", []byte(raw), 0600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := updateLockFileAndReturn([]*ast.File{{}})
+			got, err := prepareUpdatedLockFile([]*ast.File{{}})
 			if err == nil || got != nil {
 				t.Fatalf("invalid metadata reached update: %#v %v", got, err)
 			}
@@ -1919,6 +2143,33 @@ func TestGenerationEntryFailurePropagation(t *testing.T) {
 	}
 }
 
+func TestGenUsesCanonicalOriginPaths(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	t.Setenv("DATABASE_DRIVER", "pg")
+	for _, name := range []string{"LUXO_EVENT_BACKEND", "LUXO_QUEUE_BACKEND", "LUXO_CACHE_BACKEND"} {
+		t.Setenv(name, "none")
+	}
+	writeCoverageFile(t, "go.mod", "module example.com/canonical\n\ngo 1.27.1\n")
+	writeCoverageFile(t, "origin/common/types.luxo", "enum Role { USER ADMIN }")
+	writeCoverageFile(t, "origin/members/model.luxo", "model Member @noTime { id: Int @id }")
+	writeCoverageFile(t, "origin/members/read.luxo", "api memberCount(): Int { return 1 }")
+	writeCoverageFile(t, "origin/single.luxo", "api singleCount(): Int { return 2 }")
+
+	paths, err := findSchemaFiles()
+	if want := "origin/common/types.luxo|origin/members/model.luxo|origin/members/read.luxo|origin/single.luxo"; err != nil || strings.Join(paths, "|") != want {
+		t.Fatalf("schema discovery = %q, %v; want %q", paths, err, want)
+	}
+	if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	assertDeployArtifactContains(t, "service/members/luxo/handler.gen.go", "memberCount")
+	assertDeployArtifactContains(t, "service/members/luxo/model.gen.go", "type Member struct")
+	assertDeployArtifactContains(t, "service/single/luxo/handler.gen.go", "singleCount")
+	assertDeployArtifactContains(t, "internal/luxotypes/enum.gen.go", "type Role")
+	assertDeployArtifactContains(t, "lucis/app/main.gen.go", `"example.com/canonical/service/members/luxo"`)
+	assertDeployArtifactContains(t, "lucis/app/main.gen.go", `"example.com/canonical/service/single/luxo"`)
+}
+
 func TestGenerationInvalidInputsAndWarnings(t *testing.T) {
 	for _, sample := range []struct{ name, file, content, context string }{
 		{"lexer", "origin/user/main.luxo", `"unterminated`, "lexer error"},
@@ -2061,7 +2312,7 @@ func TestGenerationPermissionFailureStages(t *testing.T) {
 func TestGeneratedCleanupAccessFailures(t *testing.T) {
 	t.Run("missing-model-directory", func(t *testing.T) {
 		enterCacheGenerationScratch(t)
-		if _, err := cleanStaleGenFiles("missing", nil); !errors.Is(err, os.ErrNotExist) {
+		if _, err := visitStaleGenFiles("missing", nil, os.Remove); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 	})
@@ -2071,20 +2322,98 @@ func TestGeneratedCleanupAccessFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		restrictCoveragePath(t, "lucis", 0000)
-		if err := cleanStaleEntryFiles(nil, false); !errors.Is(err, os.ErrPermission) {
+		if err := visitStaleEntryFiles(nil, false, os.Remove); !errors.Is(err, os.ErrPermission) {
 			t.Fatal(err)
 		}
 	})
 	t.Run("unsearchable-project", func(t *testing.T) {
 		enterCacheGenerationScratch(t)
 		restrictCoveragePath(t, ".", 0000)
-		if err := cleanStaleEntryFiles(nil, false); !errors.Is(err, os.ErrPermission) {
+		if err := visitStaleEntryFiles(nil, false, os.Remove); !errors.Is(err, os.ErrPermission) {
 			t.Fatal(err)
 		}
 		if _, err := writeModuleScaffold("example.com/project", "user"); !errors.Is(err, os.ErrPermission) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestGenRejectsUnreadableStaleOutputsBeforePublication(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	for _, relative := range []string{"service/user/luxo/stale.gen.go", "lucis/obsolete/main.gen.go"} {
+		t.Run(relative, func(t *testing.T) {
+			prepareCoverageGeneration(t)
+			if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+				t.Fatal(err)
+			}
+			writeCoverageFile(t, "origin/user/additional.luxo", "model Added @noTime { id: Int @id }")
+			path := filepath.FromSlash(relative)
+			writeCoverageFile(t, path, "// Code generated by luxo. DO NOT EDIT.\npackage probe\n")
+			before := addProjectSnapshot(t)
+			if !t.Run("blocked", func(t *testing.T) {
+				restrictCoveragePath(t, path, 0000)
+				output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), filepath.Base(path)) || output != "" {
+					t.Fatalf("generation accepted unreadable stale output: error=%v output=%q", err, output)
+				}
+			}) {
+				return
+			}
+			assertAddProjectSnapshot(t, before)
+			if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+				t.Fatal(err)
+			}
+			assertPublicationMissing(t, path, generationGuardPath, generationTransactionPath)
+		})
+	}
+}
+
+func TestGenPreservesRegularFileAtUnusedAliasDirectory(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"post": "api postValue(): Int { return 2 }"})
+	path := filepath.Join("lucis", "modules")
+	writeCoverageFile(t, path, "handwritten\n")
+	for range 2 {
+		if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+			t.Fatal(err)
+		}
+		assertPublicationContent(t, path, "handwritten\n")
+		assertDeployArtifactContains(t, filepath.Join("lucis", "post", "main.gen.go"), "cluster entry for post module")
+	}
+}
+
+func TestGenRegeneratesAfterCaseOnlyModuleRename(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"post": "api postValue(): Int { return 2 }"})
+	if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	const oldOrigin = "origin/post.luxo"
+	const newOrigin = "origin/Post.luxo"
+	const temporary = "origin/rename-pending"
+	if err := os.Rename(oldOrigin, temporary); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(temporary, newOrigin); err != nil {
+		t.Fatal(err)
+	}
+	handwritten := filepath.Join("lucis", "post", "notes.txt")
+	writeCoverageFile(t, handwritten, "handwritten\n")
+	if _, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	regenerated := filepath.Join("lucis", "Post", "main.gen.go")
+	assertDeployArtifactContains(t, regenerated, "cluster entry for Post module")
+	assertPublicationContent(t, handwritten, "handwritten\n")
+	old, err := os.Stat(filepath.Join("lucis", "post", "main.gen.go"))
+	if err == nil {
+		current, err := os.Stat(regenerated)
+		if err != nil || !os.SameFile(old, current) {
+			t.Fatalf("case-only rename retained an obsolete entry: %v", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 }
 
 func TestSharedEnumPermissionFailures(t *testing.T) {
@@ -2581,7 +2910,7 @@ func TestGenerationHelpersRejectInvalidModulePathBeforeWriting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			locked, err := updateLockFileAndReturn(files)
+			locked, err := prepareUpdatedLockFile(files)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2642,7 +2971,7 @@ api probe(): Int { return 7 }`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	locked, err := updateLockFileAndReturn(files)
+	locked, err := prepareUpdatedLockFile(files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2699,12 +3028,25 @@ func TestGenQuotedModulePathRegenerationRemovesStaleFiles(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("// Code generated by luxo. DO NOT EDIT.\npackage luxo\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	unmanaged := map[string]string{
+		"service/main/luxo/manual.gen.go": "package luxo\n\nconst CustomCode = 1\n",
+		"service/main/luxo/other.gen.go":  "// Code generated by another tool. DO NOT EDIT.\npackage luxo\n",
+	}
+	for file, content := range unmanaged {
+		writeCoverageFile(t, file, content)
+	}
 	output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
 	if err != nil || !strings.Contains(output, stale) || !strings.Contains(output, "file(s) generated") {
 		t.Fatalf("quoted module regeneration did not finish cleanup: %v %q", err, output)
 	}
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("stale generated source survived regeneration", err)
+	}
+	for file, want := range unmanaged {
+		actual, err := os.ReadFile(file)
+		if err != nil || string(actual) != want {
+			t.Errorf("unmanaged source %s changed: %v", file, err)
+		}
 	}
 }
 
@@ -2804,19 +3146,12 @@ func TestGenEmbeddedFormatterRejectsDecodedQuoteModulePath(t *testing.T) {
 	if err != nil || path != "\"" {
 		t.Fatalf("quoted directive was not decoded: path=%q error=%v", path, err)
 	}
+	before := addProjectSnapshot(t)
 	output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
 	if err == nil || !strings.Contains(err.Error(), "generate embedded entry") || strings.Contains(output, "file(s) generated") {
 		t.Fatalf("embedded formatter failure was hidden: error=%v output=%q", err, output)
 	}
-	if _, err := os.Stat("lucis/app/main.gen.go"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("formatter failure published an embedded entry", err)
-	}
-	// Generation before the entry stage retains the existing non-atomic boundary.
-	for _, name := range []string{"luxo.lock", "service/user/luxo/app.gen.go", "service/post/luxo/app.gen.go"} {
-		if _, err := os.Stat(name); err != nil {
-			t.Fatal(name, err)
-		}
-	}
+	assertAddProjectSnapshot(t, before)
 }
 
 func TestGenGatewayFormatterRejectsUnclosedImportComment(t *testing.T) {
@@ -2826,18 +3161,12 @@ func TestGenGatewayFormatterRejectsUnclosedImportComment(t *testing.T) {
 	}
 	writeCoverageFile(t, "go.mod", "module "+strconv.Quote(`x*/" /*`)+"\n\ngo 1.27.1\n")
 	writeCoverageFile(t, "origin/demo.luxo", "api probe(): Int { return 7 }\n")
+	before := addProjectSnapshot(t)
 	output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
 	if err == nil || !strings.Contains(err.Error(), "comment not terminated") || strings.Contains(output, "file(s) generated") {
 		t.Fatalf("gateway formatter failure was hidden: error=%v output=%q", err, output)
 	}
-	for _, name := range []string{"lucis/app/main.gen.go", "lucis/demo/main.gen.go"} {
-		if _, err := os.Stat(name); err != nil {
-			t.Fatal("earlier entry did not complete", name, err)
-		}
-	}
-	if _, err := os.Stat("lucis/gateway/main.gen.go"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("formatter failure published a gateway entry", err)
-	}
+	assertAddProjectSnapshot(t, before)
 }
 
 func TestGenModuleFormatterRejectsUnclosedImportComment(t *testing.T) {
@@ -2849,16 +3178,10 @@ func TestGenModuleFormatterRejectsUnclosedImportComment(t *testing.T) {
 	for index, name := range []string{"alpha", "beta", "gamma"} {
 		writeCoverageFile(t, "origin/"+name+".luxo", "api "+name+"(): Int { return "+strconv.Itoa(index+1)+" }\n")
 	}
+	before := addProjectSnapshot(t)
 	output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
 	if err == nil || !strings.Contains(err.Error(), "format module entry ") || !strings.Contains(err.Error(), "comment not terminated") || strings.Contains(output, "file(s) generated") {
 		t.Fatalf("module formatter failure was hidden: error=%v output=%q", err, output)
 	}
-	if _, err := os.Stat("lucis/app/main.gen.go"); err != nil {
-		t.Fatal("earlier embedded entry did not complete", err)
-	}
-	for _, name := range []string{"alpha", "beta", "gamma", "gateway"} {
-		if _, err := os.Stat(filepath.Join("lucis", name, "main.gen.go")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("formatter failure published a later entry", name, err)
-		}
-	}
+	assertAddProjectSnapshot(t, before)
 }

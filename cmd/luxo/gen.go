@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,114 +45,122 @@ func init() {
 	rootCmd.AddCommand(genCmd)
 }
 
-func runGen(cmd *cobra.Command, args []string) error {
-	if err := loadGenerationEnvironment(".env"); err != nil {
+func runGen(cmd *cobra.Command, _ []string) error {
+	ctx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		ctx = cmd.Context()
+	}
+	var total, origins int
+	if err := executeGenerationPlan(ctx, func(plan *generationPlan) error {
+		var err error
+		total, origins, err = planGeneration(plan)
+		return err
+	}); err != nil {
 		return err
 	}
-	schemaFiles, err := findSchemaFiles()
-	if err != nil {
-		return err
-	}
-
-	files, err := parseAllFiles(schemaFiles)
-	if err != nil {
-		return err
-	}
-
-	result, err := analyzeFiles(files)
-	if err != nil {
-		return err
-	}
-	files = result.Files
-	backends := generationBackends()
-	if err := backends.Validate(result); err != nil {
-		return err
-	}
-
-	modulePath, err := goModulePath()
-	if err != nil {
-		return err
-	}
-
-	lf, err := updateLockFileAndReturn(files)
-	if err != nil {
-		return err
-	}
-
-	generator, err := buildProjectGeneratorWithModulePath(lf, files, modulePath)
-	if err != nil {
-		return err
-	}
-
-	totalFiles, err := generateModulesWithModulePath(result, generator, modulePath)
-	if err != nil {
-		return err
-	}
-
-	// Generate entry points
-	if modulePath != "" {
-		// Embedded entry: lucis/app/main.gen.go (all modules, single process)
-		if err := generateEntry(result, modulePath, backends); err != nil {
-			return err
-		}
-		totalFiles++
-
-		// Per-module entries: one binary per module in cluster mode.
-		moduleEntries, err := codegen.GenerateModuleEntryFilesChecked(result, modulePath, backends)
-		if err != nil {
-			return err
-		}
-		for modName, src := range moduleEntries {
-			outDir := filepath.FromSlash(codegen.ModuleEntryDirectory(modName))
-			if err := os.MkdirAll(outDir, 0755); err != nil {
-				return fmt.Errorf("create %s: %w", outDir, err)
-			}
-			outPath := filepath.Join(outDir, "main.gen.go")
-			if err := os.WriteFile(outPath, src, 0644); err != nil {
-				return fmt.Errorf("write %s: %w", outPath, err)
-			}
-			green := "\033[32m"
-			reset := "\033[0m"
-			fmt.Printf("  %s+%s %s\n", green, reset, outPath)
-			totalFiles++
-		}
-
-		// Gateway entry: lucis/gateway/main.gen.go (pure router, no handler code)
-		gwSrc, err := codegen.GenerateGatewayEntryChecked(result, modulePath, backends)
-		if err != nil {
-			return err
-		}
-		if gwSrc != nil {
-			outDir := filepath.Join("lucis", "gateway")
-			if err := os.MkdirAll(outDir, 0755); err != nil {
-				return fmt.Errorf("create %s: %w", outDir, err)
-			}
-			outPath := filepath.Join(outDir, "main.gen.go")
-			if err := os.WriteFile(outPath, gwSrc, 0644); err != nil {
-				return fmt.Errorf("write %s: %w", outPath, err)
-			}
-			green := "\033[32m"
-			reset := "\033[0m"
-			fmt.Printf("  %s+%s %s\n", green, reset, outPath)
-			totalFiles++
-		}
-		if err := cleanStaleEntryFiles(moduleEntries, gwSrc != nil); err != nil {
-			return err
-		}
-	}
-
-	// Export luxo.schema.json for SDK generation (vite plugin / dart / kotlin)
-	if err := exportSchemaJSON(result, generator); err != nil {
-		return fmt.Errorf("export schema: %w", err)
-	}
-	totalFiles++
-
 	green := "\033[32m"
 	dim := "\033[2m"
 	bold := "\033[1m"
 	reset := "\033[0m"
-	fmt.Printf("\n%s%s✓ %d file(s) generated from %d origin(s)%s\n", bold, green, totalFiles, len(schemaFiles), reset)
-	fmt.Printf("  %s%d 个 origin 生成了 %d 个文件%s\n\n", dim, len(schemaFiles), totalFiles, reset)
+	fmt.Printf("\n%s%s✓ %d file(s) generated from %d origin(s)%s\n", bold, green, total, origins, reset)
+	fmt.Printf("  %s%d 个 origin 生成了 %d 个文件%s\n\n", dim, origins, total, reset)
+	return nil
+}
+
+func planGeneration(plan *generationPlan) (int, int, error) {
+	if err := loadGenerationEnvironment(".env"); err != nil {
+		return 0, 0, err
+	}
+	schemaFiles, err := findSchemaFiles()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	files, err := parseAllFiles(schemaFiles)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	result, err := analyzeFiles(files)
+	if err != nil {
+		return 0, 0, err
+	}
+	files = result.Files
+	backends := generationBackends()
+	if err := backends.Validate(result); err != nil {
+		return 0, 0, err
+	}
+
+	modulePath, err := goModulePath()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	lf, err := prepareUpdatedLockFile(files)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	generator, err := buildProjectGeneratorWithModulePath(lf, files, modulePath)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	totalFiles, err := planModules(plan, result, generator, modulePath)
+	if err != nil {
+		return 0, 0, err
+	}
+	if modulePath != "" {
+		entries, err := planEntryPoints(plan, result, modulePath, backends)
+		if err != nil {
+			return 0, 0, err
+		}
+		totalFiles += entries
+	}
+	if err := planSchemaJSON(plan, result, generator); err != nil {
+		return 0, 0, fmt.Errorf("export schema: %w", err)
+	}
+	lockData, err := lf.Encode()
+	if err != nil {
+		return 0, 0, fmt.Errorf("encode luxo.lock: %w", err)
+	}
+	plan.write("luxo.lock", lockData, replaceGeneratedFile, "save luxo.lock / 保存 luxo.lock 失败", generatedFileReady)
+	return totalFiles + 1, len(schemaFiles), nil
+}
+
+func planEntryPoints(plan *generationPlan, result *semantic.Result, modulePath string, backends codegen.EntryBackends) (int, error) {
+	if err := planEmbeddedEntry(plan, result, modulePath, backends); err != nil {
+		return 0, err
+	}
+	moduleEntries, err := codegen.GenerateModuleEntryFilesChecked(result, modulePath, backends)
+	if err != nil {
+		return 0, err
+	}
+	for module, source := range moduleEntries {
+		if err := planEntryFile(plan, filepath.FromSlash(codegen.ModuleEntryDirectory(module)), source); err != nil {
+			return 0, err
+		}
+	}
+	gateway, err := codegen.GenerateGatewayEntryChecked(result, modulePath, backends)
+	if err != nil {
+		return 0, err
+	}
+	total := 1 + len(moduleEntries)
+	if gateway != nil {
+		if err := planEntryFile(plan, filepath.Join("lucis", "gateway"), gateway); err != nil {
+			return 0, err
+		}
+		total++
+	}
+	return total, planStaleEntries(plan, moduleEntries, gateway != nil)
+}
+
+func planEntryFile(plan *generationPlan, directory string, source []byte) error {
+	if _, err := inspectGenerationDirectory(directory); err != nil {
+		return fmt.Errorf("create %s: %w", directory, err)
+	}
+	path := filepath.Join(directory, "main.gen.go")
+	plan.writeGenerated(path, source, replaceGeneratedFile, generatedFileAdded)
 	return nil
 }
 
@@ -227,8 +236,8 @@ func findSchemaFiles() ([]string, error) {
 	var files []string
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".luxo") {
-			// Single-file module: origin/user.luxo
-			files = append(files, filepath.Join("origin", e.Name()))
+			// AST file names use slash-delimited origin paths on every platform.
+			files = append(files, filepath.ToSlash(filepath.Join("origin", e.Name())))
 		} else if e.IsDir() {
 			// Directory module: origin/user/*.luxo
 			moduleDir := filepath.Join("origin", e.Name())
@@ -238,7 +247,7 @@ func findSchemaFiles() ([]string, error) {
 			}
 			for _, se := range subEntries {
 				if !se.IsDir() && strings.HasSuffix(se.Name(), ".luxo") {
-					files = append(files, filepath.Join(moduleDir, se.Name()))
+					files = append(files, filepath.ToSlash(filepath.Join(moduleDir, se.Name())))
 				}
 			}
 		}
@@ -305,9 +314,7 @@ func loadCachePolicies(path string) (*cachepolicy.Catalog, error) {
 	return cachepolicy.Load(path)
 }
 
-func updateLockFileAndReturn(files []*ast.File) (*lockfile.LockFile, error) {
-	green := "\033[32m"
-	reset := "\033[0m"
+func prepareUpdatedLockFile(files []*ast.File) (*lockfile.LockFile, error) {
 	lf, err := lockfile.Load("luxo.lock")
 	if err != nil {
 		return nil, fmt.Errorf("load luxo.lock: %w\n加载 luxo.lock 失败: %w", err, err)
@@ -318,10 +325,6 @@ func updateLockFileAndReturn(files []*ast.File) (*lockfile.LockFile, error) {
 	if err := lf.Update(files); err != nil {
 		return nil, fmt.Errorf("update luxo.lock: %w\n更新 luxo.lock 失败: %w", err, err)
 	}
-	if err := lf.Save("luxo.lock"); err != nil {
-		return nil, fmt.Errorf("save luxo.lock: %w\n保存 luxo.lock 失败: %w", err, err)
-	}
-	fmt.Printf("  %s✓%s luxo.lock\n", green, reset)
 	return lf, nil
 }
 
@@ -344,16 +347,23 @@ func generateModules(result *semantic.Result, generator *codegen.GeneratorContex
 	if err != nil {
 		return 0, err
 	}
-	return generateModulesWithModulePath(result, generator, modulePath)
-}
-
-func generateModulesWithModulePath(result *semantic.Result, generator *codegen.GeneratorContext, modulePath string) (int, error) {
-	files := result.Files
-	if err := generateSharedEnums(generator); err != nil {
+	var total int
+	err = executeGenerationPlan(context.Background(), func(plan *generationPlan) error {
+		var err error
+		total, err = planModules(plan, result, generator, modulePath)
+		return err
+	})
+	if err != nil {
 		return 0, err
 	}
-	green := "\033[32m"
-	reset := "\033[0m"
+	return total, nil
+}
+
+func planModules(plan *generationPlan, result *semantic.Result, generator *codegen.GeneratorContext, modulePath string) (int, error) {
+	files := result.Files
+	if err := planSharedEnums(plan, generator); err != nil {
+		return 0, err
+	}
 
 	// Collect @soft model names across ALL modules (for cross-module DataLoader filtering)
 	softModels := make(map[string]bool)
@@ -370,69 +380,71 @@ func generateModulesWithModulePath(result *semantic.Result, generator *codegen.G
 
 	total := 0
 	for moduleName, moduleFiles := range modules {
-		outDir := filepath.Join("service", moduleName, "luxo")
-		if err := os.MkdirAll(outDir, 0755); err != nil {
-			return 0, fmt.Errorf("create %s: %w", outDir, err)
-		}
 		sharedGlobals := commonGlobals
 		if moduleName == "common" {
 			sharedGlobals = nil
 		}
 		singleResult := moduleCompilationResult(result, moduleFiles, sharedGlobals)
-		gr, err := generator.Generate(singleResult, "luxo", softModels)
-		if err != nil {
-			return 0, fmt.Errorf("generate module %s: %w", moduleName, err)
-		}
-		for name, src := range gr.Files {
-			outPath := filepath.Join(outDir, name)
-			if err := os.WriteFile(outPath, src, 0644); err != nil {
-				return 0, fmt.Errorf("write %s: %w", outPath, err)
-			}
-			fmt.Printf("  %s+%s %s\n", green, reset, outPath)
-			total++
-		}
-
-		// Remove stale .gen.go files whose declarations were removed from the
-		// origin — a generator returning nil no longer overwrites its old output.
-		removed, err := cleanStaleGenFiles(outDir, gr.Files)
+		count, err := planServiceModule(plan, generator, singleResult, moduleName, modulePath, softModels)
 		if err != nil {
 			return 0, err
 		}
-		for _, name := range removed {
-			red := "\033[31m"
-			fmt.Printf("  %s-%s %s\n", red, reset, filepath.Join(outDir, name))
-		}
-
-		// Data-only modules have no App and cannot host a native resolver.
-		if _, hasApp := gr.Files["app.gen.go"]; !hasApp {
-			continue
-		}
-		// Auto-create resolver package if it doesn't exist
-		resolverDir := filepath.Join("service", moduleName, "resolver")
-		resolverFile := filepath.Join(resolverDir, "resolver.go")
-		if _, err := os.Stat(resolverFile); err != nil {
-			if !os.IsNotExist(err) {
-				return 0, err
-			}
-			if err := os.MkdirAll(resolverDir, 0755); err != nil {
-				return 0, fmt.Errorf("create %s: %w", resolverDir, err)
-			}
-			resolverSrc := fmt.Sprintf("package resolver\n\nimport luxo %q\n\n// Setup registers @native resolvers.\nfunc Setup(app *luxo.App) {}\n",
-				modulePath+"/service/"+moduleName+"/luxo")
-			if err := os.WriteFile(resolverFile, []byte(resolverSrc), 0644); err != nil {
-				return 0, fmt.Errorf("write %s: %w", resolverFile, err)
-			}
-			fmt.Printf("  %s+%s %s\n", green, reset, resolverFile)
-		}
+		total += count
 	}
 	return total, nil
 }
 
-// cleanStaleGenFiles deletes *.gen.go files in dir that are not part of the
-// current generation run (their origin declarations were removed). Handwritten
-// files are never touched — only the .gen.go suffix is eligible.
-// Returns the removed file names.
-func cleanStaleGenFiles(dir string, written map[string][]byte) ([]string, error) {
+func planServiceModule(plan *generationPlan, generator *codegen.GeneratorContext, result *semantic.Result, moduleName, modulePath string, softModels map[string]bool) (int, error) {
+	outDir := filepath.Join("service", moduleName, "luxo")
+	exists, err := inspectGenerationDirectory(outDir)
+	if err != nil {
+		return 0, fmt.Errorf("create %s: %w", outDir, err)
+	}
+	generated, err := generator.Generate(result, "luxo", softModels)
+	if err != nil {
+		return 0, fmt.Errorf("generate module %s: %w", moduleName, err)
+	}
+	plan.reserveInitialWrites(len(generated.Files))
+	for name, source := range generated.Files {
+		path := filepath.Join(outDir, name)
+		plan.writeGenerated(path, source, replaceGeneratedFile, generatedFileAdded)
+	}
+	// A first run has no stale files to remove.
+	if exists {
+		if _, err := visitStaleGenFiles(outDir, generated.Files, func(path string) error {
+			plan.remove(path, "remove stale "+filepath.Base(path), generatedFileRemoved)
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+	}
+	// Data-only modules have no App and cannot host a native resolver.
+	if _, hasApp := generated.Files["app.gen.go"]; hasApp {
+		if err := planResolver(plan, moduleName, modulePath); err != nil {
+			return 0, err
+		}
+	}
+	return len(generated.Files), nil
+}
+
+func planResolver(plan *generationPlan, moduleName, modulePath string) error {
+	dir := filepath.Join("service", moduleName, "resolver")
+	path := filepath.Join(dir, "resolver.go")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := inspectGenerationDirectory(dir); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	source := fmt.Sprintf("package resolver\n\nimport luxo %q\n\n// Setup registers @native resolvers.\nfunc Setup(app *luxo.App) {}\n",
+		modulePath+"/service/"+moduleName+"/luxo")
+	plan.writeGenerated(path, []byte(source), createGeneratedFile, generatedFileAdded)
+	return nil
+}
+
+// visitStaleGenFiles visits obsolete *.gen.go files carrying Luxo's generated
+// header and returns the names passed to remove.
+func visitStaleGenFiles(dir string, written map[string][]byte, remove func(string) error) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", dir, err)
@@ -446,15 +458,25 @@ func cleanStaleGenFiles(dir string, written map[string][]byte) ([]string, error)
 		if _, ok := written[name]; ok {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		removedFile, err := visitMarkedEntry(filepath.Join(dir, name), remove)
+		if err != nil {
 			return nil, fmt.Errorf("remove stale %s: %w", name, err)
 		}
-		removed = append(removed, name)
+		if removedFile {
+			removed = append(removed, name)
+		}
 	}
 	return removed, nil
 }
 
-func cleanStaleEntryFiles(expected map[string][]byte, hasRuntime bool) error {
+func planStaleEntries(plan *generationPlan, expected map[string][]byte, hasRuntime bool) error {
+	return visitStaleEntryFiles(expected, hasRuntime, func(path string) error {
+		plan.remove(path, "clean stale entry "+path, "-")
+		return nil
+	})
+}
+
+func visitStaleEntryFiles(expected map[string][]byte, hasRuntime bool, remove func(string) error) error {
 	const root = "lucis"
 	info, err := os.Lstat(root)
 	if os.IsNotExist(err) {
@@ -478,7 +500,7 @@ func cleanStaleEntryFiles(expected map[string][]byte, hasRuntime bool) error {
 		remember(filepath.Join(root, "app"))
 		remember(filepath.Join(root, "gateway"))
 	}
-	if err := cleanEntryDirectories(root, keep, false); err != nil {
+	if err := cleanEntryDirectories(root, keep, false, remove); err != nil {
 		return err
 	}
 	modules := filepath.Join(root, "modules")
@@ -489,10 +511,10 @@ func cleanStaleEntryFiles(expected map[string][]byte, hasRuntime bool) error {
 	if err != nil || !info.IsDir() {
 		return err
 	}
-	return cleanEntryDirectories(modules, keep, true)
+	return cleanEntryDirectories(modules, keep, true, remove)
 }
 
-func cleanEntryDirectories(parent string, keep map[string][]string, aliasesOnly bool) error {
+func cleanEntryDirectories(parent string, keep map[string][]string, aliasesOnly bool, remove func(string) error) error {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return err
@@ -514,12 +536,9 @@ func cleanEntryDirectories(parent string, keep map[string][]string, aliasesOnly 
 			continue
 		}
 		path := filepath.Join(dir, "main.gen.go")
-		removed, err := removeMarkedEntry(path)
+		_, err = visitMarkedEntry(path, remove)
 		if err != nil {
 			return fmt.Errorf("clean stale entry %s: %w", path, err)
-		}
-		if removed {
-			fmt.Printf("  - %s\n", path)
 		}
 	}
 	return nil
@@ -549,12 +568,12 @@ func matchesEntryDirectory(dir string, expected []string, entry os.DirEntry) (bo
 	return false, nil
 }
 
-func removeMarkedEntry(path string) (bool, error) {
+func visitMarkedEntry(path string, remove func(string) error) (bool, error) {
 	marked, err := isMarkedGeneratedFile(path)
 	if err != nil || !marked {
 		return false, err
 	}
-	if err := os.Remove(path); err != nil {
+	if err := remove(path); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -588,6 +607,12 @@ func isMarkedGeneratedFile(path string) (bool, error) {
 }
 
 func generateSharedEnums(generator *codegen.GeneratorContext) error {
+	return executeGenerationPlan(context.Background(), func(plan *generationPlan) error {
+		return planSharedEnums(plan, generator)
+	})
+}
+
+func planSharedEnums(plan *generationPlan, generator *codegen.GeneratorContext) error {
 	source, err := generator.GenerateSharedEnums()
 	if err != nil {
 		return err
@@ -607,7 +632,10 @@ func generateSharedEnums(generator *codegen.GeneratorContext) error {
 	}
 	path := filepath.Join(directory, "enum.gen.go")
 	if source == nil {
-		_, err := removeMarkedEntry(path)
+		_, err := visitMarkedEntry(path, func(path string) error {
+			plan.remove(path, "clean stale shared enum "+path, "")
+			return nil
+		})
 		return err
 	}
 	if _, err := os.Lstat(path); err == nil {
@@ -621,10 +649,8 @@ func generateSharedEnums(generator *codegen.GeneratorContext) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.MkdirAll(directory, 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, source, 0644)
+	plan.writeGenerated(path, source, replaceGeneratedFile, "")
+	return nil
 }
 
 // A missing module file preserves service-only generation and deploy defaults.
@@ -640,8 +666,12 @@ func goModulePath() (string, error) {
 }
 
 func generateEntry(result *semantic.Result, modulePath string, backends ...codegen.EntryBackends) error {
-	green := "\033[32m"
-	reset := "\033[0m"
+	return executeGenerationPlan(context.Background(), func(plan *generationPlan) error {
+		return planEmbeddedEntry(plan, result, modulePath, backends...)
+	})
+}
+
+func planEmbeddedEntry(plan *generationPlan, result *semantic.Result, modulePath string, backends ...codegen.EntryBackends) error {
 	src, err := codegen.GenerateEntryFileChecked(result, modulePath, backends...)
 	if err != nil {
 		return fmt.Errorf("generate embedded entry: %w", err)
@@ -649,30 +679,22 @@ func generateEntry(result *semantic.Result, modulePath string, backends ...codeg
 	if src == nil {
 		return nil
 	}
-	outDir := filepath.Join("lucis", "app")
-	if err := os.MkdirAll(outDir, 0755); err != nil {
-		return fmt.Errorf("create %s: %w", outDir, err)
-	}
-	outPath := filepath.Join(outDir, "main.gen.go")
-	if err := os.WriteFile(outPath, src, 0644); err != nil {
-		return fmt.Errorf("write %s: %w", outPath, err)
-	}
-	fmt.Printf("  %s+%s %s\n", green, reset, outPath)
-	return nil
+	return planEntryFile(plan, filepath.Join("lucis", "app"), src)
 }
 
 func exportSchemaJSON(result *semantic.Result, generator *codegen.GeneratorContext) error {
+	return executeGenerationPlan(context.Background(), func(plan *generationPlan) error {
+		return planSchemaJSON(plan, result, generator)
+	})
+}
+
+func planSchemaJSON(plan *generationPlan, result *semantic.Result, generator *codegen.GeneratorContext) error {
 	enums := codegen.CollectEnumsFromResult(result)
 	data, err := generator.BuildSchemaJSON(result, enums)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile("luxo.schema.json", data, 0644); err != nil {
-		return err
-	}
-	green := "\033[32m"
-	reset := "\033[0m"
-	fmt.Printf("  %s✓%s luxo.schema.json\n", green, reset)
+	plan.write("luxo.schema.json", data, replaceGeneratedFile, "export schema", generatedFileReady)
 	return nil
 }
 
