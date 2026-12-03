@@ -22,6 +22,7 @@ type approvedCost struct {
 	BaseSHA             string             `json:"baseSHA"`
 	Package             string             `json:"package"`
 	Benchmark           string             `json:"benchmark"`
+	Platform            string             `json:"platform,omitempty"`
 	MaxBytes            int64              `json:"maxBytes"`
 	MaxAllocs           int64              `json:"maxAllocs"`
 	MaxNanoseconds      float64            `json:"maxNanoseconds,omitempty"`
@@ -125,8 +126,25 @@ func (cost approvedCost) validate() error {
 	if strings.TrimSpace(cost.ID) == "" || strings.TrimSpace(cost.Reason) == "" || !validCommitSHA(cost.BaseSHA) {
 		return errors.New("approved cost requires an ID, reason and exact baseline SHA")
 	}
+	if err := cost.validateSample(); err != nil {
+		return err
+	}
+	if cost.MaxBytes < 0 || cost.MaxAllocs < 0 || cost.MaxBytes == 0 && cost.MaxAllocs == 0 && cost.MaxNanoseconds == 0 && len(cost.PlatformNanoseconds) == 0 {
+		return errors.New("approved cost requires nonnegative allocation limits and at least one positive limit")
+	}
+	if math.IsNaN(cost.MaxNanoseconds) || math.IsInf(cost.MaxNanoseconds, 0) || cost.MaxNanoseconds < 0 || cost.MaxNanoseconds > 0 && !cost.permitsTimeBudget() {
+		return errors.New("time approval requires a finite nonnegative limit and an exact reviewed sample")
+	}
+	return cost.validatePlatformBudgets()
+}
+
+func (cost approvedCost) validateSample() error {
 	switch cost.Package {
 	case "github.com/light-speak/luxo/pkg/semantic", "github.com/light-speak/luxo/pkg/codegen":
+	case "github.com/light-speak/luxo/pkg/lux/pg":
+		if cost.Benchmark != "TransactionRollbackBoundary/savepoint-with-outer-commit-2" || cost.Platform != "linux/amd64" {
+			return fmt.Errorf("PostgreSQL approval requires the reviewed Linux amd64 nested rollback sample, got %q on %q", cost.Benchmark, cost.Platform)
+		}
 	case "github.com/light-speak/luxo/pkg/lockfile":
 		if cost.Benchmark != "Update-2" && cost.Benchmark != "SaveLoad-2" {
 			return fmt.Errorf("lockfile approval requires a reviewed sample, got %q", cost.Benchmark)
@@ -145,13 +163,7 @@ func (cost approvedCost) validate() error {
 	if cost.Benchmark == "" || strings.ContainsAny(cost.Benchmark, "*?[] \t\r\n") {
 		return errors.New("approved cost requires an exact benchmark name, without wildcards")
 	}
-	if cost.MaxBytes < 0 || cost.MaxAllocs < 0 || cost.MaxBytes == 0 && cost.MaxAllocs == 0 && cost.MaxNanoseconds == 0 && len(cost.PlatformNanoseconds) == 0 {
-		return errors.New("approved cost requires nonnegative allocation limits and at least one positive limit")
-	}
-	if math.IsNaN(cost.MaxNanoseconds) || math.IsInf(cost.MaxNanoseconds, 0) || cost.MaxNanoseconds < 0 || cost.MaxNanoseconds > 0 && !cost.permitsTimeBudget() {
-		return errors.New("time approval requires a finite nonnegative limit and an exact reviewed sample")
-	}
-	return cost.validatePlatformBudgets()
+	return nil
 }
 
 func (cost approvedCost) permitsTimeBudget() bool {
@@ -195,7 +207,8 @@ func applyApprovedCosts(result *evaluation, primary, confirmation evaluation, co
 	for _, item := range result.Regressions {
 		cost, exists := costs[costKey{item.Key.Package, item.Key.Benchmark}]
 		cost = cost.forPlatform(primary.platform())
-		if !exists || item.Key.Unit == "sec/op" && cost.MaxNanoseconds == 0 {
+		platformMatches := cost.Platform == "" || cost.Platform == primary.platform() && cost.Platform == confirmation.platform()
+		if !exists || !platformMatches || item.Key.Unit == "sec/op" && cost.MaxNanoseconds == 0 {
 			remaining = append(remaining, item)
 			continue
 		}
@@ -273,6 +286,9 @@ func (cost approvedCost) forPlatform(platform string) approvedCost {
 }
 
 func (cost approvedCost) validatePlatformBudgets() error {
+	if cost.Platform != "" && cost.Platform != "linux/amd64" {
+		return fmt.Errorf("invalid or unreviewed approval platform %q", cost.Platform)
+	}
 	for platform, limit := range cost.PlatformNanoseconds {
 		// Only this platform has a separately reviewed budget so far.
 		if platform != "linux/amd64" || math.IsNaN(limit) || math.IsInf(limit, 0) || limit <= 0 || !cost.permitsTimeBudget() {
