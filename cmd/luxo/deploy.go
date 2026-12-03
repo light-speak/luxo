@@ -37,14 +37,14 @@ func init() {
 
 func runDeploy(cmd *cobra.Command, args []string) error {
 	target := args[0]
+	ctx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		ctx = cmd.Context()
+	}
 	switch target {
 	case "compose":
-		return runDeployCompose()
+		return runDeployComposeContext(ctx)
 	case "helm":
-		ctx := context.Background()
-		if cmd != nil && cmd.Context() != nil {
-			ctx = cmd.Context()
-		}
 		return runDeployHelm(ctx)
 	default:
 		return fmt.Errorf("unknown deploy target: %s", target)
@@ -52,25 +52,72 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 }
 
 func runDeployCompose() error {
-	if err := loadGenerationEnvironment(".env"); err != nil {
+	return runDeployComposeContext(context.Background())
+}
+
+func runDeployComposeContext(ctx context.Context) error {
+	var deploy *codegen.DeployFiles
+	if err := withGenerationProject(ctx, func(root *os.Root) error {
+		var err error
+		deploy, err = planComposeDeployment()
+		if err != nil {
+			return err
+		}
+		if err := checkGenerationProject(root); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if deploy == nil {
+			return rejectStaleDeploymentArtifact(findGeneratedDeploymentFile(root, composeDockerfile, composeYAML))
+		}
+		journal, err := prepareComposePublication(ctx, root, deploy)
+		if err != nil || journal.transaction == nil {
+			return err
+		}
+		var applier generationEntryApplier
+		return commitGenerationPublication(ctx, root, journal, applier.apply)
+	}); err != nil {
 		return err
+	}
+	if deploy == nil {
+		fmt.Println("No modules found / 未找到模块")
+		return nil
+	}
+
+	green := "\033[32m"
+	reset := "\033[0m"
+
+	for _, name := range []string{composeDockerfile, composeYAML} {
+		fmt.Printf("  %s+%s %s\n", green, reset, name)
+	}
+
+	fmt.Printf("\n%s✓ Deploy files generated%s\n", green, reset)
+	fmt.Printf("  Run: docker-compose up -d\n\n")
+	return nil
+}
+
+func planComposeDeployment() (*codegen.DeployFiles, error) {
+	if err := loadGenerationEnvironment(".env"); err != nil {
+		return nil, err
 	}
 	schemaFiles, err := findSchemaFiles()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	files, err := parseAllFiles(schemaFiles)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := analyzeFiles(files)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	modulePath, err := goModulePath()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	projectName := modulePath
 	if idx := strings.LastIndex(projectName, "/"); idx >= 0 {
@@ -80,33 +127,277 @@ func runDeployCompose() error {
 		projectName = "luxo"
 	}
 
-	deploy, err := codegen.GenerateDeployFilesChecked(result, projectName, generationBackends())
+	return codegen.GenerateDeployFilesChecked(result, projectName, generationBackends())
+}
+
+const (
+	composePublicationScope generationPublicationScope = "compose"
+	composeDockerfile                                  = "Dockerfile"
+	composeYAML                                        = "docker-compose.yml"
+	composeDockerIgnore                                = ".dockerignore"
+	composeDockerfileIgnore                            = "Dockerfile.dockerignore"
+	composeEnvironmentRules                            = ".env\n.env.local\n"
+)
+
+func validComposePublicationPath(path string) bool {
+	switch path {
+	case composeDockerfile, composeYAML, composeDockerIgnore, composeDockerfileIgnore:
+		return true
+	default:
+		return false
+	}
+}
+
+func validComposePublicationSet(paths map[string]bool) bool {
+	return paths[composeDockerfile] && paths[composeYAML] &&
+		!(paths[composeDockerIgnore] && paths[composeDockerfileIgnore])
+}
+
+func prepareComposePublication(ctx context.Context, root *os.Root, deploy *codegen.DeployFiles) (generationJournal, error) {
+	ignore, data, err := planComposeIgnore(root)
+	if err != nil {
+		return generationJournal{}, err
+	}
+	if data == nil {
+		current, err := retainCurrentComposeOutputs(ctx, root, deploy, ignore)
+		if current || err != nil {
+			return generationJournal{}, err
+		}
+		if err := ignore.revalidateRetained(root); err != nil {
+			return generationJournal{}, fmt.Errorf("protect Docker build context in %s: %w", ignore.path, err)
+		}
+	}
+	operations := composePublicationOperations(deploy, ignore.path, data)
+	return prepareScopedGenerationPublication(ctx, root, operations, composePublicationScope, func(ctx context.Context, phase generationPublicationPhase, journal generationJournal) error {
+		if phase == generationBeforeCommit {
+			if err := ignore.revalidateApplied(root, data, journal); err != nil {
+				return fmt.Errorf("validate Docker ignore before committing Compose outputs: %w", err)
+			}
+			return ctx.Err()
+		}
+		return ignore.revalidatePublication(ctx, root, data, phase == generationBeforeApply)
+	})
+}
+
+type composeOutputObservation struct {
+	path string
+	data []byte
+	info os.FileInfo
+}
+
+// Both generated files must already match and the effective ignore must
+// need no update. The project guard covers inspection, sync and validation.
+func retainCurrentComposeOutputs(ctx context.Context, root *os.Root, deploy *codegen.DeployFiles, ignore composeIgnoreSnapshot) (bool, error) {
+	outputs := [...]composeOutputObservation{
+		{path: composeDockerfile, data: deploy.Dockerfile},
+		{path: composeYAML, data: deploy.DockerCompose},
+	}
+	for i := range outputs {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		same, err := outputs[i].observe(root)
+		if err != nil || !same {
+			return false, err
+		}
+	}
+	if sameGenerationPath(outputs[0].info, outputs[1].info) {
+		return false, nil
+	}
+	for _, output := range outputs {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := output.sync(root); err != nil {
+			return false, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := syncGenerationDirectory(root, "."); err != nil {
+		return false, fmt.Errorf("sync Compose publication directory: %w", err)
+	}
+	if err := ignore.syncRetained(ctx, root); err != nil {
+		return false, err
+	}
+	for _, output := range outputs {
+		if err := output.revalidate(root); err != nil {
+			return false, err
+		}
+	}
+	return true, ctx.Err()
+}
+
+func (output *composeOutputObservation) observe(root *os.Root) (bool, error) {
+	info, err := generationPathInfo(root, output.path)
+	if err != nil || info == nil {
+		return false, output.writeError(err)
+	}
+	same, err := filepublish.ObservedContentsEqual(root, output.path, info, output.data)
+	if same {
+		output.info = info
+	}
+	return same, output.writeError(err)
+}
+
+func (output composeOutputObservation) sync(root *os.Root) error {
+	return output.writeError(filepublish.SyncObservedFile(root, output.path, output.info, errComposeOutputChanged))
+}
+
+var errComposeOutputChanged = errors.New("Compose output changed during publication")
+
+func (output composeOutputObservation) revalidate(root *os.Root) error {
+	same, err := retainedGenerationContentsEqual(root, output.path, output.info, output.data)
+	if err == nil && !same {
+		err = errComposeOutputChanged
+	}
+	return output.writeError(err)
+}
+
+func (output composeOutputObservation) writeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return newGenerationErrorContext("", output.path, true).wrap(err)
+}
+
+func composePublicationOperations(deploy *codegen.DeployFiles, ignore string, data []byte) []generationFile {
+	operations := make([]generationFile, 0, 3)
+	if data != nil {
+		// Bootstrap protection without replacing an editor's save.
+		operations = append(operations, generationFile{
+			path: ignore, data: data, action: createGeneratedFile,
+			errorContext: "protect Docker build context in " + ignore,
+		})
+	}
+	return append(operations,
+		generationFile{path: composeDockerfile, data: deploy.Dockerfile, action: replaceGeneratedFile, errorContext: "write " + composeDockerfile},
+		generationFile{path: composeYAML, data: deploy.DockerCompose, action: replaceGeneratedFile, errorContext: "write " + composeYAML})
+}
+
+type composeIgnoreSnapshot struct {
+	path string
+	info os.FileInfo
+}
+
+func effectiveComposeIgnore(root *os.Root) (composeIgnoreSnapshot, error) {
+	specific, err := generationPathInfo(root, composeDockerfileIgnore)
+	if err != nil || specific != nil {
+		return composeIgnoreSnapshot{path: composeDockerfileIgnore, info: specific}, err
+	}
+	info, err := generationPathInfo(root, composeDockerIgnore)
+	return composeIgnoreSnapshot{path: composeDockerIgnore, info: info}, err
+}
+
+func (snapshot composeIgnoreSnapshot) revalidate(root *os.Root) error {
+	current, err := effectiveComposeIgnore(root)
 	if err != nil {
 		return err
 	}
-	if deploy == nil {
-		return reportNoDeployModules(func(root *os.Root) (string, error) {
-			return findGeneratedDeploymentFile(root, "Dockerfile", "docker-compose.yml")
-		})
+	if current.path != snapshot.path || !sameComposeFileObservation(snapshot.info, current.info) {
+		return fmt.Errorf("effective Docker ignore file changed during generation (%s to %s)", snapshot.path, current.path)
 	}
-
-	green := "\033[32m"
-	reset := "\033[0m"
-
-	deployFiles := map[string][]byte{
-		"Dockerfile":         deploy.Dockerfile,
-		"docker-compose.yml": deploy.DockerCompose,
-	}
-	for name, data := range deployFiles {
-		if err := os.WriteFile(name, data, 0755); err != nil {
-			return fmt.Errorf("write %s: %w", name, err)
-		}
-		fmt.Printf("  %s+%s %s\n", green, reset, name)
-	}
-
-	fmt.Printf("\n%s✓ Deploy files generated%s\n", green, reset)
-	fmt.Printf("  Run: docker-compose up -d\n\n")
 	return nil
+}
+
+func (snapshot composeIgnoreSnapshot) revalidatePublication(ctx context.Context, root *os.Root, update []byte, publishing bool) error {
+	if update != nil {
+		return snapshot.revalidate(root)
+	}
+	if publishing {
+		// New outputs depend on the existing rules surviving a crash.
+		return snapshot.syncRetained(ctx, root)
+	}
+	return snapshot.revalidateRetained(root)
+}
+
+func (snapshot composeIgnoreSnapshot) revalidateApplied(root *os.Root, update []byte, journal generationJournal) error {
+	if update == nil {
+		return snapshot.revalidateRetained(root)
+	}
+	for _, entry := range journal.Entries {
+		if entry.Path != snapshot.path || entry.Stage == "" {
+			continue
+		}
+		staged, err := generationEntryAnchor(root, journal.transaction, entry.Stage, entry.stageRecordPath)
+		if err != nil {
+			return err
+		}
+		if staged.Size() != int64(len(composeEnvironmentRules)) {
+			return fmt.Errorf("%w (%s)", errComposeIgnoreChanged, snapshot.path)
+		}
+		snapshot.info = staged
+		return snapshot.revalidateRetained(root)
+	}
+	return fmt.Errorf("Docker ignore file is missing from publication journal (%s)", snapshot.path)
+}
+
+func (snapshot composeIgnoreSnapshot) revalidateRetained(root *os.Root) error {
+	return snapshot.checkRetained(root, false)
+}
+
+func (snapshot composeIgnoreSnapshot) syncRetained(ctx context.Context, root *os.Root) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := snapshot.checkRetained(root, true); err != nil {
+		return fmt.Errorf("sync retained Docker ignore %s: %w", snapshot.path, err)
+	}
+	return nil
+}
+
+var errComposeIgnoreChanged = errors.New("Docker ignore rules changed during generation")
+
+func (snapshot composeIgnoreSnapshot) checkRetained(root *os.Root, durable bool) (err error) {
+	reader, opened, err := filepublish.OpenExistingReadOnly(root, snapshot.path, snapshot.info)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, reader.Close()) }()
+	present, err := composeEnvironmentRulesPresent(reader, opened.Size())
+	if err != nil {
+		return err
+	}
+	if !sameComposeFileObservation(snapshot.info, opened) {
+		return fmt.Errorf("%w (%s)", errComposeIgnoreChanged, snapshot.path)
+	}
+	if !present {
+		return fmt.Errorf("%w (%s): add .env and .env.local as the final rules", errComposeIgnoreChanged, snapshot.path)
+	}
+	if durable {
+		return errors.Join(syncComposeIgnore(root, snapshot.path, reader, opened), snapshot.revalidate(root))
+	}
+	return snapshot.revalidate(root)
+}
+
+func sameComposeFileObservation(left, right os.FileInfo) bool {
+	return sameGenerationPath(left, right) && (left == nil ||
+		left.Size() == right.Size() && left.Mode() == right.Mode() && left.ModTime().Equal(right.ModTime()))
+}
+
+func planComposeIgnore(root *os.Root) (composeIgnoreSnapshot, []byte, error) {
+	snapshot, err := effectiveComposeIgnore(root)
+	if err != nil {
+		return snapshot, nil, err
+	}
+	if snapshot.info == nil {
+		return snapshot, []byte(composeEnvironmentRules), nil
+	}
+	return snapshot, nil, nil
+}
+
+func composeEnvironmentRulesPresent(file *os.File, size int64) (bool, error) {
+	if size < int64(len(composeEnvironmentRules)) {
+		return false, nil
+	}
+	var tail [len(composeEnvironmentRules) + 1]byte
+	offset := max(size-int64(len(tail)), 0)
+	data := tail[:size-offset]
+	if _, err := file.ReadAt(data, offset); err != nil {
+		return false, err
+	}
+	return string(data) == composeEnvironmentRules || string(data) == "\n"+composeEnvironmentRules, nil
 }
 
 func runDeployHelm(ctx context.Context) error {

@@ -28,9 +28,15 @@ const (
 	generationJournalBaseMax       = len(generationJournalStart + generationJournalDirs + "nullnull}")
 )
 
+const (
+	composeJournalStart = "{\"Format\":3,\"Scope\":\"compose\",\"Entries\":"
+	composeJournalEnd   = ",\"Directories\":null}"
+)
+
+// Keep the scoped and default fallback formats independent.
 func marshalGenerationJournal(journal generationJournal, scratch []byte) ([]byte, error) {
 	if journal.Scope != "" {
-		return json.Marshal(journal)
+		return marshalComposeGenerationJournal(journal, scratch)
 	}
 	if journal.Format != generationFormat || !compactGenerationJournalFits(len(journal.Entries), len(journal.Directories)) {
 		return marshalGenerationJournalJSON(journal)
@@ -145,14 +151,14 @@ func compactGenerationJournalSize(journal generationJournal, prefix string) (int
 		generationJournalArraySize(journal.Directories == nil, len(journal.Directories))
 	for _, entry := range journal.Entries {
 		if entry.Action > removeGeneratedFile ||
-			!canAppendCompactJournalString(entry.Path) || !canAppendCompactJournalString(entry.Destination) ||
-			!canAppendCompactJournalString(entry.Stage) || !canAppendCompactJournalString(entry.Backup) {
+			!canAppendComposeJournalString(entry.Path) || !canAppendComposeJournalString(entry.Destination) ||
+			!canAppendComposeJournalString(entry.Stage) || !canAppendComposeJournalString(entry.Backup) {
 			return 0, false
 		}
 		size += generationJournalEntryBase + len(entry.Path) + len(entry.Destination) + len(entry.Stage) + len(entry.Backup)
 	}
 	for _, directory := range journal.Directories {
-		if !canAppendCompactJournalString(directory.Path) || !canAppendCompactJournalString(directory.Witness) {
+		if !canAppendComposeJournalString(directory.Path) || !canAppendComposeJournalString(directory.Witness) {
 			return 0, false
 		}
 		size += generationJournalDirectoryBase + len(directory.Path) + len(directory.Witness)
@@ -209,7 +215,24 @@ func appendCompactJournalDirectories(data []byte, directories []generationDirect
 	return append(data, ']')
 }
 
-func canAppendCompactJournalString(value string) bool {
+// Compose journals have no directories and at most three entries, including
+// a possible ignore bootstrap. Their entry encoding is shared with Gen.
+func marshalComposeGenerationJournal(journal generationJournal, scratch []byte) ([]byte, error) {
+	if journal.Format != generationFormat || journal.Scope != "compose" || journal.Directories != nil ||
+		len(journal.Entries) == 0 || len(journal.Entries) > 3 {
+		return json.Marshal(journal)
+	}
+	size, ok := compactGenerationJournalSize(journal, composeJournalStart)
+	if !ok {
+		return json.Marshal(journal)
+	}
+	data := generationJournalBuffer(scratch, size)
+	data = append(data, composeJournalStart...)
+	data = appendCompactJournalEntries(data, journal.Entries)
+	return append(data, composeJournalEnd...), nil
+}
+
+func canAppendComposeJournalString(value string) bool {
 	if len(value) > 255 {
 		return false
 	}

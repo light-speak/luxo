@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -22,12 +23,24 @@ const (
 	generationMaxMarkerSize  = len(generationMarkerPrefix) + len(generationPrivatePrefix) + generationMaxTokenLength + 1
 )
 
+type generationPublicationPhase uint8
+
+const (
+	generationBeforePrepare generationPublicationPhase = iota
+	generationBeforeApply
+	generationBeforeCommit
+)
+
+type generationPublicationCheck func(context.Context, generationPublicationPhase, generationJournal) error
+
 type generationTransaction struct {
 	path       string
 	ownerPath  string
 	phasePaths string
 	directory  os.FileInfo
 	owner      os.FileInfo
+	scope      generationPublicationScope
+	revalidate generationPublicationCheck
 }
 
 func newGenerationTransaction(path string, directory, owner os.FileInfo) *generationTransaction {
