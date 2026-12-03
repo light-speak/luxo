@@ -3796,7 +3796,7 @@ func finalizeAwaitAggregateGroups(groups []awaitAggregateGroup) []awaitAggregate
 	return result
 }
 
-func (c *compiler) awaitAggregate(taskIndex int, task awaitTask, scratch *strings.Builder) (awaitAggregate, bool) {
+func (c *compiler) awaitAggregate(taskIndex int, task awaitTask, buffers ...*strings.Builder) (awaitAggregate, bool) {
 	if !task.isQuery {
 		return awaitAggregate{}, false
 	}
@@ -3824,13 +3824,13 @@ func (c *compiler) awaitAggregate(taskIndex int, task awaitTask, scratch *string
 	if !ok {
 		return awaitAggregate{}, false
 	}
-	conditions, preparation, ok := c.awaitAggregateConditions(root.Name, chain[1:len(chain)-1], scratch)
+	predicates, ok := c.awaitAggregateConditions(root.Name, chain[1:len(chain)-1], buffers...)
 	if !ok {
 		return awaitAggregate{}, false
 	}
 	return awaitAggregate{
 		taskIndex: taskIndex, varName: task.varName, model: root.Name, function: terminal.method,
-		column: column, conditions: conditions, preparation: preparation,
+		column: column, conditions: predicates.conditions, preparation: predicates.preparation,
 	}, true
 }
 
@@ -3849,13 +3849,24 @@ func aggregateTerminal(link chainLink) (string, bool) {
 	}
 }
 
-func (c *compiler) awaitAggregateConditions(model string, links []chainLink, scratch *strings.Builder) ([]string, string, bool) {
+type aggregateConditions struct {
+	conditions  []string
+	preparation string
+}
+
+func (c *compiler) awaitAggregateConditions(model string, links []chainLink, buffers ...*strings.Builder) (aggregateConditions, bool) {
 	if len(links) == 0 {
-		return nil, "", true
+		return aggregateConditions{}, true
 	}
 	// Keep the bindings of the original query. Any guards and temporaries
 	// belong in the emitted aggregate task and are discarded if fusion fails.
 	// Reset drops the backing storage so previously captured text stays valid.
+	var scratch *strings.Builder
+	if len(buffers) == 0 {
+		scratch = new(strings.Builder)
+	} else {
+		scratch = buffers[0]
+	}
 	scratch.Reset()
 	sub := *c
 	sub.b = scratch
@@ -3863,18 +3874,18 @@ func (c *compiler) awaitAggregateConditions(model string, links []chainLink, scr
 	var conditions []string
 	for _, link := range links {
 		if link.method != "where" {
-			return nil, "", false
+			return aggregateConditions{}, false
 		}
 		for _, arg := range link.args {
 			condition, ok := sub.awaitAggregateCondition(model, arg)
 			if !ok {
-				return nil, "", false
+				return aggregateConditions{}, false
 			}
 			conditions = append(conditions, condition)
 		}
 	}
 	c.resultTmp = sub.resultTmp
-	return conditions, scratch.String(), true
+	return aggregateConditions{conditions: conditions, preparation: scratch.String()}, true
 }
 
 func (c *compiler) awaitAggregateCondition(model string, arg *ast.NamedArg) (string, bool) {
