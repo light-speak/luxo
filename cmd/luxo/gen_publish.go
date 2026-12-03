@@ -841,7 +841,7 @@ func stageNewGenerationFiles(ctx context.Context, root *os.Root, journal generat
 		return err, false
 	}
 	if check := journal.transaction.revalidate; check != nil {
-		if err := check(ctx, false); err != nil {
+		if err := check(ctx, generationBeforePrepare, journal); err != nil {
 			return err, false
 		}
 	}
@@ -1062,8 +1062,9 @@ func planGenerationDirectories(root *os.Root, journal *generationJournal, path s
 }
 
 func commitGenerationPublication(ctx context.Context, root *os.Root, journal generationJournal, apply func(*os.Root, *generationTransaction, generationEntry) error) error {
-	if check := journal.transaction.revalidate; journal.Scope == composePublicationScope && check != nil {
-		if err := check(ctx, true); err != nil {
+	check := journal.transaction.revalidate
+	if check != nil {
+		if err := check(ctx, generationBeforeApply, journal); err != nil {
 			return errors.Join(err, restoreGenerationPublication(root))
 		}
 	}
@@ -1078,6 +1079,11 @@ func commitGenerationPublication(ctx context.Context, root *os.Root, journal gen
 	if lock := journal.unchangedLock; lock != nil {
 		if err := lock.revalidate(root); err != nil {
 			return errors.Join(lock.operation.failureContext().wrap(err), restoreGenerationPublication(root))
+		}
+	}
+	if check != nil {
+		if err := check(ctx, generationBeforeCommit, journal); err != nil {
+			return errors.Join(err, restoreGenerationPublication(root))
 		}
 	}
 	if err := installGenerationRecord(root, journal.transaction, generationCommitName, []byte(generationPhaseMarker)); err != nil {
@@ -1160,7 +1166,7 @@ func (applier *generationEntryApplier) apply(root *os.Root, transaction *generat
 	}
 	if entry.Action == createGeneratedFile {
 		err := filepublish.LinkNew(root, generationRecordPath(transaction, entry.Stage, entry.stageRecordPath), destination)
-		if errors.Is(err, os.ErrExist) {
+		if transaction.scope != composePublicationScope && errors.Is(err, os.ErrExist) {
 			return nil
 		}
 		return err
@@ -1341,7 +1347,8 @@ func (scope generationPublicationScope) allows(path string, action generationFil
 	case "":
 		return validGenerationOperation(path, action)
 	case composePublicationScope:
-		return action == replaceGeneratedFile && validComposePublicationPath(path)
+		return action == replaceGeneratedFile && validComposePublicationPath(path) ||
+			action == createGeneratedFile && path == composeDockerIgnore
 	default:
 		return false
 	}
@@ -1350,6 +1357,9 @@ func (scope generationPublicationScope) allows(path string, action generationFil
 func (scope generationPublicationScope) destination(root *os.Root, operation generationFile) (string, os.FileInfo, error) {
 	if scope == composePublicationScope {
 		info, err := generationPathInfo(root, operation.path)
+		if err == nil && info != nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", nil, errors.New("replace the symbolic link with a regular file before publishing Compose outputs")
+		}
 		return operation.path, info, err
 	}
 	return inspectGenerationDestination(root, operation.path, operation.action)
@@ -1405,6 +1415,11 @@ func rollbackGenerationPublication(root *os.Root, journal generationJournal) err
 }
 
 func rollbackGenerationEntry(root *os.Root, transaction *generationTransaction, entry generationEntry) (string, error) {
+	// Once bootstrapped, the ignore file belongs to the project. Leave the
+	// public name alone even when the deployment outputs must be rolled back.
+	if transaction.scope == composePublicationScope && entry.Action == createGeneratedFile {
+		return "", nil
+	}
 	// Use the recorded physical path. A re-pointed logical link must never
 	// redirect rollback into a different target.
 	destination := entry.Destination

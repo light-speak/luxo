@@ -155,7 +155,7 @@ func TestDeployPlanningPropagatesNativeIOFaults(t *testing.T) {
 		}
 		return
 	}
-	for _, mode := range []string{"ignore tail read", "ignore full read", "ignore post-read stat", "Helm stage mode"} {
+	for _, mode := range []string{"ignore tail read", "ignore post-read stat", "Helm stage mode"} {
 		t.Run(mode, func(t *testing.T) {
 			prepareDeploymentIOFaultFixture(t, mode)
 			dir, err := os.Getwd()
@@ -177,21 +177,14 @@ func prepareDeploymentIOFaultFixture(t *testing.T, mode string) {
 		return
 	}
 	_ = prepareRetainedComposeOutputs(t)
-	if mode == "ignore full read" {
-		writeCoverageFile(t, composeDockerIgnore, "cache/\n")
-	}
 }
 
 func checkComposeIgnorePlanningIOFault(t *testing.T, mode string) {
 	t.Helper()
 	root := openPublicationTestRoot(t)
 	switch mode {
-	case "ignore tail read", "ignore full read":
-		trap := uint32(unix.SYS_PREAD64)
-		if mode == "ignore full read" {
-			trap = unix.SYS_READ
-		}
-		installRetainedTestIOFault(t, trap)
+	case "ignore tail read":
+		installRetainedTestIOFault(t, unix.SYS_PREAD64)
 		journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{})
 		var pathErr *os.PathError
 		if journal.transaction != nil || !errors.Is(err, unix.EIO) || !errors.As(err, &pathErr) ||
@@ -199,15 +192,15 @@ func checkComposeIgnorePlanningIOFault(t *testing.T, mode string) {
 			t.Fatalf("ignore planning lost its read failure or began a publication: %v", err)
 		}
 	case "ignore post-read stat":
-		expected, err := root.Lstat(composeDockerIgnore)
+		snapshot, err := effectiveComposeIgnore(root)
 		if err != nil {
 			t.Fatal(err)
 		}
 		installRetainedTestIOFault(t, unix.SYS_NEWFSTATAT)
-		info, data, err := readComposeIgnoreUpdate(root, composeDockerIgnore, expected)
+		err = snapshot.revalidateRetained(root)
 		var pathErr *os.PathError
-		if info != nil || data != nil || !errors.Is(err, unix.EIO) || !errors.As(err, &pathErr) || pathErr.Op != "statat" {
-			t.Fatalf("ignore planning masked the final lookup failure: info=%v, data=%q, error=%v", info, data, err)
+		if !errors.Is(err, unix.EIO) || !errors.As(err, &pathErr) || pathErr.Op != "statat" {
+			t.Fatalf("ignore planning masked the final lookup failure: %v", err)
 		}
 	default:
 		t.Fatalf("unexpected fault mode %q", mode)

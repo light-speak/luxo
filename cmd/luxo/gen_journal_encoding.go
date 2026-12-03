@@ -29,19 +29,11 @@ const (
 )
 
 const (
-	composeJournalStart       = "{\"Format\":3,\"Scope\":\"compose\",\"Entries\":["
-	composeJournalEnd         = "],\"Directories\":null}"
-	composeJournalEntryStart  = generationJournalEntry
-	composeJournalDestination = generationJournalTarget
-	composeJournalStage       = generationJournalAction + "0" + generationJournalStage
-	composeJournalBackup      = generationJournalBackup
-	composeJournalEntryEnd    = generationJournalObjectEnd
-	composeJournalFixedEntry  = len(composeJournalEntryStart + composeJournalDestination +
-		composeJournalStage + composeJournalBackup + composeJournalEntryEnd)
+	composeJournalStart = "{\"Format\":3,\"Scope\":\"compose\",\"Entries\":"
+	composeJournalEnd   = ",\"Directories\":null}"
 )
 
-// Keep the established Compose encoder separate from the larger default
-// generation journal, whose directories and action values differ.
+// Keep the scoped and default fallback formats independent.
 func marshalGenerationJournal(journal generationJournal, scratch []byte) ([]byte, error) {
 	if journal.Scope != "" {
 		return marshalComposeGenerationJournal(journal, scratch)
@@ -223,39 +215,20 @@ func appendCompactJournalDirectories(data []byte, directories []generationDirect
 	return append(data, ']')
 }
 
-// A normal Compose journal contains at most three top-level
-// replacements. Encode that shape directly while preserving the stock JSON
-// representation for all other shapes and strings.
+// Compose journals have no directories and at most three entries, including
+// a possible ignore bootstrap. Their entry encoding is shared with Gen.
 func marshalComposeGenerationJournal(journal generationJournal, scratch []byte) ([]byte, error) {
 	if journal.Format != generationFormat || journal.Scope != "compose" || journal.Directories != nil ||
 		len(journal.Entries) == 0 || len(journal.Entries) > 3 {
 		return json.Marshal(journal)
 	}
-	size := len(composeJournalStart+composeJournalEnd) + (len(journal.Entries) - 1)
-	for _, entry := range journal.Entries {
-		if entry.Action != 0 || !canAppendComposeJournalString(entry.Path) ||
-			!canAppendComposeJournalString(entry.Destination) || !canAppendComposeJournalString(entry.Stage) ||
-			!canAppendComposeJournalString(entry.Backup) {
-			return json.Marshal(journal)
-		}
-		size += composeJournalFixedEntry + len(entry.Path) + len(entry.Destination) + len(entry.Stage) + len(entry.Backup)
+	size, ok := compactGenerationJournalSize(journal, composeJournalStart)
+	if !ok {
+		return json.Marshal(journal)
 	}
 	data := generationJournalBuffer(scratch, size)
 	data = append(data, composeJournalStart...)
-	for i, entry := range journal.Entries {
-		if i != 0 {
-			data = append(data, ',')
-		}
-		data = append(data, composeJournalEntryStart...)
-		data = append(data, entry.Path...)
-		data = append(data, composeJournalDestination...)
-		data = append(data, entry.Destination...)
-		data = append(data, composeJournalStage...)
-		data = append(data, entry.Stage...)
-		data = append(data, composeJournalBackup...)
-		data = append(data, entry.Backup...)
-		data = append(data, composeJournalEntryEnd...)
-	}
+	data = appendCompactJournalEntries(data, journal.Entries)
 	return append(data, composeJournalEnd...), nil
 }
 

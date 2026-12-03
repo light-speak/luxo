@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +64,9 @@ func runDeployComposeContext(ctx context.Context) error {
 			return err
 		}
 		if err := checkGenerationProject(root); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if deploy == nil {
@@ -129,13 +131,12 @@ func planComposeDeployment() (*codegen.DeployFiles, error) {
 }
 
 const (
-	composePublicationScope      generationPublicationScope = "compose"
-	composeDockerfile                                       = "Dockerfile"
-	composeYAML                                             = "docker-compose.yml"
-	composeDockerIgnore                                     = ".dockerignore"
-	composeDockerfileIgnore                                 = "Dockerfile.dockerignore"
-	composeEnvironmentRules                                 = ".env\n.env.local\n"
-	composeEnvironmentRuleSuffix                            = "\n" + composeEnvironmentRules
+	composePublicationScope generationPublicationScope = "compose"
+	composeDockerfile                                  = "Dockerfile"
+	composeYAML                                        = "docker-compose.yml"
+	composeDockerIgnore                                = ".dockerignore"
+	composeDockerfileIgnore                            = "Dockerfile.dockerignore"
+	composeEnvironmentRules                            = ".env\n.env.local\n"
 )
 
 func validComposePublicationPath(path string) bool {
@@ -162,10 +163,19 @@ func prepareComposePublication(ctx context.Context, root *os.Root, deploy *codeg
 		if current || err != nil {
 			return generationJournal{}, err
 		}
+		if err := ignore.revalidateRetained(root); err != nil {
+			return generationJournal{}, fmt.Errorf("protect Docker build context in %s: %w", ignore.path, err)
+		}
 	}
 	operations := composePublicationOperations(deploy, ignore.path, data)
-	return prepareScopedGenerationPublication(ctx, root, operations, composePublicationScope, func(ctx context.Context, publishing bool) error {
-		return ignore.revalidatePublication(ctx, root, data, publishing)
+	return prepareScopedGenerationPublication(ctx, root, operations, composePublicationScope, func(ctx context.Context, phase generationPublicationPhase, journal generationJournal) error {
+		if phase == generationBeforeCommit {
+			if err := ignore.revalidateApplied(root, data, journal); err != nil {
+				return fmt.Errorf("validate Docker ignore before committing Compose outputs: %w", err)
+			}
+			return ctx.Err()
+		}
+		return ignore.revalidatePublication(ctx, root, data, phase == generationBeforeApply)
 	})
 }
 
@@ -208,13 +218,13 @@ func retainCurrentComposeOutputs(ctx context.Context, root *os.Root, deploy *cod
 	if err := syncGenerationDirectory(root, "."); err != nil {
 		return false, fmt.Errorf("sync Compose publication directory: %w", err)
 	}
+	if err := ignore.syncRetained(ctx, root); err != nil {
+		return false, err
+	}
 	for _, output := range outputs {
 		if err := output.revalidate(root); err != nil {
 			return false, err
 		}
-	}
-	if err := ignore.syncRetained(ctx, root); err != nil {
-		return false, err
 	}
 	return true, ctx.Err()
 }
@@ -255,9 +265,9 @@ func (output composeOutputObservation) writeError(err error) error {
 func composePublicationOperations(deploy *codegen.DeployFiles, ignore string, data []byte) []generationFile {
 	operations := make([]generationFile, 0, 3)
 	if data != nil {
-		// Protect the build context before the new Dockerfile is visible.
+		// Bootstrap protection without replacing an editor's save.
 		operations = append(operations, generationFile{
-			path: ignore, data: data, action: replaceGeneratedFile,
+			path: ignore, data: data, action: createGeneratedFile,
 			errorContext: "protect Docker build context in " + ignore,
 		})
 	}
@@ -292,27 +302,35 @@ func (snapshot composeIgnoreSnapshot) revalidate(root *os.Root) error {
 }
 
 func (snapshot composeIgnoreSnapshot) revalidatePublication(ctx context.Context, root *os.Root, update []byte, publishing bool) error {
-	if err := snapshot.revalidate(root); err != nil || snapshot.info == nil {
-		return err
+	if update != nil {
+		return snapshot.revalidate(root)
 	}
+	if publishing {
+		// New outputs depend on the existing rules surviving a crash.
+		return snapshot.syncRetained(ctx, root)
+	}
+	return snapshot.revalidateRetained(root)
+}
+
+func (snapshot composeIgnoreSnapshot) revalidateApplied(root *os.Root, update []byte, journal generationJournal) error {
 	if update == nil {
-		if publishing {
-			// New outputs depend on the existing rules surviving a crash.
-			return snapshot.syncRetained(ctx, root)
-		}
 		return snapshot.revalidateRetained(root)
 	}
-	// For an existing ignore, the update consists of the original bytes
-	// followed by the protective suffix. Compare that original in place.
-	original := update[:len(update)-len(composeEnvironmentRuleSuffix)]
-	same, err := filepublish.ReadObservedContentsEqual(root, snapshot.path, snapshot.info, original)
-	if err != nil {
-		return err
+	for _, entry := range journal.Entries {
+		if entry.Path != snapshot.path || entry.Stage == "" {
+			continue
+		}
+		staged, err := generationEntryAnchor(root, journal.transaction, entry.Stage, entry.stageRecordPath)
+		if err != nil {
+			return err
+		}
+		if staged.Size() != int64(len(composeEnvironmentRules)) {
+			return fmt.Errorf("%w (%s)", errComposeIgnoreChanged, snapshot.path)
+		}
+		snapshot.info = staged
+		return snapshot.revalidateRetained(root)
 	}
-	if !same {
-		return fmt.Errorf("Docker ignore contents changed during generation (%s)", snapshot.path)
-	}
-	return snapshot.revalidate(root)
+	return fmt.Errorf("Docker ignore file is missing from publication journal (%s)", snapshot.path)
 }
 
 func (snapshot composeIgnoreSnapshot) revalidateRetained(root *os.Root) error {
@@ -341,8 +359,11 @@ func (snapshot composeIgnoreSnapshot) checkRetained(root *os.Root, durable bool)
 	if err != nil {
 		return err
 	}
-	if !present || !sameComposeFileObservation(snapshot.info, opened) {
+	if !sameComposeFileObservation(snapshot.info, opened) {
 		return fmt.Errorf("%w (%s)", errComposeIgnoreChanged, snapshot.path)
+	}
+	if !present {
+		return fmt.Errorf("%w (%s): add .env and .env.local as the final rules", errComposeIgnoreChanged, snapshot.path)
 	}
 	if durable {
 		return errors.Join(syncComposeIgnore(root, snapshot.path, reader, opened), snapshot.revalidate(root))
@@ -363,40 +384,7 @@ func planComposeIgnore(root *os.Root) (composeIgnoreSnapshot, []byte, error) {
 	if snapshot.info == nil {
 		return snapshot, []byte(composeEnvironmentRules), nil
 	}
-	opened, data, err := readComposeIgnoreUpdate(root, snapshot.path, snapshot.info)
-	if err != nil {
-		return snapshot, nil, fmt.Errorf("protect Docker build context in %s: %w", snapshot.path, err)
-	}
-	snapshot.info = opened
-	return snapshot, data, nil
-}
-
-func readComposeIgnoreUpdate(root *os.Root, path string, expected os.FileInfo) (opened os.FileInfo, data []byte, err error) {
-	reader, opened, err := filepublish.OpenExistingReadOnly(root, path, expected)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { err = errors.Join(err, reader.Close()) }()
-	present, err := composeEnvironmentRulesPresent(reader, opened.Size())
-	if err != nil {
-		return nil, nil, err
-	}
-	if !present {
-		data, err = io.ReadAll(reader)
-		if err != nil {
-			return nil, nil, err
-		}
-		// A separator handles an existing final line without a newline.
-		data = append(data, composeEnvironmentRuleSuffix...)
-	}
-	current, err := root.Lstat(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !sameComposeFileObservation(opened, current) {
-		return nil, nil, fmt.Errorf("ignore file changed during generation")
-	}
-	return opened, data, nil
+	return snapshot, nil, nil
 }
 
 func composeEnvironmentRulesPresent(file *os.File, size int64) (bool, error) {

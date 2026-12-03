@@ -38,6 +38,30 @@ func TestDeployComposeKeepsReadOnlyEffectiveIgnore(t *testing.T) {
 	}
 }
 
+func TestDeployComposeKeepsAppliedIgnoreReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires unprivileged file permissions")
+	}
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	const stage = ".luxo-stage-ignore"
+	writeCoverageFile(t, "private/"+stage, composeEnvironmentRules)
+	if err := root.Link("private/"+stage, composeDockerIgnore); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Chmod(composeDockerIgnore, 0200); err != nil {
+		t.Fatal(err)
+	}
+	journal := generationJournal{
+		transaction: &generationTransaction{path: "private"},
+		Entries:     []generationEntry{{Path: composeDockerIgnore, Stage: stage}},
+	}
+	snapshot := composeIgnoreSnapshot{path: composeDockerIgnore}
+	if err := snapshot.revalidateApplied(root, []byte(composeEnvironmentRules), journal); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected the ignore rule read error: %v", err)
+	}
+}
+
 func TestDeployEmptyModulesRejectsLinkedOutputs(t *testing.T) {
 	for _, tc := range []struct{ target, path, link, errorText string }{
 		{"compose", "Dockerfile", "handwritten", "regular file"},
@@ -57,6 +81,25 @@ func TestDeployEmptyModulesRejectsLinkedOutputs(t *testing.T) {
 			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{tc.target}) })
 			if err == nil || !strings.Contains(err.Error(), tc.errorText) || output != "" {
 				t.Fatalf("linked deployment output was accepted: %v, output=%q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployComposeReportsLinkedOutputs(t *testing.T) {
+	for _, path := range []string{composeDockerfile, composeYAML} {
+		t.Run(path, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			writeCoverageFile(t, "handwritten", "# Deployment managed outside Luxo\n")
+			if err := os.Symlink("handwritten", path); err != nil {
+				t.Fatal(err)
+			}
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, runDeployCompose)
+			if err == nil || !strings.Contains(err.Error(), path) ||
+				!strings.Contains(err.Error(), "replace the symbolic link with a regular file") || output != "" {
+				t.Fatalf("linked output diagnostic: %v, output=%q", err, output)
 			}
 			assertAddProjectSnapshot(t, before)
 		})
@@ -232,6 +275,14 @@ func TestDeployComposeWritePermissionFailurePreservesProject(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	if err := os.Mkdir("write-probe", 0700); err == nil {
+		if err := os.Remove("write-probe"); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("runner can create files in the read-only project directory")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
 	before := addProjectSnapshot(t)
 	output, err := captureCLIResponse(t, runDeployCompose)
 	if !errors.Is(err, os.ErrPermission) || strings.Contains(output, "generated") {
@@ -246,6 +297,14 @@ func TestDeployComposeRejectsReadOnlyAlreadyCurrentOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(composeYAML, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := os.OpenFile(composeYAML, os.O_WRONLY, 0); err == nil {
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("runner can open the read-only Compose output for writing")
+	} else if !errors.Is(err, os.ErrPermission) {
 		t.Fatal(err)
 	}
 	before := addProjectSnapshot(t)
@@ -264,7 +323,7 @@ func TestDeployComposePreservesFileModes(t *testing.T) {
 	}{
 		{composeDockerfile, "FROM scratch\n", 0741},
 		{composeYAML, "services: {}\n", 0640},
-		{composeDockerIgnore, "local-cache/\n", 0600},
+		{composeDockerIgnore, "local-cache/\n" + composeEnvironmentRules, 0600},
 	}
 	for _, file := range originals {
 		writeCoverageFile(t, file.path, file.content)
@@ -622,7 +681,11 @@ func TestDeployHelmStagingWriteErrorKeepsExistingChart(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := addProjectSnapshot(t)
-	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDeployHelmStagingWriteErrorKeepsExistingChart$", "-test.v")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), executable, "-test.run=^TestDeployHelmStagingWriteErrorKeepsExistingChart$", "-test.v")
 	child.Env = append(os.Environ(), childEnvironment+"=1")
 	if directory := flag.Lookup("test.gocoverdir"); directory != nil && directory.Value.String() != "" {
 		child.Args = append(child.Args, "-test.gocoverdir="+directory.Value.String())

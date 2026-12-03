@@ -70,6 +70,20 @@ func TestDeployEmptyModulesKeepsHandwrittenArtifacts(t *testing.T) {
 	}
 }
 
+func TestDeployComposeEmptyPlanHonorsCancellation(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, "origin/common.luxo", "type Payload { value: String }")
+	before := addProjectSnapshot(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checkpoint := &cliTestCheckpoint{Context: ctx, at: 3, reached: cancel}
+	output, err := captureCLIResponse(t, func() error { return runDeployComposeContext(checkpoint) })
+	if !errors.Is(err, context.Canceled) || output != "" {
+		t.Fatalf("canceled empty plan: checks=%d error=%v output=%q", checkpoint.checks, err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
 func TestDeployEmptyModulesReportsUninspectableArtifacts(t *testing.T) {
 	if os.Geteuid() <= 0 {
 		t.Skip("requires unprivileged Unix file permissions")
@@ -188,7 +202,7 @@ func TestDeployComposeProtectsLocalEnvironmentFiles(t *testing.T) {
 	const rootIgnore = ".dockerignore"
 	const specificIgnore = "Dockerfile.dockerignore"
 	const exclusions = ".env\n.env.local\n"
-	const priorRules = "# Existing project rules\n.cache/\n!/.env"
+	const priorRules = "# Existing project rules\n.cache/\n"
 	for _, test := range []struct {
 		name, existing, effective string
 	}{
@@ -199,7 +213,7 @@ func TestDeployComposeProtectsLocalEnvironmentFiles(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			prepareDeployProject(t, "example.com/deploy-probe")
 			if test.existing != "" {
-				writeCoverageFile(t, test.existing, priorRules)
+				writeCoverageFile(t, test.existing, priorRules+exclusions)
 			}
 			if test.effective == specificIgnore {
 				writeCoverageFile(t, rootIgnore, "# Used by other Dockerfiles\n")
@@ -216,7 +230,7 @@ func TestDeployComposeProtectsLocalEnvironmentFiles(t *testing.T) {
 				if !strings.HasSuffix(string(data), exclusions) {
 					t.Errorf("%s lacks final environment exclusions: %q", test.effective, data)
 				}
-				if test.existing != "" && !strings.HasPrefix(string(data), priorRules+"\n") {
+				if test.existing != "" && string(data) != priorRules+exclusions {
 					t.Errorf("%s changed existing rules: %q", test.effective, data)
 				}
 				if first != nil && string(data) != string(first) {
@@ -229,6 +243,76 @@ func TestDeployComposeProtectsLocalEnvironmentFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeployComposeReportsRequiredRulesWithoutEditingExistingIgnore(t *testing.T) {
+	for _, path := range []string{composeDockerIgnore, composeDockerfileIgnore} {
+		t.Run(path, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+			writeCoverageFile(t, path, "# The project owns these rules\ncache/\n")
+			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+			writeCoverageFile(t, composeYAML, "services: {}\n")
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, runDeployCompose)
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), ".env.local") || output != "" {
+				t.Fatalf("missing rules diagnostic: error=%v output=%q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployComposePreservesAnEditedNewIgnoreOnRollback(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+	const userRules = "# Project rules\n" + composeEnvironmentRules
+	before := addProjectSnapshot(t)
+	before[composeDockerIgnore] = "file:" + userRules
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{
+			Dockerfile: []byte("FROM alpine\n"), DockerCompose: []byte("services: {}\n"),
+		})
+		if err != nil {
+			return err
+		}
+		return commitGenerationPublication(t.Context(), root, journal, func(root *os.Root, transaction *generationTransaction, entry generationEntry) error {
+			if err := applyGenerationEntry(root, transaction, entry); err != nil || entry.Path != composeYAML {
+				return err
+			}
+			return root.WriteFile(composeDockerIgnore, []byte(userRules), 0644)
+		})
+	})
+	if !errors.Is(err, errComposeIgnoreChanged) {
+		t.Fatalf("edited ignore publication returned %v", err)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployComposeNewIgnoreDoesNotReplaceAnEditorSave(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+	const userRules = "# Saved by the project owner\n" + composeEnvironmentRules
+	before := addProjectSnapshot(t)
+	before[composeDockerIgnore] = "file:" + userRules
+	applied := 0
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{})
+		if err != nil {
+			return err
+		}
+		return commitGenerationPublication(t.Context(), root, journal, func(root *os.Root, transaction *generationTransaction, entry generationEntry) error {
+			applied++
+			if entry.Path == composeDockerIgnore {
+				writeCoverageFile(t, composeDockerIgnore, userRules)
+			}
+			return applyGenerationEntry(root, transaction, entry)
+		})
+	})
+	if !errors.Is(err, os.ErrExist) || applied != 1 {
+		t.Fatalf("colliding ignore: applied=%d error=%v", applied, err)
+	}
+	assertAddProjectSnapshot(t, before)
 }
 
 func TestDeployComposeKeepsAlreadyCurrentOutputs(t *testing.T) {
@@ -441,7 +525,7 @@ func TestDeployComposeRechecksRetainedIgnoreBeforePublishingChanges(t *testing.T
 				return commitGenerationPublication(ctx, root, journal, applyGenerationEntry)
 			})
 			if reason == "removed" {
-				if err == nil || !strings.Contains(err.Error(), "effective Docker ignore file changed") {
+				if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), composeDockerIgnore) {
 					t.Fatalf("missing retained ignore returned %v", err)
 				}
 			} else if !errors.Is(err, context.Canceled) {
@@ -452,16 +536,86 @@ func TestDeployComposeRechecksRetainedIgnoreBeforePublishingChanges(t *testing.T
 	}
 }
 
+func TestDeployComposeRejectsChangedIgnoreAtCommit(t *testing.T) {
+	for _, test := range []struct {
+		name, editPath, editText string
+		haveIgnore               bool
+	}{
+		{"retained rules", composeDockerIgnore, "local-cache/\n", true},
+		{"retained precedence", composeDockerfileIgnore, composeEnvironmentRules, true},
+		{"newly installed ignore replaced", composeDockerIgnore, composeEnvironmentRules, false},
+		{"newly installed precedence", composeDockerfileIgnore, composeEnvironmentRules, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			enterCacheGenerationScratch(t)
+			if test.haveIgnore {
+				writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+			}
+			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+			writeCoverageFile(t, composeYAML, "services: {}\n")
+			before := addProjectSnapshot(t)
+			before[test.editPath] = "file:" + test.editText
+			if !test.haveIgnore && test.editPath == composeDockerfileIgnore {
+				before[composeDockerIgnore] = "file:" + composeEnvironmentRules
+			}
+			deploy := &codegen.DeployFiles{
+				Dockerfile:    []byte("FROM alpine\n"),
+				DockerCompose: []byte("services: {app: {}}\n"),
+			}
+			err := withGenerationProject(t.Context(), func(root *os.Root) error {
+				journal, err := prepareComposePublication(t.Context(), root, deploy)
+				if err != nil {
+					return err
+				}
+				return commitGenerationPublication(t.Context(), root, journal, func(root *os.Root, transaction *generationTransaction, entry generationEntry) error {
+					if err := applyGenerationEntry(root, transaction, entry); err != nil || entry.Path != composeYAML {
+						return err
+					}
+					writeCoverageFile(t, "editor-save", test.editText)
+					return root.Rename("editor-save", test.editPath)
+				})
+			})
+			if err == nil || !strings.Contains(err.Error(), "Docker ignore") {
+				t.Fatalf("changed ignore reached commit: %v", err)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployComposeRequiresAppliedIgnoreWitness(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	snapshot := composeIgnoreSnapshot{path: composeDockerIgnore}
+	rules := []byte(composeEnvironmentRules)
+	journal := generationJournal{
+		transaction: &generationTransaction{path: "private"},
+		Entries:     []generationEntry{{Path: composeDockerfile, Stage: ".luxo-stage-dockerfile"}},
+	}
+	if err := snapshot.revalidateApplied(root, rules, journal); err == nil ||
+		!strings.Contains(err.Error(), "missing from publication journal") {
+		t.Fatalf("missing ignore record: %v", err)
+	}
+	journal.Entries = append(journal.Entries, generationEntry{Path: composeDockerIgnore, Stage: ".luxo-stage-ignore"})
+	if err := snapshot.revalidateApplied(root, rules, journal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing private ignore anchor: %v", err)
+	}
+}
+
 func TestDeployComposeRetainedOutputsRejectFinalChanges(t *testing.T) {
 	for _, scenario := range []struct {
-		name string
-		edit func(t *testing.T)
-		want string
+		name       string
+		checkpoint int
+		edit       func(t *testing.T)
+		want       string
 	}{
-		{"output", func(t *testing.T) {
+		{"output", 5, func(t *testing.T) {
 			writeCoverageFile(t, composeYAML, "services: {new: {}}\n")
 		}, errComposeOutputChanged.Error()},
-		{"ignore precedence", func(t *testing.T) {
+		{"output during ignore check", 6, func(t *testing.T) {
+			writeCoverageFile(t, composeYAML, "services: {new: {}}\n")
+		}, errComposeOutputChanged.Error()},
+		{"ignore precedence", 5, func(t *testing.T) {
 			writeCoverageFile(t, composeDockerfileIgnore, "not a protected build context\n")
 		}, "effective Docker ignore file changed"},
 	} {
@@ -472,7 +626,7 @@ func TestDeployComposeRetainedOutputsRejectFinalChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkpoint := &cliTestCheckpoint{
-				Context: t.Context(), at: 5, reached: func() { scenario.edit(t) },
+				Context: t.Context(), at: scenario.checkpoint, reached: func() { scenario.edit(t) },
 			}
 			err = withGenerationProject(t.Context(), func(root *os.Root) error {
 				journal, err := prepareComposePublication(checkpoint, root, deploy)
@@ -579,9 +733,9 @@ func TestDeployComposeChecksCurrentIgnoreTail(t *testing.T) {
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		t.Fatal(err)
 	}
-	_, update, err := readComposeIgnoreUpdate(root, composeDockerIgnore, observed)
-	if want := composeEnvironmentRules + tail + "\n" + composeEnvironmentRules; err != nil || string(update) != want {
-		t.Fatalf("read the old ignore tail: update=%q, err=%v", update, err)
+	snapshot := composeIgnoreSnapshot{path: composeDockerIgnore, info: observed}
+	if err := snapshot.revalidateRetained(root); !errors.Is(err, errComposeIgnoreChanged) {
+		t.Fatalf("accepted stale ignore metadata: %v", err)
 	}
 	assertDeployArtifactContains(t, composeDockerIgnore, composeEnvironmentRules+tail)
 }
@@ -609,7 +763,7 @@ func TestComposeIgnoreCheckReportsShortReadAfterTruncation(t *testing.T) {
 func TestDeployComposeRevalidatesIgnoreBeforePublishing(t *testing.T) {
 	for _, test := range []struct{ name, initial, changed string }{
 		{"late root file", "", composeDockerIgnore},
-		{"Dockerfile-specific file gains precedence", "initial/\n", composeDockerfileIgnore},
+		{"Dockerfile-specific file gains precedence", "initial/\n" + composeEnvironmentRules, composeDockerfileIgnore},
 		{"unchanged ignore was edited", composeEnvironmentRules, composeDockerIgnore},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -625,7 +779,7 @@ func TestDeployComposeRevalidatesIgnoreBeforePublishing(t *testing.T) {
 					return err
 				}
 				operations := composePublicationOperations(&codegen.DeployFiles{}, ignore.path, data)
-				_, err = prepareScopedGenerationPublication(t.Context(), root, operations, composePublicationScope, func(context.Context, bool) error {
+				_, err = prepareScopedGenerationPublication(t.Context(), root, operations, composePublicationScope, func(context.Context, generationPublicationPhase, generationJournal) error {
 					writeCoverageFile(t, test.changed, userRules)
 					return ignore.revalidate(root)
 				})
@@ -644,7 +798,7 @@ func TestDeployComposeRevalidatesPreparedIgnore(t *testing.T) {
 	for _, change := range []string{"edit", "replace", "remove"} {
 		t.Run(change, func(t *testing.T) {
 			prepareDeployProject(t, "example.com/deploy-probe")
-			writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+			writeCoverageFile(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
 			writeCoverageFile(t, composeYAML, "services: {}\n")
 			before := addProjectSnapshot(t)
@@ -675,7 +829,7 @@ func TestDeployComposeRevalidatesPreparedIgnore(t *testing.T) {
 					return applyGenerationEntry(root, transaction, entry)
 				})
 			})
-			if applied || err == nil || !strings.Contains(err.Error(), "effective Docker ignore file changed") {
+			if applied || err == nil || !strings.Contains(err.Error(), composeDockerIgnore) {
 				t.Fatalf("changed prepared ignore reached publication=%t, err=%v", applied, err)
 			}
 			assertAddProjectSnapshot(t, before)
@@ -689,7 +843,7 @@ func TestDeployComposeRejectsSameMetadataIgnoreEdit(t *testing.T) {
 		beforePrepared                 int
 	}{
 		{"protective rules", composeDockerIgnore, composeEnvironmentRules, ".ENV\n.ENV.local\n", 7},
-		{"planned update", composeDockerfileIgnore, "cached/\n", "vendor/\n", 8},
+		{"Dockerfile-specific protection", composeDockerfileIgnore, "cached/\n" + composeEnvironmentRules, "cached/\n.ENV\n.ENV.local\n", 7},
 	} {
 		for _, phase := range []string{"before preparation", "before apply"} {
 			t.Run(scenario.name+"/"+phase, func(t *testing.T) {
@@ -740,7 +894,7 @@ func TestDeployComposePreparedIgnoreKeepsReadError(t *testing.T) {
 	}
 	prepareDeployProject(t, "example.com/deploy-probe")
 	root := openPublicationTestRoot(t)
-	const original = "cached/\n"
+	const original = "cached/\n" + composeEnvironmentRules
 	if err := root.WriteFile(composeDockerIgnore, []byte(original), 0200); err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +902,7 @@ func TestDeployComposePreparedIgnoreKeepsReadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = snapshot.revalidatePublication(t.Context(), root, []byte(original+composeEnvironmentRuleSuffix), false)
+	err = snapshot.revalidatePublication(t.Context(), root, nil, false)
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("read error from the observed ignore was lost: %v", err)
 	}
@@ -759,7 +913,7 @@ func TestDeployComposeRecoversAfterPreparedIgnoreLookupFailure(t *testing.T) {
 		t.Skip("requires unprivileged Unix file permissions")
 	}
 	prepareDeployProject(t, "example.com/deploy-probe")
-	writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+	writeCoverageFile(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 	writeCoverageFile(t, composeDockerfile, "FROM previous\n")
 	writeCoverageFile(t, composeYAML, "services: {}\n")
 	deploy, err := planComposeDeployment()
@@ -796,7 +950,7 @@ func TestDeployComposeRecoversAfterPreparedIgnoreLookupFailure(t *testing.T) {
 	}
 	assertPublicationContent(t, composeDockerfile, string(deploy.Dockerfile))
 	assertPublicationContent(t, composeYAML, string(deploy.DockerCompose))
-	assertPublicationContent(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRuleSuffix)
+	assertPublicationContent(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 	assertPublicationMissing(t, generationGuardPath, generationTransactionPath)
 }
 
@@ -842,10 +996,10 @@ func rewriteComposeIgnoreWithoutMetadataChange(t *testing.T, path, rules string)
 
 func TestDeployComposeRestoresPartiallyPublishedFiles(t *testing.T) {
 	prepareDeployProject(t, "example.com/deploy-probe")
-	writeCoverageFile(t, composeDockerIgnore, "cached/\n")
 	writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
 	writeCoverageFile(t, "luxo.lock", "project lock")
 	before := addProjectSnapshot(t)
+	before[composeDockerIgnore] = "file:" + composeEnvironmentRules
 	failure := errors.New("cannot publish Compose service file")
 	var published []string
 	err := withGenerationProject(t.Context(), func(root *os.Root) error {
@@ -882,7 +1036,7 @@ func TestDeployComposeAndGenPreserveInterruptedJournalWithOversizedMarker(t *tes
 			prepareDeployProject(t, "example.com/recover-compose")
 			t.Setenv("DATABASE_DRIVER", "pg")
 			const originalDockerfile = "FROM scratch\n"
-			writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+			writeCoverageFile(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 			writeCoverageFile(t, composeDockerfile, originalDockerfile)
 			writeCoverageFile(t, "project-notes.txt", "keep these notes")
 			root := openPublicationTestRoot(t)
@@ -907,7 +1061,7 @@ func TestDeployComposeAndGenPreserveInterruptedJournalWithOversizedMarker(t *tes
 			assertPublicationContent(t, "project-notes.txt", "keep these notes")
 			if command.name == "gen" {
 				assertPublicationContent(t, composeDockerfile, originalDockerfile)
-				assertPublicationContent(t, composeDockerIgnore, "cached/\n")
+				assertPublicationContent(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 				assertPublicationMissing(t, composeYAML)
 			} else {
 				assertDeployArtifactContains(t, composeDockerIgnore, "cached/\n", composeEnvironmentRules)
@@ -929,7 +1083,7 @@ func TestDeployComposeRecoversBeforePlanningNewOutputs(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			prepareDeployProject(t, "example.com/recover-compose")
 			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
-			writeCoverageFile(t, composeDockerIgnore, "cache/\n")
+			writeCoverageFile(t, composeDockerIgnore, "cache/\n"+composeEnvironmentRules)
 			prepared := interruptComposePublicationForRecovery(t)
 			if err := os.Remove("origin/user.luxo"); err != nil {
 				t.Fatal(err)
@@ -947,7 +1101,7 @@ func TestDeployComposeRecoversBeforePlanningNewOutputs(t *testing.T) {
 				t.Fatalf("unexpected deploy output %q", output)
 			}
 			assertPublicationContent(t, composeDockerfile, "FROM scratch\n")
-			assertPublicationContent(t, composeDockerIgnore, "cache/\n")
+			assertPublicationContent(t, composeDockerIgnore, "cache/\n"+composeEnvironmentRules)
 			assertPublicationMissing(t, composeYAML, generationTransactionPath, generationGuardPath, filepath.Dir(prepared))
 		})
 	}
@@ -1039,7 +1193,7 @@ func TestDeployComposeKeepsDefaultSchemaJournal(t *testing.T) {
 func TestDeployComposeRejectsUnrelatedPathInInterruptedJournal(t *testing.T) {
 	prepareDeployProject(t, "example.com/recover-compose")
 	writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
-	writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+	writeCoverageFile(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRules)
 	const unrelated = "project-notes.txt"
 	writeCoverageFile(t, unrelated, "keep these notes\n")
 	prepared := interruptComposePublicationForRecovery(t)

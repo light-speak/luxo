@@ -23,8 +23,15 @@ const (
 	generationMaxMarkerSize  = len(generationMarkerPrefix) + len(generationPrivatePrefix) + generationMaxTokenLength + 1
 )
 
-// Publication checks run after staging and immediately before applying outputs.
-type generationPublicationCheck func(ctx context.Context, publishing bool) error
+type generationPublicationPhase uint8
+
+const (
+	generationBeforePrepare generationPublicationPhase = iota
+	generationBeforeApply
+	generationBeforeCommit
+)
+
+type generationPublicationCheck func(context.Context, generationPublicationPhase, generationJournal) error
 
 type generationTransaction struct {
 	path       string

@@ -29,7 +29,7 @@ func TestGenerationJournalEncodingMatchesJSONMarshal(t *testing.T) {
 		{"empty entries", makeJournal([]generationEntry{}...)},
 		{"single entry", makeJournal(dockerfile)},
 		{"two entries", makeJournal(dockerfile, compose)},
-		{"three entries", makeJournal(generationEntry{Path: composeDockerIgnore, Destination: composeDockerIgnore, Stage: ".luxo-stage-ignore"}, dockerfile, compose)},
+		{"three entries", makeJournal(generationEntry{Path: composeDockerIgnore, Destination: composeDockerIgnore, Action: createGeneratedFile, Stage: ".luxo-stage-ignore"}, dockerfile, compose)},
 		{"specific ignore", makeJournal(generationEntry{Path: composeDockerfileIgnore, Destination: composeDockerfileIgnore, Stage: ".luxo-stage-specific-ignore"}, dockerfile, compose)},
 		{"more entries", makeJournal(dockerfile, compose, dockerfile, compose)},
 		{"empty directories", generationJournal{Format: generationFormat, Scope: composePublicationScope, Entries: []generationEntry{dockerfile, compose}, Directories: []generationDirectory{}}},
@@ -309,6 +309,18 @@ func TestGenerationComposeJournalAllocatesOnlyResult(t *testing.T) {
 	if len(result) == 0 {
 		t.Fatal("journal was not encoded")
 	}
+	journal.Entries = append([]generationEntry{{Path: composeDockerIgnore, Destination: composeDockerIgnore,
+		Action: createGeneratedFile, Stage: ".luxo-stage-CCCCCCCCCCCCCCCCCCCCCCCCCC"}}, journal.Entries...)
+	if allocs := testing.AllocsPerRun(50, func() {
+		var err error
+		result, err = marshalGenerationJournal(journal, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}); allocs > 1 {
+		t.Errorf("Compose bootstrap journal used %g allocations, want at most one", allocs)
+	}
+	checkGenerationJournalEncoding(t, journal)
 }
 
 func TestDeployComposePersistsExactGenerationJournal(t *testing.T) {
