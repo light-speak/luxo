@@ -31,7 +31,7 @@
   "event": {
     "repository": "light-speak/luxo",
     "ref": "refs/heads/diagnostics/gen-compose-path-claims-c2d0d75",
-    "parent": "66867cbf11c33c3efca50c35d4241680d5324b63",
+    "parent": "a4e0c33416edbb925baad67770ed3f18464cec04",
     "event": "push"
   },
   "sourceArms": {
@@ -628,6 +628,49 @@
       "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
       "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
       "composeMode": "0"
+    },
+    "reviewComposeDurabilityMain": {
+      "commit": "2ae9dedc5fa2f2ba9534bc16bdad4f4937c15525",
+      "tree": "d8e3ea09cf3ffd79b37801fe4c8050bbea8a62a4",
+      "parents": [
+        "32eefdb0050a1bba9d19e88886b36c7d1e631842",
+        "a66264a031d44d6b2a938fc0a312556e59d4a243"
+      ],
+      "compareBase": "2ae9dedc5fa2f2ba9534bc16bdad4f4937c15525",
+      "paths": [],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "composeMode": "0"
+    },
+    "reviewComposeDurability": {
+      "commit": "a5c792a87ea886a18c532be3e1fb977c1d86abda",
+      "tree": "4cd24482a54801b01bee9b61c8639078e090d001",
+      "parents": [
+        "998adc7c4b3f955487d05dffdff9a6ba27716a0e",
+        "2ae9dedc5fa2f2ba9534bc16bdad4f4937c15525"
+      ],
+      "compareBase": "2ae9dedc5fa2f2ba9534bc16bdad4f4937c15525",
+      "paths": [
+        "cmd/luxo/deploy.go",
+        "cmd/luxo/deploy_retained_fault_linux_test.go",
+        "cmd/luxo/deploy_sync_other.go",
+        "cmd/luxo/deploy_sync_windows.go",
+        "cmd/luxo/deploy_test.go",
+        "cmd/luxo/deploy_unix_test.go",
+        "cmd/luxo/gen_journal_encoding.go",
+        "cmd/luxo/gen_journal_encoding_test.go",
+        "cmd/luxo/gen_persistence_unix_test.go",
+        "cmd/luxo/gen_preparation_boundary_unix_test.go",
+        "cmd/luxo/gen_publish.go",
+        "cmd/luxo/gen_publish_test.go",
+        "cmd/luxo/gen_record_observation_linux_test.go",
+        "cmd/luxo/gen_retained_fault_linux_test.go",
+        "cmd/luxo/gen_retained_test.go",
+        "cmd/luxo/gen_transaction.go"
+      ],
+      "goModBlob": "1eb772f9b31adcf766375b67f037c54e78baf38e",
+      "goSumBlob": "273f01e855e0efeba803684087281f6f097176ff",
+      "composeMode": "1"
     }
   },
   "comparisonScopes": {
@@ -899,6 +942,36 @@
         "changed"
       ],
       "equivalentAllLeaves": false,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "gen"
+    },
+    "published-compose-durability": {
+      "baseRole": "Main",
+      "baseArm": "reviewComposeDurabilityMain",
+      "candidateArm": "reviewComposeDurability",
+      "baseTree": "d8e3ea09cf3ffd79b37801fe4c8050bbea8a62a4",
+      "suites": [
+        "compose",
+        "changed"
+      ],
+      "equivalentAllLeaves": false,
+      "fixtureSuffixWidth": 10,
+      "equalSourcePathWidth": true,
+      "publishedHeads": true,
+      "changedKind": "compose"
+    },
+    "published-compose-durability-gen": {
+      "baseRole": "Main",
+      "baseArm": "reviewComposeDurabilityMain",
+      "candidateArm": "reviewComposeDurability",
+      "baseTree": "d8e3ea09cf3ffd79b37801fe4c8050bbea8a62a4",
+      "suites": [
+        "gen",
+        "changed"
+      ],
+      "equivalentAllLeaves": true,
       "fixtureSuffixWidth": 10,
       "equalSourcePathWidth": true,
       "publishedHeads": true,

@@ -17,13 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - comparison: published-gen-state-changes
-            suite: gen
-          - comparison: published-gen-state-changes
+          - comparison: published-compose-durability
+            suite: compose
+          - comparison: published-compose-durability
             suite: changed
-          - comparison: published-main-gen-state-changes
+          - comparison: published-compose-durability-gen
             suite: gen
-          - comparison: published-main-gen-state-changes
+          - comparison: published-compose-durability-gen
             suite: changed
     env:
       GOTOOLCHAIN: local
