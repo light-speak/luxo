@@ -1,0 +1,109 @@
+name: Compare the Gen and Compose path index on native Linux
+
+on:
+  push:
+    branches: [diagnostics/gen-compose-path-claims-c2d0d75]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-path-claims-c2d0d75'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      base: ${{ steps.identity.outputs.base }}
+      candidate: ${{ steps.identity.outputs.candidate }}
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: off
+      CGO_ENABLED: '0'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Check source arms and aliases
+        run: python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/path_claims_functional.py
+      - name: Bind test binaries to this run
+        id: identity
+        run: |
+          python3 -I -B - <<'PYEND'
+          import json, os, re
+          from pathlib import Path
+          r = json.loads(Path('.tmp/path-claims-native/result.json').read_text())
+          assert r['nativeFunctionalPassed'] and r['scratchRemoved']
+          assert r['run'] == os.environ['GITHUB_RUN_ID'] and r['attempt'] == os.environ['GITHUB_RUN_ATTEMPT']
+          assert r['revision'] == os.environ['GITHUB_SHA']
+          base, candidate = (r['binaries'][key]['sha256'] for key in ('Main', 'Gen'))
+          assert base != candidate and all(re.fullmatch(r'[a-f0-9]{64}', h) for h in (base, candidate))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'base={base}\ncandidate={candidate}\n')
+          PYEND
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: path-claims-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/path-claims-native/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  incremental-cost:
+    if: github.repository == 'light-speak/luxo' && github.ref == 'refs/heads/diagnostics/gen-compose-path-claims-c2d0d75'
+    needs: native
+    name: Path index / ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [gen, compose]
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: off
+      CGO_ENABLED: '0'
+      GOAMD64: v1
+      GOMAXPROCS: '1'
+      ATOMIC_TIMING_PROFILE: full
+      ATOMIC_TIMING_SUITE: ${{ matrix.suite }}
+      ATOMIC_TIMING_COMPARISON: path-claims
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Compare candidates with the existing strict AB/BA protocol
+        run: python3 -I -B scripts/diagnose-atomic-gen-incremental-linux-cost/run.py
+      - name: Authenticate test binaries from this run
+        if: always()
+        env:
+          BASE_BINARY: ${{ needs.native.outputs.base }}
+          CANDIDATE_BINARY: ${{ needs.native.outputs.candidate }}
+        run: |
+          python3 -I -B - <<'PYEND'
+          import json, os, re
+          from pathlib import Path
+          out = Path('.tmp/atomic-save-linux-cost-evidence')
+          base, candidate = os.environ['BASE_BINARY'], os.environ['CANDIDATE_BINARY']
+          assert base != candidate and all(re.fullmatch(r'[a-f0-9]{64}', h) for h in (base, candidate))
+          assert json.loads((out / 'binary-sha256.json').read_text()) == {'Main': base, 'Gen': candidate}
+          (out / 'native-binary-binding.json').write_text(json.dumps({'Main': base, 'Gen': candidate}))
+          PYEND
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: path-claims-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/atomic-save-linux-cost-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
