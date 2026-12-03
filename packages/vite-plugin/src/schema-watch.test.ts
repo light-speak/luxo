@@ -44,14 +44,22 @@ if (import.meta.hot) import.meta.hot.accept()
 export const clientType = LuxoClient
 `)
   const plugin = luxo({ schema: '../schema.json', outDir: 'luxo', ...options })
+  let watcherReady = false
   const config: InlineConfig = {
     root, configFile: false, logLevel: 'silent', cacheDir: join(directory, 'vite-cache'),
-    plugins: [plugin],
+    plugins: [{
+      name: 'observe-schema-watcher-ready',
+      enforce: 'pre',
+      configureServer(server) {
+        server.watcher.once('ready', () => { watcherReady = true })
+      },
+    }, plugin],
     optimizeDeps: { noDiscovery: true, include: [] },
   }
   const clientFile = join(root, 'luxo/client.ts')
   return {
     config, plugin, root, schema, save, clientFile, writeSchema,
+    get watcherReady() { return watcherReady },
     client: () => readFileSync(clientFile, 'utf8'),
     clean: () => rmSync(directory, { recursive: true, force: true }),
   }
@@ -66,8 +74,13 @@ const devOptions: InlineConfig['server'] = {
   middlewareMode: true, ws: false, watch: watchOptions,
 }
 
-async function waitForSchemaWatch(server: ViteDevServer, schema: string) {
-  await vi.waitFor(() => expect(server.watcher.getWatched()[dirname(schema)]).toContain(basename(schema)), polling)
+async function waitForSchemaWatch(server: ViteDevServer, fixture: ReturnType<typeof project>) {
+  const { schema } = fixture
+  await vi.waitFor(() => {
+    // Chokidar debounces writes with awaitWriteFinish only after the initial scan.
+    expect(fixture.watcherReady).toBe(true)
+    expect(server.watcher.getWatched()[dirname(schema)]).toContain(basename(schema))
+  }, polling)
   // A registered path can precede its first stat sample. Wait for a real no-op edit event.
   const bytes = readFileSync(schema)
   let observed = false
@@ -97,7 +110,7 @@ it('reloads an external schema and retransforms a previously unknown SDK call on
     expect((await client())?.code).not.toContain('  me(')
     const plain = await server.transformRequest('/plain.ts')
     expect(fixture.client()).not.toContain('  me<')
-    await waitForSchemaWatch(server, fixture.schema)
+    await waitForSchemaWatch(server, fixture)
     fixture.save(updatedSchema)
     await vi.waitFor(() => expect(fixture.client()).toContain('  me<'), polling)
     expect((await app())?.code).toContain('$select')
@@ -129,6 +142,7 @@ it('reloads an external schema and retransforms a previously unknown SDK call on
     const reloads = payloads.filter(payload =>
       payload !== null && typeof payload === 'object' && 'type' in payload && payload.type === 'full-reload')
     expect(reloads).toEqual([{ type: 'full-reload', path: '*' }])
+    await waitForSchemaWatch(server, fixture)
     fixture.save(updatedSchema)
     await vi.waitFor(() => expect(fixture.client()).toContain('  me<'), polling)
     expect((await app())?.code).toContain('$select')
@@ -149,7 +163,7 @@ it.each(['endpoint', 'fallback'] as const)('keeps %s source priority when the lo
     expect(before.includes('  me<')).toBe(source === 'endpoint')
     const events = vi.fn()
     server.watcher.on('change', events)
-    await waitForSchemaWatch(server, fixture.schema)
+    await waitForSchemaWatch(server, fixture)
     fixture.save({ ...updatedSchema, apis: { who: { ...updatedSchema.apis.me!, name: 'who' } } })
     await vi.waitFor(() => expect(events.mock.calls.some(([file]) => file === fixture.schema)).toBe(true), polling)
     if (source === 'fallback') {
@@ -174,7 +188,7 @@ it('keeps earlier outputs when a later destination is blocked and recovers on th
     const lastOutput = join(fixture.root, 'luxo/queries.ts')
     rmSync(lastOutput)
     mkdirSync(lastOutput)
-    await waitForSchemaWatch(server, fixture.schema)
+    await waitForSchemaWatch(server, fixture)
     fixture.save(updatedSchema)
     await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining('queries.ts')), polling)
     expect(statSync(lastOutput).isDirectory()).toBe(true)
