@@ -12,8 +12,14 @@ func (a *Analyzer) checkIsolatedLoopBlock(block *ast.Block, scope *Scope) {
 func (a *Analyzer) checkAsyncExpr(expr *ast.AsyncExpr, scope *Scope) *ResolvedType {
 	result := a.voidResultType()
 	previous := a.expectedReturn
+	proofBoundary := a.sealedProofBoundary
+	writes := a.sealedWriteVersion
+	child := scope.Child()
 	a.expectedReturn = result
-	a.checkIsolatedLoopBlock(expr.Body, scope.Child())
+	a.sealedProofBoundary = child
+	a.checkIsolatedLoopBlock(expr.Body, child)
+	a.sealedProofBoundary = proofBoundary
+	a.sealedWriteVersion = writes
 	a.expectedReturn = previous
 	return result
 }
@@ -28,24 +34,41 @@ func (a *Analyzer) voidResultType() *ResolvedType {
 // A branch block has its own return boundary. Its result is the first
 // unconditional return or the final expression, never an implicit zero value.
 func (a *Analyzer) checkWhenBranch(expr ast.Expr, scope *Scope, required bool) *ResolvedType {
-	block, ok := expr.(*ast.LambdaExpr)
-	if !ok {
-		result := a.checkExpr(expr, scope)
-		if required && isVoidResult(result) {
-			a.addError(expr.GetPos(), "when branch must produce a value / when 值分支必须产生结果")
+	return a.checkWhenBranchInScope(expr, scope, required, false)
+}
+
+func (a *Analyzer) checkWhenBranchInScope(expr ast.Expr, scope *Scope, required, ownsScope bool) *ResolvedType {
+	if block, ok := expr.(*ast.LambdaExpr); ok {
+		if !ownsScope {
+			scope = scope.Child()
 		}
-		return result
+		return a.checkWhenBlock(block, scope, required)
 	}
-	return a.checkWhenBlock(block, scope.Child(), required)
+	if a.tracksSealedProofs() && !sealedProofReadsOnly(expr) && scope.hasSealedProof() {
+		if !ownsScope {
+			scope = scope.Child()
+		}
+		previous := a.sealedProofBoundary
+		a.sealedProofBoundary = scope
+		defer func() { a.sealedProofBoundary = previous }()
+	}
+	result := a.checkExpr(expr, scope)
+	if required && isVoidResult(result) {
+		a.addError(expr.GetPos(), "when branch must produce a value / when 值分支必须产生结果")
+	}
+	return result
 }
 
 func (a *Analyzer) checkWhenBlock(block *ast.LambdaExpr, child *Scope, required bool) *ResolvedType {
 	previousReturn, previousDepth := a.expectedReturn, a.loopDepth
+	proofBoundary := a.sealedProofBoundary
+	a.sealedProofBoundary = child
 	a.expectedReturn = nil
 	if required {
 		a.loopDepth = 0
 	}
 	a.checkResultBlock(block.Body, child, required)
+	a.sealedProofBoundary = proofBoundary
 	a.expectedReturn, a.loopDepth = previousReturn, previousDepth
 	var result *ResolvedType
 	var value ast.Expr

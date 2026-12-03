@@ -299,7 +299,13 @@ func (c *compiler) compileSafeAccessValue(member *ast.MemberExpr, call *ast.Call
 	if receiver.Nullable {
 		sub.writeConditionalValue(name+" == nil", "nil")
 	}
-	sub.vars[name] = valType{name: receiver.Name, isList: receiver.IsList, nullable: receiver.Nullable, isModel: c.models[receiver.Name] != nil}
+	valueType := valType{name: receiver.Name, isList: receiver.IsList, nullable: receiver.Nullable, isModel: c.models[receiver.Name] != nil}
+	if member.DeclaredField {
+		if ident, ok := member.Object.(*ast.Ident); ok {
+			valueType.sealedTag = c.vars[ident.Name].sealedTag
+		}
+	}
+	sub.vars[name] = valueType
 	access := *member
 	access.SafeCall = false
 	access.NullableTag = member.ValueNullable

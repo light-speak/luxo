@@ -30,16 +30,25 @@ func (a *Analyzer) injectSealedVariantFields(scope *Scope, sealedType *ResolvedT
 				narrowed.Fields[f.Name] = f
 			}
 			child := scope.Child()
-			symbol := Symbol{Name: ident.Name, Kind: SymVariable, Type: &narrowed}
-			if original := scope.Lookup(ident.Name); original != nil {
-				symbol = *original
-			}
-			child.Define(&symbol)
+			// The branch proves the variant of the existing binding. Assignment
+			// must still reach the scope that owns that binding.
 			child.Narrow(ident.Name, &narrowed)
 			return child
 		}
 	}
 	return scope
+}
+
+func hasSealedPayloadView(typ *ResolvedType) bool {
+	return typ != nil && typ.Kind == TypeSealed && len(typ.Fields) != 0
+}
+
+// Ordinary values keep their nominal type even when their binding proves a payload.
+func (a *Analyzer) nominalValueType(view *ResolvedType) *ResolvedType {
+	if hasSealedPayloadView(view) {
+		return a.types[view.Name]
+	}
+	return view
 }
 
 // ========== @withAuth Method Injection ==========

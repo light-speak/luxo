@@ -19,7 +19,7 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 	case *ast.Literal:
 		resolved = a.checkLiteralExpr(e)
 	case *ast.Ident:
-		resolved = a.checkIdentExpr(e, scope)
+		resolved = a.nominalValueType(a.checkIdentExpr(e, scope))
 	case *ast.MemberExpr:
 		e.EnumConstant = false
 		e.DeclaredField = false
@@ -56,7 +56,23 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 		resolved = a.checkCompositeExpr(expr, scope)
 	}
 
-	// Write type tag into AST node for codegen to read
+	a.recordCheckedExpression(expr, resolved)
+	return resolved
+}
+
+// Only a lexical identifier can carry a payload view into a member or alias.
+func (a *Analyzer) checkExprBinding(expr ast.Expr, scope *Scope) (resolved, binding *ResolvedType) {
+	if ident, ok := expr.(*ast.Ident); ok {
+		binding = a.checkIdentExpr(ident, scope)
+		resolved = a.nominalValueType(binding)
+		a.recordCheckedExpression(ident, resolved)
+		return resolved, binding
+	}
+	return a.checkExpr(expr, scope), nil
+}
+
+// Write the nominal type tag used by codegen, then check its value constraints.
+func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType) {
 	if resolved != nil {
 		a.setExprResolvedType(expr, resolved)
 		if !resolved.Nullable && !resolved.IsList {
@@ -69,7 +85,6 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
 		}
 	}
-	return resolved
 }
 
 // checkCompositeExpr handles composite expression types (list, object, range, transaction, template).
@@ -547,7 +562,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	if a.checkBuiltinNamespaceMember(e, scope) {
 		return nil
 	}
-	objType := a.checkExpr(e.Object, scope)
+	objType, binding := a.checkExprBinding(e.Object, scope)
 	if objType == nil {
 		return nil
 	}
@@ -594,7 +609,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	if a.rejectInstanceQueryReceiver(e, objType, scope) {
 		return nil
 	}
-	if result, ok := a.resolveMemberMethod(e, objType, scope); ok {
+	if result, ok := a.resolveMemberMethod(e, objType, binding, scope); ok {
 		return result
 	}
 
@@ -645,9 +660,12 @@ func (a *Analyzer) warnStringContains(e *ast.MemberExpr, objType *ResolvedType) 
 	}
 }
 
-// resolveMemberMethod attempts to resolve the member access as a built-in method call.
+// resolveMemberMethod checks lexically proven sealed fields and built-in members.
 // Returns (result, true) if resolved, (nil, false) if it should fall through to field access.
-func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType *ResolvedType, scope *Scope) (*ResolvedType, bool) {
+func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *ResolvedType, scope *Scope) (*ResolvedType, bool) {
+	if hasSealedPayloadView(binding) && binding.Fields[e.Field] != nil {
+		return a.resolveFieldAccess(e, binding), true
+	}
 	// Debug chains preserve the receiver, including lists.
 	if isDebugMethod(e.Field) {
 		if !objType.IsList && objType.LookupField(e.Field) != nil {
@@ -1856,13 +1874,12 @@ func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedTyp
 	if e.Op == "is" {
 		return a.checkTypeTestExpr(e, left, scope)
 	}
-	rightScope := scope
+	var right *ResolvedType
 	if e.Op == "&&" || e.Op == "||" {
-		if narrowed := narrowCondition(e.Left, e.Op == "&&", scope, nil); narrowed != nil {
-			rightScope = narrowed
-		}
+		right = a.checkLogicalRightOperand(e, scope)
+	} else {
+		right = a.checkExpr(e.Right, scope)
 	}
-	right := a.checkExpr(e.Right, rightScope)
 	if e.Op == "<-" {
 		return a.checkChannelSend(left, right, e.Pos)
 	}
@@ -1871,6 +1888,36 @@ func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedTyp
 		return a.types["Boolean"]
 	}
 	return a.checkBinaryOp(e.Op, left, right, e.Pos)
+}
+
+func (a *Analyzer) checkLogicalRightOperand(expr *ast.BinaryExpr, scope *Scope) *ResolvedType {
+	if narrowed := narrowCondition(expr.Left, expr.Op == "&&", scope, nil); narrowed != nil {
+		scope = narrowed
+	}
+	if !a.tracksSealedProofs() {
+		return a.checkExpr(expr.Right, scope)
+	}
+	evaluated, known := logicalRightEvaluated(expr)
+	if !known || evaluated || sealedProofReadsOnly(expr.Right) {
+		return a.checkExpr(expr.Right, scope)
+	}
+	// Keep syntax and type diagnostics on the skipped path without merging its writes.
+	previous, writes := a.sealedProofBoundary, a.sealedWriteVersion
+	right := a.checkSkippedLogicalOperand(expr.Right, scope)
+	a.sealedProofBoundary, a.sealedWriteVersion = previous, writes
+	return right
+}
+
+func (a *Analyzer) checkSkippedLogicalOperand(expr ast.Expr, scope *Scope) *ResolvedType {
+	// A root when already isolates effects between its branches and merges only at the end.
+	if branch, ok := expr.(*ast.WhenExpr); ok && scope.hasSealedProof() {
+		result := a.checkWhenFlow(branch, scope, true, false)
+		a.recordCheckedExpression(branch, result)
+		return result
+	}
+	child := scope.Child()
+	a.sealedProofBoundary = child
+	return a.checkExpr(expr, child)
 }
 
 func (a *Analyzer) checkUnaryExpr(e *ast.UnaryExpr, scope *Scope) *ResolvedType {
@@ -1971,6 +2018,40 @@ func (a *Analyzer) checkWhenExpr(e *ast.WhenExpr, scope *Scope) *ResolvedType {
 }
 
 func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
+	if !a.tracksSealedProofs() || !scope.hasSealedProof() {
+		return a.checkWhenBranches(e, scope, required)
+	}
+	return a.checkWhenFlow(e, scope, required, true)
+}
+
+func (a *Analyzer) checkWhenFlow(e *ast.WhenExpr, scope *Scope, required, mergeProofs bool) *ResolvedType {
+	conditionScope := scope
+	previous := a.sealedProofBoundary
+	writes := a.sealedWriteVersion
+	if !sealedProofReadsOnly(e.Subject) {
+		conditionScope = scope.Child()
+	} else {
+		for _, branch := range e.Branches {
+			if !sealedProofReadsOnly(branch.Condition) {
+				conditionScope = scope.Child()
+				break
+			}
+		}
+	}
+	if conditionScope != scope {
+		a.sealedProofBoundary = conditionScope
+	}
+	result := a.checkWhenBranches(e, conditionScope, required)
+	a.sealedProofBoundary = previous
+	if mergeProofs && a.sealedWriteVersion != writes {
+		a.mergeSealedProofWrites(scope, func(name string) bool {
+			return sealedProofWhen(e, name).writes&sealedNext != 0
+		})
+	}
+	return result
+}
+
+func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
 	if isChannelSelect(e) {
 		return a.checkChannelSelect(e, scope, required)
 	}
@@ -1982,6 +2063,8 @@ func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *Reso
 	_, awaitedSubject := e.Subject.(*ast.AwaitExpr)
 	literal, literalSubject := e.Subject.(*ast.Literal)
 	staticNullSubject := isNullType(subjectType) && (awaitedSubject || literalSubject && literal.Kind == token.Null)
+	boundSubject, _ := e.Subject.(*ast.Ident)
+	narrowSubject := boundSubject != nil && subjectType != nil && subjectType.Kind == TypeSealed
 	// check duplicate branches
 	seenBranches := map[string]bool{}
 	for _, b := range e.Branches {
@@ -1996,14 +2079,19 @@ func (a *Analyzer) checkWhen(e *ast.WhenExpr, scope *Scope, required bool) *Reso
 		}
 		if b.Condition != nil {
 			a.checkWhenCondition(b.Condition, e.Subject, subjectType, scope)
+			// Patterns still compare the originally evaluated subject. A
+			// condition that may have replaced the binding cannot prove it.
+			if narrowSubject && sealedProofExpr(b.Condition, boundSubject.Name).writes&sealedNext != 0 {
+				narrowSubject = false
+			}
 		}
 		if b.Body != nil {
 			// sealed variant narrowing: inject variant fields into subject
 			branchScope := scope
-			if b.IsType != "" && subjectType != nil && subjectType.Kind == TypeSealed {
+			if b.IsType != "" && narrowSubject {
 				branchScope = a.injectSealedVariantFields(scope, subjectType, b.IsType, e.Subject)
 			}
-			bodyType := a.checkWhenBranch(b.Body, branchScope, required)
+			bodyType := a.checkWhenBranchInScope(b.Body, branchScope, required, branchScope != scope)
 			resultType = a.mergeWhenBranchType(resultType, bodyType, b.Body.GetPos())
 		}
 	}

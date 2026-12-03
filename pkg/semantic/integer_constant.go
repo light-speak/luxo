@@ -48,6 +48,10 @@ func (a *Analyzer) integerConstantValue(expression ast.Expr) (integerConstant, b
 	if cached, exists := a.integerConstants[expression]; exists {
 		return cached, cached.kind != ""
 	}
+	return literalIntegerConstant(expression)
+}
+
+func literalIntegerConstant(expression ast.Expr) (integerConstant, bool) {
 	if literal, ok := expression.(*ast.Literal); ok {
 		return integralConstantLiteral(literal, false)
 	}
@@ -123,12 +127,16 @@ func (a *Analyzer) integerBinaryConstant(expression *ast.BinaryExpr) (integerCon
 	if !leftKnown || !rightKnown || left.kind != right.kind {
 		return integerConstant{}, nil, false
 	}
-	if left.kind == "Duration" && expression.Op != "+" && expression.Op != "-" {
+	return foldIntegerBinary(expression.Op, left, right)
+}
+
+func foldIntegerBinary(operator string, left, right integerConstant) (integerConstant, error, bool) {
+	if left.kind == "Duration" && operator != "+" && operator != "-" {
 		return integerConstant{}, nil, false
 	}
 	var result int64
 	var err error
-	switch expression.Op {
+	switch operator {
 	case "+":
 		result, err = arith.Add(left.value, right.value)
 	case "-":

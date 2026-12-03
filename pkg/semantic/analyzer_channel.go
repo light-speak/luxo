@@ -94,15 +94,24 @@ func isChannelSelect(expr *ast.WhenExpr) bool {
 }
 
 func (a *Analyzer) checkChannelSelect(expr *ast.WhenExpr, scope *Scope, required bool) *ResolvedType {
-	var result *ResolvedType
+	type selection struct {
+		body    ast.Expr
+		element *ResolvedType
+	}
+	var local [4]selection
+	selections := local[:0]
+	// Go evaluates every receive operand before entering any selected body.
 	for _, branch := range expr.Branches {
 		receive, ok := branch.Condition.(*ast.UnaryExpr)
 		if !ok || receive.Op != "<-" {
 			a.addError(expr.Pos, "channel select requires receive branches / 通道多路等待只接受接收分支")
 			continue
 		}
-		element := a.checkExpr(receive, scope)
-		body := a.checkChannelBranch(branch.Body, element, scope, required)
+		selections = append(selections, selection{branch.Body, a.checkExpr(receive, scope)})
+	}
+	var result *ResolvedType
+	for _, branch := range selections {
+		body := a.checkChannelBranch(branch.body, branch.element, scope, required)
 		result = a.mergeWhenBranchType(result, body, expr.Pos)
 	}
 	if expr.Else != nil {

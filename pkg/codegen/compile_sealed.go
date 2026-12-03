@@ -88,7 +88,7 @@ func (c *compiler) compileSealedWhenBranch(expression *ast.WhenExpr, branch *ast
 }
 
 func (c *compiler) compileSealedMember(expression *ast.MemberExpr) (string, bool) {
-	if c.generator == nil || c.generator.sealed == nil {
+	if !expression.DeclaredField || c.generator == nil || c.generator.sealed == nil {
 		return "", false
 	}
 	ident, ok := expression.Object.(*ast.Ident)
@@ -123,7 +123,7 @@ func (c *compiler) prepareSealedAssignment(target ast.Expr) {
 		return
 	}
 	payload, ok := member.Object.(*ast.MemberExpr)
-	if !ok {
+	if !ok || !payload.DeclaredField {
 		return
 	}
 	ident, ok := payload.Object.(*ast.Ident)

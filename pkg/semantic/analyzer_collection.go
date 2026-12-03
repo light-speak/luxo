@@ -37,10 +37,10 @@ func (a *Analyzer) checkCollectionCall(call *ast.CallExpr, scope *Scope) (*Resol
 	element.IsList = false
 	if member.Field == "forEach" {
 		output := &ResolvedType{Kind: TypeVoid, Name: "Void"}
-		a.checkForEachLambda(lambda, element, scope, output)
+		a.checkForEachLambda(lambda, member.Object, element, scope, output)
 		return output, true
 	}
-	output := a.checkCollectionLambda(lambda, element, scope, member.Field == "filter" || member.Field == "any")
+	output := a.checkCollectionLambda(lambda, member, element, scope)
 	if output == nil {
 		return nil, true
 	}
@@ -115,7 +115,7 @@ func (a *Analyzer) collectionLambda(call *ast.CallExpr) *ast.LambdaExpr {
 	return nil
 }
 
-func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, element *ResolvedType, scope *Scope, filter bool) *ResolvedType {
+func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, member *ast.MemberExpr, element *ResolvedType, scope *Scope) *ResolvedType {
 	parameter := "it"
 	if len(lambda.Params) != 0 {
 		parameter = lambda.Params[0]
@@ -124,10 +124,15 @@ func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, element *Resolv
 	child.Define(&Symbol{Name: parameter, Kind: SymVariable, Type: element})
 	previousLambda, previousReturn := a.inLambda, a.expectedReturn
 	a.inLambda, a.expectedReturn = true, nil
+	filter := member.Field == "filter" || member.Field == "any"
 	if filter {
 		a.expectedReturn = a.types["Boolean"]
 	}
-	a.checkIsolatedLoopBlock(lambda.Body, child)
+	mode := sealedPlainBlock
+	if member.Field == "any" {
+		mode = sealedMatchingCallback
+	}
+	a.checkRepeatingCollectionBlock(lambda.Body, member.Object, child, parameter, mode)
 	a.inLambda, a.expectedReturn = previousLambda, previousReturn
 	value := collectionResultExpr(lambda.Body)
 	output := a.resolvedExprType(value)
@@ -144,7 +149,7 @@ func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, element *Resolv
 	return output
 }
 
-func (a *Analyzer) checkForEachLambda(lambda *ast.LambdaExpr, element *ResolvedType, scope *Scope, output *ResolvedType) {
+func (a *Analyzer) checkForEachLambda(lambda *ast.LambdaExpr, receiver ast.Expr, element *ResolvedType, scope *Scope, output *ResolvedType) {
 	parameter := "it"
 	if len(lambda.Params) != 0 {
 		parameter = lambda.Params[0]
@@ -153,12 +158,36 @@ func (a *Analyzer) checkForEachLambda(lambda *ast.LambdaExpr, element *ResolvedT
 	child.Define(&Symbol{Name: parameter, Kind: SymVariable, Type: element})
 	previousLambda, previousReturn := a.inLambda, a.expectedReturn
 	a.inLambda, a.expectedReturn = true, output
-	a.checkIsolatedLoopBlock(lambda.Body, child)
+	a.checkRepeatingCollectionBlock(lambda.Body, receiver, child, parameter, sealedPlainBlock)
 	a.inLambda, a.expectedReturn = previousLambda, previousReturn
 	a.checkCollectionReturns(lambda.Body, output)
 	a.setExprResolvedType(lambda, output)
 }
 
+func (a *Analyzer) checkRepeatingCollectionBlock(block *ast.Block, receiver ast.Expr, child *Scope, parameter string, mode sealedBlockMode) {
+	if !a.tracksSealedProofs() {
+		a.checkIsolatedLoopBlock(block, child)
+		return
+	}
+	if a.sealedCollectionMayRepeat(receiver) {
+		child.eachSealedProof(func(name string) bool {
+			if sealedProofBlock(block, name, mode).writes&(sealedNext|sealedReturn) != 0 {
+				child.Narrow(name, nil)
+			}
+			return false
+		})
+	}
+	previous := a.sealedProofBoundary
+	writes := a.sealedWriteVersion
+	a.sealedProofBoundary = child
+	a.checkIsolatedLoopBlock(block, child)
+	a.sealedProofBoundary = previous
+	if a.sealedWriteVersion != writes {
+		a.mergeSealedProofWrites(child.parent, func(name string) bool {
+			return name != parameter && sealedProofBlock(block, name, mode).writes&(sealedNext|sealedReturn|sealedMatch) != 0
+		})
+	}
+}
 func collectionResultExpr(body *ast.Block) ast.Expr {
 	for _, statement := range body.Stmts {
 		if result, ok := statement.(*ast.ReturnStmt); ok {
