@@ -358,8 +358,16 @@ func TestGenMixedPublicationRecoveryLeavesRetainedInodeUntouched(t *testing.T) {
 	}
 	assertPublicationContent(t, changed, "new model")
 	alterRetainedGenerationBytes(t, ops[0].path)
+	edited, err := root.Lstat(ops[0].path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := restoreGenerationPublication(root); err != nil {
 		t.Fatal(err)
+	}
+	recovered, err := root.Lstat(ops[0].path)
+	if err != nil || !os.SameFile(edited, recovered) {
+		t.Fatalf("recovery replaced the retained schema: %v", err)
 	}
 	assertPublicationContent(t, changed, "old model")
 	assertPublicationContent(t, ops[0].path, "SCHEMA BYTES")

@@ -46,9 +46,12 @@ func TestGenerationGuardKeepsConcurrentWinner(t *testing.T) {
 	if _, err := root.Lstat(generationGuardPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("new project guard already exists: %v", err)
 	}
-	guard, err := openGenerationGuard(root)
+	guard, retry, err := openGenerationGuard(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if retry || guard == nil {
+		t.Fatal("guard was not acquired after publishing it")
 	}
 	defer guard.Close()
 	// A second publisher may still be acting on the earlier absent path.
@@ -60,6 +63,31 @@ func TestGenerationGuardKeepsConcurrentWinner(t *testing.T) {
 	}
 	if entries, err := fs.ReadDir(root.FS(), "."); err != nil || len(entries) != 1 || entries[0].Name() != generationGuardPath {
 		t.Fatalf("guard staging did not clean up: %v, %v", entries, err)
+	}
+}
+
+func TestGenerationGuardReturnsTheMissingProjectError(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Remove(project); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checkpoint := &cliTestCheckpoint{Context: ctx, at: 2, reached: cancel}
+	guard, err := acquireGenerationGuard(checkpoint, root)
+	if guard != nil {
+		guard.Close()
+	}
+	if !errors.Is(err, os.ErrNotExist) || checkpoint.checks != 1 {
+		t.Fatalf("missing project returned %v after %d attempts", err, checkpoint.checks)
 	}
 }
 

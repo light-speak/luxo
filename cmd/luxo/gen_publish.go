@@ -115,8 +115,8 @@ func acquireGenerationGuard(ctx context.Context, root *os.Root) (*os.File, error
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		guard, err := openGenerationGuard(root)
-		if errors.Is(err, os.ErrNotExist) {
+		guard, retry, err := openGenerationGuard(root)
+		if retry {
 			continue
 		}
 		if err != nil {
@@ -135,21 +135,22 @@ func acquireGenerationGuard(ctx context.Context, root *os.Root) (*os.File, error
 	}
 }
 
-func openGenerationGuard(root *os.Root) (*os.File, error) {
+func openGenerationGuard(root *os.Root) (guard *os.File, retry bool, err error) {
 	info, err := root.Lstat(generationGuardPath)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := publishGenerationGuard(root); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		info, err = root.Lstat(generationGuardPath)
 	}
-	if err != nil {
-		return nil, err
+	if err == nil {
+		if !isGenerationGuardCandidate(info) {
+			return nil, false, invalidGenerationGuard()
+		}
+		guard, err = root.OpenFile(generationGuardPath, os.O_RDWR, 0)
 	}
-	if !isGenerationGuardCandidate(info) {
-		return nil, invalidGenerationGuard()
-	}
-	return root.OpenFile(generationGuardPath, os.O_RDWR, 0)
+	// A concurrent publisher can remove the guard between lookup and open.
+	return guard, errors.Is(err, os.ErrNotExist), err
 }
 
 func publishGenerationGuard(root *os.Root) error {
@@ -343,9 +344,26 @@ func inspectGenerationOperations(ctx context.Context, root *os.Root, operations 
 				return nil, operation.failureContext().wrap(errors.New("generation destination is not a regular file"))
 			}
 		}
+		if operation.action == removeGeneratedFile {
+			if err := checkStaleOutputMarker(root, destination, previous); err != nil {
+				return nil, operation.failureContext().wrap(err)
+			}
+		}
 		plan = append(plan, plannedGenerationFile{operationIndex: index, destination: destination, previous: previous})
 	}
 	return plan, nil
+}
+
+func checkStaleOutputMarker(root *os.Root, path string, observed os.FileInfo) error {
+	file, _, err := filepublish.OpenExistingReadOnly(root, path, observed)
+	if err != nil {
+		return err
+	}
+	marked, err := readGeneratedFileMarker(file)
+	if err == nil && !marked {
+		return errors.New("stale output is no longer marked as generated")
+	}
+	return err
 }
 
 // The inspected plan already excludes resolver creates and stale removals
@@ -1123,6 +1141,18 @@ func (applier *generationEntryApplier) apply(root *os.Root, transaction *generat
 			return nil
 		}
 		return err
+	}
+	if entry.Action == removeGeneratedFile {
+		// An in-place edit also changes the hard-linked backup. Read that
+		// inode before the final check that the destination still names it.
+		backup := generationRecordPath(transaction, entry.Backup, entry.backupRecordPath)
+		previous, err := root.Lstat(backup)
+		if err != nil {
+			return err
+		}
+		if err := checkStaleOutputMarker(root, backup, previous); err != nil {
+			return err
+		}
 	}
 	originalPresent, matches, err := generationApplyIdentityMatches(root, transaction, &entry, destination)
 	if err != nil {
@@ -1999,13 +2029,13 @@ func checkGenerationParents(root *os.Root, path string) error {
 	if filepath.Dir(path) == "." {
 		return nil
 	}
-	observed, closeErr := observeDeepGenerationParents(root, path)
+	observed, observationErr := observeDeepGenerationParents(root, path)
 	if observed {
-		return closeErr
+		return observationErr
 	}
 	err := checkGenerationParentsAfterObservation(root, path)
-	if closeErr != nil {
-		return errors.Join(err, closeErr)
+	if observationErr != nil {
+		return errors.Join(err, observationErr)
 	}
 	return err
 }

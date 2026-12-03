@@ -233,6 +233,43 @@ func TestObservedContentsEqualWithPathCheckPreservesResults(t *testing.T) {
 	}
 }
 
+func TestObservedContentsEqualRejectsModeChanges(t *testing.T) {
+	for _, afterRead := range []bool{false, true} {
+		phase := "before read"
+		if afterRead {
+			phase = "after read"
+		}
+		t.Run(phase, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			const path = "luxo.lock"
+			data := []byte("same contents")
+			if err := root.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := root.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var check func(*os.Root, string, os.FileInfo) (ObservedPathStatus, error)
+			if afterRead {
+				check = func(root *os.Root, name string, _ os.FileInfo) (ObservedPathStatus, error) {
+					return ComparisonPathUnobserved, root.Chmod(name, 0400)
+				}
+			} else if err := root.Chmod(path, 0400); err != nil {
+				t.Fatal(err)
+			}
+			same, err := ObservedContentsEqualWithPathCheck(root, path, expected, data, check)
+			if same || err != nil {
+				t.Fatalf("comparison accepted the changed lock mode: %v, %v", same, err)
+			}
+		})
+	}
+}
+
 func TestFileContentsEqualReportsShortAndFailedReads(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "lock")
 	if err != nil {

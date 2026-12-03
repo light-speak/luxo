@@ -73,16 +73,31 @@ func removeGenerationProjectAccess(t *testing.T, project, other, scenario string
 		return err
 	}
 	if scenario == "search removed after cwd change" {
+		_, err := os.Lstat(filepath.Join(project, "luxo.schema.json"))
+		if err == nil {
+			t.Skip("host can search a directory with no search permissions")
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("unexpected search probe error: %v", err)
+		}
 		return os.Chdir(other)
 	}
 	// A real search-only cwd remains stat-able while opening it for read fails.
 	_, statErr := os.Stat(".")
 	opened, openErr := os.Open(".")
 	if opened != nil {
-		_ = opened.Close()
+		if err := opened.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Logf("mode=%#o uid=%d statError=%v openError=%v", mode, os.Geteuid(), statErr, openErr)
-	if statErr != nil || !errors.Is(openErr, os.ErrPermission) {
+	if statErr != nil {
+		t.Fatalf("search-only directory could not be inspected: %v", statErr)
+	}
+	if openErr == nil {
+		t.Skip("host can read a directory with no read permissions")
+	}
+	if !errors.Is(openErr, os.ErrPermission) {
 		t.Fatalf("host did not enforce the real access boundary: stat=%v open=%v", statErr, openErr)
 	}
 	return nil

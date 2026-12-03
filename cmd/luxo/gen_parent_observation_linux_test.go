@@ -422,7 +422,7 @@ func generationParentTestACL(owner uint16) []byte {
 		acl = binary.LittleEndian.AppendUint16(acl, entry.permission)
 		id := ^uint32(0)
 		if entry.tag == 0x08 {
-			id = 65534
+			id = uint32(os.Getegid())
 		}
 		acl = binary.LittleEndian.AppendUint32(acl, id)
 	}
@@ -570,6 +570,49 @@ func TestGenerationCheckedDestinationKeepsLeafPermissionError(t *testing.T) {
 
 const generationLeafFaultChild = "LUXO_TEST_GEN_LEAF_FAULT_CHILD"
 const generationLeafFaultPath = "service/user/luxo/model.gen.go"
+
+func TestGenerationParentLookupFallsBackAfterOptionalRootCloseFailure(t *testing.T) {
+	const mode = "LUXO_TEST_GEN_PARENT_ROOT_CLOSE"
+	scenario := os.Getenv(mode)
+	if scenario == "" {
+		for _, name := range []string{"complete", "incomplete"} {
+			t.Run(name, func(t *testing.T) {
+				runGenerationApplyIdentityChild(t, "^TestGenerationParentLookupFallsBackAfterOptionalRootCloseFailure$", mode+"="+name, t.TempDir())
+			})
+		}
+		return
+	}
+	if os.Getenv(generationApplyIdentityFaultChild+"_PARENT") != strconv.Itoa(os.Getppid()) || runtime.GOMAXPROCS(0) != 1 {
+		t.Fatal("parent close fault requires the explicit single-thread child")
+	}
+	root := openPublicationTestRoot(t)
+	if scenario == "complete" {
+		if err := root.MkdirAll(filepath.Dir(generationLeafFaultPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		writeCoverageFile(t, "service/user", "not a directory")
+	}
+	runtime.LockOSThread()
+	optionalFD, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Close(optionalFD); err != nil {
+		t.Fatal(err)
+	}
+	installGenerationLeafFaults(t, optionalFD, -1)
+	err = checkGenerationParents(root, generationLeafFaultPath)
+	if scenario == "complete" && err != nil {
+		t.Errorf("optional root failure rejected valid parents: %v", err)
+	}
+	if scenario == "incomplete" && (!errors.Is(err, errGenerationParentChanged) || !errors.Is(err, unix.EIO)) {
+		t.Errorf("incomplete observation lost a path or close error: %v", err)
+	}
+	if _, err := unix.FcntlInt(uintptr(optionalFD), unix.F_GETFD, 0); err != nil {
+		t.Fatalf("test did not exercise the optional close: %v", err)
+	}
+}
 
 func TestGenerationCheckedDestinationKeepsTerminalStatFault(t *testing.T) {
 	if generationParentFstatatTrap == 0 {

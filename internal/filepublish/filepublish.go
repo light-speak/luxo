@@ -126,7 +126,8 @@ func compareOpenedContents(root *os.Root, name string, file *os.File, expected o
 	if !os.SameFile(current, opened) {
 		return opened, false, changedTarget(root, name)
 	}
-	return opened, current.Size() == opened.Size() && current.ModTime().Equal(opened.ModTime()), nil
+	return opened, current.Size() == opened.Size() && current.Mode() == opened.Mode() &&
+		current.ModTime().Equal(opened.ModTime()), nil
 }
 
 func fileContentsEqual(file *os.File, data []byte) (bool, error) {

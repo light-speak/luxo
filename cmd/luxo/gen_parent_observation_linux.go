@@ -19,9 +19,14 @@ const (
 // Only deep canonical parents can amortize the optional root descriptor.
 // Every type observation reopens its intermediate directories with the same
 // readable, no-follow flags as Root.Lstat; no child descriptor is retained.
-func observeDeepGenerationParents(root *os.Root, path string) (observed bool, closeErr error) {
+func observeDeepGenerationParents(root *os.Root, path string) (bool, error) {
 	start, err := observeGenerationParentPrefix(root, path, false)
-	return start != 0 && start == strings.LastIndexByte(path, '/')+1, err
+	observed := start != 0 && start == strings.LastIndexByte(path, '/')+1
+	if observed && err != nil {
+		// Verify through the stock path if the optional descriptor failed to close.
+		return true, checkGenerationParentsOriginal(root, path)
+	}
+	return observed, err
 }
 
 // The resolver can continue past a missing prefix. Every later prefix starts

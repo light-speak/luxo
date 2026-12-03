@@ -65,6 +65,103 @@ func TestGenPlanningLeavesProjectUntouched(t *testing.T) {
 	}
 }
 
+func TestGenKeepsAnEntryReplacedAfterStaleDiscovery(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	path := filepath.Join("lucis", "retired", "main.gen.go")
+	writeCoverageFile(t, path, publicationTestGeneratedHeader+"package main\n")
+	var manual os.FileInfo
+	err := executeGenerationPlan(t.Context(), func(plan *generationPlan) error {
+		if err := planStaleEntries(plan, nil, false); err != nil {
+			return err
+		}
+		if len(plan.files) != 1 || plan.files[0].path != path {
+			t.Fatalf("expected one obsolete entry, got %v", plan.files)
+		}
+		const replacement = "handwritten.go"
+		writeCoverageFile(t, replacement, "package main\n// Handwritten code\n")
+		var err error
+		manual, err = os.Lstat(replacement)
+		if err != nil {
+			return err
+		}
+		return os.Rename(replacement, path)
+	})
+	if err == nil || !strings.Contains(err.Error(), "clean stale entry") {
+		t.Errorf("generation did not report the changed stale output: %v", err)
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(manual, current) {
+		t.Fatalf("publication changed the handwritten file: %v", err)
+	}
+	assertPublicationContent(t, path, "package main\n// Handwritten code\n")
+	assertPublicationMissing(t, generationTransactionPath)
+}
+
+func TestGenKeepsAStaleEntryEditedDuringPreparation(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	path := filepath.Join("lucis", "retired", "main.gen.go")
+	writeCoverageFile(t, path, publicationTestGeneratedHeader+"package main\n")
+	var plan generationPlan
+	if err := planStaleEntries(&plan, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := prepareGenerationPublication(t.Context(), root, plan.files)
+	if err != nil || len(journal.Entries) != 1 {
+		t.Fatalf("prepare removal: %+v, %v", journal.Entries, err)
+	}
+	const handwritten = "package main\n// Handwritten code\n"
+	if err := root.WriteFile(path, []byte(handwritten), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitGenerationPublication(t.Context(), root, journal, applyGenerationEntry); err == nil || !strings.Contains(err.Error(), "clean stale entry") {
+		t.Errorf("generation did not report the edited stale output: %v", err)
+	}
+	assertPublicationContent(t, path, handwritten)
+	assertPublicationMissing(t, generationTransactionPath, journal.transaction.path)
+}
+
+func TestGenDoesNotRemoveStaleEntryWithoutItsBackup(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	path := filepath.Join("lucis", "retired", "main.gen.go")
+	const contents = publicationTestGeneratedHeader + "package main\n"
+	writeCoverageFile(t, path, contents)
+	var plan generationPlan
+	if err := planStaleEntries(&plan, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := prepareGenerationPublication(t.Context(), root, plan.files)
+	if err != nil || len(journal.Entries) != 1 {
+		t.Fatalf("prepare removal: %+v, %v", journal.Entries, err)
+	}
+	entry := journal.Entries[0]
+	if err := root.Remove(journal.transaction.record(entry.Backup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyGenerationEntry(root, journal.transaction, entry); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removal with missing backup returned %v", err)
+	}
+	assertPublicationContent(t, path, contents)
+}
+
+func TestGenStaleMarkerCheckReportsAnObservationThatDisappeared(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	root := openPublicationTestRoot(t)
+	path := filepath.Join("lucis", "retired", "main.gen.go")
+	writeCoverageFile(t, path, publicationTestGeneratedHeader+"package main\n")
+	observed, err := root.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStaleOutputMarker(root, path, observed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("marker check for a disappeared output returned %v", err)
+	}
+}
+
 func TestGenFailurePreservesPublishedProject(t *testing.T) {
 	for _, scenario := range []struct {
 		name  string

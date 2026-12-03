@@ -117,7 +117,7 @@ func TestGenerationComparisonPreservesObservedPostReadChanges(t *testing.T) {
 		same bool
 		op   string
 	}{
-		{"mode", func(root *os.Root) error { return root.Chmod(retainedMetadataPath, 0400) }, true, ""},
+		{"mode", func(root *os.Root) error { return root.Chmod(retainedMetadataPath, 0400) }, false, ""},
 		{"size", func(root *os.Root) error { return root.WriteFile(retainedMetadataPath, []byte("short"), 0600) }, false, ""},
 		{"mtime", func(root *os.Root) error {
 			stamp := time.Unix(2000000000, 123456789)
@@ -325,17 +325,8 @@ func TestRetainedMetadataKeepsPermissionsAndStockPaths(t *testing.T) {
 
 type retainedMetadataWrappedInfo struct{ os.FileInfo }
 
-func TestRetainedMetadataKeepsFullModeAndWideTimestamps(t *testing.T) {
+func TestRetainedMetadataKeepsFullMode(t *testing.T) {
 	root, _, data := retainedMetadataFixture(t)
-	path := filepath.Join(root.Name(), retainedMetadataPath)
-	stamp := time.Date(2400, time.January, 1, 0, 0, 0, 123456789, time.UTC)
-	if _, err := unix.TimeToTimespec(stamp); err == unix.ERANGE {
-		// A 32-bit Timespec cannot represent the wide-timestamp fixture.
-		stamp = time.Unix(2000000000, 123456789)
-	}
-	if err := setRetainedMetadataTimestamp(path, stamp); err != nil {
-		t.Fatal(err)
-	}
 	for _, mode := range []os.FileMode{0600, 0600 | os.ModeSetuid, 0600 | os.ModeSetgid, 0600 | os.ModeSticky} {
 		if err := root.Chmod(retainedMetadataPath, mode); err != nil {
 			t.Fatal(err)
@@ -344,18 +335,43 @@ func TestRetainedMetadataKeepsFullModeAndWideTimestamps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !expected.ModTime().Equal(stamp) || expected.Mode() != mode {
-			t.Fatalf("fixture did not retain the requested timestamp/mode: %v %v", expected.ModTime(), expected.Mode())
+		if expected.Mode() != mode {
+			t.Fatalf("fixture mode = %v, want %v", expected.Mode(), mode)
 		}
 		assertRetainedMetadataParity(t, root, retainedMetadataPath, expected, data)
-		if err := setRetainedMetadataTimestamp(path, stamp.Add(time.Nanosecond)); err != nil {
-			t.Fatal(err)
-		}
-		assertRetainedMetadataParity(t, root, retainedMetadataPath, expected, data)
-		if err := setRetainedMetadataTimestamp(path, stamp); err != nil {
-			t.Fatal(err)
-		}
 	}
+}
+
+func TestRetainedMetadataKeepsWideTimestamps(t *testing.T) {
+	root, _, data := retainedMetadataFixture(t)
+	stamp := time.Date(2400, time.January, 1, 0, 0, 0, 123456789, time.UTC)
+	original := observeRetainedMetadataTimestamp(t, root, stamp)
+	assertRetainedMetadataParity(t, root, retainedMetadataPath, original, data)
+	observeRetainedMetadataTimestamp(t, root, stamp.Add(time.Nanosecond))
+	assertRetainedMetadataParity(t, root, retainedMetadataPath, original, data)
+	if same, err := retainedGenerationContentsEqual(root, retainedMetadataPath, original, data); same || err != nil {
+		t.Fatalf("comparison accepted a one-nanosecond change: %v, %v", same, err)
+	}
+}
+
+func observeRetainedMetadataTimestamp(t *testing.T, root *os.Root, want time.Time) os.FileInfo {
+	t.Helper()
+	path := filepath.Join(root.Name(), retainedMetadataPath)
+	err := setRetainedMetadataTimestamp(path, want)
+	if errors.Is(err, unix.ERANGE) || errors.Is(err, unix.EOVERFLOW) || errors.Is(err, unix.EINVAL) {
+		t.Skipf("fixture cannot store %v: %v", want, err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := root.Lstat(retainedMetadataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !current.ModTime().Equal(want) {
+		t.Skipf("fixture stored %v instead of %v", current.ModTime(), want)
+	}
+	return current
 }
 
 func setRetainedMetadataTimestamp(path string, stamp time.Time) error {

@@ -239,6 +239,13 @@ func testGenerationApplyIdentityFaultChild(t *testing.T, phase string) {
 	t.Log("confirmed native apply terminal EINTR and observation order")
 }
 
+func requireCLIFaultChild(t *testing.T) {
+	t.Helper()
+	if os.Getenv(generationApplyIdentityFaultChild+"_PARENT") != strconv.Itoa(os.Getppid()) || runtime.GOMAXPROCS(0) != 1 {
+		t.Fatal("CLI fault is restricted to the explicit single-thread child")
+	}
+}
+
 func runGenerationApplyIdentityChild(t *testing.T, pattern, variable, directory string) {
 	t.Helper()
 	executable, err := os.Executable()
