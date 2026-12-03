@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,21 +68,6 @@ func TestDeployEmptyModulesKeepsHandwrittenArtifacts(t *testing.T) {
 		}
 		assertAddProjectSnapshot(t, before)
 	}
-}
-
-func TestDeployHelmCanceledCommandKeepsExistingChart(t *testing.T) {
-	prepareDeployProject(t, "example.com/deploy-probe")
-	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: original\n")
-	before := addProjectSnapshot(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	cmd := &cobra.Command{}
-	cmd.SetContext(ctx)
-	output, err := captureCLIResponse(t, func() error { return runDeploy(cmd, []string{"helm"}) })
-	if !errors.Is(err, context.Canceled) || output != "" {
-		t.Fatalf("canceled Helm deployment returned %v, output=%q", err, output)
-	}
-	assertAddProjectSnapshot(t, before)
 }
 
 func TestDeployEmptyModulesReportsUninspectableArtifacts(t *testing.T) {
@@ -150,6 +138,945 @@ func TestDeployEmptyModulesHelmDetectsGeneratedGateway(t *testing.T) {
 		t.Fatalf("canceled deployment was reported as current: %v, output=%q", err, output)
 	}
 	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployComposeRejectsDifferentPlanningDirectory(t *testing.T) {
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(original); err != nil {
+			t.Error(err)
+		}
+	})
+	prepareDeployProject(t, "example.com/original-project")
+	project, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeProject := addProjectSnapshot(t)
+	prepareDeployProject(t, "example.com/planning-project")
+	other, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOther := addProjectSnapshot(t)
+	if err := os.Chdir(project); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := &cliTestCheckpoint{Context: t.Context(), at: 2, reached: func() {
+		if err := os.Chdir(other); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	_, err = captureCLIResponse(t, func() error { return runDeployComposeContext(checkpoint) })
+	if err == nil || !strings.Contains(err.Error(), "generation project changed") || checkpoint.checks != 2 {
+		t.Fatalf("Compose admitted a different planning directory: checks=%d, error=%v", checkpoint.checks, err)
+	}
+	if err := os.Chdir(project); err != nil {
+		t.Fatal(err)
+	}
+	assertAddProjectSnapshot(t, beforeProject)
+	if err := os.Chdir(other); err != nil {
+		t.Fatal(err)
+	}
+	assertAddProjectSnapshot(t, beforeOther)
+}
+
+func TestDeployComposeProtectsLocalEnvironmentFiles(t *testing.T) {
+	const rootIgnore = ".dockerignore"
+	const specificIgnore = "Dockerfile.dockerignore"
+	const exclusions = ".env\n.env.local\n"
+	const priorRules = "# Existing project rules\n.cache/\n!/.env"
+	for _, test := range []struct {
+		name, existing, effective string
+	}{
+		{"default", "", rootIgnore},
+		{"root rules", rootIgnore, rootIgnore},
+		{"Dockerfile-specific rules", specificIgnore, specificIgnore},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			if test.existing != "" {
+				writeCoverageFile(t, test.existing, priorRules)
+			}
+			if test.effective == specificIgnore {
+				writeCoverageFile(t, rootIgnore, "# Used by other Dockerfiles\n")
+			}
+			var first []byte
+			for range 2 {
+				if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(test.effective)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasSuffix(string(data), exclusions) {
+					t.Errorf("%s lacks final environment exclusions: %q", test.effective, data)
+				}
+				if test.existing != "" && !strings.HasPrefix(string(data), priorRules+"\n") {
+					t.Errorf("%s changed existing rules: %q", test.effective, data)
+				}
+				if first != nil && string(data) != string(first) {
+					t.Errorf("repeat deployment changed ignore rules: %q", data)
+				}
+				first = data
+			}
+			if test.effective == specificIgnore {
+				assertDeployArtifactContains(t, rootIgnore, "# Used by other Dockerfiles\n")
+			}
+		})
+	}
+}
+
+func TestDeployComposeKeepsAlreadyCurrentOutputs(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	paths := [...]string{composeDockerfile, composeYAML}
+	var previous [len(paths)]os.FileInfo
+	for index, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous[index] = info
+	}
+	before := addProjectSnapshot(t)
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	assertAddProjectSnapshot(t, before)
+	for index, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil || !os.SameFile(previous[index], info) || !info.ModTime().Equal(previous[index].ModTime()) {
+			t.Fatalf("identical output was replaced: %s, %v", path, err)
+		}
+	}
+}
+
+func TestDeployComposePublishesCompleteSetWhenOneOutputChanges(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	before := addProjectSnapshot(t)
+	dockerfile, err := os.Lstat(composeDockerfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yaml, err := os.ReadFile(composeYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yaml[0] ^= 1
+	writeCoverageFile(t, composeYAML, string(yaml))
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	assertAddProjectSnapshot(t, before)
+	current, err := os.Lstat(composeDockerfile)
+	if err != nil || os.SameFile(dockerfile, current) {
+		t.Fatalf("changed publication did not replace the complete set: %v", err)
+	}
+}
+
+func TestDeployComposeRetainedOutputRechecksObservedFile(t *testing.T) {
+	for _, variant := range []string{"new inode", "new contents"} {
+		t.Run(variant, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			const generated = "FROM scratch\n"
+			writeCoverageFile(t, composeDockerfile, generated)
+			root, err := os.OpenRoot(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := root.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			output := composeOutputObservation{path: composeDockerfile, data: []byte(generated)}
+			if same, err := output.observe(root); err != nil || !same {
+				t.Fatalf("initial observation: %v %v", same, err)
+			}
+			switch variant {
+			case "new inode":
+				writeCoverageFile(t, "other", generated)
+				if err := os.Rename("other", composeDockerfile); err != nil {
+					t.Fatal(err)
+				}
+			case "new contents":
+				writeCoverageFile(t, composeDockerfile, "FROM example\n")
+				stamp := output.info.ModTime()
+				if err := os.Chtimes(composeDockerfile, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := output.revalidate(root); !errors.Is(err, errComposeOutputChanged) {
+				t.Fatalf("changed output accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeployComposeRetainedIgnoreRechecksEnvironmentRules(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	snapshot, update, err := planComposeIgnore(root)
+	if err != nil || update != nil {
+		t.Fatalf("expected current ignore rules: update=%q error=%v", update, err)
+	}
+	writeCoverageFile(t, composeDockerIgnore, strings.ReplaceAll(composeEnvironmentRules, ".env", ".ENV"))
+	stamp := snapshot.info.ModTime()
+	if err := os.Chtimes(composeDockerIgnore, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.revalidate(root); err != nil {
+		t.Fatalf("fixture changed metadata: %v", err)
+	}
+	if err := snapshot.revalidateRetained(root); err == nil {
+		t.Fatal("changed ignore rules were accepted")
+	}
+}
+
+func TestDeployComposeRetainedOutputsHonorCancellation(t *testing.T) {
+	for _, phase := range []struct {
+		name  string
+		check int
+	}{
+		{"before observations", 1},
+		{"before writable confirmation", 3},
+		{"before directory confirmation", 5},
+		{"before reporting success", 6},
+	} {
+		t.Run(phase.name, func(t *testing.T) {
+			deploy := prepareRetainedComposeOutputs(t)
+			before := addProjectSnapshot(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			checkpoint := &cliTestCheckpoint{Context: ctx, at: phase.check, reached: cancel}
+			err := withGenerationProject(t.Context(), func(root *os.Root) error {
+				journal, err := prepareComposePublication(checkpoint, root, deploy)
+				if journal.transaction != nil {
+					t.Fatal("canceled retention began a transaction")
+				}
+				return err
+			})
+			if !errors.Is(err, context.Canceled) || checkpoint.checks != phase.check {
+				t.Fatalf("cancellation at check %d: got %d checks, %v", phase.check, checkpoint.checks, err)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployComposeRetainedOutputsRejectAliasedDestinations(t *testing.T) {
+	deploy := prepareRetainedComposeOutputs(t)
+	if err := os.Remove(composeYAML); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(composeDockerfile, composeYAML); err != nil {
+		t.Fatal(err)
+	}
+	deploy.DockerCompose = deploy.Dockerfile
+	before := addProjectSnapshot(t)
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		_, err := prepareComposePublication(t.Context(), root, deploy)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "aliases an existing destination") {
+		t.Fatalf("aliased destinations accepted: %v", err)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployComposeCurrentIgnoreAllowsFirstPublication(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{composeDockerfile, composeYAML} {
+		if data, err := os.ReadFile(path); err != nil || len(data) == 0 {
+			t.Fatalf("first publication left %s empty: %v", path, err)
+		}
+	}
+}
+
+func TestDeployComposeRetainedOutputsRejectFinalChanges(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		edit func(t *testing.T)
+		want string
+	}{
+		{"output", func(t *testing.T) {
+			writeCoverageFile(t, composeYAML, "services: {new: {}}\n")
+		}, errComposeOutputChanged.Error()},
+		{"ignore precedence", func(t *testing.T) {
+			writeCoverageFile(t, composeDockerfileIgnore, "not a protected build context\n")
+		}, "effective Docker ignore file changed"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			deploy := prepareRetainedComposeOutputs(t)
+			previous, err := os.Lstat(composeDockerfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := &cliTestCheckpoint{
+				Context: t.Context(), at: 5, reached: func() { scenario.edit(t) },
+			}
+			err = withGenerationProject(t.Context(), func(root *os.Root) error {
+				journal, err := prepareComposePublication(checkpoint, root, deploy)
+				if journal.transaction != nil {
+					t.Fatal("concurrent change began a transaction")
+				}
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), scenario.want) {
+				t.Fatalf("concurrent change accepted: %v", err)
+			}
+			current, err := os.Lstat(composeDockerfile)
+			if err != nil || !os.SameFile(previous, current) {
+				t.Fatalf("failure replaced another output: %v", err)
+			}
+			assertPublicationMissing(t, generationTransactionPath)
+		})
+	}
+}
+
+func TestDeployComposeRetainedOutputChecksWritableIdentity(t *testing.T) {
+	deploy := prepareRetainedComposeOutputs(t)
+	root := openPublicationTestRoot(t)
+	output := composeOutputObservation{path: composeDockerfile, data: deploy.Dockerfile}
+	if same, err := output.observe(root); err != nil || !same {
+		t.Fatalf("initial output observation: %t, %v", same, err)
+	}
+	writeCoverageFile(t, composeDockerfile, "FROM changed-with-longer-content\n")
+	if err := output.sync(root); !errors.Is(err, errComposeOutputChanged) {
+		t.Fatalf("changed writable target accepted: %v", err)
+	}
+	assertPublicationContent(t, composeDockerfile, "FROM changed-with-longer-content\n")
+}
+
+func TestDeployComposeRetainedObservationsPropagateClosedRoot(t *testing.T) {
+	deploy := prepareRetainedComposeOutputs(t)
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := composeOutputObservation{path: composeDockerfile, data: deploy.Dockerfile}
+	same, outputErr := output.observe(root)
+	ignore, update, ignoreErr := planComposeIgnore(root)
+	closeErr := root.Close()
+	if !same || update != nil || outputErr != nil || ignoreErr != nil || closeErr != nil {
+		t.Fatalf("retained fixture setup: %t, %q, %v", same, update, errors.Join(outputErr, ignoreErr, closeErr))
+	}
+	if err := output.revalidate(root); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("output revalidation masked closed root: %v", err)
+	}
+	if err := ignore.revalidateRetained(root); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("ignore revalidation masked closed root: %v", err)
+	}
+}
+
+func prepareRetainedComposeOutputs(t *testing.T) *codegen.DeployFiles {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	deploy := &codegen.DeployFiles{
+		Dockerfile: []byte("FROM scratch\n"), DockerCompose: []byte("services: {}\n"),
+	}
+	writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+	writeCoverageFile(t, composeDockerfile, string(deploy.Dockerfile))
+	writeCoverageFile(t, composeYAML, string(deploy.DockerCompose))
+	return deploy
+}
+
+func TestDeployComposeKeepsNonRegularIgnorePath(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, "Dockerfile.dockerignore/notes", "external project data")
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, runDeployCompose)
+	if err == nil || !strings.Contains(err.Error(), "Dockerfile.dockerignore") || output != "" {
+		t.Fatalf("invalid ignore path: error=%v output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+	if _, err := os.Stat("Dockerfile"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Dockerfile exists before exclusion setup: %v", err)
+	}
+}
+
+func TestDeployComposeChecksCurrentIgnoreTail(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	observed, err := root.Lstat(composeDockerIgnore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := root.OpenFile(composeDockerIgnore, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tail = "local-cache/\n"
+	_, writeErr := file.WriteString(tail)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	_, update, err := readComposeIgnoreUpdate(root, composeDockerIgnore, observed)
+	if want := composeEnvironmentRules + tail + "\n" + composeEnvironmentRules; err != nil || string(update) != want {
+		t.Fatalf("read the old ignore tail: update=%q, err=%v", update, err)
+	}
+	assertDeployArtifactContains(t, composeDockerIgnore, composeEnvironmentRules+tail)
+}
+
+func TestComposeIgnoreCheckReportsShortReadAfterTruncation(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+	file, err := os.Open(composeDockerIgnore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(composeDockerIgnore, 0); err != nil {
+		t.Fatal(err)
+	}
+	if present, err := composeEnvironmentRulesPresent(file, info.Size()); present || !errors.Is(err, io.EOF) {
+		t.Fatalf("truncated ignore verification returned %t, %v", present, err)
+	}
+}
+
+func TestDeployComposeRevalidatesIgnoreBeforePublishing(t *testing.T) {
+	for _, test := range []struct{ name, initial, changed string }{
+		{"late root file", "", composeDockerIgnore},
+		{"Dockerfile-specific file gains precedence", "initial/\n", composeDockerfileIgnore},
+		{"unchanged ignore was edited", composeEnvironmentRules, composeDockerIgnore},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			if test.initial != "" {
+				writeCoverageFile(t, composeDockerIgnore, test.initial)
+			}
+			before := addProjectSnapshot(t)
+			const userRules = "local-cache/\n"
+			err := withGenerationProject(t.Context(), func(root *os.Root) error {
+				ignore, data, err := planComposeIgnore(root)
+				if err != nil {
+					return err
+				}
+				operations := composePublicationOperations(&codegen.DeployFiles{}, ignore.path, data)
+				_, err = prepareScopedGenerationPublication(t.Context(), root, operations, composePublicationScope, func() error {
+					writeCoverageFile(t, test.changed, userRules)
+					return ignore.revalidate(root)
+				})
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "effective Docker ignore file changed") {
+				t.Fatalf("changed ignore file was accepted: %v", err)
+			}
+			before[test.changed] = "file:" + userRules
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployComposeRevalidatesPreparedIgnore(t *testing.T) {
+	for _, change := range []string{"edit", "replace", "remove"} {
+		t.Run(change, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+			writeCoverageFile(t, composeYAML, "services: {}\n")
+			before := addProjectSnapshot(t)
+			applied := false
+			err := withGenerationProject(t.Context(), func(root *os.Root) error {
+				journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{})
+				if err != nil {
+					return err
+				}
+				prepared, err := generationPhaseReached(root, journal.transaction, generationPreparedName)
+				if err != nil || !prepared {
+					t.Fatalf("publication was not prepared: %v, %v", prepared, err)
+				}
+				if change != "edit" {
+					if err := os.Remove(composeDockerIgnore); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change == "remove" {
+					delete(before, composeDockerIgnore)
+				} else {
+					const userRules = "new-user-rules/\n"
+					writeCoverageFile(t, composeDockerIgnore, userRules)
+					before[composeDockerIgnore] = "file:" + userRules
+				}
+				return commitGenerationPublication(t.Context(), root, journal, func(root *os.Root, transaction *generationTransaction, entry generationEntry) error {
+					applied = true
+					return applyGenerationEntry(root, transaction, entry)
+				})
+			})
+			if applied || err == nil || !strings.Contains(err.Error(), "effective Docker ignore file changed") {
+				t.Fatalf("changed prepared ignore reached publication=%t, err=%v", applied, err)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestDeployComposeRejectsSameMetadataIgnoreEdit(t *testing.T) {
+	for _, scenario := range []struct {
+		name, path, oldRules, newRules string
+		beforePrepared                 int
+	}{
+		{"protective rules", composeDockerIgnore, composeEnvironmentRules, ".ENV\n.ENV.local\n", 7},
+		{"planned update", composeDockerfileIgnore, "cached/\n", "vendor/\n", 8},
+	} {
+		for _, phase := range []string{"before preparation", "before apply"} {
+			t.Run(scenario.name+"/"+phase, func(t *testing.T) {
+				prepareDeployProject(t, "example.com/deploy-probe")
+				if scenario.path == composeDockerfileIgnore {
+					writeCoverageFile(t, composeDockerIgnore, composeEnvironmentRules)
+				}
+				writeCoverageFile(t, scenario.path, scenario.oldRules)
+				before := addProjectSnapshot(t)
+				before[scenario.path] = "file:" + scenario.newRules
+				changed := false
+				edit := func() {
+					rewriteComposeIgnoreWithoutMetadataChange(t, scenario.path, scenario.newRules)
+					changed = true
+				}
+				applied := false
+				err := withGenerationProject(t.Context(), func(root *os.Root) error {
+					ctx := t.Context()
+					if phase == "before preparation" {
+						// The private journal exists, but PREPARED and apply have not run.
+						ctx = &cliTestCheckpoint{Context: ctx, at: scenario.beforePrepared, reached: edit}
+					}
+					deploy := &codegen.DeployFiles{Dockerfile: []byte("FROM scratch\n"), DockerCompose: []byte("services: {}\n")}
+					journal, err := prepareComposePublication(ctx, root, deploy)
+					if err != nil {
+						return err
+					}
+					if phase == "before apply" {
+						edit()
+					}
+					return commitGenerationPublication(ctx, root, journal, func(root *os.Root, transaction *generationTransaction, entry generationEntry) error {
+						applied = true
+						return applyGenerationEntry(root, transaction, entry)
+					})
+				})
+				if !changed || applied || err == nil || !strings.Contains(err.Error(), "Docker ignore") {
+					t.Fatalf("same-metadata ignore edit changed=%t, reached publication=%t, error=%v", changed, applied, err)
+				}
+				assertAddProjectSnapshot(t, before)
+			})
+		}
+	}
+}
+
+func TestDeployComposePreparedIgnoreKeepsReadError(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	prepareDeployProject(t, "example.com/deploy-probe")
+	root := openPublicationTestRoot(t)
+	const original = "cached/\n"
+	if err := root.WriteFile(composeDockerIgnore, []byte(original), 0200); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := effectiveComposeIgnore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = snapshot.revalidatePublication(root, []byte(original+composeEnvironmentRuleSuffix))
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("read error from the observed ignore was lost: %v", err)
+	}
+}
+
+func TestDeployComposeRecoversAfterPreparedIgnoreLookupFailure(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+	writeCoverageFile(t, composeDockerfile, "FROM previous\n")
+	writeCoverageFile(t, composeYAML, "services: {}\n")
+	deploy, err := planComposeDeployment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, deploy)
+		if err != nil {
+			return err
+		}
+		before := addProjectSnapshot(t)
+		t.Run("project search denied", func(t *testing.T) {
+			restrictCoveragePath(t, ".", 0400)
+			if _, err := root.Lstat(composeDockerIgnore); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("fixture did not block the ignore lookup: %v", err)
+			}
+			commitErr := commitGenerationPublication(t.Context(), root, journal, func(*os.Root, *generationTransaction, generationEntry) error {
+				t.Error("publication started before the effective ignore could be checked")
+				return errors.New("unexpected apply")
+			})
+			if !errors.Is(commitErr, os.ErrPermission) {
+				t.Fatalf("ignore lookup error was lost: %v", commitErr)
+			}
+		})
+		assertAddProjectSnapshot(t, before)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	assertPublicationContent(t, composeDockerfile, string(deploy.Dockerfile))
+	assertPublicationContent(t, composeYAML, string(deploy.DockerCompose))
+	assertPublicationContent(t, composeDockerIgnore, "cached/\n"+composeEnvironmentRuleSuffix)
+	assertPublicationMissing(t, generationGuardPath, generationTransactionPath)
+}
+
+func TestDeployComposePreservesExistingOutputsWhenIgnoreLookupFails(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("requires unprivileged Unix file permissions")
+	}
+	deploy := prepareRetainedComposeOutputs(t)
+	root := openPublicationTestRoot(t)
+	before := addProjectSnapshot(t)
+	t.Run("project search denied", func(t *testing.T) {
+		restrictCoveragePath(t, ".", 0400)
+		if _, err := root.Lstat(composeDockerIgnore); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("fixture did not block the ignore lookup: %v", err)
+		}
+		journal, err := prepareComposePublication(t.Context(), root, deploy)
+		if !errors.Is(err, os.ErrPermission) || journal.transaction != nil {
+			t.Fatalf("failed ignore lookup reached preparation: %v", err)
+		}
+	})
+	assertAddProjectSnapshot(t, before)
+}
+
+func rewriteComposeIgnoreWithoutMetadataChange(t *testing.T, path, rules string) {
+	t.Helper()
+	before, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, path, rules)
+	stamp := before.ModTime()
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameComposeFileObservation(before, after) {
+		t.Fatalf("fixture changed the ignore file metadata: %q", path)
+	}
+}
+
+func TestDeployComposeRestoresPartiallyPublishedFiles(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+	writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+	writeCoverageFile(t, "luxo.lock", "project lock")
+	before := addProjectSnapshot(t)
+	failure := errors.New("cannot publish Compose service file")
+	var published []string
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{Dockerfile: []byte("FROM example\n")})
+		if err != nil {
+			return err
+		}
+		return commitGenerationPublication(t.Context(), root, journal, func(root *os.Root, transaction *generationTransaction, entry generationEntry) error {
+			if entry.Path == composeYAML {
+				return failure
+			}
+			if err := applyGenerationEntry(root, transaction, entry); err != nil {
+				return err
+			}
+			published = append(published, entry.Path)
+			return nil
+		})
+	})
+	if !errors.Is(err, failure) || !slices.Equal(published, []string{composeDockerIgnore, composeDockerfile}) {
+		t.Fatalf("expected publication before injected failure: %v, %v", published, err)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployComposeAndGenPreserveInterruptedJournalWithOversizedMarker(t *testing.T) {
+	for _, command := range []struct {
+		name string
+		run  func() error
+	}{
+		{"gen", func() error { return runGen(nil, nil) }},
+		{"deploy", runDeployCompose},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/recover-compose")
+			t.Setenv("DATABASE_DRIVER", "pg")
+			const originalDockerfile = "FROM scratch\n"
+			writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+			writeCoverageFile(t, composeDockerfile, originalDockerfile)
+			writeCoverageFile(t, "project-notes.txt", "keep these notes")
+			root := openPublicationTestRoot(t)
+			prepared := interruptComposePublicationForRecovery(t)
+			bad := strings.Repeat("1", generationMaxMarkerSize+1)
+			if err := root.WriteFile(prepared, []byte(bad), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, command.run)
+			if err == nil || !strings.Contains(err.Error(), "invalid generation transaction marker file") || output != "" {
+				t.Fatalf("recovery with an oversized marker = %v, output %q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+			if err := root.WriteFile(prepared, []byte(generationPhaseMarker), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := captureCLIResponse(t, command.run); err != nil {
+				t.Fatal(err)
+			}
+			assertPublicationMissing(t, generationTransactionPath, generationGuardPath, filepath.Dir(prepared))
+			assertPublicationContent(t, "project-notes.txt", "keep these notes")
+			if command.name == "gen" {
+				assertPublicationContent(t, composeDockerfile, originalDockerfile)
+				assertPublicationContent(t, composeDockerIgnore, "cached/\n")
+				assertPublicationMissing(t, composeYAML)
+			} else {
+				assertDeployArtifactContains(t, composeDockerIgnore, "cached/\n", composeEnvironmentRules)
+				assertDeployArtifactContains(t, composeYAML, "services:")
+			}
+		})
+	}
+}
+
+func TestDeployComposeRecoversBeforePlanningNewOutputs(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		origin    string
+		wantError bool
+	}{
+		{"no modules", "type Payload { value: String }", false},
+		{"invalid origin", "model Broken {", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/recover-compose")
+			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+			writeCoverageFile(t, composeDockerIgnore, "cache/\n")
+			prepared := interruptComposePublicationForRecovery(t)
+			if err := os.Remove("origin/user.luxo"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove("origin/post.luxo"); err != nil {
+				t.Fatal(err)
+			}
+			writeCoverageFile(t, "origin/current.luxo", test.origin)
+
+			output, err := captureCLIResponse(t, runDeployCompose)
+			if (err != nil) != test.wantError {
+				t.Fatalf("deploy result: %v, output %q", err, output)
+			}
+			if test.wantError && output != "" || !test.wantError && !strings.Contains(output, "No modules found") {
+				t.Fatalf("unexpected deploy output %q", output)
+			}
+			assertPublicationContent(t, composeDockerfile, "FROM scratch\n")
+			assertPublicationContent(t, composeDockerIgnore, "cache/\n")
+			assertPublicationMissing(t, composeYAML, generationTransactionPath, generationGuardPath, filepath.Dir(prepared))
+		})
+	}
+}
+
+func interruptComposePublicationForRecovery(t *testing.T) string {
+	t.Helper()
+	var prepared string
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{Dockerfile: []byte("FROM partial\n")})
+		if err != nil {
+			return err
+		}
+		for _, entry := range journal.Entries {
+			if entry.Path == composeYAML {
+				break
+			}
+			if err := applyGenerationEntry(root, journal.transaction, entry); err != nil {
+				return err
+			}
+		}
+		prepared = journal.transaction.record(generationPreparedName)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPublicationContent(t, composeDockerfile, "FROM partial\n")
+	assertPublicationMissing(t, composeYAML)
+	return prepared
+}
+
+func TestDeployComposeJournalScope(t *testing.T) {
+	dockerfile := generationEntry{Path: composeDockerfile, Destination: composeDockerfile, Stage: ".luxo-stage-dockerfile"}
+	compose := generationEntry{Path: composeYAML, Destination: composeYAML, Stage: ".luxo-stage-compose"}
+	ignore := generationEntry{Path: composeDockerIgnore, Destination: composeDockerIgnore, Stage: ".luxo-stage-ignore"}
+	specific := generationEntry{Path: composeDockerfileIgnore, Destination: composeDockerfileIgnore, Stage: ".luxo-stage-specific"}
+	redirected := generationEntry{Path: composeDockerfile, Destination: "user.go", Stage: ".luxo-stage-dockerfile"}
+	remove := generationEntry{Path: composeDockerIgnore, Destination: composeDockerIgnore, Backup: "old-0", Action: removeGeneratedFile}
+	for _, test := range []struct {
+		name    string
+		entries []generationEntry
+		valid   bool
+	}{
+		{"artifacts", []generationEntry{dockerfile, compose}, true},
+		{"one ignore", []generationEntry{ignore, dockerfile, compose}, true},
+		{"both ignore names", []generationEntry{ignore, specific, dockerfile, compose}, false},
+		{"missing Compose", []generationEntry{ignore, dockerfile}, false},
+		{"redirected artifact", []generationEntry{redirected, compose}, false},
+		{"remove user ignore", []generationEntry{remove, dockerfile, compose}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			journal := generationJournal{Format: generationFormat, Scope: composePublicationScope, Entries: test.entries}
+			payload, err := json.Marshal(journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored generationJournal
+			if err := json.Unmarshal(payload, &restored); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateGenerationJournal(restored); restored.Scope != composePublicationScope || (err == nil) != test.valid {
+				t.Fatalf("scope=%q, validity=%t, want %t: %v", restored.Scope, err == nil, test.valid, err)
+			}
+		})
+	}
+}
+
+func TestDeployComposeKeepsDefaultSchemaJournal(t *testing.T) {
+	const previous = `{"Format":2,"Entries":[{"Path":"luxo.lock","Destination":"luxo.lock","Action":0,"Stage":".luxo-stage-lock","Backup":""}],"Directories":null}`
+	var journal generationJournal
+	if err := json.Unmarshal([]byte(previous), &journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateGenerationJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(journal)
+	if err != nil || string(data) != previous {
+		t.Fatalf("default schema journal changed: %s, %v", data, err)
+	}
+	journal.Entries[0].Path = composeDockerfile
+	journal.Entries[0].Destination = composeDockerfile
+	if err := validateGenerationJournal(journal); err == nil {
+		t.Fatal("default schema journal accepted a Compose path")
+	}
+}
+
+func TestDeployComposeRejectsUnrelatedPathInInterruptedJournal(t *testing.T) {
+	prepareDeployProject(t, "example.com/recover-compose")
+	writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+	writeCoverageFile(t, composeDockerIgnore, "cached/\n")
+	const unrelated = "project-notes.txt"
+	writeCoverageFile(t, unrelated, "keep these notes\n")
+	prepared := interruptComposePublicationForRecovery(t)
+	path := filepath.Join(filepath.Dir(prepared), generationJournalName)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal generationJournal
+	if err := json.Unmarshal(original, &journal); err != nil {
+		t.Fatal(err)
+	}
+	entry := journal.Entries[0]
+	entry.Path, entry.Destination = unrelated, unrelated
+	journal.Entries = append(journal.Entries, entry)
+	invalid, err := json.Marshal(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, path, string(invalid))
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, runDeployCompose)
+	if err == nil || !strings.Contains(err.Error(), "invalid generation journal entry for \""+unrelated+"\"") || output != "" {
+		t.Fatalf("recovery accepted unrelated output: error=%v output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+	writeCoverageFile(t, path, string(original))
+	if _, err := captureCLIResponse(t, runDeployCompose); err != nil {
+		t.Fatal(err)
+	}
+	assertPublicationContent(t, unrelated, "keep these notes\n")
+	assertPublicationMissing(t, generationGuardPath, generationTransactionPath, filepath.Dir(prepared))
+}
+
+func TestDeployComposeCanceledCommandPreservesProject(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	before := addProjectSnapshot(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	output, err := captureCLIResponse(t, func() error { return runDeploy(cmd, []string{"compose"}) })
+	if !errors.Is(err, context.Canceled) || output != "" {
+		t.Fatalf("canceled deployment returned %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestDeployPlanningFailurePreservesExistingArtifacts(t *testing.T) {
+	for _, scenario := range []struct {
+		name, target, environment, events, message string
+	}{
+		{"compose environment", "compose", "missing equals\n", "none", ".env:1: missing '='"},
+		{"helm environment", "helm", "missing equals\n", "none", ".env:1: missing '='"},
+		{"helm backend", "helm", "", "unknown", "unsupported events backend"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			prepareDeployProject(t, "example.com/deploy-probe")
+			writeCoverageFile(t, composeDockerfile, "FROM scratch\n")
+			writeCoverageFile(t, composeYAML, "services: {}\n")
+			writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: original\n")
+			writeCoverageFile(t, ".env", scenario.environment)
+			t.Setenv("LUXO_EVENT_BACKEND", scenario.events)
+			t.Setenv("LUXO_QUEUE_BACKEND", "none")
+			t.Setenv("LUXO_CACHE_BACKEND", "none")
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{scenario.target}) })
+			if err == nil || !strings.Contains(err.Error(), scenario.message) || output != "" {
+				t.Fatalf("invalid deployment succeeded: error=%v output=%q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
 }
 
 func TestDeployGeneratesProjectArtifacts(t *testing.T) {
@@ -251,6 +1178,21 @@ func TestDeployHelmUsesGenerationBackendSelection(t *testing.T) {
 		"name: LUXO_CACHE_ORIGIN_CONCURRENCY", "name: LUXO_CACHE_ORIGIN_MAX_WAITERS", "name: LUXO_CACHE_ORIGIN_WAIT_TIMEOUT")
 }
 
+func TestDeployHelmCanceledCommandKeepsExistingChart(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: original\n")
+	before := addProjectSnapshot(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	output, err := captureCLIResponse(t, func() error { return runDeploy(cmd, []string{"helm"}) })
+	if !errors.Is(err, context.Canceled) || output != "" {
+		t.Fatalf("canceled Helm deployment returned %v, output=%q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
 func TestDeployHelmPreservesChartWhenTargetIsNotRegular(t *testing.T) {
 	prepareDeployProject(t, "example.com/deploy-probe")
 	writeCoverageFile(t, "deploy/helm/Chart.yaml/notes", "manual notes\n")
@@ -296,7 +1238,7 @@ func TestDeployHelmFilesystemPermissionFailuresKeepPreviousChart(t *testing.T) {
 			if _, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) }); err != nil {
 				t.Fatal(err)
 			}
-			assertDeployArtifactContains(t, "deploy/helm/templates/module-post-service.yaml", ".Values.modules.post")
+			assertDeployArtifactContains(t, chart, `name: "deploy-probe"`)
 			assertPublicationMissing(t, stale)
 		})
 	}
@@ -314,6 +1256,7 @@ func TestDeployHelmRemovesOnlyStaleGeneratedModuleTemplates(t *testing.T) {
 	custom := templates + "module-custom-service.yaml"
 	commented := templates + "module-commented-deployment.yaml"
 	other := templates + "unrelated.yaml"
+	job := templates + "module-post-job.yaml"
 	legacy := templates + "module-retired-service.yaml"
 	untouched := templates + "gateway-service.yaml"
 	before, err := os.Lstat(untouched)
@@ -323,6 +1266,7 @@ func TestDeployHelmRemovesOnlyStaleGeneratedModuleTemplates(t *testing.T) {
 	writeCoverageFile(t, custom, "# handwritten\n")
 	writeCoverageFile(t, commented, "# handwritten\n# Auto-generated by luxo. DO NOT EDIT.\n")
 	writeCoverageFile(t, other, "# Auto-generated by luxo. DO NOT EDIT.\n")
+	writeCoverageFile(t, job, "# Auto-generated by luxo. DO NOT EDIT.\nkind: Job\n")
 	writeCoverageFile(t, legacy, "# Auto-generated by luxo. DO NOT EDIT.\r\nkind: Service\r\n")
 	if err := os.Remove("origin/post.luxo"); err != nil {
 		t.Fatal(err)
@@ -340,6 +1284,7 @@ func TestDeployHelmRemovesOnlyStaleGeneratedModuleTemplates(t *testing.T) {
 		assertDeployArtifactContains(t, custom, "# handwritten")
 		assertDeployArtifactContains(t, commented, "# handwritten", "# Auto-generated by luxo.")
 		assertDeployArtifactContains(t, other, "# Auto-generated by luxo.")
+		assertDeployArtifactContains(t, job, "kind: Job")
 		if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
 			t.Errorf("retired template with CRLF was not removed: %v", err)
 		}
@@ -664,6 +1609,19 @@ func TestDeployWriteErrorsDoNotPrintCompletion(t *testing.T) {
 			assertAddProjectSnapshot(t, before)
 		})
 	}
+}
+
+func TestDeployComposeKeepsPreviousArtifactsOnSecondOutputFailure(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	writeCoverageFile(t, "Dockerfile", "previous deployment")
+	writeCoverageFile(t, "docker-compose.yml/notes", "existing directory contents")
+
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"compose"}) })
+	if err == nil || !strings.Contains(err.Error(), "docker-compose.yml") || output != "" {
+		t.Errorf("compose failure: %v %q", err, output)
+	}
+	assertAddProjectSnapshot(t, before)
 }
 
 func TestDeployInvalidModulePathPreservesProject(t *testing.T) {

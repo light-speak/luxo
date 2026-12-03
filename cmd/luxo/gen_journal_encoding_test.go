@@ -4,12 +4,58 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/codegen"
 )
+
+func TestGenerationJournalEncodingMatchesJSONMarshal(t *testing.T) {
+	dockerfile := generationEntry{Path: composeDockerfile, Destination: composeDockerfile, Action: replaceGeneratedFile, Stage: ".luxo-stage-AAAAAAAAAAAAAAAAAAAAAAAAAA", Backup: "old-0"}
+	compose := generationEntry{Path: composeYAML, Destination: composeYAML, Action: replaceGeneratedFile, Stage: ".luxo-stage-BBBBBBBBBBBBBBBBBBBBBBBBBB"}
+	generic := generationEntry{Path: "service/module/luxo/a&b.gen.go", Destination: "service/module/luxo/a&b.gen.go", Action: replaceGeneratedFile, Stage: ".luxo-stage-generic"}
+	makeJournal := func(entries ...generationEntry) generationJournal {
+		return generationJournal{Format: generationFormat, Scope: composePublicationScope, Entries: entries}
+	}
+	cases := []struct {
+		name    string
+		journal generationJournal
+	}{
+		{"nil entries", makeJournal()},
+		{"empty entries", makeJournal([]generationEntry{}...)},
+		{"single entry", makeJournal(dockerfile)},
+		{"two entries", makeJournal(dockerfile, compose)},
+		{"three entries", makeJournal(generationEntry{Path: composeDockerIgnore, Destination: composeDockerIgnore, Stage: ".luxo-stage-ignore"}, dockerfile, compose)},
+		{"specific ignore", makeJournal(generationEntry{Path: composeDockerfileIgnore, Destination: composeDockerfileIgnore, Stage: ".luxo-stage-specific-ignore"}, dockerfile, compose)},
+		{"more entries", makeJournal(dockerfile, compose, dockerfile, compose)},
+		{"empty directories", generationJournal{Format: generationFormat, Scope: composePublicationScope, Entries: []generationEntry{dockerfile, compose}, Directories: []generationDirectory{}}},
+		{"with directories", generationJournal{Format: generationFormat, Scope: composePublicationScope, Entries: []generationEntry{dockerfile}, Directories: []generationDirectory{{Path: "service/module", Witness: ".luxo-stage-witness"}}}},
+		{"new format", generationJournal{Format: rawGenerationPathFormat + 1, Scope: composePublicationScope, Entries: []generationEntry{dockerfile, compose}}},
+		{"unknown scope", generationJournal{Format: generationFormat, Scope: "new-scope", Entries: []generationEntry{dockerfile}}},
+		{"default scope", generationJournal{Format: generationFormat, Entries: []generationEntry{generic}}},
+		{"non-replacement", makeJournal(generationEntry{Action: createGeneratedFile})},
+		{"unknown action", makeJournal(generationEntry{Action: 255})},
+		{"path escapes", makeJournal(generationEntry{Path: "line\nbreak"})},
+		{"destination escaping", makeJournal(generationEntry{Destination: "\u2028\u2029"})},
+		{"stage html escaping", makeJournal(generationEntry{Stage: ".luxo-stage-<>&"})},
+		{"backup invalid UTF-8", makeJournal(generationEntry{Backup: "old-\xff\xfe"})},
+		{"long value", makeJournal(generationEntry{Stage: strings.Repeat("a", 256)})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkGenerationJournalEncoding(t, tc.journal)
+		})
+	}
+	for value := range 256 {
+		entry := dockerfile
+		entry.Stage += string([]byte{byte(value)})
+		checkGenerationJournalEncoding(t, makeJournal(entry, compose))
+	}
+}
 
 func checkGenerationJournalEncoding(t *testing.T, journal generationJournal) {
 	t.Helper()
@@ -70,7 +116,7 @@ func TestGenerationJournalRawPathsRejectMalformedRecords(t *testing.T) {
 		{"logical", func(j *generationJournal) { j.Entries[0].Path = "?" }, "invalid generation journal path encoding"},
 		{"destination", func(j *generationJournal) { j.Entries[0].Destination = "?" }, "invalid generation journal path encoding"},
 		{"directory", func(j *generationJournal) { j.Directories[0].Path = "?" }, "invalid generation journal path encoding"},
-		{"scope", func(j *generationJournal) { j.Scope = "compose" }, "unexpected scope"},
+		{"scope", func(j *generationJournal) { j.Scope = composePublicationScope }, "unexpected scope"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			wire := encodeRawGenerationJournalPaths(rawGenerationJournalFixture())
@@ -239,6 +285,52 @@ func TestGenPersistsExactGenerationJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAddProjectSnapshot(t, before)
+}
+
+func TestGenerationComposeJournalAllocatesOnlyResult(t *testing.T) {
+	journal := generationJournal{
+		Format: generationFormat,
+		Scope:  composePublicationScope,
+		Entries: []generationEntry{
+			{Path: composeDockerfile, Destination: composeDockerfile, Stage: ".luxo-stage-AAAAAAAAAAAAAAAAAAAAAAAAAA"},
+			{Path: composeYAML, Destination: composeYAML, Stage: ".luxo-stage-BBBBBBBBBBBBBBBBBBBBBBBBBB"},
+		},
+	}
+	var result []byte
+	if allocs := testing.AllocsPerRun(50, func() {
+		var err error
+		result, err = marshalGenerationJournal(journal, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}); allocs > 1 {
+		t.Errorf("Compose journal used %g allocations, want at most one", allocs)
+	}
+	if len(result) == 0 {
+		t.Fatal("journal was not encoded")
+	}
+}
+
+func TestDeployComposePersistsExactGenerationJournal(t *testing.T) {
+	prepareDeployProject(t, "example.com/compose-journal")
+	before := addProjectSnapshot(t)
+	err := withGenerationProject(t.Context(), func(root *os.Root) error {
+		journal, err := prepareComposePublication(t.Context(), root, &codegen.DeployFiles{
+			Dockerfile:    []byte("FROM scratch\n"),
+			DockerCompose: []byte("services: {}\n"),
+		})
+		if err != nil {
+			return err
+		}
+		assertGenerationJournalBytesOnDisk(t, root, journal)
+		return restoreGenerationPublication(root)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := addProjectSnapshot(t, generationGuardPath); !maps.Equal(after, before) {
+		t.Errorf("rollback changed project: before=%v after=%v", before, after)
+	}
 }
 
 func assertGenerationJournalBytesOnDisk(t *testing.T, root *os.Root, journal generationJournal) {

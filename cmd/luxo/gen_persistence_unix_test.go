@@ -21,7 +21,7 @@ func TestGenerationPersistenceRetriesDeniedJournalWrite(t *testing.T) {
 	const output = "luxo.schema.json"
 	writeCoverageFile(t, "luxo.lock", "previous lock")
 	operations := []generationFile{{path: output, data: []byte("new schema"), action: replaceGeneratedFile}}
-	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

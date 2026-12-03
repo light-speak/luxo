@@ -212,7 +212,7 @@ func TestGenerationWriteContextPreservesMissingReplacement(t *testing.T) {
 	if err := planEntryFile(&intent, directory, []byte("new entry")); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := inspectGenerationOperations(t.Context(), root, intent.files, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, intent.files, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestGenerationDirectoryWitnessBatchConfirmsBeforeJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func testGenerationDirectoryWitnessFailure(t *testing.T, full, replacement bool)
 	operations := []generationFile{
 		{path: filepath.Join("service", "first", "luxo", "output.gen.go"), data: []byte("generated")},
 	}
-	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1419,7 +1419,7 @@ func TestInspectGenerationOperationsSkipsWithoutClaimingAPath(t *testing.T) {
 				{path: "luxo.schema.json", action: replaceGeneratedFile},
 			}
 			before := addProjectSnapshot(t)
-			plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+			plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 			if err != nil || len(plan) != 2 || plan[0].operationIndex != 2 || plan[0].destination != target ||
 				plan[1].operationIndex != 3 || plan[1].destination != "luxo.schema.json" {
 				t.Fatalf("skipped operations affected prepared paths: %+v, %v", plan, err)
@@ -1451,7 +1451,7 @@ func TestInspectGenerationOperationsReportsSkippedLogicalDuplicateBeforeRootErro
 	}}
 	op := generationFile{path: resolver, action: createGeneratedFile}
 	before := addProjectSnapshot(t)
-	plan, err := inspectGenerationOperations(checkpoint, root, []generationFile{op, op}, nil)
+	plan, err := inspectGenerationOperations(checkpoint, root, []generationFile{op, op}, nil, "")
 	if !closed || plan != nil || err == nil || !strings.Contains(err.Error(), "invalid or duplicate generation operation") {
 		t.Fatalf("duplicate skipped path should outrank the second root observation: %v, %v", plan, err)
 	}
@@ -1650,7 +1650,7 @@ func TestGenerationPublicationReportsNonDirectoryParent(t *testing.T) {
 
 func planPublicationTest(t *testing.T, root *os.Root, operations []generationFile) (generationJournal, []plannedGenerationWrite) {
 	t.Helper()
-	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1865,7 +1865,7 @@ func TestGenerationPublicationRejectsReplacedPrivateStagingDirectory(t *testing.
 	enterCacheGenerationScratch(t)
 	root := openPublicationTestRoot(t)
 	operations := publicationTestOperations(t)
-	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

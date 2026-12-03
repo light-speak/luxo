@@ -37,6 +37,8 @@ var errGenerationParentChanged = errors.New("generation parent is not a real dir
 
 type generationFileAction uint8
 
+type generationPublicationScope string
+
 const (
 	replaceGeneratedFile generationFileAction = iota
 	createGeneratedFile
@@ -72,7 +74,7 @@ type generationDirectory struct {
 
 type generationJournal struct {
 	Format        int
-	Scope         string `json:",omitempty"`
+	Scope         generationPublicationScope `json:",omitempty"`
 	Entries       []generationEntry
 	Directories   []generationDirectory
 	transaction   *generationTransaction
@@ -209,16 +211,16 @@ func publishGeneratedFiles(ctx context.Context, operations []generationFile) (er
 
 func publishGeneratedFilesAtRoot(ctx context.Context, root *os.Root, operations []generationFile) error {
 	var local [8]plannedGenerationFile
-	plan, err := inspectGenerationOperations(ctx, root, operations, local[:0])
+	plan, err := inspectGenerationOperations(ctx, root, operations, local[:0], "")
 	if err != nil {
 		return err
 	}
 	if retained, err := retainCurrentGenerationOutputs(ctx, root, operations, plan); retained || err != nil {
 		return err
 	}
-	journal, err, retry := prepareInspectedGenerationAttempt(ctx, root, operations, plan, true)
+	journal, err, retry := prepareInspectedGenerationAttempt(ctx, root, operations, plan, "", nil, true)
 	if retry {
-		journal, err, _ = prepareGenerationAttempt(ctx, root, operations, false)
+		journal, err, _ = prepareGenerationAttempt(ctx, root, operations, "", nil, false)
 	}
 	if err != nil {
 		return err
@@ -228,23 +230,27 @@ func publishGeneratedFilesAtRoot(ctx context.Context, root *os.Root, operations 
 }
 
 func prepareGenerationPublication(ctx context.Context, root *os.Root, operations []generationFile) (generationJournal, error) {
-	journal, err, retry := prepareGenerationAttempt(ctx, root, operations, true)
+	return prepareScopedGenerationPublication(ctx, root, operations, "", nil)
+}
+
+func prepareScopedGenerationPublication(ctx context.Context, root *os.Root, operations []generationFile, scope generationPublicationScope, revalidate func() error) (generationJournal, error) {
+	journal, err, retry := prepareGenerationAttempt(ctx, root, operations, scope, revalidate, true)
 	if retry {
-		journal, err, _ = prepareGenerationAttempt(ctx, root, operations, false)
+		journal, err, _ = prepareGenerationAttempt(ctx, root, operations, scope, revalidate, false)
 	}
 	return journal, err
 }
 
-func prepareGenerationAttempt(ctx context.Context, root *os.Root, operations []generationFile, allowBatches bool) (journal generationJournal, err error, retry bool) {
+func prepareGenerationAttempt(ctx context.Context, root *os.Root, operations []generationFile, scope generationPublicationScope, revalidate func() error, allowBatches bool) (journal generationJournal, err error, retry bool) {
 	var local [8]plannedGenerationFile
-	plan, err := inspectGenerationOperations(ctx, root, operations, local[:0])
+	plan, err := inspectGenerationOperations(ctx, root, operations, local[:0], scope)
 	if err != nil {
 		return journal, err, false
 	}
-	return prepareInspectedGenerationAttempt(ctx, root, operations, plan, allowBatches)
+	return prepareInspectedGenerationAttempt(ctx, root, operations, plan, scope, revalidate, allowBatches)
 }
 
-func prepareInspectedGenerationAttempt(ctx context.Context, root *os.Root, operations []generationFile, plan []plannedGenerationFile, allowBatches bool) (journal generationJournal, err error, retry bool) {
+func prepareInspectedGenerationAttempt(ctx context.Context, root *os.Root, operations []generationFile, plan []plannedGenerationFile, scope generationPublicationScope, revalidate func() error, allowBatches bool) (journal generationJournal, err error, retry bool) {
 	if err := ctx.Err(); err != nil {
 		return journal, err, false
 	}
@@ -252,6 +258,8 @@ func prepareInspectedGenerationAttempt(ctx context.Context, root *os.Root, opera
 	if err != nil {
 		return journal, err, false
 	}
+	transaction.scope = scope
+	transaction.revalidate = revalidate
 	defer func() {
 		if err != nil {
 			restoreErr := restoreGenerationPublication(root)
@@ -266,7 +274,7 @@ func prepareInspectedGenerationAttempt(ctx context.Context, root *os.Root, opera
 	}
 	var witnessStorage generationDirectoryWitnessBatch
 	var witnesses *generationDirectoryWitnessBatch
-	if runtime.GOOS == "linux" && allowBatches {
+	if runtime.GOOS == "linux" && allowBatches && scope == "" {
 		witnesses = &witnessStorage
 	}
 	var localWrites [8]plannedGenerationWrite
@@ -311,7 +319,7 @@ type plannedGenerationFile struct {
 }
 
 // Inspect every output before creating the journal or staging any files.
-func inspectGenerationOperations(ctx context.Context, root *os.Root, operations []generationFile, plan []plannedGenerationFile) ([]plannedGenerationFile, error) {
+func inspectGenerationOperations(ctx context.Context, root *os.Root, operations []generationFile, plan []plannedGenerationFile, scope generationPublicationScope) ([]plannedGenerationFile, error) {
 	paths := make(map[string]bool, len(operations))
 	destinations := make(map[string]bool, len(operations))
 	for index, operation := range operations {
@@ -319,11 +327,11 @@ func inspectGenerationOperations(ctx context.Context, root *os.Root, operations 
 			return nil, err
 		}
 		path := operation.path
-		if !validGenerationOperation(path, operation.action) || paths[path] {
+		if !scope.allows(path, operation.action) || paths[path] {
 			return nil, fmt.Errorf("invalid or duplicate generation operation for %q", path)
 		}
 		paths[path] = true
-		destination, previous, err := inspectGenerationDestination(root, operation.path, operation.action)
+		destination, previous, err := scope.destination(root, operation)
 		if err != nil {
 			return nil, operation.failureContext().wrap(err)
 		}
@@ -488,7 +496,7 @@ func (lock *unchangedGenerationLock) revalidate(root *os.Root) error {
 }
 
 func stageGenerationPlan(ctx context.Context, root *os.Root, transaction *generationTransaction, operations []generationFile, plan []plannedGenerationFile, writes []plannedGenerationWrite, replacements *generationReplacementBatch, witnesses *generationDirectoryWitnessBatch) (_ generationJournal, _ []plannedGenerationWrite, err error) {
-	journal := generationJournal{Format: generationFormat, transaction: transaction}
+	journal := generationJournal{Format: generationFormat, Scope: transaction.scope, transaction: transaction}
 	if err := transaction.checkDirectory(root); err != nil {
 		return journal, nil, err
 	}
@@ -550,6 +558,11 @@ func stageGenerationPlan(ctx context.Context, root *os.Root, transaction *genera
 	if lockEntry.Path != "" {
 		writes = appendGenerationWrite(writes, len(journal.Entries), lockEntry, lockData)
 		journal.Entries = append(journal.Entries, lockEntry)
+	}
+	if journal.Scope == composePublicationScope {
+		if err := validateGenerationJournal(journal); err != nil {
+			return journal, nil, err
+		}
 	}
 	var scratch [256]byte
 	data, err := marshalGenerationJournal(journal, scratch[:0])
@@ -727,6 +740,11 @@ func stageNewGenerationFiles(ctx context.Context, root *os.Root, journal generat
 	if err := syncGenerationDirectories(root, parents, syncGenerationDirectory); err != nil {
 		return err, false
 	}
+	if check := journal.transaction.revalidate; check != nil {
+		if err := check(); err != nil {
+			return err, false
+		}
+	}
 	return saveGenerationRecord(root, journal.transaction, generationPreparedName, []byte(generationPhaseMarker)), false
 }
 
@@ -776,7 +794,7 @@ func stageNewGenerationBatch(ctx context.Context, root *os.Root, transaction *ge
 			return err, false
 		}
 		entry := batch[i].entry
-		file, clean, err := openNewGenerationStage(root, &links, entry)
+		file, clean, err := openNewGenerationStage(root, &links, transaction.scope, entry)
 		if err != nil {
 			// Retrying one file at a time can only free descriptors if this
 			// batch was holding earlier files. The failed stage must be gone.
@@ -807,12 +825,12 @@ func writeNewGenerationData(file *os.File, data []byte) error {
 	return file.Sync()
 }
 
-func openNewGenerationStage(root *os.Root, links *generationStageLinks, entry generationEntry) (_ *os.File, clean bool, err error) {
+func openNewGenerationStage(root *os.Root, links *generationStageLinks, scope generationPublicationScope, entry generationEntry) (_ *os.File, clean bool, err error) {
 	if _, err := checkedGenerationDestination(root, entry); err != nil {
 		return nil, true, err
 	}
 	path := filepath.Join(filepath.Dir(entry.Destination), entry.Stage)
-	file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	file, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, scope.creationMode(entry.Path))
 	if err != nil {
 		return nil, true, err
 	}
@@ -944,6 +962,11 @@ func planGenerationDirectories(root *os.Root, journal *generationJournal, path s
 }
 
 func commitGenerationPublication(ctx context.Context, root *os.Root, journal generationJournal, apply func(*os.Root, *generationTransaction, generationEntry) error) error {
+	if check := journal.transaction.revalidate; journal.Scope == composePublicationScope && check != nil {
+		if err := check(); err != nil {
+			return errors.Join(err, restoreGenerationPublication(root))
+		}
+	}
 	if err := applyGenerationPublication(ctx, root, journal, apply); err != nil {
 		return errors.Join(err, restoreGenerationPublication(root))
 	}
@@ -1084,6 +1107,7 @@ func restoreGenerationPublication(root *os.Root) error {
 	if err := validateGenerationJournal(journal); err != nil {
 		return err
 	}
+	transaction.scope = journal.Scope
 	committed, err := generationPhaseReached(root, transaction, generationCommitName)
 	if err != nil {
 		return err
@@ -1143,7 +1167,7 @@ func validateGenerationJournal(journal generationJournal) error {
 	if journal.Format != generationFormat && journal.Format != legacyGenerationFormat && journal.Format != rawGenerationPathFormat {
 		return fmt.Errorf("unsupported generation journal format %d", journal.Format)
 	}
-	if journal.Scope != "" {
+	if journal.Scope != "" && journal.Scope != composePublicationScope {
 		return fmt.Errorf("unsupported generation journal scope %q", journal.Scope)
 	}
 	paths := make(map[string]bool, len(journal.Entries))
@@ -1151,9 +1175,9 @@ func validateGenerationJournal(journal generationJournal) error {
 	requiredDirectories := make(map[string]bool)
 	anchors := make(map[string]bool)
 	for i, entry := range journal.Entries {
-		if !validGenerationOperation(entry.Path, entry.Action) || paths[entry.Path] ||
+		if !journal.Scope.allows(entry.Path, entry.Action) || paths[entry.Path] ||
 			!validGenerationPath(entry.Destination) || destinations[entry.Destination] ||
-			entry.Action != replaceGeneratedFile && entry.Destination != entry.Path ||
+			(journal.Scope == composePublicationScope || entry.Action != replaceGeneratedFile) && entry.Destination != entry.Path ||
 			entry.Path == "luxo.lock" && i != len(journal.Entries)-1 {
 			return fmt.Errorf("invalid generation journal entry for %q", entry.Path)
 		}
@@ -1166,6 +1190,9 @@ func validateGenerationJournal(journal generationJournal) error {
 			requiredDirectories[directory] = true
 		}
 	}
+	if journal.Scope == composePublicationScope && !validComposePublicationSet(paths) {
+		return fmt.Errorf("invalid Compose generation journal file set")
+	}
 	seenDirectories := make(map[string]bool, len(journal.Directories))
 	for _, directory := range journal.Directories {
 		if !requiredDirectories[directory.Path] || seenDirectories[directory.Path] ||
@@ -1175,6 +1202,32 @@ func validateGenerationJournal(journal generationJournal) error {
 		seenDirectories[directory.Path] = true
 	}
 	return nil
+}
+
+func (scope generationPublicationScope) allows(path string, action generationFileAction) bool {
+	switch scope {
+	case "":
+		return validGenerationOperation(path, action)
+	case composePublicationScope:
+		return action == replaceGeneratedFile && validComposePublicationPath(path)
+	default:
+		return false
+	}
+}
+
+func (scope generationPublicationScope) destination(root *os.Root, operation generationFile) (string, os.FileInfo, error) {
+	if scope == composePublicationScope {
+		info, err := generationPathInfo(root, operation.path)
+		return operation.path, info, err
+	}
+	return inspectGenerationDestination(root, operation.path, operation.action)
+}
+
+func (scope generationPublicationScope) creationMode(path string) os.FileMode {
+	if scope == composePublicationScope && (path == composeDockerfile || path == composeYAML) {
+		return 0755
+	}
+	return 0644
 }
 
 func validateGenerationAnchors(entry generationEntry, anchors map[string]bool) bool {
@@ -1250,6 +1303,10 @@ func rollbackGenerationEntry(root *os.Root, transaction *generationTransaction, 
 		return parent, nil
 	}
 	if current == nil {
+		// Compose only publishes atomic replacements, so missing paths are external.
+		if transaction.scope == composePublicationScope {
+			return "", nil
+		}
 		err = filepublish.LinkNew(root, transaction.record(entry.Backup), destination)
 	} else {
 		staged, stageErr := generationEntryAnchor(root, transaction, entry.Stage, entry.stageRecordPath)
@@ -1257,7 +1314,7 @@ func rollbackGenerationEntry(root *os.Root, transaction *generationTransaction, 
 			return "", stageErr
 		}
 		switch {
-		case !sameGenerationPath(current, staged) && entry.Action == createGeneratedFile:
+		case !sameGenerationPath(current, staged) && (entry.Action == createGeneratedFile || transaction.scope == composePublicationScope):
 			return "", nil
 		case !sameGenerationPath(current, staged):
 			return "", fmt.Errorf("generation destination changed outside the transaction")

@@ -28,9 +28,23 @@ const (
 	generationJournalBaseMax       = len(generationJournalStart + generationJournalDirs + "nullnull}")
 )
 
+const (
+	composeJournalStart       = "{\"Format\":3,\"Scope\":\"compose\",\"Entries\":["
+	composeJournalEnd         = "],\"Directories\":null}"
+	composeJournalEntryStart  = generationJournalEntry
+	composeJournalDestination = generationJournalTarget
+	composeJournalStage       = generationJournalAction + "0" + generationJournalStage
+	composeJournalBackup      = generationJournalBackup
+	composeJournalEntryEnd    = generationJournalObjectEnd
+	composeJournalFixedEntry  = len(composeJournalEntryStart + composeJournalDestination +
+		composeJournalStage + composeJournalBackup + composeJournalEntryEnd)
+)
+
+// Keep the established Compose encoder separate from the larger default
+// generation journal, whose directories and action values differ.
 func marshalGenerationJournal(journal generationJournal, scratch []byte) ([]byte, error) {
 	if journal.Scope != "" {
-		return json.Marshal(journal)
+		return marshalComposeGenerationJournal(journal, scratch)
 	}
 	if journal.Format != generationFormat || !compactGenerationJournalFits(len(journal.Entries), len(journal.Directories)) {
 		return marshalGenerationJournalJSON(journal)
@@ -145,14 +159,14 @@ func compactGenerationJournalSize(journal generationJournal, prefix string) (int
 		generationJournalArraySize(journal.Directories == nil, len(journal.Directories))
 	for _, entry := range journal.Entries {
 		if entry.Action > removeGeneratedFile ||
-			!canAppendCompactJournalString(entry.Path) || !canAppendCompactJournalString(entry.Destination) ||
-			!canAppendCompactJournalString(entry.Stage) || !canAppendCompactJournalString(entry.Backup) {
+			!canAppendComposeJournalString(entry.Path) || !canAppendComposeJournalString(entry.Destination) ||
+			!canAppendComposeJournalString(entry.Stage) || !canAppendComposeJournalString(entry.Backup) {
 			return 0, false
 		}
 		size += generationJournalEntryBase + len(entry.Path) + len(entry.Destination) + len(entry.Stage) + len(entry.Backup)
 	}
 	for _, directory := range journal.Directories {
-		if !canAppendCompactJournalString(directory.Path) || !canAppendCompactJournalString(directory.Witness) {
+		if !canAppendComposeJournalString(directory.Path) || !canAppendComposeJournalString(directory.Witness) {
 			return 0, false
 		}
 		size += generationJournalDirectoryBase + len(directory.Path) + len(directory.Witness)
@@ -209,7 +223,43 @@ func appendCompactJournalDirectories(data []byte, directories []generationDirect
 	return append(data, ']')
 }
 
-func canAppendCompactJournalString(value string) bool {
+// A normal Compose journal contains at most three top-level
+// replacements. Encode that shape directly while preserving the stock JSON
+// representation for all other shapes and strings.
+func marshalComposeGenerationJournal(journal generationJournal, scratch []byte) ([]byte, error) {
+	if journal.Format != generationFormat || journal.Scope != "compose" || journal.Directories != nil ||
+		len(journal.Entries) == 0 || len(journal.Entries) > 3 {
+		return json.Marshal(journal)
+	}
+	size := len(composeJournalStart+composeJournalEnd) + (len(journal.Entries) - 1)
+	for _, entry := range journal.Entries {
+		if entry.Action != 0 || !canAppendComposeJournalString(entry.Path) ||
+			!canAppendComposeJournalString(entry.Destination) || !canAppendComposeJournalString(entry.Stage) ||
+			!canAppendComposeJournalString(entry.Backup) {
+			return json.Marshal(journal)
+		}
+		size += composeJournalFixedEntry + len(entry.Path) + len(entry.Destination) + len(entry.Stage) + len(entry.Backup)
+	}
+	data := generationJournalBuffer(scratch, size)
+	data = append(data, composeJournalStart...)
+	for i, entry := range journal.Entries {
+		if i != 0 {
+			data = append(data, ',')
+		}
+		data = append(data, composeJournalEntryStart...)
+		data = append(data, entry.Path...)
+		data = append(data, composeJournalDestination...)
+		data = append(data, entry.Destination...)
+		data = append(data, composeJournalStage...)
+		data = append(data, entry.Stage...)
+		data = append(data, composeJournalBackup...)
+		data = append(data, entry.Backup...)
+		data = append(data, composeJournalEntryEnd...)
+	}
+	return append(data, composeJournalEnd...), nil
+}
+
+func canAppendComposeJournalString(value string) bool {
 	if len(value) > 255 {
 		return false
 	}

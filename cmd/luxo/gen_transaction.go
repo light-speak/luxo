@@ -28,6 +28,8 @@ type generationTransaction struct {
 	phasePaths string
 	directory  os.FileInfo
 	owner      os.FileInfo
+	scope      generationPublicationScope
+	revalidate func() error
 }
 
 func newGenerationTransaction(path string, directory, owner os.FileInfo) *generationTransaction {

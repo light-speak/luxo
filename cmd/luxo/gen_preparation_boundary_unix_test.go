@@ -109,7 +109,7 @@ func TestGenerationPreparationHonorsCancellationAfterInspection(t *testing.T) {
 	operations := []generationFile{operation}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	plan, err := inspectGenerationOperations(ctx, root, operations, nil)
+	plan, err := inspectGenerationOperations(ctx, root, operations, nil, "")
 	if err != nil || len(plan) != 1 {
 		t.Fatalf("generation inspection = %v, %v", plan, err)
 	}
@@ -117,7 +117,7 @@ func TestGenerationPreparationHonorsCancellationAfterInspection(t *testing.T) {
 	if _, err := prepareGenerationPublication(ctx, root, operations); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled generation inspection returned %v", err)
 	}
-	if _, err, retry := prepareInspectedGenerationAttempt(ctx, root, operations, plan, true); !errors.Is(err, context.Canceled) || retry {
+	if _, err, retry := prepareInspectedGenerationAttempt(ctx, root, operations, plan, "", nil, true); !errors.Is(err, context.Canceled) || retry {
 		t.Fatalf("canceled generation returned %v, retry %v", err, retry)
 	}
 	assertPublicationMissing(t, generationTransactionPath, operation.path)
@@ -265,7 +265,7 @@ func TestGenerationPreparationPreservesExternalDestination(t *testing.T) {
 			writeCoverageFile(t, output, "validated schema")
 			operation := generationFile{path: output, action: replaceGeneratedFile, data: []byte("proposed schema")}
 			operations := []generationFile{operation}
-			plan, err := inspectGenerationOperations(t.Context(), root, operations, nil)
+			plan, err := inspectGenerationOperations(t.Context(), root, operations, nil, "")
 			if err != nil || len(plan) != 1 {
 				t.Fatalf("generation inspection = %v, %v", plan, err)
 			}
@@ -282,7 +282,7 @@ func TestGenerationPreparationPreservesExternalDestination(t *testing.T) {
 				writeCoverageFile(t, output, "external schema")
 			}
 			before := addProjectSnapshot(t)
-			_, err, retry := prepareInspectedGenerationAttempt(t.Context(), root, operations, plan, true)
+			_, err, retry := prepareInspectedGenerationAttempt(t.Context(), root, operations, plan, "", nil, true)
 			if err == nil || !strings.Contains(err.Error(), want) || retry {
 				t.Fatalf("generation with external %s returned %v, retry %v", name, err, retry)
 			}

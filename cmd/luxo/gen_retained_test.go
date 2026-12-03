@@ -68,7 +68,7 @@ func TestGenRetainedPlanReportsComparisonOpenError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := inspectGenerationOperations(t.Context(), root, ops, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, ops, nil, "")
 	closeErr := root.Close()
 	if err != nil || closeErr != nil {
 		t.Fatal(errors.Join(err, closeErr))

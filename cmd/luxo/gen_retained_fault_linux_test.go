@@ -60,7 +60,7 @@ func testRetainedGenerationIOFault(t *testing.T, mode string) {
 func testRetainedGenerationReadFault(t *testing.T, ops []generationFile, phase int) {
 	t.Helper()
 	root := openPublicationTestRoot(t)
-	plan, err := inspectGenerationOperations(t.Context(), root, ops, nil)
+	plan, err := inspectGenerationOperations(t.Context(), root, ops, nil, "")
 	if err != nil || len(plan) != 1 {
 		t.Fatalf("fault fixture did not inspect its retained file: %v %v", plan, err)
 	}

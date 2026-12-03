@@ -24,7 +24,7 @@ func TestGenerationPublicationRetriesDirectoryWitnessBatchWithFewDescriptors(t *
 	}
 	const available = 4
 	reserveGenerationTestDescriptorSlots(t, available)
-	journal, err, retry := prepareGenerationAttempt(t.Context(), root, operations, true)
+	journal, err, retry := prepareGenerationAttempt(t.Context(), root, operations, "", nil, true)
 	if !retry || !errors.Is(err, unix.EMFILE) {
 		t.Fatalf("witness batch returned retry=%v, err=%v with %d spare descriptors", retry, err, available)
 	}
@@ -52,7 +52,7 @@ func TestGenerationPublicationRetriesReplacementBatchWithFewDescriptors(t *testi
 	}
 	const available = 4
 	reserveGenerationTestDescriptorSlots(t, available)
-	_, err, retry := prepareGenerationAttempt(t.Context(), root, operations, true)
+	_, err, retry := prepareGenerationAttempt(t.Context(), root, operations, "", nil, true)
 	if !retry || !errors.Is(err, unix.EMFILE) {
 		t.Fatalf("batch returned retry=%v, err=%v with %d spare descriptors", retry, err, available)
 	}
