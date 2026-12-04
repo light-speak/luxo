@@ -155,6 +155,11 @@ func (g *GeneratorContext) generateClient(b *strings.Builder, name, tableName st
 		idType = resolveGoType(primaryKey.Type)
 		idGoName = str.Capitalize(primaryKey.Name)
 	}
+	// Box the constant constructor names ahead of fmt's variadic call.
+	constructor := any("NewQuery")
+	if declaredMutationKey(fields) == "id" {
+		constructor = "NewIDQuery"
+	}
 
 	fmt.Fprintf(b, `// %sClient is the entry point for %s queries.
 type %sClient struct {
@@ -174,23 +179,23 @@ func (c *%sClient) Find(ctx context.Context, id %s) (*%s, error) {
 		fmt.Fprintf(b, `// Where starts a query with conditions. @soft: auto-filters deleted records.
 func (c *%sClient) Where(conds ...lux.Condition) *%sQuery {
 	conds = append(conds, lux.NewTimeField(%q).IsNull())
-	return (*%sQuery)(pg.NewQuery(c.db, %q, %s, conds))
+	return (*%sQuery)(pg.%s(c.db, %q, %s, conds))
 }
 
 // WithDeleted starts a query that includes soft-deleted records.
 func (c *%sClient) WithDeleted(conds ...lux.Condition) *%sQuery {
-	return (*%sQuery)(pg.NewQuery(c.db, %q, %s, conds))
+	return (*%sQuery)(pg.%s(c.db, %q, %s, conds))
 }
 
-`, name, name, deletedColumn, name, tableName, scanFn,
-			name, name, name, tableName, scanFn)
+`, name, name, deletedColumn, name, constructor, tableName, scanFn,
+			name, name, name, constructor, tableName, scanFn)
 	} else {
 		fmt.Fprintf(b, `// Where starts a query with conditions.
 func (c *%sClient) Where(conds ...lux.Condition) *%sQuery {
-	return (*%sQuery)(pg.NewQuery(c.db, %q, %s, conds))
+	return (*%sQuery)(pg.%s(c.db, %q, %s, conds))
 }
 
-`, name, name, name, tableName, scanFn)
+`, name, name, name, constructor, tableName, scanFn)
 	}
 
 	fmt.Fprintf(b, `// Create starts a single-row create builder.

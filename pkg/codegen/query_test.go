@@ -22,10 +22,56 @@ func TestGenerateQueryBuilderUsesDeclaredPrimaryKey(t *testing.T) {
 		"Find(ctx context.Context, id string)",
 		"ProductWhere.Sku.Eq(id)",
 		`IDColumn: "\"sku\""`,
+		`UpdateWindow(ctx,"sku",sets...)`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("custom primary key output missing %q:\n%s", want, code)
 		}
+	}
+}
+
+func TestGenerateQueryMutationKeysMatchMigration(t *testing.T) {
+	for _, sample := range []struct {
+		name, fields, key string
+		ambiguous         bool
+	}{
+		{"explicit id", "id: Int @id codes: [String]", "id", false},
+		{"serial id", "id: Int @serial", "id", false},
+		{"custom serial key", "jobKey: Int @serial", "job_key", false},
+		{"custom key with ordinary id", "id: Int jobKey: Int @id", "job_key", false},
+		{"ordinary id", "id: Int", "", false},
+		{"no id", "state: String", "", false},
+		{"ambiguous migration", "id: Int @id jobKey: Int @serial", "", true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			input := analyzePermissionFixture(t, "model Job @soft @noTime { "+sample.fields+" }")
+			generator := defaultGenerator()
+			state, err := ComputeState(input, nil, generator.sqlDialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, column := range state.Models["Job"].Columns {
+				isPrimary := name == sample.key || (sample.ambiguous && (name == "id" || name == "job_key"))
+				if column.PK != isPrimary {
+					t.Fatalf("migration marks column %q primary=%t, want primary key %q", name, column.PK, sample.key)
+				}
+			}
+			var output strings.Builder
+			generator.generateQueryBuilder(&output, input.Files[0].Models[0], nil)
+			code := output.String()
+			if got := strings.Count(code, "pg.NewIDQuery("); (sample.key == "id" && got != 2) || (sample.key != "id" && got != 0) {
+				t.Fatalf("generated Where/WithDeleted opted into id %d times for primary key %q", got, sample.key)
+			}
+			for _, terminal := range []string{"Delete", "SoftDelete", "Update"} {
+				want := terminal + "(ctx"
+				if sample.key != "" && sample.key != "id" {
+					want = terminal + `Window(ctx,"` + sample.key + `"`
+				}
+				if !strings.Contains(code, ")(q)."+want) {
+					t.Errorf("mutation for key %q lacks %q", sample.key, want)
+				}
+			}
+		})
 	}
 }
 
@@ -1130,6 +1176,122 @@ func TestBulkUpdateAndNamedAggregate(t *testing.T){
  if total,err:=app.totals(ctx);err!=nil||total!=0{t.Fatal("empty aggregate",total,err)}
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"BatchRow": {"id": 1, "value": 2}}})
+}
+
+func TestGeneratedUpdateKeepsQueryWindow(t *testing.T) {
+	runGeneratedFixture(t, `
+model WindowJob @noTime { jobKey: Int @id id: Int state: String }
+fn updateWindow(): Int {
+ return WindowJob.where(state: "queued").orderBy(jobKey.asc).offset(1).limit(1).update(state: "running")
+}
+fn previewAndUpdateWindow(): Int {
+ val jobs = WindowJob.where(state: "queued").orderBy(jobKey.asc).offset(1).limit(1)
+ val visible = jobs.all()
+ if visible.size() != 1 { return -1 }
+ return jobs.update(state: "running")
+}
+`, `package generated
+
+import (
+ "context"
+ "fmt"
+ "os"
+ "slices"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestUpdateKeepsWindow(t *testing.T) {
+ connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+ if connection == "" { t.Skip("requires an isolated LUXO_TEST_DATABASE_URL") }
+ db, err := pg.NewDB(t.Context(), connection)
+ if err != nil { t.Fatal(err) }
+ t.Cleanup(db.Close)
+ if _, err := pg.Exec(t.Context(), db, "CREATE TABLE window_jobs (job_key bigint PRIMARY KEY, id bigint NOT NULL, state text NOT NULL)"); err != nil { t.Fatal(err) }
+ app := NewFromDB(db)
+ for _, sample := range []struct {
+  name string
+  update func(context.Context) (int64, error)
+ }{
+  {"inline", app.updateWindow},
+  {"reused DSL builder", app.previewAndUpdateWindow},
+  {"reused Go builder", func(ctx context.Context) (int64, error) {
+   jobs := app.WindowJob.Where(WindowJobWhere.State.Eq("queued")).OrderBy("job_key ASC").Offset(1).Limit(1)
+   visible, err := jobs.All(ctx)
+   if err != nil || len(visible) != 1 || visible[0].JobKey != 20 { return 0, fmt.Errorf("unexpected preview: %v, %v", visible, err) }
+   return jobs.Update().SetState("running").Exec(ctx)
+  }},
+ } {
+  t.Run(sample.name, func(t *testing.T) {
+   ctx := t.Context()
+   if _, err := pg.Exec(ctx, db, "TRUNCATE window_jobs; INSERT INTO window_jobs VALUES (40,1,'done'),(30,1,'queued'),(10,1,'queued'),(20,1,'queued')"); err != nil { t.Fatal(err) }
+   changed, err := sample.update(ctx)
+   keys, readErr := pg.QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT job_key FROM window_jobs WHERE state = 'running' ORDER BY job_key)")
+   if err != nil || readErr != nil || changed != 1 || !slices.Equal(keys, []int64{20}) {
+    t.Fatalf("updated %d rows, keys %v, errors %v / %v; want only row 20", changed, keys, err, readErr)
+   }
+  })
+ }
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"WindowJob": {"jobKey": 1, "state": 2, "id": 3}}})
+}
+
+func TestGeneratedIDWindowMutations(t *testing.T) {
+	runGeneratedFixture(t, `
+model StandardJob @soft @noTime { id: Int @id state: String }
+model JobWithoutKey @noTime { id: Int state: String }
+`, `package generated
+
+import (
+ "errors"
+ "os"
+ "slices"
+ "testing"
+
+ luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+ "github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestIDWindows(t *testing.T) {
+ connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+ if connection == "" { t.Skip("requires an isolated LUXO_TEST_DATABASE_URL") }
+ ctx := t.Context()
+ db, err := pg.NewDB(ctx, connection)
+ if err != nil { t.Fatal(err) }
+ t.Cleanup(db.Close)
+ _, err = pg.Exec(ctx, db, "CREATE TABLE standard_jobs (id bigint PRIMARY KEY, state text NOT NULL, deleted_at timestamptz); "+
+   "INSERT INTO standard_jobs VALUES (1,'queued','2000-01-01T00:00:00Z'), (2,'queued',NULL), (3,'queued',NULL), (4,'queued',NULL); "+
+   "CREATE TABLE job_without_keys (id bigint NOT NULL, state text NOT NULL); "+
+   "INSERT INTO job_without_keys VALUES (1,'queued'),(1,'queued');")
+ if err != nil { t.Fatal(err) }
+ app := NewFromDB(db)
+ assertIDs := func(sql string, want []int64) {
+  t.Helper()
+  got, err := pg.QueryScalar[[]int64](ctx, db, sql)
+  if err != nil || !slices.Equal(got, want) { t.Fatalf("ids %v, error %v; want %v", got, err, want) }
+ }
+ updated, err := app.StandardJob.Where().OrderBy("id ASC").Offset(1).Limit(1).Update().SetState("running").Exec(ctx)
+ if err != nil || updated != 1 { t.Fatal(updated, err) }
+ assertIDs("SELECT ARRAY(SELECT id FROM standard_jobs WHERE state='running' ORDER BY id)", []int64{3})
+ deleted, err := app.StandardJob.WithDeleted().OrderBy("id ASC").Limit(1).SoftDelete(ctx)
+ if err != nil || deleted != 1 { t.Fatal(deleted, err) }
+ assertIDs("SELECT ARRAY(SELECT id FROM standard_jobs WHERE deleted_at IS NOT NULL ORDER BY id)", []int64{1, 2})
+ deleted, err = app.StandardJob.WithDeleted().OrderBy("id ASC").Limit(1).Delete(ctx)
+ if err != nil || deleted != 1 { t.Fatal(deleted, err) }
+ assertIDs("SELECT ARRAY(SELECT id FROM standard_jobs ORDER BY id)", []int64{2, 3, 4})
+ updated, err = app.JobWithoutKey.Where().Limit(1).Update().SetState("running").Exec(ctx)
+ var badRequest *luxerrors.AppError
+ if updated != 0 || !errors.As(err, &badRequest) || badRequest.Code != 400 { t.Fatal(updated, err) }
+ assertIDs("SELECT ARRAY(SELECT id FROM job_without_keys WHERE state='queued')", []int64{1, 1})
+ updated, err = app.JobWithoutKey.Where(JobWithoutKeyWhere.State.Eq("queued")).Update().SetState("running").Exec(ctx)
+ if err != nil || updated != 2 { t.Fatal(updated, err) }
+ assertIDs("SELECT ARRAY(SELECT id FROM job_without_keys WHERE state='running')", []int64{1, 1})
+}
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"StandardJob":   {"id": 1, "state": 2},
+		"JobWithoutKey": {"id": 1, "state": 2},
+	}})
 }
 
 func TestGeneratedQueryReceiverSnapshot(t *testing.T) {

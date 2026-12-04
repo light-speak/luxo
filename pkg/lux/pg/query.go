@@ -3,9 +3,11 @@ package pg
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/errors"
@@ -15,6 +17,8 @@ import (
 // Holds *pg.DB directly — zero interface, zero any.
 type Query[T any] struct {
 	queryReader[T]
+	limitSet     bool
+	idPrimaryKey bool
 }
 
 // queryReader promotes read terminals to nominal generated query types. The
@@ -33,6 +37,13 @@ type queryReader[T any] struct {
 // NewQuery creates a Query for the given table.
 func NewQuery[T any](db *DB, table string, scan ScanFunc[T], conds []lux.Condition) *Query[T] {
 	return &Query[T]{queryReader: queryReader[T]{db: db, table: table, scan: scan, conds: conds}}
+}
+
+// NewIDQuery creates a Query for a table whose primary key is the id column.
+func NewIDQuery[T any](db *DB, table string, scan ScanFunc[T], conds []lux.Condition) *Query[T] {
+	q := NewQuery(db, table, scan, conds)
+	q.idPrimaryKey = true
+	return q
 }
 
 // Where appends additional conditions to the query (chainable).
@@ -267,6 +278,7 @@ func (q *Query[T]) OrderBy(clauses ...string) *Query[T] {
 // Limit sets the maximum number of records.
 func (q *Query[T]) Limit(n int) *Query[T] {
 	q.limit = n
+	q.limitSet = true
 	return q
 }
 
@@ -285,21 +297,113 @@ func (q *queryReader[T]) GroupBy[R any](ctx context.Context, groupCols []string,
 
 // Delete deletes all matching records.
 func (q *Query[T]) Delete(ctx context.Context) (int64, error) {
-	query, args := lux.BuildDeleteSQL(q.table, q.conds)
+	return q.DeleteWindow(ctx, "")
+}
+
+// DeleteWindow deletes matching rows in the query window. A bounded
+// query requires the unquoted name of its table's primary key column.
+// Candidate order and membership come from the statement snapshot. DELETE
+// checks the predicate and row policy on each target, so rejected or vanished
+// candidates can leave the window partly empty. A volatile SQL predicate can
+// produce different results during candidate selection and target matching.
+func (q *Query[T]) DeleteWindow(ctx context.Context, primaryKey string) (int64, error) {
+	conditions, err := q.mutationConditions(primaryKey, deleteMutation)
+	if err != nil {
+		return 0, err
+	}
+	query, args := lux.BuildDeleteSQL(q.table, conditions)
 	return Exec(ctx, q.db, query, args...)
 }
 
 // SoftDelete marks matching records as deleted by setting deleted_at = NOW().
 // Only affects records where deleted_at IS NULL.
 func (q *Query[T]) SoftDelete(ctx context.Context) (int64, error) {
-	query, args := lux.BuildSoftDeleteSQL(q.table, time.Now(), q.conds)
+	return q.SoftDeleteWindow(ctx, "")
+}
+
+// SoftDeleteWindow applies the query window to matching live rows.
+// A bounded query requires the unquoted name of its table's primary key column.
+func (q *Query[T]) SoftDeleteWindow(ctx context.Context, primaryKey string) (int64, error) {
+	conditions, err := q.mutationConditions(primaryKey, softDeleteMutation)
+	if err != nil {
+		return 0, err
+	}
+	query, args := lux.BuildSoftDeleteSQL(q.table, time.Now(), conditions)
 	return Exec(ctx, q.db, query, args...)
 }
 
 // Update updates all matching records with the given fields.
 func (q *Query[T]) Update(ctx context.Context, sets ...lux.SetField) (int64, error) {
-	query, args := lux.BuildUpdateSQL(q.table, sets, q.conds)
+	return q.UpdateWindow(ctx, "", sets...)
+}
+
+// UpdateWindow updates matching rows in the query window. A bounded
+// query requires the unquoted name of its table's primary key column.
+func (q *Query[T]) UpdateWindow(ctx context.Context, primaryKey string, sets ...lux.SetField) (int64, error) {
+	conditions, err := q.mutationConditions(primaryKey, updateMutation)
+	if err != nil {
+		return 0, err
+	}
+	query, args := lux.BuildUpdateSQL(q.table, sets, conditions)
 	return Exec(ctx, q.db, query, args...)
+}
+
+type mutationKind uint8
+
+const (
+	updateMutation mutationKind = iota
+	deleteMutation
+	softDeleteMutation
+)
+
+func (q *Query[T]) mutationConditions(primaryKey string, kind mutationKind) ([]lux.Condition, error) {
+	if q.limitSet && q.limit <= 0 {
+		return nil, errors.BadRequest.WithData(&errors.ParamError{Param: "limit", Error: "must be positive for mutations"})
+	}
+	if q.offset < 0 {
+		return nil, errors.BadRequest.WithData(&errors.ParamError{Param: "offset", Error: "must be non-negative for mutations"})
+	}
+	if q.limit == 0 && q.offset == 0 {
+		return q.conds, nil
+	}
+	key := `"id"`
+	if primaryKey != "" {
+		key = pgx.Identifier{primaryKey}.Sanitize()
+	} else if !q.idPrimaryKey {
+		return nil, errors.BadRequest.WithData(&errors.ParamError{Param: "query", Error: "a primary key is required for bounded mutations"})
+	}
+	conditions := q.conds
+	if kind == softDeleteMutation {
+		conditions = append(slices.Clone(conditions), lux.NewTimeField("deleted_at").IsNull())
+	}
+	window := mutationWindow{
+		table: q.table, key: key,
+		conditions: conditions, orderBy: q.orderBy, limit: q.limit, offset: q.offset,
+	}
+	if kind == deleteMutation {
+		return []lux.Condition{deleteWindow(window)}, nil
+	}
+	return []lux.Condition{window}, nil
+}
+
+type mutationWindow struct {
+	table, key    string
+	conditions    []lux.Condition
+	orderBy       []string
+	limit, offset int
+}
+
+func (window mutationWindow) ToSQL(argOffset int) (string, []any) {
+	query, args := lux.BuildSelectSQLStartingAt(argOffset, window.table, []string{window.key},
+		window.conditions, window.orderBy, window.limit, window.offset)
+	return window.key + " IN (" + query + " FOR UPDATE)", args
+}
+
+type deleteWindow mutationWindow
+
+func (window deleteWindow) ToSQL(argOffset int) (string, []any) {
+	return lux.BuildDeleteWindowConditionSQL(argOffset, window.table, window.key, window.conditions,
+		window.orderBy, window.limit, window.offset)
 }
 
 // --- CreateBase[T] ---

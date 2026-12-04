@@ -30,9 +30,14 @@ type AggregateSpec struct {
 
 // BuildSelectSQL builds a SELECT query string with args.
 func BuildSelectSQL(table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
+	return BuildSelectSQLStartingAt(1, table, fields, conds, orderBy, limit, offset)
+}
+
+// BuildSelectSQLStartingAt builds a SELECT fragment using the given first bound
+// parameter index so it can follow parameters in an enclosing statement.
+func BuildSelectSQLStartingAt(argIdx int, table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
 	var b strings.Builder
 	var args []any
-	argIdx := 1
 
 	b.Grow(selectPrefixSize(table, fields))
 	b.WriteString("SELECT ")
@@ -118,6 +123,32 @@ func BuildDeleteSQL(table string, conds []Condition) (string, []any) {
 	b.WriteString(table)
 	argIdx, args = appendWhere(&b, argIdx, args, conds)
 	_ = argIdx
+	return b.String(), args
+}
+
+// BuildDeleteWindowConditionSQL selects primary keys in the statement snapshot
+// and includes the same predicate for DELETE to recheck on the target row.
+func BuildDeleteWindowConditionSQL(argIdx int, table, key string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
+	var b strings.Builder
+	var args []any
+	b.Grow(len(" IN (SELECT  FROM )") + 2*len(key) + len(table))
+	b.WriteString(key)
+	b.WriteString(" IN (SELECT ")
+	b.WriteString(key)
+	b.WriteString(" FROM ")
+	b.WriteString(table)
+	whereStart := b.Len()
+	argIdx, args = appendWhere(&b, argIdx, args, conds)
+	whereEnd := b.Len()
+	appendOrderBy(&b, orderBy)
+	appendLimitOffset(&b, &argIdx, &args, limit, offset)
+	b.WriteByte(')')
+	if whereEnd != whereStart {
+		predicate := b.String()[whereStart+len(" WHERE ") : whereEnd]
+		b.WriteString(" AND (")
+		b.WriteString(predicate)
+		b.WriteByte(')')
+	}
 	return b.String(), args
 }
 
