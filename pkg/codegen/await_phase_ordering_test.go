@@ -23,6 +23,13 @@ func TestAwaitTerminalNativeKeepsItsOwnSuspension(t *testing.T) {
 	if prefix == nil || prefix.cut.kind != awaitResumableBoundary || !prefix.splitsDiagnostic(diagnostic) || !prefix.splitsNative(call) {
 		t.Fatal("the diagnostic and the terminal native wait must each release the task's memory guard")
 	}
+	forward := &ast.FnDecl{Name: "forward", ReturnType: &ast.TypeRef{Name: "Int"}, Body: &ast.Block{Stmts: []ast.Stmt{
+		&ast.ValStmt{Name: "value", Value: expr},
+		&ast.ReturnStmt{Value: &ast.Ident{Name: "value"}},
+	}}}
+	if completion, next := c.planAwaitFunctionCompletion(forward, nil, false); completion != nil || next != nil {
+		t.Fatal("a native wait must keep its suspension instead of becoming a checked completion prefix")
+	}
 }
 
 func TestAwaitWholeWriterOrdersReaderWithoutBlockingPeers(t *testing.T) {
@@ -252,6 +259,38 @@ fn useOpaqueWriterWithEarlyRejection(entry: Entry, reject: Boolean): Int {
  }
  return changed + read
 }
+fn readOrReject(entry: Entry, reject: Boolean): Int {
+ val allowed = !reject
+ return when allowed { false -> { throw error.NotFound } else -> entry.value + 1 }
+}
+fn forwardReadOrReject(entry: Entry, reject: Boolean): Int { return readOrReject(entry, reject) }
+fn useForwardedConditionalRejection(entry: Entry, reject: Boolean): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  forwardReadOrReject(entry, reject)
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useForwardedEarlyRejection(entry: Entry, reject: Boolean): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) forwardReadOrReject(entry, reject) }
+ return changed + read
+}
+fn useNullSubjectRejection(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when null {
+   1 -> { throw error.NotFound }
+   is Entry -> { throw error.NotFound }
+   else -> entry.value + 1
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
 fn useOpaqueWriterWithDetachedPeer(entry: Entry): Int {
  val gate: Channel<Int> = Channel(0)
  val (changed, before) = await { opaqueWriter(entry, gate, false) forwardSignal(entry, gate) }
@@ -300,6 +339,8 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
   {"unreachable Int, String, Float, and Duration arms preserve completion waits", app.useOpaqueWriterWithScalarBranches, 233331},
   {"a conditional rejection leaves the value arm ordered", func(ctx context.Context, e *Entry) (int64, error) { return app.useOpaqueWriterWithConditionalRejection(ctx, e, false) }, 231},
   {"a conditional rejection leaves the bound value arm ordered", func(ctx context.Context, e *Entry) (int64, error) { return app.useOpaqueWriterWithBoundConditionalRejection(ctx, e, false) }, 231},
+  {"a forwarded conditional rejection leaves the value arm ordered", func(ctx context.Context, e *Entry) (int64, error) { return app.useForwardedConditionalRejection(ctx, e, false) }, 231},
+  {"a null subject cannot reach non-null arms", app.useNullSubjectRejection, 231},
   {"opaque writer with detached peer", app.useOpaqueWriterWithDetachedPeer, 21},
   {"diagnostic followed by native wait", app.useLoggingTail, 12},
  } {
@@ -322,6 +363,7 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
   {"opaque writer with canceling peer", app.useOpaqueWriterWithCancelingPeer},
   {"a matching literal branch cancels the blocked writer", app.useOpaqueWriterWithMatchingBranch},
   {"a private conditional rejection cancels the blocked writer", func(ctx context.Context, e *Entry) (int64, error) { return app.useOpaqueWriterWithEarlyRejection(ctx, e, true) }},
+  {"a forwarded conditional rejection cancels a writer with no sender", func(ctx context.Context, e *Entry) (int64, error) { return app.useForwardedEarlyRejection(ctx, e, true) }},
   {"opaque writer with rejecting guard", app.useOpaqueWriterWithRejectingGuard},
  } {
   t.Run(sample.name, func(t *testing.T) {
@@ -842,11 +884,54 @@ func TestAwaitCompletionDoesNotInlineRecursiveForwarders(t *testing.T) {
 	if prefix := c.planAwaitCompletionPrelude(first); prefix != nil {
 		t.Fatal("recursive forwarding received a checked prefix")
 	}
+	if prefix := c.planAwaitIndependentWhenRejection(first); prefix != nil {
+		t.Fatal("recursive forwarding received an independent rejection phase")
+	}
+}
+
+func TestAwaitIndependentRejectionPreservesHelperEffects(t *testing.T) {
+	c := newCompiler(nil)
+	flag := &ast.Ident{Name: "reject"}
+	flag.SetTypeTag("Boolean")
+	pattern := &ast.Literal{Kind: token.True}
+	pattern.SetTypeTag("Boolean")
+	shared := &ast.MemberExpr{Object: &ast.Ident{Name: "entry"}, Field: "value"}
+	shared.SetTypeTag("Int")
+	failure := &ast.UnaryExpr{Op: "throw", Value: &ast.MemberExpr{Object: &ast.Ident{Name: "error"}, Field: "NotFound"}}
+	result := &ast.ReturnStmt{Value: &ast.WhenExpr{
+		Subject: flag, Branches: []*ast.WhenBranch{{Condition: pattern, Body: failure}}, Else: shared,
+	}}
+	fn := &ast.FnDecl{Name: "read", Params: []*ast.ParamDecl{{Name: "reject", Type: &ast.TypeRef{Name: "Boolean"}}},
+		ReturnType: &ast.TypeRef{Name: "Int"}, Body: &ast.Block{Stmts: []ast.Stmt{result}}}
+	c.functions = map[string]*ast.FnDecl{fn.Name: fn}
+	call := &ast.CallExpr{Func: &ast.Ident{Name: fn.Name}, Args: []*ast.NamedArg{{Value: pattern}}}
+	if prefix := c.planAwaitIndependentWhenRejection(call); prefix == nil {
+		t.Fatal("a helper that chooses between a private error and a shared read should preserve cancellation")
+	}
+	testShared := &ast.BinaryExpr{Op: "==", Left: shared, Right: &ast.Literal{Kind: token.Int, Value: "1"}}
+	testShared.SetTypeTag("Boolean")
+	call.Args[0].Value = testShared
+	if prefix := c.planAwaitIndependentWhenRejection(call); prefix != nil {
+		t.Fatal("a forwarded argument cannot read a shared value before the writer")
+	}
+	alias := &ast.FnDecl{Name: "alias", ReturnType: fn.ReturnType, Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: call}}}}
+	c.functions[alias.Name] = alias
+	if prefix := c.planAwaitIndependentWhenRejection(&ast.CallExpr{Func: &ast.Ident{Name: alias.Name}}); prefix != nil {
+		t.Fatal("an intermediate helper cannot evaluate a shared argument before the writer")
+	}
+	call.Args[0].Value = pattern
+	fn.Body.Stmts = []ast.Stmt{&ast.ExprStmt{Expr: &ast.CallExpr{Func: &ast.Ident{Name: "signal"}}}, result}
+	if prefix := c.planAwaitIndependentWhenRejection(call); prefix != nil {
+		t.Fatal("an opaque operation can be a prerequisite of the writer")
+	}
 }
 
 func TestConstantWhenMatch(t *testing.T) {
 	literal := func(kind token.Type, value string) *ast.Literal { return &ast.Literal{Kind: kind, Value: value} }
 	falseValue := &ast.Literal{Kind: token.False}
+	nullValue := literal(token.Null, "null")
+	nullAwait := &ast.AwaitExpr{}
+	nullAwait.SetTypeTag("null")
 	if matched, known := constantWhenMatch(nil, falseValue); matched || !known {
 		t.Fatal("a subjectless false condition must be unreachable")
 	}
@@ -862,7 +947,10 @@ func TestConstantWhenMatch(t *testing.T) {
 		{"dynamic pattern", falseValue, &ast.Ident{Name: "condition"}, false, false},
 		{"non-Boolean subjectless pattern", nil, literal(token.Int, "1"), false, false},
 		{"different literal kinds", literal(token.Int, "1"), literal(token.String, "1"), false, false},
-		{"unsupported pattern", literal(token.Null, "null"), literal(token.Null, "null"), false, false},
+		{"literal null subject matches null", nullValue, nullValue, true, true},
+		{"awaited null subject does not match a non-null literal", nullAwait, falseValue, false, true},
+		{"null subject with dynamic pattern", nullValue, &ast.Ident{Name: "condition"}, false, false},
+		{"unsupported pattern", literal(token.Illegal, ""), literal(token.Illegal, ""), false, false},
 		{"invalid float", literal(token.Float, "1.0"), literal(token.Float, "bad"), false, false},
 		{"invalid duration", literal(token.Duration, "1s"), literal(token.Duration, "bad"), false, false},
 	} {

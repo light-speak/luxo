@@ -913,12 +913,12 @@ func (c *compiler) planAwaitCompletionPrelude(source ast.Expr) *awaitPhasePrefix
 	if !ok {
 		return nil
 	}
-	return c.planAwaitForwardedCompletion(call)
+	return c.planAwaitForwardedCompletion(call, false)
 }
 
 // A return that only forwards a call can preserve the innermost checked
 // prefix. Each hop evaluates its own arguments in the ordinary parameter scope.
-func (c *compiler) planAwaitForwardedCompletion(call *ast.CallExpr) *awaitPhasePrefix {
+func (c *compiler) planAwaitForwardedCompletion(call *ast.CallExpr, independentRejection bool) *awaitPhasePrefix {
 	var callStorage [8]*ast.CallExpr
 	var functionStorage [8]*ast.FnDecl
 	calls, functions := callStorage[:0], functionStorage[:0]
@@ -931,16 +931,23 @@ func (c *compiler) planAwaitForwardedCompletion(call *ast.CallExpr) *awaitPhaseP
 			return nil
 		}
 		calls, functions = append(calls, call), append(functions, fn)
-		completion, next := scope.planAwaitFunctionCompletion(fn, functions)
-		if completion == nil && next == nil || !scope.awaitCompletionArguments(call, fn) {
+		completion, next := scope.planAwaitFunctionCompletion(fn, functions, independentRejection)
+		if completion == nil && next == nil || !independentRejection && !scope.awaitCompletionArguments(call, fn) {
 			return nil
 		}
 		if completion != nil {
+			if independentRejection && !c.awaitForwardedCompletionArguments(calls, functions) {
+				return nil
+			}
 			forwarders := make(map[*ast.CallExpr]*ast.FnDecl, len(calls))
 			for index, site := range calls {
 				forwarders[site] = functions[index]
 			}
 			return &awaitPhasePrefix{forwarders: forwarders, completion: completion}
+		}
+		call = next
+		if independentRejection {
+			continue
 		}
 		if scope == c {
 			nested = *c
@@ -950,15 +957,44 @@ func (c *compiler) planAwaitForwardedCompletion(call *ast.CallExpr) *awaitPhaseP
 		}
 		clear(scope.vars)
 		registerCallableParams(scope, fn.Params)
-		call = next
 	}
 }
 
-func (c *compiler) planAwaitFunctionCompletion(fn *ast.FnDecl, calls []*ast.FnDecl) (*awaitCompletionPrelude, *ast.CallExpr) {
+// Rejection planning uses the callee's private locals. Resolve forwarded
+// argument scopes only once a terminal when has a safe completion plan.
+func (c *compiler) awaitForwardedCompletionArguments(calls []*ast.CallExpr, functions []*ast.FnDecl) bool {
+	if !c.awaitCompletionArguments(calls[0], functions[0]) {
+		return false
+	}
+	if len(calls) == 1 {
+		return true
+	}
+	scope := *c
+	scope.vars = make(map[string]valType, len(functions[0].Params))
+	scope.expressionBindings = nil
+	for index := 1; index < len(calls); index++ {
+		clear(scope.vars)
+		registerCallableParams(&scope, functions[index-1].Params)
+		if !scope.awaitCompletionArguments(calls[index], functions[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *compiler) planAwaitFunctionCompletion(fn *ast.FnDecl, calls []*ast.FnDecl, independentRejection bool) (*awaitCompletionPrelude, *ast.CallExpr) {
 	last := len(fn.Body.Stmts) - 1
-	var sites awaitForwardingSites
-	returned, _ := c.awaitForwardingReturn(fn, &sites, false)
-	if returned == nil || sites.hasSuspensions() {
+	var returned *ast.ReturnStmt
+	if independentRejection {
+		returned, _ = fn.Body.Stmts[last].(*ast.ReturnStmt)
+	} else {
+		var sites awaitForwardingSites
+		returned, _ = c.awaitForwardingReturn(fn, &sites, false)
+		if sites.hasSuspensions() {
+			return nil, nil
+		}
+	}
+	if returned == nil {
 		return nil, nil
 	}
 	if last == 0 {
@@ -966,8 +1002,19 @@ func (c *compiler) planAwaitFunctionCompletion(fn *ast.FnDecl, calls []*ast.FnDe
 			return nil, next
 		}
 	}
+	if independentRejection {
+		if _, isWhen := returned.Value.(*ast.WhenExpr); !isWhen {
+			return nil, nil
+		}
+	}
 	locals := awaitCompletionLocals(fn.Params)
 	split, canFail := c.awaitPrivateCompletionStatements(fn.Body.Stmts[:last], locals, calls)
+	if independentRejection {
+		if split != last {
+			return nil, nil
+		}
+		return c.planAwaitWhenRejection(returned.Value, locals, calls), nil
+	}
 	if canFail {
 		return &awaitCompletionPrelude{after: fn.Body.Stmts[split-1]}, nil
 	}
@@ -1090,30 +1137,36 @@ func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress, lo
 // A private rejection can cancel the writer immediately. A branch that only
 // reads shared values can wait without blocking any other peer.
 func (c *compiler) planAwaitIndependentWhenRejection(source ast.Expr) *awaitPhasePrefix {
-	branch, ok := source.(*ast.WhenExpr)
-	if !ok || !c.awaitPureOrRejectingWhen(branch) {
-		return nil
+	if completion := c.planAwaitWhenRejection(source, nil, nil); completion != nil {
+		return &awaitPhasePrefix{completion: completion}
 	}
-	completion := c.planAwaitWhenCompletion(branch, nil, nil, true)
-	if completion == nil {
-		return nil
+	if call, ok := source.(*ast.CallExpr); ok {
+		return c.planAwaitForwardedCompletion(call, true)
 	}
-	return &awaitPhasePrefix{completion: completion}
+	return nil
 }
 
-func (c *compiler) awaitPureOrRejectingWhen(branch *ast.WhenExpr) bool {
+func (c *compiler) planAwaitWhenRejection(source ast.Expr, locals map[string]bool, calls []*ast.FnDecl) *awaitCompletionPrelude {
+	branch, ok := source.(*ast.WhenExpr)
+	if !ok || !c.awaitPureOrRejectingWhen(branch, locals, calls) {
+		return nil
+	}
+	return c.planAwaitWhenCompletion(branch, locals, calls, true)
+}
+
+func (c *compiler) awaitPureOrRejectingWhen(branch *ast.WhenExpr, locals map[string]bool, calls []*ast.FnDecl) bool {
 	if branch.Subject != nil {
-		if private, _ := c.awaitPrivateCompletionValue(branch.Subject, nil, nil); !private {
+		if private, _ := c.awaitPrivateCompletionValue(branch.Subject, locals, calls); !private {
 			return false
 		}
 	}
 	for _, arm := range branch.Branches {
-		private, _ := c.awaitPrivateCompletionValue(arm.Condition, nil, nil)
-		if !private || expressionMayHaveEffects(arm.Body) && !c.awaitIndependentThrow(arm.Body, nil) {
+		private, _ := c.awaitPrivateCompletionValue(arm.Condition, locals, calls)
+		if !private || expressionMayHaveEffects(arm.Body) && !c.awaitIndependentThrow(arm.Body, locals) {
 			return false
 		}
 	}
-	return branch.Else == nil || !expressionMayHaveEffects(branch.Else) || c.awaitIndependentThrow(branch.Else, nil)
+	return branch.Else == nil || !expressionMayHaveEffects(branch.Else) || c.awaitIndependentThrow(branch.Else, locals)
 }
 
 func (c *compiler) awaitIndependentThrow(expr ast.Expr, locals map[string]bool) bool {
@@ -1142,8 +1195,11 @@ func (c *compiler) awaitIndependentThrow(expr ast.Expr, locals map[string]bool) 
 	if !ok || root.Name != "error" {
 		return false
 	}
-	_, locallyBound := locals[root.Name]
-	return !locallyBound && c.vars[root.Name].name == ""
+	if locals != nil {
+		_, locallyBound := locals[root.Name]
+		return !locallyBound
+	}
+	return c.vars[root.Name].name == ""
 }
 
 func (c *compiler) planAwaitWhenBranches(expr *ast.WhenExpr, branches []awaitWhenCompletionBranch, plan *awaitWhenProgress, locals map[string]bool, calls []*ast.FnDecl) bool {
