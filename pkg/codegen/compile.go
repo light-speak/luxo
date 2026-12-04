@@ -3713,7 +3713,7 @@ func (c *compiler) emitAwaitTasks(tasks []awaitTask) {
 		group, first := awaitAggregateGroupAt(groups, index)
 		if group != nil {
 			if first {
-				c.emitAwaitAggregateGroup(*group)
+				c.emitAwaitAggregateGroup(*group, tasks)
 			}
 			continue
 		}
@@ -3732,7 +3732,6 @@ func (c *compiler) emitAwaitTasks(tasks []awaitTask) {
 
 type awaitAggregate struct {
 	taskIndex   int
-	varName     string
 	model       string
 	function    string
 	column      string
@@ -3829,7 +3828,7 @@ func (c *compiler) awaitAggregate(taskIndex int, task awaitTask, buffers ...*str
 		return awaitAggregate{}, false
 	}
 	return awaitAggregate{
-		taskIndex: taskIndex, varName: task.varName, model: root.Name, function: terminal.method,
+		taskIndex: taskIndex, model: root.Name, function: terminal.method,
 		column: column, conditions: predicates.conditions, preparation: predicates.preparation,
 	}, true
 }
@@ -3973,6 +3972,9 @@ func conditionCounts(conditions []string) map[string]int {
 }
 
 func subtractAggregateConditions(conditions, common []string) []string {
+	if len(common) == 0 {
+		return conditions
+	}
 	remaining := conditionCounts(common)
 	result := make([]string, 0, len(conditions)-len(common))
 	for _, condition := range conditions {
@@ -3996,7 +3998,7 @@ func awaitAggregateGroupAt(groups []awaitAggregateGroup, taskIndex int) (*awaitA
 	return nil, false
 }
 
-func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup) {
+func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup, tasks []awaitTask) {
 	c.aggregateTmp++
 	result := fmt.Sprintf("_luxoAggregates%d", c.aggregateTmp)
 	base := fmt.Sprintf("app.%s.Where(%s)", group.model, strings.Join(group.common, ", "))
@@ -4007,14 +4009,14 @@ func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup) {
 	arguments := strings.Join(specs, ", ")
 	c.write("g.Go(func() error {")
 	c.emitAwaitAggregatePreparation(group.tasks, base, arguments)
-	if c.emitMixedAggregateGroup(group, base, arguments) {
+	if c.emitMixedAggregateGroup(group, tasks, base, arguments) {
 		c.write("})")
 		return
 	}
 	c.write("\t%s, err := %s.AggregateBatch(gctx, %s)", result, base, arguments)
 	c.write("\tif err != nil { return err }")
 	for index, task := range group.tasks {
-		c.write("\t%s = %s[%d]", c.bindings.name(task.varName), result, index)
+		c.write("\t%s = %s[%d]", c.bindings.name(tasks[task.taskIndex].varName), result, index)
 	}
 	c.write("\treturn nil")
 	c.write("})")

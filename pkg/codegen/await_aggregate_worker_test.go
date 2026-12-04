@@ -6,6 +6,14 @@ import (
 	"testing"
 )
 
+func TestSubtractAggregateConditionsReusesUnchangedPredicates(t *testing.T) {
+	predicates := []string{"status", "priority"}
+	remaining := subtractAggregateConditions(predicates, nil)
+	if len(remaining) != len(predicates) || &remaining[0] != &predicates[0] {
+		t.Fatalf("unchanged aggregate predicates were copied: %v", remaining)
+	}
+}
+
 func TestAwaitFunctionStyleCountRemainsAnIndependentTask(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Ledger @noTime { id: Int @id }
 fn counts(id: Int): Int {

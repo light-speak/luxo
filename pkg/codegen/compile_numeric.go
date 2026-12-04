@@ -68,13 +68,13 @@ func (c *compiler) aggregateValueType(expr ast.Expr, model string, link chainLin
 	}
 }
 
-func (c *compiler) emitMixedAggregateGroup(group awaitAggregateGroup, base, specs string) bool {
+func (c *compiler) emitMixedAggregateGroup(group awaitAggregateGroup, tasks []awaitTask, base, specs string) bool {
 	mixed := false
 	targets := make([]string, len(group.tasks))
 	for i, task := range group.tasks {
 		kind := c.aggregateType(task.model, task.function, task.column)
 		mixed = mixed || kind != "Int"
-		targets[i] = "{" + kind + ": &" + c.bindings.name(task.varName) + "}"
+		targets[i] = "{" + kind + ": &" + c.bindings.name(tasks[task.taskIndex].varName) + "}"
 	}
 	if !mixed {
 		return false
