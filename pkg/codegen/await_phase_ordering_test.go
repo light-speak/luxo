@@ -81,7 +81,7 @@ func TestAwaitProgressPrerequisitesIncludeDiagnosticContinuations(t *testing.T) 
 func TestAwaitCompletionPreludeKeepsReboundArgumentsBehindTheirWait(t *testing.T) {
 	argument := awaitRegion{name: "denominator"}
 	shared := awaitRegion{name: "Entry", object: true}
-	prefix := &awaitPhasePrefix{completion: &awaitCompletionPrelude{statements: 1}}
+	prefix := &awaitPhasePrefix{completion: &awaitCompletionPrelude{after: &ast.ValStmt{}}}
 	reader := awaitTask{body: "already prepared"}
 	effects := []awaitTaskEffects{
 		{accesses: []awaitAccess{{region: shared, write: true}}, synchronizes: true},
@@ -133,6 +133,29 @@ fn useOpaqueWriter(entry: Entry): Int {
  val (changed, direct, observed, sent) = await { opaqueWriter(entry, gate, false) entry.value + 1 observeValue(entry) signalOnly(gate) }
  return changed * 1000 + direct * 100 + observed * 10 + sent
 }
+fn useOpaqueWriterWithConstantBranch(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when true {
+   false -> { throw error.NotFound }
+   else -> entry.value + 1
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useOpaqueWriterWithMatchingBranch(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  when false {
+   false -> { throw error.NotFound }
+   else -> entry.value + 1
+  }
+ }
+ return changed + read
+}
 fn useOpaqueWriterWithDetachedPeer(entry: Entry): Int {
  val gate: Channel<Int> = Channel(0)
  val (changed, before) = await { opaqueWriter(entry, gate, false) forwardSignal(entry, gate) }
@@ -177,6 +200,7 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
   want int64
  }{
   {"opaque writer", app.useOpaqueWriter, 2341},
+  {"an unreachable literal branch cannot advance a peer", app.useOpaqueWriterWithConstantBranch, 231},
   {"opaque writer with detached peer", app.useOpaqueWriterWithDetachedPeer, 21},
   {"diagnostic followed by native wait", app.useLoggingTail, 12},
  } {
@@ -197,6 +221,7 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
   run func(context.Context, *Entry) (int64, error)
  }{
   {"opaque writer with canceling peer", app.useOpaqueWriterWithCancelingPeer},
+  {"a matching literal branch cancels the blocked writer", app.useOpaqueWriterWithMatchingBranch},
   {"opaque writer with rejecting guard", app.useOpaqueWriterWithRejectingGuard},
  } {
   t.Run(sample.name, func(t *testing.T) {
@@ -227,6 +252,54 @@ fn checkedPart(denominator: Int): Int { return 1 / denominator }
 fn checkedRead(entry: Entry, denominator: Int = 0): Int {
  val part = checkedPart(denominator)
  return entry.value + part
+}
+fn checkedInlineRead(entry: Entry, denominator: Int = 0): Int {
+ return checkedPart(denominator) + entry.value
+}
+fn aliasCheckedReader(entry: Entry, denominator: Int): Int {
+ return checkedInlineRead(entry, denominator)
+}
+fn aliasCheckedWithDefault(entry: Entry): Int {
+ return aliasCheckedReader(entry: entry, denominator: 0)
+}
+fn aliasCheckedDeclaration(entry: Entry, denominator: Int): Int {
+ return checkedRead(entry, denominator)
+}
+fn useAliasCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) aliasCheckedWithDefault(entry) }
+ return changed + read
+}
+fn useAliasCheckedDeclaration(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) aliasCheckedDeclaration(entry, denominator) }
+ return changed + read
+}
+fn useAliasCheckedWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) aliasCheckedReader(entry, denominator) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn useCheckedInlinePeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedInlineRead(entry, denominator) }
+ return changed + read
+}
+fn useCheckedInlineDefault(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedInlineRead(entry: entry) }
+ return changed + read
+}
+fn plainInlineRead(entry: Entry): Int { return entry.value + 1 }
+fn usePlainInlineWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) plainInlineRead(entry) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn useCheckedInlineWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedInlineRead(entry, denominator: denominator) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
 }
 fn useCheckedPeer(entry: Entry, denominator: Int): Int {
  val gate: Channel<Int> = Channel(0)
@@ -570,6 +643,10 @@ func TestCheckedAwaitPrefix(t *testing.T) {
   name string
   run func(context.Context, *Entry, int64) (int64, error)
  }{
+  {"forwarding through two helpers keeps the inner checked prefix", app.useAliasCheckedPeer},
+  {"a forwarded checked declaration waits in its own scope", app.useAliasCheckedDeclaration},
+  {"checked single-return reader cancels the blocked writer", app.useCheckedInlinePeer},
+  {"checked single-return reader uses its default before waiting", app.useCheckedInlineDefault},
   {"value failure cancels the blocked writer", app.useCheckedPeer},
   {"the skipped left read does not delay the checked right operand", app.useBothCheckedOperands},
   {"an outer private operand keeps its nested check", app.usePrivateFinalOperand},
@@ -605,6 +682,9 @@ func TestCheckedAwaitPrefix(t *testing.T) {
   name string
   run func(context.Context, *Entry, int64) (int64, error)
  }{
+  {"a plain single-return reader waits before it starts", app.usePlainInlineWithSender},
+  {"a successful forwarded check waits for the write", app.useAliasCheckedWithSender},
+  {"a successful checked single-return reader waits for the write", app.useCheckedInlineWithSender},
   {"successful helper prefix reads the written value", app.useCheckedReaderWithSender},
   {"computed arguments that read shared fields wait for the writer", app.useSharedArgumentWithSender},
   {"variadic helpers keep the ordinary call boundary", app.useVariadicReadWithSender},
@@ -650,6 +730,30 @@ func TestCheckedAwaitPrefix(t *testing.T) {
 `, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "value": 2}}})
 }
 
+func TestAwaitCompletionDoesNotInlineRecursiveForwarders(t *testing.T) {
+	c := newCompiler(nil)
+	first := &ast.CallExpr{Func: &ast.Ident{Name: "first"}}
+	second := &ast.CallExpr{Func: &ast.Ident{Name: "second"}}
+	integer := &ast.TypeRef{Name: "Int"}
+	c.functions = map[string]*ast.FnDecl{
+		"first":  {Name: "first", ReturnType: integer, Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: second}}}},
+		"second": {Name: "second", ReturnType: integer, Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: first}}}},
+	}
+	if prefix := c.planAwaitCompletionPrelude(first); prefix != nil {
+		t.Fatal("recursive forwarding received a checked prefix")
+	}
+}
+
+func TestConstantBooleanWhenMatchKeepsDynamicConditions(t *testing.T) {
+	falseValue := &ast.Literal{Kind: token.False}
+	if matched, known := constantBooleanWhenMatch(nil, falseValue); matched || !known {
+		t.Fatal("a subjectless false condition must be unreachable")
+	}
+	if _, known := constantBooleanWhenMatch(&ast.Ident{Name: "subject"}, falseValue); known {
+		t.Fatal("a dynamic subject must keep the branch effects")
+	}
+}
+
 func TestAwaitCompletionDeclinesUnprovenInputs(t *testing.T) {
 	c := newCompiler(nil)
 	integer := &ast.TypeRef{Name: "Int"}
@@ -671,17 +775,21 @@ func TestAwaitCompletionDeclinesUnprovenInputs(t *testing.T) {
 			}
 		})
 	}
-	if c.planAwaitWhenBranches(&ast.WhenExpr{}, nil, &awaitWhenProgress{}) {
+	fn.Params[0].Spread = true
+	if c.awaitCompletionArguments(&ast.CallExpr{Args: []*ast.NamedArg{{Value: value}}}, fn) {
+		t.Fatal("a variadic argument cannot enter a fixed completion scope")
+	}
+	if c.planAwaitWhenBranches(&ast.WhenExpr{}, nil, &awaitWhenProgress{}, nil, nil) {
 		t.Fatal("the planner inserted a wait into a missing else")
 	}
 	receive := &ast.UnaryExpr{Op: "<-", Value: &ast.Ident{Name: "signal"}}
 	selection := &ast.WhenExpr{Branches: []*ast.WhenBranch{{Condition: receive, Body: value}}}
-	if plan := c.planAwaitWhenCompletion(selection); plan != nil {
+	if plan := c.planAwaitWhenCompletion(selection, nil, nil); plan != nil {
 		t.Fatal("a channel select received a value-branch completion plan")
 	}
 	for _, op := range []string{"is", "<-"} {
 		expr := &ast.BinaryExpr{Op: op, Left: value, Right: value}
-		if plan, waited := c.planAwaitBinaryCompletion(expr); plan != nil || waited {
+		if plan, waited := c.planAwaitBinaryCompletion(expr, nil, nil); plan != nil || waited {
 			t.Fatalf("%s received a value-operand completion plan", op)
 		}
 	}
@@ -727,7 +835,7 @@ func TestAwaitCompletionKeepsUnprovenCallsBehindTheirWait(t *testing.T) {
 	}
 	shared := &ast.MemberExpr{Object: &ast.Ident{Name: "entry"}, Field: "value"}
 	shared.SetTypeTag("Int")
-	if plan, waited := c.planAwaitBinaryCompletion(&ast.BinaryExpr{Op: ">", Left: one, Right: shared}); plan != nil || waited {
+	if plan, waited := c.planAwaitBinaryCompletion(&ast.BinaryExpr{Op: ">", Left: one, Right: shared}, nil, nil); plan != nil || waited {
 		t.Fatal("an infallible value cannot justify moving a shared read")
 	}
 }

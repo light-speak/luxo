@@ -229,18 +229,30 @@ func (w *asyncCaptures) when(value *ast.WhenExpr) {
 		}
 		w.expression(condition)
 		previous := w.effectsDisabled
-		literal, constant := branch.Condition.(*ast.Literal)
-		if value.Subject == nil && constant && literal.Kind == token.False {
-			w.effectsDisabled = true
-		}
+		match, known := constantBooleanWhenMatch(value.Subject, branch.Condition)
+		w.effectsDisabled = previous || known && !match
 		w.expression(branch.Body)
-		w.effectsDisabled = previous
-		if value.Subject == nil && constant && literal.Kind == token.True {
-			w.effectsDisabled = true
-		}
+		w.effectsDisabled = previous || known && match
 	}
 	w.expression(value.Else)
 	w.effectsDisabled = disabled
+}
+
+// Constant Boolean branches still need their lexical references for Go lowering.
+// Only the effects of arms that cannot execute are excluded.
+func constantBooleanWhenMatch(subject, condition ast.Expr) (match, known bool) {
+	pattern, ok := condition.(*ast.Literal)
+	if !ok || (pattern.Kind != token.True && pattern.Kind != token.False) {
+		return false, false
+	}
+	if subject == nil {
+		return pattern.Kind == token.True, true
+	}
+	literal, ok := subject.(*ast.Literal)
+	if !ok || (literal.Kind != token.True && literal.Kind != token.False) {
+		return false, false
+	}
+	return literal.Kind == pattern.Kind, true
 }
 
 func (w *asyncCaptures) noteSynchronization() {

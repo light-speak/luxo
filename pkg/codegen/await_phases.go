@@ -50,7 +50,7 @@ type awaitPhasePrefix struct {
 type awaitCompletionPrelude struct {
 	first       awaitCompletionSite
 	following   []awaitCompletionSite
-	statements  int
+	after       ast.Stmt
 	waitFrom    int
 	waits       []string
 	conditional bool
@@ -670,9 +670,9 @@ func (c *compiler) compileAwaitForwarder(call *ast.CallExpr, fn *ast.FnDecl, res
 	registerCallableParams(&sub, fn.Params)
 	sub.bindAwaitForwarderArguments(fn, args, captured)
 	body := fn.Body.Stmts
-	for index, statement := range body[:len(body)-1] {
+	for _, statement := range body[:len(body)-1] {
 		sub.compileStmt(statement)
-		if completion := sub.awaitPhasePrefix.completion; completion != nil && completion.statements == index+1 {
+		if completion := sub.awaitPhasePrefix.completion; completion != nil && completion.after == statement {
 			sub.emitAwaitCompletionWait()
 		}
 	}
@@ -868,70 +868,113 @@ func awaitCompletionBindingsStable(effects []awaitTaskEffects, index int) bool {
 // for a peer. Delay the shared-storage part of the reader, leaving the check
 // in source order and keeping the reader's publication at task completion.
 func (c *compiler) planAwaitCompletionPrelude(source ast.Expr) *awaitPhasePrefix {
-	if completion, _ := c.planAwaitValueCompletion(source); completion != nil {
+	if completion, _ := c.planAwaitValueCompletion(source, nil, nil); completion != nil {
 		return &awaitPhasePrefix{completion: completion}
 	}
 	call, ok := source.(*ast.CallExpr)
 	if !ok {
 		return nil
 	}
-	fn := awaitLocalFunction(call, c.functions)
-	if fn == nil || c.selectionFunctions[fn.Name] || len(fn.Body.Stmts) < 2 || !c.awaitCompletionArguments(call, fn) {
-		return nil
+	return c.planAwaitForwardedCompletion(call)
+}
+
+// A return that only forwards a call can preserve the innermost checked
+// prefix. Each hop evaluates its own arguments in the ordinary parameter scope.
+func (c *compiler) planAwaitForwardedCompletion(call *ast.CallExpr) *awaitPhasePrefix {
+	var callStorage [8]*ast.CallExpr
+	var functionStorage [8]*ast.FnDecl
+	calls, functions := callStorage[:0], functionStorage[:0]
+	scope := c
+	var nested compiler
+	for {
+		fn := awaitLocalFunction(call, c.functions)
+		if fn == nil || c.selectionFunctions[fn.Name] || len(fn.Body.Stmts) == 0 ||
+			slices.Contains(functions, fn) {
+			return nil
+		}
+		calls, functions = append(calls, call), append(functions, fn)
+		completion, next := scope.planAwaitFunctionCompletion(fn, functions)
+		if completion == nil && next == nil || !scope.awaitCompletionArguments(call, fn) {
+			return nil
+		}
+		if completion != nil {
+			forwarders := make(map[*ast.CallExpr]*ast.FnDecl, len(calls))
+			for index, site := range calls {
+				forwarders[site] = functions[index]
+			}
+			return &awaitPhasePrefix{forwarders: forwarders, completion: completion}
+		}
+		if scope == c {
+			nested = *c
+			nested.vars = make(map[string]valType, len(fn.Params))
+			nested.expressionBindings = nil
+			scope = &nested
+		}
+		clear(scope.vars)
+		registerCallableParams(scope, fn.Params)
+		call = next
 	}
-	locals := awaitCompletionLocals(fn.Params)
-	var calls [8]*ast.FnDecl
-	calls[0] = fn
-	split, canFail := c.awaitPrivateCompletionStatements(fn.Body.Stmts[:len(fn.Body.Stmts)-1], locals, calls[:1])
-	if !canFail {
-		return nil
-	}
+}
+
+func (c *compiler) planAwaitFunctionCompletion(fn *ast.FnDecl, calls []*ast.FnDecl) (*awaitCompletionPrelude, *ast.CallExpr) {
+	last := len(fn.Body.Stmts) - 1
 	var sites awaitForwardingSites
 	returned, _ := c.awaitForwardingReturn(fn, &sites, false)
 	if returned == nil || sites.hasSuspensions() {
-		return nil
+		return nil, nil
 	}
-	return &awaitPhasePrefix{
-		forwarders: map[*ast.CallExpr]*ast.FnDecl{call: fn},
-		completion: &awaitCompletionPrelude{statements: split},
+	if last == 0 {
+		if next, ok := returned.Value.(*ast.CallExpr); ok {
+			return nil, next
+		}
 	}
+	locals := awaitCompletionLocals(fn.Params)
+	split, canFail := c.awaitPrivateCompletionStatements(fn.Body.Stmts[:last], locals, calls)
+	if canFail {
+		return &awaitCompletionPrelude{after: fn.Body.Stmts[split-1]}, nil
+	}
+	if split != last {
+		return nil, nil
+	}
+	completion, _ := c.planAwaitValueCompletion(returned.Value, locals, calls)
+	return completion, nil
 }
 
 // Follow the same evaluation order as lowering. An independent later operand
 // can supply the check only if the preceding operand has no unguarded reads.
-func (c *compiler) planAwaitValueCompletion(expr ast.Expr) (completion *awaitCompletionPrelude, waited bool) {
+func (c *compiler) planAwaitValueCompletion(expr ast.Expr, locals map[string]bool, calls []*ast.FnDecl) (completion *awaitCompletionPrelude, waited bool) {
 	switch value := expr.(type) {
 	case *ast.WhenExpr:
-		return c.planAwaitWhenCompletion(value), false
+		return c.planAwaitWhenCompletion(value, locals, calls), false
 	case *ast.BinaryExpr:
-		return c.planAwaitBinaryCompletion(value)
+		return c.planAwaitBinaryCompletion(value, locals, calls)
 	case *ast.UnaryExpr:
 		if value.Op == "!" || value.Op == "+" || value.Op == "-" {
-			return c.planAwaitValueCompletion(value.Value)
+			return c.planAwaitValueCompletion(value.Value, locals, calls)
 		}
 	}
 	return nil, false
 }
 
-func (c *compiler) planAwaitBinaryCompletion(expr *ast.BinaryExpr) (*awaitCompletionPrelude, bool) {
+func (c *compiler) planAwaitBinaryCompletion(expr *ast.BinaryExpr, locals map[string]bool, calls []*ast.FnDecl) (*awaitCompletionPrelude, bool) {
 	switch expr.Op {
 	case "is", "<-":
 		return nil, false
 	}
 	always := expr.Op != "&&" && expr.Op != "||"
-	privateLeft, leftError := c.awaitPrivateCompletionValue(expr.Left, nil, nil)
+	privateLeft, leftError := c.awaitPrivateCompletionValue(expr.Left, locals, calls)
 	var completion *awaitCompletionPrelude
 	if !privateLeft {
 		var waited bool
-		completion, waited = c.planAwaitValueCompletion(expr.Left)
+		completion, waited = c.planAwaitValueCompletion(expr.Left, locals, calls)
 		if completion == nil || waited {
 			return completion, waited
 		}
 	}
-	if privateRight, _ := c.awaitPrivateCompletionValue(expr.Right, nil, nil); privateRight {
+	if privateRight, _ := c.awaitPrivateCompletionValue(expr.Right, locals, calls); privateRight {
 		return completion, false
 	}
-	if right, waited := c.planAwaitValueCompletion(expr.Right); right != nil {
+	if right, waited := c.planAwaitValueCompletion(expr.Right, locals, calls); right != nil {
 		if completion == nil {
 			return right, always && waited
 		}
@@ -951,7 +994,7 @@ func (c *compiler) planAwaitBinaryCompletion(expr *ast.BinaryExpr) (*awaitComple
 // Each branch waits only on a path that evaluates a potentially shared value.
 // In the else chain, an unproven condition requires one wait for the remaining
 // conditions and bodies on that path.
-func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr) *awaitCompletionPrelude {
+func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr, locals map[string]bool, calls []*ast.FnDecl) *awaitCompletionPrelude {
 	var plan awaitWhenProgress
 	subjectWaited := false
 	if expr.Subject != nil {
@@ -960,7 +1003,7 @@ func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr) *awaitCompletionP
 			return nil
 		}
 		var beforeSubject bool
-		beforeSubject, subjectWaited = c.planAwaitWhenValue(subject, &plan)
+		beforeSubject, subjectWaited = c.planAwaitWhenValue(subject, &plan, locals, calls)
 		if beforeSubject {
 			return nil
 		}
@@ -970,7 +1013,7 @@ func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr) *awaitCompletionP
 	branches := make([]awaitWhenCompletionBranch, len(expr.Branches))
 	beforeElse := false
 	if !subjectWaited {
-		beforeElse = c.planAwaitWhenBranches(expr, branches, &plan)
+		beforeElse = c.planAwaitWhenBranches(expr, branches, &plan, locals, calls)
 	}
 	if !plan.canFail || !plan.needsWait {
 		return nil
@@ -988,13 +1031,13 @@ type awaitWhenProgress struct {
 	needsWait  bool
 }
 
-func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress) (before, waited bool) {
-	if private, fallible := c.awaitPrivateCompletionValue(expr, nil, nil); private {
+func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress, locals map[string]bool, calls []*ast.FnDecl) (before, waited bool) {
+	if private, fallible := c.awaitPrivateCompletionValue(expr, locals, calls); private {
 		plan.canFail = plan.canFail || fallible
 		return false, false
 	}
 	plan.needsWait = true
-	if nested, waited := c.planAwaitValueCompletion(expr); nested != nil {
+	if nested, waited := c.planAwaitValueCompletion(expr, locals, calls); nested != nil {
 		plan.completion.merge(nested)
 		plan.canFail = true
 		return false, waited
@@ -1002,19 +1045,19 @@ func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress) (b
 	return true, true
 }
 
-func (c *compiler) planAwaitWhenBranches(expr *ast.WhenExpr, branches []awaitWhenCompletionBranch, plan *awaitWhenProgress) bool {
+func (c *compiler) planAwaitWhenBranches(expr *ast.WhenExpr, branches []awaitWhenCompletionBranch, plan *awaitWhenProgress, locals map[string]bool, calls []*ast.FnDecl) bool {
 	for index, branch := range expr.Branches {
-		before, waited := c.planAwaitWhenValue(branch.Condition, plan)
+		before, waited := c.planAwaitWhenValue(branch.Condition, plan, locals, calls)
 		branches[index].beforeCondition = before
 		if waited {
 			return false
 		}
-		branches[index].beforeBody, _ = c.planAwaitWhenValue(branch.Body, plan)
+		branches[index].beforeBody, _ = c.planAwaitWhenValue(branch.Body, plan, locals, calls)
 	}
 	if expr.Else == nil {
 		return false
 	}
-	beforeElse, _ := c.planAwaitWhenValue(expr.Else, plan)
+	beforeElse, _ := c.planAwaitWhenValue(expr.Else, plan, locals, calls)
 	return beforeElse
 }
 
