@@ -93,6 +93,7 @@ type GeneratorContext struct {
 	bindingPlan        *bindingSymbolPlan
 	bindingSource      *semantic.Result
 	scopeFunctions     map[string]bool
+	scopeExpansion     *queryScopeExpansion
 	explicitSelections map[string]bool
 	querySQLSelectors  map[string]bool
 	paginationPlans    map[*ast.ApiDecl]*inferred.PaginationPlan

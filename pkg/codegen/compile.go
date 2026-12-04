@@ -1829,6 +1829,10 @@ func (c *compiler) dbPackage() string {
 // compileScopeExpr compiles a scope declaration's expression into Where conditions.
 // scope published = where(status == "PUBLISHED") → .Where(ModelWhere.Status.Eq("PUBLISHED"))
 func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope *ast.ScopeDecl) {
+	if !c.generator.beginQueryScope(modelName, scope) {
+		return
+	}
+	defer c.generator.endQueryScope()
 	chain := flattenChain(scope.Expr)
 	for _, link := range chain {
 		// Resolve method name: from link.method (chain) or link.expr (standalone call)
@@ -1851,6 +1855,51 @@ func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope 
 			}
 		}
 	}
+}
+
+type queryScopeFrame struct {
+	model string
+	scope *ast.ScopeDecl
+}
+
+type queryScopeExpansion struct {
+	active []queryScopeFrame
+	local  [2]queryScopeFrame
+	err    error
+}
+
+// Follow the scopes actually selected by query lowering, including the scopes
+// injected into bound queries, without changing their predicates.
+func (g *GeneratorContext) beginQueryScope(model string, scope *ast.ScopeDecl) bool {
+	if g.scopeExpansion == nil {
+		state := &queryScopeExpansion{}
+		state.active = state.local[:0]
+		g.scopeExpansion = state
+	}
+	state := g.scopeExpansion
+	if state.err != nil {
+		return false
+	}
+	for index, frame := range state.active {
+		if frame.scope == scope && frame.model == model {
+			var path strings.Builder
+			for _, step := range state.active[index:] {
+				path.WriteString(step.model)
+				path.WriteByte('.')
+				path.WriteString(step.scope.Name)
+				path.WriteString(" -> ")
+			}
+			state.err = fmt.Errorf("%s: cyclic @scope expansion: %s%s.%s", scope.Pos, path.String(), model, scope.Name)
+			return false
+		}
+	}
+	state.active = append(state.active, queryScopeFrame{model: model, scope: scope})
+	return true
+}
+
+func (g *GeneratorContext) endQueryScope() {
+	state := g.scopeExpansion
+	state.active = state.active[:len(state.active)-1]
 }
 
 // chainLink represents one link in a method chain.

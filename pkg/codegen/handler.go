@@ -113,13 +113,9 @@ func (g *GeneratorContext) scanHandlerBodyBuiltins(result *semantic.Result, feat
 	}
 }
 
-// generateHandlerFile produces handler.gen.go containing CRUD handlers,
+// generateHandlerFileChecked produces handler.gen.go containing CRUD handlers,
 // inferred handlers (zero-body APIs), and RegisterHandlers.
-func generateHandlerFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
-	return defaultGenerator().generateHandlerFile(result, packageName, enums)
-}
-
-func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
+func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, packageName string, enums map[string]bool) ([]byte, error) {
 	g = g.bindingContext(result, enums)
 	models, allModels := collectHandlerModels(result)
 	modelMap, inferredAPIs := collectInferredAPIs(result)
@@ -134,7 +130,7 @@ func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageN
 	}
 	remoteLoads := g.remoteLoadCallsForResult(result)
 	if len(models) == 0 && len(inferredAPIs) == 0 && !hasCompiledAPIs && !hasNativeAPIs && !hasServiceFns && len(remoteLoads) == 0 && !g.needsInternalModelHandlers(result, allModels, enums) {
-		return nil
+		return nil, nil
 	}
 	g = g.withRequestDeclarations(result, enums)
 	g.querySQLSelectors = nil
@@ -196,6 +192,9 @@ func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageN
 
 	// Federation resolve endpoints — svc:resolve:{Model}:{FK} for cross-module extends
 	g.generateFederationResolvers(&b, result, models, enums)
+	if g.scopeExpansion != nil && g.scopeExpansion.err != nil {
+		return nil, g.scopeExpansion.err
+	}
 	selectorImports := ""
 	if len(selectionModels) > 0 {
 		// Selector signatures only reference selection; avoid buffering their source.
@@ -211,7 +210,7 @@ func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageN
 		g.generateSQLColumnSelector(&out, model, enums)
 	}
 	out.WriteString(body)
-	return []byte(out.String())
+	return []byte(out.String()), nil
 }
 
 func (g *GeneratorContext) needsInternalModelHandlers(result *semantic.Result, models []*ast.ModelDecl, enums map[string]bool) bool {

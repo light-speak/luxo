@@ -276,7 +276,11 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if dlSrc := g.generateDataLoaderFile(result, packageName, enums, softModels); dlSrc != nil {
 		gr.Files["dataloader.gen.go"] = dlSrc
 	}
-	if handlerSrc := g.generateHandlerFile(result, packageName, enums); handlerSrc != nil {
+	handlerSrc, err := g.generateHandlerFileChecked(result, packageName, enums)
+	if err != nil {
+		return nil, err
+	}
+	if handlerSrc != nil {
 		gr.Files["handler.gen.go"] = handlerSrc
 	}
 	if nativeSrc := GenerateNativeFile(result, packageName); nativeSrc != nil {
