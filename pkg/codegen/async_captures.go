@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -229,7 +230,7 @@ func (w *asyncCaptures) when(value *ast.WhenExpr) {
 		}
 		w.expression(condition)
 		previous := w.effectsDisabled
-		match, known := constantBooleanWhenMatch(value.Subject, branch.Condition)
+		match, known := constantWhenMatch(value.Subject, branch.Condition)
 		w.effectsDisabled = previous || known && !match
 		w.expression(branch.Body)
 		w.effectsDisabled = previous || known && match
@@ -238,21 +239,43 @@ func (w *asyncCaptures) when(value *ast.WhenExpr) {
 	w.effectsDisabled = disabled
 }
 
-// Constant Boolean branches still need their lexical references for Go lowering.
+// Constant branches still need their lexical references for Go lowering.
 // Only the effects of arms that cannot execute are excluded.
-func constantBooleanWhenMatch(subject, condition ast.Expr) (match, known bool) {
+func constantWhenMatch(subject, condition ast.Expr) (match, known bool) {
 	pattern, ok := condition.(*ast.Literal)
-	if !ok || (pattern.Kind != token.True && pattern.Kind != token.False) {
+	if !ok {
 		return false, false
 	}
 	if subject == nil {
-		return pattern.Kind == token.True, true
+		return pattern.Kind == token.True, pattern.Kind == token.True || pattern.Kind == token.False
 	}
 	literal, ok := subject.(*ast.Literal)
-	if !ok || (literal.Kind != token.True && literal.Kind != token.False) {
+	if !ok {
 		return false, false
 	}
-	return literal.Kind == pattern.Kind, true
+	if literal.Kind == token.True || literal.Kind == token.False {
+		return literal.Kind == pattern.Kind, pattern.Kind == token.True || pattern.Kind == token.False
+	}
+	if literal.Kind != pattern.Kind {
+		return false, false
+	}
+	switch literal.Kind {
+	case token.Int:
+		return decimalIntegerLiteral(literal.Value) == decimalIntegerLiteral(pattern.Value), true
+	case token.String:
+		return literal.Value == pattern.Value, true
+	case token.Float:
+		// Go lowers Float literals to float64 before comparing them.
+		left, leftErr := strconv.ParseFloat(literal.Value, 64)
+		right, rightErr := strconv.ParseFloat(pattern.Value, 64)
+		return left == right, leftErr == nil && rightErr == nil
+	case token.Duration:
+		left, leftErr := globalDuration(literal.Value)
+		right, rightErr := globalDuration(pattern.Value)
+		return left == right, leftErr == nil && rightErr == nil
+	default:
+		return false, false
+	}
 }
 
 func (w *asyncCaptures) noteSynchronization() {

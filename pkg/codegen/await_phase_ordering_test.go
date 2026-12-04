@@ -89,17 +89,73 @@ func TestAwaitCompletionPreludeKeepsReboundArgumentsBehindTheirWait(t *testing.T
 		{accesses: []awaitAccess{{region: argument, write: true, rebound: true}}},
 	}
 	c := &compiler{}
-	if got := c.awaitCompletionPreludeAt(reader, effects, 1); got != nil {
+	if got := c.awaitCompletionPreludeAt(reader, effects, 1, false); got != nil {
 		t.Fatal("an argument reassigned by a peer cannot be part of the independent prefix")
 	}
 	effects[2].accesses[0].region.name = "independent"
-	if got := c.awaitCompletionPreludeAt(reader, effects, 1); got != prefix {
+	if got := c.awaitCompletionPreludeAt(reader, effects, 1, false); got != prefix {
 		t.Fatal("an unrelated reassignment blocked the independent prefix")
+	}
+}
+
+func TestAwaitIndependentWhenRejectionKeepsProgressDependencies(t *testing.T) {
+	c := newCompiler(nil)
+	c.vars["reject"] = valType{name: "Boolean"}
+	flag := &ast.Ident{Name: "reject"}
+	flag.SetTypeTag("Boolean")
+	pattern := &ast.Literal{Kind: token.True}
+	pattern.SetTypeTag("Boolean")
+	shared := &ast.MemberExpr{Object: &ast.Ident{Name: "entry"}, Field: "value"}
+	shared.SetTypeTag("Int")
+	failure := &ast.UnaryExpr{Op: "throw", Value: &ast.MemberExpr{Object: &ast.Ident{Name: "error"}, Field: "NotFound"}}
+	branch := &ast.WhenExpr{Subject: flag, Branches: []*ast.WhenBranch{{Condition: pattern, Body: failure}}, Else: shared}
+	for _, sample := range []struct {
+		name   string
+		phases []awaitTaskPhase
+		wait   bool
+		prefix bool
+	}{
+		{"independent reader", []awaitTaskPhase{{signal: "read"}, {}}, true, true},
+		{"completion prerequisite", []awaitTaskPhase{{signal: "read"}, {waitFor: []string{"read"}}}, false, false},
+		{"continuation prerequisite", []awaitTaskPhase{{signal: "read"}, {resumeAfter: []string{"read"}}}, false, false},
+		{"existing memory guard", []awaitTaskPhase{{memoryLock: 1}, {}}, false, false},
+		{"an already planned rejection can wait for another writer", []awaitTaskPhase{{cut: awaitPhaseCut{
+			prefix: &awaitPhasePrefix{completion: &awaitCompletionPrelude{independentRejection: true}},
+		}}, {}}, true, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			prefix, mayWait := c.awaitWriterObserver(awaitTask{source: branch}, sample.phases, []awaitTaskEffects{{advancesPeer: true}, {}}, 0, true)
+			if mayWait != sample.wait || (prefix != nil) != sample.prefix {
+				t.Fatalf("prefix present = %t, may wait = %t; want %t, %t", prefix != nil, mayWait, sample.prefix, sample.wait)
+			}
+		})
+	}
+	branch.Else = pattern
+	if prefix := c.planAwaitIndependentWhenRejection(branch); prefix != nil {
+		t.Fatal("a private result requires no shared-read continuation")
+	}
+	branch.Branches[0].Condition = shared
+	if prefix := c.planAwaitIndependentWhenRejection(branch); prefix != nil {
+		t.Fatal("a branch condition cannot read shared fields before the writer")
+	}
+	branch.Branches[0].Condition = pattern
+	branch.Else = &ast.AsyncExpr{Body: &ast.Block{}}
+	if prefix := c.planAwaitIndependentWhenRejection(branch); prefix != nil {
+		t.Fatal("detached work might be required to complete the writer")
+	}
+	branch.Subject = shared
+	if prefix := c.planAwaitIndependentWhenRejection(branch); prefix != nil {
+		t.Fatal("branch selection cannot read shared fields before the writer")
+	}
+	failure.Value = &ast.MemberExpr{Object: &ast.Ident{Name: "entry"}, Field: "failure"}
+	if c.awaitIndependentThrow(failure, nil) {
+		t.Fatal("a rejection that reads a model field cannot precede the writer")
 	}
 }
 
 func TestGeneratedAwaitWholeWriterAndDiagnosticNativeHandoff(t *testing.T) {
 	runGeneratedFixture(t, `model Entry @noTime { id: Int @id value: Int }
+error Rejected(detail: Int) { code: 422 message: "rejected" }
 fn waitForSignal(gate: Channel<Int>): Result<Int> @native
 fn opaqueWriter(entry: Entry, gate: Channel<Int>, early: Boolean): Int {
  if early { return entry.value }
@@ -156,6 +212,46 @@ fn useOpaqueWriterWithMatchingBranch(entry: Entry): Int {
  }
  return changed + read
 }
+fn useOpaqueWriterWithScalarBranches(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, readInt, readString, readFloat, readDuration, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when 01 { 2 -> { throw error.NotFound } else -> entry.value + 1 }
+  when "in" { "out" -> { throw error.NotFound } else -> entry.value + 1 }
+  when 1.25 { 2.25 -> { throw error.NotFound } else -> entry.value + 1 }
+  when 1m { 30s -> { throw error.NotFound } else -> entry.value + 1 }
+  signalOnly(gate)
+ }
+ return changed * 100000 + readInt * 10000 + readString * 1000 + readFloat * 100 + readDuration * 10 + sent
+}
+fn useOpaqueWriterWithConditionalRejection(entry: Entry, reject: Boolean): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when reject { true -> { throw error.NotFound } else -> entry.value + 1 }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useOpaqueWriterWithBoundConditionalRejection(entry: Entry, reject: Boolean): Int {
+ val gate: Channel<Int> = Channel(0)
+ var result = 0
+ await {
+  val changed = opaqueWriter(entry, gate, false)
+  val read = when reject { true -> throw Rejected(detail: 1) else -> entry.value + 1 }
+  val sent = signalOnly(gate)
+  result = changed * 100 + read * 10 + sent
+ }
+ return result
+}
+fn useOpaqueWriterWithEarlyRejection(entry: Entry, reject: Boolean): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  when reject { true -> { throw error.NotFound } else -> entry.value + 1 }
+ }
+ return changed + read
+}
 fn useOpaqueWriterWithDetachedPeer(entry: Entry): Int {
  val gate: Channel<Int> = Channel(0)
  val (changed, before) = await { opaqueWriter(entry, gate, false) forwardSignal(entry, gate) }
@@ -201,6 +297,9 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
  }{
   {"opaque writer", app.useOpaqueWriter, 2341},
   {"an unreachable literal branch cannot advance a peer", app.useOpaqueWriterWithConstantBranch, 231},
+  {"unreachable Int, String, Float, and Duration arms preserve completion waits", app.useOpaqueWriterWithScalarBranches, 233331},
+  {"a conditional rejection leaves the value arm ordered", func(ctx context.Context, e *Entry) (int64, error) { return app.useOpaqueWriterWithConditionalRejection(ctx, e, false) }, 231},
+  {"a conditional rejection leaves the bound value arm ordered", func(ctx context.Context, e *Entry) (int64, error) { return app.useOpaqueWriterWithBoundConditionalRejection(ctx, e, false) }, 231},
   {"opaque writer with detached peer", app.useOpaqueWriterWithDetachedPeer, 21},
   {"diagnostic followed by native wait", app.useLoggingTail, 12},
  } {
@@ -222,6 +321,7 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
  }{
   {"opaque writer with canceling peer", app.useOpaqueWriterWithCancelingPeer},
   {"a matching literal branch cancels the blocked writer", app.useOpaqueWriterWithMatchingBranch},
+  {"a private conditional rejection cancels the blocked writer", func(ctx context.Context, e *Entry) (int64, error) { return app.useOpaqueWriterWithEarlyRejection(ctx, e, true) }},
   {"opaque writer with rejecting guard", app.useOpaqueWriterWithRejectingGuard},
  } {
   t.Run(sample.name, func(t *testing.T) {
@@ -744,13 +844,34 @@ func TestAwaitCompletionDoesNotInlineRecursiveForwarders(t *testing.T) {
 	}
 }
 
-func TestConstantBooleanWhenMatchKeepsDynamicConditions(t *testing.T) {
+func TestConstantWhenMatch(t *testing.T) {
+	literal := func(kind token.Type, value string) *ast.Literal { return &ast.Literal{Kind: kind, Value: value} }
 	falseValue := &ast.Literal{Kind: token.False}
-	if matched, known := constantBooleanWhenMatch(nil, falseValue); matched || !known {
+	if matched, known := constantWhenMatch(nil, falseValue); matched || !known {
 		t.Fatal("a subjectless false condition must be unreachable")
 	}
-	if _, known := constantBooleanWhenMatch(&ast.Ident{Name: "subject"}, falseValue); known {
-		t.Fatal("a dynamic subject must keep the branch effects")
+	for _, sample := range []struct {
+		name               string
+		subject, condition ast.Expr
+		match, known       bool
+	}{
+		{"decimal integer spelling", literal(token.Int, "01"), literal(token.Int, "1"), true, true},
+		{"float64 rounding", literal(token.Float, "1.00000000000000001"), literal(token.Float, "1.0"), true, true},
+		{"duration unit conversion", literal(token.Duration, "060s"), literal(token.Duration, "1m"), true, true},
+		{"dynamic subject", &ast.Ident{Name: "subject"}, falseValue, false, false},
+		{"dynamic pattern", falseValue, &ast.Ident{Name: "condition"}, false, false},
+		{"non-Boolean subjectless pattern", nil, literal(token.Int, "1"), false, false},
+		{"different literal kinds", literal(token.Int, "1"), literal(token.String, "1"), false, false},
+		{"unsupported pattern", literal(token.Null, "null"), literal(token.Null, "null"), false, false},
+		{"invalid float", literal(token.Float, "1.0"), literal(token.Float, "bad"), false, false},
+		{"invalid duration", literal(token.Duration, "1s"), literal(token.Duration, "bad"), false, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			matched, known := constantWhenMatch(sample.subject, sample.condition)
+			if known != sample.known || known && matched != sample.match {
+				t.Fatalf("match = %t, known = %t; want %t, %t", matched, known, sample.match, sample.known)
+			}
+		})
 	}
 }
 
@@ -784,7 +905,7 @@ func TestAwaitCompletionDeclinesUnprovenInputs(t *testing.T) {
 	}
 	receive := &ast.UnaryExpr{Op: "<-", Value: &ast.Ident{Name: "signal"}}
 	selection := &ast.WhenExpr{Branches: []*ast.WhenBranch{{Condition: receive, Body: value}}}
-	if plan := c.planAwaitWhenCompletion(selection, nil, nil); plan != nil {
+	if plan := c.planAwaitWhenCompletion(selection, nil, nil, false); plan != nil {
 		t.Fatal("a channel select received a value-branch completion plan")
 	}
 	for _, op := range []string{"is", "<-"} {

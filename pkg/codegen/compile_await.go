@@ -231,11 +231,11 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 }
 
 func (c *compiler) awaitBindingPrelude(source ast.Expr, capture *awaitTaskEffects, earlier []awaitTaskEffects) *awaitPhasePrefix {
-	if capture.advancesPeer {
-		return nil
-	}
 	for _, peer := range earlier {
 		if (peer.synchronizes || peer.diagnostic) && awaitWritesOverlap(peer.accesses, capture.accesses) {
+			if capture.advancesPeer {
+				return c.planAwaitIndependentWhenRejection(source)
+			}
 			return c.planAwaitCompletionPrelude(source)
 		}
 	}

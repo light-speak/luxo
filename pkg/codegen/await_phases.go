@@ -48,13 +48,14 @@ type awaitPhasePrefix struct {
 }
 
 type awaitCompletionPrelude struct {
-	first       awaitCompletionSite
-	following   []awaitCompletionSite
-	after       ast.Stmt
-	waitFrom    int
-	waits       []string
-	conditional bool
-	emitted     bool
+	first                awaitCompletionSite
+	following            []awaitCompletionSite
+	after                ast.Stmt
+	waitFrom             int
+	waits                []string
+	conditional          bool
+	emitted              bool
+	independentRejection bool
 }
 
 type awaitCompletionSite struct {
@@ -816,7 +817,8 @@ func (c *compiler) awaitWholeWriterCompletions(tasks []awaitTask, phases []await
 			if progress == nil {
 				progress = awaitProgressPrerequisites(phases, effects, localProgress[:])
 			}
-			if progress[observer] {
+			prefix, mayWait := c.awaitWriterObserver(tasks[observer], phases, effects, observer, progress[observer])
+			if !mayWait {
 				continue
 			}
 			if phases == nil {
@@ -824,12 +826,10 @@ func (c *compiler) awaitWholeWriterCompletions(tasks []awaitTask, phases []await
 			}
 			signal := c.awaitPhaseSignal(&phases[writer], awaitPhaseCut{})
 			phase := &phases[observer]
-			if phase.cut.kind == awaitWholeTask && phase.cut.prefix == nil && phase.memoryLock == 0 {
-				if prefix := c.awaitCompletionPreludeAt(tasks[observer], effects, observer); prefix != nil {
-					prefix.completion.waitFrom = len(phase.waitFor)
-					prefix.cut.prefix = prefix
-					phase.cut.prefix = prefix
-				}
+			if prefix != nil {
+				prefix.completion.waitFrom = len(phase.waitFor)
+				prefix.cut.prefix = prefix
+				phase.cut.prefix = prefix
 			}
 			phase.waitFor = append(phase.waitFor, signal)
 		}
@@ -837,14 +837,52 @@ func (c *compiler) awaitWholeWriterCompletions(tasks []awaitTask, phases []await
 	return phases
 }
 
-func (c *compiler) awaitCompletionPreludeAt(task awaitTask, effects []awaitTaskEffects, index int) *awaitPhasePrefix {
+func (c *compiler) awaitWriterObserver(task awaitTask, phases []awaitTaskPhase, effects []awaitTaskEffects, index int, progress bool) (*awaitPhasePrefix, bool) {
+	if progress {
+		effect := &effects[index]
+		if !effect.advancesPeer || effect.synchronizes || effect.diagnostic || awaitPhaseHasDependent(phases, index) {
+			return nil, false
+		}
+	}
+	if phases != nil {
+		phase := &phases[index]
+		if phase.cut.kind != awaitWholeTask || phase.memoryLock != 0 {
+			return nil, !progress
+		}
+		if prefix := phase.cut.prefix; prefix != nil {
+			return nil, !progress || prefix.completion != nil && prefix.completion.independentRejection
+		}
+	}
+	prefix := c.awaitCompletionPreludeAt(task, effects, index, progress)
+	return prefix, !progress || prefix != nil
+}
+
+// A downstream task might supply the signal that allows the writer to finish.
+func awaitPhaseHasDependent(phases []awaitTaskPhase, index int) bool {
+	if phases == nil || phases[index].signal == "" {
+		return false
+	}
+	signal := phases[index].signal
+	for _, phase := range phases {
+		if slices.Contains(phase.waitFor, signal) || slices.Contains(phase.resumeAfter, signal) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *compiler) awaitCompletionPreludeAt(task awaitTask, effects []awaitTaskEffects, index int, rejection bool) *awaitPhasePrefix {
 	var prefix *awaitPhasePrefix
 	if task.body == "" {
-		prefix = c.planAwaitCompletionPrelude(task.source)
+		if rejection {
+			prefix = c.planAwaitIndependentWhenRejection(task.source)
+		} else {
+			prefix = c.planAwaitCompletionPrelude(task.source)
+		}
 	} else if cut := effects[index].cut; cut != nil && cut.prefix != nil && cut.prefix.completion != nil {
 		prefix = cut.prefix
 	}
-	if prefix == nil || !awaitCompletionBindingsStable(effects, index) {
+	if prefix == nil || rejection && !prefix.completion.independentRejection || !awaitCompletionBindingsStable(effects, index) {
 		return nil
 	}
 	return prefix
@@ -945,7 +983,7 @@ func (c *compiler) planAwaitFunctionCompletion(fn *ast.FnDecl, calls []*ast.FnDe
 func (c *compiler) planAwaitValueCompletion(expr ast.Expr, locals map[string]bool, calls []*ast.FnDecl) (completion *awaitCompletionPrelude, waited bool) {
 	switch value := expr.(type) {
 	case *ast.WhenExpr:
-		return c.planAwaitWhenCompletion(value, locals, calls), false
+		return c.planAwaitWhenCompletion(value, locals, calls, false), false
 	case *ast.BinaryExpr:
 		return c.planAwaitBinaryCompletion(value, locals, calls)
 	case *ast.UnaryExpr:
@@ -994,8 +1032,8 @@ func (c *compiler) planAwaitBinaryCompletion(expr *ast.BinaryExpr, locals map[st
 // Each branch waits only on a path that evaluates a potentially shared value.
 // In the else chain, an unproven condition requires one wait for the remaining
 // conditions and bodies on that path.
-func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr, locals map[string]bool, calls []*ast.FnDecl) *awaitCompletionPrelude {
-	var plan awaitWhenProgress
+func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr, locals map[string]bool, calls []*ast.FnDecl, independentRejection bool) *awaitCompletionPrelude {
+	plan := awaitWhenProgress{completion: awaitCompletionPrelude{independentRejection: independentRejection}}
 	subjectWaited := false
 	if expr.Subject != nil {
 		subject := expr.Subject
@@ -1032,6 +1070,10 @@ type awaitWhenProgress struct {
 }
 
 func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress, locals map[string]bool, calls []*ast.FnDecl) (before, waited bool) {
+	if plan.completion.independentRejection && c.awaitIndependentThrow(expr, locals) {
+		plan.canFail = true
+		return false, false
+	}
 	if private, fallible := c.awaitPrivateCompletionValue(expr, locals, calls); private {
 		plan.canFail = plan.canFail || fallible
 		return false, false
@@ -1043,6 +1085,65 @@ func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress, lo
 		return false, waited
 	}
 	return true, true
+}
+
+// A private rejection can cancel the writer immediately. A branch that only
+// reads shared values can wait without blocking any other peer.
+func (c *compiler) planAwaitIndependentWhenRejection(source ast.Expr) *awaitPhasePrefix {
+	branch, ok := source.(*ast.WhenExpr)
+	if !ok || !c.awaitPureOrRejectingWhen(branch) {
+		return nil
+	}
+	completion := c.planAwaitWhenCompletion(branch, nil, nil, true)
+	if completion == nil {
+		return nil
+	}
+	return &awaitPhasePrefix{completion: completion}
+}
+
+func (c *compiler) awaitPureOrRejectingWhen(branch *ast.WhenExpr) bool {
+	if branch.Subject != nil {
+		if private, _ := c.awaitPrivateCompletionValue(branch.Subject, nil, nil); !private {
+			return false
+		}
+	}
+	for _, arm := range branch.Branches {
+		private, _ := c.awaitPrivateCompletionValue(arm.Condition, nil, nil)
+		if !private || expressionMayHaveEffects(arm.Body) && !c.awaitIndependentThrow(arm.Body, nil) {
+			return false
+		}
+	}
+	return branch.Else == nil || !expressionMayHaveEffects(branch.Else) || c.awaitIndependentThrow(branch.Else, nil)
+}
+
+func (c *compiler) awaitIndependentThrow(expr ast.Expr, locals map[string]bool) bool {
+	var thrown ast.Expr
+	switch value := expr.(type) {
+	case *ast.UnaryExpr:
+		if value.Op == "throw" {
+			thrown = value.Value
+		}
+	case *ast.LambdaExpr:
+		if len(value.Body.Stmts) == 1 {
+			if statement, ok := value.Body.Stmts[0].(*ast.ThrowStmt); ok {
+				thrown = statement.Error
+			}
+		}
+	}
+	if constructor, ok := thrown.(*ast.CallExpr); ok && constructor.ErrorConstructor != nil {
+		private, _ := c.awaitPrivateCompletionOperands(constructor.Args, locals, nil)
+		return private
+	}
+	member, ok := thrown.(*ast.MemberExpr)
+	if !ok || member.SafeCall {
+		return false
+	}
+	root, ok := member.Object.(*ast.Ident)
+	if !ok || root.Name != "error" {
+		return false
+	}
+	_, locallyBound := locals[root.Name]
+	return !locallyBound && c.vars[root.Name].name == ""
 }
 
 func (c *compiler) planAwaitWhenBranches(expr *ast.WhenExpr, branches []awaitWhenCompletionBranch, plan *awaitWhenProgress, locals map[string]bool, calls []*ast.FnDecl) bool {
