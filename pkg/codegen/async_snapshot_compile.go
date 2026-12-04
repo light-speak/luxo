@@ -54,9 +54,10 @@ func (c *compiler) prepareAsyncCaptures(body *ast.Block) (string, string, string
 		ref := &ast.TypeRef{Name: value.name, Nullable: value.nullable, IsList: value.isList}
 		if value.typeRef != nil {
 			ref.TypeArgs = value.typeRef.TypeArgs
+			ref.LegacyModelChannel = value.typeRef.LegacyModelChannel
 		}
 		goType := goTypeForValType(value)
-		if value.isChan {
+		if value.isChan && !nativeValueChannel(ref) {
 			goType = compiledFunctionGoType(ref, c.models)
 		}
 		argument := c.bindings.name(name)

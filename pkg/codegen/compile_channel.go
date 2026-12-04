@@ -11,6 +11,28 @@ type selectReceive struct {
 	element valType
 }
 
+// Only ordinary channels with a different model element layout need the
+// compiled reference representation for value slots.
+func (c *compiler) channelNeedsModelReferences(ref *ast.TypeRef) bool {
+	for ref != nil && ref.Name == "Channel" && len(ref.TypeArgs) == 1 {
+		if ref.LegacyModelChannel {
+			return false
+		}
+		ref = ref.TypeArgs[0]
+	}
+	return ref != nil && c.models[ref.Name] != nil && (!ref.Nullable || ref.IsList)
+}
+
+func nativeValueChannel(ref *ast.TypeRef) bool {
+	for ref != nil && ref.Name == "Channel" && len(ref.TypeArgs) == 1 {
+		if ref.LegacyModelChannel {
+			return true
+		}
+		ref = ref.TypeArgs[0]
+	}
+	return false
+}
+
 // Capture multiple operands before later receivers can change earlier values.
 func (c *compiler) prepareSelectReceive(condition ast.Expr, capture bool) selectReceive {
 	receive, valid := condition.(*ast.UnaryExpr)
@@ -109,7 +131,16 @@ func (c *compiler) compileChannelSendValue(channel, value ast.Expr) string {
 	if ref == nil || len(ref.TypeArgs) != 1 {
 		return c.compileExpr(value)
 	}
-	return c.compileAssignedValue(value, ref.TypeArgs[0])
+	expression := c.compileAssignedValue(value, ref.TypeArgs[0])
+	if ref.LegacyModelChannel && !ref.TypeArgs[0].IsList {
+		return "*(" + expression + ")"
+	}
+	return expression
+}
+
+func (c *compiler) channelUsesModelValues(expr ast.Expr) bool {
+	ref := c.channelTypeRef(expr)
+	return ref != nil && ref.LegacyModelChannel
 }
 
 // Channel iteration binds its declared payload, including nullability and nested types.
@@ -120,6 +151,7 @@ func (c *compiler) loopElementType(collection ast.Expr) valType {
 			name: element.Name, typeRef: element, isList: element.IsList, nullable: element.Nullable,
 			isChan:  element.Name == "Channel" && !element.IsList,
 			isModel: c.models[element.Name] != nil,
+			isValue: channel.LegacyModelChannel && !element.IsList,
 		}
 	}
 	item, _ := c.valTypeFromExpr(collection)

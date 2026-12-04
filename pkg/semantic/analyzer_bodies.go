@@ -165,6 +165,10 @@ func (a *Analyzer) validateReturnValue(pos token.Position, expected, actual *Res
 	if expected == nil || actual == nil || isTypeAssignable(expected, actual) {
 		return
 	}
+	if conflictingModelChannelABI(expected, actual) {
+		a.addError(pos, "return uses an incompatible Go model channel payload representation / 返回值的 Go 模型通道载荷表示不兼容")
+		return
+	}
 	a.addError(pos, "return expects '%s', got '%s' / 返回值需要 '%s'，得到 '%s'",
 		formatResolvedType(expected), formatResolvedType(actual),
 		formatResolvedType(expected), formatResolvedType(actual))
@@ -220,6 +224,10 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 		a.checkForStmt(s, scope)
 
 	case *ast.ReturnStmt:
+		if a.expectedReturn == discardedWhenReturn {
+			a.checkDiscardedWhenValue(s.Value, scope)
+			break
+		}
 		if s.Value == nil {
 			if a.expectedReturn != nil && a.expectedReturn.Kind != TypeVoid {
 				a.addError(s.GetPos(), "return expects '%s', got 'Void' / 返回值需要 '%s'，得到 'Void'", formatResolvedType(a.expectedReturn), formatResolvedType(a.expectedReturn))
@@ -245,7 +253,7 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 	case *ast.ExprStmt:
 		switch expression := s.Expr.(type) {
 		case *ast.WhenExpr:
-			a.setExprResolvedType(expression, a.checkWhen(expression, scope, false))
+			a.setExprResolvedType(expression, a.checkWhen(expression, scope, whenStatement))
 		case *ast.BangElvisExpr:
 			a.checkBangElvisGuard(expression, scope)
 			a.setExprResolvedType(expression, &ResolvedType{Kind: TypeVoid, Name: "Void"})
@@ -295,7 +303,9 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	}
 	if s.Type != nil {
 		declaredType := a.resolveTypeRef(s.Type, s.Pos)
-		if exprType != nil && !isEmptyListExpr(s.Value) && !isTypeAssignable(declaredType, exprType) {
+		if conflictingModelChannelABI(declaredType, exprType) {
+			a.addError(s.Pos, "variable '%s' has an incompatible Go model channel payload representation / 变量 '%s' 的 Go 模型通道载荷表示不兼容", s.Name, s.Name)
+		} else if exprType != nil && !isEmptyListExpr(s.Value) && !isTypeAssignable(declaredType, exprType) {
 			a.addError(s.Pos, "variable '%s' expects '%s', got '%s' / 变量 '%s' 需要 '%s'，得到 '%s'",
 				s.Name, formatResolvedType(declaredType), formatResolvedType(exprType),
 				s.Name, formatResolvedType(declaredType), formatResolvedType(exprType))
@@ -400,7 +410,9 @@ func (a *Analyzer) checkAssignStmt(s *ast.AssignStmt, scope *Scope) {
 		valueType = a.checkBinaryOp(strings.TrimSuffix(s.Op, "="), operandType, valueType, s.Pos)
 	}
 	emptyList := s.Op == "=" && isEmptyListExpr(s.Value) && targetType != nil && targetType.IsList
-	if !emptyList && !isTypeAssignable(targetType, valueType) {
+	if conflictingModelChannelABI(targetType, valueType) {
+		a.addError(s.Pos, "assignment uses an incompatible Go model channel payload representation / 赋值的 Go 模型通道载荷表示不兼容")
+	} else if !emptyList && !isTypeAssignable(targetType, valueType) {
 		a.addError(s.Pos, "assignment expects '%s', got '%s' / 赋值需要 '%s'，得到 '%s'",
 			formatResolvedType(targetType), formatResolvedType(valueType),
 			formatResolvedType(targetType), formatResolvedType(valueType))

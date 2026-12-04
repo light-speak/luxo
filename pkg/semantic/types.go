@@ -11,6 +11,7 @@ func (t *ResolvedType) TypeRef() *ast.TypeRef {
 		return nil
 	}
 	ref := &ast.TypeRef{Name: t.Name, Nullable: t.Nullable, IsList: t.IsList}
+	ref.LegacyModelChannel = t.legacyModelChannel
 	for _, argument := range t.TypeArgs {
 		ref.TypeArgs = append(ref.TypeArgs, argument.TypeRef())
 	}
@@ -76,6 +77,8 @@ type ResolvedType struct {
 	Name     string
 	Nullable bool
 	IsList   bool
+
+	legacyModelChannel bool
 
 	// Fields for model/interface/type/sealed
 	Fields map[string]*FieldInfo

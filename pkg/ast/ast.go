@@ -195,9 +195,14 @@ type ParamDecl struct {
 // TypeRef: String, String?, [Post], Page<User>, (Post, Video, Product)
 type TypeRef struct {
 	Pos      token.Position
-	Name     string     // type name, empty for tuple types
-	Nullable bool       // ?
-	IsList   bool       // [xxx]
+	Name     string // type name, empty for tuple types
+	Nullable bool   // ?
+	IsList   bool   // [xxx]
+
+	// LegacyModelChannel preserves a native resolver's Go value element ABI.
+	// It is supplied by semantic analysis, not by the type syntax.
+	LegacyModelChannel bool `json:"-"`
+
 	TypeArgs []*TypeRef // generic args: Page<User>
 	Tuple    []*TypeRef // polymorphic: (Post, Video, Product)
 }
