@@ -106,8 +106,7 @@ func (q *queryReader[T]) allWithCountInTransaction(ctx context.Context, selectSQ
 
 // First returns the first matching record, or nil.
 func (q *queryReader[T]) First(ctx context.Context) (*T, error) {
-	q.limit = 1
-	query, args := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, q.limit, q.offset)
+	query, args := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, 1, q.offset)
 	return q.db.QueryRow(ctx, q.scan, query, args...)
 }
 
@@ -293,9 +292,7 @@ func (q *Query[T]) Delete(ctx context.Context) (int64, error) {
 // SoftDelete marks matching records as deleted by setting deleted_at = NOW().
 // Only affects records where deleted_at IS NULL.
 func (q *Query[T]) SoftDelete(ctx context.Context) (int64, error) {
-	q.conds = append(q.conds, lux.NewTimeField("deleted_at").IsNull())
-	sets := []lux.SetField{{Col: "deleted_at", Val: time.Now()}}
-	query, args := lux.BuildUpdateSQL(q.table, sets, q.conds)
+	query, args := lux.BuildSoftDeleteSQL(q.table, time.Now(), q.conds)
 	return Exec(ctx, q.db, query, args...)
 }
 

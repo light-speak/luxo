@@ -72,6 +72,45 @@ func TestCompactFixturesMatchBoundProjectionsInBothArms(t *testing.T) {
 	}
 }
 
+func TestPGBoundQueryFixturePreservesProjectionAfterLimitAssertionChanged(t *testing.T) {
+	path := filepath.Join("..", "..", "pkg", "lux", "pg", pgBoundQueryMethodsName)
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := strings.Replace(string(current), "query.limit != 0 ||", "query.limit != 1 ||", 1)
+	modified := strings.Replace(string(current), "query.limit != 0 ||", "query.limit != 2 ||", 1)
+	if prior == string(current) || modified == string(current) {
+		t.Fatal("fixture no longer contains the changed query limit assertion")
+	}
+	fixture := compactBenchmarkFixtures[benchlayout.PGBoundQueryProfile][1]
+	for _, sample := range []struct {
+		name, source string
+		rejected     bool
+	}{
+		{"prior", prior, false},
+		{"current", string(current), false},
+		{"unverified", modified, true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			root := newBenchmarkRunTree(t)
+			writeBenchmarkRunFixture(t, root, pgBoundQueryMethodsName, sample.source)
+			projectionDir := filepath.Join(root, ".tmp")
+			if err := os.MkdirAll(projectionDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := fixture.writeProjection(filepath.Join(root, pgBoundQueryMethodsName), projectionDir, projectCompactBenchmark)
+			if sample.rejected {
+				if err == nil || !strings.Contains(err.Error(), "fixture does not match the verified source") {
+					t.Fatalf("unexpected result for unverified source: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func verifyCompactFixtureOverlay(t *testing.T, root, pkg, profile string, fixtures map[string]string, baseline bool) {
 	t.Helper()
 	overlay, cleanup, err := compileOverlay(root, pkg, baseline, profile)

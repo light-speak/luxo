@@ -49,7 +49,7 @@ func TestQueryFirstRequired(t *testing.T) {
 			if err != nil && value != nil {
 				t.Fatalf("failed read leaked a partial value: %v", value)
 			}
-			if connection.sql != "SELECT * FROM values LIMIT $1" || query.limit != 1 || len(connection.args) != 1 || connection.args[0] != 1 {
+			if connection.sql != "SELECT * FROM values LIMIT $1" || query.limit != 0 || len(connection.args) != 1 || connection.args[0] != 1 {
 				t.Fatalf("single-row query changed: %q limit=%d", connection.sql, query.limit)
 			}
 			if rows.closed != (sample.queryErr == nil) {

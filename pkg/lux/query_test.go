@@ -1,8 +1,10 @@
 package lux
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildSelectSimple(t *testing.T) {
@@ -151,6 +153,19 @@ func TestBuildUpdate(t *testing.T) {
 	}
 	if len(args) != 3 {
 		t.Fatalf("args len = %d, want 3", len(args))
+	}
+}
+
+func TestBuildSoftDeleteSQL(t *testing.T) {
+	stamp := time.Unix(1234, 0)
+	sql, args := BuildSoftDeleteSQL("items", stamp, nil)
+	if sql != "UPDATE items SET deleted_at = $1 WHERE deleted_at IS NULL" || !slices.Equal(args, []any{stamp}) {
+		t.Fatalf("unfiltered soft delete SQL = %q, %v", sql, args)
+	}
+	sql, args = BuildSoftDeleteSQL("items", stamp, []Condition{NewIntField("id").In(1, 2)})
+	if sql != "UPDATE items SET deleted_at = $1 WHERE id IN ($2, $3) AND deleted_at IS NULL" ||
+		!slices.Equal(args, []any{stamp, int64(1), int64(2)}) {
+		t.Fatalf("filtered soft delete SQL = %q, %v", sql, args)
 	}
 }
 

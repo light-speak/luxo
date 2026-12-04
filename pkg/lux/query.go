@@ -3,6 +3,7 @@ package lux
 import (
 	"strconv"
 	"strings"
+	"time"
 )
 
 // AggregateFunction is a database-independent scalar aggregate operation.
@@ -150,6 +151,26 @@ func BuildUpdateSQL(table string, sets []SetField, conds []Condition) (string, [
 	}
 	argIdx, args = appendWhere(&b, argIdx, args, conds)
 	_ = argIdx
+	return b.String(), args
+}
+
+// BuildSoftDeleteSQL builds an UPDATE that marks matching live rows as deleted.
+func BuildSoftDeleteSQL(table string, deletedAt time.Time, conds []Condition) (string, []any) {
+	const assignment = " SET deleted_at = $1"
+	const guard = "deleted_at IS NULL"
+	var b strings.Builder
+	b.Grow(len("UPDATE ") + len(table) + len(assignment) + len(" WHERE ") + len(guard))
+	b.WriteString("UPDATE ")
+	b.WriteString(table)
+	b.WriteString(assignment)
+	args := []any{deletedAt}
+	if len(conds) == 0 {
+		b.WriteString(" WHERE ")
+	} else {
+		_, args = appendWhere(&b, 2, args, conds)
+		b.WriteString(" AND ")
+	}
+	b.WriteString(guard)
 	return b.String(), args
 }
 
