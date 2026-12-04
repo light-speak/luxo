@@ -111,7 +111,7 @@ func collectQueryableFields(m *ast.ModelDecl, enumNames map[string]bool) []field
 
 func buildModelAPICompletions(m *ast.ModelDecl, enumNames map[string]bool, prefix string) []CompletionItem {
 	name := m.Name
-	plural := inferPlural(name)
+	plural := ast.PluralModelName(name)
 	fields := collectQueryableFields(m, enumNames)
 	typedLower := strings.ToLower(prefix)
 	// Base actions without By (e.g., listUsers, countUsers)
@@ -352,16 +352,6 @@ func matchesPrefix(suggestion, prefix string) bool {
 		return true
 	}
 	return strings.HasPrefix(strings.ToLower(suggestion), prefix)
-}
-
-func inferPlural(name string) string {
-	if strings.HasSuffix(name, "y") {
-		return name[:len(name)-1] + "ies"
-	}
-	if strings.HasSuffix(name, "s") || strings.HasSuffix(name, "x") || strings.HasSuffix(name, "z") {
-		return name + "es"
-	}
-	return name + "s"
 }
 
 func capitalize(s string) string {
