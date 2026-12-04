@@ -11,19 +11,22 @@ import (
 
 func TestAwaitMutationBoundaryRejectsUnprovenReceivers(t *testing.T) {
 	c := newCompiler(makeModels("Entry"))
+	c.vars["entry"] = valType{name: "Entry", isModel: true}
 	for _, test := range []struct {
 		name     string
 		receiver ast.Expr
 		safeCall bool
+		want     bool
 	}{
-		{"safe mutation", &ast.Ident{Name: "entry"}, true},
-		{"opaque receiver", &ast.CallExpr{Func: &ast.Ident{Name: "lookup"}}, false},
-		{"unknown variable", &ast.Ident{Name: "unknown"}, false},
+		{"known model", &ast.Ident{Name: "entry"}, false, true},
+		{"safe mutation", &ast.Ident{Name: "entry"}, true, false},
+		{"opaque receiver", &ast.CallExpr{Func: &ast.Ident{Name: "lookup"}}, false, false},
+		{"unknown variable", &ast.Ident{Name: "unknown"}, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			call := &ast.CallExpr{Func: &ast.MemberExpr{Object: test.receiver, Field: "delete", SafeCall: test.safeCall}}
-			if c.awaitQueryTerminal(call) {
-				t.Fatal("unproven mutation receiver was accepted as a query boundary")
+			if got := c.awaitQueryTerminal(call); got != test.want {
+				t.Fatalf("awaitQueryTerminal = %t, want %t", got, test.want)
 			}
 		})
 	}

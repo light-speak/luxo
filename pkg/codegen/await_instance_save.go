@@ -273,7 +273,7 @@ func writeAwaitSaveField(b *strings.Builder, plan *instanceSavePlan, field *ast.
 		fmt.Fprintf(b, "if (%s == nil) != (%s == nil) { return true }; if %s == nil { return false }\n", value, captured, value)
 		copy := *typ
 		copy.Nullable = false
-		writeSaveCompare(b, "*"+value, "*"+captured, &copy, "")
+		writeSaveCompare(b, "(*"+value+")", "(*"+captured+")", &copy, "")
 	} else {
 		writeSaveCompare(b, value, captured, typ, "")
 	}

@@ -73,6 +73,15 @@ fn first(left: Entry, right: Entry, signal: Channel<Int>): Int {
 			if sample.pkg == "firstmodule" && strings.Count(handler, "_luxoAwaitSend2(signal, right, &_awaitGuard)") != 2 {
 				t.Fatal("positional worker calls should use the existing local arguments")
 			}
+			if sample.pkg == "thirdmodule" {
+				_, worker, _ := strings.Cut(handler, "func _luxoAwaitSend2(")
+				worker, _, _ = strings.Cut(worker, "\n}\n")
+				_, send, _ := strings.Cut(worker, "api.ChannelSendValue(")
+				operands, _, _ := strings.Cut(send, ")")
+				if !strings.HasSuffix(operands, ", 9") {
+					t.Fatalf("expected the regenerated worker to send 9, got %q", operands)
+				}
+			}
 			if sample.pkg == "namedcaller" && strings.Count(handler, "_luxoAwaitSend2(_argument") != 2 {
 				t.Fatal("named worker calls must materialize source-ordered arguments before reordering")
 			}

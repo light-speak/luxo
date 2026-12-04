@@ -11,19 +11,25 @@ type awaitFunctionEffects struct {
 }
 
 type awaitFunctionEffect struct {
-	function     *ast.FnDecl
-	regions      map[string]awaitObjectAccess
-	rebound      map[string]bool
-	callers      []awaitEffectCaller
-	writes       bool
-	synchronizes bool
-	diagnostic   bool
-	complete     bool
+	function       *ast.FnDecl
+	regions        map[string]awaitObjectAccess
+	rebound        map[string]bool
+	callers        []awaitEffectCaller
+	writes         bool
+	synchronizes   bool
+	diagnostic     bool
+	sendsOnChannel bool
+	complete       bool
 }
 
 type awaitEffectCaller struct {
 	effect *awaitFunctionEffect
 	roots  map[string]string
+}
+
+type awaitEffectDiscovery struct {
+	entry   *awaitFunctionEffect
+	pending *[]*awaitFunctionEffect
 }
 
 func (c *compiler) awaitEffectSummaries() *awaitFunctionEffects {
@@ -72,15 +78,7 @@ func (s *awaitFunctionEffects) summary(function *ast.FnDecl) *awaitFunctionEffec
 	root := s.add(function)
 	discovered := []*awaitFunctionEffect{root}
 	for index := 0; index < len(discovered); index++ {
-		entry := discovered[index]
-		s.collect(entry, func(callee *ast.FnDecl) *awaitFunctionEffect {
-			effect := s.entries[callee]
-			if effect == nil {
-				effect = s.add(callee)
-				discovered = append(discovered, effect)
-			}
-			return effect
-		})
+		s.collect(discovered[index], &discovered)
 	}
 	// Propagate through reverse call edges until even recursive groups settle.
 	queue := discovered
@@ -99,22 +97,12 @@ func (s *awaitFunctionEffects) summary(function *ast.FnDecl) *awaitFunctionEffec
 	return root
 }
 
-func (s *awaitFunctionEffects) collect(entry *awaitFunctionEffect, find func(*ast.FnDecl) *awaitFunctionEffect) {
+func (s *awaitFunctionEffects) collect(entry *awaitFunctionEffect, pending *[]*awaitFunctionEffect) {
 	c := compiler{models: s.types.models, vars: make(map[string]valType, len(entry.function.Params))}
 	registerCallableParams(&c, entry.function.Params)
-	objects := awaitObjectCaptures{types: s.types, vars: c.vars, query: awaitQueryCapture{enabled: true}}
-	objects.onCall = func(call *ast.CallExpr, shadow map[string]int) bool {
-		if function := awaitLocalFunction(call, s.functions); function != nil {
-			callee := find(function)
-			roots := awaitCallRoots(call, function, &objects, shadow)
-			if callee.complete {
-				callee.apply(&objects, roots)
-			} else {
-				callee.callers = append(callee.callers, awaitEffectCaller{effect: entry, roots: roots})
-			}
-			return true
-		}
-		return s.observeNative(call, &objects, shadow)
+	objects := awaitObjectCaptures{
+		types: s.types, vars: c.vars, query: awaitQueryCapture{enabled: true},
+		effects: s, discovery: &awaitEffectDiscovery{entry: entry, pending: pending},
 	}
 	walker := asyncCaptures{shadow: make(map[string]int), trackWrites: true, objects: &objects}
 	walker.block(entry.function.Body)
@@ -122,6 +110,7 @@ func (s *awaitFunctionEffects) collect(entry *awaitFunctionEffect, find func(*as
 	entry.rebound = objects.rebound
 	entry.synchronizes = objects.synchronizes
 	entry.diagnostic = objects.diagnostic
+	entry.sendsOnChannel = objects.sendsOnChannel
 	for name, access := range entry.regions {
 		if entry.rebound[access.root] {
 			access.root = ""
@@ -158,15 +147,39 @@ func (e *awaitFunctionEffect) merge(callee *awaitFunctionEffect, roots map[strin
 		e.diagnostic = true
 		changed = true
 	}
+	if callee.sendsOnChannel && !e.sendsOnChannel {
+		e.sendsOnChannel = true
+		changed = true
+	}
 	return changed
 }
 
-func (s *awaitFunctionEffects) apply(call *ast.CallExpr, objects *awaitObjectCaptures, shadow map[string]int) bool {
-	if function := awaitLocalFunction(call, s.functions); function != nil {
-		s.summary(function).apply(objects, awaitCallRoots(call, function, objects, shadow))
+func (a *awaitObjectCaptures) observeCall(call *ast.CallExpr, shadow map[string]int) bool {
+	effects := a.effects
+	if effects == nil {
+		return false
+	}
+	function := awaitLocalFunction(call, effects.functions)
+	if function == nil {
+		return effects.observeNative(call, a, shadow)
+	}
+	roots := awaitCallRoots(call, function, a, shadow)
+	discovery := a.discovery
+	if discovery == nil {
+		effects.summary(function).apply(a, roots)
 		return true
 	}
-	return s.observeNative(call, objects, shadow)
+	callee := effects.entries[function]
+	if callee == nil {
+		callee = effects.add(function)
+		*discovery.pending = append(*discovery.pending, callee)
+	}
+	if callee.complete {
+		callee.apply(a, roots)
+	} else {
+		callee.callers = append(callee.callers, awaitEffectCaller{effect: discovery.entry, roots: roots})
+	}
+	return true
 }
 
 func awaitCallRoots(call *ast.CallExpr, function *ast.FnDecl, objects *awaitObjectCaptures, shadow map[string]int) map[string]string {
@@ -234,6 +247,7 @@ func awaitParameter(params []*ast.ParamDecl, name string, position *int) *ast.Pa
 func (e *awaitFunctionEffect) apply(objects *awaitObjectCaptures, roots map[string]string) {
 	objects.synchronizes = objects.synchronizes || e.synchronizes
 	objects.diagnostic = objects.diagnostic || e.diagnostic
+	objects.sendsOnChannel = objects.sendsOnChannel || e.sendsOnChannel
 	for name, access := range e.regions {
 		access.root = roots[access.root]
 		objects.recordAccess(name, access)

@@ -9,15 +9,17 @@ import (
 // Different local slots can hold references to the same object. Use the DSL
 // type of each reachable storage object when its identity is not known.
 type awaitObjectCaptures struct {
-	types        generationTypes
-	vars         map[string]valType
-	query        awaitQueryCapture
-	access       map[string]awaitObjectAccess
-	rebound      map[string]bool
-	graphs       map[awaitObjectGraph]bool
-	onCall       func(*ast.CallExpr, map[string]int) bool
-	synchronizes bool
-	diagnostic   bool
+	types          generationTypes
+	vars           map[string]valType
+	query          awaitQueryCapture
+	access         map[string]awaitObjectAccess
+	rebound        map[string]bool
+	graphs         map[awaitObjectGraph]bool
+	effects        *awaitFunctionEffects
+	discovery      *awaitEffectDiscovery
+	synchronizes   bool
+	diagnostic     bool
+	sendsOnChannel bool
 }
 
 type awaitQueryCapture struct {
@@ -63,6 +65,7 @@ func (a *awaitObjectCaptures) begin(c *compiler) {
 	}
 	a.synchronizes = false
 	a.diagnostic = false
+	a.sendsOnChannel = false
 	clear(a.access)
 	clear(a.rebound)
 	clear(a.graphs)

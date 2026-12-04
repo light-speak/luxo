@@ -106,6 +106,8 @@ fn prepared(entry: Entry): Int {
 `, `package generated
 import (
  "context"
+ "errors"
+ "fmt"
  "io"
  "os"
  "strings"
@@ -147,7 +149,7 @@ func BenchmarkAwaitIndependentObjectsWithNative(b *testing.B) {
 
 func TestFullLogPipe(t *testing.T) {
  for _, name := range []string{"independent", "shared", "disabled", "prepared", "nil receiver", "optional", "optional nil", "conditional", "conditional skipped", "second condition", "native tail", "late writer", "late alias", "early task", "late cancellation", "channel writer", "channel alias", "channel receiver", "loop writer"} {
-  t.Run(name, func(t *testing.T) { exerciseFullLogPipe(t, name) })
+  if !t.Run(name, func(t *testing.T) { exerciseFullLogPipe(t, name) }) { return }
  }
 }
 
@@ -181,92 +183,28 @@ func exerciseFullLogPipe(t *testing.T, name string) {
  if err := write.SetWriteDeadline(time.Now().Add(4*time.Second)); err != nil { t.Fatal(err) }
  oldStderr := os.Stderr
  os.Stderr = write
- defer func(){ os.Stderr = oldStderr }()
+ restoreStderr := true
+ defer func(){
+  // An unresponsive worker can still access stderr. Keep the closed pipe
+  // installed and stop this fixture instead of racing a global reassignment.
+  if restoreStderr { os.Stderr = oldStderr }
+ }()
  app := &App{Resolver: &resolver{pipe: read}}
  left, right := &Entry{Id: 1, Value: 1}, &Entry{Id: 2, Value: 3}
+ ctx, cancel := context.WithTimeout(t.Context(),3*time.Second)
+ defer cancel()
  done := make(chan error, 1)
- go func() {
-  switch name {
-  case "shared":
-   got, err := app.overlapping(t.Context(), left)
-   if err == nil && (got != 919 || left.Value != 9) { t.Errorf("result=%d shared=%d", got, left.Value) }
-   done <- err
-  case "prepared":
-   got, err := app.prepared(t.Context(), left)
-   if err == nil && (got != 21 || left.Value != 2) { t.Errorf("result=%d prepared=%d", got, left.Value) }
-   done <- err
-  case "native tail":
-   got, err := app.withNativeTail(t.Context(), left)
-   if err == nil && (got != 21 || left.Value != 2) { t.Errorf("result=%d native tail=%d", got, left.Value) }
-   done <- err
-  case "late writer":
-   got, err := app.lateWriter(t.Context(), left, right)
-   if err == nil && (got != 11 || right.Value != 4) { t.Errorf("result=%d right=%d", got, right.Value) }
-   done <- err
-  case "channel writer", "loop writer":
-   notices := make(chan int64, 1)
-   call := app.channelWriter
-   if name == "loop writer" { call = app.loopWriter }
-   got, err := call(t.Context(), left, right, notices)
-   if err == nil && (got != 11 || right.Value != 4 || len(notices) != 1) {
-    t.Errorf("result=%d right=%d notifications=%d", got, right.Value, len(notices))
-   }
-   done <- err
-  case "channel alias", "channel receiver":
-   notices := make(chan int64, 1)
-   var got int64
-   var err error
-   if name == "channel receiver" {
-    notices <- 1
-    got, err = app.channelReceiver(t.Context(), left, notices)
-   } else {
-    got, err = app.channelWriter(t.Context(), left, left, notices)
-   }
-   if err == nil && ((got != 11 && got != 21) || left.Value != 2) { t.Errorf("result=%d shared=%d", got, left.Value) }
-   done <- err
-  case "late alias", "early task":
-   operation := func() (int64, error) { return app.lateWriter(t.Context(), left, left) }
-   if name == "early task" { operation = func() (int64, error) { return app.earlyTask(t.Context(), left) } }
-   got, err := operation()
-   if err == nil && ((got != 11 && got != 21) || left.Value != 2) { t.Errorf("result=%d shared=%d", got, left.Value) }
-   done <- err
-  case "late cancellation":
-   _, err := app.failureAfterLog(t.Context(), nil, right)
-   if err == nil { t.Error("the field read after logging must report the nil dereference") }
-   if right.Value != 4 { t.Errorf("post-cancellation write did not run: %d", right.Value) }
-   done <- nil
-  case "nil receiver":
-   _, err := app.perform(t.Context(), nil, right)
-   if err == nil { t.Error("the field read after logging must report the nil dereference") }
-   if right.Value != 4 { t.Errorf("right=%d", right.Value) }
-   done <- nil
-  case "optional", "optional nil":
-   value := left
-   if name == "optional nil" { value = nil }
-   got, err := app.optional(t.Context(), value, right)
-   if err == nil && (got != 2 || right.Value != 4) { t.Errorf("result=%d right=%d", got, right.Value) }
-   done <- err
-  case "conditional", "conditional skipped", "second condition":
-   got, err := app.conditional(t.Context(), left, name == "conditional", name != "conditional skipped")
-   want := int64(21)
-   if name == "conditional skipped" { want = 11 }
-   if err == nil && (got != want || left.Value != 2) { t.Errorf("result=%d conditional=%d", got, left.Value) }
-   done <- err
-  default:
-   got, err := app.perform(t.Context(), left, right)
-   if err == nil && (got != 2 || right.Value != 4) { t.Errorf("result=%d right=%d", got, right.Value) }
-   done <- err
-  }
- }()
- select {
- case err := <-done:
+ go func() { done <- runFullLogCase(ctx, name, app, left, right) }()
+ if err, completed := awaitFullLogCase(ctx, done); completed {
   if err != nil { t.Fatal(err) }
- case <-time.After(time.Second):
-  var space [4096]byte
-  _, err := read.Read(space[:])
-  if err != nil { t.Fatal(err) }
-  if err := <-done; err != nil { t.Fatal(err) }
-  t.Fatal("log write blocked the peer that drains its pipe")
+ } else {
+  cancel()
+  _ = write.Close()
+  _ = read.Close()
+  cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx),time.Second)
+  defer stop()
+  _, restoreStderr = awaitFullLogCase(cleanup, done)
+  t.Fatalf("full-pipe case %q did not complete before its deadline", name)
  }
  if err := write.Close(); err != nil { t.Fatal(err) }
  output, err := io.ReadAll(read)
@@ -283,6 +221,109 @@ func exerciseFullLogPipe(t *testing.T, name string) {
  }
  if (name == "prepared" || name == "conditional") && strings.Index(text, "Entry{id: 1, value: 2}") <= first {
   t.Errorf("the second diagnostic must follow the first and see the later write: %q", text)
+ }
+}
+
+func TestFullLogWatchdogAcceptsCompletedCallAtDeadline(t *testing.T) {
+ ctx, cancel := context.WithCancel(t.Context())
+ cancel()
+ done := make(chan error,1)
+ for range 32 {
+  done <- nil
+  if err, completed := awaitFullLogCase(ctx, done); err != nil || !completed {
+   t.Fatalf("completed result lost at the deadline: %v, completed=%t", err, completed)
+  }
+ }
+ if err, completed := awaitFullLogCase(ctx, done); !errors.Is(err,context.Canceled) || completed {
+  t.Fatalf("missing result at the deadline: %v, completed=%t", err, completed)
+ }
+}
+
+func awaitFullLogCase(ctx context.Context, done <-chan error) (error, bool) {
+ select {
+ case err := <-done:
+  return err, true
+ case <-ctx.Done():
+  select {
+  case err := <-done:
+   return err, true
+  default:
+   return ctx.Err(), false
+  }
+ }
+}
+
+func runFullLogCase(ctx context.Context, name string, app *App, left, right *Entry) error {
+ switch name {
+ case "shared":
+  got, err := app.overlapping(ctx, left)
+  if err == nil && (got != 919 || left.Value != 9) { return fmt.Errorf("result=%d shared=%d", got, left.Value) }
+  return err
+ case "prepared":
+  got, err := app.prepared(ctx, left)
+  if err == nil && (got != 21 || left.Value != 2) { return fmt.Errorf("result=%d prepared=%d", got, left.Value) }
+  return err
+ case "native tail":
+  got, err := app.withNativeTail(ctx, left)
+  if err == nil && (got != 21 || left.Value != 2) { return fmt.Errorf("result=%d native tail=%d", got, left.Value) }
+  return err
+ case "late writer":
+  got, err := app.lateWriter(ctx, left, right)
+  if err == nil && (got != 11 || right.Value != 4) { return fmt.Errorf("result=%d right=%d", got, right.Value) }
+  return err
+ case "channel writer", "loop writer":
+  notices := make(chan int64, 1)
+  call := app.channelWriter
+  if name == "loop writer" { call = app.loopWriter }
+  got, err := call(ctx, left, right, notices)
+  if err == nil && (got != 11 || right.Value != 4 || len(notices) != 1) {
+   return fmt.Errorf("result=%d right=%d notifications=%d", got, right.Value, len(notices))
+  }
+  return err
+ case "channel alias", "channel receiver":
+  notices := make(chan int64, 1)
+  var got int64
+  var err error
+  if name == "channel receiver" {
+   notices <- 1
+   got, err = app.channelReceiver(ctx, left, notices)
+  } else {
+   got, err = app.channelWriter(ctx, left, left, notices)
+  }
+  if err == nil && ((got != 11 && got != 21) || left.Value != 2) { return fmt.Errorf("result=%d shared=%d", got, left.Value) }
+  return err
+ case "late alias", "early task":
+  operation := func() (int64, error) { return app.lateWriter(ctx, left, left) }
+  if name == "early task" { operation = func() (int64, error) { return app.earlyTask(ctx, left) } }
+  got, err := operation()
+  if err == nil && ((got != 11 && got != 21) || left.Value != 2) { return fmt.Errorf("result=%d shared=%d", got, left.Value) }
+  return err
+ case "late cancellation":
+  _, err := app.failureAfterLog(ctx, nil, right)
+  if err == nil { return errors.New("the field read after logging must report the nil dereference") }
+  if right.Value != 4 { return fmt.Errorf("post-cancellation write did not run: %d", right.Value) }
+  return nil
+ case "nil receiver":
+  _, err := app.perform(ctx, nil, right)
+  if err == nil { return errors.New("the field read after logging must report the nil dereference") }
+  if right.Value != 4 { return fmt.Errorf("right=%d", right.Value) }
+  return nil
+ case "optional", "optional nil":
+  value := left
+  if name == "optional nil" { value = nil }
+  got, err := app.optional(ctx, value, right)
+  if err == nil && (got != 2 || right.Value != 4) { return fmt.Errorf("result=%d right=%d", got, right.Value) }
+  return err
+ case "conditional", "conditional skipped", "second condition":
+  got, err := app.conditional(ctx, left, name == "conditional", name != "conditional skipped")
+  want := int64(21)
+  if name == "conditional skipped" { want = 11 }
+  if err == nil && (got != want || left.Value != 2) { return fmt.Errorf("result=%d conditional=%d", got, left.Value) }
+  return err
+ default:
+  got, err := app.perform(ctx, left, right)
+  if err == nil && (got != 2 || right.Value != 4) { return fmt.Errorf("result=%d right=%d", got, right.Value) }
+  return err
  }
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "value": 2}}})

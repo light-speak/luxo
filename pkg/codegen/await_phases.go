@@ -164,11 +164,8 @@ func (c *compiler) awaitUnaryPrefix(expr *ast.UnaryExpr, sites awaitForwardingSi
 	if !ok || !c.nativeAwaitTerminal(call) {
 		return nil
 	}
-	if sites.resumesAfterIO() {
+	if sites.hasSuspensions() {
 		sites.nativeCalls = append(sites.nativeCalls, call)
-		return awaitSuspendingPrefix(sites, forwarders)
-	}
-	if len(sites.diagnostics) != 0 {
 		return awaitSuspendingPrefix(sites, forwarders)
 	}
 	return &awaitPhasePrefix{call: call, forwarders: forwarders, cut: awaitPhaseCut{kind: awaitNativeBoundary}}
@@ -687,9 +684,8 @@ type awaitPhaseAccess struct {
 	readers []int
 }
 
-// Track only prerequisites that can finish their compiler-managed memory
-// accesses without a peer. Source task order alone cannot create a dependency
-// from a Channel wait or opaque native body.
+// Ordinary phase history tracks prerequisites that can publish without a peer.
+// Whole-task completion for passive observers is planned separately.
 func (c *compiler) planAwaitPhases(tasks []awaitTask, effects []awaitTaskEffects) []awaitTaskPhase {
 	var localCuts [8]awaitPhaseCut
 	cuts := c.awaitPhaseCuts(tasks, effects, localCuts[:])
@@ -698,18 +694,25 @@ func (c *compiler) planAwaitPhases(tasks []awaitTask, effects []awaitTaskEffects
 	if c.finalizeAwaitRanges(tasks, cuts, locks) {
 		locks = awaitMemoryLocks(cuts, effects, locks)
 	}
+	if !cancelAwaitRangeSends(cuts, locks, effects) {
+		locks = awaitMemoryLocks(cuts, effects, locks)
+	}
 	retainAwaitCuts(cuts, locks, effects)
-	cancelAwaitRangeSends(cuts, locks)
 	history := make(map[awaitRegion]awaitPhaseAccess)
 	var phases []awaitTaskPhase
-	for index, lock := range locks {
-		if lock != 0 {
-			if phases == nil {
-				phases = make([]awaitTaskPhase, len(tasks))
-			}
-			phases[index].cut = cuts[index]
-			phases[index].memoryLock = lock
+	for index, cut := range cuts {
+		lock := 0
+		if locks != nil {
+			lock = locks[index]
 		}
+		if lock == 0 && !cut.cancelChannelSends {
+			continue
+		}
+		if phases == nil {
+			phases = make([]awaitTaskPhase, len(tasks))
+		}
+		phases[index].cut = cut
+		phases[index].memoryLock = lock
 	}
 	var localPrior [8]int
 	prior := localPrior[:0]
@@ -730,7 +733,110 @@ func (c *compiler) planAwaitPhases(tasks []awaitTask, effects []awaitTaskEffects
 		}
 	}
 	c.awaitDiagnosticContinuations(phases, cuts, effects)
+	return c.awaitWholeWriterCompletions(tasks, phases, cuts, effects)
+}
+
+// A whole writer may need another task to complete a rendezvous. A passive
+// observer that does not gate such a task can safely wait for writer completion.
+func (c *compiler) awaitWholeWriterCompletions(tasks []awaitTask, phases []awaitTaskPhase, cuts []awaitPhaseCut, effects []awaitTaskEffects) []awaitTaskPhase {
+	var localProgress [8]bool
+	var progress []bool
+	for writer, effect := range effects {
+		if awaitCutAt(cuts, writer).kind != awaitWholeTask || !effect.synchronizes && !effect.diagnostic {
+			continue
+		}
+		for observer := writer + 1; observer < len(tasks); observer++ {
+			if !awaitWritesOverlap(effect.accesses, effects[observer].accesses) || !c.awaitPassiveObserver(tasks[observer].source) {
+				continue
+			}
+			if progress == nil {
+				progress = c.awaitProgressPrerequisites(tasks, phases, effects, localProgress[:])
+			}
+			if progress[observer] {
+				continue
+			}
+			if phases == nil {
+				phases = make([]awaitTaskPhase, len(tasks))
+			}
+			signal := c.awaitPhaseSignal(&phases[writer], awaitPhaseCut{})
+			phases[observer].waitFor = append(phases[observer].waitFor, signal)
+		}
+	}
 	return phases
+}
+
+// Keep prerequisites of effectful tasks runnable, even if those edges pass
+// through an otherwise passive observer. Include waits after diagnostic I/O.
+func (c *compiler) awaitProgressPrerequisites(tasks []awaitTask, phases []awaitTaskPhase, effects []awaitTaskEffects, storage []bool) []bool {
+	progress := slices.Grow(storage[:0], len(tasks))[:len(tasks)]
+	var localPending [8]int
+	pending := localPending[:0]
+	bySignal := make(map[string]int)
+	for index, task := range tasks {
+		effect := effects[index]
+		progress[index] = effect.synchronizes || effect.diagnostic || !c.awaitPassiveObserver(task.source)
+		if phases != nil {
+			if signal := phases[index].signal; signal != "" {
+				bySignal[signal] = index
+			}
+			if progress[index] {
+				pending = append(pending, index)
+			}
+		}
+	}
+	for index := 0; index < len(pending); index++ {
+		phase := phases[pending[index]]
+		for _, waits := range [...][]string{phase.waitFor, phase.resumeAfter} {
+			for _, signal := range waits {
+				if predecessor, ok := bySignal[signal]; ok && !progress[predecessor] {
+					progress[predecessor] = true
+					pending = append(pending, predecessor)
+				}
+			}
+		}
+	}
+	return progress
+}
+
+// A projection cannot help a peer by failing, starting asynchronous work, or
+// performing I/O. A local helper with one projection return has the same role.
+func (c *compiler) awaitPassiveObserver(source ast.Expr) bool {
+	call, ok := source.(*ast.CallExpr)
+	if !ok {
+		return awaitPassiveProjection(source)
+	}
+	fn := awaitLocalFunction(call, c.functions)
+	if fn == nil || len(fn.Body.Stmts) != 1 || c.selectionFunctions[fn.Name] {
+		return false
+	}
+	ret, ok := fn.Body.Stmts[0].(*ast.ReturnStmt)
+	if !ok || !awaitPassiveProjection(ret.Value) {
+		return false
+	}
+	for _, parameter := range fn.Params {
+		if parameter.Default != nil && !awaitPassiveProjection(parameter.Default) {
+			return false
+		}
+	}
+	for _, argument := range call.Args {
+		if !awaitPassiveProjection(argument.Value) {
+			return false
+		}
+	}
+	return true
+}
+
+func awaitPassiveProjection(expr ast.Expr) bool {
+	switch value := expr.(type) {
+	case *ast.Ident:
+		return value.Name != "my"
+	case *ast.Literal:
+		return true
+	case *ast.MemberExpr:
+		return value.DeclaredField && !builtin.IsDebugProperty(value) && awaitPassiveProjection(value.Object)
+	default:
+		return false
+	}
 }
 
 // Blocking peers can already rule out a range. Recheck the conflict graph
@@ -755,26 +861,46 @@ func (c *compiler) finalizeAwaitRanges(tasks []awaitTask, cuts []awaitPhaseCut, 
 	return recheck
 }
 
-// A range can exit on a body error while a producer is already waiting to
-// send its next value. Keep that sender cooperative within the same component.
-func cancelAwaitRangeSends(cuts []awaitPhaseCut, locks []int) {
-	var rangeLocks []bool
+// A cancellable range requires its generated senders to observe the same
+// cancellation. Keep ordinary channel semantics when a sender cannot be split.
+func cancelAwaitRangeSends(cuts []awaitPhaseCut, locks []int, effects []awaitTaskEffects) bool {
+	hasRange := false
 	for index, lock := range locks {
 		if lock != 0 && cuts[index].channelRange {
-			if rangeLocks == nil {
-				rangeLocks = make([]bool, len(locks))
-			}
-			rangeLocks[lock-1] = true
+			hasRange = true
+			break
 		}
 	}
-	if rangeLocks == nil {
-		return
+	if !hasRange {
+		return true
 	}
-	for index, lock := range locks {
-		if lock != 0 && rangeLocks[lock-1] {
+	for index, effect := range effects {
+		if effect.sendsOnChannel && !awaitCutHasSend(cuts[index]) {
+			for index, cut := range cuts {
+				if cut.channelRange {
+					cuts[index] = awaitPhaseCut{}
+				}
+			}
+			return false
+		}
+	}
+	// Channel operands may alias even if their tasks share no other storage.
+	for index, effect := range effects {
+		if effect.sendsOnChannel && awaitCutHasSend(cuts[index]) {
 			cuts[index].cancelChannelSends = true
 		}
 	}
+	return true
+}
+
+func awaitCutHasSend(cut awaitPhaseCut) bool {
+	if slices.ContainsFunc(cut.suspensions, func(site awaitSuspension) bool { return site.channelSend }) {
+		return true
+	}
+	return cut.prefix != nil && slices.ContainsFunc(cut.prefix.channels, func(site ast.Expr) bool {
+		_, send := site.(*ast.BinaryExpr)
+		return send
+	})
 }
 
 func (c *compiler) awaitDiagnosticContinuations(phases []awaitTaskPhase, cuts []awaitPhaseCut, effects []awaitTaskEffects) {
@@ -842,7 +968,7 @@ func retainAwaitCuts(cuts []awaitPhaseCut, locks []int, effects []awaitTaskEffec
 		cut, effect := &cuts[index], effects[index]
 		switch cut.kind {
 		case awaitResumableBoundary:
-			if locks == nil || locks[index] == 0 {
+			if !cut.cancelChannelSends && (locks == nil || locks[index] == 0) {
 				*cut = awaitPhaseCut{}
 			}
 		case awaitDiagnosticBoundary:

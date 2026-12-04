@@ -77,6 +77,10 @@ func TestAwaitCaptureWritesFollowLexicalScopes(t *testing.T) {
 		{"nested member", "value.field.leaf = 2", "value", true},
 		{"lexical shadow", "val outer = value if true { var value = 1 value = 2 }", "value", false},
 		{"snapshot", "async { value = 2 }", "value", false},
+		{"dead if", "if false { value = 2 }", "value", false},
+		{"dead when arm", "when { false -> { value = 2 } else -> { val checked = value } }", "value", false},
+		{"after unconditional arm", "when { true -> { val checked = value } else -> { value = 2 } }", "value", false},
+		{"reachable write after dead if", "if false { value = 2 } value = 3", "value", true},
 		{"transaction block", "transaction { it = 2 }", "it", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -99,6 +103,10 @@ func TestAwaitCaptureWritesFollowLexicalScopes(t *testing.T) {
 
 func TestAwaitObjectCaptureRequiresTypeMetadata(t *testing.T) {
 	captures := awaitObjectCaptures{}
+	call := &ast.CallExpr{Func: &ast.Ident{Name: "unregistered"}}
+	if captures.observeCall(call, nil) {
+		t.Fatal("a call without a function table must use conservative capture analysis")
+	}
 	captures.record("", true)
 	if len(captures.access) != 0 {
 		t.Fatal("untyped fixture added an object dependency")

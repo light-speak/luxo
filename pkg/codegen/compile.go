@@ -534,18 +534,13 @@ type compiler struct {
 	enums              map[string]bool // enum type names
 	api                *ast.ApiDecl
 	vars               map[string]valType // variable name → resolved type
-	inAsync            bool               // true inside async { } — no return err
-	inForExpr          bool               // true inside for-as-expression with yield — yield compiles to return
-	yieldAddr          bool               // true when a yielded value must be wrapped in a pointer
 	yieldTmp           int                // unique temporary counter for nullable primitive yields
-	paginate           bool               // true when API has @paginate
 	paginationTotals   map[string]string  // result variable → exact query total variable
 	paginationTmp      int                // unique pagination temporary counter
 	pagePlan           *inferred.PaginationPlan
 	pageQueries        map[ast.Expr]bool
 	pageSlots          map[ast.Expr]string
 	pageResult         string
-	pagingQuery        bool
 	ptrTmpCount        int                    // counter for hoisted pointer temp vars (nullable create args)
 	resultTmp          int                    // counter for Result<T> values lowered from Go's (T, error)
 	aggregateTmp       int                    // counter for fused await aggregate result slices
@@ -556,13 +551,9 @@ type compiler struct {
 	clientSelection    string                 // generated expression for the current request selection
 	functionResult     *ast.TypeRef           // non-nil while compiling a local fn body
 	valueResult        *ast.TypeRef           // declared nullable list ABI of a value closure
-	inFunction         bool                   // true while compiling a local fn rather than a transport handler
-	valueClosure       bool                   // Go value boundary; never writes a transport response
-	inlineWhen         bool
-	valueModel         bool          // value closure returns a model pointer, not a local model value
-	loopScope          *controlScope // Nearest explicit loop in the current Go function.
-	whenScope          *controlScope // Lexical return target inside a discarded when block arm.
-	statementWhen      *controlScope // Branch emission target for the current discarded when.
+	loopScope          *controlScope          // Nearest explicit loop in the current Go function.
+	whenScope          *controlScope          // Lexical return target inside a discarded when block arm.
+	statementWhen      *controlScope          // Branch emission target for the current discarded when.
 	inlineValue        *inlineValueScope
 	closureError       string                           // local failure slot for an immediately invoked value closure
 	loadSelections     map[*ast.NamedArg]loadProjection // exact load expression → compiled demand
@@ -571,6 +562,17 @@ type compiler struct {
 	explicitSelections map[string]bool
 	expressionBindings map[ast.Expr]string // Specialized condition leaves retain their static Go representation.
 	awaitPhasePrefix   *awaitPhasePrefix
+
+	// Keep flags together to limit padding in each compiler and its child scopes.
+	inAsync      bool // true inside async { } — no return err
+	inForExpr    bool // true inside for-as-expression with yield — yield compiles to return
+	yieldAddr    bool // true when a yielded value must be wrapped in a pointer
+	paginate     bool // true when API has @paginate
+	pagingQuery  bool
+	inFunction   bool // true while compiling a local fn rather than a transport handler
+	valueClosure bool // Go value boundary; never writes a transport response
+	inlineWhen   bool
+	valueModel   bool // value closure returns a model pointer, not a local model value
 }
 
 func (c *compiler) write(format string, args ...any) {
@@ -4454,7 +4456,7 @@ func (c *compiler) emitAwaitTaskBody(task awaitTask, phase awaitTaskPhase) {
 		c.write("\tctx := gctx")
 		c.write("\t_ = ctx")
 	}
-	if cut.kind != awaitWholeTask && (phase.signal != "" || phase.memoryLock != 0) {
+	if cut.kind != awaitWholeTask && (phase.signal != "" || phase.memoryLock != 0 || phase.cut.cancelChannelSends) {
 		c.emitAwaitSplitBody(body, phase, cut)
 	} else {
 		c.b.WriteString(body)

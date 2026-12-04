@@ -264,7 +264,6 @@ func TestFailureStillReleasesChannelPeer(t *testing.T) {
    }
   case <-ctx.Done():
    resolver.closeSignal.Do(func(){ close(signal) })
-   <-done
    t.Errorf("capacity %d: native peer never released the receiver", capacity)
   }
   cancel()

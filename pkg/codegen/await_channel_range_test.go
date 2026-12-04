@@ -150,7 +150,7 @@ func TestRangePreservesContinueAndBreak(t *testing.T) {
  skip, second, stop, leftover := &Entry{Id:1,Value:10}, &Entry{Id:2,Value:20}, &Entry{Id:3,Value:30}, &Entry{Id:4,Value:40}
  items := make(chan *Entry,4)
  for _,row:=range []*Entry{skip,second,stop,leftover} { items <- row }
- got,err := app.pairedLimited(t.Context(),items,second)
+ got,err := awaitRangeResult(t, func(ctx context.Context) (int64,error) { return app.pairedLimited(ctx,items,second) })
  if (got!=540&&got!=541)||skip.Value!=10||second.Value!=21||stop.Value!=31||leftover.Value!=40||len(items)!=1||err!=nil {
   t.Fatalf("limited range = %d, %v; values = %d,%d,%d,%d; remaining = %d",got,err,skip.Value,second.Value,stop.Value,leftover.Value,len(items))
  }
@@ -191,13 +191,15 @@ func TestRangeBodyFailureReleasesBlockedProducer(t *testing.T) {
 
 func awaitRangeResult(t *testing.T, run func(context.Context) (int64,error)) (int64,error) {
  t.Helper()
+ ctx,cancel := context.WithTimeout(t.Context(),2*time.Second)
+ defer cancel()
  type result struct { value int64; err error }
  done := make(chan result,1)
- go func() { value,err:=run(t.Context()); done<-result{value,err} }()
+ go func() { value,err:=run(ctx); done<-result{value,err} }()
  select {
  case got:=<-done:
   return got.value,got.err
- case <-time.After(2*time.Second):
+ case <-ctx.Done():
   t.Fatal("range and its sibling did not finish")
   return 0,nil
  }

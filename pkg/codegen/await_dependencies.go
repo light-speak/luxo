@@ -22,14 +22,10 @@ func (c *compiler) planAwaitBatches(statements []ast.Stmt, expressionsAreTasks b
 	writes, effects := c.awaitTaskWrites(statements, expressionsAreTasks)
 	batches := awaitBatches{refs: asyncCaptures{trackWrites: writes != awaitNoWrites}}
 	if writes != awaitNoWrites {
-		objects := &awaitObjectCaptures{}
 		if effects == nil && len(c.functions) != 0 {
 			effects = c.awaitEffectSummaries()
 		}
-		if effects != nil {
-			objects.onCall = func(call *ast.CallExpr, shadow map[string]int) bool { return effects.apply(call, objects, shadow) }
-		}
-		batches.refs.objects = objects
+		batches.refs.objects = &awaitObjectCaptures{effects: effects}
 	}
 	return batches
 }
@@ -138,10 +134,11 @@ type awaitAccess struct {
 }
 
 type awaitTaskEffects struct {
-	accesses     []awaitAccess
-	cut          *awaitPhaseCut
-	synchronizes bool
-	diagnostic   bool
+	accesses       []awaitAccess
+	cut            *awaitPhaseCut
+	synchronizes   bool
+	diagnostic     bool
+	sendsOnChannel bool
 }
 
 func (b *awaitBatches) captureEffects(bindings localBindings) awaitTaskEffects {
@@ -160,7 +157,10 @@ func (b *awaitBatches) captureEffects(bindings localBindings) awaitTaskEffects {
 		})
 	}
 	b.accesses = accesses
-	return awaitTaskEffects{accesses: accesses[start:], synchronizes: objects.synchronizes, diagnostic: objects.diagnostic}
+	return awaitTaskEffects{
+		accesses: accesses[start:], synchronizes: objects.synchronizes,
+		diagnostic: objects.diagnostic, sendsOnChannel: objects.sendsOnChannel,
+	}
 }
 
 type awaitWriteMode uint8

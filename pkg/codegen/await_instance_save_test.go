@@ -13,6 +13,40 @@ func TestGeneratedAwaitInstanceSave(t *testing.T) {
 	})
 }
 
+func TestGeneratedAwaitSaveNullableComparisons(t *testing.T) {
+	runGeneratedFixture(t, `model Entry @noTime { id: Int @id expiresAt: DateTime? amount: Decimal? }
+fn clearExpiry(row: Entry): Int { row.expiresAt = null return row.id }
+fn persist(row: Entry): Entry {
+ val (saved, edited) = await { row.save() clearExpiry(row) }
+ return saved
+}
+`, `package generated
+
+import (
+ "testing"
+ "time"
+
+ "github.com/shopspring/decimal"
+)
+
+func TestApplySaveWithNullableScalars(t *testing.T) {
+ oldTime := time.Date(2031, 1, 2, 3, 4, 5, 0, time.UTC)
+ persistedTime := oldTime.Add(time.Hour)
+ oldAmount := decimal.NewFromInt(10)
+ persistedAmount := decimal.NewFromInt(11)
+ newerAmount := decimal.NewFromInt(12)
+ value := &Entry{Id: 7, ExpiresAt: &oldTime, Amount: &oldAmount}
+ captured, err := value._luxoSaveAwaitCapture()
+ if err != nil { t.Fatal(err) }
+ value.Amount = &newerAmount
+ captured.apply(value, &Entry{Id: 7, ExpiresAt: &persistedTime, Amount: &persistedAmount}, nil)
+ if value.ExpiresAt == nil || !value.ExpiresAt.Equal(persistedTime) || value.Amount == nil || !value.Amount.Equal(newerAmount) {
+  t.Fatalf("saved values = %+v, want database expiry and newer amount", value)
+ }
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "expiresAt": 2, "amount": 3}}})
+}
+
 const awaitInstanceSaveSource = `
 model Entry @noTime { id: Int @id name: String city: String labels: [String] }
 model TimedEntry { id: Int @id optional: Int? @beforeSave { it + 1 } updatedAt: DateTime }
@@ -842,14 +876,12 @@ func TestSeparateDeclaredSavesKeepBothDatabaseCallsLive(t *testing.T) {
  if err != nil || len(both) != 2 || both[0] != left || both[1] != right {
   t.Fatalf("separate saves lost results: %v, %v", both, err)
  }
- var seen int
+ var draftUpdates, otherUpdates int
  for _, update := range trace.updates {
-  if slices.Equal(update.Args, []any{"draft", int64(7)}) ||
-     slices.Equal(update.Args, []any{"other", int64(9)}) {
-   seen++
-  }
+  if slices.Equal(update.Args, []any{"draft", int64(7)}) { draftUpdates++ }
+  if slices.Equal(update.Args, []any{"other", int64(9)}) { otherUpdates++ }
  }
- if seen != 2 || len(trace.updates) != 2 {
+ if draftUpdates != 1 || otherUpdates != 1 || len(trace.updates) != 2 {
   t.Errorf("separate saves bound the wrong records: %+v", trace.updates)
  }
 }

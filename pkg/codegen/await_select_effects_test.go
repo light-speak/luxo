@@ -67,6 +67,7 @@ fn selectNestedScalar(queue: Channel<Entry?>): Int? {
 }
 `, `package generated
 import (
+ "context"
  "testing"
  "time"
 )
@@ -74,14 +75,13 @@ import (
 func TestDefaultSelectSharedStorage(t *testing.T) {
  app := &App{}
  for _, ready := range []bool{false, true} {
-  cho := make(chan int64, 1)
   for i:=0; i<100; i++ {
+   cho := make(chan int64, 1)
    if ready { cho <- 1 }
    row := &Entry{Value:1}
    got, err := app.nonblockingSelect(t.Context(), cho, row)
-   if got != 12 || err != nil {
-    t.Errorf("select got %d (%v), want 12", got, err)
-    break
+   if got != 12 || err != nil || len(cho) != 0 {
+    t.Fatalf("select ready=%t got %d (%v), remaining=%d; want 12 with an empty channel", ready, got, err, len(cho))
    }
   }
  }
@@ -99,24 +99,26 @@ func TestBlockingSelectCanReachSibling(t *testing.T) {
  app := &App{}
  for _, sample := range []struct {
   name string
-  run func(*Entry) (int64,error)
+  run func(context.Context,*Entry) (int64,error)
  }{
-  {"no else", func(row *Entry) (int64,error) { return app.blockingSelect(t.Context(),row) }},
-  {"blocking operand with else", func(row *Entry) (int64,error) { return app.defaultWithBlockingOperand(t.Context(),make(chan int64),row) }},
-  {"blocking selected body with else", func(row *Entry) (int64,error) {
+  {"no else", app.blockingSelect},
+  {"blocking operand with else", func(ctx context.Context,row *Entry) (int64,error) { return app.defaultWithBlockingOperand(ctx,make(chan int64),row) }},
+  {"blocking selected body with else", func(ctx context.Context,row *Entry) (int64,error) {
    ready := make(chan int64,1)
    ready <- 1
-   return app.defaultWithBlockingBody(t.Context(),ready,row)
+   return app.defaultWithBlockingBody(ctx,ready,row)
   }},
  } {
   t.Run(sample.name,func(t *testing.T) {
+   ctx,cancel := context.WithTimeout(t.Context(),2*time.Second)
+   defer cancel()
    type result struct { value int64; err error }
    done := make(chan result,1)
-   go func() { value,err:=sample.run(&Entry{Value:1}); done<-result{value,err} }()
+   go func() { value,err:=sample.run(ctx,&Entry{Value:1}); done<-result{value,err} }()
    select {
    case got:=<-done:
     if got.value!=21||got.err!=nil {t.Fatalf("select got %d (%v), want 21",got.value,got.err)}
-   case <-time.After(2*time.Second):
+   case <-ctx.Done():
     t.Fatal("select and signaling sibling cannot make progress in the same await group")
    }
   })

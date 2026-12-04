@@ -10,13 +10,14 @@ import (
 
 // Capture discovery follows lexical scopes, including closures nested in a task.
 type asyncCaptures struct {
-	outer         map[string]valType
-	shadow        map[string]int
-	found         map[string]bool
-	writes        map[string]bool
-	trackWrites   bool
-	snapshotDepth int
-	objects       *awaitObjectCaptures
+	outer           map[string]valType
+	shadow          map[string]int
+	found           map[string]bool
+	writes          map[string]bool
+	trackWrites     bool
+	effectsDisabled bool
+	snapshotDepth   int
+	objects         *awaitObjectCaptures
 }
 
 func capturedAsyncNames(body *ast.Block, outer map[string]valType) []string {
@@ -64,7 +65,7 @@ func (w *asyncCaptures) statement(statement ast.Stmt) {
 	case *ast.ValStmt:
 		w.expression(value.Value)
 	case *ast.AssignStmt:
-		if w.trackWrites && w.snapshotDepth == 0 {
+		if w.trackWrites && !w.effectsDisabled && w.snapshotDepth == 0 {
 			w.assignment(value.Target)
 		}
 		w.expression(value.Target)
@@ -80,16 +81,16 @@ func (w *asyncCaptures) statement(statement ast.Stmt) {
 		w.arguments(value.Args)
 	case *ast.IfStmt:
 		w.expression(value.Condition)
-		objects := w.ignoreEffectsIf(value.Condition, token.False)
+		disabled := w.suppressEffectsIf(value.Condition, token.False)
 		w.block(value.Then)
-		w.objects = objects
+		w.effectsDisabled = disabled
 	case *ast.ForStmt:
 		w.loop(value)
 	}
 }
 
 func (w *asyncCaptures) assignment(target ast.Expr) {
-	if w.objects != nil {
+	if w.tracksObjectEffects() {
 		switch value := target.(type) {
 		case *ast.MemberExpr:
 			w.objects.member(value, w.shadow, true)
@@ -160,7 +161,7 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 	case *ast.Ident:
 		w.identifier(value)
 	case *ast.MemberExpr:
-		if w.objects != nil && w.snapshotDepth == 0 {
+		if w.tracksObjectEffects() && w.snapshotDepth == 0 {
 			if builtin.IsDebugProperty(value) {
 				w.objects.diagnostic = true
 				w.objects.readDiagnostic(value.Object, w.shadow)
@@ -179,7 +180,7 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 		}
 		w.expression(value.Value)
 	case *ast.ElvisExpr:
-		if w.objects != nil && w.snapshotDepth == 0 && !value.IsNullable() {
+		if w.tracksObjectEffects() && w.snapshotDepth == 0 && !value.IsNullable() {
 			w.objects.readNullable(value.Left)
 		}
 		w.expression(value.Left)
@@ -209,7 +210,7 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 
 func (w *asyncCaptures) when(value *ast.WhenExpr) {
 	w.expression(value.Subject)
-	objects := w.objects
+	disabled := w.effectsDisabled
 	nonblockingSelect := value.Subject == nil && value.Else != nil
 	for _, branch := range value.Branches {
 		condition := branch.Condition
@@ -221,25 +222,23 @@ func (w *asyncCaptures) when(value *ast.WhenExpr) {
 			}
 		}
 		w.expression(condition)
-		previous := w.objects
+		previous := w.effectsDisabled
 		literal, constant := branch.Condition.(*ast.Literal)
-		if value.Subject == nil && constant {
-			if literal.Kind == token.False {
-				w.objects = nil
-			}
+		if value.Subject == nil && constant && literal.Kind == token.False {
+			w.effectsDisabled = true
 		}
 		w.expression(branch.Body)
-		w.objects = previous
+		w.effectsDisabled = previous
 		if value.Subject == nil && constant && literal.Kind == token.True {
-			w.objects = nil
+			w.effectsDisabled = true
 		}
 	}
 	w.expression(value.Else)
-	w.objects = objects
+	w.effectsDisabled = disabled
 }
 
 func (w *asyncCaptures) noteSynchronization() {
-	if w.objects != nil && w.snapshotDepth == 0 {
+	if w.tracksObjectEffects() && w.snapshotDepth == 0 {
 		w.objects.synchronizes = true
 	}
 }
@@ -247,38 +246,43 @@ func (w *asyncCaptures) noteSynchronization() {
 func (w *asyncCaptures) binary(value *ast.BinaryExpr) {
 	if value.Op == "<-" {
 		w.noteSynchronization()
+		if w.tracksObjectEffects() && w.snapshotDepth == 0 {
+			w.objects.sendsOnChannel = true
+		}
 	}
 	if value.Op == "==" || value.Op == "!=" {
 		w.compareValues(value.Left, value.Right)
 	}
 	w.expression(value.Left)
-	objects := w.objects
+	disabled := w.effectsDisabled
 	switch value.Op {
 	case "&&":
-		w.ignoreEffectsIf(value.Left, token.False)
+		w.suppressEffectsIf(value.Left, token.False)
 	case "||":
-		w.ignoreEffectsIf(value.Left, token.True)
+		w.suppressEffectsIf(value.Left, token.True)
 	}
 	w.expression(value.Right)
-	w.objects = objects
+	w.effectsDisabled = disabled
 }
 
 // Keep lexical Go references in dead code while discarding its storage effects.
-func (w *asyncCaptures) ignoreEffectsIf(condition ast.Expr, skip token.Type) *awaitObjectCaptures {
-	objects := w.objects
-	if objects != nil && objects.onCall != nil {
-		if literal, ok := condition.(*ast.Literal); ok && literal.Kind == skip {
-			w.objects = nil
-		}
+func (w *asyncCaptures) suppressEffectsIf(condition ast.Expr, skip token.Type) bool {
+	disabled := w.effectsDisabled
+	if literal, ok := condition.(*ast.Literal); ok && literal.Kind == skip {
+		w.effectsDisabled = true
 	}
-	return objects
+	return disabled
+}
+
+func (w *asyncCaptures) tracksObjectEffects() bool {
+	return w.objects != nil && !w.effectsDisabled
 }
 
 func (w *asyncCaptures) identifier(value *ast.Ident) {
 	if _, exists := w.outer[value.Name]; exists && w.shadow[value.Name] == 0 {
 		w.found[value.Name] = true
 	}
-	if w.objects != nil {
+	if w.tracksObjectEffects() {
 		if w.snapshotDepth != 0 {
 			w.objects.readArgument(value, w.shadow)
 		}
@@ -287,7 +291,7 @@ func (w *asyncCaptures) identifier(value *ast.Ident) {
 }
 
 func (w *asyncCaptures) compareValues(left, right ast.Expr) {
-	if w.objects != nil && w.snapshotDepth == 0 && left != nil && right != nil && left.GetTypeTag() == right.GetTypeTag() {
+	if w.tracksObjectEffects() && w.snapshotDepth == 0 && left != nil && right != nil && left.GetTypeTag() == right.GetTypeTag() {
 		w.objects.readNullable(left)
 		w.objects.readNullable(right)
 		if !left.IsListType() && !right.IsListType() && w.objects.isSealed(left.GetTypeTag()) {
@@ -297,7 +301,7 @@ func (w *asyncCaptures) compareValues(left, right ast.Expr) {
 }
 
 func (w *asyncCaptures) call(value *ast.CallExpr) {
-	if w.objects != nil && w.snapshotDepth == 0 {
+	if w.tracksObjectEffects() && w.snapshotDepth == 0 {
 		w.readCallArguments(value)
 	}
 	w.expression(value.Func)
@@ -309,7 +313,7 @@ func (w *asyncCaptures) call(value *ast.CallExpr) {
 }
 
 func (w *asyncCaptures) readCallArguments(call *ast.CallExpr) {
-	if w.objects.onCall != nil && w.objects.onCall(call, w.shadow) {
+	if w.objects.observeCall(call, w.shadow) {
 		// The argument expressions are still visited normally. A generated
 		// callable reads shared storage only where its body accesses it.
 		return

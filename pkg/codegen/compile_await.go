@@ -199,7 +199,7 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 	target := c.bindings.name(task.varName)
 	if capturePhase != nil && (capturePhase.synchronizes || capturePhase.diagnostic) {
 		if prefix := c.awaitPrefixFor(task.source); prefix != nil {
-			if len(prefix.saves) > 0 || prefix.detachesUpdateSetters() {
+			if prefix.cut.channelRange || len(prefix.saves) > 0 || prefix.detachesUpdateSetters() {
 				capturePhase.cut = freezeAwaitBinding(sub, local, target, prefix)
 			} else {
 				sub.awaitPhasePrefix = prefix
