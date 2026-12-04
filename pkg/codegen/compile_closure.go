@@ -316,10 +316,7 @@ func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 	indent := c.indent
 	branches := runtimeWhenBranches(expr)
 	for _, branch := range branches {
-		condition := c.compileBooleanValue(branch.Condition)
-		if subject != "" {
-			condition = c.compileWhenEquality(expr.Subject, branch.Condition, subject, condition)
-		}
+		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
 		c.compileValueBranch(branch.Body)
@@ -335,6 +332,33 @@ func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 		c.write("}")
 	}
 	c.indent = indent
+}
+
+func whenMembershipPattern(condition ast.Expr) *ast.BinaryExpr {
+	if membership, ok := condition.(*ast.BinaryExpr); ok && membership.Op == "in" && membership.Left == nil {
+		return membership
+	}
+	return nil
+}
+
+func hasWhenMembershipPattern(expr *ast.WhenExpr) bool {
+	for _, branch := range expr.Branches {
+		if whenMembershipPattern(branch.Condition) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *compiler) compileWhenCondition(subject, condition ast.Expr, value string) string {
+	if membership := whenMembershipPattern(condition); membership != nil {
+		return c.compileValueMembership(subject, value, membership.Right)
+	}
+	result := c.compileBooleanValue(condition)
+	if value != "" {
+		return c.compileWhenEquality(subject, condition, value, result)
+	}
+	return result
 }
 
 func whenNeedsValueEquality(expr *ast.WhenExpr) bool {
@@ -420,13 +444,15 @@ func runtimeWhenBranches(expr *ast.WhenExpr) []*ast.WhenBranch {
 	return branches
 }
 
-func whenConditionsCall(expr *ast.WhenExpr) bool {
+func whenConditionsNeedStatements(expr *ast.WhenExpr) bool {
 	found := false
 	for _, branch := range expr.Branches {
 		ast.WalkExprs(&ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: branch.Condition}}}, func(value ast.Expr) {
-			switch value.(type) {
+			switch node := value.(type) {
 			case *ast.CallExpr, *ast.AwaitExpr:
 				found = true
+			case *ast.BinaryExpr:
+				found = found || node.Op == "in"
 			}
 		})
 	}
@@ -452,7 +478,9 @@ func (c *compiler) compileYieldWhenBranches(expr *ast.WhenExpr, result string, e
 	subject := ""
 	if expr.Subject != nil {
 		subject = c.compileBooleanValue(expr.Subject)
-		if !isStaticWhenNullSubject(expr.Subject) {
+		if hasWhenMembershipPattern(expr) {
+			subject = c.captureExpressionValue(expr.Subject, subject, c.goTypeForExpr(expr.Subject))
+		} else if !isStaticWhenNullSubject(expr.Subject) {
 			c.resultTmp++
 			name := fmt.Sprintf("_yieldSubject%d", c.resultTmp)
 			c.write("%s := %s", name, subject)
@@ -461,10 +489,7 @@ func (c *compiler) compileYieldWhenBranches(expr *ast.WhenExpr, result string, e
 	}
 	branches := runtimeWhenBranches(expr)
 	for _, branch := range branches {
-		condition := c.compileBooleanValue(branch.Condition)
-		if subject != "" {
-			condition = c.compileWhenEquality(expr.Subject, branch.Condition, subject, condition)
-		}
+		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
 		c.compileYieldBranch(branch.Body, result, expected)

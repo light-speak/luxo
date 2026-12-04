@@ -242,6 +242,13 @@ func (c *compiler) compileWhereMembership(model, field string, expr *ast.BinaryE
 		return prefix + ".Between(" + start + ", " + end + ")"
 	}
 	name := expr.Left.GetTypeTag()
+	if name == "" {
+		if declaration := c.models[model]; declaration != nil {
+			if fieldType := getFieldTypeRef(declaration, field); fieldType != nil {
+				name = fieldType.Name
+			}
+		}
+	}
 	var expected *ast.TypeRef
 	if name != "" {
 		expected = &ast.TypeRef{Name: name, IsList: true}

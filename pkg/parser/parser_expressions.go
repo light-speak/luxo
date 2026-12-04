@@ -422,15 +422,15 @@ func (p *Parser) parseWhenExpr(pos token.Position) ast.Expr {
 		// is Type -> ...
 		if p.match(token.Is) {
 			branch.IsType = p.expectIdent()
-		} else if p.match(token.In) {
-			// in range -> ...
+		} else if p.check(token.In) {
+			operator := p.advance()
 			branch.Condition = &ast.BinaryExpr{
-				Pos:   p.current().Pos,
+				Pos:   operator.Pos,
 				Op:    "in",
-				Right: p.parseWhenCondition(),
+				Right: p.parseWhenArmExpr(false),
 			}
 		} else {
-			branch.Condition = p.parseWhenCondition()
+			branch.Condition = p.parseWhenArmExpr(false)
 		}
 
 		p.expect(token.Arrow)
@@ -446,17 +446,18 @@ func (p *Parser) parseWhenBody() ast.Expr {
 	if p.check(token.LBrace) {
 		return p.parseLambdaExpr()
 	}
-	return p.parseWhenCondition() // stop before next branch keyword (in/is/else)
+	return p.parseWhenArmExpr(true)
 }
 
-// parseWhenCondition parses an expression that stops before '->'.
-func (p *Parser) parseWhenCondition() ast.Expr {
+// A bare arm body stops before the next membership pattern. A condition can
+// contain a membership expression before its delimiter.
+func (p *Parser) parseWhenArmExpr(body bool) ast.Expr {
 	left := p.parsePrefixExpr()
 	if left == nil {
 		return nil
 	}
 	for !p.check(token.Arrow) && !p.check(token.LBrace) && !p.check(token.RBrace) &&
-		!p.check(token.Else) && !p.check(token.In) && !p.check(token.Is) &&
+		!p.check(token.Else) && !p.check(token.Is) && (!body || !p.check(token.In)) &&
 		!p.isEOF() && p.currentPrec() > precNone {
 		left = p.parseInfixExpr(left)
 	}

@@ -1883,6 +1883,9 @@ func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedTyp
 	if e.Op == "<-" {
 		return a.checkChannelSend(left, right, e.Pos)
 	}
+	if e.Op == "in" {
+		return a.checkValueMembership(e, left, right)
+	}
 	if (e.Op == "==" || e.Op == "!=") && sealedComparisonLacksValue(e.Left, e.Right, left, right) {
 		a.reportUnresolvedSealedComparison(e.Pos)
 		return a.types["Boolean"]
@@ -2095,6 +2098,9 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, required boo
 			resultType = a.mergeWhenBranchType(resultType, bodyType, b.Body.GetPos())
 		}
 	}
+	if len(seenBranches) != 0 {
+		a.rejectMixedWhenPatterns(e.Branches)
+	}
 	if e.Else != nil {
 		elseType := a.checkWhenBranch(e.Else, scope, required)
 		resultType = a.mergeWhenBranchType(resultType, elseType, e.Else.GetPos())
@@ -2106,6 +2112,15 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, required boo
 }
 
 func (a *Analyzer) checkWhenCondition(condition, subjectExpr ast.Expr, subject *ResolvedType, scope *Scope) {
+	if membership, ok := condition.(*ast.BinaryExpr); ok && membership.Op == "in" && membership.Left == nil {
+		values := a.checkExpr(membership.Right, scope)
+		if subjectExpr == nil {
+			a.addError(membership.Pos, "an 'in' pattern requires a when subject / 'in' 模式需要 when 主体")
+			return
+		}
+		a.recordCheckedExpression(condition, a.checkValueMembership(membership, subject, values))
+		return
+	}
 	actual := a.checkExpr(condition, scope)
 	if subject != nil {
 		pos := condition.GetPos()

@@ -1286,6 +1286,22 @@ api test(): Boolean {
 `)
 	// The 'in' binary op should return Boolean
 	expectNoErrors(t, result)
+	expectNoErrors(t, analyze(t, `fn check(): Boolean { return 1 in [] }`))
+}
+
+func TestValueMembershipRejectsUnsupportedOperandsAndPatterns(t *testing.T) {
+	for _, sample := range []struct{ source, diagnostic string }{
+		{`fn check(): Boolean { return missing in [1] }`, "undefined: 'missing'"},
+		{`fn check(): Boolean { return 1 in ["one"] }`, "membership requires a non-null [Int]"},
+		{`fn check(values: [Int]?): Boolean { return 1 in values }`, "membership requires a non-null [Int]"},
+		{`fn check(value: Int?): Boolean { return value in [1] }`, "membership requires a non-null comparable scalar"},
+		{`fn check(): Int { return when { in 1..2 -> 1 else -> 0 } }`, "an 'in' pattern requires a when subject"},
+		{`fn check(value: Int): Int { return when (value) { is Int -> 1 in 1..2 -> 2 else -> 0 } }`, "cannot mix 'is' and 'in' patterns"},
+	} {
+		t.Run(sample.source, func(t *testing.T) {
+			expectError(t, analyze(t, sample.source), sample.diagnostic)
+		})
+	}
 }
 
 func TestBinaryIs(t *testing.T) {

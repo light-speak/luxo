@@ -2,6 +2,32 @@ package semantic
 
 import "github.com/light-speak/luxo/pkg/ast"
 
+func (a *Analyzer) rejectMixedWhenPatterns(branches []*ast.WhenBranch) {
+	for _, branch := range branches {
+		if pattern, ok := branch.Condition.(*ast.BinaryExpr); ok && pattern.Op == "in" && pattern.Left == nil {
+			a.addError(pattern.Pos, "cannot mix 'is' and 'in' patterns in one when / 同一个 when 不能混用 'is' 和 'in' 模式")
+			return
+		}
+	}
+}
+
+func (a *Analyzer) checkValueMembership(expression *ast.BinaryExpr, element, values *ResolvedType) *ResolvedType {
+	if element == nil || values == nil {
+		return nil
+	}
+	if element.IsList || element.Nullable || !element.IsComparable() && element.Kind != TypeDuration {
+		a.addError(expression.Pos, "membership requires a non-null comparable scalar / 成员判断需要非空可比较的标量")
+		return nil
+	}
+	if list, ok := expression.Right.(*ast.ListExpr); ok && len(list.Items) == 0 {
+		a.setExprResolvedType(list, element.AsList())
+	} else if !values.IsList || values.Nullable || values.Kind != element.Kind || values.Name != element.Name {
+		a.addError(expression.Pos, "membership requires a non-null [%s] value / 成员判断需要非空的同类型列表", element.Name)
+		return nil
+	}
+	return a.types["Boolean"]
+}
+
 func (a *Analyzer) checkWhereMembership(expression ast.Expr, receiver string, model *ResolvedType) {
 	if unary, ok := expression.(*ast.UnaryExpr); ok && unary.Op == "!" {
 		a.checkWhereMembership(unary.Value, receiver, model)
