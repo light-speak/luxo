@@ -2295,6 +2295,9 @@ func (c *compiler) compileBinary(e *ast.BinaryExpr) string {
 		return c.compileTypeTest(e)
 	}
 	left := c.compileBooleanValue(e.Left)
+	if e.Op == "in" {
+		return c.compileValueMembership(e.Left, left, e.Right)
+	}
 	if e.Op == "<-" {
 		return left + " <- " + c.compileChannelSendValue(e.Left, e.Right)
 	}
@@ -3456,11 +3459,16 @@ func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
 		subject = sub.compileBooleanValue(e.Subject)
 	}
 	hasIsType := hasWhenTypeBranch(e)
+	hasMembership := hasWhenMembershipPattern(e)
 	nullSubject := isStaticWhenNullSubject(e.Subject)
-	if nullSubject || !hasIsType && (whenConditionsCall(e) || whenNeedsValueEquality(e)) {
+	if nullSubject || !hasIsType && (whenConditionsNeedStatements(e) || whenNeedsValueEquality(e)) {
 		if e.Subject != nil && !nullSubject {
-			sub.write("_subject := %s", subject)
-			subject = "_subject"
+			if hasMembership {
+				subject = sub.captureExpressionValue(e.Subject, subject, sub.goTypeForExpr(e.Subject))
+			} else {
+				sub.write("_subject := %s", subject)
+				subject = "_subject"
+			}
 		}
 		sub.compileWhenConditions(e, subject)
 	} else {

@@ -1,10 +1,155 @@
 package codegen
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
+)
+
+func TestWhenMembershipChecksEffectsOfList(t *testing.T) {
+	pattern := &ast.BinaryExpr{Op: "in", Right: &ast.ListExpr{Items: []ast.Expr{&ast.Ident{Name: "value"}}}}
+	if expressionMayHaveEffects(pattern) {
+		t.Fatal("a membership pattern with an unchanged local has no effects")
+	}
+	pattern.Right = &ast.CallExpr{Func: &ast.Ident{Name: "readValues"}}
+	if !expressionMayHaveEffects(pattern) {
+		t.Fatal("a membership pattern may call a list-producing function")
+	}
+}
+
+func TestGeneratedValueMembership(t *testing.T) {
+	runGeneratedFixture(t, `
+model Counter @noTime { id: Int @id value: Int }
+fn containsInt(value: Int, values: [Int]): Boolean { return value in values }
+fn containsTime(value: DateTime, values: [DateTime]): Boolean { return value in values }
+fn containsDecimal(value: Decimal, values: [Decimal]): Boolean { return value in values }
+fn inRange(value: Int, low: Int, high: Int): Boolean { return value in low..high }
+fn chooseRange(value: Int, low: Int, high: Int): Int {
+ return when (value) { in low..high -> 7 else -> 0 }
+}
+fn literalRange(): Int { return when (5) { in 1..10 -> 7 else -> 0 } }
+fn membershipGuard(value: Int, values: [Int]): Int {
+ return when { value in values -> 7 else -> 0 }
+}
+fn membershipBooleanPattern(flag: Boolean, value: Int, values: [Int]): Int {
+ return when (flag) { value in values -> 7 else -> 0 }
+}
+fn membershipStatement(value: Int, values: [Int]): Int {
+ var result = 0
+ when (value) {
+  in values -> { result = 7 }
+  else -> { result = 9 }
+ }
+ return result
+}
+fn membershipYield(values: [Int]): Int? {
+ return for item in [3, 4, 5] {
+  when (item) {
+   in values -> yield item
+   else -> null
+  }
+ }
+}
+fn needle(counter: Counter): Int { counter.value = 2 return 5 }
+fn lower(counter: Counter): Int { counter.value *= 10 return 6 }
+fn upper(counter: Counter): Int { counter.value += 7 return 9 }
+fn checkedOrder(counter: Counter): Boolean { return needle(counter) in lower(counter)..upper(counter) }
+fn emptyMembership(counter: Counter): Boolean { return needle(counter) in [] }
+fn membershipShortCircuit(enabled: Boolean, counter: Counter): Boolean {
+ return enabled && (needle(counter) in [5])
+}
+`, `package generated
+
+import (
+ "math"
+ "testing"
+ "time"
+
+ "github.com/shopspring/decimal"
+)
+
+func TestMembershipValues(t *testing.T) {
+ app := &App{}
+ ctx := t.Context()
+ for _, sample := range []struct {
+  value int64
+  values []int64
+  want bool
+ }{
+  {5, []int64{1,2,3}, false},
+  {2, []int64{1,2,3}, true},
+  {2, nil, false},
+ } {
+  got, err := app.containsInt(ctx, sample.value, sample.values)
+  if err != nil || got != sample.want {
+   t.Fatalf("%d in %v = %v, %v", sample.value, sample.values, got, err)
+  }
+ }
+ instant := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+ local := instant.In(time.FixedZone("plus-one", 3600))
+ if got, err := app.containsTime(ctx, instant, []time.Time{local}); err != nil || !got {
+  t.Fatalf("same DateTime in another location = %v, %v", got, err)
+ }
+ amount, equivalent := decimal.RequireFromString("1.00"), decimal.RequireFromString("1")
+ if got, err := app.containsDecimal(ctx, amount, []decimal.Decimal{equivalent}); err != nil || !got {
+  t.Fatalf("same Decimal with another exponent = %v, %v", got, err)
+ }
+ for _, sample := range []struct { value, low, high int64; want bool }{
+  {math.MaxInt64, math.MinInt64, math.MaxInt64, true},
+  {math.MinInt64, math.MinInt64, math.MaxInt64, true},
+  {5, 5, 5, true},
+  {5, 1, 4, false},
+  {5, 7, 3, false},
+ } {
+  got, err := app.inRange(ctx, sample.value, sample.low, sample.high)
+  if err != nil || got != sample.want { t.Fatalf("range %+v = %v, %v", sample, got, err) }
+  pattern, err := app.chooseRange(ctx, sample.value, sample.low, sample.high)
+  if err != nil || (pattern == 7) != sample.want { t.Fatalf("pattern %+v = %d, %v", sample, pattern, err) }
+ }
+ counter := &Counter{}
+ if got, err := app.checkedOrder(ctx, counter); err != nil || got || counter.Value != 27 {
+  t.Fatalf("membership evaluation order = %v, %v, counter %d", got, err, counter.Value)
+ }
+ if got, err := app.emptyMembership(ctx, counter); err != nil || got || counter.Value != 2 {
+  t.Fatalf("empty membership = %v, %v, counter %d", got, err, counter.Value)
+ }
+ if got, err := app.literalRange(ctx); err != nil || got != 7 {
+  t.Fatalf("literal range pattern = %d, %v", got, err)
+ }
+ if got, err := app.membershipGuard(ctx, 5, []int64{5}); err != nil || got != 7 {
+  t.Fatalf("membership condition = %d, %v", got, err)
+ }
+ if got, err := app.membershipBooleanPattern(ctx, false, 5, []int64{6}); err != nil || got != 7 {
+  t.Fatalf("membership Boolean pattern = %d, %v", got, err)
+ }
+ if got, err := app.membershipStatement(ctx, 4, []int64{4,5}); err != nil || got != 7 {
+  t.Fatalf("membership when statement = %d, %v", got, err)
+ }
+ if got, err := app.membershipStatement(ctx, 3, []int64{4,5}); err != nil || got != 9 {
+  t.Fatalf("membership when statement else = %d, %v", got, err)
+ }
+ if got, err := app.membershipYield(ctx, []int64{4,5}); err != nil || got == nil || *got != 4 {
+  t.Fatalf("membership when yield = %v, %v", got, err)
+ }
+ if got, err := app.membershipYield(ctx, nil); err != nil || got != nil {
+  t.Fatalf("membership when yield without a match = %v, %v", got, err)
+ }
+ counter.Value = 0
+ if got, err := app.membershipShortCircuit(ctx, false, counter); err != nil || got || counter.Value != 0 {
+  t.Fatalf("skipped membership = %v, %v, counter %d", got, err, counter.Value)
+ }
+ if got, err := app.membershipShortCircuit(ctx, true, counter); err != nil || !got || counter.Value != 2 {
+  t.Fatalf("executed membership = %v, %v, counter %d", got, err, counter.Value)
+ }
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"Counter": {"id": 1, "value": 2}}})
+}
 
 func TestGeneratedWhereMembership(t *testing.T) {
 	runGeneratedFixture(t, `
 enum State { OPEN CLOSED }
+type AmountBox { label: String amount: Decimal }
+model Balance @noTime { id: Int @id amount: Decimal }
 model Probe @noTime {
  id: Int @id
  points: Int
@@ -17,7 +162,21 @@ model Probe @noTime {
  state: State
  optional: Int?
  scope eligible = where(points >= 6)
+ scope listed = where(points in [6, 9])
+ scope none = where(points in [])
+ scope opened = where(state in [State.OPEN])
+ scope ordinary = where(flag: once() in [1])
+ scope sameAmount = where(flag: amountFor(2) in [amountFor(3)])
+ scope sameAmountField = where(flag: Balance.find(id: 1).amount in [Balance.find(id: 2).amount])
+ scope sameBoxAmount = where(flag: boxedAmount(2).amount in [boxedAmount(3).amount])
+ scope scalarEmpty = where(flag: once() in [])
+ scope literalInList = where(flag: 4 in [3, 4])
+ scope literalInCall = where(flag: 4 in selectedPoints())
 }
+fn once(): Int { return 1 }
+fn amountFor(id: Int): Decimal { return Probe.find(id: id).amount }
+fn boxedAmount(id: Int): AmountBox { return AmountBox { label: "value" amount: amountFor(id) } }
+fn boundedByCount(value: Int): Boolean { return value in 0..Probe.count() }
 api byRange(low: Int, high: Int): [Probe] { return Probe.where { it.points in low..high }.orderBy(id.asc).all() }
 api byInt(values: [Int]): [Probe] { return Probe.where { it.points in values }.orderBy(id.asc).all() }
 api byText(values: [String]): [Probe] { return Probe.where { it.title in values }.orderBy(id.asc).all() }
@@ -49,6 +208,16 @@ api byBareContains(title: String): [Probe] { return Probe.where(title.contains(t
 api byFindContains(title: String): [Probe] { return Probe.find(where: it.title.contains(title), order: id.asc) }
 api byFindWindow(points: [Int], skip: Int): [Probe] { return Probe.find(where: it.points in points, order: id.desc, limit: 1, offset: skip) }
 api byScopedFind(points: [Int]): [Probe] @scope(eligible) { return Probe.find(where: it.points in points, order: id.asc) }
+api byScopedList(): [Probe] @scope(listed) { return Probe.orderBy(id.asc).all() }
+api byScopedEmpty(): [Probe] @scope(none) { return Probe.orderBy(id.asc).all() }
+api byScopedEnum(): [Probe] @scope(opened) { return Probe.orderBy(id.asc).all() }
+api byScopedOrdinaryValue(): [Probe] @scope(ordinary) { return Probe.orderBy(id.asc).all() }
+api byScopedDecimalValue(): [Probe] @scope(sameAmount) { return Probe.orderBy(id.asc).all() }
+api byScopedDecimalField(): [Probe] @scope(sameAmountField) { return Probe.orderBy(id.asc).all() }
+api byScopedBoxAmount(): [Probe] @scope(sameBoxAmount) { return Probe.orderBy(id.asc).all() }
+api byScopedScalarEmpty(): [Probe] @scope(scalarEmpty) { return Probe.orderBy(id.asc).all() }
+api byScopedLiteralList(): [Probe] @scope(literalInList) { return Probe.orderBy(id.asc).all() }
+api byScopedLiteralCall(): [Probe] @scope(literalInCall) { return Probe.orderBy(id.asc).all() }
 api byGroupedLeft(): [Probe] { return Probe.where { (it.id == 1 || it.id == 2) && it.points > 5 }.orderBy(id.asc).all() }
 api byGroupedRight(): [Probe] { return Probe.where { it.points > 5 && (it.id == 1 || it.id == 2) }.orderBy(id.asc).all() }
 api byGroupedNegation(): [Probe] { return Probe.where { !(it.id == 1 || it.id == 2) }.orderBy(id.asc).all() }
@@ -57,23 +226,31 @@ api byComputedBound(low: Int, high: Int): [Probe] { return Probe.where { it.poin
 api updateMatching(points: [Int]): Int { return Probe.updateMany(where: it.points in points && it.id > 100, title: "changed") }
 api deleteMatching(points: [Int]): Int { return Probe.deleteMany(where: it.points in points && it.id > 100) }
 `, membershipAssertions+typedGroupRequestHelper, StableIDs{ModelFields: map[string]map[string]int{
-		"Probe": {"id": 1, "points": 2, "title": 3, "ratio": 4, "flag": 5, "stamp": 6, "key": 7, "amount": 8, "state": 9, "optional": 10},
+		"Probe":     {"id": 1, "points": 2, "title": 3, "ratio": 4, "flag": 5, "stamp": 6, "key": 7, "amount": 8, "state": 9, "optional": 10},
+		"Balance":   {"id": 1, "amount": 2},
+		"AmountBox": {"label": 1, "amount": 2},
 	}})
 }
 
 const membershipAssertions = `package generated
-import("bytes";"encoding/json";"fmt";"net/http/httptest";"testing"
+import("bytes";"encoding/json";"fmt";"net/http/httptest";"os";"testing"
 "github.com/light-speak/luxo/internal/testutil"
 "github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
 "github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
 func TestMembershipHTTP(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=os.Getenv("LUXO_TEST_DATABASE_URL")
+ if connection==""{
+  container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
+  testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
+  connection,err=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ }
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
- if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE probes(id bigint PRIMARY KEY,points bigint,title text,ratio double precision,flag boolean,stamp timestamptz,key uuid,amount numeric,state text,optional bigint); INSERT INTO probes VALUES(1,4,'你好',1.25,true,'2026-09-24T01:02:03.123456Z','531f2d00-20e5-47f2-b874-22b6fc76328b',12345678901234567890.123456789,'OPEN',4),(2,9,'other',2.5,false,'2026-09-25T01:02:03Z','00000000-0000-0000-0000-000000000000',2,'CLOSED',NULL),(3,6,'other',2.5,false,'2026-09-25T01:02:03Z','00000000-0000-0000-0000-000000000000',2,'CLOSED',NULL)");err!=nil{t.Fatal(err)}
+ if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE probes(id bigint PRIMARY KEY,points bigint,title text,ratio double precision,flag boolean,stamp timestamptz,key uuid,amount numeric,state text,optional bigint); INSERT INTO probes VALUES(1,4,'你好',1.25,true,'2026-09-24T01:02:03.123456Z','531f2d00-20e5-47f2-b874-22b6fc76328b',12345678901234567890.123456789,'OPEN',4),(2,9,'other',2.5,false,'2026-09-25T01:02:03Z','00000000-0000-0000-0000-000000000000',2.00,'CLOSED',NULL),(3,6,'other',2.5,false,'2026-09-25T01:02:03Z','00000000-0000-0000-0000-000000000000',2,'CLOSED',NULL)");err!=nil{t.Fatal(err)}
+ if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE balances(id bigint PRIMARY KEY, amount numeric); INSERT INTO balances VALUES (1,2.00),(2,2)");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
- if err:=RegisterHandlers(router,NewFromDB(db));err!=nil{t.Fatal(err)}
+ app:=NewFromDB(db)
+ if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)}
+ if got,err:=app.boundedByCount(t.Context(),3);err!=nil||!got{t.Fatalf("database bound = %v, %v",got,err)}
  for _,binary:=range []bool{false,true}{
   for _,sample:=range []struct{name string;params map[string]any;ids []int64}{
    {"byRange",map[string]any{"low":int64(4),"high":int64(6)},[]int64{1,3}},
@@ -107,6 +284,16 @@ func TestMembershipHTTP(t *testing.T){
    {"byFindContains",map[string]any{"title":"the"},[]int64{2,3}},
    {"byFindWindow",map[string]any{"points":[]int64{4,6,9},"skip":int64(1)},[]int64{2}},
    {"byScopedFind",map[string]any{"points":[]int64{4,6}},[]int64{3}},
+   {"byScopedList",nil,[]int64{2,3}},
+   {"byScopedEmpty",nil,[]int64{}},
+   {"byScopedEnum",nil,[]int64{1}},
+   {"byScopedOrdinaryValue",nil,[]int64{1}},
+   {"byScopedDecimalValue",nil,[]int64{1}},
+   {"byScopedDecimalField",nil,[]int64{1}},
+   {"byScopedBoxAmount",nil,[]int64{1}},
+   {"byScopedScalarEmpty",nil,[]int64{2,3}},
+   {"byScopedLiteralList",nil,[]int64{1}},
+   {"byScopedLiteralCall",nil,[]int64{1}},
    {"byGroupedLeft",nil,[]int64{2}},
    {"byGroupedRight",nil,[]int64{2}},
    {"byGroupedNegation",nil,[]int64{3}},
@@ -127,6 +314,7 @@ func TestMembershipHTTP(t *testing.T){
   if _,err:=pg.Exec(t.Context(),db,"DELETE FROM probes WHERE id>100");err!=nil{t.Fatal(err)}
  }
  db.Close()
+ if got,err:=app.boundedByCount(t.Context(),3);err==nil||got{t.Fatalf("closed database bound = %v, %v",got,err)}
  for _,binary:=range []bool{false,true}{checkMappedMembership(t,router,binary,true)}
 }
 func checkMutatedMembership(t *testing.T,router *api.Router,binary bool,name string){

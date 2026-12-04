@@ -123,6 +123,94 @@ func (c *compiler) compileList(e *ast.ListExpr) string {
 	return c.compileListItems(e, goType, c.models[e.GetTypeTag()] != nil)
 }
 
+func (c *compiler) compileValueMembership(element ast.Expr, value string, values ast.Expr) string {
+	value = c.captureExpressionValue(element, value, c.goTypeForExpr(element))
+	if bounds, ok := values.(*ast.RangeExpr); ok {
+		lower := c.captureExpressionValue(bounds.Start, c.compileMaterializedValue(bounds.Start, nil), "int64")
+		upper := c.captureExpressionValue(bounds.End, c.compileMaterializedValue(bounds.End, nil), "int64")
+		return "(" + value + " >= " + lower + " && " + value + " <= " + upper + ")"
+	}
+	typeName := c.membershipValueType(element)
+	if list, ok := values.(*ast.ListExpr); ok && list.GetTypeTag() == "" {
+		return c.compileUntypedMembershipList(typeName, value, list)
+	}
+	if typeName == "" {
+		typeName = c.membershipValueType(values)
+	}
+	list := c.compileMaterializedValue(values, nil)
+	c.resultTmp++
+	suffix := strconv.Itoa(c.resultTmp)
+	result := "_membership" + suffix
+	item := "_membershipItem" + suffix
+	c.write("var %s bool", result)
+	c.write("for _, %s := range %s {", item, list)
+	c.write("\tif %s {", membershipEquality(typeName, value, item))
+	c.write("\t\t%s = true", result)
+	c.write("\t\tbreak")
+	c.write("\t}")
+	c.write("}")
+	return result
+}
+
+// Model scopes can contain unanalyzed operands. Recover the type from the
+// declaration used by lowering so structured values keep their value equality.
+func (c *compiler) membershipValueType(expression ast.Expr) string {
+	if value, known := c.valTypeFromExpr(expression); known {
+		return value.name
+	}
+	switch e := expression.(type) {
+	case *ast.CallExpr:
+		if id, ok := e.Func.(*ast.Ident); ok {
+			if fn := c.functions[id.Name]; fn != nil && fn.ReturnType != nil {
+				return fn.ReturnType.Name
+			}
+		}
+		return c.resolveQueryType(e).name
+	case *ast.MemberExpr:
+		parent := c.membershipValueType(e.Object)
+		if model := c.models[parent]; model != nil {
+			if field := getFieldTypeRef(model, e.Field); field != nil {
+				return field.Name
+			}
+		}
+		if c.generator != nil {
+			if object := c.generator.typeDeclarations[parent]; object != nil {
+				for _, field := range object.Fields {
+					if field.Name == e.Field && field.Type != nil {
+						return field.Type.Name
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// Scope expansion can supply a literal without a list annotation. Compare
+// its eagerly evaluated elements directly, using their emitted Go types.
+func (c *compiler) compileUntypedMembershipList(typeName, value string, list *ast.ListExpr) string {
+	if len(list.Items) == 0 {
+		c.write("_ = %s", value)
+		return "false"
+	}
+	if typeName == "" {
+		typeName = c.membershipValueType(list.Items[0])
+	}
+	comparisons := make([]string, 0, len(list.Items))
+	for _, expr := range list.Items {
+		item := c.captureExpressionValue(expr, c.compileMaterializedValue(expr, nil), c.goTypeForExpr(expr))
+		comparisons = append(comparisons, membershipEquality(typeName, value, item))
+	}
+	return "(" + strings.Join(comparisons, " || ") + ")"
+}
+
+func membershipEquality(typeName, value, item string) string {
+	if typeName == "DateTime" || typeName == "Decimal" {
+		return value + ".Equal(" + item + ")"
+	}
+	return value + " == " + item
+}
+
 func (c *compiler) compileTypedList(e *ast.ListExpr, listType *ast.TypeRef) string {
 	goType := resolveGoType(listType)
 	isModel := c.models[listType.Name] != nil
@@ -172,6 +260,9 @@ func expressionMayHaveEffects(expr ast.Expr) bool {
 	case *ast.MemberExpr:
 		return memberMayHaveEffects(value)
 	case *ast.BinaryExpr:
+		if value.Op == "in" && value.Left == nil {
+			return expressionMayHaveEffects(value.Right)
+		}
 		if value.Left.GetTypeTag() == "Decimal" && value.Right.GetTypeTag() == "Decimal" && decimalArithmeticMethod(value.Op) != "" {
 			return true
 		}

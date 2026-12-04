@@ -224,7 +224,9 @@ func (c *compiler) compileWhenStatement(expr *ast.WhenExpr) {
 	subject := ""
 	if expr.Subject != nil {
 		subject = sub.compileBooleanValue(expr.Subject)
-		if !isStaticWhenNullSubject(expr.Subject) {
+		if hasWhenMembershipPattern(expr) {
+			subject = sub.captureExpressionValue(expr.Subject, subject, sub.goTypeForExpr(expr.Subject))
+		} else if !isStaticWhenNullSubject(expr.Subject) {
 			sub.resultTmp++
 			name := "_subject" + strconv.Itoa(sub.resultTmp)
 			sub.write("%s := %s", name, subject)
