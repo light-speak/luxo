@@ -1,8 +1,16 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'native_uri.dart';
+import 'snapshot_names.dart';
+
+part 'snapshot_directory.dart';
+part 'snapshot_posix.dart';
+part 'snapshot_topology.dart';
+part 'snapshot_windows.dart';
 
 /// A destination whose directory stays open until publication or close.
 class PreparedOutput {
@@ -43,11 +51,14 @@ class PreparedOutput {
     }
   }
 
-  void _publish(File artifact) {
+  void _publish(File artifact) =>
+      _publishFrom((directory, name) => directory.publish(artifact, name));
+
+  void _publishFrom(int? Function(_OutputDirectory, String) publish) {
     final directory = _directory;
     if (directory == null) throw StateError('Prepared output is closed');
     if (_published) throw StateError('Prepared output is already published');
-    final error = directory.publish(artifact, _name);
+    final error = publish(directory, _name);
     if (error != null) {
       if (_isExists(error)) {
         throw StateError(
@@ -182,6 +193,9 @@ bool _isExists(int? error) =>
 FileSystemException _fileError(String message, String path, int error) =>
     FileSystemException(message, path, OSError(message, error));
 
+String _posixDiagnosticPath(String parent, String? component) =>
+    component == null ? parent : '$parent/$component';
+
 class _PosixDirectory implements _OutputDirectory {
   int? _fd;
   final String path;
@@ -237,31 +251,53 @@ class _PosixDirectory implements _OutputDirectory {
     }
   }
 
-  ({int device, int inode, int mode}) _stat() {
+  ({int device, int inode, int mode, int owner}) _stat() =>
+      _statDescriptor(fd, path);
+
+  static ({int device, int inode, int mode, int owner}) _statDescriptor(
+    int fd,
+    String parentPath, [
+    String? component,
+  ]) {
     final memory = _allocate(256);
     try {
       final errno = _errnoLocation();
       if (_fstat(fd, memory) != 0) {
-        throw _fileError('Cannot identify output directory', path, errno.value);
+        final error = errno.value;
+        throw _fileError(
+          'Cannot identify output directory',
+          _posixDiagnosticPath(parentPath, component),
+          error,
+        );
       }
-      // Match the public stat64/time64 redirects from the libc headers.
-      // Legacy Linux ARM32 keeps inode64 at byte 96; time64 and 64-bit
-      // Unix place it at byte 8. Darwin's dev_t remains 32-bit.
-      final legacyArm =
-          Platform.isLinux && sizeOf<IntPtr>() == 4 && !_linuxTime64;
-      final device = Platform.isMacOS
-          ? memory.cast<Uint32>().value
-          : memory.cast<Uint64>().value;
-      final inode = (memory + (legacyArm ? 96 : 8)).cast<Uint64>().value;
-      final mode = Platform.isMacOS
-          ? (memory + 4).cast<Uint16>().value
-          : (memory + (Abi.current() == Abi.linuxX64 ? 24 : 16))
-                .cast<Uint32>()
-                .value;
-      return (device: device, inode: inode, mode: mode);
+      return _readStat(memory);
     } finally {
       _free(memory);
     }
+  }
+
+  static ({int device, int inode, int mode, int owner}) _readStat(
+    Pointer<Uint8> memory,
+  ) {
+    // Match the public stat64/time64 redirects from the libc headers.
+    // Legacy Linux ARM32 keeps inode64 at byte 96; time64 and 64-bit
+    // Unix place it at byte 8. Darwin's dev_t remains 32-bit.
+    final legacyArm =
+        Platform.isLinux && sizeOf<IntPtr>() == 4 && !_linuxTime64;
+    final device = Platform.isMacOS
+        ? memory.cast<Uint32>().value
+        : memory.cast<Uint64>().value;
+    final inode = (memory + (legacyArm ? 96 : 8)).cast<Uint64>().value;
+    final mode = Platform.isMacOS
+        ? (memory + 4).cast<Uint16>().value
+        : (memory + (Abi.current() == Abi.linuxX64 ? 24 : 16))
+              .cast<Uint32>()
+              .value;
+    final ownerOffset = Platform.isMacOS
+        ? 16
+        : (Abi.current() == Abi.linuxX64 ? 28 : 24);
+    final owner = (memory + ownerOffset).cast<Uint32>().value;
+    return (device: device, inode: inode, mode: mode, owner: owner);
   }
 
   @override
@@ -321,10 +357,18 @@ class _PosixDirectory implements _OutputDirectory {
   void close() {
     final descriptor = _fd;
     _fd = null;
-    if (descriptor == null) return;
+    if (descriptor != null) _closeDescriptor(descriptor, path);
+  }
+
+  static void _closeDescriptor(int fd, String parentPath, [String? component]) {
     final errno = _errnoLocation();
-    if (_closeFd(descriptor) != 0) {
-      throw _fileError('Cannot close output directory', path, errno.value);
+    if (_closeFd(fd) != 0) {
+      final error = errno.value;
+      throw _fileError(
+        'Cannot close output directory',
+        _posixDiagnosticPath(parentPath, component),
+        error,
+      );
     }
   }
 }
@@ -341,7 +385,7 @@ int? _movePosix(
     try {
       final errno = _errnoLocation();
       if (Platform.isMacOS) {
-        if (_renameExclusive(
+        if (_darwinRenameAt(
               fromDirectory,
               from,
               toDirectory,
@@ -525,6 +569,7 @@ Pointer<Void> _relativeWindowsOpen(
   int disposition, {
   bool directory = true,
   bool reparse = false,
+  int? access,
 }) {
   final arena = _NativeArena();
   try {
@@ -557,7 +602,7 @@ Pointer<Void> _relativeWindowsOpen(
     result.value = nullptr;
     final code = _ntCreateFile(
       result,
-      directory ? _directoryAccess : _entryAccess,
+      access ?? (directory ? _directoryAccess : _entryAccess),
       attributes,
       status,
       nullptr,
@@ -602,45 +647,51 @@ int? _moveWindows(File artifact, Pointer<Void> parent, String name) {
       source = null;
       return error;
     }
-    final offset = sizeOf<IntPtr>() == 8 ? 20 : 12;
-    final units = name.codeUnits;
-    final bytes = sizeOf<_FileRenameInformation>() + (units.length + 1) * 2;
-    final statusBytes = sizeOf<_IoStatusBlock>();
-    final memory = _allocate(statusBytes + bytes);
-    try {
-      memory
-          .asTypedList(statusBytes + bytes)
-          .fillRange(0, statusBytes + bytes, 0);
-      final status = memory.cast<_IoStatusBlock>();
-      final rename = memory + statusBytes;
-      final info = rename.cast<_FileRenameInformation>();
-      // Use the held directory and keep ReplaceIfExists false.
-      info.ref
-        ..flags = 0
-        ..root = parent
-        ..nameLength = units.length * 2;
-      (rename + offset)
-          .cast<Uint16>()
-          .asTypedList(units.length)
-          .setAll(0, units);
-      // CreateFileW opened the source for synchronous I/O.
-      final result = _ntSetInformationFile(
-        source,
-        status,
-        info,
-        bytes,
-        _fileRenameInformation,
-      );
-      return result == 0 ? null : _ntStatusError(result);
-    } finally {
-      _free(memory);
-    }
+    return _renameWindowsHandle(source, parent, name);
   } finally {
     try {
       if (source != null) _closeWindows(source, artifact.path);
     } finally {
       _free(from);
     }
+  }
+}
+
+int? _renameWindowsHandle(
+  Pointer<Void> source,
+  Pointer<Void> parent,
+  String name, {
+  bool replace = false,
+}) {
+  final offset = sizeOf<IntPtr>() == 8 ? 20 : 12;
+  final units = name.codeUnits;
+  final bytes = sizeOf<_FileRenameInformation>() + (units.length + 1) * 2;
+  final statusBytes = sizeOf<_IoStatusBlock>();
+  final memory = _allocate(statusBytes + bytes);
+  try {
+    memory
+        .asTypedList(statusBytes + bytes)
+        .fillRange(0, statusBytes + bytes, 0);
+    final status = memory.cast<_IoStatusBlock>();
+    final rename = memory + statusBytes;
+    final info = rename.cast<_FileRenameInformation>();
+    // Always resolve the destination relative to its held directory.
+    info.ref
+      ..flags = replace ? 1 : 0
+      ..root = parent
+      ..nameLength = units.length * 2;
+    (rename + offset).cast<Uint16>().asTypedList(units.length).setAll(0, units);
+    // CreateFileW opened the source for synchronous I/O.
+    final result = _ntSetInformationFile(
+      source,
+      status,
+      info,
+      bytes,
+      _fileRenameInformation,
+    );
+    return result == 0 ? null : _ntStatusError(result);
+  } finally {
+    _free(memory);
   }
 }
 
@@ -820,7 +871,7 @@ late final _fstatAt = _libc
       Int32 Function(Int32, Pointer<Uint8>, Pointer<Uint8>, Int32),
       int Function(int, Pointer<Uint8>, Pointer<Uint8>, int)
     >(_statSymbol('fstatat'));
-late final _renameExclusive = _libc.lookupFunction<_RenameNative, _Rename>(
+late final _darwinRenameAt = _libc.lookupFunction<_RenameNative, _Rename>(
   'renameatx_np',
 );
 late final _renameNoReplace = _libc.providesSymbol('renameat2')

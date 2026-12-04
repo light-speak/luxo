@@ -13,22 +13,32 @@ import 'selection_imports.dart';
 /// An owned build snapshot. Source files are never written by this class.
 class SelectionBuild {
   final Directory source;
-  final Directory directory;
+  final SnapshotDirectory _snapshot;
   final String clientPath;
-  final Set<String> _outputs = {};
   Set<PreparedOutput>? _preparedOutputs;
   bool _closed = false;
   bool _closing = false;
   bool _refreshing = false;
 
-  SelectionBuild._(this.source, this.directory, this.clientPath);
+  SelectionBuild._(this.source, this._snapshot, this.clientPath);
+
+  Directory get directory => _snapshot.directory;
+
+  void requireWorkspace() => _snapshot.requireVisible();
+
+  File prepareArtifact() => _snapshot.prepareArtifact();
+
+  void publishArtifact(PreparedOutput destination) =>
+      _snapshot.publishArtifact(destination);
 
   /// Keep the validated output directory open until the build is finished.
   Future<PreparedOutput> prepareOutput(String output) async {
     if (_closed || _closing) throw StateError('Build is closed');
+    _snapshot.requireUsable();
     final prepared = await PreparedOutput.prepare(source, output);
     try {
       if (_closed || _closing) throw StateError('Build is closed');
+      _snapshot.requireUsable();
       (_preparedOutputs ??= {}).add(prepared);
       return prepared;
     } catch (_) {
@@ -47,18 +57,21 @@ class SelectionBuild {
       root = Directory(path.substring(0, path.length - 1));
     }
     validateProjectRelativePath(clientPath);
-    final temp = Directory.fromUri(nativeFileUri(root.uri.resolve('.tmp')));
-    await temp.create(recursive: true);
-    if (!await _resolvesToOwnPath(temp)) {
-      throw StateError('The build directory must not be a symlink');
-    }
-    final output = await temp.createTemp('luxo-selection-');
-    final build = SelectionBuild._(root, output, clientPath);
+    final build = SelectionBuild._(
+      root,
+      SnapshotDirectory.create(root),
+      clientPath,
+    );
     try {
       await build.refresh();
       return build;
-    } catch (_) {
-      await build.close();
+    } catch (error) {
+      try {
+        await build.close();
+      } catch (cleanupError) {
+        build._snapshot.releaseHandles();
+        throw StateError('Could not prepare build: $error; $cleanupError');
+      }
       rethrow;
     }
   }
@@ -76,9 +89,7 @@ class SelectionBuild {
   }
 
   Future<void> _refresh() async {
-    if (!await _resolvesToOwnPath(directory)) {
-      throw StateError('Build output was replaced by a symlink');
-    }
+    _snapshot.requireVisible();
     final files = await _sourceFiles(source);
     final config = await _packageConfig();
     final client = Uri.parse(
@@ -88,8 +99,7 @@ class SelectionBuild {
     final prepared = <String, List<int>>{};
     final imports = SelectionImports();
     try {
-      for (final file in files) {
-        final relative = source.uri.relativize(file.uri);
+      for (final (:file, :relative) in files) {
         prepared[relative] = await _transformFile(
           file,
           relative,
@@ -110,15 +120,13 @@ class SelectionBuild {
       prepared['.dart_tool/package_graph.json'] = await graph.readAsBytes();
     }
     // No output is changed until every source has resolved and transformed successfully.
-    for (final entry in prepared.entries) {
-      await _writeIfChanged(entry.key, entry.value);
+    _snapshot.requireVisible();
+    final outputs = _snapshot.reconcileShapes(prepared);
+    for (final entry in outputs.entries) {
+      _snapshot.writeIfChanged(entry.key, entry.value);
     }
-    for (final removed in _outputs.difference(prepared.keys.toSet())) {
-      await (await _target(removed)).delete();
-    }
-    _outputs
-      ..clear()
-      ..addAll(prepared.keys);
+    _snapshot.retireMissing(outputs);
+    _snapshot.requireVisible();
   }
 
   Future<List<int>> _transformFile(
@@ -176,36 +184,6 @@ class SelectionBuild {
     return (name: name, value: config);
   }
 
-  Future<void> _writeIfChanged(String relative, List<int> bytes) async {
-    final target = await _target(relative);
-    if (await target.exists()) {
-      final previous = await target.readAsBytes();
-      if (_sameBytes(previous, bytes)) return;
-    }
-    await target.parent.create(recursive: true);
-    await target.writeAsBytes(bytes, flush: true);
-  }
-
-  Future<File> _target(String relative) async {
-    validateProjectRelativePath(relative);
-    final segments = nativeFileUri(Uri.parse(relative)).pathSegments;
-    var current = nativeFileUri(directory.uri);
-    for (var i = 0; i < segments.length; i++) {
-      final part = Uri(
-        pathSegments: [segments[i], if (i < segments.length - 1) ''],
-      );
-      current = current.resolveUri(nativeFileUri(part));
-      if (await FileSystemEntity.type(
-            current.toFilePath(),
-            followLinks: false,
-          ) ==
-          FileSystemEntityType.link) {
-        throw StateError('Build output contains a symlink: $relative');
-      }
-    }
-    return File.fromUri(current);
-  }
-
   void _closePreparedOutputs() {
     final outputs = _preparedOutputs;
     _preparedOutputs = null;
@@ -237,31 +215,20 @@ class SelectionBuild {
         outputError = error;
         outputStack = stack;
       }
-      final expectedParent = source.uri.resolve('.tmp/');
-      if (directory.parent.uri != expectedParent ||
-          !await _resolvesToOwnPath(directory)) {
-        throw StateError('Refusing to remove an unowned build directory');
-      }
-      await directory.delete(recursive: true);
-      _closed = true;
+      _snapshot.close();
     } catch (error) {
       if (outputError != null) {
         throw StateError('Could not close build: $outputError; $error');
       }
       rethrow;
     } finally {
+      _closed = _snapshot.isClosed;
       _closing = false;
     }
     if (outputError != null) {
       Error.throwWithStackTrace(outputError, outputStack!);
     }
   }
-}
-
-Future<bool> _resolvesToOwnPath(Directory directory) async {
-  final resolved = await directory.resolveSymbolicLinks();
-  return resolved == directory.absolute.path ||
-      Uri.directory(resolved) == directory.uri;
 }
 
 const _excludedDirectories = {
@@ -291,42 +258,39 @@ bool _isFlutterGenerated(String relative) {
   }.contains(path);
 }
 
-Future<List<File>> _sourceFiles(Directory root) async {
-  final files = <File>[];
+Future<List<({File file, String relative})>> _sourceFiles(
+  Directory root,
+) async {
+  final rootPath = root.uri.toString();
+  final files = <({File file, String relative})>[];
   Future<void> scan(Directory directory) async {
     await for (final entry in directory.list(followLinks: false)) {
-      final name = nativeFileUri(entry.uri).pathSegments
-          .where((p) => p.isNotEmpty)
-          .last;
+      final path = entry.uri.toString();
+      if (!path.startsWith(rootPath))
+        throw StateError('Source outside project');
+      final relative = path.substring(rootPath.length);
+      // Reserved names are ASCII. Compare them without decoding native names.
+      final end = relative.endsWith('/')
+          ? relative.length - 1
+          : relative.length;
+      final name = relative.substring(
+        relative.lastIndexOf('/', end - 1) + 1,
+        end,
+      );
       if (_excludedDirectories.contains(name) ||
-          _isFlutterGenerated(root.uri.relativize(entry.uri)))
+          (directory == root && SnapshotDirectory.isProjectAnchorName(name)) ||
+          _isFlutterGenerated(relative))
         continue;
       if (entry is Link)
         throw StateError(
           'Source symlinks require explicit build configuration: ${entry.path}',
         );
       if (entry is Directory) await scan(entry);
-      if (entry is File) files.add(entry);
+      if (entry is File) files.add((file: entry, relative: relative));
     }
   }
 
   await scan(root);
-  files.sort((a, b) => a.path.compareTo(b.path));
+  files.sort((a, b) => a.file.path.compareTo(b.file.path));
   return files;
-}
-
-bool _sameBytes(List<int> a, List<int> b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
-}
-
-extension on Uri {
-  String relativize(Uri child) {
-    if (!child.toString().startsWith(toString()))
-      throw StateError('Source outside project');
-    return child.toString().substring(toString().length);
-  }
 }

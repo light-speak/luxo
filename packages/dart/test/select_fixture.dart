@@ -77,12 +77,7 @@ class SelectFixture implements Resolver {
     final root = await Directory(await temp.resolveSymbolicLinks())
         .createTemp('dart-select-build-');
     try {
-      for (final entry in sources.entries) {
-        final file = File.fromUri(_fixtureUri(root, entry.key));
-        await file.parent.create(recursive: true);
-        await file.writeAsString(entry.value);
-      }
-      await _writePackageConfig(root);
+      await writeProject(root, sources);
       await prepare?.call(root);
       final assets = <String, String>{};
       final rootPath = root.uri.path;
@@ -103,6 +98,19 @@ class SelectFixture implements Resolver {
       await root.delete(recursive: true);
       rethrow;
     }
+  }
+
+  /// Writes a fixture's sources and package config into an owned directory.
+  static Future<void> writeProject(
+    Directory root,
+    Map<String, String> sources,
+  ) async {
+    for (final entry in sources.entries) {
+      final file = File.fromUri(_fixtureUri(root, entry.key));
+      await file.parent.create(recursive: true);
+      await file.writeAsString(entry.value);
+    }
+    await _writePackageConfig(root);
   }
 
   static Future<void> _writePackageConfig(Directory root) async {

@@ -1,7 +1,6 @@
 /// Executes a Dart entry point from an isolated, call-site-transformed snapshot.
 import 'dart:io';
 
-import 'package:luxo_client/src/builder/artifact_publish.dart';
 import 'package:luxo_client/src/builder/dart_program.dart';
 import 'package:luxo_client/src/builder/native_uri.dart';
 import 'package:luxo_client/src/builder/selection_build.dart';
@@ -41,20 +40,23 @@ Future<void> main(List<String> arguments) async {
   }
 }
 
-Future<int> _run(SelectionBuild build, List<String> arguments) =>
-    withDartProcess(
-      Platform.resolvedExecutable,
-      arguments,
-      build.directory,
-      ProcessStartMode.inheritStdio,
-      (child) => child.exitCode,
-    );
+Future<int> _run(SelectionBuild build, List<String> arguments) {
+  build.requireWorkspace();
+  return withDartProcess(
+    Platform.resolvedExecutable,
+    arguments,
+    build.directory,
+    ProcessStartMode.inheritStdio,
+    (child) => child.exitCode,
+  );
+}
 
 Future<int> _launch(
   SelectionBuild build,
   File entry,
   List<String> arguments,
 ) async {
+  build.requireWorkspace();
   final kernel = await compileVerifiedDartProgram(
     build.directory,
     entry,
@@ -70,8 +72,7 @@ Future<int> _launch(
 Future<int> _compile(SelectionBuild build, File entry, String output) async {
   final destination = await build.prepareOutput(output);
   try {
-    final artifact = File('${build.directory.path}/.tmp/luxo-release');
-    await artifact.parent.create(recursive: true);
+    final artifact = build.prepareArtifact();
     final kernel = await compileVerifiedDartProgram(
       build.directory,
       entry,
@@ -84,7 +85,7 @@ Future<int> _compile(SelectionBuild build, File entry, String output) async {
       '-o',
       artifact.path,
     ]);
-    if (status == 0) publishBuildArtifact(artifact, destination);
+    if (status == 0) build.publishArtifact(destination);
     return status;
   } finally {
     destination.close();
