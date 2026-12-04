@@ -217,14 +217,23 @@ func objectFieldType(ref *ast.TypeRef, references bool, enums map[string]bool) *
 
 // A required type field has pointer storage but remains a value in DSL expressions.
 func (c *compiler) structuredMemberValue(member *ast.MemberExpr, expression string) string {
-	if member.IsNullable() || member.IsListType() || !c.isTypeDecl(member.GetTypeTag()) {
-		return expression
-	}
-	parent := member.Object.GetTypeTag()
-	if _, model := c.models[parent]; !model && !c.isTypeDecl(parent) {
+	if member.IsNullable() || !c.generationTypes().structuredMemberPointer(member) {
 		return expression
 	}
 	return "(*" + expression + ")"
+}
+
+// Model and structured type fields may use Go pointers even for non-null DSL values.
+func (t generationTypes) structuredMemberPointer(member *ast.MemberExpr) bool {
+	if member.IsListType() || !t.isTypeDecl(member.GetTypeTag()) {
+		return false
+	}
+	parent := member.Object.GetTypeTag()
+	if t.generator.sealedDeclaration(parent) != nil {
+		return false
+	}
+	_, model := t.models[parent]
+	return model || t.isTypeDecl(parent)
 }
 
 // Explicit locals retain their declared ABI even when the initializer is non-null.

@@ -332,7 +332,6 @@ func (inputs dataLoaderInputs) needed() bool {
 func generateDataLoaderFile(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool, driver DBDriver) []byte {
 	generator := defaultGenerator()
 	generator.driver = driver
-	generator.dbPkg = driver.DriverPkg()
 	return generator.generateDataLoaderFile(result, packageName, enums, externalSoftModels)
 }
 

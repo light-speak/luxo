@@ -1008,7 +1008,3 @@ func luxoTypeToSchemaFieldType(typeName string, enums map[string]bool) schema.Fi
 		return schema.FieldModel
 	}
 }
-
-func luxoParamToSchemaFieldType(typeName string, enums map[string]bool) schema.FieldType {
-	return luxoTypeToSchemaFieldType(typeName, enums)
-}

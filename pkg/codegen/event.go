@@ -115,7 +115,7 @@ func writeEventBodyImports(b *strings.Builder, body string, usesObjects bool) {
 	if usesObjects || packages.has("api") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
 	}
-	for _, name := range []string{"bytes", "strconv", "strings"} {
+	for _, name := range []string{"bytes", "strconv", "strings", "sync"} {
 		if packages.has(name) {
 			fmt.Fprintf(b, "\t%q\n", name)
 		}

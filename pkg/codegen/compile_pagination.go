@@ -89,12 +89,15 @@ func (c *compiler) pageBranch(expr ast.Expr) string {
 }
 
 func (c *compiler) queryAssignment(name string, expr ast.Expr, code string) string {
-	if !c.isPagedQuery(expr) {
+	beforeIO := c.b.Len() + 1
+	total := ""
+	if c.isPagedQuery(expr) {
+		total = c.nextPaginationName("ReadTotal")
+		c.write("%s, %s, err := %s", name, total, code)
+	} else {
 		c.write("%s, err := %s", name, code)
-		return ""
 	}
-	total := c.nextPaginationName("ReadTotal")
-	c.write("%s, %s, err := %s", name, total, code)
+	c.recordAwaitQueryOperation(expr, beforeIO)
 	return total
 }
 

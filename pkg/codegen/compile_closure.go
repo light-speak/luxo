@@ -10,10 +10,14 @@ import (
 // Nullable non-list parameters are Go pointers, including Bytes/JSON/types.
 // Queried models retain their pointer ABI after a lexical non-null guard.
 func (c *compiler) isNarrowedScalar(expr *ast.Ident, declared valType) bool {
+	return c.generationTypes().isNarrowedScalar(expr, declared)
+}
+
+func (t generationTypes) isNarrowedScalar(expr *ast.Ident, declared valType) bool {
 	if !declared.nullable || declared.isList || declared.isModel || expr.GetTypeTag() == "" || expr.IsNullable() {
 		return false
 	}
-	if _, model := c.models[declared.name]; model {
+	if _, model := t.models[declared.name]; model {
 		return false
 	}
 	return true
@@ -67,16 +71,22 @@ func (c *compiler) saveStatementBindings(bindings []lexicalBinding, statement as
 // Keep statements produced by a fallible RHS inside the short-circuit branch.
 // Use the enclosing return ABI, including its closure error slot, unchanged.
 func (c *compiler) compileLogicalBinary(expr *ast.BinaryExpr, left string) string {
-	switch expr.Right.(type) {
-	case *ast.Ident, *ast.Literal:
-		return logicalExpression(left, expr.Op, c.compileExpr(expr.Right))
+	wait := c.awaitPhasePrefix.completionSite(expr) != nil
+	if !wait {
+		switch expr.Right.(type) {
+		case *ast.Ident, *ast.Literal:
+			return logicalExpression(left, expr.Op, c.compileExpr(expr.Right))
+		}
 	}
 	var statements strings.Builder
 	parent, indent := c.b, c.indent
 	c.b, c.indent = &statements, indent+"\t"
+	if wait {
+		c.emitAwaitCompletionWait()
+	}
 	right := c.compileBooleanValue(expr.Right)
 	c.b, c.indent = parent, indent
-	if statements.Len() == 0 {
+	if statements.Len() == 0 && !wait {
 		return logicalExpression(left, expr.Op, right)
 	}
 	c.resultTmp++
@@ -166,7 +176,15 @@ func (c *compiler) valueCompiler() *compiler {
 
 // Branches share the resolved result ABI, including nullable scalar/object values.
 func (c *compiler) branchValueCompiler(expr *ast.WhenExpr) *compiler {
-	sub := c.expressionCompiler(expr)
+	var sub *compiler
+	if c.awaitPhasePrefix.inlinesWhen(expr) {
+		sub = c.inlineExpressionCompiler()
+	} else {
+		sub = c.expressionCompiler(expr)
+	}
+	if c.awaitPhasePrefix.completionSite(expr) != nil {
+		sub.awaitPhasePrefix = c.awaitPhasePrefix
+	}
 	sub.statementWhen = nil
 	page := c.pageBranch(expr)
 	if sub.inlineValue != nil {
@@ -319,16 +337,26 @@ func (c *compiler) finishWhenClosure(sub *compiler, expr *ast.WhenExpr, fallback
 func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 	indent := c.indent
 	branches := runtimeWhenBranches(expr)
-	for _, branch := range branches {
+	completion := c.awaitPhasePrefix.completionSite(expr)
+	for index, branch := range branches {
+		if completion != nil && completion.when.branches[index].beforeCondition {
+			c.emitAwaitCompletionWait()
+		}
 		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
+		if completion != nil && completion.when.branches[index].beforeBody {
+			c.emitAwaitCompletionWait()
+		}
 		c.compileValueBranch(branch.Body)
 		c.indent = strings.TrimSuffix(c.indent, "\t")
 		c.write("} else {")
 		c.indent += "\t"
 	}
 	if expr.Else != nil {
+		if completion != nil && completion.when.beforeElse {
+			c.emitAwaitCompletionWait()
+		}
 		c.compileValueBranch(expr.Else)
 	}
 	for range branches {
@@ -356,7 +384,7 @@ func hasWhenMembershipPattern(expr *ast.WhenExpr) bool {
 
 func (c *compiler) compileWhenCondition(subject, condition ast.Expr, value string) string {
 	if membership := whenMembershipPattern(condition); membership != nil {
-		return c.compileValueMembership(subject, value, membership.Right)
+		return c.compileValueMembership(subject, value, membership.Right, false)
 	}
 	result := c.compileBooleanValue(condition)
 	if value != "" {

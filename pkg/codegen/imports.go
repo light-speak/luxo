@@ -223,7 +223,7 @@ func generatedPackageBit(name string) generatedImports {
 		return 1 << 17
 	case "jsonutil":
 		return 1 << 18
-	case "str", "convert", "dataloader":
+	case "str", "convert", "dataloader", "api":
 		return generatedUtilityPackageBit(name)
 	case "context":
 		return 1 << 21
@@ -231,8 +231,8 @@ func generatedPackageBit(name string) generatedImports {
 		return 1 << 22
 	case "math":
 		return 1 << 23
-	case "api":
-		return 1 << 25
+	case "sync":
+		return 1 << 26
 	default:
 		return 0
 	}
@@ -246,6 +246,8 @@ func generatedUtilityPackageBit(name string) generatedImports {
 		return 1 << 20
 	case "dataloader":
 		return 1 << 24
+	case "api":
+		return 1 << 25
 	}
 	return 0
 }

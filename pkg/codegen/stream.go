@@ -377,7 +377,7 @@ func (g *GeneratorContext) writeStreamImports(b *strings.Builder, streams []stre
 		b.WriteString("\t\"fmt\"\n")
 	}
 	writeScalarTypeImports(b, body)
-	writeOptionalStandardImports(b, packages, "math")
+	writeOptionalStandardImports(b, packages, "math", "sync")
 	if packages.has("lux") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	}

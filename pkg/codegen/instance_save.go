@@ -10,13 +10,14 @@ import (
 )
 
 type instanceSavePlan struct {
-	model    *ast.ModelDecl
-	fields   []*ast.FieldDecl
-	setters  []*ast.FieldDecl
-	snapshot []*ast.FieldDecl
-	index    map[string]int
-	words    int
-	prefix   string
+	model     *ast.ModelDecl
+	fields    []*ast.FieldDecl
+	setters   []*ast.FieldDecl
+	snapshot  []*ast.FieldDecl
+	index     map[string]int
+	awaited   bool
+	awaitLock bool
+	prefix    string
 }
 
 // Only models with an actual instance-save call pay for persistence snapshots.
@@ -71,10 +72,13 @@ func newInstanceSavePlan(model *ast.ModelDecl, enums map[string]bool) *instanceS
 			plan.fields = append(plan.fields, field)
 		}
 	}
-	plan.words = (len(plan.fields) + 63) / 64
 	plan.setters = mutationSetterFields(plan.fields, primaryKeyField(model), true, model.Directives)
 	plan.snapshot = append([]*ast.FieldDecl{primaryKeyField(model)}, plan.setters...)
 	return plan
+}
+
+func (plan *instanceSavePlan) wordCount() int {
+	return (len(plan.fields) + 63) / 64
 }
 
 func (plan *instanceSavePlan) bitSet(value, kind string, index int) string {
@@ -97,7 +101,7 @@ func (g *GeneratorContext) generateInstanceSaveState(b *strings.Builder, name st
 			}
 			fmt.Fprintf(b, "\t\t%s %s\n", str.Capitalize(field.Name), typ)
 		}
-		plan.write(b, "\t}\n\t_luxoSaveLoaded [%d]uint64\n\t_luxoSaveExplicit [%d]uint64\n\t_luxoSaveConstructed bool\n\t_luxoSaveHasSnapshot bool\n", plan.words, plan.words)
+		plan.write(b, "\t}\n\t_luxoSaveLoaded [%d]uint64\n\t_luxoSaveExplicit [%d]uint64\n\t_luxoSaveConstructed bool\n\t_luxoSaveHasSnapshot bool\n", plan.wordCount(), plan.wordCount())
 	}
 }
 
@@ -106,17 +110,26 @@ func (g *GeneratorContext) generateInstanceSaveFile(result *semantic.Result, pac
 		return nil
 	}
 	var body strings.Builder
+	var hasAwaitSaveLock bool
 	for _, file := range result.Files {
 		for _, model := range file.Models {
 			if plan := g.instanceSaves[model.Name]; plan != nil {
 				generateInstanceSaveCapture(&body, plan)
 				g.generateInstanceSaveWriter(&body, plan)
+				if plan.awaited {
+					g.generateAwaitInstanceSave(&body, plan)
+					hasAwaitSaveLock = hasAwaitSaveLock || plan.awaitLock
+				}
 			}
 		}
 	}
 	var b strings.Builder
 	writeHeader(&b, packageName, "save.gen.go")
 	b.WriteString("import (\"context\";\"fmt\"\n")
+	if hasAwaitSaveLock {
+		b.WriteString("\"sync\"\n")
+		body.WriteString(awaitInstanceSaveLocksSource)
+	}
 	packages := generatedPackages(body.String())
 	writeOptionalStandardImports(&b, packages, "time")
 	if packages.has("json") {
@@ -136,7 +149,7 @@ func (g *GeneratorContext) generateInstanceSaveFile(result *semantic.Result, pac
 func generateInstanceSaveCapture(b *strings.Builder, plan *instanceSavePlan) {
 	name := plan.model.Name
 	plan.write(b, "func (value *%s) _luxoSaveCapture() {\n original := &value._luxoSaveOriginal\n", name)
-	plan.write(b, "value._luxoSaveExplicit = [%d]uint64{}\n", plan.words)
+	plan.write(b, "value._luxoSaveExplicit = [%d]uint64{}\n", plan.wordCount())
 	for _, field := range plan.snapshot {
 		target, source := "original."+str.Capitalize(field.Name), "value."+str.Capitalize(field.Name)
 		if field.Type.Nullable && !field.Type.IsList {
@@ -245,7 +258,7 @@ func (g *GeneratorContext) generateInstanceSaveWriter(b *strings.Builder, plan *
 		fmt.Fprintf(b, "value.%s = updated.%s; %s\n", fieldName, fieldName, plan.bitSet("value", "Loaded", plan.index[field.Name]))
 	}
 	fmt.Fprintf(b, "%s\n", plan.bitSet("value", "Loaded", plan.index[primary.Name]))
-	plan.write(b, "value._luxoSaveOriginal.%s = value.%s; value._luxoSaveHasSnapshot = true; value._luxoSaveExplicit = [%d]uint64{}; return value,nil\n}\n\n", key, key, plan.words)
+	plan.write(b, "value._luxoSaveOriginal.%s = value.%s; value._luxoSaveHasSnapshot = true; value._luxoSaveExplicit = [%d]uint64{}; return value,nil\n}\n\n", key, key, plan.wordCount())
 }
 
 func (c *compiler) compileSaveAssignmentTarget(expr ast.Expr) (string, string) {
@@ -287,14 +300,14 @@ func (c *compiler) compileSaveObjectState(name string, explicit []*ast.NamedArg,
 	if plan == nil {
 		return fields
 	}
-	words := make([]uint64, plan.words)
+	words := make([]uint64, plan.wordCount())
 	for _, field := range explicit {
 		if index, ok := plan.index[field.Name]; ok {
 			words[index/64] |= uint64(1) << (index % 64)
 		}
 	}
 	var mask strings.Builder
-	fmt.Fprintf(&mask, "[%d]uint64{", plan.words)
+	fmt.Fprintf(&mask, "[%d]uint64{", plan.wordCount())
 	for _, word := range words {
 		fmt.Fprintf(&mask, "%d,", word)
 	}

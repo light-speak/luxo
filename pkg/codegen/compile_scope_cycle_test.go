@@ -15,6 +15,15 @@ api scoped(): [Probe] @scope(allowed) {
 }
 `
 
+const scopedAwaitCycleAPI = `
+fn mark(row: Probe): Int { row.flag = true return 1 }
+api scoped(): [Probe] @scope(allowed) {
+ val row = Probe { id: 1 flag: false }
+ val (rows, changed) = await { Probe.where(flag: row.flag).all() mark(row) }
+ return rows
+}
+`
+
 func TestHandlerScopeExpansionStateIsOwnedByTheEmission(t *testing.T) {
 	const model = `model Probe @noTime {
  id: Int @id
@@ -47,14 +56,16 @@ func TestHandlerScopeExpansionStateIsOwnedByTheEmission(t *testing.T) {
 func TestScopeExpansionRejectsCycles(t *testing.T) {
 	const childCase = "LUXO_TEST_SCOPE_CYCLE"
 	child := os.Getenv(childCase)
-	for _, sample := range []struct {
-		name, source, path string
-	}{
-		{"direct", `model Probe @noTime {
+	const self = `model Probe @noTime {
  id: Int @id
  flag: Boolean
  scope allowed = where(flag: Probe.count() > 0)
-}`, "Probe.allowed -> Probe.allowed"},
+}`
+	for _, sample := range []struct {
+		name, source, path string
+	}{
+		{"direct", self + scopedCycleAPI, "Probe.allowed -> Probe.allowed"},
+		{"await", self + scopedAwaitCycleAPI, "Probe.allowed -> Probe.allowed"},
 		{"indirect", `model Probe @noTime {
  id: Int @id
  flag: Boolean
@@ -64,7 +75,7 @@ model Gate @noTime {
  id: Int @id
  flag: Boolean
  scope allowed = where(flag: Probe.count() > 0)
-}`, "Probe.allowed -> Gate.allowed -> Probe.allowed"},
+}` + scopedCycleAPI, "Probe.allowed -> Gate.allowed -> Probe.allowed"},
 	} {
 		if child != "" {
 			if child == sample.name {
@@ -105,7 +116,7 @@ model Gate @noTime {
  id: Int @id
  flag: Boolean
  scope allowed = where(flag: true)
-}`)
+}`+scopedCycleAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +130,7 @@ model Gate @noTime {
 
 func generateScopeExpansion(t *testing.T, source string) (*GenerateResult, error) {
 	t.Helper()
-	result := analyzePermissionFixture(t, source+scopedCycleAPI)
+	result := analyzePermissionFixture(t, source)
 	if len(result.Errors) != 0 {
 		t.Fatal(result.Errors)
 	}

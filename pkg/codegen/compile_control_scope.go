@@ -19,24 +19,30 @@ type controlScope struct {
 // enclosing function. Only its generated value completion uses this target.
 type inlineValueScope struct {
 	controlScope
-	outer  *inlineValueScope
-	result string
-	when   *ast.WhenExpr
-	branch bool
-	page   string
-	yield  bool
+	outer           *inlineValueScope
+	result          string
+	when            *ast.WhenExpr
+	branch          bool
+	page            string
+	yield           bool
+	firstSuspension int
 }
 
 func (c *compiler) expressionCompiler(expr ast.Expr) *compiler {
 	if !containsAwaitReturn(expr) {
 		return c.valueCompiler()
 	}
+	return c.inlineExpressionCompiler()
+}
+
+func (c *compiler) inlineExpressionCompiler() *compiler {
 	sub := c.statementCompiler()
 	sub.resultTmp++
 	sub.inlineValue = &inlineValueScope{
-		controlScope: controlScope{prefix: "_inlineExit", indent: c.indent},
-		outer:        c.inlineValue,
-		result:       "_inlineValue" + strconv.Itoa(sub.resultTmp),
+		controlScope:    controlScope{prefix: "_inlineExit", indent: c.indent},
+		outer:           c.inlineValue,
+		result:          "_inlineValue" + strconv.Itoa(sub.resultTmp),
+		firstSuspension: c.awaitSuspensionCount(),
 	}
 	return &sub
 }
@@ -133,6 +139,7 @@ func (c *compiler) writeInlineValueScope(sub *compiler, goType, body string) str
 	}
 	c.write("switch {")
 	c.write("default:")
+	c.shiftAwaitSuspensions(scope.firstSuspension, c.b.Len())
 	c.b.WriteString(body)
 	c.write("}")
 	return scope.result
@@ -160,10 +167,39 @@ func (c *compiler) withLoopScope(emit func()) {
 	var body strings.Builder
 	parent, previous := c.b, c.loopScope
 	scope := &controlScope{prefix: "_loop", indent: c.indent}
+	firstSuspension := c.awaitSuspensionCount()
 	c.b, c.loopScope = &body, scope
 	emit()
 	c.b, c.loopScope = parent, previous
-	writeControlScope(parent, body.String(), scope)
+	c.appendAwaitControlScope(body.String(), scope, firstSuspension)
+}
+
+func (c *compiler) awaitSuspensionCount() int {
+	if prefix := c.awaitPhasePrefix; prefix != nil {
+		return len(prefix.cut.suspensions)
+	}
+	return 0
+}
+
+func (c *compiler) appendAwaitControlScope(body string, scope *controlScope, firstSuspension int) {
+	if c.awaitPhasePrefix != nil {
+		offset := c.b.Len()
+		// Verified suspension sites occur inside the scope, after its label.
+		if scope.label != "" {
+			offset += len(scope.indent) + len(scope.label) + len(":\n")
+		}
+		c.shiftAwaitSuspensions(firstSuspension, offset)
+	}
+	writeControlScope(c.b, body, scope)
+}
+
+func (c *compiler) shiftAwaitSuspensions(firstSuspension, offset int) {
+	if prefix := c.awaitPhasePrefix; prefix != nil {
+		for index := firstSuspension; index < len(prefix.cut.suspensions); index++ {
+			prefix.cut.suspensions[index].beforeIO += offset
+			prefix.cut.suspensions[index].afterIO += offset
+		}
+	}
 }
 
 func (c *compiler) markLoopHeader() {
@@ -218,6 +254,7 @@ func (c *compiler) statementCompiler() compiler {
 
 func (c *compiler) compileWhenStatement(expr *ast.WhenExpr) {
 	sub := c.statementCompiler()
+	firstSuspension := c.awaitSuspensionCount()
 	sub.inlineWhen = false
 	sub.statementWhen = nil
 	scope := &controlScope{prefix: "_when", indent: c.indent}
@@ -251,7 +288,7 @@ func (c *compiler) compileWhenStatement(expr *ast.WhenExpr) {
 	sub.write("}")
 	c.resultTmp = max(c.resultTmp, sub.resultTmp)
 	c.closureError = sub.closureError
-	writeControlScope(c.b, sub.b.String(), scope)
+	c.appendAwaitControlScope(sub.b.String(), scope, firstSuspension)
 }
 
 func hasWhenTypeBranch(expr *ast.WhenExpr) bool {

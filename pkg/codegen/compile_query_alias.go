@@ -1,6 +1,10 @@
 package codegen
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/light-speak/luxo/internal/inferred"
+)
 
 func (c *compiler) queryAliasModel(name string) string {
 	value := c.vars[name]
@@ -27,7 +31,11 @@ func (c *compiler) queryRootModel(name string) string {
 func (c *compiler) compileQueryAlias(name, model string, links []chainLink) string {
 	var b strings.Builder
 	b.WriteString(c.bindings.name(name))
+	suspending := len(links) > 0 && c.awaitPhasePrefix.splitsQuery(links[len(links)-1].expr)
 	for i, link := range links {
+		if suspending && inferred.ModelTerminalType(link.method) == "" {
+			c.captureQueryReceiver(&b, link.args)
+		}
 		if c.compileTerminalMethod(&b, model, link) {
 			return b.String()
 		}

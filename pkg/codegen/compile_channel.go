@@ -138,9 +138,65 @@ func (c *compiler) compileChannelSendValue(channel, value ast.Expr) string {
 	return expression
 }
 
-func (c *compiler) channelUsesModelValues(expr ast.Expr) bool {
-	ref := c.channelTypeRef(expr)
+func (c *compiler) receivedModelNeedsReference(expr *ast.UnaryExpr) bool {
+	if expr.Op != "<-" || !expr.IsModelType() || expr.IsListType() {
+		return false
+	}
+	ref := c.channelTypeRef(expr.Value)
 	return ref != nil && ref.LegacyModelChannel
+}
+
+// Materialize both operands before suspending so a channel wait never retains
+// the generated memory lock and operand evaluation stays synchronized.
+func (c *compiler) compileAwaitChannelSend(expr *ast.BinaryExpr) {
+	channel := c.captureAwaitChannel(expr.Left)
+	value := c.compileChannelSendValue(expr.Left, expr.Right)
+	c.resultTmp++
+	sent := "_awaitSent" + strconv.Itoa(c.resultTmp)
+	c.write("%s := api.ChannelSendValue(%s, %s)", sent, channel, value)
+	beforeIO := c.b.Len() + 1
+	c.write("%s <- %s", channel, sent)
+	c.awaitPhasePrefix.cut.suspensions = append(c.awaitPhasePrefix.cut.suspensions, awaitSuspension{
+		beforeIO: beforeIO, afterIO: c.b.Len() + 1, channelSend: true,
+	})
+}
+
+func (c *compiler) compileAwaitChannelReceive(expr *ast.UnaryExpr) string {
+	channel := c.captureAwaitChannel(expr.Value)
+	c.resultTmp++
+	received := "_awaitReceived" + strconv.Itoa(c.resultTmp)
+	beforeIO := c.b.Len() + 1
+	c.write("%s := <-%s", received, channel)
+	c.awaitPhasePrefix.cut.suspensions = append(c.awaitPhasePrefix.cut.suspensions, awaitSuspension{beforeIO: beforeIO, afterIO: c.b.Len() + 1})
+	if c.receivedModelNeedsReference(expr) {
+		return "(&" + received + ")"
+	}
+	return received
+}
+
+func (c *compiler) compileAwaitChannelRangeHeader(loop *ast.ForStmt) {
+	channel := c.captureAwaitChannel(loop.Collection)
+	c.markLoopHeader()
+	c.write("for {")
+	c.resultTmp++
+	index := strconv.Itoa(c.resultTmp)
+	open, failure := "_awaitOpen"+index, "_awaitRangeErr"+index
+	beforeIO := c.b.Len() + 1
+	c.write("\t%s, %s, %s := api.ChannelRangeReceive(ctx, %s)", c.bindings.name(loop.VarName), open, failure, channel)
+	c.write("\tif %s != nil {", failure)
+	c.writeErrorReturn("\t\t", failure)
+	c.write("\t}")
+	prefix := c.awaitPhasePrefix
+	prefix.cut.suspensions = append(prefix.cut.suspensions, awaitSuspension{beforeIO: beforeIO, afterIO: c.b.Len() + 1})
+	c.write("\tif !%s { break }", open)
+}
+
+func (c *compiler) captureAwaitChannel(expr ast.Expr) string {
+	operand := c.compileExpr(expr)
+	c.resultTmp++
+	channel := "_awaitChannel" + strconv.Itoa(c.resultTmp)
+	c.write("%s := %s", channel, operand)
+	return channel
 }
 
 // Channel iteration binds its declared payload, including nullability and nested types.

@@ -123,8 +123,11 @@ func (c *compiler) compileList(e *ast.ListExpr) string {
 	return c.compileListItems(e, goType, c.models[e.GetTypeTag()] != nil)
 }
 
-func (c *compiler) compileValueMembership(element ast.Expr, value string, values ast.Expr) string {
+func (c *compiler) compileValueMembership(element ast.Expr, value string, values ast.Expr, wait bool) string {
 	value = c.captureExpressionValue(element, value, c.goTypeForExpr(element))
+	if wait {
+		c.emitAwaitCompletionWait()
+	}
 	if bounds, ok := values.(*ast.RangeExpr); ok {
 		lower := c.captureExpressionValue(bounds.Start, c.compileMaterializedValue(bounds.Start, nil), "int64")
 		upper := c.captureExpressionValue(bounds.End, c.compileMaterializedValue(bounds.End, nil), "int64")
