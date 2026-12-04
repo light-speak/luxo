@@ -140,6 +140,30 @@ func TestBuildDeleteNoConds(t *testing.T) {
 	}
 }
 
+func TestBuildDeleteWindowSharesPredicateParameters(t *testing.T) {
+	condition := &deleteWindowTestCondition{}
+	sql, args := BuildDeleteWindowConditionSQL(4, `"queue"`, `"job key"`, []Condition{condition},
+		[]string{`"job key" DESC`}, 1, 2)
+	want := `"job key" IN (SELECT "job key" FROM "queue" WHERE (state = $4 OR team = $5) ORDER BY "job key" DESC LIMIT $6 OFFSET $7) AND ((state = $4 OR team = $5))`
+	if sql != want || !slices.Equal(args, []any{"queued", int64(3), 1, 2}) || !slices.Equal(condition.offsets, []int{4}) {
+		t.Fatalf("query %q, arguments %v, condition calls %v", sql, args, condition.offsets)
+	}
+}
+
+func TestBuildDeleteWindowWithoutPredicate(t *testing.T) {
+	sql, args := BuildDeleteWindowConditionSQL(1, "queue", "id", nil, nil, 0, 2)
+	if sql != "id IN (SELECT id FROM queue OFFSET $1)" || !slices.Equal(args, []any{2}) {
+		t.Fatalf("query %q, arguments %v", sql, args)
+	}
+}
+
+type deleteWindowTestCondition struct{ offsets []int }
+
+func (c *deleteWindowTestCondition) ToSQL(offset int) (string, []any) {
+	c.offsets = append(c.offsets, offset)
+	return RawCondition("state = $1 OR team = $2", "queued", int64(3)).ToSQL(offset)
+}
+
 func TestBuildUpdate(t *testing.T) {
 	conds := []Condition{NewIntField("id").Eq(1)}
 	sets := []SetField{

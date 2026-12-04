@@ -774,29 +774,7 @@ func TestQueryWindowMutationRechecksLockedRows(t *testing.T) {
 				return claim(second)
 			})
 		}()
-		var pid int32
-		select {
-		case pid = <-waiter:
-		case err := <-finished:
-			return fmt.Errorf("second claim exited before publishing its backend: %v", err)
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		ticker := time.NewTicker(5 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				blocked, err := QueryScalar[bool](ctx, db, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')", pid)
-				if err != nil || blocked {
-					return err
-				}
-			case err := <-finished:
-				return fmt.Errorf("second claim completed before the first committed: %v", err)
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
+		return waitForWindowMutationLock(ctx, db, waiter, finished)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -812,6 +790,161 @@ func TestQueryWindowMutationRechecksLockedRows(t *testing.T) {
 	keys, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT job_key FROM work_queue WHERE state='running' ORDER BY job_key)")
 	if err != nil || !slices.Equal(keys, []int64{1, 2}) {
 		t.Fatal("concurrent claims", keys, err)
+	}
+}
+
+func waitForWindowMutationLock(ctx context.Context, db *DB, waiter <-chan int32, finished <-chan error) error {
+	var pid int32
+	select {
+	case pid = <-waiter:
+	case err := <-finished:
+		return fmt.Errorf("mutation exited before publishing its backend: %v", err)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			blocked, err := QueryScalar[bool](ctx, db, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')", pid)
+			if err != nil || blocked {
+				return err
+			}
+		case err := <-finished:
+			return fmt.Errorf("mutation completed before the first transaction committed: %v", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func TestQueryWindowDeletePermissions(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	schema, err := QueryScalar[string](ctx, db, "SELECT current_schema()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema = pgx.Identifier{schema}.Sanitize()
+	rollback := errors.New("roll back temporary role and grants")
+	for _, useRLS := range []bool{false, true} {
+		name := "column SELECT and DELETE"
+		if useRLS {
+			name = "DELETE policy independent of UPDATE policy"
+		}
+		t.Run(name, func(t *testing.T) {
+			err := db.Tx(ctx, func(tx *DB) error {
+				role := pgx.Identifier{"luxo_window_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
+				if _, err := Exec(ctx, tx, `CREATE TABLE delete_queue (id bigint PRIMARY KEY, state text, private text);
+					INSERT INTO delete_queue VALUES (1,'hidden','a'),(2,'retained','b'),(3,'queued','c'),(4,'queued','d');
+					CREATE ROLE `+role+` NOLOGIN;
+					GRANT USAGE ON SCHEMA `+schema+` TO `+role+`;
+					GRANT SELECT (id,state), DELETE ON delete_queue TO `+role); err != nil {
+					return err
+				}
+				if useRLS {
+					if _, err := Exec(ctx, tx, `GRANT UPDATE (state) ON delete_queue TO `+role+`;
+						ALTER TABLE delete_queue ENABLE ROW LEVEL SECURITY;
+						CREATE POLICY queue_read ON delete_queue FOR SELECT TO `+role+` USING (state <> 'hidden');
+						CREATE POLICY queue_delete ON delete_queue FOR DELETE TO `+role+` USING (state = 'queued');
+						CREATE POLICY queue_update ON delete_queue FOR UPDATE TO `+role+` USING (false) WITH CHECK (false)`); err != nil {
+						return err
+					}
+				}
+				if _, err := Exec(ctx, tx, "SET LOCAL ROLE "+role); err != nil {
+					return err
+				}
+				query := NewIDQuery[int64](tx, "delete_queue", nil, nil).OrderBy("id ASC").Limit(1)
+				expected := []int64{1, 3, 4}
+				if useRLS {
+					denied, err := NewIDQuery[int64](tx, "delete_queue", nil, nil).OrderBy("id ASC").Limit(1).Delete(ctx)
+					if err != nil || denied != 0 {
+						return fmt.Errorf("disallowed candidate must not backfill: %d, %v", denied, err)
+					}
+					expected = []int64{1, 2, 4}
+					query.Offset(1)
+				} else {
+					query.Where(lux.NewStringField("state").Neq("hidden"))
+				}
+				deleted, err := query.Delete(ctx)
+				if err != nil || deleted != 1 {
+					return fmt.Errorf("expected one permitted deletion: %d, %v", deleted, err)
+				}
+				if _, err := Exec(ctx, tx, "RESET ROLE"); err != nil {
+					return err
+				}
+				rows, err := QueryScalar[[]int64](ctx, tx, "SELECT ARRAY(SELECT id FROM delete_queue ORDER BY id)")
+				if err != nil || !slices.Equal(rows, expected) {
+					return fmt.Errorf("rows %v, error %v; want %v", rows, err, expected)
+				}
+				return rollback
+			})
+			if !errors.Is(err, rollback) {
+				t.Fatalf("expected the role and table setup to roll back: %v", err)
+			}
+		})
+	}
+}
+
+func TestQueryWindowDeleteRechecksCandidate(t *testing.T) {
+	db := testDB(t)
+	for _, sample := range []struct {
+		name, change string
+		deleted      int64
+		remaining    []int64
+	}{
+		{"predicate changed", "UPDATE concurrent_delete SET state='done' WHERE id=1", 0, []int64{1, 2}},
+		{"sort key changed", "UPDATE concurrent_delete SET rank=3 WHERE id=1", 1, []int64{2}},
+		{"row deleted", "DELETE FROM concurrent_delete WHERE id=1", 0, []int64{2}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := Exec(ctx, db, `DROP TABLE IF EXISTS concurrent_delete;
+				CREATE TABLE concurrent_delete (id bigint PRIMARY KEY, state text, rank int);
+				INSERT INTO concurrent_delete VALUES (1,'queued',1),(2,'queued',2)`); err != nil {
+				t.Fatal(err)
+			}
+			waiter := make(chan int32, 1)
+			finished := make(chan error, 1)
+			err := db.Tx(ctx, func(first *DB) error {
+				if _, err := Exec(ctx, first, sample.change); err != nil {
+					return err
+				}
+				go func() {
+					finished <- db.Tx(ctx, func(second *DB) error {
+						pid, err := QueryScalar[int32](ctx, second, "SELECT pg_backend_pid()")
+						if err != nil {
+							return err
+						}
+						waiter <- pid
+						query := NewIDQuery[int64](second, "concurrent_delete", nil, []lux.Condition{lux.NewStringField("state").Eq("queued")})
+						count, err := query.OrderBy("rank ASC").Limit(1).Delete(ctx)
+						if err != nil || count != sample.deleted {
+							return fmt.Errorf("deleted %d, error %v; want %d", count, err, sample.deleted)
+						}
+						return nil
+					})
+				}()
+				return waitForWindowMutationLock(ctx, db, waiter, finished)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			remaining, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT id FROM concurrent_delete ORDER BY id)")
+			if err != nil || !slices.Equal(remaining, sample.remaining) {
+				t.Fatal(remaining, err)
+			}
+		})
 	}
 }
 

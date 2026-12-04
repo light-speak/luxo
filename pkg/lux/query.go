@@ -126,6 +126,32 @@ func BuildDeleteSQL(table string, conds []Condition) (string, []any) {
 	return b.String(), args
 }
 
+// BuildDeleteWindowConditionSQL selects primary keys in the statement snapshot
+// and includes the same predicate for DELETE to recheck on the target row.
+func BuildDeleteWindowConditionSQL(argIdx int, table, key string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
+	var b strings.Builder
+	var args []any
+	b.Grow(len(" IN (SELECT  FROM )") + 2*len(key) + len(table))
+	b.WriteString(key)
+	b.WriteString(" IN (SELECT ")
+	b.WriteString(key)
+	b.WriteString(" FROM ")
+	b.WriteString(table)
+	whereStart := b.Len()
+	argIdx, args = appendWhere(&b, argIdx, args, conds)
+	whereEnd := b.Len()
+	appendOrderBy(&b, orderBy)
+	appendLimitOffset(&b, &argIdx, &args, limit, offset)
+	b.WriteByte(')')
+	if whereEnd != whereStart {
+		predicate := b.String()[whereStart+len(" WHERE ") : whereEnd]
+		b.WriteString(" AND (")
+		b.WriteString(predicate)
+		b.WriteByte(')')
+	}
+	return b.String(), args
+}
+
 // BuildUpdateSQL builds an UPDATE query.
 func BuildUpdateSQL(table string, sets []SetField, conds []Condition) (string, []any) {
 	var b strings.Builder

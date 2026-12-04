@@ -302,8 +302,12 @@ func (q *Query[T]) Delete(ctx context.Context) (int64, error) {
 
 // DeleteWindow deletes matching rows in the query window. A bounded
 // query requires the unquoted name of its table's primary key column.
+// Candidate order and membership come from the statement snapshot. DELETE
+// checks the predicate and row policy on each target, so rejected or vanished
+// candidates can leave the window partly empty. A volatile SQL predicate can
+// produce different results during candidate selection and target matching.
 func (q *Query[T]) DeleteWindow(ctx context.Context, primaryKey string) (int64, error) {
-	conditions, err := q.mutationConditions(primaryKey, false)
+	conditions, err := q.mutationConditions(primaryKey, deleteMutation)
 	if err != nil {
 		return 0, err
 	}
@@ -320,7 +324,7 @@ func (q *Query[T]) SoftDelete(ctx context.Context) (int64, error) {
 // SoftDeleteWindow applies the query window to matching live rows.
 // A bounded query requires the unquoted name of its table's primary key column.
 func (q *Query[T]) SoftDeleteWindow(ctx context.Context, primaryKey string) (int64, error) {
-	conditions, err := q.mutationConditions(primaryKey, true)
+	conditions, err := q.mutationConditions(primaryKey, softDeleteMutation)
 	if err != nil {
 		return 0, err
 	}
@@ -336,7 +340,7 @@ func (q *Query[T]) Update(ctx context.Context, sets ...lux.SetField) (int64, err
 // UpdateWindow updates matching rows in the query window. A bounded
 // query requires the unquoted name of its table's primary key column.
 func (q *Query[T]) UpdateWindow(ctx context.Context, primaryKey string, sets ...lux.SetField) (int64, error) {
-	conditions, err := q.mutationConditions(primaryKey, false)
+	conditions, err := q.mutationConditions(primaryKey, updateMutation)
 	if err != nil {
 		return 0, err
 	}
@@ -344,7 +348,15 @@ func (q *Query[T]) UpdateWindow(ctx context.Context, primaryKey string, sets ...
 	return Exec(ctx, q.db, query, args...)
 }
 
-func (q *Query[T]) mutationConditions(primaryKey string, liveOnly bool) ([]lux.Condition, error) {
+type mutationKind uint8
+
+const (
+	updateMutation mutationKind = iota
+	deleteMutation
+	softDeleteMutation
+)
+
+func (q *Query[T]) mutationConditions(primaryKey string, kind mutationKind) ([]lux.Condition, error) {
 	if q.limitSet && q.limit <= 0 {
 		return nil, errors.BadRequest.WithData(&errors.ParamError{Param: "limit", Error: "must be positive for mutations"})
 	}
@@ -361,13 +373,17 @@ func (q *Query[T]) mutationConditions(primaryKey string, liveOnly bool) ([]lux.C
 		return nil, errors.BadRequest.WithData(&errors.ParamError{Param: "query", Error: "a primary key is required for bounded mutations"})
 	}
 	conditions := q.conds
-	if liveOnly {
+	if kind == softDeleteMutation {
 		conditions = append(slices.Clone(conditions), lux.NewTimeField("deleted_at").IsNull())
 	}
-	return []lux.Condition{mutationWindow{
+	window := mutationWindow{
 		table: q.table, key: key,
 		conditions: conditions, orderBy: q.orderBy, limit: q.limit, offset: q.offset,
-	}}, nil
+	}
+	if kind == deleteMutation {
+		return []lux.Condition{deleteWindow(window)}, nil
+	}
+	return []lux.Condition{window}, nil
 }
 
 type mutationWindow struct {
@@ -381,6 +397,13 @@ func (window mutationWindow) ToSQL(argOffset int) (string, []any) {
 	query, args := lux.BuildSelectSQLStartingAt(argOffset, window.table, []string{window.key},
 		window.conditions, window.orderBy, window.limit, window.offset)
 	return window.key + " IN (" + query + " FOR UPDATE)", args
+}
+
+type deleteWindow mutationWindow
+
+func (window deleteWindow) ToSQL(argOffset int) (string, []any) {
+	return lux.BuildDeleteWindowConditionSQL(argOffset, window.table, window.key, window.conditions,
+		window.orderBy, window.limit, window.offset)
 }
 
 // --- CreateBase[T] ---
