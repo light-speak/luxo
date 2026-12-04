@@ -5,6 +5,7 @@ import (
 	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/internal/builtinerror"
 	"github.com/light-speak/luxo/internal/inferred"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1860,9 +1861,18 @@ type chainLink struct {
 	expr   ast.Expr // for the root node
 }
 
+type chainStorage [4]chainLink
+
 // flattenChain extracts Model.where(...).first() into [Ident(Model), {where, args}, {first, []}]
 func flattenChain(expr ast.Expr) []chainLink {
-	var chain []chainLink
+	var storage chainStorage
+	return slices.Clone(storage.flatten(expr))
+}
+
+// Callers that only inspect a chain can keep its short form in local storage.
+func (storage *chainStorage) flatten(expr ast.Expr) []chainLink {
+	chain := storage[:0]
+collect:
 	for {
 		switch e := expr.(type) {
 		case *ast.CallExpr:
@@ -1871,25 +1881,28 @@ func flattenChain(expr ast.Expr) []chainLink {
 				if member.Field == "select" || inferred.ModelTerminalType(member.Field) != "" {
 					link.expr = e
 				}
-				chain = append([]chainLink{link}, chain...)
+				chain = append(chain, link)
 				expr = member.Object
 				continue
 			}
 			if model, method := functionFindModel(e); model != nil {
-				return append([]chainLink{{expr: model}, {method: method, args: e.Args[1:]}}, chain...)
+				chain = append(chain, chainLink{method: method, args: e.Args[1:]}, chainLink{expr: model})
+				break collect
 			}
 			// Direct call like ErrorName(args)
-			chain = append([]chainLink{{expr: e.Func, args: e.Args}}, chain...)
-			return chain
+			chain = append(chain, chainLink{expr: e.Func, args: e.Args})
+			break collect
 		case *ast.MemberExpr:
-			chain = append([]chainLink{{method: e.Field}}, chain...)
+			chain = append(chain, chainLink{method: e.Field})
 			expr = e.Object
 			continue
 		default:
-			chain = append([]chainLink{{expr: expr}}, chain...)
-			return chain
+			chain = append(chain, chainLink{expr: expr})
+			break collect
 		}
 	}
+	slices.Reverse(chain)
+	return chain
 }
 
 // compileModelChain compiles Model.method() chains to Go code.
@@ -2575,7 +2588,8 @@ func (c *compiler) resolveQueryType(expr ast.Expr) valType {
 		}
 	}
 
-	chain := flattenChain(expr)
+	var storage chainStorage
+	chain := storage.flatten(expr)
 	if len(chain) < 2 {
 		return valType{}
 	}
@@ -2652,7 +2666,8 @@ func (c *compiler) isModelQuery(expr ast.Expr) bool {
 		}
 	}
 
-	chain := flattenChain(expr)
+	var storage chainStorage
+	chain := storage.flatten(expr)
 	if len(chain) < 2 {
 		return false
 	}
