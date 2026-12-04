@@ -1377,18 +1377,33 @@ func TestIsBuiltinTypeAll(t *testing.T) {
 	}
 }
 
-func TestInferPluralSuffix(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"Category", "Categories"},
-		{"User", "Users"},
-		{"Address", "Addresses"},
-		{"Box", "Boxes"},
-		{"Quiz", "Quizes"},
+func TestInferredAPICompletionUsesCanonicalPlural(t *testing.T) {
+	cases := []struct{ model, want string }{
+		{"Category", "listCategories"},
+		{"User", "listUsers"},
+		{"Address", "listAddresses"},
+		{"Box", "listBoxes"},
+		{"Quiz", "listQuizes"},
+		{"Gateway", "listGateways"},
+		{"Key", "listKeys"},
 	}
+	server, _ := newTestServer()
 	for _, tc := range cases {
-		if got := inferPlural(tc.in); got != tc.want {
-			t.Errorf("inferPlural(%q) = %q, want %q", tc.in, got, tc.want)
-		}
+		t.Run(tc.model, func(t *testing.T) {
+			doc := &Document{
+				Content: "api " + tc.want,
+				File: &ast.File{Models: []*ast.ModelDecl{{
+					Name:   tc.model,
+					Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}},
+				}}},
+			}
+			for _, item := range server.getInferredAPICompletions(doc, Position{}, tc.want) {
+				if item.Label == tc.want {
+					return
+				}
+			}
+			t.Fatalf("completion omitted the canonical model list %q", tc.want)
+		})
 	}
 }
 
