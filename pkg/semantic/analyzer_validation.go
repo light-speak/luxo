@@ -621,7 +621,12 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 			return nil
 		}
 		return modelType
-	case "create", "update", "upsert", "delete":
+	case "update":
+		if receiver.Kind == TypeQueryBuilder {
+			return a.types["Int"]
+		}
+		return modelType
+	case "create", "upsert", "delete":
 		return modelType
 	case "deleteMany", "updateMany":
 		return a.types["Int"]
