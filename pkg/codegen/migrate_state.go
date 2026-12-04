@@ -187,10 +187,9 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		if err != nil {
 			return nil, err
 		}
-		cs.Serial = hasDirective(f.Directives, "serial")
+		cs.PK, cs.Serial = columnKeyDirectives(f.Directives)
 		cs.Type = dialect.ColumnType(f.Type.Name, cs.Serial, directives)
 		cs.Nullable = f.Type.Nullable
-		cs.PK = cs.Serial || hasDirective(f.Directives, "id")
 		cs.Unique = hasDirective(f.Directives, "unique")
 	}
 	// A database constant cannot execute Go transforms or produce a fresh hash.
@@ -208,6 +207,18 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		}
 	}
 	return cs, nil
+}
+
+func columnKeyDirectives(directives []*ast.Directive) (primaryKey, serial bool) {
+	for _, directive := range directives {
+		switch directive.Name {
+		case "id":
+			primaryKey = true
+		case "serial":
+			return true, true
+		}
+	}
+	return primaryKey, false
 }
 
 // decimalListColumnType applies @decimal to each numeric array element.

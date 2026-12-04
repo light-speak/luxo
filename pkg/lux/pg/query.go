@@ -17,7 +17,8 @@ import (
 // Holds *pg.DB directly — zero interface, zero any.
 type Query[T any] struct {
 	queryReader[T]
-	limitSet bool
+	limitSet     bool
+	idPrimaryKey bool
 }
 
 // queryReader promotes read terminals to nominal generated query types. The
@@ -36,6 +37,13 @@ type queryReader[T any] struct {
 // NewQuery creates a Query for the given table.
 func NewQuery[T any](db *DB, table string, scan ScanFunc[T], conds []lux.Condition) *Query[T] {
 	return &Query[T]{queryReader: queryReader[T]{db: db, table: table, scan: scan, conds: conds}}
+}
+
+// NewIDQuery creates a Query for a table whose primary key is the id column.
+func NewIDQuery[T any](db *DB, table string, scan ScanFunc[T], conds []lux.Condition) *Query[T] {
+	q := NewQuery(db, table, scan, conds)
+	q.idPrimaryKey = true
+	return q
 }
 
 // Where appends additional conditions to the query (chainable).
@@ -346,7 +354,10 @@ func (q *Query[T]) mutationConditions(primaryKey string, liveOnly bool) ([]lux.C
 	if q.limit == 0 && q.offset == 0 {
 		return q.conds, nil
 	}
-	if primaryKey == "" {
+	key := `"id"`
+	if primaryKey != "" {
+		key = pgx.Identifier{primaryKey}.Sanitize()
+	} else if !q.idPrimaryKey {
 		return nil, errors.BadRequest.WithData(&errors.ParamError{Param: "query", Error: "a primary key is required for bounded mutations"})
 	}
 	conditions := q.conds
@@ -354,7 +365,7 @@ func (q *Query[T]) mutationConditions(primaryKey string, liveOnly bool) ([]lux.C
 		conditions = append(slices.Clone(conditions), lux.NewTimeField("deleted_at").IsNull())
 	}
 	return []lux.Condition{mutationWindow{
-		table: q.table, key: pgx.Identifier{primaryKey}.Sanitize(),
+		table: q.table, key: key,
 		conditions: conditions, orderBy: q.orderBy, limit: q.limit, offset: q.offset,
 	}}, nil
 }

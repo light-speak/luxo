@@ -27,18 +27,36 @@ func (g *GeneratorContext) generateQueryFacade(b *strings.Builder, name string, 
 	}
 	generateDecimalQueryMethods(b, name, fields)
 	if writable {
-		keyLiteral := `"id"`
-		if primaryKey := primaryKeyFieldName(&ast.ModelDecl{Fields: fields}); primaryKey != "id" {
-			keyLiteral = strconv.Quote(str.ToSnakeCase(primaryKey))
+		var terminalSuffix, keyArgument string
+		if key := declaredMutationKey(fields); key != "" && key != "id" {
+			terminalSuffix = "Window"
+			keyArgument = "," + strconv.Quote(str.ToSnakeCase(key))
 		}
 		for _, method := range []string{"Delete", "SoftDelete"} {
 			writeQueryFacadeParts(b,
 				"func (q *", name, "Query) ", method, "(ctx context.Context) (int64,error) {\n",
-				"\treturn (*pg.Query[", name, "])(q).", method, "Window(ctx,", keyLiteral, ")\n}\n",
+				"\treturn (*pg.Query[", name, "])(q).", method, terminalSuffix, "(ctx", keyArgument, ")\n}\n",
 			)
 		}
-		g.generatePreparedQueryUpdate(b, name, keyLiteral, fields, directives...)
+		g.generatePreparedQueryUpdate(b, name, terminalSuffix, keyArgument, fields, directives...)
 	}
+}
+
+// Bounded writes need one actual database primary key from the stored columns.
+func declaredMutationKey(fields []*ast.FieldDecl) string {
+	var name string
+	for _, field := range fields {
+		if field.Type == nil || field.Type.IsList {
+			continue
+		}
+		if primaryKey, _ := columnKeyDirectives(field.Directives); primaryKey {
+			if name != "" {
+				return ""
+			}
+			name = field.Name
+		}
+	}
+	return name
 }
 
 // Short declarations use stack storage and reach the destination in one write.

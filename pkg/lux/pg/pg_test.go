@@ -815,6 +815,24 @@ func TestQueryWindowMutationRechecksLockedRows(t *testing.T) {
 	}
 }
 
+func TestQueryIDWindowUsesDeclaredColumn(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, db, `CREATE TABLE default_key_items (id bigint PRIMARY KEY, state text NOT NULL);
+		INSERT INTO default_key_items VALUES (1,'queued'),(2,'queued'),(3,'queued')`); err != nil {
+		t.Fatal(err)
+	}
+	query := NewIDQuery[int64](db, "default_key_items", nil, nil).OrderBy("id ASC").Limit(1).Offset(1)
+	changed, err := query.Update(ctx, lux.SetField{Col: "state", Val: "running"})
+	if err != nil || changed != 1 {
+		t.Fatal(changed, err)
+	}
+	keys, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT id FROM default_key_items WHERE state = 'running')")
+	if err != nil || !slices.Equal(keys, []int64{2}) {
+		t.Fatal(keys, err)
+	}
+}
+
 func TestQueryWindowMutationsRejectInvalidBounds(t *testing.T) {
 	ctx := t.Context()
 	set := lux.SetField{Col: "state", Val: "running"}
