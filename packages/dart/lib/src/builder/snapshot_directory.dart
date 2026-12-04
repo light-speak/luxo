@@ -5,6 +5,19 @@ const _snapshotAnchorPrefix = '.luxo-snapshot-';
 final _snapshotAnchorName = RegExp(r'^\.luxo-snapshot-[0-9a-f]{32}$');
 final _snapshotRandom = Random.secure();
 
+final class SnapshotCleanupException implements Exception {
+  final String path;
+  final Object cause;
+  final Object cleanupError;
+
+  const SnapshotCleanupException(this.path, this.cause, this.cleanupError);
+
+  @override
+  String toString() =>
+      'Build output operation failed at $path: $cause. '
+      'Cleanup error: $cleanupError';
+}
+
 String _snapshotName(String prefix) {
   const hex = '0123456789abcdef';
   final suffix = Uint8List(32);
@@ -31,6 +44,7 @@ class SnapshotDirectory {
   String _name;
   _SnapshotNode? _artifactParent;
   bool _retired = false;
+  bool _cleanupStarted = false;
   bool _closed = false;
 
   SnapshotDirectory._(
@@ -116,8 +130,14 @@ class SnapshotDirectory {
 
   bool get isClosed => _closed;
 
+  void requireUsable() {
+    if (_cleanupStarted || _retired || _closed) {
+      throw StateError('Build snapshot is closing');
+    }
+  }
+
   void requireVisible() {
-    if (_retired || _closed) throw StateError('Build snapshot is closing');
+    requireUsable();
     final visible = _SnapshotNode.open(directory);
     try {
       if (visible.identity != _root.identity ||
@@ -155,17 +175,27 @@ class SnapshotDirectory {
         parent.installFile(file, temporary, name);
         installed = true;
         _shapeFiles[relative] = identity;
-      } finally {
+      } catch (error, stack) {
         try {
-          file.close();
-        } finally {
-          if (!installed) parent.removeFile(temporary);
+          _finishSnapshotWrite(file, parent, temporary, installed);
+        } catch (cleanupError) {
+          Error.throwWithStackTrace(
+            SnapshotCleanupException(
+              '${parent.path}/$temporary',
+              error,
+              cleanupError,
+            ),
+            stack,
+          );
         }
+        rethrow;
       }
+      _finishSnapshotWrite(file, parent, temporary, installed);
     });
   }
 
   void retireMissing(Map<String, List<int>> prepared) {
+    requireUsable();
     final stale = _shapeFiles.keys.where((key) => !prepared.containsKey(key));
     for (final relative in stale.toList()) {
       _retire(relative, _shapeFiles[relative]!);
@@ -212,8 +242,9 @@ class SnapshotDirectory {
     String relative,
     void Function(_SnapshotNode, String) use, {
     bool create = false,
+    _ShapeJournal? recovery,
   }) {
-    if (_retired || _closed) throw StateError('Build snapshot is closing');
+    requireUsable();
     final parts = _projectRelativeUri(relative).pathSegments;
     for (final part in parts) {
       validateSnapshotComponent(part, windows: Platform.isWindows);
@@ -221,7 +252,12 @@ class SnapshotDirectory {
     var parent = _root;
     try {
       for (var index = 0; index < parts.length - 1; index++) {
-        final next = parent.openDirectory(parts[index], create: create);
+        final next = _openSnapshotParent(
+          parent,
+          parts[index],
+          create,
+          recovery,
+        );
         final previous = parent;
         parent = next;
         if (!identical(previous, _root)) previous.close();
@@ -236,9 +272,50 @@ class SnapshotDirectory {
     }
   }
 
+  _SnapshotNode _openSnapshotParent(
+    _SnapshotNode parent,
+    String name,
+    bool create,
+    _ShapeJournal? recovery,
+  ) {
+    try {
+      return parent.openDirectory(name, create: create);
+    } on FileSystemException catch (error, stack) {
+      if (recovery != null && _isMissing(error.osError?.errorCode)) {
+        Error.throwWithStackTrace(
+          _unavailableShapeParent(recovery, error),
+          stack,
+        );
+      }
+      rethrow;
+    } on StateError catch (error, stack) {
+      if (recovery != null && parent.entryIdentity(name)?.directory != true) {
+        Error.throwWithStackTrace(
+          _unavailableShapeParent(recovery, error),
+          stack,
+        );
+      }
+      rethrow;
+    }
+  }
+
   void close() {
     if (_closed) return;
-    _resumeShape();
+    try {
+      _resumeShape();
+    } on _ShapeParentUnavailable catch (error, stack) {
+      // Release the snapshot without removing any unverified recovery entries.
+      try {
+        releaseHandles();
+      } catch (cleanupError) {
+        Error.throwWithStackTrace(
+          SnapshotCleanupException(directory.path, error, cleanupError),
+          stack,
+        );
+      }
+      rethrow;
+    }
+    _cleanupStarted = true;
     final artifactParent = _artifactParent;
     _artifactParent = null;
     artifactParent?.close();
@@ -330,6 +407,40 @@ class SnapshotDirectory {
       }
     }
   }
+}
+
+void _finishSnapshotWrite(
+  _SnapshotFile file,
+  _SnapshotNode parent,
+  String temporary,
+  bool installed,
+) {
+  Object? closeError;
+  StackTrace? closeStack;
+  try {
+    file.close();
+  } catch (error, stack) {
+    closeError = error;
+    closeStack = stack;
+  }
+  if (!installed) {
+    try {
+      parent.removeFile(temporary);
+    } catch (error) {
+      if (closeError != null) {
+        Error.throwWithStackTrace(
+          SnapshotCleanupException(
+            '${parent.path}/$temporary',
+            closeError,
+            error,
+          ),
+          closeStack!,
+        );
+      }
+      rethrow;
+    }
+  }
+  if (closeError != null) Error.throwWithStackTrace(closeError, closeStack!);
 }
 
 abstract class _SnapshotNode {

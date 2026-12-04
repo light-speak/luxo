@@ -1182,6 +1182,197 @@ Future<void> main() async {
     skip: !Platform.isMacOS,
   );
 
+  test(
+    'snapshot write retains its original error when temporary cleanup fails',
+    () async {
+      if ((await Process.run('id', ['-u'])).stdout.toString().trim() == '0') {
+        markTestSkipped('requires an unprivileged user');
+        return;
+      }
+      final fixture = await SelectFixture.create(_minimal);
+      addTearDown(fixture.close);
+      final snapshot = SnapshotDirectory.create(fixture.root);
+      addTearDown(snapshot.close);
+      snapshot.writeIfChanged('assets/keep.txt', [1]);
+      final directory = Directory.fromUri(
+        snapshot.directory.uri.resolve('assets/'),
+      );
+      final failure = StateError('write input failed');
+      final bytes = _DeferredSnapshotByte(() {
+        final result = Process.runSync('chmod', ['0500', directory.path]);
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        throw failure;
+      });
+
+      try {
+        snapshot.writeIfChanged('assets/new.txt', bytes);
+        fail('expected original write and temporary cleanup failures');
+      } on SnapshotCleanupException catch (error, stack) {
+        expect(error.cause, same(failure));
+        expect(error.cleanupError, isA<FileSystemException>());
+        expect(
+          error.path,
+          startsWith(directory.uri.resolve('.luxo-write-').toFilePath()),
+        );
+        expect(stack.toString(), contains('_DeferredSnapshotByte.[]'));
+      } finally {
+        await _setMode(directory, '0700');
+      }
+      expect(
+        await File.fromUri(directory.uri.resolve('new.txt')).exists(),
+        isFalse,
+      );
+      expect(
+        await File.fromUri(directory.uri.resolve('keep.txt')).readAsBytes(),
+        [1],
+      );
+      snapshot.close();
+      expect(await snapshot.directory.exists(), isFalse);
+    },
+    skip: !Platform.isLinux && !Platform.isMacOS,
+  );
+
+  test(
+    'snapshot close preserves recovery entries after their parent is moved',
+    () async {
+      if ((await Process.run('id', ['-u'])).stdout.toString().trim() == '0') {
+        markTestSkipped('requires an unprivileged user');
+        return;
+      }
+      final fixture = await SelectFixture.create(_minimal);
+      addTearDown(fixture.close);
+      final snapshot = SnapshotDirectory.create(fixture.root);
+      addTearDown(snapshot.releaseHandles);
+      snapshot.writeIfChanged('assets/shape/item.txt', [1]);
+      final parent = Directory.fromUri(
+        snapshot.directory.uri.resolve('assets/'),
+      );
+      final bytes = _DeferredSnapshotByte(() {
+        final result = Process.runSync('chmod', ['0500', parent.path]);
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        throw StateError('staging failed');
+      });
+      try {
+        expect(
+          () => snapshot.reconcileShapes({'assets/shape': bytes}),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('Could not recover build shape'),
+            ),
+          ),
+        );
+      } finally {
+        await _setMode(parent, '0700');
+      }
+      final moved = await parent.rename(
+        snapshot.directory.uri.resolve('detached').toFilePath(),
+      );
+      final recovery = moved
+          .listSync()
+          .where(
+            (entry) => entry.uri.pathSegments.last.startsWith('.luxo-shape-'),
+          )
+          .single;
+      expect(
+        snapshot.close,
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains(recovery.uri.pathSegments.last),
+          ),
+        ),
+      );
+      expect(snapshot.isClosed, isTrue);
+      expect(snapshot.requireVisible, throwsStateError);
+      expect(
+        await File.fromUri(moved.uri.resolve('shape/item.txt')).readAsBytes(),
+        [1],
+      );
+      expect(
+        await FileSystemEntity.type(recovery.path),
+        FileSystemEntityType.file,
+      );
+      snapshot.close();
+    },
+    skip: !Platform.isLinux && !Platform.isMacOS,
+  );
+
+  test(
+    'snapshot resolves many case-only sibling names in one refresh',
+    () async {
+      final fixture = await SelectFixture.create(_minimal);
+      addTearDown(fixture.close);
+      final snapshot = SnapshotDirectory.create(fixture.root);
+      addTearDown(snapshot.close);
+      final prepared = <String, List<int>>{};
+      for (var index = 0; index < 128; index++) {
+        snapshot.writeIfChanged('assets/Item$index.txt', [index]);
+        prepared['assets/item$index.txt'] = [index + 1];
+      }
+      if (!File.fromUri(snapshot.directory.uri.resolve('assets/item0.txt'))
+          .existsSync()) {
+        markTestSkipped('requires a case-insensitive volume');
+        return;
+      }
+      final outputs = snapshot.reconcileShapes(prepared);
+      expect(outputs.length, prepared.length);
+      expect(outputs.keys, contains('assets/Item0.txt'));
+      for (final entry in outputs.entries) {
+        snapshot.writeIfChanged(entry.key, entry.value);
+      }
+      snapshot.retireMissing(outputs);
+      for (var index = 0; index < 128; index++) {
+        expect(
+          File.fromUri(snapshot.directory.uri.resolve('assets/item$index.txt'))
+              .readAsBytesSync(),
+          [index + 1],
+        );
+      }
+    },
+  );
+
+  test('snapshot cleanup preserves native POSIX name bytes', () async {
+    final fixture = await SelectFixture.create(_minimal);
+    addTearDown(fixture.close);
+    final snapshot = SnapshotDirectory.create(fixture.root);
+    addTearDown(snapshot.releaseHandles);
+    final native = DynamicLibrary.process();
+    final malloc = native
+        .lookupFunction<
+          Pointer<Uint8> Function(Size),
+          Pointer<Uint8> Function(int)
+        >('malloc');
+    final free = native
+        .lookupFunction<
+          Void Function(Pointer<Uint8>),
+          void Function(Pointer<Uint8>)
+        >('free');
+    final mkdir = native
+        .lookupFunction<
+          Int Function(Pointer<Uint8>, Uint32),
+          int Function(Pointer<Uint8>, int)
+        >('mkdir');
+    final bytes = [
+      ...utf8.encode('${snapshot.directory.path}/native-'),
+      0x80,
+      0,
+    ];
+    final path = malloc(bytes.length);
+    expect(path, isNot(nullptr));
+    try {
+      path.asTypedList(bytes.length).setAll(0, bytes);
+      expect(mkdir(path, 0x1c0), 0);
+    } finally {
+      free(path);
+    }
+    snapshot.writeIfChanged('native-\uFFFD/keep.txt', [1]);
+    snapshot.close();
+    expect(await snapshot.directory.exists(), isFalse);
+  }, skip: !Platform.isLinux);
+
   for (final denyRoot in [true, false]) {
     final deniedName = denyRoot ? 'root' : 'child';
     test(
@@ -1282,6 +1473,17 @@ Future<void> main() async {
           ),
         );
         expect(await staged.readAsString(), 'original');
+        expect(build.requireWorkspace, throwsStateError);
+        expect(build.prepareArtifact, throwsStateError);
+        await expectLater(
+          build.prepareOutput('closed-output/app'),
+          throwsStateError,
+        );
+        await expectLater(build.refresh(), throwsStateError);
+        expect(
+          await Directory('${fixture.root.path}/closed-output').exists(),
+          isFalse,
+        );
       } finally {
         if (await staged.exists()) await _setWindowsReadOnly(staged, false);
       }

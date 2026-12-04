@@ -452,10 +452,22 @@ class _PosixSnapshotNode extends _SnapshotNode {
 
   static void _clearOnDevice(int directory, String path, int device) {
     // Finish reading and close the stream before unlinking any of its entries.
-    for (final name in _namesAt(directory, path)) {
-      // The name stays valid until this entry's open and unlink finish.
-      final native = _nativePath(name);
+    final names = _namesAt(
+      directory,
+      path,
+      (data, end) => Uint8List(end)..setRange(0, end, data),
+    );
+    for (final name in names) {
+      // POSIX names are byte sequences. Decode only the diagnostic label.
+      final native = _allocate(name.length + 1);
       try {
+        native.asTypedList(name.length).setAll(0, name);
+        native[name.length] = 0;
+        final label = _nativeSnapshotName(
+          name,
+          name.length,
+          allowMalformed: true,
+        );
         final errno = _errnoLocation();
         final child = _openDirectoryAt(directory, native);
         if (child < 0) {
@@ -464,7 +476,7 @@ class _PosixSnapshotNode extends _SnapshotNode {
           if (!_snapshotIsNonDirectory(error)) {
             throw _fileError(
               'Cannot open build directory',
-              '$path/$name',
+              '$path/$label',
               error,
             );
           }
@@ -473,14 +485,14 @@ class _PosixSnapshotNode extends _SnapshotNode {
             directory,
             path,
             native,
-            name,
+            label,
             directory: false,
             missingOkay: true,
           );
           continue;
         }
         try {
-          final childPath = '$path/$name';
+          final childPath = '$path/$label';
           if (_PosixDirectory._statDescriptor(child, childPath).device !=
               device) {
             throw StateError(
@@ -492,12 +504,12 @@ class _PosixSnapshotNode extends _SnapshotNode {
             directory,
             path,
             native,
-            name,
+            label,
             directory: true,
             missingOkay: true,
           );
         } finally {
-          _PosixDirectory._closeDescriptor(child, path, name);
+          _PosixDirectory._closeDescriptor(child, path, label);
         }
       } finally {
         _free(native);
@@ -506,9 +518,17 @@ class _PosixSnapshotNode extends _SnapshotNode {
   }
 
   @override
-  List<String> _names() => _namesAt(_directory.fd, path);
+  List<String> _names() => _namesAt(_directory.fd, path, (data, end) {
+    final name = _nativeSnapshotName(data, end);
+    validateSnapshotComponent(name, windows: false);
+    return name;
+  });
 
-  static List<String> _namesAt(int directory, String path) {
+  static List<T> _namesAt<T>(
+    int directory,
+    String path,
+    T Function(Uint8List, int) copy,
+  ) {
     final name = _nativePath('.');
     final errno = _errnoLocation();
     final int readable;
@@ -525,7 +545,7 @@ class _PosixSnapshotNode extends _SnapshotNode {
     }
     // fdopendir owns this descriptor from here on.
     try {
-      final names = <String>[];
+      final names = <T>[];
       while (true) {
         errno.value = 0;
         final entry = _snapshotReadDirectoryStream(stream);
@@ -543,10 +563,10 @@ class _PosixSnapshotNode extends _SnapshotNode {
         final data = (entry + nameOffset).asTypedList(recordSize - nameOffset);
         final end = data.indexOf(0);
         if (end <= 0) throw StateError('Invalid native build directory name');
-        final value = _nativeSnapshotName(data, end);
-        if (value == '.' || value == '..') continue;
-        validateSnapshotComponent(value, windows: Platform.isWindows);
-        names.add(value);
+        if (data[0] == 0x2e && (end == 1 || (end == 2 && data[1] == 0x2e))) {
+          continue;
+        }
+        names.add(copy(data, end));
       }
     } finally {
       if (_snapshotCloseDirectoryStream(stream) != 0) {
@@ -652,7 +672,11 @@ class _PosixSnapshotNode extends _SnapshotNode {
   void close() => _directory.close();
 }
 
-String _nativeSnapshotName(List<int> data, int end) {
+String _nativeSnapshotName(
+  List<int> data,
+  int end, {
+  bool allowMalformed = false,
+}) {
   var start = 0;
   while (start + 3 <= end &&
       data[start] == 0xef &&
@@ -661,7 +685,10 @@ String _nativeSnapshotName(List<int> data, int end) {
     start += 3;
   }
   // A Unix dirent contains a literal name, not a UTF-8 stream signature.
-  final tail = utf8.decoder.convert(data, start, end);
+  final decoder = allowMalformed
+      ? const Utf8Decoder(allowMalformed: true)
+      : utf8.decoder;
+  final tail = decoder.convert(data, start, end);
   return start == 0 ? tail : '${'\uFEFF' * (start ~/ 3)}$tail';
 }
 

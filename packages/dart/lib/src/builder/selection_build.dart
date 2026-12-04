@@ -34,9 +34,11 @@ class SelectionBuild {
   /// Keep the validated output directory open until the build is finished.
   Future<PreparedOutput> prepareOutput(String output) async {
     if (_closed || _closing) throw StateError('Build is closed');
+    _snapshot.requireUsable();
     final prepared = await PreparedOutput.prepare(source, output);
     try {
       if (_closed || _closing) throw StateError('Build is closed');
+      _snapshot.requireUsable();
       (_preparedOutputs ??= {}).add(prepared);
       return prepared;
     } catch (_) {

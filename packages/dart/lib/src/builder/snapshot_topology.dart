@@ -30,17 +30,35 @@ final class _ShapeJournal {
   _ShapeJournal(this.originalPath, this.targetPath, this.parent);
 }
 
+final class _ShapeParentUnavailable extends StateError {
+  final Object? cause;
+
+  _ShapeParentUnavailable(
+    String path,
+    String original,
+    String saved,
+    String staged, [
+    this.cause,
+  ]) : super(
+         'Cannot resume build shape for $original: the original parent in '
+         '$path is unavailable. Recovery entries $saved and $staged were '
+         'left in the original parent.${cause == null ? '' : ' Cause: $cause'}',
+       );
+}
+
 extension SnapshotShapeReconciliation on SnapshotDirectory {
   /// Resolves managed file and directory conflicts before ordinary writes.
   Map<String, List<int>> reconcileShapes(Map<String, List<int>> prepared) {
+    requireUsable();
     _resumeShape();
     if (_shapeFiles.isEmpty && _shapeDirectories.isEmpty) return prepared;
     if (prepared.keys.every(_shapeFiles.containsKey)) return prepared;
     final aliases = <String, String>{};
+    final spellings = <_SnapshotID, _ShapeSpellingIndex>{};
     Map<String, List<int>>? resolved;
     for (final entry in prepared.entries) {
       if (_shapeFiles.containsKey(entry.key)) continue;
-      final path = _shapePathOnDisk(entry.key, aliases);
+      final path = _shapePathOnDisk(entry.key, aliases, spellings);
       if (path == entry.key) continue;
       if ((resolved ?? prepared).containsKey(path)) {
         throw StateError('Source paths share a build snapshot name: $path');
@@ -81,7 +99,11 @@ extension SnapshotShapeReconciliation on SnapshotDirectory {
     return conflicts;
   }
 
-  String _shapePathOnDisk(String requested, Map<String, String> aliases) {
+  String _shapePathOnDisk(
+    String requested,
+    Map<String, String> aliases,
+    Map<_SnapshotID, _ShapeSpellingIndex> spellings,
+  ) {
     validateProjectRelativePath(requested);
     final parts = nativeFileUri(Uri.parse(requested)).pathSegments;
     final actual = <String>[];
@@ -100,7 +122,12 @@ extension SnapshotShapeReconciliation on SnapshotDirectory {
             _shapeDirectories[requestedPath] == entry.id;
         final spelling = exactParent
             ? name
-            : _shapeSpelling(parent, name, entry);
+            : spellings
+                  .putIfAbsent(
+                    parent.identity,
+                    () => _ShapeSpellingIndex(parent),
+                  )
+                  .resolve(parent, name, entry);
         final existingPath = _shapePath([...actual, spelling]);
         if (entry.directory == last) {
           final known = entry.directory
@@ -276,8 +303,9 @@ extension SnapshotShapeReconciliation on SnapshotDirectory {
     final journal = _shapeJournal;
     if (journal == null) return;
     _withParent(journal.originalPath, (parent, name) {
-      if (parent.identity != journal.parent)
-        _unmanagedShape(journal.originalPath);
+      if (parent.identity != journal.parent) {
+        throw _unavailableShapeParent(journal);
+      }
       parent.requirePrivateDirectory();
       if (journal.restore) {
         _renameShape(parent, journal.saved, name, journal.original!, () {
@@ -290,8 +318,19 @@ extension SnapshotShapeReconciliation on SnapshotDirectory {
       _removeShape(parent, journal.saved, journal.original);
       journal.original = null;
       _shapeJournal = null;
-    });
+    }, recovery: journal);
   }
+
+  _ShapeParentUnavailable _unavailableShapeParent(
+    _ShapeJournal journal, [
+    Object? cause,
+  ]) => _ShapeParentUnavailable(
+    directory.path,
+    journal.originalPath,
+    journal.saved,
+    journal.staged,
+    cause,
+  );
 
   void _forgetShape(String relative) {
     _shapeFiles.removeWhere((key, _) => _insideShape(relative, key));
@@ -318,9 +357,17 @@ void _requireDistinctAliases(
   if (aliases.isEmpty) return;
   final originals = <String>{};
   for (final original in aliases.values) {
-    if (!originals.add(original) ||
-        outputs.keys.any((path) => _insideShape(original, path))) {
+    if (!originals.add(original) || outputs.containsKey(original)) {
       throw StateError('Source paths share a build snapshot name: $original');
+    }
+  }
+  for (final path in outputs.keys) {
+    for (var split = path.lastIndexOf('/'); split > 0;) {
+      final ancestor = path.substring(0, split);
+      if (originals.contains(ancestor)) {
+        throw StateError('Source paths share a build snapshot name: $ancestor');
+      }
+      split = path.lastIndexOf('/', split - 1);
     }
   }
 }
@@ -328,21 +375,35 @@ void _requireDistinctAliases(
 String _shapePath(Iterable<String> parts) =>
     Uri(pathSegments: parts).toString();
 
-String _shapeSpelling(
-  _SnapshotNode parent,
-  String requested,
-  _SnapshotEntryIdentity entry,
-) {
-  final names = parent._names();
-  if (names.contains(requested)) return requested;
-  String? spelling;
-  for (final actual in names) {
-    if (parent.entryIdentity(actual) != entry) continue;
-    if (spelling != null) _unmanagedShape('${parent.path}/$requested');
-    spelling = actual;
+final class _ShapeSpellingIndex {
+  final Set<String> _names;
+  Map<_SnapshotEntryIdentity, String?>? _aliases;
+
+  _ShapeSpellingIndex(_SnapshotNode parent) : _names = parent._names().toSet();
+
+  String resolve(
+    _SnapshotNode parent,
+    String requested,
+    _SnapshotEntryIdentity entry,
+  ) {
+    if (_names.contains(requested)) return requested;
+    final aliases = _aliases ??= _indexAliases(parent);
+    final spelling = aliases[entry];
+    if (spelling == null || parent.entryIdentity(spelling) != entry) {
+      _unmanagedShape('${parent.path}/$requested');
+    }
+    return spelling;
   }
-  if (spelling == null) _unmanagedShape('${parent.path}/$requested');
-  return spelling;
+
+  Map<_SnapshotEntryIdentity, String?> _indexAliases(_SnapshotNode parent) {
+    final aliases = <_SnapshotEntryIdentity, String?>{};
+    for (final name in _names) {
+      final entry = parent.entryIdentity(name);
+      if (entry == null) continue;
+      aliases[entry] = aliases.containsKey(entry) ? null : name;
+    }
+    return aliases;
+  }
 }
 
 bool _insideShape(String root, String path) =>
