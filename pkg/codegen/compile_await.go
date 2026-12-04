@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"maps"
+	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
 )
@@ -190,8 +191,9 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 		task.valueType = value
 		task.goType = c.localGoTypeForValType(value)
 	}
-	if task.goType == initialType {
-		if aggregate, ok := c.awaitAggregate(0, task); ok {
+	if task.isQuery && task.goType == initialType {
+		var scratch strings.Builder
+		if aggregate, ok := c.awaitAggregate(0, task, &scratch); ok {
 			task.aggregate = &aggregate
 		}
 	}
