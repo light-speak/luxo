@@ -30,9 +30,14 @@ type AggregateSpec struct {
 
 // BuildSelectSQL builds a SELECT query string with args.
 func BuildSelectSQL(table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
+	return BuildSelectSQLStartingAt(1, table, fields, conds, orderBy, limit, offset)
+}
+
+// BuildSelectSQLStartingAt builds a SELECT fragment using the given first bound
+// parameter index so it can follow parameters in an enclosing statement.
+func BuildSelectSQLStartingAt(argIdx int, table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
 	var b strings.Builder
 	var args []any
-	argIdx := 1
 
 	b.Grow(selectPrefixSize(table, fields))
 	b.WriteString("SELECT ")

@@ -103,8 +103,8 @@ func TestQueryTerminalsCanShareReceiver(t *testing.T) {
 			return &methodTestRows{left: 1}, nil
 		},
 		exec: func(sql string, args []any) (pgconn.CommandTag, error) {
-			const want = "UPDATE items SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL"
-			if sql != want || len(args) != 2 || args[1] != int64(1) {
+			const want = `UPDATE items SET deleted_at = $1 WHERE "id" IN (SELECT "id" FROM items WHERE id = $2 AND deleted_at IS NULL LIMIT $3 FOR UPDATE) AND deleted_at IS NULL`
+			if sql != want || len(args) != 3 || args[1] != int64(1) || args[2] != 5 {
 				t.Errorf("SoftDelete SQL = %q, %v", sql, args)
 			}
 			return pgconn.NewCommandTag("UPDATE 1"), nil
@@ -117,8 +117,8 @@ func TestQueryTerminalsCanShareReceiver(t *testing.T) {
 		func() error { _, err := query.First(t.Context()); return err },
 		func() error { _, err := query.FirstRequired(t.Context()); return err },
 		func() error { _, err := query.All(t.Context()); return err },
-		func() error { _, err := query.SoftDelete(t.Context()); return err },
-		func() error { _, err := query.SoftDelete(t.Context()); return err },
+		func() error { _, err := query.SoftDeleteWindow(t.Context(), "id"); return err },
+		func() error { _, err := query.SoftDeleteWindow(t.Context(), "id"); return err },
 	} {
 		group.Go(func() {
 			<-start

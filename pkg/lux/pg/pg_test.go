@@ -694,6 +694,150 @@ func TestQueryUpdate(t *testing.T) {
 	}
 }
 
+func TestQueryWindowMutations(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, db, `CREATE TABLE work_items ("ticket no" bigint PRIMARY KEY, state text NOT NULL, deleted_at timestamptz)`); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(t *testing.T) *Query[int64] {
+		t.Helper()
+		if _, err := Exec(t.Context(), db, `TRUNCATE work_items; INSERT INTO work_items VALUES
+			(30,'queued',NULL),(20,'queued',NULL),(10,'queued','2000-01-01T00:00:00Z'),(40,'done',NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		return NewQuery[int64](db, "work_items", nil, []lux.Condition{lux.NewStringField("state").Eq("queued")})
+	}
+	assertKeys := func(t *testing.T, sql string, want []int64) {
+		t.Helper()
+		keys, err := QueryScalar[[]int64](t.Context(), db, sql)
+		if err != nil || !slices.Equal(keys, want) {
+			t.Fatalf("keys %v, error %v; want %v", keys, err, want)
+		}
+	}
+	t.Run("hard delete", func(t *testing.T) {
+		query := seed(t).OrderBy(`"ticket no" ASC`).Offset(1).Limit(1)
+		deleted, err := query.DeleteWindow(t.Context(), "ticket no")
+		if err != nil || deleted != 1 {
+			t.Fatal(deleted, err)
+		}
+		assertKeys(t, `SELECT ARRAY(SELECT "ticket no" FROM work_items ORDER BY "ticket no")`, []int64{10, 30, 40})
+	})
+	t.Run("soft delete windows only live rows", func(t *testing.T) {
+		query := seed(t).OrderBy(`"ticket no" ASC`).Limit(1)
+		deleted, err := query.SoftDeleteWindow(t.Context(), "ticket no")
+		if err != nil || deleted != 1 {
+			t.Fatal(deleted, err)
+		}
+		assertKeys(t, `SELECT ARRAY(SELECT "ticket no" FROM work_items WHERE deleted_at IS NOT NULL ORDER BY "ticket no")`, []int64{10, 20})
+	})
+	t.Run("offset without limit", func(t *testing.T) {
+		query := seed(t).OrderBy(`"ticket no" DESC`).Offset(1)
+		updated, err := query.UpdateWindow(t.Context(), "ticket no", lux.SetField{Col: "state", Val: "running"})
+		if err != nil || updated != 2 {
+			t.Fatal(updated, err)
+		}
+		assertKeys(t, `SELECT ARRAY(SELECT "ticket no" FROM work_items WHERE state='running' ORDER BY "ticket no")`, []int64{10, 20})
+	})
+}
+
+func TestQueryWindowMutationRechecksLockedRows(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := Exec(ctx, db, `CREATE TABLE work_queue (job_key bigint PRIMARY KEY, state text NOT NULL);
+		INSERT INTO work_queue VALUES (1,'queued'),(2,'queued'),(3,'queued')`); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(tx *DB) error {
+		query := NewQuery[int64](tx, "work_queue", nil, []lux.Condition{lux.NewStringField("state").Eq("queued")})
+		changed, err := query.OrderBy("job_key ASC").Limit(1).
+			UpdateWindow(ctx, "job_key", lux.SetField{Col: "state", Val: "running"})
+		if err != nil || changed != 1 {
+			return fmt.Errorf("claim changed %d rows: %v", changed, err)
+		}
+		return nil
+	}
+	waiter := make(chan int32, 1)
+	finished := make(chan error, 1)
+	err := db.Tx(ctx, func(first *DB) error {
+		if err := claim(first); err != nil {
+			return err
+		}
+		go func() {
+			finished <- db.Tx(ctx, func(second *DB) error {
+				pid, err := QueryScalar[int32](ctx, second, "SELECT pg_backend_pid()")
+				if err != nil {
+					return err
+				}
+				waiter <- pid
+				return claim(second)
+			})
+		}()
+		var pid int32
+		select {
+		case pid = <-waiter:
+		case err := <-finished:
+			return fmt.Errorf("second claim exited before publishing its backend: %v", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				blocked, err := QueryScalar[bool](ctx, db, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')", pid)
+				if err != nil || blocked {
+					return err
+				}
+			case err := <-finished:
+				return fmt.Errorf("second claim completed before the first committed: %v", err)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	keys, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT job_key FROM work_queue WHERE state='running' ORDER BY job_key)")
+	if err != nil || !slices.Equal(keys, []int64{1, 2}) {
+		t.Fatal("concurrent claims", keys, err)
+	}
+}
+
+func TestQueryWindowMutationsRejectInvalidBounds(t *testing.T) {
+	ctx := t.Context()
+	set := lux.SetField{Col: "state", Val: "running"}
+	for _, sample := range []struct {
+		name string
+		exec func(*Query[int64]) (int64, error)
+	}{
+		{"raw update without key", func(q *Query[int64]) (int64, error) { return q.Limit(1).Update(ctx, set) }},
+		{"raw delete without key", func(q *Query[int64]) (int64, error) { return q.Offset(1).Delete(ctx) }},
+		{"raw soft delete without key", func(q *Query[int64]) (int64, error) { return q.Limit(1).SoftDelete(ctx) }},
+		{"zero limit", func(q *Query[int64]) (int64, error) { return q.Limit(0).UpdateWindow(ctx, "id", set) }},
+		{"negative limit", func(q *Query[int64]) (int64, error) { return q.Limit(-1).DeleteWindow(ctx, "id") }},
+		{"negative offset", func(q *Query[int64]) (int64, error) { return q.Offset(-1).SoftDeleteWindow(ctx, "id") }},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			query := NewQuery[int64](nil, "work_items", nil, nil)
+			if count, err := sample.exec(query); count != 0 || err == nil {
+				t.Fatal(count, err)
+			}
+		})
+	}
+}
+
 func TestCreateBaseAndUpdateBase(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()

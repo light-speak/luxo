@@ -1132,6 +1132,65 @@ func TestBulkUpdateAndNamedAggregate(t *testing.T){
 `, StableIDs{ModelFields: map[string]map[string]int{"BatchRow": {"id": 1, "value": 2}}})
 }
 
+func TestGeneratedUpdateKeepsQueryWindow(t *testing.T) {
+	runGeneratedFixture(t, `
+model WindowJob @noTime { jobKey: Int @id state: String }
+fn updateWindow(): Int {
+ return WindowJob.where(state: "queued").orderBy(jobKey.asc).offset(1).limit(1).update(state: "running")
+}
+fn previewAndUpdateWindow(): Int {
+ val jobs = WindowJob.where(state: "queued").orderBy(jobKey.asc).offset(1).limit(1)
+ val visible = jobs.all()
+ if visible.size() != 1 { return -1 }
+ return jobs.update(state: "running")
+}
+`, `package generated
+
+import (
+ "context"
+ "fmt"
+ "os"
+ "slices"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestUpdateKeepsWindow(t *testing.T) {
+ connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+ if connection == "" { t.Skip("requires an isolated LUXO_TEST_DATABASE_URL") }
+ db, err := pg.NewDB(t.Context(), connection)
+ if err != nil { t.Fatal(err) }
+ t.Cleanup(db.Close)
+ if _, err := pg.Exec(t.Context(), db, "CREATE TABLE window_jobs (job_key bigint PRIMARY KEY, state text NOT NULL)"); err != nil { t.Fatal(err) }
+ app := NewFromDB(db)
+ for _, sample := range []struct {
+  name string
+  update func(context.Context) (int64, error)
+ }{
+  {"inline", app.updateWindow},
+  {"reused DSL builder", app.previewAndUpdateWindow},
+  {"reused Go builder", func(ctx context.Context) (int64, error) {
+   jobs := app.WindowJob.Where(WindowJobWhere.State.Eq("queued")).OrderBy("job_key ASC").Offset(1).Limit(1)
+   visible, err := jobs.All(ctx)
+   if err != nil || len(visible) != 1 || visible[0].JobKey != 20 { return 0, fmt.Errorf("unexpected preview: %v, %v", visible, err) }
+   return jobs.Update().SetState("running").Exec(ctx)
+  }},
+ } {
+  t.Run(sample.name, func(t *testing.T) {
+   ctx := t.Context()
+   if _, err := pg.Exec(ctx, db, "TRUNCATE window_jobs; INSERT INTO window_jobs VALUES (40,'done'),(30,'queued'),(10,'queued'),(20,'queued')"); err != nil { t.Fatal(err) }
+   changed, err := sample.update(ctx)
+   keys, readErr := pg.QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT job_key FROM window_jobs WHERE state = 'running' ORDER BY job_key)")
+   if err != nil || readErr != nil || changed != 1 || !slices.Equal(keys, []int64{20}) {
+    t.Fatalf("updated %d rows, keys %v, errors %v / %v; want only row 20", changed, keys, err, readErr)
+   }
+  })
+ }
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"WindowJob": {"jobKey": 1, "state": 2}}})
+}
+
 func TestGeneratedQueryReceiverSnapshot(t *testing.T) {
 	runGeneratedFixture(t, `
 model Record @noTime { id: Int @id value: Int }

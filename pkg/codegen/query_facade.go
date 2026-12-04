@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -26,13 +27,17 @@ func (g *GeneratorContext) generateQueryFacade(b *strings.Builder, name string, 
 	}
 	generateDecimalQueryMethods(b, name, fields)
 	if writable {
+		keyLiteral := `"id"`
+		if primaryKey := primaryKeyFieldName(&ast.ModelDecl{Fields: fields}); primaryKey != "id" {
+			keyLiteral = strconv.Quote(str.ToSnakeCase(primaryKey))
+		}
 		for _, method := range []string{"Delete", "SoftDelete"} {
 			writeQueryFacadeParts(b,
 				"func (q *", name, "Query) ", method, "(ctx context.Context) (int64,error) {\n",
-				"\treturn (*pg.Query[", name, "])(q).", method, "(ctx)\n}\n",
+				"\treturn (*pg.Query[", name, "])(q).", method, "Window(ctx,", keyLiteral, ")\n}\n",
 			)
 		}
-		g.generatePreparedQueryUpdate(b, name, fields, directives...)
+		g.generatePreparedQueryUpdate(b, name, keyLiteral, fields, directives...)
 	}
 }
 
