@@ -198,6 +198,8 @@ const (
     environment:
       APP_PORT: "4000"
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"
+      LRPC_MAX_OPEN: "${LRPC_MAX_OPEN:-}"
+      LRPC_UNARY_RESERVE: "${LRPC_UNARY_RESERVE:-}"
 `
 	composeDependsOn          = "    depends_on:\n"
 	composePostgresDependency = "      postgres: { condition: service_healthy }\n"
