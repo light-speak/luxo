@@ -2447,21 +2447,24 @@ func (c *compiler) compileBinary(e *ast.BinaryExpr) string {
 		return c.compileTypeTest(e)
 	}
 	left := c.compileBooleanValue(e.Left)
-	if e.Op == "in" {
-		return c.compileValueMembership(e.Left, left, e.Right)
-	}
-	if e.Op == "<-" {
+	switch e.Op {
+	case "in":
+		return c.compileValueMembership(e.Left, left, e.Right, c.awaitPhasePrefix.completionSite(e) != nil)
+	case "<-":
 		return left + " <- " + c.compileChannelSendValue(e.Left, e.Right)
-	}
-	if e.Op == "&&" || e.Op == "||" {
+	case "&&", "||":
 		return c.compileLogicalBinary(e, left)
 	}
-	if left != "nil" && expressionMayHaveEffects(e.Right) {
+	wait := c.awaitPhasePrefix.completionSite(e) != nil
+	if left != "nil" && (wait || expressionMayHaveEffects(e.Right)) {
 		leftType := c.goTypeForExpr(e.Left)
 		if c.models[e.Left.GetTypeTag()] != nil && !e.Left.IsListType() {
 			leftType = "*" + e.Left.GetTypeTag()
 		}
 		left = c.captureExpressionValue(e.Left, left, leftType)
+	}
+	if wait {
+		c.emitAwaitCompletionWait()
 	}
 	left = groupBinaryOperand(e.Left, left)
 	right := groupBinaryOperand(e.Right, c.compileBooleanValue(e.Right))
@@ -3655,7 +3658,7 @@ func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
 	hasIsType := hasWhenTypeBranch(e)
 	hasMembership := hasWhenMembershipPattern(e)
 	nullSubject := isStaticWhenNullSubject(e.Subject)
-	if nullSubject || !hasIsType && (whenConditionsNeedStatements(e) || whenNeedsValueEquality(e)) {
+	if c.awaitPhasePrefix.completionSite(e) != nil || nullSubject || !hasIsType && (whenConditionsNeedStatements(e) || whenNeedsValueEquality(e)) {
 		if e.Subject != nil && !nullSubject {
 			if hasMembership {
 				subject = sub.captureExpressionValue(e.Subject, subject, sub.goTypeForExpr(e.Subject))
@@ -4034,7 +4037,11 @@ func (c *compiler) emitAwaitGroupSynchronization(phases []awaitTaskPhase, condit
 	}
 	for _, phase := range phases {
 		if phase.signal != "" {
-			c.write("%s %s api.NewTaskPhase()", phase.signal, assignment)
+			c.b.WriteString(c.indent)
+			c.b.WriteString(phase.signal)
+			c.b.WriteByte(' ')
+			c.b.WriteString(assignment)
+			c.b.WriteString(" api.NewTaskPhase()\n")
 		}
 	}
 	if condition != "" {
@@ -4430,11 +4437,22 @@ func (c *compiler) emitAwaitTaskBody(task awaitTask, phase awaitTaskPhase) {
 	body, expression, cut := task.body, "", phase.cut
 	queryMaterialized := false
 	assigned := body != ""
+	var completion *awaitCompletionPrelude
+	if cut.prefix != nil {
+		completion = cut.prefix.completion
+	}
+	if completion != nil {
+		waitFrom := completion.waitFrom
+		completion.waits = phase.waitFor[waitFrom:]
+		completion.conditional = phase.conditional
+		completion.emitted = false
+		phase.waitFor = phase.waitFor[:waitFrom]
+	}
 	if cut.prefix != nil && cut.prefix.binding != nil {
 		body, cut = c.compileAwaitDeferredBinding(cut.prefix)
 	} else if body == "" {
 		sub := c.errorCompiler()
-		if cut.kind != awaitWholeTask {
+		if cut.prefix != nil {
 			sub.awaitPhasePrefix = cut.prefix
 		}
 		sub.indent = c.indent + "\t"
@@ -4448,6 +4466,9 @@ func (c *compiler) emitAwaitTaskBody(task awaitTask, phase awaitTaskPhase) {
 		if sub.awaitPhasePrefix != nil {
 			cut = sub.awaitPhasePrefix.cut
 		}
+	}
+	if completion != nil {
+		requireAwaitPhaseBoundary(completion.emitted)
 	}
 	c.emitAwaitPhaseStart(phase)
 	// The body may need ctx directly or through a cancellable send inserted below.

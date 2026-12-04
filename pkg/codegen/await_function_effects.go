@@ -19,6 +19,7 @@ type awaitFunctionEffect struct {
 	synchronizes   bool
 	diagnostic     bool
 	sendsOnChannel bool
+	advancesPeer   bool
 	complete       bool
 }
 
@@ -111,6 +112,7 @@ func (s *awaitFunctionEffects) collect(entry *awaitFunctionEffect, pending *[]*a
 	entry.synchronizes = objects.synchronizes
 	entry.diagnostic = objects.diagnostic
 	entry.sendsOnChannel = objects.sendsOnChannel
+	entry.advancesPeer = objects.advancesPeer
 	for name, access := range entry.regions {
 		if entry.rebound[access.root] {
 			access.root = ""
@@ -149,6 +151,10 @@ func (e *awaitFunctionEffect) merge(callee *awaitFunctionEffect, roots map[strin
 	}
 	if callee.sendsOnChannel && !e.sendsOnChannel {
 		e.sendsOnChannel = true
+		changed = true
+	}
+	if callee.advancesPeer && !e.advancesPeer {
+		e.advancesPeer = true
 		changed = true
 	}
 	return changed
@@ -248,6 +254,7 @@ func (e *awaitFunctionEffect) apply(objects *awaitObjectCaptures, roots map[stri
 	objects.synchronizes = objects.synchronizes || e.synchronizes
 	objects.diagnostic = objects.diagnostic || e.diagnostic
 	objects.sendsOnChannel = objects.sendsOnChannel || e.sendsOnChannel
+	objects.advancesPeer = objects.advancesPeer || e.advancesPeer
 	for name, access := range e.regions {
 		access.root = roots[access.root]
 		objects.recordAccess(name, access)

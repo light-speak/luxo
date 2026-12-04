@@ -25,7 +25,7 @@ func TestAwaitTerminalNativeKeepsItsOwnSuspension(t *testing.T) {
 	}
 }
 
-func TestAwaitWholeWriterOrdersPassiveReaderWithoutBlockingPeers(t *testing.T) {
+func TestAwaitWholeWriterOrdersReaderWithoutBlockingPeers(t *testing.T) {
 	shared := awaitRegion{name: "Row", object: true}
 	writer := awaitAccess{region: shared, write: true}
 	read := awaitAccess{region: shared}
@@ -36,11 +36,16 @@ func TestAwaitWholeWriterOrdersPassiveReaderWithoutBlockingPeers(t *testing.T) {
 	}{
 		{"independent source of progress", []awaitTaskEffects{{synchronizes: true}}, true},
 		{"source of progress needs the reader's phase", []awaitTaskEffects{{accesses: []awaitAccess{writer}, synchronizes: true}}, false},
+		{"detached work needs the reader's phase", []awaitTaskEffects{{accesses: []awaitAccess{writer}, advancesPeer: true}}, false},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			tasks := []awaitTask{
 				{source: &ast.CallExpr{}},
-				{source: &ast.Ident{Name: "item"}},
+				{source: &ast.BinaryExpr{
+					Left:  &ast.Ident{Name: "item"},
+					Op:    "+",
+					Right: &ast.Literal{Kind: token.Int, Value: "1"},
+				}},
 				{source: &ast.CallExpr{}},
 			}
 			effects := append([]awaitTaskEffects{{accesses: []awaitAccess{writer}, synchronizes: true}, {accesses: []awaitAccess{read}}}, sample.effects...)
@@ -60,52 +65,36 @@ func TestAwaitWholeWriterOrdersPassiveReaderWithoutBlockingPeers(t *testing.T) {
 }
 
 func TestAwaitProgressPrerequisitesIncludeDiagnosticContinuations(t *testing.T) {
-	reader := awaitTask{source: &ast.Ident{Name: "item"}}
-	logger := awaitTask{source: &ast.MemberExpr{Field: "i"}}
-	tasks := []awaitTask{reader, reader, logger, reader}
 	phases := []awaitTaskPhase{
 		{signal: "first"},
 		{signal: "second", waitFor: []string{"first"}},
 		{resumeAfter: []string{"second"}},
 		{},
 	}
-	progress := (&compiler{}).awaitProgressPrerequisites(tasks, phases, make([]awaitTaskEffects, len(tasks)), nil)
+	effects := []awaitTaskEffects{{}, {}, {diagnostic: true}, {}}
+	progress := awaitProgressPrerequisites(phases, effects, nil)
 	if !progress[0] || !progress[1] || !progress[2] || progress[3] {
 		t.Fatalf("progress prerequisites = %v; only dependencies of the logger should stay runnable", progress)
 	}
 }
 
-func TestAwaitPassiveObserverRejectsEffectfulCalls(t *testing.T) {
-	if !(&compiler{}).awaitPassiveObserver(&ast.Literal{Kind: token.Int, Value: "1"}) {
-		t.Fatal("a literal cannot be required for another task to make progress")
+func TestAwaitCompletionPreludeKeepsReboundArgumentsBehindTheirWait(t *testing.T) {
+	argument := awaitRegion{name: "denominator"}
+	shared := awaitRegion{name: "Entry", object: true}
+	prefix := &awaitPhasePrefix{completion: &awaitCompletionPrelude{statements: 1}}
+	reader := awaitTask{body: "already prepared"}
+	effects := []awaitTaskEffects{
+		{accesses: []awaitAccess{{region: shared, write: true}}, synchronizes: true},
+		{accesses: []awaitAccess{{region: argument}, {region: shared}}, cut: &awaitPhaseCut{prefix: prefix}},
+		{accesses: []awaitAccess{{region: argument, write: true, rebound: true}}},
 	}
-	id := &ast.Ident{Name: "item"}
-	field := &ast.MemberExpr{Object: id, Field: "value", DeclaredField: true}
-	fn := &ast.FnDecl{
-		Name:       "observe",
-		ReturnType: &ast.TypeRef{Name: "Int"},
-		Params:     []*ast.ParamDecl{{Name: "item"}},
-		Body:       &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: field}}},
+	c := &compiler{}
+	if got := c.awaitCompletionPreludeAt(reader, effects, 1); got != nil {
+		t.Fatal("an argument reassigned by a peer cannot be part of the independent prefix")
 	}
-	c := &compiler{functions: map[string]*ast.FnDecl{fn.Name: fn}}
-	call := &ast.CallExpr{Func: &ast.Ident{Name: fn.Name}, Args: []*ast.NamedArg{{Value: id}}}
-	if !c.awaitPassiveObserver(call) {
-		t.Fatal("a helper that only returns a field should be passive")
-	}
-	native := &ast.CallExpr{Func: &ast.Ident{Name: "native"}}
-	call.Args[0].Value = native
-	if c.awaitPassiveObserver(call) {
-		t.Fatal("an effectful argument must stay runnable")
-	}
-	call.Args = nil
-	fn.Params[0].Default = native
-	if c.awaitPassiveObserver(call) {
-		t.Fatal("an effectful default must stay runnable")
-	}
-	fn.Params[0].Default = nil
-	fn.Body.Stmts[0] = &ast.ExprStmt{Expr: native}
-	if c.awaitPassiveObserver(call) {
-		t.Fatal("a statement that may perform I/O must stay runnable")
+	effects[2].accesses[0].region.name = "independent"
+	if got := c.awaitCompletionPreludeAt(reader, effects, 1); got != prefix {
+		t.Fatal("an unrelated reassignment blocked the independent prefix")
 	}
 }
 
@@ -119,13 +108,45 @@ fn opaqueWriter(entry: Entry, gate: Channel<Int>, early: Boolean): Int {
  return entry.value
 }
 fn signalOnly(gate: Channel<Int>): Int { gate <- 1 return 1 }
-fn observeValue(entry: Entry): Int { return entry.value }
+fn observeValue(entry: Entry): Int {
+ val observed = entry.value + 2
+ return observed
+}
+fn startSignal(entry: Entry, gate: Channel<Int>): Int {
+ val before = entry.value
+ async { gate <- before }
+ return before
+}
+fn forwardSignal(entry: Entry, gate: Channel<Int>): Int { return startSignal(entry, gate) }
+fn cancelAfterReading(entry: Entry): Int {
+ if entry.value == 1 { throw error.NotFound }
+ return entry.value
+}
+fn cancelWithGuard(entry: Entry): Int {
+ (entry.value == 1) !: throw error.NotFound
+ return entry.value
+}
 fn waitAfterLogging(entry: Entry, gate: Channel<Int>): Int { entry.i return waitForSignal(gate)? }
 fn writeThenSignal(entry: Entry, gate: Channel<Int>): Int { entry.value += 1 gate <- 1 return entry.value }
 fn useOpaqueWriter(entry: Entry): Int {
  val gate: Channel<Int> = Channel(0)
- val (changed, direct, observed, sent) = await { opaqueWriter(entry, gate, false) entry.value observeValue(entry) signalOnly(gate) }
+ val (changed, direct, observed, sent) = await { opaqueWriter(entry, gate, false) entry.value + 1 observeValue(entry) signalOnly(gate) }
  return changed * 1000 + direct * 100 + observed * 10 + sent
+}
+fn useOpaqueWriterWithDetachedPeer(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, before) = await { opaqueWriter(entry, gate, false) forwardSignal(entry, gate) }
+ return changed * 10 + before
+}
+fn useOpaqueWriterWithCancelingPeer(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, before) = await { opaqueWriter(entry, gate, false) cancelAfterReading(entry) }
+ return changed * 10 + before
+}
+fn useOpaqueWriterWithRejectingGuard(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, before) = await { opaqueWriter(entry, gate, false) cancelWithGuard(entry) }
+ return changed * 10 + before
 }
 fn useLoggingTail(entry: Entry): Int {
  val gate: Channel<Int> = Channel(1)
@@ -154,7 +175,11 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
   name string
   run func(context.Context, *Entry) (int64, error)
   want int64
- }{{"opaque writer", app.useOpaqueWriter, 2221}, {"diagnostic followed by native wait", app.useLoggingTail, 12}} {
+ }{
+  {"opaque writer", app.useOpaqueWriter, 2341},
+  {"opaque writer with detached peer", app.useOpaqueWriterWithDetachedPeer, 21},
+  {"diagnostic followed by native wait", app.useLoggingTail, 12},
+ } {
   t.Run(sample.name, func(t *testing.T) {
    for range 8 {
     ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -167,6 +192,542 @@ func TestGeneratedPhaseOrdering(t *testing.T) {
    }
   })
  }
+ for _, sample := range []struct {
+  name string
+  run func(context.Context, *Entry) (int64, error)
+ }{
+  {"opaque writer with canceling peer", app.useOpaqueWriterWithCancelingPeer},
+  {"opaque writer with rejecting guard", app.useOpaqueWriterWithRejectingGuard},
+ } {
+  t.Run(sample.name, func(t *testing.T) {
+   ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+   defer cancel()
+   entry := &Entry{Id: 1, Value: 1}
+   got, err := sample.run(ctx, entry)
+   if err == nil || err.Error() != "NotFound" || entry.Value != 1 {
+    t.Fatalf("result = %d, %v, final field = %d; want NotFound and unchanged field", got, err, entry.Value)
+   }
+  })
+ }
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "value": 2}}})
+}
+
+func TestGeneratedAwaitCheckedPrefixFailureCancelsPeer(t *testing.T) {
+	runGeneratedFixture(t, `model Entry @noTime { id: Int @id value: Int }
+fn waitForSignal(gate: Channel<Int>): Result<Int> @native
+fn opaqueWriter(entry: Entry, gate: Channel<Int>, early: Boolean): Int {
+ if early { return entry.value }
+ val _ = waitForSignal(gate)?
+ entry.value += 1
+ return entry.value
+}
+fn signalOnly(gate: Channel<Int>): Int { gate <- 1 return 1 }
+fn checkedPart(denominator: Int): Int { return 1 / denominator }
+fn checkedRead(entry: Entry, denominator: Int = 0): Int {
+ val part = checkedPart(denominator)
+ return entry.value + part
+}
+fn useCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedRead(entry, denominator) }
+ return changed * 10 + read
+}
+fn useComputedArgumentPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedRead(entry, denominator + 0) }
+ return changed + read
+}
+fn useNestedOperandPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) + entry.value + 1 }
+ return changed + read
+}
+fn checkedSignedDefault(entry: Entry, denominator: Int = -0): Int {
+ val part = checkedPart(denominator)
+ return entry.value + part
+}
+fn useCheckedSignedDefault(entry: Entry, ignored: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedSignedDefault(entry: entry) }
+ return changed + read
+}
+fn useCheckedWhenLogicalCondition(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  when {
+   checkedPart(denominator) > 0 && entry.value > 0 -> entry.value
+   else -> 0
+  }
+ }
+ return changed + read
+}
+fn useCheckedLogicalRight(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  denominator == 0 && (checkedPart(denominator) + entry.value > 0)
+ }
+ if read { return changed }
+ return 0
+}
+fn useCheckedStringPrefix(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  "x".repeat(denominator - 1) == "x" && entry.value > 0
+ }
+ if read { return changed }
+ return 0
+}
+fn isZeroSeconds(value: Int): Boolean { return value.seconds == 0s }
+fn useCheckedDurationPrefix(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  isZeroSeconds(-denominator + 9223372036854775807) && entry.value > 0
+ }
+ if read { return changed }
+ return 0
+}
+fn useBothCheckedOperands(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  !(checkedPart(1) > 0 || entry.value > 0) != (checkedPart(denominator) + entry.value > 2)
+ }
+ if read { return changed }
+ return 0
+}
+fn useBothOperandsWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  !(checkedPart(1) > 0 || entry.value > 0) != (checkedPart(denominator) + entry.value > 2)
+  signalOnly(gate)
+ }
+ if read { return changed * 100 + 30 + sent }
+ return 0
+}
+fn usePrivateFinalOperand(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  !(checkedPart(denominator) > 0 || entry.value > 1) == false
+ }
+ if read { return changed }
+ return 0
+}
+fn useNestedSubjectPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  when checkedPart(denominator) + entry.value {
+   3 -> 3
+   else -> 0
+  }
+ }
+ return changed * 10 + read
+}
+fn useNestedSubjectWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when checkedPart(denominator) + entry.value {
+   3 -> 3
+   else -> 0
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useUnprovenSubjectWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when entry.value {
+   2 -> 3
+   else -> 0
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useSharedArgumentWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedRead(entry, entry.value - 1) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn variadicRead(entry: Entry, ...values: Int): Int {
+ val part = checkedPart(entry.value - 1)
+ return entry.value + part
+}
+fn useVariadicReadWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) variadicRead(entry, denominator) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn useStatementBodyWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when true {
+   true -> entry.value + 1
+   else -> 0
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useNullableWhenWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val missing: Int? = null
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when missing {
+   null -> entry.value + 1
+   else -> 0
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn privateStatementPrefix(denominator: Int): Int {
+ var value = checkedPart(denominator)
+ value += 1
+ return value
+}
+fn useUnprovenCallWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) privateStatementPrefix(entry.value - 1) + 1 signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn useCheckedDeclaration(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ await {
+  val changed = opaqueWriter(entry, gate, false)
+  val denominator: Int = checkedRead(entry, denominator)
+ }
+ return entry.value
+}
+fn useCheckedDefault(entry: Entry, ignored: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedRead(entry: entry) }
+ return changed * 10 + read
+}
+fn useDirectCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) + entry.value }
+ return changed * 10 + read
+}
+fn useLogicalAndCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) > 0 && entry.value > 0 }
+ if read { return changed }
+ return 0
+}
+fn useLogicalOrCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) < 0 || entry.value > 0 }
+ if read { return changed }
+ return 0
+}
+fn useCheckedReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedRead(entry, denominator) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn useDirectReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) + entry.value signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}
+fn useLogicalReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) > 0 && entry.value > 1 signalOnly(gate) }
+ if read { return changed * 100 + 30 + sent }
+ return 0
+}
+fn useShortCircuitReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) > 0 || checkedPart(entry.value - 2) > 0 signalOnly(gate) }
+ if read { return changed * 100 + 30 + sent }
+ return 0
+}
+fn useNestedShortCircuitReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  !(checkedPart(denominator) > 0 || entry.value == 1) == (entry.value != 2)
+  signalOnly(gate)
+ }
+ if read { return changed * 100 + 30 + sent }
+ return 0
+}
+fn useMembershipCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) in 0..entry.value }
+ if read { return changed }
+ return 0
+}
+fn useMembershipReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) checkedPart(denominator) in entry.value - 2..entry.value - 1 signalOnly(gate) }
+ if read { return changed * 100 + 30 + sent }
+ return 0
+}
+fn useWhenCheckedPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  when {
+   checkedPart(1) < 0 -> entry.value
+   checkedPart(denominator) > 0 -> entry.value
+   else -> 0
+  }
+ }
+ return changed * 100 + read
+}
+fn useWhenSubjectPeer(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read) = await {
+  opaqueWriter(entry, gate, false)
+  when checkedPart(denominator) {
+   1 -> entry.value
+   else -> 0
+  }
+ }
+ return changed * 100 + read
+}
+fn useWhenReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when {
+   checkedPart(denominator) < 0 -> 0
+   entry.value == 1 -> 0
+   else -> entry.value + checkedPart(denominator)
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useWhenElseReaderWithSender(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when {
+   checkedPart(denominator) < 0 -> 0
+   else -> entry.value + checkedPart(denominator)
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn useWhenAfterSkippedRead(entry: Entry, denominator: Int): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await {
+  opaqueWriter(entry, gate, false)
+  when {
+   checkedPart(denominator) < 0 && entry.value > 0 -> 0
+   else -> entry.value + checkedPart(denominator)
+  }
+  signalOnly(gate)
+ }
+ return changed * 100 + read * 10 + sent
+}
+fn readWithSharedDenominator(entry: Entry): Int {
+ val part = 10 / entry.value
+ return entry.value + part
+}
+fn useSharedDenominator(entry: Entry): Int {
+ val gate: Channel<Int> = Channel(0)
+ val (changed, read, sent) = await { opaqueWriter(entry, gate, false) readWithSharedDenominator(entry) signalOnly(gate) }
+ return changed * 100 + read * 10 + sent
+}`, `package generated
+
+import (
+ "context"
+ "errors"
+ "testing"
+ "time"
+
+ apperrors "github.com/light-speak/luxo/pkg/lux/errors"
+)
+
+type phaseOrderingResolver struct{}
+func (phaseOrderingResolver) WaitForSignal(ctx context.Context, gate chan int64) (int64, error) {
+ select {
+ case value := <-gate: return value, nil
+ case <-ctx.Done(): return 0, ctx.Err()
+ }
+}
+
+func TestCheckedAwaitPrefix(t *testing.T) {
+ app := &App{Resolver: phaseOrderingResolver{}}
+ for _, sample := range []struct {
+  name string
+  run func(context.Context, *Entry, int64) (int64, error)
+ }{
+  {"value failure cancels the blocked writer", app.useCheckedPeer},
+  {"the skipped left read does not delay the checked right operand", app.useBothCheckedOperands},
+  {"an outer private operand keeps its nested check", app.usePrivateFinalOperand},
+  {"a nested checked when subject can reject before reading", app.useNestedSubjectPeer},
+  {"value failure for computed helper argument", app.useComputedArgumentPeer},
+  {"value failure in nested left operand", app.useNestedOperandPeer},
+  {"signed constant default preserves the checked failure", app.useCheckedSignedDefault},
+  {"composed when condition preserves the checked failure", app.useCheckedWhenLogicalCondition},
+  {"checked right operand still runs before the shared read", app.useCheckedLogicalRight},
+  {"string bound failure runs before the shared read", app.useCheckedStringPrefix},
+  {"duration overflow runs before the shared read", app.useCheckedDurationPrefix},
+  {"typed declaration still reads the original binding", app.useCheckedDeclaration},
+  {"named call uses its literal default before waiting", app.useCheckedDefault},
+  {"direct checked operand can reject before reading", app.useDirectCheckedPeer},
+  {"left operand of logical and can reject before reading", app.useLogicalAndCheckedPeer},
+  {"left operand of logical or can reject before reading", app.useLogicalOrCheckedPeer},
+  {"membership element can reject before reading the range", app.useMembershipCheckedPeer},
+  {"later private when predicate can reject before reading", app.useWhenCheckedPeer},
+  {"when subject can reject before reading", app.useWhenSubjectPeer},
+ } {
+  t.Run(sample.name, func(t *testing.T) {
+   ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+   defer cancel()
+   entry := &Entry{Id: 1, Value: 1}
+   _, err := sample.run(ctx, entry, 0)
+   appErr, ok := errors.AsType[*apperrors.AppError](err)
+   if !ok || appErr.Code != 400 || entry.Value != 1 {
+    t.Fatalf("checked prefix returned %v (deadline=%v), field=%d; want arithmetic BadRequest before shared read", err, errors.Is(err, context.DeadlineExceeded), entry.Value)
+   }
+  })
+ }
+ for _, sample := range []struct {
+  name string
+  run func(context.Context, *Entry, int64) (int64, error)
+ }{
+  {"successful helper prefix reads the written value", app.useCheckedReaderWithSender},
+  {"computed arguments that read shared fields wait for the writer", app.useSharedArgumentWithSender},
+  {"variadic helpers keep the ordinary call boundary", app.useVariadicReadWithSender},
+  {"a when without a checked prefix waits for the writer", app.useStatementBodyWithSender},
+  {"a nullable when subject preserves ordinary ordering", app.useNullableWhenWithSender},
+  {"an unproven function argument cannot read before the write", app.useUnprovenCallWithSender},
+  {"both guarded operands preserve result order", app.useBothOperandsWithSender},
+  {"a checked when subject observes the completed write", app.useNestedSubjectWithSender},
+  {"an unproven when subject waits before any shared read", app.useUnprovenSubjectWithSender},
+  {"successful direct operand reads the written value", app.useDirectReaderWithSender},
+  {"evaluated logical operand reads the written value", app.useLogicalReaderWithSender},
+  {"skipped logical operand does not read or reject", app.useShortCircuitReaderWithSender},
+  {"operator after a skipped operand still reads the written value", app.useNestedShortCircuitReaderWithSender},
+  {"membership range includes the written value", app.useMembershipReaderWithSender},
+  {"when predicate reads the written value", app.useWhenReaderWithSender},
+  {"when else reads the written value", app.useWhenElseReaderWithSender},
+  {"when else waits after a condition skipped its shared read", app.useWhenAfterSkippedRead},
+ } {
+  t.Run(sample.name, func(t *testing.T) {
+   for range 8 {
+    ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+    entry := &Entry{Id: 1, Value: 1}
+    got, err := sample.run(ctx, entry, 1)
+    cancel()
+    if err != nil || got != 231 || entry.Value != 2 {
+     t.Fatalf("checked reader result = %d, %v, field=%d; want 231 and updated field", got, err, entry.Value)
+    }
+   }
+  })
+ }
+ t.Run("shared divisor is checked after the write", func(t *testing.T) {
+  for range 8 {
+   ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+   entry := &Entry{Id: 1, Value: 0}
+   got, err := app.useSharedDenominator(ctx, entry)
+   cancel()
+   if err != nil || got != 211 || entry.Value != 1 {
+    t.Fatalf("shared divisor result = %d, %v, field=%d; want 211 and updated field", got, err, entry.Value)
+   }
+  }
+ })
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "value": 2}}})
+}
+
+func TestAwaitCompletionDeclinesUnprovenInputs(t *testing.T) {
+	c := newCompiler(nil)
+	integer := &ast.TypeRef{Name: "Int"}
+	value := &ast.Literal{Kind: token.Int, Value: "1"}
+	value.SetTypeTag("Int")
+	fn := &ast.FnDecl{Params: []*ast.ParamDecl{{Name: "value", Type: integer}}}
+	for _, sample := range []struct {
+		name string
+		args []*ast.NamedArg
+	}{
+		{"unknown named parameter", []*ast.NamedArg{{Name: "unknown", Value: value}}},
+		{"duplicate parameter", []*ast.NamedArg{{Name: "value", Value: value}, {Name: "value", Value: value}}},
+		{"missing required parameter", nil},
+		{"unknown lexical binding", []*ast.NamedArg{{Name: "value", Value: &ast.Ident{Name: "unknown"}}}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			if c.awaitCompletionArguments(&ast.CallExpr{Args: sample.args}, fn) {
+				t.Fatal("an unproven argument can move ahead of its writer")
+			}
+		})
+	}
+	if c.planAwaitWhenBranches(&ast.WhenExpr{}, nil, &awaitWhenProgress{}) {
+		t.Fatal("the planner inserted a wait into a missing else")
+	}
+	receive := &ast.UnaryExpr{Op: "<-", Value: &ast.Ident{Name: "signal"}}
+	selection := &ast.WhenExpr{Branches: []*ast.WhenBranch{{Condition: receive, Body: value}}}
+	if plan := c.planAwaitWhenCompletion(selection); plan != nil {
+		t.Fatal("a channel select received a value-branch completion plan")
+	}
+	for _, op := range []string{"is", "<-"} {
+		expr := &ast.BinaryExpr{Op: op, Left: value, Right: value}
+		if plan, waited := c.planAwaitBinaryCompletion(expr); plan != nil || waited {
+			t.Fatalf("%s received a value-operand completion plan", op)
+		}
+	}
+	pattern := &ast.BinaryExpr{Op: "in", Right: value}
+	if safe, _ := c.awaitPrivateCompletionBinary(pattern, nil, nil); safe {
+		t.Fatal("a membership pattern classified its missing left operand as a private value")
+	}
+}
+
+func TestAwaitCompletionKeepsUnprovenCallsBehindTheirWait(t *testing.T) {
+	c := newCompiler(nil)
+	integer := &ast.TypeRef{Name: "Int"}
+	one := &ast.Literal{Kind: token.Int, Value: "1"}
+	one.SetTypeTag("Int")
+	zero := &ast.Literal{Kind: token.Int, Value: "0"}
+	zero.SetTypeTag("Int")
+	check := &ast.BinaryExpr{Op: "/", Left: one, Right: zero}
+	check.SetTypeTag("Int")
+	returnOne := &ast.ReturnStmt{Value: one}
+	c.functions = map[string]*ast.FnDecl{
+		"implicit": {Name: "implicit", ReturnType: integer, Body: &ast.Block{Stmts: []ast.Stmt{
+			&ast.ExprStmt{Expr: one},
+		}}},
+		"mutable": {Name: "mutable", ReturnType: integer, Body: &ast.Block{Stmts: []ast.Stmt{
+			&ast.ValStmt{Name: "local", Value: one, Mutable: true}, returnOne,
+		}}},
+		"branch": {Name: "branch", ReturnType: integer, Body: &ast.Block{Stmts: []ast.Stmt{
+			&ast.ValStmt{Name: "checked", Value: check},
+			&ast.IfStmt{Condition: &ast.Literal{Kind: token.True, Value: "true"}, Then: &ast.Block{Stmts: []ast.Stmt{returnOne}}},
+		}}},
+	}
+	for _, name := range []string{"opaque", "implicit", "mutable"} {
+		t.Run(name, func(t *testing.T) {
+			call := &ast.CallExpr{Func: &ast.Ident{Name: name}}
+			call.SetTypeTag("Int")
+			if safe, canFail := c.awaitPrivateCompletionValue(call, nil, nil); safe || canFail {
+				t.Fatal("the call was considered safe for motion ahead of its writer")
+			}
+		})
+	}
+	if plan := c.planAwaitCompletionPrelude(&ast.CallExpr{Func: &ast.Ident{Name: "branch"}}); plan != nil {
+		t.Fatal("an unverified return path received a checked prefix")
+	}
+	shared := &ast.MemberExpr{Object: &ast.Ident{Name: "entry"}, Field: "value"}
+	shared.SetTypeTag("Int")
+	if plan, waited := c.planAwaitBinaryCompletion(&ast.BinaryExpr{Op: ">", Left: one, Right: shared}); plan != nil || waited {
+		t.Fatal("an infallible value cannot justify moving a shared read")
+	}
 }

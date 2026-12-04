@@ -37,7 +37,7 @@ type awaitBatchAlias struct {
 
 func (b *awaitBatches) add(c *compiler, declaration *ast.ValStmt) {
 	level := b.level(declaration.Value, c)
-	task := c.prepareAwaitDeclaration(declaration, b.capturePhase())
+	task := c.prepareAwaitDeclaration(declaration, b.capturePhase(), b.earlierEffects(level))
 	b.enqueue(level, task)
 	if len(declaration.Names) != 0 {
 		b.addAliases(c, declaration.Names, level, task)
@@ -49,6 +49,13 @@ func (b *awaitBatches) add(c *compiler, declaration *ast.ValStmt) {
 func (b *awaitBatches) capturePhase() *awaitTaskEffects {
 	if b.refs.trackWrites {
 		return &b.current
+	}
+	return nil
+}
+
+func (b *awaitBatches) earlierEffects(level int) []awaitTaskEffects {
+	if level < len(b.effects) {
+		return b.effects[level]
 	}
 	return nil
 }
@@ -139,6 +146,7 @@ type awaitTaskEffects struct {
 	synchronizes   bool
 	diagnostic     bool
 	sendsOnChannel bool
+	advancesPeer   bool
 }
 
 func (b *awaitBatches) captureEffects(bindings localBindings) awaitTaskEffects {
@@ -159,7 +167,7 @@ func (b *awaitBatches) captureEffects(bindings localBindings) awaitTaskEffects {
 	b.accesses = accesses
 	return awaitTaskEffects{
 		accesses: accesses[start:], synchronizes: objects.synchronizes,
-		diagnostic: objects.diagnostic, sendsOnChannel: objects.sendsOnChannel,
+		diagnostic: objects.diagnostic, sendsOnChannel: objects.sendsOnChannel, advancesPeer: objects.advancesPeer,
 	}
 }
 

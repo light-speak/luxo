@@ -75,6 +75,7 @@ func (w *asyncCaptures) statement(statement ast.Stmt) {
 	case *ast.ReturnStmt:
 		w.expression(value.Value)
 	case *ast.ThrowStmt:
+		w.noteAwaitProgress()
 		w.expression(value.Error)
 	case *ast.EmitStmt:
 		w.noteSynchronization()
@@ -139,6 +140,7 @@ func (w *asyncCaptures) scoped(expression ast.Expr) bool {
 	case *ast.AsyncExpr:
 		// Capturing the snapshot is synchronous; operations in the detached
 		// goroutine cannot prevent this task from reaching completion.
+		w.noteAwaitProgress()
 		w.snapshotDepth++
 		w.block(value.Body)
 		w.snapshotDepth--
@@ -175,8 +177,11 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 	case *ast.BinaryExpr:
 		w.binary(value)
 	case *ast.UnaryExpr:
-		if value.Op == "<-" {
+		switch value.Op {
+		case "<-":
 			w.noteSynchronization()
+		case "?", "throw":
+			w.noteAwaitProgress()
 		}
 		w.expression(value.Value)
 	case *ast.ElvisExpr:
@@ -186,6 +191,7 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 		w.expression(value.Left)
 		w.expression(value.Right)
 	case *ast.BangElvisExpr:
+		w.noteAwaitProgress()
 		w.expression(value.Left)
 		w.expression(value.Right)
 	case *ast.WhenExpr:
@@ -240,6 +246,14 @@ func (w *asyncCaptures) when(value *ast.WhenExpr) {
 func (w *asyncCaptures) noteSynchronization() {
 	if w.tracksObjectEffects() && w.snapshotDepth == 0 {
 		w.objects.synchronizes = true
+	}
+}
+
+// Explicit rejection can cancel a waiting peer. Detached work can also
+// unblock a peer after the launching task returns.
+func (w *asyncCaptures) noteAwaitProgress() {
+	if w.tracksObjectEffects() && w.snapshotDepth == 0 {
+		w.objects.advancesPeer = true
 	}
 }
 

@@ -20,6 +20,7 @@ type awaitObjectCaptures struct {
 	synchronizes   bool
 	diagnostic     bool
 	sendsOnChannel bool
+	advancesPeer   bool
 }
 
 type awaitQueryCapture struct {
@@ -66,6 +67,7 @@ func (a *awaitObjectCaptures) begin(c *compiler) {
 	a.synchronizes = false
 	a.diagnostic = false
 	a.sendsOnChannel = false
+	a.advancesPeer = false
 	clear(a.access)
 	clear(a.rebound)
 	clear(a.graphs)

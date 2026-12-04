@@ -36,7 +36,7 @@ func (c *compiler) compileAwaitBindings(expr *ast.AwaitExpr, names []string, exp
 		}
 		name := names[len(tasks)]
 		level := batches.level(value.Expr, c)
-		task, shadowed := c.prepareAwaitResult(name, value.Expr, declared, batches.capturePhase())
+		task, shadowed := c.prepareAwaitResult(name, value.Expr, declared, batches.capturePhase(), batches.earlierEffects(level))
 		if shadowed {
 			aliases = append(aliases, awaitBindingAlias{name: name, taskIndex: len(tasks)})
 		}
@@ -104,7 +104,7 @@ func (c *compiler) compileMixedAwaitBindings(statements []ast.Stmt, names []stri
 		}
 		// Compile the result before later declarations can shadow its inputs.
 		level := batches.level(value.Expr, &sub)
-		task := sub.prepareAwaitBinding(sub.discardedBindingName(), &ast.ValStmt{Type: declared, Value: value.Expr}, batches.capturePhase())
+		task := sub.prepareAwaitBinding(sub.discardedBindingName(), &ast.ValStmt{Type: declared, Value: value.Expr}, batches.capturePhase(), batches.earlierEffects(level))
 		batches.enqueue(level, task)
 		results = append(results, task)
 	}
@@ -128,7 +128,7 @@ func (c *compiler) compileMixedAwaitBindings(statements []ast.Stmt, names []stri
 
 // A shadowing destination is declared after the group joins, keeping each RHS
 // in the original Go lexical environment without changing compiler name maps.
-func (c *compiler) prepareAwaitResult(name string, value ast.Expr, declared *ast.TypeRef, capturePhase *awaitTaskEffects) (awaitTask, bool) {
+func (c *compiler) prepareAwaitResult(name string, value ast.Expr, declared *ast.TypeRef, capturePhase *awaitTaskEffects, earlier []awaitTaskEffects) (awaitTask, bool) {
 	_, shadowed := c.vars[name]
 	shadowed = shadowed || c.models[name] != nil
 	if declared == nil && !shadowed {
@@ -138,7 +138,7 @@ func (c *compiler) prepareAwaitResult(name string, value ast.Expr, declared *ast
 	if shadowed {
 		destination = c.discardedBindingName()
 	}
-	return c.prepareAwaitBinding(destination, &ast.ValStmt{Name: name, Type: declared, Value: value}, capturePhase), shadowed
+	return c.prepareAwaitBinding(destination, &ast.ValStmt{Name: name, Type: declared, Value: value}, capturePhase, earlier), shadowed
 }
 
 // Standalone await owns its lexical scope. Task initializers are compiled before
@@ -184,11 +184,11 @@ func (c *compiler) compileAwaitBodyStatement(batches *awaitBatches, statement as
 	c.compileStmt(statement)
 }
 
-func (c *compiler) prepareAwaitDeclaration(statement *ast.ValStmt, capturePhase *awaitTaskEffects) awaitTask {
-	return c.prepareAwaitBinding(c.discardedBindingName(), statement, capturePhase)
+func (c *compiler) prepareAwaitDeclaration(statement *ast.ValStmt, capturePhase *awaitTaskEffects, earlier []awaitTaskEffects) awaitTask {
+	return c.prepareAwaitBinding(c.discardedBindingName(), statement, capturePhase, earlier)
 }
 
-func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStmt, capturePhase *awaitTaskEffects) awaitTask {
+func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStmt, capturePhase *awaitTaskEffects, earlier []awaitTaskEffects) awaitTask {
 	task := c.newAwaitTask(destination, statement.Value)
 	initialType := task.goType
 	local := *statement
@@ -197,13 +197,17 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 	sub := c.errorCompiler()
 	sub.indent = c.indent + "\t\t"
 	target := c.bindings.name(task.varName)
-	if capturePhase != nil && (capturePhase.synchronizes || capturePhase.diagnostic) {
-		if prefix := c.awaitPrefixFor(task.source); prefix != nil {
-			if prefix.cut.channelRange || len(prefix.saves) > 0 || prefix.detachesUpdateSetters() {
-				capturePhase.cut = freezeAwaitBinding(sub, local, target, prefix)
-			} else {
-				sub.awaitPhasePrefix = prefix
+	if capturePhase != nil {
+		if capturePhase.synchronizes || capturePhase.diagnostic {
+			if prefix := c.awaitPrefixFor(task.source); prefix != nil {
+				if prefix.cut.channelRange || len(prefix.saves) > 0 || prefix.detachesUpdateSetters() {
+					capturePhase.cut = freezeAwaitBinding(sub, local, target, prefix)
+				} else {
+					sub.awaitPhasePrefix = prefix
+				}
 			}
+		} else if prefix := c.awaitBindingPrelude(task.source, capturePhase, earlier); prefix != nil {
+			capturePhase.cut = freezeAwaitBinding(sub, local, target, prefix)
 		}
 	}
 	sub.compileVal(&local)
@@ -224,6 +228,18 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 	task.body = sub.b.String()
 	c.resultTmp = max(c.resultTmp, sub.resultTmp)
 	return task
+}
+
+func (c *compiler) awaitBindingPrelude(source ast.Expr, capture *awaitTaskEffects, earlier []awaitTaskEffects) *awaitPhasePrefix {
+	if capture.advancesPeer {
+		return nil
+	}
+	for _, peer := range earlier {
+		if (peer.synchronizes || peer.diagnostic) && awaitWritesOverlap(peer.accesses, capture.accesses) {
+			return c.planAwaitCompletionPrelude(source)
+		}
+	}
+	return nil
 }
 
 type awaitDeferredBinding struct {

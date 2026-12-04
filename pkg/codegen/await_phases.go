@@ -44,6 +44,67 @@ type awaitPhasePrefix struct {
 	saveLocks  []string
 	binding    *awaitDeferredBinding
 	cut        awaitPhaseCut
+	completion *awaitCompletionPrelude
+}
+
+type awaitCompletionPrelude struct {
+	first       awaitCompletionSite
+	following   []awaitCompletionSite
+	statements  int
+	waitFrom    int
+	waits       []string
+	conditional bool
+	emitted     bool
+}
+
+type awaitCompletionSite struct {
+	expression ast.Expr
+	when       *awaitWhenCompletion
+}
+
+type awaitWhenCompletion struct {
+	branches   []awaitWhenCompletionBranch
+	beforeElse bool
+}
+
+type awaitWhenCompletionBranch struct {
+	beforeCondition bool
+	beforeBody      bool
+}
+
+func (prefix *awaitPhasePrefix) completionSite(expression ast.Expr) *awaitCompletionSite {
+	if prefix == nil || prefix.completion == nil {
+		return nil
+	}
+	completion := prefix.completion
+	if completion.first.expression == expression {
+		return &completion.first
+	}
+	for index := range completion.following {
+		if completion.following[index].expression == expression {
+			return &completion.following[index]
+		}
+	}
+	return nil
+}
+
+func (completion *awaitCompletionPrelude) add(site awaitCompletionSite) {
+	if completion.first.expression == nil {
+		completion.first = site
+		return
+	}
+	completion.following = append(completion.following, site)
+}
+
+func (completion *awaitCompletionPrelude) merge(other *awaitCompletionPrelude) {
+	completion.add(other.first)
+	completion.following = append(completion.following, other.following...)
+}
+
+func (c *compiler) emitAwaitCompletionWait() {
+	completion := c.awaitPhasePrefix.completion
+	c.emitAwaitPhaseWait(completion.waits, completion.conditional)
+	completion.emitted = true
 }
 
 type awaitForwardingSites struct {
@@ -609,8 +670,11 @@ func (c *compiler) compileAwaitForwarder(call *ast.CallExpr, fn *ast.FnDecl, res
 	registerCallableParams(&sub, fn.Params)
 	sub.bindAwaitForwarderArguments(fn, args, captured)
 	body := fn.Body.Stmts
-	for _, statement := range body[:len(body)-1] {
+	for index, statement := range body[:len(body)-1] {
 		sub.compileStmt(statement)
+		if completion := sub.awaitPhasePrefix.completion; completion != nil && completion.statements == index+1 {
+			sub.emitAwaitCompletionWait()
+		}
 	}
 	ret := body[len(body)-1].(*ast.ReturnStmt)
 	value := sub.compileAssignedValue(ret.Value, fn.ReturnType)
@@ -685,7 +749,7 @@ type awaitPhaseAccess struct {
 }
 
 // Ordinary phase history tracks prerequisites that can publish without a peer.
-// Whole-task completion for passive observers is planned separately.
+// Whole-task completion for tasks that cannot advance a peer is planned separately.
 func (c *compiler) planAwaitPhases(tasks []awaitTask, effects []awaitTaskEffects) []awaitTaskPhase {
 	var localCuts [8]awaitPhaseCut
 	cuts := c.awaitPhaseCuts(tasks, effects, localCuts[:])
@@ -736,8 +800,8 @@ func (c *compiler) planAwaitPhases(tasks []awaitTask, effects []awaitTaskEffects
 	return c.awaitWholeWriterCompletions(tasks, phases, cuts, effects)
 }
 
-// A whole writer may need another task to complete a rendezvous. A passive
-// observer that does not gate such a task can safely wait for writer completion.
+// A whole writer may need another task to complete a rendezvous. Overlapping
+// tasks wait for the writer unless they can advance a peer or gate such a task.
 func (c *compiler) awaitWholeWriterCompletions(tasks []awaitTask, phases []awaitTaskPhase, cuts []awaitPhaseCut, effects []awaitTaskEffects) []awaitTaskPhase {
 	var localProgress [8]bool
 	var progress []bool
@@ -745,36 +809,376 @@ func (c *compiler) awaitWholeWriterCompletions(tasks []awaitTask, phases []await
 		if awaitCutAt(cuts, writer).kind != awaitWholeTask || !effect.synchronizes && !effect.diagnostic {
 			continue
 		}
-		for observer := writer + 1; observer < len(tasks); observer++ {
-			if !awaitWritesOverlap(effect.accesses, effects[observer].accesses) || !c.awaitPassiveObserver(tasks[observer].source) {
+		for observer := writer + 1; observer < len(effects); observer++ {
+			if !awaitWritesOverlap(effect.accesses, effects[observer].accesses) {
 				continue
 			}
 			if progress == nil {
-				progress = c.awaitProgressPrerequisites(tasks, phases, effects, localProgress[:])
+				progress = awaitProgressPrerequisites(phases, effects, localProgress[:])
 			}
 			if progress[observer] {
 				continue
 			}
 			if phases == nil {
-				phases = make([]awaitTaskPhase, len(tasks))
+				phases = make([]awaitTaskPhase, len(effects))
 			}
 			signal := c.awaitPhaseSignal(&phases[writer], awaitPhaseCut{})
-			phases[observer].waitFor = append(phases[observer].waitFor, signal)
+			phase := &phases[observer]
+			if phase.cut.kind == awaitWholeTask && phase.cut.prefix == nil && phase.memoryLock == 0 {
+				if prefix := c.awaitCompletionPreludeAt(tasks[observer], effects, observer); prefix != nil {
+					prefix.completion.waitFrom = len(phase.waitFor)
+					prefix.cut.prefix = prefix
+					phase.cut.prefix = prefix
+				}
+			}
+			phase.waitFor = append(phase.waitFor, signal)
 		}
 	}
 	return phases
 }
 
-// Keep prerequisites of effectful tasks runnable, even if those edges pass
-// through an otherwise passive observer. Include waits after diagnostic I/O.
-func (c *compiler) awaitProgressPrerequisites(tasks []awaitTask, phases []awaitTaskPhase, effects []awaitTaskEffects, storage []bool) []bool {
-	progress := slices.Grow(storage[:0], len(tasks))[:len(tasks)]
+func (c *compiler) awaitCompletionPreludeAt(task awaitTask, effects []awaitTaskEffects, index int) *awaitPhasePrefix {
+	var prefix *awaitPhasePrefix
+	if task.body == "" {
+		prefix = c.planAwaitCompletionPrelude(task.source)
+	} else if cut := effects[index].cut; cut != nil && cut.prefix != nil && cut.prefix.completion != nil {
+		prefix = cut.prefix
+	}
+	if prefix == nil || !awaitCompletionBindingsStable(effects, index) {
+		return nil
+	}
+	return prefix
+}
+
+func awaitCompletionBindingsStable(effects []awaitTaskEffects, index int) bool {
+	for _, read := range effects[index].accesses {
+		if read.region.object {
+			continue
+		}
+		for peer, effect := range effects {
+			if peer != index && awaitWritesOverlap(effect.accesses, []awaitAccess{read}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// A failed check on independent values can cancel a writer which is waiting
+// for a peer. Delay the shared-storage part of the reader, leaving the check
+// in source order and keeping the reader's publication at task completion.
+func (c *compiler) planAwaitCompletionPrelude(source ast.Expr) *awaitPhasePrefix {
+	if completion, _ := c.planAwaitValueCompletion(source); completion != nil {
+		return &awaitPhasePrefix{completion: completion}
+	}
+	call, ok := source.(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	fn := awaitLocalFunction(call, c.functions)
+	if fn == nil || c.selectionFunctions[fn.Name] || len(fn.Body.Stmts) < 2 || !c.awaitCompletionArguments(call, fn) {
+		return nil
+	}
+	locals := awaitCompletionLocals(fn.Params)
+	var calls [8]*ast.FnDecl
+	calls[0] = fn
+	split, canFail := c.awaitPrivateCompletionStatements(fn.Body.Stmts[:len(fn.Body.Stmts)-1], locals, calls[:1])
+	if !canFail {
+		return nil
+	}
+	var sites awaitForwardingSites
+	returned, _ := c.awaitForwardingReturn(fn, &sites, false)
+	if returned == nil || sites.hasSuspensions() {
+		return nil
+	}
+	return &awaitPhasePrefix{
+		forwarders: map[*ast.CallExpr]*ast.FnDecl{call: fn},
+		completion: &awaitCompletionPrelude{statements: split},
+	}
+}
+
+// Follow the same evaluation order as lowering. An independent later operand
+// can supply the check only if the preceding operand has no unguarded reads.
+func (c *compiler) planAwaitValueCompletion(expr ast.Expr) (completion *awaitCompletionPrelude, waited bool) {
+	switch value := expr.(type) {
+	case *ast.WhenExpr:
+		return c.planAwaitWhenCompletion(value), false
+	case *ast.BinaryExpr:
+		return c.planAwaitBinaryCompletion(value)
+	case *ast.UnaryExpr:
+		if value.Op == "!" || value.Op == "+" || value.Op == "-" {
+			return c.planAwaitValueCompletion(value.Value)
+		}
+	}
+	return nil, false
+}
+
+func (c *compiler) planAwaitBinaryCompletion(expr *ast.BinaryExpr) (*awaitCompletionPrelude, bool) {
+	switch expr.Op {
+	case "is", "<-":
+		return nil, false
+	}
+	always := expr.Op != "&&" && expr.Op != "||"
+	privateLeft, leftError := c.awaitPrivateCompletionValue(expr.Left, nil, nil)
+	var completion *awaitCompletionPrelude
+	if !privateLeft {
+		var waited bool
+		completion, waited = c.planAwaitValueCompletion(expr.Left)
+		if completion == nil || waited {
+			return completion, waited
+		}
+	}
+	if privateRight, _ := c.awaitPrivateCompletionValue(expr.Right, nil, nil); privateRight {
+		return completion, false
+	}
+	if right, waited := c.planAwaitValueCompletion(expr.Right); right != nil {
+		if completion == nil {
+			return right, always && waited
+		}
+		completion.merge(right)
+		return completion, always && waited
+	}
+	if completion == nil {
+		if !leftError {
+			return nil, false
+		}
+		return &awaitCompletionPrelude{first: awaitCompletionSite{expression: expr}}, always
+	}
+	completion.add(awaitCompletionSite{expression: expr})
+	return completion, always
+}
+
+// Each branch waits only on a path that evaluates a potentially shared value.
+// In the else chain, an unproven condition requires one wait for the remaining
+// conditions and bodies on that path.
+func (c *compiler) planAwaitWhenCompletion(expr *ast.WhenExpr) *awaitCompletionPrelude {
+	var plan awaitWhenProgress
+	subjectWaited := false
+	if expr.Subject != nil {
+		subject := expr.Subject
+		if !awaitPrivateScalar(subject.GetTypeTag()) || subject.IsNullable() || subject.IsListType() || hasWhenTypeBranch(expr) {
+			return nil
+		}
+		var beforeSubject bool
+		beforeSubject, subjectWaited = c.planAwaitWhenValue(subject, &plan)
+		if beforeSubject {
+			return nil
+		}
+	} else if c.hasChannelBranch(expr) {
+		return nil
+	}
+	branches := make([]awaitWhenCompletionBranch, len(expr.Branches))
+	beforeElse := false
+	if !subjectWaited {
+		beforeElse = c.planAwaitWhenBranches(expr, branches, &plan)
+	}
+	if !plan.canFail || !plan.needsWait {
+		return nil
+	}
+	plan.completion.add(awaitCompletionSite{
+		expression: expr,
+		when:       &awaitWhenCompletion{branches: branches, beforeElse: beforeElse},
+	})
+	return &plan.completion
+}
+
+type awaitWhenProgress struct {
+	completion awaitCompletionPrelude
+	canFail    bool
+	needsWait  bool
+}
+
+func (c *compiler) planAwaitWhenValue(expr ast.Expr, plan *awaitWhenProgress) (before, waited bool) {
+	if private, fallible := c.awaitPrivateCompletionValue(expr, nil, nil); private {
+		plan.canFail = plan.canFail || fallible
+		return false, false
+	}
+	plan.needsWait = true
+	if nested, waited := c.planAwaitValueCompletion(expr); nested != nil {
+		plan.completion.merge(nested)
+		plan.canFail = true
+		return false, waited
+	}
+	return true, true
+}
+
+func (c *compiler) planAwaitWhenBranches(expr *ast.WhenExpr, branches []awaitWhenCompletionBranch, plan *awaitWhenProgress) bool {
+	for index, branch := range expr.Branches {
+		before, waited := c.planAwaitWhenValue(branch.Condition, plan)
+		branches[index].beforeCondition = before
+		if waited {
+			return false
+		}
+		branches[index].beforeBody, _ = c.planAwaitWhenValue(branch.Body, plan)
+	}
+	if expr.Else == nil {
+		return false
+	}
+	beforeElse, _ := c.planAwaitWhenValue(expr.Else, plan)
+	return beforeElse
+}
+
+func (c *compiler) awaitCompletionArguments(call *ast.CallExpr, fn *ast.FnDecl) bool {
+	var names [8]string
+	if len(call.Args) <= len(names) && c.directAwaitArguments(call, fn, names[:len(call.Args)]) {
+		return true
+	}
+	if hasVariadicParameter(fn) {
+		return false
+	}
+	position := 0
+	provided := make(map[*ast.ParamDecl]bool, len(call.Args))
+	for _, arg := range call.Args {
+		param := awaitParameter(fn.Params, arg.Name, &position)
+		if param == nil || provided[param] {
+			return false
+		}
+		provided[param] = true
+		switch value := arg.Value.(type) {
+		case *ast.Literal:
+		case *ast.Ident:
+			local, known := c.vars[value.Name]
+			_, substituted := c.expressionBindings[value]
+			if !known || substituted || value.NarrowedTag || c.localGoTypeForValType(local) != compiledFunctionGoType(param.Type, c.models) {
+				return false
+			}
+		default:
+			if private, _ := c.awaitPrivateCompletionValue(arg.Value, nil, nil); !private {
+				return false
+			}
+		}
+	}
+	for _, param := range fn.Params {
+		// Semantic analysis permits only compile-time constants here.
+		if !provided[param] && param.Default == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func awaitPrivateScalar(tag string) bool {
+	switch tag {
+	case "Int", "Duration", "Float", "Decimal", "Boolean", "String", "DateTime", "UUID":
+		return true
+	}
+	return false
+}
+
+func awaitCompletionLocals(params []*ast.ParamDecl) map[string]bool {
+	locals := make(map[string]bool, len(params))
+	for _, param := range params {
+		locals[param.Name] = !param.Type.Nullable && !param.Type.IsList && awaitPrivateScalar(param.Type.Name)
+	}
+	return locals
+}
+
+func (c *compiler) awaitPrivateCompletionStatements(statements []ast.Stmt, locals map[string]bool, calls []*ast.FnDecl) (split int, canFail bool) {
+	for _, statement := range statements {
+		value, ok := statement.(*ast.ValStmt)
+		if !ok || value.Mutable || len(value.Names) != 0 || value.Type != nil && value.Type.Nullable {
+			break
+		}
+		valid, fallible := c.awaitPrivateCompletionValue(value.Value, locals, calls)
+		if !valid {
+			break
+		}
+		locals[value.Name] = true
+		canFail = canFail || fallible
+		split++
+	}
+	return split, canFail
+}
+
+func (c *compiler) awaitPrivateCompletionValue(expr ast.Expr, locals map[string]bool, calls []*ast.FnDecl) (safe, fallible bool) {
+	if expr == nil || expr.IsNullable() || expr.IsListType() || !awaitPrivateScalar(expr.GetTypeTag()) {
+		return false, false
+	}
+	switch value := expr.(type) {
+	case *ast.Ident:
+		if locals != nil {
+			return locals[value.Name] && !value.NarrowedTag, false
+		}
+		local, found := c.vars[value.Name]
+		return found && !local.nullable && !local.isList && !value.NarrowedTag, false
+	case *ast.Literal:
+		return true, false
+	case *ast.UnaryExpr:
+		if value.Op == "+" || value.Op == "-" || value.Op == "!" {
+			safe, fallible := c.awaitPrivateCompletionValue(value.Value, locals, calls)
+			return safe, fallible || fieldExpressionMayFail(value)
+		}
+	case *ast.BinaryExpr:
+		return c.awaitPrivateCompletionBinary(value, locals, calls)
+	case *ast.MemberExpr:
+		if !value.SafeCall && fieldExpressionMayFail(value) {
+			safe, _ := c.awaitPrivateCompletionValue(value.Object, locals, calls)
+			return safe, true
+		}
+	case *ast.CallExpr:
+		return c.awaitPrivateCompletionCall(value, locals, calls)
+	}
+	return false, false
+}
+
+func (c *compiler) awaitPrivateCompletionBinary(expr *ast.BinaryExpr, locals map[string]bool, calls []*ast.FnDecl) (safe, fallible bool) {
+	if expr.Op == "<-" || expr.Left == nil {
+		return false, false
+	}
+	left, leftError := c.awaitPrivateCompletionValue(expr.Left, locals, calls)
+	right, rightError := c.awaitPrivateCompletionValue(expr.Right, locals, calls)
+	return left && right, leftError || rightError || fieldExpressionMayFail(expr)
+}
+
+func (c *compiler) awaitPrivateCompletionCall(call *ast.CallExpr, locals map[string]bool, calls []*ast.FnDecl) (safe, fallible bool) {
+	if member, ok := call.Func.(*ast.MemberExpr); ok && !member.SafeCall && fieldExpressionMayFail(call) {
+		receiver, _ := c.awaitPrivateCompletionValue(member.Object, locals, calls)
+		operands, _ := c.awaitPrivateCompletionOperands(call.Args, locals, calls)
+		return receiver && operands, true
+	}
+	fn := awaitLocalFunction(call, c.functions)
+	if fn == nil || c.selectionFunctions[fn.Name] || len(call.Args) != len(fn.Params) || hasVariadicParameter(fn) || slices.Contains(calls, fn) {
+		return false, false
+	}
+	body := fn.Body.Stmts
+	operands, argumentError := c.awaitPrivateCompletionOperands(call.Args, locals, calls)
+	if len(body) == 0 || !operands {
+		return false, false
+	}
+	returned, ok := body[len(body)-1].(*ast.ReturnStmt)
+	if !ok {
+		return false, false
+	}
+	callee := awaitCompletionLocals(fn.Params)
+	calls = append(calls, fn)
+	split, canFail := c.awaitPrivateCompletionStatements(body[:len(body)-1], callee, calls)
+	if split != len(body)-1 {
+		return false, false
+	}
+	safe, fallible = c.awaitPrivateCompletionValue(returned.Value, callee, calls)
+	return safe, argumentError || canFail || fallible
+}
+
+func (c *compiler) awaitPrivateCompletionOperands(args []*ast.NamedArg, locals map[string]bool, calls []*ast.FnDecl) (safe, fallible bool) {
+	for _, argument := range args {
+		valid, argumentError := c.awaitPrivateCompletionValue(argument.Value, locals, calls)
+		if !valid {
+			return false, false
+		}
+		fallible = fallible || argumentError
+	}
+	return true, fallible
+}
+
+// Synchronization, diagnostics, explicit rejection and detached work can
+// advance a peer. Keep their prerequisites runnable, including after I/O.
+func awaitProgressPrerequisites(phases []awaitTaskPhase, effects []awaitTaskEffects, storage []bool) []bool {
+	progress := slices.Grow(storage[:0], len(effects))[:len(effects)]
 	var localPending [8]int
 	pending := localPending[:0]
 	bySignal := make(map[string]int)
-	for index, task := range tasks {
-		effect := effects[index]
-		progress[index] = effect.synchronizes || effect.diagnostic || !c.awaitPassiveObserver(task.source)
+	for index, effect := range effects {
+		progress[index] = effect.synchronizes || effect.diagnostic || effect.advancesPeer
 		if phases != nil {
 			if signal := phases[index].signal; signal != "" {
 				bySignal[signal] = index
@@ -796,47 +1200,6 @@ func (c *compiler) awaitProgressPrerequisites(tasks []awaitTask, phases []awaitT
 		}
 	}
 	return progress
-}
-
-// A projection cannot help a peer by failing, starting asynchronous work, or
-// performing I/O. A local helper with one projection return has the same role.
-func (c *compiler) awaitPassiveObserver(source ast.Expr) bool {
-	call, ok := source.(*ast.CallExpr)
-	if !ok {
-		return awaitPassiveProjection(source)
-	}
-	fn := awaitLocalFunction(call, c.functions)
-	if fn == nil || len(fn.Body.Stmts) != 1 || c.selectionFunctions[fn.Name] {
-		return false
-	}
-	ret, ok := fn.Body.Stmts[0].(*ast.ReturnStmt)
-	if !ok || !awaitPassiveProjection(ret.Value) {
-		return false
-	}
-	for _, parameter := range fn.Params {
-		if parameter.Default != nil && !awaitPassiveProjection(parameter.Default) {
-			return false
-		}
-	}
-	for _, argument := range call.Args {
-		if !awaitPassiveProjection(argument.Value) {
-			return false
-		}
-	}
-	return true
-}
-
-func awaitPassiveProjection(expr ast.Expr) bool {
-	switch value := expr.(type) {
-	case *ast.Ident:
-		return value.Name != "my"
-	case *ast.Literal:
-		return true
-	case *ast.MemberExpr:
-		return value.DeclaredField && !builtin.IsDebugProperty(value) && awaitPassiveProjection(value.Object)
-	default:
-		return false
-	}
 }
 
 // Blocking peers can already rule out a range. Recheck the conflict graph
@@ -1064,7 +1427,12 @@ func (c *compiler) emitAwaitPhaseWait(signals []string, conditional bool) {
 		wait = "WaitIfEnabled"
 	}
 	for _, name := range signals {
-		c.write("\t%s.%s()", name, wait)
+		c.b.WriteString(c.indent)
+		c.b.WriteByte('\t')
+		c.b.WriteString(name)
+		c.b.WriteByte('.')
+		c.b.WriteString(wait)
+		c.b.WriteString("()\n")
 	}
 }
 
@@ -1073,16 +1441,24 @@ func (c *compiler) emitAwaitSplitBody(body string, phase awaitTaskPhase, cut awa
 		c.emitAwaitSuspendingBody(body, phase, cut.suspensions)
 		return
 	}
-	end := cut.beforeIO
-	if end <= 0 || end > len(body)+1 {
-		panic(&InternalCompilerError{Detail: "await memory phase completion was not emitted"})
-	}
-	c.b.WriteString(body[:end-1])
+	before, after := awaitPhaseBodyParts(body, cut.beforeIO)
+	c.b.WriteString(before)
 	c.releaseAwaitMemory(phase)
 	if phase.signal != "" {
 		c.write("\t%s.Publish()", phase.signal)
 	}
-	c.b.WriteString(body[end-1:])
+	c.b.WriteString(after)
+}
+
+func awaitPhaseBodyParts(body string, end int) (string, string) {
+	requireAwaitPhaseBoundary(end > 0 && end <= len(body)+1)
+	return body[:end-1], body[end-1:]
+}
+
+func requireAwaitPhaseBoundary(emitted bool) {
+	if !emitted {
+		panic(&InternalCompilerError{Detail: "await memory phase completion was not emitted"})
+	}
 }
 
 func (c *compiler) releaseAwaitMemory(phase awaitTaskPhase) {
