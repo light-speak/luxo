@@ -3,14 +3,20 @@ package codegen
 import (
 	"slices"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 // Capture discovery follows lexical scopes, including closures nested in a task.
 type asyncCaptures struct {
-	outer  map[string]valType
-	shadow map[string]int
-	found  map[string]bool
+	outer         map[string]valType
+	shadow        map[string]int
+	found         map[string]bool
+	writes        map[string]bool
+	trackWrites   bool
+	snapshotDepth int
+	objects       *awaitObjectCaptures
 }
 
 func capturedAsyncNames(body *ast.Block, outer map[string]valType) []string {
@@ -58,6 +64,9 @@ func (w *asyncCaptures) statement(statement ast.Stmt) {
 	case *ast.ValStmt:
 		w.expression(value.Value)
 	case *ast.AssignStmt:
+		if w.trackWrites && w.snapshotDepth == 0 {
+			w.assignment(value.Target)
+		}
 		w.expression(value.Target)
 		w.expression(value.Value)
 	case *ast.ExprStmt:
@@ -67,12 +76,42 @@ func (w *asyncCaptures) statement(statement ast.Stmt) {
 	case *ast.ThrowStmt:
 		w.expression(value.Error)
 	case *ast.EmitStmt:
+		w.noteSynchronization()
 		w.arguments(value.Args)
 	case *ast.IfStmt:
 		w.expression(value.Condition)
+		objects := w.ignoreEffectsIf(value.Condition, token.False)
 		w.block(value.Then)
+		w.objects = objects
 	case *ast.ForStmt:
 		w.loop(value)
+	}
+}
+
+func (w *asyncCaptures) assignment(target ast.Expr) {
+	if w.objects != nil {
+		switch value := target.(type) {
+		case *ast.MemberExpr:
+			w.objects.member(value, w.shadow, true)
+		case *ast.Ident:
+			w.objects.recordRebind(value, w.shadow)
+			w.objects.narrowed(value, w.shadow, true)
+		}
+	}
+	for {
+		switch value := target.(type) {
+		case *ast.MemberExpr:
+			target = value.Object
+			continue
+		case *ast.Ident:
+			if _, captured := w.outer[value.Name]; captured && w.shadow[value.Name] == 0 {
+				if w.writes == nil {
+					w.writes = make(map[string]bool)
+				}
+				w.writes[value.Name] = true
+			}
+		}
+		return
 	}
 }
 
@@ -83,6 +122,9 @@ func (w *asyncCaptures) arguments(arguments []*ast.NamedArg) {
 }
 
 func (w *asyncCaptures) loop(loop *ast.ForStmt) {
+	if loop.Collection != nil && loop.Collection.GetTypeTag() == "Channel" {
+		w.noteSynchronization()
+	}
 	w.expression(loop.Collection)
 	w.block(loop.Body, loop.VarName)
 }
@@ -94,10 +136,15 @@ func (w *asyncCaptures) scoped(expression ast.Expr) bool {
 	case *ast.ForStmt:
 		w.loop(value)
 	case *ast.AsyncExpr:
+		// Capturing the snapshot is synchronous; operations in the detached
+		// goroutine cannot prevent this task from reaching completion.
+		w.snapshotDepth++
 		w.block(value.Body)
+		w.snapshotDepth--
 	case *ast.AwaitExpr:
 		w.block(value.Body)
 	case *ast.TransactionExpr:
+		w.noteSynchronization()
 		w.block(value.Body)
 	default:
 		return false
@@ -111,32 +158,37 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 	}
 	switch value := expression.(type) {
 	case *ast.Ident:
-		if _, exists := w.outer[value.Name]; exists && w.shadow[value.Name] == 0 {
-			w.found[value.Name] = true
-		}
+		w.identifier(value)
 	case *ast.MemberExpr:
+		if w.objects != nil && w.snapshotDepth == 0 {
+			if builtin.IsDebugProperty(value) {
+				w.objects.diagnostic = true
+				w.objects.readDiagnostic(value.Object, w.shadow)
+			} else {
+				w.objects.member(value, w.shadow, false)
+			}
+		}
 		w.expression(value.Object)
 	case *ast.CallExpr:
-		w.expression(value.Func)
-		w.callArguments(value.Args)
+		w.call(value)
 	case *ast.BinaryExpr:
-		w.expression(value.Left)
-		w.expression(value.Right)
+		w.binary(value)
 	case *ast.UnaryExpr:
+		if value.Op == "<-" {
+			w.noteSynchronization()
+		}
 		w.expression(value.Value)
 	case *ast.ElvisExpr:
+		if w.objects != nil && w.snapshotDepth == 0 && !value.IsNullable() {
+			w.objects.readNullable(value.Left)
+		}
 		w.expression(value.Left)
 		w.expression(value.Right)
 	case *ast.BangElvisExpr:
 		w.expression(value.Left)
 		w.expression(value.Right)
 	case *ast.WhenExpr:
-		w.expression(value.Subject)
-		for _, branch := range value.Branches {
-			w.expression(branch.Condition)
-			w.expression(branch.Body)
-		}
-		w.expression(value.Else)
+		w.when(value)
 	case *ast.ListExpr:
 		for _, item := range value.Items {
 			w.expression(item)
@@ -153,6 +205,160 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 	case *ast.YieldExpr:
 		w.expression(value.Value)
 	}
+}
+
+func (w *asyncCaptures) when(value *ast.WhenExpr) {
+	w.expression(value.Subject)
+	objects := w.objects
+	nonblockingSelect := value.Subject == nil && value.Else != nil
+	for _, branch := range value.Branches {
+		condition := branch.Condition
+		w.compareValues(value.Subject, condition)
+		if nonblockingSelect {
+			// A select with a default can wait only in its operands or branch bodies.
+			if receive, ok := condition.(*ast.UnaryExpr); ok && receive.Op == "<-" {
+				condition = receive.Value
+			}
+		}
+		w.expression(condition)
+		previous := w.objects
+		literal, constant := branch.Condition.(*ast.Literal)
+		if value.Subject == nil && constant {
+			if literal.Kind == token.False {
+				w.objects = nil
+			}
+		}
+		w.expression(branch.Body)
+		w.objects = previous
+		if value.Subject == nil && constant && literal.Kind == token.True {
+			w.objects = nil
+		}
+	}
+	w.expression(value.Else)
+	w.objects = objects
+}
+
+func (w *asyncCaptures) noteSynchronization() {
+	if w.objects != nil && w.snapshotDepth == 0 {
+		w.objects.synchronizes = true
+	}
+}
+
+func (w *asyncCaptures) binary(value *ast.BinaryExpr) {
+	if value.Op == "<-" {
+		w.noteSynchronization()
+	}
+	if value.Op == "==" || value.Op == "!=" {
+		w.compareValues(value.Left, value.Right)
+	}
+	w.expression(value.Left)
+	objects := w.objects
+	switch value.Op {
+	case "&&":
+		w.ignoreEffectsIf(value.Left, token.False)
+	case "||":
+		w.ignoreEffectsIf(value.Left, token.True)
+	}
+	w.expression(value.Right)
+	w.objects = objects
+}
+
+// Keep lexical Go references in dead code while discarding its storage effects.
+func (w *asyncCaptures) ignoreEffectsIf(condition ast.Expr, skip token.Type) *awaitObjectCaptures {
+	objects := w.objects
+	if objects != nil && objects.onCall != nil {
+		if literal, ok := condition.(*ast.Literal); ok && literal.Kind == skip {
+			w.objects = nil
+		}
+	}
+	return objects
+}
+
+func (w *asyncCaptures) identifier(value *ast.Ident) {
+	if _, exists := w.outer[value.Name]; exists && w.shadow[value.Name] == 0 {
+		w.found[value.Name] = true
+	}
+	if w.objects != nil {
+		if w.snapshotDepth != 0 {
+			w.objects.readArgument(value, w.shadow)
+		}
+		w.objects.narrowed(value, w.shadow, false)
+	}
+}
+
+func (w *asyncCaptures) compareValues(left, right ast.Expr) {
+	if w.objects != nil && w.snapshotDepth == 0 && left != nil && right != nil && left.GetTypeTag() == right.GetTypeTag() {
+		w.objects.readNullable(left)
+		w.objects.readNullable(right)
+		if !left.IsListType() && !right.IsListType() && w.objects.isSealed(left.GetTypeTag()) {
+			w.objects.readGraph(left.GetTypeTag(), true)
+		}
+	}
+}
+
+func (w *asyncCaptures) call(value *ast.CallExpr) {
+	if w.objects != nil && w.snapshotDepth == 0 {
+		w.readCallArguments(value)
+	}
+	w.expression(value.Func)
+	if name, ok := value.Func.(*ast.Ident); ok && name.Name == "transaction" {
+		w.arguments(value.Args)
+	} else {
+		w.callArguments(value.Args)
+	}
+}
+
+func (w *asyncCaptures) readCallArguments(call *ast.CallExpr) {
+	if w.objects.onCall != nil && w.objects.onCall(call, w.shadow) {
+		// The argument expressions are still visited normally. A generated
+		// callable reads shared storage only where its body accesses it.
+		return
+	}
+	if w.objects.query.enabled {
+		if receiver := awaitInstanceSaveReceiver(call, w.objects.types.models); receiver != nil {
+			name := receiver.GetTypeTag()
+			w.objects.recordRoot(name, w.objects.pointerRoot(receiver, name, w.shadow), true)
+		}
+		if alias, write := w.objects.types.awaitQueryAliasAccess(call); alias != nil {
+			name := alias.GetTypeTag()
+			w.objects.recordRoot(name, w.objects.pointerRoot(alias, name, w.shadow), write)
+		}
+		if w.objects.preparesQueryBuilder(call) {
+			// Builder construction evaluates its operands here, but it
+			// does not execute the database call.
+			return
+		}
+	}
+	// Calls to declared functions have already been resolved above. Builtin
+	// now and value constructors cannot coordinate with another task.
+	name, named := call.Func.(*ast.Ident)
+	if named && name.Name == "now" && w.shadow[name.Name] == 0 && w.outer[name.Name].name == "" {
+		return
+	}
+	member, method := call.Func.(*ast.MemberExpr)
+	if call.ConstructorType == nil && call.ErrorConstructor == nil && (!named || name.Name != "Channel") &&
+		(!method || !awaitLocalBuiltinMethod(member)) {
+		w.noteSynchronization()
+	}
+	if method {
+		w.objects.readArgument(member.Object, w.shadow)
+	}
+	for _, argument := range call.Args {
+		w.objects.readArgument(argument.Value, w.shadow)
+	}
+}
+
+// Generated collection loops execute their lambdas here, so the surrounding
+// capture walk, rather than the method name, classifies their operations.
+func awaitLocalBuiltinMethod(member *ast.MemberExpr) bool {
+	if member.Object.IsListType() {
+		return builtin.CollectionMethod(member.Field) != builtin.NotCollectionMethod
+	}
+	if member.Object.GetTypeTag() == "String" {
+		_, known := builtin.StringMethod(member.Field)
+		return known || member.Field == "size" || member.Field == "length"
+	}
+	return false
 }
 
 // Only a callable lambda introduces implicit it; a when branch block does not.

@@ -194,8 +194,6 @@ func runtimeLocalName(name string) bool {
 	switch name {
 	case "ctx", "req", "err", "app", "result", "snapshot", "identity", "stream", "router", "resolver", "params", "g", "gctx":
 		return true
-	case "api", "sync":
-		return true
 	// Source names must not hide Go's types, constants, or generated built-in calls.
 	case "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64",
 		"int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
@@ -232,7 +230,7 @@ func (c *compiler) compileDiscardedBindings(statement *ast.ValStmt) {
 		copy.Names[index] = rename(name)
 	}
 	c.compileVal(&copy)
-	c.retainLocalInitialization(&ast.ValStmt{Names: discarded})
+	c.retainLocalInitialization(&ast.ValStmt{Names: discarded, Value: statement.Value})
 }
 
 func (c *compiler) discardedBindingName() string {

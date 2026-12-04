@@ -155,6 +155,7 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 		}
 	}
 
+	g.awaitHandler = pendingAwaitHandlerPlan
 	g.generateCompiledFunctions(&b, result, compiledFunctions, functionDeclarations, selectionFunctions, modelMap, callableEnums)
 	compiledNames := g.generateCompiledHandlers(&b, result, modelMap, callableEnums, functionDeclarations, selectionFunctions)
 	nativeNames := g.generateNativeAPIHandlers(&b, result)
@@ -194,6 +195,9 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	g.generateFederationResolvers(&b, result, models, enums)
 	if g.scopeExpansion != nil && g.scopeExpansion.err != nil {
 		return nil, g.scopeExpansion.err
+	}
+	if plan := g.awaitHandler; plan != pendingAwaitHandlerPlan {
+		b.WriteString(plan.body.String())
 	}
 	selectorImports := ""
 	if len(selectionModels) > 0 {
@@ -857,7 +861,7 @@ func (g *GeneratorContext) writeHandlerImports(b *strings.Builder, result *seman
 		b.WriteString("\t\"github.com/shopspring/decimal\"\n")
 	}
 	writeRuntimeUtilityImports(b, packages)
-	writeOptionalStandardImports(b, packages, "slices", "math")
+	writeOptionalStandardImports(b, packages, "slices", "math", "sync")
 	g.writeSortedCrossModuleImports(b, feat.crossEventImports)
 	if hasAwait {
 		b.WriteString("\t\"golang.org/x/sync/errgroup\"\n")

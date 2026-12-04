@@ -260,9 +260,6 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 		gr.Files["global.gen.go"] = globals
 	}
 	gr.Files["model.gen.go"] = g.generateModelFile(result, packageName, enums)
-	if saved := g.generateInstanceSaveFile(result, packageName); saved != nil {
-		gr.Files["save.gen.go"] = saved
-	}
 	if sealedSource := g.generateSealedFile(result, packageName, enums); sealedSource != nil {
 		gr.Files["sealed.gen.go"] = sealedSource
 	}
@@ -314,6 +311,9 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	}
 	if debugSrc := g.generateDebugFile(packageName); debugSrc != nil {
 		gr.Files["debug.gen.go"] = debugSrc
+	}
+	if saved := g.generateInstanceSaveFile(result, packageName); saved != nil {
+		gr.Files["save.gen.go"] = saved
 	}
 
 	return gr, nil

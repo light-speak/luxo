@@ -10,7 +10,8 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
-func (c *compiler) compileTypedGroup(plan *ast.GroupProjection) string {
+func (c *compiler) compileTypedGroup(call *ast.CallExpr) string {
+	plan := call.Group
 	var b strings.Builder
 	chain := flattenChain(plan.Input)
 	_, local := c.vars[plan.Model]
@@ -23,6 +24,7 @@ func (c *compiler) compileTypedGroup(plan *ast.GroupProjection) string {
 	} else {
 		b.WriteString(c.compileExpr(plan.Input))
 	}
+	c.prepareAwaitQueryReceiver(&b, call)
 	b.WriteString(".GroupBy(ctx, []string{")
 	for _, key := range plan.Keys {
 		fmt.Fprintf(&b, "%q,", c.generator.sqlColumn(key))
@@ -36,6 +38,11 @@ func (c *compiler) compileTypedGroup(plan *ast.GroupProjection) string {
 	for _, condition := range plan.Having {
 		var arguments []string
 		sql := c.groupHavingSQL(condition, &arguments)
+		if c.awaitPhasePrefix.splitsQuery(call) {
+			for i, argument := range arguments {
+				arguments[i] = c.captureExpressionValue(call, argument, "")
+			}
+		}
 		fmt.Fprintf(&b, ", lux.RawCondition(%q", sql)
 		for _, argument := range arguments {
 			fmt.Fprintf(&b, ", %s", argument)

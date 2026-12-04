@@ -118,36 +118,43 @@ func (c *compiler) compileSealedMember(expression *ast.MemberExpr) (string, bool
 // Payload value slots copy with their holder. Deeper ordinary object fields,
 // nullable objects, models and indexed containers retain their existing aliases.
 func (c *compiler) prepareSealedAssignment(target ast.Expr) {
+	ident, tag := sealedAssignmentCopy(target, c.vars, c.generator)
+	if ident != nil {
+		receiver := c.compileExpr(ident)
+		c.write("%s = (%s).LuxoCopyVariant%d()", receiver, receiver, tag)
+	}
+}
+
+func sealedAssignmentCopy(target ast.Expr, vars map[string]valType, generator *GeneratorContext) (*ast.Ident, uint16) {
 	member, ok := target.(*ast.MemberExpr)
 	if !ok {
-		return
+		return nil, 0
 	}
 	payload, ok := member.Object.(*ast.MemberExpr)
 	if !ok || !payload.DeclaredField {
-		return
+		return nil, 0
 	}
 	ident, ok := payload.Object.(*ast.Ident)
 	if !ok {
-		return
+		return nil, 0
 	}
-	value := c.vars[ident.Name]
+	value := vars[ident.Name]
 	if value.sealedTag == 0 {
-		return
+		return nil, 0
 	}
-	owner := c.generator.sealedDeclaration(value.name)
+	owner := generator.sealedDeclaration(value.name)
 	if owner == nil {
-		return
+		return nil, 0
 	}
 	for _, variant := range owner.Variants {
-		if c.generator.modelFieldID(owner.Name, variant.Name) != int(value.sealedTag) {
+		if generator.modelFieldID(owner.Name, variant.Name) != int(value.sealedTag) {
 			continue
 		}
 		for _, field := range variant.Fields {
-			if field.Name == payload.Field && !field.Type.Nullable && !field.Type.IsList && c.generator.typeDeclarations[field.Type.Name] != nil {
-				receiver := c.compileExpr(ident)
-				c.write("%s = (%s).LuxoCopyVariant%d()", receiver, receiver, value.sealedTag)
-				return
+			if field.Name == payload.Field && !field.Type.Nullable && !field.Type.IsList && generator.typeDeclarations[field.Type.Name] != nil {
+				return ident, value.sealedTag
 			}
 		}
 	}
+	return nil, 0
 }

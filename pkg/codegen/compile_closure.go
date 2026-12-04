@@ -10,10 +10,14 @@ import (
 // Nullable non-list parameters are Go pointers, including Bytes/JSON/types.
 // Queried models retain their pointer ABI after a lexical non-null guard.
 func (c *compiler) isNarrowedScalar(expr *ast.Ident, declared valType) bool {
+	return c.generationTypes().isNarrowedScalar(expr, declared)
+}
+
+func (t generationTypes) isNarrowedScalar(expr *ast.Ident, declared valType) bool {
 	if !declared.nullable || declared.isList || declared.isModel || expr.GetTypeTag() == "" || expr.IsNullable() {
 		return false
 	}
-	if _, model := c.models[declared.name]; model {
+	if _, model := t.models[declared.name]; model {
 		return false
 	}
 	return true
@@ -166,7 +170,12 @@ func (c *compiler) valueCompiler() *compiler {
 
 // Branches share the resolved result ABI, including nullable scalar/object values.
 func (c *compiler) branchValueCompiler(expr *ast.WhenExpr) *compiler {
-	sub := c.expressionCompiler(expr)
+	var sub *compiler
+	if c.awaitPhasePrefix.inlinesWhen(expr) {
+		sub = c.inlineExpressionCompiler()
+	} else {
+		sub = c.expressionCompiler(expr)
+	}
 	sub.statementWhen = nil
 	page := c.pageBranch(expr)
 	if sub.inlineValue != nil {

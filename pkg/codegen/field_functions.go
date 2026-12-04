@@ -160,7 +160,7 @@ func mergeFieldFunctionImportNeeds(needs *writeJSONImportNeeds, packages generat
 }
 
 func writeFieldFunctionExtraImports(b *strings.Builder, packages generatedImports) {
-	writeOptionalStandardImports(b, packages, "strconv", "math", "slices")
+	writeOptionalStandardImports(b, packages, "strconv", "math", "slices", "sync")
 	for _, name := range []string{"errors", "convert", "lux"} {
 		if packages.has(name) {
 			path := "github.com/light-speak/luxo/pkg/lux"
@@ -260,7 +260,7 @@ func writeSaveFunctionImports(b *strings.Builder, packages generatedImports) {
 	if packages.has("luxocrypto") {
 		b.WriteString("\tluxocrypto \"github.com/light-speak/luxo/pkg/lux/crypto\"\n")
 	}
-	writeOptionalStandardImports(b, packages, "strings", "strconv", "math", "slices")
+	writeOptionalStandardImports(b, packages, "strings", "strconv", "math", "slices", "sync")
 	if packages.has("errors") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
 	}

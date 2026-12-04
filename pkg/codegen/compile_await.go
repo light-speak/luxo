@@ -23,6 +23,7 @@ func (c *compiler) compileAwaitBindings(expr *ast.AwaitExpr, names []string, exp
 		c.compileMixedAwaitBindings(statements, names, declared)
 		return
 	}
+	batches := c.planAwaitBatches(statements, true)
 	tasks := make([]awaitTask, 0, len(names))
 	var aliases []awaitBindingAlias
 	for _, statement := range statements {
@@ -34,13 +35,21 @@ func (c *compiler) compileAwaitBindings(expr *ast.AwaitExpr, names []string, exp
 			return
 		}
 		name := names[len(tasks)]
-		task, shadowed := c.prepareAwaitResult(name, value.Expr, declared)
+		level := batches.level(value.Expr, c)
+		task, shadowed := c.prepareAwaitResult(name, value.Expr, declared, batches.capturePhase())
 		if shadowed {
 			aliases = append(aliases, awaitBindingAlias{name: name, taskIndex: len(tasks)})
 		}
 		tasks = append(tasks, task)
+		if batches.refs.trackWrites {
+			batches.enqueue(level, task)
+		}
 	}
-	c.emitAwaitTasks(tasks)
+	if batches.refs.trackWrites {
+		batches.emit(c)
+	} else {
+		c.emitAwaitTasks(tasks)
+	}
 	for _, alias := range aliases {
 		c.bindAwaitResult(alias.name, tasks[alias.taskIndex])
 	}
@@ -51,6 +60,7 @@ func (c *compiler) compileAwaitBindings(expr *ast.AwaitExpr, names []string, exp
 
 func (c *compiler) bindAwaitResult(name string, task awaitTask) {
 	c.writeLocalAlias(name, task.varName)
+	c.retainLocalBinding(name)
 	c.vars[name] = task.valueType
 }
 
@@ -76,7 +86,7 @@ func hasAwaitBodyStatements(statements []ast.Stmt) bool {
 func (c *compiler) compileMixedAwaitBindings(statements []ast.Stmt, names []string, declared *ast.TypeRef) {
 	sub := c.awaitBlockCompiler()
 	results := make([]awaitTask, 0, len(names))
-	var batches awaitBatches
+	batches := sub.planAwaitBatches(statements, true)
 	for _, statement := range statements {
 		if statement == nil {
 			continue
@@ -93,8 +103,8 @@ func (c *compiler) compileMixedAwaitBindings(statements []ast.Stmt, names []stri
 			return
 		}
 		// Compile the result before later declarations can shadow its inputs.
-		level := batches.level(value.Expr, sub.vars)
-		task := sub.prepareAwaitBinding(sub.discardedBindingName(), &ast.ValStmt{Type: declared, Value: value.Expr})
+		level := batches.level(value.Expr, &sub)
+		task := sub.prepareAwaitBinding(sub.discardedBindingName(), &ast.ValStmt{Type: declared, Value: value.Expr}, batches.capturePhase())
 		batches.enqueue(level, task)
 		results = append(results, task)
 	}
@@ -118,7 +128,7 @@ func (c *compiler) compileMixedAwaitBindings(statements []ast.Stmt, names []stri
 
 // A shadowing destination is declared after the group joins, keeping each RHS
 // in the original Go lexical environment without changing compiler name maps.
-func (c *compiler) prepareAwaitResult(name string, value ast.Expr, declared *ast.TypeRef) (awaitTask, bool) {
+func (c *compiler) prepareAwaitResult(name string, value ast.Expr, declared *ast.TypeRef, capturePhase *awaitTaskEffects) (awaitTask, bool) {
 	_, shadowed := c.vars[name]
 	shadowed = shadowed || c.models[name] != nil
 	if declared == nil && !shadowed {
@@ -128,7 +138,7 @@ func (c *compiler) prepareAwaitResult(name string, value ast.Expr, declared *ast
 	if shadowed {
 		destination = c.discardedBindingName()
 	}
-	return c.prepareAwaitBinding(destination, &ast.ValStmt{Name: name, Type: declared, Value: value}), shadowed
+	return c.prepareAwaitBinding(destination, &ast.ValStmt{Name: name, Type: declared, Value: value}, capturePhase), shadowed
 }
 
 // Standalone await owns its lexical scope. Task initializers are compiled before
@@ -158,7 +168,7 @@ func (c *compiler) writeAwaitBlock(sub *compiler) {
 }
 
 func (c *compiler) compileAwaitStatements(statements []ast.Stmt) {
-	var batches awaitBatches
+	batches := c.planAwaitBatches(statements, false)
 	for _, statement := range statements {
 		c.compileAwaitBodyStatement(&batches, statement)
 	}
@@ -174,11 +184,11 @@ func (c *compiler) compileAwaitBodyStatement(batches *awaitBatches, statement as
 	c.compileStmt(statement)
 }
 
-func (c *compiler) prepareAwaitDeclaration(statement *ast.ValStmt) awaitTask {
-	return c.prepareAwaitBinding(c.discardedBindingName(), statement)
+func (c *compiler) prepareAwaitDeclaration(statement *ast.ValStmt, capturePhase *awaitTaskEffects) awaitTask {
+	return c.prepareAwaitBinding(c.discardedBindingName(), statement, capturePhase)
 }
 
-func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStmt) awaitTask {
+func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStmt, capturePhase *awaitTaskEffects) awaitTask {
 	task := c.newAwaitTask(destination, statement.Value)
 	initialType := task.goType
 	local := *statement
@@ -186,7 +196,20 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 	local.Names = nil
 	sub := c.errorCompiler()
 	sub.indent = c.indent + "\t\t"
+	target := c.bindings.name(task.varName)
+	if capturePhase != nil && (capturePhase.synchronizes || capturePhase.diagnostic) {
+		if prefix := c.awaitPrefixFor(task.source); prefix != nil {
+			if len(prefix.saves) > 0 || prefix.detachesUpdateSetters() {
+				capturePhase.cut = freezeAwaitBinding(sub, local, target, prefix)
+			} else {
+				sub.awaitPhasePrefix = prefix
+			}
+		}
+	}
 	sub.compileVal(&local)
+	if sub.awaitPhasePrefix != nil {
+		capturePhase.cut = &sub.awaitPhasePrefix.cut
+	}
 	if value, known := sub.vars[local.Name]; known {
 		task.valueType = value
 		task.goType = c.localGoTypeForValType(value)
@@ -197,8 +220,38 @@ func (c *compiler) prepareAwaitBinding(destination string, statement *ast.ValStm
 			task.aggregate = &aggregate
 		}
 	}
-	sub.write("%s = %s", c.bindings.name(task.varName), local.Name)
+	sub.write("%s = %s", target, local.Name)
 	task.body = sub.b.String()
 	c.resultTmp = max(c.resultTmp, sub.resultTmp)
 	return task
+}
+
+type awaitDeferredBinding struct {
+	scope       compiler
+	declaration ast.ValStmt
+	target      string
+}
+
+// Keep the RHS scope before later declarations can shadow it. Only a retained
+// phase needs the staged lowering and its mutable snapshots.
+func freezeAwaitBinding(scope *compiler, declaration ast.ValStmt, target string, prefix *awaitPhasePrefix) *awaitPhaseCut {
+	binding := &awaitDeferredBinding{scope: *scope, declaration: declaration, target: target}
+	binding.scope.vars = maps.Clone(scope.vars)
+	binding.scope.bindings = maps.Clone(scope.bindings)
+	binding.scope.b = nil
+	prefix.binding = binding
+	prefix.cut.prefix = prefix
+	return &prefix.cut
+}
+
+func (c *compiler) compileAwaitDeferredBinding(prefix *awaitPhasePrefix) (string, awaitPhaseCut) {
+	binding := prefix.binding
+	scope := &binding.scope
+	scope.b = new(strings.Builder)
+	scope.resultTmp = c.resultTmp
+	scope.awaitPhasePrefix = prefix
+	scope.compileVal(&binding.declaration)
+	scope.write("%s = %s", binding.target, binding.declaration.Name)
+	c.resultTmp = scope.resultTmp
+	return scope.b.String(), prefix.cut
 }

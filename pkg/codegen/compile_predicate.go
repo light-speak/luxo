@@ -69,6 +69,7 @@ func (c *compiler) compileQueryWhere(b *strings.Builder, link chainLink) ast.Exp
 func (c *compiler) compileDeleteMany(b *strings.Builder, model string, link chainLink) {
 	where := c.compileQueryWhere(b, link)
 	c.compileBulkMutationBase(b, model, where)
+	c.prepareAwaitQueryReceiver(b, link.expr)
 	if declaration := c.models[model]; declaration != nil && isSoftDelete(declaration) {
 		b.WriteString(".SoftDelete(ctx)")
 	} else {
@@ -183,6 +184,7 @@ func (c *compiler) compileFindChain(b *strings.Builder, model string, link chain
 		}
 	}
 	seedFindBuilder(b, model)
+	c.prepareAwaitQueryReceiver(b, link.expr)
 	if link.method == "find" && !findReturnsList(link) {
 		b.WriteString(".FirstRequired(ctx)")
 		return

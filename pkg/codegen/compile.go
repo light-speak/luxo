@@ -359,6 +359,10 @@ func (g *GeneratorContext) compileStaticFunction(b *strings.Builder, fn *ast.FnD
 // Lexical selection metadata survives value/error closures with a different return ABI.
 const functionSelectionParameter = "_select"
 
+func functionCompilerAPI(fn *ast.FnDecl) *ast.ApiDecl {
+	return &ast.ApiDecl{Pos: fn.Pos, Name: fn.Name, Params: fn.Params, ReturnType: fn.ReturnType, Body: fn.Body}
+}
+
 func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, models map[string]*ast.ModelDecl, enums map[string]bool, nativeFunctions map[string]bool, functions map[string]*ast.FnDecl, selectionFunctions map[string]bool, staticFunctions map[string]string, emittedName string) {
 	bindings := g.parameterBindings(fn.Params, fn.Body, models, enums)
 	signature := *fn
@@ -366,14 +370,13 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 		signature.Name = g.functionGoName(fn.Name)
 	}
 	writeCompiledFunctionSignature(b, &signature, models, selectionFunctions[fn.Name], bindings, emittedName)
-	api := &ast.ApiDecl{Pos: fn.Pos, Name: fn.Name, Params: fn.Params, ReturnType: fn.ReturnType, Body: fn.Body}
 	c := &compiler{
 		generator:          g,
 		b:                  b,
 		indent:             "\t",
 		models:             models,
 		enums:              enums,
-		api:                api,
+		api:                functionCompilerAPI(fn),
 		vars:               make(map[string]valType),
 		paginationTotals:   make(map[string]string),
 		nativeFunctions:    nativeFunctions,
@@ -383,17 +386,21 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 		functionResult:     fn.ReturnType,
 		bindings:           bindings,
 		inFunction:         true,
-		loadSelections:     analyzeLoadProjections(fn.Body, models, nil),
-		querySelections:    analyzeSelectedQueryProjections(fn.Body, models, fn.ReturnType, functions),
-		queryRelations:     analyzeQueryRelations(fn.Body, fn.ReturnType, models, functions),
 		explicitSelections: g.explicitCallableSelections(functions),
 	}
+	c.useFunctionQueryMetadata(fn)
 	if selectionFunctions[fn.Name] {
 		c.clientSelection = functionSelectionParameter
 	}
 	registerCallableParams(c, fn.Params)
 	c.compileCallableBody(fn.Body.Stmts)
 	b.WriteString("}\n\n")
+}
+
+func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
+	c.loadSelections = analyzeLoadProjections(fn.Body, c.models, nil)
+	c.querySelections = analyzeSelectedQueryProjections(fn.Body, c.models, fn.ReturnType, c.functions)
+	c.queryRelations = analyzeQueryRelations(fn.Body, fn.ReturnType, c.models, c.functions)
 }
 
 func writeCompiledFunctionSignature(b *strings.Builder, fn *ast.FnDecl, models map[string]*ast.ModelDecl, usesSelection bool, bindings localBindings, staticTarget string) {
@@ -563,6 +570,7 @@ type compiler struct {
 	queryRelations     map[ast.Expr]loadProjection
 	explicitSelections map[string]bool
 	expressionBindings map[ast.Expr]string // Specialized condition leaves retain their static Go representation.
+	awaitPhasePrefix   *awaitPhasePrefix
 }
 
 func (c *compiler) write(format string, args ...any) {
@@ -607,21 +615,26 @@ func (c *compiler) compileStmt(stmt ast.Stmt) {
 // Luxo permits unused locals. Retain initialization and its effects while making
 // the generated declaration legal Go; blank assignments require no conversion.
 func (c *compiler) retainLocalInitialization(statement *ast.ValStmt) {
-	use := func(name string) {
-		if name == "" || name == "_" {
-			return
-		}
-		c.write("_ = %s", c.bindings.name(name))
-		if total := c.paginationTotals[name]; total != "" {
-			c.write("_ = %s", total)
-		}
+	// Await retains the task slots and any aliases it declares after the join.
+	if _, await := statement.Value.(*ast.AwaitExpr); await {
+		return
 	}
 	if len(statement.Names) == 0 {
-		use(statement.Name)
+		c.retainLocalBinding(statement.Name)
 		return
 	}
 	for _, name := range statement.Names {
-		use(name)
+		c.retainLocalBinding(name)
+	}
+}
+
+func (c *compiler) retainLocalBinding(name string) {
+	if name == "" || name == "_" {
+		return
+	}
+	c.write("_ = %s", c.bindings.name(name))
+	if total := c.paginationTotals[name]; total != "" {
+		c.write("_ = %s", total)
 	}
 }
 
@@ -717,6 +730,7 @@ func (c *compiler) compileQueryLocal(s *ast.ValStmt, expr string) {
 		result = c.discardedBindingName()
 	}
 	// @paginate + all → AllWithCount returns (results, total, error)
+	beforeIO := c.b.Len() + 1
 	if c.isPagedQuery(s.Value) {
 		totalName := "_luxoTotal" + str.Capitalize(s.Name)
 		c.write("%s, %s, err := %s", result, totalName, expr)
@@ -727,6 +741,7 @@ func (c *compiler) compileQueryLocal(s *ast.ValStmt, expr string) {
 	} else {
 		c.write("%s, err := %s", result, expr)
 	}
+	c.recordAwaitQueryOperation(s.Value, beforeIO)
 	c.writeErrorGuard()
 	if lift {
 		if qt.isList {
@@ -1050,22 +1065,38 @@ func binaryScalarAppend(typeName, dst, value string, isEnum bool) (string, bool)
 	}
 }
 
-// isTypeDecl recognizes non-model value codecs, including closed sums.
+// These are the type tables shared by lowering and compile-time inspection.
+type generationTypes struct {
+	generator *GeneratorContext
+	models    map[string]*ast.ModelDecl
+	types     map[string]bool
+	enums     map[string]bool
+}
+
+func (c *compiler) generationTypes() generationTypes {
+	return generationTypes{c.generator, c.models, c.types, c.enums}
+}
+
 func (c *compiler) isTypeDecl(name string) bool {
-	if c.generator != nil && c.generator.sealedDeclaration(name) != nil {
+	return c.generationTypes().isTypeDecl(name)
+}
+
+// isTypeDecl recognizes non-model value codecs, including closed sums.
+func (t generationTypes) isTypeDecl(name string) bool {
+	if t.generator != nil && t.generator.sealedDeclaration(name) != nil {
 		return true
 	}
-	if c.types != nil {
-		return c.types[name]
+	if t.types != nil {
+		return t.types[name]
 	}
-	if c.generator != nil && c.generator.asyncSource != nil {
-		return c.generator.typeDeclarations[name] != nil
+	if t.generator != nil && t.generator.asyncSource != nil {
+		return t.generator.typeDeclarations[name] != nil
 	}
 	// Fallback: if not a model, not a primitive, not an enum — assume it's a type
-	if _, isModel := c.models[name]; isModel {
+	if _, isModel := t.models[name]; isModel {
 		return false
 	}
-	if c.enums[name] {
+	if t.enums[name] {
 		return false
 	}
 	switch name {
@@ -1086,6 +1117,10 @@ func (c *compiler) compileThrow(s *ast.ThrowStmt) {
 func (c *compiler) compileExprStmt(s *ast.ExprStmt) {
 	if await, ok := s.Expr.(*ast.AwaitExpr); ok {
 		c.compileAwaitStmt(await)
+		return
+	}
+	if send, ok := s.Expr.(*ast.BinaryExpr); ok && c.awaitPhasePrefix.splitsChannel(send) {
+		c.compileAwaitChannelSend(send)
 		return
 	}
 	if c.compileForEachStatement(s.Expr) {
@@ -1120,6 +1155,10 @@ func (c *compiler) compileExprStmt(s *ast.ExprStmt) {
 	}
 	// Model queries as standalone statements need error checking
 	if c.isModelQuery(s.Expr) {
+		if c.awaitPhasePrefix.splitsQuery(s.Expr) {
+			c.write("_ = %s", c.compileMaterializedValue(s.Expr, nil))
+			return
+		}
 		expr := c.compileExpr(s.Expr)
 		c.write("if _, err := %s; err != nil {", expr)
 		c.writeErrorReturn("\t", "err")
@@ -1461,6 +1500,10 @@ func (c *compiler) compileMember(e *ast.MemberExpr) string {
 		return "nil"
 	}
 	if e.SafeCall {
+		if c.awaitPhasePrefix.splitsDiagnostic(e) {
+			value, _ := c.compileDebugMember(e, nil)
+			return value
+		}
 		return c.compileSafeAccess(e, nil)
 	}
 	if value, handled := c.compileSealedMember(e); handled {
@@ -1511,6 +1554,9 @@ func (c *compiler) compileInstanceMethod(e *ast.CallExpr) string {
 		if !literal {
 			value = c.compileMaterializedValue(member.Object, &ast.TypeRef{Name: plan.model.Name})
 		}
+		if c.awaitPhasePrefix.splitsSave(e) {
+			return c.compileAwaitInstanceSave(plan, value, false, false)
+		}
 		return fmt.Sprintf("app.%s.save(ctx, %s)", plan.model.Name, value)
 	}
 	member, ok := e.Func.(*ast.MemberExpr)
@@ -1530,6 +1576,13 @@ func (c *compiler) compileInstanceMethod(e *ast.CallExpr) string {
 	varName := c.bindings.name(ident.Name)
 	model := c.models[modelName]
 	idGoName := primaryKeyGoName(model)
+	if c.awaitPhasePrefix.splitsQuery(e) {
+		var b strings.Builder
+		fmt.Fprintf(&b, "app.%s.Where(%sWhere.%s.Eq(%s.%s))", modelName, modelName, idGoName, varName, idGoName)
+		c.prepareAwaitQueryReceiver(&b, e)
+		c.compileTerminalResult(&b, modelName, chainLink{method: member.Field, args: e.Args, expr: e})
+		return b.String()
+	}
 	switch member.Field {
 	case "delete":
 		if model != nil && isSoftDelete(model) {
@@ -1564,10 +1617,16 @@ func (c *compiler) compileCall(e *ast.CallExpr) string {
 	c.checkCollectionCallBoundary(e)
 	c.checkModelQueryReceiver(e)
 	if member, ok := e.Func.(*ast.MemberExpr); ok && member.SafeCall {
+		if c.awaitPhasePrefix.splitsSave(e) {
+			model := member.Object.GetTypeTag()
+			nullable := member.Object.IsNullable()
+			receiver := c.compileMaterializedValue(member.Object, &ast.TypeRef{Name: model, Nullable: nullable})
+			return c.compileAwaitInstanceSave(c.generator.instanceSaves[model], receiver, true, nullable)
+		}
 		return c.compileSafeAccess(member, e)
 	}
 	if e.Group != nil {
-		return c.compileTypedGroup(e.Group)
+		return c.compileTypedGroup(e)
 	}
 	if result, ok := c.compileJoinToString(e); ok {
 		return result
@@ -1709,6 +1768,9 @@ func (c *compiler) compileGenericCall(e *ast.CallExpr) string {
 	}
 	if isNative && declaration != nil {
 		args = append(args, c.compileDeclaredFunctionArguments(e, declaration)...)
+		if phase := c.awaitPhasePrefix; phase != nil && phase.call == e {
+			phase.cut.beforeIO = c.b.Len() + 1
+		}
 		return fmt.Sprintf("%s(%s)", funcExpr, strings.Join(args, ", "))
 	}
 	for _, a := range e.Args {
@@ -1722,6 +1784,9 @@ func isCompiledLocalFunction(fn *ast.FnDecl) bool {
 }
 
 func (c *compiler) compileLocalFunctionCall(call *ast.CallExpr, fn *ast.FnDecl) string {
+	if phase := c.awaitPhasePrefix; phase != nil && phase.forwarders[call] == fn {
+		return c.compileAwaitForwarder(call, fn, "")
+	}
 	target := c.staticFunctions[fn.Name]
 	var args []string
 	if target == "" {
@@ -1748,28 +1813,47 @@ func (c *compiler) compileLocalFunctionCall(call *ast.CallExpr, fn *ast.FnDecl) 
 	return result
 }
 
+func hasVariadicParameter(fn *ast.FnDecl) bool {
+	return len(fn.Params) != 0 && fn.Params[len(fn.Params)-1].Spread
+}
+
 func (c *compiler) compileDeclaredFunctionArguments(call *ast.CallExpr, fn *ast.FnDecl) []string {
-	positions := make(map[string]int, len(fn.Params))
-	for index, param := range fn.Params {
-		positions[param.Name] = index
+	return c.compileFunctionArguments(call, fn, nil)
+}
+
+func (c *compiler) compileFunctionArguments(call *ast.CallExpr, fn *ast.FnDecl, captured []bool) []string {
+	var positions map[string]int
+	capacity := len(fn.Params)
+	if hasVariadicParameter(fn) {
+		capacity += len(call.Args)
 	}
-	args := make([]string, len(fn.Params), len(fn.Params)+len(call.Args))
+	args := make([]string, len(fn.Params), capacity)
+	native := hasDirective(fn.Directives, "native")
 	nextPosition := 0
 	// Capture explicit arguments in source order before arranging the call ABI.
 	for _, argument := range call.Args {
 		position := nextPosition
 		if argument.Name != "" {
+			if positions == nil {
+				positions = make(map[string]int, len(fn.Params))
+				for index, param := range fn.Params {
+					positions[param.Name] = index
+				}
+			}
 			position = positions[argument.Name]
 		} else if position < len(fn.Params) && !fn.Params[position].Spread {
 			nextPosition++
 		}
 		param := fn.Params[position]
-		value, goType := c.compileCallableArgument(argument.Value, param.Type, hasDirective(fn.Directives, "native"))
+		value, goType := c.compileCallableArgument(argument.Value, param.Type, native)
 		if _, literal := argument.Value.(*ast.Literal); !literal {
 			c.resultTmp++
 			name := fmt.Sprintf("_argument%d", c.resultTmp)
 			c.write("var %s %s = %s", name, goType, value)
 			value = name
+			if captured != nil {
+				captured[position] = true
+			}
 		}
 		if param.Spread {
 			args = append(args, value)
@@ -1834,7 +1918,7 @@ func (c *compiler) dbPackage() string {
 	if c.generator == nil {
 		return DriverPG.DriverPkg()
 	}
-	return c.generator.dbPkg
+	return c.generator.driver.DriverPkg()
 }
 
 // compileScopeExpr compiles a scope declaration's expression into Where conditions.
@@ -1846,14 +1930,7 @@ func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope 
 	defer c.generator.endQueryScope()
 	chain := flattenChain(scope.Expr)
 	for _, link := range chain {
-		// Resolve method name: from link.method (chain) or link.expr (standalone call)
-		method := link.method
-		if method == "" {
-			if ident, ok := link.expr.(*ast.Ident); ok {
-				method = ident.Name
-			}
-		}
-		switch method {
+		switch scopeLinkMethod(link) {
 		case "where":
 			c.compileWhereChain(b, modelName, link.args, b.Len() == 0)
 		case "orderBy":
@@ -1866,6 +1943,16 @@ func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope 
 			}
 		}
 	}
+}
+
+func scopeLinkMethod(link chainLink) string {
+	if link.method != "" {
+		return link.method
+	}
+	if ident, ok := link.expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
 }
 
 type queryScopeFrame struct {
@@ -1917,7 +2004,7 @@ func (g *GeneratorContext) endQueryScope() {
 type chainLink struct {
 	method string
 	args   []*ast.NamedArg
-	expr   ast.Expr // for the root node
+	expr   ast.Expr // root expression or source call
 }
 
 type chainStorage [4]chainLink
@@ -1936,16 +2023,12 @@ collect:
 		switch e := expr.(type) {
 		case *ast.CallExpr:
 			if member, ok := e.Func.(*ast.MemberExpr); ok {
-				link := chainLink{method: member.Field, args: e.Args}
-				if member.Field == "select" || inferred.ModelTerminalType(member.Field) != "" {
-					link.expr = e
-				}
-				chain = append(chain, link)
+				chain = append(chain, chainLink{method: member.Field, args: e.Args, expr: e})
 				expr = member.Object
 				continue
 			}
 			if model, method := functionFindModel(e); model != nil {
-				chain = append(chain, chainLink{method: method, args: e.Args[1:]}, chainLink{expr: model})
+				chain = append(chain, chainLink{method: method, args: e.Args[1:], expr: e}, chainLink{expr: model})
 				break collect
 			}
 			// Direct call like ErrorName(args)
@@ -1974,12 +2057,7 @@ func (c *compiler) compileModelChain(modelName string, links []chainLink) string
 		for _, d := range c.api.Directives {
 			if d.Name == "scope" {
 				for _, arg := range d.Args {
-					scopeName := ""
-					if arg.Name != "" {
-						scopeName = arg.Name
-					} else if ident, ok := arg.Value.(*ast.Ident); ok {
-						scopeName = ident.Name
-					}
+					scopeName := queryScopeName(arg)
 					if scopeName == "" {
 						continue
 					}
@@ -2008,6 +2086,16 @@ func (c *compiler) compileModelChain(modelName string, links []chainLink) string
 		c.compileModifierMethod(&b, modelName, link, i, len(links), scopeInjected)
 	}
 	return b.String()
+}
+
+func queryScopeName(arg *ast.NamedArg) string {
+	if arg.Name != "" {
+		return arg.Name
+	}
+	if ident, ok := arg.Value.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
 }
 
 // Evaluate the preceding query before lowering side effects in the next call.
@@ -2562,6 +2650,9 @@ func (c *compiler) compileUnary(e *ast.UnaryExpr) string {
 	if e.Op == "throw" {
 		return c.compileThrowExpr(e.Value)
 	}
+	if c.awaitPhasePrefix.splitsChannel(e) {
+		return c.compileAwaitChannelReceive(e)
+	}
 	if e.Op == "?" {
 		if call, ok := e.Value.(*ast.CallExpr); ok {
 			if member, ok := call.Func.(*ast.MemberExpr); ok && member.SafeCall {
@@ -2571,7 +2662,15 @@ func (c *compiler) compileUnary(e *ast.UnaryExpr) string {
 		operand := c.compileExpr(e.Value)
 		c.resultTmp++
 		name := fmt.Sprintf("_result%d", c.resultTmp)
+		phase := c.awaitPhasePrefix
+		beforeIO := 0
+		if phase.splitsNative(e.Value) {
+			beforeIO = c.b.Len() + 1
+		}
 		c.write("%s, err := %s", name, operand)
+		if beforeIO != 0 {
+			phase.cut.suspensions = append(phase.cut.suspensions, awaitSuspension{beforeIO: beforeIO, afterIO: c.b.Len() + 1})
+		}
 		c.writeErrorGuard()
 		if c.nativeValueModelResult(e.Value) {
 			return "(&" + name + ")"
@@ -2598,7 +2697,7 @@ func (c *compiler) compileUnary(e *ast.UnaryExpr) string {
 			operand = "(" + operand + ")"
 		}
 	}
-	if e.Op == "<-" && e.IsModelType() && !e.IsListType() && c.channelUsesModelValues(e.Value) {
+	if c.receivedModelNeedsReference(e) {
 		return "new(<-" + operand + ")"
 	}
 	return compileUnaryOperation(e, operand)
@@ -2770,18 +2869,30 @@ func isCountedPaginationQuery(expr ast.Expr) bool {
 
 // compileUpdateChain sends statically prepared values through the private query writer.
 // Checks @hash fields and auto-hashes values before update.
-func (c *compiler) compileUpdateChain(b *strings.Builder, modelName string, args []*ast.NamedArg) {
+func (c *compiler) compileUpdateChain(b *strings.Builder, modelName string, args []*ast.NamedArg, snapshot ...bool) {
 	model := c.models[modelName]
 	var sets []string
+	capture := len(snapshot) > 0 && snapshot[0]
 	lastEffect := lastEffectfulArgument(args)
 	for index, arg := range args {
-		sets = append(sets, c.compileUpdateSet(model, arg, index < lastEffect))
+		sets = append(sets, c.compileUpdateSet(model, arg, capture || index < lastEffect, capture))
 	}
 	appendUpdateSets(b, sets)
 }
 
-func (c *compiler) compileUpdateSet(model *ast.ModelDecl, arg *ast.NamedArg, capture bool) string {
-	value, _, _ := c.compileMutationArgument(model, arg, capture)
+func (c *compiler) compileUpdateSet(model *ast.ModelDecl, arg *ast.NamedArg, capture, snapshot bool) string {
+	detach := snapshot && updateValueNeedsSnapshot(arg.Value)
+	value, prepared, hashed := c.compileMutationArgument(model, arg, capture && !detach)
+	if detach && !hashed {
+		field := modelField(model, arg.Name)
+		if field != nil && field.Type != nil {
+			actual := *field.Type
+			if !prepared && !actual.IsList {
+				actual.Nullable = arg.Value.IsNullable()
+			}
+			value = c.captureMutationStorage(value, &actual)
+		}
+	}
 	return fmt.Sprintf("lux.SetField{Col: %q, Val: %s}", c.generator.sqlColumn(arg.Name), value)
 }
 
@@ -2795,21 +2906,29 @@ func appendUpdateSets(b *strings.Builder, sets []string) {
 }
 
 // Keep predicate and assignment evaluation in source order before executing SQL.
-func (c *compiler) compileBulkUpdate(b *strings.Builder, modelName string, args []*ast.NamedArg, position token.Position) {
-	c.validateBulkUpdate(c.models[modelName], args, position)
+func (c *compiler) compileBulkUpdate(b *strings.Builder, modelName string, link chainLink, position token.Position) {
+	c.validateBulkUpdate(c.models[modelName], link.args, position)
+	snapshot := c.awaitPhasePrefix.splitsQuery(link.expr)
+	if snapshot && b.Len() != 0 {
+		c.captureAwaitQueryReceiver(b, false)
+	}
 	var sets []string
-	lastEffect := lastEffectfulArgument(args)
-	for index, arg := range args {
+	lastEffect := lastEffectfulArgument(link.args)
+	for index, arg := range link.args {
 		c.captureQueryReceiver(b, []*ast.NamedArg{arg})
 		if arg.Name == "where" {
 			c.compileBulkMutationBase(b, modelName, arg.Value)
+			if snapshot {
+				c.captureAwaitQueryReceiver(b, false)
+			}
 		} else {
-			sets = append(sets, c.compileUpdateSet(c.models[modelName], arg, index < lastEffect))
+			sets = append(sets, c.compileUpdateSet(c.models[modelName], arg, snapshot || index < lastEffect, snapshot))
 		}
 	}
 	if b.Len() == 0 {
 		c.compileBulkMutationBase(b, modelName, nil)
 	}
+	c.prepareAwaitQueryReceiver(b, link.expr)
 	appendUpdateSets(b, sets)
 }
 
@@ -2847,9 +2966,13 @@ func isHashField(model *ast.ModelDecl, fieldName string) bool {
 //   - PK load:         User.load(id)         → app.loaders.ExtendUser.Load(ctx, id, nil)
 //   - FK load:         Post.load(userId: x)  → app.loaders.PostByUserId.Load(ctx, x, nil)
 //   - Multi-condition: Post.load(userId: x, type: y) → app.loaders.PostByUserIdAndType.Load(ctx, PostByUserIdAndTypeKey{x, y}, nil)
-func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast.NamedArg) {
+func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast.NamedArg, sources ...ast.Expr) {
 	if len(args) == 0 {
 		return
+	}
+	var source ast.Expr
+	if len(sources) != 0 {
+		source = sources[0]
 	}
 
 	// Check if this is a PK load (no named args) or FK/multi-condition load
@@ -2863,7 +2986,7 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 
 	if !hasNamedArgs {
 		// PK load: User.load(id) → app.loaders.ExtendUser.Load(ctx, id, fields)
-		val := c.compileExpr(args[0].Value)
+		val := c.prepareAwaitLoadArgument(source, args[0].Value, c.compileExpr(args[0].Value))
 		fmt.Fprintf(b, "app.loaders.Extend%s.Load(ctx, %s, %s)", modelName, val, c.compiledLoadSelection(args))
 		return
 	}
@@ -2873,7 +2996,7 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	var vals []string
 	for _, arg := range args {
 		names = append(names, arg.Name)
-		vals = append(vals, c.compileExpr(arg.Value))
+		vals = append(vals, c.prepareAwaitLoadArgument(source, arg.Value, c.compileExpr(arg.Value)))
 	}
 
 	// Build loader name: PostByUserIdAndType
@@ -3066,7 +3189,7 @@ func (c *compiler) compileTerminalMethod(b *strings.Builder, modelName string, l
 		c.compileFindChain(b, modelName, link)
 		return true
 	case "load":
-		c.compileLoad(b, modelName, link.args)
+		c.compileLoad(b, modelName, link.args, link.expr)
 		return true
 	}
 	// Check if this is a terminal method first
@@ -3092,7 +3215,7 @@ func (c *compiler) compileTerminalMethod(b *strings.Builder, modelName string, l
 		if link.expr != nil {
 			position = link.expr.GetPos()
 		}
-		c.compileBulkUpdate(b, modelName, link.args, position)
+		c.compileBulkUpdate(b, modelName, link, position)
 		return true
 	}
 	// Seed builder if empty (terminal-only chain without prior modifier)
@@ -3102,6 +3225,7 @@ func (c *compiler) compileTerminalMethod(b *strings.Builder, modelName string, l
 			b.WriteString(".Where()")
 		}
 	}
+	c.prepareAwaitQueryReceiver(b, link.expr)
 	return c.compileTerminalResult(b, modelName, link)
 }
 
@@ -3128,7 +3252,7 @@ func (c *compiler) compileTerminalResult(b *strings.Builder, modelName string, l
 		fmt.Fprintf(b, ".%s(ctx)", str.Capitalize(link.method))
 		return true
 	case "update", "upsert":
-		c.compileUpdateChain(b, modelName, link.args)
+		c.compileUpdateChain(b, modelName, link.args, c.awaitPhasePrefix.splitsQuery(link.expr))
 		return true
 	case "save":
 		b.WriteString(".Exec(ctx)")
@@ -3182,7 +3306,11 @@ func (c *compiler) compileFor(s *ast.ForStmt) {
 
 func (c *compiler) compileForStatement(s *ast.ForStmt) {
 	binding := c.saveBinding(s.VarName)
-	c.compileLoopHeader(s)
+	if c.awaitPhasePrefix.splitsChannel(s) {
+		c.compileAwaitChannelRangeHeader(s)
+	} else {
+		c.compileLoopHeader(s)
+	}
 	if s.VarName != "" {
 		c.vars[s.VarName] = c.loopElementType(s.Collection)
 		c.write("\t_ = %s", c.bindings.name(s.VarName))
@@ -3792,6 +3920,14 @@ func goTypeForValType(value valType) string {
 }
 
 func (c *compiler) emitAwaitTasks(tasks []awaitTask) {
+	c.emitAwaitTaskGroup(tasks, nil)
+}
+
+func (c *compiler) emitAwaitTaskGroup(tasks []awaitTask, phases []awaitTaskPhase) {
+	c.emitAwaitGroupWithAliases(tasks, phases, awaitAliasPair{})
+}
+
+func (c *compiler) emitAwaitGroupWithAliases(tasks []awaitTask, phases []awaitTaskPhase, pair awaitAliasPair) {
 	for _, t := range tasks {
 		if t.modelLiteral() {
 			c.write("%s := new(%s)", c.bindings.name(t.varName), t.valueType.name)
@@ -3806,24 +3942,136 @@ func (c *compiler) emitAwaitTasks(tasks []awaitTask) {
 	c.indent += "\t"
 	c.write("g, gctx := api.NewTaskGroup(ctx)")
 	c.write("_ = gctx")
-	for index := range tasks {
-		group, first := awaitAggregateGroupAt(groups, index)
-		if group != nil {
-			if first {
-				c.emitAwaitAggregateGroup(*group, tasks)
-			}
-			continue
-		}
-		c.emitAwaitTask(tasks[index])
+	if pair.left == "" {
+		c.emitAwaitGroupTasks(tasks, phases, groups, nil, "")
+	} else if canShareAwaitMemoryBodies(phases, groups) {
+		c.emitAwaitGroupTasks(tasks, phases, groups, nil, pair.left+" == "+pair.right)
+	} else {
+		bodies := c.emitReusableAwaitBodies(tasks, phases, groups)
+		c.write("if %s == %s {", pair.left, pair.right)
+		c.indent += "\t"
+		c.emitAwaitGroupTasks(tasks, phases, groups, bodies, "")
+		c.indent = strings.TrimSuffix(c.indent, "\t")
+		c.write("} else {")
+		c.indent += "\t"
+		c.emitAwaitGroupTasks(tasks, nil, groups, bodies, "")
+		c.indent = strings.TrimSuffix(c.indent, "\t")
+		c.write("}")
 	}
-
 	c.write("if err := g.Wait(); err != nil {")
 	c.writeErrorReturn("\t", "err")
 	c.write("}")
 	c.indent = strings.TrimSuffix(c.indent, "\t")
 	c.write("}")
-	for _, t := range tasks {
-		c.write("_ = %s", c.bindings.name(t.varName))
+	for _, task := range tasks {
+		c.retainLocalBinding(task.varName)
+	}
+}
+
+// Share workers when the branch only needs to enable synchronization.
+// Fused aggregates can use different calls in the two plans, and saved
+// models and mutable setters can require different preparation.
+func canShareAwaitMemoryBodies(phases []awaitTaskPhase, groups []awaitAggregateGroup) bool {
+	if len(groups) != 0 {
+		return false
+	}
+	hasMemoryLock := false
+	for _, phase := range phases {
+		if phase.cut.kind == awaitDiagnosticBoundary ||
+			phase.cut.prefix != nil && (len(phase.cut.prefix.saves) != 0 || phase.cut.prefix.detachesUpdateSetters()) {
+			return false
+		}
+		hasMemoryLock = hasMemoryLock || phase.memoryLock != 0
+	}
+	return hasMemoryLock
+}
+
+// A task with no internal phase actions can share its callback across alias
+// branches. TaskGroup controls publication independently of the task body.
+func (c *compiler) emitReusableAwaitBodies(tasks []awaitTask, phases []awaitTaskPhase, groups []awaitAggregateGroup) []string {
+	var bodies []string
+	for index, phase := range phases {
+		if phase.cut.kind != awaitWholeTask || phase.memoryLock != 0 || len(phase.waitFor) != 0 {
+			continue
+		}
+		if group, _ := awaitAggregateGroupAt(groups, index); group != nil {
+			continue
+		}
+		if bodies == nil {
+			bodies = make([]string, len(tasks))
+		}
+		c.resultTmp++
+		name := "_awaitBody" + strconv.Itoa(c.resultTmp)
+		c.write("%s := func() error {", name)
+		c.emitAwaitTaskBody(tasks[index], awaitTaskPhase{})
+		c.write("}")
+		bodies[index] = name
+	}
+	return bodies
+}
+
+func (c *compiler) emitAwaitGroupSynchronization(phases []awaitTaskPhase, condition string) {
+	assignment := ":="
+	if condition != "" {
+		for index, phase := range phases {
+			if phase.memoryLock == index+1 {
+				c.write("var _awaitMemory%d *sync.Mutex", phase.memoryLock)
+			}
+			if phase.signal != "" {
+				c.write("var %s api.TaskPhase", phase.signal)
+			}
+		}
+		c.write("if %s {", condition)
+		c.indent += "\t"
+		assignment = "="
+	}
+	for index, phase := range phases {
+		if phase.memoryLock == index+1 {
+			c.write("_awaitMemory%d %s new(sync.Mutex)", phase.memoryLock, assignment)
+		}
+	}
+	for _, phase := range phases {
+		if phase.signal != "" {
+			c.write("%s %s api.NewTaskPhase()", phase.signal, assignment)
+		}
+	}
+	if condition != "" {
+		c.indent = strings.TrimSuffix(c.indent, "\t")
+		c.write("}")
+	}
+}
+
+func (c *compiler) emitAwaitGroupTasks(tasks []awaitTask, phases []awaitTaskPhase, groups []awaitAggregateGroup, bodies []string, condition string) {
+	c.planAwaitAggregatePhases(tasks, phases, groups)
+	c.emitAwaitInstanceSaveLocks(phases)
+	c.emitAwaitGroupSynchronization(phases, condition)
+	for index := range tasks {
+		group, first := awaitAggregateGroupAt(groups, index)
+		if group != nil && group.canFuseAwaitPhases(phases) {
+			if first {
+				var phase awaitTaskPhase
+				if phases != nil {
+					phase = phases[index]
+				}
+				c.emitAwaitAggregateGroup(*group, tasks, phase)
+			}
+			continue
+		}
+		if bodies != nil && bodies[index] != "" {
+			if phases != nil && phases[index].signal != "" {
+				c.write("g.GoPhase(%s, %s)", phases[index].signal, bodies[index])
+			} else {
+				c.write("g.Go(%s)", bodies[index])
+			}
+			continue
+		}
+		if phases != nil {
+			phase := phases[index]
+			phase.conditional = condition != ""
+			c.emitAwaitPhasedTask(tasks[index], phase)
+		} else {
+			c.emitAwaitTask(tasks[index])
+		}
 	}
 }
 
@@ -3904,7 +4152,8 @@ func (c *compiler) awaitAggregate(taskIndex int, task awaitTask, buffers ...*str
 		aggregate.taskIndex = taskIndex
 		return aggregate, true
 	}
-	chain := flattenChain(task.source)
+	var storage chainStorage
+	chain := storage.flatten(task.source)
 	if len(chain) < 2 {
 		return awaitAggregate{}, false
 	}
@@ -4095,7 +4344,7 @@ func awaitAggregateGroupAt(groups []awaitAggregateGroup, taskIndex int) (*awaitA
 	return nil, false
 }
 
-func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup, tasks []awaitTask) {
+func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup, tasks []awaitTask, phase awaitTaskPhase) {
 	c.aggregateTmp++
 	result := fmt.Sprintf("_luxoAggregates%d", c.aggregateTmp)
 	base := fmt.Sprintf("app.%s.Where(%s)", group.model, strings.Join(group.common, ", "))
@@ -4104,8 +4353,20 @@ func (c *compiler) emitAwaitAggregateGroup(group awaitAggregateGroup, tasks []aw
 		specs[index] = c.compileAggregateSpec(task)
 	}
 	arguments := strings.Join(specs, ", ")
-	c.write("g.Go(func() error {")
+	if phase.signal == "" {
+		c.write("g.Go(func() error {")
+	} else {
+		c.write("g.GoPhase(%s, func() error {", phase.signal)
+		c.emitAwaitPhaseStart(phase)
+	}
 	c.emitAwaitAggregatePreparation(group.tasks, base, arguments)
+	if phase.signal != "" {
+		c.write("\t_awaitAggregateQuery := %s", base)
+		c.write("\t_awaitAggregateSpecs := [...]lux.AggregateSpec{%s}", arguments)
+		c.releaseAwaitMemory(phase)
+		c.write("\t%s.Publish()", phase.signal)
+		base, arguments = "_awaitAggregateQuery", "_awaitAggregateSpecs[:]..."
+	}
 	if c.emitMixedAggregateGroup(group, tasks, base, arguments) {
 		c.write("})")
 		return
@@ -4145,30 +4406,62 @@ func (c *compiler) compileAggregateSpec(task awaitAggregate) string {
 }
 
 func (c *compiler) emitAwaitTask(task awaitTask) {
+	c.emitAwaitPhasedTask(task, awaitTaskPhase{})
+}
+
+func (c *compiler) emitAwaitPhasedTask(task awaitTask, phase awaitTaskPhase) {
+	if phase.signal == "" {
+		c.write("g.Go(func() error {")
+	} else {
+		c.write("g.GoPhase(%s, func() error {", phase.signal)
+	}
+	c.emitAwaitTaskBody(task, phase)
+	c.write("})")
+}
+
+func (c *compiler) emitAwaitTaskBody(task awaitTask, phase awaitTaskPhase) {
+	if c.emitAwaitSendWorker(task, phase) {
+		return
+	}
 	// Fused aggregates never reach this path: compile each remaining expression
 	// exactly once, inside its own error-return and cancellation boundary.
-	body, expression := task.body, ""
-	if body == "" {
+	body, expression, cut := task.body, "", phase.cut
+	queryMaterialized := false
+	assigned := body != ""
+	if cut.prefix != nil && cut.prefix.binding != nil {
+		body, cut = c.compileAwaitDeferredBinding(cut.prefix)
+	} else if body == "" {
 		sub := c.errorCompiler()
+		if cut.kind != awaitWholeTask {
+			sub.awaitPhasePrefix = cut.prefix
+		}
 		sub.indent = c.indent + "\t"
-		if task.valueType.isModel && !task.valueType.isList && !task.isQuery && !task.modelLiteral() {
-			expression = sub.compileFunctionArgument(task.source, &ast.TypeRef{Name: task.valueType.name, Nullable: task.valueType.nullable})
+		if task.isQuery && (sub.awaitPhasePrefix.splitsQuery(task.source) || sub.awaitPhasePrefix.splitsSave(task.source)) {
+			expression = sub.compileMaterializedValue(task.source, nil)
+			queryMaterialized = true
 		} else {
-			expression = sub.compileExpr(task.source)
+			expression, assigned = sub.compileAwaitTaskResult(task)
 		}
 		body = sub.b.String()
+		if sub.awaitPhasePrefix != nil {
+			cut = sub.awaitPhasePrefix.cut
+		}
 	}
-	c.write("g.Go(func() error {")
-	// Absence of these bytes proves the generated body cannot reference ctx.
-	// Literals/comments may conservatively retain an unused capture, never omit a needed one.
-	if strings.Contains(body, "ctx") || strings.Contains(expression, "ctx") {
+	c.emitAwaitPhaseStart(phase)
+	// The body may need ctx directly or through a cancellable send inserted below.
+	needsSendContext := phase.cut.cancelChannelSends && slices.ContainsFunc(cut.suspensions, func(site awaitSuspension) bool { return site.channelSend })
+	if needsSendContext || strings.Contains(body, "ctx") || strings.Contains(expression, "ctx") {
 		c.write("\tctx := gctx")
 		c.write("\t_ = ctx")
 	}
-	c.b.WriteString(body)
-	if task.body != "" {
+	if cut.kind != awaitWholeTask && (phase.signal != "" || phase.memoryLock != 0) {
+		c.emitAwaitSplitBody(body, phase, cut)
+	} else {
+		c.b.WriteString(body)
+	}
+	if assigned {
 		c.write("\treturn nil")
-	} else if task.isQuery {
+	} else if task.isQuery && !queryMaterialized {
 		c.write("\t_awaitValue, err := %s", expression)
 		c.write("\t%s = _awaitValue", c.bindings.name(task.varName))
 		c.write("\treturn err")
@@ -4179,7 +4472,16 @@ func (c *compiler) emitAwaitTask(task awaitTask) {
 		c.write("\t%s = %s", c.bindings.name(task.varName), expression)
 		c.write("\treturn nil")
 	}
-	c.write("})")
+}
+
+func (c *compiler) compileAwaitTaskResult(task awaitTask) (expression string, assigned bool) {
+	if task.valueType.isModel && !task.valueType.isList && !task.isQuery && !task.modelLiteral() {
+		return c.compileFunctionArgument(task.source, &ast.TypeRef{Name: task.valueType.name, Nullable: task.valueType.nullable}), false
+	}
+	if c.compileAwaitForwarderToTaskResult(task) {
+		return "", true
+	}
+	return c.compileExpr(task.source), false
 }
 
 // compileStringMethod compiles Luxo string methods to Go standard library calls.
@@ -4412,8 +4714,12 @@ func (c *compiler) compileCallableArgument(expr ast.Expr, ref *ast.TypeRef, nati
 	if !native {
 		return value, compiledFunctionGoType(ref, c.models)
 	}
-	if ref != nil && !ref.Nullable && !ref.IsList && c.models[ref.Name] != nil {
+	if nativeCopiesModelValue(ref, c.models) {
 		value = "*(" + value + ")"
 	}
 	return value, nativeGoType(ref, c.models)
+}
+
+func nativeCopiesModelValue(ref *ast.TypeRef, models map[string]*ast.ModelDecl) bool {
+	return ref != nil && !ref.Nullable && !ref.IsList && models[ref.Name] != nil
 }

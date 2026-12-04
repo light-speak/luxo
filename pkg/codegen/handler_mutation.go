@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -268,6 +269,14 @@ func (c *compiler) compileMutationArgument(model *ast.ModelDecl, argument *ast.N
 		value = c.captureExpressionValue(argument.Value, value, typ)
 	}
 	return value, prepared, hashed
+}
+
+func (c *compiler) captureMutationStorage(value string, typ *ast.TypeRef) string {
+	c.resultTmp++
+	captured := "_awaitSetter" + strconv.Itoa(c.resultTmp)
+	c.write("var %s %s = %s", captured, resolveGoType(typ), value)
+	writeSaveClone(c.b, captured, captured, typ, c.indent)
+	return captured
 }
 
 func preparedMutationField(field *ast.FieldDecl) bool {

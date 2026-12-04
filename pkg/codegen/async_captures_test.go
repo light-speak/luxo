@@ -64,3 +64,43 @@ func TestAsyncCapturesFollowLexicalScopes(t *testing.T) {
 	walker.scoped(&ast.AwaitExpr{Body: &ast.Block{}})
 	walker.scoped(&ast.TransactionExpr{Body: &ast.Block{}})
 }
+
+func TestAwaitCaptureWritesFollowLexicalScopes(t *testing.T) {
+	outer := map[string]valType{"value": {}, "it": {}}
+	for _, test := range []struct {
+		name     string
+		body     string
+		captured string
+		writes   bool
+	}{
+		{"binding", "value = 2", "value", true},
+		{"nested member", "value.field.leaf = 2", "value", true},
+		{"lexical shadow", "val outer = value if true { var value = 1 value = 2 }", "value", false},
+		{"snapshot", "async { value = 2 }", "value", false},
+		{"transaction block", "transaction { it = 2 }", "it", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tokens, errors := lexer.New("fn probe() {"+test.body+"}", "capture.luxo").Tokenize()
+			if len(errors) != 0 {
+				t.Fatal(errors)
+			}
+			file, failures := parser.New(tokens).Parse("capture.luxo")
+			if len(failures) != 0 {
+				t.Fatal(failures)
+			}
+			walker := asyncCaptures{outer: outer, shadow: make(map[string]int), found: make(map[string]bool), trackWrites: true}
+			walker.block(file.Functions[0].Body)
+			if len(walker.found) != 1 || !walker.found[test.captured] || walker.writes[test.captured] != test.writes {
+				t.Fatalf("captured %v, wrote %v; want %q with writes=%v", walker.found, walker.writes, test.captured, test.writes)
+			}
+		})
+	}
+}
+
+func TestAwaitObjectCaptureRequiresTypeMetadata(t *testing.T) {
+	captures := awaitObjectCaptures{}
+	captures.record("", true)
+	if len(captures.access) != 0 {
+		t.Fatal("untyped fixture added an object dependency")
+	}
+}

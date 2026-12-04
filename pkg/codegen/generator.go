@@ -80,7 +80,6 @@ type GeneratorContext struct {
 	singleObjectDepth  bool
 	driver             DBDriver
 	sqlDialect         lux.Dialect
-	dbPkg              string
 	ids                StableIDs
 	events             *EventContext
 	requestParams      map[string][]*ast.ParamDecl
@@ -106,13 +105,14 @@ type GeneratorContext struct {
 	globalValues       map[string]generatedGlobalValue
 	sealed             *sealedPlan
 	instanceSaves      map[string]*instanceSavePlan
+	awaitHandler       *awaitHandlerPlan
 }
 
 // Generator is kept as a source-compatible alias for GeneratorContext.
 type Generator = GeneratorContext
 
 func defaultGenerator() *GeneratorContext {
-	return &GeneratorContext{driver: DriverPG, dbPkg: DriverPG.DriverPkg(), sqlDialect: pgdialect.Dialect{}}
+	return &GeneratorContext{driver: DriverPG, sqlDialect: pgdialect.Dialect{}}
 }
 
 // NewGenerator creates an isolated generator for one compilation.
@@ -130,7 +130,6 @@ func NewGenerator(config GeneratorConfig) (*GeneratorContext, error) {
 	return &GeneratorContext{
 		driver:     driver,
 		sqlDialect: pgdialect.Dialect{},
-		dbPkg:      driver.DriverPkg(),
 		ids:        cloneStableIDs(config.IDs),
 		events:     cloneEventContext(config.Events),
 	}, nil

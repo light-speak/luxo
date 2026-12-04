@@ -44,7 +44,7 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	}
 	writeRowReadArena(b, useArena)
 	if plan := g.instanceSaves[name]; plan != nil {
-		plan.write(b, "%s._luxoSaveLoaded = [%d]uint64{}; %s._luxoSaveExplicit = [%d]uint64{}; %s._luxoSaveConstructed = true; %s._luxoSaveHasSnapshot = false\n", recv, plan.words, recv, plan.words, recv, recv)
+		plan.write(b, "%s._luxoSaveLoaded = [%d]uint64{}; %s._luxoSaveExplicit = [%d]uint64{}; %s._luxoSaveConstructed = true; %s._luxoSaveHasSnapshot = false\n", recv, plan.wordCount(), recv, plan.wordCount(), recv, recv)
 	}
 	seen := ""
 	if input && len(g.objectDefaults[name]) > 0 {
@@ -119,11 +119,6 @@ func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDe
 			writeReadLuxoValue(b, f, goField, enums)
 		}
 	}
-}
-
-func writeReadLuxoFieldArena(b *strings.Builder, f *ast.FieldDecl, fieldID int, goField string, enums map[string]bool) {
-	fmt.Fprintf(b, "\t\tcase %d:", fieldID)
-	writeReadLuxoValueArena(b, f, goField, enums)
 }
 
 func writeReadLuxoField(b *strings.Builder, f *ast.FieldDecl, fieldID int, goField string, enums map[string]bool) {
