@@ -15,6 +15,35 @@ api scoped(): [Probe] @scope(allowed) {
 }
 `
 
+func TestHandlerScopeExpansionStateIsOwnedByTheEmission(t *testing.T) {
+	const model = `model Probe @noTime {
+ id: Int @id
+ flag: Boolean
+ scope allowed = where(flag: true)
+}`
+	template := defaultGenerator()
+	result := analyzePermissionFixture(t, model+scopedCycleAPI)
+	first := template.withRequestDeclarations(result, nil)
+	second := template.withRequestDeclarations(result, nil)
+	if first.scopeExpansion == nil || second.scopeExpansion == nil || first.scopeExpansion == second.scopeExpansion {
+		t.Fatal("each scoped handler emission needs independent expansion state")
+	}
+	scope := result.Files[0].Models[0].Scopes[0]
+	if !first.beginQueryScope("Probe", scope) || first.beginQueryScope("Probe", scope) {
+		t.Fatal("the first handler did not detect its recursive scope")
+	}
+	first.endQueryScope()
+	if template.scopeExpansion != nil || !second.beginQueryScope("Probe", scope) || second.scopeExpansion.err != nil {
+		t.Fatal("scope expansion affected another handler")
+	}
+	second.endQueryScope()
+
+	unscoped := analyzePermissionFixture(t, model+`api read(): [Probe] { return Probe.all() }`)
+	if bound := template.withRequestDeclarations(unscoped, nil); bound.scopeExpansion != nil {
+		t.Fatal("an unscoped handler reserved scope expansion state")
+	}
+}
+
 func TestScopeExpansionRejectsCycles(t *testing.T) {
 	const childCase = "LUXO_TEST_SCOPE_CYCLE"
 	child := os.Getenv(childCase)
