@@ -45,10 +45,24 @@ func (g *GeneratorContext) schemaModelOwnership(result *semantic.Result) (map[st
 // withRequestDeclarations borrows immutable declarations only for this emission.
 // Schema and handlers must not interpret parameter types independently.
 func (g *GeneratorContext) withRequestDeclarations(result *semantic.Result, enums map[string]bool) *GeneratorContext {
-	bound := *g
-	bound.requestParams = make(map[string][]*ast.ParamDecl)
+	params := make(map[string][]*ast.ParamDecl)
+	scoped := false
 	for _, api := range g.collectSchemaAPIs(result, enums) {
-		bound.requestParams[api.name] = api.params
+		params[api.name] = api.params
+		scoped = scoped || hasDirective(api.directives, "scope")
 	}
+	if scoped {
+		// Store the expansion state with the handler context that owns it.
+		bound := &struct {
+			GeneratorContext
+			expansion queryScopeExpansion
+		}{GeneratorContext: *g}
+		bound.requestParams = params
+		bound.expansion.active = bound.expansion.local[:0]
+		bound.scopeExpansion = &bound.expansion
+		return &bound.GeneratorContext
+	}
+	bound := *g
+	bound.requestParams = params
 	return &bound
 }

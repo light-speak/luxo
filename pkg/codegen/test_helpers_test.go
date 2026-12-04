@@ -6,6 +6,18 @@ import (
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
+func generateHandlerFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
+	return defaultGenerator().generateHandlerFile(result, packageName, enums)
+}
+
+func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
+	source, err := g.generateHandlerFileChecked(result, packageName, enums)
+	if err != nil {
+		panic(err)
+	}
+	return source
+}
+
 func mustNewGenerator(tb testing.TB, config GeneratorConfig) *GeneratorContext {
 	tb.Helper()
 	generator, err := NewGenerator(config)
