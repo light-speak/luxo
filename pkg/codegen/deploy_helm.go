@@ -263,6 +263,8 @@ func generateValuesYAML(modules []moduleInfo, projectName string, backends helmB
 	b.WriteString("      memory: 256Mi\n")
 	b.WriteString("  env:\n")
 	b.WriteString("    CORS_ORIGIN: \"*\"\n")
+	b.WriteString("    LRPC_MAX_OPEN: \"\"\n")
+	b.WriteString("    LRPC_UNARY_RESERVE: \"\"\n")
 	b.WriteString("  autoscaling:\n")
 	b.WriteString("    enabled: false\n")
 	b.WriteString("    minReplicas: 2\n")
@@ -635,6 +637,10 @@ func generateGatewayDeployment(nats bool) []byte {
 	b.WriteString("              value: {{ .Values.gateway.port | quote }}\n")
 	b.WriteString("            - name: CORS_ORIGIN\n")
 	b.WriteString("              value: {{ .Values.gateway.env.CORS_ORIGIN | quote }}\n")
+	b.WriteString("            - name: LRPC_MAX_OPEN\n")
+	b.WriteString("              value: {{ .Values.gateway.env.LRPC_MAX_OPEN | quote }}\n")
+	b.WriteString("            - name: LRPC_UNARY_RESERVE\n")
+	b.WriteString("              value: {{ .Values.gateway.env.LRPC_UNARY_RESERVE | quote }}\n")
 	if nats {
 		writeHelmBackendEnvironment(&b, "NATS_URL", "nats")
 	}

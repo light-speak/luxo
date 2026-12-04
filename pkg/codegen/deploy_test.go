@@ -348,6 +348,8 @@ func TestGenerateDeployFiles_Basic(t *testing.T) {
 		"LUXO_PORT:",
 		"GATEWAY_PORT",
 		"CORS_ORIGIN",
+		`LRPC_MAX_OPEN: "${LRPC_MAX_OPEN:-}"`,
+		`LRPC_UNARY_RESERVE: "${LRPC_UNARY_RESERVE:-}"`,
 		"volumes:",
 		"pgdata:",
 		"depends_on:",

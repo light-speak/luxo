@@ -164,6 +164,8 @@ func TestInitProjectEnvExample(t *testing.T) {
 		"LUXO_QUEUE_BACKEND=none",
 		"LUXO_CACHE_BACKEND=none",
 		"CORS_ORIGIN=*",
+		"# LRPC_MAX_OPEN=32",
+		"# LRPC_UNARY_RESERVE=0",
 		"LOG_LEVEL=info",
 		"LOG_REQUESTS_FULL=true",
 		"sample 1 in 100 successful requests",
