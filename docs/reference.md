@@ -299,26 +299,7 @@ selected value. Input DTOs remain strict; shared input/output types generate
 
 Event payloads are explicit snapshots. The authenticated example uses the application's `User` auth model.
 
-```luxo
-type DanmakuSnapshot { roomId: Int text: String }
-type NotificationSnapshot { userId: Int text: String }
-type ScoreEvent { matchId: Int score: Int }
-event DanmakuSent(roomId: Int, danmaku: DanmakuSnapshot)
-event NotificationCreated(userId: Int, notification: NotificationSnapshot)
-
-// Event-driven stream with filter
-api watchDanmaku(roomId: Int): DanmakuSnapshot @stream(DanmakuSent) {
-  it.roomId == roomId
-}
-
-// Auth-filtered stream
-api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth {
-  it.userId == my.id
-}
-
-// Go-controlled stream
-api watchLiveScore(matchId: Int): ScoreEvent @stream @native
-```
+[Streaming API example](../README.md#real-time-streams)
 
 ## Quick Start
 

@@ -291,26 +291,7 @@ getUser(1) {
 
 事件载荷使用显式快照。鉴权示例使用应用中已声明的`User`认证主体。
 
-```luxo
-type DanmakuSnapshot { roomId: Int text: String }
-type NotificationSnapshot { userId: Int text: String }
-type ScoreEvent { matchId: Int score: Int }
-event DanmakuSent(roomId: Int, danmaku: DanmakuSnapshot)
-event NotificationCreated(userId: Int, notification: NotificationSnapshot)
-
-// 事件驱动 + 过滤器
-api watchDanmaku(roomId: Int): DanmakuSnapshot @stream(DanmakuSent) {
-  it.roomId == roomId
-}
-
-// 身份过滤
-api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth {
-  it.userId == my.id
-}
-
-// Go 完全控制
-api watchLiveScore(matchId: Int): ScoreEvent @stream @native
-```
+[实时流 API 示例](../README_CN.md#实时流)
 
 ## 快速开始
 

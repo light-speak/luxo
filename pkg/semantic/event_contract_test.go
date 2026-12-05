@@ -9,9 +9,9 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
-func TestReferenceStreamExamples(t *testing.T) {
+func TestREADMEStreamExamples(t *testing.T) {
 	for file, heading := range map[string]string{
-		"docs/reference.md": "### Real-time Streams", "docs/reference.zh.md": "### 实时流",
+		"README.md": "### Real-time Streams", "README_CN.md": "### 实时流",
 	} {
 		t.Run(file, func(t *testing.T) {
 			content, err := os.ReadFile("../../" + file)

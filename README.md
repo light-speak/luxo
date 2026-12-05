@@ -16,6 +16,35 @@ api greet(name: String): String {
 
 Use the [reference](docs/reference.md#the-language) to explore models, queries, and field selection. SDK sources live in [TypeScript](packages/client), [Dart](packages/dart), [Kotlin](packages/kotlin), and [Swift](https://github.com/light-speak/luxo-swift).
 
+
+<details>
+<summary>Streaming example</summary>
+
+### Real-time Streams
+
+```luxo
+type DanmakuSnapshot { roomId: Int text: String }
+type NotificationSnapshot { userId: Int text: String }
+type ScoreEvent { matchId: Int score: Int }
+event DanmakuSent(roomId: Int, danmaku: DanmakuSnapshot)
+event NotificationCreated(userId: Int, notification: NotificationSnapshot)
+
+// Event-driven stream with filter
+api watchDanmaku(roomId: Int): DanmakuSnapshot @stream(DanmakuSent) {
+  it.roomId == roomId
+}
+
+// Auth-filtered stream
+api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth {
+  it.userId == my.id
+}
+
+// Go-controlled stream
+api watchLiveScore(matchId: Int): ScoreEvent @stream @native
+```
+
+</details>
+
 ## Architecture
 
 The Luvia gateway supports JSON and Luxo Binary over HTTP and WebSocket. In embedded mode the gateway and modules run in one Go process. Cluster mode deploys them separately and uses Luxo RPC between modules. PostgreSQL is the supported database backend. [Architecture details](docs/reference.md#architecture)

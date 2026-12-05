@@ -16,6 +16,35 @@ api greet(name: String): String {
 
 在[参考手册](docs/reference.zh.md#语言特性)里查看模型、查询和字段选择。SDK 源码见 [TypeScript](packages/client)、[Dart](packages/dart)、[Kotlin](packages/kotlin) 和 [Swift](https://github.com/light-speak/luxo-swift)。
 
+
+<details>
+<summary>实时流示例</summary>
+
+### 实时流
+
+```luxo
+type DanmakuSnapshot { roomId: Int text: String }
+type NotificationSnapshot { userId: Int text: String }
+type ScoreEvent { matchId: Int score: Int }
+event DanmakuSent(roomId: Int, danmaku: DanmakuSnapshot)
+event NotificationCreated(userId: Int, notification: NotificationSnapshot)
+
+// 事件驱动 + 过滤器
+api watchDanmaku(roomId: Int): DanmakuSnapshot @stream(DanmakuSent) {
+  it.roomId == roomId
+}
+
+// 身份过滤
+api watchNotifications: NotificationSnapshot @stream(NotificationCreated) @auth {
+  it.userId == my.id
+}
+
+// Go 完全控制
+api watchLiveScore(matchId: Int): ScoreEvent @stream @native
+```
+
+</details>
+
 ## 架构
 
 Luvia 网关通过 HTTP 和 WebSocket 支持 JSON 与 Luxo Binary。内嵌模式在一个 Go 进程运行网关和模块；集群模式分别部署，两者之间使用 Luxo RPC。当前支持 PostgreSQL。[架构详情](docs/reference.zh.md#架构)
