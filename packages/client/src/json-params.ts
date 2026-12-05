@@ -1,7 +1,7 @@
 import { assertInt64 } from './int64'
 import { dateTimeFromJSON } from './datetime'
 import { enumRawValue } from './enum'
-import { encodeLuxoJSON } from './json'
+import { encodeJSONBytes, encodeLuxoJSON } from './json'
 import { assertJSONResourceSource, JSONResourceCompiler, opaqueJSONResource } from './json-resource'
 import type { JSONResourcePlan } from './json-resource'
 import type { APISchema, SelectionFieldSchema } from './transport'
@@ -33,7 +33,6 @@ interface ParameterPlan {
 const emptyTypes: TypeSchema = Object.freeze({})
 const checkedScalarTypes = new Set(['Int', 'Duration', 'DateTime'])
 const projectedTypes = new Set(['Bytes', 'Enum'])
-const nativeBytes = Uint8Array.prototype as Uint8Array & { toBase64(): string }
 
 /** Compile scalar checks and wire projections once, outside the request path. */
 export class JSONParamValidator {
@@ -171,10 +170,7 @@ function projectList(field: FieldPlan, value: unknown, depth: number): unknown[]
 function projectValue(field: FieldPlan, value: unknown, depth: number): unknown {
   if (!field.object) {
     if (field.enumName !== undefined) return enumRawValue(value, field.enumName)
-    // The native brand check also accepts Uint8Array values from another realm.
-    const encode = nativeBytes.toBase64
-    if (typeof encode !== 'function') throw new TypeError('JSON Bytes require native Uint8Array.toBase64 support')
-    return encode.call(value as Uint8Array)
+    return encodeJSONBytes(value as Uint8Array)
   }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError(`${field.name} must be an object`)

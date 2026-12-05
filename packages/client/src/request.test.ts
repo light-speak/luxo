@@ -17,6 +17,23 @@ class GetUserRequest extends GeneratedRequest {
   toJSONParameters(): Record<string, unknown> { return { id: this.id } }
 }
 
+it('reports a missing native Base64 capability for generated JSON Bytes', () => {
+  const original = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'toBase64')
+  const writer = new JSONRequestWriter()
+  try {
+    Object.defineProperty(Uint8Array.prototype, 'toBase64', { configurable: true, value: undefined })
+    expect(() => writer.writeBytes(Uint8Array.of(1, 2))).toThrow(
+      'JSON Bytes require native Uint8Array.toBase64 support',
+    )
+    expect(writer.toString()).toBe('')
+    writer.writeValue('ordinary JSON')
+    expect(writer.toString()).toBe('"ordinary JSON"')
+  } finally {
+    if (original) Object.defineProperty(Uint8Array.prototype, 'toBase64', original)
+    else Reflect.deleteProperty(Uint8Array.prototype, 'toBase64')
+  }
+})
+
 it('preserves sealed static and legacy JSON controls and direct scalar writing', () => {
   const writer = new JSONRequestWriter()
   writer.writeValue('text'); writer.writeBytes(Uint8Array.of(1, 2))
