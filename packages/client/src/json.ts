@@ -230,3 +230,12 @@ function validateJSONValue(value: unknown, depth: number): unknown {
   }
   return value
 }
+
+const nativeBytes = Uint8Array.prototype as Uint8Array & { toBase64?: () => string }
+
+export function encodeJSONBytes(value: Uint8Array): string {
+  // The intrinsic also checks the Uint8Array brand across realms.
+  const encode = nativeBytes.toBase64
+  if (typeof encode !== 'function') throw new TypeError('JSON Bytes require native Uint8Array.toBase64 support')
+  return encode.call(value)
+}

@@ -2,7 +2,7 @@ import { PreparedSelection } from './selection'
 import type { Encoder } from './codec'
 import type { Filter, Sorter } from './types'
 import { assertInt64 } from './int64'
-import { encodeBoundedLuxoJSON, encodeLuxoJSON } from './json'
+import { encodeBoundedLuxoJSON, encodeJSONBytes, encodeLuxoJSON } from './json'
 
 /** Shared controls remain on the original generated parameter object. */
 export interface RequestValues {
@@ -29,8 +29,7 @@ export class JSONRequestWriter {
   writeJSON(value: unknown): void { this.source += encodeBoundedLuxoJSON(value) }
   writeBytes(value: Uint8Array): void {
     if (!(value instanceof Uint8Array)) throw new TypeError('Bytes requires Uint8Array')
-    const bytes = Uint8Array.prototype as Uint8Array & { toBase64(): string }
-    this.writeValue(bytes.toBase64.call(value))
+    this.writeValue(encodeJSONBytes(value))
   }
   toString(): string { return this.source }
 }
