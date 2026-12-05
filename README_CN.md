@@ -83,6 +83,19 @@ model User @crud {
 | **多服务** | ⚠️ Apollo Federation 成熟但运维复杂，需额外网关层和服务间协调 | ⚠️ 原生点对点 RPC 调用，但多服务编排仍需服务网格/发现（Istio、Consul 等） | ❌ 服务间调用需手写 HTTP 客户端或引入额外框架 | ✅ `extend` 跨服务扩展类型 + 内建网关路由 + 原生 RPC 调用，多服务协作开箱即用 |
 | **扩展性** | ❌ 单体迁移到 Federation 需要重写 resolver、添加 `@key`/`@external` 注解、部署 Apollo Router | ❌ 服务拆分需要重新定义 `.proto`、重新生成 stub、重写调用代码 | ❌ 每次拆分都要新建路由、新写 HTTP 客户端、新建部署配置 | ✅ 编译器从同一份 Schema 契约生成 embedded/cluster 入口、RPC 路由和 Federation loader |
 
+## 性能实测
+
+PostgreSQL 查询每次返回 100 行，采用 8 并发 H2C 请求。下表是 Luxo 候选提交 `01ca34a` 在 PostgreSQL 16.14 上四轮实测的中位数。
+
+| 实现 | 窄投影 请求/秒 | 窄投影 P95 (ms) | 宽投影 请求/秒 | 宽投影 P95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Luxo Binary | 8,001 | 1.51 | 2,573 | 3.70 |
+| Gin + GORM | 3,406 | 4.06 | 1,164 | 11.27 |
+| Gin + Ent | 3,768 | 3.57 | 1,186 | 11.14 |
+| gqlgen + pgx | 1,270 | 8.26 | 501 | 19.66 |
+
+[完整基准结果与测试方法](docs/benchmarks.md)
+
 ## 语言特性
 
 Luxo 是后端编程语言，不只是 Schema DSL。标量类型包括 `Int`、`Float`、`String`、`Boolean`、`DateTime`、`Duration`、`UUID`、`Decimal`、`Bytes`、`JSON`；泛型运行时类型包括 `Result<T>`、`Channel<T>`、`Page<T>`、`Cursor<T>`。Luxo 编译到 Go。

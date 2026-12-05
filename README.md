@@ -83,6 +83,19 @@ One source definition drives the generated server, database layer, migrations, s
 | **Multi-service** | ⚠️ Apollo Federation is mature but operationally complex — requires extra gateway layer and cross-service coordination | ⚠️ Native point-to-point RPC, but multi-service orchestration still needs service mesh/discovery (Istio, Consul, etc.) | ❌ Inter-service calls require hand-written HTTP clients or additional frameworks | ✅ `extend` for cross-service type composition + built-in gateway routing + native RPC — multi-service out of the box |
 | **Scaling** | ❌ Monolith-to-federation migration requires rewriting resolvers, adding `@key`/`@external` annotations, deploying Apollo Router | ❌ Service split requires redefining `.proto` files, regenerating stubs, rewriting client calls | ❌ Every split means new routes, new HTTP clients, new deployment configs | ✅ The compiler generates embedded and clustered entry points, RPC routing, and federation loaders from the same schema contract |
 
+## Benchmarks
+
+The PostgreSQL workload returns 100 rows per response with eight concurrent H2C requests. These are four-round medians on PostgreSQL 16.14 at Luxo candidate `01ca34a`.
+
+| Implementation | Narrow req/s | Narrow P95 (ms) | Wide req/s | Wide P95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Luxo Binary | 8,001 | 1.51 | 2,573 | 3.70 |
+| Gin + GORM | 3,406 | 4.06 | 1,164 | 11.27 |
+| Gin + Ent | 3,768 | 3.57 | 1,186 | 11.14 |
+| gqlgen + pgx | 1,270 | 8.26 | 501 | 19.66 |
+
+[Full benchmark results and methodology](docs/benchmarks.md)
+
 ## The Language
 
 Luxo is a backend programming language, not only a schema DSL. Its scalar types are `Int`, `Float`, `String`, `Boolean`, `DateTime`, `Duration`, `UUID`, `Decimal`, `Bytes`, and `JSON`; generic runtime types include `Result<T>`, `Channel<T>`, `Page<T>`, and `Cursor<T>`. Luxo compiles to Go.
