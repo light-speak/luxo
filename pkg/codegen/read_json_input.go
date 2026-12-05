@@ -184,6 +184,6 @@ func writeJSONInputTextConversion(b *strings.Builder, name string, isEnum bool, 
 	case name == "UUID":
 		fmt.Fprintf(b, "%sreturn uuid.Parse(text)\n", indent)
 	default:
-		fmt.Fprintf(b, "%sreturn decimal.NewFromString(text)\n", indent)
+		fmt.Fprintf(b, "%sreturn lux.ParseDecimal(text)\n", indent)
 	}
 }

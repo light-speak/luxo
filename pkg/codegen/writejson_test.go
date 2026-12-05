@@ -1236,7 +1236,7 @@ func TestGenerateWriteLuxoUUIDDecimalBytesJSON(t *testing.T) {
 	if strings.Contains(code, "decimal.RequireFromString") {
 		t.Errorf("Decimal ReadLuxo must not panic on invalid wire input:\n%s", code)
 	}
-	if !strings.Contains(code, "decimal.NewFromString") || !strings.Contains(code, "dec.Fail(err)") {
+	if !strings.Contains(code, "lux.ParseDecimal") || !strings.Contains(code, "dec.Fail(err)") {
 		t.Errorf("Decimal ReadLuxo should report parse failures through Decoder:\n%s", code)
 	}
 	if !strings.Contains(code, "ReadBytes()") {

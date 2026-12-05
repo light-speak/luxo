@@ -3,9 +3,11 @@ package lux
 import (
 	"cmp"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/decimaltext"
 	"github.com/shopspring/decimal"
 )
 
@@ -46,6 +48,73 @@ func SubDecimal(left, right decimal.Decimal) (decimal.Decimal, error) {
 func decimalAlignmentAllowed(left, right decimal.Decimal) bool {
 	gap := int64(left.Exponent()) - int64(right.Exponent())
 	return gap >= -MaxDecimalAlignment && gap <= MaxDecimalAlignment
+}
+
+// ParseDecimal decodes Luxo's decimal text with its signed 32-bit exponent.
+// Large exponents stay compact; Luxo formatting and arithmetic have separate budgets.
+func ParseDecimal(text string) (decimal.Decimal, error) {
+	if short, ok := decimaltext.ParseShort(text); ok {
+		return short, nil
+	}
+	marker := strings.IndexByte(text, 'e')
+	if upper := strings.IndexByte(text, 'E'); marker < 0 || (upper >= 0 && upper < marker) {
+		marker = upper
+	}
+	if marker >= 0 {
+		if compact, ok := parseDecimalWithExponent(text[:marker], text[marker+1:]); ok {
+			return compact, nil
+		}
+	}
+	value, err := decimal.NewFromString(text)
+	if err == nil {
+		return value, nil
+	}
+	if compact, ok := parseCompactDecimal(text, marker); ok {
+		return compact, nil
+	}
+	return decimal.Decimal{}, err
+}
+
+// Reapply the exponent to a validated mantissa without materializing padding.
+func parseDecimalWithExponent(mantissa, text string) (decimal.Decimal, bool) {
+	exponent, err := strconv.ParseInt(text, 10, 32)
+	if err != nil {
+		return decimal.Decimal{}, false
+	}
+	value, err := decimal.NewFromString(mantissa)
+	if err != nil || exponent+int64(value.Exponent()) < math.MinInt32 {
+		return decimal.Decimal{}, false
+	}
+	// The mantissa has no exponent suffix, so its exponent is nonpositive.
+	return value.Shift(int32(exponent)), true
+}
+
+func parseCompactDecimal(text string, marker int) (decimal.Decimal, bool) {
+	var exponent int64
+	if marker >= 0 {
+		var err error
+		exponent, err = strconv.ParseInt(text[marker+1:], 10, 32)
+		if err != nil {
+			return decimal.Decimal{}, false
+		}
+		text = text[:marker]
+	}
+	whole, fraction, _ := strings.Cut(text, ".")
+	// An exponent can shrink when the mantissa has fractional digits.
+	if int64(len(fraction)) > exponent-math.MinInt32 {
+		return decimal.Decimal{}, false
+	}
+	if whole == "" && len(fraction) > 0 && (fraction[0] == '+' || fraction[0] == '-') {
+		return decimal.Decimal{}, false
+	}
+	if strings.Contains(fraction, ".") {
+		return decimal.Decimal{}, false
+	}
+	coefficient, err := decimal.NewFromString(whole + fraction)
+	if err != nil {
+		return decimal.Decimal{}, false
+	}
+	return coefficient.Shift(int32(exponent - int64(len(fraction)))), true
 }
 
 // FormatDecimal preserves precision without expanding unbounded exponent padding.

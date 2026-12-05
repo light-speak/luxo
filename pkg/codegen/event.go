@@ -338,10 +338,10 @@ func writeEventScalarUnmarshal(b *strings.Builder, fieldID int, value string, re
 
 func writeEventDecimalUnmarshal(b *strings.Builder, value string, nullable bool) {
 	if nullable {
-		fmt.Fprintf(b, "\t\t\tif raw := dec.ReadStringPtr(); raw != nil { parsed, err := decimal.NewFromString(*raw); if err != nil { return err }; %s = &parsed } else { %s = nil }\n", value, value)
+		fmt.Fprintf(b, "\t\t\tif raw := dec.ReadStringPtr(); raw != nil { parsed, err := lux.ParseDecimal(*raw); if err != nil { return err }; %s = &parsed } else { %s = nil }\n", value, value)
 		return
 	}
-	fmt.Fprintf(b, "\t\t\tparsed, err := decimal.NewFromString(dec.ReadString()); if err != nil { return err }; %s = parsed\n", value)
+	fmt.Fprintf(b, "\t\t\tparsed, err := lux.ParseDecimal(dec.ReadString()); if err != nil { return err }; %s = parsed\n", value)
 }
 
 func eventScalarReadExpression(typeName string, isEnum, nullable bool) string {
@@ -425,7 +425,7 @@ func writeEventListUnmarshal(b *strings.Builder, fieldID int, value string, ref 
 	if isObject {
 		writeEventObjectReadValue(b, item, "\t\t\t\t", methods...)
 	} else if typeName == "Decimal" {
-		b.WriteString("\t\t\t\tparsed, err := decimal.NewFromString(dec.ReadString()); if err != nil { return err }\n")
+		b.WriteString("\t\t\t\tparsed, err := lux.ParseDecimal(dec.ReadString()); if err != nil { return err }\n")
 		fmt.Fprintf(b, "\t\t\t\t%s = parsed\n", item)
 	} else if isEventBuiltin(typeName) || isEnum {
 		fmt.Fprintf(b, "\t\t\t\t%s = %s\n", item, eventScalarReadExpression(typeName, isEnum, false))

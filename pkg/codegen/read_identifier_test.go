@@ -16,6 +16,7 @@ import (
     "time"
     "github.com/google/uuid"
     "github.com/shopspring/decimal"
+    "github.com/light-speak/luxo/pkg/lux"
     "github.com/light-speak/luxo/pkg/lux/codec"
 )
 `)

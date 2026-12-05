@@ -116,6 +116,19 @@ func TestDecimalDatabaseConditions(t *testing.T) {
 			t.Fatal("aggregate value changed", err)
 		}
 	}
+	for _, text := range []string{"1e-16383", "9e131071"} {
+		if _, err := Exec(t.Context(), db, "INSERT INTO decimal_conditions VALUES ($1::text::numeric)", text); err != nil {
+			t.Fatal(err)
+		}
+		condition, err := field.FilterOp("eq", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := NewQuery[testUser](db, "decimal_conditions", nil, []lux.Condition{condition})
+		if count, err := query.Count(t.Context()); err != nil || count != 1 {
+			t.Fatalf("numeric filter %s: count=%d, error=%v", text, count, err)
+		}
+	}
 	condition, err := field.FilterOp("eq", "1e2147483647")
 	if err != nil {
 		t.Fatal("protocol-valid Decimal rejected before backend binding", err)

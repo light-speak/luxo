@@ -422,3 +422,20 @@ func assertNextField(t *testing.T, dec *codec.Decoder, id int) {
 		t.Fatalf("field = %d, want %d, error = %v", dec.FieldID(), id, dec.Err())
 	}
 }
+
+func TestJSONToBinaryPreservesCompactDecimal(t *testing.T) {
+	s := New()
+	s.RegisterType(&TypeDecl{Name: "Amount", Fields: []Field{{ID: 1, Name: "value", Type: FieldDecimal}}})
+	for _, value := range []string{"1e-16383", "1e131071"} {
+		message, err := s.JSONToBinary("Amount", []byte(`{"value":"`+value+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoder := codec.NewDecoder(message)
+		decoder.SkipArenaHeader()
+		assertNextField(t, decoder, 1)
+		if got := decoder.ReadString(); got != value || decoder.NextField() || decoder.Err() != nil {
+			t.Fatalf("decimal changed: %q, %v", got, decoder.Err())
+		}
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/light-speak/luxo/pkg/lux/datetime"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
-	"github.com/shopspring/decimal"
 )
 
 var (
@@ -155,7 +154,7 @@ func (f DecimalField) FilterOp(op, val string) (Condition, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := decimal.NewFromString(val)
+	v, err := ParseDecimal(val)
 	if err != nil {
 		return nil, ErrInvalidFilterValue
 	}

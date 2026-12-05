@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
@@ -453,9 +454,9 @@ func TestBinaryDecimalRequestCompactOutput(t *testing.T) {
 	if err := registry.RegisterParams("decimal", metadata); err != nil {
 		t.Fatal(err)
 	}
-	for _, exponent := range []int32{-2147483648, 2147483647} {
-		value := decimal.New(123, exponent)
-		body := mustEncodeBinaryRequest(t, 1, nil, map[string]any{"value": value, "values": []decimal.Decimal{value}}, metadata)
+	for _, value := range []decimal.Decimal{decimal.New(123, -2147483648), decimal.New(123, 2147483647), decimal.New(1234567890123456789, -16383)} {
+		exponent, coefficient := value.Exponent(), value.Coefficient().Int64()
+		body := mustEncodeBinaryRequest(t, 1, nil, map[string]any{"value": lux.FormatDecimal(value), "values": []decimal.Decimal{value}}, metadata)
 		if len(body) > 128 {
 			t.Fatal("decimal request expanded", len(body))
 		}
@@ -464,11 +465,11 @@ func TestBinaryDecimalRequestCompactOutput(t *testing.T) {
 			t.Fatal(err)
 		}
 		scalar, err := request.ParamDecimal("value")
-		if err != nil || scalar.Exponent() != exponent || scalar.Coefficient().Int64() != 123 {
+		if err != nil || scalar.Exponent() != exponent || scalar.Coefficient().Int64() != coefficient {
 			t.Fatal("scalar representation changed", err)
 		}
 		items, err := request.ParamDecimalArray("values")
-		if err != nil || len(items) != 1 || items[0].Exponent() != exponent || items[0].Coefficient().Int64() != 123 {
+		if err != nil || len(items) != 1 || items[0].Exponent() != exponent || items[0].Coefficient().Int64() != coefficient {
 			t.Fatal("list representation changed", err)
 		}
 	}
@@ -502,7 +503,7 @@ func TestBinaryDecimalListPreservesCoefficientAndExponent(t *testing.T) {
 		t.Fatalf("decoded %d values: %v", len(values), err)
 	}
 	for index, text := range texts {
-		want, err := decimal.NewFromString(text)
+		want, err := lux.ParseDecimal(text)
 		if err != nil {
 			t.Fatalf("invalid test input %q: %v", text, err)
 		}
@@ -556,7 +557,7 @@ func TestBinaryDecimalListPreservesErrorClassification(t *testing.T) {
 }
 
 func FuzzBinaryDecimalListElement(f *testing.F) {
-	for _, seed := range []string{"", "42", "-.42", "1.2.3", "+", "1e-3", "9999999999999999999", "\xff"} {
+	for _, seed := range []string{"", "42", "-.42", "1.2.3", "+", "1e-3", "9999999999999999999", "1e-16383", "1.2e-2147483648", "1234567890123456789e131071", ".-5e10001", "\xff"} {
 		f.Add([]byte(seed))
 	}
 	meta := ParamMeta{Name: "values", Type: "Decimal", IsList: true}
@@ -574,6 +575,9 @@ func FuzzBinaryDecimalListElement(f *testing.F) {
 			return
 		}
 		expected, parseErr := decimal.NewFromString(expectedText)
+		if parseErr != nil {
+			expected, parseErr = lux.ParseDecimal(expectedText)
+		}
 		if parseErr != nil {
 			if value != nil || consumed != 0 || err == nil || err.Error() != "param values[0]: invalid decimal" {
 				t.Fatalf("expected invalid decimal for %q, got consumed=%d err=%v", expectedText, consumed, err)
@@ -2905,4 +2909,10 @@ func TestExtendedParameterRequestReuseAndStreamSnapshot(t *testing.T) {
 	if params["p64"] != int64(42) {
 		t.Fatal("stream parameter snapshot changed after reuse")
 	}
+}
+
+func TestStaticDecimalExponentCompatibility(t *testing.T) {
+	expected := decimal.New(1, -16383)
+	testStaticParam(t, "scalar", `"1e-16383"`, expected, (*Request).ParamDecimal, `"1.2e-2147483648"`, `".-1e10001"`)
+	testStaticParam(t, "array", `["1e-16383","\u0031e-16383"]`, []decimal.Decimal{expected, expected}, (*Request).ParamDecimalArray, `["1e99999999999"]`)
 }

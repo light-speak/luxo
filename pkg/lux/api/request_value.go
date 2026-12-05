@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
@@ -183,14 +184,14 @@ func parseDecimalParam(raw []byte) (decimal.Decimal, error) {
 	if err != nil {
 		return decimal.Decimal{}, err
 	}
-	return decimal.NewFromString(value)
+	return lux.ParseDecimal(value)
 }
 
 // The strict array reader has already checked the complete value and Unicode.
 // Plain quoted decimal text does not need another JSON syntax scan.
 func parseDecimalArrayValue(raw []byte) (decimal.Decimal, error) {
 	if len(raw) >= 2 && raw[0] == '"' && bytes.IndexByte(raw, '\\') < 0 {
-		return decimal.NewFromString(string(raw[1 : len(raw)-1]))
+		return lux.ParseDecimal(string(raw[1 : len(raw)-1]))
 	}
 	return parseDecimalParam(raw)
 }

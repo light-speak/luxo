@@ -206,9 +206,9 @@ func writeReadLuxoTypedValue(b *strings.Builder, f *ast.FieldDecl, goField strin
 		}
 	case "Decimal":
 		if f.Type.Nullable {
-			fmt.Fprintf(b, "\n\t\t\tif raw := dec.ReadStringPtr(); raw != nil { value, err := decimal.NewFromString(*raw); if err != nil { dec.Fail(err) } else { %s = &value } } else { %s = nil }\n", goField, goField)
+			fmt.Fprintf(b, "\n\t\t\tif raw := dec.ReadStringPtr(); raw != nil { value, err := lux.ParseDecimal(*raw); if err != nil { dec.Fail(err) } else { %s = &value } } else { %s = nil }\n", goField, goField)
 		} else {
-			fmt.Fprintf(b, "\n\t\t\t{ raw := dec.ReadString(); if dec.Err() == nil { value, err := decimal.NewFromString(raw); if err != nil { dec.Fail(err) } else { %s = value } } }\n", goField)
+			fmt.Fprintf(b, "\n\t\t\t{ raw := dec.ReadString(); if dec.Err() == nil { value, err := lux.ParseDecimal(raw); if err != nil { dec.Fail(err) } else { %s = value } } }\n", goField)
 		}
 	case "Bytes", "JSON":
 		if f.Type.Nullable {
@@ -265,7 +265,7 @@ func writeReadScalarArrayValue(b *strings.Builder, elemType, goField string, isE
 	case "UUID":
 		fmt.Fprintf(b, "{ _a := dec.ReadUUIDArray(); %s = make([]uuid.UUID, len(_a)); for _index, _item := range _a { %s[_index] = uuid.UUID(_item) } }", goField, goField)
 	case "Decimal":
-		fmt.Fprintf(b, "{ _a := dec.ReadStringArray(); %s = make([]decimal.Decimal, len(_a)); for _index, _item := range _a { value, err := decimal.NewFromString(_item); if err != nil { dec.Fail(err); break }; %s[_index] = value } }", goField, goField)
+		fmt.Fprintf(b, "{ _a := dec.ReadStringArray(); %s = make([]decimal.Decimal, len(_a)); for _index, _item := range _a { value, err := lux.ParseDecimal(_item); if err != nil { dec.Fail(err); break }; %s[_index] = value } }", goField, goField)
 	}
 }
 

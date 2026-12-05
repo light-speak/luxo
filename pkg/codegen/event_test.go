@@ -617,7 +617,7 @@ func TestEventCodecNullableObjectAndDecimalWriters(t *testing.T) {
 	writeEventObjectUnmarshal(&b, 1, "e.Payload", &ast.TypeRef{Name: "Payload", Nullable: true})
 	writeEventDecimalUnmarshal(&b, "e.Amount", true)
 	writeEventListUnmarshal(&b, 2, "e.Amounts", &ast.TypeRef{Name: "Decimal", IsList: true}, false, false)
-	for _, want := range []string{"e.Payload == nil", "enc.WritePresent()", "e.Payload = &Payload{}", "dec.ReadStringPtr()", "decimal.NewFromString(dec.ReadString())"} {
+	for _, want := range []string{"e.Payload == nil", "enc.WritePresent()", "e.Payload = &Payload{}", "dec.ReadStringPtr()", "lux.ParseDecimal(dec.ReadString())"} {
 		if !strings.Contains(b.String(), want) {
 			t.Fatalf("nullable/object codec missing %q:\n%s", want, b.String())
 		}

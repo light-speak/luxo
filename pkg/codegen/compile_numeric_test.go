@@ -53,9 +53,12 @@ fn render(value: Decimal): String { return "value=${value}" }
 `, `package generated
 import("bytes";"testing";"github.com/shopspring/decimal";"github.com/light-speak/luxo/pkg/lux";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec")
 func TestCompactOutput(t *testing.T){
- for _,input:=range []string{"1e2147483647","-1e-2147483648","1.2300"}{
-  value:=decimal.RequireFromString(input);text:=lux.FormatDecimal(value)
+ for _,value:=range []decimal.Decimal{decimal.New(1,2147483647),decimal.New(-1,-2147483648),decimal.New(1,-16383),decimal.New(12300,-4)}{
+  text:=lux.FormatDecimal(value)
   item:=Snapshot{Value:value,Optional:&value,Values:[]decimal.Decimal{value}}
+  rawInput:=[]byte("{\"value\":\""+text+"\",\"optional\":\""+text+"\",\"values\":[\""+text+"\"]}")
+  var structured Snapshot
+  if err:=structured.ReadJSONInput(rawInput);err!=nil||structured.Optional==nil||len(structured.Values)!=1||lux.CompareDecimal(structured.Value,value)!=0||lux.CompareDecimal(*structured.Optional,value)!=0||lux.CompareDecimal(structured.Values[0],value)!=0{t.Fatal("structured JSON roundtrip",err)}
   var buf api.ResponseBuf
   if err:=item.WriteLuxo(&buf,nil);err!=nil{t.Fatal(err)}
   if len(buf.B)>512{t.Fatal("row expanded",len(buf.B))}
@@ -66,7 +69,7 @@ func TestCompactOutput(t *testing.T){
   items,err:=ReadColumnarSnapshot(buf.B);if err!=nil||len(items)!=1||lux.CompareDecimal(items[0].Value,value)!=0{t.Fatal("column roundtrip",err)}
   event:=ChangedEvent{Value:value,Optional:&value,Values:[]decimal.Decimal{value}}
   raw,err:=event.MarshalLuxo();if err!=nil||len(raw)>512{t.Fatal("event expanded",len(raw),err)}
-  var decoded ChangedEvent;if err:=decoded.UnmarshalLuxo(raw);err!=nil||lux.CompareDecimal(decoded.Value,value)!=0{t.Fatal("event roundtrip",err)}
+  var decoded ChangedEvent;if err:=decoded.UnmarshalLuxo(raw);err!=nil||decoded.Optional==nil||len(decoded.Values)!=1||lux.CompareDecimal(decoded.Value,value)!=0||lux.CompareDecimal(*decoded.Optional,value)!=0||lux.CompareDecimal(decoded.Values[0],value)!=0{t.Fatal("event roundtrip",err)}
   raw,err=NewRejected(value).Data.AppendJSON(nil);if err!=nil||!bytes.Contains(raw,[]byte(text))||len(raw)>128{t.Fatal("error text",len(raw),err)}
   got,err:=(&App{}).render(t.Context(),value);if err!=nil||got!="value="+text{t.Fatal("template",err)}
  }
