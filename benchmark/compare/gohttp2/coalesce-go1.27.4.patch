@@ -1,0 +1,85 @@
+--- a/src/net/http/internal/http2/luxo_buffered_request.go
++++ b/src/net/http/internal/http2/luxo_buffered_request.go
+@@ -54,7 +54,11 @@
+ 	if cs.reqBodyClosed != nil {
+ 		return errStopReqBodyWrite
+ 	}
+-	if cs.flow.available() < int32(size) {
++	available, ok := cs.flow.available()
++	if !ok {
++		return ConnectionError(ErrCodeFlowControl)
++	}
++	if available < int32(size) {
+ 		return errBufferedBodyCredit
+ 	}
+ 	cs.flow.take(int32(size))
+--- a/src/net/http/internal/http2/luxo_buffered_request_test.go
++++ b/src/net/http/internal/http2/luxo_buffered_request_test.go
+@@ -37,9 +37,10 @@
+ 	if used, err := cs.tryBufferedBody(&ClientRequest{Method: "POST"}, headers); !used || err != nil {
+ 		t.Fatalf("used=%t, err=%v", used, err)
+ 	}
+-	if !body.used || !cs.sentEndStream || wire.calls != 1 ||
+-		cs.flow.available() != 65535-int32(len(data)) || cs.flow.conn.available() != 65535-int32(len(data)) {
+-		t.Fatalf("writes=%d body=%t end=%t credit=%d", wire.calls, body.used, cs.sentEndStream, cs.flow.available())
++	credit, ok := cs.flow.available()
++	wantCredit := int32(initialWindowSize - len(data))
++	if !body.used || !cs.sentEndStream || wire.calls != 1 || !ok || credit != wantCredit || cs.flow.conn.n != wantCredit {
++		t.Fatalf("writes=%d body=%t end=%t credit=%d", wire.calls, body.used, cs.sentEndStream, credit)
+ 	}
+ 	fr := NewFramer(nil, wire)
+ 	first, err := fr.ReadFrame()
+@@ -61,7 +62,7 @@
+ 	}{
+ 		{"expect", func(_ *clientStream, r *ClientRequest) { r.Header = Header{"Expect": {"100-continue"}} }},
+ 		{"trailers", func(_ *clientStream, r *ClientRequest) { r.Trailer = Header{"X-Result": {"1"}} }},
+-		{"stream credit", func(c *clientStream, _ *ClientRequest) { c.flow.n = 1 }},
++		{"stream credit", func(c *clientStream, _ *ClientRequest) { c.flow.delta = 1 - c.flow.conn.initial }},
+ 		{"connection credit", func(c *clientStream, _ *ClientRequest) { c.flow.conn.n = 1 }},
+ 		{"frame limit", func(c *clientStream, _ *ClientRequest) { c.cc.maxFrameSize = 16 }},
+ 		{"method", func(_ *clientStream, r *ClientRequest) { r.Method = "PUT" }},
+@@ -70,9 +71,9 @@
+ 			wire, cs, body := luxoBufferedTestStream(make([]byte, 4100))
+ 			req := &ClientRequest{Method: "POST"}
+ 			tc.setup(cs, req)
+-			want := cs.flow.available()
++			wantDelta, wantConn := cs.flow.delta, cs.flow.conn.n
+ 			if used, err := cs.tryBufferedBody(req, []byte{1}); used || err != nil || body.used ||
+-				wire.calls != 0 || cs.flow.available() != want {
++				wire.calls != 0 || cs.flow.delta != wantDelta || cs.flow.conn.n != wantConn {
+ 				t.Fatalf("fallback: used=%t err=%v writes=%d", used, err, wire.calls)
+ 			}
+ 		})
+@@ -91,9 +92,21 @@
+ 			cs.abortErr = failure
+ 		}
+ 		if used, err := cs.tryBufferedBody(&ClientRequest{Method: "POST"}, []byte{1}); !used || err != failure ||
+-			wire.calls != 0 || cs.flow.available() != 65535 {
++			wire.calls != 0 || cs.flow.delta != 0 || cs.flow.conn.n != initialWindowSize {
+ 			t.Fatalf("expected %v: used=%t err=%v writes=%d", failure, used, err, wire.calls)
+ 		}
++	}
++}
++
++func TestLuxoBufferedBodyRetainsConnectionFlowError(t *testing.T) {
++	wire, cs, _ := luxoBufferedTestStream(make([]byte, 4100))
++	cs.flow.conn.flowErr = true
++	used, err := cs.tryBufferedBody(&ClientRequest{Method: "POST"}, []byte{1})
++	if !used || err != ConnectionError(ErrCodeFlowControl) || wire.calls != 0 || cs.sentEndStream {
++		t.Fatalf("flow error: used=%t err=%v writes=%d end=%t", used, err, wire.calls, cs.sentEndStream)
++	}
++	if cs.flow.delta != 0 || cs.flow.conn.n != initialWindowSize {
++		t.Fatal("flow error changed the request credit")
+ 	}
+ }
+ 
+@@ -103,7 +116,7 @@
+ 	cc := &ClientConn{bw: writer, fr: NewFramer(writer, nil), maxFrameSize: 16384}
+ 	body := &luxoBufferedFixture{data: data}
+ 	cs := &clientStream{cc: cc, ID: 1, reqBodyContentLength: int64(len(data)), reqBody: body}
+-	cs.flow.n = 65535
+-	cs.flow.conn = &outflow{n: 65535}
++	cc.flow.init()
++	cs.flow.conn = &cc.flow
+ 	return wire, cs, body
+ }

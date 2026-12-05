@@ -1,0 +1,25 @@
+schema:
+ - schema.graphqls
+exec:
+ filename: generated.go
+ package: gqlfixture
+model:
+ filename: model/models_gen.go
+ package: model
+resolver:
+ layout: follow-schema
+ dir: .
+ filename_template: "{name}.resolvers.go"
+ type: Resolver
+ package: gqlfixture
+models:
+ Int64:
+  model:
+   - github.com/99designs/gqlgen/graphql.Int64
+ Post:
+  fields:
+   user:
+    resolver: true
+  extraFields:
+   UserID:
+    type: int64

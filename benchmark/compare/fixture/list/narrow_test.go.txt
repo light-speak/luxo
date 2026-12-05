@@ -1,0 +1,120 @@
+package main
+
+import (
+	"fmt"
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"google.golang.org/protobuf/proto"
+	"math"
+	"testing"
+)
+
+func TestNarrowProjection(t *testing.T) {
+	for _, rows := range []int{0, 1, 128} {
+		for _, value := range []int64{0, 42, -42, math.MaxInt64, math.MinInt64} {
+			data, _ := records(rows, 2, value)
+			expected := &NarrowRowList{Rows: make([]*NarrowRow, rows)}
+			for i := range data {
+				expected.Rows[i] = &NarrowRow{F0: value, F1: value}
+			}
+			verifyNarrow(t, data, expected)
+		}
+	}
+	data := make([]Record, 128)
+	expected := &NarrowRowList{Rows: make([]*NarrowRow, 128)}
+	for i := range data {
+		data[i].F0 = int64(i)*71 - 4000
+		data[i].F1 = int64(i)*-193 + 7000
+		expected.Rows[i] = &NarrowRow{F0: data[i].F0, F1: data[i].F1}
+	}
+	verifyNarrow(t, data, expected)
+}
+func verifyNarrow(t *testing.T, data []Record, expected *NarrowRowList) {
+	t.Helper()
+	var buf api.ResponseBuf
+	if err := WriteColumnarRecord(&buf, data, mask(t, 2)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := proto.Marshal(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadColumnarRecord(buf.B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded NarrowRowList
+	if err := proto.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(data) || len(decoded.Rows) != len(data) {
+		t.Fatal("row count")
+	}
+	for i, want := range data {
+		if got[i] != want || decoded.Rows[i].F0 != want.F0 || decoded.Rows[i].F1 != want.F1 {
+			t.Fatalf("row %d differs", i)
+		}
+	}
+	t.Logf("rows=%d luxo=%d narrowProtobuf=%d", len(data), len(buf.B), len(raw))
+}
+
+var sinkNarrow *NarrowRowList
+
+func BenchmarkNarrow(b *testing.B) {
+	for _, value := range []int64{0, 42, math.MaxInt64} {
+		data, _ := records(128, 2, value)
+		source := &NarrowRowList{Rows: make([]*NarrowRow, 128)}
+		for i := range source.Rows {
+			source.Rows[i] = &NarrowRow{F0: value, F1: value}
+		}
+		selection := mask(b, 2)
+		var encoded api.ResponseBuf
+		if err := WriteColumnarRecord(&encoded, data, selection); err != nil {
+			b.Fatal(err)
+		}
+		raw, err := proto.Marshal(source)
+		if err != nil {
+			b.Fatal(err)
+		}
+		prefix := fmt.Sprintf("value=%d/", value)
+		b.Run(prefix+"LuxoWrite", func(b *testing.B) {
+			buf := api.ResponseBuf{B: make([]byte, 0, len(encoded.B))}
+			b.ReportAllocs()
+			for b.Loop() {
+				buf.B = buf.B[:0]
+				if err := WriteColumnarRecord(&buf, data, selection); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(prefix+"ProtoWrite", func(b *testing.B) {
+			buf := make([]byte, 0, len(raw))
+			b.ReportAllocs()
+			for b.Loop() {
+				var err error
+				buf, err = proto.MarshalOptions{}.MarshalAppend(buf[:0], source)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(prefix+"LuxoRead", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var err error
+				sinkLuxo, err = ReadColumnarRecord(encoded.B)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(prefix+"ProtoRead", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				sinkNarrow = &NarrowRowList{}
+				if err := proto.Unmarshal(raw, sinkNarrow); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

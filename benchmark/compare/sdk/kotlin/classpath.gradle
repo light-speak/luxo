@@ -1,0 +1,17 @@
+allprojects {
+    plugins.withId('org.jetbrains.kotlin.jvm') {
+        if (project == rootProject) {
+            tasks.register('benchmarkClasspaths') {
+                dependsOn tasks.named('classes')
+                doLast {
+                    def destination = System.getenv('LUXO_BENCH_CLASSPATH_DIR')
+                    if (!destination) throw new GradleException('Missing LUXO_BENCH_CLASSPATH_DIR')
+                    def runtime = sourceSets.main.runtimeClasspath.files.findAll { it.exists() }
+                    def compiler = (sourceSets.main.runtimeClasspath + configurations.testRuntimeClasspath).files.findAll { it.exists() }
+                    file(destination + '/classpath.txt').text = runtime.join(File.pathSeparator)
+                    file(destination + '/compiler-classpath.txt').text = compiler.join(File.pathSeparator)
+                }
+            }
+        }
+    }
+}

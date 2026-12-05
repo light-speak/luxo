@@ -1,0 +1,128 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"github.com/jackc/pgx/v5"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/schema"
+	"github.com/light-speak/luxo/pkg/lux/selection"
+	contract "luxo-benchmark-contract"
+	"luxo-benchmark-contract/check"
+)
+
+func TestPostgresContract(t *testing.T) {
+	dsn := os.Getenv("BENCH_TEST_DSN")
+	if dsn == "" {
+		t.Fatal("BENCH_TEST_DSN is required for the generated fixture")
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation := new(check.Observation)
+	cfg.ConnConfig.Tracer = queryTrace{observation}
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	router, err := newBenchmarkRouter(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Verify(t, binaryContractAdapter(t, router, check.Network(t, router), observation), observation)
+}
+
+// This adapter only translates the common correctness corpus. Never time it.
+func binaryContractAdapter(t *testing.T, router *api.Router, handler http.Handler, observation *check.Observation) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			ID int64 `json:"id"`
+			contract.ListRequest
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/fair/")
+		fields, err := selection.Parse(input.Select)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model := router.Schema.Models["Post"]
+		mask, err := schema.SelectToFieldMask(fields, model, router.Schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := map[string]any{}
+		if name == "getPost" {
+			params["id"] = input.ID
+		} else {
+			fillListParams(t, params, input.ListRequest)
+		}
+		body, err := api.EncodeBinaryRequest(router.Schema.APIs[name].ID, mask, params, router.Registry.ParamOrder(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/luvia", bytes.NewReader(body))
+		request = request.WithContext(r.Context())
+		request.Header.Set("X-Luxo-Mode", "binary")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		observation.Body(len(body), response.Body.Len())
+		w.WriteHeader(response.Code)
+		if response.Code != http.StatusOK {
+			_, _ = w.Write(response.Body.Bytes())
+			return
+		}
+		var decoded []byte
+		if name == "getPost" {
+			decoded, err = schema.BinaryToJSON(nil, response.Body.Bytes(), model, router.Schema)
+		} else {
+			decoded, err = schema.BinaryPaginatedListToJSON(nil, response.Body.Bytes(), model, router.Schema)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(append(append([]byte(`{"data":`), decoded...), '}'))
+	})
+}
+
+func fillListParams(t *testing.T, params map[string]any, input contract.ListRequest) {
+	t.Helper()
+	if err := input.NormalizePage(); err != nil {
+		t.Fatal(err)
+	}
+	params["page"], params["pageSize"] = int64(input.Page), int64(input.PageSize)
+	filters := make([]api.Filter, len(input.Filters))
+	for i, filter := range input.Filters {
+		filters[i] = api.Filter{Field: filter.Field, Operator: filter.Operator, Value: filter.Value}
+	}
+	sorters := make([]api.Sorter, 0, len(input.Sorters)+1)
+	hasID := false
+	for _, sorter := range input.Sorters {
+		sorters = append(sorters, api.Sorter{Field: sorter.Field, Order: strings.ToLower(sorter.Order)})
+		hasID = hasID || sorter.Field == "id"
+	}
+	if !hasID {
+		sorters = append(sorters, api.Sorter{Field: "id", Order: "asc"})
+	}
+	params["$filters"], params["$sorters"] = filters, sorters
+}
+
+type queryTrace struct{ observation *check.Observation }
+
+func (q queryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	q.observation.Query(data.SQL)
+	return ctx
+}
+func (q queryTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

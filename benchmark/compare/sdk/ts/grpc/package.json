@@ -1,0 +1,11 @@
+{
+  "name": "luxo-benchmark-grpc-node",
+  "private": true,
+  "version": "0.0.0",
+  "engines": {"node": "26.9.0"},
+  "dependencies": {
+    "@grpc/grpc-js": "1.14.6",
+    "google-protobuf": "4.0.3"
+  },
+  "devDependencies": {"grpc-tools": "1.13.1"}
+}

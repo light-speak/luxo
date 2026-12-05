@@ -1,0 +1,7 @@
+name: luxo_dart_benchmark
+publish_to: none
+environment:
+  sdk: '>=3.13.4 <4.0.0'
+dependencies:
+  luxo_client:
+    path: runtime

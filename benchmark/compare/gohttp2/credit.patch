@@ -1,0 +1,78 @@
+--- a/src/net/http/internal/http2/flow.go
++++ b/src/net/http/internal/http2/flow.go
+@@ -30,7 +30,11 @@
+ // It returns the number of bytes to send in a WINDOW_UPDATE frame to the peer.
+ // Window updates are accumulated and sent when the unsent capacity
+ // is at least inflowMinRefresh or will at least double the peer's available window.
+-func (f *inflow) add(n int) (connAdd int32) {
++func (f *inflow) add(n int) int32 {
++	return f.addWithMinRefresh(n, inflowMinRefresh)
++}
++
++func (f *inflow) addWithMinRefresh(n int, minRefresh int32) int32 {
+ 	if n < 0 {
+ 		panic("negative update")
+ 	}
+@@ -42,7 +46,7 @@
+ 		panic("flow control update exceeds maximum window size")
+ 	}
+ 	f.unsent = int32(unsent)
+-	if f.unsent < inflowMinRefresh && f.unsent < f.avail {
++	if f.unsent < minRefresh && f.unsent < f.avail {
+ 		// If there aren't at least inflowMinRefresh bytes of window to send,
+ 		// and this update won't at least double the window, buffer the update for later.
+ 		return 0
+--- a/src/net/http/internal/http2/transport.go
++++ b/src/net/http/internal/http2/transport.go
+@@ -2375,11 +2375,15 @@
+ 		return
+ 	}
+ 
++	minRefresh := int32(inflowMinRefresh)
++	if err == nil {
++		minRefresh = 32 << 10
++	}
+ 	cc.mu.Lock()
+-	connAdd := cc.inflow.add(n)
++	connAdd := cc.inflow.addWithMinRefresh(n, minRefresh)
+ 	var streamAdd int32
+ 	if err == nil { // No need to refresh if the stream is over or failed.
+-		streamAdd = cs.inflow.add(n)
++		streamAdd = cs.inflow.addWithMinRefresh(n, minRefresh)
+ 	}
+ 	cc.mu.Unlock()
+ 
+--- /dev/null
++++ b/src/net/http/internal/http2/luxo_credit_test.go
+@@ -0,0 +1,31 @@
++package http2
++
++import "testing"
++
++func TestLuxoReadCreditBatchesAndRestoresLowWindows(t *testing.T) {
++	const batch = 32 << 10
++	const step = 4 << 10
++	var f inflow
++	f.init(65535)
++	for i := 1; i <= 8; i++ {
++		if !f.take(step) {
++			t.Fatal("initial connection credit exhausted")
++		}
++		want := int32(0)
++		if i == 8 {
++			want = batch
++		}
++		if got := f.addWithMinRefresh(step, batch); got != want {
++			t.Fatalf("read %d: restored %d, want %d", i, got, want)
++		}
++	}
++	if f.avail != 65535 || f.unsent != 0 {
++		t.Fatalf("unexpected credit after batch: %+v", f)
++	}
++	if !f.take(65535) || f.addWithMinRefresh(step, batch) != step {
++		t.Fatal("did not return credit immediately when the window was empty")
++	}
++	if returned := f.add(step); returned != step {
++		t.Fatalf("unused credit: restored %d, need %d", returned, step)
++	}
++}
