@@ -8,6 +8,7 @@ import okio.ByteString.Companion.toByteString
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
+import kotlin.random.Random
 import kotlin.coroutines.CoroutineContext
 
 // MARK: - WebSocket Transport
@@ -18,7 +19,7 @@ import kotlin.coroutines.CoroutineContext
  *
  * Features:
  * - Implements Transport.call() via request/response over WebSocket
- * - Auto-reconnect the connection (1s, 2s, 4s... up to 30s), never replay subscriptions
+ * - Auto-reconnect with jittered backoff up to 30s, never replay subscriptions
  * - Subscription API for streaming data
  *
  * Usage:
@@ -107,11 +108,11 @@ class LuxoWebSocket(
                 reconnectAttempt = 0
                 val error = LuxoError("CancelledError", 0, "WebSocket credentials changed")
                 val observers = disconnectObservers()
-                failPending(error)
+                failPending(error, reconnect = true)
                 Triple(socket, observers, error)
             }
-            renewal?.complete(Unit)
             if (!connected && autoReconnect) scheduleReconnect()
+            renewal?.complete(Unit)
             state
         } ?: return
         val (socket, observers, error) = retired
@@ -178,7 +179,7 @@ class LuxoWebSocket(
     }
 
     fun connect() = synchronized(connectionLock) {
-        if (connected || connecting || closed || renewalReady != null || authError != null) return@synchronized
+        if (connected || connecting || closed || reconnectJob != null || renewalReady != null || authError != null) return@synchronized
         if (connectionReady.isCompleted) connectionReady = CompletableDeferred()
         connecting = true
         openSocket()
@@ -274,12 +275,11 @@ class LuxoWebSocket(
             ws = null
             failure = subscriptionError ?: LuxoError("NetworkError", 0, error.message)
             val observers = disconnectObservers()
-            failPending(error, failure)
             if (expired) {
                 authError = error
                 beginRenewal()
             }
-            if (autoReconnect && !closed) scheduleReconnect()
+            failPending(error, failure, reconnect = true)
             observers
         }
         notifyDisconnected(observers, failure)
@@ -307,6 +307,7 @@ class LuxoWebSocket(
     private fun beginRenewal() {
         if (closed || onTokenExpired == null || renewalReady != null) return
         reconnectJob?.cancel()
+        reconnectJob = null
         val revision = credentialRevision
         val ready = CompletableDeferred<Unit>()
         renewalReady = ready
@@ -341,26 +342,33 @@ class LuxoWebSocket(
     private fun finishRenewal(ready: CompletableDeferred<Unit>, error: LuxoError?) {
         renewalReady = null
         renewalJob = null
-        if (error == null) ready.complete(Unit) else ready.completeExceptionally(error)
         if (autoReconnect) scheduleReconnect()
+        if (error == null) ready.complete(Unit) else ready.completeExceptionally(error)
     }
 
     private fun scheduleReconnect() {
-        if (closed || authError != null || renewalReady != null) return
-        reconnectJob?.cancel()
-        val delayMs = min(1000L * (1L shl min(reconnectAttempt, 14)), maxReconnectDelayMs)
+        if (closed || authError != null || renewalReady != null || connected || connecting || reconnectJob != null) return
+        connectionReady = CompletableDeferred()
+        val ceiling = min(1000L * (1L shl min(reconnectAttempt, 14)), maxReconnectDelayMs).coerceAtLeast(0)
+        val delayMs = Random.nextLong((ceiling + 1) / 2, ceiling + 1)
         reconnectAttempt++
         reconnectJob = scope.launch {
             delay(delayMs)
-            connect()
+            synchronized(connectionLock) {
+                if (!isActive) return@synchronized
+                reconnectJob = null
+                connect()
+            }
         }
     }
 
-    // Called only while holding connectionLock. A lost connection has no resumable subscriptions.
-    private fun failPending(error: LuxoError, subscriptionError: LuxoError = error) {
+    private fun failPending(error: LuxoError, subscriptionError: LuxoError = error, reconnect: Boolean = false) {
         connected = false
         connecting = false
-        connectionReady.completeExceptionally(error)
+        val ready = connectionReady
+        // Publish the wait before an unconfined caller can retry on failure completion.
+        if (reconnect && autoReconnect) scheduleReconnect()
+        ready.completeExceptionally(error)
         for (deferred in pendingCalls.values) deferred.completeExceptionally(error)
         pendingCalls.clear()
         pendingSealedSchemas?.clear()
@@ -643,6 +651,7 @@ class LuxoWebSocket(
             renewalReady?.completeExceptionally(LuxoError("ConnectionError", 0, "WebSocket closed by client"))
             renewalReady = null
             reconnectJob?.cancel()
+            reconnectJob = null
             val socket = ws
             ws = null
             failPending(LuxoError("ConnectionError", 0, "WebSocket closed by client"))

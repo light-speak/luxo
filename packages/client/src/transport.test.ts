@@ -1198,6 +1198,7 @@ describe('transport monotonic deadlines', () => {
 
 describe('WS timeout delivery and host reentry', () => {
   beforeEach(() => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999999)
     vi.useFakeTimers()
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
@@ -1248,6 +1249,7 @@ describe('WS timeout delivery and host reentry', () => {
       const first = transport.call('live').catch((error: unknown) => error)
       FakeWebSocket.instances[0].close()
       expect(await first).toMatchObject({ error: 'NetworkError' })
+      await vi.advanceTimersByTimeAsync(1000)
       const replacement = FakeWebSocket.instances[1]
       expect(replacement).toBeDefined()
       replacement.onerror?.()
@@ -1270,9 +1272,10 @@ describe('WS timeout delivery and host reentry', () => {
       old.close()
       expect(await first).toMatchObject({ error: 'NetworkError' })
       const next = transport.call('live')
+      await vi.advanceTimersByTimeAsync(1000)
       const socket = FakeWebSocket.instances[1]
       socket.open()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       host.flush()
       socket.message('{"$id":1,"data":42}')
       await expect(next).resolves.toBe(42)
@@ -1346,12 +1349,13 @@ describe('WS timeout delivery and host reentry', () => {
           retired = true
           old.close()
           next = transport.call('live')
+          vi.advanceTimersByTime(1000)
           FakeWebSocket.instances[1].open()
         }
         return mode === 'json' ? '[' : Uint8Array.of(255).buffer
       } })
       expect(await first).toMatchObject({ error: 'NetworkError' })
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       const socket = FakeWebSocket.instances[1]
       socket.message(mode === 'json' ? '{"$id":2,"data":42}' : sequenceFrame(0x02, 2n, [42]).buffer)
       await expect(next).resolves.toEqual(mode === 'json' ? 42 : new Uint8Array([42]))
@@ -1983,6 +1987,7 @@ describe('WsTransport subscriptions', () => {
 
   it.each(['json', 'binary'] as const)('bounds a stalled %s handshake for every waiter', async mode => {
     vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.999999)
     const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 50 })
     transport.setSchema({ live: { id: 7 } })
     const codec = { apiID: 7, initialCapacity: () => 8, writeParameters() {} }
@@ -2003,11 +2008,12 @@ describe('WsTransport subscriptions', () => {
       expect(stale.readyState).toBe(3)
       expect(stale.sent).toEqual([])
       const retried = transport.call('live')
+      await vi.advanceTimersByTimeAsync(1000)
       const socket = FakeWebSocket.instances[1]
       stale.open()
       expect(stale.readyState).toBe(3)
       socket.open()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       socket.message(mode === 'json' ? '{"$id":1,"data":true}' : sequenceFrame(2, 1n, [1]).buffer)
       await expect(retried).resolves.toBeDefined()
       await vi.advanceTimersByTimeAsync(50)
@@ -2952,6 +2958,7 @@ describe('WsTransport subscriptions', () => {
 
 describe('WsTransport disconnect contract', () => {
   beforeEach(() => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999999)
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.useFakeTimers()
@@ -3096,9 +3103,10 @@ describe('WsTransport disconnect contract', () => {
       ack(old, 'json', 1); ack(old, 'json', 2)
       const cancels = await Promise.all([first, second])
       expect(() => event === 'parse' ? old.message('{') : old.close()).toThrow(failure)
+      await vi.advanceTimersByTimeAsync(1000)
       const next = FakeWebSocket.instances[1]
       next.open()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       expect(next.sent).toEqual(['{"$id":3,"$sub":"live"}'])
       old.message('{'); old.close()
       expect(next.readyState).toBe(1)
@@ -3155,6 +3163,70 @@ describe('WsTransport disconnect contract', () => {
       ack(socket, 'json', 1)
       ;(await retry)()
     } finally { transport.close() }
+  })
+
+  it('shares the jittered reconnect delay with calls made during backoff', async () => {
+    const transport = create()
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.25)
+    try {
+      const initial = transport.call('live')
+      const first = FakeWebSocket.instances[0]
+      first.open()
+      await Promise.resolve()
+      first.message('{"$id":1,"data":1}')
+      await expect(initial).resolves.toBe(1)
+      first.close()
+      await vi.advanceTimersByTimeAsync(100)
+
+      const abort = new AbortController()
+      const cancelled = expect(transport.call('live', undefined, { signal: abort.signal }))
+        .rejects.toMatchObject({ error: 'CancelledError' })
+      const waiting = transport.call('live')
+      void waiting.catch(() => {})
+      abort.abort()
+      await cancelled
+      await vi.advanceTimersByTimeAsync(524)
+      expect(FakeWebSocket.instances).toHaveLength(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+      const second = FakeWebSocket.instances[1]
+      second.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(second.sent).toEqual(['{"$id":2,"$api":"live"}'])
+      second.message('{"$id":2,"data":2}')
+      await expect(waiting).resolves.toBe(2)
+
+      second.close()
+      const closing = expect(transport.call('live')).rejects.toMatchObject({ error: 'NetworkError' })
+      transport.close()
+      await closing
+      await vi.runAllTimersAsync()
+      expect(FakeWebSocket.instances).toHaveLength(2)
+    } finally { transport.close(); random.mockRestore() }
+  })
+
+  it('spreads simultaneous disconnects across the jitter window', async () => {
+    const transports = [create(), create()]
+    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0.25).mockReturnValueOnce(0.75)
+    try {
+      const initial = transports.map(transport => transport.call('live'))
+      const [first, second] = FakeWebSocket.instances
+      first.open(); second.open()
+      await Promise.resolve()
+      first.message('{"$id":1,"data":1}')
+      second.message('{"$id":1,"data":2}')
+      await Promise.all(initial)
+      first.close(); second.close()
+
+      await vi.advanceTimersByTimeAsync(625)
+      expect(FakeWebSocket.instances).toHaveLength(3)
+      FakeWebSocket.instances[2].open()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(FakeWebSocket.instances).toHaveLength(4)
+      FakeWebSocket.instances[3].open()
+      expect(FakeWebSocket.instances.slice(2).map(socket => socket.sent)).toEqual([[], []])
+    } finally { transports.forEach(transport => transport.close()); random.mockRestore() }
   })
 
   it('continues bounded reconnect after constructor failure and cancels its timer on close', async () => {
@@ -3217,9 +3289,10 @@ describe('WsTransport disconnect contract', () => {
       void next.catch(() => {})
       expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'NetworkError' }))
       await expect(pending).rejects.toMatchObject({ error: 'NetworkError' })
+      await vi.advanceTimersByTimeAsync(1000)
       const socket = FakeWebSocket.instances[1]
       socket.open()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       old.onclose?.(); old.onerror?.(); cancel()
       expect(socket.sent).toHaveLength(1)
       socket.message(mode === 'json' ? '{"$id":3,"data":7}' : sequenceFrame(2, 3n, [14]).buffer)
@@ -4335,6 +4408,7 @@ describe('FetchTransport refresh cancellation', () => {
 
 describe('WsTransport access token renewal', () => {
   beforeEach(() => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999999)
     vi.useFakeTimers()
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
@@ -4367,6 +4441,7 @@ describe('WsTransport access token renewal', () => {
       expect(await pending).toMatchObject({ error: 'CancelledError' })
       expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'CancelledError' }))
       const next = transport.call('live').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(1000)
       const replacement = FakeWebSocket.instances[1]
       expect(replacement.url).toBe('ws://localhost/luvia?region=local&token=updated')
       replacement.open()
@@ -4388,6 +4463,7 @@ describe('WsTransport access token renewal', () => {
       expect(old.readyState).toBe(3)
       expect(await pending).toMatchObject({ error: 'CancelledError' })
       const next = transport.call('live').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(1000)
       const replacement = FakeWebSocket.instances[1]
       expect(replacement.url).toBe('ws://localhost/luvia?region=local')
       old.open()
@@ -4407,6 +4483,7 @@ describe('WsTransport access token renewal', () => {
       old.open()
       transport.setToken('updated')
       const next = transport.call('live').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(1000)
       const replacement = FakeWebSocket.instances[1]
       expect(replacement).toBeDefined()
       replacement.open()
@@ -4451,7 +4528,7 @@ describe('WsTransport access token renewal', () => {
       expect(onTokenExpired).not.toHaveBeenCalled()
       if (action === 'clear-token') {
         const next = transport.call('live')
-        await vi.advanceTimersByTimeAsync(0)
+        await vi.advanceTimersByTimeAsync(1000)
         const replacement = FakeWebSocket.instances[1]
         expect(replacement.url).toBe('ws://localhost/api?existing=1')
         replacement.open()
@@ -4480,7 +4557,7 @@ describe('WsTransport access token renewal', () => {
       expect(onTokenExpired).toHaveBeenCalledTimes(1)
       expect(FakeWebSocket.instances).toHaveLength(1)
       renew('new')
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
       const next = FakeWebSocket.instances[1]
       expect(next.url).toContain('token=new')
       next.open()
@@ -4513,7 +4590,7 @@ describe('WsTransport access token renewal', () => {
       expect(await cancelled).toMatchObject({ error: 'CancelledError' })
       expect(callback).toHaveBeenCalledTimes(1)
       renewal.resolve('new')
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
       const next = FakeWebSocket.instances[1]
       next.open()
       await vi.advanceTimersByTimeAsync(0)
@@ -4606,7 +4683,7 @@ describe('WsTransport access token renewal', () => {
       expect(FakeWebSocket.instances).toHaveLength(1)
       if (action === 'replace-token') {
         const pending = transport.call('live')
-        await vi.advanceTimersByTimeAsync(0)
+        await vi.advanceTimersByTimeAsync(1000)
         const socket = FakeWebSocket.instances[1]
         expect(socket.url).toContain('token=manual')
         socket.open()
@@ -4634,7 +4711,7 @@ describe('WsTransport access token renewal', () => {
       const nextCall = transport.call('live')
       await vi.advanceTimersByTimeAsync(0)
       renew('stale')
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
       const next = FakeWebSocket.instances[1]
       expect(next.url).toContain('token=manual')
       next.open()
@@ -4710,7 +4787,7 @@ describe('WsTransport access token renewal', () => {
       controller.abort()
       expect(await cancelled).toMatchObject({ error: 'CancelledError' })
       renew('new')
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
       const next = FakeWebSocket.instances[1]
       next.open()
       await vi.advanceTimersByTimeAsync(0)

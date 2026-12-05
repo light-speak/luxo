@@ -145,9 +145,11 @@ const transport = new FetchTransport('https://api.example.com/luvia')
 
 ### WebSocket — Real-time Subscriptions
 
-Connection auto-reconnect uses exponential backoff (1s → 2s → 4s → ... → 30s max).
-It does not replay subscriptions: disconnect reports `NetworkError`, and callers
-must explicitly create a new subscription if they want to resume.
+The first connection starts immediately. After a disconnect, automatic reconnects
+and new calls share one jittered backoff when auto-reconnect is enabled.
+The first retry waits 500–1,000 ms, with later retries capped at 30 seconds.
+A disconnect reports `NetworkError` to existing subscriptions. Callers must
+explicitly create a new subscription to resume.
 
 `timeout` separately bounds connection setup, each response/subscription ACK and
 token renewal. A stalled handshake fails its waiters with `TimeoutError` and
