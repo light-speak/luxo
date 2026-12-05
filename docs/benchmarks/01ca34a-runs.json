@@ -1,0 +1,4004 @@
+{
+  "candidate": "01ca34a018a131314c9d3b154ffc889f6a40bbc9",
+  "go": "go1.27.4",
+  "goHttp2": {
+    "rest-h2c": {
+      "luxo-h2-prototype": [
+        {
+          "round": 1,
+          "verifiedCalls": 514746,
+          "requestsPerSecond": 51473.946893414424,
+          "p50Ns": 135167,
+          "p95Ns": 311295,
+          "p99Ns": 458751
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 516232,
+          "requestsPerSecond": 51622.772078193135,
+          "p50Ns": 131071,
+          "p95Ns": 311295,
+          "p99Ns": 466943
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 499953,
+          "requestsPerSecond": 49994.611139251494,
+          "p50Ns": 135167,
+          "p95Ns": 319487,
+          "p99Ns": 475135
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 508969,
+          "requestsPerSecond": 50896.17591537411,
+          "p50Ns": 135167,
+          "p95Ns": 319487,
+          "p99Ns": 475135
+        }
+      ],
+      "grpc": [
+        {
+          "round": 1,
+          "verifiedCalls": 792861,
+          "requestsPerSecond": 79285.43345528949,
+          "p50Ns": 90111,
+          "p95Ns": 196607,
+          "p99Ns": 286719
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 798945,
+          "requestsPerSecond": 79893.82117415902,
+          "p50Ns": 90111,
+          "p95Ns": 196607,
+          "p99Ns": 278527
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 758689,
+          "requestsPerSecond": 75867.33120773856,
+          "p50Ns": 94207,
+          "p95Ns": 208895,
+          "p99Ns": 294911
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 794713,
+          "requestsPerSecond": 79470.80918033542,
+          "p50Ns": 90111,
+          "p95Ns": 200703,
+          "p99Ns": 286719
+        }
+      ],
+      "rest": [
+        {
+          "round": 1,
+          "verifiedCalls": 230326,
+          "requestsPerSecond": 23032.2495366846,
+          "p50Ns": 319487,
+          "p95Ns": 671743,
+          "p99Ns": 851967
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 234678,
+          "requestsPerSecond": 23467.218928192116,
+          "p50Ns": 311295,
+          "p95Ns": 655359,
+          "p99Ns": 835583
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 226343,
+          "requestsPerSecond": 22633.72931088578,
+          "p50Ns": 319487,
+          "p95Ns": 688127,
+          "p99Ns": 868351
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 229860,
+          "requestsPerSecond": 22985.489860038047,
+          "p50Ns": 319487,
+          "p95Ns": 671743,
+          "p99Ns": 851967
+        }
+      ],
+      "connect": [
+        {
+          "round": 1,
+          "verifiedCalls": 296698,
+          "requestsPerSecond": 29669.112284811796,
+          "p50Ns": 249855,
+          "p95Ns": 507903,
+          "p99Ns": 688127
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 290123,
+          "requestsPerSecond": 29011.630014119943,
+          "p50Ns": 253951,
+          "p95Ns": 524287,
+          "p99Ns": 720895
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 296376,
+          "requestsPerSecond": 29637.04007629295,
+          "p50Ns": 249855,
+          "p95Ns": 507903,
+          "p99Ns": 704511
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 284049,
+          "requestsPerSecond": 28403.573803054845,
+          "p50Ns": 262143,
+          "p95Ns": 540671,
+          "p99Ns": 737279
+        }
+      ]
+    },
+    "grpc-tls-stock": {
+      "grpc": [
+        {
+          "round": 1,
+          "verifiedCalls": 647386,
+          "requestsPerSecond": 64737.940721759274,
+          "p50Ns": 110591,
+          "p95Ns": 237567,
+          "p99Ns": 344063
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 675466,
+          "requestsPerSecond": 67545.97557798336,
+          "p50Ns": 106495,
+          "p95Ns": 225279,
+          "p99Ns": 319487
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 691880,
+          "requestsPerSecond": 69187.47090265376,
+          "p50Ns": 106495,
+          "p95Ns": 212991,
+          "p99Ns": 303103
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 705602,
+          "requestsPerSecond": 70559.71049906439,
+          "p50Ns": 102399,
+          "p95Ns": 212991,
+          "p99Ns": 303103
+        }
+      ],
+      "luxo-h2-prototype": [
+        {
+          "round": 1,
+          "verifiedCalls": 474750,
+          "requestsPerSecond": 47474.284776162705,
+          "p50Ns": 143359,
+          "p95Ns": 335871,
+          "p99Ns": 507903
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 488501,
+          "requestsPerSecond": 48849.53712632351,
+          "p50Ns": 139263,
+          "p95Ns": 327679,
+          "p99Ns": 499711
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 508150,
+          "requestsPerSecond": 50814.60272127301,
+          "p50Ns": 135167,
+          "p95Ns": 311295,
+          "p99Ns": 466943
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 518060,
+          "requestsPerSecond": 51805.487705893174,
+          "p50Ns": 135167,
+          "p95Ns": 303103,
+          "p99Ns": 458751
+        }
+      ]
+    },
+    "optimized-grpc-h2c": {
+      "grpc": [
+        {
+          "round": 1,
+          "verifiedCalls": 799797,
+          "requestsPerSecond": 79978.77646907236,
+          "p50Ns": 90111,
+          "p95Ns": 192511,
+          "p99Ns": 270335
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 792180,
+          "requestsPerSecond": 79217.45405707187,
+          "p50Ns": 90111,
+          "p95Ns": 200703,
+          "p99Ns": 286719
+        }
+      ],
+      "luxo-h2-prototype": [
+        {
+          "round": 1,
+          "verifiedCalls": 742848,
+          "requestsPerSecond": 74284.40075848812,
+          "p50Ns": 94207,
+          "p95Ns": 221183,
+          "p99Ns": 360447
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 750304,
+          "requestsPerSecond": 75029.27705931904,
+          "p50Ns": 94207,
+          "p95Ns": 217087,
+          "p99Ns": 352255
+        }
+      ]
+    },
+    "optimized-grpc-tls": {
+      "grpc": [
+        {
+          "round": 1,
+          "verifiedCalls": 705534,
+          "requestsPerSecond": 70553.02710608584,
+          "p50Ns": 102399,
+          "p95Ns": 212991,
+          "p99Ns": 303103
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 678324,
+          "requestsPerSecond": 67832.05483658896,
+          "p50Ns": 108543,
+          "p95Ns": 221183,
+          "p99Ns": 311295
+        }
+      ],
+      "luxo-h2-prototype": [
+        {
+          "round": 1,
+          "verifiedCalls": 705579,
+          "requestsPerSecond": 70557.58496743889,
+          "p50Ns": 100351,
+          "p95Ns": 225279,
+          "p99Ns": 368639
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 691632,
+          "requestsPerSecond": 69162.58449449555,
+          "p50Ns": 102399,
+          "p95Ns": 225279,
+          "p99Ns": 368639
+        }
+      ]
+    }
+  },
+  "postgresql": {
+    "pg-projected": {
+      "luxo-binary": [
+        {
+          "round": 1,
+          "verifiedCalls": 68612,
+          "requestsPerSecond": 6860.668298206889,
+          "p50Ns": 1081343,
+          "p95Ns": 1933311,
+          "p99Ns": 2686975,
+          "responseBytes": 2249
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 91275,
+          "requestsPerSecond": 9127.01110161063,
+          "p50Ns": 851967,
+          "p95Ns": 1179647,
+          "p99Ns": 1310719,
+          "responseBytes": 2249
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 72843,
+          "requestsPerSecond": 7283.809459469476,
+          "p50Ns": 1015807,
+          "p95Ns": 1769471,
+          "p99Ns": 2424831,
+          "responseBytes": 2249
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 87197,
+          "requestsPerSecond": 8719.057802157111,
+          "p50Ns": 901119,
+          "p95Ns": 1245183,
+          "p99Ns": 1376255,
+          "responseBytes": 2249
+        }
+      ],
+      "gin-gorm": [
+        {
+          "round": 1,
+          "verifiedCalls": 34044,
+          "requestsPerSecond": 3403.8012876917414,
+          "p50Ns": 2293759,
+          "p95Ns": 4063231,
+          "p99Ns": 5111807,
+          "responseBytes": 5548
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 35144,
+          "requestsPerSecond": 3514.025408756854,
+          "p50Ns": 2228223,
+          "p95Ns": 3932159,
+          "p99Ns": 4849663,
+          "responseBytes": 5548
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 30560,
+          "requestsPerSecond": 3055.5744226499874,
+          "p50Ns": 2555903,
+          "p95Ns": 4718591,
+          "p99Ns": 6160383,
+          "responseBytes": 5548
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 34081,
+          "requestsPerSecond": 3407.612827565256,
+          "p50Ns": 2293759,
+          "p95Ns": 4063231,
+          "p99Ns": 5111807,
+          "responseBytes": 5548
+        }
+      ],
+      "ent-gin": [
+        {
+          "round": 1,
+          "verifiedCalls": 37319,
+          "requestsPerSecond": 3731.403033460129,
+          "p50Ns": 2097151,
+          "p95Ns": 3670015,
+          "p99Ns": 4587519,
+          "responseBytes": 5548
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 37341,
+          "requestsPerSecond": 3733.5724096295094,
+          "p50Ns": 2162687,
+          "p95Ns": 3604479,
+          "p99Ns": 4587519,
+          "responseBytes": 5548
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 38036,
+          "requestsPerSecond": 3802.832372806572,
+          "p50Ns": 2097151,
+          "p95Ns": 3538943,
+          "p99Ns": 4456447,
+          "responseBytes": 5548
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 40135,
+          "requestsPerSecond": 4012.9242160024696,
+          "p50Ns": 1933311,
+          "p95Ns": 3407871,
+          "p99Ns": 4194303,
+          "responseBytes": 5548
+        }
+      ],
+      "gqlgen-pg": [
+        {
+          "round": 1,
+          "verifiedCalls": 11608,
+          "requestsPerSecond": 1160.3485566471086,
+          "p50Ns": 6815743,
+          "p95Ns": 9175039,
+          "p99Ns": 10747903,
+          "responseBytes": 5562
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 14394,
+          "requestsPerSecond": 1438.7790062910483,
+          "p50Ns": 5636095,
+          "p95Ns": 7077887,
+          "p99Ns": 8257535,
+          "responseBytes": 5562
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 12133,
+          "requestsPerSecond": 1212.9566851037353,
+          "p50Ns": 6553599,
+          "p95Ns": 8912895,
+          "p99Ns": 9961471,
+          "responseBytes": 5562
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 13274,
+          "requestsPerSecond": 1326.9353158774593,
+          "p50Ns": 6029311,
+          "p95Ns": 7602175,
+          "p99Ns": 8650751,
+          "responseBytes": 5562
+        }
+      ]
+    },
+    "pg-wide": {
+      "luxo-binary": [
+        {
+          "round": 1,
+          "verifiedCalls": 25470,
+          "requestsPerSecond": 2546.2156268181884,
+          "p50Ns": 3145727,
+          "p95Ns": 3735551,
+          "p99Ns": 4063231,
+          "responseBytes": 311004
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 26005,
+          "requestsPerSecond": 2599.9051079125434,
+          "p50Ns": 3080191,
+          "p95Ns": 3670015,
+          "p99Ns": 3997695,
+          "responseBytes": 311004
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 26317,
+          "requestsPerSecond": 2631.074136134049,
+          "p50Ns": 3080191,
+          "p95Ns": 3604479,
+          "p99Ns": 3932159,
+          "responseBytes": 311004
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 25398,
+          "requestsPerSecond": 2539.115813153838,
+          "p50Ns": 3145727,
+          "p95Ns": 3801087,
+          "p99Ns": 4325375,
+          "responseBytes": 311004
+        }
+      ],
+      "gin-gorm": [
+        {
+          "round": 1,
+          "verifiedCalls": 11472,
+          "requestsPerSecond": 1146.4655999321596,
+          "p50Ns": 6684671,
+          "p95Ns": 11272191,
+          "p99Ns": 14155775,
+          "responseBytes": 319998
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 11622,
+          "requestsPerSecond": 1161.5782071856936,
+          "p50Ns": 6553599,
+          "p95Ns": 11272191,
+          "p99Ns": 14155775,
+          "responseBytes": 319998
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 11676,
+          "requestsPerSecond": 1166.9443382035538,
+          "p50Ns": 6553599,
+          "p95Ns": 11272191,
+          "p99Ns": 13893631,
+          "responseBytes": 319998
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 12148,
+          "requestsPerSecond": 1213.9974890236767,
+          "p50Ns": 6291455,
+          "p95Ns": 10747903,
+          "p99Ns": 13369343,
+          "responseBytes": 319998
+        }
+      ],
+      "ent-gin": [
+        {
+          "round": 1,
+          "verifiedCalls": 11707,
+          "requestsPerSecond": 1170.1173946877975,
+          "p50Ns": 6553599,
+          "p95Ns": 11272191,
+          "p99Ns": 13893631,
+          "responseBytes": 319998
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 12540,
+          "requestsPerSecond": 1253.3281146109912,
+          "p50Ns": 6160383,
+          "p95Ns": 10485759,
+          "p99Ns": 12845055,
+          "responseBytes": 319998
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 11807,
+          "requestsPerSecond": 1180.0802022884268,
+          "p50Ns": 6553599,
+          "p95Ns": 11272191,
+          "p99Ns": 13631487,
+          "responseBytes": 319998
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 11932,
+          "requestsPerSecond": 1192.5422268603377,
+          "p50Ns": 6422527,
+          "p95Ns": 11010047,
+          "p99Ns": 13369343,
+          "responseBytes": 319998
+        }
+      ],
+      "gqlgen-pg": [
+        {
+          "round": 1,
+          "verifiedCalls": 5177,
+          "requestsPerSecond": 517.2890973543412,
+          "p50Ns": 15466495,
+          "p95Ns": 19398655,
+          "p99Ns": 20971519,
+          "responseBytes": 320012
+        },
+        {
+          "round": 2,
+          "verifiedCalls": 4991,
+          "requestsPerSecond": 498.67163199229486,
+          "p50Ns": 15990783,
+          "p95Ns": 19922943,
+          "p99Ns": 21495807,
+          "responseBytes": 320012
+        },
+        {
+          "round": 3,
+          "verifiedCalls": 5039,
+          "requestsPerSecond": 503.2685718216554,
+          "p50Ns": 15990783,
+          "p95Ns": 19398655,
+          "p99Ns": 21495807,
+          "responseBytes": 320012
+        },
+        {
+          "round": 4,
+          "verifiedCalls": 4993,
+          "requestsPerSecond": 498.86692713528385,
+          "p50Ns": 15990783,
+          "p95Ns": 19922943,
+          "p99Ns": 21495807,
+          "responseBytes": 320012
+        }
+      ]
+    }
+  },
+  "sdk": {
+    "node": {
+      "luxo": [
+        {
+          "round": 1,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 19798.84947064232,
+          "p50Ns": 387125,
+          "p95Ns": 531834,
+          "p99Ns": 817083
+        },
+        {
+          "round": 2,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 19814.78951775006,
+          "p50Ns": 387750,
+          "p95Ns": 535959,
+          "p99Ns": 856250
+        },
+        {
+          "round": 3,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 19895.669595599375,
+          "p50Ns": 385416,
+          "p95Ns": 528708,
+          "p99Ns": 822875
+        },
+        {
+          "round": 4,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 19798.524443988103,
+          "p50Ns": 388583,
+          "p95Ns": 531458,
+          "p99Ns": 838208
+        }
+      ],
+      "grpc": [
+        {
+          "round": 1,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 17674.608800294387,
+          "p50Ns": 429125,
+          "p95Ns": 647291,
+          "p99Ns": 970667
+        },
+        {
+          "round": 2,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 18207.187895359697,
+          "p50Ns": 420583,
+          "p95Ns": 609875,
+          "p99Ns": 943541
+        },
+        {
+          "round": 3,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 18074.191163102565,
+          "p50Ns": 423500,
+          "p95Ns": 612042,
+          "p99Ns": 940125
+        },
+        {
+          "round": 4,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 18008.292250419698,
+          "p50Ns": 424417,
+          "p95Ns": 616542,
+          "p99Ns": 967417
+        }
+      ]
+    },
+    "dart": {
+      "luxo": [
+        {
+          "round": 1,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 15270.758418842033,
+          "p50Ns": 509375,
+          "p95Ns": 660708,
+          "p99Ns": 788042
+        },
+        {
+          "round": 2,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 15206.831920761402,
+          "p50Ns": 510541,
+          "p95Ns": 663917,
+          "p99Ns": 810875
+        },
+        {
+          "round": 3,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 15394.186672812477,
+          "p50Ns": 503625,
+          "p95Ns": 660084,
+          "p99Ns": 817625
+        },
+        {
+          "round": 4,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 15277.360720683093,
+          "p50Ns": 508667,
+          "p95Ns": 662125,
+          "p99Ns": 805125
+        }
+      ],
+      "grpc": [
+        {
+          "round": 1,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 14725.06011965952,
+          "p50Ns": 520167,
+          "p95Ns": 669333,
+          "p99Ns": 806209
+        },
+        {
+          "round": 2,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 14517.786068358728,
+          "p50Ns": 526500,
+          "p95Ns": 680958,
+          "p99Ns": 824791
+        },
+        {
+          "round": 3,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 14561.101995673182,
+          "p50Ns": 526291,
+          "p95Ns": 678583,
+          "p99Ns": 805000
+        },
+        {
+          "round": 4,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 14612.132805216905,
+          "p50Ns": 523708,
+          "p95Ns": 672167,
+          "p99Ns": 793292
+        }
+      ]
+    },
+    "kotlin": {
+      "luxo": [
+        {
+          "round": 1,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 17858.614797659382,
+          "p50Ns": 413334,
+          "p95Ns": 681875,
+          "p99Ns": 1017417
+        },
+        {
+          "round": 2,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 15694.595464272426,
+          "p50Ns": 465875,
+          "p95Ns": 779167,
+          "p99Ns": 1262209
+        },
+        {
+          "round": 3,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 18088.0784255235,
+          "p50Ns": 419792,
+          "p95Ns": 618291,
+          "p99Ns": 870833
+        },
+        {
+          "round": 4,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 17126.482390711368,
+          "p50Ns": 443500,
+          "p95Ns": 665500,
+          "p99Ns": 880000
+        }
+      ],
+      "grpc": [
+        {
+          "round": 1,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 15830.586339743435,
+          "p50Ns": 484125,
+          "p95Ns": 683708,
+          "p99Ns": 875417
+        },
+        {
+          "round": 2,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 14749.80164973766,
+          "p50Ns": 507417,
+          "p95Ns": 805209,
+          "p99Ns": 1119875
+        },
+        {
+          "round": 3,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 14695.5083775649,
+          "p50Ns": 490791,
+          "p95Ns": 895334,
+          "p99Ns": 1289416
+        },
+        {
+          "round": 4,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 11009.706112043825,
+          "p50Ns": 660084,
+          "p95Ns": 1237166,
+          "p99Ns": 1945375
+        }
+      ]
+    },
+    "swift": {
+      "luxo": [
+        {
+          "round": 1,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 8905.20470811494,
+          "p50Ns": 887417,
+          "p95Ns": 1075000,
+          "p99Ns": 1234750
+        },
+        {
+          "round": 2,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 8931.763503282395,
+          "p50Ns": 888125,
+          "p95Ns": 1069000,
+          "p99Ns": 1193250
+        },
+        {
+          "round": 3,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 8935.297334025596,
+          "p50Ns": 886791,
+          "p95Ns": 1074334,
+          "p99Ns": 1203083
+        },
+        {
+          "round": 4,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 8732.016356102253,
+          "p50Ns": 905084,
+          "p95Ns": 1111291,
+          "p99Ns": 1250625
+        }
+      ],
+      "grpc": [
+        {
+          "round": 1,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 13260.997720364208,
+          "p50Ns": 589083,
+          "p95Ns": 743625,
+          "p99Ns": 973125
+        },
+        {
+          "round": 2,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 13190.391261629597,
+          "p50Ns": 591375,
+          "p95Ns": 756750,
+          "p99Ns": 997250
+        },
+        {
+          "round": 3,
+          "position": 1,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 13002.375914724174,
+          "p50Ns": 599250,
+          "p95Ns": 771625,
+          "p99Ns": 974125
+        },
+        {
+          "round": 4,
+          "position": 0,
+          "verifiedCalls": 40000,
+          "requestsPerSecond": 12496.595165965524,
+          "p50Ns": 616959,
+          "p95Ns": 830125,
+          "p99Ns": 1154708
+        }
+      ]
+    }
+  },
+  "browser": {
+    "react/luxo-binary": [
+      {
+        "round": 1,
+        "position": 0,
+        "initial": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 36.80000001192093
+        },
+        "next": {
+          "commitMs": 7.399999976158142,
+          "frameMs": 40.59999996423721
+        },
+        "detail": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 45.09999996423721
+        }
+      },
+      {
+        "round": 2,
+        "position": 2,
+        "initial": {
+          "commitMs": 17.100000023841858,
+          "frameMs": 47.40000003576279
+        },
+        "next": {
+          "commitMs": 12.799999952316284,
+          "frameMs": 44.59999996423721
+        },
+        "detail": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 46.80000001192093
+        }
+      },
+      {
+        "round": 3,
+        "position": 4,
+        "initial": {
+          "commitMs": 12.900000035762787,
+          "frameMs": 31.400000035762787
+        },
+        "next": {
+          "commitMs": 15.599999964237213,
+          "frameMs": 47.19999998807907
+        },
+        "detail": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 47.69999998807907
+        }
+      },
+      {
+        "round": 4,
+        "position": 6,
+        "initial": {
+          "commitMs": 11.799999952316284,
+          "frameMs": 31.599999964237213
+        },
+        "next": {
+          "commitMs": 10.699999988079071,
+          "frameMs": 42.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.299999952316284,
+          "frameMs": 49.299999952316284
+        }
+      },
+      {
+        "round": 5,
+        "position": 7,
+        "initial": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 46.5
+        },
+        "next": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 44.30000001192093
+        },
+        "detail": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 48.90000003576279
+        }
+      },
+      {
+        "round": 6,
+        "position": 5,
+        "initial": {
+          "commitMs": 14.800000011920929,
+          "frameMs": 31.400000035762787
+        },
+        "next": {
+          "commitMs": 6.300000011920929,
+          "frameMs": 39.60000002384186
+        },
+        "detail": {
+          "commitMs": 11.600000023841858,
+          "frameMs": 44.80000001192093
+        }
+      },
+      {
+        "round": 7,
+        "position": 3,
+        "initial": {
+          "commitMs": 13,
+          "frameMs": 30.30000001192093
+        },
+        "next": {
+          "commitMs": 13.699999988079071,
+          "frameMs": 45.60000002384186
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.10000002384186
+        }
+      },
+      {
+        "round": 8,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.30000001192093,
+          "frameMs": 46.60000002384186
+        },
+        "next": {
+          "commitMs": 12.399999976158142,
+          "frameMs": 44.59999996423721
+        },
+        "detail": {
+          "commitMs": 16.900000035762787,
+          "frameMs": 49
+        }
+      },
+      {
+        "round": 9,
+        "position": 0,
+        "initial": {
+          "commitMs": 17.30000001192093,
+          "frameMs": 39.89999997615814
+        },
+        "next": {
+          "commitMs": 4.800000011920929,
+          "frameMs": 36.60000002384186
+        },
+        "detail": {
+          "commitMs": 7,
+          "frameMs": 40.5
+        }
+      },
+      {
+        "round": 10,
+        "position": 2,
+        "initial": {
+          "commitMs": 19,
+          "frameMs": 46.39999997615814
+        },
+        "next": {
+          "commitMs": 11.800000011920929,
+          "frameMs": 44.69999998807907
+        },
+        "detail": {
+          "commitMs": 16.600000023841858,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 11,
+        "position": 4,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 36.19999998807907
+        },
+        "next": {
+          "commitMs": 11.699999988079071,
+          "frameMs": 43.89999997615814
+        },
+        "detail": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 48.59999996423721
+        }
+      },
+      {
+        "round": 12,
+        "position": 6,
+        "initial": {
+          "commitMs": 20.799999952316284,
+          "frameMs": 37.69999998807907
+        },
+        "next": {
+          "commitMs": 13.599999964237213,
+          "frameMs": 45.69999998807907
+        },
+        "detail": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 49
+        }
+      },
+      {
+        "round": 13,
+        "position": 7,
+        "initial": {
+          "commitMs": 18.19999998807907,
+          "frameMs": 40.90000003576279
+        },
+        "next": {
+          "commitMs": 7,
+          "frameMs": 39.5
+        },
+        "detail": {
+          "commitMs": 10.900000035762787,
+          "frameMs": 43.5
+        }
+      },
+      {
+        "round": 14,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.899999976158142,
+          "frameMs": 43.89999997615814
+        },
+        "next": {
+          "commitMs": 9.200000047683716,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 11.699999988079071,
+          "frameMs": 44.69999998807907
+        }
+      },
+      {
+        "round": 15,
+        "position": 3,
+        "initial": {
+          "commitMs": 14,
+          "frameMs": 37.40000003576279
+        },
+        "next": {
+          "commitMs": 14.700000047683716,
+          "frameMs": 47.5
+        },
+        "detail": {
+          "commitMs": 5.800000011920929,
+          "frameMs": 38.69999998807907
+        }
+      },
+      {
+        "round": 16,
+        "position": 1,
+        "initial": {
+          "commitMs": 13.5,
+          "frameMs": 30.799999952316284
+        },
+        "next": {
+          "commitMs": 13.799999952316284,
+          "frameMs": 46.799999952316284
+        },
+        "detail": {
+          "commitMs": 16.599999964237213,
+          "frameMs": 48.80000001192093
+        }
+      },
+      {
+        "round": 17,
+        "position": 0,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 40.90000003576279
+        },
+        "next": {
+          "commitMs": 6.400000035762787,
+          "frameMs": 38.40000003576279
+        },
+        "detail": {
+          "commitMs": 9.5,
+          "frameMs": 42
+        }
+      },
+      {
+        "round": 18,
+        "position": 2,
+        "initial": {
+          "commitMs": 17.899999976158142,
+          "frameMs": 46.80000001192093
+        },
+        "next": {
+          "commitMs": 10.300000011920929,
+          "frameMs": 42.80000001192093
+        },
+        "detail": {
+          "commitMs": 15.100000023841858,
+          "frameMs": 47.5
+        }
+      },
+      {
+        "round": 19,
+        "position": 4,
+        "initial": {
+          "commitMs": 17.899999976158142,
+          "frameMs": 46.80000001192093
+        },
+        "next": {
+          "commitMs": 10.5,
+          "frameMs": 42.59999996423721
+        },
+        "detail": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 46.40000003576279
+        }
+      },
+      {
+        "round": 20,
+        "position": 6,
+        "initial": {
+          "commitMs": 18.700000047683716,
+          "frameMs": 45.30000001192093
+        },
+        "next": {
+          "commitMs": 10.400000035762787,
+          "frameMs": 43.30000001192093
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 47.5
+        }
+      },
+      {
+        "round": 21,
+        "position": 7,
+        "initial": {
+          "commitMs": 17.399999976158142,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 12.599999964237213,
+          "frameMs": 45.39999997615814
+        },
+        "detail": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 22,
+        "position": 5,
+        "initial": {
+          "commitMs": 12.199999988079071,
+          "frameMs": 31.100000023841858
+        },
+        "next": {
+          "commitMs": 14,
+          "frameMs": 45.5
+        },
+        "detail": {
+          "commitMs": 16,
+          "frameMs": 48.69999998807907
+        }
+      },
+      {
+        "round": 23,
+        "position": 3,
+        "initial": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 47.5
+        },
+        "next": {
+          "commitMs": 9.600000023841858,
+          "frameMs": 41.80000001192093
+        },
+        "detail": {
+          "commitMs": 14.300000011920929,
+          "frameMs": 45.80000001192093
+        }
+      },
+      {
+        "round": 24,
+        "position": 1,
+        "initial": {
+          "commitMs": 18.899999976158142,
+          "frameMs": 47.19999998807907
+        },
+        "next": {
+          "commitMs": 9,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 13,
+          "frameMs": 45.60000002384186
+        }
+      }
+    ],
+    "react/gin-gorm": [
+      {
+        "round": 1,
+        "position": 1,
+        "initial": {
+          "commitMs": 16.700000047683716,
+          "frameMs": 36.90000003576279
+        },
+        "next": {
+          "commitMs": 10.199999988079071,
+          "frameMs": 42.5
+        },
+        "detail": {
+          "commitMs": 13.899999976158142,
+          "frameMs": 45.59999996423721
+        }
+      },
+      {
+        "round": 2,
+        "position": 0,
+        "initial": {
+          "commitMs": 18.5,
+          "frameMs": 45.5
+        },
+        "next": {
+          "commitMs": 8.400000035762787,
+          "frameMs": 40.40000003576279
+        },
+        "detail": {
+          "commitMs": 12,
+          "frameMs": 44.40000003576279
+        }
+      },
+      {
+        "round": 3,
+        "position": 2,
+        "initial": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 30.899999976158142
+        },
+        "next": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 46.69999998807907
+        },
+        "detail": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 48.30000001192093
+        }
+      },
+      {
+        "round": 4,
+        "position": 4,
+        "initial": {
+          "commitMs": 11.099999964237213,
+          "frameMs": 31.099999964237213
+        },
+        "next": {
+          "commitMs": 11.699999988079071,
+          "frameMs": 44.39999997615814
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 49
+        }
+      },
+      {
+        "round": 5,
+        "position": 6,
+        "initial": {
+          "commitMs": 12.800000011920929,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 5.900000035762787,
+          "frameMs": 38.700000047683716
+        },
+        "detail": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 42.19999998807907
+        }
+      },
+      {
+        "round": 6,
+        "position": 7,
+        "initial": {
+          "commitMs": 19.700000047683716,
+          "frameMs": 46.90000003576279
+        },
+        "next": {
+          "commitMs": 12.400000035762787,
+          "frameMs": 44.10000002384186
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.40000003576279
+        }
+      },
+      {
+        "round": 7,
+        "position": 5,
+        "initial": {
+          "commitMs": 13.400000035762787,
+          "frameMs": 42.40000003576279
+        },
+        "next": {
+          "commitMs": 13.400000035762787,
+          "frameMs": 46.5
+        },
+        "detail": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 48.80000001192093
+        }
+      },
+      {
+        "round": 8,
+        "position": 3,
+        "initial": {
+          "commitMs": 12.400000035762787,
+          "frameMs": 30.5
+        },
+        "next": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 45.19999998807907
+        },
+        "detail": {
+          "commitMs": 15.100000023841858,
+          "frameMs": 47.90000003576279
+        }
+      },
+      {
+        "round": 9,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.399999976158142,
+          "frameMs": 43.69999998807907
+        },
+        "next": {
+          "commitMs": 8.199999988079071,
+          "frameMs": 41.39999997615814
+        },
+        "detail": {
+          "commitMs": 12.399999976158142,
+          "frameMs": 45
+        }
+      },
+      {
+        "round": 10,
+        "position": 0,
+        "initial": {
+          "commitMs": 15,
+          "frameMs": 47
+        },
+        "next": {
+          "commitMs": 6.199999988079071,
+          "frameMs": 39.39999997615814
+        },
+        "detail": {
+          "commitMs": 10.199999988079071,
+          "frameMs": 41.89999997615814
+        }
+      },
+      {
+        "round": 11,
+        "position": 2,
+        "initial": {
+          "commitMs": 19.899999976158142,
+          "frameMs": 44.799999952316284
+        },
+        "next": {
+          "commitMs": 6.900000035762787,
+          "frameMs": 39.30000001192093
+        },
+        "detail": {
+          "commitMs": 9,
+          "frameMs": 40.90000003576279
+        }
+      },
+      {
+        "round": 12,
+        "position": 4,
+        "initial": {
+          "commitMs": 18.900000035762787,
+          "frameMs": 39.30000001192093
+        },
+        "next": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 48.5
+        },
+        "detail": {
+          "commitMs": 16.30000001192093,
+          "frameMs": 48.19999998807907
+        }
+      },
+      {
+        "round": 13,
+        "position": 6,
+        "initial": {
+          "commitMs": 12.899999976158142,
+          "frameMs": 30.69999998807907
+        },
+        "next": {
+          "commitMs": 13.699999988079071,
+          "frameMs": 46.90000003576279
+        },
+        "detail": {
+          "commitMs": 5.800000011920929,
+          "frameMs": 38.39999997615814
+        }
+      },
+      {
+        "round": 14,
+        "position": 7,
+        "initial": {
+          "commitMs": 19.599999964237213,
+          "frameMs": 46.299999952316284
+        },
+        "next": {
+          "commitMs": 10.199999988079071,
+          "frameMs": 43
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 46.59999996423721
+        }
+      },
+      {
+        "round": 15,
+        "position": 5,
+        "initial": {
+          "commitMs": 18.599999964237213,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 8.5,
+          "frameMs": 40.799999952316284
+        },
+        "detail": {
+          "commitMs": 12.5,
+          "frameMs": 44.90000003576279
+        }
+      },
+      {
+        "round": 16,
+        "position": 3,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 12.399999976158142,
+          "frameMs": 44.80000001192093
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 47
+        }
+      },
+      {
+        "round": 17,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.5,
+          "frameMs": 44.30000001192093
+        },
+        "next": {
+          "commitMs": 9.5,
+          "frameMs": 41.69999998807907
+        },
+        "detail": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 45.69999998807907
+        }
+      },
+      {
+        "round": 18,
+        "position": 0,
+        "initial": {
+          "commitMs": 13,
+          "frameMs": 36.60000002384186
+        },
+        "next": {
+          "commitMs": 8.300000011920929,
+          "frameMs": 41
+        },
+        "detail": {
+          "commitMs": 12.400000035762787,
+          "frameMs": 45.60000002384186
+        }
+      },
+      {
+        "round": 19,
+        "position": 2,
+        "initial": {
+          "commitMs": 20.100000023841858,
+          "frameMs": 42.80000001192093
+        },
+        "next": {
+          "commitMs": 7.100000023841858,
+          "frameMs": 40
+        },
+        "detail": {
+          "commitMs": 12.199999988079071,
+          "frameMs": 44.30000001192093
+        }
+      },
+      {
+        "round": 20,
+        "position": 4,
+        "initial": {
+          "commitMs": 18.5,
+          "frameMs": 46.30000001192093
+        },
+        "next": {
+          "commitMs": 10.5,
+          "frameMs": 43.10000002384186
+        },
+        "detail": {
+          "commitMs": 15.699999988079071,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 21,
+        "position": 6,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 46.30000001192093
+        },
+        "next": {
+          "commitMs": 9.299999952316284,
+          "frameMs": 42.5
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 47.39999997615814
+        }
+      },
+      {
+        "round": 22,
+        "position": 7,
+        "initial": {
+          "commitMs": 15.399999976158142,
+          "frameMs": 47.39999997615814
+        },
+        "next": {
+          "commitMs": 12.599999964237213,
+          "frameMs": 44.39999997615814
+        },
+        "detail": {
+          "commitMs": 15.100000023841858,
+          "frameMs": 47.80000001192093
+        }
+      },
+      {
+        "round": 23,
+        "position": 5,
+        "initial": {
+          "commitMs": 18.69999998807907,
+          "frameMs": 35.80000001192093
+        },
+        "next": {
+          "commitMs": 13.799999952316284,
+          "frameMs": 45.799999952316284
+        },
+        "detail": {
+          "commitMs": 15.600000023841858,
+          "frameMs": 47.60000002384186
+        }
+      },
+      {
+        "round": 24,
+        "position": 3,
+        "initial": {
+          "commitMs": 18.80000001192093,
+          "frameMs": 46.90000003576279
+        },
+        "next": {
+          "commitMs": 9.300000011920929,
+          "frameMs": 42.69999998807907
+        },
+        "detail": {
+          "commitMs": 14.600000023841858,
+          "frameMs": 46.30000001192093
+        }
+      }
+    ],
+    "vue/gqlgen-pg": [
+      {
+        "round": 1,
+        "position": 2,
+        "initial": {
+          "commitMs": 16.80000001192093,
+          "frameMs": 46.60000002384186
+        },
+        "next": {
+          "commitMs": 12.900000035762787,
+          "frameMs": 44.80000001192093
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.30000001192093
+        }
+      },
+      {
+        "round": 2,
+        "position": 4,
+        "initial": {
+          "commitMs": 14.100000023841858,
+          "frameMs": 37.80000001192093
+        },
+        "next": {
+          "commitMs": 9.400000035762787,
+          "frameMs": 41.69999998807907
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 48.299999952316284
+        }
+      },
+      {
+        "round": 3,
+        "position": 6,
+        "initial": {
+          "commitMs": 12.100000023841858,
+          "frameMs": 31.5
+        },
+        "next": {
+          "commitMs": 13.399999976158142,
+          "frameMs": 45.799999952316284
+        },
+        "detail": {
+          "commitMs": 14.300000011920929,
+          "frameMs": 48
+        }
+      },
+      {
+        "round": 4,
+        "position": 7,
+        "initial": {
+          "commitMs": 12.899999976158142,
+          "frameMs": 38.69999998807907
+        },
+        "next": {
+          "commitMs": 10,
+          "frameMs": 43.19999998807907
+        },
+        "detail": {
+          "commitMs": 4.700000047683716,
+          "frameMs": 37.90000003576279
+        }
+      },
+      {
+        "round": 5,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.5,
+          "frameMs": 46.5
+        },
+        "next": {
+          "commitMs": 5.399999976158142,
+          "frameMs": 37.30000001192093
+        },
+        "detail": {
+          "commitMs": 8.600000023841858,
+          "frameMs": 41
+        }
+      },
+      {
+        "round": 6,
+        "position": 3,
+        "initial": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 46.90000003576279
+        },
+        "next": {
+          "commitMs": 5.600000023841858,
+          "frameMs": 39
+        },
+        "detail": {
+          "commitMs": 10.699999988079071,
+          "frameMs": 43.59999996423721
+        }
+      },
+      {
+        "round": 7,
+        "position": 1,
+        "initial": {
+          "commitMs": 13.300000011920929,
+          "frameMs": 31.399999976158142
+        },
+        "next": {
+          "commitMs": 14.300000011920929,
+          "frameMs": 46.59999996423721
+        },
+        "detail": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 48.89999997615814
+        }
+      },
+      {
+        "round": 8,
+        "position": 0,
+        "initial": {
+          "commitMs": 18,
+          "frameMs": 46.40000003576279
+        },
+        "next": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 48.09999996423721
+        },
+        "detail": {
+          "commitMs": 16.80000001192093,
+          "frameMs": 49.30000001192093
+        }
+      },
+      {
+        "round": 9,
+        "position": 2,
+        "initial": {
+          "commitMs": 20.69999998807907,
+          "frameMs": 46.10000002384186
+        },
+        "next": {
+          "commitMs": 7,
+          "frameMs": 39.90000003576279
+        },
+        "detail": {
+          "commitMs": 11,
+          "frameMs": 43.5
+        }
+      },
+      {
+        "round": 10,
+        "position": 4,
+        "initial": {
+          "commitMs": 17.80000001192093,
+          "frameMs": 46.30000001192093
+        },
+        "next": {
+          "commitMs": 15.799999952316284,
+          "frameMs": 48
+        },
+        "detail": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 48.30000001192093
+        }
+      },
+      {
+        "round": 11,
+        "position": 6,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 47.30000001192093
+        },
+        "next": {
+          "commitMs": 16.200000047683716,
+          "frameMs": 48.5
+        },
+        "detail": {
+          "commitMs": 16,
+          "frameMs": 48.59999996423721
+        }
+      },
+      {
+        "round": 12,
+        "position": 7,
+        "initial": {
+          "commitMs": 15.899999976158142,
+          "frameMs": 47.09999996423721
+        },
+        "next": {
+          "commitMs": 7,
+          "frameMs": 39
+        },
+        "detail": {
+          "commitMs": 11.100000023841858,
+          "frameMs": 43
+        }
+      },
+      {
+        "round": 13,
+        "position": 5,
+        "initial": {
+          "commitMs": 21.599999964237213,
+          "frameMs": 34.80000001192093
+        },
+        "next": {
+          "commitMs": 15.799999952316284,
+          "frameMs": 48.19999998807907
+        },
+        "detail": {
+          "commitMs": 14.800000011920929,
+          "frameMs": 47.30000001192093
+        }
+      },
+      {
+        "round": 14,
+        "position": 3,
+        "initial": {
+          "commitMs": 16.899999976158142,
+          "frameMs": 46.39999997615814
+        },
+        "next": {
+          "commitMs": 12.600000023841858,
+          "frameMs": 45.10000002384186
+        },
+        "detail": {
+          "commitMs": 14.799999952316284,
+          "frameMs": 47.59999996423721
+        }
+      },
+      {
+        "round": 15,
+        "position": 1,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 35.10000002384186
+        },
+        "next": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 48.19999998807907
+        },
+        "detail": {
+          "commitMs": 15.900000035762787,
+          "frameMs": 48
+        }
+      },
+      {
+        "round": 16,
+        "position": 0,
+        "initial": {
+          "commitMs": 13.199999988079071,
+          "frameMs": 30.900000035762787
+        },
+        "next": {
+          "commitMs": 13.100000023841858,
+          "frameMs": 45.60000002384186
+        },
+        "detail": {
+          "commitMs": 16,
+          "frameMs": 49.10000002384186
+        }
+      },
+      {
+        "round": 17,
+        "position": 2,
+        "initial": {
+          "commitMs": 19.899999976158142,
+          "frameMs": 46.09999996423721
+        },
+        "next": {
+          "commitMs": 8.100000023841858,
+          "frameMs": 40.80000001192093
+        },
+        "detail": {
+          "commitMs": 11.300000011920929,
+          "frameMs": 44
+        }
+      },
+      {
+        "round": 18,
+        "position": 4,
+        "initial": {
+          "commitMs": 19.19999998807907,
+          "frameMs": 46.89999997615814
+        },
+        "next": {
+          "commitMs": 11,
+          "frameMs": 43.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.5,
+          "frameMs": 48.80000001192093
+        }
+      },
+      {
+        "round": 19,
+        "position": 6,
+        "initial": {
+          "commitMs": 18.30000001192093,
+          "frameMs": 47.60000002384186
+        },
+        "next": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 48.40000003576279
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.80000001192093
+        }
+      },
+      {
+        "round": 20,
+        "position": 7,
+        "initial": {
+          "commitMs": 17.69999998807907,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 4.800000011920929,
+          "frameMs": 37.5
+        },
+        "detail": {
+          "commitMs": 9.199999988079071,
+          "frameMs": 40.80000001192093
+        }
+      },
+      {
+        "round": 21,
+        "position": 5,
+        "initial": {
+          "commitMs": 20.200000047683716,
+          "frameMs": 47.60000002384186
+        },
+        "next": {
+          "commitMs": 12.600000023841858,
+          "frameMs": 45
+        },
+        "detail": {
+          "commitMs": 15.699999988079071,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 22,
+        "position": 3,
+        "initial": {
+          "commitMs": 14.5,
+          "frameMs": 39.80000001192093
+        },
+        "next": {
+          "commitMs": 10.300000011920929,
+          "frameMs": 43
+        },
+        "detail": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 47.69999998807907
+        }
+      },
+      {
+        "round": 23,
+        "position": 1,
+        "initial": {
+          "commitMs": 12.100000023841858,
+          "frameMs": 31.5
+        },
+        "next": {
+          "commitMs": 12,
+          "frameMs": 44.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.5,
+          "frameMs": 49.19999998807907
+        }
+      },
+      {
+        "round": 24,
+        "position": 0,
+        "initial": {
+          "commitMs": 20.899999976158142,
+          "frameMs": 35.69999998807907
+        },
+        "next": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 41.09999996423721
+        },
+        "detail": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 46.30000001192093
+        }
+      }
+    ],
+    "react/ent-gin": [
+      {
+        "round": 1,
+        "position": 3,
+        "initial": {
+          "commitMs": 12.5,
+          "frameMs": 31.200000047683716
+        },
+        "next": {
+          "commitMs": 13.199999988079071,
+          "frameMs": 45.19999998807907
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.40000003576279
+        }
+      },
+      {
+        "round": 2,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.900000035762787,
+          "frameMs": 46.700000047683716
+        },
+        "next": {
+          "commitMs": 10.5,
+          "frameMs": 42.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.600000023841858,
+          "frameMs": 49.80000001192093
+        }
+      },
+      {
+        "round": 3,
+        "position": 0,
+        "initial": {
+          "commitMs": 12.099999964237213,
+          "frameMs": 37.09999996423721
+        },
+        "next": {
+          "commitMs": 8.400000035762787,
+          "frameMs": 40.80000001192093
+        },
+        "detail": {
+          "commitMs": 14.399999976158142,
+          "frameMs": 47.5
+        }
+      },
+      {
+        "round": 4,
+        "position": 2,
+        "initial": {
+          "commitMs": 13.400000035762787,
+          "frameMs": 36.90000003576279
+        },
+        "next": {
+          "commitMs": 8.800000011920929,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 46.69999998807907
+        }
+      },
+      {
+        "round": 5,
+        "position": 4,
+        "initial": {
+          "commitMs": 17.100000023841858,
+          "frameMs": 45.90000003576279
+        },
+        "next": {
+          "commitMs": 9.399999976158142,
+          "frameMs": 42.09999996423721
+        },
+        "detail": {
+          "commitMs": 13.300000011920929,
+          "frameMs": 46.200000047683716
+        }
+      },
+      {
+        "round": 6,
+        "position": 6,
+        "initial": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 47.39999997615814
+        },
+        "next": {
+          "commitMs": 13.399999976158142,
+          "frameMs": 44.89999997615814
+        },
+        "detail": {
+          "commitMs": 16.5,
+          "frameMs": 48.89999997615814
+        }
+      },
+      {
+        "round": 7,
+        "position": 7,
+        "initial": {
+          "commitMs": 15.899999976158142,
+          "frameMs": 36.09999996423721
+        },
+        "next": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 44.90000003576279
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.39999997615814
+        }
+      },
+      {
+        "round": 8,
+        "position": 5,
+        "initial": {
+          "commitMs": 14.600000023841858,
+          "frameMs": 43.30000001192093
+        },
+        "next": {
+          "commitMs": 9,
+          "frameMs": 41.59999996423721
+        },
+        "detail": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 45.89999997615814
+        }
+      },
+      {
+        "round": 9,
+        "position": 3,
+        "initial": {
+          "commitMs": 13,
+          "frameMs": 30.5
+        },
+        "next": {
+          "commitMs": 11.200000047683716,
+          "frameMs": 43.700000047683716
+        },
+        "detail": {
+          "commitMs": 16,
+          "frameMs": 48.90000003576279
+        }
+      },
+      {
+        "round": 10,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.30000001192093,
+          "frameMs": 45.30000001192093
+        },
+        "next": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 41.40000003576279
+        },
+        "detail": {
+          "commitMs": 14.100000023841858,
+          "frameMs": 46.80000001192093
+        }
+      },
+      {
+        "round": 11,
+        "position": 0,
+        "initial": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 36.59999996423721
+        },
+        "next": {
+          "commitMs": 13.100000023841858,
+          "frameMs": 45
+        },
+        "detail": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 47.60000002384186
+        }
+      },
+      {
+        "round": 12,
+        "position": 2,
+        "initial": {
+          "commitMs": 18.399999976158142,
+          "frameMs": 37.59999996423721
+        },
+        "next": {
+          "commitMs": 15.400000035762787,
+          "frameMs": 46.80000001192093
+        },
+        "detail": {
+          "commitMs": 15.900000035762787,
+          "frameMs": 48.30000001192093
+        }
+      },
+      {
+        "round": 13,
+        "position": 4,
+        "initial": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 31.5
+        },
+        "next": {
+          "commitMs": 15,
+          "frameMs": 47.5
+        },
+        "detail": {
+          "commitMs": 16.399999976158142,
+          "frameMs": 49.09999996423721
+        }
+      },
+      {
+        "round": 14,
+        "position": 6,
+        "initial": {
+          "commitMs": 18.599999964237213,
+          "frameMs": 35.69999998807907
+        },
+        "next": {
+          "commitMs": 9.200000047683716,
+          "frameMs": 41.700000047683716
+        },
+        "detail": {
+          "commitMs": 13.900000035762787,
+          "frameMs": 46.200000047683716
+        }
+      },
+      {
+        "round": 15,
+        "position": 7,
+        "initial": {
+          "commitMs": 17.5,
+          "frameMs": 35.799999952316284
+        },
+        "next": {
+          "commitMs": 11.5,
+          "frameMs": 44
+        },
+        "detail": {
+          "commitMs": 15,
+          "frameMs": 47.69999998807907
+        }
+      },
+      {
+        "round": 16,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.599999964237213,
+          "frameMs": 47.299999952316284
+        },
+        "next": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 41.89999997615814
+        },
+        "detail": {
+          "commitMs": 13.199999988079071,
+          "frameMs": 46.30000001192093
+        }
+      },
+      {
+        "round": 17,
+        "position": 3,
+        "initial": {
+          "commitMs": 14.199999988079071,
+          "frameMs": 30.400000035762787
+        },
+        "next": {
+          "commitMs": 11.399999976158142,
+          "frameMs": 43.89999997615814
+        },
+        "detail": {
+          "commitMs": 15.699999988079071,
+          "frameMs": 48
+        }
+      },
+      {
+        "round": 18,
+        "position": 1,
+        "initial": {
+          "commitMs": 18.599999964237213,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 41.60000002384186
+        },
+        "detail": {
+          "commitMs": 12.400000035762787,
+          "frameMs": 45.10000002384186
+        }
+      },
+      {
+        "round": 19,
+        "position": 0,
+        "initial": {
+          "commitMs": 19.700000047683716,
+          "frameMs": 45.80000001192093
+        },
+        "next": {
+          "commitMs": 10.600000023841858,
+          "frameMs": 43.5
+        },
+        "detail": {
+          "commitMs": 3.600000023841858,
+          "frameMs": 36.10000002384186
+        }
+      },
+      {
+        "round": 20,
+        "position": 2,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 45.80000001192093
+        },
+        "next": {
+          "commitMs": 11.800000011920929,
+          "frameMs": 44.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 47.39999997615814
+        }
+      },
+      {
+        "round": 21,
+        "position": 4,
+        "initial": {
+          "commitMs": 18.100000023841858,
+          "frameMs": 38
+        },
+        "next": {
+          "commitMs": 7.5,
+          "frameMs": 39.5
+        },
+        "detail": {
+          "commitMs": 11.600000023841858,
+          "frameMs": 43.30000001192093
+        }
+      },
+      {
+        "round": 22,
+        "position": 6,
+        "initial": {
+          "commitMs": 13,
+          "frameMs": 31.19999998807907
+        },
+        "next": {
+          "commitMs": 14.100000023841858,
+          "frameMs": 46
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.40000003576279
+        }
+      },
+      {
+        "round": 23,
+        "position": 7,
+        "initial": {
+          "commitMs": 17.399999976158142,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 9.5,
+          "frameMs": 42.30000001192093
+        },
+        "detail": {
+          "commitMs": 14.099999964237213,
+          "frameMs": 46.5
+        }
+      },
+      {
+        "round": 24,
+        "position": 5,
+        "initial": {
+          "commitMs": 24.899999976158142,
+          "frameMs": 52.09999996423721
+        },
+        "next": {
+          "commitMs": 11.599999964237213,
+          "frameMs": 43.69999998807907
+        },
+        "detail": {
+          "commitMs": 15.300000011920929,
+          "frameMs": 48.30000001192093
+        }
+      }
+    ],
+    "vue/ent-gin": [
+      {
+        "round": 1,
+        "position": 4,
+        "initial": {
+          "commitMs": 10.5,
+          "frameMs": 31.599999964237213
+        },
+        "next": {
+          "commitMs": 13.800000011920929,
+          "frameMs": 46.19999998807907
+        },
+        "detail": {
+          "commitMs": 16.599999964237213,
+          "frameMs": 49.5
+        }
+      },
+      {
+        "round": 2,
+        "position": 6,
+        "initial": {
+          "commitMs": 11.300000011920929,
+          "frameMs": 32.40000003576279
+        },
+        "next": {
+          "commitMs": 14.800000011920929,
+          "frameMs": 46.80000001192093
+        },
+        "detail": {
+          "commitMs": 15.399999976158142,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 3,
+        "position": 7,
+        "initial": {
+          "commitMs": 11.100000023841858,
+          "frameMs": 37.80000001192093
+        },
+        "next": {
+          "commitMs": 9.199999988079071,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 14,
+          "frameMs": 46.69999998807907
+        }
+      },
+      {
+        "round": 4,
+        "position": 5,
+        "initial": {
+          "commitMs": 10.5,
+          "frameMs": 36.89999997615814
+        },
+        "next": {
+          "commitMs": 7.199999988079071,
+          "frameMs": 40.39999997615814
+        },
+        "detail": {
+          "commitMs": 11.800000011920929,
+          "frameMs": 44.69999998807907
+        }
+      },
+      {
+        "round": 5,
+        "position": 3,
+        "initial": {
+          "commitMs": 11.399999976158142,
+          "frameMs": 29.600000023841858
+        },
+        "next": {
+          "commitMs": 13.5,
+          "frameMs": 46.09999996423721
+        },
+        "detail": {
+          "commitMs": 16,
+          "frameMs": 48.19999998807907
+        }
+      },
+      {
+        "round": 6,
+        "position": 1,
+        "initial": {
+          "commitMs": 12.599999964237213,
+          "frameMs": 30.299999952316284
+        },
+        "next": {
+          "commitMs": 12.5,
+          "frameMs": 44.89999997615814
+        },
+        "detail": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 49.19999998807907
+        }
+      },
+      {
+        "round": 7,
+        "position": 0,
+        "initial": {
+          "commitMs": 11.5,
+          "frameMs": 39.30000001192093
+        },
+        "next": {
+          "commitMs": 9.600000023841858,
+          "frameMs": 42.19999998807907
+        },
+        "detail": {
+          "commitMs": 13.799999952316284,
+          "frameMs": 46.5
+        }
+      },
+      {
+        "round": 8,
+        "position": 2,
+        "initial": {
+          "commitMs": 10.799999952316284,
+          "frameMs": 31.599999964237213
+        },
+        "next": {
+          "commitMs": 14.599999964237213,
+          "frameMs": 47
+        },
+        "detail": {
+          "commitMs": 16.399999976158142,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 9,
+        "position": 4,
+        "initial": {
+          "commitMs": 12.100000023841858,
+          "frameMs": 36.60000002384186
+        },
+        "next": {
+          "commitMs": 8.300000011920929,
+          "frameMs": 40.80000001192093
+        },
+        "detail": {
+          "commitMs": 12.800000011920929,
+          "frameMs": 45.200000047683716
+        }
+      },
+      {
+        "round": 10,
+        "position": 6,
+        "initial": {
+          "commitMs": 15.599999964237213,
+          "frameMs": 47
+        },
+        "next": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 48.19999998807907
+        },
+        "detail": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 48.90000003576279
+        }
+      },
+      {
+        "round": 11,
+        "position": 7,
+        "initial": {
+          "commitMs": 16.200000047683716,
+          "frameMs": 46.40000003576279
+        },
+        "next": {
+          "commitMs": 16.30000001192093,
+          "frameMs": 48.5
+        },
+        "detail": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 48.69999998807907
+        }
+      },
+      {
+        "round": 12,
+        "position": 5,
+        "initial": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 47.299999952316284
+        },
+        "next": {
+          "commitMs": 13.399999976158142,
+          "frameMs": 45.80000001192093
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.69999998807907
+        }
+      },
+      {
+        "round": 13,
+        "position": 3,
+        "initial": {
+          "commitMs": 16.900000035762787,
+          "frameMs": 45.90000003576279
+        },
+        "next": {
+          "commitMs": 8.300000011920929,
+          "frameMs": 40.90000003576279
+        },
+        "detail": {
+          "commitMs": 12.099999964237213,
+          "frameMs": 45.19999998807907
+        }
+      },
+      {
+        "round": 14,
+        "position": 1,
+        "initial": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 45.40000003576279
+        },
+        "next": {
+          "commitMs": 8.800000011920929,
+          "frameMs": 41.80000001192093
+        },
+        "detail": {
+          "commitMs": 14,
+          "frameMs": 46.69999998807907
+        }
+      },
+      {
+        "round": 15,
+        "position": 0,
+        "initial": {
+          "commitMs": 17.599999964237213,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 10.800000011920929,
+          "frameMs": 43.30000001192093
+        },
+        "detail": {
+          "commitMs": 14.699999988079071,
+          "frameMs": 47.30000001192093
+        }
+      },
+      {
+        "round": 16,
+        "position": 2,
+        "initial": {
+          "commitMs": 12.099999964237213,
+          "frameMs": 29.799999952316284
+        },
+        "next": {
+          "commitMs": 13.799999952316284,
+          "frameMs": 46.09999996423721
+        },
+        "detail": {
+          "commitMs": 16.399999976158142,
+          "frameMs": 49
+        }
+      },
+      {
+        "round": 17,
+        "position": 4,
+        "initial": {
+          "commitMs": 11.5,
+          "frameMs": 30.69999998807907
+        },
+        "next": {
+          "commitMs": 13.100000023841858,
+          "frameMs": 46.10000002384186
+        },
+        "detail": {
+          "commitMs": 16.69999998807907,
+          "frameMs": 49.19999998807907
+        }
+      },
+      {
+        "round": 18,
+        "position": 6,
+        "initial": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 47.09999996423721
+        },
+        "next": {
+          "commitMs": 7.899999976158142,
+          "frameMs": 40.19999998807907
+        },
+        "detail": {
+          "commitMs": 12.800000011920929,
+          "frameMs": 43.10000002384186
+        }
+      },
+      {
+        "round": 19,
+        "position": 7,
+        "initial": {
+          "commitMs": 16.5,
+          "frameMs": 35.799999952316284
+        },
+        "next": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 44.89999997615814
+        },
+        "detail": {
+          "commitMs": 15.099999964237213,
+          "frameMs": 47.5
+        }
+      },
+      {
+        "round": 20,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.100000023841858,
+          "frameMs": 46.10000002384186
+        },
+        "next": {
+          "commitMs": 8.599999964237213,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 14,
+          "frameMs": 46.5
+        }
+      },
+      {
+        "round": 21,
+        "position": 3,
+        "initial": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 43.19999998807907
+        },
+        "next": {
+          "commitMs": 12.900000035762787,
+          "frameMs": 45.40000003576279
+        },
+        "detail": {
+          "commitMs": 4.300000011920929,
+          "frameMs": 37.39999997615814
+        }
+      },
+      {
+        "round": 22,
+        "position": 1,
+        "initial": {
+          "commitMs": 18,
+          "frameMs": 34.89999997615814
+        },
+        "next": {
+          "commitMs": 9.399999976158142,
+          "frameMs": 41.5
+        },
+        "detail": {
+          "commitMs": 12.5,
+          "frameMs": 45.10000002384186
+        }
+      },
+      {
+        "round": 23,
+        "position": 0,
+        "initial": {
+          "commitMs": 18.400000035762787,
+          "frameMs": 45.5
+        },
+        "next": {
+          "commitMs": 7.900000035762787,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 12.599999964237213,
+          "frameMs": 45.39999997615814
+        }
+      },
+      {
+        "round": 24,
+        "position": 2,
+        "initial": {
+          "commitMs": 16.900000035762787,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 8.100000023841858,
+          "frameMs": 40.30000001192093
+        },
+        "detail": {
+          "commitMs": 10.699999988079071,
+          "frameMs": 43.30000001192093
+        }
+      }
+    ],
+    "react/gqlgen-pg": [
+      {
+        "round": 1,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.19999998807907,
+          "frameMs": 47.59999996423721
+        },
+        "next": {
+          "commitMs": 14.800000011920929,
+          "frameMs": 46.69999998807907
+        },
+        "detail": {
+          "commitMs": 15,
+          "frameMs": 46.90000003576279
+        }
+      },
+      {
+        "round": 2,
+        "position": 3,
+        "initial": {
+          "commitMs": 19.799999952316284,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 10.200000047683716,
+          "frameMs": 42.5
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 48.59999996423721
+        }
+      },
+      {
+        "round": 3,
+        "position": 1,
+        "initial": {
+          "commitMs": 13.400000035762787,
+          "frameMs": 30.400000035762787
+        },
+        "next": {
+          "commitMs": 14.199999988079071,
+          "frameMs": 46.59999996423721
+        },
+        "detail": {
+          "commitMs": 16.80000001192093,
+          "frameMs": 49.60000002384186
+        }
+      },
+      {
+        "round": 4,
+        "position": 0,
+        "initial": {
+          "commitMs": 14,
+          "frameMs": 36.90000003576279
+        },
+        "next": {
+          "commitMs": 7.800000011920929,
+          "frameMs": 41
+        },
+        "detail": {
+          "commitMs": 13,
+          "frameMs": 46
+        }
+      },
+      {
+        "round": 5,
+        "position": 2,
+        "initial": {
+          "commitMs": 14.5,
+          "frameMs": 36.09999996423721
+        },
+        "next": {
+          "commitMs": 5.900000035762787,
+          "frameMs": 39.10000002384186
+        },
+        "detail": {
+          "commitMs": 8.5,
+          "frameMs": 42.09999996423721
+        }
+      },
+      {
+        "round": 6,
+        "position": 4,
+        "initial": {
+          "commitMs": 16.80000001192093,
+          "frameMs": 48.30000001192093
+        },
+        "next": {
+          "commitMs": 15.899999976158142,
+          "frameMs": 48.69999998807907
+        },
+        "detail": {
+          "commitMs": 15.900000035762787,
+          "frameMs": 49.10000002384186
+        }
+      },
+      {
+        "round": 7,
+        "position": 6,
+        "initial": {
+          "commitMs": 19.700000047683716,
+          "frameMs": 46.90000003576279
+        },
+        "next": {
+          "commitMs": 9.199999988079071,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 12.899999976158142,
+          "frameMs": 45.799999952316284
+        }
+      },
+      {
+        "round": 8,
+        "position": 7,
+        "initial": {
+          "commitMs": 19.599999964237213,
+          "frameMs": 36.09999996423721
+        },
+        "next": {
+          "commitMs": 12,
+          "frameMs": 44.19999998807907
+        },
+        "detail": {
+          "commitMs": 4.5,
+          "frameMs": 37.5
+        }
+      },
+      {
+        "round": 9,
+        "position": 5,
+        "initial": {
+          "commitMs": 19.19999998807907,
+          "frameMs": 47.10000002384186
+        },
+        "next": {
+          "commitMs": 9.699999988079071,
+          "frameMs": 42.5
+        },
+        "detail": {
+          "commitMs": 13.800000011920929,
+          "frameMs": 47.5
+        }
+      },
+      {
+        "round": 10,
+        "position": 3,
+        "initial": {
+          "commitMs": 20.19999998807907,
+          "frameMs": 46.299999952316284
+        },
+        "next": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 40.59999996423721
+        },
+        "detail": {
+          "commitMs": 13.5,
+          "frameMs": 45.89999997615814
+        }
+      },
+      {
+        "round": 11,
+        "position": 1,
+        "initial": {
+          "commitMs": 20.899999976158142,
+          "frameMs": 45.799999952316284
+        },
+        "next": {
+          "commitMs": 7,
+          "frameMs": 39
+        },
+        "detail": {
+          "commitMs": 10.400000035762787,
+          "frameMs": 42.80000001192093
+        }
+      },
+      {
+        "round": 12,
+        "position": 0,
+        "initial": {
+          "commitMs": 21.100000023841858,
+          "frameMs": 46.30000001192093
+        },
+        "next": {
+          "commitMs": 10.800000011920929,
+          "frameMs": 43.5
+        },
+        "detail": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 13,
+        "position": 2,
+        "initial": {
+          "commitMs": 15.5,
+          "frameMs": 47.5
+        },
+        "next": {
+          "commitMs": 9.800000011920929,
+          "frameMs": 42.09999996423721
+        },
+        "detail": {
+          "commitMs": 13.5,
+          "frameMs": 45.80000001192093
+        }
+      },
+      {
+        "round": 14,
+        "position": 4,
+        "initial": {
+          "commitMs": 21.80000001192093,
+          "frameMs": 46.200000047683716
+        },
+        "next": {
+          "commitMs": 5.800000011920929,
+          "frameMs": 38.60000002384186
+        },
+        "detail": {
+          "commitMs": 8.400000035762787,
+          "frameMs": 41.90000003576279
+        }
+      },
+      {
+        "round": 15,
+        "position": 6,
+        "initial": {
+          "commitMs": 21.69999998807907,
+          "frameMs": 35.799999952316284
+        },
+        "next": {
+          "commitMs": 6.699999988079071,
+          "frameMs": 39.19999998807907
+        },
+        "detail": {
+          "commitMs": 10.800000011920929,
+          "frameMs": 43.69999998807907
+        }
+      },
+      {
+        "round": 16,
+        "position": 7,
+        "initial": {
+          "commitMs": 20,
+          "frameMs": 47.30000001192093
+        },
+        "next": {
+          "commitMs": 12.099999964237213,
+          "frameMs": 45
+        },
+        "detail": {
+          "commitMs": 5,
+          "frameMs": 37.799999952316284
+        }
+      },
+      {
+        "round": 17,
+        "position": 5,
+        "initial": {
+          "commitMs": 22.30000001192093,
+          "frameMs": 53.5
+        },
+        "next": {
+          "commitMs": 15.5,
+          "frameMs": 47.89999997615814
+        },
+        "detail": {
+          "commitMs": 16.5,
+          "frameMs": 48.39999997615814
+        }
+      },
+      {
+        "round": 18,
+        "position": 3,
+        "initial": {
+          "commitMs": 19.80000001192093,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 9.399999976158142,
+          "frameMs": 41.09999996423721
+        },
+        "detail": {
+          "commitMs": 13.399999976158142,
+          "frameMs": 45.30000001192093
+        }
+      },
+      {
+        "round": 19,
+        "position": 1,
+        "initial": {
+          "commitMs": 19.19999998807907,
+          "frameMs": 40
+        },
+        "next": {
+          "commitMs": 5,
+          "frameMs": 37.19999998807907
+        },
+        "detail": {
+          "commitMs": 7.399999976158142,
+          "frameMs": 40.19999998807907
+        }
+      },
+      {
+        "round": 20,
+        "position": 0,
+        "initial": {
+          "commitMs": 21.5,
+          "frameMs": 46.5
+        },
+        "next": {
+          "commitMs": 11.899999976158142,
+          "frameMs": 44
+        },
+        "detail": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 48.60000002384186
+        }
+      },
+      {
+        "round": 21,
+        "position": 2,
+        "initial": {
+          "commitMs": 20.69999998807907,
+          "frameMs": 41
+        },
+        "next": {
+          "commitMs": 4.799999952316284,
+          "frameMs": 37.39999997615814
+        },
+        "detail": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 40.90000003576279
+        }
+      },
+      {
+        "round": 22,
+        "position": 4,
+        "initial": {
+          "commitMs": 14,
+          "frameMs": 30.600000023841858
+        },
+        "next": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 46.5
+        },
+        "detail": {
+          "commitMs": 15.900000035762787,
+          "frameMs": 48.80000001192093
+        }
+      },
+      {
+        "round": 23,
+        "position": 6,
+        "initial": {
+          "commitMs": 18.599999964237213,
+          "frameMs": 47.89999997615814
+        },
+        "next": {
+          "commitMs": 13.199999988079071,
+          "frameMs": 45.80000001192093
+        },
+        "detail": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 48.19999998807907
+        }
+      },
+      {
+        "round": 24,
+        "position": 7,
+        "initial": {
+          "commitMs": 22.69999998807907,
+          "frameMs": 52.5
+        },
+        "next": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 48.40000003576279
+        },
+        "detail": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 48.19999998807907
+        }
+      }
+    ],
+    "vue/gin-gorm": [
+      {
+        "round": 1,
+        "position": 6,
+        "initial": {
+          "commitMs": 15,
+          "frameMs": 47.80000001192093
+        },
+        "next": {
+          "commitMs": 5.800000011920929,
+          "frameMs": 37.5
+        },
+        "detail": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 41.19999998807907
+        }
+      },
+      {
+        "round": 2,
+        "position": 7,
+        "initial": {
+          "commitMs": 11,
+          "frameMs": 30.899999976158142
+        },
+        "next": {
+          "commitMs": 13.600000023841858,
+          "frameMs": 46.30000001192093
+        },
+        "detail": {
+          "commitMs": 16.600000023841858,
+          "frameMs": 49.5
+        }
+      },
+      {
+        "round": 3,
+        "position": 5,
+        "initial": {
+          "commitMs": 10.899999976158142,
+          "frameMs": 30
+        },
+        "next": {
+          "commitMs": 11.300000011920929,
+          "frameMs": 43.80000001192093
+        },
+        "detail": {
+          "commitMs": 14.900000035762787,
+          "frameMs": 47.5
+        }
+      },
+      {
+        "round": 4,
+        "position": 3,
+        "initial": {
+          "commitMs": 11.099999964237213,
+          "frameMs": 37.09999996423721
+        },
+        "next": {
+          "commitMs": 8.699999988079071,
+          "frameMs": 41.09999996423721
+        },
+        "detail": {
+          "commitMs": 13.100000023841858,
+          "frameMs": 45.19999998807907
+        }
+      },
+      {
+        "round": 5,
+        "position": 1,
+        "initial": {
+          "commitMs": 18.200000047683716,
+          "frameMs": 45.5
+        },
+        "next": {
+          "commitMs": 8.899999976158142,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 12.699999988079071,
+          "frameMs": 46.10000002384186
+        }
+      },
+      {
+        "round": 6,
+        "position": 0,
+        "initial": {
+          "commitMs": 14.599999964237213,
+          "frameMs": 47.39999997615814
+        },
+        "next": {
+          "commitMs": 7.099999964237213,
+          "frameMs": 39.39999997615814
+        },
+        "detail": {
+          "commitMs": 10.5,
+          "frameMs": 43.30000001192093
+        }
+      },
+      {
+        "round": 7,
+        "position": 2,
+        "initial": {
+          "commitMs": 11.5,
+          "frameMs": 30.899999976158142
+        },
+        "next": {
+          "commitMs": 13.299999952316284,
+          "frameMs": 45.59999996423721
+        },
+        "detail": {
+          "commitMs": 15.100000023841858,
+          "frameMs": 47.80000001192093
+        }
+      },
+      {
+        "round": 8,
+        "position": 4,
+        "initial": {
+          "commitMs": 10.700000047683716,
+          "frameMs": 31.30000001192093
+        },
+        "next": {
+          "commitMs": 14.5,
+          "frameMs": 47.69999998807907
+        },
+        "detail": {
+          "commitMs": 6.399999976158142,
+          "frameMs": 39.299999952316284
+        }
+      },
+      {
+        "round": 9,
+        "position": 6,
+        "initial": {
+          "commitMs": 16.5,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 13.199999988079071,
+          "frameMs": 45.19999998807907
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.10000002384186
+        }
+      },
+      {
+        "round": 10,
+        "position": 7,
+        "initial": {
+          "commitMs": 16.900000035762787,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 11.099999964237213,
+          "frameMs": 43.09999996423721
+        },
+        "detail": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 48.89999997615814
+        }
+      },
+      {
+        "round": 11,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.100000023841858,
+          "frameMs": 35.30000001192093
+        },
+        "next": {
+          "commitMs": 10.900000035762787,
+          "frameMs": 42.5
+        },
+        "detail": {
+          "commitMs": 15.399999976158142,
+          "frameMs": 48.09999996423721
+        }
+      },
+      {
+        "round": 12,
+        "position": 3,
+        "initial": {
+          "commitMs": 17.30000001192093,
+          "frameMs": 47
+        },
+        "next": {
+          "commitMs": 11,
+          "frameMs": 44.30000001192093
+        },
+        "detail": {
+          "commitMs": 5,
+          "frameMs": 37.5
+        }
+      },
+      {
+        "round": 13,
+        "position": 1,
+        "initial": {
+          "commitMs": 11.399999976158142,
+          "frameMs": 30.69999998807907
+        },
+        "next": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 47.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.400000035762787,
+          "frameMs": 48.10000002384186
+        }
+      },
+      {
+        "round": 14,
+        "position": 0,
+        "initial": {
+          "commitMs": 14.800000011920929,
+          "frameMs": 35.700000047683716
+        },
+        "next": {
+          "commitMs": 5.299999952316284,
+          "frameMs": 37.5
+        },
+        "detail": {
+          "commitMs": 10.599999964237213,
+          "frameMs": 43.09999996423721
+        }
+      },
+      {
+        "round": 15,
+        "position": 2,
+        "initial": {
+          "commitMs": 14,
+          "frameMs": 30.19999998807907
+        },
+        "next": {
+          "commitMs": 10.800000011920929,
+          "frameMs": 43.19999998807907
+        },
+        "detail": {
+          "commitMs": 15.599999964237213,
+          "frameMs": 49.09999996423721
+        }
+      },
+      {
+        "round": 16,
+        "position": 4,
+        "initial": {
+          "commitMs": 16.600000023841858,
+          "frameMs": 45.69999998807907
+        },
+        "next": {
+          "commitMs": 8.5,
+          "frameMs": 41.69999998807907
+        },
+        "detail": {
+          "commitMs": 13.800000011920929,
+          "frameMs": 45.90000003576279
+        }
+      },
+      {
+        "round": 17,
+        "position": 6,
+        "initial": {
+          "commitMs": 10.699999988079071,
+          "frameMs": 31.100000023841858
+        },
+        "next": {
+          "commitMs": 13.900000035762787,
+          "frameMs": 47
+        },
+        "detail": {
+          "commitMs": 16.30000001192093,
+          "frameMs": 49
+        }
+      },
+      {
+        "round": 18,
+        "position": 7,
+        "initial": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 45.69999998807907
+        },
+        "next": {
+          "commitMs": 8,
+          "frameMs": 41.30000001192093
+        },
+        "detail": {
+          "commitMs": 12.399999976158142,
+          "frameMs": 44.39999997615814
+        }
+      },
+      {
+        "round": 19,
+        "position": 5,
+        "initial": {
+          "commitMs": 16.899999976158142,
+          "frameMs": 46.89999997615814
+        },
+        "next": {
+          "commitMs": 11.800000011920929,
+          "frameMs": 44.09999996423721
+        },
+        "detail": {
+          "commitMs": 16.69999998807907,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 20,
+        "position": 3,
+        "initial": {
+          "commitMs": 16.19999998807907,
+          "frameMs": 45.80000001192093
+        },
+        "next": {
+          "commitMs": 8.600000023841858,
+          "frameMs": 41.19999998807907
+        },
+        "detail": {
+          "commitMs": 13.700000047683716,
+          "frameMs": 46.10000002384186
+        }
+      },
+      {
+        "round": 21,
+        "position": 1,
+        "initial": {
+          "commitMs": 15.899999976158142,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 11.600000023841858,
+          "frameMs": 43.90000003576279
+        },
+        "detail": {
+          "commitMs": 4.5,
+          "frameMs": 37.59999996423721
+        }
+      },
+      {
+        "round": 22,
+        "position": 0,
+        "initial": {
+          "commitMs": 18.5,
+          "frameMs": 45.89999997615814
+        },
+        "next": {
+          "commitMs": 8.799999952316284,
+          "frameMs": 42
+        },
+        "detail": {
+          "commitMs": 15.299999952316284,
+          "frameMs": 47.59999996423721
+        }
+      },
+      {
+        "round": 23,
+        "position": 2,
+        "initial": {
+          "commitMs": 13.800000011920929,
+          "frameMs": 36
+        },
+        "next": {
+          "commitMs": 5.800000011920929,
+          "frameMs": 39.09999996423721
+        },
+        "detail": {
+          "commitMs": 9.600000023841858,
+          "frameMs": 42.40000003576279
+        }
+      },
+      {
+        "round": 24,
+        "position": 4,
+        "initial": {
+          "commitMs": 17.19999998807907,
+          "frameMs": 47.89999997615814
+        },
+        "next": {
+          "commitMs": 10.5,
+          "frameMs": 42
+        },
+        "detail": {
+          "commitMs": 15.5,
+          "frameMs": 48.40000003576279
+        }
+      }
+    ],
+    "vue/luxo-binary": [
+      {
+        "round": 1,
+        "position": 7,
+        "initial": {
+          "commitMs": 15.600000023841858,
+          "frameMs": 43.60000002384186
+        },
+        "next": {
+          "commitMs": 14.599999964237213,
+          "frameMs": 47
+        },
+        "detail": {
+          "commitMs": 16.399999976158142,
+          "frameMs": 48
+        }
+      },
+      {
+        "round": 2,
+        "position": 5,
+        "initial": {
+          "commitMs": 11.699999988079071,
+          "frameMs": 37.39999997615814
+        },
+        "next": {
+          "commitMs": 8.199999988079071,
+          "frameMs": 41.59999996423721
+        },
+        "detail": {
+          "commitMs": 11.800000011920929,
+          "frameMs": 44.80000001192093
+        }
+      },
+      {
+        "round": 3,
+        "position": 3,
+        "initial": {
+          "commitMs": 11.699999988079071,
+          "frameMs": 31.099999964237213
+        },
+        "next": {
+          "commitMs": 14.900000035762787,
+          "frameMs": 46.700000047683716
+        },
+        "detail": {
+          "commitMs": 16.100000023841858,
+          "frameMs": 47.90000003576279
+        }
+      },
+      {
+        "round": 4,
+        "position": 1,
+        "initial": {
+          "commitMs": 10.899999976158142,
+          "frameMs": 30.899999976158142
+        },
+        "next": {
+          "commitMs": 14,
+          "frameMs": 46.5
+        },
+        "detail": {
+          "commitMs": 15.399999976158142,
+          "frameMs": 49.10000002384186
+        }
+      },
+      {
+        "round": 5,
+        "position": 0,
+        "initial": {
+          "commitMs": 12.100000023841858,
+          "frameMs": 41.5
+        },
+        "next": {
+          "commitMs": 12.5,
+          "frameMs": 45.59999996423721
+        },
+        "detail": {
+          "commitMs": 16.399999976158142,
+          "frameMs": 49
+        }
+      },
+      {
+        "round": 6,
+        "position": 2,
+        "initial": {
+          "commitMs": 14.199999988079071,
+          "frameMs": 31.19999998807907
+        },
+        "next": {
+          "commitMs": 12.899999976158142,
+          "frameMs": 44.69999998807907
+        },
+        "detail": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 7,
+        "position": 4,
+        "initial": {
+          "commitMs": 11.5,
+          "frameMs": 31
+        },
+        "next": {
+          "commitMs": 11.300000011920929,
+          "frameMs": 44.5
+        },
+        "detail": {
+          "commitMs": 6.400000035762787,
+          "frameMs": 39
+        }
+      },
+      {
+        "round": 8,
+        "position": 6,
+        "initial": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 46.89999997615814
+        },
+        "next": {
+          "commitMs": 14.099999964237213,
+          "frameMs": 46.39999997615814
+        },
+        "detail": {
+          "commitMs": 16,
+          "frameMs": 48.40000003576279
+        }
+      },
+      {
+        "round": 9,
+        "position": 7,
+        "initial": {
+          "commitMs": 10.900000035762787,
+          "frameMs": 31.400000035762787
+        },
+        "next": {
+          "commitMs": 15.899999976158142,
+          "frameMs": 48.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.200000047683716,
+          "frameMs": 48.90000003576279
+        }
+      },
+      {
+        "round": 10,
+        "position": 5,
+        "initial": {
+          "commitMs": 17.100000023841858,
+          "frameMs": 47.30000001192093
+        },
+        "next": {
+          "commitMs": 10.599999964237213,
+          "frameMs": 42.59999996423721
+        },
+        "detail": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 48.5
+        }
+      },
+      {
+        "round": 11,
+        "position": 3,
+        "initial": {
+          "commitMs": 18.19999998807907,
+          "frameMs": 43.60000002384186
+        },
+        "next": {
+          "commitMs": 8.899999976158142,
+          "frameMs": 41.69999998807907
+        },
+        "detail": {
+          "commitMs": 13.900000035762787,
+          "frameMs": 46.19999998807907
+        }
+      },
+      {
+        "round": 12,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.899999976158142,
+          "frameMs": 46.89999997615814
+        },
+        "next": {
+          "commitMs": 11.199999988079071,
+          "frameMs": 44.30000001192093
+        },
+        "detail": {
+          "commitMs": 4.199999988079071,
+          "frameMs": 36.69999998807907
+        }
+      },
+      {
+        "round": 13,
+        "position": 0,
+        "initial": {
+          "commitMs": 10.899999976158142,
+          "frameMs": 31.600000023841858
+        },
+        "next": {
+          "commitMs": 15.699999988079071,
+          "frameMs": 47.39999997615814
+        },
+        "detail": {
+          "commitMs": 15.800000011920929,
+          "frameMs": 48.60000002384186
+        }
+      },
+      {
+        "round": 14,
+        "position": 2,
+        "initial": {
+          "commitMs": 15.199999988079071,
+          "frameMs": 46.80000001192093
+        },
+        "next": {
+          "commitMs": 13,
+          "frameMs": 45.30000001192093
+        },
+        "detail": {
+          "commitMs": 14.899999976158142,
+          "frameMs": 47.60000002384186
+        }
+      },
+      {
+        "round": 15,
+        "position": 4,
+        "initial": {
+          "commitMs": 19.099999964237213,
+          "frameMs": 41.5
+        },
+        "next": {
+          "commitMs": 5.600000023841858,
+          "frameMs": 38.40000003576279
+        },
+        "detail": {
+          "commitMs": 9.699999988079071,
+          "frameMs": 42.09999996423721
+        }
+      },
+      {
+        "round": 16,
+        "position": 6,
+        "initial": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 35.799999952316284
+        },
+        "next": {
+          "commitMs": 11.800000011920929,
+          "frameMs": 43.69999998807907
+        },
+        "detail": {
+          "commitMs": 14.699999988079071,
+          "frameMs": 47.69999998807907
+        }
+      },
+      {
+        "round": 17,
+        "position": 7,
+        "initial": {
+          "commitMs": 11.099999964237213,
+          "frameMs": 30.099999964237213
+        },
+        "next": {
+          "commitMs": 15,
+          "frameMs": 47.39999997615814
+        },
+        "detail": {
+          "commitMs": 16.30000001192093,
+          "frameMs": 49.10000002384186
+        }
+      },
+      {
+        "round": 18,
+        "position": 5,
+        "initial": {
+          "commitMs": 18.19999998807907,
+          "frameMs": 46.39999997615814
+        },
+        "next": {
+          "commitMs": 10.600000023841858,
+          "frameMs": 42.69999998807907
+        },
+        "detail": {
+          "commitMs": 16.900000035762787,
+          "frameMs": 49.40000003576279
+        }
+      },
+      {
+        "round": 19,
+        "position": 3,
+        "initial": {
+          "commitMs": 18.19999998807907,
+          "frameMs": 46
+        },
+        "next": {
+          "commitMs": 10.600000023841858,
+          "frameMs": 42.80000001192093
+        },
+        "detail": {
+          "commitMs": 14.5,
+          "frameMs": 47.59999996423721
+        }
+      },
+      {
+        "round": 20,
+        "position": 1,
+        "initial": {
+          "commitMs": 17.80000001192093,
+          "frameMs": 45.5
+        },
+        "next": {
+          "commitMs": 8.299999952316284,
+          "frameMs": 40.5
+        },
+        "detail": {
+          "commitMs": 12,
+          "frameMs": 44.5
+        }
+      },
+      {
+        "round": 21,
+        "position": 0,
+        "initial": {
+          "commitMs": 19.30000001192093,
+          "frameMs": 43.39999997615814
+        },
+        "next": {
+          "commitMs": 6.5,
+          "frameMs": 38.40000003576279
+        },
+        "detail": {
+          "commitMs": 10.199999988079071,
+          "frameMs": 42.5
+        }
+      },
+      {
+        "round": 22,
+        "position": 2,
+        "initial": {
+          "commitMs": 16,
+          "frameMs": 46.69999998807907
+        },
+        "next": {
+          "commitMs": 13.099999964237213,
+          "frameMs": 46.19999998807907
+        },
+        "detail": {
+          "commitMs": 5.399999976158142,
+          "frameMs": 36.89999997615814
+        }
+      },
+      {
+        "round": 23,
+        "position": 4,
+        "initial": {
+          "commitMs": 16.099999964237213,
+          "frameMs": 46.09999996423721
+        },
+        "next": {
+          "commitMs": 8.599999964237213,
+          "frameMs": 40.80000001192093
+        },
+        "detail": {
+          "commitMs": 12.800000011920929,
+          "frameMs": 45.69999998807907
+        }
+      },
+      {
+        "round": 24,
+        "position": 6,
+        "initial": {
+          "commitMs": 18,
+          "frameMs": 46.299999952316284
+        },
+        "next": {
+          "commitMs": 8.899999976158142,
+          "frameMs": 41.19999998807907
+        },
+        "detail": {
+          "commitMs": 13.300000011920929,
+          "frameMs": 46.80000001192093
+        }
+      }
+    ]
+  }
+}
