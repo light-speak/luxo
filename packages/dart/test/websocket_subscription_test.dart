@@ -74,6 +74,74 @@ Future<void> _withTransportDeadlines(
 }
 
 void main() {
+  test('WS callers share the scheduled reconnect', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final peers = <WebSocket>[];
+    final disconnected = Completer<void>();
+    final backoff = Completer<_ControlledTimer>();
+    var subscriptions = 0;
+    server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      peers.add(socket);
+      socket.listen((message) {
+        final request = jsonDecode(message as String) as Map<String, dynamic>;
+        final id = request[r'$id'];
+        if (request.containsKey(r'$sub')) {
+          subscriptions++;
+          socket.add(jsonEncode({r'$sub': id, 'ok': true}));
+        } else if (request.containsKey(r'$api')) {
+          socket.add(jsonEncode({r'$id': id, 'data': 42}));
+        }
+      });
+    });
+    final transport = WsTransport('ws://127.0.0.1:${server.port}');
+    try {
+      await runZoned(
+        () async {
+          await transport.subscribe<int>(
+            'watch',
+            {},
+            (_) {},
+            decoder: (value) => value as int,
+            onError: (_) => disconnected.complete(),
+          );
+          expect(peers, hasLength(1));
+          await peers.first.close();
+          await disconnected.future;
+          final timer = await backoff.future;
+          final call = expectLater(
+            transport.call<int>('echo', decoder: (value) => value as int),
+            completion(42),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(peers, hasLength(1));
+          expect(timer.isActive, isTrue);
+          timer.expire();
+          await call;
+          expect(peers, hasLength(2));
+          expect(subscriptions, 1);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (!backoff.isCompleted &&
+                duration >= const Duration(milliseconds: 500) &&
+                duration <= const Duration(seconds: 1)) {
+              final timer = _ControlledTimer(
+                zone.bindCallbackGuarded(callback),
+              );
+              backoff.complete(timer);
+              return timer;
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+    } finally {
+      transport.close();
+      await server.close(force: true);
+    }
+  });
+
   test(
     'WS accepts whitespace after response data on the real socket',
     () => _withTransportDeadlines(const Duration(milliseconds: 250), (

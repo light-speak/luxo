@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -990,7 +991,9 @@ class WsTransport implements Transport {
   bool _closed = false;
   int _reconnectAttempts = 0;
   static const int _maxBackoffSeconds = 30;
+  static final _reconnectRandom = Random();
   Timer? _reconnectTimer;
+  Completer<LuxoSocket>? _reconnectReady;
 
   WsTransport(
     this.endpoint, {
@@ -1041,6 +1044,8 @@ class WsTransport implements Transport {
     if (ws != null) return Future.value(ws);
     final pending = _connecting;
     if (pending != null) return pending.ready.future;
+    final reconnect = _reconnectReady;
+    if (reconnect != null) return reconnect.future;
     final attempt = _SocketAttempt();
     _connecting = attempt;
     unawaited(_open(attempt));
@@ -1129,9 +1134,6 @@ class WsTransport implements Transport {
         throw LuxoError('NetworkError', 0, 'WebSocket closed');
       }
       _ws = ws;
-      // A failed manual retry must not cancel the scheduled recovery attempt.
-      _reconnectTimer?.cancel();
-      _reconnectTimer = null;
       _reconnectAttempts = 0; // Reset backoff on successful connect
       _listenWs(ws);
       ready.complete(ws);
@@ -1204,26 +1206,34 @@ class WsTransport implements Transport {
     return retired;
   }
 
-  /// Schedule a reconnection attempt with exponential backoff.
+  /// Schedule one shared reconnect attempt with jittered exponential backoff.
   void _scheduleReconnect() {
     if (_closed ||
         _authError != null ||
         _refreshing != null ||
         !_autoReconnect ||
         _ws != null ||
-        _reconnectTimer != null)
+        _connecting != null ||
+        _reconnectReady != null) {
       return;
+    }
 
-    final delaySeconds = (1 << _reconnectAttempts).clamp(1, _maxBackoffSeconds);
+    final ceiling =
+        (1 << _reconnectAttempts).clamp(1, _maxBackoffSeconds) * 1000;
     if (_reconnectAttempts < 5) _reconnectAttempts++;
-
-    _reconnectTimer = Timer(Duration(seconds: delaySeconds), () async {
+    final floor = (ceiling + 1) ~/ 2;
+    final delay = floor + _reconnectRandom.nextInt(ceiling - floor + 1);
+    final ready = Completer<LuxoSocket>();
+    _reconnectReady = ready;
+    ready.future.ignore();
+    _reconnectTimer = Timer(Duration(milliseconds: delay), () async {
       _reconnectTimer = null;
-      if (_closed) return;
+      _reconnectReady = null;
       try {
-        await _connect();
-      } catch (_) {
+        ready.complete(await _connect());
+      } catch (error, stackTrace) {
         _scheduleReconnect();
+        ready.completeError(error, stackTrace);
       }
     });
   }
@@ -1734,6 +1744,9 @@ class WsTransport implements Transport {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     final error = LuxoError('NetworkError', 0, 'WebSocket closed');
+    final reconnect = _reconnectReady;
+    _reconnectReady = null;
+    reconnect?.completeError(error);
     _retireSocketAttempt(error);
     _retirePending(error);
     final ws = _ws;

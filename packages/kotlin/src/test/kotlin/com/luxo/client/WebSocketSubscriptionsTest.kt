@@ -660,6 +660,35 @@ class WebSocketSubscriptionsTest {
     }
 
     @Test
+    fun `callers wait behind the scheduled shared reconnect`() = runBlocking {
+        val client = TestSocketClient()
+        val transport = LuxoWebSocket("ws://localhost/luvia", client)
+        try {
+            transport.connect()
+            val first = client.socket
+            first.open()
+            val retry = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<LuxoError> { transport.call("watch") }
+                transport.call("watch")
+            }
+            first.failed()
+            val request = async(start = CoroutineStart.UNDISPATCHED) { transport.call("watch") }
+            assertSame(first, client.socket)
+            withTimeout(2_000) { while (client.socket === first) delay(1) }
+            val second = client.socket
+            replyToOperations(second)
+            second.open()
+            assertCallValue(TransportMode.JSON, request.await(), 7)
+            assertCallValue(TransportMode.JSON, retry.await(), 7)
+            assertEquals(2, second.sent)
+        } finally {
+            transport.close()
+            client.dispatcher.executorService.shutdownNow()
+            client.connectionPool.evictAll()
+        }
+    }
+
+    @Test
     fun `automatic reconnect restores only the connection and not subscriptions`() = runBlocking {
         val client = TestSocketClient()
         val transport = LuxoWebSocket("ws://localhost/luvia", client, autoReconnect = true, maxReconnectDelayMs = 1)

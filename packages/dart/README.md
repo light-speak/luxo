@@ -219,7 +219,9 @@ Pass `onTokenExpired` to `WsTransport` to obtain a new access token after server
 
 `WsTransport` 可配置 `onTokenExpired`，在服务端以 `4001` 关闭到期连接后获取新的 access token。并发调用共享刷新；失败或超时后停止使用过期凭据重连，不重放旧调用和订阅。`autoReconnect: false` 仍允许后续显式调用等待刷新后连接。
 
-Connection auto-reconnect uses exponential backoff (1s → 2s → 4s → ... → 30s max).
+The first connection starts immediately. After a disconnect, automatic reconnects
+and new calls share one jittered backoff when auto-reconnect is enabled.
+The first retry waits 500–1,000 ms, with later retries capped at 30 seconds.
 Disconnect terminates existing subscriptions with `NetworkError`; applications
 explicitly subscribe again. Reconnection does not replay or recover missed events.
 

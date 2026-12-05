@@ -968,7 +968,6 @@ export class WsTransport implements Transport {
     } catch (error) {
       return Promise.reject(error)
     }
-    this.cancelReconnect()
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     this.connectPromise = new Promise((resolve, reject) => {
@@ -1089,7 +1088,8 @@ export class WsTransport implements Transport {
     this.connectPromise = null
     const reject = this.rejectConnection
     this.rejectConnection = null
-    // Timer cancellation hooks may start a replacement connection.
+    // Publish the shared wait before cancellation hooks can re-enter connect().
+    this.scheduleReconnect()
     reject?.(error)
     for (const request of this.pending.values()) {
       request.cleanup()
@@ -1103,7 +1103,6 @@ export class WsTransport implements Transport {
       subscription.acknowledgement?.cleanup()
       subscription.acknowledgement?.reject(error)
     }
-    this.scheduleReconnect()
     try { if (notify) this.notifyDisconnected(retired, error) }
     finally { retired.clear() }
   }
@@ -1120,23 +1119,37 @@ export class WsTransport implements Transport {
   }
 
   private scheduleReconnect(): void {
-    this.cancelReconnect()
-    if (this.closed || this.authError || this.refreshPromise || this.reconnectAttempts >= this.maxReconnectAttempts) return
-    const delay = Math.min(this.reconnectDelay * 2 ** this.reconnectAttempts++, 30000)
-    this.reconnectTimer = setTimeout(async () => {
-      this.reconnectTimer = undefined
-      try { await this.connect() }
-      catch {
-        // A constructor failure has no socket event; never duplicate an event-scheduled retry.
-        if (!this.ws && this.reconnectTimer === undefined) this.scheduleReconnect()
-      }
-    }, delay)
+    if (this.closed || this.authError || this.refreshPromise || this.ws ||
+        this.connectPromise || this.reconnectAttempts >= this.maxReconnectAttempts) return
+    const ceiling = Math.min(this.reconnectDelay * 2 ** this.reconnectAttempts++, 30000)
+    const floor = Math.ceil(ceiling / 2)
+    const delay = floor + Math.floor(Math.random() * (ceiling - floor + 1))
+    const connection = new Promise<WebSocket>((resolve, reject) => {
+      this.rejectConnection = reject
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = undefined
+        this.connectPromise = null
+        this.rejectConnection = null
+        void this.connect().then(resolve, error => {
+          // Constructor failures do not dispatch a socket event.
+          this.scheduleReconnect()
+          reject(error)
+        })
+      }, delay)
+    })
+    this.connectPromise = connection
+    // The automatic attempt also runs when no caller is waiting.
+    void connection.catch(() => {})
   }
 
   private cancelReconnect(): void {
     if (this.reconnectTimer === undefined) return
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = undefined
+    const reject = this.rejectConnection
+    this.connectPromise = null
+    this.rejectConnection = null
+    reject?.(new LuxoError('NetworkError', 0, 'WebSocket closed'))
   }
 
   private requireSocket(ws: WebSocket): void {
