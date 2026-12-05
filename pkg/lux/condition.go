@@ -1,11 +1,13 @@
 package lux
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/light-speak/luxo/internal/sqllex"
 	"github.com/shopspring/decimal"
 )
 
@@ -141,9 +143,15 @@ type BoolField struct{ col string }
 // NewBoolField creates a BoolField for the given column.
 func NewBoolField(col string) BoolField { return BoolField{col: col} }
 
-func (f BoolField) Eq(v bool) Condition { return &cmpCond{col: f.col, op: "=", val: v} }
-func (f BoolField) IsTrue() Condition   { return &cmpCond{col: f.col, op: "=", val: true} }
-func (f BoolField) IsFalse() Condition  { return &cmpCond{col: f.col, op: "=", val: false} }
+func (f BoolField) Eq(v bool) Condition  { return &cmpCond{col: f.col, op: "=", val: v} }
+func (f BoolField) Neq(v bool) Condition { return f.Eq(!v) }
+func (f BoolField) IsTrue() Condition    { return &cmpCond{col: f.col, op: "=", val: true} }
+func (f BoolField) IsFalse() Condition   { return &cmpCond{col: f.col, op: "=", val: false} }
+func (f BoolField) IsNull() Condition    { return &nullCond{col: f.col, isNull: true} }
+func (f BoolField) IsNotNull() Condition { return &nullCond{col: f.col, isNull: false} }
+
+// In returns a condition matching any of the Boolean values.
+func (f BoolField) In(vs ...bool) Condition { return scalarInCondition(f.col, vs) }
 
 // TimeField provides typed conditions for timestamp columns.
 type TimeField struct{ col string }
@@ -167,29 +175,33 @@ func (f TimeField) Between(from, to time.Time) Condition {
 	return &betweenCond{col: f.col, from: from, to: to}
 }
 
-// FilterOp creates a condition from string operator and value (RFC3339).
-// Returns FALSE condition if the value cannot be parsed.
-func (f TimeField) FilterOp(op, val string) Condition {
-	t, err := time.Parse(time.RFC3339, val)
-	if err != nil {
-		return falseCond{}
+// In returns a condition matching any of the timestamps.
+func (f TimeField) In(vs ...time.Time) Condition { return scalarInCondition(f.col, vs) }
+
+// NotIn returns a condition excluding the supplied timestamps.
+func (f TimeField) NotIn(vs ...time.Time) Condition {
+	return &notInCond{col: f.col, vals: scalarConditionValues(vs)}
+}
+
+// InEnum binds named string values without an intermediate string slice.
+func (f StringField) InEnum[E ~string](vs ...E) Condition {
+	vals := make([]any, len(vs))
+	for i, value := range vs {
+		vals[i] = string(value)
 	}
-	switch strings.ToLower(op) {
-	case "eq":
-		return f.Eq(t)
-	case "ne":
-		return f.Neq(t)
-	case "gt", "after":
-		return f.After(t)
-	case "gte":
-		return f.Gte(t)
-	case "lt", "before":
-		return f.Before(t)
-	case "lte":
-		return f.Lte(t)
-	default:
-		return f.Eq(t)
+	return &inCond{col: f.col, vals: vals}
+}
+
+func scalarInCondition[T any](column string, values []T) Condition {
+	return &inCond{col: column, vals: scalarConditionValues(values)}
+}
+
+func scalarConditionValues[T any](values []T) []any {
+	vals := make([]any, len(values))
+	for i, value := range values {
+		vals[i] = value
 	}
+	return vals
 }
 
 // UUIDField provides typed conditions for UUID columns.
@@ -259,87 +271,6 @@ func (f DecimalField) NotIn(vs ...decimal.Decimal) Condition {
 	return &notInCond{col: f.col, vals: vals}
 }
 
-// --- FilterOp: generic operator dispatch from string (used by generated filter parsers) ---
-
-// FilterOp creates a condition from string operator and value.
-func (f IntField) FilterOp(op, val string) Condition {
-	v, err := parseInt64(val)
-	if err != nil {
-		return falseCond{}
-	}
-	switch strings.ToLower(op) {
-	case "eq":
-		return f.Eq(v)
-	case "ne":
-		return f.Neq(v)
-	case "gt":
-		return f.Gt(v)
-	case "gte":
-		return f.Gte(v)
-	case "lt":
-		return f.Lt(v)
-	case "lte":
-		return f.Lte(v)
-	default:
-		return f.Eq(v)
-	}
-}
-
-// FilterOp creates a condition from string operator and value.
-func (f StringField) FilterOp(op, val string) Condition {
-	switch strings.ToLower(op) {
-	case "eq":
-		return f.Eq(val)
-	case "ne":
-		return f.Neq(val)
-	case "contains":
-		return f.Like("%" + EscapeLike(val) + "%")
-	case "startswith":
-		return f.Like(EscapeLike(val) + "%")
-	case "endswith":
-		return f.Like("%" + EscapeLike(val))
-	default:
-		return f.Eq(val)
-	}
-}
-
-// FilterOp creates a condition from string operator and value.
-func (f FloatField) FilterOp(op, val string) Condition {
-	v, err := strconv.ParseFloat(val, 64)
-	if err != nil {
-		return falseCond{}
-	}
-	switch strings.ToLower(op) {
-	case "eq":
-		return f.Eq(v)
-	case "ne":
-		return f.Neq(v)
-	case "gt":
-		return f.Gt(v)
-	case "gte":
-		return f.Gte(v)
-	case "lt":
-		return f.Lt(v)
-	case "lte":
-		return f.Lte(v)
-	default:
-		return f.Eq(v)
-	}
-}
-
-// FilterOp creates a condition from string operator and value.
-func (f BoolField) FilterOp(op, val string) Condition {
-	v := strings.EqualFold(val, "true") || val == "1"
-	if strings.EqualFold(op, "ne") {
-		return f.Eq(!v)
-	}
-	return f.Eq(v)
-}
-
-func parseInt64(s string) (int64, error) {
-	return strconv.ParseInt(s, 10, 64)
-}
-
 // likeReplacer escapes SQL LIKE special characters (backslash, %, _).
 var likeReplacer = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 
@@ -358,14 +289,16 @@ type cmpCond struct {
 }
 
 func (c *cmpCond) ToSQL(argOffset int) (string, []any) {
-	// c.col + " " + c.op + " $" + itoa — no fmt.Sprintf
 	var buf [32]byte
-	b := append(buf[:0], c.col...)
+	return string(c.appendSQL(buf[:0], argOffset)), []any{c.val}
+}
+
+func (c *cmpCond) appendSQL(b []byte, argOffset int) []byte {
+	b = append(b, c.col...)
 	b = append(b, ' ')
 	b = append(b, c.op...)
 	b = append(b, " $"...)
-	b = strconv.AppendInt(b, int64(argOffset), 10)
-	return string(b), []any{c.val}
+	return strconv.AppendInt(b, int64(argOffset), 10)
 }
 
 // inCond is an IN condition: col IN ($N, $N+1, ...).
@@ -449,10 +382,44 @@ func (c *betweenCond) ToSQL(argOffset int) (string, []any) {
 	return b.String(), []any{c.from, c.to}
 }
 
-// falseCond always evaluates to FALSE — used when filter input is invalid.
-type falseCond struct{}
+// BoolCondition represents a row-independent Boolean without a SQL parameter.
+func BoolCondition(value bool) Condition { return booleanCondition(value) }
 
-func (c falseCond) ToSQL(argOffset int) (string, []any) { return "FALSE", nil }
+type booleanCondition bool
+
+func (c booleanCondition) ToSQL(int) (string, []any) {
+	if c {
+		return "TRUE", nil
+	}
+	return "FALSE", nil
+}
+
+// Not negates a predicate using SQL three-valued logic. A missing condition is
+// unrestricted, like AllOf(nil), so its negation matches no rows.
+func Not(condition Condition) Condition {
+	switch value := condition.(type) {
+	case nil:
+		return booleanCondition(false)
+	case booleanCondition:
+		return !value
+	case *negatedCondition:
+		return value.condition
+	default:
+		return &negatedCondition{condition: condition}
+	}
+}
+
+type negatedCondition struct{ condition Condition }
+
+func (c *negatedCondition) ToSQL(offset int) (string, []any) {
+	sql, args := c.condition.ToSQL(offset)
+	var b strings.Builder
+	b.Grow(len(sql) + 6)
+	b.WriteString("NOT (")
+	b.WriteString(sql)
+	b.WriteByte(')')
+	return b.String(), args
+}
 
 // AllOf combines conditions with AND while preserving parameter offsets.
 // An empty group matches every row.
@@ -500,38 +467,93 @@ type rawCond struct {
 	args []any
 }
 
-// RawCondition creates a condition from raw SQL with args.
-// Used for complex conditions like OR groups.
+// RawCondition creates a condition from trusted SQL with bound args.
+// PostgreSQL positional parameters use standard-conforming strings. Use E
+// string literals for backslash escapes.
 func RawCondition(sql string, args ...any) Condition {
 	return &rawCond{sql: sql, args: args}
 }
 
 func (c *rawCond) ToSQL(argOffset int) (string, []any) {
-	// Rewrite $1, $2, ... to $argOffset, $argOffset+1, ...
-	// Use a builder to avoid $1 matching inside $10
-	var b strings.Builder
-	i := 0
-	for i < len(c.sql) {
-		if c.sql[i] == '$' && i+1 < len(c.sql) && c.sql[i+1] >= '1' && c.sql[i+1] <= '9' {
-			// Parse the full number after $
-			j := i + 1
-			for j < len(c.sql) && c.sql[j] >= '0' && c.sql[j] <= '9' {
-				j++
-			}
-			n := 0
-			for _, ch := range c.sql[i+1 : j] {
-				n = n*10 + int(ch-'0')
-			}
-			b.WriteByte('$')
-			var tmp [20]byte
-			b.Write(strconv.AppendInt(tmp[:0], int64(argOffset+n-1), 10))
-			i = j
-		} else {
-			b.WriteByte(c.sql[i])
-			i++
-		}
+	if (argOffset <= 1 || strings.IndexByte(c.sql, '$') < 0) && !strings.Contains(c.sql, "--") {
+		return "(" + c.sql + ")", c.args
 	}
-	return "(" + b.String() + ")", c.args
+	var b strings.Builder
+	b.Grow(len(c.sql) + 2)
+	b.WriteByte('(')
+	appendRebasedSQL(&b, c.sql, argOffset)
+	b.WriteByte(')')
+	return b.String(), c.args
+}
+
+func appendRebasedSQL(b *strings.Builder, statement string, offset int) {
+	start := 0
+	for i := 0; i < len(statement); {
+		switch statement[i] {
+		case '"':
+			i = sqllex.SkipQuoted(statement, i+1, '"', false)
+			continue
+		case '$':
+			if end, parameter := rebasedParameter(statement, i, offset); end > i {
+				b.WriteString(statement[start : i+1])
+				var digits [20]byte
+				b.Write(strconv.AppendInt(digits[:0], parameter, 10))
+				start, i = end, end
+				continue
+			}
+			fallthrough
+		case '\'':
+			if end, literal := sqllex.SkipLiteral(statement, i); literal {
+				i = end
+				continue
+			}
+		case '-', '/':
+			if end, comment := sqllex.SkipComment(statement, i); comment {
+				if statement[i] == '-' && end == len(statement) && statement[end-1] != '\n' && statement[end-1] != '\r' {
+					b.WriteString(statement[start:])
+					b.WriteByte('\n')
+					return
+				}
+				i = end
+				continue
+			}
+		default:
+			if sqllex.IsIdentifierStart(statement[i]) {
+				i++
+				for i < len(statement) && sqllex.IsIdentifierByte(statement[i]) {
+					i++
+				}
+				continue
+			}
+		}
+		i++
+	}
+	b.WriteString(statement[start:])
+}
+
+func rebasedParameter(statement string, start, offset int) (int, int64) {
+	if offset <= 1 {
+		return start, 0
+	}
+	end := start + 1
+	var parameter int64
+	for end < len(statement) {
+		char := statement[end]
+		if char < '0' || char > '9' {
+			break
+		}
+		digit := int64(char - '0')
+		if parameter > math.MaxInt64/10 || parameter == math.MaxInt64/10 && digit > math.MaxInt64%10 {
+			return start, 0
+		}
+		parameter = parameter*10 + digit
+		end++
+	}
+	shift := int64(offset - 1)
+	if parameter == 0 || parameter > math.MaxInt64-shift {
+		return start, 0
+	}
+	return end, parameter + shift
 }
 
 // SearchBuilder generates search SQL for a specific database backend.
@@ -556,14 +578,6 @@ func NewSearchField(col string) SearchField {
 // Match generates a full-text search condition using the configured backend.
 func (f SearchField) Match(query string) Condition {
 	return &searchCond{col: f.col, query: query}
-}
-
-// FilterOp applies a search filter (used by @filterable @search).
-func (f SearchField) FilterOp(op, val string) Condition {
-	if strings.EqualFold(op, "match") || strings.EqualFold(op, "search") {
-		return f.Match(val)
-	}
-	return f.StringField.FilterOp(op, val)
 }
 
 type searchCond struct {

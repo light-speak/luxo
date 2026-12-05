@@ -2,16 +2,17 @@ package codegen
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
-// GenerateEntryFile produces luxis/app/main.gen.go — the embedded entry point
-// that imports all modules, registers handlers, and starts the Luvia gateway.
 type moduleInfo struct {
 	name          string
+	hasRuntime    bool // has executable or storage declarations, not only shared types
+	hasDatabase   bool // requires the configured database adapter
 	hasCrud       bool
 	hasLoaders    bool
 	hasExtend     bool // has cross-module extend (needs remote loaders in cluster mode)
@@ -19,8 +20,9 @@ type moduleInfo struct {
 	emitsEvents   bool
 	hasServiceFns bool
 	hasSchema     bool // has models or APIs (generates RegisterSchema)
-	hasAPI        bool // has non-CRUD API declarations (needs RegisterHandlers wiring even without @crud)
+	hasUnaryAPIs  bool // needs RegisterHandlers wiring even without @crud
 	hasStreams    bool
+	hasCache      bool
 	nativeStreams []string
 	hasBatchRPC   bool // owns a model exposed through an internal batch endpoint
 	hasRemoteLoad bool // owns named load endpoints used by another module
@@ -44,28 +46,43 @@ func collectModules(result *semantic.Result) []moduleInfo {
 	for _, file := range result.Files {
 		sourceModule := moduleNameFromFile(file.Name)
 		for _, ext := range file.Extends {
-			if owner := modelOwners[ext.Name]; owner != "" && owner != sourceModule {
+			owner := modelOwners[ext.Name]
+			if owner == sourceModule {
+				continue
+			}
+			grouped[sourceModule].hasLoaders = true
+			grouped[sourceModule].hasExtend = true
+			if owner != "" {
 				grouped[owner].hasBatchRPC = true
 			}
 		}
 	}
 	for _, call := range collectLoadCalls(result) {
-		if len(call.argNames) == 0 {
-			continue
-		}
+		source := grouped[call.sourceModule]
+		source.hasLoaders = true
 		if owner := modelOwners[call.modelName]; owner != "" && owner != call.sourceModule {
-			grouped[owner].hasRemoteLoad = true
+			source.hasExtend = true
+			if len(call.argNames) == 0 {
+				grouped[owner].hasBatchRPC = true
+			} else {
+				grouped[owner].hasRemoteLoad = true
+			}
 		}
 	}
 
 	var modules []moduleInfo
 	for _, name := range order {
-		modules = append(modules, *grouped[name])
+		if grouped[name].hasRuntime {
+			grouped[name].hasDatabase = grouped[name].hasDatabase || grouped[name].hasLoaders
+			modules = append(modules, *grouped[name])
+		}
 	}
 	return modules
 }
 
 func collectModuleFileInfo(info *moduleInfo, file *ast.File, moduleName string, enums map[string]bool, modelOwners map[string]string) {
+	info.hasRuntime = info.hasRuntime || len(file.Models)+len(file.Extends)+len(file.APIs)+len(file.Functions)+len(file.Events)+len(file.Listeners)+len(file.Middlewares) > 0
+	info.hasDatabase = info.hasDatabase || fileAppUsesDatabase(file)
 	for _, model := range file.Models {
 		modelOwners[model.Name] = moduleName
 		if hasDirective(model.Directives, "crud") {
@@ -76,21 +93,22 @@ func collectModuleFileInfo(info *moduleInfo, file *ast.File, moduleName string, 
 			info.hasLoaders = true
 		}
 	}
-	if len(file.Extends) > 0 {
-		info.hasLoaders = true
-		info.hasExtend = true
-	}
 	info.hasEvents = info.hasEvents || len(file.Events) > 0 || len(file.Listeners) > 0
 	info.emitsEvents = info.emitsEvents || fileEmitsEvents(file)
 	info.hasSchema = info.hasSchema || len(file.Models) > 0 || len(file.APIs) > 0
-	info.hasAPI = info.hasAPI || len(file.APIs) > 0
-	info.hasStreams = info.hasStreams || apisHaveDirective(file.APIs, "stream")
+	info.hasCache = info.hasCache || apisHaveDirective(file.APIs, "cache")
 	for _, api := range file.APIs {
-		if hasDirective(api.Directives, "stream") && hasDirective(api.Directives, "native") {
+		if !hasDirective(api.Directives, "stream") {
+			info.hasUnaryAPIs = true
+			continue
+		}
+		info.hasStreams = true
+		if hasDirective(api.Directives, "native") {
 			info.nativeStreams = append(info.nativeStreams, api.Name)
 		}
 	}
 	info.hasServiceFns = info.hasServiceFns || functionsHaveDirective(file.Functions, "service")
+	info.hasSchema = info.hasSchema || info.hasServiceFns
 }
 
 func apisHaveDirective(apis []*ast.ApiDecl, name string) bool {
@@ -134,46 +152,60 @@ func fileEmitsEvents(file *ast.File) bool {
 // "origin/user.luxo" → "user"
 // "origin/user/model.luxo" → "user"
 func moduleNameFromFile(path string) string {
-	rel := strings.TrimPrefix(path, "origin/")
-	parts := strings.Split(rel, "/")
-	if len(parts) == 1 {
-		return strings.TrimSuffix(parts[0], ".luxo")
+	name, _, directory := strings.Cut(strings.TrimPrefix(path, "origin/"), "/")
+	if !directory {
+		return strings.TrimSuffix(name, ".luxo")
 	}
-	return parts[0]
+	return name
 }
 
-func GenerateEntryFile(result *semantic.Result, modulePath string) []byte {
-	modules := collectModules(result)
+// emitEntryFile produces lucis/app/main.gen.go — the embedded entry point
+// that imports all modules, registers handlers, and starts the Luvia gateway.
+func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBackends) []byte {
 	if len(modules) == 0 {
 		return nil
 	}
 
 	var b strings.Builder
+	anyDatabase := modulesNeedDatabase(modules)
+	anyEvents, anyServiceFns := entryCapabilities(modules)
+	needsRPC := entryNeedsRPC(modules, anyServiceFns)
+	if anyDatabase || needsRPC {
+		b.Grow(3 << 10)
+	}
 	b.WriteString("// Code generated by luxo. DO NOT EDIT.\n")
 	b.WriteString("// Source: main.gen.go\n\n")
 	b.WriteString("package main\n\n")
 	b.WriteString("import (\n")
 	b.WriteString("\t\"context\"\n")
+	b.WriteString("\t\"errors\"\n")
 	b.WriteString("\t\"fmt\"\n")
 	b.WriteString("\t\"os\"\n\n")
 
 	writeEntryModuleImports(&b, modules, modulePath)
-	anyEvents, anyServiceFns := entryCapabilities(modules)
 	anyLoaders := modulesNeedLoaders(modules)
 
-	b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
+	if anyDatabase {
+		b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
+	}
 	if anyLoaders {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
 	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/env\"\n")
+	if modulesNeedCache(modules) {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
+		writeCacheBackendImport(&b, backends.Cache)
+	}
 	if anyEvents {
-		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/event\"\n")
+		writeEventBackendImport(&b, backends.Events)
 	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/migrate\"\n")
-	b.WriteString("\tpg \"github.com/light-speak/luxo/pkg/lux/pg\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/queue\"\n")
-	if entryNeedsRPC(modules, anyServiceFns) {
+	if anyDatabase {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/pg/migrate\"\n")
+		b.WriteString("\tpg \"github.com/light-speak/luxo/pkg/lux/pg\"\n")
+	}
+	writeQueueBackendImports(&b, backends.Queue)
+	if needsRPC {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc\"\n")
 	}
 	b.WriteString(")\n\n")
@@ -183,86 +215,160 @@ func GenerateEntryFile(result *semantic.Result, modulePath string) []byte {
 
 	b.WriteString("func main() {\n")
 	b.WriteString("\tctx := context.Background()\n\n")
-	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !os.IsNotExist(err) {\n")
+	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !errors.Is(err, os.ErrNotExist) {\n")
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: load .env: %v\\n\", err)\n")
 	b.WriteString("\t\tos.Exit(1)\n")
 	b.WriteString("\t}\n\n")
 
-	writeAutoMigration(&b)
-	writeEmbeddedGatewaySchema(&b, modules)
+	if anyDatabase {
+		writeAutoMigration(&b)
+	}
+	writeEmbeddedGatewaySchema(&b, modules, backends.Cache)
 
 	writeModuleApps(&b, modules)
 	writeDataLoaderWiring(&b, modules)
 	if anyEvents {
-		writeEventBusWiring(&b, modules)
+		writeEventBusWiring(&b, modules, backends.Events)
 	}
-	writeQueueWiring(&b, modules)
+	writeQueueWiring(&b, modules, backends.Queue)
 
-	writeEmbeddedGatewayWiring(&b, modules, anyServiceFns)
+	hasRPC := writeEmbeddedGatewayWiring(&b, modules, anyServiceFns)
 
-	// Start HTTP server
-	b.WriteString("\tif err := gw.Serve(Version); err != nil {\n")
+	probes := entryReadiness{eventNATS: anyEvents && backends.Events == "nats", queueNATS: backends.Queue == "nats"}
+	if anyDatabase {
+		probes.database = "db.CheckReady"
+	}
+	writeEmbeddedServe(&b, probes, hasRPC)
+	b.WriteString("}\n")
+
+	return []byte(b.String())
+}
+
+func writeEmbeddedServe(b *strings.Builder, probes entryReadiness, hasRPC bool) {
+	probes.writeQueueSelection(b)
+	if hasRPC {
+		writeEmbeddedRPCServe(b, probes)
+		b.WriteString("\tif err != nil {\n")
+	} else if probes.enabled() {
+		b.WriteString("\tif deployMode == \"embedded\" {\n")
+		b.WriteString("\t\terr = gw.ServeWithReadiness(Version")
+		probes.writeArguments(b)
+		b.WriteString(")\n")
+		b.WriteString("\t} else {\n\t\terr = gw.Serve(Version)\n\t}\n")
+		b.WriteString("\tif err != nil {\n")
+	} else {
+		b.WriteString("\tif err := gw.Serve(Version); err != nil {\n")
+	}
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: %v\\n\", err)\n")
 	b.WriteString("\t\tos.Exit(1)\n")
 	b.WriteString("\t}\n")
-	b.WriteString("}\n")
+}
 
-	return formatGenerated([]byte(b.String()))
+func writeEmbeddedRPCServe(b *strings.Builder, probes entryReadiness) {
+	b.WriteString("\t// RPC server — only in cluster mode (other services call via Luxo protocol)\n")
+	b.WriteString("\tif deployMode == \"cluster\" {\n")
+	b.WriteString("\t\trpcServer := rpc.NewServer(gw.Router)\n")
+	b.WriteString("\t\tgo func() {\n")
+	b.WriteString("\t\t\trpcAddr := \":\" + env.GetOrDefault(\"LUXO_PORT\", \"9000\")\n")
+	b.WriteString("\t\t\tif err := rpcServer.ListenAndServe(rpcAddr); err != nil {\n")
+	b.WriteString("\t\t\t\tfmt.Fprintf(os.Stderr, \"rpc: %v\\n\", err)\n")
+	b.WriteString("\t\t\t}\n")
+	b.WriteString("\t\t}()\n")
+	b.WriteString("\t\tdefer rpcServer.Close()\n")
+	b.WriteString("\t\terr = gw.ServeWithReadiness(Version, rpcServer.CheckReady")
+	probes.writeArguments(b)
+	b.WriteString(")\n")
+	if probes.enabled() {
+		b.WriteString("\t} else if deployMode == \"embedded\" {\n")
+		b.WriteString("\t\terr = gw.ServeWithReadiness(Version")
+		probes.writeArguments(b)
+		b.WriteString(")\n")
+	}
+	b.WriteString("\t} else {\n\t\terr = gw.Serve(Version)\n\t}\n")
 }
 
 // GenerateEntryFileChecked generates and validates the embedded entry point.
-func GenerateEntryFileChecked(result *semantic.Result, modulePath string) ([]byte, error) {
-	source := GenerateEntryFile(result, modulePath)
+func GenerateEntryFileChecked(result *semantic.Result, modulePath string, options ...EntryBackends) ([]byte, error) {
+	result, err := prepareEntryCompilation(result)
+	if err != nil {
+		return nil, err
+	}
+	backends, err := entryBackendSelection(options)
+	if err != nil {
+		return nil, err
+	}
+	modules, err := backends.validatedModules(result)
+	if err != nil {
+		return nil, err
+	}
+	source := emitEntryFile(modules, modulePath, backends)
 	if source == nil {
 		return nil, nil
 	}
-	return formatGeneratedChecked(source)
+	return formatGeneratedWithIdentifiers(source, needsUnicodeGoExports(result))
 }
 
 func writeAutoMigration(b *strings.Builder) {
-	b.WriteString("\tautoMigrate := env.GetOrDefault(\"AUTO_MIGRATE\", \"true\")\n")
-	b.WriteString("\tif autoMigrate != \"true\" && autoMigrate != \"false\" {\n")
-	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: AUTO_MIGRATE must be true or false, got %q\\n\", autoMigrate)\n")
-	b.WriteString("\t\tos.Exit(1)\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tif autoMigrate == \"true\" {\n")
+	writeBackendGuard(b, "DATABASE_DRIVER", string(DriverPG))
+	b.WriteString("\tswitch autoMigrate := env.GetOrDefault(\"AUTO_MIGRATE\", \"true\"); autoMigrate {\n")
+	b.WriteString("\tcase \"true\":\n")
 	b.WriteString("\t\tif err := migrate.EnsureDatabase(ctx); err != nil {\n")
 	b.WriteString("\t\t\tfmt.Fprintf(os.Stderr, \"fatal: ensure db: %v\\n\", err)\n")
 	b.WriteString("\t\t\tos.Exit(1)\n")
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t\tmigrator, err := migrate.New(ctx, \"migrations\")\n")
-	b.WriteString("\t\tif err != nil {\n")
-	b.WriteString("\t\t\tfmt.Fprintf(os.Stderr, \"fatal: migrate: %v\\n\", err)\n")
-	b.WriteString("\t\t\tos.Exit(1)\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tapplied, err := migrator.Up(ctx)\n")
-	b.WriteString("\t\tif err != nil {\n")
+	b.WriteString("\t\tif err == nil {\n")
+	b.WriteString("\t\t\tapplied, upErr := migrator.Up(ctx)\n")
+	b.WriteString("\t\t\tif upErr == nil && len(applied) > 0 {\n")
+	b.WriteString("\t\t\t\tfmt.Fprintf(os.Stderr, \"migrate: applied %d migration(s)\\n\", len(applied))\n")
+	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t\tmigrator.Close()\n")
+	b.WriteString("\t\t\terr = upErr\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t\tif err != nil {\n")
 	b.WriteString("\t\t\tfmt.Fprintf(os.Stderr, \"fatal: migrate: %v\\n\", err)\n")
 	b.WriteString("\t\t\tos.Exit(1)\n")
 	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tif len(applied) > 0 {\n")
-	b.WriteString("\t\t\tfmt.Fprintf(os.Stderr, \"migrate: applied %d migration(s)\\n\", len(applied))\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tmigrator.Close()\n")
+	b.WriteString("\tcase \"false\":\n")
+	b.WriteString("\tdefault:\n")
+	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: AUTO_MIGRATE must be true or false, got %q\\n\", autoMigrate)\n")
+	b.WriteString("\t\tos.Exit(1)\n")
 	b.WriteString("\t}\n\n")
 }
 
 func writeEntryModuleImports(b *strings.Builder, modules []moduleInfo, modulePath string) {
 	for _, module := range modules {
-		fmt.Fprintf(b, "\t%s_luxo \"%s/service/%s/luxo\"\n", module.name, modulePath, module.name)
+		writeEntryModuleImport(b, module.name, modulePath, "luxo")
 	}
 	for _, module := range modules {
-		fmt.Fprintf(b, "\t%s_resolver \"%s/service/%s/resolver\"\n", module.name, modulePath, module.name)
+		writeEntryModuleImport(b, module.name, modulePath, "resolver")
 	}
+}
+
+func writeEntryModuleImport(b *strings.Builder, name, modulePath, part string) {
+	b.WriteByte('\t')
+	b.WriteString(name)
+	b.WriteByte('_')
+	b.WriteString(part)
+	b.WriteString(" \"")
+	b.WriteString(modulePath)
+	b.WriteString("/service/")
+	b.WriteString(name)
+	b.WriteByte('/')
+	b.WriteString(part)
+	b.WriteString("\"\n")
 }
 
 func entryCapabilities(modules []moduleInfo) (hasEvents, hasServiceFunctions bool) {
 	for _, module := range modules {
-		hasEvents = hasEvents || module.hasEvents || module.emitsEvents || module.hasStreams
+		hasEvents = hasEvents || module.usesEventBus()
 		hasServiceFunctions = hasServiceFunctions || module.hasServiceFns
 	}
 	return hasEvents, hasServiceFunctions
+}
+
+func (module moduleInfo) usesEventBus() bool {
+	return module.hasEvents || module.emitsEvents || module.hasStreams
 }
 
 func entryNeedsRPC(modules []moduleInfo, hasServiceFunctions bool) bool {
@@ -277,85 +383,108 @@ func entryNeedsRPC(modules []moduleInfo, hasServiceFunctions bool) bool {
 	return false
 }
 
-func writeEmbeddedGatewayWiring(b *strings.Builder, modules []moduleInfo, hasServiceFunctions bool) {
+func writeEmbeddedGatewayWiring(b *strings.Builder, modules []moduleInfo, hasServiceFunctions bool) bool {
 	for _, module := range modules {
 		fmt.Fprintf(b, "\tgw.AddModule(%q)\n", module.name)
-		if module.hasCrud || module.hasAPI {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterHandlers(gw.Router, %sApp)\n", module.name, module.name)
+		if module.hasCrud || module.hasUnaryAPIs {
+			writeStartupRegistration(b, "handlers", fmt.Sprintf("%s_luxo.RegisterHandlers(gw.Router, %sApp)", module.name, module.name))
 		}
 		if module.hasStreams {
 			resolver := "nil"
 			if len(module.nativeStreams) > 0 {
 				resolver = module.name + "App.Resolver"
 			}
-			fmt.Fprintf(b, "\t%s_luxo.RegisterStreams(gw.Router, eventBus, %s)\n", module.name, resolver)
+			writeStreamRegistration(b, module.name, resolver)
 		}
 	}
-	writeEmbeddedRPCWiring(b, modules, hasServiceFunctions)
+	return writeEmbeddedRPCRegistration(b, modules, hasServiceFunctions)
 }
 
-func writeEmbeddedGatewaySchema(b *strings.Builder, modules []moduleInfo) {
-	b.WriteString("\tgw := luvia.New()\n")
+func writeEmbeddedGatewaySchema(b *strings.Builder, modules []moduleInfo, backend string) {
+	writeGatewayCacheWiring(b, "embedded", modulesNeedCache(modules), backend)
 	for _, module := range modules {
 		if module.hasSchema {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterSchema(gw.Router.Schema)\n", module.name)
+			writeStartupRegistration(b, "schema", fmt.Sprintf("%s_luxo.RegisterSchema(gw.Router.Schema)", module.name))
 		}
 	}
 	b.WriteString("\n")
 }
 
-func writeEmbeddedRPCWiring(b *strings.Builder, modules []moduleInfo, hasServiceFunctions bool) {
+func modulesNeedCache(modules []moduleInfo) bool {
+	for _, module := range modules {
+		if module.hasCache {
+			return true
+		}
+	}
+	return false
+}
+
+func writeGatewayCacheWiring(b *strings.Builder, service string, enabled bool, backend string) {
+	if !enabled {
+		b.WriteString("\tgw := luvia.New()\n")
+		return
+	}
+	writeBackendGuard(b, "LUXO_CACHE_BACKEND", backend)
+	opener := "cache.OpenMemory"
+	if backend == "redis" {
+		opener = "redis.Open"
+	}
+	fmt.Fprintf(b, "\tresponseCache, err := api.NewResponseCacheFromEnv(ctx, %q, %s)\n", service, opener)
+	b.WriteString("\tif err != nil { fmt.Fprintf(os.Stderr, \"fatal: response cache: %v\\n\", err); os.Exit(1) }\n")
+	b.WriteString("\tdefer responseCache.Close()\n")
+	b.WriteString("\toptions := api.RouterOptionsFromEnv()\n")
+	b.WriteString("\toptions.ResponseCache = responseCache\n")
+	b.WriteString("\tgw := luvia.NewWithOptions(options)\n")
+}
+
+func writeEmbeddedRPCRegistration(b *strings.Builder, modules []moduleInfo, hasServiceFunctions bool) bool {
 	hasEndpoints := hasServiceFunctions
 	for _, module := range modules {
 		hasEndpoints = hasEndpoints || module.hasBatchRPC || module.hasRemoteLoad
 	}
 	if !hasEndpoints {
-		return
+		return false
 	}
 	b.WriteString("\t// RPC endpoints — registered on router for both embedded and cluster modes\n")
 	for _, module := range modules {
 		if module.hasServiceFns {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterServiceFns(gw.Router, %sApp)\n", module.name, module.name)
+			writeStartupRegistration(b, "service functions", fmt.Sprintf("%s_luxo.RegisterServiceFns(gw.Router, %sApp)", module.name, module.name))
 		}
 	}
 	for _, module := range modules {
 		if module.hasBatchRPC {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterBatchLoaders(gw.Router, %sApp)\n", module.name, module.name)
+			writeStartupRegistration(b, "batch loaders", fmt.Sprintf("%s_luxo.RegisterBatchLoaders(gw.Router, %sApp)", module.name, module.name))
 		}
 		if module.hasRemoteLoad {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterRemoteLoaders(gw.Router, %sApp)\n", module.name, module.name)
+			writeStartupRegistration(b, "remote loaders", fmt.Sprintf("%s_luxo.RegisterRemoteLoaders(gw.Router, %sApp)", module.name, module.name))
 		}
 		if module.hasCrud {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterFederationResolvers(gw.Router, %sApp)\n", module.name, module.name)
+			writeStartupRegistration(b, "federation resolvers", fmt.Sprintf("%s_luxo.RegisterFederationResolvers(gw.Router, %sApp)", module.name, module.name))
 		}
 	}
 	b.WriteString("\n")
-	b.WriteString("\t// RPC server — only in cluster mode (other services call via Luxo protocol)\n")
-	b.WriteString("\tif deployMode == \"cluster\" {\n")
-	b.WriteString("\t\trpcServer := rpc.NewServer(gw.Router)\n")
-	b.WriteString("\t\tgo func() {\n")
-	b.WriteString("\t\t\trpcAddr := \":\" + env.GetOrDefault(\"LUXO_PORT\", \"9000\")\n")
-	b.WriteString("\t\t\tif err := rpcServer.ListenAndServe(rpcAddr); err != nil {\n")
-	b.WriteString("\t\t\t\tfmt.Fprintf(os.Stderr, \"rpc: %v\\n\", err)\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t}()\n")
-	b.WriteString("\t\tdefer rpcServer.Close()\n")
-	b.WriteString("\t}\n\n")
+	return true
 }
 
 func writeModuleApps(b *strings.Builder, modules []moduleInfo) {
-	// Embedded mode: all modules share one DB connection pool
-	b.WriteString("\tcfg := lux.DBConfigFromEnv()\n")
-	b.WriteString("\tdb, err := pg.NewDBWithConfig(ctx, cfg.ConnectionString(), cfg)\n")
-	b.WriteString("\tif err != nil {\n")
-	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: database: %v\\n\", err)\n")
-	b.WriteString("\t\tos.Exit(1)\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tdefer db.Close()\n\n")
-	b.WriteString("\tgw.SetRuntimeDependencyStatsProvider(db)\n\n")
+	if modulesNeedDatabase(modules) {
+		// Embedded mode: all modules share one DB connection pool
+		b.WriteString("\tcfg := lux.DBConfigFromEnv()\n")
+		b.WriteString("\tdb, err := pg.NewDBWithConfig(ctx, cfg.ConnectionString(), cfg)\n")
+		b.WriteString("\tif err != nil {\n")
+		b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: database: %v\\n\", err)\n")
+		b.WriteString("\t\tos.Exit(1)\n")
+		b.WriteString("\t}\n")
+		b.WriteString("\tdefer db.Close()\n\n")
+		b.WriteString("\tgw.SetRuntimeDependencyStatsProvider(db)\n\n")
+	}
 
 	for _, m := range modules {
-		fmt.Fprintf(b, "\t%sApp := %s_luxo.NewFromDB(db)\n", m.name, m.name)
+		if m.hasDatabase {
+			fmt.Fprintf(b, "\t%sApp := %s_luxo.NewFromDB(db)\n", m.name, m.name)
+		} else {
+			writeStatelessModuleApp(b, m.name)
+		}
 	}
 	b.WriteString("\n")
 	for _, m := range modules {
@@ -435,24 +564,25 @@ func modulesNeedLoaders(modules []moduleInfo) bool {
 	return false
 }
 
-func writeEventBusWiring(b *strings.Builder, modules []moduleInfo) {
-	b.WriteString("\teventBus := event.NewFromEnv()\n")
-	b.WriteString("\tdefer eventBus.Close()\n\n")
+func writeEventBusWiring(b *strings.Builder, modules []moduleInfo, backend string) {
+	writeSelectedEventBus(b, backend)
 
 	for _, m := range modules {
 		if m.hasEvents || m.emitsEvents {
 			fmt.Fprintf(b, "\t%sApp.EventBus = eventBus\n", m.name)
 		}
 		if m.hasEvents {
-			fmt.Fprintf(b, "\t%s_luxo.RegisterEvents(eventBus, %sApp)\n", m.name, m.name)
+			writeEventRegistration(b, m.name, m.name+"App")
 		}
 	}
 	b.WriteString("\n")
 }
 
-func writeQueueWiring(b *strings.Builder, modules []moduleInfo) {
-	b.WriteString("\ttaskQueue := queue.NewFromEnv(queue.DefaultConfig())\n")
-	b.WriteString("\tdefer taskQueue.Close()\n\n")
+func writeQueueWiring(b *strings.Builder, modules []moduleInfo, backend string) {
+	writeSelectedQueue(b, backend)
+	if !backendEnabled(backend) {
+		return
+	}
 
 	for _, m := range modules {
 		fmt.Fprintf(b, "\t%sApp.Queue = taskQueue\n", m.name)
@@ -460,18 +590,46 @@ func writeQueueWiring(b *strings.Builder, modules []moduleInfo) {
 	b.WriteString("\n")
 }
 
-// GenerateModuleEntryFiles produces per-module entry points for cluster mode.
-// Each module gets its own main.gen.go under luxis/<module>/.
-// Returns map[moduleName][]byte.
-func GenerateModuleEntryFiles(result *semantic.Result, modulePath string) map[string][]byte {
-	allModules := collectModules(result)
+// Backend initialization failures must terminate startup, never change backends.
+func writeBackendInitialization(b *strings.Builder, variable, constructor string) {
+	fmt.Fprintf(b, "\t%s, err := %s\n", variable, constructor)
+	b.WriteString("\tif err != nil {\n\t\tfmt.Fprintf(os.Stderr, \"fatal: initialize messaging: %v\\n\", err)\n\t\tos.Exit(1)\n\t}\n")
+}
+
+func writeEventRegistration(b *strings.Builder, module, app string) {
+	writeStartupRegistration(b, "events", fmt.Sprintf("%s_luxo.RegisterEvents(eventBus, %s)", module, app))
+}
+
+func writeStreamRegistration(b *strings.Builder, module, resolver string) {
+	writeStartupRegistration(b, "streams", fmt.Sprintf("%s_luxo.RegisterStreams(gw.Router, eventBus, %s)", module, resolver))
+}
+
+func writeStartupRegistration(b *strings.Builder, kind, call string) {
+	b.WriteString("\tif err := ")
+	b.WriteString(call)
+	b.WriteString("; err != nil {\n")
+	fmt.Fprintf(b, "\t\tfmt.Fprintf(os.Stderr, %q, err)\n", "fatal: register "+kind+": %v\n")
+	b.WriteString("\t\tos.Exit(1)\n\t}\n")
+}
+
+// ModuleEntryDirectory returns the slash-separated directory for a cluster entry.
+func ModuleEntryDirectory(name string) string {
+	// Reserve lucis/app and lucis/gateway for the system entries across filesystems.
+	if strings.EqualFold(name, "app") || strings.EqualFold(name, "gateway") {
+		return path.Join("lucis", "modules", name)
+	}
+	return path.Join("lucis", name)
+}
+
+// emitModuleEntryFiles maps each module name to its cluster entry source.
+func emitModuleEntryFiles(result *semantic.Result, allModules []moduleInfo, modulePath string, backends EntryBackends) map[string][]byte {
 	if len(allModules) == 0 {
 		return nil
 	}
 
-	entries := make(map[string][]byte)
+	entries := make(map[string][]byte, len(allModules))
 	for _, target := range allModules {
-		src := generateSingleModuleEntry(target, allModules, result, modulePath)
+		src := generateSingleModuleEntry(target, allModules, result, modulePath, backends)
 		if src != nil {
 			entries[target.name] = src
 		}
@@ -480,10 +638,26 @@ func GenerateModuleEntryFiles(result *semantic.Result, modulePath string) map[st
 }
 
 // GenerateModuleEntryFilesChecked generates and validates every cluster entry point.
-func GenerateModuleEntryFilesChecked(result *semantic.Result, modulePath string) (map[string][]byte, error) {
-	entries := GenerateModuleEntryFiles(result, modulePath)
+func GenerateModuleEntryFilesChecked(result *semantic.Result, modulePath string, options ...EntryBackends) (map[string][]byte, error) {
+	result, err := prepareEntryCompilation(result)
+	if err != nil {
+		return nil, err
+	}
+	backends, err := entryBackendSelection(options)
+	if err != nil {
+		return nil, err
+	}
+	modules, err := backends.validatedModules(result)
+	if err != nil {
+		return nil, err
+	}
+	entries := emitModuleEntryFiles(result, modules, modulePath, backends)
+	if len(entries) == 0 {
+		return entries, nil
+	}
+	unicodeExports := needsUnicodeGoExports(result)
 	for name, source := range entries {
-		formatted, err := formatGeneratedChecked(source)
+		formatted, err := formatGeneratedWithIdentifiers(source, unicodeExports)
 		if err != nil {
 			return nil, fmt.Errorf("format module entry %s: %w", name, err)
 		}
@@ -494,53 +668,35 @@ func GenerateModuleEntryFilesChecked(result *semantic.Result, modulePath string)
 
 // generateSingleModuleEntry generates a standalone entry point for one module.
 // Imports only this module. Cross-module DataLoaders use RPC clients.
-func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, result *semantic.Result, modulePath string) []byte {
+func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, result *semantic.Result, modulePath string, backends EntryBackends) []byte {
 	var b strings.Builder
+	growModuleEntry(&b, target.hasDatabase)
 	b.WriteString("// Code generated by luxo. DO NOT EDIT.\n")
 	fmt.Fprintf(&b, "// Source: %s/main.gen.go (cluster entry for %s module)\n\n", target.name, target.name)
 	b.WriteString("package main\n\n")
-	b.WriteString("import (\n")
-	b.WriteString("\t\"context\"\n")
-	b.WriteString("\t\"fmt\"\n")
-	b.WriteString("\t\"os\"\n\n")
-
-	// Import only this module
-	fmt.Fprintf(&b, "\t%s_luxo \"%s/service/%s/luxo\"\n", target.name, modulePath, target.name)
-	fmt.Fprintf(&b, "\t%s_resolver \"%s/service/%s/resolver\"\n", target.name, modulePath, target.name)
-
-	b.WriteString("\n")
-	if target.hasLoaders {
-		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
-	}
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/env\"\n")
-	if target.hasEvents || target.emitsEvents || target.hasStreams {
-		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/event\"\n")
-	}
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/migrate\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/queue\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc\"\n")
-	b.WriteString(")\n\n")
+	writeSingleModuleEntryImports(&b, target, modulePath, backends)
 
 	b.WriteString("var Version = \"dev\"\n\n")
 
 	b.WriteString("func main() {\n")
 	b.WriteString("\tctx := context.Background()\n\n")
-	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !os.IsNotExist(err) {\n")
+	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !errors.Is(err, os.ErrNotExist) {\n")
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: load .env: %v\\n\", err)\n")
 	b.WriteString("\t\tos.Exit(1)\n")
 	b.WriteString("\t}\n\n")
 
 	// Cluster mode: DB name = PROJECT_MODULE (e.g., wechat_user)
-	fmt.Fprintf(&b, "\tif prefix := os.Getenv(\"DATABASE_PREFIX\"); prefix != \"\" {\n")
-	fmt.Fprintf(&b, "\t\tos.Setenv(\"DATABASE_PREFIX\", prefix+\"_%s\")\n", target.name)
-	fmt.Fprintf(&b, "\t}\n\n")
+	if target.hasDatabase {
+		fmt.Fprintf(&b, "\tif prefix := os.Getenv(\"DATABASE_PREFIX\"); prefix != \"\" {\n")
+		fmt.Fprintf(&b, "\t\tos.Setenv(\"DATABASE_PREFIX\", prefix+\"_%s\")\n", target.name)
+		fmt.Fprintf(&b, "\t}\n\n")
 
-	writeAutoMigration(&b)
-	b.WriteString("\tgw := luvia.New()\n")
+		writeAutoMigration(&b)
+	}
+	writeGatewayCacheWiring(&b, target.name, target.hasCache, backends.Cache)
 	fmt.Fprintf(&b, "\tgw.AddModule(%q)\n", target.name)
 	if target.hasSchema {
-		fmt.Fprintf(&b, "\t%s_luxo.RegisterSchema(gw.Router.Schema)\n", target.name)
+		writeStartupRegistration(&b, "schema", fmt.Sprintf("%s_luxo.RegisterSchema(gw.Router.Schema)", target.name))
 	}
 	b.WriteString("\n")
 
@@ -551,7 +707,9 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	b.WriteString("\t\tos.Exit(1)\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\tdefer app.Close()\n\n")
-	b.WriteString("\tgw.SetRuntimeDependencyStatsProvider(app.DB)\n\n")
+	if target.hasDatabase {
+		b.WriteString("\tgw.SetRuntimeDependencyStatsProvider(app.DB)\n\n")
+	}
 	fmt.Fprintf(&b, "\t%s_resolver.Setup(app)\n\n", target.name)
 
 	// DataLoader
@@ -577,44 +735,44 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	}
 
 	// Events
-	if target.hasEvents || target.emitsEvents || target.hasStreams {
-		b.WriteString("\teventBus := event.NewFromEnv()\n")
-		b.WriteString("\tdefer eventBus.Close()\n")
+	if target.usesEventBus() {
+		writeSelectedEventBus(&b, backends.Events)
 		if target.hasEvents || target.emitsEvents {
 			b.WriteString("\tapp.EventBus = eventBus\n")
 		}
 		if target.hasEvents {
-			fmt.Fprintf(&b, "\t%s_luxo.RegisterEvents(eventBus, app)\n", target.name)
+			writeEventRegistration(&b, target.name, "app")
 		}
 		b.WriteString("\n")
 	}
 
 	// Queue
-	b.WriteString("\ttaskQueue := queue.NewFromEnv(queue.DefaultConfig())\n")
-	b.WriteString("\tdefer taskQueue.Close()\n")
-	b.WriteString("\tapp.Queue = taskQueue\n\n")
+	writeSelectedQueue(&b, backends.Queue)
+	if backendEnabled(backends.Queue) {
+		b.WriteString("\tapp.Queue = taskQueue\n\n")
+	}
 
 	// Gateway + handlers
 	// Same rationale as in the embedded entry: RegisterHandlers must follow
-	// handler.gen.go's own trigger (@crud OR non-CRUD APIs), not hasCrud alone.
-	if target.hasCrud || target.hasAPI {
-		fmt.Fprintf(&b, "\t%s_luxo.RegisterHandlers(gw.Router, app)\n", target.name)
+	// handler.gen.go's unary routes, including declarations without @crud.
+	if target.hasCrud || target.hasUnaryAPIs {
+		writeStartupRegistration(&b, "handlers", fmt.Sprintf("%s_luxo.RegisterHandlers(gw.Router, app)", target.name))
 	}
 	if target.hasStreams {
 		resolver := "nil"
 		if len(target.nativeStreams) > 0 {
 			resolver = "app.Resolver"
 		}
-		fmt.Fprintf(&b, "\t%s_luxo.RegisterStreams(gw.Router, eventBus, %s)\n", target.name, resolver)
+		writeStreamRegistration(&b, target.name, resolver)
 	}
 	if target.hasBatchRPC {
-		fmt.Fprintf(&b, "\t%s_luxo.RegisterBatchLoaders(gw.Router, app)\n", target.name)
+		writeStartupRegistration(&b, "batch loaders", fmt.Sprintf("%s_luxo.RegisterBatchLoaders(gw.Router, app)", target.name))
 	}
 	if target.hasRemoteLoad {
-		fmt.Fprintf(&b, "\t%s_luxo.RegisterRemoteLoaders(gw.Router, app)\n", target.name)
+		writeStartupRegistration(&b, "remote loaders", fmt.Sprintf("%s_luxo.RegisterRemoteLoaders(gw.Router, app)", target.name))
 	}
 	if target.hasServiceFns {
-		fmt.Fprintf(&b, "\t%s_luxo.RegisterServiceFns(gw.Router, app)\n", target.name)
+		writeStartupRegistration(&b, "service functions", fmt.Sprintf("%s_luxo.RegisterServiceFns(gw.Router, app)", target.name))
 	}
 	b.WriteString("\n")
 
@@ -628,83 +786,78 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	b.WriteString("\t}()\n")
 	b.WriteString("\tdefer rpcServer.Close()\n\n")
 
-	// Start HTTP
-	b.WriteString("\tif err := gw.Serve(Version); err != nil {\n")
+	// Keep module probes local. A peer gated on its own readiness may use
+	// this service as a remote loader, making peer readiness cyclic.
+	probes := entryReadiness{eventNATS: target.usesEventBus() && backends.Events == "nats", queueNATS: backends.Queue == "nats"}
+	if target.hasDatabase {
+		probes.database = "app.DB.CheckReady"
+	}
+	writeModuleReadinessServe(&b, probes)
+	b.WriteString("}\n")
+
+	return []byte(b.String())
+}
+
+func writeModuleReadinessServe(b *strings.Builder, probes entryReadiness) {
+	probes.writeQueueSelection(b)
+	b.WriteString("\tif err := gw.ServeWithReadiness(Version, rpcServer.CheckReady")
+	probes.writeArguments(b)
+	b.WriteString("); err != nil {\n")
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: %v\\n\", err)\n")
 	b.WriteString("\t\tos.Exit(1)\n")
 	b.WriteString("\t}\n")
-	b.WriteString("}\n")
-
-	return formatGenerated([]byte(b.String()))
 }
 
-// GenerateGatewayEntry produces luxis/gateway/main.gen.go — a pure routing gateway.
+func growModuleEntry(b *strings.Builder, database bool) {
+	if database {
+		b.Grow(3 << 10)
+		return
+	}
+	b.Grow(2 << 10)
+}
+
+// emitGatewayEntry produces lucis/gateway/main.gen.go — a pure routing gateway.
 // Routes API requests to the correct backend service via Luxo RPC.
 // Owns the full schema for Binary↔JSON conversion. No handler code.
-func GenerateGatewayEntry(result *semantic.Result, modulePath string) []byte {
-	allModules := collectModules(result)
+func emitGatewayEntry(result *semantic.Result, allModules []moduleInfo, modulePath string, backends EntryBackends) []byte {
 	if len(allModules) == 0 {
 		return nil
 	}
 	anyStreams := gatewayHasStreams(allModules)
 	routeOrder, routeMap := collectGatewayRoutes(result)
-	rateLimits := collectGatewayRateLimits(result)
-
+	hasUnaryRoutes := len(routeOrder) != 0
+	var rateLimits map[string]gatewayRateLimit
 	var b strings.Builder
+	if hasUnaryRoutes {
+		rateLimits = collectGatewayRateLimits(result)
+		// The fixed forwarding helpers make up most of a routed gateway entry.
+		b.Grow(12 << 10)
+	}
 	b.WriteString("// Code generated by luxo. DO NOT EDIT.\n")
 	b.WriteString("// Source: gateway/main.gen.go (Luvia Gateway — API router)\n\n")
 	b.WriteString("package main\n\n")
-	b.WriteString("import (\n")
-	b.WriteString("\t\"context\"\n")
-	b.WriteString("\t\"fmt\"\n")
-	b.WriteString("\t\"os\"\n\n")
-	if len(rateLimits) > 0 {
-		b.WriteString("\t\"time\"\n\n")
-	}
-
-	for _, m := range allModules {
-		if m.hasSchema || m.hasCrud || m.hasServiceFns {
-			fmt.Fprintf(&b, "\t%s_luxo \"%s/service/%s/luxo\"\n", m.name, modulePath, m.name)
-		}
-	}
-
-	b.WriteString("\n\t\"sync\"\n\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/env\"\n")
-	if anyStreams {
-		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/event\"\n")
-	}
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc\"\n")
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/schema\"\n")
-	b.WriteString(")\n\n")
+	writeGatewayEntryImports(&b, allModules, modulePath, backends, hasUnaryRoutes, anyStreams, len(rateLimits) != 0)
 
 	b.WriteString("var Version = \"dev\"\n\n")
 
 	b.WriteString("func main() {\n")
-	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !os.IsNotExist(err) {\n")
-	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: load .env: %v\\n\", err)\n")
-	b.WriteString("\t\tos.Exit(1)\n")
-	b.WriteString("\t}\n\n")
 
-	// RPC clients — default address = moduleName:9000 (Docker/K8s DNS)
-	b.WriteString("\trpcClients := map[string]*rpc.Client{}\n")
+	// RPC clients use moduleName:9000 as the default Docker/K8s DNS address.
+	b.WriteString("\trpcClients, err := rpc.LoadGatewayClients(\".env\", map[string]string{\n")
 	for _, m := range allModules {
-		envKey := strings.ToUpper(m.name) + "_SERVICE_ADDR"
-		defaultAddr := m.name + ":9000"
-		fmt.Fprintf(&b, "\trpcClients[%q] = rpc.NewNamedClient(%q, env.GetOrDefault(%q, %q))\n",
-			m.name, m.name, envKey, defaultAddr)
+		fmt.Fprintf(&b, "\t\t%q: %q,\n", m.name, m.name+":9000")
 	}
-	b.WriteString("\n")
+	b.WriteString("\t})\n\tif err != nil {\n")
+	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: %v\\n\", err)\n")
+	b.WriteString("\t\tos.Exit(1)\n\t}\n\n")
 
 	// Gateway
 	b.WriteString("\tgw := luvia.New()\n\n")
 	if anyStreams {
-		b.WriteString("\teventBus := event.NewFromEnv()\n")
-		b.WriteString("\tdefer eventBus.Close()\n")
+		writeSelectedEventBus(&b, backends.Events)
 		for _, module := range allModules {
 			if module.hasStreams {
-				fmt.Fprintf(&b, "\t%s_luxo.RegisterStreams(gw.Router, eventBus, nil)\n", module.name)
+				writeStreamRegistration(&b, module.name, "nil")
 			}
 		}
 		b.WriteString("\n")
@@ -713,17 +866,91 @@ func GenerateGatewayEntry(result *semantic.Result, modulePath string) []byte {
 	// Schema (skip event-only modules)
 	for _, m := range allModules {
 		if m.hasSchema {
-			fmt.Fprintf(&b, "\t%s_luxo.RegisterSchema(gw.Router.Schema)\n", m.name)
+			writeStartupRegistration(&b, "schema", fmt.Sprintf("%s_luxo.RegisterSchema(gw.Router.Schema)", m.name))
 		}
 	}
-	b.WriteString("\tgw.Router.Registry.RegisterSchemaAPIs(gw.Router.Schema)\n")
+	writeStartupRegistration(&b, "API schema", "gw.Router.Registry.RegisterSchemaAPIs(gw.Router.Schema)")
 	b.WriteString("\n")
 	writeGatewayNativeStreamWiring(&b, allModules)
 
+	if hasUnaryRoutes {
+		writeGatewayUnaryRouting(&b, routeOrder, routeMap, rateLimits)
+	}
+
+	for _, m := range allModules {
+		fmt.Fprintf(&b, "\tgw.AddModule(%q)\n", m.name)
+	}
+	b.WriteString("\n")
+
+	b.WriteString("\tif err := gw.ServeWithReadiness(Version,\n")
+	for _, module := range allModules {
+		fmt.Fprintf(&b, "\t\treadiness.ClientProbe(rpcClients[%q]),\n", module.name)
+	}
+	if anyStreams && backends.Events == "nats" {
+		b.WriteString("\t\teventBus.CheckReady,\n")
+	}
+	b.WriteString("\t); err != nil {\n")
+	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: %v\\n\", err)\n")
+	b.WriteString("\t\tos.Exit(1)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("}\n\n")
+
+	if hasUnaryRoutes {
+		writeGatewayProxy(&b)
+	}
+	writeGatewayRPCStreamProxy(&b, allModules)
+
+	return []byte(b.String())
+}
+
+func writeGatewayEntryImports(b *strings.Builder, allModules []moduleInfo, modulePath string, backends EntryBackends, hasUnaryRoutes, anyStreams, hasRateLimits bool) {
+	hasRPCForwarding := hasUnaryRoutes || gatewayHasNativeStreams(allModules)
+	b.WriteString("import (\n")
+	if hasUnaryRoutes {
+		b.WriteString("\t\"bytes\"\n")
+	}
+	if hasRPCForwarding {
+		b.WriteString("\t\"context\"\n")
+	}
+	b.WriteString("\t\"fmt\"\n")
+	b.WriteString("\t\"os\"\n\n")
+	if hasRateLimits {
+		b.WriteString("\t\"time\"\n\n")
+	}
+
+	for _, m := range allModules {
+		if m.hasSchema || m.hasCrud || m.hasServiceFns {
+			writeEntryModuleImport(b, m.name, modulePath, "luxo")
+		}
+	}
+
+	if hasUnaryRoutes {
+		b.WriteString("\n\t\"sync\"\n\n")
+	}
+	if hasRPCForwarding {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
+	}
+	if hasUnaryRoutes {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/codec\"\n")
+	}
+	if anyStreams {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/env\"\n")
+		writeEventBackendImport(b, backends.Events)
+	}
+	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
+	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc\"\n")
+	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc/readiness\"\n")
+	if hasUnaryRoutes {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/schema\"\n")
+	}
+	b.WriteString(")\n\n")
+}
+
+func writeGatewayUnaryRouting(b *strings.Builder, routeOrder []string, routeMap map[string]string, rateLimits map[string]gatewayRateLimit) {
 	// Routing table (deduplicated)
 	b.WriteString("\trouting := map[string]string{\n")
 	for _, name := range routeOrder {
-		fmt.Fprintf(&b, "\t\t%q: %q,\n", name, routeMap[name])
+		fmt.Fprintf(b, "\t\t%q: %q,\n", name, routeMap[name])
 	}
 	b.WriteString("\t}\n")
 	b.WriteString("\tfor apiName, moduleName := range routing {\n")
@@ -739,181 +966,13 @@ func GenerateGatewayEntry(result *semantic.Result, modulePath string) []byte {
 			if !ok {
 				continue
 			}
-			fmt.Fprintf(&b, "\t\tcase %q:\n", apiName)
-			fmt.Fprintf(&b, "\t\t\thandler = api.WithRateLimit(%s, %s, handler)\n", limit.max, limit.window)
+			fmt.Fprintf(b, "\t\tcase %q:\n", apiName)
+			fmt.Fprintf(b, "\t\t\thandler = api.WithRateLimit(%s, %s, handler)\n", limit.max, limit.window)
 		}
 		b.WriteString("\t\t}\n")
 	}
 	b.WriteString("\t\tgw.Router.Handle(apiName, handler)\n")
 	b.WriteString("\t}\n\n")
-
-	for _, m := range allModules {
-		fmt.Fprintf(&b, "\tgw.AddModule(%q)\n", m.name)
-	}
-	b.WriteString("\n")
-
-	b.WriteString("\t_ = context.Background\n\n")
-
-	b.WriteString("\tif err := gw.Serve(Version); err != nil {\n")
-	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: %v\\n\", err)\n")
-	b.WriteString("\t\tos.Exit(1)\n")
-	b.WriteString("\t}\n")
-	b.WriteString("}\n\n")
-
-	// proxyHandler with federation support
-	b.WriteString("// proxyHandler forwards requests to a backend service via Luxo RPC.\n")
-	b.WriteString("// If the API's return model has extend fields in the request mask,\n")
-	b.WriteString("// uses federation: splits request, parallel RPC, merges responses.\n")
-	b.WriteString("func proxyHandler(client *rpc.Client, s *schema.Schema, apiName string, rpcClients map[string]*rpc.Client) api.HandlerFunc {\n")
-	b.WriteString("\tapiMeta := s.APIs[apiName]\n")
-	b.WriteString("\tapiID := 0\n")
-	b.WriteString("\tvar model *schema.Model\n")
-	b.WriteString("\tif apiMeta != nil {\n")
-	b.WriteString("\t\tapiID = apiMeta.ID\n")
-	b.WriteString("\t\tmodel = s.Models[apiMeta.ReturnType]\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\treturn func(ctx context.Context, req *api.Request) error {\n")
-	b.WriteString("\t\tbearerToken := luvia.BearerToken(ctx)\n")
-	b.WriteString("\t\t// Parameters were validated and encoded once at the protocol edge.\n")
-	b.WriteString("\t\tparams := req.BinaryParams()\n\n")
-
-	// Federation: query planning
-	b.WriteString("\t\t// Federation: check if request needs cross-module field resolution\n")
-	b.WriteString("\t\ttrace := api.DebugTrace(ctx)\n")
-	b.WriteString("\t\t_, planSpan := trace.StartSpan(ctx, api.DebugSpanMeta{Name: \"query.plan\", Category: \"gateway\", Service: \"gateway\", Operation: apiName})\n")
-	b.WriteString("\t\tvar apiModule string\n")
-	b.WriteString("\t\tif apiMeta != nil { apiModule = apiMeta.Module }\n")
-	b.WriteString("\t\tplan, err := luvia.Plan(model, req.FieldMask, apiModule)\n")
-	b.WriteString("\t\ttrace.FinishSpan(planSpan)\n")
-	b.WriteString("\t\tif err != nil { return err }\n")
-	b.WriteString("\t\tif plan == nil {\n")
-	b.WriteString("\t\t\t// No extend fields — direct forward with field mask\n")
-	b.WriteString("\t\t\tresp, err := client.CallWithMaskTargetContext(ctx, bearerToken, apiID, req.FieldMask, params, rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential})\n")
-	b.WriteString("\t\t\tif err != nil {\n")
-	b.WriteString("\t\t\t\treturn err\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t\treq.Buf.B = append(req.Buf.B, resp...)\n")
-	b.WriteString("\t\t\treturn nil\n")
-	b.WriteString("\t\t}\n\n")
-
-	// Federation: parallel RPC
-	b.WriteString("\t\t// Primary request with federation mask (local fields + id)\n")
-	b.WriteString("\t\tresp, err := client.CallWithMaskTargetContext(ctx, bearerToken, apiID, plan.Primary.Mask, params, rpc.TraceTarget{Operation: apiName, Dependency: api.TraceDependencySequential})\n")
-	b.WriteString("\t\tif err != nil {\n")
-	b.WriteString("\t\t\treturn err\n")
-	b.WriteString("\t\t}\n\n")
-
-	b.WriteString("\t\tif apiMeta.ReturnList {\n")
-	b.WriteString("\t\t\t// List federation: forward the primary-key column without decoding\n")
-	b.WriteString("\t\t\tkeys, ok := luvia.ExtractPrimaryKeyColumn(resp, plan.PrimaryKeyField, model)\n")
-	b.WriteString("\t\t\tif !ok || keys.Len() == 0 {\n")
-	b.WriteString("\t\t\t\treq.Buf.B = append(req.Buf.B, resp...)\n")
-	b.WriteString("\t\t\t\treturn nil\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t\tresolveParams := keys.EncodeParam(1)\n")
-	b.WriteString("\t\t\tdependency := api.TraceDependencySequential\n")
-	b.WriteString("\t\t\tif len(plan.Extends) > 1 { dependency = api.TraceDependencyParallel }\n")
-	b.WriteString("\t\t\tresolveCol := func(ext luvia.ExtendStep, cl *rpc.Client) luvia.ExtendColumnResult {\n")
-	b.WriteString("\t\t\t\tsvcName := \"svc:resolve:\" + ext.ModelName + \":\" + ext.ForeignKey\n")
-	b.WriteString("\t\t\t\tresolveAPI := s.APIs[svcName]\n")
-	b.WriteString("\t\t\t\tif resolveAPI == nil { return luvia.ExtendColumnResult{} }\n")
-	b.WriteString("\t\t\t\textResp, err := cl.CallWithMaskTargetContext(ctx, bearerToken, resolveAPI.ID, ext.Mask, resolveParams, rpc.TraceTarget{Operation: svcName, Field: ext.FieldName, Dependency: dependency})\n")
-	b.WriteString("\t\t\t\tif err != nil { return luvia.ExtendColumnResult{} }\n")
-	b.WriteString("\t\t\t\tblobs := luvia.ParseGroupedResponse(extResp, ext.IsList)\n")
-	b.WriteString("\t\t\t\treturn luvia.ExtendColumnResult{FieldID: ext.FieldID, Blobs: blobs}\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t\textCols := make([]luvia.ExtendColumnResult, len(plan.Extends))\n")
-	b.WriteString("\t\t\tif len(plan.Extends) == 1 {\n")
-	b.WriteString("\t\t\t\text := plan.Extends[0]\n")
-	b.WriteString("\t\t\t\tif cl := rpcClients[ext.Module]; cl != nil {\n")
-	b.WriteString("\t\t\t\t\textCols[0] = resolveCol(ext, cl)\n")
-	b.WriteString("\t\t\t\t}\n")
-	b.WriteString("\t\t\t} else {\n")
-	b.WriteString("\t\t\t\tvar wg sync.WaitGroup\n")
-	b.WriteString("\t\t\t\tfor ei, ext := range plan.Extends {\n")
-	b.WriteString("\t\t\t\t\tif cl := rpcClients[ext.Module]; cl != nil {\n")
-	b.WriteString("\t\t\t\t\t\twg.Add(1)\n")
-	b.WriteString("\t\t\t\t\t\tgo func(idx int, ext luvia.ExtendStep, cl *rpc.Client) {\n")
-	b.WriteString("\t\t\t\t\t\t\tdefer wg.Done()\n")
-	b.WriteString("\t\t\t\t\t\t\textCols[idx] = resolveCol(ext, cl)\n")
-	b.WriteString("\t\t\t\t\t\t}(ei, ext, cl)\n")
-	b.WriteString("\t\t\t\t\t}\n")
-	b.WriteString("\t\t\t\t}\n")
-	b.WriteString("\t\t\t\twg.Wait()\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t\t_, mergeSpan := trace.StartSpan(ctx, api.DebugSpanMeta{Name: \"response.merge\", Category: \"gateway\", Service: \"gateway\", Operation: apiName})\n")
-	b.WriteString("\t\t\tmerged := luvia.MergeColumnar(resp, extCols)\n")
-	b.WriteString("\t\t\ttrace.FinishSpan(mergeSpan)\n")
-	b.WriteString("\t\t\treq.Buf.B = append(req.Buf.B, merged...)\n")
-	b.WriteString("\t\t\treturn nil\n")
-	b.WriteString("\t\t}\n\n")
-
-	b.WriteString("\t\t// Single record federation: forward the primary key without decoding\n")
-	b.WriteString("\t\tkeys, ok := luvia.ExtractPrimaryKeys(resp, plan.PrimaryKeyField, model, s)\n")
-	b.WriteString("\t\tif !ok {\n")
-	b.WriteString("\t\t\treq.Buf.B = append(req.Buf.B, resp...)\n")
-	b.WriteString("\t\t\treturn nil\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tresolveParams := keys.EncodeParam(1)\n")
-
-	// Group extends by SvcName — same resolve endpoint shares one RPC call
-	b.WriteString("\t\t// Deduplicate: group extends by resolve endpoint, parallel per unique endpoint\n")
-	b.WriteString("\t\tsvcGroups := map[string][]int{} // svcName → indices into plan.Extends\n")
-	b.WriteString("\t\tfor i, ext := range plan.Extends {\n")
-	b.WriteString("\t\t\tsvcGroups[ext.SvcName] = append(svcGroups[ext.SvcName], i)\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tsvcResp := make(map[string][]byte, len(svcGroups))\n")
-	b.WriteString("\t\tif len(svcGroups) == 1 {\n")
-	b.WriteString("\t\t\t// Single unique endpoint — direct call\n")
-	b.WriteString("\t\t\tfor svcName := range svcGroups {\n")
-	b.WriteString("\t\t\t\text := plan.Extends[svcGroups[svcName][0]]\n")
-	b.WriteString("\t\t\t\tif cl := rpcClients[ext.Module]; cl != nil {\n")
-	b.WriteString("\t\t\t\t\tresolveAPI := s.APIs[svcName]\n")
-	b.WriteString("\t\t\t\t\tif resolveAPI != nil {\n")
-	b.WriteString("\t\t\t\t\t\tr, e := cl.CallWithMaskTargetContext(ctx, bearerToken, resolveAPI.ID, ext.Mask, resolveParams, rpc.TraceTarget{Operation: svcName, Field: ext.FieldName, Dependency: api.TraceDependencySequential})\n")
-	b.WriteString("\t\t\t\t\t\tif e == nil { svcResp[svcName] = r }\n")
-	b.WriteString("\t\t\t\t\t}\n")
-	b.WriteString("\t\t\t\t}\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t} else {\n")
-	b.WriteString("\t\t\t// Multiple unique endpoints — parallel\n")
-	b.WriteString("\t\t\tvar mu sync.Mutex\n")
-	b.WriteString("\t\t\tvar wg sync.WaitGroup\n")
-	b.WriteString("\t\t\tfor svcName, idxs := range svcGroups {\n")
-	b.WriteString("\t\t\t\text := plan.Extends[idxs[0]]\n")
-	b.WriteString("\t\t\t\tcl := rpcClients[ext.Module]\n")
-	b.WriteString("\t\t\t\tif cl == nil { continue }\n")
-	b.WriteString("\t\t\t\tresolveAPI := s.APIs[svcName]\n")
-	b.WriteString("\t\t\t\tif resolveAPI == nil { continue }\n")
-	b.WriteString("\t\t\t\twg.Add(1)\n")
-	b.WriteString("\t\t\t\tgo func(name, field string, cl *rpc.Client, apiID int, mask []byte) {\n")
-	b.WriteString("\t\t\t\t\tdefer wg.Done()\n")
-	b.WriteString("\t\t\t\t\tr, e := cl.CallWithMaskTargetContext(ctx, bearerToken, apiID, mask, resolveParams, rpc.TraceTarget{Operation: name, Field: field, Dependency: api.TraceDependencyParallel})\n")
-	b.WriteString("\t\t\t\t\tif e == nil { mu.Lock(); svcResp[name] = r; mu.Unlock() }\n")
-	b.WriteString("\t\t\t\t}(svcName, ext.FieldName, cl, resolveAPI.ID, ext.Mask)\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t\twg.Wait()\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\t// Distribute results to all extends sharing the same endpoint\n")
-	b.WriteString("\t\textResults := make([]luvia.ExtendResult, len(plan.Extends))\n")
-	b.WriteString("\t\tfor ei, ext := range plan.Extends {\n")
-	b.WriteString("\t\t\tif r, ok := svcResp[ext.SvcName]; ok {\n")
-	b.WriteString("\t\t\t\tblobs := luvia.ParseGroupedResponse(r, ext.IsList)\n")
-	b.WriteString("\t\t\t\tif len(blobs) > 0 && len(blobs[0]) > 0 {\n")
-	b.WriteString("\t\t\t\t\textResults[ei] = luvia.ExtendResult{FieldID: ext.FieldID, Data: blobs[0]}\n")
-	b.WriteString("\t\t\t\t}\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t\t_, mergeSpan := trace.StartSpan(ctx, api.DebugSpanMeta{Name: \"response.merge\", Category: \"gateway\", Service: \"gateway\", Operation: apiName})\n")
-	b.WriteString("\t\tmerged := luvia.Merge(resp, extResults)\n")
-	b.WriteString("\t\ttrace.FinishSpan(mergeSpan)\n")
-	b.WriteString("\t\treq.Buf.B = append(req.Buf.B, merged...)\n")
-	b.WriteString("\t\treturn nil\n")
-	b.WriteString("\t}\n")
-	b.WriteString("}\n")
-	writeGatewayRPCStreamProxy(&b, allModules)
-
-	return formatGenerated([]byte(b.String()))
 }
 
 type gatewayRateLimit struct {
@@ -933,7 +992,7 @@ func collectGatewayRateLimits(result *semantic.Result) map[string]gatewayRateLim
 				maxLiteral, maxOK := maxArg.Value.(*ast.Literal)
 				window, windowOK := directiveDuration(directive, "window", 1)
 				if maxOK && windowOK {
-					limits[apiDecl.Name] = gatewayRateLimit{max: maxLiteral.Value, window: window}
+					limits[apiDecl.Name] = gatewayRateLimit{max: decimalIntegerLiteral(maxLiteral.Value), window: window}
 				}
 			}
 		}
@@ -942,18 +1001,30 @@ func collectGatewayRateLimits(result *semantic.Result) map[string]gatewayRateLim
 }
 
 // GenerateGatewayEntryChecked generates and validates the routing gateway entry point.
-func GenerateGatewayEntryChecked(result *semantic.Result, modulePath string) ([]byte, error) {
-	source := GenerateGatewayEntry(result, modulePath)
+func GenerateGatewayEntryChecked(result *semantic.Result, modulePath string, options ...EntryBackends) ([]byte, error) {
+	result, err := prepareEntryCompilation(result)
+	if err != nil {
+		return nil, err
+	}
+	backends, err := entryBackendSelection(options)
+	if err != nil {
+		return nil, err
+	}
+	modules, err := backends.validatedModules(result)
+	if err != nil {
+		return nil, err
+	}
+	source := emitGatewayEntry(result, modules, modulePath, backends)
 	if source == nil {
 		return nil, nil
 	}
-	return formatGeneratedChecked(source)
+	return formatGeneratedWithIdentifiers(source, needsUnicodeGoExports(result))
 }
 
 func writeGatewayNativeStreamWiring(b *strings.Builder, modules []moduleInfo) {
 	for _, module := range modules {
 		for _, apiName := range module.nativeStreams {
-			fmt.Fprintf(b, "\tgw.Router.HandleStreamNative(%q, rpcStreamProxy(rpcClients[%q], gw.Router, %q))\n", apiName, module.name, apiName)
+			fmt.Fprintf(b, "\tgw.Router.HandleRPCStreamForwarded(%q, rpcStreamProxy(rpcClients[%q], gw.Router, %q))\n", apiName, module.name, apiName)
 		}
 	}
 	if gatewayHasNativeStreams(modules) {
@@ -966,28 +1037,21 @@ func writeGatewayRPCStreamProxy(b *strings.Builder, modules []moduleInfo) {
 		return
 	}
 	b.WriteString("\n\n// rpcStreamProxy bridges a client WebSocket subscription to its owning service.\n")
-	b.WriteString("func rpcStreamProxy(client *rpc.Client, router *api.Router, apiName string) api.StreamHandlerFunc {\n")
+	b.WriteString("func rpcStreamProxy(client *rpc.Client, router *api.Router, apiName string) api.RPCStreamForwardPrepareFunc {\n")
 	b.WriteString("\tapiMeta := router.Schema.APIs[apiName]\n")
-	b.WriteString("\treturn func(ctx context.Context, params *api.StreamParams, identity any, stream *api.Stream) {\n")
-	b.WriteString("\t\t_ = identity\n")
-	b.WriteString("\t\tif client == nil || apiMeta == nil { return }\n")
-	b.WriteString("\t\tsubscription, err := client.SubscribeContext(ctx, luvia.BearerToken(ctx), apiMeta.ID, stream.FieldMask(), params.Binary())\n")
-	b.WriteString("\t\tif err != nil { return }\n")
-	b.WriteString("\t\tdefer subscription.Close()\n")
-	b.WriteString("\t\tfor {\n")
-	b.WriteString("\t\t\tselect {\n")
-	b.WriteString("\t\t\tcase data, ok := <-subscription.Messages():\n")
-	b.WriteString("\t\t\t\tif !ok { return }\n")
-	b.WriteString("\t\t\t\tif !stream.Binary() { data = router.StreamPayloadJSON(apiName, data) }\n")
-	b.WriteString("\t\t\t\tif stream.Send(data) != nil { return }\n")
-	b.WriteString("\t\t\tcase <-subscription.Errors():\n")
-	b.WriteString("\t\t\t\treturn\n")
-	b.WriteString("\t\t\tcase <-ctx.Done():\n")
-	b.WriteString("\t\t\t\treturn\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t}\n")
-	b.WriteString("}\n")
+	b.WriteString("\treturn func(ctx context.Context, req *api.Request, _ any) (api.PreparedRPCStreamSource, error) {\n")
+	b.WriteString("\t\tif client == nil || apiMeta == nil { return api.PreparedRPCStreamSource{}, fmt.Errorf(\"gateway: missing stream service or API %s\", apiName) }\n")
+	b.WriteString("\t\tsubscription, source, err := client.SubscribeForwardedStream(ctx, luvia.BearerToken(ctx), apiMeta.ID, req.FieldMask, req.BinaryParams())\n")
+	b.WriteString("\t\tif err != nil { return api.PreparedRPCStreamSource{}, err }\n")
+	b.WriteString("\t\tsource.Run = func(ctx context.Context, stream *api.Stream) error {\n")
+	b.WriteString("\t\t\treturn relayRPCStream(ctx, subscription, router, apiName, stream)\n\t\t}\n\t\treturn source, nil\n\t}\n}\n\n")
+	b.WriteString("func relayRPCStream(ctx context.Context, subscription *rpc.Subscription, router *api.Router, apiName string, stream *api.Stream) error {\n")
+	b.WriteString("\tfor {\n\t\tselect {\n\t\tcase data, ok := <-subscription.Messages():\n")
+	b.WriteString("\t\t\tif !ok { return subscription.Err() }\n")
+	b.WriteString("\t\t\tif !stream.Binary() {\n\t\t\t\tvar err error\n")
+	b.WriteString("\t\t\t\tdata, err = router.StreamPayloadJSON(apiName, data)\n\t\t\t\tif err != nil { return err }\n\t\t\t}\n")
+	b.WriteString("\t\t\tif err := stream.Send(data); err != nil { return err }\n")
+	b.WriteString("\t\tcase <-ctx.Done():\n\t\t\treturn ctx.Err()\n\t\t}\n\t}\n}\n")
 }
 
 func gatewayHasNativeStreams(modules []moduleInfo) bool {
@@ -1037,7 +1101,7 @@ func collectGatewayFileRoutes(file *ast.File, compiledAPIs map[string]bool, addR
 			continue
 		}
 		for _, operation := range crudOperations(model) {
-			apiName := crudAPIName(model.Name, operation)
+			apiName := ast.CRUDAPIName(model.Name, operation)
 			if !compiledAPIs[apiName] {
 				addRoute(apiName, moduleName)
 			}
@@ -1048,9 +1112,37 @@ func collectGatewayFileRoutes(file *ast.File, compiledAPIs map[string]bool, addR
 			addRoute(api.Name, moduleName)
 		}
 	}
-	for _, function := range file.Functions {
-		if hasDirective(function.Directives, "service") {
-			addRoute("svc:"+function.Name, moduleName)
-		}
+}
+
+func writeSingleModuleEntryImports(b *strings.Builder, target moduleInfo, modulePath string, backends EntryBackends) {
+	b.WriteString("import (\n")
+	b.WriteString("\t\"context\"\n")
+	b.WriteString("\t\"errors\"\n")
+	b.WriteString("\t\"fmt\"\n")
+	b.WriteString("\t\"os\"\n\n")
+
+	// Import only this module
+	writeEntryModuleImport(b, target.name, modulePath, "luxo")
+	writeEntryModuleImport(b, target.name, modulePath, "resolver")
+
+	b.WriteString("\n")
+	if target.hasLoaders {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/dataloader\"\n")
 	}
+	if target.hasCache {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
+		writeCacheBackendImport(b, backends.Cache)
+	}
+	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/env\"\n")
+	if target.usesEventBus() {
+		writeEventBackendImport(b, backends.Events)
+	}
+	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
+	if target.hasDatabase {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/pg/migrate\"\n")
+	}
+	writeQueueBackendImports(b, backends.Queue)
+	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc\"\n")
+	b.WriteString(")\n\n")
+
 }

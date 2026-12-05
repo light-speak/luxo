@@ -1,10 +1,50 @@
 package env
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
+
+func TestLoadReportsSetenvFailure(t *testing.T) {
+	for _, line := range []string{"LUXO_INVALID\x00KEY=value", "LUXO_INVALID_VALUE=private\x00value"} {
+		t.Run(strings.SplitN(line, "=", 2)[0], func(t *testing.T) {
+			path := writeEnvFile(t, "# header\n"+line+"\n")
+			err := Load(path)
+			if !errors.Is(err, syscall.EINVAL) {
+				t.Fatalf("Load error = %v, want EINVAL", err)
+			}
+			if !strings.Contains(err.Error(), path+":2:") {
+				t.Fatalf("missing file and line: %v", err)
+			}
+			if strings.Contains(err.Error(), "private") {
+				t.Fatalf("error exposes environment value: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadReportsMalformedLinesWithoutTheirValues(t *testing.T) {
+	const value = "test-secret-value"
+	for _, sample := range []struct{ line, diagnostic string }{
+		{"JWT_SECRET " + value, "missing '='"},
+		{"=" + value, "empty key"},
+	} {
+		t.Run(sample.diagnostic, func(t *testing.T) {
+			path := writeEnvFile(t, "# header\n"+sample.line+"\n")
+			err := Load(path)
+			if err == nil || !strings.Contains(err.Error(), path+":2:") || !strings.Contains(err.Error(), sample.diagnostic) {
+				t.Fatalf("expected file, line and syntax diagnostic: %v", err)
+			}
+			if strings.Contains(err.Error(), value) {
+				t.Fatal("environment error exposed input from an invalid line")
+			}
+		})
+	}
+}
 
 func writeEnvFile(t *testing.T, content string) string {
 	t.Helper()

@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/light-speak/luxo/internal/filepublish"
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -22,7 +24,9 @@ type LockFile struct {
 	Events      map[string]*ModelLock `json:"events,omitempty"`
 	APIs        map[string]*APILock   `json:"apis"`
 	ReservedAPI []int                 `json:"reserved_api_ids,omitempty"`
-	nextAPI     int                   // transient: next API ID to assign
+	// A default permits omission independently of whether null is a valid value.
+	DefaultAPIParams map[string][]int `json:"default_api_params,omitempty"`
+	nextAPI          int              // transient: next API ID to assign
 }
 
 // APILock tracks ID and param field IDs for a single API.
@@ -42,6 +46,7 @@ type ModelLock struct {
 	Fields     map[string]int    `json:"fields"`
 	FieldTypes map[string]string `json:"field_types,omitempty"`
 	Reserved   []int             `json:"reserved,omitempty"`
+	typeInfo   *typeLockMetadata
 }
 
 // MarshalJSON outputs fields sorted by ID value instead of alphabetically.
@@ -60,6 +65,12 @@ func (ml *ModelLock) MarshalJSON() ([]byte, error) {
 
 	var b []byte
 	b = append(b, '{')
+	if ml.kind() != "" {
+		b = append(b, `"kind":`...)
+		kind, _ := json.Marshal(ml.kind())
+		b = append(b, kind...)
+		b = append(b, ',')
+	}
 	b = append(b, `"next_id":`...)
 	b = strconv.AppendInt(b, int64(ml.NextID), 10)
 
@@ -78,6 +89,11 @@ func (ml *ModelLock) MarshalJSON() ([]byte, error) {
 		b = append(b, `,"field_types":`...)
 		fieldTypes, _ := json.Marshal(ml.FieldTypes)
 		b = append(b, fieldTypes...)
+	}
+	if ml.typeInfo != nil && len(ml.typeInfo.defaultIDs) != 0 {
+		b = append(b, `,"default_fields":`...)
+		defaults, _ := json.Marshal(ml.typeInfo.defaultIDs)
+		b = append(b, defaults...)
 	}
 
 	if len(ml.Reserved) > 0 {
@@ -107,44 +123,71 @@ func New() *LockFile {
 func Load(path string) (*LockFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if missingLockFile(path, err) {
 			return New(), nil
 		}
 		return nil, err
 	}
-	lf := New()
-	if err := json.Unmarshal(data, lf); err != nil {
+	lf, err := readLock(data)
+	if err != nil {
 		return nil, err
 	}
 	if lf.Version > currentVersion {
 		return nil, fmt.Errorf("luxo.lock version %d is newer than supported version %d", lf.Version, currentVersion)
+	}
+	if err := lf.Validate(); err != nil {
+		return nil, err
 	}
 	lf.Version = currentVersion
 	lf.computeNextAPI()
 	return lf, nil
 }
 
-// Save writes the lock file to disk as formatted JSON.
+// Save stages the formatted JSON beside its destination before replacing it.
 func (lf *LockFile) Save(path string) error {
-	lf.sortReserved()
-	data, err := json.MarshalIndent(lf, "", "  ")
+	data, err := lf.Encode()
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	return os.WriteFile(path, data, 0644)
+	return filepublish.Replace(path, data, 0644)
 }
 
-// Update synchronizes the lock file with the current AST.
-// New fields get the next available ID. Removed fields have their IDs reserved.
-// New APIs get the next available API ID.
-func (lf *LockFile) Update(files []*ast.File) {
-	lf.updateModels(files)
-	lf.updateTypes(files)
-	lf.updateExtends(files)
-	lf.updateEvents(files)
-	lf.updateAPIs(files)
-	lf.updateContractMetadata(files)
+// Encode validates the lock and returns the formatted JSON used by Save.
+// It sorts reserved IDs in place before encoding.
+func (lf *LockFile) Encode() ([]byte, error) {
+	var data []byte
+	err := lf.Validate()
+	if err == nil {
+		lf.sortReserved()
+		data, err = json.MarshalIndent(lf, "", "  ")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// Update synchronizes the lock with an analyzed AST, preserving removed IDs.
+// Validation failure leaves the receiver and its nested data unchanged. Successful
+// updates replace the snapshot; callers must not retain mutable entry pointers.
+// The caller owns synchronization; Update is not a concurrent publication API.
+func (lf *LockFile) Update(files []*ast.File) error {
+	if err := lf.Validate(); err != nil {
+		return err
+	}
+	files = inferred.ExpandedFiles(files)
+	candidate := lf.cloneForUpdate()
+	candidate.updateModels(files)
+	candidate.updateTypes(files)
+	candidate.updateExtends(files)
+	candidate.updateEvents(files)
+	candidate.updateAPIs(files)
+	candidate.updateContractMetadata(files)
+	if err := candidate.Validate(); err != nil {
+		return err
+	}
+	*lf = *candidate
+	return nil
 }
 
 // updateTypes assigns field IDs for type declarations (non-DB, e.g. AuthPayload).
@@ -164,6 +207,7 @@ func (lf *LockFile) updateTypes(files []*ast.File) {
 			}
 			currentTypes[td.Name] = fields
 		}
+		collectSealedIDSpaces(currentTypes, file.Sealeds)
 	}
 
 	// Reserve IDs for removed fields.
@@ -187,6 +231,7 @@ func (lf *LockFile) updateTypes(files []*ast.File) {
 				}
 				lf.Types[td.Name] = ml
 			}
+			ml.setKind("")
 			for _, f := range td.Fields {
 				if _, ok := ml.Fields[f.Name]; ok {
 					continue
@@ -195,6 +240,7 @@ func (lf *LockFile) updateTypes(files []*ast.File) {
 				ml.NextID++
 			}
 		}
+		lf.updateSealedIDs(file.Sealeds)
 	}
 }
 
@@ -339,6 +385,10 @@ func (lf *LockFile) assignModelFields(m *ast.ModelDecl) {
 
 // reserveAllFields moves all field IDs to reserved.
 func (lf *LockFile) reserveAllFields(ml *ModelLock) {
+	// Retired payload namespaces retain their kind, but no active defaults.
+	if ml.typeInfo != nil {
+		ml.typeInfo.defaultIDs = nil
+	}
 	reserved := make(map[int]bool, len(ml.Reserved))
 	for _, id := range ml.Reserved {
 		reserved[id] = true
@@ -369,6 +419,7 @@ func (lf *LockFile) reserveRemovedFields(ml *ModelLock, current map[string]bool)
 
 // updateAPIs assigns stable IDs to all API declarations, including CRUD APIs.
 func (lf *LockFile) updateAPIs(files []*ast.File) {
+	models := inferred.ModelsForAPIs(files)
 	active := make(map[string]bool)
 	declared := make(map[string]bool)
 	for _, file := range files {
@@ -393,9 +444,8 @@ func (lf *LockFile) updateAPIs(files []*ast.File) {
 				continue
 			}
 			name := m.Name
-			plural := name + "s"
 			for _, operation := range m.CRUDOperations() {
-				apiName, params := crudAPIContract(name, plural, operation, m, enums)
+				apiName, params := crudAPIContract(name, operation, m, enums)
 				if apiName != "" && !declared[apiName] {
 					ensure(apiName, params)
 				}
@@ -408,6 +458,7 @@ func (lf *LockFile) updateAPIs(files []*ast.File) {
 	// Declared APIs — params from AST
 	for _, file := range files {
 		for _, api := range file.APIs {
+			api = inferred.Contract(api, models)
 			params := make([]string, 0, len(api.Params)+2)
 			for _, p := range api.EffectiveParams() {
 				params = append(params, p.Name)
@@ -431,20 +482,21 @@ func (lf *LockFile) updateAPIs(files []*ast.File) {
 	lf.reserveRemovedAPIs(active)
 }
 
-func crudAPIContract(name, plural, operation string, model *ast.ModelDecl, enums map[string]bool) (string, []string) {
+func crudAPIContract(name, operation string, model *ast.ModelDecl, enums map[string]bool) (string, []string) {
+	apiName := ast.CRUDAPIName(name, operation)
 	switch operation {
 	case "get":
-		return "get" + name, []string{"id"}
+		return apiName, []string{"id"}
 	case "list":
-		return "list" + plural, []string{"page", "pageSize"}
+		return apiName, []string{"page", "pageSize"}
 	case "create":
-		return "create" + name, collectCRUDFieldNames(model, enums, false)
+		return apiName, collectCRUDFieldNames(model, enums, false)
 	case "update":
-		return "update" + name, append([]string{"id"}, collectCRUDFieldNames(model, enums, true)...)
+		return apiName, append([]string{"id"}, collectCRUDFieldNames(model, enums, true)...)
 	case "delete":
-		return "delete" + name, []string{"id"}
+		return apiName, []string{"id"}
 	case "deleteMany":
-		return "delete" + plural, []string{"ids"}
+		return apiName, []string{"ids"}
 	default:
 		return "", nil
 	}
@@ -465,7 +517,7 @@ func (lf *LockFile) updateFederationAPIs(files []*ast.File, enums map[string]boo
 					continue
 				}
 				foreignKey := federationForeignKey(ext.Name, primaryKeys[ext.Name], field)
-				ensure("svc:resolve:"+field.Type.Name+":"+foreignKey, []string{"keys"})
+				ensure("svc:resolve:"+field.Type.Name+":"+foreignKey, []string{"keys", "shape"})
 			}
 		}
 	}

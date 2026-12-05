@@ -1,24 +1,32 @@
 package pg
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/light-speak/luxo/internal/testutil"
 	"github.com/light-speak/luxo/pkg/lux"
+	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
 // testDB uses an explicitly configured test database when available and falls
 // back to an isolated PostgreSQL container for local development.
-func testDB(t *testing.T) *DB {
+func testDB(t testing.TB) *DB {
 	t.Helper()
 	ctx := context.Background()
 	if connString := os.Getenv("LUXO_TEST_DATABASE_URL"); connString != "" {
@@ -27,18 +35,18 @@ func testDB(t *testing.T) *DB {
 	return containerTestDB(t, ctx)
 }
 
-func containerTestDB(t *testing.T, ctx context.Context) *DB {
+func containerTestDB(t testing.TB, ctx context.Context) *DB {
 	t.Helper()
-	container, err := postgres.Run(ctx, "postgres:17-alpine",
+	container, err := postgres.Run(ctx, testutil.PostgresImage(),
 		postgres.WithDatabase("luxo_test"),
 		postgres.WithUsername("test"),
 		postgres.WithPassword("test"),
 		postgres.BasicWaitStrategies(),
 	)
+	testcontainers.CleanupContainer(t, container)
 	if err != nil {
 		t.Fatalf("start postgres container: %v", err)
 	}
-	t.Cleanup(func() { container.Terminate(ctx) })
 
 	connStr, err := container.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
@@ -47,7 +55,7 @@ func containerTestDB(t *testing.T, ctx context.Context) *DB {
 	return connectedTestDB(t, ctx, connStr, nil)
 }
 
-func externalTestDB(t *testing.T, ctx context.Context, connString string) *DB {
+func externalTestDB(t testing.TB, ctx context.Context, connString string) *DB {
 	t.Helper()
 	admin, err := pgx.Connect(ctx, connString)
 	if err != nil {
@@ -77,7 +85,7 @@ func externalTestDB(t *testing.T, ctx context.Context, connString string) *DB {
 	})
 }
 
-func connectedTestDB(t *testing.T, ctx context.Context, connString string, cleanup func(context.Context)) *DB {
+func connectedTestDB(t testing.TB, ctx context.Context, connString string, cleanup func(context.Context)) *DB {
 	t.Helper()
 	db, err := NewDB(ctx, connString)
 	if err != nil {
@@ -163,6 +171,50 @@ func TestNewDBAndClose(t *testing.T) {
 	}
 }
 
+func TestNewDBPreservesURIQuerySpaces(t *testing.T) {
+	query := url.Values{
+		"sslmode":          {"disable"},
+		"application_name": {"backup worker+blue"},
+		"search_path":      {`"Tenant ""blue""",public`},
+	}
+	dsn := &url.URL{
+		Scheme: "postgresql", User: url.UserPassword("user+test", "password+test"),
+		Host: "127.0.0.1:5432", Path: "/shared+db", RawQuery: query.Encode(),
+	}
+	db, err := NewDBWithConfig(t.Context(), dsn.String(), lux.DBConfig{Pool: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	config := db.Pool().Config().ConnConfig
+	for _, name := range []string{"application_name", "search_path"} {
+		if got, want := config.RuntimeParams[name], query.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if config.User != "user+test" || config.Password != "password+test" || config.Database != "shared+db" {
+		t.Fatal("URI query handling changed credentials or the database name")
+	}
+}
+
+func TestNewDBIgnoresURIFragment(t *testing.T) {
+	for _, tc := range []struct{ name, dsn, want string }{
+		{"query spaces", "postgresql://test@127.0.0.1:5432/test?application_name=backup+worker%2Bblue&sslmode=disable#run", "backup worker+blue"},
+		{"escaped hash", "postgres://test@127.0.0.1:5432/test?application_name=backup%23blue&sslmode=disable#run", "backup#blue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := NewDBWithConfig(t.Context(), tc.dsn, lux.DBConfig{Pool: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(db.Close)
+			if got := db.Pool().Config().ConnConfig.RuntimeParams["application_name"]; got != tc.want {
+				t.Fatalf("application_name = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNewDBFromPool(t *testing.T) {
 	db := testDB(t)
 	db2 := NewDBFromPool(db.Pool())
@@ -180,12 +232,64 @@ func TestNewDBInvalidConnStr(t *testing.T) {
 	}
 }
 
+func TestNewDBInvalidPoolSize(t *testing.T) {
+	db, err := NewDBWithConfig(t.Context(), "postgres://localhost/unused", lux.DBConfig{Pool: 0})
+	if db != nil {
+		db.Close()
+		t.Fatal("invalid pool size produced a database")
+	}
+	if err == nil || !strings.Contains(err.Error(), "pg: connect to database") {
+		t.Fatalf("pool construction failure not propagated: %v", err)
+	}
+}
+
+func TestNewDBRejectsPoolConfigNarrowing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pool int
+		idle int
+	}{
+		{"wrapped-positive-pool", 1<<32 + 1, 0},
+		{"negative-pool-wraps-positive", -(1 << 32) + 1, 0},
+		{"wrapped-zero-idle", 20, 1 << 32},
+		{"negative-idle", 20, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := NewDBWithConfig(t.Context(), "postgres://localhost/unused", lux.DBConfig{
+				Pool: tc.pool, Idle: tc.idle,
+			})
+			if db != nil {
+				db.Close()
+				t.Fatal("invalid pool configuration was silently accepted")
+			}
+			if err == nil {
+				t.Fatal("invalid pool configuration did not return an error")
+			}
+		})
+	}
+}
+
 func TestQueryRowsError(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	_, err := QueryRows(ctx, db, scanUser, "SELECT * FROM nonexistent_table")
 	if err == nil {
 		t.Fatal("expected error for nonexistent table")
+	}
+}
+
+func TestQueryRowPreservesLateServerError(t *testing.T) {
+	db := testDB(t)
+	scanned := false
+	_, err := db.QueryRow(t.Context(), func(rows Rows) (*int64, error) {
+		var value, quotient int64
+		err := rows.Scan(&value, &quotient)
+		scanned = err == nil && value == 1 && quotient == 10
+		return &value, err
+	}, "SELECT value, 10 / (2 - value) FROM generate_series(1, 2) AS value")
+	var pgErr *pgconn.PgError
+	if !scanned || !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+		t.Fatalf("lost late division-by-zero error: scanned=%t err=%v", scanned, err)
 	}
 }
 
@@ -387,6 +491,46 @@ func TestUpdateReturning(t *testing.T) {
 	}
 }
 
+func TestUpdateReturningAtomicWithoutCache(t *testing.T) {
+	db := testDB(t)
+	id := uuid.New()
+	if _, err := InsertReturning(t.Context(), db, scanUser, "users", []string{"id", "name", "email", "age"}, []any{id, "before", "atomic@test.com", int64(3)}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := UpdateReturningBy(t.Context(), db, scanUser, "users", "", id, []lux.SetField{
+		{Col: "age", Val: int64(4), Atomic: "+"}, {Col: "name", Val: "after"},
+	})
+	if err != nil || updated == nil || updated.Age != 7 || updated.Name != "after" {
+		t.Fatalf("atomic update=%+v error=%v", updated, err)
+	}
+}
+
+func TestSoftDeleteWithoutCache(t *testing.T) {
+	db := testDB(t)
+	if _, err := Exec(t.Context(), db, "ALTER TABLE users ADD COLUMN deleted_at TIMESTAMPTZ"); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.New()
+	if _, err := InsertReturning(t.Context(), db, scanUser, "users", []string{"id", "name", "email"}, []any{id, "delete", "delete@test.com"}); err != nil {
+		t.Fatal(err)
+	}
+	q := NewQuery(db, "users", scanUser, []lux.Condition{lux.NewUUIDField("id").Eq(id)})
+	for _, want := range []int64{1, 0} {
+		if count, err := q.SoftDelete(t.Context()); err != nil || count != want {
+			t.Fatalf("soft delete count=%d error=%v; want %d", count, err, want)
+		}
+	}
+	if row, err := q.First(t.Context()); err != nil || row == nil || row.ID != id {
+		t.Fatalf("reused query returned row=%v error=%v; want the retained deleted row", row, err)
+	}
+	if count, err := QueryScalar[int64](t.Context(), db, "SELECT COUNT(*) FROM users WHERE id=$1 AND deleted_at IS NOT NULL", id); err != nil || count != 1 {
+		t.Fatalf("retained deleted row count=%d error=%v", count, err)
+	}
+	if _, err := NewQuery(db, "missing_table", scanUser, nil).SoftDelete(t.Context()); err == nil {
+		t.Fatal("soft delete lost database error")
+	}
+}
+
 func TestQueryGeneric(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -426,8 +570,11 @@ func TestQueryAll(t *testing.T) {
 		)
 	}
 
-	q := NewQuery[testUser](db, "users", scanUser, nil)
-	users, err := q.OrderBy("name ASC").All(ctx)
+	q := NewQuery[testUser](db, "users", scanUser, nil).OrderBy("name ASC")
+	if first, err := q.First(ctx); err != nil || first == nil || first.Name != "a" {
+		t.Fatalf("first = %v, error = %v; want a", first, err)
+	}
+	users, err := q.All(ctx)
 	if err != nil {
 		t.Fatalf("all: %v", err)
 	}
@@ -547,6 +694,301 @@ func TestQueryUpdate(t *testing.T) {
 	}
 }
 
+func TestQueryWindowMutations(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, db, `CREATE TABLE work_items ("ticket no" bigint PRIMARY KEY, state text NOT NULL, deleted_at timestamptz)`); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(t *testing.T) *Query[int64] {
+		t.Helper()
+		if _, err := Exec(t.Context(), db, `TRUNCATE work_items; INSERT INTO work_items VALUES
+			(30,'queued',NULL),(20,'queued',NULL),(10,'queued','2000-01-01T00:00:00Z'),(40,'done',NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		return NewQuery[int64](db, "work_items", nil, []lux.Condition{lux.NewStringField("state").Eq("queued")})
+	}
+	assertKeys := func(t *testing.T, sql string, want []int64) {
+		t.Helper()
+		keys, err := QueryScalar[[]int64](t.Context(), db, sql)
+		if err != nil || !slices.Equal(keys, want) {
+			t.Fatalf("keys %v, error %v; want %v", keys, err, want)
+		}
+	}
+	t.Run("hard delete", func(t *testing.T) {
+		query := seed(t).OrderBy(`"ticket no" ASC`).Offset(1).Limit(1)
+		deleted, err := query.DeleteWindow(t.Context(), "ticket no")
+		if err != nil || deleted != 1 {
+			t.Fatal(deleted, err)
+		}
+		assertKeys(t, `SELECT ARRAY(SELECT "ticket no" FROM work_items ORDER BY "ticket no")`, []int64{10, 30, 40})
+	})
+	t.Run("soft delete windows only live rows", func(t *testing.T) {
+		query := seed(t).OrderBy(`"ticket no" ASC`).Limit(1)
+		deleted, err := query.SoftDeleteWindow(t.Context(), "ticket no")
+		if err != nil || deleted != 1 {
+			t.Fatal(deleted, err)
+		}
+		assertKeys(t, `SELECT ARRAY(SELECT "ticket no" FROM work_items WHERE deleted_at IS NOT NULL ORDER BY "ticket no")`, []int64{10, 20})
+	})
+	t.Run("offset without limit", func(t *testing.T) {
+		query := seed(t).OrderBy(`"ticket no" DESC`).Offset(1)
+		updated, err := query.UpdateWindow(t.Context(), "ticket no", lux.SetField{Col: "state", Val: "running"})
+		if err != nil || updated != 2 {
+			t.Fatal(updated, err)
+		}
+		assertKeys(t, `SELECT ARRAY(SELECT "ticket no" FROM work_items WHERE state='running' ORDER BY "ticket no")`, []int64{10, 20})
+	})
+}
+
+func TestQueryWindowMutationRechecksLockedRows(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := Exec(ctx, db, `CREATE TABLE work_queue (job_key bigint PRIMARY KEY, state text NOT NULL);
+		INSERT INTO work_queue VALUES (1,'queued'),(2,'queued'),(3,'queued')`); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(tx *DB) error {
+		query := NewQuery[int64](tx, "work_queue", nil, []lux.Condition{lux.NewStringField("state").Eq("queued")})
+		changed, err := query.OrderBy("job_key ASC").Limit(1).
+			UpdateWindow(ctx, "job_key", lux.SetField{Col: "state", Val: "running"})
+		if err != nil || changed != 1 {
+			return fmt.Errorf("claim changed %d rows: %v", changed, err)
+		}
+		return nil
+	}
+	waiter := make(chan int32, 1)
+	finished := make(chan error, 1)
+	err := db.Tx(ctx, func(first *DB) error {
+		if err := claim(first); err != nil {
+			return err
+		}
+		go func() {
+			finished <- db.Tx(ctx, func(second *DB) error {
+				pid, err := QueryScalar[int32](ctx, second, "SELECT pg_backend_pid()")
+				if err != nil {
+					return err
+				}
+				waiter <- pid
+				return claim(second)
+			})
+		}()
+		return waitForWindowMutationLock(ctx, db, waiter, finished)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	keys, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT job_key FROM work_queue WHERE state='running' ORDER BY job_key)")
+	if err != nil || !slices.Equal(keys, []int64{1, 2}) {
+		t.Fatal("concurrent claims", keys, err)
+	}
+}
+
+func waitForWindowMutationLock(ctx context.Context, db *DB, waiter <-chan int32, finished <-chan error) error {
+	var pid int32
+	select {
+	case pid = <-waiter:
+	case err := <-finished:
+		return fmt.Errorf("mutation exited before publishing its backend: %v", err)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			blocked, err := QueryScalar[bool](ctx, db, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')", pid)
+			if err != nil || blocked {
+				return err
+			}
+		case err := <-finished:
+			return fmt.Errorf("mutation completed before the first transaction committed: %v", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func TestQueryWindowDeletePermissions(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	schema, err := QueryScalar[string](ctx, db, "SELECT current_schema()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema = pgx.Identifier{schema}.Sanitize()
+	rollback := errors.New("roll back temporary role and grants")
+	for _, useRLS := range []bool{false, true} {
+		name := "column SELECT and DELETE"
+		if useRLS {
+			name = "DELETE policy independent of UPDATE policy"
+		}
+		t.Run(name, func(t *testing.T) {
+			err := db.Tx(ctx, func(tx *DB) error {
+				role := pgx.Identifier{"luxo_window_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
+				if _, err := Exec(ctx, tx, `CREATE TABLE delete_queue (id bigint PRIMARY KEY, state text, private text);
+					INSERT INTO delete_queue VALUES (1,'hidden','a'),(2,'retained','b'),(3,'queued','c'),(4,'queued','d');
+					CREATE ROLE `+role+` NOLOGIN;
+					GRANT USAGE ON SCHEMA `+schema+` TO `+role+`;
+					GRANT SELECT (id,state), DELETE ON delete_queue TO `+role); err != nil {
+					return err
+				}
+				if useRLS {
+					if _, err := Exec(ctx, tx, `GRANT UPDATE (state) ON delete_queue TO `+role+`;
+						ALTER TABLE delete_queue ENABLE ROW LEVEL SECURITY;
+						CREATE POLICY queue_read ON delete_queue FOR SELECT TO `+role+` USING (state <> 'hidden');
+						CREATE POLICY queue_delete ON delete_queue FOR DELETE TO `+role+` USING (state = 'queued');
+						CREATE POLICY queue_update ON delete_queue FOR UPDATE TO `+role+` USING (false) WITH CHECK (false)`); err != nil {
+						return err
+					}
+				}
+				if _, err := Exec(ctx, tx, "SET LOCAL ROLE "+role); err != nil {
+					return err
+				}
+				query := NewIDQuery[int64](tx, "delete_queue", nil, nil).OrderBy("id ASC").Limit(1)
+				expected := []int64{1, 3, 4}
+				if useRLS {
+					denied, err := NewIDQuery[int64](tx, "delete_queue", nil, nil).OrderBy("id ASC").Limit(1).Delete(ctx)
+					if err != nil || denied != 0 {
+						return fmt.Errorf("disallowed candidate must not backfill: %d, %v", denied, err)
+					}
+					expected = []int64{1, 2, 4}
+					query.Offset(1)
+				} else {
+					query.Where(lux.NewStringField("state").Neq("hidden"))
+				}
+				deleted, err := query.Delete(ctx)
+				if err != nil || deleted != 1 {
+					return fmt.Errorf("expected one permitted deletion: %d, %v", deleted, err)
+				}
+				if _, err := Exec(ctx, tx, "RESET ROLE"); err != nil {
+					return err
+				}
+				rows, err := QueryScalar[[]int64](ctx, tx, "SELECT ARRAY(SELECT id FROM delete_queue ORDER BY id)")
+				if err != nil || !slices.Equal(rows, expected) {
+					return fmt.Errorf("rows %v, error %v; want %v", rows, err, expected)
+				}
+				return rollback
+			})
+			if !errors.Is(err, rollback) {
+				t.Fatalf("expected the role and table setup to roll back: %v", err)
+			}
+		})
+	}
+}
+
+func TestQueryWindowDeleteRechecksCandidate(t *testing.T) {
+	db := testDB(t)
+	for _, sample := range []struct {
+		name, change string
+		deleted      int64
+		remaining    []int64
+	}{
+		{"predicate changed", "UPDATE concurrent_delete SET state='done' WHERE id=1", 0, []int64{1, 2}},
+		{"sort key changed", "UPDATE concurrent_delete SET rank=3 WHERE id=1", 1, []int64{2}},
+		{"row deleted", "DELETE FROM concurrent_delete WHERE id=1", 0, []int64{2}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if _, err := Exec(ctx, db, `DROP TABLE IF EXISTS concurrent_delete;
+				CREATE TABLE concurrent_delete (id bigint PRIMARY KEY, state text, rank int);
+				INSERT INTO concurrent_delete VALUES (1,'queued',1),(2,'queued',2)`); err != nil {
+				t.Fatal(err)
+			}
+			waiter := make(chan int32, 1)
+			finished := make(chan error, 1)
+			err := db.Tx(ctx, func(first *DB) error {
+				if _, err := Exec(ctx, first, sample.change); err != nil {
+					return err
+				}
+				go func() {
+					finished <- db.Tx(ctx, func(second *DB) error {
+						pid, err := QueryScalar[int32](ctx, second, "SELECT pg_backend_pid()")
+						if err != nil {
+							return err
+						}
+						waiter <- pid
+						query := NewIDQuery[int64](second, "concurrent_delete", nil, []lux.Condition{lux.NewStringField("state").Eq("queued")})
+						count, err := query.OrderBy("rank ASC").Limit(1).Delete(ctx)
+						if err != nil || count != sample.deleted {
+							return fmt.Errorf("deleted %d, error %v; want %d", count, err, sample.deleted)
+						}
+						return nil
+					})
+				}()
+				return waitForWindowMutationLock(ctx, db, waiter, finished)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			remaining, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT id FROM concurrent_delete ORDER BY id)")
+			if err != nil || !slices.Equal(remaining, sample.remaining) {
+				t.Fatal(remaining, err)
+			}
+		})
+	}
+}
+
+func TestQueryIDWindowUsesDeclaredColumn(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, db, `CREATE TABLE default_key_items (id bigint PRIMARY KEY, state text NOT NULL);
+		INSERT INTO default_key_items VALUES (1,'queued'),(2,'queued'),(3,'queued')`); err != nil {
+		t.Fatal(err)
+	}
+	query := NewIDQuery[int64](db, "default_key_items", nil, nil).OrderBy("id ASC").Limit(1).Offset(1)
+	changed, err := query.Update(ctx, lux.SetField{Col: "state", Val: "running"})
+	if err != nil || changed != 1 {
+		t.Fatal(changed, err)
+	}
+	keys, err := QueryScalar[[]int64](ctx, db, "SELECT ARRAY(SELECT id FROM default_key_items WHERE state = 'running')")
+	if err != nil || !slices.Equal(keys, []int64{2}) {
+		t.Fatal(keys, err)
+	}
+}
+
+func TestQueryWindowMutationsRejectInvalidBounds(t *testing.T) {
+	ctx := t.Context()
+	set := lux.SetField{Col: "state", Val: "running"}
+	for _, sample := range []struct {
+		name string
+		exec func(*Query[int64]) (int64, error)
+	}{
+		{"raw update without key", func(q *Query[int64]) (int64, error) { return q.Limit(1).Update(ctx, set) }},
+		{"raw delete without key", func(q *Query[int64]) (int64, error) { return q.Offset(1).Delete(ctx) }},
+		{"raw soft delete without key", func(q *Query[int64]) (int64, error) { return q.Limit(1).SoftDelete(ctx) }},
+		{"zero limit", func(q *Query[int64]) (int64, error) { return q.Limit(0).UpdateWindow(ctx, "id", set) }},
+		{"negative limit", func(q *Query[int64]) (int64, error) { return q.Limit(-1).DeleteWindow(ctx, "id") }},
+		{"negative offset", func(q *Query[int64]) (int64, error) { return q.Offset(-1).SoftDeleteWindow(ctx, "id") }},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			query := NewQuery[int64](nil, "work_items", nil, nil)
+			if count, err := sample.exec(query); count != 0 || err == nil {
+				t.Fatal(count, err)
+			}
+		})
+	}
+}
+
 func TestCreateBaseAndUpdateBase(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -558,9 +1000,14 @@ func TestCreateBaseAndUpdateBase(t *testing.T) {
 		Scan:  scanUser,
 	}
 	id := uuid.Must(uuid.NewV7())
+	var createNameSlot int
 	cb.Set("id", id)
-	cb.Set("name", "create-base")
+	SetCreateSlot(cb, &createNameSlot, "name", "first-name")
 	cb.Set("email", "cb@test.com")
+	SetCreateSlot(cb, &createNameSlot, "name", "create-base")
+	if createNameSlot != 2 || !slices.Equal(cb.Cols, []string{"id", "name", "email"}) {
+		t.Fatalf("create slot %d, columns %v", createNameSlot, cb.Cols)
+	}
 
 	user, err := cb.Exec(ctx)
 	if err != nil {
@@ -577,14 +1024,20 @@ func TestCreateBaseAndUpdateBase(t *testing.T) {
 		ID:    id,
 		Scan:  scanUser,
 	}
-	ub.Set("name", "update-base")
+	var updateNameSlot int
+	ub.Set("email", "updated@test.com")
+	SetUpdateSlot(&ub.Sets, &updateNameSlot, "name", "first-update")
+	SetUpdateSlot(&ub.Sets, &updateNameSlot, "name", "update-base")
+	if updateNameSlot != 2 || len(ub.Sets) != 2 || ub.Sets[1].Col != "name" {
+		t.Fatalf("update slot %d, assignments %v", updateNameSlot, ub.Sets)
+	}
 
 	updated, err := ub.Exec(ctx)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if updated.Name != "update-base" {
-		t.Errorf("name = %q", updated.Name)
+	if updated.Name != "update-base" || updated.Email != "updated@test.com" {
+		t.Errorf("name = %q, email = %q", updated.Name, updated.Email)
 	}
 }
 
@@ -799,9 +1252,20 @@ func TestQueryGroupBy(t *testing.T) {
 	}
 
 	q := NewQuery[testUser](db, "users", scanUser, nil)
+	type summary struct {
+		Name            string
+		Count, TotalAge int64
+	}
 	results, err := q.GroupBy(ctx, []string{"name"}, []lux.GroupAgg{
+		{Col: "name"},
 		{Fn: "COUNT", Alias: "cnt"},
 		{Fn: "SUM", Col: "age", Alias: "total_age"},
+	}, func(rows Rows) (*summary, error) {
+		var value summary
+		if err := rows.Scan(&value.Name, &value.Count, &value.TotalAge); err != nil {
+			return nil, err
+		}
+		return &value, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -810,12 +1274,82 @@ func TestQueryGroupBy(t *testing.T) {
 		t.Fatalf("expected at least 2 groups, got %d", len(results))
 	}
 	for _, r := range results {
-		if r["name"] == "Alice" {
-			cnt, _ := r["cnt"].(int64)
-			if cnt != 2 {
-				t.Errorf("Alice count = %d, want 2", cnt)
+		if r.Name == "Alice" {
+			if r.Count != 2 || r.TotalAge != 60 {
+				t.Errorf("Alice summary = %+v", r)
 			}
 		}
+	}
+}
+
+func TestQueryGroupByValueProjection(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, db, `CREATE TABLE grouped_values(owner_id bigint, state text, points bigint);
+		INSERT INTO grouped_values VALUES (1,'open',4),(1,'open',6),(2,'open',3),(3,'closed',8)`); err != nil {
+		t.Fatal(err)
+	}
+	type summary struct {
+		Total int64
+		Owner int64
+		Mean  float64
+	}
+	columns := []lux.GroupAgg{{Fn: "COUNT", Alias: "total"}, {Col: "owner_id", Alias: "owner"}, {Fn: "AVG", Col: "points", Alias: "mean"}}
+	scan := func(rows Rows) (summary, error) {
+		var value summary
+		err := rows.Scan(&value.Total, &value.Owner, &value.Mean)
+		return value, err
+	}
+	for _, tc := range []struct {
+		name   string
+		offset int
+		state  string
+		want   []summary
+		having []lux.Condition
+	}{
+		{"all", 0, "open", []summary{{2, 1, 5}, {1, 2, 3}}, nil},
+		{"offset", 1, "open", []summary{{1, 2, 3}}, nil},
+		{"empty", 0, "missing", nil, nil},
+		{"having before limit", 0, "open", []summary{{1, 2, 3}}, []lux.Condition{lux.NewIntField("COUNT(*)").Eq(1)}},
+		{"having empty", 0, "open", nil, []lux.Condition{lux.NewIntField("COUNT(*)").Gt(5)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := NewQuery(db, "grouped_values", scanUser, []lux.Condition{lux.NewStringField("state").Eq(tc.state)}).OrderBy("owner_id").Limit(2).Offset(tc.offset)
+			if len(tc.having) != 0 {
+				query.Limit(1)
+			}
+			values, err := query.GroupBy(ctx, []string{"state", "owner_id"}, columns, scan, tc.having...)
+			if err != nil || !slices.Equal(values, tc.want) {
+				t.Fatalf("projection = %+v, err=%v, want=%+v", values, err, tc.want)
+			}
+		})
+	}
+	counts, err := NewQuery(db, "grouped_values", scanUser, nil).OrderBy("owner_id").GroupBy(ctx, []string{"owner_id"}, []lux.GroupAgg{{Fn: "COUNT"}}, func(rows Rows) (int64, error) {
+		var count int64
+		err := rows.Scan(&count)
+		return count, err
+	})
+	if err != nil || !slices.Equal(counts, []int64{2, 1, 1}) {
+		t.Fatalf("unselected keys leaked into count projection: %v, %v", counts, err)
+	}
+}
+
+func TestQueryGroupByRejectsAggregateOverflow(t *testing.T) {
+	db := testDB(t)
+	if _, err := Exec(t.Context(), db, `CREATE TABLE grouped_overflow(owner_id bigint, points bigint);
+		INSERT INTO grouped_overflow VALUES(1,9223372036854775807),(1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	values, err := NewQuery(db, "grouped_overflow", scanUser, nil).GroupBy(t.Context(), []string{"owner_id"}, []lux.GroupAgg{{Fn: "SUM", Col: "points"}}, func(rows Rows) (int64, error) {
+		var value int64
+		err := rows.Scan(&value)
+		return value, err
+	})
+	if err == nil || values != nil {
+		t.Fatalf("Int64 aggregate overflow accepted: %v, %v", values, err)
+	}
+	if _, err := db.QueryScalar[int64](t.Context(), "SELECT 1"); err != nil {
+		t.Fatalf("scan failure retained connection: %v", err)
 	}
 }
 
@@ -845,7 +1379,7 @@ func TestQuerySumAvgMinMax(t *testing.T) {
 		t.Fatal(err)
 	}
 	if avg != 20 {
-		t.Errorf("Avg = %d, want 20", avg)
+		t.Errorf("Avg = %g, want 20", avg)
 	}
 
 	max, err := q.Max(ctx, "age")
@@ -922,6 +1456,25 @@ func TestBuildAggregateBatchSQLSkipsNilConditions(t *testing.T) {
 	}
 }
 
+func TestBuildAggregateBatchSQLPreservesPlaceholderOrderAcrossSets(t *testing.T) {
+	query, args, err := buildAggregateBatchSQL("tasks",
+		[]lux.Condition{nil, lux.NewIntField("project_id").In(1, 2)},
+		[]lux.AggregateSpec{
+			{Function: lux.AggregateCount},
+			{Function: lux.AggregateSum, Column: "quantity", Conditions: []lux.Condition{lux.NewIntField("priority").Between(10, 20)}},
+			{Function: lux.AggregateMin, Column: "priority", Conditions: []lux.Condition{nil, nil}},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "SELECT COUNT(*), COALESCE(SUM(quantity) FILTER (WHERE priority BETWEEN $3 AND $4), 0), COALESCE(MIN(priority), 0) FROM tasks WHERE project_id IN ($1, $2)"
+	wantArgs := []any{int64(1), int64(2), int64(10), int64(20)}
+	if query != want || !slices.Equal(args, wantArgs) {
+		t.Fatalf("aggregate batch = %q, %v", query, args)
+	}
+}
+
 func TestQueryAggregateBatch(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
@@ -939,14 +1492,13 @@ func TestQueryAggregateBatch(t *testing.T) {
 		lux.AggregateSpec{Function: lux.AggregateCount},
 		lux.AggregateSpec{Function: lux.AggregateCount, Conditions: []lux.Condition{lux.NewIntField("age").Gte(20)}},
 		lux.AggregateSpec{Function: lux.AggregateSum, Column: "age"},
-		lux.AggregateSpec{Function: lux.AggregateAvg, Column: "age"},
 		lux.AggregateSpec{Function: lux.AggregateMin, Column: "age"},
 		lux.AggregateSpec{Function: lux.AggregateMax, Column: "age"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(values) != "[3 2 60 20 10 30]" {
+	if fmt.Sprint(values) != "[3 2 60 10 30]" {
 		t.Fatalf("aggregate batch values = %v", values)
 	}
 }
@@ -1021,4 +1573,65 @@ func TestQueryWhere(t *testing.T) {
 	if len(results) != 1 || results[0].Name != "alice" {
 		t.Errorf("Where filter failed: got %d results", len(results))
 	}
+}
+
+func TestRequiredTLSRejectsServerDeclineWithoutStartup(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	observed := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			observed <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		observed <- rejectPostgresTLS(conn)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	db, err := NewDBWithConfig(ctx, "postgres://test:test@"+listener.Addr().String()+"/test?sslmode=require",
+		lux.DBConfig{Pool: 1, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Pool().Ping(ctx); err == nil {
+		t.Fatal("TLS refusal became a successful connection")
+	}
+	select {
+	case err := <-observed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("TLS probe did not finish")
+	}
+}
+
+func rejectPostgresTLS(conn net.Conn) error {
+	expected, err := (&pgproto3.SSLRequest{}).Encode(nil)
+	if err != nil {
+		return err
+	}
+	request := make([]byte, len(expected))
+	if _, err := io.ReadFull(conn, request); err != nil {
+		return err
+	}
+	if !bytes.Equal(request, expected) {
+		return fmt.Errorf("expected SSLRequest, got %x", request)
+	}
+	if _, err := conn.Write([]byte{'N'}); err != nil {
+		return err
+	}
+	var next [1]byte
+	n, err := conn.Read(next[:])
+	if n != 0 || !errors.Is(err, io.EOF) {
+		return fmt.Errorf("client did not close after TLS refusal: bytes=%d err=%v", n, err)
+	}
+	return nil
 }

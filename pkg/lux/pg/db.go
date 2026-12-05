@@ -4,14 +4,18 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/light-speak/luxo/pkg/lux"
+	"github.com/light-speak/luxo/pkg/lux/pg/internal/pgdsn"
 )
 
 // Rows is a type alias for pgx.Rows, so generated code does not import pgx directly.
@@ -20,12 +24,17 @@ type Rows = pgx.Rows
 // ScanFunc scans the current row into a T. Generated per-model with zero reflection.
 type ScanFunc[T any] func(rows Rows) (*T, error)
 
-// conn is the internal interface satisfied by both *pgxpool.Pool and pgx.Tx.
-// Not exported — generated code never sees this.
+// conn is the query surface shared by the pool, root transactions and savepoints.
 type conn interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+type transaction interface {
+	conn
+	Commit(context.Context) error
+	Rollback(context.Context) error
 }
 
 // DB wraps a pgx connection pool or transaction.
@@ -34,6 +43,8 @@ type DB struct {
 	conn conn // pool or tx — all queries go through this
 }
 
+const transactionCleanupTimeout = 5 * time.Second
+
 // NewDB creates a new DB from a connection string (reads config from env).
 func NewDB(ctx context.Context, connString string) (*DB, error) {
 	return NewDBWithConfig(ctx, connString, ConfigFromEnv())
@@ -41,9 +52,15 @@ func NewDB(ctx context.Context, connString string) (*DB, error) {
 
 // NewDBWithConfig creates a new DB with explicit configuration.
 func NewDBWithConfig(ctx context.Context, connString string, cfg lux.DBConfig) (*DB, error) {
-	poolCfg, err := pgxpool.ParseConfig(connString)
+	poolCfg, err := pgxpool.ParseConfig(pgdsn.NormalizeURI(connString))
 	if err != nil {
 		return nil, fmt.Errorf("pg: parse config: %w", err)
+	}
+	if cfg.Pool < 0 || cfg.Pool > math.MaxInt32 {
+		return nil, fmt.Errorf("pg: pool size out of range: %d", cfg.Pool)
+	}
+	if cfg.Idle < 0 || cfg.Idle > math.MaxInt32 {
+		return nil, fmt.Errorf("pg: idle connections out of range: %d", cfg.Idle)
 	}
 	poolCfg.MaxConns = int32(cfg.Pool)
 	poolCfg.MinConns = int32(cfg.Idle)
@@ -74,41 +91,90 @@ func (db *DB) Pool() *pgxpool.Pool {
 }
 
 // Tx runs fn inside a database transaction. The *DB passed to fn uses the
-// transaction for all queries. If fn returns nil, the transaction commits;
-// otherwise it rolls back. Panics inside fn are recovered and cause a rollback.
-func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) (err error) {
-	pgxTx, err := db.pool.Begin(ctx)
+// transaction for all queries. It commits when fn returns nil with an active
+// context and rolls back on error, cancellation, panic, or Goexit. Panics propagate.
+// A nested call uses a savepoint on the current connection, not a new pool
+// transaction, so releasing it never commits independently of its parent.
+func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
+	switch current := db.conn.(type) {
+	case pgx.Tx:
+		return db.runSavepoint(ctx, current, fn)
+	case *savepoint:
+		if current.closed {
+			return fmt.Errorf("pg: begin tx: %w", pgx.ErrTxClosed)
+		}
+		return db.runSavepoint(ctx, current.tx, fn)
+	}
+	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("pg: begin tx: %w", err)
 	}
+	return db.runTransaction(ctx, tx, fn)
+}
 
-	txDB := &DB{pool: db.pool, conn: pgxTx}
-
+func (db *DB) runTransaction(ctx context.Context, tx transaction, fn func(*DB) error) (err error) {
+	txDB := &DB{pool: db.pool, conn: tx}
+	returned := false
 	defer func() {
-		if p := recover(); p != nil {
-			_ = pgxTx.Rollback(ctx)
-			panic(p) // re-panic after rollback
+		if returned && err == nil {
+			err = ctx.Err()
 		}
-		if err != nil {
-			_ = pgxTx.Rollback(ctx)
+		if !returned || err != nil {
+			err = rollbackTransaction(ctx, tx, err)
 			return
 		}
-		err = pgxTx.Commit(ctx)
+		err = tx.Commit(ctx)
+		if err != nil {
+			if sp, nested := tx.(*savepoint); nested {
+				cleanupCtx, cancel := transactionCleanupContext(ctx)
+				defer cancel()
+				err = discardTxConnection(cleanupCtx, sp.tx, err)
+			}
+		}
 	}()
 
 	err = fn(txDB)
+	returned = true
 	return
+}
+
+func rollbackTransaction(ctx context.Context, tx transaction, cause error) error {
+	// A savepoint must remain recoverable if the operation is canceled while
+	// rolling back. For a root transaction pgx discards the connection on failure.
+	sp, nested := tx.(*savepoint)
+	if nested || ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = transactionCleanupContext(ctx)
+		defer cancel()
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		cause = errors.Join(cause, fmt.Errorf("pg: rollback tx: %w", err))
+		if nested {
+			return discardTxConnection(ctx, sp.tx, cause)
+		}
+	}
+	return cause
+}
+
+func transactionCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), transactionCleanupTimeout)
 }
 
 // QueryRows executes a SELECT and scans all rows using the provided scan function.
 func QueryRows[T any](ctx context.Context, db *DB, scan ScanFunc[T], query string, args ...any) ([]*T, error) {
-	rows, err := db.conn.Query(ctx, query, args...)
+	return queryValues(ctx, db, scan, query, args...)
+}
+
+// queryValues supports both model pointers and plain projection values without
+// a dynamic row map or an intermediate result conversion.
+func queryValues[T any](ctx context.Context, db *DB, scan func(Rows) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.queryBound(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var results []*T
+	var results []T
 	for rows.Next() {
 		item, err := scan(rows)
 		if err != nil {
@@ -119,9 +185,15 @@ func QueryRows[T any](ctx context.Context, db *DB, scan ScanFunc[T], query strin
 	return results, rows.Err()
 }
 
-// QueryRow executes a SELECT and scans the first row, or returns nil.
+// QueryRows executes a SELECT on this pool or transaction using a concrete scanner.
+func (db *DB) QueryRows[T any](ctx context.Context, scan ScanFunc[T], query string, args ...any) ([]*T, error) {
+	return QueryRows(ctx, db, scan, query, args...)
+}
+
+// QueryRow scans the first row, or returns nil, and checks command completion.
+// A successful scanner alone does not prove that the statement succeeded.
 func QueryRow[T any](ctx context.Context, db *DB, scan ScanFunc[T], query string, args ...any) (*T, error) {
-	rows, err := db.conn.Query(ctx, query, args...)
+	rows, err := db.queryBound(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -133,25 +205,40 @@ func QueryRow[T any](ctx context.Context, db *DB, scan ScanFunc[T], query string
 		}
 		return nil, nil
 	}
-	return scan(rows)
+	row, err := scan(rows)
+	rows.Close()
+	if err == nil {
+		err = rows.Err()
+	}
+	return row, err
+}
+
+// QueryRow scans the first row on this pool or transaction, or returns nil.
+func (db *DB) QueryRow[T any](ctx context.Context, scan ScanFunc[T], query string, args ...any) (*T, error) {
+	return QueryRow(ctx, db, scan, query, args...)
 }
 
 // QueryScalar executes a SELECT and scans a single scalar value.
 func QueryScalar[T any](ctx context.Context, db *DB, query string, args ...any) (T, error) {
 	var result T
-	err := db.conn.QueryRow(ctx, query, args...).Scan(&result)
+	err := db.queryRowBound(ctx, query, args...).Scan(&result)
 	return result, err
+}
+
+// QueryScalar scans a scalar value on this pool or transaction.
+func (db *DB) QueryScalar[T any](ctx context.Context, query string, args ...any) (T, error) {
+	return QueryScalar[T](ctx, db, query, args...)
 }
 
 // QueryRaw executes a row query through the active pool or transaction.
 // Generated batch resolvers use it when each row contains several aggregate values.
 func QueryRaw(ctx context.Context, db *DB, query string, args ...any) (Rows, error) {
-	return db.conn.Query(ctx, query, args...)
+	return db.queryBound(ctx, query, args...)
 }
 
 // Exec executes a statement and returns rows affected.
 func Exec(ctx context.Context, db *DB, query string, args ...any) (int64, error) {
-	tag, err := db.conn.Exec(ctx, query, args...)
+	tag, err := db.execBound(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -160,6 +247,12 @@ func Exec(ctx context.Context, db *DB, query string, args ...any) (int64, error)
 
 // InsertReturning inserts a row and scans the RETURNING * result.
 func InsertReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, vals []any) (*T, error) {
+	if len(vals) != len(cols) {
+		return nil, fmt.Errorf("pg: insert has %d values for %d columns", len(vals), len(cols))
+	}
+	if len(cols) == 0 {
+		return QueryRow(ctx, db, scan, "INSERT INTO "+table+" DEFAULT VALUES RETURNING *", vals...)
+	}
 	var b strings.Builder
 	var tmp [20]byte
 	b.WriteString("INSERT INTO ")
@@ -182,6 +275,16 @@ func InsertReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table
 func InsertManyReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any) ([]*T, error) {
 	if len(rows) == 0 {
 		return nil, nil
+	}
+	for i, row := range rows {
+		if len(row) != len(cols) {
+			return nil, fmt.Errorf("pg: insert row %d has %d values for %d columns", i, len(row), len(cols))
+		}
+	}
+	if len(cols) == 0 {
+		// An empty target list lets PostgreSQL apply every column default to
+		// each source row, preserving one atomic statement for the batch.
+		return QueryRows(ctx, db, scan, "INSERT INTO "+table+" SELECT FROM generate_series(1, $1::bigint) RETURNING *", int64(len(rows)))
 	}
 
 	var b strings.Builder

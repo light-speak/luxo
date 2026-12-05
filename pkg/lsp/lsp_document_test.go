@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -193,7 +194,10 @@ func TestURIToPath(t *testing.T) {
 	}{
 		{"file:///Users/test/file.luxo", "/Users/test/file.luxo"},
 		{"file:///path/with%20space/file.luxo", "/path/with space/file.luxo"},
+		{"file:///path/%23%3F%2523+/file.luxo", "/path/#?%23+/file.luxo"},
+		{"file:///path/bad%xy.luxo", "/path/bad%xy.luxo"},
 		{"/plain/path.luxo", "/plain/path.luxo"},
+		{"untitled:draft#name?", "untitled:draft#name?"},
 	}
 	for _, tt := range tests {
 		got := URIToPath(tt.uri)
@@ -204,14 +208,42 @@ func TestURIToPath(t *testing.T) {
 }
 
 func TestPathToURI(t *testing.T) {
-	got := PathToURI("/Users/test/file.luxo")
-	if got != "file:///Users/test/file.luxo" {
-		t.Errorf("expected file:// URI, got %q", got)
+	tests := []struct {
+		path string
+		uri  string
+	}{
+		{"/Users/test/file.luxo", "file:///Users/test/file.luxo"},
+		{"/project #name?/helper%23.luxo", "file:///project%20%23name%3F/helper%2523.luxo"},
+		{"/café+/file.luxo", "file:///caf%C3%A9+/file.luxo"},
+		{"relative#name?.luxo", "relative#name?.luxo"},
 	}
+	for _, tt := range tests {
+		if got := PathToURI(tt.path); got != tt.uri {
+			t.Errorf("PathToURI(%q) = %q, want %q", tt.path, got, tt.uri)
+		}
+		if got := URIToPath(tt.uri); got != tt.path {
+			t.Errorf("URIToPath(%q) = %q, want %q", tt.uri, got, tt.path)
+		}
+	}
+}
 
-	got = PathToURI("relative.luxo")
-	if got != "relative.luxo" {
-		t.Errorf("expected unchanged relative path, got %q", got)
+func TestWindowsDriveFileURIs(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows drive path syntax")
+	}
+	const path = `C:\work\project #%23\helper.luxo`
+	const uri = "file:///C:/work/project%20%23%2523/helper.luxo"
+	if got := PathToURI(path); got != uri {
+		t.Errorf("PathToURI(%q) = %q, want %q", path, got, uri)
+	}
+	for _, input := range []string{uri, "file:///C%3A/work/project%20%23%2523/helper.luxo"} {
+		if got := URIToPath(input); got != path {
+			t.Errorf("URIToPath(%q) = %q, want %q", input, got, path)
+		}
+	}
+	const relative = `C:project#name.luxo`
+	if got := PathToURI(relative); got != relative {
+		t.Errorf("drive-relative path changed to %q", got)
 	}
 }
 
@@ -693,5 +725,29 @@ func TestExtractIdentBeforePosNonIdentChar(t *testing.T) {
 	result := extractIdentBeforePos("= {", 2)
 	if result != "" {
 		t.Errorf("expected empty for non-ident char before brace, got %q", result)
+	}
+}
+
+func TestDocumentStorePreservesPartialForEachReturnDiagnostics(t *testing.T) {
+	const uri = "file:///partial-return.luxo"
+	const source = `fn probe() { [1].forEach { return } } }`
+	store := NewDocumentStore()
+	t.Cleanup(func() { store.Close(uri) })
+	doc := store.Open(uri, 1, source)
+	if doc == nil || doc.File == nil || doc.Result == nil || len(doc.File.Functions) != 1 {
+		t.Fatal("partial parser output must retain its function and complete semantic analysis")
+	}
+	found := false
+	for _, diagnostic := range doc.Diagnostics() {
+		if diagnostic.Source != "luxo/parser" || !strings.Contains(diagnostic.Message, "expected expression") {
+			continue
+		}
+		found = true
+		if diagnostic.Severity != 1 || diagnostic.Range.Start.Line != 0 || diagnostic.Range.Start.Character != 34 {
+			t.Fatalf("partial return lost its original parser diagnostic: %+v", diagnostic)
+		}
+	}
+	if !found {
+		t.Fatalf("semantic analysis discarded the partial return parser diagnostic: %v", doc.Diagnostics())
 	}
 }

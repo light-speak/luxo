@@ -2,9 +2,11 @@ package lockfile
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -29,10 +31,12 @@ func (c BreakingChange) String() string {
 // BreakingChanges compares the current AST with the persisted wire contract.
 // Additive response fields and optional API parameters remain compatible.
 func (lf *LockFile) BreakingChanges(files []*ast.File) []BreakingChange {
+	files = inferred.ExpandedFiles(files)
 	contracts := collectContracts(files)
 	var changes []BreakingChange
 	changes = append(changes, compareFields("model", lf.Models, contracts.models, false)...)
 	changes = append(changes, compareFields("type", lf.Types, contracts.types, false)...)
+	changes = append(changes, compareSealedContracts(lf.Types, contracts)...)
 	changes = append(changes, compareFields("event", lf.Events, contracts.events, true)...)
 	changes = append(changes, lf.compareAPIs(files, contracts.apis)...)
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
@@ -40,10 +44,12 @@ func (lf *LockFile) BreakingChanges(files []*ast.File) []BreakingChange {
 }
 
 type wireContracts struct {
-	models map[string]map[string]string
-	types  map[string]map[string]string
-	events map[string]map[string]string
-	apis   map[string]apiContract
+	models   map[string]map[string]string
+	types    map[string]map[string]string
+	events   map[string]map[string]string
+	apis     map[string]apiContract
+	kinds    map[string]string
+	defaults map[string]map[string]bool
 }
 
 type apiContract struct {
@@ -52,6 +58,7 @@ type apiContract struct {
 }
 
 func collectContracts(files []*ast.File) wireContracts {
+	models := inferred.ModelsForAPIs(files)
 	contracts := wireContracts{
 		models: make(map[string]map[string]string),
 		types:  make(map[string]map[string]string),
@@ -78,6 +85,7 @@ func collectContracts(files []*ast.File) wireContracts {
 		for _, declaration := range file.Types {
 			contracts.types[declaration.Name] = fieldTypes(declaration.Fields)
 		}
+		collectSealedContracts(&contracts, file.Sealeds)
 		for _, event := range file.Events {
 			params := make(map[string]string, len(event.Params))
 			for _, param := range event.Params {
@@ -86,6 +94,7 @@ func collectContracts(files []*ast.File) wireContracts {
 			contracts.events[event.Name] = params
 		}
 		for _, api := range file.APIs {
+			api = inferred.Contract(api, models)
 			contracts.apis[api.Name] = newAPIContract(api.EffectiveParams(), api.ReturnType)
 		}
 		for _, fn := range file.Functions {
@@ -165,6 +174,7 @@ func (lf *LockFile) compareAPIs(files []*ast.File, contracts map[string]apiContr
 		if !declared || !locked.Contract {
 			continue
 		}
+		defaultIDs := lf.DefaultAPIParams[name]
 		for param, previousType := range locked.ParamTypes {
 			current, exists := contract.params[param]
 			path := "api " + name + "." + param
@@ -175,10 +185,14 @@ func (lf *LockFile) compareAPIs(files []*ast.File, contracts map[string]apiContr
 			currentType := formatTypeRef(current.Type)
 			if previousType != currentType {
 				changes = append(changes, BreakingChange{Path: path, Before: previousType, After: currentType})
+			} else if len(defaultIDs) != 0 && current.Default == nil {
+				if _, defaulted := slices.BinarySearch(defaultIDs, locked.Params[param]); defaulted {
+					changes = append(changes, BreakingChange{Path: path + " default", Before: "optional", After: "required"})
+				}
 			}
 		}
 		for param, current := range contract.params {
-			if _, exists := locked.ParamTypes[param]; exists || current.Type.Nullable || current.Default != nil {
+			if _, exists := locked.ParamTypes[param]; exists || current.Default != nil {
 				continue
 			}
 			changes = append(changes, BreakingChange{Path: "api " + name + "." + param, After: formatTypeRef(current.Type)})
@@ -213,22 +227,47 @@ func (lf *LockFile) updateContractMetadata(files []*ast.File) {
 		}
 		locked.ParamTypes = make(map[string]string, len(contract.params))
 		locked.Contract = true
+		defaultCount := 0
 		for param, declaration := range contract.params {
 			locked.ParamTypes[param] = formatTypeRef(declaration.Type)
+			if declaration.Default != nil {
+				defaultCount++
+			}
+		}
+		if defaultCount != 0 {
+			lf.storeAPIDefaults(name, locked, contract.params, defaultCount)
 		}
 		locked.ReturnType = contract.returnType
 	}
 }
 
+func (lf *LockFile) storeAPIDefaults(name string, locked *APILock, params map[string]*ast.ParamDecl, count int) {
+	defaults := make([]int, 0, count)
+	for name, param := range params {
+		if param.Default != nil {
+			defaults = append(defaults, locked.Params[name])
+		}
+	}
+	slices.Sort(defaults)
+	if lf.DefaultAPIParams == nil {
+		lf.DefaultAPIParams = make(map[string][]int)
+	}
+	lf.DefaultAPIParams[name] = defaults
+}
+
 func updateFieldMetadata(locked map[string]*ModelLock, current map[string]map[string]string) {
 	for name, entity := range locked {
 		fields := current[name]
-		entity.FieldTypes = make(map[string]string, len(fields))
-		for field, typeName := range fields {
-			if _, active := entity.Fields[field]; active {
-				entity.FieldTypes[field] = typeName
+		if fields == nil {
+			fields = make(map[string]string)
+		}
+		for field := range fields {
+			if _, active := entity.Fields[field]; !active {
+				delete(fields, field)
 			}
 		}
+		// The collected contract is local to this update and owns its field maps.
+		entity.FieldTypes = fields
 	}
 }
 

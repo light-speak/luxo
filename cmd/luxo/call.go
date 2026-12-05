@@ -1,16 +1,20 @@
 package main
 
 import (
-	"encoding/base64"
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/httputil"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 	"github.com/light-speak/luxo/pkg/lux/selection"
 	"github.com/spf13/cobra"
@@ -31,29 +35,43 @@ Examples / 示例:
 }
 
 var (
-	callHost   string
-	callJSON   bool
-	callSelect string
+	callHost             string
+	callJSON             bool
+	callSelect           string
+	callTimeout          time.Duration
+	callResponseMaxBytes int64
 )
 
 func init() {
 	callCmd.Flags().StringVar(&callHost, "host", "http://localhost:8080", "server URL")
 	callCmd.Flags().BoolVar(&callJSON, "json", false, "use JSON mode instead of binary")
 	callCmd.Flags().StringVar(&callSelect, "select", "", "field selection (comma-separated)")
+	callCmd.Flags().DurationVar(&callTimeout, "timeout", httputil.DefaultTimeout, "total request timeout")
+	callCmd.Flags().Int64Var(&callResponseMaxBytes, "max-response-bytes", httputil.DefaultResponseBodyLimit, "maximum decoded response body size in bytes")
 	rootCmd.AddCommand(callCmd)
 }
 
 func runCall(cmd *cobra.Command, args []string) error {
+	if callTimeout <= 0 {
+		return fmt.Errorf("--timeout must be positive")
+	}
+	if callResponseMaxBytes <= 0 {
+		return fmt.Errorf("--max-response-bytes must be positive")
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), callTimeout)
+	defer cancel()
 	apiName := args[0]
 
 	if callJSON {
-		return callJSONMode(apiName, args[1:])
+		return callJSONMode(ctx, apiName, args[1:])
 	}
-	return callBinaryMode(apiName, args[1:])
+	return callBinaryMode(ctx, apiName, args[1:])
 }
 
-func callJSONMode(apiName string, params []string) error {
-	body := map[string]any{"$api": apiName}
+// The private body contains only strings or independently copied, validated RawMessages.
+// Keep encoder error propagation; arbitrary marshalers, cycles and non-finite floats cannot enter here.
+func callJSONMode(ctx context.Context, apiName string, params []string) error {
+	body := map[string]any{}
 	if callSelect != "" {
 		body["$select"] = callSelect
 	}
@@ -61,20 +79,20 @@ func callJSONMode(apiName string, params []string) error {
 		k, v := parseParam(p)
 		body[k] = inferType(v)
 	}
+	body["$api"] = apiName
 
-	data, _ := json.Marshal(body)
-	resp, err := http.Post(callHost+"/luvia", "application/json", strings.NewReader(string(data)))
+	data, err := json.Marshal(body)
 	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return fmt.Errorf("encode JSON request: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	fmt.Println(string(respBody))
-	return nil
+	resp, err := sendCLICall(ctx, data, false)
+	if err != nil {
+		return err
+	}
+	return printCLIHTTPJSON(resp.body, resp.status)
 }
 
-func callBinaryMode(apiName string, params []string) error {
+func callBinaryMode(ctx context.Context, apiName string, params []string) error {
 	runtimeSchema, err := loadCallSchema("luxo.schema.json")
 	if err != nil {
 		return err
@@ -115,60 +133,113 @@ func callBinaryMode(apiName string, params []string) error {
 		return fmt.Errorf("encode binary request: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", callHost+"/luvia", strings.NewReader(string(body)))
+	resp, err := sendCLICall(ctx, body, true)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Luxo-Mode", "binary")
+	if !resp.binary {
+		// JSON response (error or fallback).
+		return printCLIHTTPJSON(resp.body, resp.status)
+	}
+	fmt.Fprintf(os.Stderr, "[binary] %d bytes, status %d\n", len(resp.body), resp.status)
+	if resp.status >= http.StatusOK && resp.status < http.StatusMultipleChoices {
+		return decodeBinaryResponse(resp.body, apiSchema, runtimeSchema)
+	}
+	binaryErr, err := api.DecodeBinaryError(resp.body, resp.status)
+	if err != nil {
+		return err
+	}
+	return binaryErr
+}
 
+type cliCallResponse struct {
+	body   []byte
+	status int
+	binary bool
+}
+
+func sendCLICall(ctx context.Context, body []byte, binary bool) (cliCallResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, callHost+"/luvia", bytes.NewReader(body))
+	if err != nil {
+		return cliCallResponse{}, fmt.Errorf("request failed: %w", err)
+	}
+	if binary {
+		req.Header.Set("X-Luxo-Mode", "binary")
+	} else {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return cliCallResponse{}, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	data, err := httputil.ReadResponseBody(resp.Body, callResponseMaxBytes)
+	if err != nil {
+		return cliCallResponse{}, err
+	}
+	return cliCallResponse{body: data, status: resp.StatusCode, binary: binary && resp.Header.Get("X-Luxo-Mode") == "binary"}, nil
+}
 
-	if resp.Header.Get("X-Luxo-Mode") == "binary" {
-		fmt.Fprintf(os.Stderr, "[binary] %d bytes, status %d\n", len(respBody), resp.StatusCode)
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			binaryErr, decodeErr := api.DecodeBinaryError(respBody, resp.StatusCode)
-			if decodeErr != nil {
-				return decodeErr
-			}
-			return binaryErr
-		}
-		decodeBinaryResponse(respBody, apiSchema, runtimeSchema)
-	} else {
-		// JSON response (error or fallback)
-		fmt.Println(string(respBody))
+func printCLIHTTPJSON(body []byte, status int) error {
+	fmt.Println(string(body))
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return cliHTTPStatusError(status)
 	}
 	return nil
 }
 
+func cliHTTPStatusError(status int) error {
+	const prefix = "server returned HTTP status "
+	// Every int64 decimal fits, without boxing the status or delaying Error().
+	var message [len(prefix) + 20]byte
+	data := append(message[:0], prefix...)
+	data = strconv.AppendInt(data, int64(status), 10)
+	return errors.New(string(data))
+}
+
 // decodeBinaryResponse prints a hex + field dump of a binary response.
-func decodeBinaryResponse(data []byte, apiSchema *schema.API, runtimeSchema *schema.Schema) {
-	if len(data) == 0 {
+func decodeBinaryResponse(data []byte, apiSchema *schema.API, runtimeSchema *schema.Schema) error {
+	if len(data) == 0 && apiSchema.ReturnType == "" {
 		fmt.Println("(empty response)")
-		return
+		return nil
 	}
 
 	if apiSchema.ReturnType != "" {
-		if model := responseModel(apiSchema.ReturnType, runtimeSchema); model != nil {
+		if apiSchema.ReturnNullable {
+			value, null, err := codec.UnwrapNullableRoot(data)
+			if err != nil {
+				return err
+			}
+			if null {
+				fmt.Println("null")
+				return nil
+			}
+			data = value
+		}
+		if model := runtimeSchema.LookupModel(apiSchema.ReturnType); model != nil {
 			var output []byte
+			var err error
 			switch {
 			case apiSchema.Paginated:
-				output = schema.BinaryPaginatedListToJSON(nil, data, model, runtimeSchema)
+				output, err = schema.BinaryPaginatedListToJSON(nil, data, model, runtimeSchema)
 			case apiSchema.ReturnList:
-				output = schema.BinaryListToJSON(nil, data, model, runtimeSchema)
+				output, err = schema.BinaryListToJSON(nil, data, model, runtimeSchema)
 			default:
-				output = schema.BinaryToJSON(nil, data, model, runtimeSchema)
+				output, err = schema.BinaryToJSON(nil, data, model, runtimeSchema)
+			}
+			if err != nil {
+				return err
 			}
 			fmt.Println(string(output))
-			return
+			return nil
 		}
-		fmt.Println(string(schema.BinaryScalarToJSON(nil, data, apiSchema.ReturnType)))
-		return
+		output, err := decodeBinaryScalarResponse(data, apiSchema, runtimeSchema)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(output))
+		return nil
 	}
 
 	// Hex dump
@@ -180,6 +251,18 @@ func decodeBinaryResponse(data []byte, apiSchema *schema.API, runtimeSchema *sch
 		fmt.Printf("%02x ", b)
 	}
 	fmt.Println()
+	return nil
+}
+
+func decodeBinaryScalarResponse(data []byte, meta *schema.API, runtimeSchema *schema.Schema) ([]byte, error) {
+	wireType := meta.ReturnType
+	if runtimeSchema.Enums[wireType] != nil {
+		wireType = "String"
+	}
+	if meta.ReturnList {
+		return schema.BinaryScalarListToJSON(nil, data, wireType)
+	}
+	return schema.BinaryScalarToJSON(nil, data, wireType)
 }
 
 func loadCallSchema(path string) (*schema.Schema, error) {
@@ -191,27 +274,17 @@ func loadCallSchema(path string) (*schema.Schema, error) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
-	for _, model := range result.Models {
-		result.RegisterModel(model)
+	if err := result.Prepare(); err != nil {
+		return nil, fmt.Errorf("prepare %s: %w", path, err)
 	}
 	return &result, nil
-}
-
-func responseModel(typeName string, runtimeSchema *schema.Schema) *schema.Model {
-	if model := runtimeSchema.Models[typeName]; model != nil {
-		return model
-	}
-	if decl := runtimeSchema.Types[typeName]; decl != nil {
-		return decl.AsModel()
-	}
-	return nil
 }
 
 func callFieldMask(selectText string, apiSchema *schema.API, runtimeSchema *schema.Schema) ([]byte, error) {
 	if strings.TrimSpace(selectText) == "" {
 		return nil, nil
 	}
-	model := responseModel(apiSchema.ReturnType, runtimeSchema)
+	model := runtimeSchema.LookupModel(apiSchema.ReturnType)
 	if model == nil {
 		return nil, fmt.Errorf("API %s does not return a selectable model", apiSchema.Name)
 	}
@@ -220,92 +293,4 @@ func callFieldMask(selectText string, apiSchema *schema.API, runtimeSchema *sche
 		return nil, fmt.Errorf("parse --select: %w", err)
 	}
 	return schema.SelectToFieldMask(fields, model, runtimeSchema)
-}
-
-func parseBinaryCLIValue(raw string, param schema.Param) (any, error) {
-	if param.IsList {
-		var values []any
-		if err := json.Unmarshal([]byte(raw), &values); err != nil {
-			return nil, fmt.Errorf("expected JSON array: %w", err)
-		}
-		for i := range values {
-			value, err := parseBinaryJSONValue(values[i], param.Type)
-			if err != nil {
-				return nil, fmt.Errorf("element %d: %w", i, err)
-			}
-			values[i] = value
-		}
-		return values, nil
-	}
-	if param.Type == schema.FieldJSON {
-		var value any
-		if err := json.Unmarshal([]byte(raw), &value); err != nil {
-			return nil, fmt.Errorf("expected JSON value: %w", err)
-		}
-		return value, nil
-	}
-	return parseBinaryTextValue(raw, param.Type)
-}
-
-func parseBinaryJSONValue(value any, fieldType schema.FieldType) (any, error) {
-	if fieldType == schema.FieldJSON {
-		return value, nil
-	}
-	if fieldType == schema.FieldBytes {
-		text, ok := value.(string)
-		if !ok {
-			return nil, fmt.Errorf("expected base64 string")
-		}
-		return parseBinaryTextValue(text, fieldType)
-	}
-	if text, ok := value.(string); ok {
-		return parseBinaryTextValue(text, fieldType)
-	}
-	return value, nil
-}
-
-func parseBinaryTextValue(raw string, fieldType schema.FieldType) (any, error) {
-	switch fieldType {
-	case schema.FieldInt, schema.FieldDuration:
-		return strconv.ParseInt(raw, 10, 64)
-	case schema.FieldFloat:
-		return strconv.ParseFloat(raw, 64)
-	case schema.FieldBool:
-		return strconv.ParseBool(raw)
-	case schema.FieldBytes:
-		return base64.StdEncoding.DecodeString(raw)
-	case schema.FieldString, schema.FieldEnum, schema.FieldDateTime, schema.FieldUUID, schema.FieldDecimal:
-		return raw, nil
-	default:
-		return nil, fmt.Errorf("unsupported CLI type %s", fieldType.String())
-	}
-}
-
-func parseParam(s string) (string, string) {
-	idx := strings.IndexByte(s, '=')
-	if idx < 0 {
-		return s, ""
-	}
-	return s[:idx], s[idx+1:]
-}
-
-func inferType(v string) any {
-	// Try int
-	var i int64
-	if _, err := fmt.Sscanf(v, "%d", &i); err == nil && fmt.Sprintf("%d", i) == v {
-		return i
-	}
-	// Try float
-	var f float64
-	if _, err := fmt.Sscanf(v, "%g", &f); err == nil {
-		return f
-	}
-	// Try bool
-	if v == "true" {
-		return true
-	}
-	if v == "false" {
-		return false
-	}
-	return v
 }

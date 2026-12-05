@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/light-speak/luxo/internal/benchlayout"
 )
 
 type dependencyLister func(root, packagePath string) ([]string, error)
@@ -72,7 +73,7 @@ func runScope(args []string, output io.Writer, lister dependencyLister) error {
 
 func selectAffectedPackages(baseRoot, headRoot string, changed, benchmarks []string, lister dependencyLister) ([]string, error) {
 	benchmarks = uniqueSorted(benchmarks)
-	if moduleDependenciesChanged(changed) {
+	if moduleDependenciesChanged(baseRoot, headRoot, changed) {
 		return benchmarks, nil
 	}
 	changedSet := stringSet(changed)
@@ -106,9 +107,18 @@ func listProductionInputs(root, packagePath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	command := exec.Command("go", "list", "-deps", "-test", "-json", "./"+filepath.ToSlash(packagePath))
-	command.Dir = absoluteRoot
-	command.Env = append(os.Environ(), "GOWORK=off")
+	packages, err := benchlayout.Packages(absoluteRoot, packagePath)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"list", "-deps", "-test", "-json"}
+	for _, path := range packages {
+		args = append(args, "./"+path)
+	}
+	command, err := workspaceGoCommand(absoluteRoot, args...)
+	if err != nil {
+		return nil, err
+	}
 	result, err := command.Output()
 	if err != nil {
 		return nil, err
@@ -185,16 +195,6 @@ func isTestVariant(packageInfo listedPackage) bool {
 
 func outsideRoot(path string) bool {
 	return path == ".." || strings.HasPrefix(path, ".."+string(filepath.Separator)) || filepath.IsAbs(path)
-}
-
-func moduleDependenciesChanged(changed []string) bool {
-	for _, file := range changed {
-		switch filepath.ToSlash(filepath.Clean(file)) {
-		case "go.mod", "go.sum", "go.work", "go.work.sum":
-			return true
-		}
-	}
-	return false
 }
 
 func stringSet(values []string) map[string]struct{} {

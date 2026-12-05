@@ -5,6 +5,7 @@ package env
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -37,7 +38,9 @@ func Load(path string) error {
 
 		// Do not override existing environment variables
 		if _, exists := os.LookupEnv(key); !exists {
-			os.Setenv(key, value)
+			if err := os.Setenv(key, value); err != nil {
+				return fmt.Errorf("env: %s:%d: set variable: %w", path, lineNum, err)
+			}
 		}
 	}
 	return scanner.Err()
@@ -78,12 +81,12 @@ func parseLine(line string) (string, string, error) {
 	// Split on first '='
 	idx := strings.IndexByte(line, '=')
 	if idx < 0 {
-		return "", "", fmt.Errorf("missing '=' in %q", line)
+		return "", "", errors.New("missing '='")
 	}
 
 	key := strings.TrimSpace(line[:idx])
 	if key == "" {
-		return "", "", fmt.Errorf("empty key in %q", line)
+		return "", "", errors.New("empty key")
 	}
 
 	value := strings.TrimSpace(line[idx+1:])

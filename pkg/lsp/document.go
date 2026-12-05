@@ -158,9 +158,8 @@ func (s *DocumentStore) analyzeAll() {
 		}
 	}
 
-	// Phase 2: semantic analysis across all files together with module isolation
-	a := semantic.New()
-	semResult := a.AnalyzeWithModules(files)
+	// Phase 2: analyze each project independently with its own policy catalog.
+	semResults := analyzeProjects(files)
 
 	// Write all results under lock to avoid races with server goroutine
 	s.mu.Lock()
@@ -169,7 +168,7 @@ func (s *DocumentStore) analyzeAll() {
 		doc.lexErrors = results[i].lexErrs
 		doc.File = results[i].file
 		doc.parseErrors = results[i].parseErrs
-		doc.Result = semResult
+		doc.Result = semResults[results[i].file]
 	}
 	s.mu.Unlock()
 
@@ -188,25 +187,17 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []*Document {
 	for _, doc := range openDocs {
 		p := URIToPath(doc.URI)
 		openPaths[p] = true
-		dir := filepath.Dir(p)
 		// Walk up to find origin/ parent
-		for dir != "/" && dir != "." {
-			base := filepath.Base(dir)
-			if base == "origin" {
+		for dir := filepath.Dir(p); dir != "."; {
+			if filepath.Base(dir) == "origin" {
 				originDirs[dir] = true
 				break
 			}
-			// Also check if current dir IS inside origin/
 			parent := filepath.Dir(dir)
-			if filepath.Base(parent) == "origin" {
-				originDirs[parent] = true
+			if parent == dir {
 				break
 			}
 			dir = parent
-		}
-		// If file is directly in origin/
-		if filepath.Base(filepath.Dir(p)) == "origin" {
-			originDirs[filepath.Dir(p)] = true
 		}
 	}
 
@@ -802,20 +793,23 @@ func tokenPosToRange(p token.Position, length int) Range {
 
 // URIToPath converts a file:// URI to a filesystem path.
 func URIToPath(uri string) string {
-	if strings.HasPrefix(uri, "file://") {
-		parsed, err := url.Parse(uri)
-		if err == nil {
-			return parsed.Path
-		}
-		return strings.TrimPrefix(uri, "file://")
+	stripped, ok := strings.CutPrefix(uri, "file://")
+	if !ok {
+		return uri
 	}
-	return uri
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		return stripped
+	}
+	return localFilePath(parsed.Path)
 }
 
 // PathToURI converts a filesystem path to a file:// URI.
 func PathToURI(path string) string {
+	path = fileURIPath(path)
 	if strings.HasPrefix(path, "/") {
-		return "file://" + path
+		file := url.URL{Path: path}
+		return "file://" + file.EscapedPath()
 	}
 	return path
 }

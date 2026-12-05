@@ -1,6 +1,25 @@
 package semantic
 
-import "github.com/light-speak/luxo/pkg/token"
+import (
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
+)
+
+// TypeRef returns an independent declaration-shaped copy of this resolved type.
+func (t *ResolvedType) TypeRef() *ast.TypeRef {
+	if t == nil {
+		return nil
+	}
+	ref := &ast.TypeRef{Name: t.Name, Nullable: t.Nullable, IsList: t.IsList}
+	ref.LegacyModelChannel = t.legacyModelChannel
+	for _, argument := range t.TypeArgs {
+		ref.TypeArgs = append(ref.TypeArgs, argument.TypeRef())
+	}
+	for _, item := range t.Tuple {
+		ref.Tuple = append(ref.Tuple, item.TypeRef())
+	}
+	return ref
+}
 
 // TypeKind represents the category of a resolved type.
 type TypeKind int
@@ -59,6 +78,8 @@ type ResolvedType struct {
 	Nullable bool
 	IsList   bool
 
+	legacyModelChannel bool
+
 	// Fields for model/interface/type/sealed
 	Fields map[string]*FieldInfo
 
@@ -101,86 +122,128 @@ type FieldInfo struct {
 type SealedVariantInfo struct {
 	Name   string
 	Fields []*FieldInfo
+	source *ast.SealedVariant // Resolve payloads after all type names are registered.
+}
+
+const (
+	builtinIntName      = "Int"
+	builtinFloatName    = "Float"
+	builtinStringName   = "String"
+	builtinBooleanName  = "Boolean"
+	builtinDateTimeName = "DateTime"
+	builtinDurationName = "Duration"
+	builtinUUIDName     = "UUID"
+	builtinDecimalName  = "Decimal"
+	builtinBytesName    = "Bytes"
+	builtinJSONName     = "JSON"
+	builtinResultName   = "Result"
+	builtinChannelName  = "Channel"
+	builtinPageName     = "Page"
+	builtinCursorName   = "Cursor"
+	builtinIdentityName = "Identity"
+)
+
+// IsBuiltinTypeName reports whether name is reserved by the built-in type catalog.
+func IsBuiltinTypeName(name string) bool {
+	return isBuiltinTypeName(name)
+}
+
+// IsBuiltinTypeNameBytes checks the same catalog using an existing byte buffer.
+func IsBuiltinTypeNameBytes(name []byte) bool {
+	return isBuiltinTypeName(name)
+}
+
+func isBuiltinTypeName[Name ~string | ~[]byte](name Name) bool {
+	switch string(name) {
+	case builtinIntName, builtinFloatName, builtinStringName, builtinBooleanName,
+		builtinDateTimeName, builtinDurationName, builtinUUIDName, builtinDecimalName,
+		builtinBytesName, builtinJSONName, builtinResultName, builtinChannelName,
+		builtinPageName, builtinCursorName, builtinIdentityName:
+		return true
+	default:
+		return false
+	}
 }
 
 // BuiltinTypes returns the built-in primitive types with their properties.
 func BuiltinTypes() map[string]*ResolvedType {
-	intType := &ResolvedType{Kind: TypeInt, Name: "Int", Fields: map[string]*FieldInfo{}}
-	floatType := &ResolvedType{Kind: TypeFloat, Name: "Float", Fields: map[string]*FieldInfo{}}
-	boolType := &ResolvedType{Kind: TypeBool, Name: "Boolean", Fields: map[string]*FieldInfo{}}
+	intType := &ResolvedType{Kind: TypeInt, Name: builtinIntName, Fields: map[string]*FieldInfo{}}
+	floatType := &ResolvedType{Kind: TypeFloat, Name: builtinFloatName, Fields: map[string]*FieldInfo{}}
+	boolType := &ResolvedType{Kind: TypeBool, Name: builtinBooleanName, Fields: map[string]*FieldInfo{}}
 
-	stringType := &ResolvedType{Kind: TypeString, Name: "String", Fields: map[string]*FieldInfo{
-		// properties
-		"length":  {Name: "length", Type: intType},
-		"isEmpty": {Name: "isEmpty", Type: boolType},
-		"size":    {Name: "size", Type: intType},
-		// transform — return String (self-ref resolved below)
-		"lowercase": {Name: "lowercase", Type: nil},
-		"uppercase": {Name: "uppercase", Type: nil},
-		"trim":      {Name: "trim", Type: nil},
-		"trimStart": {Name: "trimStart", Type: nil},
-		"trimEnd":   {Name: "trimEnd", Type: nil},
-		"reversed":  {Name: "reversed", Type: nil},
-		// methods that take args — return type varies but LSP won't error
-		"contains":   {Name: "contains", Type: boolType},
-		"startsWith": {Name: "startsWith", Type: boolType},
-		"endsWith":   {Name: "endsWith", Type: boolType},
-		"matches":    {Name: "matches", Type: boolType},
-		"replace":    {Name: "replace", Type: nil},
-		"replaceAll": {Name: "replaceAll", Type: nil},
-		"split":      {Name: "split", Type: nil},
-		"substring":  {Name: "substring", Type: nil},
-		"repeat":     {Name: "repeat", Type: nil},
-		"padStart":   {Name: "padStart", Type: nil},
-		"padEnd":     {Name: "padEnd", Type: nil},
-		"toInt":      {Name: "toInt", Type: intType},
-		"toFloat":    {Name: "toFloat", Type: floatType},
-	}}
-	// self-reference for string methods that return String
-	stringReturnMethods := []string{
-		"lowercase", "uppercase", "trim", "trimStart", "trimEnd", "reversed",
-		"replace", "replaceAll", "substring", "repeat", "padStart", "padEnd",
-	}
-	for _, m := range stringReturnMethods {
-		stringType.Fields[m].Type = stringType
-	}
-	// split returns list (approximate — not typed as [String] but won't error)
-	stringType.Fields["split"].Type = &ResolvedType{Kind: TypeString, Name: "String", IsList: true}
+	stringType := newStringType(intType, floatType, boolType)
 
-	identityType := &ResolvedType{Kind: TypeModel, Name: "Identity", Fields: map[string]*FieldInfo{
-		"id":   {Name: "id", Type: intType},
-		"load": {Name: "load", Type: nil, IsMethod: true, Doc: ".load(fields...): Identity — Lazy load user fields / 懒加载用户字段"}, // my.load(fields...) — lazy load
-		"role": {Name: "role", Type: nil},                                                                                      // role from JWT stores, type resolved at codegen
-	}}
-	// self-reference: load() returns Identity
-	identityType.Fields["load"].Type = identityType
+	identityType := newIdentityType()
 
 	return map[string]*ResolvedType{
-		"Int":      intType,
-		"Float":    floatType,
-		"String":   stringType,
-		"Boolean":  boolType,
-		"DateTime": {Kind: TypeDateTime, Name: "DateTime", Fields: map[string]*FieldInfo{}},
-		"Duration": {Kind: TypeDuration, Name: "Duration", Fields: map[string]*FieldInfo{}},
-		"UUID":     {Kind: TypeUUID, Name: "UUID", Fields: map[string]*FieldInfo{}},
-		"Decimal":  {Kind: TypeDecimal, Name: "Decimal", Fields: map[string]*FieldInfo{}},
-		"Bytes":    {Kind: TypeBytes, Name: "Bytes", Fields: map[string]*FieldInfo{}},
-		"JSON":     {Kind: TypeJSON, Name: "JSON", Fields: map[string]*FieldInfo{}},
-		"Result":   {Kind: TypeGeneric, Name: "Result", Fields: map[string]*FieldInfo{}},
-		"Channel":  {Kind: TypeGeneric, Name: "Channel", Fields: map[string]*FieldInfo{}},
-		"Page": {Kind: TypeGeneric, Name: "Page", Fields: map[string]*FieldInfo{
+		builtinIntName:      intType,
+		builtinFloatName:    floatType,
+		builtinStringName:   stringType,
+		builtinBooleanName:  boolType,
+		builtinDateTimeName: {Kind: TypeDateTime, Name: builtinDateTimeName, Fields: map[string]*FieldInfo{}},
+		builtinDurationName: {Kind: TypeDuration, Name: builtinDurationName, Fields: map[string]*FieldInfo{}},
+		builtinUUIDName:     {Kind: TypeUUID, Name: builtinUUIDName, Fields: map[string]*FieldInfo{}},
+		builtinDecimalName:  {Kind: TypeDecimal, Name: builtinDecimalName, Fields: map[string]*FieldInfo{}},
+		builtinBytesName:    {Kind: TypeBytes, Name: builtinBytesName, Fields: map[string]*FieldInfo{}},
+		builtinJSONName:     {Kind: TypeJSON, Name: builtinJSONName, Fields: map[string]*FieldInfo{}},
+		builtinResultName:   {Kind: TypeGeneric, Name: builtinResultName, Fields: map[string]*FieldInfo{}},
+		builtinChannelName:  {Kind: TypeGeneric, Name: builtinChannelName, Fields: map[string]*FieldInfo{}},
+		builtinPageName: {Kind: TypeGeneric, Name: builtinPageName, Fields: map[string]*FieldInfo{
 			"items":    {Name: "items", Type: nil},
 			"total":    {Name: "total", Type: intType},
 			"page":     {Name: "page", Type: intType},
 			"pageSize": {Name: "pageSize", Type: intType},
 		}},
-		"Cursor": {Kind: TypeGeneric, Name: "Cursor", Fields: map[string]*FieldInfo{
+		builtinCursorName: {Kind: TypeGeneric, Name: builtinCursorName, Fields: map[string]*FieldInfo{
 			"items":      {Name: "items", Type: nil},
 			"nextCursor": {Name: "nextCursor", Type: stringType, Nullable: true},
 			"hasMore":    {Name: "hasMore", Type: boolType},
 		}},
-		"Identity": identityType,
+		builtinIdentityName: identityType,
 	}
+}
+
+func newStringType(intType, floatType, boolType *ResolvedType) *ResolvedType {
+	stringType := &ResolvedType{Kind: TypeString, Name: builtinStringName}
+	// Method records belong to this compilation and remain independently mutable.
+	fields := [...]FieldInfo{
+		// properties
+		{Name: "length", Type: intType},
+		{Name: "isEmpty", Type: boolType},
+		{Name: "size", Type: intType},
+		// transform — return String
+		{Name: "lowercase", Type: stringType, IsMethod: true},
+		{Name: "uppercase", Type: stringType, IsMethod: true},
+		{Name: "trim", Type: stringType, IsMethod: true},
+		{Name: "trimStart", Type: stringType, IsMethod: true},
+		{Name: "trimEnd", Type: stringType, IsMethod: true},
+		{Name: "reversed", Type: stringType, IsMethod: true},
+		// Method counts and parameter types are checked by the String call validator.
+		{Name: "contains", Type: boolType, IsMethod: true},
+		{Name: "startsWith", Type: boolType, IsMethod: true},
+		{Name: "endsWith", Type: boolType, IsMethod: true},
+		{Name: "matches", Type: boolType, IsMethod: true},
+		{Name: "replace", Type: stringType, IsMethod: true},
+		{Name: "replaceAll", Type: stringType, IsMethod: true},
+		{Name: "split", Type: &ResolvedType{Kind: TypeString, Name: "String", IsList: true}, IsMethod: true},
+		{Name: "substring", Type: stringType, IsMethod: true},
+		{Name: "repeat", Type: stringType, IsMethod: true},
+		{Name: "padStart", Type: stringType, IsMethod: true},
+		{Name: "padEnd", Type: stringType, IsMethod: true},
+		{Name: "toInt", Type: &ResolvedType{Kind: TypeGeneric, Name: "Result", TypeArgs: []*ResolvedType{intType}}, IsMethod: true},
+		{Name: "toFloat", Type: &ResolvedType{Kind: TypeGeneric, Name: "Result", TypeArgs: []*ResolvedType{floatType}}, IsMethod: true},
+	}
+	stringType.Fields = make(map[string]*FieldInfo, len(fields))
+	for index := range fields {
+		field := &fields[index]
+		stringType.Fields[field.Name] = field
+	}
+	return stringType
+}
+
+// IsNonNullBoolean excludes nullable values and Boolean collections.
+func (t *ResolvedType) IsNonNullBoolean() bool {
+	return t != nil && t.Kind == TypeBool && !t.IsList && !t.Nullable
 }
 
 // IsNumeric returns true if the type is numeric.
@@ -239,9 +302,23 @@ func (t *ResolvedType) LookupField(name string) *FieldInfo {
 	if f, ok := t.Fields[name]; ok {
 		return f
 	}
+	if len(t.Parents) == 0 {
+		return nil
+	}
+	return t.lookupInheritedField(name, make(map[*ResolvedType]bool))
+}
+
+func (t *ResolvedType) lookupInheritedField(name string, visited map[*ResolvedType]bool) *FieldInfo {
+	if t == nil || visited[t] {
+		return nil
+	}
+	visited[t] = true
+	if field := t.Fields[name]; field != nil {
+		return field
+	}
 	for _, parent := range t.Parents {
-		if f := parent.LookupField(name); f != nil {
-			return f
+		if field := parent.lookupInheritedField(name, visited); field != nil {
+			return field
 		}
 	}
 	return nil
@@ -264,4 +341,16 @@ func (t *ResolvedType) inheritsFrom(name string) bool {
 		pending = append(pending, parent.Parents...)
 	}
 	return false
+}
+
+func newIdentityType() *ResolvedType {
+	identityType := &ResolvedType{Kind: TypeModel, Name: builtinIdentityName, Fields: map[string]*FieldInfo{
+		"id":   {Name: "id", Type: nil},                                                                                        // Resolved from stores, otherwise defaults to Int before body analysis.
+		"load": {Name: "load", Type: nil, IsMethod: true, Doc: ".load(fields...): Identity — Lazy load user fields / 懒加载用户字段"}, // my.load(fields...) — lazy load
+		"role": {Name: "role", Type: nil},                                                                                      // role from JWT stores, type resolved at codegen
+	}}
+	// self-reference: load() returns Identity
+	identityType.Fields["load"].Type = identityType
+
+	return identityType
 }
