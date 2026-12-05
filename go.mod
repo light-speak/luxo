@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/ebitengine/purego v0.10.1
 	github.com/google/uuid v1.6.0
-	github.com/shopspring/decimal v1.5.0
+	github.com/shopspring/decimal v1.6.0
 	github.com/testcontainers/testcontainers-go v0.44.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
