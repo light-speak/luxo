@@ -1,0 +1,20 @@
+scalar Int64
+
+type Query {
+ getPost(id: Int64!): Post
+ listPosts(page: Int = 1, pageSize: Int = 20, filters: [FilterInput!], sorters: [SorterInput!]): PostPage!
+}
+input FilterInput { field: String!, op: String!, value: String! }
+input SorterInput { field: String!, order: String! }
+type PostPage { items: [Post!]!, total: Int64!, page: Int!, pageSize: Int! }
+type Post {
+ id: Int64!
+ title: String!
+ slug: String!
+ content: String!
+ summary: String
+ published: Boolean!
+ views: Int64!
+ user: User!
+}
+type User { id: Int64!, name: String! }

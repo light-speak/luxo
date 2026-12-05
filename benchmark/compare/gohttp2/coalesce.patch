@@ -1,0 +1,253 @@
+--- a/src/net/http/internal/http2/transport.go
++++ b/src/net/http/internal/http2/transport.go
+@@ -648,11 +648,11 @@
+ 
+ 	// TODO: adjust this writer size to account for frame size +
+ 	// MTU + crypto/tls record padding.
+-	cc.bw = bufio.NewWriter(stickyErrWriter{
++	cc.bw = bufio.NewWriterSize(stickyErrWriter{
+ 		conn:    c,
+ 		timeout: conf.WriteByteTimeout,
+ 		err:     &cc.werr,
+-	})
++	}, 8<<10)
+ 	cc.br = bufio.NewReader(c)
+ 	cc.fr = NewFramer(cc.bw, cc.br)
+ 	cc.fr.SetMaxReadFrameSize(uint32(conf.MaxReadFrameSize))
+@@ -1302,7 +1302,7 @@
+ 		return err
+ 	}
+ 
+-	hasBody := cs.reqBodyContentLength != 0
++	hasBody := cs.reqBodyContentLength != 0 && !cs.sentEndStream
+ 	if !hasBody {
+ 		cs.sentEndStream = true
+ 	} else {
+@@ -1405,6 +1405,10 @@
+ 	// Write the request.
+ 	endStream := !res.HasBody && !res.HasTrailers
+ 	cs.sentHeaders = true
++	if handled, fastErr := cs.tryBufferedBody(req, hdrs); handled {
++		traceWroteHeaders(cs.trace)
++		return fastErr
++	}
+ 	err = cc.writeHeaders(cs.ID, endStream, int(cc.maxFrameSize), hdrs)
+ 	traceWroteHeaders(cs.trace)
+ 	return err
+@@ -1564,6 +1568,13 @@
+ 
+ // requires cc.wmu be held
+ func (cc *ClientConn) writeHeaders(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte) error {
++	if err := cc.writeHeadersBuffered(streamID, endStream, maxFrameSize, hdrs); err != nil {
++		return err
++	}
++	return cc.bw.Flush()
++}
++
++func (cc *ClientConn) writeHeadersBuffered(streamID uint32, endStream bool, maxFrameSize int, hdrs []byte) error {
+ 	first := true // first frame written (HEADERS is first, then CONTINUATION)
+ 	for len(hdrs) > 0 && cc.werr == nil {
+ 		chunk := hdrs
+@@ -1584,7 +1595,6 @@
+ 			cc.fr.WriteContinuation(streamID, endHeaders, chunk)
+ 		}
+ 	}
+-	cc.bw.Flush()
+ 	return cc.werr
+ }
+ 
+--- /dev/null
++++ b/src/net/http/internal/http2/luxo_buffered_request.go
+@@ -0,0 +1,62 @@
++package http2
++
++import "errors"
++
++var errBufferedBodyCredit = errors.New("http2: insufficient immediate body credit")
++
++// tryBufferedBody runs with wmu held. Stage both frames immediately, then
++// release the body lock before doing physical I/O.
++func (cs *clientStream) tryBufferedBody(req *ClientRequest, headers []byte) (bool, error) {
++	cc := cs.cc
++	size := cs.reqBodyContentLength
++	frameLimit := int(cc.maxFrameSize)
++	const frameHeaders = 18
++	if req.Method != "POST" || size <= 0 || size > int64(frameLimit) || len(headers) > frameLimit ||
++		cc.bw.Buffered() != 0 || int64(cc.bw.Available()-len(headers)-frameHeaders) < size ||
++		req.Trailer != nil || req.Header.Get("Expect") != "" {
++		return false, nil
++	}
++	body, ok := cs.reqBody.(interface {
++		WithHTTP2Body(func([]byte) (bool, error)) (bool, error)
++	})
++	if !ok {
++		return false, nil
++	}
++	used, err := body.WithHTTP2Body(func(data []byte) (bool, error) {
++		if int64(len(data)) != size {
++			return true, errReqBodyTooLong
++		}
++		if err := cs.reserveBufferedBody(len(data)); err != nil {
++			return err != errBufferedBodyCredit, err
++		}
++		if err := cc.writeHeadersBuffered(cs.ID, false, frameLimit, headers); err != nil {
++			return true, err
++		}
++		return true, cc.fr.WriteData(cs.ID, true, data)
++	})
++	if err == errBufferedBodyCredit {
++		return false, nil
++	}
++	if !used || err != nil {
++		return used, err
++	}
++	cs.sentEndStream = true
++	return true, cc.bw.Flush()
++}
++
++func (cs *clientStream) reserveBufferedBody(size int) error {
++	cc := cs.cc
++	cc.mu.Lock()
++	defer cc.mu.Unlock()
++	if cs.abortErr != nil {
++		return cs.abortErr
++	}
++	if cs.reqBodyClosed != nil {
++		return errStopReqBodyWrite
++	}
++	if cs.flow.available() < int32(size) {
++		return errBufferedBodyCredit
++	}
++	cs.flow.take(int32(size))
++	return nil
++}
+--- /dev/null
++++ b/src/net/http/internal/http2/luxo_buffered_request_test.go
+@@ -0,0 +1,109 @@
++package http2
++
++import (
++	"bufio"
++	"bytes"
++	"errors"
++	"io"
++	"testing"
++)
++
++type luxoWriteCapture struct {
++	bytes.Buffer
++	calls int
++}
++
++func (w *luxoWriteCapture) Write(p []byte) (int, error) {
++	w.calls++
++	return w.Buffer.Write(p)
++}
++
++type luxoBufferedFixture struct {
++	data []byte
++	used bool
++}
++
++func (b *luxoBufferedFixture) Read([]byte) (int, error) { return 0, io.EOF }
++func (b *luxoBufferedFixture) Close() error             { return nil }
++func (b *luxoBufferedFixture) WithHTTP2Body(consume func([]byte) (bool, error)) (bool, error) {
++	used, err := consume(b.data)
++	b.used = used
++	return used, err
++}
++
++func TestLuxoBufferedBodyWritesOnce(t *testing.T) {
++	headers, data := []byte{1, 2, 3}, bytes.Repeat([]byte{71}, 4100)
++	wire, cs, body := luxoBufferedTestStream(data)
++	if used, err := cs.tryBufferedBody(&ClientRequest{Method: "POST"}, headers); !used || err != nil {
++		t.Fatalf("used=%t, err=%v", used, err)
++	}
++	if !body.used || !cs.sentEndStream || wire.calls != 1 ||
++		cs.flow.available() != 65535-int32(len(data)) || cs.flow.conn.available() != 65535-int32(len(data)) {
++		t.Fatalf("writes=%d body=%t end=%t credit=%d", wire.calls, body.used, cs.sentEndStream, cs.flow.available())
++	}
++	fr := NewFramer(nil, wire)
++	first, err := fr.ReadFrame()
++	head, ok := first.(*HeadersFrame)
++	if err != nil || !ok || head.StreamEnded() || !head.HeadersEnded() || !bytes.Equal(head.HeaderBlockFragment(), headers) {
++		t.Fatalf("HEADERS: %v, %v", first, err)
++	}
++	second, err := fr.ReadFrame()
++	frame, ok := second.(*DataFrame)
++	if err != nil || !ok || !frame.StreamEnded() || !bytes.Equal(frame.Data(), data) {
++		t.Fatalf("DATA: %v, %v", second, err)
++	}
++}
++
++func TestLuxoBufferedBodyFallbacks(t *testing.T) {
++	for _, tc := range []struct {
++		name  string
++		setup func(*clientStream, *ClientRequest)
++	}{
++		{"expect", func(_ *clientStream, r *ClientRequest) { r.Header = Header{"Expect": {"100-continue"}} }},
++		{"trailers", func(_ *clientStream, r *ClientRequest) { r.Trailer = Header{"X-Result": {"1"}} }},
++		{"stream credit", func(c *clientStream, _ *ClientRequest) { c.flow.n = 1 }},
++		{"connection credit", func(c *clientStream, _ *ClientRequest) { c.flow.conn.n = 1 }},
++		{"frame limit", func(c *clientStream, _ *ClientRequest) { c.cc.maxFrameSize = 16 }},
++		{"method", func(_ *clientStream, r *ClientRequest) { r.Method = "PUT" }},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			wire, cs, body := luxoBufferedTestStream(make([]byte, 4100))
++			req := &ClientRequest{Method: "POST"}
++			tc.setup(cs, req)
++			want := cs.flow.available()
++			if used, err := cs.tryBufferedBody(req, []byte{1}); used || err != nil || body.used ||
++				wire.calls != 0 || cs.flow.available() != want {
++				t.Fatalf("fallback: used=%t err=%v writes=%d", used, err, wire.calls)
++			}
++		})
++	}
++}
++
++func TestLuxoBufferedBodyChecksLengthAndAbort(t *testing.T) {
++	for _, failure := range []error{errReqBodyTooLong, errors.New("cancelled request"), errStopReqBodyWrite} {
++		wire, cs, _ := luxoBufferedTestStream(make([]byte, 4100))
++		switch failure {
++		case errReqBodyTooLong:
++			cs.reqBodyContentLength++
++		case errStopReqBodyWrite:
++			cs.reqBodyClosed = make(chan struct{})
++		default:
++			cs.abortErr = failure
++		}
++		if used, err := cs.tryBufferedBody(&ClientRequest{Method: "POST"}, []byte{1}); !used || err != failure ||
++			wire.calls != 0 || cs.flow.available() != 65535 {
++			t.Fatalf("expected %v: used=%t err=%v writes=%d", failure, used, err, wire.calls)
++		}
++	}
++}
++
++func luxoBufferedTestStream(data []byte) (*luxoWriteCapture, *clientStream, *luxoBufferedFixture) {
++	wire := new(luxoWriteCapture)
++	writer := bufio.NewWriterSize(wire, 8<<10)
++	cc := &ClientConn{bw: writer, fr: NewFramer(writer, nil), maxFrameSize: 16384}
++	body := &luxoBufferedFixture{data: data}
++	cs := &clientStream{cc: cc, ID: 1, reqBodyContentLength: int64(len(data)), reqBody: body}
++	cs.flow.n = 65535
++	cs.flow.conn = &outflow{n: 65535}
++	return wire, cs, body
++}
+--- /dev/null
++++ b/src/net/http/luxo_body_forward.go
+@@ -0,0 +1,15 @@
++package http
++
++func (r *readTrackingBody) WithHTTP2Body(consume func([]byte) (bool, error)) (bool, error) {
++	body, ok := r.ReadCloser.(interface {
++		WithHTTP2Body(func([]byte) (bool, error)) (bool, error)
++	})
++	if !ok {
++		return false, nil
++	}
++	return body.WithHTTP2Body(func(data []byte) (bool, error) {
++		used, err := consume(data)
++		r.didRead = r.didRead || used
++		return used, err
++	})
++}

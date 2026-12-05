@@ -1,0 +1,3 @@
+# Preserve whitespace in unified diff context and the archived query fixture.
+gohttp2/*.patch -whitespace
+fixture/posts.luxo whitespace=-blank-at-eof

@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package benchmark;
+
+import "google/protobuf/wrappers.proto";
+
+// The same unary contract as the benchmark's registered Go service.
+service Echo {
+  rpc Call(google.protobuf.BytesValue) returns (google.protobuf.BytesValue);
+}

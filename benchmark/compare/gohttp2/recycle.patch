@@ -1,0 +1,69 @@
+--- a/src/net/http/internal/http2/databuffer.go
++++ b/src/net/http/internal/http2/databuffer.go
+@@ -109,6 +109,15 @@
+ 	return b.chunks[0][b.r:]
+ }
+ 
++// recycleDrainedChunks returns the partial tail after the pipe has reached EOF.
++func (b *dataBuffer) recycleDrainedChunks() {
++	for _, chunk := range b.chunks {
++		putDataBufferChunk(chunk)
++	}
++	b.chunks = nil
++	b.r, b.w = 0, 0
++}
++
+ // Len returns the number of bytes of the unread portion of the buffer.
+ func (b *dataBuffer) Len() int {
+ 	return b.size
+--- a/src/net/http/internal/http2/pipe.go
++++ b/src/net/http/internal/http2/pipe.go
+@@ -69,6 +69,11 @@
+ 			if p.readFn != nil {
+ 				p.readFn()     // e.g. copy trailers
+ 				p.readFn = nil // not sticky like p.err
++			}
++			if p.err == io.EOF {
++				if b, ok := p.b.(*dataBuffer); ok {
++					b.recycleDrainedChunks()
++				}
+ 			}
+ 			p.b = nil
+ 			return 0, p.err
+--- a/src/net/http/internal/http2/pipe_test.go
++++ b/src/net/http/internal/http2/pipe_test.go
+@@ -139,3 +139,34 @@
+ 		t.Errorf("Read() after close\ngot %v, nil\nwant 0, not nil", n)
+ 	}
+ }
++
++func TestPipeRecyclesDrainedPartialChunk(t *testing.T) {
++	var p pipe
++	data := bytes.Repeat([]byte{31}, 4098)
++	buf := &dataBuffer{expected: int64(len(data))}
++	p.setBuffer(buf)
++	if _, err := p.Write(data); err != nil {
++		t.Fatal(err)
++	}
++	trailersRead := false
++	p.closeWithErrorAndCode(io.EOF, func() { trailersRead = true })
++	got := make([]byte, len(data))
++	if n, err := p.Read(got[:65]); n != 65 || err != nil {
++		t.Fatalf("partial read: %d, %v", n, err)
++	}
++	if n, err := p.Read(got[65:]); n != len(data)-65 || err != nil || !bytes.Equal(got, data) {
++		t.Fatalf("final data: %d, %v", n, err)
++	}
++	if trailersRead {
++		t.Fatal("trailers read before EOF")
++	}
++	if n, err := p.Read(got); n != 0 || err != io.EOF || !trailersRead {
++		t.Fatalf("EOF: %d, %v; trailers=%v", n, err, trailersRead)
++	}
++	if p.b != nil || len(buf.chunks) != 0 || buf.r != 0 || buf.w != 0 {
++		t.Fatal("drained partial chunk was not released")
++	}
++	if n, err := p.Read(got); n != 0 || err != io.EOF {
++		t.Fatalf("repeated EOF: %d, %v", n, err)
++	}
++}

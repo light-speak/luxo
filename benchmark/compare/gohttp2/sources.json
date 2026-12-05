@@ -1,0 +1,30 @@
+{
+  "go1.27.1": {
+    "coalesce": {
+      "src/net/http/internal/http2/transport.go": "fdc011e4b8c763e580070b6082560769967e8bf681024bc3dd64ceed75b8879b"
+    },
+    "credit": {
+      "src/net/http/internal/http2/flow.go": "cdf7ad077c182118d3967a63d33f0731717b060b43bded46796d226c8fcb11f2",
+      "src/net/http/internal/http2/transport.go": "fdc011e4b8c763e580070b6082560769967e8bf681024bc3dd64ceed75b8879b"
+    },
+    "recycle": {
+      "src/net/http/internal/http2/databuffer.go": "ea04623f1b6e444d91a11faaed9e91a207f057d4108d52fdcef602c5effa039d",
+      "src/net/http/internal/http2/pipe.go": "3fbe00025d441802c154549f5bd7562b9937ff43f1ce64c987bda75fcaf7f518",
+      "src/net/http/internal/http2/pipe_test.go": "25bd987f53749b8557e79bee34b3e6f548d1bc006726c14a5cc04ae5fb4b97e4"
+    }
+  },
+  "go1.27.4": {
+    "coalesce": {
+      "src/net/http/internal/http2/transport.go": "a9159a4e9d269dcd9f2523b6dc115c33a18274fbf0c6031b80f473daa61471cf"
+    },
+    "credit": {
+      "src/net/http/internal/http2/flow.go": "fedf89792079bcd134e4c41da64f5ac99a0881a681cf5b642c9e086d4e655250",
+      "src/net/http/internal/http2/transport.go": "a9159a4e9d269dcd9f2523b6dc115c33a18274fbf0c6031b80f473daa61471cf"
+    },
+    "recycle": {
+      "src/net/http/internal/http2/databuffer.go": "ea04623f1b6e444d91a11faaed9e91a207f057d4108d52fdcef602c5effa039d",
+      "src/net/http/internal/http2/pipe.go": "3fbe00025d441802c154549f5bd7562b9937ff43f1ce64c987bda75fcaf7f518",
+      "src/net/http/internal/http2/pipe_test.go": "25bd987f53749b8557e79bee34b3e6f548d1bc006726c14a5cc04ae5fb4b97e4"
+    }
+  }
+}

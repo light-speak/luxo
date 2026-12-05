@@ -1,0 +1,270 @@
+package main
+
+import (
+	"fmt"
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
+	"google.golang.org/protobuf/proto"
+	"math"
+	"slices"
+	"testing"
+)
+
+func mask(t testing.TB, n int) []byte {
+	t.Helper()
+	var m []byte
+	for i := 1; i <= n; i++ {
+		var err error
+		m, err = codec.FieldMaskSet(m, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := codec.AppendSelectionMask(nil, m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+func records(n, fields int, value int64) ([]Record, *RowList) {
+	a := make([]Record, n)
+	p := &RowList{Rows: make([]*Row, n)}
+	for i := range a {
+		p.Rows[i] = &Row{}
+		a[i] = Record{F0: value, F1: value}
+		p.Rows[i].F0 = value
+		p.Rows[i].F1 = value
+		if fields == 64 {
+			a[i].F2 = value
+			p.Rows[i].F2 = value
+			a[i].F3 = value
+			p.Rows[i].F3 = value
+			a[i].F4 = value
+			p.Rows[i].F4 = value
+			a[i].F5 = value
+			p.Rows[i].F5 = value
+			a[i].F6 = value
+			p.Rows[i].F6 = value
+			a[i].F7 = value
+			p.Rows[i].F7 = value
+			a[i].F8 = value
+			p.Rows[i].F8 = value
+			a[i].F9 = value
+			p.Rows[i].F9 = value
+			a[i].F10 = value
+			p.Rows[i].F10 = value
+			a[i].F11 = value
+			p.Rows[i].F11 = value
+			a[i].F12 = value
+			p.Rows[i].F12 = value
+			a[i].F13 = value
+			p.Rows[i].F13 = value
+			a[i].F14 = value
+			p.Rows[i].F14 = value
+			a[i].F15 = value
+			p.Rows[i].F15 = value
+			a[i].F16 = value
+			p.Rows[i].F16 = value
+			a[i].F17 = value
+			p.Rows[i].F17 = value
+			a[i].F18 = value
+			p.Rows[i].F18 = value
+			a[i].F19 = value
+			p.Rows[i].F19 = value
+			a[i].F20 = value
+			p.Rows[i].F20 = value
+			a[i].F21 = value
+			p.Rows[i].F21 = value
+			a[i].F22 = value
+			p.Rows[i].F22 = value
+			a[i].F23 = value
+			p.Rows[i].F23 = value
+			a[i].F24 = value
+			p.Rows[i].F24 = value
+			a[i].F25 = value
+			p.Rows[i].F25 = value
+			a[i].F26 = value
+			p.Rows[i].F26 = value
+			a[i].F27 = value
+			p.Rows[i].F27 = value
+			a[i].F28 = value
+			p.Rows[i].F28 = value
+			a[i].F29 = value
+			p.Rows[i].F29 = value
+			a[i].F30 = value
+			p.Rows[i].F30 = value
+			a[i].F31 = value
+			p.Rows[i].F31 = value
+			a[i].F32 = value
+			p.Rows[i].F32 = value
+			a[i].F33 = value
+			p.Rows[i].F33 = value
+			a[i].F34 = value
+			p.Rows[i].F34 = value
+			a[i].F35 = value
+			p.Rows[i].F35 = value
+			a[i].F36 = value
+			p.Rows[i].F36 = value
+			a[i].F37 = value
+			p.Rows[i].F37 = value
+			a[i].F38 = value
+			p.Rows[i].F38 = value
+			a[i].F39 = value
+			p.Rows[i].F39 = value
+			a[i].F40 = value
+			p.Rows[i].F40 = value
+			a[i].F41 = value
+			p.Rows[i].F41 = value
+			a[i].F42 = value
+			p.Rows[i].F42 = value
+			a[i].F43 = value
+			p.Rows[i].F43 = value
+			a[i].F44 = value
+			p.Rows[i].F44 = value
+			a[i].F45 = value
+			p.Rows[i].F45 = value
+			a[i].F46 = value
+			p.Rows[i].F46 = value
+			a[i].F47 = value
+			p.Rows[i].F47 = value
+			a[i].F48 = value
+			p.Rows[i].F48 = value
+			a[i].F49 = value
+			p.Rows[i].F49 = value
+			a[i].F50 = value
+			p.Rows[i].F50 = value
+			a[i].F51 = value
+			p.Rows[i].F51 = value
+			a[i].F52 = value
+			p.Rows[i].F52 = value
+			a[i].F53 = value
+			p.Rows[i].F53 = value
+			a[i].F54 = value
+			p.Rows[i].F54 = value
+			a[i].F55 = value
+			p.Rows[i].F55 = value
+			a[i].F56 = value
+			p.Rows[i].F56 = value
+			a[i].F57 = value
+			p.Rows[i].F57 = value
+			a[i].F58 = value
+			p.Rows[i].F58 = value
+			a[i].F59 = value
+			p.Rows[i].F59 = value
+			a[i].F60 = value
+			p.Rows[i].F60 = value
+			a[i].F61 = value
+			p.Rows[i].F61 = value
+			a[i].F62 = value
+			p.Rows[i].F62 = value
+			a[i].F63 = value
+			p.Rows[i].F63 = value
+		}
+	}
+	return a, p
+}
+func compare(t testing.TB, a []Record, p *RowList) {
+	t.Helper()
+	if len(a) != len(p.Rows) {
+		t.Fatal("row count")
+	}
+	for i := range a {
+		left := []int64{a[i].F0, a[i].F1, a[i].F2, a[i].F3, a[i].F4, a[i].F5, a[i].F6, a[i].F7, a[i].F8, a[i].F9, a[i].F10, a[i].F11, a[i].F12, a[i].F13, a[i].F14, a[i].F15, a[i].F16, a[i].F17, a[i].F18, a[i].F19, a[i].F20, a[i].F21, a[i].F22, a[i].F23, a[i].F24, a[i].F25, a[i].F26, a[i].F27, a[i].F28, a[i].F29, a[i].F30, a[i].F31, a[i].F32, a[i].F33, a[i].F34, a[i].F35, a[i].F36, a[i].F37, a[i].F38, a[i].F39, a[i].F40, a[i].F41, a[i].F42, a[i].F43, a[i].F44, a[i].F45, a[i].F46, a[i].F47, a[i].F48, a[i].F49, a[i].F50, a[i].F51, a[i].F52, a[i].F53, a[i].F54, a[i].F55, a[i].F56, a[i].F57, a[i].F58, a[i].F59, a[i].F60, a[i].F61, a[i].F62, a[i].F63}
+		right := []int64{p.Rows[i].GetF0(), p.Rows[i].GetF1(), p.Rows[i].GetF2(), p.Rows[i].GetF3(), p.Rows[i].GetF4(), p.Rows[i].GetF5(), p.Rows[i].GetF6(), p.Rows[i].GetF7(), p.Rows[i].GetF8(), p.Rows[i].GetF9(), p.Rows[i].GetF10(), p.Rows[i].GetF11(), p.Rows[i].GetF12(), p.Rows[i].GetF13(), p.Rows[i].GetF14(), p.Rows[i].GetF15(), p.Rows[i].GetF16(), p.Rows[i].GetF17(), p.Rows[i].GetF18(), p.Rows[i].GetF19(), p.Rows[i].GetF20(), p.Rows[i].GetF21(), p.Rows[i].GetF22(), p.Rows[i].GetF23(), p.Rows[i].GetF24(), p.Rows[i].GetF25(), p.Rows[i].GetF26(), p.Rows[i].GetF27(), p.Rows[i].GetF28(), p.Rows[i].GetF29(), p.Rows[i].GetF30(), p.Rows[i].GetF31(), p.Rows[i].GetF32(), p.Rows[i].GetF33(), p.Rows[i].GetF34(), p.Rows[i].GetF35(), p.Rows[i].GetF36(), p.Rows[i].GetF37(), p.Rows[i].GetF38(), p.Rows[i].GetF39(), p.Rows[i].GetF40(), p.Rows[i].GetF41(), p.Rows[i].GetF42(), p.Rows[i].GetF43(), p.Rows[i].GetF44(), p.Rows[i].GetF45(), p.Rows[i].GetF46(), p.Rows[i].GetF47(), p.Rows[i].GetF48(), p.Rows[i].GetF49(), p.Rows[i].GetF50(), p.Rows[i].GetF51(), p.Rows[i].GetF52(), p.Rows[i].GetF53(), p.Rows[i].GetF54(), p.Rows[i].GetF55(), p.Rows[i].GetF56(), p.Rows[i].GetF57(), p.Rows[i].GetF58(), p.Rows[i].GetF59(), p.Rows[i].GetF60(), p.Rows[i].GetF61(), p.Rows[i].GetF62(), p.Rows[i].GetF63()}
+		if !slices.Equal(left, right) {
+			t.Fatalf("row %d differs", i)
+		}
+	}
+}
+func encode(t testing.TB, n, fields int, value int64) ([]byte, []byte) {
+	t.Helper()
+	a, p := records(n, fields, value)
+	var b api.ResponseBuf
+	if err := WriteColumnarRecord(&b, a, mask(t, fields)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := proto.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.B, raw
+}
+func TestEquivalent(t *testing.T) {
+	for _, n := range []int{0, 1, 128} {
+		for _, fields := range []int{2, 64} {
+			for _, value := range []int64{0, 42, -42, math.MaxInt64, math.MinInt64} {
+				a, p := encode(t, n, fields, value)
+				got, err := ReadColumnarRecord(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var other RowList
+				if err := proto.Unmarshal(p, &other); err != nil {
+					t.Fatal(err)
+				}
+				compare(t, got, &other)
+				want, _ := records(n, fields, value)
+				if !slices.Equal(got, want) {
+					t.Fatal("incorrect values")
+				}
+				t.Logf("rows=%d fields=%d value=%d luxo=%d protobuf=%d", n, fields, value, len(a), len(p))
+			}
+		}
+	}
+}
+
+var sinkLuxo []Record
+var sinkProto *RowList
+
+func BenchmarkList(b *testing.B) {
+	for _, fields := range []int{2, 64} {
+		for _, value := range []int64{0, 42, math.MaxInt64} {
+			a, p := records(128, fields, value)
+			m := mask(b, fields)
+			lb, pb := encode(b, 128, fields, value)
+			prefix := fmt.Sprintf("fields=%d/value=%d/", fields, value)
+			b.Run(prefix+"LuxoWrite", func(b *testing.B) {
+				buf := api.ResponseBuf{B: make([]byte, 0, len(lb))}
+				b.ReportAllocs()
+				b.ReportMetric(float64(len(lb)), "wire-B")
+				for b.Loop() {
+					buf.B = buf.B[:0]
+					if err := WriteColumnarRecord(&buf, a, m); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run(prefix+"ProtoWrite", func(b *testing.B) {
+				buf := make([]byte, 0, len(pb))
+				b.ReportAllocs()
+				b.ReportMetric(float64(len(pb)), "wire-B")
+				for b.Loop() {
+					var err error
+					buf, err = proto.MarshalOptions{}.MarshalAppend(buf[:0], p)
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run(prefix+"LuxoRead", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					var err error
+					sinkLuxo, err = ReadColumnarRecord(lb)
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run(prefix+"ProtoRead", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					sinkProto = &RowList{}
+					if err := proto.Unmarshal(pb, sinkProto); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

@@ -1,0 +1,172 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+QUERY_MODULES = ('contract', 'gin-gorm', 'ent-gin', 'gqlgen-pg')
+
+
+def run_go(args, directory, env):
+    return subprocess.check_output(['go', *args], cwd=directory, env=env, text=True)
+
+
+def git_environment():
+    local = set(subprocess.check_output(['git', 'rev-parse', '--local-env-vars'], text=True).splitlines())
+    env = {name: value for name, value in os.environ.items() if name not in local}
+    env['GIT_NO_REPLACE_OBJECTS'] = '1'
+    return env
+
+
+def git(directory, *args):
+    command = ['git', '-c', 'core.hooksPath=' + os.devnull, *args]
+    return subprocess.check_output(command, cwd=directory, env=git_environment(), text=True).strip()
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def copy_harness(compare, destination):
+    target = destination / 'benchmark' / 'compare'
+    target.mkdir(parents=True)
+    omit = shutil.ignore_patterns('.tmp', '__pycache__', 'node_modules', '.gradle', '.dart_tool', 'dist')
+
+    def omit_generated(directory, names):
+        skipped = set(omit(directory, names))
+        if Path(directory) == compare / 'internal':
+            skipped.add('generated')
+        return skipped
+
+    for path in ('cmd', 'fixture', 'gohttp2', 'internal', 'sdk', 'browser'):
+        shutil.copytree(compare / path, target / path, ignore=omit_generated)
+    for path in ('go.mod', 'go.sum', 'Dockerfile', 'build.sh', 'stage_release.py', 'run.py',
+                 'docker_run.py', 'cohorts.py', 'reports.py', 'profile.json'):
+        shutil.copy2(compare / path, target / path)
+    for module in QUERY_MODULES:
+        shutil.copytree(compare / 'postgres' / module, target.parent / module, ignore=omit)
+    return target
+
+
+def stage_release(compare, repository, revision, destination, go=run_go, *, offline=False):
+    compare = compare.resolve(strict=True)
+    repository = repository.resolve(strict=True)
+    parent = destination.parent.resolve(strict=True)
+    temp_root = (compare.parents[1] / '.tmp').resolve(strict=True)
+    if not parent.is_relative_to(temp_root):
+        raise ValueError('release staging must use the project .tmp directory')
+    destination = parent / destination.name
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('a full core commit SHA is required')
+    if git(repository, 'rev-parse', '--verify', f'{revision}^{{commit}}') != revision:
+        raise ValueError('the selected object must be the core commit')
+
+    with tempfile.TemporaryDirectory(prefix='.core-comparison-', dir=parent) as work:
+        staged = Path(work) / 'release'
+        core = staged / 'luxo'
+        core.mkdir(parents=True)
+        git(core, 'init', '-q')
+        git(core, 'fetch', '--quiet', '--depth=1', '--no-tags', '--', str(repository), revision)
+        git(core, 'checkout', '--quiet', '--detach', revision)
+        compare_stage = copy_harness(compare, staged)
+        prepare_fixture(core, compare_stage, revision, go, offline=offline)
+        destination.mkdir(mode=0o700)
+        try:
+            staged.replace(destination)
+        except OSError:
+            destination.rmdir()
+            raise
+
+
+def prepare_fixture(core, compare, revision, go, *, offline=False):
+    staged = core.parent
+    scratch = staged / '.tmp'
+    scratch.mkdir()
+    env = dict(git_environment(), GOWORK='off', GOTOOLCHAIN='local',
+               TMPDIR=str(scratch), GOTMPDIR=str(scratch))
+    if offline:
+        env.update(GOPROXY='off', GOSUMDB='off')
+    go_version = go(['env', 'GOVERSION'], compare, env).strip()
+    declared = re.search(r'^go ([\d.]+)$', (core / 'go.mod').read_text(), re.MULTILINE)
+    if not declared or go_version != 'go' + declared.group(1):
+        raise ValueError(f'core Go version differs from the active toolchain {go_version}')
+    go(['run', '-mod=readonly', './cmd/generate'], compare, env)
+    go(['list', '-mod=readonly', '-deps', '-test', './...'], compare, env)
+    for module in QUERY_MODULES:
+        go(['list', '-mod=readonly', '-deps', '-test', './...'], compare.parent / module, env)
+    modules = go(['list', '-mod=readonly', '-m', 'all'], compare, env)
+    binding = core_binding(core)
+    if binding['commit'] != revision:
+        raise ValueError('the staged core changed during fixture generation')
+    generated = compare / 'internal' / 'generated'
+    manifest = {
+        **binding,
+        'goVersion': go_version,
+        'goModSHA256': sha256(compare / 'go.mod'),
+        'goSumSHA256': sha256(compare / 'go.sum'),
+        'derivedModules': modules.splitlines(),
+        'generated': {path.name: sha256(path) for path in sorted(generated.iterdir()) if path.is_file()},
+        'harness': harness_hashes(staged),
+    }
+    (staged / 'release-source.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def core_binding(core):
+    if git(core, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError('the staged core changed after checkout')
+    return {'commit': git(core, 'rev-parse', 'HEAD'), 'tree': git(core, 'rev-parse', 'HEAD^{tree}')}
+
+
+def harness_hashes(staged):
+    root = staged / 'benchmark'
+    skip = {'node_modules', 'dist', '.dart_tool', '.gradle', '__pycache__'}
+    result = {}
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = sorted(set(dirs) - skip)
+        for name in sorted(files):
+            path = Path(directory) / name
+            result[path.relative_to(root).as_posix()] = sha256(path)
+    return result
+
+
+def verify_release(staged, go=run_go):
+    manifest = json.loads((staged / 'release-source.json').read_text())
+    if core_binding(staged / 'luxo') != {name: manifest[name] for name in ('commit', 'tree')}:
+        raise ValueError('the staged core changed after checkout')
+    if harness_hashes(staged) != manifest['harness']:
+        raise ValueError('the staged benchmark inputs changed')
+    env = dict(git_environment(), GOWORK='off', GOTOOLCHAIN='local')
+    actual_go = go(['env', 'GOVERSION'], staged / 'benchmark' / 'compare', env).strip()
+    if actual_go != manifest['goVersion']:
+        raise ValueError(f'the staged comparison requires {manifest["goVersion"]}, got {actual_go}')
+    return manifest['commit']
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Stage the Go comparison at an exact core revision')
+    parser.add_argument('--check', action='store_true', help='verify the prepared comparison')
+    parser.add_argument('--offline', action='store_true', help='require an already-populated Go module cache')
+    parser.add_argument('repository', type=Path, nargs='?')
+    parser.add_argument('revision', nargs='?')
+    parser.add_argument('destination', type=Path, nargs='?')
+    options = parser.parse_args()
+    compare = Path(__file__).resolve().parent
+    try:
+        if options.check:
+            if any((options.repository, options.revision, options.destination)):
+                parser.error('--check takes no positional arguments')
+            print(verify_release(compare.parents[1]))
+        else:
+            if not all((options.repository, options.revision, options.destination)):
+                parser.error('repository, revision and destination are required')
+            stage_release(compare, options.repository, options.revision, options.destination, offline=options.offline)
+            print(options.destination.resolve() / 'benchmark' / 'compare')
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'{error}\n')

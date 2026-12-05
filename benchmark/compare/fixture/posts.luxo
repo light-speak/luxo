@@ -1,0 +1,17 @@
+model User @noTime {
+ id: Int @id
+ name: String
+}
+
+model Post @crud @soft {
+ id: Int @id @filterable @sortable
+ title: String @filterable @sortable
+ slug: String @filterable @sortable
+ content: String @filterable
+ summary: String? @filterable
+ published: Boolean @filterable
+ views: Int @filterable @sortable
+ userId: Int @filterable @sortable
+ user: User
+}
+

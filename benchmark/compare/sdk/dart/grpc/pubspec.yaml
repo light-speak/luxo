@@ -1,0 +1,10 @@
+name: luxo_grpc_benchmark
+publish_to: none
+environment:
+  sdk: '>=3.13.4 <4.0.0'
+dependencies:
+  grpc: 5.2.0
+  protobuf: 6.1.0
+dev_dependencies:
+  protoc_plugin: 25.1.0
+  test: 1.33.0

@@ -1,0 +1,64 @@
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/dataloader"
+	"github.com/light-speak/luxo/pkg/lux/pg"
+	"luxo-benchmark-contract/serve"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	config, err := serve.Parse(os.Args[1:])
+	if err != nil {
+		return err
+	}
+	poolConfig, err := pgxpool.ParseConfig(config.DSN)
+	if err != nil {
+		return err
+	}
+	poolConfig.MaxConns = int32(config.Pool)
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := pool.Ping(context.Background()); err != nil {
+		return err
+	}
+	router, err := newBenchmarkRouter(pool)
+	if err != nil {
+		return err
+	}
+	return serve.Run(config, router)
+}
+
+func newBenchmarkRouter(pool *pgxpool.Pool) (*api.Router, error) {
+	router := api.NewRouter()
+	router.SetDevMode(false)
+	if err := RegisterSchema(router.Schema); err != nil {
+		return nil, err
+	}
+	if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+		return nil, err
+	}
+	app := NewFromDB(pg.NewDBFromPool(pool))
+	app.SetLoaders(NewDefaultLoaders(app, dataloader.DefaultConfig()))
+	if err := RegisterHandlers(router, app); err != nil {
+		return nil, err
+	}
+	if err := router.Prepare(); err != nil {
+		return nil, err
+	}
+	return router, nil
+}
