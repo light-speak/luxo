@@ -59,7 +59,9 @@ The clients validate the response body. SDK decoding is measured separately belo
 | Swift macOS | Luxo SDK | 8,918 [8,732–8,935] | 887.8 | 1,074.7 | 1,218.9 |
 | Swift macOS | gRPC SDK | 13,096 [12,497–13,261] | 595.3 | 764.2 | 985.7 |
 
-Swift uses macOS clients. Luxo Swift is pinned to `376b4ca` and built with Swift 6.4.2. The gRPC Swift 2 binary was built with Swift 6.3.3 and timed again in these runs. Its Go server uses fixed 8 MiB connection and stream windows. Mobile devices and browser SDKs call for separate measurements.
+The Luxo TypeScript (`@luxojs/client`), Dart (`luxo_client`) and Kotlin (`com.luxo:luxo-client`) builds all use `1.0.0-beta.1` from core commit `01ca34a`. The comparison SDKs are `@grpc/grpc-js` 1.14.6, Dart `grpc` 5.2.0, and grpc-java 1.85.1 with grpc-kotlin-stub 1.5.0.
+
+Swift uses macOS clients. Luxo Swift is pinned to `376b4ca` and built with Swift 6.4.2. The gRPC Swift 2.4.4 binary was built with Swift 6.3.3 and timed again in these runs. Its Go server uses fixed 8 MiB connection and stream windows. Mobile devices and browser SDKs call for separate measurements. [Luxo Swift source revision](https://github.com/light-speak/luxo-swift/commit/376b4ca299069c43c7343f2b9d9285ed26e85f0d)
 
 ## Browser applications
 
@@ -81,5 +83,7 @@ Timing starts at navigation or in the click handler and ends at the second `requ
 ## Sample data
 
 [Per-run measurements for `01ca34a`](benchmarks/01ca34a-runs.json). The file contains 32 Go HTTP/2 runs, 32 PostgreSQL runs, 32 SDK runs and 192 browser journeys.
+
+Use these measurements to recompute the published tables and figure. Rerunning the workloads requires the archived comparison harness, fixtures and build inputs.
 
 The network tables report medians of per-run statistics and the minimum and maximum observed throughput. Go HTTP/2 and PostgreSQL latency quantiles come from histogram bucket upper bounds. SDK quantiles use nearest rank within each run. Browser P50 is the median and P95 is nearest rank across the 24 journeys in each cell. Browser samples include DOM commit and frame timing in milliseconds. Network samples report latency in nanoseconds and throughput in verified requests per second.
