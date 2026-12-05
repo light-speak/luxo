@@ -55,7 +55,7 @@ func BenchmarkFormatDecimal(b *testing.B) {
 					got = version.call(sample.value)
 				}
 				b.StopTimer()
-				parsed, err := decimal.NewFromString(got)
+				parsed, err := ParseDecimal(got)
 				if err != nil || CompareDecimal(parsed, sample.value) != 0 {
 					b.Fatal("incorrect formatting", err)
 				}

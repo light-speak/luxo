@@ -20,7 +20,7 @@ func verifyLuxShortPathOverlay(t *testing.T, replacements map[string]string, pkg
 	}
 	native := map[string]string{
 		"condition_filter_bench_test.go": "03d082b02bcd5afc6fac26ec6bac93e51b3eb36a05b6c79ab12dbe0752249bd6",
-		"decimal_bench_test.go":          "b175de4cf8476cc4eeef7f115b142e542b8b82d25b79341916ae8e207ff55c6f",
+		"decimal_bench_test.go":          "61813366e52cff5313ca530b64da5465782b965a054ca4f2c25a9a281eb674e3",
 	}
 	for _, path := range ordinary {
 		replacement, present := replacements[path]
@@ -43,7 +43,7 @@ func TestLuxShortPathProfileBindsProjectionDigests(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "\nlux-short-path-overlay-v1 " + luxFilterFixture + "=" + luxShortPathProjections[luxFilterFixture] +
-		" " + luxDecimalFixture + "=" + luxShortPathProjections[luxDecimalFixture] + "\n"
+		" " + luxDecimalFixture + "=" + luxShortPathProjections[luxDecimalFixture] + "," + luxDecimalWireProjectionSHA + "\n"
 	if strings.Count(output.String(), want) != 1 {
 		t.Fatalf("profile must bind both Lux fixture projections: %q", output.String())
 	}
@@ -62,6 +62,16 @@ func TestLuxShortPathProjectionFailsClosed(t *testing.T) {
 	}
 	if _, err := writeLuxShortPathOverlay(pkg, work); err != nil {
 		t.Fatal(err)
+	}
+	path := filepath.Join(benchlayout.LuxPackage, luxDecimalFixture)
+	decimalFixture, err := os.ReadFile(filepath.Join(root, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWireParser := strings.Replace(string(decimalFixture), "ParseDecimal(got)", "decimal.NewFromString(got)", 1)
+	writeBenchmarkRunFixture(t, root, path, beforeWireParser)
+	if _, err := projectLuxShortPathFixture(filepath.Join(root, path), work); err != nil {
+		t.Fatalf("historical fixture rejected: %v", err)
 	}
 	writeBenchmarkRunFixture(t, root, filepath.Join(benchlayout.LuxPackage, "unrelated_test.go"), "package lux\nfunc TestMain() {}\n")
 	if _, err := writeLuxShortPathOverlay(pkg, work); err == nil || !strings.Contains(err.Error(), "cannot isolate test package setup") {

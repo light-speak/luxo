@@ -33,7 +33,7 @@ func TestGeneratedJSONInputReader(t *testing.T) {
 	var source strings.Builder
 	source.WriteString(`package generated
 import ("encoding/json";"fmt";"time";"github.com/google/uuid";"github.com/shopspring/decimal";
-"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/jsonutil";"github.com/light-speak/luxo/pkg/lux/schema")
+"github.com/light-speak/luxo/pkg/lux";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/jsonutil";"github.com/light-speak/luxo/pkg/lux/schema")
 `)
 	enum := &ast.EnumDecl{Name: "State", Values: []string{"OPEN", "CLOSED"}}
 	generateEnum(&source, enum)

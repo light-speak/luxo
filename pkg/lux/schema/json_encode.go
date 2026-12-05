@@ -6,9 +6,9 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
-	"github.com/shopspring/decimal"
 )
 
 // JSONToBinary converts one structured JSON value into its native Luxo message.
@@ -318,7 +318,7 @@ func writeJSONDecimal(enc *codec.Encoder, raw json.RawMessage) error {
 	if err != nil {
 		return fmt.Errorf("expected decimal string: %w", err)
 	}
-	if _, err := decimal.NewFromString(value); err != nil {
+	if _, err := lux.ParseDecimal(value); err != nil {
 		return fmt.Errorf("expected decimal string: %w", err)
 	}
 	return enc.WriteString(value)

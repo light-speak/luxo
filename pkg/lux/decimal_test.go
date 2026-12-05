@@ -71,7 +71,7 @@ func TestCompareDecimal(t *testing.T) {
 		{"1" + strings.Repeat("0", 79) + "1", "1e80", 1},
 		{"9e80", "8" + strings.Repeat("0", 80), 1},
 	} {
-		left, right := decimal.RequireFromString(sample.left), decimal.RequireFromString(sample.right)
+		left, right := mustParseDecimal(t, sample.left), mustParseDecimal(t, sample.right)
 		if got := CompareDecimal(left, right); got != sample.want {
 			t.Errorf("%s vs %s: got %d want %d", sample.left, sample.right, got, sample.want)
 		}
@@ -101,12 +101,12 @@ func TestFormatDecimal(t *testing.T) {
 		{"-12e2147483647", "-12e2147483647"}, {"12e-2147483648", "12e-2147483648"},
 		{"0e2147483647", "0"}, {"0e-2147483648", "0"},
 	} {
-		value := decimal.RequireFromString(sample.input)
+		value := mustParseDecimal(t, sample.input)
 		got := FormatDecimal(value)
 		if got != sample.want {
 			t.Fatalf("%s: unexpected formatted value of length %d", sample.input, len(got))
 		}
-		parsed, err := decimal.NewFromString(got)
+		parsed, err := ParseDecimal(got)
 		if err != nil || CompareDecimal(value, parsed) != 0 {
 			t.Fatal("decimal precision changed", err)
 		}
@@ -114,4 +114,45 @@ func TestFormatDecimal(t *testing.T) {
 	if FormatDecimal(decimal.Decimal{}) != "0" {
 		t.Fatal("default decimal changed")
 	}
+}
+
+func TestParseDecimalCompatibility(t *testing.T) {
+	for _, sample := range []struct {
+		text, coefficient string
+		exponent          int32
+	}{
+		{"1234.560", "1234560", -3},
+		{"1e10000", "1", 10000}, {"1e10001", "1", 10001},
+		{"1e-10000", "1", -10000}, {"1e-10001", "1", -10001},
+		{"1e-16383", "1", -16383}, {"1e131071", "1", 131071},
+		{"1e2147483647", "1", 2147483647}, {"-1e-2147483648", "-1", -2147483648},
+		{"-1.20E-16383", "-120", -16385}, {".5e10002", "5", 10001}, {"+5.e10001", "5", 10001},
+		{"0.00e-16383", "0", -16385},
+		{"-12345678901234567890.123456789e-16383", "-12345678901234567890123456789", -16392},
+		{"0." + strings.Repeat("0", 10000) + "1", "1", -10001},
+	} {
+		got := mustParseDecimal(t, sample.text)
+		if got.Exponent() != sample.exponent || got.Coefficient().String() != sample.coefficient {
+			t.Fatalf("input of length %d: got %s with exponent %d, want %s with exponent %d",
+				len(sample.text), got.Coefficient(), got.Exponent(), sample.coefficient, sample.exponent)
+		}
+	}
+	for _, text := range []string{"", ".", ".+5e10001", ".-5e10001", "5..1e10002", "e10001", "1e", "1e1e10001", "12345678901234567890E1e10001", "12345678901234567890e1E10001",
+		"1e2147483648", "1.1e-2147483648", "1e-2147483649", "12345678901234567890.1e-2147483648", "1_00e10001", " 1e10001", "1e10001 "} {
+		if _, err := ParseDecimal(text); err == nil {
+			t.Errorf("accepted invalid decimal %q", text)
+		}
+	}
+	if _, err := decimal.NewFromString("1e-16383"); err == nil {
+		t.Fatal("upstream exponent limit was relaxed")
+	}
+}
+
+func mustParseDecimal(t *testing.T, text string) decimal.Decimal {
+	t.Helper()
+	value, err := ParseDecimal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
 }
