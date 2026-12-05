@@ -24,11 +24,14 @@ func TestRunServerUsesGoCommand(t *testing.T) {
 			if !errors.As(err, &exit) || exit.ExitCode() == 0 {
 				t.Fatalf("Go failure was not propagated: %v", err)
 			}
+			if strings.Contains(err.Error(), "go mod tidy") != (kind == "missing-sum") {
+				t.Fatalf("unexpected dependency advice for %s: %v", kind, err)
+			}
 			fmt.Println("launcher observed Go failure")
 		}
 		return
 	}
-	for _, kind := range []string{"success", "exit", "compile"} {
+	for _, kind := range []string{"success", "exit", "compile", "missing-sum"} {
 		t.Run(kind, func(t *testing.T) {
 			prepareRunEntryProject(t, kind)
 			before := addProjectSnapshot(t)
@@ -52,22 +55,33 @@ func TestRunServerUsesGoCommand(t *testing.T) {
 func prepareRunEntryProject(t *testing.T, kind string) {
 	t.Helper()
 	enterCacheGenerationScratch(t)
-	// The controlled fixture owns its workspace and uses only the standard library.
+	// Only the standard-library fixtures use a workspace.
 	t.Setenv("GOWORK", "auto")
 	if err := os.MkdirAll("lucis/app", 0700); err != nil {
 		t.Fatal(err)
 	}
 	source := "package main\nimport (\"fmt\"; \"io\"; \"os\")\nfunc main() { value, err := io.ReadAll(os.Stdin); if err != nil { panic(err) }; fmt.Printf(\"run stdout: %s\", value); fmt.Fprintln(os.Stderr, \"run stderr\") }\n"
-	if kind == "exit" {
+	goMod := "module example.com/cli-run-probe\n\ngo 1.27.4\n"
+	switch kind {
+	case "exit":
 		source = "package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Fprintln(os.Stderr, \"run exit sentinel\"); os.Exit(23) }\n"
-	} else if kind == "compile" {
+	case "compile":
 		source = "package main\nfunc main() { missingRunEntrySymbol() }\n"
+	case "missing-sum":
+		t.Setenv("GOWORK", "off")
+		t.Setenv("GOPROXY", "off")
+		t.Setenv("GOFLAGS", "-mod=readonly")
+		goMod += "\nrequire example.com/cli-run-dependency v1.0.0\n"
+		source = "package main\nimport _ \"example.com/cli-run-dependency\"\nfunc main() {}\n"
 	}
-	for path, data := range map[string]string{
-		"go.mod":                "module example.com/cli-run-probe\n\ngo 1.27.4\n",
-		"go.work":               "go 1.27.4\n\nuse .\n",
+	files := map[string]string{
+		"go.mod":                goMod,
 		"lucis/app/main.gen.go": source,
-	} {
+	}
+	if kind != "missing-sum" {
+		files["go.work"] = "go 1.27.4\n\nuse .\n"
+	}
+	for path, data := range files {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -86,8 +100,11 @@ func assertRunEntryStreams(t *testing.T, kind, stdout, stderr string) {
 		t.Fatalf("missing observed Go error: %s", stdout)
 	}
 	marker := "run exit sentinel"
-	if kind == "compile" {
+	switch kind {
+	case "compile":
 		marker = "undefined: missingRunEntrySymbol"
+	case "missing-sum":
+		marker = "missing go.sum entry for module providing package example.com/cli-run-dependency"
 	}
 	if !strings.Contains(stderr, marker) {
 		t.Fatalf("Go diagnostic was not inherited: %q", stderr)
@@ -113,4 +130,17 @@ func TestRunServerPropagatesToolLookupFailure(t *testing.T) {
 		t.Fatalf("Go tool lookup failure was lost: %v", err)
 	}
 	assertAddProjectSnapshot(t, before)
+}
+
+func TestRunDiagnosticsAcrossWrites(t *testing.T) {
+	message := "other: missing go.sum entries\nlucis/app/main.gen.go:2:8:" + goSumDiagnostic + " for module providing package example.com/dependency\n"
+	for split := 0; split <= len(message); split++ {
+		var output bytes.Buffer
+		diagnostic := runDiagnostics{Writer: &output}
+		fmt.Fprint(&diagnostic, message[:split])
+		fmt.Fprint(&diagnostic, message[split:])
+		if diagnostic.matched != len(goSumDiagnostic) || output.String() != message {
+			t.Fatalf("split at %d lost the diagnostic or stderr", split)
+		}
+	}
 }
