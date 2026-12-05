@@ -81,10 +81,10 @@ PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. S
 ### Null Safety
 
 ```luxo
-val user = User.find(id: 1)          // User (auto-throws NotFound)
-val maybe = User.where(id == 1).first() // User? (nullable)
-val name = maybe?.name               // safe access
-val sure = maybe ?: throw NotFound   // elvis — assert or throw
+val user = User.find(id: 1)                   // User (auto-throws NotFound)
+val maybe = User.where(name == "Lin").first() // User? (nullable)
+val name = maybe?.name                        // safe access
+val sure = maybe ?: throw error.not_found
 ```
 
 ### Pattern Matching — `when`
@@ -303,6 +303,8 @@ Event payloads are explicit snapshots. The authenticated example uses the applic
 
 ## Quick Start
 
+Start with a running PostgreSQL server.
+
 ```bash
 go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
 
@@ -310,6 +312,14 @@ luxo init my-app
 cd my-app
 luxo add user
 cp .env.example .env
+```
+
+Set the `DATABASE_*` connection settings in `.env` for that server. With the
+default `AUTO_MIGRATE=true`, the database role needs access to the `postgres`
+database and permission to create the target database if needed and apply
+migrations.
+
+```bash
 luxo gen
 luxo run
 ```

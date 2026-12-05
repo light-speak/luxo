@@ -81,9 +81,10 @@ PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚�
 ### 空安全
 
 ```luxo
-val user = User.find(id: 1)        // User?（可空）
-val name = user?.name               // 安全访问
-val sure = user ?: throw NotFound   // Elvis — 断言或抛错
+val user = User.find(id: 1)                   // User（找不到时抛出 NotFound）
+val maybe = User.where(name == "Lin").first() // User?（可空）
+val name = maybe?.name                        // 安全访问
+val sure = maybe ?: throw error.not_found
 ```
 
 ### 模式匹配 — `when`
@@ -295,6 +296,8 @@ getUser(1) {
 
 ## 快速开始
 
+准备一个正在运行的 PostgreSQL 实例。
+
 ```bash
 go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
 
@@ -302,6 +305,12 @@ luxo init my-app
 cd my-app
 luxo add user
 cp .env.example .env
+```
+
+修改 `.env` 里的 `DATABASE_*` 连接配置。默认启用 `AUTO_MIGRATE=true`，
+所用角色须能连接 `postgres` 数据库，在目标库不存在时创建它，并执行迁移。
+
+```bash
 luxo gen
 luxo run
 ```
