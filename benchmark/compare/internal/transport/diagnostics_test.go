@@ -78,14 +78,38 @@ func TestTransportConcurrencyConnections(t *testing.T) {
 	}
 }
 
+func TestTLSMultiplexedTransportConnections(t *testing.T) {
+	if os.Getenv("LUXO_IO_DIAGNOSTIC") != "1" {
+		t.Skip("explicit connection-count diagnostic")
+	}
+	cert, key := benchmarkTLSCertificate(t)
+	for _, kind := range []string{"grpc", "luxo-h2-prototype"} {
+		for _, workers := range []int{1, 8, 32} {
+			t.Run(kind+"/"+strconv.Itoa(workers), func(t *testing.T) {
+				diagnoseTransportIOWithTLS(t, kind, workers, cert, key)
+			})
+		}
+	}
+}
+
 func diagnoseTransportIO(t *testing.T, kind string, workers int) {
+	t.Helper()
+	diagnoseTransportIOWithTLS(t, kind, workers, nil, nil)
+}
+
+func diagnoseTransportIOWithTLS(t *testing.T, kind string, workers int, cert, key []byte) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	s, err := NewServer(kind)
+	var s Server
+	if cert == nil {
+		s, err = NewServer(kind)
+	} else {
+		s, err = NewTLSServer(kind, cert, key)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +117,12 @@ func diagnoseTransportIO(t *testing.T, kind string, workers int) {
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(countedListener{ln, counts}) }()
 	defer func() { _ = s.Close(); <-done }()
-	c, err := NewClient(kind, ln.Addr().String())
+	var c *Client
+	if cert == nil {
+		c, err = NewClient(kind, ln.Addr().String())
+	} else {
+		c, err = NewTLSClient(kind, ln.Addr().String(), cert)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

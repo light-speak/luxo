@@ -27,6 +27,11 @@ TRANSPORT = {
     "optimized-grpc-h2c": (2, False, "tuned"),
     "optimized-grpc-tls": (2, True, "tuned"),
 }
+NATIVE_RPC_BASELINES = {
+    "lrpc-grpc-cleartext": "grpc",
+    "lrpc-http2-cleartext": "luxo-h2-prototype",
+}
+TRANSPORT.update(dict.fromkeys(NATIVE_RPC_BASELINES, (4, False, "stock")))
 QUERIES = {"pg-projected": "projected list", "pg-wide": "wide list"}
 
 
@@ -71,6 +76,8 @@ def prepare(args):
 
 
 def build(args):
+    if args.stock_only and args.group != "echo":
+        raise ValueError("--stock-only requires the echo build")
     workspace = workspace_path(args.workspace)
     verify_release(workspace)
     compare = workspace / "benchmark/compare"
@@ -78,12 +85,14 @@ def build(args):
     if args.group in state:
         raise ValueError(f"{args.group} is already built")
     if args.group == "echo":
-        artifact = build_command(["bash", "build.sh", "--go-http2=optimized"], compare,
-                                 "Prepared artifacts: ", workspace)
-        state["echo"] = {
-            "path": str(artifact), "stock": image_ref(artifact / "image-stock.json"),
-            "tuned": image_ref(artifact / "image.json"),
-        }
+        command = ["bash", "build.sh"]
+        if not args.stock_only:
+            command.append("--go-http2=optimized")
+        artifact = build_command(command, compare, "Prepared artifacts: ", workspace)
+        stock_manifest = "image.json" if args.stock_only else "image-stock.json"
+        state["echo"] = {"path": str(artifact), "stock": image_ref(artifact / stock_manifest)}
+        if not args.stock_only:
+            state["echo"]["tuned"] = image_ref(artifact / "image.json")
     else:
         database = pinned_image(args.db_image)["Id"]
         check = workspace / "benchmark/contract/check"
@@ -143,19 +152,40 @@ def probe_mount(path, image, entry):
         raise RuntimeError(f"Docker cannot use the control directory {path}: {error.output.strip()}") from error
 
 
+def measurement_shape(workload, size=None, concurrency=None):
+    native_rpc = workload in NATIVE_RPC_BASELINES
+    if not native_rpc and (size is not None or concurrency is not None):
+        raise ValueError("payload and concurrency overrides require a native RPC workload")
+    echo = PROFILE["echo"]
+    size = echo["bytes"] if size is None else size
+    concurrency = echo["concurrency"] if concurrency is None else concurrency
+    output_name = f"{workload}-{size}b-c{concurrency}" if native_rpc else workload
+    return size, concurrency, output_name
+
+
+def paired_transport_args(workload, stock_image):
+    native_baseline = NATIVE_RPC_BASELINES.get(workload)
+    return [
+        "-baseline-image", stock_image,
+        "-baseline-framework", native_baseline or "grpc",
+        "-candidate-framework", "luxo-rpc" if native_baseline else "luxo-h2-prototype",
+        "-observe-host-cpu", "-min-host-idle", "85",
+    ]
+
+
 def run_matrix(args):
     workspace = workspace_path(args.workspace)
     verify_release(workspace)
     base = workspace / "benchmark/compare"
     builds = read_builds(workspace)
-    output = workspace / ".tmp" / args.workload
+    size, concurrency, output_name = measurement_shape(args.workload, args.payload_bytes, args.concurrency)
+    output = workspace / ".tmp" / output_name
     if output.exists():
         raise FileExistsError(output)
     observer = args.resource_observer.resolve(strict=True) if args.resource_observer else None
     if args.workload in TRANSPORT and args.workload != "rest-h2c" and observer is None:
         raise ValueError("paired transport requires --resource-observer for synchronized host and guest samples")
-    command = ["-size", str(PROFILE["echo"]["bytes"]), "-concurrency", str(PROFILE["echo"]["concurrency"]),
-               "-settle-timeout", "5m"]
+    command = ["-size", str(size), "-concurrency", str(concurrency), "-settle-timeout", "5m"]
     assets = None
     if observer:
         command += ["-resource-observer", str(observer)]
@@ -172,6 +202,8 @@ def run_matrix(args):
         artifact = Path(echo["path"])
         runner = artifact / "runner"
         rounds, tls, role = TRANSPORT[args.workload]
+        if role not in echo:
+            raise ValueError(f"{args.workload} requires the tuned echo build")
         image, client = echo[role]["id"], "/client"
         command += ["-image", image, "-rounds", str(rounds)]
         if args.workload == "rest-h2c":
@@ -182,8 +214,7 @@ def run_matrix(args):
                     subprocess.run(["go", "build", "-trimpath", "-overlay", overlay, "-o",
                                     artifact / f"{tool}-dedicated", f"./cmd/{tool}"], cwd=base, env=GO, check=True)
         else:
-            command += ["-baseline-image", echo["stock"]["id"], "-baseline-framework", "grpc",
-                        "-candidate-framework", "luxo-h2-prototype", "-observe-host-cpu", "-min-host-idle", "85"]
+            command += paired_transport_args(args.workload, echo["stock"]["id"])
         if tls:
             command.append("-tls")
     with control_paths(workspace, output, assets, args.shared_scratch) as (cwd, destination, assets):
@@ -191,7 +222,7 @@ def run_matrix(args):
         command += ["-output", str(destination)]
         if assets:
             command += ["-query-assets", str(assets)]
-        save(workspace / ".tmp" / f"{args.workload}.argv.json", [str(runner), *command])
+        save(workspace / ".tmp" / f"{output_name}.argv.json", [str(runner), *command])
         subprocess.run([runner, *command], cwd=cwd, check=True)
     if args.workload in QUERIES:
         with (output / "report.json").open("x") as receipt:
@@ -209,8 +240,8 @@ def cleanup(args):
     workspace = workspace_path(args.workspace)
     state = read_builds(workspace)
     images = []
-    if "echo" in state:
-        images.extend(state["echo"][role] for role in ("stock", "tuned"))
+    echo = state.get("echo", {})
+    images.extend(echo[role] for role in ("stock", "tuned") if role in echo)
     if "postgres" in state:
         images.append(state["postgres"]["image"])
     for image in images:
@@ -237,11 +268,14 @@ if __name__ == "__main__":
     building = sub.add_parser("build", help="build the echo or verified PostgreSQL fixture images")
     building.add_argument("workspace", type=Path)
     building.add_argument("group", choices=("echo", "postgres"))
+    building.add_argument("--stock-only", action="store_true", help="build only the stock echo image")
     building.add_argument("--db-image", default=PROFILE["postgres"], help="local PostgreSQL image")
     building.set_defaults(action=build)
     measure = sub.add_parser("measure", help="run one Go or PostgreSQL cohort")
     measure.add_argument("workspace", type=Path)
     measure.add_argument("workload", choices=(*TRANSPORT, *QUERIES))
+    measure.add_argument("--payload-bytes", type=int, choices=(128, 4096, 65536), help="native RPC echo payload")
+    measure.add_argument("--concurrency", type=int, choices=(1, 8, 32), help="native RPC in-flight calls")
     measure.add_argument("--resource-observer", type=Path, help="resource stream launcher for a remote Docker host")
     measure.add_argument("--shared-scratch", type=Path,
                          help="existing Docker-visible directory when the VM cannot see the checkout")

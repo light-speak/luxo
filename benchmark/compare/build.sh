@@ -53,7 +53,9 @@ rg --files ../../luxo/go.mod ../../luxo/go.sum ../../luxo/pkg ../../luxo/interna
 build_linux() {
   local binary="$1"
   shift
-  CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -p 2 -trimpath -o "$artifact/$binary" "$@" "./cmd/$binary"
+  # release-source.json records the actual source. The enclosing checkout can
+  # belong to a different repository or commit.
+  CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -p 2 -trimpath -buildvcs=false -o "$artifact/$binary" "$@" "./cmd/$binary"
   go version -m "$artifact/$binary" > "$artifact/$binary-build.txt"
 }
 build_linux server
@@ -64,7 +66,7 @@ if [[ $profile != stock ]]; then
   python3 gohttp2/prepare.py "$profile" "$artifact/go-http2"
   build_linux client -overlay "$artifact/go-http2/overlay.json" -ldflags "-X main.goHTTP2ClientProfile=$profile"
 fi
-go build -p 2 -trimpath -o "$artifact/runner" ./cmd/runner
+go build -p 2 -trimpath -buildvcs=false -o "$artifact/runner" ./cmd/runner
 shasum -a 256 "$artifact/server" "$artifact/client" "$artifact/runner" > "$artifact/binaries.sha256"
 if [[ $profile != stock ]]; then
   shasum -a 256 "$artifact/client-stock" >> "$artifact/binaries.sha256"
