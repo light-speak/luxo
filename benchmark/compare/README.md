@@ -120,6 +120,8 @@ python3 benchmark/compare/browser/run.py "$workspace" --edge "$edge"
 
 Both production bundles use the same journeys. Each frontend/backend combination loads the first 100 rows, advances to the 28-row page, and opens the same item. The runner checks the returned content and records DOM commit and second-frame timing across 24 position-balanced rounds. `--rounds 1` runs a smoke check across all eight combinations.
 
+Each phase also records the browser request start to response body completion, body completion to decoded and normalized data, and the full API call to data readiness. The body-to-ready interval includes browser scheduling. The report provides P50, P95, and P99 for these intervals, DOM commit, and the second animation frame. With fewer than 100 journeys per combination, nearest-rank P99 is the largest sample. Raw API timing comes from same-origin Resource Timing. The proxy records upstream HTTP version and request/response bytes for all three calls.
+
 ## SDK clients
 
 Build echo first. Use the platform toolchain recorded in the profile. The Kotlin build uses the core Gradle wrapper and Java 26.0.1.
