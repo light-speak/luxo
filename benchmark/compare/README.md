@@ -18,6 +18,65 @@ python3 "$suite" build "$workspace" echo
 
 `prepare` checks out the exact core commit in a separate directory, generates the echo fixtures, checks the pinned Go module graph and writes `release-source.json`. Use `--offline` after populating the Go module cache. A shallow checkout needs to contain the profile commit. Fetch that commit first or pass a local checkout that contains it with `--core-checkout`.
 
+## Native Go RPC
+
+The same echo fixture exercises the production LRPC client and server over TCP.
+Prepare a fresh workspace at the revision from the [native RPC report](../../docs/benchmarks/native-rpc.md).
+
+```sh
+suite=benchmark/compare/run.py
+workspace=.tmp/luxo-native-rpc
+
+python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 "$suite" build "$workspace" echo --stock-only
+```
+
+Set `observer` using the [Linux resource observer instructions](#go-http2).
+If Docker cannot see the checkout, pass `--shared-scratch` with a Docker-visible directory to each measurement.
+Each pair alternates its order across four rounds. The default payload is 4 KiB with
+eight concurrent calls. The `--payload-bytes` option accepts 128, 4096 or 65536.
+The `--concurrency` option accepts 1, 8 or 32. Result directories and runner argument
+files include both settings. Both sides validate every response byte. LRPC uses
+its connection pool. The stock HTTP/2 clients multiplex calls on their connections.
+The dedicated HTTP/2 arm uses an unpatched Go `net/http.Transport` with the
+benchmark's request buffer pool, sized response reads and 8 KiB connection read buffer.
+LRPC and the dedicated HTTP/2 server share the generated Luxo schema and handlers.
+grpc-go uses its normal client and server with a generated Protobuf payload and a unary echo adapter.
+
+The full native matrix uses 4 KiB payloads at concurrency 1, 8, and 32 for
+both cleartext pairs. The 128-byte and 64 KiB cleartext comparisons use LRPC
+and grpc-go at concurrency 8. The TLS cohort compares the stock dedicated HTTP/2
+path and grpc-go at 4 KiB and concurrency 8.
+
+```sh
+for workers in 8 1 32; do
+  for pair in lrpc-grpc-cleartext lrpc-http2-cleartext; do
+    python3 "$suite" measure "$workspace" "$pair" --concurrency "$workers" --resource-observer "$observer"
+  done
+done
+for size in 128 65536; do
+  python3 "$suite" measure "$workspace" lrpc-grpc-cleartext --payload-bytes "$size" --resource-observer "$observer"
+done
+python3 "$suite" measure "$workspace" grpc-tls-stock --resource-observer "$observer"
+python3 benchmark/compare/transport_report.py "$workspace" --native-matrix > native-matrix.json
+python3 benchmark/compare/transport_report.py "$workspace" --native-matrix --markdown > native-matrix.md
+```
+
+Export while the build artifacts are available. The exporter verifies the binary and payload digests, recomputes the summaries, and preserves run order and resources. The matrix export requires every cohort to pass with the same stock build. To export just one cohort, pass its directory name, such as `lrpc-grpc-cleartext-4096b-c8`, in place of `--native-matrix`.
+
+Use the existing connection diagnostic from the prepared benchmark module on Linux ARM64.
+It records accepted TCP connections and server-side `net.Conn` operations after warmup.
+The TLS diagnostic exercises grpc-go and the dedicated Luxo HTTP/2 path with
+the same TLS 1.3 certificate fixture at concurrency 1, 8, and 32.
+
+```sh
+(
+  cd "$workspace/benchmark/compare"
+  LUXO_IO_DIAGNOSTIC=1 GOWORK=off go test -count=1 -v ./internal/transport \
+    -run '^(TestTransportConcurrencyConnections|TestTLSMultiplexedTransportConnections)$/^(grpc|luxo-rpc|luxo-h2-prototype)$'
+)
+```
+
 ## Go HTTP/2
 
 The echo services validate the same 4 KiB response. Each run uses eight in-flight requests with five seconds of warmup and ten seconds of measurement. The stock and tuned builds share the Luxo server. The tuned Go load client uses a source-hashed overlay from [gohttp2/](gohttp2/).

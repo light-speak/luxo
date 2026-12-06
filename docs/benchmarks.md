@@ -4,7 +4,7 @@
 
 The server benchmarks ran in a Colima Linux ARM64 VM. SDK and browser clients ran on the macOS host. Every timed API response was checked.
 
-[Go HTTP/2](#go-http2) · [PostgreSQL queries](#postgresql-queries) · [SDK clients](#sdk-clients) · [Swift transports](#swift-transports-on-macos) · [Browser applications](#browser-applications) · [Sample data](#sample-data)
+[Go HTTP/2](#go-http2) · [Native Go RPC](benchmarks/native-rpc.md) · [PostgreSQL queries](#postgresql-queries) · [SDK clients](#sdk-clients) · [Swift transports](#swift-transports-on-macos) · [Browser applications](#browser-applications) · [Sample data](#sample-data)
 
 ## Go HTTP/2
 
