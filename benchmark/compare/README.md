@@ -98,6 +98,56 @@ python3 "$suite" measure "$workspace" optimized-grpc-h2c --resource-observer "$o
 python3 "$suite" measure "$workspace" optimized-grpc-tls --resource-observer "$observer"
 ```
 
+### Unary calls with long-lived LRPC streams
+
+For the [published Linux ARM64 cohort](../../docs/benchmarks/lrpc-fairness.md),
+build the fixture and load client as one process. They use the production pool
+and communicate over TCP loopback inside the container.
+
+```sh
+suite=benchmark/compare/run.py
+workspace=.tmp/luxo-lrpc-fairness
+python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+build_dir="$PWD/$workspace/.tmp/fairness-image"
+mkdir -p "$build_dir"
+GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+  go -C "$workspace/benchmark/compare" build -mod=readonly -trimpath -buildvcs=false \
+  -o "$build_dir/fairness" ./cmd/lrpc-fairness
+cat > "$build_dir/Dockerfile" <<'EOF'
+FROM scratch
+COPY fairness /fairness
+USER 65534:65534
+ENTRYPOINT ["/fairness"]
+EOF
+tag="luxo-benchmark:lrpc-fairness-$$"
+docker build --network=none --pull=false --tag "$tag" "$build_dir"
+lrpc_fairness() {
+  docker run --rm --pull=never --network=none --read-only \
+    --cpuset-cpus 0,1 --cpus 2 --memory 1g --memory-swap 1g --pids-limit 128 \
+    -e GOMAXPROCS=2 "$tag" "$@"
+}
+lrpc_fairness
+lrpc_fairness -streams 24
+lrpc_fairness -streams 24 -stream-period 20ms
+docker image rm "$tag"
+```
+
+Each timed unary response is verified, and active streams check the sequence
+and payload of every message. The runner also validates every subscription’s
+terminal result during teardown. The JSON result includes unary latency and request
+rate, receive latency for stream messages inside the timed window, and connection
+accepts before and during timing. Fully leased cases hold the reserved unary
+calls at the server while checking 16 excess-stream rejections. They then cancel
+one stream through its context and verify the first message on its replacement
+before releasing and validating the held unary replies. This preflight has
+separate latency fields. The process CPU difference covers the timed window.
+Peak RSS is the process high-water mark at the end of timing. For formal sampling,
+run the three scenarios in each cyclic order, with five seconds of warmup and ten
+seconds of timing per run. Before each run use `runner -probe` to verify at least
+30 continuous seconds with 85% host CPU idle, stable Docker containers, no swap-out,
+and the expected thermal and Docker resource readings. Save each JSON result and the
+probe observations. The published data records the measured container arguments.
+
 ## Kitex and Kratos microservices
 
 Use the pinned Go version, Linux ARM64 Docker daemon, and macOS host resource observer. The Go framework adapters have independent modules. Kitex uses generated Protobuf over TTHeader and its long connection pool. Kratos uses generated Protobuf over gRPC and a fixed endpoint through `pick_first`. Authentication, compression, and TLS are disabled in these cohorts.
