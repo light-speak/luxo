@@ -1,4 +1,7 @@
+import { createClient } from '@connectrpc/connect'
+import { createConnectTransport } from '@connectrpc/connect-web'
 import { FetchTransport } from '@luxojs/client'
+import { PostsService } from './generated/posts_pb.js'
 import { LuxoClient } from './generated/client.js'
 
 export type Post = { id: string; title: string; user: { name: string } }
@@ -10,6 +13,11 @@ const backend = location.pathname.split('/')[2]
 const client = backend === 'luxo-binary'
   ? new LuxoClient(new FetchTransport('/api/' + backend + '/luvia', { mode: 'binary' }))
   : undefined
+const connect = backend === 'connect-pg'
+  ? createClient(PostsService, createConnectTransport({ baseUrl: location.origin + '/api/connect-pg', useBinaryFormat: true }))
+  : undefined
+const listPaths = ['id', 'title', 'user.name']
+const detailPaths = ['id', 'title', 'summary', 'published', 'user.name']
 
 async function request<T>(route: string, params: object, query?: string, key?: string): Promise<T> {
   const response = await fetch('/api/' + backend + (query ? '/graphql' : '/fair/' + route), {
@@ -38,6 +46,10 @@ export async function list(page: number): Promise<Post[]> {
     const result = await client.listPosts({ page: BigInt(page), pageSize: 100n, $select, $sorters })
     return result.items.map(normalize)
   }
+  if (connect) {
+    const result = await connect.listPosts({ page, pageSize: 100, readMask: { paths: listPaths }, sorters: $sorters })
+    return result.items.map(normalize)
+  }
   const result = backend === 'gqlgen-pg'
     ? await request<{ items: RawPost[] }>('listPosts', { page, size: 100, sorters: $sorters },
       'query($page:Int!,$size:Int!,$sorters:[SorterInput!]) { listPosts(page:$page,pageSize:$size,sorters:$sorters) { items { id title user { name } } total page pageSize } }',
@@ -49,6 +61,10 @@ export async function list(page: number): Promise<Post[]> {
 export async function detail(id: string): Promise<Detail> {
   let row: RawDetail
   if (client) row = await client.getPost({ id: BigInt(id), $select: detailSelection })
+  else if (connect) {
+    const response = await connect.getPost({ id: BigInt(id), readMask: { paths: detailPaths } })
+    row = { ...response, summary: response.summary && (response.summary.value ?? null) }
+  }
   else if (backend === 'gqlgen-pg') row = await request<RawDetail>('getPost', { id: Number(id) },
       'query($id:Int64!) { getPost(id:$id) { id title summary published user { name } } }', 'getPost')
   else row = await request<RawDetail>('getPost', { id: Number(id), $select: detailSelection })
