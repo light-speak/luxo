@@ -2,6 +2,11 @@ package rpc
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"strings"
 	"testing"
 )
 
@@ -69,6 +74,88 @@ func TestDirectCallEnvelopeEmptyMaskIgnoresBackingStorage(t *testing.T) {
 	}
 	if storage[0] != 0xa5 {
 		t.Fatal("empty mask backing storage was modified")
+	}
+}
+
+func TestScatterCallFrameMatchesOwnedWire(t *testing.T) {
+	conn := &poolConn{Conn: &net.TCPConn{}}
+	for _, tc := range []struct {
+		name    string
+		size    int
+		token   string
+		scatter bool
+	}{
+		{"buffered", 63 << 10, "", false},
+		{"byte boundary", (64 << 10) - 13, "", false},
+		{"after byte boundary", (64 << 10) - 12, "", true},
+		{"64 KiB", 64 << 10, "", true},
+		{"metadata crosses limit", 48 << 10, strings.Repeat("a", 16<<10), true},
+		{"large", 192 << 10, "token", true},
+		{"scatter upper boundary", maxScatterFrameSize - 13, "", true},
+		{"beyond scatter upper boundary", maxScatterFrameSize - 12, "", false},
+		{"one MiB", 1 << 20, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := callRequest{apiID: 128, token: tc.token, mask: []byte{1, 2, 3}, params: bytes.Repeat([]byte{17}, tc.size)}
+			previousCapacity := cap(conn.requestBuf)
+			frame, tcp, err := request.prepare(conn)
+			if err != nil || (tcp != nil) != tc.scatter {
+				t.Fatalf("scatter selected=%t: %v", tcp != nil, err)
+			}
+			var got, want bytes.Buffer
+			if tcp != nil {
+				err = writeScatterRequest(&got, frame, request.params)
+			} else {
+				err = writePreparedFrame(&got, frame)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writePreparedFrame(&want, prepareCallFrame(requestKindCall, request.token, request.apiID, request.mask, request.params)); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.Bytes(), want.Bytes()) ||
+				int(binary.BigEndian.Uint32(frame)) != got.Len()-4 {
+				t.Fatal("scatter changed request wire bytes")
+			}
+			capacity := cap(conn.requestBuf)
+			if capacity > maxRetainedFrameSize || tcp != nil && capacity > max(previousCapacity, len(frame), len(frameInput{}.window)) {
+				t.Fatalf("scatter grew request scratch to %d bytes", capacity)
+			}
+		})
+	}
+}
+
+func TestScatterSelectionRequiresSubstantialParams(t *testing.T) {
+	conn := &poolConn{Conn: &net.TCPConn{}}
+	r := callRequest{apiID: 1, mask: make([]byte, 64<<10), params: []byte{0}}
+	frame, tcp, err := r.prepare(conn)
+	if tcp != nil || err != nil || len(frame) <= maxRetainedFrameSize {
+		t.Fatalf("large mask with small parameters took the scatter path: %v", err)
+	}
+}
+
+func TestScatterCallRejectsOversizeAndKeepsFallback(t *testing.T) {
+	conn := &poolConn{Conn: &net.TCPConn{}, requestBuf: make([]byte, 0, 32)}
+	r := callRequest{apiID: 1, params: make([]byte, maxFrameSize)}
+	prefix, tcp, err := r.prepare(conn)
+	if tcp != nil || prefix != nil || !errors.Is(err, errRequestFrameTooLarge) || cap(conn.requestBuf) != 32 {
+		t.Fatalf("oversize changed connection scratch or allowed write: %v", err)
+	}
+	plain, peer := net.Pipe()
+	defer plain.Close()
+	defer peer.Close()
+	r.params = make([]byte, 64<<10)
+	prefix, tcp, err = r.prepare(plain)
+	if tcp != nil || prefix == nil || err != nil {
+		t.Fatalf("unexpected scatter on an untracked connection: %v", err)
+	}
+	prefix, tcp, err = r.prepare(&poolConn{Conn: plain})
+	if tcp != nil || prefix == nil || err != nil {
+		t.Fatalf("unexpected scatter on wrapped transport: %v", err)
+	}
+	if err := writeScatterRequest(shortPrefaceWriter{}, make([]byte, 8), []byte{1, 2, 3}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short scatter write: %v", err)
 	}
 }
 
