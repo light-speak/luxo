@@ -6,10 +6,12 @@ import json
 import math
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
+import time
 
-from results import MATCH_FIELDS, compare, integer, measurement_orders, require, validate
+from results import MATCH_FIELDS, compare, compare_startup, integer, measurement_orders, require, validate
 
 
 def fingerprint(files):
@@ -49,6 +51,61 @@ def execute(command, output, name, timeout):
     return row
 
 
+def startup_lines(pipe, transcript, deadline):
+    pending = bytearray()
+    descriptor = pipe.fileno()
+    while True:
+        newline = pending.find(b'\n')
+        if newline >= 0:
+            line = bytes(pending[:newline])
+            del pending[:newline + 1]
+            yield line
+            continue
+        wait = deadline - time.monotonic()
+        if wait <= 0 or not select.select([descriptor], [], [], wait)[0]:
+            raise TimeoutError('SDK startup controller deadline exceeded')
+        received = os.read(descriptor, 65536)
+        if not received:
+            require(not pending, 'incomplete benchmark phase line')
+            return
+        transcript.write(received)
+        pending.extend(received)
+        require(len(pending) <= 65536, 'oversized benchmark phase line')
+
+
+def execute_startup(command, output, name, timeout):
+    env = dict(os.environ, LUXO_BENCH_PHASE_CONTROL='1')
+    with (output / (name + '.stdout')).open('wb') as transcript, (output / (name + '.stderr')).open('wb') as stderr:
+        deadline = time.monotonic() + timeout
+        started = time.monotonic_ns()
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                              env=env, start_new_session=True) as child:
+            try:
+                lines = startup_lines(child.stdout, transcript, deadline)
+                ready = next(lines, b'null')
+                elapsed = time.monotonic_ns() - started
+                require(json.loads(ready) == {'benchmark_phase': 'ready'}, 'expected benchmark phase ready')
+                child.stdin.write(b'go\n')
+                child.stdin.flush()
+                require(json.loads(next(lines, b'null')) == {'benchmark_phase': 'done'}, 'expected benchmark phase done')
+                child.stdin.write(b'ack\n')
+                child.stdin.flush()
+                row = json.loads(next(lines, b'null'))
+                require(next(lines, None) is None, 'unexpected data after SDK startup report')
+                require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0, name + ': command failed')
+            except BaseException as error:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise TimeoutError(name + ': SDK startup deadline exceeded') from None
+                raise
+    require(isinstance(row, dict) and 'process_to_first_echo_ns' not in row, 'invalid SDK startup JSON report')
+    return dict(row, process_to_first_echo_ns=elapsed)
+
+
 def save(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
 
@@ -74,6 +131,12 @@ def verify_artifacts(clients, hashes):
 
 def collect(config, output):
     orders, timeout, expected, calls, hashes = prepare(config)
+    startup = config.get('measure_startup', False)
+    require(type(startup) is bool, 'invalid SDK startup mode')
+    if startup:
+        require(calls == expected['concurrency'] == expected['warmup_calls'] == 1 and config['rounds'] % 2 == 0,
+                'startup requires a single worker, first echo and follow-up call')
+    launch = execute_startup if startup else execute
     output.mkdir(parents=True, exist_ok=False)
     save(output / 'config.json', config)
     rows = []
@@ -82,12 +145,12 @@ def collect(config, output):
             for position, name in enumerate(order):
                 client = config['clients'][name]
                 verify_artifacts(config['clients'], hashes)
-                raw = execute(client['command'], output, f'{number}-{name}', timeout)
+                raw = launch(client['command'], output, f'{number}-{name}', timeout)
                 verify_artifacts(config['clients'], hashes)
                 row = normalize(raw, expected, name, number, position, hashes[name], calls)
                 rows.append(row)
                 save(output / 'runs.json', rows)
-        result = compare(rows)
+        result = compare_startup(rows) if startup else compare(rows)
         save(output / 'comparison.json', result)
         return result
     except (ValueError, OSError, TimeoutError, KeyboardInterrupt) as error:
