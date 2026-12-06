@@ -25,6 +25,8 @@ The server benchmarks ran in a Colima Linux ARM64 VM. SDK and browser clients ra
 
 The standard-client cohorts had four runs per implementation. The tuned cohorts had two. The tuned Luxo benchmark client changes read-buffer reuse, write coalescing and flow-control updates. The Luxo server binary stays the same, and grpc-go uses its ordinary client in both cohorts.
 
+The [Go microservice report](benchmarks/framework-microservices.md) measures Luxo LRPC, Kitex TTHeader, grpc-go, and Kratos gRPC over direct and two-hop paths.
+
 ## PostgreSQL queries
 
 Each request returns 100 articles from a warm PostgreSQL 16.14 fixture with 128 articles and 16 related users. Narrow selects `id`, `title` and `user.name`. Wide adds `content`, `summary`, `views` and `published`. The query harness uses eight concurrent H2C requests and four rounds with rotating implementation order. The server, client and database each had one CPU, with a database connection pool capped at two.

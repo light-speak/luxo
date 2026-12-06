@@ -28,6 +28,8 @@ type config struct {
 	ResourceObserver                          string  `json:",omitempty"`
 	MinHostIdle                               float64 `json:",omitempty"`
 	ObserveHostCPU                            bool    `json:",omitempty"`
+	ClockAlignmentRetries                     int     `json:",omitempty"`
+	ServiceChain                              bool    `json:",omitempty"`
 	TLS                                       bool
 	Rounds, Size, Concurrency                 int
 	Timeout                                   time.Duration
@@ -61,6 +63,8 @@ func main() {
 	baseline := flag.String("baseline-image", "", "compare only Luxo against this immutable baseline image, alternating order")
 	flag.Float64Var(&c.MinHostIdle, "min-host-idle", 0, "optional minimum macOS CPU idle percentage for paired transport diagnostics")
 	flag.BoolVar(&c.ObserveHostCPU, "observe-host-cpu", false, "sample macOS CPU ticks during paired measurement")
+	flag.IntVar(&c.ClockAlignmentRetries, "retry-clock-alignment", 0, "maximum repeats of a paired run rejected for clock alignment")
+	flag.BoolVar(&c.ServiceChain, "service-chain", false, "paired cleartext client → service → downstream fixture")
 	flag.StringVar(&c.CandidateFramework, "candidate-framework", "luxo", "paired candidate: luxo, luxo-buffered, luxo-server-buffered[-8k|-16k] or luxo-client-buffered")
 	flag.StringVar(&c.BaselineFramework, "baseline-framework", "luxo", "explicit paired baseline transport")
 	flag.StringVar(&c.Image, "image", "luxo-benchmark:local", "prebuilt image")

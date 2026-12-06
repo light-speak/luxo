@@ -45,6 +45,8 @@ def copy_harness(compare, destination):
 
     for path in ('cmd', 'fixture', 'gohttp2', 'internal', 'sdk', 'browser'):
         shutil.copytree(compare / path, target / path, ignore=omit_generated)
+    if (compare / 'microservices').is_dir():
+        shutil.copytree(compare / 'microservices', target / 'microservices', ignore=omit)
     for path in ('go.mod', 'go.sum', 'Dockerfile', 'build.sh', 'stage_release.py', 'run.py',
                  'docker_run.py', 'cohorts.py', 'reports.py', 'profile.json'):
         shutil.copy2(compare / path, target / path)

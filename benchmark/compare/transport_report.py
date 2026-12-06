@@ -102,15 +102,19 @@ def build_manifest(workspace, build, image_id):
     }
 
 
-def resources(directory):
+def resources(directory, service_chain=False):
     document = read(directory / "resource-summary.json")
+    labels = {"client": "client", "server": "server"}
+    if service_chain:
+        labels["server-downstream"] = "downstream"
     sides = {}
     for tag, data in document["Containers"].items():
-        match = re.fullmatch(r"luxo-bench-(client|server)-\d+", tag)
-        if not match or match[1] in sides or data["Error"] or data["Invalid"] or data["Samples"] <= 0:
+        match = re.fullmatch(r"luxo-bench-([a-z-]+)-\d+", tag)
+        role = labels.get(match[1]) if match else None
+        if role is None or role in sides or data["Error"] or data["Invalid"] or data["Samples"] <= 0:
             raise ValueError("invalid transport resource summary")
-        sides[match[1]] = data
-    if set(sides) != {"client", "server"}:
+        sides[role] = data
+    if set(sides) != set(labels.values()):
         raise ValueError("incomplete transport resource summary")
     return {"scope": document["Scope"], **sides}
 
@@ -139,7 +143,7 @@ def round_sample(directory, config):
         "round": status["Round"], "started": status["Started"], "finished": status["Finished"],
         "payloadSHA256": result["PayloadSHA256"], "mode": result["Mode"],
         "warmup": result["Warmup"], "measurement": result["Measurement"],
-        "resources": resources(directory), "environment": environment(directory),
+        "resources": resources(directory, config.get("ServiceChain", False)), "environment": environment(directory),
     }
 
 

@@ -98,6 +98,24 @@ python3 "$suite" measure "$workspace" optimized-grpc-h2c --resource-observer "$o
 python3 "$suite" measure "$workspace" optimized-grpc-tls --resource-observer "$observer"
 ```
 
+## Kitex and Kratos microservices
+
+Use the pinned Go version, Linux ARM64 Docker daemon, and macOS host resource observer. The Go framework adapters have independent modules. Kitex uses generated Protobuf over TTHeader and its long connection pool. Kratos uses generated Protobuf over gRPC and a fixed endpoint through `pick_first`. Authentication, compression, and TLS are disabled in these cohorts.
+
+```sh
+framework_workspace=.tmp/luxo-frameworks
+python3 "$suite" prepare "$framework_workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 benchmark/compare/microservices/run.py "$framework_workspace" --observer "$observer"
+python3 benchmark/compare/microservices/run.py "$framework_workspace" --observer "$observer" --chain --socket-diagnostics
+python3 benchmark/compare/framework_report.py \
+  --direct "$framework_workspace/.tmp/framework-direct" \
+  --chain "$framework_workspace/.tmp/framework-chain" > framework-results.json
+```
+
+Pass `--shared-scratch` to both runs if the Docker VM cannot bind the checkout. The first run pairs each adapter against its direct control at 1, 8 and 32 concurrent 4 KiB calls. The second pairs two-hop paths at 8 concurrent calls, with one fixed core per service and two for the client. Only the downstream server transforms the first response byte. The client reverses that change and verifies the entire reply. In Colima, `--socket-diagnostics` separately captures two warm socket snapshots and verifies both services' call counts. The diagnostic runs before the steady-state cohorts.
+
+Each cohort uses four paired rounds with alternating starting order. Each arm warms for five seconds and measures for ten. It records per-arm quantiles, full response validation and resource readings. The host and Docker observations must pass the stability checks. A clock alignment rejection is kept with the original data before the same arm is repeated. The command removes the images and containers it creates and keeps raw data under the prepared workspace.
+
 ## PostgreSQL and browser
 
 Pull the PostgreSQL 16.14 image pinned in [profile.json](profile.json). The query build verifies the expected responses and SQL in both HTTP/1.1 and H2C before producing the measurement image. The two timed workloads each return 100 records per request, with eight concurrent requests and a two-connection database pool.
