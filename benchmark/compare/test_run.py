@@ -1,4 +1,7 @@
 from pathlib import Path
+from runpy import run_path
+import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -161,6 +164,53 @@ class NativeRPCWorkloadTest(unittest.TestCase):
         self.assertIn("TLS 1.3 | 4 KiB | 8 | grpc-go | 1,020 [1,010–1,030] | 125.0 | 200.0 | 310.0", markdown)
         self.assertIn("grpc-go | 1.25 | 0.75 | 2.0 | 4.0", markdown)
         self.assertIn("Sampled working set", markdown)
+
+
+class BrowserWorkloadTest(unittest.TestCase):
+    def test_cli_passes_resolved_store_to_all_pnpm_installs(self):
+        script = Path(__file__).resolve().with_name("browser") / "run.py"
+        scratch = script.parents[3] / ".tmp"
+        scratch.mkdir(exist_ok=True)
+        relative_store = Path("test-pnpm-store")
+
+        for use_store in (False, True):
+            with self.subTest(use_store=use_store), TemporaryDirectory(dir=scratch) as name:
+                workspace = Path(name).resolve()
+                (workspace / "release-source.json").write_text("{}")
+                source = workspace / "benchmark/compare/browser"
+                source.mkdir(parents=True)
+                client = workspace / "luxo/packages/client"
+                client.mkdir(parents=True)
+                plugin = client.with_name("vite-plugin")
+                plugin.mkdir()
+                browser = workspace / ".tmp/browser-1"
+                tool = workspace / "unused-tool"
+                tool.touch()
+                argv = [str(script), str(workspace), "--edge", str(tool), "--protoc", str(tool),
+                        "--rounds", "1", "--offline"]
+                expected_flags = ["--offline"]
+                if use_store:
+                    argv += ["--pnpm-store", str(relative_store)]
+                    expected_flags += ["--store-dir", str(relative_store.resolve())]
+                installs = []
+
+                def record_command(arguments, *, cwd, **kwargs):
+                    if arguments[:2] == ["pnpm", "install"]:
+                        installs.append((cwd, arguments[2:]))
+                        if cwd == browser:
+                            raise RuntimeError("browser install captured")
+
+                with (patch.object(sys, "argv", argv), patch.object(sys, "path", sys.path.copy()),
+                      patch("subprocess.check_output", return_value=run.PROFILE["node"]),
+                      patch("subprocess.run", side_effect=record_command),
+                      self.assertRaisesRegex(RuntimeError, "browser install captured")):
+                    run_path(str(script), run_name="__main__")
+
+                self.assertEqual(installs, [
+                    (client, ["--frozen-lockfile", *expected_flags]),
+                    (plugin, ["--frozen-lockfile", *expected_flags]),
+                    (browser, ["--frozen-lockfile", "--ignore-scripts", *expected_flags]),
+                ])
 
 
 if __name__ == "__main__":

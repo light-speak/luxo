@@ -13,10 +13,11 @@ const ports = JSON.parse(await readFile(join(work, 'ports.json'), 'utf8'))
 const engine = process.env.LUXO_BENCH_EDGE
 assert(engine, 'set LUXO_BENCH_EDGE to an installed Edge executable')
 const kinds = Object.keys(ports)
-assert.deepEqual(kinds, ['luxo-binary', 'gin-gorm', 'ent-gin', 'gqlgen-pg'])
+assert.deepEqual(kinds, ['luxo-binary', 'gin-gorm', 'ent-gin', 'gqlgen-pg', 'connect-pg'])
 const variants = ['react', 'vue'].flatMap(app => kinds.map(kind => ({ app, kind })))
-const launches = Number(process.argv[2] ?? 24)
+const launches = Number(process.argv[2] ?? 30)
 assert(launches === 1 || launches >= variants.length && launches % variants.length === 0)
+const connectRoutes = ['/benchmark.posts.v1.PostsService/ListPosts', '/benchmark.posts.v1.PostsService/GetPost']
 
 const apps = new Map()
 for (const app of ['react', 'vue']) {
@@ -31,21 +32,24 @@ const proxy = createServer((req, res) => {
   const route = req.url.split('?')[0].split('/')
   if (route[1] === 'api' && Object.hasOwn(ports, route[2]) && req.method === 'POST') {
     const path = '/' + route.slice(3).join('/')
-    if (!['/luvia', '/graphql', '/fair/listPosts', '/fair/getPost'].includes(path)) {
+    const paths = route[2] === 'connect-pg' ? connectRoutes : ['/luvia', '/graphql', '/fair/listPosts', '/fair/getPost']
+    if (!paths.includes(path)) {
       res.writeHead(404).end()
       return
     }
     const t = performance.now()
-    const record = { kind: route[2], path, requestBytes: 0, responseBytes: 0 }
+    const record = { kind: route[2], path, requestBytes: 0, responseBytes: 0,
+      requestContentType: req.headers['content-type'] }
     seen.push(record)
     const headers = { 'Content-Type': req.headers['content-type'] ?? 'application/json' }
-    for (const key of ['content-length', 'x-luxo-mode', 'x-luxo-protocol']) {
+    for (const key of ['content-length', 'x-luxo-mode', 'x-luxo-protocol', 'connect-protocol-version', 'connect-timeout-ms']) {
       if (req.headers[key] !== undefined) headers[key] = req.headers[key]
     }
     const backend = request({ hostname: '127.0.0.1', port: ports[record.kind], path,
       method: 'POST', headers, agent }, response => {
       record.status = response.statusCode
       record.upstreamHTTP = response.httpVersion
+      record.responseContentType = response.headers['content-type']
       res.setHeader('Cache-Control', 'no-store')
       for (const key of ['content-type', 'content-length', 'x-luxo-protocol']) {
         if (response.headers[key] !== undefined) res.setHeader(key, response.headers[key])
@@ -236,6 +240,13 @@ try {
     const detail = await validate('detail', [101, 128])
     const requests = seen.slice(seenBefore)
     assert.equal(requests.length, 3)
+    if (kind === 'connect-pg') {
+      assert.deepEqual(requests.map(req => req.path), [connectRoutes[0], connectRoutes[0], connectRoutes[1]])
+      for (const req of requests) {
+        assert.equal(req.requestContentType, 'application/proto')
+        assert.equal(req.responseContentType, 'application/proto')
+      }
+    }
     for (const req of requests) {
       assert.equal(req.kind, kind)
       assert.equal(req.status, 200)

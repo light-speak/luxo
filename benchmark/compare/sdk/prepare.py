@@ -20,11 +20,18 @@ def tool_version(args):
     return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True).strip()
 
 
-def stage_core_node(core, offline):
+def pnpm_install_flags(offline, pnpm_store):
+    flags = ["--offline"] if offline else []
+    if pnpm_store is not None:
+        flags += ["--store-dir", str(pnpm_store)]
+    return flags
+
+
+def stage_core_node(core, offline, *, pnpm_store=None):
+    flags = pnpm_install_flags(offline, pnpm_store)
     for package in ("client", "vite-plugin"):
         directory = core / "packages" / package
         if not (directory / "node_modules").exists():
-            flags = ["--offline"] if offline else []
             run(["pnpm", "install", "--frozen-lockfile", *flags], directory)
 
 

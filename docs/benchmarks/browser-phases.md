@@ -1,6 +1,6 @@
 # React and Vue request and rendering measurements
 
-React 19.2.5 and Vue 3.4.3 ran on an Apple M4 Max with headless Edge 158.0.4370.61. The backends and PostgreSQL 16.14 ran in Colima Linux ARM64. An HTTP/1.1 same-origin proxy connected the browser to each backend. Luxo used the generated TypeScript SDK. The other three implementations used Fetch. [Core revision `4891d13`](https://github.com/light-speak/luxo/commit/4891d1395440098367a31d9ac6ad9584b1dc0b27) · [Runner](../../benchmark/compare/README.md#postgresql-and-browser) · [Data and provenance](4891d13-browser-phases.json)
+React 19.2.5 and Vue 3.4.3 ran on an Apple M4 Max with headless Edge 158.0.4370.61. The backends and PostgreSQL 16.14 ran in Colima Linux ARM64. An HTTP/1.1 same-origin proxy connected the browser to each backend. Luxo used the generated TypeScript SDK. The other three implementations used Fetch. [Core revision `4891d13`](https://github.com/light-speak/luxo/commit/4891d1395440098367a31d9ac6ad9584b1dc0b27) · [Data and provenance](4891d13-browser-phases.json)
 
 Each combination ran 24 position-balanced journeys after one warmup journey. Each verified the first 100 rows, the 28 remaining rows, and the same detail record. All 192 timed journeys and 576 HTTP exchanges passed. The reported P99 is the largest sample for each combination.
 
@@ -36,15 +36,21 @@ Values are P95 in milliseconds. Request to body includes transport and server wo
 
 ## Reproduce the run
 
-Use the [runner toolchains](../../benchmark/compare/profile.json) and set `edge` to the executable for Edge 158.0.4370.61. Run on an idle host with the pinned PostgreSQL image available. The older browser profile still checks for Edge 158.0.4370.45, so this cohort passes the explicit version override and records the actual Edge build.
+Use the [recorded four-API runner](https://github.com/light-speak/luxo/tree/4e6d07c40bc3c736d5e6774c919269be39e53dc2/benchmark/compare) and set `edge` to the absolute executable path for Edge 158.0.4370.61. Run on an idle host with the pinned PostgreSQL image available. The recorded profile checks for Edge 158.0.4370.45, so pass the version override. The measurement records the actual Edge build.
 
 ```sh
-suite=benchmark/compare/run.py
-workspace=.tmp/luxo-browser-phases
-python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
-python3 "$suite" build "$workspace" postgres
-python3 benchmark/compare/browser/run.py "$workspace" --edge "$edge" --rounds 24 --different-edge-version
-python3 "$suite" clean "$workspace"
+baseline=.tmp/luxo-browser-phases-src
+git fetch origin refs/pull/278/head
+git worktree add --detach "$baseline" 4e6d07c40bc3c736d5e6774c919269be39e53dc2
+(
+  cd "$baseline"
+  suite=benchmark/compare/run.py
+  workspace=.tmp/luxo-browser-phases
+  python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+  python3 "$suite" build "$workspace" postgres
+  python3 benchmark/compare/browser/run.py "$workspace" --edge "$edge" --rounds 24 --different-edge-version
+  python3 "$suite" clean "$workspace"
+)
 ```
 
 `measurements-24.json` contains every timing and exchange. `report.json` contains the recomputed percentiles. Preserve both along with the source receipt and image hashes before removing the benchmark workspace.
