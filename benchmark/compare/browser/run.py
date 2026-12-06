@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from docker_run import containers, docker, local_port, wait_port
 from reports import browser
 from run import PROFILE, read_builds, save, workspace_path
-from sdk.prepare import stage_core_node
+from sdk.prepare import pnpm_install_flags, stage_core_node
 
 
 FRAMEWORKS = ("luxo-binary", "gin-gorm", "ent-gin", "gqlgen-pg", "connect-pg")
@@ -34,17 +34,16 @@ def generate_connect(workspace, directory, protoc, include, env):
 
 
 def build(workspace, directory, offline, protoc, proto_include, pnpm_store=None):
+    pnpm_store = pnpm_store.resolve() if pnpm_store is not None else None
     source = workspace / "benchmark/compare/browser"
     shutil.copytree(source, directory, ignore=shutil.ignore_patterns("node_modules", "dist", "__pycache__"))
     temporary = directory / "tmp"
     temporary.mkdir()
     env = dict(os.environ, TMPDIR=str(temporary))
     core = workspace / "luxo"
-    stage_core_node(core, offline)
+    stage_core_node(core, offline, pnpm_store=pnpm_store)
     command(["pnpm", "build"], core / "packages/client", env)
-    flags = ["--offline"] if offline else []
-    if pnpm_store is not None:
-        flags += ["--store-dir", str(pnpm_store)]
+    flags = pnpm_install_flags(offline, pnpm_store)
     command(["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", *flags], directory, env)
     runtime = directory / "node_modules/@luxojs/client"
     runtime.mkdir(parents=True)
