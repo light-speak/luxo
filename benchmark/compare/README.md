@@ -1,6 +1,6 @@
 # Luxo framework benchmarks
 
-This suite reruns the workloads in the [beta.1 benchmark report](https://github.com/light-speak/luxo/pull/263). The [profile](profile.json) identifies the core and Swift source revisions, PostgreSQL image, toolchains and measurement settings. Each run writes results to an isolated checkout under `.tmp/`.
+This suite reruns the workloads in the [beta.1 benchmark report](../../docs/benchmarks.md). The [profile](profile.json) identifies the core and Swift source revisions, PostgreSQL image, toolchains and measurement settings. Each run writes results to an isolated checkout under `.tmp/`.
 
 ## Prepare a workspace
 
@@ -140,20 +140,42 @@ Both production bundles use the same journeys. Each frontend/backend combination
 
 ## SDK clients
 
-Build echo first. Use the platform toolchain recorded in the profile. The Kotlin build uses the core Gradle wrapper and Java 26.0.1. For the Swift snapshot, choose Swift 6.4.2 for the Luxo build and pass the Swift 6.3.3 executable for the comparison build. Record any toolchain changes as a new measurement.
+Build echo first. Use the platform toolchain recorded in the profile. The Kotlin build uses the core Gradle wrapper and Java 26.0.1.
 
 ```sh
 python3 benchmark/compare/sdk/prepare.py "$workspace" node
 python3 benchmark/compare/sdk/prepare.py "$workspace" dart --dart "$dart"
 python3 benchmark/compare/sdk/prepare.py "$workspace" kotlin
-python3 benchmark/compare/sdk/prepare.py "$workspace" swift --grpc-swift "$swift_63"
 
-for platform in node dart kotlin swift; do
+for platform in node dart kotlin; do
   python3 benchmark/compare/sdk/measure.py "$workspace" "$platform"
 done
 ```
 
 The SDK runner alternates each platform’s two clients over four pairs, using new processes and warm TLS HTTP/2 connections. Each process makes 8,000 warmup calls and verifies all 40,000 measured responses. The JSON records include the exact client arguments, duration, latency samples and artifact fingerprints. For a connection and correctness check, add `--calls 1 --warmup 1 --rounds 3`.
+
+### Swift transports on macOS
+
+Use Swift 6.4.2. With the echo image already built, run the profile used for the
+three-transport report.
+
+```sh
+python3 benchmark/compare/sdk/prepare.py "$workspace" swift-transports
+python3 benchmark/compare/sdk/measure.py "$workspace" swift-transports
+```
+
+This profile builds URLSession and the official `LuxoNIO` product from the same
+pinned SDK and generated client, plus gRPC Swift. The two Luxo clients share one
+Go HTTP/2 server. gRPC uses the run's fixed 8 MiB connection and stream windows.
+Six default rounds cover all six client orders with eight concurrent 4 KiB
+echo calls. Each process warms up with 8,000 calls and verifies 40,000 measured
+responses. Read the per-transport medians and throughput ranges in
+`$workspace/.tmp/sdk-swift-transports-5000x6/comparison.json`. Use
+`--calls 1 --warmup 1` for a short correctness check with the same six orders.
+
+The earlier four-round URLSession and gRPC cohort is available through the
+`swift` profile. Use Swift 6.4.2 for Luxo and pass the Swift 6.3.3 executable
+as `--grpc-swift` to its preparation command.
 
 ## Results and cleanup
 

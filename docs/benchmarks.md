@@ -73,7 +73,7 @@ Both Luxo clients used the same generated API, SDK commit [`376b4ca`](https://gi
 | Luxo SDK · LuxoNIO | 18,826 [18,637–18,958] | 414.5 | 535.5 | 731.2 |
 | gRPC Swift · SwiftNIO | 13,385 [13,073–13,556] | 582.0 | 738.7 | 994.9 |
 
-Values are medians across runs. The request-rate range is the minimum and maximum across the six runs. [Swift per-run measurements and build provenance](benchmarks/01ca34a-swift-transports.json)
+Values are medians across runs. The request-rate range is the minimum and maximum across the six runs. The public `swift-transports` profile builds all three clients and runs the six orders. [Run the Swift transport comparison](../benchmark/compare/README.md#swift-transports-on-macos) · [Swift per-run measurements and build provenance](benchmarks/01ca34a-swift-transports.json)
 
 <details>
 <summary>Earlier four-round Swift cohort</summary>

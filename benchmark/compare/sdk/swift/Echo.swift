@@ -1,5 +1,9 @@
 import Foundation
-@testable import LuxoClient
+#if LUXO_NIO_BENCHMARK
+    import LuxoClient
+#else
+    @testable import LuxoClient
+#endif
 
 struct BatchResult: Encodable {
     let measurement_started_unix_ms: Int64
@@ -12,7 +16,7 @@ struct BatchResult: Encodable {
 struct RunResult: Encodable {
     let implementation = "luxo"
     #if LUXO_NIO_BENCHMARK
-        let transport_backend = "nio-prototype"
+        let transport_backend = "luxonio"
     #else
         let transport_backend = "urlsession"
     #endif

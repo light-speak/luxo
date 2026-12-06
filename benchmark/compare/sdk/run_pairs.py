@@ -1,4 +1,4 @@
-"""Run fixed SDK commands in alternating order; resource/protocol certification is separate."""
+"""Run fixed SDK commands in balanced orders and retain the verified samples."""
 
 import argparse
 import hashlib
@@ -9,7 +9,7 @@ from pathlib import Path
 import signal
 import subprocess
 
-from results import MATCH_FIELDS, compare, integer, require, validate
+from results import MATCH_FIELDS, compare, integer, measurement_orders, require, validate
 
 
 def fingerprint(files):
@@ -56,16 +56,15 @@ def save(path, value):
 def prepare(config):
     require(isinstance(config, dict), 'configuration object required')
     rounds, timeout = config.get('rounds'), config.get('timeout_seconds')
-    require(integer(rounds, 3), 'at least three rounds required')
     require(type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0,
             'positive finite command timeout required')
-    require(set(config.get('clients', {})) == {'luxo', 'grpc'}, 'both clients required')
     expected = config.get('expected', {})
     require(set(expected) == set(MATCH_FIELDS), 'complete expected workload required')
+    orders = measurement_orders(config.get('clients', {}), rounds, expected['platform'])
     calls = config.get('measured_calls')
     require(integer(calls, 1), 'measured call count required')
     hashes = {name: fingerprint(client['artifacts']) for name, client in config['clients'].items()}
-    return rounds, timeout, expected, calls, hashes
+    return orders, timeout, expected, calls, hashes
 
 
 def verify_artifacts(clients, hashes):
@@ -74,13 +73,12 @@ def verify_artifacts(clients, hashes):
 
 
 def collect(config, output):
-    rounds, timeout, expected, calls, hashes = prepare(config)
+    orders, timeout, expected, calls, hashes = prepare(config)
     output.mkdir(parents=True, exist_ok=False)
     save(output / 'config.json', config)
     rows = []
     try:
-        for number in range(1, rounds + 1):
-            order = ('luxo', 'grpc') if number % 2 else ('grpc', 'luxo')
+        for number, order in enumerate(orders, 1):
             for position, name in enumerate(order):
                 client = config['clients'][name]
                 verify_artifacts(config['clients'], hashes)
@@ -98,10 +96,12 @@ def collect(config, output):
 
 
 def normalize(raw, expected, name, number, position, artifact, calls):
-    metadata = dict(expected, implementation=name, round=number, position=position, artifact_sha256=artifact)
+    implementation = 'luxo' if name in ('urlsession', 'luxonio') else name
+    metadata = dict(expected, implementation=implementation, round=number, position=position, artifact_sha256=artifact)
     for key, value in metadata.items():
         require(key not in raw or raw[key] == value, 'client metadata mismatch: ' + key)
     row = dict(raw, **metadata)
+    row['implementation'] = name
     require(row.get('verified_calls') == calls, 'unexpected measured call count')
     validate(row)
     return row
