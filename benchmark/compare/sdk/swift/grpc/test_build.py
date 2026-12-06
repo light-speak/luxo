@@ -14,7 +14,8 @@ class BuildBoundaryTest(unittest.TestCase):
     def test_stages_shared_proto_and_runs_locked_tests(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
             output = Path(directory) / 'build'
-            with patch.object(module.subprocess, 'run') as execute:
+            with patch.object(module.subprocess, 'run') as execute, \
+                    patch.object(module.subprocess, 'check_output', return_value=str(output / 'bin') + '\n'):
                 module.build(output)
             self.assertEqual(
                 (output / 'Sources/BenchmarkCore/Protos/echo.proto').read_bytes(),
@@ -22,10 +23,12 @@ class BuildBoundaryTest(unittest.TestCase):
             self.assertEqual(
                 (output / 'Sources/BenchmarkCore/MeasurementPhase.swift').read_bytes(),
                 (ROOT / 'benchmark/compare/sdk/swift/MeasurementPhase.swift').read_bytes())
-            command = execute.call_args.args[0]
-            self.assertEqual(command[:2], ['swift', 'test'])
-            self.assertIn('--force-resolved-versions', command)
-            self.assertTrue(execute.call_args.kwargs['check'])
+            self.assertEqual([call.args[0][:2] for call in execute.call_args_list],
+                             [['swift', 'test'], ['swift', 'build']])
+            for call in execute.call_args_list:
+                self.assertIn('--force-resolved-versions', call.args[0])
+                self.assertTrue(call.kwargs['check'])
+            self.assertEqual((output / 'executable.txt').read_text(), str(output / 'bin/GrpcEcho') + '\n')
 
     def test_reject_outside_and_temporary_root(self):
         for path in (ROOT, ROOT / '.tmp', ROOT / 'benchmark/generated'):
