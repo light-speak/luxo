@@ -10,7 +10,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from docker_run import containers, local_port, wait_port
-from run import PROFILE, read_builds, save, workspace_path
+from run import PROFILE, read_builds, workspace_path
+from results import PAIRED_CLIENTS, SWIFT_CLIENTS, measurement_orders
 from run_pairs import collect
 
 
@@ -21,13 +22,13 @@ def files(path):
 
 
 def command_for(workspace, platform, role, build, tools, url):
-    luxo = role == "luxo"
+    luxo = role != "grpc"
     src = workspace / "benchmark/compare/sdk"
     build_meta = json.loads((build / "build.json").read_text())
     ca = tools / "server.crt"
     http = url + "/luvia" if luxo else url
     executable = build_meta.get("executable")
-    directory = build / role
+    directory = build / ("luxo" if role == "urlsession" else role)
     artifacts = [tools / "server", ca, build / "echo.schema.json", build / "build.json"]
     if platform == "node":
         harness = src / "ts" / ("echo.mjs" if luxo else "grpc/echo.mjs")
@@ -58,12 +59,19 @@ def command_for(workspace, platform, role, build, tools, url):
         executable = directory / "echo" if luxo else Path((directory / "executable.txt").read_text().strip())
         command = [executable, http, ca]
         artifacts += [executable]
-        if luxo:
+        if role == "luxonio":
+            artifacts += [directory / "Package.swift", directory / "Package.resolved"]
+        elif luxo:
             artifacts += [directory / "runtime/libLuxoClient.dylib"]
     return command, sorted(set(artifacts)), build_meta["runtime"]
 
 
 def measure(workspace, platform, calls, warmup, rounds):
+    swift_transports = platform == "swift-transports"
+    roles = SWIFT_CLIENTS if swift_transports else PAIRED_CLIENTS
+    platform_name = {"node": "node-esm", "dart": {"darwin": "macos", "linux": "linux"}[sys.platform],
+                     "kotlin": "kotlin-jvm", "swift": "swift-macos", "swift-transports": "swift-macos"}[platform]
+    measurement_orders(roles, rounds, platform_name)
     echo = read_builds(workspace)["echo"]
     tools = Path(echo["path"])
     build = workspace / ".tmp/sdk-build" / platform
@@ -71,13 +79,11 @@ def measure(workspace, platform, calls, warmup, rounds):
     configuration = PROFILE["echo"]
     size, concurrency = configuration["bytes"], configuration["concurrency"]
     payload = bytes((index * 31 + 7) & 255 for index in range(size))
-    clients = {}
-    platform_name = {"node": "node-esm", "dart": {"darwin": "macos", "linux": "linux"}[sys.platform],
-                     "kotlin": "kotlin-jvm", "swift": "swift-macos"}[platform]
+    clients, urls = {}, {}
     with containers(platform) as start:
-        for role in ("luxo", "grpc"):
+        for role in PAIRED_CLIENTS:
             framework = "luxo-h2-prototype" if role == "luxo" else "grpc"
-            if platform == "swift" and role == "grpc":
+            if platform_name == "swift-macos" and role == "grpc":
                 framework = "grpc-static-window"
             server = start(role, "--cpuset-cpus", "0", "--cpus", "1", "--memory", "512m",
                            "--memory-swap", "512m", "--pids-limit", "128", "--read-only",
@@ -85,8 +91,10 @@ def measure(workspace, platform, calls, warmup, rounds):
                            image, "-framework", framework)
             port = local_port(server, 8080)
             wait_port(port)
+            urls[role] = f"https://localhost:{port}"
+        for role in roles:
             argv, artifacts, runtime = command_for(workspace, platform, role, build, tools,
-                                                   f"https://localhost:{port}")
+                                                   urls["grpc" if role == "grpc" else "luxo"])
             time_prefix = ["/usr/bin/time", "-l"] if sys.platform == "darwin" else []
             clients[role] = {"command": [*time_prefix, *map(str, argv), *map(str, (size, concurrency, calls, warmup))],
                              "artifacts": list(map(str, artifacts))}
@@ -104,11 +112,15 @@ def measure(workspace, platform, calls, warmup, rounds):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
-    parser.add_argument("platform", choices=("node", "dart", "kotlin", "swift"))
+    parser.add_argument("platform", choices=("node", "dart", "kotlin", "swift", "swift-transports"))
     parser.add_argument("--calls", type=int, default=PROFILE["sdk"]["measuredCallsPerWorker"])
     parser.add_argument("--warmup", type=int, default=PROFILE["sdk"]["warmupCallsPerWorker"])
-    parser.add_argument("--rounds", type=int, default=PROFILE["sdk"]["rounds"])
+    parser.add_argument("--rounds", type=int)
     args = parser.parse_args()
-    if min(args.calls, args.warmup) < 1 or args.rounds < 3:
-        parser.error("positive call counts and at least three paired rounds required")
-    measure(workspace_path(args.workspace), args.platform, args.calls, args.warmup, args.rounds)
+    if min(args.calls, args.warmup) < 1:
+        parser.error("positive call counts required")
+    rounds = args.rounds
+    if rounds is None:
+        key = "swiftTransportRounds" if args.platform == "swift-transports" else "rounds"
+        rounds = PROFILE["sdk"][key]
+    measure(workspace_path(args.workspace), args.platform, args.calls, args.warmup, rounds)
