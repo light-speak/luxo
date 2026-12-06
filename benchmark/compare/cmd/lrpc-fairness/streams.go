@@ -27,10 +27,9 @@ type streamSamples struct {
 }
 
 type lease struct {
-	sub     *rpc.Subscription
-	cancel  context.CancelFunc
-	closing atomic.Bool
-	done    chan streamSamples
+	sub    *rpc.Subscription
+	cancel context.CancelFunc
+	done   chan streamSamples
 }
 
 type streamGroup struct {
@@ -83,11 +82,11 @@ func (g *streamGroup) open(ctx context.Context) (entry *lease, err error) {
 		return nil, errors.New("stream did not send its first message")
 	}
 	entry = &lease{sub: sub, cancel: cancel, done: make(chan streamSamples, 1)}
-	go func() { entry.done <- g.collect(ctx, entry) }()
+	go func() { entry.done <- g.collect(entry) }()
 	return entry, nil
 }
 
-func (g *streamGroup) collect(ctx context.Context, entry *lease) (samples streamSamples) {
+func (g *streamGroup) collect(entry *lease) (samples streamSamples) {
 	sequence := uint64(1)
 	for frame := range entry.sub.Messages() {
 		received := time.Since(g.origin)
@@ -107,8 +106,13 @@ func (g *streamGroup) collect(ctx context.Context, entry *lease) (samples stream
 			samples.count++
 		}
 	}
-	if !entry.closing.Load() && ctx.Err() == nil {
-		samples.err = fmt.Errorf("stream ended before it was released: %v", entry.sub.Err())
+	switch err := entry.sub.Err(); {
+	case errors.Is(err, context.Canceled):
+		// The local release cancels the subscription.
+	case err == nil:
+		samples.err = errors.New("stream ended before it was released")
+	default:
+		samples.err = fmt.Errorf("stream ended before it was released: %w", err)
 	}
 	return samples
 }
@@ -172,7 +176,6 @@ func (g *streamGroup) close() (latency, error) {
 }
 
 func (entry *lease) stop() {
-	entry.closing.Store(true)
 	entry.cancel()
 }
 

@@ -7,11 +7,54 @@ import signal
 import sys
 import tempfile
 import time
+import evidence
 import runner
 import swift as swift_driver
 
 
+class ProjectionGateTests(unittest.TestCase):
+    def test_gate_runs_only_for_an_enabled_projection(self):
+        with patch.object(evidence.subprocess, 'run') as run, patch.dict(os.environ, {
+            'LUXO_SQL_PROJECTION_GATE': '/test/probe gate', 'LUXO_SQL_PROJECTION': '0',
+        }):
+            evidence.wait_for_projection_gate()
+            run.assert_not_called()
+            os.environ['LUXO_SQL_PROJECTION'] = '1'
+            evidence.wait_for_projection_gate()
+            run.assert_called_once_with(['/test/probe gate'], check=True, timeout=330)
+
+
 class SwiftBuildDriverTests(unittest.TestCase):
+    def test_nio_projection_reuses_pins_and_cleans_swiftpm_scratch(self):
+        source = Path(__file__).resolve().parent
+        core = source.parents[2]
+        with tempfile.TemporaryDirectory(prefix='sql-nio-plan-', dir=core / '.tmp') as directory:
+            work = Path(directory)
+            generated = work / 'generated'
+            generated.mkdir()
+            (generated / 'Client.swift').write_text('import LuxoClient\n')
+
+            def show_bin_path(command, **kwargs):
+                if command == ['swift', '--version']:
+                    return 'Apple Swift version 6.4.2'
+                package = Path(command[command.index('--package-path') + 1])
+                self.assertIn('--force-resolved-versions', command)
+                self.assertEqual((package / 'Sources/NIOProjection/Client.swift').read_text(), 'import LuxoClient\n')
+                binary_dir = package / 'build' / 'release'
+                binary_dir.mkdir(parents=True)
+                (binary_dir / 'NIOProjection').write_bytes(b'release binary')
+                return str(binary_dir)
+
+            with patch.object(swift_driver.subprocess, 'run') as run, patch.object(
+                swift_driver.subprocess, 'check_output', side_effect=show_bin_path
+            ):
+                swift_driver.build_nio_projection(core.parent / 'luxo-swift', source, work)
+            self.assertIn('--force-resolved-versions', run.call_args.args[0])
+            self.assertEqual((work / 'consumer').read_bytes(), b'release binary')
+            self.assertEqual(json.loads((work / 'Package.resolved').read_text())['pins'],
+                             json.loads((source.parent / 'swift/Package.resolved').read_text())['pins'])
+            self.assertFalse(list(work.glob('swift-nio-*')))
+
     def test_prepared_overlay_preserves_final_compiler_diagnostics(self):
         core = Path(__file__).resolve().parents[3]
         with tempfile.TemporaryDirectory(prefix='sql-swift-plan-', dir=core / '.tmp') as directory:
@@ -64,17 +107,37 @@ class ReportTests(unittest.TestCase):
 
 
 class ProjectionReportTests(unittest.TestCase):
-    def report(self):
-        return {'h2Requests': 340, 'otherRequests': 0,
-                'sql': ['SELECT * FROM "products"'] * 170 +
-                       ['SELECT "name", "id" FROM "products"'] * 170}
+    def report(self, runs=1, gateway=False):
+        count = 170 * runs
+        return {'h2Requests': count * 2, 'otherRequests': 0,
+                'rpcRequests': count * 2 if gateway else 0,
+                'binaryRequests': count * 2, 'jsonRequests': 0, 'unknownMode': 0,
+                'apiRequests': {'products': count, 'selectedProducts': count}, 'apiErrors': 0,
+                'sql': ['SELECT * FROM "products"'] * count +
+                       ['SELECT "name", "id" FROM "products"'] * count}
 
     def test_projection_counts(self):
-        runner.validate_projection_report(self.report(), 1)
+        for gateway in (False, True):
+            for runs in (1, 2):
+                with self.subTest(gateway=gateway, runs=runs):
+                    runner.validate_projection_report(self.report(runs, gateway), runs, gateway)
+
+    def test_topology_and_binary_payload_are_verified(self):
+        for key, value in (
+            ('rpcRequests', 0), ('binaryRequests', 339), ('jsonRequests', 1), ('unknownMode', 1),
+            ('apiRequests', {'products': 340}), ('apiErrors', 1),
+        ):
+            with self.subTest(key=key):
+                report = self.report(gateway=True)
+                report[key] = value
+                with self.assertRaises(ValueError):
+                    runner.validate_projection_report(report, 1, True)
+        with self.assertRaises(ValueError):
+            runner.validate_projection_report(self.report(gateway=True), 1, False)
         report = self.report()
-        report['h2Requests'] *= 2
-        report['sql'] *= 2
-        runner.validate_projection_report(report, 2)
+        del report['rpcRequests']
+        with self.assertRaises(ValueError):
+            runner.validate_projection_report(report, 1, False)
 
     def test_rejects_missing_wrong_or_extra_work(self):
         for key, value in [('h2Requests', 339), ('otherRequests', 1),
@@ -268,6 +331,14 @@ class NullableReportTests(unittest.TestCase):
 
 
 class ConsumerCleanupTests(unittest.TestCase):
+    def test_consumer_deadline_includes_build_time(self):
+        with patch.object(runner.subprocess, 'Popen') as start, patch.object(runner, 'stop_consumer_group') as stop:
+            child = start.return_value
+            child.wait.return_value = 0
+            runner.run_consumer(['swift-build'], {}, None, timeout=900)
+        child.wait.assert_called_once_with(timeout=900)
+        stop.assert_called_once_with(child)
+
     def test_exited_parent_does_not_leave_term_ignoring_child(self):
         root = Path(__file__).resolve().parents[3] / '.tmp'
         root.mkdir(exist_ok=True)

@@ -1,6 +1,11 @@
 import Foundation
+#if LUXO_NIO_PROJECTION
+import LuxoClient
+import LuxoNIO
+#else
 import Security
 @testable import LuxoClient
+#endif
 
 
 func check(_ value: Bool) throws {
@@ -17,6 +22,19 @@ func narrow(_ rows: [Product], count: Int = 128) throws {
 }
 @main enum Probe {
     static func main() async throws {
+        #if LUXO_NIO_PROJECTION
+        let transport = try await NIOHTTPTransport.connect(
+            endpoint: CommandLine.arguments[1], trustRootsFile: CommandLine.arguments[2]
+        )
+        transport.setMode(.binary)
+        do {
+            try await measure(try LuxoGeneratedClient(transport: transport))
+            try await transport.close()
+        } catch {
+            try? await transport.close()
+            throw error
+        }
+        #else
         let pem = try String(contentsOfFile: CommandLine.arguments[2], encoding: .utf8)
         let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("---") }.joined()
         guard let certificate = Data(base64Encoded: base64) else { throw NSError(domain: "certificate", code: 1) }
@@ -26,6 +44,7 @@ func narrow(_ rows: [Product], count: Int = 128) throws {
         transport.setMode(.binary)
         let client = try LuxoGeneratedClient(transport: transport)
         try await measure(client)
+        #endif
     }
 
     @MainActor static func measure(_ client: LuxoGeneratedClient) async throws {
@@ -54,8 +73,15 @@ func narrow(_ rows: [Product], count: Int = 128) throws {
         guard let root = ProcessInfo.processInfo.environment["LUXO_SQL_SCRATCH"] else {
             throw NSError(domain: "evidence", code: 1)
         }
-        try output.write(toFile: root + "/projection-swift.csv", atomically: false, encoding: .utf8)
-        print("Swift projection comparison: 340 verified calls; no allocation claim")
+        #if LUXO_NIO_PROJECTION
+        let transport = "LuxoNIO"
+        let file = "projection-swift-nio.csv"
+        #else
+        let transport = "URLSession"
+        let file = "projection-swift.csv"
+        #endif
+        try output.write(toFile: root + "/" + file, atomically: false, encoding: .utf8)
+        print("Swift \(transport) projection comparison: 340 verified calls")
     }
 }
 

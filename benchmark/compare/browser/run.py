@@ -68,7 +68,7 @@ def measure(workspace, directory, edge, rounds, check_version):
     artifact = Path(query["path"])
     seed = (artifact / "seed.sql").read_text()
     with containers("browser") as start:
-        publish = [item for port in range(8080, 8084) for item in ("-p", f"127.0.0.1::{port}")]
+        publish = [item for port in range(8080, 8080 + len(FRAMEWORKS)) for item in ("-p", f"127.0.0.1::{port}")]
         db = start("db", *LIMITS, "--cpuset-cpus", "2", *publish, "-e", "POSTGRES_USER=bench",
                    "-e", "POSTGRES_PASSWORD=bench", "-e", "POSTGRES_DB=fixture", query["database"])
         wait_database(db)
@@ -101,7 +101,7 @@ def measure(workspace, directory, edge, rounds, check_version):
         if status:
             raise RuntimeError(f"browser workload exited {status}")
     path = directory / f"measurements-{rounds}.json"
-    save(directory / "report.json", browser(path, FRAMEWORKS, rounds))
+    save(directory / "report.json", browser(path, FRAMEWORKS, rounds, detailed=True))
     print(path)
 
 
@@ -114,8 +114,9 @@ if __name__ == "__main__":
     parser.add_argument("--different-edge-version", action="store_true",
                         help="run a new measurement instead of matching the archived Edge version")
     args = parser.parse_args()
-    if args.rounds != 1 and (args.rounds < 8 or args.rounds % 8):
-        parser.error("one smoke round or a multiple of eight measurement rounds is required")
+    variants = 2 * len(FRAMEWORKS)
+    if args.rounds != 1 and (args.rounds < variants or args.rounds % variants):
+        parser.error(f"one smoke round or a multiple of {variants} measurement rounds is required")
     workspace = workspace_path(args.workspace)
     directory = workspace / ".tmp" / f"browser-{args.rounds}"
     edge = args.edge.resolve(strict=True)

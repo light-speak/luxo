@@ -8,7 +8,7 @@ Go 1.27.4 on Colima Linux ARM64, hosted by an Apple M4 Max. The production LRPC 
 | 24 idle | 169,288 [169,254–171,235] | 42.0 | 102.4 | 159.7 |
 | 24 sending at 50 Hz each | 168,690 [168,684–169,142] | 41.0 | 102.4 | 167.9 |
 
-All 15,719,501 timed unary replies matched their payloads. The active streams delivered 36,001 verified messages, with P50/P95/P99 receive latencies of 27.6/221.2/753.7 µs. This interval includes queuing from the server's send timestamp to the client's receive timestamp. The table and stream percentiles report medians of three per-run statistics.
+All 15,719,501 timed unary replies matched their payloads. The active streams delivered 36,001 verified messages, with P50/P95/P99 receive latencies of 27.6/221.2/753.7 µs. This interval includes queuing from the server's send timestamp to the client's receive timestamp. The table and stream percentiles report medians of three per-run statistics. The archived data identifies the original runner by hash. The updated runner also checks every subscription’s terminal result during teardown.
 
 | Capacity check | 24 idle | 24 sending |
 | --- | ---: | ---: |
