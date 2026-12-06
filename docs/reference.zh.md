@@ -312,8 +312,11 @@ cp .env.example .env
 
 ```bash
 luxo gen
+go mod tidy
 luxo run
 ```
+
+生成后先运行 `go mod tidy`，解析生成代码的依赖并写入校验和，再首次构建。
 
 上述 beta.1 坐标须等对应产物发布后使用。CLI 与适配器是同仓库的独立 module，
 应与核心固定为同一候选版本。可选后端在 `luxo gen` 前明确选择，切换后须重新生成和构建。
@@ -403,6 +406,9 @@ Go 适配器和 CLI 仍在同一仓库，但各自是独立 module。首轮候�
 | `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.1` |
 
 此表定义发行坐标，不代表已经发布。通过门禁并取得授权后才能发布；发布后还须在外部消费者中关闭 go.work、移除本地 replace，验证真实版本可解析，不能用工作区构建代替发行依赖验收。应用只依赖已选择的适配器。所有 Luxo 模块依赖，包括 CLI 对 PG 的依赖，首轮必须与候选版本一致。
+
+CLI 发版验收从空目录按[快速开始](#快速开始)执行，使用全新的 Go 模块和构建缓存、
+`GOWORK=off` 及 PostgreSQL。执行 `luxo run` 后确认 `GET /health` 返回 HTTP 200。
 
 S3适配器未配置端点时默认使用HTTPS。显式HTTPS或`UseSSL=true`同样要求TLS；内网端点仍可显式使用HTTP。构造器及其他bucket的URL生成会明确拒绝非法bucket名称。
 

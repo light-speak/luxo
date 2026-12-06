@@ -1,0 +1,256 @@
+{
+  "core": "4891d1395440098367a31d9ac6ad9584b1dc0b27",
+  "os": "linux",
+  "architecture": "arm64",
+  "transport": "cleartext",
+  "scope": "Instrumented server net.Conn counts over TCP loopback",
+  "payloadBytes": 4096,
+  "warmupCalls": 128,
+  "observedCalls": 1024,
+  "testSource": "benchmark/compare/internal/transport/diagnostics_test.go",
+  "testSourceSHA256": "1abbba27246392b8cdd6803fc06a795990217514a7fb65fad0681e9c098ca648",
+  "rawLogSHA256": "48e789b4921bc2ec57d982f09c2a11c9ee5bb0ba7f478ba8d9dbf2ca98015e4a",
+  "arguments": [
+    "go",
+    "test",
+    "-count=1",
+    "-v",
+    "./internal/transport",
+    "-run",
+    "^TestTransportConcurrencyConnections$/^(grpc|luxo-rpc|luxo-h2-prototype)$"
+  ],
+  "environment": {
+    "LUXO_IO_DIAGNOSTIC": "1"
+  },
+  "results": [
+    {
+      "framework": "luxo-rpc",
+      "concurrency": 1,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 1.0,
+      "serverReadsPerCall": 2.0,
+      "serverWrittenBytesPerCall": 4103.0
+    },
+    {
+      "framework": "luxo-h2-prototype",
+      "concurrency": 1,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 1.125,
+      "serverReadsPerCall": 1.744,
+      "serverWrittenBytesPerCall": 4134.0
+    },
+    {
+      "framework": "grpc",
+      "concurrency": 1,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 1.81,
+      "serverReadsPerCall": 1.529,
+      "serverWrittenBytesPerCall": 4182.0
+    },
+    {
+      "framework": "luxo-rpc",
+      "concurrency": 8,
+      "warmConnections": 8,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 1.0,
+      "serverReadsPerCall": 2.0,
+      "serverWrittenBytesPerCall": 4103.0
+    },
+    {
+      "framework": "luxo-h2-prototype",
+      "concurrency": 8,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 1.178,
+      "serverReadsPerCall": 1.073,
+      "serverWrittenBytesPerCall": 4134.0
+    },
+    {
+      "framework": "grpc",
+      "concurrency": 8,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 0.736,
+      "serverReadsPerCall": 0.402,
+      "serverWrittenBytesPerCall": 4144.1
+    },
+    {
+      "framework": "luxo-rpc",
+      "concurrency": 32,
+      "warmConnections": 32,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 1.0,
+      "serverReadsPerCall": 2.0,
+      "serverWrittenBytesPerCall": 4103.0
+    },
+    {
+      "framework": "luxo-h2-prototype",
+      "concurrency": 32,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 0.973,
+      "serverReadsPerCall": 0.837,
+      "serverWrittenBytesPerCall": 4134.0
+    },
+    {
+      "framework": "grpc",
+      "concurrency": 32,
+      "warmConnections": 1,
+      "newConnectionsDuringObservedCalls": 0,
+      "serverWritesPerCall": 0.457,
+      "serverReadsPerCall": 0.2,
+      "serverWrittenBytesPerCall": 4138.2
+    }
+  ],
+  "linuxRecheck": {
+    "architecture": "arm64",
+    "os": "linux",
+    "baseImage": "sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927",
+    "executableSHA256": "b1f9d574d7e5281076855fa444ee6c70552560dc867815f4ccd343745b859959",
+    "testSourceSHA256": "81428e4dd66bc98d5965eb1197ca8ba9c01915d3fe1ab3d09c147258a6847956",
+    "cases": "^(TestTransportConcurrencyConnections|TestTLSMultiplexedTransportConnections)$/^(grpc|luxo-rpc|luxo-h2-prototype)$",
+    "rawLogSHA256": "22cdedc53938a05404ab1cac445eac9b360b5b39004cbcc99d1a81c4b8e77d3e",
+    "cleartext": [
+      {
+        "framework": "luxo-rpc",
+        "concurrency": 1,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.0,
+        "serverReadsPerCall": 2.0,
+        "serverWrittenBytesPerCall": 4103.0
+      },
+      {
+        "framework": "luxo-h2-prototype",
+        "concurrency": 1,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.102,
+        "serverReadsPerCall": 1.606,
+        "serverWrittenBytesPerCall": 4134.0
+      },
+      {
+        "framework": "grpc",
+        "concurrency": 1,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.712,
+        "serverReadsPerCall": 1.603,
+        "serverWrittenBytesPerCall": 4182.0
+      },
+      {
+        "framework": "luxo-rpc",
+        "concurrency": 8,
+        "warmConnections": 8,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.0,
+        "serverReadsPerCall": 2.0,
+        "serverWrittenBytesPerCall": 4103.0
+      },
+      {
+        "framework": "luxo-h2-prototype",
+        "concurrency": 8,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.232,
+        "serverReadsPerCall": 0.987,
+        "serverWrittenBytesPerCall": 4134.0
+      },
+      {
+        "framework": "grpc",
+        "concurrency": 8,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 0.748,
+        "serverReadsPerCall": 0.375,
+        "serverWrittenBytesPerCall": 4144.3
+      },
+      {
+        "framework": "luxo-rpc",
+        "concurrency": 32,
+        "warmConnections": 32,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.0,
+        "serverReadsPerCall": 2.0,
+        "serverWrittenBytesPerCall": 4103.0
+      },
+      {
+        "framework": "luxo-h2-prototype",
+        "concurrency": 32,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 0.961,
+        "serverReadsPerCall": 0.849,
+        "serverWrittenBytesPerCall": 4134.0
+      },
+      {
+        "framework": "grpc",
+        "concurrency": 32,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 0.49,
+        "serverReadsPerCall": 0.19,
+        "serverWrittenBytesPerCall": 4137.9
+      }
+    ],
+    "tls13": [
+      {
+        "framework": "luxo-h2-prototype",
+        "concurrency": 1,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.076,
+        "serverReadsPerCall": 1.572,
+        "serverWrittenBytesPerCall": 4157.7
+      },
+      {
+        "framework": "grpc",
+        "concurrency": 1,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.571,
+        "serverReadsPerCall": 1.501,
+        "serverWrittenBytesPerCall": 4216.6
+      },
+      {
+        "framework": "luxo-h2-prototype",
+        "concurrency": 8,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.183,
+        "serverReadsPerCall": 1.061,
+        "serverWrittenBytesPerCall": 4160.0
+      },
+      {
+        "framework": "grpc",
+        "concurrency": 8,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 0.784,
+        "serverReadsPerCall": 0.349,
+        "serverWrittenBytesPerCall": 4161.3
+      },
+      {
+        "framework": "luxo-h2-prototype",
+        "concurrency": 32,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 1.071,
+        "serverReadsPerCall": 0.919,
+        "serverWrittenBytesPerCall": 4157.6
+      },
+      {
+        "framework": "grpc",
+        "concurrency": 32,
+        "warmConnections": 1,
+        "newConnectionsDuringObservedCalls": 0,
+        "serverWritesPerCall": 0.487,
+        "serverReadsPerCall": 0.183,
+        "serverWrittenBytesPerCall": 4148.9
+      }
+    ]
+  }
+}

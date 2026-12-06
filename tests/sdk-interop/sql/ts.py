@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from evidence import save_evidence
+from evidence import save_evidence, wait_for_projection_gate
 
 
 def run(args, **kwargs):
@@ -32,6 +32,7 @@ def main():
         consumer = 'precision.mjs'
     shutil.copy2(source / consumer, work / 'consumer.mjs')
     env = dict(os.environ, NODE_EXTRA_CA_CERTS=os.environ['LUXO_SQL_CERTIFICATE'])
+    wait_for_projection_gate()
     for mode in ('cjs', 'esm'):
         run(['node', str(work / 'consumer.mjs'), mode, os.environ['LUXO_SQL_ENDPOINT']], env=env)
     files = [*work.rglob('*'), *client.glob('src/*.ts'), *plugin.glob('src/*.ts'),

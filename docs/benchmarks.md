@@ -4,7 +4,7 @@
 
 The server benchmarks ran in a Colima Linux ARM64 VM. SDK and browser clients ran on the macOS host. Every timed API response was checked. Follow-up cohorts identify their source revisions separately.
 
-[Go HTTP/2](#go-http2) · [PostgreSQL queries](#postgresql-queries) · [SDK clients](#sdk-clients) · [Swift transports](#swift-transports-on-macos) · [Browser applications](#browser-applications) · [Sample data](#sample-data)
+[Go HTTP/2](#go-http2) · [Native Go RPC](benchmarks/native-rpc.md) · [PostgreSQL queries](#postgresql-queries) · [SDK clients](#sdk-clients) · [Swift transports](#swift-transports-on-macos) · [Browser applications](#browser-applications) · [Sample data](#sample-data)
 
 ## Go HTTP/2
 
@@ -24,6 +24,8 @@ The server benchmarks ran in a Colima Linux ARM64 VM. SDK and browser clients ra
 | TLS 1.3, tuned Luxo benchmark client | Luxo HTTP/2 | 69,860 [69,163–70,558] | 101.4 | 225.3 | 368.6 |
 
 The standard-client cohorts had four runs per implementation. The tuned cohorts had two. The tuned Luxo benchmark client changes read-buffer reuse, write coalescing and flow-control updates. The Luxo server binary stays the same, and grpc-go uses its ordinary client in both cohorts.
+
+The [Go microservice report](benchmarks/framework-microservices.md) measures Luxo LRPC, Kitex TTHeader, grpc-go, and Kratos gRPC over direct and two-hop paths.
 
 ## PostgreSQL queries
 
@@ -98,6 +100,8 @@ The clients validate the response body. SDK decoding is measured separately belo
 
 ## SDK clients
 
+[Candidate `4891d13` SDK echo and first-response measurements](benchmarks/sdk-echo.md).
+
 4 KiB echo over warm TLS HTTP/2 connections with eight concurrent calls. The Node, Dart, and Kotlin results below use four paired rounds in alternating order with fresh processes. Each process warmed up with 8,000 calls and measured 40,000, checking every response byte. Latency ends at full decoding. Throughput includes validation. Each Go service ran with one CPU.
 
 | Client runtime | Implementation | Requests/s [range] | P50 (µs) | P95 (µs) | P99 (µs) |
@@ -123,7 +127,7 @@ Both Luxo clients used the same generated API, SDK commit [`376b4ca`](https://gi
 | Luxo SDK · LuxoNIO | 18,826 [18,637–18,958] | 414.5 | 535.5 | 731.2 |
 | gRPC Swift · SwiftNIO | 13,385 [13,073–13,556] | 582.0 | 738.7 | 994.9 |
 
-Values are medians across runs. The request-rate range is the minimum and maximum across the six runs. [Swift per-run measurements and build provenance](benchmarks/01ca34a-swift-transports.json)
+Values are medians across runs. The request-rate range is the minimum and maximum across the six runs. The public `swift-transports` profile builds all three clients and runs the six orders. [Run the Swift transport comparison](../benchmark/compare/README.md#swift-transports-on-macos) · [Swift per-run measurements and build provenance](benchmarks/01ca34a-swift-transports.json)
 
 <details>
 <summary>Earlier four-round Swift cohort</summary>
@@ -136,6 +140,10 @@ Values are medians across runs. The request-rate range is the minimum and maximu
 That cohort used Swift 6.4.2 for Luxo URLSession and Swift 6.3.3 for the gRPC build. Its samples are in [the original full dataset](benchmarks/01ca34a-runs.json).
 
 </details>
+
+## SDK queries
+
+[Generated SDK queries with direct and gateway routes](benchmarks/sdk-projection.md) records the latency of full-row reads and database projection while returning the same fields.
 
 ## Browser applications
 
@@ -153,6 +161,8 @@ React 19.2.5 and Vue 3.4.3 ran in headless Edge 158.0.4370.45. Each journey load
 | Vue | Luxo Binary | 43.5 / 46.9 | 44.4 / 47.4 | 47.7 / 49.1 |
 
 Timing starts at navigation or in the click handler and ends at the second `requestAnimationFrame` callback after DOM commit. This measures the time to a paint opportunity, including frame scheduling.
+
+The [four-API browser remeasure](benchmarks/browser-phases.md) records API request, decode, DOM commit and frame timings for all 192 timed journeys.
 
 The [five-API browser remeasure](benchmarks/browser-connect.md) adds generated Connect-Web clients and reports the measured API, DOM, and frame timings for 300 verified React and Vue journeys.
 

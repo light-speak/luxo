@@ -50,6 +50,7 @@ const (
 	statusTraceError     = 0x04
 	statusStreamComplete = 0x05
 	maxFrameSize         = 4 << 20 // 4MB max frame
+	maxRetainedFrameSize = 64 << 10
 
 	requestFlagTraced     = 0x01
 	requestKindCall       = 0x01
@@ -264,7 +265,7 @@ func (input *frameInput) Read(p []byte) (int, error) {
 // Bound per-connection idle retention without lowering the accepted frame size.
 // A large frame stays alive through dispatch but is not kept for the next call.
 func retainReadFrame(buf []byte) []byte {
-	if cap(buf) > 64<<10 {
+	if cap(buf) > maxRetainedFrameSize {
 		return nil
 	}
 	return buf[:0]

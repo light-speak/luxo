@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package benchmark;
+
+import "google/protobuf/wrappers.proto";
+
+option go_package = "luxo-benchmark/microservices/kratos/benchmark";
+
+service Echo {
+  rpc Call(google.protobuf.BytesValue) returns (google.protobuf.BytesValue);
+}

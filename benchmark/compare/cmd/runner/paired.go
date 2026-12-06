@@ -15,6 +15,7 @@ func pairOrder(round int) [2]int { return [2]int{round % 2, 1 - round%2} }
 func pairFramework(candidate string, side int) (string, error) {
 	switch candidate {
 	case "luxo-static-sized-h2single-buffered-8k", "luxo-static-pooled-h2single-buffered-8k", "luxo-h2-prototype":
+	case "kitex-ttheader", "kratos-grpc":
 	case "", "luxo", "luxo-buffered", "luxo-server-buffered", "luxo-client-buffered", "luxo-server-buffered-8k", "luxo-server-buffered-16k", "luxo-sized", "luxo-static-sized-h2single", "luxo-h2-engine", "luxo-rpc", "grpc":
 	default:
 		return "", fmt.Errorf("unsupported paired candidate %q", candidate)
@@ -51,10 +52,27 @@ func validatePaired(c config) error {
 }
 
 func validatePairEnvironmentMode(c config, baseline string, codecMode bool) error {
+	if c.ServiceChain && (baseline == "" || codecMode || c.QueryAssets != "" || c.TLS || c.RequestLogs != "" || c.Size <= 0 ||
+		!chainFramework(c.BaselineFramework) || !chainFramework(c.CandidateFramework)) {
+		return fmt.Errorf("service chain requires paired cleartext RPC adapters and a nonempty payload")
+	}
+	if c.ClockAlignmentRetries < 0 || c.ClockAlignmentRetries > 3 ||
+		(c.ClockAlignmentRetries > 0 && (baseline == "" || !c.ObserveHostCPU || codecMode || c.QueryAssets != "")) {
+		return fmt.Errorf("clock alignment retries require paired host CPU observation and a limit of 0–3")
+	}
 	if c.MinHostIdle != 0 && (baseline == "" || codecMode || c.QueryAssets != "") {
 		return fmt.Errorf("minimum host CPU idle requires paired transport mode")
 	}
 	return validateHostCPUObservationMode(c, baseline, codecMode)
+}
+
+func chainFramework(kind string) bool {
+	switch kind {
+	case "luxo-rpc", "grpc", "kitex-ttheader", "kratos-grpc":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c config) environmentPolicy() environment.Policy {
@@ -114,10 +132,38 @@ func runPaired(ctx context.Context, c config, baseline string) error {
 				}
 			}
 			fmt.Printf("paired round %d: %s\n", round+1, names[side])
-			if err = runCase(ctx, current, filepath.Join(root, names[side]), round, kind); err != nil {
+			if err = runPairedArm(ctx, current, root, names[side], round, kind); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func runPairedArm(ctx context.Context, c config, root, side string, round int, kind string) error {
+	for attempt := 0; ; attempt++ {
+		err := runCase(ctx, c, filepath.Join(root, side), round, kind)
+		if err == nil || ctx.Err() != nil || attempt >= c.ClockAlignmentRetries || !clockAlignmentError(err) {
+			return err
+		}
+		if err := preserveClockRejectedArm(root, side, round, kind, attempt+1); err != nil {
+			return err
+		}
+		fmt.Printf("Clock alignment rejected %s round %d. Repeating the same arm.\n", side, round+1)
+	}
+}
+
+func clockAlignmentError(err error) bool {
+	return err.Error() == "host/guest clock brackets do not intersect" ||
+		err.Error() == "host/daemon clock alignment changed"
+}
+
+func preserveClockRejectedArm(root, side string, round int, kind string, attempt int) error {
+	rejected := filepath.Join(root, "rejected-clock-alignment")
+	if err := os.MkdirAll(rejected, 0755); err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%02d-%s", round+1, kind)
+	return os.Rename(filepath.Join(root, side, name),
+		filepath.Join(rejected, fmt.Sprintf("%s-%s-attempt-%d", side, name, attempt)))
 }

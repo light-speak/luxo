@@ -22,6 +22,7 @@ var errEmptyStreamPayload = errors.New("rpc: empty stream data payload")
 
 // Client sends RPC requests to a remote Luxo service.
 // Uses connection pooling for high throughput.
+// Callers must keep the request parameter and field mask bytes unchanged until the call returns.
 type Client struct {
 	name string
 	pool *Pool
@@ -400,8 +401,9 @@ func (c *Client) exchangeRequest(ctx context.Context, payload []byte, request *c
 	if err != nil {
 		return exchangeReply{}, fmt.Errorf("rpc: dial %s: %w", c.pool.addr, err)
 	}
+	var tcp *net.TCPConn
 	if request != nil {
-		payload, err = request.prepare(conn)
+		payload, tcp, err = request.prepare(conn)
 		if err != nil {
 			c.pool.Put(conn)
 			return exchangeReply{}, err
@@ -425,7 +427,12 @@ func (c *Client) exchangeRequest(ctx context.Context, payload []byte, request *c
 	}
 
 	// Send request frame
-	if err := writePreparedFrame(conn, payload); err != nil {
+	if tcp != nil {
+		err = writeScatterRequest(tcp, payload, request.params)
+	} else {
+		err = writePreparedFrame(conn, payload)
+	}
+	if err != nil {
 		closeConnection()
 		if contextErr := contextErrorAfterIO(ctx, err); contextErr != nil {
 			return exchangeReply{}, contextErr
@@ -435,7 +442,7 @@ func (c *Client) exchangeRequest(ctx context.Context, payload []byte, request *c
 
 	scratch := payload[:4]
 	if request != nil {
-		// Only frames prepared by this exchange have an owned request body.
+		// Use the full scratch capacity owned by this exchange, including a scatter prefix.
 		scratch = payload[:cap(payload)]
 	}
 	resp, err := readClientFrame(conn, scratch)

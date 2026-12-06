@@ -1,6 +1,6 @@
 # Luxo framework benchmarks
 
-This suite reruns the workloads in the [beta.1 benchmark report](https://github.com/light-speak/luxo/pull/263). The [profile](profile.json) identifies the core and Swift source revisions, PostgreSQL image, toolchains and measurement settings. Each run writes results to an isolated checkout under `.tmp/`.
+This suite reruns the workloads in the [beta.1 benchmark report](../../docs/benchmarks.md). The [profile](profile.json) identifies the core and Swift source revisions, PostgreSQL image, toolchains and measurement settings. Each run writes results to an isolated checkout under `.tmp/`.
 
 ## Prepare a workspace
 
@@ -17,6 +17,65 @@ python3 "$suite" build "$workspace" echo
 ```
 
 `prepare` checks out the exact core commit in a separate directory, generates the echo fixtures, checks the pinned Go module graph and writes `release-source.json`. Use `--offline` after populating the Go module cache. A shallow checkout needs to contain the profile commit. Fetch that commit first or pass a local checkout that contains it with `--core-checkout`.
+
+## Native Go RPC
+
+The same echo fixture exercises the production LRPC client and server over TCP.
+Prepare a fresh workspace at the revision from the [native RPC report](../../docs/benchmarks/native-rpc.md).
+
+```sh
+suite=benchmark/compare/run.py
+workspace=.tmp/luxo-native-rpc
+
+python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 "$suite" build "$workspace" echo --stock-only
+```
+
+Set `observer` using the [Linux resource observer instructions](#go-http2).
+If Docker cannot see the checkout, pass `--shared-scratch` with a Docker-visible directory to each measurement.
+Each pair alternates its order across four rounds. The default payload is 4 KiB with
+eight concurrent calls. The `--payload-bytes` option accepts 128, 4096 or 65536.
+The `--concurrency` option accepts 1, 8 or 32. Result directories and runner argument
+files include both settings. Both sides validate every response byte. LRPC uses
+its connection pool. The stock HTTP/2 clients multiplex calls on their connections.
+The dedicated HTTP/2 arm uses an unpatched Go `net/http.Transport` with the
+benchmark's request buffer pool, sized response reads and 8 KiB connection read buffer.
+LRPC and the dedicated HTTP/2 server share the generated Luxo schema and handlers.
+grpc-go uses its normal client and server with a generated Protobuf payload and a unary echo adapter.
+
+The full native matrix uses 4 KiB payloads at concurrency 1, 8, and 32 for
+both cleartext pairs. The 128-byte and 64 KiB cleartext comparisons use LRPC
+and grpc-go at concurrency 8. The TLS cohort compares the stock dedicated HTTP/2
+path and grpc-go at 4 KiB and concurrency 8.
+
+```sh
+for workers in 8 1 32; do
+  for pair in lrpc-grpc-cleartext lrpc-http2-cleartext; do
+    python3 "$suite" measure "$workspace" "$pair" --concurrency "$workers" --resource-observer "$observer"
+  done
+done
+for size in 128 65536; do
+  python3 "$suite" measure "$workspace" lrpc-grpc-cleartext --payload-bytes "$size" --resource-observer "$observer"
+done
+python3 "$suite" measure "$workspace" grpc-tls-stock --resource-observer "$observer"
+python3 benchmark/compare/transport_report.py "$workspace" --native-matrix > native-matrix.json
+python3 benchmark/compare/transport_report.py "$workspace" --native-matrix --markdown > native-matrix.md
+```
+
+Export while the build artifacts are available. The exporter verifies the binary and payload digests, recomputes the summaries, and preserves run order and resources. The matrix export requires every cohort to pass with the same stock build. To export just one cohort, pass its directory name, such as `lrpc-grpc-cleartext-4096b-c8`, in place of `--native-matrix`.
+
+Use the existing connection diagnostic from the prepared benchmark module on Linux ARM64.
+It records accepted TCP connections and server-side `net.Conn` operations after warmup.
+The TLS diagnostic exercises grpc-go and the dedicated Luxo HTTP/2 path with
+the same TLS 1.3 certificate fixture at concurrency 1, 8, and 32.
+
+```sh
+(
+  cd "$workspace/benchmark/compare"
+  LUXO_IO_DIAGNOSTIC=1 GOWORK=off go test -count=1 -v ./internal/transport \
+    -run '^(TestTransportConcurrencyConnections|TestTLSMultiplexedTransportConnections)$/^(grpc|luxo-rpc|luxo-h2-prototype)$'
+)
+```
 
 ## Go HTTP/2
 
@@ -39,7 +98,85 @@ python3 "$suite" measure "$workspace" optimized-grpc-h2c --resource-observer "$o
 python3 "$suite" measure "$workspace" optimized-grpc-tls --resource-observer "$observer"
 ```
 
+### Unary calls with long-lived LRPC streams
+
+For the [published Linux ARM64 cohort](../../docs/benchmarks/lrpc-fairness.md),
+build the fixture and load client as one process. They use the production pool
+and communicate over TCP loopback inside the container.
+
+```sh
+suite=benchmark/compare/run.py
+workspace=.tmp/luxo-lrpc-fairness
+python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+build_dir="$PWD/$workspace/.tmp/fairness-image"
+mkdir -p "$build_dir"
+GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+  go -C "$workspace/benchmark/compare" build -mod=readonly -trimpath -buildvcs=false \
+  -o "$build_dir/fairness" ./cmd/lrpc-fairness
+cat > "$build_dir/Dockerfile" <<'EOF'
+FROM scratch
+COPY fairness /fairness
+USER 65534:65534
+ENTRYPOINT ["/fairness"]
+EOF
+tag="luxo-benchmark:lrpc-fairness-$$"
+docker build --network=none --pull=false --tag "$tag" "$build_dir"
+lrpc_fairness() {
+  docker run --rm --pull=never --network=none --read-only \
+    --cpuset-cpus 0,1 --cpus 2 --memory 1g --memory-swap 1g --pids-limit 128 \
+    -e GOMAXPROCS=2 "$tag" "$@"
+}
+lrpc_fairness
+lrpc_fairness -streams 24
+lrpc_fairness -streams 24 -stream-period 20ms
+docker image rm "$tag"
+```
+
+Each timed unary response is verified, and active streams check the sequence
+and payload of every message. The runner also validates every subscription’s
+terminal result during teardown. The JSON result includes unary latency and request
+rate, receive latency for stream messages inside the timed window, and connection
+accepts before and during timing. Fully leased cases hold the reserved unary
+calls at the server while checking 16 excess-stream rejections. They then cancel
+one stream through its context and verify the first message on its replacement
+before releasing and validating the held unary replies. This preflight has
+separate latency fields. The process CPU difference covers the timed window.
+Peak RSS is the process high-water mark at the end of timing. For formal sampling,
+run the three scenarios in each cyclic order, with five seconds of warmup and ten
+seconds of timing per run. Before each run use `runner -probe` to verify at least
+30 continuous seconds with 85% host CPU idle, stable Docker containers, no swap-out,
+and the expected thermal and Docker resource readings. Save each JSON result and the
+probe observations. The published data records the measured container arguments.
+
+## Kitex and Kratos microservices
+
+Use the pinned Go version, Linux ARM64 Docker daemon, and macOS host resource observer. The Go framework adapters have independent modules. Kitex uses generated Protobuf over TTHeader and its long connection pool. Kratos uses generated Protobuf over gRPC and a fixed endpoint through `pick_first`. Authentication, compression, and TLS are disabled in these cohorts.
+
+```sh
+framework_workspace=.tmp/luxo-frameworks
+python3 "$suite" prepare "$framework_workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 benchmark/compare/microservices/run.py "$framework_workspace" --observer "$observer"
+python3 benchmark/compare/microservices/run.py "$framework_workspace" --observer "$observer" --chain --socket-diagnostics
+python3 benchmark/compare/framework_report.py \
+  --direct "$framework_workspace/.tmp/framework-direct" \
+  --chain "$framework_workspace/.tmp/framework-chain" > framework-results.json
+```
+
+Pass `--shared-scratch` to both runs if the Docker VM cannot bind the checkout. The first run pairs each adapter against its direct control at 1, 8 and 32 concurrent 4 KiB calls. The second pairs two-hop paths at 8 concurrent calls, with one fixed core per service and two for the client. Only the downstream server transforms the first response byte. The client reverses that change and verifies the entire reply. In Colima, `--socket-diagnostics` separately captures two warm socket snapshots and verifies both services' call counts. The diagnostic runs before the steady-state cohorts.
+
+Each cohort uses four paired rounds with alternating starting order. Each arm warms for five seconds and measures for ten. It records per-arm quantiles, full response validation and resource readings. The host and Docker observations must pass the stability checks. A clock alignment rejection is kept with the original data before the same arm is repeated. The command removes the images and containers it creates and keeps raw data under the prepared workspace.
+
 ## PostgreSQL and browser
+
+The archived PostgreSQL and five-API browser reports used PureGo `v0.10.1`. The current runner stages `v0.11.3` and records its selected versions in `release-source.json`. Check out the [archived query dependency graph](https://github.com/light-speak/luxo/tree/f6ad3034d513a776f1d719d724ddd432ad91f6f2/benchmark/compare) and the [recorded five-API browser runner](https://github.com/light-speak/luxo/tree/283316b9bfc63000bb05d60d9cbb98cb1e8e73aa/benchmark/compare) to use the recorded dependencies.
+
+```sh
+git fetch --no-tags origin refs/pull/276/head refs/pull/279/head
+git worktree add --detach .tmp/luxo-query-archive f6ad3034d513a776f1d719d724ddd432ad91f6f2
+git worktree add --detach .tmp/luxo-browser-archive 283316b9bfc63000bb05d60d9cbb98cb1e8e73aa
+```
+
+Run each workload from its matching worktree. The archived reports include the selected module versions and input hashes.
 
 Pull the PostgreSQL 16.14 image pinned in [profile.json](profile.json). The query build verifies the expected responses and SQL in both HTTP/1.1 and H2C before producing the measurement image. The two timed workloads each return 100 records per request, with eight concurrent requests and a two-connection database pool.
 
@@ -99,7 +236,7 @@ python3 benchmark/compare/query_report.py "$workspace" \
 node benchmark/compare/render-query-report.mjs projection-results.json projections.svg "$echarts_entry"
 ```
 
-For the five-API browser workload, use Node 26.9.0, pnpm, `protoc` with its standard includes, and Edge 158.0.4370.61 as pinned in the browser profile. Use a fresh workspace for the verified original PostgreSQL fixture. `--protoc` and `--proto-include` select a local compiler and its include path. Pass `--offline --pnpm-store <path>` to use an already-populated pnpm store. The browser build generates its Connect-Web client from the same `posts.proto` as the Go service. The TypeScript dependencies and code generator are pinned in the browser lockfile.
+For the five-API browser workload, use Node 26.9.0, pnpm, `protoc` 36.2 with its standard includes, and Edge 158.0.4370.61. Use a fresh workspace for the verified original PostgreSQL fixture. `--protoc` and `--proto-include` select a local compiler and its include path. Pass `--offline --pnpm-store <path>` to use an already-populated pnpm store. The browser build generates its Connect-Web client from the same `posts.proto` as the Go service. The TypeScript dependencies and code generator are pinned in the browser lockfile.
 
 ```sh
 browser_workspace=.tmp/luxo-browser-connect
@@ -116,20 +253,71 @@ Each phase also records the browser request start to response body completion, b
 
 ## SDK clients
 
-Build echo first. Use the platform toolchain recorded in the profile. The Kotlin build uses the core Gradle wrapper and Java 26.0.1. For the Swift snapshot, choose Swift 6.4.2 for the Luxo build and pass the Swift 6.3.3 executable for the comparison build. Record any toolchain changes as a new measurement.
+Build echo first. Use the platform toolchain recorded in the profile. The Kotlin build uses the core Gradle wrapper and Java 26.0.1.
 
 ```sh
 python3 benchmark/compare/sdk/prepare.py "$workspace" node
 python3 benchmark/compare/sdk/prepare.py "$workspace" dart --dart "$dart"
 python3 benchmark/compare/sdk/prepare.py "$workspace" kotlin
-python3 benchmark/compare/sdk/prepare.py "$workspace" swift --grpc-swift "$swift_63"
 
-for platform in node dart kotlin swift; do
+for platform in node dart kotlin; do
   python3 benchmark/compare/sdk/measure.py "$workspace" "$platform"
 done
 ```
 
 The SDK runner alternates each platform’s two clients over four pairs, using new processes and warm TLS HTTP/2 connections. Each process makes 8,000 warmup calls and verifies all 40,000 measured responses. The JSON records include the exact client arguments, duration, latency samples and artifact fingerprints. For a connection and correctness check, add `--calls 1 --warmup 1 --rounds 3`.
+
+### Swift transports on macOS
+
+Use Swift 6.4.2. With the echo image already built, run the profile used for the
+three-transport report.
+
+```sh
+python3 benchmark/compare/sdk/prepare.py "$workspace" swift-transports
+python3 benchmark/compare/sdk/measure.py "$workspace" swift-transports
+```
+
+This profile builds URLSession and the official `LuxoNIO` product from the same
+pinned SDK and generated client, plus gRPC Swift. The two Luxo clients share one
+Go HTTP/2 server. gRPC uses the run's fixed 8 MiB connection and stream windows.
+Six default rounds cover all six client orders with eight concurrent 4 KiB
+echo calls. Each process warms up with 8,000 calls and verifies 40,000 measured
+responses. Read the per-transport medians and throughput ranges in
+`$workspace/.tmp/sdk-swift-transports-5000x6/comparison.json`. Use
+`--calls 1 --warmup 1` for a short correctness check with the same six orders.
+
+The earlier four-round URLSession and gRPC cohort is available through the
+`swift` profile. Use Swift 6.4.2 for Luxo and pass the Swift 6.3.3 executable
+as `--grpc-swift` to its preparation command.
+
+### SDK startup and first response
+
+For the [warm and first-response report](../../docs/benchmarks/sdk-echo.md),
+prepare a workspace with the measured core revision. The same SDK executable
+is used for warm and startup runs.
+Each client starts in a fresh process and verifies a single 4 KiB echo to an
+already-running TLS HTTP/2 server. Timing runs from process launch through the
+first verified response and includes process startup, transport setup, encoding,
+and decoding. The operating system and server stay warm. A separate verified
+follow-up completes the phase protocol for each valid launch.
+
+The 24 default rounds balance client order, including all six orders for Swift.
+This report provides absolute P50, P95, P99 and the observed range across
+launches. With 24 samples, P99 is the largest recorded sample. The regular
+warm-connection throughput measurement keeps its own run directory.
+
+```sh
+suite=benchmark/compare/run.py
+workspace=.tmp/luxo-sdk-echo
+python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 "$suite" build "$workspace" echo
+for platform in node dart kotlin swift-transports; do
+  python3 benchmark/compare/sdk/prepare.py "$workspace" "$platform"
+  python3 benchmark/compare/sdk/measure.py "$workspace" "$platform"
+  python3 benchmark/compare/sdk/measure.py "$workspace" "$platform" --startup
+done
+python3 benchmark/compare/sdk/results.py "$workspace/.tmp/sdk-swift-transports-startup-24/runs.json" --startup
+```
 
 ## Results and cleanup
 

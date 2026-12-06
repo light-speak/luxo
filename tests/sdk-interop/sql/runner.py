@@ -173,13 +173,21 @@ def validate_report(report, runs):
         raise ValueError('unexpected SQL projection: ' + str(report))
 
 
-def validate_projection_report(report, runs):
+def validate_projection_report(report, runs, gateway=False):
     # 20 warmups and three batches of 50 requests per path, per module format.
     count = 170 * runs
     expected = collections.Counter({'SELECT * FROM "products"': count,
                                     'SELECT "name", "id" FROM "products"': count})
-    if report['h2Requests'] != count * 2 or report['otherRequests'] != 0:
-        raise ValueError('unexpected projection transport counts')
+    transport_counts = {
+        'h2Requests': count * 2, 'otherRequests': 0,
+        'rpcRequests': count * 2 if gateway else 0,
+        'binaryRequests': count * 2, 'jsonRequests': 0, 'unknownMode': 0,
+    }
+    for key, total in transport_counts.items():
+        if report.get(key) != total:
+            raise ValueError(f'unexpected projection transport count for {key}: expected {total}, got {report.get(key)}')
+    if report.get('apiRequests') != {'products': count, 'selectedProducts': count} or report.get('apiErrors') != 0:
+        raise ValueError('unexpected projection API calls')
     if collections.Counter(report['sql']) != expected:
         raise ValueError('unexpected projection query counts')
 
@@ -242,10 +250,10 @@ def wait_database(identifier, log):
     raise TimeoutError('database readiness timed out')
 
 
-def run_consumer(args, env, log):
+def run_consumer(args, env, log, *, timeout=300):
     child = subprocess.Popen(args, env=env, stdout=log, stderr=log, start_new_session=True)
     try:
-        code = child.wait(timeout=300)
+        code = child.wait(timeout=timeout)
         if code:
             raise subprocess.CalledProcessError(code, args)
     finally:
@@ -318,7 +326,7 @@ def execute(args, core, scratch, log):
             LUXO_SQL_PRECISION='1' if args.precision or args.nullable else '0',
             LUXO_SQL_NULLABLE='1' if args.nullable else '0',
             LUXO_SQL_PRECISION_CORPUS=str(core / 'tests/sdk-interop/precision.json'))
-        run_consumer(args.consumer, env, log)
+        run_consumer(args.consumer, env, log, timeout=args.consumer_timeout)
         if args.precision:
             verify_precision_storage(container, scratch,
                 core / 'tests/sdk-interop/precision.json', args.runs)
@@ -340,9 +348,10 @@ def execute(args, core, scratch, log):
         validate_precision_report(report, args.runs, args.gateway)
     elif args.inferred:
         validate_inferred_report(report, args.runs, args.gateway)
+    elif args.projection_benchmark:
+        validate_projection_report(report, args.runs, args.gateway)
     else:
-        validator = validate_projection_report if args.projection_benchmark else validate_report
-        validator(report, args.runs)
+        validate_report(report, args.runs)
 
 
 def main():
@@ -356,8 +365,12 @@ def main():
     parser.add_argument('--relations', action='store_true', help='automatic nested relationships and final pagination to SQL')
     parser.add_argument('--gateway', action='store_true', help='use generated gateway over actual loopback LRPC')
     parser.add_argument('--runs', type=int, choices=(1, 2), default=1)
+    parser.add_argument('--consumer-timeout', type=int, default=300,
+                        help='maximum seconds to build and run the consumer')
     parser.add_argument('consumer', nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.consumer_timeout < 1:
+        parser.error('consumer timeout must be positive')
     if sum([args.inferred, args.projection_benchmark, args.precision, args.nullable, args.relations]) > 1:
         parser.error('inferred, precision, nullable, relations and projection timing are separate modes')
     if args.consumer[:1] == ['--']:
