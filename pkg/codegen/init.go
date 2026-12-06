@@ -262,6 +262,7 @@ LOG_LEVEL=info                                         # level: debug / info / w
 
 # ---- Gateway (Luvia) ----
 CORS_ORIGIN=*                                          # allowed origin or *
+LUXO_API_TRANSPORT=auto                                # auto: both in development, binary-only in production
 # LRPC_MAX_OPEN=32                                     # open connections per destination and gateway replica
 # LRPC_UNARY_RESERVE=0                                 # unary-only reserve; 0 reserves a quarter, rounded up
 INTROSPECTION_KEY=                                     # empty disables schema introspection

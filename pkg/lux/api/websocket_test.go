@@ -108,6 +108,23 @@ func requireWSFrame(t *testing.T, ctx context.Context, conn *websocket.Conn, kin
 	}
 }
 
+func TestRouterBinaryOnlyRejectsJSON(t *testing.T) {
+	rt := NewRouter()
+	rt.SetBinaryOnly(true)
+	req := httptest.NewRequest(http.MethodPost, "/luvia", strings.NewReader(`{"$api":"ignored"}`))
+	res := httptest.NewRecorder()
+	rt.ServeHTTP(res, req)
+	if res.Code != http.StatusUnsupportedMediaType || res.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("JSON rejection = %d %v", res.Code, res.Header())
+	}
+
+	ctx, conn := newInMemoryWebSocket(t, rt)
+	writeWSFrame(t, ctx, conn, websocket.MessageText, []byte(`{"$id":1,"$api":"ignored"}`))
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusUnsupportedData {
+		t.Fatalf("JSON rejection close = %v", err)
+	}
+}
+
 func TestWSRejectsSubscriptionsToNonStreamAPIs(t *testing.T) {
 	rt := testWSRouter()
 	srv := httptest.NewServer(rt)

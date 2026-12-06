@@ -308,6 +308,10 @@ func (g *Gateway) waitForShutdown(quit <-chan os.Signal, serveErr <-chan error, 
 // buildMux creates the HTTP mux with all routes and middleware.
 // Returns the mux and the port string. Extracted for testability.
 func (g *Gateway) buildMux(version string, readiness http.Handler) (*http.ServeMux, string, error) {
+	appEnv := envOr("APP_ENV", "")
+	if err := configureAPITransport(g.Router, envOr("LUXO_API_TRANSPORT", ""), appEnv); err != nil {
+		return nil, "", err
+	}
 	policy, err := configureWebSocketOrigins(g.Router, envOr("CORS_ORIGIN", "*"))
 	if err != nil {
 		return nil, "", fmt.Errorf("CORS_ORIGIN: %w", err)
@@ -341,7 +345,7 @@ func (g *Gateway) buildMux(version string, readiness http.Handler) (*http.ServeM
 	}
 
 	// Dev mode
-	if envOr("APP_ENV", "") == "development" {
+	if appEnv == "development" {
 		g.Router.SetDevMode(true)
 	}
 	g.Router.SetDebugTraceKey(envOr("LUXO_API_KEY", ""))
@@ -364,6 +368,25 @@ func (g *Gateway) buildMux(version string, readiness http.Handler) (*http.ServeM
 	mux.Handle("/luvia", handler)
 
 	return mux, port, nil
+}
+
+func configureAPITransport(router *api.Router, policy, appEnv string) error {
+	switch policy {
+	case "":
+		return nil
+	case "both":
+		router.SetBinaryOnly(false)
+	case "binary-only":
+		router.SetBinaryOnly(true)
+	case "auto":
+		if appEnv != "development" && appEnv != "production" {
+			return fmt.Errorf("LUXO_API_TRANSPORT=auto requires APP_ENV=development or APP_ENV=production, got %q", appEnv)
+		}
+		router.SetBinaryOnly(appEnv == "production")
+	default:
+		return fmt.Errorf("LUXO_API_TRANSPORT must be auto, both, or binary-only, got %q", policy)
+	}
+	return nil
 }
 
 func configureWebSocketOrigins(router *api.Router, configured string) (*api.OriginPolicy, error) {

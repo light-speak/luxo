@@ -348,6 +348,8 @@ func TestGenerateDeployFiles_Basic(t *testing.T) {
 		"LUXO_PORT:",
 		"GATEWAY_PORT",
 		"CORS_ORIGIN",
+		`APP_ENV: "production"`,
+		`LUXO_API_TRANSPORT: "${LUXO_API_TRANSPORT:-}"`,
 		`LRPC_MAX_OPEN: "${LRPC_MAX_OPEN:-}"`,
 		`LRPC_UNARY_RESERVE: "${LRPC_UNARY_RESERVE:-}"`,
 		"volumes:",
