@@ -102,6 +102,8 @@ React 19.2.5 and Vue 3.4.3 ran in headless Edge 158.0.4370.45. Each journey load
 
 Timing starts at navigation or in the click handler and ends at the second `requestAnimationFrame` callback after DOM commit. This measures the time to a paint opportunity, including frame scheduling.
 
+The [`4891d13` browser remeasure](benchmarks/browser-phases.md) records API request, decode, DOM commit and frame timings for all 192 timed journeys.
+
 ## Sample data
 
 [Per-run measurements for `01ca34a`](benchmarks/01ca34a-runs.json). The file contains 32 Go HTTP/2 runs, 32 PostgreSQL runs, 32 SDK runs and 192 browser journeys.

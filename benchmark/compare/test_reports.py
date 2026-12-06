@@ -66,3 +66,29 @@ class ReportsTest(unittest.TestCase):
             write(path, {"rows": runs[:-1]})
             with self.assertRaisesRegex(ValueError, "inventory"):
                 browser(path, frameworks, 8)
+
+    def test_browser_reports_request_decode_commit_and_paint_for_ten_variants(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "measurements.json"
+            frameworks = ("a", "b", "c", "d", "e")
+            variants = [(app, framework) for app in ("react", "vue") for framework in frameworks]
+            runs = [
+                {"number": number, "app": app, "kind": framework, "position": (index + number) % 10,
+                 **{phase: {"requestToBodyMs": number / 2, "bodyToReadyMs": 1,
+                            "requestAndDecodeMs": number + 1, "commitMs": number + 2, "frameMs": number + 10}
+                    for phase in ("initial", "next", "detail")}}
+                for number in range(1, 11) for index, (app, framework) in enumerate(variants)
+            ]
+            write(path, {"rows": runs})
+            detail = browser(path, frameworks, 10, detailed=True)["vue/e"]["detail"]
+            self.assertEqual(detail, {
+                "p50Ms": 15.5, "p95Ms": 20, "p99Ms": 20,
+                "requestToBody": {"p50Ms": 2.75, "p95Ms": 5, "p99Ms": 5},
+                "bodyToReady": {"p50Ms": 1, "p95Ms": 1, "p99Ms": 1},
+                "requestAndDecode": {"p50Ms": 6.5, "p95Ms": 11, "p99Ms": 11},
+                "commit": {"p50Ms": 7.5, "p95Ms": 12, "p99Ms": 12},
+            })
+            runs[0]["initial"]["bodyToReadyMs"] = 10
+            write(path, {"rows": runs})
+            with self.assertRaisesRegex(ValueError, "invalid browser timing"):
+                browser(path, frameworks, 10, detailed=True)
