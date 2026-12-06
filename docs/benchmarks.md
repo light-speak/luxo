@@ -2,7 +2,7 @@
 
 **Snapshot** · `1.0.0-beta.1` candidate [`01ca34a`](https://github.com/light-speak/luxo/commit/01ca34a018a131314c9d3b154ffc889f6a40bbc9) · Go 1.27.4 · Apple M4 Max, macOS 27.2.1
 
-The server benchmarks ran in a Colima Linux ARM64 VM. SDK and browser clients ran on the macOS host. Every timed API response was checked.
+The server benchmarks ran in a Colima Linux ARM64 VM. SDK and browser clients ran on the macOS host. Every timed API response was checked. Follow-up cohorts identify their source revisions separately.
 
 [Go HTTP/2](#go-http2) · [Native Go RPC](benchmarks/native-rpc.md) · [PostgreSQL queries](#postgresql-queries) · [SDK clients](#sdk-clients) · [Swift transports](#swift-transports-on-macos) · [Browser applications](#browser-applications) · [Sample data](#sample-data)
 
@@ -29,6 +29,56 @@ The [Go microservice report](benchmarks/framework-microservices.md) measures Lux
 
 ## PostgreSQL queries
 
+Five implementations each returned the same 100 articles from PostgreSQL 16.14. The request determines the projection. Narrow selects `id`, `title` and `user.name`. Wide adds `content`, `summary`, `views` and `published`. Connect-Go accepts a Protobuf FieldMask over the article fields and the nested author, and shares its pgx store with gqlgen. The database, server and client each had one fixed CPU. The database connection pool was capped at two. Requests ran with eight concurrent calls over cleartext HTTP/2. All 3,550,820 timed responses passed byte-for-byte validation across 100 runs. [Source revision `4891d13`](https://github.com/light-speak/luxo/commit/4891d1395440098367a31d9ac6ad9584b1dc0b27)
+
+![Requests per second and P95 latency for five PostgreSQL implementations across both fixtures and projections](benchmarks/postgresql-4891d13.svg)
+
+### Original fixture
+
+The original fixture contains 128 articles and 16 users. Each implementation occupied each run position once for each projection. The two projections account for 1,726,761 timed requests.
+
+| Implementation | Narrow requests/s | Wide requests/s | Narrow P95 (ms) | Wide P95 (ms) | Narrow body | Wide body |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Luxo Binary | 9,111 | 2,647 | 1.21 | 3.60 | 2,249 B | 311,004 B |
+| Connect-Go + Protobuf | 8,648 | 2,345 | 1.34 | 4.13 | 2,507 B | 311,807 B |
+| Gin + Ent | 3,802 | 1,207 | 3.60 | 10.75 | 5,548 B | 319,998 B |
+| Gin + GORM | 3,506 | 1,182 | 3.93 | 11.01 | 5,548 B | 319,998 B |
+| gqlgen + pgx | 1,317 | 513 | 7.73 | 19.40 | 5,562 B | 320,012 B |
+
+### Mixed-width fixture
+
+The mixed fixture preserves the schema, indexes, and ordering. It uses distinct article bodies of 96, 512, 2,048 and 6,144 bytes, with 60 of the first 100 articles assigned to one author. The two projections account for 1,824,059 timed requests across the same five-round schedule.
+
+| Implementation | Narrow requests/s | Wide requests/s | Narrow P95 (ms) | Wide P95 (ms) | Narrow body | Wide body |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Luxo Binary | 9,206 | 2,722 | 1.18 | 3.47 | 2,249 B | 149,064 B |
+| Connect-Go + Protobuf | 8,807 | 2,661 | 1.28 | 3.60 | 2,507 B | 149,867 B |
+| Gin + Ent | 3,908 | 1,616 | 3.47 | 8.26 | 5,548 B | 158,078 B |
+| Gin + GORM | 3,618 | 1,594 | 3.74 | 8.39 | 5,548 B | 158,078 B |
+| gqlgen + pgx | 1,341 | 787 | 7.60 | 12.58 | 5,562 B | 158,092 B |
+
+The timer covers the database work, encoding, transfer, and byte validation of the complete response. Narrow reads three article columns and wide reads seven. Each list issues three SQL statements, including the total and batched author query. The table reports medians of per-run statistics. The data file also includes P50, P99, the throughput range, SQL statements, and the original measurements. [Replay commands](../benchmark/compare/README.md#postgresql-and-browser) · [Per-run data and build provenance](benchmarks/4891d13-postgresql.json)
+
+The builds use Go 1.27.4 and each implementation retains its database stack. The linked pgx versions are 5.13.0 for Luxo, 5.10.0 for Connect-Go and gqlgen, 5.9.1 for Ent, and 5.6.0 for GORM. Connect-Go 1.21.0 uses Protobuf 1.36.12.
+
+### Protobuf and JSON with identical SQL
+
+The same Connect-Go executable serves both codecs using the same FieldMask and original fixture. The verifier checks that both codecs execute the same three SQL statements for each projection. The timing uses eight concurrent requests over cleartext HTTP/2. The server, load client, and database each have one CPU, and the database pool is capped at two. Four alternating rounds per projection account for 745,878 byte-verified requests.
+
+| Projection | Codec | Requests/s | P50 (ms) | P95 (ms) | P99 (ms) | Request body | Response body |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Narrow | Protobuf | 8,713 | 0.868 | 1.311 | 1.442 | 37 B | 2,507 B |
+| Narrow | JSON | 5,913 | 1.212 | 1.884 | 2.015 | 92 B | 5,741 B |
+| Wide | Protobuf | 2,331 | 3.408 | 4.096 | 4.522 | 73 B | 311,807 B |
+| Wide | JSON | 1,663 | 4.850 | 5.833 | 6.423 | 124 B | 320,791 B |
+
+The latencies cover the database, server encoding, transfer, and response byte validation. The body sizes come from the timing runs. The dataset also records the separate contract exchanges and the JSON preflight digests used for byte validation. [Per-run data and matching SQL](benchmarks/4891d13-postgresql.json)
+
+The input hashes describe the measured build. The published runner checks the same query options in a separate validation function before dispatch.
+
+<details>
+<summary>Earlier four-implementation benchmark on `01ca34a`</summary>
+
 Each request returns 100 articles from a warm PostgreSQL 16.14 fixture with 128 articles and 16 related users. Narrow selects `id`, `title` and `user.name`. Wide adds `content`, `summary`, `views` and `published`. The query harness uses eight concurrent H2C requests and four rounds with rotating implementation order. The server, client and database each had one CPU, with a database connection pool capped at two.
 
 ![PostgreSQL throughput and P95 latency for narrow and wide projections](benchmarks/postgresql-01ca34a.png)
@@ -45,6 +95,8 @@ Each request returns 100 articles from a warm PostgreSQL 16.14 fixture with 128 
 | Wide projection | gqlgen + pgx | 501 [499–517] | 15.99 | 19.66 | 21.50 |
 
 The clients validate the response body. SDK decoding is measured separately below. The workload uses synthetic, compressible text and warm reads. The comparison uses Gin 1.12.0, GORM 1.31.1, Ent 0.14.6 and gqlgen 0.17.97.
+
+</details>
 
 ## SDK clients
 

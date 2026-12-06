@@ -15,6 +15,7 @@ import (
 )
 
 func runQueries(ctx context.Context, c config) (err error) {
+	suite := querysuite.Suite{GraphQL: c.QueryGraphQL, Connect: c.QueryConnect, ConnectCodecs: c.QueryConnectCodecs}
 	if err = validateQueryConfig(c); err != nil {
 		return err
 	}
@@ -22,7 +23,7 @@ func runQueries(ctx context.Context, c config) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = validateQueryBundle(c.QueryAssets, c.QueryGraphQL); err != nil {
+	if err = validateQueryBundle(c.QueryAssets, suite); err != nil {
 		return err
 	}
 	base, err := filepath.Abs("../../.tmp")
@@ -65,16 +66,16 @@ func runQueries(ctx context.Context, c config) (err error) {
 		return err
 	}
 	for round := 0; round < c.Rounds; round++ {
-		for _, kind := range querysuite.Order(round, c.QueryGraphQL) {
+		for _, kind := range suite.Order(round) {
 			if err = runCase(ctx, c, root, round, kind); err != nil {
 				return err
 			}
 		}
 	}
-	return validateQueryBundle(c.QueryAssets, c.QueryGraphQL)
+	return validateQueryBundle(c.QueryAssets, suite)
 }
 
-func validateQueryBundle(path string, graphql bool) error {
+func validateQueryBundle(path string, suite querysuite.Suite) error {
 	raw, err := os.ReadFile(filepath.Join(path, "bundle-sha256.json"))
 	if err != nil {
 		return err
@@ -83,7 +84,7 @@ func validateQueryBundle(path string, graphql bool) error {
 	if err = json.Unmarshal(raw, &hashes); err != nil {
 		return err
 	}
-	for _, name := range querysuite.Files(graphql) {
+	for _, name := range suite.Files() {
 		raw, err := os.ReadFile(filepath.Join(path, name))
 		if err != nil {
 			return err
@@ -131,7 +132,8 @@ func seedQueryDatabase(ctx context.Context, c config) error {
 }
 
 func validateQueryConfig(c config) error {
-	if (c.QueryCase != "stable page" && c.QueryCase != "projected list" && c.QueryCase != "wide list") || c.TLS || !querysuite.Balanced(c.Rounds, c.QueryGraphQL) || c.Concurrency < 1 || c.Concurrency > 64 || c.Timeout < time.Minute || (c.QueryProtocol != "h1" && c.QueryProtocol != "h2") {
+	suite := querysuite.Suite{GraphQL: c.QueryGraphQL, Connect: c.QueryConnect, ConnectCodecs: c.QueryConnectCodecs}
+	if (c.QueryCase != "stable page" && c.QueryCase != "projected list" && c.QueryCase != "wide list") || c.TLS || !suite.Balanced(c.Rounds) || c.Concurrency < 1 || c.Concurrency > 64 || c.Timeout < time.Minute || (c.QueryProtocol != "h1" && c.QueryProtocol != "h2") {
 		return fmt.Errorf("invalid query run configuration")
 	}
 	return nil

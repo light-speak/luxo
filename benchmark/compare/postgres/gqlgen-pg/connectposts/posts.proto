@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package benchmark.posts.v1;
+
+import "google/protobuf/field_mask.proto";
+
+option go_package = "luxo-benchmark-gqlgen/connectposts";
+
+service PostsService {
+  rpc ListPosts(ListPostsRequest) returns (ListPostsResponse);
+  rpc GetPost(GetPostRequest) returns (Post);
+}
+
+message ListPostsRequest {
+  int32 page = 1;
+  int32 page_size = 2;
+  // Paths are relative to each Post in the response. An empty mask selects all fields.
+  google.protobuf.FieldMask read_mask = 3;
+  repeated Filter filters = 4;
+  repeated Sorter sorters = 5;
+}
+
+message Filter {
+  string field = 1;
+  string op = 2;
+  string value = 3;
+}
+
+message Sorter {
+  string field = 1;
+  string order = 2;
+}
+
+message GetPostRequest {
+  int64 id = 1;
+  google.protobuf.FieldMask read_mask = 2;
+}
+
+message ListPostsResponse {
+  repeated Post items = 1;
+  int64 total = 2;
+  int32 page = 3;
+  int32 page_size = 4;
+}
+
+message Post {
+  optional int64 id = 1;
+  optional string title = 2;
+  optional string slug = 3;
+  optional string content = 4;
+  NullableText summary = 5;
+  optional bool published = 6;
+  optional int64 views = 7;
+  User user = 8;
+}
+
+message NullableText {
+  // An absent container means the field was unselected. An empty container represents SQL NULL.
+  optional string value = 1;
+}
+
+message User {
+  optional int64 id = 1;
+  optional string name = 2;
+}

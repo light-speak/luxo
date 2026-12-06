@@ -5,6 +5,7 @@ package queryload
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -51,6 +52,37 @@ func New(address, protocol string, exchange contract.Exchange, workers int) (*Cl
 func (c *Client) Close() { c.transport.CloseIdleConnections() }
 
 func (c *Client) Call(ctx context.Context, payload []byte) ([]byte, error) {
+	body, err := c.readResponse(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(body, c.exchange.Response) {
+		return nil, errors.New("response body differs from semantically verified fixture")
+	}
+	// The existing load runner checks this success token; no response decoding is claimed.
+	return payload, nil
+}
+
+// BindJSONResponse runs once before warmup. Protobuf's JSON whitespace can
+// differ across executable builds. All subsequent requests still check bytes.
+func (c *Client) BindJSONResponse(ctx context.Context) ([]byte, error) {
+	body, err := c.readResponse(ctx, c.exchange.Request)
+	if err != nil {
+		return nil, err
+	}
+	if !EqualJSON(body, c.exchange.Response) {
+		return nil, errors.New("JSON response differs from semantically verified fixture")
+	}
+	c.exchange.Response = body
+	return body, nil
+}
+
+func EqualJSON(first, second []byte) bool {
+	var a, b bytes.Buffer
+	return json.Compact(&a, first) == nil && json.Compact(&b, second) == nil && bytes.Equal(a.Bytes(), b.Bytes())
+}
+
+func (c *Client) readResponse(ctx context.Context, payload []byte) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.address, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
@@ -68,9 +100,8 @@ func (c *Client) Call(ctx context.Context, payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(body, c.exchange.Response) {
-		return nil, errors.New("response body differs from semantically verified fixture")
+	if len(body) > maxBody {
+		return nil, errors.New("response exceeds fixture size limit")
 	}
-	// The existing load runner checks this success token; no response decoding is claimed.
-	return payload, nil
+	return body, nil
 }

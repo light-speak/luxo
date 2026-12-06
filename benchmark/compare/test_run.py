@@ -44,7 +44,8 @@ class NativeRPCWorkloadTest(unittest.TestCase):
         workspace = Path("workspace")
         artifact = workspace / ".tmp/compare-build.test"
         image = {"tag": "luxo-benchmark:release-test-stock", "id": "sha256:stock"}
-        args = SimpleNamespace(workspace=workspace, group="echo", stock_only=True)
+        args = SimpleNamespace(workspace=workspace, group="echo", stock_only=True,
+                               connect=False, connect_codecs=False, dataset="large")
         with (patch.object(run, "workspace_path", return_value=workspace),
               patch.object(run, "verify_release"),
               patch.object(run, "read_builds", return_value={}),
