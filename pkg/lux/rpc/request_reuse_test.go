@@ -92,7 +92,7 @@ func TestCallFrameConnectionReuse(t *testing.T) {
 	for _, size := range []int{1, 4096, 128, 65536, 0} {
 		params := bytes.Repeat([]byte{17}, size)
 		r := callRequest{apiID: 42, token: "token", mask: []byte{1}, params: params}
-		frame, err := r.prepare(c)
+		frame, _, err := r.prepare(c)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,10 +176,61 @@ func TestReusedRequestCancellationClosesBorrowedConnection(t *testing.T) {
 	}
 }
 
+func TestScatterCallCancellationDropsTCP(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	peer, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := conn.SetWriteBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetReadBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	client := NewClient("unused")
+	defer client.Close()
+	client.pool.Put(conn)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.CallWithMaskContext(ctx, "", 1, nil, make([]byte, 1<<20))
+		result <- err
+	}()
+	var prefix [4]byte
+	if _, err := io.ReadFull(peer, prefix[:]); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) || client.pool.open.Load() != 0 {
+			t.Fatalf("cancelled write leaked connection or changed error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled scatter write did not unblock")
+	}
+}
+
 func TestCallFrameReuseRejectsOversizeBeforeAllocation(t *testing.T) {
 	c := &poolConn{requestBuf: make([]byte, 0, 128)}
 	r := callRequest{apiID: 1, params: make([]byte, maxFrameSize)}
-	if _, err := r.prepare(c); err == nil {
+	if _, _, err := r.prepare(c); err == nil {
 		t.Fatal("oversize accepted")
 	}
 	if cap(c.requestBuf) != 128 {
@@ -189,7 +240,7 @@ func TestCallFrameReuseRejectsOversizeBeforeAllocation(t *testing.T) {
 
 func TestUntrackedRequestPreparation(t *testing.T) {
 	r := callRequest{apiID: 1}
-	frame, err := r.prepare(nil)
+	frame, _, err := r.prepare(nil)
 	if err != nil || !bytes.Equal(frame, prepareCallFrame(requestKindCall, "", 1, nil, nil)) {
 		t.Fatalf("frame %x: %v", frame, err)
 	}
@@ -209,6 +260,95 @@ func TestOversizedRequestReturnsConnection(t *testing.T) {
 	}
 }
 
+func newBytesEchoTestClient(t testing.TB) *Client {
+	t.Helper()
+	router := api.NewRouter()
+	if err := router.Registry.Register("echo", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Registry.RegisterParams("echo", []api.ParamMeta{{Name: "data", Type: "Bytes", FieldID: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	router.Handle("echo", func(_ context.Context, req *api.Request) error {
+		req.Buf.B = append(req.Buf.B, req.BinaryParams()...)
+		return nil
+	})
+	server := NewServer(router)
+	t.Cleanup(server.Close)
+	client := NewClient(startTestRPCServer(t, server))
+	t.Cleanup(client.Close)
+	return client
+}
+
+func bytesEchoParams(size int, fill byte) []byte {
+	var params codec.Encoder
+	params.WriteFieldBytes(1, bytes.Repeat([]byte{fill}, size))
+	params.WriteEnd()
+	return params.Bytes()
+}
+
+func TestScatterBoundariesOverTCP(t *testing.T) {
+	client := newBytesEchoTestClient(t)
+	for _, frameSize := range []int{maxRetainedFrameSize, maxRetainedFrameSize + 1, maxScatterFrameSize, maxScatterFrameSize + 1} {
+		const echoFrameOverhead = 14
+		params := bytesEchoParams(frameSize-echoFrameOverhead, 7)
+		if size := callFrameSize("", 1, nil, params) + 4; size != frameSize {
+			t.Fatalf("frame fixture has %d bytes, want %d", size, frameSize)
+		}
+		if response, err := client.Call(1, params); err != nil || !bytes.Equal(response, params) {
+			t.Fatalf("echo changed at %d frame bytes: %v", frameSize, err)
+		}
+	}
+}
+
+func TestOversizedScatterRequestReturnsConnection(t *testing.T) {
+	client := newBytesEchoTestClient(t)
+	params := bytesEchoParams(64<<10, 17)
+	if _, err := client.Call(1, params); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.CallWithMask(1, make([]byte, maxFrameSize), params); !errors.Is(err, errRequestFrameTooLarge) {
+		t.Fatalf("oversized scatter call: %v", err)
+	}
+	if len(client.pool.conns) != 1 || client.pool.open.Load() != 1 {
+		t.Fatal("oversized scatter call lost its connection")
+	}
+	if response, err := client.Call(1, params); err != nil || !bytes.Equal(response, params) {
+		t.Fatalf("connection reuse after oversized request: %v", err)
+	}
+}
+
+func TestLargeRPCResponseOwnsReturnedBytes(t *testing.T) {
+	client := newBytesEchoTestClient(t)
+	first := bytesEchoParams(64<<10, 1)
+	second := bytesEchoParams(64<<10, 2)
+	held, err := client.Call(1, first)
+	if err != nil || !bytes.Equal(held, first) {
+		t.Fatalf("first large echo changed: %v", err)
+	}
+	next, err := client.Call(1, second)
+	if err != nil || !bytes.Equal(next, second) || !bytes.Equal(held, first) {
+		t.Fatalf("second large echo changed an owned response: %v", err)
+	}
+}
+
+func BenchmarkRPCBytesEcho(b *testing.B) {
+	for _, size := range []int{128, 4096, 63 << 10, 64 << 10, 256 << 10} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			client := newBytesEchoTestClient(b)
+			params := bytesEchoParams(size, 17)
+			b.SetBytes(int64(size))
+			b.ReportAllocs()
+			for b.Loop() {
+				body, err := client.Call(1, params)
+				if err != nil || !bytes.Equal(body, params) {
+					b.Fatalf("echo changed: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkLRPCOwnedRequest(b *testing.B) {
 	for _, size := range []int{0, 128, 4096, 65536} {
 		params := make([]byte, size)
@@ -225,7 +365,7 @@ func BenchmarkLRPCOwnedRequest(b *testing.B) {
 			request := callRequest{apiID: 1, params: params}
 			b.ReportAllocs()
 			for b.Loop() {
-				frame, err := request.prepare(conn)
+				frame, _, err := request.prepare(conn)
 				if err != nil {
 					b.Fatal(err)
 				}

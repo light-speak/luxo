@@ -1,7 +1,9 @@
 package rpc
 
 import (
+	"encoding/binary"
 	"errors"
+	"io"
 	"math/bits"
 	"net"
 
@@ -14,12 +16,19 @@ type callRequest struct {
 	mask, params []byte
 }
 
+const (
+	// Avoid scatter overhead when the request has little parameter data to borrow.
+	minScatterParams = maxRetainedFrameSize / 2
+	// Keep very large requests on the contiguous path, which sustained higher throughput.
+	maxScatterFrameSize = 256 << 10
+)
+
 var errRequestFrameTooLarge = errors.New("rpc: request exceeds maximum frame size")
 
-func (r callRequest) prepare(conn net.Conn) ([]byte, error) {
+func (r callRequest) prepare(conn net.Conn) ([]byte, *net.TCPConn, error) {
 	size := callFrameSize(r.token, r.apiID, r.mask, r.params)
 	if size > maxFrameSize || size < 0 {
-		return nil, errRequestFrameTooLarge
+		return nil, nil, errRequestFrameTooLarge
 	}
 	var dst []byte
 	tracked, ok := conn.(*poolConn)
@@ -28,6 +37,11 @@ func (r callRequest) prepare(conn net.Conn) ([]byte, error) {
 	}
 	frameSize := size + 4
 	if cap(dst) < frameSize {
+		if ok && frameSize > maxRetainedFrameSize && frameSize <= maxScatterFrameSize && len(r.params) >= minScatterParams {
+			if tcp, native := tracked.Conn.(*net.TCPConn); native {
+				return r.prepareScatterPrefix(tracked, frameSize), tcp, nil
+			}
+		}
 		capacity := frameSize
 		// Expose spare capacity in the small Go allocation classes for
 		// response reads. Keep shorter frames eligible for tiny allocation.
@@ -44,7 +58,36 @@ func (r callRequest) prepare(conn net.Conn) ([]byte, error) {
 	if ok {
 		tracked.requestBuf = retainReadFrame(dst)
 	}
-	return dst, nil
+	return dst, nil, nil
+}
+
+// prepareScatterPrefix borrows the parameters through the synchronous socket write.
+func (r callRequest) prepareScatterPrefix(tracked *poolConn, frameSize int) []byte {
+	header := tracked.requestBuf
+	headerCap := max(frameSize-len(r.params), len(frameInput{}.window))
+	if cap(header) < headerCap {
+		header = make([]byte, 4, headerCap)
+	} else {
+		header = header[:4]
+	}
+	binary.BigEndian.PutUint32(header, uint32(frameSize-4))
+	header = appendEnvelopePrefix(header, requestKindCall, 0, r.token)
+	// Encode only the routing fields here so that appendCallBody stays inlineable.
+	header = codec.AppendVarint(header, uint64(r.apiID))
+	header = codec.AppendVarint(header, uint64(len(r.mask)))
+	header = append(header, r.mask...)
+	tracked.requestBuf = retainReadFrame(header)
+	return header
+}
+
+func writeScatterRequest(w io.Writer, header, params []byte) error {
+	length := int64(len(header) + len(params))
+	buffers := net.Buffers{header, params}
+	n, err := buffers.WriteTo(w)
+	if err == nil && n != length {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func varintSize(value uint64) int { return (bits.Len64(value|1) + 6) / 7 }
