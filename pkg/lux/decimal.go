@@ -17,6 +17,8 @@ const MaxDecimalAlignment = 4096
 // ErrDecimalAlignment rejects excessive alignment without truncation or rounding.
 var ErrDecimalAlignment = errors.New("decimal exponent alignment exceeds 4096 digits")
 
+var errDecimalUnicodeMinus = errors.New("decimal sign must be ASCII")
+
 // AddDecimal adds exact values within the exponent-alignment resource budget.
 func AddDecimal(left, right decimal.Decimal) (decimal.Decimal, error) {
 	if right.IsZero() {
@@ -55,6 +57,10 @@ func decimalAlignmentAllowed(left, right decimal.Decimal) bool {
 func ParseDecimal(text string) (decimal.Decimal, error) {
 	if short, ok := decimaltext.ParseShort(text); ok {
 		return short, nil
+	}
+	// Keep Luxo's wire signs independent of the upstream text parser's aliases.
+	if strings.Contains(text, "\u2212") {
+		return decimal.Decimal{}, errDecimalUnicodeMinus
 	}
 	marker := strings.IndexByte(text, 'e')
 	if upper := strings.IndexByte(text, 'E'); marker < 0 || (upper >= 0 && upper < marker) {
