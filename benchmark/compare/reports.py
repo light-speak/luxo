@@ -7,6 +7,7 @@ from statistics import median
 
 
 LATENCIES = ("P50Ns", "P95Ns", "P99Ns")
+BROWSER_TIMINGS = ("requestToBody", "bodyToReady", "requestAndDecode", "commit")
 
 
 def read(path):
@@ -51,24 +52,53 @@ def paired(directory):
     return result
 
 
-def browser(path, frameworks, rounds):
+def browser_percentiles(values, *, p99=False):
+    samples = sorted(values)
+    result = {"p50Ms": median(samples), "p95Ms": samples[math.ceil(len(samples) * .95) - 1]}
+    if p99:
+        result["p99Ms"] = samples[math.ceil(len(samples) * .99) - 1]
+    return result
+
+
+def browser_phase(rows, phase, detailed, label):
+    samples = [row[phase] for row in rows]
+    if any(not math.isfinite(sample["frameMs"]) or sample["frameMs"] <= 0 for sample in samples):
+        raise ValueError(f"invalid browser timing for {label}/{phase}")
+    result = browser_percentiles((sample["frameMs"] for sample in samples), p99=detailed)
+    if not detailed:
+        return result
+    for sample in samples:
+        network, ready, combined, commit = (sample[key + "Ms"] for key in BROWSER_TIMINGS)
+        if not (all(math.isfinite(value) and value >= 0 for value in (network, ready, combined, commit))
+                and network + ready <= combined + 1e-6
+                and combined <= commit + 1e-6
+                and commit <= sample["frameMs"] + 1e-6):
+            raise ValueError(f"invalid browser timing for {label}/{phase}")
+    for key in BROWSER_TIMINGS:
+        result[key] = browser_percentiles((sample[key + "Ms"] for sample in samples), p99=True)
+    return result
+
+
+def browser(path, frameworks, rounds, *, detailed=False):
     runs = read(path)["rows"]
     groups = {(app, framework): [] for app in ("react", "vue") for framework in frameworks}
+    width = len(groups)
+    if not width or (rounds != 1 and (rounds < width or rounds % width)):
+        raise ValueError("browser rounds must cover every journey position equally")
     inventory = Counter((row["number"], row["app"], row["kind"]) for row in runs)
     expected = {(number, *group): 1 for number in range(1, rounds + 1) for group in groups}
     if inventory != expected:
         raise ValueError("incorrect browser journey inventory")
+    positions = Counter((row["number"], row["position"]) for row in runs)
+    if positions != {(number, position): 1 for number in range(1, rounds + 1) for position in range(width)}:
+        raise ValueError("incorrect browser positions within a round")
     for row in runs:
         groups[row["app"], row["kind"]].append(row)
     result = {}
     for (app, framework), rows in groups.items():
-        if rounds > 1 and Counter(row["position"] for row in rows) != {n: rounds // 8 for n in range(8)}:
+        if rounds > 1 and Counter(row["position"] for row in rows) != {n: rounds // width for n in range(width)}:
             raise ValueError(f"unbalanced browser order for {app}/{framework}")
-        phases = {}
-        for phase in ("initial", "next", "detail"):
-            frames = sorted(r[phase]["frameMs"] for r in rows)
-            if any(not math.isfinite(x) or x <= 0 for x in frames):
-                raise ValueError(f"invalid browser timing for {app}/{framework}/{phase}")
-            phases[phase] = {"p50Ms": median(frames), "p95Ms": frames[math.ceil(rounds * .95) - 1]}
-        result[f"{app}/{framework}"] = phases
+        label = f"{app}/{framework}"
+        result[label] = {phase: browser_phase(rows, phase, detailed, label)
+                         for phase in ("initial", "next", "detail")}
     return result

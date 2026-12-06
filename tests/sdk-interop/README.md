@@ -231,9 +231,19 @@ Both paths return only the same 128 names. `products` reads all database columns
 `selectedProducts` reads `name, id`. Each module format warms both paths 20 times,
 then runs three alternating batches of 50 calls per path. Assertions run outside
 the timed call and check every name and the absence of unselected fields.
-The owner checks exactly 340 H2 calls and matching SQL counts per consumer
-(680 across TS CJS/ESM). Dart uses AOT, Kotlin uses JVM/OkHttp, and Swift uses
-an optimized macOS build with URLSession.
+The owner checks exactly 340 Binary H2 calls and matching API and SQL counts
+per consumer (680 across TS CJS/ESM). Add `--gateway` before `--` to measure
+the generated gateway with a loopback LRPC hop. The verifier requires one LRPC
+request per H2 call in gateway mode and zero LRPC requests in direct mode.
+Dart uses AOT and Kotlin uses JVM/OkHttp. For Swift, set
+`LUXO_SQL_SWIFT_NIO=1` to build an optimized macOS consumer against the
+official LuxoNIO product and the checked-in Swift dependency pins. The default
+projection consumer uses URLSession.
+Use `--consumer-timeout 900` for a cold SwiftPM build. The timeout covers
+compilation and execution. To qualify the host just before collection, set
+`LUXO_SQL_PROJECTION_GATE` to an executable that exits successfully after the
+host meets the measurement conditions. Projection drivers call it after
+compilation and before starting the warmup.
 Raw JSON/CSV samples and artifact hashes stay in the evidence folder.
 Each SQL SDK driver also writes `<sdk>-inputs.tar.gz` before temporary cleanup,
 plus `<sdk>-inputs.json` with the archive digest and external dependency paths.

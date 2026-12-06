@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
-from evidence import save_evidence
+from evidence import save_evidence, wait_for_projection_gate
 
 
 def run(args, **kwargs):
@@ -41,6 +41,7 @@ def main():
          '-no-stdlib', '-no-reflect', '-Werror', '-classpath', cp, '-Xverify-ir=error',
          *plugin_flags, '-d', str(work / 'classes'), str(consumer), str(source / 'Trust.kt'),
          *map(str, sorted((work / 'generated').glob('*.kt')))])
+    wait_for_projection_gate()
     run(['java', '-cp', str(work / 'classes') + os.pathsep + cp, consumer.stem + 'Kt',
          os.environ['LUXO_SQL_ENDPOINT'], os.environ['LUXO_SQL_CERTIFICATE']])
     files = [consumer, source / 'Trust.kt', *work.rglob('*'), *package.glob('src/main/**/*.kt')]

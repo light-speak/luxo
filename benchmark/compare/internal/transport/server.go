@@ -82,9 +82,13 @@ func NewServer(kind string) (Server, error) {
 }
 
 func newGRPCServer(options ...grpc.ServerOption) Server {
+	return newGRPCServerWithEcho(grpcEcho{}, options...)
+}
+
+func newGRPCServerWithEcho(handler echoRPC, options ...grpc.ServerOption) Server {
 	options = append(options, grpc.MaxRecvMsgSize(maxMessage), grpc.MaxSendMsgSize(maxMessage))
 	server := grpc.NewServer(options...)
-	server.RegisterService(&echoService, grpcEcho{})
+	server.RegisterService(&echoService, handler)
 	return grpcServer{server}
 }
 
@@ -108,6 +112,10 @@ func newLuxoRouter() (*api.Router, error) {
 }
 
 func newLuxoRouterWithOptions(options api.RouterOptions) (*api.Router, error) {
+	return newLuxoRouterWithEcho(options, echoResolver{})
+}
+
+func newLuxoRouterWithEcho(options api.RouterOptions, resolver generated.NativeResolver) (*api.Router, error) {
 	router := api.NewRouterWithOptions(options)
 	ready := false
 	defer func() {
@@ -119,7 +127,7 @@ func newLuxoRouterWithOptions(options api.RouterOptions) (*api.Router, error) {
 	if err := generated.RegisterSchema(router.Schema); err != nil {
 		return nil, err
 	}
-	if err := generated.RegisterHandlers(router, &generated.App{Resolver: echoResolver{}}); err != nil {
+	if err := generated.RegisterHandlers(router, &generated.App{Resolver: resolver}); err != nil {
 		return nil, err
 	}
 	if err := router.Prepare(); err != nil {

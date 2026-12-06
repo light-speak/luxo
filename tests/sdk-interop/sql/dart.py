@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import urljoin
-from evidence import save_evidence
+from evidence import save_evidence, wait_for_projection_gate
 
 
 def run(args):
@@ -29,6 +29,7 @@ def build_and_verify(source, package, work, evidence):
     run([dart, '--suppress-analytics', 'analyze', str(work)])
     run([dart, '--suppress-analytics', 'compile', 'exe', str(work / 'consumer.dart'),
          '-o', str(work / 'consumer')])
+    wait_for_projection_gate()
     run([str(work / 'consumer'), os.environ['LUXO_SQL_ENDPOINT'],
          os.environ['LUXO_SQL_CERTIFICATE']])
     files = [*work.rglob('*'), *package.glob('lib/**/*.dart'),

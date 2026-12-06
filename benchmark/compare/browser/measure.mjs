@@ -16,7 +16,7 @@ const kinds = Object.keys(ports)
 assert.deepEqual(kinds, ['luxo-binary', 'gin-gorm', 'ent-gin', 'gqlgen-pg'])
 const variants = ['react', 'vue'].flatMap(app => kinds.map(kind => ({ app, kind })))
 const launches = Number(process.argv[2] ?? 24)
-assert(launches === 1 || launches >= 8 && launches % 8 === 0)
+assert(launches === 1 || launches >= variants.length && launches % variants.length === 0)
 
 const apps = new Map()
 for (const app of ['react', 'vue']) {
@@ -166,7 +166,18 @@ try {
           if (window.failure) return reject(new Error(window.failure));
           const sample = window.results?.[${JSON.stringify(phase)}];
           if (sample?.frameMs !== undefined) {
-            return resolve({ sample, pathname: location.pathname, count: document.querySelectorAll('[data-row]').length,
+            const entries = performance.getEntriesByType('resource').filter(entry =>
+              entry.name.startsWith(location.origin + '/api/') &&
+              entry.startTime >= sample.apiStartedMs && entry.startTime <= sample.dataReadyMs);
+            if (entries.length !== 1) return reject(new Error('Expected one API resource timing'));
+            const { requestStart, responseEnd, nextHopProtocol } = entries[0];
+            if (requestStart <= 0 || requestStart > responseEnd || responseEnd > sample.dataReadyMs) {
+              return reject(new Error('API resource timing is out of order'));
+            }
+            const timing = { ...sample, requestToBodyMs: responseEnd - requestStart,
+              bodyToReadyMs: sample.dataReadyMs - responseEnd, requestAndDecodeMs: sample.dataReadyMs - sample.apiStartedMs };
+            return resolve({ sample: timing, apiProtocol: nextHopProtocol,
+              count: document.querySelectorAll('[data-row]').length,
               rows: [...document.querySelectorAll('[data-row]')].map(node => [node.dataset.row, node.innerText]),
               detail: document.querySelector('article')?.innerText,
               visible: (() => { const box = document.querySelector('article')?.getBoundingClientRect();
@@ -191,6 +202,7 @@ try {
       assert(val.visible)
     }
     assert.equal(val.jsProtocol, 'http/1.1')
+    assert.equal(val.apiProtocol, 'http/1.1')
     assert(val.sample.commitMs >= 0 && val.sample.frameMs >= val.sample.commitMs)
     return val.sample
   }
@@ -234,8 +246,9 @@ try {
   }
 
   for (const variant of variants) await measure(variant, 0, 0)
-  // The first eight rows of a balanced Latin square distribute both position and carry-over.
-  const sequence = [0, 1, 7, 2, 6, 3, 5, 4]
+  // Alternate low and high indices to balance position and carry-over across rotations.
+  const sequence = Array.from({ length: variants.length }, (_, position) =>
+    position % 2 === 0 ? (variants.length - position / 2) % variants.length : (position + 1) / 2)
   for (let number = 1; number <= launches; number++) {
     for (let position = 0; position < sequence.length; position++) {
       const variant = variants[(sequence[position] + number - 1) % variants.length]

@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package benchmark;
+
+option go_package = "luxo-benchmark/microservices/kitex/kitex_gen/benchmark";
+
+message Payload {
+  bytes value = 1;
+}
+
+service Echo {
+  rpc Call(Payload) returns (Payload);
+}
