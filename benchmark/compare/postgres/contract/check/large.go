@@ -1,6 +1,7 @@
 package check
 
 import (
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -32,14 +33,19 @@ type listResult[T any] struct {
 	} `json:"data"`
 }
 
-func largeCases(t *testing.T) []testCase {
+func largeCases(t *testing.T, mixed bool) []testCase {
 	t.Helper()
 	projected := make([]projectedPost, 128)
 	wide := make([]widePost, 128)
+	repeatedBody := strings.Repeat("界", 1024)
 	for i := range projected {
 		id := int64(i + 1)
-		projected[i] = projectedPost{ID: id, Title: fmt.Sprintf("post-%03d", id), User: listUser{Name: fmt.Sprintf("user-%02d", i%16+1)}}
-		wide[i] = widePost{projectedPost: projected[i], Content: strings.Repeat("界", 1024), Views: 9007199254740992 + id, Published: id%2 == 0}
+		author, content := int64(i%16+1), repeatedBody
+		if mixed {
+			author, content = mixedAuthor(id), mixedContent(id)
+		}
+		projected[i] = projectedPost{ID: id, Title: fmt.Sprintf("post-%03d", id), User: listUser{Name: fmt.Sprintf("user-%02d", author)}}
+		wide[i] = widePost{projectedPost: projected[i], Content: content, Views: 9007199254740992 + id, Published: id%2 == 0}
 		if id%2 == 0 {
 			summary := "摘要"
 			wide[i].Summary = &summary
@@ -50,6 +56,34 @@ func largeCases(t *testing.T) []testCase {
 		{"wide list", "/fair/listPosts", `{"pageSize":100,"$select":"id,title,content,summary,views,published,user{name}","$sorters":[{"field":"id","order":"asc"}]}`, listJSON(t, wide[:100], 1), 200},
 		{"last page", "/fair/listPosts", `{"page":2,"pageSize":100,"$select":"id,title,user{name}","$sorters":[{"field":"id","order":"asc"}]}`, listJSON(t, projected[100:], 2), 200},
 	}
+}
+
+func mixedAuthor(id int64) int64 {
+	if id%10 < 6 {
+		return 1
+	}
+	return id%15 + 2
+}
+
+// The chunks mirror PostgreSQL's built-in MD5 in the deterministic seed.
+func mixedContent(id int64) string {
+	var chunks int
+	switch width := id % 10; {
+	case width < 2:
+		chunks = 3
+	case width < 6:
+		chunks = 16
+	case width < 9:
+		chunks = 64
+	default:
+		chunks = 192
+	}
+	var content strings.Builder
+	content.Grow(chunks * 32)
+	for chunk := 1; chunk <= chunks; chunk++ {
+		fmt.Fprintf(&content, "%x", md5.Sum([]byte(fmt.Sprintf("%d:%d", id, chunk))))
+	}
+	return content.String()
 }
 
 func listJSON[T any](t *testing.T, items []T, page int) string {

@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"log"
+	"os"
+
 	"luxo-benchmark-contract/serve"
 	gqlfixture "luxo-benchmark-gqlgen"
-	"os"
 )
 
 func main() {
@@ -19,18 +19,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	cfg, err := pgxpool.ParseConfig(config.DSN)
+	store, err := gqlfixture.OpenPGStore(context.Background(), config.DSN, config.Pool)
 	if err != nil {
 		return err
 	}
-	cfg.MaxConns = int32(config.Pool)
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	if err = pool.Ping(context.Background()); err != nil {
-		return err
-	}
-	return serve.Run(config, gqlfixture.NewHandler(&gqlfixture.PGStore{Pool: pool}))
+	defer store.Pool.Close()
+	return serve.Run(config, gqlfixture.NewHandler(store))
 }

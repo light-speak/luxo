@@ -3,10 +3,12 @@ module luxo-benchmark-gqlgen
 go 1.27.1
 
 require (
+	connectrpc.com/connect v1.21.0
 	github.com/99designs/gqlgen v0.17.97
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/vektah/gqlparser/v2 v2.5.63
 	github.com/vikstrous/dataloadgen v0.0.10
+	google.golang.org/protobuf v1.36.12
 	luxo-benchmark-contract v0.0.0
 )
 

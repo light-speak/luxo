@@ -53,6 +53,52 @@ python3 "$suite" measure "$workspace" pg-projected --resource-observer "$observe
 python3 "$suite" measure "$workspace" pg-wide --resource-observer "$observer"
 ```
 
+The five-framework [field projection report](../../docs/benchmarks.md#postgresql-queries)
+uses fresh workspaces at Luxo revision `4891d13`. Connect-Go and gqlgen use the same
+PostgreSQL store. Each framework occupies every run position once. Validation
+records the projected columns, SQL count, and measured request and response sizes.
+
+Use a fresh prepared workspace and add `--dataset mixed` to the build command for
+the synthetic mixed-width corpus. It keeps the same rows and indexes, varies unique
+body widths from 96 to 6,144 bytes, and gives 60 of the first 100 rows the same author.
+The dataset and its seed digest are recorded with the bundle.
+
+For a paired codec measurement, prepare a fresh workspace and use
+`build "$workspace" postgres --connect-codecs`. Both variants use the same Connect-Go
+executable, FieldMask, database, and request semantics. The build requires identical
+observed SQL per case. The replay binds JSON whitespace differences once before the
+warmup and verifies every timed response byte for both variants.
+
+Export after both projections complete. Pass `--mixed-workspace "$mixed_workspace"`
+after the two mixed-width cohorts also finish. Add `--codec-workspace "$codec_workspace"`
+to include the same-SQL codec control with its own samples and byte counts.
+The export verifies the recorded SQL contract, response sizes, run order, and
+per-run summaries. To regenerate the figure, pass the entry file from a locally
+available ECharts 6.1.0 install.
+
+```sh
+suite=benchmark/compare/run.py
+revision=4891d1395440098367a31d9ac6ad9584b1dc0b27
+workspace=.tmp/luxo-query-original
+mixed_workspace=.tmp/luxo-query-mixed
+codec_workspace=.tmp/luxo-query-codecs
+run_queries() {
+  local query_workspace="$1"
+  shift
+  python3 "$suite" prepare "$query_workspace" --revision "$revision"
+  python3 "$suite" build "$query_workspace" postgres "$@"
+  for workload in pg-projected pg-wide; do
+    python3 "$suite" measure "$query_workspace" "$workload" --resource-observer "$observer"
+  done
+}
+run_queries "$workspace" --connect
+run_queries "$mixed_workspace" --connect --dataset mixed
+run_queries "$codec_workspace" --connect-codecs
+python3 benchmark/compare/query_report.py "$workspace" \
+  --mixed-workspace "$mixed_workspace" --codec-workspace "$codec_workspace" > projection-results.json
+node benchmark/compare/render-query-report.mjs projection-results.json projections.svg "$echarts_entry"
+```
+
 For the browser workload, use Node 26.9.0, pnpm and the Edge revision in the profile. Pass the full path to the installed Edge executable.
 
 ```sh

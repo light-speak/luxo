@@ -12,12 +12,15 @@ import (
 
 	"luxo-benchmark/internal/environment"
 	"luxo-benchmark/internal/load"
+	"luxo-benchmark/internal/queryload"
 )
 
 type QueryConfiguration struct {
 	Image, QueryAssets, QueryProtocol, DatabaseContainer string
 	QueryCase                                            string
 	QueryGraphQL                                         bool
+	QueryConnect                                         bool
+	QueryConnectCodecs                                   bool
 	Rounds, Concurrency                                  int
 }
 
@@ -26,6 +29,7 @@ type QueryResult struct {
 	Workers, RequestBytes, ResponseBytes  int
 	Valid                                 bool
 	Warmup, Measurement                   load.Result
+	PreflightResponse                     []byte
 }
 
 type QueryResources struct {
@@ -67,11 +71,13 @@ func ReadQueriesWithAssets(root, assets string) (QuerySummary, error) {
 		out.Config.QueryCase = "stable page"
 	}
 	c := out.Config
-	if !querysuite.Balanced(c.Rounds, c.QueryGraphQL) || c.Concurrency < 1 || c.Concurrency > 64 || (c.QueryProtocol != "h1" && c.QueryProtocol != "h2") {
+	suite := querysuite.Suite{GraphQL: c.QueryGraphQL, Connect: c.QueryConnect, ConnectCodecs: c.QueryConnectCodecs}
+	if !suite.Balanced(c.Rounds) || c.Concurrency < 1 || c.Concurrency > 64 || (c.QueryProtocol != "h1" && c.QueryProtocol != "h2") {
 		out.Issues = append(out.Issues, "query configuration is not position-balanced or supported")
 		return out, nil
 	}
-	for _, kind := range querysuite.Names(c.QueryGraphQL) {
+	names := suite.Names()
+	for _, kind := range names {
 		var values []load.Result
 		for round := 1; round <= c.Rounds; round++ {
 			path := filepath.Join(root, casePath(round, kind))
@@ -87,7 +93,7 @@ func ReadQueriesWithAssets(root, assets string) (QuerySummary, error) {
 			out.Rows = append(out.Rows, summarize(kind, values))
 		}
 	}
-	out.Complete = len(out.Issues) == 0 && len(out.Rows) == len(querysuite.Names(c.QueryGraphQL))
+	out.Complete = len(out.Issues) == 0 && len(out.Rows) == len(names)
 	if !out.Complete {
 		out.Rows = nil
 	}
@@ -116,7 +122,7 @@ func readQueryCase(path string, c QueryConfiguration, kind string, round int) (Q
 	if fmt.Sprintf("%x", sha256.Sum256(raw)) != out.Result.ManifestSHA256 {
 		return out, fmt.Errorf("fixture manifest mismatch")
 	}
-	if err := validateQueryExchange(raw, out.Result); err != nil {
+	if err := validateQueryExchange(raw, out.Result, kind == "connect-json-pg"); err != nil {
 		return out, err
 	}
 	if err := quietEvidence(filepath.Join(path, "environment.jsonl"), environment.DefaultPolicy()); err != nil {
@@ -183,7 +189,7 @@ func readQueryResources(path, database string) (map[string]QueryResources, error
 	return out, nil
 }
 
-func validateQueryExchange(raw []byte, result QueryResult) error {
+func validateQueryExchange(raw []byte, result QueryResult, bindJSON bool) error {
 	var exchanges []contract.Exchange
 	if err := json.Unmarshal(raw, &exchanges); err != nil {
 		return err
@@ -194,7 +200,16 @@ func validateQueryExchange(raw []byte, result QueryResult) error {
 			continue
 		}
 		matches++
-		if exchange.Status != 200 || len(exchange.Request) != result.RequestBytes || len(exchange.Response) != result.ResponseBytes {
+		expected := exchange.Response
+		if bindJSON {
+			if !queryload.EqualJSON(result.PreflightResponse, exchange.Response) {
+				return fmt.Errorf("JSON preflight payload differs from verified exchange")
+			}
+			expected = result.PreflightResponse
+		} else if len(result.PreflightResponse) != 0 {
+			return fmt.Errorf("unexpected JSON preflight payload")
+		}
+		if exchange.Status != 200 || len(exchange.Request) != result.RequestBytes || len(expected) != result.ResponseBytes {
 			return fmt.Errorf("query payload sizes or status differ from verified exchange")
 		}
 	}

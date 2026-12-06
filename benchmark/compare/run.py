@@ -28,6 +28,8 @@ TRANSPORT = {
     "optimized-grpc-tls": (2, True, "tuned"),
 }
 QUERIES = {"pg-projected": "projected list", "pg-wide": "wide list"}
+QUERY_FRAMEWORKS = ("gin-gorm", "ent-gin", "luxo-binary", "gqlgen-pg")
+CONNECT_CODECS = ("connect-pg", "connect-json-pg")
 
 
 def save(path, value):
@@ -71,6 +73,8 @@ def prepare(args):
 
 
 def build(args):
+    if args.group != "postgres" and (args.connect or args.connect_codecs or args.dataset != "large"):
+        raise ValueError("Connect and seed options require the PostgreSQL build")
     workspace = workspace_path(args.workspace)
     verify_release(workspace)
     compare = workspace / "benchmark/compare"
@@ -87,14 +91,26 @@ def build(args):
     else:
         database = pinned_image(args.db_image)["Id"]
         check = workspace / "benchmark/contract/check"
-        contract = build_command([sys.executable, "run.py", "--dataset", "large", "--db-image", database],
-                                 check, "artifacts: ", workspace)
-        if sha256((contract / "seed.sql").read_bytes()).hexdigest() != PROFILE["postgresql"]["seedSHA256"]:
+        verify = [sys.executable, "run.py", "--dataset", args.dataset, "--db-image", database]
+        bundle = [sys.executable, "build_query.py", "--graphql"]
+        if args.connect_codecs:
+            bundle = [sys.executable, "build_query.py", "--connect-codecs"]
+            for framework in CONNECT_CODECS:
+                verify += ["--framework", framework]
+        elif args.connect:
+            bundle.append("--connect")
+            for framework in (*QUERY_FRAMEWORKS, "connect-pg"):
+                verify += ["--framework", framework]
+        contract = build_command(verify, check, "artifacts: ", workspace)
+        seed_key = "mixedSeedSHA256" if args.dataset == "mixed" else "seedSHA256"
+        if sha256((contract / "seed.sql").read_bytes()).hexdigest() != PROFILE["postgresql"][seed_key]:
             raise ValueError("PostgreSQL seed differs from the published fixture")
-        artifact = build_command([sys.executable, "build_query.py", "--graphql", str(contract)],
-                                 check, "artifacts: ", workspace)
+        artifact = build_command([*bundle, str(contract)], check, "artifacts: ", workspace)
         state["postgres"] = {
             "path": str(artifact), "database": database,
+            "connect": args.connect,
+            "connect_codecs": args.connect_codecs,
+            "dataset": args.dataset,
             "image": {"id": (artifact / "image-id.txt").read_text().strip(),
                       "tag": "luxo-query-benchmark:" + artifact.name.replace(".", "-")},
         }
@@ -121,8 +137,15 @@ def control_paths(workspace, final, assets, shared):
             fixed = external / "query-assets"
             fixed.mkdir()
             names = ["bundle-sha256.json", "image-id.txt", "seed.sql", "query-client"]
-            for name in ("luxo-binary", "gin-gorm", "ent-gin", "gqlgen-pg"):
-                names.extend((name, f"{name}-h1-cases.json", f"{name}-h2-cases.json"))
+            frameworks = json.loads((assets / "verification.json").read_text())["frameworks"]
+            if set(frameworks) == set(CONNECT_CODECS):
+                names.append("same-sql.json")
+            elif set(frameworks) not in (set(QUERY_FRAMEWORKS), {*QUERY_FRAMEWORKS, "connect-pg"}):
+                raise ValueError("unexpected query bundle framework inventory")
+            for name in frameworks:
+                if name != "connect-json-pg":
+                    names.append(name)
+                names.extend((f"{name}-h1-cases.json", f"{name}-h2-cases.json"))
             for name in names:
                 shutil.copy2(assets / name, fixed / name)
             assets = fixed
@@ -148,7 +171,15 @@ def run_matrix(args):
     verify_release(workspace)
     base = workspace / "benchmark/compare"
     builds = read_builds(workspace)
-    output = workspace / ".tmp" / args.workload
+    query = builds["postgres"] if args.workload in QUERIES else None
+    include_connect = query is not None and query.get("connect", False)
+    compare_connect_codecs = query is not None and query.get("connect_codecs", False)
+    output_name = f"{args.workload}-connect" if include_connect else args.workload
+    if compare_connect_codecs:
+        output_name += "-connect-codecs"
+    if query is not None and query.get("dataset") == "mixed":
+        output_name += "-mixed"
+    output = workspace / ".tmp" / output_name
     if output.exists():
         raise FileExistsError(output)
     observer = args.resource_observer.resolve(strict=True) if args.resource_observer else None
@@ -159,14 +190,19 @@ def run_matrix(args):
     assets = None
     if observer:
         command += ["-resource-observer", str(observer)]
-    if args.workload in QUERIES:
-        query = builds["postgres"]
+    if query is not None:
         artifact = Path(query["path"])
         assets = artifact
         runner = artifact / "runner"
         image, client = query["image"]["id"], "/query-client"
-        command += ["-image", image, "-rounds", "4", "-query-db-image", query["database"],
-                    "-query-protocol", "h2", "-query-graphql", "-query-case", QUERIES[args.workload]]
+        command += ["-image", image, "-rounds", "5" if include_connect else "4", "-query-db-image", query["database"],
+                    "-query-protocol", "h2", "-query-case", QUERIES[args.workload]]
+        if compare_connect_codecs:
+            command.append("-query-connect-codecs")
+        else:
+            command.append("-query-graphql")
+        if include_connect:
+            command.append("-query-connect")
     else:
         echo = builds["echo"]
         artifact = Path(echo["path"])
@@ -191,7 +227,7 @@ def run_matrix(args):
         command += ["-output", str(destination)]
         if assets:
             command += ["-query-assets", str(assets)]
-        save(workspace / ".tmp" / f"{args.workload}.argv.json", [str(runner), *command])
+        save(workspace / ".tmp" / f"{output_name}.argv.json", [str(runner), *command])
         subprocess.run([runner, *command], cwd=cwd, check=True)
     if args.workload in QUERIES:
         with (output / "report.json").open("x") as receipt:
@@ -237,6 +273,10 @@ if __name__ == "__main__":
     building = sub.add_parser("build", help="build the echo or verified PostgreSQL fixture images")
     building.add_argument("workspace", type=Path)
     building.add_argument("group", choices=("echo", "postgres"))
+    query_mode = building.add_mutually_exclusive_group()
+    query_mode.add_argument("--connect", action="store_true", help="include Connect-Go in the PostgreSQL fixture")
+    query_mode.add_argument("--connect-codecs", action="store_true", help="compare Protobuf and JSON with identical SQL")
+    building.add_argument("--dataset", choices=("large", "mixed"), default="large", help="PostgreSQL seed profile")
     building.add_argument("--db-image", default=PROFILE["postgres"], help="local PostgreSQL image")
     building.set_defaults(action=build)
     measure = sub.add_parser("measure", help="run one Go or PostgreSQL cohort")
