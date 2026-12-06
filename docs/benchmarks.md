@@ -85,6 +85,10 @@ That cohort used Swift 6.4.2 for Luxo URLSession and Swift 6.3.3 for the gRPC bu
 
 </details>
 
+## SDK queries
+
+[Generated SDK queries with direct and gateway routes](benchmarks/sdk-projection.md) records the latency of full-row reads and database projection while returning the same fields.
+
 ## Browser applications
 
 React 19.2.5 and Vue 3.4.3 ran in headless Edge 158.0.4370.45. Each journey loads a 100-row first page, opens the 28-row second page and opens the same article detail. Each of the eight combinations completed 24 journeys in balanced order. Both frontends used identical interactions and verified page contents. Luxo used its generated TypeScript SDK. The comparison APIs used Fetch. A same-origin loopback proxy used HTTP/1.1 on both legs.

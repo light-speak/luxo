@@ -2,8 +2,10 @@
 import os
 import json
 from pathlib import Path
+import shutil
 import subprocess
-from evidence import save_evidence
+import tempfile
+from evidence import save_evidence, wait_for_projection_gate
 
 
 def run(args):
@@ -29,6 +31,38 @@ def build_inferred(sdk, core, work, arguments):
     return analyzer
 
 
+def build_nio_projection(sdk, source, work):
+    lock = source.parent / 'swift/Package.resolved'
+    template = source / 'ProjectionPackage.swift'
+    generated = sorted((work / 'generated').glob('*.swift'))
+    if not generated:
+        raise ValueError('generated Swift projection client required')
+    with tempfile.TemporaryDirectory(prefix='swift-nio-', dir=work) as scratch:
+        package = Path(scratch)
+        target = package / 'Sources/NIOProjection'
+        target.mkdir(parents=True)
+        shutil.copyfile(template, package / 'Package.swift')
+        shutil.copyfile(lock, package / 'Package.resolved')
+        (package / 'luxo-swift').symlink_to(sdk, target_is_directory=True)
+        for file in (source / 'Projection.swift', *generated):
+            shutil.copyfile(file, target / file.name)
+        command = ['swift', 'build', '--package-path', str(package), '--scratch-path', str(package / 'build'),
+                   '--cache-path', str(package / 'cache'), '--config-path', str(package / 'config'),
+                   '--security-path', str(package / 'security'), '--configuration', 'release',
+                   '--jobs', '4', '--force-resolved-versions', '--product', 'NIOProjection']
+        subprocess.run(command, check=True, timeout=600)
+        directory = subprocess.check_output([*command, '--show-bin-path'], text=True, timeout=120).strip()
+        executable = (Path(directory) / 'NIOProjection').resolve(strict=True)
+        executable.relative_to(package.resolve())
+        if json.loads((package / 'Package.resolved').read_text())['pins'] != json.loads(lock.read_text())['pins']:
+            raise ValueError('SwiftNIO projection must use the pinned SDK dependencies')
+        shutil.copy2(executable, work / 'consumer')
+        shutil.copy2(package / 'Package.swift', work / 'Package.swift')
+        shutil.copy2(package / 'Package.resolved', work / 'Package.resolved')
+        version = subprocess.check_output(['swift', '--version'], text=True).strip()
+        (work / 'nio-build.json').write_text(json.dumps({'arguments': command, 'swift': version}, indent=2))
+
+
 def main():
     source = Path(__file__).resolve().parent
     core = source.parents[2]
@@ -48,6 +82,9 @@ def main():
         consumer = source / 'Inferred.swift'
     if os.environ.get('LUXO_SQL_RELATIONS') == '1':
         consumer = source / 'Relations.swift'
+    nio_projection = os.environ.get('LUXO_SQL_SWIFT_NIO') == '1'
+    if nio_projection and consumer.name != 'Projection.swift':
+        raise ValueError('LUXO_SQL_SWIFT_NIO requires the projection benchmark')
     runtime = work / 'runtime'
     runtime.mkdir()
     flags = ['-O', '-swift-version', '6', '-strict-concurrency=complete',
@@ -63,12 +100,17 @@ def main():
     arguments = [*flags, str(consumer), str(source / 'Trust.swift'),
                  *map(str, sorted((work / 'generated').glob('*.swift'))), '-o', str(work / 'consumer')]
     analyzer = None
-    if inferred:
+    if nio_projection:
+        build_nio_projection(sdk, source, work)
+    elif inferred:
         analyzer = build_inferred(sdk, core, work, arguments)
     else:
         run(['swiftc', *arguments])
+    wait_for_projection_gate()
     run([str(work / 'consumer'), os.environ['LUXO_SQL_ENDPOINT'], os.environ['LUXO_SQL_CERTIFICATE']])
     files = [*sources, consumer, source / 'Trust.swift', source / 'Generate.swift', *work.rglob('*')]
+    if nio_projection:
+        files.extend([source / 'swift.py', *sdk.glob('Sources/LuxoNIO/*.swift')])
     if analyzer:
         files.extend([analyzer, source / 'swift.py', *sdk.glob('Sources/LuxoCompiler/*.swift'),
                       sdk / 'Sources/LuxoAnalyze/main.swift'])

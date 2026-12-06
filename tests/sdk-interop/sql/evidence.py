@@ -2,8 +2,16 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tarfile
+
+
+def wait_for_projection_gate():
+    gate = os.environ.get('LUXO_SQL_PROJECTION_GATE')
+    if gate and os.environ.get('LUXO_SQL_PROJECTION') == '1':
+        subprocess.run([gate], check=True, timeout=330)
 
 
 def save_evidence(files, output, label, root):
