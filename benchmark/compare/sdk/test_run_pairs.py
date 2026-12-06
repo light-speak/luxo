@@ -11,7 +11,7 @@ import time
 import sys
 
 from measure import measure
-from run_pairs import collect, execute, fingerprint
+from run_pairs import collect, execute, execute_startup, fingerprint
 from results import MATCH_FIELDS
 from test_results import run
 
@@ -166,6 +166,66 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(result, {'calls': 4})
         self.assertIn('diagnostic', (self.root / 'one.stderr').read_text())
         self.assertEqual(json.loads((self.root / 'one.stdout').read_text()), result)
+
+    def test_startup_requires_the_complete_client_phase_protocol(self):
+        child = '''
+import json
+print('{"benchmark_phase":"ready"}', flush=True)
+assert input() == 'go'
+print('{"benchmark_phase":"done"}', flush=True)
+assert input() == 'ack'
+print(json.dumps({"verified_calls": 1}), flush=True)
+'''
+        result = execute_startup(self.command(child), self.root, 'first-echo', 5)
+        self.assertEqual(result['verified_calls'], 1)
+        self.assertGreater(result['process_to_first_echo_ns'], 0)
+        lines = (self.root / 'first-echo.stdout').read_text().splitlines()
+        self.assertEqual([json.loads(line) for line in lines], [
+            {'benchmark_phase': 'ready'}, {'benchmark_phase': 'done'}, {'verified_calls': 1},
+        ])
+        wrong = child.replace('{"benchmark_phase":"done"}', '{"benchmark_phase":"ready"}')
+        with self.assertRaisesRegex(ValueError, 'expected benchmark phase done'):
+            execute_startup(self.command(wrong), self.root, 'invalid-phase', 5)
+
+    def test_startup_collection_balances_process_order_and_retains_samples(self):
+        config = self.configuration()
+        config.update(rounds=4, measured_calls=1, measure_startup=True)
+        config['expected'].update(concurrency=1, warmup_calls=1)
+        for name, client in config['clients'].items():
+            raw = run(name, 1, 0)
+            raw.update(concurrency=1, warmup_calls=1, verified_calls=1, latencies_ns=[100])
+            for key in ('round', 'position', 'artifact_sha256'):
+                raw.pop(key)
+            source = '''
+print('{"benchmark_phase":"ready"}', flush=True)
+assert input() == 'go'
+print('{"benchmark_phase":"done"}', flush=True)
+assert input() == 'ack'
+'''
+            client['command'] = self.command(source + 'print(' + repr(json.dumps(raw)) + ')')
+        output = self.root / 'startup'
+        result = collect(config, output)
+        self.assertEqual(result['orders'], [('luxo', 'grpc'), ('grpc', 'luxo')] * 2)
+        self.assertEqual(result['configuration']['connection_mode'], 'fresh-client-process')
+        self.assertEqual([item['samples'] for item in result['summary'].values()], [4, 4])
+        self.assertTrue(all(row['process_to_first_echo_ns'] > 0
+                            for row in json.loads((output / 'runs.json').read_text())))
+
+    def test_startup_timeout_reaps_the_owned_client(self):
+        marker = self.root / 'startup.pid'
+        child = '''
+import os, time
+from pathlib import Path
+Path(%r).write_text(str(os.getpid()))
+print('{"benchmark_phase":"ready"}', flush=True)
+assert input() == 'go'
+time.sleep(30)
+''' % str(marker)
+        with self.assertRaises(TimeoutError):
+            execute_startup(self.command(child), self.root, 'startup-timeout', 1)
+        self.assertIn('ready', (self.root / 'startup-timeout.stdout').read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(marker.read_text()), 0)
 
     def test_failure_and_bad_output_never_become_success(self):
         for index, source in enumerate(['raise SystemExit(2)', 'print("broken")', 'print("[]")']):

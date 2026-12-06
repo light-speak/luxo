@@ -46,6 +46,8 @@ The clients validate the response body. SDK decoding is measured separately belo
 
 ## SDK clients
 
+[Candidate `4891d13` SDK echo and first-response measurements](benchmarks/sdk-echo.md).
+
 4 KiB echo over warm TLS HTTP/2 connections with eight concurrent calls. The Node, Dart, and Kotlin results below use four paired rounds in alternating order with fresh processes. Each process warmed up with 8,000 calls and measured 40,000, checking every response byte. Latency ends at full decoding. Throughput includes validation. Each Go service ran with one CPU.
 
 | Client runtime | Implementation | Requests/s [range] | P50 (µs) | P95 (µs) | P99 (µs) |
