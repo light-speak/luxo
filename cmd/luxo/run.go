@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -43,8 +44,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 	goCmd.Stdout = os.Stdout
 	goCmd.Stderr = &stderr
 	goCmd.Stdin = os.Stdin
+	goCmd.WaitDelay = time.Second
 
 	err := goCmd.Run()
+	if err == exec.ErrWaitDelay {
+		// Go exited successfully, but a descendant kept the stderr pipe open.
+		return nil
+	}
 	if err != nil && stderr.matched == len(goSumDiagnostic) {
 		return fmt.Errorf("%w\nRun 'go mod tidy' in the project directory, then retry 'luxo run'.\n请在项目目录执行 'go mod tidy'，然后重试 'luxo run'。", err)
 	}

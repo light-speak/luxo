@@ -10,12 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunServerUsesGoCommand(t *testing.T) {
 	if kind := os.Getenv("LUXO_TEST_RUN_ENTRY_CHILD"); kind != "" {
 		err := runServer(nil, nil)
-		if kind == "success" {
+		if kind == "success" || kind == "held-stderr" {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -31,7 +32,7 @@ func TestRunServerUsesGoCommand(t *testing.T) {
 		}
 		return
 	}
-	for _, kind := range []string{"success", "exit", "compile", "missing-sum"} {
+	for _, kind := range []string{"success", "exit", "compile", "missing-sum", "held-stderr", "held-stderr-exit"} {
 		t.Run(kind, func(t *testing.T) {
 			prepareRunEntryProject(t, kind)
 			before := addProjectSnapshot(t)
@@ -43,12 +44,40 @@ func TestRunServerUsesGoCommand(t *testing.T) {
 			command.Stdin = strings.NewReader("input from caller\n")
 			var stdout, stderr bytes.Buffer
 			command.Stdout, command.Stderr = &stdout, &stderr
-			if err := command.Run(); err != nil {
+			var err error
+			if strings.HasPrefix(kind, "held-stderr") {
+				err = runEntryWithOpenStdin(t, command)
+			} else {
+				err = command.Run()
+			}
+			if err != nil {
 				t.Fatalf("launcher child failed: %v\n%s\n%s", err, stdout.String(), stderr.String())
 			}
 			assertRunEntryStreams(t, kind, stdout.String(), stderr.String())
 			assertAddProjectSnapshot(t, before)
 		})
+	}
+}
+
+func runEntryWithOpenStdin(t *testing.T, command *exec.Cmd) error {
+	t.Helper()
+	input, release, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer release.Close()
+	command.Stdin = input
+	exited := make(chan error, 1)
+	go func() { exited <- command.Run() }()
+	select {
+	case err := <-exited:
+		return err
+	case <-time.After(8 * time.Second):
+		// Unblock the descendant even when the launcher regresses.
+		release.Close()
+		<-exited
+		return errors.New("launcher waited for the descendant to close stderr")
 	}
 }
 
@@ -73,6 +102,12 @@ func prepareRunEntryProject(t *testing.T, kind string) {
 		t.Setenv("GOFLAGS", "-mod=readonly")
 		goMod += "\nrequire example.com/cli-run-dependency v1.0.0\n"
 		source = "package main\nimport _ \"example.com/cli-run-dependency\"\nfunc main() {}\n"
+	case "held-stderr", "held-stderr-exit":
+		source = inheritedStderrProgram
+		if kind == "held-stderr-exit" {
+			source += "\nos.Exit(23)\n"
+		}
+		source += "}\n"
 	}
 	files := map[string]string{
 		"go.mod":                goMod,
@@ -88,11 +123,30 @@ func prepareRunEntryProject(t *testing.T, kind string) {
 	}
 }
 
+const inheritedStderrProgram = `package main
+import ("fmt"; "io"; "os"; "os/exec")
+func main() {
+    if len(os.Args) > 1 {
+        io.Copy(io.Discard, os.Stdin)
+        return
+    }
+    descendant := exec.Command(os.Args[0], "hold-stderr")
+    descendant.Stdin, descendant.Stderr = os.Stdin, os.Stderr
+    if err := descendant.Start(); err != nil { panic(err) }
+    fmt.Fprintln(os.Stderr, "inherited stderr sentinel")
+`
+
 func assertRunEntryStreams(t *testing.T, kind, stdout, stderr string) {
 	t.Helper()
 	if kind == "success" {
 		if !strings.Contains(stdout, "run stdout: input from caller\n") || stderr != "run stderr\n" {
 			t.Fatalf("Go standard streams were not inherited: %q %q", stdout, stderr)
+		}
+		return
+	}
+	if kind == "held-stderr" {
+		if stderr != "inherited stderr sentinel\n" {
+			t.Fatalf("Go stderr was not forwarded: %q", stderr)
 		}
 		return
 	}
@@ -105,6 +159,8 @@ func assertRunEntryStreams(t *testing.T, kind, stdout, stderr string) {
 		marker = "undefined: missingRunEntrySymbol"
 	case "missing-sum":
 		marker = "missing go.sum entry for module providing package example.com/cli-run-dependency"
+	case "held-stderr-exit":
+		marker = "exit status 23"
 	}
 	if !strings.Contains(stderr, marker) {
 		t.Fatalf("Go diagnostic was not inherited: %q", stderr)
