@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,11 +29,11 @@ func runCase(ctx context.Context, c config, root string, round int, kind string)
 		}
 		err = errors.Join(err, writeJSON(filepath.Join(path, "status.json"), record))
 	}()
-	server, client, err := startContainers(ctx, c, path, kind)
+	containers, err := startCaseContainers(ctx, c, path, kind)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, removeContainer(client), removeContainer(server)) }()
+	defer func() { err = errors.Join(err, containers.remove()) }()
 	if err = settle(ctx, c.Timeout, path, c.environmentPolicy()); err != nil {
 		return err
 	}
@@ -43,16 +45,19 @@ func runCase(ctx context.Context, c config, root string, round int, kind string)
 	if c.DatabaseContainer != "" {
 		extra = append(extra, c.DatabaseContainer)
 	}
-	exit, err := waitMeasured(ctx, client, server, path, c.ResourceObserver, c.ObserveHostCPU, extra...)
+	if containers.downstream != "" {
+		extra = append(extra, containers.downstream)
+	}
+	exit, err := waitMeasured(ctx, containers.client, containers.server, path, c.ResourceObserver, c.ObserveHostCPU, extra...)
 	if err != nil {
 		return err
 	}
 	if c.RequestLogs != "" {
-		if err = stopLogServer(ctx, server); err != nil {
-			return errors.Join(err, saveLogs(ctx, client, server, path))
+		if err = stopLogServer(ctx, containers.server); err != nil {
+			return errors.Join(err, containers.saveLogs(ctx, path))
 		}
 	}
-	if err = saveLogs(ctx, client, server, path); err != nil {
+	if err = containers.saveLogs(ctx, path); err != nil {
 		return err
 	}
 	if strings.TrimSpace(string(exit)) != "0" {
@@ -119,14 +124,26 @@ func settle(ctx context.Context, timeout time.Duration, path string, policy envi
 }
 
 func saveLogs(ctx context.Context, client, server, path string) error {
-	for name, file := range map[string]string{client: "result.json", server: "server.log"} {
-		raw, err := docker(ctx, "logs", name)
-		if err != nil {
-			return err
-		}
-		if err = os.WriteFile(filepath.Join(path, file), raw, 0644); err != nil {
-			return err
-		}
+	clientErr := saveClientLogs(ctx, client, path)
+	raw, err := docker(ctx, "logs", server)
+	if err != nil {
+		return errors.Join(clientErr, err)
 	}
-	return nil
+	return errors.Join(clientErr, os.WriteFile(filepath.Join(path, "server.log"), raw, 0644))
+}
+
+func saveClientLogs(ctx context.Context, client, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	var diagnostics bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", "logs", client)
+	cmd.Stderr = &diagnostics
+	raw, err := cmd.Output()
+	if err != nil {
+		err = fmt.Errorf("docker logs: %w: %s", err, diagnostics.Bytes())
+	}
+	return errors.Join(err,
+		os.WriteFile(filepath.Join(path, "result.json"), raw, 0644),
+		os.WriteFile(filepath.Join(path, "client.log"), diagnostics.Bytes(), 0644),
+	)
 }
