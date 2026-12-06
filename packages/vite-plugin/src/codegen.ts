@@ -818,9 +818,10 @@ function genClient(schema: LuxoSchema, staticRequests: boolean): string {
   out += '  }\n\n'
 
   // Factory: auto-detect transport from URL scheme
-  out += '  /** Create client from URL — auto-detects HTTP vs WebSocket transport. */\n'
+  out += '  /** Create an HTTP or WebSocket client from its URL. Defaults to Binary. */\n'
   out += '  static create(endpoint: string, options?: TransportOptions): LuxoClient {\n'
   out += '    const transport = endpoint.startsWith(\'ws\') ? new WsTransport(endpoint, options) : new FetchTransport(endpoint, options)\n'
+  out += '    transport.setMode(options?.mode ?? \'binary\')\n'
   out += '    return new LuxoClient(transport)\n'
   out += '  }\n\n'
 

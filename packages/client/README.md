@@ -140,7 +140,9 @@ per-mode snapshots, so token updates do not change already-dispatched headers.
 JSON parameters cannot replace the API name passed to `call()`.
 
 ```ts
-const transport = new FetchTransport('https://api.example.com/luvia')
+import { LuxoClient } from './generated/client.js'
+
+const client = LuxoClient.create('https://api.example.com/luvia')
 ```
 
 ### WebSocket — Real-time Subscriptions
@@ -156,16 +158,18 @@ token renewal. A stalled handshake fails its waiters with `TimeoutError` and
 closes that socket; it is not a single deadline covering all these phases.
 
 ```ts
-import { WsTransport } from '@luxojs/client'
+import { LuxoClient } from './generated/client.js'
 
-const ws = new WsTransport('wss://api.example.com/ws', {
+const ws = LuxoClient.create('wss://api.example.com/luvia', {
   token: 'your-jwt-token',
 })
 ```
 
 ### Binary Mode — 3x Smaller Than JSON
 
-JSON in dev for easy debugging. Switch to binary in prod — same API, zero code changes:
+The generated `LuxoClient.create()` factory uses Binary by default for HTTP and WebSocket.
+Pass `{ mode: 'json' }` when debugging against a gateway that accepts JSON. When
+constructing a transport directly, you can set Binary and register the schema explicitly:
 
 ```ts
 import { LUXO_SCHEMA } from './luxo/schema' // from @luxojs/vite-plugin codegen

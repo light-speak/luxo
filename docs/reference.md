@@ -347,7 +347,7 @@ HTTP clients select JSON or Luxo Binary through the SDK transport mode or `X-Lux
 
 Set `LUXO_API_TRANSPORT=binary-only` on the gateway to require Luxo Binary for public API calls and subscriptions. New projects scaffold `LUXO_API_TRANSPORT=auto`, which accepts both formats with `APP_ENV=development` and requires Binary with `APP_ENV=production`. An empty or unset policy keeps both formats available, as does `both`. The gateway rejects unknown policies and invalid environments for `auto` at startup.
 
-Switch deployed SDKs to Binary before enabling this policy. JSON HTTP calls receive HTTP 415 with `BinaryTransportRequired`. A WebSocket text message closes the connection with code 1003. Health checks, schema introspection, and JSON-typed application fields retain their existing behavior.
+Configure clients to use Binary before enabling this policy. Regenerated TypeScript clients use Binary through `LuxoClient.create(url)`. For clients that construct a transport directly and for other SDKs, select Binary in the transport options. JSON HTTP calls receive HTTP 415 with `BinaryTransportRequired`. A WebSocket text message closes the connection with code 1003. Health checks, schema introspection, and JSON-typed application fields retain their existing behavior.
 
 Compose reads `LUXO_API_TRANSPORT` from the process environment or the project `.env` when deploying. `luxo deploy helm` copies the same setting into `gateway.env.LUXO_API_TRANSPORT` when generating the chart. Override it in your Helm deployment values as needed. Both generated gateways use `APP_ENV=production`.
 

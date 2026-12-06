@@ -335,7 +335,7 @@ HTTP 客户端通过 SDK 传输模式或 `X-Luxo-Mode: json|binary` 选择 JSON 
 
 设置 `LUXO_API_TRANSPORT=binary-only` 后，网关只接受 Binary 业务调用和订阅。新项目的环境模板设置了 `LUXO_API_TRANSPORT=auto`，`APP_ENV=development` 时接受两种格式，`APP_ENV=production` 时只接受 Binary。策略留空、未设置或设置为 `both` 时，网关接受两种格式。未知策略或 `auto` 搭配无效环境会导致网关启动失败。
 
-启用前先将已部署的 SDK 切换到 Binary。JSON HTTP 调用会收到 HTTP 415 和 `BinaryTransportRequired` 错误，WebSocket 收到文本消息后会以 1003 关闭连接。健康检查、Schema 查询和业务模型中的 JSON 字段照常工作。
+启用前先将客户端切换到 Binary。重新生成 TypeScript 客户端后，`LuxoClient.create(url)` 默认使用 Binary。直接构造传输对象或使用其他 SDK 时，在传输选项中显式选择 Binary。JSON HTTP 调用会收到 HTTP 415 和 `BinaryTransportRequired` 错误，WebSocket 收到文本消息后会以 1003 关闭连接。健康检查、Schema 查询和业务模型中的 JSON 字段照常工作。
 
 Compose 部署时从进程环境或项目 `.env` 读取 `LUXO_API_TRANSPORT`。`luxo deploy helm` 生成 chart 时把同一配置写入 `gateway.env.LUXO_API_TRANSPORT`，可用 Helm 部署配置覆盖。两种生成的网关都使用 `APP_ENV=production`。
 

@@ -252,7 +252,7 @@ try {
 const consumerSource = `
 import { LuxoClient } from './luxo/client.js'
 import type { Metric } from './luxo/types.js'
-import type { StreamObserver } from '@luxojs/client'
+import type { StreamObserver, TransportOptions } from '@luxojs/client'
 
 export async function selectMetric(client: LuxoClient): Promise<bigint> {
   const metric = (await client.getMetric({ id: 9223372036854775807n })) satisfies Metric
@@ -311,8 +311,8 @@ export async function watchOwner(client: LuxoClient, receive: (name: string) => 
   return client.subscribeLiveMetrics(...params, metric => receive(metric.owner!.name!), observer)
 }
 
-export function createClient(endpoint: string): LuxoClient {
-  return LuxoClient.create(endpoint)
+export function createClient(endpoint: string, options?: TransportOptions): LuxoClient {
+  return LuxoClient.create(endpoint, options)
 }
 
 export async function ordinaryMetric(): Promise<string> {
@@ -377,10 +377,24 @@ const { createServer } = await import('node:http')
 const { decodeLuxoJSON } = await import('@luxojs/client')
 const { Encoder, encodeBinaryBody } = await import('@luxojs/client')
 const selections = []
+let binaryRequests = 0
 const server = createServer(async (request, response) => {
   const parts = []
   for await (const part of request) parts.push(part)
-  const body = decodeLuxoJSON(Buffer.concat(parts).toString())
+  const raw = Buffer.concat(parts)
+  if (request.headers['x-luxo-mode'] === 'binary') {
+    binaryRequests++
+    assert.equal(request.headers['authorization'], 'Bearer binary-token')
+    assert.equal(request.headers['content-type'], 'application/x-luxo')
+    const expected = encodeBinaryBody(binaryClient.constructor.schema.getMetric, { id: value, $select: 'id' })
+    assert.deepEqual(new Uint8Array(raw), expected)
+    const reply = new Encoder()
+    reply.writeVarint(0); reply.writeFieldInt(1, value); reply.writeEnd()
+    response.setHeader('content-type', 'application/x-luxo')
+    response.end(reply.bytes())
+    return
+  }
+  const body = decodeLuxoJSON(raw.toString())
   selections.push(body.$select)
   response.setHeader('content-type', 'application/json')
   if (body.$select === 'label,owner{name}' || body.$select === 'owner{name},label') {
@@ -390,9 +404,12 @@ const server = createServer(async (request, response) => {
   response.end(body.$select === 'label' ? '{"data":{"label":"network"}}' : '{"data":{"id":9223372036854775807}}')
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-const client = createClient('http://127.0.0.1:' + server.address().port)
-client.setMode('json')
+const endpoint = 'http://127.0.0.1:' + server.address().port
+const client = createClient(endpoint, { mode: 'json' })
+const binaryClient = createClient(endpoint, { token: 'binary-token' })
 try {
+  assert.equal(await selectMetric(binaryClient), value)
+  assert.equal(binaryRequests, 1)
   assert.equal(await selectMetric(client), value)
   assert.equal(await selectLabel(client), 'network')
   assert.equal(await selectNested(client), 'network')
@@ -404,12 +421,14 @@ try {
   assert.equal(await selectFoundOwner(client), 'selected')
   assert.deepEqual(selections, ['id', 'label', 'id', 'label', 'label', 'id', 'id', 'label,owner{name}', 'owner{name},label'])
 } finally {
+  binaryClient.close()
   client.close()
   server.closeAllConnections()
   await new Promise(resolve => server.close(resolve))
 }
 const actualWebSocket = globalThis.WebSocket
-for (const mode of ['json', 'binary']) {
+for (const options of [{ mode: 'json' }, undefined]) {
+  const mode = options?.mode ?? 'binary'
   const received = [], errors = []
   let completed = 0
   const nested = new Encoder()
@@ -423,6 +442,7 @@ for (const mode of ['json', 'binary']) {
     constructor() { queueMicrotask(() => { this.readyState = 1; this.onopen?.() }) }
     close() { this.readyState = 3; this.onclose?.({ code: 1000 }) }
     send(data) {
+      assert.equal(typeof data === 'string', mode === 'json')
       if (typeof data === 'string') {
         const request = decodeLuxoJSON(data)
         if ('$unsub' in request) return
@@ -442,8 +462,7 @@ for (const mode of ['json', 'binary']) {
     }
   }
   globalThis.WebSocket = FixtureSocket
-  const streamClient = createClient('ws://fixture.invalid/luvia')
-  streamClient.setMode(mode)
+  const streamClient = createClient('ws://fixture.invalid/luvia', options)
   try {
     const cancel = await watchOwner(streamClient, name => received.push(name), {
       onError(error) { errors.push(error) }, onComplete() { completed++ },

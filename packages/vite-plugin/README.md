@@ -144,6 +144,13 @@ Generates typed client from schema introspection:
 - `schema.ts` — API schema for binary transport
 - `client.ts` — Typed methods with async/await
 
+The generated `LuxoClient.create(url)` factory uses Binary for HTTP and WebSocket.
+Pass `{ mode: 'json' }` to use JSON with a development gateway. Regenerate the
+client to update its factory.
+
+生成客户端的 `LuxoClient.create(url)` 默认使用 Binary，支持 HTTP 和 WebSocket。
+要在开发环境使用 JSON，可传入 `{ mode: 'json' }`。重新生成客户端后工厂才会更新。
+
 Calls without a manual `$select` expose the model's default projection:
 persistent fields are required and unloaded relations remain optional. A manual
 selection changes the return type to `Foo<true>`, preserving unselected,
