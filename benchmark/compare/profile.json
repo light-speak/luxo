@@ -12,7 +12,7 @@
   "edge": "158.0.4370.45",
   "echo": {"bytes": 4096, "concurrency": 8, "warmupSeconds": 5, "measurementSeconds": 10},
   "sdk": {"rounds": 4, "warmupCallsPerWorker": 1000, "measuredCallsPerWorker": 5000},
-  "browser": {"rounds": 24},
+  "browser": {"rounds": 30, "edge": "158.0.4370.61"},
   "postgresql": {"rounds": 4, "concurrency": 8, "connectionPool": 2,
     "seedSHA256": "4a3d36a4fc66b009cecd10d128c31a632125b14d93f51ae2c66852d5525c3d24",
     "mixedSeedSHA256": "15dcbfc33431f6fb1513707d8b6610135d6d24124a8cffa4058dcf68ca410a48"}

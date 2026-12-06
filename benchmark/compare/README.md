@@ -99,13 +99,20 @@ python3 benchmark/compare/query_report.py "$workspace" \
 node benchmark/compare/render-query-report.mjs projection-results.json projections.svg "$echarts_entry"
 ```
 
-For the browser workload, use Node 26.9.0, pnpm and the Edge revision in the profile. Pass the full path to the installed Edge executable.
+For the five-API browser workload, use Node 26.9.0, pnpm, `protoc` with its standard includes, and Edge 158.0.4370.61 as pinned in the browser profile. Use a fresh workspace for the verified original PostgreSQL fixture. `--protoc` and `--proto-include` select a local compiler and its include path. Pass `--offline --pnpm-store <path>` to use an already-populated pnpm store. The browser build generates its Connect-Web client from the same `posts.proto` as the Go service. The TypeScript dependencies and code generator are pinned in the browser lockfile.
 
 ```sh
-python3 benchmark/compare/browser/run.py "$workspace" --edge "$edge"
+browser_workspace=.tmp/luxo-browser-connect
+python3 "$suite" prepare "$browser_workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 "$suite" build "$browser_workspace" postgres --connect
+python3 benchmark/compare/browser/run.py "$browser_workspace" --edge "$edge" --rounds 1
+python3 benchmark/compare/browser/run.py "$browser_workspace" --edge "$edge" --rounds 30
+python3 "$suite" clean "$browser_workspace"
 ```
 
-Both production bundles use the same journeys. Each frontend/backend combination loads the first 100 rows, advances to the 28-row page, and opens the same item. The runner checks the returned content and records DOM commit and second-frame timing across 24 position-balanced rounds. `--rounds 1` runs a smoke check across all eight combinations.
+Both production bundles use the same journeys. Each frontend/backend combination loads the first 100 rows, advances to the 28-row page, and opens the same item. Connect-Web sends binary Protobuf and nested `FieldMask` paths over the same HTTP/1.1 proxy as the other clients. The runner verifies the Connect request paths and media types, all returned page contents, and the DOM and frame timings. Thirty rounds balance each of ten combinations across all ten positions. `--rounds 1` runs the same assertions once per combination.
+
+Each phase also records the browser request start to response body completion, body completion to decoded and normalized data, and the full API call to data readiness. The body-to-ready interval includes browser scheduling. The report provides P50, P95, and P99 for these intervals, DOM commit, and the second animation frame. With fewer than 100 journeys per combination, nearest-rank P99 is the largest sample. Raw API timing comes from same-origin Resource Timing. The proxy records upstream HTTP version and request/response bytes for all three calls.
 
 ## SDK clients
 
