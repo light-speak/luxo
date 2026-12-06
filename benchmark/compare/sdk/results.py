@@ -136,6 +136,34 @@ def compare_swift(grouped, first):
     return dict(report_fields(grouped, first), rounds=rounds, summary=summary)
 
 
+def compare_startup(rows):
+    grouped = group_runs(rows)
+    first = rows[0]
+    names = tuple(grouped[1])
+    require(len(grouped) % 2 == 0, "startup requires an even number of rounds")
+    orders = list(measurement_orders(names, len(grouped), first["platform"]))
+    require(first["concurrency"] == first["warmup_calls"] == first["verified_calls"] == 1,
+            "startup requires one worker and one verified call per phase")
+    for number, order in enumerate(orders, 1):
+        group = grouped[number]
+        require(set(group) == set(order), "incomplete startup round")
+        for position, name in enumerate(order):
+            run = group[name]
+            require(run["position"] == position and integer(run.get("process_to_first_echo_ns"), 1),
+                    "invalid first-echo timing or startup order")
+    summary = {}
+    for name in names:
+        values = sorted(group[name]["process_to_first_echo_ns"] for group in grouped.values())
+        summary[name] = {"samples": len(values), "range_ns": [values[0], values[-1]],
+                         **{key: values[math.ceil(len(values) * pct) - 1]
+                            for key, pct in (("p50_ns", .50), ("p95_ns", .95), ("p99_ns", .99))}}
+    report = report_fields(grouped, first)
+    report["configuration"]["connection_mode"] = "fresh-client-process"
+    return dict(report,
+                scope="Fresh client process to its first verified TLS HTTP/2 echo, with a warm server",
+                quantiles="Nearest-rank percentiles across process launches", orders=orders, summary=summary)
+
+
 def report_fields(grouped, first):
     return {
         "scope": "One platform/workload, warm TLS H2; no cross-platform ranking or performance approval",
@@ -148,9 +176,11 @@ def report_fields(grouped, first):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="JSON array of raw SDK runs")
+    parser.add_argument("--startup", action="store_true", help="summarize first-echo process timings")
     args = parser.parse_args()
     try:
-        result = compare(json.loads(args.input.read_text()))
+        summarize = compare_startup if args.startup else compare
+        result = summarize(json.loads(args.input.read_text()))
     except (ValueError, OSError) as error:
         parser.exit(1, str(error) + "\n")
     print(json.dumps(result, indent=2, allow_nan=False))

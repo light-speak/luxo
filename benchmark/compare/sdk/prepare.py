@@ -38,7 +38,7 @@ def node(workspace, source, out, schema, args, env):
     compare = source / "ts/grpc"
     flags = ["--offline"] if args.offline else []
     if not (compare / "node_modules").exists():
-        run(["npm", "ci", "--ignore-scripts", *flags], compare, env)
+        run(["npm", "ci", "--ignore-scripts", "--omit=dev", *flags], compare, env)
     generated = out / "grpc"
     shutil.copytree(compare / "generated", generated)
     (generated / "node_modules").symlink_to(compare / "node_modules", target_is_directory=True)

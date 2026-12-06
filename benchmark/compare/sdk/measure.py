@@ -66,7 +66,9 @@ def command_for(workspace, platform, role, build, tools, url):
     return command, sorted(set(artifacts)), build_meta["runtime"]
 
 
-def measure(workspace, platform, calls, warmup, rounds):
+def measure(workspace, platform, calls, warmup, rounds, *, startup=False):
+    if startup and (calls != 1 or warmup != 1 or rounds % 2):
+        raise ValueError("startup requires single-call phases and an even number of rounds")
     swift_transports = platform == "swift-transports"
     roles = SWIFT_CLIENTS if swift_transports else PAIRED_CLIENTS
     platform_name = {"node": "node-esm", "dart": {"darwin": "macos", "linux": "linux"}[sys.platform],
@@ -78,6 +80,8 @@ def measure(workspace, platform, calls, warmup, rounds):
     image = echo["stock"]["id"]
     configuration = PROFILE["echo"]
     size, concurrency = configuration["bytes"], configuration["concurrency"]
+    if startup:
+        concurrency = 1
     payload = bytes((index * 31 + 7) & 255 for index in range(size))
     clients, urls = {}, {}
     with containers(platform) as start:
@@ -95,7 +99,7 @@ def measure(workspace, platform, calls, warmup, rounds):
         for role in roles:
             argv, artifacts, runtime = command_for(workspace, platform, role, build, tools,
                                                    urls["grpc" if role == "grpc" else "luxo"])
-            time_prefix = ["/usr/bin/time", "-l"] if sys.platform == "darwin" else []
+            time_prefix = ["/usr/bin/time", "-l"] if sys.platform == "darwin" and not startup else []
             clients[role] = {"command": [*time_prefix, *map(str, argv), *map(str, (size, concurrency, calls, warmup))],
                              "artifacts": list(map(str, artifacts))}
         config = {"clients": clients, "measured_calls": concurrency * calls, "rounds": rounds, "timeout_seconds": 240,
@@ -103,7 +107,10 @@ def measure(workspace, platform, calls, warmup, rounds):
                                "payload_bytes": size, "payload_sha256": sha256(payload).hexdigest(), "transport": "h2-tls",
                                "concurrency": concurrency, "warmup_calls": concurrency * warmup,
                                "connection_mode": "warm"}}
-        output = workspace / ".tmp" / f"sdk-{platform}-{calls}x{rounds}"
+        if startup:
+            config["measure_startup"] = True
+        name = f"sdk-{platform}-startup-{rounds}" if startup else f"sdk-{platform}-{calls}x{rounds}"
+        output = workspace / ".tmp" / name
         result = collect(config, output)
         print(output / "comparison.json")
         return result
@@ -113,14 +120,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace", type=Path)
     parser.add_argument("platform", choices=("node", "dart", "kotlin", "swift", "swift-transports"))
-    parser.add_argument("--calls", type=int, default=PROFILE["sdk"]["measuredCallsPerWorker"])
-    parser.add_argument("--warmup", type=int, default=PROFILE["sdk"]["warmupCallsPerWorker"])
+    parser.add_argument("--calls", type=int)
+    parser.add_argument("--warmup", type=int)
     parser.add_argument("--rounds", type=int)
+    parser.add_argument("--startup", action="store_true", help="fresh-process time to the first verified echo")
     args = parser.parse_args()
-    if min(args.calls, args.warmup) < 1:
+    calls = args.calls if args.calls is not None else (1 if args.startup else PROFILE["sdk"]["measuredCallsPerWorker"])
+    warmup = args.warmup if args.warmup is not None else (1 if args.startup else PROFILE["sdk"]["warmupCallsPerWorker"])
+    if min(calls, warmup) < 1:
         parser.error("positive call counts required")
     rounds = args.rounds
     if rounds is None:
         key = "swiftTransportRounds" if args.platform == "swift-transports" else "rounds"
-        rounds = PROFILE["sdk"][key]
-    measure(workspace_path(args.workspace), args.platform, args.calls, args.warmup, rounds)
+        rounds = PROFILE["sdk"]["startupRounds"] if args.startup else PROFILE["sdk"][key]
+    measure(workspace_path(args.workspace), args.platform, calls, warmup, rounds, startup=args.startup)

@@ -161,6 +161,35 @@ The earlier four-round URLSession and gRPC cohort is available through the
 `swift` profile. Use Swift 6.4.2 for Luxo and pass the Swift 6.3.3 executable
 as `--grpc-swift` to its preparation command.
 
+### SDK startup and first response
+
+For the [warm and first-response report](../../docs/benchmarks/sdk-echo.md),
+prepare a workspace with the measured core revision. The same SDK executable
+is used for warm and startup runs.
+Each client starts in a fresh process and verifies a single 4 KiB echo to an
+already-running TLS HTTP/2 server. Timing runs from process launch through the
+first verified response and includes process startup, transport setup, encoding,
+and decoding. The operating system and server stay warm. A separate verified
+follow-up completes the phase protocol for each valid launch.
+
+The 24 default rounds balance client order, including all six orders for Swift.
+This report provides absolute P50, P95, P99 and the observed range across
+launches. With 24 samples, P99 is the largest recorded sample. The regular
+warm-connection throughput measurement keeps its own run directory.
+
+```sh
+suite=benchmark/compare/run.py
+workspace=.tmp/luxo-sdk-echo
+python3 "$suite" prepare "$workspace" --revision 4891d1395440098367a31d9ac6ad9584b1dc0b27
+python3 "$suite" build "$workspace" echo
+for platform in node dart kotlin swift-transports; do
+  python3 benchmark/compare/sdk/prepare.py "$workspace" "$platform"
+  python3 benchmark/compare/sdk/measure.py "$workspace" "$platform"
+  python3 benchmark/compare/sdk/measure.py "$workspace" "$platform" --startup
+done
+python3 benchmark/compare/sdk/results.py "$workspace/.tmp/sdk-swift-transports-startup-24/runs.json" --startup
+```
+
 ## Results and cleanup
 
 Each group writes its evidence to `"$workspace/.tmp"`. Preserve the source receipt, artifact records and all rounds alongside any published summary. The Go and SDK summaries report throughput as a range or as individual per-round values, with latency quantiles calculated within each run. Browser timing ends at a paint opportunity after DOM commit. Use `report.json` for the browser median and P95 in milliseconds.
