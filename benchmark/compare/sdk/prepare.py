@@ -99,14 +99,20 @@ def swift(workspace, source, out, schema, args, env):
         raise ValueError("Swift SDK checkout differs from the pinned source")
     compiler = tool_version(["swift", "--version"]).splitlines()[0]
     comparison = tool_version([args.grpc_swift, "--version"]).splitlines()[0]
-    run([sys.executable, source / "swift/build.py", schema, out / "luxo"], workspace, env)
+    command = [sys.executable, source / "swift/build.py", schema, out / "luxo"]
+    if args.platform == "swift-transports":
+        version = f' Swift version {PROFILE["swift"]} '
+        if version not in compiler or version not in comparison:
+            raise ValueError(f'both Swift builds require Swift {PROFILE["swift"]}')
+        command += ["--nio-output", out / "luxonio"]
+    run(command, workspace, env)
     run([sys.executable, source / "swift/grpc/build.py", out / "grpc", "--swift", args.grpc_swift],
         workspace, env)
     os_version = tool_version(["sw_vers", "-productVersion"])
     return {"runtime": f"macOS {os_version}; Luxo: {compiler}; gRPC: {comparison}"}
 
 
-BUILD = {"node": node, "dart": dart, "kotlin": kotlin, "swift": swift}
+BUILD = {"node": node, "dart": dart, "kotlin": kotlin, "swift": swift, "swift-transports": swift}
 
 
 if __name__ == "__main__":

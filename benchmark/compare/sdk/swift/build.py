@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -43,9 +44,42 @@ def build(schema, output):
         for p in files if p.is_file()}, indent=2))
 
 
+def build_nio(generated, output):
+    source = Path(__file__).resolve().parent
+    workspace = source.parents[3]
+    output = output.resolve()
+    output.relative_to((workspace / ".tmp").resolve())
+    sources = sorted(generated.glob("*.swift"))
+    if not sources:
+        raise ValueError("generated Swift sources required")
+    output.mkdir()
+    nio = source / "nio"
+    for name in ("Package.swift", "Package.resolved"):
+        shutil.copyfile(nio / name, output / name)
+    (output / "luxo-swift").symlink_to(workspace / "luxo-swift", target_is_directory=True)
+    target = output / "Sources/NIOEcho"
+    target.mkdir(parents=True)
+    for file in (*sources, source / "Echo.swift", source / "MeasurementPhase.swift", nio / "NIOBenchmarkTransport.swift"):
+        shutil.copyfile(file, target / file.name)
+    options = ["--package-path", str(output), "--scratch-path", str(output / "build"),
+               "--cache-path", str(output / "cache"), "--config-path", str(output / "config"),
+               "--security-path", str(output / "security"), "--configuration", "release",
+               "--jobs", "4", "--force-resolved-versions", "--product", "NIOEcho"]
+    subprocess.run(["swift", "build", *options], check=True)
+    directory = subprocess.check_output(["swift", "build", *options, "--show-bin-path"], text=True).strip()
+    requested = json.loads((nio / "Package.resolved").read_text())["pins"]
+    resolved = json.loads((output / "Package.resolved").read_text())["pins"]
+    if requested != resolved:
+        raise ValueError("SwiftNIO build differs from the pinned dependencies")
+    shutil.copy2(Path(directory) / "NIOEcho", output / "echo")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("schema", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--nio-output", type=Path)
     args = parser.parse_args()
     build(args.schema, args.output)
+    if args.nio_output:
+        build_nio(args.output / "generated", args.nio_output)
