@@ -321,8 +321,12 @@ migrations.
 
 ```bash
 luxo gen
+go mod tidy
 luxo run
 ```
+
+Run `go mod tidy` after generation to resolve the generated imports and write
+their checksums before the first build.
 
 This beta.1 coordinate requires the corresponding release artifacts to be published.
 The CLI and adapters are separate modules in this repository; pin them to the same
@@ -423,6 +427,10 @@ Go adapters and the CLI remain in this repository but are independently versione
 | `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.1` |
 
 This table defines release coordinates, not publication status. Publish only after the release gates pass and authorization is granted. Verify the released coordinates in an external consumer with `GOWORK=off` and no local replacements; workspace builds alone cannot prove published dependency resolution. Applications require only their selected adapters. All Luxo module requirements, including the CLI's PG dependency, must match the first candidate version.
+
+For CLI release acceptance, follow the [Quick Start](#quick-start) from an
+empty directory with fresh Go module and build caches, `GOWORK=off`, and a
+PostgreSQL instance. Verify `GET /health` returns HTTP 200 after `luxo run`.
 
 The S3 adapter uses HTTPS when no endpoint is configured. Explicit HTTPS and `UseSSL=true` also require TLS; explicit HTTP remains available for private endpoints. Invalid bucket names return errors during construction or alternate-bucket URL generation.
 
