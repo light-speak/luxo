@@ -5,6 +5,7 @@ import (
 	contract "luxo-benchmark-contract"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -32,6 +33,40 @@ func TestResponseVerification(t *testing.T) {
 				t.Fatalf("error=%v", err)
 			}
 		})
+	}
+}
+
+func TestBindJSONResponseUsesByteChecksAfterPreflight(t *testing.T) {
+	var calls atomic.Int32
+	compact := []byte(`{"id":"9007199254740993","summary":{},"title":"x, y"}`)
+	spaced := []byte(`{"id":"9007199254740993", "summary":{}, "title":"x, y"}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 2 {
+			_, _ = w.Write(spaced)
+		} else {
+			_, _ = w.Write(compact)
+		}
+	}))
+	defer server.Close()
+	exchange := contract.Exchange{Path: "/posts", Request: []byte("{}"), Response: compact, Status: 200}
+	c, err := New(server.URL, "h1", exchange, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	got, err := c.BindJSONResponse(t.Context())
+	if err != nil || string(got) != string(spaced) {
+		t.Fatalf("preflight returned %s, %v", got, err)
+	}
+	if _, err := c.Call(t.Context(), exchange.Request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(t.Context(), exchange.Request); err == nil {
+		t.Fatal("accepted different bytes after preflight")
+	}
+	if EqualJSON(compact, []byte(`{"id":"9007199254740992","summary":{},"title":"x, y"}`)) ||
+		EqualJSON([]byte("invalid"), []byte("invalid")) {
+		t.Fatal("accepted changed data or invalid JSON")
 	}
 }
 

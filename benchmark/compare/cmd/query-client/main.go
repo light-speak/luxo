@@ -21,6 +21,7 @@ type report struct {
 	Warmup, Measurement                  load.Result
 	Valid                                bool
 	Error                                string
+	PreflightResponse                    []byte `json:",omitempty"`
 }
 
 func main() {
@@ -32,12 +33,13 @@ func main() {
 	workers := flag.Int("concurrency", 8, "closed-loop workers")
 	warmup := flag.Duration("warmup", 5*time.Second, "warmup duration")
 	duration := flag.Duration("duration", 10*time.Second, "measurement duration")
+	bindJSON := flag.Bool("bind-json-response", false, "bind byte-exact checks to verified JSON before warmup")
 	flag.Parse()
 	if err := load.WaitStart(context.Background(), *startFile); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	r, err := run(*manifest, *name, *address, *protocol, *workers, *warmup, *duration)
+	r, err := run(*manifest, *name, *address, *protocol, *workers, *warmup, *duration, *bindJSON)
 	r.Valid = err == nil
 	if err != nil {
 		r.Error = err.Error()
@@ -51,7 +53,7 @@ func main() {
 	}
 }
 
-func run(path, name, address, protocol string, workers int, warmup, duration time.Duration) (report, error) {
+func run(path, name, address, protocol string, workers int, warmup, duration time.Duration, bindJSON bool) (report, error) {
 	r := report{Mode: "server/transport replay; preencoded body; byte-exact verification; no SDK decode, TLS or compression", Case: name, Protocol: protocol, Workers: workers}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -68,6 +70,15 @@ func run(path, name, address, protocol string, workers int, warmup, duration tim
 		return r, err
 	}
 	defer client.Close()
+	if bindJSON {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		r.PreflightResponse, err = client.BindJSONResponse(ctx)
+		cancel()
+		if err != nil {
+			return r, err
+		}
+		r.ResponseBytes = len(r.PreflightResponse)
+	}
 	r.WarmupStarted = time.Now()
 	r.Warmup, err = load.Run(context.Background(), client.Call, exchange.Request, workers, warmup)
 	if err != nil {

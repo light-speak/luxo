@@ -6,7 +6,7 @@ import (
 )
 
 func TestLargeCorpus(t *testing.T) {
-	cases := largeCases(t)
+	cases := largeCases(t, false)
 	if len(cases) != 3 {
 		t.Fatal(len(cases))
 	}
@@ -34,5 +34,28 @@ func TestLargeCorpus(t *testing.T) {
 		if wide != (tc.name == "wide list") {
 			t.Fatal("wrong projection")
 		}
+	}
+}
+
+func TestMixedCorpusHasWidthClassesAndSkew(t *testing.T) {
+	cases := largeCases(t, true)
+	if len(cases) != 3 {
+		t.Fatal(len(cases))
+	}
+	var body listResult[widePost]
+	if err := json.Unmarshal([]byte(cases[1].response), &body); err != nil {
+		t.Fatal(err)
+	}
+	lengths := make(map[int]bool)
+	authors := make(map[string]int)
+	content := make(map[string]bool)
+	for _, post := range body.Data.Items {
+		lengths[len(post.Content)] = true
+		authors[post.User.Name]++
+		content[post.Content] = true
+	}
+	if len(body.Data.Items) != 100 || body.Data.Total != 128 ||
+		len(lengths) != 4 || len(content) != 100 || authors["user-01"] != 60 {
+		t.Fatal("unexpected mixed-width distribution", len(content), lengths, authors)
 	}
 }

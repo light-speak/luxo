@@ -18,7 +18,9 @@ func Verify(t *testing.T, handler http.Handler, observations ...*Observation) {
 	switch mode := os.Getenv("BENCH_TEST_DATASET"); mode {
 	case "", "small":
 	case "large":
-		selected = largeCases(t)
+		selected = largeCases(t, false)
+	case "mixed":
+		selected = largeCases(t, true)
 	default:
 		t.Fatalf("unknown dataset %q", mode)
 	}

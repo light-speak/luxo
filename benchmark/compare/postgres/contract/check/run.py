@@ -11,6 +11,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
+FRAMEWORKS = ("gin-gorm", "ent-gin", "luxo-binary", "gqlgen-pg")
+CONNECT_CODECS = ("connect-pg", "connect-json-pg")
 
 
 def command(args, **kwargs):
@@ -19,12 +21,12 @@ def command(args, **kwargs):
 
 def run():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", choices=("small", "large"), default="small")
+    parser.add_argument("--dataset", choices=("small", "large", "mixed"), default="small")
     parser.add_argument("--db-image", required=True, help="local PostgreSQL image or digest")
-    parser.add_argument("--framework", action="append", choices=("gin-gorm", "ent-gin", "luxo-binary", "gqlgen-pg"))
+    parser.add_argument("--framework", action="append", choices=(*FRAMEWORKS, *CONNECT_CODECS))
     args = parser.parse_args()
     dataset = args.dataset
-    frameworks = args.framework or ("gin-gorm", "ent-gin", "luxo-binary", "gqlgen-pg")
+    frameworks = args.framework or FRAMEWORKS
     artifact = Path(tempfile.mkdtemp(prefix="orm-contract.", dir=ROOT / ".tmp"))
     generated = prepare_luxo(artifact)
     image = command(["docker", "image", "inspect", args.db_image,
@@ -41,8 +43,10 @@ def run():
         address = command(["docker", "port", container, "5432/tcp"]).stdout.strip()
         port = int(address.rsplit(":", 1)[1])
         seed = Path(__file__).with_name("seed.sql").read_text()
-        if dataset == "large":
+        if dataset in ("large", "mixed"):
             seed += "\n" + Path(__file__).with_name("large.sql").read_text()
+        if dataset == "mixed":
+            seed += "\n" + Path(__file__).with_name("mixed.sql").read_text()
         (artifact / "seed.sql").write_text(seed)
         result = command(["docker", "exec", "-i", container, "psql", "-h", "127.0.0.1", "-U", "bench",
                           "-d", "fixture", "-v", "ON_ERROR_STOP=1"], input=seed)
@@ -53,21 +57,29 @@ def run():
         for protocol in ("h1", "h2"):
             env["BENCH_TEST_PROTOCOL"] = protocol
             for fixture in frameworks:
+                test_run = "^Test(PostgresContract|UserIDSQLProjection)$"
+                pass_marker = b"--- PASS: TestPostgresContract "
                 module = "compare" if fixture == "luxo-binary" else fixture
                 targets = [str(file) for file in sorted(generated.glob("*.go"))] if fixture == "luxo-binary" else ["."]
+                if fixture in CONNECT_CODECS:
+                    module, targets = "gqlgen-pg", ["./connectposts"]
+                if fixture == "connect-json-pg":
+                    test_run, pass_marker = "^TestPostgresJSONContract$", b"--- PASS: TestPostgresJSONContract "
                 env["BENCH_CASE_FILE"] = str(artifact / f"{fixture}-{protocol}-cases.json")
                 result = subprocess.run(["go", "test", "-timeout=60s", "-count=1", "-v", "-run",
-                                         "^Test(PostgresContract|UserIDSQLProjection)$", *targets],
+                                         test_run, *targets],
                                         cwd=ROOT / "benchmark" / module, env=env,
                                         capture_output=True)
                 name = f"{fixture}-{protocol}"
                 (artifact / f"{name}.log").write_bytes(result.stdout + result.stderr)
-                if result.returncode or b"--- SKIP" in result.stdout or b"--- PASS: TestPostgresContract " not in result.stdout:
+                if result.returncode or b"--- SKIP" in result.stdout or pass_marker not in result.stdout:
                     failures.append(name)
                 print(f"{name}: exit {result.returncode}", flush=True)
         metadata["failed"] = failures
         if failures:
             raise RuntimeError(f"contract verification failed: {failures}; see {artifact}")
+        if set(CONNECT_CODECS).issubset(frameworks):
+            metadata["matchingSQL"] = prove_matching_sql(artifact)
         if metadata["sources"] != source_hashes():
             raise RuntimeError("fixture sources changed during verification")
     except subprocess.CalledProcessError as error:
@@ -76,6 +88,24 @@ def run():
     finally:
         (artifact / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
         command(["docker", "rm", "-fv", container])
+
+
+def prove_matching_sql(artifact):
+    proof = {}
+    for protocol in ("h1", "h2"):
+        traces = []
+        for framework in CONNECT_CODECS:
+            cases = json.loads((artifact / f"{framework}-{protocol}-cases.json").read_text())
+            log = (artifact / f"{framework}-{protocol}.log").read_text().splitlines()
+            sql = [json.loads(line.split("CONTRACT_OBSERVATION ", 1)[1])["sql"]
+                   for line in log if "CONTRACT_OBSERVATION " in line]
+            if not sql or len(sql) != len(cases):
+                raise ValueError(f"missing SQL observations for {framework}/{protocol}")
+            traces.append({case["name"]: statements for case, statements in zip(cases, sql)})
+        if traces[0] != traces[1]:
+            raise ValueError(f"Connect codec SQL differed for {protocol}")
+        proof[protocol] = traces[0]
+    return proof
 
 
 def prepare_luxo(artifact):
@@ -96,7 +126,7 @@ def source_hashes():
     result = {}
     for module in ("contract", "gin-gorm", "ent-gin", "gqlgen-pg"):
         for file in sorted((ROOT / "benchmark" / module).rglob("*")):
-            if file.is_file() and (file.suffix in (".go", ".sql", ".py", ".graphqls", ".yml") or file.name in ("go.mod", "go.sum")):
+            if file.is_file() and (file.suffix in (".go", ".sql", ".py", ".graphqls", ".proto", ".yml") or file.name in ("go.mod", "go.sum")):
                 result[str(file.relative_to(ROOT))] = hashlib.sha256(file.read_bytes()).hexdigest()
     files = list((ROOT / "benchmark/compare/cmd/generate").glob("*.go"))
     files += [ROOT / "benchmark/compare" / name for name in ("go.mod", "go.sum", "fixture/posts.luxo", "fixture/posts_test.go.txt", "fixture/posts_main.go.txt")]

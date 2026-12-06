@@ -13,6 +13,24 @@ import (
 )
 
 type PGStore struct{ Pool *pgxpool.Pool }
+
+func OpenPGStore(ctx context.Context, dsn string, poolSize int) (*PGStore, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = int32(poolSize)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &PGStore{Pool: pool}, nil
+}
+
 type postPlan struct {
 	query, count string
 	args         []any

@@ -21,6 +21,8 @@ type config struct {
 	QueryAssets, QueryDatabase, QueryProtocol string
 	QueryCase                                 string
 	QueryGraphQL                              bool
+	QueryConnect                              bool
+	QueryConnectCodecs                        bool
 	RequestLogs                               string
 	DatabaseContainer                         string
 	CandidateFramework                        string
@@ -52,6 +54,8 @@ func main() {
 	codecMode := flag.Bool("codec", false, "paired generated Go codecs; requires a list-codec container image")
 	flag.StringVar(&c.RequestLogs, "request-logs", "", "paired count-and-discard log diagnostic: sync, async or sampled")
 	flag.BoolVar(&c.QueryGraphQL, "query-graphql", false, "include verified gqlgen fixture; requires four balanced rounds")
+	flag.BoolVar(&c.QueryConnect, "query-connect", false, "include the verified Connect-Go query fixture")
+	flag.BoolVar(&c.QueryConnectCodecs, "query-connect-codecs", false, "compare Connect Protobuf and JSON with identical SQL")
 	flag.StringVar(&c.QueryCase, "query-case", "stable page", "verified case: stable page, projected list, wide list")
 	flag.StringVar(&c.QueryAssets, "query-assets", "", "verified query bundle directory; enables database comparison")
 	flag.StringVar(&c.QueryDatabase, "query-db-image", "timescale/timescaledb:latest-pg16", "existing PostgreSQL image")
@@ -111,32 +115,44 @@ func main() {
 		}
 		return
 	}
-	var err error
-	if c.RequestLogs != "" && (*baseline == "" || c.QueryAssets != "") {
-		fmt.Fprintln(os.Stderr, "request logs require paired transport mode")
-		os.Exit(1)
-	}
-	if err := validatePairEnvironmentMode(c, *baseline, *codecMode); err != nil {
+	if err := validateRunMode(c, *baseline, *codecMode); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if *codecMode && c.ResourceObserver != "" {
-		err = fmt.Errorf("codec mode does not support an external resource observer")
-	} else if *codecMode && *baseline != "" {
-		err = fmt.Errorf("codec mode uses one immutable image, not a baseline image")
-	} else if *codecMode {
+	var err error
+	switch {
+	case *codecMode:
 		err = runCodecs(ctx, c)
-	} else if c.QueryAssets != "" {
+	case c.QueryAssets != "":
 		err = runQueries(ctx, c)
-	} else if *baseline != "" {
+	case *baseline != "":
 		err = runPaired(ctx, c, *baseline)
-	} else {
+	default:
 		err = run(ctx, c)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func validateRunMode(c config, baseline string, codecMode bool) error {
+	if c.RequestLogs != "" && (baseline == "" || c.QueryAssets != "") {
+		return fmt.Errorf("request logs require paired transport mode")
+	}
+	if err := validatePairEnvironmentMode(c, baseline, codecMode); err != nil {
+		return err
+	}
+	if (c.QueryConnect || c.QueryConnectCodecs) && c.QueryAssets == "" {
+		return fmt.Errorf("Connect query measurements require a verified query asset bundle")
+	}
+	if codecMode && c.ResourceObserver != "" {
+		return fmt.Errorf("codec mode does not support an external resource observer")
+	}
+	if codecMode && baseline != "" {
+		return fmt.Errorf("codec mode uses one immutable image, not a baseline image")
+	}
+	return nil
 }
 
 func run(ctx context.Context, c config) error {

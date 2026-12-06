@@ -13,7 +13,7 @@ import (
 )
 
 func validateCodec(c config) error {
-	if c.Rounds < 2 || c.Rounds > 20 || c.Rounds%2 != 0 || c.Timeout < time.Minute || c.TLS || c.RequestLogs != "" || c.QueryAssets != "" || c.QueryGraphQL {
+	if c.Rounds < 2 || c.Rounds > 20 || c.Rounds%2 != 0 || c.Timeout < time.Minute || c.TLS || c.RequestLogs != "" || c.QueryAssets != "" || c.QueryGraphQL || c.QueryConnect || c.QueryConnectCodecs {
 		return fmt.Errorf("codec requires even paired rounds, a quiet timeout >=1m and no transport/query options")
 	}
 	return nil
