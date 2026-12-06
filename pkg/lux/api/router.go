@@ -102,6 +102,7 @@ type Router struct {
 	requiredStreams        map[string]struct{}           // generated @stream APIs that must have an implementation
 	translator             *i18n.Translator
 	devMode                bool
+	binaryOnly             bool
 	Registry               *APIRegistry   // binary protocol API ID mapping
 	Schema                 *schema.Schema // model/API metadata for Binary↔JSON conversion
 	Streams                *StreamHub     // WebSocket stream subscription manager
@@ -426,6 +427,11 @@ func (rt *Router) SetDevMode(dev bool) {
 	rt.devMode = dev
 }
 
+// SetBinaryOnly controls public API transport acceptance before serving starts.
+func (rt *Router) SetBinaryOnly(enabled bool) {
+	rt.binaryOnly = enabled
+}
+
 // SetDebugTraceKey configures the secret required for detailed production tracing.
 func (rt *Router) SetDebugTraceKey(key string) {
 	rt.debugTraceSecret = key
@@ -468,6 +474,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method != http.MethodPost {
 		rt.writeAppError(w, r, binaryMode, errors.New("MethodNotAllowed", http.StatusMethodNotAllowed, "POST only"))
+		return
+	}
+	if !binaryMode && rt.binaryOnly {
+		w.Header().Set("Content-Type", "application/json")
+		rt.writeAppError(w, r, false, errors.New("BinaryTransportRequired", http.StatusUnsupportedMediaType, "Luxo Binary transport required"))
 		return
 	}
 	rt.serveCall(w, r, binaryMode, metrics, debugTrace)

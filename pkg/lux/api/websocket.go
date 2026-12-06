@@ -197,6 +197,11 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 // before releasing the raw buffer's reservation. Buffers are not pooled.
 func (rt *Router) handleWSMessage(ctx context.Context, ws *wsConn, kind websocket.MessageType, data []byte, subs *connectionSubscriptions, lease receiveLease) bool {
 	if kind == websocket.MessageText {
+		if rt.binaryOnly {
+			lease.release()
+			ws.conn.Close(websocket.StatusUnsupportedData, "Luxo Binary transport required")
+			return false
+		}
 		return rt.handleWSTextOwned(ctx, ws, data, subs, lease)
 	}
 	if len(data) > 0 && data[0] == BinaryFrameCallRequest {

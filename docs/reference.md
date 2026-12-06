@@ -341,7 +341,15 @@ requires regenerating and rebuilding. For NATS, add
 
 **Luvia is always on.** Embedded mode runs every module and the gateway in one process. Cluster mode uses generated per-module service binaries plus a generated gateway; RPC routing and federation loaders come from the same analyzed schema, without handwritten transport clients.
 
-JSON and Luxo Binary are both production transports. HTTP clients select them through the SDK transport mode or `X-Luxo-Mode: json|binary`; WebSocket supports JSON text and canonical binary frames, while native RPC uses its binary framing. `APP_ENV` never silently changes the wire contract.
+HTTP clients select JSON or Luxo Binary through the SDK transport mode or `X-Luxo-Mode: json|binary`. WebSocket uses text frames for JSON and binary frames for Luxo Binary. Native RPC uses its own binary framing.
+
+### API transport policy
+
+Set `LUXO_API_TRANSPORT=binary-only` on the gateway to require Luxo Binary for public API calls and subscriptions. New projects scaffold `LUXO_API_TRANSPORT=auto`, which accepts both formats with `APP_ENV=development` and requires Binary with `APP_ENV=production`. An empty or unset policy keeps both formats available, as does `both`. The gateway rejects unknown policies and invalid environments for `auto` at startup.
+
+Switch deployed SDKs to Binary before enabling this policy. JSON HTTP calls receive HTTP 415 with `BinaryTransportRequired`. A WebSocket text message closes the connection with code 1003. Health checks, schema introspection, and JSON-typed application fields retain their existing behavior.
+
+Compose reads `LUXO_API_TRANSPORT` from the process environment or the project `.env` when deploying. `luxo deploy helm` copies the same setting into `gateway.env.LUXO_API_TRANSPORT` when generating the chart. Override it in your Helm deployment values as needed. Both generated gateways use `APP_ENV=production`.
 
 Both encodings enforce the same numeric and text boundaries. PostgreSQL storage and generated database readers distinguish SQL NULL from the JSON literal `null`. Public JSON and Binary responses represent both as null for a selected nullable JSON field.
 

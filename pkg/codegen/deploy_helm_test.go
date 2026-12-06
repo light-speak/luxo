@@ -314,6 +314,7 @@ func TestHelmValuesYAML_AllModulesListed(t *testing.T) {
 		"ingress:",
 		"replicas:",
 		"rpcPort: 9000",
+		`    LUXO_API_TRANSPORT: ""`,
 		`    LRPC_MAX_OPEN: ""`,
 		`    LRPC_UNARY_RESERVE: ""`,
 		"cpu:",
@@ -377,6 +378,8 @@ func TestHelmGatewayDeployment(t *testing.T) {
 		"resources:",
 		"envFrom:",
 		`include "luxo.environmentSources" . | nindent 12`,
+		"- name: APP_ENV\n              value: \"production\"",
+		"- name: LUXO_API_TRANSPORT\n              value: {{ get .Values.gateway.env \"LUXO_API_TRANSPORT\" | quote }}",
 		`value: {{ .Values.gateway.env.LRPC_MAX_OPEN | quote }}`,
 		`value: {{ .Values.gateway.env.LRPC_UNARY_RESERVE | quote }}`,
 	}

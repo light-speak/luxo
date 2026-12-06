@@ -1370,6 +1370,20 @@ func TestDeployHelmUsesGenerationBackendSelection(t *testing.T) {
 		"name: LUXO_CACHE_ORIGIN_CONCURRENCY", "name: LUXO_CACHE_ORIGIN_MAX_WAITERS", "name: LUXO_CACHE_ORIGIN_WAIT_TIMEOUT")
 }
 
+func TestDeployHelmUsesAPITransportPolicy(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	t.Setenv("LUXO_API_TRANSPORT", "")
+	if err := os.Unsetenv("LUXO_API_TRANSPORT"); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, ".env", "APP_ENV=development\nLUXO_API_TRANSPORT=auto\n")
+	if _, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{"helm"}) }); err != nil {
+		t.Fatal(err)
+	}
+	assertDeployArtifactContains(t, "deploy/helm/values.yaml", `LUXO_API_TRANSPORT: "auto"`)
+	assertDeployArtifactContains(t, "deploy/helm/templates/gateway-deployment.yaml", "- name: APP_ENV\n              value: \"production\"")
+}
+
 func TestDeployHelmCanceledCommandKeepsExistingChart(t *testing.T) {
 	prepareDeployProject(t, "example.com/deploy-probe")
 	writeCoverageFile(t, "deploy/helm/Chart.yaml", "apiVersion: v2\nname: original\n")

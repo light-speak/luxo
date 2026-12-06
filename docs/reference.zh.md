@@ -329,7 +329,15 @@ luxo run
 
 **Luvia 始终在线。** embedded 模式把所有模块和网关放在同一进程；cluster 模式使用生成的模块服务二进制和独立网关。RPC 路由与 Federation loader 都来自同一份已分析的 Schema，不需要手写传输客户端。
 
-JSON 与 Luxo Binary 都是生产传输。HTTP 客户端通过 SDK transport mode 或 `X-Luxo-Mode: json|binary` 选择；WebSocket 支持 JSON 文本帧与 canonical binary 帧，原生 RPC 使用自己的二进制帧。`APP_ENV` 不会静默改变 wire 契约。
+HTTP 客户端通过 SDK 传输模式或 `X-Luxo-Mode: json|binary` 选择 JSON 或 Luxo Binary。WebSocket 用文本帧传输 JSON，用二进制帧传输 Luxo Binary。原生 RPC 使用独立的二进制帧。
+
+### API 传输策略
+
+设置 `LUXO_API_TRANSPORT=binary-only` 后，网关只接受 Binary 业务调用和订阅。新项目的环境模板设置了 `LUXO_API_TRANSPORT=auto`，`APP_ENV=development` 时接受两种格式，`APP_ENV=production` 时只接受 Binary。策略留空、未设置或设置为 `both` 时，网关接受两种格式。未知策略或 `auto` 搭配无效环境会导致网关启动失败。
+
+启用前先将已部署的 SDK 切换到 Binary。JSON HTTP 调用会收到 HTTP 415 和 `BinaryTransportRequired` 错误，WebSocket 收到文本消息后会以 1003 关闭连接。健康检查、Schema 查询和业务模型中的 JSON 字段照常工作。
+
+Compose 部署时从进程环境或项目 `.env` 读取 `LUXO_API_TRANSPORT`。`luxo deploy helm` 生成 chart 时把同一配置写入 `gateway.env.LUXO_API_TRANSPORT`，可用 Helm 部署配置覆盖。两种生成的网关都使用 `APP_ENV=production`。
 
 两种编码遵守相同的数值与文本边界。PostgreSQL 存储和生成的数据库读取逻辑区分 SQL NULL 与 JSON 字面量 `null`。公开的 JSON 和 Binary 响应对已选择的可空 JSON 字段都编码为 null。
 

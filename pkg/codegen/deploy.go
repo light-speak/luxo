@@ -197,7 +197,9 @@ const (
       - "${GATEWAY_PORT:-4000}:4000"
     environment:
       APP_PORT: "4000"
+      APP_ENV: "production"
       CORS_ORIGIN: "${CORS_ORIGIN:-*}"
+      LUXO_API_TRANSPORT: "${LUXO_API_TRANSPORT:-}"
       LRPC_MAX_OPEN: "${LRPC_MAX_OPEN:-}"
       LRPC_UNARY_RESERVE: "${LRPC_UNARY_RESERVE:-}"
 `

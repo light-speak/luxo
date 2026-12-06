@@ -429,7 +429,10 @@ func runDeployHelm(ctx context.Context) error {
 		projectName = "luxo"
 	}
 
-	helm, err := codegen.GenerateHelmFilesChecked(result, projectName, generationBackends())
+	helm, err := codegen.GenerateHelmFilesWithOptions(result, projectName, codegen.HelmOptions{
+		Backends:            generationBackends(),
+		GatewayAPITransport: os.Getenv("LUXO_API_TRANSPORT"),
+	})
 	if err != nil {
 		return err
 	}
