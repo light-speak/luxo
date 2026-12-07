@@ -14,7 +14,7 @@ Luxo 从一份 `.luxo` Schema 生成类型化的 Go API、PostgreSQL 数据访�
 $skill-installer 从 https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo 安装 Luxo Skill
 ```
 
-新会话里试试 `$luxo 做一个 PostgreSQL 工单系统，只允许用户访问自己的工单，并用生成的 TypeScript SDK 验证。` 把安装链接中的 `main` 换成提交 SHA 可以固定 Skill 版本。Skill 会引导你安装匹配的 Luxo CLI 和 SDK，也提供[可运行示例](.agents/skills/luxo/references/quick-start.md#authenticated-example)。
+新会话里试试 `$luxo 做一个 PostgreSQL 工单系统，只允许用户访问自己的工单，并用生成的 TypeScript SDK 验证。` 直接描述 Luxo 任务时，Codex 也可以自动选用已安装的 Skill。把安装链接中的 `main` 换成提交 SHA 可以固定版本。Skill 会引导你安装匹配的 CLI 和 SDK，也提供[可运行示例](.agents/skills/luxo/references/quick-start.md#authenticated-example)。
 
 </details>
 

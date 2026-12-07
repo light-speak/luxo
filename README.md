@@ -14,7 +14,7 @@ Paste one line into Codex to install the [official Luxo Skill](.agents/skills/lu
 $skill-installer Install the Luxo skill from https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo
 ```
 
-In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tickets and verify it with a generated TypeScript client.` For a pinned Skill, replace `main` in the URL with a commit SHA. The Skill guides installation of the matching Luxo CLI and SDK and includes a [working example](.agents/skills/luxo/references/quick-start.md#authenticated-example).
+In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tickets and verify it with a generated TypeScript client.` Codex can also select the installed Skill when your prompt describes a Luxo task. For a pinned Skill, replace `main` in the URL with a commit SHA. The Skill guides installation of the matching CLI and SDK and includes a [working example](.agents/skills/luxo/references/quick-start.md#authenticated-example).
 
 </details>
 

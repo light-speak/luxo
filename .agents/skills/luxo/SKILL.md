@@ -24,3 +24,5 @@ Find the application root by locating `origin/` and `go.mod`. Read its instructi
 4. Report the files changed, commands actually run and results. Make the failing stage clear if a required tool, package, or test service is unavailable.
 
 For a new app, start with one embedded Go process and PostgreSQL. Prefer explicit typed field selection while developing the client. Add adapters or cluster mode when the application's deployment calls for them. Use the [support desk fixture](references/quick-start.md#authenticated-example) to verify authentication, ownership, field selection, and a follow-up migration.
+
+When scaffolding a new app, adapt the [project AGENTS.md template](assets/AGENTS.md) to its actual layout. In an existing app, follow its `AGENTS.md` and add missing Luxo guidance only if the user asks to document the project.
