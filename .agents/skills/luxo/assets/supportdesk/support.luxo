@@ -1,0 +1,35 @@
+model Account @noTime @withAuth(stores: [id]) {
+  id: UUID @id @auto
+  email: String @unique
+  password: String @hidden @hash
+}
+
+model Ticket @noTime {
+  id: UUID @id @auto
+  ownerId: UUID
+  title: String
+  description: String
+}
+
+error InvalidCredentials { code: 401 message: "Invalid email or password" }
+error InvalidPassword { code: 422 message: "Password must have at least eight characters" }
+
+api createAccount(email: String, password: String): String {
+  password.length >= 8 ?: throw InvalidPassword
+  val account = Account.create(email: email, password: password)
+  return account.createToken()
+}
+
+api signIn(email: String, password: String): String {
+  val account = Account.where(it.email == email).first() ?: throw InvalidCredentials
+  account.verifyPassword(plain: password) ?: throw InvalidCredentials
+  return account.createToken()
+}
+
+api openTicket(title: String, description: String): Ticket @auth {
+  return Ticket.create(ownerId: my.id, title: title, description: description)
+}
+
+api readTicket(ticketId: UUID): Ticket? @auth {
+  return Ticket.where(it.id == ticketId && it.ownerId == my.id).first()
+}

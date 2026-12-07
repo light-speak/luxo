@@ -1,0 +1,18 @@
+# Change a Luxo application
+
+## Change the source
+
+- Read the affected `origin/` declarations and callers first. Keep persisted models, public inputs and returned types distinct when the contracts differ. Use `@crud` when its generated operations match the intended API. Use explicit APIs for ownership, transitions and compound writes.
+- Apply `@auth` to protected operations and filter against the verified identity, such as `my.id`. Check ownership in the query or write scope. Treat `$select` as response projection. For password-bearing models, use the existing hidden and hashing patterns and verify credentials on the server.
+- Reuse the app's `@native` declarations and resolver registration pattern when Go is needed. Check the generated signatures and preserve typed parameters, result types and error propagation.
+- Use the exact types at each boundary. For example, `Int` is signed 64-bit, TypeScript represents it as `bigint`, and PostgreSQL storage has its own limits for time and numeric types. For an unfamiliar directive or syntax, use a matching compiler fixture or the reference at the app revision.
+
+The [support desk fixture](../assets/supportdesk/support.luxo) shows a generated account token, a typed credential error, a hidden password and a query scoped to the authenticated account.
+
+## Keep data and compatibility
+
+1. Generate with `luxo gen`. Review the source and `luxo.lock` diff for API, parameter and field identities, nullability, and externally visible type changes. Treat a breaking-change diagnostic as a contract decision. Use `--allow-breaking` only for an explicitly accepted contract change with a client update plan.
+2. Generate a **new** numbered migration with `luxo migrate diff <name>`. Review data effects, defaults, backfills and constraints. Use a separate file for a statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`.
+3. Confirm the selected database and run `luxo migrate up --dry-run`. Apply and verify against a safe copy of existing data before deploying. Use `luxo migrate verify` to check schema and pending migrations supported by that version, and exercise queries to verify domain invariants.
+4. If an existing migration is blocked, inspect `luxo migrate status` and `luxo migrate reconcile` to identify the recorded attempt. Match recovery to observed database state and follow the exact commands in the versioned CLI documentation.
+5. Regenerate affected clients from the resulting `luxo.schema.json`. Test a real old-client flow when compatibility is required, and test the new behavior using the generated SDK. For permissions, cover a missing identity and a valid identity that lacks access.

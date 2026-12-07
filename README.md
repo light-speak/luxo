@@ -6,6 +6,18 @@ Luxo generates typed Go APIs, a PostgreSQL data layer, and client SDKs from a si
 
 <a name="quick-start"></a>[Install the CLI and run your first app with PostgreSQL](docs/reference.md#quick-start). SDKs are available for [TypeScript](packages/client), [Dart](packages/dart), [Kotlin](packages/kotlin), and [Swift](https://github.com/light-speak/luxo-swift).
 
+<details><summary>Install the Luxo AI Skill</summary>
+
+Paste one line into Codex to install the [official Luxo Skill](.agents/skills/luxo/SKILL.md).
+
+```text
+$skill-installer Install the Luxo skill from https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo
+```
+
+In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tickets and verify it with a generated TypeScript client.` For a pinned Skill, replace `main` in the URL with a commit SHA. The Skill guides installation of the matching Luxo CLI and SDK and includes a [working example](.agents/skills/luxo/references/quick-start.md#authenticated-example).
+
+</details>
+
 <details><summary>Streaming example</summary>
 
 ### Real-time Streams

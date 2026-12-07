@@ -1,0 +1,4 @@
+interface:
+  display_name: "Luxo"
+  short_description: "Build and verify schema-driven Luxo applications"
+  default_prompt: "Use $luxo to build a PostgreSQL-backed API, generate its client, and verify a real request."

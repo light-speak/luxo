@@ -6,6 +6,18 @@ Luxo 从一份 `.luxo` Schema 生成类型化的 Go API、PostgreSQL 数据访�
 
 <a name="快速开始"></a>[安装 CLI，运行第一个 PostgreSQL 应用](docs/reference.zh.md#快速开始)。SDK 支持 [TypeScript](packages/client)、[Dart](packages/dart)、[Kotlin](packages/kotlin) 和 [Swift](https://github.com/light-speak/luxo-swift)。
 
+<details><summary>安装 Luxo AI Skill</summary>
+
+把下面一行发给 Codex，即可安装 [Luxo 官方 Skill](.agents/skills/luxo/SKILL.md)。
+
+```text
+$skill-installer 从 https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo 安装 Luxo Skill
+```
+
+新会话里试试 `$luxo 做一个 PostgreSQL 工单系统，只允许用户访问自己的工单，并用生成的 TypeScript SDK 验证。` 把安装链接中的 `main` 换成提交 SHA 可以固定 Skill 版本。Skill 会引导你安装匹配的 Luxo CLI 和 SDK，也提供[可运行示例](.agents/skills/luxo/references/quick-start.md#authenticated-example)。
+
+</details>
+
 <details><summary>实时流示例</summary>
 
 ### 实时流
