@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { open, readFile, rm } from 'node:fs/promises'
 import { LuxoClient } from './dist/client.js'
 
 const [url, mode, statePath] = process.argv.slice(2)
@@ -9,13 +10,29 @@ const title = 'Printer offline'
 const description = 'Check the network port.'
 assert.ok(url && statePath && ['seed', 'verify-migration'].includes(mode),
   'Pass the gateway API URL, mode (seed or verify-migration), and a state file path.')
-assert.ok(password, 'Set LUXO_EXAMPLE_PASSWORD for this isolated test.')
+assert.ok(password && [...password].length >= 8 && Buffer.byteLength(password) <= 72,
+  'Set LUXO_EXAMPLE_PASSWORD to at least eight characters and at most 72 UTF-8 bytes.')
 
 const client = LuxoClient.create(url)
 
 async function seed() {
+  const state = await open(statePath, 'wx', 0o600)
+  let complete = false
+  try {
+    await writeSeedState(state)
+    complete = true
+  } finally {
+    await state.close()
+    if (!complete) await rm(statePath)
+  }
+  console.log('Binary create/read, projection, authentication and ownership passed.')
+}
+
+async function writeSeedState(state) {
   const suffix = randomUUID()
   const email = `alice-${suffix}@example.test`
+  await assert.rejects(client.createAccount({ email, password: '界界界' }), { code: 422, error: 'InvalidPassword' })
+  await assert.rejects(client.createAccount({ email, password: '界'.repeat(25) }), { code: 422, error: 'InvalidPassword' })
   await client.createAccount({ email, password })
   await assert.rejects(client.signIn({ email, password: 'incorrect-' + suffix }), { code: 401 })
   client.setToken(await client.signIn({ email, password }))
@@ -29,11 +46,10 @@ async function seed() {
   client.setToken(null)
   await assert.rejects(client.readTicket({ ticketId: ticket.id, $select: 'id,title' }), { code: 401 })
 
-  const otherToken = await client.createAccount({ email: `bob-${suffix}@example.test`, password })
+  const otherToken = await client.createAccount({ email: `bob-${suffix}@example.test`, password: suffix.slice(0, 8) })
   client.setToken(otherToken)
   assert.equal(await client.readTicket({ ticketId: ticket.id, $select: 'id,title' }), null)
-  await writeFile(statePath, JSON.stringify({ email, ticketId: ticket.id }), { flag: 'wx' })
-  console.log('Binary create/read, projection, authentication and ownership passed.')
+  await state.writeFile(JSON.stringify({ email, ticketId: ticket.id }))
 }
 
 async function verifyMigration() {

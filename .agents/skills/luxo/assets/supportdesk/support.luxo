@@ -12,10 +12,10 @@ model Ticket @noTime {
 }
 
 error InvalidCredentials { code: 401 message: "Invalid email or password" }
-error InvalidPassword { code: 422 message: "Password must have at least eight characters" }
+error InvalidPassword { code: 422 message: "Password must have at least eight characters and at most 72 UTF-8 bytes" }
 
 api createAccount(email: String, password: String): String {
-  password.length >= 8 ?: throw InvalidPassword
+  (password.length <= 72 && password.matches("(?s)^.{8,}$")) ?: throw InvalidPassword
   val account = Account.create(email: email, password: password)
   return account.createToken()
 }
