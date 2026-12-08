@@ -84,7 +84,7 @@ func TestStorageCIRequiresRealS3(t *testing.T) {
 			tests = i
 		case "Stop MinIO test container":
 			stop = i
-			if step.If != "always()" || !strings.Contains(step.Run, "docker rm --force luxo-ci-minio") {
+			if step.If != "always() && env.LUXO_DOCS_ONLY != 'true'" || !strings.Contains(step.Run, "docker rm --force luxo-ci-minio") {
 				t.Error("S3 cleanup must run even after test failure")
 			}
 		}
@@ -173,8 +173,8 @@ func TestCodegenCoverageUsesSeparateTimeoutAndKeepsTheCombinedProfile(t *testing
 		case "Run tests with coverage":
 			coverage = step.Run
 		case "Run CLI module tests":
-			if step.If != "" || step.ContinueOnError {
-				t.Fatal("CLI tests must run and block CI on failure")
+			if step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError {
+				t.Fatal("CLI tests must run and block non-documentation changes on failure")
 			}
 			cli = step.Run
 		case "Run code generator tests with coverage":
@@ -301,7 +301,7 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 				continue
 			}
 			found++
-			if jobName != "test" || step.If != "" || step.ContinueOnError ||
+			if jobName != "test" || step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError ||
 				step.Run != "go test ./tests/sdk-interop -count=1" {
 				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
 			}

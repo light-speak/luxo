@@ -51,6 +51,25 @@ func TestPerformanceCIKeepsSamplingAndEvidenceGates(t *testing.T) {
 	}
 }
 
+func TestPerformanceLayoutUsesTheSameManualChoiceForPlanningAndSampling(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	const layout = "${{ github.event_name == 'workflow_dispatch' && inputs.performance_layout || 'stock' }}"
+	for _, endpoint := range []struct{ job, step string }{
+		{"performance-scope", "Discover and plan benchmark batches"},
+		{"performance-samples", "Compile benchmark binaries"},
+	} {
+		found := false
+		for _, step := range workflow.Jobs[endpoint.job].Steps {
+			if step.Name == endpoint.step && step.Env["LUXO_BENCHMARK_LAYOUT"] == layout {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s must use the manual layout choice and keep stock PR builds", endpoint.job)
+		}
+	}
+}
+
 func TestPerformanceSummaryFailsClosed(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["performance"]
 	if job.If != "always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')" || len(job.Needs.Content) != 2 {

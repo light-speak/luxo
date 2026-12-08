@@ -100,6 +100,26 @@ func TestGoModuleReleaseTagsDocumented(t *testing.T) {
 	}
 }
 
+func TestQuickStartPreparesPostgresBeforeRunning(t *testing.T) {
+	for _, guide := range []struct{ path, heading string }{
+		{"../docs/reference.md", "## Quick Start\n"},
+		{"../docs/reference.zh.md", "## 快速开始\n"},
+	} {
+		_, body, found := strings.Cut(readQualityFile(t, guide.path), guide.heading)
+		if !found {
+			t.Fatalf("missing Quick Start in %s", guide.path)
+		}
+		body, _, _ = strings.Cut(body, "\n### ")
+		gen := strings.Index(body, "\nluxo gen\n")
+		migrate := strings.Index(body, "\nluxo migrate diff ")
+		tidy := strings.Index(body, "\ngo mod tidy\n")
+		run := strings.Index(body, "\nluxo run\n")
+		if gen < 0 || migrate <= gen || tidy <= gen || run <= max(migrate, tidy) {
+			t.Errorf("%s must generate the first migration and resolve imports before starting the app", guide.path)
+		}
+	}
+}
+
 func TestNPMPackagesIncludeRepositoryLicense(t *testing.T) {
 	want := readQualityFile(t, "../LICENSE")
 	for _, name := range []string{"client", "react", "vite-plugin"} {

@@ -4,21 +4,7 @@
 
 ## Why "Luxo"?
 
-**Luxo** /lɑːkèsuǒ/ — the path from database to client should be short. Instead, we turned it into a maze.
-
-JSON repeats every field name on every response — like a memo that prints the letterhead on every line. GraphQL parses queries at runtime that were already hardcoded at compile time. ORMs reflect over structs again and again, doing work the compiler finished long ago. `SELECT *` fetches entire rows, only to throw most of them away by hand.
-
-Every layer re-discovers what the layer before it already knew.
-
-We started with one question: **from storage to screen, what is the minimum number of steps — and the minimum number of bytes at each step?**
-
-Follow that question to its logical end, and you arrive at Luxo.
-
-**Lux** (Latin, *light*) — not a metaphor, but an engineering constraint. Binary encoding is decided at compile time. Query plans are generated at compile time. Field selection flows from client all the way down to SQL. Every layer is pushed toward the physical limit of data transfer. Data should arrive the way light does: no detours, no waste.
-
-**O** (*origin*) — everything starts from the schema, and only from the schema. Database tables, type definitions, codecs, client SDKs — all grown from a single `.luxo` file. No second source of truth. No definitions to keep in sync by hand. Renaming a field doesn't mean touching three files.
-
-> **Luxo — One origin. Speed of light.**
+The name combines the Latin `lux` (light) with `origin`. One `.luxo` source defines the database model, services, and clients.
 
 ## What is Luxo?
 
@@ -45,30 +31,11 @@ One source definition drives the generated server, database layer, migrations, s
 
 ## Why Not...
 
-| | GraphQL | gRPC | REST | **Luxo** |
-|---|---|---|---|---|
-| **Field Selection** | ✅ Supported but too loose — clients can craft arbitrarily deep queries, needs extra depth/complexity limits to prevent abuse | ❌ None — response fixed to proto definition (`FieldMask` exists but requires manual handling) | ❌ None — each endpoint returns fixed fields, `?fields=` requires manual implementation | ✅ Schema-level field visibility, compile-time validation, propagated down to SQL — only selected columns are queried |
-| **Binary Transport** | ❌ Spec is encoding-agnostic, but virtually all deployments use JSON — significant serialization overhead at scale | ✅ Protobuf binary encoding — compact and efficient | ❌ Any format via content negotiation in theory, but JSON dominates in practice with no standard binary option | ✅ One schema for JSON and Luxo Binary; the SDK mode or `X-Luxo-Mode` explicitly selects the wire format |
-| **One Schema** | ❌ SDL defines the API, but ORM/DB mapping maintained separately — two sources of truth that drift apart (code-first tools can help) | ❌ `.proto` for wire format + ORM for database — two definitions to keep in sync | ❌ No schema-driven workflow — routes, models, and docs all written by hand | ✅ One `.luxo` file generates API, DB migrations, client SDK, and docs — single source of truth |
-| **N+1 Prevention** | ❌ Resolver-per-field pattern naturally causes N+1 — requires manual DataLoader integration (standard practice; frameworks like Hasura auto-solve) | N/A — no nested field resolution model | ❌ Nested resources require manual query optimization or eager loading | ✅ Compiler auto-analyzes relations and generates DataLoader batching — no manual intervention needed |
-| **Null Safety** | ⚠️ SDL `!` marks non-null with server-side runtime enforcement; client codegen can provide compile-time type safety | ✅ Protobuf fields have default zero values with compile-time type safety (but proto3 can't distinguish "zero" from "unset" without `optional`) | ❌ No null safety — null errors only surface at runtime | ✅ Language-level compile-time null safety: `?` nullable declaration, `?.` safe access, `?:` Elvis fallback — null errors caught before running |
-| **Error Handling** | ❌ Loosely-typed `errors` array with message string + optional extensions — hard for clients to handle structurally | ✅ gRPC Status with 16 standard codes + rich error details — well-typed | ❌ HTTP status codes + custom JSON body — no unified error structure standard | ✅ One structured transport error envelope; native `Result<T>` lowers to Go `(T, error)` and `?` propagates failures |
-| **Concurrency** | ⚠️ Most implementations auto-parallelize independent resolvers (gqlgen / Apollo / graphql-java), but no language-level concurrency primitives — complex orchestration still depends on the host language | ❌ Supports bidirectional streaming, but concurrency orchestration is entirely manual | ❌ No built-in concurrency — fully depends on framework or manual thread/goroutine management | ✅ Built-in `async` / `await` + `Channel` — compiles directly to Go goroutines and channels, zero-cost concurrency |
-| **Multi-service** | ⚠️ Apollo Federation is mature but operationally complex — requires extra gateway layer and cross-service coordination | ⚠️ Native point-to-point RPC, but multi-service orchestration still needs service mesh/discovery (Istio, Consul, etc.) | ❌ Inter-service calls require hand-written HTTP clients or additional frameworks | ✅ `extend` for cross-service type composition + built-in gateway routing + native RPC — multi-service out of the box |
-| **Scaling** | ❌ Monolith-to-federation migration requires rewriting resolvers, adding `@key`/`@external` annotations, deploying Apollo Router | ❌ Service split requires redefining `.proto` files, regenerating stubs, rewriting client calls | ❌ Every split means new routes, new HTTP clients, new deployment configs | ✅ The compiler generates embedded and clustered entry points, RPC routing, and federation loaders from the same schema contract |
+Luxo provides field selection down to SQL, generated clients, typed error handling, and deployment entry points from the same schema. The [language examples](#the-language) explain these features. The [architecture](#architecture) describes the generated components.
 
 ## Benchmarks
 
-The PostgreSQL workload returns 100 rows per response with eight concurrent H2C requests. These are four-round medians on PostgreSQL 16.14 at Luxo candidate `01ca34a`.
-
-| Implementation | Narrow req/s | Narrow P95 (ms) | Wide req/s | Wide P95 (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| Luxo Binary | 8,001 | 1.51 | 2,573 | 3.70 |
-| Gin + GORM | 3,406 | 4.06 | 1,164 | 11.27 |
-| Gin + Ent | 3,768 | 3.57 | 1,186 | 11.14 |
-| gqlgen + pgx | 1,270 | 8.26 | 501 | 19.66 |
-
-[Full benchmark results and methodology](benchmarks.md)
+The [benchmark report](benchmarks.md) contains Go RPC, PostgreSQL, SDK, and browser results with test conditions and reproduction steps.
 
 ## The Language
 
@@ -321,12 +288,14 @@ migrations.
 
 ```bash
 luxo gen
+luxo migrate diff initial
 go mod tidy
 luxo run
 ```
 
-Run `go mod tidy` after generation to resolve the generated imports and write
-their checksums before the first build.
+`luxo migrate diff initial` writes the first migration from your schema.
+Review its SQL before the app applies it on startup. `go mod tidy` resolves
+the generated imports and writes their checksums before the first build.
 
 This beta.1 coordinate requires the corresponding release artifacts to be published.
 The CLI and adapters are separate modules in this repository; pin them to the same
@@ -334,6 +303,20 @@ candidate as the core. Select optional backends before `luxo gen`; changing a ba
 requires regenerating and rebuilding. For NATS, add
 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` and set
 `LUXO_EVENT_BACKEND=nats`. Runtime addresses do not select adapters.
+
+### PostgreSQL migrations
+
+In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists. `luxo migrate up --dry-run` reads the pending plan without creating the history table or running migration SQL.
+
+Luxo binds migration history and recovery state to PostgreSQL's `current_schema()` at the start of each operation. Configure the same `search_path` for preview, apply, rollback, and reconciliation. Migration SQL requires `standard_conforming_strings=on`, the PostgreSQL default. Use explicit `E'...'` literals for backslash escapes.
+
+`luxo migrate reconcile` reads the outstanding attempt ID, migration name, direction, and history state. If history is unconfirmed, inspect the affected PostgreSQL objects. Use `luxo migrate reconcile <attempt-id> --record-executed` after verifying that the statement took effect, or `--retry` after confirming the recorded statement can safely run again. Use `luxo migrate reconcile <attempt-id> --acknowledge` when the history is already committed, including a retained rollback receipt. Each recovery command takes exactly one action.
+
+For `--record-executed` or `--retry`, pause conflicting DDL from clients that do not acquire Luxo's PostgreSQL migration advisory lock. Keep it paused from the start of inspection until the action completes. The same requirement applies to direct calls to `migrate.Runner.Reconcile` with `RecordApplied` or `RetryMigration`.
+
+If a previously applied file has a mixed `DOWN` section, leave its recorded file intact and create new compensating migrations in dependency order. When a concurrent index build fails, PostgreSQL can leave an invalid index. Inspect and resolve that index before retrying. A concurrent `CREATE INDEX IF NOT EXISTS` accepts an existing index only after checking its validity, table, uniqueness, and definition. The same checks apply when recording a recovered result. Luxo leaves the existing index and migration history intact if it cannot confirm a match. It cannot attest to the definition of an existing expression or partial index from PostgreSQL's reconstructed SQL alone.
+
+Standalone PostgreSQL statements and migration-history changes commit separately. An error can mean the statement returned without a confirmed success, PostgreSQL returned success but the history change remained uncommitted, or the history commit could not be confirmed. Check the affected database objects and the migration history before retrying.
 
 <a id="agent-skill"></a>
 
@@ -639,72 +622,24 @@ Same task in TypeScript? 150+ lines, 4 packages, no compile-time safety.
 ## Roadmap
 
 ### Phase 1 — Compiler ✅
-- [x] Lexer · Parser (Pratt parser)
-- [x] Semantic Analyzer (layered declaration/type/body/post-analysis passes, type checking, null safety, field injection, directive validation)
-- [x] LSP Server (diagnostics, completion, hover, go-to-definition, references)
-- [x] VS Code Extension (syntax highlighting, LSP integration)
+
+The compiler and language server provide type checking, null-safety analysis, diagnostics, completion, and editor navigation. [VS Code extension](../editors/vscode/README.md)
 
 ### Phase 2 — Codegen + Runtime ✅
-- [x] Code generation (11 schema-driven module artifacts plus embedded, service, and gateway entries)
-- [x] Type-safe query builder (pgx, zero-reflection scanner, `$select` → SQL)
-- [x] CRUD handler generation (`@crud` → get/list/create/update/delete)
-- [x] DataLoader runtime (2ms batch window, field merging, `@soft` filtering)
-- [x] Relation auto-resolve (`$select` nested fields → DataLoader → SQL)
-- [x] `@hash` bcrypt auto-hash on create/update, `VerifyPassword` for login
-- [x] `@hidden` excluded from default SELECT (no password in API responses)
-- [x] `@by` relation directive + auto-inference (belongsTo/hasMany/hasOne)
-- [x] Migration engine (declarative diff · rename detection · safety warnings · `--dry-run`)
-- [x] Advisory lock + checksum verification + standalone `CREATE INDEX CONCURRENTLY` migrations
-- [x] Auth runtime (JWT sign/verify/refresh, Luvia `AuthMiddleware`, `Identity(ctx)`)
-- [x] Standard library (str · slice · math · datetime · crypto · jsonutil · httputil · convert)
-- [x] Project scaffold (`luxo init` + `luxo add` + `luxo gen` + `luxo run`)
-- [x] Pluggable dialect interface (PostgreSQL implemented; MySQL, SQLite, and MongoDB are roadmap targets)
-- [x] `luxo deploy compose` — Dockerfile + docker-compose.yml generation
 
-In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists. `luxo migrate up --dry-run` reads the pending plan without creating the history table or running migration SQL.
-
-Luxo binds migration history and recovery state to PostgreSQL's `current_schema()` at the start of each operation. Configure the same `search_path` for preview, apply, rollback, and reconciliation. Migration SQL requires `standard_conforming_strings=on`, the PostgreSQL default. Use explicit `E'...'` literals for backslash escapes.
-
-`luxo migrate reconcile` reads the outstanding attempt ID, migration name, direction, and history state. If history is unconfirmed, inspect the affected PostgreSQL objects. Use `luxo migrate reconcile <attempt-id> --record-executed` after verifying that the statement took effect, or `--retry` after confirming the recorded statement can safely run again. Use `luxo migrate reconcile <attempt-id> --acknowledge` when the history is already committed, including a retained rollback receipt. Each recovery command takes exactly one action.
-
-For `--record-executed` or `--retry`, pause conflicting DDL from clients that do not acquire Luxo's PostgreSQL migration advisory lock. Keep it paused from the start of inspection until the action completes. The same requirement applies to direct calls to `migrate.Runner.Reconcile` with `RecordApplied` or `RetryMigration`.
-
-If a previously applied file has a mixed `DOWN` section, leave its recorded file intact and create new compensating migrations in dependency order. When a concurrent index build fails, PostgreSQL can leave an invalid index. Inspect and resolve that index before retrying. A concurrent `CREATE INDEX IF NOT EXISTS` accepts an existing index only after checking its validity, table, uniqueness, and definition. The same checks apply when recording a recovered result. Luxo leaves the existing index and migration history intact if it cannot confirm a match. It cannot attest to the definition of an existing expression or partial index from PostgreSQL's reconstructed SQL alone.
-
-Standalone PostgreSQL statements and migration-history changes commit separately. An error can mean the statement returned without a confirmed success, PostgreSQL returned success but the history change remained uncommitted, or the history commit could not be confirmed. Check the affected database objects and the migration history before retrying.
+Luxo generates Go entries, CRUD, typed SQL, batched relation loading, migrations, and deployment files. [Quick Start](#quick-start) · [PostgreSQL migrations](#postgresql-migrations)
 
 ### Phase 3 — Multi-service + Binary ✅
-- [x] Binary protocol (varint · svarint · fixed64 · field mask · columnar encoding)
-- [x] Luvia Gateway — schema-driven Binary↔JSON (handler binary-only, Luvia translates)
-- [x] `fn @service` — expose functions as RPC endpoints (Luxo protocol)
-- [x] `extend` + `Model.load()` — cross-module DataLoader with visibility control
-- [x] Multi-condition DataLoader (FK · composite key · static analysis)
-- [x] Cluster mode — per-module binary, Gateway routing, `DEPLOY_MODE` switch
-- [x] `luxo deploy compose` — Dockerfile + docker-compose.yml generation
-- [x] Auto-migrate on startup (`EnsureDatabase` + `migrate.Up`)
-- [x] RPC default address inference (`module:9000` Docker DNS)
-- [x] Schema introspection (`GET /luvia?$schema` with `X-Introspection-Key`)
-- [x] `luxo.schema.json` export for SDK tooling
-- [x] Graceful shutdown · CORS · XSS security headers
-- [x] Event system (emit / on · ChanBus + NATSBus · Luxo binary codec)
-- [x] WebSocket transport — JSON/Binary dual-mode, concurrent dispatch
-- [x] `@stream` subscription — typed SDK methods, server acknowledgement/error, event/native sources, field mask and backpressure
-- [x] Schema-only SDK signatures — pagination, selection, nullable arguments and streams never depend on API naming conventions
+
+Luvia routes HTTP, WebSocket, and native RPC. Generated gateways, module services, schema export, and federation share the same schema contract. [Architecture](#architecture) · [Real-time streams](#real-time-streams)
 
 ### Phase 4 — Client SDK ✅
-- [x] `@luxo/client` — Transport interface + FetchTransport + WxTransport + LuxoError
-- [x] `@luxo/vite-plugin` — compile-time field tracking + auto `$select` injection
-- [x] `@luxo/react` — `useLuxoQuery` hook + `LuxoProvider`
-- [x] Dart SDK (`luxo_client` — HttpTransport + WsTransport + Luxo binary codec + build_runner field tracking)
-- [x] Kotlin SDK (`com.luxo.client` — OkHttp + coroutine + Luxo binary codec + isolated compiler-AST field tracking via Gradle plugin)
-- [x] [Swift SDK](https://github.com/light-speak/luxo-swift) (`LuxoClient` — standalone SPM package with URLSession, async/await, Luxo binary codec and SwiftSyntax field tracking)
+
+[TypeScript](../packages/client/README.md), [Dart](../packages/dart/README.md), [Kotlin](../packages/kotlin/README.md), and [Swift](https://github.com/light-speak/luxo-swift) have generated clients. TypeScript also has [React](../packages/react/README.md) and [Vite](../packages/vite-plugin/README.md) packages.
 
 ### Phase 5 — Production + Ecosystem (In Progress)
-- [ ] Luxo Studio (actively developing; backend and React foundations are in place)
-- [ ] HTTP/3 (QUIC) support
-- [ ] MCP Server (AI reads/writes .luxo projects natively)
-- [ ] luxo-ai (natural language → .luxo → running API)
-- [x] `luxo deploy helm` — Helm Chart generation
+
+Compose and Helm generation are available. Luxo Studio is in development. HTTP/3, an MCP server, and luxo-ai remain planned.
 
 ## Contributing
 

@@ -4,21 +4,7 @@
 
 ## 为什么叫 "Luxo"？
 
-**Luxo** /lɑːkèsuǒ/ — 数据从数据库到达客户端，这条路本该很短。
-
-但我们把它走成了迷宫。JSON 在每个字段前都重复一遍名字，像一份每行都写着抬头的公文。GraphQL 在运行时才去解析查询，而那些查询在编译期就已经写死了。ORM 用反射一遍遍翻译结构体，做着编译器早就做完的事。`SELECT *` 把整张表捞出来，再亲手丢掉大半。
-
-每一层都在重新发现上一层已经知道的答案。
-
-我们退回到最开始，只问一个问题：**从存储到屏幕，最少需要几步？每一步最少需要多少字节？**
-
-沿着这个问题走到底，就是 Luxo。
-
-**Lux**（拉丁语，*光*）— 这不是一个比喻，而是一个工程约束。二进制编码在编译期确定，查询计划在编译期生成，字段选择贯穿客户端到 SQL — 每一层都在逼近传输的物理极限。数据应该像光一样到达：没有绕路，没有损耗。
-
-**O**（*origin*，起源）— 一切从 Schema 开始，也只从 Schema 开始。数据库表、类型定义、编解码器、客户端 SDK，全部从同一份 `.luxo` 文件生长出来。没有第二个 source of truth，没有需要手动同步的定义，改一个字段名不需要同时动三个文件。
-
-> **Luxo — 一个起源，光速抵达。**
+名称取自拉丁语 `lux`（光）和 `origin`（起源）。同一份 `.luxo` 源文件定义数据库模型、服务和客户端。
 
 ## Luxo 是什么？
 
@@ -45,30 +31,11 @@ model User @crud {
 
 ## 为什么不用...
 
-| | GraphQL | gRPC | REST | **Luxo** |
-|---|---|---|---|---|
-| **字段选择** | ✅ 支持但过于松散，客户端可任意构造深层嵌套查询，需额外配置深度/复杂度限制防止滥用 | ❌ 不支持，响应固定为 proto 定义的完整结构（`FieldMask` 可实现但需手动处理） | ❌ 不支持，每个端点返回固定字段，需手动实现 `?fields=` 参数 | ✅ Schema 级别声明字段可见性，编译期校验选择合法性，贯穿到 SQL 只查所选列 |
-| **二进制传输** | ❌ 规范不限编码格式，但实践中几乎只用 JSON，大数据量场景序列化开销显著 | ✅ Protobuf 二进制编码，高效紧凑 | ❌ 可通过 Content Negotiation 支持任意格式，但实践中以 JSON 为主，无标准二进制方案 | ✅ JSON 与 Luxo Binary 共用一份 Schema，由 SDK 模式或 `X-Luxo-Mode` 明确选择 wire 格式 |
-| **一份 Schema** | ❌ SDL 定义 API 接口，但仍需独立维护 ORM 数据库映射，两处定义容易不同步（code-first 工具可缓解） | ❌ `.proto` 定义接口 + ORM 定义数据库，两套定义需手动保持一致 | ❌ 无 Schema 驱动，路由 / 模型 / 文档全部手写 | ✅ 一份 `.luxo` 生成 API 接口、数据库迁移、客户端 SDK 和文档，单一事实来源 |
-| **N+1 防护** | ❌ Resolver 模式天然引发 N+1，需手动集成 DataLoader（已是标准实践，部分框架如 Hasura 可自动解决） | N/A 不涉及嵌套字段解析场景 | ❌ 嵌套资源需手动优化查询或引入预加载逻辑 | ✅ 编译器自动分析关联关系，生成 DataLoader 批量加载，无需手动干预 |
-| **空安全** | ⚠️ SDL `!` 标记非空，服务端运行时校验；客户端可通过 codegen 获得编译期类型安全 | ✅ Protobuf 字段有默认零值，编译期类型安全（但 proto3 无法区分"零值"和"未设置"） | ❌ 无任何空安全保障，null 错误只能运行时发现 | ✅ 语言级编译期空安全：`?` 可空声明、`?.` 安全访问、`?:` Elvis 兜底，空值错误编译阶段拦截 |
-| **错误处理** | ❌ `errors` 数组结构松散，仅有 message 字符串 + 可选 extensions，客户端难以结构化处理 | ✅ gRPC Status 标准 16 种状态码 + 富错误详情，类型明确 | ❌ 依赖 HTTP 状态码 + 自定义 JSON body，无统一错误结构规范 | ✅ 统一的结构化传输错误 envelope；native `Result<T>` 降级为 Go `(T, error)`，由 `?` 自动传播失败 |
-| **并发** | ⚠️ 多数实现自动并行执行独立 resolver（gqlgen / Apollo / graphql-java），但无语言级并发原语，复杂编排仍依赖宿主语言 | ❌ 支持双向流式传输，但并发编排逻辑需开发者手动管理 | ❌ 无内建并发支持，完全依赖框架或手写线程/协程管理 | ✅ 语言内建 `async` / `await` + `Channel` — 编译到 Go goroutine 和 channel，零成本并发 |
-| **多服务** | ⚠️ Apollo Federation 成熟但运维复杂，需额外网关层和服务间协调 | ⚠️ 原生点对点 RPC 调用，但多服务编排仍需服务网格/发现（Istio、Consul 等） | ❌ 服务间调用需手写 HTTP 客户端或引入额外框架 | ✅ `extend` 跨服务扩展类型 + 内建网关路由 + 原生 RPC 调用，多服务协作开箱即用 |
-| **扩展性** | ❌ 单体迁移到 Federation 需要重写 resolver、添加 `@key`/`@external` 注解、部署 Apollo Router | ❌ 服务拆分需要重新定义 `.proto`、重新生成 stub、重写调用代码 | ❌ 每次拆分都要新建路由、新写 HTTP 客户端、新建部署配置 | ✅ 编译器从同一份 Schema 契约生成 embedded/cluster 入口、RPC 路由和 Federation loader |
+Luxo 从同一份 Schema 生成客户端、类型化错误处理和部署入口，字段选择贯穿到 SQL。用法见[语言特性](#语言特性)，生成的组件见[架构](#架构)。
 
 ## 性能实测
 
-PostgreSQL 查询每次返回 100 行，采用 8 并发 H2C 请求。下表是 Luxo 候选提交 `01ca34a` 在 PostgreSQL 16.14 上四轮实测的中位数。
-
-| 实现 | 窄投影 请求/秒 | 窄投影 P95 (ms) | 宽投影 请求/秒 | 宽投影 P95 (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| Luxo Binary | 8,001 | 1.51 | 2,573 | 3.70 |
-| Gin + GORM | 3,406 | 4.06 | 1,164 | 11.27 |
-| Gin + Ent | 3,768 | 3.57 | 1,186 | 11.14 |
-| gqlgen + pgx | 1,270 | 8.26 | 501 | 19.66 |
-
-[完整基准结果与测试方法](benchmarks.md)
+[性能报告](benchmarks.md)收录 Go RPC、PostgreSQL、SDK 和浏览器结果，以及测试条件和复现步骤。
 
 ## 语言特性
 
@@ -312,16 +279,32 @@ cp .env.example .env
 
 ```bash
 luxo gen
+luxo migrate diff initial
 go mod tidy
 luxo run
 ```
 
-生成后先运行 `go mod tidy`，解析生成代码的依赖并写入校验和，再首次构建。
+`luxo migrate diff initial` 根据当前 Schema 生成初始迁移。启动应用前检查迁移 SQL。
+`go mod tidy` 解析生成代码的依赖，并在首次构建前写入校验和。
 
 上述 beta.1 坐标须等对应产物发布后使用。CLI 与适配器是同仓库的独立 module，
 应与核心固定为同一候选版本。可选后端在 `luxo gen` 前明确选择，切换后须重新生成和构建。
 例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` 并设置
 `LUXO_EVENT_BACKEND=nats`；运行时地址不决定选用哪个适配器。
+
+### PostgreSQL 迁移
+
+PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。
+
+每次操作开始时，Luxo 使用 PostgreSQL 的 `current_schema()` 选定迁移历史与恢复状态所在的 schema。预览、执行、回滚和恢复请配置同一 `search_path`。迁移 SQL 要求 PostgreSQL 默认设置 `standard_conforming_strings=on`。需要反斜杠转义时使用显式的 `E'...'` 字符串。
+
+`luxo migrate reconcile` 只读显示待处理的尝试 ID、迁移名称、方向和历史状态。历史提交未确认时，先检查受影响的 PostgreSQL 对象。确认语句已生效后用 `luxo migrate reconcile <attempt-id> --record-executed` 补记历史。确认可以安全重跑时，用 `--retry` 重试已记录的语句。历史已经提交时，包括保留的回滚回执，用 `luxo migrate reconcile <attempt-id> --acknowledge` 确认回执。每次处理只接受一项操作。
+
+使用 `--record-executed` 或 `--retry` 时，从开始检查到操作结束，须暂停其他未获取 Luxo PostgreSQL 迁移咨询锁的客户端所执行的冲突 DDL。直接调用 `migrate.Runner.Reconcile` 并指定 `RecordApplied` 或 `RetryMigration` 时，也须遵守此要求。
+
+如果已应用文件的 `DOWN` 段混用了两类语句，保留已记录文件，按依赖顺序新建补偿迁移。并发索引构建失败时，PostgreSQL 可能留下无效索引。重试前先检查并处理该索引。并发的 `CREATE INDEX IF NOT EXISTS` 遇到同名索引时，Luxo 必须核对有效性、所属表、唯一性和索引定义，才能记录成功。补记历史时执行同样的检查。无法确认匹配时，Luxo 会保留原索引和迁移历史。已有的表达式索引和部分索引无法仅凭 PostgreSQL 还原的 SQL 确认匹配。
+
+PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发生在语句成功尚未确认、语句已返回成功但历史未提交，或历史提交尚未确认三个阶段。重试前先核对受影响的数据库对象和迁移历史。保留已应用的迁移文件原样。
 
 <a id="agent-skill"></a>
 
@@ -599,72 +582,24 @@ Luxo 不只是代码更短 — 它是 **AI 写后端最可靠的语言**。
 ## 开发进度
 
 ### Phase 1 — 编译器 ✅
-- [x] 词法分析 · 语法分析（Pratt Parser）
-- [x] 语义分析（声明/类型/函数体/后分析分层 pass、类型检查、空安全、字段注入、注解校验）
-- [x] LSP 服务器（诊断、补全、悬停、跳转定义、引用查找）
-- [x] VS Code 扩展（语法高亮、LSP 集成）
+
+编译器和 LSP 提供类型检查、空安全分析、诊断、补全和代码导航。[VS Code 扩展](../editors/vscode/README.md)
 
 ### Phase 2 — 代码生成 + 运行时 ✅
-- [x] 代码生成（11 类 Schema 驱动模块产物 + embedded/service/gateway 入口）
-- [x] 类型安全查询构建器（pgx，零反射 scanner，`$select` → SQL）
-- [x] CRUD handler 生成（`@crud` → get/list/create/update/delete）
-- [x] DataLoader 运行时（2ms 批量窗口、字段合并、`@soft` 过滤）
-- [x] 关联自动解析（`$select` 嵌套字段 → DataLoader → SQL）
-- [x] `@hash` bcrypt 自动加盐，`VerifyPassword` 登录验证
-- [x] `@hidden` 默认 SELECT 排除（API 响应不含 password）
-- [x] `@by` 关联注解 + 自动推断（belongsTo/hasMany/hasOne）
-- [x] 迁移引擎（声明式 diff · 改名检测 · 安全警告 · `--dry-run`）
-- [x] 并发锁 + 校验和验证 + 独立的 `CREATE INDEX CONCURRENTLY` 迁移
-- [x] 认证运行时（JWT 签发/验证/刷新、Luvia `AuthMiddleware`、`Identity(ctx)`）
-- [x] 标准库（str · slice · math · datetime · crypto · jsonutil · httputil · convert）
-- [x] 项目骨架（`luxo init` + `luxo add` + `luxo gen` + `luxo run`）
-- [x] Dialect 接口可插拔（PostgreSQL 已实现；MySQL、SQLite、MongoDB 为规划目标）
-- [x] `luxo deploy compose` — Dockerfile + docker-compose.yml 生成
 
-PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。
-
-每次操作开始时，Luxo 使用 PostgreSQL 的 `current_schema()` 选定迁移历史与恢复状态所在的 schema。预览、执行、回滚和恢复请配置同一 `search_path`。迁移 SQL 要求 PostgreSQL 默认设置 `standard_conforming_strings=on`。需要反斜杠转义时使用显式的 `E'...'` 字符串。
-
-`luxo migrate reconcile` 只读显示待处理的尝试 ID、迁移名称、方向和历史状态。历史提交未确认时，先检查受影响的 PostgreSQL 对象。确认语句已生效后用 `luxo migrate reconcile <attempt-id> --record-executed` 补记历史。确认可以安全重跑时，用 `--retry` 重试已记录的语句。历史已经提交时，包括保留的回滚回执，用 `luxo migrate reconcile <attempt-id> --acknowledge` 确认回执。每次处理只接受一项操作。
-
-使用 `--record-executed` 或 `--retry` 时，从开始检查到操作结束，须暂停其他未获取 Luxo PostgreSQL 迁移咨询锁的客户端所执行的冲突 DDL。直接调用 `migrate.Runner.Reconcile` 并指定 `RecordApplied` 或 `RetryMigration` 时，也须遵守此要求。
-
-如果已应用文件的 `DOWN` 段混用了两类语句，保留已记录文件，按依赖顺序新建补偿迁移。并发索引构建失败时，PostgreSQL 可能留下无效索引。重试前先检查并处理该索引。并发的 `CREATE INDEX IF NOT EXISTS` 遇到同名索引时，Luxo 必须核对有效性、所属表、唯一性和索引定义，才能记录成功。补记历史时执行同样的检查。无法确认匹配时，Luxo 会保留原索引和迁移历史。已有的表达式索引和部分索引无法仅凭 PostgreSQL 还原的 SQL 确认匹配。
-
-PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发生在语句成功尚未确认、语句已返回成功但历史未提交，或历史提交尚未确认三个阶段。重试前先核对受影响的数据库对象和迁移历史。保留已应用的迁移文件原样。
+Luxo 生成 Go 入口、CRUD、类型化 SQL、关联批量加载、迁移和部署文件。[快速开始](#快速开始) · [PostgreSQL 迁移](#postgresql-迁移)
 
 ### Phase 3 — 多服务 + Binary ✅
-- [x] Binary 协议（varint · svarint · fixed64 · field mask · 列式编码）
-- [x] Luvia Gateway — schema 驱动 Binary↔JSON（handler 全程 binary，Luvia 翻译）
-- [x] `fn @service` — 函数暴露为 RPC 端点（Luxo 协议）
-- [x] `extend` + `Model.load()` — 跨模块 DataLoader + 可见性控制
-- [x] 多条件 DataLoader（FK · 复合键 · 静态分析）
-- [x] 集群模式 — 模块独立 binary、Gateway 路由、`DEPLOY_MODE` 切换
-- [x] `luxo deploy compose` — Dockerfile + docker-compose.yml 生成
-- [x] 自动建库迁移（`EnsureDatabase` + `migrate.Up`）
-- [x] RPC 默认地址推断（`模块名:9000` Docker DNS）
-- [x] Schema introspection（`GET /luvia?$schema`，使用 `X-Introspection-Key` 请求头）
-- [x] `luxo.schema.json` 导出（SDK 工具链使用）
-- [x] Graceful Shutdown · CORS · XSS 安全头
-- [x] 事件系统（emit / on · ChanBus + NATSBus · Luxo binary 编码）
-- [x] WebSocket 传输 — JSON/Binary 双模式，并发 dispatch
-- [x] `@stream` 订阅 — 类型安全 SDK 方法 + 服务端确认/错误 + 事件/native 数据源 + 字段选择与背压
-- [x] 纯 Schema SDK 签名 — 分页、字段选择、nullable 参数与 stream 不依赖 API 命名约定
+
+Luvia 路由 HTTP、WebSocket 与原生 RPC。生成的网关、模块服务、Schema 导出及联邦查询共用同一份 Schema。[架构](#架构) · [实时流](#实时流)
 
 ### Phase 4 — 客户端 SDK ✅
-- [x] `@luxo/client` — Transport 接口 + FetchTransport + WxTransport + LuxoError
-- [x] `@luxo/vite-plugin` — 编译期字段追踪 + 自动 `$select` 注入
-- [x] `@luxo/react` — `useLuxoQuery` hook + `LuxoProvider`
-- [x] Dart SDK（`luxo_client` — HttpTransport + WsTransport + Luxo binary 编解码 + build_runner 字段追踪）
-- [x] Kotlin SDK（`com.luxo.client` — OkHttp + 协程 + Luxo binary 编解码 + Gradle 插件隔离执行编译器 AST 字段追踪）
-- [x] [Swift SDK](https://github.com/light-speak/luxo-swift)（独立 SPM 仓库；`LuxoClient` + URLSession + async/await + Luxo binary codec + SwiftSyntax 字段追踪）
+
+[TypeScript](../packages/client/README.md)、[Dart](../packages/dart/README.md)、[Kotlin](../packages/kotlin/README.md)及 [Swift](https://github.com/light-speak/luxo-swift) 均有生成客户端。TypeScript 另有 [React](../packages/react/README.md) 和 [Vite](../packages/vite-plugin/README.md) 包。
 
 ### Phase 5 — 生产 + 生态（进行中）
-- [ ] Luxo Studio（正在开发；后端与 React 前端基础已落地）
-- [ ] HTTP/3 (QUIC) 支持
-- [ ] MCP Server（AI 直接读写 .luxo 项目）
-- [ ] luxo-ai（自然语言 → .luxo → 运行中的 API）
-- [x] `luxo deploy helm` — Helm Chart 生成
+
+已支持生成 Compose 和 Helm 配置。Luxo Studio 正在开发，HTTP/3、MCP Server 和 luxo-ai 仍在规划中。
 
 ## 贡献
 

@@ -10,7 +10,8 @@ full_scope() {
 header_pattern='^:([0-9]{6}) ([0-9]{6}) [0-9a-f]{40} [0-9a-f]{40} ([ADM])$'
 tool_source='^scripts/bench(gate|plan|run|scope)/[A-Za-z0-9_-]+\.go$'
 layout_source='^internal/benchlayout/(layout|layout_test|profile)\.go$'
-changed=false
+doc_source='^(README(_CN)?\.md|docs/(reference(\.zh)?|benchmarks)\.md|docs/benchmarks/[A-Za-z0-9_-]+\.md|benchmark/compare/README\.md)$'
+scope=
 header=
 while IFS= read -r -d '' header; do
   [[ "$header" =~ $header_pattern ]] || full_scope
@@ -23,12 +24,17 @@ while IFS= read -r -d '' header; do
   esac
 
   IFS= read -r -d '' changed_path || full_scope
-  if [[ "$changed_path" != scripts/performance_test.go &&
-        ! "$changed_path" =~ $tool_source && ! "$changed_path" =~ $layout_source ]]; then
+  if [[ "$changed_path" == scripts/performance_test.go ||
+        "$changed_path" =~ $tool_source || "$changed_path" =~ $layout_source ]]; then
+    file_scope=benchmark-only
+  elif [[ "$status" == M && "$changed_path" =~ $doc_source ]]; then
+    file_scope=docs-only
+  else
     full_scope
   fi
-  changed=true
+  [[ -z "$scope" || "$scope" == "$file_scope" ]] || full_scope
+  scope="$file_scope"
 done
 
-[[ "$changed" == true && -z "$header" ]] || full_scope
-printf '%s\n' benchmark-only
+[[ -n "$scope" && -z "$header" ]] || full_scope
+printf '%s\n' "$scope"

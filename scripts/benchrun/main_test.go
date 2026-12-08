@@ -8,8 +8,10 @@ import (
 	"go/ast"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +28,60 @@ func TestCanonicalAndInvalidCommand(t *testing.T) {
 	if err := run(nil, nil, io.Discard, io.Discard); err == nil {
 		t.Fatal("missing command accepted")
 	}
+}
+
+func TestPerformanceProfileRequiresAnExplicitSupportedLayout(t *testing.T) {
+	t.Setenv("LUXO_BENCHMARK_LAYOUT", "unknown")
+	if err := run([]string{"performance-profile"}, nil, io.Discard, io.Discard); err == nil {
+		t.Fatal("unknown benchmark layout was silently accepted")
+	}
+	t.Setenv("LUXO_BENCHMARK_LAYOUT", "align64")
+	var output bytes.Buffer
+	err := run([]string{"performance-profile"}, nil, &output, io.Discard)
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		if err != nil || !strings.Contains(output.String(), "link-flags=-funcalign=64") {
+			t.Fatalf("aligned measurement profile = %q, %v", output.String(), err)
+		}
+	} else if err == nil {
+		t.Fatal("aligned profile accepted a platform outside its measurement contract")
+	}
+}
+
+func TestCompilePerformanceAlignsNativeBenchmarkFunctions(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("native Linux amd64 benchmark alignment")
+	}
+	root := newBenchmarkRunTree(t)
+	writeBenchmarkRunFixture(t, root, "go.mod", "module example.com/layout\ngo 1.27.4\n")
+	writeBenchmarkRunFixture(t, root, "go.work", "go 1.27.4\nuse .\n")
+	writeBenchmarkRunFixture(t, root, "pkg/lux/schema/layout_test.go", `package schema
+import "testing"
+//go:noinline
+func alignmentProbe() int { return 42 }
+var probeResult int
+func BenchmarkLayout(b *testing.B) { for b.Loop() { probeResult = alignmentProbe() } }
+`)
+	t.Setenv("LUXO_BENCHMARK_LAYOUT", "align64")
+	bin := filepath.Join(root, "bin")
+	var output bytes.Buffer
+	if err := run([]string{"compile-performance", root, bin, "pkg/lux/schema"}, nil, &output, &output); err != nil {
+		t.Fatalf("aligned compile: %v\n%s", err, output.String())
+	}
+	list, err := exec.CommandContext(t.Context(), "go", "tool", "nm", filepath.Join(bin, "pkg-lux-schema.test")).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(list)) {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && strings.HasSuffix(fields[2], ".alignmentProbe") {
+			address, err := strconv.ParseUint(fields[0], 16, 64)
+			if err != nil || address%64 != 0 {
+				t.Fatalf("function did not use the requested alignment: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("probe function missing from benchmark binary")
 }
 
 func TestCompileAndRunBothPartsOfSplit(t *testing.T) {
