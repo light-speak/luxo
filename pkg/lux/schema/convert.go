@@ -398,6 +398,9 @@ func appendColumnBlobValueJSON(dst, blob []byte, f *Field, depth int, schemas ..
 	}
 	if f.Type != FieldModel {
 		if f.Type == FieldJSON {
+			if len(blob) >= minSingletonArrayBytes && len(blob) <= maxSingletonArrayBytes && blob[0] == '[' {
+				return appendNestedArrayColumnJSON(dst, blob)
+			}
 			return appendRawJSON(dst, blob)
 		}
 		return appendBase64JSON(dst, blob), nil

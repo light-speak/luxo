@@ -326,3 +326,59 @@ func TestBinaryJSONConvertersEmptyAtDepthLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestColumnarJSONNestedArrayValidation(t *testing.T) {
+	s := jsonDepthSchema(false)
+	model := s.Models["Node"]
+	for _, test := range []struct {
+		name  string
+		depth int
+		value string
+		valid bool
+	}{
+		{"precise scalar", 128, "1e9999", true},
+		{"unicode string", 128, `"精度 \uD83D\uDE42"`, true},
+		{"unpaired surrogate", 128, `"\uD800"`, false},
+		{"invalid UTF-8", 128, "\"\xff\"", false},
+		{"empty innermost array", 128, " ", true},
+		{"innermost siblings", 128, `0,1`, true},
+		{"outer sibling", 1, strings.Repeat("[", 31) + "0" + strings.Repeat("]", 31) + ",1", true},
+		{"trailing comma", 128, `0,`, false},
+		{"duplicate object members", 127, `{"x":1,"x":2}`, true},
+		{"array depth overflow", 129, "0", false},
+		{"long value", 128, `"` + strings.Repeat("text,", 100) + `"`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := []byte(strings.Repeat("[", test.depth) + test.value + strings.Repeat("]", test.depth))
+			var writer codec.ColumnarWriter
+			writer.SetCount(1)
+			writer.WriteColumnBytesPtr(4, []*[]byte{&raw})
+			column, err := writer.Bytes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := append([]byte(nil), column...)
+			for range 3 {
+				page = codec.AppendSvarint(page, 1)
+			}
+			list := `[{"payload":` + string(raw) + `}]`
+			for _, output := range []struct {
+				name, expected string
+				wire           []byte
+				convert        func([]byte, []byte, *Model, ...*Schema) ([]byte, error)
+			}{
+				{"list", list, column, BinaryListToJSON},
+				{"page", `{"items":` + list + `,"total":1,"page":1,"pageSize":1}`, page, BinaryPaginatedListToJSON},
+			} {
+				got, err := output.convert([]byte("prefix"), output.wire, model, s)
+				if test.valid {
+					if err != nil || string(got) != "prefix"+output.expected {
+						t.Errorf("%s changed valid bytes: %s (%v)", output.name, got, err)
+					}
+				} else if !errors.Is(err, errInvalidJSONPayload) || string(got) != "prefix" {
+					t.Errorf("%s accepted invalid bytes or exposed partial output: %s (%v)", output.name, got, err)
+				}
+			}
+		})
+	}
+}

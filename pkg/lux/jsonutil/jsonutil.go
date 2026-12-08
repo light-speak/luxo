@@ -17,13 +17,6 @@ const MaxJSONDepth = 128
 // Every valid container needs both an opening and a closing delimiter.
 const minOverDepthJSONSize = 2 * (MaxJSONDepth + 1)
 
-// Keep short inputs on the direct path to the strict validator.
-const minSingletonArrayBytes = 64
-
-// Bound the work spent checking a possible chain before using the general path.
-const maxSingletonArrayBytes = 2*MaxJSONDepth + 64
-const singletonArrayPrefix = "[[[[[[[[[[[[[[[["
-
 var errJSONDepth = fmt.Errorf("JSON nesting exceeds %d levels", MaxJSONDepth)
 
 // CheckJSONDepth checks only a previously validated value's container budget.
@@ -49,42 +42,10 @@ func CloneJSONValue(raw []byte) (json.RawMessage, error) {
 // surrogate escapes, without decoding numbers or changing duplicate-name
 // semantics. Empty input is not JSON null. Containers are limited to MaxJSONDepth.
 func ValidUTF8JSON(raw []byte) bool {
-	if len(raw) >= minSingletonArrayBytes {
-		if raw[0] == '[' && len(raw) <= maxSingletonArrayBytes && bytes.HasPrefix(raw, []byte(singletonArrayPrefix)) {
-			depth := len(singletonArrayPrefix)
-			for depth < len(raw) && raw[depth] == '[' {
-				if depth == MaxJSONDepth {
-					return false
-				}
-				depth++
-			}
-			if scalar := singletonArrayScalar(raw, depth); scalar != nil {
-				return jsontext.Value(scalar).IsValid(jsontext.AllowDuplicateNames(true))
-			}
-		}
-		if len(raw) >= minOverDepthJSONSize && !withinJSONDepth(raw) {
-			return false
-		}
+	if len(raw) >= minOverDepthJSONSize && !withinJSONDepth(raw) {
+		return false
 	}
 	return jsontext.Value(raw).IsValid(jsontext.AllowDuplicateNames(true))
-}
-
-// singletonArrayScalar returns the bytes to validate when equal runs of
-// brackets surround a scalar start and there is no possible sibling separator.
-// In that shape the full input is valid exactly when the scalar is valid.
-func singletonArrayScalar(raw []byte, depth int) []byte {
-	end := len(raw) - depth
-	if end <= depth || bytes.Count(raw[end:], []byte{']'}) != depth {
-		return nil
-	}
-	scalar := raw[depth:end]
-	switch scalar[0] {
-	case '"', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'n', 't', 'f':
-		if bytes.IndexByte(scalar, ',') < 0 {
-			return scalar
-		}
-	}
-	return nil
 }
 
 // WithinJSONDepth checks only the container budget; callers must also validate
