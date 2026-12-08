@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const requiresProductChecks = "(needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only')"
+const requiresProductChecks = "(needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only'))"
 const productCheckScope = "${{ !cancelled() && github.event_name != 'workflow_dispatch' && " + requiresProductChecks + " }}"
 
 func TestCIScopeRequiresOnlyOrdinaryBenchmarkToolFiles(t *testing.T) {
@@ -35,6 +35,14 @@ func TestCIScopeRequiresOnlyOrdinaryBenchmarkToolFiles(t *testing.T) {
 		{"benchmark layout tests", modified("internal/benchlayout/layout_test.go"), "benchmark-only"},
 		{"benchmark profiles", modified("internal/benchlayout/profile.go"), "benchmark-only"},
 		{"HTTP transport benchmark tools", transportBenchmarkFiles, "benchmark-only"},
+		{"README and reference edits", modified("README.md") + modified("docs/reference.zh.md"), "docs-only"},
+		{"benchmark report prose", modified("docs/benchmarks/native-rpc.md"), "docs-only"},
+		{"benchmark report data", modified("docs/benchmarks/4891d13-postgresql.json"), "full"},
+		{"docs and production", modified("README.md") + modified("pkg/lux/schema/convert.go"), "full"},
+		{"docs and benchmark code", modified("README_CN.md") + benchmarkFiles, "full"},
+		{"deleted public reference", record("100644 000000", "D", "docs/reference.md"), "full"},
+		{"changed package installation guide", modified("packages/dart/README.md"), "full"},
+		{"symlink in public docs", record("100644 120000", "T", "docs/reference.md"), "full"},
 		{"empty", "", "full"},
 		{"Go runtime", benchmarkFiles + modified("pkg/lux/codec/wire.go"), "full"},
 		{"HTTP runtime and benchmark tools", transportBenchmarkFiles + modified("pkg/lux/api/stream_prepare.go"), "full"},
@@ -82,6 +90,7 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 	}{
 		{"matching benchmark changes", "", "benchmark-only"},
 		{"matching benchmark layout", "export DIFF_PATH=internal/benchlayout/profile.go\n", "benchmark-only"},
+		{"matching docs", "export DIFF_PATH=docs/reference.md\n", "docs-only"},
 		{"unavailable checkout", "export CHECKOUT_OUTCOME=failure\n", "full"},
 		{"unavailable baseline helper", "export MISSING_HELPER=1\n", "full"},
 		{"invalid tested revision", "export TESTED_SHA=unexpected\n", "full"},
@@ -133,7 +142,7 @@ export DIFF_PATH=scripts/benchplan/inventory.go
 
 func TestCIScopeLeavesCoreAndPerformanceChecksRequired(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, name := range []string{"test", "lint", "performance-scope", "performance-samples", "performance"} {
+	for _, name := range []string{"lint", "performance-scope", "performance-samples", "performance"} {
 		job, ok := workflow.Jobs[name]
 		if !ok || strings.Contains(job.If, "pr-test-scope") || strings.Contains(job.Needs.Value, "pr-test-scope") {
 			t.Errorf("CI scope must leave %s required", name)
@@ -143,16 +152,47 @@ func TestCIScopeLeavesCoreAndPerformanceChecksRequired(t *testing.T) {
 		"sdk-kotlin", swiftNativeCIJob} {
 		job := workflow.Jobs[name]
 		if job.Needs.Value != "pr-test-scope" || job.If != productCheckScope || job.ContinueOnError {
-			t.Errorf("%s must run for ordinary events unless the verified output is benchmark-only", name)
+			t.Errorf("%s must run unless the verified PR changes only benchmark tools or public documentation", name)
 		}
 	}
 }
 
 func TestManualPerformanceQualificationDoesNotRepeatCoreChecks(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, name := range []string{"test", "lint"} {
-		if workflow.Jobs[name].If != "github.event_name != 'workflow_dispatch'" {
-			t.Errorf("%s must run on ordinary push and PR events", name)
+	if workflow.Jobs["lint"].If != "github.event_name != 'workflow_dispatch'" {
+		t.Error("lint must run on ordinary push and PR events")
+	}
+	if workflow.Jobs["test"].If != "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}" {
+		t.Error("core tests must run on ordinary push and PR events even when classification is unavailable")
+	}
+}
+
+func TestCIScopeRequiresDocumentationChecksWithoutStoppingTheCoreJob(t *testing.T) {
+	job := readQualityWorkflow(t).Jobs["test"]
+	if job.Needs.Value != "pr-test-scope" || job.Env["LUXO_DOCS_ONLY"] != "${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'docs-only' }}" || job.ContinueOnError {
+		t.Fatal("the core job must require successful classification before selecting documentation checks")
+	}
+	const docStep = "Check documentation release coordinates and Quick Start"
+	conditions := map[string]string{
+		docStep:                                  "env.LUXO_DOCS_ONLY == 'true'",
+		"Run tests with coverage":                "env.LUXO_DOCS_ONLY != 'true'",
+		"Run CLI module tests":                   "env.LUXO_DOCS_ONLY != 'true'",
+		"Run code generator tests with coverage": "env.LUXO_DOCS_ONLY != 'true'",
+		"Verify independent adapters against this core revision": "env.LUXO_DOCS_ONLY != 'true'",
+		"Upload coverage to Codecov":                             "env.LUXO_DOCS_ONLY != 'true'",
+	}
+	for _, step := range job.Steps {
+		if required, ok := conditions[step.Name]; ok {
+			if step.If != required || step.ContinueOnError {
+				t.Errorf("%s must run and block on failure when %s", step.Name, required)
+			}
+			delete(conditions, step.Name)
 		}
+		if step.Name == docStep && !strings.Contains(step.Run, "TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate") {
+			t.Error("documentation changes must verify release coordinates and initial migration instructions")
+		}
+	}
+	if len(conditions) != 0 {
+		t.Errorf("core job lost required steps: %v", conditions)
 	}
 }

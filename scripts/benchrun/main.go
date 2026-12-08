@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -27,8 +28,7 @@ func run(args []string, input io.Reader, output, errorOutput io.Writer) error {
 		return canonical(input, output)
 	}
 	if len(args) == 1 && args[0] == "performance-profile" {
-		_, err := fmt.Fprintln(output, performanceProfile)
-		return err
+		return writePerformanceProfile(output)
 	}
 	if len(args) == 2 && args[0] == "isolation-profile" {
 		return writeIsolationProfiles(output, args[1])
@@ -75,6 +75,33 @@ func run(args []string, input io.Reader, output, errorOutput io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func writePerformanceProfile(output io.Writer) error {
+	flags, err := performanceLinkFlags(os.Getenv("LUXO_BENCHMARK_LAYOUT"), runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	profile := performanceProfile
+	if flags != "" {
+		profile += "; link-flags=" + flags
+	}
+	_, err = fmt.Fprintln(output, profile)
+	return err
+}
+
+func performanceLinkFlags(layout, goos, goarch string) (string, error) {
+	switch layout {
+	case "", "stock":
+		return "", nil
+	case "align64":
+		if goos != "linux" || goarch != "amd64" {
+			return "", errors.New("aligned benchmark binaries require a native Linux amd64 runner")
+		}
+		return "-funcalign=64", nil
+	default:
+		return "", fmt.Errorf("unknown benchmark layout %q", layout)
+	}
 }
 
 func performancePackages(root, pkg, profile string) ([]string, error) {
@@ -187,6 +214,13 @@ func compileOverlay(root, packagePath string, baseline bool, profile string) (st
 
 func compileBenchmarks(root, binary, packagePath, command, profile string, output, errorOutput io.Writer) (err error) {
 	args := []string{"test", "-trimpath", "-c"}
+	flags, err := performanceLinkFlags(os.Getenv("LUXO_BENCHMARK_LAYOUT"), runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	if flags != "" {
+		args = append(args, "-ldflags="+flags)
+	}
 	if command != "compile" {
 		overlay, cleanup, overlayErr := compileOverlay(root, packagePath, command == "compile-performance-baseline", profile)
 		if overlayErr != nil {

@@ -17,6 +17,11 @@ on:
         type: choice
         default: full
         options: [full, affected]
+      performance_layout:
+        description: Default linker layout or diagnostic 64-byte function alignment
+        type: choice
+        default: stock
+        options: [stock, align64]
 
 permissions:
   contents: read
@@ -61,14 +66,15 @@ jobs:
              classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
              result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
                "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier") &&
-             [[ "$result" == benchmark-only ]]; then
-            kind=benchmark-only
+             [[ "$result" == benchmark-only || "$result" == docs-only ]]; then
+            kind="$result"
           fi
           printf 'kind=%s\n' "$kind" >> "$GITHUB_OUTPUT"
           printf 'Test scope: %s\n' "$kind"
 
   test:
-    if: github.event_name != 'workflow_dispatch'
+    needs: pr-test-scope
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -91,6 +97,7 @@ jobs:
           --health-retries=5
 
     env:
+      LUXO_DOCS_ONLY: ${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'docs-only' }}
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DATABASE_USER: postgres
@@ -115,7 +122,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check documentation release coordinates and Quick Start
+        if: env.LUXO_DOCS_ONLY == 'true'
+        run: GOWORK=off go test ./scripts -run '^(TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate)$' -count=1
+
       - name: Start NATS with JetStream and verify readiness
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           docker run --detach --name luxo-ci-nats \
@@ -130,6 +142,7 @@ jobs:
             '.disabled != true and .config.max_memory > 0 and .config.max_storage > 0'
 
       - name: Checkout pinned MinIO source
+        if: env.LUXO_DOCS_ONLY != 'true'
         uses: actions/checkout@v7
         with:
           repository: minio/minio
@@ -138,6 +151,7 @@ jobs:
           persist-credentials: false
 
       - name: Build pinned MinIO test image
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           mkdir -p .tmp/minio-image
@@ -146,6 +160,7 @@ jobs:
           docker build --tag luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f .tmp/minio-image
 
       - name: Start MinIO and verify readiness
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           docker run --detach --name luxo-ci-minio \
@@ -161,9 +176,11 @@ jobs:
             "http://$STORAGE_ENDPOINT/minio/health/ready"
 
       - name: Configure local module graph
+        if: env.LUXO_DOCS_ONLY != 'true'
         uses: ./.github/actions/setup-modules
 
       - name: Run tests with coverage
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           listed_packages=$(go list ./pkg/... ./cmd/... ./scripts/... ./internal/...)
@@ -177,12 +194,15 @@ jobs:
           go test -v -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
 
       - name: Run CLI module tests
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
       - name: Check generated Go interoperability fixture
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: go test ./tests/sdk-interop -count=1
 
       - name: Run code generator tests with coverage
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
@@ -192,6 +212,7 @@ jobs:
           tail -n +2 codegen-coverage.out >> coverage.out
 
       - name: Verify independent adapters against this core revision
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/cache/redis/... -coverprofile=redis-coverage.out -count=1 -timeout=120s
@@ -199,11 +220,13 @@ jobs:
           go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m
 
       - name: Coverage summary
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           go tool cover -func=coverage.out | tail -1
 
       - name: Coverage floor (minimum 95.0%)
+        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           TOTAL=$(go tool cover -func=coverage.out | awk '
@@ -225,6 +248,7 @@ jobs:
           echo "Coverage ${TOTAL}% meets floor"
 
       - name: Upload coverage to Codecov
+        if: env.LUXO_DOCS_ONLY != 'true'
         uses: codecov/codecov-action@v7
         with:
           files: coverage.out,s3-coverage.out,redis-coverage.out,nats-coverage.out,pg-coverage.out
@@ -232,13 +256,13 @@ jobs:
           fail_ci_if_error: true
 
       - name: Stop MinIO test container
-        if: always()
+        if: always() && env.LUXO_DOCS_ONLY != 'true'
         run: |
           docker logs luxo-ci-minio || true
           docker rm --force luxo-ci-minio || true
 
       - name: Stop NATS test container
-        if: always()
+        if: always() && env.LUXO_DOCS_ONLY != 'true'
         run: |
           docker logs luxo-ci-nats || true
           docker rm --force luxo-ci-nats || true
@@ -276,9 +300,25 @@ jobs:
 
   race:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    env:
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/luxo_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
         with:
@@ -296,11 +336,12 @@ jobs:
           GOFLAGS: -trimpath -race
         run: |
           go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m
-          go test ./pkg/codegen -count=1 -timeout=95m
+          # Each generated child inherits -race and can exit as soon as its tests finish.
+          GORACE=atexit_sleep_ms=0 go test ./pkg/codegen -count=1 -timeout=95m
 
   runtime-race:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -486,6 +527,7 @@ jobs:
         env:
           TMPDIR: ${{ github.workspace }}/.tmp/test-tmp
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          LUXO_BENCHMARK_LAYOUT: ${{ github.event_name == 'workflow_dispatch' && inputs.performance_layout || 'stock' }}
         run: |
           set -euo pipefail
           mkdir -p .tmp/base/.tmp .tmp/head/.tmp
@@ -644,6 +686,8 @@ jobs:
           go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70
 
       - name: Compile benchmark binaries
+        env:
+          LUXO_BENCHMARK_LAYOUT: ${{ github.event_name == 'workflow_dispatch' && inputs.performance_layout || 'stock' }}
         run: |
           set -euo pipefail
           mkdir -p .tmp/base/.tmp .tmp/head/.tmp
@@ -819,7 +863,7 @@ jobs:
 
   external-go-consumer:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -848,7 +892,7 @@ jobs:
 
   fuzz:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -897,7 +941,7 @@ jobs:
 
   sdk-ts:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -963,7 +1007,7 @@ jobs:
 
   sdk-dart:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1028,7 +1072,7 @@ jobs:
 
   sdk-kotlin:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1093,7 +1137,7 @@ jobs:
 
   sdk-swift-native:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -1152,7 +1196,7 @@ jobs:
 
   sdk-swift-conformance:
     needs: [pr-test-scope, sdk-swift-native]
-    if: ${{ always() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kind != 'benchmark-only') }}
+    if: ${{ always() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
