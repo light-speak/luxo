@@ -2,6 +2,7 @@ package lux
 
 import (
 	"errors"
+	"math/big"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -45,6 +46,23 @@ func TestDecimalAlignmentBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCompareDecimalAtCoefficientBitBounds(t *testing.T) {
+	for _, gap := range []int32{65, 128} {
+		left := decimal.New(1, gap)
+		for _, width := range []int{3, 4} {
+			for offset := -1; offset <= 1; offset++ {
+				bit := uint(width*int(gap) + offset)
+				right := decimal.NewFromBigInt(new(big.Int).Lsh(big.NewInt(1), bit), 0)
+				want := left.Cmp(right)
+				if CompareDecimal(left, right) != want || CompareDecimal(right, left) != -want ||
+					CompareDecimal(left.Neg(), right.Neg()) != -want {
+					t.Fatalf("incorrect ordering at exponent gap %d and coefficient bit %d", gap, bit)
+				}
+			}
+		}
 	}
 }
 
