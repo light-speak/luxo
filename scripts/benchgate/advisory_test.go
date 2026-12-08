@@ -216,3 +216,35 @@ func TestLocalRouteExportReferenceTimingScope(t *testing.T) {
 		})
 	}
 }
+
+func TestManualJSONQuoteCandidateTimingScope(t *testing.T) {
+	const pkg = "pkg/lux/api"
+	const benchmark = "JSONQuoteInvalidCandidate/"
+	for _, size := range []string{"first16", "last16", "first1024", "last1024"} {
+		t.Run(size, func(t *testing.T) {
+			manual := benchmark + size + "/manual-strict-2"
+			input := writeRunInput(t, targetedPlatform+targetedCSV(pkg, manual, "+20%", "~", "~"))
+			var output strings.Builder
+			if err := run([]string{"--confirmation-targets", input}, &output); err != nil || output.Len() != 0 {
+				t.Fatalf("test-only quote timing generated a confirmation target: %q, %v", output.String(), err)
+			}
+			if err := run([]string{input, input}, &output); err != nil || !strings.Contains(output.String(), "test-only JSON quote candidate") {
+				t.Fatalf("test-only quote timing result = %q, %v", output.String(), err)
+			}
+		})
+	}
+	for _, sample := range []struct{ name, csv string }{
+		{"production", targetedCSV(pkg, benchmark+"first16/stdlib-2", "+20%", "~", "~")},
+		{"non-quote", targetedCSV(pkg, "Other/first16/manual-strict-2", "+20%", "~", "~")},
+		{"bytes", targetedCSV(pkg, benchmark+"first16/manual-strict-2", "+20%", "+25%", "~")},
+		{"allocations", targetedCSV(pkg, benchmark+"first16/manual-strict-2", "+20%", "~", "+25%")},
+		{"other package", targetedCSV("pkg/lux/pg", benchmark+"first16/manual-strict-2", "+20%", "~", "~")},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			input := writeRunInput(t, targetedPlatform+sample.csv)
+			if err := run([]string{input, input}, io.Discard); err == nil {
+				t.Fatal("the gate accepted a regression outside the test-only timing cases")
+			}
+		})
+	}
+}

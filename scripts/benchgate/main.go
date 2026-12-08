@@ -219,10 +219,10 @@ func (result *evaluation) validateAdvisoryTiming() error {
 func (result *evaluation) separateTimingAdvisories(advisoryTiming bool) {
 	required := result.Regressions[:0]
 	for _, item := range result.Regressions {
-		historical := isRouteExportReferenceTiming(item.Key)
-		if item.Key.Unit == "sec/op" && (advisoryTiming || historical) {
-			if historical {
-				item.Description += " (historical route export reference)"
+		reason := timingReferenceReason(item.Key)
+		if item.Key.Unit == "sec/op" && (advisoryTiming || reason != "") {
+			if reason != "" {
+				item.Description += " (" + reason + ")"
 			}
 			result.TimingAdvisories = append(result.TimingAdvisories, item)
 			continue
@@ -232,17 +232,20 @@ func (result *evaluation) separateTimingAdvisories(advisoryTiming bool) {
 	result.Regressions = required
 }
 
-func isRouteExportReferenceTiming(key comparisonKey) bool {
+func timingReferenceReason(key comparisonKey) string {
 	if key.Package != benchmarkPackagePrefix+"pkg/lux/api" || key.Unit != "sec/op" {
-		return false
+		return ""
 	}
-	// The checked fixture assigns a prebuilt map to a benchmark-only sink.
 	switch key.Benchmark {
 	case "LocalRouteExport/routes=1/previous-2", "LocalRouteExport/routes=16/previous-2", "LocalRouteExport/routes=128/previous-2":
-		return true
-	default:
-		return false
+		// The reference assigns a prebuilt map to a benchmark-only sink.
+		return "historical route export reference"
+	case "JSONQuoteInvalidCandidate/first16/manual-strict-2", "JSONQuoteInvalidCandidate/last16/manual-strict-2",
+		"JSONQuoteInvalidCandidate/first1024/manual-strict-2", "JSONQuoteInvalidCandidate/last1024/manual-strict-2":
+		// buf_quote_test.go keeps this alternative writer as a measurement control.
+		return "test-only JSON quote candidate"
 	}
+	return ""
 }
 
 func reportTimingAdvisories(output io.Writer, group string, regressions []regression) error {
