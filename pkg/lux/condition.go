@@ -18,6 +18,16 @@ type Condition interface {
 	ToSQL(argOffset int) (string, []any)
 }
 
+// AppendConditionSQL appends a condition and its bound values using argOffset
+// as the index of its first placeholder. The condition must be non-nil.
+func AppendConditionSQL(dst []byte, args []any, condition Condition, argOffset int) ([]byte, []any) {
+	if comparison, ok := condition.(*cmpCond); ok {
+		return comparison.appendSQL(dst, argOffset), append(args, comparison.val)
+	}
+	fragment, values := condition.ToSQL(argOffset)
+	return append(dst, fragment...), append(args, values...)
+}
+
 // SetField represents a column=value pair for UPDATE statements.
 type SetField struct {
 	Col    string

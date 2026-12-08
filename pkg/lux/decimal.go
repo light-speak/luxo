@@ -150,8 +150,19 @@ func CompareDecimal(left, right decimal.Decimal) int {
 	if leftSign == 0 {
 		return 0
 	}
-	leftDigits := strings.TrimPrefix(left.Coefficient().String(), "-")
-	rightDigits := strings.TrimPrefix(right.Coefficient().String(), "-")
+	leftCoefficient, rightCoefficient := left.Coefficient(), right.Coefficient()
+	bitGap := int64(rightCoefficient.BitLen()) - int64(leftCoefficient.BitLen())
+	// Since 2^3 < 10 < 2^4, these bounds can decide the order without
+	// allocating digit strings or rescaling either coefficient.
+	boundThree, boundFour := 3*gap, 4*gap
+	if bitGap < min(boundThree, boundFour) {
+		return leftSign
+	}
+	if bitGap > max(boundThree, boundFour) {
+		return -leftSign
+	}
+	leftDigits := strings.TrimPrefix(leftCoefficient.String(), "-")
+	rightDigits := strings.TrimPrefix(rightCoefficient.String(), "-")
 	leftMagnitude := int64(len(leftDigits)) + int64(left.Exponent())
 	rightMagnitude := int64(len(rightDigits)) + int64(right.Exponent())
 	if order := cmp.Compare(leftMagnitude, rightMagnitude); order != 0 {

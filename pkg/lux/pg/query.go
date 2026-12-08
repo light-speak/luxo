@@ -165,29 +165,30 @@ func buildAggregateBatchSQL(table string, common []lux.Condition, specs []lux.Ag
 	if len(specs) == 0 {
 		return "", nil, fmt.Errorf("pg: aggregate batch requires at least one result")
 	}
-	commonSQL, args := aggregateConditionsSQL(common, nil)
+	var commonScratch, filterScratch [128]byte
+	commonSQL, args := appendAggregateConditionsSQL(commonScratch[:0], common, nil)
+	filterSQL := filterScratch[:0]
 	var query strings.Builder
 	query.WriteString("SELECT ")
 	for index, spec := range specs {
 		if index > 0 {
 			query.WriteString(", ")
 		}
-		var filterSQL string
-		filterSQL, args = aggregateConditionsSQL(spec.Conditions, args)
+		filterSQL, args = appendAggregateConditionsSQL(filterSQL[:0], spec.Conditions, args)
 		if err := appendPostgresAggregateExpression(&query, spec, filterSQL); err != nil {
 			return "", nil, err
 		}
 	}
 	query.WriteString(" FROM ")
 	query.WriteString(table)
-	if commonSQL != "" {
+	if len(commonSQL) != 0 {
 		query.WriteString(" WHERE ")
-		query.WriteString(commonSQL)
+		query.Write(commonSQL)
 	}
 	return query.String(), args, nil
 }
 
-func appendPostgresAggregateExpression(query *strings.Builder, spec lux.AggregateSpec, filter string) error {
+func appendPostgresAggregateExpression(query *strings.Builder, spec lux.AggregateSpec, filter []byte) error {
 	switch spec.Function {
 	case lux.AggregateCount:
 		if spec.Column != "" {
@@ -206,9 +207,9 @@ func appendPostgresAggregateExpression(query *strings.Builder, spec lux.Aggregat
 	default:
 		return fmt.Errorf("pg: unsupported aggregate function %q", spec.Function)
 	}
-	if filter != "" {
+	if len(filter) != 0 {
 		query.WriteString(" FILTER (WHERE ")
-		query.WriteString(filter)
+		query.Write(filter)
 		query.WriteByte(')')
 	}
 	if spec.Function != lux.AggregateCount {
@@ -217,26 +218,19 @@ func appendPostgresAggregateExpression(query *strings.Builder, spec lux.Aggregat
 	return nil
 }
 
-func aggregateConditionsSQL(conditions []lux.Condition, args []any) (string, []any) {
-	if len(conditions) == 1 && conditions[0] != nil {
-		fragment, values := conditions[0].ToSQL(len(args) + 1)
-		return fragment, append(args, values...)
-	}
-	var query strings.Builder
-	written := 0
+func appendAggregateConditionsSQL(query []byte, conditions []lux.Condition, args []any) ([]byte, []any) {
+	written := false
 	for _, condition := range conditions {
 		if condition == nil {
 			continue
 		}
-		fragment, values := condition.ToSQL(len(args) + 1)
-		if written > 0 {
-			query.WriteString(" AND ")
+		if written {
+			query = append(query, " AND "...)
 		}
-		query.WriteString(fragment)
-		args = append(args, values...)
-		written++
+		query, args = lux.AppendConditionSQL(query, args, condition, len(args)+1)
+		written = true
 	}
-	return query.String(), args
+	return query, args
 }
 
 // Sum returns an Int sum and reports overflow or a non-integral result.

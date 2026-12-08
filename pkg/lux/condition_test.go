@@ -10,6 +10,20 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+func TestAppendConditionSQLPreservesBindingsAndPrefix(t *testing.T) {
+	for _, condition := range []Condition{
+		NewIntField("project_id").Eq(42),
+		RawCondition("lower_bound <= $1 AND upper_bound >= $1", int64(25)),
+	} {
+		const offset = 7
+		fragment, values := condition.ToSQL(offset)
+		dst, args := AppendConditionSQL([]byte("WHERE "), []any{"existing"}, condition, offset)
+		if want := append([]any{"existing"}, values...); string(dst) != "WHERE "+fragment || !reflect.DeepEqual(args, want) {
+			t.Fatalf("bound condition = %q %v, want %q %v", dst, args, "WHERE "+fragment, want)
+		}
+	}
+}
+
 func TestCmpCondToSQL(t *testing.T) {
 	tests := []struct {
 		name      string

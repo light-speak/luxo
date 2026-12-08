@@ -1475,6 +1475,24 @@ func TestBuildAggregateBatchSQLPreservesPlaceholderOrderAcrossSets(t *testing.T)
 	}
 }
 
+func TestBuildAggregateBatchSQLPreservesRawFilterBindings(t *testing.T) {
+	query, args, err := buildAggregateBatchSQL("tasks",
+		[]lux.Condition{lux.NewIntField("project_id").Eq(42)},
+		[]lux.AggregateSpec{{
+			Function: lux.AggregateMax,
+			Column:   "quantity",
+			Conditions: []lux.Condition{
+				lux.RawCondition("lower_bound <= $1 AND upper_bound >= $1", int64(25)), nil,
+				lux.NewStringField("status").Neq("DONE"),
+			},
+		}},
+	)
+	want := "SELECT COALESCE(MAX(quantity) FILTER (WHERE (lower_bound <= $2 AND upper_bound >= $2) AND status != $3), 0) FROM tasks WHERE project_id = $1"
+	if err != nil || query != want || !slices.Equal(args, []any{int64(42), int64(25), "DONE"}) {
+		t.Fatalf("aggregate batch = %q, %v, %v", query, args, err)
+	}
+}
+
 func TestQueryAggregateBatch(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()

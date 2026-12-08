@@ -87,10 +87,12 @@ func BuildExistsSQL(table string, conds []Condition) (string, []any) {
 
 // BuildCountSQL builds a SELECT COUNT(*) query.
 func BuildCountSQL(table string, conds []Condition) (string, []any) {
+	const prefix = "SELECT COUNT(*) FROM "
 	var b strings.Builder
 	var args []any
 	argIdx := 1
-	b.WriteString("SELECT COUNT(*) FROM ")
+	b.Grow(len(prefix) + len(table))
+	b.WriteString(prefix)
 	b.WriteString(table)
 	argIdx, args = appendWhere(&b, argIdx, args, conds)
 	_ = argIdx
