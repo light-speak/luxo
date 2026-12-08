@@ -64,6 +64,16 @@ To run the SDK smoke check after starting the app, stage `luxo.schema.json` and 
 
 For tagged packages, install the chosen versions from the registry. Before publication, run `pnpm install --frozen-lockfile` and `pnpm build` first in the exact source checkout's `packages/client` and then in `packages/vite-plugin`. Run `pnpm pack` in both directories. Install those two archives and the TypeScript and Vite peers into the separate consumer. The beta.1 archive names are `luxojs-client-1.0.0-beta.1.tgz` and `luxojs-vite-plugin-1.0.0-beta.1.tgz`. Keep these local tarball paths out of the app's release manifests.
 
+For the pinned beta.1 example, put both archives in the consumer directory and run the following. Vite 7 pulls in esbuild, whose postinstall script pnpm 11 requires the consumer to approve. This command permits only `esbuild@0.27.7` and records the approval in the consumer's `pnpm-workspace.yaml`.
+
+```sh
+pnpm add --save-exact --allow-build=esbuild@0.27.7 \
+  ./luxojs-client-1.0.0-beta.1.tgz ./luxojs-vite-plugin-1.0.0-beta.1.tgz \
+  typescript@7.0.2 vite@7.3.2
+```
+
+For a different SDK or Vite version, review any blocked dependency reported by pnpm and approve the exact build your project needs. [pnpm build settings](https://pnpm.io/settings#allowbuilds)
+
 Save the generator from [API clients](clients.md#typescript) as `generate.mjs`. Set `LUXO_EXAMPLE_PASSWORD` in the consumer shell to a unique, disposable test password with at least eight Unicode code points and at most 72 UTF-8 bytes. Use the same password for both phases. Choose a fresh state file path for every seed and pass that path again during the migration check.
 
 ```sh

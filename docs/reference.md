@@ -335,6 +335,20 @@ requires regenerating and rebuilding. For NATS, add
 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` and set
 `LUXO_EVENT_BACKEND=nats`. Runtime addresses do not select adapters.
 
+<a id="agent-skill"></a>
+
+### Build with the Luxo Agent Skill
+
+Install the official Skill by sending this message to Codex.
+
+```text
+$skill-installer Install the Luxo skill from https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo
+```
+
+In a new session, ask Codex to build or change a Luxo application. For example, send `$luxo Add a ticket priority field and verify the migration preserves existing tickets.` Codex can also select the installed Skill from a Luxo-related request. Use a commit SHA in place of `main` to pin the Skill.
+
+The Skill includes an `AGENTS.md` template for application architecture, schema, generation, and verification. Follow its support desk example to try a PostgreSQL migration, generated SDK, field selection, and authenticated Binary requests. For an untagged runtime, the same guide shows how to build the matching CLI and SDK from source. [Skill and example](../.agents/skills/luxo/references/quick-start.md)
+
 ## Architecture
 
 > [View full architecture diagram](../assets/architecture.svg)
