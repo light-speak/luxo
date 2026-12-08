@@ -323,6 +323,20 @@ luxo run
 例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` 并设置
 `LUXO_EVENT_BACKEND=nats`；运行时地址不决定选用哪个适配器。
 
+<a id="agent-skill"></a>
+
+### 用 Luxo Skill 开发
+
+把下面一行发给 Codex，安装官方 Skill。
+
+```text
+$skill-installer 从 https://github.com/light-speak/luxo/tree/main/.agents/skills/luxo 安装 Luxo Skill
+```
+
+打开新会话后，可以直接描述 Luxo 任务，也可以明确指定 Skill，例如 `$luxo 给工单增加优先级，验证迁移保留旧数据。` 把安装链接中的 `main` 换成提交 SHA，可以固定 Skill 版本。
+
+Skill 提供 `AGENTS.md` 模板，记录应用架构、Schema 入口、生成和验证方式。工单示例覆盖 PostgreSQL 迁移、SDK 生成、字段选择和带鉴权的 Binary 请求。使用未打标签的源码时，按同一指南构建对应版本的 CLI 和 SDK。[Skill 与可运行示例](../.agents/skills/luxo/references/quick-start.md)
+
 ## 架构
 
 > [查看完整架构图](../assets/architecture.svg)
