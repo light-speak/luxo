@@ -303,6 +303,22 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d luxo_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=5
+    env:
+      LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/luxo_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
         with:
@@ -320,7 +336,8 @@ jobs:
           GOFLAGS: -trimpath -race
         run: |
           go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m
-          go test ./pkg/codegen -count=1 -timeout=95m
+          # Each generated child inherits -race and can exit as soon as its tests finish.
+          GORACE=atexit_sleep_ms=0 go test ./pkg/codegen -count=1 -timeout=95m
 
   runtime-race:
     needs: pr-test-scope

@@ -37,6 +37,7 @@ type qualityWorkflow struct {
 		Env             map[string]string
 		Outputs         map[string]string
 		Permissions     map[string]string
+		Services        map[string]struct{ Image, Options string }
 		Strategy        struct {
 			FailFast    *bool `yaml:"fail-fast"`
 			MaxParallel int   `yaml:"max-parallel"`
@@ -217,6 +218,12 @@ func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 	if job.TimeoutMinutes != 120 {
 		t.Errorf("compiler race job needs room for both bounded test groups, got %d", job.TimeoutMinutes)
 	}
+	if postgres := job.Services["postgres"]; postgres.Image == "" || !strings.Contains(postgres.Options, "pg_isready") {
+		t.Error("generated race fixtures require a ready PostgreSQL service")
+	}
+	if job.Env["LUXO_TEST_DATABASE_URL"] != "postgres://postgres:postgres@127.0.0.1:5432/luxo_test?sslmode=disable" {
+		t.Error("generated race fixtures must reuse the CI PostgreSQL service")
+	}
 	found := 0
 	for _, step := range job.Steps {
 		if step.Name != "Verify compiler state isolation" {
@@ -228,7 +235,7 @@ func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 		}
 		for _, required := range []string{
 			"go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m",
-			"go test ./pkg/codegen -count=1 -timeout=95m",
+			"GORACE=atexit_sleep_ms=0 go test ./pkg/codegen -count=1 -timeout=95m",
 		} {
 			if !strings.Contains(step.Run, required) {
 				t.Errorf("compiler race command lost %q", required)

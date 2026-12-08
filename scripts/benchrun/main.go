@@ -78,7 +78,7 @@ func run(args []string, input io.Reader, output, errorOutput io.Writer) error {
 }
 
 func writePerformanceProfile(output io.Writer) error {
-	flags, err := performanceLinkFlags()
+	flags, err := performanceLinkFlags(os.Getenv("LUXO_BENCHMARK_LAYOUT"), runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return err
 	}
@@ -90,12 +90,12 @@ func writePerformanceProfile(output io.Writer) error {
 	return err
 }
 
-func performanceLinkFlags() (string, error) {
-	switch layout := os.Getenv("LUXO_BENCHMARK_LAYOUT"); layout {
+func performanceLinkFlags(layout, goos, goarch string) (string, error) {
+	switch layout {
 	case "", "stock":
 		return "", nil
 	case "align64":
-		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		if goos != "linux" || goarch != "amd64" {
 			return "", errors.New("aligned benchmark binaries require a native Linux amd64 runner")
 		}
 		return "-funcalign=64", nil
@@ -214,7 +214,7 @@ func compileOverlay(root, packagePath string, baseline bool, profile string) (st
 
 func compileBenchmarks(root, binary, packagePath, command, profile string, output, errorOutput io.Writer) (err error) {
 	args := []string{"test", "-trimpath", "-c"}
-	flags, err := performanceLinkFlags()
+	flags, err := performanceLinkFlags(os.Getenv("LUXO_BENCHMARK_LAYOUT"), runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return err
 	}

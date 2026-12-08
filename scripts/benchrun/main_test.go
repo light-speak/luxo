@@ -47,6 +47,22 @@ func TestPerformanceProfileRequiresAnExplicitSupportedLayout(t *testing.T) {
 	}
 }
 
+func TestPerformanceLinkFlagsRejectUnsupportedPlatforms(t *testing.T) {
+	for _, platform := range [][2]string{{"darwin", "amd64"}, {"linux", "arm64"}} {
+		if flags, err := performanceLinkFlags("align64", platform[0], platform[1]); err == nil || flags != "" {
+			t.Errorf("%s/%s accepted aligned benchmarks with flags %q and error %v", platform[0], platform[1], flags, err)
+		}
+	}
+}
+
+func TestCompileRejectsUnknownPerformanceLayout(t *testing.T) {
+	t.Setenv("LUXO_BENCHMARK_LAYOUT", "unknown")
+	err := compileBenchmarks("", "", "pkg/lux/schema", "compile-performance", "default", io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "unknown benchmark layout") {
+		t.Fatalf("compile with unknown layout returned %v", err)
+	}
+}
+
 func TestCompilePerformanceAlignsNativeBenchmarkFunctions(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("native Linux amd64 benchmark alignment")
