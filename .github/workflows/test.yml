@@ -193,6 +193,10 @@ jobs:
           done <<< "$listed_packages"
           go test -v -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
 
+      - name: Cover Decimal coefficient storage on 32-bit Go
+        if: env.LUXO_DOCS_ONLY != 'true'
+        run: GOARCH=386 CGO_ENABLED=0 go test ./pkg/lux -run '^TestParseWideDecimal$' -coverprofile=.tmp/decimal-386-coverage.out -timeout=30s -count=1
+
       - name: Run CLI module tests
         if: env.LUXO_DOCS_ONLY != 'true'
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
@@ -251,7 +255,7 @@ jobs:
         if: env.LUXO_DOCS_ONLY != 'true'
         uses: codecov/codecov-action@v7
         with:
-          files: coverage.out,s3-coverage.out,redis-coverage.out,nats-coverage.out,pg-coverage.out
+          files: coverage.out,.tmp/decimal-386-coverage.out,s3-coverage.out,redis-coverage.out,nats-coverage.out,pg-coverage.out
           use_oidc: true
           fail_ci_if_error: true
 
