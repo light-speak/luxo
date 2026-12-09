@@ -215,17 +215,12 @@ import (
  "github.com/light-speak/luxo/pkg/lux/codec"
  "errors"
  "github.com/google/uuid"
- "github.com/light-speak/luxo/internal/testutil"
  "github.com/light-speak/luxo/pkg/lux/dataloader"
  "github.com/light-speak/luxo/pkg/lux/pg"
  "github.com/light-speak/luxo/pkg/lux/selection"
- "github.com/testcontainers/testcontainers-go"
- "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 func TestNullableRelationDatabase(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE sources(key uuid PRIMARY KEY);INSERT INTO sources VALUES('00000000-0000-0000-0000-000000000000');CREATE TABLE targets(id bigint PRIMARY KEY,source_id uuid);INSERT INTO targets VALUES(99,NULL),(1,'00000000-0000-0000-0000-000000000000'),(2,'00000000-0000-0000-0000-000000000009')");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);cfg:=dataloader.DefaultConfig();cfg.MaxBatch=1

@@ -143,13 +143,16 @@ func writeProtocolFixture(t *testing.T, source, assertions string) string {
 			t.Error(err)
 		}
 	})
-	for name, data := range map[string]string{"model.gen.go": source, "wire_test.go": assertions, "helpers_test.go": protocolJSONAssertions} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	files := map[string]string{"model.gen.go": source, "wire_test.go": assertions, "helpers_test.go": protocolJSONAssertions}
+	usesPostgresContainerFallback := strings.Contains(assertions, "fixturePostgresConnection(")
+	if strings.Contains(assertions, "LUXO_TEST_DATABASE_URL") || usesPostgresContainerFallback {
+		files["postgres_fixture_test.go"] = protocolPostgresFixture
 	}
-	if strings.Contains(assertions, "LUXO_TEST_DATABASE_URL") {
-		if err := os.WriteFile(filepath.Join(dir, "postgres_fixture_test.go"), []byte(protocolPostgresFixture), 0o600); err != nil {
+	if usesPostgresContainerFallback {
+		files["postgres_container_test.go"] = protocolPostgresContainer
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -211,7 +214,7 @@ func TestNoDatabase(t *testing.T){if os.Getenv("LUXO_TEST_DATABASE_URL")!=""{t.F
 const postgresIsolationWriter = `package generated
 import("os";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/pg")
 func TestOwnSchema(t *testing.T){
- db,err:=pg.NewDB(t.Context(),os.Getenv("LUXO_TEST_DATABASE_URL"));if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ db,err:=pg.NewDB(t.Context(),fixturePostgresConnection(t));if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  name,err:=db.QueryScalar[string](t.Context(),"SELECT current_schema()");if err!=nil||!strings.HasPrefix(name,"luxo_fixture_"){t.Fatal("consumer did not get a private schema",name,err)}
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE users(id bigint PRIMARY KEY)");err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(os.Getenv("LUXO_FIXTURE_SCHEMA_RECORD"),[]byte(name),0600);err!=nil{t.Fatal(err)}
@@ -247,6 +250,33 @@ func runIsolatedPostgresFixture(m *testing.M) int {
  cleanup,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
  if _,err:=pg.Exec(cleanup,admin,"DROP SCHEMA "+name+" CASCADE");err!=nil{fmt.Fprintln(os.Stderr,"postgres fixture cleanup:",err);return 1}
  return code
+}
+`
+
+const protocolPostgresContainer = `package generated
+
+import (
+ "os"
+ "testing"
+
+ "github.com/light-speak/luxo/internal/testutil"
+ "github.com/testcontainers/testcontainers-go"
+ "github.com/testcontainers/testcontainers-go/modules/postgres"
+)
+
+func fixturePostgresConnection(t testing.TB) string {
+ t.Helper()
+ if connection := os.Getenv("LUXO_TEST_DATABASE_URL"); connection != "" {
+  return connection
+ }
+ ctx := t.Context()
+ container, err := postgres.Run(ctx, testutil.PostgresImage(), postgres.WithDatabase("luxo_test"),
+  postgres.WithUsername("test"), postgres.WithPassword("test"), postgres.BasicWaitStrategies())
+ testcontainers.CleanupContainer(t, container)
+ if err != nil { t.Fatal(err) }
+ connection, err := container.ConnectionString(ctx, "sslmode=disable")
+ if err != nil { t.Fatal(err) }
+ return connection
 }
 `
 

@@ -40,9 +40,9 @@ api branch(enabled: Boolean, id: Int): Probe {
 
 const whenDatabaseAssertions = `package generated
 import("bytes";"context";"encoding/json";"fmt";"net/http/httptest";"strings";"testing"
-"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux"
+"github.com/light-speak/luxo/pkg/lux"
 "github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+)
 
 type whenQueryTrace struct{statements []string}
 func(*whenQueryTrace)DatabaseTraceDetails()bool{return true}
@@ -54,9 +54,7 @@ func(*whenQueryTrace)StartDatabaseAcquire(ctx context.Context,_ lux.DatabasePool
 func(*whenQueryTrace)FinishDatabaseAcquire(context.Context,error){}
 
 func TestWhenDatabaseHTTP(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE probes(id bigint PRIMARY KEY,title text NOT NULL,ignored text NOT NULL); INSERT INTO probes VALUES(1,'one','private'),(2,'two','private')");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
@@ -165,13 +163,10 @@ api findInsideTransaction(id: Int): Int {
 
 const generatedFindAssertions = `package generated
 import("bytes";"encoding/json";"fmt";"net/http/httptest";"testing"
-"github.com/light-speak/luxo/internal/testutil"
 "github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+)
 func TestFindMissingHTTP(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE probes(id bigint PRIMARY KEY,title text NOT NULL); INSERT INTO probes VALUES(1,'one'),(2,'two')");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
