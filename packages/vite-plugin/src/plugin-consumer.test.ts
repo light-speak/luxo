@@ -84,7 +84,10 @@ it('publishes declarations generated from the implementation, not a duplicate pu
   }
   expect(manifest.types).toBe('dist/index.d.ts')
   expect(manifest.exports['.'].types).toBe('./dist/index.d.ts')
-  expect(manifest.files).toEqual(['dist'])
+  expect([...manifest.files].sort()).toEqual(['NOTICE', 'dist'])
+  for (const name of ['LICENSE', 'NOTICE']) {
+    expect(readFileSync(join(installed, name))).toEqual(readFileSync(join(repositoryRoot, name)))
+  }
   expect(readFileSync(join(installed, manifest.types), 'utf8')).toContain('interface LuxoPluginOptions')
   expect(existsSync(join(installed, 'src'))).toBe(false)
 })
