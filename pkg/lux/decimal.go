@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"errors"
 	"math"
+	"math/big"
+	"math/bits"
 	"strconv"
 	"strings"
 
@@ -58,6 +60,11 @@ func ParseDecimal(text string) (decimal.Decimal, error) {
 	if short, ok := decimaltext.ParseShort(text); ok {
 		return short, nil
 	}
+	if len(text) >= 19 && len(text) <= 40 {
+		if wide, ok := parseWideDecimal(text); ok {
+			return wide, nil
+		}
+	}
 	// Keep Luxo's wire signs independent of the upstream text parser's aliases.
 	if strings.Contains(text, "\u2212") {
 		return decimal.Decimal{}, errDecimalUnicodeMinus
@@ -79,6 +86,66 @@ func ParseDecimal(text string) (decimal.Decimal, error) {
 		return compact, nil
 	}
 	return decimal.Decimal{}, err
+}
+
+// Parse a mantissa of up to 38 decimal digits in two words.
+// The caller bounds the input and the general parser handles larger mantissas.
+func parseWideDecimal(text string) (decimal.Decimal, bool) {
+	negative := text[0] == '-'
+	if negative || text[0] == '+' {
+		text = text[1:]
+	}
+	var low, high uint64
+	var exponent int64
+	point, digits, end := -1, 0, len(text)
+mantissa:
+	for i := 0; i < len(text); i++ {
+		char := text[i]
+		digit := char - '0'
+		switch {
+		case digit <= 9:
+			if digits == 38 {
+				return decimal.Decimal{}, false
+			}
+			digits++
+			upper, lower := bits.Mul64(low, 10)
+			var carry uint64
+			low, carry = bits.Add64(lower, uint64(digit), 0)
+			high = high*10 + upper + carry
+		case char == '.' && point == -1:
+			point = i
+		case char == 'e' || char == 'E':
+			var err error
+			exponent, err = strconv.ParseInt(text[i+1:], 10, 32)
+			if err != nil {
+				return decimal.Decimal{}, false
+			}
+			end = i
+			break mantissa
+		default:
+			return decimal.Decimal{}, false
+		}
+	}
+	if point >= 0 {
+		exponent -= int64(end - point - 1)
+	}
+	if digits == 0 || exponent < math.MinInt32 {
+		return decimal.Decimal{}, false
+	}
+	return wideDecimalFromWords(low, high, int32(exponent), negative), true
+}
+
+func wideDecimalFromWords(low, high uint64, exponent int32, negative bool) decimal.Decimal {
+	var coefficient big.Int
+	if bits.UintSize == 64 {
+		coefficient.SetBits([]big.Word{big.Word(low), big.Word(high)})
+	} else {
+		coefficient.SetBits([]big.Word{big.Word(low), big.Word(low >> 32), big.Word(high), big.Word(high >> 32)})
+	}
+	if negative {
+		coefficient.Neg(&coefficient)
+	}
+	return decimal.NewFromBigInt(&coefficient, exponent)
 }
 
 // Reapply the exponent to a validated mantissa without materializing padding.

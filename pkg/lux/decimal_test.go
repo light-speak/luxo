@@ -167,6 +167,32 @@ func TestParseDecimalCompatibility(t *testing.T) {
 	}
 }
 
+func TestParseWideDecimal(t *testing.T) {
+	for _, text := range []string{
+		"1234567890123456789", "+123456789012345678901234567890.12345678",
+		"-99999999999999999999999999999999999999", "-.00000000000000000000120",
+		"12345678901234567890123456789012345678.", "000000000000000000000",
+		"18446744073709551615", "18446744073709551616",
+		"-12345678901234567890.12345E-12", "+123456789012345678e+14",
+	} {
+		got, ok := parseWideDecimal(text)
+		want, err := decimal.NewFromString(text)
+		if err != nil || !ok || got.Exponent() != want.Exponent() || !got.Equal(want) {
+			t.Errorf("decimal %q: got %v, %t; want %v", text, got, ok, want)
+		}
+	}
+	for _, text := range []string{
+		"123456789012345678901234567890123456789", "1.123456789012345e-2147483648",
+		"00000000000000000e+", "0.00000000000000e1e2", "+.e0000000000000000",
+		"12345678901234567890..1", "00000000000000000.+1", "00000000000000000_1",
+		"−12345678901234567890.1", "00000000000000000é",
+	} {
+		if _, ok := parseWideDecimal(text); ok {
+			t.Errorf("wide fixed parser accepted %q", text)
+		}
+	}
+}
+
 func mustParseDecimal(t *testing.T, text string) decimal.Decimal {
 	t.Helper()
 	value, err := ParseDecimal(text)
