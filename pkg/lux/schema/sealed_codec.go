@@ -97,7 +97,7 @@ func (s *Schema) writeJSONSealed(enc *codec.Encoder, declaration *Sealed, raw []
 	if err != nil {
 		return err
 	}
-	values, err := s.jsonObjectValues(variant.row, payload, depth+1)
+	values, err := s.jsonObjectValues(variant.row, payload, depth+1, false)
 	if err != nil {
 		return err
 	}

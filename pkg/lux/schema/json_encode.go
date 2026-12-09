@@ -25,17 +25,17 @@ func (s *Schema) JSONToBinary(typeName string, raw json.RawMessage) ([]byte, err
 		return nil, fmt.Errorf("schema: unknown structured type %q", typeName)
 	}
 	var enc codec.Encoder
-	if err := s.writeJSONObject(&enc, model, raw, 1); err != nil {
+	if err := s.writeJSONObject(&enc, model, raw, 1, false); err != nil {
 		return nil, err
 	}
 	return enc.Bytes(), nil
 }
 
-func (s *Schema) writeJSONObject(enc *codec.Encoder, model *Model, raw json.RawMessage, depth int) error {
+func (s *Schema) writeJSONObject(enc *codec.Encoder, model *Model, raw json.RawMessage, depth int, validated bool) error {
 	if depth > codec.MaxModelDepth {
 		return codec.ErrModelDepth
 	}
-	values, err := s.jsonObjectValues(model, raw, depth)
+	values, err := s.jsonObjectValues(model, raw, depth, validated)
 	if err != nil {
 		return addJSONContext(err, model.Name, "", jsonModelContext, depth == 1)
 	}
@@ -64,11 +64,11 @@ func (s *Schema) writeJSONObjectValues(enc *codec.Encoder, model *Model, values 
 
 // Borrow values only while encoding. Canonical metadata names avoid retaining
 // input keys, and overwritten values receive resource checks, not business decoding.
-func (s *Schema) jsonObjectValues(model *Model, raw []byte, depth int) (map[string]json.RawMessage, error) {
+func (s *Schema) jsonObjectValues(model *Model, raw []byte, depth int, validated bool) (map[string]json.RawMessage, error) {
 	values := make(map[string]json.RawMessage)
 	unknown := ""
 	hasUnknown := false
-	err := jsonutil.VisitObject(raw, func(name, value []byte) error {
+	visit := func(name, value []byte) error {
 		field := lookupJSONField(model, string(name))
 		if field == nil {
 			if !hasUnknown || string(name) < unknown {
@@ -86,7 +86,14 @@ func (s *Schema) jsonObjectValues(model *Model, raw []byte, depth int) (map[stri
 		}
 		values[field.Name] = value
 		return nil
-	})
+	}
+	var err error
+	if validated && len(raw) >= 512 {
+		// The parent already checked these bytes with the strict JSON reader.
+		err = jsonutil.VisitValidatedObject(raw, visit)
+	} else {
+		err = jsonutil.VisitObject(raw, visit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("expected object: %w", err)
 	}
@@ -297,7 +304,7 @@ func (s *Schema) writeJSONModel(enc *codec.Encoder, field *Field, raw json.RawMe
 	if model == nil {
 		return fmt.Errorf("unknown structured type %q", field.TypeName)
 	}
-	return s.writeJSONObject(enc, model, raw, depth+1)
+	return s.writeJSONObject(enc, model, raw, depth+1, true)
 }
 
 func writeJSONUUID(enc *codec.Encoder, raw json.RawMessage) error {

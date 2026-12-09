@@ -22,6 +22,60 @@ func TestVisitUniqueObject(t *testing.T) {
 	}
 }
 
+func TestVisitValidatedObject(t *testing.T) {
+	for _, raw := range []string{
+		" \t {\r\n } ",
+		` { "plain":false, "\u0069d":3.14e-9, "list":[{},["b]",{}]], "id":null, "text":"{\"quoted\": \\" } `,
+		`{"object":{"key":"}}", "items":[1,2]},"nested":[ [ 1 ], [ null ] ],"𐐷":true}`,
+	} {
+		var strict, fast [][2]string
+		for _, mode := range []struct {
+			visit func([]byte, func([]byte, []byte) error) error
+			dst   *[][2]string
+		}{{VisitObject, &strict}, {VisitValidatedObject, &fast}} {
+			if err := mode.visit([]byte(raw), func(name, value []byte) error {
+				*mode.dst = append(*mode.dst, [2]string{string(name), string(value)})
+				return nil
+			}); err != nil {
+				t.Fatal(raw, err)
+			}
+		}
+		if len(fast) != len(strict) {
+			t.Fatalf("fields differ: %q, %q", fast, strict)
+		}
+		for i := range fast {
+			if fast[i] != strict[i] {
+				t.Fatalf("field %d: got %q, want %q", i, fast[i], strict[i])
+			}
+		}
+	}
+	if err := VisitValidatedObject([]byte(`[]`), func(_, _ []byte) error { return nil }); !errors.Is(err, errExpectedObject) {
+		t.Fatal(err)
+	}
+}
+
+func TestVisitValidatedObjectRejectsMissingBoundaries(t *testing.T) {
+	noOp := func(_, _ []byte) error { return nil }
+	for _, raw := range []string{
+		`{1:2}`, `{"name}`, `{"name"}`, `{"name" 1}`, `{"name":}`,
+		`{"name":"unterminated}`, `{"name":[1}`, `{"name":,}`,
+		`{"name":1 "other":2}`, `{"name":1,}`, `{"\uDD00":1}`,
+	} {
+		if err := VisitValidatedObject([]byte(raw), noOp); err == nil {
+			t.Errorf("missing boundary accepted: %q", raw)
+		}
+	}
+	if err := VisitValidatedObject([]byte(`{}`), nil); !errors.Is(err, errNilObjectVisitor) {
+		t.Fatal(err)
+	}
+	stop := errors.New("stop")
+	if err := VisitValidatedObject([]byte(`{"name":1,"other":2}`), func(_, _ []byte) error {
+		return stop
+	}); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+}
+
 func TestVisitObjectFields(t *testing.T) {
 	raw := []byte(` { "id": "overridden", "\u0069d": 9223372036854775807, "data": {"n":123456789012345678901234567890}, "items": [] } `)
 	var slots [3][]byte
@@ -124,8 +178,10 @@ func FuzzVisitObject(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		want, wantErr := ParseObject(raw)
 		got := make(map[string][]byte)
+		var members [][2]string
 		err := VisitObject(raw, func(name, value []byte) error {
 			got[string(name)] = bytes.Clone(value)
+			members = append(members, [2]string{string(name), string(value)})
 			return nil
 		})
 		if (err == nil) != (wantErr == nil) {
@@ -141,6 +197,16 @@ func FuzzVisitObject(f *testing.F) {
 			if !bytes.Equal(value, got[name]) {
 				t.Fatalf("different final value for %q: %q", name, raw)
 			}
+		}
+		index := 0
+		if err := VisitValidatedObject(raw, func(name, value []byte) error {
+			if index >= len(members) || members[index] != [2]string{string(name), string(value)} {
+				t.Fatalf("different validated member at index %d: %q", index, raw)
+			}
+			index++
+			return nil
+		}); err != nil || index != len(members) {
+			t.Fatalf("validated visitor consumed %d of %d members: %v", index, len(members), err)
 		}
 	})
 }

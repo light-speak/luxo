@@ -61,6 +61,10 @@ func withinJSONDepth(raw []byte) bool {
 	if raw[0] == '"' {
 		return true
 	}
+	// A prefix of uninterrupted opening arrays already exceeds the budget.
+	if raw[0] == '[' && raw[MaxJSONDepth] == '[' && bytes.Count(raw[:MaxJSONDepth], []byte{'['}) == MaxJSONDepth {
+		return false
+	}
 	// Raw openings overestimate actual containers because quoted text may also
 	// contain brackets. Each real closing reduces the maximum possible depth.
 	potential := bytes.Count(raw, []byte{'['}) + bytes.Count(raw, []byte{'{'})
