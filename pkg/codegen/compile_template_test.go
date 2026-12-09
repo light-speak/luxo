@@ -292,15 +292,13 @@ on Requested {
  emit Counted(value: total)
 }
 `, `package generated
-import("context";"testing";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/event";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+import("context";"testing";"github.com/light-speak/luxo/pkg/lux/event";"github.com/light-speak/luxo/pkg/lux/pg")
 type queryListenerBus struct{event.Bus;handler event.Handler;count int64;calls int}
 func(b *queryListenerBus)OnQueue(_ string,_ string,h event.Handler)error{b.handler=h;return nil}
 func(b *queryListenerBus)Emit(_ context.Context,_ string,payload any)error{b.count=payload.(*CountedEvent).Value;b.calls++;return nil}
 func TestQueryExecution(t *testing.T){
  ctx:=t.Context()
- container,err:=postgres.Run(ctx,testutil.PostgresImage(),postgres.WithDatabase("listener_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(ctx,"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(ctx,db,"CREATE TABLE users(id bigint PRIMARY KEY,name text NOT NULL); INSERT INTO users VALUES(-1,'negative'),(1,'equal'),(2,'two'),(3,'three')");err!=nil{t.Fatal(err)}
  bus:=&queryListenerBus{};app:=NewFromDB(db);app.EventBus=bus

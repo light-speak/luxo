@@ -571,7 +571,7 @@ On macOS with Colima, the testcontainers cleanup container needs the Docker sock
 Verify it with `colima ssh -- test -S /var/run/docker.sock`; if successful, prefix the test command with
 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`. Do not disable the cleanup container to bypass mount failures.
 
-For a CI-like local database test run, set `LUXO_TEST_DATABASE_URL` to a dedicated PostgreSQL test database: each test creates and cleans its own schema. Without it, tests start individual containers, whose cumulative startup/cleanup can exceed the local lint script's 60-second package timeout. Do not point this setting at application data or skip database tests to obtain a passing result.
+Set `LUXO_TEST_DATABASE_URL` to a dedicated PostgreSQL test database to share it with generated consumers. Each consumer creates and drops its own schema. Fixtures with a container fallback still work when the URL is unset. The local lint command and CI give the code generator suite 75 minutes to build and test its consumers. Keep the test database separate from application data.
 
 Dart hints use resolved types at build time for primary-constructor fields, local aliases, nested relations, list/page access and inline callbacks. Cross-file and `part` merging isolates symbols and client libraries. SDK wrappers such as `Selected.value` are not wire fields, and explicit `select` takes precedence. See the [Dart SDK](../packages/dart/README.md#compile-time-field-tracking) for the default output directory and static-analysis boundaries; source analysis never runs on the request path.
 
