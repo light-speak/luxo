@@ -3,6 +3,7 @@ package schema
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/internal/testutil"
@@ -12,7 +13,9 @@ import (
 func TestBinaryJSONConversionRejectsInvalidJSON(t *testing.T) {
 	for i, raw := range [][]byte{nil, {}, []byte(" "), []byte("{"), []byte("01"),
 		[]byte("NaN"), []byte("null true"), []byte(`{"n":1e}`), {'"', 0xff, '"'},
-		[]byte(`"\uD800"`), []byte(`{"\uDC00":1}`), []byte(`{"x":["\uDBFF"]}`)} {
+		[]byte(`"\uD800"`), []byte(`{"\uDC00":1}`), []byte(`{"x":["\uDBFF"]}`),
+		[]byte(strings.Repeat("[", 128) + `"\uD800"` + strings.Repeat("]", 128)),
+		[]byte(strings.Repeat("[", 129) + "0" + strings.Repeat("]", 129))} {
 		for _, list := range []bool{false, true} {
 			for _, nullable := range []bool{false, true} {
 				for name, convert := range rawJSONConverters(t, raw, list, nullable) {
@@ -32,7 +35,9 @@ func TestBinaryJSONConversionRejectsInvalidJSON(t *testing.T) {
 func TestBinaryJSONConversionPreservesRawValues(t *testing.T) {
 	for _, raw := range []string{"null", "-0", "1e+9999", "1e-9999", "123456789012345678901234567890.123456789",
 		`{"n":9223372036854775807,"n":9223372036854775808,"text":"精度 café","items":[-0,null,1E+9999]}`,
-		`{"\uD800\uDC00":["\uDBFF\uDFFF","\\uD800","�"]}`} {
+		`{"\uD800\uDC00":["\uDBFF\uDFFF","\\uD800","�"]}`,
+		strings.Repeat("[", 127) + `{"x":1,"x":2}` + strings.Repeat("]", 127),
+		strings.Repeat("[", 128) + `"精度 \uD83D\uDE42"` + strings.Repeat("]", 128)} {
 		for _, list := range []bool{false, true} {
 			for _, nullable := range []bool{false, true} {
 				for name, convert := range rawJSONConverters(t, []byte(raw), list, nullable) {

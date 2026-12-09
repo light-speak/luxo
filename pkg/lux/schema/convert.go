@@ -399,7 +399,7 @@ func appendColumnBlobValueJSON(dst, blob []byte, f *Field, depth int, schemas ..
 	if f.Type != FieldModel {
 		if f.Type == FieldJSON {
 			if len(blob) >= minSingletonArrayBytes && len(blob) <= maxSingletonArrayBytes && blob[0] == '[' {
-				return appendNestedArrayColumnJSON(dst, blob)
+				return appendNestedArrayJSON(dst, blob)
 			}
 			return appendRawJSON(dst, blob)
 		}
@@ -431,6 +431,21 @@ func appendRawJSON(dst, raw []byte) ([]byte, error) {
 
 func appendDecodedJSON(dst, raw []byte, dec *codec.Decoder) []byte {
 	dst, err := appendRawJSON(dst, raw)
+	if err != nil {
+		dec.Fail(err)
+	}
+	return dst
+}
+
+func appendDecodedModelJSON(dst, raw []byte, dec *codec.Decoder) []byte {
+	var err error
+	// Keep the strict validator's leading-bracket rejection for possible over-depth chains.
+	if len(raw) >= minSingletonArrayBytes && len(raw) <= maxSingletonArrayBytes && raw[0] == '[' && raw[1] == '[' &&
+		(len(raw) < 2*(jsonutil.MaxJSONDepth+1) || raw[jsonutil.MaxJSONDepth] != '[') {
+		dst, err = appendNestedArrayJSON(dst, raw)
+	} else {
+		dst, err = appendRawJSON(dst, raw)
+	}
 	if err != nil {
 		dec.Fail(err)
 	}
@@ -642,7 +657,7 @@ func appendFieldValueJSON(dst []byte, dec *codec.Decoder, f *Field) []byte {
 		dst = append(dst, '"')
 		return dst
 	case FieldJSON:
-		return appendDecodedJSON(dst, dec.ReadBytes(), dec)
+		return appendDecodedModelJSON(dst, dec.ReadBytes(), dec)
 	default:
 		return append(dst, "null"...)
 	}
@@ -710,7 +725,7 @@ func appendNullableFieldJSON(dst []byte, dec *codec.Decoder, f *Field) []byte {
 		if raw == nil {
 			return append(dst, "null"...)
 		}
-		return appendDecodedJSON(dst, raw, dec)
+		return appendDecodedModelJSON(dst, raw, dec)
 	default:
 		return append(dst, "null"...)
 	}
