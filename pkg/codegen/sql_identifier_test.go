@@ -269,10 +269,9 @@ api loadProbes(order: Int): [Probe] { return Probe.load(order: order) }
 }
 
 const reservedIdentifierAssertions = `package generated
-import("testing";"bytes";"strings";"net/http/httptest";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/dataloader";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+import("testing";"bytes";"strings";"net/http/httptest";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/dataloader";"github.com/light-speak/luxo/pkg/lux/pg")
 func TestReservedSQLNames(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection:=fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  t.Run("migration",func(t *testing.T){if _,err:=pg.Exec(t.Context(),db,reservedMigrationSQL);err!=nil{t.Error("generated migration rejected legal schema names",err)}})
  if _,err:=pg.Exec(t.Context(),db,"DROP TABLE IF EXISTS probes;DROP TABLE IF EXISTS \"values\";CREATE TABLE probes(id bigint PRIMARY KEY,\"order\" bigint NOT NULL);CREATE TABLE \"values\"(id bigint PRIMARY KEY,amount bigint NOT NULL);INSERT INTO probes VALUES(1,42);INSERT INTO \"values\" VALUES(1,84),(42,100)");err!=nil{t.Fatal(err)}
