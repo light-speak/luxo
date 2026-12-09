@@ -18,6 +18,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "!src/**/*.test.ts",

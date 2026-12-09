@@ -13,6 +13,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist"
   ],
   "license": "Apache-2.0",
