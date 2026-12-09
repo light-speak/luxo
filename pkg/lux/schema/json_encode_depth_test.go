@@ -60,6 +60,22 @@ func TestJSONToBinaryIndependentDepthBudgets(t *testing.T) {
 	}
 }
 
+func TestJSONToBinaryLargeNestedValuesValidateBeforeBorrowing(t *testing.T) {
+	s := jsonDepthSchema(false)
+	padding := strings.Repeat("x", 512)
+	for _, suffix := range []string{`\uD800"`, `",`, string([]byte{0xff}) + `"`} {
+		raw := json.RawMessage(`{"value":1,"child":{"value":2,"payload":"` + padding + suffix + "}}")
+		if wire, err := s.JSONToBinary("Node", raw); err == nil || wire != nil {
+			t.Fatalf("invalid nested content produced %x, %v", wire, err)
+		}
+	}
+	raw := json.RawMessage(`{"value":1,"child":{"value":2,"payload":"` + padding + `\u0022}]","payload":"last"}}`)
+	wire, err := s.JSONToBinary("Node", raw)
+	if err != nil || len(wire) == 0 {
+		t.Fatalf("valid nested content failed: %x, %v", wire, err)
+	}
+}
+
 func TestJSONToBinaryAllJSONOccurrencesBounded(t *testing.T) {
 	for _, asType := range []bool{false, true} {
 		for _, field := range []string{"payload", "jsons", "value"} {

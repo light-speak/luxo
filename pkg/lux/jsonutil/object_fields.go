@@ -25,6 +25,97 @@ func VisitUniqueObject(raw []byte, visit func(name, value []byte) error) error {
 	return visitObject(raw, visit, false)
 }
 
+// VisitValidatedObject borrows member spans from a value that has already
+// passed strict syntax and Unicode validation. It preserves member order and
+// duplicate keys, and names remain valid only during the callback.
+func VisitValidatedObject(raw []byte, visit func(name, value []byte) error) error {
+	if visit == nil {
+		return errNilObjectVisitor
+	}
+	const whitespace = " \t\r\n"
+	raw = bytes.Trim(raw, whitespace)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return errExpectedObject
+	}
+	raw = bytes.TrimLeft(raw[1:len(raw)-1], whitespace)
+	var scratch []byte
+	for len(raw) > 0 {
+		if raw[0] != '"' {
+			return errExpectedObject
+		}
+		end := jsonStringEnd(raw, 0) + 1
+		if end >= len(raw) {
+			return errExpectedObject
+		}
+		key := raw[:end]
+		name := key[1 : len(key)-1]
+		if bytes.IndexByte(name, '\\') >= 0 {
+			var err error
+			scratch, err = jsontext.AppendUnquote(scratch[:0], key)
+			if err != nil {
+				return err
+			}
+			name = scratch
+		}
+		value := bytes.TrimLeft(raw[end:], whitespace)
+		if len(value) == 0 || value[0] != ':' {
+			return errExpectedObject
+		}
+		value = bytes.TrimLeft(value[1:], whitespace)
+		n, ok := validatedValueLength(value)
+		if !ok {
+			return errExpectedObject
+		}
+		if err := visit(name, value[:n]); err != nil {
+			return err
+		}
+		raw = bytes.TrimLeft(value[n:], whitespace)
+		if len(raw) > 0 {
+			if raw[0] != ',' {
+				return errTrailingObject
+			}
+			raw = bytes.TrimLeft(raw[1:], whitespace)
+			if len(raw) == 0 {
+				return errExpectedObject
+			}
+		}
+	}
+	return nil
+}
+
+func validatedValueLength(raw []byte) (int, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	switch raw[0] {
+	case '"':
+		end := jsonStringEnd(raw, 0)
+		return end + 1, end < len(raw)
+	case '{', '[':
+		depth := 1
+		for pos := 1; pos < len(raw); pos++ {
+			switch raw[pos] {
+			case '"':
+				pos = jsonStringEnd(raw, pos)
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return pos + 1, true
+				}
+			}
+		}
+		return 0, false
+	default:
+		end := bytes.IndexAny(raw, ", \t\r\n")
+		if end < 0 {
+			return len(raw), true
+		}
+		return end, end > 0
+	}
+}
+
 func visitObject(raw []byte, visit func(name, value []byte) error, duplicates bool) error {
 	if visit == nil {
 		return errNilObjectVisitor

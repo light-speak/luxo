@@ -16,7 +16,11 @@ func TestCheckJSONDepthBudget(t *testing.T) {
 			}
 		}
 	}
-	for _, raw := range [][]byte{nil, []byte(`"` + strings.Repeat("[", 1000) + `"`), []byte(" true ")} {
+	for _, raw := range [][]byte{
+		nil, []byte(`"` + strings.Repeat("[", 1000) + `"`), []byte(" true "),
+		[]byte(strings.Repeat("[", MaxJSONDepth) + " 0 " + strings.Repeat("]", MaxJSONDepth)),
+		[]byte("[" + strings.Repeat("0,", 63) + " [" + strings.Repeat("0,", 64) + "0]]"),
+	} {
 		if err := CheckJSONDepth(raw); err != nil {
 			t.Fatal(err)
 		}
