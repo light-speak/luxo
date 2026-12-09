@@ -200,7 +200,13 @@ func FormatDecimal(value decimal.Decimal) string {
 	if value.IsZero() {
 		return "0"
 	}
-	return value.Coefficient().String() + "e" + strconv.FormatInt(int64(exponent), 10)
+	coefficient := value.Coefficient()
+	if coefficient.IsInt64() {
+		var text [32]byte // Signed int64, e, and signed int32.
+		mantissa := strconv.AppendInt(text[:0], coefficient.Int64(), 10)
+		return string(strconv.AppendInt(append(mantissa, 'e'), int64(exponent), 10))
+	}
+	return coefficient.String() + "e" + strconv.FormatInt(int64(exponent), 10)
 }
 
 // CompareDecimal compares exact values without expanding large exponent gaps.
@@ -210,6 +216,10 @@ func CompareDecimal(left, right decimal.Decimal) int {
 	if gap >= -64 && gap <= 64 {
 		return left.Cmp(right)
 	}
+	return compareDecimalWide(left, right, gap)
+}
+
+func compareDecimalWide(left, right decimal.Decimal, gap int64) int {
 	leftSign, rightSign := left.Sign(), right.Sign()
 	if leftSign != rightSign {
 		return cmp.Compare(leftSign, rightSign)
