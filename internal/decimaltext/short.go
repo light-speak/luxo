@@ -71,12 +71,20 @@ func parseExponent[T ~string | ~[]byte](text T) (int64, bool) {
 		return 0, false
 	}
 	var exponent int64
-	for index := 0; index < len(text); index++ {
-		digit := text[index] - '0'
+	index := len(text) & 1
+	if index != 0 {
+		digit := text[0] - '0'
 		if digit > 9 {
 			return 0, false
 		}
-		exponent = exponent*10 + int64(digit)
+		exponent = int64(digit)
+	}
+	for ; index+1 < len(text); index += 2 {
+		tens, ones := text[index]-'0', text[index+1]-'0'
+		if tens > 9 || ones > 9 {
+			return 0, false
+		}
+		exponent = exponent*100 + int64(tens)*10 + int64(ones)
 	}
 	if negative {
 		exponent = -exponent
