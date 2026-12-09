@@ -1,8 +1,11 @@
 package scripts_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,12 +123,46 @@ func TestQuickStartPreparesPostgresBeforeRunning(t *testing.T) {
 	}
 }
 
-func TestNPMPackagesIncludeRepositoryLicense(t *testing.T) {
-	want := readQualityFile(t, "../LICENSE")
+func TestReleaseLicenses(t *testing.T) {
+	license := readQualityFile(t, "../LICENSE")
+	// https://www.apache.org/licenses/LICENSE-2.0.txt
+	const apacheSHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+	if digest := fmt.Sprintf("%x", sha256.Sum256([]byte(license))); digest != apacheSHA256 {
+		t.Errorf("root LICENSE must match the Apache Software Foundation text: SHA-256 %s", digest)
+	}
+	notice := readQualityFile(t, "../NOTICE")
+	if !strings.Contains(notice, "Copyright 2026 light-speak") {
+		t.Error("root NOTICE must preserve the repository copyright")
+	}
+	for _, dir := range []string{"packages/client", "packages/react", "packages/vite-plugin", "packages/dart", "editors/vscode"} {
+		t.Run(dir, func(t *testing.T) {
+			if readQualityFile(t, "../"+dir+"/LICENSE") != license {
+				t.Error("packaged LICENSE differs from the repository LICENSE")
+			}
+			if readQualityFile(t, "../"+dir+"/NOTICE") != notice {
+				t.Error("packaged NOTICE differs from the repository NOTICE")
+			}
+		})
+	}
+	for _, dir := range []string{"cmd/luxo", "pkg/lux/pg", "pkg/lux/nats", "pkg/lux/cache/redis", "pkg/lux/storage/s3"} {
+		t.Run(dir, func(t *testing.T) {
+			// Go copies the root LICENSE into nested module archives, while NOTICE must be local.
+			if readQualityFile(t, "../"+dir+"/NOTICE") != notice {
+				t.Error("nested module NOTICE differs from the repository NOTICE")
+			}
+		})
+	}
+}
+
+func TestNPMPackagesIncludeNotice(t *testing.T) {
 	for _, name := range []string{"client", "react", "vite-plugin"} {
 		t.Run(name, func(t *testing.T) {
-			if got := readQualityFile(t, "../packages/"+name+"/LICENSE"); got != want {
-				t.Errorf("%s license differs from the repository license", name)
+			var manifest struct{ Files []string }
+			if err := json.Unmarshal([]byte(readQualityFile(t, "../packages/"+name+"/package.json")), &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(manifest.Files, "NOTICE") {
+				t.Error("npm files must include NOTICE")
 			}
 		})
 	}
