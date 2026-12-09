@@ -13,7 +13,7 @@ const minSingletonArrayBytes = 64
 const maxSingletonArrayBytes = 2*jsonutil.MaxJSONDepth + 64
 const singletonArrayPrefix = "[[[[[[[[[[[[[[[["
 
-func appendNestedArrayColumnJSON(dst, raw []byte) ([]byte, error) {
+func appendNestedArrayJSON(dst, raw []byte) ([]byte, error) {
 	if bytes.HasPrefix(raw, []byte(singletonArrayPrefix)) {
 		depth := len(singletonArrayPrefix)
 		for depth < len(raw) && raw[depth] == '[' {
