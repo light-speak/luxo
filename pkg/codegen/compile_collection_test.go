@@ -195,17 +195,12 @@ import (
  "context"
  "strings"
  "testing"
- "github.com/light-speak/luxo/internal/testutil"
  "github.com/light-speak/luxo/pkg/lux/pg"
- "github.com/testcontainers/testcontainers-go"
- "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 type lengthResolver struct{}
 func (*lengthResolver) ReadValues(context.Context)([]int64,error){return nil,nil}
 func TestQueryCollectionLength(t *testing.T) {
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("length_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE counters(id bigint PRIMARY KEY,value bigint NOT NULL)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db)

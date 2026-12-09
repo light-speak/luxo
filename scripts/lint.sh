@@ -18,7 +18,17 @@ sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
 echo "gocyclo OK"
 
 echo "==> go test"
-go test ./pkg/... ./cmd/... ./scripts/... ./internal/... -cover -timeout 60s
+listed_packages=$(go list ./pkg/... ./cmd/... ./scripts/... ./internal/...)
+codegen_package=$(go list ./pkg/codegen)
+packages=()
+while IFS= read -r package; do
+    if [[ "$package" != "$codegen_package" ]]; then
+        packages+=("$package")
+    fi
+done <<< "$listed_packages"
+go test "${packages[@]}" -cover -timeout=180s
+# Generate, build, and test standalone consumers with the same deadline as CI.
+go test "$codegen_package" -cover -timeout=75m
 go test ./cmd/luxo/... -timeout=5m
 for module in pkg/lux/pg pkg/lux/nats pkg/lux/cache/redis pkg/lux/storage/s3; do
     go test "./$module/..." -cover -timeout 180s

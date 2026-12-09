@@ -212,10 +212,10 @@ func TestNestedBatchFailureAndEmptyControls(t *testing.T){
 `
 
 const nestedRelationPostgresAssertions = `package generated
-import("bytes";"encoding/json";"errors";"io";"net";"net/http";"net/http/httptest";"testing";"time";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/dataloader";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+import("bytes";"encoding/json";"errors";"io";"net";"net/http";"net/http/httptest";"testing";"time";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/dataloader";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection")
 func TestNestedRelationDatabaseQueries(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ connection := fixturePostgresConnection(t)
+ db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE users(id bigint PRIMARY KEY);CREATE TABLE posts(id bigint PRIMARY KEY,user_id bigint);CREATE TABLE comments(id bigint PRIMARY KEY,post_id bigint);INSERT INTO users VALUES(1),(2),(3);INSERT INTO posts VALUES(11,1),(12,1),(21,2);INSERT INTO comments VALUES(111,11),(112,11),(211,21)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);app.SetLoaders(NewDefaultLoaders(app,dataloader.DefaultConfig()))
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};router.SetDebugTraceKey("nested-test");if err:=router.Prepare();err!=nil{t.Fatal(err)}

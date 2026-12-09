@@ -614,7 +614,20 @@ func TestQualityGatesRejectToolFailures(t *testing.T) {
 func TestQualityGatesCheckEveryGoDirectory(t *testing.T) {
 	for _, entry := range qualityEntries(t) {
 		t.Run(entry.name, func(t *testing.T) {
-			output, log, err := newQualityFixture(t).run(t, entry.script)
+			fixture := newQualityFixture(t)
+			if entry.name == "lint" {
+				fixture.tool(t, "go", `
+case "$*" in
+    'list ./pkg/... ./cmd/... ./scripts/... ./internal/...')
+        printf '%s\n' example.com/luxo/pkg/lexer example.com/luxo/pkg/codegen example.com/luxo/cmd/luxo-lsp example.com/luxo/scripts example.com/luxo/internal/sqllex
+        ;;
+    'list ./pkg/codegen')
+        printf '%s\n' example.com/luxo/pkg/codegen
+        ;;
+esac
+`, false)
+			}
+			output, log, err := fixture.run(t, entry.script)
 			if err != nil {
 				t.Fatalf("clean tools rejected: %v\n%s", err, output)
 			}
@@ -626,10 +639,16 @@ func TestQualityGatesCheckEveryGoDirectory(t *testing.T) {
 			if entry.name != "CI" && !strings.Contains(log, "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/...\n") {
 				t.Errorf("vet must cover the same directories:\n%s", log)
 			}
-			if entry.name == "lint" && !strings.Contains(log, "go test ./pkg/... ./cmd/... ./scripts/... ./internal/...") {
-				t.Errorf("lint must run gate regression tests:\n%s", log)
-			}
 			if entry.name == "lint" {
+				for _, command := range []string{
+					"go list ./pkg/... ./cmd/... ./scripts/... ./internal/...\n",
+					"go test example.com/luxo/pkg/lexer example.com/luxo/cmd/luxo-lsp example.com/luxo/scripts example.com/luxo/internal/sqllex -cover -timeout=180s\n",
+					"go test example.com/luxo/pkg/codegen -cover -timeout=75m\n",
+				} {
+					if strings.Count(log, command) != 1 {
+						t.Errorf("expected exactly one %q, got:\n%s", command, log)
+					}
+				}
 				if !strings.Contains(log, "go test ./cmd/luxo/... -timeout=5m\n") {
 					t.Errorf("lint must allow five minutes for the CLI test suite:\n%s", log)
 				}

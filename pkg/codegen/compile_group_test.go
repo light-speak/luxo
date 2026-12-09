@@ -110,12 +110,9 @@ api bareNamedFlag(): [FlagSummary] {
 const booleanQueryAssertions = `package generated
 import("bytes";"encoding/json";"fmt";"net/http/httptest";"testing"
 "github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+ )
 func TestBooleanQueryHTTP(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE flags(id bigint PRIMARY KEY,enabled boolean NOT NULL,optional boolean,label text NOT NULL); INSERT INTO flags VALUES(1,true,true,'a%_one'),(2,false,false,'another'),(3,true,NULL,'three')");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
@@ -567,14 +564,11 @@ api metricHavingFunction(minimum: Int): [MetricCount] {
 const typedGroupScalarAssertions = `package generated
 import("bytes";"context";"encoding/json";"errors";"fmt";"net/http/httptest";"testing";"time"
 "github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+ )
 type groupHavingResolver struct{calls int;fail bool}
 func(r *groupHavingResolver)CheckedBound(_ context.Context,value int64)(int64,error){r.calls++;if r.fail{return 0,errors.New("bound failed")};return value,nil}
 func TestGroupedScalarHTTP(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE metrics(id bigint PRIMARY KEY,key_id uuid,enabled boolean,title text,amount numeric,observed_at timestamptz,elapsed interval,ratio double precision,points bigint); INSERT INTO metrics VALUES (1,'531f2d00-20e5-47f2-b874-22b6fc76328b',true,'你好',12345678901234567890.123456789,'2026-09-24T01:02:03.123456Z',interval '2 days 1 microsecond',1.25,7),(2,NULL,NULL,NULL,NULL,NULL,NULL,NULL,2)");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}

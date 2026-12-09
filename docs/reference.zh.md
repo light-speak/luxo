@@ -530,7 +530,7 @@ macOS使用Colima时，testcontainers清理容器需要虚拟机内的Docker soc
 先用`colima ssh -- test -S /var/run/docker.sock`核验；成功后可在测试命令前设置
 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`。不要通过禁用清理容器绕过挂载错误。
 
-本地按 CI 方式测试数据库时，将 `LUXO_TEST_DATABASE_URL` 指向专用 PostgreSQL 测试库；每个用例创建并清理独立 Schema。未配置时会逐个启动容器，累计启动/清理时间可能超过本地 lint 的 60 秒包级超时。不要指向业务数据库，也不能通过跳过数据库测试获得通过结果。
+将 `LUXO_TEST_DATABASE_URL` 指向专用 PostgreSQL 测试库，供生成的测试消费者共用。每个消费者创建并清理自己的 schema。未设置时，有容器回退的夹具仍可单独运行。本地 lint 和 CI 都给代码生成器套件预留 75 分钟，用于构建和测试生成的消费者。测试库应与业务数据隔离。
 
 Dart 字段提示在构建期使用已解析类型，支持 primary constructor 字段、局部别名、嵌套关联、列表/分页和内联回调；跨文件及 `part` 合并时隔离变量与客户端库。`Selected.value` 等 SDK 包装不会成为协议字段，显式 `select` 始终优先。默认生成目录与静态推断边界见 [Dart SDK](../packages/dart/README.md#compile-time-field-tracking)；不会在请求热路径分析源码。
 

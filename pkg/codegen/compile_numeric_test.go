@@ -722,16 +722,10 @@ api summary(): Totals { return totals() }
 import (
  "testing"
  "github.com/light-speak/luxo/pkg/lux/pg"
- "github.com/testcontainers/testcontainers-go"
- "github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil"
 )
 func TestNumericAggregates(t *testing.T) {
  ctx:=t.Context()
- container,err:=postgres.Run(ctx,testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container)
- if err!=nil {t.Fatal(err)}
- connection,err:=container.ConnectionString(ctx,"sslmode=disable");if err!=nil {t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(ctx,connection);if err!=nil {t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(ctx,db,"CREATE TABLE metrics(id bigint PRIMARY KEY,i bigint,f double precision,d numeric); INSERT INTO metrics VALUES(1,9007199254740993,1.25,12345678901234567890.123456789),(2,2,2.5,0.000000001)");err!=nil {t.Fatal(err)}
  app:=NewFromDB(db)
@@ -825,11 +819,11 @@ func TestArithmeticTransform(t *testing.T){
 func TestGeneratedBeforeSaveDatabaseUpdate(t *testing.T) {
 	runGeneratedTransactionFixture(t, `model User @noTime @crud { id: Int @id name: Int @beforeSave { it += 2 it *= 3 } }
 fn directCreate(id: Int): User { return User.create(id: id, name: 4) }`, `package generated
-import("bytes";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+import("bytes";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/codec")
 func TestBeforeSaveDatabaseUpdate(t *testing.T){
- ctx:=t.Context();container,err:=postgres.Run(ctx,testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(ctx,"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ ctx:=t.Context()
+ connection := fixturePostgresConnection(t)
+ db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(ctx,db,"CREATE TABLE users(id bigint PRIMARY KEY,name bigint NOT NULL); INSERT INTO users VALUES(1,0)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=router.Registry.RegisterSchemaAPIs(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  for _,binary:=range []bool{false,true}{
@@ -846,11 +840,11 @@ func TestBeforeSaveDatabaseUpdate(t *testing.T){
 
 func TestGeneratedBeforeSaveNullableMutations(t *testing.T) {
 	runGeneratedTransactionFixture(t, `model User @noTime @crud { id: Int @id name: Int? @beforeSave { it += 2 it *= 3 } }`, `package generated
-import("bytes";"encoding/json";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+import("bytes";"encoding/json";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/light-speak/luxo/pkg/lux/codec")
 func TestBeforeSaveNullableMutations(t *testing.T){
- ctx:=t.Context();container,err:=postgres.Run(ctx,testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(ctx,"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ ctx:=t.Context()
+ connection := fixturePostgresConnection(t)
+ db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(ctx,db,"CREATE TABLE users(id bigserial PRIMARY KEY,name bigint)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=router.Registry.RegisterSchemaAPIs(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  var nextID int64
@@ -1370,11 +1364,11 @@ fn requireDoubleNegated(id: Int): Int {
  return 11
 }
 `, `package generated
-import("errors";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+import("errors";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg")
 func TestGuards(t *testing.T){
- ctx:=t.Context();container,err:=postgres.Run(ctx,testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(ctx,"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ ctx:=t.Context()
+ connection := fixturePostgresConnection(t)
+ db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(ctx,db,"CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO users VALUES (1)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db)
  for _,enabled:=range []bool{false,true}{
@@ -1482,13 +1476,13 @@ model User @noTime { id: Int @id name: String @hash }
 fn password(): Result<String> @native
 fn addUser(id: Int): User { return User.create(id: id, name: password()?) }
 `, `package generated
-import("context";"errors";"fmt";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";luxocrypto "github.com/light-speak/luxo/pkg/lux/crypto";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres"
- "github.com/light-speak/luxo/internal/testutil")
+import("context";"errors";"fmt";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg";luxocrypto "github.com/light-speak/luxo/pkg/lux/crypto")
 type passwordResolver struct{calls int;fail bool}
 func(r *passwordResolver)Password(context.Context)(string,error){r.calls++;if r.fail{return "",fmt.Errorf("password unavailable")};return "secret",nil}
 func TestHashArgumentOnce(t *testing.T){
- ctx:=t.Context();container,err:=postgres.Run(ctx,testutil.PostgresImage(),postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies());testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(ctx,"sslmode=disable");if err!=nil{t.Fatal(err)};db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
+ ctx:=t.Context()
+ connection := fixturePostgresConnection(t)
+ db,err:=pg.NewDB(ctx,connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(ctx,db,"CREATE TABLE users(id bigint PRIMARY KEY,name text NOT NULL)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);r:=&passwordResolver{};app.Resolver=r
  value,err:=app.addUser(ctx,1);if err!=nil{t.Fatal(err)}

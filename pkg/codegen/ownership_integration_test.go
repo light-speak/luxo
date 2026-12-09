@@ -32,7 +32,6 @@ import (
  "encoding/json"
  "net/http"
  "net/http/httptest"
- "os"
  "testing"
  "github.com/light-speak/luxo/pkg/lux/api"
  "github.com/light-speak/luxo/pkg/lux/auth"
@@ -40,17 +39,12 @@ import (
  "github.com/light-speak/luxo/pkg/lux/luvia"
  "github.com/light-speak/luxo/pkg/lux/pg"
  "github.com/light-speak/luxo/pkg/lux/schema"
- "github.com/testcontainers/testcontainers-go"
- "github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 const softEnabled = SOFT_ENABLED
 
 func ownershipDB(t *testing.T)*pg.DB {
  t.Helper()
- image:=os.Getenv("LUXO_TEST_POSTGRES_IMAGE");if image==""{image="postgres:17-alpine"}
- container,err:=postgres.Run(t.Context(),image,postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  extra:="";if softEnabled{extra=",deleted_at timestamptz"}
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE users(id bigint PRIMARY KEY,name bigint NOT NULL"+extra+")");err!=nil{t.Fatal(err)}

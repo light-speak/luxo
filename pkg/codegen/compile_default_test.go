@@ -408,9 +408,8 @@ api lookupDefault(id: Int): Record { return Record.where(id: id).first() ?: Reco
 
 const defaultExpressionAssertions = `package generated
 import("testing";"encoding/json";"bytes";"net/http/httptest"
-"github.com/light-speak/luxo/internal/testutil"
 "github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/pg"
-"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres")
+)
 func TestDefaultValues(t *testing.T){
  app:=&App{};ctx:=t.Context();record:=&Record{Id:7,Name:"present"}
  for _,present:=range []bool{false,true}{
@@ -439,9 +438,7 @@ func TestDefaultValues(t *testing.T){
  }
 }
 func TestDefaultQuery(t *testing.T){
- container,err:=postgres.Run(t.Context(),testutil.PostgresImage(),postgres.WithDatabase("luxo_default"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
- testcontainers.CleanupContainer(t,container);if err!=nil{t.Fatal(err)}
- connection,err:=container.ConnectionString(t.Context(),"sslmode=disable");if err!=nil{t.Fatal(err)}
+ connection := fixturePostgresConnection(t)
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE records(id bigint PRIMARY KEY,name text NOT NULL); INSERT INTO records VALUES(7,'present')");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)}
