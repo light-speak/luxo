@@ -1,9 +1,12 @@
 package lsp
 
 import (
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/parser"
@@ -32,12 +35,15 @@ func TestDocumentStoreOpenAndGet(t *testing.T) {
 
 func TestDocumentStoreUpdate(t *testing.T) {
 	store := NewDocumentStore()
-	store.Open("file:///test.luxo", 1, "model User { name: String }")
+	previous := store.Open("file:///test.luxo", 1, "model User { name: String }")
 	store.Update("file:///test.luxo", 2, "model User { name: String\nemail: String }")
 
 	doc := store.Get("file:///test.luxo")
 	if doc.Version != 2 {
 		t.Errorf("expected version 2, got %d", doc.Version)
+	}
+	if previous.Version != 1 || previous.Content != "model User { name: String }" {
+		t.Fatal("an edit changed a document already returned to a reader")
 	}
 }
 
@@ -49,6 +55,68 @@ func TestDocumentStoreClose(t *testing.T) {
 	if store.Get("file:///test.luxo") != nil {
 		t.Error("expected document to be removed")
 	}
+}
+
+func TestDocumentStoreCloseRefreshesCrossFileSymbols(t *testing.T) {
+	root := t.TempDir()
+	store := NewDocumentStore()
+	helper := PathToURI(filepath.Join(root, "helper.luxo"))
+	api := PathToURI(filepath.Join(root, "api.luxo"))
+	store.Open(helper, 1, `fn answer(): Int { return 42 }`)
+	previous := store.Open(api, 1, `api value(): Int { return answer() }`)
+	if previous.Result.Scope.Lookup("answer") == nil {
+		t.Fatal("open helper was not available")
+	}
+	done := make(chan struct{}, 1)
+	store.OnAnalyzed = func() { done <- struct{}{} }
+	store.Close(helper)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("closing the helper did not refresh the analysis")
+	}
+	if store.Get(api).Result.Scope.Lookup("answer") != nil {
+		t.Fatal("closed unsaved helper is still in scope")
+	}
+	if previous.Result.Scope.Lookup("answer") == nil {
+		t.Fatal("reanalysis changed a previously published result")
+	}
+}
+
+func TestDocumentStoreReadersKeepStableSnapshotsDuringEdits(t *testing.T) {
+	store := NewDocumentStore()
+	uri := PathToURI(filepath.Join(t.TempDir(), "api.luxo"))
+	const source = `api value(): Int { return 1 }`
+	previous := store.Open(uri, 1, source)
+	var worker sync.WaitGroup
+	worker.Go(func() {
+		for range 96 {
+			store.analyzeAll()
+		}
+	})
+	for version := 2; version <= 97; version++ {
+		store.Update(uri, version, `api value(): Int { return 2 }`)
+		if previous.Version != 1 || previous.Content != source || len(previous.Diagnostics()) != 0 {
+			t.Error("an earlier snapshot was modified after publication")
+			break
+		}
+	}
+	worker.Wait()
+	store.Close(uri)
+}
+
+func TestDocumentStoreDiscardsSupersededAnalysis(t *testing.T) {
+	store := NewDocumentStore()
+	uri := PathToURI(filepath.Join(t.TempDir(), "api.luxo"))
+	previous := store.Open(uri, 1, `api value(): Int { return 1 }`)
+	revision := store.revision
+	const latest = `api value(): Int { return 2 }`
+	store.Update(uri, 2, latest)
+	store.publishAnalysis(revision, []*Document{previous}, []documentAnalysis{{file: previous.File}}, nil)
+	if got := store.Get(uri); got.Version != 2 || got.Content != latest || got.Result == nil {
+		t.Fatal("superseded analysis overwrote the current document")
+	}
+	store.Close(uri)
 }
 
 func TestDocumentDiagnostics(t *testing.T) {
@@ -244,6 +312,23 @@ func TestWindowsDriveFileURIs(t *testing.T) {
 	const relative = `C:project#name.luxo`
 	if got := PathToURI(relative); got != relative {
 		t.Errorf("drive-relative path changed to %q", got)
+	}
+}
+
+func TestWindowsUNCFileURIs(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows network path syntax")
+	}
+	const path = `\\server\share\Work #1\source.luxo`
+	const uri = "file://server/share/Work%20%231/source.luxo"
+	if got := URIToPath(uri); got != path {
+		t.Errorf("URIToPath(%q) = %q, want %q", uri, got, path)
+	}
+	if got := PathToURI(path); got != uri {
+		t.Errorf("PathToURI(%q) = %q, want %q", path, got, uri)
+	}
+	if got := URIToPath("file://localhost/C:/Work/source.luxo"); got != `C:\Work\source.luxo` {
+		t.Errorf("local drive file URI: %q", got)
 	}
 }
 

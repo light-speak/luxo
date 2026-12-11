@@ -18,8 +18,18 @@
     "onLanguage:luxo"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "test": "node --test extension.test.js"
+  },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Workspace overrides for the language server executable require a trusted workspace.",
+      "restrictedConfigurations": ["luxo.lsp.path"]
+    }
   },
   "contributes": {
     "configuration": {
@@ -27,8 +37,9 @@
       "properties": {
         "luxo.lsp.path": {
           "type": "string",
-          "default": "luxo-lsp",
-          "description": "Path to the luxo-lsp binary"
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Absolute path to the Luxo language server executable. Leave empty for automatic discovery."
         }
       }
     },

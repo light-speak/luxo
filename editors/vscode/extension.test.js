@@ -1,47 +1,506 @@
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
+const { promisify } = require('node:util');
 const vm = require('node:vm');
 
-test('cache policy watcher is passed to the client and disposed with the extension', async () => {
-    const watcher = { dispose() { this.disposed = true; } };
+const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.js'), 'utf8');
+const State = { Stopped: 1, Running: 2, Starting: 3 };
+
+function fixture({
+    platform = 'linux', env = {}, configured = '', files = [], directories = [],
+    goEnv = {}, goEnvError, install, start, home = platform === 'win32' ? 'C:\\Users\\dev' : '/home/dev',
+} = {}) {
+    const fsPaths = platform === 'win32' ? path.win32 : path.posix;
+    const executableFiles = new Set(files);
+    const calls = [];
+    const errors = [];
+    const watchers = [];
+    const lines = [];
+    const clients = [];
     const context = { subscriptions: [] };
-    let options;
-    let stopped = false;
+
+    function runGo(args) {
+        if (args[0] === 'env') {
+            assert.deepEqual(args, ['env', '-json', 'GOBIN', 'GOPATH', 'GOHOSTOS', 'GOHOSTARCH']);
+            if (goEnvError) {
+                if (typeof goEnvError === 'function') return goEnvError();
+                throw goEnvError;
+            }
+            return JSON.stringify(goEnv);
+        }
+        assert.deepEqual(args, ['install', 'github.com/light-speak/luxo/cmd/luxo-lsp@latest']);
+        assert.ok(install, 'Go installation should be expected');
+        return install(executableFiles);
+    }
+
+    function hasExecutable(file) {
+        if (!executableFiles.has(file)) throw new Error('ENOENT or EACCES: ' + file);
+    }
+
     const mocks = {
         vscode: {
             workspace: {
-                getConfiguration: () => ({ get: () => '/configured/luxo-lsp' }),
+                getConfiguration: () => ({ get: () => configured }),
                 createFileSystemWatcher: (glob) => {
-                    assert.equal(glob, '**/luxo.cache.json');
+                    const watcher = { glob, dispose() { this.disposed = true; } };
+                    watchers.push(watcher);
                     return watcher;
                 },
             },
-            window: { createOutputChannel: () => ({ appendLine() {} }) },
+            window: {
+                createOutputChannel: () => ({
+                    appendLine: (line) => lines.push(line),
+                    dispose() { this.disposed = true; },
+                }),
+                showInformationMessage() {},
+                showErrorMessage: (message) => errors.push(message),
+            },
         },
         'vscode-languageclient/node': {
             LanguageClient: class {
-                constructor(_id, _name, _server, clientOptions) { options = clientOptions; }
-                async start() {}
-                async stop() { stopped = true; }
+                constructor(_id, _name, serverOptions, clientOptions) {
+                    clients.push(this);
+                    this.command = serverOptions.command;
+                    this.watchers = clientOptions.synchronize.fileEvents;
+                    this.state = State.Stopped;
+                }
+                start() {
+                    if (this.state === State.Starting) return this.starting;
+                    this.state = State.Starting;
+                    this.starting = this.initialize();
+                    return this.starting;
+                }
+                async initialize() {
+                    try {
+                        if (start) await start();
+                        this.state = State.Running;
+                    } catch (error) {
+                        this.state = State.Stopped;
+                        throw error;
+                    }
+                }
+                async stop() {
+                    assert.equal(this.state, State.Running, 'the language client only stops a running connection');
+                    this.stopped = true;
+                    this.state = State.Stopped;
+                }
             },
+            State,
             TransportKind: { stdio: 0 },
         },
-        path,
-        fs: { existsSync: () => true },
-        child_process: { execSync() { throw new Error('test must not run external commands'); } },
+        path: fsPaths,
+        os: { homedir: () => home },
+        fs: {
+            constants: fs.constants,
+            statSync(file) {
+                if (directories.includes(file)) return { isFile: () => false };
+                hasExecutable(file);
+                return { isFile: () => true };
+            },
+            accessSync: hasExecutable,
+        },
+        util: { promisify },
+        child_process: {
+            execFile(command, args, options, callback) {
+                calls.push({ command, args: Array.from(args), options });
+                try {
+                    Promise.resolve(runGo(Array.from(args))).then(
+                        (stdout) => callback(null, stdout || '', ''),
+                        (error) => callback(error),
+                    );
+                } catch (error) {
+                    callback(error);
+                }
+            },
+        },
     };
-    const sandbox = { module: { exports: {} }, require: (name) => {
-        assert.ok(Object.hasOwn(mocks, name), `unexpected dependency: ${name}`);
-        return mocks[name];
-    } };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'extension.js'), 'utf8'), sandbox);
-    sandbox.module.exports.activate(context);
-    assert.equal(options.synchronize.fileEvents, watcher);
-    assert.ok(context.subscriptions.includes(watcher));
-    await sandbox.module.exports.deactivate();
-    assert.equal(stopped, true);
-    for (const disposable of context.subscriptions) disposable.dispose();
-    assert.equal(watcher.disposed, true);
+    mocks.child_process.execFile[promisify.custom] = (file, args, options) => new Promise((resolve, reject) => {
+        mocks.child_process.execFile(file, args, options, (error, stdout, stderr) => {
+            if (error) reject(error);
+            else resolve({ stdout, stderr });
+        });
+    });
+
+    const sandbox = {
+        module: { exports: {} },
+        process: { platform, env },
+        AbortController,
+        require(name) {
+            assert.ok(Object.hasOwn(mocks, name), 'unexpected dependency: ' + name);
+            return mocks[name];
+        },
+    };
+    vm.runInNewContext(extensionSource, sandbox, { filename: path.join(__dirname, 'extension.js') });
+    return { ...sandbox.module.exports, context, calls, errors, watchers, lines, clients };
+}
+
+test('starts a configured absolute executable and disposes the output and watchers', async () => {
+    const configured = '/configured with spaces/luxo-lsp';
+    const testExtension = fixture({ configured, files: [configured] });
+    await testExtension.activate(testExtension.context);
+    const [client] = testExtension.clients;
+    assert.equal(client.command, configured);
+    assert.deepEqual(testExtension.watchers.map((watcher) => watcher.glob), [
+        '**/*.luxo', '**/luxo.cache.json',
+    ]);
+    assert.deepEqual(Array.from(client.watchers), testExtension.watchers);
+    assert.equal(testExtension.context.subscriptions.length, 1 + testExtension.watchers.length);
+    assert.deepEqual(testExtension.calls, []);
+    await testExtension.deactivate();
+    assert.equal(client.stopped, true);
+    for (const disposable of testExtension.context.subscriptions) {
+        disposable.dispose();
+        assert.equal(disposable.disposed, true);
+    }
+});
+
+test('finds Windows .exe files on quoted, mixed-case PATH without running Go', async () => {
+    const lsp = 'C:\\My Tools\\bin\\luxo-lsp.exe';
+    const testExtension = fixture({
+        platform: 'win32', env: { Path: ';"C:\\My Tools\\bin";relative\\bin' },
+        files: [lsp],
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+    assert.deepEqual(testExtension.calls, []);
+});
+
+test('starts a Windows executable installed into the effective GOBIN', async () => {
+    const go = 'C:\\Program Files\\Go\\bin\\go.exe';
+    const dir = 'D:\\custom tools';
+    const lsp = dir + '\\luxo-lsp.exe';
+    const testExtension = fixture({
+        platform: 'win32',
+        env: { Path: 'C:\\Program Files\\Go\\bin', GOOS: 'linux', GOARCH: 'arm64' },
+        files: [go],
+        goEnv: { GOBIN: dir, GOPATH: 'C:\\ignored;D:\\second', GOHOSTOS: 'windows', GOHOSTARCH: 'amd64' },
+        install: (files) => { files.add(lsp); },
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+    assert.deepEqual(testExtension.calls.map((call) => call.command), [go, go]);
+    assert.equal(testExtension.calls[1].options.env.GOOS, 'windows');
+    assert.equal(testExtension.calls[1].options.env.GOARCH, 'amd64');
+    assert.equal(testExtension.calls[1].options.env.GOBIN, dir);
+    assert.deepEqual(testExtension.errors, []);
+});
+
+test('starts an installed copy in the GOBIN configured through go env', async () => {
+    const lsp = '/custom Go bin/luxo-lsp';
+    const testExtension = fixture({
+        platform: 'darwin', env: { PATH: '/tools/bin' },
+        files: ['/tools/bin/go', lsp],
+        goEnv: { GOBIN: '/custom Go bin', GOPATH: '/unused', GOHOSTOS: 'darwin', GOHOSTARCH: 'arm64' },
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+    assert.equal(testExtension.calls.length, 1);
+});
+
+test('uses the first go env GOPATH entry for installation when GOBIN is empty', async () => {
+    const lsp = '/first Go workspace/bin/luxo-lsp';
+    const testExtension = fixture({
+        env: { PATH: '/usr/bin' }, files: ['/usr/bin/go'],
+        goEnv: { GOBIN: '', GOPATH: '/first Go workspace:/second', GOHOSTOS: 'linux', GOHOSTARCH: 'amd64' },
+        install: (files) => { files.add(lsp); },
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+});
+
+test('finds an existing copy via environment GOBIN with Go absent', async () => {
+    const lsp = '/custom/bin/luxo-lsp';
+    const testExtension = fixture({ env: { GOBIN: '/custom/bin' }, files: [lsp] });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+    assert.deepEqual(testExtension.calls, []);
+});
+
+test('finds an existing GOBIN executable without querying Go', async () => {
+    const lsp = 'C:\\Go binaries\\luxo-lsp.exe';
+    const testExtension = fixture({
+        platform: 'win32', env: { Path: 'C:\\tools', GOBIN: 'C:\\Go binaries' },
+        files: ['C:\\tools\\go.exe', lsp], goEnvError: new Error('Go unavailable'),
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0].command, lsp);
+    assert.deepEqual(testExtension.calls, []);
+});
+
+test('locates the standard home install when the shell PATH has no Go', async () => {
+    const lsp = 'C:\\Users\\dev\\go\\bin\\luxo-lsp.exe';
+    const testExtension = fixture({ platform: 'win32', files: [lsp] });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+});
+
+test('uses an existing home binary if Go environment discovery fails', async () => {
+    const lsp = '/home/dev/go/bin/luxo-lsp';
+    const testExtension = fixture({
+        configured: 'luxo-lsp', env: { PATH: '/tools' },
+        files: ['/tools/go', lsp], goEnvError: new Error('go env timed out'),
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+    assert.match(testExtension.lines.join(), /go env timed out/);
+    assert.deepEqual(testExtension.errors, []);
+});
+
+test('reports an invalid Go install directory before attempting installation', async () => {
+    const testExtension = fixture({
+        env: { PATH: '/tools' }, files: ['/tools/go'],
+        goEnv: { GOBIN: 'relative/bin', GOPATH: '/go' },
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients.length, 0);
+    assert.equal(testExtension.calls.length, 1);
+    assert.match(testExtension.errors.join(), /Go install directory/);
+});
+
+test('reports a bad configured path rather than silently starting another program', async () => {
+    const testExtension = fixture({
+        configured: '/removed/luxo-lsp', env: { PATH: '/tools' }, files: ['/tools/luxo-lsp'],
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients.length, 0);
+    assert.match(testExtension.errors.join(), /luxo\.lsp\.path/);
+});
+
+test('skips a directory named luxo-lsp on PATH', async () => {
+    const lsp = '/second/luxo-lsp';
+    const testExtension = fixture({
+        env: { PATH: '/first:/second' }, files: [lsp], directories: ['/first/luxo-lsp'],
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients[0]?.command, lsp);
+});
+
+test('reports the expected executable when Go succeeds without producing it', async () => {
+    const testExtension = fixture({
+        env: { PATH: '/tools' }, files: ['/tools/go'],
+        goEnv: { GOBIN: '/custom Go bin', GOHOSTOS: 'linux', GOHOSTARCH: 'amd64' },
+        install() {},
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients.length, 0);
+    assert.match(testExtension.errors.join(), /\/custom Go bin\/luxo-lsp/);
+});
+
+test('reports missing Go and skips relative entries in PATH', async () => {
+    const testExtension = fixture({
+        env: { PATH: ':relative:.' }, files: ['luxo-lsp', 'relative/luxo-lsp'],
+    });
+    await testExtension.activate(testExtension.context);
+    assert.equal(testExtension.clients.length, 0);
+    assert.match(testExtension.errors.join(), /Go.*PATH/);
+});
+
+test('logs installation errors and surfaces startup errors to the user', async () => {
+    const installation = fixture({
+        env: { PATH: '/tools' }, files: ['/tools/go'],
+        goEnv: { GOBIN: '/target', GOHOSTOS: 'linux', GOHOSTARCH: 'amd64' },
+        install() { throw new Error('go install failed'); },
+    });
+    await installation.activate(installation.context);
+    assert.match(installation.lines.join(), /go install failed/);
+    assert.match(installation.errors.join(), /install/);
+
+    const launch = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'],
+        start() { throw new Error('server exited'); },
+    });
+    await launch.activate(launch.context);
+    assert.match(launch.lines.join(), /server exited/);
+    assert.match(launch.errors.join(), /start/);
+});
+
+test('deactivation aborts installation and prevents late startup', async () => {
+    let finishInstall;
+    let beginInstall;
+    const installing = new Promise((resolve) => { beginInstall = resolve; });
+    const testExtension = fixture({
+        env: { PATH: '/tools' }, files: ['/tools/go'],
+        goEnv: { GOBIN: '/target', GOHOSTOS: 'linux', GOHOSTARCH: 'amd64' },
+        install(files) {
+            return new Promise((resolve) => {
+                finishInstall = () => { files.add('/target/luxo-lsp'); resolve(''); };
+                beginInstall();
+            });
+        },
+    });
+    const activation = testExtension.activate(testExtension.context);
+    await Promise.race([installing, activation]);
+    assert.ok(finishInstall, 'async installation should have started');
+    await testExtension.deactivate();
+    assert.equal(testExtension.calls[1].options.signal.aborted, true);
+    finishInstall();
+    await activation;
+    assert.deepEqual(testExtension.clients, []);
+    assert.deepEqual(testExtension.errors, []);
+});
+
+test('deactivation suppresses an aborted Go environment query', async () => {
+    let failQuery;
+    const testExtension = fixture({
+        env: { PATH: '/tools' }, files: ['/tools/go'],
+        goEnvError: () => new Promise((_resolve, reject) => { failQuery = reject; }),
+    });
+    const activation = testExtension.activate(testExtension.context);
+    await testExtension.deactivate();
+    assert.equal(testExtension.calls[0].options.signal.aborted, true);
+    failQuery(new Error('aborted'));
+    await activation;
+    assert.deepEqual(testExtension.lines, []);
+    assert.deepEqual(testExtension.errors, []);
+});
+
+test('deactivation during client startup suppresses the late rejection', async () => {
+    let beginStart;
+    let failStart;
+    const starting = new Promise((resolve) => { beginStart = resolve; });
+    const testExtension = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'],
+        start: () => new Promise((_resolve, reject) => {
+            failStart = reject;
+            beginStart();
+        }),
+    });
+    const activation = testExtension.activate(testExtension.context);
+    await starting;
+    const deactivation = testExtension.deactivate();
+    failStart(new Error('startup failed'));
+    await Promise.all([activation, deactivation]);
+    assert.equal(testExtension.clients[0].stopped, undefined);
+    assert.deepEqual(testExtension.errors, []);
+});
+
+test('deactivation stops the client after an in-flight startup succeeds', async () => {
+    let finishStart;
+    const testExtension = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'],
+        start: () => new Promise((resolve) => { finishStart = resolve; }),
+    });
+    const activation = testExtension.activate(testExtension.context);
+    await Promise.resolve();
+    const deactivation = testExtension.deactivate();
+    assert.equal(testExtension.clients[0].stopped, undefined);
+    finishStart();
+    await Promise.all([activation, deactivation]);
+    assert.equal(testExtension.clients[0].stopped, true);
+    assert.ok(!testExtension.lines.includes('Luxo LSP started'));
+    assert.deepEqual(testExtension.errors, []);
+});
+
+test('deactivation also waits for a language client restart in progress', async () => {
+    let restarting = false;
+    let finishRestart;
+    const testExtension = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'],
+        start: () => restarting ? new Promise((resolve) => { finishRestart = resolve; }) : undefined,
+    });
+    await testExtension.activate(testExtension.context);
+    const client = testExtension.clients[0];
+    client.state = State.Stopped;
+    restarting = true;
+    const restarted = client.start();
+    const deactivation = testExtension.deactivate().catch((error) => error);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(client.stopped, undefined);
+    finishRestart();
+    await restarted;
+    assert.equal(await deactivation, undefined);
+    assert.equal(client.stopped, true);
+});
+
+test('deactivation leaves an already disconnected client alone', async () => {
+    const testExtension = fixture({ configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'] });
+    await testExtension.activate(testExtension.context);
+    const client = testExtension.clients[0];
+    client.state = State.Stopped;
+    await testExtension.deactivate();
+    assert.equal(client.stopped, undefined);
+});
+
+test('the packaged grammar highlights continue as a control keyword', () => {
+    const grammar = require('./syntaxes/luxo.tmLanguage.json');
+    const control = grammar.repository.keywords.patterns.find((pattern) => pattern.name === 'keyword.control.luxo');
+    assert.match('continue', new RegExp(control.match));
+    const includes = grammar.patterns.map((pattern) => pattern.include);
+    assert.ok(includes.indexOf('#keywords') < includes.indexOf('#function-calls'));
+});
+
+test('the extension restricts workspace launch paths and excludes tests from the VSIX', () => {
+    const manifest = require('./package.json');
+    assert.ok(manifest.capabilities.untrustedWorkspaces.restrictedConfigurations.includes('luxo.lsp.path'));
+    const ignore = fs.readFileSync(path.join(__dirname, '.vscodeignore'), 'utf8');
+    assert.match(ignore, /^extension\.test\.js$/m);
+});
+
+const lspBinary = process.env.LUXO_TEST_LSP_BINARY;
+test('the built language server handles standalone files and escaped workspace paths over stdio', {
+    skip: !lspBinary,
+    timeout: 15000,
+}, async (t) => {
+    const root = fs.mkdtempSync(path.join(path.dirname(lspBinary), 'Luxo #1 %20-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const origin = path.join(root, 'origin', 'main');
+    fs.mkdirSync(origin, { recursive: true });
+    const helper = path.join(origin, 'helper.luxo');
+    fs.writeFileSync(helper, 'fn answer(): Int { return 42 }');
+    const standalone = pathToFileURL(path.join(root, 'standalone.luxo')).href;
+    const api = pathToFileURL(path.join(origin, 'api.luxo')).href;
+    const open = (uri, text) => ({ method: 'textDocument/didOpen', params: {
+        textDocument: { uri, text, languageId: 'luxo', version: 1 },
+    } });
+    const server = spawn(lspBinary, [], { windowsHide: true });
+    t.after(() => { if (server.exitCode === null) server.kill(); });
+    const output = [];
+    const diagnostics = [];
+    server.stdout.on('data', (chunk) => output.push(chunk));
+    server.stderr.on('data', (chunk) => diagnostics.push(chunk));
+    const closed = once(server, 'close');
+    const messages = [
+        { id: 1, method: 'initialize', params: { capabilities: {} } },
+        open(standalone, 'model User { name: String }'),
+        { id: 2, method: 'textDocument/hover', params: {
+            textDocument: { uri: standalone }, position: { line: 0, character: 7 },
+        } },
+        open(api, 'api value(): Int { return answer() }'),
+        { id: 3, method: 'textDocument/definition', params: {
+            textDocument: { uri: api }, position: { line: 0, character: 27 },
+        } },
+        { id: 4, method: 'shutdown' },
+        { method: 'exit' },
+    ];
+    server.stdin.end(messages.map((message) => {
+        const payload = JSON.stringify({ jsonrpc: '2.0', ...message });
+        return 'Content-Length: ' + Buffer.byteLength(payload) + '\r\n\r\n' + payload;
+    }).join(''));
+    const [code] = await closed;
+    assert.equal(code, 0, Buffer.concat(diagnostics).toString());
+    const responses = [];
+    let bytes = Buffer.concat(output);
+    while (bytes.length > 0) {
+        const separator = bytes.indexOf('\r\n\r\n');
+        assert.ok(separator > 0, 'LSP header terminator missing');
+        const header = /^Content-Length: (\d+)$/.exec(bytes.subarray(0, separator).toString());
+        assert.ok(header, 'stdout must contain only LSP protocol frames');
+        const end = separator + 4 + Number(header[1]);
+        assert.ok(end <= bytes.length, 'truncated LSP response');
+        const message = JSON.parse(bytes.subarray(separator + 4, end));
+        if (message.id !== undefined) responses.push(message);
+        bytes = bytes.subarray(end);
+    }
+    assert.deepEqual(responses.map((response) => response.id), [1, 2, 3, 4]);
+    assert.equal(responses[0].result.serverInfo.name, 'luxo-lsp');
+    assert.equal(responses[0].result.capabilities.definitionProvider, true);
+    assert.match(responses[1].result.contents.value, /model User/);
+    assert.equal(responses[2].result.uri, pathToFileURL(helper).href);
+    assert.equal(responses[3].result, null);
+    assert.match(Buffer.concat(diagnostics).toString(), /initialize/);
 });

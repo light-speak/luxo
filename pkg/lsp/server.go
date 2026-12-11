@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/formatter"
 	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
@@ -15,10 +18,11 @@ import (
 
 // Server is the Luxo Language Server.
 type Server struct {
-	transport *Transport
-	docs      *DocumentStore
-	logger    *log.Logger
-	shutdown  bool
+	transport     *Transport
+	docs          *DocumentStore
+	logger        *log.Logger
+	shutdown      bool
+	diagnosticsMu sync.Mutex
 }
 
 // NewServer creates a new LSP server.
@@ -37,6 +41,8 @@ func NewServer(reader io.Reader, writer io.Writer, logger *log.Logger) *Server {
 
 // publishAllDiagnostics pushes diagnostics for all open documents.
 func (s *Server) publishAllDiagnostics() {
+	s.diagnosticsMu.Lock()
+	defer s.diagnosticsMu.Unlock()
 	s.docs.mu.RLock()
 	docs := make([]*Document, 0, len(s.docs.docs))
 	for _, doc := range s.docs.docs {
@@ -146,7 +152,7 @@ func (s *Server) handleInitialize(req *Request) error {
 
 // handleInitialized registers dynamic capabilities after the client is ready.
 func (s *Server) handleInitialized() error {
-	// Register file watchers for .gen.go and .luxo files
+	// Generated Go is not an input to source or cache policy analysis.
 	return s.transport.SendNotification("client/registerCapability", RegistrationParams{
 		Registrations: []Registration{
 			{
@@ -154,8 +160,7 @@ func (s *Server) handleInitialized() error {
 				Method: "workspace/didChangeWatchedFiles",
 				RegisterOptions: DidChangeWatchedFilesRegistrationOptions{
 					Watchers: []FileSystemWatcher{
-						{GlobPattern: "**/*.gen.go", Kind: 7}, // Created|Changed|Deleted
-						{GlobPattern: "**/*.luxo", Kind: 7},
+						{GlobPattern: "**/*.luxo", Kind: 7}, // Created|Changed|Deleted
 						{GlobPattern: "**/luxo.cache.json", Kind: 7},
 					},
 				},
@@ -171,19 +176,16 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) error {
 		return err
 	}
 
-	if len(params.Changes) == 0 {
-		return nil
+	var sourceChanged, policyChanged bool
+	for _, change := range params.Changes {
+		path := URIToPath(change.URI)
+		sourceChanged = sourceChanged || strings.HasSuffix(path, ".luxo")
+		policyChanged = policyChanged || filepath.Base(path) == cachepolicy.Filename
 	}
-
-	s.logger.Printf("watched files changed: %d events", len(params.Changes))
-
-	// Mark sibling cache as dirty so new/deleted .luxo files are picked up
-	s.docs.mu.Lock()
-	s.docs.siblingDirty = true
-	s.docs.mu.Unlock()
-
-	// Debounce re-analysis (reuses the same debounce mechanism as didChange)
-	s.docs.scheduleAnalysis()
+	if sourceChanged || policyChanged {
+		s.logger.Printf("watched files changed: %d events", len(params.Changes))
+		s.docs.watchedFilesChanged(sourceChanged)
+	}
 	return nil
 }
 
@@ -223,6 +225,8 @@ func (s *Server) handleDidClose(req *Request) error {
 		return err
 	}
 
+	s.diagnosticsMu.Lock()
+	defer s.diagnosticsMu.Unlock()
 	s.docs.Close(params.TextDocument.URI)
 	return s.transport.SendNotification("textDocument/publishDiagnostics", PublishDiagnosticsParams{
 		URI:         params.TextDocument.URI,
