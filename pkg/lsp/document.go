@@ -28,15 +28,29 @@ type Document struct {
 	parseErrors []parser.Error
 }
 
+type siblingSource struct {
+	path    string
+	content string
+}
+
+type documentAnalysis struct {
+	tokens      []token.Token
+	lexErrors   []lexer.Error
+	file        *ast.File
+	parseErrors []parser.Error
+}
+
 // DocumentStore manages all open documents.
 type DocumentStore struct {
 	mu            sync.RWMutex
 	docs          map[string]*Document
+	revision      uint64
+	analyzeMu     sync.Mutex
 	debounceTimer *time.Timer
 	debounceMu    sync.Mutex
-	siblingCache  []*Document // cached sibling files (refreshed on open/close)
-	siblingDirty  bool        // true when sibling cache needs refresh
-	OnAnalyzed    func()      // called after analyzeAll completes (for pushing diagnostics)
+	siblingCache  []siblingSource
+	siblingDirty  bool   // true when sibling cache needs refresh
+	OnAnalyzed    func() // called after analyzeAll completes (for pushing diagnostics)
 }
 
 const analyzeDebounce = 100 * time.Millisecond
@@ -58,6 +72,7 @@ func (s *DocumentStore) Open(uri string, version int, content string) *Document 
 
 	s.mu.Lock()
 	s.docs[uri] = doc
+	s.revision++
 	s.siblingDirty = true // new file opened, refresh sibling discovery
 	s.mu.Unlock()
 
@@ -69,14 +84,17 @@ func (s *DocumentStore) Open(uri string, version int, content string) *Document 
 // Rapid keystrokes only trigger one analysis after the last keystroke.
 func (s *DocumentStore) Update(uri string, version int, content string) *Document {
 	s.mu.Lock()
-	doc, ok := s.docs[uri]
-	if !ok {
-		doc = &Document{URI: uri}
-		s.docs[uri] = doc
+	doc := Document{URI: uri}
+	if previous := s.docs[uri]; previous != nil {
+		doc = *previous
+	} else {
+		s.siblingDirty = true
 	}
 	doc.Version = version
 	doc.Content = content
 	// Keep stale File/Result/Tokens for completions — analyzeAll will overwrite
+	s.docs[uri] = &doc
+	s.revision++
 	s.mu.Unlock()
 
 	s.scheduleAnalysis()
@@ -106,69 +124,77 @@ func (s *DocumentStore) Get(uri string) *Document {
 func (s *DocumentStore) Close(uri string) {
 	s.mu.Lock()
 	delete(s.docs, uri)
+	s.revision++
 	s.siblingDirty = true
+	remaining := len(s.docs)
+	if remaining == 0 {
+		s.siblingCache = nil
+	}
 	s.mu.Unlock()
+	if remaining > 0 {
+		s.scheduleAnalysis()
+	}
+}
+
+func (s *DocumentStore) watchedFilesChanged(sourceChanged bool) {
+	s.mu.Lock()
+	s.revision++
+	s.siblingDirty = s.siblingDirty || sourceChanged
+	s.mu.Unlock()
+	s.scheduleAnalysis()
 }
 
 // analyzeAll runs analysis on all open documents together for cross-file resolution.
 // Also discovers sibling .luxo files in the same origin/ directory.
 func (s *DocumentStore) analyzeAll() {
-	s.mu.RLock()
+	s.analyzeMu.Lock()
+	defer s.analyzeMu.Unlock()
+
+	s.mu.Lock()
+	revision := s.revision
 	docs := make([]*Document, 0, len(s.docs))
 	for _, doc := range s.docs {
 		docs = append(docs, doc)
 	}
-	s.mu.RUnlock()
-
-	// Discover sibling .luxo files (cached, only refreshed on open/close)
-	s.mu.Lock()
-	dirty := s.siblingDirty
-	if dirty || s.siblingCache == nil {
+	// Refresh disk discovery only when the source files may have changed.
+	if s.siblingDirty {
 		s.siblingCache = s.discoverSiblingFiles(docs)
 		s.siblingDirty = false
 	}
 	siblings := s.siblingCache // copy slice header under lock
 	s.mu.Unlock()
-	allDocs := append(docs, siblings...)
 
-	// Phase 1: lex and parse each file independently — collect results locally
-	type docResult struct {
-		tokens    []token.Token
-		lexErrs   []lexer.Error
-		file      *ast.File
-		parseErrs []parser.Error
+	// Only open files need editor tokens and diagnostics.
+	results := make([]documentAnalysis, len(docs))
+	files := make([]*ast.File, 0, len(docs)+len(siblings))
+	for i, doc := range docs {
+		results[i] = parseDocument(doc.Content, URIToPath(doc.URI))
+		files = append(files, results[i].file)
 	}
-	results := make([]docResult, len(allDocs))
-	var files []*ast.File
-	for i, doc := range allDocs {
-		filename := URIToPath(doc.URI)
-
-		l := lexer.New(doc.Content, filename)
-		tokens, lexErrs := l.Tokenize()
-		results[i].tokens = tokens
-		results[i].lexErrs = lexErrs
-
-		p := parser.New(tokens)
-		file, parseErrs := p.Parse(filename)
-		results[i].file = file
-		results[i].parseErrs = parseErrs
-
-		if file != nil {
-			files = append(files, file)
-		}
+	for _, sibling := range siblings {
+		analysis := parseDocument(sibling.content, sibling.path)
+		files = append(files, analysis.file)
 	}
 
 	// Phase 2: analyze each project independently with its own policy catalog.
-	semResults := analyzeProjects(files)
+	s.publishAnalysis(revision, docs, results, analyzeProjects(files))
+}
 
-	// Write all results under lock to avoid races with server goroutine
+// publishAnalysis keeps snapshots immutable and discards results for superseded input.
+func (s *DocumentStore) publishAnalysis(revision uint64, docs []*Document, results []documentAnalysis, semantics map[*ast.File]*semantic.Result) {
 	s.mu.Lock()
-	for i, doc := range allDocs {
-		doc.Tokens = results[i].tokens
-		doc.lexErrors = results[i].lexErrs
-		doc.File = results[i].file
-		doc.parseErrors = results[i].parseErrs
-		doc.Result = semResults[results[i].file]
+	if s.revision != revision {
+		s.mu.Unlock()
+		return
+	}
+	for i, doc := range docs {
+		analyzed := *doc
+		analyzed.Tokens = results[i].tokens
+		analyzed.lexErrors = results[i].lexErrors
+		analyzed.File = results[i].file
+		analyzed.parseErrors = results[i].parseErrors
+		analyzed.Result = semantics[results[i].file]
+		s.docs[doc.URI] = &analyzed
 	}
 	s.mu.Unlock()
 
@@ -178,30 +204,29 @@ func (s *DocumentStore) analyzeAll() {
 	}
 }
 
+func parseDocument(content, path string) documentAnalysis {
+	l := lexer.New(content, path)
+	tokens, lexErrors := l.Tokenize()
+	p := parser.New(tokens)
+	file, parseErrors := p.Parse(path)
+	return documentAnalysis{tokens: tokens, lexErrors: lexErrors, file: file, parseErrors: parseErrors}
+}
+
 // discoverSiblingFiles finds .luxo files in the same origin/ directory
 // that aren't already open. Reads them from disk.
-func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []*Document {
+func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []siblingSource {
 	// Find origin/ directories from open files
 	originDirs := make(map[string]bool)
 	openPaths := make(map[string]bool)
 	for _, doc := range openDocs {
 		p := URIToPath(doc.URI)
 		openPaths[p] = true
-		// Walk up to find origin/ parent
-		for dir := filepath.Dir(p); dir != "."; {
-			if filepath.Base(dir) == "origin" {
-				originDirs[dir] = true
-				break
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
+		if origin := documentOrigin(p); origin != "" {
+			originDirs[origin] = true
 		}
 	}
 
-	var discovered []*Document
+	var discovered []siblingSource
 	for originDir := range originDirs {
 		// Walk origin/ recursively for .luxo files
 		filepath.WalkDir(originDir, func(path string, d os.DirEntry, err error) error {
@@ -218,10 +243,7 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []*Document {
 			if err != nil {
 				return nil
 			}
-			discovered = append(discovered, &Document{
-				URI:     PathToURI(path),
-				Content: string(content),
-			})
+			discovered = append(discovered, siblingSource{path: path, content: string(content)})
 			return nil
 		})
 	}
@@ -801,15 +823,15 @@ func URIToPath(uri string) string {
 	if err != nil {
 		return stripped
 	}
-	return localFilePath(parsed.Path)
+	return localFilePath(parsed.Host, parsed.Path)
 }
 
 // PathToURI converts a filesystem path to a file:// URI.
 func PathToURI(path string) string {
-	path = fileURIPath(path)
+	host, path := fileURIPath(path)
 	if strings.HasPrefix(path, "/") {
-		file := url.URL{Path: path}
-		return "file://" + file.EscapedPath()
+		file := url.URL{Scheme: "file", Host: host, Path: path}
+		return file.String()
 	}
 	return path
 }

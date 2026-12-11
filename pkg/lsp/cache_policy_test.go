@@ -220,6 +220,31 @@ func TestEditorCachePoliciesIncludeUnopenedSiblings(t *testing.T) {
 	}
 }
 
+func TestEditorResolvesUnopenedSiblingsWithURIReservedCharacters(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Luxo #1 %20")
+	dir := filepath.Join(root, "origin", "main")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	helper := filepath.Join(dir, "helper.luxo")
+	if err := os.WriteFile(helper, []byte(`fn answer(): Int { return 42 }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	uri := PathToURI(filepath.Join(dir, "api.luxo"))
+	if !strings.Contains(uri, "Luxo%20%231%20%2520/") {
+		t.Fatalf("URI must escape the path exactly once: %s", uri)
+	}
+	store := NewDocumentStore()
+	doc := store.Open(uri, 1, `api value(): Int { return answer() }`)
+	if got := editorDiagnostics(doc); got != "" {
+		t.Fatal(got)
+	}
+	def := doc.Result.Scope.Lookup("answer")
+	if def == nil || def.Pos.File != helper || URIToPath(PathToURI(def.Pos.File)) != helper {
+		t.Fatalf("unexpected sibling definition %+v", def)
+	}
+}
+
 func TestEditorSiblingDiscoveryIgnoresOpenAndUnreadableFiles(t *testing.T) {
 	root := cacheEditorProject(t)
 	dir := filepath.Join(root, "origin", "main")
@@ -241,7 +266,7 @@ func TestEditorSiblingDiscoveryIgnoresOpenAndUnreadableFiles(t *testing.T) {
 	open := &Document{URI: PathToURI(filepath.Join(dir, "api.luxo")), Content: "unsaved buffer"}
 	store := NewDocumentStore()
 	discovered := store.discoverSiblingFiles([]*Document{open})
-	if len(discovered) != 1 || discovered[0].URI != PathToURI(filepath.Join(dir, "helper.luxo")) || discovered[0].Content != "fn answer(): Int { return 42 }" {
+	if len(discovered) != 1 || discovered[0].path != filepath.Join(dir, "helper.luxo") || discovered[0].content != "fn answer(): Int { return 42 }" {
 		t.Fatalf("unexpected discovered files: %+v", discovered)
 	}
 	if open.Content != "unsaved buffer" {
