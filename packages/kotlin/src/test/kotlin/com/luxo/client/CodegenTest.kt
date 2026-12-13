@@ -3,13 +3,20 @@ package com.luxo.client
 import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.io.InterruptedIOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionSpec
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -408,6 +415,90 @@ class CodegenTest {
     @Test
     fun introspectionDeadlineIncludesProgressingBody() = checkIntrospectionTimeout(sendHeaders = true, trickle = true)
 
+    @Test
+    fun introspectionDoesNotRetryServiceUnavailable() = withCodegenDirectory("introspection-retry-") { root ->
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val attempts = AtomicInteger()
+        val body = numberedSchema("apis", 1)
+        server.createContext("/luvia") { exchange ->
+            exchange.use {
+                if (attempts.incrementAndGet() == 1) {
+                    it.responseHeaders.set("Retry-After", "0")
+                    it.sendResponseHeaders(503, -1)
+                } else {
+                    it.sendResponseHeaders(200, body.size.toLong())
+                    it.responseBody.write(body)
+                }
+            }
+        }
+        try {
+            server.start()
+            val failure = assertFailsWith<RuntimeException> {
+                LuxoCodegen.generate("http://127.0.0.1:${server.address.port}/luvia", "key", root.path)
+            }
+            assertContains(failure.message.orEmpty(), "HTTP 503")
+            assertEquals(1, attempts.get())
+            assertTrue(root.list().orEmpty().isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun introspectionDeadlineIncludesBlockedDNS() = checkBlockedDNS(interrupt = false)
+
+    @Test
+    fun introspectionPreservesCallerInterruption() = checkBlockedDNS(interrupt = true)
+
+    private fun checkBlockedDNS(interrupt: Boolean) = withCodegenDirectory("introspection-dns-") { root ->
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val resolver = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                started.countDown()
+                try {
+                    release.await(8, TimeUnit.SECONDS)
+                    return listOf(InetAddress.getLoopbackAddress())
+                } finally {
+                    finished.countDown()
+                }
+            }
+        }
+        val client = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT))
+            .proxy(Proxy.NO_PROXY).dns(resolver).callTimeout(if (interrupt) 30 else 1, TimeUnit.SECONDS).build()
+        val call = client.newCall(LuxoCodegen.introspectionCall("http://schema.invalid/luvia", "key").request())
+        val caller = Executors.newSingleThreadExecutor()
+        val thread = AtomicReference<Thread>()
+        try {
+            val result = caller.submit<RuntimeException> {
+                thread.set(Thread.currentThread())
+                val failure = assertFailsWith<RuntimeException> {
+                    LuxoCodegen.generate(call, root.path, "example", File(root, "schema.json").path)
+                }
+                assertEquals(interrupt, Thread.currentThread().isInterrupted)
+                failure
+            }
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            if (interrupt) thread.get().interrupt()
+            val failure = result.get(3, TimeUnit.SECONDS)
+            if (interrupt) {
+                assertContains(failure.message.orEmpty(), "introspection interrupted")
+                assertIs<InterruptedException>(failure.cause)
+            } else {
+                assertContains(failure.message.orEmpty(), "introspection timed out after 1s")
+            }
+            assertTrue(call.isCanceled())
+        } finally {
+            release.countDown()
+            caller.shutdownNow()
+            client.dispatcher.executorService.shutdown()
+        }
+        assertTrue(finished.await(3, TimeUnit.SECONDS))
+        assertTrue(client.dispatcher.executorService.awaitTermination(3, TimeUnit.SECONDS))
+        assertTrue(root.list().orEmpty().isEmpty())
+    }
+
     private fun checkIntrospectionTimeout(sendHeaders: Boolean, trickle: Boolean = false) =
         withCodegenDirectory("introspection-timeout-") { root ->
             val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -736,7 +827,7 @@ class CodegenTest {
     fun introspectionDoesNotForwardKeyThroughRedirect() = withCodegenDirectory("introspection-redirect-") { root ->
         val source = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val target = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val received = java.util.concurrent.atomic.AtomicReference<String?>()
+        val received = AtomicReference<String?>()
         target.createContext("/capture") { exchange ->
             exchange.use {
                 received.set(it.requestHeaders.getFirst("X-Introspection-Key"))

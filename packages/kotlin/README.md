@@ -290,14 +290,15 @@ LUXO_INTROSPECTION_KEY=YOUR_KEY ./gradlew luxoGenerate build
 ```
 
 In source builds after `1.0.0-beta.1`, `luxoGenerate` allows 30 seconds by default
-for the entire Schema request, including connection setup, response headers and
+for the entire Schema request, including DNS, connection setup, response headers and
 the complete body. Set `luxo { schemaTimeoutSeconds.set(60) }` or pass
 `-Pluxo.schemaTimeoutSeconds=60` to change it. Use a positive whole number of
-seconds. A timeout fails generation before writing the snapshot or Kotlin files.
+seconds. The generator does not follow redirects or retry HTTP errors.
+A timeout fails generation before writing the snapshot or Kotlin files.
 The runtime client's `timeoutSeconds` is independent.
 
 从 `1.0.0-beta.1` 之后的源码构建开始，`luxoGenerate` 拉取 Schema 默认限时 30 秒，
-包括建连、等待响应头和读完响应体。
+包括 DNS 解析、建连、等待响应头和读完响应体。生成器不跟随重定向，也不重试 HTTP 错误。
 可通过 `luxo { schemaTimeoutSeconds.set(60) }` 或 `-Pluxo.schemaTimeoutSeconds=60`
 设置正整数秒数。超时会终止生成，保留原有快照和 Kotlin 文件。业务请求的
 `timeoutSeconds` 独立生效。

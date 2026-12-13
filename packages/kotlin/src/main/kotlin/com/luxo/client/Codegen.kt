@@ -2,13 +2,21 @@ package com.luxo.client
 
 import kotlinx.serialization.json.*
 import java.io.File
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionSpec
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Generate typed Kotlin client from Luxo schema introspection.
@@ -47,13 +55,14 @@ object LuxoCodegen {
         schemaFile: String?,
     ) {
         val bytes = try {
-            call.execute().use { response ->
-                if (response.code != 200) throw RuntimeException("HTTP ${response.code}")
-                checkNotNull(response.body).bytes()
-            }
+            Introspection.download(call)
         } catch (e: InterruptedIOException) {
             val seconds = TimeUnit.NANOSECONDS.toSeconds(call.timeout().timeoutNanos())
             throw RuntimeException("luxo introspection timed out after ${seconds}s", e)
+        } catch (e: InterruptedException) {
+            call.cancel()
+            Thread.currentThread().interrupt()
+            throw RuntimeException("luxo introspection interrupted", e)
         } catch (e: Exception) {
             throw RuntimeException("luxo introspection failed: ${e.message}", e)
         }
@@ -82,14 +91,53 @@ object LuxoCodegen {
     }
 
     private object Introspection {
+        // A blocked system resolver must not keep the generator JVM alive.
+        private val dispatcher = Dispatcher(Executors.newCachedThreadPool { task ->
+            Thread(task, "luxo-schema").apply { isDaemon = true }
+        })
+
         // A local HTTP generator should not load the JVM trust store on startup.
         val http by lazy { builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build() }
         val https by lazy { builder().build() }
 
         private fun builder() = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
+            .addNetworkInterceptor { chain ->
+                // Inspect the first status before OkHttp can retry a 503 with Retry-After: 0.
+                val response = chain.proceed(chain.request())
+                if (response.code != 200) {
+                    response.close()
+                    throw IOException("HTTP ${response.code}")
+                }
+                response
+            }
+
+        fun download(call: Call): ByteArray {
+            val result = CompletableFuture<ByteArray>()
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    result.completeExceptionally(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    runCatching { response.use { checkNotNull(it.body).bytes() } }
+                        .fold(result::complete, result::completeExceptionally)
+                }
+            })
+            // Socket cancellation cannot interrupt all DNS implementations. Only the caller
+            // can generate files, and it must be able to stop waiting independently.
+            return try {
+                result.get(call.timeout().timeoutNanos(), TimeUnit.NANOSECONDS)
+            } catch (e: TimeoutException) {
+                call.cancel()
+                throw InterruptedIOException("schema request deadline exceeded").apply { initCause(e) }
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
     }
 
     internal fun introspectionCall(endpoint: String, key: String, timeoutSeconds: Int = 30): Call {
