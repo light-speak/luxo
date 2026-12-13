@@ -516,10 +516,19 @@ if (dec.error !== null) throw new Error(dec.error)
 
 ## Build and verification
 
-`pnpm build` bundles JavaScript with tsdown and emits declarations from source with
-the TypeScript 7 CLI. The CJS (`dist/index.js`) and ESM (`dist/index.mjs`) entries
-remain separate; `dist/index.d.ts` is the public declaration entry. The bundler is
-a development dependency, not part of the SDK runtime.
+`pnpm build` emits CommonJS and ESM bundles with tsdown and declarations with
+TypeScript 7. The root declaration is `dist/index.d.ts`. The bundler is only
+needed during development.
+
+By default, Node.js loads the same CommonJS implementation for `import` and
+`require()` at both `@luxojs/client` and `@luxojs/client/node`. With a single
+installed copy, errors from either loader pass `instanceof LuxoError`. Browser
+imports and Node bundlers that set the `module` condition keep the ESM entry
+for tree shaking. Separate copies of the SDK can still have distinct classes.
+
+Node.js 默认让 `import` 和 `require()` 共享同一份安装中的 SDK 类，跨入口捕获
+错误时可以用 `instanceof LuxoError`。浏览器和启用 `module` 条件的 Node 打包器
+仍能使用 ESM 并移除未用代码。安装或打包了多份 SDK 时，各副本的类仍可能不同。
 
 Run `pnpm typecheck` for strict production-source checks and `pnpm test` for the
 unit suite. The React and Vite plugin consumer suites also verify built client
