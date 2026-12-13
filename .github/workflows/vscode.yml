@@ -1,0 +1,65 @@
+name: VS Code extension
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vscode.yml'
+      - '.node-version'
+      - 'editors/vscode/**'
+      - 'cmd/luxo-lsp/**'
+      - 'pkg/lsp/**'
+      - 'go.mod'
+      - 'go.sum'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/vscode.yml'
+      - '.node-version'
+      - 'editors/vscode/**'
+      - 'cmd/luxo-lsp/**'
+      - 'pkg/lsp/**'
+      - 'go.mod'
+      - 'go.sum'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: VS Code extension (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            suffix: ''
+          - os: macos-latest
+            suffix: ''
+          - os: windows-latest
+            suffix: '.exe'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Test native file URI handling
+        env:
+          GOWORK: 'off'
+        run: go test ./pkg/lsp -run 'TestWindows(Drive|UNC)FileURIs|TestEditorResolvesUnopenedSiblingsWithURIReservedCharacters'
+      - name: Build the language server
+        env:
+          GOWORK: 'off'
+        run: |
+          node -e "require('node:fs').mkdirSync('.tmp', { recursive: true })"
+          go build -o .tmp/luxo-lsp${{ matrix.suffix }} ./cmd/luxo-lsp
+      - name: Run extension and language server smoke tests
+        env:
+          LUXO_TEST_LSP_BINARY: ${{ github.workspace }}/.tmp/luxo-lsp${{ matrix.suffix }}
+        run: npm --prefix editors/vscode test

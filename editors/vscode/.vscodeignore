@@ -1,3 +1,4 @@
 examples/
+extension.test.js
 *.vsix
 .vscodeignore

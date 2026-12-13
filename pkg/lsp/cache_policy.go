@@ -11,13 +11,19 @@ import (
 // documentProjectRoot follows the same project/origin layout as the CLI. A
 // standalone document uses its own directory, never the language server's cwd.
 func documentProjectRoot(path string) string {
-	start := filepath.Dir(path)
-	for dir := start; ; dir = filepath.Dir(dir) {
+	if origin := documentOrigin(path); origin != "" {
+		return filepath.Dir(origin)
+	}
+	return filepath.Dir(path)
+}
+
+func documentOrigin(path string) string {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 		if filepath.Base(dir) == "origin" {
-			return filepath.Dir(dir)
+			return dir
 		}
 		if parent := filepath.Dir(dir); parent == dir {
-			return start
+			return ""
 		}
 	}
 }

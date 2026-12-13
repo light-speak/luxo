@@ -9,8 +9,8 @@
     { "include": "#directives" },
     { "include": "#declarations" },
     { "include": "#field-definitions" },
-    { "include": "#function-calls" },
     { "include": "#keywords" },
+    { "include": "#function-calls" },
     { "include": "#operators" },
     { "include": "#types" },
     { "include": "#constants" },
@@ -263,7 +263,7 @@
         {
           "comment": "流程控制 — 和 if/for/return 同色",
           "name": "keyword.control.luxo",
-          "match": "\\b(when|if|else|for|in|return|break|is|throw|emit|async|await|yield)\\b"
+          "match": "\\b(when|if|else|for|in|return|break|continue|is|throw|emit|async|await|yield)\\b"
         },
         {
           "comment": "val/var — 和 var/let/const 同色",

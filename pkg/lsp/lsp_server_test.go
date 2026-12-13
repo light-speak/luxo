@@ -5420,8 +5420,8 @@ func TestInitializedRegistersFileWatchers(t *testing.T) {
 	if !strings.Contains(resp, "workspace/didChangeWatchedFiles") {
 		t.Error("expected didChangeWatchedFiles registration")
 	}
-	if !strings.Contains(resp, "**/*.gen.go") {
-		t.Error("expected *.gen.go glob pattern")
+	if strings.Contains(resp, "**/*.gen.go") {
+		t.Error("generated Go does not need a watcher")
 	}
 	if !strings.Contains(resp, "**/*.luxo") {
 		t.Error("expected *.luxo glob pattern")
@@ -5434,10 +5434,10 @@ func TestDidChangeWatchedFilesTriggersReanalysis(t *testing.T) {
 	// Open a document (openDoc resets the output buffer)
 	openDoc(server, output, "file:///test.luxo", "model User { name: String }")
 
-	// Simulate a watched file change event (e.g., after `luxo gen`)
+	// Simulate a watched source file change.
 	params, _ := json.Marshal(DidChangeWatchedFilesParams{
 		Changes: []FileEvent{
-			{URI: "file:///service/user/luxo/model.gen.go", Type: 2},
+			{URI: "file:///origin/main/model.luxo", Type: 2},
 		},
 	})
 	err := server.handleMessage(&Request{
@@ -5455,6 +5455,26 @@ func TestDidChangeWatchedFilesTriggersReanalysis(t *testing.T) {
 	resp := output.String()
 	if !strings.Contains(resp, "publishDiagnostics") {
 		t.Error("expected diagnostics to be republished after watched file change")
+	}
+}
+
+func TestDidChangeWatchedFilesIgnoresGeneratedGo(t *testing.T) {
+	server, output := newTestServer()
+	openDoc(server, output, "file:///test.luxo", "model User { name: String }")
+	params, err := json.Marshal(DidChangeWatchedFilesParams{Changes: []FileEvent{
+		{URI: "file:///service/user/luxo/model.gen.go", Type: 2},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.handleDidChangeWatchedFiles(&Request{Params: params}); err != nil {
+		t.Fatal(err)
+	}
+	server.docs.debounceMu.Lock()
+	defer server.docs.debounceMu.Unlock()
+	if server.docs.debounceTimer != nil {
+		server.docs.debounceTimer.Stop()
+		t.Fatal("generated Go files are not inputs to language analysis")
 	}
 }
 

@@ -2,5 +2,5 @@
 
 package lsp
 
-func localFilePath(path string) string { return path }
-func fileURIPath(path string) string   { return path }
+func localFilePath(_, path string) string      { return path }
+func fileURIPath(path string) (string, string) { return "", path }
