@@ -307,4 +307,5 @@ tasks.register<JavaExec>("luxoGenerate") {
         project.findProperty("luxo.schemaFile")?.toString()
             ?: layout.buildDirectory.file("luxo/luxo.schema.json").get().asFile.absolutePath,
     )
+    project.findProperty("luxo.schemaTimeoutSeconds")?.let { args(it.toString()) }
 }
