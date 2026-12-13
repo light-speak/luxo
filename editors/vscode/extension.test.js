@@ -10,10 +10,11 @@ const vm = require('node:vm');
 
 const extensionSource = fs.readFileSync(path.join(__dirname, 'extension.js'), 'utf8');
 const State = { Stopped: 1, Running: 2, Starting: 3 };
+const CloseAction = { Restart: 1, DoNotRestart: 2 };
 
 function fixture({
     platform = 'linux', env = {}, configured = '', files = [], directories = [],
-    goEnv = {}, goEnvError, install, start, home = platform === 'win32' ? 'C:\\Users\\dev' : '/home/dev',
+    goEnv = {}, goEnvError, install, start, stopError, home = platform === 'win32' ? 'C:\\Users\\dev' : '/home/dev',
 } = {}) {
     const fsPaths = platform === 'win32' ? path.win32 : path.posix;
     const executableFiles = new Set(files);
@@ -67,6 +68,7 @@ function fixture({
                     clients.push(this);
                     this.command = serverOptions.command;
                     this.watchers = clientOptions.synchronize.fileEvents;
+                    this.clientOptions = { errorHandler: { closed: () => ({ action: CloseAction.Restart }) }, ...clientOptions };
                     this.state = State.Stopped;
                 }
                 start() {
@@ -85,12 +87,19 @@ function fixture({
                     }
                 }
                 async stop() {
+                    if (this.state === State.Starting) throw new Error('client is still starting');
                     assert.equal(this.state, State.Running, 'the language client only stops a running connection');
+                    if (stopError) throw stopError;
                     this.stopped = true;
                     this.state = State.Stopped;
                 }
+                async dispose() {
+                    this.disposed = true;
+                    await this.stop();
+                }
+                error(message) { errors.push(message); }
             },
-            State,
+            State, CloseAction,
             TransportKind: { stdio: 0 },
         },
         path: fsPaths,
@@ -130,13 +139,20 @@ function fixture({
         module: { exports: {} },
         process: { platform, env },
         AbortController,
+        setTimeout, clearTimeout,
         require(name) {
             assert.ok(Object.hasOwn(mocks, name), 'unexpected dependency: ' + name);
             return mocks[name];
         },
     };
     vm.runInNewContext(extensionSource, sandbox, { filename: path.join(__dirname, 'extension.js') });
-    return { ...sandbox.module.exports, context, calls, errors, watchers, lines, clients };
+    const { activate: hostActivate, deactivate } = sandbox.module.exports;
+    // Give the in-memory Go and language client callbacks one turn to finish.
+    async function activate(context) {
+        await hostActivate(context);
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+    return { activate, hostActivate, deactivate, context, calls, errors, watchers, lines, clients };
 }
 
 test('starts a configured absolute executable and disposes the output and watchers', async () => {
@@ -319,7 +335,29 @@ test('logs installation errors and surfaces startup errors to the user', async (
     assert.match(launch.errors.join(), /start/);
 });
 
-test('deactivation aborts installation and prevents late startup', async () => {
+test('reports non-Error startup rejections without exposing multiline details in the popup', async () => {
+    const testExtension = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'],
+        start: () => Promise.reject('startup failed\nextra details'),
+    });
+    await testExtension.activate(testExtension.context);
+    assert.match(testExtension.lines.join(), /extra details/);
+    assert.match(testExtension.errors.join(), /startup failed/);
+    assert.doesNotMatch(testExtension.errors.join(), /extra details/);
+});
+
+test('forwards active client errors and propagates a running server shutdown failure', async () => {
+    const stopError = new Error('shutdown failed');
+    const testExtension = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'], stopError,
+    });
+    await testExtension.activate(testExtension.context);
+    testExtension.clients[0].error('server error');
+    assert.deepEqual(testExtension.errors, ['server error']);
+    await assert.rejects(testExtension.deactivate(), stopError);
+});
+
+test('activation finishes during installation so the host can abort it on shutdown', async () => {
     let finishInstall;
     let beginInstall;
     const installing = new Promise((resolve) => { beginInstall = resolve; });
@@ -333,13 +371,14 @@ test('deactivation aborts installation and prevents late startup', async () => {
             });
         },
     });
-    const activation = testExtension.activate(testExtension.context);
-    await Promise.race([installing, activation]);
+    const activation = testExtension.hostActivate(testExtension.context);
+    assert.equal(activation, undefined, 'activation must not wait for the installation');
+    await installing;
     assert.ok(finishInstall, 'async installation should have started');
     await testExtension.deactivate();
     assert.equal(testExtension.calls[1].options.signal.aborted, true);
     finishInstall();
-    await activation;
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(testExtension.clients, []);
     assert.deepEqual(testExtension.errors, []);
 });
@@ -424,6 +463,61 @@ test('deactivation leaves an already disconnected client alone', async () => {
     client.state = State.Stopped;
     await testExtension.deactivate();
     assert.equal(client.stopped, undefined);
+});
+
+for (const outcome of ['exits', 'responds']) {
+    test(`deactivation waits for a server that ${outcome} during delayed cleanup`, async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const pending = Promise.withResolvers();
+        const testExtension = fixture({
+            configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'], start: () => pending.promise,
+        });
+        await testExtension.activate(testExtension.context);
+        const client = testExtension.clients[0];
+        let closed = false;
+        const closing = testExtension.deactivate().finally(() => { closed = true; });
+        t.mock.timers.tick(499);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(client.disposed, undefined);
+        t.mock.timers.tick(1);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(client.disposed, true);
+        assert.equal(closed, false);
+        if (outcome === 'responds') pending.resolve();
+        else pending.reject(new Error('server exited after disposal'));
+        await closing;
+        assert.equal(client.state, State.Stopped);
+        assert.equal(Boolean(client.stopped), outcome === 'responds');
+        assert.deepEqual(testExtension.errors, []);
+    });
+}
+
+test('deactivation releases a restart that never completes initialization', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let restarting = false;
+    const testExtension = fixture({
+        configured: '/tools/luxo-lsp', files: ['/tools/luxo-lsp'],
+        start: () => restarting ? new Promise(() => {}) : undefined,
+    });
+    await testExtension.activate(testExtension.context);
+    const client = testExtension.clients[0];
+    client.state = State.Stopped;
+    restarting = true;
+    void client.start();
+    assert.equal(client.clientOptions.errorHandler.closed().action, CloseAction.Restart);
+    const closing = testExtension.deactivate();
+    t.mock.timers.tick(500);
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(2500);
+    await closing;
+    assert.equal(client.disposed, true);
+    assert.equal(client.stopped, undefined);
+    assert.equal(client.clientOptions.errorHandler.closed().action, CloseAction.DoNotRestart);
+    assert.equal(client.clientOptions.initializationFailedHandler(new Error('closed')), false);
+    // Version 9 also calls stop() without awaiting it when initialize fails.
+    await client.stop();
+    client.error('late initialization error');
+    assert.deepEqual(testExtension.errors, []);
 });
 
 test('the packaged grammar highlights continue as a control keyword', () => {

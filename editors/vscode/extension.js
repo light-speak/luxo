@@ -1,5 +1,5 @@
 const vscode = require('vscode');
-const { LanguageClient, State, TransportKind } = require('vscode-languageclient/node');
+const { CloseAction, LanguageClient, State, TransportKind } = require('vscode-languageclient/node');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -108,12 +108,15 @@ async function installLspBinary(go, goEnv, directory, home, signal) {
     return binary;
 }
 
-async function activate(context) {
+function activate(context) {
     activation = new AbortController();
-    const { signal } = activation;
     const outputChannel = vscode.window.createOutputChannel('Luxo Language Server');
     context.subscriptions.push(outputChannel);
+    // VS Code can only deactivate an extension after its activation has finished.
+    void startClient(context, activation.signal, outputChannel);
+}
 
+async function startClient(context, signal, outputChannel) {
     try {
         const binary = await findLspBinary(signal, outputChannel);
         if (signal.aborted) return;
@@ -131,7 +134,7 @@ async function activate(context) {
         };
 
         outputChannel.appendLine('LSP binary: ' + binary);
-        client = new LanguageClient('luxo', 'Luxo Language Server', serverOptions, clientOptions);
+        client = new LuxoLanguageClient('luxo', 'Luxo Language Server', serverOptions, clientOptions);
         await client.start();
         if (!signal.aborted) outputChannel.appendLine('Luxo LSP started');
     } catch (error) {
@@ -139,25 +142,63 @@ async function activate(context) {
         client = undefined;
         outputChannel.appendLine('Luxo LSP failed: ' + error);
         vscode.window.showErrorMessage('Luxo: could not start the language server. ' +
-            error.message.split('\n')[0] + ' See the Luxo Language Server output for details.');
+            String(error?.message ?? error).split('\n')[0] + ' See the Luxo Language Server output for details.');
+    }
+}
+
+class LuxoLanguageClient extends LanguageClient {
+    error(...args) {
+        if (!this.closing) super.error(...args);
+    }
+
+    async stop(timeout) {
+        // Version 9 calls stop() without awaiting it on initialization failure.
+        // It schedules child cleanup but rejects protocol shutdown while starting.
+        const starting = this.state === State.Starting;
+        try {
+            await super.stop(timeout);
+        } catch (error) {
+            if (!starting) throw error;
+        }
+    }
+
+    async close() {
+        this.closing = true;
+        this.clientOptions.initializationFailedHandler = () => false;
+        this.clientOptions.errorHandler.closed = () => ({ action: CloseAction.DoNotRestart, handled: true });
+        if (this.state === State.Starting) {
+            // start() returns the pending initialization, including during automatic restarts.
+            const pending = this.start();
+            await waitForStartup(pending, 500);
+            if (this.state === State.Starting) {
+                await this.dispose();
+                // Keep the host alive for the client's delayed (2 s) process cleanup.
+                await waitForStartup(pending, 2500);
+                if (this.state === State.Running) await this.stop(1000);
+                return;
+            }
+        }
+        if (this.state !== State.Stopped) await this.dispose();
+    }
+}
+
+async function waitForStartup(pending, timeout) {
+    let timer;
+    try {
+        await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(resolve, timeout); })]);
+    } catch {
+        // The startup path already handles initialization errors.
+    } finally {
+        clearTimeout(timer);
     }
 }
 
 async function deactivate() {
     activation?.abort();
+    activation = undefined;
     const activeClient = client;
     client = undefined;
-    if (!activeClient) return;
-
-    if (activeClient.state === State.Starting) {
-        // start() returns the pending initialization when the client is already starting.
-        try {
-            await activeClient.start();
-        } catch {
-            return;
-        }
-    }
-    if (activeClient.state === State.Running) await activeClient.stop();
+    await activeClient?.close();
 }
 
 module.exports = { activate, deactivate };

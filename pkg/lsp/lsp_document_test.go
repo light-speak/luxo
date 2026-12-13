@@ -330,6 +330,16 @@ func TestWindowsUNCFileURIs(t *testing.T) {
 	if got := URIToPath("file://localhost/C:/Work/source.luxo"); got != `C:\Work\source.luxo` {
 		t.Errorf("local drive file URI: %q", got)
 	}
+	for _, host := range []string{"localhost", "LOCALHOST"} {
+		share := `\\` + host + `\share\Work #1\source.luxo`
+		want := "file:////" + host + "/share/Work%20%231/source.luxo"
+		if got := PathToURI(share); got != want {
+			t.Errorf("PathToURI(%q) = %q, want %q", share, got, want)
+		}
+		if got := URIToPath(want); got != share {
+			t.Errorf("URIToPath(%q) = %q, want %q", want, got, share)
+		}
+	}
 }
 
 func TestTokenAt(t *testing.T) {
