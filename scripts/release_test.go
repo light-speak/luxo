@@ -71,9 +71,17 @@ func TestGoAdapterCandidateBindings(t *testing.T) {
 			if strings.Contains(manifest, "replace ") {
 				t.Fatal("published module must not depend on workspace replacements")
 			}
+			// Local replacements bypass both checksums when testing inside go.work.
+			sums := readQualityFile(t, "../"+path+"/go.sum")
 			for _, dependency := range internalRequirements.FindAllStringSubmatch(manifest, -1) {
 				if dependency[2] != version {
 					t.Errorf("%s requires %s at %s, want %s", path, dependency[1], dependency[2], version)
+				}
+				for _, suffix := range []string{"", "/go.mod"} {
+					key := dependency[1] + " " + dependency[2] + suffix
+					if !regexp.MustCompile("(?m)^" + regexp.QuoteMeta(key) + " h1:[A-Za-z0-9+/]{43}=$").MatchString(sums) {
+						t.Errorf("%s/go.sum needs a checksum for %s", path, key)
+					}
 				}
 			}
 		})
