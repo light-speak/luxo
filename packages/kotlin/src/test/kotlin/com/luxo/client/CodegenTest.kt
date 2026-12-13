@@ -2,16 +2,27 @@ package com.luxo.client
 
 import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.io.InterruptedIOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionSpec
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class CodegenTest {
@@ -396,13 +407,163 @@ class CodegenTest {
     }
 
     @Test
-    fun `introspection key is sent only in the canonical header`() {
-        val connection = LuxoCodegen.introspectionConnection("https://api.example.com/luvia", "secret-key")
+    fun introspectionTimeoutBeforeHeaders() = checkIntrospectionTimeout(sendHeaders = false)
 
-        assertEquals("secret-key", connection.getRequestProperty("X-Introspection-Key"))
-        assertEquals("\$schema", connection.url.query)
-        assertFalse(connection.url.toString().contains("key="))
-        connection.disconnect()
+    @Test
+    fun introspectionTimeoutDuringBody() = checkIntrospectionTimeout(sendHeaders = true)
+
+    @Test
+    fun introspectionDeadlineIncludesProgressingBody() = checkIntrospectionTimeout(sendHeaders = true, trickle = true)
+
+    @Test
+    fun introspectionDoesNotRetryServiceUnavailable() = withCodegenDirectory("introspection-retry-") { root ->
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val attempts = AtomicInteger()
+        val body = numberedSchema("apis", 1)
+        server.createContext("/luvia") { exchange ->
+            exchange.use {
+                if (attempts.incrementAndGet() == 1) {
+                    it.responseHeaders.set("Retry-After", "0")
+                    it.sendResponseHeaders(503, -1)
+                } else {
+                    it.sendResponseHeaders(200, body.size.toLong())
+                    it.responseBody.write(body)
+                }
+            }
+        }
+        try {
+            server.start()
+            val failure = assertFailsWith<RuntimeException> {
+                LuxoCodegen.generate("http://127.0.0.1:${server.address.port}/luvia", "key", root.path)
+            }
+            assertContains(failure.message.orEmpty(), "HTTP 503")
+            assertEquals(1, attempts.get())
+            assertTrue(root.list().orEmpty().isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun introspectionDeadlineIncludesBlockedDNS() = checkBlockedDNS(interrupt = false)
+
+    @Test
+    fun introspectionPreservesCallerInterruption() = checkBlockedDNS(interrupt = true)
+
+    private fun checkBlockedDNS(interrupt: Boolean) = withCodegenDirectory("introspection-dns-") { root ->
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val resolver = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                started.countDown()
+                try {
+                    release.await(8, TimeUnit.SECONDS)
+                    return listOf(InetAddress.getLoopbackAddress())
+                } finally {
+                    finished.countDown()
+                }
+            }
+        }
+        val client = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT))
+            .proxy(Proxy.NO_PROXY).dns(resolver).callTimeout(if (interrupt) 30 else 1, TimeUnit.SECONDS).build()
+        val call = client.newCall(LuxoCodegen.introspectionCall("http://schema.invalid/luvia", "key").request())
+        val caller = Executors.newSingleThreadExecutor()
+        val thread = AtomicReference<Thread>()
+        try {
+            val result = caller.submit<RuntimeException> {
+                thread.set(Thread.currentThread())
+                val failure = assertFailsWith<RuntimeException> {
+                    LuxoCodegen.generate(call, root.path, "example", File(root, "schema.json").path)
+                }
+                assertEquals(interrupt, Thread.currentThread().isInterrupted)
+                failure
+            }
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            if (interrupt) thread.get().interrupt()
+            val failure = result.get(3, TimeUnit.SECONDS)
+            if (interrupt) {
+                assertContains(failure.message.orEmpty(), "introspection interrupted")
+                assertIs<InterruptedException>(failure.cause)
+            } else {
+                assertContains(failure.message.orEmpty(), "introspection timed out after 1s")
+            }
+            assertTrue(call.isCanceled())
+        } finally {
+            release.countDown()
+            caller.shutdownNow()
+            client.dispatcher.executorService.shutdown()
+        }
+        assertTrue(finished.await(3, TimeUnit.SECONDS))
+        assertTrue(client.dispatcher.executorService.awaitTermination(3, TimeUnit.SECONDS))
+        assertTrue(root.list().orEmpty().isEmpty())
+    }
+
+    private fun checkIntrospectionTimeout(sendHeaders: Boolean, trickle: Boolean = false) =
+        withCodegenDirectory("introspection-timeout-") { root ->
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val stalled = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val body = numberedSchema("apis", 1)
+            server.createContext("/luvia") { exchange ->
+                exchange.use {
+                    if (sendHeaders) {
+                        it.sendResponseHeaders(200, body.size.toLong())
+                        it.responseBody.write(body, 0, 1)
+                        it.responseBody.flush()
+                    }
+                    stalled.countDown()
+                    if (trickle) {
+                        for (index in 1 until body.size) {
+                            if (release.await(75, TimeUnit.MILLISECONDS)) return@use
+                            it.responseBody.write(body[index].toInt())
+                            it.responseBody.flush()
+                        }
+                    } else {
+                        release.await(4, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            val output = File(root, "generated").apply { mkdirs() }
+            val types = File(output, "Types.kt").apply { writeText("existing client") }
+            val snapshot = File(root, "schema.json").apply { writeText("existing schema") }
+            try {
+                server.start()
+                val endpoint = "http://127.0.0.1:${server.address.port}/luvia"
+                val failure = assertFailsWith<RuntimeException> {
+                    LuxoCodegenCli.main(arrayOf(endpoint, output.path, "example", snapshot.path, "1"))
+                }
+                assertEquals(0L, stalled.count)
+                assertIs<InterruptedIOException>(failure.cause)
+                assertContains(failure.message.orEmpty(), "introspection timed out")
+                assertEquals("existing schema", snapshot.readText())
+                assertEquals("existing client", types.readText())
+                assertEquals(setOf("Types.kt"), output.list()?.toSet())
+            } finally {
+                release.countDown()
+                server.stop(0)
+            }
+        }
+
+    @Test
+    fun introspectionRejectsInvalidTimeoutBeforeConnecting() = withCodegenDirectory("introspection-invalid-") { root ->
+        for (timeout in listOf("0", "-1", "none", "2147484", "99999999999999999999999")) {
+            val failure = assertFailsWith<IllegalArgumentException> {
+                LuxoCodegenCli.main(arrayOf("http://127.0.0.1:1", root.path, "example", File(root, "schema.json").path, timeout))
+            }
+            assertContains(failure.message.orEmpty(), "schemaTimeoutSeconds")
+            assertEquals(emptyList(), root.listFiles()?.toList())
+        }
+    }
+
+    @Test
+    fun `introspection key is sent only in the canonical header`() {
+        val call = LuxoCodegen.introspectionCall("https://api.example.com/luvia", "secret-key")
+        assertEquals(TimeUnit.SECONDS.toNanos(30), call.timeout().timeoutNanos())
+        val request = call.request()
+        assertEquals("secret-key", request.header("X-Introspection-Key"))
+        assertEquals("\$schema", request.url.encodedQuery)
+        assertFalse(request.url.toString().contains("key="))
     }
 
     @Test
@@ -655,11 +816,10 @@ class CodegenTest {
             "#section" to "\$schema",
             "?tenant=a%26b#section" to "tenant=a%26b&\$schema",
         )) {
-            val connection = LuxoCodegen.introspectionConnection("https://api.example.com/luvia$suffix", "secret")
-            assertEquals(query, connection.url.query)
-            assertEquals(null, connection.url.ref)
-            assertEquals("/luvia", connection.url.path)
-            connection.disconnect()
+            val url = LuxoCodegen.introspectionCall("https://api.example.com/luvia$suffix", "secret").request().url
+            assertEquals(query, url.encodedQuery)
+            assertEquals(null, url.fragment)
+            assertEquals("/luvia", url.encodedPath)
         }
     }
 
@@ -667,7 +827,7 @@ class CodegenTest {
     fun introspectionDoesNotForwardKeyThroughRedirect() = withCodegenDirectory("introspection-redirect-") { root ->
         val source = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val target = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val received = java.util.concurrent.atomic.AtomicReference<String?>()
+        val received = AtomicReference<String?>()
         target.createContext("/capture") { exchange ->
             exchange.use {
                 received.set(it.requestHeaders.getFirst("X-Introspection-Key"))

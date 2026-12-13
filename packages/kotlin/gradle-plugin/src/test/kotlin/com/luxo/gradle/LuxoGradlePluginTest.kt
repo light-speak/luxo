@@ -33,7 +33,10 @@ class LuxoGradlePluginTest {
         val extension = project.extensions.getByType(LuxoExtension::class.java)
         assertEquals("http://localhost:4000/luvia", extension.endpoint.get())
         assertEquals("com.luxo.generated", extension.packageName.get())
-        assertIs<LuxoGenerateTask>(project.tasks.getByName("luxoGenerate"))
+        val task = assertIs<LuxoGenerateTask>(project.tasks.getByName("luxoGenerate"))
+        assertNull(task.schemaTimeoutSeconds.orNull)
+        extension.schemaTimeoutSeconds.set(45)
+        assertEquals(45, task.schemaTimeoutSeconds.get())
         assertIs<KotlinCompilerPluginSupportPlugin>(project.plugins.getPlugin(LuxoGradlePlugin::class.java))
         assertFalse(
             compileKotlin.get().taskDependencies.getDependencies(compileKotlin.get())

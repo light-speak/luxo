@@ -2,8 +2,21 @@ package com.luxo.client
 
 import kotlinx.serialization.json.*
 import java.io.File
-import java.net.HttpURLConnection
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.URI
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionSpec
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Generate typed Kotlin client from Luxo schema introspection.
@@ -33,18 +46,25 @@ object LuxoCodegen {
         outDir: String,
         packageName: String = "com.luxo.generated",
         schemaFile: String? = null,
+    ) = generate(introspectionCall(endpoint, key), outDir, packageName, schemaFile)
+
+    internal fun generate(
+        call: Call,
+        outDir: String,
+        packageName: String,
+        schemaFile: String?,
     ) {
-        val connection = introspectionConnection(endpoint, key)
         val bytes = try {
-            val status = connection.responseCode
-            if (status != HttpURLConnection.HTTP_OK) {
-                throw RuntimeException("HTTP $status")
-            }
-            connection.inputStream.use { it.readBytes() }
+            Introspection.download(call)
+        } catch (e: InterruptedIOException) {
+            val seconds = TimeUnit.NANOSECONDS.toSeconds(call.timeout().timeoutNanos())
+            throw RuntimeException("luxo introspection timed out after ${seconds}s", e)
+        } catch (e: InterruptedException) {
+            call.cancel()
+            Thread.currentThread().interrupt()
+            throw RuntimeException("luxo introspection interrupted", e)
         } catch (e: Exception) {
             throw RuntimeException("luxo introspection failed: ${e.message}", e)
-        } finally {
-            connection.disconnect()
         }
         val body: String
         val schema = try {
@@ -70,14 +90,75 @@ object LuxoCodegen {
         println("[luxo] Generated types -> $outDir/")
     }
 
-    internal fun introspectionConnection(endpoint: String, key: String): HttpURLConnection {
+    private object Introspection {
+        // A blocked system resolver must not keep the generator JVM alive.
+        private val dispatcher = Dispatcher(Executors.newCachedThreadPool { task ->
+            Thread(task, "luxo-schema").apply { isDaemon = true }
+        })
+
+        // A local HTTP generator should not load the JVM trust store on startup.
+        val http by lazy { builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build() }
+        val https by lazy { builder().build() }
+
+        private fun builder() = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .addNetworkInterceptor { chain ->
+                // Inspect the first status before OkHttp can retry a 503 with Retry-After: 0.
+                val response = chain.proceed(chain.request())
+                if (response.code != 200) {
+                    response.close()
+                    throw IOException("HTTP ${response.code}")
+                }
+                response
+            }
+
+        fun download(call: Call): ByteArray {
+            val result = CompletableFuture<ByteArray>()
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    result.completeExceptionally(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    runCatching { response.use { checkNotNull(it.body).bytes() } }
+                        .fold(result::complete, result::completeExceptionally)
+                }
+            })
+            // Socket cancellation cannot interrupt all DNS implementations. Only the caller
+            // can generate files, and it must be able to stop waiting independently.
+            return try {
+                result.get(call.timeout().timeoutNanos(), TimeUnit.NANOSECONDS)
+            } catch (e: TimeoutException) {
+                call.cancel()
+                throw InterruptedIOException("schema request deadline exceeded").apply { initCause(e) }
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+    }
+
+    internal fun introspectionCall(endpoint: String, key: String, timeoutSeconds: Int = 30): Call {
+        require(timeoutSeconds in 1..Int.MAX_VALUE / 1000) {
+            "luxo.schemaTimeoutSeconds must be an integer between 1 and ${Int.MAX_VALUE / 1000}"
+        }
         val base = URI(endpoint.substringBefore('#'))
         val separator = when (base.rawQuery) { null -> "?"; "" -> ""; else -> "&" }
-        return (URI("$base$separator\$schema").toURL().openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            requestMethod = "GET"
-            setRequestProperty("X-Introspection-Key", key)
-        }
+        val request = Request.Builder()
+            .url(URI("$base$separator\$schema").toURL())
+            .header("X-Introspection-Key", key)
+            .build()
+        val seconds = timeoutSeconds.toLong()
+        // Bound the entire exchange even if the server keeps sending a few bytes at a time.
+        val client = if (request.isHttps) Introspection.https else Introspection.http
+        return client.newBuilder()
+            .callTimeout(seconds, TimeUnit.SECONDS)
+            .connectTimeout(seconds, TimeUnit.SECONDS)
+            .readTimeout(seconds, TimeUnit.SECONDS)
+            .writeTimeout(seconds, TimeUnit.SECONDS)
+            .build().newCall(request)
     }
 
     internal fun luxoTypeToKt(type: String, schema: LuxoSchema): String {
@@ -933,12 +1014,16 @@ object LuxoCodegen {
 object LuxoCodegenCli {
     @JvmStatic
     fun main(args: Array<String>) {
-        require(args.isNotEmpty()) { "Usage: LuxoCodegenCli <endpoint> [outDir] [package] [schemaFile]" }
+        require(args.isNotEmpty()) {
+            "Usage: LuxoCodegenCli <endpoint> [outDir] [package] [schemaFile] [schemaTimeoutSeconds]"
+        }
         val endpoint = args[0]
         val key = System.getenv("LUXO_INTROSPECTION_KEY").orEmpty()
         val outDir = args.getOrElse(1) { "src/main/kotlin/com/luxo/generated" }
         val pkg = args.getOrElse(2) { "com.luxo.generated" }
         val schemaFile = args.getOrNull(3)
-        LuxoCodegen.generate(endpoint, key, outDir, pkg, schemaFile)
+        val call = if (args.size > 4) LuxoCodegen.introspectionCall(endpoint, key, args[4].toIntOrNull() ?: 0)
+            else LuxoCodegen.introspectionCall(endpoint, key)
+        LuxoCodegen.generate(call, outDir, pkg, schemaFile)
     }
 }
