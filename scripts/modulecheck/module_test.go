@@ -85,13 +85,27 @@ func TestIndependentCLI(t *testing.T) {
 }
 
 func TestCLIModuleBuildsWithReadOnlyMetadata(t *testing.T) {
+	checkReadOnlyMetadata(t, "cmd/luxo", "pkg/lux/pg")
+}
+
+func TestAdapterModulesBuildWithReadOnlyMetadata(t *testing.T) {
+	for _, module := range []string{"pkg/lux/pg", "pkg/lux/cache/redis", "pkg/lux/nats", "pkg/lux/storage/s3"} {
+		t.Run(module, func(t *testing.T) {
+			checkReadOnlyMetadata(t, module)
+		})
+	}
+}
+
+func checkReadOnlyMetadata(t *testing.T, module string, dependencies ...string) {
+	t.Helper()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
+	source := filepath.Join(root, module)
 	directory := consumerFixture(t, root, "", "")
 	for _, name := range []string{"go.mod", "go.sum"} {
-		data, err := os.ReadFile(filepath.Join(root, "cmd", "luxo", name))
+		data, err := os.ReadFile(filepath.Join(source, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,13 +113,16 @@ func TestCLIModuleBuildsWithReadOnlyMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runConsumer(t, directory, "mod", "edit", "-replace=github.com/light-speak/luxo="+root,
-		"-replace=github.com/light-speak/luxo/pkg/lux/pg="+filepath.Join(root, "pkg/lux/pg"))
-	command := exec.Command("go", "list", "-mod=readonly", "-modfile="+filepath.Join(directory, "go.mod"), "-deps", ".")
-	command.Dir = filepath.Join(root, "cmd", "luxo")
+	args := []string{"mod", "edit", "-replace=github.com/light-speak/luxo=" + root}
+	for _, dep := range dependencies {
+		args = append(args, "-replace=github.com/light-speak/luxo/"+dep+"="+filepath.Join(root, dep))
+	}
+	runConsumer(t, directory, args...)
+	command := exec.Command("go", "list", "-mod=readonly", "-modfile="+filepath.Join(directory, "go.mod"), "-deps", "./...")
+	command.Dir = source
 	command.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("CLI metadata needs updates outside the workspace: %v\n%s", err, output)
+		t.Fatalf("%s metadata needs updates outside the workspace: %v\n%s", module, err, output)
 	}
 }
 
