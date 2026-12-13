@@ -168,11 +168,76 @@ void check()
   expect(output.trim()).toBe('node-entry-ok')
 }, 60000)
 
+it.each(['import-first', 'require-first', 'overlapping'])('packed Node entries share classes with %s loads', async order => {
+  const script = join(directory, `mixed-${order}.mjs`)
+  writeFileSync(script, mixedConsumer)
+  for (const args of [[], ['--no-experimental-require-module']]) {
+    const output = await execute(process.execPath, [...args, script, order], { timeout: 15000 })
+    expect(output.trim()).toBe('mixed-entries-ok')
+  }
+}, 60000)
+
+const mixedConsumer = `
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+const loadESM = () => Promise.all([import('@luxojs/client'), import('@luxojs/client/node')])
+const loadCJS = () => [require('@luxojs/client'), require('@luxojs/client/node')]
+async function loadEntries(order) {
+  if (order === 'import-first') return [await loadESM(), loadCJS()]
+  if (order === 'require-first') return [loadCJS(), await loadESM()]
+  return Promise.all([loadESM(), loadCJS()])
+}
+
+const [[sender], [receiver]] = await loadEntries(process.argv[2])
+const server = createServer((req, res) => {
+  req.resume()
+  res.writeHead(404, { 'Content-Type': 'application/json' })
+  res.end('{"error":"NotFound","code":404,"message":"missing","traceId":"trace-404"}')
+})
+server.listen(0, '127.0.0.1')
+await once(server, 'listening')
+try {
+  const transport = new sender.FetchTransport('http://127.0.0.1:' + server.address().port, { mode: 'json' })
+  await assert.rejects(transport.call('read'), error => {
+    assert.equal(error.error, 'NotFound')
+    assert.equal(error.code, 404)
+    assert.equal(error.traceId, 'trace-404')
+    assert.ok(error instanceof sender.LuxoError)
+    assert.ok(error instanceof receiver.LuxoError)
+    return true
+  })
+} finally {
+  server.close()
+  server.closeAllConnections()
+}
+
+// Check the named exports that Node infers from both CommonJS bundles.
+const modules = await loadESM()
+const common = loadCJS()
+for (const [i, entry] of common.entries()) {
+  for (const [name, value] of Object.entries(entry)) assert.equal(modules[i][name], value, name)
+}
+assert.ok(modules[1].NodeHTTP2Transport.prototype instanceof common[0].FetchTransport)
+assert.equal(receiver.enumRawValue(new sender.UnknownEnumValue('State', 'new'), 'State'), 'new')
+console.log('mixed-entries-ok')
+`
+
 it.each(['cts', 'mts'])('packed .%s entry retires failures with unreadable decoder messages', async extension => {
   writeFileSync(join(directory, `diagnostic.${extension}`), diagnosticConsumer)
   await compile(`diagnostic.${extension}`, 'NodeNext', `diagnostic-${extension}`)
   const output = await execute(process.execPath, [join(directory, `diagnostic-${extension}`, `diagnostic.${extension === 'cts' ? 'cjs' : 'mjs'}`)], { timeout: 15000 })
   expect(output.trim()).toBe('decoder-diagnostic-ok:4')
+}, 60000)
+
+it('a bundled Node import of LuxoError leaves out unused transports', async () => {
+  writeFileSync(join(directory, 'node.ts'), "export { LuxoError } from '@luxojs/client'")
+  const source = await bundleRoot('node')
+  expect(source).toContain('LuxoError')
+  expect(source.match(/\b(?:FetchTransport|WsTransport|WxTransport)\b/)?.[0]).toBeUndefined()
 }, 60000)
 
 it('packed browser root compiles without Node types and bundles without Node globals', async () => {
@@ -191,22 +256,27 @@ export async function check() {
 }
 `)
   await compile('browser.ts', 'Bundler', 'browser-types')
-  writeFileSync(join(directory, 'bundle.config.mjs'), `export default {
-    entry: [${JSON.stringify(join(directory, 'browser.ts'))}], platform: 'browser',
-    format: 'iife', globalName: 'PackedClient', dts: false,
-    outDir: ${JSON.stringify(join(directory, 'browser-bundle'))},
-    outExtensions: () => ({ js: '.js' }), deps: { alwaysBundle: ['@luxojs/client'] }
-  }`)
-  await execute('pnpm', ['exec', 'tsdown', '--config', join(directory, 'bundle.config.mjs')], { cwd: packageRoot, timeout: 60000 })
-  const output = join(directory, 'browser-bundle')
-  const scripts = readdirSync(output, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.js'))
-  expect(scripts).toHaveLength(1)
-  const source = readFileSync(join(output, scripts[0]), 'utf8')
+  const source = await bundleRoot('browser')
   const result: unknown = await runInNewContext(`${source}; PackedClient.check()`, {
     Response, AbortController, DOMException, TextEncoder, TextDecoder, performance, setTimeout, clearTimeout,
   }, { timeout: 1000 })
   expect(result).toBe(true)
 }, 90000)
+
+async function bundleRoot(platform: 'node' | 'browser'): Promise<string> {
+  const config = join(directory, `${platform}.config.mjs`)
+  const output = join(directory, `${platform}-bundle`)
+  writeFileSync(config, `export default {
+    entry: [${JSON.stringify(join(directory, platform + '.ts'))}], platform: '${platform}',
+    ${platform === 'browser' ? "format: 'iife', globalName: 'PackedClient'" : "format: 'esm'"},
+    outDir: ${JSON.stringify(output)}, dts: false,
+    outExtensions: () => ({ js: '.js' }), deps: { alwaysBundle: ['@luxojs/client'] }
+  }`)
+  await execute('pnpm', ['exec', 'tsdown', '--config', config], { cwd: packageRoot, timeout: 60000 })
+  const scripts = readdirSync(output, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.js'))
+  expect(scripts).toHaveLength(1)
+  return readFileSync(join(output, scripts[0]), 'utf8')
+}
 
 async function compile(file: string, resolution: 'Bundler' | 'NodeNext', output: string): Promise<void> {
   const config = join(directory, `${output}.json`)

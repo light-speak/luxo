@@ -8,11 +8,19 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "node": {
+        "module": "./dist/index.mjs",
+        "default": "./dist/index.js"
+      },
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
     },
     "./node": {
       "types": "./dist/node.d.ts",
+      "node": {
+        "module": "./dist/node.mjs",
+        "default": "./dist/node.js"
+      },
       "import": "./dist/node.mjs",
       "require": "./dist/node.js"
     }
