@@ -2,11 +2,181 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import { renderHook, waitFor, act } from '@testing-library/react'
-import { createElement, StrictMode, type ReactNode } from 'react'
+import { createElement, startTransition, StrictMode, useLayoutEffect, type ReactNode } from 'react'
 import { QueryClient } from './query-client'
 import { useLuxoQuery } from './use-query'
 
 describe('useLuxoQuery', () => {
+  it.each([
+    { cached: false, enabled: true },
+    { cached: true, enabled: true },
+    { cached: false, enabled: false },
+  ])('reads only the new key from the first render (cached=$cached, enabled=$enabled)', async ({ cached, enabled }) => {
+    const queryClient = new QueryClient({ gcTime: Infinity })
+    if (!enabled) queryClient.setQueryData(['project', 'A'], 'A-data')
+    if (cached) queryClient.setQueryData(['project', 'B'], 'B-cache')
+    let finish!: (data: string) => void
+    const read = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+    const frames: { data: string | null; loading: boolean; error: Error | null }[] = []
+    const { result, rerender } = renderHook((project: string) => {
+      const state = useLuxoQuery(read, [], {
+        queryKey: ['project', project], queryClient, enabled,
+      })
+      if (project === 'B') frames.push(state)
+      return state
+    }, { initialProps: 'A' })
+    if (enabled) await act(async () => { finish('A-data') })
+    expect(result.current.data).toBe('A-data')
+
+    rerender('B')
+    expect(frames[0]).toMatchObject({ data: cached ? 'B-cache' : null, loading: enabled && !cached, error: null })
+    expect(result.current).toMatchObject({ data: cached ? 'B-cache' : null, loading: enabled })
+    expect(read).toHaveBeenCalledTimes(enabled ? 2 : 0)
+    if (enabled) {
+      await act(async () => { finish('B-data') })
+      expect(result.current).toMatchObject({ data: 'B-data', loading: false, error: null })
+    }
+    expect(queryClient.getQueryData(['project', 'A'])).toBe('A-data')
+  })
+
+  it('keeps a disabled observer idle when another observer is already fetching', () => {
+    const queryClient = new QueryClient()
+    const queryKey = ['disabled']
+    const read = vi.fn(() => new Promise<string>(() => {}))
+    const active = renderHook(() => useLuxoQuery(read, [], { queryClient, queryKey }))
+    const idle = renderHook(() => useLuxoQuery(read, [], { queryClient, queryKey, enabled: false }))
+    expect(active.result.current.loading).toBe(true)
+    expect(idle.result.current.loading).toBe(false)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a manual request loading when it starts before subscription', async () => {
+    let finish!: (value: string) => void
+    const read = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+    const { result } = renderHook(() => {
+      const state = useLuxoQuery(read, [], { enabled: false })
+      useLayoutEffect(() => { void state.refetch() }, [state.refetch])
+      return state
+    })
+    expect(result.current.loading).toBe(true)
+    await act(async () => { finish('manual') })
+    expect(result.current).toMatchObject({ data: 'manual', loading: false })
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it('uses the latest committed query function for a layout refetch of the same key', async () => {
+    const read = vi.fn(async (source: string) => source)
+    const { result, rerender } = renderHook((source: string) => {
+      const state = useLuxoQuery(() => read(source), [], { enabled: false })
+      useLayoutEffect(() => {
+        if (source === 'new') void state.refetch()
+      }, [source, state.refetch])
+      return state
+    }, { initialProps: 'old' })
+    rerender('new')
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(read).toHaveBeenCalledExactlyOnceWith('new')
+    expect(result.current.data).toBe('new')
+  })
+
+  it('does not redirect a committed refetch to a suspended project', async () => {
+    const queryClient = new QueryClient({ gcTime: Infinity })
+    const suspended = new Promise<void>(() => {})
+    const read = vi.fn(async (project: string) => project)
+    let attempted = false
+    const { result, rerender } = renderHook((project: string) => {
+      const state = useLuxoQuery(() => read(project), [], {
+        queryClient, queryKey: ['project', project], enabled: false,
+      })
+      if (project === 'B') {
+        attempted = true
+        throw suspended
+      }
+      return state
+    }, { initialProps: 'A' })
+
+    await act(async () => { startTransition(() => rerender('B')) })
+    expect(attempted).toBe(true)
+    await act(async () => { await result.current.refetch() })
+    expect(read).toHaveBeenCalledExactlyOnceWith('A')
+    expect(queryClient.getQueryData(['project', 'A'])).toBe('A')
+    expect(queryClient.getQueryData(['project', 'B'])).toBeUndefined()
+  })
+
+  it('reports invalid options and recovers without carrying the error to a valid query', async () => {
+    const read = vi.fn(async () => 'valid')
+    const { result, rerender } = renderHook((staleTime: number) => useLuxoQuery(read, [], { staleTime }), {
+      initialProps: -1,
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.error).toBeInstanceOf(RangeError)
+    expect(read).not.toHaveBeenCalled()
+    rerender(0)
+    await waitFor(() => expect(result.current.data).toBe('valid'))
+    expect(result.current.error).toBeNull()
+  })
+
+  it('isolates the same key across clients, including a late previous request', async () => {
+    const oldClient = new QueryClient({ gcTime: Infinity })
+    const newClient = new QueryClient({ gcTime: Infinity })
+    const key = ['project', 1]
+    oldClient.setQueryData(key, 'old')
+    let finishOld!: (data: string) => void
+    const oldRead = new Promise<string>(resolve => { finishOld = resolve })
+    const frames: (string | null)[] = []
+    const { result, rerender } = renderHook((queryClient: QueryClient) => {
+      const state = useLuxoQuery(() => queryClient === oldClient ? oldRead : new Promise<string>(() => {}), [], {
+        queryKey: key, queryClient,
+      })
+      if (queryClient === newClient) frames.push(state.data)
+      return state
+    }, { initialProps: oldClient })
+    expect(result.current).toMatchObject({ data: 'old', loading: true })
+    rerender(newClient)
+    await act(async () => { finishOld('old-late') })
+    expect(oldClient.getQueryData(key)).toBe('old-late')
+    expect(frames).not.toContain('old')
+    expect(result.current).toMatchObject({ data: null, loading: true, error: null })
+  })
+
+  it('clears a previous error on the first render of a new hook-local dependency', async () => {
+    const failure = new Error('A failed')
+    const errors: (Error | null)[] = []
+    const { result, rerender } = renderHook((project: string) => {
+      const state = useLuxoQuery(() => project === 'A' ? Promise.reject(failure) : new Promise<string>(() => {}), [project])
+      if (project === 'B') errors.push(state.error)
+      return state
+    }, { initialProps: 'A' })
+    await waitFor(() => expect(result.current.error).toBe(failure))
+    rerender('B')
+    expect(errors[0]).toBeNull()
+    expect(result.current).toMatchObject({ data: null, loading: true, error: null })
+  })
+
+  it('keeps the same structural key visible during refetch and ignores a cancelled response', async () => {
+    const queryClient = new QueryClient({ staleTime: Infinity, gcTime: Infinity })
+    const queryKey = ['project', { id: 7, region: 'east' }]
+    queryClient.setQueryData(queryKey, 'original')
+    let finish!: (data: string) => void
+    const read = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+    const { result, rerender } = renderHook(() => useLuxoQuery(read, [], {
+      queryKey: ['project', { region: 'east', id: 7 }], queryClient,
+    }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(read).not.toHaveBeenCalled()
+    let pending!: Promise<void>
+    act(() => { pending = result.current.refetch() })
+    rerender()
+    expect(result.current).toMatchObject({ data: 'original', loading: true })
+    act(() => queryClient.cancelQueries({ queryKey }))
+    await act(async () => {
+      finish('discarded')
+      await pending
+    })
+    expect(read).toHaveBeenCalledOnce()
+    expect(result.current).toMatchObject({ data: 'original', loading: false, error: null })
+  })
+
   it('preserves adjacent int64 keys and distinguishes unselected from nullable fields', async () => {
     const maximum = 9223372036854775807n
     const queryClient = new QueryClient({ gcTime: Infinity })
