@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useInsertionEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { hashQueryKey, type QueryClient, type QueryFunction, type QueryKey } from './query-client'
 import { useQueryClient } from './provider'
 
@@ -24,8 +24,6 @@ function dependenciesEqual(previous: readonly unknown[], next: readonly unknown[
 }
 
 type QuerySnapshot<T> = Omit<UseLuxoQueryResult<T>, 'refetch'>
-
-const useCommitEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 function readSnapshot<T>(client: QueryClient, key: QueryKey, mode: 'initial' | 'idle' | 'current'): QuerySnapshot<T> {
   const state = client.getQueryState<T>(key)
@@ -122,8 +120,9 @@ export function useLuxoQuery<T>(
     () => createQueryStore(queryClient, queryKey, queryFn, enabled, options.staleTime, options.gcTime),
     [queryClient, queryHash, enabled, options.staleTime, options.gcTime],
   )
-  // An abandoned render must not redirect the committed subscription to another query.
-  useCommitEffect(() => { store.setQueryFn(queryFn) }, [store, queryFn])
+  // Publish only the callback after React commits to this render, before a child
+  // layout effect can refetch. This must not notify listeners or start a read.
+  useInsertionEffect(() => { store.setQueryFn(queryFn) }, [store, queryFn])
   const { data, loading, error } = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   return { data, loading, error, refetch: store.refetch }
 }

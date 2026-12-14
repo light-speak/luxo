@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, vi } from 'vitest'
-import { renderHook, waitFor, act } from '@testing-library/react'
+import { render, renderHook, waitFor, act } from '@testing-library/react'
 import { createElement, startTransition, StrictMode, useLayoutEffect, type ReactNode } from 'react'
 import { QueryClient } from './query-client'
 import { useLuxoQuery } from './use-query'
@@ -77,6 +77,24 @@ describe('useLuxoQuery', () => {
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(read).toHaveBeenCalledExactlyOnceWith('new')
     expect(result.current.data).toBe('new')
+  })
+
+  it('publishes the new source before a child refetches in its layout effect', async () => {
+    const read = vi.fn(async (source: string) => source)
+    function Child({ refetch, source }: { refetch: () => Promise<void>; source: string }) {
+      useLayoutEffect(() => {
+        if (source === 'new') void refetch()
+      }, [source, refetch])
+      return null
+    }
+    function Parent({ source }: { source: string }) {
+      const { data, refetch } = useLuxoQuery(() => read(source), [], { enabled: false })
+      return createElement('div', null, data, createElement(Child, { refetch, source }))
+    }
+    const view = render(createElement(Parent, { source: 'old' }))
+    await act(async () => { view.rerender(createElement(Parent, { source: 'new' })) })
+    expect(read).toHaveBeenCalledExactlyOnceWith('new')
+    expect(view.container.textContent).toBe('new')
   })
 
   it('does not redirect a committed refetch to a suspended project', async () => {
