@@ -3,6 +3,9 @@ package codegen
 import (
 	"bytes"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -387,6 +390,151 @@ func TestHelmGatewayDeployment(t *testing.T) {
 		if !strings.Contains(dep, check) {
 			t.Errorf("gateway-deployment.yaml missing %q", check)
 		}
+	}
+}
+
+func TestHelmModuleStartupDefaults(t *testing.T) {
+	chart := GenerateHelmFiles(makeHelmResult("user", "post"), "demo")
+	var values struct {
+		Database struct {
+			AutoMigrate bool `yaml:"autoMigrate"`
+		}
+		Modules map[string]struct {
+			Startup struct {
+				Period   int `yaml:"periodSeconds"`
+				Failures int `yaml:"failureThreshold"`
+			} `yaml:"startupProbe"`
+		}
+	}
+	if err := yaml.Unmarshal(chart.Files["values.yaml"], &values); err != nil {
+		t.Fatal(err)
+	}
+	if !values.Database.AutoMigrate {
+		t.Error("automatic migrations must remain enabled by default")
+	}
+	for _, name := range []string{"user", "post"} {
+		if timing := values.Modules[name].Startup; timing.Period != 5 || timing.Failures != 60 {
+			t.Errorf("%s startup timing = %+v, want 60 attempts every 5 seconds", name, timing)
+		}
+		deployment := string(chart.Files["templates/module-"+name+"-deployment.yaml"])
+		for _, field := range []string{"startupProbe:", "name: AUTO_MIGRATE", ".Values.database", `include "luxo.moduleStartupTiming" .Values.modules.` + name} {
+			if !strings.Contains(deployment, field) {
+				t.Errorf("%s deployment missing %q", name, field)
+			}
+		}
+	}
+	gateway := string(chart.Files["templates/gateway-deployment.yaml"])
+	if strings.Contains(gateway, "startupProbe:") || strings.Contains(gateway, "AUTO_MIGRATE") {
+		t.Error("gateway should not inherit module migration settings")
+	}
+}
+
+func TestHelmModuleStartupRendering(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("Helm is required for chart rendering")
+	}
+	chart, err := GenerateHelmFilesChecked(makeHelmResult("user", "order_items"), "demo", EntryBackends{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "templates"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, data := range chart.Files {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	render := func(name, override string) ([]byte, error) {
+		args := []string{"template", "demo", dir, "--show-only", "templates/module-" + name + "-deployment.yaml"}
+		if override != "" {
+			args = append(args, "--set", override)
+		}
+		return exec.CommandContext(t.Context(), helm, args...).CombinedOutput()
+	}
+	const managed = "modules.order_items.startupProbe.periodSeconds=4,modules.order_items.startupProbe.failureThreshold=125,database.autoMigrate=false"
+	for _, sample := range []struct {
+		module, override, migrate string
+		period, failures          int
+	}{
+		{"user", "", "true", 5, 60},
+		{"order_items", managed, "false", 4, 125},
+		{"user", managed, "false", 5, 60},
+		{"user", "modules.user.startupProbe.failureThreshold=120", "true", 5, 120},
+		{"user", "modules.user.startupProbe=null,database.autoMigrate=null", "true", 5, 60},
+	} {
+		data, err := render(sample.module, sample.override)
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, data)
+		}
+		checkHelmModuleStartup(t, data, sample.migrate, sample.period, sample.failures)
+	}
+	checkHelmStartupErrors(t, render)
+}
+
+func checkHelmStartupErrors(t *testing.T, render func(string, string) ([]byte, error)) {
+	t.Helper()
+	for _, override := range []string{
+		"startupProbe=false",
+		"startupProbe.periodSeconds=0",
+		"startupProbe.failureThreshold=-2",
+		"startupProbe.failureThreshold=1.5",
+		"startupProbe.periodSeconds=2147483648",
+		"startupProbe.failureThreshhold=120",
+	} {
+		if data, err := render("user", "modules.user."+override); err == nil || !bytes.Contains(data, []byte("startupProbe")) {
+			t.Errorf("expected startupProbe diagnostic for %s, got %v\n%s", override, err, data)
+		}
+	}
+	if data, err := render("user", "database.autoMigrate=off"); err == nil || !bytes.Contains(data, []byte("autoMigrate")) {
+		t.Errorf("expected autoMigrate diagnostic, got %v\n%s", err, data)
+	}
+}
+
+func checkHelmModuleStartup(t *testing.T, data []byte, migrate string, period, failures int) {
+	t.Helper()
+	type probe struct {
+		HTTP     struct{ Path, Port string } `yaml:"httpGet"`
+		Period   int                         `yaml:"periodSeconds"`
+		Failures int                         `yaml:"failureThreshold"`
+	}
+	type container struct {
+		Startup probe `yaml:"startupProbe"`
+		Live    probe `yaml:"livenessProbe"`
+		Ready   probe `yaml:"readinessProbe"`
+		Env     []struct{ Name, Value string }
+	}
+	var deployment struct {
+		Spec struct {
+			Template struct {
+				Spec struct{ Containers []container }
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	containers := deployment.Spec.Template.Spec.Containers
+	if len(containers) != 1 {
+		t.Fatalf("got %d module containers", len(containers))
+	}
+	c := containers[0]
+	if c.Startup.Period != period || c.Startup.Failures != failures || c.Startup.HTTP.Path != "/health" || c.Startup.HTTP.Port != "http" {
+		t.Errorf("unexpected startup probe %+v, want period %d and failure threshold %d", c.Startup, period, failures)
+	}
+	if c.Live.HTTP != c.Startup.HTTP || c.Ready.HTTP.Path != "/ready" || c.Ready.HTTP.Port != "http" {
+		t.Errorf("unexpected liveness/readiness probes %+v / %+v", c.Live, c.Ready)
+	}
+	var found []string
+	for _, env := range c.Env {
+		if env.Name == "AUTO_MIGRATE" {
+			found = append(found, env.Value)
+		}
+	}
+	if !slices.Equal(found, []string{migrate}) {
+		t.Errorf("AUTO_MIGRATE = %v, want %s", found, migrate)
 	}
 }
 
