@@ -318,6 +318,22 @@ If a previously applied file has a mixed `DOWN` section, leave its recorded file
 
 Standalone PostgreSQL statements and migration-history changes commit separately. An error can mean the statement returned without a confirmed success, PostgreSQL returned success but the history change remained uncommitted, or the history commit could not be confirmed. Check the affected database objects and the migration history before retrying.
 
+### Helm startup and migrations
+
+Regenerate the chart with `luxo deploy helm` after upgrading the CLI. Keep overrides in a separate values file. Each module checks `/health` every 5 seconds during startup and allows 60 consecutive failures (about 5 minutes). After startup, `/health` checks liveness and `/ready` controls traffic. The gateway keeps its existing probes.
+
+For a slow `user` module, use `--set modules.user.startupProbe.failureThreshold=120` for about 10 minutes. Both `periodSeconds` and `failureThreshold` must be positive integers. Allow extra time for image pulls and readiness in the rollout timeout.
+
+By default, each database-backed replica runs automatic migrations. For managed releases, provision the databases first and run migrations once per target database before rolling out. Use the release's migration files and the same database settings as the chart. For a single `user` module with prefix `demo` and a prepared `production.yaml`, run the following from the project root.
+
+```sh
+DATABASE_PREFIX=demo_user luxo migrate up &&
+  helm upgrade --install demo deploy/helm -f production.yaml \
+    --set database.prefix=demo --set database.autoMigrate=false --wait --timeout 10m
+```
+
+Keep `database.autoMigrate: false` in the managed release values. It disables both database creation and migrations at startup. Gate rollout on **all** module migrations succeeding. Keep changes compatible with running replicas because rolling back Helm does not undo committed SQL.
+
 <a id="agent-skill"></a>
 
 ### Build with the Luxo Agent Skill

@@ -306,6 +306,22 @@ PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语�
 
 PostgreSQL 的独立事务外语句和迁移历史分开提交。失败可能发生在语句成功尚未确认、语句已返回成功但历史未提交，或历史提交尚未确认三个阶段。重试前先核对受影响的数据库对象和迁移历史。保留已应用的迁移文件原样。
 
+### Helm 启动与迁移
+
+升级 CLI 后执行 `luxo deploy helm` 重新生成 Chart，部署覆盖值保存在单独的文件中。模块启动期间每 5 秒探测一次 `/health`，连续失败 60 次才触发重启，默认约 5 分钟。启动成功后，`/health` 检查存活，`/ready` 控制流量接入。网关沿用原探针。
+
+慢启动的 `user` 模块可以用 `--set modules.user.startupProbe.failureThreshold=120` 将窗口延长到约 10 分钟。`periodSeconds` 和 `failureThreshold` 均须为正整数。发布超时还应为镜像拉取和就绪检查留出时间。
+
+默认情况下，使用数据库的每个副本启动时都会尝试迁移。托管环境应先建库，使用本次发布的迁移文件和与 Chart 一致的数据库配置，逐库执行迁移。假设只有一个 `user` 模块，数据库前缀为 `demo`，已准备好 `production.yaml`，在项目根目录执行以下命令。
+
+```sh
+DATABASE_PREFIX=demo_user luxo migrate up &&
+  helm upgrade --install demo deploy/helm -f production.yaml \
+    --set database.prefix=demo --set database.autoMigrate=false --wait --timeout 10m
+```
+
+在托管发布的配置文件中持续保留 `database.autoMigrate: false`，副本启动时会同时跳过建库和迁移。多模块部署要等**所有目标库迁移成功**才滚动更新。迁移需兼容仍在运行的旧副本，Helm 回滚不会撤销已提交的 SQL。
+
 <a id="agent-skill"></a>
 
 ### 用 Luxo Skill 开发
