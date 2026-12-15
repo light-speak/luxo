@@ -2,6 +2,8 @@
 
 [项目首页](../README_CN.md) · [English](reference.md)
 
+本手册跟随 `main` 更新。如使用 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1)，请以[该版本的手册](https://github.com/light-speak/luxo/blob/v1.0.0-beta.1/docs/reference.zh.md)为准。
+
 ## 为什么叫 "Luxo"？
 
 名称取自拉丁语 `lux`（光）和 `origin`（起源）。同一份 `.luxo` 源文件定义数据库模型、服务和客户端。
@@ -287,8 +289,8 @@ luxo run
 `luxo migrate diff initial` 根据当前 Schema 生成初始迁移。启动应用前检查迁移 SQL。
 `go mod tidy` 解析生成代码的依赖，并在首次构建前写入校验和。
 
-上述 beta.1 坐标须等对应产物发布后使用。CLI 与适配器是同仓库的独立 module，
-应与核心固定为同一候选版本。可选后端在 `luxo gen` 前明确选择，切换后须重新生成和构建。
+CLI 和各适配器是独立的 Go 模块，请与核心使用同一版本。
+在 `luxo gen` 前选好后端，切换后须重新生成和构建。
 例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` 并设置
 `LUXO_EVENT_BACKEND=nats`；运行时地址不决定选用哪个适配器。
 
@@ -429,7 +431,7 @@ Luxo 的追踪是请求级、跨网关、服务、DataLoader 与数据库的执�
 
 跨仓库 Swift CI 固定检出提交 `376b4ca299069c43c7343f2b9d9285ed26e85f0d`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
-下一发布目标为 **`v1.0.0-beta.1`**，不是已经发布的稳定版。Luxo 遵循 [语义化版本规范](https://semver.org/lang/zh-CN/)：Git tag 使用 `v` 前缀，包版本采用各生态要求的格式。
+[v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) 于 2026 年 12 月 9 日发布，是 1.0 的首个预发布版。Luxo 遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。Git 标签带 `v` 前缀，各包按所属生态的格式标记版本。
 
 | 阶段 | 版本序列 | 范围 |
 | --- | --- | --- |
@@ -446,11 +448,11 @@ Beta 是预发布版，不代表生产稳定性承诺。从 beta.1 起默认保�
 
 SDK 便利能力可以后续补充，但协议正确性不能延后：`Int`、`Duration` 必须保留完整有符号 64 位范围，拒绝溢出或截断的二进制值，并验证 JSON/Binary、nullable、数组、列式和流式行为一致。使用共用的精确线格式 fixtures，不能只测同一个 SDK 的编码解码往返。Dart VM 与 JavaScript 目标分别验收，原生测试通过不能证明 Web 精度正确；SDK 尚未固定版本也不能成为推迟这些发布阻断项的理由。
 
-首轮候选统一使用 [`VERSION`](../VERSION) 中的 `1.0.0-beta.1`：核心、四 SDK、React/Vite 配套包与 Kotlin 插件共享发行编号。TS 配套包精确依赖同版 client；Swift 消费示例使用精确版本。版本一致性测试防止旧包号混入，但相同版本号不代替协议联测或受测提交 SHA。当前只是准备候选元数据，未据此宣称已经发布或完成冻结。
+核心、四端 SDK、React 和 Vite 配套包及 Kotlin 插件使用 [`VERSION`](../VERSION) 中的发行编号。React 和 Vite 配套包依赖完全同版的 TypeScript 客户端，Swift 安装示例也锁定精确版本。各包的可用性以对应仓库为准。即便版本号一致，仍须核对提交 SHA 并完成协议联测。
 
-Go 适配器和 CLI 仍在同一仓库，但各自是独立 module。首轮候选的以下标签必须指向同一个已验收的仓库提交；仅创建根标签不会发布子模块：
+六个 Go 模块需要分别打标签。Beta.1 的六个标签都指向 [`479134bd`](https://github.com/light-speak/luxo/commit/479134bd012487a62d9b94b86f699dd53cd893d4)。
 
-| 模块目录 | 候选标签 |
+| 模块目录 | 已发布的 Go 标签 |
 | --- | --- |
 | 仓库根目录 | `v1.0.0-beta.1` |
 | `cmd/luxo` | `cmd/luxo/v1.0.0-beta.1` |
@@ -459,7 +461,7 @@ Go 适配器和 CLI 仍在同一仓库，但各自是独立 module。首轮候�
 | `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.1` |
 | `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.1` |
 
-此表定义发行坐标，不代表已经发布。通过门禁并取得授权后才能发布；发布后还须在外部消费者中关闭 go.work、移除本地 replace，验证真实版本可解析，不能用工作区构建代替发行依赖验收。应用只依赖已选择的适配器。所有 Luxo 模块依赖，包括 CLI 对 PG 的依赖，首轮必须与候选版本一致。
+每次发布前须通过门禁并取得维护者授权。发布后在独立项目中设置 `GOWORK=off`，移除本地 `replace`，验证真实版本能解析。应用只需所选适配器。所有 Luxo 模块依赖，包括 CLI 的 PostgreSQL 适配器，都要固定到对应发行版本。
 
 CLI 发版验收从空目录按[快速开始](#快速开始)执行，使用全新的 Go 模块和构建缓存、
 `GOWORK=off` 及 PostgreSQL。执行 `luxo run` 后确认 `GET /health` 返回 HTTP 200。

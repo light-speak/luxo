@@ -2,6 +2,8 @@
 
 [Project overview](../README.md) · [简体中文](reference.zh.md)
 
+This guide follows `main`. For features available in [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1), see the [versioned reference](https://github.com/light-speak/luxo/blob/v1.0.0-beta.1/docs/reference.md).
+
 ## Why "Luxo"?
 
 The name combines the Latin `lux` (light) with `origin`. One `.luxo` source defines the database model, services, and clients.
@@ -297,9 +299,8 @@ luxo run
 Review its SQL before the app applies it on startup. `go mod tidy` resolves
 the generated imports and writes their checksums before the first build.
 
-This beta.1 coordinate requires the corresponding release artifacts to be published.
-The CLI and adapters are separate modules in this repository; pin them to the same
-candidate as the core. Select optional backends before `luxo gen`; changing a backend
+The CLI and adapters are separate Go modules. Pin them to the same version as
+the core. Select optional backends before `luxo gen`. Changing a backend
 requires regenerating and rebuilding. For NATS, add
 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` and set
 `LUXO_EVENT_BACKEND=nats`. Runtime addresses do not select adapters.
@@ -450,7 +451,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 The cross-repository Swift CI checks out commit `376b4ca299069c43c7343f2b9d9285ed26e85f0d` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
-The next release target is **`v1.0.0-beta.1`**, not an already published stable release. Luxo follows [Semantic Versioning](https://semver.org/): Git tags use the `v` prefix; package versions use the format required by their ecosystem.
+[v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 
 | Stage | Version sequence | Scope |
 | --- | --- | --- |
@@ -467,11 +468,11 @@ Each release must identify the exact core commit and tested TypeScript, Dart, Ko
 
 SDK convenience features may follow the core release, but protocol correctness cannot: `Int` and `Duration` must preserve the entire signed 64-bit range, reject overflow/truncated binary values, and agree across JSON/Binary, nullable values, arrays, columns, and streams. Use shared exact-wire fixtures, not just same-SDK round trips. Validate Dart VM and JavaScript targets independently; passing native tests does not certify web precision. SDK version pinning is not a reason to defer these release blockers.
 
-The first candidate uses `1.0.0-beta.1` from [`VERSION`](../VERSION) across the core, four SDKs, React/Vite companions, and Kotlin plugin. TS companions require the exact matching client; Swift installation examples also pin the exact version. Version-alignment tests prevent stale package coordinates, but matching numbers do not replace protocol tests or verified commit SHAs. These are candidate metadata, not a claim that release or freeze is complete.
+The core, the four SDKs, the React and Vite packages, and the Kotlin plugin share the release number in [`VERSION`](../VERSION). React and Vite require the exact matching TypeScript client. Swift installation examples also pin the exact version. Check each package registry for availability. Verify protocol compatibility against the tested commit even when version numbers match.
 
-Go adapters and the CLI remain in this repository but are independently versioned modules. The first candidate requires the following tags on the same verified repository commit; the root tag alone does not publish nested modules:
+The six Go modules each require a tag. All six tags for beta.1 point to [`479134bd`](https://github.com/light-speak/luxo/commit/479134bd012487a62d9b94b86f699dd53cd893d4).
 
-| Module directory | Candidate tag |
+| Module directory | Published Go tag |
 | --- | --- |
 | Repository root | `v1.0.0-beta.1` |
 | `cmd/luxo` | `cmd/luxo/v1.0.0-beta.1` |
@@ -480,7 +481,7 @@ Go adapters and the CLI remain in this repository but are independently versione
 | `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.1` |
 | `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.1` |
 
-This table defines release coordinates, not publication status. Publish only after the release gates pass and authorization is granted. Verify the released coordinates in an external consumer with `GOWORK=off` and no local replacements; workspace builds alone cannot prove published dependency resolution. Applications require only their selected adapters. All Luxo module requirements, including the CLI's PG dependency, must match the first candidate version.
+For each release, wait for the release gates and maintainer authorization before publishing. Verify the tags in an external consumer with `GOWORK=off` and no local replacements. Applications need only their selected adapters. Pin each Luxo dependency, including the CLI’s PostgreSQL adapter, to the matching release.
 
 For CLI release acceptance, follow the [Quick Start](#quick-start) from an
 empty directory with fresh Go module and build caches, `GOWORK=off`, and a
