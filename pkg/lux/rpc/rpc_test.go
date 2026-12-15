@@ -2222,8 +2222,11 @@ func TestServerHandleConnProcessRequestWriteError(t *testing.T) {
 
 	// Use net.Pipe for controlled read/write
 	pr, pw := net.Pipe()
-	srv.wg.Add(1)
-	go srv.handleConn(pw)
+	if !srv.registerConnection(pw) {
+		t.Fatal("registration failed")
+	}
+	finished := make(chan struct{})
+	go func() { srv.handleConn(pw); close(finished) }()
 	if err := initiateHandshake(t.Context(), pr, time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -2250,7 +2253,7 @@ func TestServerHandleConnProcessRequestWriteError(t *testing.T) {
 	WriteFrame(pr, request)
 	pr.Close()
 
-	srv.wg.Wait() // wait for handleConn to exit
+	<-finished // wait for handleConn to exit
 }
 
 // --- Server: accept error (non-done, continue path) ---

@@ -62,6 +62,9 @@ import (
 `)
 	writeGatewayRPCStreamProxy(&source, []moduleInfo{{nativeStreams: []string{"watch"}}})
 	writeGatewayProxy(&source)
+	if !strings.Contains(source.String(), "stream.SendWait(data)") {
+		t.Fatal("a replay burst can exceed the gateway subscription buffer")
+	}
 	runGeneratedProtocolPackage(t, source.String(), streamBridgeAssertions)
 }
 
@@ -156,7 +159,7 @@ func TestBridgeTerminalOrder(t *testing.T) {
         backend.Registry.Register("watch",1)
         backend.Registry.RegisterParams("watch",nil)
         backend.HandleStreamNative("watch",func(_ context.Context,_ *api.StreamParams,_ any,stream *api.Stream) error {
-            for i:=range 64 { if err:=stream.Send([]byte{byte(i)});err!=nil{return err} }
+            for i:=range 1024 { if err:=stream.SendWait([]byte{byte(i)});err!=nil{return err} }
             if failure {return luxerrors.New("Rejected",422,"error.rejected").WithData(rawErrorData{})}
             return nil
         })
@@ -170,7 +173,7 @@ func TestBridgeTerminalOrder(t *testing.T) {
         count:=0
         for payload:=range sub.Messages(){if len(payload)!=1||payload[0]!=byte(count){t.Fatalf("message %d: %v",count,payload)};count++}
         sub.Close();cancel()
-        if count!=64{t.Fatalf("only %d messages relayed",count)}
+        if count!=1024{t.Fatalf("only %d messages relayed",count)}
         if failure {
             app,ok:=errors.AsType[*luxerrors.AppError](sub.Err())
             if !ok||app.Code!=422||app.Data==nil{t.Fatalf("error lost: %v",sub.Err())}

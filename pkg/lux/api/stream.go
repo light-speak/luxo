@@ -216,6 +216,16 @@ func (s *TypedStream[T]) Send(value T) error {
 	return s.stream.Send(data)
 }
 
+// SendWait encodes one value and waits at most five seconds for a free
+// queue slot. Use it for ordered replay from a durable application cursor.
+func (s *TypedStream[T]) SendWait(value T) error {
+	data, err := s.encode(value, s.stream.sub.FieldMask, s.stream.sub.Binary)
+	if err != nil {
+		return err
+	}
+	return s.stream.SendWait(data)
+}
+
 // Context returns the subscription context.
 func (s *TypedStream[T]) Context() context.Context {
 	return s.stream.Context()
@@ -283,6 +293,17 @@ var ErrStreamFull = fmt.Errorf("stream: subscriber channel full, client too slow
 // Send pushes encoded data to the client.
 // Returns ErrStreamFull immediately if channel is full — caller should stop pushing.
 func (s *Stream) Send(data []byte) error {
+	return s.send(data, false)
+}
+
+// SendWait preserves ordering during a replay burst without expanding the
+// queue. A full queue can stall this producer for at most five seconds per
+// item. As with Send, ownership transfers only on success.
+func (s *Stream) SendWait(data []byte) error {
+	return s.send(data, true)
+}
+
+func (s *Stream) send(data []byte, wait bool) error {
 	s.sub.sendMu.RLock()
 	defer s.sub.sendMu.RUnlock()
 	if s.sub.closed {
@@ -295,6 +316,16 @@ func (s *Stream) Send(data []byte) error {
 	case s.sub.Ch <- data:
 		return nil
 	default:
+		if !wait {
+			return ErrStreamFull
+		}
+	}
+	select {
+	case s.sub.Ch <- data:
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	case <-time.After(5 * time.Second):
 		return ErrStreamFull
 	}
 }
@@ -307,13 +338,23 @@ func (s *StreamSub) close(err error) pendingStreamRelease {
 		s.onClose()
 		s.onClose = nil
 	}
-	s.sendMu.Lock()
+	// A waiting native producer holds a read lock to exclude close(Ch).
+	// Wake it before waiting for the lock. With no active sender, preserve
+	// the existing close-before-cancel order for public hub subscribers.
+	cancel := s.cancel
+	if !s.sendMu.TryLock() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		s.sendMu.Lock()
+	}
 	s.closed = true
 	s.result = err
 	close(s.Ch)
 	s.sendMu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
+	if cancel != nil {
+		cancel()
 	}
 	release := pendingStreamRelease{callback: s.release}
 	s.release = nil

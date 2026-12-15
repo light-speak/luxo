@@ -88,9 +88,9 @@ type Router struct {
 	wsLimits               WebSocketLimits
 	wsCalls                atomic.Int64
 	wsConnections          atomic.Int64
+	webSockets             webSocketRegistry
 	wsWriteBytes           atomic.Int64
 	prepareMu              sync.Mutex
-	prepared               bool
 	responseCache          *ResponseCache
 	requiredCache          map[string]struct{}
 	cachePlans             map[string]*cacheDependencyPlan
@@ -101,22 +101,23 @@ type Router struct {
 	streamHandlers         map[string]streamHandlerRoute // @stream @native (no event) → handler
 	requiredStreams        map[string]struct{}           // generated @stream APIs that must have an implementation
 	translator             *i18n.Translator
-	devMode                bool
-	binaryOnly             bool
 	Registry               *APIRegistry   // binary protocol API ID mapping
 	Schema                 *schema.Schema // model/API metadata for Binary↔JSON conversion
 	Streams                *StreamHub     // WebSocket stream subscription manager
 	IntrospectionKey       string         // key for schema introspection (empty = disabled)
 	Version                string         // application version exposed with schema introspection
 	WSOrigins              []string       // exact HTTP(S) origins or explicit null; empty defaults to *
-	WSAllowAllOrigins      bool           // allow any valid HTTP(S) origin, never implicit null
+	prepared               bool
+	devMode                bool
+	binaryOnly             bool
+	WSAllowAllOrigins      bool // allow any valid HTTP(S) origin, never implicit null
+	requestLogging         bool
+	debugParamShape        bool
 	originPolicy           atomic.Pointer[OriginPolicy]
 	IdentityExtractor      func(context.Context) any                              // extracts authenticated response/stream identity from request context
 	InternalRequestContext func(context.Context, string) (context.Context, error) // verifies RPC bearer metadata and enriches context
 	metrics                atomic.Pointer[metricsRecorderState]                   // optional metrics collector
 	debugTraceSecret       string
-	requestLogging         bool
-	debugParamShape        bool
 	logWriter              io.Writer
 	asyncLogs              *asyncRequestLogs
 	logSampleEvery         uint64

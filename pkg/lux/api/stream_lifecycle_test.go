@@ -494,3 +494,68 @@ func TestNativeStreamSendDoesNotAllocate(t *testing.T) {
 		t.Fatalf("native send allocated: %g", allocs)
 	}
 }
+
+func TestStreamSendWaitBackpressure(t *testing.T) {
+	for _, path := range []string{"resume", "unsubscribe", "cancel", "timeout"} {
+		t.Run(path, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkWaitingSender(t, path) })
+		})
+	}
+}
+
+func checkWaitingSender(t *testing.T, path string) {
+	hub := NewStreamHub()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := hub.Subscribe("watch", nil, nil, nil, cancel)
+	defer hub.Unsubscribe("watch", sub)
+	raw := &Stream{sub: sub, ctx: ctx}
+	stream := NewTypedStream(raw, func(v byte, _ []byte, _ bool) ([]byte, error) { return []byte{v}, nil })
+	for i := range cap(sub.Ch) {
+		if err := stream.SendWait(byte(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stream.Send(0); err != ErrStreamFull {
+		t.Fatalf("ordinary send: %v", err)
+	}
+	done := make(chan error, 1)
+	now := time.Now()
+	go func() { done <- stream.SendWait(200) }()
+	synctest.Wait()
+	if len(done) != 0 {
+		t.Fatal("send failed instead of waiting for space")
+	}
+	var elapsed time.Duration
+	want := context.Canceled
+	switch path {
+	case "resume":
+		want = nil
+		for i := range cap(sub.Ch) {
+			if msg := <-sub.Ch; len(msg) != 1 || msg[0] != byte(i) {
+				t.Fatalf("item %d = %x", i, msg)
+			}
+		}
+		if msg := <-sub.Ch; len(msg) != 1 || msg[0] != 200 {
+			t.Fatalf("resumed item = %x", msg)
+		}
+	case "cancel":
+		cancel()
+	case "unsubscribe":
+		hub.Unsubscribe("watch", sub)
+	case "timeout":
+		elapsed = 5 * time.Second
+		want = ErrStreamFull
+	}
+	if err := <-done; err != want || time.Since(now) != elapsed {
+		t.Fatalf("blocked send: %v after %v", err, time.Since(now))
+	}
+}
+
+func TestStreamSendWaitEncoderFailure(t *testing.T) {
+	want := errors.New("failed to encode")
+	s := NewTypedStream(&Stream{sub: &StreamSub{}}, func(int, []byte, bool) ([]byte, error) { return nil, want })
+	if err := s.SendWait(1); err != want {
+		t.Fatal(err)
+	}
+}

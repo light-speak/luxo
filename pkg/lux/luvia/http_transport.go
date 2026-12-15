@@ -5,10 +5,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"github.com/light-speak/luxo/pkg/lux/api"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/h2transport"
 )
 
@@ -18,8 +21,11 @@ type gatewayHTTPRuntime interface {
 }
 
 type gatewayHTTPServer struct {
-	*http.Server
-	h2 *h2transport.Server
+	http.Server
+	h2        *h2transport.Server
+	ingress   gatewayIngress
+	serveErr  chan error
+	protocols http.Protocols
 }
 
 func (s *gatewayHTTPServer) Close() error {
@@ -31,12 +37,23 @@ func (s *gatewayHTTPServer) Close() error {
 
 func (s *gatewayHTTPServer) Shutdown(ctx context.Context) error {
 	if s.h2 == nil {
-		return s.Server.Shutdown(ctx)
+		return s.ingress.shutdown(ctx, &s.Server)
 	}
 	// Hijacked cleartext and ALPN peers are not drained by net/http itself.
 	done := make(chan error, 1)
 	go func() { done <- s.h2.Shutdown(ctx) }()
-	return errors.Join(s.Server.Shutdown(ctx), <-done)
+	return errors.Join(s.ingress.shutdown(ctx, &s.Server), <-done)
+}
+
+// net/http leaves active connections open if graceful shutdown expires.
+// Close them before returning control to code that tears down dependencies.
+func (s *gatewayIngress) shutdown(ctx context.Context, server *http.Server) error {
+	early := s.retire(ctx)
+	err := server.Shutdown(ctx)
+	if err != nil && ctx.Err() != nil {
+		return errors.Join(early, err, server.Close())
+	}
+	return errors.Join(early, err)
 }
 
 func newGatewayHTTPTransport(handler http.Handler, timeouts serverTimeouts, body api.BodyLimits) (*h2transport.Server, error) {
@@ -55,9 +72,10 @@ func newGatewayHTTPTransport(handler http.Handler, timeouts serverTimeouts, body
 }
 
 // startConfiguredGatewayServer takes ownership of listener, including on setup failure.
-func startConfiguredGatewayServer(listener net.Listener, server *http.Server, h2 *h2transport.Server, useTLS bool) (*gatewayHTTPServer, <-chan error, error) {
-	if h2 != nil {
-		if err := h2.ConfigureHTTPServer(server); err != nil {
+func startConfiguredGatewayServer(listener net.Listener, gateway *gatewayHTTPServer, useTLS bool) (*gatewayHTTPServer, <-chan error, error) {
+	server := &gateway.Server
+	if gateway.h2 != nil {
+		if err := gateway.h2.ConfigureHTTPServer(server); err != nil {
 			// Configuration failed before serving; release the owned listening socket.
 			_ = listener.Close()
 			return nil, nil, err
@@ -66,7 +84,107 @@ func startConfiguredGatewayServer(listener net.Listener, server *http.Server, h2
 	if useTLS {
 		listener = tls.NewListener(listener, server.TLSConfig)
 	}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- server.Serve(listener) }()
-	return &gatewayHTTPServer{Server: server, h2: h2}, serveErr, nil
+	ingress := &gateway.ingress
+	ingress.Listener = listener
+	ingress.handler = server.Handler
+	if ingress.handler == nil {
+		ingress.handler = http.DefaultServeMux
+	}
+	server.Handler = ingress
+	if previous := server.ConnState; previous != nil {
+		server.ConnState = func(c net.Conn, state http.ConnState) {
+			ingress.observe(c, state)
+			previous(c, state)
+		}
+	} else {
+		server.ConnState = ingress.observe
+	}
+	gateway.serveErr = make(chan error, 1)
+	go func() { gateway.serveErr <- gateway.Serve(&gateway.ingress) }()
+	return gateway, gateway.serveErr, nil
+}
+
+// A peer can already be sending the next HTTP/1.1 request when net/http
+// sees an idle socket. Withdraw the listener first and let that request
+// finish with Connection: close, without replaying its body.
+type gatewayIngress struct {
+	net.Listener
+	handler http.Handler
+	closed  atomic.Bool
+	mu      sync.Mutex
+	open    int
+	empty   chan struct{}
+}
+
+func (s *gatewayIngress) Accept() (net.Conn, error) {
+	conn, err := s.Listener.Accept()
+	if s.closed.Load() && errors.Is(err, net.ErrClosed) {
+		return nil, http.ErrServerClosed
+	}
+	return conn, err
+}
+
+func (s *gatewayIngress) Close() error {
+	if s.closed.Swap(true) {
+		return nil
+	}
+	return s.Listener.Close()
+}
+
+func (s *gatewayIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.closed.Load() && r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+	s.handler.ServeHTTP(w, r)
+}
+
+// Count only sockets still owned by net/http. WebSocket and dedicated HTTP/2
+// peers join their own shutdown after hijacking.
+func (s *gatewayIngress) observe(_ net.Conn, state http.ConnState) {
+	switch state {
+	case http.StateNew:
+		s.mu.Lock()
+		s.open++
+		s.mu.Unlock()
+	case http.StateClosed, http.StateHijacked:
+		s.mu.Lock()
+		s.open--
+		if s.open == 0 && s.empty != nil {
+			close(s.empty)
+			s.empty = nil
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *gatewayIngress) retire(ctx context.Context) error {
+	if s.Listener == nil {
+		return nil
+	}
+	if err := s.Close(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.open == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	if s.empty == nil {
+		s.empty = make(chan struct{})
+	}
+	done := s.empty
+	s.mu.Unlock()
+
+	// HTTP/1 has no GOAWAY acknowledgment. Bound the final read window,
+	// leaving at least three quarters of a short budget for active work.
+	window := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		window = min(window, time.Until(deadline)/4)
+	}
+	select {
+	case <-done:
+	case <-time.After(window):
+	case <-ctx.Done():
+	}
+	return nil
 }

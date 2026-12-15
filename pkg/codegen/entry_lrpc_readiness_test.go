@@ -32,6 +32,7 @@ api readAlpha(id: Int): Int {
 	}
 	for _, sample := range []struct{ module, peer string }{{"alpha", "beta"}, {"beta", "alpha"}} {
 		source := string(entries[sample.module])
+		assertGeneratedRPCShutdown(t, source)
 		peer := "rpcClients[\"" + sample.peer + "\"]"
 		if !strings.Contains(source, peer+" = rpc.NewNamedClient(") || !strings.Contains(source, ".NewRemoteLoaders(") {
 			t.Errorf("%s lost its remote loader", sample.module)
@@ -44,6 +45,15 @@ api readAlpha(id: Int): Int {
 	assertGeneratedGatewayReadiness(t, result)
 }
 
+func assertGeneratedRPCShutdown(t *testing.T, source string) {
+	t.Helper()
+	install := strings.Index(source, "gw.RegisterShutdown(rpcServer.Shutdown)")
+	serve := strings.Index(source, "gw.ServeWithReadiness(Version, rpcServer.CheckReady")
+	if install < 0 || install > serve {
+		t.Error("the RPC listener must drain with Luvia in cluster mode")
+	}
+}
+
 func assertGeneratedCombinedReadiness(t *testing.T, result *semantic.Result) {
 	t.Helper()
 	combined, err := GenerateEntryFileChecked(result, "example.com/readiness")
@@ -51,6 +61,7 @@ func assertGeneratedCombinedReadiness(t *testing.T, result *semantic.Result) {
 		t.Fatal(err)
 	}
 	source := string(combined)
+	assertGeneratedRPCShutdown(t, source)
 	if !strings.Contains(source, "\t\terr = gw.ServeWithReadiness(Version, rpcServer.CheckReady, db.CheckReady)") ||
 		!strings.Contains(source, "gw.ServeWithReadiness(Version, db.CheckReady)") ||
 		strings.Contains(source, rpcReadinessImport) {

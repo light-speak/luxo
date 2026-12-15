@@ -282,3 +282,15 @@ func BenchmarkWSStreamIdentityEnvelope(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkStreamSendWait(b *testing.B) {
+	s := &Stream{ctx: b.Context(), sub: &StreamSub{Ch: make(chan []byte, 1)}}
+	data := []byte{1}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := s.SendWait(data); err != nil {
+			b.Fatal(err)
+		}
+		<-s.sub.Ch
+	}
+}

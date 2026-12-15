@@ -3,7 +3,24 @@ package rpc
 import (
 	"net"
 	"syscall"
+
+	"github.com/light-speak/luxo/pkg/lux/rpc/internal/idleprobe"
 )
+
+// A readiness check can precede a rolling restart. Drop a retired TCP socket
+// before sending a single byte. Once a write starts the call is never retried.
+func reusableTCP(conn net.Conn) bool {
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return true
+	}
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var idle bool
+	return raw.Control(func(fd uintptr) { idle = idleprobe.SocketIdle(fd) }) == nil && idle
+}
 
 // Take each entry from the FIFO before inspecting it so no request uses a socket
 // during its check. Healthy sockets go to the tail, after the original entries.

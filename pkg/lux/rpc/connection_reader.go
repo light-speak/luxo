@@ -44,8 +44,15 @@ type connectionReader struct {
 	input       frameInput
 }
 
-func (s *Server) serveConnection(conn net.Conn) {
-	newConnectionReader(s, conn).serve()
+// Admission and the final write share mu, so shutdown cannot miss either
+// a just-claimed frame or a connection that has just become idle.
+func (r *connectionReader) beginDrain() {
+	r.mu.Lock()
+	idle := !r.busy
+	r.mu.Unlock()
+	if idle {
+		r.close()
+	}
 }
 
 func newConnectionReader(s *Server, conn net.Conn) *connectionReader {
@@ -172,6 +179,13 @@ func (r *connectionReader) readRequests(buffer []byte) bool {
 
 func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bool) {
 	r.mu.Lock()
+	if r.server.closing.Load() {
+		r.mu.Unlock()
+		// The dispatcher owns the last response. Returning from run before
+		// it finishes would close its socket and cancel the accepted call.
+		<-r.ctx.Done()
+		return false, false
+	}
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil || r.queued {
 		return false, false
@@ -210,8 +224,9 @@ func (r *connectionReader) dispatch(request incomingRequest) bool {
 		r.recycleLocked(request.payload)
 		if !r.queued {
 			r.busy = false
+			keepAlive := !r.server.closing.Load()
 			r.mu.Unlock()
-			return true
+			return keepAlive
 		}
 		request = r.pending
 		r.pending = incomingRequest{}

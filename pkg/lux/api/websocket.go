@@ -6,7 +6,9 @@ import (
 	"encoding/json/jsontext"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +28,8 @@ import (
 // Reads are single-goroutine (the read loop), no lock needed.
 type wsConn struct {
 	writeDeadline   wsWriteDeadline
-	limits          WebSocketLimits
+	upgrade         webSocketUpgrade
+	limits          *WebSocketLimits
 	responseLimit   int
 	calls           atomic.Int64
 	writeBytes      atomic.Int64
@@ -47,6 +50,12 @@ func (c *wsConn) writeBinary(ctx context.Context, data []byte) error {
 }
 
 func (c *wsConn) write(ctx context.Context, kind websocket.MessageType, data []byte) error {
+	return c.writeMessage(ctx, kind, data, false)
+}
+
+// A late ServiceRestart rejection is best effort. The closing handshake
+// will also signal restart; never evict an accepted response to send it.
+func (c *wsConn) writeMessage(ctx context.Context, kind websocket.MessageType, data []byte, rejection bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -54,16 +63,29 @@ func (c *wsConn) write(ctx context.Context, kind websocket.MessageType, data []b
 		return err
 	}
 	if c.responseLimit > 0 && len(data) > c.responseLimit {
-		_ = c.conn.Close(websocket.StatusMessageTooBig, "response exceeds configured size limit")
+		if !rejection {
+			_ = c.conn.Close(websocket.StatusMessageTooBig, "response exceeds configured size limit")
+		}
 		return errWSWriteCapacity
 	}
-	limits := normalizeWSLimits(c.limits)
-	if !c.reserveWrite(int64(len(data)), limits) {
-		c.conn.CloseNow()
+	limits := c.limits
+	if limits == nil {
+		limits = new(normalizeWSLimits(WebSocketLimits{}))
+	}
+	if !c.reserveWrite(int64(len(data)), *limits) {
+		if !rejection {
+			c.conn.CloseNow()
+		}
 		return errWSWriteCapacity
 	}
 	defer c.releaseWrite(int64(len(data)))
-	deadline := c.lockWrite(ctx, limits.WriteTimeout)
+	return c.writeFrame(ctx, kind, data, limits.WriteTimeout)
+}
+
+// Serialize the one drain notice with application writes. Both paths observe
+// the same connection lifetime, token expiry, shutdown gate and write deadline.
+func (c *wsConn) writeFrame(ctx context.Context, kind websocket.MessageType, data []byte, timeout time.Duration) error {
+	deadline := c.lockWrite(ctx, timeout)
 	defer c.mu.Unlock()
 	// A queued message can be discarded. Once writing starts, the entire frame
 	// must finish: cancelling websocket.Write closes the shared connection.
@@ -73,6 +95,9 @@ func (c *wsConn) write(ctx context.Context, kind websocket.MessageType, data []b
 	default:
 		if err := c.operationError(); err != nil {
 			return err
+		}
+		if c.calls.Load() == wsRestarting {
+			return context.Canceled
 		}
 		if time.Until(deadline) <= 0 {
 			c.conn.CloseNow()
@@ -126,6 +151,8 @@ func IsWebSocketUpgrade(r *http.Request) bool {
 //	  Stream:    [0x12][subscription UInt64][payload]
 //	  Sub OK:    [0x13][subscription UInt64]
 //	  Sub Error: [0x14][subscription UInt64][Binary Error Envelope]
+//	  Drain:     [0x20] (negotiated only, including JSON connections)
+//	  Drain ACK: [0x21]
 func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	policy, err := rt.configuredOriginPolicy()
 	if err != nil {
@@ -136,14 +163,25 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
-	if !reserveWS(&rt.wsConnections, 1, rt.wsLimits.ConnectionsTotal) {
-		http.Error(w, "WebSocket connection capacity reached", http.StatusServiceUnavailable)
+	if !rt.reserveWebSocket() {
+		http.Error(w, "WebSocket connections unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	defer rt.wsConnections.Add(-1)
+	ws := &wsConn{
+		acceptLanguage:  r.Header.Get("Accept-Language"),
+		limits:          &rt.wsLimits,
+		totalWriteBytes: &rt.wsWriteBytes,
+		responseLimit:   rt.bodyLimits.ResponseBytes,
+	}
+	defer rt.releaseWebSocket(ws)
+	if _, ok := w.(http.Hijacker); ok {
+		ws.upgrade.ResponseWriter = w
+		w = &ws.upgrade
+	}
 	// The shared policy above validates full origins, including missing/null.
 	// Disable the library's host-only check and implicit same-host exemption.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	ws.upgrade.ResponseWriter = nil
 	if err != nil {
 		return
 	}
@@ -154,12 +192,21 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	authCtx, releaseAuth := webSocketAuthContext(ctx, conn)
 	defer releaseAuth()
-	ws := &wsConn{conn: conn, ctx: ctx, acceptLanguage: r.Header.Get("Accept-Language"), limits: rt.wsLimits, totalWriteBytes: &rt.wsWriteBytes, responseLimit: rt.bodyLimits.ResponseBytes}
+	ws.conn, ws.ctx = conn, ctx
 	if authCtx != ctx {
 		ws.operationCtx = authCtx
 	}
+	peer := webSocketPeer{cancel: cancel, negotiated: webSocketDrainRequested(r.URL.RawQuery)}
+	if !rt.webSockets.track(ws, peer) {
+		_ = conn.CloseNow()
+		return
+	}
 	defer ws.writeDeadline.close()
+	rt.readWebSocket(authCtx, ws, peer.negotiated)
+}
 
+func (rt *Router) readWebSocket(authCtx context.Context, ws *wsConn, negotiated bool) {
+	ctx, conn := ws.ctx, ws.conn
 	// Track this connection's stream subscriptions for cleanup on disconnect
 	connSubs := connectionSubscriptions{managedWS: true}
 	defer connSubs.close(rt.Streams)
@@ -174,12 +221,19 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		lease := rt.newReceiveLease()
 		readDeadline.arm(ctx, time.Now().Add(rt.wsLimits.ReadTimeout))
-		data, err := readBodyBufferBudget(reader, nil, rt.bodyLimits.RequestBytes, &lease)
+		data, err := rt.readWSFrame(reader, msgType, negotiated, &lease)
 		readDeadline.disarm()
 		if err != nil {
 			lease.release()
 			if stderrors.Is(err, errReceiveCapacity) {
-				conn.Close(websocket.StatusTryAgainLater, "receive capacity reached")
+				if rt.webSockets.stopping.Load() {
+					// Stop reading without allocating more space. The last
+					// admitted call will close the peer, or shutdown forces it.
+					rt.webSockets.finishNotice(ws)
+					<-ctx.Done()
+				} else {
+					conn.Close(websocket.StatusTryAgainLater, "receive capacity reached")
+				}
 			}
 			return
 		}
@@ -191,6 +245,21 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (rt *Router) readWSFrame(reader io.Reader, kind websocket.MessageType, negotiated bool, lease *receiveLease) ([]byte, error) {
+	data, err := readBodyBufferBudget(reader, nil, rt.bodyLimits.RequestBytes, lease)
+	if err != errReceiveCapacity || len(data) != 0 || !negotiated || kind != websocket.MessageBinary || !rt.webSockets.stopping.Load() {
+		return data, err
+	}
+	// A pending call may hold the entire receive budget. Only probe an
+	// untouched message for a single-byte ACK. The extra byte detects a
+	// longer message even when its first fragment contains just the ACK.
+	ack, readErr := readBodyBufferBudget(reader, nil, 1, nil)
+	if readErr != nil || len(ack) != 1 || ack[0] != BinaryFrameDrainAck {
+		return nil, errReceiveCapacity
+	}
+	return ack, nil
 }
 
 // Ownership follows unary dispatch; synchronous subscription preparation finishes
@@ -216,6 +285,10 @@ func (rt *Router) handleWSMessage(ctx context.Context, ws *wsConn, kind websocke
 	case 0x04, 0x05, 0x06, 0x07, 0x08:
 		ws.conn.Close(websocket.StatusProtocolError, "retired stream protocol")
 		return false
+	case BinaryFrameDrainAck:
+		if len(data) == 1 && rt.webSockets.stopping.Load() {
+			rt.webSockets.finishNotice(ws)
+		}
 	case BinaryFrameSubscribe, BinaryFrameUnsubscribe:
 		rt.handleWSStreamBinary(ctx, ws, data, subs)
 	}
@@ -396,13 +469,13 @@ func (rt *Router) handleWSStreamBinary(ctx context.Context, ws *wsConn, data []b
 
 func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs *connectionSubscriptions, id uint64, req *Request, params map[string]any, binary bool) {
 	apiName := req.API
+	if !rt.webSockets.accepts(ws) {
+		rt.rejectSubscription(ctx, ws, id, binary, errServiceRestart)
+		return
+	}
 	prepared, identity, err := rt.prepareStreamHandlerMode(ctx, req, connSubs.managedWS)
 	if err != nil {
-		if binary {
-			rt.writeWSBinarySubscriptionError(ctx, ws, id, err)
-		} else {
-			rt.writeWSJSONSubscriptionError(ctx, ws, id, err)
-		}
+		rt.rejectSubscription(ctx, ws, id, binary, err)
 		return
 	}
 	sub, subCtx, writerCtx := rt.Streams.subscribePreparedWS(ctx, apiName, params, identity, preparedStreamFieldMask(req, prepared), binary, prepared)
@@ -411,11 +484,7 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 			releaseStreamSource(prepared.release)
 		}
 		err := errors.New("Unavailable", http.StatusServiceUnavailable, apiName+" subscriber limit reached")
-		if binary {
-			rt.writeWSBinarySubscriptionError(ctx, ws, id, err)
-		} else {
-			rt.writeWSJSONSubscriptionError(ctx, ws, id, err)
-		}
+		rt.rejectSubscription(ctx, ws, id, binary, err)
 		return
 	}
 	if !prepared.valid() {
@@ -434,6 +503,14 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 	}
 	go rt.writeSubscription(writerCtx, ws, apiName, id, sub, connSubs)
 	rt.startNativeStreamHandler(subCtx, apiName, identity, sub, prepared.run)
+}
+
+func (rt *Router) rejectSubscription(ctx context.Context, ws *wsConn, id uint64, binary bool, err error) {
+	if binary {
+		rt.writeWSBinarySubscriptionError(ctx, ws, id, err)
+	} else {
+		rt.writeWSJSONSubscriptionError(ctx, ws, id, err)
+	}
 }
 
 func (rt *Router) unsubscribeWS(connSubs *connectionSubscriptions, id uint64) {
@@ -537,7 +614,7 @@ func (rt *Router) handleWSBinary(ctx context.Context, ws *wsConn, data []byte) {
 func (rt *Router) writeWSJSONError(ctx context.Context, ws *wsConn, seqID uint64, err error) {
 	buf := GetBuf()
 	appendWSJSONError(buf, seqID, rt.buildWireError(ctx, ws.acceptLanguage, err))
-	ws.writeText(ctx, buf.B)
+	ws.writeMessage(ctx, websocket.MessageText, buf.B, err == errServiceRestart)
 	PutBuf(buf)
 }
 
@@ -553,7 +630,7 @@ func appendWSJSONError(buf *ResponseBuf, seqID uint64, err wireError) {
 func (rt *Router) writeWSBinaryError(ctx context.Context, ws *wsConn, seq uint64, err error) {
 	buf := GetBuf()
 	appendWSBinaryCallError(buf, seq, rt.buildWireError(ctx, ws.acceptLanguage, err))
-	ws.writeBinary(ctx, buf.B)
+	ws.writeMessage(ctx, websocket.MessageBinary, buf.B, err == errServiceRestart)
 	PutBuf(buf)
 }
 
@@ -581,7 +658,7 @@ func (rt *Router) writeWSJSONStreamResult(ctx context.Context, ws *wsConn, id ui
 		appendWireErrorFields(buf, rt.buildWireError(ctx, ws.acceptLanguage, err), false)
 	}
 	buf.AppendByte('}')
-	return ws.writeText(ctx, buf.B)
+	return ws.writeMessage(ctx, websocket.MessageText, buf.B, err == errServiceRestart)
 }
 
 func (rt *Router) writeWSBinarySubscriptionSuccess(ctx context.Context, ws *wsConn, id uint64) error {
@@ -600,7 +677,7 @@ func (rt *Router) writeWSBinaryStreamResult(ctx context.Context, ws *wsConn, id 
 	if err != nil {
 		appendWireErrorFields(buf, rt.buildWireError(ctx, ws.acceptLanguage, err), true)
 	}
-	return ws.writeBinary(ctx, buf.B)
+	return ws.writeMessage(ctx, websocket.MessageBinary, buf.B, err == errServiceRestart)
 }
 
 func (rt *Router) writeWSStreamEnd(ctx context.Context, ws *wsConn, id uint64, binary bool, err error) error {
@@ -612,4 +689,23 @@ func (rt *Router) writeWSStreamEnd(ctx context.Context, ws *wsConn, id uint64, b
 		frame = BinaryFrameStreamError
 	}
 	return rt.writeWSBinaryStreamResult(ctx, ws, id, frame, err)
+}
+
+// Read only the negotiated flag. URL.Query allocates a map even without a
+// query and silently drops malformed entries, including duplicate flags.
+func webSocketDrainRequested(query string) bool {
+	found := false
+	for field := range strings.SplitSeq(query, "&") {
+		key, value, _ := strings.Cut(field, "=")
+		name, err := url.QueryUnescape(key)
+		if err != nil || name != "luxo_drain" {
+			continue
+		}
+		flag, err := url.QueryUnescape(value)
+		if found || err != nil || flag != "1" {
+			return false
+		}
+		found = true
+	}
+	return found
 }

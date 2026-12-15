@@ -7,7 +7,7 @@ import "io"
 type socketObservation struct{}
 type socketObserverPool struct{}
 
-func (*Server) closeReadObservers() {}
+func (*Server) closeReadObserversLocked() {}
 
 func (*connectionReader) noteExchange()               {}
 func (*connectionReader) closeObservation()           {}

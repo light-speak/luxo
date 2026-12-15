@@ -66,7 +66,7 @@ func (l WebSocketLimits) validate() error {
 }
 
 func reserveWS(counter *atomic.Int64, amount, limit int64) bool {
-	for current := counter.Load(); amount <= limit-current; current = counter.Load() {
+	for current := counter.Load(); current >= 0 && amount <= limit-current; current = counter.Load() {
 		if counter.CompareAndSwap(current, current+amount) {
 			return true
 		}
@@ -78,16 +78,27 @@ func (rt *Router) acquireWSCall(ws *wsConn) bool {
 	if !reserveWS(&ws.calls, 1, rt.wsLimits.CallsPerConnection) {
 		return false
 	}
-	if !reserveWS(&rt.wsCalls, 1, rt.wsLimits.CallsTotal) {
-		ws.calls.Add(-1)
+	// Reserve locally before testing the gate. Shutdown either sees the
+	// reservation or this worker observes shutdown and never dispatches.
+	if !rt.webSockets.accepts(ws) || !reserveWS(&rt.wsCalls, 1, rt.wsLimits.CallsTotal) {
+		rt.releaseLocalWSCall(ws)
 		return false
 	}
 	return true
 }
 
 func (rt *Router) releaseWSCall(ws *wsConn) {
-	ws.calls.Add(-1)
 	rt.wsCalls.Add(-1)
+	rt.releaseLocalWSCall(ws)
+}
+
+var errServiceRestart = errors.New("ServiceRestart", http.StatusServiceUnavailable, "service restarting")
+
+func (rt *Router) wsAdmissionError() error {
+	if rt.webSockets.stopping.Load() {
+		return errServiceRestart
+	}
+	return errWSBusy
 }
 
 var errWSBusy = errors.New("Unavailable", http.StatusServiceUnavailable, "WebSocket call capacity reached")
@@ -122,12 +133,12 @@ func (rt *Router) dispatchWSJSONOwned(ctx context.Context, ws *wsConn, raw map[s
 	}
 	if !rt.acquireWSCall(ws) {
 		lease.release()
-		rt.writeWSJSONError(ctx, ws, id, errWSBusy)
+		rt.writeWSJSONError(ctx, ws, id, rt.wsAdmissionError())
 		return
 	}
 	go func() {
-		defer lease.release()
 		defer rt.releaseWSCall(ws)
+		defer lease.release()
 		rt.handleWSJSON(ctx, ws, raw)
 	}()
 }
@@ -144,12 +155,12 @@ func (rt *Router) dispatchWSBinaryOwned(ctx context.Context, ws *wsConn, data []
 	}
 	if !rt.acquireWSCall(ws) {
 		lease.release()
-		rt.writeWSBinaryError(ctx, ws, id, errWSBusy)
+		rt.writeWSBinaryError(ctx, ws, id, rt.wsAdmissionError())
 		return
 	}
 	go func() {
-		defer lease.release()
 		defer rt.releaseWSCall(ws)
+		defer lease.release()
 		rt.handleWSBinary(ctx, ws, data)
 	}()
 }

@@ -158,7 +158,7 @@ func benchmarkWSWrite(b *testing.B, kind websocket.MessageType, stream bool, siz
 	ws, peer := benchmarkWebSocketPair(b)
 	var total atomic.Int64
 	ws.totalWriteBytes = &total
-	ws.limits = normalizeWSLimits(WebSocketLimits{})
+	ws.limits = new(normalizeWSLimits(WebSocketLimits{}))
 	ctx := ws.ctx
 	if impl == "authenticated" {
 		operation, cancel := context.WithCancel(ctx)

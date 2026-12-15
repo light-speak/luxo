@@ -517,11 +517,11 @@ func TestGatewayLuxoTransportPreservesWebSocket(t *testing.T) {
 func TestGatewayConfigurationFailureReleasesListener(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		server *http.Server
+		server *gatewayHTTPServer
 	}{
-		{"existing-dispatch", &http.Server{TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}}},
-		{"obsolete-tls", &http.Server{TLSConfig: &tls.Config{MaxVersion: tls.VersionTLS11}}},
-		{"dynamic-tls", &http.Server{TLSConfig: &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil }}}},
+		{"existing-dispatch", &gatewayHTTPServer{Server: http.Server{TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}}}},
+		{"obsolete-tls", &gatewayHTTPServer{Server: http.Server{TLSConfig: &tls.Config{MaxVersion: tls.VersionTLS11}}}},
+		{"dynamic-tls", &gatewayHTTPServer{Server: http.Server{TLSConfig: &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil }}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h2, err := h2transport.NewServer(http.NotFoundHandler())
@@ -537,7 +537,8 @@ func TestGatewayConfigurationFailureReleasesListener(t *testing.T) {
 			if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			server, done, err := startConfiguredGatewayServer(listener, tc.server, h2, false)
+			tc.server.h2 = h2
+			server, done, err := startConfiguredGatewayServer(listener, tc.server, false)
 			if err == nil || server != nil || done != nil {
 				t.Fatalf("configuration failure lost: %v %v %v", server, done, err)
 			}
@@ -549,6 +550,40 @@ func TestGatewayConfigurationFailureReleasesListener(t *testing.T) {
 				t.Fatalf("port retained after failure: %v", err)
 			}
 			_ = rebound.Close()
+		})
+	}
+}
+
+func BenchmarkGatewayHTTP1KeepAlive(b *testing.B) {
+	for _, mode := range []string{"luxo", "standard"} {
+		b.Run(mode, func(b *testing.B) {
+			b.Setenv("APP_HTTP_TRANSPORT", mode)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					b.Error(err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			server, done, err := startGatewayServer("127.0.0.1:0", handler, "", "")
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer func() { _ = server.Close(); <-done }()
+			client := &http.Client{Transport: &http.Transport{}}
+			defer client.CloseIdleConnections()
+			target := "http://" + server.Addr + "/luvia"
+			body := make([]byte, 4096)
+			b.ReportAllocs()
+			for b.Loop() {
+				res, err := client.Post(target, "application/octet-stream", bytes.NewReader(body))
+				if err != nil {
+					b.Fatal(err)
+				}
+				_ = res.Body.Close()
+				if res.Close || res.StatusCode != http.StatusNoContent {
+					b.Fatal("gateway did not preserve keep-alive")
+				}
+			}
 		})
 	}
 }

@@ -24,7 +24,7 @@ import (
 
 func TestWSCancelledWriteAfterReservationReleasesBudget(t *testing.T) {
 	var total atomic.Int64
-	ws := &wsConn{ctx: t.Context(), totalWriteBytes: &total, limits: WebSocketLimits{WriteTimeout: time.Minute}}
+	ws := &wsConn{ctx: t.Context(), totalWriteBytes: &total, limits: new(normalizeWSLimits(WebSocketLimits{WriteTimeout: time.Minute}))}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ws.mu.Lock()
@@ -62,7 +62,7 @@ func TestWSExpiredQueuedWriteReleasesBudget(t *testing.T) {
 			return
 		}
 		defer conn.CloseNow()
-		accepted <- &wsConn{conn: conn, ctx: r.Context(), totalWriteBytes: &total, limits: WebSocketLimits{WriteTimeout: 10 * time.Millisecond}}
+		accepted <- &wsConn{conn: conn, ctx: r.Context(), totalWriteBytes: &total, limits: new(normalizeWSLimits(WebSocketLimits{WriteTimeout: 10 * time.Millisecond}))}
 		<-release
 	}))
 	defer close(release)
@@ -219,7 +219,7 @@ func TestWSExpiryAfterReservationReleasesBudget(t *testing.T) {
 	var total atomic.Int64
 	operation, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ws := &wsConn{ctx: t.Context(), operationCtx: operation, totalWriteBytes: &total, limits: WebSocketLimits{WriteTimeout: time.Minute}}
+	ws := &wsConn{ctx: t.Context(), operationCtx: operation, totalWriteBytes: &total, limits: new(normalizeWSLimits(WebSocketLimits{WriteTimeout: time.Minute}))}
 	ws.mu.Lock()
 	done := make(chan error, 1)
 	go func() { done <- ws.writeBinary(t.Context(), []byte("payload")) }()

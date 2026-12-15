@@ -24,6 +24,11 @@ const (
 	BinaryFrameSubscribeError   byte = 0x14
 	BinaryFrameStreamComplete   byte = 0x15
 	BinaryFrameStreamError      byte = 0x16
+
+	// Negotiated by luxo_drain=1. These single-byte connection controls
+	// have no request ID and apply to JSON and Binary WebSocket sessions.
+	BinaryFrameDrain    byte = 0x20
+	BinaryFrameDrainAck byte = 0x21
 )
 
 const (
