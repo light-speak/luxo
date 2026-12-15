@@ -20,15 +20,17 @@ internal class ResumingStream<C, T>(
     private val onData: (T) -> Unit,
     private val maximumDelay: Long,
 ) {
-    private val established = CompletableDeferred<Unit>()
     private val stop = AtomicReference<(() -> Unit)?>(null)
     @Volatile private var setupCaller: Job? = null
 
     suspend fun start(scope: CoroutineScope): () -> Unit {
+        // Retirement must release the setup caller even if user code suspends
+        // in NonCancellable. The gate and worker are siblings in the session.
+        val established = CompletableDeferred<Unit>(scope.coroutineContext.job)
         // The undispatched launch can read the cursor, send and receive an
         // ACK before the caller ever suspends in await().
         setupCaller = currentCoroutineContext()[Job]
-        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) { run() }
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) { run(established) }
         job.invokeOnCompletion { failure ->
             if (failure != null) established.completeExceptionally(failure)
             unsubscribe()
@@ -38,6 +40,7 @@ internal class ResumingStream<C, T>(
             currentCoroutineContext().ensureActive()
         } catch (failure: Throwable) {
             job.cancel()
+            established.cancel()
             unsubscribe()
             throw failure
         } finally {
@@ -54,9 +57,9 @@ internal class ResumingStream<C, T>(
         try { stop.getAndSet(null)?.invoke() } catch (_: Exception) { }
     }
 
-    private suspend fun run() {
+    private suspend fun run(established: CompletableDeferred<Unit>) {
         val failure = try {
-            receive()
+            receive(established)
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
             if (established.completeExceptionally(error)) return
@@ -72,7 +75,7 @@ internal class ResumingStream<C, T>(
         setupCaller?.ensureActive()
     }
 
-    private suspend fun receive(): LuxoError? {
+    private suspend fun receive(established: CompletableDeferred<Unit>): LuxoError? {
         val job = currentCoroutineContext().job
         var restarts = 0
         while (true) {
@@ -85,7 +88,7 @@ internal class ResumingStream<C, T>(
                 it.registration = stop
             }
             val cancel = subscribe(checkpoint, events) { value ->
-                if (job.isActive && !ended.isCompleted) {
+                if (setupCaller?.isActive != false && job.isActive && !ended.isCompleted) {
                     onData(value)
                     delivered.set(true)
                 }

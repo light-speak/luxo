@@ -3307,14 +3307,22 @@ describe('WsTransport disconnect contract', () => {
       await vi.advanceTimersByTimeAsync(0)
       ack(socket, 'json', 1)
       await vi.advanceTimersByTimeAsync(0)
+      const settled = vi.fn()
+      void setup.then(settled, settled)
       if (action === 'credentials') transport.setToken('other')
       if (action === 'close') transport.close()
       if (action === 'complete') socket.message('{"$end":1,"ok":true}')
       if (action === 'error') socket.message('{"$end":1,"error":"NotFound","code":404,"message":"gone"}')
+      if (action === 'credentials' || action === 'close') {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'CancelledError' }))
+        expect(socket.sent[1]).toBe('{"$unsub":1}')
+      }
       gate.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       if (action === 'credentials' || action === 'close') {
         await expect(setup).rejects.toMatchObject({ error: 'CancelledError' })
-        expect(socket.sent[1]).toBe('{"$unsub":1}')
+        expect(socket.sent).toHaveLength(2)
       } else (await setup)()
       expect(lateStop).toHaveBeenCalledOnce()
       expect(onComplete).toHaveBeenCalledTimes(action === 'complete' ? 1 : 0)
@@ -3322,17 +3330,24 @@ describe('WsTransport disconnect contract', () => {
     } finally { gate.resolve(); transport.close() }
   })
 
-  it('reports cancellation when the original cursor read fails after switching accounts', async () => {
+  it.each(['credentials', 'close'] as const)('rejects initial setup on %s without waiting for the cursor', async action => {
     const transport = create()
     const read = Promise.withResolvers<number>()
-    const subscribe = vi.fn()
+    const subscribe = vi.fn(), settled = vi.fn(), onError = vi.fn()
     try {
-      const setup = transport.subscribeResumable({ cursor: () => read.promise, subscribe, onData: vi.fn(), onError: vi.fn() })
-      transport.setToken('account-B')
-      read.reject(new Error('account-A cursor failed'))
+      const setup = transport.subscribeResumable({ cursor: () => read.promise, subscribe, onData: vi.fn(), onError })
+      void setup.then(settled, settled)
+      if (action === 'credentials') transport.setToken('account-B')
+      else transport.close()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'CancelledError' }))
+      if (action === 'credentials') read.reject(new Error('account-A cursor failed'))
+      else read.resolve(10)
+      await vi.advanceTimersByTimeAsync(0)
       await expect(setup).rejects.toMatchObject({ error: 'CancelledError' })
       expect(subscribe).not.toHaveBeenCalled()
-    } finally { transport.close() }
+      expect(onError).not.toHaveBeenCalled()
+    } finally { read.resolve(10); transport.close() }
   })
 
   it('rejects resumable setup started by teardown during an account change', async () => {
@@ -3545,6 +3560,26 @@ describe('WsTransport disconnect contract', () => {
     expect(options.onError).not.toHaveBeenCalled()
   })
 
+  it('propagates a rejected initial ACK directly without reporting a recovery failure', async () => {
+    const transport = create()
+    const onError = vi.fn()
+    try {
+      const setup = transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData: vi.fn(), onError,
+        subscribe: (_, data, observer) => transport.subscribe('live', {}, String, data, observer),
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      socket.message('{"$sub":1,"error":"ServiceRestart","code":503,"message":"busy"}')
+      await expect(setup).rejects.toMatchObject({ error: 'ServiceRestart', code: 503, message: 'busy' })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(onError).not.toHaveBeenCalled()
+      expect(socket.sent).toHaveLength(1)
+    } finally { transport.close() }
+  })
+
   it.each(['timer', 'dequeued', 'setup', 'connect'] as const)('ignores stale callbacks and cancels the recovery %s', async phase => {
     const transport = create()
     const onError = vi.fn(), onData = vi.fn(), onComplete = vi.fn()
@@ -3585,6 +3620,46 @@ describe('WsTransport disconnect contract', () => {
       expect(onComplete).not.toHaveBeenCalled()
       expect(onError).not.toHaveBeenCalled()
     } finally { transport.close() }
+  })
+
+  it.each([1, 2])('ignores a late failure of factory %i after the next stream is acknowledged', async retired => {
+    const transport = create()
+    const gate = Promise.withResolvers<void>()
+    const onData = vi.fn(), onError = vi.fn()
+    let opens = 0
+    try {
+      const setup = transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData, onError,
+        subscribe: async (_, data, observer) => {
+          const cancel = await transport.subscribe('live', {}, String, data, observer)
+          if (++opens === retired) await gate.promise
+          return cancel
+        },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      ack(socket, 'json', 1)
+      await vi.advanceTimersByTimeAsync(0)
+      for (let id = 1; id <= retired; id++) {
+        restart(socket, 'json', id)
+        await vi.advanceTimersByTimeAsync(1000 * id)
+        ack(socket, 'json', id + 1)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      const active = retired + 1
+      expect(opens).toBe(active)
+      const cancel = await setup
+      gate.reject(new Error('retired recovery failed'))
+      await vi.advanceTimersByTimeAsync(0)
+      socket.message(JSON.stringify({ $stream: active, data: 'latest' }))
+      expect(onError).not.toHaveBeenCalled()
+      expect(onData).toHaveBeenCalledExactlyOnceWith('latest')
+      expect(socket.sent).toHaveLength(active)
+      cancel()
+      expect(socket.sent[active]).toBe(JSON.stringify({ $unsub: active }))
+    } finally { gate.resolve(); transport.close() }
   })
 
   it('preserves an acknowledged restart if the stale cancellation callback throws', async () => {
@@ -3899,6 +3974,90 @@ describe('WsTransport disconnect contract', () => {
       const cancel = await live
       cancel()
       expect(old.sent).toHaveLength(1)
+    } finally { transport.close() }
+  })
+
+  it.each(['continue', 'credentials', 'close'] as const)('hands off only unsent work through a second immediate drain (%s)', async action => {
+    const transport = create()
+    try {
+      const accepted = expect(transport.call('live')).rejects.toMatchObject({ error: 'NetworkError' })
+      const first = FakeWebSocket.instances[0]
+      first.open()
+      await vi.advanceTimersByTimeAsync(0)
+      first.message(Uint8Array.of(0x20).buffer)
+      const call = transport.call('live')
+      const stream = transport.subscribe('live', {}, String, vi.fn())
+      const aborted = new AbortController()
+      const cancelled = expect(transport.call('live', {}, { signal: aborted.signal })).rejects.toMatchObject({ error: 'CancelledError' })
+      const failed = vi.fn()
+      void call.catch(failed)
+      void stream.catch(failed)
+      first.onclose?.({ code: 1012 })
+      await accepted
+      await vi.advanceTimersByTimeAsync(1000)
+      const second = FakeWebSocket.instances[1]
+      second.open()
+      second.message(Uint8Array.of(0x20).buffer)
+      second.onclose?.({ code: 1012 })
+      aborted.abort()
+      if (action === 'credentials') transport.setToken('other-account')
+      else if (action === 'close') transport.close()
+      await cancelled
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(first.sent).toHaveLength(2)
+      expect(second.sent).toHaveLength(1)
+      if (action !== 'continue') {
+        const error = action === 'credentials' ? 'CancelledError' : 'NetworkError'
+        await expect(call).rejects.toMatchObject({ error })
+        await expect(stream).rejects.toMatchObject({ error })
+        if (action === 'credentials') {
+          const replacement = FakeWebSocket.instances[2]
+          replacement.open()
+          await vi.advanceTimersByTimeAsync(0)
+          expect(replacement.sent).toEqual([])
+        } else expect(FakeWebSocket.instances).toHaveLength(2)
+        return
+      }
+      expect(failed).not.toHaveBeenCalled()
+      const third = FakeWebSocket.instances[2]
+      third.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(third.sent).toHaveLength(2)
+      third.message('{"$id":2,"data":42}')
+      ack(third, 'json', 3)
+      expect(await call).toBe(42)
+      const cancel = await stream
+      cancel()
+    } finally { transport.close() }
+  })
+
+  it('bounds repeated drain handoffs without sending after the caller times out', async () => {
+    const transport = new WsTransport('ws://localhost/luvia', { timeout: 1500 })
+    transport.setSchema({ live: { id: 71 } })
+    try {
+      const errors: unknown[] = []
+      const record = (error: unknown) => { errors.push(error) }
+      const controller = new AbortController()
+      const call = transport.call('live', {}, { signal: controller.signal }).catch(record)
+      const stream = transport.subscribe('live', {}, String, vi.fn()).catch(record)
+      for (let i = 0; i < 2; i++) {
+        const retiring = FakeWebSocket.instances[i]
+        retiring.open()
+        retiring.message(Uint8Array.of(0x20).buffer)
+        retiring.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(i === 0 ? 1000 : 499)
+        expect(retiring.sent).toHaveLength(1)
+        expect(errors).toEqual([])
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      expect(errors).toMatchObject([{ error: 'TimeoutError' }, { error: 'TimeoutError' }])
+      await Promise.all([call, stream])
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(500)
+      const fresh = FakeWebSocket.instances[2]
+      fresh.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fresh.sent).toEqual([])
     } finally { transport.close() }
   })
 

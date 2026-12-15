@@ -936,6 +936,7 @@ export class WsTransport implements Transport {
   // null blocks synchronous re-entry while retiring the previous account's streams.
   private resumable?: Set<() => void> | null
   private draining?: { ready: Promise<WebSocket>; end: (error: LuxoError) => void }
+  private handoffs?: WeakMap<WebSocket, Promise<WebSocket>>
 
   constructor(private endpoint: string, options?: TransportOptions) {
     this.mode = options?.mode ?? 'json'
@@ -1200,6 +1201,12 @@ export class WsTransport implements Transport {
     this.ws = null
     const draining = this.draining
     this.draining = undefined
+    // OPEN and a second drain can both precede the first waiter's continuation.
+    // Only a socket with an explicit handoff can pass on unsent work.
+    if (draining) {
+      this.handoffs ??= new WeakMap()
+      this.handoffs.set(ws, draining.ready)
+    }
     this.connectPromise = null
     const reject = this.rejectConnection
     this.rejectConnection = null
@@ -1327,11 +1334,27 @@ export class WsTransport implements Transport {
     return this.seq = previous + 1n
   }
 
+  private successor(ws: WebSocket): Promise<WebSocket> | undefined {
+    return this.ws === ws ? this.draining?.ready : this.handoffs?.get(ws)
+  }
+
   // Only queued work retains its arguments across an extra async boundary.
   private async afterDrain<A extends unknown[], T>(
-    ready: Promise<WebSocket>, send: (ws: WebSocket, ...args: A) => Promise<T>, ...args: A
+    ready: Promise<WebSocket>, signal: AbortSignal | undefined, send: (ws: WebSocket, ...args: A) => Promise<T>, ...args: A
   ): Promise<T> {
-    return send.call(this, await ready, ...args)
+    // A succession of retiring peers must not renew the same wait forever.
+    let clear!: () => void
+    const expired = new Promise<never>((_, reject) => {
+      clear = scheduleDeadline(this.timeout, () => reject(new LuxoError('TimeoutError', 0, 'WebSocket handoff timed out')))
+    })
+    try {
+      for (;;) {
+        const ws = await this.waitForConnection(Promise.race([ready, expired]), signal)
+        const next = this.successor(ws)
+        if (!next) return send.call(this, ws, ...args)
+        ready = next
+      }
+    } finally { clear() }
   }
 
   private createPendingCall(
@@ -1345,8 +1368,9 @@ export class WsTransport implements Transport {
     meta: APISchema | undefined,
     preparedBody?: PreparedRequestBody,
   ): Promise<unknown> {
-    if (this.draining && this.ws === ws) {
-      return this.afterDrain(this.waitForConnection(this.draining.ready, signal), this.createPendingCall,
+    const ready = this.successor(ws)
+    if (ready) {
+      return this.afterDrain(ready, signal, this.createPendingCall,
         id, api, params, signal, mode, jsonParams, meta, preparedBody)
     }
     const responsePlan = mode === 'json' ? jsonParams.response(api) : undefined
@@ -1446,8 +1470,9 @@ export class WsTransport implements Transport {
 
   private startSubscription<T>(ws: WebSocket, api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody): Promise<() => void> {
     if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
-    if (this.draining && this.ws === ws) {
-      return this.afterDrain(this.draining.ready, this.startSubscription<T>,
+    const ready = this.successor(ws)
+    if (ready) {
+      return this.afterDrain(ready, undefined, this.startSubscription<T>,
         api, params, decode, onData, mode, jsonParams, meta, observer, preparedBody)
     }
     const id = this.nextRequestID()

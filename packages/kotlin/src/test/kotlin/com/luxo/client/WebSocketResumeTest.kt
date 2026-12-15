@@ -45,6 +45,132 @@ class WebSocketResumeTest {
     }
 
     @Test
+    fun cancellingAfterDialDoesNotRetireTheSharedConnection() = runBlocking {
+        for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
+            val old = client.socket
+            old.receive(byteArrayOf(0x20))
+            val queued = async(start = CoroutineStart.UNDISPATCHED) { transport.call("watch") }
+            old.closing(1012)
+            while (client.socket === old) yield()
+            val fresh = client.socket
+            queued.cancelAndJoin()
+            openForQueuedWork(fresh, mode)
+            assertEquals(0, fresh.sent)
+            assertEquals(9, value(transport.call("watch")))
+            assertSame(fresh, client.socket)
+            assertEquals(1, fresh.sent)
+        }
+    }
+
+    @Test
+    fun queuedWorkSurvivesSuccessorsDrainingBeforeTheirWaitersResume() = runBlocking {
+        for (mode in TransportMode.entries) for (reconnect in listOf(false, true)) {
+            withTransport(mode, reconnect = reconnect, maxDelay = 1) { transport, client ->
+                var old = client.socket
+                val sent = async(start = CoroutineStart.UNDISPATCHED) {
+                    assertFailsWith<LuxoError> { transport.call("watch") }
+                }
+                old.receive(byteArrayOf(0x20))
+                val call = async(start = CoroutineStart.UNDISPATCHED) { runCatching { transport.call("watch") } }
+                val stream = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { transport.subscribe("watch", ::value) {} }
+                }
+                repeat(3) { attempt ->
+                    old.closing(1012)
+                    while (client.socket === old && !call.isCompleted && !stream.isCompleted) yield()
+                    assertFalse(call.isCompleted, "unsent call lost during handoff $attempt")
+                    assertFalse(stream.isCompleted, "unsent subscription lost during handoff $attempt")
+                    assertEquals(if (attempt == 0) 2 else 1, old.sent)
+                    old = client.socket
+                    if (attempt < 2) {
+                        // Complete connectionReady, then retire its socket before
+                        // the runBlocking dispatcher can resume either waiter.
+                        old.open()
+                        old.receive(byteArrayOf(0x20))
+                    }
+                }
+                openForQueuedWork(old, mode)
+                assertEquals("ConnectionError", sent.await().error)
+                assertEquals(9, value(call.await().getOrThrow()))
+                stream.await().getOrThrow().invoke()
+                assertEquals(3, old.sent)
+            }
+        }
+    }
+
+    @Test
+    fun completedSuccessorCannotReviveFailedOrCancelledWork() = runBlocking {
+        for (outcome in listOf("switch", "close", "parse", "network", "cancel")) {
+            withTransport(TransportMode.JSON) { transport, client ->
+                val old = client.socket
+                old.receive(byteArrayOf(0x20))
+                val call = async(start = CoroutineStart.UNDISPATCHED) { runCatching { transport.call("watch") } }
+                val stream = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { transport.subscribe("watch", ::value) {} }
+                }
+                old.closing(1012)
+                while (client.socket === old) yield()
+                val next = client.socket
+                next.open()
+                if (outcome != "network") next.receive(byteArrayOf(0x20))
+                when (outcome) {
+                    "network" -> next.failed()
+                    "parse" -> next.receive(byteArrayOf(0x20, 1))
+                    "close" -> transport.close()
+                    else -> {
+                        next.closing(1012)
+                        if (outcome == "switch") transport.setToken("different")
+                        else { call.cancel(); stream.cancel() }
+                    }
+                }
+                if (outcome != "close") {
+                    transport.connect()
+                    openForQueuedWork(client.socket, TransportMode.JSON)
+                }
+                if (outcome == "cancel") {
+                    joinAll(call, stream)
+                    assertTrue(call.isCancelled && stream.isCancelled)
+                } else {
+                    val expected = when (outcome) {
+                        "switch" -> "CancelledError"
+                        "parse" -> "ParseError"
+                        else -> "ConnectionError"
+                    }
+                    assertEquals(expected, assertIs<LuxoError>(call.await().exceptionOrNull()).error)
+                    assertEquals(expected, assertIs<LuxoError>(stream.await().exceptionOrNull()).error)
+                }
+                assertEquals(if (outcome == "network") 0 else 1, next.sent)
+                if (outcome != "close") assertEquals(0, client.socket.sent)
+            }
+        }
+    }
+
+    @Test
+    fun repeatedDrainsCannotExtendTheOriginalConnectionWait() = runBlocking {
+        withTransport(TransportMode.JSON, timeout = 250) { transport, client ->
+            client.socket.receive(byteArrayOf(0x20))
+            val call = async(start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<LuxoError> { transport.call("watch") }
+            }
+            var transitions = 0
+            while (!call.isCompleted) {
+                val old = client.socket
+                old.closing(1012)
+                while (client.socket === old && !call.isCompleted) yield()
+                if (call.isCompleted) break
+                val next = client.socket
+                next.open()
+                next.receive(byteArrayOf(0x20))
+                assertEquals(1, next.sent)
+                transitions++
+                delay(10)
+            }
+            assertEquals("TimeoutError", call.await().error)
+            assertTrue(transitions >= 2)
+        }
+    }
+
+    @Test
     fun unsentDrainWorkFollowsRenewalOnlyInTheSameSession() = runBlocking {
         for (action in listOf("renew", "automatic", "switch", "fail", "cancel")) {
             val token = CompletableDeferred<String?>()
@@ -133,6 +259,7 @@ class WebSocketResumeTest {
     fun synchronousCancellationAfterAckRetiresInitialSubscription() = runBlocking {
         for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
             val socket = client.socket
+            val received = mutableListOf<Int>()
             acknowledge(socket, Channel(Channel.UNLIMITED))
             val caller = launch(start = CoroutineStart.UNDISPATCHED) {
                 val owner = currentCoroutineContext().job
@@ -140,16 +267,165 @@ class WebSocketResumeTest {
                     cursor = { 0L },
                     subscribe = { after, observer, data ->
                         val cancel = transport.subscribe("watch", ::value, mapOf("after" to after), observer, data)
+                        emit(socket, mode, 1, 40)
                         owner.cancel()
+                        emit(socket, mode, 1, 41)
                         cancel
                     },
                     observer = StreamObserver(onError = { fail("cancelled observer") }),
-                ) { fail("retired data") }
+                ) { received += it }
             }
             caller.join()
             assertTrue(caller.isCancelled)
             assertEquals(2, socket.sent)
             emit(socket, mode, 1, 42)
+            assertEquals(listOf(40), received)
+        }
+    }
+
+    private class SetupPause {
+        val blocked = CompletableDeferred<Job>()
+        val release = CompletableDeferred<Unit>()
+
+        suspend fun checkpoint(): Long {
+            val worker = currentCoroutineContext().job
+            withContext(NonCancellable) {
+                blocked.complete(worker)
+                release.await()
+            }
+            return 0L
+        }
+    }
+
+    @Test
+    fun retiringSessionReleasesSetupBeforeNonCancellableUserCodeReturns() = runBlocking {
+        for (mode in TransportMode.entries) for (afterAck in listOf(false, true)) {
+            for (close in listOf(false, true)) verifyBlockedInitialSetup(mode, afterAck, close)
+        }
+    }
+
+    private suspend fun CoroutineScope.verifyBlockedInitialSetup(mode: TransportMode, afterAck: Boolean, close: Boolean) =
+        withTransport(mode) { transport, client ->
+            val socket = client.socket
+            acknowledge(socket, Channel(Channel.UNLIMITED))
+            val pause = SetupPause()
+            val events = AtomicInteger()
+            val setup = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching {
+                    transport.subscribeResumable<Long, Int>(
+                        cursor = { if (afterAck) 0L else pause.checkpoint() },
+                        subscribe = { after, observer, data ->
+                            val stop = transport.subscribe("watch", ::value, mapOf("after" to after), observer, data)
+                            if (afterAck) pause.checkpoint()
+                            stop
+                        },
+                        observer = StreamObserver({ events.incrementAndGet() }, { events.incrementAndGet() }),
+                    ) { events.incrementAndGet() }
+                }.exceptionOrNull()
+            }
+            val worker = pause.blocked.await()
+            try {
+                if (close) transport.close() else transport.setToken("other")
+                withTimeoutOrNull(1_000) { setup.join() }
+                assertTrue(setup.isCompleted, "setup still waiting: $mode afterAck=$afterAck close=$close")
+                assertIs<CancellationException>(setup.await())
+                assertFalse(worker.isCompleted)
+                emit(socket, mode, 1, 42)
+            } finally {
+                pause.release.complete(Unit)
+                worker.join()
+            }
+            assertEquals(0, events.get())
+            assertEquals(if (afterAck) 1 else 0, socket.sent)
+            assertSame(socket, client.socket)
+        }
+
+    @Test
+    fun cancelledSetupDetachesFromTheLiveSession() = runBlocking {
+        val session = SupervisorJob()
+        val scope = CoroutineScope(session + Dispatchers.Default)
+        val pause = SetupPause()
+        val setup = launch(start = CoroutineStart.UNDISPATCHED) {
+            ResumingStream<Long, Int>(
+                cursor = pause::checkpoint,
+                subscribe = { _, _, _ -> fail("cancelled setup subscribed") },
+                observer = StreamObserver(onError = { fail("cancelled setup notified") }),
+                onData = { fail("cancelled setup delivered data") },
+                maximumDelay = 0,
+            ).start(scope)
+        }
+        try {
+            val worker = pause.blocked.await()
+            setup.cancelAndJoin()
+            assertEquals(listOf(worker), session.children.toList(), "the setup gate must detach immediately")
+            pause.release.complete(Unit)
+            worker.join()
+            assertTrue(session.isActive)
+            assertTrue(session.children.none())
+        } finally {
+            pause.release.complete(Unit)
+            session.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun reentrantCallAfterSetupRetiresUsesTheNewSession() = runBlocking {
+        for (mode in TransportMode.entries) for (connecting in listOf(false, true)) withTransport(mode) { transport, client ->
+            if (connecting) {
+                client.socket.closing(1012)
+                transport.connect()
+            }
+            val old = client.socket
+            val pause = SetupPause()
+            val next = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<CancellationException> {
+                    subscribe(transport, pause::checkpoint) { fail("retired setup notified") }
+                }
+                runCatching { transport.call("watch") }
+            }
+            val worker = pause.blocked.await()
+            try {
+                transport.setToken("other")
+                assertEquals(0, old.sent)
+                val fresh = client.socket
+                assertNotSame(old, fresh)
+                assertEquals("Bearer other", fresh.request().header("Authorization"))
+                openForQueuedWork(fresh, mode)
+                assertEquals(9, value(next.await().getOrThrow()))
+                assertEquals(1, fresh.sent)
+            } finally {
+                pause.release.complete(Unit)
+                worker.join()
+                next.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test
+    fun unchangedCredentialsPreservePendingRecovery() = runBlocking {
+        for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
+            transport.setToken("same")
+            transport.connect()
+            val socket = client.socket
+            val openings = Channel<Pair<Int, Long>>(Channel.UNLIMITED)
+            acknowledge(socket, openings)
+            socket.open()
+            val pause = SetupPause()
+            val cancel = subscribe(transport, {
+                if (socket.sent == 0) 10L else pause.checkpoint()
+            }) { fail("unexpected recovery failure") }
+            try {
+                assertEquals(1 to 10L, openings.receive())
+                restart(socket, mode, 1)
+                pause.blocked.await()
+                transport.setToken("same")
+                pause.release.complete(Unit)
+                assertEquals(2 to 0L, openings.receive())
+                assertSame(socket, client.socket)
+            } finally {
+                pause.release.complete(Unit)
+                cancel()
+            }
         }
     }
 
@@ -159,14 +435,24 @@ class WebSocketResumeTest {
             val socket = client.socket
             val openings = Channel<Pair<Int, Long>>(Channel.UNLIMITED)
             acknowledge(socket, openings)
+            val received = mutableListOf<Int>()
             val caller = async(start = CoroutineStart.UNDISPATCHED) {
-                subscribe(transport, { 7L }) { fail("failed recovery") }
+                transport.subscribeResumable<Long, Int>(
+                    cursor = { 7L },
+                    subscribe = { after, observer, data ->
+                        transport.subscribe("watch", ::value, mapOf("after" to after), observer, data)
+                    },
+                    observer = StreamObserver(onError = { fail("failed recovery") }),
+                ) { received += it }
             }
             val cancel = caller.await()
             assertTrue(caller.isCompleted)
             assertEquals(1 to 7L, openings.receive())
+            emit(socket, mode, 1, 8)
             restart(socket, mode, 1)
             assertEquals(2 to 7L, openings.receive())
+            emit(socket, mode, 2, 9)
+            assertEquals(listOf(8, 9), received)
             cancel()
             assertEquals(3, socket.sent)
         }
@@ -260,24 +546,22 @@ class WebSocketResumeTest {
 
     @Test
     fun drainDuringEncodingNeverSendsOrEncodesTwice() = runBlocking {
-        for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
+        for (mode in TransportMode.entries) for (closeInside in listOf(false, true)) withTransport(mode) { transport, client ->
             val old = client.socket
             val encodings = AtomicInteger()
             val request = object : GeneratedRequest {
                 override val apiID = 77
-                override fun toJSONParameters(): Map<String, Any?> {
+                private fun drain() {
                     encodings.incrementAndGet()
                     old.receive(byteArrayOf(0x20))
-                    return emptyMap()
+                    if (closeInside) old.closing(1012)
                 }
-                override fun writeParameters(encoder: LuxoEncoder) {
-                    encodings.incrementAndGet()
-                    old.receive(byteArrayOf(0x20))
-                }
+                override fun toJSONParameters(): Map<String, Any?> { drain(); return emptyMap() }
+                override fun writeParameters(encoder: LuxoEncoder) { drain() }
             }
             val pending = async(start = CoroutineStart.UNDISPATCHED) { transport.call("watch", request) }
             assertEquals(1, old.sent)
-            old.closing(1012)
+            if (!closeInside) old.closing(1012)
             while (client.socket === old) delay(1)
             val next = client.socket
             next.onText = { reply(next, mode, 1, 7) }
@@ -322,8 +606,8 @@ class WebSocketResumeTest {
     }
 
     @Test
-    fun closingRetiresCursorBeforeResumingPendingCallers() = runBlocking {
-        withTransport(TransportMode.JSON) { transport, client ->
+    fun sessionRetiresCursorBeforeResumingPendingCallers() = runBlocking {
+        for (close in listOf(true, false)) withTransport(TransportMode.JSON) { transport, client ->
             val socket = client.socket
             val paused = CompletableDeferred<CancellableContinuation<Long>>()
             acknowledge(socket, Channel(Channel.UNLIMITED))
@@ -336,8 +620,8 @@ class WebSocketResumeTest {
                 assertFailsWith<LuxoError> { transport.call("watch") }
                 cursor.isCancelled
             }
-            transport.close()
-            assertTrue(caller.await())
+            if (close) transport.close() else transport.setToken("other")
+            assertTrue(caller.await(), "recovery survived its session: close=$close")
             cancel()
         }
     }

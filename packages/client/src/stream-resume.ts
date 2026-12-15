@@ -41,51 +41,43 @@ export class ResumingStream<C, T> {
   private current?: ResumeAttempt
   private timer?: ReturnType<typeof setTimeout>
   private restarts = 0
-  private stopped?: 'cancelled' | 'terminal'
+  private stopped = false
+  private setup?: { resolve: (cancel: () => void) => void; reject: (cause: unknown) => void }
 
   constructor(private readonly options: ResumableSubscription<C, T>, private readonly sessions: Set<() => void>) {}
 
-  async start(): Promise<() => void> {
+  start(): Promise<() => void> {
     this.sessions.add(this.cancel)
-    try {
-      await this.open()
-    } catch (error) {
-      if (this.stopped === 'cancelled') throw cancelledSubscription()
-      this.cancel()
-      throw error
-    }
-    // An acknowledged stream can finish normally before its handle arrives.
-    if (this.stopped === 'cancelled') throw cancelledSubscription()
-    return this.cancel
+    // Application cursor and factory promises may never settle. Keep the
+    // caller's lifetime independent while still observing late outcomes.
+    return new Promise((resolve, reject) => {
+      this.setup = { resolve, reject }
+      void this.resume()
+    })
+  }
+
+  private acknowledge(): void {
+    this.setup?.resolve(this.cancel)
+    this.setup = undefined
   }
 
   private readonly cancel = (): void => {
     if (this.stopped) return
-    this.stopped = 'cancelled'
+    this.stopped = true
     this.sessions.delete(this.cancel)
+    this.setup?.reject(cancelledSubscription())
+    this.setup = undefined
     if (this.timer !== undefined) clearTimeout(this.timer)
     const attempt = this.current
     this.current = undefined
     attempt?.cancel()
   }
 
-  private async open(): Promise<void> {
-    const cursor = await this.options.cursor()
-    if (this.stopped) return
-    const attempt = new ResumeAttempt(error => this.finish(attempt, error))
-    this.current = attempt
-    const stop = await this.options.subscribe(cursor, value => {
-      if (this.current !== attempt) return
-      this.options.onData(value)
-      this.restarts = 0
-    }, attempt)
-    // ACK and termination may both arrive before the Promise continuation.
-    if (attempt.retired) attempt.cancel(stop)
-    else attempt.stop = stop
-  }
-
   private finish(attempt: ResumeAttempt, error?: LuxoError): void {
     if (this.current !== attempt) return
+    // Only acknowledged subscriptions emit a terminal. Its factory can
+    // still be waiting to return a handle when recovery takes ownership.
+    this.acknowledge()
     attempt.retired = true
     this.current = undefined
     if (error?.error === 'ServiceRestart' && error.code === 503 && this.restarts < 5) {
@@ -93,7 +85,7 @@ export class ResumingStream<C, T> {
       this.timer = setTimeout(() => { void this.resume() }, delay)
       return
     }
-    this.stopped = 'terminal'
+    this.stopped = true
     this.sessions.delete(this.cancel)
     if (error) this.options.onError(error)
     else this.options.onComplete?.()
@@ -102,12 +94,35 @@ export class ResumingStream<C, T> {
   private async resume(): Promise<void> {
     this.timer = undefined
     if (this.stopped) return
+    const attempt = new ResumeAttempt(error => this.finish(attempt, error))
+    this.current = attempt
     try {
-      await this.open()
+      const cursor = await this.options.cursor()
+      if (attempt.retired) return
+      const stop = await this.options.subscribe(cursor, value => {
+        if (this.current !== attempt) return
+        this.options.onData(value)
+        this.restarts = 0
+      }, attempt)
+      // ACK and termination may both arrive before the Promise continuation.
+      if (attempt.retired) attempt.cancel(stop)
+      else {
+        attempt.stop = stop
+        this.acknowledge()
+      }
     } catch (cause) {
-      // Preserve cancellation until dispatch, outside the recovery Promise.
+      if (this.current !== attempt) return
+      if (this.setup) {
+        this.setup.reject(cause)
+        this.setup = undefined
+        this.cancel()
+        return
+      }
+      // Give cancellation queued by a synchronously throwing factory the same
+      // turn as a rejected factory promise. Dispatch outside the recovery task.
+      await Promise.resolve()
       queueMicrotask(() => {
-        if (this.stopped) return
+        if (this.current !== attempt) return
         this.cancel()
         this.options.onError(cause instanceof LuxoError ? cause : new LuxoError('ResumeError', 0, 'subscription recovery failed'))
       })

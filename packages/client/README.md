@@ -179,15 +179,16 @@ const ws = LuxoClient.create('wss://api.example.com/luvia', {
 The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
 gateway can ask it to stop sending new work. The client acknowledges the drain,
 keeps reading accepted responses, and holds new calls and subscriptions until
-the socket closes and a fresh connection is ready. A missing close event is
-bounded by the configured timeout. Automatic renewal keeps queued work in the
-same session. Changing credentials with `setToken` cancels old waiters, even
-during renewal. A stream retired during decoding cannot deliver that result.
+a fresh connection is ready. If that socket also retires before a frame is
+sent, further handoffs share one timeout. A missing close event has its own
+timeout. Automatic renewal keeps queued work in the same session. Changing
+credentials with `setToken` cancels old waiters, even during renewal. A stream
+retired during decoding cannot deliver that result.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
-响应，新调用和订阅等旧连接关闭后共用新连接。等待受超时限制。自动续签保留同一
-会话的排队请求。手动切换凭据会取消旧会话的等待者，即使正在续签。解码期间订阅
-若已终止，客户端会丢弃该条数据。
+响应，新调用和订阅共用新连接。等待旧连接关闭有独立超时。若发出前新连接也开始
+摘流，后续交接共用一段超时时间。自动续签保留同一会话的排队请求。手动切换凭据
+会取消旧会话的等待者，即使正在续签。解码期间订阅若已终止，客户端会丢弃该条数据。
 
 Only use cursor recovery for an API backed by a durable event log. In this example
 `watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.
@@ -214,16 +215,19 @@ After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
 a new subscription ID and jittered backoff. Five consecutive attempts without
 a delivered event exhaust the budget. Setup failures, normal completion and
 other errors end recovery. Cancel the returned handle when leaving the screen.
-Closing the transport or changing credentials also stops recovery. If either
-cancels setup before it returns the handle, setup rejects with `CancelledError`.
+Closing the transport or changing credentials stops recovery. Pending setup
+rejects with `CancelledError` without waiting for the cursor or factory. A
+terminal event after the ACK counts as successful setup. A late handle is
+cancelled, and an old factory's failure cannot stop its replacement.
 Start new work after `setToken` returns. Calls made by synchronous cleanup
 callbacks during an account switch are cancelled.
 
 仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
 触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
 仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
-普通调用不会重放，断线时写入结果可能未知。返回取消句柄前若因关闭或切换账号
-取消了订阅，建立过程会以 `CancelledError` 失败。切换账号期间同步清理回调发起的
+普通调用不会重放，断线时写入结果可能未知。关闭或切换账号时，尚在建立的订阅
+立即返回 `CancelledError`，无需等待游标或工厂返回。ACK 之后收到终止通知仍算
+建立成功。旧工厂迟到的句柄会被取消，迟到的异常不会中断新订阅。切号期间同步清理回调发起的
 请求也会取消，请在 `setToken` 返回后再发起新请求。
 
 ### Binary Mode — 3x Smaller Than JSON
