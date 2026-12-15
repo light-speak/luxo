@@ -193,10 +193,11 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// Shutdown stops admission and drains accepted streams. A deadline forces
-// cancellation; application handlers must honor context cancellation to exit.
+// Shutdown closes the listener and drains accepted streams. Established peers
+// get a bounded round trip for stream creation already in flight. A deadline
+// forces cancellation; application handlers must honor context cancellation.
 func (s *Server) Shutdown(ctx context.Context) error {
-	done := s.beginShutdown()
+	done := s.beginShutdown(ctx)
 	if done == nil {
 		return nil
 	}
@@ -209,7 +210,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (s *Server) beginShutdown() <-chan struct{} {
+func (s *Server) beginShutdown(ctx context.Context) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.drained != nil {
@@ -228,11 +229,12 @@ func (s *Server) beginShutdown() <-chan struct{} {
 	if wasClosed {
 		return s.drained
 	}
+	deadline, _ := ctx.Deadline()
 	for conn, entry := range s.connections {
 		if entry.active == nil {
 			entry.cancel()
 			_ = conn.Close()
-		} else if err := entry.active.beginDrain(); err != nil {
+		} else if err := entry.active.beginDrain(deadline); err != nil {
 			entry.cancel()
 			_ = conn.Close()
 		}

@@ -128,7 +128,10 @@ func (w *controlWriter) writeCommands(inbox *controlMailbox, command controlComm
 
 func (w *controlWriter) finishError(err error) error {
 	if code, ok := err.(http2.ConnectionError); ok {
-		if writeErr := w.data.framer.WriteGoAway(w.lastStream, http2.ErrCode(code), nil); writeErr != nil {
+		// Queued open commands can leave lastStream behind dispatched writes,
+		// and RST_STREAM can advance it past the final GOAWAY. Only the
+		// reader's frozen admission limit is safe to advertise for retries.
+		if writeErr := w.data.framer.WriteGoAway(w.drainLimit, http2.ErrCode(code), nil); writeErr != nil {
 			return errors.Join(err, writeErr)
 		}
 		if writeErr := w.data.buffer.Flush(); writeErr != nil {
