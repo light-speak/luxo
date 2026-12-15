@@ -74,15 +74,20 @@ Future<void> _withTransportDeadlines(
 }
 
 void main() {
+  _registerResumeTests();
+  _registerDrainTests();
   test('WS callers share the scheduled reconnect', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final peers = <WebSocket>[];
     final disconnected = Completer<void>();
-    final backoff = Completer<_ControlledTimer>();
+    final reopened = Completer<String?>();
+    final backoffs = <_ControlledTimer>[];
     var subscriptions = 0;
     server.listen((request) async {
       final socket = await WebSocketTransformer.upgrade(request);
       peers.add(socket);
+      if (peers.length == 3)
+        reopened.complete(request.uri.queryParameters['token']);
       socket.listen((message) {
         final request = jsonDecode(message as String) as Map<String, dynamic>;
         final id = request[r'$id'];
@@ -108,7 +113,7 @@ void main() {
           expect(peers, hasLength(1));
           await peers.first.close();
           await disconnected.future;
-          final timer = await backoff.future;
+          final timer = backoffs.single;
           final call = expectLater(
             transport.call<int>('echo', decoder: (value) => value as int),
             completion(42),
@@ -120,16 +125,39 @@ void main() {
           await call;
           expect(peers, hasLength(2));
           expect(subscriptions, 1);
+
+          final retiring = Completer<void>();
+          await transport.subscribe<int>(
+            'watch',
+            {},
+            (_) {},
+            decoder: (value) => value as int,
+            onError: (_) => retiring.complete(),
+          );
+          await peers.last.close();
+          await retiring.future;
+          expect(backoffs, hasLength(2));
+          final retry = backoffs.last;
+          final stale = expectLater(
+            transport.call<int>('write', decoder: _value),
+            _error('CancelledError'),
+          );
+          transport.setToken('new');
+          await stale;
+          expect(retry.isActive, isTrue);
+          retry.expire();
+          expect(await reopened.future, 'new');
+          expect(await transport.call<int>('echo', decoder: _value), 42);
+          expect(peers, hasLength(3));
         },
         zoneSpecification: ZoneSpecification(
           createTimer: (self, parent, zone, duration, callback) {
-            if (!backoff.isCompleted &&
-                duration >= const Duration(milliseconds: 500) &&
+            if (duration >= const Duration(milliseconds: 500) &&
                 duration <= const Duration(seconds: 1)) {
               final timer = _ControlledTimer(
                 zone.bindCallbackGuarded(callback),
               );
-              backoff.complete(timer);
+              backoffs.add(timer);
               return timer;
             }
             return parent.createTimer(zone, duration, callback);
@@ -880,6 +908,67 @@ void main() {
     }
   }
   for (final mode in TransportMode.values) {
+    test('$mode decoder can cancel its own subscription', () async {
+      final posted = Completer<(WebSocket, BigInt)>();
+      final cancelled = Completer<void>();
+      await _withSocket(
+        mode,
+        (socket, message) {
+          final (id, cancel) = _control(message);
+          if (cancel) {
+            cancelled.complete();
+          } else {
+            posted.complete((socket, id));
+            _ack(socket, mode, id);
+          }
+        },
+        (transport) async {
+          late void Function() stop;
+          stop = await transport.subscribe<Object?>(
+            'echo',
+            {},
+            (_) => fail('retired data'),
+            decoder: (value) {
+              stop();
+              return value;
+            },
+            onError: (_) => fail('already cancelled'),
+          );
+          final (socket, id) = await posted.future;
+          _data(socket, mode, id, 7);
+          await cancelled.future;
+        },
+      );
+    });
+
+    test('$mode decoder changing accounts cannot deliver stale data', () async {
+      final decoded = Completer<void>();
+      final events = <String>[];
+      await _withSocket(
+        mode,
+        (socket, message) {
+          final (id, cancel) = _control(message);
+          if (!cancel) _repeatedData(socket, mode, id);
+        },
+        (transport) async {
+          final stop = await transport.subscribe<Object?>(
+            'echo',
+            {},
+            (_) => events.add('data'),
+            decoder: (value) {
+              transport.setToken('new');
+              decoded.complete();
+              return value;
+            },
+            onError: (error) => events.add(error.error),
+          );
+          await decoded.future;
+          expect(events, ['CancelledError']);
+          stop();
+        },
+      );
+    });
+
     test(
       '$mode decoder close does not notify a retired subscription',
       () async {
@@ -2026,6 +2115,7 @@ void main() {
             expect(request.uri.queryParameters, {
               'environment': 'test',
               'token': 'test-token',
+              'luxo_drain': '1',
             });
             if (++attempts == 2) {
               request.response.statusCode = 503;
@@ -2440,6 +2530,1408 @@ void _reject(WebSocket socket, TransportMode mode, BigInt id) {
   );
 }
 
+Future<void> _withFastRestarts(Future<void> Function() run) => runZoned(
+  run,
+  zoneSpecification: ZoneSpecification(
+    createTimer: (self, parent, zone, duration, callback) {
+      if (duration.inMilliseconds >= 500 && duration.inMilliseconds <= 16000) {
+        duration = Duration.zero;
+      }
+      return parent.createTimer(zone, duration, callback);
+    },
+  ),
+);
+
+void _registerDrainTests() {
+  for (final mode in TransportMode.values) {
+    test(
+      '$mode waiting through the first drain and reconnect has one deadline',
+      () => _verifyFirstHandoffWait(mode),
+    );
+    for (final action in [
+      'handoff',
+      'ordinary',
+      'switchReady',
+      'restoreReady',
+      'encodeExpired',
+      'manual',
+      'renew',
+      'close',
+      'timeout',
+      'budget',
+      'malformed',
+    ]) {
+      test('$mode unsent work across consecutive drains: $action', () async {
+        final dials = _DialCounter();
+        await HttpOverrides.runWithHttpOverrides(
+          () => _verifyConsecutiveDrains(mode, action),
+          dials,
+        );
+        expect(dials.starts, switch (action) {
+          'handoff' ||
+          'renew' ||
+          'switchReady' ||
+          'restoreReady' ||
+          'encodeExpired' => 3,
+          _ => 2,
+        });
+      });
+    }
+    for (final action in [
+      'renew',
+      'same',
+      'manual',
+      'failure',
+      'close',
+      'none',
+      'encodeExpired',
+    ]) {
+      test(
+        '$mode drain waits through renewal: $action',
+        () => _verifyDrainRenewal(mode, action),
+      );
+    }
+  }
+  test(
+    'drain negotiation preserves opaque keys, tokens and fragments',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final queries = <String>[];
+      server.listen((request) async {
+        queries.add(request.uri.query);
+        final socket = await WebSocketTransformer.upgrade(request);
+        socket.listen((_) => socket.add(r'{"$id":1,"data":42}'));
+      });
+      const fields = 'flag&flag=&token=one&token=two&x=a+b&x=a%20b';
+      const opaque = 'legacy%FF=abc&bad%Q=def&x=a%20b&x=a+b';
+      final base = 'ws://127.0.0.1:${server.port}/ws';
+      try {
+        for (final (suffix, original) in [
+          ('', ''),
+          ('?', ''),
+          ('#part?token=fake', ''),
+          ('?$fields#part', fields),
+          ('?$opaque&%6cuxo_drain=0&luxo_drain', opaque),
+        ]) {
+          final transport = WsTransport('$base$suffix', autoReconnect: false);
+          try {
+            expect(await transport.call<int>('echo', decoder: _value), 42);
+            final query = Uri.parse('$base?$original').query;
+            expect(
+              queries.last,
+              '${query.isEmpty ? '' : '$query&'}luxo_drain=1',
+            );
+          } finally {
+            transport.close();
+          }
+        }
+      } finally {
+        await server.close(force: true);
+      }
+    },
+  );
+
+  for (final mode in TransportMode.values) {
+    test(
+      '$mode drain acknowledges once, queues new frames and keeps old responses',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final sockets = <WebSocket>[];
+        final received = Completer<void>();
+        final acknowledged = Completer<void>();
+        var prior = 0;
+        server.listen((request) async {
+          final socket = await WebSocketTransformer.upgrade(request);
+          sockets.add(socket);
+          socket.listen((message) {
+            if (socket == sockets.first) {
+              if (++prior == 1) {
+                received.complete();
+              } else {
+                expect(message, [0x21]);
+                if (!acknowledged.isCompleted) acknowledged.complete();
+              }
+              return;
+            }
+            if (message is String) {
+              final fields = jsonDecode(message) as Map;
+              if (fields.containsKey(r'$api'))
+                socket.add(jsonEncode({r'$id': fields[r'$id'], 'data': 2}));
+              if (fields.containsKey(r'$sub'))
+                _ack(socket, mode, BigInt.from(fields[r'$id'] as int));
+            } else {
+              final data = message as List<int>;
+              if (data.first == 1) socket.add([2, data[1], 2]);
+              if (data.first == 0x10) _ack(socket, mode, BigInt.from(data[1]));
+            }
+          });
+        });
+        final transport = WsTransport(
+          'ws://127.0.0.1:${server.port}',
+          autoReconnect: false,
+          options: TransportOptions(mode: mode, token: 'same'),
+          timeout: const Duration(seconds: 2),
+        )..setSchema({'echo': const APISchemaEntry(7)});
+        try {
+          final active = transport.call<int>('echo', decoder: _value);
+          await received.future;
+          // Hold the first await on an open socket until the drain ACK reaches the peer.
+          final (queued, fresh) = runZoned(
+            () => (
+              transport.call<int>('echo', decoder: _value),
+              transport.subscribe<int>('echo', {}, (_) {}, decoder: _value),
+            ),
+            zoneSpecification: ZoneSpecification(
+              scheduleMicrotask: (self, parent, zone, callback) {
+                if (acknowledged.isCompleted) {
+                  parent.scheduleMicrotask(zone, callback);
+                } else {
+                  unawaited(
+                    acknowledged.future.then(
+                      (_) => parent.scheduleMicrotask(zone, callback),
+                    ),
+                  );
+                }
+              },
+            ),
+          );
+          sockets.first.add([0x20]);
+          sockets.first.add([0x20]);
+          await acknowledged.future.timeout(const Duration(seconds: 1));
+          await Future<void>.delayed(Duration.zero);
+          transport.setToken('same');
+          sockets.first.add(
+            mode == TransportMode.json ? r'{"$id":1,"data":1}' : [2, 1, 1],
+          );
+          expect(await active, 1);
+          expect(sockets, hasLength(1));
+          await sockets.first.close(1000);
+          expect(await queued, 2);
+          (await fresh)();
+          expect(prior, 2);
+          expect(sockets, hasLength(2));
+        } finally {
+          transport.close();
+          for (final socket in sockets) {
+            await socket.close();
+          }
+          await server.close(force: true);
+        }
+      },
+    );
+  }
+
+  for (final action in ['timeout', 'credentials', 'close', 'malformed']) {
+    test('drain wait stops on $action', () async {
+      final ack = Completer<WebSocket>();
+      var messages = 0;
+      await _withSocket(
+        TransportMode.json,
+        (socket, message) {
+          if (++messages == 1) {
+            socket.add(r'{"$id":1,"data":1}');
+            socket.add([0x20]);
+          } else {
+            expect(message, [0x21]);
+            ack.complete(socket);
+          }
+        },
+        (transport) async {
+          expect(await transport.call<int>('echo', decoder: _value), 1);
+          final socket = await ack.future;
+          final waiting = expectLater(
+            transport.call<int>('echo', decoder: _value),
+            _error(switch (action) {
+              'close' => 'NetworkError',
+              'credentials' => 'CancelledError',
+              'malformed' => 'ParseError',
+              _ => 'TimeoutError',
+            }),
+          );
+          if (action == 'close') transport.close();
+          if (action == 'credentials') transport.setToken('different-account');
+          if (action == 'malformed') socket.add([0x20, 1]);
+          await waiting;
+          expect(messages, 2);
+        },
+      );
+    });
+  }
+}
+
+// dart:io only accepts 1012 inbound. Reuse a real handshake and inject the
+// gateway close frame after the backend receives the drain acknowledgement.
+final class _RestartRelay {
+  final ServerSocket _relay;
+  final _sockets = <Socket>[];
+  late Socket _client;
+  _RestartRelay(this._relay, HttpServer server) {
+    _relay.listen((peer) async {
+      _client = peer;
+      _sockets.add(peer);
+      final backend = await Socket.connect(server.address, server.port);
+      _sockets.add(backend);
+      peer.listen(backend.add, onDone: backend.close);
+      backend.listen(peer.add, onDone: peer.close);
+    });
+  }
+
+  static Future<_RestartRelay> start(HttpServer server) async =>
+      _RestartRelay(await ServerSocket.bind(server.address, 0), server);
+
+  int get port => _relay.port;
+  void restart() => _client.add([0x88, 2, 3, 0xf4]);
+  Future<void> close() async {
+    for (final socket in _sockets) socket.destroy();
+    await _relay.close();
+  }
+}
+
+// Exhaust the handoff budget synchronously during encoding. No sleeps or
+// production clock hooks. The next independent operation keeps its own limit.
+final class _HandoffTransport extends WsTransport {
+  _HandoffTransport(
+    super.endpoint, {
+    super.onTokenExpired,
+    super.options,
+    super.autoReconnect = false,
+    required super.timeout,
+  });
+
+  static final callerLimit = Object();
+  bool _expire = false;
+  int encodings = 0;
+
+  void expireWhileEncoding() {
+    encodings++;
+    _expire = true;
+  }
+
+  @override
+  Duration get timeout {
+    if (!_expire)
+      return Zone.current[callerLimit] as Duration? ?? super.timeout;
+    _expire = false;
+    return Duration.zero;
+  }
+}
+
+Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final relay = await _RestartRelay.start(server);
+  final sockets = <WebSocket>[];
+  final tokens = <String?>[];
+  final acks = [Completer<void>(), Completer<void>()];
+  final sent = <String>[];
+  server.listen((request) async {
+    tokens.add(request.uri.queryParameters['token']);
+    final socket = await WebSocketTransformer.upgrade(request);
+    final index = sockets.length;
+    sockets.add(socket);
+    socket.listen((message) {
+      if (message is List<int> && message.first == 0x21) {
+        acks[index].complete();
+        return;
+      }
+      final bool stream;
+      final int id;
+      if (message is String) {
+        final fields = jsonDecode(message) as Map;
+        if (fields.containsKey(r'$unsub')) {
+          sent.add('$index unsubscribe');
+          return;
+        }
+        stream = fields.containsKey(r'$sub');
+        id = fields[r'$id'] as int;
+      } else {
+        final bytes = message as List<int>;
+        if (bytes.first == 0x11) {
+          sent.add('$index unsubscribe');
+          return;
+        }
+        stream = bytes.first == 0x10;
+        id = bytes[1];
+      }
+      sent.add('$index ${stream ? "subscribe" : "call"}');
+      if (stream) {
+        _ack(socket, mode, BigInt.from(id));
+      } else {
+        socket.add(
+          mode == TransportMode.json
+              ? jsonEncode({r'$id': id, 'data': 42})
+              : [2, id, 42],
+        );
+      }
+    });
+  });
+  final renewal = Completer<String?>();
+  var holdRenewalTimer = false;
+  final transport = _HandoffTransport(
+    'ws://127.0.0.1:${relay.port}',
+    options: TransportOptions(mode: mode, token: 'original'),
+    onTokenExpired: () {
+      if (action != 'budget') return Future.value('fresh');
+      holdRenewalTimer = true;
+      return renewal.future;
+    },
+    timeout: action == 'timeout' || action == 'budget'
+        ? const Duration(milliseconds: 250)
+        : const Duration(seconds: 3),
+  )..setSchema({'echo': const APISchemaEntry(7)});
+  try {
+    expect(await transport.call<int>('echo', decoder: _value), 42);
+    sockets.first.add([0x20]);
+    await acks.first.future;
+    final retired = Completer<LuxoError>();
+    final observer = runZoned(
+      () => transport.subscribe<int>(
+        'echo',
+        {},
+        (_) {},
+        decoder: _value,
+        onError: retired.complete,
+      ),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          // Let the handoff deadline win while a real token renewal is pending.
+          if (holdRenewalTimer) {
+            holdRenewalTimer = false;
+            return _ControlledTimer(zone.bindCallbackGuarded(callback));
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    // The shared dial and the observer use the normal zone. Suspend only
+    // these two callers until the peer completes the replacement's drain.
+    final continuations = <void Function()>[];
+    var registering = true;
+    final encodeExpired = action == 'encodeExpired';
+    final request = encodeExpired
+        ? _EncodingWSRequest(transport.expireWhileEncoding, false)
+        : null;
+    final (call, subscribe) = runZoned(
+      () => (
+        transport.call<int>('echo', decoder: _value, request: request),
+        transport.subscribe<int>(
+          'echo',
+          {},
+          (_) {},
+          decoder: _value,
+          request: request,
+        ),
+      ),
+      zoneSpecification: ZoneSpecification(
+        registerUnaryCallback:
+            <R, T>(self, parent, zone, R Function(T) callback) {
+              if (!registering || null is! R)
+                return parent.registerUnaryCallback(zone, callback);
+              return parent.registerUnaryCallback<R, T>(zone, (result) {
+                if (continuations.length == 2) return callback(result);
+                continuations.add(() => zone.runUnary(callback, result));
+                return null as R;
+              });
+            },
+      ),
+    );
+    registering = false;
+    final switchReady = action == 'switchReady' || action == 'restoreReady';
+    final failure = switch (action) {
+      'manual' || 'switchReady' || 'restoreReady' => _error('CancelledError'),
+      'timeout' || 'budget' || 'encodeExpired' => _error('TimeoutError'),
+      'malformed' => _error('ParseError'),
+      'ordinary' || 'close' => _error('NetworkError'),
+      _ => null,
+    };
+    final read = expectLater(call, failure ?? completion(42));
+    final stream = expectLater(
+      subscribe,
+      failure ?? completion(isA<void Function()>()),
+    );
+    relay.restart();
+    await observer;
+    expect(continuations, hasLength(2));
+    if (switchReady) {
+      // B is open but has never drained. Both successful continuations still
+      // belong to the old session, even if its token value is restored.
+      transport.setToken('different');
+      if (action == 'restoreReady') transport.setToken('original');
+      expect((await retired.future).error, 'CancelledError');
+    } else {
+      if (action != 'ordinary') {
+        sockets[1].add([0x20]);
+        await acks[1].future;
+      }
+      switch (action) {
+        case 'renew':
+        case 'budget':
+          await sockets[1].close(4001, 'expired');
+        case 'timeout':
+          break;
+        case 'malformed':
+          sockets[1].add([0x20, 1]);
+        default:
+          relay.restart();
+      }
+      expect((await retired.future).error, switch (action) {
+        'renew' || 'budget' => 'Unauthorized',
+        'timeout' => 'TimeoutError',
+        'malformed' => 'ParseError',
+        _ => 'ServiceRestart',
+      });
+      if (action == 'manual') transport.setToken('different');
+      if (action == 'close') transport.close();
+    }
+    for (final resume in continuations) resume();
+    await Future.wait([read, stream]);
+    if (encodeExpired) expect(transport.encodings, 2);
+    if (switchReady || encodeExpired) {
+      // A fresh round trip also flushes any unexpected frames before counting.
+      expect(await transport.call<int>('echo', decoder: _value), 42);
+    }
+    if (action == 'budget') {
+      renewal.complete('fresh');
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(tokens, [
+      'original',
+      'original',
+      if (failure == null) action == 'renew' ? 'fresh' : 'original',
+      if (switchReady || encodeExpired)
+        action == 'switchReady' ? 'different' : 'original',
+    ]);
+    expect(
+      sent,
+      unorderedEquals([
+        '0 call',
+        '1 subscribe',
+        if (failure == null) ...['2 call', '2 subscribe'],
+        if (switchReady || encodeExpired) '2 call',
+      ]),
+    );
+  } finally {
+    transport.close();
+    await relay.close();
+    await server.close(force: true);
+  }
+}
+
+Future<void> _verifyFirstHandoffWait(TransportMode mode) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final sockets = <WebSocket>[];
+  final drained = Completer<void>();
+  final backoff = Completer<_ControlledTimer>();
+  final responseLimits = <Duration>[];
+  var encoded = false;
+  final request = _EncodingWSRequest(() => encoded = true, false);
+  final frames = <String>[];
+  server.listen((request) async {
+    final socket = await WebSocketTransformer.upgrade(request);
+    sockets.add(socket);
+    socket.listen((message) {
+      if (message is List<int> && message.first == 0x21) {
+        drained.complete();
+        return;
+      }
+      final int id;
+      final bool stream;
+      if (message is String) {
+        final fields = jsonDecode(message) as Map;
+        id = fields[r'$id'] as int;
+        stream = fields.containsKey(r'$sub');
+      } else {
+        final bytes = message as List<int>;
+        id = bytes[1];
+        stream = bytes.first == 0x10;
+      }
+      frames.add(stream ? 'subscribe' : 'call');
+      if (stream) {
+        _ack(socket, mode, BigInt.from(id));
+      } else {
+        socket.add(
+          mode == TransportMode.json ? '{"\$id":$id,"data":42}' : [2, id, 42],
+        );
+      }
+      if (sockets.length == 1) socket.add([0x20]);
+    });
+  });
+  final transport = _HandoffTransport(
+    'ws://127.0.0.1:${server.port}',
+    autoReconnect: true,
+    options: TransportOptions(mode: mode),
+    timeout: const Duration(seconds: 3),
+  )..setSchema({'echo': const APISchemaEntry(7)});
+  Future<int> call([GeneratedRequest? body]) =>
+      transport.call<int>('echo', decoder: _value, request: body);
+  Future<void Function()> subscribe([GeneratedRequest? body]) => transport
+      .subscribe<int>('echo', {}, (_) {}, decoder: _value, request: body);
+  try {
+    await runZoned(
+      () async {
+        expect(await call(), 42);
+        await drained.future;
+        // Model a shorter remaining budget for the earlier pair without
+        // sleeping between callers. All four join the very same drain.
+        final expired = runZoned(
+          () => Future.wait([
+            expectLater(call(), _error('TimeoutError')),
+            expectLater(subscribe(), _error('TimeoutError')),
+          ]),
+          zoneValues: {
+            _HandoffTransport.callerLimit: const Duration(milliseconds: 250),
+          },
+        );
+        final read = call(request);
+        final stream = subscribe(request);
+        await sockets.first.close(1000);
+        final timer = await backoff.future;
+        await expired.timeout(const Duration(seconds: 2));
+        expect(timer.isActive, isTrue);
+        expect(frames, ['call']);
+        timer.expire();
+        expect(await read, 42);
+        await stream;
+        expect(sockets, hasLength(2));
+        expect(frames.skip(1), unorderedEquals(['call', 'subscribe']));
+        // The 250+ ms spent waiting must not reduce either new timer.
+        expect(responseLimits, hasLength(2));
+        expect(
+          responseLimits,
+          everyElement(greaterThan(const Duration(milliseconds: 2800))),
+        );
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (encoded) {
+            encoded = false;
+            responseLimits.add(duration);
+          }
+          if (duration.inMilliseconds >= 500 &&
+              duration.inMilliseconds <= 1000) {
+            final timer = _ControlledTimer(zone.bindCallbackGuarded(callback));
+            backoff.complete(timer);
+            return timer;
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+  } finally {
+    transport.close();
+    for (final socket in sockets) await socket.close();
+    await server.close(force: true);
+  }
+}
+
+Future<void> _verifyDrainRenewal(TransportMode mode, String action) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final sockets = <WebSocket>[], tokens = <String?>[], sent = <String>[];
+  final drain = Completer<void>(), started = Completer<void>();
+  final renew = Completer<String?>();
+  server.listen((request) async {
+    tokens.add(request.uri.queryParameters['token']);
+    final socket = await WebSocketTransformer.upgrade(request);
+    sockets.add(socket);
+    socket.listen((message) {
+      if (message is List<int> && message.first == 0x21) {
+        drain.complete();
+        return;
+      }
+      final String api;
+      final bool subscribe;
+      final int id;
+      if (message is String) {
+        final fields = jsonDecode(message) as Map;
+        if (fields.containsKey(r'$unsub')) {
+          sent.add('unsubscribe');
+          return;
+        }
+        subscribe = fields.containsKey(r'$sub');
+        api = fields[subscribe ? r'$sub' : r'$api'] as String;
+        id = fields[r'$id'] as int;
+      } else {
+        final bytes = message as List<int>;
+        if (bytes.first == 0x11) {
+          sent.add('unsubscribe');
+          return;
+        }
+        subscribe = bytes.first == 0x10;
+        api = bytes[2] == 7 ? 'echo' : 'write';
+        id = bytes[1];
+      }
+      if (identical(socket, sockets.first)) {
+        expect(api, 'write');
+        socket.add([0x20]);
+      } else if (subscribe) {
+        sent.add('subscribe $api');
+        _ack(socket, mode, BigInt.from(id));
+      } else {
+        sent.add('call $api');
+        socket.add(
+          mode == TransportMode.json
+              ? jsonEncode({r'$id': id, 'data': 42})
+              : [2, id, 42],
+        );
+      }
+    });
+  });
+  final transport =
+      _HandoffTransport(
+        'ws://127.0.0.1:${server.port}',
+        timeout: const Duration(seconds: 3),
+        options: TransportOptions(mode: mode, token: 'old'),
+        onTokenExpired: action == 'none'
+            ? null
+            : () {
+                started.complete();
+                return renew.future;
+              },
+      )..setSchema({
+        'echo': const APISchemaEntry(7),
+        'write': const APISchemaEntry(8),
+      });
+  try {
+    final write = expectLater(
+      transport.call<int>('write', decoder: _value),
+      _error('Unauthorized'),
+    );
+    await drain.future;
+    final request = action == 'encodeExpired'
+        ? _EncodingWSRequest(transport.expireWhileEncoding, false)
+        : null;
+    final failure = switch (action) {
+      'encodeExpired' => _error('TimeoutError'),
+      'manual' => _error('CancelledError'),
+      'close' => _error('NetworkError'),
+      'failure' || 'none' => _error('Unauthorized'),
+      _ => null,
+    };
+    final read = expectLater(
+      transport.call<int>('echo', decoder: _value, request: request),
+      failure ?? completion(42),
+    );
+    final stream = expectLater(
+      transport.subscribe<int>(
+        'echo',
+        {},
+        (_) {},
+        decoder: _value,
+        request: request,
+      ),
+      failure ?? completion(isA<void Function()>()),
+    );
+    await sockets.first.close(4001, 'expired');
+    if (action != 'none') await started.future;
+    if (action == 'manual') transport.setToken('other');
+    if (action == 'same') transport.setToken('old');
+    if (action == 'close') transport.close();
+    renew.complete(action == 'failure' ? null : 'fresh');
+    await Future.wait([write, read, stream]);
+    if (action == 'encodeExpired') {
+      expect(transport.encodings, 2);
+      expect(await transport.call<int>('echo', decoder: _value), 42);
+      expect(tokens, ['old', 'fresh']);
+      expect(sent, ['call echo']);
+    } else if (failure == null) {
+      expect(tokens, ['old', 'fresh']);
+      expect(sent, unorderedEquals(['call echo', 'subscribe echo']));
+    } else {
+      expect(tokens, ['old']);
+      expect(sent, isEmpty);
+    }
+  } finally {
+    transport.close();
+    for (final socket in sockets) await socket.close();
+    await server.close(force: true);
+  }
+}
+
+// connectSocket creates its HTTP client synchronously before any handshake.
+class _DialCounter extends HttpOverrides {
+  int starts = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    starts++;
+    return super.createHttpClient(context);
+  }
+}
+
+Future<void> _expectRecoveryDials(
+  int count,
+  Future<void> Function() run,
+) async {
+  final dials = _DialCounter();
+  await HttpOverrides.runWithHttpOverrides(() => _withFastRestarts(run), dials);
+  expect(dials.starts, count);
+}
+
+void _registerResumeTests() {
+  for (final phase in ['drain', 'renewal']) {
+    test(
+      'cancelling the last $phase recovery waiter avoids a new dial',
+      () => _expectRecoveryDials(1, () => _cancelQueuedRecovery(phase)),
+    );
+  }
+
+  test('credential retirement covers reentrant subscription setup', () async {
+    final transport = WsTransport('ws://unused');
+    late Future<void Function()> nested;
+    var started = 0;
+    Future<void Function()> open() => transport.subscribeResumable<int, int>(
+      cursor: () => 0,
+      subscribe: (_, data, error, done) async {
+        started++;
+        return () => nested = open();
+      },
+      onData: (_) => fail('unexpected data'),
+      onError: (_) => fail('unexpected error'),
+    );
+    try {
+      await open();
+      transport.setToken('other');
+      await expectLater(nested, _error('CancelledError'));
+      expect(started, 1);
+    } finally {
+      transport.close();
+    }
+  });
+
+  for (final action in ['token', 'close', 'lateError', 'complete']) {
+    test('resumable setup receives a late handle after $action', () async {
+      final registered = Completer<void>(), release = Completer<void>();
+      final completed = Completer<void>();
+      late WebSocket peer;
+      var stops = 0;
+      await _withSocket(
+        TransportMode.json,
+        (socket, message) {
+          final (id, cancel) = _control(message);
+          if (cancel) return;
+          peer = socket;
+          _ack(socket, TransportMode.json, id);
+        },
+        (transport) async {
+          final starting = transport.subscribeResumable<int, int>(
+            cursor: () => 0,
+            subscribe: (_, data, error, done) async {
+              final stop = await transport.subscribe<int>(
+                'echo',
+                {},
+                data,
+                decoder: _value,
+                onError: error,
+                onDone: done,
+              );
+              registered.complete();
+              await release.future;
+              if (action == 'lateError') throw StateError('retired setup');
+              return () {
+                stops++;
+                stop();
+              };
+            },
+            onData: (_) => fail('retired stream delivered data'),
+            onError: (_) => fail('unexpected stream failure'),
+            onDone: completed.complete,
+          );
+          await registered.future;
+          if (action == 'complete') {
+            peer.add(r'{"$end":1,"ok":true}');
+            await completed.future;
+          } else if (action == 'token') {
+            transport.setToken('updated');
+          } else {
+            transport.close();
+          }
+          final result = starting.timeout(const Duration(seconds: 2));
+          try {
+            if (action == 'complete') {
+              (await result)();
+            } else {
+              await expectLater(result, _error('CancelledError'));
+            }
+          } finally {
+            release.complete();
+          }
+          await Future<void>.delayed(Duration.zero);
+          expect(stops, action == 'lateError' ? 0 : 1);
+          expect(completed.isCompleted, action == 'complete');
+        },
+      );
+    });
+  }
+
+  for (final mode in TransportMode.values) {
+    test(
+      '$mode resumable subscription uses the latest durable Int cursor',
+      () async {
+        final cursor = LuxoInt64.parse('9007199254740993');
+        var checkpoint = LuxoInt64.zero;
+        final values = <int>[];
+        final done = Completer<void>();
+        var opened = 0;
+        WebSocket? initial;
+        await _withSocket(
+          mode,
+          (socket, message) {
+            initial ??= socket;
+            expect(identical(socket, initial), isTrue);
+            final id = BigInt.from(++opened);
+            final after = opened == 1 ? LuxoInt64.zero : cursor;
+            if (message is String) {
+              final body = decodeLuxoJSON(message) as Map;
+              expect(body[r'$id'].toString(), id.toString());
+              expect(body['after'].toString(), after.toString());
+            } else {
+              final args = LuxoEncoder()
+                ..writeFieldInt(1, after)
+                ..writeEnd();
+              expect(message, [..._header(0x10, id), 7, 0, ...args.bytes()]);
+            }
+            _ack(socket, mode, id);
+            if (opened == 1) {
+              _data(socket, mode, id, 11);
+              socket.add(restartFrame(mode, id));
+              socket.add(restartFrame(mode, id));
+            } else {
+              _data(socket, mode, BigInt.one, 8);
+              _data(socket, mode, id, 12);
+              _end(socket, mode, id);
+            }
+          },
+          (transport) async {
+            transport.setSchema({
+              'echo': const APISchemaEntry(7, [ParamSchema(1, 'after', 'Int')]),
+            });
+            final cancel = await transport.subscribeResumable<LuxoInt64, int>(
+              cursor: () async => checkpoint,
+              subscribe: (after, data, error, complete) =>
+                  transport.subscribe<int>(
+                    'echo',
+                    {'after': after},
+                    data,
+                    decoder: _value,
+                    onError: error,
+                    onDone: complete,
+                  ),
+              onData: (value) {
+                values.add(value);
+                checkpoint = cursor;
+              },
+              onError: done.completeError,
+              onDone: done.complete,
+            );
+            await done.future;
+            cancel();
+            expect(values, [11, 12]);
+            expect(opened, 2);
+          },
+        );
+      },
+    );
+  }
+
+  for (final action in ['cancel', 'token', 'close']) {
+    test(
+      '$action invalidates a resumable subscription waiting for its cursor',
+      () async {
+        final cursor = Completer<int>();
+        final pending = Completer<void>();
+        var reads = 0, opened = 0;
+        await _withSocket(
+          TransportMode.json,
+          (socket, message) {
+            opened++;
+            final (id, _) = _control(message);
+            _ack(socket, TransportMode.json, id);
+            socket.add(restartFrame(TransportMode.json, id));
+          },
+          (transport) => _withFastRestarts(() async {
+            final cancel = await transport.subscribeResumable<int, int>(
+              cursor: () {
+                if (++reads == 1) return 0;
+                pending.complete();
+                return cursor.future;
+              },
+              subscribe: (_, data, error, complete) => transport.subscribe<int>(
+                'echo',
+                {},
+                data,
+                decoder: _value,
+                onError: error,
+                onDone: complete,
+              ),
+              onData: (_) => fail('unexpected value'),
+              onError: (_) => fail('unexpected error'),
+            );
+            await pending.future;
+            if (action == 'cancel') {
+              cancel();
+              cancel();
+            }
+            if (action == 'token') transport.setToken('another-account');
+            if (action == 'close') transport.close();
+            cursor.complete(42);
+            await Future<void>.delayed(Duration.zero);
+            expect(opened, 1);
+            expect(reads, 2);
+          }),
+        );
+      },
+    );
+  }
+
+  test(
+    'closing during the initial cursor read settles setup immediately',
+    () async {
+      final transport = WsTransport('ws://unused');
+      final cursor = Completer<int>();
+      final starting = transport.subscribeResumable<int, int>(
+        cursor: () => cursor.future,
+        subscribe: (_, data, error, done) async => fail('retired cursor used'),
+        onData: (_) => fail('unexpected data'),
+        onError: (_) => fail('unexpected error'),
+      );
+      transport.close();
+      try {
+        await expectLater(
+          starting.timeout(const Duration(seconds: 2)),
+          _error('CancelledError'),
+        );
+      } finally {
+        cursor.completeError(StateError('late cursor error'));
+      }
+      await Future<void>.delayed(Duration.zero);
+    },
+  );
+
+  test('rejection before a recovery ACK reaches the observer once', () async {
+    const mode = TransportMode.json;
+    final terminal = Completer<LuxoError>();
+    var opens = 0;
+    await _withSocket(
+      mode,
+      (socket, message) {
+        final (id, unsubscribe) = _control(message);
+        expect(unsubscribe, isFalse);
+        if (++opens == 1) {
+          _ack(socket, mode, id);
+          socket.add(restartFrame(mode, id));
+        } else {
+          _reject(socket, mode, id);
+        }
+      },
+      (transport) => _withFastRestarts(() async {
+        final cancel = await transport.subscribeResumable<int, int>(
+          cursor: () => 0,
+          subscribe: (_, data, error, done) => transport.subscribe<int>(
+            'echo',
+            {},
+            data,
+            decoder: _value,
+            onError: error,
+            onDone: done,
+          ),
+          onData: (_) => fail('unexpected value'),
+          onError: terminal.complete,
+        );
+        expect((await terminal.future).error, 'Rejected');
+        expect(opens, 2);
+        cancel();
+      }),
+    );
+  });
+
+  for (final late in ['handle', 'error']) {
+    test(
+      'late recovery $late leaves its replacement active',
+      () => _withFastRestarts(() async {
+        final transport = WsTransport('ws://unused');
+        final release = Completer<void>();
+        final replacement = Completer<void Function(int)>();
+        final stops = <int>[], values = <int>[], failures = <LuxoError>[];
+        var opens = 0;
+        try {
+          final cancel = await transport.subscribeResumable<int, int>(
+            cursor: () => 0,
+            subscribe: (_, data, error, done) async {
+              final generation = ++opens;
+              if (generation < 3) {
+                error(const LuxoError('ServiceRestart', 503, 'restart'));
+                if (generation == 2) {
+                  await release.future;
+                  data(-1);
+                  if (late == 'error') throw StateError('retired factory');
+                }
+              } else {
+                data(41);
+                replacement.complete(data);
+              }
+              return () => stops.add(generation);
+            },
+            onData: values.add,
+            onError: failures.add,
+          );
+          final deliver = await replacement.future;
+          release.complete();
+          await Future<void>.delayed(Duration.zero);
+          deliver(42);
+          expect(failures, isEmpty);
+          expect(values, [41, 42]);
+          expect(stops, late == 'handle' ? [1, 2] : [1]);
+          cancel();
+          expect(stops.last, 3);
+        } finally {
+          transport.close();
+        }
+      }),
+    );
+  }
+
+  test('cancel while awaiting resume ACK unsubscribes once', () async {
+    const mode = TransportMode.json;
+    final opening = Completer<void>(), stopped = Completer<void>();
+    await _withSocket(
+      mode,
+      (socket, message) {
+        final (id, unsubscribe) = _control(message);
+        if (id == BigInt.one) {
+          _ack(socket, mode, id);
+          socket.add(restartFrame(mode, id));
+        } else if (unsubscribe) {
+          expect(id, BigInt.two);
+          _ack(socket, mode, id);
+          stopped.complete();
+        } else {
+          opening.complete();
+        }
+      },
+      (transport) => _withFastRestarts(() async {
+        final cancel = await transport.subscribeResumable<int, int>(
+          cursor: () => 0,
+          subscribe: (_, data, error, complete) => transport.subscribe<int>(
+            'echo',
+            {},
+            data,
+            decoder: _value,
+            onError: error,
+            onDone: complete,
+          ),
+          onData: (_) => fail('unexpected value'),
+          onError: (_) => fail('unexpected error'),
+        );
+        await opening.future;
+        cancel();
+        cancel();
+        await stopped.future;
+      }),
+    );
+  });
+
+  for (final cause in ['many', 'cursor', 'wrong-code', 'setup', 'other']) {
+    test(
+      'resume stops after $cause even when termination precedes the handle',
+      () => _withFastRestarts(() async {
+        final transport = WsTransport('ws://unused');
+        final terminal = Completer<LuxoError>();
+        var opened = 0;
+        const restart = LuxoError('ServiceRestart', 503, 'restart');
+        try {
+          final cancel = await transport.subscribeResumable<int, int>(
+            cursor: () {
+              if (cause == 'cursor' && opened > 0)
+                throw StateError('private details');
+              return 0;
+            },
+            subscribe: (_, data, error, complete) async {
+              opened++;
+              if (cause == 'setup' && opened == 2) throw restart;
+              error(switch (cause) {
+                'other' => const LuxoError('Busy', 503, 'busy'),
+                'wrong-code' => const LuxoError(
+                  'ServiceRestart',
+                  400,
+                  'wrong code',
+                ),
+                _ => restart,
+              });
+              data(1);
+              return () {};
+            },
+            onData: (_) => fail('stale event'),
+            onError: terminal.complete,
+          );
+          final error = await terminal.future;
+          expect(error.error, switch (cause) {
+            'other' => 'Busy',
+            'cursor' => 'ResumeError',
+            _ => 'ServiceRestart',
+          });
+          expect(opened, switch (cause) {
+            'many' => 6,
+            'setup' => 2,
+            _ => 1,
+          });
+          cancel();
+        } finally {
+          transport.close();
+        }
+      }),
+    );
+  }
+
+  test(
+    'stale cancellation failure cannot replace an acknowledged restart',
+    () => _withFastRestarts(() async {
+      final transport = WsTransport('ws://unused');
+      final reopened = Completer<void>();
+      var opens = 0;
+      try {
+        final cancel = await transport.subscribeResumable<int, int>(
+          cursor: () => 0,
+          subscribe: (_, data, error, complete) async {
+            if (++opens == 1) {
+              error(const LuxoError('ServiceRestart', 503, 'restart'));
+            } else {
+              reopened.complete();
+            }
+            return () => throw StateError('socket already gone');
+          },
+          onData: (_) => fail('unexpected value'),
+          onError: (_) => fail('unexpected error'),
+        );
+        await reopened.future;
+        cancel();
+        expect(opens, 2);
+      } finally {
+        transport.close();
+      }
+    }),
+  );
+
+  test(
+    'resumable cancellation retires the active callback exactly once',
+    () async {
+      final transport = WsTransport('ws://unused');
+      var stopped = 0;
+      Future<void Function()> start() => transport.subscribeResumable<int, int>(
+        cursor: () => 0,
+        subscribe: (_, data, error, complete) async =>
+            () => stopped++,
+        onData: (_) => fail('unexpected data'),
+        onError: (_) => fail('unexpected error'),
+      );
+      final cancel = await start();
+      cancel();
+      cancel();
+      transport.close();
+      expect(stopped, 1);
+      await expectLater(start(), _error('NetworkError'));
+    },
+  );
+
+  test(
+    'cancelled setup cannot start a fresh socket',
+    () => _expectRecoveryDials(0, () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var attempts = 0;
+      server.listen((request) {
+        request.response.statusCode = 403;
+        unawaited(request.response.close());
+      });
+      final transport = WsTransport(
+        'ws://127.0.0.1:${server.port}',
+        autoReconnect: false,
+      );
+      final entered = Completer<void>(),
+          gate = Completer<void>(),
+          done = Completer<String>();
+      try {
+        final cancel = await transport.subscribeResumable<int, int>(
+          cursor: () => 0,
+          subscribe: (_, data, error, complete) async {
+            if (++attempts == 1) {
+              error(const LuxoError('ServiceRestart', 503, 'restart'));
+              return () {};
+            }
+            entered.complete();
+            await gate.future;
+            try {
+              return await transport.subscribe<int>(
+                'echo',
+                {},
+                data,
+                decoder: _value,
+                onError: error,
+                onDone: complete,
+              );
+            } on LuxoError catch (failure) {
+              done.complete(failure.error);
+              rethrow;
+            }
+          },
+          onData: (_) => fail('unexpected data'),
+          onError: (_) => fail('unexpected error'),
+        );
+        await entered.future;
+        cancel();
+        gate.complete();
+        expect(await done.future, 'CancelledError');
+      } finally {
+        transport.close();
+        await server.close(force: true);
+      }
+    }),
+  );
+
+  test('initial resume setup failure reaches the caller', () async {
+    final transport = WsTransport('ws://unused');
+    try {
+      await expectLater(
+        transport.subscribeResumable<int, int>(
+          cursor: () => 0,
+          subscribe: (_, data, error, complete) async =>
+              throw const LuxoError('ServiceRestart', 503, 'busy'),
+          onData: (_) {},
+          onError: (_) => fail('unexpected error'),
+        ),
+        _error('ServiceRestart'),
+      );
+    } finally {
+      transport.close();
+    }
+  });
+
+  // dart:io reserves 1012 for inbound frames. A loopback relay can inject
+  // the exact frame that a rolling gateway emits after receiving a write.
+  test('gateway restart marks streams only, never replays calls', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final relay = await _RestartRelay.start(server);
+    final calls = <List<String>>[];
+    server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      final received = <String>[];
+      calls.add(received);
+      socket.listen((message) {
+        final body = jsonDecode(message as String) as Map;
+        received.add((body[r'$sub'] ?? body[r'$api']) as String);
+        if (body.containsKey(r'$sub')) {
+          _ack(socket, TransportMode.json, BigInt.from(body[r'$id'] as int));
+        } else if (identical(received, calls.first)) {
+          relay.restart();
+        } else {
+          socket.add(jsonEncode({r'$id': body[r'$id'], 'data': 42}));
+        }
+      });
+    });
+    final transport = WsTransport(
+      'ws://127.0.0.1:${relay.port}',
+      autoReconnect: false,
+    );
+    final ended = Completer<LuxoError>();
+    try {
+      await transport.subscribe<int>(
+        'watch',
+        {},
+        (_) {},
+        decoder: _value,
+        onError: ended.complete,
+      );
+      await expectLater(
+        transport.call<int>('write', decoder: _value),
+        _error('NetworkError'),
+      );
+      final error = await ended.future;
+      expect(error.error, 'ServiceRestart');
+      expect(error.code, 503);
+      expect(await transport.call<int>('read', decoder: _value), 42);
+      expect(calls, [
+        ['watch', 'write'],
+        ['read'],
+      ]);
+    } finally {
+      transport.close();
+      await relay.close();
+      await server.close(force: true);
+    }
+  });
+}
+
+Future<void> _cancelQueuedRecovery(String phase) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final sockets = <WebSocket>[];
+  final blocked = Completer<void>(), release = Completer<String?>();
+  final waiting = Completer<void>(), failed = Completer<LuxoError>();
+  server.listen((request) async {
+    final socket = await WebSocketTransformer.upgrade(request);
+    sockets.add(socket);
+    socket.listen((message) {
+      if (message is List<int>) {
+        expect(message, [0x21]);
+        blocked.complete();
+        return;
+      }
+      final (id, cancel) = _control(message);
+      if (cancel) return;
+      _ack(socket, TransportMode.json, id);
+      socket.add(restartFrame(TransportMode.json, id));
+      if (phase == 'drain') {
+        socket.add([0x20]);
+      } else {
+        unawaited(socket.close(4001, 'expired'));
+      }
+    });
+  });
+  final transport = WsTransport(
+    'ws://127.0.0.1:${server.port}',
+    autoReconnect: false,
+    onTokenExpired: () {
+      blocked.complete();
+      return release.future;
+    },
+  );
+  var attempts = 0;
+  try {
+    final stop = await transport.subscribeResumable<int, int>(
+      cursor: () => 0,
+      subscribe: (_, data, error, done) async {
+        if (++attempts == 2) {
+          await blocked.future;
+          waiting.complete();
+        }
+        try {
+          return await transport.subscribe<int>(
+            'echo',
+            {},
+            data,
+            decoder: _value,
+            onError: error,
+            onDone: done,
+          );
+        } on LuxoError catch (cause) {
+          failed.complete(cause);
+          rethrow;
+        }
+      },
+      onData: (_) => fail('unexpected data'),
+      onError: (_) => fail('unexpected error'),
+    );
+    await waiting.future;
+    stop();
+    if (phase == 'drain') {
+      await sockets.first.close(1000);
+    } else {
+      release.complete('fresh');
+    }
+    expect((await failed.future).error, 'CancelledError');
+  } finally {
+    transport.close();
+    for (final socket in sockets) await socket.close();
+    await server.close(force: true);
+  }
+}
+
 void _registerTokenRotationTests() {
   test('token rotation cancels an in-progress handshake', () async {
     final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
@@ -2517,7 +4009,7 @@ void _registerTokenRotationTests() {
         });
       });
       final transport = WsTransport(
-        'ws://${server.address.host}:${server.port}/luvia?region=one&region=two',
+        'ws://${server.address.host}:${server.port}/luvia?region=one&%6cuxo_drain=0&region=two&luxo_drain',
         options: TransportOptions(mode: mode, token: 'initial'),
         autoReconnect: false,
         timeout: const Duration(seconds: 2),
@@ -2551,6 +4043,7 @@ void _registerTokenRotationTests() {
         ]);
         for (final query in queries) {
           expect(query['region'], ['one', 'two']);
+          expect(query['luxo_drain'], ['1']);
         }
       } finally {
         transport.close();
@@ -2632,9 +4125,21 @@ void _registerTokenRenewalTests() {
               await rejected;
               renew.complete('late');
             } else {
-              if (action == 'manual') transport.setToken('manual');
+              final Future<int> current;
+              if (action == 'manual') {
+                final stale = expectLater(pending, _error('CancelledError'));
+                final staleStream = expectLater(
+                  transport.subscribe('echo', {}, (_) {}, decoder: _value),
+                  _error('CancelledError'),
+                );
+                transport.setToken('manual');
+                current = transport.call<int>('echo', decoder: _value);
+                await Future.wait([stale, staleStream]);
+              } else {
+                current = pending;
+              }
               renew.complete(action == 'manual' ? 'stale' : 'new');
-              expect(await pending.timeout(const Duration(seconds: 1)), 42);
+              expect(await current.timeout(const Duration(seconds: 1)), 42);
               expect(tokens, ['old', action == 'manual' ? 'manual' : 'new']);
               expect(newFrames, 1);
             }
@@ -2942,14 +4447,14 @@ void _registerLiveStreamRenewal() {
   );
 }
 
-class _ClosingWSRequest extends GeneratedRequest {
-  _ClosingWSRequest(this.close, this.failEncoding);
-  final void Function() close;
+class _EncodingWSRequest extends GeneratedRequest {
+  _EncodingWSRequest(this.onEncode, this.failEncoding);
+  final void Function() onEncode;
   final bool failEncoding;
   @override
   int get apiID => 7;
   void _encode() {
-    close();
+    onEncode();
     if (failEncoding) throw StateError('encoding failed after close');
   }
 
@@ -2986,7 +4491,7 @@ Future<void> _verifyEncodingClose(
     autoReconnect: false,
   )..setSchema({'echo': const APISchemaEntry(7)});
   try {
-    final request = _ClosingWSRequest(transport.close, failEncoding);
+    final request = _EncodingWSRequest(transport.close, failEncoding);
     final Future<Object?> operation = subscription
         ? transport.subscribe<Object?>(
             'echo',

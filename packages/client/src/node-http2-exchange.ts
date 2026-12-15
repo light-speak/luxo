@@ -19,7 +19,7 @@ export class HTTP2Exchange implements HTTPResponse {
   private readonly abort = () => this.fail(new DOMException('request cancelled', 'AbortError'))
 
   constructor(private readonly stream: ClientHttp2Stream, private readonly signal: AbortSignal | null | undefined,
-    private readonly limit: number, private readonly release: () => void, private readonly retire: () => void) {
+    private readonly limit: number, private readonly release: (exchange: HTTP2Exchange) => void, private readonly retire: () => void) {
     this.response = new Promise((resolve, reject) => { this.resolveResponse = resolve; this.rejectResponse = reject })
     stream.on('response', headers => this.receiveHeaders(headers))
     stream.on('data', (chunk: Uint8Array) => this.append(chunk))
@@ -98,7 +98,7 @@ export class HTTP2Exchange implements HTTPResponse {
     if (this.settled) return
     if (!this.done) this.fail(new Error('HTTP/2 response closed before completion'))
     this.settled = true
-    this.release()
+    this.release(this)
     if (this.error) {
       this.rejectResponse(this.error)
       this.rejectBody?.(this.error)

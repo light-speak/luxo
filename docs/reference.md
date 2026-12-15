@@ -449,7 +449,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-The cross-repository Swift CI checks out commit `376b4ca299069c43c7343f2b9d9285ed26e85f0d` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+On `main`, the cross-repository Swift CI checks out commit `c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 

@@ -524,12 +524,23 @@ void main() {
                   socket.add(reply);
                 return;
               }
-              _respond(
-                socket,
-                message,
-                message is String ? TransportMode.json : TransportMode.binary,
-                LuxoInt64.maxValue,
-              );
+              final mode = message is String
+                  ? TransportMode.json
+                  : TransportMode.binary;
+              if (request.uri.path == '/service-restart') {
+                final first = message is String
+                    ? (decodeLuxoJSON(message) as Map)[r'$id'] == 1
+                    : (message as List<int>)[1] == 1;
+                _respond(
+                  socket,
+                  message,
+                  mode,
+                  first ? LuxoInt64.zero : LuxoInt64.maxValue,
+                );
+                if (first) socket.add(restartFrame(mode, BigInt.one));
+                return;
+              }
+              _respond(socket, message, mode, LuxoInt64.maxValue);
             });
           });
           final entry = File('${directory.path}/consumer.dart');
@@ -625,7 +636,7 @@ globalThis.WebSocket = class extends NativeWebSocket {
   droppedSubscription = false;
   failedCancellation = false;
   send(data) {
-    if (this.url.endsWith('/call-send-fault')) {
+    if (new URL(this.url).pathname.endsWith('/call-send-fault')) {
       if (!this.failedCall) {
         this.failedCall = true;
         throw new Error('injected call send failure');
@@ -636,7 +647,7 @@ globalThis.WebSocket = class extends NativeWebSocket {
       const late = json ? '{"\$id":1,"error":"Gone","code":400,"message":"late"}' : new Uint8Array([3, 1, 255]).buffer;
       this.dispatchEvent(new MessageEvent('message', { data: late }));
     }
-    if (this.url.endsWith('/timeout-cancel')) {
+    if (new URL(this.url).pathname.endsWith('/timeout-cancel')) {
       const json = typeof data === 'string' ? JSON.parse(data) : null;
       const tag = json ? 0 : new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength)[0];
       if ((json ? json.\$sub !== undefined : tag === 0x10) && !this.droppedSubscription) {
@@ -648,7 +659,7 @@ globalThis.WebSocket = class extends NativeWebSocket {
         throw new Error('cancellation send failed');
       }
     }
-    if (this.url.endsWith('/adapter-fault')) {
+    if (new URL(this.url).pathname.endsWith('/adapter-fault')) {
       queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: 42 })));
     } else {
       super.send(data);
@@ -696,7 +707,7 @@ void _respond(
     expect(luxoInt64FromJSON(request['value']), value);
     if (request.containsKey(r'$sub')) {
       socket.add('{"\$sub":${request[r'$id']},"ok":true}');
-      socket.add('{"\$stream":${request[r'$id']},"data":9223372036854775807}');
+      socket.add('{"\$stream":${request[r'$id']},"data":$value}');
     } else {
       socket.add('{"\$id":${request[r'$id']},"data":9223372036854775807}');
     }

@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { connect } from 'node:http2'
 import type { ClientHttp2Session } from 'node:http2'
-import { isIP } from 'node:net'
+import { isIP, type Socket } from 'node:net'
 import { FetchTransport } from './transport'
 import type { HTTPResponse, TransportOptions } from './transport'
 import { HTTP2Exchange } from './node-http2-exchange'
@@ -22,6 +22,15 @@ export interface NodeHTTP2Options extends TransportOptions {
   maxResponseBytes?: number
 }
 
+interface Connection {
+  readonly session: ClientHttp2Session
+  readonly pending: Set<HTTP2Exchange>
+  readonly release: (exchange: HTTP2Exchange) => void
+  readonly retire: () => void
+  ready: boolean
+  peerMaximum: number
+}
+
 /** Native Node HTTP/2 I/O; protocol, auth, cancellation and refresh remain shared. */
 export class NodeHTTP2Transport extends FetchTransport {
   private readonly origin: string
@@ -31,11 +40,9 @@ export class NodeHTTP2Transport extends FetchTransport {
   private readonly requestLimit: number
   private readonly responseLimit: number
   private readonly tls: { ca?: string | Buffer, cert?: string | Buffer, key?: string | Buffer, passphrase?: string }
-  private readonly pending = new Set<HTTP2Exchange>()
-  private session?: ClientHttp2Session
-  private ready = false
-  private peerMaximum = 0
-  private draining = false
+  private current?: Connection
+  private draining?: Set<Connection>
+  private pendingCount = 0
   private closed = false
   private readonly refreshAbort?: AbortController
 
@@ -62,27 +69,36 @@ export class NodeHTTP2Transport extends FetchTransport {
     if (this.closed) return
     this.closed = true
     this.refreshAbort?.abort()
-    for (const exchange of this.pending) exchange.fail(new DOMException('Node HTTP/2 transport closed', 'AbortError'))
-    this.session?.destroy()
-    this.session = undefined
+    if (this.current) this.terminate(this.current)
+    this.current = undefined
+    if (this.draining) {
+      for (const connection of this.draining) this.terminate(connection)
+      this.draining = undefined
+    }
+  }
+
+  private terminate(connection: Connection): void {
+    for (const exchange of connection.pending) exchange.fail(new DOMException('Node HTTP/2 transport closed', 'AbortError'))
+    connection.session.destroy()
   }
 
   protected override executeRequest(endpoint: string, init: RequestInit): Promise<HTTPResponse> {
     try {
       if (this.closed) throw new Error('Node HTTP/2 transport closed')
       if (endpoint !== this.address) throw new Error('Node HTTP/2 endpoint mismatch')
-      if (this.pending.size >= this.maximum) throw new Error('Node HTTP/2 request capacity exceeded')
+      if (this.pendingCount >= this.maximum) throw new Error('Node HTTP/2 request capacity exceeded')
       const body = this.requestBody(init)
       if (!init.headers || init.headers instanceof Headers || Array.isArray(init.headers)) throw new Error('normalized request headers required')
-      const session = this.connection()
-      if (this.pending.size >= this.peerMaximum) throw new Error('HTTP/2 peer request capacity exceeded')
-      const stream = session.request({ ...init.headers, ':method': 'POST', ':path': this.path })
-      const exchange = new HTTP2Exchange(stream, init.signal, this.responseLimit, () => this.release(exchange), () => this.retire())
-      this.pending.add(exchange)
+      const connection = this.connection()
+      if (connection.pending.size >= connection.peerMaximum) throw new Error('HTTP/2 peer request capacity exceeded')
+      const stream = connection.session.request({ ...init.headers, ':method': 'POST', ':path': this.path })
+      const exchange = new HTTP2Exchange(stream, init.signal, this.responseLimit, connection.release, connection.retire)
+      connection.pending.add(exchange)
+      this.pendingCount++
       exchange.start(body)
       return exchange.response
     } catch (error) {
-      this.retire()
+      if (this.current) this.retire(this.current)
       return Promise.reject(error)
     }
   }
@@ -97,47 +113,67 @@ export class NodeHTTP2Transport extends FetchTransport {
     return body
   }
 
-  private connection(): ClientHttp2Session {
-    if (this.draining && this.pending.size) throw new Error('Node HTTP/2 connection is draining')
-    if (this.session && !this.session.closed && !this.session.destroyed && !this.draining) return this.session
-    if (this.pending.size) throw new Error('previous HTTP/2 connection is terminating')
+  private connection(): Connection {
+    if (this.current) {
+      const { session, pending } = this.current
+      if (!session.closed && !session.destroyed) return this.current
+      if (pending.size) throw new Error('previous HTTP/2 connection is terminating')
+    }
     const session = connect(this.origin, { ...this.tls, rejectUnauthorized: true,
       servername: this.servername, minVersion: 'TLSv1.2',
       maxSessionMemory: 10, settings: { enablePush: false } })
-    this.session = session
-    this.draining = false
-    this.peerMaximum = this.maximum
-    this.ready = false
-    session.on('connect', () => {
+    const connection: Connection = {
+      session, pending: new Set(), ready: false, peerMaximum: this.maximum,
+      release: exchange => this.release(connection, exchange),
+      retire: () => this.retire(connection),
+    }
+    this.current = connection
+    let socket: Socket | undefined
+    session.on('connect', (_, stream) => {
+      socket = stream
       if (session.alpnProtocol !== 'h2') session.destroy(new Error('TLS peer did not negotiate HTTP/2'))
     })
     session.on('remoteSettings', settings => {
-      if (this.session !== session) return
-      this.ready = true
-      this.peerMaximum = Math.min(this.maximum, settings.maxConcurrentStreams ?? this.maximum)
+      connection.ready = true
+      connection.peerMaximum = Math.min(this.maximum, settings.maxConcurrentStreams ?? this.maximum)
     })
     session.on('error', () => {}) // Outstanding streams receive their own terminal error.
     session.on('goaway', () => {
-      if (this.session !== session) return
-      this.draining = true
-      if (!this.pending.size) session.close()
+      // Keep admitted streams on their original session. Only new calls may dial again.
+      if (this.current !== connection) return
+      this.current = undefined
+      // After GOAWAY, Node can wait indefinitely for the peer's FIN. Only retire
+      // the socket once HTTP/2 has finished its streams and TLS has flushed.
+      socket?.once('finish', () => {
+        if (session.closed && session.destroyed) socket?.destroy()
+      })
+      if (connection.pending.size) {
+        this.draining ??= new Set()
+        this.draining.add(connection)
+      } else session.close()
     })
-    return session
+    return connection
   }
 
-  private retire(): void {
-    if (!this.session || (this.ready && !this.session.connecting)) return
+  private retire({ session, pending, ready }: Connection): void {
+    if (ready && !session.connecting) return
     // Pending streams cannot emit close until an unfinished TLS session is destroyed.
-    for (const exchange of this.pending) if (!exchange.closing) return
-    this.session.destroy()
+    for (const exchange of pending) if (!exchange.closing) return
+    session.destroy()
   }
 
-  private release(exchange: HTTP2Exchange): void {
-    this.pending.delete(exchange)
-    if (!this.pending.size && this.session && (this.session.connecting || !this.ready)) {
-      this.session.destroy()
-      this.session = undefined
-    } else if (this.draining && !this.pending.size) this.session?.close()
+  private release(connection: Connection, exchange: HTTP2Exchange): void {
+    connection.pending.delete(exchange)
+    this.pendingCount--
+    if (connection.pending.size) return
+    const { session, ready } = connection
+    if (this.current !== connection) {
+      this.draining?.delete(connection)
+      session.close()
+    } else if (session.connecting || !ready) {
+      session.destroy()
+      this.current = undefined
+    }
   }
 }
 

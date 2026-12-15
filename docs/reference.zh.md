@@ -429,7 +429,7 @@ Luxo 的追踪是请求级、跨网关、服务、DataLoader 与数据库的执�
 
 ### 发布与稳定性规范
 
-跨仓库 Swift CI 固定检出提交 `376b4ca299069c43c7343f2b9d9285ed26e85f0d`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+主线的跨仓库 Swift CI 固定检出提交 `c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) 于 2026 年 12 月 9 日发布，是 1.0 的首个预发布版。Luxo 遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。Git 标签带 `v` 前缀，各包按所属生态的格式标记版本。
 

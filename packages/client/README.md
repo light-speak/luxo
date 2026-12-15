@@ -117,7 +117,12 @@ const client = new LuxoClient(transport)
 This transport uses Node's built-in HTTP/2 implementation and a reusable TLS
 connection. It requires HTTPS with verified certificates and negotiated HTTP/2;
 it does not silently fall back to HTTP/1.1 or replay failed requests. The existing
-token-refresh policy remains shared with `FetchTransport`.
+token-refresh policy remains shared with `FetchTransport`. After a graceful
+GOAWAY, accepted requests can finish on the original connection. A new call
+can open a replacement while the old connection drains. Both count toward the
+same local concurrency limit. Once the last stream finishes, the client releases
+the old TLS socket even if the peer keeps its side open. A stream refused by
+GOAWAY fails without replay. `close()` cancels requests on all connections.
 
 Requests above the local or known peer concurrency limit fail rather than enter
 an unbounded queue. Encoded request and response bodies are each limited to
@@ -147,11 +152,15 @@ const client = LuxoClient.create('https://api.example.com/luvia')
 
 ### WebSocket — Real-time Subscriptions
 
-The first connection starts immediately. After a disconnect, automatic reconnects
-and new calls share one jittered backoff when auto-reconnect is enabled.
-The first retry waits 500–1,000 ms, with later retries capped at 30 seconds.
-A disconnect reports `NetworkError` to existing subscriptions. Callers must
-explicitly create a new subscription to resume.
+The first connection starts immediately. After a disconnect, new calls share
+the automatic reconnect delay. The first retry waits 500–1,000 ms, with later
+retries capped at 30 seconds. A successful connection resets the ten-attempt
+budget. Changing accounts retires old waiters and keeps the scheduled dial
+time for the new credentials.
+Ordinary disconnects report `NetworkError`. A gateway restart (close code
+`1012`) reports `ServiceRestart` (503) to subscriptions. A restarting module
+ends only the affected streams with the same error. In-flight calls can have
+unknown outcomes. The transport never replays calls or subscriptions.
 
 `timeout` separately bounds connection setup, each response/subscription ACK and
 token renewal. A stalled handshake fails its waiters with `TimeoutError` and
@@ -164,6 +173,69 @@ const ws = LuxoClient.create('wss://api.example.com/luvia', {
   token: 'your-jwt-token',
 })
 ```
+
+### Resume a durable stream during restarts
+
+The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
+gateway can ask it to stop sending new work. The client acknowledges the drain,
+keeps reading accepted responses, and queues unsent calls and subscriptions.
+Each operation starts its own timeout when it first waits for a draining or
+closing socket to be replaced. That budget covers the close, reconnect backoff,
+any further handoffs and encoding. An expired operation returns `TimeoutError`
+without sending. Other waiters can still use the replacement. A separate timer
+handles a missing close event. Once sent, the response or acknowledgement has
+its own timeout. Automatic renewal keeps queued work in the same session.
+Changing credentials with `setToken` cancels old handoff waiters even after the
+replacement opens. Switching back cannot revive them. A stream retired during
+decoding cannot deliver that result.
+
+客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
+响应，新调用和订阅共用新连接。每项操作从第一次等待摘流中或关闭中的连接被替换
+时起独立计时，涵盖旧连接关闭、重连退避、后续交接和编码。超时返回
+`TimeoutError`，不发帧，其他等待者仍可使用新连接。客户端另设定时器处理缺失的
+关闭事件。发帧后单独计算响应或订阅确认超时。自动续签保留同一会话的排队请求。
+手动切换凭据会取消旧会话的交接等待，即使新连接已就绪，切回原凭据也不会恢复。
+解码期间订阅若已终止，客户端会丢弃该条数据。
+
+Only use cursor recovery for an API backed by a durable event log. In this example
+`watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.
+Read the last **committed** cursor on each attempt. Commit it together with the
+event's effects and tolerate duplicates. Forward the supplied callbacks unchanged
+to one generated subscription on the same transport.
+
+```ts
+import { WsTransport } from '@luxojs/client'
+import { LuxoClient } from './generated/client.js'
+
+function watch(ws: WsTransport, cursor: () => Promise<bigint>, commit: (id: bigint) => void) {
+  const client = new LuxoClient(ws)
+  return ws.subscribeResumable<bigint, bigint>({
+    cursor,
+    subscribe: (after, data, observer) => client.subscribeWatchEvents({ after }, data, observer),
+    onData: commit,
+    onError: error => console.error(error),
+  })
+}
+```
+
+After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
+a new subscription ID and jittered backoff. Five consecutive attempts without
+a delivered event exhaust the budget. Setup failures, normal completion and
+other errors end recovery. Cancel the returned handle when leaving the screen.
+Closing the transport or changing credentials stops recovery. Pending setup
+rejects with `CancelledError` without waiting for the cursor or factory. A
+terminal event after the ACK counts as successful setup. A late handle is
+cancelled, and an old factory's failure cannot stop its replacement.
+Start new work after `setToken` returns. Calls made by synchronous cleanup
+callbacks during an account switch are cancelled.
+
+仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
+触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
+仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
+普通调用不会重放，断线时写入结果可能未知。关闭或切换账号时，尚在建立的订阅
+立即返回 `CancelledError`，无需等待游标或工厂返回。ACK 之后收到终止通知仍算
+建立成功。旧工厂迟到的句柄会被取消，迟到的异常不会中断新订阅。切号期间同步清理回调发起的
+请求也会取消，请在 `setToken` 返回后再发起新请求。
 
 ### Binary Mode — 3x Smaller Than JSON
 
@@ -331,10 +403,10 @@ and Binary `0x15`/`0x16` terminate only the matching subscription, after its acc
 data, without closing the multiplexed connection. State is removed before invoking
 callbacks, at most once; error data retains exact JSON number tokens. Explicit
 cancellation is silent, and establishment failures still reject the subscribe Promise.
-Disconnect retires all subscriptions before notifying observers. Established
-subscriptions receive one `NetworkError`; pending calls and subscription setup
-Promises reject without a duplicate observer notification. Connection retries do
-not resend old subscriptions or retain their API/params for replay. Old sockets,
+Disconnect retires all subscriptions before notifying observers. A pending
+call or subscription setup rejects without a duplicate observer notification.
+`subscribeResumable` opens a fresh subscription only after an acknowledged
+stream reports a restart. Old sockets,
 frames and cancellation handles cannot affect a new subscription. Explicit
 cancel/close is silent for established subscriptions; explicit close immediately
 rejects pending work even if the browser's close event arrives later.
@@ -354,8 +426,9 @@ A single callback failure is rethrown unchanged; multiple failures are preserved
 in an `AggregateError`. They are application failures, not protocol errors.
 Reconnect timers are cancelled on explicit close or a new connection attempt;
 failed socket construction does not permanently cache a rejected connection.
-If a socket is already closing before its close callback arrives, a new request
-retires its pending state before replacing the connection.
+A request that sees a closing socket waits for the close code, even if the
+browser has already marked the socket closed. Aborting one waiter leaves other
+calls and active subscriptions alone.
 Reconnect remains bounded by ten attempts and never promises gap-free delivery.
 
 The low-level transport now receives decoding and delivery separately:

@@ -234,8 +234,8 @@ func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
 			continue
 		}
 		checkouts++
-		if step.With["ref"] != "376b4ca299069c43c7343f2b9d9285ed26e85f0d" {
-			t.Errorf("Swift conformance must use the verified beta.1 candidate, got %q", step.With["ref"])
+		if step.With["ref"] != "c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42" {
+			t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", step.With["ref"])
 		}
 		if step.With["path"] != ".tmp/luxo-swift" || step.With["persist-credentials"] != "false" || step.If != "" || step.ContinueOnError {
 			t.Error("Swift checkout must fail closed in the isolated candidate path without persisted credentials")

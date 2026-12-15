@@ -222,8 +222,12 @@ Pass `onTokenExpired` to `WsTransport` to obtain a new access token after server
 The first connection starts immediately. After a disconnect, automatic reconnects
 and new calls share one jittered backoff when auto-reconnect is enabled.
 The first retry waits 500–1,000 ms, with later retries capped at 30 seconds.
-Disconnect terminates existing subscriptions with `NetworkError`; applications
-explicitly subscribe again. Reconnection does not replay or recover missed events.
+Changing credentials during backoff cancels old waiters. The scheduled
+connection still uses the new token at the original time.
+Ordinary disconnects report `NetworkError`. A gateway restart (close code
+`1012`) reports `ServiceRestart` (503) to subscriptions. A restarting module
+ends only the affected streams with the same error. In-flight calls can have
+unknown outcomes. The transport never replays calls or subscriptions.
 
 ```dart
 import 'dart:async';
@@ -265,6 +269,75 @@ The low-level example explicitly passes an identity decoder to receive raw data.
 Generated clients instead provide a typed decoder; their public subscription
 methods keep the same call syntax. Handwritten `Transport` implementations must
 accept the required generic `decoder` separately from the `onData` callback.
+
+### Resume a durable stream during restarts
+
+The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
+gateway can ask it to stop sending new work. The client acknowledges the drain,
+keeps reading accepted responses, and holds new calls and subscriptions until
+the socket closes and a fresh connection is ready. The old socket has its own
+close timeout. Each caller starts its handoff timeout when it first encounters
+a draining socket, even if the drain is already in progress. Waiting for close,
+token renewal, reconnect backoff, the new connection, further drains and
+encoding all count toward that limit. One caller timing out does not cancel
+the shared connection or other waiters. Sent operations are never replayed.
+Automatic renewal keeps queued work in the same session,
+including when the draining socket closes with `4001`. Changing credentials
+with `setToken` cancels old waiters even if the replacement is already open.
+Switching back cannot revive them. If encoding uses up the handoff budget,
+the client returns `TimeoutError` without sending. Sent frames get a separate
+response or acknowledgement timeout. A stream retired during decoding cannot
+deliver that result.
+
+客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
+响应，新调用和订阅等旧连接关闭后共用新连接。旧连接有独立的关闭超时。
+每个调用或订阅从首次遇到摘流时单独计时，包括发起时连接已经在摘流的情况。
+等待关闭、续签、重连退避、建立新连接、后续摘流和编码共用这段时限。一个调用
+超时不会取消共享连接或其他等待者，已发操作不会重放。摘流期间收到
+`4001` 时，自动续签保留同一会话的排队请求。手动切换凭据会取消旧会话的等待者，
+即使新连接已就绪，切回原凭据也不会恢复它们。编码耗尽交接时限时返回 `TimeoutError`，
+不发帧。发帧后单独计算响应或订阅确认的等待时间。退避中切换凭据时，自动重连仍按
+原定时间使用新凭据。解码期间订阅若已终止，客户端会丢弃该条数据。
+
+Only use cursor recovery for an API backed by a durable event log. In this example
+`watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.
+Read the last **committed** cursor on each attempt. Commit it together with the
+event's effects and tolerate duplicates. Forward the supplied callbacks unchanged
+to one generated subscription on the same transport.
+
+```dart
+import 'package:luxo_client/luxo_client.dart';
+import 'package:your_app/src/luxo/client.dart';
+
+Future<void Function()> watch(WsTransport ws, Future<LuxoInt64> Function() cursor,
+    void Function(LuxoInt64) commit) {
+  final client = LuxoClient(ws);
+  return ws.subscribeResumable<LuxoInt64, LuxoInt64>(
+    cursor: cursor,
+    subscribe: (after, data, error, done) => client.subscribeWatchEvents(
+      after: after, onData: data, onError: error, onDone: done,
+    ),
+    onData: commit,
+    onError: (error) => print(error),
+  );
+}
+```
+
+After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
+a new subscription ID and jittered backoff. Five consecutive attempts without
+a delivered event exhaust the budget. Setup failures, normal completion and
+other errors end recovery. Cancel the returned handle when leaving the screen.
+Closing the transport or changing credentials stops recovery and immediately
+fails pending setup with `CancelledError`, even while waiting for the cursor or
+the subscription handle. A normal end after the ACK counts as successful setup.
+Late handles are cancelled and late errors cannot stop a replacement stream.
+
+仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
+触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
+仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
+关闭或切换凭据时，即使仍在等游标或取消句柄，建立中的订阅也会立即返回
+`CancelledError`。ACK 后正常结束仍算建立成功。旧订阅迟到的句柄会被取消，
+迟到的异常不会中断新订阅。普通调用不会重放，断线时写入结果可能未知。
 
 ### Binary Mode
 
@@ -758,9 +831,9 @@ retain exact JSON number tokens in `data`. Completion leaves the socket and othe
 subscriptions open. Explicit cancellation is silent. Establishment errors still
 reject the returned Future rather than invoking the terminal callbacks.
 
-Disconnect removes all subscriptions before notifying established observers once
-with `NetworkError`; pending calls and subscription acknowledgements fail directly.
-Connections can reconnect, but old requests/parameters are not retained or replayed.
+Disconnect removes all subscriptions before notifying established observers.
+Pending calls and subscription acknowledgements fail directly. The optional
+`subscribeResumable` opens a fresh subscription after an acknowledged restart.
 Old cancellation handles cannot cancel a new subscription. Explicit `close()` is
 silent for established subscriptions and immediately rejects connection waiters,
 even before a pending handshake finishes; a socket that opens later is closed.

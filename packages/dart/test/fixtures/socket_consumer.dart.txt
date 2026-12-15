@@ -24,11 +24,38 @@ Future<void> main() async {
     for (final failLate in [false, true]) await verifyHTTPRefreshClose(mode, failLate);
     await verifyHTTPRefreshCloseSettlement(mode);
     for (final completion in ['null', 'reject', 'throw']) await verifyHTTPRefreshFailure(mode, completion);
+    await verifySocketResume(endpoint, mode);
     await verifyCancellationFailure(endpoint, mode);
     await verifyCallSendFailure(endpoint, mode);
     for (final parse in [false, true]) await verifySocketFailure(endpoint, mode, parse);
   }
   print('web socket protocol verified');
+}
+
+Future<void> verifySocketResume(String endpoint, TransportMode mode) async {
+  final transport = WsTransport('$endpoint/service-restart',
+    options: TransportOptions(mode: mode), autoReconnect: false);
+  transport.setSchema({'echo': const APISchemaEntry(7, [ParamSchema(1, 'value', 'Int')])});
+  var checkpoint = LuxoInt64.zero;
+  final resumed = Completer<void>();
+  try {
+    final stop = await transport.subscribeResumable<LuxoInt64, LuxoInt64>(
+      cursor: () => checkpoint,
+      subscribe: (value, onData, onError, onDone) => transport.subscribe<LuxoInt64>(
+        'echo', {'value': value}, onData, onError: onError, onDone: onDone,
+        decoder: (data) => data is Uint8List ? LuxoDecoder(data).readIntChecked() : luxoInt64FromJSON(data)),
+      onData: (value) {
+        if (value != checkpoint) throw StateError('wrong $mode checkpoint');
+        if (value == LuxoInt64.maxValue) resumed.complete();
+        checkpoint = LuxoInt64.maxValue;
+      },
+      onError: resumed.completeError,
+    );
+    await resumed.future.timeout(const Duration(seconds: 4));
+    stop();
+  } finally {
+    transport.close();
+  }
 }
 
 Future<void> verifyHandshakeTimeout(String endpoint, TransportMode mode) async {

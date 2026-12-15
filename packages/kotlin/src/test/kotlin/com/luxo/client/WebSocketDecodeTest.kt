@@ -7,6 +7,24 @@ import kotlin.test.*
 
 class WebSocketDecodeTest {
     @Test
+    fun cancellationBeforeSetupCannotOpenANewConnection() = runBlocking {
+        val client = TestSocketClient()
+        val transport = LuxoWebSocket("ws://localhost", client, autoReconnect = false)
+        try {
+            transport.connect()
+            val retired = client.socket
+            retired.open()
+            retired.closing(1000)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                currentCoroutineContext().cancel()
+                transport.subscribe("watch", { it }) { fail("cancelled handler ran") }
+            }
+            assertFailsWith<CancellationException> { pending.await() }
+            assertSame(retired, client.socket)
+        } finally { transport.close() }
+    }
+
+    @Test
     fun generatedUnaryEncodingCancellationDoesNotSend() = runBlocking {
         for (mode in TransportMode.entries) withSocket(mode) { transport, socket ->
             verifyEncodingCancellation(transport, socket, subscription = false)
@@ -272,15 +290,31 @@ class WebSocketDecodeTest {
     }
 
     @Test
+    fun changingAccountsDuringDecodingCannotDeliverAnOldResult() = runBlocking {
+        for (mode in TransportMode.entries) withSocket(mode) { transport, socket ->
+            val errors = mutableListOf<String>()
+            transport.subscribe("watch", {
+                runBlocking { withTimeout(1_000) { withContext(Dispatchers.Default) { transport.setToken("new") } } }
+                it
+            }, observer = StreamObserver(onError = { errors += it.error })) { fail("retired data") }
+            data(socket, mode, 1, valid = true)
+            assertEquals(listOf("CancelledError"), errors)
+        }
+    }
+
+    @Test
     fun decoderRetirementDoesNotNotifyTwice() = runBlocking {
-        for (mode in TransportMode.entries) for (close in listOf(false, true)) withSocket(mode) { transport, socket ->
-            lateinit var stop: () -> Unit
-            stop = transport.subscribe<Long>("watch", {
-                if (close) transport.close() else stop()
-                throw IllegalArgumentException("retired during decoding")
-            }, observer = StreamObserver({ fail("retired") }, { fail("retired") })) { fail("unexpected data") }
-            repeat(2) { data(socket, mode, 1, valid = false) }
-            stop()
+        for (mode in TransportMode.entries) for (close in listOf(false, true)) for (throws in listOf(false, true)) {
+            withSocket(mode) { transport, socket ->
+                lateinit var stop: () -> Unit
+                stop = transport.subscribe<Long>("watch", {
+                    if (close) transport.close() else stop()
+                    if (throws) throw IllegalArgumentException("retired during decoding")
+                    7L
+                }, observer = StreamObserver({ fail("retired") }, { fail("retired") })) { fail("unexpected data") }
+                repeat(2) { data(socket, mode, 1, valid = !throws) }
+                stop()
+            }
         }
     }
 

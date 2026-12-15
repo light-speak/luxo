@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -20,10 +19,12 @@ import 'selection.dart';
 export 'selection.dart' show PreparedSelection;
 import 'schema_ids.dart' show snapshotAPISchema;
 import 'socket.dart';
+import 'stream_resume.dart';
 import 'uint64.dart';
 
 export 'error_codec.dart' show decodeBinaryError;
 export 'schema.dart';
+export 'stream_resume.dart' show ResumeSubscription;
 
 // JSON maps have no inherited fields; only null needs a second presence lookup.
 bool _hasJSONResponseData(Map<String, dynamic> json, Object? payload) =>
@@ -46,6 +47,8 @@ abstract final class BinaryFrameType {
   static const subscribeError = 0x14;
   static const streamComplete = 0x15;
   static const streamError = 0x16;
+  static const drain = 0x20;
+  static const drainAck = 0x21;
 }
 
 const _binaryFiltersFieldID = 0x7ffffffe;
@@ -904,6 +907,12 @@ final class _PendingCall {
   _PendingCall(this.mode, this.response);
 }
 
+final class _SocketDrain {
+  final done = Completer<LuxoError?>();
+  // Even a waiter that resumes late must observe this replacement's outcome.
+  Future<LuxoSocket>? replacement;
+}
+
 final class _SocketAttempt {
   final ready = Completer<LuxoSocket>();
   final cancelled = Completer<Never>();
@@ -918,7 +927,7 @@ final class _SocketAttempt {
 class _Subscription<T> {
   final JSONResponseSchema? response;
   final T Function(Object?) decoder;
-  final void Function(T) onData;
+  void Function(T)? onData;
   final void Function(LuxoError)? onError;
   final void Function()? onDone;
   Completer<void Function()>? acknowledgement;
@@ -948,7 +957,7 @@ class _Subscription<T> {
       return;
     }
     // Application exceptions belong to the caller's Zone, not the protocol.
-    onData(value);
+    onData?.call(value);
   }
 }
 
@@ -965,12 +974,19 @@ void _writeSequence(LuxoEncoder encoder, Object id) {
 class WsTransport implements Transport {
   final String endpoint;
 
-  /// Separate limits for connection setup, response/ACK and token renewal.
+  /// Separate limits for connection setup, handoff, response/ACK and renewal.
   final Duration timeout;
 
   /// Refreshes an expired access token before reconnecting; old work is not replayed.
   final Future<String?> Function()? onTokenExpired;
   int _credentialRevision = 0;
+  // Automatic renewal preserves the session. Manual changes retire its waiters.
+  int _sessionRevision = 0;
+  static const _credentialsChanged = LuxoError(
+    'CancelledError',
+    0,
+    'WebSocket credentials changed',
+  );
   Future<void>? _refreshing;
   Completer<void>? _refreshAbort;
   LuxoError? _authError;
@@ -985,15 +1001,18 @@ class WsTransport implements Transport {
   late final _jsonResponses = JSONSocketDecoder(_responseSchemaFor);
   var _subscriptions = <Object, _Subscription<Object?>>{};
   _SocketAttempt? _connecting;
+  ResumableSessions? _resumable;
 
   // Reconnection state
   final bool _autoReconnect;
   bool _closed = false;
   int _reconnectAttempts = 0;
-  static const int _maxBackoffSeconds = 30;
-  static final _reconnectRandom = Random();
   Timer? _reconnectTimer;
   Completer<LuxoSocket>? _reconnectReady;
+  _SocketDrain? _draining;
+  // A replacement can finish its own drain before an awaiting caller resumes.
+  // Weak keys keep the outcome available only while that socket is referenced.
+  late final _handoffs = Expando<_SocketDrain>();
 
   WsTransport(
     this.endpoint, {
@@ -1017,27 +1036,35 @@ class WsTransport implements Transport {
   @override
   void setToken(String token) {
     final changed = _token != token;
+    if (!changed && _refreshing != null) return;
     _credentialRevision++;
     _token = token;
     _authError = null;
     final abort = _refreshAbort;
     if (abort != null && !abort.isCompleted) abort.complete();
     if (!changed) return;
-    const reason = LuxoError(
-      'CancelledError',
-      0,
-      'WebSocket credentials changed',
-    );
-    _retireSocketAttempt(reason);
+    _sessionRevision++;
+    _resumable?.cancelAll();
+    _retireSocketAttempt(_credentialsChanged);
+    final waiting = _reconnectReady;
+    if (waiting != null) {
+      // Reject old callers without restarting the socket's backoff window.
+      _prepareReconnectWaiters();
+      waiting.completeError(_credentialsChanged);
+    }
     final ws = _ws;
-    if (ws != null) _disconnected(ws, reason);
+    if (ws != null) _disconnected(ws, _credentialsChanged);
   }
 
-  Future<LuxoSocket> _connect() {
+  // An already retiring socket enters the same per-caller handoff loop as
+  // one that starts draining while the connection future is resolving.
+  LuxoSocket? get _drainingSocket => _draining == null ? null : _ws;
+
+  Future<LuxoSocket> _connect([ResumeAttempt? attempt]) {
     if (_closed)
       return Future.error(LuxoError('NetworkError', 0, 'WebSocket closed'));
     final refresh = _refreshing;
-    if (refresh != null) return _connectAfterRefresh(refresh);
+    if (refresh != null) return _connectAfterRefresh(refresh, attempt);
     final failure = _authError;
     if (failure != null) return Future.error(failure);
     final ws = _ws;
@@ -1046,15 +1073,20 @@ class WsTransport implements Transport {
     if (pending != null) return pending.ready.future;
     final reconnect = _reconnectReady;
     if (reconnect != null) return reconnect.future;
-    final attempt = _SocketAttempt();
-    _connecting = attempt;
-    unawaited(_open(attempt));
-    return attempt.ready.future;
+    final dial = _SocketAttempt();
+    _connecting = dial;
+    unawaited(_open(dial));
+    return dial.ready.future;
   }
 
-  Future<LuxoSocket> _connectAfterRefresh(Future<void> refresh) async {
+  Future<LuxoSocket> _connectAfterRefresh(
+    Future<void> refresh,
+    ResumeAttempt? attempt,
+  ) async {
+    final session = _sessionRevision;
     await refresh;
-    return _connect();
+    _checkWaiter(session, attempt);
+    return _connect(attempt);
   }
 
   void _beginTokenRenewal() {
@@ -1107,17 +1139,101 @@ class WsTransport implements Transport {
     return null;
   }
 
-  String _connectionURL() {
-    final token = _token;
-    if (token == null) return endpoint;
-    final url = Uri.parse(endpoint);
-    final query = <String, Object>{...url.queryParametersAll};
-    if (token.isEmpty) {
-      query.remove('token');
-    } else {
-      query['token'] = token;
+  static String? _queryKey(String field) {
+    final separator = field.indexOf('=');
+    final key = separator < 0 ? field : field.substring(0, separator);
+    if (!key.contains('%')) return key;
+    // Opaque or malformed names cannot be SDK-owned ASCII keys. Leave those
+    // fields intact so the native WebSocket implementation can handle them.
+    try {
+      return Uri.decodeQueryComponent(key);
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
     }
-    return url.replace(queryParameters: query).toString();
+  }
+
+  String _connectionURL() {
+    // Keep unrelated query bytes and repeated keys unchanged.
+    final token = _token;
+    final hash = endpoint.indexOf('#');
+    final address = hash < 0 ? endpoint : endpoint.substring(0, hash);
+    final query = address.indexOf('?');
+    if (query < 0 && hash < 0 && (token == null || token.isEmpty)) {
+      return '$address?luxo_drain=1';
+    }
+    final fields = <String>[];
+    if (query >= 0 && query + 1 < address.length) {
+      for (final field in address.substring(query + 1).split('&')) {
+        final key = _queryKey(field);
+        if (key != 'luxo_drain' && (token == null || key != 'token'))
+          fields.add(field);
+      }
+    }
+    if (token != null && token.isNotEmpty)
+      fields.add('token=${Uri.encodeQueryComponent(token)}');
+    fields.add('luxo_drain=1');
+    final base = query < 0 ? address : address.substring(0, query);
+    return "$base?${fields.join('&')}${hash < 0 ? '' : endpoint.substring(hash)}";
+  }
+
+  void _beginDrain(LuxoSocket ws) {
+    if (_draining != null) return;
+    final draining = _draining = _SocketDrain();
+    _handoffs[ws] = draining;
+    unawaited(
+      withDeadline<LuxoError?>(
+        draining.done.future,
+        timeout,
+        onTimeout: () {
+          const failure = LuxoError(
+            'TimeoutError',
+            0,
+            'WebSocket drain timed out',
+          );
+          if (identical(_draining, draining)) _disconnected(ws, failure);
+          return failure;
+        },
+      ),
+    );
+    try {
+      ws.add(Uint8List.fromList([BinaryFrameType.drainAck]));
+    } catch (_) {
+      // The peer may already be closing. Preserve outstanding responses.
+    }
+  }
+
+  Future<LuxoSocket> _connectAfterDrain(
+    _SocketDrain drain,
+    int revision,
+    ResumeAttempt? attempt,
+    Stopwatch handoff,
+  ) async {
+    final failure = await drain.done.future;
+    if (failure != null) throw failure;
+    // A renewal may outlive the earliest waiter. Share only the actual
+    // connection attempt, never one caller's cancellation or expiry.
+    while (true) {
+      _checkWaiter(revision, attempt);
+      _checkHandoffBudget(handoff);
+      final replacement = drain.replacement;
+      if (replacement != null) return replacement;
+      final refresh = _refreshing;
+      if (refresh == null) return drain.replacement = _connect(attempt);
+      await refresh;
+    }
+  }
+
+  void _checkWaiter(int session, ResumeAttempt? attempt) {
+    if (attempt != null && attempt.retired) throw cancelledSubscription;
+    _checkSession(session);
+  }
+
+  void _endDrain(LuxoError? error) {
+    final draining = _draining;
+    _draining = null;
+    draining?.done.complete(error);
   }
 
   Future<void> _open(_SocketAttempt attempt) async {
@@ -1181,29 +1297,45 @@ class WsTransport implements Transport {
       _beginTokenRenewal();
       failure = _authError;
     }
-    unawaited(ws.close());
     final error = failure ?? LuxoError('NetworkError', 0, 'WebSocket closed');
-    final retired = _retirePending(error);
+    // An in-flight write may have committed before the close frame.
+    final streamError = failure == null && ws.closeCode == 1012
+        ? const LuxoError('ServiceRestart', 503, 'service restarting')
+        : error;
+    unawaited(ws.close());
+    // 4001 retires sent work, but unsent work can join the active renewal.
+    _endDrain(_refreshing == null ? failure : null);
+    final retired = _retirePending(error, streamError);
     _scheduleReconnect();
     for (final subscription in retired.values) {
       final notify = subscription.onError;
       if (subscription.acknowledgement == null && notify != null) {
         // Report user exceptions to the listener's zone without losing peers.
-        Zone.current.runUnaryGuarded(notify, error);
+        Zone.current.runUnaryGuarded(notify, streamError);
       }
     }
   }
 
-  Map<Object, _Subscription<Object?>> _retirePending(LuxoError error) {
+  Map<Object, _Subscription<Object?>> _retirePending(
+    LuxoError error, [
+    LuxoError? streamError,
+  ]) {
     for (final pending in _pending.values)
       pending.completer.completeError(error);
     _pending.clear();
     final retired = _subscriptions;
     _subscriptions = {};
     for (final subscription in retired.values) {
-      subscription.acknowledgement?.completeError(error);
+      subscription.onData = null;
+      subscription.acknowledgement?.completeError(streamError ?? error);
     }
     return retired;
+  }
+
+  void _prepareReconnectWaiters() {
+    final ready = Completer<LuxoSocket>();
+    _reconnectReady = ready;
+    ready.future.ignore();
   }
 
   /// Schedule one shared reconnect attempt with jittered exponential backoff.
@@ -1218,15 +1350,11 @@ class WsTransport implements Transport {
       return;
     }
 
-    final ceiling =
-        (1 << _reconnectAttempts).clamp(1, _maxBackoffSeconds) * 1000;
+    final delay = reconnectDelay(_reconnectAttempts);
     if (_reconnectAttempts < 5) _reconnectAttempts++;
-    final floor = (ceiling + 1) ~/ 2;
-    final delay = floor + _reconnectRandom.nextInt(ceiling - floor + 1);
-    final ready = Completer<LuxoSocket>();
-    _reconnectReady = ready;
-    ready.future.ignore();
-    _reconnectTimer = Timer(Duration(milliseconds: delay), () async {
+    _prepareReconnectWaiters();
+    _reconnectTimer = Timer(delay, () async {
+      final ready = _reconnectReady!;
       _reconnectTimer = null;
       _reconnectReady = null;
       try {
@@ -1248,8 +1376,14 @@ class WsTransport implements Transport {
     final mode = _mode;
     final meta = _schema[api];
     final requests = _jsonRequests;
-    final ws = await _connect();
-    _checkActiveSocket(ws);
+    final session = _sessionRevision;
+    var ws = _drainingSocket ?? await _connect();
+    Stopwatch? handoff;
+    while (_draining != null || !identical(_ws, ws)) {
+      handoff ??= Stopwatch()..start();
+      ws = await _followDrain(ws, session, handoff, null);
+    }
+    if (handoff != null) _checkHandoffBudget(handoff);
     final id = _requestIDs.next();
     final pending = _PendingCall(mode, meta?.response);
     final completer = pending.completer;
@@ -1265,14 +1399,14 @@ class WsTransport implements Transport {
         enc.writeVarint(BinaryFrameType.callRequest);
         _writeSequence(enc, id);
         _writeRequest(enc, meta, params, request);
-        if (_pending.containsKey(id)) ws.add(enc.bytes());
+        if (_pending.containsKey(id)) _sendPrepared(ws, enc.bytes(), handoff);
       } else {
         final body = requests.encode(
           api,
           _requestJSON(params, request),
           sequence: id,
         );
-        if (_pending.containsKey(id)) ws.add(body);
+        if (_pending.containsKey(id)) _sendPrepared(ws, body, handoff);
       }
     } catch (error, stackTrace) {
       _pending.remove(id);
@@ -1429,6 +1563,10 @@ class WsTransport implements Transport {
   }
 
   void _handleBinaryResponse(Uint8List data, LuxoSocket ws) {
+    if (data.length == 1 && data[0] == BinaryFrameType.drain) {
+      _beginDrain(ws);
+      return;
+    }
     if (data.length < 2) {
       _invalidBinaryMessage(ws);
       return;
@@ -1553,6 +1691,29 @@ class WsTransport implements Transport {
     _finishSubscription(id, TransportMode.binary, error);
   }
 
+  /// Open a fresh subscription from the last durable [cursor] on service restarts.
+  /// [subscribe] must forward all callbacks to one subscription on this transport.
+  Future<void Function()> subscribeResumable<C, T>({
+    required FutureOr<C> Function() cursor,
+    required ResumeSubscription<C, T> subscribe,
+    required void Function(T) onData,
+    required void Function(LuxoError) onError,
+    void Function()? onDone,
+  }) {
+    if (_closed)
+      return Future.error(
+        const LuxoError('NetworkError', 0, 'WebSocket closed'),
+      );
+    return ResumingStream<C, T>(
+      _resumable ??= ResumableSessions(),
+      cursor,
+      subscribe,
+      onData,
+      onError,
+      onDone,
+    ).start();
+  }
+
   @override
   Future<void Function()> subscribe<T>(
     String api,
@@ -1566,8 +1727,18 @@ class WsTransport implements Transport {
     final mode = _mode;
     final meta = _schema[api];
     final requests = _jsonRequests;
-    final ws = await _connect();
-    _checkActiveSocket(ws);
+    final attempt = onError == null ? null : _resumable?.attempts[onError];
+    // Cancellation can precede the dial or happen while connecting.
+    if (attempt != null && attempt.retired) throw cancelledSubscription;
+    final session = _sessionRevision;
+    var ws = _drainingSocket ?? await _connect(attempt);
+    Stopwatch? handoff;
+    while (_draining != null || !identical(_ws, ws)) {
+      handoff ??= Stopwatch()..start();
+      ws = await _followDrain(ws, session, handoff, attempt);
+    }
+    if (handoff != null) _checkHandoffBudget(handoff);
+    if (attempt != null && attempt.retired) throw cancelledSubscription;
     final id = _requestIDs.next();
     final acknowledgement = Completer<void Function()>();
     final subscription = _Subscription<T>(
@@ -1580,6 +1751,17 @@ class WsTransport implements Transport {
       onDone: onDone,
     );
     _subscriptions[id] = subscription;
+    if (attempt != null) {
+      attempt.stop = () {
+        try {
+          _unsubscribe(id);
+        } finally {
+          if (!acknowledgement.isCompleted) {
+            acknowledgement.completeError(cancelledSubscription);
+          }
+        }
+      };
+    }
     try {
       _sendSubscription(
         ws,
@@ -1590,9 +1772,10 @@ class WsTransport implements Transport {
         request,
         meta,
         requests,
+        handoff,
       );
     } catch (error, stackTrace) {
-      _subscriptions.remove(id);
+      _retireSubscription(id);
       if (!acknowledgement.isCompleted) {
         acknowledgement.completeError(error, stackTrace);
       }
@@ -1662,7 +1845,7 @@ class WsTransport implements Transport {
     if (subscription == null || subscription.mode != mode) return;
     final acknowledgement = subscription.acknowledgement;
     if (error != null) {
-      _subscriptions.remove(id);
+      _retireSubscription(id);
       acknowledgement?.completeError(error);
       if (acknowledgement == null) subscription.onError?.call(error);
       return;
@@ -1675,7 +1858,7 @@ class WsTransport implements Transport {
   void _finishSubscription(Object id, TransportMode mode, LuxoError? error) {
     final subscription = _subscriptions[id];
     if (subscription == null || subscription.mode != mode) return;
-    _subscriptions.remove(id);
+    _retireSubscription(id);
     final acknowledgement = subscription.acknowledgement;
     if (acknowledgement != null) {
       acknowledgement.completeError(
@@ -1688,8 +1871,16 @@ class WsTransport implements Transport {
     }
   }
 
-  void _unsubscribe(Object id) {
+  // A decoder can synchronously cancel or switch accounts. Detach its callback
+  // on retirement instead of performing a second map lookup for every event.
+  _Subscription<Object?>? _retireSubscription(Object id) {
     final subscription = _subscriptions.remove(id);
+    subscription?.onData = null;
+    return subscription;
+  }
+
+  void _unsubscribe(Object id) {
+    final subscription = _retireSubscription(id);
     if (subscription == null || _ws == null) return;
     if (subscription.mode == TransportMode.binary) {
       final enc = LuxoEncoder();
@@ -1701,10 +1892,44 @@ class WsTransport implements Transport {
     }
   }
 
-  void _checkActiveSocket(LuxoSocket socket) {
-    if (!identical(_ws, socket)) {
-      throw LuxoError('NetworkError', 0, 'WebSocket closed');
-    }
+  void _checkSession(int session) {
+    if (session != _sessionRevision) throw _credentialsChanged;
+  }
+
+  Future<LuxoSocket> _followDrain(
+    LuxoSocket socket,
+    int session,
+    Stopwatch clock,
+    ResumeAttempt? attempt,
+  ) {
+    // Credentials can change after the successor opens but before the caller
+    // resumes. That socket may never have received a drain notice.
+    _checkSession(session);
+    final drain = _handoffs[socket];
+    if (drain == null)
+      throw const LuxoError('NetworkError', 0, 'WebSocket closed');
+    // Share the close event and the dial, but give each caller one budget
+    // starting at its first observed drain, even when already draining.
+    return withDeadline(
+      _connectAfterDrain(drain, session, attempt, clock),
+      timeout,
+      clock: clock,
+      onTimeout: _handoffTimeout,
+    );
+  }
+
+  void _checkHandoffBudget(Stopwatch clock) {
+    if (clock.elapsedMicroseconds >= timeout.inMicroseconds) _handoffTimeout();
+  }
+
+  static Never _handoffTimeout() =>
+      throw const LuxoError('TimeoutError', 0, 'WebSocket handoff timed out');
+
+  void _sendPrepared(LuxoSocket ws, Object frame, Stopwatch? handoff) {
+    // Encoding can spend the last of the handoff budget. The response or
+    // acknowledgement gets its own timeout only once the frame is sent.
+    if (handoff != null) _checkHandoffBudget(handoff);
+    ws.add(frame);
   }
 
   void _sendSubscription(
@@ -1716,6 +1941,7 @@ class WsTransport implements Transport {
     GeneratedRequest? request,
     APISchemaEntry? meta,
     JSONRequestEncoder requests,
+    Stopwatch? handoff,
   ) {
     if (mode == TransportMode.json) {
       final body = requests.encode(
@@ -1724,7 +1950,7 @@ class WsTransport implements Transport {
         sequence: id,
         subscription: true,
       );
-      if (_subscriptions.containsKey(id)) ws.add(body);
+      if (_subscriptions.containsKey(id)) _sendPrepared(ws, body, handoff);
       return;
     }
     if (meta == null) throw LuxoError('ConfigError', 0, 'no schema for "$api"');
@@ -1732,12 +1958,13 @@ class WsTransport implements Transport {
     enc.writeVarint(BinaryFrameType.subscribe);
     _writeSequence(enc, id);
     _writeRequest(enc, meta, params, request);
-    if (_subscriptions.containsKey(id)) ws.add(enc.bytes());
+    if (_subscriptions.containsKey(id)) _sendPrepared(ws, enc.bytes(), handoff);
   }
 
   @override
   void close() {
     _closed = true;
+    _resumable?.cancelAll();
     _credentialRevision++;
     final abort = _refreshAbort;
     if (abort != null && !abort.isCompleted) abort.complete();
@@ -1748,6 +1975,7 @@ class WsTransport implements Transport {
     _reconnectReady = null;
     reconnect?.completeError(error);
     _retireSocketAttempt(error);
+    _endDrain(error);
     _retirePending(error);
     final ws = _ws;
     _ws = null;

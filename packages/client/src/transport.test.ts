@@ -2371,6 +2371,23 @@ describe('WsTransport subscriptions', () => {
     }
   })
 
+  it.each(['json', 'binary'] as const)('discards a %s result after its decoder changes accounts', async mode => {
+    const transport = new WsTransport('ws://localhost/luvia', { mode, token: 'old' })
+    transport.setSchema({ live: { id: 71 } })
+    const onData = vi.fn(), onError = vi.fn()
+    try {
+      const pending = transport.subscribe('live', {}, data => { transport.setToken('new'); return data }, onData, { onError })
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await Promise.resolve()
+      socket.message(mode === 'json' ? '{"$sub":1,"ok":true}' : sequenceFrame(0x13, 1n, []).buffer)
+      await pending
+      socket.message(mode === 'json' ? '{"$stream":1,"data":7}' : sequenceFrame(0x12, 1n, [7]).buffer)
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ error: 'CancelledError' }))
+      expect(onData).not.toHaveBeenCalled()
+    } finally { transport.close() }
+  })
+
   it.each(['json', 'binary'] as const)('does not double-notify after a %s decoder closes its connection', async mode => {
     const transport = new WsTransport('ws://localhost/luvia', { mode })
     transport.setSchema({ live: { id: 71 } })
@@ -2814,7 +2831,7 @@ describe('WsTransport subscriptions', () => {
     const subscribed = transport.subscribe('liveAlerts', { projectId: 7 }, (value: unknown) => value, listener)
     const socket = FakeWebSocket.instances[0]
 
-    expect(socket.url).toBe('ws://localhost/luvia?token=secret')
+    expect(socket.url).toBe('ws://localhost/luvia?token=secret&luxo_drain=1')
     socket.open()
     await Promise.resolve()
     socket.message(JSON.stringify({ $sub: 1, ok: true }))
@@ -3165,6 +3182,542 @@ describe('WsTransport disconnect contract', () => {
     } finally { transport.close() }
   })
 
+  function restart(socket: FakeWebSocket, mode: TransportMode, id: number): void {
+    if (mode === 'json') {
+      socket.message(JSON.stringify({ $end: id, error: 'ServiceRestart', code: 503, message: 'restarting' }))
+    } else {
+      const encoder = new Encoder()
+      encoder.writeFieldInt(1, 503n)
+      encoder.writeFieldString(2, 'ServiceRestart')
+      encoder.writeFieldString(3, 'restarting')
+      encoder.writeEnd()
+      socket.message(sequenceFrame(0x16, BigInt(id), Array.from(encoder.bytes())).buffer)
+    }
+  }
+
+  it.each(['json', 'binary'] as const)('reports gateway restart to %s streams and never replays a write', async mode => {
+    const transport = create(mode)
+    try {
+      const onError = vi.fn()
+      const live = transport.subscribe('live', {}, String, vi.fn(), { onError })
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await Promise.resolve()
+      ack(socket, mode, 1)
+      await live
+      const pending = expect(transport.subscribe('live', {}, String, vi.fn(), { onError })).rejects
+        .toMatchObject({ error: 'ServiceRestart', code: 503 })
+      const write = expect(transport.call('live')).rejects.toMatchObject({ error: 'NetworkError', code: 0 })
+      await Promise.resolve()
+      socket.onclose?.({ code: 1012 })
+      socket.onclose?.({ code: 1012 })
+      await Promise.all([pending, write])
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'ServiceRestart', code: 503 }))
+      await vi.advanceTimersByTimeAsync(1000)
+      FakeWebSocket.instances[1].open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(FakeWebSocket.instances[1].sent).toEqual([])
+    } finally { transport.close() }
+  })
+
+  it.each(['json', 'binary'] as const)('resumes only the interrupted %s stream using the last durable cursor', async mode => {
+    const transport = create(mode)
+    try {
+      const onError = vi.fn(), onComplete = vi.fn(), onData = vi.fn(), peer = vi.fn()
+      let cursor = 10n
+      const opened: bigint[] = []
+      const live = transport.subscribeResumable<bigint, unknown>({
+        cursor: async () => cursor, onData, onError, onComplete,
+        subscribe: (after, handler, observer) => {
+          opened.push(after)
+          return transport.subscribeGenerated('live', {
+            apiID: 71, initialCapacity: () => 24, writeParameters: enc => enc.writeFieldInt(1, after),
+            writeJSONParameters: writer => { writer.writeRaw(',"after":'); writer.writeInt64(after) },
+          }, undefined, value => value, handler, observer)
+        },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      ack(socket, mode, 1)
+      const cancel = await live
+      const other = transport.subscribe('live', {}, String, peer)
+      await Promise.resolve()
+      ack(socket, mode, 2)
+      await other
+      restart(socket, mode, 1)
+      restart(socket, mode, 1)
+      socket.message(mode === 'json' ? '{"$stream":2,"data":7}' : sequenceFrame(0x12, 2n, [7]).buffer)
+      expect(peer).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(opened).toEqual([10n])
+      cursor = 9007199254740993n
+      await vi.advanceTimersByTimeAsync(1)
+      expect(opened).toEqual([10n, cursor])
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      expect(socket.sent).toHaveLength(3)
+      if (mode === 'json') expect(socket.sent[2]).toContain('"after":9007199254740993')
+      else {
+        const body = new Encoder()
+        body.writeFieldInt(1, cursor)
+        expect(new Uint8Array(socket.sent[2] as ArrayBuffer)).toEqual(new Uint8Array([0x10, 3, 71, 0, ...body.bytes(), 0]))
+      }
+      ack(socket, mode, 3)
+      socket.message(mode === 'json' ? '{"$stream":3,"data":11}' : sequenceFrame(0x12, 3n, [11]).buffer)
+      socket.message(mode === 'json' ? '{"$end":3,"ok":true}' : sequenceFrame(0x15, 3n, []).buffer)
+      await vi.advanceTimersByTimeAsync(0)
+      cancel()
+      expect(onData).toHaveBeenCalledTimes(1)
+      expect(onComplete).toHaveBeenCalledTimes(1)
+      expect(onError).not.toHaveBeenCalled()
+      expect(socket.sent).toHaveLength(3)
+    } finally { transport.close() }
+  })
+
+  async function startResumable(transport: WsTransport, cursor: () => number | Promise<number>, onError = vi.fn()) {
+    const pending = transport.subscribeResumable<number, string>({
+      cursor, onError, onData: vi.fn(),
+      subscribe: (after, handler, observer) => transport.subscribe('live', { after }, String, handler, observer),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    await vi.advanceTimersByTimeAsync(0)
+    ack(socket, 'json', 1)
+    return { cancel: await pending, socket, onError }
+  }
+
+  it.each(['credentials', 'close', 'complete', 'error'] as const)('settles setup correctly after %s between ACK and return', async action => {
+    const transport = create()
+    const gate = Promise.withResolvers<void>()
+    const onError = vi.fn(), onComplete = vi.fn(), lateStop = vi.fn()
+    try {
+      const setup = transport.subscribeResumable<number, string>({
+        cursor: () => 1, onData: vi.fn(), onError, onComplete,
+        subscribe: async (_, data, observer) => {
+          const cancel = await transport.subscribe('live', {}, String, data, observer)
+          await gate.promise
+          return () => { lateStop(); cancel() }
+        },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      ack(socket, 'json', 1)
+      await vi.advanceTimersByTimeAsync(0)
+      const settled = vi.fn()
+      void setup.then(settled, settled)
+      if (action === 'credentials') transport.setToken('other')
+      if (action === 'close') transport.close()
+      if (action === 'complete') socket.message('{"$end":1,"ok":true}')
+      if (action === 'error') socket.message('{"$end":1,"error":"NotFound","code":404,"message":"gone"}')
+      if (action === 'credentials' || action === 'close') {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'CancelledError' }))
+        expect(socket.sent[1]).toBe('{"$unsub":1}')
+      }
+      gate.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      if (action === 'credentials' || action === 'close') {
+        await expect(setup).rejects.toMatchObject({ error: 'CancelledError' })
+        expect(socket.sent).toHaveLength(2)
+      } else (await setup)()
+      expect(lateStop).toHaveBeenCalledOnce()
+      expect(onComplete).toHaveBeenCalledTimes(action === 'complete' ? 1 : 0)
+      expect(onError).toHaveBeenCalledTimes(action === 'error' ? 1 : 0)
+    } finally { gate.resolve(); transport.close() }
+  })
+
+  it.each(['credentials', 'close'] as const)('rejects initial setup on %s without waiting for the cursor', async action => {
+    const transport = create()
+    const read = Promise.withResolvers<number>()
+    const subscribe = vi.fn(), settled = vi.fn(), onError = vi.fn()
+    try {
+      const setup = transport.subscribeResumable({ cursor: () => read.promise, subscribe, onData: vi.fn(), onError })
+      void setup.then(settled, settled)
+      if (action === 'credentials') transport.setToken('account-B')
+      else transport.close()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'CancelledError' }))
+      if (action === 'credentials') read.reject(new Error('account-A cursor failed'))
+      else read.resolve(10)
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(setup).rejects.toMatchObject({ error: 'CancelledError' })
+      expect(subscribe).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+    } finally { read.resolve(10); transport.close() }
+  })
+
+  it('rejects resumable setup started by teardown during an account change', async () => {
+    const transport = create()
+    const cursor = vi.fn(() => 'account-A')
+    const subscribe = vi.fn(async () => () => {})
+    let nested: Promise<unknown> | undefined
+    try {
+      await transport.subscribeResumable({
+        cursor: () => 0, onData: vi.fn(), onError: vi.fn(),
+        subscribe: async () => () => {
+          nested = transport.subscribeResumable({ cursor, subscribe, onData: vi.fn(), onError: vi.fn() })
+        },
+      })
+      transport.setToken('account-B')
+      await expect(nested).rejects.toMatchObject({ error: 'CancelledError' })
+      expect(cursor).not.toHaveBeenCalled()
+      expect(subscribe).not.toHaveBeenCalled()
+      const stop = await transport.subscribeResumable({ cursor: () => 'account-B', subscribe, onData: vi.fn(), onError: vi.fn() })
+      expect(subscribe).toHaveBeenCalledOnce()
+      stop()
+    } finally { transport.close() }
+  })
+
+  it.each([false, true])('blocks an ordinary call started by teardown (nested switch: %s)', async nested => {
+    const transport = create()
+    let stale: Promise<unknown> | undefined
+    try {
+      await transport.subscribeResumable({
+        cursor: () => 0, onData: vi.fn(), onError: vi.fn(),
+        subscribe: async () => () => {
+          if (nested) transport.setToken('account-C')
+          stale = transport.call('save').catch((error: unknown) => error)
+        },
+      })
+      transport.setToken('account-B')
+      expect(FakeWebSocket.instances).toHaveLength(0)
+      expect(await stale).toMatchObject({ error: 'CancelledError' })
+      const read = transport.call('live').catch((error: unknown) => error)
+      const socket = FakeWebSocket.instances[0]
+      expect(socket.url).toContain(nested ? 'token=account-C' : 'token=account-B')
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      socket.message('{"$id":1,"data":true}')
+      await expect(read).resolves.toBe(true)
+    } finally { transport.close() }
+  })
+
+  it('finishes retiring all resumable streams before a nested switch tears down the socket', async () => {
+    const transport = create()
+    const onError = vi.fn()
+    try {
+      const subscriptions = [1, 2].map(index => transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData: vi.fn(), onError,
+        subscribe: async (_, data, observer) => {
+          const stop = await transport.subscribe('live', {}, String, data, observer)
+          return () => {
+            stop()
+            if (index === 1) transport.setToken('C')
+          }
+        },
+      }))
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      ack(socket, 'json', 1); ack(socket, 'json', 2)
+      await Promise.all(subscriptions)
+      transport.setToken('B')
+      expect(onError).not.toHaveBeenCalled()
+      expect(socket.sent.slice(2)).toEqual(['{"$unsub":1}', '{"$unsub":2}'])
+    } finally { transport.close() }
+  })
+
+  it.each(['switch', 'nested', 'throw', 'close'] as const)('blocks old observer work until setToken returns (%s)', async action => {
+    const transport = new WsTransport('ws://localhost/luvia', { token: 'A' })
+    const stale: Promise<unknown>[] = []
+    const cursor = vi.fn(() => 7)
+    const failure = new Error('disconnect observer failed')
+    const onError = vi.fn((error: LuxoError) => {
+      expect(error.error).toBe('CancelledError')
+      if (action === 'nested') transport.setToken('C')
+      stale.push(
+        transport.call('save', { payload: 'from-A' }).catch((error: unknown) => error),
+        transport.subscribe('live', {}, String, vi.fn()).catch((error: unknown) => error),
+        transport.subscribeResumable({
+          cursor, onData: vi.fn(), onError: vi.fn(), subscribe: async () => () => {},
+        }).catch((error: unknown) => error),
+      )
+      if (action === 'throw') throw failure
+      if (action === 'close') transport.close()
+    })
+    try {
+      const live = transport.subscribe('live', {}, String, vi.fn(), { onError })
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await vi.advanceTimersByTimeAsync(0)
+      ack(old, 'json', 1)
+      await live
+      transport.setToken('A')
+      expect(onError).not.toHaveBeenCalled()
+      if (action === 'throw') expect(() => transport.setToken('B')).toThrow(failure)
+      else transport.setToken('B')
+      expect(onError).toHaveBeenCalledOnce()
+      expect(old.readyState).toBe(3)
+      if (action === 'close') {
+        await expect(transport.call('read')).rejects.toMatchObject({ error: 'NetworkError' })
+        expect(vi.getTimerCount()).toBe(0)
+      } else {
+        const read = transport.call('read').catch((error: unknown) => error)
+        await vi.advanceTimersByTimeAsync(1000)
+        const next = FakeWebSocket.instances[1]
+        expect(next.url).toContain(action === 'nested' ? 'token=C' : 'token=B')
+        next.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(next.sent).toEqual(['{"$id":2,"$api":"read"}'])
+        next.message('{"$id":2,"data":true}')
+        await expect(read).resolves.toBe(true)
+      }
+      expect(cursor).not.toHaveBeenCalled()
+      for (const result of stale) await expect(result).resolves.toMatchObject({ error: 'CancelledError' })
+    } finally { transport.close() }
+  })
+
+  it.each(['cancel', 'credentials', 'close'] as const)('stops a resumable cursor read on %s', async action => {
+    const transport = create()
+    try {
+      const read = Promise.withResolvers<number>()
+      let reads = 0
+      const { cancel, socket, onError } = await startResumable(transport, () => ++reads === 1 ? 10 : read.promise)
+      restart(socket, 'json', 1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(reads).toBe(2)
+      if (action === 'cancel') cancel()
+      else if (action === 'close') transport.close()
+      else transport.setToken('another-user')
+      read.resolve(99)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(socket.sent).toHaveLength(1)
+      expect(FakeWebSocket.instances.slice(1).every(peer => peer.sent.length === 0)).toBe(true)
+      expect(onError).not.toHaveBeenCalled()
+      cancel()
+    } finally { transport.close() }
+  })
+
+  it('resumes on the shared gateway reconnect and cancels while the new ACK is pending', async () => {
+    const transport = create()
+    try {
+      const { cancel, socket, onError } = await startResumable(transport, () => 1)
+      socket.onclose?.({ code: 1012 })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+      const second = FakeWebSocket.instances[1]
+      second.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(second.sent).toHaveLength(1)
+      cancel()
+      cancel()
+      expect(second.sent[1]).toBe('{"$unsub":2}')
+      ack(second, 'json', 2)
+      restart(second, 'json', 2)
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(second.sent).toHaveLength(2)
+      expect(onError).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { transport.close() }
+  })
+
+  it.each(['cancel', 'switch'] as const)('suppresses pending resume failures after %s', async action => {
+    const transport = create()
+    try {
+      let opens = 0
+      const onError = vi.fn()
+      const cancel = await transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData: vi.fn(), onError,
+        subscribe: (_, _data, observer) => {
+          if (++opens === 1) {
+            observer.onError?.(new LuxoError('ServiceRestart', 503, 'restart'))
+            return Promise.resolve(() => {})
+          }
+          queueMicrotask(() => queueMicrotask(() => {
+            if (action === 'switch') transport.setToken('other')
+            else cancel()
+          }))
+          throw new Error('old request failed')
+        },
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(opens).toBe(2)
+      expect(onError).not.toHaveBeenCalled()
+    } finally { transport.close() }
+  })
+
+  it('never retries setup without an ACK and refuses recovery on a closed transport', async () => {
+    const transport = create()
+    const error = new LuxoError('ServiceRestart', 503, 'not accepted')
+    const options = {
+      cursor: vi.fn(() => 0),
+      subscribe: vi.fn(async () => { throw error }),
+      onData: vi.fn(), onError: vi.fn(),
+    }
+    await expect(transport.subscribeResumable(options)).rejects.toBe(error)
+    transport.close()
+    await expect(transport.subscribeResumable(options)).rejects.toMatchObject({ error: 'NetworkError' })
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(options.cursor).toHaveBeenCalledOnce()
+    expect(options.subscribe).toHaveBeenCalledOnce()
+    expect(options.onError).not.toHaveBeenCalled()
+  })
+
+  it('propagates a rejected initial ACK directly without reporting a recovery failure', async () => {
+    const transport = create()
+    const onError = vi.fn()
+    try {
+      const setup = transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData: vi.fn(), onError,
+        subscribe: (_, data, observer) => transport.subscribe('live', {}, String, data, observer),
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      socket.message('{"$sub":1,"error":"ServiceRestart","code":503,"message":"busy"}')
+      await expect(setup).rejects.toMatchObject({ error: 'ServiceRestart', code: 503, message: 'busy' })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(onError).not.toHaveBeenCalled()
+      expect(socket.sent).toHaveLength(1)
+    } finally { transport.close() }
+  })
+
+  it.each(['timer', 'dequeued', 'setup', 'connect'] as const)('ignores stale callbacks and cancels the recovery %s', async phase => {
+    const transport = create()
+    const onError = vi.fn(), onData = vi.fn(), onComplete = vi.fn()
+    const gate = Promise.withResolvers<void>()
+    let opens = 0
+    try {
+      const pending = transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData, onError, onComplete,
+        subscribe: async (_, data, observer) => {
+          if (++opens === 1) {
+            observer.onError?.(new LuxoError('ServiceRestart', 503, 'restart'))
+            observer.onComplete?.()
+            data('stale')
+            return () => {}
+          }
+          if (phase === 'setup') await gate.promise
+          return transport.subscribe('live', {}, String, data, observer)
+        },
+      })
+      const cancel = await pending
+      const opened = phase === 'setup' || phase === 'connect'
+      if (opened) await vi.advanceTimersByTimeAsync(1000)
+      // An embedding can already have dequeued the timer when the app cancels.
+      const clear = phase === 'dequeued' ? vi.spyOn(globalThis, 'clearTimeout').mockImplementationOnce(() => {}) : undefined
+      try { cancel() } finally { clear?.mockRestore() }
+      if (phase === 'timer') expect(vi.getTimerCount()).toBe(0)
+      gate.resolve()
+      await vi.advanceTimersByTimeAsync(1000)
+      if (phase === 'setup') expect(FakeWebSocket.instances).toHaveLength(0)
+      if (phase === 'connect') {
+        const socket = FakeWebSocket.instances[0]
+        socket.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(socket.sent).toEqual([])
+      }
+      expect(opens).toBe(opened ? 2 : 1)
+      expect(onData).not.toHaveBeenCalled()
+      expect(onComplete).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+    } finally { transport.close() }
+  })
+
+  it.each([1, 2])('ignores a late failure of factory %i after the next stream is acknowledged', async retired => {
+    const transport = create()
+    const gate = Promise.withResolvers<void>()
+    const onData = vi.fn(), onError = vi.fn()
+    let opens = 0
+    try {
+      const setup = transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData, onError,
+        subscribe: async (_, data, observer) => {
+          const cancel = await transport.subscribe('live', {}, String, data, observer)
+          if (++opens === retired) await gate.promise
+          return cancel
+        },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      ack(socket, 'json', 1)
+      await vi.advanceTimersByTimeAsync(0)
+      for (let id = 1; id <= retired; id++) {
+        restart(socket, 'json', id)
+        await vi.advanceTimersByTimeAsync(1000 * id)
+        ack(socket, 'json', id + 1)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      const active = retired + 1
+      expect(opens).toBe(active)
+      const cancel = await setup
+      gate.reject(new Error('retired recovery failed'))
+      await vi.advanceTimersByTimeAsync(0)
+      socket.message(JSON.stringify({ $stream: active, data: 'latest' }))
+      expect(onError).not.toHaveBeenCalled()
+      expect(onData).toHaveBeenCalledExactlyOnceWith('latest')
+      expect(socket.sent).toHaveLength(active)
+      cancel()
+      expect(socket.sent[active]).toBe(JSON.stringify({ $unsub: active }))
+    } finally { gate.resolve(); transport.close() }
+  })
+
+  it('preserves an acknowledged restart if the stale cancellation callback throws', async () => {
+    const transport = create()
+    try {
+      let opens = 0
+      const onError = vi.fn()
+      const cancel = await transport.subscribeResumable<number, string>({
+        cursor: () => 0, onData: vi.fn(), onError,
+        subscribe: async (_, _data, observer) => {
+          if (++opens === 1) observer.onError?.(new LuxoError('ServiceRestart', 503, 'restart'))
+          return () => { throw new Error('socket already gone') }
+        },
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(opens).toBe(2)
+      expect(onError).not.toHaveBeenCalled()
+      cancel()
+    } finally { transport.close() }
+  })
+
+  it('bounds consecutive restarts even when the terminal precedes delivery of the cancel handle', async () => {
+    const transport = create()
+    try {
+      const { socket, onError } = await startResumable(transport, () => 1)
+      for (let id = 1; id <= 5; id++) {
+        restart(socket, 'json', id)
+        await vi.advanceTimersByTimeAsync(1000 * 2 ** (id - 1))
+        expect(socket.sent).toHaveLength(id + 1)
+        ack(socket, 'json', id + 1)
+      }
+      restart(socket, 'json', 6)
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'ServiceRestart', code: 503 }))
+      expect(socket.sent).toHaveLength(6)
+    } finally { transport.close() }
+  })
+
+  it.each(['cursor', 'setup', 'ordinary'] as const)('does not resume after %s failure', async cause => {
+    const transport = create()
+    try {
+      let reads = 0
+      const { socket, onError } = await startResumable(transport, () => {
+        if (reads++ && cause === 'cursor') throw new Error('do not expose details')
+        return 0
+      })
+      if (cause === 'ordinary') socket.message('{"$end":1,"error":"Other","code":503,"message":"busy"}')
+      else restart(socket, 'json', 1)
+      await vi.advanceTimersByTimeAsync(1000)
+      if (cause === 'setup') socket.message('{"$sub":2,"error":"ServiceRestart","code":503,"message":"busy"}')
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(socket.sent).toHaveLength(cause === 'setup' ? 2 : 1)
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        error: cause === 'cursor' ? 'ResumeError' : cause === 'setup' ? 'ServiceRestart' : 'Other',
+      }))
+    } finally { transport.close() }
+  })
+
   it('shares the jittered reconnect delay with calls made during backoff', async () => {
     const transport = create()
     const random = vi.spyOn(Math, 'random').mockReturnValue(0.25)
@@ -3229,6 +3782,61 @@ describe('WsTransport disconnect contract', () => {
     } finally { transports.forEach(transport => transport.close()); random.mockRestore() }
   })
 
+  it.each([1, 10])('keeps the original deadline and budget of reconnect %i across token changes', async attempt => {
+    const transport = create()
+    try {
+      const active = transport.call('live')
+      const first = FakeWebSocket.instances[0]
+      first.open()
+      await vi.advanceTimersByTimeAsync(0)
+      first.message('{"$id":1,"data":true}')
+      await active
+      first.close()
+      for (let i = 0; i < attempt - 1; i++) {
+        await vi.advanceTimersByTimeAsync(Math.min(1000 * 2 ** i, 30000))
+        FakeWebSocket.instances[i + 1].onerror?.()
+      }
+      await vi.advanceTimersByTimeAsync(Math.min(1000 * 2 ** (attempt - 1), 30000) - 1)
+      const old = expect(transport.call('save')).rejects.toMatchObject({ error: 'CancelledError' })
+      transport.setToken('next')
+      await old
+      if (attempt === 1) {
+        const stale = expect(transport.subscribe('live', {}, String, vi.fn())).rejects.toMatchObject({ error: 'CancelledError' })
+        transport.setToken('current')
+        await stale
+      }
+      expect(FakeWebSocket.instances).toHaveLength(attempt)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(FakeWebSocket.instances).toHaveLength(attempt + 1)
+      const current = FakeWebSocket.instances[attempt]
+      expect(current.url).toContain(attempt === 1 ? 'token=current' : 'token=next')
+      current.onerror?.()
+      await vi.runAllTimersAsync()
+      expect(FakeWebSocket.instances).toHaveLength(11)
+    } finally { transport.close() }
+  })
+
+  it('ignores an already dequeued reconnect after close', async () => {
+    const transport = create()
+    const queued = queuedTransportTimeouts(1000)
+    try {
+      const initial = transport.call('live')
+      const first = FakeWebSocket.instances[0]
+      first.open()
+      await Promise.resolve()
+      first.message('{"$id":1,"data":1}')
+      await initial
+      first.close()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(queued.count()).toBe(1)
+      const waiting = expect(transport.call('live')).rejects.toMatchObject({ error: 'NetworkError' })
+      transport.close()
+      queued.flush()
+      await waiting
+      expect(FakeWebSocket.instances).toHaveLength(1)
+    } finally { transport.close(); queued.restore() }
+  })
+
   it('continues bounded reconnect after constructor failure and cancels its timer on close', async () => {
     const transport = create()
     const onError = vi.fn()
@@ -3259,6 +3867,612 @@ describe('WsTransport disconnect contract', () => {
     } finally { transport.close() }
   })
 
+  it.each([
+    ['?', '?luxo_drain=1'],
+    ['#part?token=fake', '?luxo_drain=1#part?token=fake'],
+    ['?flag&%74oken=old&token=two&x=%2f%3D#part', '?flag&%74oken=old&token=two&x=%2f%3D&luxo_drain=1#part'],
+    ['?luxo_drain=0&bad%Q&legacy%FF=z&room=a+b&room=a%20b&luxo_dra%69n', '?bad%Q&legacy%FF=z&room=a+b&room=a%20b&luxo_drain=1'],
+  ])('keeps the native URL boundary for %s', async (suffix, expected) => {
+    const transport = new WsTransport('ws://localhost/ws' + suffix)
+    const call = transport.call('live').catch((error: unknown) => error)
+    try {
+      expect(FakeWebSocket.instances[0].url).toBe('ws://localhost/ws' + expected)
+    } finally {
+      transport.close()
+      await call
+    }
+  })
+
+  it('negotiates drain once without rewriting tokens, raw escapes or duplicate keys', async () => {
+    const transport = new WsTransport('ws://localhost/ws?foo=a%20b&token=old&%6cuxo_drain=0&foo=a+b&luxo_drain&%Q=bad&%74oken=other', { token: 'x y' })
+    try {
+      const request = transport.call('live')
+      const socket = FakeWebSocket.instances[0]
+      socket.open()
+      await Promise.resolve()
+      socket.message('{"$id":1,"data":true}')
+      await request
+      expect(socket.url).toBe('ws://localhost/ws?foo=a%20b&foo=a+b&%Q=bad&token=x+y&luxo_drain=1')
+    } finally { transport.close() }
+  })
+
+  it.each(['json', 'binary'] as const)('acknowledges one drain and queues %s work without losing accepted responses', async mode => {
+    const transport = create(mode)
+    try {
+      const accepted = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await Promise.resolve()
+      old.message(Uint8Array.of(0x20).buffer)
+      old.message(Uint8Array.of(0x20).buffer)
+      expect(old.sent).toHaveLength(2)
+      expect(new Uint8Array(old.sent[1] as ArrayBuffer)).toEqual(Uint8Array.of(0x21))
+      const aborted = new AbortController()
+      const cancelled = expect(transport.call('live', {}, { signal: aborted.signal })).rejects.toMatchObject({ error: 'CancelledError' })
+      const queued = transport.call('live')
+      const stream = transport.subscribe('live', {}, String, vi.fn())
+      aborted.abort()
+      await cancelled
+      expect(old.sent).toHaveLength(2)
+      old.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+      await expect(accepted).resolves.toEqual(mode === 'json' ? 1 : Uint8Array.of(1))
+      old.onclose?.({ code: 1012 })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      const next = FakeWebSocket.instances[1]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      old.message(Uint8Array.of(0x20).buffer)
+      expect(next.sent).toHaveLength(2)
+      next.message(mode === 'json' ? '{"$id":2,"data":2}' : sequenceFrame(2, 2n, [2]).buffer)
+      ack(next, mode, 3)
+      await expect(queued).resolves.toEqual(mode === 'json' ? 2 : Uint8Array.of(2))
+      const cancel = await stream
+      cancel()
+      expect(old.sent).toHaveLength(2)
+    } finally { transport.close() }
+  })
+
+  it('rechecks a drain between OPEN and sending new work, then honors cancellation', async () => {
+    const transport = create()
+    try {
+      const live = transport.subscribe('live', {}, String, vi.fn())
+      const queued = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      old.message(Uint8Array.of(0x20).buffer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(old.sent).toHaveLength(1)
+      const cancelled = Promise.all([expect(live).rejects.toMatchObject({ error: 'CancelledError' }),
+        expect(queued).rejects.toMatchObject({ error: 'CancelledError' })])
+      transport.setToken('other-account')
+      await cancelled
+      expect(old.sent).toHaveLength(1)
+    } finally { transport.close() }
+  })
+
+  it('sends exactly once on the replacement after a drain races with OPEN', async () => {
+    const transport = create()
+    try {
+      const live = transport.subscribe('live', {}, String, vi.fn())
+      const call = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      old.message(Uint8Array.of(0x20).buffer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(old.sent).toHaveLength(1)
+      old.onclose?.({ code: 1012 })
+      await vi.advanceTimersByTimeAsync(1000)
+      const next = FakeWebSocket.instances[1]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toHaveLength(2)
+      ack(next, 'json', 2)
+      next.message('{"$id":1,"data":42}')
+      expect(await call).toBe(42)
+      const cancel = await live
+      cancel()
+      expect(old.sent).toHaveLength(1)
+    } finally { transport.close() }
+  })
+
+  it.each(['continue', 'credentials', 'close'] as const)('hands off only unsent work through a second immediate drain (%s)', async action => {
+    const transport = create()
+    try {
+      const accepted = expect(transport.call('live')).rejects.toMatchObject({ error: 'NetworkError' })
+      const first = FakeWebSocket.instances[0]
+      first.open()
+      await vi.advanceTimersByTimeAsync(0)
+      first.message(Uint8Array.of(0x20).buffer)
+      const call = transport.call('live')
+      const stream = transport.subscribe('live', {}, String, vi.fn())
+      const aborted = new AbortController()
+      const cancelled = expect(transport.call('live', {}, { signal: aborted.signal })).rejects.toMatchObject({ error: 'CancelledError' })
+      const failed = vi.fn()
+      void call.catch(failed)
+      void stream.catch(failed)
+      first.onclose?.({ code: 1012 })
+      await accepted
+      await vi.advanceTimersByTimeAsync(1000)
+      const second = FakeWebSocket.instances[1]
+      second.open()
+      second.message(Uint8Array.of(0x20).buffer)
+      second.onclose?.({ code: 1012 })
+      aborted.abort()
+      if (action === 'credentials') transport.setToken('other-account')
+      else if (action === 'close') transport.close()
+      await cancelled
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(first.sent).toHaveLength(2)
+      expect(second.sent).toHaveLength(1)
+      if (action !== 'continue') {
+        const error = action === 'credentials' ? 'CancelledError' : 'NetworkError'
+        await expect(call).rejects.toMatchObject({ error })
+        await expect(stream).rejects.toMatchObject({ error })
+        if (action === 'credentials') {
+          const replacement = FakeWebSocket.instances[2]
+          replacement.open()
+          await vi.advanceTimersByTimeAsync(0)
+          expect(replacement.sent).toEqual([])
+        } else expect(FakeWebSocket.instances).toHaveLength(2)
+        return
+      }
+      expect(failed).not.toHaveBeenCalled()
+      const third = FakeWebSocket.instances[2]
+      third.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(third.sent).toHaveLength(2)
+      third.message('{"$id":2,"data":42}')
+      ack(third, 'json', 3)
+      expect(await call).toBe(42)
+      const cancel = await stream
+      cancel()
+    } finally { transport.close() }
+  })
+
+  it.each(['switch', 'switch-back', 'disconnect'] as const)('retires unsent work just after replacement OPEN (%s)', async action => {
+    const transport = create()
+    try {
+      const first = transport.call('live')
+      const retiring = FakeWebSocket.instances[0]
+      retiring.open()
+      await Promise.resolve()
+      retiring.message('{"$id":1,"data":1}')
+      await first
+      retiring.message(Uint8Array.of(0x20).buffer)
+      const queued = Promise.allSettled([transport.call('live'), transport.subscribe('live', {}, String, vi.fn())])
+      retiring.onclose?.({ code: 1012 })
+      await vi.advanceTimersByTimeAsync(1000)
+      const replacement = FakeWebSocket.instances[1]
+      replacement.open()
+      if (action === 'disconnect') replacement.close()
+      else {
+        transport.setToken('other-account')
+        if (action === 'switch-back') transport.setToken(null)
+      }
+      expect(replacement.sent).toEqual([])
+      const error = action === 'disconnect' ? 'NetworkError' : 'CancelledError'
+      expect(await queued).toMatchObject([
+        { status: 'rejected', reason: { error } },
+        { status: 'rejected', reason: { error } },
+      ])
+      await vi.advanceTimersByTimeAsync(1000)
+      const next = FakeWebSocket.instances[2]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toEqual([])
+    } finally { transport.close() }
+  })
+
+  function requestWithEncodingHook(hook: () => void): GeneratedRequest {
+    return new class extends GeneratedRequest {
+      readonly apiID = 71
+      writeParameters() { hook() }
+      toJSONParameters() { hook(); return {} }
+    }()
+  }
+
+  function startEncoding(
+    transport: WsTransport, entry: 'static' | 'request', kind: 'call' | 'subscribe', hook: () => void, signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (entry === 'static') {
+      const codec = { apiID: 71, initialCapacity: () => 4, writeParameters: hook, writeJSONParameters: hook }
+      return kind === 'call'
+        ? transport.callGenerated('live', codec, undefined, { signal })
+        : transport.subscribeGenerated('live', codec, undefined, String, vi.fn())
+    }
+    const request = requestWithEncodingHook(hook)
+    return kind === 'call' ? transport.call('live', request, { signal }) : transport.subscribe('live', request, String, vi.fn())
+  }
+
+  const encodings = [
+    ['json', 'request'], ['binary', 'request'], ['json', 'static'], ['binary', 'static'],
+  ] as const
+
+  for (const [mode, entry] of encodings) for (const kind of ['call', 'subscribe'] as const) {
+    it.each([[1499, false], [1500, false], [1501, false], [1500, true]] as const)(
+      `checks the ${mode} ${entry} ${kind} handoff budget after encoding at %i ms (throws %s)`, async (elapsed, throws) => {
+        const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+        transport.setSchema({ live: { id: 71 } })
+        let now = 0
+        const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+        try {
+          const pending = startEncoding(transport, entry, kind, () => {
+            now = elapsed
+            if (throws) throw new Error('late encoder failure')
+          })
+          void pending.catch(() => {})
+          const retiring = FakeWebSocket.instances[0]
+          retiring.open()
+          retiring.message(Uint8Array.of(0x20).buffer)
+          retiring.onclose?.({ code: 1012 })
+          await vi.advanceTimersByTimeAsync(1000)
+          now = 1000
+          const successor = FakeWebSocket.instances[1]
+          successor.open()
+          await vi.advanceTimersByTimeAsync(0)
+          expect(now).toBe(elapsed)
+          if (elapsed >= 1500) {
+            expect(successor.sent).toHaveLength(0)
+            await expect(pending).rejects.toMatchObject({ error: 'TimeoutError' })
+          } else {
+            expect(successor.sent).toHaveLength(1)
+            // Once sent, the response or ACK owns a separate timeout.
+            now = elapsed + 1499
+            await vi.advanceTimersByTimeAsync(1500)
+            if (kind === 'call') successor.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+            else ack(successor, mode, 1)
+            await pending
+          }
+          expect(vi.getTimerCount()).toBe(0)
+        } finally { clock.mockRestore(); transport.close() }
+      },
+    )
+  }
+
+  function onNextTimer(hook: () => void): () => void {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'setTimeout')
+    if (!original) throw new Error('missing host timer')
+    const schedule = globalThis.setTimeout.bind(globalThis)
+    const restore = () => Object.defineProperty(globalThis, 'setTimeout', original)
+    const timer = (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      restore()
+      hook()
+      return schedule(callback, delay, ...args)
+    }
+    Object.defineProperty(globalThis, 'setTimeout', { ...original, value: timer })
+    return restore
+  }
+
+  for (const [mode, entry] of encodings) {
+    it(`skips ${mode} ${entry} encoding when a call is cancelled as its handoff resolves`, async () => {
+      const transport = create(mode)
+      const controller = new AbortController()
+      const { signal } = controller
+      const encode = vi.fn()
+      const remove = signal.removeEventListener.bind(signal)
+      let replacementOpen = false
+      // Cancel during handoff cleanup, before the waiting call resumes.
+      vi.spyOn(signal, 'removeEventListener').mockImplementation((...args) => {
+        remove(...args)
+        if (replacementOpen && args[0] === 'abort') controller.abort()
+      })
+      try {
+        const pending = startEncoding(transport, entry, 'call', encode, signal)
+        const retiring = FakeWebSocket.instances[0]
+        retiring.open()
+        retiring.message(Uint8Array.of(0x20).buffer)
+        retiring.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(1000)
+        const replacement = FakeWebSocket.instances[1]
+        replacementOpen = true
+        replacement.open()
+        await expect(pending).rejects.toMatchObject({ error: 'CancelledError' })
+        expect(encode).not.toHaveBeenCalled()
+        expect(retiring.sent).toEqual([Uint8Array.of(0x21).buffer])
+        expect(replacement.sent).toEqual([])
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { transport.close() }
+    })
+
+    it.each([
+      ['call', 'abort', 'CancelledError'],
+      ['call', 'switch', 'CancelledError'],
+      ['call', 'close', 'NetworkError'],
+      ['call', 'none', undefined],
+      ['subscribe', 'switch', 'CancelledError'],
+      ['subscribe', 'close', 'NetworkError'],
+      ['subscribe', 'none', undefined],
+    ] as const)(`preserves the first ${mode} ${entry} %s failure when encoding throws after %s`, async (kind, action, expected) => {
+      const transport = create(mode)
+      const controller = new AbortController()
+      const failure = new Error('encoder failed')
+      const encode = () => {
+        if (action === 'abort') controller.abort()
+        if (action === 'switch') transport.setToken('next')
+        if (action === 'close') transport.close()
+        throw failure
+      }
+      try {
+        const pending = startEncoding(transport, entry, kind, encode, controller.signal)
+        const socket = FakeWebSocket.instances[0]
+        socket.open()
+        if (expected) await expect(pending).rejects.toMatchObject({ error: expected })
+        else await expect(pending).rejects.toBe(failure)
+        expect(socket.sent).toEqual([])
+      } finally { transport.close() }
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  }
+
+  for (const mode of ['json', 'binary'] as const) {
+    it.each(['switch', 'close', 'abort', 'throw', 'ack-close', 'timer-switch'] as const)(`does not send ${mode} work retired during encoding or registration (%s)`, async action => {
+      for (const kind of ['call', 'subscribe'] as const) {
+        if (kind === 'subscribe' && action === 'abort') continue
+        const transport = create(mode)
+        const controller = new AbortController()
+        let restore: (() => void) | undefined
+        const before = FakeWebSocket.instances.length
+        const hook = () => {
+          const socket = FakeWebSocket.instances[before]
+          if (action === 'switch') transport.setToken('next')
+          if (action === 'close') transport.close()
+          if (action === 'abort') controller.abort()
+          if (action === 'throw') throw 'encoder failed'
+          if (action === 'ack-close') {
+            if (kind === 'subscribe') ack(socket, mode, 1)
+            else socket.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+            transport.close()
+          }
+          if (action === 'timer-switch') restore = onNextTimer(() => transport.setToken('next'))
+        }
+        const request = requestWithEncodingHook(hook)
+        try {
+          const pending = kind === 'call' ? transport.call('live', request, { signal: controller.signal }) : transport.subscribe('live', request, String, vi.fn())
+          const socket = FakeWebSocket.instances[before]
+          socket.open()
+          if (action === 'throw') await expect(pending).rejects.toBeInstanceOf(Error)
+          else await expect(pending).rejects.toMatchObject({ error: action.endsWith('close') ? 'NetworkError' : 'CancelledError' })
+          expect(socket.sent).toEqual([])
+        } finally { restore?.(); transport.close() }
+      }
+    })
+  }
+
+  it('does not send a recovery subscription cancelled while registering the ACK timeout', async () => {
+    const transport = create()
+    try {
+      const { socket, cancel, onError } = await startResumable(transport, () => 2)
+      restart(socket, 'json', 1)
+      const restore = onNextTimer(cancel)
+      try { await vi.advanceTimersByTimeAsync(1000) } finally { restore() }
+      expect(socket.sent).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(onError).not.toHaveBeenCalled()
+    } finally { transport.close() }
+  })
+
+  async function enterHandoff(transport: WsTransport, mode: TransportMode, source: 'drain' | 'closing'): Promise<FakeWebSocket> {
+    transport.setSchema({ live: { id: 71 } })
+    const call = transport.call('live')
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    await Promise.resolve()
+    socket.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+    await call
+    if (source === 'drain') socket.message(Uint8Array.of(0x20).buffer)
+    else socket.readyState = 2
+    return socket
+  }
+
+  for (const source of ['drain', 'closing'] as const) for (const mode of ['json', 'binary'] as const) {
+    it(`charges the first ${source} wait to each ${mode} operation independently`, async () => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      try {
+        const old = await enterHandoff(transport, mode, source)
+        const encode = vi.fn(), failed: unknown[] = []
+        const early = (['call', 'subscribe'] as const).map(kind =>
+          startEncoding(transport, 'static', kind, encode).catch(error => { failed.push(error) }))
+        await vi.advanceTimersByTimeAsync(1200)
+        const late = transport.call('live')
+        const stream = transport.subscribe('live', {}, String, vi.fn())
+        void late.catch(() => {})
+        void stream.catch(() => {})
+        await vi.advanceTimersByTimeAsync(200)
+        old.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(99)
+        expect(failed).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        expect(failed).toMatchObject([{ error: 'TimeoutError' }, { error: 'TimeoutError' }])
+        await Promise.all(early)
+        await vi.advanceTimersByTimeAsync(900)
+        const fresh = FakeWebSocket.instances[1]
+        fresh.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(encode).not.toHaveBeenCalled()
+        expect(fresh.sent).toHaveLength(2)
+        // Both later operations have used 1200 ms of their handoff deadline.
+        // Their independent response and ACK budgets start at send time.
+        await vi.advanceTimersByTimeAsync(1499)
+        for (const frame of fresh.sent) {
+          const data = typeof frame === 'string' ? JSON.parse(frame) as { $id: number; $api?: string } : undefined
+          const bytes = typeof frame === 'string' ? undefined : new Uint8Array(frame)
+          const id = data?.$id ?? bytes![1]
+          if (data?.$api || bytes?.[0] === 1) {
+            fresh.message(mode === 'json' ? JSON.stringify({ $id: id, data: 1 }) : sequenceFrame(2, BigInt(id), [1]).buffer)
+          } else ack(fresh, mode, id)
+        }
+        await expect(late).resolves.toEqual(mode === 'json' ? 1 : Uint8Array.of(1))
+        const stop = await stream
+        stop()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { transport.close() }
+    })
+
+    it(`starts the ${source} clock before yielding to the first ${mode} waiter`, async () => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      let now = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      try {
+        await enterHandoff(transport, mode, source)
+        const failed = vi.fn()
+        const encode = vi.fn()
+        const call = startEncoding(transport, 'request', 'call', encode).catch(failed)
+        now = 1500
+        await vi.advanceTimersByTimeAsync(0)
+        expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'TimeoutError' }))
+        await call
+        expect(encode).not.toHaveBeenCalled()
+      } finally { clock.mockRestore(); transport.close() }
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it(`checks the first ${source} deadline after encoding ${mode} work`, async () => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      let now = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      try {
+        const old = await enterHandoff(transport, mode, source)
+        const encode = vi.fn(() => { now = 1500 })
+        const result = startEncoding(transport, 'request', 'call', encode)
+        void result.catch(() => {})
+        old.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(1000)
+        now = 1000
+        const fresh = FakeWebSocket.instances[1]
+        fresh.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(encode).toHaveBeenCalledOnce()
+        expect(fresh.sent).toEqual([])
+        await expect(result).rejects.toMatchObject({ error: 'TimeoutError' })
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { clock.mockRestore(); transport.close() }
+    })
+  }
+
+  it('bounds repeated drain handoffs without sending after the caller times out', async () => {
+    const transport = new WsTransport('ws://localhost/luvia', { timeout: 1500 })
+    transport.setSchema({ live: { id: 71 } })
+    try {
+      const errors: unknown[] = []
+      const record = (error: unknown) => { errors.push(error) }
+      const controller = new AbortController()
+      const call = transport.call('live', {}, { signal: controller.signal }).catch(record)
+      const stream = transport.subscribe('live', {}, String, vi.fn()).catch(record)
+      for (let i = 0; i < 2; i++) {
+        const retiring = FakeWebSocket.instances[i]
+        retiring.open()
+        retiring.message(Uint8Array.of(0x20).buffer)
+        retiring.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(i === 0 ? 1000 : 499)
+        expect(retiring.sent).toHaveLength(1)
+        expect(errors).toEqual([])
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      expect(errors).toMatchObject([{ error: 'TimeoutError' }, { error: 'TimeoutError' }])
+      await Promise.all([call, stream])
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(500)
+      const fresh = FakeWebSocket.instances[2]
+      fresh.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fresh.sent).toEqual([])
+    } finally { transport.close() }
+  })
+
+  it('keeps accepted responses after drain ACK failure and rejects malformed controls', async () => {
+    const transport = create()
+    try {
+      const accepted = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await Promise.resolve()
+      old.send = () => { throw new Error('closing') }
+      old.message(Uint8Array.of(0x20).buffer)
+      old.message('{"$id":1,"data":42}')
+      expect(await accepted).toBe(42)
+      const failure = expect(transport.call('live')).rejects.toMatchObject({ error: 'ParseError' })
+      old.message(Uint8Array.of(0x20, 1).buffer)
+      await failure
+    } finally { transport.close() }
+  })
+
+  it.each([2, 3])('waits out a closing socket (%i) and still resumes from the real 1012', async state => {
+    const transport = create()
+    try {
+      const { socket, onError, cancel } = await startResumable(transport, () => 4)
+      socket.readyState = state
+      const queued = transport.call('live')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(onError).not.toHaveBeenCalled()
+      socket.onclose?.({ code: 1012 })
+      await vi.advanceTimersByTimeAsync(1000)
+      const next = FakeWebSocket.instances[1]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toHaveLength(2)
+      for (const message of next.sent) {
+        const frame = JSON.parse(message as string) as { $sub?: string; $id: number }
+        if (frame.$sub) ack(next, 'json', frame.$id)
+        else next.message(JSON.stringify({ $id: frame.$id, data: 7 }))
+      }
+      expect(await queued).toBe(7)
+      expect(onError).not.toHaveBeenCalled()
+      cancel()
+    } finally { transport.close() }
+  })
+
+  it('ignores a stale drain deadline if the peer closed during timer cleanup', async () => {
+    const transport = new WsTransport('ws://localhost/luvia', { timeout: 1500 })
+    try {
+      const call = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await Promise.resolve()
+      old.message('{"$id":1,"data":true}')
+      await call
+      old.message(Uint8Array.of(0x20).buffer)
+      // The late caller still has time to reconnect when the shared close timer fires.
+      const early = expect(transport.call('live')).rejects.toMatchObject({ error: 'TimeoutError' })
+      await vi.advanceTimersByTimeAsync(1200)
+      const queued = transport.call('live')
+      const clear = vi.spyOn(globalThis, 'clearTimeout').mockImplementationOnce(() => old.onclose?.({ code: 1012 }))
+      try { await vi.advanceTimersByTimeAsync(300) } finally { clear.mockRestore() }
+      await early
+      await vi.advanceTimersByTimeAsync(1000)
+      const next = FakeWebSocket.instances[1]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      next.message('{"$id":2,"data":true}')
+      expect(await queued).toBe(true)
+    } finally { transport.close() }
+  })
+
+  it.each(['timeout', 'close', 'credentials', 'credentials-after-close'] as const)('drain wait stops on %s', async action => {
+    const transport = new WsTransport('ws://localhost/luvia', { timeout: 125 })
+    try {
+      const active = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await Promise.resolve()
+      old.message('{"$id":1,"data":true}')
+      await active
+      if (action === 'timeout') old.readyState = 2
+      else old.message(Uint8Array.of(0x20).buffer)
+      const error = action === 'timeout' ? 'TimeoutError' : action === 'close' ? 'NetworkError' : 'CancelledError'
+      const next = expect(transport.call('live')).rejects.toMatchObject({ error })
+      if (action === 'timeout') await vi.advanceTimersByTimeAsync(125)
+      else if (action === 'close') transport.close()
+      else {
+        if (action === 'credentials-after-close') old.onclose?.({ code: 1012 })
+        transport.setToken('someone-else')
+      }
+      await next
+      expect(FakeWebSocket.instances).toHaveLength(1)
+    } finally { transport.close() }
+  })
+
   it.each(['json', 'binary'] as const)('does not send %s requests while the socket is closing', async mode => {
     const transport = create(mode)
     try {
@@ -3272,7 +4486,7 @@ describe('WsTransport disconnect contract', () => {
     } finally { transport.close() }
   })
 
-  it.each(['json', 'binary'] as const)('retires the closing %s socket before a new call replaces it', async mode => {
+  it.each(['json', 'binary'] as const)('waits for the closing %s socket to report its code before replacing it', async mode => {
     const transport = create(mode), onError = vi.fn()
     try {
       const setup = transport.subscribe('live', {}, (value: unknown) => value, vi.fn(), { onError })
@@ -3287,6 +4501,8 @@ describe('WsTransport disconnect contract', () => {
       old.readyState = 2
       const next = transport.call('live')
       void next.catch(() => {})
+      expect(onError).not.toHaveBeenCalled()
+      old.onclose?.({ code: 1006 })
       expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'NetworkError' }))
       await expect(pending).rejects.toMatchObject({ error: 'NetworkError' })
       await vi.advanceTimersByTimeAsync(1000)
@@ -3804,6 +5020,26 @@ describe('WsTransport retired call isolation', () => {
       await Promise.resolve()
       socket.message(mode === 'json' ? '{"$id":3,"data":42}' : sequenceFrame(0x02, 3n, [42]).buffer)
       await expect(next).resolves.toEqual(mode === 'json' ? 42 : new Uint8Array([42]))
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { transport.close() }
+  })
+
+  it.each(['cancel', 'reply'] as const)('preserves a synchronous %s when the WebSocket send then throws', async action => {
+    const transport = new WsTransport('ws://localhost/luvia', { mode: 'json' })
+    const controller = new AbortController()
+    try {
+      const pending = transport.call('health', undefined, { signal: controller.signal })
+      const settled = action === 'cancel'
+        ? expect(pending).rejects.toMatchObject({ error: 'CancelledError' })
+        : expect(pending).resolves.toBe(42)
+      const socket = FakeWebSocket.instances[0]
+      socket.send = () => {
+        if (action === 'cancel') controller.abort()
+        else socket.message('{"$id":1,"data":42}')
+        throw new Error('send failed after settlement')
+      }
+      socket.open()
+      await settled
       expect(vi.getTimerCount()).toBe(0)
     } finally { transport.close() }
   })
@@ -4443,7 +5679,7 @@ describe('WsTransport access token renewal', () => {
       const next = transport.call('live').catch((error: unknown) => error)
       await vi.advanceTimersByTimeAsync(1000)
       const replacement = FakeWebSocket.instances[1]
-      expect(replacement.url).toBe('ws://localhost/luvia?region=local&token=updated')
+      expect(replacement.url).toBe('ws://localhost/luvia?region=local&token=updated&luxo_drain=1')
       replacement.open()
       await vi.advanceTimersByTimeAsync(0)
       stop()
@@ -4465,7 +5701,7 @@ describe('WsTransport access token renewal', () => {
       const next = transport.call('live').catch((error: unknown) => error)
       await vi.advanceTimersByTimeAsync(1000)
       const replacement = FakeWebSocket.instances[1]
-      expect(replacement.url).toBe('ws://localhost/luvia?region=local')
+      expect(replacement.url).toBe('ws://localhost/luvia?region=local&luxo_drain=1')
       old.open()
       replacement.open()
       await vi.advanceTimersByTimeAsync(0)
@@ -4517,7 +5753,7 @@ describe('WsTransport access token renewal', () => {
     try {
       const pending = transport.call('live').catch((error: unknown) => error)
       const socket = FakeWebSocket.instances[0]
-      expect(socket.url).toBe('ws://localhost/api?existing=1&token=old')
+      expect(socket.url).toBe('ws://localhost/api?existing=1&token=old&luxo_drain=1')
       socket.open()
       await vi.advanceTimersByTimeAsync(0)
       expire(socket)
@@ -4530,7 +5766,7 @@ describe('WsTransport access token renewal', () => {
         const next = transport.call('live')
         await vi.advanceTimersByTimeAsync(1000)
         const replacement = FakeWebSocket.instances[1]
-        expect(replacement.url).toBe('ws://localhost/api?existing=1')
+        expect(replacement.url).toBe('ws://localhost/api?existing=1&luxo_drain=1')
         replacement.open()
         await vi.advanceTimersByTimeAsync(0)
         replacement.message('{"$id":2,"data":42}')
@@ -4692,6 +5928,140 @@ describe('WsTransport access token renewal', () => {
         await expect(pending).resolves.toBe(42)
       }
       expect(vi.getTimerCount()).toBe(0)
+    } finally { transport.close() }
+  })
+
+  it('adopts the last credentials without disturbing an idle reconnect timer', async () => {
+    const transport = new WsTransport('ws://localhost/api')
+    try {
+      transport.setToken('A')
+      expect(FakeWebSocket.instances).toHaveLength(0)
+      const read = transport.call('live')
+      const first = FakeWebSocket.instances[0]
+      expect(first.url).toContain('token=A')
+      first.open()
+      await vi.advanceTimersByTimeAsync(0)
+      first.message('{"$id":1,"data":true}')
+      await read
+      first.onclose?.({ code: 1012 })
+      transport.setToken('B')
+      transport.setToken('C')
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+      const next = FakeWebSocket.instances[1]
+      expect(next.url).toBe('ws://localhost/api?token=C&luxo_drain=1')
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toHaveLength(0)
+    } finally { transport.close() }
+  })
+
+  it.each([false, true])('recognizes endpoint credentials during backoff (token present: %s)', async inherited => {
+    const transport = new WsTransport(inherited ? 'ws://localhost/api?%74oken=legacy' : 'ws://localhost/api')
+    try {
+      const active = transport.call('live')
+      const first = FakeWebSocket.instances[0]
+      first.open()
+      await vi.advanceTimersByTimeAsync(0)
+      first.message('{"$id":1,"data":true}')
+      await active
+      first.onclose?.({ code: 1012 })
+      const queued = transport.call('live').catch((error: unknown) => error)
+      transport.setToken(null)
+      await vi.advanceTimersByTimeAsync(3000)
+      const next = FakeWebSocket.instances[1]
+      expect(next.url).toBe('ws://localhost/api?luxo_drain=1')
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toHaveLength(inherited ? 0 : 1)
+      if (!inherited) next.message('{"$id":2,"data":true}')
+      expect(await queued).toEqual(inherited ? expect.objectContaining({ error: 'CancelledError' }) : true)
+    } finally { transport.close() }
+  })
+
+  it('preserves invalid URL fragments for the native WebSocket to reject', async () => {
+    const transport = new WsTransport('ws://localhost/api?%74oken=old#fragment')
+    const attempted: string[] = []
+    vi.stubGlobal('WebSocket', class {
+      static readonly OPEN = 1
+      constructor(url: string) {
+        attempted.push(url)
+        throw new Error('invalid fragment')
+      }
+    })
+    try {
+      transport.setToken(null)
+      await expect(transport.call('live')).rejects.toThrow('invalid fragment')
+      expect(attempted).toEqual(['ws://localhost/api?luxo_drain=1#fragment'])
+    } finally { transport.close() }
+  })
+
+  it('keeps unsent work through drain and renewal while respecting individual cancellation', async () => {
+    const renewed = Promise.withResolvers<string>()
+    const onTokenExpired = vi.fn(() => renewed.promise)
+    const transport = new WsTransport('ws://localhost/luvia', { token: 'old', onTokenExpired })
+    try {
+      const write = expect(transport.call('save')).rejects.toMatchObject({ error: 'Unauthorized' })
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await vi.advanceTimersByTimeAsync(0)
+      old.message(Uint8Array.of(0x20).buffer)
+      const read = transport.call('read')
+      const watch = transport.subscribe('watch', {}, String, vi.fn())
+      const abort = new AbortController()
+      const cancelled = expect(transport.call('discard', {}, { signal: abort.signal })).rejects.toMatchObject({ error: 'CancelledError' })
+      expire(old)
+      await write
+      abort.abort()
+      await cancelled
+      renewed.resolve('fresh')
+      await vi.advanceTimersByTimeAsync(999)
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      const next = FakeWebSocket.instances[1]
+      expect(next.url).toContain('token=fresh')
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toEqual(['{"$id":2,"$api":"read"}', '{"$id":3,"$sub":"watch"}'])
+      next.message('{"$id":2,"data":42}')
+      next.message('{"$sub":3,"ok":true}')
+      await expect(read).resolves.toBe(42)
+      const cancel = await watch
+      cancel()
+      expect(onTokenExpired).toHaveBeenCalledOnce()
+    } finally { transport.close() }
+  })
+
+  it.each(['ordinary', 'drain'] as const)('retires %s refresh waiters when the account changes', async path => {
+    const renewal = Promise.withResolvers<string | null>()
+    const transport = new WsTransport('ws://localhost/luvia', { token: 'old', onTokenExpired: () => renewal.promise })
+    try {
+      const active = transport.call('live')
+      const old = FakeWebSocket.instances[0]
+      old.open()
+      await vi.advanceTimersByTimeAsync(0)
+      old.message('{"$id":1,"data":true}')
+      await active
+      if (path === 'drain') old.message(Uint8Array.of(0x20).buffer)
+      else expire(old)
+      const write = transport.call('write').catch((error: unknown) => error)
+      const stream = transport.subscribe('watch', {}, data => data, vi.fn()).catch((error: unknown) => error)
+      if (path === 'drain') expire(old)
+      await vi.advanceTimersByTimeAsync(0)
+      transport.setToken('new')
+      const current = transport.call('live')
+      renewal.resolve('stale')
+      await vi.advanceTimersByTimeAsync(1000)
+      const next = FakeWebSocket.instances[1]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.url).toContain('token=new')
+      expect(next.sent).toHaveLength(1)
+      next.message('{"$id":2,"data":true}')
+      expect(await current).toBe(true)
+      expect(await write).toMatchObject({ error: 'CancelledError' })
+      expect(await stream).toMatchObject({ error: 'CancelledError' })
     } finally { transport.close() }
   })
 
