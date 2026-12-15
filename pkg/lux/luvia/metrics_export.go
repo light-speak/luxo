@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/light-speak/luxo/pkg/lux/api"
 )
@@ -62,14 +63,20 @@ func (b *observationBatch) reset() {
 	b.body, b.count = nil, 0
 }
 
-func (mc *MetricsCollector) observationContext() (context.Context, context.CancelFunc) {
-	if mc.client.Timeout > 0 {
-		return context.WithTimeout(context.Background(), mc.client.Timeout)
+func (mc *MetricsCollector) observationContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if timeout := mc.client.Timeout; timeout > 0 {
+		if deadline, ok := parent.Deadline(); !ok || time.Until(deadline) > timeout {
+			return context.WithTimeout(parent, timeout)
+		}
 	}
-	return context.Background(), func() {}
+	return parent, func() {}
 }
 
 func (mc *MetricsCollector) sendObservationBatch(ctx context.Context, body []byte, kind string) bool {
+	// A previous chunk can be acknowledged just as its deadline expires.
+	if ctx.Err() != nil {
+		return false
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", mc.studioURL+"/luvia", bytes.NewReader(body))
 	if err != nil {
 		return false

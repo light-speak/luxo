@@ -10,6 +10,7 @@ import (
 	"runtime/metrics"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -72,11 +73,10 @@ type GatewayRegistrar struct {
 	version         string
 	startedAt       time.Time
 	cpu             cpuSampler
-	done            chan struct{}
+	done            chan struct{} // Closed after the single deregistration attempt.
 	ctx             context.Context
 	cancel          context.CancelFunc
-	closed          bool
-	mu              sync.Mutex
+	stopping        atomic.Bool
 	worker          sync.WaitGroup
 	registered      bool // Owned by the registration worker.
 	client          *http.Client
@@ -186,24 +186,34 @@ func gatewayNodeType() string {
 	return "gateway"
 }
 
-// Close stops the heartbeat loop and removes the node from Studio's live registry.
+// Close stops the heartbeat loop and attempts to remove the node from Studio's
+// live registry. Concurrent callers wait for the same deregistration attempt.
 func (gr *GatewayRegistrar) Close() {
-	gr.mu.Lock()
-	if gr.closed {
-		gr.mu.Unlock()
-		return
+	if gr.stop() {
+		gr.finishClose(time.Time{})
+	} else {
+		<-gr.done
 	}
-	gr.closed = true
-	close(gr.done)
+}
+
+// The first caller owns the final export and deregistration. Other callers
+// join the same shutdown without issuing another delete for this instance.
+func (gr *GatewayRegistrar) stop() bool {
+	if !gr.stopping.CompareAndSwap(false, true) {
+		return false
+	}
 	if gr.cancel != nil {
 		gr.cancel()
 	}
-	gr.mu.Unlock()
+	return true
+}
 
+func (gr *GatewayRegistrar) finishClose(deadline time.Time) {
+	defer close(gr.done)
 	// Waiting prevents a delayed startup registration from recreating the node
 	// after graceful deregistration has completed.
 	gr.worker.Wait()
-	gr.deregister()
+	gr.deregister(deadline)
 }
 
 func (gr *GatewayRegistrar) register() bool {
@@ -214,7 +224,7 @@ func (gr *GatewayRegistrar) register() bool {
 	}
 
 	req, err := http.NewRequestWithContext(gr.requestContext(), http.MethodPost, gr.studioURL+"/luvia", bytes.NewReader(body))
-	if err != nil {
+	if err != nil || req.Context().Err() != nil {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -260,19 +270,24 @@ func (gr *GatewayRegistrar) refreshRegistration() {
 }
 
 func (gr *GatewayRegistrar) heartbeatLoopEvery(interval time.Duration) {
+	stop := gr.requestContext().Done()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			gr.refreshRegistration()
-		case <-gr.done:
+		case <-stop:
 			return
 		}
 	}
 }
 
 func (gr *GatewayRegistrar) heartbeat() {
+	// A registration can be acknowledged after the worker was stopped.
+	if gr.requestContext().Err() != nil {
+		return
+	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	memMB := float64(m.Alloc) / 1024 / 1024
@@ -290,7 +305,7 @@ func (gr *GatewayRegistrar) heartbeat() {
 	}
 
 	req, err := http.NewRequestWithContext(gr.requestContext(), http.MethodPost, gr.studioURL+"/luvia", bytes.NewReader(body))
-	if err != nil {
+	if err != nil || req.Context().Err() != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -306,19 +321,28 @@ func (gr *GatewayRegistrar) heartbeat() {
 	}
 }
 
-func (gr *GatewayRegistrar) deregister() {
+func (gr *GatewayRegistrar) deregister(deadline time.Time) {
 	if gr.studioURL == "" || gr.client == nil {
 		return
+	}
+	// The registration worker may have consumed part or all of the gateway
+	// budget. A standalone registrar still has its two-second request limit.
+	now := time.Now()
+	if !deadline.IsZero() && !now.Before(deadline) {
+		return
+	}
+	if limit := now.Add(2 * time.Second); deadline.IsZero() || limit.Before(deadline) {
+		deadline = limit
 	}
 	body, err := gr.encodeDeregistration()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[gateway] deregistration encoding failed: %v\n", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gr.studioURL+"/luvia", bytes.NewReader(body))
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")

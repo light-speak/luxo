@@ -12,13 +12,13 @@ type metricExport struct {
 	dropped, measurements uint64
 }
 
-func (mc *MetricsCollector) exportMetricBuckets(buckets map[metricBucketKey]*metricBucket) {
+func (mc *MetricsCollector) exportMetricBuckets(parent context.Context, buckets map[metricBucketKey]*metricBucket) {
 	batch, err := mc.newObservationBatch("ingestMetrics", `,"buckets":[`)
 	if err != nil {
 		mc.discardMetricBuckets(buckets)
 		return
 	}
-	ctx, cancel := mc.observationContext()
+	ctx, cancel := mc.observationContext(parent)
 	defer cancel()
 	e := metricExport{collector: mc, ctx: ctx, pending: buckets, batch: batch, keys: make([]metricBucketKey, 0, len(buckets))}
 	e.run()

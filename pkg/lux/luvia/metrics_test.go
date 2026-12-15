@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -82,7 +83,7 @@ func TestMetricsCollectorFlushTraces(t *testing.T) {
 		StatusCode: http.StatusOK, ClientName: "typescript", ClientVersion: "1.2.3",
 		Timestamp: time.Unix(100, 0).UTC(), Spans: `[{"name":"service.call"}]`, Selection: "id,project{id,name}",
 	})
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 
 	if received["$api"] != "ingestTraces" || received["apiKey"] != "secret" {
 		t.Fatalf("trace payload metadata = %+v", received)
@@ -365,7 +366,7 @@ func TestMetricsFlushNonSuccessReenqueues(t *testing.T) {
 		client:    &http.Client{Timeout: time.Second},
 	}
 	mc.Record("getUser", 10*time.Millisecond, false)
-	mc.flush()
+	mc.flush(context.Background())
 
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
@@ -400,7 +401,7 @@ func TestMetricsFlushEmptyBuckets(t *testing.T) {
 		done:    make(chan struct{}),
 	}
 	// flush with empty buckets should not panic
-	mc.flush()
+	mc.flush(context.Background())
 }
 
 func TestMetricsFlushHTTPError(t *testing.T) {
@@ -413,7 +414,7 @@ func TestMetricsFlushHTTPError(t *testing.T) {
 	}
 	mc.Record("getUser", 10*time.Millisecond, false)
 	// flush should not panic on HTTP error
-	mc.flush()
+	mc.flush(context.Background())
 }
 
 func TestMetricsFlushHTTPErrorReenqueue(t *testing.T) {
@@ -426,7 +427,7 @@ func TestMetricsFlushHTTPErrorReenqueue(t *testing.T) {
 		client:    &http.Client{Timeout: 100 * time.Millisecond},
 	}
 	mc.Record("getUser", 10*time.Millisecond, false)
-	mc.flush()
+	mc.flush(context.Background())
 
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
@@ -447,7 +448,7 @@ func TestMetricsFlushInvalidURL(t *testing.T) {
 	}
 	mc.Record("getUser", 10*time.Millisecond, false)
 	// Should not panic — flush exits early on NewRequest error
-	mc.flush()
+	mc.flush(context.Background())
 }
 
 func TestMetricsFlushLoopTickerBranch(t *testing.T) {
@@ -474,7 +475,7 @@ func TestMetricsFlushLoopTickerBranch(t *testing.T) {
 
 	// Record data and directly call flush to simulate what flushLoop does
 	mc.Record("test", 5*time.Millisecond, false)
-	mc.flush()
+	mc.flush(context.Background())
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -609,7 +610,7 @@ func TestMetricsCollectorFlushTraceErrorPayload(t *testing.T) {
 		TraceID: "failed", APIName: "createUser", StatusCode: http.StatusBadRequest,
 		Timestamp: time.Unix(100, 0).UTC(),
 	})
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 
 	traces := received["traces"].([]any)
 	trace := traces[0].(map[string]any)
@@ -622,7 +623,7 @@ func TestMetricsCollectorFlushTraceFailuresReenqueue(t *testing.T) {
 	t.Run("invalid URL", func(t *testing.T) {
 		mc := newTraceCollector("://invalid", http.DefaultClient)
 		mc.traces = append(mc.traces, observationTestTrace("invalid-url"))
-		mc.flushTraces()
+		mc.flushTraces(context.Background())
 		assertTraceRequeued(t, mc, "invalid-url")
 	})
 
@@ -630,7 +631,7 @@ func TestMetricsCollectorFlushTraceFailuresReenqueue(t *testing.T) {
 		client := &http.Client{Timeout: 100 * time.Millisecond}
 		mc := newTraceCollector("http://127.0.0.1:1", client)
 		mc.traces = append(mc.traces, observationTestTrace("transport-error"))
-		mc.flushTraces()
+		mc.flushTraces(context.Background())
 		assertTraceRequeued(t, mc, "transport-error")
 	})
 
@@ -641,7 +642,7 @@ func TestMetricsCollectorFlushTraceFailuresReenqueue(t *testing.T) {
 		defer srv.Close()
 		mc := newTraceCollector(srv.URL, srv.Client())
 		mc.traces = append(mc.traces, observationTestTrace("http-error"))
-		mc.flushTraces()
+		mc.flushTraces(context.Background())
 		assertTraceRequeued(t, mc, "http-error")
 	})
 }

@@ -210,11 +210,32 @@ func validateJWTConfig() error {
 }
 
 func (g *Gateway) closeIntegrations() {
-	if g.metrics != nil {
-		g.metrics.Close()
+	mc, gr := g.metrics, g.registrar
+	if mc == nil && gr == nil {
+		return
 	}
-	if g.registrar != nil {
-		g.registrar.Close()
+	// Studio is best effort. Share four seconds after transport shutdown,
+	// leaving the separate five-second request log drain within Helm's 10s.
+	deadline := time.Now().Add(4 * time.Second)
+	if gr == nil {
+		mc.closeBy(deadline)
+		return
+	}
+
+	// Studio authenticates every batch against the live node. Stop heartbeats
+	// now, but keep that row until the final export finishes or uses its share.
+	first := gr.stop()
+	if first && mc != nil {
+		mc.closeBy(deadline.Add(-time.Second))
+	}
+	if first {
+		go gr.finishClose(deadline)
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-gr.done:
+	case <-timer.C:
 	}
 }
 

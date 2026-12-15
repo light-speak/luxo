@@ -32,7 +32,7 @@ func TestRegistrarEncodingFailureDoesNotSendPartialPayload(t *testing.T) {
 		t.Fatal("invalid registration reported success")
 	}
 	gr.heartbeat()
-	gr.deregister()
+	gr.deregister(time.Time{})
 	if calls.Load() != 0 {
 		t.Fatal("encoding failure sent a partial control request")
 	}
@@ -41,7 +41,7 @@ func TestRegistrarEncodingFailureDoesNotSendPartialPayload(t *testing.T) {
 		t.Fatal("corrected registration could not recover")
 	}
 	gr.heartbeat()
-	gr.deregister()
+	gr.deregister(time.Time{})
 	if calls.Load() != 3 {
 		t.Fatal("corrected control requests were lost", calls.Load())
 	}
@@ -327,7 +327,7 @@ func TestGatewayRegistrarDeregisterPayloads(t *testing.T) {
 				studioURL: srv.URL, apiKey: "key", projectID: testStudioProjectID, instanceID: "node-1",
 				nodeType: test.nodeType, done: make(chan struct{}), client: srv.Client(),
 			}
-			gr.deregister()
+			gr.deregister(time.Time{})
 			if received["$api"] != test.apiName || received["projectId"] != testStudioProjectID || received["instanceId"] != "node-1" {
 				t.Fatalf("deregister payload = %+v", received)
 			}
@@ -481,16 +481,16 @@ func TestGatewayRegistrarHeartbeatInvalidURL(t *testing.T) {
 }
 
 func TestGatewayRegistrarHeartbeatLoopDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	gr := &GatewayRegistrar{
 		studioURL:  "http://127.0.0.1:1",
 		apiKey:     "test",
 		instanceID: "test",
-		done:       make(chan struct{}),
+		ctx:        ctx,
 		client:     &http.Client{Timeout: 100 * time.Millisecond},
 	}
-	// Close done channel immediately — heartbeatLoop should exit
-	close(gr.done)
-	// heartbeatLoop should return without blocking
+	// Cancel the registration worker before its heartbeat loop starts.
+	cancel()
 	gr.heartbeatLoop()
 }
 
@@ -506,9 +506,11 @@ func TestGatewayRegistrarHeartbeatLoopTicks(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	gr := &GatewayRegistrar{
 		studioURL: srv.URL, apiKey: "test", instanceID: "gateway-1",
-		done: make(chan struct{}), client: srv.Client(), startedAt: time.Now(),
+		ctx: ctx, client: srv.Client(), startedAt: time.Now(),
 	}
 	loopDone := make(chan struct{})
 	go func() {
@@ -520,7 +522,7 @@ func TestGatewayRegistrarHeartbeatLoopTicks(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("heartbeat loop did not tick")
 	}
-	close(gr.done)
+	cancel()
 	select {
 	case <-loopDone:
 	case <-time.After(time.Second):
@@ -576,7 +578,7 @@ func TestGatewayRegistrarDeregisterInvalidURL(t *testing.T) {
 		studioURL: "://invalid", apiKey: "test", instanceID: "gateway-1",
 		client: &http.Client{},
 	}
-	gr.deregister()
+	gr.deregister(time.Time{})
 }
 
 func TestGatewayRegistrarRegisterNoIntroKey(t *testing.T) {

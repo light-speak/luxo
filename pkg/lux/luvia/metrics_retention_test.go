@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +88,7 @@ func TestInvalidObservationDoesNotPoisonBatch(t *testing.T) {
 	badTrace := observationTestTrace("bad")
 	badTrace.Spans = "\xff"
 	mc.RecordTrace(badTrace)
-	mc.flush()
+	mc.flush(context.Background())
 	if received["ingestMetrics"] != 1 || received["ingestTraces"] != 1 {
 		t.Fatal(received)
 	}
@@ -116,8 +117,8 @@ func TestInvalidObservationsAreNotRetried(t *testing.T) {
 			}
 			mc.Record("bad\xff", time.Millisecond, false)
 			mc.RecordTrace(observationTestTrace("\xff"))
-			mc.flush()
-			mc.flush()
+			mc.flush(context.Background())
+			mc.flush(context.Background())
 			if requests != 0 || len(mc.buckets) != 0 || len(mc.traces) != 0 {
 				t.Fatal("invalid batch was retried")
 			}
@@ -139,7 +140,7 @@ func TestObservationIsolationKeepsValidRetry(t *testing.T) {
 	for _, id := range []string{"\xff", "first", "\xff", "last", "\xff"} {
 		mc.RecordTrace(observationTestTrace(id))
 	}
-	mc.flush()
+	mc.flush(context.Background())
 	if len(mc.buckets) != 1 || len(mc.traces) != 2 || mc.traces[0].TraceID != "first" || mc.traces[1].TraceID != "last" {
 		t.Fatal("valid retry changed")
 	}
@@ -147,7 +148,7 @@ func TestObservationIsolationKeepsValidRetry(t *testing.T) {
 		t.Fatal(mc.traceBytes)
 	}
 	before := mc.DroppedObservations()
-	mc.flush()
+	mc.flush(context.Background())
 	if before != mc.DroppedObservations() {
 		t.Fatal("double-counted bad records")
 	}
@@ -165,7 +166,7 @@ func TestObservationRetentionWithInflightFailure(t *testing.T) {
 	mc.traceSampleRate = 1
 	mc.RecordTrace(observationTestTrace("old"))
 	var worker sync.WaitGroup
-	worker.Go(mc.flushTraces)
+	worker.Go(func() { mc.flushTraces(context.Background()) })
 	<-entered
 	for range maxPendingTraces {
 		mc.RecordTrace(observationTestTrace("new"))
@@ -211,7 +212,7 @@ func TestTraceRecoveryAfterInvalidRecordAndConcurrentOverflow(t *testing.T) {
 	mc.RecordTrace(observationTestTrace("bad\xff"))
 	mc.RecordTrace(observationTestTrace("old"))
 	var worker sync.WaitGroup
-	worker.Go(mc.flushTraces)
+	worker.Go(func() { mc.flushTraces(context.Background()) })
 	if batch := <-received; len(batch) != 1 || batch[0].TraceID != "old" {
 		t.Fatal("invalid record escaped isolation", batch)
 	}
@@ -221,7 +222,7 @@ func TestTraceRecoveryAfterInvalidRecordAndConcurrentOverflow(t *testing.T) {
 	unblock()
 	worker.Wait()
 	assertRecoveredTraceRetention(t, mc)
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	var batch []api.TraceRecord
 	for len(received) != 0 {
 		batch = append(batch, (<-received)...)
@@ -334,7 +335,7 @@ func TestFlushRotatedTraceQueuePreservesOrder(t *testing.T) {
 	mc.traces = []api.TraceRecord{observationTestTrace("a"), observationTestTrace("b"), observationTestTrace("c")}
 	mc.traceBytes = 15
 	mc.replaceOldestTrace(observationTestTrace("d"), 5)
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	if !slices.Equal(received, []string{"b", "c", "d"}) || mc.traceHead != 0 || mc.traceBytes != 0 || mc.DroppedObservations().InvalidTraces != 0 {
 		t.Fatal(received)
 	}
