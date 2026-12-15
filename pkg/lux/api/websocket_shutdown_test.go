@@ -59,18 +59,15 @@ func testWSShutdownPendingResponse(t *testing.T, mode websocket.MessageType) {
 	synctest.Wait()
 	requireServiceRestart(t, ctx, idle)
 	writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 5))
-	_, data, err := conn.Read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireWSCallError(t, mode, data, 5, 503)
-	requireLateSubscriptionRejected(t, ctx, conn, mode)
-	if calls.Load() != 2 || len(stopped) != 0 {
+	writeLateWSSubscription(t, ctx, conn, mode)
+	synctest.Wait()
+	if calls.Load() != 2 || len(stopped) != 0 || rt.Streams.SubCount("watchIdentity") != 1 {
 		t.Fatal("admitted work after shutdown or lost pending response")
 	}
 	close(release)
 	var responses [2][]byte
 	for i := range responses {
+		var err error
 		_, responses[i], err = conn.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -242,17 +239,13 @@ func testWSShutdownHandshake(t *testing.T, before, timeout bool) {
 	}
 }
 
-func requireLateSubscriptionRejected(t *testing.T, ctx context.Context, conn *websocket.Conn, mode websocket.MessageType) {
+func writeLateWSSubscription(t *testing.T, ctx context.Context, conn *websocket.Conn, mode websocket.MessageType) {
 	t.Helper()
 	request := []byte(`{"$id":6,"$sub":"watchIdentity"}`)
 	if mode == websocket.MessageBinary {
 		request = []byte{BinaryFrameSubscribe, 6, 71, 0, 0}
 	}
 	writeWSFrame(t, ctx, conn, mode, request)
-	_, data, err := conn.Read(ctx)
-	if err != nil || !bytes.Contains(data, []byte("ServiceRestart")) {
-		t.Fatalf("subscription after shutdown: %x, %v", data, err)
-	}
 }
 
 func TestWebSocketShutdownStopsQueuedWriters(t *testing.T) {
@@ -319,13 +312,12 @@ func exerciseDrainCutoff(t *testing.T, mode websocket.MessageType) {
 	writeWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{0x21})
 	writeWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{0x21})
 	writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 4))
-	_, data, err := conn.Read(ctx)
-	if err != nil || len(entered) != 0 {
-		t.Fatalf("late call admitted: %v", err)
+	synctest.Wait()
+	if len(entered) != 0 {
+		t.Fatal("late call admitted")
 	}
-	requireWSCallError(t, mode, data, 4, 503)
 	close(release)
-	_, data, err = conn.Read(ctx)
+	_, data, err := conn.Read(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,6 +326,48 @@ func exerciseDrainCutoff(t *testing.T, mode websocket.MessageType) {
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestWebSocketDrainAckDeadlineBeforeTimerCallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := testWSRouter()
+		ctx, conn := negotiatedWebSocket(t, rt)
+		start := time.Now()
+		stopped := make(chan error, 1)
+		go func() { stopped <- rt.ShutdownWebSockets(ctx) }()
+		requireWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{BinaryFrameDrain})
+		synctest.Wait()
+
+		// Delay only the callback, as if it had not acquired the registry
+		// lock. The admission deadline must remain one second after start.
+		var ws *wsConn
+		rt.webSockets.mu.Lock()
+		for socket, peer := range rt.webSockets.peers {
+			if peer.ack != nil && peer.ack.Reset(2*time.Second) {
+				ws = socket
+			}
+		}
+		rt.webSockets.mu.Unlock()
+		if ws == nil {
+			t.Fatal("missing pending drain acknowledgment")
+		}
+		time.Sleep(time.Second - time.Nanosecond)
+		if !rt.acquireWSCall(ws) {
+			t.Fatal("rejected a call before the ACK deadline")
+		}
+		for range 2 {
+			time.Sleep(time.Nanosecond)
+			if rt.acquireWSCall(ws) {
+				rt.releaseWSCall(ws)
+				t.Errorf("admitted a call at %v while the timer callback was delayed", time.Since(start))
+			}
+		}
+		rt.releaseWSCall(ws)
+		requireServiceRestart(t, ctx, conn)
+		if err := <-stopped; err != nil || time.Since(start) != 2*time.Second {
+			t.Fatalf("delayed callback did not close the idle socket: %v, %v", time.Since(start), err)
+		}
+	})
 }
 
 func TestWebSocketDrainAckBound(t *testing.T) {
@@ -358,7 +392,7 @@ func TestWebSocketDrainAckBound(t *testing.T) {
 					// Let the notice writer finish successfully. Disconnecting
 					// mid-write takes the separate write-failure path instead.
 					synctest.Wait()
-					var ack *time.Timer
+					var ack *webSocketDrainAck
 					rt.webSockets.mu.Lock()
 					for _, peer := range rt.webSockets.peers {
 						ack = peer.ack
@@ -655,7 +689,7 @@ func TestWebSocketDrainRejectionPreservesReplyBudget(t *testing.T) {
 func testWSRejectionBudget(t *testing.T, mode websocket.MessageType, op string) {
 	const budget = 4096
 	rt := subscriptionIdentityRouter()
-	rt.wsLimits = normalizeWSLimits(WebSocketLimits{WriteBytesPerConnection: budget, WriteBytesTotal: budget})
+	rt.wsLimits = normalizeWSLimits(WebSocketLimits{WriteBytesPerConnection: budget, WriteBytesTotal: budget, WriteTimeout: 50 * time.Millisecond})
 	entered, release, _ := holdWebSocketCalls(rt)
 	hold := make(chan struct{})
 	ctx, conn := newInMemoryWebSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -664,17 +698,13 @@ func testWSRejectionBudget(t *testing.T, mode websocket.MessageType, op string) 
 	writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 3))
 	<-entered
 	done := rt.stopWebSockets(false)
-	request := sequenceRequest(mode, "getUser", 4)
 	if op == "subscription" {
-		request = []byte(`{"$id":4,"$sub":"watchIdentity"}`)
-		if mode == websocket.MessageBinary {
-			request = []byte{BinaryFrameSubscribe, 4, 71, 0, 0}
-		}
+		writeLateWSSubscription(t, ctx, conn, mode)
+	} else {
+		writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 4))
 	}
-	writeWSFrame(t, ctx, conn, mode, request)
 	synctest.Wait()
-	// The rejection is held in Write. Exercise exactly the reservation a
-	// full-size accepted response or stream terminal must still be able to take.
+	// A full-size reply or stream terminal must still fit in both budgets.
 	rt.webSockets.mu.Lock()
 	for ws := range rt.webSockets.peers {
 		if !ws.reserveWrite(budget, rt.wsLimits) {
@@ -684,10 +714,11 @@ func testWSRejectionBudget(t *testing.T, mode websocket.MessageType, op string) 
 		}
 	}
 	rt.webSockets.mu.Unlock()
+	// A peer that cannot receive the rejection for a full write timeout
+	// recovers before the accepted call returns. Only that call should write.
+	time.Sleep(2 * rt.wsLimits.WriteTimeout)
+	synctest.Wait()
 	close(hold)
-	if _, data, err := conn.Read(ctx); err != nil || !bytes.Contains(data, []byte("ServiceRestart")) {
-		t.Errorf("missing rejection: %x, %v", data, err)
-	}
 	close(release)
 	_, data, err := conn.Read(ctx)
 	if err != nil {
@@ -878,4 +909,140 @@ func TestWebSocketDrainCancelsPendingSubscription(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWebSocketDrainDetectsDisconnectAtReceiveCapacity(t *testing.T) {
+	for _, mode := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
+		for _, negotiated := range []bool{false, true} {
+			name := "legacy"
+			if negotiated {
+				name = "negotiated"
+			}
+			t.Run(mode.String()+"/"+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { testDrainDisconnect(t, mode, negotiated) })
+			})
+		}
+	}
+}
+
+func testDrainDisconnect(t *testing.T, mode websocket.MessageType, negotiated bool) {
+	rt := testWSRouter()
+	rt.bodyLimits = normalizeBodyLimits(BodyLimits{RequestBytes: 4095, ReceiveBytesTotal: 4096})
+	entered, release, calls := holdWebSocketCalls(rt)
+	defer close(release)
+	var ctx context.Context
+	var conn *websocket.Conn
+	if negotiated {
+		ctx, conn = negotiatedWebSocket(t, rt)
+	} else {
+		ctx, conn = newInMemoryWebSocket(t, rt)
+	}
+	writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 3))
+	<-entered
+	done := make(chan error, 1)
+	go func() { done <- rt.ShutdownWebSockets(ctx) }()
+	synctest.Wait()
+	if negotiated {
+		requireWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{BinaryFrameDrain})
+	}
+	writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 4))
+	synctest.Wait()
+	if rt.receiveBytes.Load() != 4096 || calls.Load() != 1 || len(done) != 0 {
+		t.Fatal("receive pressure displaced an admitted call")
+	}
+	conn.CloseNow()
+	synctest.Wait()
+	select {
+	case err := <-done:
+		if err != nil || rt.receiveBytes.Load() != 0 || rt.wsCalls.Load() != 0 || rt.wsConnections.Load() != 0 {
+			t.Fatalf("disconnect did not release the pending call: %v", err)
+		}
+	default:
+		t.Fatal("disconnect left a handler waiting for the shutdown deadline")
+	}
+}
+
+func TestWebSocketDrainDiscardPreservesInFlightReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := testWSRouter()
+		rt.bodyLimits = normalizeBodyLimits(BodyLimits{RequestBytes: 16383, ReceiveBytesTotal: 16384})
+		rt.wsLimits.ReadTimeout = time.Second
+		entered, release, calls := holdWebSocketCalls(rt)
+		ctx, conn := negotiatedWebSocket(t, rt)
+		writeWSFrame(t, ctx, conn, websocket.MessageBinary, sequenceRequest(websocket.MessageBinary, "getUser", 3))
+		<-entered
+		done := make(chan error, 1)
+		go func() { done <- rt.ShutdownWebSockets(ctx) }()
+		requireWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{BinaryFrameDrain})
+
+		// The second 4 KiB buffer fits but growing it would exceed the shared limit.
+		other := rt.newReceiveLease()
+		if err := other.acquire(8192); err != nil {
+			t.Fatal(err)
+		}
+		writeWSFrame(t, ctx, conn, websocket.MessageBinary, bytes.Repeat([]byte{'x'}, 8192))
+		synctest.Wait()
+		if rt.receiveBytes.Load() != 12288 {
+			t.Fatal("partial frame retained a buffer reservation")
+		}
+		other.release()
+		// A recovered budget must not resume dispatch on a retiring connection.
+		writeWSFrame(t, ctx, conn, websocket.MessageText, sequenceRequest(websocket.MessageText, "getUser", 4))
+		writeWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{BinaryFrameDrainAck})
+		writeLateWSSubscription(t, ctx, conn, websocket.MessageBinary)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if calls.Load() != 1 || len(done) != 0 || rt.receiveBytes.Load() != 4096 {
+			t.Fatal("retired reader dispatched new work or timed out while idle")
+		}
+		close(release)
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSequenceResponse(t, websocket.MessageBinary, "getUser", 3, data)
+		requireServiceRestart(t, ctx, conn)
+		if err := <-done; err != nil || rt.receiveBytes.Load() != 0 {
+			t.Fatalf("shutdown or receive accounting failed: %v", err)
+		}
+	})
+}
+
+func TestWebSocketDrainDiscardEnforcesReadDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := testWSRouter()
+		rt.wsLimits.ReadTimeout = time.Second
+		rt.bodyLimits = normalizeBodyLimits(BodyLimits{RequestBytes: 16383, ReceiveBytesTotal: 16384})
+		entered, release, _ := holdWebSocketCalls(rt)
+		defer close(release)
+		ctx, conn := newInMemoryWebSocket(t, rt)
+		writeWSFrame(t, ctx, conn, websocket.MessageBinary, sequenceRequest(websocket.MessageBinary, "getUser", 3))
+		<-entered
+		other := rt.newReceiveLease()
+		if err := other.acquire(12288); err != nil {
+			t.Fatal(err)
+		}
+		defer other.release()
+		done := make(chan error, 1)
+		go func() { done <- rt.ShutdownWebSockets(ctx) }()
+		synctest.Wait()
+		writeWSFrame(t, ctx, conn, websocket.MessageText, []byte("busy"))
+		writer, err := conn.Writer(ctx, websocket.MessageBinary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(bytes.Repeat([]byte{'x'}, 8192)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if len(done) != 1 || rt.wsConnections.Load() != 0 || rt.receiveBytes.Load() != 12288 {
+			t.Fatal("an incomplete discarded message outlived the frame deadline")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		_ = writer.Close()
+	})
 }

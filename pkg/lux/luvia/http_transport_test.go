@@ -167,13 +167,15 @@ func TestGatewayTLSShutdownBudget(t *testing.T) {
 				// add independent crypto/tls deadlines to the shared budget.
 				start := time.Now()
 				err := server.Shutdown(ctx)
+				// net.Pipe reports a closed peer immediately. A read could wait
+				// for a delayed close and hide that Shutdown returned too soon.
+				for _, peer := range peers {
+					if err := peer.SetDeadline(time.Time{}); !errors.Is(err, io.ErrClosedPipe) {
+						t.Fatalf("socket still open when Shutdown returned: %v", err)
+					}
+				}
 				if !errors.Is(err, want) || time.Since(start) != budget {
 					t.Fatalf("shutdown = %v after %v, want %v after %v", err, time.Since(start), want, budget)
-				}
-				for _, peer := range peers {
-					if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-						t.Fatalf("socket remained open after timeout: %v", err)
-					}
 				}
 			})
 		})
@@ -208,13 +210,10 @@ func TestGatewayTLSShutdownOwnership(t *testing.T) {
 	late, client := net.Pipe()
 	defer late.Close()
 	defer client.Close()
-	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	accepted := tls.Server(late, &tls.Config{})
 	ingress.observe(accepted, http.StateNew)
-	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("socket accepted during expiry remained open: %v", err)
+	if err := client.SetDeadline(time.Time{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("late socket still open when StateNew returned: %v", err)
 	}
 	ingress.observe(accepted, http.StateClosed)
 }

@@ -55,7 +55,14 @@ func (u *webSocketUpgrade) abort() {
 type webSocketPeer struct {
 	cancel     context.CancelFunc // nil between Hijack and completion of Accept
 	negotiated bool
-	ack        *time.Timer
+	ack        *webSocketDrainAck
+}
+
+// Only negotiated peers need this state, and only during shutdown. The
+// deadline controls admission even while the timer is waiting for mu.
+type webSocketDrainAck struct {
+	*time.Timer
+	deadline time.Time
 }
 
 // net/http stops tracking a connection as soon as it is hijacked. Count an
@@ -126,7 +133,11 @@ func (r *webSocketRegistry) beginDrainLocked(ws *wsConn, peer webSocketPeer) {
 	}
 	// Start the budget before competing for the write lock. A blocked
 	// stream writer cannot extend admission for a client that never reads.
-	peer.ack = time.AfterFunc(time.Second, func() { r.finishNotice(ws) })
+	deadline := time.Now().Add(time.Second)
+	peer.ack = &webSocketDrainAck{
+		Timer:    time.AfterFunc(time.Until(deadline), func() { r.finishNotice(ws) }),
+		deadline: deadline,
+	}
 	r.peers[ws] = peer
 	go func() {
 		// A bounded, one-byte control frame per negotiated connection cannot
@@ -168,7 +179,8 @@ func (r *webSocketRegistry) accepts(ws *wsConn) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.forced && r.peers[ws].ack != nil
+	ack := r.peers[ws].ack
+	return !r.forced && ack != nil && time.Until(ack.deadline) > 0
 }
 
 // A negative call count permanently closes admission on this peer. reserveWS

@@ -76,11 +76,17 @@ func (c *wsConn) writeMessage(ctx context.Context, kind websocket.MessageType, d
 		limits = new(normalizeWSLimits(WebSocketLimits{}))
 	}
 	if rejection {
-		// The single read loop can send at most one rejection at a time on
-		// each connection. Bound even translated errors and never queue one
-		// behind (or reserve bytes needed by) an accepted reply or stream end.
+		// The read loop has returned any permit for the rejected call and
+		// cannot admit another while writing. A timed-out rejection closes
+		// the socket, so even a reply that is not ready yet takes priority.
 		const maxRejectionBytes = 1024
-		if int64(len(data)) > min(maxRejectionBytes, limits.WriteBytesPerConnection, limits.WriteBytesTotal) || !c.mu.TryLock() {
+		limit := min(maxRejectionBytes, limits.WriteBytesPerConnection, limits.WriteBytesTotal)
+		if c.calls.Load() > 0 || int64(len(data)) > limit || !c.mu.TryLock() {
+			return errWSWriteCapacity
+		}
+		// A stream writer may have reserved its frame before taking the lock.
+		if c.writeBytes.Load() != 0 {
+			c.mu.Unlock()
 			return errWSWriteCapacity
 		}
 		return c.writeLocked(ctx, kind, data, time.Now().Add(limits.WriteTimeout))
@@ -237,21 +243,20 @@ func (rt *Router) readWebSocket(authCtx context.Context, ws *wsConn, negotiated 
 		lease := rt.newReceiveLease()
 		readDeadline.arm(ctx, time.Now().Add(rt.wsLimits.ReadTimeout))
 		data, err := rt.readWSFrame(reader, msgType, negotiated, &lease)
-		readDeadline.disarm()
 		if err != nil {
 			lease.release()
 			if stderrors.Is(err, errReceiveCapacity) {
 				if rt.webSockets.stopping.Load() {
-					// Stop reading without allocating more space. The last
-					// admitted call will close the peer, or shutdown forces it.
 					rt.webSockets.finishNotice(ws)
-					<-ctx.Done()
+					rt.discardRetiringMessages(ws, reader, readCtx, &readDeadline)
 				} else {
+					readDeadline.disarm()
 					conn.Close(websocket.StatusTryAgainLater, "receive capacity reached")
 				}
 			}
 			return
 		}
+		readDeadline.disarm()
 		if authCtx.Err() != nil {
 			lease.release()
 			return
@@ -259,6 +264,28 @@ func (rt *Router) readWebSocket(authCtx context.Context, ws *wsConn, negotiated 
 		if !rt.handleWSMessage(authCtx, ws, msgType, data, &connSubs, lease) {
 			return
 		}
+	}
+}
+
+// A hijacked request observes peer disconnects through reads. Finish the
+// partially consumed message under its original deadline, then keep serving
+// transport control frames without allocating or dispatching more requests.
+func (rt *Router) discardRetiringMessages(ws *wsConn, reader io.Reader, ctx context.Context, deadline *wsWriteDeadline) {
+	scratch := make([]byte, min(256, rt.bodyLimits.RequestBytes))
+	for {
+		var err error
+		for err == nil {
+			_, err = reader.Read(scratch)
+		}
+		if err != io.EOF {
+			return
+		}
+		deadline.disarm()
+		_, reader, err = ws.conn.Reader(ctx)
+		if err != nil {
+			return
+		}
+		deadline.arm(ws.ctx, time.Now().Add(rt.wsLimits.ReadTimeout))
 	}
 }
 
