@@ -339,7 +339,20 @@ func TestWebSocketDrainAckBound(t *testing.T) {
 					elapsed = time.Second
 					requireServiceRestart(t, ctx, conn)
 				case "disconnect":
+					// Let the notice writer finish successfully. Disconnecting
+					// mid-write takes the separate write-failure path instead.
+					synctest.Wait()
+					var ack *time.Timer
+					rt.webSockets.mu.Lock()
+					for _, peer := range rt.webSockets.peers {
+						ack = peer.ack
+					}
+					rt.webSockets.mu.Unlock()
 					conn.CloseNow()
+					synctest.Wait()
+					if ack == nil || ack.Stop() {
+						t.Fatal("disconnect did not stop the pending ACK timer")
+					}
 				}
 				if err := <-stopped; err != nil || time.Since(start) != elapsed {
 					t.Fatalf("shutdown took %v, want %v: %v", time.Since(start), elapsed, err)
@@ -669,5 +682,88 @@ func TestWebSocketAbortClosesUnderlyingTLSConnection(t *testing.T) {
 	upgrade.abort()
 	if err := r.SetDeadline(time.Now().Add(time.Second)); err == nil {
 		t.Fatal("retained the TLS socket after the shutdown deadline")
+	}
+}
+
+func TestWebSocketShutdownJoinsCanceledProducer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := subscriptionIdentityRouter()
+		started, finished := make(chan struct{}), make(chan struct{})
+		rt.HandleStreamNative("watchIdentity", func(ctx context.Context, _ *StreamParams, _ any, _ *Stream) error {
+			close(started)
+			<-ctx.Done()
+			time.Sleep(500 * time.Millisecond)
+			close(finished)
+			return ctx.Err()
+		})
+		ctx, conn := newInMemoryWebSocket(t, rt)
+		subscribeIdentity(t, ctx, conn, false, 1)
+		<-started
+		done := make(chan error, 1)
+		go func() { done <- rt.ShutdownWebSockets(ctx) }()
+		requireServiceRestart(t, ctx, conn)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-finished:
+		default:
+			t.Error("closed before stream producer released dependencies")
+		}
+		<-finished
+	})
+}
+
+func TestWebSocketDrainCancelsPendingSubscription(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "canceled", true: "late-source"}[late], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rt := subscriptionIdentityRouter()
+				entered := make(chan struct{})
+				var released atomic.Int32
+				rt.HandleStreamForwarded("watchIdentity", func(ctx context.Context, _ *Request, _ any) (PreparedStreamSource, error) {
+					close(entered)
+					<-ctx.Done()
+					if !late {
+						return PreparedStreamSource{}, ctx.Err()
+					}
+					return PreparedStreamSource{
+						Run:   func(context.Context, *Stream) error { t.Error("unexpected producer"); return nil },
+						Close: func() { released.Add(1) },
+					}, nil
+				})
+				ctx, conn := negotiatedWebSocket(t, rt)
+				writeWSFrame(t, ctx, conn, websocket.MessageBinary, []byte{BinaryFrameSubscribe, 1, 71, 0, 0})
+				<-entered
+				done := make(chan error, 1)
+				started := time.Now()
+				go func() { done <- rt.ShutdownWebSockets(ctx) }()
+				notified := false
+				for {
+					kind, data, err := conn.Read(ctx)
+					if websocket.CloseStatus(err) == websocket.StatusServiceRestart {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if kind != websocket.MessageBinary {
+						t.Fatalf("unexpected message type %v", kind)
+					}
+					if bytes.Equal(data, []byte{BinaryFrameDrain}) {
+						notified = true
+						writeWSFrame(t, ctx, conn, kind, []byte{BinaryFrameDrainAck})
+					} else if !bytes.Contains(data, []byte("ServiceRestart")) {
+						t.Fatalf("unexpected frame: %x", data)
+					}
+				}
+				if err := <-done; err != nil || !notified || time.Since(started) >= time.Second {
+					t.Fatalf("drain stalled behind setup: notice=%v elapsed=%v, %v", notified, time.Since(started), err)
+				}
+				if late && released.Load() != 1 {
+					t.Fatalf("source released %d times", released.Load())
+				}
+			})
+		})
 	}
 }

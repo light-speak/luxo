@@ -234,26 +234,50 @@ func (c failedSubscriptionACK) Err() error {
 }
 
 func TestFailedSubscriptionACKWaitsForClaimedManagedRelease(t *testing.T) {
+	for _, managed := range []bool{true, false} {
+		t.Run(map[bool]string{true: "managed", false: "application"}[managed], func(t *testing.T) {
+			checkClaimedReleaseAfterACKFailure(t, managed)
+		})
+	}
+}
+
+func checkClaimedReleaseAfterACKFailure(t *testing.T, managed bool) {
+	t.Helper()
 	router := forwardedTestRouter()
 	parent, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	writing, fail := make(chan struct{}), make(chan struct{})
 	releasing, complete := make(chan struct{}), make(chan struct{})
 	returned, released := make(chan struct{}), make(chan struct{})
-	router.HandleRPCStreamForwarded("watch", func(context.Context, *Request, any) (PreparedRPCStreamSource, error) {
-		source := NewPreparedRPCStreamSource(streamrelease.New(parent, new(net.TCPConn), forwardedTestRelease(func() {
-			close(releasing)
-			<-complete
-			if parent.Err() != nil {
-				t.Error("connection canceled its parent during managed release")
-			}
-		})))
-		source.Run = func(context.Context, *Stream) error {
-			t.Error("producer started after acknowledgement failed")
-			return nil
+	run := func(context.Context, *Stream) error {
+		t.Error("producer started after acknowledgement failed")
+		return nil
+	}
+	release := func() {
+		close(releasing)
+		<-complete
+		if parent.Err() != nil {
+			t.Error("connection canceled its parent during release")
 		}
-		return source, nil
-	})
+	}
+	if managed {
+		router.HandleRPCStreamForwarded("watch", func(setup context.Context, _ *Request, _ any) (PreparedRPCStreamSource, error) {
+			// Match the generated forwarder: the TCP source is owned by
+			// the exact context passed to preparation, even when it is a child.
+			source := NewPreparedRPCStreamSource(streamrelease.New(setup, new(net.TCPConn), forwardedTestRelease(func() {
+				release()
+				if setup.Err() != nil {
+					t.Error("canceled the managed source before release returned")
+				}
+			})))
+			source.Run = run
+			return source, nil
+		})
+	} else {
+		router.HandleStreamForwarded("watch", func(context.Context, *Request, any) (PreparedStreamSource, error) {
+			return PreparedStreamSource{Run: run, Close: release}, nil
+		})
+	}
 	subscriptions := connectionSubscriptions{managedWS: true}
 	other := router.Streams.Subscribe("other", nil, nil, nil, nil)
 	subscriptions.add(2, "other", other)
@@ -281,7 +305,7 @@ func TestFailedSubscriptionACKWaitsForClaimedManagedRelease(t *testing.T) {
 	<-stopping
 	select {
 	case <-returned:
-		t.Error("failed acknowledgement returned before managed release completed")
+		t.Error("failed acknowledgement returned before release completed")
 	case <-time.After(10 * time.Millisecond):
 	}
 	close(complete)
@@ -291,4 +315,40 @@ func TestFailedSubscriptionACKWaitsForClaimedManagedRelease(t *testing.T) {
 		len(subscriptions.items) != 1 || subscriptions.items[0].sub != other {
 		t.Fatal("failed acknowledgement did not preserve the unrelated subscription")
 	}
+}
+
+func TestInternalStreamCloseWaitsForDetachedRelease(t *testing.T) {
+	router := forwardedTestRouter()
+	claimed, release := make(chan struct{}), make(chan struct{})
+	var stream *InternalStream
+	router.HandleStreamForwarded("watch", func(context.Context, *Request, any) (PreparedStreamSource, error) {
+		return PreparedStreamSource{
+			Run: func(context.Context, *Stream) error { t.Error("unexpected producer"); return nil },
+			Close: func() {
+				stream.Close()
+				close(claimed)
+				<-release
+			},
+		}, nil
+	})
+	var err error
+	stream, err = router.PrepareInternalStream(t.Context(), &Request{API: "watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go router.Streams.removeSlowSubscribers("watch", []*StreamSub{stream.sub})
+	<-claimed
+	joined := make(chan struct{})
+	go func() {
+		stream.CloseAndWait()
+		close(joined)
+	}()
+	select {
+	case <-joined:
+		t.Error("returned before the winning release completed")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(release)
+	<-joined
+	stream.CloseAndWait()
 }

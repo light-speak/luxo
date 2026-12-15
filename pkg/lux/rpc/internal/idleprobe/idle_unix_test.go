@@ -16,8 +16,13 @@ func TestIdleSocketProbe(t *testing.T) {
 	defer unix.Close(pair[0])
 	defer unix.Close(pair[1])
 
-	if !SocketIdle(uintptr(pair[0])) {
-		t.Fatal("healthy blocking socket was not reusable")
+	// Borrowing an established TCP connection checks this on every call.
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !SocketIdle(uintptr(pair[0])) {
+			t.Fatal("healthy blocking socket was not reusable")
+		}
+	}); allocs != 0 {
+		t.Fatalf("healthy socket probe allocated %v times per call", allocs)
 	}
 	if err := unix.SetNonblock(pair[0], true); err != nil {
 		t.Fatal(err)

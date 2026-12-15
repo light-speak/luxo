@@ -106,6 +106,9 @@ func (rt *Router) stopWebSockets(force bool) <-chan struct{} {
 // notice. TCP ordering puts all its previously sent calls before that ACK.
 // A silent client cannot keep admission open past the acknowledgment budget.
 func (r *webSocketRegistry) beginDrainLocked(ws *wsConn, peer webSocketPeer) {
+	if ws.preparing != nil {
+		ws.preparing()
+	}
 	if !peer.negotiated {
 		ws.restartWhenIdle(peer.cancel)
 		return
@@ -134,6 +137,18 @@ func (r *webSocketRegistry) finishNotice(ws *wsConn) {
 	peer.ack = nil
 	r.peers[ws] = peer
 	ws.restartWhenIdle(peer.cancel)
+}
+
+// Subscription preparation runs on the read path. A blocked prepare must
+// release that path for the drain ACK, even with pending unary calls.
+func (r *webSocketRegistry) setPreparation(ws *wsConn, cancel context.CancelFunc) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping.Load() {
+		return false
+	}
+	ws.preparing = cancel
+	return true
 }
 
 func (r *webSocketRegistry) accepts(ws *wsConn) bool {

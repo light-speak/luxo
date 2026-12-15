@@ -259,3 +259,268 @@ func TestShutdownWhileHandshakeFinishes(t *testing.T) {
 		}
 	})
 }
+
+func startStreamDuringDrain(t *testing.T, router *api.Router, token string) (*Server, net.Conn) {
+	t.Helper()
+	if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true, ReturnType: "Int"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(router)
+	t.Cleanup(s.Close)
+	peer := drainTestPeer(t, s, true)
+	if err := WriteFrame(peer, encodeRequestEnvelope(requestKindStream, token, encodeCallRequest(1, nil, nil))); err != nil {
+		t.Fatal(err)
+	}
+	return s, peer
+}
+
+func startTimedDrain(t *testing.T, s *Server) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() { done <- s.Shutdown(ctx) }()
+	<-s.done
+	return done
+}
+
+func requireStreamRestart(t *testing.T, peer net.Conn) {
+	t.Helper()
+	terminal, err := ReadFrame(peer, nil)
+	if err != nil || len(terminal) < 2 || terminal[0] != statusError {
+		t.Fatalf("expected restart, got %x, %v", terminal, err)
+	}
+	var appErr *luxerrors.AppError
+	if err := decodeError(terminal[1:]); !errors.As(err, &appErr) || appErr.Code != 503 || appErr.Name != "ServiceRestart" {
+		t.Fatalf("wrong stream termination: %v", err)
+	}
+}
+
+func requireStreamACK(t *testing.T, peer net.Conn) {
+	t.Helper()
+	if frame, err := ReadFrame(peer, nil); err != nil || !bytes.Equal(frame, []byte{statusOK}) {
+		t.Fatalf("ack = %x, %v", frame, err)
+	}
+	// The pipe also synchronizes the empty write following the ACK header.
+	if _, err := peer.Read(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShutdownWaitsForStreamProducer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := api.NewRouter()
+		started, finished := make(chan struct{}), make(chan struct{})
+		rt.HandleStreamNative("watch", func(ctx context.Context, _ *api.StreamParams, _ any, _ *api.Stream) error {
+			close(started)
+			<-ctx.Done()
+			time.Sleep(500 * time.Millisecond)
+			close(finished)
+			return ctx.Err()
+		})
+		s, peer := startStreamDuringDrain(t, rt, "")
+		requireStreamACK(t, peer)
+		<-started
+		done := startTimedDrain(t, s)
+		requireStreamRestart(t, peer)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-finished:
+		default:
+			t.Error("server reported a clean shutdown while the producer was still releasing dependencies")
+		}
+		<-finished
+	})
+}
+
+func TestShutdownCancelsStreamSetup(t *testing.T) {
+	for _, stage := range []string{"verify", "prepare", "late-source"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rt := api.NewRouter()
+				started := make(chan struct{})
+				var released atomic.Int32
+				var token string
+				if stage == "verify" {
+					token = "example"
+					rt.InternalRequestContext = func(ctx context.Context, _ string) (context.Context, error) {
+						close(started)
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+				} else {
+					rt.HandleStreamForwarded("watch", func(ctx context.Context, _ *api.Request, _ any) (api.PreparedStreamSource, error) {
+						close(started)
+						<-ctx.Done()
+						source := api.PreparedStreamSource{
+							Run:   func(context.Context, *api.Stream) error { t.Error("producer started during drain"); return nil },
+							Close: func() { released.Add(1) },
+						}
+						if stage == "late-source" {
+							return source, nil
+						}
+						return source, ctx.Err()
+					})
+				}
+				s, peer := startStreamDuringDrain(t, rt, token)
+				<-started
+				done := startTimedDrain(t, s)
+				requireStreamRestart(t, peer)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if stage != "verify" && released.Load() != 1 {
+					t.Fatalf("releases = %d", released.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestShutdownObservesDisconnectAfterLateFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		s := newDrainTestServer(t, func(ctx context.Context, _ *api.Request) error { close(started); <-ctx.Done(); return ctx.Err() })
+		peer := drainTestPeer(t, s, true)
+		payload := encodeRequestEnvelope(requestKindCall, "", encodeCallRequest(1, nil, nil))
+		if err := WriteFrame(peer, payload); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+		done := startTimedDrain(t, s)
+		if err := WriteFrame(peer, payload); err != nil {
+			t.Fatal(err)
+		}
+		peer.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("peer disconnect was not observed during drain: %v", err)
+		}
+	})
+}
+
+func TestShutdownRejectsQueuedStreamAfterAcceptedCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		s := newDrainTestServer(t, func(ctx context.Context, req *api.Request) error {
+			<-release
+			req.Buf.B = append(req.Buf.B, 7)
+			return nil
+		})
+		peer := drainTestPeer(t, s, true)
+		for _, kind := range []byte{requestKindCall, requestKindStream} {
+			if err := WriteFrame(peer, encodeRequestEnvelope(kind, "", encodeCallRequest(1, nil, nil))); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		done := startTimedDrain(t, s)
+		close(release)
+		if frame, err := ReadFrame(peer, nil); err != nil || !bytes.Equal(frame, []byte{statusOK, 7}) {
+			t.Fatalf("lost admitted call: %x, %v", frame, err)
+		}
+		requireStreamRestart(t, peer)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestShutdownCancelsIndependentUnaryContext(t *testing.T) {
+	for _, trigger := range []string{"disconnect", "deadline"} {
+		t.Run(trigger, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				type key struct{}
+				verified, cancel := context.WithTimeout(context.WithValue(t.Context(), key{}, "user"), time.Minute)
+				defer cancel()
+				started, stopped := make(chan struct{}), make(chan struct{})
+				s := newDrainTestServer(t, func(ctx context.Context, _ *api.Request) error {
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != time.Minute || ctx.Value(key{}) != "user" {
+						t.Error("lost verifier values or deadline")
+					}
+					close(started)
+					<-ctx.Done()
+					close(stopped)
+					return ctx.Err()
+				})
+				s.internalRequestContext = func(context.Context, string) (context.Context, error) { return verified, nil }
+				peer := drainTestPeer(t, s, true)
+				if err := WriteFrame(peer, encodeRequestEnvelope(requestKindCall, "example", encodeCallRequest(1, nil, nil))); err != nil {
+					t.Fatal(err)
+				}
+				<-started
+				if trigger == "disconnect" {
+					_ = peer.Close()
+				} else if err := <-startTimedDrain(t, s); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected a full drain period: %v", err)
+				}
+				synctest.Wait()
+				select {
+				case <-stopped:
+				default:
+					t.Error("handler did not observe " + trigger)
+				}
+				if verified.Err() != nil {
+					t.Error("server canceled a context owned by the verifier")
+				}
+			})
+		})
+	}
+}
+
+func TestVerifiedRequestKeepsConnectionCancellation(t *testing.T) {
+	verified := t.Context()
+	s := &Server{internalRequestContext: func(context.Context, string) (context.Context, error) {
+		return verified, nil
+	}}
+	parent, cancel := context.WithCancel(verified)
+	cancel()
+	ctx, release, err := s.requestContext(parent, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release.close()
+	if !errors.Is(ctx.Err(), context.Canceled) || verified.Err() != nil {
+		t.Fatal("a late verifier result lost cancellation or canceled its owner")
+	}
+}
+
+func TestShutdownCancelsForwardedSourceBeforeWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := api.NewRouter()
+		verified := t.Context()
+		rt.InternalRequestContext = func(context.Context, string) (context.Context, error) { return verified, nil }
+		started, released := make(chan struct{}), make(chan struct{})
+		rt.HandleStreamForwarded("watch", func(source context.Context, _ *api.Request, _ any) (api.PreparedStreamSource, error) {
+			return api.PreparedStreamSource{
+				Run: func(ctx context.Context, _ *api.Stream) error {
+					close(started)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+				Close: func() {
+					// The forwarder started its remote work with the preparation
+					// context. Only that worker can return its connection.
+					<-source.Done()
+					close(released)
+				},
+			}, nil
+		})
+		s, peer := startStreamDuringDrain(t, rt, "example")
+		requireStreamACK(t, peer)
+		<-started
+		done := startTimedDrain(t, s)
+		requireStreamRestart(t, peer)
+		if err := <-done; err != nil {
+			t.Errorf("source held until the deadline: %v", err)
+		}
+		<-released
+		if verified.Err() != nil {
+			t.Fatal("closed the verifier's parent")
+		}
+	})
+}

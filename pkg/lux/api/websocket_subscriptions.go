@@ -89,7 +89,6 @@ func (h *StreamHub) unsubscribeWebSocket(apiName string, sub *StreamSub, origin 
 	} else if wait {
 		// The producer, writer or slow-subscriber removal may own the release.
 		// Application releases are isolated and may reenter subscription cleanup.
-		sub.releaseMu.Lock()
-		sub.releaseMu.Unlock()
+		sub.waitRelease()
 	}
 }

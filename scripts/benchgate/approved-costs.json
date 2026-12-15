@@ -221,6 +221,16 @@
       "maxBytes": 45,
       "maxAllocs": 1,
       "reason": "必要正确性成本仅限 PR #243 修复 8fd21e439b9aa680e4f837e33b9d913a0c850d28 的本样例。Linux amd64、AMD EPYC 7763、Go 1.27.4 上，run 47127240118 attempt 1 的认证产物 15733387170 中两组各十对样本，最大单对正差分别 40 和 45 B，均增加 1 次分配。pgx 在同一次往返处理新增的 RELEASE 响应，立即释放服务器的保存点。耗时和其他事务样例继续按原门禁检查。 This correctness cost is scoped to the exact nested rollback sample of PR #243 fix 8fd21e4 against the stated baseline on Linux amd64. Artifact 15733387170 from run 47127240118 attempt 1 recorded maximum paired allocation increases of 40 B and 45 B across two ten-pair sets, each with 1 added allocation for the RELEASE response in the same round trip. Timing and all other transaction cases retain their gates."
+    },
+    {
+      "id": "luvia-standard-startup-drain-main6510a7b",
+      "baseSHA": "6510a7beb056052880ad1b0551d594bf8c2434d3",
+      "package": "github.com/light-speak/luxo/pkg/lux/luvia",
+      "benchmark": "GatewayStandardStartStop-2",
+      "platform": "linux/amd64",
+      "maxBytes": 32,
+      "maxAllocs": 0,
+      "reason": "仅限 PR #309 的标准 HTTP 网关启动。为避免滚动退出时丢失已到达长连接的请求，监听器需要跟踪连接状态和退出通知。Go 1.27.4、Linux amd64、Xeon 6975P-C，run 49459644609 产物 16843822428 在 6510a7be 与 d77f00e5 上的两组各十对样本均增加 32 B。耗时、分配次数和逐请求路径不适用。 Standard HTTP gateway startup only. The listener tracks live connections and drain completion to preserve requests already crossing keep-alive sockets. Both sets of ten pairs in artifact 16843822428 added 32 bytes on Go 1.27.4 Linux amd64. Timing, allocation count and per-request paths retain their gates."
     }
   ]
 }

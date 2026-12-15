@@ -29,6 +29,8 @@ import (
 type wsConn struct {
 	writeDeadline   wsWriteDeadline
 	upgrade         webSocketUpgrade
+	workers         sync.WaitGroup     // producers and releases can outlive the read loop
+	preparing       context.CancelFunc // guarded by webSocketRegistry.mu
 	limits          *WebSocketLimits
 	responseLimit   int
 	calls           atomic.Int64
@@ -186,6 +188,7 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(int64(rt.bodyLimits.RequestBytes))
+	defer ws.workers.Wait()
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -469,16 +472,31 @@ func (rt *Router) handleWSStreamBinary(ctx context.Context, ws *wsConn, data []b
 
 func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs *connectionSubscriptions, id uint64, req *Request, params map[string]any, binary bool) {
 	apiName := req.API
-	if !rt.webSockets.accepts(ws) {
+	subCtx, cancel := context.WithCancel(ctx)
+	if !rt.webSockets.setPreparation(ws, cancel) {
+		cancel()
 		rt.rejectSubscription(ctx, ws, id, binary, errServiceRestart)
 		return
 	}
-	prepared, identity, err := rt.prepareStreamHandlerMode(ctx, req, connSubs.managedWS)
+	prepared, identity, err := rt.prepareStreamHandlerMode(subCtx, req, connSubs.managedWS)
+	if !rt.webSockets.setPreparation(ws, nil) {
+		if prepared.release != nil {
+			releaseStreamSource(prepared.release)
+		}
+		err = errServiceRestart
+	}
 	if err != nil {
+		cancel()
 		rt.rejectSubscription(ctx, ws, id, binary, err)
 		return
 	}
-	sub, subCtx, writerCtx := rt.Streams.subscribePreparedWS(ctx, apiName, params, identity, preparedStreamFieldMask(req, prepared), binary, prepared)
+	if prepared.directClose {
+		// A managed TCP source disarms its cancellation hook before
+		// closing. Do not cancel its parent when stopping the producer.
+		prepared.releaseAfterClose(cancel)
+		subCtx, cancel = context.WithCancel(ctx)
+	}
+	sub, writerCtx := rt.Streams.subscribePreparedWriter(ctx, apiName, params, identity, preparedStreamFieldMask(req, prepared), binary, prepared, cancel)
 	if sub == nil {
 		if prepared.release != nil {
 			releaseStreamSource(prepared.release)
@@ -499,10 +517,20 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 	if err != nil {
 		rt.Streams.unsubscribeWebSocket(apiName, sub, cancelWebSocketSubscription)
 		connSubs.remove(id, sub)
+		sub.waitRelease()
 		return
 	}
-	go rt.writeSubscription(writerCtx, ws, apiName, id, sub, connSubs)
-	rt.startNativeStreamHandler(subCtx, apiName, identity, sub, prepared.run)
+	ws.workers.Add(1)
+	go func() {
+		defer ws.workers.Done()
+		rt.writeSubscription(writerCtx, ws, apiName, id, sub, connSubs)
+		// A slow-subscriber cleanup can own the application release.
+		// Managed TCP teardown already joins its owner on disconnect.
+		if !sub.directClose {
+			sub.waitRelease()
+		}
+	}()
+	rt.startNativeStreamHandler(subCtx, apiName, sub, prepared.run, &ws.workers)
 }
 
 func (rt *Router) rejectSubscription(ctx context.Context, ws *wsConn, id uint64, binary bool, err error) {
@@ -544,13 +572,18 @@ func (h *StreamHub) subscribeWS(ctx context.Context, apiName string, params map[
 
 func (h *StreamHub) subscribePreparedWS(ctx context.Context, apiName string, params map[string]any, identity any, mask []byte, binary bool, prepared preparedStream) (*StreamSub, context.Context, context.Context) {
 	producer, cancelProducer := context.WithCancel(ctx)
+	sub, writer := h.subscribePreparedWriter(ctx, apiName, params, identity, mask, binary, prepared, cancelProducer)
+	return sub, producer, writer
+}
+
+func (h *StreamHub) subscribePreparedWriter(ctx context.Context, apiName string, params map[string]any, identity any, mask []byte, binary bool, prepared preparedStream, cancelProducer context.CancelFunc) (*StreamSub, context.Context) {
 	writer, cancelWriter := context.WithCancel(ctx)
 	sub := h.subscribePreparedMode(apiName, params, identity, mask, binary, cancelProducer, cancelWriter, prepared)
 	if sub == nil {
 		cancelProducer()
 		cancelWriter()
 	}
-	return sub, producer, writer
+	return sub, writer
 }
 
 // IdentityExtractor extracts identity from context.

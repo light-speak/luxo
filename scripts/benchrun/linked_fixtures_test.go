@@ -535,7 +535,7 @@ func TestRPCDeadlineOverlayRejectsChangedProjection(t *testing.T) {
 func verifyRPCNilContextGuardOverlay(t *testing.T, replace map[string]string, dir string) {
 	t.Helper()
 	const fixture = "auth_context_bench_test.go"
-	const witness = "cd1b4a5dd0d0622ce19cfc144057482a1059cd61245cf38cf9205f46aaece2c3"
+	const witness = "3effabf14e492ef6811b79871f20a381ac422d901f1af91278e521d171a6bae5"
 	path := filepath.Join(dir, fixture)
 	projected, err := os.ReadFile(replace[path])
 	if err != nil {
@@ -555,7 +555,8 @@ func TestRPCNilContextGuardOverlayGuardsProjectionBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(performanceProfile+"\n", "\nrpc-nil-context-guard-overlay-v1 "+fixture+"=") {
+	const boundDigests = "cd1b4a5dd0d0622ce19cfc144057482a1059cd61245cf38cf9205f46aaece2c3,3effabf14e492ef6811b79871f20a381ac422d901f1af91278e521d171a6bae5"
+	if !strings.Contains(performanceProfile+"\n", "\nrpc-nil-context-guard-overlay-v2 "+fixture+"="+boundDigests+"\n") {
 		t.Fatal("performance compile profile lacks the RPC nil-context projection binding")
 	}
 	for _, tc := range []struct{ name, before, after, message string }{
@@ -564,12 +565,24 @@ func TestRPCNilContextGuardOverlayGuardsProjectionBoundaries(t *testing.T) {
 		{"missing root", rootFn, "func BenchmarkOther(b *testing.B)", "missing or repeated fixture end"},
 		{"duplicate root", rootFn, rootFn + " {}\n" + rootFn, "missing or repeated fixture end"},
 		{"changed workload", "invalid token", "invalid credentials", "does not match the verified projection"},
+		{"missing release", "release.close()", "release.cancel()", "does not match the verified projection"},
+		{"legacy verifier",
+			`{"After", func() (context.Context, error) {
+					verified, release, err := server.requestContext(ctx, sample.token)
+					if release.cancel != nil {
+						release.close()
+					}
+					return verified, err
+				`, `{"After", func() (context.Context, error) { return server.requestContext(ctx, sample.token) `, ""},
 		{"independent benchmark renamed", "BenchmarkRPCAuthenticationErrorRecovery", "BenchmarkRPCAuthErrorRecovery", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newBenchmarkRunTree(t)
 			writeBenchmarkRunFixture(t, root, filepath.Join(pkg, "other_test.go"), "package rpc")
 			if tc.before != "" {
+				if !strings.Contains(string(data), tc.before) {
+					t.Fatal("nil-context guard fixture changed unexpectedly")
+				}
 				writeBenchmarkRunFixture(t, root, filepath.Join(pkg, fixture), strings.Replace(string(data), tc.before, tc.after, 1))
 			}
 			_, cleanup, err := compileOverlay(root, pkg, tc.message == "", profile)

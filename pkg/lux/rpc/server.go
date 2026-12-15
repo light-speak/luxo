@@ -307,7 +307,10 @@ func (s *Server) processCallContext(ctx context.Context, conn io.Writer, envelop
 		ctx, trace = api.WithRemoteTrace(ctx, envelope.traceID, envelope.fieldPath, envelope.databaseDetails)
 	}
 	authStarted := trace.Start()
-	ctx, err := s.requestContext(ctx, envelope.token)
+	ctx, release, err := s.requestContext(ctx, envelope.token)
+	if release.cancel != nil {
+		defer release.close()
+	}
 	trace.Finish(authStarted, api.DebugSpanMeta{Name: "service.authenticate", Category: "service"})
 	if err != nil {
 		return writeEncodedError(conn, encodeAuthenticationError(err), trace)
@@ -389,8 +392,43 @@ func (s *Server) missingResponseValue(req *api.Request, buf *api.ResponseBuf) bo
 	return definition != nil && definition.ReturnType != ""
 }
 
+// The same lock orders shutdown, stream preparation and ACK admission.
+// Stream setup always has a single owner on a dedicated connection.
+func (s *Server) setStreamPreparation(conn net.Conn, cancel context.CancelFunc) bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.closing.Load() {
+		return false
+	}
+	if r := s.connections[conn]; r != nil {
+		r.preparing = cancel
+	}
+	return true
+}
+
 func (s *Server) processStream(parent context.Context, conn net.Conn, envelope requestEnvelope) {
-	ctx, err := s.requestContext(parent, envelope.token)
+	var stream *api.InternalStream
+	setup, cancel := context.WithCancel(parent)
+	// The remote subscription may still be using its setup context.
+	// Stop it before waiting for the producer and its cleanup to return.
+	defer func() {
+		cancel()
+		if stream != nil {
+			stream.CloseAndWait()
+		}
+	}()
+	if !s.setStreamPreparation(conn, cancel) {
+		writeStreamRestart(conn)
+		return
+	}
+	ctx, release, err := s.requestContext(setup, envelope.token)
+	if release.cancel != nil {
+		defer release.close()
+	}
+	if s.closing.Load() {
+		writeStreamRestart(conn)
+		return
+	}
 	if err != nil {
 		WriteFrame(conn, encodeAuthenticationError(err))
 		return
@@ -402,19 +440,24 @@ func (s *Server) processStream(parent context.Context, conn net.Conn, envelope r
 		return
 	}
 	req.Internal = true
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := s.router.PrepareInternalStream(streamCtx, req)
+	stream, err = s.router.PrepareInternalStream(ctx, req)
+	if !s.setStreamPreparation(conn, nil) {
+		writeStreamRestart(conn)
+		return
+	}
 	if err != nil {
 		writeApplicationError(conn, normalizeHandlerError(err, false), nil)
 		return
 	}
-	defer stream.Close()
 	if err := writeStatusFrame(conn, statusOK, nil); err != nil {
 		return
 	}
 	stream.Start()
-	s.pumpInternalStream(streamCtx, conn, stream)
+	s.pumpInternalStream(ctx, conn, stream)
+}
+
+func writeStreamRestart(conn net.Conn) {
+	_ = WriteFrame(conn, encodeError(503, "ServiceRestart", "service restarting"))
 }
 
 func (s *Server) pumpInternalStream(ctx context.Context, conn net.Conn, stream *api.InternalStream) {
@@ -431,7 +474,7 @@ func (s *Server) pumpInternalStream(ctx context.Context, conn net.Conn, stream *
 		case <-ctx.Done():
 			return
 		case <-s.done:
-			WriteFrame(conn, encodeError(503, "ServiceRestart", "service restarting"))
+			writeStreamRestart(conn)
 			return
 		}
 	}
@@ -444,27 +487,51 @@ func writeStreamResult(w io.Writer, err error) error {
 	return writeApplicationError(w, normalizeHandlerError(err, true), nil)
 }
 
-func (s *Server) requestContext(ctx context.Context, token string) (context.Context, error) {
+// Only a verifier with an independent lifetime needs cancellation bridging.
+// Return the two handles by value so the usual path needs no closure.
+type verifierRelease struct {
+	detach func() bool
+	cancel context.CancelFunc
+}
+
+func (r verifierRelease) close() {
+	r.detach()
+	r.cancel()
+}
+
+func (s *Server) requestContext(ctx context.Context, token string) (context.Context, verifierRelease, error) {
 	if token == "" {
-		return ctx, nil
+		return ctx, verifierRelease{}, nil
 	}
 	if s.internalRequestContext == nil {
-		return nil, fmt.Errorf("RPC bearer verification is not configured")
+		return nil, verifierRelease{}, fmt.Errorf("RPC bearer verification is not configured")
 	}
 	return s.verifyRequestContext(ctx, token)
 }
 
-func (s *Server) verifyRequestContext(ctx context.Context, token string) (verified context.Context, err error) {
+func (s *Server) verifyRequestContext(ctx context.Context, token string) (verified context.Context, release verifierRelease, err error) {
 	defer func() {
 		if recover() != nil {
 			verified, err = nil, errAuthenticationPanic
 		}
 	}()
 	verified, err = s.internalRequestContext(ctx, token)
-	if err == nil && verified == nil {
-		return nil, fmt.Errorf("RPC bearer verifier returned no context")
+	if err != nil {
+		return nil, release, err
 	}
-	return verified, err
+	if verified == nil {
+		return nil, release, fmt.Errorf("RPC bearer verifier returned no context")
+	}
+	if verified.Done() != ctx.Done() {
+		// Preserve values and deadlines without canceling the verifier's
+		// own context. AfterFunc alone can run after dispatch starts.
+		verified, release.cancel = context.WithCancel(verified)
+		release.detach = context.AfterFunc(ctx, release.cancel)
+		if ctx.Err() != nil {
+			release.cancel()
+		}
+	}
+	return verified, release, nil
 }
 
 // callHandler calls the handler with panic recovery so a panicking handler

@@ -66,6 +66,11 @@ type preparedStream struct {
 	directClose bool // safe only for a framework-owned WS connection teardown
 }
 
+func (p *preparedStream) releaseAfterClose(cancel context.CancelFunc) {
+	release := p.release
+	p.release = func() { defer cancel(); release() }
+}
+
 func (p preparedStream) valid() bool { return p.run != nil || p.bind != nil }
 
 func (r streamHandlerRoute) preparesInputs() bool { return r.prepare != nil || r.eventPrepare != nil }
@@ -232,15 +237,15 @@ func (rt *Router) streamInputValues(req *Request) map[string]any {
 
 type pendingStreamRelease struct {
 	callback func()
-	managed  *sync.Mutex
+	owner    *StreamSub
 }
 
 func (r pendingStreamRelease) run() {
-	if r.managed == nil {
+	defer r.owner.releaseMu.Unlock()
+	if !r.owner.directClose {
 		releaseStreamSource(r.callback)
 		return
 	}
-	defer r.managed.Unlock()
 	invokeStreamSourceRelease(r.callback)
 }
 

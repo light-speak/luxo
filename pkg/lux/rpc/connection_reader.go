@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"io"
 	"net"
 	"sync"
 )
@@ -27,6 +28,7 @@ const (
 type connectionReader struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
+	preparing   context.CancelFunc // guarded by server.connMu until stream admission
 	conn        net.Conn
 	server      *Server
 	ready       sync.Cond
@@ -47,6 +49,11 @@ type connectionReader struct {
 // Admission and the final write share mu, so shutdown cannot miss either
 // a just-claimed frame or a connection that has just become idle.
 func (r *connectionReader) beginDrain() {
+	// The server holds connMu. Interrupt pending stream setup, not an
+	// accepted unary handler or the writer sending the restart frame.
+	if r.preparing != nil {
+		r.preparing()
+	}
 	r.mu.Lock()
 	idle := !r.busy
 	r.mu.Unlock()
@@ -183,7 +190,9 @@ func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bo
 		r.mu.Unlock()
 		// The dispatcher owns the last response. Returning from run before
 		// it finishes would close its socket and cancel the accepted call.
-		<-r.ctx.Done()
+		// Keep observing EOF after any late frame. Neither a second call
+		// nor a partial header can hide disconnect from an active handler.
+		_, _ = io.Copy(io.Discard, &r.input)
 		return false, false
 	}
 	defer r.mu.Unlock()

@@ -2,12 +2,14 @@
 
 package idleprobe
 
-import "golang.org/x/sys/unix"
+import "syscall"
 
 func SocketIdle(fd uintptr) bool {
+	// The standard library keeps the unused address on the stack.
+	// With x/sys/unix.Recvfrom the Linux address escapes on every borrow.
 	var pending [1]byte
-	_, _, err := unix.Recvfrom(int(fd), pending[:], unix.MSG_DONTWAIT|unix.MSG_PEEK)
+	_, _, err := syscall.Recvfrom(int(fd), pending[:], syscall.MSG_DONTWAIT|syscall.MSG_PEEK)
 	// An idle RPC socket has no pending bytes. EOF, unsolicited bytes, and
 	// transport failures make it unsuitable for the next request.
-	return err == unix.EAGAIN || err == unix.EWOULDBLOCK || err == unix.EINTR
+	return err == syscall.EAGAIN || err == syscall.EWOULDBLOCK || err == syscall.EINTR
 }
