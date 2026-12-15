@@ -373,9 +373,7 @@ func TestHelmGatewayDeployment(t *testing.T) {
 		"kind: Deployment",
 		"component: gateway",
 		"containerPort:",
-		"livenessProbe:",
-		"readinessProbe:",
-		"/health",
+		`include "luxo.containerLifecycle"`,
 		"image:",
 		"gateway",
 		"resources:",
@@ -429,7 +427,8 @@ func TestHelmModuleStartupDefaults(t *testing.T) {
 	}
 }
 
-func TestHelmModuleStartupRendering(t *testing.T) {
+func helmDeploymentRenderer(t *testing.T) func(string, ...string) ([]byte, error) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("Helm is required for chart rendering")
@@ -447,12 +446,19 @@ func TestHelmModuleStartupRendering(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return func(name string, options ...string) ([]byte, error) {
+		args := []string{"template", "demo", dir, "--show-only", "templates/" + name + "-deployment.yaml"}
+		return exec.CommandContext(t.Context(), helm, append(args, options...)...).CombinedOutput()
+	}
+}
+
+func TestHelmModuleStartupRendering(t *testing.T) {
+	deploy := helmDeploymentRenderer(t)
 	render := func(name, override string) ([]byte, error) {
-		args := []string{"template", "demo", dir, "--show-only", "templates/module-" + name + "-deployment.yaml"}
 		if override != "" {
-			args = append(args, "--set", override)
+			return deploy("module-"+name, "--set", override)
 		}
-		return exec.CommandContext(t.Context(), helm, args...).CombinedOutput()
+		return deploy("module-" + name)
 	}
 	const managed = "modules.order_items.startupProbe.periodSeconds=4,modules.order_items.startupProbe.failureThreshold=125,database.autoMigrate=false"
 	for _, sample := range []struct {
@@ -493,87 +499,248 @@ func checkHelmStartupErrors(t *testing.T, render func(string, string) ([]byte, e
 	}
 }
 
-func checkHelmModuleStartup(t *testing.T, data []byte, migrate string, period, failures int) {
+type helmProbe struct {
+	HTTP     struct{ Path, Port string } `yaml:"httpGet"`
+	Period   int                         `yaml:"periodSeconds"`
+	Failures int                         `yaml:"failureThreshold"`
+	Delay    int                         `yaml:"initialDelaySeconds"`
+}
+
+type helmContainer struct {
+	Startup   helmProbe `yaml:"startupProbe"`
+	Live      helmProbe `yaml:"livenessProbe"`
+	Ready     helmProbe `yaml:"readinessProbe"`
+	Env       []struct{ Name, Value string }
+	Lifecycle *struct {
+		PreStop struct {
+			Sleep *struct{ Seconds int }
+			Exec  *struct{ Command []any }
+		} `yaml:"preStop"`
+	}
+}
+
+func (c helmContainer) checkEnv(t *testing.T, name, want string) {
 	t.Helper()
-	type probe struct {
-		HTTP     struct{ Path, Port string } `yaml:"httpGet"`
-		Period   int                         `yaml:"periodSeconds"`
-		Failures int                         `yaml:"failureThreshold"`
+	var found []string
+	for _, env := range c.Env {
+		if env.Name == name {
+			found = append(found, env.Value)
+		}
 	}
-	type container struct {
-		Startup probe `yaml:"startupProbe"`
-		Live    probe `yaml:"livenessProbe"`
-		Ready   probe `yaml:"readinessProbe"`
-		Env     []struct{ Name, Value string }
+	if !slices.Equal(found, []string{want}) {
+		t.Errorf("%s = %v, want %s", name, found, want)
 	}
+}
+
+func (c helmContainer) checkProbes(t *testing.T) {
+	t.Helper()
+	if got := c.Live; got.HTTP.Path != "/health" || got.HTTP.Port != "http" || got.Delay != 5 || got.Period != 10 {
+		t.Errorf("unexpected liveness probe %+v", got)
+	}
+	if got := c.Ready; got.HTTP.Path != "/ready" || got.HTTP.Port != "http" || got.Delay != 3 || got.Period != 5 {
+		t.Errorf("unexpected readiness probe %+v", got)
+	}
+}
+
+func helmRenderedContainer(t *testing.T, data []byte) (helmContainer, int) {
+	t.Helper()
 	var deployment struct {
 		Spec struct {
+			Strategy struct {
+				Type    string
+				Rolling struct {
+					Unavailable *int `yaml:"maxUnavailable"`
+					Surge       int  `yaml:"maxSurge"`
+				} `yaml:"rollingUpdate"`
+			}
 			Template struct {
-				Spec struct{ Containers []container }
+				Spec struct {
+					Grace      int `yaml:"terminationGracePeriodSeconds"`
+					Containers []helmContainer
+				}
 			}
 		}
 	}
 	if err := yaml.Unmarshal(data, &deployment); err != nil {
 		t.Fatal(err)
 	}
-	containers := deployment.Spec.Template.Spec.Containers
-	if len(containers) != 1 {
-		t.Fatalf("got %d module containers", len(containers))
+	s := deployment.Spec.Strategy
+	if s.Type != "RollingUpdate" || s.Rolling.Unavailable == nil || *s.Rolling.Unavailable != 0 || s.Rolling.Surge != 1 {
+		t.Errorf("invalid rollout strategy %+v", s)
 	}
-	c := containers[0]
-	if c.Startup.Period != period || c.Startup.Failures != failures || c.Startup.HTTP.Path != "/health" || c.Startup.HTTP.Port != "http" {
+	pod := deployment.Spec.Template.Spec
+	if len(pod.Containers) != 1 {
+		t.Fatalf("got %d containers", len(pod.Containers))
+	}
+	c := pod.Containers[0]
+	c.checkProbes(t)
+	return c, pod.Grace
+}
+
+func checkHelmModuleStartup(t *testing.T, data []byte, migrate string, period, failures int) {
+	t.Helper()
+	c, _ := helmRenderedContainer(t, data)
+	if c.Startup.Period != period || c.Startup.Failures != failures || c.Startup.HTTP != c.Live.HTTP {
 		t.Errorf("unexpected startup probe %+v, want period %d and failure threshold %d", c.Startup, period, failures)
 	}
-	if c.Live.HTTP != c.Startup.HTTP || c.Ready.HTTP.Path != "/ready" || c.Ready.HTTP.Port != "http" {
-		t.Errorf("unexpected liveness/readiness probes %+v / %+v", c.Live, c.Ready)
+	c.checkEnv(t, "AUTO_MIGRATE", migrate)
+}
+
+func TestHelmRolloutDefaults(t *testing.T) {
+	chart := GenerateHelmFiles(makeHelmResult("user"), "demo")
+	var values struct{ Shutdown map[string]int }
+	if err := yaml.Unmarshal(chart.Files["values.yaml"], &values); err != nil {
+		t.Fatal(err)
 	}
-	var found []string
-	for _, env := range c.Env {
-		if env.Name == "AUTO_MIGRATE" {
-			found = append(found, env.Value)
+	want := map[string]int{"preStopSeconds": 5, "gracefulTimeoutSeconds": 30, "terminationGracePeriodSeconds": 60}
+	if !maps.Equal(values.Shutdown, want) {
+		t.Errorf("shutdown = %v, want %v", values.Shutdown, want)
+	}
+	for _, name := range []string{"gateway", "module-user"} {
+		deployment := string(chart.Files["templates/"+name+"-deployment.yaml"])
+		for _, key := range []string{"strategy:", "terminationGracePeriodSeconds:", "name: GRACEFUL_TIMEOUT"} {
+			if !strings.Contains(deployment, key) {
+				t.Errorf("%s missing %s", name, key)
+			}
 		}
 	}
-	if !slices.Equal(found, []string{migrate}) {
-		t.Errorf("AUTO_MIGRATE = %v, want %s", found, migrate)
+}
+
+func TestHelmRolloutTemplateAllocations(t *testing.T) {
+	long := strings.Repeat("a", helmLabelLimit)
+	for _, tc := range []struct {
+		name   string
+		render func() []byte
+	}{
+		{"gateway", func() []byte { return generateGatewayDeployment(false) }},
+		{"gateway-nats", func() []byte { return generateGatewayDeployment(true) }},
+		{"module", func() []byte {
+			return generateModuleDeployment(moduleInfo{name: "order_items"}, "order-items", "order_items", helmBackends{})
+		}},
+		{"module-stream", func() []byte {
+			return generateModuleDeployment(moduleInfo{name: "user", hasStreams: true}, "user", "user", helmBackends{selection: EntryBackends{Events: "nats"}})
+		}},
+		{"module-queue-cache", func() []byte {
+			return generateModuleDeployment(moduleInfo{name: long, hasCache: true}, long, long, helmBackends{selection: EntryBackends{Queue: "nats"}, cache: true, redis: true})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output []byte
+			if got := testing.AllocsPerRun(20, func() { output = tc.render() }); got != 1 {
+				t.Errorf("expected one owned deployment buffer, got %g allocations", got)
+			}
+			if !bytes.Contains(output, []byte("terminationGracePeriodSeconds")) {
+				t.Fatal("missing shutdown budget")
+			}
+		})
+	}
+}
+
+func TestHelmRolloutRendering(t *testing.T) {
+	render := helmDeploymentRenderer(t)
+	const tuned = "shutdown.preStopSeconds=9,shutdown.gracefulTimeoutSeconds=46,shutdown.terminationGracePeriodSeconds=65"
+	for _, tc := range []struct {
+		name, version, override string
+		wait, timeout, grace    int
+		native                  bool
+	}{
+		{"gateway", "1.34.0", "", 5, 30, 60, true},
+		{"module-order_items", "1.35.5+k3s1", tuned, 9, 46, 65, true},
+		{"gateway", "1.33.11", tuned, 9, 46, 65, false},
+		{"module-user", "1.28.0", "shutdown=null", 5, 30, 60, false},
+		{"gateway", "1.35.0", "shutdown.preStopSeconds=0", 0, 30, 60, true},
+		{"module-user", "1.33.0", "shutdown.preStopSeconds=0,shutdown.terminationGracePeriodSeconds=40", 0, 30, 40, false},
+		{"module-user", "1.34.1", "shutdown.preStopSeconds=0,shutdown.gracefulTimeoutSeconds=2147483637,shutdown.terminationGracePeriodSeconds=2147483647", 0, 2147483637, 2147483647, true},
+	} {
+		t.Run(tc.name+"/"+tc.version, func(t *testing.T) {
+			args := []string{"--kube-version", tc.version}
+			if tc.override != "" {
+				args = append(args, "--set", tc.override)
+			}
+			data, err := render(tc.name, args...)
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, data)
+			}
+			checkHelmRollout(t, data, tc.wait, tc.timeout, tc.grace, tc.native)
+		})
+	}
+}
+
+func TestHelmRejectsInvalidShutdown(t *testing.T) {
+	render := helmDeploymentRenderer(t)
+	for _, override := range []string{
+		"shutdown=false",
+		"shutdown.preStopSecond=3",
+		"shutdown.preStopSeconds=-1",
+		"shutdown.preStopSeconds=1.5",
+		"shutdown.gracefulTimeoutSeconds=0",
+		"shutdown.gracefulTimeoutSeconds=true",
+		"shutdown.terminationGracePeriodSeconds=2147483648",
+		"shutdown.terminationGracePeriodSeconds=44",
+		"shutdown.preStopSeconds=21",
+		"shutdown.gracefulTimeoutSeconds=46",
+	} {
+		if data, err := render("gateway", "--set", override); err == nil || !bytes.Contains(data, []byte("shutdown")) {
+			t.Errorf("expected shutdown diagnostic for %s, got %v\n%s", override, err, data)
+		}
+	}
+	if data, err := render("gateway", "--set-string", "shutdown.preStopSeconds=5"); err == nil || !bytes.Contains(data, []byte("shutdown")) {
+		t.Errorf("expected numeric type diagnostic, got %v\n%s", err, data)
+	}
+}
+
+func checkHelmRollout(t *testing.T, data []byte, wait, timeout, grace int, native bool) {
+	t.Helper()
+	c, got := helmRenderedContainer(t, data)
+	if got != grace {
+		t.Errorf("terminationGracePeriodSeconds = %d, want %d", got, grace)
+	}
+	c.checkEnv(t, "GRACEFUL_TIMEOUT", strconv.Itoa(timeout)+"s")
+	if wait == 0 {
+		if c.Lifecycle != nil {
+			t.Errorf("zero delay should omit the lifecycle hook, got %+v", c.Lifecycle)
+		}
+		return
+	}
+	if c.Lifecycle == nil {
+		t.Fatal("missing lifecycle hook")
+	}
+	hook := c.Lifecycle.PreStop
+	if native {
+		if hook.Exec != nil || hook.Sleep == nil || hook.Sleep.Seconds != wait {
+			t.Errorf("expected native sleep for %d seconds, got %+v", wait, hook)
+		}
+	} else if hook.Sleep != nil || hook.Exec == nil || !slices.Equal(hook.Exec.Command, []any{"/bin/sleep", strconv.Itoa(wait)}) {
+		t.Errorf("expected sleep command for %d seconds, got %+v", wait, hook)
 	}
 }
 
 func TestHelmDeploymentReadinessAndLivenessProbes(t *testing.T) {
 	helm := GenerateHelmFiles(makeHelmResult("user", "post"), "myapp")
-	type probe struct {
-		HTTPGet struct {
-			Path string `yaml:"path"`
-			Port string `yaml:"port"`
-		} `yaml:"httpGet"`
+	for _, name := range []string{"gateway", "module-user", "module-post"} {
+		file := helm.Files["templates/"+name+"-deployment.yaml"]
+		if bytes.Count(file, []byte(`include "luxo.containerLifecycle"`)) != 1 {
+			t.Errorf("%s missing shared container lifecycle", name)
+		}
 	}
-	for _, deployment := range []string{"gateway", "module-user", "module-post"} {
-		t.Run(deployment, func(t *testing.T) {
-			file := helm.Files["templates/"+deployment+"-deployment.yaml"]
-			const start = "          livenessProbe:\n"
-			const end = "          resources:\n"
-			index := bytes.Index(file, []byte(start))
-			if index < 0 {
-				t.Fatal("missing liveness probe")
-			}
-			block, _, found := bytes.Cut(file[index:], []byte(end))
-			if !found {
-				t.Fatal("missing resource boundary after probes")
-			}
-			var probes struct {
-				Liveness  probe `yaml:"livenessProbe"`
-				Readiness probe `yaml:"readinessProbe"`
-			}
-			if err := yaml.Unmarshal(block, &probes); err != nil {
-				t.Fatal(err)
-			}
-			if got := probes.Liveness.HTTPGet; got.Path != "/health" || got.Port != "http" {
-				t.Errorf("liveness probe = %+v, want /health on http", got)
-			}
-			if got := probes.Readiness.HTTPGet; got.Path != "/ready" || got.Port != "http" {
-				t.Errorf("readiness probe = %+v, want /ready on http", got)
-			}
-		})
+	helpers := string(helm.Files["templates/_helpers.tpl"])
+	_, body, found := strings.Cut(helpers, `{{- define "luxo.containerLifecycle" -}}`)
+	if !found {
+		t.Fatal("missing lifecycle definition")
 	}
+	probes := strings.Index(body, "livenessProbe:")
+	if probes < 0 {
+		t.Fatal("missing liveness probe")
+	}
+	block, _, found := strings.Cut(body[probes:], "{{- end }}")
+	if !found {
+		t.Fatal("missing lifecycle boundary")
+	}
+	var c helmContainer
+	if err := yaml.Unmarshal([]byte(block), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.checkProbes(t)
 }
 
 func TestHelmGatewayService(t *testing.T) {
@@ -609,8 +776,7 @@ func TestHelmModuleDeployment(t *testing.T) {
 			"LUXO_PORT",
 			"DEPLOY_MODE",
 			"cluster",
-			"livenessProbe:",
-			"readinessProbe:",
+			`include "luxo.containerLifecycle"`,
 			"/health",
 			"resources:",
 			"envFrom:",
