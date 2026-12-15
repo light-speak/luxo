@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 type incomingRequest struct {
@@ -48,16 +49,21 @@ type connectionReader struct {
 
 // Admission and the final write share mu, so shutdown cannot miss either
 // a just-claimed frame or a connection that has just become idle.
-func (r *connectionReader) beginDrain() {
+func (r *connectionReader) beginDrain(until time.Time) {
 	// The server holds connMu. Interrupt pending stream setup, not an
 	// accepted unary handler or the writer sending the restart frame.
 	if r.preparing != nil {
 		r.preparing()
 	}
+	// A borrower may already be sending a request. Only time out an idle
+	// reader: expiring a busy reader also cancels its accepted handler.
 	r.mu.Lock()
-	idle := !r.busy
+	failed := !r.busy && r.conn.SetReadDeadline(until) != nil
+	if failed {
+		r.cancel()
+	}
 	r.mu.Unlock()
-	if idle {
+	if failed {
 		r.close()
 	}
 }
@@ -209,14 +215,21 @@ func (r *connectionReader) waitForQueuedHeader() bool {
 
 func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bool) {
 	r.mu.Lock()
-	if r.server.closing.Load() {
-		r.mu.Unlock()
-		// The dispatcher owns the last response. Returning from run before
-		// it finishes would close its socket and cancel the accepted call.
-		// Keep observing EOF after any late frame. Neither a second call
-		// nor a partial header can hide disconnect from an active handler.
-		_, _ = io.Copy(io.Discard, &r.input)
-		return false, false
+	if drain := r.server.closing.Load(); drain != nil {
+		if r.busy {
+			r.mu.Unlock()
+			// The dispatcher owns the last response. Observe EOF without
+			// dispatching or closing over an accepted call.
+			_, _ = io.Copy(io.Discard, &r.input)
+			return false, false
+		}
+		// Read deadlines alone cannot stop a buffered or delayed frame.
+		// Remove the idle deadline before handing off to the handler. A
+		// crossing subscription only gets the existing restart terminal.
+		if time.Until(drain.until) <= 0 || r.conn.SetReadDeadline(time.Time{}) != nil {
+			r.mu.Unlock()
+			return false, false
+		}
 	}
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil || r.queued {
@@ -255,8 +268,10 @@ func (r *connectionReader) dispatch(request incomingRequest) bool {
 		r.mu.Lock()
 		r.recycleLocked(request.payload)
 		if !r.queued {
-			r.busy = false
-			keepAlive := !r.server.closing.Load()
+			// Do not let the peer claim another frame between the final
+			// response and the deferred close.
+			keepAlive := !r.server.isClosing()
+			r.busy = !keepAlive
 			r.mu.Unlock()
 			return keepAlive
 		}

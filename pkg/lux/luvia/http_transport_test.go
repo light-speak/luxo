@@ -78,6 +78,45 @@ func TestGatewayStandardProtocolDispatch(t *testing.T) {
 	}
 }
 
+func TestGatewayBoundAddressMatchesListener(t *testing.T) {
+	for _, addr := range []net.Addr{
+		&net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0},
+		&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1"), Port: 4000},
+		&net.TCPAddr{IP: net.IPv6loopback, Port: 65535},
+		&net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 4000, Zone: "eth%1"},
+		&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1"), Port: 4000, Zone: "eth0"},
+		&net.TCPAddr{Port: 4000},
+		&net.UnixAddr{Name: "gateway.sock", Net: "unix"},
+	} {
+		if got, want := gatewayBoundAddress(addr), addr.String(); got != want {
+			t.Fatalf("bound address = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestGatewayTCPListenerReportsBoundAddress(t *testing.T) {
+	t.Setenv("APP_HTTP_TRANSPORT", "standard")
+	for _, addr := range []string{":0", "127.0.0.1:0", "[::ffff:127.0.0.1]:0", "localhost:0", "[::]:0", "[::1]:0"} {
+		t.Run(addr, func(t *testing.T) {
+			reference, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Skipf("unavailable on this host: %v", err)
+			}
+			want := reference.Addr().(*net.TCPAddr)
+			_ = reference.Close()
+			server, served, err := startGatewayServer(addr, http.NotFoundHandler(), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = server.Close(); <-served }()
+			got := server.ingress.Addr().(*net.TCPAddr)
+			if got.Port == 0 || !got.IP.Equal(want.IP) || got.Zone != want.Zone || server.Addr != got.String() {
+				t.Fatalf("binding %q: selected %s, reported %s, reference %s", addr, got, server.Addr, want)
+			}
+		})
+	}
+}
+
 func TestGatewayHTTP2ShutdownStopsNewStreams(t *testing.T) {
 	for _, mode := range []string{"luxo", "standard"} {
 		t.Run(mode, func(t *testing.T) {

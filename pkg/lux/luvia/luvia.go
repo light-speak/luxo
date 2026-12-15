@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -239,7 +240,7 @@ func startGatewayServerWithBodyLimits(addr string, mux http.Handler, certFile, k
 		return nil, nil, fmt.Errorf("listen %s: %w", addr, err)
 	}
 	gateway := &gatewayHTTPServer{h2: h2, Server: http.Server{
-		Addr:         listener.Addr().String(),
+		Addr:         gatewayBoundAddress(listener.Addr()),
 		Handler:      mux,
 		ReadTimeout:  timeouts.read,
 		WriteTimeout: timeouts.write,
@@ -262,6 +263,18 @@ func startGatewayServerWithBodyLimits(addr string, mux http.Handler, certFile, k
 		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}
 	}
 	return startConfiguredGatewayServer(listener, gateway, useTLS)
+}
+
+// Format the bound endpoint once, without separate IP and port strings.
+// TCPAddr.String renders mapped IPv4 as IPv4 and preserves explicit zones.
+func gatewayBoundAddress(addr net.Addr) string {
+	if tcp, ok := addr.(*net.TCPAddr); ok && tcp != nil && tcp.Zone == "" {
+		endpoint := tcp.AddrPort()
+		if endpoint.IsValid() {
+			return netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port()).String()
+		}
+	}
+	return addr.String()
 }
 
 type serverTimeouts struct {

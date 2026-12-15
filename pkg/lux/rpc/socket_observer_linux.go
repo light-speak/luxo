@@ -75,7 +75,7 @@ func (s *Server) registerReadObserver(reader *connectionReader) *fdObserver {
 	}
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing.Load() {
+	if s.isClosing() {
 		return nil
 	}
 	if !s.readObserversStarted {

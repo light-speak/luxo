@@ -36,14 +36,13 @@ type Server struct {
 	registry               *api.APIRegistry
 	internalRequestContext func(context.Context, string) (context.Context, error)
 	listener               net.Listener
-	drained                chan struct{}
 	done                   chan struct{}
 	sem                    chan struct{} // connection semaphore
 	connMu                 sync.Mutex
 	connections            map[net.Conn]*connectionReader
 	readObservers          socketObserverPool
 	readObserversStarted   bool
-	closing                atomic.Bool
+	closing                atomic.Pointer[serverDrain]
 }
 
 // NewServer exports public and internal handlers after registration is complete.
@@ -82,7 +81,7 @@ func (s *Server) CheckReady(ctx context.Context) error {
 	}
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing.Load() || s.listener == nil {
+	if s.isClosing() || s.listener == nil {
 		return fmt.Errorf("rpc: server is not listening")
 	}
 	return nil
@@ -101,7 +100,7 @@ func (s *Server) Serve(ln net.Listener) error {
 		return err
 	}
 	s.connMu.Lock()
-	if s.closing.Load() {
+	if s.isClosing() {
 		s.connMu.Unlock()
 		return nil
 	}
@@ -178,19 +177,41 @@ func (s *Server) retryAccept(err error, delay *time.Duration) (bool, error) {
 	}
 }
 
+// The pointer publishes both the admission boundary and the shared result.
+// Only shutdown with live connections needs to allocate this state.
+type serverDrain struct {
+	until time.Time
+	done  chan struct{}
+}
+
+var serverStopped = &serverDrain{}
+
+func (s *Server) isClosing() bool { return s.closing.Load() != nil }
+
 // Close stops admission, cancels all handlers and waits for them to exit.
 func (s *Server) Close() {
-	if done := s.stopAccepting(true); done != nil {
+	if done := s.stopAccepting(time.Time{}); done != nil {
 		<-done
 	}
 }
 
-// Shutdown stops admission and lets accepted unary requests (including a
-// queued frame) finish in order. Streams end with ServiceRestart. If ctx
-// expires, Shutdown cancels handlers and closes sockets without waiting for
-// non-cooperative application code. Concurrent callers share the same drain.
+// Shutdown stops accepting connections and drains admitted calls in order.
+// An idle, established connection may finish receiving one crossing call
+// within 250 ms or a quarter of the remaining budget, whichever is shorter.
+// Streams end with ServiceRestart. If ctx expires, Shutdown cancels handlers
+// and closes sockets without waiting for non-cooperative application code.
+// Concurrent callers share the same drain.
 func (s *Server) Shutdown(ctx context.Context) error {
-	done := s.stopAccepting(false)
+	if err := ctx.Err(); err != nil {
+		s.stopAccepting(time.Time{})
+		return err
+	}
+	now := time.Now()
+	window := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		window = min(window, deadline.Sub(now)/4)
+	}
+	done := s.stopAccepting(now.Add(window))
 	if done == nil {
 		return nil
 	}
@@ -198,50 +219,46 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		s.stopAccepting(true)
+		s.stopAccepting(time.Time{})
 		return ctx.Err()
 	}
 }
 
-func (s *Server) stopAccepting(force bool) <-chan struct{} {
+// A zero deadline forces all sockets closed immediately.
+func (s *Server) stopAccepting(until time.Time) <-chan struct{} {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing.Load() && (!force || s.ctx.Err() != nil) {
-		return s.drained
+	force := until.IsZero()
+	drain := s.closing.Load()
+	if drain != nil && (!force || s.ctx.Err() != nil) {
+		return drain.done
 	}
-	if force {
+	if force || len(s.connections) == 0 {
 		s.cancel()
 	}
-	if !s.closing.Load() {
-		s.closing.Store(true)
+	if drain == nil {
+		drain = serverStopped
+		if len(s.connections) > 0 {
+			drain = &serverDrain{until: until, done: make(chan struct{})}
+		}
+		s.closing.Store(drain)
 		close(s.done)
 		if s.listener != nil {
 			s.listener.Close()
 		}
-		if len(s.connections) == 0 {
-			s.finishShutdownLocked()
+		if drain == serverStopped {
+			s.closeReadObserversLocked()
 			return nil
 		}
-		s.drained = make(chan struct{})
 	}
 	for conn, reader := range s.connections {
 		if force || reader == nil {
 			conn.Close()
 		} else {
-			reader.beginDrain()
+			reader.beginDrain(until)
 		}
 	}
-	return s.drained
-}
-
-// The last connection releases the shared observer even if the caller timed out.
-func (s *Server) finishShutdownLocked() {
-	s.cancel()
-	s.closeReadObserversLocked()
-	if s.drained != nil {
-		close(s.drained)
-		s.drained = nil
-	}
+	return drain.done
 }
 
 func (s *Server) handleConn(conn net.Conn) {
@@ -252,7 +269,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 
 	s.connMu.Lock()
-	if s.closing.Load() {
+	if s.isClosing() {
 		// Shutdown closed this socket while the handshake was finishing.
 		s.connMu.Unlock()
 		return
@@ -266,7 +283,7 @@ func (s *Server) handleConn(conn net.Conn) {
 func (s *Server) registerConnection(conn net.Conn) bool {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing.Load() {
+	if s.isClosing() {
 		conn.Close()
 		return false
 	}
@@ -277,8 +294,12 @@ func (s *Server) registerConnection(conn net.Conn) bool {
 func (s *Server) unregisterConnection(conn net.Conn) {
 	s.connMu.Lock()
 	delete(s.connections, conn)
-	if s.closing.Load() && len(s.connections) == 0 {
-		s.finishShutdownLocked()
+	// The last connection releases the observer even if shutdown timed out.
+	if drain := s.closing.Load(); drain != nil && drain != serverStopped && len(s.connections) == 0 {
+		s.cancel()
+		s.closeReadObserversLocked()
+		s.closing.Store(serverStopped)
+		close(drain.done)
 	}
 	s.connMu.Unlock()
 }
@@ -397,7 +418,7 @@ func (s *Server) missingResponseValue(req *api.Request, buf *api.ResponseBuf) bo
 func (s *Server) setStreamPreparation(conn net.Conn, cancel context.CancelFunc) bool {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing.Load() {
+	if s.isClosing() {
 		return false
 	}
 	if r := s.connections[conn]; r != nil {
@@ -425,7 +446,7 @@ func (s *Server) processStream(parent context.Context, conn net.Conn, envelope r
 	if release.cancel != nil {
 		defer release.close()
 	}
-	if s.closing.Load() {
+	if s.isClosing() {
 		writeStreamRestart(conn)
 		return
 	}
@@ -477,7 +498,7 @@ func (s *Server) pumpInternalStream(ctx context.Context, conn net.Conn, stream *
 		if ctx.Err() != nil {
 			return
 		}
-		if s.closing.Load() {
+		if s.isClosing() {
 			writeStreamRestart(conn)
 			return
 		}
