@@ -32,7 +32,7 @@ func TestRegistrarEncodingFailureDoesNotSendPartialPayload(t *testing.T) {
 		t.Fatal("invalid registration reported success")
 	}
 	gr.heartbeat()
-	gr.deregister()
+	gr.deregister(context.Background())
 	if calls.Load() != 0 {
 		t.Fatal("encoding failure sent a partial control request")
 	}
@@ -41,7 +41,7 @@ func TestRegistrarEncodingFailureDoesNotSendPartialPayload(t *testing.T) {
 		t.Fatal("corrected registration could not recover")
 	}
 	gr.heartbeat()
-	gr.deregister()
+	gr.deregister(context.Background())
 	if calls.Load() != 3 {
 		t.Fatal("corrected control requests were lost", calls.Load())
 	}
@@ -327,7 +327,7 @@ func TestGatewayRegistrarDeregisterPayloads(t *testing.T) {
 				studioURL: srv.URL, apiKey: "key", projectID: testStudioProjectID, instanceID: "node-1",
 				nodeType: test.nodeType, done: make(chan struct{}), client: srv.Client(),
 			}
-			gr.deregister()
+			gr.deregister(context.Background())
 			if received["$api"] != test.apiName || received["projectId"] != testStudioProjectID || received["instanceId"] != "node-1" {
 				t.Fatalf("deregister payload = %+v", received)
 			}
@@ -576,7 +576,7 @@ func TestGatewayRegistrarDeregisterInvalidURL(t *testing.T) {
 		studioURL: "://invalid", apiKey: "test", instanceID: "gateway-1",
 		client: &http.Client{},
 	}
-	gr.deregister()
+	gr.deregister(context.Background())
 }
 
 func TestGatewayRegistrarRegisterNoIntroKey(t *testing.T) {

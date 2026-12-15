@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -173,7 +174,7 @@ func TestOwnedTracePreservesExportedValues(t *testing.T) {
 	mc.RecordTrace(api.TraceRecord{HeadSampled: true, TraceID: parts[0], APIName: parts[1],
 		ClientName: parts[2], ClientVersion: parts[3], Spans: parts[4], Selection: parts[5],
 		Timestamp: timestamp, Duration: 3 * time.Millisecond, StatusCode: http.StatusOK})
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	select {
 	case got := <-received:
 		if got.TraceID != parts[0] || got.APIName != parts[1] || got.ClientName != parts[2] ||

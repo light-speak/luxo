@@ -188,6 +188,10 @@ func gatewayNodeType() string {
 
 // Close stops the heartbeat loop and removes the node from Studio's live registry.
 func (gr *GatewayRegistrar) Close() {
+	gr.close(context.Background())
+}
+
+func (gr *GatewayRegistrar) close(ctx context.Context) {
 	gr.mu.Lock()
 	if gr.closed {
 		gr.mu.Unlock()
@@ -203,7 +207,9 @@ func (gr *GatewayRegistrar) Close() {
 	// Waiting prevents a delayed startup registration from recreating the node
 	// after graceful deregistration has completed.
 	gr.worker.Wait()
-	gr.deregister()
+	if ctx.Err() == nil {
+		gr.deregister(ctx)
+	}
 }
 
 func (gr *GatewayRegistrar) register() bool {
@@ -306,7 +312,7 @@ func (gr *GatewayRegistrar) heartbeat() {
 	}
 }
 
-func (gr *GatewayRegistrar) deregister() {
+func (gr *GatewayRegistrar) deregister(parent context.Context) {
 	if gr.studioURL == "" || gr.client == nil {
 		return
 	}
@@ -315,7 +321,7 @@ func (gr *GatewayRegistrar) deregister() {
 		fmt.Fprintf(os.Stderr, "[gateway] deregistration encoding failed: %v\n", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gr.studioURL+"/luvia", bytes.NewReader(body))
 	if err != nil {

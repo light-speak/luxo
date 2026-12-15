@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -36,7 +37,7 @@ func TestPendingMetricFieldsAreIsolated(t *testing.T) {
 		mutate(bad)
 		buckets := map[metricBucketKey]*metricBucket{{apiName: "first"}: observationTestBucket("first"),
 			{apiName: "bad"}: bad, {apiName: "last"}: observationTestBucket("last")}
-		mc.exportMetricBuckets(buckets)
+		mc.exportMetricBuckets(context.Background(), buckets)
 		var payload struct{ Buckets []struct{ APIName string } }
 		if len(transport.bodies) != 1 {
 			t.Fatal("valid metrics were not exported", len(transport.bodies))
@@ -101,7 +102,7 @@ func TestMetricUnfittableRecordIsIsolated(t *testing.T) {
 	mc.buckets = make(map[metricBucketKey]*metricBucket)
 	mc.Record("read", time.Millisecond, false)
 	mc.Record(strings.Repeat("\x01", 4096), time.Millisecond, false)
-	mc.flushMetrics()
+	mc.flushMetrics(context.Background())
 	if len(transport.bodies) != 1 || len(mc.buckets) != 0 || mc.DroppedObservations().InvalidMetricBuckets != 1 {
 		t.Fatal("unfittable metric poisoned the batch", mc.DroppedObservations())
 	}
@@ -113,9 +114,9 @@ func TestPendingObservationHeaderFailureCountsLossWithoutSending(t *testing.T) {
 	mc := newTraceCollector("http://studio.invalid", &http.Client{Transport: transport})
 	mc.apiKey = "\xff"
 	buckets := map[metricBucketKey]*metricBucket{{apiName: "read"}: observationTestBucket("read")}
-	mc.exportMetricBuckets(buckets)
+	mc.exportMetricBuckets(context.Background(), buckets)
 	mc.traces = []api.TraceRecord{observationTestTrace("trace")}
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	if len(transport.bodies) != 0 || len(buckets) != 0 || len(mc.traces) != 0 {
 		t.Fatal("invalid metadata was sent or retained")
 	}

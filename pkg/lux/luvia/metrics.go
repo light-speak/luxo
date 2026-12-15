@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -43,10 +44,10 @@ type MetricsCollector struct {
 	traceBytes int
 	traceHead  int
 	dropped    ObservationDrops
-	done       chan struct{}
+	done       chan struct{} // Closed after the final export, for concurrent Close callers.
 	closed     bool
 	worker     sync.WaitGroup
-	closeWait  sync.WaitGroup
+	stopExport context.CancelFunc
 
 	traceSampleRate float64
 
@@ -209,40 +210,61 @@ func shouldSampleTrace(traceID string, rate float64) bool {
 // Concurrent callers wait for the same drain. Failed final exports remain pending;
 // shutdown does not promise delivery when Studio is unavailable.
 func (mc *MetricsCollector) Close() {
+	mc.close(context.Background())
+}
+
+func (mc *MetricsCollector) close(ctx context.Context) {
 	mc.mu.Lock()
 	if mc.closed {
 		mc.mu.Unlock()
-		mc.closeWait.Wait()
+		<-mc.done
 		return
 	}
-	mc.closeWait.Add(1)
 	mc.closed = true
+	stop := mc.stopExport
 	mc.mu.Unlock()
-	close(mc.done)
+	if stop != nil {
+		stop()
+	}
+	// The interrupted export owns detached batches until it acknowledges or
+	// requeues them. Only retry unacknowledged observations, on a fresh context.
 	mc.worker.Wait()
-	mc.flush()
-	mc.closeWait.Done()
+	mc.flush(ctx)
+	close(mc.done)
 }
 
 func (mc *MetricsCollector) flushLoop() {
+	mc.mu.Lock()
+	if mc.closed {
+		mc.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	mc.stopExport = cancel
+	mc.mu.Unlock()
+	defer cancel()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			mc.flush()
-		case <-mc.done:
+			mc.flush(ctx)
+		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-func (mc *MetricsCollector) flush() {
-	mc.flushMetrics()
-	mc.flushTraces()
+func (mc *MetricsCollector) flush(ctx context.Context) {
+	if ctx.Err() == nil {
+		mc.flushMetrics(ctx)
+	}
+	if ctx.Err() == nil {
+		mc.flushTraces(ctx)
+	}
 }
 
-func (mc *MetricsCollector) flushMetrics() {
+func (mc *MetricsCollector) flushMetrics(ctx context.Context) {
 	mc.mu.Lock()
 	if len(mc.buckets) == 0 {
 		mc.mu.Unlock()
@@ -252,10 +274,10 @@ func (mc *MetricsCollector) flushMetrics() {
 	mc.buckets = make(map[metricBucketKey]*metricBucket)
 	mc.mu.Unlock()
 
-	mc.exportMetricBuckets(old)
+	mc.exportMetricBuckets(ctx, old)
 }
 
-func (mc *MetricsCollector) flushTraces() {
+func (mc *MetricsCollector) flushTraces(ctx context.Context) {
 	mc.mu.Lock()
 	if len(mc.traces) == 0 {
 		mc.mu.Unlock()
@@ -267,7 +289,7 @@ func (mc *MetricsCollector) flushTraces() {
 	mc.traceBytes = 0
 	mc.mu.Unlock()
 
-	mc.exportTraceRecords(old)
+	mc.exportTraceRecords(ctx, old)
 }
 
 func (mc *MetricsCollector) reenqueueTraces(records []api.TraceRecord) {

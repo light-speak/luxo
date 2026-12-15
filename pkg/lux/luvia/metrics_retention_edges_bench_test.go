@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"testing"
@@ -121,7 +122,7 @@ func BenchmarkObservationPoisonIsolation(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		mc.traces = append(mc.traces[:0], bad, good)
-		mc.flushTraces()
+		mc.flushTraces(context.Background())
 		if len(mc.traces) != 0 {
 			b.Fatal("isolation failed")
 		}

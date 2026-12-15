@@ -16,14 +16,14 @@ type traceExport struct {
 	dropped          uint64
 }
 
-func (mc *MetricsCollector) exportTraceRecords(records []api.TraceRecord) {
+func (mc *MetricsCollector) exportTraceRecords(parent context.Context, records []api.TraceRecord) {
 	batch, err := mc.newObservationBatch("ingestTraces", `,"traces":[`)
 	if err != nil {
 		mc.addInvalidTraces(uint64(len(records)))
 		clear(records)
 		return
 	}
-	ctx, cancel := mc.observationContext()
+	ctx, cancel := mc.observationContext(parent)
 	defer cancel()
 	e := traceExport{collector: mc, ctx: ctx, records: records, batch: batch}
 	e.run()

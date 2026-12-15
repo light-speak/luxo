@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"io"
 	"maps"
 	"net/http"
@@ -44,7 +45,7 @@ func BenchmarkObservationExport(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				mc.traces = append(mc.traces[:0], records...)
-				mc.flushTraces()
+				mc.flushTraces(context.Background())
 				if len(mc.traces) != 0 || mc.DroppedObservations() != (ObservationDrops{}) {
 					b.Fatal("valid trace export failed")
 				}
@@ -67,7 +68,7 @@ func BenchmarkMetricObservationExport(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				mc.buckets = maps.Clone(buckets)
-				mc.flushMetrics()
+				mc.flushMetrics(context.Background())
 				if len(mc.buckets) != 0 || mc.DroppedObservations() != (ObservationDrops{}) {
 					b.Fatal("valid metrics export failed")
 				}

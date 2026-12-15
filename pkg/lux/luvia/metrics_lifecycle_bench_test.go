@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func (mc *MetricsCollector) previousClose() {
 	mc.closed = true
 	mc.mu.Unlock()
 	close(mc.done)
-	mc.flush()
+	mc.flush(context.Background())
 }
 
 func BenchmarkMetricsLifecycleComparison(b *testing.B) {
@@ -62,6 +63,32 @@ func BenchmarkMetricsLifecycleComparison(b *testing.B) {
 		}
 		b.Run(name, func(b *testing.B) {
 			benchmarkMetricsLifecycle(b, previous)
+		})
+	}
+}
+
+// Include construction for these one-shot objects and use a synchronous
+// Studio acknowledgement so the measurement excludes network variability.
+func BenchmarkStudioShutdown(b *testing.B) {
+	transport := metricsRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		_ = req.Body.Close()
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	for _, scenario := range []string{"disabled", "empty", "final-batches"} {
+		b.Run(scenario, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var g Gateway
+				if scenario != "disabled" {
+					g.metrics = shutdownCollector(transport)
+				}
+				if scenario == "final-batches" {
+					g.metrics.Record("read", time.Millisecond, false)
+					g.metrics.RecordTrace(withHeadSample(observationTestTrace("id")))
+					g.registrar = &GatewayRegistrar{studioURL: g.metrics.studioURL, client: g.metrics.client, done: make(chan struct{})}
+				}
+				g.closeIntegrations()
+			}
 		})
 	}
 }

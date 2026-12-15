@@ -1,6 +1,7 @@
 package luvia
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -33,7 +34,7 @@ func TestTraceExportPartialFailureKeepsOnlyUnacknowledged(t *testing.T) {
 			mc.RecordTrace(withHeadSample(observationTestTrace("bad\xff")))
 		}
 	}
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	if len(mc.traces) != 1501 || mc.DroppedObservations().InvalidTraces != 1 {
 		t.Fatal("partial failure requeued acknowledged or invalid records", len(mc.traces), mc.DroppedObservations())
 	}
@@ -42,7 +43,7 @@ func TestTraceExportPartialFailureKeepsOnlyUnacknowledged(t *testing.T) {
 			t.Fatal("retry order changed", i, record.TraceID)
 		}
 	}
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	close(received)
 	wantStarts := []string{"0", "1000", "1000", "2000"}
 	i := 0
@@ -90,7 +91,7 @@ func TestObservationExportDoesNotReuseSubmittedBody(t *testing.T) {
 	for i := range 1001 {
 		mc.RecordTrace(withHeadSample(observationTestTrace(strconv.Itoa(i))))
 	}
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	if len(transport.bodies) != 2 {
 		t.Fatal("wrong body count", len(transport.bodies))
 	}
@@ -120,7 +121,7 @@ func TestPendingTraceFieldsAreIsolated(t *testing.T) {
 		bad := observationTestTrace("bad")
 		mutate(&bad)
 		mc.traces = []api.TraceRecord{observationTestTrace("first"), bad, observationTestTrace("last")}
-		mc.flushTraces()
+		mc.flushTraces(context.Background())
 		if len(transport.bodies) != 1 || len(mc.traces) != 0 {
 			t.Fatal("valid traces were not exported", len(transport.bodies))
 		}
@@ -157,7 +158,7 @@ func TestMetricExportPartialFailureKeepsUnacknowledged(t *testing.T) {
 		mc.Record(strings.Repeat("\x01", 4092)+strconv.Itoa(i), time.Millisecond, false)
 	}
 	mc.Record("\xff", time.Millisecond, false)
-	mc.flushMetrics()
+	mc.flushMetrics(context.Background())
 	first, failed := <-received, <-received
 	if len(first)+len(failed) != 100 || len(mc.buckets) != len(failed) || mc.DroppedObservations().InvalidMetricBuckets != 1 {
 		t.Fatal("metric acknowledgement boundary changed", len(first), len(failed), len(mc.buckets))
@@ -171,7 +172,7 @@ func TestMetricExportPartialFailureKeepsUnacknowledged(t *testing.T) {
 			t.Fatal("acknowledged metric requeued")
 		}
 	}
-	mc.flushMetrics()
+	mc.flushMetrics(context.Background())
 	if got := <-received; len(got) != len(failed) || len(mc.buckets) != 0 || mc.DroppedObservations().InvalidMetricBuckets != 1 {
 		t.Fatal("metric retry lost data or recounted invalid records")
 	}
@@ -183,8 +184,8 @@ func TestOversizedObservationHeaderIsNotRetried(t *testing.T) {
 	mc.RecordTrace(withHeadSample(observationTestTrace("trace")))
 	mc.buckets = make(map[metricBucketKey]*metricBucket)
 	mc.Record("read", time.Millisecond, false)
-	mc.flush()
-	mc.flush()
+	mc.flush(context.Background())
+	mc.flush(context.Background())
 	drops := mc.DroppedObservations()
 	if len(mc.traces) != 0 || len(mc.buckets) != 0 || drops.InvalidTraces != 1 || drops.InvalidMetricBuckets != 1 {
 		t.Fatal("oversized metadata retried or changed accounting", drops)
@@ -200,7 +201,7 @@ func TestObservationUnfittableRecordDoesNotPoisonOtherChunks(t *testing.T) {
 	large.Spans = strings.Repeat("\x01", 250<<10)
 	mc.RecordTrace(large)
 	mc.RecordTrace(withHeadSample(observationTestTrace("after")))
-	mc.flushTraces()
+	mc.flushTraces(context.Background())
 	var ids []string
 	for _, body := range transport.bodies {
 		ids = append(ids, exportTraceIDs(t, body)...)
@@ -221,7 +222,7 @@ func TestMetricExportFirstChunkFailureKeepsRemaining(t *testing.T) {
 	for i := range 100 {
 		mc.Record(strings.Repeat("\x01", 4092)+strconv.Itoa(i), time.Millisecond, false)
 	}
-	mc.flushMetrics()
+	mc.flushMetrics(context.Background())
 	if len(mc.buckets) != 100 || mc.DroppedObservations() != (ObservationDrops{}) {
 		t.Fatal("mid-iteration failure discarded unprocessed metrics", len(mc.buckets), mc.DroppedObservations())
 	}
@@ -247,7 +248,7 @@ func TestObservationChunksShareExportDeadline(t *testing.T) {
 			mc.RecordTrace(withHeadSample(observationTestTrace(strconv.Itoa(i))))
 		}
 		start := time.Now()
-		mc.flushTraces()
+		mc.flushTraces(context.Background())
 		if elapsed := time.Since(start); elapsed != 5*time.Second {
 			t.Fatal("one export renewed its deadline for each chunk", elapsed)
 		}
@@ -265,7 +266,7 @@ func TestMetricObservationChunksShareExportDeadline(t *testing.T) {
 			mc.Record(strings.Repeat("\x01", 4092)+strconv.Itoa(i), time.Millisecond, false)
 		}
 		start := time.Now()
-		mc.flushMetrics()
+		mc.flushMetrics(context.Background())
 		if elapsed := time.Since(start); elapsed != 5*time.Second {
 			t.Fatal("metric chunks renewed the export deadline", elapsed)
 		}

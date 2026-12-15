@@ -187,11 +187,35 @@ func validateJWTConfig() error {
 }
 
 func (g *Gateway) closeIntegrations() {
-	if g.metrics != nil {
-		g.metrics.Close()
+	if g.metrics == nil && g.registrar == nil {
+		return
 	}
-	if g.registrar != nil {
-		g.registrar.Close()
+	// Studio is best effort. Share four seconds after transport shutdown,
+	// leaving the separate five-second request log drain within Helm's 10s.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	done := make(chan struct{}, 2)
+	pending := 0
+	if mc := g.metrics; mc != nil {
+		pending++
+		go func() {
+			mc.close(ctx)
+			done <- struct{}{}
+		}()
+	}
+	if gr := g.registrar; gr != nil {
+		pending++
+		go func() {
+			gr.close(ctx)
+			done <- struct{}{}
+		}()
+	}
+	for range pending {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
