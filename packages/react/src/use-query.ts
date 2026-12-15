@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useInsertionEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { hashQueryKey, type QueryClient, type QueryFunction, type QueryKey } from './query-client'
 import { useQueryClient } from './provider'
 
@@ -21,6 +21,69 @@ let nextHookID = 0
 
 function dependenciesEqual(previous: readonly unknown[], next: readonly unknown[]): boolean {
   return previous.length === next.length && previous.every((value, index) => Object.is(value, next[index]))
+}
+
+type QuerySnapshot<T> = Omit<UseLuxoQueryResult<T>, 'refetch'>
+
+function readSnapshot<T>(client: QueryClient, key: QueryKey, mode: 'initial' | 'idle' | 'current'): QuerySnapshot<T> {
+  const state = client.getQueryState<T>(key)
+  return {
+    data: state.data ?? null,
+    error: state.error ?? null,
+    loading: mode === 'current' ? state.isFetching : mode === 'initial' && !state.hasData,
+  }
+}
+
+// Keep each subscription, its in-flight work and its snapshot bound to one cache identity.
+function createQueryStore<T>(
+  queryClient: QueryClient, queryKey: QueryKey, queryFn: QueryFunction<T>,
+  enabled: boolean, staleTime?: number, gcTime?: number,
+) {
+  let notify: (() => void) | undefined
+  let snapshot = readSnapshot<T>(queryClient, queryKey, enabled ? 'initial' : 'idle')
+
+  function sync(next = readSnapshot<T>(queryClient, queryKey, 'current')) {
+    if (Object.is(next.data, snapshot.data) && next.error === snapshot.error && next.loading === snapshot.loading) return
+    snapshot = next
+    notify?.()
+  }
+
+  async function execute(force = false) {
+    let request: Promise<T>
+    try {
+      request = queryClient.fetchQuery({ queryKey, queryFn, staleTime, gcTime, force })
+    } catch (error) {
+      // Invalid options fail before QueryClient can publish an event.
+      sync({ ...snapshot, loading: false, error: error instanceof Error ? error : new Error(String(error)) })
+      return
+    }
+    sync()
+    // Only QueryClient knows whether a response survived cancellation or invalidation.
+    // Its events publish both accepted results and errors, including shared requests.
+    try { await request } catch { /* Reported through the store. */ }
+  }
+
+  function subscribe(listener: () => void) {
+    notify = listener
+    const unsubscribe = queryClient.subscribe(queryKey, event => {
+      if (enabled && event.type === 'invalidated') void execute()
+      else sync()
+    })
+    if (enabled) void execute()
+    // A layout effect can start a manual read before the subscription is installed.
+    else sync(readSnapshot<T>(queryClient, queryKey, snapshot.loading ? 'current' : 'idle'))
+    return () => {
+      notify = undefined
+      unsubscribe()
+    }
+  }
+
+  return {
+    subscribe,
+    getSnapshot: () => snapshot,
+    refetch: () => execute(true),
+    setQueryFn: (next: QueryFunction<T>) => { queryFn = next },
+  }
 }
 
 /**
@@ -53,83 +116,13 @@ export function useLuxoQuery<T>(
   }
   const queryKey = options.queryKey ?? ['@luxo/hook', hookID.current, dependencyState.current.generation]
   const queryHash = hashQueryKey(queryKey)
-  const initialState = queryClient.getQueryState<T>(queryKey)
-  const [data, setData] = useState<T | null>(initialState.hasData ? initialState.data ?? null : null)
-  const [loading, setLoading] = useState(enabled && !initialState.hasData)
-  const [error, setError] = useState<Error | null>(initialState.error ?? null)
-  const mountedRef = useRef(false)
-  const versionRef = useRef(0)
-  const queryFnRef = useRef(queryFn)
-  const queryKeyRef = useRef(queryKey)
-  queryFnRef.current = queryFn
-  queryKeyRef.current = queryKey
-
-  const execute = useCallback(async (force = false) => {
-    const version = ++versionRef.current
-    setLoading(true)
-    setError(null)
-    try {
-      const result = await queryClient.fetchQuery({
-        queryKey: queryKeyRef.current,
-        queryFn: context => queryFnRef.current(context),
-        staleTime: options.staleTime,
-        gcTime: options.gcTime,
-        force,
-      })
-      // Only update if still mounted and this is the latest request
-      if (mountedRef.current && version === versionRef.current) {
-        setData(result)
-      }
-    } catch (e) {
-      if (mountedRef.current && version === versionRef.current) {
-        setError(e instanceof Error ? e : new Error(String(e)))
-      }
-    } finally {
-      if (mountedRef.current && version === versionRef.current) {
-        setLoading(false)
-      }
-    }
-  }, [queryClient, queryHash, options.staleTime, options.gcTime])
-
-  useEffect(() => {
-    mountedRef.current = true
-    const syncState = () => {
-      const state = queryClient.getQueryState<T>(queryKeyRef.current)
-      setData(state.hasData ? state.data ?? null : null)
-      setError(state.error ?? null)
-      setLoading(state.isFetching)
-    }
-    const unsubscribe = queryClient.subscribe(queryKeyRef.current, event => {
-      if (!mountedRef.current) return
-      if (event.type === 'invalidated') {
-        if (enabled) {
-          void execute()
-        } else {
-          versionRef.current++
-          syncState()
-        }
-        return
-      }
-      if (
-        event.type === 'updated'
-        || event.type === 'error'
-        || event.type === 'cancelled'
-        || event.type === 'removed'
-      ) syncState()
-    })
-    if (enabled) {
-      void execute()
-    } else {
-      syncState()
-      setLoading(false)
-    }
-    return () => {
-      mountedRef.current = false
-      versionRef.current++
-      unsubscribe()
-    }
-  }, [enabled, execute, queryClient, queryHash])
-
-  const refetch = useCallback(() => execute(true), [execute])
-  return { data, loading, error, refetch }
+  const store = useMemo(
+    () => createQueryStore(queryClient, queryKey, queryFn, enabled, options.staleTime, options.gcTime),
+    [queryClient, queryHash, enabled, options.staleTime, options.gcTime],
+  )
+  // Publish only the callback after React commits to this render, before a child
+  // layout effect can refetch. This must not notify listeners or start a read.
+  useInsertionEffect(() => { store.setQueryFn(queryFn) }, [store, queryFn])
+  const { data, loading, error } = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  return { data, loading, error, refetch: store.refetch }
 }

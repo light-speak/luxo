@@ -96,7 +96,7 @@ export function UserList() {
 
 ### `useLuxoQuery<T>(queryFn, deps, options)`
 
-**Declarative** — auto-executes on mount, re-fetches when `deps` change. Concurrent requests with the same key share one Promise. React StrictMode effect replay never duplicates a request.
+The hook runs on mount when enabled. Without an explicit key, changing `deps` starts a new query. With a shared `queryKey`, include every input that changes the result in that key. Concurrent requests with the same client and key share one Promise, including React StrictMode effect replay.
 
 ```tsx
 const { data, loading, error, refetch } = useLuxoQuery(
@@ -110,7 +110,9 @@ const { data, loading, error, refetch } = useLuxoQuery(
 )
 ```
 
-Here `page` is a `bigint`, and `data` is a paginated result rather than a plain array. Without a `queryKey`, the hook still deduplicates its own StrictMode replay. Add a structural key to share in-flight or fresh data across components. Include inputs and field selection in shared keys so different projections cannot share an incomplete cached response. Object key order does not affect identity; distinct `bigint` IDs stay distinct.
+Here `page` is a `bigint` and `data` is a paginated result. Include the project ID and field selection in shared keys when they affect the response. Object key order does not affect identity. Distinct `bigint` IDs stay distinct.
+
+Switching keys or clients shows the new query's cached data on the first render, or `null` if the cache is empty. Refreshing the same query keeps its previous data visible while `loading` is true.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -122,7 +124,7 @@ Here `page` is a `bigint`, and `data` is a paginated result rather than a plain 
 
 | Return | Type | Description |
 |--------|------|-------------|
-| `data` | `T \| null` | Response data, null while loading |
+| `data` | `T \| null` | Current query data, or `null` before the first result |
 | `loading` | `boolean` | `true` during fetch |
 | `error` | `Error \| null` | Error object if request failed |
 | `refetch` | `() => Promise<void>` | Manually trigger re-fetch |
