@@ -21,9 +21,18 @@ type webSocketUpgrade struct {
 	socket net.Conn
 }
 
-func (u *webSocketUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, rw, err := u.ResponseWriter.(http.Hijacker).Hijack()
-	u.socket = conn
+func (ws *wsConn) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := ws.ResponseWriter.(http.Hijacker).Hijack()
+	if err == nil {
+		// Publish the transport at handoff. Accept still has to build the
+		// WebSocket before it is safe to drain it or cancel its work.
+		ws.socket = conn
+		if !ws.router.webSockets.track(ws, webSocketPeer{}) {
+			// Hijack already succeeded. Returning an error would make Accept
+			// write an HTTP error to a connection no longer owned by HTTP.
+			ws.abort()
+		}
+	}
 	return conn, rw, err
 }
 
@@ -44,7 +53,7 @@ func (u *webSocketUpgrade) abort() {
 }
 
 type webSocketPeer struct {
-	cancel     context.CancelFunc
+	cancel     context.CancelFunc // nil between Hijack and completion of Accept
 	negotiated bool
 	ack        *time.Timer
 }
@@ -93,9 +102,11 @@ func (rt *Router) stopWebSockets(force bool) <-chan struct{} {
 	}
 	for ws, peer := range r.peers {
 		if force {
-			peer.cancel()
-			go ws.upgrade.abort()
-		} else {
+			if peer.cancel != nil {
+				peer.cancel()
+			}
+			go ws.abort()
+		} else if peer.cancel != nil {
 			r.beginDrainLocked(ws, peer)
 		}
 	}
@@ -120,7 +131,7 @@ func (r *webSocketRegistry) beginDrainLocked(ws *wsConn, peer webSocketPeer) {
 	go func() {
 		// A bounded, one-byte control frame per negotiated connection cannot
 		// consume the last byte reserved for an accepted business response.
-		if ws.writeFrame(ws.ctx, websocket.MessageBinary, []byte{BinaryFrameDrain}, ws.limits.WriteTimeout) != nil {
+		if ws.writeFrame(ws.ctx, websocket.MessageBinary, []byte{BinaryFrameDrain}, ws.router.wsLimits.WriteTimeout) != nil {
 			r.finishNotice(ws)
 		}
 	}()
@@ -197,7 +208,7 @@ func (r *webSocketRegistry) track(ws *wsConn, peer webSocketPeer) bool {
 		r.peers = make(map[*wsConn]webSocketPeer)
 	}
 	r.peers[ws] = peer
-	if r.stopping.Load() {
+	if r.stopping.Load() && peer.cancel != nil {
 		r.beginDrainLocked(ws, peer)
 	}
 	return true

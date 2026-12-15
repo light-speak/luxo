@@ -115,6 +115,7 @@ const streamBridgeAssertions = `package generated
 import (
     "bytes"
     "context"
+    "encoding/binary"
     "encoding/json"
     "errors"
     "net"
@@ -159,7 +160,7 @@ func TestBridgeTerminalOrder(t *testing.T) {
         backend.Registry.Register("watch",1)
         backend.Registry.RegisterParams("watch",nil)
         backend.HandleStreamNative("watch",func(_ context.Context,_ *api.StreamParams,_ any,stream *api.Stream) error {
-            for i:=range 1024 { if err:=stream.SendWait([]byte{byte(i)});err!=nil{return err} }
+            for i:=range 1024 { if err:=stream.SendWait(binary.BigEndian.AppendUint16(nil, uint16(i)));err!=nil{return err} }
             if failure {return luxerrors.New("Rejected",422,"error.rejected").WithData(rawErrorData{})}
             return nil
         })
@@ -171,7 +172,7 @@ func TestBridgeTerminalOrder(t *testing.T) {
         sub,err:=gateway.OpenInternalStream(ctx,&api.Request{API:"watch"})
         if err!=nil{cancel();t.Fatal(err)}
         count:=0
-        for payload:=range sub.Messages(){if len(payload)!=1||payload[0]!=byte(count){t.Fatalf("message %d: %v",count,payload)};count++}
+        for payload:=range sub.Messages(){if len(payload)!=2||int(binary.BigEndian.Uint16(payload))!=count{t.Fatalf("message %d: %v",count,payload)};count++}
         sub.Close();cancel()
         if count!=1024{t.Fatalf("only %d messages relayed",count)}
         if failure {

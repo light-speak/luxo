@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -42,6 +41,20 @@ func BenchmarkWSWriteBudgets(b *testing.B) {
 				})
 			}
 		}
+	}
+}
+
+func BenchmarkWSDrainRejection(b *testing.B) {
+	for _, sample := range []struct {
+		kind websocket.MessageType
+		size int
+	}{
+		{websocket.MessageText, 76},
+		{websocket.MessageBinary, 42},
+	} {
+		b.Run(sample.kind.String(), func(b *testing.B) {
+			benchmarkWSWrite(b, sample.kind, false, sample.size, "rejection")
+		})
 	}
 }
 
@@ -156,9 +169,7 @@ func benchmarkWSExpiredParent(b *testing.B, kind websocket.MessageType) {
 
 func benchmarkWSWrite(b *testing.B, kind websocket.MessageType, stream bool, size int, impl string) {
 	ws, peer := benchmarkWebSocketPair(b)
-	var total atomic.Int64
-	ws.totalWriteBytes = &total
-	ws.limits = new(normalizeWSLimits(WebSocketLimits{}))
+	ws.router = &Router{wsLimits: normalizeWSLimits(WebSocketLimits{})}
 	ctx := ws.ctx
 	if impl == "authenticated" {
 		operation, cancel := context.WithCancel(ctx)
@@ -183,6 +194,8 @@ func benchmarkWSWrite(b *testing.B, kind websocket.MessageType, stream bool, siz
 			var err error
 			if impl == "isolated" || impl == "authenticated" {
 				err = ws.write(ctx, kind, payload)
+			} else if impl == "rejection" {
+				err = ws.writeMessage(ctx, kind, payload, true)
 			} else if impl == "unbounded" {
 				err = unboundedWSWrite(ws, ctx, kind, payload)
 			} else {

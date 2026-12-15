@@ -282,9 +282,14 @@ func (s *InternalStream) Err() error {
 // Close removes the subscription and cancels its handler context. Resource
 // callbacks run outside the lifecycle gate so cleanup can safely reenter Close.
 func (s *InternalStream) Close() {
-	if s.closed.Load() {
-		return
+	if !s.closed.Load() {
+		s.closeSlow()
 	}
+}
+
+// Keep the repeated Close fast path inline. Publication must follow the
+// release claim, so a concurrent CloseAndWait cannot pass that claim.
+func (s *InternalStream) closeSlow() {
 	s.mu.Lock()
 	if s.closed.Load() {
 		s.mu.Unlock()

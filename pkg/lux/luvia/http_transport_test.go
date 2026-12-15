@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -138,6 +139,155 @@ func assertHTTP2PeerStops(t *testing.T, server *gatewayHTTPServer, peer *http2.C
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatal("request timed out instead of being rejected by the closed peer")
+	}
+}
+
+func TestGatewayTLSShutdownBudget(t *testing.T) {
+	cert, key := generateTestCert(t)
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"active", "idle", "canceled", "graceful"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server, peers := gatewayTLSPeers(t, pair, name == "active" || name == "canceled")
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if name == "graceful" {
+					assertGatewayTLSAlerts(t, ctx, server, peers)
+					return
+				}
+				want, budget := context.DeadlineExceeded, time.Second
+				if name == "canceled" {
+					cancel()
+					want, budget = context.Canceled, 0
+				}
+				// Peers don't read the TLS close alert. The writes must not
+				// add independent crypto/tls deadlines to the shared budget.
+				start := time.Now()
+				err := server.Shutdown(ctx)
+				if !errors.Is(err, want) || time.Since(start) != budget {
+					t.Fatalf("shutdown = %v after %v, want %v after %v", err, time.Since(start), want, budget)
+				}
+				for _, peer := range peers {
+					if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+						t.Fatalf("socket remained open after timeout: %v", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+type gatewayTLSPipeListener struct {
+	gatewayPipeListener
+	first net.Conn
+}
+
+func TestGatewayTLSShutdownOwnership(t *testing.T) {
+	raw, peer := net.Pipe()
+	defer raw.Close()
+	defer peer.Close()
+	listener := &gatewayTLSListener{
+		Listener: &gatewayPipeListener{closed: make(chan struct{})},
+		peers:    make(map[*tls.Conn]struct{}),
+	}
+	ingress := &gatewayIngress{Listener: listener}
+	hijacked := tls.Server(raw, &tls.Config{})
+	ingress.observe(hijacked, http.StateNew)
+	ingress.observe(hijacked, http.StateHijacked)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ingress.shutdown(ctx, &http.Server{}); err != nil {
+		t.Fatalf("shutdown retained a hijacked socket: %v", err)
+	}
+	if err := peer.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("shutdown closed a hijacked socket: %v", err)
+	}
+	late, client := net.Pipe()
+	defer late.Close()
+	defer client.Close()
+	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	accepted := tls.Server(late, &tls.Config{})
+	ingress.observe(accepted, http.StateNew)
+	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("socket accepted during expiry remained open: %v", err)
+	}
+	ingress.observe(accepted, http.StateClosed)
+}
+
+func (l *gatewayTLSPipeListener) Accept() (net.Conn, error) {
+	if first := l.first; first != nil {
+		l.first = nil
+		return first, nil
+	}
+	return l.gatewayPipeListener.Accept()
+}
+
+func gatewayTLSPeers(t *testing.T, pair tls.Certificate, active bool) (*gatewayHTTPServer, []net.Conn) {
+	t.Helper()
+	conn, peer := net.Pipe()
+	listener := &gatewayTLSPipeListener{gatewayPipeListener: gatewayPipeListener{conn: conn, closed: make(chan struct{})}}
+	peers := []net.Conn{peer}
+	if active {
+		first, extra := net.Pipe()
+		listener.first = first
+		peers = []net.Conn{extra, peer}
+	}
+	block := make(chan struct{})
+	gw := &gatewayHTTPServer{Server: http.Server{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, SessionTicketsDisabled: true},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if active {
+				<-block
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}}
+	server, done, err := startConfiguredGatewayServer(listener, gw, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		close(block)
+		for _, peer := range peers {
+			peer.Close()
+		}
+		server.Close()
+		<-done
+	})
+	for _, raw := range peers {
+		conn := tls.Client(raw, &tls.Config{InsecureSkipVerify: true, MaxVersion: tls.VersionTLS12})
+		if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		if !active {
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+	}
+	synctest.Wait()
+	return server, peers
+}
+
+func assertGatewayTLSAlerts(t *testing.T, ctx context.Context, server *gatewayHTTPServer, peers []net.Conn) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- server.Shutdown(ctx) }()
+	for _, peer := range peers {
+		data, err := io.ReadAll(peer)
+		if err != nil || len(data) == 0 || data[0] != 21 { // TLS 1.2 alert record
+			t.Errorf("expected TLS close alert, got %x, %v", data, err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 

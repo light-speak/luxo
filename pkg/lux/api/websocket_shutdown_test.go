@@ -155,74 +155,90 @@ func TestWebSocketShutdownCancelsBlockedWorkAtDeadline(t *testing.T) {
 
 type heldWSUpgrade struct {
 	http.ResponseWriter
-	upgraded, release chan struct{}
+	hijacked                    bool
+	handOff, handedOff, release chan struct{}
 }
 
-func (w heldWSUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+func (w *heldWSUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buf, err := w.ResponseWriter.(http.Hijacker).Hijack()
-	close(w.upgraded)
-	<-w.release
+	<-w.handOff
+	w.hijacked = true
 	return conn, buf, err
 }
 
+// Accept reads the subprotocol header after Hijack has returned. Pause here,
+// where HTTP has relinquished the socket but the WS peer is not ready yet.
+func (w *heldWSUpgrade) Header() http.Header {
+	if w.hijacked {
+		w.hijacked = false
+		close(w.handedOff)
+		<-w.release
+	}
+	return w.ResponseWriter.Header()
+}
+
 func TestWebSocketShutdownJoinsHandshakes(t *testing.T) {
-	for _, timeout := range []bool{false, true} {
-		name := "graceful"
-		if timeout {
-			name = "timeout"
-		}
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				rt := testWSRouter()
-				upgraded, release := make(chan struct{}), make(chan struct{})
-				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					rt.ServeHTTP(heldWSUpgrade{w, upgraded, release}, r)
-				}))
-				dialed := make(chan *websocket.Conn, 1)
-				go func() {
-					conn, _, err := websocket.Dial(t.Context(), "ws://example.com", &websocket.DialOptions{HTTPClient: srv.Client()})
-					if err != nil {
-						t.Error(err)
-					}
-					dialed <- conn
-				}()
-				<-upgraded
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				done := make(chan error, 1)
-				go func() { done <- rt.ShutdownWebSockets(ctx) }()
-				synctest.Wait()
-				if len(done) != 0 {
-					t.Fatal("shutdown overlooked an upgrade")
-				}
-				if timeout {
-					cancel()
-					if err := <-done; !errors.Is(err, context.Canceled) {
-						t.Fatal(err)
-					}
-				}
-				close(release)
-				conn := <-dialed
-				if conn == nil {
-					t.Fatal("connection missing")
-				}
-				defer conn.CloseNow()
-				if timeout {
-					if _, _, err := conn.Read(t.Context()); err == nil {
-						t.Fatal("late upgrade still alive")
-					}
-				} else {
-					requireServiceRestart(t, ctx, conn)
-					if err := <-done; err != nil {
-						t.Fatal(err)
-					}
-				}
-				synctest.Wait()
-				if rt.wsConnections.Load() != 0 {
-					t.Fatal("upgrade retained its slot")
-				}
-			})
+	for _, tc := range []struct {
+		name            string
+		before, timeout bool
+	}{
+		{"graceful-before-handoff", true, false},
+		{"graceful-after-handoff", false, false},
+		{"timeout-before-handoff", true, true},
+		{"timeout-after-handoff", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testWSShutdownHandshake(t, tc.before, tc.timeout) })
 		})
+	}
+}
+
+func testWSShutdownHandshake(t *testing.T, before, timeout bool) {
+	rt := testWSRouter()
+	w := &heldWSUpgrade{handOff: make(chan struct{}), handedOff: make(chan struct{}), release: make(chan struct{})}
+	ctx, conn := newInMemoryWebSocket(t, http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+		w.ResponseWriter = writer
+		rt.ServeHTTP(w, r)
+	}))
+	if !before {
+		close(w.handOff)
+		<-w.handedOff
+	}
+	deadline, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.ShutdownWebSockets(deadline) }()
+	synctest.Wait()
+	if len(done) != 0 {
+		t.Error("shutdown overlooked an upgrade")
+	}
+	if timeout {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	}
+	if before {
+		close(w.handOff)
+		<-w.handedOff
+	}
+	if timeout {
+		read, stop := context.WithTimeout(ctx, time.Second)
+		if _, _, err := conn.Read(read); err == nil || read.Err() != nil {
+			t.Errorf("socket still open while registration stalled: %v", err)
+		}
+		stop()
+	}
+	close(w.release)
+	if !timeout {
+		requireServiceRestart(t, ctx, conn)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	synctest.Wait()
+	if rt.wsConnections.Load() != 0 {
+		t.Fatal("upgrade retained its slot")
 	}
 }
 
@@ -539,6 +555,20 @@ func TestWebSocketDrainNoticeWithFullWriteBudget(t *testing.T) {
 	})
 }
 
+func TestWebSocketDrainReadsExactAckWithFullBudget(t *testing.T) {
+	rt := testWSRouter()
+	rt.bodyLimits = normalizeBodyLimits(BodyLimits{RequestBytes: 8191, ReceiveBytesTotal: 8192})
+	rt.webSockets.stopping.Store(true)
+	rt.receiveBytes.Store(rt.bodyLimits.ReceiveBytesTotal)
+	lease := rt.newReceiveLease()
+	ack := []byte{BinaryFrameDrainAck}
+	got, err := rt.readWSFrame(bytes.NewReader(ack), websocket.MessageBinary, true, &lease)
+	lease.release()
+	if err != nil || !bytes.Equal(got, ack) || rt.receiveBytes.Load() != rt.bodyLimits.ReceiveBytesTotal {
+		t.Fatalf("control ACK = %x, err = %v, held = %d", got, err, rt.receiveBytes.Load())
+	}
+}
+
 func TestWebSocketDrainAckCapacityIsControlOnly(t *testing.T) {
 	ack := []byte{BinaryFrameDrainAck}
 	for _, tc := range []struct {
@@ -612,13 +642,95 @@ func TestWebSocketShutdownInterruptsCloseDuringPreparation(t *testing.T) {
 	})
 }
 
+func TestWebSocketDrainRejectionPreservesReplyBudget(t *testing.T) {
+	for _, mode := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
+		for _, op := range []string{"call", "subscription"} {
+			t.Run(mode.String()+"/"+op, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { testWSRejectionBudget(t, mode, op) })
+			})
+		}
+	}
+}
+
+func testWSRejectionBudget(t *testing.T, mode websocket.MessageType, op string) {
+	const budget = 4096
+	rt := subscriptionIdentityRouter()
+	rt.wsLimits = normalizeWSLimits(WebSocketLimits{WriteBytesPerConnection: budget, WriteBytesTotal: budget})
+	entered, release, _ := holdWebSocketCalls(rt)
+	hold := make(chan struct{})
+	ctx, conn := newInMemoryWebSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rt.ServeHTTP(slowUpgradeWriter{w, hold}, r)
+	}))
+	writeWSFrame(t, ctx, conn, mode, sequenceRequest(mode, "getUser", 3))
+	<-entered
+	done := rt.stopWebSockets(false)
+	request := sequenceRequest(mode, "getUser", 4)
+	if op == "subscription" {
+		request = []byte(`{"$id":4,"$sub":"watchIdentity"}`)
+		if mode == websocket.MessageBinary {
+			request = []byte{BinaryFrameSubscribe, 4, 71, 0, 0}
+		}
+	}
+	writeWSFrame(t, ctx, conn, mode, request)
+	synctest.Wait()
+	// The rejection is held in Write. Exercise exactly the reservation a
+	// full-size accepted response or stream terminal must still be able to take.
+	rt.webSockets.mu.Lock()
+	for ws := range rt.webSockets.peers {
+		if !ws.reserveWrite(budget, rt.wsLimits) {
+			t.Errorf("rejection took %d local and %d global business bytes", ws.writeBytes.Load(), rt.wsWriteBytes.Load())
+		} else {
+			ws.releaseWrite(budget)
+		}
+	}
+	rt.webSockets.mu.Unlock()
+	close(hold)
+	if _, data, err := conn.Read(ctx); err != nil || !bytes.Contains(data, []byte("ServiceRestart")) {
+		t.Errorf("missing rejection: %x, %v", data, err)
+	}
+	close(release)
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSequenceResponse(t, mode, "getUser", 3, data)
+	requireServiceRestart(t, ctx, conn)
+	<-done
+	if rt.wsWriteBytes.Load() != 0 {
+		t.Fatal("shutdown retained write capacity")
+	}
+}
+
+func TestWebSocketDrainSkipsLargeOrQueuedRejections(t *testing.T) {
+	ws := &wsConn{ctx: t.Context()}
+	// The shutdown gate avoids a real write if a regression bypasses the limit.
+	ws.calls.Store(wsRestarting)
+	if err := ws.writeMessage(t.Context(), websocket.MessageText, make([]byte, 1025), true); !errors.Is(err, errWSWriteCapacity) {
+		t.Errorf("oversized restart rejection: %v", err)
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- ws.writeMessage(t.Context(), websocket.MessageBinary, []byte{1}, true) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errWSWriteCapacity) {
+			t.Errorf("contended restart rejection: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("rejection queued behind a business frame")
+	}
+}
+
 func TestWebSocketDrainPreservesActiveCallsUnderLegacyPressure(t *testing.T) {
-	for _, scope := range []string{"write", "read", "response"} {
+	for _, scope := range []string{"write", "write-total", "read", "response"} {
 		t.Run(scope, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				rt := testWSRouter()
 				if scope == "write" {
 					rt.wsLimits = normalizeWSLimits(WebSocketLimits{WriteBytesPerConnection: 16})
+				} else if scope == "write-total" {
+					rt.wsLimits = normalizeWSLimits(WebSocketLimits{WriteBytesTotal: 16})
 				} else if scope == "response" {
 					rt.bodyLimits = normalizeBodyLimits(BodyLimits{ResponseBytes: 16})
 				} else {

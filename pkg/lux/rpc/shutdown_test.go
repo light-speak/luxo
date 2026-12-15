@@ -310,6 +310,65 @@ func requireStreamACK(t *testing.T, peer net.Conn) {
 	}
 }
 
+func TestShutdownWhileWritingStreamFrame(t *testing.T) {
+	for _, outcome := range []string{"complete", "error", "queued", "cancel"} {
+		t.Run(outcome, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkStreamFrameDuringShutdown(t, outcome) })
+		})
+	}
+}
+
+func checkStreamFrameDuringShutdown(t *testing.T, outcome string) {
+	t.Helper()
+	rt := api.NewRouter()
+	verified, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rt.InternalRequestContext = func(context.Context, string) (context.Context, error) { return verified, nil }
+	finish := make(chan struct{})
+	rt.HandleStreamNative("watch", func(ctx context.Context, _ *api.StreamParams, _ any, stream *api.Stream) error {
+		if err := stream.Send([]byte{1}); err != nil {
+			return err
+		}
+		if outcome == "queued" {
+			if err := stream.Send([]byte{2}); err != nil {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-finish:
+		}
+		if outcome == "error" {
+			return luxerrors.New("ProducerError", 409, "producer finished")
+		}
+		return nil
+	})
+	s, peer := startStreamDuringDrain(t, rt, "example")
+	requireStreamACK(t, peer)
+	// Hold the first write until both the drain and the producer's result
+	// are ready. No buffered message has been admitted to the wire yet.
+	synctest.Wait()
+	done := startTimedDrain(t, s)
+	if outcome == "cancel" {
+		cancel()
+	}
+	close(finish)
+	synctest.Wait()
+	if frame, err := ReadFrame(peer, nil); err != nil || !bytes.Equal(frame, []byte{statusStream, 1}) {
+		t.Fatalf("in-flight frame = %x, %v", frame, err)
+	}
+	if outcome != "cancel" {
+		requireStreamRestart(t, peer)
+	}
+	if frame, err := ReadFrame(peer, nil); !errors.Is(err, io.EOF) {
+		t.Fatalf("unexpected extra frame = %x, %v", frame, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestShutdownWaitsForStreamProducer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rt := api.NewRouter()

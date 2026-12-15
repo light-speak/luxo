@@ -62,10 +62,10 @@ const (
 
 type requestEnvelope struct {
 	kind            byte
+	databaseDetails bool
 	token           string
 	traceID         string
 	fieldPath       string
-	databaseDetails bool
 	body            []byte
 }
 

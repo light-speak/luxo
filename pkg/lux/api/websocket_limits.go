@@ -107,7 +107,7 @@ func (c *wsConn) reserveWrite(size int64, limits WebSocketLimits) bool {
 	if !reserveWS(&c.writeBytes, size, limits.WriteBytesPerConnection) {
 		return false
 	}
-	if c.totalWriteBytes != nil && !reserveWS(c.totalWriteBytes, size, limits.WriteBytesTotal) {
+	if c.router != nil && !reserveWS(&c.router.wsWriteBytes, size, limits.WriteBytesTotal) {
 		c.writeBytes.Add(-size)
 		return false
 	}
@@ -116,8 +116,8 @@ func (c *wsConn) reserveWrite(size int64, limits WebSocketLimits) bool {
 
 func (c *wsConn) releaseWrite(size int64) {
 	c.writeBytes.Add(-size)
-	if c.totalWriteBytes != nil {
-		c.totalWriteBytes.Add(-size)
+	if c.router != nil {
+		c.router.wsWriteBytes.Add(-size)
 	}
 }
 

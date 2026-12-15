@@ -27,20 +27,19 @@ import (
 // WebSocket spec: concurrent writes are not safe, so we serialize with a mutex.
 // Reads are single-goroutine (the read loop), no lock needed.
 type wsConn struct {
-	writeDeadline   wsWriteDeadline
-	upgrade         webSocketUpgrade
-	workers         sync.WaitGroup     // producers and releases can outlive the read loop
-	preparing       context.CancelFunc // guarded by webSocketRegistry.mu
-	limits          *WebSocketLimits
-	responseLimit   int
-	calls           atomic.Int64
-	writeBytes      atomic.Int64
-	totalWriteBytes *atomic.Int64
-	conn            *websocket.Conn
-	ctx             context.Context // connection lifetime, never a subscription's context
-	operationCtx    context.Context // optional authenticated lifetime, separate from transport I/O
-	acceptLanguage  string
-	mu              sync.Mutex // serialize writes
+	writeDeadline wsWriteDeadline
+	webSocketUpgrade
+	workers        sync.WaitGroup     // producers and releases can outlive the read loop
+	preparing      context.CancelFunc // guarded by webSocketRegistry.mu
+	router         *Router            // shares the registry, immutable limits and global write counter
+	responseLimit  int
+	calls          atomic.Int64
+	writeBytes     atomic.Int64
+	conn           *websocket.Conn
+	ctx            context.Context // connection lifetime, never a subscription's context
+	operationCtx   context.Context // optional authenticated lifetime, separate from transport I/O
+	acceptLanguage string
+	mu             sync.Mutex // serialize writes
 }
 
 func (c *wsConn) writeText(ctx context.Context, data []byte) error {
@@ -70,14 +69,24 @@ func (c *wsConn) writeMessage(ctx context.Context, kind websocket.MessageType, d
 		}
 		return errWSWriteCapacity
 	}
-	limits := c.limits
-	if limits == nil {
+	var limits *WebSocketLimits
+	if c.router != nil {
+		limits = &c.router.wsLimits
+	} else {
 		limits = new(normalizeWSLimits(WebSocketLimits{}))
 	}
-	if !c.reserveWrite(int64(len(data)), *limits) {
-		if !rejection {
-			c.conn.CloseNow()
+	if rejection {
+		// The single read loop can send at most one rejection at a time on
+		// each connection. Bound even translated errors and never queue one
+		// behind (or reserve bytes needed by) an accepted reply or stream end.
+		const maxRejectionBytes = 1024
+		if int64(len(data)) > min(maxRejectionBytes, limits.WriteBytesPerConnection, limits.WriteBytesTotal) || !c.mu.TryLock() {
+			return errWSWriteCapacity
 		}
+		return c.writeLocked(ctx, kind, data, time.Now().Add(limits.WriteTimeout))
+	}
+	if !c.reserveWrite(int64(len(data)), *limits) {
+		c.conn.CloseNow()
 		return errWSWriteCapacity
 	}
 	defer c.releaseWrite(int64(len(data)))
@@ -87,7 +96,11 @@ func (c *wsConn) writeMessage(ctx context.Context, kind websocket.MessageType, d
 // Serialize the one drain notice with application writes. Both paths observe
 // the same connection lifetime, token expiry, shutdown gate and write deadline.
 func (c *wsConn) writeFrame(ctx context.Context, kind websocket.MessageType, data []byte, timeout time.Duration) error {
-	deadline := c.lockWrite(ctx, timeout)
+	return c.writeLocked(ctx, kind, data, c.lockWrite(ctx, timeout))
+}
+
+// writeLocked owns the write lock until the frame completes or is discarded.
+func (c *wsConn) writeLocked(ctx context.Context, kind websocket.MessageType, data []byte, deadline time.Time) error {
 	defer c.mu.Unlock()
 	// A queued message can be discarded. Once writing starts, the entire frame
 	// must finish: cancelling websocket.Write closes the shared connection.
@@ -170,20 +183,19 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws := &wsConn{
-		acceptLanguage:  r.Header.Get("Accept-Language"),
-		limits:          &rt.wsLimits,
-		totalWriteBytes: &rt.wsWriteBytes,
-		responseLimit:   rt.bodyLimits.ResponseBytes,
+		acceptLanguage: r.Header.Get("Accept-Language"),
+		router:         rt,
+		responseLimit:  rt.bodyLimits.ResponseBytes,
 	}
 	defer rt.releaseWebSocket(ws)
 	if _, ok := w.(http.Hijacker); ok {
-		ws.upgrade.ResponseWriter = w
-		w = &ws.upgrade
+		ws.ResponseWriter = w
+		w = ws
 	}
 	// The shared policy above validates full origins, including missing/null.
 	// Disable the library's host-only check and implicit same-host exemption.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	ws.upgrade.ResponseWriter = nil
+	ws.ResponseWriter = nil
 	if err != nil {
 		return
 	}
@@ -691,7 +703,7 @@ func (rt *Router) writeWSJSONStreamResult(ctx context.Context, ws *wsConn, id ui
 		appendWireErrorFields(buf, rt.buildWireError(ctx, ws.acceptLanguage, err), false)
 	}
 	buf.AppendByte('}')
-	return ws.writeMessage(ctx, websocket.MessageText, buf.B, err == errServiceRestart)
+	return ws.writeMessage(ctx, websocket.MessageText, buf.B, !terminal && err == errServiceRestart)
 }
 
 func (rt *Router) writeWSBinarySubscriptionSuccess(ctx context.Context, ws *wsConn, id uint64) error {
@@ -710,7 +722,7 @@ func (rt *Router) writeWSBinaryStreamResult(ctx context.Context, ws *wsConn, id 
 	if err != nil {
 		appendWireErrorFields(buf, rt.buildWireError(ctx, ws.acceptLanguage, err), true)
 	}
-	return ws.writeMessage(ctx, websocket.MessageBinary, buf.B, err == errServiceRestart)
+	return ws.writeMessage(ctx, websocket.MessageBinary, buf.B, frame == BinaryFrameSubscribeError && err == errServiceRestart)
 }
 
 func (rt *Router) writeWSStreamEnd(ctx context.Context, ws *wsConn, id uint64, binary bool, err error) error {

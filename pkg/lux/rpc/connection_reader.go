@@ -178,10 +178,33 @@ func (r *connectionReader) readRequests(buffer []byte) bool {
 			r.probe()
 			return false
 		}
+		// Both buffers can still belong to the dispatcher when a frame
+		// queues. Observe EOF immediately, but wait for a full header
+		// before borrowing a buffer returned by either completed call.
+		if !r.waitForQueuedHeader() {
+			return false
+		}
 		r.mu.Lock()
 		buffer = r.takeBufferLocked()
 		r.mu.Unlock()
 	}
+}
+
+// Keep a split header and any read-ahead in the existing input window. As
+// with frameInput.Read, bytes from the last read precede its deferred error.
+func (r *connectionReader) waitForQueuedHeader() bool {
+	input := &r.input
+	if int(input.end-input.start) >= len(r.header) {
+		return true
+	}
+	n := copy(input.window[:], input.window[input.start:input.end])
+	for n < len(r.header) && input.pending == nil {
+		got, err := input.source.Read(input.window[n:])
+		n += got
+		input.pending = err
+	}
+	input.start, input.end = 0, uint8(n)
+	return n >= len(r.header)
 }
 
 func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bool) {

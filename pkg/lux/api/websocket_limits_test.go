@@ -131,8 +131,8 @@ func TestWSInvalidSequenceIsNotAdmitted(t *testing.T) {
 }
 
 func TestWSWriteBudgets(t *testing.T) {
-	var total atomic.Int64
-	a, b := &wsConn{totalWriteBytes: &total}, &wsConn{totalWriteBytes: &total}
+	rt := new(Router)
+	a, b := &wsConn{router: rt}, &wsConn{router: rt}
 	limits := WebSocketLimits{WriteBytesPerConnection: 8, WriteBytesTotal: 10}
 	if !a.reserveWrite(8, limits) || a.reserveWrite(1, limits) {
 		t.Fatal("local write limit")
@@ -145,7 +145,7 @@ func TestWSWriteBudgets(t *testing.T) {
 	}
 	a.releaseWrite(8)
 	b.releaseWrite(2)
-	if total.Load() != 0 {
+	if rt.wsWriteBytes.Load() != 0 {
 		t.Fatal("write bytes leaked")
 	}
 }

@@ -251,6 +251,34 @@ func testInternalStreamReleaseReentry(t *testing.T, trigger string) {
 	}
 }
 
+func TestInternalStreamStaleCloseDoesNotCancelTwice(t *testing.T) {
+	router := NewRouter()
+	var releases atomic.Int32
+	var stream *InternalStream
+	router.HandleStreamForwarded("watch", func(context.Context, *Request, any) (PreparedStreamSource, error) {
+		return PreparedStreamSource{
+			Run: func(context.Context, *Stream) error { return nil },
+			Close: func() {
+				releases.Add(1)
+				// A second closer passed the fast path before the winner
+				// acquired the lock. Resume that closer during cleanup.
+				stream.closeSlow()
+			},
+		}, nil
+	})
+	var err error
+	stream, err = router.PrepareInternalStream(t.Context(), &Request{API: "watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stops atomic.Int32
+	stream.sub.cancelWriter = func() { stops.Add(1) }
+	stream.CloseAndWait()
+	if releases.Load() != 1 || stops.Load() != 1 || stream.Err() != context.Canceled {
+		t.Fatalf("releases=%d, stops=%d, result=%v", releases.Load(), stops.Load(), stream.Err())
+	}
+}
+
 func TestInternalNativeStreamResultAndAcceptedQueue(t *testing.T) {
 	want := errors.New("native failed")
 	for _, result := range []error{nil, want} {

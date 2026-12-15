@@ -49,11 +49,51 @@ func (s *gatewayHTTPServer) Shutdown(ctx context.Context) error {
 // Close them before returning control to code that tears down dependencies.
 func (s *gatewayIngress) shutdown(ctx context.Context, server *http.Server) error {
 	early := s.retire(ctx)
-	err := server.Shutdown(ctx)
+	var err error
+	if listener, ok := s.Listener.(*gatewayTLSListener); ok {
+		err = s.shutdownTLS(ctx, server, listener)
+	} else {
+		err = server.Shutdown(ctx)
+	}
 	if err != nil && ctx.Err() != nil {
 		return errors.Join(early, err, server.Close())
 	}
 	return errors.Join(early, err)
+}
+
+// Both Shutdown (idle peers) and Close (active peers) send TLS close_notify
+// serially, with a fresh five-second deadline per socket. Interrupt the raw
+// sockets once at expiry, even if Shutdown is already blocked writing an alert.
+func (s *gatewayIngress) shutdownTLS(ctx context.Context, server *http.Server, listener *gatewayTLSListener) error {
+	// StateNew precedes the handshake. With no registered peers, the only
+	// possible late accepts haven't started TLS and need no close alert.
+	s.mu.Lock()
+	if len(listener.peers) == 0 {
+		listener.peers = nil
+		s.mu.Unlock()
+		return server.Shutdown(ctx)
+	}
+	s.mu.Unlock()
+	interrupted := make(chan bool, 1)
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		peers := listener.peers
+		listener.peers = nil
+		s.mu.Unlock()
+		for conn := range peers {
+			_ = conn.NetConn().Close()
+		}
+		interrupted <- len(peers) != 0
+	})
+	err := server.Shutdown(ctx)
+	if ctx.Err() == nil && stop() {
+		return err
+	}
+	// Join the interrupt before Server.Close can start its own alert writes.
+	if <-interrupted && err == nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func newGatewayHTTPTransport(handler http.Handler, timeouts serverTimeouts, body api.BodyLimits) (*h2transport.Server, error) {
@@ -82,7 +122,10 @@ func startConfiguredGatewayServer(listener net.Listener, gateway *gatewayHTTPSer
 		}
 	}
 	if useTLS {
-		listener = tls.NewListener(listener, server.TLSConfig)
+		listener = &gatewayTLSListener{
+			Listener: tls.NewListener(listener, server.TLSConfig),
+			peers:    make(map[*tls.Conn]struct{}),
+		}
 	}
 	ingress := &gateway.ingress
 	ingress.Listener = listener
@@ -102,6 +145,13 @@ func startConfiguredGatewayServer(listener net.Listener, gateway *gatewayHTTPSer
 	gateway.serveErr = make(chan error, 1)
 	go func() { gateway.serveErr <- gateway.Serve(&gateway.ingress) }()
 	return gateway, gateway.serveErr, nil
+}
+
+// Only TLS needs a second index of sockets. gatewayIngress.mu protects
+// peers until shutdown detaches the map, leaving nil to reject late accepts.
+type gatewayTLSListener struct {
+	net.Listener
+	peers map[*tls.Conn]struct{}
 }
 
 // A peer can already be sending the next HTTP/1.1 request when net/http
@@ -140,21 +190,35 @@ func (s *gatewayIngress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Count only sockets still owned by net/http. WebSocket and dedicated HTTP/2
 // peers join their own shutdown after hijacking.
-func (s *gatewayIngress) observe(_ net.Conn, state http.ConnState) {
-	switch state {
-	case http.StateNew:
-		s.mu.Lock()
+func (s *gatewayIngress) observe(conn net.Conn, state http.ConnState) {
+	if state != http.StateNew && state != http.StateClosed && state != http.StateHijacked {
+		return
+	}
+	listener, secure := s.Listener.(*gatewayTLSListener)
+	peer, tlsConn := conn.(*tls.Conn)
+	s.mu.Lock()
+	if state == http.StateNew {
 		s.open++
-		s.mu.Unlock()
-	case http.StateClosed, http.StateHijacked:
-		s.mu.Lock()
+		if secure && tlsConn {
+			if listener.peers == nil {
+				// Accept crossed listener shutdown after the map was detached.
+				s.mu.Unlock()
+				_ = peer.NetConn().Close()
+				return
+			}
+			listener.peers[peer] = struct{}{}
+		}
+	} else {
 		s.open--
+		if secure && tlsConn {
+			delete(listener.peers, peer)
+		}
 		if s.open == 0 && s.empty != nil {
 			close(s.empty)
 			s.empty = nil
 		}
-		s.mu.Unlock()
 	}
+	s.mu.Unlock()
 }
 
 func (s *gatewayIngress) retire(ctx context.Context) error {

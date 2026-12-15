@@ -461,20 +461,31 @@ func writeStreamRestart(conn net.Conn) {
 }
 
 func (s *Server) pumpInternalStream(ctx context.Context, conn net.Conn, stream *api.InternalStream) {
+	messages, canceled := stream.Messages(), ctx.Done()
 	for {
+		var data []byte
+		var ok bool
 		select {
-		case data, ok := <-stream.Messages():
-			if !ok {
-				writeStreamResult(conn, stream.Err())
-				return
-			}
-			if writeStatusFrame(conn, statusStream, data) != nil {
-				return
-			}
-		case <-ctx.Done():
+		case data, ok = <-messages:
+		case <-canceled:
 			return
 		case <-s.done:
+		}
+		// A blocked write can outlive both the producer and the drain
+		// cutoff. Recheck admission before writing any subsequent frame,
+		// even if select chose queued data or the closed message channel.
+		if ctx.Err() != nil {
+			return
+		}
+		if s.closing.Load() {
 			writeStreamRestart(conn)
+			return
+		}
+		if !ok {
+			writeStreamResult(conn, stream.Err())
+			return
+		}
+		if writeStatusFrame(conn, statusStream, data) != nil {
 			return
 		}
 	}

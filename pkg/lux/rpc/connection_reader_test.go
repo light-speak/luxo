@@ -256,6 +256,23 @@ func TestConnectionReaderQueuedStreamDetectsPeerClose(t *testing.T) {
 }
 
 func TestConnectionReaderPartialNextFrameStillCancelsActiveHandler(t *testing.T) {
+	for _, sample := range []struct {
+		name    string
+		queued  bool
+		partial []byte
+	}{
+		{"header", false, []byte{0, 0}},
+		{"queued-header", true, []byte{0, 0, 0}},
+		{"queued-body", true, []byte{0, 0, 0, 2, 1}},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			testPartialFrameDisconnect(t, sample.queued, sample.partial)
+		})
+	}
+}
+
+func testPartialFrameDisconnect(t *testing.T, queued bool, partial []byte) {
+	t.Helper()
 	router := api.NewRouter()
 	if err := router.Registry.Register("wait", 1); err != nil {
 		t.Fatal(err)
@@ -269,7 +286,8 @@ func TestConnectionReaderPartialNextFrameStillCancelsActiveHandler(t *testing.T)
 		return ctx.Err()
 	})
 	_, peer := testConnectionReader(t, router)
-	if err := WriteFrame(peer, encodeRequestEnvelope(requestKindCall, "", encodeCallRequest(1, nil, nil))); err != nil {
+	payload := encodeRequestEnvelope(requestKindCall, "", encodeCallRequest(1, nil, nil))
+	if err := WriteFrame(peer, payload); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -277,7 +295,12 @@ func TestConnectionReaderPartialNextFrameStillCancelsActiveHandler(t *testing.T)
 	case <-time.After(3 * time.Second):
 		t.Fatal("handler did not start")
 	}
-	if _, err := peer.Write([]byte{0, 0}); err != nil {
+	if queued {
+		if err := WriteFrame(peer, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := peer.Write(partial); err != nil {
 		t.Fatal(err)
 	}
 	peer.Close()

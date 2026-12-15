@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/api"
@@ -51,6 +52,53 @@ func BenchmarkRPCServerLifecycle(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+type streamPumpBenchmarkConn struct {
+	net.Conn
+	streams *api.StreamHub
+	payload []byte
+	left    int
+	cancel  context.CancelFunc
+}
+
+// Queue the next message as soon as the current payload is written, keeping
+// one message ready without timing a separate producer goroutine or socket.
+func (c *streamPumpBenchmarkConn) Write(p []byte) (int, error) {
+	if len(p) == len(c.payload) {
+		c.left--
+		if c.left == 0 {
+			c.cancel()
+		} else {
+			c.streams.DispatchEncoded("watch", c.payload, nil)
+		}
+	}
+	return len(p), nil
+}
+
+func BenchmarkRPCServerStreamPump(b *testing.B) {
+	router := api.NewRouter()
+	if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "watch", Stream: true}); err != nil {
+		b.Fatal(err)
+	}
+	server := NewServer(router)
+	defer server.Close()
+	ctx, cancel := context.WithCancel(b.Context())
+	defer cancel()
+	stream, err := router.OpenInternalStream(ctx, &api.Request{API: "watch"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer stream.CloseAndWait()
+	conn := &streamPumpBenchmarkConn{streams: router.Streams, payload: []byte{42}, left: b.N, cancel: cancel}
+	router.Streams.DispatchEncoded("watch", conn.payload, nil)
+	b.ReportAllocs()
+	b.ResetTimer()
+	server.pumpInternalStream(ctx, conn, stream)
+	b.StopTimer()
+	if conn.left != 0 {
+		b.Fatalf("%d messages not delivered", conn.left)
 	}
 }
 
