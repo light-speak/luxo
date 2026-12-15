@@ -1,10 +1,107 @@
-# Luxo
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" width="240" alt="Luxo">
+  </picture>
+</h1>
 
-[简体中文](README_CN.md) · [Quick start](#quick-start) · [Reference](docs/reference.md) · [Benchmarks](docs/benchmarks.md)
+<p align="center"><strong>One schema for your Go API, PostgreSQL queries, and typed clients.</strong></p>
 
-Luxo generates typed Go APIs, a PostgreSQL data layer, and client SDKs from a single `.luxo` schema. Client field selection carries through to serialization and SQL.
+<p align="center">
+  <a href="https://github.com/light-speak/luxo/actions/workflows/test.yml?query=branch%3Amain+event%3Apush"><img src="https://github.com/light-speak/luxo/actions/workflows/test.yml/badge.svg?branch=main&amp;event=push" alt="Tests on main"></a>
+  <a href="https://codecov.io/gh/light-speak/luxo"><img src="https://codecov.io/gh/light-speak/luxo/branch/main/graph/badge.svg" alt="Code coverage on main"></a>
+  <a href="https://pkg.go.dev/github.com/light-speak/luxo/pkg/lux"><img src="https://pkg.go.dev/badge/github.com/light-speak/luxo/pkg/lux.svg" alt="Go reference"></a>
+  <a href="https://go.dev/dl/"><img src="https://img.shields.io/badge/Go-1.27.4%2B-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.27.4+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0"></a>
+</p>
 
-<a name="quick-start"></a>[Install the CLI and run your first app with PostgreSQL](docs/reference.md#quick-start). SDKs are available for [TypeScript](packages/client), [Dart](packages/dart), [Kotlin](packages/kotlin), and [Swift](https://github.com/light-speak/luxo-swift).
+<p align="center">
+  <a href="README_CN.md">简体中文</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/reference.md">Reference</a> ·
+  <a href="docs/benchmarks.md">Benchmarks</a> ·
+  <a href="https://github.com/light-speak/luxo/releases">Releases</a>
+</p>
+
+## From a client call to SQL
+
+A task card shows a title and an ID. The detail view also shows whether the task is done. Define `Todo` once in a `.luxo` file and use the same generated API for both views.
+
+```ts
+import { LuxoClient } from './generated/client.js'
+
+const client = LuxoClient.create('http://localhost:8080/luvia')
+const todo = await client.getTodo({ id: 1n, $select: 'id,title' })
+```
+
+The Go handler uses the TypeScript client's `$select` to build the SQL. For the model below, PostgreSQL selects just two columns.
+
+```sql
+SELECT "id", "title" FROM "todos" WHERE "id" = $1 LIMIT $2
+```
+
+Add `done` to `$select` and it appears in both the query and the response. If server logic needs extra columns, Luxo reads them without adding them to the response.
+
+## Quick start
+
+Run the same query from the CLI. You’ll need **64-bit Go 1.27.4+** and a running **PostgreSQL** server. Add `GOBIN` to your `PATH` (by default, `$(go env GOPATH)/bin`). These commands use [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1).
+
+**1. Create a project and a module.**
+
+```bash
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
+luxo init demo
+cd demo
+luxo add todo
+cp .env.example .env
+```
+
+**2. Replace the contents of `origin/todo.luxo`.** `@crud` generates the create, read, list, update, and delete operations.
+
+```luxo
+model Todo @crud {
+  id: Int @serial
+  title: String
+  done: Boolean = false
+}
+```
+
+In `.env`, set `DATABASE_PREFIX=demo_todo` and enter your PostgreSQL connection settings. In the default embedded mode the prefix is the database name. Use a fresh database. The role needs access to `postgres`, permission to apply migrations, and permission to create the database if it doesn't exist.
+
+**3. Generate the Go code and the first migration.**
+
+```bash
+luxo gen
+luxo migrate diff initial
+go mod tidy
+```
+
+Review the SQL before starting the app. The default `AUTO_MIGRATE=true` applies it on startup. Enable SQL logging locally to see which columns each call reads.
+
+```bash
+DEBUG_SQL=true luxo run
+```
+
+**4. Create a task and read it back.** Leave the app running and open a second terminal in `demo/`. Use the ID returned by the first call if it differs from `1`.
+
+```bash
+luxo call createTodo 'title=Ship Luxo' --select id,title
+luxo call getTodo id=1 --select id,title
+```
+
+```json
+{"id":1,"title":"Ship Luxo"}
+```
+
+Now try `luxo call getTodo id=1 --select id,title,done`. Compare the two queries in the first terminal. The second response includes `"done": false`.
+
+To run the TypeScript example, use `demo/luxo.schema.json` with the [SDK generator](packages/vite-plugin/README.md#standalone-sdk-generation). Set `outDir` to `generated` in your client project. The example uses the default development port, `8080`.
+
+## Build on this example
+
+- **Clients** · [TypeScript](packages/client) · [React](packages/react) · [Vite](packages/vite-plugin) · [Dart](packages/dart) · [Kotlin](packages/kotlin) · [Swift](https://github.com/light-speak/luxo-swift)
+- **Backend** · <a name="the-language"></a>[Language](docs/reference.md#the-language) · [Migrations](docs/reference.md#postgresql-migrations) · [Architecture](docs/reference.md#architecture)
+- **Project** · [Roadmap](docs/reference.md#roadmap) · [Contributing](docs/reference.md#contributing) · [Release policy](docs/reference.md#release-and-stability-policy)
 
 <details><summary>Install the Luxo AI Skill</summary>
 
@@ -21,6 +118,8 @@ In a new session, try `$luxo Build a PostgreSQL help desk with account-owned tic
 <details><summary>Streaming example</summary>
 
 ### Real-time Streams
+
+The notification stream uses an authenticated `User` model.
 
 ```luxo
 type DanmakuSnapshot { roomId: Int text: String }
@@ -49,4 +148,4 @@ Go tags are `v1.0.0-beta.1`, `cmd/luxo/v1.0.0-beta.1`, `pkg/lux/pg/v1.0.0-beta.1
 
 </details>
 
-[Architecture](docs/reference.md#architecture) · [Release policy](docs/reference.md#release-and-stability-policy) · [Releases](https://github.com/light-speak/luxo/releases) · [Apache-2.0](LICENSE) · <a name="why-luxo"></a>[Why Luxo?](docs/reference.md#why-luxo) · <a name="the-language"></a>[The language](docs/reference.md#the-language) · <a name="why-not"></a>[Comparison](docs/reference.md#why-not)
+<a name="why-luxo"></a>[Why Luxo?](docs/reference.md#why-luxo) · <a name="why-not"></a>[Framework comparison](docs/reference.md#why-not) · [Apache-2.0](LICENSE)
