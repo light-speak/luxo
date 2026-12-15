@@ -33,6 +33,7 @@ internal class ResumingStream<C, T>(
             established.await()
         } catch (failure: Throwable) {
             job.cancel()
+            unsubscribe()
             throw failure
         }
         return {
@@ -68,7 +69,9 @@ internal class ResumingStream<C, T>(
             context.ensureActive()
             val ended = CompletableDeferred<LuxoError?>()
             val delivered = AtomicBoolean()
-            val events = StreamObserver({ ended.complete(null) }, { ended.complete(it) })
+            val events = StreamObserver({ ended.complete(null) }, { ended.complete(it) }).also {
+                it.registration = stop
+            }
             val cancel = subscribe(checkpoint, events) { value ->
                 if (context.isActive && !ended.isCompleted) {
                     onData(value)

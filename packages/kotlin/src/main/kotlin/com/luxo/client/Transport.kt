@@ -18,6 +18,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
@@ -381,7 +382,12 @@ internal object LuxoBinaryProtocol {
 class StreamObserver(
     val onComplete: (() -> Unit)? = null,
     val onError: ((LuxoError) -> Unit)? = null,
-)
+) {
+    // A resumable attempt can be acknowledged before its caller returns.
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var registration: AtomicReference<(() -> Unit)?>? = null
+}
 
 /**
  * Transport interface for calls and subscriptions, mode handled internally.

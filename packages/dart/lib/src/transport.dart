@@ -1023,6 +1023,7 @@ class WsTransport implements Transport {
   @override
   void setToken(String token) {
     final changed = _token != token;
+    if (!changed && _refreshing != null) return;
     _credentialRevision++;
     _token = token;
     _authError = null;
@@ -1039,28 +1040,32 @@ class WsTransport implements Transport {
     _retireSocketAttempt(reason);
     final waiting = _reconnectReady;
     if (waiting != null) {
-      _reconnectTimer?.cancel();
-      _reconnectTimer = null;
-      _reconnectReady = null;
+      // Reject old callers without restarting the socket's backoff window.
+      _prepareReconnectWaiters();
       waiting.completeError(reason);
-      _scheduleReconnect();
     }
     final ws = _ws;
     if (ws != null) _disconnected(ws, reason);
   }
 
-  Future<LuxoSocket> _connect() {
+  Future<LuxoSocket> _connect([ResumeAttempt? attempt]) {
     if (_closed)
       return Future.error(LuxoError('NetworkError', 0, 'WebSocket closed'));
     final refresh = _refreshing;
-    if (refresh != null) return _connectAfterRefresh(refresh);
+    if (refresh != null) return _connectAfterRefresh(refresh, attempt);
     final failure = _authError;
     if (failure != null) return Future.error(failure);
     final draining = _draining;
     if (draining != null) {
+      // A cancelled recovery must not initiate a replacement dial. Ordinary
+      // calls can share the same waiter, and all use one socket attempt.
+      if (attempt != null) {
+        return _connectAfterDrain(draining.future, _sessionRevision, attempt);
+      }
       return _drainReady ??= _connectAfterDrain(
         draining.future,
         _sessionRevision,
+        null,
       );
     }
     final ws = _ws;
@@ -1069,16 +1074,19 @@ class WsTransport implements Transport {
     if (pending != null) return pending.ready.future;
     final reconnect = _reconnectReady;
     if (reconnect != null) return reconnect.future;
-    final attempt = _SocketAttempt();
-    _connecting = attempt;
-    unawaited(_open(attempt));
-    return attempt.ready.future;
+    final dial = _SocketAttempt();
+    _connecting = dial;
+    unawaited(_open(dial));
+    return dial.ready.future;
   }
 
-  Future<LuxoSocket> _connectAfterRefresh(Future<void> refresh) async {
+  Future<LuxoSocket> _connectAfterRefresh(
+    Future<void> refresh,
+    ResumeAttempt? attempt,
+  ) async {
     final session = _sessionRevision;
     await refresh;
-    return _connectForSession(session);
+    return _connectForSession(session, attempt);
   }
 
   void _beginTokenRenewal() {
@@ -1198,13 +1206,15 @@ class WsTransport implements Transport {
   Future<LuxoSocket> _connectAfterDrain(
     Future<LuxoError?> done,
     int revision,
+    ResumeAttempt? attempt,
   ) async {
     final failure = await done;
     if (failure != null) throw failure;
-    return _connectForSession(revision);
+    return _connectForSession(revision, attempt);
   }
 
-  Future<LuxoSocket> _connectForSession(int session) {
+  Future<LuxoSocket> _connectForSession(int session, ResumeAttempt? attempt) {
+    if (attempt != null && attempt.retired) throw cancelledSubscription;
     if (session != _sessionRevision) {
       throw const LuxoError(
         'CancelledError',
@@ -1212,7 +1222,7 @@ class WsTransport implements Transport {
         'WebSocket credentials changed',
       );
     }
-    return _connect();
+    return _connect(attempt);
   }
 
   void _endDrain(LuxoError? error) {
@@ -1289,7 +1299,8 @@ class WsTransport implements Transport {
         ? const LuxoError('ServiceRestart', 503, 'service restarting')
         : error;
     unawaited(ws.close());
-    _endDrain(failure);
+    // 4001 retires sent work, but unsent work can join the active renewal.
+    _endDrain(_refreshing == null ? failure : null);
     final retired = _retirePending(error, streamError);
     _scheduleReconnect();
     for (final subscription in retired.values) {
@@ -1317,6 +1328,12 @@ class WsTransport implements Transport {
     return retired;
   }
 
+  void _prepareReconnectWaiters() {
+    final ready = Completer<LuxoSocket>();
+    _reconnectReady = ready;
+    ready.future.ignore();
+  }
+
   /// Schedule one shared reconnect attempt with jittered exponential backoff.
   void _scheduleReconnect() {
     if (_closed ||
@@ -1331,10 +1348,9 @@ class WsTransport implements Transport {
 
     final delay = reconnectDelay(_reconnectAttempts);
     if (_reconnectAttempts < 5) _reconnectAttempts++;
-    final ready = Completer<LuxoSocket>();
-    _reconnectReady = ready;
-    ready.future.ignore();
+    _prepareReconnectWaiters();
     _reconnectTimer = Timer(delay, () async {
+      final ready = _reconnectReady!;
       _reconnectTimer = null;
       _reconnectReady = null;
       try {
@@ -1707,9 +1723,9 @@ class WsTransport implements Transport {
     final attempt = onError == null ? null : _resumable?.attempts[onError];
     // Cancellation can precede the dial or happen while connecting.
     if (attempt != null && attempt.retired) throw cancelledSubscription;
-    var ws = await _connect();
+    var ws = await _connect(attempt);
     while (_draining != null && identical(_ws, ws)) {
-      ws = await _connect();
+      ws = await _connect(attempt);
     }
     _checkActiveSocket(ws);
     if (attempt != null && attempt.retired) throw cancelledSubscription;

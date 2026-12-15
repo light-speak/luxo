@@ -9,6 +9,155 @@ import kotlin.test.*
 
 class WebSocketResumeTest {
     @Test
+    fun manualDrainHandoffDoesNotBackOffWhenOneWaiterRemains() = runBlocking {
+        withTransport(TransportMode.JSON, timeout = 250, maxDelay = 30_000) { transport, client ->
+            val old = client.socket
+            old.receive(byteArrayOf(0x20))
+            val call = async(start = CoroutineStart.UNDISPATCHED) { runCatching { transport.call("watch") } }
+            val stream = async(start = CoroutineStart.UNDISPATCHED) { transport.subscribe("watch", ::value) {} }
+            stream.cancelAndJoin()
+            old.closing(1012)
+            while (client.socket === old && !call.isCompleted) delay(1)
+            val fresh = client.socket
+            assertNotSame(old, fresh)
+            fresh.onText = { reply(fresh, TransportMode.JSON, 1, 9) }
+            fresh.open()
+            assertEquals(9, value(call.await().getOrThrow()))
+            assertEquals(1, fresh.sent)
+            assertEquals(1, old.sent)
+        }
+    }
+
+    @Test
+    fun lastCancelledDrainWaiterDoesNotCauseAnUnsolicitedConnection() = runBlocking {
+        withTransport(TransportMode.JSON, maxDelay = 0) { transport, client ->
+            val old = client.socket
+            old.receive(byteArrayOf(0x20))
+            val call = async(start = CoroutineStart.UNDISPATCHED) { transport.call("watch") }
+            val stream = async(start = CoroutineStart.UNDISPATCHED) { transport.subscribe("watch", ::value) {} }
+            stream.cancelAndJoin()
+            call.cancelAndJoin()
+            old.closing(1012)
+            delay(100)
+            assertSame(old, client.socket)
+            assertEquals(1, old.sent)
+        }
+    }
+
+    @Test
+    fun unsentDrainWorkFollowsRenewalOnlyInTheSameSession() = runBlocking {
+        for (action in listOf("renew", "automatic", "switch", "fail", "cancel")) {
+            val token = CompletableDeferred<String?>()
+            val refreshing = CompletableDeferred<Unit>()
+            withTransport(TransportMode.JSON, reconnect = action == "automatic", renew = {
+                refreshing.complete(Unit)
+                token.await()
+            }) { transport, client ->
+                val old = client.socket
+                val sent = async(start = CoroutineStart.UNDISPATCHED) {
+                    assertFailsWith<LuxoError> { transport.call("watch") }
+                }
+                old.receive(byteArrayOf(0x20))
+                val call = async(start = CoroutineStart.UNDISPATCHED) { runCatching { transport.call("watch") } }
+                val stream = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { transport.subscribe("watch", ::value) {} }
+                }
+                old.closing(4001)
+                refreshing.await()
+                assertEquals(401, sent.await().code)
+                assertFalse(call.isCompleted)
+                assertFalse(stream.isCompleted)
+                if (action == "cancel") {
+                    call.cancelAndJoin()
+                    stream.cancelAndJoin()
+                }
+                if (action == "switch") transport.setToken("other")
+                token.complete(if (action == "fail") null else "fresh")
+                when (action) {
+                    "renew", "automatic" -> {
+                        while (client.socket === old) delay(1)
+                        val fresh = client.socket
+                        assertEquals("Bearer fresh", fresh.request().header("Authorization"))
+                        openForQueuedWork(fresh, TransportMode.JSON)
+                        assertEquals(9, value(call.await().getOrThrow()))
+                        stream.await().getOrThrow().invoke()
+                        assertEquals(3, fresh.sent)
+                    }
+                    "cancel" -> {
+                        delay(100)
+                        assertSame(old, client.socket)
+                    }
+                    else -> {
+                        val expected = if (action == "switch") "CancelledError" else "Unauthorized"
+                        assertEquals(expected, assertIs<LuxoError>(call.await().exceptionOrNull()).error)
+                        assertEquals(expected, assertIs<LuxoError>(stream.await().exceptionOrNull()).error)
+                        assertSame(old, client.socket)
+                    }
+                }
+                assertEquals(2, old.sent)
+            }
+        }
+    }
+
+    @Test
+    fun cancelledCallerCannotStartResumableSetup() = runBlocking {
+        withTransport(TransportMode.JSON) { transport, client ->
+            val reads = AtomicInteger()
+            acknowledge(client.socket, Channel(Channel.UNLIMITED))
+            val caller = launch(start = CoroutineStart.UNDISPATCHED) {
+                currentCoroutineContext().cancel()
+                subscribe(transport, { reads.incrementAndGet(); 0L }) { fail("cancelled observer") }
+            }
+            caller.join()
+            assertEquals(0, reads.get())
+            assertEquals(0, client.socket.sent)
+        }
+    }
+
+    @Test
+    fun cancellationAfterAcknowledgementBeforeHandleReturnUnsubscribes() = runBlocking {
+        for (recovery in listOf(false, true)) withTransport(TransportMode.JSON) { transport, client ->
+            val socket = client.socket
+            val registered = CompletableDeferred<Unit>()
+            val unsubscribed = CompletableDeferred<Int>()
+            val target = if (recovery) 2 else 1
+            socket.onText = { text ->
+                val json = Json.parseToJsonElement(text).jsonObject
+                if ("\$sub" in json) socket.receive("{\"\$sub\":${json.getValue("\$id")},\"ok\":true}")
+                json["\$unsub"]?.let { unsubscribed.complete(it.jsonPrimitive.int) }
+            }
+            val attempt = AtomicInteger()
+            val setup = async(start = CoroutineStart.UNDISPATCHED) {
+                transport.subscribeResumable<Long, Int>(
+                    cursor = { 0L },
+                    subscribe = { _, observer, data ->
+                        val cancel = transport.subscribe("watch", ::value, observer = observer, handler = data)
+                        if (attempt.incrementAndGet() == target) {
+                            registered.complete(Unit)
+                            awaitCancellation()
+                        }
+                        cancel
+                    },
+                    observer = StreamObserver(onError = { fail("cancelled observer") }),
+                ) { fail("retired data") }
+            }
+            if (recovery) {
+                val cancel = setup.await()
+                restart(socket, TransportMode.JSON, 1)
+                registered.await()
+                cancel()
+                cancel()
+            } else {
+                registered.await()
+                setup.cancelAndJoin()
+            }
+            assertEquals(target, withTimeoutOrNull(1_000) { unsubscribed.await() })
+            emit(socket, TransportMode.JSON, target, 42)
+            assertEquals(target + 1, socket.sent)
+        }
+    }
+
+    @Test
     fun drainQueuesNewWorkAndPreservesAcceptedResponses() = runBlocking {
         for (mode in TransportMode.entries) withTransport(mode, reconnect = true) { transport, client ->
             val old = client.socket
@@ -27,24 +176,28 @@ class WebSocketResumeTest {
             old.closing(1012)
             while (client.socket === old) delay(1)
             val next = client.socket
-            next.onText = { text ->
-                val message = Json.parseToJsonElement(text).jsonObject
-                if ("\$api" in message) reply(next, mode, message.getValue("\$id").jsonPrimitive.int, 9)
-                if ("\$sub" in message) next.receive("{\"\$sub\":${message.getValue("\$id")},\"ok\":true}")
-            }
-            next.onBinary = { data ->
-                when (data[0].toInt()) {
-                    1 -> reply(next, mode, data[1].toInt(), 9)
-                    0x10 -> next.receive(byteArrayOf(0x13, data[1]))
-                }
-            }
-            next.open()
+            openForQueuedWork(next, mode)
             old.receive(byteArrayOf(0x20))
             assertEquals(9, value(queued.await()))
             stream.await().invoke()
             assertEquals(3, next.sent)
             assertEquals(2, old.sent)
         }
+    }
+
+    private fun openForQueuedWork(next: TestSocket, mode: TransportMode) {
+        next.onText = { text ->
+            val message = Json.parseToJsonElement(text).jsonObject
+            if ("\$api" in message) reply(next, mode, message.getValue("\$id").jsonPrimitive.int, 9)
+            if ("\$sub" in message) next.receive("{\"\$sub\":${message.getValue("\$id")},\"ok\":true}")
+        }
+        next.onBinary = { data ->
+            when (data[0].toInt()) {
+                1 -> reply(next, mode, data[1].toInt(), 9)
+                0x10 -> next.receive(byteArrayOf(0x13, data[1]))
+            }
+        }
+        next.open()
     }
 
     @Test
@@ -336,10 +489,12 @@ class WebSocketResumeTest {
 
     private suspend fun withTransport(
         mode: TransportMode, reconnect: Boolean = false, timeout: Long = 30_000,
+        maxDelay: Long = 10, renew: (suspend () -> String?)? = null,
         test: suspend (LuxoWebSocket, TestSocketClient) -> Unit,
     ) {
         val client = TestSocketClient()
-        val transport = LuxoWebSocket("ws://localhost/luvia", client, autoReconnect = reconnect, maxReconnectDelayMs = 10, timeoutMillis = timeout)
+        val transport = LuxoWebSocket("ws://localhost/luvia", client, autoReconnect = reconnect,
+            maxReconnectDelayMs = maxDelay, timeoutMillis = timeout, onTokenExpired = renew)
         try {
             transport.setSchema(mapOf("watch" to APISchemaEntry(77, listOf(ParamSchema(1, "after", "Int")))))
             transport.setMode(mode)

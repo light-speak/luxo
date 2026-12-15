@@ -75,7 +75,7 @@ class LuxoWebSocket(
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
     private var drainJob: Job? = null
-    private var drainReady: CompletableDeferred<WebSocket>? = null
+    private var handoff: DrainHandoff? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var recoveryScope: CoroutineScope? = null
     // Enqueue and the drain ACK share the lifecycle lock. Data delivery does not.
@@ -198,7 +198,7 @@ class LuxoWebSocket(
                 if (waiting == null) return enqueue(target)
                 waiting
             }
-            target = awaitReady(next)
+            target = awaitReady(next.session, next.ready)
         }
     }
 
@@ -253,9 +253,14 @@ class LuxoWebSocket(
         return request.url(parsed.newBuilder().encodedQuery(retained.joinToString("&")).build())
     }
 
-    private fun drainWaiter(): CompletableDeferred<WebSocket>? {
+    // Keep the session snapshot on the shared handoff, off the send path.
+    private class DrainHandoff(val session: Long) {
+        val ready = CompletableDeferred<Unit>()
+    }
+
+    private fun drainWaiter(): DrainHandoff? {
         if (drainJob == null) return null
-        return drainReady ?: CompletableDeferred<WebSocket>().also { drainReady = it }
+        return handoff ?: DrainHandoff(sessionRevision).also { handoff = it }
     }
 
     private fun beginDrain(socket: WebSocket) {
@@ -274,29 +279,34 @@ class LuxoWebSocket(
     private suspend fun awaitConnection(): WebSocket {
         kotlin.coroutines.coroutineContext.ensureActive()
         val session: Long
-        val renewal = synchronized(connectionLock) {
+        val waiting = synchronized(connectionLock) {
             if (closed) throw LuxoError("ConnectionError", 0, "WebSocket closed by client")
             // A writable established socket needs no connection deadline or waiter.
             if (connected && drainJob == null && timeoutMillis > 0) ws?.let { return it }
             session = sessionRevision
-            renewalReady
+            renewalReady ?: drainWaiter()?.ready
         }
-        renewal?.await()
-        val ready = synchronized(connectionLock) {
-            if (closed) throw LuxoError("ConnectionError", 0, "WebSocket closed by client")
-            if (sessionRevision != session) throw LuxoError("CancelledError", 0, "WebSocket credentials changed")
-            authError?.let { throw it }
-            connect()
-            drainWaiter() ?: connectionReady
-        }
-        return awaitReady(ready)
+        return awaitReady(session, waiting)
     }
 
-    private suspend fun awaitReady(ready: CompletableDeferred<WebSocket>): WebSocket {
-        return try {
-            withTimeout(timeoutMillis) { ready.await() }
-        } catch (_: TimeoutCancellationException) {
-            throw LuxoError("TimeoutError", 0, "connection timed out after ${timeoutMillis}ms")
+    // A drain only signals a transition. Each still-active caller checks its
+    // own session after drain or renewal, then joins one shared connection.
+    private suspend fun awaitReady(session: Long, waiting: CompletableDeferred<Unit>?): WebSocket {
+        var gate = waiting
+        while (true) {
+            gate?.await()
+            val ready = synchronized(connectionLock) {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (closed) throw LuxoError("ConnectionError", 0, "WebSocket closed by client")
+                if (sessionRevision != session) throw LuxoError("CancelledError", 0, "WebSocket credentials changed")
+                gate = renewalReady ?: drainWaiter()?.ready
+                if (gate != null) return@synchronized null
+                authError?.let { throw it }
+                connect()
+                connectionReady
+            } ?: continue
+            return withTimeoutOrNull(timeoutMillis) { ready.await() }
+                ?: throw LuxoError("TimeoutError", 0, "connection timed out after ${timeoutMillis}ms")
         }
     }
 
@@ -424,9 +434,9 @@ class LuxoWebSocket(
         if (error == null) ready.complete(Unit) else ready.completeExceptionally(error)
     }
 
-    private fun scheduleReconnect(waiting: CompletableDeferred<WebSocket>? = null) {
+    private fun scheduleReconnect() {
         if (closed || authError != null || renewalReady != null || connected || connecting || reconnectJob != null) return
-        connectionReady = waiting ?: CompletableDeferred()
+        connectionReady = CompletableDeferred()
         val delayMs = reconnectJitter(reconnectAttempt++, maxReconnectDelayMs)
         reconnectJob = scope.launch {
             delay(delayMs)
@@ -442,14 +452,13 @@ class LuxoWebSocket(
         connected = false
         connecting = false
         val ready = connectionReady
-        val waiting = drainReady
+        val waiting = handoff?.ready
         drainJob?.cancel()
         drainJob = null
-        drainReady = null
+        handoff = null
         // Publish the wait before an unconfined caller can retry on failure completion.
-        val forward = waiting?.takeIf { reconnect && error.error == "ConnectionError" }
-        if (reconnect && (autoReconnect || forward != null)) scheduleReconnect(forward)
-        if (waiting != null && waiting !== connectionReady) waiting.completeExceptionally(error)
+        val forward = reconnect && (error.error == "ConnectionError" || renewalReady != null)
+        if (reconnect && autoReconnect) scheduleReconnect()
         ready.completeExceptionally(error)
         for (deferred in pendingCalls.values) deferred.completeExceptionally(error)
         pendingCalls.clear()
@@ -459,6 +468,7 @@ class LuxoWebSocket(
             subscription.acknowledgement?.completeExceptionally(subscriptionError)
         }
         subscriptions.clear()
+        if (forward) waiting?.complete(Unit) else waiting?.completeExceptionally(error)
     }
 
     private fun handleJsonMessage(text: String, socket: WebSocket) {
@@ -615,6 +625,8 @@ class LuxoWebSocket(
      * Explicitly opt in to recovery of an acknowledged stream after ServiceRestart.
      * Read a durable cursor on every attempt. Forward the supplied observer and
      * data callback to exactly one generated subscription on this transport.
+     * The transport owns cancellation from ACK, including any suspension
+     * before the subscribe callback returns its handle.
      */
     suspend fun <C, T> subscribeResumable(
         cursor: suspend () -> C,
@@ -622,6 +634,7 @@ class LuxoWebSocket(
         observer: StreamObserver,
         onData: (T) -> Unit,
     ): () -> Unit {
+        kotlin.coroutines.coroutineContext.ensureActive()
         requireNotNull(observer.onError) { "resumable subscriptions require an error observer" }
         val session = synchronized(connectionLock) {
             if (closed) throw LuxoError("ConnectionError", 0, "WebSocket closed by client")
@@ -693,7 +706,9 @@ class LuxoWebSocket(
             if (subscription.mode != mode) return
             val acknowledgement = subscription.acknowledgement ?: return
             subscription.acknowledgement = null
-            acknowledgement.complete { unsubscribe(id) }
+            val cancel = { unsubscribe(id) }
+            subscription.observer?.registration?.set(cancel)
+            acknowledgement.complete(cancel)
         }
     }
 

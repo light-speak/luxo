@@ -432,7 +432,7 @@ Registration, heartbeats, deregistration, metrics, and trace exports never follo
 
 ### Release and Stability Policy
 
-On `main`, the cross-repository Swift CI checks out commit `4ee32b342d49466848e51b7366ac7b8f7570cb4e` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+On `main`, the cross-repository Swift CI checks out commit `9e032df5201aa55ab8bc6530a62b74bc6504f33a` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 The next release target is **`v1.0.0-beta.1`**, not an already published stable release. Luxo follows [Semantic Versioning](https://semver.org/): Git tags use the `v` prefix; package versions use the format required by their ecosystem.
 

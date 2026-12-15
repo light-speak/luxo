@@ -41,7 +41,7 @@ export class ResumingStream<C, T> {
   private current?: ResumeAttempt
   private timer?: ReturnType<typeof setTimeout>
   private restarts = 0
-  private stopped = false
+  private stopped?: 'cancelled' | 'terminal'
 
   constructor(private readonly options: ResumableSubscription<C, T>, private readonly sessions: Set<() => void>) {}
 
@@ -49,16 +49,19 @@ export class ResumingStream<C, T> {
     this.sessions.add(this.cancel)
     try {
       await this.open()
-      return this.cancel
     } catch (error) {
+      if (this.stopped === 'cancelled') throw cancelledSubscription()
       this.cancel()
       throw error
     }
+    // An acknowledged stream can finish normally before its handle arrives.
+    if (this.stopped === 'cancelled') throw cancelledSubscription()
+    return this.cancel
   }
 
   private readonly cancel = (): void => {
     if (this.stopped) return
-    this.stopped = true
+    this.stopped = 'cancelled'
     this.sessions.delete(this.cancel)
     if (this.timer !== undefined) clearTimeout(this.timer)
     const attempt = this.current
@@ -68,7 +71,7 @@ export class ResumingStream<C, T> {
 
   private async open(): Promise<void> {
     const cursor = await this.options.cursor()
-    if (this.stopped) throw cancelledSubscription()
+    if (this.stopped) return
     const attempt = new ResumeAttempt(error => this.finish(attempt, error))
     this.current = attempt
     const stop = await this.options.subscribe(cursor, value => {
@@ -90,7 +93,8 @@ export class ResumingStream<C, T> {
       this.timer = setTimeout(() => { void this.resume() }, delay)
       return
     }
-    this.cancel()
+    this.stopped = 'terminal'
+    this.sessions.delete(this.cancel)
     if (error) this.options.onError(error)
     else this.options.onComplete?.()
   }

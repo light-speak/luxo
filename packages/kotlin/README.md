@@ -360,13 +360,13 @@ box values; they are not an unconditional zero-allocation guarantee.
 
 ## WebSocket / 订阅
 
-An authenticated connection closed with code `4001` ends its pending calls and
-subscriptions with an authentication error. Configure `LuxoWebSocket(onTokenExpired =
+An authenticated connection closed with code `4001` ends calls and subscriptions
+already sent on that socket with an authentication error. Configure `LuxoWebSocket(onTokenExpired =
 { refreshAccessToken() })` to obtain a new access token before reconnecting. Old calls
 and subscriptions are never replayed. Missing, failed, or timed-out renewal stops
 reconnecting with the expired credential; `setToken` replaces it explicitly.
 
-已认证连接以 `4001` 关闭时，旧调用和订阅以鉴权错误结束。通过
+已认证连接以 `4001` 关闭时，该连接上已发送的调用和订阅以鉴权错误结束。通过
 `LuxoWebSocket` 的 `onTokenExpired` 挂起回调取得新 access token 后重连；不重放旧调用或订阅。
 缺少回调、刷新失败或超时后停止使用过期凭据重连，可显式 `setToken` 替换。
 
@@ -386,20 +386,25 @@ The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
 gateway can ask it to stop sending new work. The client acknowledges the drain,
 keeps reading accepted responses, and holds new calls and subscriptions until
 the socket closes and a fresh connection is ready. A missing close event is
-bounded by the configured timeout. Automatic renewal keeps queued work in the
-same session. Changing credentials with `setToken` cancels old waiters, even
-during renewal. A stream retired during decoding cannot deliver that result.
+bounded by the configured timeout. With `autoReconnect = false`, a caller still
+waiting after the drain can dial immediately. Cancelling every waiter leaves
+the transport disconnected. Unsent work can wait for successful token renewal
+in the same session. Changing credentials with `setToken` cancels old waiters,
+even during renewal. A stream retired during decoding cannot deliver that result.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
-响应，新调用和订阅等旧连接关闭后共用新连接。等待受超时限制。自动续签保留同一
-会话的排队请求。手动切换凭据会取消旧会话的等待者，即使正在续签。解码期间订阅
+响应，新调用和订阅等旧连接关闭后共用新连接。等待受超时限制。关闭自动重连时，
+仍在等待的调用可立即发起连接，全部取消后不会拨号。同一会话中尚未发送的请求可
+等待续签成功。手动切换凭据会取消旧会话的等待者，即使正在续签。解码期间订阅
 若已终止，客户端会丢弃该条数据。
 
 Only use cursor recovery for an API backed by a durable event log. In this example
 `watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.
 Read the last **committed** cursor on each attempt. Commit it together with the
 event's effects and tolerate duplicates. Forward the supplied callbacks unchanged
-to one generated subscription on the same transport.
+to one generated subscription on the same transport. Once acknowledged, the
+transport can unsubscribe even if your setup callback suspends before returning
+the cancellation handle.
 
 ```kotlin
 suspend fun watch(ws: LuxoWebSocket, cursor: suspend () -> Long, commit: (Long) -> Unit): () -> Unit {
@@ -424,7 +429,9 @@ Closing the transport or changing credentials also stops recovery.
 仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
 触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
 仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
-普通调用不会重放，断线时写入结果可能未知。
+将收到的监听器和数据回调原样传给同一连接上的一个生成订阅方法。订阅确认后，
+即使回调还在挂起、尚未返回取消句柄，取消操作仍会退订。普通调用不会重放，
+断线时写入结果可能未知。
 
 ### Subscription lifecycle
 

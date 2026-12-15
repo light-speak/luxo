@@ -881,6 +881,13 @@ interface SubscriptionAcknowledgement {
   cleanup: () => void
 }
 
+interface WSReconnect {
+  timer: ReturnType<typeof setTimeout>
+  ready?: Promise<WebSocket>
+  resolve?: (ws: WebSocket) => void
+  reject?: (error: Error) => void
+}
+
 interface WSSubscription {
   mode: TransportMode
   responsePlan: JSONResourcePlan
@@ -918,11 +925,12 @@ export class WsTransport implements Transport {
   private reconnectAttempts = 0
   private maxReconnectAttempts = 10
   private reconnectDelay = 1000 // ms, doubles each attempt (exponential backoff)
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  private reconnect?: WSReconnect
   private readonly observer?: TransportObserver
   private readonly timeout: number
   private subscriptions = new Map<UInt64, WSSubscription>()
-  private resumable?: Set<() => void>
+  // null blocks synchronous re-entry while retiring the previous account's streams.
+  private resumable?: Set<() => void> | null
   private draining?: { ready: Promise<WebSocket>; end: (error: LuxoError) => void }
 
   constructor(private endpoint: string, options?: TransportOptions) {
@@ -954,9 +962,13 @@ export class WsTransport implements Transport {
     if (!changed) return
     const error = new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
     if (!ws) {
-      if (this.reconnectTimer !== undefined) {
-        this.cancelReconnect(error)
-        this.scheduleReconnect()
+      // A scheduled dial reads the current token. Retire only the old account's waiters.
+      const reconnect = this.reconnect
+      if (reconnect) {
+        reconnect.reject?.(error)
+        reconnect.ready = undefined
+        reconnect.resolve = undefined
+        reconnect.reject = undefined
       }
       return
     }
@@ -1003,12 +1015,21 @@ export class WsTransport implements Transport {
   private connect(signal?: AbortSignal): Promise<WebSocket> {
     if (signal?.aborted) return Promise.reject(new LuxoError('CancelledError', 0, 'request cancelled'))
     if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
+    if (this.resumable === null) return Promise.reject(new LuxoError('CancelledError', 0, 'WebSocket credentials changed'))
     if (this.refreshPromise) return this.waitForConnection(this.connectAfterRefresh(this.refreshPromise), signal)
     if (this.authError) return Promise.reject(this.authError)
     if (this.draining) return this.waitForConnection(this.draining.ready, signal)
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve(this.ws)
     if (this.connectPromise) return this.waitForConnection(this.connectPromise, signal)
     if (this.ws) return this.waitForConnection(this.waitForClose(this.ws), signal)
+    const reconnect = this.reconnect
+    if (reconnect) {
+      reconnect.ready ??= new Promise<WebSocket>((resolve, reject) => {
+        reconnect.resolve = resolve
+        reconnect.reject = reject
+      })
+      return this.waitForConnection(reconnect.ready, signal)
+    }
 
     let ws: WebSocket
     try {
@@ -1200,36 +1221,29 @@ export class WsTransport implements Transport {
   }
 
   private scheduleReconnect(): void {
-    if (this.closed || this.authError || this.refreshPromise || this.ws ||
+    if (this.closed || this.authError || this.refreshPromise || this.ws || this.reconnect ||
         this.connectPromise || this.reconnectAttempts >= this.maxReconnectAttempts) return
     const ceiling = Math.min(this.reconnectDelay * 2 ** this.reconnectAttempts++, 30000)
-    const delay = reconnectJitter(ceiling)
-    const connection = new Promise<WebSocket>((resolve, reject) => {
-      this.rejectConnection = reject
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = undefined
-        this.connectPromise = null
-        this.rejectConnection = null
-        void this.connect().then(resolve, error => {
+    const reconnect: WSReconnect = {
+      timer: setTimeout(() => {
+        if (this.reconnect !== reconnect) return
+        this.reconnect = undefined
+        void this.connect().then(reconnect.resolve, error => {
           // Constructor failures do not dispatch a socket event.
           this.scheduleReconnect()
-          reject(error)
+          reconnect.reject?.(error)
         })
-      }, delay)
-    })
-    this.connectPromise = connection
-    // The automatic attempt also runs when no caller is waiting.
-    void connection.catch(() => {})
+      }, reconnectJitter(ceiling)),
+    }
+    this.reconnect = reconnect
   }
 
-  private cancelReconnect(error?: LuxoError): void {
-    if (this.reconnectTimer === undefined) return
-    clearTimeout(this.reconnectTimer)
-    this.reconnectTimer = undefined
-    const reject = this.rejectConnection
-    this.connectPromise = null
-    this.rejectConnection = null
-    reject?.(error ?? new LuxoError('NetworkError', 0, 'WebSocket closed'))
+  private cancelReconnect(): void {
+    const reconnect = this.reconnect
+    if (!reconnect) return
+    this.reconnect = undefined
+    clearTimeout(reconnect.timer)
+    reconnect.reject?.(new LuxoError('NetworkError', 0, 'WebSocket closed'))
   }
 
   private requireSocket(ws: WebSocket): void {
@@ -1387,13 +1401,16 @@ export class WsTransport implements Transport {
   /** Opt in to cursor-based recovery after an acknowledged stream reports a restart. */
   subscribeResumable<C, T>(options: ResumableSubscription<C, T>): Promise<() => void> {
     if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
+    if (this.resumable === null) return Promise.reject(cancelledSubscription())
     return new ResumingStream(options, this.resumable ??= new Set()).start()
   }
 
   private cancelResumable(): void {
     const current = this.resumable
-    this.resumable = undefined
-    if (current) for (const cancel of current) cancel()
+    if (!current) return
+    this.resumable = null
+    try { for (const cancel of current) cancel() }
+    finally { this.resumable = undefined }
   }
 
   private subscriptionSocket(observer?: StreamObserver): Promise<WebSocket> {

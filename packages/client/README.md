@@ -152,9 +152,11 @@ const client = LuxoClient.create('https://api.example.com/luvia')
 
 ### WebSocket — Real-time Subscriptions
 
-The first connection starts immediately. After a disconnect, automatic reconnects
-and new calls share one jittered backoff when auto-reconnect is enabled.
-The first retry waits 500–1,000 ms, with later retries capped at 30 seconds.
+The first connection starts immediately. After a disconnect, new calls share
+the automatic reconnect delay. The first retry waits 500–1,000 ms, with later
+retries capped at 30 seconds. A successful connection resets the ten-attempt
+budget. Changing accounts retires old waiters and keeps the scheduled dial
+time for the new credentials.
 Ordinary disconnects report `NetworkError`. A gateway restart (close code
 `1012`) reports `ServiceRestart` (503) to subscriptions. A restarting module
 ends only the affected streams with the same error. In-flight calls can have
@@ -212,12 +214,17 @@ After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
 a new subscription ID and jittered backoff. Five consecutive attempts without
 a delivered event exhaust the budget. Setup failures, normal completion and
 other errors end recovery. Cancel the returned handle when leaving the screen.
-Closing the transport or changing credentials also stops recovery.
+Closing the transport or changing credentials also stops recovery. If either
+cancels setup before it returns the handle, setup rejects with `CancelledError`.
+Start new work after `setToken` returns. Calls made by synchronous cleanup
+callbacks during an account switch are cancelled.
 
 仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
 触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
 仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
-普通调用不会重放，断线时写入结果可能未知。
+普通调用不会重放，断线时写入结果可能未知。返回取消句柄前若因关闭或切换账号
+取消了订阅，建立过程会以 `CancelledError` 失败。切换账号期间同步清理回调发起的
+请求也会取消，请在 `setToken` 返回后再发起新请求。
 
 ### Binary Mode — 3x Smaller Than JSON
 

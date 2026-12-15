@@ -222,6 +222,8 @@ Pass `onTokenExpired` to `WsTransport` to obtain a new access token after server
 The first connection starts immediately. After a disconnect, automatic reconnects
 and new calls share one jittered backoff when auto-reconnect is enabled.
 The first retry waits 500–1,000 ms, with later retries capped at 30 seconds.
+Changing credentials during backoff cancels old waiters. The scheduled
+connection still uses the new token at the original time.
 Ordinary disconnects report `NetworkError`. A gateway restart (close code
 `1012`) reports `ServiceRestart` (503) to subscriptions. A restarting module
 ends only the affected streams with the same error. In-flight calls can have
@@ -275,12 +277,14 @@ gateway can ask it to stop sending new work. The client acknowledges the drain,
 keeps reading accepted responses, and holds new calls and subscriptions until
 the socket closes and a fresh connection is ready. A missing close event is
 bounded by the configured timeout. Automatic renewal keeps queued work in the
-same session. Changing credentials with `setToken` cancels old waiters, even
+same session, including when the draining socket closes with `4001`. Changing
+credentials with `setToken` cancels old waiters, even
 during renewal. A stream retired during decoding cannot deliver that result.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
-响应，新调用和订阅等旧连接关闭后共用新连接。等待受超时限制。自动续签保留同一
-会话的排队请求。手动切换凭据会取消旧会话的等待者，即使正在续签。解码期间订阅
+响应，新调用和订阅等旧连接关闭后共用新连接。等待受超时限制。摘流期间收到
+`4001` 时，自动续签保留同一会话的排队请求。手动切换凭据会取消旧会话的等待者，
+即使正在续签。退避中切换凭据时，自动重连仍按原定时间使用新凭据。解码期间订阅
 若已终止，客户端会丢弃该条数据。
 
 Only use cursor recovery for an API backed by a durable event log. In this example
@@ -311,12 +315,15 @@ After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
 a new subscription ID and jittered backoff. Five consecutive attempts without
 a delivered event exhaust the budget. Setup failures, normal completion and
 other errors end recovery. Cancel the returned handle when leaving the screen.
-Closing the transport or changing credentials also stops recovery.
+Closing the transport or changing credentials also stops recovery. If this
+happens after the ACK but before the subscription factory returns its handle,
+setup fails with `CancelledError`. Normal completion after the ACK still succeeds.
 
 仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
 触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
 仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
-普通调用不会重放，断线时写入结果可能未知。
+若已收到 ACK、订阅工厂尚未返回取消句柄，此时关闭或切换凭据会让建立过程以
+`CancelledError` 失败。ACK 后正常结束仍算建立成功。普通调用不会重放，断线时写入结果可能未知。
 
 ### Binary Mode
 

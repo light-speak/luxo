@@ -55,6 +55,8 @@ final class ResumeAttempt {
   }
 }
 
+enum _ResumeState { active, completed, cancelled }
+
 final class ResumingStream<C, T> {
   final ResumableSessions sessions;
   final FutureOr<C> Function() cursor;
@@ -65,7 +67,8 @@ final class ResumingStream<C, T> {
   ResumeAttempt? _current;
   Timer? _timer;
   int _restarts = 0;
-  bool _stopped = false;
+  _ResumeState _state = _ResumeState.active;
+  bool get _stopped => _state != _ResumeState.active;
 
   ResumingStream(
     this.sessions,
@@ -80,16 +83,22 @@ final class ResumingStream<C, T> {
     sessions.cancellations.add(_cancel);
     try {
       await _open();
-      return _cancel;
     } catch (_) {
+      if (_state == _ResumeState.cancelled) throw cancelledSubscription;
       _cancel();
       rethrow;
     }
+    // The factory can suspend after ACK. A terminal frame completes an
+    // established stream, but a session change invalidates the setup itself.
+    if (_state == _ResumeState.cancelled) throw cancelledSubscription;
+    return _cancel;
   }
 
-  void _cancel() {
+  void _cancel() => _stop(_ResumeState.cancelled);
+
+  void _stop(_ResumeState state) {
     if (_stopped) return;
-    _stopped = true;
+    _state = state;
     sessions.cancellations.remove(_cancel);
     _timer?.cancel();
     final attempt = _current;
@@ -132,7 +141,7 @@ final class ResumingStream<C, T> {
       _timer = Timer(reconnectDelay(_restarts++), _resume);
       return;
     }
-    _cancel();
+    _stop(_ResumeState.completed);
     if (error == null) {
       onDone?.call();
     } else {
@@ -147,7 +156,7 @@ final class ResumingStream<C, T> {
       await _open();
     } catch (cause) {
       if (_stopped) return;
-      _cancel();
+      _stop(_ResumeState.completed);
       final error = cause is LuxoError
           ? cause
           : const LuxoError('ResumeError', 0, 'subscription recovery failed');
