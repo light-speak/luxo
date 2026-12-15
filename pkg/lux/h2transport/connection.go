@@ -3,6 +3,7 @@ package h2transport
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"net"
@@ -46,6 +47,8 @@ type candidateConnection struct {
 	mu                  sync.Mutex // Reader state and worker completion, never held around handler/I/O.
 	workers             sync.WaitGroup
 	tasks               map[uint32]*requestTask
+	drainTimer          *time.Timer
+	drainPing           [8]byte
 	draining            bool
 	openingComplete     bool
 	readDeadlineSet     bool
@@ -80,6 +83,7 @@ func (c *candidateConnection) run() error {
 	<-writerDone
 	c.workers.Wait()
 	c.mu.Lock()
+	c.stopAdmission()
 	for _, task := range c.tasks {
 		task.cancel()
 		task.response.release()
@@ -146,13 +150,17 @@ func (c *candidateConnection) dispatchFrame(frame http2.Frame) error {
 		if err != nil {
 			return err
 		}
-		if command.kind == goAwayCommand {
+		switch command.kind {
+		case goAwayCommand:
 			if command.code == http2.ErrCodeNo {
-				return c.beginDrain()
+				return c.finishDrain(nil)
 			}
 			return net.ErrClosed
-		}
-		if command.kind == resetCommand {
+		case pingCommand:
+			if command.ack {
+				return c.finishDrain(&command.ping)
+			}
+		case resetCommand:
 			c.cancelTask(command.streamID)
 		}
 		return c.inbox.put(command)
@@ -179,7 +187,7 @@ func (c *candidateConnection) receive(head *http2.MetaHeadersFrame, data *http2.
 		id = head.StreamID
 		fresh := id > c.receiver.lastStream
 		if fresh && c.draining {
-			return http2.StreamError{StreamID: id, Code: http2.ErrCodeRefusedStream}
+			return c.receiver.refuseAfterGoAway(id)
 		}
 		req, credit, err = c.receiver.headers(head)
 		if err == nil && fresh {
@@ -219,17 +227,55 @@ func (c *candidateConnection) receive(head *http2.MetaHeadersFrame, data *http2.
 	}
 }
 
-func (c *candidateConnection) beginDrain() error {
+// RFC 9113 §6.8: first stop new work at the client without refusing streams
+// that crossed the GOAWAY. An unpredictable PING distinguishes this round
+// trip from unrelated control traffic already in the receive buffer.
+func (c *candidateConnection) beginDrain(deadline time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.draining {
+	if c.draining || c.drainTimer != nil {
 		return nil
 	}
-	c.draining = true
 	if !c.openingComplete {
+		c.draining = true
 		return c.conn.Close()
 	}
+	rand.Read(c.drainPing[:])
+	if err := c.inbox.put(controlCommand{kind: probeCommand, ping: c.drainPing}); err != nil {
+		return err
+	}
+	// Reserve at least half of a short shutdown budget for active responses.
+	wait := min(time.Second, c.limits.HandshakeTimeout, c.limits.IdleTimeout/2)
+	if !deadline.IsZero() {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	c.drainTimer = time.AfterFunc(wait, func() {
+		if err := c.finishDrain(nil); err != nil {
+			_ = c.conn.Close()
+		}
+	})
+	return nil
+}
+
+// A peer GOAWAY or the deadline can finish the probe without a PING ACK.
+// Freeze admission and enqueue the last stream under the same lock as HEADERS.
+func (c *candidateConnection) finishDrain(ack *[8]byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.draining || ack != nil && (c.drainTimer == nil || *ack != c.drainPing) {
+		return nil
+	}
+	c.stopAdmission()
 	return c.inbox.put(controlCommand{kind: drainCommand, streamID: c.receiver.lastStream})
+}
+
+// Caller holds c.mu. An already running timer observes the same final state.
+func (c *candidateConnection) stopAdmission() {
+	c.draining = true
+	if c.drainTimer != nil {
+		c.drainTimer.Stop()
+		c.drainTimer = nil
+	}
 }
 
 func (c *candidateConnection) cancelTask(id uint32) {

@@ -20,6 +20,7 @@ const (
 	openStreamCommand
 	responseCommand
 	abortStreamCommand
+	probeCommand
 	drainCommand
 )
 

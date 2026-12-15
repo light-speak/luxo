@@ -57,6 +57,7 @@ type requestReceiver struct {
 	lastStream, initialWindow            uint32
 	maxStreams, maxBody, limit, buffered int
 	closed                               bool
+	refusedThrough                       uint32
 }
 
 func newRequestReceiver(maxStreams, maxBody, maxBuffered int) (*requestReceiver, error) {
@@ -127,12 +128,26 @@ func validTrailers(frame *http2.MetaHeadersFrame) bool {
 	return true
 }
 
+// Keep the GOAWAY boundary fixed (RFC 9113 §6.8). Client streams open in
+// increasing order, so a single high-water mark suffices for late uploads.
+// The framer has already decoded HPACK, including any trailing header block.
+func (r *requestReceiver) refuseAfterGoAway(id uint32) error {
+	if id&1 == 0 {
+		return http2.ConnectionError(http2.ErrCodeProtocol)
+	}
+	if id <= r.refusedThrough {
+		return nil
+	}
+	r.refusedThrough = id
+	return http2.StreamError{StreamID: id, Code: http2.ErrCodeRefusedStream}
+}
+
 func (r *requestReceiver) data(frame *http2.DataFrame) (*receivedRequest, receiveCredit, error) {
 	id, size := frame.StreamID, frame.Length
 	if r.closed {
 		return nil, receiveCredit{}, errQueueClosed
 	}
-	if id == 0 || id&1 == 0 || id > r.lastStream {
+	if id&1 == 0 || id > r.lastStream && id > r.refusedThrough {
 		return nil, receiveCredit{}, http2.ConnectionError(http2.ErrCodeProtocol)
 	}
 	if !r.window.consume(size) {
@@ -140,6 +155,10 @@ func (r *requestReceiver) data(frame *http2.DataFrame) (*receivedRequest, receiv
 	}
 	req := r.streams[id]
 	if req == nil || req.complete {
+		if id > r.lastStream {
+			// Only connection credit applies to discarded, already refused DATA.
+			return nil, receiveCredit{connection: r.window.release(size, frame.StreamEnded())}, nil
+		}
 		return r.rejectData(id, size, http2.ErrCodeStreamClosed)
 	}
 	if !req.window.consume(size) {

@@ -15,6 +15,7 @@ type controlWriter struct {
 	connection                       sendWindow
 	initialWindow                    uint32
 	receiveConnection, receiveStream uint32
+	drainLimit                       uint32
 	frameSize                        int
 	headerLimit                      uint32
 	lastStream                       uint32
@@ -25,7 +26,7 @@ type controlWriter struct {
 }
 
 func newControlWriter(data *dataWriter) *controlWriter {
-	w := &controlWriter{data: data, connection: 65535, initialWindow: 65535, receiveConnection: 65535, receiveStream: 65535, frameSize: 16384, headerLimit: ^uint32(0), pendingSettings: true}
+	w := &controlWriter{data: data, connection: 65535, initialWindow: 65535, receiveConnection: 65535, receiveStream: 65535, drainLimit: 1<<31 - 1, frameSize: 16384, headerLimit: ^uint32(0), pendingSettings: true}
 	w.encoder = hpack.NewEncoder(&w.headerBlock)
 	for id := range data.queue.streams {
 		w.lastStream = max(w.lastStream, id)
@@ -52,9 +53,17 @@ func (w *controlWriter) apply(command controlCommand) error {
 		return w.resetStream(command.streamID)
 	case goAwayCommand:
 		w.draining = true
+	case probeCommand:
+		// The initial GOAWAY cannot retire an idle connection. New streams
+		// may already be in flight until the peer acknowledges this PING.
+		if err := w.data.framer.WriteGoAway(w.drainLimit, http2.ErrCodeNo, nil); err != nil {
+			return err
+		}
+		return w.data.framer.WritePing(false, command.ping)
 	case drainCommand:
 		w.draining = true
-		return w.data.framer.WriteGoAway(command.streamID, http2.ErrCodeNo, nil)
+		w.drainLimit = min(w.drainLimit, command.streamID)
+		return w.data.framer.WriteGoAway(w.drainLimit, http2.ErrCodeNo, nil)
 	case receiveWindowCommand:
 		return w.returnReceiveCredit(command.streamID, command.credit)
 	case openStreamCommand:
