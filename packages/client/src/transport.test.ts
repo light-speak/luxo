@@ -4253,6 +4253,104 @@ describe('WsTransport disconnect contract', () => {
     } finally { transport.close() }
   })
 
+  async function enterHandoff(transport: WsTransport, mode: TransportMode, source: 'drain' | 'closing'): Promise<FakeWebSocket> {
+    transport.setSchema({ live: { id: 71 } })
+    const call = transport.call('live')
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    await Promise.resolve()
+    socket.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+    await call
+    if (source === 'drain') socket.message(Uint8Array.of(0x20).buffer)
+    else socket.readyState = 2
+    return socket
+  }
+
+  for (const source of ['drain', 'closing'] as const) for (const mode of ['json', 'binary'] as const) {
+    it(`charges the first ${source} wait to each ${mode} operation independently`, async () => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      try {
+        const old = await enterHandoff(transport, mode, source)
+        const encode = vi.fn(), failed: unknown[] = []
+        const early = (['call', 'subscribe'] as const).map(kind =>
+          startEncoding(transport, 'static', kind, encode).catch(error => { failed.push(error) }))
+        await vi.advanceTimersByTimeAsync(1200)
+        const late = transport.call('live')
+        const stream = transport.subscribe('live', {}, String, vi.fn())
+        void late.catch(() => {})
+        void stream.catch(() => {})
+        await vi.advanceTimersByTimeAsync(200)
+        old.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(99)
+        expect(failed).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        expect(failed).toMatchObject([{ error: 'TimeoutError' }, { error: 'TimeoutError' }])
+        await Promise.all(early)
+        await vi.advanceTimersByTimeAsync(900)
+        const fresh = FakeWebSocket.instances[1]
+        fresh.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(encode).not.toHaveBeenCalled()
+        expect(fresh.sent).toHaveLength(2)
+        // Both later operations have used 1200 ms of their handoff deadline.
+        // Their independent response and ACK budgets start at send time.
+        await vi.advanceTimersByTimeAsync(1499)
+        for (const frame of fresh.sent) {
+          const data = typeof frame === 'string' ? JSON.parse(frame) as { $id: number; $api?: string } : undefined
+          const bytes = typeof frame === 'string' ? undefined : new Uint8Array(frame)
+          const id = data?.$id ?? bytes![1]
+          if (data?.$api || bytes?.[0] === 1) {
+            fresh.message(mode === 'json' ? JSON.stringify({ $id: id, data: 1 }) : sequenceFrame(2, BigInt(id), [1]).buffer)
+          } else ack(fresh, mode, id)
+        }
+        await expect(late).resolves.toEqual(mode === 'json' ? 1 : Uint8Array.of(1))
+        const stop = await stream
+        stop()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { transport.close() }
+    })
+
+    it(`starts the ${source} clock before yielding to the first ${mode} waiter`, async () => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      let now = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      try {
+        await enterHandoff(transport, mode, source)
+        const failed = vi.fn()
+        const encode = vi.fn()
+        const call = startEncoding(transport, 'request', 'call', encode).catch(failed)
+        now = 1500
+        await vi.advanceTimersByTimeAsync(0)
+        expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'TimeoutError' }))
+        await call
+        expect(encode).not.toHaveBeenCalled()
+      } finally { clock.mockRestore(); transport.close() }
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it(`checks the first ${source} deadline after encoding ${mode} work`, async () => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      let now = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      try {
+        const old = await enterHandoff(transport, mode, source)
+        const encode = vi.fn(() => { now = 1500 })
+        const result = startEncoding(transport, 'request', 'call', encode)
+        void result.catch(() => {})
+        old.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(1000)
+        now = 1000
+        const fresh = FakeWebSocket.instances[1]
+        fresh.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(encode).toHaveBeenCalledOnce()
+        expect(fresh.sent).toEqual([])
+        await expect(result).rejects.toMatchObject({ error: 'TimeoutError' })
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { clock.mockRestore(); transport.close() }
+    })
+  }
+
   it('bounds repeated drain handoffs without sending after the caller times out', async () => {
     const transport = new WsTransport('ws://localhost/luvia', { timeout: 1500 })
     transport.setSchema({ live: { id: 71 } })
@@ -4326,7 +4424,7 @@ describe('WsTransport disconnect contract', () => {
   })
 
   it('ignores a stale drain deadline if the peer closed during timer cleanup', async () => {
-    const transport = new WsTransport('ws://localhost/luvia', { timeout: 100 })
+    const transport = new WsTransport('ws://localhost/luvia', { timeout: 1500 })
     try {
       const call = transport.call('live')
       const old = FakeWebSocket.instances[0]
@@ -4335,9 +4433,13 @@ describe('WsTransport disconnect contract', () => {
       old.message('{"$id":1,"data":true}')
       await call
       old.message(Uint8Array.of(0x20).buffer)
+      // The late caller still has time to reconnect when the shared close timer fires.
+      const early = expect(transport.call('live')).rejects.toMatchObject({ error: 'TimeoutError' })
+      await vi.advanceTimersByTimeAsync(1200)
       const queued = transport.call('live')
       const clear = vi.spyOn(globalThis, 'clearTimeout').mockImplementationOnce(() => old.onclose?.({ code: 1012 }))
-      try { await vi.advanceTimersByTimeAsync(100) } finally { clear.mockRestore() }
+      try { await vi.advanceTimersByTimeAsync(300) } finally { clear.mockRestore() }
+      await early
       await vi.advanceTimersByTimeAsync(1000)
       const next = FakeWebSocket.instances[1]
       next.open()
@@ -4918,6 +5020,26 @@ describe('WsTransport retired call isolation', () => {
       await Promise.resolve()
       socket.message(mode === 'json' ? '{"$id":3,"data":42}' : sequenceFrame(0x02, 3n, [42]).buffer)
       await expect(next).resolves.toEqual(mode === 'json' ? 42 : new Uint8Array([42]))
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { transport.close() }
+  })
+
+  it.each(['cancel', 'reply'] as const)('preserves a synchronous %s when the WebSocket send then throws', async action => {
+    const transport = new WsTransport('ws://localhost/luvia', { mode: 'json' })
+    const controller = new AbortController()
+    try {
+      const pending = transport.call('health', undefined, { signal: controller.signal })
+      const settled = action === 'cancel'
+        ? expect(pending).rejects.toMatchObject({ error: 'CancelledError' })
+        : expect(pending).resolves.toBe(42)
+      const socket = FakeWebSocket.instances[0]
+      socket.send = () => {
+        if (action === 'cancel') controller.abort()
+        else socket.message('{"$id":1,"data":42}')
+        throw new Error('send failed after settlement')
+      }
+      socket.open()
+      await settled
       expect(vi.getTimerCount()).toBe(0)
     } finally { transport.close() }
   })

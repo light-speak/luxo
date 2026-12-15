@@ -901,6 +901,18 @@ function wsRequestError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause))
 }
 
+// A shared close/reconnect attempt may outlive an individual operation.
+// Only callers waiting for a replacement need a handoff deadline.
+class WSHandoff {
+  readonly deadline: number
+
+  constructor(readonly ready: Promise<WebSocket>, timeout: number) {
+    this.deadline = performance.now() + (Number.isFinite(timeout) ? timeout : 0)
+  }
+}
+
+type WSWriteTarget = WebSocket | WSHandoff
+
 interface WSReconnect {
   timer: ReturnType<typeof setTimeout>
   ready?: Promise<WebSocket>
@@ -1045,16 +1057,21 @@ export class WsTransport implements Transport {
     return (query < 0 ? endpoint : endpoint.slice(0, query)) + '?' + fields.join('&') + (hash < 0 ? '' : this.endpoint.slice(hash))
   }
 
-  private connect(signal?: AbortSignal): Promise<WebSocket> {
+  private connect(): Promise<WebSocket> {
+    const connection = this.acquireSocket()
+    return connection instanceof WSHandoff ? connection.ready : connection
+  }
+
+  private acquireSocket(signal?: AbortSignal): Promise<WebSocket> | WSHandoff {
     if (signal?.aborted) return Promise.reject(new LuxoError('CancelledError', 0, 'request cancelled'))
     if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
     if (this.resumable === null) return Promise.reject(wsCredentialsChanged())
     if (this.refreshPromise) return this.waitForConnection(this.connectAfterRefresh(this.refreshPromise), signal)
     if (this.authError) return Promise.reject(this.authError)
-    if (this.draining) return this.waitForConnection(this.draining.ready, signal)
+    if (this.draining) return new WSHandoff(this.draining.ready, this.timeout)
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve(this.ws)
     if (this.connectPromise) return this.waitForConnection(this.connectPromise, signal)
-    if (this.ws) return this.waitForConnection(this.waitForClose(this.ws), signal)
+    if (this.ws) return new WSHandoff(this.waitForClose(this.ws), this.timeout)
     const reconnect = this.reconnect
     if (reconnect) {
       reconnect.ready ??= new Promise<WebSocket>((resolve, reject) => {
@@ -1330,9 +1347,9 @@ export class WsTransport implements Transport {
     }
   }
 
-  private callSocket(options?: CallOptions): Promise<WebSocket> {
+  private callSocket(options?: CallOptions): Promise<WebSocket> | WSHandoff {
     checkCallCancellation(options?.signal)
-    return this.connect(options?.signal)
+    return this.acquireSocket(options?.signal)
   }
 
   // Keep the two async entry points small. Sharing the rest of the send path
@@ -1362,30 +1379,43 @@ export class WsTransport implements Transport {
     return typeof next === 'number' ? undefined : next
   }
 
+  private writeTarget(target: WSWriteTarget): WSWriteTarget {
+    if (target === this.ws && !this.draining) return target
+    if (target instanceof WSHandoff) return target
+    // OPEN may have raced with the drain before the caller resumed.
+    const next = this.successor(target)
+    return next ? new WSHandoff(next, this.timeout) : target
+  }
+
   // Only queued work retains its arguments across an extra async boundary.
   private async afterDrain<A extends unknown[], T>(
-    ready: Promise<WebSocket>, signal: AbortSignal | undefined, send: (ws: WebSocket, ...args: [...A, number]) => Promise<T>, ...args: A
+    wait: WSHandoff, signal: AbortSignal | undefined, send: (ws: WebSocket, ...args: [...A, number]) => Promise<T>, ...args: A
   ): Promise<T> {
     // A succession of retiring peers must not renew the same wait forever.
-    const deadline = performance.now() + (Number.isFinite(this.timeout) ? this.timeout : 0)
-    let clear!: () => void
-    const expired = new Promise<never>((_, reject) => {
-      clear = scheduleDeadline(this.timeout, () => reject(wsHandoffTimeout()))
-    })
-    try {
-      for (;;) {
-        const ws = await this.waitForConnection(Promise.race([ready, expired]), signal)
-        checkCallCancellation(signal)
-        const next = this.successor(ws)
-        checkHandoffDeadline(deadline)
-        if (!next) return send.call(this, ws, ...args, deadline)
-        ready = next
-      }
-    } finally { clear() }
+    const deadline = wait.deadline
+    let ready = wait.ready
+    for (;;) {
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) throw wsHandoffTimeout()
+      let clear!: () => void
+      let ws: WebSocket
+      try {
+        const connection = new Promise<WebSocket>((resolve, reject) => {
+          clear = scheduleDeadline(remaining, () => reject(wsHandoffTimeout()))
+          void ready.then(resolve, reject)
+        })
+        ws = await this.waitForConnection(connection, signal)
+      } finally { clear() }
+      checkCallCancellation(signal)
+      const next = this.successor(ws)
+      checkHandoffDeadline(deadline)
+      if (!next) return send.call(this, ws, ...args, deadline)
+      ready = next
+    }
   }
 
   private createPendingCall<P extends RequestValues>(
-    ws: WebSocket,
+    target: WSWriteTarget,
     api: string,
     params: RequestParameters | undefined,
     signal: AbortSignal | undefined,
@@ -1398,13 +1428,14 @@ export class WsTransport implements Transport {
     deadline?: number,
   ): Promise<unknown> {
     checkCallCancellation(signal)
-    // Reserve once, before a concurrent subscription can claim this call's ID.
-    const id = reservedID ?? this.nextRequestID()
-    const ready = this.successor(ws)
-    if (ready) {
-      return this.afterDrain(ready, signal, this.createPendingCall<P>,
+    const ws = this.writeTarget(target)
+    if (ws instanceof WSHandoff) {
+      // Calls that already saw OPEN keep their place in the request sequence.
+      const id = ws === target ? reservedID : reservedID ?? this.nextRequestID()
+      return this.afterDrain(ws, signal, this.createPendingCall<P>,
         api, params, signal, mode, jsonParams, meta, codec, values, id)
     }
+    const id = reservedID ?? this.nextRequestID()
     const responsePlan = mode === 'json' ? jsonParams.response(api) : undefined
     const session = this.sessionRevision
     const frame = this.encodeFrame(ws, BinaryFrame.callRequest, id, api, params, mode, jsonParams, meta, codec, values, deadline, signal)
@@ -1415,14 +1446,18 @@ export class WsTransport implements Transport {
       this.requireSocket(ws, session, deadline)
       if (this.pending.has(id)) ws.send(frame)
     } catch (error) {
-      const pending = this.pending.get(id)
-      if (pending) {
-        this.pending.delete(id)
-        pending.cleanup()
-        pending.reject(wsRequestError(error))
-      }
+      this.failCallSend(id, error)
     }
     return result
+  }
+
+  private failCallSend(id: UInt64, error: unknown): void {
+    // A synchronous close or cancellation may have settled the call already.
+    const pending = this.pending.get(id)
+    if (!pending) return
+    this.pending.delete(id)
+    pending.cleanup()
+    pending.reject(wsRequestError(error))
   }
 
   private registerPendingCall(id: UInt64, signal?: AbortSignal, responsePlan?: JSONResourcePlan): Promise<unknown> {
@@ -1510,10 +1545,10 @@ export class WsTransport implements Transport {
     if (current) for (const cancel of current) cancel()
   }
 
-  private subscriptionSocket(observer?: StreamObserver): Promise<WebSocket> {
+  private subscriptionSocket(observer?: StreamObserver): Promise<WebSocket> | WSHandoff {
     // A custom setup callback can resume after cancellation. Do not even dial.
     if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
-    return this.connect()
+    return this.acquireSocket()
   }
 
   async subscribe<T>(api: string, params: RequestParameters, decode: (data: unknown) => T, onData: (data: T) => void, observer?: StreamObserver): Promise<() => void> {
@@ -1529,15 +1564,15 @@ export class WsTransport implements Transport {
   }
 
   private startSubscription<T, P extends RequestValues>(
-    ws: WebSocket, api: string, params: RequestParameters | undefined,
+    target: WSWriteTarget, api: string, params: RequestParameters | undefined,
     decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode,
     jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver,
     codec?: RequestEncoder<P>, values?: P, deadline?: number,
   ): Promise<() => void> {
     if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
-    const ready = this.successor(ws)
-    if (ready) {
-      return this.afterDrain(ready, undefined, this.startSubscription<T, P>,
+    const ws = this.writeTarget(target)
+    if (ws instanceof WSHandoff) {
+      return this.afterDrain(ws, undefined, this.startSubscription<T, P>,
         api, params, decode, onData, mode, jsonParams, meta, observer, codec, values)
     }
     const id = this.nextRequestID()

@@ -275,10 +275,13 @@ accept the required generic `decoder` separately from the `onData` callback.
 The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
 gateway can ask it to stop sending new work. The client acknowledges the drain,
 keeps reading accepted responses, and holds new calls and subscriptions until
-the socket closes and a fresh connection is ready. A missing close event is
-bounded by the configured timeout. If a replacement also drains before the
-first send, all further handoffs share one timeout budget. Sent operations
-are never replayed. Automatic renewal keeps queued work in the same session,
+the socket closes and a fresh connection is ready. The old socket has its own
+close timeout. Each caller starts its handoff timeout when it first encounters
+a draining socket, even if the drain is already in progress. Waiting for close,
+token renewal, reconnect backoff, the new connection, further drains and
+encoding all count toward that limit. One caller timing out does not cancel
+the shared connection or other waiters. Sent operations are never replayed.
+Automatic renewal keeps queued work in the same session,
 including when the draining socket closes with `4001`. Changing credentials
 with `setToken` cancels old waiters even if the replacement is already open.
 Switching back cannot revive them. If encoding uses up the handoff budget,
@@ -287,8 +290,10 @@ response or acknowledgement timeout. A stream retired during decoding cannot
 deliver that result.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
-响应，新调用和订阅等旧连接关闭后共用新连接。等待关闭有超时限制。若发送前
-替换连接也已摘流，后续交接共用一段超时预算，已发操作不会重放。摘流期间收到
+响应，新调用和订阅等旧连接关闭后共用新连接。旧连接有独立的关闭超时。
+每个调用或订阅从首次遇到摘流时单独计时，包括发起时连接已经在摘流的情况。
+等待关闭、续签、重连退避、建立新连接、后续摘流和编码共用这段时限。一个调用
+超时不会取消共享连接或其他等待者，已发操作不会重放。摘流期间收到
 `4001` 时，自动续签保留同一会话的排队请求。手动切换凭据会取消旧会话的等待者，
 即使新连接已就绪，切回原凭据也不会恢复它们。编码耗尽交接时限时返回 `TimeoutError`，
 不发帧。发帧后单独计算响应或订阅确认的等待时间。退避中切换凭据时，自动重连仍按

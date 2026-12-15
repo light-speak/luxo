@@ -2544,6 +2544,10 @@ Future<void> _withFastRestarts(Future<void> Function() run) => runZoned(
 
 void _registerDrainTests() {
   for (final mode in TransportMode.values) {
+    test(
+      '$mode waiting through the first drain and reconnect has one deadline',
+      () => _verifyFirstHandoffWait(mode),
+    );
     for (final action in [
       'handoff',
       'ordinary',
@@ -2580,6 +2584,7 @@ void _registerDrainTests() {
       'failure',
       'close',
       'none',
+      'encodeExpired',
     ]) {
       test(
         '$mode drain waits through renewal: $action',
@@ -2789,9 +2794,11 @@ final class _HandoffTransport extends WsTransport {
     super.endpoint, {
     super.onTokenExpired,
     super.options,
+    super.autoReconnect = false,
     required super.timeout,
-  }) : super(autoReconnect: false);
+  });
 
+  static final callerLimit = Object();
   bool _expire = false;
   int encodings = 0;
 
@@ -2802,7 +2809,8 @@ final class _HandoffTransport extends WsTransport {
 
   @override
   Duration get timeout {
-    if (!_expire) return super.timeout;
+    if (!_expire)
+      return Zone.current[callerLimit] as Duration? ?? super.timeout;
     _expire = false;
     return Duration.zero;
   }
@@ -3008,6 +3016,113 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
   }
 }
 
+Future<void> _verifyFirstHandoffWait(TransportMode mode) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final sockets = <WebSocket>[];
+  final drained = Completer<void>();
+  final backoff = Completer<_ControlledTimer>();
+  final responseLimits = <Duration>[];
+  var encoded = false;
+  final request = _EncodingWSRequest(() => encoded = true, false);
+  final frames = <String>[];
+  server.listen((request) async {
+    final socket = await WebSocketTransformer.upgrade(request);
+    sockets.add(socket);
+    socket.listen((message) {
+      if (message is List<int> && message.first == 0x21) {
+        drained.complete();
+        return;
+      }
+      final int id;
+      final bool stream;
+      if (message is String) {
+        final fields = jsonDecode(message) as Map;
+        id = fields[r'$id'] as int;
+        stream = fields.containsKey(r'$sub');
+      } else {
+        final bytes = message as List<int>;
+        id = bytes[1];
+        stream = bytes.first == 0x10;
+      }
+      frames.add(stream ? 'subscribe' : 'call');
+      if (stream) {
+        _ack(socket, mode, BigInt.from(id));
+      } else {
+        socket.add(
+          mode == TransportMode.json ? '{"\$id":$id,"data":42}' : [2, id, 42],
+        );
+      }
+      if (sockets.length == 1) socket.add([0x20]);
+    });
+  });
+  final transport = _HandoffTransport(
+    'ws://127.0.0.1:${server.port}',
+    autoReconnect: true,
+    options: TransportOptions(mode: mode),
+    timeout: const Duration(seconds: 3),
+  )..setSchema({'echo': const APISchemaEntry(7)});
+  Future<int> call([GeneratedRequest? body]) =>
+      transport.call<int>('echo', decoder: _value, request: body);
+  Future<void Function()> subscribe([GeneratedRequest? body]) => transport
+      .subscribe<int>('echo', {}, (_) {}, decoder: _value, request: body);
+  try {
+    await runZoned(
+      () async {
+        expect(await call(), 42);
+        await drained.future;
+        // Model a shorter remaining budget for the earlier pair without
+        // sleeping between callers. All four join the very same drain.
+        final expired = runZoned(
+          () => Future.wait([
+            expectLater(call(), _error('TimeoutError')),
+            expectLater(subscribe(), _error('TimeoutError')),
+          ]),
+          zoneValues: {
+            _HandoffTransport.callerLimit: const Duration(milliseconds: 250),
+          },
+        );
+        final read = call(request);
+        final stream = subscribe(request);
+        await sockets.first.close(1000);
+        final timer = await backoff.future;
+        await expired.timeout(const Duration(seconds: 2));
+        expect(timer.isActive, isTrue);
+        expect(frames, ['call']);
+        timer.expire();
+        expect(await read, 42);
+        await stream;
+        expect(sockets, hasLength(2));
+        expect(frames.skip(1), unorderedEquals(['call', 'subscribe']));
+        // The 250+ ms spent waiting must not reduce either new timer.
+        expect(responseLimits, hasLength(2));
+        expect(
+          responseLimits,
+          everyElement(greaterThan(const Duration(milliseconds: 2800))),
+        );
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (encoded) {
+            encoded = false;
+            responseLimits.add(duration);
+          }
+          if (duration.inMilliseconds >= 500 &&
+              duration.inMilliseconds <= 1000) {
+            final timer = _ControlledTimer(zone.bindCallbackGuarded(callback));
+            backoff.complete(timer);
+            return timer;
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+  } finally {
+    transport.close();
+    for (final socket in sockets) await socket.close();
+    await server.close(force: true);
+  }
+}
+
 Future<void> _verifyDrainRenewal(TransportMode mode, String action) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final sockets = <WebSocket>[], tokens = <String?>[], sent = <String>[];
@@ -3027,11 +3142,19 @@ Future<void> _verifyDrainRenewal(TransportMode mode, String action) async {
       final int id;
       if (message is String) {
         final fields = jsonDecode(message) as Map;
+        if (fields.containsKey(r'$unsub')) {
+          sent.add('unsubscribe');
+          return;
+        }
         subscribe = fields.containsKey(r'$sub');
         api = fields[subscribe ? r'$sub' : r'$api'] as String;
         id = fields[r'$id'] as int;
       } else {
         final bytes = message as List<int>;
+        if (bytes.first == 0x11) {
+          sent.add('unsubscribe');
+          return;
+        }
         subscribe = bytes.first == 0x10;
         api = bytes[2] == 7 ? 'echo' : 'write';
         id = bytes[1];
@@ -3053,9 +3176,9 @@ Future<void> _verifyDrainRenewal(TransportMode mode, String action) async {
     });
   });
   final transport =
-      WsTransport(
+      _HandoffTransport(
         'ws://127.0.0.1:${server.port}',
-        autoReconnect: false,
+        timeout: const Duration(seconds: 3),
         options: TransportOptions(mode: mode, token: 'old'),
         onTokenExpired: action == 'none'
             ? null
@@ -3073,18 +3196,28 @@ Future<void> _verifyDrainRenewal(TransportMode mode, String action) async {
       _error('Unauthorized'),
     );
     await drain.future;
+    final request = action == 'encodeExpired'
+        ? _EncodingWSRequest(transport.expireWhileEncoding, false)
+        : null;
     final failure = switch (action) {
+      'encodeExpired' => _error('TimeoutError'),
       'manual' => _error('CancelledError'),
       'close' => _error('NetworkError'),
       'failure' || 'none' => _error('Unauthorized'),
       _ => null,
     };
     final read = expectLater(
-      transport.call<int>('echo', decoder: _value),
+      transport.call<int>('echo', decoder: _value, request: request),
       failure ?? completion(42),
     );
     final stream = expectLater(
-      transport.subscribe<int>('echo', {}, (_) {}, decoder: _value),
+      transport.subscribe<int>(
+        'echo',
+        {},
+        (_) {},
+        decoder: _value,
+        request: request,
+      ),
       failure ?? completion(isA<void Function()>()),
     );
     await sockets.first.close(4001, 'expired');
@@ -3094,7 +3227,12 @@ Future<void> _verifyDrainRenewal(TransportMode mode, String action) async {
     if (action == 'close') transport.close();
     renew.complete(action == 'failure' ? null : 'fresh');
     await Future.wait([write, read, stream]);
-    if (failure == null) {
+    if (action == 'encodeExpired') {
+      expect(transport.encodings, 2);
+      expect(await transport.call<int>('echo', decoder: _value), 42);
+      expect(tokens, ['old', 'fresh']);
+      expect(sent, ['call echo']);
+    } else if (failure == null) {
       expect(tokens, ['old', 'fresh']);
       expect(sent, unorderedEquals(['call echo', 'subscribe echo']));
     } else {
