@@ -115,6 +115,64 @@ class WebSocketResumeTest {
     }
 
     @Test
+    fun cancellationInsideSynchronousCursorPreventsInitialSubscription() = runBlocking {
+        for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
+            val socket = client.socket
+            acknowledge(socket, Channel(Channel.UNLIMITED))
+            val caller = launch(start = CoroutineStart.UNDISPATCHED) {
+                val owner = currentCoroutineContext().job
+                subscribe(transport, { owner.cancel(); 0L }) { fail("cancelled observer") }
+            }
+            caller.join()
+            assertTrue(caller.isCancelled)
+            assertEquals(0, socket.sent)
+        }
+    }
+
+    @Test
+    fun synchronousCancellationAfterAckRetiresInitialSubscription() = runBlocking {
+        for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
+            val socket = client.socket
+            acknowledge(socket, Channel(Channel.UNLIMITED))
+            val caller = launch(start = CoroutineStart.UNDISPATCHED) {
+                val owner = currentCoroutineContext().job
+                transport.subscribeResumable<Long, Int>(
+                    cursor = { 0L },
+                    subscribe = { after, observer, data ->
+                        val cancel = transport.subscribe("watch", ::value, mapOf("after" to after), observer, data)
+                        owner.cancel()
+                        cancel
+                    },
+                    observer = StreamObserver(onError = { fail("cancelled observer") }),
+                ) { fail("retired data") }
+            }
+            caller.join()
+            assertTrue(caller.isCancelled)
+            assertEquals(2, socket.sent)
+            emit(socket, mode, 1, 42)
+        }
+    }
+
+    @Test
+    fun recoverySurvivesTheCompletedSetupCaller() = runBlocking {
+        for (mode in TransportMode.entries) withTransport(mode) { transport, client ->
+            val socket = client.socket
+            val openings = Channel<Pair<Int, Long>>(Channel.UNLIMITED)
+            acknowledge(socket, openings)
+            val caller = async(start = CoroutineStart.UNDISPATCHED) {
+                subscribe(transport, { 7L }) { fail("failed recovery") }
+            }
+            val cancel = caller.await()
+            assertTrue(caller.isCompleted)
+            assertEquals(1 to 7L, openings.receive())
+            restart(socket, mode, 1)
+            assertEquals(2 to 7L, openings.receive())
+            cancel()
+            assertEquals(3, socket.sent)
+        }
+    }
+
+    @Test
     fun cancellationAfterAcknowledgementBeforeHandleReturnUnsubscribes() = runBlocking {
         for (recovery in listOf(false, true)) withTransport(TransportMode.JSON) { transport, client ->
             val socket = client.socket

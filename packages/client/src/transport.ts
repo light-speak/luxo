@@ -881,6 +881,10 @@ interface SubscriptionAcknowledgement {
   cleanup: () => void
 }
 
+function wsCredentialsChanged(): LuxoError {
+  return new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
+}
+
 interface WSReconnect {
   timer: ReturnType<typeof setTimeout>
   ready?: Promise<WebSocket>
@@ -949,30 +953,40 @@ export class WsTransport implements Transport {
   setMode(mode: TransportMode): void { this.mode = mode }
   setToken(token: string | null): void {
     const next = token || undefined
-    const ws = this.ws
     const changed = this.token !== next || (!next && this.credentialRevision === 0 && this.hasEndpointToken())
-    if (changed) {
-      this.sessionRevision++
-      this.cancelResumable()
-    }
+    const retire = changed && this.resumable !== null
+    // Publish before cleanup so a nested setToken keeps the latest credentials.
     this.credentialRevision++
     this.token = next
     this.authError = null
-    this.refreshController?.abort()
-    if (!changed) return
-    const error = new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
+    try {
+      if (retire) {
+        this.sessionRevision++
+        this.cancelResumable()
+      }
+      this.refreshController?.abort()
+      if (retire) this.retirePreviousSession()
+    } finally {
+      // Ordinary disconnect observers run after resumable cleanup. Only the
+      // outer switch can allow new work, even if an observer throws.
+      if (retire) this.resumable = undefined
+    }
+  }
+
+  private retirePreviousSession(): void {
+    const ws = this.ws
     if (!ws) {
       // A scheduled dial reads the current token. Retire only the old account's waiters.
       const reconnect = this.reconnect
       if (reconnect) {
-        reconnect.reject?.(error)
+        reconnect.reject?.(wsCredentialsChanged())
         reconnect.ready = undefined
         reconnect.resolve = undefined
         reconnect.reject = undefined
       }
       return
     }
-    try { this.disconnect(ws, error, true) }
+    try { this.disconnect(ws, wsCredentialsChanged(), true) }
     finally { ws.close() }
   }
 
@@ -1015,7 +1029,7 @@ export class WsTransport implements Transport {
   private connect(signal?: AbortSignal): Promise<WebSocket> {
     if (signal?.aborted) return Promise.reject(new LuxoError('CancelledError', 0, 'request cancelled'))
     if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
-    if (this.resumable === null) return Promise.reject(new LuxoError('CancelledError', 0, 'WebSocket credentials changed'))
+    if (this.resumable === null) return Promise.reject(wsCredentialsChanged())
     if (this.refreshPromise) return this.waitForConnection(this.connectAfterRefresh(this.refreshPromise), signal)
     if (this.authError) return Promise.reject(this.authError)
     if (this.draining) return this.waitForConnection(this.draining.ready, signal)
@@ -1114,7 +1128,7 @@ export class WsTransport implements Transport {
   private async connectAfterRefresh(refresh: Promise<void>): Promise<WebSocket> {
     const session = this.sessionRevision
     await refresh
-    if (this.sessionRevision !== session) throw new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
+    if (this.sessionRevision !== session) throw wsCredentialsChanged()
     return this.connect()
   }
 
@@ -1407,10 +1421,8 @@ export class WsTransport implements Transport {
 
   private cancelResumable(): void {
     const current = this.resumable
-    if (!current) return
     this.resumable = null
-    try { for (const cancel of current) cancel() }
-    finally { this.resumable = undefined }
+    if (current) for (const cancel of current) cancel()
   }
 
   private subscriptionSocket(observer?: StreamObserver): Promise<WebSocket> {

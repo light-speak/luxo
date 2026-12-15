@@ -22,8 +22,12 @@ internal class ResumingStream<C, T>(
 ) {
     private val established = CompletableDeferred<Unit>()
     private val stop = AtomicReference<(() -> Unit)?>(null)
+    @Volatile private var setupCaller: Job? = null
 
     suspend fun start(scope: CoroutineScope): () -> Unit {
+        // The undispatched launch can read the cursor, send and receive an
+        // ACK before the caller ever suspends in await().
+        setupCaller = currentCoroutineContext()[Job]
         val job = scope.launch(start = CoroutineStart.UNDISPATCHED) { run() }
         job.invokeOnCompletion { failure ->
             if (failure != null) established.completeExceptionally(failure)
@@ -31,10 +35,13 @@ internal class ResumingStream<C, T>(
         }
         try {
             established.await()
+            currentCoroutineContext().ensureActive()
         } catch (failure: Throwable) {
             job.cancel()
             unsubscribe()
             throw failure
+        } finally {
+            setupCaller = null
         }
         return {
             job.cancel()
@@ -60,26 +67,34 @@ internal class ResumingStream<C, T>(
         else observer.onError?.invoke(failure)
     }
 
+    private fun ensureReceiving(job: Job) {
+        job.ensureActive()
+        setupCaller?.ensureActive()
+    }
+
     private suspend fun receive(): LuxoError? {
-        val context = currentCoroutineContext()
+        val job = currentCoroutineContext().job
         var restarts = 0
         while (true) {
-            context.ensureActive()
+            ensureReceiving(job)
             val checkpoint = cursor()
-            context.ensureActive()
+            ensureReceiving(job)
             val ended = CompletableDeferred<LuxoError?>()
             val delivered = AtomicBoolean()
             val events = StreamObserver({ ended.complete(null) }, { ended.complete(it) }).also {
                 it.registration = stop
             }
             val cancel = subscribe(checkpoint, events) { value ->
-                if (context.isActive && !ended.isCompleted) {
+                if (job.isActive && !ended.isCompleted) {
                     onData(value)
                     delivered.set(true)
                 }
             }
             stop.set(cancel)
-            context.ensureActive()
+            ensureReceiving(job)
+            // A terminal may already be waiting. Recovery belongs to the
+            // transport even if it runs before the setup caller resumes.
+            setupCaller = null
             established.complete(Unit)
             val error = ended.await()
             stop.set(null)
