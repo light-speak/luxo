@@ -75,7 +75,7 @@ func (s *Server) registerReadObserver(reader *connectionReader) *fdObserver {
 	}
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing {
+	if s.isClosing() {
 		return nil
 	}
 	if !s.readObserversStarted {
@@ -93,9 +93,7 @@ func (s *Server) registerReadObserver(reader *connectionReader) *fdObserver {
 	return poller.register(reader, raw)
 }
 
-func (s *Server) closeReadObservers() {
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
+func (s *Server) closeReadObserversLocked() {
 	if poller := s.readObservers.poller; poller != nil {
 		poller.close()
 		s.readObservers.poller = nil

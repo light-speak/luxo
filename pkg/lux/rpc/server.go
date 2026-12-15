@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/light-speak/luxo/internal/panicerror"
@@ -35,14 +36,13 @@ type Server struct {
 	registry               *api.APIRegistry
 	internalRequestContext func(context.Context, string) (context.Context, error)
 	listener               net.Listener
-	wg                     sync.WaitGroup
 	done                   chan struct{}
 	sem                    chan struct{} // connection semaphore
 	connMu                 sync.Mutex
-	connections            map[net.Conn]struct{}
+	connections            map[net.Conn]*connectionReader
 	readObservers          socketObserverPool
 	readObserversStarted   bool
-	closing                bool
+	closing                atomic.Pointer[serverDrain]
 }
 
 // NewServer exports public and internal handlers after registration is complete.
@@ -57,7 +57,7 @@ func NewServer(router *api.Router) *Server {
 		internalRequestContext: router.InternalRequestContext,
 		done:                   make(chan struct{}),
 		sem:                    make(chan struct{}, MaxRPCConnections),
-		connections:            make(map[net.Conn]struct{}),
+		connections:            make(map[net.Conn]*connectionReader),
 	}
 }
 
@@ -81,7 +81,7 @@ func (s *Server) CheckReady(ctx context.Context) error {
 	}
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing || s.listener == nil {
+	if s.isClosing() || s.listener == nil {
 		return fmt.Errorf("rpc: server is not listening")
 	}
 	return nil
@@ -89,7 +89,7 @@ func (s *Server) CheckReady(ctx context.Context) error {
 
 // Serve accepts RPC connections from an already allocated listener.
 // It owns and closes the listener, including when the server is closed or busy.
-// Only one listener may serve at a time. Close makes this server permanently closed.
+// Only one listener may serve at a time. Close and Shutdown are permanent.
 // A permanent Accept error is returned; Close causes Serve to return nil.
 func (s *Server) Serve(ln net.Listener) error {
 	if ln == nil {
@@ -100,7 +100,7 @@ func (s *Server) Serve(ln net.Listener) error {
 		return err
 	}
 	s.connMu.Lock()
-	if s.closing {
+	if s.isClosing() {
 		s.connMu.Unlock()
 		return nil
 	}
@@ -177,57 +177,130 @@ func (s *Server) retryAccept(err error, delay *time.Duration) (bool, error) {
 	}
 }
 
-// Close stops accepting new connections and waits for active ones to finish.
-func (s *Server) Close() {
-	s.stopAccepting()
-	s.wg.Wait()
-	s.closeReadObservers()
+// The pointer publishes both the admission boundary and the shared result.
+// Only shutdown with live connections needs to allocate this state.
+type serverDrain struct {
+	until time.Time
+	done  chan struct{}
 }
 
-func (s *Server) stopAccepting() {
+var serverStopped = &serverDrain{}
+
+func (s *Server) isClosing() bool { return s.closing.Load() != nil }
+
+// Close stops admission, cancels all handlers and waits for them to exit.
+func (s *Server) Close() {
+	if done := s.stopAccepting(time.Time{}); done != nil {
+		<-done
+	}
+}
+
+// Shutdown stops accepting connections and drains admitted calls in order.
+// An idle, established connection may finish receiving one crossing call
+// within 250 ms or a quarter of the remaining budget, whichever is shorter.
+// Streams end with ServiceRestart. If ctx expires, Shutdown cancels handlers
+// and closes sockets without waiting for non-cooperative application code.
+// Concurrent callers share the same drain.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		s.stopAccepting(time.Time{})
+		return err
+	}
+	now := time.Now()
+	window := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		window = min(window, deadline.Sub(now)/4)
+	}
+	done := s.stopAccepting(now.Add(window))
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		s.stopAccepting(time.Time{})
+		return ctx.Err()
+	}
+}
+
+// A zero deadline forces all sockets closed immediately.
+func (s *Server) stopAccepting(until time.Time) <-chan struct{} {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing {
-		return
+	force := until.IsZero()
+	drain := s.closing.Load()
+	if drain != nil && (!force || s.ctx.Err() != nil) {
+		return drain.done
 	}
-	s.closing = true
-	s.cancel()
-	close(s.done)
-	if s.listener != nil {
-		s.listener.Close()
+	if force || len(s.connections) == 0 {
+		s.cancel()
 	}
-	for conn := range s.connections {
-		conn.Close()
+	if drain == nil {
+		drain = serverStopped
+		if len(s.connections) > 0 {
+			drain = &serverDrain{until: until, done: make(chan struct{})}
+		}
+		s.closing.Store(drain)
+		close(s.done)
+		if s.listener != nil {
+			s.listener.Close()
+		}
+		if drain == serverStopped {
+			s.closeReadObserversLocked()
+			return nil
+		}
 	}
+	for conn, reader := range s.connections {
+		if force || reader == nil {
+			conn.Close()
+		} else {
+			reader.beginDrain(until)
+		}
+	}
+	return drain.done
 }
 
 func (s *Server) handleConn(conn net.Conn) {
-	defer s.wg.Done()
 	defer s.unregisterConnection(conn)
 	if err := acceptHandshake(conn); err != nil {
 		conn.Close()
 		return
 	}
 
-	s.serveConnection(conn)
-
+	s.connMu.Lock()
+	if s.isClosing() {
+		// Shutdown closed this socket while the handshake was finishing.
+		s.connMu.Unlock()
+		return
+	}
+	reader := newConnectionReader(s, conn)
+	s.connections[conn] = reader
+	s.connMu.Unlock()
+	reader.serve()
 }
 
 func (s *Server) registerConnection(conn net.Conn) bool {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if s.closing {
+	if s.isClosing() {
 		conn.Close()
 		return false
 	}
-	s.connections[conn] = struct{}{}
-	s.wg.Add(1)
+	s.connections[conn] = nil // handshake pending
 	return true
 }
 
 func (s *Server) unregisterConnection(conn net.Conn) {
 	s.connMu.Lock()
 	delete(s.connections, conn)
+	// The last connection releases the observer even if shutdown timed out.
+	if drain := s.closing.Load(); drain != nil && drain != serverStopped && len(s.connections) == 0 {
+		s.cancel()
+		s.closeReadObserversLocked()
+		s.closing.Store(serverStopped)
+		close(drain.done)
+	}
 	s.connMu.Unlock()
 }
 
@@ -255,7 +328,10 @@ func (s *Server) processCallContext(ctx context.Context, conn io.Writer, envelop
 		ctx, trace = api.WithRemoteTrace(ctx, envelope.traceID, envelope.fieldPath, envelope.databaseDetails)
 	}
 	authStarted := trace.Start()
-	ctx, err := s.requestContext(ctx, envelope.token)
+	ctx, release, err := s.requestContext(ctx, envelope.token)
+	if release.cancel != nil {
+		defer release.close()
+	}
 	trace.Finish(authStarted, api.DebugSpanMeta{Name: "service.authenticate", Category: "service"})
 	if err != nil {
 		return writeEncodedError(conn, encodeAuthenticationError(err), trace)
@@ -337,8 +413,43 @@ func (s *Server) missingResponseValue(req *api.Request, buf *api.ResponseBuf) bo
 	return definition != nil && definition.ReturnType != ""
 }
 
+// The same lock orders shutdown, stream preparation and ACK admission.
+// Stream setup always has a single owner on a dedicated connection.
+func (s *Server) setStreamPreparation(conn net.Conn, cancel context.CancelFunc) bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.isClosing() {
+		return false
+	}
+	if r := s.connections[conn]; r != nil {
+		r.preparing = cancel
+	}
+	return true
+}
+
 func (s *Server) processStream(parent context.Context, conn net.Conn, envelope requestEnvelope) {
-	ctx, err := s.requestContext(parent, envelope.token)
+	var stream *api.InternalStream
+	setup, cancel := context.WithCancel(parent)
+	// The remote subscription may still be using its setup context.
+	// Stop it before waiting for the producer and its cleanup to return.
+	defer func() {
+		cancel()
+		if stream != nil {
+			stream.CloseAndWait()
+		}
+	}()
+	if !s.setStreamPreparation(conn, cancel) {
+		writeStreamRestart(conn)
+		return
+	}
+	ctx, release, err := s.requestContext(setup, envelope.token)
+	if release.cancel != nil {
+		defer release.close()
+	}
+	if s.isClosing() {
+		writeStreamRestart(conn)
+		return
+	}
 	if err != nil {
 		WriteFrame(conn, encodeAuthenticationError(err))
 		return
@@ -350,35 +461,52 @@ func (s *Server) processStream(parent context.Context, conn net.Conn, envelope r
 		return
 	}
 	req.Internal = true
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := s.router.PrepareInternalStream(streamCtx, req)
+	stream, err = s.router.PrepareInternalStream(ctx, req)
+	if !s.setStreamPreparation(conn, nil) {
+		writeStreamRestart(conn)
+		return
+	}
 	if err != nil {
 		writeApplicationError(conn, normalizeHandlerError(err, false), nil)
 		return
 	}
-	defer stream.Close()
 	if err := writeStatusFrame(conn, statusOK, nil); err != nil {
 		return
 	}
 	stream.Start()
-	s.pumpInternalStream(streamCtx, conn, stream)
+	s.pumpInternalStream(ctx, conn, stream)
+}
+
+func writeStreamRestart(conn net.Conn) {
+	_ = WriteFrame(conn, encodeError(503, "ServiceRestart", "service restarting"))
 }
 
 func (s *Server) pumpInternalStream(ctx context.Context, conn net.Conn, stream *api.InternalStream) {
+	messages, canceled := stream.Messages(), ctx.Done()
 	for {
+		var data []byte
+		var ok bool
 		select {
-		case data, ok := <-stream.Messages():
-			if !ok {
-				writeStreamResult(conn, stream.Err())
-				return
-			}
-			if writeStatusFrame(conn, statusStream, data) != nil {
-				return
-			}
-		case <-ctx.Done():
+		case data, ok = <-messages:
+		case <-canceled:
 			return
 		case <-s.done:
+		}
+		// A blocked write can outlive both the producer and the drain
+		// cutoff. Recheck admission before writing any subsequent frame,
+		// even if select chose queued data or the closed message channel.
+		if ctx.Err() != nil {
+			return
+		}
+		if s.isClosing() {
+			writeStreamRestart(conn)
+			return
+		}
+		if !ok {
+			writeStreamResult(conn, stream.Err())
+			return
+		}
+		if writeStatusFrame(conn, statusStream, data) != nil {
 			return
 		}
 	}
@@ -391,27 +519,51 @@ func writeStreamResult(w io.Writer, err error) error {
 	return writeApplicationError(w, normalizeHandlerError(err, true), nil)
 }
 
-func (s *Server) requestContext(ctx context.Context, token string) (context.Context, error) {
+// Only a verifier with an independent lifetime needs cancellation bridging.
+// Return the two handles by value so the usual path needs no closure.
+type verifierRelease struct {
+	detach func() bool
+	cancel context.CancelFunc
+}
+
+func (r verifierRelease) close() {
+	r.detach()
+	r.cancel()
+}
+
+func (s *Server) requestContext(ctx context.Context, token string) (context.Context, verifierRelease, error) {
 	if token == "" {
-		return ctx, nil
+		return ctx, verifierRelease{}, nil
 	}
 	if s.internalRequestContext == nil {
-		return nil, fmt.Errorf("RPC bearer verification is not configured")
+		return nil, verifierRelease{}, fmt.Errorf("RPC bearer verification is not configured")
 	}
 	return s.verifyRequestContext(ctx, token)
 }
 
-func (s *Server) verifyRequestContext(ctx context.Context, token string) (verified context.Context, err error) {
+func (s *Server) verifyRequestContext(ctx context.Context, token string) (verified context.Context, release verifierRelease, err error) {
 	defer func() {
 		if recover() != nil {
 			verified, err = nil, errAuthenticationPanic
 		}
 	}()
 	verified, err = s.internalRequestContext(ctx, token)
-	if err == nil && verified == nil {
-		return nil, fmt.Errorf("RPC bearer verifier returned no context")
+	if err != nil {
+		return nil, release, err
 	}
-	return verified, err
+	if verified == nil {
+		return nil, release, fmt.Errorf("RPC bearer verifier returned no context")
+	}
+	if verified.Done() != ctx.Done() {
+		// Preserve values and deadlines without canceling the verifier's
+		// own context. AfterFunc alone can run after dispatch starts.
+		verified, release.cancel = context.WithCancel(verified)
+		release.detach = context.AfterFunc(ctx, release.cancel)
+		if ctx.Err() != nil {
+			release.cancel()
+		}
+	}
+	return verified, release, nil
 }
 
 // callHandler calls the handler with panic recovery so a panicking handler

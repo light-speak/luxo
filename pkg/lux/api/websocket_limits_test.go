@@ -131,8 +131,8 @@ func TestWSInvalidSequenceIsNotAdmitted(t *testing.T) {
 }
 
 func TestWSWriteBudgets(t *testing.T) {
-	var total atomic.Int64
-	a, b := &wsConn{totalWriteBytes: &total}, &wsConn{totalWriteBytes: &total}
+	rt := new(Router)
+	a, b := &wsConn{router: rt}, &wsConn{router: rt}
 	limits := WebSocketLimits{WriteBytesPerConnection: 8, WriteBytesTotal: 10}
 	if !a.reserveWrite(8, limits) || a.reserveWrite(1, limits) {
 		t.Fatal("local write limit")
@@ -145,7 +145,7 @@ func TestWSWriteBudgets(t *testing.T) {
 	}
 	a.releaseWrite(8)
 	b.releaseWrite(2)
-	if total.Load() != 0 {
+	if rt.wsWriteBytes.Load() != 0 {
 		t.Fatal("write bytes leaked")
 	}
 }
@@ -322,5 +322,86 @@ func requireWSCallError(t *testing.T, mode websocket.MessageType, data []byte, i
 	wireErr, err := DecodeBinaryError(data[1+n:], 0)
 	if err != nil || wireErr.Code != code {
 		t.Fatalf("unexpected binary error: %+v, %v", wireErr, err)
+	}
+}
+
+func TestWSRestartRejectsWhenOnlyAnotherConnectionIsBusy(t *testing.T) {
+	for _, mode := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
+		t.Run(mode.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rt := subscriptionIdentityRouter()
+				rt.wsLimits.CallsTotal = 1
+				entered, release, calls := holdWebSocketCalls(rt)
+				ctx, busy := newInMemoryWebSocket(t, rt)
+				_, idle := negotiatedWebSocket(t, rt)
+				writeWSFrame(t, ctx, busy, mode, sequenceRequest(mode, "getUser", 3))
+				<-entered
+				done := rt.stopWebSockets(false)
+				requireWSFrame(t, ctx, idle, websocket.MessageBinary, []byte{BinaryFrameDrain})
+				synctest.Wait()
+				// Before the ACK, a global limit can reject a call after its
+				// temporary local permit has been returned. This socket is idle.
+				writeWSFrame(t, ctx, idle, mode, sequenceRequest(mode, "getUser", 4))
+				_, data, err := idle.Read(ctx)
+				if err != nil || !bytes.Contains(data, []byte("ServiceRestart")) {
+					t.Fatalf("expected a restart rejection: %x, %v", data, err)
+				}
+				requireWSCallError(t, mode, data, 4, 503)
+				writeLateWSSubscription(t, ctx, idle, mode)
+				requireSubscriptionError(t, ctx, idle, mode == websocket.MessageBinary, 6, 503)
+				writeWSFrame(t, ctx, idle, websocket.MessageBinary, []byte{BinaryFrameDrainAck})
+				requireServiceRestart(t, ctx, idle)
+				close(release)
+				_, data, err = busy.Read(ctx)
+				if err != nil || calls.Load() != 1 {
+					t.Fatalf("admission changed: calls=%d, err=%v", calls.Load(), err)
+				}
+				assertSequenceResponse(t, mode, "getUser", 3, data)
+				requireServiceRestart(t, ctx, busy)
+				<-done
+			})
+		})
+	}
+}
+
+func TestWSRestartRejectionYieldsToStreamTerminal(t *testing.T) {
+	for _, mode := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
+		t.Run(mode.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rt := testWSRouter()
+				ctx, conn := newInMemoryWebSocket(t, rt)
+				synctest.Wait()
+				var ws *wsConn
+				rt.webSockets.mu.Lock()
+				for p := range rt.webSockets.peers {
+					ws = p
+				}
+				rt.webSockets.mu.Unlock()
+				// A stream writer has reserved its frame but has not locked
+				// the socket yet. It does not own a unary call permit.
+				if ws == nil || !ws.reserveWrite(64, rt.wsLimits) {
+					t.Fatal("missing write reservation")
+				}
+				defer ws.releaseWrite(64)
+				reject := rt.writeWSJSONSubscriptionError
+				if mode == websocket.MessageBinary {
+					reject = rt.writeWSBinarySubscriptionError
+				}
+				if err := reject(ctx, ws, 8, errServiceRestart); err != errWSWriteCapacity {
+					t.Errorf("rejection ignored a queued stream writer: %v", err)
+				}
+				if err := rt.writeWSStreamEnd(ctx, ws, 7, mode == websocket.MessageBinary, errServiceRestart); err != nil {
+					t.Fatal(err)
+				}
+				kind, data, err := conn.Read(ctx)
+				prefix := []byte(`{"$end":7,`)
+				if mode == websocket.MessageBinary {
+					prefix = []byte{BinaryFrameStreamError, 7}
+				}
+				if err != nil || kind != mode || !bytes.HasPrefix(data, prefix) || !bytes.Contains(data, []byte("ServiceRestart")) {
+					t.Fatalf("expected the accepted stream terminal: %x, %v", data, err)
+				}
+			})
+		})
 	}
 }

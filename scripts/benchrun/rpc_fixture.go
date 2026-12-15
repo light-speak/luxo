@@ -29,7 +29,10 @@ const (
 	rpcDeadlineBenchmarkSHA     = "d73d6805aa1aa0c5a0212d3cb246adc17ce92a116c4f31f83cf10b32ce531efb"
 	rpcDeadlineContextSHA       = "237955931ab9e5c7791eed9965a0262c8e0902d0e0db328d5c0ec31b84ed446a"
 	rpcNilContextGuardFixture   = "auth_context_bench_test.go"
-	rpcNilContextGuardSHA       = "cd1b4a5dd0d0622ce19cfc144057482a1059cd61245cf38cf9205f46aaece2c3"
+	// The baseline verifier returned only a context and an error. The
+	// lifetime-aware fixture also releases any independent verifier scope.
+	rpcNilContextGuardSHA  = "cd1b4a5dd0d0622ce19cfc144057482a1059cd61245cf38cf9205f46aaece2c3"
+	rpcVerifierLifetimeSHA = "3effabf14e492ef6811b79871f20a381ac422d901f1af91278e521d171a6bae5"
 	// Discovery and sampling must consume the same benchmark compilation profile.
 	performanceProfile = "rpc-boundary-overlay-v2 " + rpcBoundarySHA +
 		compactBenchmarkFingerprint +
@@ -58,7 +61,7 @@ const (
 		"\nrpc-owned-request-overlay-v1 " + rpcOwnedRequestFixture +
 		"\nrpc-deadline-classification-overlay-v1 " + rpcDeadlineBenchmarkFixture + "=" + rpcDeadlineBenchmarkSHA +
 		" " + rpcDeadlineContextFixture + "=" + rpcDeadlineContextSHA +
-		"\nrpc-nil-context-guard-overlay-v1 " + rpcNilContextGuardFixture + "=" + rpcNilContextGuardSHA +
+		"\nrpc-nil-context-guard-overlay-v2 " + rpcNilContextGuardFixture + "=" + rpcNilContextGuardSHA + "," + rpcVerifierLifetimeSHA +
 		"\nrpc-prepared-frame-overlay-v1 " + rpcPreparedFrameFilename + "=" + rpcPreparedFrameProjectionSHA + " " + rpcPreparedFrameSourceSHA +
 		"\nrpc-handler-panic-overlay-v1 " + rpcHandlerPanicFixture + "=" + rpcHandlerPanicSHA +
 		"\nqueue-stream-name-overlay-v1 " + queueStreamNameFilename + "=" + queueStreamNameProjectionSHA + " " + queueStreamNameSourceSHA +
@@ -217,7 +220,7 @@ func projectRPCNilContextGuardFixture(path, workspace string) (string, error) {
 	projected := bytes.Replace(data[:end], []byte("\t\"bytes\"\n"), []byte("\n"), 1)
 	projected = bytes.Replace(projected, []byte("\t\"strings\"\n"), []byte("\n"), 1)
 	projected = append(projected, '\n', '\n')
-	if fmt.Sprintf("%x", sha256.Sum256(projected)) != rpcNilContextGuardSHA {
+	if actual := fmt.Sprintf("%x", sha256.Sum256(projected)); actual != rpcNilContextGuardSHA && actual != rpcVerifierLifetimeSHA {
 		return "", errors.New("nil-context guard fixture does not match the verified projection")
 	}
 	output := filepath.Join(workspace, rpcNilContextGuardFixture)

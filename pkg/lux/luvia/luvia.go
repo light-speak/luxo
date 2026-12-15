@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +28,7 @@ type Gateway struct {
 	Router          *api.Router
 	modules         []string
 	server          gatewayHTTPRuntime
+	shutdowns       []func(context.Context) error
 	metrics         *MetricsCollector
 	registrar       *GatewayRegistrar
 	dependencyStats lux.RuntimeDependencyStatsProvider
@@ -78,6 +81,15 @@ func (g *Gateway) SetRuntimeDependencyStatsProvider(provider lux.RuntimeDependen
 	g.dependencyStats = provider
 }
 
+// RegisterShutdown adds a transport to the gateway's graceful shutdown.
+// Register before serving. The functions run alongside HTTP shutdown, after
+// readiness is withdrawn, and must honor the shared context deadline.
+func (g *Gateway) RegisterShutdown(shutdown func(context.Context) error) {
+	if shutdown != nil {
+		g.shutdowns = append(g.shutdowns, shutdown)
+	}
+}
+
 // Serve starts the HTTP/2 server with graceful shutdown support.
 // Default: h2c (HTTP/2 cleartext, no TLS, zero config).
 // If APP_TLS_CERT and APP_TLS_KEY are set, uses HTTP/2 with TLS.
@@ -114,6 +126,16 @@ func (g *Gateway) serve(version string, quit <-chan os.Signal, readiness readine
 	if readiness != nil {
 		defer readiness.stop()
 	}
+	// Generated modules can already be listening on LRPC when HTTP
+	// validation or binding fails. Revoke those listeners on every exit.
+	started := false
+	defer func() {
+		if !started && len(g.shutdowns) != 0 {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			serveResult = errors.Join(serveResult, g.shutdown(ctx))
+		}
+	}()
 	shutdownTimeout, err := positiveDurationEnv("GRACEFUL_TIMEOUT", 30*time.Second)
 	if err != nil {
 		return err
@@ -165,6 +187,7 @@ func (g *Gateway) serve(version string, quit <-chan os.Signal, readiness readine
 	}
 
 	g.server = server
+	started = true
 	return g.waitForShutdown(quit, serveErr, shutdownTimeout, readiness)
 }
 
@@ -216,15 +239,16 @@ func startGatewayServerWithBodyLimits(addr string, mux http.Handler, certFile, k
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen %s: %w", addr, err)
 	}
-	server := &http.Server{
-		Addr:         listener.Addr().String(),
+	gateway := &gatewayHTTPServer{h2: h2, Server: http.Server{
+		Addr:         gatewayBoundAddress(listener.Addr()),
 		Handler:      mux,
 		ReadTimeout:  timeouts.read,
 		WriteTimeout: timeouts.write,
 		IdleTimeout:  timeouts.idle,
-	}
+	}}
+	server := &gateway.Server
 	if h2 == nil {
-		protocols := new(http.Protocols)
+		protocols := &gateway.protocols
 		protocols.SetHTTP1(true)
 		protocols.SetHTTP2(true)
 		protocols.SetUnencryptedHTTP2(true)
@@ -236,10 +260,21 @@ func startGatewayServerWithBodyLimits(addr string, mux http.Handler, certFile, k
 			listener.Close()
 			return nil, nil, fmt.Errorf("load TLS certificate: %w", loadErr)
 		}
-		server.Handler = mux
 		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}
 	}
-	return startConfiguredGatewayServer(listener, server, h2, useTLS)
+	return startConfiguredGatewayServer(listener, gateway, useTLS)
+}
+
+// Format the bound endpoint once, without separate IP and port strings.
+// TCPAddr.String renders mapped IPv4 as IPv4 and preserves explicit zones.
+func gatewayBoundAddress(addr net.Addr) string {
+	if tcp, ok := addr.(*net.TCPAddr); ok && tcp != nil && tcp.Zone == "" {
+		endpoint := tcp.AddrPort()
+		if endpoint.IsValid() {
+			return netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port()).String()
+		}
+	}
+	return addr.String()
 }
 
 type serverTimeouts struct {
@@ -278,31 +313,49 @@ func positiveDurationEnv(name string, fallback time.Duration) (time.Duration, er
 
 // waitForShutdown blocks until SIGTERM, SIGINT, or a server failure, then gracefully shuts down.
 func (g *Gateway) waitForShutdown(quit <-chan os.Signal, serveErr <-chan error, timeout time.Duration, readiness readinessLifecycle) error {
-	var sig os.Signal
+	var serveFailure error
 	select {
 	case err := <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+		if !errors.Is(err, http.ErrServerClosed) {
+			serveFailure = fmt.Errorf("serve: %w", err)
 		}
-		return fmt.Errorf("serve: %w", err)
-	case sig = <-quit:
-		if readiness != nil {
-			readiness.stop()
-		}
+		serveErr = nil
+	case sig := <-quit:
+		fmt.Printf("\n  Received %s, shutting down...\n", sig)
 	}
-	fmt.Printf("\n  Received %s, shutting down...\n", sig)
-
+	if readiness != nil {
+		readiness.stop()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if err := g.shutdown(ctx); err != nil {
+		return errors.Join(serveFailure, fmt.Errorf("shutdown: %w", err))
+	}
+	if serveErr != nil {
+		if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve: %w", err)
+		}
+	}
+	if serveFailure == nil {
+		fmt.Println("  Server stopped gracefully.")
+	}
+	return serveFailure
+}
 
-	if err := g.server.Shutdown(ctx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+func (g *Gateway) shutdown(ctx context.Context) error {
+	results := make([]error, len(g.shutdowns)+2)
+	var group sync.WaitGroup
+	for i, shutdown := range g.shutdowns {
+		group.Go(func() { results[i] = shutdown(ctx) })
 	}
-	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve: %w", err)
+	if g.Router != nil {
+		group.Go(func() { results[len(g.shutdowns)+1] = g.Router.ShutdownWebSockets(ctx) })
 	}
-	fmt.Println("  Server stopped gracefully.")
-	return nil
+	if g.server != nil {
+		results[len(g.shutdowns)] = g.server.Shutdown(ctx)
+	}
+	group.Wait()
+	return errors.Join(results...)
 }
 
 // buildMux creates the HTTP mux with all routes and middleware.

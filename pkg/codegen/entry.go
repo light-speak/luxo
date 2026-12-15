@@ -264,17 +264,21 @@ func writeEmbeddedServe(b *strings.Builder, probes entryReadiness, hasRPC bool) 
 	b.WriteString("\t}\n")
 }
 
+// Register shutdown before accepting RPC work in either cluster entry point.
+func writeRPCListener(b *strings.Builder) {
+	b.WriteString("\trpcServer := rpc.NewServer(gw.Router)\n")
+	b.WriteString("\tgw.RegisterShutdown(rpcServer.Shutdown)\n")
+	b.WriteString("\tgo func() {\n")
+	b.WriteString("\t\tif err := rpcServer.ListenAndServe(\":\" + env.GetOrDefault(\"LUXO_PORT\", \"9000\")); err != nil {\n")
+	b.WriteString("\t\t\tfmt.Fprintf(os.Stderr, \"rpc: %v\\n\", err)\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}()\n")
+}
+
 func writeEmbeddedRPCServe(b *strings.Builder, probes entryReadiness) {
 	b.WriteString("\t// RPC server — only in cluster mode (other services call via Luxo protocol)\n")
 	b.WriteString("\tif deployMode == \"cluster\" {\n")
-	b.WriteString("\t\trpcServer := rpc.NewServer(gw.Router)\n")
-	b.WriteString("\t\tgo func() {\n")
-	b.WriteString("\t\t\trpcAddr := \":\" + env.GetOrDefault(\"LUXO_PORT\", \"9000\")\n")
-	b.WriteString("\t\t\tif err := rpcServer.ListenAndServe(rpcAddr); err != nil {\n")
-	b.WriteString("\t\t\t\tfmt.Fprintf(os.Stderr, \"rpc: %v\\n\", err)\n")
-	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t}()\n")
-	b.WriteString("\t\tdefer rpcServer.Close()\n")
+	writeRPCListener(b)
 	b.WriteString("\t\terr = gw.ServeWithReadiness(Version, rpcServer.CheckReady")
 	probes.writeArguments(b)
 	b.WriteString(")\n")
@@ -777,14 +781,8 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	b.WriteString("\n")
 
 	// RPC server (cluster mode — other services call us)
-	b.WriteString("\trpcServer := rpc.NewServer(gw.Router)\n")
-	b.WriteString("\tgo func() {\n")
-	b.WriteString("\t\trpcAddr := \":\" + env.GetOrDefault(\"LUXO_PORT\", \"9000\")\n")
-	b.WriteString("\t\tif err := rpcServer.ListenAndServe(rpcAddr); err != nil {\n")
-	b.WriteString("\t\t\tfmt.Fprintf(os.Stderr, \"rpc: %v\\n\", err)\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t}()\n")
-	b.WriteString("\tdefer rpcServer.Close()\n\n")
+	writeRPCListener(&b)
+	b.WriteByte('\n')
 
 	// Keep module probes local. A peer gated on its own readiness may use
 	// this service as a remote loader, making peer readiness cyclic.
@@ -1050,7 +1048,7 @@ func writeGatewayRPCStreamProxy(b *strings.Builder, modules []moduleInfo) {
 	b.WriteString("\t\t\tif !ok { return subscription.Err() }\n")
 	b.WriteString("\t\t\tif !stream.Binary() {\n\t\t\t\tvar err error\n")
 	b.WriteString("\t\t\t\tdata, err = router.StreamPayloadJSON(apiName, data)\n\t\t\t\tif err != nil { return err }\n\t\t\t}\n")
-	b.WriteString("\t\t\tif err := stream.Send(data); err != nil { return err }\n")
+	b.WriteString("\t\t\tif err := stream.SendWait(data); err != nil { return err }\n")
 	b.WriteString("\t\tcase <-ctx.Done():\n\t\t\treturn ctx.Err()\n\t\t}\n\t}\n}\n")
 }
 

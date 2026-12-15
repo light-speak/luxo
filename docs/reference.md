@@ -397,6 +397,18 @@ Obsolete `Upgrade: h2c` requests remain HTTP/1.1; use TLS ALPN or cleartext
 prior knowledge for HTTP/2. Both modes retain ownership of their HTTP/2 connections
 during shutdown.
 
+### Rolling restarts
+
+Run `luxo gen` and rebuild the modules and Luvia gateway after upgrading the CLI and runtime together. On SIGTERM or SIGINT, `/ready` fails and the listeners begin shutdown. HTTP, LRPC and WebSocket handlers share one `GRACEFUL_TIMEOUT` budget (30 seconds by default). Honor context cancellation. For a custom LRPC listener, call `gw.RegisterShutdown(rpcServer.Shutdown)` before serving.
+
+- An established, idle LRPC connection can receive one final call during shutdown. The full frame must arrive within 250 ms or a quarter of the remaining shutdown budget, whichever is shorter. An active connection finishes only calls already accepted, including a queued call. Clients never resend a call after starting a write.
+- Accepted unary calls can finish. A deadline, crash or network fault can still interrupt a response after the write committed. Use an idempotency key or check the recorded result before retrying.
+- On HTTP/1.1, Luvia closes the listener first. Existing connections have up to 250 ms (at most a quarter of the remaining budget) for requests already crossing the network. New responses on these connections signal `Connection: close`. The [two-stage HTTP/2 shutdown](https://github.com/light-speak/luxo/pull/306) lets crossing streams arrive after the first `GOAWAY`. The dedicated server fixes the final stream boundary on a matching `PING` acknowledgment or after at most one second. Older builds freeze the boundary immediately.
+- A pending subscription can be rejected before acknowledgment. After cancellation the server waits for stream handlers and source cleanup within the same deadline. Make handlers honor their context and keep cleanup bounded. A custom LRPC verifier can return a separate context. The runtime preserves its values and deadline and also propagates client disconnects and forced shutdown.
+- A restarting module ends its own active streams with `ServiceRestart` (503). Other modules can continue on the same socket. A retiring gateway closes the socket with WebSocket code `1012` after draining calls.
+- Clients that advertise `luxo_drain=1` stop sending new calls on the retiring socket when they receive the one-byte binary notice `0x20`. They acknowledge with `0x21` and keep reading outstanding responses. The gateway stops accepting calls on that socket at acknowledgment or after one second, whichever comes first. Under load it prioritizes accepted replies. A late call may see only the socket close, with no separate 503. Older clients receive no notice. The Beta.1 TypeScript transport reports close code `1012` as `NetworkError`. Upgrade the SDK to distinguish a restart from other disconnects.
+- To resume a stream, record an application cursor **after** processing each event and request the events after it on a fresh subscription. Keep a durable event history and handle duplicates. Native producers can use `SendWait` to wait up to five seconds per item for a queue slot during replay. `Send` still fails immediately on a full queue.
+
 ### Request and SQL Tracing
 
 Luxo traces a request as an execution DAG across the gateway, services,

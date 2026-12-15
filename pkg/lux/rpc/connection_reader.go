@@ -2,8 +2,10 @@ package rpc
 
 import (
 	"context"
+	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 type incomingRequest struct {
@@ -27,6 +29,7 @@ const (
 type connectionReader struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
+	preparing   context.CancelFunc // guarded by server.connMu until stream admission
 	conn        net.Conn
 	server      *Server
 	ready       sync.Cond
@@ -44,8 +47,25 @@ type connectionReader struct {
 	input       frameInput
 }
 
-func (s *Server) serveConnection(conn net.Conn) {
-	newConnectionReader(s, conn).serve()
+// Admission and the final write share mu, so shutdown cannot miss either
+// a just-claimed frame or a connection that has just become idle.
+func (r *connectionReader) beginDrain(until time.Time) {
+	// The server holds connMu. Interrupt pending stream setup, not an
+	// accepted unary handler or the writer sending the restart frame.
+	if r.preparing != nil {
+		r.preparing()
+	}
+	// A borrower may already be sending a request. Only time out an idle
+	// reader: expiring a busy reader also cancels its accepted handler.
+	r.mu.Lock()
+	failed := !r.busy && r.conn.SetReadDeadline(until) != nil
+	if failed {
+		r.cancel()
+	}
+	r.mu.Unlock()
+	if failed {
+		r.close()
+	}
 }
 
 func newConnectionReader(s *Server, conn net.Conn) *connectionReader {
@@ -164,14 +184,53 @@ func (r *connectionReader) readRequests(buffer []byte) bool {
 			r.probe()
 			return false
 		}
+		// Both buffers can still belong to the dispatcher when a frame
+		// queues. Observe EOF immediately, but wait for a full header
+		// before borrowing a buffer returned by either completed call.
+		if !r.waitForQueuedHeader() {
+			return false
+		}
 		r.mu.Lock()
 		buffer = r.takeBufferLocked()
 		r.mu.Unlock()
 	}
 }
 
+// Keep a split header and any read-ahead in the existing input window. As
+// with frameInput.Read, bytes from the last read precede its deferred error.
+func (r *connectionReader) waitForQueuedHeader() bool {
+	input := &r.input
+	if int(input.end-input.start) >= len(r.header) {
+		return true
+	}
+	n := copy(input.window[:], input.window[input.start:input.end])
+	for n < len(r.header) && input.pending == nil {
+		got, err := input.source.Read(input.window[n:])
+		n += got
+		input.pending = err
+	}
+	input.start, input.end = 0, uint8(n)
+	return n >= len(r.header)
+}
+
 func (r *connectionReader) claim(request incomingRequest, stream bool) (bool, bool) {
 	r.mu.Lock()
+	if drain := r.server.closing.Load(); drain != nil {
+		if r.busy {
+			r.mu.Unlock()
+			// The dispatcher owns the last response. Observe EOF without
+			// dispatching or closing over an accepted call.
+			_, _ = io.Copy(io.Discard, &r.input)
+			return false, false
+		}
+		// Read deadlines alone cannot stop a buffered or delayed frame.
+		// Remove the idle deadline before handing off to the handler. A
+		// crossing subscription only gets the existing restart terminal.
+		if time.Until(drain.until) <= 0 || r.conn.SetReadDeadline(time.Time{}) != nil {
+			r.mu.Unlock()
+			return false, false
+		}
+	}
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil || r.queued {
 		return false, false
@@ -209,9 +268,12 @@ func (r *connectionReader) dispatch(request incomingRequest) bool {
 		r.mu.Lock()
 		r.recycleLocked(request.payload)
 		if !r.queued {
-			r.busy = false
+			// Do not let the peer claim another frame between the final
+			// response and the deferred close.
+			keepAlive := !r.server.isClosing()
+			r.busy = !keepAlive
 			r.mu.Unlock()
-			return true
+			return keepAlive
 		}
 		request = r.pending
 		r.pending = incomingRequest{}

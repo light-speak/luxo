@@ -1,10 +1,12 @@
 package rpc
 
 import (
+	"io"
 	"net"
 	"syscall"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/light-speak/luxo/pkg/lux/rpc/internal/idleprobe"
 )
@@ -88,4 +90,70 @@ func (c blockedReadinessControl) Control(func(uintptr)) error {
 	close(c.probe.started)
 	<-c.probe.release
 	return net.ErrClosed
+}
+
+func TestPoolSkipsRetiredTCPBeforeFirstWrite(t *testing.T) {
+	for _, streams := range []bool{false, true} {
+		name := "unary"
+		if streams {
+			name = "stream"
+		}
+		t.Run(name, func(t *testing.T) {
+			old, addr := startReadinessBusinessServer(t, "127.0.0.1:0")
+			client := NewClient(addr)
+			t.Cleanup(client.Close)
+			idle := cacheReadinessTestConnections(t, client, t.Context(), 2)
+			// Exercise reuse while the peer is healthy, then restart without
+			// a readiness probe between the next borrow and the shutdown.
+			cacheReadinessTestConnections(t, client, t.Context(), 2)
+			if err := old.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			// The peer's Close does not guarantee delivery of FIN. Establish
+			// that the kernel can observe EOF before testing the next borrow.
+			for _, previous := range idle {
+				if err := previous.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				var b [1]byte
+				if _, err := previous.Read(b[:]); err != io.EOF {
+					t.Fatalf("waiting for FIN: %v", err)
+				}
+			}
+			startReadinessBusinessServer(t, addr)
+			acquire := client.pool.GetContext
+			if streams {
+				acquire = client.pool.getStreamContext
+			}
+			conn, err := acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			for _, previous := range idle {
+				if previous == conn || previous.state.Load()&connClosed == 0 {
+					t.Fatal("borrowed a retired upstream connection")
+				}
+			}
+			if n := client.pool.open.Load(); n != 1 {
+				t.Fatalf("replacement left %d open slots", n)
+			}
+		})
+	}
+}
+
+func TestBorrowSkipsTCPWithoutDescriptor(t *testing.T) {
+	p := NewPool("unused", 2)
+	t.Cleanup(p.Close)
+	p.Put(new(net.TCPConn))
+	valid := &poolLifecycleConn{}
+	p.Put(valid)
+	conn, err := p.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.(*poolConn).Conn != valid || p.open.Load() != 1 {
+		t.Fatal("invalid TCP socket returned or retained")
+	}
 }

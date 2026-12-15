@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"net"
 	"runtime"
 	"testing"
 )
@@ -40,4 +41,33 @@ func BenchmarkLRPCPoolLimits(b *testing.B) {
 		})
 	})
 	b.Run("parallel/after", benchmarkPoolParallelAfter)
+}
+
+func BenchmarkBorrowIdleTCP(b *testing.B) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer conn.Close()
+	peer, err := listener.Accept()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer peer.Close()
+	p := NewPool("unused", 1)
+	defer p.Close()
+	p.Put(conn)
+	b.ReportAllocs()
+	for b.Loop() {
+		borrowed, err := p.Get()
+		if err != nil {
+			b.Fatal(err)
+		}
+		p.Put(borrowed)
+	}
 }

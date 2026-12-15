@@ -157,6 +157,10 @@ func (p *Pool) tryAcquire(ctx context.Context) (net.Conn, error, bool) {
 				tracked.Close()
 				return nil, errPoolClosed, true
 			}
+			if !reusableTCP(tracked.Conn) {
+				tracked.Close()
+				continue
+			}
 			return tracked, nil, true
 		default:
 			if !reserve(&p.open, p.options.MaxOpen) {

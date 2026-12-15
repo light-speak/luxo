@@ -323,6 +323,15 @@ func TestHandshakeOnlyOnNewConnections(t *testing.T) {
 				return
 			}
 			err = serveVerifiedRequests(conn, count)
+			if err == nil && count == 2 {
+				// Leave the first peer healthy until the client retires it.
+				// Closing here races the pool's pre-write FIN check, which
+				// would otherwise legitimately replace the connection.
+				var extra [1]byte
+				if n, readErr := conn.Read(extra[:]); n != 0 || readErr != io.EOF {
+					err = errors.New("expected the client to close its first connection")
+				}
+			}
 			conn.Close()
 			if err != nil {
 				done <- err

@@ -58,7 +58,13 @@ func BenchmarkRPCNilContextGuard(b *testing.B) {
 			}{
 				{"Before", func() (context.Context, error) { return beforeNilContextGuard(server, ctx, sample.token) }},
 				{"GuardOnly", func() (context.Context, error) { return beforeAuthenticationRecovery(server, ctx, sample.token) }},
-				{"After", func() (context.Context, error) { return server.requestContext(ctx, sample.token) }},
+				{"After", func() (context.Context, error) {
+					verified, release, err := server.requestContext(ctx, sample.token)
+					if release.cancel != nil {
+						release.close()
+					}
+					return verified, err
+				}},
 			} {
 				b.Run(version.name, func(b *testing.B) {
 					b.ReportAllocs()
@@ -101,6 +107,35 @@ func BenchmarkRPCAuthenticationErrorRecovery(b *testing.B) {
 						authEncodedSink = version.run()
 					}
 				})
+			}
+		})
+	}
+}
+
+func BenchmarkRPCVerifiedLifetime(b *testing.B) {
+	type userKey struct{}
+	ctx, cancel := context.WithCancel(b.Context())
+	defer cancel()
+	_ = ctx.Done()
+	for _, independent := range []bool{false, true} {
+		parent := ctx
+		if independent {
+			parent = context.Background()
+		}
+		verified := context.WithValue(parent, userKey{}, "user")
+		s := &Server{internalRequestContext: func(context.Context, string) (context.Context, error) {
+			return verified, nil
+		}}
+		b.Run(fmt.Sprintf("independent=%t", independent), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				got, release, err := s.requestContext(ctx, "example")
+				if err != nil || got.Value(userKey{}) != "user" {
+					b.Fatal("invalid verified request")
+				}
+				if release.cancel != nil {
+					release.close()
+				}
 			}
 		})
 	}

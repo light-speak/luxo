@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,7 +35,7 @@ type StreamSub struct {
 	cancel       context.CancelFunc // cancel this sub's producer
 	cancelWriter context.CancelFunc // optional WS writer; independent of completion
 	sendMu       sync.RWMutex       // native Send vs. hub-owned channel close
-	releaseMu    sync.Mutex         // held only while a claimed managed release is pending
+	releaseMu    sync.Mutex         // held only while a claimed source release is pending
 	result       error              // terminal result, protected by sendMu
 	onClose      func()             // typed event detachment, called under hub.mu
 	release      func()             // remote resource release, called outside hub.mu
@@ -216,6 +217,16 @@ func (s *TypedStream[T]) Send(value T) error {
 	return s.stream.Send(data)
 }
 
+// SendWait encodes one value and waits at most five seconds for a free
+// queue slot. Use it for ordered replay from a durable application cursor.
+func (s *TypedStream[T]) SendWait(value T) error {
+	data, err := s.encode(value, s.stream.sub.FieldMask, s.stream.sub.Binary)
+	if err != nil {
+		return err
+	}
+	return s.stream.SendWait(data)
+}
+
 // Context returns the subscription context.
 func (s *TypedStream[T]) Context() context.Context {
 	return s.stream.Context()
@@ -223,29 +234,33 @@ func (s *TypedStream[T]) Context() context.Context {
 
 // InternalStream is a transport-neutral subscription used by RPC bridges.
 type InternalStream struct {
-	hub       *StreamHub
-	apiName   string
-	sub       *StreamSub
-	once      sync.Once
-	startOnce sync.Once
-	router    *Router
-	ctx       context.Context
-	run       PreparedStreamHandler
+	hub     *StreamHub
+	apiName string
+	sub     *StreamSub
+	mu      sync.Mutex
+	started bool
+	closed  atomic.Bool
+	workers sync.WaitGroup
+	router  *Router
+	ctx     context.Context
+	run     PreparedStreamHandler
 }
 
 // Start begins producing after the owning transport acknowledges the subscription.
 // It is idempotent; a subscription closed before Start never invokes its handler.
 func (s *InternalStream) Start() {
-	var canceled error
-	s.startOnce.Do(func() {
-		run := s.run
-		s.run = nil
-		if err := s.ctx.Err(); err != nil {
-			canceled = err
-			return
-		}
-		s.router.startNativeStreamHandler(s.ctx, s.apiName, s.sub.Identity, s.sub, run)
-	})
+	s.mu.Lock()
+	if s.started || s.closed.Load() {
+		s.mu.Unlock()
+		return
+	}
+	s.started = true
+	canceled := s.ctx.Err()
+	if canceled == nil {
+		s.router.startNativeStreamHandler(s.ctx, s.apiName, s.sub, s.run, &s.workers)
+	}
+	s.run = nil
+	s.mu.Unlock()
 	if canceled != nil {
 		s.hub.finish(s.apiName, s.sub, canceled)
 	}
@@ -267,14 +282,42 @@ func (s *InternalStream) Err() error {
 // Close removes the subscription and cancels its handler context. Resource
 // callbacks run outside the lifecycle gate so cleanup can safely reenter Close.
 func (s *InternalStream) Close() {
-	var release pendingStreamRelease
-	s.once.Do(func() {
-		release, _ = s.hub.cancelSubscription(s.apiName, s.sub, cancelStream)
-		s.startOnce.Do(func() { s.run = nil })
-	})
+	if !s.closed.Load() {
+		s.closeSlow()
+	}
+}
+
+// Keep the repeated Close fast path inline. Publication must follow the
+// release claim, so a concurrent CloseAndWait cannot pass that claim.
+func (s *InternalStream) closeSlow() {
+	s.mu.Lock()
+	if s.closed.Load() {
+		s.mu.Unlock()
+		return
+	}
+	release, _ := s.hub.cancelSubscription(s.apiName, s.sub, cancelStream)
+	s.run = nil
+	s.closed.Store(true)
+	s.mu.Unlock()
 	if release.callback != nil {
 		release.run()
 	}
+}
+
+// CloseAndWait closes the subscription and joins its producer and source
+// cleanup. Only the owning transport may wait; callbacks can still reenter
+// Close without waiting on themselves. Producers must honor cancellation.
+func (s *InternalStream) CloseAndWait() {
+	s.Close()
+	s.workers.Wait()
+	s.sub.waitRelease()
+}
+
+// Only transport owners may join cleanup after removing a subscription.
+// Never wait from inside a release callback or while holding a hub lock.
+func (s *StreamSub) waitRelease() {
+	s.releaseMu.Lock()
+	s.releaseMu.Unlock()
 }
 
 // ErrStreamFull is returned when the subscriber channel is full (client too slow).
@@ -283,6 +326,17 @@ var ErrStreamFull = fmt.Errorf("stream: subscriber channel full, client too slow
 // Send pushes encoded data to the client.
 // Returns ErrStreamFull immediately if channel is full — caller should stop pushing.
 func (s *Stream) Send(data []byte) error {
+	return s.send(data, false)
+}
+
+// SendWait preserves ordering during a replay burst without expanding the
+// queue. A full queue can stall this producer for at most five seconds per
+// item. As with Send, ownership transfers only on success.
+func (s *Stream) SendWait(data []byte) error {
+	return s.send(data, true)
+}
+
+func (s *Stream) send(data []byte, wait bool) error {
 	s.sub.sendMu.RLock()
 	defer s.sub.sendMu.RUnlock()
 	if s.sub.closed {
@@ -295,6 +349,16 @@ func (s *Stream) Send(data []byte) error {
 	case s.sub.Ch <- data:
 		return nil
 	default:
+		if !wait {
+			return ErrStreamFull
+		}
+	}
+	select {
+	case s.sub.Ch <- data:
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	case <-time.After(5 * time.Second):
 		return ErrStreamFull
 	}
 }
@@ -307,21 +371,31 @@ func (s *StreamSub) close(err error) pendingStreamRelease {
 		s.onClose()
 		s.onClose = nil
 	}
-	s.sendMu.Lock()
+	// A waiting native producer holds a read lock to exclude close(Ch).
+	// Wake it before waiting for the lock. With no active sender, preserve
+	// the existing close-before-cancel order for public hub subscribers.
+	cancel := s.cancel
+	if !s.sendMu.TryLock() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		s.sendMu.Lock()
+	}
 	s.closed = true
 	s.result = err
 	close(s.Ch)
 	s.sendMu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
+	if cancel != nil {
+		cancel()
 	}
 	release := pendingStreamRelease{callback: s.release}
 	s.release = nil
-	if release.callback != nil && s.directClose {
+	if release.callback != nil {
 		// Publish the claim before releasing hub.mu. A disconnect that loses
 		// the claim can now wait without holding the hub or connection lock.
 		s.releaseMu.Lock()
-		release.managed = &s.releaseMu
+		release.owner = s
 	}
 	return release
 }
@@ -720,19 +794,20 @@ func (rt *Router) PrepareInternalStream(ctx context.Context, req *Request) (*Int
 	if !prepared.valid() {
 		sub.Params.binary = append([]byte(nil), req.BinaryParams()...)
 	}
-	internal := &InternalStream{hub: rt.Streams, apiName: req.API, sub: sub,
-		router: rt, ctx: streamCtx, run: prepared.run}
-	return internal, nil
+	return &InternalStream{hub: rt.Streams, apiName: req.API, sub: sub,
+		router: rt, ctx: streamCtx, run: prepared.run}, nil
 }
 
-func (rt *Router) startNativeStreamHandler(ctx context.Context, apiName string, identity any, sub *StreamSub, run PreparedStreamHandler) {
+func (rt *Router) startNativeStreamHandler(ctx context.Context, apiName string, sub *StreamSub, run PreparedStreamHandler, workers *sync.WaitGroup) {
 	route, ok := rt.streamHandlers[apiName]
 	if !ok || route.eventPrepare != nil {
 		return
 	}
 	stream := &Stream{sub: sub, ctx: ctx}
 	handler := route.handler
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		returned := false
 		defer func() {
 			if !returned {
@@ -745,7 +820,7 @@ func (rt *Router) startNativeStreamHandler(ctx context.Context, apiName string, 
 		if run != nil {
 			err = run(ctx, stream)
 		} else {
-			err = handler(ctx, sub.Params, identity, stream)
+			err = handler(ctx, sub.Params, sub.Identity, stream)
 		}
 		returned = true
 		if err == nil {

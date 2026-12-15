@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/light-speak/luxo/pkg/lux/api"
@@ -72,6 +74,85 @@ func TestRetainedReadFrameIsBounded(t *testing.T) {
 			}
 		} else if cap(got) != size {
 			t.Fatal("small buffer discarded")
+		}
+	}
+}
+
+func TestQueuedReaderReusesBuffersReleasedWhileWaitingForHeader(t *testing.T) {
+	for name, prefix := range map[string]int{"next-frame": 0, "partial-header": 3} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkQueuedBufferReuse(t, prefix) })
+		})
+	}
+}
+
+func checkQueuedBufferReuse(t *testing.T, prefix int) {
+	t.Helper()
+	router := api.NewRouter()
+	if err := router.Registry.Register("echo", 1); err != nil {
+		t.Fatal(err)
+	}
+	addresses := make(map[*byte]bool)
+	router.Handle("echo", func(_ context.Context, req *api.Request) error {
+		addresses[&req.BinaryRequest()[0]] = true
+		req.Buf.B = append(req.Buf.B, 42)
+		return nil
+	})
+	reader, peer := testConnectionReader(t, router)
+	var frame bytes.Buffer
+	if err := WriteFrame(&frame, encodeRequestEnvelope(requestKindCall, "", encodeCallRequest(1, nil, nil))); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the first response on the pipe, queue the second call and let
+	// the reader wait for the next header before either buffer is returned.
+	for range 2 {
+		if _, err := peer.Write(frame.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if prefix > 0 {
+		if _, err := peer.Write(frame.Bytes()[:prefix]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	synctest.Wait()
+	if !reader.queued {
+		t.Fatal("second call was not queued")
+	}
+	for i := range 3 {
+		if i == 2 {
+			synctest.Wait()
+			if _, err := peer.Write(frame.Bytes()[prefix:]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if reply, err := ReadFrame(peer, nil); err != nil || !bytes.Equal(reply, []byte{statusOK, 42}) {
+			t.Fatalf("reply %d = %x, %v", i, reply, err)
+		}
+	}
+	if len(addresses) != 2 {
+		t.Fatalf("third call failed to reuse either released payload: %d buffers", len(addresses))
+	}
+}
+
+func TestQueuedHeaderPreservesReadAheadAndDeferredErrors(t *testing.T) {
+	wire := []byte{0, 0, 0, 1, 42, 0, 0, 0, 1, 43, 0, 0, 0}
+	for _, read := range []func(io.Reader) io.Reader{iotest.OneByteReader, iotest.HalfReader, iotest.DataErrReader} {
+		r := connectionReader{input: frameInput{source: read(bytes.NewReader(wire))}}
+		for _, want := range []byte{42, 43} {
+			if !r.waitForQueuedHeader() {
+				t.Fatal("lost a complete frame")
+			}
+			got, err := readFrame(&r.input, nil, &r.header)
+			if err != nil || !bytes.Equal(got, []byte{want}) {
+				t.Fatalf("payload = %x, %v", got, err)
+			}
+		}
+		if r.waitForQueuedHeader() {
+			t.Fatal("accepted a truncated header")
+		}
+		if _, err := readFrame(&r.input, nil, &r.header); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("lost partial header or pending error: %v", err)
 		}
 	}
 }

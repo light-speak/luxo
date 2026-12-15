@@ -154,7 +154,7 @@ func (cost approvedCost) validateSample() error {
 			return fmt.Errorf("runtime approval is limited to the reviewed VerifyUncached-2 sample, got %q", cost.Benchmark)
 		}
 	case "github.com/light-speak/luxo/pkg/lux/luvia", "github.com/light-speak/luxo/pkg/lux/api", "github.com/light-speak/luxo/pkg/lux/codec", "github.com/light-speak/luxo/pkg/lux/event":
-		if !cost.permitsRuntimeTimeBudget() {
+		if !cost.permitsRuntimeTimeBudget() && !cost.permitsGatewayStartupBytes() {
 			return fmt.Errorf("runtime approval requires an exact reviewed sample, got %q", cost.Benchmark)
 		}
 	default:
@@ -164,6 +164,14 @@ func (cost approvedCost) validateSample() error {
 		return errors.New("approved cost requires an exact benchmark name, without wildcards")
 	}
 	return nil
+}
+
+// Limit the listener's drain state to the measured startup allocation.
+// This grant cannot authorize additional allocations or a time budget.
+func (cost approvedCost) permitsGatewayStartupBytes() bool {
+	return cost.Package == "github.com/light-speak/luxo/pkg/lux/luvia" &&
+		cost.Benchmark == "GatewayStandardStartStop-2" &&
+		cost.Platform == "linux/amd64" && cost.MaxBytes == 32 && cost.MaxAllocs == 0
 }
 
 func (cost approvedCost) permitsTimeBudget() bool {

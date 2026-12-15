@@ -673,3 +673,54 @@ func TestLinuxApprovalReplaysEventCostWithoutWideningOtherPlatforms(t *testing.T
 		}
 	}
 }
+
+func TestGatewayStartupAllocationApproval(t *testing.T) {
+	const base = "6510a7beb056052880ad1b0551d594bf8c2434d3"
+	const pkg = "github.com/light-speak/luxo/pkg/lux/luvia"
+	const sample = "GatewayStandardStartStop-2"
+	const linux = "goos: linux\ngoarch: amd64\n"
+	const darwin = "goos: darwin\ngoarch: arm64\n"
+	costs, err := loadApprovedCosts("approved-costs.json", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost, ok := costs[costKey{pkg, sample}]
+	if !ok {
+		t.Fatal("missing Linux startup observation")
+	}
+	for _, change := range []func(*approvedCost){
+		func(c *approvedCost) { c.Platform = "" },
+		func(c *approvedCost) { c.Platform = "linux/arm64" },
+		func(c *approvedCost) { c.Benchmark = "GatewayStandardStartStop-4" },
+		func(c *approvedCost) { c.MaxNanoseconds = 1 },
+		func(c *approvedCost) { c.PlatformNanoseconds = map[string]float64{"linux/amd64": 1} },
+		func(c *approvedCost) { c.MaxAllocs = 1 },
+		func(c *approvedCost) { c.MaxBytes++ },
+	} {
+		changed := cost
+		change(&changed)
+		if err := changed.validate(); err == nil {
+			t.Fatalf("widened startup approval: %+v", changed)
+		}
+	}
+	for _, tc := range []struct {
+		name, baseline, benchmark, platform, timing string
+		bytes, allocs                               float64
+		pass                                        bool
+	}{
+		{"startup", base, sample, linux, "~", 32, 0, true},
+		{"different base", approvedBase, sample, linux, "~", 32, 0, false},
+		{"different benchmark", base, "GatewayStandardStartStop-4", linux, "~", 32, 0, false},
+		{"different platform", base, sample, darwin, "~", 32, 0, false},
+		{"extra byte", base, sample, linux, "~", 33, 0, false},
+		{"extra allocation", base, sample, linux, "~", 32, 1, false},
+		{"time regression", base, sample, linux, "+6%", 32, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := writeRunInput(t, tc.platform+allocationCostCSV(pkg, tc.benchmark, tc.timing, 1971, tc.bytes, 29, tc.allocs))
+			if err := run([]string{"--approved-costs", "approved-costs.json", "--base-sha", tc.baseline, report, report}, io.Discard); (err == nil) != tc.pass {
+				t.Fatalf("gate error = %v, want pass=%t", err, tc.pass)
+			}
+		})
+	}
+}

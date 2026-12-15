@@ -23,8 +23,8 @@ import (
 )
 
 func TestWSCancelledWriteAfterReservationReleasesBudget(t *testing.T) {
-	var total atomic.Int64
-	ws := &wsConn{ctx: t.Context(), totalWriteBytes: &total, limits: WebSocketLimits{WriteTimeout: time.Minute}}
+	rt := &Router{wsLimits: normalizeWSLimits(WebSocketLimits{WriteTimeout: time.Minute})}
+	ws := &wsConn{ctx: t.Context(), router: rt}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ws.mu.Lock()
@@ -45,7 +45,7 @@ func TestWSCancelledWriteAfterReservationReleasesBudget(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancelled writer remained blocked")
 	}
-	if reserved != 7 || ws.writeBytes.Load() != 0 || total.Load() != 0 {
+	if reserved != 7 || ws.writeBytes.Load() != 0 || rt.wsWriteBytes.Load() != 0 {
 		t.Fatal("write did not reserve and release its capacity", reserved)
 	}
 	// A nil socket makes any accidental write or connection close fail the test.
@@ -54,7 +54,7 @@ func TestWSCancelledWriteAfterReservationReleasesBudget(t *testing.T) {
 func TestWSExpiredQueuedWriteReleasesBudget(t *testing.T) {
 	accepted := make(chan *wsConn, 1)
 	release := make(chan struct{})
-	var total atomic.Int64
+	rt := &Router{wsLimits: normalizeWSLimits(WebSocketLimits{WriteTimeout: 10 * time.Millisecond})}
 	ctx, peer := newInMemoryWebSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -62,7 +62,7 @@ func TestWSExpiredQueuedWriteReleasesBudget(t *testing.T) {
 			return
 		}
 		defer conn.CloseNow()
-		accepted <- &wsConn{conn: conn, ctx: r.Context(), totalWriteBytes: &total, limits: WebSocketLimits{WriteTimeout: 10 * time.Millisecond}}
+		accepted <- &wsConn{conn: conn, ctx: r.Context(), router: rt}
 		<-release
 	}))
 	defer close(release)
@@ -84,7 +84,7 @@ func TestWSExpiredQueuedWriteReleasesBudget(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("expired writer remained blocked")
 	}
-	if ws.writeBytes.Load() != 0 || total.Load() != 0 {
+	if ws.writeBytes.Load() != 0 || rt.wsWriteBytes.Load() != 0 {
 		t.Fatal("expired queued write retained buffer capacity")
 	}
 }
@@ -191,7 +191,7 @@ func testWSStaleExpiryWriter(t *testing.T, kind websocket.MessageType, queued bo
 		defer conn.CloseNow()
 		operation, cancel := context.WithCancelCause(r.Context())
 		defer cancel(context.Canceled)
-		ws := &wsConn{conn: conn, ctx: r.Context(), operationCtx: operation, totalWriteBytes: &router.wsWriteBytes}
+		ws := &wsConn{conn: conn, ctx: r.Context(), operationCtx: operation, router: router}
 		defer ws.writeDeadline.close()
 		// Model the interval after the parent and producer are cancelled, before
 		// cancellation has reached the sibling writer. It must not emit data or 500.
@@ -216,10 +216,10 @@ func testWSStaleExpiryWriter(t *testing.T, kind websocket.MessageType, queued bo
 }
 
 func TestWSExpiryAfterReservationReleasesBudget(t *testing.T) {
-	var total atomic.Int64
+	rt := &Router{wsLimits: normalizeWSLimits(WebSocketLimits{WriteTimeout: time.Minute})}
 	operation, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ws := &wsConn{ctx: t.Context(), operationCtx: operation, totalWriteBytes: &total, limits: WebSocketLimits{WriteTimeout: time.Minute}}
+	ws := &wsConn{ctx: t.Context(), operationCtx: operation, router: rt}
 	ws.mu.Lock()
 	done := make(chan error, 1)
 	go func() { done <- ws.writeBinary(t.Context(), []byte("payload")) }()
@@ -238,7 +238,7 @@ func TestWSExpiryAfterReservationReleasesBudget(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("expired writer remained queued")
 	}
-	if reserved != 7 || ws.writeBytes.Load() != 0 || total.Load() != 0 {
+	if reserved != 7 || ws.writeBytes.Load() != 0 || rt.wsWriteBytes.Load() != 0 {
 		t.Fatal("expired writer retained its reservation", reserved)
 	}
 	// conn is nil: cancellation must prevent any transport write or close.
