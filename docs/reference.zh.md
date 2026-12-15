@@ -322,6 +322,23 @@ DATABASE_PREFIX=demo_user luxo migrate up &&
 
 在托管发布的配置文件中持续保留 `database.autoMigrate: false`，副本启动时会同时跳过建库和迁移。多模块部署要等**所有目标库迁移成功**才滚动更新。迁移需兼容仍在运行的旧副本，Helm 回滚不会撤销已提交的 SQL。
 
+### Helm 滚动退出
+
+Luvia 网关和各模块都用 `RollingUpdate`，`maxUnavailable: 0`、`maxSurge: 1`。集群要能为每个同时更新的 Deployment 多调度一个 Pod，还要考虑尚未退出的旧 Pod 占用的资源。新副本就绪后，旧 Pod 进入终止流程。Kubernetes 在执行 [preStop](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/) 前就开始计算终止宽限期。
+
+在同一份 values 覆盖文件中为网关和模块设置退出时间。默认值如下。
+
+```yaml
+shutdown:
+  preStopSeconds: 5
+  gracefulTimeoutSeconds: 30
+  terminationGracePeriodSeconds: 60
+```
+
+`preStopSeconds` 给负载均衡器留出摘流传播时间，设为 0 可跳过。Kubernetes 1.34 起使用原生 `sleep`，更早版本依赖容器内的 `/bin/sleep`，自定义镜像需确认该命令可用。离线渲染时，用 `helm template --kube-version` 指定目标集群版本。
+
+收到 SIGTERM 后，Luvia 按 `gracefulTimeoutSeconds` 生成的 `GRACEFUL_TIMEOUT` 等待在途请求。三项均以整数秒配置，后两项必须为正数。宽限期至少要覆盖前两项之和，再给日志和资源清理留 10 秒。根据实际流量切换时间和最长请求调整，超时或强制删除仍会中断连接。
+
 <a id="agent-skill"></a>
 
 ### 用 Luxo Skill 开发

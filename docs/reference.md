@@ -334,6 +334,23 @@ DATABASE_PREFIX=demo_user luxo migrate up &&
 
 Keep `database.autoMigrate: false` in the managed release values. It disables both database creation and migrations at startup. Gate rollout on **all** module migrations succeeding. Keep changes compatible with running replicas because rolling back Helm does not undo committed SQL.
 
+### Helm rolling shutdown
+
+The Luvia gateway and each module use `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`. Allow capacity for one extra Pod per Deployment being updated and for old Pods still shutting down. Once a replacement is ready, Kubernetes starts terminating the old Pod. The termination grace period starts before the [preStop hook](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/) runs.
+
+Set shutdown timing for all workloads in the same values override file. The defaults are shown below.
+
+```yaml
+shutdown:
+  preStopSeconds: 5
+  gracefulTimeoutSeconds: 30
+  terminationGracePeriodSeconds: 60
+```
+
+`preStopSeconds` gives load balancers time to stop routing new traffic. Set it to zero to skip the delay. The chart uses native `sleep` for Kubernetes 1.34 and later. Earlier versions require `/bin/sleep` in the container, so check custom images. When rendering offline, pass the target cluster version to `helm template --kube-version`.
+
+After SIGTERM, Luvia uses the `GRACEFUL_TIMEOUT` generated from `gracefulTimeoutSeconds` to drain in-flight requests. Use integer seconds and positive values for both timeouts. The termination grace period must cover the delay and drain timeout plus at least 10 seconds for logs and cleanup. Tune the values for your routing delay and longest request. Timeouts and forced deletion can still interrupt connections.
+
 <a id="agent-skill"></a>
 
 ### Build with the Luxo Agent Skill
