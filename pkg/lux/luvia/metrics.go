@@ -210,15 +210,32 @@ func shouldSampleTrace(traceID string, rate float64) bool {
 // Concurrent callers wait for the same drain. Failed final exports remain pending;
 // shutdown does not promise delivery when Studio is unavailable.
 func (mc *MetricsCollector) Close() {
-	mc.close(context.Background())
+	if mc.stop() {
+		mc.finishClose(context.Background())
+	} else {
+		<-mc.done
+	}
 }
 
-func (mc *MetricsCollector) close(ctx context.Context) {
+// Even a transport that ignores cancellation cannot spend the time reserved
+// for deregistration. The expired context prevents starting another batch.
+func (mc *MetricsCollector) closeBy(deadline time.Time) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	if mc.stop() {
+		go mc.finishClose(ctx)
+	}
+	select {
+	case <-mc.done:
+	case <-ctx.Done():
+	}
+}
+
+func (mc *MetricsCollector) stop() bool {
 	mc.mu.Lock()
 	if mc.closed {
 		mc.mu.Unlock()
-		<-mc.done
-		return
+		return false
 	}
 	mc.closed = true
 	stop := mc.stopExport
@@ -226,6 +243,10 @@ func (mc *MetricsCollector) close(ctx context.Context) {
 	if stop != nil {
 		stop()
 	}
+	return true
+}
+
+func (mc *MetricsCollector) finishClose(ctx context.Context) {
 	// The interrupted export owns detached batches until it acknowledges or
 	// requeues them. Only retry unacknowledged observations, on a fresh context.
 	mc.worker.Wait()

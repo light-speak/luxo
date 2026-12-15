@@ -411,7 +411,11 @@ Compatibility here means a new server continues accepting old clients, so compat
 
 Configure `LUXO_STUDIO_URL`, `LUXO_API_KEY`, and the public project UUID `LUXO_PROJECT_ID` to enable registration and periodic heartbeats. Remote URLs require HTTPS by default; `localhost` and loopback IPs may use HTTP for local development. Only explicitly trusted private networks should enable remote HTTP through `LUXO_STUDIO_ALLOW_INSECURE_HTTP=true`; this does not encrypt the connection. URLs must not contain embedded credentials, query parameters, or fragments.
 
-Registration, heartbeats, deregistration, metrics, and trace exports never follow HTTP redirects, preventing replay of credential-bearing request bodies. Gateway shutdown cancels in-flight registration, heartbeats, and dependency probes, joins the registration worker, then attempts deregistration with a separate two-second timeout. These operations stay outside application request hot paths.
+Registration, heartbeats, deregistration, metrics, and trace exports never follow HTTP redirects, preventing replay of credential-bearing request bodies.
+
+After transport shutdown, the gateway gives Studio cleanup four seconds in total. It cancels registration, heartbeats, dependency probes and periodic exports. Studio checks the live node for every batch, so the gateway attempts to send pending metrics and traces before deregistering. With both integrations enabled, exports get up to three seconds. Once the registration worker stops, deregistration can use up to two seconds of the remaining budget.
+
+Delivery is best effort. The gateway skips acknowledged batches when retrying an interrupted export. If Studio committed a metric batch but its acknowledgment was lost, retrying can count those measurements twice. Custom providers and transports must honor context cancellation to release their own resources.
 
 ### Release and Stability Policy
 

@@ -187,35 +187,32 @@ func validateJWTConfig() error {
 }
 
 func (g *Gateway) closeIntegrations() {
-	if g.metrics == nil && g.registrar == nil {
+	mc, gr := g.metrics, g.registrar
+	if mc == nil && gr == nil {
 		return
 	}
 	// Studio is best effort. Share four seconds after transport shutdown,
 	// leaving the separate five-second request log drain within Helm's 10s.
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	done := make(chan struct{}, 2)
-	pending := 0
-	if mc := g.metrics; mc != nil {
-		pending++
-		go func() {
-			mc.close(ctx)
-			done <- struct{}{}
-		}()
+	deadline := time.Now().Add(4 * time.Second)
+	if gr == nil {
+		mc.closeBy(deadline)
+		return
 	}
-	if gr := g.registrar; gr != nil {
-		pending++
-		go func() {
-			gr.close(ctx)
-			done <- struct{}{}
-		}()
+
+	// Studio authenticates every batch against the live node. Stop heartbeats
+	// now, but keep that row until the final export finishes or uses its share.
+	first := gr.stop()
+	if first && mc != nil {
+		mc.closeBy(deadline.Add(-time.Second))
 	}
-	for range pending {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return
-		}
+	if first {
+		go gr.finishClose(deadline)
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-gr.done:
+	case <-timer.C:
 	}
 }
 
