@@ -11,6 +11,8 @@ import { Encoder } from './codec'
 import { writeSelectionMask } from './selection'
 import { HTTPHeaders } from './http-headers'
 import { scheduleDeadline } from './deadline'
+import { cancelledSubscription, reconnectJitter, ResumeAttempt, ResumingStream } from './stream-resume'
+import type { ResumableSubscription } from './stream-resume'
 import { readHTTPBody, responseLimit } from './http-response'
 import { enumRawValue } from './enum'
 import { GeneratedRequest, requestJSON, staticJSONParameters, generatedJSONParameters } from './request'
@@ -34,6 +36,8 @@ const BinaryFrame = {
   subscribeError: 0x14,
   streamComplete: 0x15,
   streamError: 0x16,
+  drain: 0x20,
+  drainAck: 0x21,
 } as const
 
 export type TransportMode = 'json' | 'binary'
@@ -905,6 +909,8 @@ export class WsTransport implements Transport {
   private token: string | undefined
   private readonly onTokenExpired?: () => Promise<string | null>
   private credentialRevision = 0
+  // Automatic renewal preserves the session. Manual changes retire its waiters.
+  private sessionRevision = 0
   private refreshPromise: Promise<void> | null = null
   private refreshController: AbortController | null = null
   private authError: LuxoError | null = null
@@ -916,6 +922,8 @@ export class WsTransport implements Transport {
   private readonly observer?: TransportObserver
   private readonly timeout: number
   private subscriptions = new Map<UInt64, WSSubscription>()
+  private resumable?: Set<() => void>
+  private draining?: { ready: Promise<WebSocket>; end: (error: LuxoError) => void }
 
   constructor(private endpoint: string, options?: TransportOptions) {
     this.mode = options?.mode ?? 'json'
@@ -934,23 +942,62 @@ export class WsTransport implements Transport {
   setToken(token: string | null): void {
     const next = token || undefined
     const ws = this.ws
-    const rotate = ws && (this.token !== next ||
-      (!next && this.credentialRevision === 0 && new URL(ws.url, globalThis.location?.href).searchParams.has('token')))
+    const changed = this.token !== next || (!next && this.credentialRevision === 0 && this.hasEndpointToken())
+    if (changed) {
+      this.sessionRevision++
+      this.cancelResumable()
+    }
     this.credentialRevision++
     this.token = next
     this.authError = null
     this.refreshController?.abort()
-    if (!rotate) return
-    try { this.disconnect(ws, new LuxoError('CancelledError', 0, 'WebSocket credentials changed'), true) }
+    if (!changed) return
+    const error = new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
+    if (!ws) {
+      if (this.reconnectTimer !== undefined) {
+        this.cancelReconnect(error)
+        this.scheduleReconnect()
+      }
+      return
+    }
+    try { this.disconnect(ws, error, true) }
     finally { ws.close() }
   }
 
+  private hasEndpointToken(): boolean {
+    // The original URL still owns its token during backoff, when ws is null.
+    const query = this.endpoint.indexOf('?')
+    const hash = this.endpoint.indexOf('#')
+    return query >= 0 && (hash < 0 || query < hash) &&
+      new URLSearchParams(this.endpoint.slice(query, hash < 0 ? undefined : hash)).has('token')
+  }
+
   private connectionURL(): string {
-    if (!this.token && this.credentialRevision === 0) return this.endpoint
-    const url = new URL(this.endpoint, globalThis.location?.href)
-    if (this.token) url.searchParams.set('token', this.token)
-    else url.searchParams.delete('token')
-    return url.toString()
+    // Only rewrite SDK-owned keys. URLSearchParams.set normalizes unrelated
+    // escapes and duplicate keys can cause a peer to ignore the negotiation.
+    if (!this.token && !this.endpoint.includes('?') && !this.endpoint.includes('#')) return this.endpoint + '?luxo_drain=1'
+    const hash = this.endpoint.indexOf('#')
+    const endpoint = hash < 0 ? this.endpoint : this.endpoint.slice(0, hash)
+    const query = endpoint.indexOf('?')
+    const raw = query < 0 ? '' : endpoint.slice(query + 1)
+    const keepToken = !this.token && this.credentialRevision === 0
+    const fields = raw ? raw.split('&') : []
+    let kept = 0
+    for (const field of fields) {
+      const end = field.indexOf('=')
+      let name = end < 0 ? field : field.slice(0, end)
+      if (name.includes('%')) {
+        try { name = decodeURIComponent(name) } catch {
+          fields[kept++] = field
+          continue
+        }
+      }
+      if (name !== 'luxo_drain' && (keepToken || name !== 'token')) fields[kept++] = field
+    }
+    fields.length = kept
+    if (this.token) fields.push(new URLSearchParams({ token: this.token }).toString())
+    fields.push('luxo_drain=1')
+    return (query < 0 ? endpoint : endpoint.slice(0, query)) + '?' + fields.join('&') + (hash < 0 ? '' : this.endpoint.slice(hash))
   }
 
   private connect(signal?: AbortSignal): Promise<WebSocket> {
@@ -958,9 +1005,10 @@ export class WsTransport implements Transport {
     if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
     if (this.refreshPromise) return this.waitForConnection(this.connectAfterRefresh(this.refreshPromise), signal)
     if (this.authError) return Promise.reject(this.authError)
+    if (this.draining) return this.waitForConnection(this.draining.ready, signal)
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve(this.ws)
     if (this.connectPromise) return this.waitForConnection(this.connectPromise, signal)
-    if (this.ws) return this.waitForConnection(this.replaceClosingSocket(this.ws), signal)
+    if (this.ws) return this.waitForConnection(this.waitForClose(this.ws), signal)
 
     let ws: WebSocket
     try {
@@ -1024,7 +1072,12 @@ export class WsTransport implements Transport {
   private onSocketClose(ws: WebSocket, code?: number): void {
     if (this.ws !== ws) return
     if (code !== 4001) {
-      this.disconnect(ws, new LuxoError('NetworkError', 0, 'WebSocket closed'), true)
+      // A close frame says nothing about whether an outstanding write succeeded.
+      const restart = code === 1012 && this.subscriptions.size
+        ? new LuxoError('ServiceRestart', 503, 'service restarting') : undefined
+      const error = restart && !this.pending.size && !this.rejectConnection && !this.draining
+        ? restart : new LuxoError('NetworkError', 0, 'WebSocket closed')
+      this.disconnect(ws, error, true, restart)
       return
     }
     const error = new LuxoError('Unauthorized', 401, 'access token expired')
@@ -1038,7 +1091,9 @@ export class WsTransport implements Transport {
   }
 
   private async connectAfterRefresh(refresh: Promise<void>): Promise<WebSocket> {
+    const session = this.sessionRevision
     await refresh
+    if (this.sessionRevision !== session) throw new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
     return this.connect()
   }
 
@@ -1076,20 +1131,46 @@ export class WsTransport implements Transport {
     }
   }
 
-  private replaceClosingSocket(ws: WebSocket): Promise<WebSocket> {
-    try { this.disconnect(ws, new LuxoError('NetworkError', 0, 'WebSocket closed'), true) }
-    finally { ws.close() }
-    return this.connect()
+  // Keep the old socket readable until its real close code arrives. New work
+  // shares one bounded wait, then joins the ordinary reconnect backoff.
+  private waitForClose(ws: WebSocket): Promise<WebSocket> {
+    let end!: (error: LuxoError) => void
+    const ready = new Promise<WebSocket>((resolve, reject) => {
+      const cancelTimeout = scheduleDeadline(this.timeout, () => {
+        if (this.ws !== ws) return
+        try { this.disconnect(ws, new LuxoError('TimeoutError', 0, 'WebSocket drain timed out'), true) }
+        finally { ws.close() }
+      })
+      end = error => {
+        cancelTimeout()
+        if (this.closed || (error.error !== 'NetworkError' && error.error !== 'Unauthorized')) reject(error)
+        else resolve(this.connect())
+      }
+    })
+    this.draining = { ready, end }
+    // A gateway can announce retirement before any caller needs the new socket.
+    void ready.catch(() => {})
+    return ready
   }
 
-  private disconnect(ws: WebSocket, error: LuxoError, notify: boolean): void {
+  private beginDrain(ws: WebSocket): void {
+    if (this.draining || ws.readyState !== WebSocket.OPEN) return
+    this.waitForClose(ws)
+    try { ws.send(Uint8Array.of(BinaryFrame.drainAck).buffer) }
+    catch { /* The peer may already be closing. Preserve outstanding responses. */ }
+  }
+
+  private disconnect(ws: WebSocket, error: LuxoError, notify: boolean, streamError = error): void {
     if (this.ws !== ws) return
     this.ws = null
+    const draining = this.draining
+    this.draining = undefined
     this.connectPromise = null
     const reject = this.rejectConnection
     this.rejectConnection = null
     // Publish the shared wait before cancellation hooks can re-enter connect().
     this.scheduleReconnect()
+    draining?.end(error)
     reject?.(error)
     for (const request of this.pending.values()) {
       request.cleanup()
@@ -1101,9 +1182,9 @@ export class WsTransport implements Transport {
     this.subscriptions = new Map()
     for (const subscription of retired.values()) {
       subscription.acknowledgement?.cleanup()
-      subscription.acknowledgement?.reject(error)
+      subscription.acknowledgement?.reject(streamError)
     }
-    try { if (notify) this.notifyDisconnected(retired, error) }
+    try { if (notify) this.notifyDisconnected(retired, streamError) }
     finally { retired.clear() }
   }
 
@@ -1122,8 +1203,7 @@ export class WsTransport implements Transport {
     if (this.closed || this.authError || this.refreshPromise || this.ws ||
         this.connectPromise || this.reconnectAttempts >= this.maxReconnectAttempts) return
     const ceiling = Math.min(this.reconnectDelay * 2 ** this.reconnectAttempts++, 30000)
-    const floor = Math.ceil(ceiling / 2)
-    const delay = floor + Math.floor(Math.random() * (ceiling - floor + 1))
+    const delay = reconnectJitter(ceiling)
     const connection = new Promise<WebSocket>((resolve, reject) => {
       this.rejectConnection = reject
       this.reconnectTimer = setTimeout(() => {
@@ -1142,14 +1222,14 @@ export class WsTransport implements Transport {
     void connection.catch(() => {})
   }
 
-  private cancelReconnect(): void {
+  private cancelReconnect(error?: LuxoError): void {
     if (this.reconnectTimer === undefined) return
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = undefined
     const reject = this.rejectConnection
     this.connectPromise = null
     this.rejectConnection = null
-    reject?.(new LuxoError('NetworkError', 0, 'WebSocket closed'))
+    reject?.(error ?? new LuxoError('NetworkError', 0, 'WebSocket closed'))
   }
 
   private requireSocket(ws: WebSocket): void {
@@ -1219,6 +1299,13 @@ export class WsTransport implements Transport {
     return this.seq = previous + 1n
   }
 
+  // Only queued work retains its arguments across an extra async boundary.
+  private async afterDrain<A extends unknown[], T>(
+    ready: Promise<WebSocket>, send: (ws: WebSocket, ...args: A) => Promise<T>, ...args: A
+  ): Promise<T> {
+    return send.call(this, await ready, ...args)
+  }
+
   private createPendingCall(
     ws: WebSocket,
     id: UInt64,
@@ -1230,6 +1317,10 @@ export class WsTransport implements Transport {
     meta: APISchema | undefined,
     preparedBody?: PreparedRequestBody,
   ): Promise<unknown> {
+    if (this.draining && this.ws === ws) {
+      return this.afterDrain(this.waitForConnection(this.draining.ready, signal), this.createPendingCall,
+        id, api, params, signal, mode, jsonParams, meta, preparedBody)
+    }
     const responsePlan = mode === 'json' ? jsonParams.response(api) : undefined
     const result = this.registerPendingCall(id, signal, responsePlan)
     if (!this.pending.has(id)) return result
@@ -1293,20 +1384,43 @@ export class WsTransport implements Transport {
     ws.send(enc.bytes().buffer)
   }
 
+  /** Opt in to cursor-based recovery after an acknowledged stream reports a restart. */
+  subscribeResumable<C, T>(options: ResumableSubscription<C, T>): Promise<() => void> {
+    if (this.closed) return Promise.reject(new LuxoError('NetworkError', 0, 'WebSocket closed'))
+    return new ResumingStream(options, this.resumable ??= new Set()).start()
+  }
+
+  private cancelResumable(): void {
+    const current = this.resumable
+    this.resumable = undefined
+    if (current) for (const cancel of current) cancel()
+  }
+
+  private subscriptionSocket(observer?: StreamObserver): Promise<WebSocket> {
+    // A custom setup callback can resume after cancellation. Do not even dial.
+    if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
+    return this.connect()
+  }
+
   async subscribe<T>(api: string, params: RequestParameters, decode: (data: unknown) => T, onData: (data: T) => void, observer?: StreamObserver): Promise<() => void> {
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    const ws = await this.connect()
+    const ws = await this.subscriptionSocket(observer)
     return this.startSubscription(ws, api, params, decode, onData, mode, jsonParams, meta, observer)
   }
 
   async subscribeGenerated<P extends RequestValues, T>(api: string, codec: RequestEncoder<P>, params: P | undefined, decode: (data: unknown) => T, onData: (data: T) => void, observer?: StreamObserver): Promise<() => void> {
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    const ws = await this.connect()
+    const ws = await this.subscriptionSocket(observer)
     const body = prepareStaticBody(meta, mode, codec, params)
     return this.startSubscription(ws, api, params, decode, onData, mode, jsonParams, meta, observer, body)
   }
 
   private startSubscription<T>(ws: WebSocket, api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody): Promise<() => void> {
+    if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
+    if (this.draining && this.ws === ws) {
+      return this.afterDrain(this.draining.ready, this.startSubscription<T>,
+        api, params, decode, onData, mode, jsonParams, meta, observer, preparedBody)
+    }
     const id = this.nextRequestID()
     const plan = mode === 'json' ? jsonParams.response(api) : opaqueJSONResource
     const subscription = this.createSubscription(id, mode, plan, decode, onData, observer)
@@ -1338,9 +1452,16 @@ export class WsTransport implements Transport {
         let value: T
         try { value = decode(data) }
         catch (error) { this.failSubscriptionDecoding(id, subscription, error); return }
-        // Application exceptions must not become protocol failures.
-        onData(value)
+        // A decoder can retire its subscription before returning.
+        if (this.subscriptions.get(id) === subscription) onData(value)
       },
+    }
+    if (observer instanceof ResumeAttempt) {
+      observer.stop = () => {
+        const waiting = subscription.acknowledgement
+        try { this.unsubscribe(id) }
+        finally { waiting?.reject(cancelledSubscription()) }
+      }
     }
     return subscription
   }
@@ -1459,6 +1580,10 @@ export class WsTransport implements Transport {
   }
 
   private handleBinaryResponse(data: Uint8Array, ws: WebSocket) {
+    if (data.length === 1 && data[0] === BinaryFrame.drain) {
+      this.beginDrain(ws)
+      return
+    }
 	const header = readWireUint64(data, 1)
 	if (!header) { this.invalidBinaryMessage(ws); return }
 	if (data[0] === BinaryFrame.subscribeSuccess || data[0] === BinaryFrame.subscribeError) {
@@ -1570,6 +1695,7 @@ export class WsTransport implements Transport {
 
   close(): void {
     this.closed = true
+    this.cancelResumable()
     this.credentialRevision++
     this.refreshController?.abort()
     this.cancelReconnect()

@@ -45,7 +45,9 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 <details><summary>发布标签和 Swift 修订</summary>
 
-Go 标签为 `v1.0.0-beta.1`、`cmd/luxo/v1.0.0-beta.1`、`pkg/lux/pg/v1.0.0-beta.1`、`pkg/lux/nats/v1.0.0-beta.1`、`pkg/lux/cache/redis/v1.0.0-beta.1` 和 `pkg/lux/storage/s3/v1.0.0-beta.1`。Swift CI 固定修订 `376b4ca299069c43c7343f2b9d9285ed26e85f0d`。
+Go 标签为 `v1.0.0-beta.1`、`cmd/luxo/v1.0.0-beta.1`、`pkg/lux/pg/v1.0.0-beta.1`、`pkg/lux/nats/v1.0.0-beta.1`、`pkg/lux/cache/redis/v1.0.0-beta.1` 和 `pkg/lux/storage/s3/v1.0.0-beta.1`。
+
+主线的 Swift 兼容性测试固定使用 [`4ee32b342d49466848e51b7366ac7b8f7570cb4e`](https://github.com/light-speak/luxo-swift/commit/4ee32b342d49466848e51b7366ac7b8f7570cb4e)。WebSocket 摘流和按需恢复订阅需要配套的新版 SDK 和服务端，已发布的 Beta.1 包不含这些功能。
 
 </details>
 

@@ -225,15 +225,16 @@ structured business error from `$end` / `0x16`, preserving raw JSON number token
 The subscription is removed before notification, outside the lifecycle lock;
 duplicate terminal frames and late data cannot notify it again. Explicit cancel
 is silent. Setup failures still throw from `subscribe`. Callback exceptions are
-application failures, not silently ignored malformed frames. A lost connection
-terminates established subscriptions with `NetworkError`; reconnecting does not
-replay them or promise lossless resume.
+application failures. Ordinary disconnects report `NetworkError`. A gateway
+restart (close code `1012`) reports `ServiceRestart` (503) to subscriptions.
+A restarting module ends only affected streams with the same error.
 
 生成的订阅方法和 Transport.subscribe 在末尾数据回调前增加可选 observer。
 onComplete 接收正常完成，onError 接收保留原始数字的结构化业务错误。通知前先删除
 登记，且不在生命周期锁内调用用户回调；重复终止和迟到数据不再次通知。主动取消
 保持静默，订阅建立失败仍由 subscribe 抛出；用户回调异常不再被当成坏包吞掉。
-断线以 NetworkError 终止已建立的订阅；连接重连不自动重订阅，也不承诺无损恢复。
+普通断线以 NetworkError 终止订阅。网关重启时订阅收到 ServiceRestart（503），
+模块重启只结束相关流。默认不恢复订阅。
 
 ```kotlin
 val observer = StreamObserver(
@@ -379,6 +380,54 @@ val cancel = ws.subscribe("liveTraces", { it }, mapOf("projectId" to 1L)) { data
 cancel()
 ```
 
+### Resume a durable stream during restarts
+
+The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
+gateway can ask it to stop sending new work. The client acknowledges the drain,
+keeps reading accepted responses, and holds new calls and subscriptions until
+the socket closes and a fresh connection is ready. A missing close event is
+bounded by the configured timeout. Automatic renewal keeps queued work in the
+same session. Changing credentials with `setToken` cancels old waiters, even
+during renewal. A stream retired during decoding cannot deliver that result.
+
+客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
+响应，新调用和订阅等旧连接关闭后共用新连接。等待受超时限制。自动续签保留同一
+会话的排队请求。手动切换凭据会取消旧会话的等待者，即使正在续签。解码期间订阅
+若已终止，客户端会丢弃该条数据。
+
+Only use cursor recovery for an API backed by a durable event log. In this example
+`watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.
+Read the last **committed** cursor on each attempt. Commit it together with the
+event's effects and tolerate duplicates. Forward the supplied callbacks unchanged
+to one generated subscription on the same transport.
+
+```kotlin
+suspend fun watch(ws: LuxoWebSocket, cursor: suspend () -> Long, commit: (Long) -> Unit): () -> Unit {
+    val client = LuxoClient(ws)
+    return ws.subscribeResumable<Long, Long>(
+        cursor = cursor,
+        subscribe = { after, observer, data ->
+            client.subscribeWatchEvents(after = after, observer = observer, onData = data)
+        },
+        observer = StreamObserver(onError = { println(it) }),
+        onData = commit,
+    )
+}
+```
+
+After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
+a new subscription ID and jittered backoff. Five consecutive attempts without
+a delivered event exhaust the budget. Setup failures, normal completion and
+other errors end recovery. Cancel the returned handle when leaving the screen.
+Closing the transport or changing credentials also stops recovery.
+
+仅在服务端能按持久游标补发时使用。网关关闭码 `1012` 和模块滚动的单流结束都能
+触发已确认订阅的恢复。每轮读取业务已提交的游标，处理端要能去重。连续五次恢复
+仍无数据时停止。建立失败、正常结束、其他错误、取消、关闭和切换凭据都会停止恢复。
+普通调用不会重放，断线时写入结果可能未知。
+
+### Subscription lifecycle
+
 Each subscription has an independent UInt64 ID. Concurrent subscriptions to the
 same API no longer conflict; ACK, data, setup errors and cancellation match only
 that ID. JSON subscribe requests send numeric `$id` with API-name `$sub`; ACK/error
@@ -408,11 +457,10 @@ and Android/device validation remain separate release gates.
 订阅帧。取消必须调用返回的幂等句柄，不再按 API 名退订；等待确认超时或协程取消时
 也会发送退订。ACK 前或不匹配原始传输模式的数据不交给业务回调。
 
-Disconnect retires every subscription. Established subscriptions receive one
-`NetworkError` through `onError`; pending `subscribe` calls throw `NetworkError`
-without also notifying the observer. Ordinary pending calls retain their
-`ConnectionError`. Connection auto-reconnect may continue, but the caller must
-explicitly subscribe again with a new ID. No encoded request is kept for replay,
+Disconnect retires every subscription. Pending `subscribe` calls throw the
+stream error without also notifying the observer. Ordinary pending calls retain
+their `ConnectionError` and may have completed on the server. Reconnection alone
+never recreates a subscription. No encoded request is kept for replay,
 and stale messages or cancellation handles cannot affect a new subscription.
 Observers run after retirement and outside the lifecycle lock. If one throws,
 the others are still notified, then the first exception is rethrown with any
@@ -427,10 +475,9 @@ the connection with `ParseError`. A successful Binary ACK with trailing bytes an
 a valid ID fails only that subscription; valid late or retired IDs stay ignored.
 A valid envelope with bad business data remains a subscription-local `DecodeError`.
 
-断线先移除全部订阅。已建立订阅通过 onError 收到一次 NetworkError；尚未收到 ACK
-的 subscribe 直接抛出 NetworkError，不再重复通知 observer。普通等待中的调用仍报
-ConnectionError。连接可以自动重连，但必须由调用方显式建立新编号的订阅，不保留
-请求编码用于重放；旧消息和旧取消句柄不影响新订阅。通知在清理完成后、生命周期锁
+断线先移除全部订阅。尚未收到 ACK 的 subscribe 直接抛出流错误，不再重复通知
+observer。普通等待中的调用仍报 ConnectionError。默认重连不重放旧调用或订阅，
+旧消息和旧取消句柄不影响新订阅。通知在清理完成后、生命周期锁
 之外执行；某个回调抛异常仍继续通知其余回调，最后重新抛出首个异常，并保留其他
 异常为 suppressed。主动取消/关闭保持静默。四SDK已实现断线终止，其余发行门禁独立验收。
 

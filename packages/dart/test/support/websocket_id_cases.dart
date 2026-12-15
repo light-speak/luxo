@@ -15,6 +15,20 @@ class EmptyBinaryRequest extends GeneratedRequest {
       throw StateError('Binary request used JSON parameters');
 }
 
+Object restartFrame(TransportMode mode, BigInt id) {
+  if (mode == TransportMode.json) {
+    return '{"\$end":$id,"error":"ServiceRestart","code":503,"message":"restarting"}';
+  }
+  return (LuxoEncoder()
+        ..writeVarint(BinaryFrameType.streamError)
+        ..writeUint64(id)
+        ..writeFieldInt(1, LuxoInt64.fromInt(503))
+        ..writeFieldString(2, 'ServiceRestart')
+        ..writeFieldString(3, 'restarting')
+        ..writeEnd())
+      .bytes();
+}
+
 List<Uint8List> binaryPresenceReplies(Object? message) {
   final decoder = LuxoDecoder(Uint8List.fromList(message as List<int>));
   final tag = decoder.readBoundedUnsigned(127, 'fixture tag');

@@ -253,11 +253,18 @@ class WebSocketRenewalTest {
                 assertEquals(401, pending.await().code)
                 withTimeout(2_000) { started.await() }
                 assertEquals(1, refreshes)
-                val next = async { transport.call("echo") }
+                val stale = if (manual) async {
+                    assertFailsWith<LuxoError> { transport.call("write") }
+                } else null
+                val staleStream = if (manual) async {
+                    assertFailsWith<LuxoError> { transport.subscribe("watch", { it }, emptyMap()) {} }
+                } else null
+                val next = if (manual) null else async { transport.call("echo") }
                 yield()
                 assertSame(old, client.socket)
                 if (manual) transport.setToken("manual")
                 token.complete("renewed")
+                val freshCall = next ?: async { transport.call("echo") }
                 withTimeout(2_000) { while (client.socket === old) yield() }
                 val fresh = client.socket
                 assertEquals("Bearer " + if (manual) "manual" else "renewed", fresh.request().header("Authorization"))
@@ -266,7 +273,13 @@ class WebSocketRenewalTest {
                     fresh.receive("{\"\$id\":$id,\"data\":42}")
                 }
                 fresh.open()
-                assertEquals(JsonPrimitive(42), withTimeout(2_000) { next.await() })
+                assertEquals(JsonPrimitive(42), withTimeout(2_000) { freshCall.await() })
+                withTimeout(2_000) {
+                    if (manual) {
+                        assertEquals("CancelledError", stale!!.await().error)
+                        assertEquals("CancelledError", staleStream!!.await().error)
+                    }
+                }
                 assertEquals(1, fresh.sent)
             } finally { transport.close() }
         }

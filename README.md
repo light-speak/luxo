@@ -45,7 +45,9 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 <details><summary>Release tags and Swift revision</summary>
 
-Go tags are `v1.0.0-beta.1`, `cmd/luxo/v1.0.0-beta.1`, `pkg/lux/pg/v1.0.0-beta.1`, `pkg/lux/nats/v1.0.0-beta.1`, `pkg/lux/cache/redis/v1.0.0-beta.1`, and `pkg/lux/storage/s3/v1.0.0-beta.1`. Swift CI pins `376b4ca299069c43c7343f2b9d9285ed26e85f0d`.
+Go tags are `v1.0.0-beta.1`, `cmd/luxo/v1.0.0-beta.1`, `pkg/lux/pg/v1.0.0-beta.1`, `pkg/lux/nats/v1.0.0-beta.1`, `pkg/lux/cache/redis/v1.0.0-beta.1`, and `pkg/lux/storage/s3/v1.0.0-beta.1`.
+
+On `main`, Swift compatibility tests pin [`4ee32b342d49466848e51b7366ac7b8f7570cb4e`](https://github.com/light-speak/luxo-swift/commit/4ee32b342d49466848e51b7366ac7b8f7570cb4e). WebSocket drain and opt-in subscription recovery require the newer SDK and server. The published Beta.1 packages do not include them.
 
 </details>
 

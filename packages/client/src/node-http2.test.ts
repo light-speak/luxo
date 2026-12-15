@@ -1,10 +1,10 @@
+import { channel } from 'node:diagnostics_channel'
 import { readFileSync } from 'node:fs'
 import { getEventListeners } from 'node:events'
 import { createSecureServer } from 'node:http2'
-import { createServer } from 'node:net'
+import { createServer, Socket } from 'node:net'
 import { createServer as createHTTPServer } from 'node:http'
 import { createServer as createTLSServer } from 'node:tls'
-import type { Socket } from 'node:net'
 import type { Http2SecureServer, ServerHttp2Stream, ServerHttp2Session, IncomingHttpHeaders } from 'node:http2'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { NodeHTTP2Transport } from './node'
@@ -500,4 +500,141 @@ it.each(['json', 'binary'] as const)('never follows redirects or replays %s requ
     target.closeAllConnections()
     await new Promise<void>(resolve => target.close(() => resolve()))
   }
+})
+
+it.each(['idle', 'active'] as const)('reclaims the TLS socket after %s GOAWAY even if the peer never closes', async phase => {
+  const transport = client({ maxConcurrentRequests: 1 })
+  const closed = Promise.withResolvers<void>()
+  const sockets = channel('net.client.socket')
+  const observe = (event: unknown) => {
+    if (event && typeof event === 'object' && 'socket' in event && event.socket instanceof Socket) {
+      event.socket.once('close', () => closed.resolve())
+    }
+  }
+  let calls = 0
+  handle = stream => {
+    calls++
+    stream.respond({ ':status': 200 })
+    if (calls > 1) { stream.end(Uint8Array.of(3)); return }
+    const peer = stream.session!
+    // Prevent Node's automatic peer shutdown from masking a half-open client socket.
+    vi.spyOn(peer, 'close').mockImplementation(() => {})
+    stream.write(Uint8Array.of(1))
+    if (phase === 'active') {
+      peer.once('goaway', () => stream.end(Uint8Array.of(2)))
+      peer.goaway(0, stream.id)
+    } else stream.end(Uint8Array.of(2))
+  }
+  sockets.subscribe(observe)
+  try {
+    await expect(transport.call('echo')).resolves.toEqual(Uint8Array.of(1, 2))
+  } finally {
+    sockets.unsubscribe(observe)
+  }
+  if (phase === 'idle') for (const session of sessions) session.goaway(0, 0x7fffffff)
+  await closed.promise
+  expect(calls).toBe(1)
+  await expect(transport.call('echo')).resolves.toEqual(Uint8Array.of(3))
+  expect(calls).toBe(2)
+  expect(sessions.size).toBe(2)
+})
+
+it('opens a successor for new calls while the peer drains an admitted write', async () => {
+  const transport = client({ maxConcurrentRequests: 2, timeout: 3000 })
+  const opened = Promise.withResolvers<ServerHttp2Stream>()
+  const retired = Promise.withResolvers<void>()
+  let calls = 0
+  handle = stream => {
+    calls++
+    stream.respond({ ':status': 200 })
+    if (calls === 1) {
+      stream.session!.once('goaway', () => retired.resolve())
+      stream.session!.goaway(0, 0x7fffffff)
+      opened.resolve(stream)
+    } else stream.end(Uint8Array.of(2))
+  }
+  const first = transport.call('echo')
+  const admitted = await opened.promise
+  await retired.promise
+  try {
+    await expect(transport.call('echo')).resolves.toEqual(Uint8Array.of(2))
+    expect(sessions.size).toBe(2)
+    // The retiring session's final GOAWAY must not detach its successor.
+    admitted.session!.goaway(0, admitted.id)
+  } finally {
+    admitted.end(Uint8Array.of(1))
+    await expect(first).resolves.toEqual(Uint8Array.of(1))
+  }
+  await expect(transport.call('echo')).resolves.toEqual(Uint8Array.of(2))
+  expect(sessions.size).toBe(2)
+  expect(calls).toBe(3)
+})
+
+it('does not replay a request excluded by the GOAWAY last stream ID', async () => {
+  const transport = client({ maxConcurrentRequests: 2 })
+  const opened = Promise.withResolvers<ServerHttp2Stream>()
+  let calls = 0
+  handle = stream => {
+    calls++
+    if (calls === 1) {
+      stream.respond({ ':status': 200 })
+      opened.resolve(stream)
+    } else if (calls === 2) {
+      stream.session!.goaway(0, lastAcceptedID)
+    } else {
+      stream.respond({ ':status': 200 })
+      stream.end(Uint8Array.of(3))
+    }
+  }
+  const first = transport.call('echo')
+  const accepted = await opened.promise
+  const lastAcceptedID = accepted.id
+  try {
+    await expect(transport.call('echo')).rejects.toMatchObject({ error: 'NetworkError' })
+    expect(calls).toBe(2)
+    expect(sessions.size).toBe(1)
+    await expect(transport.call('echo')).resolves.toEqual(Uint8Array.of(3))
+  } finally {
+    accepted.end(Uint8Array.of(1))
+    await expect(first).resolves.toEqual(Uint8Array.of(1))
+  }
+  expect(calls).toBe(3)
+  expect(sessions.size).toBe(2)
+})
+
+it.each(['close', 'cancel'] as const)('bounds multiple draining sessions and releases them on %s', async action => {
+  const transport = client({ maxConcurrentRequests: 2, timeout: 3000 })
+  const accepted = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const controllers = [new AbortController(), new AbortController()]
+  let calls = 0
+  handle = stream => {
+    const entered = accepted[calls++]
+    if (!entered) {
+      stream.respond({ ':status': 200 })
+      stream.end(Uint8Array.of(3))
+      return
+    }
+    stream.session!.once('goaway', () => entered.resolve())
+    stream.session!.goaway(0, 0x7fffffff)
+  }
+  const held = []
+  for (const [i, controller] of controllers.entries()) {
+    const pending = expect(transport.call('echo', {}, { signal: controller.signal }))
+      .rejects.toMatchObject({ error: 'CancelledError' })
+    held.push(pending)
+    await Promise.race([accepted[i].promise, pending.then(() => { throw new Error('early cancellation') })])
+  }
+  await expect(transport.call('echo')).rejects.toThrow(/capacity exceeded/)
+  expect(sessions.size).toBe(2)
+  if (action === 'close') {
+    transport.close()
+    await expect(transport.call('echo')).rejects.toThrow(/closed/)
+  } else {
+    controllers[0].abort()
+    await held[0]
+    await expect(transport.call('echo')).resolves.toEqual(Uint8Array.of(3))
+    controllers[1].abort()
+  }
+  await Promise.all(held)
+  expect(calls).toBe(action === 'close' ? 2 : 3)
 })
