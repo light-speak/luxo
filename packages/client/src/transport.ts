@@ -885,6 +885,10 @@ function wsCredentialsChanged(): LuxoError {
   return new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
 }
 
+function checkCallCancellation(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
+}
+
 function wsHandoffTimeout(): LuxoError {
   return new LuxoError('TimeoutError', 0, 'WebSocket handoff timed out')
 }
@@ -1326,22 +1330,23 @@ export class WsTransport implements Transport {
     }
   }
 
+  private callSocket(options?: CallOptions): Promise<WebSocket> {
+    checkCallCancellation(options?.signal)
+    return this.connect(options?.signal)
+  }
+
+  // Keep the two async entry points small. Sharing the rest of the send path
+  // does not require retaining static encoder arguments on ordinary calls.
   private async dispatchCall(api: string, params?: RequestParameters, options?: CallOptions): Promise<unknown> {
-    if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    const ws = await this.connect(options?.signal)
-    if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
-    const id = this.nextRequestID()
-    return this.createPendingCall(ws, id, api, params, options?.signal, mode, jsonParams, meta)
+    const ws = await this.callSocket(options)
+    return this.createPendingCall(ws, api, params, options?.signal, mode, jsonParams, meta)
   }
 
   private async dispatchGeneratedCall<P extends RequestValues>(api: string, codec: RequestEncoder<P>, params?: P, options?: CallOptions): Promise<unknown> {
-    if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
-    const ws = await this.connect(options?.signal)
-    if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
-    const body = prepareStaticBody(meta, mode, codec, params)
-    return this.createPendingCall(ws, this.nextRequestID(), api, params, options?.signal, mode, jsonParams, meta, body)
+    const ws = await this.callSocket(options)
+    return this.createPendingCall(ws, api, undefined, options?.signal, mode, jsonParams, meta, codec, params)
   }
 
   private nextRequestID(): UInt64 {
@@ -1370,6 +1375,7 @@ export class WsTransport implements Transport {
     try {
       for (;;) {
         const ws = await this.waitForConnection(Promise.race([ready, expired]), signal)
+        checkCallCancellation(signal)
         const next = this.successor(ws)
         checkHandoffDeadline(deadline)
         if (!next) return send.call(this, ws, ...args, deadline)
@@ -1378,26 +1384,31 @@ export class WsTransport implements Transport {
     } finally { clear() }
   }
 
-  private createPendingCall(
+  private createPendingCall<P extends RequestValues>(
     ws: WebSocket,
-    id: UInt64,
     api: string,
     params: RequestParameters | undefined,
     signal: AbortSignal | undefined,
     mode: TransportMode,
     jsonParams: JSONParamValidator,
     meta: APISchema | undefined,
-    preparedBody?: PreparedRequestBody,
+    codec?: RequestEncoder<P>,
+    values?: P,
+    reservedID?: UInt64,
     deadline?: number,
   ): Promise<unknown> {
+    checkCallCancellation(signal)
+    // Reserve once, before a concurrent subscription can claim this call's ID.
+    const id = reservedID ?? this.nextRequestID()
     const ready = this.successor(ws)
     if (ready) {
-      return this.afterDrain(ready, signal, this.createPendingCall,
-        id, api, params, signal, mode, jsonParams, meta, preparedBody)
+      return this.afterDrain(ready, signal, this.createPendingCall<P>,
+        api, params, signal, mode, jsonParams, meta, codec, values, id)
     }
     const responsePlan = mode === 'json' ? jsonParams.response(api) : undefined
     const session = this.sessionRevision
-    const frame = this.encodeFrame(ws, BinaryFrame.callRequest, id, api, params, mode, jsonParams, meta, preparedBody)
+    const frame = this.encodeFrame(ws, BinaryFrame.callRequest, id, api, params, mode, jsonParams, meta, codec, values, deadline, signal)
+    checkCallCancellation(signal)
     checkHandoffDeadline(deadline)
     const result = this.registerPendingCall(id, signal, responsePlan)
     try {
@@ -1445,12 +1456,20 @@ export class WsTransport implements Transport {
 
   // User encoders may re-enter the transport. Prepare a complete frame before
   // opening the response or ACK ledger, then recheck the socket before send.
-  private encodeFrame(ws: WebSocket, kind: typeof BinaryFrame.callRequest | typeof BinaryFrame.subscribe,
-    id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode,
-    jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody,
+  private encodeFrame<P extends RequestValues>(
+    ws: WebSocket, kind: typeof BinaryFrame.callRequest | typeof BinaryFrame.subscribe,
+    id: UInt64, api: string, request: RequestParameters | undefined, mode: TransportMode,
+    jsonParams: JSONParamValidator, meta: APISchema | undefined, codec: RequestEncoder<P> | undefined,
+    values: P | undefined, deadline: number | undefined, signal?: AbortSignal,
   ): string | ArrayBuffer {
     this.requireSocket(ws)
+    const session = this.sessionRevision
+    let inStaticCodec = codec !== undefined
     try {
+      // Static codecs keep their typed values through a handoff, without a per-call wrapper.
+      const preparedBody = codec && prepareStaticBody(meta, mode, codec, values)
+      inStaticCodec = false
+      const params = request ?? values
       if (mode === 'binary') {
         const enc = new Encoder()
         // Both frame tags fit in one byte.
@@ -1464,11 +1483,16 @@ export class WsTransport implements Transport {
         const key = kind === BinaryFrame.callRequest ? ',"$api":' : ',"$sub":'
         return jsonParams.validateEncoded(api, '{"$id":' + id + key + encodeLuxoJSON(api) + fragment + '}')
       }
-      const values = jsonParams.prepare(api, requestJSON(params))
+      const fields = jsonParams.prepare(api, requestJSON(params))
       return jsonParams.encode(api, kind === BinaryFrame.callRequest
-        ? { ...values, $id: id, $api: api }
-        : { ...values, $id: id, $sub: api })
+        ? { ...fields, $id: id, $api: api }
+        : { ...fields, $id: id, $sub: api })
     } catch (error) {
+      // Cancellation or teardown in a user encoder takes precedence over its exception.
+      checkCallCancellation(signal)
+      this.requireSocket(ws, session, deadline)
+      // The generated codec contract preserves even non-Error exceptions.
+      if (inStaticCodec) throw error
       throw wsRequestError(error)
     }
   }
@@ -1501,21 +1525,25 @@ export class WsTransport implements Transport {
   async subscribeGenerated<P extends RequestValues, T>(api: string, codec: RequestEncoder<P>, params: P | undefined, decode: (data: unknown) => T, onData: (data: T) => void, observer?: StreamObserver): Promise<() => void> {
     const mode = this.mode, jsonParams = this.jsonParams, meta = this.schema[api]
     const ws = await this.subscriptionSocket(observer)
-    const body = prepareStaticBody(meta, mode, codec, params)
-    return this.startSubscription(ws, api, params, decode, onData, mode, jsonParams, meta, observer, body)
+    return this.startSubscription(ws, api, undefined, decode, onData, mode, jsonParams, meta, observer, codec, params)
   }
 
-  private startSubscription<T>(ws: WebSocket, api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody, deadline?: number): Promise<() => void> {
+  private startSubscription<T, P extends RequestValues>(
+    ws: WebSocket, api: string, params: RequestParameters | undefined,
+    decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode,
+    jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver,
+    codec?: RequestEncoder<P>, values?: P, deadline?: number,
+  ): Promise<() => void> {
     if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
     const ready = this.successor(ws)
     if (ready) {
-      return this.afterDrain(ready, undefined, this.startSubscription<T>,
-        api, params, decode, onData, mode, jsonParams, meta, observer, preparedBody)
+      return this.afterDrain(ready, undefined, this.startSubscription<T, P>,
+        api, params, decode, onData, mode, jsonParams, meta, observer, codec, values)
     }
     const id = this.nextRequestID()
     const plan = mode === 'json' ? jsonParams.response(api) : opaqueJSONResource
     const session = this.sessionRevision
-    const frame = this.encodeFrame(ws, BinaryFrame.subscribe, id, api, params, mode, jsonParams, meta, preparedBody)
+    const frame = this.encodeFrame(ws, BinaryFrame.subscribe, id, api, params, mode, jsonParams, meta, codec, values, deadline)
     if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
     checkHandoffDeadline(deadline)
     const subscription = this.createSubscription(id, mode, plan, decode, onData, observer)

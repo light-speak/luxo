@@ -4065,45 +4065,70 @@ describe('WsTransport disconnect contract', () => {
     } finally { transport.close() }
   })
 
-  for (const mode of ['json', 'binary'] as const) for (const kind of ['call', 'subscribe'] as const) {
-    it.each([1499, 1500, 1501])(`checks the ${mode} ${kind} handoff budget after encoding at %i ms`, async elapsed => {
-      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
-      transport.setSchema({ live: { id: 71 } })
-      let now = 0
-      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
-      const request = new class extends GeneratedRequest {
-        readonly apiID = 71
-        writeParameters() { now = elapsed }
-        toJSONParameters() { now = elapsed; return {} }
-      }()
-      try {
-        const pending = kind === 'call' ? transport.call('live', request) : transport.subscribe('live', request, String, vi.fn())
-        void pending.catch(() => {})
-        const retiring = FakeWebSocket.instances[0]
-        retiring.open()
-        retiring.message(Uint8Array.of(0x20).buffer)
-        retiring.onclose?.({ code: 1012 })
-        await vi.advanceTimersByTimeAsync(1000)
-        now = 1000
-        const successor = FakeWebSocket.instances[1]
-        successor.open()
-        await vi.advanceTimersByTimeAsync(0)
-        expect(now).toBe(elapsed)
-        if (elapsed >= 1500) {
-          expect(successor.sent).toHaveLength(0)
-          await expect(pending).rejects.toMatchObject({ error: 'TimeoutError' })
-        } else {
-          expect(successor.sent).toHaveLength(1)
-          // Once sent, the response or ACK owns a separate timeout.
-          now = elapsed + 1499
-          await vi.advanceTimersByTimeAsync(1500)
-          if (kind === 'call') successor.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
-          else ack(successor, mode, 1)
-          await pending
-        }
-        expect(vi.getTimerCount()).toBe(0)
-      } finally { clock.mockRestore(); transport.close() }
-    })
+  function requestWithEncodingHook(hook: () => void): GeneratedRequest {
+    return new class extends GeneratedRequest {
+      readonly apiID = 71
+      writeParameters() { hook() }
+      toJSONParameters() { hook(); return {} }
+    }()
+  }
+
+  function startEncoding(
+    transport: WsTransport, entry: 'static' | 'request', kind: 'call' | 'subscribe', hook: () => void, signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (entry === 'static') {
+      const codec = { apiID: 71, initialCapacity: () => 4, writeParameters: hook, writeJSONParameters: hook }
+      return kind === 'call'
+        ? transport.callGenerated('live', codec, undefined, { signal })
+        : transport.subscribeGenerated('live', codec, undefined, String, vi.fn())
+    }
+    const request = requestWithEncodingHook(hook)
+    return kind === 'call' ? transport.call('live', request, { signal }) : transport.subscribe('live', request, String, vi.fn())
+  }
+
+  const encodings = [
+    ['json', 'request'], ['binary', 'request'], ['json', 'static'], ['binary', 'static'],
+  ] as const
+
+  for (const [mode, entry] of encodings) for (const kind of ['call', 'subscribe'] as const) {
+    it.each([[1499, false], [1500, false], [1501, false], [1500, true]] as const)(
+      `checks the ${mode} ${entry} ${kind} handoff budget after encoding at %i ms (throws %s)`, async (elapsed, throws) => {
+        const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+        transport.setSchema({ live: { id: 71 } })
+        let now = 0
+        const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+        try {
+          const pending = startEncoding(transport, entry, kind, () => {
+            now = elapsed
+            if (throws) throw new Error('late encoder failure')
+          })
+          void pending.catch(() => {})
+          const retiring = FakeWebSocket.instances[0]
+          retiring.open()
+          retiring.message(Uint8Array.of(0x20).buffer)
+          retiring.onclose?.({ code: 1012 })
+          await vi.advanceTimersByTimeAsync(1000)
+          now = 1000
+          const successor = FakeWebSocket.instances[1]
+          successor.open()
+          await vi.advanceTimersByTimeAsync(0)
+          expect(now).toBe(elapsed)
+          if (elapsed >= 1500) {
+            expect(successor.sent).toHaveLength(0)
+            await expect(pending).rejects.toMatchObject({ error: 'TimeoutError' })
+          } else {
+            expect(successor.sent).toHaveLength(1)
+            // Once sent, the response or ACK owns a separate timeout.
+            now = elapsed + 1499
+            await vi.advanceTimersByTimeAsync(1500)
+            if (kind === 'call') successor.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+            else ack(successor, mode, 1)
+            await pending
+          }
+          expect(vi.getTimerCount()).toBe(0)
+        } finally { clock.mockRestore(); transport.close() }
+      },
+    )
   }
 
   function onNextTimer(hook: () => void): () => void {
@@ -4118,6 +4143,67 @@ describe('WsTransport disconnect contract', () => {
     }
     Object.defineProperty(globalThis, 'setTimeout', { ...original, value: timer })
     return restore
+  }
+
+  for (const [mode, entry] of encodings) {
+    it(`skips ${mode} ${entry} encoding when a call is cancelled as its handoff resolves`, async () => {
+      const transport = create(mode)
+      const controller = new AbortController()
+      const { signal } = controller
+      const encode = vi.fn()
+      const remove = signal.removeEventListener.bind(signal)
+      let replacementOpen = false
+      // Cancel during handoff cleanup, before the waiting call resumes.
+      vi.spyOn(signal, 'removeEventListener').mockImplementation((...args) => {
+        remove(...args)
+        if (replacementOpen && args[0] === 'abort') controller.abort()
+      })
+      try {
+        const pending = startEncoding(transport, entry, 'call', encode, signal)
+        const retiring = FakeWebSocket.instances[0]
+        retiring.open()
+        retiring.message(Uint8Array.of(0x20).buffer)
+        retiring.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(1000)
+        const replacement = FakeWebSocket.instances[1]
+        replacementOpen = true
+        replacement.open()
+        await expect(pending).rejects.toMatchObject({ error: 'CancelledError' })
+        expect(encode).not.toHaveBeenCalled()
+        expect(retiring.sent).toEqual([Uint8Array.of(0x21).buffer])
+        expect(replacement.sent).toEqual([])
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { transport.close() }
+    })
+
+    it.each([
+      ['call', 'abort', 'CancelledError'],
+      ['call', 'switch', 'CancelledError'],
+      ['call', 'close', 'NetworkError'],
+      ['call', 'none', undefined],
+      ['subscribe', 'switch', 'CancelledError'],
+      ['subscribe', 'close', 'NetworkError'],
+      ['subscribe', 'none', undefined],
+    ] as const)(`preserves the first ${mode} ${entry} %s failure when encoding throws after %s`, async (kind, action, expected) => {
+      const transport = create(mode)
+      const controller = new AbortController()
+      const failure = new Error('encoder failed')
+      const encode = () => {
+        if (action === 'abort') controller.abort()
+        if (action === 'switch') transport.setToken('next')
+        if (action === 'close') transport.close()
+        throw failure
+      }
+      try {
+        const pending = startEncoding(transport, entry, kind, encode, controller.signal)
+        const socket = FakeWebSocket.instances[0]
+        socket.open()
+        if (expected) await expect(pending).rejects.toMatchObject({ error: expected })
+        else await expect(pending).rejects.toBe(failure)
+        expect(socket.sent).toEqual([])
+      } finally { transport.close() }
+      expect(vi.getTimerCount()).toBe(0)
+    })
   }
 
   for (const mode of ['json', 'binary'] as const) {
@@ -4141,11 +4227,7 @@ describe('WsTransport disconnect contract', () => {
           }
           if (action === 'timer-switch') restore = onNextTimer(() => transport.setToken('next'))
         }
-        const request = new class extends GeneratedRequest {
-          readonly apiID = 71
-          writeParameters() { hook() }
-          toJSONParameters() { hook(); return {} }
-        }()
+        const request = requestWithEncodingHook(hook)
         try {
           const pending = kind === 'call' ? transport.call('live', request, { signal: controller.signal }) : transport.subscribe('live', request, String, vi.fn())
           const socket = FakeWebSocket.instances[before]
