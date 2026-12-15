@@ -96,6 +96,13 @@ class LuxoWebSocket(
         requestIdCounter.set(initialSequence.toLong())
     }
 
+    // Internal clock for boundary tests. Only queued work reads monotonic time.
+    private var waitClock: AtomicLong? = null
+    internal constructor(url: String, client: OkHttpClient, initialSequence: ULong, timeoutMillis: Long, waitClock: AtomicLong) :
+        this(url, client, initialSequence, timeoutMillis) {
+        this.waitClock = waitClock
+    }
+
     override fun setSchema(schema: Map<String, APISchemaEntry>) {
         val snapshot = snapshotAPISchema(schema)
         if (snapshot.values.any { it.responseType != null }) hasSealedResponses = true
@@ -158,7 +165,7 @@ class LuxoWebSocket(
                     val directory = pendingSealedSchemas ?: ConcurrentHashMap<Long, APISchemaEntry>().also { pendingSealedSchemas = it }
                     directory[id] = schema
                 }
-                if (!send(message, target)) throw LuxoError("ConnectionError", 0, "failed to send WebSocket message")
+                if (!send(message, target.open.socket)) throw LuxoError("ConnectionError", 0, "failed to send WebSocket message")
             }
             try {
                 withTimeout(timeoutMillis) { deferred.await() }
@@ -189,25 +196,28 @@ class LuxoWebSocket(
 
     // A drain can start during encoding. Queue only a frame that has never been
     // handed to OkHttp, and never hold the lifecycle lock across suspension.
-    private suspend inline fun <T> withWritableSocket(initial: WriteTarget, enqueue: (WebSocket) -> T): T {
+    private suspend inline fun <T> withWritableSocket(initial: WriteTarget, enqueue: (WriteTarget) -> T): T {
         var target = initial
         while (true) {
             val current = target
             val next = synchronized(connectionLock) {
                 kotlin.coroutines.coroutineContext.ensureActive()
                 val drain = current.open.drain
-                if (drain == null) return enqueue(writableSocket(current))
+                if (drain == null) {
+                    validateWritable(current)
+                    return enqueue(current)
+                }
                 drain
             }
             target = awaitReady(current.open.session, next, current.started, null)
         }
     }
 
-    private fun writableSocket(target: WriteTarget): WebSocket {
-        val socket = target.open.socket
-        validateEncodingSocket(socket)
-        if (target.started != 0L) remainingWait(target.started)
-        return socket
+    private fun validateWritable(target: WriteTarget) {
+        // The established socket reuses one immediate target without a deadline.
+        if (connected?.immediate === target) return
+        validateEncodingSocket(target.open)
+        remainingWait(target.started)
     }
 
     fun connect() = synchronized(connectionLock) {
@@ -301,8 +311,10 @@ class LuxoWebSocket(
         return awaitReady(session, waiting, 0L, renewal)
     }
 
+    private fun waitNanos() = waitClock?.get() ?: System.nanoTime()
+
     private fun remainingWait(started: Long) =
-        (timeoutMillis.milliseconds - (System.nanoTime() - started).nanoseconds).also {
+        (timeoutMillis.milliseconds - (waitNanos() - started).nanoseconds).also {
             if (!it.isPositive()) throw connectionTimeout()
         }
 
@@ -313,7 +325,7 @@ class LuxoWebSocket(
     ): WriteTarget {
         // Existing renewal has its own timeout and authentication failure.
         renewal?.await()
-        val since = if (started == 0L) System.nanoTime() else started
+        val since = if (started == 0L) waitNanos() else started
         val open = withTimeoutOrNull(remainingWait(since)) { awaitOpenSocket(session, waiting) }
             ?: throw connectionTimeout()
         return WriteTarget(open, since)
@@ -339,7 +351,7 @@ class LuxoWebSocket(
             synchronized(connectionLock) {
                 gate = next.drain
                 if (gate == null) {
-                    validateEncodingSocket(next.socket)
+                    validateEncodingSocket(next)
                     return next
                 }
             }
@@ -715,11 +727,12 @@ class LuxoWebSocket(
             val responseSchema = currentSchema[api]?.takeIf { it.responseType != null }
             val message = subscriptionMessage(id, api, params, mode, generated)
             kotlin.coroutines.coroutineContext.ensureActive()
-            validateEncodingSocket(target)
+            // Encoding can consume the last part of the original connection wait.
+            validateWritable(target)
             val subscription = Subscription(mode, decoder, handler, observer, acknowledgement, responseSchema)
             subscriptions[id] = subscription
             try {
-                if (!send(message, target)) throw LuxoError("ConnectionError", 0, "failed to send subscription")
+                if (!send(message, target.open.socket)) throw LuxoError("ConnectionError", 0, "failed to send subscription")
             } catch (error: Exception) {
                 retireSubscription(id, subscription)
                 throw error
@@ -794,8 +807,10 @@ class LuxoWebSocket(
     private fun requireSchema(api: String): APISchemaEntry = currentSchema[api]
         ?: throw LuxoError("ConfigError", 0, "no schema for API \"$api\" — binary mode requires schema")
 
-    private fun validateEncodingSocket(socket: WebSocket) {
-        if (ws !== socket) throw LuxoError("ConnectionError", 0, "WebSocket connection changed while encoding")
+    private fun validateEncodingSocket(open: OpenSocket) {
+        if (connected === open) return
+        if (sessionRevision != open.session) throw LuxoError("CancelledError", 0, "WebSocket credentials changed")
+        throw LuxoError("ConnectionError", 0, "WebSocket connection changed while encoding")
     }
 
     private fun send(message: Any, socket: WebSocket? = ws): Boolean = when (message) {

@@ -885,6 +885,18 @@ function wsCredentialsChanged(): LuxoError {
   return new LuxoError('CancelledError', 0, 'WebSocket credentials changed')
 }
 
+function wsHandoffTimeout(): LuxoError {
+  return new LuxoError('TimeoutError', 0, 'WebSocket handoff timed out')
+}
+
+function checkHandoffDeadline(deadline?: number): void {
+  if (deadline !== undefined && performance.now() >= deadline) throw wsHandoffTimeout()
+}
+
+function wsRequestError(cause: unknown): Error {
+  return cause instanceof Error ? cause : new Error(String(cause))
+}
+
 interface WSReconnect {
   timer: ReturnType<typeof setTimeout>
   ready?: Promise<WebSocket>
@@ -936,7 +948,9 @@ export class WsTransport implements Transport {
   // null blocks synchronous re-entry while retiring the previous account's streams.
   private resumable?: Set<() => void> | null
   private draining?: { ready: Promise<WebSocket>; end: (error: LuxoError) => void }
-  private handoffs?: WeakMap<WebSocket, Promise<WebSocket>>
+  // Draining sockets point to their replacement; a ready successor retains
+  // its session so waiters can distinguish an account switch from a failure.
+  private handoffs?: WeakMap<WebSocket, Promise<WebSocket> | number>
 
   constructor(private endpoint: string, options?: TransportOptions) {
     this.mode = options?.mode ?? 'json'
@@ -1184,8 +1198,14 @@ export class WsTransport implements Transport {
       }
     })
     this.draining = { ready, end }
-    // A gateway can announce retirement before any caller needs the new socket.
-    void ready.catch(() => {})
+    const session = this.sessionRevision
+    const handoffs = this.handoffs ??= new WeakMap()
+    handoffs.set(ws, ready)
+    // Record ownership ahead of the waiters, without overwriting a second
+    // handoff if the replacement already started draining.
+    void ready.then(next => {
+      if (!handoffs.has(next)) handoffs.set(next, session)
+    }, () => {}) // Retirement may have no waiters.
     return ready
   }
 
@@ -1201,12 +1221,6 @@ export class WsTransport implements Transport {
     this.ws = null
     const draining = this.draining
     this.draining = undefined
-    // OPEN and a second drain can both precede the first waiter's continuation.
-    // Only a socket with an explicit handoff can pass on unsent work.
-    if (draining) {
-      this.handoffs ??= new WeakMap()
-      this.handoffs.set(ws, draining.ready)
-    }
     this.connectPromise = null
     const reject = this.rejectConnection
     this.rejectConnection = null
@@ -1267,8 +1281,11 @@ export class WsTransport implements Transport {
     reconnect.reject?.(new LuxoError('NetworkError', 0, 'WebSocket closed'))
   }
 
-  private requireSocket(ws: WebSocket): void {
-    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+  private requireSocket(ws: WebSocket, session?: number, deadline?: number): void {
+    checkHandoffDeadline(deadline)
+    if (ws.readyState !== WebSocket.OPEN || this.ws !== ws) {
+      const owner = session ?? this.handoffs?.get(ws)
+      if (typeof owner === 'number' && owner !== this.sessionRevision) throw wsCredentialsChanged()
       throw new LuxoError('NetworkError', 0, 'WebSocket is not connected')
     }
   }
@@ -1335,23 +1352,27 @@ export class WsTransport implements Transport {
   }
 
   private successor(ws: WebSocket): Promise<WebSocket> | undefined {
-    return this.ws === ws ? this.draining?.ready : this.handoffs?.get(ws)
+    if (this.ws === ws) return this.draining?.ready
+    const next = this.handoffs?.get(ws)
+    return typeof next === 'number' ? undefined : next
   }
 
   // Only queued work retains its arguments across an extra async boundary.
   private async afterDrain<A extends unknown[], T>(
-    ready: Promise<WebSocket>, signal: AbortSignal | undefined, send: (ws: WebSocket, ...args: A) => Promise<T>, ...args: A
+    ready: Promise<WebSocket>, signal: AbortSignal | undefined, send: (ws: WebSocket, ...args: [...A, number]) => Promise<T>, ...args: A
   ): Promise<T> {
     // A succession of retiring peers must not renew the same wait forever.
+    const deadline = performance.now() + (Number.isFinite(this.timeout) ? this.timeout : 0)
     let clear!: () => void
     const expired = new Promise<never>((_, reject) => {
-      clear = scheduleDeadline(this.timeout, () => reject(new LuxoError('TimeoutError', 0, 'WebSocket handoff timed out')))
+      clear = scheduleDeadline(this.timeout, () => reject(wsHandoffTimeout()))
     })
     try {
       for (;;) {
         const ws = await this.waitForConnection(Promise.race([ready, expired]), signal)
         const next = this.successor(ws)
-        if (!next) return send.call(this, ws, ...args)
+        checkHandoffDeadline(deadline)
+        if (!next) return send.call(this, ws, ...args, deadline)
         ready = next
       }
     } finally { clear() }
@@ -1367,6 +1388,7 @@ export class WsTransport implements Transport {
     jsonParams: JSONParamValidator,
     meta: APISchema | undefined,
     preparedBody?: PreparedRequestBody,
+    deadline?: number,
   ): Promise<unknown> {
     const ready = this.successor(ws)
     if (ready) {
@@ -1374,16 +1396,19 @@ export class WsTransport implements Transport {
         id, api, params, signal, mode, jsonParams, meta, preparedBody)
     }
     const responsePlan = mode === 'json' ? jsonParams.response(api) : undefined
+    const session = this.sessionRevision
+    const frame = this.encodeFrame(ws, BinaryFrame.callRequest, id, api, params, mode, jsonParams, meta, preparedBody)
+    checkHandoffDeadline(deadline)
     const result = this.registerPendingCall(id, signal, responsePlan)
-    if (!this.pending.has(id)) return result
     try {
-      this.sendCall(ws, id, api, params, mode, jsonParams, meta, preparedBody)
+      this.requireSocket(ws, session, deadline)
+      if (this.pending.has(id)) ws.send(frame)
     } catch (error) {
       const pending = this.pending.get(id)
       if (pending) {
         this.pending.delete(id)
         pending.cleanup()
-        pending.reject(error instanceof Error ? error : new Error(String(error)))
+        pending.reject(wsRequestError(error))
       }
     }
     return result
@@ -1397,19 +1422,19 @@ export class WsTransport implements Transport {
         cleanup()
         reject(new LuxoError('TimeoutError', 0, `request timed out after ${this.timeout}ms`))
       })
-      const cancel = () => {
+      const cancel = signal && (() => {
         if (!this.pending.delete(id)) return
         cleanup()
         reject(new LuxoError('CancelledError', 0, 'request cancelled'))
-      }
-      const cleanup = () => {
+      })
+      const cleanup = cancel ? () => {
         cancelTimeout()
         signal?.removeEventListener('abort', cancel)
-      }
+      } : cancelTimeout
       try {
-        signal?.addEventListener('abort', cancel, { once: true })
+        if (cancel) signal?.addEventListener('abort', cancel, { once: true })
         this.pending.set(id, { resolve, reject, cleanup, responsePlan })
-        if (signal?.aborted) cancel()
+        if (signal?.aborted) cancel?.()
       } catch (error) {
         this.pending.delete(id)
         cleanup()
@@ -1418,22 +1443,34 @@ export class WsTransport implements Transport {
     })
   }
 
-  private sendCall(ws: WebSocket, id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody): void {
+  // User encoders may re-enter the transport. Prepare a complete frame before
+  // opening the response or ACK ledger, then recheck the socket before send.
+  private encodeFrame(ws: WebSocket, kind: typeof BinaryFrame.callRequest | typeof BinaryFrame.subscribe,
+    id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode,
+    jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody,
+  ): string | ArrayBuffer {
     this.requireSocket(ws)
-    if (mode === 'json') {
+    try {
+      if (mode === 'binary') {
+        const enc = new Encoder()
+        // Both frame tags fit in one byte.
+        enc.writeVarint(kind)
+        enc.writeUint64(id)
+        enc.writeRawBytes(preparedBody instanceof Uint8Array ? preparedBody : this.encodeCallBody(api, params, meta))
+        return enc.bytes().buffer
+      }
       const fragment = typeof preparedBody === 'string' ? preparedBody : generatedJSONParameters(params)
-      const message = fragment === undefined
-        ? jsonParams.encode(api, { ...jsonParams.prepare(api, requestJSON(params)), $id: id, $api: api })
-        : jsonParams.validateEncoded(api, '{"$id":' + id + ',"$api":' + encodeLuxoJSON(api) + fragment + '}')
-      if (this.pending.has(id)) ws.send(message)
-      return
+      if (fragment !== undefined) {
+        const key = kind === BinaryFrame.callRequest ? ',"$api":' : ',"$sub":'
+        return jsonParams.validateEncoded(api, '{"$id":' + id + key + encodeLuxoJSON(api) + fragment + '}')
+      }
+      const values = jsonParams.prepare(api, requestJSON(params))
+      return jsonParams.encode(api, kind === BinaryFrame.callRequest
+        ? { ...values, $id: id, $api: api }
+        : { ...values, $id: id, $sub: api })
+    } catch (error) {
+      throw wsRequestError(error)
     }
-    const enc = new Encoder()
-	enc.writeRawBytes(new Uint8Array([BinaryFrame.callRequest]))
-    enc.writeUint64(id)
-	enc.writeRawBytes(preparedBody instanceof Uint8Array ? preparedBody : this.encodeCallBody(api, params, meta))
-    if (!preparedBody && !this.pending.has(id)) return
-    ws.send(enc.bytes().buffer)
   }
 
   /** Opt in to cursor-based recovery after an acknowledged stream reports a restart. */
@@ -1468,7 +1505,7 @@ export class WsTransport implements Transport {
     return this.startSubscription(ws, api, params, decode, onData, mode, jsonParams, meta, observer, body)
   }
 
-  private startSubscription<T>(ws: WebSocket, api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody): Promise<() => void> {
+  private startSubscription<T>(ws: WebSocket, api: string, params: RequestParameters | undefined, decode: (data: unknown) => T, onData: (data: T) => void, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, observer?: StreamObserver, preparedBody?: PreparedRequestBody, deadline?: number): Promise<() => void> {
     if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
     const ready = this.successor(ws)
     if (ready) {
@@ -1477,6 +1514,10 @@ export class WsTransport implements Transport {
     }
     const id = this.nextRequestID()
     const plan = mode === 'json' ? jsonParams.response(api) : opaqueJSONResource
+    const session = this.sessionRevision
+    const frame = this.encodeFrame(ws, BinaryFrame.subscribe, id, api, params, mode, jsonParams, meta, preparedBody)
+    if (observer instanceof ResumeAttempt && observer.retired) throw cancelledSubscription()
+    checkHandoffDeadline(deadline)
     const subscription = this.createSubscription(id, mode, plan, decode, onData, observer)
     return new Promise<() => void>((resolve, reject) => {
       const cancelTimeout = scheduleDeadline(this.timeout, () => {
@@ -1489,11 +1530,13 @@ export class WsTransport implements Transport {
       subscription.acknowledgement = { resolve, reject, cleanup: cancelTimeout }
       this.subscriptions.set(id, subscription)
       try {
-        this.sendSubscription(ws, id, api, params, subscription.mode, jsonParams, meta, preparedBody)
+        this.requireSocket(ws, session, deadline)
+        if (subscription.observer instanceof ResumeAttempt && subscription.observer.retired) throw cancelledSubscription()
+        if (this.subscriptions.has(id)) ws.send(frame)
       } catch (error) {
         this.subscriptions.delete(id)
         subscription.acknowledgement.cleanup()
-        reject(error instanceof Error ? error : new Error(String(error)))
+        reject(wsRequestError(error))
       }
     })
   }
@@ -1534,23 +1577,6 @@ export class WsTransport implements Transport {
       return
     }
     this.ws.send(encodeLuxoJSON({ $unsub: id }))
-  }
-
-  private sendSubscription(ws: WebSocket, id: UInt64, api: string, params: RequestParameters | undefined, mode: TransportMode, jsonParams: JSONParamValidator, meta: APISchema | undefined, preparedBody?: PreparedRequestBody): void {
-    this.requireSocket(ws)
-    if (mode === 'binary') {
-      const enc = new Encoder()
-	  enc.writeRawBytes(new Uint8Array([BinaryFrame.subscribe]))
-	  enc.writeUint64(id)
-	  enc.writeRawBytes(preparedBody instanceof Uint8Array ? preparedBody : this.encodeCallBody(api, params, meta))
-      if (preparedBody || this.subscriptions.has(id)) ws.send(enc.bytes().buffer)
-      return
-    }
-    const fragment = typeof preparedBody === 'string' ? preparedBody : generatedJSONParameters(params)
-    const message = fragment === undefined
-      ? jsonParams.encode(api, { ...jsonParams.prepare(api, requestJSON(params)), $id: id, $sub: api })
-      : jsonParams.validateEncoded(api, '{"$id":' + id + ',"$sub":' + encodeLuxoJSON(api) + fragment + '}')
-    if (this.subscriptions.has(id)) ws.send(message)
   }
 
   private encodeCallBody(api: string, params: RequestParameters | undefined, meta: APISchema | undefined): Uint8Array<ArrayBuffer> {

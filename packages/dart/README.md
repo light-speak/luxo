@@ -280,15 +280,19 @@ bounded by the configured timeout. If a replacement also drains before the
 first send, all further handoffs share one timeout budget. Sent operations
 are never replayed. Automatic renewal keeps queued work in the same session,
 including when the draining socket closes with `4001`. Changing credentials
-with `setToken` cancels old waiters, even during renewal. A stream retired
-during decoding cannot deliver that result.
+with `setToken` cancels old waiters even if the replacement is already open.
+Switching back cannot revive them. If encoding uses up the handoff budget,
+the client returns `TimeoutError` without sending. Sent frames get a separate
+response or acknowledgement timeout. A stream retired during decoding cannot
+deliver that result.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
 响应，新调用和订阅等旧连接关闭后共用新连接。等待关闭有超时限制。若发送前
 替换连接也已摘流，后续交接共用一段超时预算，已发操作不会重放。摘流期间收到
 `4001` 时，自动续签保留同一会话的排队请求。手动切换凭据会取消旧会话的等待者，
-即使正在续签。退避中切换凭据时，自动重连仍按原定时间使用新凭据。解码期间订阅
-若已终止，客户端会丢弃该条数据。
+即使新连接已就绪，切回原凭据也不会恢复它们。编码耗尽交接时限时返回 `TimeoutError`，
+不发帧。发帧后单独计算响应或订阅确认的等待时间。退避中切换凭据时，自动重连仍按
+原定时间使用新凭据。解码期间订阅若已终止，客户端会丢弃该条数据。
 
 Only use cursor recovery for an API backed by a durable event log. In this example
 `watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.

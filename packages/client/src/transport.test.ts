@@ -4031,6 +4031,146 @@ describe('WsTransport disconnect contract', () => {
     } finally { transport.close() }
   })
 
+  it.each(['switch', 'switch-back', 'disconnect'] as const)('retires unsent work just after replacement OPEN (%s)', async action => {
+    const transport = create()
+    try {
+      const first = transport.call('live')
+      const retiring = FakeWebSocket.instances[0]
+      retiring.open()
+      await Promise.resolve()
+      retiring.message('{"$id":1,"data":1}')
+      await first
+      retiring.message(Uint8Array.of(0x20).buffer)
+      const queued = Promise.allSettled([transport.call('live'), transport.subscribe('live', {}, String, vi.fn())])
+      retiring.onclose?.({ code: 1012 })
+      await vi.advanceTimersByTimeAsync(1000)
+      const replacement = FakeWebSocket.instances[1]
+      replacement.open()
+      if (action === 'disconnect') replacement.close()
+      else {
+        transport.setToken('other-account')
+        if (action === 'switch-back') transport.setToken(null)
+      }
+      expect(replacement.sent).toEqual([])
+      const error = action === 'disconnect' ? 'NetworkError' : 'CancelledError'
+      expect(await queued).toMatchObject([
+        { status: 'rejected', reason: { error } },
+        { status: 'rejected', reason: { error } },
+      ])
+      await vi.advanceTimersByTimeAsync(1000)
+      const next = FakeWebSocket.instances[2]
+      next.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next.sent).toEqual([])
+    } finally { transport.close() }
+  })
+
+  for (const mode of ['json', 'binary'] as const) for (const kind of ['call', 'subscribe'] as const) {
+    it.each([1499, 1500, 1501])(`checks the ${mode} ${kind} handoff budget after encoding at %i ms`, async elapsed => {
+      const transport = new WsTransport('ws://localhost/luvia', { mode, timeout: 1500 })
+      transport.setSchema({ live: { id: 71 } })
+      let now = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      const request = new class extends GeneratedRequest {
+        readonly apiID = 71
+        writeParameters() { now = elapsed }
+        toJSONParameters() { now = elapsed; return {} }
+      }()
+      try {
+        const pending = kind === 'call' ? transport.call('live', request) : transport.subscribe('live', request, String, vi.fn())
+        void pending.catch(() => {})
+        const retiring = FakeWebSocket.instances[0]
+        retiring.open()
+        retiring.message(Uint8Array.of(0x20).buffer)
+        retiring.onclose?.({ code: 1012 })
+        await vi.advanceTimersByTimeAsync(1000)
+        now = 1000
+        const successor = FakeWebSocket.instances[1]
+        successor.open()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(now).toBe(elapsed)
+        if (elapsed >= 1500) {
+          expect(successor.sent).toHaveLength(0)
+          await expect(pending).rejects.toMatchObject({ error: 'TimeoutError' })
+        } else {
+          expect(successor.sent).toHaveLength(1)
+          // Once sent, the response or ACK owns a separate timeout.
+          now = elapsed + 1499
+          await vi.advanceTimersByTimeAsync(1500)
+          if (kind === 'call') successor.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+          else ack(successor, mode, 1)
+          await pending
+        }
+        expect(vi.getTimerCount()).toBe(0)
+      } finally { clock.mockRestore(); transport.close() }
+    })
+  }
+
+  function onNextTimer(hook: () => void): () => void {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'setTimeout')
+    if (!original) throw new Error('missing host timer')
+    const schedule = globalThis.setTimeout.bind(globalThis)
+    const restore = () => Object.defineProperty(globalThis, 'setTimeout', original)
+    const timer = (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      restore()
+      hook()
+      return schedule(callback, delay, ...args)
+    }
+    Object.defineProperty(globalThis, 'setTimeout', { ...original, value: timer })
+    return restore
+  }
+
+  for (const mode of ['json', 'binary'] as const) {
+    it.each(['switch', 'close', 'abort', 'throw', 'ack-close', 'timer-switch'] as const)(`does not send ${mode} work retired during encoding or registration (%s)`, async action => {
+      for (const kind of ['call', 'subscribe'] as const) {
+        if (kind === 'subscribe' && action === 'abort') continue
+        const transport = create(mode)
+        const controller = new AbortController()
+        let restore: (() => void) | undefined
+        const before = FakeWebSocket.instances.length
+        const hook = () => {
+          const socket = FakeWebSocket.instances[before]
+          if (action === 'switch') transport.setToken('next')
+          if (action === 'close') transport.close()
+          if (action === 'abort') controller.abort()
+          if (action === 'throw') throw 'encoder failed'
+          if (action === 'ack-close') {
+            if (kind === 'subscribe') ack(socket, mode, 1)
+            else socket.message(mode === 'json' ? '{"$id":1,"data":1}' : sequenceFrame(2, 1n, [1]).buffer)
+            transport.close()
+          }
+          if (action === 'timer-switch') restore = onNextTimer(() => transport.setToken('next'))
+        }
+        const request = new class extends GeneratedRequest {
+          readonly apiID = 71
+          writeParameters() { hook() }
+          toJSONParameters() { hook(); return {} }
+        }()
+        try {
+          const pending = kind === 'call' ? transport.call('live', request, { signal: controller.signal }) : transport.subscribe('live', request, String, vi.fn())
+          const socket = FakeWebSocket.instances[before]
+          socket.open()
+          if (action === 'throw') await expect(pending).rejects.toBeInstanceOf(Error)
+          else await expect(pending).rejects.toMatchObject({ error: action.endsWith('close') ? 'NetworkError' : 'CancelledError' })
+          expect(socket.sent).toEqual([])
+        } finally { restore?.(); transport.close() }
+      }
+    })
+  }
+
+  it('does not send a recovery subscription cancelled while registering the ACK timeout', async () => {
+    const transport = create()
+    try {
+      const { socket, cancel, onError } = await startResumable(transport, () => 2)
+      restart(socket, 'json', 1)
+      const restore = onNextTimer(cancel)
+      try { await vi.advanceTimersByTimeAsync(1000) } finally { restore() }
+      expect(socket.sent).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(onError).not.toHaveBeenCalled()
+    } finally { transport.close() }
+  })
+
   it('bounds repeated drain handoffs without sending after the caller times out', async () => {
     const transport = new WsTransport('ws://localhost/luvia', { timeout: 1500 })
     transport.setSchema({ live: { id: 71 } })

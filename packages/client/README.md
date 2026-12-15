@@ -180,15 +180,20 @@ The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
 gateway can ask it to stop sending new work. The client acknowledges the drain,
 keeps reading accepted responses, and holds new calls and subscriptions until
 a fresh connection is ready. If that socket also retires before a frame is
-sent, further handoffs share one timeout. A missing close event has its own
-timeout. Automatic renewal keeps queued work in the same session. Changing
-credentials with `setToken` cancels old waiters, even during renewal. A stream
-retired during decoding cannot deliver that result.
+sent, further handoffs share one timeout. If encoding exhausts that budget,
+the client returns `TimeoutError` without sending. The response or subscription
+acknowledgement gets its own timeout once sent. A missing close event also
+has its own timeout. Automatic renewal keeps queued work in the same session.
+Changing credentials with `setToken` cancels old handoff waiters even after the
+replacement opens. Switching back cannot revive them. A stream retired during
+decoding cannot deliver that result.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后继续接收已发请求的
 响应，新调用和订阅共用新连接。等待旧连接关闭有独立超时。若发出前新连接也开始
-摘流，后续交接共用一段超时时间。自动续签保留同一会话的排队请求。手动切换凭据
-会取消旧会话的等待者，即使正在续签。解码期间订阅若已终止，客户端会丢弃该条数据。
+摘流，后续交接共用一段超时时间。编码耗尽交接时限时返回 `TimeoutError`，不发帧。
+发帧后单独计算响应或订阅确认的等待时间。自动续签保留同一会话的排队请求。
+手动切换凭据会取消旧会话的交接等待，即使新连接已就绪，切回原凭据也不会恢复。
+解码期间订阅若已终止，客户端会丢弃该条数据。
 
 Only use cursor recovery for an API backed by a durable event log. In this example
 `watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.

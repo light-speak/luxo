@@ -2547,6 +2547,9 @@ void _registerDrainTests() {
     for (final action in [
       'handoff',
       'ordinary',
+      'switchReady',
+      'restoreReady',
+      'encodeExpired',
       'manual',
       'renew',
       'close',
@@ -2560,7 +2563,14 @@ void _registerDrainTests() {
           () => _verifyConsecutiveDrains(mode, action),
           dials,
         );
-        expect(dials.starts, action == 'handoff' || action == 'renew' ? 3 : 2);
+        expect(dials.starts, switch (action) {
+          'handoff' ||
+          'renew' ||
+          'switchReady' ||
+          'restoreReady' ||
+          'encodeExpired' => 3,
+          _ => 2,
+        });
       });
     }
     for (final action in [
@@ -2772,6 +2782,32 @@ final class _RestartRelay {
   }
 }
 
+// Exhaust the handoff budget synchronously during encoding. No sleeps or
+// production clock hooks. The next independent operation keeps its own limit.
+final class _HandoffTransport extends WsTransport {
+  _HandoffTransport(
+    super.endpoint, {
+    super.onTokenExpired,
+    super.options,
+    required super.timeout,
+  }) : super(autoReconnect: false);
+
+  bool _expire = false;
+  int encodings = 0;
+
+  void expireWhileEncoding() {
+    encodings++;
+    _expire = true;
+  }
+
+  @override
+  Duration get timeout {
+    if (!_expire) return super.timeout;
+    _expire = false;
+    return Duration.zero;
+  }
+}
+
 Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final relay = await _RestartRelay.start(server);
@@ -2793,10 +2829,18 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
       final int id;
       if (message is String) {
         final fields = jsonDecode(message) as Map;
+        if (fields.containsKey(r'$unsub')) {
+          sent.add('$index unsubscribe');
+          return;
+        }
         stream = fields.containsKey(r'$sub');
         id = fields[r'$id'] as int;
       } else {
         final bytes = message as List<int>;
+        if (bytes.first == 0x11) {
+          sent.add('$index unsubscribe');
+          return;
+        }
         stream = bytes.first == 0x10;
         id = bytes[1];
       }
@@ -2814,9 +2858,8 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
   });
   final renewal = Completer<String?>();
   var holdRenewalTimer = false;
-  final transport = WsTransport(
+  final transport = _HandoffTransport(
     'ws://127.0.0.1:${relay.port}',
-    autoReconnect: false,
     options: TransportOptions(mode: mode, token: 'original'),
     onTokenExpired: () {
       if (action != 'budget') return Future.value('fresh');
@@ -2855,10 +2898,20 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
     // these two callers until the peer completes the replacement's drain.
     final continuations = <void Function()>[];
     var registering = true;
+    final encodeExpired = action == 'encodeExpired';
+    final request = encodeExpired
+        ? _EncodingWSRequest(transport.expireWhileEncoding, false)
+        : null;
     final (call, subscribe) = runZoned(
       () => (
-        transport.call<int>('echo', decoder: _value),
-        transport.subscribe<int>('echo', {}, (_) {}, decoder: _value),
+        transport.call<int>('echo', decoder: _value, request: request),
+        transport.subscribe<int>(
+          'echo',
+          {},
+          (_) {},
+          decoder: _value,
+          request: request,
+        ),
       ),
       zoneSpecification: ZoneSpecification(
         registerUnaryCallback:
@@ -2874,9 +2927,10 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
       ),
     );
     registering = false;
+    final switchReady = action == 'switchReady' || action == 'restoreReady';
     final failure = switch (action) {
-      'manual' => _error('CancelledError'),
-      'timeout' || 'budget' => _error('TimeoutError'),
+      'manual' || 'switchReady' || 'restoreReady' => _error('CancelledError'),
+      'timeout' || 'budget' || 'encodeExpired' => _error('TimeoutError'),
       'malformed' => _error('ParseError'),
       'ordinary' || 'close' => _error('NetworkError'),
       _ => null,
@@ -2889,31 +2943,44 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
     relay.restart();
     await observer;
     expect(continuations, hasLength(2));
-    if (action != 'ordinary') {
-      sockets[1].add([0x20]);
-      await acks[1].future;
+    if (switchReady) {
+      // B is open but has never drained. Both successful continuations still
+      // belong to the old session, even if its token value is restored.
+      transport.setToken('different');
+      if (action == 'restoreReady') transport.setToken('original');
+      expect((await retired.future).error, 'CancelledError');
+    } else {
+      if (action != 'ordinary') {
+        sockets[1].add([0x20]);
+        await acks[1].future;
+      }
+      switch (action) {
+        case 'renew':
+        case 'budget':
+          await sockets[1].close(4001, 'expired');
+        case 'timeout':
+          break;
+        case 'malformed':
+          sockets[1].add([0x20, 1]);
+        default:
+          relay.restart();
+      }
+      expect((await retired.future).error, switch (action) {
+        'renew' || 'budget' => 'Unauthorized',
+        'timeout' => 'TimeoutError',
+        'malformed' => 'ParseError',
+        _ => 'ServiceRestart',
+      });
+      if (action == 'manual') transport.setToken('different');
+      if (action == 'close') transport.close();
     }
-    switch (action) {
-      case 'renew':
-      case 'budget':
-        await sockets[1].close(4001, 'expired');
-      case 'timeout':
-        break;
-      case 'malformed':
-        sockets[1].add([0x20, 1]);
-      default:
-        relay.restart();
-    }
-    expect((await retired.future).error, switch (action) {
-      'renew' || 'budget' => 'Unauthorized',
-      'timeout' => 'TimeoutError',
-      'malformed' => 'ParseError',
-      _ => 'ServiceRestart',
-    });
-    if (action == 'manual') transport.setToken('different');
-    if (action == 'close') transport.close();
     for (final resume in continuations) resume();
     await Future.wait([read, stream]);
+    if (encodeExpired) expect(transport.encodings, 2);
+    if (switchReady || encodeExpired) {
+      // A fresh round trip also flushes any unexpected frames before counting.
+      expect(await transport.call<int>('echo', decoder: _value), 42);
+    }
     if (action == 'budget') {
       renewal.complete('fresh');
       await Future<void>.delayed(Duration.zero);
@@ -2922,6 +2989,8 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
       'original',
       'original',
       if (failure == null) action == 'renew' ? 'fresh' : 'original',
+      if (switchReady || encodeExpired)
+        action == 'switchReady' ? 'different' : 'original',
     ]);
     expect(
       sent,
@@ -2929,6 +2998,7 @@ Future<void> _verifyConsecutiveDrains(TransportMode mode, String action) async {
         '0 call',
         '1 subscribe',
         if (failure == null) ...['2 call', '2 subscribe'],
+        if (switchReady || encodeExpired) '2 call',
       ]),
     );
   } finally {
@@ -4239,14 +4309,14 @@ void _registerLiveStreamRenewal() {
   );
 }
 
-class _ClosingWSRequest extends GeneratedRequest {
-  _ClosingWSRequest(this.close, this.failEncoding);
-  final void Function() close;
+class _EncodingWSRequest extends GeneratedRequest {
+  _EncodingWSRequest(this.onEncode, this.failEncoding);
+  final void Function() onEncode;
   final bool failEncoding;
   @override
   int get apiID => 7;
   void _encode() {
-    close();
+    onEncode();
     if (failEncoding) throw StateError('encoding failed after close');
   }
 
@@ -4283,7 +4353,7 @@ Future<void> _verifyEncodingClose(
     autoReconnect: false,
   )..setSchema({'echo': const APISchemaEntry(7)});
   try {
-    final request = _ClosingWSRequest(transport.close, failEncoding);
+    final request = _EncodingWSRequest(transport.close, failEncoding);
     final Future<Object?> operation = subscription
         ? transport.subscribe<Object?>(
             'echo',

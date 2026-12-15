@@ -385,8 +385,10 @@ cancel()
 The WebSocket client advertises `luxo_drain=1` in its URL. A retiring Luvia
 gateway can ask the client to stop sending new work. The client acknowledges
 the drain and keeps reading responses. Only unsent calls and subscriptions
-can follow successive drains within the original connection timeout. They can
-wait for token renewal in the same session. Switching credentials with
+can follow successive drains within the original connection timeout. The
+client checks that deadline after encoding, before sending. Once sent, the
+response or subscription acknowledgement has its own timeout. Unsent work
+can wait for token renewal in the same session. Switching credentials with
 `setToken` cancels old waiters, even during renewal.
 
 With `autoReconnect = false`, a waiting caller can dial as soon as the old
@@ -396,8 +398,9 @@ the shared connection may still open.
 
 客户端用 URL 参数 `luxo_drain=1` 协商平滑摘流。收到网关通知后，客户端确认停止
 发送新请求，继续接收已发请求的响应。只有尚未发送的调用和订阅能在原连接等待
-时限内跨过连续摘流，或等待同一会话续签成功。通过 `setToken` 切换凭据会取消
-旧会话的等待者，即使正在续签。
+时限内跨过连续摘流。编码完成后，客户端会在发送前再次检查这个时限。发送后，
+响应或订阅确认有独立的超时。未发送的操作可等待同一会话续签成功。即使正在续签，
+通过 `setToken` 切换凭据也会取消旧会话的等待者。
 
 关闭自动重连时，旧连接关闭后仍在等待的调用可立即拨号。若所有等待者在拨号前
 取消，客户端保持断开。拨号开始后，取消只停止该调用，共享连接仍可能建立。

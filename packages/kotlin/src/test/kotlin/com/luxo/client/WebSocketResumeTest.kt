@@ -145,29 +145,124 @@ class WebSocketResumeTest {
         }
     }
 
+    private suspend fun successor(client: TestSocketClient): TestSocket {
+        val old = client.socket
+        old.closing(1012)
+        while (client.socket === old) yield()
+        assertEquals(1, old.sent)
+        return client.socket
+    }
+
+    @Test
+    fun readySuccessorDoesNotTransferQueuedWorkToAnotherAccount() = runBlocking {
+        for (mode in TransportMode.entries) for (action in listOf("switch", "back", "same")) {
+            withTransport(mode) { transport, client ->
+                transport.setToken("original")
+                transport.connect()
+                client.socket.open()
+                client.socket.receive(byteArrayOf(0x20))
+                val call = async(start = CoroutineStart.UNDISPATCHED) { runCatching { transport.call("watch") } }
+                val stream = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatching { transport.subscribe("watch", ::value) {} }
+                }
+                val next = successor(client)
+                openForQueuedWork(next, mode)
+                // The next socket is ready but neither queued caller has resumed.
+                if (action != "same") transport.setToken("other")
+                if (action != "switch") transport.setToken("original")
+                if (action == "same") {
+                    assertEquals(9, value(call.await().getOrThrow()))
+                    stream.await().getOrThrow().invoke()
+                    assertEquals(3, next.sent)
+                } else {
+                    transport.connect()
+                    openForQueuedWork(client.socket, mode)
+                    assertEquals("CancelledError", assertIs<LuxoError>(call.await().exceptionOrNull()).error)
+                    assertEquals("CancelledError", assertIs<LuxoError>(stream.await().exceptionOrNull()).error)
+                    assertEquals(0, next.sent)
+                    assertEquals(0, client.socket.sent)
+                }
+            }
+        }
+    }
+
     @Test
     fun repeatedDrainsCannotExtendTheOriginalConnectionWait() = runBlocking {
-        withTransport(TransportMode.JSON, timeout = 250) { transport, client ->
-            client.socket.receive(byteArrayOf(0x20))
-            val call = async(start = CoroutineStart.UNDISPATCHED) {
-                assertFailsWith<LuxoError> { transport.call("watch") }
+        for (mode in TransportMode.entries) for (subscription in listOf(false, true)) {
+            for (outcome in listOf("expired", "encoding", "cancel", "switch", "sent")) {
+                verifyConnectionBudget(mode, subscription, outcome)
             }
-            var transitions = 0
-            while (!call.isCompleted) {
-                val old = client.socket
-                old.closing(1012)
-                while (client.socket === old && !call.isCompleted) yield()
-                if (call.isCompleted) break
-                val next = client.socket
+        }
+    }
+
+    private suspend fun CoroutineScope.verifyConnectionBudget(mode: TransportMode, subscription: Boolean, outcome: String) {
+        // Virtual elapsed time drives expiry. The test watchdog is shorter than
+        // the normal connection timeout so a real timeout cannot pass the test.
+        val clock = AtomicLong(1)
+        val budget = 30_000L
+        val nanos = budget * 1_000_000
+        withTransport(mode, timeout = budget, clock = clock) { transport, client ->
+            client.socket.receive(byteArrayOf(0x20))
+            var encodes = 0
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                val caller = currentCoroutineContext().job
+                val request = object : GeneratedRequest {
+                    override val apiID = 77
+                    private fun encode() {
+                        encodes++
+                        if (outcome == "encoding") clock.incrementAndGet()
+                        if (outcome == "cancel") caller.cancel()
+                        if (outcome == "switch") transport.setToken("other")
+                    }
+                    override fun toJSONParameters(): Map<String, Any?> { encode(); return emptyMap() }
+                    override fun writeParameters(encoder: LuxoEncoder) = encode()
+                }
+                runCatching {
+                    if (subscription) transport.subscribe("watch", ::value, request) { fail("unexpected event") }
+                    else assertEquals(9, value(transport.call("watch", request)))
+                }
+            }
+            repeat(2) {
+                val next = successor(client)
+                clock.addAndGet(nanos / 3)
                 next.open()
                 next.receive(byteArrayOf(0x20))
-                assertEquals(1, next.sent)
-                transitions++
-                delay(10)
             }
-            assertEquals("TimeoutError", call.await().error)
-            assertTrue(transitions >= 2)
+            val last = successor(client)
+            clock.set(if (outcome == "expired") nanos + 1 else nanos)
+            if (outcome == "sent") verifySeparateResponseTimeout(last, mode, subscription, clock)
+            else openForQueuedWork(last, mode)
+            pending.join()
+            when (outcome) {
+                "cancel" -> assertTrue(pending.isCancelled)
+                "sent" -> pending.await().getOrThrow()
+                "switch" -> assertEquals("CancelledError", assertIs<LuxoError>(pending.await().exceptionOrNull()).error)
+                else -> assertEquals("TimeoutError", assertIs<LuxoError>(pending.await().exceptionOrNull()).error)
+            }
+            if (subscription && outcome != "sent") {
+                // Late ACK and data must not find an expired registration.
+                acknowledgeFirst(last, mode)
+                emit(last, mode, 1, 42)
+            }
+            if (outcome != "expired") assertEquals(1, encodes)
+            assertEquals(if (outcome == "sent") 1 else 0, last.sent)
         }
+    }
+
+    private suspend fun verifySeparateResponseTimeout(socket: TestSocket, mode: TransportMode, subscribe: Boolean, clock: AtomicLong) {
+        val sent = CompletableDeferred<Unit>()
+        socket.onText = { sent.complete(Unit) }
+        socket.onBinary = { sent.complete(Unit) }
+        socket.open()
+        sent.await()
+        // Once handed to the socket, the original deadline no longer applies.
+        clock.incrementAndGet()
+        if (subscribe) acknowledgeFirst(socket, mode) else reply(socket, mode, 1, 9)
+    }
+
+    private fun acknowledgeFirst(socket: TestSocket, mode: TransportMode) {
+        if (mode == TransportMode.JSON) socket.receive("{\"\$sub\":1,\"ok\":true}")
+        else socket.receive(byteArrayOf(0x13, 1))
     }
 
     @Test
@@ -831,12 +926,14 @@ class WebSocketResumeTest {
 
     private suspend fun withTransport(
         mode: TransportMode, reconnect: Boolean = false, timeout: Long = 30_000,
-        maxDelay: Long = 10, renew: (suspend () -> String?)? = null,
+        maxDelay: Long = 10, renew: (suspend () -> String?)? = null, clock: AtomicLong? = null,
         test: suspend (LuxoWebSocket, TestSocketClient) -> Unit,
     ) {
         val client = TestSocketClient()
-        val transport = LuxoWebSocket("ws://localhost/luvia", client, autoReconnect = reconnect,
+        val url = "ws://localhost/luvia"
+        val transport = if (clock == null) LuxoWebSocket(url, client, autoReconnect = reconnect,
             maxReconnectDelayMs = maxDelay, timeoutMillis = timeout, onTokenExpired = renew)
+        else LuxoWebSocket(url, client, 0u, timeout, clock)
         try {
             transport.setSchema(mapOf("watch" to APISchemaEntry(77, listOf(ParamSchema(1, "after", "Int")))))
             transport.setMode(mode)
