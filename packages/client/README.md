@@ -197,26 +197,9 @@ decoding cannot deliver that result.
 手动切换凭据会取消旧会话的交接等待，即使新连接已就绪，切回原凭据也不会恢复。
 解码期间订阅若已终止，客户端会丢弃该条数据。
 
-Only use cursor recovery for an API backed by a durable event log. In this example
-`watchEvents` accepts an exclusive `after: Int` and emits an `Int` event ID.
-Read the last **committed** cursor on each attempt. Commit it together with the
-event's effects and tolerate duplicates. Forward the supplied callbacks unchanged
-to one generated subscription on the same transport.
-
-```ts
-import { WsTransport } from '@luxojs/client'
-import { LuxoClient } from './generated/client.js'
-
-function watch(ws: WsTransport, cursor: () => Promise<bigint>, commit: (id: bigint) => void) {
-  const client = new LuxoClient(ws)
-  return ws.subscribeResumable<bigint, bigint>({
-    cursor,
-    subscribe: (after, data, observer) => client.subscribeWatchEvents({ after }, data, observer),
-    onData: commit,
-    onError: error => console.error(error),
-  })
-}
-```
+Only use cursor recovery for an API backed by a durable event log. Read the
+last **committed** cursor on each attempt, tolerate duplicates and forward the
+supplied callbacks unchanged to one generated subscription on the same transport.
 
 After an ACK, only `ServiceRestart` (503) starts recovery. Each attempt uses
 a new subscription ID and jittered backoff. Five consecutive attempts without
@@ -236,6 +219,135 @@ callbacks during an account switch are cancelled.
 立即返回 `CancelledError`，无需等待游标或工厂返回。ACK 之后收到终止通知仍算
 建立成功。旧工厂迟到的句柄会被取消，迟到的异常不会中断新订阅。切号期间同步清理回调发起的
 请求也会取消，请在 `setToken` 返回后再发起新请求。
+
+#### Save events and their cursor in IndexedDB
+
+`onData` returns `void`. TypeScript accepts an `async` callback, but the SDK
+does not await it. If 42 commits before 41 fails, resuming after 42 can skip
+41. Keep one write queue per subscription. Read the cursor only after all
+earlier writes commit. A failed write must also block later writes.
+
+`onData` 的返回类型是 `void`。TypeScript 允许传入 `async` 函数，SDK 不会等待它。
+如果 42 先提交、41 写入失败，从 42 之后续订就会漏掉 41。下面按顺序保存事件，
+续订前等队列写完。任意一笔失败，后续写入和续订都会停止。
+
+```ts
+import type { WsTransport } from '@luxojs/client'
+import { LuxoClient } from './generated/client.js'
+import { watchInbox } from './inbox.js'
+
+async function start(ws: WsTransport, db: IDBDatabase, account: string) {
+  const client = new LuxoClient(ws)
+  return watchInbox(ws, db, account, (after, data, observer) =>
+    client.subscribeWatchEvents({ after }, data, observer))
+}
+```
+
+Save the helper below as `inbox.ts`. Call `const stop = await start(ws, db, account)`
+and `await stop()` on exit. Handle rejection from both. This example allows 128
+uncommitted IDs, including the active write. The next ID stops intake and the
+queue drains. After fixing storage or reducing load, start again to replay
+everything after the committed cursor.
+
+将下方示例保存为 `inbox.ts`，用 `const stop = await start(ws, db, account)` 启动，
+退出时 `await stop()`，两处都要处理异常。示例最多保留 128 个未提交的 ID，
+含正在写入的一笔。再来一条就停止接收，等已接收的写完。修复存储问题或降低
+负载后重新启动，服务端从最后提交的游标之后补发。
+
+<details>
+<summary>IndexedDB helper · 保存事件和游标的 <code>inbox.ts</code></summary>
+
+This example uses one consumer per account and feed. The server replays IDs in
+increasing order after an exclusive `after: Int`, starting with positive IDs.
+Pass an open IndexedDB database with a store created by
+`db.createObjectStore('inbox')` in `onupgradeneeded` (no key path). The event
+ID is the whole payload here. Its row and the cursor share one transaction.
+Include tenant, project and filters in the key if they affect the feed.
+
+每个账号、每条流只启动一个消费者。服务端按 ID 递增顺序补发 `after` 之后的事件，
+ID 从正数开始。传入已打开的 IndexedDB 数据库，在 `onupgradeneeded` 中事先用
+`db.createObjectStore('inbox')` 建无键路径的对象仓库。
+这里事件本身就是 ID。事件和游标在同一事务提交。按需将租户、项目和筛选条件
+一起放进游标键。
+
+```ts
+import type { ResumableSubscription, WsTransport } from '@luxojs/client'
+
+function checkpoint(db: IDBDatabase, feed: string, id?: bigint) {
+  return new Promise<bigint>((resolve, reject) => {
+    const tx = db.transaction('inbox', id === undefined ? 'readonly' : 'readwrite')
+    const store = tx.objectStore('inbox')
+    const read = store.get(feed)
+    let cursor = 0n
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+    tx.oncomplete = () => resolve(cursor)
+    read.onsuccess = () => {
+      const saved: unknown = read.result
+      if (saved !== undefined && typeof saved !== 'bigint') return tx.abort()
+      cursor = saved ?? 0n
+      if (id === undefined || id <= cursor) return
+      store.put(id, [feed, id.toString()]) // IndexedDB keys cannot contain bigint
+      store.put(id, feed)
+      cursor = id
+    }
+  })
+}
+
+export async function watchInbox(
+  ws: WsTransport, db: IDBDatabase, account: string,
+  subscribe: ResumableSubscription<bigint, bigint>['subscribe'],
+) {
+  const feed = JSON.stringify([account, 'watchEvents'])
+  let writes = Promise.resolve()
+  let queued = 0
+  let halted: { cause: unknown } | undefined
+  let stop: (() => void) | undefined
+
+  function halt(cause: unknown) {
+    if (halted) return
+    halted = { cause }
+    stop?.()
+    console.error(cause)
+  }
+  async function drain() {
+    await writes
+    if (halted) throw halted.cause
+  }
+
+  const cancel = await ws.subscribeResumable<bigint, bigint>({
+    subscribe,
+    async cursor() {
+      await drain()
+      return checkpoint(db, feed)
+    },
+    onData(id) {
+      if (halted) return
+      if (queued === 128) return halt(new Error('Inbox queue full'))
+      queued++
+      writes = writes.then(async () => {
+        await checkpoint(db, feed, id)
+        queued--
+      })
+      void writes.catch(halt) // Keep the queue rejected on storage failure.
+    },
+    onError: error => console.error(error),
+  }).catch(async error => {
+    // Setup can fail or be cancelled after events have arrived.
+    try { await drain() } catch (cause) {
+      throw new AggregateError([error, cause], 'Subscription setup and inbox writes failed')
+    }
+    throw error
+  })
+  stop = cancel
+  if (halted) {
+    cancel() // The halt may precede the cancellation handle.
+    await drain()
+  }
+  return () => { cancel(); return drain() }
+}
+```
+
+</details>
 
 ### Binary Mode — 3x Smaller Than JSON
 

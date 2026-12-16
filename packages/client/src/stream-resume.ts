@@ -7,6 +7,7 @@ export interface ResumableSubscription<C, T> {
   cursor: () => C | Promise<C>
   /** Open one new subscription on this transport, forwarding both callbacks. */
   subscribe: (cursor: C, onData: (value: T) => void, observer: StreamObserver) => Promise<() => void>
+  /** Returned promises are ignored. Serialize async writes and await them in cursor. */
   onData: (value: T) => void
   onError: (error: LuxoError) => void
   onComplete?: () => void
