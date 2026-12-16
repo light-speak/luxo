@@ -28,6 +28,187 @@ afterAll(() => {
   if (directory.startsWith(temporaryRoot + sep)) rmSync(directory, { recursive: true })
 })
 
+it('the packed README bounds IndexedDB writes and resumes from committed events', async () => {
+  const readme = readFileSync(join(directory, 'node_modules/@luxojs/client/README.md'), 'utf8')
+  const source = readme.split(/```ts\r?\n/)
+    .map(part => part.split('```')[0])
+    .find(part => part.includes('function watchInbox('))
+  if (!source) throw new Error('missing watchInbox example')
+  writeFileSync(join(directory, 'inbox.mts'), source)
+  await compile('inbox.mts', 'NodeNext', 'inbox')
+  const script = join(directory, 'consume-inbox.mjs')
+  writeFileSync(script, inboxConsumer)
+  const output = await execute(process.execPath, ['--unhandled-rejections=strict', script], { timeout: 15000 })
+  expect(output.trim()).toBe('inbox-ok')
+}, 60000)
+
+const inboxConsumer = `
+import assert from 'node:assert/strict'
+import { mock } from 'node:test'
+import { setImmediate as turn } from 'node:timers/promises'
+import { LuxoError, WsTransport } from '@luxojs/client'
+import { watchInbox } from './inbox/inbox.mjs'
+
+// Hold writes after request success. Only transaction completion publishes both records.
+const feed = JSON.stringify(['A', 'watchEvents'])
+const records = new Map([[JSON.stringify(feed), 40n]])
+const writes = [], failure = new Error('write aborted')
+const db = {
+  transaction(name, mode) {
+    assert.equal(name, 'inbox')
+    const staged = new Map()
+    const store = {
+      get(key) {
+        const read = { result: records.get(JSON.stringify(key)) }
+        queueMicrotask(() => {
+          read.onsuccess()
+          if (!staged.size) return tx.oncomplete()
+          assert.equal(mode, 'readwrite')
+          assert.equal(staged.size, 2)
+          writes.push({
+            cursor: staged.get(JSON.stringify(key)),
+            abort() { tx.error = failure; tx.onabort() },
+            complete() { for (const [k, v] of staged) records.set(k, v); tx.oncomplete() },
+          })
+        })
+        return read
+      },
+      put(value, key) { staged.set(JSON.stringify(key), value) },
+    }
+    const tx = { objectStore(key) { assert.equal(key, name); return store } }
+    return tx
+  },
+}
+const ws = new WsTransport('ws://localhost/luvia')
+const errors = [], opened = []
+console.error = error => errors.push(error)
+let cancelled = 0, live
+async function subscribe(after, data, observer) {
+  opened.push(after)
+  live = { data, observer }
+  return () => cancelled++
+}
+async function settle(method = 'complete') {
+  assert.equal(writes.length, 1)
+  writes.shift()[method]()
+  await turn()
+}
+async function begin(account, early) {
+  const gate = Promise.withResolvers(), before = cancelled
+  const setup = watchInbox(ws, db, account, async (...args) => {
+    const stop = await subscribe(...args)
+    if (early) await gate.promise
+    return stop
+  })
+  if (early) await turn()
+  return { finish: early ? setup : await setup, gate, before }
+}
+function deliverPair() {
+  live.data(41n)
+  live.data(42n)
+}
+function restart() {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  live.observer.onError(new LuxoError('ServiceRestart', 503, 'restart'))
+  mock.timers.tick(1000)
+  mock.timers.reset()
+}
+
+// A failed transaction must block its successor before or after setup.
+for (const early of [true, false]) {
+  const { finish, gate, before } = await begin('A', early)
+  deliverPair()
+  await turn()
+  await settle('abort')
+  gate.resolve()
+  await assert.rejects(finish, error => error === failure)
+  assert.equal(errors.pop(), failure)
+  assert.equal(cancelled, before + 1)
+  assert.equal(writes.length, 0)
+  assert.equal(records.get(JSON.stringify(feed)), 40n)
+}
+
+// A restart waiting on 41 must not reopen the stream or commit 42 if 41 aborts.
+const interrupted = await watchInbox(ws, db, 'A', subscribe)
+assert.deepEqual(opened, [40n, 40n, 40n])
+const beforeRestart = opened.length
+deliverPair()
+await turn()
+assert.deepEqual(writes.map(write => write.cursor), [41n])
+restart()
+await turn()
+assert.equal(opened.length, beforeRestart)
+await settle('abort')
+assert.equal(opened.length, beforeRestart)
+assert.equal(writes.length, 0)
+assert.deepEqual([...records], [[JSON.stringify(feed), 40n]])
+assert.equal(errors.pop(), failure)
+await assert.rejects(interrupted, error => error === failure)
+
+const stop = await watchInbox(ws, db, 'A', subscribe)
+assert.equal(opened.at(-1), 40n)
+deliverPair()
+restart()
+await turn()
+await settle()
+assert.equal(opened.length, beforeRestart + 1)
+await settle()
+assert.equal(opened.length, beforeRestart + 2)
+assert.equal(opened.at(-1), 42n)
+live.data(41n)
+await stop()
+assert.equal(writes.length, 0)
+assert.equal(records.size, 3)
+for (const id of [41n, 42n]) assert.equal(records.get(JSON.stringify([feed, id.toString()])), id)
+
+// Both factory rejection and account switches must drain already admitted writes.
+for (const scenario of ['setup', 'cancel', 'both']) {
+  const { finish, gate } = await begin('B', true)
+  const issue = new Error('setup failed')
+  live.data(opened.at(-1) + 1n)
+  let done = false
+  const rejected = assert.rejects(finish, error => {
+    done = true
+    if (scenario === 'both') {
+      return error instanceof AggregateError && error.errors[0] === issue && error.errors[1] === failure
+    }
+    return scenario === 'cancel' ? error.error === 'CancelledError' : error === issue
+  })
+  if (scenario === 'cancel') ws.setToken('next')
+  else gate.reject(issue)
+  await turn()
+  assert.equal(done, false)
+  await settle(scenario === 'both' ? 'abort' : 'complete')
+  await rejected
+  if (scenario === 'both') assert.equal(errors.pop(), failure)
+  gate.resolve()
+}
+await (await watchInbox(ws, db, 'B', subscribe))()
+assert.equal(opened.at(-1), 2n)
+
+// Stop immediately, drain 128 admitted IDs, then replay from the committed cursor.
+for (const early of [true, false]) {
+  const { finish, gate, before } = await begin('C', early)
+  const after = opened.at(-1), attempts = opened.length
+  for (let i = 1n; i <= 130n; i++) live.data(after + i)
+  restart()
+  gate.resolve()
+  await turn()
+  assert.equal(cancelled, before + 1)
+  assert.match(errors.pop().message, /queue full/)
+  const rejected = assert.rejects(finish, /queue full/)
+  for (let i = 0; i < 128; i++) await settle()
+  await rejected
+  assert.equal(writes.length, 0)
+  assert.equal(opened.length, attempts)
+  await (await watchInbox(ws, db, 'C', subscribe))()
+  assert.equal(opened.at(-1), after + 128n)
+}
+assert.deepEqual(errors, [])
+ws.close()
+console.log('inbox-ok')
+`
+
 it.each(['cjs', 'mjs'])('packed %s calls release encoded inputs before receiving a response', async extension => {
   const script = join(directory, `input-lifetime.${extension}`)
   const imports = extension === 'cjs' ? "const sdk = require('@luxojs/client')" : "import * as sdk from '@luxojs/client'"
