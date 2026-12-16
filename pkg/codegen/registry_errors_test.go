@@ -27,7 +27,7 @@ func TestRegistryErrorsPropagateFromGeneratedHandlers(t *testing.T) {
 	}})
 	g.requestParams = requestParamDeclarations(map[string]map[string]string{"read": {"id": "Int"}})
 	var b strings.Builder
-	g.generateRegisterHandlers(&b, nil, []string{"read"}, nil, nil, nil)
+	g.generateRegisterFuncWithInferred(&b, nil, []string{"read"}, nil)
 	for _, want := range []string{
 		"func RegisterHandlers(router *api.Router, app *App) error",
 		"if err := router.Registry.Register(\"read\", 1); err != nil { return err }",
@@ -93,9 +93,8 @@ func TestSchemaCRUDRegistrationPropagatesConflicts(t *testing.T) {
 }
 
 func TestEntryStopsOnRegistryFailure(t *testing.T) {
-	var b strings.Builder
-	writeEmbeddedGatewayWiring(&b, []moduleInfo{{name: "user", hasUnaryAPIs: true}}, false)
-	if !strings.Contains(b.String(), "if err := user_luxo.RegisterHandlers(gw.Router, userApp); err != nil") || !strings.Contains(b.String(), "os.Exit(1)") {
-		t.Fatalf("startup ignores registration errors:\n%s", b.String())
+	entry := string(emitEntryFile([]moduleInfo{{name: "user", hasUnaryAPIs: true}}, "example", EntryBackends{}))
+	if !strings.Contains(entry, `checkStartup("fatal: register handlers:", user_luxo.RegisterHandlers(gw.Router, userApp))`) || !strings.Contains(entry, "os.Exit(1)") {
+		t.Fatalf("startup ignores registration errors:\n%s", entry)
 	}
 }

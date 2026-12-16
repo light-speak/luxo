@@ -590,6 +590,8 @@ func TestDirectiveRateLimitRejectsInvalidConfiguration(t *testing.T) {
 		input string
 		want  string
 	}{
+		{`api limited(): Int @rateLimit(max: 10, window: 1s) @rateLimit(max: 100, window: 1m)`, "duplicate @rateLimit"},
+		{`api feed(): Int @stream @native @rateLimit(max: 1, window: 1s) @rateLimit(max: 1, window: 1s)`, "duplicate @rateLimit"},
 		{`api limited(): Int @rateLimit(max: 0, window: 1m)`, "positive integer"},
 		{`api limited(): Int @rateLimit(max: 100, window: 0s)`, "positive duration"},
 		{`api limited(): Int @rateLimit(max: "100", window: 1m)`, "positive integer"},

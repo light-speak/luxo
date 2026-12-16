@@ -212,65 +212,70 @@ func generateEnvExample() []byte {
 # ============================================================
 
 # ---- App ----
-APP_ENV=development                                    # environment: development / production
-APP_PORT=8080                                          # Luvia Gateway port (HTTP/2 h2c by default)
-APP_LOCALE=en                                          # response locale
-DEPLOY_MODE=embedded                                   # runtime: embedded / cluster
+APP_ENV=development                             # environment: development / production
+APP_PORT=8080                                   # Luvia Gateway port (HTTP/2 h2c by default)
+APP_LOCALE=en                                   # response locale
+DEPLOY_MODE=embedded                            # runtime: embedded / cluster
 
 # ---- Build-time backends: change, then regenerate and rebuild ----
-LUXO_EVENT_BACKEND=none                                # none / memory / nats; select explicitly before using events/streams
-LUXO_QUEUE_BACKEND=none                                # none / memory / nats
-LUXO_CACHE_BACKEND=none                                # none / memory / redis
+LUXO_EVENT_BACKEND=none                         # none / memory / nats; select explicitly before using events/streams
+LUXO_QUEUE_BACKEND=none                         # none / memory / nats
+LUXO_CACHE_BACKEND=none                         # none / memory / redis
+LUXO_RATE_LIMIT_BACKEND=memory                  # memory per process / redis shared across replicas
 # Optional adapters must use the same version as the core in go.mod.
+
+# ---- Redis (only for compiled Redis backends) ----
+# REDIS_URL=redis://localhost:6379
+# LUXO_RATE_LIMIT_NAMESPACE=myapp:production    # required for shared quotas, stable across replicas
 
 # ---- TLS (optional) ----
 # Without these, uses h2c (HTTP/2 cleartext, recommended for internal networks)
-# APP_TLS_CERT=./certs/server.crt                       # TLS certificate file path
-# APP_TLS_KEY=./certs/server.key                        # TLS private key file path
+# APP_TLS_CERT=./certs/server.crt               # TLS certificate file path
+# APP_TLS_KEY=./certs/server.key                # TLS private key file path
 
 # ---- Luxo Protocol ----
 # Auto-enabled in compose/cluster mode. All inter-service calls use Luxo protocol.
-LUXO_PORT=9000                                         # Luxo protocol port
+LUXO_PORT=9000                                  # Luxo protocol port
 
 # ---- Database ----
-DATABASE_DRIVER=pg                                     # currently supported: pg
-DATABASE_PREFIX=myapp                                  # db name prefix
-DATABASE_HOST=localhost                                # host
-DATABASE_PORT=5432                                     # port
-DATABASE_USER=postgres                                 # username
-DATABASE_PASSWORD=postgres                             # password
-DATABASE_POOL=20                                       # max connections
-DATABASE_IDLE=5                                        # idle connections
-DATABASE_TIMEOUT=5s                                    # connection timeout
-DATABASE_SSL=disable                                   # SSL: disable / require / verify-full
-AUTO_MIGRATE=true                                      # apply pending migrations at startup
+DATABASE_DRIVER=pg                              # currently supported: pg
+DATABASE_PREFIX=myapp                           # db name prefix
+DATABASE_HOST=localhost                         # host
+DATABASE_PORT=5432                              # port
+DATABASE_USER=postgres                          # username
+DATABASE_PASSWORD=postgres                      # password
+DATABASE_POOL=20                                # max connections
+DATABASE_IDLE=5                                 # idle connections
+DATABASE_TIMEOUT=5s                             # connection timeout
+DATABASE_SSL=disable                            # SSL: disable / require / verify-full
+AUTO_MIGRATE=true                               # apply pending migrations at startup
 
 # ---- Debug ----
-# DEBUG_SQL=true                                        # print all SQL queries with timing
+# DEBUG_SQL=true                                # print all SQL queries with timing
 
 # ---- Auth (JWT) ----
 # Set a unique random signing key to enable JWT authentication.
 # JWT_SECRET=
-JWT_EXPIRES=7d                                         # token expiry
-JWT_REFRESH=true                                       # enable refresh tokens
-JWT_REFRESH_EXPIRES=30d                                # refresh token expiry
+JWT_EXPIRES=7d                                  # token expiry
+JWT_REFRESH=true                                # enable refresh tokens
+JWT_REFRESH_EXPIRES=30d                         # refresh token expiry
 
 # ---- Log ----
-LOG_LEVEL=info                                         # level: debug / info / warn / error
-# LOG_REQUESTS=true                                    # sample 1 in 100 successful requests; errors bypass sampling
-# LOG_REQUESTS_FULL=true                               # opt into all request logs when LOG_REQUESTS=true
+LOG_LEVEL=info                                  # level: debug / info / warn / error
+# LOG_REQUESTS=true                             # sample 1 in 100 successful requests; errors bypass sampling
+# LOG_REQUESTS_FULL=true                        # opt into all request logs when LOG_REQUESTS=true
 
 # ---- Gateway (Luvia) ----
-CORS_ORIGIN=*                                          # allowed origin or *
-LUXO_API_TRANSPORT=auto                                # auto: both in development, binary-only in production
-# LRPC_MAX_OPEN=32                                     # open connections per destination and gateway replica
-# LRPC_UNARY_RESERVE=0                                 # unary-only reserve; 0 reserves a quarter, rounded up
-INTROSPECTION_KEY=                                     # empty disables schema introspection
+CORS_ORIGIN=*                                   # allowed origin or *
+LUXO_API_TRANSPORT=auto                         # auto: both in development, binary-only in production
+# LRPC_MAX_OPEN=32                              # open connections per destination and gateway replica
+# LRPC_UNARY_RESERVE=0                          # unary-only reserve; 0 reserves a quarter, rounded up
+INTROSPECTION_KEY=                              # empty disables schema introspection
 
-TIMEOUT_READ=30s                                       # read timeout
-TIMEOUT_WRITE=30s                                      # write timeout
-TIMEOUT_IDLE=120s                                      # idle timeout
+TIMEOUT_READ=30s                                # read timeout
+TIMEOUT_WRITE=30s                               # write timeout
+TIMEOUT_IDLE=120s                               # idle timeout
 
-GRACEFUL_TIMEOUT=30s                                   # graceful shutdown timeout
+GRACEFUL_TIMEOUT=30s                            # graceful shutdown timeout
 `)
 }

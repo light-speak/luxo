@@ -256,7 +256,7 @@ func TestGeneratedEventStreamTypedPreparation(t *testing.T) {
 		t.Fatal("event matcher retained dynamic parameters")
 	}
 	var startup strings.Builder
-	startup.WriteString("\nfunc runFailedStreamStartup() {\nrouter:=api.NewRouter();bus:=event.NewChanBus(1);bus.Close()\n")
+	startup.WriteString("\n" + startupHelper + "func runFailedStreamStartup() {\nrouter:=api.NewRouter();bus:=event.NewChanBus(1);bus.Close()\n")
 	writeStartupRegistration(&startup, "streams", "RegisterStreams(router, bus, eventResolver{})")
 	startup.WriteString("fmt.Println(\"unexpected ready\")\n}\n")
 	dir := writeProtocolFixture(t, source, eventStreamPreparedAssertions+startup.String())

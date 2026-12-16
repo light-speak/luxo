@@ -294,6 +294,38 @@ CLI 和各适配器是独立的 Go 模块，请与核心使用同一版本。
 例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` 并设置
 `LUXO_EVENT_BACKEND=nats`；运行时地址不决定选用哪个适配器。
 
+### 多副本共享限流
+
+每个 API 最多声明一条 `@rateLimit`，按**直连对端 IP** 分配令牌桶。
+下面允许突发 60 次，之后每秒补 1 个令牌。默认使用 `memory`，每个进程独立计数。
+
+```luxo
+api status(): Int @rateLimit(max: 60, window: 1m) { return 42 }
+```
+
+多副本共用额度时，CLI、核心和 `github.com/light-speak/luxo/pkg/lux/cache/redis`
+要使用同一版本且都支持共享限流。Beta.1 尚未包含这项功能。
+在 `luxo gen` 前选好后端，重新构建并更新部署文件。本地 `.env` 示例
+
+```dotenv
+LUXO_RATE_LIMIT_BACKEND=redis
+REDIS_URL=redis://127.0.0.1:6379/0
+LUXO_RATE_LIMIT_NAMESPACE=shop:production
+```
+
+- 所有副本使用同一个 Redis 库、命名空间和限流策略。发布时保持命名空间稳定，
+  不同环境分开。响应缓存和 `REDIS_PREFIX` 独立配置。
+- 生成的 Compose 服务连接内置的 `redis://redis:6379`，默认用 Compose 项目名作为命名空间。
+  Helm 通过 `redis.url` 配置地址，带凭据时使用 `redis.existingSecret` 指向的 Secret，
+  键名为 `REDIS_URL`。`rateLimit.namespace` 默认为 `<命名空间>/<发布名>`。
+- HTTP 和 WebSocket 调用共用额度。每次新订阅或续订扣 1 次，推送消息和内部
+  LRPC 转发不重复扣减。框架忽略转发头，同一个反向代理后的用户可能共用代理的 IP 和额度。
+- 额度用完返回 `RateLimited`（429）。Redis 不可用时，受限接口返回
+  `RateLimitUnavailable`（503），不会切回内存。启动和 `/ready` 都会实际写入短时探测桶。
+  就绪检查失败会影响整个 Pod 的流量分发，包括未限流的接口。
+- Redis 7+ 需允许 `SCRIPT LOAD`、`EVALSHA`、`TIME`、`GET` 和带 `PXAT` 的 `SET`。
+  响应丢失时令牌可能已经扣除。请为 `rl/luxo/v1/` 的键预留内存，驱逐或丢失状态可能重置额度。
+
 ### PostgreSQL 迁移
 
 PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。

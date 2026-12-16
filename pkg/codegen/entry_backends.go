@@ -9,11 +9,32 @@ import (
 
 // EntryBackends is an immutable build selection, not runtime configuration.
 // Empty or "none" disables an optional component. Used events/cache require
-// an explicit backend; connection addresses never choose an adapter.
+// an explicit backend. Rate limits default to per-process memory and cannot
+// be disabled. Connection addresses never choose an adapter.
 type EntryBackends struct {
-	Events string
-	Queue  string
-	Cache  string
+	Events    string
+	Queue     string
+	Cache     string
+	RateLimit string
+}
+
+// WithRateLimit returns a build selection for the requested quota backend.
+// A CLI linked against an older core can detect support before generation.
+func (selection EntryBackends) WithRateLimit(backend string) (EntryBackends, error) {
+	if err := validateRateLimitBackend(backend); err != nil {
+		return EntryBackends{}, err
+	}
+	selection.RateLimit = backend
+	return selection, nil
+}
+
+func validateRateLimitBackend(backend string) error {
+	switch backend {
+	case "", "memory", "redis":
+		return nil
+	default:
+		return fmt.Errorf("codegen: unsupported rate limit backend %q (use memory or redis)", backend)
+	}
 }
 
 // Validate rejects unsupported selections before any entry is emitted.
@@ -34,6 +55,9 @@ func (selection EntryBackends) validatedModules(result *semantic.Result) ([]modu
 		default:
 			return nil, fmt.Errorf("codegen: unsupported %s backend %q", component.name, component.value)
 		}
+	}
+	if err := validateRateLimitBackend(selection.RateLimit); err != nil {
+		return nil, err
 	}
 	modules := collectModules(result)
 	events, _ := entryCapabilities(modules)
@@ -130,19 +154,23 @@ func writeQueueBackendImports(b *strings.Builder, backend string) {
 const natsJetStreamReadinessEnv = "LUXO_NATS_JETSTREAM_READINESS"
 
 type entryReadiness struct {
-	database  string
-	eventNATS bool
-	queueNATS bool
+	database       string
+	eventNATS      bool
+	queueNATS      bool
+	rateLimitRedis bool
 }
 
 func (p entryReadiness) enabled() bool {
-	return p.database != "" || p.eventNATS || p.queueNATS
+	return p.database != "" || p.eventNATS || p.queueNATS || p.rateLimitRedis
 }
 
 func (p entryReadiness) writeArguments(b *strings.Builder) {
 	if p.database != "" {
 		b.WriteString(", ")
 		b.WriteString(p.database)
+	}
+	if p.rateLimitRedis {
+		b.WriteString(", rateLimitStore.CheckReady")
 	}
 	if p.eventNATS {
 		b.WriteString(", eventBus.CheckReady")
@@ -156,4 +184,68 @@ func (p entryReadiness) writeQueueSelection(b *strings.Builder) {
 	if p.queueNATS {
 		writeBackendInitialization(b, "queueReadiness", "taskQueue.ReadinessProbe(env.GetOrDefault(\""+natsJetStreamReadinessEnv+"\", \"false\"))")
 	}
+}
+
+// Only wire dependencies used by the public routes on this particular entry.
+type routerBackends struct {
+	cache     string
+	rateLimit string
+}
+
+func (selection EntryBackends) router(cache, limits bool) routerBackends {
+	var selected routerBackends
+	if cache {
+		selected.cache = selection.Cache
+	}
+	if limits {
+		selected.rateLimit = selection.RateLimit
+		if selected.rateLimit == "" {
+			selected.rateLimit = "memory"
+		}
+	}
+	return selected
+}
+
+func (r routerBackends) shared() bool { return r.rateLimit == "redis" }
+
+func (r routerBackends) writeImports(b *strings.Builder, needsAPI bool) {
+	if needsAPI || r.cache != "" || r.shared() {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
+	}
+	if r.cache == "memory" {
+		writeCacheBackendImport(b, "memory")
+	}
+	if r.cache == "redis" || r.shared() {
+		writeCacheBackendImport(b, "redis")
+	}
+}
+
+// Reject a mismatched build or an unavailable limiter before auto-migration.
+func (r routerBackends) writeRateLimit(b *strings.Builder) {
+	if r.rateLimit != "" {
+		writeBackendGuard(b, "LUXO_RATE_LIMIT_BACKEND", r.rateLimit)
+	}
+	if r.shared() {
+		b.WriteString("\trateLimitStore, err := redis.OpenRateLimit(context.Background())\n")
+		b.WriteString("\tcheckStartup(\"fatal: rate limit:\", err)\n")
+		writeBackendCleanup(b, "rateLimitStore", "rate limit store")
+	}
+}
+
+func (r routerBackends) writeGateway(b *strings.Builder, service string) {
+	if r.cache == "" && !r.shared() {
+		b.WriteString("\tgw := luvia.New()\n")
+		return
+	}
+	if r.cache != "" {
+		writeResponseCache(b, service, r.cache)
+	}
+	b.WriteString("\toptions := api.RouterOptionsFromEnv()\n")
+	if r.cache != "" {
+		b.WriteString("\toptions.ResponseCache = responseCache\n")
+	}
+	if r.shared() {
+		b.WriteString("\toptions.RateLimitBackend = rateLimitStore\n")
+	}
+	b.WriteString("\tgw := luvia.NewWithOptions(options)\n")
 }

@@ -17,7 +17,7 @@ func validateRequestContracts(result *semantic.Result) error {
 	}
 	for _, file := range result.Files {
 		for _, declaration := range file.APIs {
-			if err := validateCacheContract(declaration, result); err != nil {
+			if err := validateRouteContracts(declaration, result); err != nil {
 				return err
 			}
 			if err := validateCallableParamTypes("API", declaration.Name, declaration.Params); err != nil {
@@ -40,9 +40,17 @@ func validateRequestContracts(result *semantic.Result) error {
 	return nil
 }
 
-func validateCacheContract(declaration *ast.ApiDecl, result *semantic.Result) error {
+func validateRouteContracts(declaration *ast.ApiDecl, result *semantic.Result) error {
 	count := 0
+	limited := false
 	for _, directive := range declaration.Directives {
+		if directive.Name == "rateLimit" {
+			if _, ok := rateLimitArgs(directive); limited || !ok {
+				return fmt.Errorf("API %s requires a single valid @rateLimit policy", declaration.Name)
+			}
+			limited = true
+			continue
+		}
 		if directive.Name != "cache" {
 			continue
 		}
@@ -68,14 +76,14 @@ func validateCacheContract(declaration *ast.ApiDecl, result *semantic.Result) er
 	return nil
 }
 
-// Entry-only generation requires valid analysis and the same cache contracts as handlers.
+// Entry-only generation requires valid analysis and the same route contracts as handlers.
 func validateEntryContracts(result *semantic.Result) error {
 	if err := validateSemanticResult(result); err != nil {
 		return err
 	}
 	for _, file := range result.Files {
 		for _, declaration := range file.APIs {
-			if err := validateCacheContract(declaration, result); err != nil {
+			if err := validateRouteContracts(declaration, result); err != nil {
 				return err
 			}
 		}
