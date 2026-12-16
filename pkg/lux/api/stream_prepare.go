@@ -52,7 +52,12 @@ func NewPreparedRPCStreamSource(release streamrelease.Release) PreparedRPCStream
 type RPCStreamForwardPrepareFunc func(context.Context, *Request, any) (PreparedRPCStreamSource, error)
 
 type streamHandlerRoute struct {
-	handler        StreamHandlerFunc
+	handler StreamHandlerFunc
+	streamPreparers
+}
+
+// Only preparation callbacks cross the isolated worker boundary.
+type streamPreparers struct {
 	prepare        StreamPrepareFunc
 	eventPrepare   func(context.Context, *Request, any) (func(*StreamSub), error)
 	forwardPrepare StreamForwardPrepareFunc
@@ -81,37 +86,41 @@ func (r streamHandlerRoute) forwards() bool { return r.forwardPrepare != nil || 
 // stream. Errors reject the subscription, not an already acknowledged stream.
 // Local JSON inputs stay JSON; only forwarding routes need Binary encoding.
 func (rt *Router) HandleStreamPrepared(apiName string, prepare StreamPrepareFunc) {
-	rt.streamHandlers[apiName] = streamHandlerRoute{prepare: prepare}
+	rt.streamHandlers[apiName] = streamHandlerRoute{streamPreparers: streamPreparers{prepare: prepare}}
 }
 
 // HandleStreamForwarded registers an RPC preparation boundary. JSON requests
 // are encoded once for forwarding; unlike local streams they are not read into
 // a second generic parameter map or copied into a legacy StreamParams body.
 func (rt *Router) HandleStreamForwarded(apiName string, prepare StreamForwardPrepareFunc) {
-	rt.streamHandlers[apiName] = streamHandlerRoute{forwardPrepare: prepare}
+	rt.streamHandlers[apiName] = streamHandlerRoute{streamPreparers: streamPreparers{forwardPrepare: prepare}}
 }
 
 // HandleRPCStreamForwarded registers a generated RPC forwarding boundary.
 func (rt *Router) HandleRPCStreamForwarded(apiName string, prepare RPCStreamForwardPrepareFunc) {
-	rt.streamHandlers[apiName] = streamHandlerRoute{rpcPrepare: prepare}
+	rt.streamHandlers[apiName] = streamHandlerRoute{streamPreparers: streamPreparers{rpcPrepare: prepare}}
 }
 
 func (rt *Router) prepareStreamHandler(ctx context.Context, req *Request) (preparedStream, any, error) {
-	return rt.prepareStreamHandlerMode(ctx, req, false)
+	return rt.prepareStream(ctx, req, false, nil)
 }
 
 func (rt *Router) prepareStreamHandlerMode(ctx context.Context, req *Request, managedWS bool) (preparedStream, any, error) {
+	return rt.prepareStream(ctx, req, managedWS, rt.rateLimit(req.API))
+}
+
+func (rt *Router) prepareStream(ctx context.Context, req *Request, managedWS bool, limit *routeLimit) (preparedStream, any, error) {
 	route, registered := rt.streamHandlers[req.API]
 	hasPreparation := route.preparesInputs() || route.forwards()
 	missingImplementation := registered && route.handler == nil && !hasPreparation
-	if !hasPreparation && rt.IdentityExtractor == nil && IdentityExtractor == nil {
+	if limit == nil && !hasPreparation && rt.IdentityExtractor == nil && IdentityExtractor == nil {
 		if missingImplementation {
 			return preparedStream{}, nil, missingStreamImplementation(req.API)
 		}
 		return preparedStream{}, nil, nil
 	}
 	task := streamPreparationTasks.Get().(*streamPreparationTask)
-	task.input = streamPreparationInput{router: rt, route: route, ctx: ctx, req: req, missingImplementation: missingImplementation, managedWS: managedWS}
+	task.input = streamPreparationInput{router: rt, route: route.streamPreparers, ctx: ctx, req: req, limit: limit, missingImplementation: missingImplementation, managedWS: managedWS}
 	task.result = streamPreparationResult{err: luxerrors.InternalError}
 	task.done.Add(1)
 	go task.runTask()
@@ -126,8 +135,9 @@ func (rt *Router) prepareStreamHandlerMode(ctx context.Context, req *Request, ma
 type streamPreparationInput struct {
 	ctx                   context.Context
 	router                *Router
+	limit                 *routeLimit
 	req                   *Request
-	route                 streamHandlerRoute
+	route                 streamPreparers
 	missingImplementation bool
 	managedWS             bool
 }
@@ -156,13 +166,19 @@ func (t *streamPreparationTask) run() {
 	// Leave the private error in place if application code panics or exits
 	// this goroutine. The caller waits before returning its borrowed request.
 	defer func() { _ = recover() }()
-	input := t.input
+	input := &t.input
+	if input.limit != nil {
+		if err := input.limit.admit(input.ctx, input.req.ClientKey); err != nil {
+			t.result.err = err
+			return
+		}
+	}
 	identity := input.router.identityFromCtx(input.ctx)
 	prepared, err := input.route.prepareHandler(input.ctx, input.req, identity, input.missingImplementation, input.managedWS)
 	t.result = streamPreparationResult{prepared: prepared, identity: identity, err: err}
 }
 
-func (route streamHandlerRoute) prepareHandler(ctx context.Context, req *Request, identity any, missingImplementation, managedWS bool) (preparedStream, error) {
+func (route streamPreparers) prepareHandler(ctx context.Context, req *Request, identity any, missingImplementation, managedWS bool) (preparedStream, error) {
 	if route.forwardPrepare != nil {
 		return prepareForwardedStream(ctx, req, identity, route.forwardPrepare)
 	}

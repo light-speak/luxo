@@ -99,7 +99,7 @@ type Router struct {
 	internalHandlers       map[string]HandlerFunc
 	streamMatchers         map[string]StreamMatcher      // @stream API name → matcher function
 	streamHandlers         map[string]streamHandlerRoute // @stream @native (no event) → handler
-	requiredStreams        map[string]struct{}           // generated @stream APIs that must have an implementation
+	requirements           *routeRequirements
 	translator             *i18n.Translator
 	Registry               *APIRegistry   // binary protocol API ID mapping
 	Schema                 *schema.Schema // model/API metadata for Binary↔JSON conversion
@@ -131,6 +131,7 @@ type RouterOptions struct {
 	BodyLimits          BodyLimits
 	WebSocket           WebSocketLimits
 	ResponseCache       *ResponseCache
+	RateLimitBackend    RateLimitBackend
 	RequestLogging      bool
 	DebugParamStructure bool
 	LogWriter           io.Writer
@@ -200,7 +201,6 @@ func NewRouterWithOptions(options RouterOptions) *Router {
 		handlers:        make(map[string]handlerRoute),
 		streamMatchers:  make(map[string]StreamMatcher),
 		streamHandlers:  make(map[string]streamHandlerRoute),
-		requiredStreams: make(map[string]struct{}),
 		Registry:        registry,
 		Schema:          s,
 		Streams:         NewStreamHub(),
@@ -208,6 +208,9 @@ func NewRouterWithOptions(options RouterOptions) *Router {
 		debugParamShape: options.DebugParamStructure,
 		logWriter:       logWriter,
 		logSampleEvery:  options.RequestLogSampleEvery,
+	}
+	if options.RateLimitBackend != nil {
+		router.requirements = &routeRequirements{backend: options.RateLimitBackend}
 	}
 	if options.RequestLogging && !options.SynchronousRequestLogs {
 		router.asyncLogs = newAsyncRequestLogs(logWriter, requestLogQueueCapacity)
@@ -228,9 +231,24 @@ func (rt *Router) HandleStreamNative(apiName string, handler StreamHandlerFunc) 
 	rt.streamHandlers[apiName] = streamHandlerRoute{handler: handler}
 }
 
+// Keep optional registration metadata off routers with no streams or limits.
+type routeRequirements struct {
+	streams []string
+	backend RateLimitBackend
+	rules   map[string]*routeLimit
+}
+
+func (rt *Router) ensureRequirements() *routeRequirements {
+	if rt.requirements == nil {
+		rt.requirements = &routeRequirements{}
+	}
+	return rt.requirements
+}
+
 // RequireStream marks a generated stream route as requiring an implementation.
 func (rt *Router) RequireStream(apiName string) {
-	rt.requiredStreams[apiName] = struct{}{}
+	requirements := rt.ensureRequirements()
+	requirements.streams = append(requirements.streams, apiName)
 }
 
 // Prepare freezes a successfully validated startup snapshot for HTTP and RPC.
@@ -296,8 +314,27 @@ func (rt *Router) Validate() error {
 	if err != nil {
 		return err
 	}
-	missing := make([]string, 0)
-	for apiName := range rt.requiredStreams {
+	if rt.requirements != nil {
+		if err := rt.requirements.validate(rt); err != nil {
+			return err
+		}
+	}
+	rt.cachePlans = plans
+	return nil
+}
+
+func (requirements *routeRequirements) validate(rt *Router) error {
+	var unbound string
+	for name := range requirements.rules {
+		if _, public := rt.handlers[name]; !public && !rt.isStreamAPI(name) && (unbound == "" || name < unbound) {
+			unbound = name
+		}
+	}
+	if unbound != "" {
+		return fmt.Errorf("api: rate limit for %q requires a public handler or stream", unbound)
+	}
+	var missing []string
+	for _, apiName := range requirements.streams {
 		if _, registered := rt.streamMatchers[apiName]; registered {
 			continue
 		}
@@ -306,7 +343,6 @@ func (rt *Router) Validate() error {
 		}
 	}
 	if len(missing) == 0 {
-		rt.cachePlans = plans
 		return nil
 	}
 	sort.Strings(missing)
@@ -390,6 +426,9 @@ func (rt *Router) bindHandler(name string, fn HandlerFunc) HandlerFunc {
 	// function would make it look registered until the first request panics.
 	if fn == nil {
 		return nil
+	}
+	if limit := rt.rateLimit(name); limit != nil {
+		fn = limit.wrap(fn)
 	}
 	if rt.responseCache != nil {
 		if rt.cacheBindings == nil {

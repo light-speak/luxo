@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 	"unsafe"
 
 	"nhooyr.io/websocket"
@@ -95,13 +96,13 @@ func BenchmarkWSAuthenticationStateAllocation(b *testing.B) {
 		b.Run(fmt.Sprintf("auth=%v", authenticated), func(b *testing.B) {
 			ctx, cancel := context.WithCancel(b.Context())
 			defer cancel()
+			var auth *wsAuthentication
+			if authenticated {
+				auth = &wsAuthentication{ctx: ctx}
+			}
 			b.ReportAllocs()
 			for b.Loop() {
-				ws := &wsConn{ctx: ctx}
-				if authenticated {
-					ws.operationCtx = ctx
-				}
-				authenticationConnectionSink = ws
+				authenticationConnectionSink = &wsConn{ctx: ctx, auth: auth}
 			}
 			b.ReportMetric(float64(unsafe.Sizeof(wsConn{})), "state-bytes")
 		})
@@ -129,7 +130,7 @@ func BenchmarkWSAuthenticationExpiredParent(b *testing.B) {
 func benchmarkWSExpiredParent(b *testing.B, kind websocket.MessageType) {
 	ws, peer := benchmarkWebSocketPair(b)
 	operation, cancel := context.WithCancel(ws.ctx)
-	ws.operationCtx = operation
+	ws.auth = &wsAuthentication{ctx: operation}
 	writer, stopWriter := context.WithCancel(context.WithoutCancel(operation))
 	defer stopWriter()
 	cancel()
@@ -174,7 +175,7 @@ func benchmarkWSWrite(b *testing.B, kind websocket.MessageType, stream bool, siz
 	if impl == "authenticated" {
 		operation, cancel := context.WithCancel(ctx)
 		defer cancel()
-		ws.operationCtx = operation
+		ws.auth = &wsAuthentication{ctx: operation}
 		ctx = operation
 	}
 	if stream {
@@ -270,5 +271,28 @@ func drainBenchmarkMessages(b *testing.B, peer *websocket.Conn, kind websocket.M
 		if count%64 == 0 {
 			received <- count
 		}
+	}
+}
+
+// Include the cancellable operation context, timer and release state. The
+// state-allocation benchmark above isolates the transport object itself.
+func BenchmarkWSAuthenticationSetup(b *testing.B) {
+	for _, authenticated := range []bool{false, true} {
+		b.Run(fmt.Sprintf("auth=%v", authenticated), func(b *testing.B) {
+			parent := b.Context()
+			if authenticated {
+				parent = WithWebSocketTokenExpiry(parent, time.Now().Add(time.Hour))
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				ctx, auth := webSocketAuthContext(parent, nil)
+				if ctx.Err() != nil {
+					b.Fatal(ctx.Err())
+				}
+				if auth != nil {
+					auth.release(nil)
+				}
+			}
+		})
 	}
 }

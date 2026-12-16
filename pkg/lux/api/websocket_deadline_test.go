@@ -191,7 +191,7 @@ func testWSStaleExpiryWriter(t *testing.T, kind websocket.MessageType, queued bo
 		defer conn.CloseNow()
 		operation, cancel := context.WithCancelCause(r.Context())
 		defer cancel(context.Canceled)
-		ws := &wsConn{conn: conn, ctx: r.Context(), operationCtx: operation, router: router}
+		ws := &wsConn{conn: conn, ctx: r.Context(), auth: &wsAuthentication{ctx: operation}, router: router}
 		defer ws.writeDeadline.close()
 		// Model the interval after the parent and producer are cancelled, before
 		// cancellation has reached the sibling writer. It must not emit data or 500.
@@ -219,7 +219,7 @@ func TestWSExpiryAfterReservationReleasesBudget(t *testing.T) {
 	rt := &Router{wsLimits: normalizeWSLimits(WebSocketLimits{WriteTimeout: time.Minute})}
 	operation, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ws := &wsConn{ctx: t.Context(), operationCtx: operation, router: rt}
+	ws := &wsConn{ctx: t.Context(), auth: &wsAuthentication{ctx: operation}, router: rt}
 	ws.mu.Lock()
 	done := make(chan error, 1)
 	go func() { done <- ws.writeBinary(t.Context(), []byte("payload")) }()
@@ -291,13 +291,9 @@ func testWSTokenExpiryOperation(t *testing.T, kind websocket.MessageType, stream
 
 func TestWSAuthContextWithoutExpiryReusesParent(t *testing.T) {
 	parent := t.Context()
-	got, release := webSocketAuthContext(parent, nil)
-	if got != parent {
+	got, auth := webSocketAuthContext(parent, nil)
+	if got != parent || auth != nil || parent.Err() != nil {
 		t.Fatal("anonymous connection acquired an auth context")
-	}
-	release()
-	if parent.Err() != nil {
-		t.Fatal("release cancelled the parent")
 	}
 }
 
@@ -327,9 +323,8 @@ func TestClearedWebSocketTokenExpiryPreservesContext(t *testing.T) {
 	if _, ok := cleared.Value(webSocketTokenExpiryKey{}).(time.Time); ok {
 		t.Fatal("inherited deadline remains")
 	}
-	ctx, stop := webSocketAuthContext(cleared, nil)
-	defer stop()
-	if ctx != cleared {
+	ctx, auth := webSocketAuthContext(cleared, nil)
+	if ctx != cleared || auth != nil {
 		t.Fatal("cleared expiry created a timer context")
 	}
 	cancel()
@@ -496,4 +491,20 @@ func checkBufferedAuthDispatch(t *testing.T, router *Router, observed *observedA
 	if observed.reads.Load() != 1 || calls.Load() != 0 || router.receiveBytes.Load() != 0 {
 		t.Fatal("expired message dispatched/read more work or retained input", observed.reads.Load(), calls.Load(), router.receiveBytes.Load())
 	}
+}
+
+func TestWSAuthReleaseStopsExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent := WithWebSocketTokenExpiry(t.Context(), time.Now().Add(time.Minute))
+		ctx, auth := webSocketAuthContext(parent, nil)
+		if auth == nil || ctx == parent || ctx.Err() != nil {
+			t.Fatal("authenticated connection needs a live operation context")
+		}
+		auth.release(nil)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if context.Cause(ctx) != context.Canceled || parent.Err() != nil {
+			t.Fatal("releasing the timer changed the cancellation cause or the transport")
+		}
+	})
 }

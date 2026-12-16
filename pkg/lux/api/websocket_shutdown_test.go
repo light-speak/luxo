@@ -483,7 +483,7 @@ func TestWebSocketDrainWriteFailureClosesAdmission(t *testing.T) {
 		for peer := range rt.webSockets.peers {
 			canceled, cancel := context.WithCancel(ctx)
 			cancel()
-			peer.operationCtx = canceled
+			peer.auth = &wsAuthentication{ctx: canceled}
 		}
 		rt.webSockets.mu.Unlock()
 		done := make(chan error, 1)
