@@ -117,6 +117,39 @@ func TestRateLimitForStreamsRegisteredOnce(t *testing.T) {
 	}
 }
 
+func TestRateLimitedCRUDPreservesBodylessWrites(t *testing.T) {
+	fixture := analyzePermissionFixture(t, `model Task @crud {
+  id: Int @id @auto
+  name: String
+}
+api createTask(name: String): Task @rateLimit(max: 3, window: 2s)
+api updateTask(id: Int, name: String): Task @rateLimit(max: 5, window: 1m)
+api getTask(): Int @stream @native @rateLimit(max: 1, window: 1h)`)
+	if len(fixture.Errors) != 0 {
+		t.Fatal(fixture.Errors)
+	}
+	fixture.Files[0].Name = "origin/catalog.luxo"
+	handler := string(generateHandlerFile(fixture, "generated", nil))
+	for _, method := range []struct{ api, handler, policy string }{
+		{"createTask", "handleCreateTask", "3, 2 * time.Second"},
+		{"updateTask", "handleUpdateTask", "5, time.Minute"},
+	} {
+		policy := `router.RequireRateLimit("` + method.api + `", ` + method.policy + ")"
+		local := `router.HandleLocal("` + method.api + `", ` + method.handler + "(app))"
+		for _, part := range []string{"func " + method.handler + "(", policy, local} {
+			if n := strings.Count(handler, part); n != 1 {
+				t.Errorf("found %d instances of %q, want one", n, part)
+			}
+		}
+		if strings.Index(handler, policy) > strings.Index(handler, local) {
+			t.Errorf("registered %s before its quota", method.api)
+		}
+	}
+	if strings.Contains(handler, `"getTask"`) {
+		t.Error("the stream must still replace the getTask CRUD handler")
+	}
+}
+
 func TestRateLimitedStreamOverridesCRUD(t *testing.T) {
 	for _, limit := range []string{"", " @rateLimit(max: 3, window: 2s)"} {
 		fixture := analyzePermissionFixture(t, `model Task @crud { id: Int @id }

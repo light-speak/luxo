@@ -161,20 +161,14 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	nativeNames := g.generateNativeAPIHandlers(&b, result)
 	inferredNames := g.generateInferredHandlers(&b, inferredAPIs, modelMap, enums)
 
-	// Explicit APIs own their names, including streams registered separately.
+	unaryNames := append(inferredNames, compiledNames...)
+	unaryNames = append(unaryNames, nativeNames...)
 	var overrides map[string]bool
 	if len(models) != 0 {
-		overrides = explicitAPINames(result)
+		overrides = g.crudHandlerOverrides(unaryNames)
 	}
 	g.generateCRUDHandlers(&b, models, enums, overrides, allModels)
-
-	// Collect API directives for middleware wrapping
-	apiDirectives := collectAPIDirectives(result)
-
-	// RegisterHandlers function (CRUD + inferred + compiled + native)
-	allInferred := append(inferredNames, compiledNames...)
-	allInferred = append(allInferred, nativeNames...)
-	g.generateRegisterHandlers(&b, models, allInferred, apiDirectives, enums, overrides, true)
+	g.generateRegisterHandlers(&b, models, unaryNames, collectAPIDirectives(result), enums, overrides, true)
 
 	// fn @service handlers
 	serviceNames := g.generateServiceFnHandlers(&b, result, modelMap, callableEnums, functionDeclarations, selectionFunctions)
@@ -314,7 +308,7 @@ func (g *GeneratorContext) generateCRUDHandlers(b *strings.Builder, models []*as
 		rels := g.analyzeRelations(m, enums)
 		ops := crudOperations(m)
 		for _, op := range ops {
-			// An explicit API takes precedence over the generated CRUD handler.
+			// Skip CRUD only when the operation has a replacement handler.
 			if skipNames[ast.CRUDAPIName(m.Name, op)] {
 				continue
 			}
@@ -1271,6 +1265,26 @@ func firstBoolSet(sets []map[string]bool) map[string]bool {
 	return sets[0]
 }
 
+// A bodyless declaration can add a policy to CRUD without providing a handler.
+// Only emitted unary handlers and separately registered streams replace CRUD.
+func (g *GeneratorContext) crudHandlerOverrides(unaryNames []string) map[string]bool {
+	var streams []streamInfo
+	if g.bindingPlan != nil {
+		streams = g.bindingPlan.streams
+	}
+	if len(unaryNames) == 0 && len(streams) == 0 {
+		return nil
+	}
+	overrides := make(map[string]bool, len(unaryNames)+len(streams))
+	for _, name := range unaryNames {
+		overrides[name] = true
+	}
+	for i := range streams {
+		overrides[streams[i].apiName] = true
+	}
+	return overrides
+}
+
 // generateRegisterFuncWithInferred generates RegisterHandlers with CRUD + inferred handlers.
 // Also registers API IDs and param metadata for binary protocol routing.
 // Applies @rateLimit middleware; @cache is emitted after handler preflight.
@@ -1279,11 +1293,7 @@ func generateRegisterFuncWithInferred(b *strings.Builder, models []*ast.ModelDec
 }
 
 func (g *GeneratorContext) generateRegisterFuncWithInferred(b *strings.Builder, models []*ast.ModelDecl, inferredNames []string, apiDirs map[string][]*ast.Directive, enumSets ...map[string]bool) {
-	overrides := make(map[string]bool, len(inferredNames))
-	for _, name := range inferredNames {
-		overrides[name] = true
-	}
-	g.generateRegisterHandlers(b, models, inferredNames, apiDirs, firstBoolSet(enumSets), overrides, false)
+	g.generateRegisterHandlers(b, models, inferredNames, apiDirs, firstBoolSet(enumSets), g.crudHandlerOverrides(inferredNames), false)
 }
 
 func (g *GeneratorContext) generateRegisterHandlers(b *strings.Builder, models []*ast.ModelDecl, inferredNames []string, apiDirs map[string][]*ast.Directive, enums, overrides map[string]bool, localJSON bool) {
