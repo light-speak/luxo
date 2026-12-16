@@ -202,6 +202,11 @@ func projectPairedBenchmark(path string, source []byte, fixture pairedBenchmarkF
 	}
 	keep(file.Package, file.Name.End())
 	keepPairedDeclarations(file, fixture, keep)
+	if fixture.alternateSourceSHA != "" {
+		// Both source files are hash-pinned. Drop only the blank tail after
+		// the final retained token so unrelated later tests may differ.
+		projected = append(bytes.TrimRight(projected, " \r\n"), '\n')
+	}
 	return projected, nil
 }
 

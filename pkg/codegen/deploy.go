@@ -62,6 +62,10 @@ const composeCacheSettings = `      LUXO_CACHE_PROJECT: "${LUXO_CACHE_PROJECT:?s
       LUXO_CACHE_ORIGIN_WAIT_TIMEOUT: "${LUXO_CACHE_ORIGIN_WAIT_TIMEOUT:?set LUXO_CACHE_ORIGIN_WAIT_TIMEOUT}"
 `
 
+const composeRateLimitSettings = `      LUXO_RATE_LIMIT_BACKEND: "redis"
+      LUXO_RATE_LIMIT_NAMESPACE: "${LUXO_RATE_LIMIT_NAMESPACE:-${COMPOSE_PROJECT_NAME:?set COMPOSE_PROJECT_NAME}}"
+`
+
 func renderDeployFiles(modules []moduleInfo, projectName string, backends composeBackends) *DeployFiles {
 	if len(modules) == 0 {
 		return nil
@@ -209,12 +213,16 @@ const (
 	composeRedisDependency    = "      redis: { condition: service_healthy }\n"
 	composeServiceIndent      = "      "
 	composeServiceStarted     = ": { condition: service_started }\n"
+	composeRPCHeader          = "_SERVICE_ADDR: \"${"
+	composeRPCDefault         = "_SERVICE_ADDR:-"
+	composeRPCPort            = ":9000}\"\n"
 )
 
 type composeInfrastructure struct {
-	nats        string
-	redis       string
-	gatewayNATS bool
+	nats             string
+	redis            string
+	gatewayNATS      bool
+	gatewayRateLimit bool
 }
 
 // Determine which infrastructure sections apply before allocating the output.
@@ -231,9 +239,10 @@ func resolveComposeInfrastructure(modules []moduleInfo, backends composeBackends
 	case eventNATS && slices.ContainsFunc(modules, moduleInfo.usesEventBus):
 		infra.nats = composeNATSEvents + "\n"
 	}
+	infra.gatewayRateLimit = backends.selection.RateLimit == "redis" && modulesNeedRateLimit(modules)
 	if backends.legacyRedis {
 		infra.redis = "\n"
-	} else if backends.selection.Cache == "redis" && slices.ContainsFunc(modules, func(module moduleInfo) bool { return module.hasCache }) {
+	} else if infra.gatewayRateLimit || backends.selection.Cache == "redis" && modulesNeedCache(modules) {
 		infra.redis = composeRedisHealthcheck + "\n"
 	}
 	infra.gatewayNATS = eventNATS && gatewayHasStreams(modules)
@@ -273,7 +282,7 @@ func generateDockerCompose(modules []moduleInfo, projectName string, backends co
 	for _, module := range modules {
 		writeComposeModule(b, module, &prefix, backends, names)
 	}
-	writeComposeGateway(b, names, infra.gatewayNATS)
+	writeComposeGateway(b, names, infra)
 	b.WriteString(composeVolumes)
 	if backends.selection.Queue == "nats" {
 		b.WriteString(composeNATSVolume)
@@ -281,8 +290,8 @@ func generateDockerCompose(modules []moduleInfo, projectName string, backends co
 	return b.Bytes()
 }
 
-// Standard output fields have a predictable size. Renamed RPC service
-// addresses are uncommon and may extend the buffer.
+// Include gateway and remote loader addresses if an infrastructure service
+// such as Redis requires a module alias.
 func composeOutputSize(projectName string, backends composeBackends, names composeModuleNames, infra composeInfrastructure) int {
 	projectSize := min(len(projectName), deployBufferHintLimit)
 	jwtSize := 0
@@ -300,8 +309,14 @@ func composeOutputSize(projectName string, backends composeBackends, names compo
 	if infra.gatewayNATS {
 		size += len(composeNATSEnvironment) + len(composeNATSDependency)
 	}
+	if infra.gatewayRateLimit {
+		size += len(composeRedisEnvironment) + len(composeRateLimitSettings) + len(composeRedisDependency)
+	}
 	if backends.selection.Queue == "nats" {
 		size += len(composeNATSVolume)
+	}
+	if len(names.services) != 0 {
+		size += names.rpcAddressSize("")
 	}
 	for _, module := range names.modules {
 		if size >= deployBufferHintLimit {
@@ -311,6 +326,9 @@ func composeOutputSize(projectName string, backends composeBackends, names compo
 		stageSize := min(len(names.stages.name(module.name)), deployBufferHintLimit)
 		size += len(composeServiceIndent) + serviceSize + len(composeServiceStarted)
 		size += composeModuleSize(module, projectSize, serviceSize, stageSize, jwtSize, backends)
+		if module.hasLoaders && module.hasExtend && len(names.services) != 0 {
+			size += names.rpcAddressSize(module.name)
+		}
 	}
 	return min(size, deployBufferHintLimit)
 }
@@ -318,31 +336,42 @@ func composeOutputSize(projectName string, backends composeBackends, names compo
 func composeModuleSize(module moduleInfo, projectSize, serviceSize, stageSize, jwtSize int, backends composeBackends) int {
 	size := len(composeModuleIndent) + serviceSize + len(composeModuleStage) + stageSize + len(composeModuleEnvironment) +
 		projectSize + len(`""`) + len(composeModulePorts) + jwtSize + len(composeDependsOn) + len(composePostgresDependency) + len("\n")
-	queueNATS, nats, cache, redis := backends.moduleSettings(module)
-	if nats || backends.legacyNATS {
+	settings := backends.selection.moduleSettings(&module)
+	if settings.nats || backends.legacyNATS {
 		size += len(composeNATSEnvironment)
 	}
-	if queueNATS {
+	if settings.queueNATS {
 		size += len(composeJetStreamEnvironment)
 	}
-	if redis {
+	if settings.redis {
 		size += len(composeRedisEnvironment) + len(composeRedisDependency)
 	}
-	if cache {
+	if settings.rateLimit {
+		size += len(composeRateLimitSettings)
+	}
+	if settings.cache {
 		size += len(composeCacheSettings)
 	}
-	if nats {
+	if settings.nats {
 		size += len(composeNATSDependency)
 	}
 	return size
 }
 
-func (backends composeBackends) moduleSettings(module moduleInfo) (queueNATS, nats, cache, redis bool) {
-	queueNATS = backends.selection.Queue == "nats"
-	nats = queueNATS || backends.selection.Events == "nats" && module.usesEventBus()
-	cache = backendEnabled(backends.selection.Cache) && module.hasCache
-	redis = cache && backends.selection.Cache == "redis"
-	return
+type deploymentSettings struct {
+	queueNATS, nats, cache, rateLimit, redis bool
+}
+
+// Compose and Helm share one connection setting per Redis consumer. Cache
+// and rate limits independently opt into that setting for each module.
+func (s *EntryBackends) moduleSettings(module *moduleInfo) deploymentSettings {
+	var settings deploymentSettings
+	settings.queueNATS = s.Queue == "nats"
+	settings.nats = settings.queueNATS || s.Events == "nats" && module.usesEventBus()
+	settings.cache = module.hasCache && backendEnabled(s.Cache)
+	settings.rateLimit = module.hasRateLimit && s.RateLimit == "redis"
+	settings.redis = settings.rateLimit || settings.cache && s.Cache == "redis"
+	return settings
 }
 
 type composeDatabasePrefix struct {
@@ -362,7 +391,7 @@ func (prefix *composeDatabasePrefix) writeTo(b *bytes.Buffer) {
 }
 
 func writeComposeModule(b *bytes.Buffer, module moduleInfo, prefix *composeDatabasePrefix, backends composeBackends, names composeModuleNames) {
-	queueNATS, nats, cache, redis := backends.moduleSettings(module)
+	settings := backends.selection.moduleSettings(&module)
 	b.WriteString(composeModuleIndent)
 	b.WriteString(names.services.name(module.name))
 	b.WriteString(composeModuleStage)
@@ -370,16 +399,19 @@ func writeComposeModule(b *bytes.Buffer, module moduleInfo, prefix *composeDatab
 	b.WriteString(composeModuleEnvironment)
 	prefix.writeTo(b)
 	b.WriteString(composeModulePorts)
-	if nats || backends.legacyNATS {
+	if settings.nats || backends.legacyNATS {
 		b.WriteString(composeNATSEnvironment)
 	}
-	if queueNATS {
+	if settings.queueNATS {
 		b.WriteString(composeJetStreamEnvironment)
 	}
-	if redis {
+	if settings.redis {
 		b.WriteString(composeRedisEnvironment)
 	}
-	if cache {
+	if settings.rateLimit {
+		b.WriteString(composeRateLimitSettings)
+	}
+	if settings.cache {
 		b.WriteString(composeCacheSettings)
 	}
 	if module.hasLoaders && module.hasExtend {
@@ -388,25 +420,31 @@ func writeComposeModule(b *bytes.Buffer, module moduleInfo, prefix *composeDatab
 	writeComposeJWTEnvironment(b)
 	b.WriteString(composeDependsOn)
 	b.WriteString(composePostgresDependency)
-	if nats {
+	if settings.nats {
 		b.WriteString(composeNATSDependency)
 	}
-	if redis {
+	if settings.redis {
 		b.WriteString(composeRedisDependency)
 	}
 	b.WriteByte('\n')
 }
 
-func writeComposeGateway(b *bytes.Buffer, names composeModuleNames, nats bool) {
+func writeComposeGateway(b *bytes.Buffer, names composeModuleNames, infra composeInfrastructure) {
 	b.WriteString(composeGatewayHead)
-	if nats {
+	if infra.gatewayNATS {
 		b.WriteString(composeNATSEnvironment)
+	}
+	if infra.gatewayRateLimit {
+		b.WriteString(composeRedisEnvironment + composeRateLimitSettings)
 	}
 	names.writeRPCAddresses(b, "")
 	writeComposeJWTEnvironment(b)
 	b.WriteString(composeDependsOn)
-	if nats {
+	if infra.gatewayNATS {
 		b.WriteString(composeNATSDependency)
+	}
+	if infra.gatewayRateLimit {
+		b.WriteString(composeRedisDependency)
 	}
 	for _, m := range names.modules {
 		b.WriteString(composeServiceIndent)
@@ -414,6 +452,17 @@ func writeComposeGateway(b *bytes.Buffer, names composeModuleNames, nats bool) {
 		b.WriteString(composeServiceStarted)
 	}
 	b.WriteByte('\n')
+}
+
+func (names composeModuleNames) rpcAddressSize(exclude string) int {
+	const fixed = len(composeServiceIndent + composeRPCHeader + composeRPCDefault + composeRPCPort)
+	size := 0
+	for module, alias := range names.services {
+		if module != exclude {
+			size += fixed + 2*deploymentKeySize(module) + len(alias)
+		}
+	}
+	return size
 }
 
 // Keep the logical environment key used by generated RPC clients. Only renamed
@@ -427,11 +476,11 @@ func (names composeModuleNames) writeRPCAddresses(b *bytes.Buffer, exclude strin
 			key := strings.ToUpper(module.name)
 			b.WriteString(composeServiceIndent)
 			b.WriteString(key)
-			b.WriteString("_SERVICE_ADDR: \"${")
+			b.WriteString(composeRPCHeader)
 			b.WriteString(key)
-			b.WriteString("_SERVICE_ADDR:-")
+			b.WriteString(composeRPCDefault)
 			b.WriteString(alias)
-			b.WriteString(":9000}\"\n")
+			b.WriteString(composeRPCPort)
 		}
 	}
 }

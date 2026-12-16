@@ -3671,7 +3671,7 @@ func TestWriteHandlerRegistration_RateLimit(t *testing.T) {
 	}}}
 	writeHandlerRegistration(&b, "getUser", dirs)
 	out := b.String()
-	if !strings.Contains(out, "api.WithRateLimit(100, time.Minute, handleGetUser(app))") {
+	if !strings.Contains(out, `router.RequireRateLimit("getUser", 100, time.Minute)`) || !strings.Contains(out, `router.Handle("getUser", handleGetUser(app))`) {
 		t.Fatalf("@rateLimit should wrap the handler with typed settings: %s", out)
 	}
 }
@@ -3680,7 +3680,7 @@ func TestWriteHandlerRegistration_Plain(t *testing.T) {
 	var b strings.Builder
 	writeHandlerRegistration(&b, "getUser", nil)
 	out := b.String()
-	if strings.Contains(out, "WithCache") || strings.Contains(out, "WithRateLimit") {
+	if strings.Contains(out, "WithCache") || strings.Contains(out, "RateLimit") {
 		t.Errorf("no directives should not wrap: %s", out)
 	}
 	if !strings.Contains(out, "handleGetUser(app)") {

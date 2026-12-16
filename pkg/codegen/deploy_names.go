@@ -3,7 +3,17 @@ package codegen
 import (
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+func deploymentKeySize(module string) int {
+	size := 0
+	for _, r := range module {
+		size += utf8.RuneLen(unicode.ToUpper(r))
+	}
+	return size
+}
 
 // Aliases only contain modules whose emitted names would collide in this target.
 type deploymentAliases map[string]string

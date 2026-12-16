@@ -202,7 +202,7 @@ func TestCompilerBenchmarkProfilesMatchNativeFixtures(t *testing.T) {
 			"ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51", "94ef2558fb21f50051ac83b9fe1ca7baa7ec52456bfb16735879344b71d5d4ca"},
 		{"pkg/codegen", "codegen-find-read", "codegen_bench_test.go", "bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7", "e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73"},
 		{"pkg/codegen", "codegen-find-read", "compile_test.go", "4a5fdb53694d84132be177cf1abc478dd572eef99989eef32d52c13c19003584", "02e35cb4368719d35429571cac6b44526e22927db2b6bf0b7d7c98fe4d34f2b6"},
-		{"pkg/codegen", "codegen-find-read", "handler_test.go", "898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082", "070a9601e730dd89d2cc70fa0fd9f44ff2475a76d374451d4b6244a89ad9bee7"},
+		{"pkg/codegen", "codegen-find-read", "handler_test.go", "b06a2a88624ded2d7579555bd540ac773c24deb97dbe307bc589e5507785b3f0 898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082", "d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346"},
 		{"pkg/codegen", "codegen-numeric-range", "compile_auth_test.go", "aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758", "7e79498429abd0a3d8d364e1e783bc5af00a7781f6b67c7d457e2c4e69761a84"},
 		{"pkg/codegen", "codegen-numeric-range", "numeric_literal_bench_test.go", "8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a", "7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129"},
 		{"pkg/codegen", "codegen-numeric-range", "numeric_range_bench_test.go", "e5068c469e3d1a2dd2472dc048ed2a6b19f2cfbecb7a351677e34229a2bda666", "e9c98c6cbdda0c1470ee30911b8825c935de96058689a30dfbdfe7350ac168ed"},
@@ -1470,5 +1470,28 @@ func TestLocalRouteExportOverlayRejectsUnverifiedReference(t *testing.T) {
 		if err == nil || overlay != "" {
 			t.Fatalf("accepted unverified reference %q: %s, %v", body, overlay, err)
 		}
+	}
+}
+
+func TestPairedProjectionWithAlternateSourcePreservesHelperOffsets(t *testing.T) {
+	fixture := pairedBenchmarkFixture{alternateSourceSHA: "second", functions: []string{"helper"}}
+	render := func(before, after string) []byte {
+		t.Helper()
+		source := []byte("package sample\n" + before + "func helper() {}\n" + after)
+		out, err := projectPairedBenchmark("source_test.go", source, fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Index(out, []byte("func helper")) != bytes.Index(source, []byte("func helper")) {
+			t.Fatal("helper position changed")
+		}
+		return out
+	}
+	native := render("", "")
+	if !bytes.Equal(native, render("", "func unrelated() {}\n")) {
+		t.Fatal("a change after the last helper changed the benchmark input")
+	}
+	if bytes.Equal(native, render("var unrelated int\n", "")) {
+		t.Fatal("accepted a change before the selected helper")
 	}
 }

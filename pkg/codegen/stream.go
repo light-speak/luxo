@@ -14,24 +14,25 @@ import (
 type streamInfo struct {
 	apiName         string
 	eventName       string // from @stream(EventName), empty if no event source
-	isNative        bool   // @native — Go resolver handles matching
-	hasBody         bool   // has lambda matcher body
 	params          []*ast.ParamDecl
 	body            *ast.Block       // lambda body for matcher
 	eventParams     []*ast.ParamDecl // event parameters (for decoding)
 	eventDecl       *ast.EventDecl
 	returnType      *ast.TypeRef
 	payload         *ast.ParamDecl
-	payloadKind     streamPayloadKind
-	payloadEnum     bool
-	payloadIdentity bool
 	identityFields  []int
 	eventModule     string
 	payloadModule   string
 	sourceModule    string
 	enums           map[string]bool
-	requiresAuth    bool
 	auth            *ast.Directive
+	rateLimit       *ast.Directive
+	isNative        bool // @native — Go resolver handles matching
+	hasBody         bool // has lambda matcher body
+	payloadKind     streamPayloadKind
+	payloadEnum     bool
+	payloadIdentity bool
+	requiresAuth    bool
 }
 
 type streamPayloadKind uint8
@@ -237,6 +238,7 @@ func (g *GeneratorContext) newStreamInfo(file *ast.File, api *ast.ApiDecl, decla
 		enums:        declarations.enums,
 		requiresAuth: hasDirective(api.Directives, "auth") || hasDirective(api.Directives, "role"),
 		auth:         findDirective(api.Directives, "auth"),
+		rateLimit:    findDirective(api.Directives, "rateLimit"),
 	}
 	si.eventName = streamEventName(api)
 	if si.eventName == "" {
@@ -414,6 +416,7 @@ func (g *GeneratorContext) writeRegisterStreams(b *strings.Builder, streams []st
 			writeRegistryRoute(b, si.apiName, id)
 			g.writeAPIParameterRegistration(b, si.apiName, si.params, si.enums)
 		}
+		writeRateLimitRegistration(b, si.apiName, si.rateLimit)
 		fmt.Fprintf(b, "\trouter.RequireStream(%q)\n", si.apiName)
 	}
 

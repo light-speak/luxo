@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -3184,4 +3185,95 @@ func TestGenModuleFormatterRejectsUnclosedImportComment(t *testing.T) {
 		t.Fatalf("module formatter failure was hidden: error=%v output=%q", err, output)
 	}
 	assertAddProjectSnapshot(t, before)
+}
+
+// The standalone CLI module pins Beta.1 until the next release. Only that
+// exact dependency may reject the new setting as unsupported. The workspace,
+// local replacements and newer cores must generate the shared limiter.
+func linkedBeta1Core() bool {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == "github.com/light-speak/luxo" {
+			return dep.Replace == nil && dep.Version == "v1.0.0-beta.1"
+		}
+	}
+	return false
+}
+
+func requireUnsupportedRateLimit(t *testing.T, err error, paths ...string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "requires matching Luxo CLI and core") {
+		t.Fatalf("expected a version mismatch before generation, got %v", err)
+	}
+	for _, name := range paths {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Fatalf("unexpected output %s after a version mismatch: %v", name, err)
+		}
+	}
+}
+
+func TestGenRateLimitBackend(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	t.Setenv("LUXO_RATE_LIMIT_BACKEND", "redis")
+	t.Setenv("LUXO_CACHE_BACKEND", "none")
+	t.Setenv("LUXO_QUEUE_BACKEND", "none")
+	t.Setenv("LUXO_EVENT_BACKEND", "none")
+	writeCoverageFile(t, "go.mod", "module example.com/limit\n\ngo 1.27.4\n")
+	writeCoverageFile(t, "origin/catalog.luxo", "api status(): Int @rateLimit(max: 5, window: 3s) { return 1 }")
+	_, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
+	if linkedBeta1Core() {
+		requireUnsupportedRateLimit(t, err, "service", "lucis", "luxo.lock", "luxo.schema.json")
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app", "catalog", "gateway"} {
+		assertDeployArtifactContains(t, "lucis/"+name+"/main.gen.go", "redis.OpenRateLimit(")
+	}
+	t.Setenv("LUXO_RATE_LIMIT_BACKEND", "none")
+	if err := runGen(nil, nil); err == nil || !strings.Contains(err.Error(), "unsupported rate limit backend") {
+		t.Fatal(err)
+	}
+	assertDeployArtifactContains(t, "lucis/gateway/main.gen.go", "redis.OpenRateLimit(")
+}
+
+func TestRateLimitSelectionRequiresCapableCore(t *testing.T) {
+	// The CLI module may still pin the previous release outside go.work.
+	if _, err := selectRateLimit(struct{}{}, "redis"); err == nil || !strings.Contains(err.Error(), "matching") {
+		t.Fatalf("old core silently ignored a shared rate limit: %v", err)
+	}
+}
+
+func TestGenerateAndDeployWithRateLimitFromEnv(t *testing.T) {
+	prepareDeployProject(t, "example.com/checkout")
+	writeCoverageFile(t, "origin/stock.luxo", "api stock(): Int @rateLimit(max: 10, window: 1m) { return 1 }")
+	t.Setenv("LUXO_RATE_LIMIT_BACKEND", "")
+	if err := os.Unsetenv("LUXO_RATE_LIMIT_BACKEND"); err != nil {
+		t.Fatal(err)
+	}
+	writeCoverageFile(t, ".env", "LUXO_RATE_LIMIT_BACKEND=redis\n")
+	previous := linkedBeta1Core()
+	for _, args := range [][]string{{"compose"}, {"helm"}} {
+		_, err := captureCLIResponse(t, func() error { return runDeploy(nil, args) })
+		if previous {
+			requireUnsupportedRateLimit(t, err, "docker-compose.yml", "Dockerfile", "deploy")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if previous {
+		return
+	}
+	assertDeployArtifactContains(t, "docker-compose.yml", "LUXO_RATE_LIMIT_NAMESPACE")
+	assertDeployArtifactContains(t, "deploy/helm/templates/gateway-deployment.yaml", "LUXO_RATE_LIMIT_NAMESPACE")
+	t.Setenv("LUXO_RATE_LIMIT_BACKEND", "none")
+	for _, args := range [][]string{{"compose"}, {"helm"}} {
+		if err := runDeploy(nil, args); err == nil || !strings.Contains(err.Error(), "unsupported rate limit backend") {
+			t.Fatal(err)
+		}
+	}
 }

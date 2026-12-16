@@ -554,7 +554,7 @@ func TestGenerateEntryFileWithEvents(t *testing.T) {
 	if !strings.Contains(code, "RegisterEvents") {
 		t.Errorf("should call RegisterEvents:\n%s", code)
 	}
-	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", "if err := user_luxo.RegisterEvents(", "fatal: register events:"} {
+	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", `checkStartup("fatal: register events:", user_luxo.RegisterEvents(`} {
 		if !strings.Contains(code, required) {
 			t.Errorf("embedded entry must propagate messaging failures: missing %q", required)
 		}
@@ -781,7 +781,7 @@ func TestGenerateModuleEntryFiles_WithEvents(t *testing.T) {
 	if !strings.Contains(src, "RegisterEvents") {
 		t.Errorf("should register events:\n%s", src)
 	}
-	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", "if err := order_luxo.RegisterEvents(", "fatal: register events:"} {
+	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", `checkStartup("fatal: register events:", order_luxo.RegisterEvents(`} {
 		if !strings.Contains(src, required) {
 			t.Errorf("module entry must propagate messaging failures: missing %q", required)
 		}
@@ -900,8 +900,8 @@ func TestGenerateGatewayEntryAppliesRateLimitAtPublicEdge(t *testing.T) {
 	}}}
 
 	src := string(generateGatewayEntry(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}))
-	if !strings.Contains(src, `case "searchUsers":`) ||
-		!strings.Contains(src, "api.WithRateLimit(20, time.Minute, handler)") {
+	if !strings.Contains(src, `gw.Router.RequireRateLimit("searchUsers", 20, time.Minute)`) ||
+		strings.Index(src, "RequireRateLimit(") > strings.Index(src, "gw.Router.Handle(") {
 		t.Fatalf("gateway must enforce @rateLimit before RPC forwarding:\n%s", src)
 	}
 }
@@ -921,8 +921,8 @@ func TestGenerateGatewayEntrySkipsRoutesWithoutRateLimits(t *testing.T) {
 		},
 	}}}
 	source := string(generateGatewayEntry(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}))
-	if !strings.Contains(source, `case "limited":`) || strings.Contains(source, `case "open":`) {
-		t.Fatalf("gateway rate-limit switch is incorrect:\n%s", source)
+	if !strings.Contains(source, `RequireRateLimit("limited",`) || strings.Contains(source, `RequireRateLimit("open",`) {
+		t.Fatalf("gateway rate-limit registration is incorrect:\n%s", source)
 	}
 }
 
@@ -1313,7 +1313,7 @@ func TestGeneratedEntriesRegisterStreams(t *testing.T) {
 		if strings.Contains(source, "alert_luxo.RegisterHandlers(") {
 			t.Errorf("%s references unary handlers in a stream-only module", name)
 		}
-		if !strings.Contains(source, "if err := alert_luxo.RegisterStreams(gw.Router, eventBus, nil); err != nil {") || !strings.Contains(source, "fatal: register streams:") {
+		if !strings.Contains(source, `checkStartup("fatal: register streams:", alert_luxo.RegisterStreams(gw.Router, eventBus, nil))`) {
 			t.Errorf("%s ignores stream listener registration failure", name)
 		}
 	}
@@ -1357,7 +1357,7 @@ func TestGeneratedEntriesBridgeNativeStreamsThroughRPC(t *testing.T) {
 		"score_luxo.RegisterStreams(gw.Router, eventBus, nil)",
 		`rpcClients, err := rpc.LoadGatewayClients(".env", map[string]string{`,
 		`"score": "score:9000",`,
-		`fmt.Fprintf(os.Stderr, "fatal: %v\n", err)`,
+		`checkStartup("fatal:", err)`,
 		`env.CheckBackend("LUXO_EVENT_BACKEND", "memory")`,
 		`gw.Router.HandleRPCStreamForwarded("watchLiveScore", rpcStreamProxy(rpcClients["score"]`,
 		"client.SubscribeForwardedStream(ctx, luvia.BearerToken(ctx)",
@@ -1466,10 +1466,15 @@ func TestGenerateGatewayEntryCompiledAPIDedup(t *testing.T) {
 func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 	t.Helper()
 	guardStart := `if err := env.Load(".env"); err != nil && !errors.Is(err, os.ErrNotExist)`
+	guardEnd := "\n\t}\n"
 	imports := `import ("errors"; "fmt"; "os"; "github.com/light-speak/luxo/pkg/lux/env")`
 	finish := ""
 	if gateway {
 		guardStart = `rpcClients, err := rpc.LoadGatewayClients(".env",`
+		guardEnd = "\n\tcheckStartup(\"fatal:\", err)\n"
+		if !strings.Contains(source, startupHelper) {
+			t.Fatal("missing generated startup helper")
+		}
 		imports = `import ("fmt"; "os"; "github.com/light-speak/luxo/pkg/lux/rpc")`
 		finish = "\nfor _, client := range rpcClients { client.Close() }\n"
 	}
@@ -1477,11 +1482,11 @@ func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 	if start < 0 {
 		t.Fatal("missing generated environment guard")
 	}
-	end := strings.Index(source[start:], "\n\t}\n")
+	end := strings.Index(source[start:], guardEnd)
 	if end < 0 {
 		t.Fatal("unterminated generated environment guard")
 	}
-	guard := source[start : start+end+4]
+	guard := source[start : start+end+len(guardEnd)]
 	root, err := filepath.Abs("../../.tmp")
 	if err != nil {
 		t.Fatal(err)
@@ -1498,7 +1503,7 @@ func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 			t.Error(err)
 		}
 	})
-	program := "package main\n" + imports + "\nfunc main() {\n" + guard + finish + "}\n"
+	program := "package main\n" + imports + "\n" + startupHelper + "func main() {\n" + guard + finish + "}\n"
 	path := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(path, []byte(program), 0600); err != nil {
 		t.Fatal(err)

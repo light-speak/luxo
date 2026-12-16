@@ -161,26 +161,14 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	nativeNames := g.generateNativeAPIHandlers(&b, result)
 	inferredNames := g.generateInferredHandlers(&b, inferredAPIs, modelMap, enums)
 
-	// Build set of compiled/inferred names to avoid generating duplicate CRUD handlers
-	compiledSet := make(map[string]bool, len(compiledNames)+len(inferredNames)+len(nativeNames))
-	for _, n := range compiledNames {
-		compiledSet[n] = true
+	unaryNames := append(inferredNames, compiledNames...)
+	unaryNames = append(unaryNames, nativeNames...)
+	var overrides map[string]bool
+	if len(models) != 0 {
+		overrides = g.crudHandlerOverrides(unaryNames)
 	}
-	for _, n := range inferredNames {
-		compiledSet[n] = true
-	}
-	for _, n := range nativeNames {
-		compiledSet[n] = true
-	}
-	g.generateCRUDHandlers(&b, models, enums, compiledSet, allModels)
-
-	// Collect API directives for middleware wrapping
-	apiDirectives := collectAPIDirectives(result)
-
-	// RegisterHandlers function (CRUD + inferred + compiled + native)
-	allInferred := append(inferredNames, compiledNames...)
-	allInferred = append(allInferred, nativeNames...)
-	g.generateRegisterHandlers(&b, models, allInferred, apiDirectives, enums, allInferred)
+	g.generateCRUDHandlers(&b, models, enums, overrides, allModels)
+	g.generateRegisterHandlers(&b, models, unaryNames, collectAPIDirectives(result), enums, overrides, true)
 
 	// fn @service handlers
 	serviceNames := g.generateServiceFnHandlers(&b, result, modelMap, callableEnums, functionDeclarations, selectionFunctions)
@@ -320,7 +308,7 @@ func (g *GeneratorContext) generateCRUDHandlers(b *strings.Builder, models []*as
 		rels := g.analyzeRelations(m, enums)
 		ops := crudOperations(m)
 		for _, op := range ops {
-			// Skip if a compiled/inferred API with the same name exists
+			// Skip CRUD only when the operation has a replacement handler.
 			if skipNames[ast.CRUDAPIName(m.Name, op)] {
 				continue
 			}
@@ -1277,6 +1265,26 @@ func firstBoolSet(sets []map[string]bool) map[string]bool {
 	return sets[0]
 }
 
+// A bodyless declaration can add a policy to CRUD without providing a handler.
+// Only emitted unary handlers and separately registered streams replace CRUD.
+func (g *GeneratorContext) crudHandlerOverrides(unaryNames []string) map[string]bool {
+	var streams []streamInfo
+	if g.bindingPlan != nil {
+		streams = g.bindingPlan.streams
+	}
+	if len(unaryNames) == 0 && len(streams) == 0 {
+		return nil
+	}
+	overrides := make(map[string]bool, len(unaryNames)+len(streams))
+	for _, name := range unaryNames {
+		overrides[name] = true
+	}
+	for i := range streams {
+		overrides[streams[i].apiName] = true
+	}
+	return overrides
+}
+
 // generateRegisterFuncWithInferred generates RegisterHandlers with CRUD + inferred handlers.
 // Also registers API IDs and param metadata for binary protocol routing.
 // Applies @rateLimit middleware; @cache is emitted after handler preflight.
@@ -1285,24 +1293,17 @@ func generateRegisterFuncWithInferred(b *strings.Builder, models []*ast.ModelDec
 }
 
 func (g *GeneratorContext) generateRegisterFuncWithInferred(b *strings.Builder, models []*ast.ModelDecl, inferredNames []string, apiDirs map[string][]*ast.Directive, enumSets ...map[string]bool) {
-	g.generateRegisterHandlers(b, models, inferredNames, apiDirs, firstBoolSet(enumSets), nil)
+	g.generateRegisterHandlers(b, models, inferredNames, apiDirs, firstBoolSet(enumSets), g.crudHandlerOverrides(inferredNames), false)
 }
 
-func (g *GeneratorContext) generateRegisterHandlers(b *strings.Builder, models []*ast.ModelDecl, inferredNames []string, apiDirs map[string][]*ast.Directive, enums map[string]bool, localNames []string) {
+func (g *GeneratorContext) generateRegisterHandlers(b *strings.Builder, models []*ast.ModelDecl, inferredNames []string, apiDirs map[string][]*ast.Directive, enums, overrides map[string]bool, localJSON bool) {
 	b.WriteString("// RegisterHandlers registers all API handlers with the router.\n")
 	b.WriteString("func RegisterHandlers(router *api.Router, app *App) error {\n")
-
-	// Build set of compiled/inferred names to skip duplicate CRUD handlers
-	compiledSet := make(map[string]bool, len(inferredNames))
-	for _, name := range inferredNames {
-		compiledSet[name] = true
-	}
 
 	for _, m := range models {
 		for _, op := range crudOperations(m) {
 			name := ast.CRUDAPIName(m.Name, op)
-			// Skip CRUD handler if a compiled API with the same name exists
-			if compiledSet[name] {
+			if overrides[name] {
 				continue
 			}
 			writeHandlerRegistrationMode(b, name, apiDirs[name], true)
@@ -1311,7 +1312,7 @@ func (g *GeneratorContext) generateRegisterHandlers(b *strings.Builder, models [
 	}
 
 	for _, name := range inferredNames {
-		writeHandlerRegistrationMode(b, name, apiDirs[name], slices.Contains(localNames, name))
+		writeHandlerRegistrationMode(b, name, apiDirs[name], localJSON)
 		g.writeAPIRegistration(b, name, enums)
 	}
 
@@ -1330,24 +1331,31 @@ func writeHandlerRegistrationMode(b *strings.Builder, name string, directives []
 		fmt.Fprintf(b, "\trouter.RequireCache(%q)\n", name)
 	}
 
-	// Apply directives in declaration order so the generated middleware stack is deterministic.
-	for _, d := range directives {
-		switch d.Name {
-		case "rateLimit":
-			maxArg := findCodegenDirectiveArg(d.Args, "max", 0)
-			maxLiteral, maxOK := maxArg.Value.(*ast.Literal)
-			window, windowOK := directiveDuration(d, "window", 1)
-			if maxOK && windowOK {
-				handler = fmt.Sprintf("api.WithRateLimit(%s, %s, %s)", decimalIntegerLiteral(maxLiteral.Value), window, handler)
-			}
-		}
-	}
+	writeRateLimitRegistration(b, name, findDirective(directives, "rateLimit"))
 
 	method := "Handle"
 	if localJSON {
 		method = "HandleLocal"
 	}
 	fmt.Fprintf(b, "\trouter.%s(%q, %s)\n", method, name, handler)
+}
+
+func rateLimitArgs(d *ast.Directive) (gatewayRateLimit, bool) {
+	maxLiteral, maxOK := findCodegenDirectiveArg(d.Args, "max", 0).Value.(*ast.Literal)
+	window, windowOK := directiveDuration(d, "window", 1)
+	if !maxOK || maxLiteral.Kind != token.Int || !windowOK {
+		return gatewayRateLimit{}, false
+	}
+	return gatewayRateLimit{max: decimalIntegerLiteral(maxLiteral.Value), window: window}, true
+}
+
+func writeRateLimitRegistration(b *strings.Builder, name string, d *ast.Directive) {
+	if d == nil {
+		return
+	}
+	if limit, ok := rateLimitArgs(d); ok {
+		fmt.Fprintf(b, "\tif err := router.RequireRateLimit(%q, %s, %s); err != nil { return err }\n", name, limit.max, limit.window)
+	}
 }
 
 func findCodegenDirectiveArg(args []*ast.NamedArg, name string, position int) *ast.NamedArg {

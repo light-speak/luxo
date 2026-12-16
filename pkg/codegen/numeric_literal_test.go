@@ -57,7 +57,7 @@ func TestDecimalLeadingZeroDirectives(t *testing.T) {
 	}}
 	var registration strings.Builder
 	writeHandlerRegistration(&registration, "readValue", []*ast.Directive{directive})
-	if !strings.Contains(registration.String(), "api.WithRateLimit(10, 10 * time.Second,") {
+	if !strings.Contains(registration.String(), `router.RequireRateLimit("readValue", 10, 10 * time.Second)`) {
 		t.Fatal(registration.String())
 	}
 	result := &semantic.Result{Files: []*ast.File{{APIs: []*ast.ApiDecl{{Name: "readValue", Directives: []*ast.Directive{directive}}}}}}

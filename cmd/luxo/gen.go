@@ -68,7 +68,8 @@ func runGen(cmd *cobra.Command, _ []string) error {
 }
 
 func planGeneration(plan *generationPlan) (int, int, error) {
-	if err := loadGenerationEnvironment(".env"); err != nil {
+	backends, err := generationBackends()
+	if err != nil {
 		return 0, 0, err
 	}
 	schemaFiles, err := findSchemaFiles()
@@ -86,7 +87,6 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 		return 0, 0, err
 	}
 	files = result.Files
-	backends := generationBackends()
 	if err := backends.Validate(result); err != nil {
 		return 0, 0, err
 	}
@@ -175,12 +175,31 @@ func loadGenerationEnvironment(path string) error {
 	return nil
 }
 
-func generationBackends() codegen.EntryBackends {
-	return codegen.EntryBackends{
+func generationBackends() (codegen.EntryBackends, error) {
+	if err := loadGenerationEnvironment(".env"); err != nil {
+		return codegen.EntryBackends{}, err
+	}
+	selected := codegen.EntryBackends{
 		Events: os.Getenv("LUXO_EVENT_BACKEND"),
 		Queue:  os.Getenv("LUXO_QUEUE_BACKEND"),
 		Cache:  os.Getenv("LUXO_CACHE_BACKEND"),
 	}
+	if backend := os.Getenv("LUXO_RATE_LIMIT_BACKEND"); backend != "" {
+		return selectRateLimit(selected, backend)
+	}
+	return selected, nil
+}
+
+// An independently built CLI can still be linked against the previous core.
+// Never let it emit process-local quotas for an explicit Redis selection.
+func selectRateLimit(selection any, backend string) (codegen.EntryBackends, error) {
+	selector, ok := selection.(interface {
+		WithRateLimit(string) (codegen.EntryBackends, error)
+	})
+	if !ok {
+		return codegen.EntryBackends{}, errors.New("LUXO_RATE_LIMIT_BACKEND requires matching Luxo CLI and core versions with rate limit backend support")
+	}
+	return selector.WithRateLimit(backend)
 }
 
 func buildProjectGenerator(lf *lockfile.LockFile, files []*ast.File) (*codegen.GeneratorContext, error) {

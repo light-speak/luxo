@@ -15,10 +15,12 @@ func TestDeployRenderAllocations(t *testing.T) {
 			}{
 				{name: "local"},
 				{name: "services", mode: composeBackends{selection: EntryBackends{Cache: "redis", Queue: "nats", Events: "nats"}}},
+				{name: "shared", mode: composeBackends{selection: EntryBackends{Cache: "redis", Queue: "nats", Events: "nats", RateLimit: "redis"}}},
 			} {
 				t.Run(backends.name, func(t *testing.T) {
 					for i := range modules {
-						modules[i].hasCache = backends.name == "services"
+						modules[i].hasCache = backends.mode.selection.Cache == "redis"
+						modules[i].hasRateLimit = backends.mode.selection.RateLimit == "redis"
 					}
 					docker := testing.AllocsPerRun(100, func() {
 						if len(generateDockerfile(modules, nil)) == 0 {
@@ -46,4 +48,33 @@ func makeDeployRenderModules(count int, streams bool) []moduleInfo {
 		modules[i] = moduleInfo{name: fmt.Sprintf("sample%d", i), hasStreams: streams}
 	}
 	return modules
+}
+
+func TestSharedRateLimitRenderSizes(t *testing.T) {
+	modules := []moduleInfo{
+		{name: "redis", hasRateLimit: true, hasExtend: true, hasLoaders: true},
+		{name: "gateway", hasRateLimit: true, hasCache: true},
+		{name: "watch", hasStreams: true},
+	}
+	selection := EntryBackends{RateLimit: "redis", Cache: "redis", Queue: "nats", Events: "nats"}
+	manifest := renderDeployFiles(modules, "shop", composeBackends{selection: selection}).DockerCompose
+	if len(manifest) != cap(manifest) {
+		t.Errorf("Compose reserved %d bytes for %d bytes of output", cap(manifest), len(manifest))
+	}
+	for _, mode := range []helmBackends{
+		{}, {legacyEvents: true}, {redis: true, rateLimit: true},
+		{redis: true, cache: true, nats: true},
+		{selection: selection, nats: true, redis: true, rateLimit: true, cache: true},
+	} {
+		for _, transport := range []string{"", "binary-only"} {
+			// Existing values should fit in the first buffer even with all optional services.
+			values := generateValuesYAML(modules, "shop", mode, transport)
+			if expected := helmValuesSize(modules, "shop", mode, transport); expected != len(values) {
+				t.Errorf("Helm values reserved %d bytes for %d bytes of output", expected, len(values))
+			}
+		}
+	}
+	if got := helmValuesSize(makeDeployRenderModules(256, false), "shop", helmBackends{}, ""); got != deployBufferHintLimit {
+		t.Fatalf("unbounded Helm values capacity %d", got)
+	}
 }

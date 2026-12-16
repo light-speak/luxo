@@ -454,22 +454,29 @@ func TestGenerateDeployFilesCheckedBackends(t *testing.T) {
 	}
 }
 
-func checkComposeBackends(t *testing.T, manifest []byte, natsConsumers []string, jetstream, redis bool) {
-	t.Helper()
-	type service struct {
+type composeManifest struct {
+	Services map[string]struct {
 		Environment map[string]string
 		DependsOn   map[string]struct{ Condition string } `yaml:"depends_on"`
 		Command     []string
 		Volumes     []string
 		Healthcheck struct{ Test []string }
 	}
-	var config struct {
-		Services map[string]service
-		Volumes  map[string]struct{}
-	}
+	Volumes map[string]struct{}
+}
+
+func readComposeManifest(t *testing.T, manifest []byte) composeManifest {
+	t.Helper()
+	var config composeManifest
 	if err := yaml.Unmarshal(manifest, &config); err != nil {
 		t.Fatal(err)
 	}
+	return config
+}
+
+func checkComposeBackends(t *testing.T, manifest []byte, natsConsumers []string, jetstream, redis bool) {
+	t.Helper()
+	config := readComposeManifest(t, manifest)
 	nats, hasNATS := config.Services["nats"]
 	redisService, hasRedis := config.Services["redis"]
 	if hasNATS != (len(natsConsumers) > 0) || hasRedis != redis {

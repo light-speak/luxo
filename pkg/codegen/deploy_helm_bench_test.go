@@ -8,6 +8,27 @@ import (
 var benchmarkHelmTemplate []byte
 var benchmarkHelmChart *HelmFiles
 
+func BenchmarkSharedRateLimitDeployment(b *testing.B) {
+	result := rateLimitDeployResult()
+	selection := EntryBackends{Events: "nats", Cache: "redis", RateLimit: "redis"}
+	b.Run("Compose", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := GenerateDeployFilesChecked(result, "shop", selection); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Helm", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := GenerateHelmFilesChecked(result, "shop", selection); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 func BenchmarkHelmConditionalTemplate(b *testing.B) {
 	for _, sample := range []struct {
 		name     string

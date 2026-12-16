@@ -429,13 +429,18 @@ func TestHelmModuleStartupDefaults(t *testing.T) {
 
 func helmDeploymentRenderer(t *testing.T) func(string, ...string) ([]byte, error) {
 	t.Helper()
-	helm, err := exec.LookPath("helm")
-	if err != nil {
-		t.Skip("Helm is required for chart rendering")
-	}
 	chart, err := GenerateHelmFilesChecked(makeHelmResult("user", "order_items"), "demo", EntryBackends{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	return renderHelmDeployment(t, chart)
+}
+
+func renderHelmDeployment(t *testing.T, chart *HelmFiles) func(string, ...string) ([]byte, error) {
+	t.Helper()
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("Helm is required for chart rendering")
 	}
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "templates"), 0700); err != nil {
@@ -612,8 +617,9 @@ func TestHelmRolloutTemplateAllocations(t *testing.T) {
 		name   string
 		render func() []byte
 	}{
-		{"gateway", func() []byte { return generateGatewayDeployment(false) }},
-		{"gateway-nats", func() []byte { return generateGatewayDeployment(true) }},
+		{"gateway", func() []byte { return generateGatewayDeployment(false, false) }},
+		{"gateway-nats", func() []byte { return generateGatewayDeployment(true, false) }},
+		{"gateway-nats-ratelimit", func() []byte { return generateGatewayDeployment(true, true) }},
 		{"module", func() []byte {
 			return generateModuleDeployment(moduleInfo{name: "order_items"}, "order-items", "order_items", helmBackends{})
 		}},
@@ -621,7 +627,10 @@ func TestHelmRolloutTemplateAllocations(t *testing.T) {
 			return generateModuleDeployment(moduleInfo{name: "user", hasStreams: true}, "user", "user", helmBackends{selection: EntryBackends{Events: "nats"}})
 		}},
 		{"module-queue-cache", func() []byte {
-			return generateModuleDeployment(moduleInfo{name: long, hasCache: true}, long, long, helmBackends{selection: EntryBackends{Queue: "nats"}, cache: true, redis: true})
+			return generateModuleDeployment(moduleInfo{name: long, hasCache: true}, long, long, helmBackends{selection: EntryBackends{Queue: "nats", Cache: "redis"}})
+		}},
+		{"module-queue-cache-ratelimit", func() []byte {
+			return generateModuleDeployment(moduleInfo{name: long, hasCache: true, hasRateLimit: true}, long, long, helmBackends{selection: EntryBackends{Queue: "nats", Cache: "redis", RateLimit: "redis"}})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

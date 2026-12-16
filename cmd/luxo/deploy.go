@@ -99,7 +99,8 @@ func runDeployComposeContext(ctx context.Context) error {
 }
 
 func planComposeDeployment() (*codegen.DeployFiles, error) {
-	if err := loadGenerationEnvironment(".env"); err != nil {
+	backends, err := generationBackends()
+	if err != nil {
 		return nil, err
 	}
 	schemaFiles, err := findSchemaFiles()
@@ -127,7 +128,7 @@ func planComposeDeployment() (*codegen.DeployFiles, error) {
 		projectName = "luxo"
 	}
 
-	return codegen.GenerateDeployFilesChecked(result, projectName, generationBackends())
+	return codegen.GenerateDeployFilesChecked(result, projectName, backends)
 }
 
 const (
@@ -401,7 +402,8 @@ func composeEnvironmentRulesPresent(file *os.File, size int64) (bool, error) {
 }
 
 func runDeployHelm(ctx context.Context) error {
-	if err := loadGenerationEnvironment(".env"); err != nil {
+	backends, err := generationBackends()
+	if err != nil {
 		return err
 	}
 	schemaFiles, err := findSchemaFiles()
@@ -430,7 +432,7 @@ func runDeployHelm(ctx context.Context) error {
 	}
 
 	helm, err := codegen.GenerateHelmFilesWithOptions(result, projectName, codegen.HelmOptions{
-		Backends:            generationBackends(),
+		Backends:            backends,
 		GatewayAPITransport: os.Getenv("LUXO_API_TRANSPORT"),
 	})
 	if err != nil {

@@ -125,7 +125,7 @@ func TestGeneratedMemoryQueueInitialization(t *testing.T) {
 	body := strings.ReplaceAll(generated.String(), "queue.DefaultConfig()", "testConfig()")
 	program := `package main
 import ("fmt"; "os"; "github.com/light-speak/luxo/pkg/lux/env"; "github.com/light-speak/luxo/pkg/lux/queue")
-func testConfig() queue.Config {
+` + startupHelper + `func testConfig() queue.Config {
  switch os.Args[1] {
  case "retries": return queue.Config{MaxRetries:-1}
  case "delay": return queue.Config{RetryDelay:-1}

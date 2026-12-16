@@ -305,6 +305,46 @@ requires regenerating and rebuilding. For NATS, add
 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` and set
 `LUXO_EVENT_BACKEND=nats`. Runtime addresses do not select adapters.
 
+### Shared rate limits
+
+One `@rateLimit` per API defines a token bucket per **direct peer IP**. This
+example allows a burst of 60 and refills one token per second. By default
+each process has its own buckets (`memory`).
+
+```luxo
+api status(): Int @rateLimit(max: 60, window: 1m) { return 42 }
+```
+
+To share quotas across replicas, use matching builds of the CLI, core and
+`github.com/light-speak/luxo/pkg/lux/cache/redis` with shared limit support
+(Beta.1 predates this feature). Set the backend before `luxo gen`, rebuild,
+and regenerate your deployment manifests. A local `.env` can use
+
+```dotenv
+LUXO_RATE_LIMIT_BACKEND=redis
+REDIS_URL=redis://127.0.0.1:6379/0
+LUXO_RATE_LIMIT_NAMESPACE=shop:production
+```
+
+- All replicas need the same Redis database, namespace and policy. Keep the
+  namespace stable across releases and separate environments. Response caching
+  and `REDIS_PREFIX` are independent.
+- Generated Compose services connect to the bundled `redis://redis:6379` and
+  use the Compose project name as the default namespace. In Helm, set `redis.url`
+  or supply a `REDIS_URL` key via `redis.existingSecret`. `rateLimit.namespace`
+  defaults to `<namespace>/<release>`.
+- HTTP and WebSocket calls share the bucket. Each new stream subscription,
+  including a resume, costs one token. Stream messages and internal LRPC
+  forwarding consume no additional tokens. Forwarded headers are ignored.
+  Clients behind the same reverse proxy can share its IP and quota.
+- Exhaustion returns `RateLimited` (429). Redis failure returns
+  `RateLimitUnavailable` (503) on limited routes without falling back to
+  memory. Startup and `/ready` exercise a short-lived test bucket. A failed
+  readiness check affects routing to the entire Pod, including unlimited APIs.
+- On Redis 7+, allow `SCRIPT LOAD`, `EVALSHA`, `TIME`, `GET` and `SET` with `PXAT`.
+  A lost reply can still cost a token. Reserve memory for `rl/luxo/v1/`
+  keys because eviction or lost state can reset quotas.
+
 ### PostgreSQL migrations
 
 In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists. `luxo migrate up --dry-run` reads the pending plan without creating the history table or running migration SQL.
