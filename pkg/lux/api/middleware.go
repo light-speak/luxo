@@ -10,27 +10,8 @@ import (
 	"time"
 
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
-	"github.com/light-speak/luxo/pkg/lux/ratelimit"
 	"github.com/light-speak/luxo/pkg/lux/selection"
 )
-
-// WithRateLimit wraps a handler with a per-client token bucket.
-func WithRateLimit(max int, window time.Duration, handler HandlerFunc) HandlerFunc {
-	limiter := ratelimit.New(max, window)
-	return func(ctx context.Context, req *Request) error {
-		if req.Internal {
-			return handler(ctx, req)
-		}
-		key := req.ClientKey
-		if key == "" {
-			key = "internal"
-		}
-		if !limiter.Allow(key) {
-			return luxerrors.RateLimited
-		}
-		return handler(ctx, req)
-	}
-}
 
 func cacheResponse(ctx context.Context, req *Request, identity string, ttl time.Duration, binding *ResponseCache, prefix string, execute func() error) error {
 	buf := req.Buf

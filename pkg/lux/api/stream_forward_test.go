@@ -282,7 +282,7 @@ func checkClaimedReleaseAfterACKFailure(t *testing.T, managed bool) {
 	other := router.Streams.Subscribe("other", nil, nil, nil, nil)
 	subscriptions.add(2, "other", other)
 	defer router.Streams.Unsubscribe("other", other)
-	ws := &wsConn{ctx: parent, operationCtx: failedSubscriptionACK{parent, writing, fail}}
+	ws := &wsConn{ctx: parent, auth: &wsAuthentication{ctx: failedSubscriptionACK{parent, writing, fail}}}
 	go func() {
 		defer close(returned)
 		defer cancel()

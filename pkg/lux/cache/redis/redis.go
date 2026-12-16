@@ -95,6 +95,10 @@ func newConfiguredRedis(options *redis.Options, opts []RedisOption) (*RedisCache
 // an error, never an instruction to fall back to a process-local backend.
 // Construction does not connect; the owner must check readiness with Ping.
 func NewRedisFromEnv() (*RedisCache, error) {
+	return newRedisFromEnv()
+}
+
+func newRedisFromEnv(overrides ...RedisOption) (*RedisCache, error) {
 	addr := os.Getenv("REDIS_URL")
 	if addr == "" {
 		return nil, nil
@@ -106,6 +110,7 @@ func NewRedisFromEnv() (*RedisCache, error) {
 	if prefix := os.Getenv("REDIS_PREFIX"); prefix != "" {
 		opts = append(opts, WithPrefix(prefix))
 	}
+	opts = append(opts, overrides...)
 	// If the URL uses redis:// or rediss:// scheme, parse it with go-redis.
 	if strings.Contains(addr, "://") {
 		return newRedisFromURL(addr, opts...)

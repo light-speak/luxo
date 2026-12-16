@@ -79,13 +79,23 @@ func TestRedisGetBlockedReplyRespectsDeadline(t *testing.T) {
 // configuration or detached I/O goroutines are used to manufacture cancellation.
 func stalledRedisPeer(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
+	received := make(chan struct{})
+	var once sync.Once
+	address := redisCommandPeer(t, "get", func(stop <-chan struct{}) {
+		once.Do(func() { close(received) })
+		<-stop
+	})
+	return address, received
+}
+
+func redisCommandPeer(t *testing.T, target string, action func(<-chan struct{})) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop, done, received := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	stop, done := make(chan struct{}), make(chan struct{})
 	var workers sync.WaitGroup
-	var receivedOnce sync.Once
 	go func() {
 		defer close(done)
 		defer workers.Wait()
@@ -99,7 +109,7 @@ func stalledRedisPeer(t *testing.T) (string, <-chan struct{}) {
 			}
 			workers.Go(func() {
 				defer conn.Close()
-				err := serveStalledRedis(conn, stop, func() { receivedOnce.Do(func() { close(received) }) })
+				err := serveRedisCommandPeer(conn, stop, target, action)
 				if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 					t.Errorf("owned Redis peer: %v", err)
 				}
@@ -111,24 +121,25 @@ func stalledRedisPeer(t *testing.T) (string, <-chan struct{}) {
 		_ = listener.Close()
 		<-done
 	})
-	return listener.Addr().String(), received
+	return listener.Addr().String()
 }
 
-func serveStalledRedis(conn net.Conn, stop <-chan struct{}, received func()) error {
+func serveRedisCommandPeer(conn net.Conn, stop <-chan struct{}, target string, action func(<-chan struct{})) error {
 	reader := bufio.NewReader(conn)
 	for {
 		command, err := readRedisTestCommand(reader)
 		if err != nil {
 			return err
 		}
-		if command == "get" {
-			received()
-			<-stop
+		if command == target {
+			action(stop)
 			return nil
 		}
 		reply := "-ERR unsupported test command\r\n"
 		if command == "ping" {
 			reply = "+PONG\r\n"
+		} else if command == "script" {
+			reply = "$40\r\n" + strings.Repeat("a", 40) + "\r\n"
 		} else if command == "command" {
 			reply = "*0\r\n"
 		}

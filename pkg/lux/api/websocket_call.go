@@ -70,6 +70,7 @@ func (c *wsUnaryCall) handleJSON(raw map[string]json.RawMessage) {
 		c.sendError(errors.New("BadRequest", http.StatusBadRequest, err.Error()))
 		return
 	}
+	req.ClientKey = c.ws.clientKey
 	c.replyJSON(req, fn.call)
 }
 
@@ -89,6 +90,7 @@ func (c *wsUnaryCall) handleBinary(data []byte) {
 		c.sendError(errors.New("BadRequest", http.StatusBadRequest, err.Error()))
 		return
 	}
+	req.ClientKey = c.ws.clientKey
 	c.replyBinary(req, fn.call)
 }
 

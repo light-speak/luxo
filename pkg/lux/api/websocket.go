@@ -32,13 +32,13 @@ type wsConn struct {
 	workers        sync.WaitGroup     // producers and releases can outlive the read loop
 	preparing      context.CancelFunc // guarded by webSocketRegistry.mu
 	router         *Router            // shares the registry, immutable limits and global write counter
-	responseLimit  int
 	calls          atomic.Int64
 	writeBytes     atomic.Int64
 	conn           *websocket.Conn
-	ctx            context.Context // connection lifetime, never a subscription's context
-	operationCtx   context.Context // optional authenticated lifetime, separate from transport I/O
+	ctx            context.Context   // connection lifetime, never a subscription's context
+	auth           *wsAuthentication // optional authenticated lifetime, separate from transport I/O
 	acceptLanguage string
+	clientKey      string
 	mu             sync.Mutex // serialize writes
 }
 
@@ -63,14 +63,14 @@ func (c *wsConn) writeMessage(ctx context.Context, kind websocket.MessageType, d
 	if err := c.operationError(); err != nil {
 		return err
 	}
-	if c.responseLimit > 0 && len(data) > c.responseLimit {
-		if !rejection {
-			_ = c.conn.Close(websocket.StatusMessageTooBig, "response exceeds configured size limit")
-		}
-		return errWSWriteCapacity
-	}
 	var limits *WebSocketLimits
 	if c.router != nil {
+		if maxBytes := c.router.bodyLimits.ResponseBytes; maxBytes > 0 && len(data) > maxBytes {
+			if !rejection {
+				_ = c.conn.Close(websocket.StatusMessageTooBig, "response exceeds configured size limit")
+			}
+			return errWSWriteCapacity
+		}
 		limits = &c.router.wsLimits
 	} else {
 		limits = new(normalizeWSLimits(WebSocketLimits{}))
@@ -190,8 +190,8 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ws := &wsConn{
 		acceptLanguage: r.Header.Get("Accept-Language"),
+		clientKey:      directClientKey(r.RemoteAddr),
 		router:         rt,
-		responseLimit:  rt.bodyLimits.ResponseBytes,
 	}
 	defer rt.releaseWebSocket(ws)
 	if _, ok := w.(http.Hijacker); ok {
@@ -211,12 +211,11 @@ func (rt *Router) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	authCtx, releaseAuth := webSocketAuthContext(ctx, conn)
-	defer releaseAuth()
-	ws.conn, ws.ctx = conn, ctx
-	if authCtx != ctx {
-		ws.operationCtx = authCtx
+	authCtx, auth := webSocketAuthContext(ctx, conn)
+	if auth != nil {
+		defer auth.release(conn)
 	}
+	ws.conn, ws.ctx, ws.auth = conn, ctx, auth
 	peer := webSocketPeer{cancel: cancel, negotiated: webSocketDrainRequested(r.URL.RawQuery)}
 	if !rt.webSockets.track(ws, peer) {
 		_ = conn.CloseNow()
@@ -517,6 +516,7 @@ func (rt *Router) startWSSubscription(ctx context.Context, ws *wsConn, connSubs 
 		rt.rejectSubscription(ctx, ws, id, binary, errServiceRestart)
 		return
 	}
+	req.ClientKey = ws.clientKey
 	prepared, identity, err := rt.prepareStreamHandlerMode(subCtx, req, connSubs.managedWS)
 	if !rt.webSockets.setPreparation(ws, nil) {
 		if prepared.release != nil {

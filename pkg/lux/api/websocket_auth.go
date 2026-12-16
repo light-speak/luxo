@@ -15,11 +15,18 @@ type webSocketTokenExpiryKey struct{}
 
 var errWebSocketTokenExpired = errors.New("access token expired")
 
+// Share the timer's lifetime with the writer without a separate cleanup closure.
+type wsAuthentication struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	timer  *time.Timer
+}
+
 // A sibling context can lag while parent cancellation visits other children.
 // Check the authenticated parent before starting a frame, without cancelling I/O.
 func (c *wsConn) operationError() error {
-	if c.operationCtx != nil {
-		return c.operationCtx.Err()
+	if c.auth != nil {
+		return c.auth.ctx.Err()
 	}
 	return nil
 }
@@ -38,10 +45,10 @@ func WithoutWebSocketTokenExpiry(ctx context.Context) context.Context {
 
 // Keep transport I/O alive long enough to send the close frame after cancelling
 // business work. Expiration does not re-verify tokens or create per-message timers.
-func webSocketAuthContext(parent context.Context, conn *websocket.Conn) (context.Context, func()) {
+func webSocketAuthContext(parent context.Context, conn *websocket.Conn) (context.Context, *wsAuthentication) {
 	expiry, ok := parent.Value(webSocketTokenExpiryKey{}).(time.Time)
 	if !ok {
-		return parent, func() {}
+		return parent, nil
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	remaining := time.Until(expiry)
@@ -52,11 +59,13 @@ func webSocketAuthContext(parent context.Context, conn *websocket.Conn) (context
 		cancel(errWebSocketTokenExpired)
 		_ = conn.Close(WebSocketTokenExpired, errWebSocketTokenExpired.Error())
 	})
-	return ctx, func() {
-		timer.Stop()
-		if context.Cause(ctx) == errWebSocketTokenExpired {
-			_ = conn.Close(WebSocketTokenExpired, errWebSocketTokenExpired.Error())
-		}
-		cancel(context.Canceled)
+	return ctx, &wsAuthentication{ctx: ctx, cancel: cancel, timer: timer}
+}
+
+func (auth *wsAuthentication) release(conn *websocket.Conn) {
+	auth.timer.Stop()
+	if context.Cause(auth.ctx) == errWebSocketTokenExpired {
+		_ = conn.Close(WebSocketTokenExpired, errWebSocketTokenExpired.Error())
 	}
+	auth.cancel(context.Canceled)
 }

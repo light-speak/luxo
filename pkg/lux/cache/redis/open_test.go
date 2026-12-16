@@ -62,7 +62,8 @@ func TestOpenRejectsMissingOrUnavailableRedis(t *testing.T) {
 	}
 }
 
-func TestResponseCacheRedisEnvironmentReadiness(t *testing.T) {
+func redisTestAddress(t *testing.T) string {
+	t.Helper()
 	container, err := testcontainers.GenericContainer(t.Context(), testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{Image: "redis:7.4-alpine", ExposedPorts: []string{"6379/tcp"}, WaitingFor: wait.ForListeningPort("6379/tcp")}, Started: true,
 	})
@@ -78,7 +79,11 @@ func TestResponseCacheRedisEnvironmentReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REDIS_URL", net.JoinHostPort(host, port.Port()))
+	return net.JoinHostPort(host, port.Port())
+}
+
+func TestResponseCacheRedisEnvironmentReadiness(t *testing.T) {
+	t.Setenv("REDIS_URL", redisTestAddress(t))
 	t.Setenv("REDIS_PASSWORD", "")
 	t.Setenv("REDIS_PREFIX", rand.Text())
 	for name, value := range map[string]string{"LUXO_CACHE_PROJECT": "project", "LUXO_CACHE_ENVIRONMENT": "test", "LUXO_CACHE_REVISION": "revision", "LUXO_CACHE_ORIGIN_CONCURRENCY": "16", "LUXO_CACHE_ORIGIN_MAX_WAITERS": "0", "LUXO_CACHE_ORIGIN_WAIT_TIMEOUT": "0s"} {
