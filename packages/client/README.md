@@ -231,6 +231,13 @@ earlier writes commit. A failed write must also block later writes.
 如果 42 先提交、41 写入失败，从 42 之后续订就会漏掉 41。下面按顺序保存事件，
 续订前等队列写完。任意一笔失败，后续写入和续订都会停止。
 
+Pass the same `WsTransport` to the client and the subscription. A manually
+created transport defaults to JSON. For a production gateway that only accepts
+Binary, use `new WsTransport(url, { mode: 'binary' })`.
+
+客户端和订阅共用同一个 `WsTransport`。手动创建时默认使用 JSON。
+连接只接受 Binary 的生产网关时，用 `new WsTransport(url, { mode: 'binary' })`。
+
 ```ts
 import type { WsTransport } from '@luxojs/client'
 import { LuxoClient } from './generated/client.js'
