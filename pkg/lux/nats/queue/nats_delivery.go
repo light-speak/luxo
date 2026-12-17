@@ -36,21 +36,24 @@ func readNATSDelivery(reply string) (natsDelivery, error) {
 	if !ok {
 		return natsDelivery{}, jetstream.ErrNotJSMessage
 	}
-	var fields [9]string
+	// The latest field we use is the v2 timestamp at index seven.
+	// The pending count always follows it, even without a v2 suffix.
+	var fields [8]string
 	count := 0
 	for {
-		field, tail, more := strings.Cut(rest, ".")
-		if field == "" {
+		end := strings.IndexByte(rest, '.')
+		if end == 0 || len(rest) == 0 {
 			return natsDelivery{}, jetstream.ErrNotJSMessage
 		}
-		if count < len(fields) {
-			fields[count] = field
-		}
-		count++
-		if !more {
+		if end < 0 {
+			count++
 			break
 		}
-		rest = tail
+		if count < len(fields) {
+			fields[count] = rest[:end]
+		}
+		count++
+		rest = rest[end+1:]
 	}
 	index := 2 // v1: stream, consumer, delivered, streamSeq, consumerSeq, time, pending.
 	if count != 7 {

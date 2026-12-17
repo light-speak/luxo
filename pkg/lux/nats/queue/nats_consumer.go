@@ -20,9 +20,12 @@ type messageConsumer struct {
 	parallel *parallelConsumer
 }
 
-func newMessageConsumer(messages jetstream.MessagesContext, handler jetstream.MessageHandler, report func(error)) *messageConsumer {
-	c := &messageConsumer{messages: messages, handler: handler, report: report, stopped: make(chan struct{}), done: make(chan struct{})}
-	return c
+func (c *messageConsumer) init(messages jetstream.MessagesContext, handler jetstream.MessageHandler, report func(error)) {
+	c.messages = messages
+	c.handler = handler
+	c.report = report
+	c.stopped = make(chan struct{})
+	c.done = make(chan struct{})
 }
 
 // Start is called exactly once, after registration or after a losing close race.

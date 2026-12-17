@@ -29,7 +29,8 @@ type renewedMessage struct {
 	key      deliveryIdentity
 	count    uint64
 	finished bool
-	capacity chan struct{}
+	waiting  bool
+	batch    *batchMessages
 	next     *renewedMessage
 }
 
@@ -43,6 +44,9 @@ func newDeliveryRenewal(ackWait time.Duration, report func(error)) *deliveryRene
 // batch number in as well for consumers receiving every Nth message.
 // The complete key, including the timestamp, always determines equality.
 func (r *deliveryRenewal) bucket(key deliveryIdentity) **renewedMessage {
+	if len(r.buckets) == 1 {
+		return &r.inline[0]
+	}
 	n := key.sequence
 	if n == 0 {
 		n = uint64(key.timestamp)
@@ -78,6 +82,10 @@ func (r *deliveryRenewal) grow() {
 }
 
 func (r *deliveryRenewal) hold(msg jetstream.Msg) *renewedMessage {
+	return r.holdFor(msg, nil)
+}
+
+func (r *deliveryRenewal) holdFor(msg jetstream.Msg, batch *batchMessages) *renewedMessage {
 	delivery, _ := readNATSDelivery(msg.Reply())
 	key := delivery.identity
 	r.mu.Lock()
@@ -93,6 +101,9 @@ func (r *deliveryRenewal) hold(msg jetstream.Msg) *renewedMessage {
 	link := r.find(key)
 	held := *link
 	if held != nil && held.ctx.Err() == nil {
+		if held.batch != nil {
+			held.batch.retain(held, msg, delivery.count)
+		}
 		return nil
 	}
 	entry := r.free
@@ -103,7 +114,7 @@ func (r *deliveryRenewal) hold(msg jetstream.Msg) *renewedMessage {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	*entry = renewedMessage{Msg: msg, owner: r, ctx: ctx, cancel: cancel,
-		key: key, count: delivery.count}
+		key: key, count: delivery.count, batch: batch}
 	if held != nil {
 		entry.next = held.next
 		held.next = nil
@@ -119,8 +130,15 @@ func (r *deliveryRenewal) hold(msg jetstream.Msg) *renewedMessage {
 }
 
 func (m *renewedMessage) release() {
-	r, cancel, capacity := m.owner, m.cancel, m.capacity
+	r := m.owner
 	r.mu.Lock()
+	cancel, batch := m.cancel, m.batch
+	if batch != nil && batch.retries != nil && batch.handoff(m) {
+		// Publish the replacement only after the old context is cancelled.
+		cancel(nil)
+		r.mu.Unlock()
+		return
+	}
 	// A failed attempt can finish after a replacement already owns its key.
 	link := r.find(m.key)
 	if *link == m {
@@ -131,10 +149,13 @@ func (m *renewedMessage) release() {
 	// it. The batch and worker reservations bound this list per subscription.
 	*m = renewedMessage{next: r.free}
 	r.free = m
+	if batch != nil {
+		batch.slots--
+		batch.wakePull()
+	}
 	r.mu.Unlock()
-	cancel(nil)
-	if capacity != nil {
-		<-capacity
+	if cancel != nil {
+		cancel(nil)
 	}
 }
 
@@ -180,6 +201,9 @@ func (r *deliveryRenewal) renewActive() []error {
 			if err := entry.renew(); err != nil {
 				failures = append(failures, err)
 			}
+			if entry.waiting {
+				entry.batch.resume(entry)
+			}
 		}
 	}
 	return failures
@@ -196,6 +220,13 @@ func (m *renewedMessage) renew() error {
 	return err
 }
 
+// Give up ownership under the renewal lock. The worker may still need
+// to clean up the envelope, but the attempt has already been cancelled.
+func (m *renewedMessage) relinquish(cause error) {
+	m.cancel(cause)
+	m.cancel = nil
+}
+
 func (m *renewedMessage) Ack() error {
 	m.owner.mu.Lock()
 	defer m.owner.mu.Unlock()
@@ -206,22 +237,29 @@ func (m *renewedMessage) Ack() error {
 	err := m.Msg.Ack()
 	if err != nil {
 		// A failed write must not block broker recovery until release.
-		m.cancel(err)
+		m.relinquish(err)
 	}
 	return err
 }
 
 func (m *renewedMessage) NakWithDelay(delay time.Duration) error {
+	return m.retry(delay, 0)
+}
+
+func (m *renewedMessage) retry(delay time.Duration, limit uint64) error {
 	m.owner.mu.Lock()
 	defer m.owner.mu.Unlock()
 	if err := context.Cause(m.ctx); err != nil {
 		return err
 	}
 	m.finished = true
+	if m.count < limit && m.batch != nil && m.batch.deferRetry(m, delay) {
+		return nil
+	}
 	err := m.Msg.NakWithDelay(delay)
 	// A delayed retry or recovery after a failed write may arrive before
 	// worker cleanup. Relinquish ownership under the admission lock.
-	m.cancel(err)
+	m.relinquish(err)
 	return err
 }
 

@@ -15,6 +15,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+func newMessageConsumer(messages jetstream.MessagesContext, handler jetstream.MessageHandler, report func(error)) *messageConsumer {
+	c := &messageConsumer{}
+	c.init(messages, handler, report)
+	return c
+}
+
 type iteratorResult struct {
 	message jetstream.Msg
 	err     error
@@ -364,9 +370,8 @@ func TestMessageConsumerDropsPullCompletedAfterStop(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r := newDeliveryRenewal(time.Second, reportRenewalFailure)
 			held := r.hold(&mockMsg{})
-			capacity := make(chan struct{}, 1)
-			held.capacity = capacity
-			held.capacity <- struct{}{}
+			batch := &batchMessages{slots: 1}
+			held.batch = batch
 			messages := &stoppedPullMessages{testMessages: newTestMessages(), entered: make(chan struct{}), release: make(chan struct{}), message: held}
 			var calls atomic.Int32
 			c := newMessageConsumer(messages, func(msg jetstream.Msg) {
@@ -377,8 +382,8 @@ func TestMessageConsumerDropsPullCompletedAfterStop(t *testing.T) {
 			c.Stop()
 			close(messages.release)
 			<-c.Done()
-			if calls.Load() != 0 || activeRenewalCount(r) != 0 || len(capacity) != 0 {
-				t.Fatalf("workers=%d calls=%d active=%d capacity=%d", workers, calls.Load(), activeRenewalCount(r), len(capacity))
+			if calls.Load() != 0 || activeRenewalCount(r) != 0 || batch.slots != 0 {
+				t.Fatalf("workers=%d calls=%d active=%d capacity=%d", workers, calls.Load(), activeRenewalCount(r), batch.slots)
 			}
 		})
 	}

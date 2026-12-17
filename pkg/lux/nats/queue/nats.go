@@ -308,8 +308,9 @@ func (n *NATSQueue) Publish(ctx context.Context, queue string, payload []byte) e
 }
 
 // Subscribe creates a durable consumer and starts pulling messages.
-// The handler is called within the business delivery budget; failures use a
-// delayed nak. Exhausted tasks only retry DLQ transfer, including after restart.
+// The JetStream delivery count bounds business attempts. After a failure,
+// back off before using an overlapping delivery, or send a delayed NAK.
+// Exhausted tasks only retry DLQ transfer, including after restart.
 func (n *NATSQueue) Subscribe(queue string, handler Handler) error {
 	if handler == nil {
 		return fmt.Errorf("queue: handler is required")
@@ -466,7 +467,14 @@ func (n *NATSQueue) ackDelivery(queue string, msg jetstream.Msg) {
 
 func (n *NATSQueue) retryDelivery(queue string, msg jetstream.Msg, delivery uint64) {
 	// BackOff only controls ack timeouts, not an explicit Nak.
-	if err := msg.NakWithDelay(n.retryDelay(delivery)); err != nil {
+	delay := n.retryDelay(delivery)
+	var err error
+	if held, ok := msg.(*renewedMessage); ok {
+		err = held.retry(delay, uint64(n.cfg.MaxRetries))
+	} else {
+		err = msg.NakWithDelay(delay)
+	}
+	if err != nil {
 		n.reportRenewal(queueDiagnostic{queue: queue, operation: "delayed nak failed; awaiting ack timeout", cause: err})
 	}
 }

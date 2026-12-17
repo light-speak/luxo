@@ -602,12 +602,16 @@ connection. Generated Compose enables the stricter check for its managed broker.
 For an externally managed broker in Helm, explicitly set `nats.jetStreamReadiness`
 when the queue account has that permission. `/health` checks process liveness.
 
-`MaxRetries` bounds business delivery attempts. Once exhausted, subsequent deliveries
-only transfer the task to `<queue>.dlq`, including after worker restart. A failed
-DLQ creation or publication does not acknowledge the original. Transfer retries use
-exponential `RetryDelay`, capped at one minute, and the original is acknowledged
-only after JetStream confirms publication. The broker schedules delayed NAKs;
-waiting tasks do not each require a framework goroutine.
+`MaxRetries` limits which JetStream delivery numbers can run the handler. A
+delivery can count even if the worker stops before invoking the handler.
+Within a subscription, an overlapping delivery waits for the active attempt.
+Success discards the copy. On failure, the subscription can use a consecutive
+delivery already received within the budget after backoff. Otherwise it sends a
+delayed NAK. Retries share the subscription scheduler.
+
+After exhaustion, further deliveries only transfer the task to `<queue>.dlq`,
+even after restart. Luxo acknowledges the original only after JetStream confirms
+publication. Failed transfers use exponential `RetryDelay` capped at one minute.
 
 Transfer is at-least-once, not exactly-once: an uncertain publish acknowledgement or
 lost original ACK can duplicate the dead letter. Consumers must remain idempotent

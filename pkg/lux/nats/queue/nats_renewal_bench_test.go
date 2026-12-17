@@ -82,3 +82,46 @@ func BenchmarkNATSDeliveryOwnership(b *testing.B) {
 		}
 	}
 }
+
+// Exercise the actual intake and release path without network I/O.
+func BenchmarkNATSBatchAdmission(b *testing.B) {
+	for _, size := range []int{1, queuePullBatch} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			messages := make([]deliveryBenchmarkMessage, size)
+			for i := range messages {
+				messages[i].reply = fmt.Sprintf("$JS.ACK.tasks.worker.1.%d.%d.123456789.0", i+1, i+1)
+			}
+			source := fetchBatchFunc(func(int) (jetstream.MessageBatch, error) {
+				ch := make(chan jetstream.Msg, size)
+				for i := range messages {
+					ch <- &messages[i]
+				}
+				close(ch)
+				return &readyBatch{messages: ch}, nil
+			})
+			r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+			batch := &newBatchConsumer(source, r, nil).messages
+			batch.initialize(4)
+			defer batch.discardWaiting()
+			b.ReportAllocs()
+			for b.Loop() {
+				if batch.reserveBatch() != queuePullBatch || batch.fetchBatch(queuePullBatch) != nil || len(batch.jobs) != size {
+					b.Fatal("incomplete pull")
+				}
+				for range size {
+					(<-batch.jobs).(*renewedMessage).release()
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkNATSBatchConstruction(b *testing.B) {
+	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	b.ReportAllocs()
+	for b.Loop() {
+		consumer := newBatchConsumer(nil, r, nil)
+		consumer.messages.initialize(4)
+		consumer.messages.Stop()
+	}
+}

@@ -23,6 +23,8 @@ func TestNATSDeliveryCount(t *testing.T) {
 		}
 	}
 	for _, subject := range []string{
+		"$JS.ACK.stream.consumer.1.2.3.123456789.", "$JS.ACK._.account.stream.consumer.42.2.3.123456789.0.",
+		"$JS.ACK._.account.stream.consumer.42.2.3.123456789..token", "$JS.ACK._.account.stream.consumer.42.2.3.123456789.0.token..extra",
 		"", "$JS.ACK.stream.consumer.1", "$XX.ACK.stream.consumer.1.2.3.123456789.0",
 		"$JS.BAD.stream.consumer.1.2.3.123456789.0", "$JS.ACK.stream.consumer.1.2.3.123456789.0.extra",
 		"$JS.ACK.stream.consumer.0.2.3.123456789.0", "$JS.ACK.stream.consumer..2.3.123456789.0",

@@ -371,6 +371,11 @@ func TestDeliveryRenewalAdmissionBeforeWorkerCleanup(t *testing.T) {
 					defer extra.release()
 				}
 				first := r.hold(m)
+				cancel, calls := first.cancel, 0
+				first.cancel = func(cause error) {
+					calls++
+					cancel(cause)
+				}
 				var err error
 				if tc.nak {
 					err = first.NakWithDelay(time.Millisecond)
@@ -389,6 +394,9 @@ func TestDeliveryRenewalAdmissionBeforeWorkerCleanup(t *testing.T) {
 					t.Fatal("lost the acknowledgement failure")
 				}
 				first.release()
+				if calls != 1 {
+					t.Fatalf("cancelled a single attempt %d times", calls)
+				}
 				if retry {
 					if dup := r.hold(m); dup != nil {
 						dup.release()
@@ -406,22 +414,21 @@ func TestRenewalRecycleClearsReferencesAndKeepsAttemptContextsSeparate(t *testin
 	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
 	held := r.hold(&mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}})
 	old := held.ctx
-	slot := make(chan struct{}, 1)
-	slot <- struct{}{}
-	held.capacity = slot
+	batch := &batchMessages{slots: 1}
+	held.batch = batch
 	if err := held.Ack(); err != nil {
 		t.Fatal(err)
 	}
 	held.release()
-	if len(slot) != 0 || old.Err() != context.Canceled {
+	if batch.slots != 0 || old.Err() != context.Canceled {
 		t.Fatal("delivery resources retained")
 	}
-	if r.free != held || held.Msg != nil || held.owner != nil || held.ctx != nil || held.cancel != nil || held.capacity != nil || held.next != nil {
+	if r.free != held || held.Msg != nil || held.owner != nil || held.ctx != nil || held.cancel != nil || held.batch != nil || held.next != nil {
 		t.Fatal("idle entry still holds a task reference")
 	}
 	retry := r.hold(&mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}})
 	defer retry.release()
-	if retry != held || retry.ctx == old || retry.ctx.Err() != nil || retry.finished || retry.capacity != nil || deliveryCount(retry) != 2 {
+	if retry != held || retry.ctx == old || retry.ctx.Err() != nil || retry.finished || retry.batch != nil || deliveryCount(retry) != 2 {
 		t.Fatal("attempt state crossed a delivery boundary")
 	}
 }

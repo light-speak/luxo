@@ -205,7 +205,7 @@ func TestBatchPullFailureUsesBoundedReports(t *testing.T) {
 		if pulls.Load() < 3 || len(writer.entered) != 1 {
 			t.Fatalf("pull retries=%d diagnostics=%d", pulls.Load(), len(writer.entered))
 		}
-		if len(c.messages.slots) != 0 {
+		if c.messages.slots != 0 {
 			t.Fatal("failed pulls retained reservations")
 		}
 	})
@@ -296,8 +296,8 @@ func TestBatchWorkerGoexitUsesBoundedReports(t *testing.T) {
 			synctest.Wait()
 			c.Stop()
 			<-c.Done()
-			if calls.Load() != 2 || len(writer.entered) != 1 || activeRenewalCount(r) != 0 || len(c.messages.slots) != 0 {
-				t.Fatalf("workers=%d calls=%d diagnostics=%d active=%d capacity=%d", workers, calls.Load(), len(writer.entered), activeRenewalCount(r), len(c.messages.slots))
+			if calls.Load() != 2 || len(writer.entered) != 1 || activeRenewalCount(r) != 0 || c.messages.slots != 0 {
+				t.Fatalf("workers=%d calls=%d diagnostics=%d active=%d capacity=%d", workers, calls.Load(), len(writer.entered), activeRenewalCount(r), c.messages.slots)
 			}
 		})
 	}
