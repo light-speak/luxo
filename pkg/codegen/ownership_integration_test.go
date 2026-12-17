@@ -102,6 +102,11 @@ func TestOwnershipCollections(t *testing.T){
   token,err:=auth.Sign(cfg,func(dst []byte)([]byte,error){return append(dst,claims...),nil});if err!=nil{t.Fatal(err)}
   for _,binary:=range []bool{false,true}{
    resetOwnershipRows(t,db);want:=2;if admin{want=4}
+   for _,id:=range []int64{1,2,99}{
+    response:=ownershipRequest(t,router,endpoint,token,"updateUser",map[string]any{"id":id},binary)
+    status:=200;if !admin&&id!=2{status=403}else if id==99{status=404}
+    if response.Code!=status{t.Fatalf("empty update id=%d status=%d want=%d body=%s",id,response.Code,status,response.Body)}
+   }
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",nil,binary),binary,want)
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",map[string]any{"page":int64(1),"pageSize":int64(1)},binary),binary,want,1)
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",map[string]any{"page":int64(10),"pageSize":int64(1)},binary),binary,want,0)
