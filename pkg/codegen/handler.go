@@ -1036,7 +1036,7 @@ func generateCreateHandler(b *strings.Builder, m *ast.ModelDecl, apiName string,
 	}
 	fields := mutationInputFields(m, enums, false)
 	for _, field := range fields {
-		generateMutationInputRead(b, field, "\t\t", enums)
+		generateMutationInputRead(b, field, "\t\t", enums, false)
 	}
 	fmt.Fprintf(b, "\t\tbuilder := app.%s.Create()\n", name)
 	for _, field := range fields {
@@ -1056,43 +1056,77 @@ func generateCreateHandler(b *strings.Builder, m *ast.ModelDecl, apiName string,
 // generateUpdateHandler generates an update handler.
 func (g *GeneratorContext) generateUpdateHandler(b *strings.Builder, m *ast.ModelDecl, apiName, idType string, enums map[string]bool, needAuth bool, modelAuth *ast.Directive) {
 	name := m.Name
-	fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(apiName))
-	fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+	fields := mutationInputFields(m, enums, true)
+	// Reserve the common lookup and response, plus an optional read and setter per field.
+	b.Grow(640 + 384*len(fields))
+	fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n\treturn func(ctx context.Context, req *api.Request) error {\n", str.Capitalize(apiName))
 	if needAuth {
 		writeModelAuthorization(b, "\t\t", m, true)
 	}
 	writeParamID(b, idType, "\t\t")
-	fields := mutationInputFields(m, enums, true)
 	for _, field := range fields {
-		generateMutationInputRead(b, field, "\t\t", enums)
+		generateMutationInputRead(b, field, "\t\t", enums, true)
 	}
-	if modelOwnershipField(m) != nil {
-		fmt.Fprintf(b, "\t\texisting, err := app.%s.Where(%sWhere.%s.Eq(id)).Where(_ownConditions...).First(ctx)\n", name, name, primaryKeyGoName(m))
-		b.WriteString("\t\tif err != nil { return err }; if existing == nil && !_authorized { return errors.Forbidden }\n")
+	owned := modelOwnershipField(m) != nil
+	if owned {
+		writeStringParts(b, "\t\tresult, err := app.", name, ".Where(", name, "Where.", primaryKeyGoName(m), ".Eq(id)).Where(_ownConditions...).First(ctx)\n")
+		b.WriteString("\t\tif err != nil { return err }\n")
 	} else {
-		fmt.Fprintf(b, "\t\texisting, err := app.%s.Find(ctx, id)\n", name)
+		// Find returns a bare NotFound for an empty lookup. Add resource data below.
+		writeStringParts(b, "\t\tresult, err := app.", name, ".Find(ctx, id)\n")
+		b.WriteString("\t\tif err != nil && err != errors.NotFound { return err }\n")
 	}
-	fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
-	fmt.Fprintf(b, "\t\tif existing == nil {\n\t\t\treturn errors.NotFound.WithData(errors.ResourceError{Resource: %q, ID: errors.%s(id)})\n\t\t}\n", name, resourceIDConstructor(idType))
-	tableName := g.sqlTable(name)
-	fmt.Fprintf(b, "\t\tbuilder := new%sUpdateBuilder(app.%s.db, %q, id)\n", name, name, tableName)
+	g.writeCRUDUpdate(b, m, fields, owned)
+	// A missing lookup and a row deleted before UPDATE share the same resource error.
+	b.WriteString("\t\tif result == nil {\n")
+	if owned {
+		b.WriteString("\t\t\tif !_authorized { return errors.Forbidden }\n")
+	}
+	fmt.Fprintf(b, "\t\t\treturn errors.NotFound.WithData(errors.ResourceError{Resource: %q, ID: errors.%s(id)})\n\t\t}\n", name, resourceIDConstructor(idType))
+	writeComputedResolve(b, m, "[]*"+name+"{result}", "\t\t")
+	b.WriteString("\t\treturn result.WriteLuxo(req.Buf, req.FieldMask)\n\t}\n}\n\n")
+}
 
+// Reuse the authorized row when there are no assignments. Exec itself adds
+// the managed updatedAt value even if the caller supplied no fields.
+func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl, fields []mutationInputField, owned bool) {
+	autoTimestamp := automaticUpdateField(m.Fields, m.Directives) != nil
+	if !autoTimestamp && len(fields) == 0 {
+		return
+	}
+	// One optional input controls the entire write. Check its presence once,
+	// before constructing the builder, including when its value is null.
+	singleInput := !autoTimestamp && len(fields) == 1
+	if singleInput {
+		writeStringParts(b, "\t\tif result != nil && ", fields[0].field.Name, "Present {\n")
+	} else {
+		b.WriteString("\t\tif result != nil {\n")
+	}
+	fmt.Fprintf(b, "\t\t\tbuilder := new%sUpdateBuilder(app.%s.db, %q, id)\n", m.Name, m.Name, g.sqlTable(m.Name))
 	for _, field := range fields {
-		generateMutationInputApply(b, field, "Set"+str.Capitalize(field.field.Name), "\t\t", m.Name)
+		field.optional = !singleInput
+		generateMutationInputApply(b, field, "Set"+str.Capitalize(field.field.Name), "\t\t\t", m.Name)
 	}
 	writeOwnershipMutationCheck(b, m, fields, true)
-	if modelOwnershipField(m) != nil {
-		b.WriteString("\t\tresult, err := builder.ExecWhere(ctx, _ownConditions...)\n")
-		b.WriteString("\t\tif err == nil && result == nil { return errors.Forbidden }\n")
-	} else {
-		fmt.Fprintf(b, "\t\tresult, err := builder.Exec(ctx)\n")
+	indent := "\t\t\t"
+	checkSets := !autoTimestamp && !singleInput
+	if checkSets {
+		b.WriteString("\t\t\tif len(builder.Sets) != 0 {\n")
+		indent = "\t\t\t\t"
 	}
-	fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
-	writeComputedResolve(b, m, "[]*"+name+"{result}", "\t\t")
-	fmt.Fprintf(b, "\t\tif err := result.WriteLuxo(req.Buf, req.FieldMask); err != nil { return err }\n")
-	fmt.Fprintf(b, "\t\treturn nil\n")
-	fmt.Fprintf(b, "\t}\n")
-	fmt.Fprintf(b, "}\n\n")
+	if owned {
+		writeStringParts(b, indent, "result, err = builder.ExecWhere(ctx, _ownConditions...)\n")
+	} else {
+		writeStringParts(b, indent, "result, err = builder.Exec(ctx)\n")
+	}
+	writeStringParts(b, indent, "if err != nil { return err }\n")
+	if owned {
+		writeStringParts(b, indent, "if result == nil { return errors.Forbidden }\n")
+	}
+	if checkSets {
+		b.WriteString("\t\t\t}\n")
+	}
+	b.WriteString("\t\t}\n")
 }
 
 // skipHandlerField returns true if a field should be excluded from create/update handlers.

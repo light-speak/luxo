@@ -35,7 +35,7 @@ func mutationInputFields(model *ast.ModelDecl, enums map[string]bool, update boo
 
 // Keep values in separate locals: taking the address of a nullable scalar must
 // not force every input value into one heap-allocated staging struct.
-func generateMutationInputRead(b *strings.Builder, input mutationInputField, indent string, enums map[string]bool) {
+func generateMutationInputRead(b *strings.Builder, input mutationInputField, indent string, enums map[string]bool, update bool) {
 	field := input.field
 	typ := field.Type
 	if typ != nil && typ.Nullable {
@@ -43,39 +43,48 @@ func generateMutationInputRead(b *strings.Builder, input mutationInputField, ind
 		base.Nullable = false
 		typ = &base
 	}
-	fmt.Fprintf(b, "%svar %sVal %s\n", indent, field.Name, resolveGoType(typ))
+	goType, key := resolveGoType(typ), strconv.Quote(field.Name)
+	writeStringParts(b, indent, "var ", field.Name, "Val ", goType, "\n")
 	condition := ""
 	if input.optional {
 		condition = field.Name + "Present"
-		fmt.Fprintf(b, "%s%s := req.HasParam(%q)\n", indent, condition, field.Name)
+		writeStringParts(b, indent, condition, " := req.HasParam(", key, ")\n")
 	}
 	if field.Type != nil && field.Type.Nullable {
 		prefix := ""
 		if input.optional {
 			prefix = condition + " && "
 		}
-		fmt.Fprintf(b, "%s%sNull := %sreq.ParamIsNull(%q)\n", indent, field.Name, prefix, field.Name)
+		writeStringParts(b, indent, field.Name, "Null := ", prefix, "req.ParamIsNull(", key, ")\n")
 		condition = prefix + "!" + field.Name + "Null"
 	}
 	if condition == "" {
-		fmt.Fprintf(b, "%s{\n", indent)
+		writeStringParts(b, indent, "{\n")
 	} else {
-		fmt.Fprintf(b, "%sif %s {\n", indent, condition)
+		writeStringParts(b, indent, "if ", condition, " {\n")
 	}
-	writeMutationValueRead(b, field, typ, indent+"\t", enums)
-	generateFieldValidation(b, field, field.Name+"Val", indent+"\t")
-	fmt.Fprintf(b, "%s}\n", indent)
+	inner, name := indent+"\t", field.Name+"Val"
+	if typ != nil && enums[typ.Name] {
+		writeEnumParamValue(b, field.Name, name, typ, false, inner)
+	} else {
+		writeMutationValueRead(b, field.Name, key, goType, inner, update)
+	}
+	generateFieldValidation(b, field, name, inner)
+	writeStringParts(b, indent, "}\n")
 }
 
-func writeMutationValueRead(b *strings.Builder, field *ast.FieldDecl, typ *ast.TypeRef, indent string, enums map[string]bool) {
-	name := field.Name + "Val"
-	if typ != nil && enums[typ.Name] {
-		writeEnumParamValue(b, field.Name, name, typ, false, indent)
-		return
+func writeMutationValueRead(b *strings.Builder, field, key, goType, indent string, update bool) {
+	// Updates already declared err when reading the required ID.
+	if update {
+		writeStringParts(b, indent, field, "Val, err = req.Param")
+	} else {
+		writeStringParts(b, indent, "_value, err := req.Param")
 	}
-	fmt.Fprintf(b, "%s_value, err := req.Param%s(%q)\n", indent, paramMethod(resolveGoType(typ)), field.Name)
-	fmt.Fprintf(b, "%sif err != nil { return fmt.Errorf(\"param %s: %%w\", err) }\n", indent, field.Name)
-	fmt.Fprintf(b, "%s%s = _value\n", indent, name)
+	writeStringParts(b, paramMethod(goType), "(", key, ")\n", indent,
+		"if err != nil { return fmt.Errorf(\"param ", field, ": %w\", err) }\n")
+	if !update {
+		writeStringParts(b, indent, field, "Val = _value\n")
+	}
 }
 
 // Applying fields never reads the request again; presence and null decisions

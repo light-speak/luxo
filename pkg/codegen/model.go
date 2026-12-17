@@ -239,7 +239,7 @@ func isAutoManaged(f *ast.FieldDecl, modelDirectives ...[]*ast.Directive) bool {
 
 // isAutoOnUpdate returns true if the field is auto-filled on UPDATE.
 func isAutoOnUpdate(f *ast.FieldDecl, modelDirectives ...[]*ast.Directive) bool {
-	if f.Name != "updatedAt" || f.Type == nil || f.Type.Name != "DateTime" {
+	if f.Name != "updatedAt" || f.Type == nil || f.Type.Name != "DateTime" || f.Computed != nil {
 		return false
 	}
 	if len(modelDirectives) > 0 {
