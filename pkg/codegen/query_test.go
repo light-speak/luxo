@@ -37,6 +37,8 @@ func TestGenerateQueryMutationKeysMatchMigration(t *testing.T) {
 	}{
 		{"explicit id", "id: Int @id codes: [String]", "id", false},
 		{"serial id", "id: Int @serial", "id", false},
+		{"automatic id", "id: Int @id @auto", "id", false},
+		{"automatic non-key", "id: Int @auto jobKey: Int @id", "job_key", false},
 		{"custom serial key", "jobKey: Int @serial", "job_key", false},
 		{"custom key with ordinary id", "id: Int jobKey: Int @id", "job_key", false},
 		{"ordinary id", "id: Int", "", false},

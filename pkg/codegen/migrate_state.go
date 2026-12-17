@@ -188,6 +188,14 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 			return nil, err
 		}
 		cs.PK, cs.Serial = columnKeyDirectives(f.Directives)
+		// Generated writes omit automatic integers. Preserve explicit @serial
+		// semantics and keep an automatic non-key column out of the primary key.
+		if !cs.Serial && f.Type.Name == "Int" && hasDirective(f.Directives, "auto") {
+			if f.Type.Nullable || f.Default != nil {
+				return nil, fmt.Errorf("Int @auto requires a non-nullable field without an explicit default")
+			}
+			cs.Serial = true
+		}
 		cs.Type = dialect.ColumnType(f.Type.Name, cs.Serial, directives)
 		cs.Nullable = f.Type.Nullable
 		cs.Unique = hasDirective(f.Directives, "unique")

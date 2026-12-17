@@ -113,7 +113,7 @@ func (p *columnRenamePlanner) temporaryName(old, next string) string {
 }
 
 func validateColumnTransition(model, name string, old, next *ColumnState) error {
-	if old.PK != next.PK || old.Serial != next.Serial {
+	if old.PK != next.PK || old.Serial != next.Serial || old.Serial && old.Type != next.Type {
 		return columnIdentityError(model, name)
 	}
 	return nil
