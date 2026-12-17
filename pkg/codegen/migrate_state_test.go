@@ -51,9 +51,13 @@ func TestIntAutoMigration(t *testing.T) {
 }
 
 func TestIntAutoMigrationRejectsAmbiguousFields(t *testing.T) {
-	for _, field := range []string{"Int? @auto", "Int = 23 @auto"} {
-		input := analyzePermissionFixture(t, "model Task @noTime { id: Int @id number: "+field+" }")
-		if state, err := ComputeState(input, nil, pgDialect()); state != nil || err == nil ||
+	for _, field := range []string{"Int? @auto", "Int = 23 @auto", "Int = 23 @id @auto @serial", "Int = 23 @serial"} {
+		input := analyzePermissionFixture(t, "model Task @noTime { number: "+field+" }")
+		if state, err := ComputeState(input, nil, pgDialect()); len(input.Errors) == 0 || state != nil || err == nil {
+			t.Fatalf("ambiguous field passed semantic or migration checks: %s", field)
+		}
+		// Also check the migration diagnostic for a caller passing a raw AST.
+		if state, err := computeModelState(input.Files[0].Models[0], nil, pgDialect()); state != nil || err == nil ||
 			!strings.Contains(err.Error(), "Task.number") || !strings.Contains(err.Error(), "@auto") {
 			t.Errorf("expected a diagnostic for %s, got %+v, %v", field, state, err)
 		}

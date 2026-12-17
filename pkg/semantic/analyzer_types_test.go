@@ -3507,8 +3507,51 @@ func TestLoadRequiresAnEffectivePrimaryKey(t *testing.T) {
 	expectError(t, analyze(t, `model Product @noTime { name: String } api missing(value: Int): Product { return Product.load(value) }`), "requires a declared primary key")
 }
 
+func TestDatabaseGeneratedIntegers(t *testing.T) {
+	for _, call := range []string{"Job.create(42)", "create(Job, 42)"} {
+		expectError(t, analyze(t, "model Job @noTime { id: Int @id @auto } fn add(): Job { return "+call+" }"),
+			"create requires named field arguments")
+	}
+	expectNoErrors(t, analyze(t, "fn create(value: Int): Int { return value } fn add(): Int { return create(42) }"))
+	expectError(t, analyze(t, "model Base @noTime { jobKey: Int @serial } model Job : Base @noTime { name: String } fn add(): Job { return Job.create(jobKey: 9, name: \"x\") }"),
+		"cannot set database-generated field 'Job.jobKey'")
+	for _, field := range []string{
+		"Int? @auto", "Int = 23 @auto", "[Int] @auto", "Int? @serial", "[Int] @serial",
+		"Int = 23 @id @auto @serial", "String @serial",
+	} {
+		expectError(t, analyze(t, "model Job @noTime { jobKey: "+field+" }"), "non-null Int without a default")
+	}
+	for _, field := range []string{"Int @auto", "Int @serial", "Int @id @auto @serial"} {
+		expectError(t, analyze(t, "model Job @noTime { jobKey: "+field+" @beforeSave { it += 10 } }"),
+			"@beforeSave cannot run on a database-generated integer")
+		expectError(t, analyze(t, "fn reject(i: Int): Int { throw error.NotFound } model Job @noTime { jobKey: "+field+" @beforeSave { reject(it) } }"),
+			"@beforeSave cannot run on a database-generated integer")
+		for _, call := range []string{"Job.create(jobKey: 42)", "create(Job, jobKey: 42)"} {
+			expectError(t, analyze(t, "model Job @noTime { jobKey: "+field+" } fn add(): Job { return "+call+" }"),
+				"cannot set database-generated field 'Job.jobKey'")
+		}
+	}
+	expectNoErrors(t, analyze(t, `model Job @noTime { jobKey: Int @id @beforeSave { it += 1 } }
+		fn add(): Job { return Job.create(jobKey: 42) }`))
+	expectNoErrors(t, analyze(t, `model Job @noTime { id: UUID @id @auto @beforeSave { it } }`))
+}
+
+func TestSerialPrimaryKeyPrecedesConventionalID(t *testing.T) {
+	for _, source := range []string{
+		`model Job @noTime { id: String jobKey: Int @serial }`,
+		`model Base @noTime { jobKey: Int @serial } model Job : Base @noTime { id: String }`,
+	} {
+		expectNoErrors(t, analyze(t, source+` api read(k: Int): Job? { return Job.load(k) }`))
+		expectError(t, analyze(t, source+` api read(k: String): Job? { return Job.load(k) }`), "load key expects 'Int'")
+	}
+	expectNoErrors(t, analyze(t, `model Job @noTime { id: Int @auto jobKey: Int @serial @id }`))
+}
+
 func TestInheritedModelsRejectMultiplePrimaryKeys(t *testing.T) {
 	for _, source := range []string{
+		`model Job @noTime { id: Int @id jobKey: Int @serial }`,
+		`model Job @noTime { firstKey: Int @serial secondKey: Int @serial }`,
+		`model Base @noTime { jobKey: Int @serial } model Job : Base @noTime { id: Int @id }`,
 		`model Base @noTime { key: String @id } model Child : Base @noTime { id: Int @id }`,
 		`model Left @noTime { key: String @id } model Right @noTime { uuid: UUID @id } model Child : Left, Right @noTime { name: String }`,
 	} {

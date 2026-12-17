@@ -187,12 +187,13 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		if err != nil {
 			return nil, err
 		}
-		cs.PK, cs.Serial = columnKeyDirectives(f.Directives)
+		var automatic bool
+		cs.PK, cs.Serial, automatic = inferred.ColumnKeyDirectives(f.Directives)
 		// Generated writes omit automatic integers. Preserve explicit @serial
 		// semantics and keep an automatic non-key column out of the primary key.
-		if !cs.Serial && f.Type.Name == "Int" && hasDirective(f.Directives, "auto") {
+		if automatic && f.Type.Name == "Int" {
 			if f.Type.Nullable || f.Default != nil {
-				return nil, fmt.Errorf("Int @auto requires a non-nullable field without an explicit default")
+				return nil, fmt.Errorf("Int @auto or @serial requires a non-nullable field without an explicit default")
 			}
 			cs.Serial = true
 		}
@@ -215,18 +216,6 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		}
 	}
 	return cs, nil
-}
-
-func columnKeyDirectives(directives []*ast.Directive) (primaryKey, serial bool) {
-	for _, directive := range directives {
-		switch directive.Name {
-		case "id":
-			primaryKey = true
-		case "serial":
-			return true, true
-		}
-	}
-	return primaryKey, false
 }
 
 // decimalListColumnType applies @decimal to each numeric array element.

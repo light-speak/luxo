@@ -6,8 +6,26 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
+func TestColumnKeyDirectives(t *testing.T) {
+	for _, sample := range []struct {
+		name                       string
+		primary, serial, automatic bool
+	}{
+		{"auto", false, false, true},
+		{"id", true, false, false},
+		{"serial", true, true, true},
+		{"unique", false, false, false},
+	} {
+		primary, serial, automatic := ColumnKeyDirectives([]*ast.Directive{{Name: sample.name}})
+		if primary != sample.primary || serial != sample.serial || automatic != sample.automatic {
+			t.Errorf("@%s: primary=%t serial=%t automatic=%t", sample.name, primary, serial, automatic)
+		}
+	}
+}
+
 func TestPrimaryKeyField(t *testing.T) {
 	plain := &ast.FieldDecl{Name: "id", Type: &ast.TypeRef{Name: "Int"}}
+	serial := &ast.FieldDecl{Name: "jobKey", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "serial"}}}
 	custom := &ast.FieldDecl{Name: "key", Type: &ast.TypeRef{Name: "String"}, Directives: []*ast.Directive{{Name: "id"}}}
 	for _, sample := range []struct {
 		model *ast.ModelDecl
@@ -16,6 +34,7 @@ func TestPrimaryKeyField(t *testing.T) {
 		{nil, nil}, {&ast.ModelDecl{}, nil},
 		{&ast.ModelDecl{Fields: []*ast.FieldDecl{{Name: "id"}}}, nil},
 		{&ast.ModelDecl{Fields: []*ast.FieldDecl{plain}}, plain},
+		{&ast.ModelDecl{Fields: []*ast.FieldDecl{plain, serial}}, serial},
 		{&ast.ModelDecl{Fields: []*ast.FieldDecl{plain, custom}}, custom},
 		{&ast.ModelDecl{Fields: []*ast.FieldDecl{{Name: "name", Type: &ast.TypeRef{Name: "String"}, Directives: []*ast.Directive{{Name: "unique"}}}}}, nil},
 	} {

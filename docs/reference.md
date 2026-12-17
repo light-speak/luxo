@@ -349,7 +349,9 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists. `luxo migrate up --dry-run` reads the pending plan without creating the history table or running migration SQL.
 
-With `id: Int @id @auto`, a new table gets a 64-bit identity column. PostgreSQL fills omitted IDs and accepts explicit IDs during imports. `@smallint` selects a 16-bit identity. Explicit `@serial` keeps the existing 32-bit sequence even when paired with `@auto`. Automatic integers without `@serial` must be non-nullable and have no explicit default.
+With `id: Int @id @auto`, a new table gets a 64-bit identity column. `@smallint` selects a 16-bit identity. An explicit `@serial` declares a primary key with a 32-bit sequence, even when paired with `@auto`. For example, with `jobKey: Int @serial`, the `id` argument to generated CRUD operations selects `job_key`. Declare only one primary key per model.
+
+Use a non-nullable integer without a default or `@beforeSave`. Omit it from `create` so PostgreSQL supplies the value. To import explicit IDs, use SQL and check the sequence afterward.
 
 For a Beta.1 table with a plain `BIGINT PRIMARY KEY`, keep all applied SQL files intact. Check that the column has no default or existing sequence and that the largest ID leaves room for another value. Pause writes and add a new numbered migration. This example assumes `Task.id` maps to `tasks.id` in the migration schema.
 

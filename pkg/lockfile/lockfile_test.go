@@ -1867,6 +1867,12 @@ func TestInternalAPIHelperBoundaries(t *testing.T) {
 	if got := modelPrimaryKeyName(&ast.ModelDecl{Fields: []*ast.FieldDecl{{Name: "key", Directives: []*ast.Directive{{Name: "id"}}}}}); got != "key" {
 		t.Fatalf("directed primary key = %q", got)
 	}
+	if got := modelPrimaryKeyName(&ast.ModelDecl{Fields: []*ast.FieldDecl{
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+		{Name: "jobKey", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "serial"}}},
+	}}); got != "jobKey" {
+		t.Fatalf("serial primary key = %q", got)
+	}
 	if got := modelPrimaryKeyName(&ast.ModelDecl{Fields: []*ast.FieldDecl{{Name: "id"}}}); got != "id" {
 		t.Fatalf("conventional primary key = %q", got)
 	}

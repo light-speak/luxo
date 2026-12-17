@@ -715,6 +715,8 @@ func TestMigrationCLIWithPostgreSQL(t *testing.T) {
 		{"verify_column_drift", testMigrationCLIVerifyColumnDrift},
 		{"int_auto", testMigrationCLIIntAuto},
 		{"int_auto_upgrade", testMigrationCLIUpgradeIntAuto},
+		{"int_auto_upgrade_empty", func(t *testing.T, db *pg.DB) { verifyIntAutoUpgrade(t, db, "", 1) }},
+		{"int_auto_upgrade_nonpositive", func(t *testing.T, db *pg.DB) { verifyIntAutoUpgrade(t, db, "(-7), (0)", 1) }},
 		{"decimal_array_precision", testMigrationCLIDecimalArrayPrecision},
 		{"float_array_decimal", testMigrationCLIFloatArrayDecimal},
 		{"verify_before_migration", testMigrationCLIVerifyBeforeMigration},
@@ -987,6 +989,10 @@ func testMigrationCLIIntAuto(t *testing.T, db *pg.DB) {
 		}
 	}
 	insert(1)
+	if _, err := pg.Exec(ctx, db, "INSERT INTO tasks(id, name) VALUES (100, 'import')"); err != nil {
+		t.Fatal(err)
+	}
+	insert(2)
 	if _, err := pg.Exec(ctx, db, "ALTER TABLE tasks ALTER COLUMN id RESTART WITH 2147483648"); err != nil {
 		t.Fatal(err)
 	}
@@ -1000,6 +1006,11 @@ func testMigrationCLIIntAuto(t *testing.T, db *pg.DB) {
 }
 
 func testMigrationCLIUpgradeIntAuto(t *testing.T, db *pg.DB) {
+	verifyIntAutoUpgrade(t, db, "(1), (2147483648)", 2147483649)
+}
+
+func verifyIntAutoUpgrade(t *testing.T, db *pg.DB, values string, want int64) {
+	t.Helper()
 	const path = "origin/task.luxo"
 	writeCoverageFile(t, path, "model Task @noTime { id: Int @id }")
 	command := newMigrationCLICommand(t)
@@ -1007,8 +1018,10 @@ func testMigrationCLIUpgradeIntAuto(t *testing.T, db *pg.DB) {
 		t.Fatal(err)
 	}
 	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 1)
-	if _, err := pg.Exec(t.Context(), db, "INSERT INTO tasks (id) VALUES (1), (2147483648)"); err != nil {
-		t.Fatal(err)
+	if values != "" {
+		if _, err := pg.Exec(t.Context(), db, "INSERT INTO tasks (id) VALUES "+values); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writeCoverageFile(t, path, "model Task @noTime { id: Int @id @auto }")
 	if err := runMigrateDiff(command, nil); err == nil || !strings.Contains(err.Error(), "explicit migration") {
@@ -1027,8 +1040,8 @@ ALTER TABLE tasks ALTER COLUMN id DROP IDENTITY;
 	assertMigrationCLICommand(t, db, command, runMigrateUp, nil, 2)
 	assertMigrationCLICommand(t, db, command, runMigrateVerify, nil, 2)
 	id, err := pg.QueryScalar[int64](t.Context(), db, "INSERT INTO tasks DEFAULT VALUES RETURNING id")
-	if err != nil || id != 2147483649 {
-		t.Fatalf("upgraded sequence = %d: %v", id, err)
+	if err != nil || id != want {
+		t.Fatalf("upgraded sequence = %d, want %d: %v", id, want, err)
 	}
 	const snapshot = "migrations/.state.json"
 	state, err := codegen.LoadState(snapshot)

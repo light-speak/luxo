@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 )
@@ -49,7 +50,7 @@ func declaredMutationKey(fields []*ast.FieldDecl) string {
 		if field.Type == nil || field.Type.IsList {
 			continue
 		}
-		if primaryKey, _ := columnKeyDirectives(field.Directives); primaryKey {
+		if primaryKey, _, _ := inferred.ColumnKeyDirectives(field.Directives); primaryKey {
 			if name != "" {
 				return ""
 			}

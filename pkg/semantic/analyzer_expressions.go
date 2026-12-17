@@ -1539,7 +1539,7 @@ func resolvedPrimaryKeyField(modelType *ResolvedType) *FieldInfo {
 		return nil
 	}
 	for _, field := range modelType.Fields {
-		if field != nil && slices.Contains(field.Directives, "id") {
+		if declaresPrimaryKey(field) {
 			return field
 		}
 	}
@@ -1554,6 +1554,10 @@ func resolvedPrimaryKeyField(modelType *ResolvedType) *FieldInfo {
 	return modelType.LookupField("id")
 }
 
+func declaresPrimaryKey(field *FieldInfo) bool {
+	return field != nil && (slices.Contains(field.Directives, "id") || slices.Contains(field.Directives, "serial"))
+}
+
 // Match expanded-field precedence: local names and earlier parents shadow later
 // declarations. An overridden @id must not reappear through another ancestor.
 func inheritedPrimaryKeyField(root, current *ResolvedType, visited map[*ResolvedType]bool) *FieldInfo {
@@ -1562,7 +1566,7 @@ func inheritedPrimaryKeyField(root, current *ResolvedType, visited map[*Resolved
 	}
 	visited[current] = true
 	for _, field := range current.Fields {
-		if field != nil && slices.Contains(field.Directives, "id") && root.LookupField(field.Name) == field {
+		if declaresPrimaryKey(field) && root.LookupField(field.Name) == field {
 			return field
 		}
 	}
@@ -1653,7 +1657,8 @@ func (a *Analyzer) checkChainCreateRequiredFields(e *ast.CallExpr) {
 	if !ok || modelType.Fields == nil {
 		return
 	}
-	provided := collectProvidedFields(e.Args)
+	provided := map[string]bool{}
+	a.checkCreateInputs(modelType, e.Args, provided)
 	for _, field := range modelType.Fields {
 		if isAutoManagedField(field) || provided[field.Name] {
 			continue
@@ -1676,7 +1681,8 @@ func (a *Analyzer) checkCreateRequiredFields(e *ast.CallExpr) {
 	if !ok || modelType.Fields == nil {
 		return
 	}
-	provided := collectProvidedFields(e.Args[1:])
+	provided := map[string]bool{}
+	a.checkCreateInputs(modelType, e.Args[1:], provided)
 	for _, field := range modelType.Fields {
 		if isAutoManagedField(field) || provided[field.Name] {
 			continue
@@ -1686,14 +1692,20 @@ func (a *Analyzer) checkCreateRequiredFields(e *ast.CallExpr) {
 	}
 }
 
-func collectProvidedFields(args []*ast.NamedArg) map[string]bool {
-	provided := map[string]bool{}
+func (a *Analyzer) checkCreateInputs(model *ResolvedType, args []*ast.NamedArg, provided map[string]bool) {
 	for _, arg := range args {
-		if arg.Name != "" {
-			provided[arg.Name] = true
+		if arg.Name == "" {
+			a.addError(arg.Value.GetPos(), "create requires named field arguments / create 必须按字段名传参")
+			continue
+		}
+		provided[arg.Name] = true
+		field := model.LookupField(arg.Name)
+		if field != nil && field.Type != nil && field.Type.Kind == TypeInt &&
+			(hasDirective(field.Directives, "auto") || hasDirective(field.Directives, "serial")) {
+			a.addError(arg.Value.GetPos(), "cannot set database-generated field '%s.%s' in create / 创建记录时不能指定数据库自增字段 '%s.%s'",
+				model.Name, arg.Name, model.Name, arg.Name)
 		}
 	}
-	return provided
 }
 
 // isAutoManagedField returns true for fields that don't need explicit values in create().
@@ -1701,7 +1713,7 @@ func isAutoManagedField(field *FieldInfo) bool {
 	if field.Nullable || field.HasDefault || field.Computed || field.IsMethod {
 		return true
 	}
-	if hasDirective(field.Directives, "auto") || hasDirective(field.Directives, "id") {
+	if hasDirective(field.Directives, "auto") || declaresPrimaryKey(field) {
 		return true
 	}
 	// Relation fields (model type or list of model) are not database columns

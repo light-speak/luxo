@@ -330,7 +330,9 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。
 
-新建表时，`id: Int @id @auto` 生成 64 位自增列。省略 ID 时由 PostgreSQL 赋值，导入时可指定 ID。`@smallint` 对应 16 位。显式写了 `@serial` 时沿用原有的 32 位序列，即使同时写了 `@auto`。没有 `@serial` 的自增整数字段必须非空，不能再声明默认值。
+新建表时，`id: Int @id @auto` 生成 64 位自增列，`@smallint` 对应 16 位。显式写了 `@serial` 就声明了主键，即使同时写了 `@auto` 也沿用原有的 32 位序列。例如，声明 `jobKey: Int @serial` 后，生成的 CRUD 接口用参数 `id` 匹配 `job_key` 列。每个模型只能声明一个主键。
+
+自增整数字段必须非空，不能设置默认值或 `@beforeSave`。调用 `create` 时省略该字段，由 PostgreSQL 赋值。导入时需要指定 ID，可直接用 SQL 写入，随后核对序列。
 
 如果 Beta.1 的旧表是普通 `BIGINT PRIMARY KEY`，保留已执行的 SQL 文件。先确认该列没有默认值或已有序列，最大 ID 仍有递增空间，再暂停写入，新增一个编号靠后的迁移文件。以下示例假设 `Task.id` 对应迁移所在 schema 的 `tasks.id`。
 
