@@ -1,6 +1,6 @@
 import type { LuxoAPI, LuxoField, LuxoParam, LuxoSchema } from '@luxojs/client'
 import { schemaEntry } from './codegen-response'
-import { sealedCaseName, sealedFields } from './codegen-sealed'
+import { genEmptySealedWriter, sealedCaseName, sealedFields } from './codegen-sealed'
 
 type Field = LuxoField | LuxoParam
 type InputName = (name: string) => string
@@ -33,9 +33,12 @@ export function genJSONInputCodecs(schema: LuxoSchema, names: Iterable<string>, 
   for (const name of names) {
     const owner = schemaEntry(schema.sealeds, name)
     if (owner) {
+      if (!owner.variants.length) {
+        out += genEmptySealedWriter(name, inputName(name), true)
+        continue
+      }
       out += `function writeJSON$${name}(writer: JSONRequestWriter, source: Types.${inputName(name)}, depth = 1): void {\n`
       out += "  if (depth + 1 > 64) throw new RangeError('model nesting exceeds 64 levels')\n"
-      if (!owner.variants.length) { out += `  throw new TypeError('${name} has no values')\n}\n\n`; continue }
       out += `  if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('${name} must be a sealed value')\n  switch (source.$case) {\n`
       for (const variant of owner.variants) {
         out += `    case '${variant.name}':\n      writer.writeRaw(${JSON.stringify(`{${JSON.stringify(variant.name)}:`)})\n`
@@ -97,7 +100,7 @@ function writeScalar(field: Field, source: string, depth: string, indent: string
   }
 }
 
-export function jsonInputNames(schema: LuxoSchema, apis: readonly LuxoAPI[]): Set<string> {
+export function jsonInputNames(schema: LuxoSchema, apis: Iterable<LuxoAPI>): Set<string> {
   const names = new Set<string>()
   const visit = (field: Field): void => {
     if ((field.type !== 'Model' && field.type !== 'Sealed') || !field.typeName || names.has(field.typeName)) return
