@@ -251,3 +251,76 @@ func TestNATSCanceledDeliveryLeavesMessageForRedelivery(t *testing.T) {
 		t.Fatal("fixture did not cancel")
 	}
 }
+
+func TestNATSInFlightRedeliveryDoesNotExhaustTask(t *testing.T) {
+	q, js, ctx, name := queueNamingFixture(t)
+	q.cfg.MaxRetries = 1
+	cleanupQueueStream(t, js, streamName(name))
+	cleanupQueueStream(t, js, streamName(name+dlqSuffix))
+	if err := q.Publish(ctx, name, []byte("active")); err != nil {
+		t.Fatal(err)
+	}
+	c, err := js.CreateOrUpdateConsumer(ctx, streamName(name), jetstream.ConsumerConfig{
+		Durable: streamName(name) + "_worker", AckPolicy: jetstream.AckExplicitPolicy,
+		AckWait: 50 * time.Millisecond, MaxDeliver: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Next(jetstream.FetchMaxWait(2 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pause the renewal scheduler to model a missed progress update.
+	renewal := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	calls := 0
+	handler := func(context.Context, []byte) error { calls++; return nil }
+	renewal.handle(first, func(parent context.Context, held jetstream.Msg) {
+		next, err := c.Next(jetstream.FetchMaxWait(2 * time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta, err := next.Metadata(); err != nil || meta.NumDelivered != 2 {
+			t.Fatalf("expected a real redelivery: %v %v", meta, err)
+		}
+		renewal.handle(next, func(ctx context.Context, msg jetstream.Msg) {
+			q.handleDelivery(ctx, name, handler, msg)
+		})
+		q.handleDelivery(parent, name, handler, held)
+	})
+	if calls != 1 {
+		t.Fatalf("handler calls = %d", calls)
+	}
+	if _, err := js.Stream(ctx, streamName(name+dlqSuffix)); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("healthy task reached the dead-letter stream: %v", err)
+	}
+	waitNATSState(t, ctx, func() bool {
+		info, err := c.Info(ctx)
+		return err == nil && info.NumAckPending == 0
+	})
+}
+
+func TestNATSRedeliveryWhileHandlerIsRunning(t *testing.T) {
+	for _, budget := range []int{1, 2} {
+		client := newMockJSClient()
+		q := newTestNATSQueue(client, Config{MaxRetries: budget})
+		t.Cleanup(func() { q.Close() })
+		first := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}}
+		second := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}}
+		calls := 0
+		if err := q.Subscribe("tasks", func(context.Context, []byte) error {
+			calls++
+			if calls == 1 {
+				client.streams["luxo_q_tasks"].consumer.handler(second)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		client.streams["luxo_q_tasks"].consumer.handler(first)
+		if calls != 1 || !first.acked.Load() || second.acked.Load() || second.naked.Load() || len(client.published) != 0 {
+			t.Errorf("budget=%d calls=%d ack=%v duplicateAck=%v duplicateNak=%v deadLetters=%d",
+				budget, calls, first.acked.Load(), second.acked.Load(), second.naked.Load(), len(client.published))
+		}
+	}
+}

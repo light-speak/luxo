@@ -1,28 +1,47 @@
 package queue
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// natsDeliveryCount reads only the delivery count from the ACK reply subject.
+type deliveryIdentity struct {
+	sequence  uint64
+	timestamp int64
+}
+
+type natsDelivery struct {
+	identity deliveryIdentity
+	count    uint64
+}
+
+func deliveryCount(msg jetstream.Msg) uint64 {
+	if held, ok := msg.(*renewedMessage); ok {
+		return held.count
+	}
+	delivery, _ := readNATSDelivery(msg.Reply())
+	return delivery.count
+}
+
+// readNATSDelivery reads the attempt count and stable message identity.
 // nats.go's Metadata builds a token slice and a complete metadata object on
-// every call; neither is needed for retry isolation. Keep the same v1 (9 tokens)
-// and v2 (11+ tokens) layouts as nats.go, including optional v2 suffixes, while
-// rejecting an overflowing/zero delivery count instead of wrapping it.
-func natsDeliveryCount(reply string) (uint64, error) {
-	rest, ok := strings.CutPrefix(reply, "$JS.ACK.")
+// every call. Keep the same v1 (9 tokens) and v2 (11+ tokens) layouts,
+// including optional v2 suffixes.
+func readNATSDelivery(reply string) (natsDelivery, error) {
+	const prefix = "$JS.ACK."
+	rest, ok := strings.CutPrefix(reply, prefix)
 	if !ok {
-		return 0, jetstream.ErrNotJSMessage
+		return natsDelivery{}, jetstream.ErrNotJSMessage
 	}
 	var fields [9]string
 	count := 0
 	for {
 		field, tail, more := strings.Cut(rest, ".")
 		if field == "" {
-			return 0, jetstream.ErrNotJSMessage
+			return natsDelivery{}, jetstream.ErrNotJSMessage
 		}
 		if count < len(fields) {
 			fields[count] = field
@@ -36,17 +55,47 @@ func natsDeliveryCount(reply string) (uint64, error) {
 	index := 2 // v1: stream, consumer, delivered, streamSeq, consumerSeq, time, pending.
 	if count != 7 {
 		if count < 9 {
-			return 0, jetstream.ErrNotJSMessage
+			return natsDelivery{}, jetstream.ErrNotJSMessage
 		}
 		index = 4 // v2 prepends domain and account hash.
 	}
-	text := fields[index]
-	if text[0] < '0' || text[0] > '9' {
-		return 0, jetstream.ErrNotJSMessage
+	delivered, ok := ackUnsigned(fields[index])
+	if !ok || delivered == 0 {
+		return natsDelivery{}, jetstream.ErrNotJSMessage
 	}
-	delivered, err := strconv.ParseUint(text, 10, 64)
-	if err != nil || delivered == 0 {
-		return 0, jetstream.ErrNotJSMessage
+	seq, ok := ackUnsigned(fields[index+1])
+	if !ok || seq == 0 {
+		return natsDelivery{}, jetstream.ErrNotJSMessage
 	}
-	return delivered, nil
+	timestamp, ok := ackTimestamp(fields[index+3])
+	if !ok {
+		return natsDelivery{}, jetstream.ErrNotJSMessage
+	}
+	return natsDelivery{identity: deliveryIdentity{seq, timestamp}, count: delivered}, nil
+}
+
+// ACK tokens are nonempty. Up to 19 digits always fit in an unsigned word.
+func ackUnsigned(text string) (uint64, bool) {
+	if len(text) > 19 {
+		n, err := strconv.ParseUint(text, 10, 64)
+		return n, err == nil
+	}
+	var n uint64
+	for i := 0; i < len(text); i++ {
+		digit := text[i] - '0'
+		if digit > 9 {
+			return 0, false
+		}
+		n = n*10 + uint64(digit)
+	}
+	return n, true
+}
+
+func ackTimestamp(text string) (int64, bool) {
+	if text[0] == '-' || text[0] == '+' {
+		ts, err := strconv.ParseInt(text, 10, 64)
+		return ts, err == nil
+	}
+	n, ok := ackUnsigned(text)
+	return int64(n), ok && n <= math.MaxInt64
 }

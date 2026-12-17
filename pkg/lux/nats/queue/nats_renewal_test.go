@@ -26,6 +26,20 @@ type progressMessage struct {
 
 func (m *progressMessage) InProgress() error { m.progress.Add(1); return m.progressErr }
 
+// Call with the renewal lock held or after delivery has become quiescent.
+func activeRenewalCount(r *deliveryRenewal) int {
+	count := 0
+	for _, first := range r.buckets {
+		for entry := first; entry != nil; entry = entry.next {
+			count++
+		}
+	}
+	if r.size != count {
+		return -1
+	}
+	return count
+}
+
 func TestDeliveryRenewalLifetime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newDeliveryRenewal(30*time.Millisecond, reportRenewalFailure)
@@ -49,7 +63,7 @@ func TestDeliveryRenewalLifetime(t *testing.T) {
 		})
 		close(stop)
 		<-done
-		if len(r.active) != 0 {
+		if activeRenewalCount(r) != 0 {
 			t.Fatal("completed task retained")
 		}
 	})
@@ -77,6 +91,95 @@ func TestDeliveryRenewalFailureCancelsWithoutAcknowledging(t *testing.T) {
 			t.Fatal("failed lease acknowledged")
 		}
 	})
+}
+
+func TestSingleDeliveryRenewalDoesNotAllocateMap(t *testing.T) {
+	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	message := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}}
+	for range 2 {
+		r.handle(message, func(_ context.Context, held jetstream.Msg) {
+			if &r.buckets[0] != &r.inline[0] {
+				t.Fatal("single delivery allocated a separate index")
+			}
+			if err := held.Ack(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDeliveryRenewalKeepsTrackedDeliveryWhenFirstSlotClears(t *testing.T) {
+	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	first := r.hold(&mockMsg{})
+	failure := errors.New("progress unavailable")
+	message := &progressMessage{
+		mockMsg:     &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}},
+		progressErr: failure,
+	}
+	held := r.hold(message)
+	if activeRenewalCount(r) != 2 || held == nil {
+		t.Fatal("distinct deliveries did not overlap")
+	}
+	first.release()
+	if duplicate := r.hold(message); duplicate != nil {
+		t.Fatal("an empty first slot bypassed the tracked delivery")
+	}
+	failures := r.renewActive()
+	if len(failures) != 1 || !errors.Is(failures[0], failure) || !errors.Is(context.Cause(held.ctx), failure) {
+		t.Fatal("overlapping delivery did not lose its lease", failures)
+	}
+	next := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}}
+	replacement := r.hold(next)
+	if replacement == nil {
+		t.Fatal("replacement was rejected after lease loss")
+	}
+	held.release()
+	if activeRenewalCount(r) != 1 || r.hold(next) != nil {
+		t.Fatal("old release removed the replacement")
+	}
+	replacement.release()
+	if activeRenewalCount(r) != 0 {
+		t.Fatal("overlapping delivery remained tracked")
+	}
+}
+
+func TestDeliveryRenewalAllowsReplacementAfterLeaseLoss(t *testing.T) {
+	failure := errors.New("lease lost")
+	r := newDeliveryRenewal(time.Second, func(error) {})
+	first := r.hold(&progressMessage{mockMsg: &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}}, progressErr: failure})
+	next := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}}
+	r.handle(next, func(context.Context, jetstream.Msg) { t.Error("live delivery was replaced") })
+	r.renew()
+	if !errors.Is(context.Cause(first.ctx), failure) {
+		t.Fatal("original delivery did not lose its lease")
+	}
+	replacement := r.hold(next)
+	if replacement == nil || deliveryCount(replacement) != 2 {
+		t.Fatal("replacement was rejected after lease loss")
+	}
+	first.release()
+	if activeRenewalCount(r) != 1 || r.hold(next) != nil {
+		t.Fatal("old delivery released the replacement")
+	}
+	if err := replacement.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	replacement.release()
+	if !next.acked.Load() || activeRenewalCount(r) != 0 {
+		t.Fatal("replacement did not finish cleanly")
+	}
+}
+
+func TestDeliveryRenewalPreservesWideDeliveryCount(t *testing.T) {
+	r := newDeliveryRenewal(time.Second, func(error) {})
+	for _, want := range []uint64{uint64(^uint32(0)) - 1, uint64(^uint32(0)), uint64(^uint32(0)) + 1, ^uint64(0)} {
+		message := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: want}}
+		r.handle(message, func(_ context.Context, held jetstream.Msg) {
+			if got := deliveryCount(held); got != want {
+				t.Fatalf("held delivery count = %d, want %d", got, want)
+			}
+		})
+	}
 }
 
 func TestLostRenewalDoesNotTriggerDeadLetter(t *testing.T) {
@@ -113,7 +216,7 @@ func TestLostRenewalDoesNotTriggerDeadLetter(t *testing.T) {
 				if len(client.published) != 0 || message.acked.Load() || message.naked.Load() {
 					t.Fatal("lost renewal must leave delivery for broker recovery")
 				}
-				if len(r.active) != 0 {
+				if activeRenewalCount(r) != 0 {
 					t.Fatal("abnormal handler retained")
 				}
 			})
@@ -152,7 +255,7 @@ func TestDeliveryRenewalContinuesWhileConsumerDrains(t *testing.T) {
 		}
 		close(release)
 		<-c.Done()
-		if !message.acked.Load() || len(r.active) != 0 {
+		if !message.acked.Load() || activeRenewalCount(r) != 0 {
 			t.Fatal("drain did not finalize accepted task")
 		}
 	})
@@ -237,7 +340,7 @@ func testRenewalFailureDuringDrain(t *testing.T, workers int, mode string) {
 	if message.acked.Load() || message.naked.Load() || len(client.published) != 0 {
 		t.Fatal("lost delivery was acknowledged or transferred")
 	}
-	if len(renewal.active) != 0 {
+	if activeRenewalCount(renewal) != 0 {
 		t.Fatal("completed drain retained delivery")
 	}
 	if inner.parallel != nil && len(inner.parallel.slots) != 0 {
@@ -246,5 +349,142 @@ func testRenewalFailureDuringDrain(t *testing.T, workers int, mode string) {
 	time.Sleep(100 * time.Millisecond)
 	if message.progress.Load() != 1 {
 		t.Fatal("renewal continued after completion")
+	}
+}
+
+func TestDeliveryRenewalAdmissionBeforeWorkerCleanup(t *testing.T) {
+	failure := errors.New("acknowledgement write failed")
+	for _, tc := range []struct {
+		name string
+		nak  bool
+		err  error
+	}{
+		{"ack", false, nil}, {"failed-ack", false, failure},
+		{"nak", true, nil}, {"failed-nak", true, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+			m := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}, ackErr: tc.err, nakErr: tc.err}
+			for _, overlap := range []bool{false, true} {
+				if overlap {
+					extra := r.hold(&mockMsg{})
+					defer extra.release()
+				}
+				first := r.hold(m)
+				var err error
+				if tc.nak {
+					err = first.NakWithDelay(time.Millisecond)
+				} else {
+					err = first.Ack()
+				}
+				if err != tc.err {
+					t.Fatalf("write error = %v, want %v", err, tc.err)
+				}
+				second := r.hold(&mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}})
+				retry := tc.nak || tc.err != nil
+				if (second != nil) != retry {
+					t.Fatalf("overlap=%t: admitted delivery before release = %t, want %t", overlap, second != nil, retry)
+				}
+				if tc.err != nil && context.Cause(first.ctx) != tc.err {
+					t.Fatal("lost the acknowledgement failure")
+				}
+				first.release()
+				if retry {
+					if dup := r.hold(m); dup != nil {
+						dup.release()
+						t.Error("old release removed the retry")
+					}
+					second.release()
+				}
+			}
+		})
+	}
+}
+
+// Only internal envelopes can be reused. Handlers may retain their own context.
+func TestRenewalRecycleClearsReferencesAndKeepsAttemptContextsSeparate(t *testing.T) {
+	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	held := r.hold(&mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}})
+	old := held.ctx
+	slot := make(chan struct{}, 1)
+	slot <- struct{}{}
+	held.capacity = slot
+	if err := held.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	held.release()
+	if len(slot) != 0 || old.Err() != context.Canceled {
+		t.Fatal("delivery resources retained")
+	}
+	if r.free != held || held.Msg != nil || held.owner != nil || held.ctx != nil || held.cancel != nil || held.capacity != nil || held.next != nil {
+		t.Fatal("idle entry still holds a task reference")
+	}
+	retry := r.hold(&mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}})
+	defer retry.release()
+	if retry != held || retry.ctx == old || retry.ctx.Err() != nil || retry.finished || retry.capacity != nil || deliveryCount(retry) != 2 {
+		t.Fatal("attempt state crossed a delivery boundary")
+	}
+}
+
+func TestDeliveryRenewalInitialBatchAllocations(t *testing.T) {
+	const size = queuePrefetchLimit
+	var batch [size]deliveryBenchmarkMessage
+	var held [size]*renewedMessage
+	for i := range batch {
+		batch[i].reply = fmt.Sprintf("$JS.ACK.stream.consumer.1.%d.%d.123456789.0", i+1, i+1)
+	}
+	n := testing.AllocsPerRun(10, func() {
+		r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+		for i := range batch {
+			held[i] = r.hold(&batch[i])
+		}
+		for _, m := range held {
+			m.release()
+		}
+	})
+	// One envelope, context and cancel function per message. The renewal and
+	// its entire prefetch index need at most two more allocations.
+	if n > 3*size+2 {
+		t.Fatalf("first batch allocated %.0f objects, want at most %d", n, 3*size+2)
+	}
+}
+
+func TestDeliveryRenewalCollidingSequences(t *testing.T) {
+	const size = 2*queuePrefetchLimit + 1
+	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	var batch [size]deliveryBenchmarkMessage
+	var held [size]*renewedMessage
+	for i := range batch {
+		// Exercise a sparse stream and two messages from distinct stream
+		// lifetimes with the same sequence but different timestamps.
+		seq := 1 + max(i-1, 0)*queuePrefetchLimit
+		batch[i].reply = fmt.Sprintf("$JS.ACK.stream.consumer.1.%d.1.%d.0", seq, 123456789+i)
+		held[i] = r.hold(&batch[i])
+		if held[i] == nil {
+			t.Fatalf("distinct delivery %d rejected", i)
+		}
+	}
+	for i := range batch {
+		if r.hold(&batch[i]) != nil {
+			t.Fatalf("duplicate %d admitted", i)
+		}
+	}
+	for _, i := range []int{0, size / 2, size - 1} {
+		old := held[i]
+		old.cancel(context.Canceled)
+		held[i] = r.hold(&batch[i])
+		if held[i] == nil {
+			t.Fatalf("replacement %d rejected", i)
+		}
+		old.release()
+		if r.hold(&batch[i]) != nil {
+			t.Fatalf("replacement %d lost", i)
+		}
+	}
+	for i := range held {
+		held[(i*2)%size].release()
+	}
+	if n := activeRenewalCount(r); n != 0 {
+		t.Fatal("leaked active messages", n)
 	}
 }

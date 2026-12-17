@@ -117,6 +117,10 @@ func (b *batchMessages) fetchBatch() error {
 			continue
 		}
 		held := b.renewal.hold(msg)
+		if held == nil {
+			b.releaseSlots(1)
+			continue
+		}
 		held.capacity = b.slots
 		b.jobs <- held // Every queued item already owns a reserved capacity slot.
 	}

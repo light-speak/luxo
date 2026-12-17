@@ -14,6 +14,8 @@ import (
 )
 
 func TestNATSQueueUsesConfiguredConcurrency(t *testing.T) {
+	// Keep the workers busy while the renewal index grows past its inline storage.
+	const deliveries = 16
 	observer, err := nats.Connect(natsTestURL(t))
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +40,7 @@ func TestNATSQueueUsesConfiguredConcurrency(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
-	entered := make(chan struct{}, 8)
+	entered := make(chan struct{}, deliveries)
 	var active, maximum atomic.Int32
 	handler := func(context.Context, []byte) error {
 		current := active.Add(1)
@@ -57,7 +59,7 @@ func TestNATSQueueUsesConfiguredConcurrency(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	for range 8 {
+	for range deliveries {
 		if err := q.Publish(ctx, name, []byte("work")); err != nil {
 			t.Fatal(err)
 		}
@@ -86,14 +88,9 @@ func TestNATSQueueUsesConfiguredConcurrency(t *testing.T) {
 		t.Fatalf("broker deliveries exceed bounded intake: %d", info.NumAckPending)
 	}
 	renewal := q.consumers[0].(*renewingConsumer).renewal
-	renewal.mu.Lock()
-	tracked := len(renewal.active)
-	renewal.mu.Unlock()
-	if tracked != 8 {
-		t.Fatalf("running and waiting messages must all be renewed: tracked=%d", tracked)
-	}
+	waitForTrackedDeliveries(t, ctx, renewal, entered, deliveries)
 	releaseOnce.Do(func() { close(release) })
-	for range 8 - cfg.Concurrency {
+	for range deliveries - cfg.Concurrency {
 		select {
 		case <-entered:
 		case <-ctx.Done():
@@ -102,6 +99,25 @@ func TestNATSQueueUsesConfiguredConcurrency(t *testing.T) {
 	}
 	if maximum.Load() != int32(cfg.Concurrency) {
 		t.Fatalf("maximum active=%d", maximum.Load())
+	}
+}
+
+func waitForTrackedDeliveries(t *testing.T, ctx context.Context, renewal *deliveryRenewal, entered <-chan struct{}, want int) {
+	t.Helper()
+	for {
+		renewal.mu.Lock()
+		tracked := activeRenewalCount(renewal)
+		renewal.mu.Unlock()
+		if tracked == want {
+			return
+		}
+		select {
+		case <-entered:
+			t.Fatal("exceeded configured concurrency while waiting for intake")
+		case <-ctx.Done():
+			t.Fatalf("running and waiting messages must all be renewed: tracked=%d", tracked)
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 
@@ -351,7 +367,7 @@ func TestNATSQueuedTasksRenewBeforeWorkerIsAvailable(t *testing.T) {
 	renewal := q.consumers[0].(*renewingConsumer).renewal
 	for {
 		renewal.mu.Lock()
-		held := len(renewal.active)
+		held := activeRenewalCount(renewal)
 		renewal.mu.Unlock()
 		if held == 8 {
 			break

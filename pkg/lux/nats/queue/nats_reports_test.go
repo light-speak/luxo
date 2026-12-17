@@ -296,8 +296,8 @@ func TestBatchWorkerGoexitUsesBoundedReports(t *testing.T) {
 			synctest.Wait()
 			c.Stop()
 			<-c.Done()
-			if calls.Load() != 2 || len(writer.entered) != 1 || len(r.active) != 0 || len(c.messages.slots) != 0 {
-				t.Fatalf("workers=%d calls=%d diagnostics=%d active=%d capacity=%d", workers, calls.Load(), len(writer.entered), len(r.active), len(c.messages.slots))
+			if calls.Load() != 2 || len(writer.entered) != 1 || activeRenewalCount(r) != 0 || len(c.messages.slots) != 0 {
+				t.Fatalf("workers=%d calls=%d diagnostics=%d active=%d capacity=%d", workers, calls.Load(), len(writer.entered), activeRenewalCount(r), len(c.messages.slots))
 			}
 		})
 	}

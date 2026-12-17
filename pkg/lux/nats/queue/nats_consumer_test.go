@@ -364,7 +364,8 @@ func TestMessageConsumerDropsPullCompletedAfterStop(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r := newDeliveryRenewal(time.Second, reportRenewalFailure)
 			held := r.hold(&mockMsg{})
-			held.capacity = make(chan struct{}, 1)
+			capacity := make(chan struct{}, 1)
+			held.capacity = capacity
 			held.capacity <- struct{}{}
 			messages := &stoppedPullMessages{testMessages: newTestMessages(), entered: make(chan struct{}), release: make(chan struct{}), message: held}
 			var calls atomic.Int32
@@ -376,8 +377,8 @@ func TestMessageConsumerDropsPullCompletedAfterStop(t *testing.T) {
 			c.Stop()
 			close(messages.release)
 			<-c.Done()
-			if calls.Load() != 0 || len(r.active) != 0 || len(held.capacity) != 0 {
-				t.Fatalf("workers=%d calls=%d active=%d capacity=%d", workers, calls.Load(), len(r.active), len(held.capacity))
+			if calls.Load() != 0 || activeRenewalCount(r) != 0 || len(capacity) != 0 {
+				t.Fatalf("workers=%d calls=%d active=%d capacity=%d", workers, calls.Load(), activeRenewalCount(r), len(capacity))
 			}
 		})
 	}

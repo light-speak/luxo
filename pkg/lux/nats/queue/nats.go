@@ -410,9 +410,9 @@ func (n *NATSQueue) handleDelivery(ctx context.Context, queue string, handler Ha
 	if ctx.Err() != nil {
 		return
 	}
-	delivered, err := natsDeliveryCount(msg.Reply())
-	if err != nil {
-		n.reportRenewal(queueDiagnostic{queue: queue, operation: "invalid delivery metadata", cause: err})
+	delivered := deliveryCount(msg)
+	if delivered == 0 {
+		n.reportRenewal(queueDiagnostic{queue: queue, operation: "invalid delivery metadata", cause: jetstream.ErrNotJSMessage})
 		n.retryDelivery(queue, msg, 1)
 		return
 	}

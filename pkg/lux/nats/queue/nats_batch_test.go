@@ -47,19 +47,21 @@ func TestBatchIntakeBoundsAndRenewsWaitingMessages(t *testing.T) {
 		}
 		renewal.renew()
 		renewal.mu.Lock()
-		for message := range renewal.active {
-			if message.Msg.(*progressMessage).progress.Load() != 1 {
-				t.Error("waiting message not renewed")
+		for _, first := range renewal.buckets {
+			for message := first; message != nil; message = message.next {
+				if message.Msg.(*progressMessage).progress.Load() != 1 {
+					t.Error("waiting message not renewed")
+				}
 			}
 		}
-		count := len(renewal.active)
+		count := activeRenewalCount(renewal)
 		renewal.mu.Unlock()
 		if count != queuePrefetchLimit {
 			t.Fatal("waiting messages not tracked", count)
 		}
 		c.messages.Stop()
 		<-done
-		if len(renewal.active) != 0 {
+		if activeRenewalCount(renewal) != 0 {
 			t.Fatal("discarded intake retained renewal entries")
 		}
 	})
@@ -113,16 +115,50 @@ func TestBatchIntakeReleasesUnusedReservations(t *testing.T) {
 				if mode == "cancelled" || mode == "fetch-error" {
 					want = 0
 				}
-				if len(messages.slots) != want || len(renewal.active) != want || len(messages.jobs) != want {
-					t.Fatalf("reservation leak: slots=%d active=%d queued=%d want=%d", len(messages.slots), len(renewal.active), len(messages.jobs), want)
+				if len(messages.slots) != want || activeRenewalCount(renewal) != want || len(messages.jobs) != want {
+					t.Fatalf("reservation leak: slots=%d active=%d queued=%d want=%d", len(messages.slots), activeRenewalCount(renewal), len(messages.jobs), want)
 				}
 				messages.Stop()
 				messages.discardWaiting()
-				if len(messages.slots) != 0 || len(renewal.active) != 0 {
+				if len(messages.slots) != 0 || activeRenewalCount(renewal) != 0 {
 					t.Fatal("shutdown retained received messages")
 				}
 			})
 		}
+	}
+}
+
+func TestBatchIntakeKeepsTheActiveDelivery(t *testing.T) {
+	renewal := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	first := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}}
+	duplicate := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}}
+	source := fetchBatchFunc(func(int) (jetstream.MessageBatch, error) {
+		messages := make(chan jetstream.Msg, 2)
+		messages <- first
+		messages <- duplicate
+		close(messages)
+		return &readyBatch{messages: messages}, nil
+	})
+	consumer := newBatchConsumer(source, renewal, func(jetstream.Msg) {})
+	b := consumer.messages
+	b.initialize(2)
+	if !b.reserveBatch() {
+		t.Fatal("reservation failed")
+	}
+	if err := b.fetchBatch(); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.jobs) != 1 || len(b.slots) != 1 || activeRenewalCount(renewal) != 1 {
+		t.Fatalf("overlapping delivery occupied a slot: queued=%d slots=%d active=%d", len(b.jobs), len(b.slots), activeRenewalCount(renewal))
+	}
+	message := <-b.jobs
+	renewal.handle(message, func(_ context.Context, held jetstream.Msg) {
+		if held.(*renewedMessage).Msg != first || held.Ack() != nil {
+			t.Fatal("first delivery lost ownership")
+		}
+	})
+	if !first.acked.Load() || duplicate.acked.Load() || duplicate.naked.Load() || len(b.slots) != 0 || activeRenewalCount(renewal) != 0 {
+		t.Fatal("completion did not preserve ownership and release capacity")
 	}
 }
 

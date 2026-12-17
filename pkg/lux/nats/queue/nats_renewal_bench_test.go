@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -34,9 +35,50 @@ func BenchmarkDeliveryRenewalLifecycle(b *testing.B) {
 					handle(context.Background(), message)
 				}
 			}
-			if calls != b.N || len(renewal.active) != 0 {
+			if calls != b.N || activeRenewalCount(renewal) != 0 {
 				b.Fatal("incomplete lifecycle")
 			}
 		})
+	}
+}
+
+type deliveryBenchmarkMessage struct {
+	mockMsg
+	reply string
+}
+
+func (m *deliveryBenchmarkMessage) Reply() string { return m.reply }
+
+// Include admission, routing and release with immutable JetStream replies.
+// Other queued tasks stay live, as they do while a batch is being processed.
+func BenchmarkNATSDeliveryOwnership(b *testing.B) {
+	for _, queued := range []int{0, 1, queuePrefetchLimit} {
+		for _, protocol := range []string{"v1", "v2"} {
+			b.Run(fmt.Sprintf("%s/queued_%d", protocol, queued), func(b *testing.B) {
+				r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+				prefix := "$JS.ACK."
+				if protocol == "v2" {
+					prefix += "domain.account."
+				}
+				prefix += "luxo_q_tasks.luxo_q_tasks_worker.1."
+				for i := 1; i <= queued; i++ {
+					msg := &deliveryBenchmarkMessage{reply: fmt.Sprintf("%s%d.%d.1800000000123456789.0", prefix, i, i)}
+					defer r.hold(msg).release()
+				}
+				q := newTestNATSQueue(newMockJSClient(), DefaultConfig())
+				b.Cleanup(func() { q.Close() })
+				calls := 0
+				handler := func(context.Context, []byte) error { calls++; return nil }
+				route := func(ctx context.Context, msg jetstream.Msg) { q.handleDelivery(ctx, "tasks", handler, msg) }
+				msg := &deliveryBenchmarkMessage{reply: prefix + "1000001.1234567.1800000000123456789.0"}
+				b.ReportAllocs()
+				for b.Loop() {
+					r.handle(msg, route)
+				}
+				if calls != b.N || !msg.acked.Load() || msg.naked.Load() {
+					b.Fatal("incomplete delivery")
+				}
+			})
+		}
 	}
 }
