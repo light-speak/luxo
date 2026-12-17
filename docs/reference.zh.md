@@ -334,7 +334,9 @@ PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语�
 
 自增整数字段必须非空，不能设置默认值或 `@beforeSave`。调用 `create` 时省略该字段，由 PostgreSQL 赋值。导入时需要指定 ID，可直接用 SQL 写入，随后核对序列。
 
-如果 Beta.1 的旧表是普通 `BIGINT PRIMARY KEY`，保留已执行的 SQL 文件。先确认该列没有默认值或已有序列，最大 ID 仍有递增空间，再暂停写入，新增一个编号靠后的迁移文件。以下示例假设 `Task.id` 对应迁移所在 schema 的 `tasks.id`。
+从 Beta.1 的普通 `BIGINT PRIMARY KEY` 升级时，先确认 `origin/task.luxo` 中的声明为 `id: Int @id @auto`。如果仍是 `id: Int @id`，补上 `@auto`。运行 `luxo gen`，等迁移完成后再部署新生成的服务。
+
+保留已执行的 SQL 文件。确认该列没有默认值或已有序列，最大 ID 仍有递增空间，再暂停写入，新增一个编号靠后的迁移文件。以下示例假设 `Task.id` 对应迁移所在 schema 的 `tasks.id`。
 
 ```sql
 -- ====== UP ======

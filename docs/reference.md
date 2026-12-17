@@ -353,7 +353,9 @@ With `id: Int @id @auto`, a new table gets a 64-bit identity column. `@smallint`
 
 Use a non-nullable integer without a default or `@beforeSave`. Omit it from `create` so PostgreSQL supplies the value. To import explicit IDs, use SQL and check the sequence afterward.
 
-For a Beta.1 table with a plain `BIGINT PRIMARY KEY`, keep all applied SQL files intact. Check that the column has no default or existing sequence and that the largest ID leaves room for another value. Pause writes and add a new numbered migration. This example assumes `Task.id` maps to `tasks.id` in the migration schema.
+To upgrade a plain `BIGINT PRIMARY KEY` from Beta.1, first confirm that `origin/task.luxo` declares `id: Int @id @auto`. If it still declares `id: Int @id`, add `@auto`. Run `luxo gen` and keep the generated service offline until the migration is complete.
+
+Keep all applied SQL files intact. Check that the column has no default or existing sequence and that the largest ID leaves room for another value. Pause writes and add a new numbered migration. This example assumes `Task.id` maps to `tasks.id` in the migration schema.
 
 ```sql
 -- ====== UP ======
