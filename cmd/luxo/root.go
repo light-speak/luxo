@@ -5,7 +5,7 @@ import (
 )
 
 // Version identifies this candidate and may be overridden at build time via ldflags.
-var Version = "1.0.0-beta.1"
+var Version = "1.0.0-beta.2"
 
 var rootCmd = &cobra.Command{
 	Use:   "luxo",

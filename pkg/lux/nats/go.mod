@@ -3,7 +3,7 @@ module github.com/light-speak/luxo/pkg/lux/nats
 go 1.27.4
 
 require (
-	github.com/light-speak/luxo v1.0.0-beta.1
+	github.com/light-speak/luxo v1.0.0-beta.2
 	github.com/nats-io/nats.go v1.56.0
 )
 

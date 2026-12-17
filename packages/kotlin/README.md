@@ -262,18 +262,62 @@ Pass these to the generated API's `filters` / `sorters` arguments. Only advertis
 
 ## Install / 安装
 
-These coordinates target the unreleased `1.0.0-beta.1` candidate; use them after
-publication. Keep the client and field-selection plugin on the same exact version.
+This beta ships as tagged source. From `packages/kotlin` in the
+`v1.0.0-beta.2` checkout, publish the SDK, Gradle plugin and plugin marker
+to your local Maven repository with the project's JDK 26 toolchain.
+
+本版提供源码标签。在 `v1.0.0-beta.2` 的 `packages/kotlin` 目录使用 JDK 26
+执行以下命令，将 SDK、Gradle 插件和插件标记发布到本机 Maven 仓库。
+
+```sh
+./gradlew publishToMavenLocal :gradle-plugin:publishToMavenLocal
+```
+
+Add the local repository to both plugin resolution and dependency resolution
+in the consuming project. Merge the entries into existing repository blocks.
+Keep `pluginManagement` first in the settings file.
+
+在消费项目的插件仓库和依赖仓库中分别添加本地仓库。已有配置时合并到对应的
+`repositories`，并将 `pluginManagement` 放在设置文件开头。
+
+```kotlin
+// settings.gradle.kts
+pluginManagement {
+    repositories {
+        mavenLocal {
+            content {
+                includeGroup("com.luxo.select")
+                includeGroup("com.luxo")
+            }
+        }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        mavenLocal { content { includeGroup("com.luxo") } }
+        mavenCentral()
+    }
+}
+```
+
+If the build declares project-level repositories and prefers them over
+settings, include the same dependency repositories there. Keep both
+artifacts on the same exact version.
+
+如果构建优先使用项目级仓库，也在项目级配置中添加相同的依赖仓库。
+SDK 和插件的版本须完全一致。
 
 ```kotlin
 // build.gradle.kts
 plugins {
     kotlin("jvm") version "2.4.20"
-    id("com.luxo.select") version "1.0.0-beta.1"
+    id("com.luxo.select") version "1.0.0-beta.2"
 }
 
 dependencies {
-    implementation("com.luxo:luxo-client:1.0.0-beta.1")
+    implementation("com.luxo:luxo-client:1.0.0-beta.2")
 }
 
 luxo {
@@ -290,7 +334,7 @@ out of command-line arguments:
 LUXO_INTROSPECTION_KEY=YOUR_KEY ./gradlew luxoGenerate build
 ```
 
-In source builds after `1.0.0-beta.1`, `luxoGenerate` allows 30 seconds by default
+Starting with `1.0.0-beta.2`, `luxoGenerate` allows 30 seconds by default
 for the entire Schema request, including DNS, connection setup, response headers and
 the complete body. Set `luxo { schemaTimeoutSeconds.set(60) }` or pass
 `-Pluxo.schemaTimeoutSeconds=60` to change it. Use a positive whole number of
@@ -298,7 +342,7 @@ seconds. The generator does not follow redirects or retry HTTP errors.
 A timeout fails generation before writing the snapshot or Kotlin files.
 The runtime client's `timeoutSeconds` is independent.
 
-从 `1.0.0-beta.1` 之后的源码构建开始，`luxoGenerate` 拉取 Schema 默认限时 30 秒，
+从 `1.0.0-beta.2` 开始，`luxoGenerate` 拉取 Schema 默认限时 30 秒，
 包括 DNS 解析、建连、等待响应头和读完响应体。生成器不跟随重定向，也不重试 HTTP 错误。
 可通过 `luxo { schemaTimeoutSeconds.set(60) }` 或 `-Pluxo.schemaTimeoutSeconds=60`
 设置正整数秒数。超时会终止生成，保留原有快照和 Kotlin 文件。业务请求的

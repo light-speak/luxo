@@ -2,7 +2,7 @@
 
 [项目首页](../README_CN.md) · [English](reference.md)
 
-本手册跟随 `main` 更新。如使用 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1)，请以[该版本的手册](https://github.com/light-speak/luxo/blob/v1.0.0-beta.1/docs/reference.zh.md)为准。
+本手册跟随 `main` 更新。如使用 [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2)，请以[该版本的手册](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/docs/reference.zh.md)为准。
 
 ## 为什么叫 "Luxo"？
 
@@ -268,7 +268,7 @@ getUser(1) {
 准备一个正在运行的 PostgreSQL 实例。
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
 
 luxo init my-app
 cd my-app
@@ -291,7 +291,7 @@ luxo run
 
 CLI 和各适配器是独立的 Go 模块，请与核心使用同一版本。
 在 `luxo gen` 前选好后端，切换后须重新生成和构建。
-例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` 并设置
+例如使用 NATS 时，添加 `github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.2` 并设置
 `LUXO_EVENT_BACKEND=nats`；运行时地址不决定选用哪个适配器。
 
 ### 多副本共享限流
@@ -481,7 +481,7 @@ Luxo 的追踪是请求级、跨网关、服务、DataLoader 与数据库的执�
 
 ### 发布与稳定性规范
 
-主线的跨仓库 Swift CI 固定检出提交 `c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+主线的跨仓库 Swift CI 固定检出提交 `c4819c678e832e79478ac3168ce5c0ed87ac6c2b`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) 于 2026 年 12 月 9 日发布，是 1.0 的首个预发布版。Luxo 遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。Git 标签带 `v` 前缀，各包按所属生态的格式标记版本。
 
@@ -502,16 +502,16 @@ SDK 便利能力可以后续补充，但协议正确性不能延后：`Int`、`D
 
 核心、四端 SDK、React 和 Vite 配套包及 Kotlin 插件使用 [`VERSION`](../VERSION) 中的发行编号。React 和 Vite 配套包依赖完全同版的 TypeScript 客户端，Swift 安装示例也锁定精确版本。各包的可用性以对应仓库为准。即便版本号一致，仍须核对提交 SHA 并完成协议联测。
 
-六个 Go 模块需要分别打标签。Beta.1 的六个标签都指向 [`479134bd`](https://github.com/light-speak/luxo/commit/479134bd012487a62d9b94b86f699dd53cd893d4)。
+六个 Go 模块的标签必须指向同一提交。
 
-| 模块目录 | 已发布的 Go 标签 |
+| 模块目录 | Beta.2 的 Go 标签 |
 | --- | --- |
-| 仓库根目录 | `v1.0.0-beta.1` |
-| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.1` |
-| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.1` |
-| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.1` |
-| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.1` |
-| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.1` |
+| 仓库根目录 | `v1.0.0-beta.2` |
+| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.2` |
+| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.2` |
+| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.2` |
+| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.2` |
+| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.2` |
 
 每次发布前须通过门禁并取得维护者授权。发布后在独立项目中设置 `GOWORK=off`，移除本地 `replace`，验证真实版本能解析。应用只需所选适配器。所有 Luxo 模块依赖，包括 CLI 的 PostgreSQL 适配器，都要固定到对应发行版本。
 

@@ -44,12 +44,12 @@ SELECT "id", "title" FROM "todos" WHERE "id" = $1 LIMIT $2
 
 ## 快速开始
 
-用 CLI 就能复现上面的查询。准备 **64 位 Go 1.27.4+** 和一个运行中的 **PostgreSQL** 实例。将 `GOBIN` 目录加入 `PATH`，默认是 `$(go env GOPATH)/bin`。以下示例使用 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1)。
+用 CLI 就能复现上面的查询。准备 **64 位 Go 1.27.4+** 和一个运行中的 **PostgreSQL** 实例。将 `GOBIN` 目录加入 `PATH`，默认是 `$(go env GOPATH)/bin`。以下示例使用 [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2)。
 
 **1. 创建项目，添加任务模块。**
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
 luxo init demo
 cd demo
 luxo add todo
@@ -144,9 +144,9 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 <details><summary>发布标签和 Swift 修订</summary>
 
-Go 标签为 `v1.0.0-beta.1`、`cmd/luxo/v1.0.0-beta.1`、`pkg/lux/pg/v1.0.0-beta.1`、`pkg/lux/nats/v1.0.0-beta.1`、`pkg/lux/cache/redis/v1.0.0-beta.1` 和 `pkg/lux/storage/s3/v1.0.0-beta.1`。
+Go 标签为 `v1.0.0-beta.2`、`cmd/luxo/v1.0.0-beta.2`、`pkg/lux/pg/v1.0.0-beta.2`、`pkg/lux/nats/v1.0.0-beta.2`、`pkg/lux/cache/redis/v1.0.0-beta.2` 和 `pkg/lux/storage/s3/v1.0.0-beta.2`。
 
-主线的 Swift 兼容性测试固定使用 [`c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42`](https://github.com/light-speak/luxo-swift/commit/c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42)。WebSocket 摘流和按需恢复订阅需要配套的新版 SDK 和服务端，已发布的 Beta.1 包不含这些功能。
+主线的 Swift 兼容性测试固定使用 [`c4819c678e832e79478ac3168ce5c0ed87ac6c2b`](https://github.com/light-speak/luxo-swift/commit/c4819c678e832e79478ac3168ce5c0ed87ac6c2b)。使用 WebSocket 平滑下线和按需恢复订阅时，请将 SDK 和服务端一起升级到 Beta.2。
 
 </details>
 

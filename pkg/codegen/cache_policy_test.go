@@ -602,11 +602,11 @@ func writeAdapterFixtureModule(t *testing.T, dir string, adapters ...string) {
 
 go 1.27.4
 
-require github.com/light-speak/luxo v1.0.0-beta.1
+require github.com/light-speak/luxo v1.0.0-beta.2
 replace github.com/light-speak/luxo => %s
 `, filepath.ToSlash(root))
 	for _, adapter := range adapters {
-		module += fmt.Sprintf("require github.com/light-speak/luxo/%s v1.0.0-beta.1\nreplace github.com/light-speak/luxo/%s => %s\n", adapter, adapter, filepath.ToSlash(filepath.Join(root, adapter)))
+		module += fmt.Sprintf("require github.com/light-speak/luxo/%s v1.0.0-beta.2\nreplace github.com/light-speak/luxo/%s => %s\n", adapter, adapter, filepath.ToSlash(filepath.Join(root, adapter)))
 	}
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(module), 0600); err != nil {
 		t.Fatal(err)

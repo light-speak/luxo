@@ -6,9 +6,13 @@
 
 ## Install / 安装
 
+Run these commands in an existing Vite app. For new projects with pnpm 11, review the build scripts required by your Vite version. The [standalone example](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/.agents/skills/luxo/references/quick-start.md#authenticated-example) uses Vite 7.3.2 and permits only the esbuild 0.27.7 postinstall script.
+
+在现有的 Vite 应用中执行以下命令。新项目使用 pnpm 11 时，请核对所选 Vite 版本需要的构建脚本。[独立示例](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/.agents/skills/luxo/references/quick-start.md#authenticated-example) 使用 Vite 7.3.2，仅允许 esbuild 0.27.7 运行安装脚本。
+
 ```bash
-pnpm add @luxojs/client
-pnpm add -D @luxojs/vite-plugin typescript@7.0.2
+pnpm add --save-exact @luxojs/client@1.0.0-beta.2
+pnpm add --save-exact -D @luxojs/vite-plugin@1.0.0-beta.2 typescript@7.0.2
 ```
 
 Requires Node.js `^22.18.0 || >=24.11.0` and TypeScript `7.0.2`. The native

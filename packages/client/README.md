@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@luxojs/client"><img src="https://img.shields.io/npm/v/@luxojs/client.svg" alt="npm" /></a>
+  <a href="https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.2"><img src="https://img.shields.io/npm/v/@luxojs/client/beta.svg" alt="npm" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License" /></a>
 </p>
 
@@ -66,7 +66,7 @@ Pass these values to the generated API's `$filters` / `$sorters` arguments. Help
 ## Install
 
 ```bash
-pnpm add @luxojs/client
+pnpm add --save-exact @luxojs/client@1.0.0-beta.2
 ```
 
 ## Quick Start
@@ -690,9 +690,9 @@ if (dec.error !== null) throw new Error(dec.error)
 
 | Package | Description |
 |---------|-------------|
-| **[`@luxojs/client`](https://www.npmjs.com/package/@luxojs/client)** | Core transport + binary codec |
-| [`@luxojs/react`](https://www.npmjs.com/package/@luxojs/react) | React hooks — `useLuxoQuery` / `useLuxoMutation` |
-| [`@luxojs/vite-plugin`](https://www.npmjs.com/package/@luxojs/vite-plugin) | Compile-time `$select` injection + typed client codegen |
+| **[`@luxojs/client`](https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.2)** | Core transport + binary codec |
+| [`@luxojs/react`](https://www.npmjs.com/package/@luxojs/react/v/1.0.0-beta.2) | React hooks — `useLuxoQuery` / `useLuxoMutation` |
+| [`@luxojs/vite-plugin`](https://www.npmjs.com/package/@luxojs/vite-plugin/v/1.0.0-beta.2) | Compile-time `$select` injection + typed client codegen |
 | [`luxo_client`](https://pub.dev/packages/luxo_client) | Dart/Flutter SDK |
 
 ## vs. Others

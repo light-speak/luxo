@@ -1,6 +1,6 @@
 {
   "name": "@luxojs/react",
-  "version": "1.0.0-beta.1",
+  "version": "1.0.0-beta.2",
   "description": "Luxo React hooks — useLuxoQuery / useLuxoMutation with compile-time field tracking",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -40,7 +40,7 @@
     "prepublishOnly": "pnpm build"
   },
   "peerDependencies": {
-    "@luxojs/client": "1.0.0-beta.1",
+    "@luxojs/client": "1.0.0-beta.2",
     "react": ">=18.0"
   },
   "devDependencies": {

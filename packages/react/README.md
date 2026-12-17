@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@luxojs/react"><img src="https://img.shields.io/npm/v/@luxojs/react.svg" alt="npm" /></a>
+  <a href="https://www.npmjs.com/package/@luxojs/react/v/1.0.0-beta.2"><img src="https://img.shields.io/npm/v/@luxojs/react/beta.svg" alt="npm" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License" /></a>
 </p>
 
@@ -51,7 +51,7 @@ The Vite plugin infers selections for supported, locally analyzable generated-cl
 ## Install
 
 ```bash
-pnpm add @luxojs/react @luxojs/client
+pnpm add --save-exact @luxojs/react@1.0.0-beta.2 @luxojs/client@1.0.0-beta.2
 ```
 
 Use TypeScript 7. Luxo `Int` and `Duration` values are `bigint`, including IDs and pagination metadata. Do not convert them to `number`. Unselected output fields are `undefined`; selected nullable values remain `null`.
@@ -199,10 +199,10 @@ Use a separate QueryClient per server-rendered request. Browser applications may
 
 ## Full Example — With Vite Plugin
 
-For compile-time `$select` injection, add `@luxojs/vite-plugin`:
+In a React app with Vite and `@vitejs/plugin-react` installed, add the Luxo plugin for compile-time `$select` injection. The plugin requires exactly TypeScript `7.0.2`.
 
 ```bash
-pnpm add -D @luxojs/vite-plugin
+pnpm add --save-exact -D @luxojs/vite-plugin@1.0.0-beta.2 typescript@7.0.2
 ```
 
 ```ts
@@ -230,9 +230,9 @@ Hook tests explicitly select jsdom with per-file environment directives. Pure ca
 
 | Package | Description |
 |---------|-------------|
-| [`@luxojs/client`](https://www.npmjs.com/package/@luxojs/client) | Core transport + binary codec |
-| **[`@luxojs/react`](https://www.npmjs.com/package/@luxojs/react)** | React hooks |
-| [`@luxojs/vite-plugin`](https://www.npmjs.com/package/@luxojs/vite-plugin) | Compile-time `$select` + typed client codegen |
+| [`@luxojs/client`](https://www.npmjs.com/package/@luxojs/client/v/1.0.0-beta.2) | Core transport + binary codec |
+| **[`@luxojs/react`](https://www.npmjs.com/package/@luxojs/react/v/1.0.0-beta.2)** | React hooks |
+| [`@luxojs/vite-plugin`](https://www.npmjs.com/package/@luxojs/vite-plugin/v/1.0.0-beta.2) | Compile-time `$select` + typed client codegen |
 | [`luxo_client`](https://pub.dev/packages/luxo_client) | Dart/Flutter SDK |
 
 ## Links

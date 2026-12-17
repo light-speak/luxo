@@ -1,6 +1,6 @@
 {
   "name": "@luxojs/client",
-  "version": "1.0.0-beta.1",
+  "version": "1.0.0-beta.2",
   "description": "Luxo client SDK — HTTP/2 + WebSocket transport with binary codec, type-safe API calls, and automatic field selection",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

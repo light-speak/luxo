@@ -13,8 +13,8 @@ require (
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
 	github.com/shopspring/decimal v1.6.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	nhooyr.io/websocket v1.8.17 // indirect
@@ -26,9 +26,9 @@ replace github.com/light-speak/luxo/pkg/lux/pg => ../../luxo/pkg/lux/pg
 
 require (
 	connectrpc.com/connect v1.21.0
-	github.com/light-speak/luxo v1.0.0-beta.1
-	github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.1
-	golang.org/x/net v0.63.0
+	github.com/light-speak/luxo v1.0.0-beta.2
+	github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.2
+	golang.org/x/net v0.65.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	luxo-benchmark-contract v0.0.0
