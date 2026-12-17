@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
+import { resolve } from 'node:path'
 import * as runtime from '@luxojs/client'
 import type { LuxoSchema, GeneratedRequest } from '@luxojs/client'
 import { encodeBinaryBody } from '@luxojs/client'
+import { generateTypes } from './codegen'
 import { genRequests } from './codegen-request'
 
 function compile(schema: LuxoSchema): new (params: Record<string, unknown>) => GeneratedRequest {
@@ -22,7 +26,95 @@ function compileStatic(schema: LuxoSchema): runtime.RequestEncoder<Record<string
   return new Function(...names, `${stripTypeScriptTypes(source)}\nreturn $saveRequest`)(...names.map(name => runtime[name])) as runtime.RequestEncoder<Record<string, unknown>>
 }
 
+function strictSchemas(): Record<string, LuxoSchema> {
+  const health = { id: 1, name: 'health', module: 'test', returnType: 'Int' }
+  const save = { ...health, id: 2, name: 'save', params: [{ id: 1, name: 'id', type: 'Int' }] }
+  const fixture = new URL('../../../pkg/lux/codec/testdata/sealed-v1.json', import.meta.url)
+  return {
+    empty: { models: {}, apis: { health } },
+    scalar: { models: {}, apis: { save } },
+    mixed: { models: {}, apis: { health, save } },
+    internal: { models: {}, apis: { health: { ...health, internal: true } } },
+    stream: { models: {}, apis: { health: { ...health, stream: true } } },
+    sealed: (JSON.parse(readFileSync(fixture, 'utf8')) as { schema: LuxoSchema }).schema,
+    output: {
+      models: {
+        Blank: { name: 'Blank', fields: [] },
+        Audit: { name: 'Audit', fields: [{ id: 1, name: 'at', type: 'DateTime' }] },
+      },
+      apis: { health: { ...health, returnType: 'Blank' }, save: { ...save, returnType: 'Audit' } },
+    },
+    sealedOutput: {
+      models: {}, apis: { health: { ...health, returnType: 'Event' } },
+      sealeds: { Event: { name: 'Event', variants: [
+        { id: 1, name: 'Log', fields: [{ id: 1, name: 'lines', type: 'JSON', isList: true }] },
+      ] } },
+    },
+    aliases: { models: {}, apis: { GeneratedRequest: { ...health, name: 'GeneratedRequest',
+      params: [{ id: 1, name: 'enumRawValue', type: 'Int' }, { id: 2, name: 'utf8Length', type: 'String' }],
+    } } },
+    input: {
+      models: {}, types: { Item: { name: 'Item', fields: [] } },
+      sealeds: { Op: { name: 'Op', variants: [
+        { id: 1, name: 'Clear', fields: [] }, { id: 2, name: 'Set', fields: save.params },
+      ] } },
+      apis: { save: { ...save, params: [
+        { id: 1, name: 'op', type: 'Sealed', typeName: 'Op' },
+        { id: 2, name: 'item', type: 'Model', typeName: 'Item' },
+        { id: 3, name: 'id', type: 'UUID' }, { id: 4, name: 'time', type: 'DateTime' },
+      ] } },
+    },
+  }
+}
+
 describe('generated parameter writers', () => {
+  it('compiles generated SDKs with unused locals and parameters checked in both request modes', async () => {
+    const schemas = strictSchemas()
+    mkdirSync('.tmp', { recursive: true })
+    const directory = mkdtempSync(resolve('.tmp/request-'))
+    try {
+      for (const mode of ['default', 'class']) {
+        for (const [name, schema] of Object.entries(schemas)) {
+          const target = resolve(directory, mode, name)
+          await generateTypes(schema, target, mode === 'default' ? undefined : { staticRequests: false })
+          if (name === 'output') writeFileSync(resolve(target, 'consumer.ts'), `import type { Blank } from './types.js'
+export type BothSelections = [Blank<true>, Blank<false>]
+`)
+          if (name === 'sealed') writeFileSync(resolve(target, 'consumer.ts'), `import type { EmptyOutcome, Outcome$Pending$3 } from './types.js'
+export type BothSelections = [EmptyOutcome<true>, EmptyOutcome<false>, Outcome$Pending$3<true>, Outcome$Pending$3<false>]
+`)
+          if (name === 'empty') writeFileSync(resolve(target, 'consumer.ts'), `import { Encoder } from '@luxojs/client'
+import { $healthRequest } from './requests.js'
+${mode === 'default' ? '$healthRequest.writeParameters(new Encoder(), undefined)' : 'new $healthRequest().writeParameters(new Encoder())'}
+`)
+        }
+      }
+      writeFileSync(resolve(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
+        target: 'ES2023', module: 'ESNext', moduleResolution: 'Bundler', verbatimModuleSyntax: true,
+        strict: true, noUnusedLocals: true, noUnusedParameters: true, noEmit: true, skipLibCheck: true, types: [],
+      } }))
+      const compiled = spawnSync(resolve('node_modules/.bin/tsc'), ['-p', directory], { encoding: 'utf8', timeout: 60000 })
+      if (compiled.error) throw compiled.error
+      expect(compiled.status, compiled.stdout + compiled.stderr).toBe(0)
+    } finally {
+      rmSync(directory, { recursive: true })
+    }
+  })
+
+  it('keeps the empty request wire and query controls in both encoders', () => {
+    const schema: LuxoSchema = { models: {}, apis: { save: { id: 7, name: 'save', module: 'test' } } }
+    const Request = compile(schema), codec = compileStatic(schema)
+    for (const values of [{}, { $select: 'id' }]) {
+      const meta = values.$select ? { id: 7, fields: { id: { fieldID: 1, type: 'Int' } } } : { id: 7 }
+      const request = new Request(values)
+      const wire = encodeBinaryBody(meta, values)
+      expect(encodeBinaryBody(meta, request)).toEqual(wire)
+      expect(runtime.encodeStaticRequestBody(meta, codec, values)).toEqual(wire)
+      expect(request.toJSONParameters()).toEqual(values)
+      expect(codec.writeJSONParameters).toBeUndefined()
+    }
+  })
+
   it.each([false, true].flatMap(staticRequest => [false, true].map(list => ({ staticRequest, list }))))
   ('bounds generated model inputs at 64 object layers ($staticRequest, $list)', ({ staticRequest, list }) => {
     const params = [{ id: 1, name: 'value', type: 'Model', typeName: 'Input' }]

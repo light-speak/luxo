@@ -17,6 +17,19 @@ export function sealedFields(owner: LuxoSealed): LuxoField[] {
   return owner.variants.flatMap(variant => variant.fields)
 }
 
+// Empty shapes have no selectable field, but callers can still use both T<true> and T<false>.
+export function selectionParameter(hasFields: boolean): string {
+  return `<${hasFields ? 'Selection' : '_Selection'} extends boolean = false>`
+}
+
+export function genEmptySealedWriter(name: string, input: string, json: boolean): string {
+  // Both codecs pass depth in the third slot. No variant can consume the writer or input.
+  const writer = json ? 'JSONRequestWriter' : 'Encoder'
+  return `function write${json ? 'JSON' : ''}$${name}(...[, , depth = 1]: [${writer}, Types.${input}, number?]): never {\n` +
+    "  if (depth + 1 > 64) throw new RangeError('model nesting exceeds 64 levels')\n" +
+    `  throw new TypeError('${name} has no values')\n}\n\n`
+}
+
 export function genSealeds(schema: LuxoSchema, codegen: SealedCodegen): string {
   let out = ''
   for (const owner of Object.values(schema.sealeds ?? {})) {
@@ -46,9 +59,9 @@ function inputTypes(owner: LuxoSealed, codegen: SealedCodegen): string {
 
 function outputTypes(owner: LuxoSealed, codegen: SealedCodegen): string {
   const cases = owner.variants.map(variant => `${sealedCaseName(owner.name, variant)}<Selection>`)
-  let out = `export type ${owner.name}<Selection extends boolean = false> = ${cases.join(' | ') || 'never'}\n\n`
+  let out = `export type ${owner.name}${selectionParameter(cases.length > 0)} = ${cases.join(' | ') || 'never'}\n\n`
   for (const variant of owner.variants) {
-    out += `export interface ${sealedCaseName(owner.name, variant)}<Selection extends boolean = false> {\n  readonly $case: '${variant.name}'\n`
+    out += `export interface ${sealedCaseName(owner.name, variant)}${selectionParameter(variant.fields.length > 0)} {\n  readonly $case: '${variant.name}'\n`
     for (const field of variant.fields) {
       const value = codegen.fieldType(field, false) + (field.nullable ? ' | null' : '')
       out += `  ${JSON.stringify(field.name)}: true extends Selection ? Selected<${value}> : ${value}\n`
