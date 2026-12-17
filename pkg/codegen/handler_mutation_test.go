@@ -55,6 +55,9 @@ func TestGeneratedMutationInputOrder(t *testing.T) {
 	model := mutationInputModel()
 	generateCreateHandler(&source, model, "createRecord", enums, false, nil)
 	defaultGenerator().generateUpdateHandler(&source, model, "updateRecord", "int64", enums, false, nil)
+	single := *model
+	single.Fields = []*ast.FieldDecl{modelField(model, "id"), modelField(model, "note")}
+	defaultGenerator().generateUpdateHandler(&source, &single, "updateNote", "int64", enums, false, nil)
 	generatePreviousCreateHandler(&source, model, "previousCreateRecord", enums, false, nil)
 	generatePreviousUpdateHandler(&source, model, "previousUpdateRecord", "int64", enums, false, nil)
 	runGeneratedProtocolPackage(t, source.String(), mutationInputAssertions+mutationInputBenchmarks)
@@ -230,7 +233,7 @@ func TestHashAfterRead(t *testing.T){
 // Existing scalar fixtures exercise the same read/apply helpers in isolation.
 func generateParamSet(b *strings.Builder, field *ast.FieldDecl, setter, indent string, enums map[string]bool) {
 	input := mutationInputField{field: field}
-	generateMutationInputRead(b, input, indent, enums)
+	generateMutationInputRead(b, input, indent, enums, false)
 	generateMutationInputApply(b, input, setter, indent)
 }
 
@@ -265,6 +268,19 @@ func(*Record)WriteLuxo(buf *api.ResponseBuf,_ []byte)error{buf.B=codec.AppendSva
 const mutationInputAssertions = `package generated
 import("bytes";"context";"encoding/json";"fmt";"net/http/httptest";"os";"reflect";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/schema")
 func mutationApp()(*App,*mutationProbe){p:=&mutationProbe{values:map[string]any{}};activeProbe=p;return &App{Record:&recordClient{db:p}},p}
+func TestSingleUpdateInputPresence(t *testing.T){
+    for _,sample:=range []struct{note string;effects []string}{
+        {"",[]string{"find"}},
+        {"null",[]string{"find","update","exec"}},
+        {"\" text \"",[]string{"find","update","hook","exec"}},
+    }{
+        app,probe:=mutationApp()
+        req:=&api.Request{Buf:&api.ResponseBuf{},Params:map[string]json.RawMessage{"id":[]byte("42")}}
+        if sample.note!=""{req.Params["note"]=[]byte(sample.note)}
+        if err:=handleUpdateNote(app)(t.Context(),req);err!=nil{t.Fatal(err)}
+        if !reflect.DeepEqual(probe.effects,sample.effects){t.Fatalf("note=%q effects=%v want=%v",sample.note,probe.effects,sample.effects)}
+    }
+}
 func TestMutationReadsAllInputBeforeEffects(t *testing.T){
     for _,update:=range []bool{false,true}{
         for _,binary:=range []bool{false,true}{

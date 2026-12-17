@@ -1036,7 +1036,7 @@ func generateCreateHandler(b *strings.Builder, m *ast.ModelDecl, apiName string,
 	}
 	fields := mutationInputFields(m, enums, false)
 	for _, field := range fields {
-		generateMutationInputRead(b, field, "\t\t", enums)
+		generateMutationInputRead(b, field, "\t\t", enums, false)
 	}
 	fmt.Fprintf(b, "\t\tbuilder := app.%s.Create()\n", name)
 	for _, field := range fields {
@@ -1065,7 +1065,7 @@ func (g *GeneratorContext) generateUpdateHandler(b *strings.Builder, m *ast.Mode
 	}
 	writeParamID(b, idType, "\t\t")
 	for _, field := range fields {
-		generateMutationInputRead(b, field, "\t\t", enums)
+		generateMutationInputRead(b, field, "\t\t", enums, true)
 	}
 	owned := modelOwnershipField(m) != nil
 	if owned {
@@ -1094,14 +1094,23 @@ func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl,
 	if !autoTimestamp && len(fields) == 0 {
 		return
 	}
-	b.WriteString("\t\tif result != nil {\n")
+	// One optional input controls the entire write. Check its presence once,
+	// before constructing the builder, including when its value is null.
+	singleInput := !autoTimestamp && len(fields) == 1
+	if singleInput {
+		writeStringParts(b, "\t\tif result != nil && ", fields[0].field.Name, "Present {\n")
+	} else {
+		b.WriteString("\t\tif result != nil {\n")
+	}
 	fmt.Fprintf(b, "\t\t\tbuilder := new%sUpdateBuilder(app.%s.db, %q, id)\n", m.Name, m.Name, g.sqlTable(m.Name))
 	for _, field := range fields {
+		field.optional = !singleInput
 		generateMutationInputApply(b, field, "Set"+str.Capitalize(field.field.Name), "\t\t\t", m.Name)
 	}
 	writeOwnershipMutationCheck(b, m, fields, true)
 	indent := "\t\t\t"
-	if !autoTimestamp {
+	checkSets := !autoTimestamp && !singleInput
+	if checkSets {
 		b.WriteString("\t\t\tif len(builder.Sets) != 0 {\n")
 		indent = "\t\t\t\t"
 	}
@@ -1114,7 +1123,7 @@ func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl,
 	if owned {
 		writeStringParts(b, indent, "if result == nil { return errors.Forbidden }\n")
 	}
-	if !autoTimestamp {
+	if checkSets {
 		b.WriteString("\t\t\t}\n")
 	}
 	b.WriteString("\t\t}\n")
