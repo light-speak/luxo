@@ -47,19 +47,21 @@ func TestBatchIntakeBoundsAndRenewsWaitingMessages(t *testing.T) {
 		}
 		renewal.renew()
 		renewal.mu.Lock()
-		for message := range renewal.active {
-			if message.Msg.(*progressMessage).progress.Load() != 1 {
-				t.Error("waiting message not renewed")
+		for _, first := range renewal.buckets {
+			for message := first; message != nil; message = message.next {
+				if message.Msg.(*progressMessage).progress.Load() != 1 {
+					t.Error("waiting message not renewed")
+				}
 			}
 		}
-		count := len(renewal.active)
+		count := activeRenewalCount(renewal)
 		renewal.mu.Unlock()
 		if count != queuePrefetchLimit {
 			t.Fatal("waiting messages not tracked", count)
 		}
 		c.messages.Stop()
 		<-done
-		if len(renewal.active) != 0 {
+		if activeRenewalCount(renewal) != 0 {
 			t.Fatal("discarded intake retained renewal entries")
 		}
 	})
@@ -99,12 +101,12 @@ func TestBatchIntakeReleasesUnusedReservations(t *testing.T) {
 					return batch, nil
 				})
 				c := newBatchConsumer(source, renewal, func(jetstream.Msg) {})
-				messages = c.messages
+				messages = &c.messages
 				messages.initialize(1)
-				if !messages.reserveBatch() {
+				if messages.reserveBatch() != queuePullBatch {
 					t.Fatal("reservation failed")
 				}
-				err := messages.fetchBatch()
+				err := messages.fetchBatch(queuePullBatch)
 				wantsError := mode == "partial-error" || mode == "fetch-error"
 				if wantsError != errors.Is(err, failure) {
 					t.Fatal("lost batch result", err)
@@ -113,12 +115,12 @@ func TestBatchIntakeReleasesUnusedReservations(t *testing.T) {
 				if mode == "cancelled" || mode == "fetch-error" {
 					want = 0
 				}
-				if len(messages.slots) != want || len(renewal.active) != want || len(messages.jobs) != want {
-					t.Fatalf("reservation leak: slots=%d active=%d queued=%d want=%d", len(messages.slots), len(renewal.active), len(messages.jobs), want)
+				if messages.slots != want || activeRenewalCount(renewal) != want || len(messages.jobs) != want {
+					t.Fatalf("reservation leak: slots=%d active=%d queued=%d want=%d", messages.slots, activeRenewalCount(renewal), len(messages.jobs), want)
 				}
 				messages.Stop()
 				messages.discardWaiting()
-				if len(messages.slots) != 0 || len(renewal.active) != 0 {
+				if messages.slots != 0 || activeRenewalCount(renewal) != 0 {
 					t.Fatal("shutdown retained received messages")
 				}
 			})
@@ -126,26 +128,59 @@ func TestBatchIntakeReleasesUnusedReservations(t *testing.T) {
 	}
 }
 
-func TestBatchIntakeCancellationReleasesPartialReservation(t *testing.T) {
+func TestBatchIntakeKeepsTheActiveDelivery(t *testing.T) {
+	renewal := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	first := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 1}}
+	duplicate := &mockMsg{meta: &jetstream.MsgMetadata{NumDelivered: 2}}
+	source := fetchBatchFunc(func(int) (jetstream.MessageBatch, error) {
+		messages := make(chan jetstream.Msg, 2)
+		messages <- first
+		messages <- duplicate
+		close(messages)
+		return &readyBatch{messages: messages}, nil
+	})
+	consumer := newBatchConsumer(source, renewal, func(jetstream.Msg) {})
+	b := &consumer.messages
+	b.initialize(2)
+	if b.reserveBatch() != queuePullBatch {
+		t.Fatal("reservation failed")
+	}
+	if err := b.fetchBatch(queuePullBatch); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.jobs) != 1 || b.slots != 1 || activeRenewalCount(renewal) != 1 {
+		t.Fatalf("overlapping delivery occupied a slot: queued=%d slots=%d active=%d", len(b.jobs), b.slots, activeRenewalCount(renewal))
+	}
+	message := <-b.jobs
+	renewal.handle(message, func(_ context.Context, held jetstream.Msg) {
+		if held.(*renewedMessage).Msg != first || held.Ack() != nil {
+			t.Fatal("first delivery lost ownership")
+		}
+	})
+	if !first.acked.Load() || duplicate.acked.Load() || duplicate.naked.Load() || b.slots != 0 || activeRenewalCount(renewal) != 0 {
+		t.Fatal("completion did not preserve ownership and release capacity")
+	}
+}
+
+func TestBatchIntakeCancellationKeepsExistingReservations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newDeliveryRenewal(time.Second, reportRenewalFailure)
 		c := newBatchConsumer(&batchSource{}, r, func(jetstream.Msg) {})
 		c.messages.initialize(1)
-		existing := cap(c.messages.slots) - 3
-		for range existing {
-			c.messages.slots <- struct{}{}
-		}
-		result := make(chan bool, 1)
+		existing := cap(c.messages.jobs) - 3
+		c.messages.slots = existing
+		defer c.messages.Stop()
+		result := make(chan int, 1)
 		go func() { result <- c.messages.reserveBatch() }()
 		synctest.Wait()
-		if len(c.messages.slots) != cap(c.messages.slots) {
-			t.Fatal("reservation never reached capacity")
+		if len(result) != 0 || c.messages.slots != existing {
+			t.Fatal("blocked pull reserved a partial batch")
 		}
 		c.messages.Stop()
-		if <-result {
+		if <-result != 0 {
 			t.Fatal("cancelled reservation succeeded")
 		}
-		if len(c.messages.slots) != existing {
+		if c.messages.slots != existing {
 			t.Fatal("partial reservation retained slots")
 		}
 		c.messages.releaseSlots(existing)
@@ -164,5 +199,15 @@ func TestBatchClosedInputAndDrainRejectFurtherReads(t *testing.T) {
 	consumer.messages.Drain()
 	if !errors.Is(consumer.messages.ctx.Err(), context.Canceled) {
 		t.Fatal("Drain did not stop intake")
+	}
+}
+
+func TestBatchStopPreventsNewReservations(t *testing.T) {
+	r := newDeliveryRenewal(time.Second, reportRenewalFailure)
+	b := &newBatchConsumer(&batchSource{}, r, nil).messages
+	b.initialize(1)
+	b.Stop()
+	if got := b.reserveBatch(); got != 0 || b.slots != 0 {
+		t.Fatalf("stopped intake reserved %d slots with %d held", got, b.slots)
 	}
 }

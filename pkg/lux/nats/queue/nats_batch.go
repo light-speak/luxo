@@ -3,7 +3,6 @@ package queue
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -19,7 +18,7 @@ type batchFetcher interface {
 	Fetch(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error)
 }
 
-// Reserve complete batches before pulling. Received messages enter renewal
+// Reserve capacity before pulling. Received messages enter renewal
 // immediately, including queued work; no untracked broker prefetch is retained.
 type batchMessages struct {
 	source  batchFetcher
@@ -27,25 +26,34 @@ type batchMessages struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	jobs    chan jetstream.Msg
-	slots   chan struct{}
-	once    sync.Once
+	wake    chan struct{}
+	// One puller reserves slots. The renewal lock protects all fields
+	// below, including slot transfers to delayed deliveries.
+	slots   int
+	blocked bool
+	retries map[*renewedMessage]overlap
+	waiting int
 }
 
 type batchConsumer struct {
-	*messageConsumer
-	messages *batchMessages
+	messageConsumer
+	messages batchMessages
 	done     chan struct{}
 }
 
 func newBatchConsumer(source batchFetcher, renewal *deliveryRenewal, handler jetstream.MessageHandler) *batchConsumer {
 	ctx, cancel := context.WithCancel(context.Background())
-	messages := &batchMessages{source: source, renewal: renewal, ctx: ctx, cancel: cancel}
-	return &batchConsumer{messageConsumer: newMessageConsumer(messages, handler, renewal.report), messages: messages, done: make(chan struct{})}
+	c := &batchConsumer{
+		messages: batchMessages{source: source, renewal: renewal, ctx: ctx, cancel: cancel},
+		done:     make(chan struct{}),
+	}
+	c.messageConsumer.init(&c.messages, handler, renewal.report)
+	return c
 }
 
 func (b *batchMessages) initialize(workers int) {
 	// Keep the prefetch bound independent from pull batch tuning.
-	b.slots = make(chan struct{}, queuePrefetchLimit+workers)
+	b.wake = make(chan struct{}, 1)
 	b.jobs = make(chan jetstream.Msg, queuePrefetchLimit+workers)
 }
 
@@ -71,13 +79,17 @@ func (b *batchMessages) Next(...jetstream.NextOpt) (jetstream.Msg, error) {
 		return msg, nil
 	}
 }
-func (b *batchMessages) Stop()  { b.once.Do(b.cancel) }
+func (b *batchMessages) Stop()  { b.cancel() }
 func (b *batchMessages) Drain() { b.Stop() }
 
 func (b *batchMessages) run() {
 	defer b.discardWaiting()
-	for b.reserveBatch() {
-		err := b.fetchBatch()
+	for {
+		count := b.reserveBatch()
+		if count == 0 {
+			return
+		}
+		err := b.fetchBatch(count)
 		if err != nil && b.ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
 			b.renewal.report(queueDiagnostic{operation: "batch pull failed; retrying", cause: err})
 			select {
@@ -89,24 +101,54 @@ func (b *batchMessages) run() {
 	}
 }
 
-func (b *batchMessages) reserveBatch() bool {
-	for i := 0; i < queuePullBatch; i++ {
+// Reserve the entire pull in one step. A retry in backoff can keep a
+// full batch from fitting even when all workers are idle.
+func (b *batchMessages) reserveBatch() int {
+	for {
+		b.renewal.mu.Lock()
+		if b.ctx.Err() != nil {
+			b.renewal.mu.Unlock()
+			return 0
+		}
+		n := b.pullSize()
+		if n > 0 {
+			b.slots += n
+			b.renewal.mu.Unlock()
+			return n
+		}
+		b.blocked = true
+		b.renewal.mu.Unlock()
 		select {
-		case b.slots <- struct{}{}:
+		case <-b.wake:
 		case <-b.ctx.Done():
-			b.releaseSlots(i)
-			return false
+			return 0
 		}
 	}
-	return true
 }
 
-func (b *batchMessages) fetchBatch() error {
+func (b *batchMessages) pullSize() int {
+	n := min(queuePullBatch, cap(b.jobs)-b.slots)
+	if n < queuePullBatch && b.waiting == 0 {
+		return 0
+	}
+	return n
+}
+
+// Only one pull can be asleep. Reset blocked before publishing its
+// single wakeup so releases never block while holding the renewal lock.
+func (b *batchMessages) wakePull() {
+	if b.blocked && b.pullSize() > 0 {
+		b.blocked = false
+		b.wake <- struct{}{}
+	}
+}
+
+func (b *batchMessages) fetchBatch(count int) error {
 	received := 0
-	defer func() { b.releaseSlots(queuePullBatch - received) }()
+	defer func() { b.releaseSlots(count - received) }()
 	// Use the client default long pull expiry; shutdown still cancels immediately.
 	// A short per-batch deadline repeatedly recreates subscriptions while idle.
-	batch, err := b.source.Fetch(queuePullBatch, jetstream.FetchContext(b.ctx))
+	batch, err := b.source.Fetch(count, jetstream.FetchContext(b.ctx))
 	if err != nil {
 		return err
 	}
@@ -116,21 +158,37 @@ func (b *batchMessages) fetchBatch() error {
 			b.releaseSlots(1)
 			continue
 		}
-		held := b.renewal.hold(msg)
-		held.capacity = b.slots
+		held := b.renewal.holdFor(msg, b)
+		if held == nil {
+			b.releaseSlots(1)
+			continue
+		}
 		b.jobs <- held // Every queued item already owns a reserved capacity slot.
 	}
 	return batch.Error()
 }
 
 func (b *batchMessages) releaseSlots(count int) {
-	for range count {
-		<-b.slots
+	if count == 0 {
+		return
 	}
+	b.renewal.mu.Lock()
+	b.slots -= count
+	b.wakePull()
+	b.renewal.mu.Unlock()
 }
 
 func (b *batchMessages) discardWaiting() {
+	b.Stop()
+	b.renewal.mu.Lock()
+	for m := range b.retries {
+		if m.waiting {
+			m.cancel(context.Canceled)
+			b.resume(m)
+		}
+	}
 	close(b.jobs)
+	b.renewal.mu.Unlock()
 	for msg := range b.jobs {
 		msg.(*renewedMessage).release()
 	}

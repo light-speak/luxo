@@ -166,7 +166,7 @@ func TestNATSQueueConnectionLostWhileClosingHandler(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	consumer := q.consumers[0].(*renewingConsumer).consumeContext.(*batchConsumer).messageConsumer
+	consumer := q.consumers[0].(*renewingConsumer).consumeContext.(*batchConsumer)
 	closed := make(chan error, 1)
 	go func() { closed <- q.Close() }()
 	select {
