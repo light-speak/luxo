@@ -237,7 +237,11 @@ func (a *Analyzer) validateInheritedStoredFields(model *ast.ModelDecl) {
 func (a *Analyzer) validatePrimaryKeyFields(model *ast.ModelDecl) {
 	var first *ast.FieldDecl
 	for _, field := range model.Fields {
-		if !hasModelDirective(field.Directives, "id") {
+		primary, serial, automatic := inferred.ColumnKeyDirectives(field.Directives)
+		if serial || (automatic && field.Type != nil && field.Type.Name == "Int") {
+			a.validateGeneratedInteger(model.Name, field)
+		}
+		if !primary {
 			continue
 		}
 		if field.Type == nil || field.Type.Nullable || field.Type.IsList || !isPrimaryKeyType(field.Type.Name) {
@@ -258,8 +262,19 @@ func (a *Analyzer) validatePrimaryKeyFields(model *ast.ModelDecl) {
 			first = field
 			continue
 		}
-		a.addError(field.Pos, "model '%s' has multiple @id fields ('%s' and '%s') / 模型 '%s' 有多个 @id 字段（'%s' 和 '%s'）",
+		a.addError(field.Pos, "model '%s' has multiple @id or @serial fields ('%s' and '%s') / 模型 '%s' 有多个 @id 或 @serial 主键字段（'%s' 和 '%s'）",
 			model.Name, first.Name, field.Name, model.Name, first.Name, field.Name)
+	}
+}
+
+func (a *Analyzer) validateGeneratedInteger(model string, field *ast.FieldDecl) {
+	if field.Type == nil || field.Type.Name != "Int" || field.Type.Nullable || field.Type.IsList || field.Default != nil {
+		a.addError(field.Pos, "database-generated field '%s.%s' requires a non-null Int without a default / 数据库自增字段 '%s.%s' 必须为非空 Int 且不能声明默认值",
+			model, field.Name, model, field.Name)
+	}
+	if hasModelDirective(field.Directives, "beforeSave") {
+		a.addError(field.Pos, "@beforeSave cannot run on a database-generated integer '%s.%s' / 数据库自增整数字段 '%s.%s' 无法执行 @beforeSave",
+			model, field.Name, model, field.Name)
 	}
 }
 

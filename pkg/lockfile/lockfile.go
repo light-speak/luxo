@@ -593,12 +593,7 @@ func federationForeignKey(modelName, primaryKeyName string, field *ast.FieldDecl
 
 func modelPrimaryKeyName(model *ast.ModelDecl) string {
 	for _, field := range model.Fields {
-		if hasFieldDirective(field, "id") {
-			return field.Name
-		}
-	}
-	for _, field := range model.Fields {
-		if field.Name == "id" {
+		if primary, _, _ := inferred.ColumnKeyDirectives(field.Directives); primary {
 			return field.Name
 		}
 	}

@@ -1,11 +1,28 @@
 package inferred
 
 import (
-	"github.com/light-speak/luxo/pkg/ast"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/light-speak/luxo/pkg/ast"
 )
+
+// ColumnKeyDirectives keeps the database key and generated operations in sync.
+// Only @serial implies a primary key. An @auto value can be a non-key column.
+func ColumnKeyDirectives(directives []*ast.Directive) (primary, serial, automatic bool) {
+	for _, directive := range directives {
+		switch directive.Name {
+		case "id":
+			primary = true
+		case "serial":
+			return true, true, true
+		case "auto":
+			automatic = true
+		}
+	}
+	return primary, false, automatic
+}
 
 // PrimaryKeyField reads effective fields after inheritance expansion.
 func PrimaryKeyField(model *ast.ModelDecl) *ast.FieldDecl {
@@ -16,10 +33,8 @@ func PrimaryKeyField(model *ast.ModelDecl) *ast.FieldDecl {
 		if field.Type == nil {
 			continue
 		}
-		for _, directive := range field.Directives {
-			if directive.Name == "id" {
-				return field
-			}
+		if primary, _, _ := ColumnKeyDirectives(field.Directives); primary {
+			return field
 		}
 	}
 	for _, field := range model.Fields {
