@@ -234,7 +234,7 @@ func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
 			continue
 		}
 		checkouts++
-		if step.With["ref"] != "c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42" {
+		if step.With["ref"] != "c4819c678e832e79478ac3168ce5c0ed87ac6c2b" {
 			t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", step.With["ref"])
 		}
 		if step.With["path"] != ".tmp/luxo-swift" || step.With["persist-credentials"] != "false" || step.If != "" || step.ContinueOnError {
@@ -273,6 +273,46 @@ func TestSDKInstallationExamplesMatchCandidate(t *testing.T) {
 	} {
 		if !strings.Contains(readQualityFile(t, path), coordinate) {
 			t.Errorf("%s must document the exact candidate coordinate %q", path, coordinate)
+		}
+	}
+	var vitePlugin struct {
+		PeerDependencies map[string]string
+	}
+	if err := json.Unmarshal([]byte(readQualityFile(t, "../packages/vite-plugin/package.json")), &vitePlugin); err != nil {
+		t.Fatal(err)
+	}
+	compiler := "typescript@" + vitePlugin.PeerDependencies["typescript"]
+	for name, expected := range map[string][]string{
+		"client":      {"client"},
+		"react":       {"client", "react", "vite-plugin"},
+		"vite-plugin": {"client", "vite-plugin"},
+	} {
+		path := "../packages/" + name + "/README.md"
+		var installed []string
+		for line := range strings.Lines(readQualityFile(t, path)) {
+			if !strings.HasPrefix(strings.TrimSpace(line), "pnpm add ") {
+				continue
+			}
+			args := strings.Fields(line)
+			if slices.Contains(args, "@luxojs/vite-plugin@"+version) && !slices.Contains(args, compiler) {
+				t.Errorf("%s must install %s with the Vite plugin", path, compiler)
+			}
+			for _, arg := range args {
+				dep, ok := strings.CutPrefix(arg, "@luxojs/")
+				if !ok {
+					continue
+				}
+				pkg, pin, _ := strings.Cut(dep, "@")
+				if pin != version {
+					t.Errorf("%s installs %s, want @luxojs/%s@%s", path, arg, pkg, version)
+				}
+				installed = append(installed, pkg)
+			}
+		}
+		for _, pkg := range expected {
+			if !slices.Contains(installed, pkg) {
+				t.Errorf("%s must show how to install @luxojs/%s", path, pkg)
+			}
 		}
 	}
 }

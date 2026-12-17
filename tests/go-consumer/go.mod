@@ -4,7 +4,7 @@ go 1.27.4
 
 require github.com/light-speak/luxo v0.0.0
 
-require github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.1
+require github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.2
 
 require (
 	github.com/kr/text v0.2.0 // indirect

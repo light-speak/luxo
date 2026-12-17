@@ -1,6 +1,11 @@
-## 1.0.0-beta.1 (candidate)
+## 1.0.0-beta.2
 
-- Align the first candidate with the Luxo core and companion SDKs; not yet released.
+- Drain outstanding WebSocket calls when a gateway retires a connection.
+- Support opt-in subscription recovery from application checkpoints. Ordinary calls are never replayed.
+
+## 1.0.0-beta.1
+
+- Align the first beta with the Luxo core and companion SDKs.
 - Preserve exact Int64/Duration, nanosecond DateTime, and raw generic JSON numbers.
 - Enforce finite Float, valid Unicode, explicit selection, and checked schema IDs.
 - Add explicit unknown enum values and isolate stream decode failures and terminals.

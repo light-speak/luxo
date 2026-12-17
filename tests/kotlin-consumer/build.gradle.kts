@@ -10,7 +10,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.luxo:luxo-client:1.0.0-beta.1")
+    implementation("com.luxo:luxo-client:1.0.0-beta.2")
 }
 
 // Exercise the packaged SDK, including when dependency substitution uses the local build.

@@ -12,7 +12,7 @@ import (
 
 // Keep scaffold and build-image requirements in sync with the core module.
 const generatedGoVersion = "1.27.4"
-const generatedLuxoVersion = "1.0.0-beta.1"
+const generatedLuxoVersion = "1.0.0-beta.2"
 
 // ScaffoldResult holds scaffold files to be written to disk.
 // Keys are relative paths from the project root.

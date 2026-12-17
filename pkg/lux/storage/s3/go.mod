@@ -3,7 +3,7 @@ module github.com/light-speak/luxo/pkg/lux/storage/s3
 go 1.27.4
 
 require (
-	github.com/light-speak/luxo v1.0.0-beta.1
+	github.com/light-speak/luxo v1.0.0-beta.2
 	github.com/minio/minio-go/v7 v7.3.0
 )
 

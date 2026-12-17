@@ -10,7 +10,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -801,7 +800,7 @@ func TestInitProjectCreatesBuildableModuleWithoutChangingManifest(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.1 => " + strconv.Quote(core) + "\nreplace github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.1 => " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n"
+	workspace := "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.2 => " + strconv.Quote(core) + "\nreplace github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.2 => " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n"
 	if err := os.WriteFile("go.work", []byte(workspace), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1197,7 +1196,7 @@ func configureGeneratedModuleWorkspace(t testing.TB) {
 	core := filepath.Dir(filepath.Dir(directory))
 	for name, content := range map[string]string{
 		"go.mod":  "module example.com/generated\n\ngo 1.27.4\n",
-		"go.work": "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.1 => " + strconv.Quote(core) + "\n",
+		"go.work": "go 1.27.4\n\nuse (\n .\n " + strconv.Quote(core) + "\n " + strconv.Quote(filepath.Join(core, "pkg/lux/pg")) + "\n)\nreplace github.com/light-speak/luxo v1.0.0-beta.2 => " + strconv.Quote(core) + "\n",
 	} {
 		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
 			t.Fatal(err)
@@ -3187,34 +3186,6 @@ func TestGenModuleFormatterRejectsUnclosedImportComment(t *testing.T) {
 	assertAddProjectSnapshot(t, before)
 }
 
-// The standalone CLI module pins Beta.1 until the next release. Only that
-// exact dependency may reject the new setting as unsupported. The workspace,
-// local replacements and newer cores must generate the shared limiter.
-func linkedBeta1Core() bool {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return false
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == "github.com/light-speak/luxo" {
-			return dep.Replace == nil && dep.Version == "v1.0.0-beta.1"
-		}
-	}
-	return false
-}
-
-func requireUnsupportedRateLimit(t *testing.T, err error, paths ...string) {
-	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "requires matching Luxo CLI and core") {
-		t.Fatalf("expected a version mismatch before generation, got %v", err)
-	}
-	for _, name := range paths {
-		if _, err := os.Lstat(name); !os.IsNotExist(err) {
-			t.Fatalf("unexpected output %s after a version mismatch: %v", name, err)
-		}
-	}
-}
-
 func TestGenRateLimitBackend(t *testing.T) {
 	enterCacheGenerationScratch(t)
 	t.Setenv("LUXO_RATE_LIMIT_BACKEND", "redis")
@@ -3224,10 +3195,6 @@ func TestGenRateLimitBackend(t *testing.T) {
 	writeCoverageFile(t, "go.mod", "module example.com/limit\n\ngo 1.27.4\n")
 	writeCoverageFile(t, "origin/catalog.luxo", "api status(): Int @rateLimit(max: 5, window: 3s) { return 1 }")
 	_, err := captureCLIResponse(t, func() error { return runGen(nil, nil) })
-	if linkedBeta1Core() {
-		requireUnsupportedRateLimit(t, err, "service", "lucis", "luxo.lock", "luxo.schema.json")
-		return
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3242,7 +3209,6 @@ func TestGenRateLimitBackend(t *testing.T) {
 }
 
 func TestRateLimitSelectionRequiresCapableCore(t *testing.T) {
-	// The CLI module may still pin the previous release outside go.work.
 	if _, err := selectRateLimit(struct{}{}, "redis"); err == nil || !strings.Contains(err.Error(), "matching") {
 		t.Fatalf("old core silently ignored a shared rate limit: %v", err)
 	}
@@ -3256,17 +3222,11 @@ func TestGenerateAndDeployWithRateLimitFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCoverageFile(t, ".env", "LUXO_RATE_LIMIT_BACKEND=redis\n")
-	previous := linkedBeta1Core()
 	for _, args := range [][]string{{"compose"}, {"helm"}} {
 		_, err := captureCLIResponse(t, func() error { return runDeploy(nil, args) })
-		if previous {
-			requireUnsupportedRateLimit(t, err, "docker-compose.yml", "Dockerfile", "deploy")
-		} else if err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if previous {
-		return
 	}
 	assertDeployArtifactContains(t, "docker-compose.yml", "LUXO_RATE_LIMIT_NAMESPACE")
 	assertDeployArtifactContains(t, "deploy/helm/templates/gateway-deployment.yaml", "LUXO_RATE_LIMIT_NAMESPACE")

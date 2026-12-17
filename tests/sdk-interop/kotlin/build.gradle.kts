@@ -12,8 +12,8 @@ repositories {
 
 val codegenRuntime = configurations.create("codegenRuntime")
 dependencies {
-    implementation("com.luxo:luxo-client:1.0.0-beta.1")
-    codegenRuntime("com.luxo:luxo-client:1.0.0-beta.1")
+    implementation("com.luxo:luxo-client:1.0.0-beta.2")
+    codegenRuntime("com.luxo:luxo-client:1.0.0-beta.2")
 }
 
 val scratch = providers.environmentVariable("LUXO_INTEROP_SCRATCH").map { file(it) }

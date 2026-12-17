@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [简体中文](reference.zh.md)
 
-This guide follows `main`. For features available in [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1), see the [versioned reference](https://github.com/light-speak/luxo/blob/v1.0.0-beta.1/docs/reference.md).
+This guide follows `main`. For features available in [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2), see the [versioned reference](https://github.com/light-speak/luxo/blob/v1.0.0-beta.2/docs/reference.md).
 
 ## Why "Luxo"?
 
@@ -275,7 +275,7 @@ Event payloads are explicit snapshots. The authenticated example uses the applic
 Start with a running PostgreSQL server.
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
 
 luxo init my-app
 cd my-app
@@ -302,7 +302,7 @@ the generated imports and writes their checksums before the first build.
 The CLI and adapters are separate Go modules. Pin them to the same version as
 the core. Select optional backends before `luxo gen`. Changing a backend
 requires regenerating and rebuilding. For NATS, add
-`github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.1` and set
+`github.com/light-speak/luxo/pkg/lux/nats@v1.0.0-beta.2` and set
 `LUXO_EVENT_BACKEND=nats`. Runtime addresses do not select adapters.
 
 ### Shared rate limits
@@ -509,7 +509,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-On `main`, the cross-repository Swift CI checks out commit `c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+On `main`, the cross-repository Swift CI checks out commit `c4819c678e832e79478ac3168ce5c0ed87ac6c2b` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 
@@ -530,16 +530,16 @@ SDK convenience features may follow the core release, but protocol correctness c
 
 The core, the four SDKs, the React and Vite packages, and the Kotlin plugin share the release number in [`VERSION`](../VERSION). React and Vite require the exact matching TypeScript client. Swift installation examples also pin the exact version. Check each package registry for availability. Verify protocol compatibility against the tested commit even when version numbers match.
 
-The six Go modules each require a tag. All six tags for beta.1 point to [`479134bd`](https://github.com/light-speak/luxo/commit/479134bd012487a62d9b94b86f699dd53cd893d4).
+All six Go module tags must resolve to the same commit.
 
-| Module directory | Published Go tag |
+| Module directory | Beta.2 Go tag |
 | --- | --- |
-| Repository root | `v1.0.0-beta.1` |
-| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.1` |
-| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.1` |
-| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.1` |
-| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.1` |
-| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.1` |
+| Repository root | `v1.0.0-beta.2` |
+| `cmd/luxo` | `cmd/luxo/v1.0.0-beta.2` |
+| `pkg/lux/pg` | `pkg/lux/pg/v1.0.0-beta.2` |
+| `pkg/lux/cache/redis` | `pkg/lux/cache/redis/v1.0.0-beta.2` |
+| `pkg/lux/nats` | `pkg/lux/nats/v1.0.0-beta.2` |
+| `pkg/lux/storage/s3` | `pkg/lux/storage/s3/v1.0.0-beta.2` |
 
 For each release, wait for the release gates and maintainer authorization before publishing. Verify the tags in an external consumer with `GOWORK=off` and no local replacements. Applications need only their selected adapters. Pin each Luxo dependency, including the CLI’s PostgreSQL adapter, to the matching release.
 

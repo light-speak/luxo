@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/containerd/errdefs v1.0.0
-	github.com/light-speak/luxo v1.0.0-beta.1
+	github.com/light-speak/luxo v1.0.0-beta.2
 	github.com/redis/go-redis/v9 v9.22.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 )

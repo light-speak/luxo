@@ -44,12 +44,12 @@ Add `done` to `$select` and it appears in both the query and the response. If se
 
 ## Quick start
 
-Run the same query from the CLI. You’ll need **64-bit Go 1.27.4+** and a running **PostgreSQL** server. Add `GOBIN` to your `PATH` (by default, `$(go env GOPATH)/bin`). These commands use [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1).
+Run the same query from the CLI. You’ll need **64-bit Go 1.27.4+** and a running **PostgreSQL** server. Add `GOBIN` to your `PATH` (by default, `$(go env GOPATH)/bin`). These commands use [v1.0.0-beta.2](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.2).
 
 **1. Create a project and a module.**
 
 ```bash
-go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.1
+go install github.com/light-speak/luxo/cmd/luxo@v1.0.0-beta.2
 luxo init demo
 cd demo
 luxo add todo
@@ -144,9 +144,9 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 <details><summary>Release tags and Swift revision</summary>
 
-Go tags are `v1.0.0-beta.1`, `cmd/luxo/v1.0.0-beta.1`, `pkg/lux/pg/v1.0.0-beta.1`, `pkg/lux/nats/v1.0.0-beta.1`, `pkg/lux/cache/redis/v1.0.0-beta.1`, and `pkg/lux/storage/s3/v1.0.0-beta.1`.
+Go tags are `v1.0.0-beta.2`, `cmd/luxo/v1.0.0-beta.2`, `pkg/lux/pg/v1.0.0-beta.2`, `pkg/lux/nats/v1.0.0-beta.2`, `pkg/lux/cache/redis/v1.0.0-beta.2`, and `pkg/lux/storage/s3/v1.0.0-beta.2`.
 
-On `main`, Swift compatibility tests pin [`c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42`](https://github.com/light-speak/luxo-swift/commit/c060e3aeb75e5f5fdb7fb0c5cc6ed025c0d5cb42). WebSocket drain and opt-in subscription recovery require the newer SDK and server. The published Beta.1 packages do not include them.
+On `main`, Swift compatibility tests pin [`c4819c678e832e79478ac3168ce5c0ed87ac6c2b`](https://github.com/light-speak/luxo-swift/commit/c4819c678e832e79478ac3168ce5c0ed87ac6c2b). Use the Beta.2 SDK and server together for WebSocket draining and opt-in subscription recovery.
 
 </details>
 

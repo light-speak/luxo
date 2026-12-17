@@ -3,8 +3,8 @@ module github.com/light-speak/luxo/cmd/luxo
 go 1.27.4
 
 require (
-	github.com/light-speak/luxo v1.0.0-beta.1
-	github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.1
+	github.com/light-speak/luxo v1.0.0-beta.2
+	github.com/light-speak/luxo/pkg/lux/pg v1.0.0-beta.2
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/sys v0.51.0
 )

@@ -89,12 +89,11 @@ their own SDK constraints; the toolchain migration does not itself publish a new
 JavaScript and Wasm targets also require a host with native
 `String.prototype.isWellFormed`; unsupported hosts are not silently downgraded.
 
-The following coordinate is prepared for the unreleased `1.0.0-beta.1` candidate.
-Use it after publication; pin the exact version during the first protocol freeze.
+Pin the SDK to the same prerelease as your Luxo server.
 
 ```yaml
 dependencies:
-  luxo_client: 1.0.0-beta.1
+  luxo_client: 1.0.0-beta.2
 ```
 
 ```bash
