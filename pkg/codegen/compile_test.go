@@ -8766,6 +8766,44 @@ func TestCompileElvisGuard_ErrorReturningBool(t *testing.T) {
 	}
 }
 
+func TestCompileElvisGuard_ModelQueryFirst(t *testing.T) {
+	c := newCompiler(nil)
+	c.models = map[string]*ast.ModelDecl{
+		"Notebook": {Name: "Notebook"},
+	}
+	c.indent = "\t\t"
+	e := &ast.ElvisExpr{
+		Left: &ast.CallExpr{
+			Func: &ast.MemberExpr{
+				Object: &ast.CallExpr{
+					Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Notebook"}, Field: "where"},
+					Args: []*ast.NamedArg{{Value: &ast.BinaryExpr{
+						Left:  &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "id"},
+						Op:    "==",
+						Right: &ast.Ident{Name: "notebookId"},
+					}}},
+				},
+				Field: "first",
+			},
+		},
+		Right: &ast.UnaryExpr{Op: "throw", Value: &ast.Ident{Name: "NotFoundError"}},
+	}
+	c.compileStmt(&ast.ExprStmt{Expr: e})
+	out := c.b.String()
+	if !strings.Contains(out, "_defaultQuery1, err :=") {
+		t.Fatalf("model query ?: throw should bind result and err:\n%s", out)
+	}
+	if !strings.Contains(out, "if err != nil {") {
+		t.Fatalf("model query ?: throw should propagate query error:\n%s", out)
+	}
+	if !strings.Contains(out, "if _defaultQuery1 == nil {") {
+		t.Fatalf("model query ?: throw should nil-check bound result:\n%s", out)
+	}
+	if !strings.Contains(out, "return NewNotFoundError()") {
+		t.Fatalf("model query ?: throw should return thrown error on nil:\n%s", out)
+	}
+}
+
 func TestCompileBangElvisGuard_ErrorReturning(t *testing.T) {
 	c := newCompiler(nil)
 	c.indent = "\t\t"

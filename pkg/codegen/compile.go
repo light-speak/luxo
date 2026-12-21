@@ -1253,6 +1253,7 @@ func (c *compiler) compileIf(s *ast.IfStmt) {
 // - nullable: x == nil → throw
 // - bool: !x → throw
 // - (bool, error): val, err := x; if err → return err; if !val → throw
+// - model query: val, err := x; if err → return err; if val == nil → throw
 func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
 	if c.compileQueryBoolGuard(e.Left, e.Right, false) {
 		return
@@ -1261,6 +1262,11 @@ func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
 	if unary, ok := e.Left.(*ast.UnaryExpr); ok && unary.Op == "!" {
 		inner := c.compileExpr(unary.Value)
 		c.writeConditionalThrow(inner, e.Right)
+		return
+	}
+	if c.isModelQuery(e.Left) {
+		value := c.compileMaterializedValue(e.Left, nil)
+		c.writeConditionalThrow(value+" == nil", e.Right)
 		return
 	}
 
