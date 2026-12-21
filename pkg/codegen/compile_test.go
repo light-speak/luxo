@@ -8767,40 +8767,71 @@ func TestCompileElvisGuard_ErrorReturningBool(t *testing.T) {
 }
 
 func TestCompileElvisGuard_ModelQueryFirst(t *testing.T) {
-	c := newCompiler(nil)
-	c.models = map[string]*ast.ModelDecl{
-		"Notebook": {Name: "Notebook"},
+	tests := []struct {
+		name         string
+		expr         string
+		wantNullable bool
+	}{
+		{name: "first", expr: `Notebook.where(it.id == notebookId).first()`, wantNullable: true},
+		{name: "findFirst", expr: `Notebook.findFirst(where: it.id == notebookId)`, wantNullable: true},
+		{name: "loadByPK", expr: `Notebook.load(notebookId)`, wantNullable: true},
+		{name: "count", expr: `Notebook.where(it.id == notebookId).count()`, wantNullable: false},
 	}
-	c.indent = "\t\t"
-	e := &ast.ElvisExpr{
-		Left: &ast.CallExpr{
-			Func: &ast.MemberExpr{
-				Object: &ast.CallExpr{
-					Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Notebook"}, Field: "where"},
-					Args: []*ast.NamedArg{{Value: &ast.BinaryExpr{
-						Left:  &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "id"},
-						Op:    "==",
-						Right: &ast.Ident{Name: "notebookId"},
-					}}},
-				},
-				Field: "first",
-			},
-		},
-		Right: &ast.UnaryExpr{Op: "throw", Value: &ast.Ident{Name: "NotFoundError"}},
-	}
-	c.compileStmt(&ast.ExprStmt{Expr: e})
-	out := c.b.String()
-	if !strings.Contains(out, "_defaultQuery1, err :=") {
-		t.Fatalf("model query ?: throw should bind result and err:\n%s", out)
-	}
-	if !strings.Contains(out, "if err != nil {") {
-		t.Fatalf("model query ?: throw should propagate query error:\n%s", out)
-	}
-	if !strings.Contains(out, "if _defaultQuery1 == nil {") {
-		t.Fatalf("model query ?: throw should nil-check bound result:\n%s", out)
-	}
-	if !strings.Contains(out, "return NewNotFoundError()") {
-		t.Fatalf("model query ?: throw should return thrown error on nil:\n%s", out)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := fmt.Sprintf(`model Notebook @noTime {
+	id: Int @id
+}
+
+error NotFoundError { code: 404 message: "not found" }
+
+api check(notebookId: Int): Boolean {
+	%s ?: throw NotFoundError
+	return true
+}`, tt.expr)
+			input := analyzePermissionFixture(t, source)
+			if len(input.Errors) != 0 {
+				t.Fatalf("unexpected semantic errors: %v", input.Errors)
+			}
+			stmt, ok := input.Files[0].APIs[0].Body.Stmts[0].(*ast.ExprStmt)
+			if !ok {
+				t.Fatalf("expected ExprStmt, got %T", input.Files[0].APIs[0].Body.Stmts[0])
+			}
+			elvis, ok := stmt.Expr.(*ast.ElvisExpr)
+			if !ok {
+				t.Fatalf("expected ElvisExpr, got %T", stmt.Expr)
+			}
+			if got := elvis.Left.IsNullable(); got != tt.wantNullable {
+				t.Fatalf("%s IsNullable() = %v, want %v", tt.name, got, tt.wantNullable)
+			}
+			ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Notebook": {"id": 1}}})
+			output, err := Generate(input, "generated", GeneratorConfig{IDs: ids})
+			if err != nil || output == nil {
+				t.Fatalf("Generate failed: %v", err)
+			}
+			out := string(output.Files["handler.gen.go"])
+			if !strings.Contains(out, "_defaultQuery1, err :=") {
+				t.Fatalf("model query ?: throw should bind result and err:\n%s", out)
+			}
+			if !strings.Contains(out, "if err != nil {") {
+				t.Fatalf("model query ?: throw should propagate query error:\n%s", out)
+			}
+			if tt.wantNullable {
+				if !strings.Contains(out, "if _defaultQuery1 == nil {") {
+					t.Fatalf("nullable model query ?: throw should nil-check bound result:\n%s", out)
+				}
+				if !strings.Contains(out, "return NewNotFoundError()") {
+					t.Fatalf("nullable model query ?: throw should return thrown error on nil:\n%s", out)
+				}
+			} else {
+				if strings.Contains(out, "_defaultQuery1 == nil") {
+					t.Fatalf("non-nullable model query ?: throw must not nil-check bound result:\n%s", out)
+				}
+				if !strings.Contains(out, "_ = _defaultQuery1") {
+					t.Fatalf("non-nullable model query ?: throw should mark bound result used:\n%s", out)
+				}
+			}
+		})
 	}
 }
 
