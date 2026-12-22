@@ -18,6 +18,9 @@ func explicitAPINames(result *semantic.Result) map[string]bool {
 // Runtime schema, handler parameters and formal ID checks share ownership.
 // A field already declared by its owner does not create an extension endpoint.
 func (g *GeneratorContext) schemaModelOwnership(result *semantic.Result) (map[string]string, map[string]map[string]bool) {
+	if plan := g.wirePlan; plan != nil {
+		return plan.events.ModelModule, plan.events.ModelFields
+	}
 	owners := make(map[string]string)
 	fields := make(map[string]map[string]bool)
 	if g.events != nil {
@@ -44,10 +47,10 @@ func (g *GeneratorContext) schemaModelOwnership(result *semantic.Result) (map[st
 
 // withRequestDeclarations borrows immutable declarations only for this emission.
 // Schema and handlers must not interpret parameter types independently.
-func (g *GeneratorContext) withRequestDeclarations(result *semantic.Result, enums map[string]bool) *GeneratorContext {
-	params := make(map[string][]*ast.ParamDecl)
+func (g *GeneratorContext) withRequestDeclarations(declarations []schemaAPIInfo) *GeneratorContext {
+	params := make(map[string][]*ast.ParamDecl, len(declarations))
 	scoped := false
-	for _, api := range g.collectSchemaAPIs(result, enums) {
+	for _, api := range declarations {
 		params[api.name] = api.params
 		scoped = scoped || hasDirective(api.directives, "scope")
 	}

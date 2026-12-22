@@ -370,7 +370,7 @@ func TestQueryRelationOrigins(t *testing.T){
  loaders.NodeParent=dataloader.New(func(ctx context.Context,keys []int64,fields []*selection.Field)(map[int64]*Node,error){loads.Add(1);if fail.Load(){return nil,errors.New("private database failure")};return original.LoadAll(ctx,keys,fields)},cfg);app.SetLoaders(loaders)
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{name string;database,wantRelation bool}{
   {"filtered",true,true},{"mapped",true,true},{"sorted",true,true},{"logicFiltered",true,true},{"ownLogicFiltered",true,true},{"forwardedOwnFiltered",true,true},{"optionalOwnRelated",true,true},{"direct",true,true},{"loaded",true,true},{"page",true,true},{"alias",true,true},{"guarded",true,true},{"projected",true,true},{"optional",true,true},{"many",true,true},{"builder",true,true},{"collected",true,true},{"yielded",true,true},{"collectedCall",true,true},{"yieldedCall",true,true},{"queryElement",true,true},{"nativeElement",false,false},{"queryLiteral",true,true},{"nativeLiteral",false,false},{"mixedLiteral",true,true},{"nestedYield",true,true},{"ignoredInner",true,true},{"through",true,true},{"mixed",true,true},{"mixed",false,false},{"manual",false,false},{"manualLoop",false,false},{"nativeValue",false,false},
  }{t.Run(sample.name+map[bool]string{true:"/database",false:"/manual"}[sample.database],func(t *testing.T){
@@ -568,7 +568,7 @@ func TestPaginatedLoopCount(t *testing.T){
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE nodes(id bigint PRIMARY KEY);INSERT INTO nodes VALUES(1),(2),(3)");err!=nil{t.Fatal(err)}
  app:=NewFromDB(db);bus:=event.NewChanBus(8);app.EventBus=bus;t.Cleanup(func(){if err:=bus.Close();err!=nil{t.Error(err)}})
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []pageCase{
   {"plain",nil,[]int64{1,2,3},2},{"aliased",nil,[]int64{1,2,3},2},{"mapped",nil,[]int64{1,2,3},2},{"directMapped",nil,[]int64{1,2,3},2},{"methodMapped",nil,[]int64{1,2,3},2},{"projectedMap",nil,[]int64{11,12,13},2},
   {"selectedPage",nil,[]int64{1,2,3},2},{"selectedFiltered",nil,[]int64{2,3},2},{"selectedBuilder",nil,[]int64{1,2,3},2},

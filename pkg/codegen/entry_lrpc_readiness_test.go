@@ -1,10 +1,13 @@
 package codegen
 
 import (
+	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/lockfile"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
@@ -26,7 +29,9 @@ api readAlpha(id: Int): Int {
 	if len(result.Errors) != 0 {
 		t.Fatalf("mutually dependent loaders are valid: %v", result.Errors)
 	}
-	entries, err := GenerateModuleEntryFilesChecked(result, "example.com/readiness")
+	modules := compileEntryContracts(t, result)
+	options := EntryBackends{}.WithRPCModules(modules)
+	entries, err := GenerateModuleEntryFilesChecked(result, "example.com/readiness", options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +39,17 @@ api readAlpha(id: Int): Int {
 		source := string(entries[sample.module])
 		assertGeneratedRPCShutdown(t, source)
 		peer := "rpcClients[\"" + sample.peer + "\"]"
-		if !strings.Contains(source, peer+" = rpc.NewNamedClient(") || !strings.Contains(source, ".NewRemoteLoaders(") {
+		if !strings.Contains(source, peer+" = rpc.NewMethodClient(") || !strings.Contains(source, ".NewRemoteLoaders(") {
 			t.Errorf("%s lost its remote loader", sample.module)
+		}
+		method := "svc:batchLoad:" + strings.ToUpper(sample.peer[:1]) + sample.peer[1:]
+		provider := modules[sample.peer]
+		signature := provider.rpcMethods[method].signature
+		literal := strconv.QuoteToASCII(signature)
+		unrelated := provider.rpcMethods["read"+strings.ToUpper(sample.module[:1])+sample.module[1:]]
+		if len(signature) != 32 || !bytes.Contains(provider.Files["schema.gen.go"], []byte(literal)) ||
+			!strings.Contains(source, literal) || strings.Contains(source, strconv.QuoteToASCII(unrelated.signature)) {
+			t.Errorf("%s must bind exactly its remote batch method to %s's compiled layout", sample.module, sample.peer)
 		}
 		if !strings.Contains(source, "gw.ServeWithReadiness(Version, rpcServer.CheckReady, app.DB.CheckReady)") || strings.Contains(source, rpcReadinessImport) {
 			t.Errorf("%s readiness must check its own RPC and DB", sample.module)
@@ -43,6 +57,36 @@ api readAlpha(id: Int): Int {
 	}
 	assertGeneratedCombinedReadiness(t, result)
 	assertGeneratedGatewayReadiness(t, result)
+	delete(modules, "beta")
+	if _, err := GenerateModuleEntryFilesChecked(result, "example.com/readiness", EntryBackends{}.WithRPCModules(modules)); err == nil || !strings.Contains(err.Error(), "svc:batchLoad:Beta") {
+		t.Fatalf("missing provider did not fail linking: %v", err)
+	}
+}
+
+func compileEntryContracts(t *testing.T, result *semantic.Result) map[string]*GenerateResult {
+	t.Helper()
+	lock := lockfile.New()
+	if err := lock.Update(mustWireCatalog(t, result.Files)); err != nil {
+		t.Fatal(err)
+	}
+	ids := lock.IDs()
+	g := mustNewGenerator(t, GeneratorConfig{IDs: ids, Events: BuildEventContext(result.Files, "example.com/app/service")})
+	out := make(map[string]*GenerateResult)
+	files := make(map[string][]*ast.File)
+	for _, file := range result.Files {
+		name := moduleNameFromFile(file.Name)
+		files[name] = append(files[name], file)
+	}
+	for name, decls := range files {
+		input := *result
+		input.Files = decls
+		module, err := g.Generate(&input, "luxo", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[name] = module
+	}
+	return out
 }
 
 func assertGeneratedRPCShutdown(t *testing.T, source string) {
@@ -79,6 +123,10 @@ func assertGeneratedGatewayReadiness(t *testing.T, result *semantic.Result) {
 	}
 	if !strings.Contains(string(gateway), "gw.ServeWithReadiness(Version,") || !strings.Contains(string(gateway), rpcReadinessImport) {
 		t.Fatal("gateway did not expose readiness")
+	}
+	bind := strings.Index(string(gateway), "rpc.BindGatewayClients(rpcClients, gw.Router.Schema)")
+	if bind < strings.Index(string(gateway), "gw.Router.Registry.RegisterSchemaAPIs(") || bind > strings.Index(string(gateway), "gw.ServeWithReadiness(") {
+		t.Fatal("gateway must bind the caller's schema before opening connections")
 	}
 	for _, module := range []string{"alpha", "beta"} {
 		if strings.Count(string(gateway), "readiness.ClientProbe(rpcClients[\""+module+"\"])") != 1 {

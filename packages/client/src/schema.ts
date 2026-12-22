@@ -6,7 +6,7 @@ export const MAX_PARAM_ID = MAX_API_ID - 2
 
 const schemaFlags = {
   api: ['internal', 'returnList', 'returnNullable', 'paginated', 'stream'],
-  field: ['nullable', 'isList', 'list', 'relation'],
+  field: ['nullable', 'hasDefault', 'isList', 'list', 'relation'],
   param: ['nullable', 'isList', 'hasDefault'],
   response: ['isList', 'paginated'],
 }

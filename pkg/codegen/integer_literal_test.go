@@ -70,7 +70,7 @@ func TestIntegralLiteralValues(t *testing.T){
 func TestIntegralLiteralWire(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{name,decimal string;want int64}{{"minimumValue","-9223372036854775808",math.MinInt64},{"maximumValue","9223372036854775807",math.MaxInt64},{"longestMillis","9223372036854000000",9223372036854000000}}{
   for _,binary:=range []bool{false,true}{
    body:=[]byte("{\"$api\":\""+sample.name+"\"}");kind:="application/json";if binary{body,err=api.EncodeBinaryRequest(router.Schema.APIs[sample.name].ID,nil,nil,nil);if err!=nil{t.Fatal(err)};kind="application/x-luxo"}

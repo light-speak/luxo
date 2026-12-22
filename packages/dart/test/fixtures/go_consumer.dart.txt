@@ -13,6 +13,45 @@ import 'types.dart';
 const _selection = 'value, duration, optional, values, label';
 final _integers = integerCases.map(sdk.LuxoInt64.parse).toList();
 
+Future<void> _verifyNestedDefaults(LuxoClient client) async {
+  const fields = 'encoder,value,states,kind,count';
+  final zero = sdk.LuxoInt64.fromInt(0);
+  final nine = sdk.LuxoInt64.fromInt(9);
+  final defaults = await client.echoDefaults(
+    input: const DefaultProbeInput(encoder: null),
+    select: fields,
+  );
+  expect(defaults.encoder.value, isNull);
+  expect(defaults.value.value, nine);
+  expect(defaults.count.value, nine);
+  expect(defaults.states.value, isNull);
+  expect(defaults.kind.value.rawValue, 'CLOSED');
+  final explicit = await client.echoDefaults(
+    input: DefaultProbeInput(
+      encoder: zero,
+      value: zero,
+      count: const sdk.LuxoOptional.present(null),
+      states: const sdk.LuxoOptional.present([]),
+      kind: FixtureState.fromValue('OPEN'),
+    ),
+    select: fields,
+  );
+  expect(explicit.encoder.value, zero);
+  expect(explicit.value.value, zero);
+  expect(explicit.count.value, isNull);
+  expect(explicit.states.value, isEmpty);
+  expect(explicit.kind.value.rawValue, 'OPEN');
+  final partial = await client.echoDefaults(
+    input: DefaultProbeInput(
+      encoder: null,
+      count: sdk.LuxoOptional.present(zero),
+    ),
+    select: 'count',
+  );
+  expect(partial.count.value, zero);
+  expect(partial.value.isSelected, isFalse);
+}
+
 Future<void> _verifyBytesParameters(LuxoClient client) async {
   final backing = Uint8List.fromList([99, 0, 127, 128, 255, 88]);
   final values = [
@@ -318,7 +357,17 @@ Future<void> _verifyTimestamps(LuxoClient client) async {
   final expected = dateTimeCases.map((item) => item['canonical']!).toList();
   expect(await client.echoTimestamps(values: inputs), expected);
   final input = ScalarArraysInput(
+    ints: null,
+    floats: null,
+    strings: null,
+    bools: null,
     dates: inputs,
+    durations: null,
+    uuids: null,
+    bytes: null,
+    decimals: null,
+    jsons: null,
+    enums: null,
     tail: sdk.LuxoInt64.fromInt(42),
   );
   final row = await client.echoScalarArrays(
@@ -692,6 +741,11 @@ void registerSuccessAndStreamTests() {
           );
         });
         tearDown(() => client.close());
+
+        test(
+          'nested defaults distinguish omitted fields, null and zero',
+          () => _verifyNestedDefaults(client),
+        );
 
         test(
           'Bytes root and list parameters use canonical wire encoding',
@@ -1473,12 +1527,13 @@ void _verifyNestedBoundaries() {
     NestedGroup read(List<int> bytes) => columnar
         ? decodeColumnarNestedGroup(Uint8List.fromList(bytes)).single
         : decodeNestedGroup(sdk.LuxoDecoder(Uint8List.fromList(bytes)));
-    for (final field in [2, 3, 4, 5]) {
-      final child = field < 4 ? [0, 1, 84, 0] : [1, 0, 1, 84, 0];
+    // NestedGroup.primary, optional, rows and optionalRows. See TestNestedBoundaryWireVectors.
+    for (final field in [4, 2, 5, 3]) {
+      final child = (field == 2 || field == 4) ? [0, 5, 84, 0] : [1, 0, 5, 84, 0];
       List<int> wrap(List<int> payload) => [
         ...columnar ? [1, 0] : [0],
         field,
-        if (field == 3 || field == 5) 1,
+        if (field == 2 || field == 3) 1,
         payload.length,
         ...payload,
         6,
@@ -1489,9 +1544,9 @@ void _verifyNestedBoundaries() {
       final row = read(valid);
       expect(row.tail.value, sdk.LuxoInt64.fromInt(42));
       final value = switch (field) {
-        2 => row.primary.value,
-        3 => row.optional.value!,
-        4 => row.rows.value.single,
+        4 => row.primary.value,
+        2 => row.optional.value!,
+        5 => row.rows.value.single,
         _ => row.optionalRows.value!.single,
       };
       expect(value.value.value, sdk.LuxoInt64.fromInt(42));
@@ -1502,7 +1557,7 @@ void _verifyNestedBoundaries() {
           wrap(child.sublist(0, end)),
         for (var end = 0; end < valid.length; end++) valid.sublist(0, end),
       ];
-      if (field == 3 || field == 5) {
+      if (field == 2 || field == 3) {
         invalid.add([...valid]..[columnar ? 3 : 2] = 2);
       }
       for (final bytes in invalid) {

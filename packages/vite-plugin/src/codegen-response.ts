@@ -5,6 +5,18 @@ export function schemaEntry<T>(directory: Record<string, T> | undefined, name: s
   return directory && Object.hasOwn(directory, name) ? directory[name] : undefined
 }
 
+export const inheritedObjectFields = new Set([
+  '__proto__', 'constructor', 'toString', 'toLocaleString', 'valueOf',
+  'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+  '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+])
+
+export function inputFieldSource(source: string, name: string): string {
+  const key = JSON.stringify(name)
+  const value = `${source}[${key}]`
+  return inheritedObjectFields.has(name) ? `Object.hasOwn(${source}, ${key}) ? ${value} : undefined` : value
+}
+
 const scalarTypes: Record<string, string> = {
   Int: 'bigint', Duration: 'bigint', Float: 'number', Boolean: 'boolean',
   String: 'string', DateTime: 'string', UUID: 'string', Decimal: 'string',

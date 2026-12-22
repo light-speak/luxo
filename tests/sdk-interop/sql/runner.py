@@ -36,13 +36,17 @@ RELATIONSHIP_SQL = collections.Counter({
 })
 
 
-def canonical_relationship_sql(query):
+def canonical_projection(query):
     match = re.fullmatch(r'SELECT ((?:"[a-z_]+", )*"[a-z_]+") FROM (.+)', query)
     if match is None:
         return query
     # Projection order is irrelevant; duplicates, predicates, windows and work
     # counts remain significant. Wildcards and extra columns are never erased.
     return 'SELECT ' + ', '.join(sorted(match[1].split(', '))) + ' FROM ' + match[2]
+
+
+def projection_counts(queries):
+    return collections.Counter(map(canonical_projection, queries))
 
 
 def validate_relationship_report(report, runs, gateway):
@@ -57,8 +61,8 @@ def validate_relationship_report(report, runs, gateway):
             raise ValueError('unexpected relationship ' + key + ': ' + str(report))
     queries = collections.Counter()
     for query, count in RELATIONSHIP_SQL.items():
-        queries[canonical_relationship_sql(query)] += count * runs
-    actual = collections.Counter(map(canonical_relationship_sql, report['sql']))
+        queries[canonical_projection(query)] += count * runs
+    actual = projection_counts(report['sql'])
     if actual != queries:
         raise ValueError('unexpected relationship SQL: ' + str(actual - queries) + '; missing: ' + str(queries - actual))
 
@@ -211,7 +215,7 @@ def validate_inferred_report(report, runs, gateway):
             report.get('jsonRequests') != 16 * runs or
             report.get('binaryRequests') != 16 * runs or report.get('unknownMode') != 0):
         raise ValueError('unexpected inferred transport counts: ' + str(report))
-    if collections.Counter(report['sql']) != expected:
+    if projection_counts(report['sql']) != projection_counts(expected.elements()):
         raise ValueError('unexpected inferred SQL projection: ' + str(report))
     if report.get('apiRequests') != apis or report.get('apiErrors') != 0:
         raise ValueError('unexpected inferred API calls: ' + str(report))

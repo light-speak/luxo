@@ -85,7 +85,7 @@ func TestAcceptedDefinitionRuns(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  backend:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-backend.Serve(listener)}()
  defer func(){backend.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- remote:=rpc.NewClient(listener.Addr().String());defer remote.Close()
+ remote:=rpc.NewClient(listener.Addr().String(), router.Schema);defer remote.Close()
  gateway:=api.NewRouterWithOptions(api.RouterOptions{})
  if err:=RegisterSchema(gateway.Schema);err!=nil{t.Fatal(err)}
  if err:=gateway.Registry.RegisterSchemaAPIs(gateway.Schema);err!=nil{t.Fatal(err)}
@@ -228,7 +228,7 @@ func testRPCPrivacy(t *testing.T,router *api.Router){
  t.Helper();listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second);defer cancel()
  for _,id:=range []int{1,2}{
   _,err:=client.CallWithMaskContext(ctx,"",id,nil,[]byte{0});var appErr *luxerrors.AppError
@@ -258,7 +258,7 @@ func TestPublicParity(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second);defer cancel()
  _,err=client.CallWithMaskContext(ctx,"",1,nil,[]byte{0});var appErr *luxerrors.AppError
  if !errors.As(err,&appErr){t.Fatal(err)}

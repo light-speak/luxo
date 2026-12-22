@@ -16,7 +16,7 @@ base {
 }
 
 tasks.jar {
-    from(rootProject.file("../../LICENSE")) {
+    from(rootProject.files("../../LICENSE", "../../NOTICE")) {
         into("META-INF")
     }
 }

@@ -158,7 +158,7 @@ func subjectStreamGateway(t *testing.T,backend *api.Router)*api.Router{
  t.Helper()
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  service:=rpc.NewServer(backend);done:=make(chan error,1);go func(){done<-service.Serve(listener)}()
- client:=rpc.NewClient(listener.Addr().String())
+ client:=rpc.NewClient(listener.Addr().String(), backend.Schema)
  t.Cleanup(func(){client.Close();service.Close();if err:=<-done;err!=nil{t.Error(err)}})
  gateway:=luvia.New().Router
  if err:=RegisterSchema(gateway.Schema);err!=nil{t.Fatal(err)}

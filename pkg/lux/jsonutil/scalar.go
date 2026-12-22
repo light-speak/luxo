@@ -19,7 +19,24 @@ var (
 	errExpectedString  = errors.New("expected JSON string")
 	errArrayLimit      = errors.New("array size exceeds limit")
 	errExpectedBase64  = errors.New("expected a base64 JSON string")
+	errMissingField    = errors.New("missing required field")
 )
+
+// ReadRequiredField rejects an absent token before parsing a scalar.
+func ReadRequiredField[T any](raw []byte, output *T, parse func([]byte) (T, error)) error {
+	if raw == nil {
+		return errMissingField
+	}
+	return ReadField(raw, output, parse)
+}
+
+// ReadRequiredNullableField distinguishes omission from an explicit null.
+func ReadRequiredNullableField[T any](raw []byte, output **T, parse func([]byte) (T, error)) error {
+	if raw == nil {
+		return errMissingField
+	}
+	return ReadOptionalField(raw, output, parse)
+}
 
 // ReadField assigns a present JSON token only after it has been parsed.
 // A nil token represents an absent field.
@@ -34,10 +51,14 @@ func ReadField[T any](raw []byte, output *T, parse func([]byte) (T, error)) erro
 	return err
 }
 
-// ReadOptionalField accepts a missing token or the literal null and otherwise
-// uses the same parser as a non-nullable field. The caller supplies exact tokens.
+// ReadOptionalField leaves a missing field untouched and clears an explicit
+// null. Other exact tokens use the same parser as a non-nullable field.
 func ReadOptionalField[T any](raw []byte, output **T, parse func([]byte) (T, error)) error {
-	if raw == nil || string(raw) == "null" {
+	if raw == nil {
+		return nil
+	}
+	if string(raw) == "null" {
+		*output = nil
 		return nil
 	}
 	value, err := parse(raw)

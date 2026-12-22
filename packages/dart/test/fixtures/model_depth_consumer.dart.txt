@@ -17,14 +17,22 @@ Object? jsonValue(int layers) {
   return value;
 }
 
-Map<String, dynamic> jsonNode(int layers, {bool lists = false}) {
-  var node = <String, dynamic>{'metadata': jsonValue(128), 'children': []};
+Map<String, dynamic> jsonNode(int layers, {bool lists = false, bool input = false}) {
+  var node = <String, dynamic>{
+    if (input) 'child': null,
+    'metadata': jsonValue(128),
+    'children': [],
+  };
   for (var i = 1; i < layers; i++) {
     node = lists
         ? {
             'children': [node],
           }
         : {'child': node};
+    if (input) {
+      node[lists ? 'child' : 'children'] = null;
+      node['metadata'] = null;
+    }
   }
   return node;
 }
@@ -96,9 +104,11 @@ Node outputNode(int layers, {bool lists = false, int jsonDepth = 128}) {
 }
 
 NodeInput inputNode(int layers, {bool lists = false, int jsonDepth = 128}) {
-  var value = NodeInput(metadata: jsonValue(jsonDepth), children: []);
+  var value = NodeInput(child: null, children: [], metadata: jsonValue(jsonDepth));
   for (var i = 1; i < layers; i++) {
-    value = lists ? NodeInput(children: [value]) : NodeInput(child: value);
+    value = lists
+        ? NodeInput(child: null, children: [value], metadata: null)
+        : NodeInput(child: value, children: null, metadata: null);
   }
   return value;
 }
@@ -152,7 +162,7 @@ void main() {
     final output = Node(children: sdk.Selected.value(outputs));
     outputs.add(output);
     final inputs = <NodeInput>[];
-    final input = NodeInput(children: inputs);
+    final input = NodeInput(child: null, children: inputs, metadata: null);
     inputs.add(input);
     expect(() => output.toJson(), throwsFormatException);
     expect(() => input.toJson(), throwsFormatException);
@@ -217,7 +227,7 @@ void main() {
     'parameter projection preserves typed children without copying their graph',
     () {
       final child = inputNode(64, jsonDepth: 0);
-      final input = NodeInput(child: child, children: [child]);
+      final input = NodeInput(child: child, children: [child], metadata: null);
       final projected = input.toLuxoParameters();
       expect(identical(projected['child'], child), isTrue);
       expect(identical((projected['children'] as List).single, child), isTrue);
@@ -225,7 +235,7 @@ void main() {
   );
   test('JSON128 values retain their identity in typed projections and JSON129 fails', () {
     final raw = jsonValue(128);
-    final input = NodeInput(metadata: raw);
+    final input = NodeInput(child: null, children: null, metadata: raw);
     final output = Node(metadata: sdk.Selected.value(raw));
     expect(identical(input.toJson()['metadata'], raw), isTrue);
     expect(identical(output.toJson()['metadata'], raw), isTrue);
@@ -236,7 +246,7 @@ void main() {
     for (final layers in [128, 129]) {
       Object? raw;
       for (var i = 0; i < layers; i++) raw = <Object?, Object?>{'next': raw};
-      final input = NodeInput(metadata: raw);
+      final input = NodeInput(child: null, children: null, metadata: raw);
       final output = Node(metadata: sdk.Selected.value(raw));
       if (layers == 128) {
         expect(identical(input.toJson()['metadata'], raw), isTrue);
@@ -247,7 +257,7 @@ void main() {
       }
     }
     expect(
-      () => NodeInput(metadata: <Object?, Object?>{1: true}).toJson(),
+      () => NodeInput(child: null, children: null, metadata: <Object?, Object?>{1: true}).toJson(),
       throwsFormatException,
     );
     expect(
@@ -288,8 +298,10 @@ void main() {
     model.add(model.first);
     expect(model, hasLength(2));
     final input = NodeInput.fromJson({
+      'child': null,
+      'metadata': null,
       'children': [
-        {'metadata': null},
+        {'child': null, 'children': null, 'metadata': null},
       ],
     }).children!;
     input.add(input.first);
@@ -329,7 +341,7 @@ void main() {
         () {
           final source = jsonNode(layers, lists: lists);
           expect(Node.fromJson(source), isA<Node>());
-          expect(NodeInput.fromJson(source), isA<NodeInput>());
+          expect(NodeInput.fromJson(jsonNode(layers, lists: lists, input: true)), isA<NodeInput>());
           expect(Node.$fromJsonItem(source), isA<Node>());
         },
       );
@@ -356,7 +368,7 @@ void main() {
       expect(() => Node.fromJson(source), throwsFormatException);
     });
     test('direct input rejects model65 lists=$lists', () {
-      final source = jsonNode(65, lists: lists);
+      final source = jsonNode(65, lists: lists, input: true);
       expect(() => NodeInput.fromJson(source), throwsFormatException);
     });
     test('direct JSON list item rejects model65 lists=$lists', () {
@@ -415,13 +427,13 @@ void main() {
   test(
     'cyclic direct JSON reports FormatException and later calls recover',
     () {
-      final source = <String, dynamic>{};
+      final source = <String, dynamic>{'children': null, 'metadata': null};
       source['child'] = source;
       expect(() => Node.fromJson(source), throwsFormatException);
       expect(() => NodeInput.fromJson(source), throwsFormatException);
       expect(Node.fromJson({'metadata': jsonValue(128)}), isA<Node>());
       expect(
-        NodeInput.fromJson({'metadata': jsonValue(128)}),
+        NodeInput.fromJson({'child': null, 'children': null, 'metadata': jsonValue(128)}),
         isA<NodeInput>(),
       );
     },
@@ -434,7 +446,7 @@ void main() {
         throwsFormatException,
       );
       expect(
-        () => NodeInput.fromJson({'metadata': jsonValue(129)}),
+        () => NodeInput.fromJson({'child': null, 'children': null, 'metadata': jsonValue(129)}),
         throwsFormatException,
       );
       final empty = sdk.LuxoEncoder()

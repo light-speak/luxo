@@ -10,9 +10,12 @@ interface LuxoBinaryEncodable {
 	fun toLuxoJson(): JsonElement
 }
 
-/** Three-state argument for patch APIs: absent, explicit null, or a value. */
+/** Omit a defaulted input, supply explicit null, or supply a value. */
+@Serializable
 sealed interface LuxoOptional<out T> {
+    @Serializable
     data object Absent : LuxoOptional<Nothing>
+    @Serializable
     data class Present<T>(val value: T?) : LuxoOptional<T>
 }
 
@@ -149,6 +152,7 @@ data class LuxoField(
     val targetModule: String = "",
     val module: String = "",
     val foreignKey: String = "",
+    @Serializable(with = SchemaBooleanSerializer::class) val hasDefault: Boolean = false,
 )
 
 @Serializable

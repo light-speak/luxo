@@ -2304,7 +2304,7 @@ func TestWriteAPIRegistrationReservedOutput(t *testing.T) {
 func TestWriteRegistryRouteFormatsGoLiterals(t *testing.T) {
 	name := strings.Repeat("空", 70) + "\"`\\\n"
 	var output strings.Builder
-	writeRegistryRoute(&output, name, -841)
+	defaultGenerator().writeRegistryRoute(&output, name, -841)
 	want := fmt.Sprintf("\tif err := router.Registry.Register(%q, %d); err != nil { return err }\n", name, -841)
 	if output.String() != want {
 		t.Fatalf("route output differs:\n%s", output.String())
@@ -4728,7 +4728,7 @@ func TestRelationDepthRPC(t *testing.T){
  var calls atomic.Int32;router:=depthRouter(t,&calls);server:=rpc.NewServer(router)
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,deep:=range []bool{true,false}{
   fields:=depthFields(t,"parent",0);if deep{fields=depthFields(t,"parent",MaxRelationDepth+1)}
   req,err:=router.Registry.ParseBinaryRequest(depthRequest(t,router,fields,true));if err!=nil{t.Fatal(err)}

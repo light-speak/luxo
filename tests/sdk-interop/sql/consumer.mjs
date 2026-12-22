@@ -10,7 +10,7 @@ if (process.env.LUXO_SQL_INFERRED === '1') {
  } finally { client.close() }
 } else {
 const { LuxoClient } = await import(`./${format}/out/client.js`)
-const { prepareSelection } = await import(`./${format}/node_modules/@luxojs/client/dist/index.${format === 'esm' ? 'mjs' : 'js'}`)
+const { prepareSelection } = await import('@luxojs/client')
 const metrics = []
 const client = LuxoClient.create(process.argv[3], { mode: 'binary', observer: event => metrics.push(event) })
 function narrow(items, count = 128) {

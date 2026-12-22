@@ -12,6 +12,7 @@ import (
 // an explicit backend. Rate limits default to per-process memory and cannot
 // be disabled. Connection addresses never choose an adapter.
 type EntryBackends struct {
+	rpc       *compiledRPCModules
 	Events    string
 	Queue     string
 	Cache     string

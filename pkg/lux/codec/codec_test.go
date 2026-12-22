@@ -3568,3 +3568,32 @@ func BenchmarkColumnarStringArena(b *testing.B) {
 		_ = r.ReadColumnStringArena(arena, &arenaOff)
 	}
 }
+
+func TestMissingInputField(t *testing.T) {
+	const required = 1 | 1<<6 | 1<<63
+	const fields = "first\x00middle\x00last\x00"
+	complete := NewDecoder(nil)
+	complete.RequireFields("Record", fields, required, required|4)
+	if err := complete.Err(); err != nil {
+		t.Fatalf("all required fields were present: %v", err)
+	}
+	complete.Fail(ErrInvalidEnum)
+	complete.RequireFields("Record", fields, required, 0)
+	if complete.Err() != ErrInvalidEnum {
+		t.Fatalf("presence check replaced the original error: %v", complete.Err())
+	}
+	for _, sample := range []struct {
+		missing uint64
+		want    string
+	}{
+		{required, "first"},
+		{1<<6 | 1<<63, "middle"},
+		{1 << 63, "last"},
+	} {
+		dec := NewDecoder(nil)
+		dec.RequireFields("Record", fields, required, required&^sample.missing)
+		if got, want := dec.Err(), "Record."+sample.want+": missing required field"; got == nil || got.Error() != want {
+			t.Errorf("missing bits %#x: got %v, want %q", sample.missing, got, want)
+		}
+	}
+}

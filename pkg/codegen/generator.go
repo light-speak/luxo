@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux"
 	pgdialect "github.com/light-speak/luxo/pkg/lux/dialect/pg"
@@ -59,12 +60,7 @@ func builtinValueFieldIDs(name string) map[string]int {
 
 // StableIDs contains the wire identifiers assigned by luxo.lock.
 // A GeneratorContext takes an immutable snapshot of these maps at construction time.
-type StableIDs struct {
-	EventFields map[string]map[string]int
-	ModelFields map[string]map[string]int
-	APIs        map[string]int
-	APIParams   map[string]map[string]int
-}
+type StableIDs = wire.IDs
 
 // GeneratorConfig configures one isolated compilation.
 type GeneratorConfig struct {
@@ -76,6 +72,8 @@ type GeneratorConfig struct {
 // GeneratorContext owns every piece of state used by one compilation.
 // Separate generators can safely run concurrently without locks.
 type GeneratorContext struct {
+	wirePlan           *WirePlan
+	registrations      map[string]compiledRPCMethod
 	codecDepthNames    map[string]bool
 	singleObjectDepth  bool
 	driver             DBDriver

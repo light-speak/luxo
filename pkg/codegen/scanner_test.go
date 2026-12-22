@@ -410,7 +410,7 @@ func testDurationDatabaseMode(t *testing.T,connection string,mode pgx.QueryExecM
  cfg,err:=pgxpool.ParseConfig(connection);if err!=nil{t.Fatal(err)};cfg.ConnConfig.DefaultQueryExecMode=mode;pool,err:=pgxpool.NewWithConfig(t.Context(),cfg);if err!=nil{t.Fatal(err)};db:=pg.NewDBFromPool(pool);t.Cleanup(db.Close)
  app:=NewFromDB(db);checkGeneratedDateTimeReturning(t,db,app)
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{id int64;field,want string;invalid bool}{
   {1,"elapsed","1234000",false},{1,"laps","[1234000,0]",false},
   {2,"elapsed","",true},{3,"elapsed","",true},{4,"optionalElapsed","",true},{5,"laps","",true},{6,"optionalLaps","",true},

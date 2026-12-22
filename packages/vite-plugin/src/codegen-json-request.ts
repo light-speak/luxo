@@ -1,5 +1,5 @@
 import type { LuxoAPI, LuxoField, LuxoParam, LuxoSchema } from '@luxojs/client'
-import { schemaEntry } from './codegen-response'
+import { inputFieldSource, schemaEntry } from './codegen-response'
 import { genEmptySealedWriter, sealedCaseName, sealedFields } from './codegen-sealed'
 
 type Field = LuxoField | LuxoParam
@@ -22,8 +22,8 @@ export function genJSONParameters(api: LuxoAPI, staticEncoding: boolean): string
     : '  writeJSONParameters(writer: JSONRequestWriter): void {\n    const values = this.values\n'
   for (const field of api.params ?? []) {
     const source = `values?.[${JSON.stringify(field.name)}]`
-    if (!field.hasDefault && !(api.paginated && ['page','pageSize'].includes(field.name))) out += `    if (${source} === undefined) throw new TypeError('missing required ${api.name}.${field.name}')\n`
-    out += writeField(field, source, `,${JSON.stringify(field.name)}:`, '1', '    ')
+    const required = !field.hasDefault && !(api.paginated && ['page', 'pageSize'].includes(field.name))
+    out += writeField(field, source, `,${JSON.stringify(field.name)}:`, '1', '    ', required ? api.name : undefined)
   }
   return out + `  }${staticEncoding ? ',' : ''}\n`
 }
@@ -50,27 +50,29 @@ export function genJSONInputCodecs(schema: LuxoSchema, names: Iterable<string>, 
     } else {
       const declaration = schemaEntry(schema.types, name) ?? schemaEntry(schema.models, name)
       if (!declaration) throw new Error(`missing input type ${name}`)
-      out += genObject(name, `Types.${inputName(name)}`, declaration.fields, false)
+      out += genObject(name, `Types.${inputName(name)}`, declaration.fields, schemaEntry(schema.types, name) !== undefined)
     }
   }
   return out
 }
 
-function genObject(name: string, type: string, fields: readonly Field[], required: boolean): string {
+function genObject(name: string, type: string, fields: readonly Field[], requireFields: boolean): string {
   let out = `function writeJSON$${name}(writer: JSONRequestWriter, source: ${type}, depth = 1): void {\n`
   out += "  if (depth > 64) throw new RangeError('model nesting exceeds 64 levels')\n"
   out += `  if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('${name} payload must be an object')\n`
-  if (required) for (const field of fields) {
-    if (!('hasDefault' in field && field.hasDefault)) out += `  if (source[${JSON.stringify(field.name)}] === undefined) throw new TypeError('missing required ${name}.${field.name}')\n`
-  }
   out += "  writer.writeRaw('{')\n"
   if (fields.length) out += '  let first = true\n'
-  for (const field of fields) out += writeField(field, `source[${JSON.stringify(field.name)}]`, undefined, 'depth + 1', '  ')
+  for (const field of fields) {
+    const required = requireFields && !field.hasDefault
+    out += writeField(field, inputFieldSource('source', field.name), undefined, 'depth + 1', '  ', required ? name : undefined)
+  }
   return out + "  writer.writeRaw('}')\n}\n\n"
 }
 
-function writeField(field: Field, expression: string, prefix: string | undefined, depth: string, indent: string): string {
-  let out = `${indent}{ const value = ${expression}\n${indent}  if (value !== undefined) {\n`
+function writeField(field: Field, expression: string, prefix: string | undefined, depth: string, indent: string, requiredOwner?: string): string {
+  let out = `${indent}{ const value = ${expression}\n`
+  if (requiredOwner) out += `${indent}  if (value === undefined) throw new TypeError(${JSON.stringify(`missing required ${requiredOwner}.${field.name}`)})\n`
+  else out += `${indent}  if (value !== undefined) {\n`
   if (prefix === undefined) out += `${indent}    if (!first) writer.writeRaw(',')\n${indent}    first = false\n`
   out += `${indent}    writer.writeRaw(${JSON.stringify(prefix ?? `${JSON.stringify(field.name)}:`)})\n`
   if (field.nullable) out += `${indent}    if (value === null) { writer.writeRaw('null') } else {\n`
@@ -82,7 +84,8 @@ function writeField(field: Field, expression: string, prefix: string | undefined
     out += `${indent}    }\n${indent}    writer.writeRaw(']')\n`
   } else out += writeScalar(field, 'value', depth, indent + '    ')
   if (field.nullable) out += `${indent}    }\n`
-  return out + `${indent}  }\n${indent}}\n`
+  if (!requiredOwner) out += `${indent}  }\n`
+  return out + `${indent}}\n`
 }
 
 function writeScalar(field: Field, source: string, depth: string, indent: string): string {

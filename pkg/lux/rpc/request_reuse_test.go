@@ -16,6 +16,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
 func TestMalformedRequestsDoNotDispatchOrPoisonConnection(t *testing.T) {
@@ -261,8 +262,20 @@ func TestOversizedRequestReturnsConnection(t *testing.T) {
 }
 
 func newBytesEchoTestClient(t testing.TB) *Client {
+	return bytesEchoClient(t, false)
+}
+
+func bytesEchoClient(t testing.TB, checked bool) *Client {
 	t.Helper()
 	router := api.NewRouter()
+	var expected []*schema.Schema
+	if checked {
+		methods, _ := fixtureMethods(1)
+		if err := router.Schema.RegisterAPI(&schema.API{ID: 1, Name: "echo", Module: "bench", RPCSignature: methods[0].Signature}); err != nil {
+			t.Fatal(err)
+		}
+		expected = []*schema.Schema{router.Schema}
+	}
 	if err := router.Registry.Register("echo", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +288,7 @@ func newBytesEchoTestClient(t testing.TB) *Client {
 	})
 	server := NewServer(router)
 	t.Cleanup(server.Close)
-	client := NewClient(startTestRPCServer(t, server))
+	client := NewClient(startTestRPCServer(t, server), expected...)
 	t.Cleanup(client.Close)
 	return client
 }
@@ -335,17 +348,32 @@ func TestLargeRPCResponseOwnsReturnedBytes(t *testing.T) {
 func BenchmarkRPCBytesEcho(b *testing.B) {
 	for _, size := range []int{128, 4096, 63 << 10, 64 << 10, 256 << 10} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
-			client := newBytesEchoTestClient(b)
-			params := bytesEchoParams(size, 17)
-			b.SetBytes(int64(size))
-			b.ReportAllocs()
-			for b.Loop() {
-				body, err := client.Call(1, params)
-				if err != nil || !bytes.Equal(body, params) {
-					b.Fatalf("echo changed: %v", err)
-				}
-			}
+			benchmarkBytesEcho(b, size, false)
 		})
+	}
+}
+
+func BenchmarkRPCBoundBytesEcho(b *testing.B) {
+	for _, size := range []int{128, 4096, 64 << 10} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			benchmarkBytesEcho(b, size, true)
+		})
+	}
+}
+
+func benchmarkBytesEcho(b *testing.B, size int, checked bool) {
+	client := bytesEchoClient(b, checked)
+	params := bytesEchoParams(size, 17)
+	if body, err := client.Call(1, params); err != nil || !bytes.Equal(body, params) {
+		b.Fatalf("warmup echo changed: %v", err)
+	}
+	b.SetBytes(int64(size))
+	b.ReportAllocs()
+	for b.Loop() {
+		body, err := client.Call(1, params)
+		if err != nil || !bytes.Equal(body, params) {
+			b.Fatalf("echo changed: %v", err)
+		}
 	}
 }
 

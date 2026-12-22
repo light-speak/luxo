@@ -16,7 +16,9 @@ python3 "$suite" prepare "$workspace"
 python3 "$suite" build "$workspace" echo
 ```
 
-`prepare` checks out the exact core commit in a separate directory, generates the echo fixtures, checks the pinned Go module graph and writes `release-source.json`. Use `--offline` after populating the Go module cache. A shallow checkout needs to contain the profile commit. Fetch that commit first or pass a local checkout that contains it with `--core-checkout`.
+`prepare` checks out the exact core commit in a separate directory, generates the echo fixtures, checks the pinned Go module graph and writes `release-source.json`. Use `--offline` after populating the Go module cache. For a shallow clone, fetch the profile commit or pass a local checkout that contains it with `--core-checkout`.
+
+The two published core revisions (`01ca34a` and `4891d13`) use the frozen harness at `25381193bb8247cf6686c65f60d26a7644efca37`. Keep that commit in the runner checkout as well. This keeps the historical compiler and its fixture generator together. The current generator requires a v3 lock and LRPC v5.
 
 ## Native Go RPC
 

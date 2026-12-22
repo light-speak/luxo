@@ -11,6 +11,7 @@ function runtime(target) {
  cpSync(join(source,'dist'),join(target,'dist'),{recursive:true})
  cpSync(join(source,'package.json'),join(target,'package.json'))
 }
+// Generated clients and the caller must share one public SDK installation.
 runtime(join(root,'node_modules/@luxojs/client'))
 const response=await fetch(process.env.LUXO_SQL_SCHEMA_ENDPOINT+'?$schema=',{headers:{'X-Introspection-Key':'benchmark'}})
 if(!response.ok) throw Error('schema status '+response.status)
@@ -22,7 +23,6 @@ if(process.env.LUXO_SQL_INFERRED==='1') {
  const {generateTypes}=await import(join(root,'generator/codegen.mjs'))
  for(const format of ['cjs','esm']) {
  const dir=join(root,format)
- runtime(join(dir,'node_modules/@luxojs/client'))
  await generateTypes(schema,dir)
  writeFileSync(join(dir,'package.json'),JSON.stringify({type:format==='esm'?'module':'commonjs'}))
  writeFileSync(join(dir,'tsconfig.json'),JSON.stringify({compilerOptions:{target:'ES2022',module:'NodeNext',moduleResolution:'NodeNext',strict:true,outDir:'out',skipLibCheck:false},include:['*.ts']}))
@@ -42,7 +42,6 @@ async function generateInferred() {
   const dir=join(root,format)
   const entry=join(dir,'src/main.ts')
   const {luxo}=format==='cjs'?require(join(plugin,'dist/index.js')):await import(join(plugin,'dist/index.mjs'))
-  runtime(join(dir,'node_modules/@luxojs/client'))
   mkdirSync(join(dir,'src'),{recursive:true})
   writeFileSync(entry,original)
   writeFileSync(join(dir,'package.json'),JSON.stringify({type:format==='esm'?'module':'commonjs'}))

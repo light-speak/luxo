@@ -84,7 +84,7 @@ func TestLiteralZeroBits(t *testing.T){
 func TestNegativeZeroWire(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,name:=range []string{"literalValue","defaultValue"}{for _,binary:=range []bool{false,true}{
   body:=[]byte("{\"$api\":\""+name+"\"}");kind:="application/json";if binary{body,err=api.EncodeBinaryRequest(router.Schema.APIs[name].ID,nil,nil,nil);if err!=nil{t.Fatal(err)};kind="application/x-luxo"}
   request:=httptest.NewRequest("POST","/luvia",bytes.NewReader(body));request.Header.Set("Content-Type",kind);if binary{request.Header.Set("X-Luxo-Mode","binary")}
@@ -131,7 +131,7 @@ func TestRoundedLiteralIdentity(t *testing.T){
  cfg,err:=auth.LoadConfig();if err!=nil{t.Fatal(err)}
  router:=luvia.New().Router;if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  endpoint:=luvia.AuthMiddleware(cfg,router);listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close();left,right:=0.1,0.2;expected:=math.Float64bits(left+right)
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close();left,right:=0.1,0.2;expected:=math.Float64bits(left+right)
  for _,sample:=range []struct{raw string;allowed bool}{{"{\"id\":42,\"score\":0.3}",false},{"{\"id\":42,\"score\":0.30000000000000004}",true}}{
   token,err:=auth.SignForSubject(cfg,"Principal",func(dst []byte)([]byte,error){return append(dst,sample.raw...),nil});if err!=nil{t.Fatal(err)}
   for _,binary:=range []bool{false,true}{body:=[]byte("{\"$api\":\"guarded\"}");if binary{body,err=api.EncodeBinaryRequest(router.Schema.APIs["guarded"].ID,nil,nil,nil);if err!=nil{t.Fatal(err)}}

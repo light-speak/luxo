@@ -41,7 +41,7 @@ const (
 
 type pairedBenchmarkFixture struct {
 	name, sourceSHA, projectionSHA string
-	alternateSourceSHA             string
+	alternateSourceSHAs            []string
 	imports, functions             []string
 	variables                      []string
 	keepLines                      []benchmarkLineSpan
@@ -167,7 +167,7 @@ func (fixture pairedBenchmarkFixture) writeProjection(path, workspace string,
 		return "", err
 	}
 	sourceSHA := sha256.Sum256(source)
-	if actual := hex.EncodeToString(sourceSHA[:]); actual != fixture.sourceSHA && actual != fixture.alternateSourceSHA {
+	if actual := hex.EncodeToString(sourceSHA[:]); actual != fixture.sourceSHA && !slices.Contains(fixture.alternateSourceSHAs, actual) {
 		return "", errors.New("fixture does not match the verified source")
 	}
 	projected, err := render(path, source, fixture)
@@ -202,8 +202,8 @@ func projectPairedBenchmark(path string, source []byte, fixture pairedBenchmarkF
 	}
 	keep(file.Package, file.Name.End())
 	keepPairedDeclarations(file, fixture, keep)
-	if fixture.alternateSourceSHA != "" {
-		// Both source files are hash-pinned. Drop only the blank tail after
+	if len(fixture.alternateSourceSHAs) > 0 {
+		// All source files are hash-pinned. Drop only the blank tail after
 		// the final retained token so unrelated later tests may differ.
 		projected = append(bytes.TrimRight(projected, " \r\n"), '\n')
 	}

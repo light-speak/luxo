@@ -22,7 +22,9 @@ func requestParamDeclarations(types map[string]map[string]string) map[string][]*
 }
 
 func buildParamTypesFromAST(files []*ast.File) map[string]map[string]string {
-	g := defaultGenerator().withRequestDeclarations(result(files...), CollectEnumsFromResult(result(files...)))
+	template := defaultGenerator()
+	input := result(files...)
+	g := template.withRequestDeclarations(template.collectSchemaAPIs(input, CollectEnumsFromResult(input)))
 	types := make(map[string]map[string]string)
 	for api, params := range g.requestParams {
 		fields := make(map[string]string)

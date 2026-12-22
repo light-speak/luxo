@@ -97,7 +97,7 @@ func verifyNumericFixtureCases(t *testing.T, request fixtureJSONRequester, cases
 
 func numericFixtureRequests(token string) []numericFixtureRequest {
 	precision := `"input":{"value":` + token + `,"duration":0,"optional":null,"values":[],"label":"numeric","ignored":0},"$select":"value"`
-	floats := `"input":{"floats":[` + token + `],"tail":7},"$select":"floats"`
+	floats := `"input":` + scalarArraysJSON(`[`+token+`]`, `{"bytes":null,"jsons":null}`) + `,"$select":"floats"`
 	return []numericFixtureRequest{
 		{name: "Int", body: `{"$api":"echoInteger","value":` + token + `}`, count: 1},
 		{name: "Duration", body: `{"$api":"echoDuration","value":` + token + `}`, count: 1},

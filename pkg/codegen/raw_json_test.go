@@ -259,7 +259,18 @@ func TestNullableJSONCanonicalWire(t *testing.T) {
         // Accept the former present-null frame, but expose the same public null.
         legacy := append(append([]byte{0,2,1}, codec.AppendBytes(nil,raw)...),0)
         for _, input := range []bool{false,true} {
-            out := Payload{Optional:&raw}; dec := codec.NewDecoder(legacy)
+            row := legacy
+            if input {
+                enc := codec.NewEncoder(append([]byte(nil), legacy[:len(legacy)-1]...))
+                enc.WriteFieldBytes(1, []byte("null"))
+                enc.WriteFieldHeader(3); enc.WriteVarint(0)
+                enc.WriteFieldHeader(4); enc.WriteNull()
+                enc.WriteFieldHeader(5); enc.WriteVarint(0); enc.WriteFieldBytes(1, []byte("null")); enc.WriteEnd()
+                enc.WriteFieldHeader(6); enc.WriteVarint(0)
+                enc.WriteEnd()
+                row = enc.Bytes()
+            }
+            out := Payload{Optional:&raw}; dec := codec.NewDecoder(row)
             if input { out.ReadLuxoInput(dec) } else { out.ReadLuxo(dec) }
             if err := dec.Finish(); err != nil || out.Optional != nil { t.Fatal("legacy nullable row", input, out.Optional, err) }
         }

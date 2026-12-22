@@ -296,7 +296,7 @@ func prepareModuleBenchmark(b *testing.B, source string) (*semantic.Result, *cod
 		b.Fatal(err)
 	}
 	locked := lockfile.New()
-	if err := locked.Update(result.Files); err != nil {
+	if err := locked.Update(mustWireContract(b, result.Files)); err != nil {
 		b.Fatal(err)
 	}
 	generator, err := buildProjectGenerator(locked, result.Files)
@@ -390,7 +390,7 @@ func prepareResolverLookupBenchmark(b *testing.B, kind string, modules int) (*se
 		b.Fatal(err)
 	}
 	locked := lockfile.New()
-	if err := locked.Update(result.Files); err != nil {
+	if err := locked.Update(mustWireContract(b, result.Files)); err != nil {
 		b.Fatal(err)
 	}
 	generator, err := buildProjectGenerator(locked, result.Files)

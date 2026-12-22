@@ -71,7 +71,7 @@ func newFixture(cfg configuration, origin time.Time) (*fixture, error) {
 	}
 	options := rpc.DefaultPoolOptions()
 	options.MaxOpen, options.MaxIdle, options.UnaryReserve = cfg.MaxOpen, cfg.MaxOpen, cfg.UnaryReserve
-	client, err := rpc.NewNamedClientWithOptions("echo", listener.Addr().String(), options)
+	client, err := generated.NewFairnessClient(listener.Addr().String(), options, router.Schema)
 	if err != nil {
 		listener.Close()
 		return nil, err
@@ -105,7 +105,7 @@ func (f *fixture) call(ctx context.Context, payload []byte) ([]byte, error) {
 
 func registerWatch(router *api.Router, origin time.Time, period time.Duration) error {
 	const name = "benchmarkWatch"
-	if err := router.Schema.RegisterAPI(&schema.API{ID: watchID, Name: name, ReturnType: "Bytes", Stream: true}); err != nil {
+	if err := generated.RegisterProbe(router.Schema, &schema.API{ID: watchID, Name: name, ReturnType: "Bytes", Stream: true}); err != nil {
 		return err
 	}
 	if err := router.Registry.Register(name, watchID); err != nil {

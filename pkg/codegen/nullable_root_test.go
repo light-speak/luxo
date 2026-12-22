@@ -166,11 +166,13 @@ func(*nullableResolver)NativeList(_ context.Context,value []int64)([]int64,error
 func(*nullableResolver)NativeServiceValue(_ context.Context,value *int64)(*int64,error){return value,nil}
 func TestNullableServiceRPC(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
- if err:=RegisterServiceFns(router,&App{Resolver:&nullableResolver{}});err!=nil{t.Fatal(err)}
+ app:=&App{Resolver:&nullableResolver{}}
+ if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)}
+ if err:=RegisterServiceFns(router,app);err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,name:=range []string{"svc:serviceValue","svc:nativeServiceValue"}{for _,present:=range []bool{false,true}{
   meta:=router.Schema.APIs[name];if !meta.ReturnNullable{t.Fatal("internal root nullability lost")}
   enc:=codec.Encoder{};var value *int64;number:=int64(42);if present{value=&number};enc.WriteFieldIntPtr(meta.Params[0].ID,value);enc.WriteEnd()

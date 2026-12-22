@@ -166,7 +166,7 @@ func TestLiteralPermissionAndDefaults(t *testing.T){
  router:=luvia.New().Router;if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  endpoint:=luvia.AuthMiddleware(cfg,router)
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{raw string;allowed bool}{{"{\"id\":8}",false},{"{\"id\":10}",true}}{
   bearer,err:=auth.Sign(cfg,func(dst []byte)([]byte,error){return append(dst,sample.raw...),nil});if err!=nil{t.Fatal(err)}
   for _,name:=range []string{"literalDefault","guarded"}{want:=200;if name=="guarded"&&!sample.allowed{want=403}

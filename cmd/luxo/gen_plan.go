@@ -7,11 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/light-speak/luxo/pkg/codegen"
 )
 
 type generationPlan struct {
-	files   []generationFile
-	notices []generationNotice
+	modules   map[string]*codegen.GenerateResult
+	files     []generationFile
+	notices   []generationNotice
+	lockInput []byte
 }
 
 type generationNotice struct {
@@ -30,7 +34,7 @@ func executeGenerationPlan(ctx context.Context, prepare func(*generationPlan) er
 		if err := checkGenerationProject(root); err != nil {
 			return err
 		}
-		return publishGeneratedFilesAtRoot(ctx, root, plan.files)
+		return plan.publish(ctx, root)
 	}); err != nil {
 		return err
 	}

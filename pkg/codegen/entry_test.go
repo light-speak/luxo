@@ -21,11 +21,15 @@ func generateEntryFile(result *semantic.Result, modulePath string, backends Entr
 }
 
 func generateModuleEntryFiles(result *semantic.Result, modulePath string, backends EntryBackends) map[string][]byte {
-	return emitModuleEntryFiles(result, collectModules(result), modulePath, backends)
+	entries, err := emitModuleEntryFiles(result, collectModules(result), modulePath, backends)
+	if err != nil {
+		panic(err)
+	}
+	return entries
 }
 
 func generateGatewayEntry(result *semantic.Result, modulePath string, backends EntryBackends) []byte {
-	return emitGatewayEntry(result, collectModules(result), modulePath, backends)
+	return emitGatewayEntry(result, collectModules(result), modulePath, backends, "")
 }
 
 func TestCheckedEntriesReturnCanonicalSource(t *testing.T) {
@@ -849,7 +853,9 @@ func TestGenerateGatewayEntry(t *testing.T) {
 		"gateway/main.gen.go",
 		`user_luxo "myapp/service/user/luxo"`,
 		`post_luxo "myapp/service/post/luxo"`,
-		`rpcClients, err := rpc.LoadGatewayClients(".env", map[string]string{`,
+		`rpcAddresses := map[string]string{`,
+		`contract.WriteGateway(os.Stdout, "", rpcAddresses,`,
+		`rpcClients, err := rpc.LoadGatewayClients(".env", rpcAddresses)`,
 		`"user": "user:9000",`,
 		`"post": "post:9000",`,
 		"RegisterSchema",
@@ -1065,47 +1071,113 @@ func TestCollectModulesWithExtends(t *testing.T) {
 }
 
 func TestEntryRegistersCrossModuleLoadEndpoints(t *testing.T) {
-	result := &semantic.Result{Files: []*ast.File{
-		{
-			Name: "origin/user.luxo",
-			Models: []*ast.ModelDecl{{
-				Name: "User",
-				Fields: []*ast.FieldDecl{
-					{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
-					{Name: "email", Type: &ast.TypeRef{Name: "String"}},
-				},
-			}},
-		},
-		{
-			Name: "origin/post.luxo",
-			Extends: []*ast.ExtendDecl{{
-				Name:   "User",
-				Fields: []*ast.FieldDecl{{Name: "email", Type: &ast.TypeRef{Name: "String"}}},
-			}},
-			APIs: []*ast.ApiDecl{{
-				Name: "lookup",
-				Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: &ast.CallExpr{
-					Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "load"},
-					Args: []*ast.NamedArg{{Name: "email", Value: &ast.Ident{Name: "email"}}},
-				}}}},
-			}},
-		},
-	}}
+	result := semantic.AnalyzeModules([]*ast.File{
+		parseStreamEnumSource(t, "origin/user/model.luxo", `model User @noTime { id: Int @id email: String }`),
+		parseStreamEnumSource(t, "origin/post/model.luxo", `extend User { id: Int email: String }
+api lookup(email: String): [User] { return User.load(email: email) }`),
+	})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
 	modules := collectModules(result)
 	if len(modules) != 2 || !modules[0].hasBatchRPC || !modules[0].hasRemoteLoad {
 		t.Fatalf("module endpoint flags = %#v", modules)
 	}
-	code := string(generateEntryFile(result, "github.com/test", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}))
+	code := string(generateEntryFile(result, "github.com/test", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}.WithRPCModules(compileEntryContracts(t, result))))
 	if !strings.Contains(code, "user_luxo.RegisterBatchLoaders(gw.Router, userApp)") {
 		t.Errorf("entry did not register the PK batch endpoint:\n%s", code)
 	}
 	if !strings.Contains(code, "user_luxo.RegisterRemoteLoaders(gw.Router, userApp)") {
 		t.Errorf("entry did not register the named load endpoint:\n%s", code)
 	}
-	entries := generateModuleEntryFiles(result, "github.com/test", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"})
+	entries := generateModuleEntryFiles(result, "github.com/test", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}.WithRPCModules(compileEntryContracts(t, result)))
 	userEntry := string(entries["user"])
 	if !strings.Contains(userEntry, "user_luxo.RegisterRemoteLoaders(gw.Router, app)") {
 		t.Errorf("user service did not register the named load endpoint:\n%s", userEntry)
+	}
+}
+
+func TestStandaloneEntryRegistersFederationResolvers(t *testing.T) {
+	const project = "example.com/federation"
+	files := []*ast.File{
+		parseStreamEnumSource(t, "origin/product/model.luxo", `
+model Product @noTime { id: Int @id reports: [Report] }
+extend Report { id: Int }
+`),
+		parseStreamEnumSource(t, "origin/review/model.luxo", `
+model Review @crud @noTime { id: Int @id productId: Int }
+extend Product { reviews: [Review] featuredReviews: [Review] }
+model Spec @noTime { id: Int @id }
+model Snippet @crud @noTime { id: Int @id specId: Int }
+extend Spec { snippets: [Snippet] }
+`),
+		parseStreamEnumSource(t, "origin/vote/model.luxo", `
+model Vote @noTime { id: Int @id productId: Int }
+extend Product { votes: [Vote] }
+`),
+		parseStreamEnumSource(t, "origin/report/model.luxo", `
+model Report @crud @noTime { id: Int @id productId: Int }
+extend Product { reports: [Report] }
+`),
+		parseStreamEnumSource(t, "origin/local/model.luxo", `
+model Project @noTime { id: Int @id }
+model Task @crud @noTime { id: Int @id projectId: Int }
+extend Project { tasks: [Task] }
+`),
+	}
+	result := semantic.AnalyzeModules(files)
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	compiled := compileEntryContracts(t, result)
+	entries, err := GenerateModuleEntryFilesChecked(result, project, EntryBackends{}.WithRPCModules(compiled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined, err := GenerateEntryFileChecked(result, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, wantResolver := range []string{"", "svc:resolve:Review:productId", "svc:resolve:Vote:productId", "", ""} {
+		module := moduleNameFromFile(result.Files[index].Name)
+		t.Run(module, func(t *testing.T) {
+			generated := compiled[module]
+			handlers := generated.Files["handler.gen.go"]
+			wantCount := 0
+			if wantResolver != "" {
+				wantCount = 1
+				if count := bytes.Count(handlers, []byte(`router.HandleInternal("`+wantResolver+`",`)); count != 1 {
+					t.Fatalf("generated resolver handler registrations = %d, want 1 for %s", count, wantResolver)
+				}
+			}
+			if count := bytes.Count(handlers, []byte(`router.HandleInternal("svc:resolve:`)); count != wantCount {
+				t.Fatalf("generated resolver handler registrations = %d, want %d", count, wantCount)
+			}
+			schema := generated.Files["schema.gen.go"]
+			if count := bytes.Count(schema, []byte(`Name: "svc:resolve:`)); count != wantCount {
+				t.Fatalf("generated resolver schema registrations = %d, want %d", count, wantCount)
+			}
+			if wantCount == 1 && !bytes.Contains(schema, []byte(`Name: "`+wantResolver+`"`)) {
+				t.Fatalf("resolver schema omits registered endpoint %s", wantResolver)
+			}
+			entry, exists := entries[module]
+			if !exists {
+				t.Fatal("missing standalone entry")
+			}
+			checkFederationEntryRegistration(t, entry, module, "app", wantCount)
+			checkFederationEntryRegistration(t, combined, module, module+"App", wantCount)
+		})
+	}
+}
+
+func checkFederationEntryRegistration(t *testing.T, entry []byte, module, app string, wantCount int) {
+	t.Helper()
+	registration := []byte(module + "_luxo.RegisterFederationResolvers(gw.Router, " + app + ")")
+	if count := bytes.Count(entry, registration); count != wantCount {
+		t.Fatalf("resolver registration calls for %s = %d, want %d", app, count, wantCount)
+	}
+	if wantCount == 1 && bytes.Index(entry, registration) > bytes.Index(entry, []byte("rpc.NewServer(gw.Router)")) {
+		t.Fatal("resolver registered after RPC server took its handler snapshot")
 	}
 }
 
@@ -1178,31 +1250,14 @@ func TestCollectModulesHasSchema(t *testing.T) {
 }
 
 func TestGenerateSingleModuleEntryWithExtends(t *testing.T) {
-	result := &semantic.Result{
-		Files: []*ast.File{
-			{
-				Name: "origin/monitoring/trace.luxo",
-				Models: []*ast.ModelDecl{{
-					Pos:        token.Position{File: "test.luxo", Line: 1, Col: 1},
-					Name:       "Trace",
-					Directives: []*ast.Directive{{Name: "crud"}},
-				}},
-				Extends: []*ast.ExtendDecl{{
-					Name:   "Project",
-					Fields: []*ast.FieldDecl{{Name: "traces", Type: &ast.TypeRef{Name: "Trace", IsList: true}}},
-				}},
-			},
-			{
-				Name: "origin/project/project.luxo",
-				Models: []*ast.ModelDecl{{
-					Pos:        token.Position{File: "test.luxo", Line: 1, Col: 1},
-					Name:       "Project",
-					Directives: []*ast.Directive{{Name: "crud"}},
-				}},
-			},
-		},
+	result := semantic.AnalyzeModules([]*ast.File{
+		parseStreamEnumSource(t, "origin/monitoring/trace.luxo", `model Trace @crud @noTime { id: Int @id projectId: Int }
+extend Project { traces: [Trace] }`),
+		parseStreamEnumSource(t, "origin/project/project.luxo", `model Project @crud @noTime { id: Int @id }`),
+	})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
 	}
-
 	modules := collectModules(result)
 	// Find monitoring module
 	var target moduleInfo
@@ -1212,11 +1267,11 @@ func TestGenerateSingleModuleEntryWithExtends(t *testing.T) {
 			break
 		}
 	}
-	code := generateSingleModuleEntry(target, modules, result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"})
+	code := generateSingleModuleEntry(target, modules, result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}.WithRPCModules(compileEntryContracts(t, result)), "")
 	src := string(code)
 
 	// Should have RPC-backed loader wiring with project service
-	if !strings.Contains(src, "rpc.NewNamedClient") {
+	if !strings.Contains(src, "rpc.NewMethodClient") {
 		t.Errorf("extends module should use RPC client:\n%s", src)
 	}
 	if !strings.Contains(src, "NewRemoteLoaders") {
@@ -1355,7 +1410,9 @@ func TestGeneratedEntriesBridgeNativeStreamsThroughRPC(t *testing.T) {
 	gateway := string(generateGatewayEntry(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}))
 	for _, want := range []string{
 		"score_luxo.RegisterStreams(gw.Router, eventBus, nil)",
-		`rpcClients, err := rpc.LoadGatewayClients(".env", map[string]string{`,
+		`rpcAddresses := map[string]string{`,
+		`contract.WriteGateway(os.Stdout, "", rpcAddresses,`,
+		`rpcClients, err := rpc.LoadGatewayClients(".env", rpcAddresses)`,
 		`"score": "score:9000",`,
 		`checkStartup("fatal:", err)`,
 		`env.CheckBackend("LUXO_EVENT_BACKEND", "memory")`,
@@ -1487,6 +1544,14 @@ func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 		t.Fatal("unterminated generated environment guard")
 	}
 	guard := source[start : start+end+len(guardEnd)]
+	if gateway {
+		_, addresses, ok := strings.Cut(source[:start], "rpcAddresses := ")
+		literal, _, complete := strings.Cut(addresses, "\n\t}\n")
+		if !ok || !complete {
+			t.Fatal("missing generated gateway addresses")
+		}
+		guard = "rpcAddresses := " + literal + "\n\t}\n" + guard
+	}
 	root, err := filepath.Abs("../../.tmp")
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,274 @@
+package codegen
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/light-speak/luxo/internal/wire"
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/lockfile"
+	"github.com/light-speak/luxo/pkg/lux/schema"
+	"github.com/light-speak/luxo/pkg/semantic"
+	"github.com/light-speak/luxo/pkg/token"
+)
+
+func TestWirePlanRejectsInvalidPayloadsAndProjections(t *testing.T) {
+	intField := &ast.FieldDecl{Name: "count", Type: &ast.TypeRef{Name: "Int"}}
+	owner := &ast.File{Name: "origin/owner/main.luxo", Models: []*ast.ModelDecl{{Name: "Inventory", Fields: []*ast.FieldDecl{intField}}}}
+	invalid := &ast.Literal{Kind: token.Null}
+	param := &ast.ParamDecl{Name: "count", Type: intField.Type, Default: invalid}
+	for name, file := range map[string]*ast.File{
+		"api default":     {APIs: []*ast.ApiDecl{{Name: "countAll", Params: []*ast.ParamDecl{param}}}},
+		"type default":    {Types: []*ast.TypeDecl{{Name: "Entry", Fields: []*ast.FieldDecl{{Name: "count", Type: intField.Type, Default: invalid}}}}},
+		"event default":   {Events: []*ast.EventDecl{{Name: "Changed", Params: []*ast.ParamDecl{param}}}},
+		"duplicate field": {Models: []*ast.ModelDecl{{Name: "Repeated", Fields: []*ast.FieldDecl{intField, intField}}}},
+		"projection type": {Extends: []*ast.ExtendDecl{{Name: "Inventory", Fields: []*ast.FieldDecl{{Name: "count", Type: &ast.TypeRef{Name: "String"}}}}}},
+		"missing owner":   {Extends: []*ast.ExtendDecl{{Name: "Missing", Fields: []*ast.FieldDecl{intField}}}},
+	} {
+		file.Name = "origin/other/main.luxo"
+		if _, err := CompileWire([]*ast.File{file, owner}); err == nil {
+			t.Error("accepted", name)
+		}
+	}
+}
+
+func TestWirePlanPreservesRelationAndQueryMetadata(t *testing.T) {
+	file := parseStreamEnumSource(t, "origin/shop/main.luxo", `model Vendor @noTime {id: Int @id}
+model Item @noTime {id: Int @id vendorId: Int vendor: Vendor @by(id, vendorId)}
+event Changed(count: Int = 9)`)
+	plan, err := CompileWire([]*ast.File{file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Catalog.Models["Item"].Fields["vendor"].Role != wire.Relation || plan.Catalog.Events["Changed"].Fields["count"].Missing.Default != "9" {
+		t.Fatal(plan.Catalog)
+	}
+	query := &schema.QueryCapabilities{Filters: []schema.QueryFilter{{Field: "kind", Operators: []string{"ne", "eq"}}}, Sorters: []string{"title", "id"}}
+	m, err := (schemaAPIInfo{query: query, params: []*ast.ParamDecl{{Name: "arg", Type: &ast.TypeRef{Name: "Int", Nullable: true}}}, optionalParams: map[string]bool{"arg": true}}).wireMethod()
+	if err != nil || m.Filters["kind"][0] != "eq" || m.Sorters[0] != "id" || m.Params["arg"].Missing.Policy != wire.UseNull {
+		t.Fatal(m, err)
+	}
+	if query.Filters[0].Operators[0] != "ne" || query.Sorters[0] != "title" {
+		t.Fatal("mutated compiler query order")
+	}
+}
+
+func TestWirePlanChecksTheExactSetOfGeneratedMethods(t *testing.T) {
+	input := semantic.AnalyzeModules([]*ast.File{
+		parseStreamEnumSource(t, "origin/billing/main.luxo", `extend Item { id: Int }
+api receipt(): String {return "ok"}`),
+		parseStreamEnumSource(t, "origin/shop/main.luxo", `model Item @noTime @crud { id: Int @id title: String = "test" }
+fn wholesale(units: Int): Int @service {return units}`),
+	})
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	plan, err := CompileWire(input.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf := lockfile.New()
+	if err := lf.Update(plan.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	ids := lf.IDs()
+	if _, err := plan.NewGenerator(ids, DBDriver("none"), ""); err == nil {
+		t.Fatal("accepted invalid driver")
+	}
+	gen, err := plan.NewGenerator(ids, DriverPG, "example.com/cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	modules := make(map[string]*GenerateResult)
+	for _, f := range input.Files {
+		partial := *input
+		partial.Files = []*ast.File{f}
+		out, err := gen.Generate(&partial, "luxo", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modules[moduleNameFromFile(f.Name)] = out
+	}
+	if err := plan.CheckModules(modules, ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.routes(nil)) != 0 || len(plan.routes(append(input.Files, input.Files...))) != len(ids.APIs) {
+		t.Fatal("lost or duplicated a route")
+	}
+	opts := EntryBackends{}.WithRPCModules(modules)
+	if _, err := GenerateGatewayEntryChecked(input, "example.com/cart", opts); err != nil {
+		t.Fatal(err)
+	}
+	delete(modules["shop"].rpcMethods, "svc:wholesale")
+	if err := plan.CheckModules(modules, ids); err == nil {
+		t.Fatal("missing internal method accepted")
+	}
+	billing := modules["billing"].rpcMethods
+	billing["receipt"] = compiledRPCMethod{module: "billing", id: ids.APIs["receipt"], name: "wrong"}
+	if err := plan.CheckModules(modules, ids); err == nil {
+		t.Fatal("incorrect registration accepted")
+	}
+	delete(modules, "shop")
+	opts = EntryBackends{}.WithRPCModules(modules)
+	if _, err := GenerateGatewayEntryChecked(input, "example.com/cart", opts); err == nil {
+		t.Fatal("gateway did not require the build for shop")
+	}
+	if _, err := GenerateModuleEntryFilesChecked(input, "example.com/cart", opts); err == nil {
+		t.Fatal("partial set did not stop module generation")
+	}
+}
+
+func TestWirePlanRejectsMismatchedEmittedMethod(t *testing.T) {
+	plan, err := CompileWire([]*ast.File{{Name: "shop.luxo", APIs: []*ast.ApiDecl{{Name: "price"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := StableIDs{APIs: map[string]int{"price": 1}}
+	module := func(m compiledRPCMethod) map[string]*GenerateResult {
+		return map[string]*GenerateResult{"shop": {rpcMethods: map[string]compiledRPCMethod{"price": m}}}
+	}
+	for _, count := range []uint32{0, 1, 2} {
+		entry := compiledRPCMethod{id: 1, name: "price", module: "shop", handlers: count}
+		if err := plan.CheckModules(module(entry), ids); (err == nil) != (count == 1) {
+			t.Fatalf("handler registrations %d: %v", count, err)
+		}
+	}
+	for _, bad := range []compiledRPCMethod{{id: 1, name: "wrong", module: "shop"}, {id: 2, name: "price", module: "shop"}, {id: 1, name: "price", module: "other"}} {
+		if err := plan.CheckModules(module(bad), ids); err == nil {
+			t.Error("accepted mismatched method", bad)
+		}
+	}
+	if err := plan.CheckModules(map[string]*GenerateResult{"shop": nil}, ids); err == nil {
+		t.Fatal("accepted a missing build")
+	}
+}
+
+func TestWireEntriesDistinguishMissingBuildsFromSchemaExports(t *testing.T) {
+	result := semantic.AnalyzeModules([]*ast.File{
+		parseStreamEnumSource(t, "origin/shop/main.luxo", "api total(): Int {return 1}"),
+		parseStreamEnumSource(t, "origin/tax/main.luxo", "api rate(): Int {return 2}"),
+	})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	const project = "example.com/shop"
+	// Library callers without module builds can export registered schemas.
+	gateway, err := GenerateGatewayEntryChecked(result, project)
+	if err != nil || !bytes.Contains(gateway, []byte("contract.WriteGateway(os.Stdout")) {
+		t.Fatalf("unbound gateway export: %v\n%s", err, gateway)
+	}
+	missing := EntryBackends{}.WithRPCModules(map[string]*GenerateResult{"shop": nil})
+	entries, err := GenerateModuleEntryFilesChecked(result, project, missing)
+	if err == nil || !strings.Contains(err.Error(), "missing compiled RPC declarations") || entries != nil {
+		t.Fatalf("missing service build: %v", err)
+	}
+}
+
+func TestWireValueAndMetadata(t *testing.T) {
+	decl := func(name, typ string, kind token.Type, text string) *ast.FieldDecl {
+		return &ast.FieldDecl{Name: name, Type: &ast.TypeRef{Name: typ}, Default: &ast.Literal{Kind: kind, Value: text}}
+	}
+	fs := []*ast.FieldDecl{
+		decl("item", "String", token.String, "a\nb"),
+		decl("checked", "Boolean", token.False, "false"),
+		decl("ratio", "Float", token.Float, "-0.0"),
+		decl("json", "JSON", token.Null, "null"),
+		decl("delay", "Duration", token.Duration, "1m"),
+	}
+	f := &ast.File{Name: "shop.luxo", Types: []*ast.TypeDecl{{Name: "Cart", Fields: fs}}}
+	plan, err := CompileWire([]*ast.File{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"item": `"a\nb"`, "checked": "false", "ratio": "-0", "json": "null", "delay": "60000000000"} {
+		if got := plan.Catalog.Types["Cart"].Fields[name].Missing.Default; got != want {
+			t.Error(name, got, want)
+		}
+	}
+	for _, dir := range []string{"hidden", "internal", "visible"} {
+		fs = append(fs, &ast.FieldDecl{Name: dir, Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: dir}}})
+	}
+	fs = append(fs, &ast.FieldDecl{Name: "computed", Type: &ast.TypeRef{Name: "Int"}, Computed: &ast.ComputedField{}}, &ast.FieldDecl{Name: "notTyped"})
+	f.Types[0].Fields = fs
+	plan, err = CompileWire([]*ast.File{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := plan.Catalog.Types["Cart"].Fields
+	if len(fields) != 9 || fields["hidden"].Access != wire.Hidden || fields["visible"].Access != wire.Conditional || fields["internal"].Access != wire.Internal || fields["computed"].Role != wire.Computed {
+		t.Fatal(fields)
+	}
+}
+
+func TestWireMissingFollowsCreateAndUpdateHandlers(t *testing.T) {
+	id := &ast.FieldDecl{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}}
+	count := &ast.FieldDecl{Name: "count", Type: &ast.TypeRef{Name: "Int"}, Default: &ast.Literal{Kind: token.Int, Value: "9"}}
+	note := &ast.FieldDecl{Name: "note", Type: &ast.TypeRef{Name: "String", Nullable: true}}
+	prepared := &ast.FieldDecl{Name: "prepared", Type: &ast.TypeRef{Name: "String"}, Default: &ast.Literal{Kind: token.String, Value: "test"}, Directives: []*ast.Directive{{Name: "beforeSave"}}}
+	item := &ast.ModelDecl{Name: "Item", Fields: []*ast.FieldDecl{id, count, note, prepared}}
+	for _, op := range []string{"create", "update"} {
+		info := buildCrudAPIInfo(item, op, "shop", nil)
+		m, err := info.wireMethod()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"count", "note", "prepared"} {
+			f, ok := m.Params[name]
+			want := wire.Missing{Policy: wire.Database}
+			if op == "update" {
+				want = wire.Missing{Policy: wire.Preserve}
+			} else if name == "prepared" {
+				want = wire.Missing{Default: `"test"`}
+			}
+			if !ok || f.Missing != want || !info.optionalParams[name] {
+				t.Errorf("%s %s: got %#v want %#v", op, name, f, want)
+			}
+		}
+		if op == "update" && (m.Params["id"].Type != "Int" || m.Params["id"].Missing.Optional()) {
+			t.Fatal("lost required update key")
+		}
+	}
+}
+
+func TestWireStreamDispatchChangesTheLock(t *testing.T) {
+	for _, tc := range []struct {
+		stream, native bool
+		want           string
+	}{{false, true, "unary"}, {true, false, "stream"}, {true, true, "nativeStream"}} {
+		api := schemaAPIInfo{name: "watch", stream: tc.stream}
+		if tc.native {
+			api.directives = []*ast.Directive{{Name: "native"}}
+		}
+		m, err := api.wireMethod()
+		if err != nil || m.Mode != tc.want {
+			t.Fatal(tc, m, err)
+		}
+	}
+}
+
+func TestWirePlanRejectsDuplicateDeclarations(t *testing.T) {
+	enum := &ast.EnumDecl{Name: "Color", Values: []string{"RED"}}
+	typ := &ast.TypeDecl{Name: "Record"}
+	event := &ast.EventDecl{Name: "Changed"}
+	v := &ast.SealedVariant{Name: "Empty"}
+	sealed := &ast.SealedDecl{Name: "Result", Variants: []*ast.SealedVariant{v}}
+	p := &ast.ParamDecl{Name: "arg", Type: &ast.TypeRef{Name: "Int"}}
+	for name, file := range map[string]*ast.File{
+		"enums":           {Enums: []*ast.EnumDecl{enum, enum}},
+		"types":           {Types: []*ast.TypeDecl{typ, typ}},
+		"events":          {Events: []*ast.EventDecl{event, event}},
+		"sealed":          {Sealeds: []*ast.SealedDecl{sealed, sealed}},
+		"tag":             {Sealeds: []*ast.SealedDecl{{Name: "Result", Variants: []*ast.SealedVariant{v, v}}}},
+		"event payload":   {Events: []*ast.EventDecl{{Name: "Event", Params: []*ast.ParamDecl{p, p}}}},
+		"variant payload": {Sealeds: []*ast.SealedDecl{{Name: "Result", Variants: []*ast.SealedVariant{{Name: "Filled", Fields: []*ast.ParamDecl{p, p}}}}}},
+		"models":          {Models: []*ast.ModelDecl{{Name: "M"}, {Name: "M"}}},
+		"methods":         {APIs: []*ast.ApiDecl{{Name: "f"}, {Name: "f"}}},
+		"params":          {APIs: []*ast.ApiDecl{{Name: "f", Params: []*ast.ParamDecl{p, p}}}},
+	} {
+		file.Name = "origin/shop.luxo"
+		if _, err := CompileWire([]*ast.File{file}); err == nil {
+			t.Error("accepted duplicate", name)
+		}
+	}
+}

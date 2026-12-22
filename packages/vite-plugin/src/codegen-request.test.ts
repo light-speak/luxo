@@ -68,6 +68,100 @@ function strictSchemas(): Record<string, LuxoSchema> {
 }
 
 describe('generated parameter writers', () => {
+  it.each(['static', 'class'])('reads each input once when sizing and encoding %s requests', (mode) => {
+    const fields = [{ id: 1, name: 'text', type: 'String' },
+      { id: 2, name: 'constructor', type: 'Int', hasDefault: true }]
+    const schema: LuxoSchema = {
+      models: {}, types: { Item: { name: 'Item', fields } },
+      sealeds: { Op: { name: 'Op', variants: [{ id: 1, name: 'Edit', fields }] } },
+      apis: { save: { id: 7, name: 'save', module: 'test', params: [
+        { id: 1, name: 'item', type: 'Model', typeName: 'Item' },
+        { id: 2, name: 'op', type: 'Sealed', typeName: 'Op' },
+      ] } },
+    }
+    const codec = compileStatic(schema), Request = compile(schema)
+    const expected = new runtime.Encoder()
+    codec.writeParameters(expected, { item: { text: 'A', constructor: undefined }, op: { $case: 'Edit', text: 'B', constructor: undefined } })
+    for (const json of [false, true]) {
+      const reads = [0, 0, 0, 0]
+      const args = {
+        get item() { reads[0]++; return { get text() { return ++reads[1] === 1 ? 'A' : 'changed' } } },
+        get op() { reads[2]++; return { $case: 'Edit', get text() { return ++reads[3] === 1 ? 'B' : 'changed' } } },
+      }
+      if (json) {
+        const writer = new runtime.JSONRequestWriter()
+        if (mode === 'static') codec.writeJSONParameters!(writer, args)
+        else new Request(args).writeJSONParameters!(writer)
+        expect(writer.toString()).toBe(',"item":{"text":"A"},"op":{"Edit":{"text":"B"}}')
+      } else {
+        const enc = new runtime.Encoder()
+        if (mode === 'static') codec.writeParameters(enc, args)
+        else new Request(args).writeParameters(enc)
+        expect(enc.bytes()).toEqual(expected.bytes())
+      }
+      expect(reads).toEqual([1, 1, 1, 1])
+    }
+  })
+
+  it('keeps nested defaults optional, explicit values on the wire, and selected outputs independent', async () => {
+    const fields = [
+      { id: 1, name: 'encoder', type: 'Int', nullable: true },
+      { id: 2, name: 'value', type: 'Int', hasDefault: true },
+      { id: 3, name: 'states', type: 'Enum', typeName: 'State', isList: true, nullable: true, hasDefault: true },
+      { id: 4, name: 'kind', type: 'Enum', typeName: 'State', hasDefault: true },
+      { id: 5, name: 'constructor', type: 'Int', hasDefault: true },
+    ]
+    const params = [{ id: 1, name: 'input', type: 'Model', typeName: 'Input' }]
+    const schema: LuxoSchema = { models: {}, types: {
+      Input: { name: 'Input', fields, usage: 'inputOutput' },
+      InputInput: { name: 'InputInput', fields: [], usage: 'output' },
+      Unused: { name: 'Unused', fields, usage: 'unused' },
+    }, enums: { State: { name: 'State', values: ['OPEN'] } },
+    apis: { save: { id: 7, name: 'save', module: 'test', returnType: 'Input', params } } }
+    const Request = compile(schema), codec = compileStatic(schema)
+    const cases = [
+      { input: { encoder: null }, bytes: [1, 4, 0, 1, 0, 0] },
+      { input: { encoder: 0n, value: 0n, states: null }, bytes: [1, 9, 0, 1, 1, 0, 2, 0, 3, 0, 0] },
+      { input: { encoder: null, states: [] }, bytes: [1, 7, 0, 1, 0, 3, 1, 0, 0] },
+      { input: { encoder: null, states: ['OPEN'], kind: 'OPEN' },
+        bytes: [1, 18, 4, 1, 0, 3, 1, 1, 4, 79, 80, 69, 78, 4, 4, 79, 80, 69, 78, 0] },
+    ]
+    for (const { input, bytes } of cases) {
+      const wrapped = new runtime.Encoder(), staticWriter = new runtime.Encoder()
+      new Request({ input }).writeParameters(wrapped)
+      codec.writeParameters(staticWriter, { input })
+      expect(Array.from(wrapped.bytes())).toEqual(bytes)
+      expect(Array.from(staticWriter.bytes())).toEqual(bytes)
+    }
+    expect(() => codec.writeParameters(new runtime.Encoder(), { input: {} })).toThrow('encoder')
+    expect(() => codec.writeParameters(new runtime.Encoder(), { input: { encoder: null, value: null } })).toThrow('value')
+    mkdirSync('.tmp', { recursive: true })
+    const directory = mkdtempSync(resolve('.tmp/request-defaults-'))
+    try {
+      await generateTypes(schema, directory)
+      const types = readFileSync(resolve(directory, 'types.ts'), 'utf8')
+      expect(types).toContain('export interface LuxoInputInput')
+      expect(types).toContain('  encoder: bigint | null')
+      expect(types).toContain('  value?: bigint')
+      expect(types).toContain('  states?: State[] | null')
+      expect(types).toContain('  value: true extends Selection ? Selected<bigint> : bigint')
+      expect(types).not.toContain('interface Unused')
+    } finally {
+      rmSync(directory, { recursive: true })
+    }
+  })
+
+  it('preserves model input omissions governed by the server', () => {
+    const schema: LuxoSchema = { models: { Input: { name: 'Input', fields: [
+      { id: 1, name: 'serverField', type: 'Int' },
+    ] } }, apis: { save: { id: 7, name: 'save', module: 'test', params: [
+      { id: 1, name: 'input', type: 'Model', typeName: 'Input' },
+    ] } } }
+    const encoder = new runtime.Encoder()
+    compileStatic(schema).writeParameters(encoder, { input: {} })
+    expect(Array.from(encoder.bytes())).toEqual([1, 2, 0, 0])
+  })
+
   it('compiles generated SDKs with unused locals and parameters checked in both request modes', async () => {
     const schemas = strictSchemas()
     mkdirSync('.tmp', { recursive: true })
@@ -120,7 +214,7 @@ ${mode === 'default' ? '$healthRequest.writeParameters(new Encoder(), undefined)
     const params = [{ id: 1, name: 'value', type: 'Model', typeName: 'Input' }]
     const schema: LuxoSchema = { models: {}, types: { Input: { name: 'Input', fields: [
       { id: 1, name: 'next', type: 'Model', typeName: 'Input', isList: list, nullable: true },
-      { id: 2, name: 'json', type: 'JSON' },
+      { id: 2, name: 'json', type: 'JSON', hasDefault: true },
     ] } }, apis: { save: { id: 7, name: 'save', module: 'test', returnType: 'Int', params } } }
     const Request = compile(schema), codec = compileStatic(schema)
     const meta = { id: 7, params: [{ ...params[0], fieldID: 1 }] }

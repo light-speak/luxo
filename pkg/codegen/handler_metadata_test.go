@@ -10,6 +10,26 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
+func TestHandlerBindsTheEmittedSchemaDeclarations(t *testing.T) {
+	input := analyzePermissionFixture(t, "api quote(quantity: Int = 2): Int { return quantity }")
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	g := mustNewGenerator(t, GeneratorConfig{IDs: completeFixtureAPIIDs(input, StableIDs{})})
+	source, declarations := g.emitSchemaFile(input, "generated", nil, nil)
+	if len(source) == 0 || len(declarations) != 1 || len(declarations[0].params) != 1 {
+		t.Fatalf("expected one declaration for quote, got %v", declarations)
+	}
+	bound := g.withRequestDeclarations(declarations)
+	params := bound.requestParams["quote"]
+	if len(params) != 1 || params[0] != declarations[0].params[0] || params[0].Default == nil {
+		t.Fatal("handlers must use the same defaulted parameter as the emitted schema")
+	}
+	if g.requestParams != nil {
+		t.Fatal("handler declarations escaped into the reusable generator")
+	}
+}
+
 func TestHandlerMetadataUsesCurrentDeclarations(t *testing.T) {
 	model := &ast.ModelDecl{Name: "User", Directives: []*ast.Directive{{Name: "crud"}}, Fields: []*ast.FieldDecl{
 		{Name: "key", Type: &ast.TypeRef{Name: "UUID"}, Directives: []*ast.Directive{{Name: "id"}}},
@@ -49,7 +69,7 @@ func TestRequestDeclarationsDoNotMutateGenerator(t *testing.T) {
 			input := result(&ast.File{APIs: []*ast.ApiDecl{{Name: "echo", Params: []*ast.ParamDecl{
 				{Name: "value", Type: &ast.TypeRef{Name: name}},
 			}}}})
-			bound := g.withRequestDeclarations(input, nil)
+			bound := g.withRequestDeclarations(g.collectSchemaAPIs(input, nil))
 			if got := bound.requestParams["echo"][0].Type.Name; got != name {
 				t.Errorf("type crossed compilation: %s != %s", got, name)
 			}

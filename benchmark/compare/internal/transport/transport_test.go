@@ -3,9 +3,18 @@ package transport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"testing"
 )
+
+func TestRPCClientInitializationFailure(t *testing.T) {
+	want := errors.New("echo schema registration failed")
+	client, err := newRPCClient(nil, want)
+	if client != nil || !errors.Is(err, want) {
+		t.Fatalf("failed driver initialization returned client %v and error %v", client, err)
+	}
+}
 
 func TestEquivalentRoundTrips(t *testing.T) {
 	kinds := []string{"luxo", "luxo-static", "luxo-rpc", "grpc", "rest", "connect", "luxo-h2single", "connect-h2single", "luxo-buffered", "connect-buffered", "luxo-server-buffered", "luxo-client-buffered", "luxo-server-buffered-8k", "luxo-server-buffered-16k", "luxo-sized", "luxo-static-sized-h2single"}

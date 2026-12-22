@@ -133,7 +133,7 @@ func verifyRequiredJSONParameters(request fixtureJSONRequester) error {
 		{"echoBytes", "value", "null"}, {"echoBytes", "value", "[1,2]"},
 		{"echoBytes", "value", "[]"}, {"echoByteLists", "values", "[null]"},
 		{"echoByteLists", "values", `[[1,2]]`}, {"echoByteLists", "values", `["AQI=",null]`},
-		{"echoScalarArrays", "input", `{"bytes":[[1,2]]}`},
+		{"echoScalarArrays", "input", `{"bytes":[[1,2]],"jsons":null}`},
 	} {
 		status, body, err := request(jsonParameterFixtureBody(item.api, item.param, item.value))
 		if err != nil {
@@ -183,8 +183,15 @@ func jsonParameterFixtureBody(api, param, value string) string {
 	selection := ""
 	if api == "echoScalarArrays" {
 		selection = `,"$select":"bytes,jsons"`
+		value = scalarArraysJSON("null", value)
 	}
 	return `{"$api":"` + api + `","` + param + `":` + value + selection + `}`
+}
+
+// Keep number tokens verbatim and supply every required nullable field.
+func scalarArraysJSON(floats, selected string) string {
+	return `{"ints":null,"floats":` + floats + `,"strings":null,"bools":null,"dates":null,` +
+		`"durations":null,"uuids":null,"decimals":null,"enums":null,"tail":7,` + selected[1:]
 }
 
 func TestFixtureJSONErrorRetainsNumberTokens(t *testing.T) {

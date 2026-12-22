@@ -2113,11 +2113,12 @@ func TestNativeListRequests(t *testing.T){
  bitmap,err:=codec.FieldMaskSet(nil,1);if err!=nil{t.Fatal(err)}
  mask,err:=codec.AppendSelectionMask(nil,bitmap,nil);if err!=nil{t.Fatal(err)}
  for _,name:=range []string{"echoUsers","compiledUsers"}{for _,empty:=range []bool{false,true}{for _,binary:=range []bool{false,true}{
-  input:="[{\"id\":9223372036854775807}]";if empty{input="[]"}
+  selected:="[{\"id\":9223372036854775807}]";if empty{selected="[]"}
+  input:="[{\"id\":9223372036854775807,\"payload\":\"\"}]";if empty{input="[]"}
   body:=[]byte("{\"$api\":\""+name+"\",\"$select\":\"id\",\"users\":"+input+"}")
   if binary{
    messages:=api.BinaryMessages{}
-   if !empty{value,err:=router.Schema.JSONToBinary("User",[]byte("{\"id\":9223372036854775807}"));if err!=nil{t.Fatal(err)};messages=append(messages,api.BinaryMessage(value))}
+   if !empty{value,err:=router.Schema.JSONToBinary("User",[]byte("{\"id\":9223372036854775807,\"payload\":\"\"}"));if err!=nil{t.Fatal(err)};messages=append(messages,api.BinaryMessage(value))}
    body,err=api.EncodeBinaryRequest(router.Schema.APIs[name].ID,mask,map[string]any{"users":messages},router.Registry.ParamOrder(name));if err!=nil{t.Fatal(err)}
   }
   req:=httptest.NewRequest("POST","/",bytes.NewReader(body));req.Header.Set("Content-Type","application/json")
@@ -2127,7 +2128,7 @@ func TestNativeListRequests(t *testing.T){
   if binary{
    values,err:=ReadColumnarUser(response.Body.Bytes());if err!=nil{t.Fatal(err)}
    if empty{if len(values)!=0{t.Fatal(values)}}else if len(values)!=1||values[0].Id!=9223372036854775807{t.Fatal(values)}
-  }else if response.Body.String()!="{\"data\":"+input+"}"{t.Fatal(response.Body.String())}
+  }else if response.Body.String()!="{\"data\":"+selected+"}"{t.Fatal(response.Body.String())}
  }}}
 }
 
@@ -2154,11 +2155,12 @@ func TestNativeModelListStream(t *testing.T){
   empty:=shape=="empty";isNull:=shape=="null"
   ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second);defer cancel()
   conn,_,err:=websocket.Dial(ctx,"ws"+server.URL[4:],nil);if err!=nil{t.Fatal(err)};defer conn.CloseNow()
-  input:="[{\"id\":9223372036854775807}]";if empty{input="[]"};if isNull{input="null"}
+  selected:="[{\"id\":9223372036854775807}]";if empty{selected="[]"}
+  input:="[{\"id\":9223372036854775807,\"payload\":\"\"}]";if empty{input="[]"};if isNull{input="null";selected="null"}
   kind:=websocket.MessageText;frame:=[]byte("{\"$sub\":\""+name+"\",\"$id\":1,\"$select\":\"id\",\"users\":"+input+"}")
   if binary{
    messages:=api.BinaryMessages{}
-   if !empty&&!isNull{value,err:=router.Schema.JSONToBinary("User",[]byte("{\"id\":9223372036854775807}"));if err!=nil{t.Fatal(err)};messages=append(messages,api.BinaryMessage(value))}
+   if !empty&&!isNull{value,err:=router.Schema.JSONToBinary("User",[]byte("{\"id\":9223372036854775807,\"payload\":\"\"}"));if err!=nil{t.Fatal(err)};messages=append(messages,api.BinaryMessage(value))}
    params:=map[string]any{"users":messages};if isNull{params["users"]=nil}
    body,err:=api.EncodeBinaryRequest(router.Schema.APIs[name].ID,mask,params,router.Registry.ParamOrder(name));if err!=nil{t.Fatal(err)}
    kind=websocket.MessageBinary;frame=append([]byte{api.BinaryFrameSubscribe,1},body...)
@@ -2172,7 +2174,7 @@ func TestNativeModelListStream(t *testing.T){
    payload:=data[2:]
    if name=="watchOptionalList"{if len(payload)==0{t.Fatal("missing nullable marker")};if isNull{if !bytes.Equal(payload,[]byte{0}){t.Fatalf("null %x",payload)}}else if payload[0]!=1{t.Fatalf("present %x",payload)};payload=payload[1:]}
    if !isNull{values,err:=ReadColumnarUser(payload);if err!=nil{t.Fatal(err)};if empty{if len(values)!=0{t.Fatal(values)}}else if len(values)!=1||values[0].Id!=9223372036854775807{t.Fatal(values)}}
-  }else if !bytes.Contains(data,[]byte("\"data\":"+input)){t.Fatalf("data %s",data)}
+  }else if !bytes.Contains(data,[]byte("\"data\":"+selected)){t.Fatalf("data %s",data)}
   _,end,err:=conn.Read(ctx);if err!=nil{t.Fatal(err)}
   want:=[]byte("{\"$end\":1,\"ok\":true}");if binary{want=[]byte{api.BinaryFrameStreamComplete,1}}
   if !bytes.Equal(end,want){t.Fatalf("end %q",end)}
@@ -2711,7 +2713,7 @@ func requireCompoundConflict(t *testing.T,err error){
 }
 func TestCompoundProtocols(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(),router.Schema);defer client.Close()
  for _,name:=range []string{"protocolText","protocolFloat","protocolRebound","protocolRejected"}{for mode:=0;mode<3;mode++{t.Run(fmt.Sprintf("%s/mode%d",name,mode),func(t *testing.T){
   definition:=router.Schema.APIs[name];var body []byte;var err error
   if mode==2{body,err=client.CallWithMaskContext(t.Context(),"",definition.ID,nil,[]byte{0})}else{

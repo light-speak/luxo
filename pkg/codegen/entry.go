@@ -10,6 +10,7 @@ import (
 )
 
 type moduleInfo struct {
+	remoteMethods map[string][]string
 	name          string
 	hasRuntime    bool // has executable or storage declarations, not only shared types
 	hasDatabase   bool // requires the configured database adapter
@@ -27,6 +28,7 @@ type moduleInfo struct {
 	nativeStreams []string
 	hasBatchRPC   bool // owns a model exposed through an internal batch endpoint
 	hasRemoteLoad bool // owns named load endpoints used by another module
+	hasFederation bool // owns at least one cross-module relation resolver
 }
 
 func collectModules(result *semantic.Result) []moduleInfo {
@@ -55,9 +57,11 @@ func collectModules(result *semantic.Result) []moduleInfo {
 			grouped[sourceModule].hasExtend = true
 			if owner != "" {
 				grouped[owner].hasBatchRPC = true
+				grouped[sourceModule].expectLoader(owner, "svc:batchLoad:"+ext.Name)
 			}
 		}
 	}
+	markFederationModules(result, grouped, enums)
 	for _, call := range collectLoadCalls(result) {
 		source := grouped[call.sourceModule]
 		source.hasLoaders = true
@@ -65,8 +69,10 @@ func collectModules(result *semantic.Result) []moduleInfo {
 			source.hasExtend = true
 			if len(call.argNames) == 0 {
 				grouped[owner].hasBatchRPC = true
+				source.expectLoader(owner, "svc:batchLoad:"+call.modelName)
 			} else {
 				grouped[owner].hasRemoteLoad = true
+				source.expectLoader(owner, loadServiceName(call))
 			}
 		}
 	}
@@ -79,6 +85,30 @@ func collectModules(result *semantic.Result) []moduleInfo {
 		}
 	}
 	return modules
+}
+
+func markFederationModules(result *semantic.Result, modules map[string]*moduleInfo, enums map[string]bool) {
+	var candidates map[string][]*ast.File
+	for _, file := range result.Files {
+		name := moduleNameFromFile(file.Name)
+		if modules[name].hasExtend {
+			if candidates == nil {
+				candidates = make(map[string][]*ast.File)
+			}
+			candidates[name] = append(candidates[name], file)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	g := defaultGenerator()
+	_, fields := g.schemaModelOwnership(result)
+	g.events = &EventContext{ModelFields: fields}
+	for name, files := range candidates {
+		module := &semantic.Result{Files: files}
+		_, models := collectHandlerModels(module)
+		modules[name].hasFederation = len(g.collectResolveEndpoints(module, models, enums)) > 0
+	}
 }
 
 func collectModuleFileInfo(info *moduleInfo, file *ast.File, moduleName string, enums map[string]bool, modelOwners map[string]string) {
@@ -199,7 +229,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	if anyEvents {
 		writeEventBackendImport(&b, backends.Events)
 	}
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
+	b.WriteString(entryProtocolImports)
 	if anyDatabase {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/pg/migrate\"\n")
 		b.WriteString("\tpg \"github.com/light-speak/luxo/pkg/lux/pg\"\n")
@@ -214,6 +244,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	b.WriteString("var Version = \"dev\"\n\n")
 
 	b.WriteString(startupHelper + "func main() {\n")
+	writeContractExport(&b, modules, rpcApplication, "", "")
 	b.WriteString("\tctx := context.Background()\n\n")
 	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !errors.Is(err, os.ErrNotExist) {\n")
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: load .env: %v\\n\", err)\n")
@@ -469,7 +500,7 @@ func writeEmbeddedRPCRegistration(b *strings.Builder, modules []moduleInfo, hasS
 		if module.hasRemoteLoad {
 			writeStartupRegistration(b, "remote loaders", fmt.Sprintf("%s_luxo.RegisterRemoteLoaders(gw.Router, %sApp)", module.name, module.name))
 		}
-		if module.hasCrud {
+		if module.hasFederation {
 			writeStartupRegistration(b, "federation resolvers", fmt.Sprintf("%s_luxo.RegisterFederationResolvers(gw.Router, %sApp)", module.name, module.name))
 		}
 	}
@@ -532,7 +563,7 @@ func writeDataLoaderWiring(b *strings.Builder, modules []moduleInfo) {
 		for _, m := range modules {
 			envKey := strings.ToUpper(m.name) + "_SERVICE_ADDR"
 			defaultAddr := m.name + ":9000"
-			fmt.Fprintf(b, "\t\trpcClients[%q] = rpc.NewNamedClient(%q, env.GetOrDefault(%q, %q))\n",
+			fmt.Fprintf(b, "\t\trpcClients[%q] = rpc.NewNamedClient(%q, env.GetOrDefault(%q, %q), gw.Router.Schema)\n",
 				m.name, m.name, envKey, defaultAddr)
 		}
 		for _, m := range modules {
@@ -640,19 +671,23 @@ func ModuleEntryDirectory(name string) string {
 }
 
 // emitModuleEntryFiles maps each module name to its cluster entry source.
-func emitModuleEntryFiles(result *semantic.Result, allModules []moduleInfo, modulePath string, backends EntryBackends) map[string][]byte {
+func emitModuleEntryFiles(result *semantic.Result, allModules []moduleInfo, modulePath string, backends EntryBackends) (map[string][]byte, error) {
 	if len(allModules) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	entries := make(map[string][]byte, len(allModules))
 	for _, target := range allModules {
-		src := generateSingleModuleEntry(target, allModules, result, modulePath, backends)
+		image, err := backends.rpc.image([]moduleInfo{target}, false)
+		if err != nil {
+			return nil, err
+		}
+		src := generateSingleModuleEntry(target, allModules, result, modulePath, backends, image)
 		if src != nil {
 			entries[target.name] = src
 		}
 	}
-	return entries
+	return entries, nil
 }
 
 // GenerateModuleEntryFilesChecked generates and validates every cluster entry point.
@@ -669,9 +704,12 @@ func GenerateModuleEntryFilesChecked(result *semantic.Result, modulePath string,
 	if err != nil {
 		return nil, err
 	}
-	entries := emitModuleEntryFiles(result, modules, modulePath, backends)
-	if len(entries) == 0 {
-		return entries, nil
+	if err := backends.rpc.validateLoaders(modules); err != nil {
+		return nil, err
+	}
+	entries, err := emitModuleEntryFiles(result, modules, modulePath, backends)
+	if err != nil || len(entries) == 0 {
+		return nil, err
 	}
 	unicodeExports := needsUnicodeGoExports(result)
 	for name, source := range entries {
@@ -686,7 +724,7 @@ func GenerateModuleEntryFilesChecked(result *semantic.Result, modulePath string,
 
 // generateSingleModuleEntry generates a standalone entry point for one module.
 // Imports only this module. Cross-module DataLoaders use RPC clients.
-func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, result *semantic.Result, modulePath string, backends EntryBackends) []byte {
+func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, result *semantic.Result, modulePath string, backends EntryBackends, image string) []byte {
 	var b strings.Builder
 	growModuleEntry(&b, target.hasDatabase)
 	b.WriteString("// Code generated by luxo. DO NOT EDIT.\n")
@@ -698,6 +736,8 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	b.WriteString("var Version = \"dev\"\n\n")
 
 	b.WriteString(startupHelper + "func main() {\n")
+	dependencies := backends.rpc.writeLoaderMethods(&b, target, allModules)
+	writeContractExport(&b, []moduleInfo{target}, rpcService, dependencies, image)
 	b.WriteString("\tctx := context.Background()\n\n")
 	b.WriteString("\tif err := env.Load(\".env\"); err != nil && !errors.Is(err, os.ErrNotExist) {\n")
 	b.WriteString("\t\tfmt.Fprintf(os.Stderr, \"fatal: load .env: %v\\n\", err)\n")
@@ -738,15 +778,7 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 		if target.hasExtend {
 			// Module with cross-module extends: use RPC-backed loaders
 			b.WriteString("\trpcClients := make(map[string]*rpc.Client)\n")
-			for _, other := range allModules {
-				if other.name == target.name {
-					continue
-				}
-				envKey := strings.ToUpper(other.name) + "_SERVICE_ADDR"
-				defaultAddr := other.name + ":9000"
-				fmt.Fprintf(&b, "\trpcClients[%q] = rpc.NewNamedClient(%q, env.GetOrDefault(%q, %q))\n",
-					other.name, other.name, envKey, defaultAddr)
-			}
+			writeLoaderClients(&b, target, allModules)
 			fmt.Fprintf(&b, "\tapp.SetLoaders(%s_luxo.NewRemoteLoaders(app, rpcClients, gw.Router.Schema, dlCfg))\n\n", target.name)
 		} else {
 			// Module with only same-module relations: use local DB
@@ -791,6 +823,9 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	if target.hasRemoteLoad {
 		writeStartupRegistration(&b, "remote loaders", fmt.Sprintf("%s_luxo.RegisterRemoteLoaders(gw.Router, app)", target.name))
 	}
+	if target.hasFederation {
+		writeStartupRegistration(&b, "federation resolvers", fmt.Sprintf("%s_luxo.RegisterFederationResolvers(gw.Router, app)", target.name))
+	}
 	if target.hasServiceFns {
 		writeStartupRegistration(&b, "service functions", fmt.Sprintf("%s_luxo.RegisterServiceFns(gw.Router, app)", target.name))
 	}
@@ -830,7 +865,7 @@ func growModuleEntry(b *strings.Builder, database bool) {
 // emitGatewayEntry produces lucis/gateway/main.gen.go — a pure routing gateway.
 // Routes API requests to the correct backend service via Luxo RPC.
 // Owns the full schema for Binary↔JSON conversion. No handler code.
-func emitGatewayEntry(result *semantic.Result, allModules []moduleInfo, modulePath string, backends EntryBackends) []byte {
+func emitGatewayEntry(result *semantic.Result, allModules []moduleInfo, modulePath string, backends EntryBackends, image string) []byte {
 	if len(allModules) == 0 {
 		return nil
 	}
@@ -854,12 +889,14 @@ func emitGatewayEntry(result *semantic.Result, allModules []moduleInfo, modulePa
 
 	b.WriteString(startupHelper + "func main() {\n")
 
-	// RPC clients use moduleName:9000 as the default Docker/K8s DNS address.
-	b.WriteString("\trpcClients, err := rpc.LoadGatewayClients(\".env\", map[string]string{\n")
+	// Contract inspection and startup must see exactly the same service names.
+	b.WriteString("\trpcAddresses := map[string]string{\n")
 	for _, m := range allModules {
 		fmt.Fprintf(&b, "\t\t%q: %q,\n", m.name, m.name+":9000")
 	}
-	b.WriteString("\t})\n\tcheckStartup(\"fatal:\", err)\n\n")
+	b.WriteString("\t}\n")
+	writeContractExport(&b, allModules, rpcGateway, "", image)
+	b.WriteString("\trpcClients, err := rpc.LoadGatewayClients(\".env\", rpcAddresses)\n\tcheckStartup(\"fatal:\", err)\n\n")
 
 	// Gateway
 	router.writeRateLimit(&b)
@@ -882,6 +919,7 @@ func emitGatewayEntry(result *semantic.Result, allModules []moduleInfo, modulePa
 		}
 	}
 	writeStartupRegistration(&b, "API schema", "gw.Router.Registry.RegisterSchemaAPIs(gw.Router.Schema)")
+	writeStartupRegistration(&b, "RPC contracts", "rpc.BindGatewayClients(rpcClients, gw.Router.Schema)")
 	b.WriteString("\n")
 	writeGatewayNativeStreamWiring(&b, allModules)
 
@@ -949,7 +987,7 @@ func writeGatewayEntryImports(b *strings.Builder, allModules []moduleInfo, modul
 	if anyStreams {
 		writeEventBackendImport(b, backends.Events)
 	}
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
+	b.WriteString(entryProtocolImports)
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc\"\n")
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/rpc/readiness\"\n")
 	if hasUnaryRoutes {
@@ -1018,7 +1056,11 @@ func GenerateGatewayEntryChecked(result *semantic.Result, modulePath string, opt
 	if err != nil {
 		return nil, err
 	}
-	source := emitGatewayEntry(result, modules, modulePath, backends)
+	image, err := backends.rpc.image(modules, true)
+	if err != nil {
+		return nil, err
+	}
+	source := emitGatewayEntry(result, modules, modulePath, backends, image)
 	if source == nil {
 		return nil, nil
 	}
@@ -1138,7 +1180,7 @@ func writeSingleModuleEntryImports(b *strings.Builder, target moduleInfo, module
 	if target.usesEventBus() {
 		writeEventBackendImport(b, backends.Events)
 	}
-	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n")
+	b.WriteString(entryProtocolImports)
 	if target.hasDatabase {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/pg/migrate\"\n")
 	}

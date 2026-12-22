@@ -15,6 +15,31 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/api"
 )
 
+func initiateHandshake(ctx context.Context, conn net.Conn, timeout time.Duration) error {
+	return (*requestContract)(nil).handshake(ctx, conn, timeout)
+}
+
+func acceptHandshake(conn net.Conn) error {
+	return serviceMethods(nil).handshake(conn)
+}
+
+func TestServerPrefaceReusesHeader(t *testing.T) {
+	// Isolate the fixed header from the binding scratch pool and TCP setup.
+	preface := protocolPreface()
+	reader := bytes.NewReader(preface[:])
+	conn := &prefaceTestConn{reader: reader, writer: io.Discard, deadlines: make([]time.Time, 0, 2)}
+	allocs := testing.AllocsPerRun(100, func() {
+		reader.Reset(preface[:])
+		conn.deadlines = conn.deadlines[:0]
+		if err := acceptHandshake(conn); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs > 1 {
+		t.Fatalf("server allocated %g times for a single fixed header", allocs)
+	}
+}
+
 func TestHandshakeRoundTrip(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
@@ -162,7 +187,7 @@ func TestHandshakeCancellationAfterCompleteReply(t *testing.T) {
 				written <- err
 				return
 			}
-			written <- writePreface(peer, &preface)
+			written <- writePreface(peer, preface[:])
 		}()
 		if err := initiateHandshake(ctx, client, time.Second); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancellation after a complete reply: %v", err)

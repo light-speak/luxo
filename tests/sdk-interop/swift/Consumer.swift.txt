@@ -285,6 +285,7 @@ struct GoConsumer {
             return
         }
         try await verifyUnary(client, values: values)
+        try await verifyInputDefaults(client)
         try await verifyNullableRoots(client, values: values)
         try await verifyTimestamps(client, cases: dates)
         try await verifyBusinessFloats(client)
@@ -309,6 +310,29 @@ struct GoConsumer {
 
     static let scalarSelection =
         "ints, floats, strings, bools, dates, durations, uuids, bytes, decimals, jsons, enums, tail"
+
+    static func verifyInputDefaults(_ client: LuxoGeneratedClient) async throws {
+        let fields = "encoder, value, states, kind, count"
+        let defaults = try await client.echoDefaults(input: .init(encoder: nil), select: fields)
+        try ensure(try defaults.encoder.requireValue() == nil, "required null was lost")
+        try ensure(try defaults.value.requireValue() == 9, "omitted value lost its default")
+        try ensure(try defaults.states.requireValue() == nil, "list lost its null default")
+        try ensure(try defaults.kind.requireValue() == .closed, "enum lost its default")
+        try ensure(try defaults.count.requireValue() == 9, "nullable integer lost its default")
+        let explicit = try await client.echoDefaults(
+            input: .init(encoder: 0, value: 0, states: .present([]), kind: .open, count: .present(nil)),
+            select: fields)
+        try ensure(try explicit.encoder.requireValue() == 0, "required zero was lost")
+        try ensure(try explicit.value.requireValue() == 0, "default replaced zero")
+        try ensure(try explicit.states.requireValue() == [], "default replaced an empty list")
+        try ensure(try explicit.kind.requireValue() == .open, "default replaced enum")
+        try ensure(try explicit.count.requireValue() == nil, "default replaced null")
+        let partial = try await client.echoDefaults(input: .init(encoder: nil, count: .present(0)), select: "count")
+        try ensure(try partial.count.requireValue() == 0, "default replaced a nullable zero")
+        guard case .unselected = partial.encoder, case .unselected = partial.value,
+            case .unselected = partial.states, case .unselected = partial.kind
+        else { throw failure("defaults appeared in unselected fields") }
+    }
 
     static func verifyNullableRoots(_ client: LuxoGeneratedClient, values: [Int]) async throws {
         for value: Int? in [nil, 0] + values.map(Optional.some) {
@@ -449,7 +473,9 @@ struct GoConsumer {
         let inputs = cases.map(\.input)
         let expected = cases.map(\.canonical)
         try ensure(try await client.echoTimestamps(values: inputs) == expected, "DateTime list mismatch")
-        let input = ScalarArraysInput(dates: inputs, tail: 42)
+        let input = ScalarArraysInput(
+            ints: nil, floats: nil, strings: nil, bools: nil, dates: inputs, durations: nil,
+            uuids: nil, bytes: nil, decimals: nil, jsons: nil, enums: nil, tail: 42)
         let row = try await client.echoScalarArrays(input: input, select: "dates, tail")
         try ensure(try row.dates.requireValue() == expected, "DateTime input mismatch")
         for row in try await client.listScalarArrays(input: input, select: "dates, tail") {
@@ -1167,12 +1193,13 @@ struct GoConsumer {
                 if columnar { return try decodeColumnarNestedGroup(Data(bytes))[0] }
                 return try decodeLuxoResponse(Data(bytes)) { try decodeNestedGroup(&$0) }
             }
-            for field: UInt8 in 2...5 {
-                let child: [UInt8] = field < 4 ? [0, 1, 84, 0] : [1, 0, 1, 84, 0]
+            // NestedGroup.primary, optional, rows and optionalRows. See TestNestedBoundaryWireVectors.
+            for field: UInt8 in [4, 2, 5, 3] {
+                let child: [UInt8] = (field == 2 || field == 4) ? [0, 5, 84, 0] : [1, 0, 5, 84, 0]
                 func wrap(_ payload: [UInt8]) -> [UInt8] {
                     var bytes: [UInt8] = columnar ? [1, 0] : [0]
                     bytes.append(field)
-                    if field == 3 || field == 5 { bytes.append(1) }
+                    if field == 2 || field == 3 { bytes.append(1) }
                     bytes.append(UInt8(payload.count))
                     return bytes + payload + [6, 84, 0]
                 }
@@ -1181,16 +1208,16 @@ struct GoConsumer {
                 try ensure(try row.tail.requireValue() == 42, "boundary tail mismatch")
                 let value: Precision?
                 switch field {
-                case 2: value = try row.primary.requireValue()
-                case 3: value = try row.optional.requireValue()
-                case 4: value = try row.rows.requireValue().first
+                case 4: value = try row.primary.requireValue()
+                case 2: value = try row.optional.requireValue()
+                case 5: value = try row.rows.requireValue().first
                 default: value = try row.optionalRows.requireValue()?.first
                 }
                 try ensure(try value?.value.requireValue() == 42, "boundary child mismatch")
                 var invalid = [wrap(child + [99]), valid + [99]]
                 for end in child.indices { invalid.append(wrap(Array(child.prefix(end)))) }
                 for end in valid.indices { invalid.append(Array(valid.prefix(end))) }
-                if field == 3 || field == 5 {
+                if field == 2 || field == 3 {
                     var marker = valid
                     marker[columnar ? 3 : 2] = 2
                     invalid.append(marker)

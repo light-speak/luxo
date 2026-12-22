@@ -21,14 +21,17 @@ func isCRUDInputField(field *ast.FieldDecl, model *ast.ModelDecl, enums map[stri
 		(!update || (field.Name != "id" && field.Name != primaryKeyFieldName(model) && !hasDirective(field.Directives, "immutable")))
 }
 
+func optionalMutationField(field *ast.FieldDecl, update bool) bool {
+	return update || field.Default != nil || field.Type.Nullable
+}
+
 func mutationInputFields(model *ast.ModelDecl, enums map[string]bool, update bool) []mutationInputField {
 	var fields []mutationInputField
 	for _, field := range model.Fields {
 		if !isCRUDInputField(field, model, enums, update) {
 			continue
 		}
-		optional := update || field.Default != nil || (field.Type != nil && field.Type.Nullable)
-		fields = append(fields, mutationInputField{field, optional})
+		fields = append(fields, mutationInputField{field, optionalMutationField(field, update)})
 	}
 	return fields
 }

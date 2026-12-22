@@ -33,7 +33,7 @@ func TestServiceAuthorizationOverRPC(t *testing.T){
  if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterServiceFns(router,&App{Resolver:resolver});err!=nil{t.Fatal(err)}
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,name:=range []string{"nativeRole","compiledRole","nativePermission","compiledPermission"}{definition:=router.Schema.APIs["svc:"+name];found:=false;for _,directive:=range definition.Directives{found=found||directive=="auth"};if !found{t.Error("auth directive missing from service Schema",name)}}
  for _,sample:=range []struct{name,claims string;roleStatus,permissionStatus int}{
   {"anonymous","",401,401},{"invalid","",401,401},
@@ -84,7 +84,7 @@ func TestServiceResultSchemaAndWire(t *testing.T){
  }
  if t.Failed(){return}
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{name string;present bool;json string}{{"wrappedInt",false,"9007199254740993"},{"wrappedOptional",false,"null"},{"wrappedOptional",true,"0"},{"wrappedList",false,"[0,9007199254740993]"}}{
   name:="svc:"+sample.name;var params codec.Encoder;if sample.name=="wrappedOptional"{params.WriteFieldBool(1,sample.present)};params.WriteEnd()
   data,err:=client.CallWithMaskContext(t.Context(),"",router.Schema.APIs[name].ID,nil,params.Bytes());if err!=nil{t.Fatal(err)}
@@ -155,7 +155,7 @@ func subjectServiceClient(t *testing.T)(*rpc.Client,*subjectServiceResolver,*cou
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  counted:=&countedServiceListener{Listener:listener};server:=rpc.NewServer(router);done:=make(chan error,1)
  go func(){done<-server.Serve(counted)}()
- client:=rpc.NewClient(listener.Addr().String())
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema)
  t.Cleanup(func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}})
  return client,resolver,counted
 }

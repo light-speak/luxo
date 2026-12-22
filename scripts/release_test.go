@@ -234,7 +234,7 @@ func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
 			continue
 		}
 		checkouts++
-		if step.With["ref"] != "c4819c678e832e79478ac3168ce5c0ed87ac6c2b" {
+		if step.With["ref"] != "d75517c25b484a25b370577383b6a245874085f6" {
 			t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", step.With["ref"])
 		}
 		if step.With["path"] != ".tmp/luxo-swift" || step.With["persist-credentials"] != "false" || step.If != "" || step.ContinueOnError {
@@ -256,7 +256,7 @@ func TestSwiftCICheckoutIsDocumented(t *testing.T) {
 	if revision == "" {
 		t.Fatal("Swift checkout revision is absent")
 	}
-	for _, path := range []string{"../README.md", "../README_CN.md"} {
+	for _, path := range []string{"../README.md", "../README_CN.md", "../docs/reference.md", "../docs/reference.zh.md"} {
 		t.Run(path, func(t *testing.T) {
 			if !strings.Contains(readQualityFile(t, path), "`"+revision+"`") {
 				t.Errorf("%s does not document configured Swift checkout %s", path, revision)

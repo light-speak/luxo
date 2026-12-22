@@ -392,3 +392,13 @@ api zEchoJSONSnapshot(input: JSONSnapshot): JSONSnapshot {
 api zListJSONSnapshots(inputs: [JSONSnapshot]): [JSONSnapshot] {
   return inputs
 }
+
+type DefaultProbe {
+  encoder: Int?
+  value: Int = 9
+  states: [FixtureState]? = null
+  kind: FixtureState = FixtureState.CLOSED
+  count: Int? = 9
+}
+
+api echoDefaults(input: DefaultProbe): DefaultProbe { return input }

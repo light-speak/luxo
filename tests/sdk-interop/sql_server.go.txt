@@ -207,6 +207,9 @@ func sqlGatewayRouter(backend *api.Router, client *rpc.Client) (*api.Router, err
 	router.IntrospectionKey = backend.IntrospectionKey
 	router.Schema, router.Registry = backend.Schema, backend.Registry
 	clients := map[string]*rpc.Client{"precision": client}
+	if err := rpc.BindGatewayClients(clients, router.Schema); err != nil {
+		return nil, err
+	}
 	for name, definition := range router.Schema.APIs {
 		if !definition.Internal {
 			router.Handle(name, proxyHandler(client, router.Schema, name, clients))

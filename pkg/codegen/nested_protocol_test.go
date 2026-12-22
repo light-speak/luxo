@@ -22,8 +22,11 @@ func BenchmarkPayloadNestedInput(b *testing.B) {
     for _, count := range []int{0, 1, 128} {
         data, err := codec.AppendArrayHeader([]byte{0, 3}, count)
         if err != nil { b.Fatal(err) }
-        for range count { data = append(data, 0, 1, 84, 0) }
-        data = append(data, 0)
+        child := []byte{0, 1, 84, 2, 0, 0}
+        for range count { data = append(data, child...) }
+        data = append(data, 1)
+        data = append(data, child...)
+        data = append(data, 2, 0, 4, 0, 5, 84, 0)
         for _, before := range []bool{true, false} {
             b.Run(fmt.Sprintf("count=%d/before=%v", count, before), func(b *testing.B) {
                 var value Parent
@@ -60,7 +63,7 @@ func TestNestedInputUnicode(t *testing.T) {
             t.Fatalf("invalid Unicode reached generated input: %x / %v", raw, err)
         }
     }
-    raw, err := metadata.JSONToBinary("Parent", []byte("{\"child\":{\"label\":\"\\uD800\\uDC00\"},\"children\":[{\"label\":\"東京\"}],\"tail\":42}"))
+    raw, err := metadata.JSONToBinary("Parent", []byte("{\"child\":{\"id\":0,\"label\":\"\\uD800\\uDC00\"},\"optional\":null,\"children\":[{\"id\":0,\"label\":\"東京\"}],\"optionalChildren\":null,\"tail\":42}"))
     if err != nil { t.Fatal(err) }
     dec := codec.NewDecoder(raw)
     var value Parent
@@ -73,7 +76,7 @@ func TestNestedInputUnicode(t *testing.T) {
 
 func TestNestedInputGrammar(t *testing.T) {
     metadata, _ := nestedMetadata()
-    rawJSON := []byte("{\"child\":{\"id\":9223372036854775807,\"label\":\"東京\"},\"optional\":null,\"children\":[{\"id\":-9223372036854775808}],\"optionalChildren\":[],\"tail\":42}")
+    rawJSON := []byte("{\"child\":{\"id\":9223372036854775807,\"label\":\"東京\"},\"optional\":null,\"children\":[{\"id\":-9223372036854775808,\"label\":\"\"}],\"optionalChildren\":[],\"tail\":42}")
     raw, err := metadata.JSONToBinary("Parent", rawJSON)
     if err != nil { t.Fatal(err) }
     dec := codec.NewDecoder(raw)

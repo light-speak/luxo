@@ -100,7 +100,7 @@ func TestGlobalConstantsWire(t *testing.T) {
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,name:=range []string{"applicationName","applicationFraction"} {
   for _,binary:=range []bool{false,true} {
    body:=[]byte("{\"$api\":\""+name+"\"}")

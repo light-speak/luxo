@@ -12,6 +12,103 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestNestedDefaultsReachBothSchemaFormats(t *testing.T) {
+	input := analyzePermissionFixture(t, `type Parcel {
+  required: Int?
+  units: Int = 9
+  waiver: Int? = null
+}
+model Stock @noTime { id: Int @id count: Int = 9 memo: String? price: Int }
+model Shipment @noTime { id: Int @id address: String }
+fn persist(row: Shipment): Shipment { return row.save() }
+api deliver(row: Shipment): Shipment { return row }
+api echo(value: Parcel): Parcel { return value }`)
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
+		APIs: map[string]int{"echo": 1, "deliver": 2}, APIParams: map[string]map[string]int{"echo": {"value": 1}, "deliver": {"row": 1}},
+		ModelFields: map[string]map[string]int{
+			"Parcel": {"required": 1, "units": 2, "waiver": 3}, "Stock": {"id": 1, "count": 2, "memo": 3, "price": 4},
+			"Shipment": {"id": 1, "address": 2},
+		},
+	}})
+	raw, err := g.BuildSchemaJSON(input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type field struct {
+		Name       string
+		HasDefault bool
+	}
+	type declaration struct{ Fields []field }
+	var s struct{ Types, Models map[string]declaration }
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	got := append(s.Types["Parcel"].Fields, s.Models["Stock"].Fields...)
+	got = append(got, s.Models["Shipment"].Fields...)
+	if len(got) != 9 {
+		t.Fatalf("incomplete schema: %s", raw)
+	}
+	generated, err := g.Generate(input, "generated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(generated.Files["schema.gen.go"])
+	for _, f := range got {
+		// Saving Shipment elsewhere must not make deliver's address optional.
+		want := f.Name == "units" || f.Name == "waiver" || f.Name == "count" || f.Name == "memo"
+		if f.HasDefault != want {
+			t.Errorf("SDK schema %s: hasDefault=%t, want %t", f.Name, f.HasDefault, want)
+		}
+		_, after, ok := strings.Cut(source, fmt.Sprintf("Name: %q, Type:", f.Name))
+		line, _, _ := strings.Cut(after, "\n")
+		if !ok || strings.Contains(line, "HasDefault: true") != want {
+			t.Errorf("runtime schema %s: %s", f.Name, line)
+		}
+	}
+}
+
+func TestInputTypeCatalogMatchesGeneratedFields(t *testing.T) {
+	input := analyzePermissionFixture(t, `type Leaf { score: Int }
+type Packet { leaf: Leaf secret: Int = 5 @hidden localOnly: Int = 7 @internal }
+api reflectPacket(value: Packet): Packet { return value }`)
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
+		APIs: map[string]int{"reflectPacket": 1}, APIParams: map[string]map[string]int{"reflectPacket": {"value": 1}},
+		ModelFields: map[string]map[string]int{
+			"Leaf": {"score": 1}, "Packet": {"leaf": 6, "secret": 7, "localOnly": 8},
+		},
+	}})
+	export, err := g.BuildSchemaJSON(input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog schema.Schema
+	if err := json.Unmarshal(export, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	fields := catalog.Types["Packet"].Fields
+	if len(fields) != 1 || fields[0].Name != "leaf" || fields[0].ID != 6 {
+		t.Errorf("exported fields differ from the public input: %+v", fields)
+	}
+	if len(fields) == 0 || !fields[0].Relation || fields[0].Type != schema.FieldModel {
+		t.Errorf("export lost the nested object: %+v", fields)
+	}
+	result, err := g.Generate(input, "generated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(result.Files["schema.gen.go"])
+	for _, field := range []string{"secret", "localOnly"} {
+		if strings.Contains(source, fmt.Sprintf("Name: %q", field)) {
+			t.Errorf("generated runtime schema advertised %q", field)
+		}
+	}
+	_, after, ok := strings.Cut(source, `Name: "leaf", Type: schema.FieldModel`)
+	line, _, _ := strings.Cut(after, "\n")
+	if !ok || !strings.Contains(line, "Relation: true") {
+		t.Errorf("generated runtime schema lost nested field: %s", line)
+	}
+}
+
 func TestBuildSchemaJSONEmptyEnumValuesAreArray(t *testing.T) {
 	input := analyzePermissionFixture(t, "enum Empty {}")
 	data, err := BuildSchemaJSON(input, nil, GeneratorConfig{})

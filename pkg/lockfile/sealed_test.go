@@ -2,7 +2,6 @@ package lockfile
 
 import (
 	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -47,7 +46,7 @@ func TestSealedTagsAndPayloadIDsSurviveEvolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustUpdate(t, lf, sealedFiles(t, `sealed Outcome { Success(value: Int) Pending }`))
-	if lf.Types["Outcome"].Fields["Success"] <= first || lf.Types["Outcome.Success"].Fields["value"] <= value {
+	if lf.Types["Outcome"].Fields["Success"].ID <= first.ID || lf.Types["Outcome.Success"].Fields["value"].ID <= value.ID {
 		t.Fatal("removed tag or payload ID was reused")
 	}
 }
@@ -56,14 +55,14 @@ func TestSealedKindAndNewCasesAreBreaking(t *testing.T) {
 	lf := New()
 	input := sealedFiles(t, `sealed Empty {} sealed Outcome { Pending }`)
 	mustUpdate(t, lf, input)
-	if lf.Types["Empty"].kind() != "sealed" || lf.Types["Outcome.Pending"].kind() != "sealedVariant" {
+	if lf.Types["Empty"].Kind != "sealed" || lf.Types["Outcome.Pending"].Kind != "sealedVariant" {
 		t.Fatal("uninhabited sum lost declaration identity")
 	}
-	if changes := lf.BreakingChanges(input); len(changes) != 0 {
+	if changes := breaking(t, lf, input); len(changes) != 0 {
 		t.Fatal("unchanged sum changed its wire contract", changes)
 	}
 	for _, source := range []string{`type Empty {} sealed Outcome { Pending }`, `sealed Empty {} sealed Outcome { Pending NewCase }`} {
-		if changes := lf.BreakingChanges(sealedFiles(t, source)); len(changes) == 0 {
+		if changes := breaking(t, lf, sealedFiles(t, source)); len(changes) == 0 {
 			t.Fatal("closed sum change was hidden", source)
 		}
 	}
@@ -80,7 +79,7 @@ func TestSealedLockStandardJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Types["Outcome.Value"].kind() != "sealedVariant" {
+	if decoded.Types["Outcome.Value"].Kind != "sealedVariant" {
 		t.Fatal("standard JSON decoding lost declaration metadata")
 	}
 	actual, err := json.Marshal(&decoded)
@@ -105,12 +104,12 @@ func TestSealedPayloadDefaultsPreserveInputCompatibility(t *testing.T) {
 		`sealed Outcome { Value(value: Int = 1, added: Int) }`,
 		`sealed Outcome { Value(value: Int = 1, added: Int?) }`,
 	} {
-		if changes := lf.BreakingChanges(sealedFiles(t, source)); len(changes) == 0 {
+		if changes := breaking(t, lf, sealedFiles(t, source)); len(changes) == 0 {
 			t.Fatal("old omitted payload is no longer accepted", source)
 		}
 	}
 	optional := sealedFiles(t, `sealed Outcome { Value(value: Int = 1, added: Int? = null) }`)
-	if changes := lf.BreakingChanges(optional); len(changes) != 0 {
+	if changes := breaking(t, lf, optional); len(changes) != 0 {
 		t.Fatal("a declared default made an input addition required", changes)
 	}
 	mustUpdate(t, lf, optional)
@@ -120,90 +119,37 @@ func TestSealedPayloadDefaultsPreserveInputCompatibility(t *testing.T) {
 	}
 }
 
+func TestOrdinaryTypeCannotOccupyASealedVariantName(t *testing.T) {
+	lf := New()
+	lf.Types = map[string]*ModelLock{
+		"Outcome.Success": {Service: "shop", NextID: 1, Fields: map[string]Field{}},
+	}
+	if err := lf.Validate(); err == nil || !strings.Contains(err.Error(), "ordinary type name") {
+		t.Fatalf("ordinary type used the reserved payload separator: %v", err)
+	}
+}
+
 func TestSealedLockKindsRejectInvalidOwnership(t *testing.T) {
-	for _, source := range []string{
-		`{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"unknown","next_id":1,"fields":{}}}}`,
-		`{"version":2,"models":{"Outcome":{"kind":"sealed","next_id":1,"fields":{}}},"apis":{}}`,
-		`{"version":2,"models":{},"apis":{},"types":{"Outcome.Value":{"kind":"sealed","next_id":1,"fields":{}}}}`,
-		`{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","next_id":2,"fields":{"Value":1}}}}`,
-		`{"version":2,"models":{},"apis":{},"types":{"Value":{"kind":"sealedVariant","next_id":1,"fields":{}}}}`,
-		`{"version":2,"models":{},"apis":{},"types":{"Outcome.Value":{"kind":"sealedVariant","next_id":2,"fields":{"value":1}}}}`,
-		`{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","kind":"sealed","next_id":1,"fields":{}}}}`,
+	for name, corrupt := range map[string]func(*LockFile){
+		"model kind":     func(lf *LockFile) { lf.Models["M"] = lf.Types["Outcome"] },
+		"unknown":        func(lf *LockFile) { lf.Types["Outcome"].Kind = "union" },
+		"owner":          func(lf *LockFile) { delete(lf.Types, "Outcome") },
+		"ordinary":       func(lf *LockFile) { lf.Types["Outcome.Value"].Kind = "" },
+		"owner mismatch": func(lf *LockFile) { lf.Types["Outcome.Value"].Service = "foreign" },
+		"payload absent": func(lf *LockFile) { delete(lf.Types, "Outcome.Value") },
+		"tag type":       func(lf *LockFile) { lf.Types["Outcome"].Fields["Value"] = Field{ID: 1, Type: "Int"} },
+		"no variant":     func(lf *LockFile) { lf.Types["Outcome."] = lf.Types["Outcome.Value"] },
+		"no separator":   func(lf *LockFile) { lf.Types["Other"] = lf.Types["Outcome.Value"] },
+		"nested":         func(lf *LockFile) { lf.Types["Outcome.Value.None"] = lf.Types["Outcome.Value"] },
 	} {
-		t.Run(source, func(t *testing.T) {
-			lock, err := readLock([]byte(source))
-			if err == nil {
-				err = lock.Validate()
-			}
-			if err == nil {
-				t.Fatal("invalid sealed ownership metadata was accepted")
+		t.Run(name, func(t *testing.T) {
+			lf := New()
+			mustUpdate(t, lf, sealedFiles(t, `sealed Outcome { Value(value: Int = 1) }`))
+			corrupt(lf)
+			if err := lf.Validate(); err == nil {
+				t.Fatal("invalid sum accepted")
 			}
 		})
-	}
-}
-
-func loadSealedLockJSON(t *testing.T, raw string) (*LockFile, error) {
-	t.Helper()
-	path := lockValidationPath(t)
-	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := Load(path)
-	retained, readErr := os.ReadFile(path)
-	if readErr != nil || string(retained) != raw {
-		t.Fatal("loading metadata changed its source file", readErr)
-	}
-	return lock, err
-}
-
-func TestLoadSealedDefaultsRejectsMalformedMetadata(t *testing.T) {
-	const prefix = `{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","next_id":2,"fields":{"Value":1}},"Outcome.Value":{"kind":"sealedVariant","next_id":2,"fields":{"value":1},`
-	for _, sample := range []struct{ name, metadata, message string }{
-		{"not-array", `"default_fields":null`, "expected ["},
-		{"non-integer", `"default_fields":[null]`, "expected number"},
-		{"fraction", `"default_fields":[1.5]`, "invalid syntax"},
-		{"too-many", `"default_fields":[` + strings.Repeat("1,", codec.MaxSelectionFieldID) + `1]`, "too many default field IDs"},
-		{"duplicate-member", `"default_fields":[],"default_fields":[]`, "duplicate lock member"},
-		{"escaped-duplicate-member", `"default_fields":[],"default_\u0066ields":[]`, "duplicate lock member"},
-		{"zero", `"default_fields":[0]`, "invalid or duplicate default field ID"},
-		{"negative", `"default_fields":[-1]`, "invalid or duplicate default field ID"},
-		{"duplicate-ID", `"default_fields":[1,1]`, "invalid or duplicate default field ID"},
-		{"inactive-ID", `"default_fields":[2]`, "is not active"},
-	} {
-		t.Run(sample.name, func(t *testing.T) {
-			lock, err := loadSealedLockJSON(t, prefix+sample.metadata+`}}}`)
-			if lock != nil || err == nil || !strings.Contains(err.Error(), sample.message) {
-				t.Fatalf("invalid default metadata: lock=%v err=%v, want %q", lock, err, sample.message)
-			}
-		})
-	}
-	for _, metadata := range []string{`"default_fields":[]`, `"kind":"","default_fields":[1]`} {
-		lock, err := loadSealedLockJSON(t, `{"version":2,"models":{},"apis":{},"types":{"Plain":{"next_id":2,"fields":{"value":1},`+metadata+`}}}`)
-		if lock != nil || err == nil || !strings.Contains(err.Error(), "requires a sealedVariant") {
-			t.Fatal("ordinary type accepted sealed default metadata", lock, err)
-		}
-	}
-}
-
-func TestLoadSealedMetadataPreservesLegacyAndCanonicalOrder(t *testing.T) {
-	ordinary, err := loadSealedLockJSON(t, `{"version":2,"models":{},"apis":{},"types":{"Plain":{"kind":"","next_id":1,"fields":{}}}}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if encoded := lockJSON(t, ordinary); strings.Contains(encoded, `"kind"`) || strings.Contains(encoded, `"default_fields"`) {
-		t.Fatal("an explicit empty kind changed the ordinary lock format", encoded)
-	}
-	lock, err := loadSealedLockJSON(t, `{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","next_id":2,"fields":{"Value":1}},"Outcome.Value":{"kind":"sealedVariant","next_id":3,"fields":{"value":1,"note":2},"default_fields":[2,1]}}}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := lockValidationPath(t)
-	if err := lock.Save(path); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := Load(path)
-	if err != nil || lockJSON(t, lock) != lockJSON(t, restored) || !strings.Contains(lockJSON(t, restored), `"default_fields":[1,2]`) {
-		t.Fatal("save/load lost sorted default field IDs", restored, err)
 	}
 }
 
@@ -216,12 +162,11 @@ func TestSealedUpdateOwnsDeclarationMetadata(t *testing.T) {
 	if lockJSON(t, &previous) != before || lockJSON(t, lock) == before {
 		t.Fatal("successful update shared mutable kind/default metadata with the previous snapshot")
 	}
-	exhausted, err := loadSealedLockJSON(t, `{"version":2,"models":{},"apis":{},"types":{"Outcome":{"kind":"sealed","next_id":2,"fields":{"Value":1}},"Outcome.Value":{"kind":"sealedVariant","next_id":65536,"fields":{"value":1},"reserved":[65535],"default_fields":[1]}}}`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exhausted := New()
+	mustUpdate(t, exhausted, sealedFiles(t, `sealed Outcome { Value(value: Int = 1) }`))
+	exhausted.Types["Outcome.Value"].NextID = codec.MaxSelectionFieldID + 1
 	before, payload := lockJSON(t, exhausted), exhausted.Types["Outcome.Value"]
-	err = exhausted.Update(sealedFiles(t, `sealed Outcome { Value(value: Int, added: Int = 7) }`))
+	err := exhausted.Update(catalog(t, sealedFiles(t, `sealed Outcome { Value(value: Int, added: Int = 7) }`)))
 	if err == nil || !strings.Contains(err.Error(), "outside 1..65535") || lockJSON(t, exhausted) != before || exhausted.Types["Outcome.Value"] != payload {
 		t.Fatal("failed update changed default metadata or its published declaration", err)
 	}
@@ -234,14 +179,14 @@ func TestSealedMetadataCompatibilityReportsPreciseChanges(t *testing.T) {
 	}{
 		{"kind-added", `type Outcome {}`, `sealed Outcome {}`, BreakingChange{Path: "type Outcome kind", Before: "type", After: "sealed"}},
 		{"kind-removed", `sealed Outcome {}`, `type Outcome {}`, BreakingChange{Path: "type Outcome kind", Before: "sealed", After: "type"}},
-		{"variant-added", `sealed Outcome { Pending }`, `sealed Outcome { Pending Added }`, BreakingChange{Path: "type Outcome.Added", After: "sealedVariant"}},
-		{"default-removed", `sealed Outcome { Value(value: Int = 1) }`, `sealed Outcome { Value(value: Int) }`, BreakingChange{Path: "type Outcome.Value.value default", Before: "optional", After: "required"}},
+		{"variant-added", `sealed Outcome { Pending }`, `sealed Outcome { Pending Added }`, BreakingChange{Path: "type Outcome.Added", After: "Outcome.Added"}},
+		{"default-removed", `sealed Outcome { Value(value: Int = 1) }`, `sealed Outcome { Value(value: Int) }`, BreakingChange{Path: "type Outcome.Value.value default", Before: "default 1", After: "required"}},
 		{"required-added", `sealed Outcome { Value(value: Int = 1) }`, `sealed Outcome { Value(value: Int = 1, added: String) }`, BreakingChange{Path: "type Outcome.Value.added", After: "String"}},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			lock := New()
 			mustUpdate(t, lock, sealedFiles(t, sample.before))
-			changes := lock.BreakingChanges(sealedFiles(t, sample.after))
+			changes := breaking(t, lock, sealedFiles(t, sample.after))
 			if !slices.Equal(changes, []BreakingChange{sample.change}) {
 				t.Fatal("sealed compatibility reported the wrong wire change", changes, sample.change)
 			}

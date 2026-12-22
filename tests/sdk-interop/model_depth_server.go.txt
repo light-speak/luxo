@@ -153,26 +153,26 @@ func (r depthResolver) HandleDepthWatchMany(ctx context.Context, params *DepthWa
 func malformedDepthWire(depth int, lists bool) []byte {
 	enc := codec.NewEncoder(nil)
 	enc.WriteVarint(0)
-	enc.WriteFieldInt(1, 1)
+	enc.WriteFieldInt(depthField_value, 1)
 	var child []byte
 	if depth > 1 {
 		child = malformedDepthWire(depth-1, lists)
 	}
-	enc.WriteFieldHeader(2)
+	enc.WriteFieldHeader(depthField_child)
 	if depth > 1 && !lists {
 		enc.WritePresent()
 		enc.WriteBytes(child)
 	} else {
 		enc.WriteNull()
 	}
-	enc.WriteFieldHeader(3)
+	enc.WriteFieldHeader(depthField_children)
 	enc.WritePresent()
 	column := []byte{0, 0, 0}
 	if depth > 1 && lists {
 		column = append([]byte{1}, child...)
 	}
 	enc.WriteBytes(column)
-	enc.WriteFieldHeader(4)
+	enc.WriteFieldHeader(depthField_payload)
 	enc.WritePresent()
 	enc.WriteString("0")
 	enc.WriteEnd()

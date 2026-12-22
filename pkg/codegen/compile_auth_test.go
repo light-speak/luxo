@@ -567,7 +567,7 @@ func TestServiceIdentity(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  var params codec.Encoder;params.WriteEnd()
  for _,bearer:=range []string{"", "invalid",signed}{
   data,err:=client.CallWithMaskContext(t.Context(),bearer,1,nil,params.Bytes())
@@ -966,7 +966,7 @@ func TestIdentityDurationRoundTrip(t *testing.T){
  base,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  listener:=&identityDurationListener{Listener:base}
  service:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-service.Serve(listener)}()
- client:=rpc.NewClient(listener.Addr().String())
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema)
  fixture:=identityDurationFixture{router,endpoint,client}
  t.Cleanup(func(){client.Close();service.Close();if err:=<-done;err!=nil{t.Error(err)}})
  for _,sample:=range []identityDurationCase{
@@ -1481,7 +1481,8 @@ func TestStructuredIdentityReader(t *testing.T){
  if err!=nil||len(values)!=1||values[0].Level!=42{t.Fatal(values,err)}
  if _,err:=readIdentityDetailList([]byte("[{\"id\":1,\"level\":42},{}]"));err==nil{t.Fatal("partial list accepted")}
  var ordinary Detail
- if err:=ordinary.ReadJSONInput([]byte("{}"));err!=nil{t.Fatal("ordinary input contract changed",err)}
+ if err:=ordinary.ReadJSONInput([]byte("{}"));err==nil||!strings.Contains(err.Error(),"Detail.id: missing required field"){t.Fatal("ordinary input lost its required fields",err)}
+ if err:=ordinary.ReadJSONInput([]byte("{\"id\":0,\"level\":0}"));err!=nil{t.Fatal("explicit zeros rejected",err)}
 }
 var identityModelSink []*Detail
 func BenchmarkIdentityModelRead(b *testing.B){
@@ -1599,13 +1600,14 @@ model Admin @noTime @withAuth(stores: [id]) { id: Int @id }
 event Changed(value: Int)
 api watch(): Int @auth @stream(Changed) { true }
 api current(): Int @auth { return my.id }`, `package generated
-import("bytes";"net";"errors";"github.com/light-speak/luxo/pkg/lux/rpc";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia")
+import("bytes";"net";"errors";"github.com/light-speak/luxo/pkg/lux/rpc";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"net/http/httptest";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia";"github.com/light-speak/luxo/pkg/lux/event")
 func TestSubjectBoundary(t *testing.T){
  t.Setenv("JWT_SECRET","subject-boundary-test");t.Setenv("JWT_EXPIRES","1h");t.Setenv("JWT_REFRESH","true")
  auth.ResetConfig();t.Cleanup(auth.ResetConfig)
  cfg,err:=auth.LoadConfig();if err!=nil{t.Fatal(err)}
  router:=luvia.New().Router;if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
  if err:=router.Registry.RegisterSchemaAPIs(router.Schema);err!=nil{t.Fatal(err)}
+ bus:=event.NewChanBus(8);defer bus.Close();if err:=RegisterStreams(router,bus,nil);err!=nil{t.Fatal(err)}
  if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  adminRefresh,err:=(&Admin{Id:42}).CreateRefreshToken();if err!=nil{t.Fatal(err)}
  if _,err:=(&User{}).RefreshToken(adminRefresh);err==nil{t.Fatal("Admin refreshed into User")}
@@ -1615,7 +1617,7 @@ func TestSubjectBoundary(t *testing.T){
  endpoint:=luvia.AuthMiddleware(cfg,router)
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
- client:=rpc.NewClient(listener.Addr().String())
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema)
  t.Cleanup(func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}})
  for _,issuer:=range []struct{name string; sign func()(string,error);status int}{
   {"User",(&User{Id:42}).CreateToken,200},

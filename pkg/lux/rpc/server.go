@@ -33,6 +33,7 @@ type Server struct {
 	cancel                 context.CancelFunc
 	router                 *api.Router
 	handlers               map[string]api.HandlerFunc
+	methods                serviceMethods
 	registry               *api.APIRegistry
 	internalRequestContext func(context.Context, string) (context.Context, error)
 	listener               net.Listener
@@ -48,11 +49,13 @@ type Server struct {
 // NewServer exports public and internal handlers after registration is complete.
 func NewServer(router *api.Router) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
+	handlers := router.ExportHandlers()
 	return &Server{
 		ctx:                    ctx,
 		cancel:                 cancel,
 		router:                 router,
-		handlers:               router.ExportHandlers(),
+		handlers:               handlers,
+		methods:                registeredMethods(router, handlers),
 		registry:               router.Registry,
 		internalRequestContext: router.InternalRequestContext,
 		done:                   make(chan struct{}),
@@ -263,7 +266,7 @@ func (s *Server) stopAccepting(until time.Time) <-chan struct{} {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer s.unregisterConnection(conn)
-	if err := acceptHandshake(conn); err != nil {
+	if err := s.methods.handshake(conn); err != nil {
 		conn.Close()
 		return
 	}

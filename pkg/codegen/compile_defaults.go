@@ -6,7 +6,14 @@ import (
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
+	"github.com/light-speak/luxo/pkg/semantic"
 )
+
+func (g *GeneratorContext) withWireDeclarations(result *semantic.Result) *GeneratorContext {
+	bound := g.withModelReferences(result)
+	bound.objectDefaults = collectObjectDefaults(result.Files)
+	return bound
+}
 
 func hasObjectDefault(field *ast.FieldDecl) bool {
 	return field.Type != nil && field.Default != nil && field.Computed == nil
@@ -62,20 +69,10 @@ func writeObjectDefaultAssignment(b *strings.Builder, field *ast.FieldDecl, targ
 	fmt.Fprintf(b, "%s%s = %s\n", indent, target, c.objectDefaultValue(field))
 }
 
-func (g *GeneratorContext) writeUnaddressableInputDefaults(b *strings.Builder, name string, enums map[string]bool) {
+func (g *GeneratorContext) writeUnaddressableInputDefaults(b *strings.Builder, name, receiver string, enums map[string]bool) {
 	for _, field := range g.objectDefaults[name] {
-		if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") || g.modelFieldID(name, field.Name) == 0 {
-			writeObjectDefaultAssignment(b, field, "out."+str.Capitalize(field.Name), "\t", enums)
+		if g.readableObjectFieldID(name, field) == 0 {
+			writeObjectDefaultAssignment(b, field, receiver+"."+str.Capitalize(field.Name), "\t", enums)
 		}
-	}
-}
-
-func (g *GeneratorContext) writeBinaryInputDefaults(b *strings.Builder, name, receiver, seen string, enums map[string]bool) {
-	defaults := g.objectDefaults[name]
-	b.WriteString("\tif dec.Err() != nil { return }\n")
-	for index, field := range defaults {
-		fmt.Fprintf(b, "\tif %s[%d] & (uint64(1) << %d) == 0 {\n", seen, index/64, index%64)
-		writeObjectDefaultAssignment(b, field, receiver+"."+str.Capitalize(field.Name), "\t\t", enums)
-		b.WriteString("\t}\n")
 	}
 }

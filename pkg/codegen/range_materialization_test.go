@@ -84,8 +84,8 @@ func TestRangeHTTP(t *testing.T) {
 }
 func TestRangeLRPC(t *testing.T) {
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
- server:=rpc.NewServer(rangeRouter(t));done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
- client:=rpc.NewClient(listener.Addr().String());defer func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
+ router:=rangeRouter(t);server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
  for _,id:=range []int{101,102}{
   for _,bounds:=range [][2]int64{{math.MinInt64,math.MaxInt64},{0,65536}}{
    _,err:=client.CallWithMaskContext(t.Context(),"",id,nil,rangeParams(bounds[0],bounds[1]));requireRangeError(t,err)

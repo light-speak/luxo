@@ -63,11 +63,11 @@ func limitedLockWrite(t *testing.T, target string) {
 	}()
 	signal.Ignore(syscall.SIGXFSZ)
 	lf := New()
-	fields := make(map[string]int, 512)
+	fields := make(map[string]Field, 512)
 	for id := 1; id <= 512; id++ {
-		fields["field"+strconv.Itoa(id)] = id
+		fields["field"+strconv.Itoa(id)] = Field{ID: id, Type: "Int"}
 	}
-	lf.Models["Large"] = &ModelLock{NextID: 513, Fields: fields}
+	lf.Models["Large"] = &ModelLock{Service: "test", NextID: 513, Fields: fields}
 	if err := lf.Save(target); err == nil {
 		t.Fatal("limited save unexpectedly succeeded")
 	}

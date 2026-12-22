@@ -296,15 +296,15 @@ func numericRangeGeneratedDigest(files map[string]string) string {
 // These hashes pin every generated file for the numeric range fixtures.
 func TestNumericRangeGeneratedSource(t *testing.T) {
 	expected := map[string]string{
-		"none":               "6de590b427baaf3344abeaa6b9355d5f5a889fe7f98c82da4658fb230af49305",
-		"positive":           "e148c5eafc1dbfe1ee70c0d98533f3587fd72ef2542dc2255a2e5151d625e80d",
-		"signed_int":         "29427f6732f1fb4c36a6f1402956be3bb7a054b81e1350f01c2226b13753d77c",
-		"negative_int":       "81fe24c481d6113a2f82d785c32add675be75d3e249d6dc49c97d4a12f3fdd3b",
-		"nested_sign":        "af470347bbee86d19bbf04b2359f23739516aafba9a4449838ed27808f52b32b",
-		"positive_float":     "3d7a425dae2f304537b818351868127bdd383539e2690a1030b2ab4aee07b77a",
-		"signed_float":       "3d050ba9c4413814459f41bd4ee4d46cc6a1c28d3bc2a5cd8a8815d5b699fd71",
-		"negative_zero":      "f824d2dff7098a4da30732c130f41bca57f0877aef2618897f2382ee0b05209e",
-		"leading_zero_float": "48886aeb53ab224098f9badb4f9e78e42b41b9268a6bbead6cf803821654eaf8",
+		"none":               "50a3b4a2cb5132c91ea0e99cc44020b8b7f76ccf85e846cc0c48a64942e1bdea",
+		"positive":           "852092922bb5a838ba617d3f352f6d28810702193cb9e35afe0f85fad982c40e",
+		"signed_int":         "79214fa691bbaa2bdcf77f3b7e40b4f8e1922b2c7283c1616c6fdfc3c4b8f2d9",
+		"negative_int":       "8e554c131746a9d0163274414a72fcdec8f0e4b49f758795baf2799dcfa887c2",
+		"nested_sign":        "eca1da8b7ca02ea4a92e5762b3f130928cdb648f32d06ff77f3da66f4b298869",
+		"positive_float":     "69c004cf1fb8703a3ee389efc15636f6946b499e40186a299beae1348864b323",
+		"signed_float":       "db52021ecec28d4d42af401cfd0aadb76303cf8eb8fcf5c62e1f4ee760b31cbc",
+		"negative_zero":      "2e171024980f9cf8b17250ab705cfeaeadc864f167e967bd84d253fb35b3d93d",
+		"leading_zero_float": "abd5f262f5d3c86b6fdbb7aab23a989caef54472d1f8f2b69890a158144a3412",
 	}
 	for _, sample := range numericRangeEmissionCases() {
 		t.Run(sample.name, func(t *testing.T) {

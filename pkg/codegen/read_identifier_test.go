@@ -39,7 +39,7 @@ import (
 		g.generateReadColumnar(&source, model, enums)
 		fmt.Fprintf(&assertions, `func Test%s(t *testing.T) {
     var value %s
-    dec:=codec.NewDecoder([]byte{0,1,1,1,'0',0})
+    dec:=codec.NewDecoder([]byte{0,1,1,1,'0',2,0,3,0,4,0,5,0,6,0,0})
     value.ReadLuxoInput(dec)
     if err:=dec.Finish(); err!=nil || len(value.Json)!=1 || string(value.Json[0])!="0" {t.Fatalf("read: %%#v %%v",value,err)}
 }

@@ -14,6 +14,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestGenCheckReportsRemovedProject(t *testing.T) {
+	project := t.TempDir()
+	t.Chdir(project)
+	if err := os.Remove(project); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGeneratedFiles(t.Context()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed project: %v", err)
+	}
+}
+
 func TestGenerationGuardCannotStageInReadOnlyProject(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("project permission changes do not restrict root")

@@ -176,6 +176,17 @@ class InferredReportTests(unittest.TestCase):
                 report['apiRequests'] = {name: count * runs for name, count in report['apiRequests'].items()}
                 runner.validate_inferred_report(report, runs, gateway)
 
+    def test_inferred_projection_preserves_field_sets_and_work(self):
+        report = self.report(True)
+        report['sql'][0] = 'SELECT "price", "name", "id" FROM "products"'
+        runner.validate_inferred_report(report, 1, True)
+        for query in ['SELECT "price", "price", "name", "id" FROM "products"',
+                      'SELECT "price", "name", "id" FROM "products" LIMIT $1',
+                      'SELECT "price", "name", "id" FROM "other"']:
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                report['sql'][0] = query
+                runner.validate_inferred_report(report, 1, True)
+
     def test_no_fallback_or_extra_columns(self):
         for key, value in [('h2Requests', 11), ('otherRequests', 1),
                            ('jsonRequests', 11), ('binaryRequests', 9), ('unknownMode', 1),

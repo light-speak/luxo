@@ -232,13 +232,20 @@ func analyzeFixture(source string) (*semantic.Result, error) {
 }
 
 func compileFixtureRevision(source, baseline string) (map[string][]byte, error) {
-	lock := lockfile.New()
+	return compileWithLock(source, baseline, lockfile.New())
+}
+
+func compileWithLock(source, baseline string, lock *lockfile.LockFile, roots ...string) (map[string][]byte, error) {
+	if lock == nil {
+		return nil, fmt.Errorf("missing SDK fixture lock")
+	}
+	next := *lock
 	if baseline != "" {
 		prior, err := analyzeFixture(baseline)
 		if err != nil {
 			return nil, err
 		}
-		if err := lock.Update(prior.Files); err != nil {
+		if _, err := numberFixture(prior, &next); err != nil {
 			return nil, err
 		}
 	}
@@ -246,12 +253,28 @@ func compileFixtureRevision(source, baseline string) (map[string][]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := lock.Update(result.Files); err != nil {
+	contract, err := numberFixture(result, &next)
+	if err != nil {
 		return nil, err
 	}
-	generator, err := codegen.NewGenerator(codegen.GeneratorConfig{
-		IDs: fixtureIDs(lock), Events: codegen.BuildEventContext(result.Files, ""),
-	})
+	files, err := compileServiceFixture(result, contract, next.IDs(), roots...)
+	if err != nil {
+		return nil, err
+	}
+	*lock = next
+	return files, nil
+}
+
+func numberFixture(result *semantic.Result, lock *lockfile.LockFile) (*codegen.WirePlan, error) {
+	contract, err := codegen.CompileWire(result.Files)
+	if err != nil {
+		return nil, err
+	}
+	return contract, lock.Update(contract.Catalog)
+}
+
+func compileServiceFixture(result *semantic.Result, contract *codegen.WirePlan, ids codegen.StableIDs, roots ...string) (map[string][]byte, error) {
+	generator, err := contract.NewGenerator(ids, codegen.DriverPG, "")
 	if err != nil {
 		return nil, err
 	}
@@ -259,31 +282,18 @@ func compileFixtureRevision(source, baseline string) (map[string][]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	entry, err := codegen.GenerateGatewayEntryChecked(result, "sdk-interop", codegen.EntryBackends{Events: "memory"})
+	modules := map[string]*codegen.GenerateResult{"precision": generated}
+	if err := contract.CheckModules(modules, ids); err != nil {
+		return nil, err
+	}
+	entry, err := codegen.GenerateGatewayEntryChecked(result, "sdk-interop", codegen.EntryBackends{Events: "memory"}.WithRPCModules(modules))
 	if err != nil {
 		return nil, err
 	}
-	proxies, err := fixtureGatewayProxies(entry)
+	proxies, err := fixtureGatewayProxies(entry, roots...)
 	if err != nil {
 		return nil, err
 	}
 	generated.Files["gateway_proxy.gen.go"] = proxies
 	return generated.Files, nil
-}
-
-func fixtureIDs(lock *lockfile.LockFile) codegen.StableIDs {
-	ids := codegen.StableIDs{
-		ModelFields: make(map[string]map[string]int), APIs: make(map[string]int),
-		APIParams: make(map[string]map[string]int),
-	}
-	for _, declarations := range []map[string]*lockfile.ModelLock{lock.Models, lock.Types} {
-		for name, model := range declarations {
-			ids.ModelFields[name] = model.Fields
-		}
-	}
-	for name, api := range lock.APIs {
-		ids.APIs[name] = api.ID
-		ids.APIParams[name] = api.Params
-	}
-	return ids
 }

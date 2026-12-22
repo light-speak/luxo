@@ -74,7 +74,7 @@ func TestGeneratedRouteRPC(t *testing.T) {
     router,resolver:=routeRouter(t);srv:=rpc.NewServer(router);listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
     done:=make(chan error,1);go func(){done<-srv.Serve(listener)}()
     defer func(){srv.Close();if err:=<-done;err!=nil{t.Error(err)}}()
-    client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+    client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
     for id,want:=range map[int]int64{1:7,2:42,3:84} {
         ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second)
         data,err:=client.CallWithMaskContext(ctx,"",id,nil,[]byte{0});cancel()

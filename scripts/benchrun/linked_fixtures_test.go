@@ -202,8 +202,8 @@ func TestCompilerBenchmarkProfilesMatchNativeFixtures(t *testing.T) {
 			"ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51", "94ef2558fb21f50051ac83b9fe1ca7baa7ec52456bfb16735879344b71d5d4ca"},
 		{"pkg/codegen", "codegen-find-read", "codegen_bench_test.go", "bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7", "e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73"},
 		{"pkg/codegen", "codegen-find-read", "compile_test.go", "4a5fdb53694d84132be177cf1abc478dd572eef99989eef32d52c13c19003584", "02e35cb4368719d35429571cac6b44526e22927db2b6bf0b7d7c98fe4d34f2b6"},
-		{"pkg/codegen", "codegen-find-read", "handler_test.go", "b06a2a88624ded2d7579555bd540ac773c24deb97dbe307bc589e5507785b3f0 898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082", "d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346"},
-		{"pkg/codegen", "codegen-numeric-range", "compile_auth_test.go", "aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758", "7e79498429abd0a3d8d364e1e783bc5af00a7781f6b67c7d457e2c4e69761a84"},
+		{"pkg/codegen", "codegen-find-read", "handler_test.go", "b06a2a88624ded2d7579555bd540ac773c24deb97dbe307bc589e5507785b3f0 898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082 26365649dd5602fdaa9769d40cf5f23e9c9a44932a9cb07cb73897f7d3a19e6f", "d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346"},
+		{"pkg/codegen", "codegen-numeric-range", "compile_auth_test.go", "aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758 e372bc6f0bdda1eb10c9eb19ed827eebdc76455494bdff4de4e089e47f06ab45", "d1820367c0d22379726407530f5fbc171957069f40f2d7d09ba60cbb705b741e"},
 		{"pkg/codegen", "codegen-numeric-range", "numeric_literal_bench_test.go", "8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a", "7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129"},
 		{"pkg/codegen", "codegen-numeric-range", "numeric_range_bench_test.go", "e5068c469e3d1a2dd2472dc048ed2a6b19f2cfbecb7a351677e34229a2bda666", "e9c98c6cbdda0c1470ee30911b8825c935de96058689a30dfbdfe7350ac168ed"},
 		{"pkg/semantic", "semantic-event-snapshot", "event_contract_test.go", "ac3fd6cf95db8f4ac2a51333c78aafeb8d319ab892f0b778b5f1c6d50a066f74", "07f8dad5b54ebc212c0afcd207a96aca629cc4d6c9ca7093739f37b227fe6dda"},
@@ -1473,8 +1473,37 @@ func TestLocalRouteExportOverlayRejectsUnverifiedReference(t *testing.T) {
 	}
 }
 
+func TestPairedFixtureChecksEveryPinnedSourceAgainstOneProjection(t *testing.T) {
+	const helper = "package sample\nfunc helper() {}\n"
+	const second, third = helper + "// second\n", helper + "// third\n"
+	const changed = "package sample\nfunc helper() { panic(1) }\n"
+	digest := func(source string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(source))) }
+	fixture := pairedBenchmarkFixture{
+		name: "sample_test.go", functions: []string{"helper"},
+		sourceSHA: digest(helper), projectionSHA: digest(helper),
+		alternateSourceSHAs: []string{digest(second), digest(third), digest(changed)},
+	}
+	path := filepath.Join(t.TempDir(), fixture.name)
+	for _, tc := range []struct{ source, failure string }{
+		{helper, ""}, {second, ""}, {third, ""},
+		{helper + "// unlisted\n", "verified source"}, {changed, "verified projection"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output, err := fixture.projectFile(path, t.TempDir())
+		if tc.failure == "" {
+			if err != nil || output == "" {
+				t.Fatalf("pinned source rejected: %q, %v", output, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.failure) || output != "" {
+			t.Fatalf("want %s with no output, got %q, %v", tc.failure, output, err)
+		}
+	}
+}
+
 func TestPairedProjectionWithAlternateSourcePreservesHelperOffsets(t *testing.T) {
-	fixture := pairedBenchmarkFixture{alternateSourceSHA: "second", functions: []string{"helper"}}
+	fixture := pairedBenchmarkFixture{alternateSourceSHAs: []string{"second"}, functions: []string{"helper"}}
 	render := func(before, after string) []byte {
 		t.Helper()
 		source := []byte("package sample\n" + before + "func helper() {}\n" + after)

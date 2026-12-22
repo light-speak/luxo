@@ -13,28 +13,39 @@ func generateReadLuxo(b *strings.Builder, m *ast.ModelDecl, enums map[string]boo
 	defaultGenerator().generateReadLuxo(b, m, enums)
 }
 
+type rowReaderMode uint8
+
+const (
+	readResponse rowReaderMode = iota
+	readInput
+	readShared
+)
+
 func (g *GeneratorContext) generateReadLuxo(b *strings.Builder, m *ast.ModelDecl, enums map[string]bool) {
-	g.generateRowReader(b, m, enums, false)
-	if g.hasWriteRelation(m, enums) || len(g.objectDefaults[m.Name]) > 0 || g.instanceSaves[m.Name] != nil {
-		g.generateRowReader(b, m, enums, true)
-	} else {
-		fmt.Fprintf(b, "// ReadLuxoInput reads an input with the same scalar-only layout.\nfunc (v *%s) ReadLuxoInput(dec *codec.Decoder) { v.ReadLuxo(dec) }\n\n", m.Name)
-		if !g.singleObjectDepth {
-			fmt.Fprintf(b, "func (v *%s) %s(dec *codec.Decoder, depth int) { v.%s(dec, depth) }\n\n", m.Name, g.valueDepthMethod(m.Name, "readLuxoInputDepth"), g.valueDepthMethod(m.Name, "readLuxoDepth"))
-		}
+	var local [8]rowInputField
+	tracked := g.trackedInputFields(m, enums, local[:0])
+	if g.hasWriteRelation(m, enums) || g.instanceSaves[m.Name] != nil {
+		g.generateRowReader(b, m, enums, readResponse, nil)
+		g.generateRowReader(b, m, enums, readInput, tracked)
+		return
 	}
+	// The scalar layout is shared even when every field can be omitted.
+	g.generateRowReader(b, m, enums, readShared, tracked)
 }
 
-func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDecl, enums map[string]bool, input bool) {
+func (g *GeneratorContext) writeRowReaderHeader(b *strings.Builder, m *ast.ModelDecl, recv string, input bool, tracked []rowInputField) {
 	name := m.Name
-	recv := receiverName(name)
-	useArena := g.hasArenaFields(m, enums)
 	method, private := "ReadLuxo", "readLuxoDepth"
 	if input {
 		method, private = "ReadLuxoInput", "readLuxoInputDepth"
 	}
 	private = g.valueDepthMethod(name, private)
 
+	if plan := g.instanceSaves[name]; input && plan != nil {
+		plan.writeInputReaders(b, recv, private, "Luxo", g.singleObjectDepth)
+		fmt.Fprintf(b, "\t*%s = %s{}\n", recv, name)
+		return
+	}
 	fmt.Fprintf(b, "// %s decodes %s from Luxo binary format.\n", method, name)
 	fmt.Fprintf(b, "func (%s *%s) %s(dec *codec.Decoder) {\n", recv, name, method)
 	if !g.singleObjectDepth {
@@ -42,14 +53,40 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 		fmt.Fprintf(b, "func (%s *%s) %s(dec *codec.Decoder, depth int) {\n", recv, name, private)
 		writeModelDepthGuard(b, "dec.Fail(codec.ErrModelDepth); return")
 	}
-	writeRowReadArena(b, useArena)
-	if plan := g.instanceSaves[name]; plan != nil {
-		plan.write(b, "%s._luxoSaveLoaded = [%d]uint64{}; %s._luxoSaveExplicit = [%d]uint64{}; %s._luxoSaveConstructed = true; %s._luxoSaveHasSnapshot = false\n", recv, plan.wordCount(), recv, plan.wordCount(), recv, recv)
+	// A successful input replaces the entire value, including any prior save
+	// snapshot. Required and defaulted fields are always assigned by the reader.
+	if input && len(tracked) < len(m.Fields) {
+		fmt.Fprintf(b, "\t*%s = %s{}\n", recv, name)
 	}
-	seen := ""
-	if input && len(g.objectDefaults[name]) > 0 {
-		seen = "_" + recv + "DefaultSeen"
-		fmt.Fprintf(b, "\tvar %s [%d]uint64\n", seen, (len(g.objectDefaults[name])+63)/64)
+}
+
+func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDecl, enums map[string]bool, mode rowReaderMode, tracked []rowInputField) {
+	name := m.Name
+	recv := receiverName(name)
+	input := mode != readResponse
+	if mode == readShared {
+		for _, isInput := range []bool{false, true} {
+			g.writeRowReaderHeader(b, m, recv, isInput, tracked)
+			fmt.Fprintf(b, "\t%s.readLuxoFields(dec, %t)\n}\n\n", recv, isInput)
+		}
+		fmt.Fprintf(b, "func (%s *%s) readLuxoFields(dec *codec.Decoder, input bool) {\n", recv, name)
+	} else {
+		g.writeRowReaderHeader(b, m, recv, input, tracked)
+	}
+	useArena := g.hasArenaFields(m, enums)
+	writeRowReadArena(b, useArena)
+	seen := tracked
+	if plan := g.instanceSaves[name]; plan != nil {
+		if input {
+			seen = nil
+			plan.write(b, "%s._luxoSaveConstructed = true\n", recv)
+		} else {
+			plan.write(b, "%s._luxoSaveLoaded = [%d]uint64{}; %s._luxoSaveExplicit = [%d]uint64{}; %s._luxoSaveConstructed = true; %s._luxoSaveHasSnapshot = false\n", recv, plan.wordCount(), recv, plan.wordCount(), recv, recv)
+		}
+	}
+	// Independent words let wide readers keep presence bits in registers.
+	for word := range (len(seen) + 63) / 64 {
+		fmt.Fprintf(b, "\tvar _inputSeen%d uint64\n", word)
 	}
 	fmt.Fprintf(b, "\tfor dec.NextField() {\n")
 	fmt.Fprintf(b, "\t\tswitch dec.FieldID() {\n")
@@ -57,8 +94,11 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	fmt.Fprintf(b, "\t\tdefault: dec.SkipField()\n")
 	fmt.Fprintf(b, "\t\t}\n")
 	fmt.Fprintf(b, "\t}\n")
-	if seen != "" {
-		g.writeBinaryInputDefaults(b, name, recv, seen, enums)
+	if mode == readShared && (len(tracked) > 0 || len(g.objectDefaults[name]) > 0) {
+		b.WriteString("\tif !input { return }\n")
+	}
+	if input {
+		g.writeBinaryInputPresence(b, name, recv, tracked, enums)
 	}
 	if plan := g.instanceSaves[name]; plan != nil && !input {
 		plan.write(b, "if dec.Err() == nil { %s._luxoSaveCapture() }\n", recv)
@@ -79,36 +119,23 @@ func writeRowReadArena(b *strings.Builder, useArena bool) {
 	}
 }
 
-func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDecl, recv, seen string, enums map[string]bool, input, useArena bool) {
-	defaultIndex := 0
+func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDecl, recv string, tracked []rowInputField, enums map[string]bool, input, useArena bool) {
+	index := 0
 	for _, f := range m.Fields {
-		index := -1
-		if seen != "" && hasObjectDefault(f) {
-			index = defaultIndex
-			defaultIndex++
-		}
-		if f.Type == nil {
-			continue
-		}
-		if hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
-			continue
-		}
-		fieldID := g.modelFieldID(m.Name, f.Name)
+		fieldID := g.readableObjectFieldID(m.Name, f)
 		if fieldID == 0 {
 			continue
 		}
 
 		goField := recv + "." + str.Capitalize(f.Name)
 		fmt.Fprintf(b, "\t\tcase %d:\n", fieldID)
-		if index >= 0 {
-			fmt.Fprintf(b, "\t\t\t%s[%d] |= uint64(1) << %d\n", seen, index/64, index%64)
+		if index < len(tracked) && tracked[index].field == f {
+			fmt.Fprintf(b, "\t\t\t_inputSeen%d |= %#x\n", index/64, uint64(1)<<(index%64))
+			index++
 		}
 		if plan := g.instanceSaves[m.Name]; plan != nil {
 			if slot, ok := plan.index[f.Name]; ok {
 				fmt.Fprintf(b, "%s\n", plan.bitSet(recv, "Loaded", slot))
-				if input {
-					fmt.Fprintf(b, "%s\n", plan.bitSet(recv, "Explicit", slot))
-				}
 			}
 		}
 		if isRelationField(f, enums) {

@@ -36,7 +36,11 @@ fun verifyGeneratedInputs() {
     }
     val encoder = LuxoEncoder()
     input.writeLuxo(encoder)
-    check(encoder.bytes().isNotEmpty())
+    // Field 25 is required even when its value is null. A zero carries its own presence flag.
+    check(encoder.bytes().takeLast(3) == byteArrayOf(25, 0, 0).toList())
+    val zero = LuxoEncoder()
+    input.copy(optional = 0L).writeLuxo(zero)
+    check(zero.bytes().takeLast(4) == byteArrayOf(25, 1, 0, 0).toList())
     verifyUnicodeInputs(input)
     verifyArrayWriter()
     println("Generated Kotlin inputs: all scalar/list kinds, nullable, nested and finite JSON checks passed")
@@ -89,6 +93,6 @@ private fun encodingInput(): EncodingInput {
         date = date, uuid = uuid, decimal = decimal, blob = blob, payload = payload, role = Role.Known.MEMBER, child = child,
         integers = listOf(Long.MAX_VALUE), durations = listOf(Long.MIN_VALUE), ratios = listOf(1.25), texts = listOf("精度 café"),
         flags = listOf(true), dates = listOf(date), uuids = listOf(uuid), decimals = listOf(decimal), blobs = listOf(blob),
-        payloads = listOf(payload), roles = listOf(Role.Known.MEMBER), children = listOf(child),
+        payloads = listOf(payload), roles = listOf(Role.Known.MEMBER), children = listOf(child), optional = null,
     )
 }

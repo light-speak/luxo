@@ -10,6 +10,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/schema"
+	"luxo-benchmark/internal/generated"
 )
 
 const reserveProbeID = 3
@@ -22,7 +23,7 @@ type reserveProbe struct {
 
 func registerReserveProbe(router *api.Router) (*reserveProbe, error) {
 	const name = "benchmarkReserve"
-	if err := router.Schema.RegisterAPI(&schema.API{ID: reserveProbeID, Name: name, ReturnType: "Bytes"}); err != nil {
+	if err := generated.RegisterProbe(router.Schema, &schema.API{ID: reserveProbeID, Name: name, ReturnType: "Bytes"}); err != nil {
 		return nil, err
 	}
 	if err := router.Registry.Register(name, reserveProbeID); err != nil {

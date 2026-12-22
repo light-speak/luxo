@@ -495,9 +495,31 @@ async function verifyNestedResponses(client: LuxoClient, websocket: boolean): Pr
   }
 }
 
+async function verifyNestedDefaults(client: LuxoClient): Promise<void> {
+  const $select = 'encoder,value,states,kind,count'
+  const defaults = await client.echoDefaults({ input: { encoder: null }, $select })
+  equal(defaults.encoder, null)
+  equal(defaults.value, 9n)
+  equal(defaults.kind, 'CLOSED')
+  equal(defaults.states, null)
+  equal(defaults.count, 9n)
+  const explicit = await client.echoDefaults({
+    input: { encoder: 0n, value: 0n, count: null, states: [], kind: 'OPEN' }, $select,
+  })
+  equal(explicit.encoder, 0n)
+  equal(explicit.value, 0n)
+  equal(explicit.kind, 'OPEN')
+  equal(explicit.states?.length, 0)
+  equal(explicit.count, null)
+  const partial = await client.echoDefaults({ input: { encoder: null, count: 0n }, $select: 'count' })
+  equal(partial.count, 0n)
+  equal(Object.hasOwn(partial, 'value'), false)
+}
+
 async function verifySuccessAndStreams(client: LuxoClient, websocket: boolean): Promise<void> {
   await verifyUUIDs(client)
   await verifyUnary(client)
+  await verifyNestedDefaults(client)
   await verifyNamedEnums(client, websocket)
   await verifyPagination(client)
   await verifyNullableArrays(client, websocket)
@@ -818,7 +840,7 @@ async function verifyDisconnect(mode: 'json' | 'binary'): Promise<void> {
 function verifyTextBoundaries(): void {
   for (const bytes of [[0xff], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80]]) {
     for (const columnar of [false, true]) {
-      const wire = Uint8Array.from([...(columnar ? [1, 0] : [0]), 5, bytes.length, ...bytes, 0])
+      const wire = Uint8Array.from([...(columnar ? [1, 0] : [0]), 3, bytes.length, ...bytes, 0])
       let rejected = false
       try {
         if (columnar) decodeColumnarPrecision(wire)
@@ -835,21 +857,22 @@ function verifyNestedBoundaries(): void {
     const read = (bytes: number[]) => columnar
       ? decodeColumnarNestedGroup(Uint8Array.from(bytes))[0]
       : decodeNestedGroup(new Decoder(Uint8Array.from(bytes)))
-    for (const field of [2, 3, 4, 5]) {
-      const child = field < 4 ? [0, 1, 84, 0] : [1, 0, 1, 84, 0]
+    // NestedGroup.primary, optional, rows and optionalRows. See TestNestedBoundaryWireVectors.
+    for (const field of [4, 2, 5, 3]) {
+      const child = (field === 2 || field === 4) ? [0, 5, 84, 0] : [1, 0, 5, 84, 0]
       const wrap = (payload: number[]) => [
-        ...(columnar ? [1, 0] : [0]), field, ...([3, 5].includes(field) ? [1] : []),
+        ...(columnar ? [1, 0] : [0]), field, ...([2, 3].includes(field) ? [1] : []),
         payload.length, ...payload, 6, 84, 0,
       ]
       const valid = wrap(child)
       const row = read(valid)
       equal(row.tail, 42n)
-      const value = field === 2 ? row.primary : field === 3 ? row.optional : field === 4 ? row.rows?.[0] : row.optionalRows?.[0]
+      const value = field === 4 ? row.primary : field === 2 ? row.optional : field === 5 ? row.rows?.[0] : row.optionalRows?.[0]
       equal(value?.value, 42n)
       const invalid = [wrap([...child, 99]), [...valid, 99]]
       for (let end = 0; end < child.length; end++) invalid.push(wrap(child.slice(0, end)))
       for (let end = 0; end < valid.length; end++) invalid.push(valid.slice(0, end))
-      if (field === 3 || field === 5) {
+      if (field === 2 || field === 3) {
         const marker = [...valid]
         marker[columnar ? 3 : 2] = 2
         invalid.push(marker)

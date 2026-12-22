@@ -12,7 +12,8 @@ import (
 
 // GenerateResult holds all generated Go source files.
 type GenerateResult struct {
-	Files map[string][]byte // filename → Go source
+	Files      map[string][]byte // filename → Go source
+	rpcMethods map[string]compiledRPCMethod
 }
 
 // DBDriver represents the database backend for codegen.
@@ -232,12 +233,11 @@ func validateSemanticResult(result *semantic.Result) error {
 // generateSources emits raw sources after contract validation. The public entry
 // point checks and formats the complete output before returning it.
 func (g *GeneratorContext) generateSources(result *semantic.Result, packageName string, enums map[string]bool, softModels map[string]bool) (*GenerateResult, error) {
-	g = g.withModelReferences(result)
+	g = g.withWireDeclarations(result)
 	if err := g.prepareInstanceSaves(result, enums); err != nil {
 		return nil, err
 	}
 	g.functionNames = g.planFunctionBindings(result, enums)
-	g.objectDefaults = collectObjectDefaults(result.Files)
 	g.asyncSource, g.asyncSnapshots = result, nil
 	g.asyncSnapshotOwner = g
 	g.debugLogs = nil
@@ -273,7 +273,14 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if dlSrc := g.generateDataLoaderFile(result, packageName, enums, softModels); dlSrc != nil {
 		gr.Files["dataloader.gen.go"] = dlSrc
 	}
-	handlerSrc, err := g.generateHandlerFileChecked(result, packageName, enums)
+	// Keep declarations and the registrations emitted below in one table
+	// local to this compilation. A schema entry alone is not a handler.
+	schemaSrc, declarations := g.emitSchemaFile(result, packageName, enums, gr)
+	if schemaSrc != nil {
+		gr.Files["schema.gen.go"] = schemaSrc
+	}
+	g.registrations = gr.rpcMethods
+	handlerSrc, err := g.generateHandlerFileChecked(result, packageName, enums, declarations)
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +309,6 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 		gr.Files["writejson.gen.go"] = wjSrc
 	}
 
-	// schema.gen.go — model/API metadata for Luvia schema-driven Binary↔JSON conversion
-	if schemaSrc := g.generateSchemaFile(result, packageName, enums); schemaSrc != nil {
-		gr.Files["schema.gen.go"] = schemaSrc
-	}
 	if asyncSrc := g.generateAsyncSnapshots(packageName); asyncSrc != nil {
 		gr.Files["async.gen.go"] = asyncSrc
 	}

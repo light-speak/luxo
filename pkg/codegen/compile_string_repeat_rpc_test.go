@@ -21,7 +21,7 @@ func TestRepeatLRPC(t *testing.T){
  listener:=&countedRepeatListener{Listener:rawListener}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{value string;count int64;cause string}{
   {"ab",2,""},{"ab",-1,"repeat count must not be negative"},{"ab",1,""},
   {"ab",math.MaxInt64,"repeat result length overflows int"},{"",math.MaxInt64,""},

@@ -9,7 +9,29 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/lockfile"
 )
+
+// The four SDK negative tests deliberately construct bytes without the Go
+// encoder. Make any drift in the independent reference vectors explicit.
+func TestNestedBoundaryWireVectors(t *testing.T) {
+	lock := lockfile.New()
+	if _, err := compileWithLock(fixtureSchema, "", lock); err != nil {
+		t.Fatal(err)
+	}
+	ids := lock.IDs().ModelFields
+	for name, want := range map[string]map[string]int{
+		"NestedGroup": {"primary": 4, "optional": 2, "rows": 5, "optionalRows": 3, "tail": 6},
+		"Precision":   {"value": 5, "label": 3},
+	} {
+		for field, id := range want {
+			if got := ids[name][field]; got != id {
+				t.Errorf("%s.%s: SDK wire vector uses %d, compiler assigned %d", name, field, id, got)
+			}
+		}
+	}
+}
 
 func TestFixtureDeploymentChecksRegistrationErrors(t *testing.T) {
 	for name, source := range map[string][]byte{
@@ -252,6 +274,39 @@ func TestCompileFixtureRejectsInvalidSource(t *testing.T) {
 	} {
 		if _, err := compileFixture(source); err == nil {
 			t.Errorf("accepted invalid source %q", source)
+		}
+	}
+}
+
+func TestFixtureRefusesMismatchedNumberingAndMissingHandlers(t *testing.T) {
+	const source = "api total(price: Int): Int { return price }"
+	if _, err := compileWithLock(source, "", nil); err == nil {
+		t.Fatal("missing fixture lock was accepted")
+	}
+	result, err := analyzeFixture(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Files = append(result.Files, result.Files...)
+	if _, err := numberFixture(result, lockfile.New()); err == nil || !strings.Contains(err.Error(), "duplicate wire method") {
+		t.Fatalf("repeated declaration was accepted: %v", err)
+	}
+	for _, baseline := range []string{"", source} {
+		lock := lockfile.New()
+		lock.Version = 2
+		files, err := compileWithLock(source, baseline, lock)
+		if err == nil || !strings.Contains(err.Error(), "version") || files != nil || lock.Version != 2 {
+			t.Fatalf("fixture accepted a different lock format: %v", err)
+		}
+	}
+	for _, baseline := range []string{"", "api price(): Int {return 1}"} {
+		lock := lockfile.New()
+		files, err := compileWithLock("api total(price: Int): Int", baseline, lock)
+		if err == nil || !strings.Contains(err.Error(), "handler registrations") || files != nil {
+			t.Fatalf("advertised an unimplemented method: %v", err)
+		}
+		if len(lock.APIs) != 0 || lock.NextAPIID != 1 {
+			t.Fatal("failed SDK fixture consumed method IDs")
 		}
 	}
 }

@@ -5,7 +5,7 @@ import { validateSchemaIDs } from '@luxojs/client'
 import { genSealeds, sealedFields, selectionParameter } from './codegen-sealed'
 import { genRequests, requestClass } from './codegen-request'
 import { genQueryBuilders, isDSLIdentifier } from './codegen-query'
-import { genCompleteCheck, genResponseBody, genScalarJSONRead, hasStructuredReturn, isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
+import { genCompleteCheck, genResponseBody, genScalarJSONRead, hasStructuredReturn, inheritedObjectFields, isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
 
 interface GenerationOptions {
   staticRequests?: boolean
@@ -343,7 +343,7 @@ function genInterface(
     const ts = resolveFieldType(field, schema, usages, direction, selectionType)
     const value = field.nullable ? `${ts} | null` : ts
     if (direction === 'input') {
-      out += `  ${field.name}: ${value}\n`
+      out += `  ${field.name}${field.hasDefault ? '?' : ''}: ${value}\n`
     } else if (model && field.relation) {
       out += `  ${field.name}: Selected<${value}>\n`
     } else {
@@ -352,12 +352,6 @@ function genInterface(
   }
   return out + '}\n\n'
 }
-
-const inheritedObjectFields = new Set([
-  '__proto__', 'constructor', 'toString', 'toLocaleString', 'valueOf',
-  'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
-  '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
-])
 
 function decodedObjectLiteral(fields: LuxoField[]): string {
   const inherited = fields.filter(field => inheritedObjectFields.has(field.name))

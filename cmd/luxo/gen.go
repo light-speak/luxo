@@ -38,17 +38,29 @@ Example / 示例:
 	RunE: runGen,
 }
 
-var allowBreaking bool
+var (
+	allowBreaking   bool
+	checkGeneration bool
+	baseLockPath    string
+)
 
 func init() {
 	genCmd.Flags().BoolVar(&allowBreaking, "allow-breaking", false, "Accept breaking wire-contract changes / 接受破坏性协议变更")
+	genCmd.Flags().BoolVar(&checkGeneration, "check", false, "Check all generated outputs without writing / 只读检查所有生成产物")
+	genCmd.Flags().StringVar(&baseLockPath, "base-lock", "", "Check IDs and contracts against a protected v3 lock / 按受保护的 v3 锁核对编号与契约")
 	rootCmd.AddCommand(genCmd)
 }
 
 func runGen(cmd *cobra.Command, _ []string) error {
+	if cmd != nil && baseLockPath == "" && cmd.Flags().Changed("base-lock") {
+		return errors.New("--base-lock requires a non-empty path / 请指定受保护的基线锁路径")
+	}
 	ctx := context.Background()
 	if cmd != nil && cmd.Context() != nil {
 		ctx = cmd.Context()
+	}
+	if checkGeneration {
+		return checkGeneratedFiles(ctx)
 	}
 	var total, origins int
 	if err := executeGenerationPlan(ctx, func(plan *generationPlan) error {
@@ -96,18 +108,22 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 		return 0, 0, err
 	}
 
-	lf, err := prepareUpdatedLockFile(files)
+	lf, contract, err := plan.prepareUpdatedLockFile(files)
 	if err != nil {
 		return 0, 0, err
 	}
 
-	generator, err := buildProjectGeneratorWithModulePath(lf, files, modulePath)
+	ids := lf.IDs()
+	generator, err := contract.NewGenerator(ids, codegen.DBDriver(os.Getenv("DATABASE_DRIVER")), modulePath)
 	if err != nil {
 		return 0, 0, err
 	}
 
 	totalFiles, err := planModules(plan, result, generator, modulePath)
 	if err != nil {
+		return 0, 0, err
+	}
+	if err := contract.CheckModules(plan.modules, ids); err != nil {
 		return 0, 0, err
 	}
 	if modulePath != "" {
@@ -133,6 +149,7 @@ func planEntryPoints(plan *generationPlan, result *semantic.Result, modulePath s
 	if err := planEmbeddedEntry(plan, result, modulePath, backends); err != nil {
 		return 0, err
 	}
+	backends = backends.WithRPCModules(plan.modules)
 	moduleEntries, err := codegen.GenerateModuleEntryFilesChecked(result, modulePath, backends)
 	if err != nil {
 		return 0, err
@@ -200,52 +217,6 @@ func selectRateLimit(selection any, backend string) (codegen.EntryBackends, erro
 		return codegen.EntryBackends{}, errors.New("LUXO_RATE_LIMIT_BACKEND requires matching Luxo CLI and core versions with rate limit backend support")
 	}
 	return selector.WithRateLimit(backend)
-}
-
-func buildProjectGenerator(lf *lockfile.LockFile, files []*ast.File) (*codegen.GeneratorContext, error) {
-	modulePath, err := goModulePath()
-	if err != nil {
-		return nil, err
-	}
-	return buildProjectGeneratorWithModulePath(lf, files, modulePath)
-}
-
-func buildProjectGeneratorWithModulePath(lf *lockfile.LockFile, files []*ast.File, modulePath string) (*codegen.GeneratorContext, error) {
-	eventIDs := make(map[string]map[string]int, len(lf.Events))
-	for name, event := range lf.Events {
-		eventIDs[name] = event.Fields
-	}
-	modelIDs := make(map[string]map[string]int, len(lf.Models)+len(lf.Types))
-	for name, model := range lf.Models {
-		modelIDs[name] = model.Fields
-	}
-	for name, declaration := range lf.Types {
-		modelIDs[name] = declaration.Fields
-	}
-	apiIDs := make(map[string]int, len(lf.APIs))
-	paramIDs := make(map[string]map[string]int, len(lf.APIs))
-	for name, api := range lf.APIs {
-		apiIDs[name] = api.ID
-		paramIDs[name] = api.Params
-	}
-
-	sharedEnumPackage := ""
-	if modulePath != "" {
-		sharedEnumPackage = modulePath + "/internal/luxotypes"
-		modulePath += "/service"
-	}
-	events := codegen.BuildEventContext(files, modulePath)
-	events.SharedEnumPackage = sharedEnumPackage
-	return codegen.NewGenerator(codegen.GeneratorConfig{
-		Driver: codegen.DBDriver(os.Getenv("DATABASE_DRIVER")),
-		IDs: codegen.StableIDs{
-			EventFields: eventIDs,
-			ModelFields: modelIDs,
-			APIs:        apiIDs,
-			APIParams:   paramIDs,
-		},
-		Events: events,
-	})
 }
 
 func findSchemaFiles() ([]string, error) {
@@ -334,22 +305,37 @@ func loadCachePolicies(path string) (*cachepolicy.Catalog, error) {
 	return cachepolicy.Load(path)
 }
 
-func prepareUpdatedLockFile(files []*ast.File) (*lockfile.LockFile, error) {
-	lf, err := lockfile.Load("luxo.lock")
+func (p *generationPlan) prepareUpdatedLockFile(files []*ast.File) (*lockfile.LockFile, *codegen.WirePlan, error) {
+	lf, input, err := lockfile.LoadSnapshot("luxo.lock")
 	if err != nil {
-		return nil, fmt.Errorf("load luxo.lock: %w\n加载 luxo.lock 失败: %w", err, err)
+		return nil, nil, fmt.Errorf("load luxo.lock: %w", err)
 	}
-	if err := validateWireCompatibility(lf, files, allowBreaking); err != nil {
-		return nil, err
+	plan, err := codegen.CompileWire(files)
+	if err != nil {
+		return nil, nil, fmt.Errorf("compile wire contract: %w", err)
 	}
-	if err := lf.Update(files); err != nil {
-		return nil, fmt.Errorf("update luxo.lock: %w\n更新 luxo.lock 失败: %w", err, err)
+	if err := validateWireCompatibility(lf, plan.Catalog, allowBreaking); err != nil {
+		return nil, nil, err
 	}
-	return lf, nil
+	var base *lockfile.LockFile
+	if baseLockPath != "" {
+		base, err = lockfile.LoadExisting(baseLockPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load baseline %s: %w", baseLockPath, err)
+		}
+		if err := validateWireCompatibility(base, plan.Catalog, allowBreaking); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := lf.UpdateAgainst(plan.Catalog, base); err != nil {
+		return nil, nil, fmt.Errorf("update luxo.lock: %w", err)
+	}
+	p.lockInput = input
+	return lf, plan, nil
 }
 
-func validateWireCompatibility(lf *lockfile.LockFile, files []*ast.File, allow bool) error {
-	changes := lf.BreakingChanges(files)
+func validateWireCompatibility(lf *lockfile.LockFile, contract lockfile.Contract, allow bool) error {
+	changes := lf.BreakingChanges(contract)
 	if len(changes) == 0 || allow {
 		return nil
 	}
@@ -396,6 +382,7 @@ func planModules(plan *generationPlan, result *semantic.Result, generator *codeg
 	}
 	// Group files by module — directory name or file name without .luxo
 	modules := groupByModule(files)
+	plan.modules = make(map[string]*codegen.GenerateResult, len(modules))
 	commonGlobals := commonModuleGlobals(modules["common"])
 
 	total := 0
@@ -424,6 +411,7 @@ func planServiceModule(plan *generationPlan, generator *codegen.GeneratorContext
 	if err != nil {
 		return 0, fmt.Errorf("generate module %s: %w", moduleName, err)
 	}
+	plan.modules[moduleName] = generated
 	plan.reserveInitialWrites(len(generated.Files))
 	for name, source := range generated.Files {
 		path := filepath.Join(outDir, name)

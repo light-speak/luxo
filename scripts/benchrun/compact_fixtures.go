@@ -142,8 +142,8 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 			keepLines: []benchmarkLineSpan{{1, 1}, {3, 3}, {5, 6}, {8, 10}, {14, 33}, {50, 63}}},
 		{name: pgBoundQueryMethodsName, sourceSHA: pgBoundQueryMethodsSourceSHA, projectionSHA: pgBoundQueryMethodsProjectionSHA,
 			// Only the FirstRequired assertion on discarded lines changed.
-			alternateSourceSHA: pgBoundQueryMethodsNoMutationSHA,
-			keepLines:          []benchmarkLineSpan{{1, 1}, {3, 4}, {8, 8}, {11, 11}, {13, 20}, {62, 98}}},
+			alternateSourceSHAs: []string{pgBoundQueryMethodsNoMutationSHA},
+			keepLines:           []benchmarkLineSpan{{1, 1}, {3, 4}, {8, 8}, {11, 11}, {13, 20}, {62, 98}}},
 	},
 	benchlayout.PGSQLTraceProfile: {
 		// Keep both original trace benchmarks, their sink, semantic guards, and source positions.

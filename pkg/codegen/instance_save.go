@@ -46,6 +46,12 @@ func (g *GeneratorContext) prepareInstanceSaves(result *semantic.Result, enums m
 				g.instanceSaves = make(map[string]*instanceSavePlan)
 			}
 			if g.instanceSaves[model.Name] == nil {
+				for _, f := range model.Fields {
+					if method := str.Capitalize(f.Name); method == "ReadJSONPatch" || method == "ReadLuxoPatch" {
+						failure = generatedMethodConflict(model.Name, f.Name, method)
+						return
+					}
+				}
 				g.instanceSaves[model.Name] = newInstanceSavePlan(model, enums)
 			}
 		})
@@ -58,6 +64,30 @@ func (g *GeneratorContext) prepareInstanceSaves(result *semantic.Result, enums m
 		}
 	}
 	return failure
+}
+
+// Only explicit patches may omit ordinary columns. Nested values always use
+// their complete input reader, even inside a partial write.
+func (plan *instanceSavePlan) writeInputReaders(b *strings.Builder, recv, depthMethod, format string, single bool) {
+	param, arg, result, prefix := "dec *codec.Decoder", "dec", "", ""
+	guard := "dec.Fail(codec.ErrModelDepth); return"
+	if format == "JSON" {
+		param, arg, result, prefix = "raw []byte", "raw", " error", "return "
+		guard = "return codec.ErrModelDepth"
+	}
+	name := plan.model.Name
+	reader := plan.prefix + "Read" + format
+	fmt.Fprintf(b, "// Read%sInput decodes a complete input.\n", format)
+	fmt.Fprintf(b, "func (%s *%s) Read%sInput(%s)%s { %s%s.%s(%s, 1, false) }\n", recv, name, format, param, result, prefix, recv, reader, arg)
+	fmt.Fprintf(b, "// Read%sPatch decodes a primary key and the columns to save.\n", format)
+	fmt.Fprintf(b, "func (%s *%s) Read%sPatch(%s)%s { %s%s.%s(%s, 1, true) }\n", recv, name, format, param, result, prefix, recv, reader, arg)
+	if !single {
+		fmt.Fprintf(b, "func (%s *%s) %s(%s, depth int)%s { %s%s.%s(%s, depth, false) }\n", recv, name, depthMethod, param, result, prefix, recv, reader, arg)
+	}
+	fmt.Fprintf(b, "func (%s *%s) %s(%s, depth int, patch bool)%s {\n", recv, name, reader, param, result)
+	if !single {
+		writeModelDepthGuard(b, guard)
+	}
 }
 
 func newInstanceSavePlan(model *ast.ModelDecl, enums map[string]bool) *instanceSavePlan {

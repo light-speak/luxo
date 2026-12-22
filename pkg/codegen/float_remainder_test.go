@@ -52,6 +52,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/api"
 	"github.com/light-speak/luxo/pkg/lux/auth"
 	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/event"
 	"github.com/light-speak/luxo/pkg/lux/rpc"
 )
 
@@ -172,7 +173,16 @@ func remainderRouter(t *testing.T) *api.Router {
 	if err := RegisterSchema(router.Schema); err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterHandlers(router, &App{}); err != nil {
+	app := &App{}
+	if err := RegisterHandlers(router, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterBatchLoaders(router, app); err != nil {
+		t.Fatal(err)
+	}
+	bus := event.NewChanBus(8)
+	t.Cleanup(func() { bus.Close() })
+	if err := RegisterStreams(router, bus, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := router.Prepare(); err != nil {
@@ -198,7 +208,7 @@ func TestRemainderHTTPAndLRPC(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	client := rpc.NewClient(listener.Addr().String())
+	client := rpc.NewClient(listener.Addr().String(), router.Schema)
 	defer func(){client.Close();if counted.accepted.Load()!=1{t.Error("LRPC connections",counted.accepted.Load())}}()
 	for _, pair := range remainderPairs() {
 		want := math.Mod(pair[0], pair[1])
