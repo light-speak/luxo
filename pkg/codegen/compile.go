@@ -1310,7 +1310,15 @@ func (c *compiler) compileQueryBoolGuard(value, failure ast.Expr, rejectTrue boo
 		rejectTrue = !rejectTrue
 	}
 	if !isErrorReturningBool(value) {
-		return false
+		// Resolve exists(Model, ...) through the same binding as the query emitter.
+		// A user-defined function named exists keeps its ordinary call semantics.
+		call, ok := value.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		if _, result := c.modelTerminalFunctionModel(call); result != "Boolean" {
+			return false
+		}
 	}
 	condition := "!_ok"
 	if rejectTrue {

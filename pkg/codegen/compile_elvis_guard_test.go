@@ -8,6 +8,27 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
+func TestGeneratedShadowedExistsGuard(t *testing.T) {
+	runGeneratedFixture(t, `
+fn exists(value: Boolean): Boolean { return value }
+fn requireFlag(value: Boolean): Boolean {
+ exists(value) ?: throw error.NotFound
+ return true
+}
+`, `package generated
+import (
+ "errors"
+ "testing"
+ luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+)
+func TestShadowedExists(t *testing.T) {
+ app := &App{}
+ if ok, err := app.requireFlag(t.Context(), true); err != nil || !ok { t.Fatal(ok, err) }
+ if _, err := app.requireFlag(t.Context(), false); !errors.Is(err, luxerrors.NotFound) { t.Fatal(err) }
+}
+`, StableIDs{})
+}
+
 func TestCompileElvisGuard_ModelQueryFirst(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -18,6 +39,7 @@ func TestCompileElvisGuard_ModelQueryFirst(t *testing.T) {
 		{name: "findFirst", expr: `Notebook.findFirst(where: it.id == notebookId)`, wantNullable: true},
 		{name: "loadByPK", expr: `Notebook.load(notebookId)`, wantNullable: true},
 		{name: "count", expr: `Notebook.where(it.id == notebookId).count()`, wantNullable: false},
+		{name: "countFunction", expr: `count(Notebook, where: it.id == notebookId)`, wantNullable: false},
 		{name: "all", expr: `Notebook.where(it.id == notebookId).all()`, wantNullable: false},
 	}
 	for _, tt := range tests {

@@ -1363,8 +1363,28 @@ fn requireDoubleNegated(id: Int): Int {
  !!User.where { it.id == id }.exists() ?: throw error.NotFound
  return 11
 }
+fn requireByFunction(key: Int): Int {
+ exists(User, where: it.id == key) ?: throw error.NotFound
+ return key
+}
+fn rejectByFunction(key: Int): Int {
+ exists(User, where: it.id == key) !: throw error.NotFound
+ return key
+}
+fn requireNegatedByFunction(key: Int): Int {
+ !exists(User, where: it.id == key) !: throw error.NotFound
+ return key
+}
+fn rejectNegatedByFunction(key: Int): Int {
+ !exists(User, where: it.id == key) ?: throw error.NotFound
+ return key
+}
+fn requireDoubleNegatedByFunction(key: Int): Int {
+ !!exists(User, where: it.id == key) ?: throw error.NotFound
+ return key
+}
 `, `package generated
-import("errors";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg")
+import("context";"errors";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/pg")
 func TestGuards(t *testing.T){
  ctx:=t.Context()
  connection := fixturePostgresConnection(t)
@@ -1388,6 +1408,25 @@ func TestGuards(t *testing.T){
  }
  got,err:=app.requireNegated(ctx,1);if err!=nil||got!=10{t.Fatal(got,err)}
  got,err=app.requireDoubleNegated(ctx,1);if err!=nil||got!=11{t.Fatal(got,err)}
+ guards:=[]struct{
+  name string
+  check func(context.Context,int64)(int64,error)
+  accepted int64
+ }{
+  {"exists ?:",app.requireByFunction,1},
+  {"exists !:",app.rejectByFunction,2},
+  {"!exists !:",app.requireNegatedByFunction,1},
+  {"!exists ?:",app.rejectNegatedByFunction,2},
+  {"!!exists ?:",app.requireDoubleNegatedByFunction,1},
+ }
+ for _,guard:=range guards{
+  for _,id:=range []int64{1,2}{
+   got,err:=guard.check(ctx,id)
+   if id==guard.accepted{
+    if err!=nil||got!=id{t.Fatal(guard.name,"rejected",id,got,err)}
+   }else if !errors.Is(err,luxerrors.NotFound){t.Fatal(guard.name,"wrong rejection",id,err)}
+  }
+ }
  if _,err:=app.requireNegated(ctx,2);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  if _,err:=app.requireDoubleNegated(ctx,2);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  got,err=app.requireTwice(ctx,1);if err!=nil||got!=7{t.Fatal(got,err)}
@@ -1397,6 +1436,9 @@ func TestGuards(t *testing.T){
  if _,err:=app.requireTwice(ctx,2);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  if _,err:=app.rejectTwice(ctx,1);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  if _,err:=pg.Exec(ctx,db,"DROP TABLE users");err!=nil{t.Fatal(err)}
+ for _,guard:=range guards{
+  if _,err:=guard.check(ctx,1);err==nil||errors.Is(err,luxerrors.NotFound){t.Fatal(guard.name,"lost query error",err)}
+ }
  found,e:=app.queryWhenYield(ctx,true);if e!=nil||found==nil||*found!=7{t.Fatal("yield WHEN did not short circuit",found,e)}
  if _,err:=app.queryWhenYield(ctx,false);err==nil{t.Fatal("yield WHEN lost query error")}
  if _,err:=app.queryWhenSubject(ctx);err==nil{t.Fatal("subject WHEN lost query error")}
