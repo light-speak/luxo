@@ -38,7 +38,7 @@ type Server struct {
 	internalRequestContext func(context.Context, string) (context.Context, error)
 	listener               net.Listener
 	done                   chan struct{}
-	sem                    chan struct{} // connection semaphore
+	maxConnections         int
 	connMu                 sync.Mutex
 	connections            map[net.Conn]*connectionReader
 	readObservers          socketObserverPool
@@ -59,7 +59,7 @@ func NewServer(router *api.Router) *Server {
 		registry:               router.Registry,
 		internalRequestContext: router.InternalRequestContext,
 		done:                   make(chan struct{}),
-		sem:                    make(chan struct{}, MaxRPCConnections),
+		maxConnections:         MaxRPCConnections,
 		connections:            make(map[net.Conn]*connectionReader),
 	}
 }
@@ -136,21 +136,9 @@ func (s *Server) acceptConnections(ln net.Listener) error {
 		if tc, ok := conn.(*net.TCPConn); ok {
 			tc.SetNoDelay(true)
 		}
-		// Limit concurrent connections via semaphore
-		select {
-		case s.sem <- struct{}{}:
-		default:
-			conn.Close() // at capacity, reject
-			continue
+		if s.registerConnection(conn) {
+			go s.handleConn(conn)
 		}
-		if !s.registerConnection(conn) {
-			<-s.sem
-			continue
-		}
-		go func() {
-			defer func() { <-s.sem }()
-			s.handleConn(conn)
-		}()
 	}
 }
 
@@ -285,12 +273,14 @@ func (s *Server) handleConn(conn net.Conn) {
 
 func (s *Server) registerConnection(conn net.Conn) bool {
 	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if s.isClosing() {
+	// Pending handshakes and live readers share the same admission limit.
+	if s.isClosing() || len(s.connections) >= s.maxConnections {
+		s.connMu.Unlock()
 		conn.Close()
 		return false
 	}
 	s.connections[conn] = nil // handshake pending
+	s.connMu.Unlock()
 	return true
 }
 

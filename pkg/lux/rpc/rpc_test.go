@@ -2156,7 +2156,7 @@ func TestServerListenAndServeError(t *testing.T) {
 
 func TestServerAtCapacity(t *testing.T) {
 	rt := api.NewRouter()
-	// Use a blocking handler to hold the semaphore slot
+	// Use a blocking handler to hold the only connection slot.
 	blocked := make(chan struct{})
 	started := make(chan struct{})
 	release := sync.OnceFunc(func() { close(blocked) })
@@ -2170,8 +2170,7 @@ func TestServerAtCapacity(t *testing.T) {
 	rt.Registry.RegisterParams("block", nil)
 
 	srv := NewServer(rt)
-	// Set sem to 1 so only 1 concurrent connection allowed
-	srv.sem = make(chan struct{}, 1)
+	srv.maxConnections = 1
 
 	addr := startTestRPCServer(t, srv)
 	defer srv.Close()
@@ -2188,14 +2187,14 @@ func TestServerAtCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait for handler to be running (sem slot taken)
+	// Wait for the first handler to take the slot.
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("first handler did not start")
 	}
 
-	// Second connection: should be rejected at capacity (sem full, handler blocked)
+	// The second connection should be rejected while the handler is blocked.
 	// Observe rejection before releasing the occupied slot, rather than sleeping.
 	assertRPCConnectionRejected(t, addr)
 
