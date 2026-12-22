@@ -1253,6 +1253,7 @@ func (c *compiler) compileIf(s *ast.IfStmt) {
 // - nullable: x == nil → throw
 // - bool: !x → throw
 // - (bool, error): val, err := x; if err → return err; if !val → throw
+// - model query: val, err := x; if err → return err; if nullable && val == nil → throw (else _ = val)
 func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
 	if c.compileQueryBoolGuard(e.Left, e.Right, false) {
 		return
@@ -1261,6 +1262,15 @@ func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
 	if unary, ok := e.Left.(*ast.UnaryExpr); ok && unary.Op == "!" {
 		inner := c.compileExpr(unary.Value)
 		c.writeConditionalThrow(inner, e.Right)
+		return
+	}
+	if c.isModelQuery(e.Left) {
+		value := c.compileMaterializedValue(e.Left, nil)
+		if e.Left.IsNullable() {
+			c.writeConditionalThrow(value+" == nil", e.Right)
+		} else {
+			c.write("_ = %s", value)
+		}
 		return
 	}
 
@@ -1300,7 +1310,15 @@ func (c *compiler) compileQueryBoolGuard(value, failure ast.Expr, rejectTrue boo
 		rejectTrue = !rejectTrue
 	}
 	if !isErrorReturningBool(value) {
-		return false
+		// Resolve exists(Model, ...) through the same binding as the query emitter.
+		// A user-defined function named exists keeps its ordinary call semantics.
+		call, ok := value.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		if _, result := c.modelTerminalFunctionModel(call); result != "Boolean" {
+			return false
+		}
 	}
 	condition := "!_ok"
 	if rejectTrue {
