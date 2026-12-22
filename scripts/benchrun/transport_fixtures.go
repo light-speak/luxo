@@ -18,6 +18,7 @@ const (
 	rpcPoolReturnBenchmarkProjection = "53276ef3d60f8877b547366a08cc40c01d544aefabcb8324b4d08d8d21aa74d4"
 	rpcPoolReturnReferenceFile       = "pool_close_reference_test.go"
 	rpcPoolReturnReferenceSHA        = "cb3a8e922d524860026114d08edf05df31cde177aa1dc097104e7149ff193f1b"
+	rpcPoolReturnReferenceProjection = "fcc0420ced334c576a4351af094b356c4f3db2950f49fc4f90dcbce34f0deb98"
 	rpcPoolReturnLifecycleFile       = "pool_lifecycle_test.go"
 	rpcPoolReturnLifecycleSHA        = "2102599dcc5f4fcf6528d75356a16520de00ff63dfd63682ce7a09c097be2dc4"
 	rpcPoolReturnLifecycleProjection = "1493983cd599a3494d6ddcd985c0ae811126a47b22d993ec0231b17c4019f522"
@@ -30,7 +31,7 @@ const (
 
 	transportBenchmarkFingerprint = "\n" + benchlayout.RPCPoolReturnRejectionProfile + "-overlay-v1 " +
 		rpcPoolReturnBenchmarkFile + "=" + rpcPoolReturnBenchmarkSHA + ":" + rpcPoolReturnBenchmarkProjection + " " +
-		rpcPoolReturnReferenceFile + "=" + rpcPoolReturnReferenceSHA + " " +
+		rpcPoolReturnReferenceFile + "=" + rpcPoolReturnReferenceSHA + ":" + rpcPoolReturnReferenceProjection + " " +
 		rpcPoolReturnLifecycleFile + "=" + rpcPoolReturnLifecycleSHA + ":" + rpcPoolReturnLifecycleProjection +
 		"\n" + benchlayout.H2TaskDeadlineReplacementProfile + "-overlay-v1 " +
 		h2DeadlineFixture + "=" + h2DeadlineSHA + ":" + h2DeadlineProjection +
@@ -49,7 +50,12 @@ var signedTransportTestFiles = map[string]map[string]signedBenchmarkTestFile{
 			rpcPoolReturnBenchmarkSHA, rpcPoolReturnBenchmarkProjection, "package rpc\n\nimport (\n\t\"testing\"\n)\n\n",
 			[][2]int{{44, 77}},
 		},
-		rpcPoolReturnReferenceFile: {sourceSHA: rpcPoolReturnReferenceSHA},
+		// Both revisions use the frozen constructor, Put and Close. Get and
+		// dialContext depend on handshake helpers outside this benchmark.
+		rpcPoolReturnReferenceFile: {
+			rpcPoolReturnReferenceSHA, rpcPoolReturnReferenceProjection, "package rpc\n\nimport (\n\t\"net\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"time\"\n)\n\n",
+			[][2]int{{15, 37}, {60, 86}},
+		},
 		rpcPoolReturnLifecycleFile: {
 			rpcPoolReturnLifecycleSHA, rpcPoolReturnLifecycleProjection, "package rpc\n\nimport (\n\t\"net\"\n\t\"sync/atomic\"\n)\n\n",
 			[][2]int{{18, 22}, {426, 432}},

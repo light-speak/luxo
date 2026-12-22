@@ -6,10 +6,42 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// Only the projected test files are available to an isolated benchmark.
+// Building the ordinary RPC tests would also bring in the handshake helpers.
+func TestPoolReturnRejectionRunsInIsolation(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlay, cleanup, err := compileOverlay(root, "pkg/lux/rpc", false, "rpc-pool-return-rejection")
+	if err != nil || overlay == "" || cleanup == nil {
+		t.Fatalf("missing pool benchmark overlay: %q, %v", overlay, err)
+	}
+	t.Cleanup(func() {
+		if err := cleanup(); err != nil {
+			t.Error(err)
+		}
+	})
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-trimpath", "-overlay="+overlay,
+		"-run=^$", "-bench=^BenchmarkRPCPoolReturnRejection$", "-benchtime=1x", "-cpu=2", "./pkg/lux/rpc")
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("isolated RPC pool benchmark: %v\n%s", err, out)
+	}
+	results := string(out)
+	for _, operation := range []string{"full/before", "full/after", "closed/before", "closed/after"} {
+		if !strings.Contains(results, "BenchmarkRPCPoolReturnRejection/"+operation+"-2") {
+			t.Errorf("missing %s in isolated results:\n%s", operation, out)
+		}
+	}
+}
 
 func TestSignedNativeBenchmarkProjections(t *testing.T) {
 	root, err := filepath.Abs("../..")
@@ -22,7 +54,7 @@ func TestSignedNativeBenchmarkProjections(t *testing.T) {
 	}{
 		{"pkg/lux/rpc", "rpc-pool-return-rejection", map[string]string{
 			"pool_close_bench_test.go":     "53276ef3d60f8877b547366a08cc40c01d544aefabcb8324b4d08d8d21aa74d4",
-			"pool_close_reference_test.go": "",
+			"pool_close_reference_test.go": "fcc0420ced334c576a4351af094b356c4f3db2950f49fc4f90dcbce34f0deb98",
 			"pool_lifecycle_test.go":       "1493983cd599a3494d6ddcd985c0ae811126a47b22d993ec0231b17c4019f522",
 		}},
 		{"pkg/lux/h2transport", "h2-task-deadline-replacement", map[string]string{
