@@ -696,11 +696,11 @@ func proxyTestCountedRPC(t testing.TB, s *schema.Schema, handlers map[string]api
 	}
 	listener := &proxyCountingListener{Listener: rawListener}
 	router := api.NewRouter()
-	// These raw-payload backends only need API parameter metadata. Do not share
-	// the gateway's mutable planning schema with a running backend.
-	for _, definition := range s.APIs {
-		owned := *definition
-		owned.Params = slices.Clone(definition.Params)
+	// Register only these hand-wired handlers. The gateway's full schema
+	// also contains unrelated generated methods served by other peers.
+	for name := range handlers {
+		owned := *s.APIs[name]
+		owned.Params = slices.Clone(owned.Params)
 		if err := router.Schema.RegisterAPI(&owned); err != nil {
 			t.Fatal(err)
 		}

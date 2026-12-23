@@ -16,6 +16,96 @@ import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 class QueryCodegenTest {
+    @Test fun `nested defaulted input fields retain all wire presence states`() {
+        val schema = Json.decodeFromString<LuxoSchema>("""
+            {"types":{"Input":{"name":"Input","usage":"inputOutput","fields":[{"id":1,"name":"encoder","type":"Int","nullable":true},{"id":2,"name":"value","type":"Int","hasDefault":true},{"id":3,"name":"states","type":"Enum","typeName":"State","isList":true,"nullable":true,"hasDefault":true},{"id":4,"name":"kind","type":"Enum","typeName":"State","hasDefault":true},{"id":5,"name":"maybeKind","type":"Enum","typeName":"State","nullable":true,"hasDefault":true}]},"InputInput":{"name":"InputInput","usage":"output","fields":[{"id":1,"name":"label","type":"String"}]},"LuxoOptional":{"name":"LuxoOptional","usage":"output","fields":[{"id":1,"name":"label","type":"String"}]}},"enums":{"State":{"name":"State","values":["OPEN"]}},"apis":{"save":{"id":7,"name":"save","module":"test","returnType":"Input","params":[{"id":1,"name":"input","type":"Model","typeName":"Input"}]}}}
+        """.trimIndent())
+        val generated = LuxoCodegen.genTypes(schema, "probe")
+        assertContains(generated, "val encoder: Long?,")
+        compileAndRun("package probe", generated, """
+            package probe
+            import com.luxo.client.*
+            import com.luxo.client.LuxoOptional as RuntimeOptional
+            import kotlinx.serialization.json.*
+            fun main() {
+                val open = State.fromValue("OPEN")
+                val cases = listOf(
+                    Triple(LuxoInputInput(encoder = null), byteArrayOf(0, 1, 0, 0), "{\"encoder\":null}"),
+                    Triple(LuxoInputInput(encoder = 0, value = 0, states = RuntimeOptional.Present(null)),
+                        byteArrayOf(0, 1, 1, 0, 2, 0, 3, 0, 0), "{\"encoder\":0,\"value\":0,\"states\":null}"),
+                    Triple(LuxoInputInput(encoder = null, states = RuntimeOptional.Present(emptyList())),
+                        byteArrayOf(0, 1, 0, 3, 1, 0, 0), "{\"encoder\":null,\"states\":[]}"),
+                    Triple(LuxoInputInput(encoder = null, states = RuntimeOptional.Present(listOf(open)), kind = open,
+                        maybeKind = RuntimeOptional.Present(open)),
+                        byteArrayOf(8, 1, 0, 3, 1, 1, 4, 79, 80, 69, 78, 4, 4, 79, 80, 69, 78, 5, 1, 4, 79, 80, 69, 78, 0),
+                        "{\"encoder\":null,\"states\":[\"OPEN\"],\"kind\":\"OPEN\",\"maybeKind\":\"OPEN\"}"),
+                )
+                for ((input, bytes, json) in cases) {
+                    check(LuxoEncoder().apply { input.writeLuxo(this) }.bytes().contentEquals(bytes))
+                    check(input.toLuxoJson().toString() == json)
+                }
+                val output = decodeJSONInput(buildJsonObject { put("states", JsonNull) })
+                check(output.states.isSelected && output.states.value() == null && !output.value.isSelected)
+                check(!InputInput().label.isSelected)
+                check(!LuxoOptional().label.isSelected)
+            }
+        """.trimIndent())
+    }
+
+    @Test fun `database model defaults preserve input presence and output selection`() {
+        val schema = Json.decodeFromString<LuxoSchema>("""
+            {
+              "models": {
+                "StockRecord": {
+                  "name": "StockRecord",
+                  "usage": "inputOutput",
+                  "fields": [
+                    {"id": 1, "name": "id", "type": "Int", "primaryKey": true},
+                    {"id": 2, "name": "quantity", "type": "Int", "hasDefault": true},
+                    {"id": 3, "name": "count", "type": "Int", "nullable": true, "hasDefault": true},
+                    {"id": 4, "name": "enabled", "type": "Boolean", "hasDefault": true},
+                    {"id": 5, "name": "flags", "type": "Boolean", "isList": true, "nullable": true, "hasDefault": true}
+                  ]
+                }
+              },
+              "apis": {
+                "saveRecord": {"id": 7, "name": "saveRecord", "module": "test", "returnType": "StockRecord",
+                  "params": [{"id": 1, "name": "value", "type": "Model", "typeName": "StockRecord"}]}
+              }
+            }
+        """.trimIndent())
+        compileAndRun("package probe", LuxoCodegen.genTypes(schema, "probe"), """
+            package probe
+            import com.luxo.client.*
+            import kotlinx.serialization.json.*
+
+            fun main() {
+                val cases = listOf(
+                    Triple(StockRecordInput(id = 7), byteArrayOf(0, 1, 14, 0), "{\"id\":7}"),
+                    Triple(StockRecordInput(id = 7, count = LuxoOptional.Present(null), flags = LuxoOptional.Present(null)),
+                        byteArrayOf(0, 1, 14, 3, 0, 5, 0, 0), "{\"id\":7,\"count\":null,\"flags\":null}"),
+                    Triple(StockRecordInput(id = 7, quantity = 0, count = LuxoOptional.Present(0),
+                        enabled = false, flags = LuxoOptional.Present(emptyList())),
+                        byteArrayOf(0, 1, 14, 2, 0, 3, 1, 0, 4, 0, 5, 1, 0, 0),
+                        "{\"id\":7,\"quantity\":0,\"count\":0,\"enabled\":false,\"flags\":[]}"),
+                    Triple(StockRecordInput(id = 7, flags = LuxoOptional.Present(listOf(false, true))),
+                        byteArrayOf(0, 1, 14, 5, 1, 2, 0, 1, 0), "{\"id\":7,\"flags\":[false,true]}"),
+                )
+                for ((input, bytes, json) in cases) {
+                    check(LuxoEncoder().apply { input.writeLuxo(this) }.bytes().contentEquals(bytes))
+                    check(input.toLuxoJson().toString() == json)
+                }
+                val binary = decodeStockRecord(LuxoDecoder(byteArrayOf(0, 3, 0, 4, 0, 0)))
+                val json = decodeJSONStockRecord(buildJsonObject { put("count", JsonNull); put("enabled", false) })
+                for (output in listOf(binary, json)) {
+                    check(output.count.isSelected && output.count.value() == null)
+                    check(output.enabled.isSelected && !output.enabled.value())
+                    check(!output.id.isSelected && !output.quantity.isSelected && !output.flags.isSelected)
+                }
+            }
+        """.trimIndent())
+    }
+
     @Test fun `nullable JSON generated codecs normalize public null while preserving selection and required JSON`() {
         val fields = listOf(LuxoField(1, "optional", "JSON", nullable = true), LuxoField(2, "required", "JSON"),
             LuxoField(3, "values", "JSON", nullable = true, isList = true))

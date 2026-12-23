@@ -8,6 +8,17 @@ import (
 
 var errNilObjectVisitor = errors.New("JSON object visitor is required")
 
+// CaptureScalar retains a borrowed token from VisitObject. Only the last
+// value is decoded, but a discarded token still has its own depth budget.
+func CaptureScalar(slot *[]byte, value []byte) error {
+	previous := *slot
+	*slot = value
+	if len(previous) < minOverDepthJSONSize {
+		return nil
+	}
+	return checkLargeJSONDepth(previous)
+}
+
 // VisitObject validates one complete object and visits fields in input order.
 // Names are unescaped and valid only during visit. Values borrow raw, never the
 // pooled reader; raw must stay immutable while the caller uses those slices.

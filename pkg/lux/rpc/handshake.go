@@ -7,18 +7,20 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/rpc/contract"
 )
 
 // ProtocolVersion identifies the complete internal RPC contract, independently
 // of the product version and public SDK wire format. Peers must match exactly.
-const ProtocolVersion uint32 = 4
+const ProtocolVersion = contract.ProtocolVersion
 
 const handshakeTimeout = 5 * time.Second
-const protocolMagic = "LUXORPC\x00"
+const protocolMagic = "LRPC"
 
 func protocolPreface() [12]byte {
 	var preface [12]byte
-	copy(preface[:8], protocolMagic)
+	copy(preface[:4], protocolMagic)
 	binary.BigEndian.PutUint32(preface[8:], ProtocolVersion)
 	return preface
 }
@@ -30,9 +32,9 @@ type handshakeExchangeDeadline struct{}
 func (handshakeExchangeDeadline) Error() string { return context.DeadlineExceeded.Error() }
 func (handshakeExchangeDeadline) Unwrap() error { return context.DeadlineExceeded }
 
-// initiateHandshake runs only for a newly dialed connection, never on pool hits.
+// handshake runs only for a newly dialed connection, never on pool hits.
 // Cancellation closes the connection instead of racing a deadline reset.
-func initiateHandshake(ctx context.Context, conn net.Conn, timeout time.Duration) error {
+func (expected *requestContract) handshake(ctx context.Context, conn net.Conn, timeout time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -47,7 +49,7 @@ func initiateHandshake(ctx context.Context, conn net.Conn, timeout time.Duration
 	if ctx.Done() != nil {
 		stop = context.AfterFunc(ctx, func() { conn.Close() })
 	}
-	err := exchangePreface(conn)
+	err := expected.exchangePreface(conn)
 	if stop != nil {
 		stop()
 	}
@@ -66,18 +68,31 @@ func initiateHandshake(ctx context.Context, conn net.Conn, timeout time.Duration
 	return conn.SetDeadline(time.Time{})
 }
 
-func exchangePreface(conn net.Conn) error {
+func (expected *requestContract) exchangePreface(conn net.Conn) error {
 	preface := protocolPreface()
-	if err := writePreface(conn, &preface); err != nil {
+	hello := preface[:]
+	if expected != nil {
+		if expected.err != nil {
+			return expected.err
+		}
+		hello = expected.hello
+	}
+	if err := writePreface(conn, hello); err != nil {
 		return err
 	}
 	if _, err := io.ReadFull(conn, preface[:]); err != nil {
 		return err
 	}
-	return validatePreface(preface)
+	if err := validatePreface(preface); err != nil {
+		return err
+	}
+	if id := binary.BigEndian.Uint32(preface[4:]); id != 0 {
+		return expected.mismatch(id)
+	}
+	return nil
 }
 
-func acceptHandshake(conn net.Conn) error {
+func (methods serviceMethods) handshake(conn net.Conn) error {
 	if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return err
 	}
@@ -87,21 +102,35 @@ func acceptHandshake(conn net.Conn) error {
 	}
 	// Only recognized RPC peers receive the local version. No request is read
 	// before both ends have identified the same complete protocol contract.
-	if string(preface[:8]) != protocolMagic {
+	if string(preface[:4]) != protocolMagic {
 		return fmt.Errorf("rpc: invalid protocol preface")
 	}
-	local := protocolPreface()
-	if err := writePreface(conn, &local); err != nil {
+	versionErr := validatePreface(preface)
+	var mismatch uint32
+	if versionErr == nil {
+		id, err := methods.compare(conn, binary.BigEndian.Uint32(preface[4:]))
+		if err != nil {
+			return err
+		}
+		mismatch = id
+	}
+	// The peer header has been consumed. Reuse its storage for our reply.
+	preface = protocolPreface()
+	binary.BigEndian.PutUint32(preface[4:], mismatch)
+	if err := writePreface(conn, preface[:]); err != nil {
 		return err
 	}
-	if err := validatePreface(preface); err != nil {
-		return err
+	if versionErr != nil {
+		return versionErr
+	}
+	if mismatch != 0 {
+		return ErrContractMismatch
 	}
 	return conn.SetDeadline(time.Time{})
 }
 
 func validatePreface(preface [12]byte) error {
-	if string(preface[:8]) != protocolMagic {
+	if string(preface[:4]) != protocolMagic {
 		return fmt.Errorf("rpc: invalid protocol preface")
 	}
 	version := binary.BigEndian.Uint32(preface[8:])
@@ -111,8 +140,8 @@ func validatePreface(preface [12]byte) error {
 	return nil
 }
 
-func writePreface(conn net.Conn, preface *[12]byte) error {
-	n, err := conn.Write(preface[:])
+func writePreface(conn net.Conn, preface []byte) error {
+	n, err := conn.Write(preface)
 	if err == nil && n != len(preface) {
 		return io.ErrShortWrite
 	}

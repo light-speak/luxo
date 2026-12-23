@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,6 +10,34 @@ import (
 	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
 )
+
+func TestStructEmissionReusesFieldMetadata(t *testing.T) {
+	g := defaultGenerator()
+	decl := &ast.TypeDecl{Name: "Article", Fields: []*ast.FieldDecl{
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+		{Name: "标题", Type: &ast.TypeRef{Name: "String"}},
+		{Name: strings.Repeat("a", 104), Type: &ast.TypeRef{Name: "String"}},
+	}}
+	var fields []fieldInfo
+	var width, typeWidth int
+	metadata := testing.AllocsPerRun(20, func() {
+		fields, width, typeWidth = g.collectFieldInfos(decl.Fields, nil)
+	})
+	var expected strings.Builder
+	expected.WriteString("type Article struct {\n")
+	for _, f := range fields {
+		fmt.Fprintf(&expected, "\t%-*s %-*s `json:%q`\n", width, f.goName, typeWidth, f.goType, f.jsonTag)
+	}
+	expected.WriteString("}\n")
+	var out strings.Builder
+	out.Grow(expected.Len() * 32)
+	total := testing.AllocsPerRun(20, func() {
+		g.generateTypeStruct(&out, decl, nil)
+	})
+	if !strings.HasSuffix(out.String(), expected.String()) || total > metadata {
+		t.Fatalf("aligned struct changed or needed more than the field metadata: %v vs %v", total, metadata)
+	}
+}
 
 func TestCollectFieldInfosUsesExactCapacity(t *testing.T) {
 	fields := []*ast.FieldDecl{

@@ -1,8 +1,8 @@
 package codegen
 
-import "strings"
+import "io"
 
-func writeGatewayProxy(b *strings.Builder) {
+func writeGatewayProxy(b io.StringWriter) {
 	b.WriteString(gatewayProxyHandler)
 	b.WriteString(gatewayProxyPreflight)
 	b.WriteString(gatewayProxyMerge)

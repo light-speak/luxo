@@ -32,6 +32,7 @@ import okhttp3.Response
 object LuxoCodegen {
 
     private const val modelDepthParameter = "`\$modelDepth`"
+    private const val structuredOptional = "com.luxo.client.LuxoOptional"
     private fun depthFunction(name: String): String = "`$name\$depth`"
 
     private fun StringBuilder.modelDepthCheck(nonempty: String? = null, indent: String = "    ") {
@@ -388,7 +389,8 @@ object LuxoCodegen {
                 append(generateKotlinDecoders(t.name, t.fields, schema, usages))
             }
             if (hasInputUsage(usage)) {
-                append(generateKotlinDeclaration(inputTypeName(t.name, usages), t.fields, schema, usages, output = false))
+                append(generateKotlinDeclaration(inputTypeName(t.name, usages), t.fields, schema, usages, output = false,
+                    requireFields = true))
             }
         }
 
@@ -413,13 +415,20 @@ object LuxoCodegen {
         schema: LuxoSchema,
         usages: TypeUsages,
         output: Boolean,
+        requireFields: Boolean = false,
     ): String = buildString {
         if (!output) appendLine("@Serializable")
         appendLine("data class $name(")
         for ((index, field) in fields.withIndex()) {
             val base = resolveFieldType(field, schema, usages, input = !output)
             val value = if (field.nullable) "$base?" else base
-            val type = if (output) "Selected<$value> = Selected.unselected()" else if (field.nullable) "$value = null" else value
+            val type = when {
+                output -> "Selected<$value> = Selected.unselected()"
+                field.hasDefault && field.nullable -> "$structuredOptional<$base> = $structuredOptional.Absent"
+                field.hasDefault -> "$base? = null"
+                field.nullable && !requireFields -> "$value = null"
+                else -> value
+            }
             val comma = if (index < fields.lastIndex) "," else ""
             if (output) appendLine("    @get:LuxoSelectionField(\"${field.name}\")")
             appendLine("    val ${field.name}: $type$comma")
@@ -436,9 +445,11 @@ object LuxoCodegen {
 
 	private fun generateKotlinBinaryEncoder(fields: List<LuxoField>, schema: LuxoSchema): String = buildString {
 		val arenaTerms = fields.filter { !it.isList && (it.type == "String" || it.type == "Enum") }.map {
-			val value = kotlinBinaryFieldReference(it)
-			val raw = if (it.type == "Enum") "$value${if (it.nullable) "?." else "."}rawValue" else value
-			if (it.nullable) "($raw?.let(::luxoUtf8Length) ?: 0)" else "luxoUtf8Length($raw)"
+			val source = kotlinBinaryFieldReference(it)
+            val nullable = it.nullable || it.hasDefault
+			val value = if (it.nullable && it.hasDefault) "($source as? $structuredOptional.Present)?.value" else source
+			val raw = if (it.type == "Enum") "$value${if (nullable) "?." else "."}rawValue" else value
+			if (nullable) "($raw?.let(::luxoUtf8Length) ?: 0)" else "luxoUtf8Length($raw)"
 		}
 		appendLine("    override fun writeLuxo(encoder: LuxoEncoder) {")
         appendLine("        ${depthFunction("writeLuxo")}(encoder, 1)")
@@ -459,11 +470,13 @@ object LuxoCodegen {
         modelDepthCheck(indent = "        ")
         appendLine("        return buildJsonObject {")
         for (field in fields) {
-            val value = "this@$name.${field.name}"
-            val expression = if (field.nullable) {
-                "$value?.let { value -> ${kotlinJSONValue(field, "value", schema)} } ?: JsonNull"
-            } else kotlinJSONValue(field, value, schema)
-            appendLine("            put(\"${field.name}\", $expression)")
+            val source = "this@$name.${field.name}"
+            withKotlinInputField(this, field, source, "            ") { value, indent ->
+                val expression = if (field.nullable) {
+                    "$value?.let { value -> ${kotlinJSONValue(field, "value", schema)} } ?: JsonNull"
+                } else kotlinJSONValue(field, value, schema)
+                appendLine("${indent}put(\"${field.name}\", $expression)")
+            }
         }
         appendLine("        }")
         appendLine("    }")
@@ -492,21 +505,44 @@ object LuxoCodegen {
         if (field.type == "JSON" && !field.isList) "$value == null || $value === JsonNull" else "$value == null"
 
 	private fun writeKotlinBinaryField(out: StringBuilder, field: LuxoField, schema: LuxoSchema) {
-		val value = kotlinBinaryFieldReference(field)
-		out.appendLine("        encoder.writeVarint(${field.id}L)")
-		if (!field.nullable) {
-			writeKotlinBinaryValue(out, field, value, schema, "        ")
-			return
-		}
-		val local = "_${field.name}Value"
-		out.appendLine("        val $local = $value")
-		out.appendLine("        if (${kotlinNullCondition(field, local)}) {")
-		out.appendLine("            encoder.writeBool(false)")
-		out.appendLine("        } else {")
-		out.appendLine("            encoder.writeBool(true)")
-		writeKotlinBinaryValue(out, field, local, schema, "            ")
-		out.appendLine("        }")
+        val source = kotlinBinaryFieldReference(field)
+        withKotlinInputField(out, field, source, "        ") { value, indent ->
+            out.appendLine("${indent}encoder.writeVarint(${field.id}L)")
+            if (field.nullable) {
+                val local = "_${field.name}Value"
+                out.appendLine("${indent}val $local = $value")
+                out.appendLine("${indent}if (${kotlinNullCondition(field, local)}) {")
+                out.appendLine("$indent    encoder.writeBool(false)")
+                out.appendLine("${indent}} else {")
+                out.appendLine("$indent    encoder.writeBool(true)")
+                writeKotlinBinaryValue(out, field, local, schema, "$indent    ")
+                out.appendLine("${indent}}")
+            } else {
+                writeKotlinBinaryValue(out, field, value, schema, indent)
+            }
+        }
 	}
+
+    private inline fun withKotlinInputField(
+        out: StringBuilder,
+        field: LuxoField,
+        source: String,
+        indent: String,
+        write: (value: String, indent: String) -> Unit,
+    ) {
+        if (!field.hasDefault) {
+            write(source, indent)
+            return
+        }
+        if (field.nullable) {
+            out.appendLine("${indent}if ($source is $structuredOptional.Present) {")
+            write("$source.value", "$indent    ")
+        } else {
+            out.appendLine("${indent}if ($source != null) {")
+            write(source, "$indent    ")
+        }
+        out.appendLine("${indent}}")
+    }
 
 	internal fun writeKotlinBinaryValue(
 		out: StringBuilder,

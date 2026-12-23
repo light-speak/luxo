@@ -61,7 +61,7 @@ func TestAwaitTransports(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  counted:=&awaitListener{Listener:listener};server:=rpc.NewServer(router);done:=make(chan error,1)
  go func(){done<-server.Serve(counted)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close();id:=router.Schema.APIs["run"].ID
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close();id:=router.Schema.APIs["run"].ID
  for mode:=int64(1);mode<=4;mode++{for _,transport:=range []string{"JSON","Binary","LRPC","LRPCTrace"}{for _,value:=range []int64{mode,0}{
   var params codec.Encoder;params.WriteFieldInt(1,value);params.WriteEnd()
   want:=500;if value==0{want=200}

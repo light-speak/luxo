@@ -1,8 +1,8 @@
 package codegen
 
 import (
+	"bytes"
 	"fmt"
-	"strings"
 
 	"github.com/light-speak/luxo/pkg/semantic"
 )
@@ -12,6 +12,7 @@ import (
 // an explicit backend. Rate limits default to per-process memory and cannot
 // be disabled. Connection addresses never choose an adapter.
 type EntryBackends struct {
+	rpc       *compiledRPCModules
 	Events    string
 	Queue     string
 	Cache     string
@@ -70,7 +71,7 @@ func (selection EntryBackends) validatedModules(result *semantic.Result) ([]modu
 	return modules, nil
 }
 
-func writeCacheBackendImport(b *strings.Builder, backend string) {
+func writeCacheBackendImport(b *bytes.Buffer, backend string) {
 	path := "github.com/light-speak/luxo/pkg/lux/cache"
 	if backend == "redis" {
 		path += "/redis"
@@ -90,14 +91,14 @@ func entryBackendSelection(options []EntryBackends) (EntryBackends, error) {
 	return EntryBackends{}, nil
 }
 
-func writeBackendGuard(b *strings.Builder, name, selection string) {
+func writeBackendGuard(b *bytes.Buffer, name, selection string) {
 	if !backendEnabled(selection) {
 		selection = "none"
 	}
 	writeStartupRegistration(b, "backend selection", fmt.Sprintf("env.CheckBackend(%q, %q)", name, selection))
 }
 
-func writeSelectedEventBus(b *strings.Builder, selection string) {
+func writeSelectedEventBus(b *bytes.Buffer, selection string) {
 	writeBackendGuard(b, "LUXO_EVENT_BACKEND", selection)
 	if selection == "memory" {
 		b.WriteString("\teventBus := event.NewChanBus(256)\n")
@@ -109,7 +110,7 @@ func writeSelectedEventBus(b *strings.Builder, selection string) {
 	writeBackendCleanup(b, "eventBus", "event bus")
 }
 
-func writeSelectedQueue(b *strings.Builder, selection string) {
+func writeSelectedQueue(b *bytes.Buffer, selection string) {
 	writeBackendGuard(b, "LUXO_QUEUE_BACKEND", selection)
 	if !backendEnabled(selection) {
 		return
@@ -124,16 +125,16 @@ func writeSelectedQueue(b *strings.Builder, selection string) {
 }
 
 // Report shutdown errors without skipping the remaining deferred cleanup.
-func writeBackendCleanup(b *strings.Builder, variable, label string) {
+func writeBackendCleanup(b *bytes.Buffer, variable, label string) {
 	fmt.Fprintf(b, "\tdefer func() {\n\t\tif err := %s.Close(); err != nil {\n\t\t\tfmt.Fprintln(os.Stderr, %q, err)\n\t\t}\n\t}()\n\n", variable, "error: close "+label+":")
 }
 
-func writeRequiredNATSURL(b *strings.Builder, variable string) {
+func writeRequiredNATSURL(b *bytes.Buffer, variable string) {
 	fmt.Fprintf(b, "\t%s, err := env.Required(\"NATS_URL\")\n", variable)
 	b.WriteString("\tif err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }\n")
 }
 
-func writeEventBackendImport(b *strings.Builder, backend string) {
+func writeEventBackendImport(b *bytes.Buffer, backend string) {
 	path := "github.com/light-speak/luxo/pkg/lux/event"
 	if backend == "nats" {
 		path = "github.com/light-speak/luxo/pkg/lux/nats/event"
@@ -141,7 +142,7 @@ func writeEventBackendImport(b *strings.Builder, backend string) {
 	fmt.Fprintf(b, "\tevent %q\n", path)
 }
 
-func writeQueueBackendImports(b *strings.Builder, backend string) {
+func writeQueueBackendImports(b *bytes.Buffer, backend string) {
 	if !backendEnabled(backend) {
 		return
 	}
@@ -164,7 +165,7 @@ func (p entryReadiness) enabled() bool {
 	return p.database != "" || p.eventNATS || p.queueNATS || p.rateLimitRedis
 }
 
-func (p entryReadiness) writeArguments(b *strings.Builder) {
+func (p entryReadiness) writeArguments(b *bytes.Buffer) {
 	if p.database != "" {
 		b.WriteString(", ")
 		b.WriteString(p.database)
@@ -180,7 +181,7 @@ func (p entryReadiness) writeArguments(b *strings.Builder) {
 	}
 }
 
-func (p entryReadiness) writeQueueSelection(b *strings.Builder) {
+func (p entryReadiness) writeQueueSelection(b *bytes.Buffer) {
 	if p.queueNATS {
 		writeBackendInitialization(b, "queueReadiness", "taskQueue.ReadinessProbe(env.GetOrDefault(\""+natsJetStreamReadinessEnv+"\", \"false\"))")
 	}
@@ -208,7 +209,7 @@ func (selection EntryBackends) router(cache, limits bool) routerBackends {
 
 func (r routerBackends) shared() bool { return r.rateLimit == "redis" }
 
-func (r routerBackends) writeImports(b *strings.Builder, needsAPI bool) {
+func (r routerBackends) writeImports(b *bytes.Buffer, needsAPI bool) {
 	if needsAPI || r.cache != "" || r.shared() {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/api\"\n")
 	}
@@ -221,18 +222,18 @@ func (r routerBackends) writeImports(b *strings.Builder, needsAPI bool) {
 }
 
 // Reject a mismatched build or an unavailable limiter before auto-migration.
-func (r routerBackends) writeRateLimit(b *strings.Builder) {
+func (r routerBackends) writeRateLimit(b *bytes.Buffer) {
 	if r.rateLimit != "" {
 		writeBackendGuard(b, "LUXO_RATE_LIMIT_BACKEND", r.rateLimit)
 	}
 	if r.shared() {
 		b.WriteString("\trateLimitStore, err := redis.OpenRateLimit(context.Background())\n")
-		b.WriteString("\tcheckStartup(\"fatal: rate limit:\", err)\n")
+		b.WriteString("\tentrypoint.ExitOnError(\"fatal: rate limit:\", err)\n")
 		writeBackendCleanup(b, "rateLimitStore", "rate limit store")
 	}
 }
 
-func (r routerBackends) writeGateway(b *strings.Builder, service string) {
+func (r routerBackends) writeGateway(b *bytes.Buffer, service string) {
 	if r.cache == "" && !r.shared() {
 		b.WriteString("\tgw := luvia.New()\n")
 		return

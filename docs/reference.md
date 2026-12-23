@@ -43,7 +43,7 @@ The [benchmark report](benchmarks.md) contains Go RPC, PostgreSQL, SDK, and brow
 
 Luxo is a backend programming language, not only a schema DSL. Its scalar types are `Int`, `Float`, `String`, `Boolean`, `DateTime`, `Duration`, `UUID`, `Decimal`, `Bytes`, and `JSON`; generic runtime types include `Result<T>`, `Channel<T>`, `Page<T>`, and `Cursor<T>`. Luxo compiles to Go.
 
-DateTime preserves nanoseconds in both JSON and Binary. JSON requires timezone-bearing RFC3339 with at most nine fractional digits and UTC years 0000–9999; Binary carries floor Unix seconds plus unsigned nanoseconds. Excess precision and out-of-range values are rejected. This pre-release change requires matching regenerated services and SDKs, with no legacy time fallback. Database storage precision and performance are separate acceptance gates. Internal RPC is now version 4, adding explicit nullable root responses. The core and all four SDK generators implement this envelope; final candidate acceptance remains incomplete and the release is not frozen.
+DateTime preserves nanoseconds in both JSON and Binary. JSON requires timezone-bearing RFC3339 with at most nine fractional digits and UTC years 0000–9999. Binary carries floor Unix seconds plus unsigned nanoseconds. Excess precision and out-of-range values are rejected. Regenerate services and SDKs together. Database precision and performance have separate acceptance tests.
 
 PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. Sub-microsecond digits are truncated at this storage boundary; generated Create/CreateMany results and later API reads contain the actual stored value. JSON/Binary transport still preserves nanoseconds. See [PostgreSQL date/time types](https://www.postgresql.org/docs/16/datatype-datetime.html).
 
@@ -263,6 +263,23 @@ transport callers must provide `$select` themselves. Explicit selections return
 `Foo<true>` and preserve field presence exactly: unselected, selected `null`, or
 selected value. Input DTOs remain strict; shared input/output types generate
 `Foo` and `FooInput` separately.
+
+In a nested `type` input, `count: Int?` requires the key and accepts `null`.
+With `count: Int? = 9`, leaving the key out gives `9`. Sending `null` or `0`
+preserves that value. Generated model inputs mark omittable fields with
+`hasDefault` in the Schema. On a partial save, omitting a column preserves
+its value. An explicit `null` can clear a nullable column. Using `save()` in
+another function does not make required fields optional on a full input.
+
+For [`DefaultProbe`](../tests/sdk-interop/schema.luxo), omit `count` to use
+its default of 9. Each example below sends an explicit null instead.
+
+| Generated client | Input |
+| --- | --- |
+| [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) | `{ encoder: null, count: null }` |
+| [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) | `DefaultProbeInput(encoder: null, count: const sdk.LuxoOptional.present(null))` |
+| [Kotlin](../tests/sdk-interop/kotlin/src/main/kotlin/app/GoProtocolConsumer.kt) | `DefaultProbeInput(encoder = null, count = LuxoOptional.Present(null))` |
+| [Swift](../tests/sdk-interop/swift/Consumer.swift.txt) | `DefaultProbeInput(encoder: nil, count: .present(nil))` |
 
 ### Real-time Streams
 
@@ -492,9 +509,15 @@ metadata.
 
 ### Wire Compatibility
 
-`luxo.lock` v2 pins model/type/event field IDs, API IDs, parameter IDs, and their wire types. `luxo gen` rejects breaking changes before rewriting the lock. Use `--allow-breaking` only when every deployed producer and consumer will be regenerated together.
+Commit `luxo.lock` with the source. Version 3 records registered methods, owners, call modes, field and parameter IDs, types, and what happens when an input is omitted. Removed IDs stay reserved. Two branches may still allocate the same ID independently.
 
-Compatibility here means a new server continues accepting old clients, so compatible releases should deploy servers before regenerated clients. Adding a model/type field or an optional API parameter is compatible in that direction. Removing or changing a field/parameter, adding a required parameter, changing an API return type, removing an API, or changing an event payload is breaking. Removed IDs stay reserved and are never reused.
+Each method must generate exactly one handler registration. If `luxo gen` reports zero registrations for `api total(price: Int): Int`, provide a function body or implement it with `@native`. Only supported inferred operations can omit both.
+
+If the lock goes missing, `luxo gen` stops before replacing an existing schema or generated Go file. Restore the original lock from version control. If both the lock and the outputs are gone, the sources alone cannot distinguish a new project from one that lost its history.
+
+In CI, run `luxo gen --check --base-lock path/to/target.lock` with a trusted v3 lock from the target branch. This checks IDs, contracts and generated files without writing files or opening a database. An explicitly empty baseline path is an error. If IDs conflict, reconcile the declarations and regenerate against the target lock. Use `--allow-breaking` only for intentional contract changes with a coordinated rebuild of every consumer. It cannot override a baseline ID conflict or replace an older lock format.
+
+For a pre-v3 project, preserve the original checkout and lock. Generate a fresh v3 project from the same source in a separate directory. Rebuild the services, gateway and SDK clients together. Do not mix releases or recreate the database to change wire IDs.
 
 
 ### Studio Registration Transport Security
@@ -509,7 +532,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-On `main`, the cross-repository Swift CI checks out commit `c4819c678e832e79478ac3168ce5c0ed87ac6c2b` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+The Swift interoperability job checks out commit `f6ca30f46896a293b3f6d778a792e27a9eb2c8db` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 
@@ -572,7 +595,26 @@ frozen release or a replacement for RPC peer authentication.
 
 The unreleased internal protocol does not retain old-gateway compatibility or automatic fallback. Regenerate, rebuild, and deploy gateways and services together from the same verified core commit. This does not change the public SDK HTTP/WebSocket JSON/Binary formats.
 
-Each new TCP connection exchanges a fixed preface and requires an exact `rpc.ProtocolVersion` match before business requests. Pooled connections do not repeat the handshake. New connections, reconnects, and newly opened stream connections incur one extra network RTT, subject to separate performance acceptance. Requests use one kind/flags/token/optional-trace/body format; historical trace-request decoders are removed. Version checks do not replace authentication or schema/lock ID consistency checks.
+LRPC v5 checks the version and required methods in one round trip on each new TCP connection. Each method adds 36 bytes to the client's opening message. The service checks the ID and compiler-generated signature against registered routes before accepting calls. A method mismatch stops the connection with `rpc.ErrContractMismatch`. Reusing a connection adds no handshake bytes. Peers still need separate authentication.
+
+Verify the exact binaries you plan to deploy. For a gateway with `shop` and `billing`, run these commands from the project root.
+
+```sh
+go build -o ./bin/gateway ./lucis/gateway
+go build -o ./bin/service-shop ./lucis/shop
+go build -o ./bin/service-billing ./lucis/billing
+luxo rpc verify
+```
+
+Give each service the explicit output name `bin/service-<name>`. This keeps Go's default binary names from colliding. For a service named `app` or `gateway`, build from `./lucis/modules/<name>`. On Windows, append `.exe` to each output path.
+
+The CLI reads the contract embedded in `./bin/gateway` and follows service dependencies. It runs no binaries and needs no database. Use `luxo rpc verify ./dist` for a different directory. The check covers forwarded calls, remote loaders and modules the gateway contacts only for readiness, even those with no RPC methods. Supply one complete build per service.
+
+For separate CI jobs, export each trusted executable's contract with `--rpc-contract` before application startup. Pass the caller first, for example `luxo rpc verify gateway.json shop.json billing.json`. A service or combined app from the target branch can also supply the first file. The remaining files must come from standalone services. If entry metadata is missing or inconsistent, regenerate and rebuild with the same toolchain.
+
+This checks service, method, ID and signature, including referenced types and defaults. It does not authenticate binaries, inspect a live deployment or verify external SDKs. Build clients and gateways from the same generated contract.
+
+In Go, use `rpc.NewClient(addr, router.Schema)` with the local generated schema. For a gateway, call `rpc.BindGatewayClients(clients, router.Schema)` after registering schemas and before any probes or calls. Only omit the schema when both peers use entirely hand-wired routes.
 
 Internal relation resolvers now require `keys` (field 1) and `shape` (field 2: bit 0 list, bit 1 nullable). Each response group is the canonical field value, including presence and length, with an object or columnar-list body generated by the target service. The gateway validates and copies those bytes without model decoding/re-encoding. Required missing objects and multiple rows for a single relation fail; empty lists and selected null values remain distinct.
 

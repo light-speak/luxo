@@ -55,6 +55,7 @@ export interface LuxoField {
   type: string
   typeName?: string // original Luxo type (User, MemberRole, etc.)
   nullable?: boolean
+  hasDefault?: boolean
   isList?: boolean
   list?: boolean // alias for isList
   relation?: boolean // true if relation field (not DB column)

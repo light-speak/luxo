@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/ast"
-	"github.com/light-speak/luxo/pkg/lockfile"
 	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/str"
@@ -25,7 +25,7 @@ func receiverName(name string) string {
 }
 
 func validateStableIDs(ids StableIDs) error {
-	if _, err := lockfile.ValidateAssignments("apis", ids.APIs, nil, codec.MaxAPIID); err != nil {
+	if _, err := wire.ValidateSpace("apis", ids.APIs, func(id int) int { return id }, codec.MaxAPIID); err != nil {
 		return err
 	}
 	for _, group := range []struct {
@@ -35,14 +35,14 @@ func validateStableIDs(ids StableIDs) error {
 	}{
 		{"models", ids.ModelFields, codec.MaxSelectionFieldID},
 		{"events", ids.EventFields, codec.MaxEventFieldID},
-		{"params", ids.APIParams, lockfile.MaxParameterID},
+		{"params", ids.APIParams, codec.MaxParameterID},
 	} {
 		for name, assigned := range group.ids {
 			if name == "" {
 				return fmt.Errorf("stable IDs %s has an empty declaration name", group.name)
 			}
-			if _, err := lockfile.ValidateAssignments(group.name+"."+name, assigned, nil, group.limit); err != nil {
-				return err
+			if _, err := wire.ValidateSpace(name, assigned, func(id int) int { return id }, group.limit); err != nil {
+				return fmt.Errorf("%s: %w", group.name, err)
 			}
 		}
 	}

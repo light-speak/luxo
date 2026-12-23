@@ -212,23 +212,51 @@ func publishGeneratedFiles(ctx context.Context, operations []generationFile) (er
 }
 
 func publishGeneratedFilesAtRoot(ctx context.Context, root *os.Root, operations []generationFile) error {
-	var local [8]plannedGenerationFile
-	plan, err := inspectGenerationOperations(ctx, root, operations, local[:0], "")
-	if err != nil {
-		return err
+	return (&generationPlan{files: operations}).publish(ctx, root)
+}
+
+func (p *generationPlan) publish(ctx context.Context, root *os.Root) error {
+	for batch := true; ; batch = false {
+		var local [8]plannedGenerationFile
+		plan, err := p.inspectOutputs(ctx, root, local[:0])
+		if err != nil {
+			return err
+		}
+		if retained, err := retainCurrentGenerationOutputs(ctx, root, p.files, plan); retained || err != nil {
+			return err
+		}
+		journal, err, retry := prepareInspectedGenerationAttempt(ctx, root, p.files, plan, "", nil, batch)
+		if batch && retry {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		applier := generationEntryApplier{lockInput: p.lockInput}
+		return commitGenerationPublication(ctx, root, journal, applier.apply)
 	}
-	if retained, err := retainCurrentGenerationOutputs(ctx, root, operations, plan); retained || err != nil {
-		return err
+}
+
+func (p *generationPlan) inspectOutputs(ctx context.Context, root *os.Root, storage []plannedGenerationFile) ([]plannedGenerationFile, error) {
+	outputs, err := inspectGenerationOperations(ctx, root, p.files, storage, "")
+	if err != nil || p.lockInput == nil || len(p.lockInput) != 0 {
+		return outputs, err
 	}
-	journal, err, retry := prepareInspectedGenerationAttempt(ctx, root, operations, plan, "", nil, true)
-	if retry {
-		journal, err, _ = prepareGenerationAttempt(ctx, root, operations, "", nil, false)
+	// A first generation has no prior schema or generated code to overwrite
+	// or retire. Inspect the same destinations the publication will touch.
+	for _, output := range outputs {
+		if output.previous == nil {
+			continue
+		}
+		op := p.files[output.operationIndex]
+		if op.path == "luxo.lock" {
+			return nil, errors.New("luxo.lock appeared during generation; rerun luxo gen")
+		}
+		if op.path == "luxo.schema.json" || strings.HasSuffix(op.path, ".gen.go") {
+			return nil, fmt.Errorf("luxo.lock is missing but %s exists; restore the project's lock before generating / 请先恢复项目原有的 luxo.lock", op.path)
+		}
 	}
-	if err != nil {
-		return err
-	}
-	var applier generationEntryApplier
-	return commitGenerationPublication(ctx, root, journal, applier.apply)
+	return outputs, nil
 }
 
 func prepareGenerationPublication(ctx context.Context, root *os.Root, operations []generationFile) (generationJournal, error) {
@@ -1144,6 +1172,27 @@ func applyGenerationPublication(ctx context.Context, root *os.Root, journal gene
 type generationEntryApplier struct {
 	transactionPath string
 	installPath     string
+	lockInput       []byte
+}
+
+// Compare the hard-linked original just before the final identity check.
+// Another writer may have changed the lock while we generated the service.
+func checkLockInput(root *os.Root, transaction *generationTransaction, entry generationEntry, input []byte) error {
+	if entry.Backup == "" && len(input) == 0 {
+		return nil
+	}
+	if entry.Backup != "" && len(input) != 0 {
+		path := generationRecordPath(transaction, entry.Backup, entry.backupRecordPath)
+		info, err := root.Lstat(path)
+		if err != nil {
+			return err
+		}
+		same, err := filepublish.ReadObservedContentsEqual(root, path, info, input)
+		if err != nil || same {
+			return err
+		}
+	}
+	return errors.New("luxo.lock changed during generation; rerun luxo gen")
 }
 
 func (applier *generationEntryApplier) installRecord(transaction *generationTransaction) string {
@@ -1180,6 +1229,11 @@ func (applier *generationEntryApplier) apply(root *os.Root, transaction *generat
 			return err
 		}
 		if err := checkStaleOutputMarker(root, backup, previous); err != nil {
+			return err
+		}
+	}
+	if entry.Path == "luxo.lock" && applier.lockInput != nil {
+		if err := checkLockInput(root, transaction, entry, applier.lockInput); err != nil {
 			return err
 		}
 	}

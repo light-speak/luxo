@@ -37,16 +37,22 @@ func canonicalSealedInput(t *testing.T) (*semantic.Result, StableIDs, *schema.Sc
 		t.Fatal(result.Errors)
 	}
 	lock := lockfile.New()
-	if err := lock.Update(result.Files); err != nil {
+	// The cross-SDK vector fixes Success=1, Failure=2, Pending=3, Nested=4.
+	// Exercise a real incremental history that yields those IDs. A new lock
+	// instead numbers simultaneous additions alphabetically.
+	outcome := file.Sealeds[0]
+	for n := 1; n < len(outcome.Variants); n++ {
+		earlier := *outcome
+		earlier.Variants = outcome.Variants[:n]
+		prior := &ast.File{Name: file.Name, Sealeds: []*ast.SealedDecl{&earlier}}
+		if err := lock.Update(mustWireCatalog(t, []*ast.File{prior})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lock.Update(mustWireCatalog(t, result.Files)); err != nil {
 		t.Fatal(err)
 	}
-	ids := StableIDs{ModelFields: make(map[string]map[string]int), APIs: make(map[string]int), APIParams: make(map[string]map[string]int)}
-	for name, fields := range lock.Types {
-		ids.ModelFields[name] = fields.Fields
-	}
-	for name, api := range lock.APIs {
-		ids.APIs[name], ids.APIParams[name] = api.ID, api.Params
-	}
+	ids := lock.IDs()
 	return result, ids, fixture.Schema
 }
 
@@ -79,7 +85,24 @@ func TestGeneratedSealedHTTPTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runGeneratedCompilation(t, generated, sealedHTTPAssertions)
+	runGeneratedCompilation(t, generated, sealedHTTPAssertions+"\nconst successTag = 1\n")
+}
+
+func TestSealedColdLockUsesCanonicalNames(t *testing.T) {
+	input, _, _ := canonicalSealedInput(t)
+	lock := lockfile.New()
+	if err := lock.Update(mustWireCatalog(t, input.Files)); err != nil {
+		t.Fatal(err)
+	}
+	ids := lock.IDs()
+	if ids.ModelFields["Outcome"]["Success"] != 4 || ids.ModelFields["Outcome"]["Failure"] != 1 {
+		t.Fatal(ids.ModelFields["Outcome"])
+	}
+	generated, err := Generate(input, "generated", GeneratorConfig{IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedCompilation(t, generated, sealedHTTPAssertions+"\nconst successTag = 4\n")
 }
 
 const sealedHTTPAssertions = `package generated
@@ -101,10 +124,10 @@ func TestSealedPublicHTTP(t *testing.T){
   var payload struct{Data json.RawMessage};if err:=json.Unmarshal(response.Body.Bytes(),&payload);err!=nil||string(payload.Data)!=sample.want{t.Fatal(response.Body.String(),err)}
  }
  childMask,err:=codec.AppendSelectionMask(nil,[]byte{1},nil);if err!=nil{t.Fatal(err)}
- mask,err:=codec.AppendSelectionMask(nil,[]byte{1},[]codec.SelectionMaskChild{{FieldID:1,Mask:childMask}});if err!=nil{t.Fatal(err)}
- body,err:=api.EncodeBinaryRequest(router.Schema.APIs["echo"].ID,mask,map[string]any{"value":api.BinaryMessage{1,4,0,1,14,0}},router.Registry.ParamOrder("echo"));if err!=nil{t.Fatal(err)}
+ mask,err:=codec.AppendSelectionMask(nil,[]byte{1 << (successTag-1)},[]codec.SelectionMaskChild{{FieldID:successTag,Mask:childMask}});if err!=nil{t.Fatal(err)}
+ body,err:=api.EncodeBinaryRequest(router.Schema.APIs["echo"].ID,mask,map[string]any{"value":api.BinaryMessage{successTag,4,0,1,14,0}},router.Registry.ParamOrder("echo"));if err!=nil{t.Fatal(err)}
  request:=httptest.NewRequest("POST","/",bytes.NewReader(body));request.Header.Set("X-Luxo-Mode","binary");response:=httptest.NewRecorder();router.ServeHTTP(response,request)
- if response.Code!=200||!bytes.Equal(response.Body.Bytes(),[]byte{1,4,0,1,14,0}){t.Fatal(response.Code,response.Body.Bytes())}
+ if response.Code!=200||!bytes.Equal(response.Body.Bytes(),[]byte{successTag,4,0,1,14,0}){t.Fatal(response.Code,response.Body.Bytes())}
 }
 `
 
@@ -119,19 +142,10 @@ func generateSealedVisibleFixture(t *testing.T, source string) (*GenerateResult,
 		t.Fatal(err)
 	}
 	lock := lockfile.New()
-	if err := lock.Update(view.Files); err != nil {
+	if err := lock.Update(mustWireCatalog(t, view.Files)); err != nil {
 		t.Fatal(err)
 	}
-	ids := StableIDs{ModelFields: make(map[string]map[string]int), APIs: make(map[string]int), APIParams: make(map[string]map[string]int)}
-	for name, fields := range lock.Models {
-		ids.ModelFields[name] = fields.Fields
-	}
-	for name, fields := range lock.Types {
-		ids.ModelFields[name] = fields.Fields
-	}
-	for name, api := range lock.APIs {
-		ids.APIs[name], ids.APIParams[name] = api.ID, api.Params
-	}
+	ids := lock.IDs()
 	generated, err := Generate(view, "generated", GeneratorConfig{IDs: ids})
 	if err != nil {
 		t.Fatal(err)

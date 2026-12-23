@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -31,17 +33,17 @@ func TestInheritedFieldsKeepChildStableIDs(t *testing.T) {
 	if lf.FieldID("Child", "id") != id || len(child.Fields) != 1 {
 		t.Fatal("unstable inherited ID or modified source AST")
 	}
-	if changes := lf.BreakingChanges(input); len(changes) != 0 {
+	if changes := breaking(t, lf, input); len(changes) != 0 {
 		t.Fatalf("unchanged inheritance reported as breaking: %v", changes)
 	}
 	base.Fields[0].Type.Name = "String"
-	changes := lf.BreakingChanges(input)
+	changes := breaking(t, lf, input)
 	if len(changes) != 2 || changes[1].Path != "model Child.id" || changes[1].Before != "Int" || changes[1].After != "String" {
 		t.Fatalf("parent type change did not reach the child wire contract: %v", changes)
 	}
 	base.Fields = nil
 	mustUpdate(t, lf, input)
-	if lf.FieldID("Child", "id") != 0 || len(lf.Models["Child"].Reserved) != 1 || lf.Models["Child"].Reserved[0] != id {
+	if lf.FieldID("Child", "id") != 0 || lf.Models["Child"].NextID <= int64(id) {
 		t.Fatal("removed inherited field ID must remain reserved")
 	}
 }
@@ -94,71 +96,32 @@ func computed(name string) *ast.FieldDecl {
 	return &ast.FieldDecl{
 		Pos:      pos(),
 		Name:     name,
-		Computed: &ast.ComputedField{},
+		Computed: &ast.ComputedField{}, Type: &ast.TypeRef{Name: "Int"},
 	}
 }
 
-func TestLockFileMaintenanceCoversExistingReservedIDs(t *testing.T) {
+func TestLockRetainsRetiredParameterWatermark(t *testing.T) {
 	lf := New()
-	lf.APIs["search"] = &APILock{
-		ID:       4,
-		Params:   map[string]int{"query": 1, "page": 2, "cursor": 3},
-		Reserved: []int{2},
+	decl := api("search")
+	decl.Params = []*ast.ParamDecl{param("query"), param("page"), param("cursor")}
+	input := files(nil, []*ast.ApiDecl{decl})
+	mustUpdate(t, lf, input)
+	decl.Params = decl.Params[:1]
+	mustUpdate(t, lf, input)
+	if lf.APIParamID("search", "page") != 0 || lf.APIs["search"].NextID != 4 {
+		t.Fatal("partial deletion lost next ID")
 	}
-	lf.ensureAPIID("search", []string{"query"})
-	if _, exists := lf.APIs["search"].Params["page"]; exists {
-		t.Fatal("removed API parameter was retained")
+	mustUpdate(t, lf, nil)
+	if lf.RetiredParams["search"] != 4 {
+		t.Fatal("removed API lost its parameter space")
 	}
-	if len(lf.APIs["search"].Reserved) != 2 || lf.APIs["search"].Reserved[0] != 2 || lf.APIs["search"].Reserved[1] != 3 {
-		t.Fatalf("reserved params = %v", lf.APIs["search"].Reserved)
-	}
-
-	lf.ReservedAPI = []int{7}
-	lf.APIs["removed"] = &APILock{ID: 7}
-	lf.reserveRemovedAPIs(map[string]bool{"search": true})
-	if _, exists := lf.APIs["removed"]; exists {
-		t.Fatal("removed API was retained")
-	}
-	lf.computeNextAPI()
-	if lf.nextAPI != 7 {
-		t.Fatalf("next API ID = %d, want 7", lf.nextAPI)
-	}
-
-	lf.Models["User"] = &ModelLock{Reserved: []int{3, 1}}
-	lf.Types = make(map[string]*ModelLock)
-	lf.Events = make(map[string]*ModelLock)
-	lf.Types["Payload"] = &ModelLock{Reserved: []int{4, 2}}
-	lf.Events["Changed"] = &ModelLock{Reserved: []int{6, 5}}
-	lf.APIs["search"].Reserved = []int{9, 8}
-	lf.sortReserved()
-	if lf.Models["User"].Reserved[0] != 1 || lf.Types["Payload"].Reserved[0] != 2 ||
-		lf.Events["Changed"].Reserved[0] != 5 || lf.APIs["search"].Reserved[0] != 8 {
-		t.Fatalf("reserved IDs were not sorted: %#v", lf)
+	mustUpdate(t, lf, input)
+	if lf.APIParamID("search", "query") != 4 || len(lf.RetiredParams) > 0 {
+		t.Fatal("retired parameter ID reused")
 	}
 }
-
-func TestUpdateFieldMetadataReusesCollectedFieldTypes(t *testing.T) {
-	locked := map[string]*ModelLock{"Item": {Fields: map[string]int{"id": 1}}}
-	current := map[string]map[string]string{"Item": {"id": "Int", "retired": "String"}}
-	allocations := testing.AllocsPerRun(20, func() { updateFieldMetadata(locked, current) })
-	if allocations != 0 {
-		t.Fatalf("updating an existing declaration allocated %.0f objects per call", allocations)
-	}
-	got := locked["Item"].FieldTypes
-	if len(got) != 1 || got["id"] != "Int" {
-		t.Fatalf("field metadata = %v", got)
-	}
-}
-
-func TestUpdateContractMetadataToleratesMissingRegisteredAPI(t *testing.T) {
-	lf := New()
-	lf.updateContractMetadata([]*ast.File{{APIs: []*ast.ApiDecl{{
-		Name:       "missing",
-		ReturnType: &ast.TypeRef{Name: "String"},
-	}}}})
-	if len(lf.APIs) != 0 {
-		t.Fatalf("contract metadata registered an API: %#v", lf.APIs)
-	}
+func param(name string) *ast.ParamDecl {
+	return &ast.ParamDecl{Name: name, Type: &ast.TypeRef{Name: "Int"}}
 }
 
 func model(name string, fields ...*ast.FieldDecl) *ast.ModelDecl {
@@ -186,8 +149,8 @@ func files(models []*ast.ModelDecl, apis []*ast.ApiDecl) []*ast.File {
 
 func TestNew(t *testing.T) {
 	lf := New()
-	if lf.Version != 2 {
-		t.Errorf("Version = %d, want 2", lf.Version)
+	if lf.Version != 3 {
+		t.Errorf("Version = %d, want 3", lf.Version)
 	}
 	if len(lf.Models) != 0 {
 		t.Error("Models should be empty")
@@ -202,7 +165,7 @@ func TestLoadNonExistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load non-existent should not error: %v", err)
 	}
-	if lf.Version != 2 {
+	if lf.Version != 3 {
 		t.Error("Should return empty lock file")
 	}
 }
@@ -240,11 +203,11 @@ func TestSaveAndLoad(t *testing.T) {
 
 	lf := New()
 	lf.Models["User"] = &ModelLock{
-		NextID:   4,
-		Fields:   map[string]int{"id": 1, "name": 2, "email": 3},
-		Reserved: []int{},
+		NextID:  4,
+		Service: "test", Fields: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "Int"}, "email": {ID: 3, Type: "Int"}},
 	}
-	lf.APIs["getUser"] = &APILock{ID: 1}
+	lf.APIs["getUser"] = methodWithID(1)
+	lf.NextAPIID = 2
 
 	if err := lf.Save(path); err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -254,13 +217,13 @@ func TestSaveAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if loaded.Version != 2 {
-		t.Errorf("Version = %d, want 2", loaded.Version)
+	if loaded.Version != 3 {
+		t.Errorf("Version = %d, want 3", loaded.Version)
 	}
 	if loaded.Models["User"].NextID != 4 {
 		t.Errorf("NextID = %d, want 4", loaded.Models["User"].NextID)
 	}
-	if loaded.Models["User"].Fields["name"] != 2 {
+	if loaded.Models["User"].Fields["name"].ID != 2 {
 		t.Error("Field name should have ID 2")
 	}
 	if loaded.APIs["getUser"].ID != 1 {
@@ -270,18 +233,18 @@ func TestSaveAndLoad(t *testing.T) {
 
 func TestEncodeUsesStableLockFormat(t *testing.T) {
 	lf := New()
-	lf.ReservedAPI = []int{9, 4}
+	lf.NextAPIID = 10
 	data, err := lf.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "{\n  \"version\": 2,\n  \"models\": {},\n  \"apis\": {},\n  \"reserved_api_ids\": [\n    4,\n    9\n  ]\n}\n"
+	want := "{\n  \"version\": 3,\n  \"next_api_id\": 10,\n  \"models\": {},\n  \"apis\": {}\n}\n"
 	if string(data) != want {
 		t.Fatalf("encoded lock = %q, want %q", data, want)
 	}
-	lf.ReservedAPI = []int{4, 4}
+	lf.NextAPIID = 0
 	if data, err := lf.Encode(); err == nil || data != nil {
-		t.Fatalf("invalid lock encoded as %q with error %v", data, err)
+		t.Fatalf("invalid lock encoded as %q: %v", data, err)
 	}
 }
 
@@ -305,16 +268,16 @@ func TestUpdateNewModel(t *testing.T) {
 	if ml.NextID != 4 {
 		t.Errorf("NextID = %d, want 4", ml.NextID)
 	}
-	if ml.Fields["id"] != 1 || ml.Fields["name"] != 2 || ml.Fields["email"] != 3 {
-		t.Errorf("Fields = %v, want id:1, name:2, email:3", ml.Fields)
+	if ml.Fields["id"].ID != 2 || ml.Fields["name"].ID != 3 || ml.Fields["email"].ID != 1 {
+		t.Errorf("Fields = %v, want email:1, id:2, name:3", ml.Fields)
 	}
 }
 
 func TestUpdateExistingModelKeepsIDs(t *testing.T) {
 	lf := New()
 	lf.Models["User"] = &ModelLock{
-		NextID: 4,
-		Fields: map[string]int{"id": 1, "name": 2, "email": 3},
+		NextID:  4,
+		Service: "test", Fields: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "Int"}, "email": {ID: 3, Type: "Int"}},
 	}
 
 	f := files(
@@ -330,11 +293,11 @@ func TestUpdateExistingModelKeepsIDs(t *testing.T) {
 	mustUpdate(t, lf, f)
 
 	ml := lf.Models["User"]
-	if ml.Fields["id"] != 1 || ml.Fields["name"] != 2 || ml.Fields["email"] != 3 {
+	if ml.Fields["id"].ID != 1 || ml.Fields["name"].ID != 2 || ml.Fields["email"].ID != 3 {
 		t.Error("Existing field IDs should not change")
 	}
-	if ml.Fields["phone"] != 4 {
-		t.Errorf("phone = %d, want 4", ml.Fields["phone"])
+	if ml.Fields["phone"].ID != 4 {
+		t.Errorf("phone = %d, want 4", ml.Fields["phone"].ID)
 	}
 	if ml.NextID != 5 {
 		t.Errorf("NextID = %d, want 5", ml.NextID)
@@ -364,11 +327,11 @@ func TestBreakingChangesProtectWireContracts(t *testing.T) {
 			ReturnType: &ast.TypeRef{Name: "User"},
 		}},
 	)
-	if changes := lf.BreakingChanges(compatible); len(changes) != 0 {
+	if changes := breaking(t, lf, compatible); len(changes) != 0 {
 		t.Fatalf("additive fields and optional params must be compatible: %v", changes)
 	}
 
-	breaking := files(
+	changed := files(
 		[]*ast.ModelDecl{model("User", field("id", "String"))},
 		[]*ast.ApiDecl{{
 			Name:       "getProfile",
@@ -376,7 +339,7 @@ func TestBreakingChangesProtectWireContracts(t *testing.T) {
 			ReturnType: &ast.TypeRef{Name: "String"},
 		}},
 	)
-	changes := lf.BreakingChanges(breaking)
+	changes := breaking(t, lf, changed)
 	for _, path := range []string{"model User.id", "model User.name", "api getProfile.id", "api getProfile.tenant", "api getProfile return"} {
 		if !hasBreakingPath(changes, path) {
 			t.Errorf("missing breaking change for %q: %v", path, changes)
@@ -403,12 +366,12 @@ func TestBreakingChangesDetectRemovedAPIDefaultAfterReload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			changes := loaded.BreakingChanges(input(nil))
+			changes := breaking(t, loaded, input(nil))
 			if !hasBreakingPath(changes, "api search.limit default") {
 				t.Fatalf("unexpected default change: %v", changes)
 			}
-			if changes := loaded.BreakingChanges(input(&ast.Literal{Kind: token.Int, Value: "10"})); len(changes) != 0 {
-				t.Fatalf("changing an existing default should keep the wire contract: %v", changes)
+			if changes := breaking(t, loaded, input(&ast.Literal{Kind: token.Int, Value: "10"})); !hasBreakingPath(changes, "api search.limit default") {
+				t.Fatalf("changing an existing default must be visible: %v", changes)
 			}
 		})
 	}
@@ -420,7 +383,7 @@ func TestBreakingChangesRejectsAddingRequiredNullableAPIParameter(t *testing.T) 
 	added := files(nil, []*ast.ApiDecl{{Name: "search", Params: []*ast.ParamDecl{{
 		Name: "limit", Type: &ast.TypeRef{Name: "Int", Nullable: true},
 	}}}})
-	if changes := lf.BreakingChanges(added); !hasBreakingPath(changes, "api search.limit") {
+	if changes := breaking(t, lf, added); !hasBreakingPath(changes, "api search.limit") {
 		t.Fatalf("nullable parameter without a default was treated as optional: %v", changes)
 	}
 }
@@ -437,7 +400,7 @@ func TestUpdateReservesRemovedAPIIDs(t *testing.T) {
 	if lf.APIID("newAPI") <= oldID {
 		t.Fatalf("new API ID %d reused reserved ID %d", lf.APIID("newAPI"), oldID)
 	}
-	if changes := lf.BreakingChanges(files(nil, []*ast.ApiDecl{api("newAPI")})); len(changes) != 0 {
+	if changes := breaking(t, lf, files(nil, []*ast.ApiDecl{api("newAPI")})); len(changes) != 0 {
 		t.Fatalf("accepted removal must not be reported forever: %v", changes)
 	}
 }
@@ -454,7 +417,7 @@ func TestAPIContractMetadataSurvivesJSONRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := files(nil, []*ast.ApiDecl{{Name: "health", ReturnType: &ast.TypeRef{Name: "Int"}}})
-	if changes := loaded.BreakingChanges(changed); !hasBreakingPath(changes, "api health return") {
+	if changes := breaking(t, loaded, changed); !hasBreakingPath(changes, "api health return") {
 		t.Fatalf("return contract was lost after JSON round trip: %v", changes)
 	}
 }
@@ -465,7 +428,7 @@ func TestExtensionBeforeModelPreservesWireContract(t *testing.T) {
 		Models: []*ast.ModelDecl{model("Project", field("id", "Int"))},
 	}
 	extensionFile := &ast.File{
-		Name: "origin/alert/rule.luxo",
+		Name: "origin/alert/rule.luxo", Models: []*ast.ModelDecl{model("AlertRule", field("id", "Int"))},
 		Extends: []*ast.ExtendDecl{{
 			Name:   "Project",
 			Fields: []*ast.FieldDecl{field("alertRules", "AlertRule")},
@@ -473,20 +436,18 @@ func TestExtensionBeforeModelPreservesWireContract(t *testing.T) {
 	}
 	lf := New()
 	mustUpdate(t, lf, []*ast.File{modelFile, extensionFile})
-	extensionID := lf.Models["Project"].Fields["alertRules"]
+	extensionID := lf.Models["Project"].Fields["alertRules"].ID
 
 	reordered := []*ast.File{extensionFile, modelFile}
-	if changes := lf.BreakingChanges(reordered); hasBreakingPath(changes, "model Project.alertRules") {
+	if changes := breaking(t, lf, reordered); hasBreakingPath(changes, "model Project.alertRules") {
 		t.Fatalf("file order produced a false breaking change: %v", changes)
 	}
 	mustUpdate(t, lf, reordered)
-	if got := lf.Models["Project"].Fields["alertRules"]; got != extensionID {
+	if got := lf.Models["Project"].Fields["alertRules"].ID; got != extensionID {
 		t.Fatalf("extension field ID changed from %d to %d", extensionID, got)
 	}
-	for _, reserved := range lf.Models["Project"].Reserved {
-		if reserved == extensionID {
-			t.Fatalf("live extension field ID %d was reserved", extensionID)
-		}
+	if int64(extensionID) >= lf.Models["Project"].NextID {
+		t.Fatal("live extension outside numbering space")
 	}
 }
 
@@ -561,7 +522,7 @@ func TestBreakingChangesCoverAllWireEntities(t *testing.T) {
 			Directives: []*ast.Directive{service},
 		}},
 	}}
-	changes := lf.BreakingChanges(changed)
+	changes := breaking(t, lf, changed)
 	for _, path := range []string{
 		"model User.nickname",
 		"type Payload.data",
@@ -577,17 +538,11 @@ func TestBreakingChangesCoverAllWireEntities(t *testing.T) {
 		t.Error("additive response type fields must remain compatible")
 	}
 
-	removed := lf.BreakingChanges(nil)
+	removed := breaking(t, lf, nil)
 	if !hasBreakingPath(removed, "api svc:syncUser") {
 		t.Errorf("removed service API must be reported: %v", removed)
 	}
 
-	legacy := New()
-	legacy.Models["Old"] = &ModelLock{NextID: 8, Fields: map[string]int{"id": 7}}
-	legacyChanges := legacy.BreakingChanges(nil)
-	if len(legacyChanges) != 1 || legacyChanges[0].String() != "model Old.id was removed (was field ID 7)" {
-		t.Fatalf("legacy field contract should fall back to its stable ID: %v", legacyChanges)
-	}
 }
 
 func TestFormatTypeRef(t *testing.T) {
@@ -604,7 +559,7 @@ func TestFormatTypeRef(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := formatTypeRef(tt.ref); got != tt.want {
+			if got := wire.TypeName(tt.ref); got != tt.want {
 				t.Fatalf("formatTypeRef() = %q, want %q", got, tt.want)
 			}
 		})
@@ -612,30 +567,15 @@ func TestFormatTypeRef(t *testing.T) {
 }
 
 func TestLoadVersionCompatibility(t *testing.T) {
-	dir := t.TempDir()
-	legacyPath := filepath.Join(dir, "legacy.lock")
-	legacy := `{"version":1,"models":{},"apis":{"health":{"id":3}}}`
-	if err := os.WriteFile(legacyPath, []byte(legacy), 0644); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := Load(legacyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Version != currentVersion || loaded.APIID("health") != 3 {
-		t.Fatalf("legacy lock was not upgraded safely: %+v", loaded)
-	}
-	if changes := loaded.BreakingChanges(files(nil, []*ast.ApiDecl{api("health")})); len(changes) != 0 {
-		t.Fatalf("legacy lock without contract metadata must not report false positives: %v", changes)
-	}
-
-	futurePath := filepath.Join(dir, "future.lock")
-	future := `{"version":3,"models":{},"apis":{}}`
-	if err := os.WriteFile(futurePath, []byte(future), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(futurePath); err == nil {
-		t.Fatal("newer lock version must be rejected")
+	for _, version := range []string{"1", "2", "4"} {
+		path := lockValidationPath(t)
+		data := []byte(`{"version":` + version + `,"models":{},"apis":{"health":{"id":3}}}`)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Fatalf("unexpected version %s accepted", version)
+		}
 	}
 }
 
@@ -651,8 +591,8 @@ func hasBreakingPath(changes []BreakingChange, path string) bool {
 func TestUpdateRemovedFieldReserved(t *testing.T) {
 	lf := New()
 	lf.Models["User"] = &ModelLock{
-		NextID: 4,
-		Fields: map[string]int{"id": 1, "name": 2, "avatar": 3},
+		NextID:  4,
+		Service: "test", Fields: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "Int"}, "avatar": {ID: 3, Type: "Int"}},
 	}
 
 	// avatar removed, profileImage added
@@ -671,11 +611,11 @@ func TestUpdateRemovedFieldReserved(t *testing.T) {
 	if _, ok := ml.Fields["avatar"]; ok {
 		t.Error("avatar should be removed from fields")
 	}
-	if len(ml.Reserved) != 1 || ml.Reserved[0] != 3 {
-		t.Errorf("Reserved = %v, want [3]", ml.Reserved)
+	if ml.NextID != 5 {
+		t.Errorf("next = %v, want 5", ml.NextID)
 	}
-	if ml.Fields["profileImage"] != 4 {
-		t.Errorf("profileImage = %d, want 4", ml.Fields["profileImage"])
+	if ml.Fields["profileImage"].ID != 4 {
+		t.Errorf("profileImage = %d, want 4", ml.Fields["profileImage"].ID)
 	}
 	if ml.NextID != 5 {
 		t.Errorf("NextID = %d, want 5", ml.NextID)
@@ -685,8 +625,8 @@ func TestUpdateRemovedFieldReserved(t *testing.T) {
 func TestUpdateModelRemovedEntirely(t *testing.T) {
 	lf := New()
 	lf.Models["OldModel"] = &ModelLock{
-		NextID: 3,
-		Fields: map[string]int{"a": 1, "b": 2},
+		NextID:  3,
+		Service: "test", Fields: map[string]Field{"a": {ID: 1, Type: "Int"}, "b": {ID: 2, Type: "Int"}},
 	}
 
 	// No models in AST
@@ -697,8 +637,8 @@ func TestUpdateModelRemovedEntirely(t *testing.T) {
 	if len(ml.Fields) != 0 {
 		t.Errorf("Fields should be empty, got %v", ml.Fields)
 	}
-	if len(ml.Reserved) != 2 {
-		t.Errorf("Reserved = %v, want 2 entries", ml.Reserved)
+	if ml.NextID != 3 {
+		t.Errorf("next = %v, want 3", ml.NextID)
 	}
 }
 
@@ -715,8 +655,8 @@ func TestUpdateComputedFieldsReceiveStableIDs(t *testing.T) {
 	mustUpdate(t, lf, f)
 
 	ml := lf.Models["Post"]
-	if ml.Fields["totalLikes"] != 2 {
-		t.Errorf("computed field ID = %d, want 2", ml.Fields["totalLikes"])
+	if ml.Fields["totalLikes"].ID != 2 {
+		t.Errorf("computed field ID = %d, want 2", ml.Fields["totalLikes"].ID)
 	}
 	if ml.NextID != 3 {
 		t.Errorf("NextID = %d, want 3", ml.NextID)
@@ -742,8 +682,8 @@ func TestUpdateAPIs(t *testing.T) {
 
 func TestUpdateAPIsPreservesExisting(t *testing.T) {
 	lf := New()
-	lf.APIs["getUser"] = &APILock{ID: 5}
-	lf.nextAPI = 5
+	lf.APIs["getUser"] = methodWithID(5)
+	lf.NextAPIID = 6
 
 	f := files(nil, []*ast.ApiDecl{
 		api("getUser"),
@@ -763,8 +703,8 @@ func TestUpdateAPIsPreservesExisting(t *testing.T) {
 func TestFieldID(t *testing.T) {
 	lf := New()
 	lf.Models["User"] = &ModelLock{
-		NextID: 3,
-		Fields: map[string]int{"id": 1, "name": 2},
+		NextID:  3,
+		Service: "test", Fields: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "Int"}},
 	}
 
 	if id := lf.FieldID("User", "name"); id != 2 {
@@ -790,63 +730,14 @@ func TestAPIID(t *testing.T) {
 	}
 }
 
-func TestSortReserved(t *testing.T) {
-	lf := New()
-	lf.Models["User"] = &ModelLock{
-		NextID:   5,
-		Fields:   map[string]int{"id": 1},
-		Reserved: []int{4, 2, 3},
-	}
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "luxo.lock")
-	lf.Save(path)
-
-	data, _ := os.ReadFile(path)
-	var loaded LockFile
-	json.Unmarshal(data, &loaded)
-
-	r := loaded.Models["User"].Reserved
-	if len(r) != 3 || r[0] != 2 || r[1] != 3 || r[2] != 4 {
-		t.Errorf("Reserved should be sorted: %v", r)
-	}
-}
-
-func TestUpdateRejectsReservedFieldCollision(t *testing.T) {
-	lf := New()
-	lf.Models["User"] = &ModelLock{
-		NextID:   4,
-		Fields:   map[string]int{"id": 1, "name": 2, "avatar": 3},
-		Reserved: []int{3}, // avatar already reserved
-	}
-
-	// avatar removed again (was already in reserved)
-	f := files(
-		[]*ast.ModelDecl{model("User",
-			field("id", "Int"),
-			field("name", "String"),
-		)},
-		nil,
-	)
-
-	before := lockJSON(t, lf)
-	if err := lf.Update(f); err == nil || lockJSON(t, lf) != before {
-		t.Fatalf("active/reserved collision was silently repaired: %v", err)
-	}
-}
-
-func TestRemovedModelDoesNotRepairReservedCollision(t *testing.T) {
-	lf := New()
-	lf.Models["Old"] = &ModelLock{
-		NextID:   3,
-		Fields:   map[string]int{"a": 1, "b": 2},
-		Reserved: []int{1}, // a already reserved
-	}
-
-	f := files(nil, nil) // model removed
-	before := lockJSON(t, lf)
-	if err := lf.Update(f); err == nil || lockJSON(t, lf) != before {
-		t.Fatalf("removed model hid active/reserved collision: %v", err)
+func TestUpdateRejectsRetiredFieldCollision(t *testing.T) {
+	for _, input := range [][]*ast.File{nil, files([]*ast.ModelDecl{model("M", field("live", "Int"))}, nil)} {
+		lf := New()
+		lf.Models["M"] = &ModelLock{Service: "test", NextID: 2, Fields: map[string]Field{"live": {ID: 2, Type: "Int"}}}
+		before := lockJSON(t, lf)
+		if err := lf.Update(catalog(t, input)); err == nil || before != lockJSON(t, lf) {
+			t.Fatal("invalid next counter silently repaired")
+		}
 	}
 }
 
@@ -873,16 +764,16 @@ func TestMultipleFilesMultipleModels(t *testing.T) {
 
 	mustUpdate(t, lf, ff)
 
-	if lf.Models["User"].Fields["id"] != 1 {
+	if lf.Models["User"].Fields["id"].ID != 1 {
 		t.Error("User.id should be 1")
 	}
-	if lf.Models["Post"].Fields["id"] != 1 {
+	if lf.Models["Post"].Fields["id"].ID != 1 {
 		t.Error("Post.id should be 1 (per-model numbering)")
 	}
-	if lf.APIs["getUser"].ID != 1 {
+	if lf.APIs["getUser"].ID != 2 {
 		t.Error("getUser should be 1")
 	}
-	if lf.APIs["getPost"].ID != 2 {
+	if lf.APIs["getPost"].ID != 1 {
 		t.Error("getPost should be 2")
 	}
 }
@@ -918,14 +809,14 @@ func TestRoundTrip(t *testing.T) {
 	// Verify
 	lf3, _ := Load(path)
 	ml := lf3.Models["User"]
-	if ml.Fields["id"] != 1 || ml.Fields["name"] != 2 {
+	if ml.Fields["id"].ID != 2 || ml.Fields["name"].ID != 3 {
 		t.Error("Original IDs should be preserved")
 	}
-	if ml.Fields["phone"] != 4 {
-		t.Errorf("phone = %d, want 4 (after avatar's 3)", ml.Fields["phone"])
+	if ml.Fields["phone"].ID != 4 {
+		t.Errorf("phone = %d, want 4 (after retiring avatar)", ml.Fields["phone"].ID)
 	}
-	if len(ml.Reserved) != 1 || ml.Reserved[0] != 3 {
-		t.Errorf("Reserved = %v, want [3]", ml.Reserved)
+	if ml.NextID != 5 {
+		t.Errorf("next = %v, want 5", ml.NextID)
 	}
 	if lf3.APIs["getUser"].ID != 1 || lf3.APIs["listUsers"].ID != 2 {
 		t.Error("API IDs should be preserved across rounds")
@@ -946,7 +837,7 @@ func TestAPIParamID(t *testing.T) {
 	lf := New()
 	lf.APIs["getUser"] = &APILock{
 		ID:     1,
-		Params: map[string]int{"id": 1, "name": 2},
+		Params: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "Int"}},
 	}
 
 	if id := lf.APIParamID("getUser", "id"); id != 1 {
@@ -973,8 +864,8 @@ func TestAPIParamID(t *testing.T) {
 func TestEventFieldID(t *testing.T) {
 	lf := New()
 	lf.Events["UserCreated"] = &ModelLock{
-		NextID: 3,
-		Fields: map[string]int{"userId": 1, "email": 2},
+		NextID:  3,
+		Service: "test", Fields: map[string]Field{"userId": {ID: 1, Type: "Int"}, "email": {ID: 2, Type: "Int"}},
 	}
 
 	if id := lf.EventFieldID("UserCreated", "userId"); id != 1 {
@@ -1017,7 +908,7 @@ func TestUpdateEventsNewEvent(t *testing.T) {
 	if el == nil {
 		t.Fatal("event should exist")
 	}
-	if el.Fields["orderId"] != 1 || el.Fields["total"] != 2 {
+	if el.Fields["orderId"].ID != 1 || el.Fields["total"].ID != 2 {
 		t.Errorf("Fields = %v", el.Fields)
 	}
 	if el.NextID != 3 {
@@ -1028,8 +919,8 @@ func TestUpdateEventsNewEvent(t *testing.T) {
 func TestUpdateEventsPreservesExisting(t *testing.T) {
 	lf := New()
 	lf.Events["OrderPlaced"] = &ModelLock{
-		NextID: 3,
-		Fields: map[string]int{"orderId": 1, "total": 2},
+		NextID:  3,
+		Service: "test", Fields: map[string]Field{"orderId": {ID: 1, Type: "Int"}, "total": {ID: 2, Type: "Int"}},
 	}
 
 	ff := []*ast.File{{
@@ -1048,19 +939,19 @@ func TestUpdateEventsPreservesExisting(t *testing.T) {
 	mustUpdate(t, lf, ff)
 
 	el := lf.Events["OrderPlaced"]
-	if el.Fields["orderId"] != 1 || el.Fields["total"] != 2 {
+	if el.Fields["orderId"].ID != 1 || el.Fields["total"].ID != 2 {
 		t.Error("existing IDs should be preserved")
 	}
-	if el.Fields["userId"] != 3 {
-		t.Errorf("userId = %d, want 3", el.Fields["userId"])
+	if el.Fields["userId"].ID != 3 {
+		t.Errorf("userId = %d, want 3", el.Fields["userId"].ID)
 	}
 }
 
 func TestUpdateEventsRemovedParam(t *testing.T) {
 	lf := New()
 	lf.Events["OrderPlaced"] = &ModelLock{
-		NextID: 3,
-		Fields: map[string]int{"orderId": 1, "total": 2},
+		NextID:  3,
+		Service: "test", Fields: map[string]Field{"orderId": {ID: 1, Type: "Int"}, "total": {ID: 2, Type: "Int"}},
 	}
 
 	// Remove "total"
@@ -1081,16 +972,16 @@ func TestUpdateEventsRemovedParam(t *testing.T) {
 	if _, ok := el.Fields["total"]; ok {
 		t.Error("total should be removed")
 	}
-	if len(el.Reserved) != 1 || el.Reserved[0] != 2 {
-		t.Errorf("Reserved = %v, want [2]", el.Reserved)
+	if el.NextID != 3 {
+		t.Errorf("next = %v, want 3", el.NextID)
 	}
 }
 
 func TestUpdateEventsRemovedEntirely(t *testing.T) {
 	lf := New()
 	lf.Events["OldEvent"] = &ModelLock{
-		NextID: 3,
-		Fields: map[string]int{"a": 1, "b": 2},
+		NextID:  3,
+		Service: "test", Fields: map[string]Field{"a": {ID: 1, Type: "Int"}, "b": {ID: 2, Type: "Int"}},
 	}
 
 	ff := []*ast.File{{Name: "test.luxo"}}
@@ -1100,8 +991,8 @@ func TestUpdateEventsRemovedEntirely(t *testing.T) {
 	if len(el.Fields) != 0 {
 		t.Errorf("Fields should be empty, got %v", el.Fields)
 	}
-	if len(el.Reserved) != 2 {
-		t.Errorf("Reserved = %v, want 2 entries", el.Reserved)
+	if el.NextID != 3 {
+		t.Errorf("next = %v, want 3", el.NextID)
 	}
 }
 
@@ -1125,7 +1016,7 @@ func TestUpdateEventsNilEventsMap(t *testing.T) {
 	if lf.Events == nil {
 		t.Fatal("Events should be initialized")
 	}
-	if lf.Events["TestEvent"].Fields["id"] != 1 {
+	if lf.Events["TestEvent"].Fields["id"].ID != 1 {
 		t.Error("field id should be 1")
 	}
 }
@@ -1158,12 +1049,13 @@ func TestCRUDPluralNamesMatchGeneratedRoutes(t *testing.T) {
 
 func TestCRUDPluralCorrectionReservesOldIDs(t *testing.T) {
 	lf := New()
-	lf.APIs["listTimeEntrys"] = &APILock{ID: 1}
-	lf.APIs["deleteTimeEntrys"] = &APILock{ID: 2}
+	lf.APIs["listTimeEntrys"] = methodWithID(1)
+	lf.APIs["deleteTimeEntrys"] = methodWithID(2)
+	lf.NextAPIID = 3
 	m := model("TimeEntry", field("id", "Int"))
 	m.Directives = []*ast.Directive{{Name: "crud"}}
 	mustUpdate(t, lf, []*ast.File{{Name: "model.luxo", Models: []*ast.ModelDecl{m}}})
-	if lf.APIs["listTimeEntrys"] != nil || lf.APIs["deleteTimeEntrys"] != nil || len(lf.ReservedAPI) != 2 {
+	if lf.APIs["listTimeEntrys"] != nil || lf.APIs["deleteTimeEntrys"] != nil || lf.NextAPIID != 3+int64(len(lf.APIs)) {
 		t.Fatal("obsolete spellings were not retired")
 	}
 	for _, api := range lf.APIs {
@@ -1203,19 +1095,19 @@ func TestUpdateAPIsWithCrud(t *testing.T) {
 	}
 
 	// Check params: getPost should have "id"
-	if lf.APIs["getPost"].Params["id"] != 1 {
+	if lf.APIs["getPost"].Params["id"].ID != 1 {
 		t.Errorf("getPost params = %v", lf.APIs["getPost"].Params)
 	}
 	// listPosts should have "page" and "pageSize"
-	if lf.APIs["listPosts"].Params["page"] == 0 || lf.APIs["listPosts"].Params["pageSize"] == 0 {
+	if lf.APIs["listPosts"].Params["page"].ID == 0 || lf.APIs["listPosts"].Params["pageSize"].ID == 0 {
 		t.Errorf("listPosts params = %v", lf.APIs["listPosts"].Params)
 	}
 	// createPost should have field names
-	if lf.APIs["createPost"].Params["title"] == 0 || lf.APIs["createPost"].Params["body"] == 0 {
+	if lf.APIs["createPost"].Params["title"].ID == 0 || lf.APIs["createPost"].Params["body"].ID == 0 {
 		t.Errorf("createPost params = %v", lf.APIs["createPost"].Params)
 	}
 	// updatePost should have "id" + field names
-	if lf.APIs["updatePost"].Params["id"] == 0 {
+	if lf.APIs["updatePost"].Params["id"].ID == 0 {
 		t.Errorf("updatePost should have id param")
 	}
 }
@@ -1254,8 +1146,8 @@ func TestUpdateAPIsHonorsCrudOperationsAndExplicitOverrides(t *testing.T) {
 			t.Errorf("disabled CRUD API %s was registered", name)
 		}
 	}
-	if len(lf.APIs["updateAlertRule"].Reserved) != 0 || len(lf.APIs["deleteAlertRule"].Reserved) != 0 {
-		t.Fatalf("explicit overrides accumulated reserved params: update=%v delete=%v", lf.APIs["updateAlertRule"].Reserved, lf.APIs["deleteAlertRule"].Reserved)
+	if lf.APIs["updateAlertRule"].NextID != int64(len(lf.APIs["updateAlertRule"].Params))+1 || lf.APIs["deleteAlertRule"].NextID != int64(len(lf.APIs["deleteAlertRule"].Params))+1 {
+		t.Fatalf("explicit overrides accumulated reserved params: update=%v delete=%v", lf.APIs["updateAlertRule"].NextID, lf.APIs["deleteAlertRule"].NextID)
 	}
 }
 
@@ -1298,14 +1190,14 @@ func TestUpdateAPIsInjectsPaginateParamIDs(t *testing.T) {
 
 	mustUpdate(t, lf, files)
 	params := lf.APIs["browsePosts"].Params
-	if params["status"] != 1 || params["page"] != 2 || params["pageSize"] != 3 {
+	if params["status"].ID != 3 || params["page"].ID != 1 || params["pageSize"].ID != 2 {
 		t.Fatalf("paginated API params = %v", params)
 	}
-	paramTypes := lf.APIs["browsePosts"].ParamTypes
-	if paramTypes["page"] != "Int" || paramTypes["pageSize"] != "Int" {
+	paramTypes := lf.APIs["browsePosts"].Params
+	if paramTypes["page"].Type != "Int" || paramTypes["pageSize"].Type != "Int" {
 		t.Fatalf("paginated API param types = %v", paramTypes)
 	}
-	if changes := lf.BreakingChanges(files); len(changes) != 0 {
+	if changes := breaking(t, lf, files); len(changes) != 0 {
 		t.Fatalf("injected pagination params reported as breaking: %+v", changes)
 	}
 }
@@ -1329,10 +1221,10 @@ func TestUpdateAPIsWithCrudUsesOnlyHandlerParams(t *testing.T) {
 
 	create := lf.APIs["createPost"].Params
 	update := lf.APIs["updatePost"].Params
-	if len(create) != 2 || create["title"] == 0 || create["slug"] == 0 {
+	if len(create) != 2 || create["title"].ID == 0 || create["slug"].ID == 0 {
 		t.Fatalf("create params = %v", create)
 	}
-	if len(update) != 2 || update["id"] == 0 || update["title"] == 0 {
+	if len(update) != 2 || update["id"].ID == 0 || update["title"].ID == 0 {
 		t.Fatalf("update params = %v", update)
 	}
 }
@@ -1357,73 +1249,23 @@ func TestUpdateAPIsWithParams(t *testing.T) {
 	if al == nil {
 		t.Fatal("search API should exist")
 	}
-	if al.Params["query"] != 1 || al.Params["limit"] != 2 {
+	if al.Params["query"].ID != 2 || al.Params["limit"].ID != 1 {
 		t.Errorf("params = %v", al.Params)
 	}
 }
 
 func TestEnsureAPIIDExistingWithNewParam(t *testing.T) {
 	lf := New()
-	lf.APIs["getUser"] = &APILock{
-		ID:     5,
-		Params: map[string]int{"id": 1},
-	}
-	lf.nextAPI = 5
-
-	// Add a new param to existing API
-	lf.ensureAPIID("getUser", []string{"id", "includeProfile"})
-
-	al := lf.APIs["getUser"]
-	if al.ID != 5 {
-		t.Error("ID should be preserved")
-	}
-	if al.Params["id"] != 1 {
-		t.Error("existing param should keep its ID")
-	}
-	if al.Params["includeProfile"] != 2 {
-		t.Errorf("new param = %d, want 2", al.Params["includeProfile"])
+	entry := api("getUser")
+	entry.Params = []*ast.ParamDecl{param("id")}
+	input := files(nil, []*ast.ApiDecl{entry})
+	mustUpdate(t, lf, input)
+	entry.Params = append(entry.Params, param("includeProfile"))
+	mustUpdate(t, lf, input)
+	if lf.APIID("getUser") != 1 || lf.APIParamID("getUser", "id") != 1 || lf.APIParamID("getUser", "includeProfile") != 2 {
+		t.Fatal("unstable parameter IDs")
 	}
 }
-
-func TestHasCrudDirective(t *testing.T) {
-	// with @crud
-	m := model("User")
-	m.Directives = []*ast.Directive{{Pos: pos(), Name: "crud"}}
-	if !hasCrudDirective(m) {
-		t.Error("should detect @crud")
-	}
-
-	// without @crud
-	m2 := model("Post")
-	if hasCrudDirective(m2) {
-		t.Error("should not detect @crud on empty directives")
-	}
-
-	// with other directive
-	m3 := model("Tag")
-	m3.Directives = []*ast.Directive{{Pos: pos(), Name: "withAuth"}}
-	if hasCrudDirective(m3) {
-		t.Error("should not detect @crud for @withAuth")
-	}
-}
-
-func TestCollectFieldNames(t *testing.T) {
-	m := model("User",
-		field("id", "Int"),
-		field("name", "String"),
-		computed("fullName"),
-	)
-
-	names := collectFieldNames(m)
-	if len(names) != 3 {
-		t.Fatalf("expected 3 names, got %d: %v", len(names), names)
-	}
-	if names[0] != "id" || names[1] != "name" || names[2] != "fullName" {
-		t.Errorf("names = %v", names)
-	}
-}
-
-// --- updateExtends ---
 
 func TestUpdateExtendsAssignsFieldIDs(t *testing.T) {
 	lf := New()
@@ -1456,15 +1298,15 @@ func TestUpdateExtendsAssignsFieldIDs(t *testing.T) {
 	if ml == nil {
 		t.Fatal("expected User ModelLock")
 	}
-	if ml.Fields["id"] == 0 || ml.Fields["name"] == 0 {
+	if ml.Fields["id"].ID == 0 || ml.Fields["name"].ID == 0 {
 		t.Error("model fields should have IDs")
 	}
-	if ml.Fields["posts"] == 0 {
+	if ml.Fields["posts"].ID == 0 {
 		t.Error("extend field 'posts' should have an ID")
 	}
 	// All IDs distinct
 	ids := make(map[int]string)
-	for name, id := range ml.Fields {
+	for name, id := range ml.IDs() {
 		if prev, exists := ids[id]; exists {
 			t.Errorf("duplicate ID %d for %q and %q", id, prev, name)
 		}
@@ -1480,7 +1322,7 @@ func TestUpdateExtendsMultipleModules(t *testing.T) {
 			Models: []*ast.ModelDecl{model("User", field("id", "Int"))},
 		},
 		{
-			Name: "origin/post.luxo",
+			Name: "origin/post.luxo", Models: []*ast.ModelDecl{model("Post", field("id", "Int"))},
 			Extends: []*ast.ExtendDecl{
 				{Name: "User", Fields: []*ast.FieldDecl{
 					{Name: "posts", Type: &ast.TypeRef{Name: "Post", IsList: true}},
@@ -1488,7 +1330,7 @@ func TestUpdateExtendsMultipleModules(t *testing.T) {
 			},
 		},
 		{
-			Name: "origin/order.luxo",
+			Name: "origin/order.luxo", Models: []*ast.ModelDecl{model("Order", field("id", "Int"))},
 			Extends: []*ast.ExtendDecl{
 				{Name: "User", Fields: []*ast.FieldDecl{
 					{Name: "orders", Type: &ast.TypeRef{Name: "Order", IsList: true}},
@@ -1503,7 +1345,7 @@ func TestUpdateExtendsMultipleModules(t *testing.T) {
 	if len(ml.Fields) != 3 { // id + posts + orders
 		t.Fatalf("expected 3 fields, got %d: %v", len(ml.Fields), ml.Fields)
 	}
-	if ml.Fields["posts"] == 0 || ml.Fields["orders"] == 0 {
+	if ml.Fields["posts"].ID == 0 || ml.Fields["orders"].ID == 0 {
 		t.Errorf("extend fields missing: %v", ml.Fields)
 	}
 }
@@ -1516,7 +1358,7 @@ func TestUpdateExtendsIdempotent(t *testing.T) {
 			Models: []*ast.ModelDecl{model("User", field("id", "Int"))},
 		},
 		{
-			Name: "origin/post.luxo",
+			Name: "origin/post.luxo", Models: []*ast.ModelDecl{model("Post", field("id", "Int"))},
 			Extends: []*ast.ExtendDecl{
 				{Name: "User", Fields: []*ast.FieldDecl{
 					{Name: "posts", Type: &ast.TypeRef{Name: "Post", IsList: true}},
@@ -1526,11 +1368,11 @@ func TestUpdateExtendsIdempotent(t *testing.T) {
 	}
 
 	mustUpdate(t, lf, ff)
-	postsID := lf.Models["User"].Fields["posts"]
+	postsID := lf.Models["User"].Fields["posts"].ID
 	nextID := lf.Models["User"].NextID
 
 	mustUpdate(t, lf, ff)
-	if lf.Models["User"].Fields["posts"] != postsID {
+	if lf.Models["User"].Fields["posts"].ID != postsID {
 		t.Error("posts ID changed after second update")
 	}
 	if lf.Models["User"].NextID != nextID {
@@ -1546,7 +1388,7 @@ func TestUpdateExtendsComputedReceivesStableID(t *testing.T) {
 			Models: []*ast.ModelDecl{model("User", field("id", "Int"))},
 		},
 		{
-			Name: "origin/post.luxo",
+			Name: "origin/post.luxo", Models: []*ast.ModelDecl{model("Post", field("id", "Int"))},
 			Extends: []*ast.ExtendDecl{
 				{Name: "User", Fields: []*ast.FieldDecl{
 					{Name: "posts", Type: &ast.TypeRef{Name: "Post", IsList: true}},
@@ -1558,63 +1400,18 @@ func TestUpdateExtendsComputedReceivesStableID(t *testing.T) {
 
 	mustUpdate(t, lf, ff)
 	ml := lf.Models["User"]
-	if ml.Fields["postCount"] == 0 {
+	if ml.Fields["postCount"].ID == 0 {
 		t.Error("computed extend field should get ID")
 	}
-	if ml.Fields["posts"] == 0 {
+	if ml.Fields["posts"].ID == 0 {
 		t.Error("non-computed extend field should get ID")
 	}
 }
 
 func TestUpdateExtendsParentNotDeclared(t *testing.T) {
-	// Extend targets a model not defined in current files
-	lf := New()
-	ff := []*ast.File{
-		{
-			Name: "origin/post.luxo",
-			Extends: []*ast.ExtendDecl{
-				{Name: "User", Fields: []*ast.FieldDecl{
-					{Name: "posts", Type: &ast.TypeRef{Name: "Post", IsList: true}},
-				}},
-			},
-		},
-	}
-
-	mustUpdate(t, lf, ff)
-
-	ml := lf.Models["User"]
-	if ml == nil {
-		t.Fatal("User ModelLock should be created for extend even without model decl")
-	}
-	if ml.Fields["posts"] == 0 {
-		t.Error("posts should have ID")
-	}
-}
-
-func TestEmptyReservedOmitted(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "luxo.lock")
-
-	lf := New()
-	lf.Models["User"] = &ModelLock{
-		NextID: 2,
-		Fields: map[string]int{"id": 1},
-	}
-	lf.Save(path)
-
-	data, _ := os.ReadFile(path)
-	// Empty reserved should be omitted (omitempty)
-	var raw map[string]json.RawMessage
-	json.Unmarshal(data, &raw)
-
-	var models map[string]json.RawMessage
-	json.Unmarshal(raw["models"], &models)
-
-	var userRaw map[string]json.RawMessage
-	json.Unmarshal(models["User"], &userRaw)
-
-	if _, ok := userRaw["reserved"]; ok {
-		t.Error("Empty reserved should be omitted from JSON")
+	_, err := codegen.CompileWire([]*ast.File{{Name: "post.luxo", Extends: []*ast.ExtendDecl{{Name: "Unknown", Fields: []*ast.FieldDecl{field("posts", "String")}}}}})
+	if err == nil {
+		t.Fatal("dangling owner accepted")
 	}
 }
 
@@ -1631,7 +1428,7 @@ func TestUpdateTypesNewType(t *testing.T) {
 		}},
 	}}
 
-	lf.updateTypes(files)
+	mustUpdate(t, lf, files)
 
 	ml, ok := lf.Types["AuthPayload"]
 	if !ok {
@@ -1640,11 +1437,11 @@ func TestUpdateTypesNewType(t *testing.T) {
 	if len(ml.Fields) != 2 {
 		t.Fatalf("want 2 fields, got %d", len(ml.Fields))
 	}
-	if ml.Fields["token"] != 1 {
-		t.Errorf("token ID = %d, want 1", ml.Fields["token"])
+	if ml.Fields["token"].ID != 2 {
+		t.Errorf("token ID = %d, want 2", ml.Fields["token"].ID)
 	}
-	if ml.Fields["expiresAt"] != 2 {
-		t.Errorf("expiresAt ID = %d, want 2", ml.Fields["expiresAt"])
+	if ml.Fields["expiresAt"].ID != 1 {
+		t.Errorf("expiresAt ID = %d, want 1", ml.Fields["expiresAt"].ID)
 	}
 	if ml.NextID != 3 {
 		t.Errorf("NextID = %d, want 3", ml.NextID)
@@ -1655,8 +1452,8 @@ func TestUpdateTypesPreservesExistingIDs(t *testing.T) {
 	lf := New()
 	lf.Types = map[string]*ModelLock{
 		"AuthPayload": {
-			NextID: 3,
-			Fields: map[string]int{"token": 1, "expiresAt": 2},
+			NextID:  3,
+			Service: "test", Fields: map[string]Field{"token": {ID: 1, Type: "Int"}, "expiresAt": {ID: 2, Type: "Int"}},
 		},
 	}
 
@@ -1673,17 +1470,17 @@ func TestUpdateTypesPreservesExistingIDs(t *testing.T) {
 		}},
 	}}
 
-	lf.updateTypes(files)
+	mustUpdate(t, lf, files)
 
 	ml := lf.Types["AuthPayload"]
-	if ml.Fields["token"] != 1 {
-		t.Errorf("token ID should stay 1, got %d", ml.Fields["token"])
+	if ml.Fields["token"].ID != 1 {
+		t.Errorf("token ID should stay 1, got %d", ml.Fields["token"].ID)
 	}
-	if ml.Fields["expiresAt"] != 2 {
-		t.Errorf("expiresAt ID should stay 2, got %d", ml.Fields["expiresAt"])
+	if ml.Fields["expiresAt"].ID != 2 {
+		t.Errorf("expiresAt ID should stay 2, got %d", ml.Fields["expiresAt"].ID)
 	}
-	if ml.Fields["refreshToken"] != 3 {
-		t.Errorf("refreshToken ID = %d, want 3", ml.Fields["refreshToken"])
+	if ml.Fields["refreshToken"].ID != 3 {
+		t.Errorf("refreshToken ID = %d, want 3", ml.Fields["refreshToken"].ID)
 	}
 	if ml.NextID != 4 {
 		t.Errorf("NextID = %d, want 4", ml.NextID)
@@ -1711,7 +1508,7 @@ func TestUpdateTypesMultipleTypes(t *testing.T) {
 		},
 	}}
 
-	lf.updateTypes(files)
+	mustUpdate(t, lf, files)
 
 	if _, ok := lf.Types["AuthPayload"]; !ok {
 		t.Error("missing AuthPayload")
@@ -1720,7 +1517,7 @@ func TestUpdateTypesMultipleTypes(t *testing.T) {
 		t.Error("missing PaginationInfo")
 	}
 	pi := lf.Types["PaginationInfo"]
-	if pi.Fields["total"] != 1 || pi.Fields["page"] != 2 {
+	if pi.Fields["total"].ID != 2 || pi.Fields["page"].ID != 1 {
 		t.Errorf("PaginationInfo fields wrong: %+v", pi.Fields)
 	}
 }
@@ -1739,7 +1536,7 @@ func TestUpdateTypesNilTypesMap(t *testing.T) {
 		}},
 	}}
 
-	lf.updateTypes(files)
+	mustUpdate(t, lf, files)
 
 	if lf.Types == nil {
 		t.Fatal("Types should be initialized")
@@ -1770,25 +1567,27 @@ func TestUpdateAPIsIncludesInternalClusterEndpoints(t *testing.T) {
 		},
 	}
 
-	lf.updateAPIs(allFiles)
+	mustUpdate(t, lf, allFiles)
 	for _, name := range []string{"svc:batchLoad:User", "svc:batchLoad:Post", "svc:resolve:Post:userId"} {
 		entry := lf.APIs[name]
 		if entry == nil {
 			t.Fatalf("missing internal API %s", name)
 		}
-		if entry.Params["keys"] != 1 {
-			t.Errorf("%s keys field ID = %d, want 1", name, entry.Params["keys"])
+		if entry.Params["keys"].ID != 1 {
+			t.Errorf("%s keys field ID = %d, want 1", name, entry.Params["keys"].ID)
 		}
 	}
-	if got := lf.APIs["svc:resolve:Post:userId"].Params["shape"]; got != 2 {
+	if got := lf.APIs["svc:resolve:Post:userId"].Params["shape"].ID; got != 2 {
 		t.Fatalf("resolver shape field ID = %d, want 2", got)
 	}
 }
 
 func TestUpdateAPIsIncludesNamedLoadEndpoint(t *testing.T) {
 	lf := New()
-	files := []*ast.File{{
-		Name: "origin/post.luxo",
+	keys := []*ast.FieldDecl{field("tenantId", "Int"), field("email", "String")}
+	files := []*ast.File{{Name: "origin/user.luxo", Models: []*ast.ModelDecl{model("User", append([]*ast.FieldDecl{field("id", "Int")}, keys...)...)}}, {
+		Extends: []*ast.ExtendDecl{{Name: "User", Fields: keys}},
+		Name:    "origin/post.luxo",
 		APIs: []*ast.ApiDecl{{
 			Name: "findAuthors",
 			Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: &ast.CallExpr{
@@ -1801,122 +1600,12 @@ func TestUpdateAPIsIncludesNamedLoadEndpoint(t *testing.T) {
 		}},
 	}}
 
-	lf.updateAPIs(files)
+	mustUpdate(t, lf, files)
 	entry := lf.APIs["svc:load:User:tenantId:email"]
 	if entry == nil {
 		t.Fatal("missing named load endpoint")
 	}
-	if entry.Params["tenantId"] != 1 || entry.Params["email"] != 2 {
+	if entry.Params["tenantId"].ID != 2 || entry.Params["email"].ID != 1 {
 		t.Fatalf("named load param IDs = %v", entry.Params)
-	}
-}
-
-func TestFederationForeignKey(t *testing.T) {
-	listField := &ast.FieldDecl{Type: &ast.TypeRef{Name: "Post", IsList: true}}
-	if got := federationForeignKey("User", "id", listField); got != "userId" {
-		t.Fatalf("list foreign key = %q", got)
-	}
-	if got := federationForeignKey("User", "id", &ast.FieldDecl{Type: &ast.TypeRef{Name: "Profile"}}); got != "id" {
-		t.Fatalf("single foreign key = %q", got)
-	}
-	explicit := &ast.FieldDecl{
-		Type: &ast.TypeRef{Name: "Post", IsList: true},
-		Directives: []*ast.Directive{{
-			Name: "by",
-			Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "authorId"}}},
-		}},
-	}
-	if got := federationForeignKey("User", "id", explicit); got != "authorId" {
-		t.Fatalf("explicit foreign key = %q", got)
-	}
-	explicit.Directives = append([]*ast.Directive{{Name: "hasMany"}, {Name: "by"}}, explicit.Directives...)
-	if got := federationForeignKey("User", "id", explicit); got != "authorId" {
-		t.Fatalf("unrelated or empty directives hid the explicit foreign key: %q", got)
-	}
-	invalidExplicit := &ast.FieldDecl{
-		Type:       &ast.TypeRef{Name: "Post", IsList: true},
-		Directives: []*ast.Directive{{Name: "by", Args: []*ast.NamedArg{{Value: &ast.Literal{Kind: token.String, Value: "authorId"}}}}},
-	}
-	if got := federationForeignKey("User", "id", invalidExplicit); got != "userId" {
-		t.Fatalf("invalid explicit foreign key fallback = %q", got)
-	}
-	if got := lowerFirst(""); got != "" {
-		t.Fatalf("lowerFirst(empty) = %q", got)
-	}
-}
-
-func TestInternalAPIHelperBoundaries(t *testing.T) {
-	service := &ast.FnDecl{
-		Name:       "syncUser",
-		Directives: []*ast.Directive{{Name: "deprecated"}, {Name: "service"}},
-		Params:     []*ast.ParamDecl{{Name: "id"}},
-	}
-	regular := &ast.FnDecl{Name: "localOnly"}
-	lf := New()
-	lf.updateAPIs([]*ast.File{{Functions: []*ast.FnDecl{service, regular}}})
-	if entry := lf.APIs["svc:syncUser"]; entry == nil || entry.Params["id"] != 1 {
-		t.Fatalf("service API = %#v", entry)
-	}
-	if lf.APIs["svc:localOnly"] != nil || !hasServiceDirective(service) || hasServiceDirective(regular) {
-		t.Fatal("service directive detection failed")
-	}
-
-	if namedLoadArgNames([]*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}}) != nil {
-		t.Fatal("positional load arguments were accepted")
-	}
-	if got := modelPrimaryKeyName(&ast.ModelDecl{Fields: []*ast.FieldDecl{{Name: "key", Directives: []*ast.Directive{{Name: "id"}}}}}); got != "key" {
-		t.Fatalf("directed primary key = %q", got)
-	}
-	if got := modelPrimaryKeyName(&ast.ModelDecl{Fields: []*ast.FieldDecl{
-		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
-		{Name: "jobKey", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "serial"}}},
-	}}); got != "jobKey" {
-		t.Fatalf("serial primary key = %q", got)
-	}
-	if got := modelPrimaryKeyName(&ast.ModelDecl{Fields: []*ast.FieldDecl{{Name: "id"}}}); got != "id" {
-		t.Fatalf("conventional primary key = %q", got)
-	}
-	if got := modelPrimaryKeyName(&ast.ModelDecl{}); got != "id" {
-		t.Fatalf("fallback primary key = %q", got)
-	}
-	listField := &ast.FieldDecl{Type: &ast.TypeRef{Name: "Post", IsList: true}}
-	if got := federationForeignKey("User", "", listField); got != "userId" {
-		t.Fatalf("empty primary-key fallback = %q", got)
-	}
-	if upperFirst("") != "" || upperFirst("über") != "Über" || lowerFirst("Üser") != "üser" {
-		t.Fatal("identifier case conversion failed")
-	}
-	if name, params := crudAPIContract("User", "unknown", &ast.ModelDecl{}, nil); name != "" || params != nil {
-		t.Fatalf("unknown CRUD contract = %q, %#v", name, params)
-	}
-}
-
-func TestNamedLoadDiscoveryRejectsInvalidCallsAndDeduplicates(t *testing.T) {
-	validCall := func() ast.Expr {
-		return &ast.CallExpr{
-			Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "load"},
-			Args: []*ast.NamedArg{{Name: "email", Value: &ast.Ident{Name: "email"}}},
-		}
-	}
-	invalid := []ast.Expr{
-		&ast.Literal{},
-		&ast.CallExpr{Func: &ast.Ident{Name: "load"}},
-		&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "find"}},
-		&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Literal{}, Field: "load"}},
-		&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{}, Field: "load"}},
-		&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "load"}, Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}}},
-	}
-	statements := make([]ast.Stmt, 0, len(invalid)+2)
-	for _, expr := range invalid {
-		statements = append(statements, &ast.ExprStmt{Expr: expr})
-	}
-	statements = append(statements, &ast.ExprStmt{Expr: validCall()}, &ast.ExprStmt{Expr: validCall()})
-	lf := New()
-	lf.updateNamedLoadAPIs([]*ast.File{
-		{APIs: []*ast.ApiDecl{{Body: &ast.Block{Stmts: statements}}}},
-		{Functions: []*ast.FnDecl{{Body: &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: validCall()}}}}}},
-	})
-	if len(lf.APIs) != 1 || lf.APIs["svc:load:User:email"] == nil {
-		t.Fatalf("named load APIs = %#v", lf.APIs)
 	}
 }

@@ -1,5 +1,5 @@
 import type { LuxoField, LuxoSchema, LuxoSealed, LuxoSealedVariant, TypeUsage } from '@luxojs/client'
-import { genCompleteCheck } from './codegen-response'
+import { genCompleteCheck, inputMemberType } from './codegen-response'
 
 export interface SealedCodegen {
   usage(name: string): TypeUsage
@@ -50,7 +50,8 @@ function inputTypes(owner: LuxoSealed, codegen: SealedCodegen): string {
   for (const variant of owner.variants) {
     out += `export interface ${sealedCaseName(name, variant)} {\n  readonly $case: '${variant.name}'\n`
     for (const field of variant.fields) {
-      out += `  ${JSON.stringify(field.name)}${field.hasDefault ? '?' : ''}: ${codegen.fieldType(field, true)}${field.nullable ? ' | null' : ''}\n`
+      const value = codegen.fieldType(field, true) + (field.nullable ? ' | null' : '')
+      out += `  ${JSON.stringify(field.name)}${field.hasDefault ? '?' : ''}: ${inputMemberType(field, value)}\n`
     }
     out += '}\n\n'
   }

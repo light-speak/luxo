@@ -34,7 +34,9 @@ def main():
     env = dict(os.environ, NODE_EXTRA_CA_CERTS=os.environ['LUXO_SQL_CERTIFICATE'])
     wait_for_projection_gate()
     for mode in ('cjs', 'esm'):
-        run(['node', str(work / 'consumer.mjs'), mode, os.environ['LUXO_SQL_ENDPOINT']], env=env)
+        # Node normally shares the CJS entry. Exercise the public ESM export as well.
+        conditions = ['--conditions=module'] if mode == 'esm' else []
+        run(['node', *conditions, str(work / 'consumer.mjs'), mode, os.environ['LUXO_SQL_ENDPOINT']], env=env)
     files = [*work.rglob('*'), *client.glob('src/*.ts'), *plugin.glob('src/*.ts'),
              *plugin.glob('dist/*'), source / 'Inferred.ts', source / 'Relations.ts', source / 'generate.mjs',
              source / 'consumer.mjs']

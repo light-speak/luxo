@@ -5,38 +5,35 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 
-	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/internal/wire"
 )
 
-// readLock uses the standard tokenizer for syntax and Unicode. Every object is
-// read through readLockMembers or readLockMap, which reject duplicate names
-// without maintaining a second dynamic directory in the tokenizer.
 func readLock(data []byte) (*LockFile, error) {
 	d := jsontext.NewDecoder(bytes.NewBuffer(data), jsontext.AllowDuplicateNames(true))
-	lf := &LockFile{Version: currentVersion}
-	err := readLockMembers(d, lockVersion|lockModels|lockTypes|lockEvents|lockAPIs|lockReservedAPIs|lockDefaultAPIParams, func(member lockMember) (err error) {
+	lf := new(LockFile)
+	err := readLockMembers(d, lockVersion|lockNextAPIID|lockModels|lockTypes|lockEvents|lockEnums|lockApis|lockRetiredParams, func(member lockMember) (err error) {
 		switch member {
 		case lockVersion:
 			lf.Version, err = readLockInt(d)
+			if err == nil && lf.Version != currentVersion {
+				return versionError(lf.Version)
+			}
+		case lockNextAPIID:
+			lf.NextAPIID, err = readLockCounter(d)
 		case lockModels:
 			lf.Models, err = readLockMap(d, readModelLock)
 		case lockTypes:
 			lf.Types, err = readLockMap(d, readModelLock)
 		case lockEvents:
 			lf.Events, err = readLockMap(d, readModelLock)
-		case lockAPIs:
+		case lockEnums:
+			lf.Enums, err = readLockMap(d, readNames)
+		case lockApis:
 			lf.APIs, err = readLockMap(d, readAPILock)
-		case lockReservedAPIs:
-			lf.ReservedAPI, err = readLockInts(d)
-		case lockDefaultAPIParams:
-			lf.DefaultAPIParams, err = readLockMap(d, func(d *jsontext.Decoder) ([]int, error) {
-				ids, readErr := readDefaultIDs(d, MaxParameterID, "API parameter")
-				slices.Sort(ids)
-				return ids, readErr
-			})
+		case lockRetiredParams:
+			lf.RetiredParams, err = readLockMap(d, readLockCounter)
 		}
 		return err
 	})
@@ -46,99 +43,135 @@ func readLock(data []byte) (*LockFile, error) {
 	if _, err := d.ReadToken(); err != io.EOF {
 		return nil, fmt.Errorf("luxo.lock must contain exactly one object: %v", err)
 	}
-	// Preserve omitted defaults without allocating maps that decoded members replace.
-	if lf.Models == nil {
-		lf.Models = make(map[string]*ModelLock)
-	}
-	if lf.Events == nil {
-		lf.Events = make(map[string]*ModelLock)
-	}
-	if lf.APIs == nil {
-		lf.APIs = make(map[string]*APILock)
+	if lf.Version == 0 {
+		return nil, fmt.Errorf("missing luxo.lock version (expected %d)", currentVersion)
 	}
 	return lf, nil
 }
 
 func readModelLock(d *jsontext.Decoder) (*ModelLock, error) {
 	m := new(ModelLock)
-	err := readLockMembers(d, lockNextID|lockFields|lockFieldTypes|lockReserved|lockKind|lockDefaultFields, func(member lockMember) (err error) {
+	err := readLockMembers(d, lockKind|lockService|lockNext|lockFields, func(member lockMember) (err error) {
 		switch member {
 		case lockKind:
-			m.ensureTypeInfo().kind, err = readLockString(d)
-		case lockDefaultFields:
-			m.ensureTypeInfo().defaultIDs, err = readDefaultIDs(d, codec.MaxSelectionFieldID, "field")
-			slices.Sort(m.typeInfo.defaultIDs)
-		case lockNextID:
-			m.NextID, err = readLockInt(d)
+			m.Kind, err = readLockString(d)
+		case lockService:
+			m.Service, err = readLockString(d)
+		case lockNext:
+			m.NextID, err = readLockCounter(d)
 		case lockFields:
-			m.Fields, err = readLockMap(d, readLockInt)
-		case lockFieldTypes:
-			m.FieldTypes, err = readLockMap(d, readLockString)
-		case lockReserved:
-			m.Reserved, err = readLockInts(d)
+			m.Fields, err = readLockMap(d, readField)
 		}
 		return err
 	})
 	return m, err
 }
 
-// UnmarshalJSON preserves declaration metadata for standard-library callers.
-// Load already uses the same strict reader without a serialization round trip.
-func (m *ModelLock) UnmarshalJSON(data []byte) error {
-	if m == nil {
-		return fmt.Errorf("luxo.lock cannot decode into a nil declaration")
-	}
-	d := jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowDuplicateNames(true))
-	decoded, err := readModelLock(d)
-	if err != nil {
-		return err
-	}
-	if _, err := d.ReadToken(); err != io.EOF {
-		return fmt.Errorf("luxo.lock declaration must contain exactly one object: %v", err)
-	}
-	*m = *decoded
-	return nil
-}
-
 func readAPILock(d *jsontext.Decoder) (*APILock, error) {
-	a := new(APILock)
-	err := readLockMembers(d, lockID|lockParams|lockParamTypes|lockReturnType|lockContract|lockReserved, func(member lockMember) (err error) {
+	m := new(APILock)
+	err := readLockMembers(d, lockID|lockMode|lockAccess|lockService|lockNext|lockParams|lockResult|lockFilters|lockSorters, func(member lockMember) (err error) {
 		switch member {
 		case lockID:
-			a.ID, err = readLockInt(d)
+			m.ID, err = readLockInt(d)
+		case lockMode:
+			m.Mode, err = readLockString(d)
+		case lockAccess:
+			m.Access, err = readLockString(d)
+		case lockService:
+			m.Service, err = readLockString(d)
+		case lockNext:
+			m.NextID, err = readLockCounter(d)
 		case lockParams:
-			a.Params, err = readLockMap(d, readLockInt)
-		case lockParamTypes:
-			a.ParamTypes, err = readLockMap(d, readLockString)
-		case lockReturnType:
-			a.ReturnType, err = readLockString(d)
-		case lockContract:
-			a.Contract, err = readLockBool(d)
-		case lockReserved:
-			a.Reserved, err = readLockInts(d)
+			m.Params, err = readLockMap(d, readField)
+		case lockResult:
+			m.Result, err = readLockString(d)
+		case lockFilters:
+			m.Filters, err = readLockMap(d, readNames)
+		case lockSorters:
+			m.Sorters, err = readNames(d)
 		}
 		return err
 	})
-	return a, err
+	return m, err
 }
 
-func readDefaultIDs(d *jsontext.Decoder, limit int, label string) ([]int, error) {
+func readLabel[T ~uint8](d *jsontext.Decoder, parse func(string) (T, error)) (T, error) {
+	value, err := readLockString(d)
+	if err != nil {
+		return 0, err
+	}
+	return parse(value)
+}
+
+func readField(d *jsontext.Decoder) (Field, error) {
+	var f Field
+	var options FieldOptions
+	err := readLockMembers(d, lockID|lockType|lockAccess|lockSource|lockRole|lockMissing, func(member lockMember) (err error) {
+		switch member {
+		case lockID:
+			f.ID, err = readLockInt(d)
+		case lockType:
+			f.Type, err = readLockString(d)
+		case lockAccess:
+			options.Access, err = readLabel(d, wire.ParseAccess)
+		case lockSource:
+			options.Source, err = readLockString(d)
+		case lockRole:
+			options.Role, err = readLabel(d, wire.ParseRole)
+		case lockMissing:
+			options.Missing, err = readMissing(d)
+		}
+		return err
+	})
+	if options != (FieldOptions{}) {
+		value := options
+		f.FieldOptions = &value
+	}
+	return f, err
+}
+
+func readMissing(d *jsontext.Decoder) (Missing, error) {
+	var m Missing
+	err := readLockMembers(d, lockDefault|lockPolicy, func(member lockMember) error {
+		if m.Optional() {
+			return fmt.Errorf("missing input must have exactly one default or policy")
+		}
+		value, err := readLockString(d)
+		if err != nil {
+			return err
+		}
+		if value == "" {
+			return fmt.Errorf("empty missing policy value")
+		}
+		if member == lockDefault {
+			m.Default = value
+		} else {
+			m.Policy, err = wire.ParsePolicy(value)
+			return err
+		}
+		return nil
+	})
+	if err == nil && !m.Optional() {
+		err = fmt.Errorf("empty missing policy")
+	}
+	return m, err
+}
+
+func readNames(d *jsontext.Decoder) ([]string, error) {
 	if _, err := readLockToken(d, '['); err != nil {
 		return nil, err
 	}
-	ids := []int{}
-	for d.PeekKind() != ']' {
-		if len(ids) >= limit {
-			return nil, fmt.Errorf("too many default %s IDs", label)
-		}
-		id, err := readLockInt(d)
+	var values []string
+	for {
+		name, end, err := readLockNameOrEnd(d, ']')
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		if end {
+			return values, nil
+		}
+		values = append(values, name.String())
 	}
-	_, err := readLockToken(d, ']')
-	return ids, err
 }
 
 func readLockMembers(d *jsontext.Decoder, allowed lockMember, visit func(lockMember) error) error {
@@ -146,9 +179,9 @@ func readLockMembers(d *jsontext.Decoder, allowed lockMember, visit func(lockMem
 		return err
 	}
 	var seen lockMember
-	for d.PeekKind() != '}' {
-		key, err := readLockToken(d, '"')
-		if err != nil {
+	for {
+		key, end, err := readLockNameOrEnd(d, '}')
+		if end || err != nil {
 			return err
 		}
 		member := lockMemberFor(key.String())
@@ -163,8 +196,6 @@ func readLockMembers(d *jsontext.Decoder, allowed lockMember, visit func(lockMem
 			return err
 		}
 	}
-	_, err := readLockToken(d, '}')
-	return err
 }
 
 func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, error)) (map[string]T, error) {
@@ -172,10 +203,13 @@ func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, er
 		return nil, err
 	}
 	values := make(map[string]T)
-	for d.PeekKind() != '}' {
-		key, err := readLockToken(d, '"')
+	for {
+		key, end, err := readLockNameOrEnd(d, '}')
 		if err != nil {
 			return nil, err
+		}
+		if end {
+			return values, nil
 		}
 		name := key.String()
 		if _, exists := values[name]; exists {
@@ -187,24 +221,31 @@ func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, er
 		}
 		values[name] = value
 	}
-	_, err := readLockToken(d, '}')
-	return values, err
 }
 
-func readLockInts(d *jsontext.Decoder) ([]int, error) {
-	if _, err := readLockToken(d, '['); err != nil {
-		return nil, err
+func readLockNameOrEnd(d *jsontext.Decoder, end jsontext.Kind) (jsontext.Token, bool, error) {
+	t, err := d.ReadToken()
+	if err != nil {
+		return jsontext.Token{}, false, err
 	}
-	values := []int{}
-	for d.PeekKind() != ']' {
-		value, err := readLockInt(d)
-		if err != nil {
-			return nil, err
-		}
-		values = append(values, value)
+	switch kind := t.Kind(); kind {
+	case end:
+		return t, true, nil
+	case '"':
+		return t, false, nil
+	default:
+		return jsontext.Token{}, false, fmt.Errorf("expected %s, got %s", jsontext.Kind('"'), kind)
 	}
-	_, err := readLockToken(d, ']')
-	return values, err
+}
+
+// The exhausted API and event counters are one past the largest signed
+// 32-bit ID, even when the compiler itself runs on a 32-bit host.
+func readLockCounter(d *jsontext.Decoder) (int64, error) {
+	t, err := readLockToken(d, '0')
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(t.String(), 10, 64)
 }
 
 func readLockInt(d *jsontext.Decoder) (int, error) {
@@ -221,17 +262,6 @@ func readLockString(d *jsontext.Decoder) (string, error) {
 		return "", err
 	}
 	return t.String(), nil
-}
-
-func readLockBool(d *jsontext.Decoder) (bool, error) {
-	t, err := d.ReadToken()
-	if err != nil {
-		return false, err
-	}
-	if t.Kind() != 't' && t.Kind() != 'f' {
-		return false, fmt.Errorf("expected boolean, got %s", t.Kind())
-	}
-	return t.Kind() == 't', nil
 }
 
 func readLockToken(d *jsontext.Decoder, kind jsontext.Kind) (jsontext.Token, error) {

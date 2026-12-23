@@ -14,6 +14,61 @@ import (
 	"time"
 )
 
+func TestReplaceCheckedRefusesAnUnreadableOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	if err := os.WriteFile(path, []byte("old"), 0200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); !errors.Is(err, os.ErrPermission) {
+		t.Skip("process can read write-only files")
+	}
+	err := ReplaceChecked(path, []byte("replacement"), 0600, func(io.Reader) error {
+		t.Fatal("validated an unreadable file")
+		return nil
+	})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected permission failure, got %v", err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+		t.Fatalf("original changed: %q %v", data, err)
+	}
+}
+
+func TestReplaceCheckedReadsTheFileBeingReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	check := func(r io.Reader) error {
+		calls++
+		data, err := io.ReadAll(r)
+		if err != nil || string(data) != "first" {
+			t.Fatalf("unexpected previous snapshot %q %v", data, err)
+		}
+		return nil
+	}
+	for i, content := range []string{"first", "next", "next"} {
+		if err := ReplaceChecked(path, []byte(content), 0600, check); err != nil {
+			t.Fatal(err)
+		}
+		if calls != min(1, i) {
+			t.Fatal("checked an unchanged file", i, calls)
+		}
+	}
+	reject := errors.New("incompatible")
+	err := ReplaceChecked(path, []byte("wrong"), 0600, func(io.Reader) error { return reject })
+	if !errors.Is(err, reject) {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "next" {
+		t.Fatal("replaced checked file", err)
+	}
+}
+
 func TestSyncObservedFileChecksCurrentMetadata(t *testing.T) {
 	changed := errors.New("expected file metadata changed")
 	for _, check := range []struct {

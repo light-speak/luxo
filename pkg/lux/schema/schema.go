@@ -95,6 +95,7 @@ type Field struct {
 	Relation     bool         `json:"relation,omitempty"` // true if this is a relation field (not a DB column)
 	Computed     bool         `json:"computed,omitempty"` // true if this is a selectable non-persistent field
 	PrimaryKey   bool         `json:"primaryKey,omitempty"`
+	HasDefault   bool         `json:"hasDefault,omitempty"` // input may omit this field (a declared default or an unloaded model column)
 	Description  string       `json:"description,omitempty"`
 	Directives   []string     `json:"directives,omitempty"`
 	RelationKind RelationKind `json:"relationKind,omitempty"`
@@ -151,6 +152,9 @@ type API struct {
 	CacheDependencies *CacheDependencies `json:"-"`
 	// CachePolicy is a generated server contract, not client-provided metadata.
 	CachePolicy *CachePolicy `json:"-"`
+	// RPCSignature binds the generated method to its wire types and missing-value
+	// rules. Public introspection never supplies or exports this startup metadata.
+	RPCSignature string `json:"-"`
 }
 
 // QueryCapabilities describes controls actually consumed by this API's handler.

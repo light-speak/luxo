@@ -1,9 +1,28 @@
 package main
 
 import (
-	"google.golang.org/protobuf/types/descriptorpb"
+	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"google.golang.org/protobuf/types/descriptorpb"
 )
+
+func TestGenerateListFromTheCompilerContract(t *testing.T) {
+	t.Chdir("../..")
+	out := t.TempDir()
+	if err := generateLuxo(out); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(filepath.Join(out, "model.gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(source, []byte("type Record struct")) || !bytes.Contains(source, []byte(`json:"f63"`)) {
+		t.Fatal("missing the wide record used in the comparison")
+	}
+}
 
 func TestListDescriptors(t *testing.T) {
 	file := listDescriptor()

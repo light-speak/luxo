@@ -131,13 +131,13 @@ func generateResolveGroupWriter(b *strings.Builder, ep resolveEndpoint) {
 }
 
 func (g *GeneratorContext) registerResolveEndpoints(b *strings.Builder, endpoints []resolveEndpoint) {
-	// The entry point always calls this, even for modules without resolvers.
+	// The entry point calls this before starting RPC when the module owns resolvers.
 	b.WriteString("// RegisterFederationResolvers registers cross-service resolve endpoints.\n")
 	b.WriteString("func RegisterFederationResolvers(router *api.Router, app *App) error {\n")
 	for _, ep := range endpoints {
 		fmt.Fprintf(b, "\trouter.HandleInternal(%q, handleResolve%sBy%s(app))\n", ep.svcName, ep.modelName, str.Capitalize(ep.fkField))
 		if id := g.apiID(ep.svcName); id > 0 {
-			writeRegistryRoute(b, ep.svcName, id)
+			g.writeRegistryRoute(b, ep.svcName, id)
 			fmt.Fprintf(b, "\tif err := router.Registry.RegisterParams(%q, []api.ParamMeta{{FieldID: %d, Name: \"keys\", Type: %q, IsList: true}, {FieldID: %d, Name: \"shape\", Type: \"Int\"}}); err != nil { return err }\n", ep.svcName, g.apiParamID(ep.svcName, "keys"), ep.keyType, g.apiParamID(ep.svcName, "shape"))
 		}
 	}

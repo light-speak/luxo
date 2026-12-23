@@ -16,6 +16,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"math/bits"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -33,6 +35,24 @@ var ErrInvalidUTF8 = errors.New("luxo: String must be valid UTF-8")
 
 // ErrInvalidEnum rejects enum values not declared by the service's schema.
 var ErrInvalidEnum = errors.New("luxo: undeclared enum value")
+
+// RequireFields checks one generated presence word and preserves earlier
+// decode errors. The names of required slots are stored in bit order.
+func (d *Decoder) RequireFields(object, names string, required, seen uint64) {
+	if missing := required &^ seen; missing != 0 && d.err == nil {
+		d.err = missingInputField(object, names, required, missing)
+	}
+}
+
+func missingInputField(object, names string, required, missing uint64) error {
+	first := missing & -missing
+	index := bits.OnesCount64(required & (first - 1))
+	for range index {
+		_, names, _ = strings.Cut(names, "\x00")
+	}
+	name, _, _ := strings.Cut(names, "\x00")
+	return errors.New(object + "." + name + ": missing required field")
+}
 
 // ErrInsufficientElementBytes rejects collections before allocating their
 // results when even their minimum encoded size cannot fit the remaining bytes.

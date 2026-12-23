@@ -4,6 +4,7 @@ import com.luxo.client.LuxoWebSocket
 import com.luxo.client.LuxoDecoder
 import com.luxo.client.LuxoCodecException
 import com.luxo.client.LuxoError
+import com.luxo.client.LuxoOptional
 import com.luxo.client.LuxoFilter
 import com.luxo.client.LuxoSorter
 import com.luxo.client.decodeLuxoJSON
@@ -14,6 +15,7 @@ import com.luxo.client.OkHttpTransport
 import com.luxo.client.TransportMode
 import com.luxo.client.StreamObserver
 import com.luxo.interop.LuxoClient
+import com.luxo.interop.DefaultProbeInput
 import com.luxo.interop.LuxoQuery_listQueryProbes
 import com.luxo.interop.FixtureState
 import com.luxo.interop.Precision
@@ -334,6 +336,7 @@ private suspend fun verifyChannel(
         verifyErrors(client, values)
         verifyStrictQueries(client)
         verifyJSONErrors(client, tokens)
+        verifyNestedDefaults(client)
         verifyNullableArrays(client, websocket)
         verifyNestedResponses(client, websocket)
         verifyScalarArrays(client, websocket)
@@ -739,6 +742,24 @@ private val nullableCases = listOf(
     NullableArraysInput(listOf(Long.MIN_VALUE, Long.MAX_VALUE), listOf(Long.MIN_VALUE, Long.MAX_VALUE), listOf(true, false), 42),
 )
 
+private suspend fun verifyNestedDefaults(client: LuxoClient) {
+    val fields = "encoder,value,states,kind,count"
+    val defaults = client.echoDefaults(DefaultProbeInput(encoder = null), select = fields)
+    check(defaults.encoder.value() == null && defaults.value.value() == 9L && defaults.count.value() == 9L)
+    check(defaults.kind.value() == FixtureState.Known.CLOSED && defaults.states.value() == null)
+    val explicit = client.echoDefaults(
+        DefaultProbeInput(
+            encoder = 0, value = 0, count = LuxoOptional.Present(null),
+            states = LuxoOptional.Present(emptyList()), kind = FixtureState.Known.OPEN,
+        ),
+        select = fields,
+    )
+    check(explicit.encoder.value() == 0L && explicit.value.value() == 0L && explicit.count.value() == null)
+    check(explicit.kind.value() == FixtureState.Known.OPEN && explicit.states.value()?.isEmpty() == true)
+    val partial = client.echoDefaults(DefaultProbeInput(encoder = null, count = LuxoOptional.Present(0)), select = "count")
+    check(partial.count.value() == 0L && !partial.value.isSelected)
+}
+
 private suspend fun verifyNullableArrays(client: LuxoClient, websocket: Boolean) {
     for ((state, input) in nullableCases.withIndex()) {
         verifyNullable(client.echoNullableArrays(input, select = nullableSelection), input)
@@ -826,23 +847,24 @@ private fun verifyNestedBoundaries() {
     for (columnar in listOf(false, true)) {
         fun read(bytes: ByteArray): NestedGroup = if (columnar) decodeColumnarNestedGroup(bytes).single()
             else decodeNestedGroup(LuxoDecoder(bytes))
-        for (field in 2..5) {
-            val child = if (field < 4) byteArrayOf(0, 1, 84, 0) else byteArrayOf(1, 0, 1, 84, 0)
+        // NestedGroup.primary, optional, rows and optionalRows. See TestNestedBoundaryWireVectors.
+        for (field in listOf(4, 2, 5, 3)) {
+            val child = if (field == 2 || field == 4) byteArrayOf(0, 5, 84, 0) else byteArrayOf(1, 0, 5, 84, 0)
             fun wrap(payload: ByteArray): ByteArray = (if (columnar) byteArrayOf(1, 0) else byteArrayOf(0)) +
-                byteArrayOf(field.toByte()) + (if (field == 3 || field == 5) byteArrayOf(1) else byteArrayOf()) +
+                byteArrayOf(field.toByte()) + (if (field == 2 || field == 3) byteArrayOf(1) else byteArrayOf()) +
                 byteArrayOf(payload.size.toByte()) + payload + byteArrayOf(6, 84, 0)
             val valid = wrap(child)
             val row = read(valid)
             check(row.tail.value() == 42L)
             val value = when (field) {
-                2 -> row.primary.value(); 3 -> checkNotNull(row.optional.value())
-                4 -> row.rows.value().single(); else -> checkNotNull(row.optionalRows.value()).single()
+                4 -> row.primary.value(); 2 -> checkNotNull(row.optional.value())
+                5 -> row.rows.value().single(); else -> checkNotNull(row.optionalRows.value()).single()
             }
             check(value.value.value() == 42L)
             val invalid = mutableListOf(wrap(child + byteArrayOf(99)), valid + byteArrayOf(99))
             for (end in child.indices) invalid += wrap(child.copyOf(end))
             for (end in valid.indices) invalid += valid.copyOf(end)
-            if (field == 3 || field == 5) invalid += valid.copyOf().also { it[if (columnar) 3 else 2] = 2 }
+            if (field == 2 || field == 3) invalid += valid.copyOf().also { it[if (columnar) 3 else 2] = 2 }
             for (bytes in invalid) {
                 var rejected = false
                 try { read(bytes) } catch (_: LuxoCodecException) { rejected = true }

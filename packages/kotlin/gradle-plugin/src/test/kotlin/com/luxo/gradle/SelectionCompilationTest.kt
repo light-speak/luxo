@@ -12,19 +12,21 @@ import org.gradle.testkit.runner.GradleRunner
 
 class SelectionCompilationTest {
     @Test
-    fun `published SDK jar includes the repository license`() =
-        assertRepositoryLicense("luxo.testPluginJar")
+    fun `published SDK jar includes the repository license and notice`() =
+        assertRepositoryNotices("luxo.testPluginJar")
 
     @Test
-    fun `published Gradle plugin jar includes the repository license`() =
-        assertRepositoryLicense("luxo.testGradlePluginJar")
+    fun `published Gradle plugin jar includes the repository license and notice`() =
+        assertRepositoryNotices("luxo.testGradlePluginJar")
 
-    private fun assertRepositoryLicense(jarProperty: String) {
-        val license = File(System.getProperty("luxo.testRootProjectDir"), "../../LICENSE").readBytes()
+    private fun assertRepositoryNotices(jarProperty: String) {
+        val root = File(System.getProperty("luxo.testRootProjectDir"), "../..")
         JarFile(File(System.getProperty(jarProperty))).use { jar ->
-            val entry = assertNotNull(jar.getJarEntry("META-INF/LICENSE"), "Missing repository license in ${jar.name}")
-            jar.getInputStream(entry).use {
-                assertContentEquals(license, it.readBytes(), "Repository license differs in ${jar.name}")
+            for (name in listOf("LICENSE", "NOTICE")) {
+                val entry = assertNotNull(jar.getJarEntry("META-INF/$name"), "Missing $name in ${jar.name}")
+                jar.getInputStream(entry).use {
+                    assertContentEquals(File(root, name).readBytes(), it.readBytes(), "$name differs in ${jar.name}")
+                }
             }
         }
     }

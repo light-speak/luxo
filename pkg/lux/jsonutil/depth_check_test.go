@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestCaptureScalarValidatesDiscardedValues(t *testing.T) {
+	var slot []byte
+	first, last := []byte("false"), []byte("null")
+	if err := CaptureScalar(&slot, first); err != nil || &slot[0] != &first[0] {
+		t.Fatalf("first token was copied or rejected: %v", err)
+	}
+	if err := CaptureScalar(&slot, last); err != nil || &slot[0] != &last[0] {
+		t.Fatalf("last token was copied or rejected: %v", err)
+	}
+	slot = []byte(strings.Repeat("[", MaxJSONDepth) + "1234" + strings.Repeat("]", MaxJSONDepth))
+	if err := CaptureScalar(&slot, last); err != nil || &slot[0] != &last[0] {
+		t.Fatalf("valid discarded value at the depth limit: %v", err)
+	}
+	slot = []byte(strings.Repeat("[", MaxJSONDepth+1) + "0" + strings.Repeat("]", MaxJSONDepth+1))
+	if err := CaptureScalar(&slot, last); !errors.Is(err, errJSONDepth) {
+		t.Fatalf("discarded deep value lost its depth check: %v", err)
+	}
+}
+
 func TestCheckJSONDepthBudget(t *testing.T) {
 	for _, containers := range [][2]string{{"[", "]"}, {`{"x":`, "}"}} {
 		for _, depth := range []int{0, 128, 129} {

@@ -3,10 +3,10 @@ import 'json.dart';
 import 'schema.dart' show maxSelectionFieldID, maxAPIID, maxParamID;
 import 'schema_ids.dart' show checkSchemaID;
 
-/// Three-state optional argument used by patch APIs.
+/// Three-state optional argument for generated inputs.
 ///
-/// `absent` leaves the field unchanged, while `present(null)` explicitly
-/// writes a database NULL for nullable fields.
+/// `absent` applies the server's missing-value rule. `present(null)`
+/// supplies an explicit null for inputs that accept it.
 class LuxoOptional<T> {
   final bool isPresent;
   final T? value;
@@ -343,6 +343,7 @@ class LuxoField {
   final String type;
   final String? typeName;
   final bool nullable;
+  final bool hasDefault;
   final bool isList;
   final bool relation;
 
@@ -352,6 +353,7 @@ class LuxoField {
     required this.type,
     this.typeName,
     this.nullable = false,
+    this.hasDefault = false,
     this.isList = false,
     this.relation = false,
   });
@@ -362,6 +364,7 @@ class LuxoField {
     type: json['type'] as String,
     typeName: json['typeName'] as String?,
     nullable: json['nullable'] as bool? ?? false,
+    hasDefault: json['hasDefault'] as bool? ?? false,
     isList: json['isList'] as bool? ?? false,
     relation: json['relation'] as bool? ?? false,
   );

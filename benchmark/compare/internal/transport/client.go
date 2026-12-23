@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+	"luxo-benchmark/internal/generated"
 )
 
 type Client struct {
@@ -31,7 +32,26 @@ type Client struct {
 	connect       *connect.Client[wrapperspb.BytesValue, wrapperspb.BytesValue]
 }
 
+func newRPCClient(client *luxorpc.Client, err error) (*Client, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &Client{kind: "luxo-rpc", luxoRPC: client}, nil
+}
+
 func NewClient(kind, address string) (*Client, error) {
+	switch kind {
+	case "luxo-rpc":
+		return newRPCClient(generated.NewEchoClient(address))
+	case "grpc":
+		conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxMessage), grpc.MaxCallSendMsgSize(maxMessage)))
+		return &Client{kind: kind, rpc: conn}, err
+	default:
+		return newHTTPClient(kind, address)
+	}
+}
+
+func newHTTPClient(kind, address string) (*Client, error) {
 	if kind == "luxo-h2-prototype" {
 		kind = "luxo-static-pooled-h2single-buffered-8k"
 	}
@@ -60,15 +80,6 @@ func NewClient(kind, address string) (*Client, error) {
 		kind = "connect"
 	}
 	c := &Client{kind: kind, address: "http://" + address, sizedResponse: sizedResponse, pooledRequest: pooledRequest}
-	if kind == "luxo-rpc" {
-		c.luxoRPC = luxorpc.NewClient(address)
-		return c, nil
-	}
-	if kind == "grpc" {
-		conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxMessage), grpc.MaxCallSendMsgSize(maxMessage)))
-		c.rpc = conn
-		return c, err
-	}
 	if kind != "luxo" && kind != "luxo-static" && kind != "rest" && kind != "connect" {
 		return nil, fmt.Errorf("unknown framework %q", kind)
 	}

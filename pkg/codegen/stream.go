@@ -413,7 +413,7 @@ func (g *GeneratorContext) writeRegisterStreams(b *strings.Builder, streams []st
 	b.WriteString("func RegisterStreams(router *api.Router, bus event.Bus, resolver StreamResolver) error {\n")
 	for _, si := range streams {
 		if id := g.apiID(si.apiName); id != 0 {
-			writeRegistryRoute(b, si.apiName, id)
+			g.writeRegistryRoute(b, si.apiName, id)
 			g.writeAPIParameterRegistration(b, si.apiName, si.params, si.enums)
 		}
 		writeRateLimitRegistration(b, si.apiName, si.rateLimit)

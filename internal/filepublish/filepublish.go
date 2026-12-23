@@ -17,6 +17,12 @@ import (
 // It preserves existing access metadata, follows a destination symbolic link
 // and leaves an identical file in place.
 func Replace(path string, data []byte, mode os.FileMode) (err error) {
+	return ReplaceChecked(path, data, mode, nil)
+}
+
+// ReplaceChecked validates the observed file before staging a different
+// version. An identical file is retained without parsing its contents again.
+func ReplaceChecked(path string, data []byte, mode os.FileMode, check func(io.Reader) error) (err error) {
 	path, err = resolveTarget(path, publicationReadlink)
 	if err != nil {
 		return err
@@ -46,6 +52,15 @@ func Replace(path string, data []byte, mode os.FileMode) (err error) {
 	}
 	if same {
 		return previous.Close()
+	}
+	if check != nil {
+		original, err := OpenVerifiedExistingReadOnly(root, name, info)
+		if err != nil {
+			return errors.Join(err, previous.Close())
+		}
+		if err := errors.Join(check(original), original.Close()); err != nil {
+			return errors.Join(err, previous.Close())
+		}
 	}
 	return replaceExisting(root, name, data, previous, info)
 }

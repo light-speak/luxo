@@ -3,7 +3,7 @@ package main
 import (
 	_ "embed"
 	"fmt"
-	"github.com/light-speak/luxo/pkg/codegen"
+
 	"github.com/light-speak/luxo/pkg/lockfile"
 )
 
@@ -22,36 +22,15 @@ func generateSQLFixtureWithSetup(out, source, setup string, appSetup []byte) err
 	if err := validateOutput(out); err != nil {
 		return err
 	}
-	result, err := analyzeFixture(source)
+	files, err := compileWithLock(source, "", lockfile.New(), "proxyHandler")
 	if err != nil {
 		return err
 	}
-	lock := lockfile.New()
-	if err := lock.Update(result.Files); err != nil {
-		return err
-	}
-	generator, err := codegen.NewGenerator(codegen.GeneratorConfig{Driver: codegen.DriverPG, IDs: fixtureIDs(lock)})
-	if err != nil {
-		return err
-	}
-	generated, err := generator.Generate(result, "main", nil)
-	if err != nil {
-		return err
-	}
-	entry, err := codegen.GenerateGatewayEntryChecked(result, "sdk-interop", codegen.EntryBackends{Events: "memory"})
-	if err != nil {
-		return err
-	}
-	proxies, err := fixtureGatewayProxies(entry, "proxyHandler")
-	if err != nil {
-		return err
-	}
-	generated.Files["gateway_proxy.gen.go"] = proxies
-	generated.Files["main.go"] = fixtureSQLServer
-	generated.Files["fixture_setup.go"] = fmt.Appendf(nil, "package main\nconst fixtureSetupSQL = %q\n", setup)
+	files["main.go"] = fixtureSQLServer
+	files["fixture_setup.go"] = fmt.Appendf(nil, "package main\nconst fixtureSetupSQL = %q\n", setup)
 	if appSetup == nil {
 		appSetup = []byte("package main\nfunc configureSQLApp(*App) {}\n")
 	}
-	generated.Files["fixture_app.go"] = appSetup
-	return writeFixtureFiles(out, generated.Files)
+	files["fixture_app.go"] = appSetup
+	return writeFixtureFiles(out, files)
 }

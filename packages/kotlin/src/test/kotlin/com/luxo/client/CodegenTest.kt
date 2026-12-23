@@ -1006,7 +1006,7 @@ class CodegenTest {
         assertContains(types, "val bio: Selected<String?> = Selected.unselected()")
         assertContains(types, "@Serializable\ndata class ProfileInput(")
         assertContains(types, "val name: String")
-        assertContains(types, "val bio: String? = null")
+        assertContains(types, "val bio: String?\n")
         assertContains(client, "profile: ProfileInput")
         assertContains(client, "): Profile")
     }

@@ -130,7 +130,7 @@ func TestEventVisibilityLRPC(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second);defer cancel()
  mask,err:=codec.AppendSelectionMask(nil,[]byte{7},nil);if err!=nil{t.Fatal(err)}
  rejected,err:=client.SubscribeContext(ctx,"unverified",1,mask,nil)
@@ -256,7 +256,7 @@ func TestGeneratedEventStreamTypedPreparation(t *testing.T) {
 		t.Fatal("event matcher retained dynamic parameters")
 	}
 	var startup strings.Builder
-	startup.WriteString("\n" + startupHelper + "func runFailedStreamStartup() {\nrouter:=api.NewRouter();bus:=event.NewChanBus(1);bus.Close()\n")
+	startup.WriteString("\nfunc runFailedStreamStartup() {\nrouter:=api.NewRouter();bus:=event.NewChanBus(1);bus.Close()\n")
 	writeStartupRegistration(&startup, "streams", "RegisterStreams(router, bus, eventResolver{})")
 	startup.WriteString("fmt.Println(\"unexpected ready\")\n}\n")
 	dir := writeProtocolFixture(t, source, eventStreamPreparedAssertions+startup.String())
@@ -272,7 +272,7 @@ func TestGeneratedEventStreamTypedPreparation(t *testing.T) {
 
 const eventStreamPreparedAssertions = `package generated
 import("bytes";"context";"errors";"fmt";"net/http";"net/http/httptest";"os";"os/exec";"strings";"testing";"time";
-"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/event";"nhooyr.io/websocket")
+"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/event";"github.com/light-speak/luxo/pkg/lux/entrypoint";"nhooyr.io/websocket")
 type eventResolver struct{}
 func(eventResolver)MatchWatchNative(e ChangedEvent,p *WatchNativeStreamParams,_ any)bool{return e.State==p.State&&e.Value==p.Limit}
 func TestEventPreparation(t *testing.T){

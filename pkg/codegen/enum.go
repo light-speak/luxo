@@ -168,7 +168,7 @@ func (g *GeneratorContext) usesSharedEnums() bool {
 }
 
 func enumAppendExpression(typeName, destination, value string) string {
-	return fmt.Sprintf("%s(%s).AppendLuxo(%s)", typeName, value, destination)
+	return strings.Join([]string{typeName, "(", value, ").AppendLuxo(", destination, ")"}, "")
 }
 
 // Enum types and constants share the generated Go package namespace.

@@ -11,7 +11,7 @@ func generateHandlerFile(result *semantic.Result, packageName string, enums map[
 }
 
 func (g *GeneratorContext) generateHandlerFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
-	source, err := g.generateHandlerFileChecked(result, packageName, enums)
+	source, err := g.generateHandlerFileChecked(result, packageName, enums, g.collectSchemaAPIs(result, enums))
 	if err != nil {
 		panic(err)
 	}

@@ -473,6 +473,33 @@ func TestServerServeResetsBackoffAfterAcceptedConnection(t *testing.T) {
 	})
 }
 
+func TestServerCapacityCountsPendingHandshakeAndReleasesItsSlot(t *testing.T) {
+	server := NewServer(api.NewRouter())
+	defer server.Close()
+	server.maxConnections = 1
+	// A failed handshake must free capacity without ever creating a reader.
+	for attempt := range 2 {
+		pending, peer := net.Pipe()
+		if !server.registerConnection(pending) {
+			peer.Close()
+			t.Fatalf("registration %d rejected with no active connection", attempt)
+		}
+		conn, other := net.Pipe()
+		rejected := &failedReplyConn{Conn: conn}
+		accepted := server.registerConnection(rejected)
+		if accepted {
+			server.unregisterConnection(rejected)
+		}
+		other.Close()
+		conn.Close()
+		peer.Close()
+		server.handleConn(pending)
+		if accepted || rejected.closes.Load() != 1 || len(server.connections) != 0 {
+			t.Fatalf("accepted=%t closes=%d retained=%d", accepted, rejected.closes.Load(), len(server.connections))
+		}
+	}
+}
+
 func TestServerServeClosesLateConnectionDuringShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		peer, conn := net.Pipe()
@@ -492,7 +519,7 @@ func TestServerServeClosesLateConnectionDuringShutdown(t *testing.T) {
 		if err := server.Serve(listener); err != nil {
 			t.Fatal(err)
 		}
-		if len(server.sem) != 0 || len(server.connections) != 0 {
+		if len(server.connections) != 0 {
 			t.Fatal("late connection was retained")
 		}
 		if _, err := peer.Read(make([]byte, 1)); err == nil {

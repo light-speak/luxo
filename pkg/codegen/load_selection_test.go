@@ -375,7 +375,7 @@ func TestClosurePrivate(t *testing.T){
  app:=NewFromDB(db);router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
  fields:=[]*selection.Field{{Name:"name"}};mask,err:=schema.SelectToFieldMask(fields,router.Schema.Models["Product"],router.Schema);if err!=nil{t.Fatal(err)}
  definition:=router.Schema.APIs["lookup"];wire,err:=api.EncodeBinaryRequest(definition.ID,mask,nil,router.Registry.ParamOrder("lookup"));if err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for mode:=0;mode<3;mode++{
   var raw []byte
   if mode==2{raw,err=client.CallWithMaskContext(t.Context(),"",definition.ID,mask,nil);if err!=nil{t.Fatal(err)}}else{

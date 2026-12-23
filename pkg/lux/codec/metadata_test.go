@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestColumnarDecoderValidatesBeforeAllocatingRows(t *testing.T) {
+	for _, tc := range []struct {
+		data  []byte
+		depth int
+		want  error
+	}{
+		{[]byte{2, 0, 1, 0, 0}, 1, ErrInsufficientElementBytes},
+		{[]byte{1, 9, 1, 2, 0}, 1, ErrInsufficientArenaBytes},
+		{[]byte{1, 0, 0, 0, 0}, 1, ErrEmptyColumnarProjection},
+		{[]byte{1, 0, 1, 2, 0}, MaxModelDepth + 1, ErrModelDepth},
+		{[]byte{1, 9, 1, 2, 0}, MaxModelDepth + 1, ErrInsufficientArenaBytes},
+	} {
+		dec, n, size := NewColumnarReader(tc.data).Decoder(tc.depth)
+		if n != 0 || size != 0 || dec.NextField() || dec.Finish() != tc.want {
+			t.Fatalf("bad header %x at %d: %d rows, arena %d, error %v", tc.data, tc.depth, n, size, dec.Err())
+		}
+	}
+	empty, n, size := NewColumnarReader([]byte{0, 0, 0}).Decoder(MaxModelDepth + 1)
+	if n != 0 || size != 0 || empty.NextField() || empty.Finish() != nil {
+		t.Fatalf("an empty list consumes no model depth: %v", empty.Err())
+	}
+	dec, n, size := NewColumnarReader([]byte{1, 2, 1, 2, 0}).Decoder(MaxModelDepth)
+	if n != 1 || size != 2 || dec.Offset() != 0 || !dec.NextField() || dec.FieldID() != 1 || dec.ReadInt() != 1 || dec.NextField() || dec.Finish() != nil {
+		t.Fatalf("payload, arena or relative offset changed: %v", dec.Err())
+	}
+	trailing, _, _ := NewColumnarReader([]byte{0, 0, 0, 1}).Decoder(1)
+	if trailing.NextField() || trailing.Finish() == nil || trailing.Offset() != 1 {
+		t.Fatal("trailing bytes were accepted or the payload offset changed")
+	}
+}
+
 func TestColumnarProjectionBeforeAllocation(t *testing.T) {
 	for _, count := range []uint64{1, 128, MaxColumnarRecords} {
 		header := AppendVarint(nil, count)

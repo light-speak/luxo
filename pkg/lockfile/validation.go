@@ -2,142 +2,179 @@ package lockfile
 
 import (
 	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
 
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/semantic"
 )
 
-// MaxParameterID excludes the existing $filters and $sorters control IDs.
-const MaxParameterID = codec.MaxParameterID
-
-// Validate rejects ambiguous assignments before generation or persistence.
-// IDs are never repaired: choosing either duplicate could change the wire ABI.
+// Validate rejects corrupt live IDs and incomplete descriptors. An absent ID
+// below next is retired. Validation against a previous snapshot is separate.
 func (lf *LockFile) Validate() error {
 	if lf == nil {
 		return fmt.Errorf("luxo.lock must be an object")
 	}
-	if lf.Version < 1 || lf.Version > currentVersion {
-		return fmt.Errorf("unsupported luxo.lock version %d", lf.Version)
+	if lf.Version != currentVersion {
+		return versionError(lf.Version)
 	}
 	if lf.Models == nil || lf.APIs == nil {
 		return fmt.Errorf("luxo.lock models and apis must not be null")
 	}
 	for _, group := range []struct {
-		name         string
-		declarations map[string]*ModelLock
-		limit        int
+		name   string
+		spaces map[string]*ModelLock
+		limit  int
 	}{
-		{"models", lf.Models, codec.MaxSelectionFieldID},
-		{"types", lf.Types, codec.MaxSelectionFieldID},
-		{"events", lf.Events, codec.MaxEventFieldID},
+		{"models", lf.Models, codec.MaxSelectionFieldID}, {"types", lf.Types, codec.MaxSelectionFieldID}, {"events", lf.Events, codec.MaxEventFieldID},
 	} {
-		if err := validateModelIDs(group.name, group.declarations, group.limit); err != nil {
-			return err
+		for name, o := range group.spaces {
+			if err := lf.validateObject(group.name, name, o, group.limit); err != nil {
+				return err
+			}
 		}
 	}
-	return lf.validateAPIIDs()
+	for name, members := range lf.Enums {
+		if name == "" || !orderedNames(members) || len(members) == 0 {
+			return fmt.Errorf("luxo.lock invalid enum %q", name)
+		}
+	}
+	return lf.validateMethods()
 }
 
-func validateModelIDs(kind string, models map[string]*ModelLock, limit int) error {
-	for name, model := range models {
-		if name == "" || model == nil {
-			return fmt.Errorf("luxo.lock %s has an empty name or null declaration", kind)
-		}
-		if err := validateSealedLockKind(kind, name, model, models); err != nil {
-			return err
-		}
-		scope := kind + "." + name
-		maximum, err := ValidateAssignments(scope, model.Fields, model.Reserved, limit)
-		if err != nil {
-			return err
-		}
-		if model.NextID <= maximum {
-			return fmt.Errorf("luxo.lock %s next_id %d must exceed assigned/reserved ID %d", scope, model.NextID, maximum)
-		}
-		if uint64(model.NextID) > uint64(limit)+1 {
-			return fmt.Errorf("luxo.lock %s next_id %d exceeds exhausted sentinel %d", scope, model.NextID, uint64(limit)+1)
-		}
+func (lf *LockFile) validateObject(group, name string, o *ModelLock, limit int) error {
+	if name == "" || o == nil || o.Fields == nil {
+		return fmt.Errorf("luxo.lock %s has an empty name or missing declaration %q", group, name)
+	}
+	if err := lf.validateSealed(group, name, o); err != nil {
+		return err
+	}
+	if group == "types" && o.Service != "" && lf.Models[name] != nil && lf.Models[name].Service != "" {
+		return fmt.Errorf("luxo.lock duplicate field space %s", name)
+	}
+	if o.Service == "" && len(o.Fields) > 0 {
+		return fmt.Errorf("luxo.lock %s.%s is missing its service", group, name)
+	}
+	if err := lf.validateFields(name, o.Fields, o.NextID, limit); err != nil {
+		return fmt.Errorf("%s: %w", group, err)
 	}
 	return nil
 }
 
-func (lf *LockFile) validateAPIIDs() error {
-	apis := make(map[string]int, len(lf.APIs))
-	for name, api := range lf.APIs {
-		if api == nil {
-			return fmt.Errorf("luxo.lock API %q must not be null", name)
+func (lf *LockFile) validateMethods() error {
+	for name, m := range lf.APIs {
+		if m == nil || m.Service == "" || m.Params == nil || m.Result == "" || m.Access != "public" && m.Access != "internal" {
+			return fmt.Errorf("luxo.lock incomplete API %q", name)
 		}
-		apis[name] = api.ID
-		if _, err := validateAssignments("apis."+name+".params", api.Params, api.Reserved, MaxParameterID, lf.DefaultAPIParams[name]); err != nil {
-			return err
+		if m.Mode != "unary" && m.Mode != "page" && m.Mode != "stream" && m.Mode != "nativeStream" {
+			return fmt.Errorf("luxo.lock invalid mode for %s", name)
+		}
+		if m.Result != "Void" && !lf.validType(m.Result) {
+			return fmt.Errorf("luxo.lock api %s has unknown result %q", name, m.Result)
+		}
+		if err := lf.validateFields(name, m.Params, m.NextID, MaxParameterID); err != nil {
+			return fmt.Errorf("API parameters: %w", err)
+		}
+		if !orderedNames(m.Sorters) {
+			return fmt.Errorf("luxo.lock invalid sorters for %s", name)
+		}
+		for field, operators := range m.Filters {
+			if field == "" || !orderedNames(operators) || len(operators) == 0 {
+				return fmt.Errorf("luxo.lock invalid filters for %s.%s", name, field)
+			}
 		}
 	}
-	for name := range lf.DefaultAPIParams {
-		api := lf.APIs[name]
-		if api == nil || !api.Contract {
-			return fmt.Errorf("luxo.lock API %q has default parameters without a contract", name)
+	for name, next := range lf.RetiredParams {
+		if name == "" || lf.APIs[name] != nil || next <= 1 || next > MaxParameterID+1 {
+			return fmt.Errorf("luxo.lock invalid retired parameter counter for %q", name)
 		}
 	}
-	_, err := ValidateAssignments("apis", apis, lf.ReservedAPI, codec.MaxAPIID)
-	return err
+	return validateSpace("apis", lf.APIs, func(m *APILock) int { return m.ID }, lf.NextAPIID, codec.MaxAPIID)
 }
 
-func validateAPIDefaultIDs(scope string, ids []int, assigned map[int]string) error {
-	var previous int
-	for _, id := range ids {
-		if id <= 0 || id == previous {
-			return fmt.Errorf("luxo.lock %s has invalid or duplicate default API parameter ID %d", scope, id)
+func orderedNames(values []string) bool {
+	for i, v := range values {
+		if v == "" || i > 0 && v <= values[i-1] {
+			return false
 		}
-		if id < previous {
-			return fmt.Errorf("luxo.lock %s default parameter IDs must be sorted", scope)
+	}
+	return true
+}
+
+func (lf *LockFile) validateFields(scope string, fields map[string]Field, next int64, limit int) error {
+	for name, f := range fields {
+		if !lf.validType(f.Type) {
+			return fmt.Errorf("luxo.lock %s.%s has unknown type %q", scope, name, f.Type)
 		}
-		if _, ok := assigned[id]; !ok {
-			return fmt.Errorf("luxo.lock %s default API parameter ID %d is not active", scope, id)
+		if o := f.FieldOptions; o != nil && (!o.Access.Valid() || !o.Role.Valid() || !o.Missing.Policy.Valid() ||
+			o.Missing.Default != "" && (o.Missing.Policy != wire.Required || !lf.validDefault(f.Type, o.Missing.Default))) {
+			return fmt.Errorf("luxo.lock invalid field metadata for %s.%s", scope, name)
 		}
-		previous = id
+	}
+	return validateSpace(scope, fields, func(f Field) int { return f.ID }, next, limit)
+}
+
+// Defaults use the same typed, canonical literals as the compiler. In
+// particular, "null" is a string, while null is a distinct wire value.
+func (lf *LockFile) validDefault(typ, value string) bool {
+	if value == "null" {
+		return strings.HasSuffix(typ, "?") || typ == "JSON"
+	}
+	name := strings.TrimSuffix(typ, "?")
+	switch name {
+	case "Int", "Duration":
+		n, err := strconv.ParseInt(value, 10, 64)
+		return err == nil && strconv.FormatInt(n, 10) == value
+	case "Float":
+		n, err := strconv.ParseFloat(value, 64)
+		return err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) && strconv.FormatFloat(n, 'g', -1, 64) == value
+	case "Boolean":
+		return value == "true" || value == "false"
+	default:
+		text, err := strconv.Unquote(value)
+		return err == nil && strconv.Quote(text) == value && (name == "String" || slices.Contains(lf.Enums[name], text))
+	}
+}
+
+func validateSpace[T any](scope string, values map[string]T, idOf func(T) int, next int64, limit int) error {
+	maximum, err := wire.ValidateSpace(scope, values, idOf, limit)
+	if err != nil {
+		return err
+	}
+	if next <= int64(maximum) || next > int64(limit)+1 {
+		return fmt.Errorf("luxo.lock %s next %d must exceed assigned ID %d and not exceed %d", scope, next, maximum, int64(limit)+1)
 	}
 	return nil
 }
 
-// ValidateAssignments checks one independent identifier space without mutation.
-// It returns the highest occupied ID (zero for an empty space). Generation tools
-// share this check so direct callers cannot bypass lockfile assignment rules.
-func ValidateAssignments(scope string, assigned map[string]int, reserved []int, limit int) (int, error) {
-	return validateAssignments(scope, assigned, reserved, limit, nil)
+func baseType(raw string) string {
+	name := strings.TrimSuffix(raw, "?")
+	if len(name) > 2 && name[0] == '[' && name[len(name)-1] == ']' {
+		name = name[1 : len(name)-1]
+	}
+	return name
 }
 
-func validateAssignments(scope string, assigned map[string]int, reserved []int, limit int, defaultIDs []int) (int, error) {
-	seen := make(map[int]string, len(assigned)+len(reserved))
-	maximum := 0
-	for name, id := range assigned {
-		if name == "" {
-			return 0, fmt.Errorf("luxo.lock %s contains an empty declaration name", scope)
-		}
-		if err := claimID(scope, seen, id, name, limit); err != nil {
-			return 0, err
-		}
-		maximum = max(maximum, id)
+func (lf *LockFile) validType(raw string) bool {
+	name := baseType(raw)
+	if semantic.IsBuiltinTypeName(name) {
+		return true
 	}
-	if len(defaultIDs) != 0 {
-		if err := validateAPIDefaultIDs(scope, defaultIDs, seen); err != nil {
-			return 0, err
-		}
+	if lf.activeObject(name) != nil {
+		return true
 	}
-	for _, id := range reserved {
-		if err := claimID(scope, seen, id, "<reserved>", limit); err != nil {
-			return 0, err
-		}
-		maximum = max(maximum, id)
-	}
-	return maximum, nil
+	_, ok := lf.Enums[name]
+	return ok
 }
 
-func claimID(scope string, seen map[int]string, id int, name string, limit int) error {
-	if id <= 0 || id > limit {
-		return fmt.Errorf("luxo.lock %s ID %d is outside 1..%d", scope, id, limit)
+func (lf *LockFile) activeObject(name string) *ModelLock {
+	for _, group := range []map[string]*ModelLock{lf.Models, lf.Types, lf.Events} {
+		if o := group[name]; o != nil && o.Service != "" {
+			return o
+		}
 	}
-	if previous, exists := seen[id]; exists {
-		return fmt.Errorf("luxo.lock %s ID %d is shared by %q and %q", scope, id, previous, name)
-	}
-	seen[id] = name
 	return nil
 }

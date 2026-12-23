@@ -9,6 +9,39 @@ import (
 	"testing"
 )
 
+func TestSnapshotPreservesOriginalBytesAndRequiresProtectedBaseline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "luxo.lock")
+	if _, err := LoadExisting(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing baseline: %v", err)
+	}
+	lf, input, err := LoadSnapshot(path)
+	if err != nil || input == nil || len(input) != 0 || lf.Version != currentVersion {
+		t.Fatalf("missing working lock: %v %q", err, input)
+	}
+	if err := os.WriteFile(path, []byte(completeLockJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lf, input, err = LoadSnapshot(path)
+	if err != nil || string(input) != completeLockJSON {
+		t.Fatalf("lost original lock bytes: %v", err)
+	}
+	lf.NextAPIID++
+	clear(input)
+	if lf.APIs["read"].Service != "shop" {
+		t.Fatal("snapshot bytes alias parsed lock")
+	}
+	base, err := LoadExisting(path)
+	if err != nil || base.NextAPIID != lf.NextAPIID-1 {
+		t.Fatalf("altered baseline: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":2}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if lf, input, err := LoadSnapshot(path); err == nil || lf != nil || input != nil {
+		t.Fatal("unsupported lock exposed as publishable input")
+	}
+}
+
 func TestSavePublishesNewAndReplacementLocks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "luxo.lock")
@@ -31,7 +64,7 @@ func TestSavePublishesNewAndReplacementLocks(t *testing.T) {
 	}
 	replacementMode := lockFileMode(t, path)
 	want := New()
-	want.Models["Replacement"] = &ModelLock{NextID: 1, Fields: map[string]int{}}
+	want.Models["Replacement"] = &ModelLock{NextID: 1, Fields: map[string]Field{}}
 	if err := want.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +121,8 @@ func TestSavePreservesWritableLockWithoutReadAccess(t *testing.T) {
 	} else if !errors.Is(err, os.ErrPermission) {
 		t.Fatal(err)
 	}
-	if err := lock.Save(path); err != nil {
-		t.Fatal(err)
+	if err := lock.Save(path); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("cannot verify old format without read access: %v", err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0200 {
 		t.Fatalf("publication changed the write-only permission: %v, %v", info, err)
@@ -121,7 +154,7 @@ func TestSavePreservesSymbolicLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := New()
-			want.Models["Linked"] = &ModelLock{NextID: 1, Fields: map[string]int{}}
+			want.Models["Linked"] = &ModelLock{NextID: 1, Fields: map[string]Field{}}
 			if err := want.Save(link); err != nil {
 				t.Fatal(err)
 			}
@@ -175,7 +208,7 @@ func TestSavePreservesReadOnlyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := New()
-	want.Models["Replacement"] = &ModelLock{NextID: 1, Fields: map[string]int{}}
+	want.Models["Replacement"] = &ModelLock{NextID: 1, Fields: map[string]Field{}}
 	if err := want.Save(path); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("read-only lock save = %v, want permission denied", err)
 	}

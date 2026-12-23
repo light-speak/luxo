@@ -17,8 +17,12 @@ func BenchmarkReadLockMetadata(b *testing.B) {
 		lf := New()
 		for i := range count {
 			name := "Entry" + strconv.Itoa(i)
-			lf.Models[name] = &ModelLock{NextID: 4, Fields: map[string]int{"id": 1, "name": 2}, FieldTypes: map[string]string{"id": "Int", "name": "String"}, Reserved: []int{3}}
-			lf.APIs[name] = &APILock{ID: i + 1, Params: map[string]int{"id": 1}, ParamTypes: map[string]string{"id": "Int"}, ReturnType: name, Contract: true}
+			lf.Models[name] = &ModelLock{Service: "bench", NextID: 4, Fields: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "String"}}}
+			lf.APIs[name] = methodWithID(i + 1)
+			lf.APIs[name].Params["id"] = Field{ID: 1, Type: "Int"}
+			lf.APIs[name].NextID = 3
+			lf.APIs[name].Result = name
+			lf.NextAPIID = int64(i) + 2
 		}
 		raw, err := json.Marshal(lf)
 		if err != nil {
@@ -54,8 +58,12 @@ func BenchmarkValidateIdentifiers(b *testing.B) {
 			lf := New()
 			for i := range count {
 				name := "Entry" + strconv.Itoa(i)
-				lf.Models[name] = &ModelLock{NextID: 4, Fields: map[string]int{"id": 1, "name": 2}, Reserved: []int{3}}
-				lf.APIs[name] = &APILock{ID: i + 1, Params: map[string]int{"id": 1}, Reserved: []int{2}}
+				lf.Models[name] = &ModelLock{Service: "bench", NextID: 4, Fields: map[string]Field{"id": {ID: 1, Type: "Int"}, "name": {ID: 2, Type: "String"}}}
+				lf.APIs[name] = methodWithID(i + 1)
+				lf.APIs[name].Params["id"] = Field{ID: 1, Type: "Int"}
+				lf.APIs[name].NextID = 3
+				lf.APIs[name].Result = name
+				lf.NextAPIID = int64(i) + 2
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -139,7 +147,7 @@ func BenchmarkAPIParameterDefaults(b *testing.B) {
 				mustUpdate(b, lf, input)
 				b.ReportAllocs()
 				for b.Loop() {
-					if changes := lf.BreakingChanges(input); len(changes) != 0 {
+					if changes := breaking(b, lf, input); len(changes) != 0 {
 						b.Fatal(changes)
 					}
 				}
@@ -155,19 +163,26 @@ func BenchmarkSaveLoad(b *testing.B) {
 	lf := New()
 	for i := range 10 {
 		ml := &ModelLock{
-			NextID: 21,
-			Fields: make(map[string]int, 20),
+			NextID: 21, Service: "bench",
+			Fields: make(map[string]Field, 20),
 		}
 		for j := 1; j <= 20; j++ {
-			ml.Fields["field_"+string(rune('0'+j))] = j
+			ml.Fields["field_"+string(rune('0'+j))] = Field{ID: j, Type: "Int"}
 		}
 		lf.Models["Model"+string(rune('A'+i))] = ml
 	}
-	lf.Save(path)
+	if err := lf.Save(path); err != nil {
+		b.Fatal(err)
+	}
 
 	b.ResetTimer()
 	for range b.N {
-		loaded, _ := Load(path)
-		loaded.Save(path)
+		loaded, err := Load(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := loaded.Save(path); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

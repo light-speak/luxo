@@ -11,6 +11,14 @@ import tempfile
 
 QUERY_MODULES = ('contract', 'gin-gorm', 'ent-gin', 'gqlgen-pg')
 
+# Reproduce published profiles with a complete, immutable harness that was
+# built against their compiler API. No old lock reader enters the current core.
+ARCHIVED_RUNNER = '25381193bb8247cf6686c65f60d26a7644efca37'
+ARCHIVED_CORES = {
+    '01ca34a018a131314c9d3b154ffc889f6a40bbc9',
+    '4891d1395440098367a31d9ac6ad9584b1dc0b27',
+}
+
 
 def run_go(args, directory, env):
     return subprocess.check_output(['go', *args], cwd=directory, env=env, text=True)
@@ -55,6 +63,21 @@ def copy_harness(compare, destination):
     return target
 
 
+def checkout_source(repository, target, revision):
+    target.mkdir(parents=True)
+    git(target, 'init', '-q')
+    git(target, 'fetch', '--quiet', '--depth=1', '--no-tags', '--', str(repository), revision)
+    git(target, 'checkout', '--quiet', '--detach', revision)
+
+
+def harness_source(compare, work, revision):
+    if revision not in ARCHIVED_CORES:
+        return compare
+    runner = work / 'runner'
+    checkout_source(compare.parents[1], runner, ARCHIVED_RUNNER)
+    return runner / 'benchmark' / 'compare'
+
+
 def stage_release(compare, repository, revision, destination, go=run_go, *, offline=False):
     compare = compare.resolve(strict=True)
     repository = repository.resolve(strict=True)
@@ -73,11 +96,8 @@ def stage_release(compare, repository, revision, destination, go=run_go, *, offl
     with tempfile.TemporaryDirectory(prefix='.core-comparison-', dir=parent) as work:
         staged = Path(work) / 'release'
         core = staged / 'luxo'
-        core.mkdir(parents=True)
-        git(core, 'init', '-q')
-        git(core, 'fetch', '--quiet', '--depth=1', '--no-tags', '--', str(repository), revision)
-        git(core, 'checkout', '--quiet', '--detach', revision)
-        compare_stage = copy_harness(compare, staged)
+        checkout_source(repository, core, revision)
+        compare_stage = copy_harness(harness_source(compare, Path(work), revision), staged)
         prepare_fixture(core, compare_stage, revision, go, offline=offline)
         destination.mkdir(mode=0o700)
         try:

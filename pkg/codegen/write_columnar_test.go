@@ -10,6 +10,29 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestRowWriterHeadersUseExistingBuffer(t *testing.T) {
+	for _, pointer := range []bool{false, true} {
+		for _, flat := range []bool{false, true} {
+			g := &GeneratorContext{singleObjectDepth: flat}
+			var got string
+			allocs := testing.AllocsPerRun(20, func() {
+				var b strings.Builder
+				b.Grow(1024)
+				g.writeRowWriterHeader(&b, "Snapshot", "s", pointer)
+				got = b.String()
+			})
+			receiver := "s Snapshot"
+			if pointer {
+				receiver = "s *Snapshot"
+			}
+			if allocs > 1 || !strings.Contains(got, "func ("+receiver+") WriteLuxo(") ||
+				strings.Contains(got, "func ("+receiver+") writeLuxoDepth(") == flat {
+				t.Fatalf("pointer=%t flat=%t allocations=%v header=%q", pointer, flat, allocs, got)
+			}
+		}
+	}
+}
+
 func TestGeneratedColumnarRequiresReturnedField(t *testing.T) {
 	model := &ast.ModelDecl{Name: "Projection", Fields: []*ast.FieldDecl{{
 		Name: "value", Type: &ast.TypeRef{Name: "String", Nullable: true},
@@ -162,6 +185,29 @@ func BenchmarkPayloadColumnarProjection(b *testing.B) {
 }
 `
 
+func TestInlineColumnTransformChoosesRowFromExpression(t *testing.T) {
+	for _, tc := range []struct {
+		expression ast.Expr
+		nullable   bool
+		indexed    bool
+	}{
+		{&ast.Literal{Kind: token.String, Value: "items[_row]"}, false, false},
+		{&ast.Literal{Kind: token.String, Value: "constant"}, true, true},
+		{&ast.Ident{Name: "it"}, false, true},
+	} {
+		field := &ast.FieldDecl{Name: "title", Type: &ast.TypeRef{Name: "String", Nullable: tc.nullable},
+			Directives: []*ast.Directive{{Name: "transform", Body: &ast.Block{Stmts: []ast.Stmt{
+				&ast.ExprStmt{Expr: tc.expression},
+			}}}},
+		}
+		var out strings.Builder
+		writeDirectColumn(&out, directColumn{field: field, id: 1, stringValue: true}, nil, false)
+		if strings.Contains(out.String(), "for _row := range items") != tc.indexed {
+			t.Errorf("incorrect row index for transform: %s", out.String())
+		}
+	}
+}
+
 func TestGeneratedColumnarConstants(t *testing.T) {
 	for _, declaration := range []string{"model", "type"} {
 		t.Run(declaration, func(t *testing.T) {
@@ -176,8 +222,13 @@ func TestGeneratedColumnarConstants(t *testing.T) {
 					&ast.ExprStmt{Expr: &ast.Literal{Kind: token.Int, Value: "3"}},
 				}}}}
 			}
+			fields = append(fields, &ast.FieldDecl{Name: "text", Type: &ast.TypeRef{Name: "String"},
+				Directives: []*ast.Directive{{Name: "transform", Body: &ast.Block{Stmts: []ast.Stmt{
+					&ast.ExprStmt{Expr: &ast.Literal{Kind: token.String, Value: "items[_row]"}},
+				}}}},
+			})
 			model := &ast.ModelDecl{Name: "Constant", Fields: fields}
-			g := generatorWithModelFieldIDs(map[string]map[string]int{"Constant": {"number": 1, "fraction": 2, "optionalNumber": 3, "optionalFraction": 4}})
+			g := generatorWithModelFieldIDs(map[string]map[string]int{"Constant": {"number": 1, "fraction": 2, "optionalNumber": 3, "optionalFraction": 4, "text": 5}})
 			source := columnarFixtureSource(g, []*ast.ModelDecl{model}, declaration, nil)
 			runGeneratedProtocolPackage(t, source, columnarConstantAssertions)
 		})
@@ -203,6 +254,7 @@ func TestConstants(t *testing.T) {
     expectedNumber, expectedFraction := int64(3), float64(3)
     reference.WriteColumnIntPtr(3, []*int64{nil,&expectedNumber})
     reference.WriteColumnFloatPtr(4, []*float64{nil,&expectedFraction})
+    if err := reference.WriteColumnString(5, []string{"items[_row]", "items[_row]"}); err != nil { t.Fatal(err) }
     expected, err := reference.Bytes()
     if err != nil { t.Fatal(err) }
     if !bytes.Equal(buf.B, expected) { t.Fatalf("constants: %x", buf.B) }
@@ -213,7 +265,7 @@ func TestConstants(t *testing.T) {
         dec := codec.NewDecoder(buf.B)
         decoded.ReadLuxo(dec)
         if err := dec.Finish(); err != nil { t.Fatal(err) }
-        if decoded.Number != 3 || decoded.Fraction != 3 { t.Fatalf("row constants: %#v", decoded) }
+        if decoded.Number != 3 || decoded.Fraction != 3 || decoded.Text != "items[_row]" { t.Fatalf("row constants: %#v", decoded) }
         if i == 0 && (decoded.OptionalNumber != nil || decoded.OptionalFraction != nil) { t.Fatal("null changed") }
         if i == 1 && (*decoded.OptionalNumber != 3 || *decoded.OptionalFraction != 3) { t.Fatal("nullable constants changed") }
     }

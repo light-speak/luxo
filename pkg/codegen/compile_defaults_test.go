@@ -107,7 +107,7 @@ func TestIdentityEvaluation(t *testing.T){
 }
 func TestIdentityProtocols(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{name string;want bool}{{"identity",false},{"alias",true},{"literal",false}}{for mode:=0;mode<3;mode++{t.Run(fmt.Sprintf("%s/mode=%d",sample.name,mode),func(t *testing.T){
   params:=map[string]any{};for _,param:=range router.Registry.ParamOrder(sample.name){params[param.Name]=api.BinaryMessage([]byte{0,1,2,0})};definition:=router.Schema.APIs[sample.name];body,err:=api.EncodeBinaryRequest(definition.ID,nil,params,router.Registry.ParamOrder(sample.name));if err!=nil{t.Fatal(err)}
   if mode==2{_,off:=codec.ReadVarint(body,0);size,n:=codec.ReadVarint(body,off);off+=n+int(size);body,err=client.CallWithMaskContext(t.Context(),"",definition.ID,nil,body[off:]);if err!=nil{t.Fatal(err)}}else{
@@ -252,7 +252,7 @@ func TestModelAliases(t *testing.T){
 }
 func TestModelAliasesProtocols(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{name string;want int64}{{"localModel",7},{"inputModel",7},{"inputModelDeclared",7},{"inputModelAwait",7},{"inputModelRebind",1},{"inputModelName",7}}{for mode:=0;mode<3;mode++{t.Run(fmt.Sprintf("%s/mode=%d",sample.name,mode),func(t *testing.T){
   name:=sample.name;params:=map[string]any{};for _,param:=range router.Registry.ParamOrder(name){params[param.Name]=api.BinaryMessage([]byte{0,1,2,2,2,0})}
   definition:=router.Schema.APIs[name];body,err:=api.EncodeBinaryRequest(definition.ID,nil,params,router.Registry.ParamOrder(name));if err!=nil{t.Fatal(err)}
@@ -568,7 +568,11 @@ func TestNullableWhenLRPC(t *testing.T) {
 	if err := RegisterSchema(router.Schema); err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterServiceFns(router, &App{Resolver: &memberFlowResolver{}}); err != nil {
+	app := &App{Resolver: &memberFlowResolver{}}
+	if err := RegisterHandlers(router, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterServiceFns(router, app); err != nil {
 		t.Fatal(err)
 	}
 	if err := router.Prepare(); err != nil {
@@ -587,7 +591,7 @@ func TestNullableWhenLRPC(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	client := rpc.NewClient(listener.Addr().String())
+	client := rpc.NewClient(listener.Addr().String(), router.Schema)
 	defer client.Close()
 	mask, err := codec.AppendSelectionMask(nil, []byte{1}, nil)
 	if err != nil {
@@ -799,7 +803,7 @@ func TestRowReaderFragmentSkipsMissingMetadata(t *testing.T) {
 		{Name: "untyped"}, {Name: "unregistered", Type: &ast.TypeRef{Name: "Int"}}, {Name: "value", Type: &ast.TypeRef{Name: "Int"}},
 	}}
 	var source strings.Builder
-	g.generateRowReader(&source, model, nil, false)
+	g.generateReadLuxo(&source, model, nil)
 	if text := source.String(); !strings.Contains(text, "case 1:") || strings.Contains(text, "unregistered") || strings.Contains(text, "untyped") {
 		t.Fatal("fragment reader emitted a field without wire metadata", text)
 	}
@@ -961,7 +965,7 @@ func TestRichInputDefaults(t *testing.T){
 }
 func TestRichDefaultNetwork(t *testing.T){
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,&App{});err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}();defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}();client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  mask,err:=codec.AppendSelectionMask(nil,[]byte{0xff,0xff},nil);if err!=nil{t.Fatal(err)}
  body,err:=api.EncodeBinaryRequest(1,mask,map[string]any{"value":api.BinaryMessage([]byte{0,0})},router.Registry.ParamOrder("echo"));if err!=nil{t.Fatal(err)}
  request:=httptest.NewRequest("POST","/",bytes.NewReader(body));request.Header.Set("X-Luxo-Mode","binary");response:=httptest.NewRecorder();router.ServeHTTP(response,request);if response.Code!=200{t.Fatal(response.Code,response.Body.String())};var got Defaults;decoder:=codec.NewDecoder(response.Body.Bytes());got.ReadLuxo(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)};if got.Secret!=""{t.Fatal("projection invented hidden default",got.Secret)};got.Secret="server";checkDefaults(t,got)

@@ -52,6 +52,7 @@ func TestArrayOutputBounds(t *testing.T){
 func arrayRouter(t *testing.T,state *arrayResolver)*api.Router{
  t.Helper();router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
  if err:=RegisterHandlers(router,&App{Resolver:state});err!=nil{t.Fatal(err)}
+ if err:=RegisterStreams(router,nil,state);err!=nil{t.Fatal(err)}
  if err:=router.Prepare();err!=nil{t.Fatal(err)};return router
 }
 func TestArrayNetworkFailureIsolation(t *testing.T){
@@ -71,8 +72,8 @@ func TestArrayNetworkFailureIsolation(t *testing.T){
    if mode!="H1"&&response.ProtoMajor!=2{t.Fatal("HTTP/2 was not exercised")}
   }}
  })}
- state:=&arrayResolver{};server:=rpc.NewServer(arrayRouter(t,state));listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
- done:=make(chan error,1);go func(){done<-server.Serve(listener)}();client:=rpc.NewClient(listener.Addr().String())
+ state:=&arrayResolver{};router:=arrayRouter(t,state);server:=rpc.NewServer(router);listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
+ done:=make(chan error,1);go func(){done<-server.Serve(listener)}();client:=rpc.NewClient(listener.Addr().String(), router.Schema)
  defer func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
  for _,id:=range []int{1,2}{for _,invalid:=range []bool{true,false}{
   state.values=[]bool{true,false};if invalid{state.values=make([]bool,codec.MaxArrayElements+1)}

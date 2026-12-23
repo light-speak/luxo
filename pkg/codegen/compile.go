@@ -1041,30 +1041,23 @@ func binaryScalarAppend(typeName, dst, value string, isEnum bool) (string, bool)
 	if isEnum {
 		return enumAppendExpression(typeName, dst, value), true
 	}
+	method, prefix, end := typeName, ", ", ")"
 	switch typeName {
 	case "Int":
-		return fmt.Sprintf("codec.AppendSvarint(%s, %s)", dst, value), true
+		method = "Svarint"
 	case "Float":
-		return fmt.Sprintf("codec.AppendFixed64(%s, %s)", dst, value), true
-	case "String":
-		return fmt.Sprintf("codec.AppendString(%s, %s)", dst, value), true
+		method = "Fixed64"
 	case "Boolean":
-		return fmt.Sprintf("codec.AppendBool(%s, %s)", dst, value), true
-	case "DateTime":
-		return fmt.Sprintf("codec.AppendDateTime(%s, %s)", dst, value), true
+		method = "Bool"
 	case "Duration":
-		return fmt.Sprintf("codec.AppendSvarint(%s, int64(%s))", dst, value), true
-	case "UUID":
-		return fmt.Sprintf("codec.AppendUUID(%s, %s)", dst, value), true
+		method, prefix, end = "Svarint", ", int64(", "))"
 	case "Decimal":
-		return fmt.Sprintf("codec.AppendString(%s, lux.FormatDecimal(%s))", dst, value), true
-	case "Bytes":
-		return fmt.Sprintf("codec.AppendBytes(%s, %s)", dst, value), true
-	case "JSON":
-		return fmt.Sprintf("codec.AppendJSON(%s, %s)", dst, value), true
+		method, prefix, end = "String", ", lux.FormatDecimal(", "))"
+	case "String", "DateTime", "UUID", "Bytes", "JSON":
 	default:
 		return "", false
 	}
+	return strings.Join([]string{"codec.Append", method, "(", dst, prefix, value, end}, ""), true
 }
 
 // These are the type tables shared by lowering and compile-time inspection.
@@ -1091,7 +1084,7 @@ func (t generationTypes) isTypeDecl(name string) bool {
 	if t.types != nil {
 		return t.types[name]
 	}
-	if t.generator != nil && t.generator.asyncSource != nil {
+	if t.generator.emissionSource() != nil {
 		return t.generator.typeDeclarations[name] != nil
 	}
 	// Fallback: if not a model, not a primitive, not an enum — assume it's a type

@@ -156,7 +156,8 @@ import("bytes";"encoding/json";"net/http/httptest";"os";"testing"
 "github.com/light-speak/luxo/pkg/lux/pg")
 func TestCompoundQueries(t *testing.T){
  db,err:=pg.NewDB(t.Context(),os.Getenv("LUXO_AUDIT_POSTGRES_URL"));if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
- if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE entrys(id bigint PRIMARY KEY,order_id bigint,name text,école text,𐐨value text); INSERT INTO entrys VALUES(1,7,'Alice','Paris','A'),(2,8,'Bob','Paris','B'),(3,9,'Alice','Rome','C'),(4,10,'Zed','Lyon','D')");err!=nil{t.Fatal(err)}
+ if err:=db.Tx(t.Context(),func(db *pg.DB)error{
+ if _,err:=pg.Exec(t.Context(),db,"CREATE TEMP TABLE entrys(id bigint PRIMARY KEY,order_id bigint,name text,école text,𐐨value text) ON COMMIT DROP; INSERT INTO entrys VALUES(1,7,'Alice','Paris','A'),(2,8,'Bob','Paris','B'),(3,9,'Alice','Rome','C'),(4,10,'Zed','Lyon','D')");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
  if err:=router.Registry.RegisterSchemaAPIs(router.Schema);err!=nil{t.Fatal(err)}
  if err:=RegisterHandlers(router,NewFromDB(db));err!=nil{t.Fatal(err)};if err:=router.Prepare();err!=nil{t.Fatal(err)}
@@ -176,6 +177,8 @@ func TestCompoundQueries(t *testing.T){
   if binary{decoder:=codec.NewDecoder(response.Body.Bytes());count=decoder.ReadInt();if err:=decoder.Finish();err!=nil{t.Fatal(err)}}else{var envelope struct{Data int64};if err:=json.Unmarshal(response.Body.Bytes(),&envelope);err!=nil{t.Fatal(err)};count=envelope.Data}
   if count!=sample.want{t.Fatalf("%s binary=%t got=%d want=%d",sample.name,binary,count,sample.want)}
  }}
+ return nil
+ });err!=nil{t.Fatal(err)}
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "orderId": 2, "name": 3, "école": 4, "𐐨value": 5}}})
 }
@@ -193,18 +196,15 @@ func testInferredSchemaLockParameters(t *testing.T, name string) {
 	model := testModel(name, []*ast.Directive{{Name: "noTime"}}, []*ast.FieldDecl{
 		testField("id", "Int", &ast.Directive{Name: "id"}), testField("name", "String"),
 	})
-	file := &ast.File{Models: []*ast.ModelDecl{model}, APIs: []*ast.ApiDecl{
+	file := &ast.File{Name: "item.luxo", Models: []*ast.ModelDecl{model}, APIs: []*ast.ApiDecl{
 		{Name: list}, {Name: top}, {Name: get},
 	}}
 	input := result(file)
 	lf := lockfile.New()
-	if err := lf.Update(input.Files); err != nil {
+	if err := lf.Update(mustWireCatalog(t, input.Files)); err != nil {
 		t.Fatal(err)
 	}
-	ids := StableIDs{ModelFields: map[string]map[string]int{name: lf.Models[name].Fields}, APIs: map[string]int{}, APIParams: map[string]map[string]int{}}
-	for name, api := range lf.APIs {
-		ids.APIs[name], ids.APIParams[name] = api.ID, api.Params
-	}
+	ids := lf.IDs()
 	g := mustNewGenerator(t, GeneratorConfig{Driver: DriverPG, IDs: ids})
 	if _, err := g.Generate(input, "generated", nil); err != nil {
 		t.Fatal(err)
@@ -603,4 +603,13 @@ func TestEnumSymbolCatalogRemainsCompilationLocal(t *testing.T) {
 	if err != nil || generated == nil || generator.enumSymbols != nil || !strings.Contains(string(generated.Files["handler.gen.go"]), "RoleADMIN int64") {
 		t.Fatal("a later compilation inherited enum symbols", err)
 	}
+}
+
+func mustWireCatalog(t testing.TB, files []*ast.File) lockfile.Contract {
+	t.Helper()
+	plan, err := CompileWire(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan.Catalog
 }

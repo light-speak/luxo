@@ -87,13 +87,16 @@ func serveGateway(address string) error {
 	if err != nil || host != "127.0.0.1" || port == "" {
 		return fmt.Errorf("invalid fixture RPC address %q", address)
 	}
-	client := rpc.NewNamedClient("precision", address)
-	defer client.Close()
 	router, err := fixtureRouter()
 	if err != nil {
 		return err
 	}
+	client := rpc.NewNamedClient("precision", address)
+	defer client.Close()
 	clients := map[string]*rpc.Client{"precision": client}
+	if err := rpc.BindGatewayClients(clients, router.Schema); err != nil {
+		return err
+	}
 	// The gateway has schema and generated proxies only, never local handlers.
 	for name, definition := range router.Schema.APIs {
 		if definition.Stream {

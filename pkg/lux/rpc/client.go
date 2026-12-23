@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/env"
 	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
 var errEmptyStreamPayload = errors.New("rpc: empty stream data payload")
@@ -93,21 +93,29 @@ func (s *Subscription) closeConnection() {
 	s.closeOnce.Do(func() { s.conn.Close() })
 }
 
-// NewClient creates an RPC client for the given service address.
-func NewClient(addr string) *Client {
-	return &Client{pool: NewPool(addr, 32)}
+// NewClient calls the methods declared by the caller's generated schema.
+// Omit the schema only for a hand-wired peer with no generated methods.
+func NewClient(addr string, source ...*schema.Schema) *Client {
+	return NewNamedClient("", addr, source...)
 }
 
 // NewNamedClient creates a client whose debug traces identify the target service.
-func NewNamedClient(name, addr string) *Client {
-	return &Client{name: name, pool: NewPool(addr, 32)}
+func NewNamedClient(name, addr string, source ...*schema.Schema) *Client {
+	pool := NewPool(addr, 32)
+	pool.contract = clientContract(name, source)
+	return &Client{name: name, pool: pool}
 }
 
 // NewNamedClientWithOptions creates an LRPC client with explicit pool budgets.
-func NewNamedClientWithOptions(name, addr string, options PoolOptions) (*Client, error) {
+func NewNamedClientWithOptions(name, addr string, options PoolOptions, source ...*schema.Schema) (*Client, error) {
 	pool, err := NewPoolWithOptions(addr, options)
 	if err != nil {
 		return nil, err
+	}
+	pool.contract = clientContract(name, source)
+	if pool.contract != nil && pool.contract.err != nil {
+		pool.Close()
+		return nil, pool.contract.err
 	}
 	return &Client{name: name, pool: pool}, nil
 }
@@ -127,7 +135,7 @@ func CheckClientReady(ctx context.Context, client *Client, socketIdle func(uintp
 // client and pool per target. Process values override dotenv values. Each
 // default address can be overridden by the uppercase target's _SERVICE_ADDR key.
 func LoadGatewayClients(envFile string, defaultAddresses map[string]string) (map[string]*Client, error) {
-	if err := env.Load(envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := env.LoadOptional(envFile); err != nil {
 		return nil, fmt.Errorf("load %s: %w", envFile, err)
 	}
 	options, err := poolOptionsFromEnv()
@@ -176,6 +184,9 @@ func (c *Client) CallWithMaskTargetContext(ctx context.Context, bearerToken stri
 
 // Keep optional trace assembly out of the ordinary call stack frame.
 func (c *Client) callWithTrace(ctx context.Context, bearerToken string, apiID int, fieldMask, params []byte, target TraceTarget, trace *api.DebugTraceSession, traceID string) ([]byte, error) {
+	if !c.pool.contract.allows(apiID) {
+		return nil, ErrContractMismatch
+	}
 	fieldPath := target.FieldPath
 	if fieldPath == "" {
 		fieldPath = api.JoinTraceFieldPath(api.TraceFieldPath(ctx), target.Field)
@@ -199,6 +210,9 @@ func (c *Client) callWithTrace(ctx context.Context, bearerToken string, apiID in
 // SubscribeContext opens a dedicated binary RPC stream. The connection is not
 // returned to the unary pool because it remains owned by the subscription.
 func (c *Client) SubscribeContext(ctx context.Context, bearerToken string, apiID int, fieldMask []byte, params []byte) (*Subscription, error) {
+	if !c.pool.contract.allows(apiID) {
+		return nil, ErrContractMismatch
+	}
 	if size := callFrameSize(bearerToken, apiID, fieldMask, params); size > maxFrameSize || size < 0 {
 		return nil, errRequestFrameTooLarge
 	}
@@ -361,6 +375,9 @@ func (s *Subscription) finish(err error) {
 }
 
 func (c *Client) callRequest(ctx context.Context, request callRequest) ([]byte, error) {
+	if !c.pool.contract.allows(request.apiID) {
+		return nil, ErrContractMismatch
+	}
 	reply, err := c.exchangeRequest(ctx, nil, &request)
 	body, err := decodeCallResponse(reply.frame, err)
 	c.releaseReply(reply.conn, err)

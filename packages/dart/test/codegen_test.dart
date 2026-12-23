@@ -12,6 +12,164 @@ import 'select_fixture.dart';
 import 'package:luxo_client/src/builder/select_rewrite.dart';
 
 void main() {
+  test(
+    'nested defaulted input fields retain all wire presence states',
+    () async {
+      final schema = jsonDecode(
+        r'''{"types":{"Input":{"name":"Input","usage":"inputOutput","fields":[{"id":1,"name":"encoder","type":"Int","nullable":true},{"id":2,"name":"value","type":"Int","hasDefault":true},{"id":3,"name":"states","type":"Enum","typeName":"State","isList":true,"nullable":true,"hasDefault":true},{"id":4,"name":"kind","type":"Enum","typeName":"State","hasDefault":true},{"id":5,"name":"maybeKind","type":"Enum","typeName":"State","nullable":true,"hasDefault":true}]},"InputInput":{"name":"InputInput","usage":"output","fields":[{"id":1,"name":"label","type":"String"}]},"LuxoOptional":{"name":"LuxoOptional","usage":"output","fields":[{"id":1,"name":"label","type":"String"}]}},"enums":{"State":{"name":"State","values":["OPEN"]}},"apis":{"save":{"id":7,"name":"save","module":"test","returnType":"Input","params":[{"id":1,"name":"input","type":"Model","typeName":"Input"}]}}}''',
+      ) as Map<String, Object?>;
+      await _checkGeneratedConsumer(schema, r'''
+import 'package:luxo_client/luxo_client.dart' as sdk;
+import 'package:test/test.dart';
+import 'types.dart';
+
+void main() {
+  test('static codecs preserve omissions, nulls, zero, empty and enum lists', () {
+    final zero = sdk.luxoInt64FromJSON(0);
+    final open = State.fromValue('OPEN');
+    final cases = [
+      (const LuxoInputInput(encoder: null), [0, 1, 0, 0], '{"encoder":null}'),
+      (LuxoInputInput(encoder: zero, value: zero, states: const sdk.LuxoOptional.present(null)),
+        [0, 1, 1, 0, 2, 0, 3, 0, 0], '{"encoder":0,"value":0,"states":null}'),
+      (const LuxoInputInput(encoder: null, states: sdk.LuxoOptional.present([])),
+        [0, 1, 0, 3, 1, 0, 0], '{"encoder":null,"states":[]}'),
+      (LuxoInputInput(encoder: null, states: sdk.LuxoOptional.present([open]), kind: open,
+          maybeKind: sdk.LuxoOptional.present(open)),
+        [8, 1, 0, 3, 1, 1, 4, 79, 80, 69, 78, 4, 4, 79, 80, 69, 78, 5, 1, 4, 79, 80, 69, 78, 0],
+        '{"encoder":null,"states":["OPEN"],"kind":"OPEN","maybeKind":"OPEN"}'),
+    ];
+    for (final (input, bytes, json) in cases) {
+      final encoder = sdk.LuxoEncoder();
+      input.writeLuxo(encoder);
+      expect(encoder.bytes(), bytes);
+      expect(sdk.encodeLuxoJSON(input), json);
+      expect(sdk.encodeLuxoJSON(input.toJson()), json);
+      expect(sdk.encodeLuxoJSON(input.toLuxoParameters()), json);
+      final decoded = LuxoInputInput.fromJson(input.toJson());
+      expect(sdk.encodeLuxoJSON(decoded), json);
+    }
+    expect(() => LuxoInputInput.fromJson({}), throwsFormatException);
+    expect(() => LuxoInputInput.fromJson({'encoder': null, 'value': null}), throwsFormatException);
+    expect(Input.fromJson({'states': null}).states.isSelected, isTrue);
+    expect(Input.fromJson({'states': null}).value.isSelected, isFalse);
+    expect(const InputInput().label.isSelected, isFalse);
+    expect(const LuxoOptional().label.isSelected, isFalse);
+  });
+}
+''');
+    },
+  );
+
+  test(
+    'database model defaults preserve input presence and output selection',
+    () async {
+      await _checkGeneratedConsumer(
+        {
+          'models': {
+            'StockRecord': {
+              'name': 'StockRecord',
+              'usage': 'inputOutput',
+              'fields': [
+                {'id': 1, 'name': 'id', 'type': 'Int', 'primaryKey': true},
+                {
+                  'id': 2,
+                  'name': 'quantity',
+                  'type': 'Int',
+                  'hasDefault': true,
+                },
+                {
+                  'id': 3,
+                  'name': 'count',
+                  'type': 'Int',
+                  'nullable': true,
+                  'hasDefault': true,
+                },
+                {
+                  'id': 4,
+                  'name': 'enabled',
+                  'type': 'Boolean',
+                  'hasDefault': true,
+                },
+                {
+                  'id': 5,
+                  'name': 'flags',
+                  'type': 'Boolean',
+                  'isList': true,
+                  'nullable': true,
+                  'hasDefault': true,
+                },
+              ],
+            },
+          },
+          'apis': {
+            'saveRecord': {
+              'id': 7,
+              'name': 'saveRecord',
+              'module': 'test',
+              'returnType': 'StockRecord',
+              'params': [
+                {
+                  'id': 1,
+                  'name': 'value',
+                  'type': 'Model',
+                  'typeName': 'StockRecord',
+                },
+              ],
+            },
+          },
+        },
+        r'''
+import 'dart:typed_data';
+import 'package:luxo_client/luxo_client.dart' as sdk;
+import 'package:test/test.dart';
+import 'types.dart';
+
+void main() {
+  test('model input encodes only supplied values', () {
+    final id = sdk.LuxoInt64.fromInt(7);
+    final zero = sdk.LuxoInt64.zero;
+    final cases = [
+      (StockRecordInput(id: id), [0, 1, 14, 0], '{"id":7}'),
+      (StockRecordInput(id: id, count: const sdk.LuxoOptional.present(null),
+          flags: const sdk.LuxoOptional.present(null)),
+        [0, 1, 14, 3, 0, 5, 0, 0], '{"id":7,"count":null,"flags":null}'),
+      (StockRecordInput(id: id, quantity: zero, count: sdk.LuxoOptional.present(zero),
+          enabled: false, flags: const sdk.LuxoOptional.present([])),
+        [0, 1, 14, 2, 0, 3, 1, 0, 4, 0, 5, 1, 0, 0],
+        '{"id":7,"quantity":0,"count":0,"enabled":false,"flags":[]}'),
+      (StockRecordInput(id: id, flags: const sdk.LuxoOptional.present([false, true])),
+        [0, 1, 14, 5, 1, 2, 0, 1, 0], '{"id":7,"flags":[false,true]}'),
+    ];
+    for (final (input, bytes, json) in cases) {
+      final encoder = sdk.LuxoEncoder();
+      input.writeLuxo(encoder);
+      expect(encoder.bytes(), bytes);
+      expect(sdk.encodeLuxoJSON(input), json);
+      expect(sdk.encodeLuxoJSON(input.toLuxoParameters()), json);
+      final roundTrip = StockRecordInput.fromJson(input.toJson());
+      expect(sdk.encodeLuxoJSON(roundTrip), json);
+    }
+  });
+
+  test('model output distinguishes omitted and selected nullable fields', () {
+    final binary = decodeStockRecord(sdk.LuxoDecoder(Uint8List.fromList([0, 3, 0, 4, 0, 0])));
+    final json = StockRecord.fromJson({'count': null, 'enabled': false});
+    for (final output in [binary, json]) {
+      expect(output.count.isSelected, isTrue);
+      expect(output.count.value, isNull);
+      expect(output.enabled.value, isFalse);
+      expect(output.id.isSelected, isFalse);
+      expect(output.quantity.isSelected, isFalse);
+      expect(output.flags.isSelected, isFalse);
+      expect(output.toJson(), {'count': null, 'enabled': false});
+    }
+  });
+}
+''',
+      );
+    },
+  );
+
   test('internal service routes retain metadata without public identifier validation', () async {
     const name = 'svc:batchLoad:QueryProbe';
     final api = <String, Object?>{

@@ -67,8 +67,8 @@ type integerListener struct{net.Listener;accepted atomic.Int64}
 func(l *integerListener)Accept()(net.Conn,error){conn,err:=l.Listener.Accept();if err==nil{l.accepted.Add(1)};return conn,err}
 func TestCheckedLRPC(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};counted:=&integerListener{Listener:listener}
- server:=rpc.NewServer(integerRouter(t));done:=make(chan error,1);go func(){done<-server.Serve(counted)}()
- client:=rpc.NewClient(listener.Addr().String());defer func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)};if counted.accepted.Load()!=1{t.Error("connections",counted.accepted.Load())}}()
+ router:=integerRouter(t);server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(counted)}()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)};if counted.accepted.Load()!=1{t.Error("connections",counted.accepted.Load())}}()
  for _,sample:=range []struct{left,right int64;invalid bool}{{40,2,false},{math.MaxInt64,1,true},{40,2,false}}{
   body,err:=client.CallWithMaskContext(t.Context(),"",101,nil,integerParams(sample.left,sample.right))
   if !sample.invalid{if err!=nil||!bytes.Equal(body,codec.AppendSvarint(nil,42)){t.Fatal(body,err)};continue}

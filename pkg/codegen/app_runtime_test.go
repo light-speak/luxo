@@ -117,7 +117,7 @@ func TestEventOnlyDispatch(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  var params codec.Encoder;params.WriteFieldInt(1,42);params.WriteEnd()
  got,err:=client.CallWithMaskContext(t.Context(),"",router.Schema.APIs["svc:forward"].ID,nil,params.Bytes());if err!=nil||!bytes.Equal(got,codec.AppendSvarint(nil,42)){t.Fatal(got,err)};check()
  app.Close();if _,err:=app.deliver(t.Context(),42);err!=nil{t.Fatal(err)};check()
@@ -144,7 +144,7 @@ func TestStatelessDispatch(t *testing.T){
  listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  var params codec.Encoder;params.WriteFieldInt(1,21);params.WriteEnd()
  body,err:=client.CallWithMaskContext(t.Context(),"",router.Schema.APIs["svc:twice"].ID,nil,params.Bytes())
  if err!=nil||!bytes.Equal(body,codec.AppendSvarint(nil,42)){t.Fatal(body,err)}

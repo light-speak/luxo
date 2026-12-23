@@ -221,10 +221,15 @@ func TestStructuredTransport(t *testing.T) {
 // These assertions describe observable input semantics, not the current
 // intermediate Binary representation that the direct JSON reader will remove.
 const structuredJSONMigrationAssertions = `
+const structuredNeutralJSON = ` + "`" + `{"name":"","bytes":"","stamp":"0001-01-01T00:00:00Z","json":null,"child":null,"children":[]}` + "`" + `
+
+func completeStructuredJSON(fragment string) string {
+ return structuredNeutralJSON[:len(structuredNeutralJSON)-1]+","+fragment[1:]
+}
+
 func TestStructuredJSONLastFieldAndMissingSemantics(t *testing.T) {
  for _,list:=range []bool{false,true} {
   for _,sample:=range []struct{name,raw string; want Input}{
-   {"empty object","{}",Input{}},
    {"escaped duplicate name","{\"name\":true,\"na\\u006de\":\"final\"}",Input{Name:"final"}},
    {"overridden nested value","{\"child\":{\"id\":\"wrong\"},\"child\":{\"id\":42}}",Input{Child:&Child{Id:42}}},
    {"overridden bytes","{\"bytes\":[1,2],\"bytes\":\"AAH/\"}",Input{Bytes:[]byte{0,1,255}}},
@@ -233,8 +238,11 @@ func TestStructuredJSONLastFieldAndMissingSemantics(t *testing.T) {
    {"opaque JSON null","{\"json\":null}",Input{Json:json.RawMessage("null")}},
   } {
    t.Run(sample.name+map[bool]string{false:"/Object",true:"/List"}[list],func(t *testing.T){
-    raw:=sample.raw;if list {raw="["+raw+"]"}
+    raw:=completeStructuredJSON(sample.raw);if list {raw="["+raw+"]"}
     got,calls,code:=readStructuredJSON(t,raw,list)
+    if sample.want.Bytes==nil {sample.want.Bytes=[]byte{}}
+    if sample.want.Json==nil {sample.want.Json=json.RawMessage("null")}
+    if sample.want.Children==nil {sample.want.Children=[]Child{}}
     if code!=200 || calls!=1 || !reflect.DeepEqual(got,[]Input{sample.want}) {t.Fatalf("code=%d calls=%d got=%#v want=%#v",code,calls,got,sample.want)}
    })
   }
@@ -242,6 +250,8 @@ func TestStructuredJSONLastFieldAndMissingSemantics(t *testing.T) {
 }
 func TestStructuredJSONRejectsInvalidFinalOrMalformedOverwrittenValues(t *testing.T) {
  for _,list:=range []bool{false,true} {
+  empty:="{}";if list {empty="[{}]"}
+  if got,calls,code:=readStructuredJSON(t,empty,list);code!=400||calls!=0||got!=nil {t.Fatalf("missing object fields: %d %d %#v",code,calls,got)}
   for _,raw:=range []string{
    "{\"name\":\"valid\",\"name\":true}",
    "{\"name\":\"valid\",\"name\":null}",
@@ -252,6 +262,7 @@ func TestStructuredJSONRejectsInvalidFinalOrMalformedOverwrittenValues(t *testin
    "{\"children\":[null]}",
    "{\"children\":[{\"id\":1},{\"id\":false}]}",
   } {
+   raw=completeStructuredJSON(raw)
    if list {raw="["+raw+"]"}
    got,calls,code:=readStructuredJSON(t,raw,list)
    if code!=400 || calls!=0 || got!=nil {t.Fatalf("invalid input published: %q code=%d calls=%d got=%#v",raw,code,calls,got)}

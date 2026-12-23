@@ -3,123 +3,160 @@ package lockfile
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/lux/codec"
 )
 
 func lockValidationPath(t *testing.T) string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", "..", ".tmp"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(root, 0755); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(root, "lock-validation-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
-	return filepath.Join(dir, "luxo.lock")
+	return filepath.Join(t.TempDir(), "luxo.lock")
 }
 
 func TestLoadRejectsCorruptIdentifierAssignments(t *testing.T) {
-	for _, raw := range []string{
-		`null`,
-		`{"version":0}`,
-		`{"models":null}`,
-		`{"apis":null}`,
-		`{"apis":{"a":null}}`,
-		`{"models":{"M":null}}`,
-		`{"types":{"T":null}}`,
-		`{"events":{"E":null}}`,
-		`{"apis":{"a":{"id":0}}}`,
-		`{"apis":{"a":{"id":-1}}}`,
-		`{"apis":{"a":{"id":1},"b":{"id":1}}}`,
-		`{"apis":{"a":{"id":1}},"reserved_api_ids":[1]}`,
-		`{"reserved_api_ids":[2,2]}`,
-		`{"reserved_api_ids":[0]}`,
-		`{"apis":{"a":{"id":1,"params":{"x":1,"y":1}}}}`,
-		`{"apis":{"a":{"id":1,"params":{"x":0}}}}`,
-		`{"apis":{"a":{"id":1,"params":{"x":2147483646}}}}`,
-		`{"apis":{"a":{"id":1,"params":{"x":1},"reserved":[1]}}}`,
-		`{"models":{"M":{"next_id":1,"fields":{"x":1}}}}`,
-		`{"models":{"M":{"next_id":3,"reserved":[3]}}}`,
-		`{"models":{"M":{"next_id":3,"fields":{"x":1,"y":1}}}}`,
-		`{"types":{"T":{"next_id":0}}}`,
-		`{"events":{"E":{"next_id":2,"fields":{"x":-1}}}}`,
-		`{"models":{"":{"next_id":1}}}`,
-		`{"apis":{"":{"id":1}}}`,
-		`{"apis":{"a":{"id":1,"params":{"":1}}}}`,
-	} {
-		t.Run(raw, func(t *testing.T) {
+	tests := map[string]func(*LockFile){
+		"missing models":           func(lf *LockFile) { lf.Models = nil },
+		"missing apis":             func(lf *LockFile) { lf.APIs = nil },
+		"null model":               func(lf *LockFile) { lf.Models["M"] = nil },
+		"empty name":               func(lf *LockFile) { lf.Models[""] = lf.Models["M"] },
+		"null fields":              func(lf *LockFile) { lf.Types["T"].Fields = nil },
+		"unknown kind":             func(lf *LockFile) { lf.Types["T"].Kind = "future" },
+		"missing service":          func(lf *LockFile) { lf.Types["T"].Service = "" },
+		"overlapping declarations": func(lf *LockFile) { lf.Types["M"] = lf.Models["M"] },
+		"unknown result":           func(lf *LockFile) { lf.APIs["read"].Result = "Missing?" },
+		"unknown type":             func(lf *LockFile) { lf.APIs["read"].Params["p"] = Field{ID: 1, Type: "[Missing]"} },
+		"no params":                func(lf *LockFile) { lf.APIs["read"].Params = nil },
+		"no access":                func(lf *LockFile) { lf.APIs["read"].Access = "private" },
+		"mode":                     func(lf *LockFile) { lf.APIs["read"].Mode = "unknown" },
+		"duplicate sorter":         func(lf *LockFile) { lf.APIs["read"].Sorters = []string{"v", "v"} },
+		"unordered filters":        func(lf *LockFile) { lf.APIs["read"].Filters["v"] = []string{"lt", "eq"} },
+		"empty filter":             func(lf *LockFile) { lf.APIs["read"].Filters["v"] = []string{} },
+		"empty enum":               func(lf *LockFile) { lf.Enums["State"] = nil },
+		"empty member":             func(lf *LockFile) { lf.Enums["State"] = []string{""} },
+		"unordered enum":           func(lf *LockFile) { lf.Enums["State"] = []string{"OLD", "NEW"} },
+		"reserved in use":          func(lf *LockFile) { lf.RetiredParams["read"] = 2 },
+		"invalid retired":          func(lf *LockFile) { lf.RetiredParams["gone"] = 1 },
+		"retired overflow":         func(lf *LockFile) { lf.RetiredParams["gone"] = MaxParameterID + 2 },
+		"empty method name":        func(lf *LockFile) { lf.APIs[""] = methodWithID(2); lf.NextAPIID = 3 },
+		"invalid method":           func(lf *LockFile) { lf.APIs["read"] = nil },
+		"zero id":                  func(lf *LockFile) { lf.APIs["read"].ID = 0 },
+		"negative id":              func(lf *LockFile) { lf.APIs["read"].ID = -1 },
+		"shared id":                func(lf *LockFile) { lf.APIs["other"] = methodWithID(1) },
+		"shared param":             func(lf *LockFile) { lf.APIs["read"].Params["q"] = Field{ID: 1, Type: "Int"} },
+		"shared field":             func(lf *LockFile) { lf.Types["T"].Fields["w"] = Field{ID: 1, Type: "Int"} },
+		"unadvanced next":          func(lf *LockFile) { lf.Models["M"].NextID = 1 },
+		"unadvanced api":           func(lf *LockFile) { lf.NextAPIID = 1 },
+		"unadvanced param":         func(lf *LockFile) { lf.APIs["read"].NextID = 1 },
+		"policy and default": func(lf *LockFile) {
+			lf.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: Missing{Policy: wire.Preserve, Default: "9"}}}
+		},
+	}
+	for name, corrupt := range tests {
+		t.Run(name, func(t *testing.T) {
+			lf := snapshotFixture()
+			corrupt(lf)
+			if lf.Validate() == nil {
+				t.Fatal("invalid snapshot accepted")
+			}
 			path := lockValidationPath(t)
-			if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(lockJSON(t, lf)), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := Load(path); err == nil || got != nil {
-				t.Fatalf("corrupt lock accepted: %#v %v", got, err)
+			if lock, err := Load(path); err == nil || lock != nil {
+				t.Fatal("invalid file accepted")
 			}
 		})
+	}
+}
+
+func TestRejectUnknownFieldMetadataBeforeAndAfterSerialization(t *testing.T) {
+	for _, tc := range []struct {
+		field  Field
+		member string
+	}{
+		{Field{FieldOptions: &FieldOptions{Role: 255}}, `"role":"unknown"`},
+		{Field{FieldOptions: &FieldOptions{Access: 255}}, `"access":"none"`},
+		{Field{FieldOptions: &FieldOptions{Missing: Missing{Policy: 255}}}, `"missing":{"policy":"invalid"}`},
+	} {
+		lf := snapshotFixture()
+		tc.field.ID, tc.field.Type = 1, "Int"
+		lf.Models["M"].Fields["v"] = tc.field
+		if lf.Validate() == nil {
+			t.Fatalf("accepted %s", tc.member)
+		}
+		if _, err := lf.Encode(); err == nil {
+			t.Fatalf("wrote %s", tc.member)
+		}
+		path := lockValidationPath(t)
+		raw := `{"version":3,"next_api_id":1,"apis":{},"models":{"M":{"service":"test","next":2,"fields":{"v":{"id":1,"type":"Int",` + tc.member + `}}}}}`
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if lock, err := Load(path); err == nil || lock != nil {
+			t.Fatalf("loaded %s", tc.member)
+		}
 	}
 }
 
 func TestValidateNilAndFutureLock(t *testing.T) {
-	var missing *LockFile
-	if err := missing.Validate(); err == nil {
-		t.Fatal("nil lock accepted")
+	if (*LockFile)(nil).Validate() == nil {
+		t.Fatal("accepted nil lock")
 	}
-	lf := New()
-	lf.Version = currentVersion + 1
-	if err := lf.Validate(); err == nil {
-		t.Fatal("future version accepted")
+	for _, version := range []int{0, 1, 2, 4} {
+		lf := New()
+		lf.Version = version
+		if _, err := lf.Encode(); err == nil {
+			t.Fatal("unsupported lock accepted", version)
+		}
 	}
 }
 
-func TestExhaustedIdentifiersNeverPersistWrappedAssignments(t *testing.T) {
-	for _, kind := range []string{"model", "api", "param"} {
-		t.Run(kind, func(t *testing.T) {
-			path := lockValidationPath(t)
-			lf := New()
-			switch kind {
-			case "model":
-				lf.Models["M"] = &ModelLock{NextID: codec.MaxSelectionFieldID + 1, Fields: map[string]int{}}
-			case "api":
-				lf.ReservedAPI = []int{codec.MaxAPIID}
-			case "param":
-				lf.APIs["a"] = &APILock{ID: 1, Reserved: []int{MaxParameterID}}
+func TestCanonicalMissingDefault(t *testing.T) {
+	for _, tc := range []struct {
+		typ            string
+		valid, invalid []string
+	}{
+		{"Int", []string{"0", "-9223372036854775808"}, []string{"null", "1.2", "01", "-0", "9223372036854775808"}},
+		{"Duration", []string{"60000000000"}, []string{"1m", "-4.2"}},
+		{"String", []string{`""`, `"null"`, `"a\nb"`}, []string{"null", "1", `"\x61"`}},
+		{"Boolean", []string{"false", "true"}, []string{"0", "True"}},
+		{"Float", []string{"-0", "1.1", "1e+25"}, []string{"1.0", "-Inf", "NaN", "1e999999"}},
+		{"State", []string{`"NEW"`}, []string{`"forgotten"`, "NEW"}},
+		{"Int?", []string{"null", "4"}, []string{"false"}},
+		{"JSON", []string{"null"}, []string{"[]"}},
+		{"[Int]?", []string{"null"}, []string{"[]", "0"}},
+		{"[String]", nil, []string{"null", `"x"`}},
+		{"M", nil, []string{"{}"}},
+	} {
+		for _, group := range []struct {
+			values []string
+			valid  bool
+		}{{tc.valid, true}, {tc.invalid, false}} {
+			for _, text := range group.values {
+				lf := snapshotFixture()
+				lf.APIs["read"].Params["p"] = Field{ID: 1, Type: tc.typ, FieldOptions: &FieldOptions{Missing: Missing{Default: text}}}
+				if err := lf.Validate(); (err == nil) != group.valid {
+					t.Errorf("%s = %q, want valid=%v, got %v", tc.typ, text, group.valid, err)
+				}
 			}
-			if err := lf.Save(path); err != nil {
-				t.Fatal(err)
-			}
-			original, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lf, err = Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if kind == "model" {
-				lf.assignModelFields(model("M", field("x", "Int")))
-			} else {
-				lf.ensureAPIID("a", []string{"x"})
-			}
-			if err := lf.Save(path); err == nil {
-				t.Fatal("exhausted namespace saved invalid IDs")
-			}
-			current, err := os.ReadFile(path)
-			if err != nil || string(current) != string(original) {
-				t.Fatal("exhaustion replaced persisted lock")
-			}
-		})
+		}
+	}
+}
+
+func TestRetiredModelDoesNotHideAnInputType(t *testing.T) {
+	lf := snapshotFixture()
+	lf.Models["T"] = &ModelLock{Fields: map[string]Field{}, NextID: 2}
+	lf.Enums["Phase"] = []string{"A"}
+	lf.APIs["read"].Params["p"] = Field{ID: 1, Type: "T"}
+	lf.Types["T"].Fields["v"] = Field{ID: 1, Type: "Phase"}
+	if err := lf.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	reached := make(map[string]usage)
+	lf.collectDirections(reached)
+	if reached["Phase"] != input {
+		t.Fatal("retired model hides active nested type")
 	}
 }
 
@@ -128,9 +165,8 @@ func TestSaveDoesNotOverwriteWithCorruptAssignments(t *testing.T) {
 	if err := os.WriteFile(path, []byte("preserve original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	lf := New()
-	lf.APIs["a"] = &APILock{ID: 1}
-	lf.APIs["b"] = &APILock{ID: 1}
+	lf := snapshotFixture()
+	lf.APIs["other"] = methodWithID(1)
 	if err := lf.Save(path); err == nil {
 		t.Fatal("invalid lock saved")
 	}
@@ -141,86 +177,73 @@ func TestSaveDoesNotOverwriteWithCorruptAssignments(t *testing.T) {
 }
 
 func TestIdentifierSpacesAreIndependent(t *testing.T) {
+	lf := snapshotFixture()
+	lf.NextAPIID = 4
+	lf.Models["M"].NextID = 4
+	lf.APIs["read"].NextID = 3
+	lf.APIs["other"] = methodWithID(2)
+	lf.APIs["other"].Params["v"] = Field{ID: 1, Type: "String"}
+	lf.APIs["other"].NextID = 2
 	path := lockValidationPath(t)
-	raw := `{"version":2,"models":{"M":{"next_id":4,"fields":{"id":1},"reserved":[3,2]}},"types":{"T":{"next_id":2,"fields":{"x":1}}},"events":{"E":{"next_id":2,"fields":{"x":1}}},"apis":{"a":{"id":1,"params":{"x":1},"reserved":[2]},"b":{"id":2,"params":{"x":1}}},"reserved_api_ids":[3]}`
-	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
-		t.Fatal(err)
-	}
-	lf, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lf.nextAPI != 3 {
-		t.Fatalf("next API reused reservation: %d", lf.nextAPI)
-	}
 	if err := lf.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), `"reserved"`) {
-		t.Fatalf("reservation lost: %s %v", data, err)
+	loaded, err := Load(path)
+	if err != nil || lockJSON(t, loaded) != lockJSON(t, lf) {
+		t.Fatal("lost independent counters", err)
 	}
 }
 
 func TestClassifiedIdentifierLimits(t *testing.T) {
-	for _, group := range []struct {
+	for _, tc := range []struct {
 		name  string
 		limit int
+		set   func(*LockFile, int, int64)
 	}{
-		{"models", 65535}, {"types", 65535}, {"events", 2147483647},
+		{"models", codec.MaxSelectionFieldID, func(lf *LockFile, id int, next int64) { setLimit(lf.Models["M"], id, next) }},
+		{"types", codec.MaxSelectionFieldID, func(lf *LockFile, id int, next int64) { setLimit(lf.Types["T"], id, next) }},
+		{"events", codec.MaxEventFieldID, func(lf *LockFile, id int, next int64) { setLimit(lf.Events["E"], id, next) }},
+		{"params", MaxParameterID, func(lf *LockFile, id int, next int64) {
+			m := lf.APIs["read"]
+			m.NextID = next
+			clear(m.Params)
+			if id != 0 {
+				m.Params["p"] = Field{ID: id, Type: "Int"}
+			}
+		}},
+		{"methods", codec.MaxAPIID, func(lf *LockFile, id int, next int64) {
+			lf.NextAPIID = next
+			clear(lf.APIs)
+			if id != 0 {
+				lf.APIs["read"] = methodWithID(id)
+			}
+		}},
 	} {
-		t.Run(group.name, func(t *testing.T) {
-			for _, reserved := range []bool{false, true} {
-				lf := New()
-				entry := &ModelLock{NextID: group.limit + 1, Fields: map[string]int{"last": group.limit}}
-				if reserved {
-					entry.Fields = nil
-					entry.Reserved = []int{group.limit}
-				}
-				switch group.name {
-				case "models":
-					lf.Models["M"] = entry
-				case "types":
-					lf.Types = map[string]*ModelLock{"M": entry}
-				case "events":
-					lf.Events["M"] = entry
-				}
+		t.Run(tc.name, func(t *testing.T) {
+			lf := snapshotFixture()
+			for _, id := range []int{tc.limit, 0} {
+				tc.set(lf, id, int64(tc.limit)+1)
 				if err := lf.Validate(); err != nil {
-					t.Fatalf("maximum valid ID rejected: %v", err)
+					t.Fatalf("maximum rejected: %v", err)
 				}
-				entry.NextID++
-				if reserved {
-					entry.Reserved[0]++
-				} else {
-					entry.Fields["last"]++
+				tc.set(lf, id, int64(tc.limit)+2)
+				if lf.Validate() == nil {
+					t.Fatal("invalid next accepted")
 				}
-				if err := lf.Validate(); err == nil {
-					t.Fatalf("out-of-range ID accepted (reserved=%t)", reserved)
-				}
-				entry.Fields, entry.Reserved = nil, nil
-				if err := lf.Validate(); err == nil {
-					t.Fatal("out-of-range next_id accepted")
-				}
+			}
+			// The first invalid ID is negative when narrowed to a 32-bit host int.
+			tc.set(lf, int(int64(tc.limit)+1), int64(tc.limit)+1)
+			if lf.Validate() == nil {
+				t.Fatal("out-of-range identifier accepted")
 			}
 		})
 	}
-	for _, reserved := range []bool{false, true} {
-		lf := New()
-		if reserved {
-			lf.ReservedAPI = []int{2147483647}
-		} else {
-			lf.APIs["last"] = &APILock{ID: 2147483647}
-		}
-		if err := lf.Validate(); err != nil {
-			t.Fatal(err)
-		}
-		if reserved {
-			lf.ReservedAPI[0]++
-		} else {
-			lf.APIs["last"].ID++
-		}
-		if err := lf.Validate(); err == nil {
-			t.Fatalf("out-of-range API ID accepted (reserved=%t)", reserved)
-		}
+}
+
+func setLimit(o *ModelLock, id int, next int64) {
+	o.NextID = next
+	clear(o.Fields)
+	if id != 0 {
+		o.Fields["v"] = Field{ID: id, Type: "Int"}
 	}
 }

@@ -142,14 +142,14 @@ func TestCanonicalAliasDepth(t *testing.T){
  if _,err:=ReadColumnarROOT_TYPE(columnar.B);err!=nil{t.Fatal("64 columnar read",err)}
  json:="{\"child\":"+strings.Repeat("{\"value\":1,\"next\":",63)+"null"+strings.Repeat("}",64)
  if err:=decoded.ReadJSONInput([]byte(json));err!=nil{t.Fatal("64 JSON",err)}
- input:=[]byte{0,1,2,2,0,0};for range 62{input=append(append([]byte{0,1,2,2,1},input...),0)}
+ input:=[]byte{0,2,2,1,0,0};for range 62{input=append(append([]byte{0,2,2,1,1},input...),0)}
  input=append(append([]byte{0,1},input...),0);dec=codec.NewDecoder(input);decoded.ReadLuxoInput(dec);if err:=dec.Finish();err!=nil{t.Fatal("64 input",err)}
  extra:=*node;node.Next=&extra
  if err:=value.WriteLuxo(&api.ResponseBuf{},nil);!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 response",err)}
  if err:=WriteColumnarROOT_TYPE(&api.ResponseBuf{},[]ROOT_TYPE{value},nil);!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 columnar",err)}
  json="{\"child\":"+strings.Repeat("{\"value\":1,\"next\":",64)+"null"+strings.Repeat("}",65)
  if err:=decoded.ReadJSONInput([]byte(json));!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 JSON",err)}
- input=append(append([]byte{0,1,0,1,2,2,1},input[2:len(input)-1]...),0,0);dec=codec.NewDecoder(input);decoded.ReadLuxoInput(dec);if err:=dec.Finish();!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 input",err)}
+ input=append(append([]byte{0,1,0,2,2,1,1},input[2:len(input)-1]...),0,0);dec=codec.NewDecoder(input);decoded.ReadLuxoInput(dec);if err:=dec.Finish();!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 input",err)}
 }
 `
 
@@ -224,10 +224,10 @@ func TestCLISealedEqualityUsesCanonicalOwner(t *testing.T) {
 	if err := os.WriteFile("service/beta/luxo/equality_test.go", []byte(`package luxo
 import "testing"
 func TestCanonicalSealedEquality(t *testing.T){
- app:=&App{};left:=(Outcome{}).NewVariant1(7);right:=(Outcome{}).NewVariant1(7)
+ app:=&App{};left:=(Outcome{}).NewVariant2(7);right:=(Outcome{}).NewVariant2(7)
  if equal,err:=app.same(t.Context(),left,right);err!=nil||!equal{t.Fatal(equal,err)}
- left=(Outcome{}).NewVariant2(nil);left.AsVariant2().F1=&left
- right=(Outcome{}).NewVariant2(nil);right.AsVariant2().F1=&right
+ left=(Outcome{}).NewVariant1(nil);left.AsVariant1().F1=&left
+ right=(Outcome{}).NewVariant1(nil);right.AsVariant1().F1=&right
  if equal,err:=app.same(t.Context(),left,right);err!=nil||!equal{t.Fatal(equal,err)}
 }
 
@@ -308,8 +308,8 @@ func TestCLISealedCanonicalAliasDepthBudget(t *testing.T) {
 const cliSealedAliasDepthAssertions = `package luxo
 import("errors";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec")
 func TestSealedAliasDepth(t *testing.T){
- leaf:=(Outcome{}).NewVariant2(Counter{Value:1})
- for range 30 { child:=leaf;leaf=(Outcome{}).NewVariant1(&child) }
+ leaf:=(Outcome{}).NewVariant1(Counter{Value:1})
+ for range 30 { child:=leaf;leaf=(Outcome{}).NewVariant2(&child) }
  value:=ROOT_TYPE{Value:&leaf}
  var buf api.ResponseBuf;if err:=value.WriteLuxo(&buf,nil);err!=nil{t.Fatal("64 row",err)}
  var decoded ROOT_TYPE;dec:=codec.NewDecoder(buf.B);decoded.ReadLuxo(dec);if err:=dec.Finish();err!=nil{t.Fatal("64 read",err)}
@@ -317,7 +317,7 @@ func TestSealedAliasDepth(t *testing.T){
  if err:=decoded.ReadJSONInput([]byte(json));err!=nil{t.Fatal("64 JSON",err)}
  var columns api.ResponseBuf;if err:=WriteColumnarROOT_TYPE(&columns,[]ROOT_TYPE{value},nil);err!=nil{t.Fatal("64 columnar",err)}
  if _,err:=ReadColumnarROOT_TYPE(columns.B);err!=nil{t.Fatal("64 columnar read",err)}
- leaf=(Outcome{}).NewVariant3();for range 31{child:=leaf;leaf=(Outcome{}).NewVariant1(&child)};value.Value=&leaf
+ leaf=(Outcome{}).NewVariant3();for range 31{child:=leaf;leaf=(Outcome{}).NewVariant2(&child)};value.Value=&leaf
  if err:=value.WriteLuxo(&api.ResponseBuf{},nil);!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 row",err)}
  if err:=WriteColumnarROOT_TYPE(&api.ResponseBuf{},[]ROOT_TYPE{value},nil);!errors.Is(err,codec.ErrModelDepth){t.Fatal("65 columnar",err)}
  json="{\"value\":"+strings.Repeat("{\"Next\":{\"child\":",31)+"{\"Pending\":{}}"+strings.Repeat("}}",31)+"}"

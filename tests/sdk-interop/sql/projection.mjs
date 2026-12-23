@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 const format = process.argv[2]
 const { LuxoClient } = await import(`./${format}/out/client.js`)
-const { prepareSelection } = await import(`./${format}/node_modules/@luxojs/client/dist/index.${format === 'esm' ? 'mjs' : 'js'}`)
+const { prepareSelection } = await import('@luxojs/client')
 const client = LuxoClient.create(process.argv[3], { mode: 'binary' })
 const plan = prepareSelection('name')
 const expected = Array.from({ length: 128 }, (_, i) => `item-${i + 1}`).sort()

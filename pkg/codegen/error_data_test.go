@@ -52,7 +52,7 @@ func localizedErrorRouter(t *testing.T,resolver *localizedErrorResolver)*api.Rou
 func localizedErrorGateway(t *testing.T,backend *api.Router)(*api.Router,*rpc.Client,*localizedErrorListener){
  t.Helper();ln,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
  listener:=&localizedErrorListener{Listener:ln};server:=rpc.NewServer(backend);done:=make(chan error,1)
- go func(){done<-server.Serve(listener)}();client:=rpc.NewClient(ln.Addr().String())
+ go func(){done<-server.Serve(listener)}();client:=rpc.NewClient(ln.Addr().String(), backend.Schema)
  t.Cleanup(func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)}})
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
  if err:=router.Registry.RegisterSchemaAPIs(router.Schema);err!=nil{t.Fatal(err)}

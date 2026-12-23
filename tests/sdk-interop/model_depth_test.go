@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,18 @@ func TestGenerateModelDepthFixture(t *testing.T) {
 			t.Fatalf("accepted incompatible mode %d", index)
 		}
 	}
+	t.Run("inconsistent field IDs", func(t *testing.T) {
+		original := fixtureModelDepthSchema
+		t.Cleanup(func() { fixtureModelDepthSchema = original })
+		fixtureModelDepthSchema = strings.Replace(original, "type DepthBranch {", "type DepthBranch {\n  another: Int?", 1)
+		err := generateModelDepthFixture(out)
+		if err == nil || !strings.Contains(err.Error(), "matching value field IDs") {
+			t.Fatalf("different recursive layouts: %v", err)
+		}
+		if err := validateOutput(out); err != nil {
+			t.Fatal("inconsistent fixture published files", err)
+		}
+	})
 	if err := generateModelDepthMode(out, false, false, false, false, false); err != nil {
 		t.Fatal(err)
 	}
@@ -171,17 +184,22 @@ func TestDiscardedDepthTLSInputs(t *testing.T){
   client:=&http.Client{Transport:transport};defer client.CloseIdleConnections()
   for _,depth:=range []int{64,65,64}{for _,lists:=range []bool{false,true}{
    child,err:=json.Marshal(depthNode(int64(depth-1),lists,128));if err!=nil{t.Fatal(err)}
-   value:="{\"value\":1,\"child\":"+string(child)+",\"child\":null}"
-   if lists{value="{\"value\":1,\"children\":["+string(child)+"],\"children\":[]}"}
+   value:=discardedField("child",string(child))
+   if lists{value=discardedField("children","["+string(child)+"]")}
    checkDiscardedTLSInput(t,client,server.URL,major,value,depth==64)
   }}
   for _,depth:=range []int{128,129,128}{raw:=strings.Repeat("[",depth)+"0"+strings.Repeat("]",depth)
-   checkDiscardedTLSInput(t,client,server.URL,major,"{\"value\":1,\"payload\":"+raw+",\"payload\":0}",depth==128)
+   checkDiscardedTLSInput(t,client,server.URL,major,discardedField("payload",raw),depth==128)
   }
-  for _,value:=range []string{"{\"value\":\"bad\",\"value\":1}","{\"value\":1,\"child\":{},\"child\":null}"}{checkDiscardedTLSInput(t,client,server.URL,major,value,true)}
+  for _,value:=range []string{discardedField("value","\"bad\""),discardedField("child","{}")}{checkDiscardedTLSInput(t,client,server.URL,major,value,true)}
  })}
  t.Run("wss",func(t *testing.T){checkDiscardedWSSInputs(t,server)})
  if capture.h1.Load()!=22||capture.h2.Load()!=22||capture.ws.Load()!=1||capture.malformed.Load()!=0{t.Fatal("missing formal TLS transport coverage",capture.snapshot())}
+}
+// Only the discarded value varies. The winning fields form a complete input
+// so an invalid depth cannot pass this test through a missing-field error.
+func discardedField(field,raw string)string{
+ return fmt.Sprintf("{%q:%s,\"value\":1,\"child\":null,\"children\":[],\"payload\":0}",field,raw)
 }
 func checkDiscardedTLSInput(t *testing.T,client *http.Client,url string,major int,value string,valid bool){
  t.Helper()
@@ -201,11 +219,11 @@ func checkDiscardedWSSInputs(t *testing.T,server *httptest.Server){
  node,err:=json.Marshal(depthNode(64,false,128));if err!=nil{t.Fatal(err)}
  var sequence int
  for _,sample:=range []struct{value string;valid bool}{
-  {"{\"value\":1,\"child\":"+string(node)+",\"child\":null}",false},
-  {"{\"value\":1,\"payload\":"+strings.Repeat("[",129)+"0"+strings.Repeat("]",129)+",\"payload\":0}",false},
-  {"{\"value\":1,\"payload\":"+strings.Repeat("[",128)+"0"+strings.Repeat("]",128)+",\"payload\":0}",true},
-  {"{\"value\":\"bad\",\"value\":1}",true},
-  {"{\"value\":1,\"child\":{},\"child\":null}",true},
+  {discardedField("child",string(node)),false},
+  {discardedField("payload",strings.Repeat("[",129)+"0"+strings.Repeat("]",129)),false},
+  {discardedField("payload",strings.Repeat("[",128)+"0"+strings.Repeat("]",128)),true},
+  {discardedField("value","\"bad\""),true},
+  {discardedField("child","{}"),true},
  }{for _,many:=range []bool{false,true}{sequence++;name,param:="depthEcho","\"value\":"+sample.value;if many{name="depthEchoMany";param="\"values\":["+sample.value+"]"}
   raw:=fmt.Sprintf("{\"$id\":%d,\"$api\":%q,\"$select\":\"value\",%s}",sequence,name,param)
   if err:=conn.Write(t.Context(),websocket.MessageText,[]byte(raw));err!=nil{t.Fatal(err)};kind,response,err:=conn.Read(t.Context());if err!=nil{t.Fatal(err)}

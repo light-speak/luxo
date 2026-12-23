@@ -1,7 +1,7 @@
 import type { LuxoAPI, LuxoField, LuxoParam, LuxoSchema } from '@luxojs/client'
 import { genJSONInputCodecs, genJSONParameters, jsonInputNames, needsStaticJSON } from './codegen-json-request'
 import { genEmptySealedWriter, sealedFields } from './codegen-sealed'
-import { isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
+import { inputFieldSource, inputMemberType, isScalar, luxoTypeToTS, rejectOwnObjectMethod, schemaEntry } from './codegen-response'
 
 type Field = LuxoField | LuxoParam
 type InputName = (name: string) => string
@@ -54,7 +54,7 @@ function fieldType(field: Field, schema: LuxoSchema, inputName: InputName): stri
   let type = schemaEntry(schema.enums, name) ? `Types.${name}`
     : (field.type === 'Model' || field.type === 'Sealed') ? `Types.${inputName(name)}` : luxoTypeToTS(field.type)
   if (field.isList || ('list' in field && field.list)) type += '[]'
-  return field.nullable ? `${type} | null` : type
+  return inputMemberType(field, field.nullable ? `${type} | null` : type)
 }
 
 function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, staticEncoding: boolean, staticJSON: boolean): string {
@@ -65,7 +65,7 @@ function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, stat
     let out = `export const ${requestClass(api)}: RequestEncoder<{ ${fields.join('; ')} }> = {\n  apiID: ${api.id},\n`
     out += capacityHint(api, true)
     out += `  writeParameters(${params.length ? 'enc, values' : ''}): void {\n`
-    for (const param of params) out += writeField(param, `values?.[${JSON.stringify(param.name)}]`, true, true)
+    for (const param of params) out += writeField(param, inputFieldSource('values', param.name, true), true, true)
     out += '  },\n'
     if (staticJSON) out += genJSONParameters(api, true)
     return out + '}\n\n'
@@ -81,7 +81,7 @@ function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, stat
   // Keep the public call signature even when there are no fields to write.
   if (!params.length) return out + '  writeParameters(enc: Encoder): void\n  writeParameters(): void {}\n}\n\n'
   out += '  writeParameters(enc: Encoder): void {\n'
-  for (const param of params) out += writeField(param, `this.values?.[${JSON.stringify(param.name)}]`, true)
+  for (const param of params) out += writeField(param, inputFieldSource('this.values', param.name, true), true)
   out += '  }\n'
   if (staticJSON) out += genJSONParameters(api, false)
   return out + '}\n\n'
@@ -130,9 +130,13 @@ function fixedCapacity(api: LuxoAPI, params: LuxoParam[], limit = 64): number {
   return Math.min(limit, Math.max(16, 2 ** Math.ceil(Math.log2(Math.max(required, cursor + 1)))))
 }
 
-function writeField(field: Field, expression: string, parameter: boolean, staticEncoding = false): string {
+function writeField(field: Field, expression: string, parameter: boolean, staticEncoding = false, requiredOwner?: string): string {
   const list = field.isList || ('list' in field && field.list)
-  let out = `    { const value = ${expression}\n      if (value !== undefined) {\n        enc.writeVarint(${field.id})\n`
+  let out = `    { const value = ${expression}\n`
+  if (requiredOwner) out += `      if (value === undefined) throw new TypeError(${JSON.stringify(`missing required ${requiredOwner}.${field.name}`)})\n`
+  else out += '      if (value !== undefined) {\n'
+  out += rejectOwnObjectMethod(field, '        ')
+  out += `        enc.writeVarint(${field.id})\n`
   if (field.nullable) out += '        if (value === null) { enc.writeBool(false) } else {\n          enc.writeBool(true)\n'
   else if (parameter || field.type !== 'JSON' || list) out += `        if (value === null) throw new TypeError(${JSON.stringify(`${field.name} is not nullable`)})\n`
   if (list) {
@@ -142,7 +146,8 @@ function writeField(field: Field, expression: string, parameter: boolean, static
     out += '        }\n'
   } else out += writeValue(field, 'value', parameter, staticEncoding)
   if (field.nullable) out += '        }\n'
-  return out + '      }\n    }\n'
+  if (!requiredOwner) out += '      }\n'
+  return out + '    }\n'
 }
 
 function writeValue(field: Field, value: string, parameter: boolean, staticEncoding: boolean): string {
@@ -179,19 +184,32 @@ function inputFields(schema: LuxoSchema, name: string): LuxoField[] {
 
 function genInput(name: string, schema: LuxoSchema, inputName: InputName, trackDepth: boolean): string {
   const fields = inputFields(schema, name)
+  const requireFields = schemaEntry(schema.types, name) !== undefined
   let out = `function write$${name}(enc: Encoder, value: Types.${inputName(name)}${trackDepth ? ', depth = 1' : ''}): void {\n`
   if (trackDepth) out += `  if (depth > 64) throw new RangeError('model nesting exceeds 64 levels')\n`
   out += `  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError(${JSON.stringify(`${name} must be an object`)})\n`
-  const arena = fields.filter(usesTextArena).map(f => {
-    const value = `value[${JSON.stringify(f.name)}]`
-    const text = f.type === 'Enum' ? `enumRawValue(${value}, ${JSON.stringify(f.typeName)})` : `stringFromJSON(${value})`
-    return `(${value} == null ? 0 : utf8Length(${text}))`
-  })
-  out += `  enc.writeVarint(${arena.join(' + ') || '0'})\n`
-  // Keep the source object outside the scoped per-field local named value.
-  if (fields.length) out += '  const source = value\n'
-  for (const field of fields) out += writeField(field, `source[${JSON.stringify(field.name)}]`, false)
+  out += writeInputFields(fields, requireFields ? name : undefined, '  ')
   return out + '  enc.writeEnd()\n}\n\n'
+}
+
+// The arena prefix and payload must describe the same strings, even when
+// reading the input runs a getter. The generated code only needs local slots.
+function writeInputFields(fields: readonly LuxoField[], requiredOwner: string | undefined, indent: string): string {
+  let out = fields.length ? `${indent}const source = value\n` : ''
+  const arena: string[] = []
+  let body = ''
+  for (const field of fields) {
+    let expression = inputFieldSource('source', field.name)
+    if (usesTextArena(field)) {
+      const slot = `text${arena.length}`
+      out += `${indent}const ${slot} = ${expression}\n`
+      const text = field.type === 'Enum' ? `enumRawValue(${slot}, ${JSON.stringify(field.typeName)})` : `stringFromJSON(${slot})`
+      arena.push(`(${slot} == null ? 0 : utf8Length(${text}))`)
+      expression = slot
+    }
+    body += writeField(field, expression, false, false, field.hasDefault ? undefined : requiredOwner)
+  }
+  return out + `${indent}enc.writeVarint(${arena.join(' + ') || '0'})\n` + body
 }
 
 function genSealedInput(name: string, schema: LuxoSchema, inputName: InputName): string {
@@ -203,22 +221,12 @@ function genSealedInput(name: string, schema: LuxoSchema, inputName: InputName):
   out += '  switch (value.$case) {\n'
   for (const variant of owner.variants) {
     out += `    case '${variant.name}': {\n`
-    for (const field of variant.fields) {
-      if (!field.hasDefault) out += `      if (value[${JSON.stringify(field.name)}] === undefined) throw new TypeError('missing required ${name}.${variant.name}.${field.name}')\n`
-    }
     const nested = variant.fields.some(field => field.type === 'Model' || field.type === 'Sealed')
     out += `      enc.writeVarint(${variant.id})\n`
     if (nested) out += '      const payloadDepth = depth + 1\n'
     out += '      enc.writeDelimited(enc => {\n'
     if (nested) out += '        const depth = payloadDepth\n'
-    if (variant.fields.length) out += '        const source = value\n'
-    const arena = variant.fields.filter(usesTextArena).map(field => {
-      const value = `source[${JSON.stringify(field.name)}]`
-      const text = field.type === 'Enum' ? `enumRawValue(${value}, ${JSON.stringify(field.typeName)})` : `stringFromJSON(${value})`
-      return `(${value} == null ? 0 : utf8Length(${text}))`
-    })
-    out += `        enc.writeVarint(${arena.join(' + ') || '0'})\n`
-    for (const field of variant.fields) out += writeField(field, `source[${JSON.stringify(field.name)}]`, false)
+    out += writeInputFields(variant.fields, `${name}.${variant.name}`, '        ')
     out += '        enc.writeEnd()\n      })\n      return\n    }\n'
   }
   out += `    default: throw new TypeError('unknown ${name} sealed case')\n  }\n}\n\n`

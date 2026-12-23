@@ -68,16 +68,17 @@ func (c *compiler) compileAwaitDiagnostic(phase *awaitPhasePrefix, ref *ast.Type
 }
 
 func (c *compiler) debugFormatter() *debugLogGenerator {
-	owner := c.generator.asyncSnapshotOwner
+	owner := c.generator.emissionOwner
 	if owner == nil {
 		owner = c.generator
 	}
 	if owner.debugLogs == nil {
 		enums := c.enums
-		if owner.asyncSource != nil {
-			enums = owner.allEnums(CollectEnumsFromResult(owner.asyncSource))
+		source := owner.emissionSource()
+		if source != nil {
+			enums = owner.allEnums(CollectEnumsFromResult(source))
 		}
-		owner.debugLogs = &debugLogGenerator{owner: owner, source: owner.asyncSource, enums: enums}
+		owner.debugLogs = &debugLogGenerator{owner: owner, source: source, enums: enums}
 	}
 	return owner.debugLogs
 }

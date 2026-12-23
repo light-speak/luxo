@@ -74,8 +74,14 @@ func TestEnumReaders(t *testing.T) {
             t.Run(text+string(rune('0'+id)),func(t *testing.T){
                 row:=append([]byte{0},enumField(t,id,text,false)...)
                 row=append(row,0)
+                full:=[]byte{0}
+                for field:=1; field<=4; field++ {
+                    item:=text;if field!=id {item="OPEN"}
+                    full=append(full,enumField(t,field,item,false)...)
+                }
+                full=append(full,0)
                 var value Input
-                dec:=codec.NewDecoder(row)
+                dec:=codec.NewDecoder(full)
                 value.ReadLuxoInput(dec)
                 assertEnumError(t,dec.Finish(),valid)
                 if valid {
@@ -99,7 +105,8 @@ func TestEnumReaders(t *testing.T) {
                         if list {nested[1]=2}
                         if input {
                             if list {nested=append(nested,1)}
-                            nested=append(nested,row...)
+                            nested=append(nested,full...)
+                            if list {nested=append(nested,1);nested=append(nested,full...)} else {nested=append(nested,2,0)}
                         } else if list {nested=codec.AppendBytes(nested,column)} else {nested=codec.AppendBytes(nested,row)}
                         nested=append(nested,0)
                         parent:=Parent{}

@@ -115,7 +115,7 @@ func (g *GeneratorContext) scanHandlerBodyBuiltins(result *semantic.Result, feat
 
 // generateHandlerFileChecked produces handler.gen.go containing CRUD handlers,
 // inferred handlers (zero-body APIs), and RegisterHandlers.
-func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, packageName string, enums map[string]bool) ([]byte, error) {
+func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, packageName string, enums map[string]bool, declarations []schemaAPIInfo) ([]byte, error) {
 	g = g.bindingContext(result, enums)
 	models, allModels := collectHandlerModels(result)
 	modelMap, inferredAPIs := collectInferredAPIs(result)
@@ -132,7 +132,7 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	if len(models) == 0 && len(inferredAPIs) == 0 && !hasCompiledAPIs && !hasNativeAPIs && !hasServiceFns && len(remoteLoads) == 0 && !g.needsInternalModelHandlers(result, allModels, enums) {
 		return nil, nil
 	}
-	g = g.withRequestDeclarations(result, enums)
+	g = g.withRequestDeclarations(declarations)
 	g.querySQLSelectors = nil
 	g.scopeFunctions = collectScopeAwareFunctions(compiledFunctions)
 	g.explicitSelections = collectSelectionAwareFunctions(compiledFunctions)
@@ -143,6 +143,7 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	// derived from what the generated code actually references (e.g. a module
 	// whose native list handlers all became columnar no longer needs codec).
 	var b strings.Builder
+	b.Grow(initialSourceSize(1024 * int64(len(declarations))))
 	selectionModels := g.collectSelectionModels(result, allModels)
 	g.addHandlerBindingSymbols(selectionModels)
 	g.addImportBindingSymbols(features.crossEventImports)
@@ -180,7 +181,7 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	g.generateRemoteNamedLoadHandlers(&b, result, allModels, remoteLoads, enums)
 
 	// Federation resolve endpoints — svc:resolve:{Model}:{FK} for cross-module extends
-	g.generateFederationResolvers(&b, result, models, enums)
+	g.generateFederationResolvers(&b, result, allModels, enums)
 	if g.scopeExpansion != nil && g.scopeExpansion.err != nil {
 		return nil, g.scopeExpansion.err
 	}
@@ -195,14 +196,14 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 
 	body := b.String()
 	var out strings.Builder
+	out.Grow(512)
 	writeHeader(&out, packageName, "handler.gen.go")
 	g.writeHandlerImports(&out, result, allModels, features, strings.Contains(body, "codec."), body, selectorImports)
 	generateSelectedColumnHelper(&out)
 	for _, model := range selectionModels {
 		g.generateSQLColumnSelector(&out, model, enums)
 	}
-	out.WriteString(body)
-	return []byte(out.String()), nil
+	return joinGeneratedSource(out.String(), body), nil
 }
 
 func (g *GeneratorContext) needsInternalModelHandlers(result *semantic.Result, models []*ast.ModelDecl, enums map[string]bool) bool {
@@ -1486,7 +1487,7 @@ func (g *GeneratorContext) generateBatchLoadHandlers(b *strings.Builder, models 
 		fmt.Fprintf(b, "\trouter.HandleInternal(%q, handleBatchLoad%s(app))\n", svcName, m.Name)
 		apiID := g.apiID(svcName)
 		if apiID > 0 {
-			writeRegistryRoute(b, svcName, apiID)
+			g.writeRegistryRoute(b, svcName, apiID)
 			fmt.Fprintf(b, "\tif err := router.Registry.RegisterParams(%q, []api.ParamMeta{{FieldID: %d, Name: \"keys\", Type: %q, IsList: true}}); err != nil { return err }\n", svcName, g.apiParamID(svcName, "keys"), modelIDTypeName(m))
 		}
 	}
@@ -1561,7 +1562,7 @@ func (g *GeneratorContext) generateRemoteNamedLoadHandlers(b *strings.Builder, r
 		handlerName := "handleLoad" + loaderNameFromLoadCall(call)
 		fmt.Fprintf(b, "\trouter.HandleInternal(%q, %s(app))\n", serviceName, handlerName)
 		if apiID := g.apiID(serviceName); apiID > 0 {
-			writeRegistryRoute(b, serviceName, apiID)
+			g.writeRegistryRoute(b, serviceName, apiID)
 			fmt.Fprintf(b, "\tif err := router.Registry.RegisterParams(%q, []api.ParamMeta{\n", serviceName)
 			for i, argName := range call.argNames {
 				fmt.Fprintf(b, "\t\t{FieldID: %d, Name: %q, Type: %q, IsList: true},\n",
@@ -1732,7 +1733,7 @@ func (g *GeneratorContext) writeAPIRegistration(b *strings.Builder, name string,
 	if id == 0 {
 		return
 	}
-	writeRegistryRoute(b, name, id)
+	g.writeRegistryRoute(b, name, id)
 	g.writeAPIParameterRegistration(b, name, g.requestParams[name], firstBoolSet(enumSets))
 }
 
@@ -1778,7 +1779,13 @@ func (g *GeneratorContext) writeAPIParameterRegistration(b *strings.Builder, nam
 	b.WriteString("\t}); err != nil { return err }\n")
 }
 
-func writeRegistryRoute(b *strings.Builder, name string, id int) {
+func (g *GeneratorContext) writeRegistryRoute(b *strings.Builder, name string, id int) {
+	if g.registrations != nil {
+		method := g.registrations[name]
+		method.id = id
+		method.handlers++
+		g.registrations[name] = method
+	}
 	const opening, closing = "\tif err := router.Registry.Register(", "); err != nil { return err }\n"
 	if len(name) > registryIdentifierStackLimit {
 		fmt.Fprintf(b, opening+"%q, %d"+closing, name, id)

@@ -2,10 +2,12 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/lux/rpc/contract"
 	"github.com/light-speak/luxo/pkg/lux/schema"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
@@ -14,6 +16,8 @@ import (
 // that registers model and API metadata with the Luvia schema registry.
 // This enables schema-driven Binary↔JSON conversion at the Luvia layer.
 type schemaAPIInfo struct {
+	crud string
+
 	name            string
 	moduleName      string
 	params          []*ast.ParamDecl
@@ -35,6 +39,14 @@ func generateSchemaFile(result *semantic.Result, packageName string, enums map[s
 }
 
 func (g *GeneratorContext) generateSchemaFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
+	source, _ := g.withWireDeclarations(result).emitSchemaFile(result, packageName, enums, nil)
+	if source == "" {
+		return nil
+	}
+	return joinGeneratedSource(source)
+}
+
+func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName string, enums map[string]bool, out *GenerateResult) (string, []schemaAPIInfo) {
 	var models []*ast.ModelDecl
 	modelOwner, modelFields := g.schemaModelOwnership(result)
 	for _, file := range result.Files {
@@ -76,10 +88,13 @@ func (g *GeneratorContext) generateSchemaFile(result *semantic.Result, packageNa
 		declarationCount += len(file.Types) + len(file.Enums) + len(file.Sealeds)
 	}
 	if len(models) == 0 && len(stubs) == 0 && len(apis) == 0 && declarationCount == 0 {
-		return nil
+		return "", nil
 	}
 
 	var b strings.Builder
+	// Allow room for the fixed registration prelude and the per-method IDs
+	// and signatures before emitting variable-size descriptions and fields.
+	b.Grow(initialSourceSize(384 + 320*int64(len(apis)) + 256*int64(len(models)+len(stubs)+declarationCount)))
 	writeHeader(&b, packageName, "schema.gen.go")
 	b.WriteString("import \"github.com/light-speak/luxo/pkg/lux/schema\"\n\n")
 
@@ -94,8 +109,24 @@ func (g *GeneratorContext) generateSchemaFile(result *semantic.Result, packageNa
 	}
 
 	// Register APIs
+	var types rpcTypes
+	if len(apis) > 0 {
+		types = g.rpcTypes(result, allModels, enums)
+		if out != nil {
+			out.rpcMethods = make(map[string]compiledRPCMethod, len(apis))
+		}
+	}
+	var method rpcShape
 	for _, api := range apis {
-		g.writeAPIRegistrationSchema(&b, api, enums)
+		signature := method.signature(g, api, types)
+		if out != nil {
+			route := schema.API{Name: api.name, Internal: api.internal, Stream: api.stream}
+			if api.stream {
+				route.Directives = schemaDirectiveNames(api.directives)
+			}
+			out.rpcMethods[api.name] = compiledRPCMethod{id: g.apiID(api.name), name: api.name, module: api.moduleName, signature: signature, forwarded: contract.Forwarded(&route)}
+		}
+		g.writeAPIRegistrationSchema(&b, api, enums, signature)
 	}
 	writeExecutionCacheRegistration(&b, result)
 
@@ -116,7 +147,7 @@ func (g *GeneratorContext) generateSchemaFile(result *semantic.Result, packageNa
 
 	b.WriteString("\treturn nil\n}\n")
 
-	return []byte(b.String())
+	return b.String(), apis
 }
 
 func appendSchemaStub(stubs []*ast.ModelDecl, byName map[string]*ast.ModelDecl, names map[string]bool, ext *ast.ExtendDecl) []*ast.ModelDecl {
@@ -137,19 +168,40 @@ func appendSchemaStub(stubs []*ast.ModelDecl, byName map[string]*ast.ModelDecl, 
 // buildCrudAPIInfo constructs schemaAPIInfo for a single CRUD operation.
 // collectSchemaAPIs collects all API metadata (CRUD + compiled + service + batchLoad + resolve).
 func (g *GeneratorContext) collectSchemaAPIs(result *semantic.Result, enums map[string]bool) []schemaAPIInfo {
+	// Only federation resolvers consult ownership when collecting routes.
+	if !hasExtensions(result) {
+		return g.collectSchemaAPIsWithOwnership(result, enums, nil, nil)
+	}
 	owners, fields := g.schemaModelOwnership(result)
 	return g.collectSchemaAPIsWithOwnership(result, enums, owners, fields)
 }
 
 func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Result, enums map[string]bool, modelOwner map[string]string, modelFields map[string]map[string]bool) []schemaAPIInfo {
+	if g.wirePlan != nil {
+		return g.wirePlan.routes(result.Files)
+	}
+	return g.collectSchemaAPIsWithModels(result, enums, modelOwner, modelFields, inferred.ModelsForAPIs(result.Files))
+}
+
+func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, enums map[string]bool, modelOwner map[string]string, modelFields map[string]map[string]bool, modelMap map[string]*ast.ModelDecl) []schemaAPIInfo {
 	var apis []schemaAPIInfo
-	modelMap := inferred.ModelsForAPIs(result.Files)
-	explicit := explicitAPINames(result)
+	apiCount := 0
+	for _, file := range result.Files {
+		apiCount += len(file.APIs)
+	}
+	if apiCount > 0 {
+		apis = make([]schemaAPIInfo, 0, apiCount)
+	}
+	var explicit map[string]bool
 	seenResolvers := make(map[[2]string]bool)
 	for _, file := range result.Files {
 		modName := moduleNameFromFile(file.Name)
 		for _, m := range file.Models {
-			if hasCrud(m) {
+			crud := hasCrud(m)
+			if crud {
+				if explicit == nil {
+					explicit = explicitAPINames(result, apiCount)
+				}
 				for _, op := range crudOperations(m) {
 					if explicit[ast.CRUDAPIName(m.Name, op)] {
 						continue
@@ -157,7 +209,7 @@ func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Resul
 					apis = append(apis, buildCrudAPIInfo(m, op, modName, enums))
 				}
 			}
-			if hasCrud(m) || g.events != nil && g.events.remotePKModels[m.Name] {
+			if crud || g.events != nil && g.events.remotePKModels[m.Name] {
 				apis = append(apis, schemaAPIInfo{
 					name: "svc:batchLoad:" + m.Name, moduleName: modName, internal: true,
 					params: []*ast.ParamDecl{{
@@ -169,25 +221,7 @@ func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Resul
 				})
 			}
 		}
-		for _, api := range file.APIs {
-			api = inferredAPIContract(api, modelMap)
-			paginated := hasDirective(api.Directives, "paginate")
-			apis = append(apis, schemaAPIInfo{
-				name: api.Name, moduleName: modName,
-				params: api.EffectiveParams(), returnType: api.ReturnType,
-				paginated: paginated, defaultPageSize: paginationDefaultPageSize(api, paginated),
-				stream: hasDirective(api.Directives, "stream"), directives: api.Directives, description: api.Doc,
-			})
-		}
-		for _, fn := range file.Functions {
-			if hasDirective(fn.Directives, "service") {
-				apis = append(apis, schemaAPIInfo{
-					name: "svc:" + fn.Name, moduleName: modName, internal: true,
-					params: fn.Params, returnType: unwrapResultType(fn.ReturnType),
-					directives: fn.Directives, description: fn.Doc,
-				})
-			}
-		}
+		apis = appendDeclaredSchemaAPIs(apis, file, modName, modelMap)
 		for _, ext := range file.Extends {
 			if modelOwner[ext.Name] == modName {
 				continue
@@ -232,10 +266,34 @@ func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Resul
 	return apis
 }
 
+func appendDeclaredSchemaAPIs(apis []schemaAPIInfo, file *ast.File, module string, models map[string]*ast.ModelDecl) []schemaAPIInfo {
+	for _, api := range file.APIs {
+		contract := *api
+		inferred.DeriveContract(&contract, models)
+		paginated := hasDirective(contract.Directives, "paginate")
+		apis = append(apis, schemaAPIInfo{
+			name: contract.Name, moduleName: module,
+			params: contract.EffectiveParams(), returnType: contract.ReturnType,
+			paginated: paginated, defaultPageSize: paginationDefaultPageSize(&contract, paginated),
+			stream: hasDirective(contract.Directives, "stream"), directives: contract.Directives, description: contract.Doc,
+		})
+	}
+	for _, fn := range file.Functions {
+		if hasDirective(fn.Directives, "service") {
+			apis = append(apis, schemaAPIInfo{
+				name: "svc:" + fn.Name, moduleName: module, internal: true,
+				params: fn.Params, returnType: unwrapResultType(fn.ReturnType),
+				directives: fn.Directives, description: fn.Doc,
+			})
+		}
+	}
+	return apis
+}
+
 func buildCrudAPIInfo(model *ast.ModelDecl, op, modName string, enums map[string]bool) schemaAPIInfo {
 	modelName := model.Name
 	apiName := ast.CRUDAPIName(modelName, op)
-	ai := schemaAPIInfo{name: apiName, moduleName: modName, description: crudAPIDescription(modelName, op)}
+	ai := schemaAPIInfo{name: apiName, moduleName: modName, description: crudAPIDescription(modelName, op), crud: op}
 	idType := &ast.TypeRef{Name: "Int"}
 	if field := primaryKeyField(model); field != nil {
 		idType = &ast.TypeRef{Name: field.Type.Name}
@@ -257,12 +315,11 @@ func buildCrudAPIInfo(model *ast.ModelDecl, op, modName string, enums map[string
 		ai.optionalParams = map[string]bool{"page": true, "pageSize": true}
 	case "create":
 		ai.returnType = &ast.TypeRef{Name: modelName}
-		ai.params = crudParamDecls(model, enums, false)
-		ai.optionalParams = crudOptionalParams(ai.params, false)
+		ai.params, ai.optionalParams = crudParamDecls(model, enums, false)
 	case "update":
 		ai.returnType = &ast.TypeRef{Name: modelName}
-		ai.params = append(idParam, crudParamDecls(model, enums, true)...)
-		ai.optionalParams = crudOptionalParams(ai.params, true)
+		ai.params, ai.optionalParams = crudParamDecls(model, enums, true)
+		ai.params = append(idParam, ai.params...)
 	case "delete":
 		ai.returnType = &ast.TypeRef{Name: "Int"}
 		ai.params = idParam
@@ -290,25 +347,25 @@ func crudAPIDescription(modelName, operation string) string {
 	}
 }
 
-func crudOptionalParams(params []*ast.ParamDecl, update bool) map[string]bool {
+func crudParamDecls(model *ast.ModelDecl, enums map[string]bool, update bool) ([]*ast.ParamDecl, map[string]bool) {
 	optional := make(map[string]bool)
-	for _, param := range params {
-		if param.Name != "id" && (update || param.Default != nil || (param.Type != nil && param.Type.Nullable)) {
-			optional[param.Name] = true
-		}
-	}
-	return optional
-}
-
-func crudParamDecls(model *ast.ModelDecl, enums map[string]bool, update bool) []*ast.ParamDecl {
 	params := make([]*ast.ParamDecl, 0, len(model.Fields))
 	for _, field := range model.Fields {
 		if !isCRUDInputField(field, model, enums, update) {
 			continue
 		}
-		params = append(params, &ast.ParamDecl{Name: field.Name, Type: field.Type, Default: field.Default, Doc: field.Doc})
+		p := &ast.ParamDecl{Name: field.Name, Type: field.Type, Doc: field.Doc}
+		if optionalMutationField(field, update) {
+			optional[field.Name] = true
+			// Only prepared defaults are materialized by the service. Other
+			// omitted values stay unset on insert and untouched on update.
+			if !update && preparedMutationField(field) {
+				p.Default = field.Default
+			}
+		}
+		params = append(params, p)
 	}
-	return params
+	return params, optional
 }
 
 // writeModelRegistration generates schema.RegisterModel for one model.
@@ -342,17 +399,21 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 		}
 
 		relation, isRelation := relations[f.Name]
+		optional := g.inputFieldPresence(m, f, enums) == inputFieldOptional
 
 		// Scalar fields: write type info for Binary↔JSON
 		if !isRelation {
 			fieldType := g.schemaFieldKindName(f.Type.Name, enums)
-			fmt.Fprintf(b, "\t\t\t{ID: %d, Name: %q, Type: schema.%s, TypeName: %q", fieldID, f.Name, fieldType, f.Type.Name)
+			writeSchemaFieldHeader(b, fieldID, f.Name, fieldType, f.Type.Name)
 			writeSchemaFieldShape(b, f.Type)
 			if f.Computed != nil {
 				b.WriteString(", Computed: true")
 			}
 			if f.Name == primaryKey {
 				b.WriteString(", PrimaryKey: true")
+			}
+			if optional {
+				b.WriteString(", HasDefault: true")
 			}
 			writeInlineFieldMetadata(b, f)
 			b.WriteString("},\n")
@@ -368,12 +429,22 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 		}
 		fmt.Fprintf(b, "\t\t\t{ID: %d, Name: %q, Type: schema.%s, TypeName: %q, Nullable: %v, IsList: %v, Relation: true, Module: %q, ForeignKey: %q, RelationKind: schema.%s, LocalKey: %q, RemoteKey: %q, TargetModule: %q",
 			fieldID, f.Name, fieldType, f.Type.Name, f.Type.Nullable, f.Type.IsList, module, fk, schemaRelationKindName(relation.Type), relation.LocalKey, relation.RemoteKey, g.remoteModelModule(relation.TargetName))
+		if optional {
+			b.WriteString(", HasDefault: true")
+		}
 		writeInlineFieldMetadata(b, f)
 		b.WriteString("},\n")
 	}
 
 	fmt.Fprintf(b, "\t\t},\n")
 	fmt.Fprintf(b, "\t}); err != nil { return err }\n")
+}
+
+// Runtime introspection and file export must describe the same public fields
+// as the generated readers, including nested objects and private defaults.
+func (g *GeneratorContext) typeFieldMetadata(name string, field *ast.FieldDecl, enums map[string]bool) (id int, relation bool) {
+	id = g.readableObjectFieldID(name, field)
+	return id, id != 0 && isRelationField(field, enums) && g.sealedDeclaration(field.Type.Name) == nil
 }
 
 // writeTypeRegistration generates schema.RegisterType for a type declaration.
@@ -385,14 +456,10 @@ func (g *GeneratorContext) writeTypeRegistration(b *strings.Builder, t *ast.Type
 	fmt.Fprintf(b, "\t\tFields: []schema.Field{\n")
 
 	for _, f := range t.Fields {
-		if f.Type == nil {
-			continue
-		}
-		fieldID := g.modelFieldID(t.Name, f.Name)
+		fieldID, relation := g.typeFieldMetadata(t.Name, f, enums)
 		if fieldID == 0 {
 			continue
 		}
-		relation := isRelationField(f, enums) && g.sealedDeclaration(f.Type.Name) == nil
 		fieldType := g.schemaFieldKindName(f.Type.Name, enums)
 		if relation {
 			// Nested type/model reference — the converter dispatches blob
@@ -400,8 +467,11 @@ func (g *GeneratorContext) writeTypeRegistration(b *strings.Builder, t *ast.Type
 			// blob as a scalar string array.
 			fieldType = "FieldModel"
 		}
-		fmt.Fprintf(b, "\t\t\t{ID: %d, Name: %q, Type: schema.%s, TypeName: %q", fieldID, f.Name, fieldType, f.Type.Name)
+		writeSchemaFieldHeader(b, fieldID, f.Name, fieldType, f.Type.Name)
 		writeSchemaFieldShape(b, f.Type)
+		if hasObjectDefault(f) {
+			b.WriteString(", HasDefault: true")
+		}
 		if relation {
 			b.WriteString(", Relation: true")
 		}
@@ -411,6 +481,13 @@ func (g *GeneratorContext) writeTypeRegistration(b *strings.Builder, t *ast.Type
 
 	fmt.Fprintf(b, "\t\t},\n")
 	fmt.Fprintf(b, "\t}); err != nil { return err }\n")
+}
+
+func writeSchemaFieldHeader(b *strings.Builder, id int, name, kind, typeName string) {
+	writeStringParts(b, "\t\t\t{ID: ", strconv.Itoa(id), ", Name: ")
+	writeGoString(b, name)
+	writeStringParts(b, ", Type: schema.", kind, ", TypeName: ")
+	writeGoString(b, typeName)
 }
 
 // Zero-valued flags are implicit in the generated field literal.
@@ -513,16 +590,34 @@ func writeInlineFieldMetadata(b *strings.Builder, field *ast.FieldDecl) {
 }
 
 // writeAPIRegistrationSchema generates schema.RegisterAPI for one API.
-func (g *GeneratorContext) writeAPIRegistrationSchema(b *strings.Builder, api schemaAPIInfo, enums map[string]bool) {
+func (g *GeneratorContext) writeAPIRegistrationSchema(b *strings.Builder, api schemaAPIInfo, enums map[string]bool, signature string) {
 	apiID := g.apiID(api.name)
-	fmt.Fprintf(b, "\tif err := s.RegisterAPI(&schema.API{\n")
-	fmt.Fprintf(b, "\t\tID: %d, Name: %q, Module: %q,\n", apiID, api.name, api.moduleName)
-	fmt.Fprintf(b, "\t\tInternal: %v,\n", api.internal)
+	writeStringParts(b, "\tif err := s.RegisterAPI(&schema.API{\n\t\tID: ", strconv.Itoa(apiID), ", Name: ")
+	writeGoString(b, api.name)
+	b.WriteString(", Module: ")
+	writeGoString(b, api.moduleName)
+	b.WriteString(",\n")
+	if api.internal {
+		b.WriteString("\t\tInternal: true,\n")
+	}
+	b.WriteString("\t\tRPCSignature: ")
+	var quoted [2 + 4*32]byte
+	b.Write(strconv.AppendQuoteToASCII(quoted[:0], signature))
+	b.WriteString(",\n")
 	writeSchemaDescription(b, "\t\t", api.description)
 	writeSchemaDirectives(b, "\t\t", api.directives)
 	writeQueryCapabilities(b, api.query)
 	if api.returnType != nil {
-		fmt.Fprintf(b, "\t\tReturnType: %q, ReturnList: %v, ReturnNullable: %v,\n", api.returnType.Name, api.returnType.IsList, api.returnType.Nullable)
+		b.WriteString("\t\tReturnType: ")
+		writeGoString(b, api.returnType.Name)
+		b.WriteByte(',')
+		if api.returnType.IsList {
+			b.WriteString(" ReturnList: true,")
+		}
+		if api.returnType.Nullable {
+			b.WriteString(" ReturnNullable: true,")
+		}
+		b.WriteByte('\n')
 	}
 	if api.paginated {
 		fmt.Fprintf(b, "\t\tPaginated: true,\n")
@@ -568,7 +663,7 @@ func (g *GeneratorContext) writeAPIParamSchema(b *strings.Builder, name string, 
 		isList = p.Type.IsList
 		nullable = p.Type.Nullable
 	}
-	fmt.Fprintf(b, "\t\t\t{ID: %d, Name: %q, Type: schema.%s, TypeName: %q", paramID, p.Name, pType, typeName)
+	writeSchemaFieldHeader(b, paramID, p.Name, pType, typeName)
 	if isList {
 		b.WriteString(", IsList: true")
 	}
@@ -666,6 +761,9 @@ func (g *GeneratorContext) BuildSchemaJSON(result *semantic.Result, enums map[st
 		}
 	}
 	enums = g.allEnums(declaredEnums)
+	if err := g.prepareInstanceSaves(expandedResult, enums); err != nil {
+		return nil, err
+	}
 	if err := g.validateRegisteredParameters(expandedResult, enums); err != nil {
 		return nil, err
 	}
@@ -716,7 +814,7 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 					continue
 				}
 				relation, relationFound := relations[f.Name]
-				field, ok := g.schemaFieldFromDecl(ext.Name, f, "", enums, relation, relationFound)
+				field, ok := g.schemaFieldFromDecl(extendModel, f, "", enums, relation, relationFound)
 				if !ok {
 					continue
 				}
@@ -742,7 +840,7 @@ func (g *GeneratorContext) schemaModelFromDecl(model *ast.ModelDecl, module stri
 	relations := relationMap(modelRelations)
 	for _, field := range model.Fields {
 		relation, relationFound := relations[field.Name]
-		converted, ok := g.schemaFieldFromDecl(model.Name, field, primaryKey, enums, relation, relationFound)
+		converted, ok := g.schemaFieldFromDecl(model, field, primaryKey, enums, relation, relationFound)
 		if ok {
 			result.Fields = append(result.Fields, converted)
 		}
@@ -750,12 +848,12 @@ func (g *GeneratorContext) schemaModelFromDecl(model *ast.ModelDecl, module stri
 	return result
 }
 
-func (g *GeneratorContext) schemaFieldFromDecl(modelName string, field *ast.FieldDecl, primaryKey string, enums map[string]bool, relation Relation, relationFound bool) (schema.Field, bool) {
+func (g *GeneratorContext) schemaFieldFromDecl(model *ast.ModelDecl, field *ast.FieldDecl, primaryKey string, enums map[string]bool, relation Relation, relationFound bool) (schema.Field, bool) {
 	if field.Type == nil || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
 		return schema.Field{}, false
 	}
 	result := schema.Field{
-		ID:          g.modelFieldID(modelName, field.Name),
+		ID:          g.modelFieldID(model.Name, field.Name),
 		Name:        field.Name,
 		Type:        g.schemaFieldKind(field.Type.Name, enums),
 		TypeName:    field.Type.Name,
@@ -763,6 +861,7 @@ func (g *GeneratorContext) schemaFieldFromDecl(modelName string, field *ast.Fiel
 		IsList:      field.Type.IsList,
 		Relation:    relationFound,
 		Computed:    field.Computed != nil,
+		HasDefault:  g.inputFieldPresence(model, field, enums) == inputFieldOptional,
 		PrimaryKey:  field.Name == primaryKey,
 		Description: field.Doc,
 		Directives:  schemaDirectiveNames(field.Directives),
@@ -824,81 +923,33 @@ func (g *GeneratorContext) relationForeignKeyName(model *ast.ModelDecl) string {
 }
 
 func (g *GeneratorContext) buildSchemaAPIs(s *schema.Schema, result *semantic.Result, enums map[string]bool) error {
-	explicit := explicitAPINames(result)
-	modelMap := inferred.ModelsForAPIs(result.Files)
-	for _, file := range result.Files {
-		modName := moduleNameFromFile(file.Name)
-		for _, m := range file.Models {
-			if !hasCrud(m) {
-				continue
-			}
-			for _, op := range crudOperations(m) {
-				apiName := ast.CRUDAPIName(m.Name, op)
-				if explicit[apiName] {
-					continue
-				}
-				a := &schema.API{ID: g.apiID(apiName), Name: apiName, Module: modName, Description: crudAPIDescription(m.Name, op)}
-				idParam := g.schemaParamForModelID(apiName, m, enums, false)
-				switch op {
-				case "get":
-					a.ReturnType = m.Name
-					a.Params = []schema.Param{idParam}
-				case "list":
-					a.Query = modelQueryCapabilities(m, enums)
-					a.ReturnType = m.Name
-					a.ReturnList = true
-					a.Paginated = true
-					a.DefaultPageSize = ast.DefaultPaginationPageSize
-					a.Params = []schema.Param{
-						{ID: g.apiParamID(apiName, "page"), Name: "page", Type: schema.FieldInt, HasDefault: true, Description: "One-based page number."},
-						{ID: g.apiParamID(apiName, "pageSize"), Name: "pageSize", Type: schema.FieldInt, HasDefault: true, Description: "Maximum records returned per page."},
-					}
-				case "create":
-					a.ReturnType = m.Name
-					a.Params = g.schemaCRUDFieldParams(apiName, m, enums, false)
-				case "update":
-					a.ReturnType = m.Name
-					a.Params = append([]schema.Param{idParam}, g.schemaCRUDFieldParams(apiName, m, enums, true)...)
-				case "delete":
-					a.ReturnType = "Int"
-					a.Params = []schema.Param{idParam}
-				case "deleteMany":
-					a.ReturnType = "Int"
-					a.Params = []schema.Param{g.schemaParamForModelID(apiName, m, enums, true)}
-				}
-				if err := s.RegisterAPI(a); err != nil {
-					return err
-				}
-			}
+	for _, info := range g.collectSchemaAPIs(result, enums) {
+		if info.internal {
+			continue
 		}
-		for _, api := range file.APIs {
-			api = inferredAPIContract(api, modelMap)
-			a := &schema.API{
-				ID: g.apiID(api.Name), Name: api.Name, Module: modName,
-				Description: api.Doc, Directives: schemaDirectiveNames(api.Directives),
-			}
-			if api.ReturnType != nil {
-				a.ReturnType = api.ReturnType.Name
-				a.ReturnList = api.ReturnType.IsList
-				a.ReturnNullable = api.ReturnType.Nullable
-			}
-			a.Paginated = hasDirective(api.Directives, "paginate")
-			a.DefaultPageSize = paginationDefaultPageSize(api, a.Paginated)
-			a.Stream = hasDirective(api.Directives, "stream")
-			for _, p := range api.EffectiveParams() {
-				a.Params = append(a.Params, schema.Param{
-					ID: g.apiParamID(api.Name, p.Name), Name: p.Name,
-					Type:        g.schemaFieldKind(p.Type.Name, enums),
-					TypeName:    p.Type.Name,
-					IsList:      p.Type.IsList,
-					Nullable:    p.Type.Nullable,
-					HasDefault:  p.Default != nil,
-					Description: schemaParamDescription(p),
-				})
-			}
-			if err := s.RegisterAPI(a); err != nil {
-				return err
-			}
+		a := &schema.API{
+			ID: g.apiID(info.name), Name: info.name, Module: info.moduleName,
+			Description: info.description, Directives: schemaDirectiveNames(info.directives),
+			Paginated: info.paginated, DefaultPageSize: info.defaultPageSize,
+			Stream: info.stream, Query: info.query,
+		}
+		if t := info.returnType; t != nil {
+			a.ReturnType = t.Name
+			a.ReturnList = t.IsList
+			a.ReturnNullable = t.Nullable
+		}
+		if len(info.params) != 0 {
+			a.Params = make([]schema.Param, 0, len(info.params))
+		}
+		for _, p := range info.params {
+			a.Params = append(a.Params, schema.Param{
+				ID: g.apiParamID(info.name, p.Name), Name: p.Name, Type: g.schemaFieldKind(p.Type.Name, enums),
+				TypeName: p.Type.Name, IsList: p.Type.IsList, Nullable: p.Type.Nullable,
+				HasDefault: p.Default != nil || info.optionalParams[p.Name], Description: schemaParamDescription(p),
+			})
+		}
+		if err := s.RegisterAPI(a); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -909,39 +960,6 @@ func paginationDefaultPageSize(api *ast.ApiDecl, paginated bool) int {
 		return 0
 	}
 	return api.DefaultPageSize()
-}
-
-func (g *GeneratorContext) schemaParamForModelID(apiName string, model *ast.ModelDecl, enums map[string]bool, list bool) schema.Param {
-	typeName := "Int"
-	if field := primaryKeyField(model); field != nil {
-		typeName = field.Type.Name
-	}
-	name := "id"
-	description := fmt.Sprintf("Primary key of the %s record.", model.Name)
-	if list {
-		name = "ids"
-		description = fmt.Sprintf("Primary keys of the %s records.", model.Name)
-	}
-	return schema.Param{
-		ID: g.apiParamID(apiName, name), Name: name,
-		Type: g.schemaFieldKind(typeName, enums), TypeName: typeName, IsList: list, Description: description,
-	}
-}
-
-func (g *GeneratorContext) schemaCRUDFieldParams(apiName string, model *ast.ModelDecl, enums map[string]bool, update bool) []schema.Param {
-	params := make([]schema.Param, 0, len(model.Fields))
-	for _, field := range model.Fields {
-		if !isCRUDInputField(field, model, enums, update) {
-			continue
-		}
-		params = append(params, schema.Param{
-			ID: g.apiParamID(apiName, field.Name), Name: field.Name,
-			Type: g.schemaFieldKind(field.Type.Name, enums), TypeName: field.Type.Name,
-			IsList: field.Type.IsList, Nullable: field.Type.Nullable, HasDefault: update || field.Type.Nullable || field.Default != nil,
-			Description: field.Doc,
-		})
-	}
-	return params
 }
 
 func buildSchemaEnums(s *schema.Schema, result *semantic.Result) {
@@ -961,13 +979,14 @@ func (g *GeneratorContext) buildSchemaTypes(s *schema.Schema, result *semantic.R
 		for _, t := range file.Types {
 			st := &schema.TypeDecl{Name: t.Name, Module: moduleNameFromFile(file.Name), Description: t.Doc}
 			for _, f := range t.Fields {
-				if f.Type == nil {
+				id, relation := g.typeFieldMetadata(t.Name, f, enums)
+				if id == 0 {
 					continue
 				}
 				st.Fields = append(st.Fields, schema.Field{
-					ID: g.modelFieldID(t.Name, f.Name), Name: f.Name,
+					ID: id, Name: f.Name, Relation: relation,
 					Type: g.schemaFieldKind(f.Type.Name, enums), TypeName: f.Type.Name,
-					Nullable: f.Type.Nullable, IsList: f.Type.IsList,
+					Nullable: f.Type.Nullable, IsList: f.Type.IsList, HasDefault: hasObjectDefault(f),
 					Description: f.Doc, Directives: schemaDirectiveNames(f.Directives),
 				})
 			}

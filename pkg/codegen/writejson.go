@@ -58,8 +58,8 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 
-	var b strings.Builder
-	writeHeader(&b, packageName, "writejson.gen.go")
+	var header strings.Builder
+	writeHeader(&header, packageName, "writejson.gen.go")
 	importDecls := append(append([]*ast.ModelDecl{}, models...), stubs...)
 	for _, file := range result.Files {
 		for _, t := range file.Types {
@@ -86,9 +86,11 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 			g.generateReadIdentityInput(&input, declaration, enums, modelNames[declaration.Name])
 		}
 	}
-	writers.writeWriteJSONImports(&b, importDecls, generatedPackages(input.String()), helpers)
-	b.WriteString(input.String())
+	writers.writeWriteJSONImports(&header, importDecls, generatedPackages(input.String()), helpers)
 
+	var b strings.Builder
+	// Row and column codecs cover the same declarations as the JSON readers.
+	b.Grow(initialSourceSize(2 * int64(input.Len())))
 	for _, m := range models {
 		writers.generateWriteLuxo(&b, m, enums, modelNames)
 		g.generateReadLuxo(&b, m, enums)
@@ -115,10 +117,7 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 
-	if helpers != "" {
-		b.WriteString(helpers)
-	}
-	return []byte(b.String())
+	return joinGeneratedSource(header.String(), input.String(), b.String(), helpers)
 }
 
 func extendStubModel(ext *ast.ExtendDecl) *ast.ModelDecl {
@@ -257,7 +256,7 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 	writeFieldFunctionExtraImports(b, helperImports)
 	for _, name := range []string{"bytes", "fmt"} {
 		if inputImports.has(name) || helperImports.has(name) {
-			fmt.Fprintf(b, "\t%q\n", name)
+			writeStringParts(b, "\t\"", name, "\"\n")
 		}
 	}
 	if needs.json || inputImports.has("json") || helperImports.has("json") {
@@ -298,7 +297,7 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 		suppressions = append(suppressions, `var _ = lux.FormatDecimal`)
 	}
 	for _, s := range suppressions {
-		fmt.Fprintf(b, "%s\n", s)
+		writeStringParts(b, s, "\n")
 	}
 	if len(suppressions) > 0 {
 		b.WriteByte('\n')
@@ -339,71 +338,62 @@ func writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums 
 }
 
 func (g *GeneratorContext) writeArenaLenCalc(b *strings.Builder, m *ast.ModelDecl, recv string, enums map[string]bool, masked bool, indent string, compact bool) bool {
-	var arenaFields []struct {
-		goField  string
-		nullable bool
-		isEnum   bool
-		fieldID  int
-	}
+	started := false
 	for _, f := range m.Fields {
-		if !isArenaField(f, enums) {
-			continue
-		}
-		if hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
+		if !isArenaField(f, enums) || hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
 			continue
 		}
 		fieldID := g.modelFieldID(m.Name, f.Name)
 		if fieldID == 0 {
 			continue
 		}
-		arenaFields = append(arenaFields, struct {
-			goField  string
-			nullable bool
-			isEnum   bool
-			fieldID  int
-		}{
-			goField:  recv + "." + str.Capitalize(f.Name),
-			nullable: f.Type.Nullable,
-			isEnum:   enums[f.Type.Name],
-			fieldID:  fieldID,
-		})
-	}
-
-	if len(arenaFields) == 0 {
-		fmt.Fprintf(b, "%sbuf.B = codec.AppendVarint(buf.B, 0)\n", indent)
-		return false
-	}
-
-	fmt.Fprintf(b, "%svar _arenaLen int\n", indent)
-	for _, af := range arenaFields {
-		lenExpr := fmt.Sprintf("len(%s)", af.goField)
-		if af.isEnum {
-			lenExpr = fmt.Sprintf("len(string(%s))", af.goField)
+		if !started {
+			writeStringParts(b, indent, "var _arenaLen int\n")
+			started = true
 		}
-		ptrLenExpr := fmt.Sprintf("len(*%s)", af.goField)
-		if af.isEnum {
-			ptrLenExpr = fmt.Sprintf("len(string(*%s))", af.goField)
-		}
-
+		condition := ""
 		if masked {
-			condition := rowFieldSelected(af.fieldID, compact)
-			if af.nullable {
-				fmt.Fprintf(b, "%sif %s && %s != nil { _arenaLen += %s }\n",
-					indent, condition, af.goField, ptrLenExpr)
-			} else {
-				fmt.Fprintf(b, "%sif %s { _arenaLen += %s }\n",
-					indent, condition, lenExpr)
-			}
-		} else {
-			if af.nullable {
-				fmt.Fprintf(b, "%sif %s != nil { _arenaLen += %s }\n", indent, af.goField, ptrLenExpr)
-			} else {
-				fmt.Fprintf(b, "%s_arenaLen += %s\n", indent, lenExpr)
-			}
+			condition = rowFieldSelected(fieldID, compact)
 		}
+		writeArenaFieldLength(b, indent, recv+"."+str.Capitalize(f.Name), condition, f.Type.Nullable, enums[f.Type.Name])
 	}
-	fmt.Fprintf(b, "%sbuf.WriteLuxoVarint(uint64(_arenaLen))\n", indent)
-	return true
+	if started {
+		writeStringParts(b, indent, "buf.WriteLuxoVarint(uint64(_arenaLen))\n")
+	} else {
+		writeStringParts(b, indent, "buf.B = codec.AppendVarint(buf.B, 0)\n")
+	}
+	return started
+}
+
+func writeArenaFieldLength(b *strings.Builder, indent, field, condition string, nullable, enum bool) {
+	b.WriteString(indent)
+	guarded := condition != "" || nullable
+	if guarded {
+		writeStringParts(b, "if ", condition)
+		if nullable {
+			if condition != "" {
+				b.WriteString(" && ")
+			}
+			writeStringParts(b, field, " != nil")
+		}
+		b.WriteString(" { ")
+	}
+	b.WriteString("_arenaLen += len(")
+	if enum {
+		b.WriteString("string(")
+	}
+	if nullable {
+		b.WriteByte('*')
+	}
+	b.WriteString(field)
+	if enum {
+		b.WriteByte(')')
+	}
+	b.WriteByte(')')
+	if guarded {
+		b.WriteString(" }")
+	}
+	b.WriteByte('\n')
 }
 
 // generateWriteLuxo generates a WriteLuxo method for Luxo binary serialization.
@@ -418,17 +408,26 @@ func (g *GeneratorContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDec
 	(&writeJSONContext{GeneratorContext: *g, enums: enums}).generateWriteLuxo(b, m, enums, modelSets...)
 }
 
+func (g *GeneratorContext) writeRowWriterHeader(b *strings.Builder, name, recv string, pointer bool) {
+	prefix, note := "", ""
+	if pointer {
+		prefix, note = "*", " Zero intermediate allocation."
+	}
+	writeStringParts(b, "// WriteLuxo writes ", name, " as Luxo binary directly to buf.", note, "\n")
+	writeStringParts(b, "func (", recv, " ", prefix, name, ") WriteLuxo(buf *api.ResponseBuf, mask []byte) error {\n")
+	if g.singleObjectDepth {
+		return
+	}
+	private := g.valueDepthMethod(name, "writeLuxoDepth")
+	writeStringParts(b, "\treturn ", recv, ".", private, "(buf, mask, 1)\n}\n\n")
+	writeStringParts(b, "func (", recv, " ", prefix, name, ") ", private, "(buf *api.ResponseBuf, mask []byte, depth int) error {\n")
+	writeModelDepthGuard(b, "return codec.ErrModelDepth")
+}
+
 func (g *writeJSONContext) generateWriteLuxo(b *strings.Builder, m *ast.ModelDecl, enums map[string]bool, modelSets ...map[string]bool) {
 	name := m.Name
 	recv := receiverName(name)
-
-	fmt.Fprintf(b, "// WriteLuxo writes %s as Luxo binary directly to buf. Zero intermediate allocation.\n", name)
-	fmt.Fprintf(b, "func (%s *%s) WriteLuxo(buf *api.ResponseBuf, mask []byte) error {\n", recv, name)
-	if !g.singleObjectDepth {
-		fmt.Fprintf(b, "\treturn %s.%s(buf, mask, 1)\n}\n\n", recv, g.valueDepthMethod(name, "writeLuxoDepth"))
-		fmt.Fprintf(b, "func (%s *%s) %s(buf *api.ResponseBuf, mask []byte, depth int) error {\n", recv, name, g.valueDepthMethod(name, "writeLuxoDepth"))
-		writeModelDepthGuard(b, "return codec.ErrModelDepth")
-	}
+	g.writeRowWriterHeader(b, name, recv, true)
 
 	// Output directives must also run for SELECT *, so those models use the
 	// directive-aware path even when the field mask is empty.
@@ -758,13 +757,7 @@ func (g *writeJSONContext) generateTypeWriteLuxo(b *strings.Builder, m *ast.Mode
 	}
 	name := m.Name
 	recv := receiverName(name)
-	fmt.Fprintf(b, "// WriteLuxo writes %s as Luxo binary directly to buf.\n", name)
-	fmt.Fprintf(b, "func (%s %s) WriteLuxo(buf *api.ResponseBuf, mask []byte) error {\n", recv, name)
-	if !g.singleObjectDepth {
-		fmt.Fprintf(b, "\treturn %s.%s(buf, mask, 1)\n}\n\n", recv, g.valueDepthMethod(name, "writeLuxoDepth"))
-		fmt.Fprintf(b, "func (%s %s) %s(buf *api.ResponseBuf, mask []byte, depth int) error {\n", recv, name, g.valueDepthMethod(name, "writeLuxoDepth"))
-		writeModelDepthGuard(b, "return codec.ErrModelDepth")
-	}
+	g.writeRowWriterHeader(b, name, recv, false)
 
 	if g.hasWriteRelation(m, enums) {
 		b.WriteString("\tselectionMask := mask\n")

@@ -284,7 +284,7 @@ func cacheUnaryRPCCaller(t *testing.T, router *api.Router) cacheUnaryCall {
 	server := rpc.NewServer(router)
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	client := rpc.NewClient(listener.Addr().String())
+	client := rpc.NewClient(listener.Addr().String(), router.Schema)
 	t.Logf("owned LRPC endpoint=%s; serial responses have no wire call ID", listener.Addr())
 	t.Cleanup(func() {
 		client.Close()

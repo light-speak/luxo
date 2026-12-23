@@ -387,11 +387,17 @@ func (rt *Router) validateUnaryHandlers() error {
 	return nil
 }
 
-func (rt *Router) isStreamAPI(apiName string) bool {
+// HasStreamHandler reports an actual stream registration, independent of schema declarations.
+func (rt *Router) HasStreamHandler(apiName string) bool {
 	if _, ok := rt.streamMatchers[apiName]; ok {
 		return true
 	}
-	if _, ok := rt.streamHandlers[apiName]; ok {
+	_, ok := rt.streamHandlers[apiName]
+	return ok
+}
+
+func (rt *Router) isStreamAPI(apiName string) bool {
+	if rt.HasStreamHandler(apiName) {
 		return true
 	}
 	if rt.Schema == nil {

@@ -29,7 +29,7 @@ func TestSavePublishesReplacementWithoutTruncatingOpenLock(t *testing.T) {
 	defer reader.Close()
 
 	want := New()
-	want.Models["Replacement"] = &ModelLock{NextID: 1, Fields: map[string]int{}}
+	want.Models["Replacement"] = &ModelLock{NextID: 1, Fields: map[string]Field{}}
 	if err := want.Save(path); err != nil {
 		t.Fatal(err)
 	}

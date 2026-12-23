@@ -93,7 +93,7 @@ func TestSubstringLRPC(t *testing.T){
  listener:=&substringListener{Listener:rawListener}
  server:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-server.Serve(listener)}()
  defer func(){server.Close();if err:=<-done;err!=nil{t.Error(err)}}()
- client:=rpc.NewClient(listener.Addr().String());defer client.Close()
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema);defer client.Close()
  for _,sample:=range []struct{value string;start,end int64;want string;invalid bool}{
   {"abcd",1,3,"bc",false},{"abcd",-1,2,"",true},{"abcd",0,5,"",true},
   {"abcd",2,1,"",true},{"中文",1,3,"",true},{"中文",3,6,"文",false},{"",0,0,"",false},

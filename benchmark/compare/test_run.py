@@ -7,7 +7,23 @@ import unittest
 from unittest.mock import patch
 
 import run
+import stage_release
 import transport_report
+
+
+class SourceRevisionTest(unittest.TestCase):
+    def test_recorded_workloads_use_their_pinned_runner(self):
+        owner = Path(__file__).resolve().parents[2]
+        compare = owner / "benchmark/compare"
+        work = owner / ".tmp"
+        with patch.object(stage_release, "checkout_source") as checkout:
+            for revision in (run.PROFILE["core"], "4891d1395440098367a31d9ac6ad9584b1dc0b27"):
+                archived = stage_release.harness_source(compare, work, revision)
+                self.assertEqual(archived, work / "runner/benchmark/compare")
+                checkout.assert_called_once_with(owner, work / "runner", "25381193bb8247cf6686c65f60d26a7644efca37")
+                checkout.reset_mock()
+            self.assertEqual(stage_release.harness_source(compare, work, "a"*40), compare)
+            checkout.assert_not_called()
 
 
 class NativeRPCWorkloadTest(unittest.TestCase):

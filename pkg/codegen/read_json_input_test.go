@@ -57,6 +57,20 @@ import ("encoding/json";"fmt";"time";"github.com/google/uuid";"github.com/shopsp
 const jsonInputReaderAssertions = `package generated
 import ("bytes";"reflect";"strings";"testing";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/schema")
 
+func completeJSONInput(fragment string) []byte {
+    var base strings.Builder
+    base.WriteString("{\"child\":{\"id\":0},\"optionalChild\":null,\"children\":[]")
+    for _,field:=range []struct{kind, zero string}{
+        {"Int","0"},{"Float","0"},{"String","\"\""},{"Boolean","false"},
+        {"DateTime","\"0001-01-01T00:00:00Z\""},{"Duration","0"},{"UUID","\"00000000-0000-0000-0000-000000000000\""},
+        {"Decimal","\"0\""},{"Bytes","\"\""},{"JSON","null"},{"State","\"OPEN\""},
+    } {
+        base.WriteString(",\"value"+field.kind+"\":"+field.zero+",\"list"+field.kind+"\":[],\"optional"+field.kind+"\":null,\"optionalList"+field.kind+"\":null")
+    }
+    if fragment=="{}" {base.WriteByte('}')} else {base.WriteByte(',');base.WriteString(fragment[1:])}
+    return []byte(base.String())
+}
+
 func compareJSONInput(t *testing.T, raw []byte) {
     t.Helper()
     registry:=schema.New();RegisterSchema(registry)
@@ -86,10 +100,10 @@ func TestJSONInputAllTypes(t *testing.T) {
             field:=shape+sample.kind
             for _,value:=range []string{sample.valid,sample.invalid,"null"} {
                 if shape=="list" || shape=="optionalList" {value="["+value+"]"}
-                compareJSONInput(t,[]byte("{\""+field+"\":"+value+"}"))
+                compareJSONInput(t,completeJSONInput("{\""+field+"\":"+value+"}"))
             }
-            compareJSONInput(t,[]byte("{\""+field+"\":null}"))
-            if shape=="list" || shape=="optionalList" {compareJSONInput(t,[]byte("{\""+field+"\":[]}"))}
+            compareJSONInput(t,completeJSONInput("{\""+field+"\":null}"))
+            if shape=="list" || shape=="optionalList" {compareJSONInput(t,completeJSONInput("{\""+field+"\":[]}"))}
         }
     }
 }
@@ -104,7 +118,9 @@ func TestJSONInputNestedAndDuplicate(t *testing.T) {
         "{\"valueString\":\"\\uD800\",\"valueString\":\"good\"}",
         "{\"child\":{\"id\":\"bad\"},\"child\":{\"id\":42}}",
         "{\"optionalChild\":{\"id\":42},\"optionalChild\":null}",
-    } {compareJSONInput(t,[]byte(raw))}
+    } {
+        if raw!="{}" && strings.HasPrefix(raw,"{\"") {compareJSONInput(t,completeJSONInput(raw))} else {compareJSONInput(t,[]byte(raw))}
+    }
     var empty JSONEmpty
     if err:=empty.ReadJSONInput([]byte("{}"));err!=nil {t.Fatal(err)}
     if err:=empty.ReadJSONInput([]byte("{\"unknown\":1}"));err==nil {t.Fatal("empty schema accepts unknown fields")}
@@ -113,14 +129,15 @@ func TestJSONInputNestedAndDuplicate(t *testing.T) {
 func TestJSONInputFailureDoesNotPublishPartialValue(t *testing.T) {
     got:=JSONInput{ValueInt:84,ValueString:"unchanged"}
     want:=got
-    if err:=got.ReadJSONInput([]byte("{\"valueInt\":42,\"valueString\":1}"));err==nil || !reflect.DeepEqual(got,want) {t.Fatalf("partial result published: %#v %v",got,err)}
-    if err:=got.ReadJSONInput([]byte("{}"));err!=nil || !reflect.DeepEqual(got,JSONInput{}) {t.Fatalf("fresh input retained previous fields: %#v %v",got,err)}
-    raw:=[]byte("{\"valueBytes\":\"AAH/\",\"valueJSON\":null,\"optionalString\":\"hello\"}")
+    if err:=got.ReadJSONInput(completeJSONInput("{\"valueInt\":42,\"valueString\":1}"));err==nil || !reflect.DeepEqual(got,want) {t.Fatalf("partial result published: %#v %v",got,err)}
+    if err:=got.ReadJSONInput([]byte("{}"));err==nil || !reflect.DeepEqual(got,want) {t.Fatalf("missing keys published a value: %#v %v",got,err)}
+    if err:=got.ReadJSONInput(completeJSONInput("{}"));err!=nil || got.ValueInt!=0 || got.ValueString!="" {t.Fatalf("fresh input retained previous fields: %#v %v",got,err)}
+    raw:=completeJSONInput("{\"valueBytes\":\"AAH/\",\"valueJSON\":null,\"optionalString\":\"hello\"}")
     if err:=got.ReadJSONInput(raw);err!=nil {t.Fatal(err)}
     clear(raw)
     if !bytes.Equal(got.ValueBytes,[]byte{0,1,255}) || string(got.ValueJSON)!="null" || got.OptionalString==nil || *got.OptionalString!="hello" {t.Fatal("input fields borrow caller memory")}
     for _,raw:=range []string{"{\"listInt\":["+strings.Repeat("0,",codec.MaxArrayElements)+"0]}","{\"children\":["+strings.Repeat("{},",codec.MaxArrayElements)+"{}]}"} {
-        if err:=got.ReadJSONInput([]byte(raw));err==nil {t.Fatal("oversized list accepted")}
+        if err:=got.ReadJSONInput(completeJSONInput(raw));err==nil {t.Fatal("oversized list accepted")}
     }
 }
 `
@@ -137,7 +154,7 @@ func BenchmarkJSONInput(b *testing.B) {
         {"text-list", "{\"listString\":["+strings.Repeat("\"hello\",",127)+"\"hello\"]}"},
         {"nested-list", "{\"children\":["+strings.Repeat("{\"id\":42},",127)+"{\"id\":42}]}"},
     } {
-        raw:=[]byte(sample.raw)
+        raw:=completeJSONInput(sample.raw)
         for _,direct:=range []bool{false,true} {
             name:="previous";if direct {name="direct"}
             b.Run(sample.name+"/"+name,func(b *testing.B){
@@ -197,10 +214,10 @@ func TestReadJSONInput(t *testing.T) {
     raw:=[]byte(%q)
     var model Record; if err:=model.ReadJSONInput(raw);err!=nil {t.Fatal(err)}
     var input Input; if err:=input.ReadJSONInput(raw);err!=nil {t.Fatal(err)}
-    var external External; if err:=external.ReadJSONInput(raw);err!=nil {t.Fatal(err)}
+    var external External; if err:=external.ReadJSONInput([]byte(%q));err!=nil {t.Fatal(err)}
 }
 
-`, `{"value":`+value+`}`)
+`, `{"value":`+value+`}`, `{"id":1,"value":`+value+`}`)
 			runGeneratedCompilation(t, generated, assertions)
 		})
 	}

@@ -43,7 +43,7 @@ Luxo 从同一份 Schema 生成客户端、类型化错误处理和部署入口�
 
 Luxo 是后端编程语言，不只是 Schema DSL。标量类型包括 `Int`、`Float`、`String`、`Boolean`、`DateTime`、`Duration`、`UUID`、`Decimal`、`Bytes`、`JSON`；泛型运行时类型包括 `Result<T>`、`Channel<T>`、`Page<T>`、`Cursor<T>`。Luxo 编译到 Go。
 
-DateTime 在 JSON 和 Binary 中都保留纳秒。JSON 要求带时区的 RFC3339、最多9位小数及 UTC 年份0000～9999；Binary 写入向下取整的 Unix 秒与非负纳秒。超精度或越界直接报错。此发布前变更要求服务与 SDK 配套重新生成，不降级为旧整秒编码；数据库存储精度和性能单独验收。当前内部 RPC 为版本4，另加入显式可空根响应。核心与四 SDK 生成器已实现该封装；最终候选验收仍未完成，不代表已冻结。
+DateTime 在 JSON 和 Binary 中都保留纳秒。JSON 要求带时区的 RFC3339、最多 9 位小数及 UTC 年份0000～9999。Binary 写入向下取整的 Unix 秒与非负纳秒。超精度或越界直接报错。服务与 SDK 要配套重新生成，数据库存储精度和性能单独验收。
 
 PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚微秒部分在此存储边界截断。生成的 Create／CreateMany 结果及后续 API 读取返回实际保存值，JSON／Binary 传输仍保留纳秒。参见 [PostgreSQL 时间类型](https://www.postgresql.org/docs/16/datatype-datetime.html)。
 
@@ -257,6 +257,20 @@ getUser(1) {
 `Foo<true>`，精确保留未选择、已选择且为 `null`、已选择且有值三种状态。输入 DTO 保持
 严格；同一个 Schema 类型同时用于输入和输出时，codegen 分别生成 `Foo` 和 `FooInput`。
 
+嵌套 `type` 输入中的 `count: Int?` 必须传，可以传 `null`。改成 `count: Int? = 9` 后，
+省略就用 `9`，传 `null` 或 `0` 都保留原值。生成的模型输入以 Schema 中的 `hasDefault`
+标记可省略的字段。局部保存时，省略的列保持原值，显式传 `null` 可以清空可空列。
+其他函数使用 `save()` 不会放宽完整输入的必填要求。
+
+以 [`DefaultProbe`](../tests/sdk-interop/schema.luxo) 为例，省略 `count` 会得到默认值 9。下面四种写法都显式传入空值。
+
+| 生成客户端 | 输入 |
+| --- | --- |
+| [TypeScript](../packages/vite-plugin/src/fixtures/go-consumer.ts.txt) | `{ encoder: null, count: null }` |
+| [Dart](../packages/dart/test/fixtures/go_consumer.dart.txt) | `DefaultProbeInput(encoder: null, count: const sdk.LuxoOptional.present(null))` |
+| [Kotlin](../tests/sdk-interop/kotlin/src/main/kotlin/app/GoProtocolConsumer.kt) | `DefaultProbeInput(encoder = null, count = LuxoOptional.Present(null))` |
+| [Swift](../tests/sdk-interop/swift/Consumer.swift.txt) | `DefaultProbeInput(encoder: nil, count: .present(nil))` |
+
 ### 实时流
 
 事件载荷使用显式快照。鉴权示例使用应用中已声明的`User`认证主体。
@@ -465,9 +479,15 @@ Luxo 的追踪是请求级、跨网关、服务、DataLoader 与数据库的执�
 
 ### Wire 兼容性
 
-`luxo.lock` v2 固定 model/type/event 字段 ID、API ID、参数 ID 及其 wire 类型。`luxo gen` 会在改写 lock 前拒绝破坏性变更；只有确定所有已部署生产者与消费者会同步重新生成时，才使用 `--allow-breaking`。
+将 `luxo.lock` 随源码提交。v3 记录实际注册的方法、所属服务、调用方式、字段和参数编号、类型，以及缺少输入时的处理方式。删除的编号保留，两个分支仍可能各自分配同一新编号。
 
-这里的“兼容”指新服务端仍能接受旧客户端，因此兼容发布应先部署服务端，再发布重新生成的客户端。在这个方向上，新增 model/type 字段或可选 API 参数属于兼容变更。删除或修改字段/参数、增加必填参数、修改 API 返回类型、删除 API、修改事件 payload 都属于破坏性变更。已删除 ID 永久保留，不会复用。
+每个方法必须恰好生成一次处理器注册。若 `luxo gen` 提示 `api total(price: Int): Int` 的注册次数为 0，请补上函数体或用 `@native` 实现。只有支持自动推导的操作才能同时省略两者。
+
+若锁丢失，`luxo gen` 发现将覆盖已有 Schema 或生成的 Go 文件时会停止。先从版本库恢复原锁。若锁和产物都不在，单靠源码无法区分新项目与丢失历史的项目。
+
+CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受保护的 v3 锁，检查编号、契约和当前产物。检查不写文件、不连接数据库。显式传入空路径会报错。若编号冲突，先合并声明，再以目标分支的锁重新生成。只有明确接受契约变化且所有消费端同步重建时，才使用 `--allow-breaking`。它不能绕过基线编号冲突或覆盖旧格式锁。
+
+从旧预发布版切换时，保留原目录和旧锁，在独立目录用同一份业务源码生成新的 v3 项目。服务、网关和 SDK 客户端一起重建，避免混用版本。协议编号变化不需要重建数据库。
 
 ### Studio 注册传输安全
 
@@ -481,7 +501,7 @@ Luxo 的追踪是请求级、跨网关、服务、DataLoader 与数据库的执�
 
 ### 发布与稳定性规范
 
-主线的跨仓库 Swift CI 固定检出提交 `c4819c678e832e79478ac3168ce5c0ed87ac6c2b`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+Swift 互通测试固定检出提交 `f6ca30f46896a293b3f6d778a792e27a9eb2c8db`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) 于 2026 年 12 月 9 日发布，是 1.0 的首个预发布版。Luxo 遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。Git 标签带 `v` 前缀，各包按所属生态的格式标记版本。
 
@@ -539,7 +559,26 @@ Studio 发布时必须将核心 Go module、CLI、前端 SDK 和 CI checkout 固
 
 尚未发布的内部协议不保留旧网关兼容或自动降级。网关和服务按同一已验证核心提交重新生成、构建、配套部署；公开 SDK 的 HTTP/WebSocket JSON/Binary 格式不因此改变。
 
-每条新 TCP 连接用固定 preface 双向核验 `rpc.ProtocolVersion`，不匹配即拒绝业务请求；复用连接不重复握手。新建、重连和新建流连接增加一次网络 RTT，性能验收单独进行。请求统一使用 kind/flags/token/可选 trace/body，删除旧 trace 请求版本兼容分支。版本核验不替代身份认证或 Schema/lock ID 一致性检查。
+LRPC v5 在每条新 TCP 连接上用一次往返核对协议版本和调用方依赖的方法。每个方法给客户端握手包增加 36 字节。接收端按已注册的路由核对编号和编译器生成的签名，方法错配时在处理业务前拒绝连接，返回 `rpc.ErrContractMismatch`。复用连接不再发送握手数据。对端身份仍需单独认证。
+
+在项目根目录核对实际待部署的产物。以网关和 `shop`、`billing` 两个服务为例。
+
+```sh
+go build -o ./bin/gateway ./lucis/gateway
+go build -o ./bin/service-shop ./lucis/shop
+go build -o ./bin/service-billing ./lucis/billing
+luxo rpc verify
+```
+
+每个业务服务显式输出到 `bin/service-<模块名>`，避免 Go 默认命名导致产物重名。业务模块叫 `app` 或 `gateway` 时，从 `./lucis/modules/<模块名>` 构建。Windows 下给各输出路径加上 `.exe`。
+
+CLI 从 `./bin/gateway` 读取内嵌契约，沿依赖查找服务，不启动程序，也不连接数据库。产物在其他目录时用 `luxo rpc verify ./dist`。检查涵盖转发方法、跨服务加载和网关只做就绪检查的模块。没有 RPC 方法的模块也要提供对应服务。每个服务只交一份完整构建。
+
+CI 分开构建时，可用各可信程序的 `--rpc-contract` 在正常启动前导出契约。调用方放在第一位，例如 `luxo rpc verify gateway.json shop.json billing.json`。目标分支的服务或合并应用也可作第一份基线。其余文件须来自独立服务。若提示入口信息缺失或冲突，用同版工具重新生成并构建。
+
+这项检查核对服务、方法、编号和签名，包括引用类型与默认值。它不验证产物来源、在线状态或外部 SDK。客户端与网关应使用同一份生成契约。
+
+Go 手写调用方用 `rpc.NewClient(addr, router.Schema)` 传入本地生成的 Schema。网关在注册完 Schema 后、探测或请求前调用 `rpc.BindGatewayClients(clients, router.Schema)`。仅当两端都没有生成的方法、完全手工注册时，才可省略 Schema。
 
 内部关系 resolver 现在要求 `keys`（字段 1）和 `shape`（字段 2：bit 0 为列表，bit 1 为 nullable）。每个响应分组已经是包含 presence、长度及对象/列式列表内容的标准字段值，由目标服务生成；网关校验后直接拼接，不解码模型再重编码。必填对象缺失或单值关系多条记录均报错，空列表与选中的 null 保持不同。
 

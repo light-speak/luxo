@@ -597,14 +597,23 @@ func ParseOrderExpression(expression ast.Expr) (string, bool, string) {
 // hasField checks if model has a field with the given name.
 // Contract derives schema metadata without mutating the source declaration.
 func Contract(api *ast.ApiDecl, models map[string]*ast.ModelDecl) *ast.ApiDecl {
-	if !IsNameDerivedDeclaration(api) {
-		return api
-	}
-	inf := Parse(api.Name, models)
-	if inf == nil {
-		return api
-	}
 	contract := *api
+	if !DeriveContract(&contract, models) {
+		return api
+	}
+	return &contract
+}
+
+// DeriveContract fills missing schema metadata in a caller-owned API copy.
+// It reports whether the name supplied an inferred contract.
+func DeriveContract(contract *ast.ApiDecl, models map[string]*ast.ModelDecl) bool {
+	if !IsNameDerivedDeclaration(contract) {
+		return false
+	}
+	inf := Parse(contract.Name, models)
+	if inf == nil {
+		return false
+	}
 	if len(contract.Params) == 0 {
 		contract.Params = Parameters(inf, models[inf.ModelName])
 	}
@@ -621,7 +630,7 @@ func Contract(api *ast.ApiDecl, models map[string]*ast.ModelDecl) *ast.ApiDecl {
 	if inf.Action == "list" && inf.TopN == 0 && !hasDirective(contract.Directives, "paginate") {
 		contract.Directives = append(append([]*ast.Directive(nil), contract.Directives...), &ast.Directive{Name: "paginate"})
 	}
-	return &contract
+	return true
 }
 
 // IsNameDerivedDeclaration excludes APIs that own their separate contracts.
@@ -753,7 +762,11 @@ func hasDirective(directives []*ast.Directive, name string) bool {
 
 // Models indexes local models and extension stubs for compile-time name resolution.
 func Models(files []*ast.File) map[string]*ast.ModelDecl {
-	models := make(map[string]*ast.ModelDecl)
+	count := 0
+	for _, file := range files {
+		count += len(file.Models) + len(file.Extends)
+	}
+	models := make(map[string]*ast.ModelDecl, count)
 	if IndexModelDeclarations(files, models) {
 		resolveInheritedModels(models, files)
 	}

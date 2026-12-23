@@ -12,12 +12,12 @@ func (c *compiler) asyncSnapshotState() *asyncSnapshotGenerator {
 	if c.generator == nil {
 		c.generator = defaultGenerator()
 	}
-	generator := c.generator.asyncSnapshotOwner
+	generator := c.generator.emissionOwner
 	if generator == nil {
 		generator = c.generator
 	}
 	if generator.asyncSnapshots == nil {
-		generator.asyncSnapshots = generator.newAsyncSnapshots(generator.asyncSource, c.enums)
+		generator.asyncSnapshots = generator.newAsyncSnapshots(generator.emissionSource(), c.enums)
 	}
 	return generator.asyncSnapshots
 }
@@ -32,8 +32,8 @@ func (c *compiler) asyncCaptureNeedsCopy(value valType) bool {
 	if c.generator.sealedDeclaration(value.name) != nil {
 		return true
 	}
-	if c.generator != nil && c.generator.asyncSource != nil {
-		for _, file := range c.generator.asyncSource.Files {
+	if source := c.generator.emissionSource(); source != nil {
+		for _, file := range source.Files {
 			for _, declaration := range file.Types {
 				if declaration.Name == value.name {
 					return true

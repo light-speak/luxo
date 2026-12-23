@@ -130,9 +130,7 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("load state: %w", err)
 	}
 
-	// Build field ID maps from luxo.lock for rename detection
-	fieldIDs := buildFieldIDMaps()
-	ops, err := codegen.Diff(current, desired, fieldIDs)
+	ops, err := diffMigrationState(current, desired)
 	if err != nil {
 		return fmt.Errorf("diff migration state: %w", err)
 	}
@@ -159,7 +157,7 @@ func runMigrateDiff(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("load state: %w", err)
 		}
-		ops, err = codegen.Diff(current, desired, buildFieldIDMaps())
+		ops, err = diffMigrationState(current, desired)
 		if err != nil {
 			return fmt.Errorf("diff migration state: %w", err)
 		}
@@ -626,42 +624,34 @@ func loadDialect() (lux.Dialect, error) {
 	}
 }
 
-// buildFieldIDMaps reads luxo.lock and the previous state to build rename detection maps.
-func buildFieldIDMaps() map[string]*codegen.FieldIDMap {
+func diffMigrationState(current, desired *codegen.SchemaState) ([]codegen.DiffOp, error) {
 	lf, err := lockfile.Load("luxo.lock")
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("load luxo.lock: %w", err)
 	}
+	return codegen.Diff(current, desired, buildFieldIDMaps(current, lf))
+}
 
-	// Current lock has the latest field names → NewByID
-	// Previous state (.state.json columns) has old names → we need old lock
-	// Since luxo.lock is already updated by `luxo gen`, we use it as the new state.
-	// For old state, we read .state.json column names as proxy.
-	// Build from lock file: model → {fieldID → column name}
-	newLock := make(map[string]map[string]int)
-	for model, ml := range lf.Models {
-		newLock[model] = ml.Fields
-	}
-
-	// Old lock: read from .state.json columns (they represent the DB state before this diff)
+// Only give IDs to names present in the exact schema snapshot being diffed.
+// A missing or renamed column is not evidence of its previous identity.
+func buildFieldIDMaps(current *codegen.SchemaState, lf *lockfile.LockFile) map[string]*codegen.FieldIDMap {
 	oldLock := make(map[string]map[string]int)
-	oldState, _ := codegen.LoadState(filepath.Join("migrations", ".state.json"))
-	if oldState != nil {
-		for model, ml := range lf.Models {
-			// Map old column names to their field IDs
-			if ms, ok := oldState.Models[model]; ok {
-				fields := make(map[string]int)
-				for fieldName, id := range ml.Fields {
-					// Check if this field name existed as a column in old state
-					if _, exists := ms.Columns[str.ToSnakeCase(fieldName)]; exists {
-						fields[fieldName] = id
-					}
+	newLock := make(map[string]map[string]int, len(lf.Models))
+	for model, object := range lf.Models {
+		if object.Service == "" {
+			continue
+		}
+		newLock[model] = object.IDs()
+		if stored := current.Models[model]; stored != nil {
+			fields := make(map[string]int)
+			for name, field := range object.Fields {
+				if _, exists := stored.Columns[str.ToSnakeCase(name)]; exists {
+					fields[name] = field.ID
 				}
-				oldLock[model] = fields
 			}
+			oldLock[model] = fields
 		}
 	}
-
 	return codegen.BuildFieldIDMaps(oldLock, newLock)
 }
 

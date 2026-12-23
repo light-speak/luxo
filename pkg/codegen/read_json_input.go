@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -12,14 +13,19 @@ import (
 // Decode into an independent value and publish only after all fields succeed.
 func (g *GeneratorContext) generateReadJSONInput(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool) {
 	fields := g.jsonInputFields(model)
-	fmt.Fprintf(b, "// ReadJSONInput decodes a complete input into independently owned fields.\nfunc (v *%s) ReadJSONInput(raw []byte) error {\n", model.Name)
-	if !g.singleObjectDepth {
-		fmt.Fprintf(b, "\treturn v.%s(raw, 1)\n}\n\n", g.valueDepthMethod(model.Name, "readJSONInputDepth"))
-		fmt.Fprintf(b, "func (v *%s) %s(raw []byte, depth int) error {\n", model.Name, g.valueDepthMethod(model.Name, "readJSONInputDepth"))
-		writeModelDepthGuard(b, "return codec.ErrModelDepth")
+	depthMethod := g.valueDepthMethod(model.Name, "readJSONInputDepth")
+	if plan := g.instanceSaves[model.Name]; plan != nil {
+		plan.writeInputReaders(b, "v", depthMethod, "JSON", g.singleObjectDepth)
+	} else {
+		writeStringParts(b, "// ReadJSONInput decodes a complete input into independently owned fields.\nfunc (v *", model.Name, ") ReadJSONInput(raw []byte) error {\n")
+		if !g.singleObjectDepth {
+			writeStringParts(b, "\treturn v.", depthMethod, "(raw, 1)\n}\n\n")
+			writeStringParts(b, "func (v *", model.Name, ") ", depthMethod, "(raw []byte, depth int) error {\n")
+			writeModelDepthGuard(b, "return codec.ErrModelDepth")
+		}
 	}
 	g.writeJSONInputBody(b, model, fields, enums, false)
-	fmt.Fprintf(b, "// ReadJSONInput%sList decodes an owned, bounded input list.\nfunc ReadJSONInput%sList(raw []byte) ([]%s, error) {\n", model.Name, model.Name, model.Name)
+	writeStringParts(b, "// ReadJSONInput", model.Name, "List decodes an owned, bounded input list.\nfunc ReadJSONInput", model.Name, "List(raw []byte) ([]", model.Name, ", error) {\n")
 	g.writeJSONInputList(b, model.Name, false)
 	b.WriteString("}\n\n")
 	g.generateJSONInputDepthCheck(b, model, fields, enums)
@@ -31,19 +37,27 @@ func (g *GeneratorContext) writeJSONInputBody(b *strings.Builder, model *ast.Mod
 	}
 	b.WriteString("\tif err := jsonutil.VisitObject(raw, func(name, value []byte) error {\n\t\tswitch string(name) {\n")
 	for i, field := range fields {
-		fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
+		b.WriteString("\t\tcase ")
+		writeGoString(b, field.Name)
+		b.WriteString(":\n")
 		g.writeJSONInputPreviousDepth(b, field, enums, i, identity)
 	}
-	fmt.Fprintf(b, "\t\tdefault: return fmt.Errorf(%q, name)\n\t\t}\n\t}); err != nil { return err }\n", model.Name+": unknown field %q")
-	fmt.Fprintf(b, "\tvar out %s\n", model.Name)
+	b.WriteString("\t\tdefault: return fmt.Errorf(")
+	writeGoString(b, model.Name+": unknown field %q")
+	b.WriteString(", name)\n\t\t}\n\t}); err != nil { return err }\n")
+	writeStringParts(b, "\tvar out ", model.Name, "\n")
 	if plan := g.instanceSaves[model.Name]; plan != nil && !identity {
 		plan.write(b, "out._luxoSaveConstructed = true\n")
 	}
 	for i, field := range fields {
-		g.writeJSONInputField(b, model.Name, field, enums, i, identity, g.isModelReference(field.Type.Name))
+		g.writeJSONInputField(b, model, field, enums, i, identity)
+	}
+	if plan := g.instanceSaves[model.Name]; !identity && plan != nil {
+		key := primaryKeyFieldName(model)
+		fmt.Fprintf(b, "\tif patch && !(%s) { return fmt.Errorf(%q) }\n", plan.bitTest("out", "Loaded", plan.index[key]), model.Name+"."+key+": missing required field")
 	}
 	if !identity {
-		g.writeUnaddressableInputDefaults(b, model.Name, enums)
+		g.writeUnaddressableInputDefaults(b, model.Name, "out", enums)
 	}
 	b.WriteString("\t*v = out\n\treturn nil\n}\n\n")
 }
@@ -51,31 +65,30 @@ func (g *GeneratorContext) writeJSONInputBody(b *strings.Builder, model *ast.Mod
 func (g *GeneratorContext) jsonInputFields(model *ast.ModelDecl) []*ast.FieldDecl {
 	fields := make([]*ast.FieldDecl, 0, len(model.Fields))
 	for _, field := range model.Fields {
-		if field.Type != nil && !hasDirective(field.Directives, "hidden") && !hasDirective(field.Directives, "internal") && g.modelFieldID(model.Name, field.Name) != 0 {
+		if g.readableObjectFieldID(model.Name, field) != 0 {
 			fields = append(fields, field)
 		}
 	}
 	return fields
 }
 
-func (g *GeneratorContext) writeJSONInputField(b *strings.Builder, model string, field *ast.FieldDecl, enums map[string]bool, index int, modes ...bool) {
-	identity := len(modes) > 0 && modes[0]
+func (g *GeneratorContext) writeJSONInputField(b *strings.Builder, model *ast.ModelDecl, field *ast.FieldDecl, enums map[string]bool, index int, identity bool) {
+	mode := g.inputFieldPresence(model, field, enums)
 	if identity {
-		fmt.Fprintf(b, "\tif fields[%d] == nil { return fmt.Errorf(%q) }\n", index, model+"."+field.Name+": missing identity field")
+		fmt.Fprintf(b, "\tif fields[%d] == nil { return fmt.Errorf(%q) }\n", index, model.Name+"."+field.Name+": missing identity field")
 	}
-	if !field.Type.IsList && (identity || g.instanceSaves[model] == nil && !hasObjectDefault(field)) {
+	if !field.Type.IsList && (identity || g.instanceSaves[model.Name] == nil && mode != inputFieldDefaulted) {
 		if reader := directJSONInputReader(field.Type.Name, enums[field.Type.Name]); reader != "" {
-			method := "ReadField"
-			if field.Type.Nullable {
-				method = "ReadOptionalField"
-			}
-			fmt.Fprintf(b, "\tif err := jsonutil.%s(fields[%d], &out.%s, jsonutil.%s); err != nil { return fmt.Errorf(%q, err) }\n",
-				method, index, str.Capitalize(field.Name), reader, model+"."+field.Name+": %w")
+			method := jsonFieldMethod(!identity && mode == inputFieldRequired, field.Type.Nullable)
+			writeStringParts(b, "\tif err := jsonutil.", method, "(fields[", strconv.Itoa(index), "], &out.",
+				str.Capitalize(field.Name), ", jsonutil.", reader, "); err != nil { return fmt.Errorf(")
+			writeGoString(b, model.Name+"."+field.Name+": %w")
+			b.WriteString(", err) }\n")
 			return
 		}
 	}
 	fmt.Fprintf(b, "\tif raw := fields[%d]; raw != nil {\n", index)
-	if plan := g.instanceSaves[model]; plan != nil && !identity {
+	if plan := g.instanceSaves[model.Name]; plan != nil && !identity {
 		if slot, ok := plan.index[field.Name]; ok {
 			fmt.Fprintf(b, "%s\n%s\n", plan.bitSet("out", "Loaded", slot), plan.bitSet("out", "Explicit", slot))
 		}
@@ -84,23 +97,42 @@ func (g *GeneratorContext) writeJSONInputField(b *strings.Builder, model string,
 		b.WriteString("\t\tif string(raw) != \"null\" {\n")
 	}
 	g.writeJSONInputValue(b, field, enums, identity)
-	fmt.Fprintf(b, "\t\tif err != nil { return fmt.Errorf(%q, err) }\n", model+"."+field.Name+": %w")
+	fmt.Fprintf(b, "\t\tif err != nil { return fmt.Errorf(%q, err) }\n", model.Name+"."+field.Name+": %w")
 	value := "value"
-	if field.Type.IsList && len(modes) > 1 && modes[1] {
+	if field.Type.IsList && g.isModelReference(field.Type.Name) {
 		value = "reference" + field.Type.Name + "List(value)"
 	}
 	if !field.Type.IsList && (field.Type.Nullable || isRelationField(field, enums)) {
 		value = "&value"
 	}
-	fmt.Fprintf(b, "\t\tout.%s = %s\n", str.Capitalize(field.Name), value)
+	writeStringParts(b, "\t\tout.", str.Capitalize(field.Name), " = ", value, "\n")
 	if field.Type.Nullable {
 		b.WriteString("\t\t}\n")
 	}
-	if !identity && len(g.objectDefaults[model]) > 0 && hasObjectDefault(field) {
+	if !identity && mode == inputFieldDefaulted {
 		b.WriteString("\t} else {\n")
 		writeObjectDefaultAssignment(b, field, "out."+str.Capitalize(field.Name), "\t\t", enums)
+	} else if !identity && mode == inputFieldRequired {
+		condition := ""
+		if g.instanceSaves[model.Name] != nil {
+			condition = " if !patch"
+		}
+		fmt.Fprintf(b, "\t} else%s { return fmt.Errorf(%q)\n", condition, model.Name+"."+field.Name+": missing required field")
 	}
 	b.WriteString("\t}\n")
+}
+
+func jsonFieldMethod(required, nullable bool) string {
+	switch {
+	case required && nullable:
+		return "ReadRequiredNullableField"
+	case required:
+		return "ReadRequiredField"
+	case nullable:
+		return "ReadOptionalField"
+	default:
+		return "ReadField"
+	}
 }
 
 func (g *GeneratorContext) writeJSONInputValue(b *strings.Builder, field *ast.FieldDecl, enums map[string]bool, identity bool) {
@@ -126,7 +158,7 @@ func (g *GeneratorContext) writeJSONInputValue(b *strings.Builder, field *ast.Fi
 }
 
 func (g *GeneratorContext) writeJSONInputList(b *strings.Builder, name string, isEnum bool, modes ...bool) {
-	fmt.Fprintf(b, "\t\t\treturn jsonutil.ParseArrayBounded(raw, codec.MaxArrayElements, func(item []byte) (%s, error) {\n", mapBaseType(name))
+	writeStringParts(b, "\t\t\treturn jsonutil.ParseArrayBounded(raw, codec.MaxArrayElements, func(item []byte) (", mapBaseType(name), ", error) {\n")
 	g.writeJSONInputScalar(b, name, isEnum, "item", "\t\t\t\t", modes...)
 	b.WriteString("\t\t\t})\n")
 }
@@ -157,22 +189,24 @@ func directJSONInputReader(name string, isEnum bool) string {
 
 func (g *GeneratorContext) writeJSONInputScalar(b *strings.Builder, name string, isEnum bool, raw, indent string, modes ...bool) {
 	if reader := directJSONInputReader(name, isEnum); reader != "" {
-		fmt.Fprintf(b, "%sreturn jsonutil.%s(%s)\n", indent, reader, raw)
+		writeStringParts(b, indent, "return jsonutil.", reader, "(", raw, ")\n")
 		return
 	}
 	switch {
 	case name == "Duration":
-		fmt.Fprintf(b, "%svalue, err := jsonutil.ParseInt64(%s); return time.Duration(value), err\n", indent, raw)
+		writeStringParts(b, indent, "value, err := jsonutil.ParseInt64(", raw, "); return time.Duration(value), err\n")
 	case isEnum || name == "UUID" || name == "Decimal":
 		writeJSONInputTextConversion(b, name, isEnum, raw, indent)
 	default:
-		if len(modes) > 0 && modes[0] {
-			fmt.Fprintf(b, "%svar value %s; err := value.readIdentityInput(%s, depth+1); return value, err\n", indent, name, raw)
-		} else if len(modes) > 0 {
-			fmt.Fprintf(b, "%svar value %s; err := value.%s(%s, depth+1); return value, err\n", indent, name, g.valueDepthMethod(name, "readJSONInputDepth"), raw)
-		} else {
-			fmt.Fprintf(b, "%svar value %s; err := value.ReadJSONInput(%s); return value, err\n", indent, name, raw)
+		method, depth := "ReadJSONInput", ""
+		if len(modes) > 0 {
+			depth = ", depth+1"
+			method = "readIdentityInput"
+			if !modes[0] {
+				method = g.valueDepthMethod(name, "readJSONInputDepth")
+			}
 		}
+		writeStringParts(b, indent, "var value ", name, "; err := value.", method, "(", raw, depth, "); return value, err\n")
 	}
 }
 

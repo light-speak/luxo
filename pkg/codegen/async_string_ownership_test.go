@@ -100,7 +100,7 @@ func captureRPC(t *testing.T,router *api.Router)captureCall{
  server:=rpc.NewServer(router)
  done:=make(chan error,1)
  go func(){done<-server.Serve(counted)}()
- client:=rpc.NewClient(listener.Addr().String())
+ client:=rpc.NewClient(listener.Addr().String(), router.Schema)
  t.Cleanup(func(){client.Close();server.Close();if err:=<-done;err!=nil{t.Error(err)};if counted.accepted.Load()!=1{t.Error("RPC connections",counted.accepted.Load())}})
  return func(ctx context.Context,sequence int64,data,document string){
   body,err:=client.CallWithMaskContext(ctx,"",101,nil,captureBinary(t,sequence,data,document))

@@ -25,7 +25,7 @@ repositories {
 }
 
 tasks.jar {
-    from(rootProject.file("../../LICENSE")) {
+    from(rootProject.files("../../LICENSE", "../../NOTICE")) {
         into("META-INF")
     }
 }
@@ -44,7 +44,8 @@ tasks.test {
     dependsOn(tasks.jar)
     inputs.files(rootProject.tasks.named<Jar>("jar").flatMap { it.archiveFile }, tasks.jar.flatMap { it.archiveFile })
     inputs.files(rootProject.file("build.gradle.kts"), rootProject.file("settings.gradle.kts"),
-        rootProject.file("gradle/libs.versions.toml"), rootProject.file("../../VERSION"), rootProject.file("../../LICENSE"))
+        rootProject.file("gradle/libs.versions.toml"), rootProject.file("../../VERSION"),
+        rootProject.file("../../LICENSE"), rootProject.file("../../NOTICE"))
     inputs.file(rootProject.file("../../pkg/lux/codec/testdata/protocol-v1.json"))
     inputs.files(rootProject.file("gradlew"), rootProject.file("gradlew.bat"),
         rootProject.file("gradle/wrapper/gradle-wrapper.properties"), rootProject.file("gradle/wrapper/gradle-wrapper.jar"))

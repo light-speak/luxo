@@ -113,6 +113,9 @@ func TestInstanceSavePostgres(t *testing.T){
  value=read();value.Locked="forged";value.PrivateValue="forged";value.Name="allowed";if _,err:=app.persist(ctx,value);err!=nil{t.Fatal(err)};stored=read();if stored.Locked!="locked"||stored.PrivateValue!="private"{t.Fatal("save expanded writable fields")}
  value=read();value.Id=8;value.Name="bad-id";if _,err:=app.persist(ctx,value);err==nil{t.Fatal("primary key replacement accepted")};if read().Name!="allowed"{t.Fatal("wrong row changed")}
  if _,err:=app.literalPersist(ctx,7);err!=nil{t.Fatal("literal receiver",err)};if read().Name!=""||read().Count!=31{t.Fatal("partial literal wrote missing zero fields")}
+ var patch Entry
+ if err:=patch.ReadJSONPatch([]byte("{\"id\":7,\"name\":\"edited\"}"));err!=nil{t.Fatal(err)}
+ if _,err:=app.persist(ctx,&patch);err!=nil{t.Fatal(err)};if got:=read();got.Name!="edited"||got.Count!=31{t.Fatal("patch overwrote count",got)}
  native:=&Entry{Id:7,Name:"native",Count:0,Secret:"native-secret",Tags:[]string{},Data:[]byte{}}
  if _,err:=app.persist(ctx,native);err!=nil{t.Fatal("native complete Go model rejected",err)};stored=read();if stored.Name!="native"||stored.Count!=1||stored.Optional!=nil||len(stored.Tags)!=0||!bytes.Equal(stored.Data,[]byte{})||!crypto.VerifyPassword("native-secret",stored.Secret){t.Fatal("native complete zero-valued fields lost",stored)}
  if got,err:=app.safePersist(ctx,nil);err!=nil||got!=nil{t.Fatal("nil safe save",got,err)};if got,err:=app.safePersist(ctx,native);err!=nil||got!=native{t.Fatal("safe save",got,err)}
@@ -133,6 +136,20 @@ func BenchmarkInstanceSaveSQL(b *testing.B){
 
 `
 
+func TestInstanceSavePatchMethodNames(t *testing.T) {
+	for _, name := range []string{"readJSONPatch", "readLuxoPatch"} {
+		source := "model Entry @noTime { id: Int @id " + name + ": Int }"
+		config := GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, name: 2}}}}
+		if _, err := Generate(analyzePermissionFixture(t, source), "generated", config); err != nil {
+			t.Fatal(err)
+		}
+		input := analyzePermissionFixture(t, source+" fn persist(entry: Entry): Entry { return entry.save() }")
+		if _, err := Generate(input, "generated", config); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("missing diagnostic for %s: %v", name, err)
+		}
+	}
+}
+
 func TestInstanceSaveRequiresDeclaredPrimaryKey(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Entry @noTime { name: String } fn persist(value: Entry): Entry { value.save() return value }`)
 	if len(input.Errors) != 0 {
@@ -141,6 +158,10 @@ func TestInstanceSaveRequiresDeclaredPrimaryKey(t *testing.T) {
 	generated, err := Generate(input, "generated", GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{"Entry": {"name": 1}}}})
 	if generated != nil || err == nil || !strings.Contains(err.Error(), "save model Entry requires a declared primary key") || !strings.Contains(err.Error(), ":1:") {
 		t.Fatalf("missing primary key emitted partial output or lost location: %v", err)
+	}
+	data, err := BuildSchemaJSON(input, nil, GeneratorConfig{})
+	if data != nil || err == nil || !strings.Contains(err.Error(), "save model Entry requires a declared primary key") || !strings.Contains(err.Error(), ":1:") {
+		t.Fatalf("missing primary key emitted a partial client schema or lost location: %v", err)
 	}
 }
 
@@ -173,8 +194,8 @@ func TestStaticSnapshotTypes(t *testing.T){
  value.Moment=nil;value.Number=nil;value.Document=nil;value.Enabled=nil;value.States=nil;value._luxoSave_Capture()
  if value._luxoSave_ChangedMoment()||value._luxoSave_ChangedNumber()||value._luxoSave_ChangedDocument()||value._luxoSave_ChangedEnabled()||value._luxoSave_ChangedStates(){t.Fatal("null snapshot not refreshed")}
  value.States=[]State{};if !value._luxoSave_ChangedStates(){t.Fatal("null/empty array distinction lost")}
- var input Complex;if err:=input.ReadJSONInput([]byte("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"states\":null}"));err!=nil{t.Fatal(err)};if !input._luxoSave_ChangedStates()||input._luxoSave_ChangedNumber(){t.Fatal("nullable JSON input presence lost")}
- encoder:=codec.NewEncoder([]byte{0});encoder.WriteFieldUUID(1,uuid.Nil);encoder.WriteFieldBool(7,false);encoder.WriteEnd();var decoded Complex;decoder:=codec.NewDecoder(encoder.Bytes());decoded.ReadLuxoInput(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)};if !decoded._luxoSave_ChangedStates(){t.Fatal("nullable Binary input presence lost")}
+ var input Complex;if err:=input.ReadJSONPatch([]byte("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"states\":null}"));err!=nil{t.Fatal(err)};if !input._luxoSave_ChangedStates()||input._luxoSave_ChangedNumber(){t.Fatal("nullable JSON input presence lost")}
+ encoder:=codec.NewEncoder([]byte{0});encoder.WriteFieldUUID(1,uuid.Nil);encoder.WriteFieldBool(7,false);encoder.WriteEnd();var decoded Complex;decoder:=codec.NewDecoder(encoder.Bytes());decoded.ReadLuxoPatch(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)};if !decoded._luxoSave_ChangedStates(){t.Fatal("nullable Binary input presence lost")}
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"Complex": {"id": 1, "moment": 2, "number": 3, "document": 4, "documents": 5, "blobs": 6, "states": 7, "moments": 8, "numbers": 9, "enabled": 10, "_luxoSaveOriginal": 11}}})
 }
@@ -198,11 +219,22 @@ func TestSaveSnapshot(t *testing.T){
  var missing *Entry;if _,err:=client.save(t.Context(),missing);err==nil{t.Fatal("nil instance accepted")}
  value.Id=8;if _,err:=client.save(t.Context(),value);err==nil{t.Fatal("changed primary key accepted")}
  value.Id=7;value.Name="original";if got,err:=client.save(t.Context(),value);err!=nil||got!=value{t.Fatal("no-op save executed SQL",got,err)}
- var input Entry;if err:=input.ReadJSONInput([]byte("{\"id\":7,\"name\":\"\"}"));err!=nil{t.Fatal(err)}
+ var strict Entry
+ if err:=strict.ReadJSONInput([]byte("{\"id\":7,\"name\":\"\"}"));err==nil{t.Fatal("incomplete ordinary JSON input accepted")}
+ if err:=strict.ReadJSONPatch([]byte("{}"));err==nil{t.Fatal("patch without key accepted")}
+ empty:=codec.NewDecoder([]byte{0,0});strict.ReadLuxoPatch(empty);if err:=empty.Finish();err==nil{t.Fatal("Binary patch without key accepted")}
+ var input Entry;if err:=input.ReadJSONPatch([]byte("{\"id\":7,\"name\":\"\"}"));err!=nil{t.Fatal(err)}
  if !input._luxoSaveChangedName()||input._luxoSaveChangedCount(){t.Fatal("JSON input lost partial presence")}
  encoder:=codec.NewEncoder([]byte{0});encoder.WriteFieldInt(1,7);if err:=encoder.WriteFieldString(2,"");err!=nil{t.Fatal(err)};encoder.WriteEnd()
- var binary Entry;decoder:=codec.NewDecoder(encoder.Bytes());binary.ReadLuxoInput(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)}
+ full:=codec.NewDecoder(encoder.Bytes());strict.ReadLuxoInput(full);if err:=full.Finish();err==nil{t.Fatal("incomplete ordinary Binary input accepted")}
+ var binary Entry;decoder:=codec.NewDecoder(encoder.Bytes());binary.ReadLuxoPatch(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)}
  if !binary._luxoSaveChangedName()||binary._luxoSaveChangedCount(){t.Fatal("Binary input lost partial presence")}
+ if input._luxoSaveChangedOptional()||binary._luxoSaveChangedOptional(){t.Fatal("omitted nullable field marked for clearing")}
+ var clear Entry;if err:=clear.ReadJSONPatch([]byte("{\"id\":7,\"optional\":null}"));err!=nil{t.Fatal(err)}
+ var cleared Entry;clearDecoder:=codec.NewDecoder([]byte{0,1,14,4,0,0});cleared.ReadLuxoPatch(clearDecoder);if err:=clearDecoder.Finish();err!=nil{t.Fatal(err)}
+ if !clear._luxoSaveChangedOptional()||!cleared._luxoSaveChangedOptional()||clear.Optional!=nil||cleared.Optional!=nil{t.Fatal("explicit null lost in partial save")}
+ reused:=*value;decoder=codec.NewDecoder(encoder.Bytes());reused.ReadLuxoPatch(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)}
+ if reused.Tags!=nil||reused.Data!=nil||reused.Optional!=nil||reused._luxoSaveOriginal.Tags!=nil||reused._luxoSaveHasSnapshot||reused._luxoSaveChangedCount()||!reused._luxoSaveChangedName(){t.Fatalf("previous save state survived input: %+v",reused)}
  var response Entry;decoder=codec.NewDecoder(encoder.Bytes());response.ReadLuxo(decoder);if err:=decoder.Finish();err!=nil{t.Fatal(err)}
  if !response._luxoSaveHasSnapshot||response._luxoSaveChangedName()||response._luxoSaveChangedCount(){t.Fatal("response decoded as fresh native full model")}
  mask,err:=codec.AppendSelectionMask(nil,[]byte{3},nil);if err!=nil{t.Fatal(err)};out:=&api.ResponseBuf{};if err:=WriteColumnarEntry(out,[]*Entry{value},mask);err!=nil{t.Fatal(err)};items,err:=ReadColumnarEntry(out.B);if err!=nil||len(items)!=1{t.Fatal(items,err)}

@@ -94,7 +94,7 @@ func TestSchemaCRUDRegistrationPropagatesConflicts(t *testing.T) {
 
 func TestEntryStopsOnRegistryFailure(t *testing.T) {
 	entry := string(emitEntryFile([]moduleInfo{{name: "user", hasUnaryAPIs: true}}, "example", EntryBackends{}))
-	if !strings.Contains(entry, `checkStartup("fatal: register handlers:", user_luxo.RegisterHandlers(gw.Router, userApp))`) || !strings.Contains(entry, "os.Exit(1)") {
+	if !strings.Contains(entry, `entrypoint.ExitOnError("fatal: register handlers:", user_luxo.RegisterHandlers(gw.Router, userApp))`) || !strings.Contains(entry, entryStartupImport) {
 		t.Fatalf("startup ignores registration errors:\n%s", entry)
 	}
 }

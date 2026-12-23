@@ -14,6 +14,7 @@ var errPoolClosed = errors.New("pool closed")
 // Pool bounds idle, open (including dialing), and waiting LRPC connections.
 type Pool struct {
 	addr           string
+	contract       *requestContract
 	conns          chan net.Conn
 	closed         atomic.Bool
 	once           sync.Once
@@ -136,7 +137,7 @@ func (p *Pool) dialContext(ctx context.Context) (net.Conn, error) {
 	if tc, ok := conn.(*net.TCPConn); ok {
 		tc.SetNoDelay(true)
 	}
-	if err := initiateHandshake(ctx, conn, p.options.DialTimeout); err != nil {
+	if err := p.contract.handshake(ctx, conn, p.options.DialTimeout); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("rpc: handshake: %w", err)
 	}

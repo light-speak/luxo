@@ -220,7 +220,7 @@ func TestNestedRelationDatabaseQueries(t *testing.T){
  app:=NewFromDB(db);app.SetLoaders(NewDefaultLoaders(app,dataloader.DefaultConfig()))
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)};if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)};router.SetDebugTraceKey("nested-test");if err:=router.Prepare();err!=nil{t.Fatal(err)}
  server:=httptest.NewServer(api.TraceMiddleware(router));defer server.Close();httpClient:=server.Client();httpClient.Timeout=5*time.Second
- listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};backend:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-backend.Serve(listener)}();defer func(){backend.Close();if err:=<-done;err!=nil{t.Error(err)}}();remote:=rpc.NewClient(listener.Addr().String());defer remote.Close()
+ listener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)};backend:=rpc.NewServer(router);done:=make(chan error,1);go func(){done<-backend.Serve(listener)}();defer func(){backend.Close();if err:=<-done;err!=nil{t.Error(err)}}();remote:=rpc.NewClient(listener.Addr().String(), router.Schema);defer remote.Close()
  for _,name:=range []string{"queryUsers","listTop10Users","listUsers"}{for _,fields:=range []string{"id","id,posts{id,comments{id}}","id,posts{id,commentCount,comments{id}}"}{for mode:=0;mode<3;mode++{
   raw,snapshot,err:=nestedDatabaseCall(t,router,remote,httpClient,server.URL,name,fields,mode);if err!=nil{t.Fatal(err)}
   expected:=1;if fields!="id"{expected=3};if bytes.Contains([]byte(fields),[]byte("commentCount")){expected=4};if router.Schema.APIs[name].Paginated{expected++}

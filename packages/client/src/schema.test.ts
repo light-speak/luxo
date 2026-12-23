@@ -73,6 +73,14 @@ describe('stable Schema IDs', () => {
     expect(schema.apis.read.id).toBe(MAX_API_ID)
   })
 
+  it('rejects a non-boolean nested input default flag', () => {
+    const schema: LuxoSchema = { models: {}, apis: {}, types: {
+      Input: { name: 'Input', fields: [{ id: 1, name: 'value', type: 'Int' }] },
+    } }
+    Object.assign(schema.types!.Input!.fields[0], { hasDefault: 'true' })
+    expect(() => validateSchemaIDs(schema)).toThrow('type Input.value.hasDefault must be a boolean')
+  })
+
   it('rejects duplicates even when both values are in range', () => {
     const schema: LuxoSchema = { models: {}, apis: {
       read: { id: 1, name: 'read', module: 'test' },

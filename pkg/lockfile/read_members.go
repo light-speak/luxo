@@ -1,70 +1,94 @@
 package lockfile
 
-// Member bits only track JSON metadata keys; they are not protocol field IDs.
+// Fixed members are checked with one bit per key, independent of wire IDs.
 type lockMember uint32
 
 const (
 	lockVersion lockMember = 1 << iota
+	lockNextAPIID
 	lockModels
 	lockTypes
 	lockEvents
-	lockAPIs
-	lockReservedAPIs
-	lockNextID
+	lockEnums
+	lockApis
+	lockRetiredParams
+	lockService
+	lockKind
+	lockNext
 	lockFields
-	lockFieldTypes
-	lockReserved
 	lockID
 	lockParams
-	lockParamTypes
-	lockReturnType
-	lockContract
-	lockKind
-	lockDefaultFields
-	lockDefaultAPIParams
+	lockResult
+	lockMode
+	lockAccess
+	lockType
+	lockMissing
+	lockRole
+	lockSource
+	lockPolicy
+	lockDefault
+	lockFilters
+	lockSorters
 )
 
-// The token text is compared before advancing the decoder. Only names stored
-// in the resulting maps need owned strings.
 func lockMemberFor(name string) lockMember {
+	switch name {
+	case "service":
+		return lockService
+	case "kind":
+		return lockKind
+	case "next":
+		return lockNext
+	case "fields":
+		return lockFields
+	case "id":
+		return lockID
+	case "params":
+		return lockParams
+	case "result":
+		return lockResult
+	case "mode":
+		return lockMode
+	case "access":
+		return lockAccess
+	case "type":
+		return lockType
+	case "missing":
+		return lockMissing
+	case "role":
+		return lockRole
+	case "source":
+		return lockSource
+	case "policy":
+		return lockPolicy
+	case "default":
+		return lockDefault
+	case "filters":
+		return lockFilters
+	case "sorters":
+		return lockSorters
+	}
+	return lockRootMember(name)
+}
+
+func lockRootMember(name string) lockMember {
 	switch name {
 	case "version":
 		return lockVersion
+	case "next_api_id":
+		return lockNextAPIID
 	case "models":
 		return lockModels
 	case "types":
 		return lockTypes
 	case "events":
 		return lockEvents
+	case "enums":
+		return lockEnums
 	case "apis":
-		return lockAPIs
-	case "reserved_api_ids":
-		return lockReservedAPIs
-	case "next_id":
-		return lockNextID
-	case "fields":
-		return lockFields
-	case "field_types":
-		return lockFieldTypes
-	case "reserved":
-		return lockReserved
-	case "id":
-		return lockID
-	case "params":
-		return lockParams
-	case "param_types":
-		return lockParamTypes
-	case "return_type":
-		return lockReturnType
-	case "contract":
-		return lockContract
-	case "kind":
-		return lockKind
-	case "default_fields":
-		return lockDefaultFields
-	case "default_api_params":
-		return lockDefaultAPIParams
-	default:
-		return 0
+		return lockApis
+	case "retired_params":
+		return lockRetiredParams
 	}
+	return 0
 }

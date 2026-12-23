@@ -1,17 +1,15 @@
 package lockfile
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
-	"github.com/light-speak/luxo/internal/inferred"
-	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/internal/wire"
 )
 
-// BreakingChange describes a schema change that cannot preserve the existing
-// binary contract without regenerating every consumer.
+// BreakingChange describes a protocol change that needs a coordinated rebuild.
 type BreakingChange struct {
 	Path   string
 	Before string
@@ -28,274 +26,170 @@ func (c BreakingChange) String() string {
 	return fmt.Sprintf("%s changed from %s to %s", c.Path, c.Before, c.After)
 }
 
-// BreakingChanges compares the current AST with the persisted wire contract.
-// Additive response fields and optional API parameters remain compatible.
-func (lf *LockFile) BreakingChanges(files []*ast.File) []BreakingChange {
-	files = inferred.ExpandedFiles(files)
-	contracts := collectContracts(files)
-	var changes []BreakingChange
-	changes = append(changes, compareFields("model", lf.Models, contracts.models, false)...)
-	changes = append(changes, compareFields("type", lf.Types, contracts.types, false)...)
-	changes = append(changes, compareSealedContracts(lf.Types, contracts)...)
-	changes = append(changes, compareFields("event", lf.Events, contracts.events, true)...)
-	changes = append(changes, lf.compareAPIs(files, contracts.apis)...)
-	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
-	return changes
-}
+type usage uint8
 
-type wireContracts struct {
-	models   map[string]map[string]string
-	types    map[string]map[string]string
-	events   map[string]map[string]string
-	apis     map[string]apiContract
-	kinds    map[string]string
-	defaults map[string]map[string]bool
-}
+const (
+	input usage = 1 << iota
+	output
+)
 
-type apiContract struct {
-	params     map[string]*ast.ParamDecl
-	returnType string
-}
-
-func collectContracts(files []*ast.File) wireContracts {
-	models := inferred.ModelsForAPIs(files)
-	contracts := wireContracts{
-		models: make(map[string]map[string]string),
-		types:  make(map[string]map[string]string),
-		events: make(map[string]map[string]string),
-		apis:   make(map[string]apiContract),
-	}
-	for _, file := range files {
-		for _, model := range file.Models {
-			fields := contracts.models[model.Name]
-			if fields == nil {
-				fields = make(map[string]string, len(model.Fields))
-				contracts.models[model.Name] = fields
-			}
-			mergeFieldTypes(fields, model.Fields)
+// Each reachable (type, direction) is visited once, including cyclic models.
+func (lf *LockFile) collectDirections(reached map[string]usage) {
+	var visit func(string, usage)
+	visit = func(raw string, side usage) {
+		name := baseType(raw)
+		if reached[name]&side != 0 {
+			return
 		}
-		for _, extend := range file.Extends {
-			fields := contracts.models[extend.Name]
-			if fields == nil {
-				fields = make(map[string]string, len(extend.Fields))
-				contracts.models[extend.Name] = fields
-			}
-			mergeFieldTypes(fields, extend.Fields)
+		object := lf.activeObject(name)
+		if object == nil && lf.Enums[name] == nil {
+			return
 		}
-		for _, declaration := range file.Types {
-			contracts.types[declaration.Name] = fieldTypes(declaration.Fields)
-		}
-		collectSealedContracts(&contracts, file.Sealeds)
-		for _, event := range file.Events {
-			params := make(map[string]string, len(event.Params))
-			for _, param := range event.Params {
-				params[param.Name] = formatTypeRef(param.Type)
-			}
-			contracts.events[event.Name] = params
-		}
-		for _, api := range file.APIs {
-			api = inferred.Contract(api, models)
-			contracts.apis[api.Name] = newAPIContract(api.EffectiveParams(), api.ReturnType)
-		}
-		for _, fn := range file.Functions {
-			if hasServiceDirective(fn) {
-				contracts.apis["svc:"+fn.Name] = newAPIContract(fn.Params, fn.ReturnType)
-			}
-		}
-	}
-	return contracts
-}
-
-func fieldTypes(fields []*ast.FieldDecl) map[string]string {
-	result := make(map[string]string, len(fields))
-	mergeFieldTypes(result, fields)
-	return result
-}
-
-func mergeFieldTypes(result map[string]string, fields []*ast.FieldDecl) {
-	for _, field := range fields {
-		if field.Type != nil {
-			result[field.Name] = formatTypeRef(field.Type)
-		}
-	}
-}
-
-func newAPIContract(params []*ast.ParamDecl, returnType *ast.TypeRef) apiContract {
-	contract := apiContract{params: make(map[string]*ast.ParamDecl, len(params)), returnType: formatTypeRef(returnType)}
-	for _, param := range params {
-		contract.params[param.Name] = param
-	}
-	return contract
-}
-
-func compareFields(kind string, locked map[string]*ModelLock, current map[string]map[string]string, rejectAdditions bool) []BreakingChange {
-	var changes []BreakingChange
-	for name, entity := range locked {
-		fields := current[name]
-		for field, id := range entity.Fields {
-			path := kind + " " + name + "." + field
-			currentType, exists := fields[field]
-			previousType := entity.FieldTypes[field]
-			if !exists {
-				changes = append(changes, BreakingChange{Path: path, Before: contractLabel(previousType, id)})
-				continue
-			}
-			if previousType != "" && previousType != currentType {
-				changes = append(changes, BreakingChange{Path: path, Before: previousType, After: currentType})
-			}
-		}
-		if rejectAdditions && entity.FieldTypes != nil {
-			for field, currentType := range fields {
-				if _, exists := entity.Fields[field]; !exists {
-					changes = append(changes, BreakingChange{Path: kind + " " + name + "." + field, After: currentType})
+		reached[name] |= side
+		if object != nil {
+			for _, f := range object.Fields {
+				if exposed(f) {
+					visit(f.Type, side)
 				}
 			}
 		}
 	}
-	return changes
-}
-
-func contractLabel(typeName string, id int) string {
-	if typeName != "" {
-		return typeName
+	for _, m := range lf.APIs {
+		for _, f := range m.Params {
+			visit(f.Type, input)
+		}
+		visit(m.Result, output)
 	}
-	return fmt.Sprintf("field ID %d", id)
+	for _, e := range lf.Events {
+		for _, f := range e.Fields {
+			visit(f.Type, input)
+			visit(f.Type, output)
+		}
+	}
 }
 
-func (lf *LockFile) compareAPIs(files []*ast.File, contracts map[string]apiContract) []BreakingChange {
-	active := activeAPINames(files)
+func exposed(f Field) bool {
+	access := f.Access()
+	return access != wire.Hidden && access != wire.Internal
+}
+
+// BreakingChanges compares effective behavior. An extra selectable output does
+// not oblige old callers to supply it, even for recursive or shared types.
+func (lf *LockFile) BreakingChanges(c Contract) []BreakingChange {
+	reach := make(map[string]usage)
+	lf.collectDirections(reach)
 	var changes []BreakingChange
-	for name, locked := range lf.APIs {
-		if !active[name] {
-			changes = append(changes, BreakingChange{Path: "api " + name, Before: fmt.Sprintf("API ID %d", locked.ID)})
-			continue
-		}
-		contract, declared := contracts[name]
-		if !declared || !locked.Contract {
-			continue
-		}
-		defaultIDs := lf.DefaultAPIParams[name]
-		for param, previousType := range locked.ParamTypes {
-			current, exists := contract.params[param]
-			path := "api " + name + "." + param
-			if !exists {
-				changes = append(changes, BreakingChange{Path: path, Before: previousType})
+	for _, group := range []struct {
+		name         string
+		old, current map[string]*ModelLock
+	}{
+		{"model", lf.Models, c.Models}, {"type", lf.Types, c.Types}, {"event", lf.Events, c.Events},
+	} {
+		for name, old := range group.old {
+			if old.Service == "" {
 				continue
 			}
-			currentType := formatTypeRef(current.Type)
-			if previousType != currentType {
-				changes = append(changes, BreakingChange{Path: path, Before: previousType, After: currentType})
-			} else if len(defaultIDs) != 0 && current.Default == nil {
-				if _, defaulted := slices.BinarySearch(defaultIDs, locked.Params[param]); defaulted {
-					changes = append(changes, BreakingChange{Path: path + " default", Before: "optional", After: "required"})
-				}
-			}
-		}
-		for param, current := range contract.params {
-			if _, exists := locked.ParamTypes[param]; exists || current.Default != nil {
+			next := group.current[name]
+			if next == nil {
+				changes = append(changes, BreakingChange{Path: group.name + " " + name, Before: old.Service})
+				changes = compareFields(changes, group.name, name, old.Fields, nil, false)
 				continue
 			}
-			changes = append(changes, BreakingChange{Path: "api " + name + "." + param, After: formatTypeRef(current.Type)})
+			if old.Kind != next.Kind {
+				changes = append(changes, BreakingChange{group.name + " " + name + " kind", kindName(old.Kind), kindName(next.Kind)})
+			}
+			if old.Service != next.Service {
+				changes = append(changes, BreakingChange{group.name + " " + name + " service", old.Service, next.Service})
+			}
+			required := group.name == "event" || old.Kind != "" || reach[name]&input != 0
+			changes = compareFields(changes, group.name, name, old.Fields, next.Fields, required)
 		}
-		if locked.ReturnType != contract.returnType {
-			changes = append(changes, BreakingChange{Path: "api " + name + " return", Before: locked.ReturnType, After: contract.returnType})
+	}
+	for name, values := range lf.Enums {
+		next := c.Enums[name]
+		if !containsAll(next, values) || reach[name]&output != 0 && !containsAll(values, next) {
+			changes = append(changes, BreakingChange{"enum " + name, strings.Join(values, ", "), strings.Join(next, ", ")})
+		}
+	}
+	for name, before := range lf.APIs {
+		changes = compareMethod(changes, name, before, c.APIs[name])
+	}
+	slices.SortFunc(changes, func(a, b BreakingChange) int { return cmp.Compare(a.Path, b.Path) })
+	return changes
+}
+
+func kindName(kind string) string {
+	if kind == "" {
+		return "type"
+	}
+	return kind
+}
+
+func compareFields(changes []BreakingChange, group, scope string, previous, current map[string]Field, required bool) []BreakingChange {
+	for name, old := range previous {
+		now, present := current[name]
+		a, b := old.Options(), now.Options()
+		switch {
+		case !present:
+			changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, Before: old.Type})
+		case old.Type != now.Type:
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name, old.Type, now.Type})
+		case a.Access != b.Access || a.Source != b.Source || a.Role != b.Role:
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name, fieldScope(a), fieldScope(b)})
+		case a.Missing.Optional() && a.Missing != b.Missing:
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name + " default", a.Missing.String(), b.Missing.String()})
+		}
+	}
+	if required {
+		for name, current := range current {
+			if _, ok := previous[name]; !ok && !current.Missing().Optional() && exposed(current) {
+				changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, After: current.Type})
+			}
 		}
 	}
 	return changes
 }
 
-func activeAPINames(files []*ast.File) map[string]bool {
-	scratch := New()
-	scratch.updateAPIs(files)
-	names := make(map[string]bool, len(scratch.APIs))
-	for name := range scratch.APIs {
-		names[name] = true
+func fieldScope(f FieldOptions) string {
+	text := f.Access.String()
+	if text == "" {
+		text = "public"
 	}
-	return names
+	if f.Role != wire.Column {
+		text += " " + f.Role.String()
+	}
+	if f.Source != "" {
+		text += " from " + f.Source
+	}
+	return text
 }
 
-func (lf *LockFile) updateContractMetadata(files []*ast.File) {
-	contracts := collectContracts(files)
-	updateFieldMetadata(lf.Models, contracts.models)
-	updateFieldMetadata(lf.Types, contracts.types)
-	updateFieldMetadata(lf.Events, contracts.events)
-	for name, contract := range contracts.apis {
-		locked := lf.APIs[name]
-		// Defensive guard: Update always registers declared APIs before metadata.
-		if locked == nil {
-			continue
-		}
-		locked.ParamTypes = make(map[string]string, len(contract.params))
-		locked.Contract = true
-		defaultCount := 0
-		for param, declaration := range contract.params {
-			locked.ParamTypes[param] = formatTypeRef(declaration.Type)
-			if declaration.Default != nil {
-				defaultCount++
-			}
-		}
-		if defaultCount != 0 {
-			lf.storeAPIDefaults(name, locked, contract.params, defaultCount)
-		}
-		locked.ReturnType = contract.returnType
+func compareMethod(changes []BreakingChange, name string, old, next *APILock) []BreakingChange {
+	if next == nil {
+		return append(changes, BreakingChange{Path: "api " + name, Before: fmt.Sprintf("API ID %d", old.ID)})
 	}
+	if old.Service != next.Service || old.Mode != next.Mode || old.Access != next.Access {
+		changes = append(changes, BreakingChange{"api " + name, old.Service + " " + old.Mode + " " + old.Access, next.Service + " " + next.Mode + " " + next.Access})
+	}
+	if old.Result != next.Result {
+		changes = append(changes, BreakingChange{"api " + name + " return", old.Result, next.Result})
+	}
+	for field, operators := range old.Filters {
+		if !containsAll(next.Filters[field], operators) {
+			changes = append(changes, BreakingChange{"api " + name + " filter " + field, strings.Join(operators, ", "), strings.Join(next.Filters[field], ", ")})
+		}
+	}
+	if !containsAll(next.Sorters, old.Sorters) {
+		changes = append(changes, BreakingChange{"api " + name + " sorters", strings.Join(old.Sorters, ", "), strings.Join(next.Sorters, ", ")})
+	}
+	return compareFields(changes, "api", name, old.Params, next.Params, true)
 }
 
-func (lf *LockFile) storeAPIDefaults(name string, locked *APILock, params map[string]*ast.ParamDecl, count int) {
-	defaults := make([]int, 0, count)
-	for name, param := range params {
-		if param.Default != nil {
-			defaults = append(defaults, locked.Params[name])
+func containsAll(current, required []string) bool {
+	for _, name := range required {
+		if _, ok := slices.BinarySearch(current, name); !ok {
+			return false
 		}
 	}
-	slices.Sort(defaults)
-	if lf.DefaultAPIParams == nil {
-		lf.DefaultAPIParams = make(map[string][]int)
-	}
-	lf.DefaultAPIParams[name] = defaults
-}
-
-func updateFieldMetadata(locked map[string]*ModelLock, current map[string]map[string]string) {
-	for name, entity := range locked {
-		fields := current[name]
-		if fields == nil {
-			fields = make(map[string]string)
-		}
-		for field := range fields {
-			if _, active := entity.Fields[field]; !active {
-				delete(fields, field)
-			}
-		}
-		// The collected contract is local to this update and owns its field maps.
-		entity.FieldTypes = fields
-	}
-}
-
-func formatTypeRef(ref *ast.TypeRef) string {
-	if ref == nil {
-		return "Void"
-	}
-	var value string
-	switch {
-	case len(ref.Tuple) > 0:
-		parts := make([]string, 0, len(ref.Tuple))
-		for _, item := range ref.Tuple {
-			parts = append(parts, formatTypeRef(item))
-		}
-		value = "(" + strings.Join(parts, ",") + ")"
-	case len(ref.TypeArgs) > 0:
-		parts := make([]string, 0, len(ref.TypeArgs))
-		for _, item := range ref.TypeArgs {
-			parts = append(parts, formatTypeRef(item))
-		}
-		value = ref.Name + "<" + strings.Join(parts, ",") + ">"
-	case ref.IsList:
-		value = "[" + ref.Name + "]"
-	default:
-		value = ref.Name
-	}
-	if ref.Nullable {
-		value += "?"
-	}
-	return value
+	return true
 }

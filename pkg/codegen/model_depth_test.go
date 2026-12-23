@@ -77,9 +77,9 @@ const modelDepthSource = `
 type DepthNode { value: Int child: DepthBranch? children: [DepthBranch]? payload: JSON? }
 type DepthBranch { value: Int child: DepthNode? children: [DepthNode]? payload: JSON? }
 model DepthEnvelope @noTime { id: Int @id }
-type ModelChain { next: ModelChain? leaf: DepthEnvelope? children: [DepthEnvelope]? }
+type ModelChain { next: ModelChain? = null leaf: DepthEnvelope? = null children: [DepthEnvelope]? = null }
 type DepthLeaf { value: Int }
-type LeafChain { next: LeafChain? leaf: DepthLeaf? empty: DepthEmpty? }
+type LeafChain { next: LeafChain? = null leaf: DepthLeaf? = null empty: DepthEmpty? = null }
 type DepthEmpty {}
 type RequiredRoot { node: DepthNode children: [DepthNode] }
 enum readColumnarDepthNode { Depth_ }
@@ -97,6 +97,9 @@ var _ func(*DepthNode,[]byte)error = (*DepthNode).ReadJSONInput
 var _ func([]byte)([]DepthNode,error) = ReadColumnarDepthNode
 var _ func(*api.ResponseBuf,[]DepthNode,[]byte)error = WriteColumnarDepthNode
 
+func completeDepthJSON(fragment string) string {
+ return "{\"value\":0,\"child\":null,\"children\":null,\"payload\":null,"+fragment[1:]
+}
 func depthJSON(depth int) *json.RawMessage {
  raw:=json.RawMessage(strings.Repeat("[",depth)+"0"+strings.Repeat("]",depth));return &raw
 }
@@ -267,7 +270,7 @@ func BenchmarkGeneratedJSONDiscardedDepth(b *testing.B) {
   "model-list64":"{\"value\":1,\"children\":["+node(63,true)+"],\"children\":[]}",
   "missing-members":"{\"value\":1,\"child\":{},\"child\":null}",
  }
- for _,name:=range []string{"unique1","unique64-child","unique64-list","scalar","json128","model64","model-list64","missing-members"}{b.Run(name,func(b *testing.B){raw:=[]byte(samples[name]);var value DepthNode;b.ReportAllocs()
+ for _,name:=range []string{"unique1","unique64-child","unique64-list","scalar","json128","model64","model-list64","missing-members"}{b.Run(name,func(b *testing.B){raw:=[]byte(samples[name]);if name!="unique1"&&name!="unique64-child"&&name!="unique64-list"{raw=[]byte(completeDepthJSON(samples[name]))};var value DepthNode;b.ReportAllocs()
   for b.Loop(){value=DepthNode{};if err:=value.ReadJSONInput(raw);err!=nil{b.Fatal(err)}}
   if value.Value!=1{b.Fatal("missing final value")}
  })}
@@ -277,7 +280,7 @@ func BenchmarkGeneratedJSONRejectedDepth(b *testing.B) {
  for name,body:=range map[string]string{
   "model65":"{\"child\":"+string(node)+",\"child\":null}",
   "json129":"{\"payload\":"+string(*depthJSON(129))+",\"payload\":0}",
- }{b.Run(name,func(b *testing.B){raw:=[]byte(body);b.ReportAllocs();for b.Loop(){value:=DepthNode{Value:99};if err:=value.ReadJSONInput(raw);err==nil||value.Value!=99{b.Fatal("missing atomic resource rejection",err)}}})}
+ }{b.Run(name,func(b *testing.B){raw:=[]byte(completeDepthJSON(body));b.ReportAllocs();for b.Loop(){value:=DepthNode{Value:99};if err:=value.ReadJSONInput(raw);err==nil||value.Value!=99{b.Fatal("missing atomic resource rejection",err)}}})}
 }
 `
 
@@ -312,27 +315,30 @@ func TestDiscardedDepthResources(t *testing.T){
   {"nested-overwritten-json","child","{\"payload\":"+string(*depthJSON(129))+",\"payload\":0}","null",false},
   {"unknown-json128","child","{\"unknown\":"+string(*depthJSON(128))+"}","null",true},
  }{t.Run(sample.name,func(t *testing.T){
-  raw:=[]byte("{\""+sample.field+"\":"+sample.old+",\""+sample.field+"\":"+sample.last+"}")
+  raw:=[]byte(completeDepthJSON("{\""+sample.field+"\":"+sample.old+",\""+sample.field+"\":"+sample.last+"}"))
   value:=DepthNode{Value:99};err:=value.ReadJSONInput(raw)
   if (err==nil)!=sample.valid{t.Fatalf("expected valid=%t, got %v",sample.valid,err)}
   if err!=nil&&value.Value!=99{t.Fatal("partial publication")}
-  if err==nil{want:=DepthNode{};if err:=want.ReadJSONInput([]byte("{\""+sample.field+"\":"+sample.last+"}"));err!=nil{t.Fatal(err)};a,_:=json.Marshal(value);b,_:=json.Marshal(want);if !bytes.Equal(a,b){t.Fatal("last value changed")}}
+  if err==nil{want:=DepthNode{};if err:=want.ReadJSONInput([]byte(completeDepthJSON("{\""+sample.field+"\":"+sample.last+"}")));err!=nil{t.Fatal(err)};a,_:=json.Marshal(value);b,_:=json.Marshal(want);if !bytes.Equal(a,b){t.Fatal("last value changed")}}
  })}
- raw:=[]byte("{\"child\":"+node(64,0)+",\"ch\\u0069ld\":null}");var value DepthNode;if err:=value.ReadJSONInput(raw);err==nil{t.Fatal("escaped duplicate hides old model65")}
- for _,last:=range []string{"{\"unknown\":0}","42"}{if err:=value.ReadJSONInput([]byte("{\"child\":{},\"child\":"+last+"}"));err==nil{t.Fatal("invalid final model accepted")}}
+ raw:=[]byte(completeDepthJSON("{\"child\":"+node(64,0)+",\"ch\\u0069ld\":null}"));var value DepthNode;if err:=value.ReadJSONInput(raw);err==nil{t.Fatal("escaped duplicate hides old model65")}
+ for _,last:=range []string{"{\"unknown\":0}","42"}{if err:=value.ReadJSONInput([]byte(completeDepthJSON("{\"child\":{},\"child\":"+last+"}")));err==nil{t.Fatal("invalid final model accepted")}}
 }
 `
 
 const discardedFlatAssertions = `package generated
 import("encoding/json";"strings";"testing")
+func completeFlatJSON(fragment string) []byte {
+ return []byte("{\"data\":null,\"values\":[],\"scalar\":0,\"scalars\":[],"+fragment[1:])
+}
 func TestFlatDiscardedDepthResources(t *testing.T){
  for _,field:=range []string{"data","values","scalar","scalars"}{for _,depth:=range []int{128,129}{
   raw:=strings.Repeat("[",depth)+"0"+strings.Repeat("]",depth);last:="0"
   if field=="values"||field=="scalars"{raw="["+raw+"]";last="[]"}
-  body:=[]byte("{\""+field+"\":"+raw+",\""+field+"\":"+last+"}")
+  body:=completeFlatJSON("{\""+field+"\":"+raw+",\""+field+"\":"+last+"}")
   var value FlatPacket;err:=value.ReadJSONInput(body);if (err==nil)!=(depth==128){t.Fatalf("field=%s depth=%d error=%v",field,depth,err)}
-  if err==nil{got,_:=json.Marshal(value);var want FlatPacket;if err:=want.ReadJSONInput([]byte("{\""+field+"\":"+last+"}"));err!=nil{t.Fatal(err)};expected,_:=json.Marshal(want);if string(got)!=string(expected){t.Fatal("last value changed")}}
+  if err==nil{got,_:=json.Marshal(value);var want FlatPacket;if err:=want.ReadJSONInput(completeFlatJSON("{\""+field+"\":"+last+"}"));err!=nil{t.Fatal(err)};expected,_:=json.Marshal(want);if string(got)!=string(expected){t.Fatal("last value changed")}}
  }}
- for _,raw:=range []string{"{\"scalar\":\"bad\",\"scalar\":42}","{\"values\":{},\"values\":[]}","{\"scalars\":[null,{},\"bad\"],\"scalars\":[]}"}{var value FlatPacket;if err:=value.ReadJSONInput([]byte(raw));err!=nil{t.Fatal("ignored business error leaked",err)}}
+ for _,raw:=range []string{"{\"scalar\":\"bad\",\"scalar\":42}","{\"values\":{},\"values\":[]}","{\"scalars\":[null,{},\"bad\"],\"scalars\":[]}"}{var value FlatPacket;if err:=value.ReadJSONInput(completeFlatJSON(raw));err!=nil{t.Fatal("ignored business error leaked",err)}}
 }
 `

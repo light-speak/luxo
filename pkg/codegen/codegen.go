@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"go/format"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
@@ -12,7 +13,8 @@ import (
 
 // GenerateResult holds all generated Go source files.
 type GenerateResult struct {
-	Files map[string][]byte // filename → Go source
+	Files      map[string][]byte // filename → Go source
+	rpcMethods map[string]compiledRPCMethod
 }
 
 // DBDriver represents the database backend for codegen.
@@ -90,31 +92,32 @@ type EventContext struct {
 
 // BuildEventContext scans all files to build the event → module mapping.
 func BuildEventContext(allFiles []*ast.File, modulePath string) *EventContext {
+	return buildEventContext(allFiles, modulePath, countProjectDeclarations(allFiles), true)
+}
+
+func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDeclarationCounts, fullModelIndex bool) *EventContext {
 	ctx := &EventContext{
-		EventModule:     make(map[string]string),
-		Events:          make(map[string]*ast.EventDecl),
-		ModelModule:     make(map[string]string),
-		TypeModule:      make(map[string]string),
-		EnumModule:      make(map[string]string),
-		Enums:           make(map[string]*ast.EnumDecl),
-		ModelIDType:     make(map[string]string),
-		ModelIDField:    make(map[string]string),
-		ModelFields:     make(map[string]map[string]bool),
-		remoteLoadCalls: make(map[string][]loadCallInfo),
-		remotePKModels:  make(map[string]bool),
-		ModulePath:      modulePath,
+		EventModule: contextIndex[string](counts.events, fullModelIndex),
+		Events:      contextIndex[*ast.EventDecl](counts.events, fullModelIndex),
+		ModelModule: contextIndex[string](counts.models, fullModelIndex),
+		TypeModule:  contextIndex[string](counts.types+counts.sealed, fullModelIndex),
+		EnumModule:  contextIndex[string](counts.enums, fullModelIndex),
+		Enums:       contextIndex[*ast.EnumDecl](counts.enums, fullModelIndex),
+		ModulePath:  modulePath,
+	}
+	if fullModelIndex {
+		ctx.ModelIDType = make(map[string]string, counts.models)
+		ctx.ModelIDField = make(map[string]string, counts.models)
+		ctx.ModelFields = make(map[string]map[string]bool, counts.models)
 	}
 	for _, file := range allFiles {
 		modName := moduleNameFromFile(file.Name)
 		for _, model := range file.Models {
 			ctx.ModelModule[model.Name] = modName
-			ctx.ModelIDType[model.Name] = modelIDTypeName(model)
-			ctx.ModelIDField[model.Name] = primaryKeyFieldName(model)
-			fields := make(map[string]bool, len(model.Fields))
-			for _, field := range model.Fields {
-				fields[field.Name] = true
+			ctx.indexModelKey(model, fullModelIndex)
+			if fullModelIndex {
+				ctx.ModelFields[model.Name] = declaredModelFields(model)
 			}
-			ctx.ModelFields[model.Name] = fields
 		}
 		for _, ev := range file.Events {
 			ctx.EventModule[ev.Name] = modName
@@ -135,7 +138,17 @@ func BuildEventContext(allFiles []*ast.File, modulePath string) *EventContext {
 		sourceModule := moduleNameFromFile(file.Name)
 		for _, ext := range file.Extends {
 			if owner := ctx.ModelModule[ext.Name]; owner != "" && owner != sourceModule {
-				ctx.remotePKModels[ext.Name] = true
+				ctx.markRemotePrimaryKey(ext.Name)
+			}
+		}
+	}
+	if !fullModelIndex && len(ctx.remotePKModels) > 0 {
+		ctx.ModelFields = make(map[string]map[string]bool, len(ctx.remotePKModels))
+		for _, file := range allFiles {
+			for _, model := range file.Models {
+				if ctx.remotePKModels[model.Name] {
+					ctx.ModelFields[model.Name] = declaredModelFields(model)
+				}
 			}
 		}
 	}
@@ -147,7 +160,7 @@ func BuildEventContext(allFiles []*ast.File, modulePath string) *EventContext {
 			continue
 		}
 		if len(call.argNames) == 0 {
-			ctx.remotePKModels[call.modelName] = true
+			ctx.markRemotePrimaryKey(call.modelName)
 			continue
 		}
 		key := loadServiceName(call)
@@ -155,9 +168,53 @@ func BuildEventContext(allFiles []*ast.File, modulePath string) *EventContext {
 			continue
 		}
 		seenLoads[key] = true
+		if ctx.remoteLoadCalls == nil {
+			ctx.remoteLoadCalls = make(map[string][]loadCallInfo)
+		}
 		ctx.remoteLoadCalls[owner] = append(ctx.remoteLoadCalls[owner], call)
 	}
 	return ctx
+}
+
+func contextIndex[V any](count int, keepEmpty bool) map[string]V {
+	if count == 0 && !keepEmpty {
+		return nil
+	}
+	return make(map[string]V, count)
+}
+
+func (ctx *EventContext) markRemotePrimaryKey(model string) {
+	if ctx.remotePKModels == nil {
+		ctx.remotePKModels = make(map[string]bool)
+	}
+	ctx.remotePKModels[model] = true
+}
+
+func (ctx *EventContext) indexModelKey(model *ast.ModelDecl, fullModelIndex bool) {
+	name, typ := "id", "Int"
+	if field := primaryKeyField(model); field != nil {
+		name, typ = field.Name, field.Type.Name
+	}
+	if fullModelIndex || name != "id" {
+		if ctx.ModelIDField == nil {
+			ctx.ModelIDField = make(map[string]string)
+		}
+		ctx.ModelIDField[model.Name] = name
+	}
+	if fullModelIndex || typ != "Int" {
+		if ctx.ModelIDType == nil {
+			ctx.ModelIDType = make(map[string]string)
+		}
+		ctx.ModelIDType[model.Name] = typ
+	}
+}
+
+func declaredModelFields(model *ast.ModelDecl) map[string]bool {
+	fields := make(map[string]bool, len(model.Fields))
+	for _, field := range model.Fields {
+		fields[field.Name] = true
+	}
+	return fields
 }
 
 func modelIDTypeName(model *ast.ModelDecl) string {
@@ -232,15 +289,13 @@ func validateSemanticResult(result *semantic.Result) error {
 // generateSources emits raw sources after contract validation. The public entry
 // point checks and formats the complete output before returning it.
 func (g *GeneratorContext) generateSources(result *semantic.Result, packageName string, enums map[string]bool, softModels map[string]bool) (*GenerateResult, error) {
-	g = g.withModelReferences(result)
+	g = g.withWireDeclarations(result)
 	if err := g.prepareInstanceSaves(result, enums); err != nil {
 		return nil, err
 	}
 	g.functionNames = g.planFunctionBindings(result, enums)
-	g.objectDefaults = collectObjectDefaults(result.Files)
-	g.asyncSource, g.asyncSnapshots = result, nil
-	g.asyncSnapshotOwner = g
-	g.debugLogs = nil
+	g.asyncSnapshots, g.debugLogs = nil, nil
+	g.emissionOwner = g
 	g.prepareBindingSymbols(result, enums, softModels)
 	if err := g.prepareSealeds(result); err != nil {
 		return nil, err
@@ -259,7 +314,6 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if globals != nil {
 		gr.Files["global.gen.go"] = globals
 	}
-	gr.Files["model.gen.go"] = g.generateModelFile(result, packageName, enums)
 	if sealedSource := g.generateSealedFile(result, packageName, enums); sealedSource != nil {
 		gr.Files["sealed.gen.go"] = sealedSource
 	}
@@ -267,18 +321,28 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if dbSrc := g.generateDBFile(result, packageName, enums); dbSrc != nil {
 		gr.Files["db.gen.go"] = dbSrc
 	}
-	if appSrc := generateAppFile(result, packageName, enums, g.driver); appSrc != nil {
-		gr.Files["app.gen.go"] = appSrc
-	}
 	if dlSrc := g.generateDataLoaderFile(result, packageName, enums, softModels); dlSrc != nil {
 		gr.Files["dataloader.gen.go"] = dlSrc
 	}
-	handlerSrc, err := g.generateHandlerFileChecked(result, packageName, enums)
+	// Keep declarations and the registrations emitted below in one table
+	// local to this compilation. A schema entry alone is not a handler.
+	schemaSrc, declarations := g.emitSchemaFile(result, packageName, enums, gr)
+	g.registrations = gr.rpcMethods
+	handlerSrc, err := g.generateHandlerFileChecked(result, packageName, enums, declarations)
 	if err != nil {
 		return nil, err
 	}
 	if handlerSrc != nil {
 		gr.Files["handler.gen.go"] = handlerSrc
+	}
+	// Only allocate the remaining output files once the handlers compile.
+	// Schema declarations above are needed earlier, but their mutable copy isn't.
+	gr.Files["model.gen.go"] = g.generateModelFile(result, packageName, enums)
+	if schemaSrc != "" {
+		gr.Files["schema.gen.go"] = joinGeneratedSource(schemaSrc)
+	}
+	if appSrc := generateAppFile(result, packageName, enums, g.driver); appSrc != nil {
+		gr.Files["app.gen.go"] = appSrc
 	}
 	if nativeSrc := GenerateNativeFile(result, packageName); nativeSrc != nil {
 		gr.Files["native.gen.go"] = nativeSrc
@@ -302,10 +366,6 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 		gr.Files["writejson.gen.go"] = wjSrc
 	}
 
-	// schema.gen.go — model/API metadata for Luvia schema-driven Binary↔JSON conversion
-	if schemaSrc := g.generateSchemaFile(result, packageName, enums); schemaSrc != nil {
-		gr.Files["schema.gen.go"] = schemaSrc
-	}
 	if asyncSrc := g.generateAsyncSnapshots(packageName); asyncSrc != nil {
 		gr.Files["async.gen.go"] = asyncSrc
 	}
@@ -350,6 +410,16 @@ func generateModelFile(result *semantic.Result, packageName string, enums map[st
 func (g *GeneratorContext) generateModelFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
 	result = g.withoutValueAliases(result)
 	var b strings.Builder
+	var size int64
+	for _, file := range result.Files {
+		for _, model := range file.Models {
+			size += 128 + 64*int64(len(model.Fields))
+		}
+		for _, typ := range file.Types {
+			size += 64 + 48*int64(len(typ.Fields))
+		}
+	}
+	b.Grow(initialSourceSize(size))
 	writeHeader(&b, packageName, "model.gen.go")
 	g.writeImports(&b, result.Files)
 	bodyStart := b.Len()
@@ -427,16 +497,38 @@ func modelFileSource(source string, bodyStart int, packages generatedImports) []
 		return []byte(source)
 	}
 	const runtimeImport = "import \"github.com/light-speak/luxo/pkg/lux\"\n\n"
-	output := make([]byte, 0, len(source)+len(runtimeImport))
-	output = append(output, source[:bodyStart]...)
-	output = append(output, runtimeImport...)
-	return append(output, source[bodyStart:]...)
+	return joinGeneratedSource(source[:bodyStart], runtimeImport, source[bodyStart:])
+}
+
+// Bound speculative reservations independently of the size of the input.
+// Larger files grow on demand. The limit never truncates generated source.
+func initialSourceSize(estimate int64) int {
+	return int(min(estimate, 1<<20))
+}
+
+// Assemble the sections once. Leave a little space for gofmt to insert
+// whitespace without reallocating a whole file for a few extra bytes.
+func joinGeneratedSource(parts ...string) []byte {
+	size := 0
+	for _, part := range parts {
+		size += len(part)
+	}
+	output := make([]byte, 0, size+initialSourceSize(int64(size/16)))
+	for _, part := range parts {
+		output = append(output, part...)
+	}
+	return output
+}
+
+func writeGoString(b *strings.Builder, value string) {
+	var scratch [128]byte
+	b.Write(strconv.AppendQuote(scratch[:0], value))
 }
 
 func writeHeader(b *strings.Builder, packageName, sourceFile string) {
-	fmt.Fprintf(b, "// Code generated by luxo. DO NOT EDIT.\n")
-	fmt.Fprintf(b, "// Source: %s\n\n", sourceFile)
-	fmt.Fprintf(b, "package %s\n\n", packageName)
+	const prefix, middle, end = "// Code generated by luxo. DO NOT EDIT.\n// Source: ", "\n\npackage ", "\n\n"
+	b.Grow(len(prefix) + len(sourceFile) + len(middle) + len(packageName) + len(end))
+	writeStringParts(b, prefix, sourceFile, middle, packageName, end)
 }
 
 // modelImportNeeds tracks which imports model.gen.go requires.
@@ -562,19 +654,21 @@ func writeModelImports(b *strings.Builder, needs modelImportNeeds) {
 // generateDBFile produces the db.gen.go file containing query builders.
 // Type-only modules do not need an application instance.
 func (g *GeneratorContext) generateDBFile(result *semantic.Result, packageName string, enums map[string]bool) []byte {
-	hasModels := false
+	var size int64
 	for _, file := range result.Files {
-		if len(file.Models) > 0 || len(file.Extends) > 0 {
-			hasModels = true
-			break
+		// An owned model also emits mutation builders. A projection only
+		// needs a scanner, a read client and the query facade.
+		size += 2048 * int64(len(file.Extends))
+		for _, model := range file.Models {
+			size += 4096 + 512*int64(len(model.Fields))
 		}
 	}
-	if !hasModels {
+	if size == 0 {
 		return nil
 	}
 
 	var b strings.Builder
-
+	b.Grow(initialSourceSize(size))
 	writeHeader(&b, packageName, "db.gen.go")
 	preparation := g.generateSaveFunctions(result, enums)
 	g.writeDBImports(&b, result.Files, enums, preparation)

@@ -25,6 +25,32 @@ func TestWriteObjectArrayItemsPropagatesEncodingError(t *testing.T) {
 	}
 }
 
+func TestScalarAppendEmitsOneExpression(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"Int", "codec.AppendSvarint(dst.B, items[i%2].Value)"},
+		{"Float", "codec.AppendFixed64(dst.B, items[i%2].Value)"},
+		{"String", "codec.AppendString(dst.B, items[i%2].Value)"},
+		{"Boolean", "codec.AppendBool(dst.B, items[i%2].Value)"},
+		{"DateTime", "codec.AppendDateTime(dst.B, items[i%2].Value)"},
+		{"Duration", "codec.AppendSvarint(dst.B, int64(items[i%2].Value))"},
+		{"UUID", "codec.AppendUUID(dst.B, items[i%2].Value)"},
+		{"Decimal", "codec.AppendString(dst.B, lux.FormatDecimal(items[i%2].Value))"},
+		{"Bytes", "codec.AppendBytes(dst.B, items[i%2].Value)"},
+		{"JSON", "codec.AppendJSON(dst.B, items[i%2].Value)"},
+		{"Status", "Status(items[i%2].Value).AppendLuxo(dst.B)"},
+		{"Address", ""},
+	} {
+		var got string
+		var ok bool
+		n := testing.AllocsPerRun(20, func() {
+			got, ok = binaryScalarAppend(tc.name, "dst.B", "items[i%2].Value", tc.name == "Status")
+		})
+		if got != tc.want || ok != (tc.want != "") || n > 1 {
+			t.Errorf("%s: expression %q, ok=%t, allocations=%v, want %q in at most one allocation", tc.name, got, ok, n, tc.want)
+		}
+	}
+}
+
 func TestBufferedBinaryAppendKeepsDirectAssignment(t *testing.T) {
 	var output strings.Builder
 	writeBufferedBinaryAppend(&output, "\t", "codec.AppendVarint(buf.B, 128)")
@@ -1340,6 +1366,30 @@ func TestGenerateNestedModelListSeparatesResponseAndInput(t *testing.T) {
 }
 
 // --- Arena header tests ---
+
+func TestArenaLengthEmitsOnlyTheActiveExpression(t *testing.T) {
+	for _, c := range []struct {
+		condition      string
+		nullable, enum bool
+		want           string
+	}{
+		{"", false, false, "_arenaLen += len(x.Label)"},
+		{"", true, true, "if x.Label != nil { _arenaLen += len(string(*x.Label)) }"},
+		{"selected", false, true, "if selected { _arenaLen += len(string(x.Label)) }"},
+		{"selected", true, false, "if selected && x.Label != nil { _arenaLen += len(*x.Label) }"},
+	} {
+		var got string
+		allocs := testing.AllocsPerRun(20, func() {
+			var b strings.Builder
+			b.Grow(128)
+			writeArenaFieldLength(&b, "\t", "x.Label", c.condition, c.nullable, c.enum)
+			got = b.String()
+		})
+		if got != "\t"+c.want+"\n" || allocs > 1 {
+			t.Fatalf("arena calculation = %q (%v allocations), want %q in one buffer", got, allocs, c.want)
+		}
+	}
+}
 
 func TestWriteLuxoArenaHeader(t *testing.T) {
 

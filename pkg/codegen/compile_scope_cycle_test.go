@@ -32,8 +32,9 @@ func TestHandlerScopeExpansionStateIsOwnedByTheEmission(t *testing.T) {
 }`
 	template := defaultGenerator()
 	result := analyzePermissionFixture(t, model+scopedCycleAPI)
-	first := template.withRequestDeclarations(result, nil)
-	second := template.withRequestDeclarations(result, nil)
+	declarations := template.collectSchemaAPIs(result, nil)
+	first := template.withRequestDeclarations(declarations)
+	second := template.withRequestDeclarations(declarations)
 	if first.scopeExpansion == nil || second.scopeExpansion == nil || first.scopeExpansion == second.scopeExpansion {
 		t.Fatal("each scoped handler emission needs independent expansion state")
 	}
@@ -48,7 +49,7 @@ func TestHandlerScopeExpansionStateIsOwnedByTheEmission(t *testing.T) {
 	second.endQueryScope()
 
 	unscoped := analyzePermissionFixture(t, model+`api read(): [Probe] { return Probe.all() }`)
-	if bound := template.withRequestDeclarations(unscoped, nil); bound.scopeExpansion != nil {
+	if bound := template.withRequestDeclarations(template.collectSchemaAPIs(unscoped, nil)); bound.scopeExpansion != nil {
 		t.Fatal("an unscoped handler reserved scope expansion state")
 	}
 }

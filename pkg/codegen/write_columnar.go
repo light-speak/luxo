@@ -18,7 +18,7 @@ type directColumn struct {
 }
 
 func (g *GeneratorContext) directColumns(model *ast.ModelDecl, enums map[string]bool, modelProjection bool, modelSets []map[string]bool) []directColumn {
-	var fields []directColumn
+	fields := make([]directColumn, 0, len(model.Fields))
 	for _, f := range model.Fields {
 		if f.Type == nil || hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
 			continue
@@ -52,11 +52,12 @@ func (g *writeJSONContext) generateDirectColumnar(b *strings.Builder, model *ast
 		}
 		return
 	}
-	fmt.Fprintf(b, "// %s appends columnar values directly to the response buffer.\n", functionName)
-	fmt.Fprintf(b, "func %s(buf *api.ResponseBuf, items %s, mask []byte) error {\n", functionName, itemsType)
+	writeStringParts(b, "// ", functionName, " appends columnar values directly to the response buffer.\n")
+	writeStringParts(b, "func ", functionName, "(buf *api.ResponseBuf, items ", itemsType, ", mask []byte) error {\n")
 	if !g.singleObjectDepth {
-		fmt.Fprintf(b, "\treturn %s(buf, items, mask, 1)\n}\n\n", g.depthColumnarFunction(functionName))
-		fmt.Fprintf(b, "func %s(buf *api.ResponseBuf, items %s, mask []byte, depth int) error {\n", g.depthColumnarFunction(functionName), itemsType)
+		depthFn := g.depthColumnarFunction(functionName)
+		writeStringParts(b, "\treturn ", depthFn, "(buf, items, mask, 1)\n}\n\n")
+		writeStringParts(b, "func ", depthFn, "(buf *api.ResponseBuf, items ", itemsType, ", mask []byte, depth int) error {\n")
 	}
 	b.WriteString("\tif len(items) == 0 { buf.B = append(buf.B, 0, 0, 0); return nil }\n")
 	if !g.singleObjectDepth {
@@ -123,19 +124,37 @@ func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directCo
 		childMask = fmt.Sprintf("_childMask%d", column.id)
 		fmt.Fprintf(b, "\t\t%s, _ := codec.SelectionMaskNested(selectionMask, %d)\n", childMask, column.id)
 	}
-	var body strings.Builder
-	g.writeDirectColumnValue(&body, column, enums, childMask)
-	if strings.Contains(body.String(), "items[_row]") {
+	if g.columnUsesRow(column) {
 		b.WriteString("\t\tfor _row := range items {\n")
 	} else {
 		b.WriteString("\t\tfor range items {\n")
 	}
-	b.WriteString(body.String())
+	g.writeDirectColumnValue(b, column, enums, childMask)
 	b.WriteString("\t\t}\n")
 	if visible != "" {
 		b.WriteString("\t\t}\n")
 	}
 	b.WriteString("\t}\n")
+}
+
+// A non-null scalar with an inline transform may ignore the row entirely.
+// Inspect its binding, since a string literal can contain the index expression.
+func (g *GeneratorContext) columnUsesRow(column directColumn) bool {
+	f := column.field
+	if column.relation || f.Type.Nullable || f.Type.IsList || g.fieldTransforms[f] != "" {
+		return true
+	}
+	transform := findDirective(f.Directives, "transform")
+	if transform == nil {
+		return true
+	}
+	usesRow := false
+	ast.WalkExpr(transform.SingleExpression(), func(expr ast.Expr) {
+		if id, ok := expr.(*ast.Ident); ok && id.Name == "it" {
+			usesRow = true
+		}
+	})
+	return usesRow
 }
 
 func (g *GeneratorContext) writeDirectColumnValue(b *strings.Builder, column directColumn, enums map[string]bool, childMask string) {
@@ -185,13 +204,13 @@ func writeDirectScalarColumn(b *strings.Builder, column directColumn, value stri
 		case column.field.Type.Name == "Decimal":
 			value = "lux.FormatDecimal(" + value + ")"
 		}
-		fmt.Fprintf(b, "\t\t\tv := %s\n", value)
+		writeStringParts(b, "\t\t\tv := ", value, "\n")
 		writeBufferedBinaryAppend(b, "\t\t\t", expression)
 		b.WriteString("\t\t\t_arenaSize += len(v)\n")
 		return
 	}
 	if column.field.Type.Name == "JSON" && column.field.Type.Nullable {
-		fmt.Fprintf(b, "\t\t\tv := %s\n", value)
+		writeStringParts(b, "\t\t\tv := ", value, "\n")
 		b.WriteString("\t\t\tif codec.IsJSONNull(v) { buf.WriteLuxoNull(); continue }\n\t\t\tbuf.WriteLuxoPresent()\n")
 		value = "v"
 	}

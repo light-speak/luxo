@@ -22,10 +22,10 @@ var errJSONDepth = fmt.Errorf("JSON nesting exceeds %d levels", MaxJSONDepth)
 // CheckJSONDepth checks only a previously validated value's container budget.
 // Nil represents an absent previous value. It neither copies nor decodes data.
 func CheckJSONDepth(raw []byte) error {
-	if len(raw) >= minOverDepthJSONSize && !withinJSONDepth(raw) {
-		return errJSONDepth
+	if len(raw) < minOverDepthJSONSize {
+		return nil
 	}
-	return nil
+	return checkLargeJSONDepth(raw)
 }
 
 // CloneJSONValue owns a JSON field after the enclosing strict reader validated
@@ -42,7 +42,7 @@ func CloneJSONValue(raw []byte) (json.RawMessage, error) {
 // surrogate escapes, without decoding numbers or changing duplicate-name
 // semantics. Empty input is not JSON null. Containers are limited to MaxJSONDepth.
 func ValidUTF8JSON(raw []byte) bool {
-	if len(raw) >= minOverDepthJSONSize && !withinJSONDepth(raw) {
+	if CheckJSONDepth(raw) != nil {
 		return false
 	}
 	return jsontext.Value(raw).IsValid(jsontext.AllowDuplicateNames(true))
@@ -52,24 +52,24 @@ func ValidUTF8JSON(raw []byte) bool {
 // syntax and Unicode. It is useful after jsontext has already read a value.
 // Scalars consume no depth, and container-like text inside strings is ignored.
 func WithinJSONDepth(raw []byte) bool {
-	return len(raw) < minOverDepthJSONSize || withinJSONDepth(raw)
+	return CheckJSONDepth(raw) == nil
 }
 
-// withinJSONDepth scans inputs at least minOverDepthJSONSize bytes long.
-func withinJSONDepth(raw []byte) bool {
+// checkLargeJSONDepth scans inputs at least minOverDepthJSONSize bytes long.
+func checkLargeJSONDepth(raw []byte) error {
 	// A syntactically valid string root has no containers, regardless of length.
 	if raw[0] == '"' {
-		return true
+		return nil
 	}
 	// A prefix of uninterrupted opening arrays already exceeds the budget.
 	if raw[0] == '[' && raw[MaxJSONDepth] == '[' && bytes.Count(raw[:MaxJSONDepth], []byte{'['}) == MaxJSONDepth {
-		return false
+		return errJSONDepth
 	}
 	// Raw openings overestimate actual containers because quoted text may also
 	// contain brackets. Each real closing reduces the maximum possible depth.
 	potential := bytes.Count(raw, []byte{'['}) + bytes.Count(raw, []byte{'{'})
 	if potential <= MaxJSONDepth {
-		return true
+		return nil
 	}
 	depth := 0
 	for index := 0; index < len(raw); index++ {
@@ -79,17 +79,17 @@ func withinJSONDepth(raw []byte) bool {
 		case '[', '{':
 			depth++
 			if depth > MaxJSONDepth {
-				return false
+				return errJSONDepth
 			}
 		case ']', '}':
 			depth--
 			potential--
 			if potential <= MaxJSONDepth {
-				return true
+				return nil
 			}
 		}
 	}
-	return true
+	return nil
 }
 
 func jsonStringEnd(raw []byte, start int) int {

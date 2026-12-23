@@ -13,6 +13,35 @@ import (
 	"time"
 )
 
+func TestReadRequiredFields(t *testing.T) {
+	n := int64(7)
+	if err := ReadRequiredField(nil, &n, ParseInt64); err == nil || err.Error() != "missing required field" || n != 7 {
+		t.Fatalf("missing required token: %d, %v", n, err)
+	}
+	if err := ReadRequiredField([]byte("0"), &n, ParseInt64); err != nil || n != 0 {
+		t.Fatalf("explicit zero: %d, %v", n, err)
+	}
+	var ptr *int64
+	if err := ReadRequiredNullableField(nil, &ptr, ParseInt64); err == nil || err.Error() != "missing required field" || ptr != nil {
+		t.Fatalf("missing required nullable token: %v, %v", ptr, err)
+	}
+	if err := ReadRequiredNullableField([]byte("null"), &ptr, ParseInt64); err != nil || ptr != nil {
+		t.Fatalf("explicit null: %v, %v", ptr, err)
+	}
+	if err := ReadRequiredNullableField([]byte("0"), &ptr, ParseInt64); err != nil || ptr == nil || *ptr != 0 {
+		t.Fatalf("nullable zero: %v, %v", ptr, err)
+	}
+	previous := ptr
+	for _, raw := range [][]byte{nil, []byte("invalid")} {
+		if err := ReadRequiredNullableField(raw, &ptr, ParseInt64); err == nil || ptr != previous {
+			t.Fatalf("failed read changed the previous value for %q: %v, %v", raw, ptr, err)
+		}
+	}
+	if err := ReadRequiredNullableField([]byte("null"), &ptr, ParseInt64); err != nil || ptr != nil {
+		t.Fatalf("explicit null retained the previous value: %v, %v", ptr, err)
+	}
+}
+
 func TestReadFieldsPublishOnlyParsedTokens(t *testing.T) {
 	value := int64(42)
 	if err := ReadField(nil, &value, ParseInt64); err != nil || value != 42 {
@@ -35,6 +64,12 @@ func TestReadFieldsPublishOnlyParsedTokens(t *testing.T) {
 	}
 	if err := ReadOptionalField([]byte("invalid"), &optional, ParseInt64); err == nil || *optional != 19 {
 		t.Fatalf("malformed optional field: %v, %v", optional, err)
+	}
+	if err := ReadOptionalField(nil, &optional, ParseInt64); err != nil || optional == nil || *optional != 19 {
+		t.Fatalf("missing optional token changed the previous value: %v, %v", optional, err)
+	}
+	if err := ReadOptionalField([]byte("null"), &optional, ParseInt64); err != nil || optional != nil {
+		t.Fatalf("optional null retained the previous value: %v, %v", optional, err)
 	}
 }
 
