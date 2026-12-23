@@ -105,6 +105,7 @@ func readLabel[T ~uint8](d *jsontext.Decoder, parse func(string) (T, error)) (T,
 
 func readField(d *jsontext.Decoder) (Field, error) {
 	var f Field
+	var options FieldOptions
 	err := readLockMembers(d, lockID|lockType|lockAccess|lockSource|lockRole|lockMissing, func(member lockMember) (err error) {
 		switch member {
 		case lockID:
@@ -112,16 +113,20 @@ func readField(d *jsontext.Decoder) (Field, error) {
 		case lockType:
 			f.Type, err = readLockString(d)
 		case lockAccess:
-			f.Access, err = readLabel(d, wire.ParseAccess)
+			options.Access, err = readLabel(d, wire.ParseAccess)
 		case lockSource:
-			f.Source, err = readLockString(d)
+			options.Source, err = readLockString(d)
 		case lockRole:
-			f.Role, err = readLabel(d, wire.ParseRole)
+			options.Role, err = readLabel(d, wire.ParseRole)
 		case lockMissing:
-			f.Missing, err = readMissing(d)
+			options.Missing, err = readMissing(d)
 		}
 		return err
 	})
+	if options != (FieldOptions{}) {
+		value := options
+		f.FieldOptions = &value
+	}
 	return f, err
 }
 
@@ -157,24 +162,26 @@ func readNames(d *jsontext.Decoder) ([]string, error) {
 		return nil, err
 	}
 	var values []string
-	for d.PeekKind() != ']' {
-		name, err := readLockString(d)
+	for {
+		name, end, err := readLockNameOrEnd(d, ']')
 		if err != nil {
 			return nil, err
 		}
-		values = append(values, name)
+		if end {
+			return values, nil
+		}
+		values = append(values, name.String())
 	}
-	_, err := readLockToken(d, ']')
-	return values, err
 }
+
 func readLockMembers(d *jsontext.Decoder, allowed lockMember, visit func(lockMember) error) error {
 	if _, err := readLockToken(d, '{'); err != nil {
 		return err
 	}
 	var seen lockMember
-	for d.PeekKind() != '}' {
-		key, err := readLockToken(d, '"')
-		if err != nil {
+	for {
+		key, end, err := readLockNameOrEnd(d, '}')
+		if end || err != nil {
 			return err
 		}
 		member := lockMemberFor(key.String())
@@ -189,8 +196,6 @@ func readLockMembers(d *jsontext.Decoder, allowed lockMember, visit func(lockMem
 			return err
 		}
 	}
-	_, err := readLockToken(d, '}')
-	return err
 }
 
 func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, error)) (map[string]T, error) {
@@ -198,10 +203,13 @@ func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, er
 		return nil, err
 	}
 	values := make(map[string]T)
-	for d.PeekKind() != '}' {
-		key, err := readLockToken(d, '"')
+	for {
+		key, end, err := readLockNameOrEnd(d, '}')
 		if err != nil {
 			return nil, err
+		}
+		if end {
+			return values, nil
 		}
 		name := key.String()
 		if _, exists := values[name]; exists {
@@ -213,8 +221,21 @@ func readLockMap[T any](d *jsontext.Decoder, read func(*jsontext.Decoder) (T, er
 		}
 		values[name] = value
 	}
-	_, err := readLockToken(d, '}')
-	return values, err
+}
+
+func readLockNameOrEnd(d *jsontext.Decoder, end jsontext.Kind) (jsontext.Token, bool, error) {
+	t, err := d.ReadToken()
+	if err != nil {
+		return jsontext.Token{}, false, err
+	}
+	switch kind := t.Kind(); kind {
+	case end:
+		return t, true, nil
+	case '"':
+		return t, false, nil
+	default:
+		return jsontext.Token{}, false, fmt.Errorf("expected %s, got %s", jsontext.Kind('"'), kind)
+	}
 }
 
 // The exhausted API and event counters are one past the largest signed

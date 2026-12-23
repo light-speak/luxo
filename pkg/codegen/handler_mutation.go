@@ -193,12 +193,12 @@ func (c *compiler) compileMutationValue(model *ast.ModelDecl, argument *ast.Name
 // Slot zero means absent; all stored indices are one-based.
 func generateMutationSlots(b *strings.Builder, fields []*ast.FieldDecl) {
 	for _, field := range fields {
-		fmt.Fprintf(b, "\t_setSlot%s int\n", str.Capitalize(field.Name))
+		writeStringParts(b, "\t_setSlot", str.Capitalize(field.Name), " int\n")
 	}
 }
 
 func mutationSetterFields(fields []*ast.FieldDecl, primaryKey *ast.FieldDecl, update bool, modelDirectives ...[]*ast.Directive) []*ast.FieldDecl {
-	var result []*ast.FieldDecl
+	result := make([]*ast.FieldDecl, 0, len(fields))
 	for _, field := range fields {
 		if field.Computed != nil || hasDirective(field.Directives, "internal") || isAutoManaged(field, modelDirectives...) {
 			continue
@@ -214,21 +214,23 @@ func mutationSetterFields(fields []*ast.FieldDecl, primaryKey *ast.FieldDecl, up
 func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kind string, field *ast.FieldDecl, fallible bool) {
 	builder := model + kind + "Builder"
 	name, typ := str.Capitalize(field.Name), resolveGoType(field.Type)
-	fmt.Fprintf(b, "func (b *%s) Set%s(v %s) *%s {\n", builder, name, typ, builder)
+	writeStringParts(b, "func (b *", builder, ") Set", name, "(v ", typ, ") *", builder, " {\n")
 	if fallible {
 		b.WriteString("\tif b._prepareErr != nil { return b }\n")
 	}
 	if preparedMutationField(field) {
 		writeSetterPreparation(b, model, field)
-		fmt.Fprintf(b, "\treturn b.setPrepared%s(v)\n}\n\n", name)
-		fmt.Fprintf(b, "func (b *%s) setPrepared%s(v %s) *%s {\n", builder, name, typ, builder)
+		writeStringParts(b, "\treturn b.setPrepared", name, "(v)\n}\n\n")
+		writeStringParts(b, "func (b *", builder, ") setPrepared", name, "(v ", typ, ") *", builder, " {\n")
 	}
 	if kind == "Create" {
-		fmt.Fprintf(b, "\tpg.SetCreateSlot(&b.CreateBase, &b._setSlot%s, %q, v)\n", name, g.sqlColumn(field.Name))
+		b.WriteString("\tpg.SetCreateSlot(&b.CreateBase, &b._setSlot")
 	} else {
-		fmt.Fprintf(b, "\tpg.SetUpdateSlot(&b.Sets, &b._setSlot%s, %q, v)\n", name, g.sqlColumn(field.Name))
+		b.WriteString("\tpg.SetUpdateSlot(&b.Sets, &b._setSlot")
 	}
-	b.WriteString("\treturn b\n}\n\n")
+	writeStringParts(b, name, ", ")
+	writeGoString(b, g.sqlColumn(field.Name))
+	b.WriteString(", v)\n\treturn b\n}\n\n")
 }
 
 func generateCreateManyAdd(b *strings.Builder, model string, fields []*ast.FieldDecl) {

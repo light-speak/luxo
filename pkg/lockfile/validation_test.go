@@ -49,7 +49,7 @@ func TestLoadRejectsCorruptIdentifierAssignments(t *testing.T) {
 		"unadvanced api":           func(lf *LockFile) { lf.NextAPIID = 1 },
 		"unadvanced param":         func(lf *LockFile) { lf.APIs["read"].NextID = 1 },
 		"policy and default": func(lf *LockFile) {
-			lf.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", Missing: Missing{Policy: wire.Preserve, Default: "9"}}
+			lf.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: Missing{Policy: wire.Preserve, Default: "9"}}}
 		},
 	}
 	for name, corrupt := range tests {
@@ -75,9 +75,9 @@ func TestRejectUnknownFieldMetadataBeforeAndAfterSerialization(t *testing.T) {
 		field  Field
 		member string
 	}{
-		{Field{Role: 255}, `"role":"unknown"`},
-		{Field{Access: 255}, `"access":"none"`},
-		{Field{Missing: Missing{Policy: 255}}, `"missing":{"policy":"invalid"}`},
+		{Field{FieldOptions: &FieldOptions{Role: 255}}, `"role":"unknown"`},
+		{Field{FieldOptions: &FieldOptions{Access: 255}}, `"access":"none"`},
+		{Field{FieldOptions: &FieldOptions{Missing: Missing{Policy: 255}}}, `"missing":{"policy":"invalid"}`},
 	} {
 		lf := snapshotFixture()
 		tc.field.ID, tc.field.Type = 1, "Int"
@@ -135,7 +135,7 @@ func TestCanonicalMissingDefault(t *testing.T) {
 		}{{tc.valid, true}, {tc.invalid, false}} {
 			for _, text := range group.values {
 				lf := snapshotFixture()
-				lf.APIs["read"].Params["p"] = Field{ID: 1, Type: tc.typ, Missing: Missing{Default: text}}
+				lf.APIs["read"].Params["p"] = Field{ID: 1, Type: tc.typ, FieldOptions: &FieldOptions{Missing: Missing{Default: text}}}
 				if err := lf.Validate(); (err == nil) != group.valid {
 					t.Errorf("%s = %q, want valid=%v, got %v", tc.typ, text, group.valid, err)
 				}
@@ -153,7 +153,9 @@ func TestRetiredModelDoesNotHideAnInputType(t *testing.T) {
 	if err := lf.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if lf.directions()["Phase"] != input {
+	reached := make(map[string]usage)
+	lf.collectDirections(reached)
+	if reached["Phase"] != input {
 		t.Fatal("retired model hides active nested type")
 	}
 }

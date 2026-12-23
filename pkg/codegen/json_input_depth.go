@@ -31,17 +31,17 @@ func (g *GeneratorContext) writeJSONInputDepthCheck(b *strings.Builder, name str
 }
 
 func (g *GeneratorContext) writeJSONInputPreviousDepth(b *strings.Builder, field *ast.FieldDecl, enums map[string]bool, index int, identity bool) {
+	if !field.Type.IsList && !isRelationField(field, enums) {
+		fmt.Fprintf(b, "return jsonutil.CaptureScalar(&fields[%d], value)\n", index)
+		return
+	}
 	fmt.Fprintf(b, "previous := fields[%d]; fields[%d] = value\n", index, index)
 	depth := "depth+1"
 	if identity {
 		depth = "depth+2"
 	}
-	if field.Type.IsList || isRelationField(field, enums) {
-		check := g.jsonInputDepthExpression(field, enums, "reader", depth)
-		fmt.Fprintf(b, "if previous == nil { return nil }; return jsonutil.CheckJSONValueDepth(previous, func(reader *jsonutil.DepthReader) error { return %s })\n", check)
-	} else {
-		b.WriteString("return jsonutil.CheckJSONDepth(previous)\n")
-	}
+	check := g.jsonInputDepthExpression(field, enums, "reader", depth)
+	fmt.Fprintf(b, "if previous == nil { return nil }; return jsonutil.CheckJSONValueDepth(previous, func(reader *jsonutil.DepthReader) error { return %s })\n", check)
 }
 
 func (g *GeneratorContext) jsonInputDepthExpression(field *ast.FieldDecl, enums map[string]bool, reader, depth string) string {

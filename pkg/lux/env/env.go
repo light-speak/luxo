@@ -46,6 +46,15 @@ func Load(path string) error {
 	return scanner.Err()
 }
 
+// LoadOptional loads a .env file when it exists. Other load errors are returned.
+func LoadOptional(path string) error {
+	err := Load(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // MustLoad is like Load but panics on error.
 func MustLoad(path string) {
 	if err := Load(path); err != nil {

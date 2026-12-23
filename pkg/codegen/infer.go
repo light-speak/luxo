@@ -469,9 +469,6 @@ func ValidateInferredReturnType(api *ast.ApiDecl, inf *InferredAPI) string {
 	return ""
 }
 
-func inferredAPIContract(api *ast.ApiDecl, models map[string]*ast.ModelDecl) *ast.ApiDecl {
-	return inferred.Contract(api, models)
-}
 func buildInferredParams(inf *InferredAPI, model *ast.ModelDecl) []*ast.ParamDecl {
 	return inferred.Parameters(inf, model)
 }

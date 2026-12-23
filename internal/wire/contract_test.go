@@ -3,9 +3,59 @@ package wire
 import (
 	"encoding/json"
 	"testing"
+	"unsafe"
 
 	"github.com/light-speak/luxo/pkg/ast"
 )
+
+func TestFieldStorageAndWireShape(t *testing.T) {
+	if got := unsafe.Sizeof(Field{}); got > 4*unsafe.Sizeof(uintptr(0)) {
+		t.Fatalf("field map value takes %d bytes even with no metadata", got)
+	}
+	for _, s := range []string{
+		`{"id":1,"type":"Int"}`,
+		`{"id":2,"type":"Int","missing":{"default":"0"},"source":"shop","access":"conditional","role":"key"}`,
+		`{"id":3,"type":"Int?","missing":{"policy":"null"}}`,
+	} {
+		var f Field
+		if err := json.Unmarshal([]byte(s), &f); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(f)
+		if err != nil || string(got) != s {
+			t.Fatalf("field %s encoded as %s: %v", s, got, err)
+		}
+	}
+}
+
+func TestFieldOptionsDoNotAlias(t *testing.T) {
+	var store FieldOptionsBuffer
+	const n = 130
+	var fields [n]Field
+	if (Field{}).Options() != (FieldOptions{}) || store.Copy(FieldOptions{}, n) != nil {
+		t.Fatal("ordinary field allocated additional metadata")
+	}
+	for i := range fields {
+		fields[i].FieldOptions = store.Copy(FieldOptions{Missing: IntegerDefault(i)}, n-i)
+	}
+	for i, field := range fields {
+		if got := field.Options().Missing; got != IntegerDefault(i) {
+			t.Fatalf("field %d changed after buffer growth: %v", i, got)
+		}
+	}
+}
+
+func TestFieldMetadataAccessOnRequiredAndExtendedFields(t *testing.T) {
+	for _, f := range []Field{
+		{Type: "Int"},
+		{Type: "Int", FieldOptions: &FieldOptions{Missing: IntegerDefault(7), Source: "report", Access: Conditional, Role: Key}},
+	} {
+		want := f.Options()
+		if f.Missing() != want.Missing || f.Source() != want.Source || f.Access() != want.Access || f.Role() != want.Role {
+			t.Fatalf("wrong metadata for %v", f)
+		}
+	}
+}
 
 func TestTypeAndMissing(t *testing.T) {
 	ref := &ast.TypeRef{Name: "Box", TypeArgs: []*ast.TypeRef{{Tuple: []*ast.TypeRef{{Name: "Int"}, {Name: "String", Nullable: true}}}}, IsList: true, Nullable: true}

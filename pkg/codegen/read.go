@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -43,20 +44,20 @@ func (g *GeneratorContext) writeRowReaderHeader(b *strings.Builder, m *ast.Model
 
 	if plan := g.instanceSaves[name]; input && plan != nil {
 		plan.writeInputReaders(b, recv, private, "Luxo", g.singleObjectDepth)
-		fmt.Fprintf(b, "\t*%s = %s{}\n", recv, name)
+		writeStringParts(b, "\t*", recv, " = ", name, "{}\n")
 		return
 	}
-	fmt.Fprintf(b, "// %s decodes %s from Luxo binary format.\n", method, name)
-	fmt.Fprintf(b, "func (%s *%s) %s(dec *codec.Decoder) {\n", recv, name, method)
+	writeStringParts(b, "// ", method, " decodes ", name, " from Luxo binary format.\n")
+	writeStringParts(b, "func (", recv, " *", name, ") ", method, "(dec *codec.Decoder) {\n")
 	if !g.singleObjectDepth {
-		fmt.Fprintf(b, "\t%s.%s(dec, 1)\n}\n\n", recv, private)
-		fmt.Fprintf(b, "func (%s *%s) %s(dec *codec.Decoder, depth int) {\n", recv, name, private)
+		writeStringParts(b, "\t", recv, ".", private, "(dec, 1)\n}\n\n")
+		writeStringParts(b, "func (", recv, " *", name, ") ", private, "(dec *codec.Decoder, depth int) {\n")
 		writeModelDepthGuard(b, "dec.Fail(codec.ErrModelDepth); return")
 	}
 	// A successful input replaces the entire value, including any prior save
 	// snapshot. Required and defaulted fields are always assigned by the reader.
 	if input && len(tracked) < len(m.Fields) {
-		fmt.Fprintf(b, "\t*%s = %s{}\n", recv, name)
+		writeStringParts(b, "\t*", recv, " = ", name, "{}\n")
 	}
 }
 
@@ -67,9 +68,9 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	if mode == readShared {
 		for _, isInput := range []bool{false, true} {
 			g.writeRowReaderHeader(b, m, recv, isInput, tracked)
-			fmt.Fprintf(b, "\t%s.readLuxoFields(dec, %t)\n}\n\n", recv, isInput)
+			writeStringParts(b, "\t", recv, ".readLuxoFields(dec, ", strconv.FormatBool(isInput), ")\n}\n\n")
 		}
-		fmt.Fprintf(b, "func (%s *%s) readLuxoFields(dec *codec.Decoder, input bool) {\n", recv, name)
+		writeStringParts(b, "func (", recv, " *", name, ") readLuxoFields(dec *codec.Decoder, input bool) {\n")
 	} else {
 		g.writeRowReaderHeader(b, m, recv, input, tracked)
 	}
@@ -88,12 +89,12 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	for word := range (len(seen) + 63) / 64 {
 		fmt.Fprintf(b, "\tvar _inputSeen%d uint64\n", word)
 	}
-	fmt.Fprintf(b, "\tfor dec.NextField() {\n")
-	fmt.Fprintf(b, "\t\tswitch dec.FieldID() {\n")
+	b.WriteString("\tfor dec.NextField() {\n")
+	b.WriteString("\t\tswitch dec.FieldID() {\n")
 	g.writeRowReadFields(b, m, recv, seen, enums, input, useArena)
-	fmt.Fprintf(b, "\t\tdefault: dec.SkipField()\n")
-	fmt.Fprintf(b, "\t\t}\n")
-	fmt.Fprintf(b, "\t}\n")
+	b.WriteString("\t\tdefault: dec.SkipField()\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}\n")
 	if mode == readShared && (len(tracked) > 0 || len(g.objectDefaults[name]) > 0) {
 		b.WriteString("\tif !input { return }\n")
 	}
@@ -103,19 +104,19 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	if plan := g.instanceSaves[name]; plan != nil && !input {
 		plan.write(b, "if dec.Err() == nil { %s._luxoSaveCapture() }\n", recv)
 	}
-	fmt.Fprintf(b, "}\n\n")
+	b.WriteString("}\n\n")
 }
 
 func writeRowReadArena(b *strings.Builder, useArena bool) {
 	if useArena {
-		fmt.Fprintf(b, "\t_arenaSize := dec.ReadArenaSize()\n")
-		fmt.Fprintf(b, "\tvar _arena []byte\n")
-		fmt.Fprintf(b, "\tvar _arenaOff int\n")
-		fmt.Fprintf(b, "\tif _arenaSize > 0 {\n")
-		fmt.Fprintf(b, "\t\t_arena = make([]byte, _arenaSize)\n")
-		fmt.Fprintf(b, "\t}\n")
+		b.WriteString("\t_arenaSize := dec.ReadArenaSize()\n")
+		b.WriteString("\tvar _arena []byte\n")
+		b.WriteString("\tvar _arenaOff int\n")
+		b.WriteString("\tif _arenaSize > 0 {\n")
+		b.WriteString("\t\t_arena = make([]byte, _arenaSize)\n")
+		b.WriteString("\t}\n")
 	} else {
-		fmt.Fprintf(b, "\tdec.SkipArenaHeader()\n")
+		b.WriteString("\tdec.SkipArenaHeader()\n")
 	}
 }
 
@@ -160,16 +161,16 @@ func writeReadLuxoValueArena(b *strings.Builder, f *ast.FieldDecl, goField strin
 		if f.Type.Nullable {
 			writeReadNullableConversion(b, "dec.ReadStringArenaPtr(_arena, &_arenaOff)", f.Type.Name+"(*_raw)", goField)
 		} else {
-			fmt.Fprintf(b, " %s = %s(dec.ReadStringArena(_arena, &_arenaOff))\n", goField, f.Type.Name)
+			writeStringParts(b, " ", goField, " = ", f.Type.Name, "(dec.ReadStringArena(_arena, &_arenaOff))\n")
 		}
 		writeReadEnumCheck(b, f, goField)
 		return
 	}
 	// String / String?
 	if f.Type.Nullable {
-		fmt.Fprintf(b, " %s = dec.ReadStringArenaPtr(_arena, &_arenaOff)\n", goField)
+		writeStringParts(b, " ", goField, " = dec.ReadStringArenaPtr(_arena, &_arenaOff)\n")
 	} else {
-		fmt.Fprintf(b, " %s = dec.ReadStringArena(_arena, &_arenaOff)\n", goField)
+		writeStringParts(b, " ", goField, " = dec.ReadStringArena(_arena, &_arenaOff)\n")
 	}
 }
 
@@ -183,7 +184,7 @@ func writeReadLuxoValue(b *strings.Builder, f *ast.FieldDecl, goField string, en
 		if f.Type.Nullable {
 			writeReadNullableConversion(b, "dec.ReadStringPtr()", f.Type.Name+"(*_raw)", goField)
 		} else {
-			fmt.Fprintf(b, " %s = %s(dec.ReadString())\n", goField, f.Type.Name)
+			writeStringParts(b, " ", goField, " = ", f.Type.Name, "(dec.ReadString())\n")
 		}
 		writeReadEnumCheck(b, f, goField)
 		return
@@ -199,11 +200,11 @@ func writeReadLuxoValue(b *strings.Builder, f *ast.FieldDecl, goField string, en
 		"Boolean": {read: "dec.ReadBool()", readPtr: "dec.ReadBoolPtr()"},
 	}
 	if spec, ok := simple[f.Type.Name]; ok {
+		method := spec.read
 		if f.Type.Nullable {
-			fmt.Fprintf(b, " %s = %s\n", goField, spec.readPtr)
-		} else {
-			fmt.Fprintf(b, " %s = %s\n", goField, spec.read)
+			method = spec.readPtr
 		}
+		writeStringParts(b, " ", goField, " = ", method, "\n")
 		return
 	}
 	writeReadLuxoTypedValue(b, f, goField)
@@ -215,39 +216,39 @@ func writeReadLuxoTypedValue(b *strings.Builder, f *ast.FieldDecl, goField strin
 	switch f.Type.Name {
 	case "DateTime":
 		if f.Type.Nullable {
-			fmt.Fprintf(b, " %s = dec.ReadDateTimePtr()\n", goField)
+			writeStringParts(b, " ", goField, " = dec.ReadDateTimePtr()\n")
 		} else {
-			fmt.Fprintf(b, " %s = dec.ReadDateTime()\n", goField)
+			writeStringParts(b, " ", goField, " = dec.ReadDateTime()\n")
 		}
 	case "Duration":
 		if f.Type.Nullable {
 			writeReadNullableConversion(b, "dec.ReadIntPtr()", "time.Duration(*_raw)", goField)
 		} else {
-			fmt.Fprintf(b, " %s = time.Duration(dec.ReadInt())\n", goField)
+			writeStringParts(b, " ", goField, " = time.Duration(dec.ReadInt())\n")
 		}
 	case "UUID":
 		if f.Type.Nullable {
 			writeReadNullableConversion(b, "dec.ReadUUIDPtr()", "uuid.UUID(*_raw)", goField)
 		} else {
-			fmt.Fprintf(b, " %s = uuid.UUID(dec.ReadUUID())\n", goField)
+			writeStringParts(b, " ", goField, " = uuid.UUID(dec.ReadUUID())\n")
 		}
 	case "Decimal":
 		if f.Type.Nullable {
-			fmt.Fprintf(b, "\n\t\t\tif raw := dec.ReadStringPtr(); raw != nil { value, err := lux.ParseDecimal(*raw); if err != nil { dec.Fail(err) } else { %s = &value } } else { %s = nil }\n", goField, goField)
+			writeStringParts(b, "\n\t\t\tif raw := dec.ReadStringPtr(); raw != nil { value, err := lux.ParseDecimal(*raw); if err != nil { dec.Fail(err) } else { ", goField, " = &value } } else { ", goField, " = nil }\n")
 		} else {
-			fmt.Fprintf(b, "\n\t\t\t{ raw := dec.ReadString(); if dec.Err() == nil { value, err := lux.ParseDecimal(raw); if err != nil { dec.Fail(err) } else { %s = value } } }\n", goField)
+			writeStringParts(b, "\n\t\t\t{ raw := dec.ReadString(); if dec.Err() == nil { value, err := lux.ParseDecimal(raw); if err != nil { dec.Fail(err) } else { ", goField, " = value } } }\n")
 		}
 	case "Bytes", "JSON":
 		if f.Type.Nullable {
 			if f.Type.Name == "JSON" {
 				writeReadNullableConversion(b, "dec.ReadNullableJSON()", "json.RawMessage(_raw)", goField)
 			} else {
-				fmt.Fprintf(b, " %s = dec.ReadBytesValuePtr()\n", goField)
+				writeStringParts(b, " ", goField, " = dec.ReadBytesValuePtr()\n")
 			}
 		} else if f.Type.Name == "JSON" {
-			fmt.Fprintf(b, " %s = dec.ReadJSON()\n", goField)
+			writeStringParts(b, " ", goField, " = dec.ReadJSON()\n")
 		} else {
-			fmt.Fprintf(b, " %s = dec.ReadBytes()\n", goField)
+			writeStringParts(b, " ", goField, " = dec.ReadBytes()\n")
 		}
 	}
 }

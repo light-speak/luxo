@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,7 +135,7 @@ func CheckClientReady(ctx context.Context, client *Client, socketIdle func(uintp
 // client and pool per target. Process values override dotenv values. Each
 // default address can be overridden by the uppercase target's _SERVICE_ADDR key.
 func LoadGatewayClients(envFile string, defaultAddresses map[string]string) (map[string]*Client, error) {
-	if err := env.Load(envFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := env.LoadOptional(envFile); err != nil {
 		return nil, fmt.Errorf("load %s: %w", envFile, err)
 	}
 	options, err := poolOptionsFromEnv()

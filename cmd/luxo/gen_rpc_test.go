@@ -207,6 +207,9 @@ api checkStock(item: Stock): Int { return item.count }`,
 		t.Fatal(err)
 	}
 	buildContractEntries(t)
+	if err := os.WriteFile(".env", []byte("invalid dotenv assignment\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, entry := range []string{"app", "gateway", "shop", "billing"} {
 		data := readRPCContract(t, entry)
 		if err := os.WriteFile(entry+".json", data, 0600); err != nil {
@@ -216,6 +219,7 @@ api checkStock(item: Stock): Int { return item.count }`,
 			t.Fatalf("embedded contract omitted local routes: %s", data)
 		}
 	}
+	assertGatewayRejectsMalformedDotEnv(t)
 	if err := verifyRPCFiles([]string{"app.json", "shop.json", "billing.json"}); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +230,18 @@ api checkStock(item: Stock): Int { return item.count }`,
 		t.Fatalf("embedded baseline did not require billing: %v", err)
 	}
 	checkPassiveDeployment(t)
+}
+
+func assertGatewayRejectsMalformedDotEnv(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rpcContractEntryPath("gateway"))
+	data, err := cmd.CombinedOutput()
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 1 || !bytes.HasPrefix(data, []byte("fatal: load .env: ")) {
+		t.Fatalf("normal gateway startup accepted the malformed .env: %v\n%s", err, data)
+	}
 }
 
 func TestGeneratedGatewayVerifiesReadinessOnlyServices(t *testing.T) {
@@ -379,17 +395,20 @@ return shop.title }`,
 
 func readRPCContract(t *testing.T, entry string) []byte {
 	t.Helper()
-	path := filepath.Join("bin", entry)
-	if runtime.GOOS == "windows" {
-		path += ".exe"
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--rpc-contract")
+	cmd := exec.CommandContext(ctx, rpcContractEntryPath(entry), "--rpc-contract")
 	cmd.Env = append(os.Environ(), "AUTO_MIGRATE=invalid", "LRPC_MAX_OPEN=invalid")
 	data, err := cmd.CombinedOutput()
 	if err != nil || !json.Valid(data) {
 		t.Fatalf("%s contract: %v\n%s", entry, err, data)
 	}
 	return data
+}
+
+func rpcContractEntryPath(entry string) string {
+	if runtime.GOOS == "windows" {
+		entry += ".exe"
+	}
+	return filepath.Join("bin", entry)
 }

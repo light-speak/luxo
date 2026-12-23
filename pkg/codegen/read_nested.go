@@ -52,21 +52,24 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 	if g.isModelReference(model.Name) {
 		fmt.Fprintf(b, "func reference%sList(values []%s) []*%s { if values == nil { return nil }; refs := make([]*%s, len(values)); for i := range values { refs[i] = &values[i] }; return refs }\n\n", model.Name, model.Name, model.Name, model.Name)
 	}
-	fmt.Fprintf(b, "// ReadColumnar%s reads a complete columnar response.\n", model.Name)
-	fmt.Fprintf(b, "func ReadColumnar%s(data []byte) ([]%s, error) {\n", model.Name, model.Name)
+	writeStringParts(b, "// ReadColumnar", model.Name, " reads a complete columnar response.\n")
+	writeStringParts(b, "func ReadColumnar", model.Name, "(data []byte) ([]", model.Name, ", error) {\n")
+	depth := "1"
 	if !g.singleObjectDepth {
-		fmt.Fprintf(b, "return %s(data, 1)\n}\n\n", g.depthColumnarFunction("ReadColumnar"+model.Name))
-		fmt.Fprintf(b, "func %s(data []byte, depth int) ([]%s, error) {\n", g.depthColumnarFunction("ReadColumnar"+model.Name), model.Name)
+		depthFn := g.depthColumnarFunction("ReadColumnar" + model.Name)
+		writeStringParts(b, "return ", depthFn, "(data, 1)\n}\n\n")
+		writeStringParts(b, "func ", depthFn, "(data []byte, depth int) ([]", model.Name, ", error) {\n")
+		depth = "depth"
 	}
-	b.WriteString("r := codec.NewColumnarReader(data)\nif r.Err() != nil { return nil, r.Err() }\n")
-	if !g.singleObjectDepth {
-		b.WriteString("if r.Count() > 0 && depth > codec.MaxModelDepth { return nil, codec.ErrModelDepth }\n")
-	}
-	b.WriteString("dec := codec.NewDecoder(data[r.Offset():])\n")
-	fmt.Fprintf(b, "items := make([]%s, r.Count())\n", model.Name)
 	useArena := g.hasArenaFields(model, enums)
+	size := "_"
 	if useArena {
-		b.WriteString("var _arena []byte\nvar _arenaOff int\nif r.ArenaSize() > 0 { _arena = make([]byte, r.ArenaSize()) }\n")
+		size = "_arenaSize"
+	}
+	writeStringParts(b, "dec, count, ", size, " := codec.NewColumnarReader(data).Decoder(", depth, ")\n")
+	writeStringParts(b, "items := make([]", model.Name, ", count)\n")
+	if useArena {
+		b.WriteString("var _arena []byte\nvar _arenaOff int\nif _arenaSize > 0 { _arena = make([]byte, _arenaSize) }\n")
 	}
 	b.WriteString("for dec.NextField() {\nswitch dec.FieldID() {\n")
 	for _, f := range model.Fields {

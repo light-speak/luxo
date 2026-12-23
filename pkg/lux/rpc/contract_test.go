@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -123,6 +124,110 @@ func TestGatewayUsesLocalRoutesOnly(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("invalid gateway dispatch count")
+	}
+}
+
+func TestPrepareGatewaySelectsOfflineBeforeEnvironment(t *testing.T) {
+	const methodName = "svc:resolve:Product:tag"
+	definition := branchSchema(t, methodName, false).APIs[methodName]
+	callback := func(local *schema.Schema) error { return local.RegisterAPI(definition) }
+	addresses := map[string]string{"shop": "unused", "idle": "unused"}
+	const invalidEnvPath = "\x00"
+	t.Setenv("LRPC_MAX_OPEN", "invalid")
+	var output bytes.Buffer
+	startup, err := PrepareGateway([]string{"gateway", "--rpc-contract"}, &output, invalidEnvPath, "", addresses, callback)
+	if err != nil || startup.Clients != nil || !strings.Contains(output.String(), methodName) || !strings.Contains(output.String(), "idle") {
+		t.Fatalf("offline export consulted startup configuration: clients=%v, error=%v, output=%s", startup.Clients, err, &output)
+	}
+	output.Reset()
+	startup, err = PrepareGateway([]string{"gateway", "other", "--rpc-contract"}, &output, invalidEnvPath, "", addresses, callback)
+	if err == nil || !strings.HasPrefix(err.Error(), "load "+invalidEnvPath+":") || startup.Clients != nil || output.Len() != 0 {
+		t.Fatalf("a later argument selected the offline export: clients=%v, error=%v, output=%s", startup.Clients, err, &output)
+	}
+	refused := errors.New("fixture output failure")
+	reject := func(*schema.Schema) error { return refused }
+	if _, err := PrepareGateway([]string{"gateway", "--rpc-contract"}, &output, invalidEnvPath, "", addresses, reject); !errors.Is(err, refused) || !strings.HasPrefix(err.Error(), "RPC contract: ") {
+		t.Fatalf("offline export lost its failure context: %v", err)
+	}
+}
+
+func TestPrepareGatewayDefersSchemaRegistrationUntilRouterIsReady(t *testing.T) {
+	const methodName = "svc:resolve:Product:tag"
+	definition := branchSchema(t, methodName, false).APIs[methodName]
+	additions := 0
+	callback := func(local *schema.Schema) error {
+		additions++
+		return local.RegisterAPI(definition)
+	}
+	t.Setenv("LRPC_MAX_OPEN", "32")
+	t.Setenv("LRPC_UNARY_RESERVE", "8")
+	startup, err := PrepareGateway([]string{"gateway"}, io.Discard, os.DevNull, "", map[string]string{"shop": "unused"}, callback)
+	if err != nil || startup.Clients["shop"] == nil || additions != 0 {
+		t.Fatalf("gateway initialized its schema early or missed a client: clients=%v, error=%v, registrations=%d", startup.Clients, err, additions)
+	}
+	defer startup.Clients["shop"].Close()
+	router := api.NewRouter()
+	if err := startup.RegisterSchema(router); err != nil || additions != 1 {
+		t.Fatalf("gateway failed to register once: %v, registrations=%d", err, additions)
+	}
+}
+
+func TestGatewayStartupRegisterSchema(t *testing.T) {
+	const methodName = "svc:resolve:Product:tag"
+	for _, stage := range []string{"", "schema", "API schema", "RPC contracts"} {
+		t.Run("register "+stage, func(t *testing.T) {
+			router := api.NewRouter()
+			client := NewNamedClient("shop", "unused")
+			defer client.Close()
+			clients := map[string]*Client{"shop": client}
+			definition := branchSchema(t, methodName, false).APIs[methodName]
+			badSchema := errors.New("failed fixture registration")
+			if stage == "API schema" {
+				if err := router.Registry.Register("conflicting", definition.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			register := func(local *schema.Schema) error {
+				if local != router.Schema {
+					t.Fatal("gateway registered the wrong schema")
+				}
+				switch stage {
+				case "schema":
+					return badSchema
+				case "RPC contracts":
+					definition.RPCSignature = ""
+				}
+				return local.RegisterAPI(definition)
+			}
+			startup := GatewayStartup{Clients: clients, register: []func(*schema.Schema) error{register}}
+			err := startup.RegisterSchema(router)
+			if stage == "" {
+				name, ok := router.Registry.NameByID(definition.ID)
+				if err != nil || !ok || name != methodName || client.pool.contract == nil || !client.pool.contract.allows(definition.ID) {
+					t.Fatalf("registration failed, route=%q exists=%t error=%v", name, ok, err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), "register "+stage+": ") || client.pool.contract != nil {
+				t.Fatalf("registration failure at %s: %v", stage, err)
+			}
+			if stage == "schema" && !errors.Is(err, badSchema) || stage == "RPC contracts" && !errors.Is(err, ErrContractMismatch) {
+				t.Fatalf("registration hid the cause: %v", err)
+			}
+		})
+	}
+}
+
+func TestGatewayStartupRequiresRouterAndCallbacks(t *testing.T) {
+	var startup GatewayStartup
+	for _, router := range []*api.Router{nil, {}, {Schema: schema.New()}, {Registry: api.NewRouter().Registry}} {
+		if err := startup.RegisterSchema(router); !errors.Is(err, ErrContractMismatch) {
+			t.Fatalf("accepted incomplete router: %v", err)
+		}
+	}
+	startup.register = []func(*schema.Schema) error{nil}
+	if err := startup.RegisterSchema(api.NewRouter()); !errors.Is(err, ErrContractMismatch) {
+		t.Fatalf("accepted nil schema callback: %v", err)
 	}
 }
 

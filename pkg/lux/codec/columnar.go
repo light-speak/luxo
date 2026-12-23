@@ -334,6 +334,19 @@ func NewColumnarReader(buf []byte) *ColumnarReader {
 	return r
 }
 
+// Decoder opens the column payload for generated readers immediately after
+// reading its header. Invalid headers and excessive depth yield a failed
+// decoder and zero allocation sizes. Check Finish even for empty lists.
+func (r *ColumnarReader) Decoder(depth int) (*Decoder, int, int) {
+	if r.err != nil {
+		return &Decoder{err: r.err}, 0, 0
+	}
+	if r.count > 0 && depth > MaxModelDepth {
+		return &Decoder{err: ErrModelDepth}, 0, 0
+	}
+	return &Decoder{buf: r.buf[r.off:]}, r.count, r.arenaSize
+}
+
 // Keep construction small enough to inline so local readers stay on the stack.
 func (r *ColumnarReader) readHeader() {
 	// Read record count

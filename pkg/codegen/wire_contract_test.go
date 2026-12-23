@@ -41,16 +41,192 @@ event Changed(count: Int = 9)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Catalog.Models["Item"].Fields["vendor"].Role != wire.Relation || plan.Catalog.Events["Changed"].Fields["count"].Missing.Default != "9" {
+	if plan.Catalog.Models["Item"].Fields["vendor"].Role() != wire.Relation || plan.Catalog.Events["Changed"].Fields["count"].Missing().Default != "9" {
 		t.Fatal(plan.Catalog)
 	}
 	query := &schema.QueryCapabilities{Filters: []schema.QueryFilter{{Field: "kind", Operators: []string{"ne", "eq"}}}, Sorters: []string{"title", "id"}}
 	m, err := (schemaAPIInfo{query: query, params: []*ast.ParamDecl{{Name: "arg", Type: &ast.TypeRef{Name: "Int", Nullable: true}}}, optionalParams: map[string]bool{"arg": true}}).wireMethod()
-	if err != nil || m.Filters["kind"][0] != "eq" || m.Sorters[0] != "id" || m.Params["arg"].Missing.Policy != wire.UseNull {
+	if err != nil || m.Filters["kind"][0] != "eq" || m.Sorters[0] != "id" || m.Params["arg"].Missing().Policy != wire.UseNull {
 		t.Fatal(m, err)
 	}
 	if query.Filters[0].Operators[0] != "ne" || query.Sorters[0] != "title" {
 		t.Fatal("mutated compiler query order")
+	}
+}
+
+func TestWirePlanIndexesOwnershipForProjectedModels(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/shop/models.luxo", `model Item @noTime { id: Int @id title: String }
+model Unused @noTime { id: Int @id }`)
+	consumer := parseStreamEnumSource(t, "origin/billing/items.luxo", `extend Item { id: Int title: String }`)
+	plan, err := CompileWire([]*ast.File{consumer, owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.events.ModelFields) != 1 || !plan.events.ModelFields["Item"]["id"] || !plan.events.ModelFields["Item"]["title"] {
+		t.Fatalf("unexpected projection ownership: %v", plan.events.ModelFields)
+	}
+	if plan.Catalog.APIs["svc:batchLoad:Item"] == nil || plan.Catalog.APIs["svc:batchLoad:Unused"] != nil {
+		t.Fatalf("incorrect remote loaders: %v", plan.Catalog.APIs)
+	}
+	standalone := BuildEventContext([]*ast.File{owner, consumer}, "")
+	if !standalone.ModelFields["Unused"]["id"] {
+		t.Fatal("standalone event context lost direct access to owned model fields")
+	}
+}
+
+func TestWirePlanKeepsCustomExternalModelKeys(t *testing.T) {
+	file := parseStreamEnumSource(t, "origin/shop/models.luxo", `model Conventional @noTime { id: Int @id }
+model Shipment @noTime { ref: Int @id }
+model Ticket @noTime { id: UUID @id }`)
+	plan, err := CompileWire([]*ast.File{file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.events.ModelIDField) != 1 || len(plan.events.ModelIDType) != 1 {
+		t.Fatal("the plan retained redundant metadata for conventional keys")
+	}
+	gen, err := plan.NewGenerator(StableIDs{}, DriverPG, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ model, name, typ string }{
+		{"Conventional", "id", "Int"}, {"Shipment", "ref", "Int"}, {"Ticket", "id", "UUID"},
+	} {
+		if name, typ := gen.externalModelIDFieldName(tc.model), gen.externalModelIDTypeName(tc.model); name != tc.name || typ != tc.typ {
+			t.Errorf("%s: got %s %s, want %s %s", tc.model, name, typ, tc.name, tc.typ)
+		}
+	}
+}
+
+func TestWirePlanKeepsSingleServiceRoutesInFileOrder(t *testing.T) {
+	one := parseStreamEnumSource(t, "origin/notes/one.luxo", `api first(): Int { return 1 }`)
+	two := parseStreamEnumSource(t, "origin/notes/two.luxo", `api second(): Int { return 2 }`)
+	files := []*ast.File{two, one}
+	plan, err := CompileWire(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.modules != nil {
+		t.Fatal("a single service allocated a module lookup map")
+	}
+	if routes := plan.routes(files); len(routes) != 2 || routes[0].name != "second" || routes[1].name != "first" {
+		t.Fatalf("service routes changed order: %v", routes)
+	}
+	if routes := plan.routes([]*ast.File{{Name: "origin/elsewhere/main.luxo"}}); len(routes) != 0 {
+		t.Fatalf("routes leaked into an unrelated module: %v", routes)
+	}
+}
+
+func TestWirePlanInfersFromExpandedModelsAcrossFilesOfOneService(t *testing.T) {
+	base := &ast.ModelDecl{Name: "Entry", Fields: []*ast.FieldDecl{{Name: "label", Type: &ast.TypeRef{Name: "String"}}}}
+	child := &ast.ModelDecl{Name: "Note", Parents: []string{"Entry"}}
+	files := []*ast.File{
+		{Name: "origin/notes.luxo", Models: []*ast.ModelDecl{base}},
+		{Name: "origin/notes/model.luxo", Models: []*ast.ModelDecl{child}, APIs: []*ast.ApiDecl{{Name: "getNoteByLabel"}}},
+	}
+	plan, err := CompileWire(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	method := plan.Catalog.APIs["getNoteByLabel"]
+	if method.Service != "notes" || method.Result != "Note" || method.Params["label"].Type != "String" {
+		t.Fatalf("inferred method did not see the local inherited field: %+v", method)
+	}
+	if len(child.Fields) != 0 {
+		t.Fatal("contract inference mutated inherited source fields")
+	}
+}
+
+func TestWirePlanPreservesTheModelScopeOfProjectedAPIs(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/shop/models.luxo", `model Item @noTime { id: Int @id title: String }`)
+	projector := parseStreamEnumSource(t, "origin/billing/items.luxo", `extend Item { id: Int }
+api getItemById
+api getItemByTitle`)
+	other := parseStreamEnumSource(t, "origin/support/items.luxo", `api countItemsById`)
+	plan, err := CompileWire([]*ast.File{owner, projector, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method := plan.Catalog.APIs["getItemById"]; method.Service != "billing" || method.Result != "Item" || method.Params["id"].Type != "Int" {
+		t.Fatalf("projected field did not supply the inferred contract: %+v", method)
+	}
+	for _, name := range []string{"getItemByTitle", "countItemsById"} {
+		if method := plan.Catalog.APIs[name]; method.Result != "Void" || len(method.Params) != 0 {
+			t.Errorf("the owner model leaked into the scope of %s: %+v", name, method)
+		}
+	}
+	duplicate := &ast.File{Name: "origin/other/item.luxo", Models: owner.Models}
+	if _, err := CompileWire([]*ast.File{owner, duplicate}); err == nil || !strings.Contains(err.Error(), "duplicate wire model Item") {
+		t.Fatalf("duplicate ownership was not rejected: %v", err)
+	}
+}
+
+func TestWirePlanMergesLocalExtensionsWithoutAProjectionIndex(t *testing.T) {
+	models := parseStreamEnumSource(t, "origin/notes/models.luxo", `model Note @noTime { id: Int @id }
+model Tag @noTime { id: Int @id noteId: Int }
+model Comment @noTime { id: Int @id noteId: Int }`)
+	tags := parseStreamEnumSource(t, "origin/notes/tags.luxo", `extend Note { tags: [Tag] @by(noteId, id) }`)
+	comments := parseStreamEnumSource(t, "origin/notes/comments.luxo", `extend Note { comments: [Comment] @by(noteId, id) }`)
+	input := semantic.AnalyzeModules([]*ast.File{models, tags, comments})
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	plan, err := CompileWire(input.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := plan.Catalog.Models["Note"].Fields
+	if len(fields) != 3 || fields["tags"].Type != "[Tag]" || fields["comments"].Type != "[Comment]" ||
+		plan.events.ModelFields != nil || len(plan.Catalog.APIs) != 0 {
+		t.Fatal("merged local extension gained a projection or lost its relations", fields)
+	}
+}
+
+func TestWirePlanForScalarServices(t *testing.T) {
+	files := []*ast.File{
+		parseStreamEnumSource(t, "origin/counter/read.luxo", "api readCount(): Int { return 1 }"),
+		parseStreamEnumSource(t, "origin/report/read.luxo", "api readName(): String { return \"news\" }"),
+	}
+	plan, err := CompileWire(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.events != nil || len(plan.routes(files)) != 2 || plan.moduleRoutes("counter")[0].name != "readCount" || plan.moduleRoutes("report")[0].name != "readName" {
+		t.Fatal("scalar-only services retained object indexes or lost a route")
+	}
+	generator, err := plan.NewGenerator(StableIDs{APIs: map[string]int{"readCount": 1, "readName": 2}}, DriverPG, "example.com/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners, fields := generator.schemaModelOwnership(buildResult(files...))
+	if owners != nil || fields != nil || generator.events.ModulePath != "example.com/project/service" {
+		t.Fatal("scalar service needs only a module path")
+	}
+}
+
+func TestWirePlanKeepsValueOnlyAndEmptyProjects(t *testing.T) {
+	file := parseStreamEnumSource(t, "origin/state/events.luxo", `enum State { NEW OLD }
+event Changed(state: State = State.NEW)`)
+	plan, err := CompileWire([]*ast.File{file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Catalog.Models) != 0 || plan.Catalog.Models == nil || plan.events.ModelModule != nil ||
+		len(plan.Catalog.Events) != 1 || plan.events.Events["Changed"] == nil ||
+		plan.events.EnumModule["State"] != "state" || plan.events.Enums["State"] == nil {
+		t.Fatal("value-only project lost its declarations or allocated a model index")
+	}
+	empty, err := CompileWire(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Catalog.Models == nil || empty.Catalog.APIs == nil || empty.Catalog.Enums != nil || empty.Catalog.Events != nil ||
+		empty.events != nil {
+		t.Fatal("empty wire plan changed catalogue presence or retained unused indexes")
+	}
+	standalone := BuildEventContext(nil, "")
+	if standalone.ModelModule == nil || standalone.EventModule == nil || standalone.Events == nil || standalone.Enums == nil {
+		t.Fatal("standalone context maps must remain writable")
 	}
 }
 
@@ -155,7 +331,7 @@ func TestWireEntriesDistinguishMissingBuildsFromSchemaExports(t *testing.T) {
 	const project = "example.com/shop"
 	// Library callers without module builds can export registered schemas.
 	gateway, err := GenerateGatewayEntryChecked(result, project)
-	if err != nil || !bytes.Contains(gateway, []byte("contract.WriteGateway(os.Stdout")) {
+	if err != nil || !bytes.Contains(gateway, []byte(`rpc.PrepareGateway(os.Args, os.Stdout, ".env", "", map[string]string{`)) {
 		t.Fatalf("unbound gateway export: %v\n%s", err, gateway)
 	}
 	missing := EntryBackends{}.WithRPCModules(map[string]*GenerateResult{"shop": nil})
@@ -182,7 +358,7 @@ func TestWireValueAndMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"item": `"a\nb"`, "checked": "false", "ratio": "-0", "json": "null", "delay": "60000000000"} {
-		if got := plan.Catalog.Types["Cart"].Fields[name].Missing.Default; got != want {
+		if got := plan.Catalog.Types["Cart"].Fields[name].Missing().Default; got != want {
 			t.Error(name, got, want)
 		}
 	}
@@ -196,7 +372,7 @@ func TestWireValueAndMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := plan.Catalog.Types["Cart"].Fields
-	if len(fields) != 9 || fields["hidden"].Access != wire.Hidden || fields["visible"].Access != wire.Conditional || fields["internal"].Access != wire.Internal || fields["computed"].Role != wire.Computed {
+	if len(fields) != 9 || fields["hidden"].Access() != wire.Hidden || fields["visible"].Access() != wire.Conditional || fields["internal"].Access() != wire.Internal || fields["computed"].Role() != wire.Computed {
 		t.Fatal(fields)
 	}
 }
@@ -221,11 +397,11 @@ func TestWireMissingFollowsCreateAndUpdateHandlers(t *testing.T) {
 			} else if name == "prepared" {
 				want = wire.Missing{Default: `"test"`}
 			}
-			if !ok || f.Missing != want || !info.optionalParams[name] {
+			if !ok || f.Missing() != want || !info.optionalParams[name] {
 				t.Errorf("%s %s: got %#v want %#v", op, name, f, want)
 			}
 		}
-		if op == "update" && (m.Params["id"].Type != "Int" || m.Params["id"].Missing.Optional()) {
+		if op == "update" && (m.Params["id"].Type != "Int" || m.Params["id"].Missing().Optional()) {
 			t.Fatal("lost required update key")
 		}
 	}

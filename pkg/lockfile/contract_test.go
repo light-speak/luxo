@@ -18,12 +18,12 @@ import (
 func TestV3EffectiveSurfaceChanges(t *testing.T) {
 	previous := snapshotFixture()
 	previous.Models["Retired"] = &ModelLock{Fields: map[string]Field{}, NextID: 3}
-	previous.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", Role: wire.Key}
+	previous.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Role: wire.Key}}
 	previous.Types["T"].Fields["v"] = Field{ID: 1, Type: "State"}
 	previous.APIs["read"].Result = "T"
 	before := previous.APIs["read"]
 	after := snapshotFixture()
-	after.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", Access: wire.Conditional, Source: "other"}
+	after.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Access: wire.Conditional, Source: "other"}}
 	after.Types["T"].Service = "other"
 	after.Enums["State"] = []string{"NEW", "OLD", "THIRD"}
 	m := after.APIs["read"]
@@ -47,6 +47,58 @@ func TestV3EffectiveSurfaceChanges(t *testing.T) {
 	after.Enums["State"] = []string{"OLD"}
 	if changes := previous.BreakingChanges(after.Catalog); !hasBreakingPath(changes, "enum State") {
 		t.Fatal("lost input member ignored")
+	}
+}
+
+func TestFieldMetadataIsIndependentAcrossSnapshots(t *testing.T) {
+	source := snapshotFixture()
+	source.APIs["read"].Params["p"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: wire.IntegerDefault(1)}}
+	source.Models["M"].Fields["v"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Source: "origin", Access: wire.Conditional, Role: wire.Key}}
+	out := New()
+	if err := out.Update(source.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	original, err := out.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := *out
+	if err := out.Update(source.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []*LockFile{source, &before} {
+		view.APIs["read"].Params["p"].FieldOptions.Missing.Default = "99"
+		view.Models["M"].Fields["v"].FieldOptions.Source = "moved"
+	}
+	if encoded, err := out.Encode(); err != nil || !bytes.Equal(original, encoded) {
+		t.Fatalf("catalog or previous snapshot mutated the new lock: %s, %v", encoded, err)
+	}
+	restored, err := readLock(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := out.BreakingChanges(restored.Catalog); len(diff) != 0 {
+		t.Fatalf("round trip changed field details: %v", diff)
+	}
+	if encoded, err := restored.Encode(); err != nil || !bytes.Equal(original, encoded) {
+		t.Fatalf("round trip changed lock bytes: %s, %v", encoded, err)
+	}
+}
+
+func TestBreakingChangesKeepsSortedFieldPaths(t *testing.T) {
+	previous, current := snapshotFixture(), snapshotFixture()
+	previous.APIs["read"].Params["p"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: wire.IntegerDefault(1)}}
+	current.APIs["read"].Params["p"] = Field{ID: 1, Type: "Int", FieldOptions: &FieldOptions{Missing: wire.IntegerDefault(2)}}
+	current.Models["M"].Fields["v"] = Field{ID: 1, Type: "String"}
+	current.Events["E"].Fields["item"] = Field{ID: 2, Type: "Int"}
+	changes := previous.BreakingChanges(current.Catalog)
+	want := []BreakingChange{
+		{"api read.p default", "default 1", "default 2"},
+		{Path: "event E.item", After: "Int"},
+		{"model M.v", "Int", "String"},
+	}
+	if !slices.Equal(changes, want) {
+		t.Fatalf("breaking changes = %v, want %v", changes, want)
 	}
 }
 

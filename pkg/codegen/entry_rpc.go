@@ -1,14 +1,17 @@
 package codegen
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/lux/rpc/contract"
 )
 
-const entryProtocolImports = "\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n\t\"github.com/light-speak/luxo/pkg/lux/rpc/contract\"\n"
+const entryLuviaImport = "\t\"github.com/light-speak/luxo/pkg/lux/luvia\"\n"
+const entryProtocolImports = entryLuviaImport + "\t\"github.com/light-speak/luxo/pkg/lux/rpc/contract\"\n"
 
 type compiledRPCMethod struct {
 	id                      int
@@ -107,7 +110,7 @@ func (modules *compiledRPCModules) declarations(entry moduleInfo) (map[string]co
 
 // The same method literals feed the offline manifest and the live client.
 // No foreign service code or schema file is needed at startup.
-func (modules *compiledRPCModules) writeLoaderMethods(b *strings.Builder, caller moduleInfo, entries []moduleInfo) string {
+func (modules *compiledRPCModules) writeLoaderMethods(b *bytes.Buffer, caller moduleInfo, entries []moduleInfo) string {
 	if len(caller.remoteMethods) == 0 {
 		return "nil"
 	}
@@ -130,7 +133,7 @@ func (modules *compiledRPCModules) writeLoaderMethods(b *strings.Builder, caller
 	return dependencies.String()
 }
 
-func writeLoaderClients(b *strings.Builder, caller moduleInfo, entries []moduleInfo) {
+func writeLoaderClients(b *bytes.Buffer, caller moduleInfo, entries []moduleInfo) {
 	for i, provider := range entries {
 		if len(caller.remoteMethods[provider.name]) == 0 {
 			continue
@@ -144,26 +147,38 @@ type rpcEntry uint8
 const (
 	rpcApplication rpcEntry = iota
 	rpcService
-	rpcGateway
 )
 
 // Export only compiled metadata. In particular, avoid loading .env, running
 // migrations or dialing a remote service just to check a rollout.
-func writeContractExport(b *strings.Builder, modules []moduleInfo, entry rpcEntry, dependencies, image string) {
-	b.WriteString("\tif len(os.Args)>1 && os.Args[1]==\"--rpc-contract\" {\n")
-	b.WriteString("\t\tcheckStartup(\"fatal: RPC contract:\", contract.")
+func writeContractExport(b *bytes.Buffer, modules []moduleInfo, entry rpcEntry, dependencies, image string) {
+	b.WriteString("\tif contract.Requested(os.Args) {\n")
+	b.WriteString("\t\tentrypoint.ExitOnError(\"fatal: RPC contract:\", contract.")
 	switch entry {
-	case rpcGateway:
-		fmt.Fprintf(b, "WriteGateway(os.Stdout, %q, rpcAddresses", image)
 	case rpcService:
-		fmt.Fprintf(b, "WriteService(os.Stdout, %q, %q, %s", image, modules[0].name, dependencies)
+		b.WriteString("WriteService(os.Stdout, ")
+		writeEntryStringLiteral(b, image)
+		b.WriteString(", ")
+		writeEntryStringLiteral(b, modules[0].name)
+		b.WriteString(", ")
+		b.WriteString(dependencies)
 	case rpcApplication:
 		b.WriteString("WriteApplication(os.Stdout")
 	}
+	writeEntrySchemaCallbacks(b, modules)
+	b.WriteString("))\n\t\treturn\n\t}\n")
+}
+
+func writeEntrySchemaCallbacks(b *bytes.Buffer, modules []moduleInfo) {
 	for _, m := range modules {
 		if m.hasSchema {
-			fmt.Fprintf(b, ", %s_luxo.RegisterSchema", m.name)
+			b.WriteString(", ")
+			b.WriteString(m.name)
+			b.WriteString("_luxo.RegisterSchema")
 		}
 	}
-	b.WriteString("))\n\t\treturn\n\t}\n")
+}
+
+func writeEntryStringLiteral(b *bytes.Buffer, value string) {
+	b.Write(strconv.AppendQuote(b.AvailableBuffer(), value))
 }

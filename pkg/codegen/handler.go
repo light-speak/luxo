@@ -143,6 +143,7 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	// derived from what the generated code actually references (e.g. a module
 	// whose native list handlers all became columnar no longer needs codec).
 	var b strings.Builder
+	b.Grow(initialSourceSize(1024 * int64(len(declarations))))
 	selectionModels := g.collectSelectionModels(result, allModels)
 	g.addHandlerBindingSymbols(selectionModels)
 	g.addImportBindingSymbols(features.crossEventImports)
@@ -195,14 +196,14 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 
 	body := b.String()
 	var out strings.Builder
+	out.Grow(512)
 	writeHeader(&out, packageName, "handler.gen.go")
 	g.writeHandlerImports(&out, result, allModels, features, strings.Contains(body, "codec."), body, selectorImports)
 	generateSelectedColumnHelper(&out)
 	for _, model := range selectionModels {
 		g.generateSQLColumnSelector(&out, model, enums)
 	}
-	out.WriteString(body)
-	return []byte(out.String()), nil
+	return joinGeneratedSource(out.String(), body), nil
 }
 
 func (g *GeneratorContext) needsInternalModelHandlers(result *semantic.Result, models []*ast.ModelDecl, enums map[string]bool) bool {

@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
@@ -17,7 +18,7 @@ func modulesNeedDatabase(modules []moduleInfo) bool {
 	return false
 }
 
-func writeStatelessModuleApp(b *strings.Builder, name string) {
+func writeStatelessModuleApp(b *bytes.Buffer, name string) {
 	fmt.Fprintf(b, "\t%sApp, err := %s_luxo.New(ctx)\n", name, name)
 	b.WriteString("\tif err != nil {\n")
 	fmt.Fprintf(b, "\t\tfmt.Fprintf(os.Stderr, \"fatal: %s: %%v\\n\", err)\n", name)
@@ -65,6 +66,7 @@ func appUsesDatabase(result *semantic.Result) bool {
 
 func generateStatelessAppFile(packageName string, events bool) []byte {
 	var b strings.Builder
+	b.Grow(512 + len(packageName))
 	writeHeader(&b, packageName, "app.gen.go")
 	b.WriteString("import (\n\t\"context\"\n\t\"github.com/light-speak/luxo/pkg/lux/queue\"\n")
 	if events {

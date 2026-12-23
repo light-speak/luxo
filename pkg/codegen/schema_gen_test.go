@@ -292,18 +292,26 @@ func TestSchemaPreservesNullableRoot(t *testing.T) {
 				}
 				var exported struct {
 					APIs map[string]struct {
+						ReturnList     bool `json:"returnList"`
 						ReturnNullable bool `json:"returnNullable"`
 					} `json:"apis"`
 				}
 				if err := json.Unmarshal(data, &exported); err != nil {
 					t.Fatal(err)
 				}
-				if exported.APIs["read"].ReturnNullable != nullable {
-					t.Fatalf("lost root nullability: %s", data)
+				if api, ok := exported.APIs["read"]; !ok || api.ReturnNullable != nullable || api.ReturnList != list || len(exported.APIs) != 1 {
+					t.Fatalf("lost public API shape or exported an internal method: %s", data)
 				}
 				code := string(generator.generateSchemaFile(result, "generated", nil))
-				want := fmt.Sprintf("ReturnType: %q, ReturnList: %v, ReturnNullable: %v", "Int", list, nullable)
-				if strings.Count(code, want) != 2 {
+				want := `ReturnType: "Int",`
+				if list {
+					want += " ReturnList: true,"
+				}
+				if nullable {
+					want += " ReturnNullable: true,"
+				}
+				if strings.Count(code, want+"\n") != 2 || strings.Count(code, "Internal: true,") != 1 ||
+					strings.Contains(code, "Internal: false") || strings.Contains(code, "ReturnList: false") || strings.Contains(code, "ReturnNullable: false") {
 					t.Fatalf("public/internal metadata mismatch: %s", code)
 				}
 			})
@@ -659,7 +667,7 @@ func TestWriteAPIRegistrationSchema(t *testing.T) {
 	}
 	retType := &ast.TypeRef{Name: "User"}
 
-	generator.writeAPIRegistrationSchema(&b, schemaAPIInfo{name: "createUser", moduleName: "user", params: params, returnType: retType}, nil)
+	generator.writeAPIRegistrationSchema(&b, schemaAPIInfo{name: "createUser", moduleName: "user", params: params, returnType: retType}, nil, "")
 	src := b.String()
 
 	checks := []string{
@@ -688,7 +696,7 @@ func TestWriteAPIRegistrationSchemaListParam(t *testing.T) {
 
 	var b strings.Builder
 	params := []*ast.ParamDecl{{Name: "tags", Type: &ast.TypeRef{Name: "String", IsList: true}}}
-	generator.writeAPIRegistrationSchema(&b, schemaAPIInfo{name: "search", moduleName: "search", params: params}, nil)
+	generator.writeAPIRegistrationSchema(&b, schemaAPIInfo{name: "search", moduleName: "search", params: params}, nil, "")
 	if src := b.String(); !strings.Contains(src, `Name: "tags", Type: schema.FieldString, TypeName: "String", IsList: true`) {
 		t.Fatalf("list parameter metadata missing:\n%s", src)
 	}
@@ -1197,7 +1205,7 @@ func TestWriteAPIRegistrationSchema_Paginated(t *testing.T) {
 	generator := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{APIs: map[string]int{"listUser": 30}}})
 
 	var b strings.Builder
-	generator.writeAPIRegistrationSchema(&b, schemaAPIInfo{name: "listUser", moduleName: "user", returnType: &ast.TypeRef{Name: "User", IsList: true}, paginated: true, defaultPageSize: 20}, nil)
+	generator.writeAPIRegistrationSchema(&b, schemaAPIInfo{name: "listUser", moduleName: "user", returnType: &ast.TypeRef{Name: "User", IsList: true}, paginated: true, defaultPageSize: 20}, nil, "")
 	src := b.String()
 
 	if !strings.Contains(src, "Paginated: true") {

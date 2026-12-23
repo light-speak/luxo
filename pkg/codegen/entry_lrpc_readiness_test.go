@@ -124,8 +124,9 @@ func assertGeneratedGatewayReadiness(t *testing.T, result *semantic.Result) {
 	if !strings.Contains(string(gateway), "gw.ServeWithReadiness(Version,") || !strings.Contains(string(gateway), rpcReadinessImport) {
 		t.Fatal("gateway did not expose readiness")
 	}
-	bind := strings.Index(string(gateway), "rpc.BindGatewayClients(rpcClients, gw.Router.Schema)")
-	if bind < strings.Index(string(gateway), "gw.Router.Registry.RegisterSchemaAPIs(") || bind > strings.Index(string(gateway), "gw.ServeWithReadiness(") {
+	callbacks := strings.Index(string(gateway), "}, alpha_luxo.RegisterSchema, beta_luxo.RegisterSchema)")
+	bind := strings.Index(string(gateway), "startup.RegisterSchema(gw.Router)")
+	if callbacks < 0 || bind <= callbacks || bind > strings.Index(string(gateway), "gw.ServeWithReadiness(") {
 		t.Fatal("gateway must bind the caller's schema before opening connections")
 	}
 	for _, module := range []string{"alpha", "beta"} {

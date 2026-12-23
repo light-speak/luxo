@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -16,15 +17,15 @@ func (g *GeneratorContext) generateReadJSONInput(b *strings.Builder, model *ast.
 	if plan := g.instanceSaves[model.Name]; plan != nil {
 		plan.writeInputReaders(b, "v", depthMethod, "JSON", g.singleObjectDepth)
 	} else {
-		fmt.Fprintf(b, "// ReadJSONInput decodes a complete input into independently owned fields.\nfunc (v *%s) ReadJSONInput(raw []byte) error {\n", model.Name)
+		writeStringParts(b, "// ReadJSONInput decodes a complete input into independently owned fields.\nfunc (v *", model.Name, ") ReadJSONInput(raw []byte) error {\n")
 		if !g.singleObjectDepth {
-			fmt.Fprintf(b, "\treturn v.%s(raw, 1)\n}\n\n", depthMethod)
-			fmt.Fprintf(b, "func (v *%s) %s(raw []byte, depth int) error {\n", model.Name, depthMethod)
+			writeStringParts(b, "\treturn v.", depthMethod, "(raw, 1)\n}\n\n")
+			writeStringParts(b, "func (v *", model.Name, ") ", depthMethod, "(raw []byte, depth int) error {\n")
 			writeModelDepthGuard(b, "return codec.ErrModelDepth")
 		}
 	}
 	g.writeJSONInputBody(b, model, fields, enums, false)
-	fmt.Fprintf(b, "// ReadJSONInput%sList decodes an owned, bounded input list.\nfunc ReadJSONInput%sList(raw []byte) ([]%s, error) {\n", model.Name, model.Name, model.Name)
+	writeStringParts(b, "// ReadJSONInput", model.Name, "List decodes an owned, bounded input list.\nfunc ReadJSONInput", model.Name, "List(raw []byte) ([]", model.Name, ", error) {\n")
 	g.writeJSONInputList(b, model.Name, false)
 	b.WriteString("}\n\n")
 	g.generateJSONInputDepthCheck(b, model, fields, enums)
@@ -36,11 +37,15 @@ func (g *GeneratorContext) writeJSONInputBody(b *strings.Builder, model *ast.Mod
 	}
 	b.WriteString("\tif err := jsonutil.VisitObject(raw, func(name, value []byte) error {\n\t\tswitch string(name) {\n")
 	for i, field := range fields {
-		fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
+		b.WriteString("\t\tcase ")
+		writeGoString(b, field.Name)
+		b.WriteString(":\n")
 		g.writeJSONInputPreviousDepth(b, field, enums, i, identity)
 	}
-	fmt.Fprintf(b, "\t\tdefault: return fmt.Errorf(%q, name)\n\t\t}\n\t}); err != nil { return err }\n", model.Name+": unknown field %q")
-	fmt.Fprintf(b, "\tvar out %s\n", model.Name)
+	b.WriteString("\t\tdefault: return fmt.Errorf(")
+	writeGoString(b, model.Name+": unknown field %q")
+	b.WriteString(", name)\n\t\t}\n\t}); err != nil { return err }\n")
+	writeStringParts(b, "\tvar out ", model.Name, "\n")
 	if plan := g.instanceSaves[model.Name]; plan != nil && !identity {
 		plan.write(b, "out._luxoSaveConstructed = true\n")
 	}
@@ -75,8 +80,10 @@ func (g *GeneratorContext) writeJSONInputField(b *strings.Builder, model *ast.Mo
 	if !field.Type.IsList && (identity || g.instanceSaves[model.Name] == nil && mode != inputFieldDefaulted) {
 		if reader := directJSONInputReader(field.Type.Name, enums[field.Type.Name]); reader != "" {
 			method := jsonFieldMethod(!identity && mode == inputFieldRequired, field.Type.Nullable)
-			fmt.Fprintf(b, "\tif err := jsonutil.%s(fields[%d], &out.%s, jsonutil.%s); err != nil { return fmt.Errorf(%q, err) }\n",
-				method, index, str.Capitalize(field.Name), reader, model.Name+"."+field.Name+": %w")
+			writeStringParts(b, "\tif err := jsonutil.", method, "(fields[", strconv.Itoa(index), "], &out.",
+				str.Capitalize(field.Name), ", jsonutil.", reader, "); err != nil { return fmt.Errorf(")
+			writeGoString(b, model.Name+"."+field.Name+": %w")
+			b.WriteString(", err) }\n")
 			return
 		}
 	}
@@ -98,7 +105,7 @@ func (g *GeneratorContext) writeJSONInputField(b *strings.Builder, model *ast.Mo
 	if !field.Type.IsList && (field.Type.Nullable || isRelationField(field, enums)) {
 		value = "&value"
 	}
-	fmt.Fprintf(b, "\t\tout.%s = %s\n", str.Capitalize(field.Name), value)
+	writeStringParts(b, "\t\tout.", str.Capitalize(field.Name), " = ", value, "\n")
 	if field.Type.Nullable {
 		b.WriteString("\t\t}\n")
 	}
@@ -151,7 +158,7 @@ func (g *GeneratorContext) writeJSONInputValue(b *strings.Builder, field *ast.Fi
 }
 
 func (g *GeneratorContext) writeJSONInputList(b *strings.Builder, name string, isEnum bool, modes ...bool) {
-	fmt.Fprintf(b, "\t\t\treturn jsonutil.ParseArrayBounded(raw, codec.MaxArrayElements, func(item []byte) (%s, error) {\n", mapBaseType(name))
+	writeStringParts(b, "\t\t\treturn jsonutil.ParseArrayBounded(raw, codec.MaxArrayElements, func(item []byte) (", mapBaseType(name), ", error) {\n")
 	g.writeJSONInputScalar(b, name, isEnum, "item", "\t\t\t\t", modes...)
 	b.WriteString("\t\t\t})\n")
 }
@@ -182,22 +189,24 @@ func directJSONInputReader(name string, isEnum bool) string {
 
 func (g *GeneratorContext) writeJSONInputScalar(b *strings.Builder, name string, isEnum bool, raw, indent string, modes ...bool) {
 	if reader := directJSONInputReader(name, isEnum); reader != "" {
-		fmt.Fprintf(b, "%sreturn jsonutil.%s(%s)\n", indent, reader, raw)
+		writeStringParts(b, indent, "return jsonutil.", reader, "(", raw, ")\n")
 		return
 	}
 	switch {
 	case name == "Duration":
-		fmt.Fprintf(b, "%svalue, err := jsonutil.ParseInt64(%s); return time.Duration(value), err\n", indent, raw)
+		writeStringParts(b, indent, "value, err := jsonutil.ParseInt64(", raw, "); return time.Duration(value), err\n")
 	case isEnum || name == "UUID" || name == "Decimal":
 		writeJSONInputTextConversion(b, name, isEnum, raw, indent)
 	default:
-		if len(modes) > 0 && modes[0] {
-			fmt.Fprintf(b, "%svar value %s; err := value.readIdentityInput(%s, depth+1); return value, err\n", indent, name, raw)
-		} else if len(modes) > 0 {
-			fmt.Fprintf(b, "%svar value %s; err := value.%s(%s, depth+1); return value, err\n", indent, name, g.valueDepthMethod(name, "readJSONInputDepth"), raw)
-		} else {
-			fmt.Fprintf(b, "%svar value %s; err := value.ReadJSONInput(%s); return value, err\n", indent, name, raw)
+		method, depth := "ReadJSONInput", ""
+		if len(modes) > 0 {
+			depth = ", depth+1"
+			method = "readIdentityInput"
+			if !modes[0] {
+				method = g.valueDepthMethod(name, "readJSONInputDepth")
+			}
 		}
+		writeStringParts(b, indent, "var value ", name, "; err := value.", method, "(", raw, depth, "); return value, err\n")
 	}
 }
 

@@ -30,7 +30,7 @@ func TestReadLockRoundTrip(t *testing.T) {
 	if err := lf.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if lf.FieldID("模型", "名称") != 2 || lf.APIs["read"].Result != "[模型]?" || lf.APIs["read"].Params["id"].Missing.Default != "9" {
+	if lf.FieldID("模型", "名称") != 2 || lf.APIs["read"].Result != "[模型]?" || lf.APIs["read"].Params["id"].Missing().Default != "9" {
 		t.Fatal("reader retained input buffers or lost metadata")
 	}
 	var std LockFile
@@ -116,5 +116,20 @@ func TestReadLockPreservesDecodedNames(t *testing.T) {
 	lf, err := readLock([]byte(raw))
 	if err != nil || lf.FieldID("\U0001f600", "名称") != 2 || lf.APIs["read"].Result != "[\U0001f600]?" {
 		t.Fatal("lost escaped names", err)
+	}
+}
+
+func TestReadLockCollectionBoundaries(t *testing.T) {
+	for _, raw := range []string{
+		`{"version":3,}`, `{"version":3,"models":{"M":{},}}`,
+		`{"version":3,"models":{"M":{}, 1:{}}}`, `{"version":3,"models":{"M":[]}}`,
+		`{"version":3,"enums":{"E":["A",]}}`, `{"version":3,"enums":{"E":["A",{}]}}`,
+		`{"version":3,"enums":{"E":["A",}}`,
+	} {
+		assertBadRead(t, raw, "")
+	}
+	lf, err := readLock([]byte(`{"version":3,"next_api_id":-0,"models":{},"apis":{},"enums":{"E":[]}}`))
+	if err != nil || lf.NextAPIID != 0 || lf.Models == nil || lf.APIs == nil || lf.Enums["E"] != nil {
+		t.Fatalf("empty collections or signed zero changed: %v, %v", lf, err)
 	}
 }

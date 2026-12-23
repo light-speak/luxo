@@ -16,8 +16,46 @@ import (
 // the per-service declarations for handlers, registrations and client schemas.
 type WirePlan struct {
 	Catalog wire.Catalog
-	modules map[string][]schemaAPIInfo
-	events  *EventContext
+
+	firstRoutes []schemaAPIInfo
+	modules     map[string][]schemaAPIInfo
+	events      *EventContext
+}
+
+type projectDeclarationCounts struct {
+	apis, models, types, sealed, variants, events, enums int
+}
+
+func countProjectDeclarations(files []*ast.File) (counts projectDeclarationCounts) {
+	for _, file := range files {
+		counts.apis += len(file.APIs)
+		counts.models += len(file.Models)
+		counts.types += len(file.Types)
+		counts.sealed += len(file.Sealeds)
+		counts.events += len(file.Events)
+		counts.enums += len(file.Enums)
+		for _, declaration := range file.Sealeds {
+			counts.variants += len(declaration.Variants)
+		}
+	}
+	return counts
+}
+
+func newWireCatalog(counts projectDeclarationCounts) wire.Catalog {
+	catalog := wire.Catalog{
+		APIs:   make(map[string]*wire.Method, counts.apis),
+		Models: make(map[string]*wire.Object, counts.models),
+	}
+	if count := counts.types + counts.sealed + counts.variants; count > 0 {
+		catalog.Types = make(map[string]*wire.Object, count)
+	}
+	if counts.events > 0 {
+		catalog.Events = make(map[string]*wire.Object, counts.events)
+	}
+	if counts.enums > 0 {
+		catalog.Enums = make(map[string][]string, counts.enums)
+	}
+	return catalog
 }
 
 // CompileWire consumes the analyzed compilation view, never source text or
@@ -25,20 +63,18 @@ type WirePlan struct {
 func CompileWire(files []*ast.File) (*WirePlan, error) {
 	files = mergeModuleExtensions(inferred.ExpandedFiles(files))
 	view := &semantic.Result{Files: files}
-	events := BuildEventContext(files, "")
-	g := (&GeneratorContext{events: events}).withWireDeclarations(view)
+	counts := countProjectDeclarations(files)
+	// Index field ownership for projected models and store non-conventional keys.
+	var events *EventContext
+	if counts.models+counts.types+counts.sealed+counts.events+counts.enums > 0 {
+		events = buildEventContext(files, "", counts, false)
+	}
+	g := GeneratorContext{events: events, objectDefaults: collectObjectDefaults(files)}
+	g.bindModelReferences(view)
 	enums := collectEnums(view)
-	plan := &WirePlan{events: events, modules: make(map[string][]schemaAPIInfo), Catalog: wire.Catalog{
-		APIs: make(map[string]*wire.Method), Models: make(map[string]*wire.Object),
-	}}
-	groups := make(map[string][]*ast.File)
-	var order []string
+	plan := &WirePlan{events: events, Catalog: newWireCatalog(counts)}
 	for _, file := range files {
 		module := moduleNameFromFile(file.Name)
-		if _, ok := groups[module]; !ok {
-			order = append(order, module)
-		}
-		groups[module] = append(groups[module], file)
 		if err := g.collectWireObjects(&plan.Catalog, file, module, enums); err != nil {
 			return nil, err
 		}
@@ -48,21 +84,78 @@ func CompileWire(files []*ast.File) (*WirePlan, error) {
 			return nil, err
 		}
 	}
-	for _, module := range order {
-		apis := g.collectSchemaAPIsWithOwnership(&semantic.Result{Files: groups[module]}, enums, events.ModelModule, events.ModelFields)
-		plan.modules[module] = apis
-		for _, api := range apis {
-			if _, exists := plan.Catalog.APIs[api.name]; exists {
-				return nil, fmt.Errorf("duplicate wire method %s", api.name)
-			}
-			method, err := api.wireMethod()
-			if err != nil {
-				return nil, err
-			}
-			plan.Catalog.APIs[api.name] = method
-		}
+	if err := plan.collectWireModules(&g, files, enums); err != nil {
+		return nil, err
 	}
 	return plan, nil
+}
+
+func (plan *WirePlan) collectWireModules(g *GeneratorContext, files []*ast.File, enums map[string]bool) error {
+	if len(files) == 0 {
+		return nil
+	}
+	first := moduleNameFromFile(files[0].Name)
+	for _, file := range files[1:] {
+		if moduleNameFromFile(file.Name) != first {
+			return plan.collectMultipleWireModules(g, files, enums)
+		}
+	}
+	// A single service owns every declared model after extensions are validated.
+	return plan.collectWireModule(g, files, enums, g.modelDeclarations)
+}
+
+func (plan *WirePlan) collectMultipleWireModules(g *GeneratorContext, files []*ast.File, enums map[string]bool) error {
+	groups := make(map[string][]*ast.File)
+	var order []string
+	for _, file := range files {
+		module := moduleNameFromFile(file.Name)
+		if _, ok := groups[module]; !ok {
+			order = append(order, module)
+		}
+		groups[module] = append(groups[module], file)
+	}
+	for _, module := range order {
+		serviceFiles := groups[module]
+		// Inferred APIs in separate services see their own models and projections.
+		if err := plan.collectWireModule(g, serviceFiles, enums, inferred.ModelsForAPIs(serviceFiles)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (plan *WirePlan) modelOwnership() (map[string]string, map[string]map[string]bool) {
+	if plan.events == nil {
+		return nil, nil
+	}
+	return plan.events.ModelModule, plan.events.ModelFields
+}
+
+func (plan *WirePlan) collectWireModule(g *GeneratorContext, files []*ast.File, enums map[string]bool, models map[string]*ast.ModelDecl) error {
+	owners, fields := plan.modelOwnership()
+	apis := g.collectSchemaAPIsWithModels(&semantic.Result{Files: files}, enums, owners, fields, models)
+	for _, api := range apis {
+		if _, exists := plan.Catalog.APIs[api.name]; exists {
+			return fmt.Errorf("duplicate wire method %s", api.name)
+		}
+		method, err := api.wireMethod()
+		if err != nil {
+			return err
+		}
+		plan.Catalog.APIs[api.name] = method
+	}
+	if len(apis) == 0 {
+		return nil
+	}
+	if plan.firstRoutes == nil {
+		plan.firstRoutes = apis
+		return nil
+	}
+	if plan.modules == nil {
+		plan.modules = make(map[string][]schemaAPIInfo)
+	}
+	plan.modules[apis[0].moduleName] = apis
+	return nil
 }
 
 func (api schemaAPIInfo) wireMethod() (*wire.Method, error) {
@@ -79,7 +172,8 @@ func (api schemaAPIInfo) wireMethod() (*wire.Method, error) {
 			m.Mode = "nativeStream"
 		}
 	}
-	for _, p := range api.params {
+	var options wire.FieldOptionsBuffer
+	for i, p := range api.params {
 		if _, ok := m.Params[p.Name]; ok {
 			return nil, fmt.Errorf("duplicate wire parameter %s.%s", api.name, p.Name)
 		}
@@ -87,7 +181,7 @@ func (api schemaAPIInfo) wireMethod() (*wire.Method, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s.%s: %w", api.name, p.Name, err)
 		}
-		m.Params[p.Name] = wire.Field{Type: wire.TypeName(p.Type), Missing: missing}
+		m.Params[p.Name] = wire.Field{Type: wire.TypeName(p.Type), FieldOptions: options.Copy(wire.FieldOptions{Missing: missing}, len(api.params)-i)}
 	}
 	if q := api.query; q != nil {
 		if len(q.Filters) > 0 {
@@ -173,9 +267,6 @@ func (plan *WirePlan) CheckModules(modules map[string]*GenerateResult, ids Stabl
 
 func (g *GeneratorContext) collectWireObjects(c *wire.Catalog, file *ast.File, module string, enums map[string]bool) error {
 	for _, decl := range file.Enums {
-		if c.Enums == nil {
-			c.Enums = make(map[string][]string)
-		}
 		if _, exists := c.Enums[decl.Name]; exists {
 			return fmt.Errorf("duplicate wire enum %s", decl.Name)
 		}
@@ -190,9 +281,6 @@ func (g *GeneratorContext) collectWireObjects(c *wire.Catalog, file *ast.File, m
 			return err
 		}
 		c.Models[model.Name] = obj
-	}
-	if c.Types == nil && len(file.Types)+len(file.Sealeds) > 0 {
-		c.Types = make(map[string]*wire.Object)
 	}
 	for _, typ := range file.Types {
 		if c.Types[typ.Name] != nil {
@@ -210,9 +298,6 @@ func (g *GeneratorContext) collectWireObjects(c *wire.Catalog, file *ast.File, m
 		}
 	}
 	for _, e := range file.Events {
-		if c.Events == nil {
-			c.Events = make(map[string]*wire.Object)
-		}
 		if c.Events[e.Name] != nil {
 			return fmt.Errorf("duplicate wire event %s", e.Name)
 		}
@@ -248,17 +333,18 @@ func addWireSealed(types map[string]*wire.Object, module string, decl *ast.Seale
 
 func wireParams(module, kind string, params []*ast.ParamDecl) (*wire.Object, error) {
 	o := &wire.Object{Service: module, Kind: kind, Fields: make(map[string]wire.Field, len(params))}
-	for _, p := range params {
+	var options wire.FieldOptionsBuffer
+	for i, p := range params {
 		if _, ok := o.Fields[p.Name]; ok {
 			return nil, fmt.Errorf("duplicate payload parameter %s", p.Name)
 		}
 		field := wire.Field{Type: wire.TypeName(p.Type)}
 		if p.Default != nil {
-			var err error
-			field.Missing, err = wireDefault(p.Type, p.Default)
+			missing, err := wireDefault(p.Type, p.Default)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", p.Name, err)
 			}
+			field.FieldOptions = options.Copy(wire.FieldOptions{Missing: missing}, len(params)-i)
 		}
 		o.Fields[p.Name] = field
 	}
@@ -280,19 +366,20 @@ func (g *GeneratorContext) collectWireExtensions(c *wire.Catalog, file *ast.File
 }
 
 func (g *GeneratorContext) addWireFields(o *wire.Object, model *ast.ModelDecl, fields []*ast.FieldDecl, source string, enums map[string]bool) error {
-	for _, f := range fields {
+	var options wire.FieldOptionsBuffer
+	for i, f := range fields {
 		if f.Type == nil {
 			continue
 		}
 		if existing, ok := o.Fields[f.Name]; ok {
 			// An imported projection can repeat an owned field. It cannot replace
 			// its definition or claim another extension's slot.
-			if source != "" && existing.Source == "" && existing.Type == wire.TypeName(f.Type) {
+			if source != "" && existing.Source() == "" && existing.Type == wire.TypeName(f.Type) {
 				continue
 			}
 			return fmt.Errorf("conflicting wire field %s.%s", model.Name, f.Name)
 		}
-		field := wire.Field{Type: wire.TypeName(f.Type), Source: source}
+		field := wire.FieldOptions{Source: source}
 		switch {
 		case hasDirective(f.Directives, "hidden"):
 			field.Access = wire.Hidden
@@ -319,14 +406,17 @@ func (g *GeneratorContext) addWireFields(o *wire.Object, model *ast.ModelDecl, f
 			}
 			field.Missing = missing
 		}
-		o.Fields[f.Name] = field
+		o.Fields[f.Name] = wire.Field{Type: wire.TypeName(f.Type), FieldOptions: options.Copy(field, len(fields)-i)}
 	}
 	return nil
 }
 
 // NewGenerator binds the project's route declarations to one numbered snapshot.
 func (plan *WirePlan) NewGenerator(ids StableIDs, driver DBDriver, modulePath string) (*GeneratorContext, error) {
-	events := *plan.events
+	var events EventContext
+	if plan.events != nil {
+		events = *plan.events
+	}
 	if modulePath != "" {
 		events.ModulePath = modulePath + "/service"
 		events.SharedEnumPackage = modulePath + "/internal/luxotypes"
@@ -344,11 +434,12 @@ func (plan *WirePlan) routes(files []*ast.File) []schemaAPIInfo {
 		return nil
 	}
 	first := moduleNameFromFile(files[0].Name)
-	all := plan.modules[first]
+	all := plan.moduleRoutes(first)
 	var seen map[string]bool
 	for _, file := range files[1:] {
 		module := moduleNameFromFile(file.Name)
-		if module == first || seen[module] || len(plan.modules[module]) == 0 {
+		routes := plan.moduleRoutes(module)
+		if module == first || seen[module] || len(routes) == 0 {
 			continue
 		}
 		if seen == nil {
@@ -358,7 +449,14 @@ func (plan *WirePlan) routes(files []*ast.File) []schemaAPIInfo {
 			all = combined
 		}
 		seen[module] = true
-		all = append(all, plan.modules[module]...)
+		all = append(all, routes...)
 	}
 	return all
+}
+
+func (plan *WirePlan) moduleRoutes(module string) []schemaAPIInfo {
+	if len(plan.firstRoutes) > 0 && module == plan.firstRoutes[0].moduleName {
+		return plan.firstRoutes
+	}
+	return plan.modules[module]
 }

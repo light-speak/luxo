@@ -97,13 +97,21 @@ type GeneratorContext struct {
 	genericExprTypes   map[ast.Expr]*ast.TypeRef
 	valueTypes         *compiledValuePlan
 	asyncSnapshots     *asyncSnapshotGenerator
-	asyncSource        *semantic.Result
-	asyncSnapshotOwner *GeneratorContext
+	emissionOwner      *GeneratorContext
 	debugLogs          *debugLogGenerator
 	globalValues       map[string]generatedGlobalValue
 	sealed             *sealedPlan
 	instanceSaves      map[string]*instanceSavePlan
 	awaitHandler       *awaitHandlerPlan
+}
+
+// Nested binding contexts still emit async and debug helpers for the
+// original compilation. Standalone template helpers have no such owner.
+func (g *GeneratorContext) emissionSource() *semantic.Result {
+	if g == nil || g.emissionOwner == nil {
+		return nil
+	}
+	return g.emissionOwner.bindingSource
 }
 
 // Generator is kept as a source-compatible alias for GeneratorContext.

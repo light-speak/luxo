@@ -360,6 +360,22 @@ func TestContractPreservesExplicitAndNonInferredDeclarations(t *testing.T) {
 	}
 }
 
+func TestDeriveContractKeepsDerivedDeclarationsIndependent(t *testing.T) {
+	models := map[string]*ast.ModelDecl{"User": {Name: "User"}}
+	original := &ast.ApiDecl{Name: "listUsers"}
+	got := *original
+	if !DeriveContract(&got, models) || got.ReturnType.Name != "User" || !got.ReturnType.IsList || len(got.EffectiveParams()) != 2 {
+		t.Fatalf("incorrect inferred list contract: %+v", got)
+	}
+	if original.ReturnType != nil || len(original.Directives) != 0 {
+		t.Fatalf("source declaration changed: %+v", original)
+	}
+	explicit := &ast.ApiDecl{Name: "listUsers", Body: &ast.Block{}}
+	if DeriveContract(explicit, models) || explicit.ReturnType != nil {
+		t.Fatal("explicit declaration was inferred")
+	}
+}
+
 func TestInvalidSoftDeleteTimestamp(t *testing.T) {
 	for _, sample := range []struct {
 		name    string

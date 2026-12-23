@@ -41,6 +41,12 @@ func printableMethod(service string, method Method) contractMethod {
 	return contractMethod{service, method.Name, method.ID, hex.EncodeToString([]byte(method.Signature))}
 }
 
+// Requested reports whether the first argument after the executable requests
+// an offline RPC contract export.
+func Requested(args []string) bool {
+	return len(args) > 1 && args[1] == "--rpc-contract"
+}
+
 // WriteService exports the service's own declarations and remote loaders.
 func WriteService(w io.Writer, image, service string, dependencies map[string][]Method, register ...func(*schema.Schema) error) error {
 	doc := newManifest(serviceEntry)

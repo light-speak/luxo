@@ -186,6 +186,22 @@ func TestLoadFileNotFound(t *testing.T) {
 	}
 }
 
+func TestLoadOptional(t *testing.T) {
+	const key = "LUXO_TEST_OPTIONAL_ENV"
+	t.Setenv(key, "process")
+	path := writeEnvFile(t, key+"=file\n")
+	if err := LoadOptional(path); err != nil || os.Getenv(key) != "process" {
+		t.Fatalf("optional file must preserve the process value: %v", err)
+	}
+	dir := filepath.Dir(path)
+	if err := LoadOptional(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("optional missing file: %v", err)
+	}
+	if err := LoadOptional(dir); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("optional directory must retain the load error: %v", err)
+	}
+}
+
 func TestLoadMissingEquals(t *testing.T) {
 	path := writeEnvFile(t, "INVALID_LINE\n")
 	err := Load(path)

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/light-speak/luxo/internal/wire"
 )
 
 // Update constructs a fresh numbered snapshot and commits it only after full
@@ -23,9 +25,10 @@ func (lf *LockFile) UpdateAgainst(c Contract, base *LockFile) error {
 		return err
 	}
 	next := &LockFile{Version: currentVersion, NextAPIID: lf.NextAPIID}
-	next.Models = assignObjects(lf.Models, c.Models)
-	next.Types = assignObjects(lf.Types, c.Types)
-	next.Events = assignObjects(lf.Events, c.Events)
+	var fieldNames []string
+	next.Models = assignObjects(lf.Models, c.Models, &fieldNames)
+	next.Types = assignObjects(lf.Types, c.Types, &fieldNames)
+	next.Events = assignObjects(lf.Events, c.Events, &fieldNames)
 	next.Enums = cloneValues(c.Enums)
 	next.APIs = make(map[string]*APILock, len(c.APIs))
 	next.RetiredParams = maps.Clone(lf.RetiredParams)
@@ -58,7 +61,7 @@ func (lf *LockFile) UpdateAgainst(c Contract, base *LockFile) error {
 				delete(next.RetiredParams, name)
 			}
 		}
-		item.Params = assignFields(previous, method.Params, &item.NextID)
+		item.Params = assignFields(previous, method.Params, &item.NextID, &fieldNames)
 		next.APIs[name] = &item
 	}
 	slices.Sort(fresh)
@@ -80,7 +83,7 @@ func (lf *LockFile) UpdateAgainst(c Contract, base *LockFile) error {
 
 // Empty spaces retain their watermark. An ID below it that is not live is
 // retired, even after deleting and reintroducing the entire declaration.
-func assignObjects(old, current map[string]*ModelLock) map[string]*ModelLock {
+func assignObjects(old, current map[string]*ModelLock, fieldNames *[]string) map[string]*ModelLock {
 	if current == nil && old == nil {
 		return nil
 	}
@@ -97,7 +100,7 @@ func assignObjects(old, current map[string]*ModelLock) map[string]*ModelLock {
 			next.NextID = before.NextID
 			previous = before.Fields
 		}
-		next.Fields = assignFields(previous, o.Fields, &next.NextID)
+		next.Fields = assignFields(previous, o.Fields, &next.NextID, fieldNames)
 		result[name] = &next
 	}
 	for name, before := range old {
@@ -108,12 +111,16 @@ func assignObjects(old, current map[string]*ModelLock) map[string]*ModelLock {
 	return result
 }
 
-func assignFields(old, current map[string]Field, next *int64) map[string]Field {
+func assignFields(old, current map[string]Field, next *int64, fieldNames *[]string) map[string]Field {
+	var options wire.FieldOptionsBuffer
 	assigned := make(map[string]Field, len(current))
-	fresh := make([]string, 0, max(0, len(current)-len(old)))
+	fresh := slices.Grow((*fieldNames)[:0], max(0, len(current)-len(old)))
 	for name, f := range current {
 		if previous, exists := old[name]; exists {
 			f.ID = previous.ID
+			if f.FieldOptions != nil {
+				f.FieldOptions = options.Copy(*f.FieldOptions, len(current)-len(assigned))
+			}
 			assigned[name] = f
 		} else {
 			fresh = append(fresh, name)
@@ -123,9 +130,13 @@ func assignFields(old, current map[string]Field, next *int64) map[string]Field {
 	for _, name := range fresh {
 		item := current[name]
 		item.ID = int(*next)
+		if item.FieldOptions != nil {
+			item.FieldOptions = options.Copy(*item.FieldOptions, len(current)-len(assigned))
+		}
 		assigned[name] = item
 		*next++
 	}
+	*fieldNames = fresh
 	return assigned
 }
 

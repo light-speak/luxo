@@ -2,12 +2,14 @@ package codegen
 
 import (
 	"bytes"
+	"errors"
 	goast "go/ast"
 	goparser "go/parser"
 	gotoken "go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -269,6 +271,30 @@ func TestGeneratedSchemaRegistrationPrecedesServing(t *testing.T) {
 	}
 }
 
+func TestGeneratedGatewayRegistersTheSameSchemasOnlineAndOffline(t *testing.T) {
+	result := &semantic.Result{Files: []*ast.File{
+		{Name: "origin/user/main.luxo", Models: []*ast.ModelDecl{{Name: "User"}}},
+		{Name: "origin/audit/main.luxo", Events: []*ast.EventDecl{{Name: "Changed"}}},
+		{Name: "origin/team/main.luxo", Models: []*ast.ModelDecl{{Name: "Team"}}},
+	}}
+	source, err := GenerateGatewayEntryChecked(result, "example.com/app", EntryBackends{Events: "memory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const callbacks = "}, user_luxo.RegisterSchema, team_luxo.RegisterSchema)"
+	prepare := bytes.Index(source, []byte(`rpc.PrepareGateway(os.Args, os.Stdout, ".env", "", map[string]string{`))
+	list := bytes.Index(source, []byte(callbacks))
+	offline := bytes.Index(source, []byte("if rpcClients == nil {\n\t\treturn\n\t}"))
+	online := bytes.Index(source, []byte("startup.RegisterSchema(gw.Router)"))
+	serve := bytes.Index(source, []byte("gw.ServeWithReadiness("))
+	if prepare < 0 || list <= prepare || offline <= list || online <= offline || serve <= online {
+		t.Fatalf("gateway must register schemas offline or initialize clients and register schemas before serving:\n%s", source)
+	}
+	if !bytes.Contains(source, []byte(entryStartupImport)) || bytes.Contains(source, []byte("\t\"fmt\"\n")) {
+		t.Fatalf("a gateway without forwarding or backend cleanup must use the common startup check:\n%s", source)
+	}
+}
+
 func assertSchemaBeforeServing(t *testing.T, source string, modules []string) {
 	t.Helper()
 	firstServe := strings.Index(source, "gw.Serve(")
@@ -280,6 +306,21 @@ func assertSchemaBeforeServing(t *testing.T, source string, modules []string) {
 	}
 	if rpc := strings.Index(source, "rpc.NewServer("); rpc >= 0 && rpc < firstServe {
 		firstServe = rpc
+	}
+	if start := strings.Index(source, "rpc.PrepareGateway("); start >= 0 {
+		var expected strings.Builder
+		expected.WriteString("\t}")
+		for _, module := range modules {
+			expected.WriteString(", " + module + "_luxo.RegisterSchema")
+		}
+		expected.WriteString(")")
+		callbacks := strings.Index(source, expected.String())
+		const method = "startup.RegisterSchema(gw.Router)"
+		register := strings.Index(source, method)
+		if callbacks < start || register <= callbacks || register >= firstServe || strings.Count(source, method) != 1 {
+			t.Fatalf("gateway must pass %s and register those schemas once before serving", expected.String())
+		}
+		return
 	}
 	for _, module := range modules {
 		registration := module + "_luxo.RegisterSchema(gw.Router.Schema)"
@@ -301,10 +342,13 @@ func TestGeneratedEntriesTreatDotEnvAsOptionalButRejectMalformedFiles(t *testing
 			Directives: []*ast.Directive{{Name: "crud"}},
 		}},
 	}}}
+	gateway := &semantic.Result{Files: []*ast.File{{
+		Name: "origin/user.luxo", Events: []*ast.EventDecl{{Name: "Changed"}},
+	}}}
 	sources := map[string]string{
 		"embedded": string(generateEntryFile(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"})),
 		"module":   string(generateModuleEntryFiles(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"})["user"]),
-		"gateway":  string(generateGatewayEntry(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"})),
+		"gateway":  string(generateGatewayEntry(gateway, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"})),
 	}
 	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
@@ -558,7 +602,7 @@ func TestGenerateEntryFileWithEvents(t *testing.T) {
 	if !strings.Contains(code, "RegisterEvents") {
 		t.Errorf("should call RegisterEvents:\n%s", code)
 	}
-	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", `checkStartup("fatal: register events:", user_luxo.RegisterEvents(`} {
+	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", `entrypoint.ExitOnError("fatal: register events:", user_luxo.RegisterEvents(`} {
 		if !strings.Contains(code, required) {
 			t.Errorf("embedded entry must propagate messaging failures: missing %q", required)
 		}
@@ -785,7 +829,7 @@ func TestGenerateModuleEntryFiles_WithEvents(t *testing.T) {
 	if !strings.Contains(src, "RegisterEvents") {
 		t.Errorf("should register events:\n%s", src)
 	}
-	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", `checkStartup("fatal: register events:", order_luxo.RegisterEvents(`} {
+	for _, required := range []string{"eventBus := event.NewChanBus(256)", "taskQueue, err := queue.NewMemoryQueue(", "fatal: initialize messaging:", `entrypoint.ExitOnError("fatal: register events:", order_luxo.RegisterEvents(`} {
 		if !strings.Contains(src, required) {
 			t.Errorf("module entry must propagate messaging failures: missing %q", required)
 		}
@@ -853,13 +897,12 @@ func TestGenerateGatewayEntry(t *testing.T) {
 		"gateway/main.gen.go",
 		`user_luxo "myapp/service/user/luxo"`,
 		`post_luxo "myapp/service/post/luxo"`,
-		`rpcAddresses := map[string]string{`,
-		`contract.WriteGateway(os.Stdout, "", rpcAddresses,`,
-		`rpcClients, err := rpc.LoadGatewayClients(".env", rpcAddresses)`,
+		`startup, err := rpc.PrepareGateway(os.Args, os.Stdout, ".env", "", map[string]string{`,
 		`"user": "user:9000",`,
 		`"post": "post:9000",`,
 		"RegisterSchema",
-		"gw.Router.Registry.RegisterSchemaAPIs(gw.Router.Schema)",
+		"}, user_luxo.RegisterSchema, post_luxo.RegisterSchema)",
+		"startup.RegisterSchema(gw.Router)",
 		"proxyHandler",
 		"routing",
 		"gw.ServeWithReadiness(Version,",
@@ -1217,6 +1260,24 @@ func TestDataOnlyModulesHaveNoRuntimeEntry(t *testing.T) {
 	}
 }
 
+func TestCollectModulesPreservesDiscoveryOrderAcrossFiles(t *testing.T) {
+	files := []*ast.File{
+		{Name: "origin/alpha/types.luxo"},
+		{Name: "origin/data/types.luxo"},
+		{Name: "origin/beta/model.luxo", Models: []*ast.ModelDecl{{Name: "Beta"}}},
+		{Name: "origin/alpha/model.luxo", Models: []*ast.ModelDecl{{Name: "Alpha"}}},
+		{Name: "origin/alpha/extend.luxo", Extends: []*ast.ExtendDecl{{Name: "Beta"}}},
+		{Name: "origin/alpha/repeat.luxo", Extends: []*ast.ExtendDecl{{Name: "Beta"}}},
+	}
+	modules := collectModules(&semantic.Result{Files: files})
+	if len(modules) != 2 || modules[0].name != "alpha" || modules[1].name != "beta" {
+		t.Fatalf("module discovery order = %#v", modules)
+	}
+	if !slices.Equal(modules[0].remoteMethods["beta"], []string{"svc:batchLoad:Beta"}) || !modules[1].hasBatchRPC {
+		t.Fatalf("remote loader metadata = %#v", modules)
+	}
+}
+
 func TestCollectModulesHasSchema(t *testing.T) {
 	// Event-only module: no models, no APIs → hasSchema = false
 	result := &semantic.Result{
@@ -1368,7 +1429,7 @@ func TestGeneratedEntriesRegisterStreams(t *testing.T) {
 		if strings.Contains(source, "alert_luxo.RegisterHandlers(") {
 			t.Errorf("%s references unary handlers in a stream-only module", name)
 		}
-		if !strings.Contains(source, `checkStartup("fatal: register streams:", alert_luxo.RegisterStreams(gw.Router, eventBus, nil))`) {
+		if !strings.Contains(source, `entrypoint.ExitOnError("fatal: register streams:", alert_luxo.RegisterStreams(gw.Router, eventBus, nil))`) {
 			t.Errorf("%s ignores stream listener registration failure", name)
 		}
 	}
@@ -1410,11 +1471,11 @@ func TestGeneratedEntriesBridgeNativeStreamsThroughRPC(t *testing.T) {
 	gateway := string(generateGatewayEntry(result, "myapp", EntryBackends{Events: "memory", Queue: "memory", Cache: "memory"}))
 	for _, want := range []string{
 		"score_luxo.RegisterStreams(gw.Router, eventBus, nil)",
-		`rpcAddresses := map[string]string{`,
-		`contract.WriteGateway(os.Stdout, "", rpcAddresses,`,
-		`rpcClients, err := rpc.LoadGatewayClients(".env", rpcAddresses)`,
+		`startup, err := rpc.PrepareGateway(os.Args, os.Stdout, ".env", "", map[string]string{`,
+		"}, score_luxo.RegisterSchema)",
+		"startup.RegisterSchema(gw.Router)",
 		`"score": "score:9000",`,
-		`checkStartup("fatal:", err)`,
+		`entrypoint.ExitOnError("fatal:", err)`,
 		`env.CheckBackend("LUXO_EVENT_BACKEND", "memory")`,
 		`gw.Router.HandleRPCStreamForwarded("watchLiveScore", rpcStreamProxy(rpcClients["score"]`,
 		"client.SubscribeForwardedStream(ctx, luvia.BearerToken(ctx)",
@@ -1430,7 +1491,7 @@ func TestGeneratedEntriesBridgeNativeStreamsThroughRPC(t *testing.T) {
 		t.Fatal("terminal errors must not skip buffered stream messages")
 	}
 	assertNoUnaryGatewayProxy(t, gateway)
-	if strings.Count(gateway, "rpc.LoadGatewayClients(") != 1 ||
+	if strings.Count(gateway, "rpc.PrepareGateway(") != 1 ||
 		strings.Contains(gateway, "env.Load(") || strings.Contains(gateway, `"errors"`) ||
 		strings.Contains(gateway, "rpc.NewNamedClient") || strings.Contains(gateway, "_SERVICE_ADDR") {
 		t.Fatal("gateway should initialize and check the client map only once")
@@ -1522,18 +1583,15 @@ func TestGenerateGatewayEntryCompiledAPIDedup(t *testing.T) {
 // wrapped filesystem errors retain the intended optional-file behavior.
 func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 	t.Helper()
-	guardStart := `if err := env.Load(".env"); err != nil && !errors.Is(err, os.ErrNotExist)`
-	guardEnd := "\n\t}\n"
-	imports := `import ("errors"; "fmt"; "os"; "github.com/light-speak/luxo/pkg/lux/env")`
+	guardStart := `entrypoint.ExitOnError("fatal: load .env:", env.LoadOptional(".env"))`
+	guardEnd := "\n"
+	imports := `import ("github.com/light-speak/luxo/pkg/lux/entrypoint"; "github.com/light-speak/luxo/pkg/lux/env")`
 	finish := ""
 	if gateway {
-		guardStart = `rpcClients, err := rpc.LoadGatewayClients(".env",`
-		guardEnd = "\n\tcheckStartup(\"fatal:\", err)\n"
-		if !strings.Contains(source, startupHelper) {
-			t.Fatal("missing generated startup helper")
-		}
-		imports = `import ("fmt"; "os"; "github.com/light-speak/luxo/pkg/lux/rpc")`
-		finish = "\nfor _, client := range rpcClients { client.Close() }\n"
+		guardStart = `startup, err := rpc.PrepareGateway(os.Args, os.Stdout, ".env",`
+		guardEnd = "\n\tentrypoint.ExitOnError(\"fatal:\", err)\n"
+		imports = `import ("os"; "github.com/light-speak/luxo/pkg/lux/entrypoint"; "github.com/light-speak/luxo/pkg/lux/rpc")`
+		finish = "\nfor _, client := range startup.Clients { client.Close() }\n"
 	}
 	start := strings.Index(source, guardStart)
 	if start < 0 {
@@ -1544,14 +1602,6 @@ func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 		t.Fatal("unterminated generated environment guard")
 	}
 	guard := source[start : start+end+len(guardEnd)]
-	if gateway {
-		_, addresses, ok := strings.Cut(source[:start], "rpcAddresses := ")
-		literal, _, complete := strings.Cut(addresses, "\n\t}\n")
-		if !ok || !complete {
-			t.Fatal("missing generated gateway addresses")
-		}
-		guard = "rpcAddresses := " + literal + "\n\t}\n" + guard
-	}
 	root, err := filepath.Abs("../../.tmp")
 	if err != nil {
 		t.Fatal(err)
@@ -1568,7 +1618,7 @@ func executeGeneratedDotEnvGuard(t *testing.T, source string, gateway bool) {
 			t.Error(err)
 		}
 	})
-	program := "package main\n" + imports + "\n" + startupHelper + "func main() {\n" + guard + finish + "}\n"
+	program := "package main\n" + imports + "\nfunc main() {\n" + guard + finish + "}\n"
 	path := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(path, []byte(program), 0600); err != nil {
 		t.Fatal(err)
@@ -1617,8 +1667,11 @@ func checkGeneratedDotEnvGuard(t *testing.T, binary, root, mode string) {
 	if (err != nil) != rejected {
 		t.Fatalf("%s: error=%v output=%s", mode, err, output)
 	}
-	if rejected && !strings.Contains(string(output), "fatal: load .env:") {
-		t.Fatalf("missing error diagnostic: %s", output)
+	if rejected {
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exit.ExitCode() != 1 || !strings.HasPrefix(string(output), "fatal: load .env: ") {
+			t.Fatalf("dotenv failure exit=%v output=%s", err, output)
+		}
 	}
 	if strings.HasPrefix(mode, "invalid-") && strings.Contains(string(output), "private") {
 		t.Fatalf("startup diagnostic exposed environment value: %s", output)

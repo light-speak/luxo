@@ -56,7 +56,7 @@ func TestRateLimitEntryWiring(t *testing.T) {
 			if code == "" {
 				t.Fatalf("missing %s", name)
 			}
-			if strings.Count(code, "func checkStartup(") != 1 || !strings.Contains(code, "os.Exit(1)") {
+			if strings.Count(code, entryStartupImport) != 1 || !strings.Contains(code, "entrypoint.ExitOnError(") {
 				t.Fatalf("%s should share one startup failure handler", name)
 			}
 			if name == "auxiliary" {
@@ -69,7 +69,7 @@ func TestRateLimitEntryWiring(t *testing.T) {
 			if compiled == "" {
 				compiled = "memory"
 			}
-			if !strings.Contains(code, `checkStartup("fatal: register backend selection:", env.CheckBackend("LUXO_RATE_LIMIT_BACKEND", "`+compiled+`"))`) {
+			if !strings.Contains(code, `entrypoint.ExitOnError("fatal: register backend selection:", env.CheckBackend("LUXO_RATE_LIMIT_BACKEND", "`+compiled+`"))`) {
 				t.Errorf("%s lacks guard for %q", name, compiled)
 			}
 			for _, want := range []string{`"github.com/light-speak/luxo/pkg/lux/cache/redis"`, "redis.OpenRateLimit(", "options.RateLimitBackend = rateLimitStore", "rateLimitStore.Close()", "rateLimitStore.CheckReady"} {

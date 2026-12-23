@@ -10,6 +10,24 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
+func TestRequested(t *testing.T) {
+	for _, sample := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"--rpc-contract"}, false},
+		{[]string{"app", "--rpc-contract"}, true},
+		{[]string{"app", "--rpc-contract", "extra"}, true},
+		{[]string{"app", "start", "--rpc-contract"}, false},
+		{[]string{"app", "--rpc-contract=1"}, false},
+	} {
+		if got := Requested(sample.args); got != sample.want {
+			t.Errorf("Requested(%q) = %t, want %t", sample.args, got, sample.want)
+		}
+	}
+}
+
 func manifestSchema(t *testing.T, name string, extra bool) *schema.Schema {
 	t.Helper()
 	s := schema.New()

@@ -196,6 +196,66 @@ func TestUpdateOwnsEveryMutableMapAndSlice(t *testing.T) {
 	}
 }
 
+func TestUpdateAllocatesNewFieldsWithinEachNumberingSpace(t *testing.T) {
+	lock := snapshotFixture()
+	base := *lock
+	input := snapshotFixture()
+	model := input.Models["M"]
+	for _, name := range []string{"z", "b", "y", "c", "x", "d", "w", "e", "q", "a"} {
+		model.Fields[name] = Field{Type: "Int"}
+	}
+	input.Types["T"].Fields["name"] = Field{Type: "String"}
+	input.Events["E"].Fields = map[string]Field{}
+	input.APIs["read"].Params["n"] = Field{Type: "String"}
+	input.APIs["read"].Params["a"] = Field{Type: "String"}
+	if err := lock.UpdateAgainst(input.Catalog, &base); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"a", "b", "c", "d", "e", "q", "w", "x", "y", "z"} {
+		if got := lock.FieldID("M", name); got != i+2 {
+			t.Errorf("M.%s got ID %d, want %d", name, got, i+2)
+		}
+	}
+	if typ, event := lock.Types["T"], lock.Events["E"]; len(typ.Fields) != 2 || typ.Fields["name"].ID != 2 ||
+		event.Fields == nil || len(event.Fields) != 0 || event.NextID != 2 {
+		t.Fatal("object numbering space was contaminated by another assignment")
+	}
+	if params := lock.APIs["read"]; len(params.Params) != 3 || params.Params["p"].ID != 1 ||
+		params.Params["a"].ID != 2 || params.Params["n"].ID != 3 || params.NextID != 4 {
+		t.Fatal("parameter numbering space was contaminated by another assignment")
+	}
+}
+
+func TestUpdateKeepsOptionsIndependentForNewAndExistingFields(t *testing.T) {
+	lock := New()
+	shared := &FieldOptions{Source: "source"}
+	empty := new(FieldOptions)
+	input := snapshotFixture()
+	input.Models["M"].Fields = map[string]Field{
+		"b": {Type: "String", FieldOptions: shared},
+		"a": {Type: "String", FieldOptions: shared},
+		"c": {Type: "Int", FieldOptions: empty},
+	}
+	if err := lock.Update(input.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	previous := lock.Models["M"].Fields
+	input.Models["M"].Fields["aa"] = Field{Type: "String", FieldOptions: shared}
+	if err := lock.Update(input.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	fields := lock.Models["M"].Fields
+	if fields["a"].ID != 1 || fields["b"].ID != 2 || fields["c"].ID != 3 || fields["aa"].ID != 4 || fields["c"].FieldOptions != nil {
+		t.Fatal("field numbering or sparse options changed", fields)
+	}
+	shared.Source = "input change"
+	previous["a"].FieldOptions.Source = "old snapshot change"
+	fields["b"].FieldOptions.Source = "live field change"
+	if fields["a"].Source() != "source" || fields["aa"].Source() != "source" {
+		t.Fatal("field options alias input, previous snapshot, or sibling field")
+	}
+}
+
 func TestUpdateRepeatedRemovalPreservesTombstones(t *testing.T) {
 	lf := snapshotFixture()
 	for range 3 {

@@ -20,6 +20,14 @@ func TestHandlerBindsTheEmittedSchemaDeclarations(t *testing.T) {
 	if len(source) == 0 || len(declarations) != 1 || len(declarations[0].params) != 1 {
 		t.Fatalf("expected one declaration for quote, got %v", declarations)
 	}
+	standalone := g.generateSchemaFile(input, "generated", nil)
+	if string(standalone) != source {
+		t.Fatal("standalone schema and handler declarations diverged")
+	}
+	standalone[0] = '!'
+	if source[0] == '!' {
+		t.Fatal("mutable output aliases the schema under construction")
+	}
 	bound := g.withRequestDeclarations(declarations)
 	params := bound.requestParams["quote"]
 	if len(params) != 1 || params[0] != declarations[0].params[0] || params[0].Default == nil {

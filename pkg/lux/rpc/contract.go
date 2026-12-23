@@ -97,6 +97,50 @@ type gatewayBinding struct {
 	binding *requestContract
 }
 
+// GatewayStartup holds the clients and schema registrations for a gateway.
+type GatewayStartup struct {
+	Clients  map[string]*Client
+	register []func(*schema.Schema) error
+}
+
+// PrepareGateway writes the offline contract when requested. In that mode it
+// returns no clients and leaves the configuration unread.
+func PrepareGateway(args []string, output io.Writer, envFile, image string, addresses map[string]string, register ...func(*schema.Schema) error) (GatewayStartup, error) {
+	if contract.Requested(args) {
+		if err := contract.WriteGateway(output, image, addresses, register...); err != nil {
+			return GatewayStartup{}, fmt.Errorf("RPC contract: %w", err)
+		}
+		return GatewayStartup{}, nil
+	}
+	clients, err := LoadGatewayClients(envFile, addresses)
+	if err != nil {
+		return GatewayStartup{}, err
+	}
+	return GatewayStartup{Clients: clients, register: register}, nil
+}
+
+// RegisterSchema prepares the API registry and binds the clients before serving.
+func (startup GatewayStartup) RegisterSchema(router *api.Router) error {
+	if router == nil || router.Schema == nil || router.Registry == nil {
+		return fmt.Errorf("register schema: %w: incomplete gateway router", ErrContractMismatch)
+	}
+	for _, add := range startup.register {
+		if add == nil {
+			return fmt.Errorf("register schema: %w: missing gateway schema callback", ErrContractMismatch)
+		}
+		if err := add(router.Schema); err != nil {
+			return fmt.Errorf("register schema: %w", err)
+		}
+	}
+	if err := router.Registry.RegisterSchemaAPIs(router.Schema); err != nil {
+		return fmt.Errorf("register API schema: %w", err)
+	}
+	if err := BindGatewayClients(startup.Clients, router.Schema); err != nil {
+		return fmt.Errorf("register RPC contracts: %w", err)
+	}
+	return nil
+}
+
 // BindGatewayClients freezes the gateway's own generated routes before any
 // client is used. Non-forwarded methods are never made callable.
 func BindGatewayClients(clients map[string]*Client, local *schema.Schema) error {

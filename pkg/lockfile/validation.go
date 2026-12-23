@@ -109,8 +109,8 @@ func (lf *LockFile) validateFields(scope string, fields map[string]Field, next i
 		if !lf.validType(f.Type) {
 			return fmt.Errorf("luxo.lock %s.%s has unknown type %q", scope, name, f.Type)
 		}
-		if !f.Access.Valid() || !f.Role.Valid() || !f.Missing.Policy.Valid() ||
-			f.Missing.Default != "" && (f.Missing.Policy != wire.Required || !lf.validDefault(f.Type, f.Missing.Default)) {
+		if o := f.FieldOptions; o != nil && (!o.Access.Valid() || !o.Role.Valid() || !o.Missing.Policy.Valid() ||
+			o.Missing.Default != "" && (o.Missing.Policy != wire.Required || !lf.validDefault(f.Type, o.Missing.Default))) {
 			return fmt.Errorf("luxo.lock invalid field metadata for %s.%s", scope, name)
 		}
 	}

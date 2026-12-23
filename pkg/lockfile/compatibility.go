@@ -34,8 +34,7 @@ const (
 )
 
 // Each reachable (type, direction) is visited once, including cyclic models.
-func (lf *LockFile) directions() map[string]usage {
-	reached := make(map[string]usage)
+func (lf *LockFile) collectDirections(reached map[string]usage) {
 	var visit func(string, usage)
 	visit = func(raw string, side usage) {
 		name := baseType(raw)
@@ -67,15 +66,18 @@ func (lf *LockFile) directions() map[string]usage {
 			visit(f.Type, output)
 		}
 	}
-	return reached
 }
 
-func exposed(f Field) bool { return f.Access != wire.Hidden && f.Access != wire.Internal }
+func exposed(f Field) bool {
+	access := f.Access()
+	return access != wire.Hidden && access != wire.Internal
+}
 
 // BreakingChanges compares effective behavior. An extra selectable output does
 // not oblige old callers to supply it, even for recursive or shared types.
 func (lf *LockFile) BreakingChanges(c Contract) []BreakingChange {
-	reach := lf.directions()
+	reach := make(map[string]usage)
+	lf.collectDirections(reach)
 	var changes []BreakingChange
 	for _, group := range []struct {
 		name         string
@@ -88,20 +90,19 @@ func (lf *LockFile) BreakingChanges(c Contract) []BreakingChange {
 				continue
 			}
 			next := group.current[name]
-			label := group.name + " " + name
 			if next == nil {
-				changes = append(changes, BreakingChange{Path: label, Before: old.Service})
-				changes = compareFields(changes, label, old.Fields, nil, false)
+				changes = append(changes, BreakingChange{Path: group.name + " " + name, Before: old.Service})
+				changes = compareFields(changes, group.name, name, old.Fields, nil, false)
 				continue
 			}
 			if old.Kind != next.Kind {
-				changes = append(changes, BreakingChange{label + " kind", kindName(old.Kind), kindName(next.Kind)})
+				changes = append(changes, BreakingChange{group.name + " " + name + " kind", kindName(old.Kind), kindName(next.Kind)})
 			}
 			if old.Service != next.Service {
-				changes = append(changes, BreakingChange{label + " service", old.Service, next.Service})
+				changes = append(changes, BreakingChange{group.name + " " + name + " service", old.Service, next.Service})
 			}
 			required := group.name == "event" || old.Kind != "" || reach[name]&input != 0
-			changes = compareFields(changes, label, old.Fields, next.Fields, required)
+			changes = compareFields(changes, group.name, name, old.Fields, next.Fields, required)
 		}
 	}
 	for name, values := range lf.Enums {
@@ -124,31 +125,32 @@ func kindName(kind string) string {
 	return kind
 }
 
-func compareFields(changes []BreakingChange, label string, previous, current map[string]Field, required bool) []BreakingChange {
+func compareFields(changes []BreakingChange, group, scope string, previous, current map[string]Field, required bool) []BreakingChange {
 	for name, old := range previous {
 		now, present := current[name]
+		a, b := old.Options(), now.Options()
 		switch {
 		case !present:
-			changes = append(changes, BreakingChange{Path: label + "." + name, Before: old.Type})
+			changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, Before: old.Type})
 		case old.Type != now.Type:
-			changes = append(changes, BreakingChange{label + "." + name, old.Type, now.Type})
-		case old.Access != now.Access || old.Source != now.Source || old.Role != now.Role:
-			changes = append(changes, BreakingChange{label + "." + name, fieldScope(old), fieldScope(now)})
-		case old.Missing.Optional() && old.Missing != now.Missing:
-			changes = append(changes, BreakingChange{label + "." + name + " default", old.Missing.String(), now.Missing.String()})
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name, old.Type, now.Type})
+		case a.Access != b.Access || a.Source != b.Source || a.Role != b.Role:
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name, fieldScope(a), fieldScope(b)})
+		case a.Missing.Optional() && a.Missing != b.Missing:
+			changes = append(changes, BreakingChange{group + " " + scope + "." + name + " default", a.Missing.String(), b.Missing.String()})
 		}
 	}
 	if required {
 		for name, current := range current {
-			if _, ok := previous[name]; !ok && !current.Missing.Optional() && exposed(current) {
-				changes = append(changes, BreakingChange{Path: label + "." + name, After: current.Type})
+			if _, ok := previous[name]; !ok && !current.Missing().Optional() && exposed(current) {
+				changes = append(changes, BreakingChange{Path: group + " " + scope + "." + name, After: current.Type})
 			}
 		}
 	}
 	return changes
 }
 
-func fieldScope(f Field) string {
+func fieldScope(f FieldOptions) string {
 	text := f.Access.String()
 	if text == "" {
 		text = "public"
@@ -163,25 +165,24 @@ func fieldScope(f Field) string {
 }
 
 func compareMethod(changes []BreakingChange, name string, old, next *APILock) []BreakingChange {
-	label := "api " + name
 	if next == nil {
-		return append(changes, BreakingChange{Path: label, Before: fmt.Sprintf("API ID %d", old.ID)})
+		return append(changes, BreakingChange{Path: "api " + name, Before: fmt.Sprintf("API ID %d", old.ID)})
 	}
 	if old.Service != next.Service || old.Mode != next.Mode || old.Access != next.Access {
-		changes = append(changes, BreakingChange{label, old.Service + " " + old.Mode + " " + old.Access, next.Service + " " + next.Mode + " " + next.Access})
+		changes = append(changes, BreakingChange{"api " + name, old.Service + " " + old.Mode + " " + old.Access, next.Service + " " + next.Mode + " " + next.Access})
 	}
 	if old.Result != next.Result {
-		changes = append(changes, BreakingChange{label + " return", old.Result, next.Result})
+		changes = append(changes, BreakingChange{"api " + name + " return", old.Result, next.Result})
 	}
 	for field, operators := range old.Filters {
 		if !containsAll(next.Filters[field], operators) {
-			changes = append(changes, BreakingChange{label + " filter " + field, strings.Join(operators, ", "), strings.Join(next.Filters[field], ", ")})
+			changes = append(changes, BreakingChange{"api " + name + " filter " + field, strings.Join(operators, ", "), strings.Join(next.Filters[field], ", ")})
 		}
 	}
 	if !containsAll(next.Sorters, old.Sorters) {
-		changes = append(changes, BreakingChange{label + " sorters", strings.Join(old.Sorters, ", "), strings.Join(next.Sorters, ", ")})
+		changes = append(changes, BreakingChange{"api " + name + " sorters", strings.Join(old.Sorters, ", "), strings.Join(next.Sorters, ", ")})
 	}
-	return compareFields(changes, label, old.Params, next.Params, true)
+	return compareFields(changes, "api", name, old.Params, next.Params, true)
 }
 
 func containsAll(current, required []string) bool {

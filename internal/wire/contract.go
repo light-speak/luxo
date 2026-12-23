@@ -41,12 +41,51 @@ type Method struct {
 // Field belongs to one numbering space. The absence of Missing means required
 // for input. Response fields are projected independently of that rule.
 type Field struct {
-	ID      int     `json:"id"`
-	Type    string  `json:"type"`
+	ID   int    `json:"id"`
+	Type string `json:"type"`
+	*FieldOptions
+}
+
+// The ordinary required field needs only an identifier and a type. Keep
+// non-default rules inline in JSON, without reserving them in every map slot.
+type FieldOptions struct {
 	Missing Missing `json:"missing,omitzero"`
 	Source  string  `json:"source,omitempty"`
 	Access  Access  `json:"access,omitzero"`
 	Role    Role    `json:"role,omitzero"`
+}
+
+func (f Field) Options() FieldOptions {
+	if f.FieldOptions == nil {
+		return FieldOptions{}
+	}
+	return *f.FieldOptions
+}
+
+// Shadow the promoted names so callers cannot accidentally dereference the
+// absent options of an ordinary field. The JSON names remain unchanged.
+func (f Field) Missing() Missing { return f.Options().Missing }
+func (f Field) Source() string   { return f.Options().Source }
+func (f Field) Access() Access   { return f.Options().Access }
+func (f Field) Role() Role       { return f.Options().Role }
+
+// FieldOptionsBuffer groups metadata owned by one set of fields. Bound the
+// reservation for sparse models and keep every returned address stable.
+type FieldOptionsBuffer struct {
+	free []FieldOptions
+}
+
+func (b *FieldOptionsBuffer) Copy(options FieldOptions, remaining int) *FieldOptions {
+	if options == (FieldOptions{}) {
+		return nil
+	}
+	if len(b.free) == 0 {
+		b.free = make([]FieldOptions, min(max(remaining, 1), 32))
+	}
+	slot := &b.free[0]
+	b.free = b.free[1:]
+	*slot = options
+	return slot
 }
 
 // A default is a typed literal, stored as text to preserve exact integers,

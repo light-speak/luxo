@@ -46,7 +46,7 @@ func (g *GeneratorContext) generateQueryBuilder(b *strings.Builder, m *ast.Model
 	}
 
 	// Filter out relation fields — they're not DB columns
-	var dbFields []*ast.FieldDecl
+	dbFields := make([]*ast.FieldDecl, 0, len(fields))
 	for _, f := range fields {
 		if f.Computed == nil && !isRelationField(f, enums) {
 			dbFields = append(dbFields, f)
@@ -283,7 +283,9 @@ func (g *GeneratorContext) generateFieldConstants(b *strings.Builder, name strin
 			continue
 		}
 		col := g.sqlColumn(f.Name)
-		fmt.Fprintf(b, "\t%s: %q,\n", str.Capitalize(f.Name), col)
+		writeStringParts(b, "\t", str.Capitalize(f.Name), ": ")
+		writeGoString(b, col)
+		b.WriteString(",\n")
 	}
 	b.WriteString("}\n\n")
 }
@@ -291,8 +293,8 @@ func (g *GeneratorContext) generateFieldConstants(b *strings.Builder, name strin
 // --- Where fields ---
 
 func (g *GeneratorContext) generateWhereFields(b *strings.Builder, name string, fields []*ast.FieldDecl) {
-	fmt.Fprintf(b, "// %sWhere provides type-safe field conditions.\n", name)
-	fmt.Fprintf(b, "var %sWhere = struct {\n", name)
+	writeStringParts(b, "// ", name, "Where provides type-safe field conditions.\n")
+	writeStringParts(b, "var ", name, "Where = struct {\n")
 	for _, f := range fields {
 		// Array fields ([T]) have no scalar Condition — exclude from Where.
 		// (Array containment queries are a separate, future feature.)
@@ -301,7 +303,7 @@ func (g *GeneratorContext) generateWhereFields(b *strings.Builder, name string, 
 		}
 		goFieldName := str.Capitalize(f.Name)
 		condType := fieldConditionTypeWithDirectives(f)
-		fmt.Fprintf(b, "\t%s lux.%s\n", goFieldName, condType)
+		writeStringParts(b, "\t", goFieldName, " lux.", condType, "\n")
 	}
 	b.WriteString("}{\n")
 	for _, f := range fields {
@@ -310,7 +312,9 @@ func (g *GeneratorContext) generateWhereFields(b *strings.Builder, name string, 
 		}
 		col := g.sqlColumn(f.Name)
 		condType := fieldConditionTypeWithDirectives(f)
-		fmt.Fprintf(b, "\t%s: lux.New%s(%q),\n", str.Capitalize(f.Name), condType, col)
+		writeStringParts(b, "\t", str.Capitalize(f.Name), ": lux.New", condType, "(")
+		writeGoString(b, col)
+		b.WriteString("),\n")
 	}
 	b.WriteString("}\n\n")
 }

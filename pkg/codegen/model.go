@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -31,24 +32,7 @@ func (g *GeneratorContext) generateModel(b *strings.Builder, m *ast.ModelDecl, e
 		effectiveFields = append(append([]*ast.FieldDecl{}, m.Fields...), softDeleteField())
 	}
 
-	fields, maxName, maxType := g.collectFieldInfos(effectiveFields, enums)
-
-	// Write aligned fields.
-	fmt.Fprintf(b, "type %s struct {\n", m.Name)
-	for _, fi := range fields {
-		if fi.dbTag == "-" {
-			// Relation fields: json only, no db tag
-			fmt.Fprintf(b, "\t%-*s %-*s `json:%q`\n",
-				maxName, fi.goName,
-				maxType, fi.goType,
-				fi.jsonTag)
-		} else {
-			fmt.Fprintf(b, "\t%-*s %-*s `db:%q json:%q`\n",
-				maxName, fi.goName,
-				maxType, fi.goType,
-				fi.dbTag, fi.jsonTag)
-		}
-	}
+	g.writeStructFields(b, m.Name, effectiveFields, enums, true)
 	g.generateInstanceSaveState(b, m.Name)
 	b.WriteString("}\n")
 
@@ -89,15 +73,39 @@ func generateTypeStruct(b *strings.Builder, t *ast.TypeDecl, enums map[string]bo
 }
 
 func (g *GeneratorContext) generateTypeStruct(b *strings.Builder, t *ast.TypeDecl, enums map[string]bool) {
-	fields, maxName, maxType := g.collectFieldInfos(t.Fields, enums)
-	fmt.Fprintf(b, "type %s struct {\n", t.Name)
-	for _, fi := range fields {
-		fmt.Fprintf(b, "\t%-*s %-*s `json:%q`\n",
-			maxName, fi.goName,
-			maxType, fi.goType,
-			fi.jsonTag)
-	}
+	g.writeStructFields(b, t.Name, t.Fields, enums, false)
 	b.WriteString("}\n")
+}
+
+func (g *GeneratorContext) writeStructFields(b *strings.Builder, name string, declarations []*ast.FieldDecl, enums map[string]bool, model bool) {
+	fields, maxName, maxType := g.collectFieldInfos(declarations, enums)
+	writeStringParts(b, "type ", name, " struct {\n")
+	for _, fi := range fields {
+		b.WriteByte('\t')
+		writeStructColumn(b, fi.goName, maxName)
+		writeStructColumn(b, fi.goType, maxType)
+		b.WriteByte('`')
+		// Relation fields and ordinary value types have no database tag.
+		if model && fi.dbTag != "-" {
+			b.WriteString("db:")
+			writeGoString(b, fi.dbTag)
+			b.WriteByte(' ')
+		}
+		b.WriteString("json:")
+		writeGoString(b, fi.jsonTag)
+		b.WriteString("`\n")
+	}
+}
+
+func writeStructColumn(b *strings.Builder, word string, width int) {
+	const spaces = "                                "
+	b.WriteString(word)
+	padding := width + 1 - utf8.RuneCountInString(word)
+	for padding > len(spaces) {
+		b.WriteString(spaces)
+		padding -= len(spaces)
+	}
+	b.WriteString(spaces[:padding])
 }
 
 // generateExtendStub generates a minimal Go struct for an extend declaration.
@@ -301,26 +309,34 @@ func primaryKeyGoName(model *ast.ModelDecl) string {
 // by the event context. Owned declarations share this index with reference checks.
 func (g *GeneratorContext) withModelReferences(result *semantic.Result) *GeneratorContext {
 	bound := *g
-	bound.genericExprTypes = genericExpressionRefs(result.GenericExprTypes)
-	bound.modelDeclarations = make(map[string]*ast.ModelDecl)
-	bound.typeDeclarations = nil
+	bound.bindModelReferences(result)
+	return &bound
+}
+
+func (g *GeneratorContext) bindModelReferences(result *semantic.Result) {
+	g.genericExprTypes = genericExpressionRefs(result.GenericExprTypes)
+	count := 0
+	for _, file := range result.Files {
+		count += len(file.Models) + len(file.Extends)
+	}
+	g.modelDeclarations = contextIndex[*ast.ModelDecl](count, false)
+	g.typeDeclarations = nil
 	for _, file := range result.Files {
 		for _, declaration := range file.Types {
-			if bound.typeDeclarations == nil {
-				bound.typeDeclarations = make(map[string]*ast.TypeDecl)
+			if g.typeDeclarations == nil {
+				g.typeDeclarations = make(map[string]*ast.TypeDecl)
 			}
-			bound.typeDeclarations[declaration.Name] = declaration
+			g.typeDeclarations[declaration.Name] = declaration
 		}
 		for _, model := range file.Models {
-			bound.modelDeclarations[model.Name] = model
+			g.modelDeclarations[model.Name] = model
 		}
 		for _, extension := range file.Extends {
-			if _, exists := bound.modelDeclarations[extension.Name]; !exists {
-				bound.modelDeclarations[extension.Name] = nil
+			if _, exists := g.modelDeclarations[extension.Name]; !exists {
+				g.modelDeclarations[extension.Name] = nil
 			}
 		}
 	}
-	return &bound
 }
 
 // Resolve each shared generic instance once per generation, outside business code.

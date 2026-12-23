@@ -256,7 +256,7 @@ func TestGeneratedEventStreamTypedPreparation(t *testing.T) {
 		t.Fatal("event matcher retained dynamic parameters")
 	}
 	var startup strings.Builder
-	startup.WriteString("\n" + startupHelper + "func runFailedStreamStartup() {\nrouter:=api.NewRouter();bus:=event.NewChanBus(1);bus.Close()\n")
+	startup.WriteString("\nfunc runFailedStreamStartup() {\nrouter:=api.NewRouter();bus:=event.NewChanBus(1);bus.Close()\n")
 	writeStartupRegistration(&startup, "streams", "RegisterStreams(router, bus, eventResolver{})")
 	startup.WriteString("fmt.Println(\"unexpected ready\")\n}\n")
 	dir := writeProtocolFixture(t, source, eventStreamPreparedAssertions+startup.String())
@@ -272,7 +272,7 @@ func TestGeneratedEventStreamTypedPreparation(t *testing.T) {
 
 const eventStreamPreparedAssertions = `package generated
 import("bytes";"context";"errors";"fmt";"net/http";"net/http/httptest";"os";"os/exec";"strings";"testing";"time";
-"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/event";"nhooyr.io/websocket")
+"github.com/light-speak/luxo/pkg/lux/auth";"github.com/light-speak/luxo/pkg/lux/luvia";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/event";"github.com/light-speak/luxo/pkg/lux/entrypoint";"nhooyr.io/websocket")
 type eventResolver struct{}
 func(eventResolver)MatchWatchNative(e ChangedEvent,p *WatchNativeStreamParams,_ any)bool{return e.State==p.State&&e.Value==p.Limit}
 func TestEventPreparation(t *testing.T){

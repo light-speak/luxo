@@ -27,6 +27,7 @@ type LockFile struct {
 type ModelLock = wire.Object
 type APILock = wire.Method
 type Field = wire.Field
+type FieldOptions = wire.FieldOptions
 type Missing = wire.Missing
 type Contract = wire.Catalog
 
