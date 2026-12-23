@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/lux/rpc/contract"
 )
 
@@ -48,21 +49,25 @@ func TestDeploymentFollowsOnlyReachableDependencies(t *testing.T) {
 	if err := verifyRPCDeployment(dir); err != nil {
 		t.Fatal(err)
 	}
-	write("unrelated", methods{"unrelated": nil}, methods{"missing": {method(5, "other")}})
+	write("service-unrelated", methods{"unrelated": nil}, methods{"missing": {method(5, "other")}})
 	write("gateway.exe", nil, order)
 	write("shop.exe", order, user)
+	if err := verifyRPCDeployment(dir); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "shop") {
+		t.Fatal("used a stale unprefixed binary", err)
+	}
+	write("service-shop.exe", order, user)
 	if err := verifyRPCDeployment(dir); err == nil || !strings.Contains(err.Error(), "app") {
 		t.Fatal("missing nested provider was ignored", err)
 	}
-	write("modules/app.exe", user, order)
+	write("service-app.exe", user, order)
 	if err := verifyRPCDeployment(dir); err != nil {
 		t.Fatal("cycle or unrelated API blocked rollout", err)
 	}
-	write("modules/app.exe", methods{"app": {method(2, "different")}}, order)
+	write("service-app.exe", methods{"app": {method(2, "different")}}, order)
 	if err := verifyRPCDeployment(dir); err == nil || !strings.Contains(err.Error(), "different") {
 		t.Fatal("branch collision ignored", err)
 	}
-	write("shop", order, user)
+	write("service-shop", order, user)
 	if err := verifyRPCDeployment(dir); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatal("ambiguous binary", err)
 	}
@@ -73,6 +78,7 @@ func TestDeploymentFollowsOnlyReachableDependencies(t *testing.T) {
 		}
 	}
 	write("gateway.exe", nil, methods{"modules": {method(1, "read")}})
+	write("service-modules/nested", nil, nil)
 	if err := verifyRPCDeployment(dir); err == nil || !strings.Contains(err.Error(), "regular") {
 		t.Fatal("accepted directory", err)
 	}
@@ -206,13 +212,13 @@ api checkStock(item: Stock): Int { return item.count }`,
 	if err := runGen(nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	buildContractEntries(t)
+	buildContractEntries(t, "shop", "billing")
 	if err := os.WriteFile(".env", []byte("invalid dotenv assignment\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range []string{"app", "gateway", "shop", "billing"} {
+	for _, entry := range []string{"app", "gateway", "service-shop", "service-billing"} {
 		data := readRPCContract(t, entry)
-		if err := os.WriteFile(entry+".json", data, 0600); err != nil {
+		if err := os.WriteFile(strings.TrimPrefix(entry, "service-")+".json", data, 0600); err != nil {
 			t.Fatal(err)
 		}
 		if entry == "app" && (!bytes.Contains(data, []byte(`"name":"checkStock"`)) || !bytes.Contains(data, []byte(`"name":"price"`))) {
@@ -253,7 +259,7 @@ func TestGeneratedGatewayVerifiesReadinessOnlyServices(t *testing.T) {
 	if err := runGen(nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	buildContractEntries(t)
+	buildContractEntries(t, "shop", "billing", "ledger")
 	gateway := readRPCContract(t, "gateway")
 	if bytes.Contains(gateway, []byte("svc:quote")) {
 		t.Fatal("readiness must not make private methods gateway routes")
@@ -261,13 +267,10 @@ func TestGeneratedGatewayVerifiesReadinessOnlyServices(t *testing.T) {
 	if err := verifyRPCDeployment("bin"); err != nil {
 		t.Fatal(err)
 	}
-	shop := readRPCContract(t, "shop")
+	shop := readRPCContract(t, "service-shop")
 	for _, name := range []string{"billing", "ledger"} {
 		t.Run(name, func(t *testing.T) {
-			path := filepath.Join("bin", name)
-			if runtime.GOOS == "windows" {
-				path += ".exe"
-			}
+			path := rpcContractEntryPath("service-" + name)
 			if err := os.Rename(path, path+".saved"); err != nil {
 				t.Fatal(err)
 			}
@@ -303,7 +306,7 @@ func checkPassiveDeployment(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	for _, name := range []string{"shop", "gateway", "billing"} {
+	for _, name := range []string{"service-shop", "gateway", "service-billing"} {
 		if err := os.Chmod(filepath.Join("bin", name), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -311,13 +314,13 @@ func checkPassiveDeployment(t *testing.T) {
 	if err := verify.RunE(verify, nil); err != nil {
 		t.Fatalf("reading contracts must not require execution: %v", err)
 	}
-	if err := os.Rename("bin/shop", "bin/shop.keep"); err != nil {
+	if err := os.Rename("bin/service-shop", "bin/service-shop.keep"); err != nil {
 		t.Fatal(err)
 	}
 	if err := verify.RunE(verify, nil); err == nil || !strings.Contains(err.Error(), "shop") {
 		t.Fatalf("missing shop: %v", err)
 	}
-	if err := os.WriteFile("bin/shop", []byte("#!/bin/sh\ntouch launched\n"), 0700); err != nil {
+	if err := os.WriteFile("bin/service-shop", []byte("#!/bin/sh\ntouch launched\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := verify.RunE(verify, nil); err == nil || !strings.Contains(err.Error(), "shop") {
@@ -328,14 +331,37 @@ func checkPassiveDeployment(t *testing.T) {
 	}
 }
 
-func buildContractEntries(t *testing.T) {
-	t.Helper()
-	if err := os.Mkdir("bin", 0700); err != nil {
+func TestRPCDeploymentSeparatesServiceAndSystemExecutables(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{
+		"app/main":      "api appValue(): Int { return 1 }",
+		"gateway/main":  "api gatewayValue(): Int { return 2 }",
+		"modules/main":  "api modulesValue(): Int { return 3 }",
+		"services/main": "api servicesValue(): Int { return 4 }",
+		"v2/main":       "api versionValue(): Int { return 5 }",
+	})
+	if err := runGen(nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", "./bin/", "./lucis/...")
+	buildContractEntries(t, "app", "gateway", "modules", "services", "v2")
+	if err := verifyRPCFiles(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func buildContractEntries(t *testing.T, services ...string) {
+	t.Helper()
+	buildContractEntry(t, "app", "lucis/app")
+	buildContractEntry(t, "gateway", "lucis/gateway")
+	for _, name := range services {
+		buildContractEntry(t, "service-"+name, codegen.ModuleEntryDirectory(name))
+	}
+}
+
+func buildContractEntry(t *testing.T, entry, source string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", rpcContractEntryPath(entry), "./"+source)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build all entries: %v\n%s", err, out)
+		t.Fatalf("build %s: %v\n%s", entry, err, out)
 	}
 }
 
@@ -365,13 +391,13 @@ return shop.title }`,
 		}
 		previous = entry
 	}
-	buildContractEntries(t)
-	for _, entry := range []string{"gateway", "shop", "billing", "app"} {
+	buildContractEntries(t, "shop", "billing")
+	for _, entry := range []string{"gateway", "service-shop", "service-billing", "app"} {
 		data := readRPCContract(t, entry)
 		if bytes.Contains(data, []byte("svc:batchLoad:Shop")) != (entry != "gateway") {
 			t.Fatalf("unexpected batch loader scope for %s: %s", entry, data)
 		}
-		if err := os.WriteFile(entry+".json", data, 0600); err != nil {
+		if err := os.WriteFile(strings.TrimPrefix(entry, "service-")+".json", data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

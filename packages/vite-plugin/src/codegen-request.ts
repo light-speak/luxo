@@ -1,7 +1,7 @@
 import type { LuxoAPI, LuxoField, LuxoParam, LuxoSchema } from '@luxojs/client'
 import { genJSONInputCodecs, genJSONParameters, jsonInputNames, needsStaticJSON } from './codegen-json-request'
 import { genEmptySealedWriter, sealedFields } from './codegen-sealed'
-import { inputFieldSource, isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
+import { inputFieldSource, inputMemberType, isScalar, luxoTypeToTS, rejectOwnObjectMethod, schemaEntry } from './codegen-response'
 
 type Field = LuxoField | LuxoParam
 type InputName = (name: string) => string
@@ -54,7 +54,7 @@ function fieldType(field: Field, schema: LuxoSchema, inputName: InputName): stri
   let type = schemaEntry(schema.enums, name) ? `Types.${name}`
     : (field.type === 'Model' || field.type === 'Sealed') ? `Types.${inputName(name)}` : luxoTypeToTS(field.type)
   if (field.isList || ('list' in field && field.list)) type += '[]'
-  return field.nullable ? `${type} | null` : type
+  return inputMemberType(field, field.nullable ? `${type} | null` : type)
 }
 
 function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, staticEncoding: boolean, staticJSON: boolean): string {
@@ -65,7 +65,7 @@ function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, stat
     let out = `export const ${requestClass(api)}: RequestEncoder<{ ${fields.join('; ')} }> = {\n  apiID: ${api.id},\n`
     out += capacityHint(api, true)
     out += `  writeParameters(${params.length ? 'enc, values' : ''}): void {\n`
-    for (const param of params) out += writeField(param, `values?.[${JSON.stringify(param.name)}]`, true, true)
+    for (const param of params) out += writeField(param, inputFieldSource('values', param.name, true), true, true)
     out += '  },\n'
     if (staticJSON) out += genJSONParameters(api, true)
     return out + '}\n\n'
@@ -81,7 +81,7 @@ function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, stat
   // Keep the public call signature even when there are no fields to write.
   if (!params.length) return out + '  writeParameters(enc: Encoder): void\n  writeParameters(): void {}\n}\n\n'
   out += '  writeParameters(enc: Encoder): void {\n'
-  for (const param of params) out += writeField(param, `this.values?.[${JSON.stringify(param.name)}]`, true)
+  for (const param of params) out += writeField(param, inputFieldSource('this.values', param.name, true), true)
   out += '  }\n'
   if (staticJSON) out += genJSONParameters(api, false)
   return out + '}\n\n'
@@ -135,6 +135,7 @@ function writeField(field: Field, expression: string, parameter: boolean, static
   let out = `    { const value = ${expression}\n`
   if (requiredOwner) out += `      if (value === undefined) throw new TypeError(${JSON.stringify(`missing required ${requiredOwner}.${field.name}`)})\n`
   else out += '      if (value !== undefined) {\n'
+  out += rejectOwnObjectMethod(field, '        ')
   out += `        enc.writeVarint(${field.id})\n`
   if (field.nullable) out += '        if (value === null) { enc.writeBool(false) } else {\n          enc.writeBool(true)\n'
   else if (parameter || field.type !== 'JSON' || list) out += `        if (value === null) throw new TypeError(${JSON.stringify(`${field.name} is not nullable`)})\n`

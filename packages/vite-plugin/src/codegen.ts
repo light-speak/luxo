@@ -5,7 +5,7 @@ import { validateSchemaIDs } from '@luxojs/client'
 import { genSealeds, sealedFields, selectionParameter } from './codegen-sealed'
 import { genRequests, requestClass } from './codegen-request'
 import { genQueryBuilders, isDSLIdentifier } from './codegen-query'
-import { genCompleteCheck, genResponseBody, genScalarJSONRead, hasStructuredReturn, inheritedObjectFields, isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
+import { genCompleteCheck, genResponseBody, genScalarJSONRead, hasStructuredReturn, inheritedObjectFields, inputMemberType, isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
 
 interface GenerationOptions {
   staticRequests?: boolean
@@ -343,7 +343,7 @@ function genInterface(
     const ts = resolveFieldType(field, schema, usages, direction, selectionType)
     const value = field.nullable ? `${ts} | null` : ts
     if (direction === 'input') {
-      out += `  ${field.name}${field.hasDefault ? '?' : ''}: ${value}\n`
+      out += `  ${field.name}${field.hasDefault ? '?' : ''}: ${inputMemberType(field, value)}\n`
     } else if (model && field.relation) {
       out += `  ${field.name}: Selected<${value}>\n`
     } else {
@@ -855,7 +855,7 @@ function genClient(schema: LuxoSchema, staticRequests: boolean): string {
 }
 
 function resolveParamType(
-  p: { type: string; typeName?: string; name: string; isList?: boolean },
+  p: { type: string; typeName?: string; name: string; isList?: boolean; nullable?: boolean; hasDefault?: boolean },
   schema: LuxoSchema,
   usages: TypeUsages,
 ): string {
@@ -865,7 +865,9 @@ function resolveParamType(
   else if (schemaEntry(schema.models, typeName)) type = inputTypeName(typeName, usages)
   else if (schemaEntry(schema.types, typeName) || schemaEntry(schema.sealeds, typeName)) type = inputTypeName(typeName, usages)
   else type = luxoTypeToTS(p.type)
-  return p.isList ? `${type}[]` : type
+  if (p.isList) type += '[]'
+  if (p.nullable) type += ' | null'
+  return inputMemberType(p, type)
 }
 
 function hasSelectableReturn(api: LuxoAPI, schema: LuxoSchema): boolean {
@@ -889,9 +891,9 @@ function genMethod(api: LuxoAPI, schema: LuxoSchema, usages: TypeUsages, staticR
   if (api.params && api.params.length > 0) {
     const paramFields = api.params.map(p => {
       if ((api.paginated && paginationNames.has(p.name)) || p.hasDefault) {
-        return `${p.name}?: ${resolveParamType(p, schema, usages)}${p.nullable ? ' | null' : ''}`
+        return `${p.name}?: ${resolveParamType(p, schema, usages)}`
       }
-      return `${p.name}: ${resolveParamType(p, schema, usages)}${p.nullable ? ' | null' : ''}`
+      return `${p.name}: ${resolveParamType(p, schema, usages)}`
     })
     if (structuredReturn) paramFields.push('$select?: Select')
     if (api.paginated) {
@@ -927,8 +929,7 @@ function genStreamMethod(api: LuxoAPI, schema: LuxoSchema, usages: TypeUsages, r
   const structuredReturn = hasSelectableReturn(api, schema)
   const paramFields = api.params?.map(param => {
     const optional = param.hasDefault ? '?' : ''
-    const nullable = param.nullable ? ' | null' : ''
-    return `${param.name}${optional}: ${resolveParamType(param, schema, usages)}${nullable}`
+    return `${param.name}${optional}: ${resolveParamType(param, schema, usages)}`
   }) ?? []
   if (structuredReturn) paramFields.push('$select?: Select')
   const fields = paramFields.join('; ')

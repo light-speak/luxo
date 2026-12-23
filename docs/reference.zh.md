@@ -561,12 +561,16 @@ Studio 发布时必须将核心 Go module、CLI、前端 SDK 和 CI checkout 固
 
 LRPC v5 在每条新 TCP 连接上用一次往返核对协议版本和调用方依赖的方法。每个方法给客户端握手包增加 36 字节。接收端按已注册的路由核对编号和编译器生成的签名，方法错配时在处理业务前拒绝连接，返回 `rpc.ErrContractMismatch`。复用连接不再发送握手数据。对端身份仍需单独认证。
 
-有网关的项目，在项目根目录检查实际待部署的可执行文件。
+在项目根目录核对实际待部署的产物。以网关和 `shop`、`billing` 两个服务为例。
 
 ```sh
-go build -o ./bin/ ./lucis/...
+go build -o ./bin/gateway ./lucis/gateway
+go build -o ./bin/service-shop ./lucis/shop
+go build -o ./bin/service-billing ./lucis/billing
 luxo rpc verify
 ```
+
+每个业务服务显式输出到 `bin/service-<模块名>`，避免 Go 默认命名导致产物重名。业务模块叫 `app` 或 `gateway` 时，从 `./lucis/modules/<模块名>` 构建。Windows 下给各输出路径加上 `.exe`。
 
 CLI 从 `./bin/gateway` 读取内嵌契约，沿依赖查找服务，不启动程序，也不连接数据库。产物在其他目录时用 `luxo rpc verify ./dist`。检查涵盖转发方法、跨服务加载和网关只做就绪检查的模块。没有 RPC 方法的模块也要提供对应服务。每个服务只交一份完整构建。
 

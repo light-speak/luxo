@@ -63,7 +63,7 @@ api invoice(): Int { return 1 }`,
 	if a := lock.APIs["svc:internalPrice"]; a.Access != "internal" || a.Service != "catalog" {
 		t.Errorf("wrong service method: %+v", a)
 	}
-	buildContractEntries(t)
+	buildContractEntries(t, "catalog", "billing")
 	var actual struct {
 		Methods []struct {
 			Name, Service string

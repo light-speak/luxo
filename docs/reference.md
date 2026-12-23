@@ -597,12 +597,16 @@ The unreleased internal protocol does not retain old-gateway compatibility or au
 
 LRPC v5 checks the version and required methods in one round trip on each new TCP connection. Each method adds 36 bytes to the client's opening message. The service checks the ID and compiler-generated signature against registered routes before accepting calls. A method mismatch stops the connection with `rpc.ErrContractMismatch`. Reusing a connection adds no handshake bytes. Peers still need separate authentication.
 
-For a generated gateway, check the executables you intend to deploy from the project root.
+Verify the exact binaries you plan to deploy. For a gateway with `shop` and `billing`, run these commands from the project root.
 
 ```sh
-go build -o ./bin/ ./lucis/...
+go build -o ./bin/gateway ./lucis/gateway
+go build -o ./bin/service-shop ./lucis/shop
+go build -o ./bin/service-billing ./lucis/billing
 luxo rpc verify
 ```
+
+Give each service the explicit output name `bin/service-<name>`. This keeps Go's default binary names from colliding. For a service named `app` or `gateway`, build from `./lucis/modules/<name>`. On Windows, append `.exe` to each output path.
 
 The CLI reads the contract embedded in `./bin/gateway` and follows service dependencies. It runs no binaries and needs no database. Use `luxo rpc verify ./dist` for a different directory. The check covers forwarded calls, remote loaders and modules the gateway contacts only for readiness, even those with no RPC methods. Supply one complete build per service.
 

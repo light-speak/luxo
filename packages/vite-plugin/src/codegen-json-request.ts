@@ -1,5 +1,5 @@
 import type { LuxoAPI, LuxoField, LuxoParam, LuxoSchema } from '@luxojs/client'
-import { inputFieldSource, schemaEntry } from './codegen-response'
+import { hasOptionalObjectMethod, inputFieldSource, rejectOwnObjectMethod, schemaEntry } from './codegen-response'
 import { genEmptySealedWriter, sealedCaseName, sealedFields } from './codegen-sealed'
 
 type Field = LuxoField | LuxoParam
@@ -8,7 +8,7 @@ type InputName = (name: string) => string
 export function needsStaticJSON(api: LuxoAPI, schema: LuxoSchema): boolean {
   const seen = new Set<string>()
   const visit = (field: Field): boolean => {
-    if (field.type === 'Sealed') return true
+    if (field.type === 'Sealed' || hasOptionalObjectMethod(field)) return true
     if (field.type !== 'Model' || !field.typeName || seen.has(field.typeName)) return false
     seen.add(field.typeName)
     const declaration = schemaEntry(schema.types, field.typeName) ?? schemaEntry(schema.models, field.typeName)
@@ -21,7 +21,7 @@ export function genJSONParameters(api: LuxoAPI, staticEncoding: boolean): string
   let out = staticEncoding ? '  writeJSONParameters(writer, values): void {\n'
     : '  writeJSONParameters(writer: JSONRequestWriter): void {\n    const values = this.values\n'
   for (const field of api.params ?? []) {
-    const source = `values?.[${JSON.stringify(field.name)}]`
+    const source = inputFieldSource('values', field.name, true)
     const required = !field.hasDefault && !(api.paginated && ['page', 'pageSize'].includes(field.name))
     out += writeField(field, source, `,${JSON.stringify(field.name)}:`, '1', '    ', required ? api.name : undefined)
   }
@@ -73,6 +73,7 @@ function writeField(field: Field, expression: string, prefix: string | undefined
   let out = `${indent}{ const value = ${expression}\n`
   if (requiredOwner) out += `${indent}  if (value === undefined) throw new TypeError(${JSON.stringify(`missing required ${requiredOwner}.${field.name}`)})\n`
   else out += `${indent}  if (value !== undefined) {\n`
+  out += rejectOwnObjectMethod(field, indent + '    ')
   if (prefix === undefined) out += `${indent}    if (!first) writer.writeRaw(',')\n${indent}    first = false\n`
   out += `${indent}    writer.writeRaw(${JSON.stringify(prefix ?? `${JSON.stringify(field.name)}:`)})\n`
   if (field.nullable) out += `${indent}    if (value === null) { writer.writeRaw('null') } else {\n`

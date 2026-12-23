@@ -26,11 +26,30 @@ function compileStatic(schema: LuxoSchema): runtime.RequestEncoder<Record<string
   return new Function(...names, `${stripTypeScriptTypes(source)}\nreturn $saveRequest`)(...names.map(name => runtime[name])) as runtime.RequestEncoder<Record<string, unknown>>
 }
 
+function prototypeInputSchema(): LuxoSchema {
+  const defaults = [{ id: 2, name: 'constructor', type: 'Int', hasDefault: true },
+    { id: 3, name: 'toString', type: 'String', nullable: true, hasDefault: true }]
+  return {
+    models: {}, types: { Item: { name: 'Item', fields: [{ id: 1, name: 'count', type: 'Int' }, ...defaults] } },
+    sealeds: { Op: { name: 'Op', variants: [{ id: 1, name: 'Edit', fields: defaults }] } },
+    apis: {
+      save: { id: 7, name: 'save', module: 'test', returnType: 'Item', params: [
+        { id: 1, name: 'input', type: 'Model', typeName: 'Item' },
+        ...defaults, { id: 4, name: 'op', type: 'Sealed', typeName: 'Op' },
+      ] },
+      observe: { id: 8, name: 'observe', module: 'test', returnType: 'Int', stream: true, params: defaults },
+      strict: { id: 9, name: 'strict', module: 'test', returnType: 'Int',
+        params: defaults.map(field => ({ ...field, hasDefault: false })) },
+    },
+  }
+}
+
 function strictSchemas(): Record<string, LuxoSchema> {
   const health = { id: 1, name: 'health', module: 'test', returnType: 'Int' }
   const save = { ...health, id: 2, name: 'save', params: [{ id: 1, name: 'id', type: 'Int' }] }
   const fixture = new URL('../../../pkg/lux/codec/testdata/sealed-v1.json', import.meta.url)
   return {
+    prototypeInputs: prototypeInputSchema(),
     empty: { models: {}, apis: { health } },
     scalar: { models: {}, apis: { save } },
     mixed: { models: {}, apis: { health, save } },
@@ -68,6 +87,58 @@ function strictSchemas(): Record<string, LuxoSchema> {
 }
 
 describe('generated parameter writers', () => {
+  it.each([true, false])('encodes only provided prototype-named arguments (static=%s)', staticRequest => {
+    const schema = prototypeInputSchema()
+    const codec = compileStatic(schema), Request = compile(schema)
+    for (const sample of [
+      { args: { input: { count: 0n }, op: { $case: 'Edit' } },
+        bytes: [1, 4, 0, 1, 0, 0, 4, 4, 1, 2, 0, 0],
+        json: ',"input":{"count":0},"op":{"Edit":{}}' },
+      { args: { input: { count: 0n, constructor: 0n, toString: null }, constructor: 0n, toString: null,
+        op: { $case: 'Edit', constructor: 0n, toString: null } },
+        bytes: [1, 8, 0, 1, 0, 2, 0, 3, 0, 0, 2, 0, 3, 0, 4, 8, 1, 6, 0, 2, 0, 3, 0, 0],
+        json: ',"input":{"count":0,"constructor":0,"toString":null},"constructor":0,"toString":null,"op":{"Edit":{"constructor":0,"toString":null}}' },
+    ]) {
+      const enc = new runtime.Encoder(), writer = new runtime.JSONRequestWriter()
+      if (staticRequest) {
+        codec.writeParameters(enc, sample.args)
+        codec.writeJSONParameters!(writer, sample.args)
+      } else {
+        const request = new Request(sample.args)
+        request.writeParameters(enc)
+        request.writeJSONParameters!(writer)
+      }
+      expect(Array.from(enc.bytes())).toEqual(sample.bytes)
+      expect(writer.toString()).toBe(sample.json)
+    }
+  })
+
+  it.each([true, false])('rejects own functions before dispatch even without a sealed input (static=%s)', async staticRequest => {
+    const schema = prototypeInputSchema()
+    const save = schema.apis.save
+    save.params = save.params!.filter(field => field.type !== 'Sealed')
+    const codec = compileStatic(schema), Request = compile(schema)
+    const values: Record<string, unknown>[] = [
+      { input: { count: 0n }, constructor: Object },
+      { input: { count: 0n, toString: Object.prototype.toString } },
+    ]
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected HTTP request'))
+    try {
+      const transport = new runtime.FetchTransport('http://localhost/api')
+      transport.setSchema({ save: { id: save.id } })
+      for (const mode of ['json', 'binary'] as const) {
+        transport.setMode(mode)
+        for (const args of values) {
+          const pending = staticRequest ? transport.callGenerated('save', codec, args) : transport.call('save', new Request(args))
+          await expect(pending).rejects.toThrow(mode === 'json' ? /constructor|toString/ : TypeError)
+        }
+      }
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   it.each(['static', 'class'])('reads each input once when sizing and encoding %s requests', (mode) => {
     const fields = [{ id: 1, name: 'text', type: 'String' },
       { id: 2, name: 'constructor', type: 'Int', hasDefault: true }]
@@ -176,6 +247,31 @@ export type BothSelections = [Blank<true>, Blank<false>]
 `)
           if (name === 'sealed') writeFileSync(resolve(target, 'consumer.ts'), `import type { EmptyOutcome, Outcome$Pending$3 } from './types.js'
 export type BothSelections = [EmptyOutcome<true>, EmptyOutcome<false>, Outcome$Pending$3<true>, Outcome$Pending$3<false>]
+`)
+          if (name === 'prototypeInputs') writeFileSync(resolve(target, 'consumer.ts'), `import type { LuxoClient } from './client.js'
+import type { ItemInput, Op } from './types.js'
+declare const client: LuxoClient
+const input: ItemInput = { count: 0n }
+const op: Op = { $case: 'Edit' }
+client.save({ input, op }).then(item => {
+  const fields: [bigint, string | null] = [item.constructor, item.toString]
+  return fields
+})
+client.save({ input: { count: 0n, constructor: 0n, toString: null }, op: { $case: 'Edit', constructor: 0n }, constructor: 0n, toString: null })
+client.subscribeObserve({}, () => {})
+client.strict({ constructor: 0n, toString: null })
+// @ts-expect-error Required fields retain their value type.
+client.strict({ constructor: Object, toString: null })
+// @ts-expect-error Required fields cannot be omitted.
+client.strict({ toString: null })
+// @ts-expect-error An optional parameter still rejects an incompatible value.
+client.save({ input, op, constructor: '0' })
+// @ts-expect-error Nested inputs still require their mandatory fields.
+client.save({ input: {}, op })
+// @ts-expect-error An optional nested field still rejects an incompatible value.
+client.save({ input: { count: 0n, toString: 1n }, op })
+// @ts-expect-error Sealed payload fields reject incompatible values.
+client.save({ input, op: { $case: 'Edit', constructor: '0' } })
 `)
           if (name === 'empty') writeFileSync(resolve(target, 'consumer.ts'), `import { Encoder } from '@luxojs/client'
 import { $healthRequest } from './requests.js'

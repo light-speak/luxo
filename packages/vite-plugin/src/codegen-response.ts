@@ -5,16 +5,36 @@ export function schemaEntry<T>(directory: Record<string, T> | undefined, name: s
   return directory && Object.hasOwn(directory, name) ? directory[name] : undefined
 }
 
-export const inheritedObjectFields = new Set([
-  '__proto__', 'constructor', 'toString', 'toLocaleString', 'valueOf',
+const typedObjectMethods = new Set([
+  'constructor', 'toString', 'toLocaleString', 'valueOf',
   'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+])
+
+export const inheritedObjectFields = new Set([
+  ...typedObjectMethods, '__proto__',
   '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
 ])
 
-export function inputFieldSource(source: string, name: string): string {
+export function hasOptionalObjectMethod(field: { name: string; hasDefault?: boolean }): boolean {
+  return field.hasDefault === true && typedObjectMethods.has(field.name)
+}
+
+// TypeScript includes inherited Object methods when matching an object literal to an input.
+export function inputMemberType(field: { name: string; hasDefault?: boolean }, type: string): string {
+  return hasOptionalObjectMethod(field) ? `${type} | globalThis.Object[${JSON.stringify(field.name)}]` : type
+}
+
+export function inputFieldSource(source: string, name: string, optionalSource = false): string {
   const key = JSON.stringify(name)
-  const value = `${source}[${key}]`
-  return inheritedObjectFields.has(name) ? `Object.hasOwn(${source}, ${key}) ? ${value} : undefined` : value
+  if (!inheritedObjectFields.has(name)) return `${source}${optionalSource ? '?.' : ''}[${key}]`
+  const present = optionalSource ? `${source} != null && ` : ''
+  return `${present}Object.hasOwn(${source}, ${key}) ? ${source}[${key}] : undefined`
+}
+
+export function rejectOwnObjectMethod(field: { name: string; hasDefault?: boolean }, indent: string): string {
+  return hasOptionalObjectMethod(field)
+    ? `${indent}if (typeof value === 'function') throw new TypeError(${JSON.stringify(`${field.name} cannot be a function`)})\n`
+    : ''
 }
 
 const scalarTypes: Record<string, string> = {

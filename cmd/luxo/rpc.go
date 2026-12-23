@@ -1,13 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/lux/rpc/contract"
 	"github.com/spf13/cobra"
 )
@@ -17,6 +17,8 @@ func init() {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "verify [directory] | <expected.json> <service.json> [service.json...]",
 		Short: "Verify RPC contracts in ./bin without starting services / 离线检查 ./bin 中的 RPC 契约",
+		Example: "  luxo rpc verify  # ./bin/gateway + ./bin/service-<name>\n" +
+			"  luxo rpc verify ./dist",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := verifyRPCFiles(args); err != nil {
 				return err
@@ -52,12 +54,16 @@ func verifyRPCDeployment(dir string) error {
 		return fmt.Errorf("RPC deployment %q (build gateway and services first): %w", dir, err)
 	}
 	defer root.Close()
-	gateway, pending, err := readRPCEntry(root, "")
+	var images rpcArtifactReader
+	gateway, pending, err := images.read(root, "")
 	if err != nil {
 		return err
 	}
-	seen := make(map[string]bool)
-	var providers [][]byte
+	if len(pending) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(pending))
+	providers := make([][]byte, 0, len(pending))
 	for len(pending) > 0 {
 		name := pending[0]
 		pending = pending[1:]
@@ -65,26 +71,27 @@ func verifyRPCDeployment(dir string) error {
 			continue
 		}
 		seen[name] = true
-		data, deps, err := readRPCEntry(root, name)
+		data, deps, err := images.read(root, name)
 		if err != nil {
 			return err
 		}
 		providers = append(providers, data)
 		pending = append(pending, deps...)
 	}
-	if len(providers) == 0 {
-		return nil
-	}
 	return contract.Verify(gateway, providers...)
 }
 
-func readRPCEntry(root *os.Root, service string) ([]byte, []string, error) {
+type rpcArtifactReader struct {
+	buffer *bufio.Reader
+}
+
+func (r *rpcArtifactReader) read(root *os.Root, service string) ([]byte, []string, error) {
 	name := "gateway"
 	if service != "" {
 		if !filepath.IsLocal(service) || service == "." || strings.ContainsAny(service, "/\\:") {
 			return nil, nil, fmt.Errorf("invalid RPC service name %q", service)
 		}
-		name = filepath.FromSlash(strings.TrimPrefix(codegen.ModuleEntryDirectory(service), "lucis/"))
+		name = "service-" + service
 	}
 	path, err := rpcArtifactPath(root, name)
 	if err != nil {
@@ -95,7 +102,13 @@ func readRPCEntry(root *os.Root, service string) ([]byte, []string, error) {
 		return nil, nil, err
 	}
 	defer file.Close()
-	data, deps, err := contract.ReadImage(file, service)
+	// Reuse the scan buffer across files. ReadImage returns independently owned documents.
+	if r.buffer == nil {
+		r.buffer = bufio.NewReaderSize(file, 64<<10)
+	} else {
+		r.buffer.Reset(file)
+	}
+	data, deps, err := contract.ReadImage(r.buffer, service)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
