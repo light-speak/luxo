@@ -634,6 +634,29 @@ func TestSelectToFieldMaskRejectsMissingNestedMetadataAndExcessiveDepth(t *testi
 	}
 }
 
+func TestRegisterModelPreservesEmptyFieldArrays(t *testing.T) {
+	s := New()
+	for i, m := range []*Model{
+		{Name: "Hidden"},
+		{Name: "Hidden", Module: "extension", Fields: []Field{}},
+	} {
+		if err := s.RegisterModel(m); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := s.ToJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot Schema
+		if err := json.Unmarshal(raw, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot.Models["Hidden"]; got == nil || got.Fields == nil || len(got.Fields) != 0 {
+			t.Fatalf("registration %d must expose an empty field array: %s", i, raw)
+		}
+	}
+}
+
 func TestRegisterModelNoFields(t *testing.T) {
 	s := New()
 	m := &Model{Name: "Empty", Fields: []Field{}}

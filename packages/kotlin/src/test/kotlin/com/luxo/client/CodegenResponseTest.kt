@@ -8,6 +8,20 @@ import kotlinx.serialization.json.Json
 
 class CodegenResponseTest {
     @Test
+    fun `empty projections have constructible input and output classes`() {
+        val schema = LuxoSchema(
+            models = mapOf("InternalRow" to LuxoModel("InternalRow", fields = emptyList())),
+            apis = mapOf("echo" to LuxoAPI(1, "echo", "test", returnType = "InternalRow",
+                params = listOf(LuxoParam(1, "row", "Model", typeName = "InternalRow")))),
+        )
+        val types = LuxoCodegen.genTypes(schema, "test")
+        assertFalse(types.contains("data class InternalRow"))
+        assertContains(types, "class InternalRow(")
+        assertContains(types, "@Serializable\nclass InternalRowInput(")
+        assertContains(types, "InternalRow list item must contain a selected schema field")
+    }
+
+    @Test
     fun `nullable root schema generates explicit presence without copying binary bodies`() {
         for (type in listOf("Int", "String", "Record", "State")) {
             for (list in listOf(false, true)) {

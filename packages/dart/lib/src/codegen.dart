@@ -447,7 +447,7 @@ void _writeDartDeclaration(
     b.writeln('  final $type ${_dartMember(f)};');
   }
   b.writeln();
-  b.writeln('  const $name({');
+  b.writeln('  const $name(${fields.isEmpty ? '' : '{'}');
   for (final f in fields) {
     if (output) {
       final value = _dartFieldValueType(f, schema, usages: usages);
@@ -464,7 +464,7 @@ void _writeDartDeclaration(
       b.writeln('    ${optional ? '' : 'required '}this.${_dartMember(f)},');
     }
   }
-  b.writeln('  });\n');
+  b.writeln('  ${fields.isEmpty ? '' : '}'});\n');
   _writeDartJSONFactory(
     b,
     name,

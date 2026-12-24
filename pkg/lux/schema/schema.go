@@ -313,6 +313,11 @@ func (s *Schema) RegisterModel(m *Model) error {
 			return err
 		}
 	}
+	// Filtering hidden fields or merging two empty projections can leave
+	// a nil slice. SDKs expect a field array even when nothing is public.
+	if m.Fields == nil {
+		m.Fields = []Field{}
+	}
 	initializeModel(m)
 	if s.Models == nil {
 		s.Models = make(map[string]*Model)
