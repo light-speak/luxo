@@ -2,14 +2,14 @@ model Person @noTime {
   id: Int @id
   name: String
   privateNote: String @hidden
-  articles: [Article] @by(authorId, id)
+  articles: [Article] @by(id -> authorId)
 }
 model Article @noTime {
   id: Int @id
   title: String
   body: String
   authorId: Int?
-  author: Person? @by(id, authorId)
+  author: Person? @by(authorId -> id)
 }
 type ArticleBox { rows: [Article] }
 

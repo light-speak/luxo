@@ -114,3 +114,22 @@ describe('schema computed sources', () => {
     expect(schema.models.User.fields[0]?.type).toBe('Int')
   })
 })
+
+it('types via metadata on the public Schema without changing the nested model shape', () => {
+  const schema = {
+    models: {
+      Account: {
+        name: 'Account',
+        fields: [{ id: 3, name: 'teams', type: 'Model', typeName: 'Team', isList: true, relation: true, relationKind: 'via' }],
+        viaPaths: { teams: { collection: 'memberships', member: 'team' } },
+      },
+      Team: { name: 'Team', fields: [{ id: 1, name: 'id', type: 'Int' }] },
+    },
+    apis: {},
+  } satisfies LuxoSchema
+  const introspection: LuxoSchema = schema
+  validateSchemaIDs(introspection)
+  expect(introspection.models.Account.viaPaths?.teams).toEqual({ collection: 'memberships', member: 'team' })
+  expect(introspection.models.Account.fields[0]?.relationKind).toBe('via')
+  expect(introspection.models.Team.viaPaths).toBeUndefined()
+})

@@ -26,9 +26,6 @@ const (
 	codegenRelationLoaderFilename      = "dataloader_nullable_bench_test.go"
 	codegenRelationLoaderSourceSHA     = "4f58c514dc0f2ac9c310a3142e961c15cbaffa47b2dc745192ea3b30be95729e"
 	codegenRelationLoaderProjectionSHA = "9e1e181a3e49000a4543842e444ac9387b0a30503a524eb218cd7f651276957d"
-	semanticEventEmitsFilename         = "analyzer_bench_test.go"
-	semanticEventEmitsSourceSHA        = "ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51"
-	semanticEventEmitsProjectionSHA    = "94ef2558fb21f50051ac83b9fe1ca7baa7ec52456bfb16735879344b71d5d4ca"
 
 	luviaLatencyFixtureName   = "metrics_json_test.go"
 	luviaLatencySourceSHA     = "3956d8a85e34e50d5cf063966b1280b66816c0b5e7f942453d91ee8e765e5632"
@@ -67,12 +64,6 @@ var codegenRelationLoaderFixture = pairedBenchmarkFixture{
 	name: codegenRelationLoaderFilename, sourceSHA: codegenRelationLoaderSourceSHA, projectionSHA: codegenRelationLoaderProjectionSHA,
 	imports:   []string{`"strconv"`, `"testing"`, `"github.com/light-speak/luxo/pkg/ast"`, `"github.com/light-speak/luxo/pkg/semantic"`},
 	functions: []string{"relationBenchmarkInput", benchlayout.CodegenRelationLoaderBenchmark},
-}
-
-var semanticEventEmitsFixture = pairedBenchmarkFixture{
-	name: semanticEventEmitsFilename, sourceSHA: semanticEventEmitsSourceSHA, projectionSHA: semanticEventEmitsProjectionSHA,
-	imports:   []string{`"fmt"`, `"testing"`, `"github.com/light-speak/luxo/pkg/ast"`},
-	functions: []string{benchlayout.SemanticEventEmitsBenchmark},
 }
 
 var apiJSONListMetadataFixture = pairedBenchmarkFixture{

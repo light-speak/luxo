@@ -524,7 +524,7 @@ func TestGeneratedQueryColumnUnion(t *testing.T) {
 				assertions = strings.ReplaceAll(assertions, " rows:=(*Product)(nil)\n", "")
 			}
 			runGeneratedFixture(t, `model User @noTime { id: Int @id name: String }
-model Product @noTime { id: Int @id name: String price: Int secret: Int `+visibility+` ownerId: Int owner: User @by(id, ownerId) }
+model Product @noTime { id: Int @id name: String price: Int secret: Int `+visibility+` ownerId: Int owner: User @by(ownerId -> id) }
 api lookup(): [Product] { return Product.select().all().filter { it.price > 0 && it.secret > 0 } }`, assertions,
 				StableIDs{ModelFields: map[string]map[string]int{"User": {"id": 1, "name": 2}, "Product": {"id": 1, "name": 2, "price": 3, "secret": 4, "ownerId": 5, "owner": 6}}})
 		})
@@ -614,7 +614,6 @@ func TestLoadProjectionDefensivePaths(t *testing.T) {
 	analysis.assignment(&ast.AssignStmt{Target: &ast.Ident{Name: "missing"}, Value: &ast.Ident{Name: "product"}})
 	analysis.expression(&ast.ObjectExpr{Fields: []*ast.NamedArg{{Name: "name", Value: &ast.MemberExpr{Object: &ast.Ident{Name: "product"}, Field: "name"}}}})
 	analysis.expression(&ast.UnaryExpr{Op: "?", Value: &ast.Ident{Name: "product"}})
-	analysis.expression(&ast.BangElvisExpr{Left: &ast.Ident{Name: "product"}, Right: &ast.Literal{}})
 	analysis.expression(&ast.AwaitExpr{Body: &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: &ast.Ident{Name: "product"}}}}})
 	analysis.expression(&ast.TransactionExpr{Body: &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: &ast.Ident{Name: "product"}}}}})
 	analysis.expression(&ast.YieldExpr{Value: &ast.Ident{Name: "product"}})

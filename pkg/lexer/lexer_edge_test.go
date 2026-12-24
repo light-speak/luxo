@@ -143,22 +143,39 @@ func TestStringWithNewline(t *testing.T) {
 // ========== Comment Edge Cases ==========
 
 func TestEmptyComment(t *testing.T) {
-	l := New("//\n42", "test.luxo")
-	tokens, errs := l.Tokenize()
-	if len(errs) > 0 {
-		t.Errorf("unexpected errors: %v", errs)
+	const file = "test.luxo"
+	tests := []struct {
+		name, source, value string
+		kind, next          token.Type
+		line, col, offset   int
+	}{
+		{"line", "//\n42", "", token.Comment, token.Int, 2, 1, 3},
+		{"doc", "///\nmodel User {}", "", token.DocComment, token.Model, 2, 1, 4},
+		{"line CRLF", "// \t\r\n  用户", "", token.Comment, token.Ident, 2, 3, 8},
+		{"doc CRLF", "///\r\n42", "", token.DocComment, token.Int, 2, 1, 5},
+		{"nonempty CRLF", "// \ttarget\r\n42", "target\r", token.Comment, token.Int, 2, 1, 12},
+		{"line at EOF", "//", "", token.Comment, token.EOF, 1, 3, 2},
+		{"doc at EOF", "///", "", token.DocComment, token.EOF, 1, 4, 3},
 	}
-	// comment content might include "42" since readLineComment skips whitespace
-	// then reads until \n — but \n is right after //, so comment is empty,
-	// then 42 should be on next line
-	hasComment := false
-	for _, tok := range tokens {
-		if tok.Type == token.Comment {
-			hasComment = true
-		}
-	}
-	if !hasComment {
-		t.Error("expected comment token")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokens, errs := New(tt.source, file).Tokenize()
+			if len(errs) > 0 {
+				t.Fatalf("unexpected errors: %v", errs)
+			}
+			comment := token.Token{
+				Type: tt.kind,
+				Val:  tt.value,
+				Pos:  token.Position{File: file, Line: 1, Col: 1, Offset: 0},
+			}
+			if len(tokens) < 2 || tokens[0] != comment {
+				t.Fatalf("got %v, want comment %v", tokens, comment)
+			}
+			want := token.Position{File: file, Line: tt.line, Col: tt.col, Offset: tt.offset}
+			if tokens[1].Type != tt.next || tokens[1].Pos != want {
+				t.Fatalf("got %v, want %v at %#v", tokens[1], tt.next, want)
+			}
+		})
 	}
 }
 
@@ -173,23 +190,6 @@ func TestEmptyBlockComment(t *testing.T) {
 	}
 	if !hasInt {
 		t.Error("expected int after empty block comment")
-	}
-}
-
-func TestDocCommentEmpty(t *testing.T) {
-	l := New("///\nmodel User {}", "test.luxo")
-	tokens, errs := l.Tokenize()
-	if len(errs) > 0 {
-		t.Errorf("unexpected errors: %v", errs)
-	}
-	hasDoc := false
-	for _, tok := range tokens {
-		if tok.Type == token.DocComment {
-			hasDoc = true
-		}
-	}
-	if !hasDoc {
-		t.Error("expected doc comment token")
 	}
 }
 

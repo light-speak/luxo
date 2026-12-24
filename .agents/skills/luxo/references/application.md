@@ -3,6 +3,9 @@
 ## Change the source
 
 - Read the affected `origin/` declarations and callers first. Keep persisted models, public inputs and returned types distinct when the contracts differ. Use `@crud` when its generated operations match the intended API. Use explicit APIs for ownership, transitions and compound writes.
+- When declaring an explicit relation, write `@by(localField -> targetField)`. For example, `author: User @by(authorId -> id)` joins the declaring model’s `authorId` to `User.id`.
+- To project an existing link table, declare `teams: [Team] @via(memberships.team)`. Follow a public list then a public single relation in the same module. Keep the link model when returning link attributes. Expect duplicate entries for duplicate links and omit missing targets.
+- Write Boolean guards as `if !allowed { throw error.Forbidden }` with a declared error. Reserve `?:` for nulls and parenthesize it when mixing it with logical or comparison operators.
 - Apply `@auth` to protected operations and filter against the verified identity, such as `my.id`. Check ownership in the query or write scope. Treat `$select` as response projection. For password-bearing models, use the existing hidden and hashing patterns and verify credentials on the server.
 - Reuse the app's `@native` declarations and resolver registration pattern when Go is needed. Check the generated signatures and preserve typed parameters, result types and error propagation.
 - Use the exact types at each boundary. For example, `Int` is signed 64-bit, TypeScript represents it as `bigint`, and PostgreSQL storage has its own limits for time and numeric types. For an unfamiliar directive or syntax, use a matching compiler fixture or the reference at the app revision.
@@ -10,6 +13,8 @@
 The [support desk fixture](../assets/supportdesk/support.luxo) shows a generated account token, a typed credential error, a hidden password and a query scoped to the authenticated account.
 
 ## Keep data and compatibility
+
+Beta.2 can store `@encrypt` fields in plaintext. With the updated generator, use `@encrypt` on stored `String` or `String?` only and `@hidden` to exclude values from responses. Keep recoverable keys outside the repository. For existing data, stop writers and follow the matching reference's offline `luxo migrate encrypt` procedure before restarting. Never auto-apply a conversion.
 
 1. Generate with `luxo gen`. Review the source and `luxo.lock` diff for API, parameter and field identities, nullability, and externally visible type changes. Treat a breaking-change diagnostic as a contract decision. Use `--allow-breaking` only for an explicitly accepted contract change with a client update plan.
 2. Generate a **new** numbered migration with `luxo migrate diff <name>`. Review data effects, defaults, backfills and constraints. Use a separate file for a statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`.

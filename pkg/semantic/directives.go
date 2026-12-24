@@ -122,9 +122,15 @@ var builtinDirectives = []DirectiveDef{
 	// ===== Field-level directives — relations =====
 	{
 		Name: "by", Contexts: OnField,
-		Params:      []ParamDef{{}, {}}, // positional: remote, local
+		Params:      []ParamDef{{}, {}}, // parsed as local -> target
 		MaxArgs:     2,
-		Description: "specify relation FK: @by(remoteField, localField). DataLoader: WHERE remote IN (local values)",
+		Description: "map a local field to a field on the target model with @by(localField -> targetField)",
+	},
+
+	{
+		Name: "via", Contexts: OnField,
+		Params: []ParamDef{{}}, MaxArgs: 1,
+		Description: "project a list of related models through two existing relations: @via(memberships.team)",
 	},
 
 	// ===== Field-level directives — visibility & security =====
@@ -462,8 +468,16 @@ func (a *Analyzer) validateDirective(d *ast.Directive, ctx DirectiveContext, fie
 	if d.Name == "cache" {
 		a.checkCacheDirective(d)
 	}
+	if d.Name == "index" && ctx == OnField && len(d.Args) != 0 {
+		a.addError(d.Pos, "declare a composite @index on a model, use bare @index on a field / 复合索引声明在模型上，字段上的 @index 不接参数")
+	}
 	if d.Name == "by" {
 		a.checkByArguments(d)
+	}
+	if d.Name == "via" {
+		if root, _ := d.ViaFields(); root == "" {
+			a.addError(d.Pos, "@via expects a two-field path, e.g. @via(memberships.team) / @via 需要两段关系路径，例如 @via(memberships.team)")
+		}
 	}
 	if d.Name == "decimal" {
 		if _, _, err := ParseDecimalDirectiveArguments(d.Args); err != nil {
@@ -537,14 +551,8 @@ func decimalDirectiveInteger(expression ast.Expr) (int, bool) {
 }
 
 func (a *Analyzer) checkByArguments(d *ast.Directive) {
-	if len(d.Args) == 0 {
-		a.addError(d.Pos, "@by requires a remote field name / @by 必须指定远端字段名")
-	}
-	for _, argument := range d.Args {
-		name, ok := argument.Value.(*ast.Ident)
-		if argument.Name != "" || !ok || name == nil || name.Name == "" {
-			a.addError(d.Pos, "@by expects positional field identifiers: @by(remoteField, localField) / @by 仅接受位置字段标识符：@by(远端字段, 本地字段)")
-		}
+	if local, _ := d.ByFields(); local == nil {
+		a.addError(d.Pos, "expected exactly one field mapping in @by(localField -> targetField) / @by 只接受一个从本地字段到目标字段的映射")
 	}
 }
 

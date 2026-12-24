@@ -445,8 +445,8 @@ func TestAnalyzerFederationValidationEdgeCases(t *testing.T) {
 	analyzer.validateFederationForeignKey("Known", owner, related, &ast.FieldDecl{
 		Name: "related",
 		Directives: []*ast.Directive{{Name: "by", Args: []*ast.NamedArg{
-			{Value: &ast.Ident{Name: "knownId"}},
 			{Value: &ast.Ident{Name: "otherId"}},
+			{Value: &ast.Ident{Name: "knownId"}},
 		}}},
 	})
 	if len(analyzer.errors) < 2 {
@@ -791,7 +791,7 @@ func TestComputedAggregateHelpers(t *testing.T) {
 func TestFederationIdentifierHelpers(t *testing.T) {
 	field := &ast.FieldDecl{Directives: []*ast.Directive{
 		{Name: "deprecated"},
-		{Name: "by", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "authorKey"}}, {Value: &ast.Ident{Name: "key"}}}},
+		{Name: "by", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "key"}}, {Value: &ast.Ident{Name: "authorKey"}}}},
 	}}
 	foreign, local := federationRelationKeys("User", "id", field)
 	if foreign != "authorKey" || local != "key" {
@@ -800,10 +800,6 @@ func TestFederationIdentifierHelpers(t *testing.T) {
 	foreign, local = federationRelationKeys("User", "id", &ast.FieldDecl{})
 	if foreign != "userId" || local != "id" {
 		t.Fatalf("default federation keys = %q, %q", foreign, local)
-	}
-	directive := &ast.Directive{Args: []*ast.NamedArg{{Value: &ast.Literal{}}}}
-	if directiveIdentifierArg(directive, 0) != "" || directiveIdentifierArg(directive, 1) != "" {
-		t.Fatal("invalid directive identifiers were accepted")
 	}
 	if upperFirstIdentifier("") != "" || upperFirstIdentifier("über") != "Über" {
 		t.Fatal("Unicode identifier case conversion failed")

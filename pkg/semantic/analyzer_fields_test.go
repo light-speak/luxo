@@ -744,7 +744,7 @@ func TestCustomFKField(t *testing.T) {
 model User { id: Int name: String }
 model Post {
   id: Int
-  author: User @by(id, authorId)
+  author: User @by(authorId -> id)
   authorId: Int
 }
 `)
@@ -857,67 +857,23 @@ func TestModelNameConflictWithBuiltinFields(t *testing.T) {
 	expectError(t, result, "already declared")
 }
 
-func TestBangElvisExpr(t *testing.T) {
-	result := analyze(t, `
-model User @crud {
-  id: Int @id @auto
-  name: String
-}
-api test: Boolean {
-  User.exists() !: throw error.Conflict
-  return true
-}
-`)
-	expectNoErrors(t, result)
-}
-
-func TestBangElvisRejectsNonBooleanCondition(t *testing.T) {
-	for _, kind := range []string{"Int", "String", "Boolean?", "[Boolean]"} {
-		t.Run(kind, func(t *testing.T) {
-			result := analyze(t, "fn guard(value: "+kind+"): Boolean { value !: throw error.Conflict return true }")
-			expectError(t, result, "Boolean")
-		})
-	}
-}
-
-func TestBangElvisGuardBoundary(t *testing.T) {
-	for _, body := range []string{
-		"true !: false return true",
-		"true !: 42 return true",
-		"return true !: throw error.Conflict",
-		"val result = true !: throw error.Conflict return result",
-		"if true !: throw error.Conflict { return true } return false",
-	} {
-		t.Run(body, func(t *testing.T) {
-			result := analyze(t, "fn guard(): Boolean { "+body+" }")
-			expectError(t, result, "!:")
-		})
-	}
-	expectNoErrors(t, analyze(t, "fn guard(value: Boolean): Boolean { value !: throw error.Conflict return true }"))
-}
-
-func TestBangElvisFailureDoesNotNarrowContinuingScope(t *testing.T) {
+func TestIfGuardFailureDoesNotNarrowContinuingScope(t *testing.T) {
 	result := analyze(t, `
 error Rejected(detail: String) { code: 409 message: "error.rejected" }
 fn guard(value: String?, reject: Boolean): String {
- reject !: throw Rejected(detail: value ?: throw error.NotFound)
+ if reject { throw Rejected(detail: value ?: throw error.NotFound) }
  return value
 }
 `)
 	expectError(t, result, "return expects")
 }
 
-func TestBangElvisCannotSupplyImplicitReturn(t *testing.T) {
-	result := analyze(t, "fn guard(value: Boolean): Boolean { value !: throw error.Conflict }")
-	expectError(t, result, "only valid as a guard statement")
-}
-
 func TestThrowRejectsNonErrorValues(t *testing.T) {
 	for _, value := range []string{"42", "\"failure\"", "null", "true", "[1]"} {
 		for _, body := range []string{
 			"throw " + value,
-			"true !: throw " + value + " return true",
-			"return false ?: throw " + value,
+			"if true { throw " + value + " } return true",
+			"val value: Boolean? = null return value ?: throw " + value,
 		} {
 			t.Run(body, func(t *testing.T) {
 				result := analyze(t, "fn guard(): Boolean { "+body+" }")
@@ -1149,6 +1105,6 @@ func TestStoredFieldsRejectAbstractDeclarations(t *testing.T) {
 }
 
 func TestExplicitRelationOverridesImplicitForeignKey(t *testing.T) {
-	input := analyze(t, `model User { id: Int name: String } model Post { id: Int userId: Int authorId: Int author: User @by(id, authorId) }`)
+	input := analyze(t, `model User { id: Int name: String } model Post { id: Int userId: Int authorId: Int author: User @by(authorId -> id) }`)
 	expectNoErrors(t, input)
 }

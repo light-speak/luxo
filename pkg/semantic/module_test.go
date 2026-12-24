@@ -805,6 +805,6 @@ func TestCrossModuleLoadUsesInheritedPrimaryKey(t *testing.T) {
 func TestFederationUsesInheritedPrimaryKey(t *testing.T) {
 	owner := parseFileWithName(t, `model Base @noTime { key: String @id } model Product : Base @noTime { name: String }`, "origin/catalog/model.luxo")
 	consumer := parseFileWithName(t, `model Review @noTime { id: Int @id productKey: String }
-extend Product { reviews: [Review] @by(productKey) }`, "origin/review/model.luxo")
+extend Product { reviews: [Review] @by(key -> productKey) }`, "origin/review/model.luxo")
 	expectNoErrors(t, analyzeModules(t, []*ast.File{owner, consumer}))
 }

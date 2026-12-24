@@ -1288,7 +1288,8 @@ func TestWhenBareThrowHTTP(t *testing.T) {
 func TestGeneratedThrowingDefaultScopes(t *testing.T) {
 	runGeneratedFixture(t, `
 fn required(value: Int?): Int { return value ?: throw error.NotFound }
-fn booleanRequired(value: Boolean): Boolean { return value ?: throw error.NotFound }
+fn booleanRequired(value: Boolean): Boolean { if !value { throw error.NotFound } return value }
+fn requiredFlag(value: Boolean?): Boolean { return value ?: throw error.NotFound }
 fn optional(value: Int?): Int? { val selected: Int? = value ?: throw error.NotFound return selected }
 fn listRequired(value: [Int]?): [Int] { return value ?: throw error.NotFound }
 fn shortCircuit(skip: Boolean, value: Int?): Boolean { return skip || (value ?: throw error.NotFound) > 0 }
@@ -1303,6 +1304,10 @@ func TestThrowingDefaults(t *testing.T){
  if _,err:=app.required(ctx,nil);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  if got,err:=app.booleanRequired(ctx,true);err!=nil||!got{t.Fatal(got,err)}
  if _,err:=app.booleanRequired(ctx,false);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
+ for _,flag:=range []bool{false,true}{
+  if got,err:=app.requiredFlag(ctx,&flag);err!=nil||got!=flag{t.Fatal(got,err)}
+ }
+ if _,err:=app.requiredFlag(ctx,nil);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  if got,err:=app.optional(ctx,&value);err!=nil||got==nil||*got!=42{t.Fatal(got,err)}
  if _,err:=app.optional(ctx,nil);!errors.Is(err,luxerrors.NotFound){t.Fatal(err)}
  if got,err:=app.listRequired(ctx,[]int64{});err!=nil||got==nil||len(got)!=0{t.Fatal(got,err)}
@@ -1851,10 +1856,13 @@ func TestFallibleWhenSubjectWithoutElse(t *testing.T) {
 	expression.SetTypeTag("Int")
 	c.compileWhen(expression)
 	code := compilerOut(c)
-	for _, want := range []string{"_subject := value", "if _subject == _result", "return 0", "return _closureErr"} {
+	for _, want := range []string{"_subject := value", "if _subject == _result", "return 1", " = err", " = " + unmatchedWhenSubjectError, "return _closureErr"} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("missing %q: %s", want, code)
 		}
+	}
+	if strings.Contains(code, "return 0") || strings.Contains(code, "} else {") {
+		t.Fatalf("unexpected successful default or empty fallback: %s", code)
 	}
 	if got := c.compileLiteral(&ast.Literal{Kind: token.Duration, Value: "broken"}); got != "broken" {
 		t.Fatalf("invalid duration recovery = %q", got)

@@ -25,6 +25,11 @@ examples/
 !editors/vscode/examples/
 editors/vscode/examples/*
 !editors/vscode/examples/luxo.cache.json
+!editors/vscode/examples/demo.luxo
+!editors/vscode/examples/membership/
+editors/vscode/examples/membership/**
+!editors/vscode/examples/membership/**/
+!editors/vscode/examples/membership/origin/main/membership.luxo
 /luxo
 cover.out
 .tmp/

@@ -186,7 +186,7 @@ fn cancelAfterReading(entry: Entry): Int {
  return entry.value
 }
 fn cancelWithGuard(entry: Entry): Int {
- (entry.value == 1) !: throw error.NotFound
+ if entry.value == 1 { throw error.NotFound }
  return entry.value
 }
 fn waitAfterLogging(entry: Entry, gate: Channel<Int>): Int { entry.i return waitForSignal(gate)? }

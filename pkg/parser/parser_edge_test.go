@@ -120,8 +120,8 @@ func TestPrecedenceParensOverride(t *testing.T) {
 }
 
 func TestPrecedenceElvisVsComparison(t *testing.T) {
-	// a > b ?: c → (a > b) ?: c
-	input := `api test(): Int { a > b ?: c }`
+	// The explicit comparison remains the left Elvis operand.
+	input := `api test(): Int { (a > b) ?: c }`
 	file := parse(t, input)
 	stmt := file.APIs[0].Body.Stmts[0].(*ast.ExprStmt)
 	elvis, ok := stmt.Expr.(*ast.ElvisExpr)
@@ -327,9 +327,9 @@ func TestSyntaxConformanceModel(t *testing.T) {
 
 func TestSyntaxConformanceApi(t *testing.T) {
 	input := `api register(input: RegisterInput): AuthResult {
-  input.password.length >= 8 ?: throw error.password_too_short
+  if input.password.length < 8 { throw error.password_too_short }
   val exists = User.find(where: email == input.email)
-  exists == null ?: throw error.email_exists
+  if exists != null { throw error.email_exists }
   val user = User.create(name: input.name, email: input.email, password: input.password)
   val token = generateToken(user, expires: 7d)
   AuthResult { token: token, user: user }

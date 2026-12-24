@@ -124,7 +124,7 @@ func analyzePermissionFixture(t testing.TB, source string) *semantic.Result {
 func TestIdentityScalarReaderExcludesDeclaredModelList(t *testing.T) {
 	input := analyzePermissionFixture(t, `model User @noTime @withAuth(stores: [peers]) {
  id: Int @id
- peers: [User] @by(id, id)
+ peers: [User] @by(id -> id)
 }
 api current(): Int @auth { return my.peers.size }`)
 	if len(input.Errors) != 0 {

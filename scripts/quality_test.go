@@ -924,12 +924,14 @@ func TestReactCIInstallsImportedGeneratorDependencies(t *testing.T) {
 }
 
 func TestEditorCacheCatalogIsNotIgnored(t *testing.T) {
-	command := exec.Command("git", "check-ignore", "--no-index", "editors/vscode/examples/luxo.cache.json")
+	command := exec.Command("git", "check-ignore", "--no-index",
+		"editors/vscode/examples/luxo.cache.json", "editors/vscode/examples/demo.luxo",
+		"editors/vscode/examples/membership/origin/main/membership.luxo")
 	command.Dir = ".."
 	output, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("editor cache catalog must be publishable: %s (%v)", output, err)
+		t.Fatalf("editor examples and cache catalog must be publishable: %s (%v)", output, err)
 	}
 }
 

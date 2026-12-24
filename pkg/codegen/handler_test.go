@@ -3783,7 +3783,7 @@ func TestGenerateComputedResolversCustomRelationKeys(t *testing.T) {
 		Fields: []*ast.FieldDecl{
 			{Name: "sku", Type: &ast.TypeRef{Name: "String"}, Directives: []*ast.Directive{{Name: "id"}}},
 			{Name: "tenant", Type: &ast.TypeRef{Name: "String"}},
-			{Name: "reviews", Type: &ast.TypeRef{Name: "Review", IsList: true}, Directives: []*ast.Directive{{Name: "by", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "productTenant"}}, {Value: &ast.Ident{Name: "tenant"}}}}}},
+			{Name: "reviews", Type: &ast.TypeRef{Name: "Review", IsList: true}, Directives: []*ast.Directive{{Name: "by", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "tenant"}}, {Value: &ast.Ident{Name: "productTenant"}}}}}},
 			computedAggregateField("reviewCount", "Int", "count", &ast.Ident{Name: "reviews"}),
 		},
 	}
@@ -4628,8 +4628,8 @@ func TestGeneratedRelationDepthDoesNotTruncateSelection(t *testing.T) {
 model Node @noTime {
  id: Int @id
  parentId: Int?
- parent: Node? @by(id, parentId)
- children: [Node] @by(parentId, id)
+ parent: Node? @by(parentId -> id)
+ children: [Node] @by(id -> parentId)
 }
 api getNodeById(id: Int): Node
 `, relationDepthAssertions, StableIDs{ModelFields: map[string]map[string]int{

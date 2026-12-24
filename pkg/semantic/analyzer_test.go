@@ -1672,7 +1672,7 @@ api test(): Int {
 	expectNoErrors(t, result)
 }
 
-// ========== collectEnumValues — nil branch condition ==========
+// ========== When matching enum constants ==========
 
 func TestEnumExhaustiveSingleValue(t *testing.T) {
 	result := analyze(t, `
@@ -1811,11 +1811,7 @@ api test(u: User): [User] {
 	expectNoErrors(t, result)
 }
 
-// ========== collectEnumValues — nil expression ==========
-
-func TestCollectEnumValuesNilExpr(t *testing.T) {
-	// Directly test the edge case — we need a when expression where the branch value might be nil
-	// but more realistically, test with a non-MemberExpr in when branch
+func TestWhenMatchesDeclaredEnumConstants(t *testing.T) {
 	result := analyze(t, `
 enum Color { RED  GREEN  BLUE }
 api test(c: Color): String {
@@ -2086,7 +2082,7 @@ model User @crud @withAuth(stores: [id]) {
 api login(email: String, password: String): User {
   val user = User.where(it.email == email).first()
   user ?: throw error.NotFound
-  user.verifyPassword(password) ?: throw error.NotFound
+  if !user.verifyPassword(password) { throw error.NotFound }
   return user
 }
 `)
@@ -3305,17 +3301,6 @@ func TestChainCRUDInfoNonIdentObject(t *testing.T) {
 	}
 	if modelName != "" {
 		t.Errorf("expected empty modelName for non-ident object, got %q", modelName)
-	}
-}
-
-// ========== collectEnumValues nil expr ==========
-
-func TestCollectEnumValuesNilExprDirect(t *testing.T) {
-	a := New()
-	matched := map[string]bool{}
-	a.collectEnumValues(nil, matched)
-	if len(matched) != 0 {
-		t.Errorf("expected empty map after nil expr, got %v", matched)
 	}
 }
 

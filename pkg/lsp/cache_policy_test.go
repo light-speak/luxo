@@ -265,11 +265,39 @@ func TestEditorSiblingDiscoveryIgnoresOpenAndUnreadableFiles(t *testing.T) {
 	}
 	open := &Document{URI: PathToURI(filepath.Join(dir, "api.luxo")), Content: "unsaved buffer"}
 	store := NewDocumentStore()
-	discovered := store.discoverSiblingFiles([]*Document{open})
+	discovered, unreadable := store.discoverSiblingFiles([]*Document{open})
 	if len(discovered) != 1 || discovered[0].path != filepath.Join(dir, "helper.luxo") || discovered[0].content != "fn answer(): Int { return 42 }" {
 		t.Fatalf("unexpected discovered files: %+v", discovered)
 	}
+	if !unreadable[root] {
+		t.Fatal("expected unreadable project source to block contract comparison")
+	}
 	if open.Content != "unsaved buffer" {
 		t.Fatal("discovery changed the open document")
+	}
+}
+
+func TestStandaloneScratchFileDoesNotJoinOrigin(t *testing.T) {
+	root := cacheEditorProject(t)
+	source := PathToURI(filepath.Join(root, "origin", "main", "source.luxo"))
+	scratch := PathToURI(filepath.Join(root, "scratch.luxo"))
+	for _, order := range [][2]string{{source, scratch}, {scratch, source}} {
+		store := NewDocumentStore()
+		files := map[string]string{
+			source:  "model Team { id: Int @id name: String }",
+			scratch: "model Team { id: Int @id scratch: Int }",
+		}
+		for _, uri := range order {
+			store.Open(uri, 1, files[uri])
+		}
+		for uri, foreign := range map[string]string{source: "scratch", scratch: "name"} {
+			doc := store.Get(uri)
+			if d := editorDiagnostics(doc); d != "" {
+				t.Errorf("unrelated file affected %s: %s", uri, d)
+			}
+			if typ := doc.Result.Types["Team"]; typ == nil || typ.LookupField(foreign) != nil {
+				t.Errorf("shared symbols for %s", uri)
+			}
+		}
 	}
 }

@@ -324,13 +324,7 @@ func (c *compiler) compileBranchStatements(block *ast.Block) {
 	c.restoreBindings(bindings)
 }
 
-func (c *compiler) finishWhenClosure(sub *compiler, expr *ast.WhenExpr, fallback bool) string {
-	goType := c.inferWhenReturnType(expr)
-	if fallback {
-		sub.writeValueCompletion("", zeroValueForType(goType))
-	}
-	return c.finishValueClosure(sub, goType, sub.b.String())
-}
+const unmatchedWhenSubjectError = `fmt.Errorf("unmatched when subject")`
 
 // Nested else scopes preserve lazy condition evaluation, including statements
 // emitted by fallible fn/native calls used as later branch conditions.
@@ -350,6 +344,10 @@ func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 		}
 		c.compileValueBranch(branch.Body)
 		c.indent = strings.TrimSuffix(c.indent, "\t")
+		if expr.Else == nil && index == len(branches)-1 {
+			c.write("}")
+			break
+		}
 		c.write("} else {")
 		c.indent += "\t"
 	}
@@ -359,7 +357,7 @@ func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 		}
 		c.compileValueBranch(expr.Else)
 	}
-	for range branches {
+	for len(c.indent) > len(indent) {
 		c.indent = strings.TrimSuffix(c.indent, "\t")
 		c.write("}")
 	}
@@ -531,6 +529,8 @@ func (c *compiler) compileYieldWhenBranches(expr *ast.WhenExpr, result string, e
 	}
 	if expr.Else != nil {
 		c.compileYieldBranch(expr.Else, result, expected)
+	} else if result != "" {
+		c.writeErrorReturn("", unmatchedWhenSubjectError)
 	}
 	for range branches {
 		c.indent = strings.TrimSuffix(c.indent, "\t")

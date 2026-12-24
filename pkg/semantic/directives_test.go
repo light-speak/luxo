@@ -407,7 +407,7 @@ model Post {
 		result := analyze(t, `
 model Product {
   sku: String @id
-  reviews: [Review] @by(productSku, sku)
+  reviews: [Review] @by(sku -> productSku)
   val reviewCount: Int get @count(reviews)
 }
 model Review {
@@ -637,7 +637,7 @@ func TestPaginateDirectiveRejectsInvalidConfiguration(t *testing.T) {
 }
 
 func TestDirectiveIndexFields(t *testing.T) {
-	result := analyze(t, `model User @index(fields: ["name", "email"]) { name: String }`)
+	result := analyze(t, `model User @index(fields: ["name", "email"]) { name: String email: String }`)
 	expectNoErrors(t, result)
 }
 
@@ -1493,31 +1493,16 @@ model Admin @withAuth(stores: [id]) { id: Int @id }
 	expectNoErrors(t, analyze(t, models+`type Record { secret: String? @visible(true) }`))
 }
 
-func TestByDirectiveRequiresPositionalFieldNames(t *testing.T) {
-	for _, directive := range []string{
-		"@by", "@by()", `@by("id")`, "@by(1)", "@by(id, null)",
-		"@by(id, authorId + 1)", "@by(id, authorId, userId)", "@by(remote: id)",
-		"@by(id, authorId) @by(id, userId)",
-	} {
-		t.Run(directive, func(t *testing.T) {
-			result := analyze(t, `model User @noTime { id: Int @id }
-model Post @noTime { id: Int @id authorId: Int userId: Int author: User `+directive+` }`)
-			expectError(t, result, "@by")
-		})
-	}
-	for _, directive := range []string{"@by(id)", "@by(id, authorId)"} {
-		result := analyze(t, `model User @noTime { id: Int @id }
-model Post @noTime { id: Int @id authorId: Int author: User `+directive+` }`)
-		if len(result.Errors) != 0 {
-			t.Fatal(directive, result.Errors)
-		}
-	}
+func TestByDirectiveRejectsDuplicateMappings(t *testing.T) {
+	result := analyze(t, `model User @noTime { id: Int @id }
+model Post @noTime { id: Int @id authorId: Int userId: Int author: User @by(authorId -> id) @by(userId -> id) }`)
+	expectError(t, result, "duplicate @by directive")
 }
 
 func TestByDirectiveRejectsEmptyIdentifier(t *testing.T) {
 	for _, value := range []ast.Expr{nil, (*ast.Ident)(nil), &ast.Ident{}} {
 		analyzer := New()
-		analyzer.checkByArguments(&ast.Directive{Name: "by", Args: []*ast.NamedArg{{Value: value}}})
+		analyzer.checkByArguments(&ast.Directive{Name: "by", Args: []*ast.NamedArg{{Value: value}, {Value: &ast.Ident{Name: "id"}}}})
 		if len(analyzer.errors) != 1 {
 			t.Fatal("invalid field identifier was accepted", analyzer.errors)
 		}
@@ -1529,7 +1514,7 @@ func TestByDirectiveRequiresModelRelation(t *testing.T) {
 		t.Run(fieldType, func(t *testing.T) {
 			result := analyze(t, `enum State { OPEN CLOSED }
 type Detail { level: Int }
-model Post @noTime { id: Int @id value: `+fieldType+` @by(id) }`)
+model Post @noTime { id: Int @id value: `+fieldType+` @by(id -> id) }`)
 			expectError(t, result, "@by requires a model relation")
 		})
 	}
@@ -1537,21 +1522,21 @@ model Post @noTime { id: Int @id value: `+fieldType+` @by(id) }`)
 
 func TestByDirectiveChecksRelationKeys(t *testing.T) {
 	for _, sample := range []struct{ remote, local, args string }{
-		{"id: Int @id", "ownerId: Int", "missing, ownerId"},
-		{"id: Int @id", "ownerId: Int", "id, missing"},
-		{"id: Int @id", "ownerId: String", "id, ownerId"},
-		{"id: Int @id", "ownerId: [Int]", "id, ownerId"},
-		{"id: Int @id codes: [Int]", "ownerId: Int", "codes, ownerId"},
-		{"id: Int @id code: Float", "ownerId: Float", "code, ownerId"},
+		{"id: Int @id", "ownerId: Int", "ownerId -> missing"},
+		{"id: Int @id", "ownerId: Int", "missing -> id"},
+		{"id: Int @id", "ownerId: String", "ownerId -> id"},
+		{"id: Int @id", "ownerId: [Int]", "ownerId -> id"},
+		{"id: Int @id codes: [Int]", "ownerId: Int", "ownerId -> codes"},
+		{"id: Int @id code: Float", "ownerId: Float", "ownerId -> code"},
 	} {
 		source := "model Target @noTime { " + sample.remote + " }\nmodel Source @noTime { id: Int @id " + sample.local + " target: Target @by(" + sample.args + ") }"
 		result := analyze(t, source)
 		expectError(t, result, "@by")
 	}
 	for _, source := range []string{
-		`model Target @noTime { key: String @id } model Source @noTime { id: Int @id ownerId: String? target: Target? @by(key, ownerId) }`,
-		`model Target @noTime { id: Int @id sourceId: UUID? } model Source @noTime { key: UUID @id targets: [Target] @by(sourceId) }`,
-		`model Base @noTime { key: String @id } model Source : Base { targets: [Target] @by(sourceKey) } model Target @noTime { id: Int @id sourceKey: String }`,
+		`model Target @noTime { key: String @id } model Source @noTime { id: Int @id ownerId: String? target: Target? @by(ownerId -> key) }`,
+		`model Target @noTime { id: Int @id sourceId: UUID? } model Source @noTime { key: UUID @id targets: [Target] @by(key -> sourceId) }`,
+		`model Base @noTime { key: String @id } model Source : Base { targets: [Target] @by(key -> sourceKey) } model Target @noTime { id: Int @id sourceKey: String }`,
 	} {
 		expectNoErrors(t, analyze(t, source))
 	}
@@ -1563,8 +1548,10 @@ func TestRelationKeyValidationSkipsUnresolvedDeclarations(t *testing.T) {
 	for _, sample := range []struct{ owner, target string }{
 		{"Missing", "Int"}, {"Owner", "Missing"}, {"Owner", "Int"},
 	} {
-		analyzer.validateRelationKeyPair(&ast.ModelDecl{Name: sample.owner},
-			&ast.FieldDecl{Type: &ast.TypeRef{Name: sample.target}}, &ast.Directive{Name: "by"})
+		analyzer.validateRelationKeyPair(analyzer.types[sample.owner], analyzer.types[sample.target],
+			&ast.FieldDecl{Name: "relation"}, &ast.Directive{Name: "by", Args: []*ast.NamedArg{
+				{Value: &ast.Ident{Name: "local"}}, {Value: &ast.Ident{Name: "target"}},
+			}})
 	}
 	if len(analyzer.errors) != 0 {
 		t.Fatal("secondary key errors obscured invalid declarations", analyzer.errors)
@@ -1595,5 +1582,110 @@ func TestImplicitRelationKeysPreserveValidMappings(t *testing.T) {
 		`model Base @noTime { key: UUID @id } model Target : Base { name: String } model Source @noTime { id: Int @id targetKey: UUID? target: Target? }`,
 	} {
 		expectNoErrors(t, analyze(t, source))
+	}
+}
+
+func TestImplicitRelationKeysReportRoleAlternatives(t *testing.T) {
+	result := analyze(t, `model User @noTime { id: Int @id }
+model Post @noTime {
+  id: Int @id userId: Int authorId: Int? reviewerId: Int
+  author: User?
+  reviewer: User
+}`)
+	for _, diagnostic := range []string{"Post.author", "@by(authorId -> id)", "Post.reviewer", "@by(reviewerId -> id)", "@by(userId -> id)"} {
+		expectError(t, result, diagnostic)
+	}
+	if len(result.Errors) != 2 || result.Errors[0].Pos.Line != 4 || result.Errors[1].Pos.Line != 5 {
+		t.Fatalf("expected one diagnostic on each ambiguous role: %v", result.Errors)
+	}
+}
+
+func TestImplicitRelationKeysReportReusedSingleMapping(t *testing.T) {
+	for _, sample := range []struct{ fields, target, syntax string }{
+		{"userId: Int", "", "@by(userId -> id)"},
+		{"", "postId: Int", "@by(id -> postId)"},
+	} {
+		result := analyze(t, `model User @noTime { id: Int @id `+sample.target+` }
+model Post @noTime { id: Int @id `+sample.fields+` author: User? reviewer: User }`)
+		for _, diagnostic := range []string{"Post.author", "Post.reviewer", sample.syntax} {
+			expectError(t, result, diagnostic)
+		}
+		if len(result.Errors) != 1 {
+			t.Fatalf("expected one diagnostic for a reused mapping: %v", result.Errors)
+		}
+	}
+}
+
+func TestImplicitRelationKeysIgnoreUnusableRoleNames(t *testing.T) {
+	for _, alias := range []string{"authorId: String", "authorId: [Int]", ""} {
+		result := analyze(t, `model User @noTime { id: Int @id }
+model Post @noTime { id: Int @id userId: Int author: User `+alias+` }`)
+		expectNoErrors(t, result)
+	}
+	expectNoErrors(t, analyze(t, `model User @noTime { id: Int @id }
+model Item @noTime { id: Int @id postId: Int }
+model Post @noTime { id: Int @id userId: Int author: User items: [Item] val authorId: Int get @count(items) }`))
+	expectNoErrors(t, analyze(t, `model User @noTime { id: Int @id }
+model Post @noTime { id: Int @id userId: Int authorId: Int reviewerId: Int author: User @by(authorId -> id) reviewer: User @by(reviewerId -> id) user: User }`))
+	expectNoErrors(t, analyze(t, `model User @noTime { id: Int @id postId: Int }
+model Post @noTime { id: Int @id authorId: Int author: User? readers: [User] }`))
+}
+
+func TestImplicitRelationKeysReportInheritedRolesAcrossModules(t *testing.T) {
+	people := parseFileWithName(t, `model Account @noTime { key: UUID @id }
+model User : Account @noTime { name: String }`, "origin/people/model.luxo")
+	posts := parseFileWithName(t, `extend User { key: UUID }
+model PostBase @noTime { id: Int @id userKey: UUID authorKey: UUID }
+model Post : PostBase @noTime { author: User }`, "origin/posts/model.luxo")
+	result := analyzeModules(t, []*ast.File{people, posts})
+	expectError(t, result, "@by(userKey -> key)")
+	expectError(t, result, "@by(authorKey -> key)")
+	if len(result.Errors) != 1 || result.Errors[0].Pos.File != posts.Name {
+		t.Fatalf("expected the ambiguity at the relation declaration: %v", result.Errors)
+	}
+}
+
+func TestImplicitRelationKeysReportLongAndUnicodeRoleNames(t *testing.T) {
+	role := strings.Repeat("r", 64)
+	source := `model KUser @noTime { id: Int @id }
+model Post @noTime { id: Int @id kUserId: Int ` + role + `: KUser KEY }`
+	result := analyze(t, strings.Replace(source, "KEY", role+"Id: Int", 1))
+	expectError(t, result, "@by(kUserId -> id)")
+	expectError(t, result, "@by("+role+"Id -> id)")
+	expectNoErrors(t, analyze(t, strings.Replace(source, "KEY", "", 1)))
+}
+
+func TestImplicitRelationKeysReportReusedTargetInWideModel(t *testing.T) {
+	var targets, source strings.Builder
+	source.WriteString("model Post @noTime { id: Int @id ")
+	for i := range 10 {
+		name := "Item" + strconv.Itoa(i)
+		targets.WriteString("model " + name + " @noTime { id: Int @id postId: Int }\n")
+		source.WriteString("item" + strconv.Itoa(i) + ": " + name + " ")
+	}
+	source.WriteString("duplicate: Item8 }")
+	result := analyze(t, targets.String()+source.String())
+	expectError(t, result, "Post.item8")
+	expectError(t, result, "Post.duplicate")
+	if len(result.Errors) != 1 {
+		t.Fatalf("expected only the duplicate target to be reported: %v", result.Errors)
+	}
+}
+
+func TestIndexUsesPersistedColumns(t *testing.T) {
+	const model = " { id: Int @id userName: String tags: [String] }"
+	expectNoErrors(t, analyze(t, "model Item @index(fields: [userName, id])"+model))
+	expectNoErrors(t, analyze(t, "model Base @noTime {id: Int @id} model Item : Base @index(fields: [id, userName]) {userName: String}"))
+	for _, sample := range []struct{ source, want string }{
+		{"model Item @index" + model, "non-empty"},
+		{"model Item @index(fields: userName)" + model, "non-empty"},
+		{"model Item @index(fields: [])" + model, "non-empty"},
+		{"model Item @index(fields: [userName, 1])" + model, "field name"},
+		{"model Item @index(fields: [userName, something])" + model, "requires a persisted column"},
+		{"model Item @index(fields: [userName, \"userName\"])" + model, "duplicate"},
+		{"model Item {id: Int @id name: String @index(fields: [id])}", "on a model"},
+		{"model Item @index(fields: [total]) {id: Int @id children: [Child] val total: Int get @count(children)} model Child {id: Int @id itemId: Int}", "requires a persisted column"},
+	} {
+		t.Run(sample.source, func(t *testing.T) { expectError(t, analyze(t, sample.source), sample.want) })
 	}
 }

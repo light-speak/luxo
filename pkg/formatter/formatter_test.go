@@ -29,6 +29,48 @@ func TestFormatAssignmentReceivers(t *testing.T) {
 	}
 }
 
+func TestFormatByFieldMapping(t *testing.T) {
+	source := "model Post {\n authorId: Int\n author: User @by(authorId->id)\n}"
+	formatted, err := Format(source, "relation.luxo")
+	if err != nil || !strings.Contains(formatted, "@by(authorId -> id)") {
+		t.Fatalf("expected spaces around relation arrow, got %q (%v)", formatted, err)
+	}
+	assertFormatTokensUnchanged(t, source)
+	tokens, lexErrors := lexer.New(formatted, "relation.luxo").Tokenize()
+	_, parseErrors := parser.New(tokens).Parse("relation.luxo")
+	if len(lexErrors)+len(parseErrors) != 0 {
+		t.Fatal(lexErrors, parseErrors)
+	}
+}
+
+func TestFormatElvisAndExplicitGuards(t *testing.T) {
+	const source = "fn check(a: Boolean?, b: Boolean): Boolean { if !(a?:false) { throw error.Conflict } return (a?:false)&&b }"
+	assertFormatTokensUnchanged(t, source)
+	formatted, err := Format(source, "guard.luxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, lexErrors := lexer.New(formatted, "guard.luxo").Tokenize()
+	_, parseErrors := parser.New(tokens).Parse("guard.luxo")
+	if len(lexErrors)+len(parseErrors) != 0 {
+		t.Fatal(lexErrors, parseErrors)
+	}
+}
+
+func TestFormatWhenRetainsParenthesizedArmBoundary(t *testing.T) {
+	const source = "fn choose(): Decision { return when { blocked -> Decision.BLOCKED\n(score>=limit) && (reviews==0) -> Decision.READY\nelse -> Decision.CONDITIONAL } }"
+	assertFormatTokensUnchanged(t, source)
+	formatted, err := Format(source, "arm.luxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, lexErrors := lexer.New(formatted, "arm.luxo").Tokenize()
+	_, parseErrors := parser.New(tokens).Parse("arm.luxo")
+	if len(lexErrors)+len(parseErrors) != 0 {
+		t.Fatal(lexErrors, parseErrors)
+	}
+}
+
 func TestFormatRawNestedBodyPreservesTokens(t *testing.T) {
 	for _, body := range []string{
 		"if (ready) { work() }\nfinish()",
@@ -3211,5 +3253,267 @@ func TestFormatStyleGolden(t *testing.T) {
 				t.Errorf("Format mismatch:\ngot:\n%s\nexpect:\n%s", got, tt.expect)
 			}
 		})
+	}
+}
+
+func TestFormatViaAndKeysRoundTrip(t *testing.T) {
+	for _, src := range []string{
+		"model U { memberships:[Membership] @by(id->ownerId) teams:[Team] @via(memberships.team) }",
+		"model U { teams: [Team] @via(\n memberships . team\n) }",
+		"model U { memberships: [Membership] @by(\n id ->\n ownerId\n) }",
+		"model U { teams: [Team] @via(\n // Selected team\n memberships.team\n) }",
+	} {
+		assertFormatTokensUnchanged(t, src)
+		formatted, err := Format(src, "via.luxo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := Format(formatted, "via.luxo")
+		if err != nil || formatted != second {
+			t.Errorf("not idempotent: %q -> %q (%v)", formatted, second, err)
+		}
+		if strings.Contains(src, "// Selected team") && !strings.Contains(formatted, "// Selected team") {
+			t.Error("removed comment", formatted)
+		}
+		if strings.Contains(src, "@via") && !strings.Contains(formatted, "memberships.team") {
+			t.Error(formatted)
+		}
+		tokens, lexErrors := lexer.New(formatted, "via.luxo").Tokenize()
+		file, parseErrors := parser.New(tokens).Parse("via.luxo")
+		if len(lexErrors)+len(parseErrors) != 0 || len(file.Models) != 1 {
+			t.Error(formatted, lexErrors, parseErrors)
+		}
+	}
+}
+
+func TestFormatAnnotationCommentsPreserveBoundaries(t *testing.T) {
+	for _, sample := range []struct {
+		name, source string
+		comments     []string
+	}{
+		{
+			"by line comment",
+			"model Post { author: User @by(authorId -> // Target field\n id) }",
+			[]string{"// Target field"},
+		},
+		{
+			"via tight inline block",
+			"model Member { teams: [Team] @via(/*selected*/ memberships.team) }",
+			[]string{"/*selected*/"},
+		},
+		{
+			"by mixed multiline",
+			"model Post {\n author: User @by(\n /*local*/ authorId -> // Target field\n /*target*/ id\n) @hidden\n id: Int\n}",
+			[]string{"/*local*/", "// Target field", "/*target*/"},
+		},
+		{
+			"field directive line comments",
+			"model Example {\n score: Int @validate(// lower limit\n min: 1, // upper limit\n max: 9)\n next: String\n}",
+			[]string{"// lower limit", "// upper limit"},
+		},
+		{
+			"field directive multiline block",
+			"model Example {\n score: Int @validate(/*limit:\n below ten*/ max: 9)\n next: String\n}",
+			[]string{"/*limit:\n below ten*/"},
+		},
+		{
+			"model annotation comments",
+			"model User @withAuth(// Retained identity\n /*primary*/ stores: [id]) {\n id: Int @id\n}",
+			[]string{"// Retained identity", "/*primary*/"},
+		},
+		{
+			"api annotation comments",
+			"api check(): Int @cache(// Project policy\n /*primary*/ policy: \"hot\") { return 1 }",
+			[]string{"// Project policy", "/*primary*/"},
+		},
+		{
+			"override annotation comments",
+			"override api listUsers(): [User] @cache(// Project policy\n policy: \"hot\"\n) { return [] }",
+			[]string{"// Project policy"},
+		},
+		{
+			"computed field annotation comments",
+			"model User { val membershipCount: Int get @count(/*scope*/ memberships // Selected memberships\n ) }",
+			[]string{"/*scope*/", "// Selected memberships"},
+		},
+		{
+			"middleware annotation comments",
+			"middleware Auth @validate(// Access policy\n policy: \"admin\") { return 1 }",
+			[]string{"// Access policy"},
+		},
+		{
+			"handler annotation comments",
+			"on Changed @broadcast(// Delivery policy\n policy: \"secure\") { emit Ready() }",
+			[]string{"// Delivery policy"},
+		},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			assertFormatTokensUnchanged(t, sample.source)
+			out, err := Format(sample.source, "annotations.luxo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, comment := range sample.comments {
+				if !strings.Contains(out, comment) {
+					t.Errorf("format changed comment %q:\n%s", comment, out)
+				}
+			}
+			before, _ := lexer.New(sample.source, "annotations.luxo").Tokenize()
+			_, beforeErrors := parser.New(before).Parse("annotations.luxo")
+			after, _ := lexer.New(out, "annotations.luxo").Tokenize()
+			_, afterErrors := parser.New(after).Parse("annotations.luxo")
+			if len(beforeErrors)+len(afterErrors) != 0 {
+				t.Fatal(out, beforeErrors, afterErrors)
+			}
+		})
+	}
+}
+
+func TestFormatTokensWithSourceRetainsCommentKinds(t *testing.T) {
+	const source = "model Member {\n teams: [Team] @via(\n /*tight*/\n memberships.team /*inline*/ // selected\n )\n}"
+	tokens, errs := lexer.New(source, "comments.luxo").Tokenize()
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	formatted := FormatTokensWithSource(tokens, source)
+	for _, comment := range []string{"/*tight*/", "/*inline*/", "// selected"} {
+		if !strings.Contains(formatted, comment) {
+			t.Errorf("lost %q:\n%s", comment, formatted)
+		}
+	}
+	assertFormatTokensUnchanged(t, source)
+	withoutSource := FormatTokens(tokens)
+	if !strings.Contains(withoutSource, "/*inline*/") {
+		t.Fatalf("inline block was replaced without source:\n%s", withoutSource)
+	}
+	for _, input := range []string{withoutSource, FormatTokensWithSource(tokens, "/*unrelated*/")} {
+		got, lexErrors := lexer.New(input, "comments.luxo").Tokenize()
+		if len(lexErrors) != 0 || len(got) != len(tokens) {
+			t.Fatalf("token-only fallback changed the token stream:\n%s\n%v", input, lexErrors)
+		}
+		for i, tok := range got {
+			if tok.Type != tokens[i].Type || tok.Val != tokens[i].Val {
+				t.Fatalf("token-only fallback changed token %d:\n%s", i, input)
+			}
+		}
+	}
+}
+
+func TestFormatMultilineAnnotationStaysInDeclaration(t *testing.T) {
+	for _, sample := range []struct{ source, fragment string }{
+		{
+			"model User { val membershipCount: Int get @count(/*scope*/ memberships // Selected memberships\n ) }",
+			"get @count(/*scope*/ memberships // Selected memberships\n  )",
+		},
+		{
+			"middleware Auth @validate(// Access policy\n policy: \"admin\") { return 1 }",
+			"@validate(// Access policy\n  policy: \"admin\") {\n  return 1",
+		},
+		{
+			"on Changed @broadcast(// Delivery policy\n policy: \"secure\") { emit Ready() }",
+			"@broadcast(// Delivery policy\n  policy: \"secure\") { emit Ready() }",
+		},
+	} {
+		assertFormatTokensUnchanged(t, sample.source)
+		got, err := Format(sample.source, "annotations.luxo")
+		if err != nil || !strings.Contains(got, sample.fragment) {
+			t.Errorf("lost annotation or body indentation: %v\n%s", err, got)
+		}
+	}
+}
+
+func TestFormatIncompleteAnnotationRetainsComment(t *testing.T) {
+	const source = "model Example @index(\n // Continue typing\n"
+	assertFormatTokensUnchanged(t, source)
+}
+
+func TestFormatMultilineAnnotationWithSeparatedArguments(t *testing.T) {
+	const source = "model Member {\n teams: [Team] @via\n (memberships. // selected\n team) @hidden\n id: Int @id\n}"
+	assertFormatTokensUnchanged(t, source)
+	out, err := Format(source, "annotations.luxo")
+	if err != nil || !strings.Contains(out, "@via(") || !strings.Contains(out, ") @hidden") {
+		t.Fatalf("formatter split one field across annotations: %v\n%s", err, out)
+	}
+}
+
+func TestFormatOverrideRetainsAnnotationAfterMultilineArguments(t *testing.T) {
+	const source = "override api listUsers(): [User] @cache(\n // Project policy\n policy: \"hot\"\n) @auth(ADMIN) { return [] }"
+	assertFormatTokensUnchanged(t, source)
+	out, err := Format(source, "annotations.luxo")
+	if err != nil || !strings.Contains(out, ") @auth(ADMIN) {") {
+		t.Fatalf("formatter detached the trailing annotation or body: %v\n%s", err, out)
+	}
+}
+
+func TestFormatTokensPreservesBlockCommentBodies(t *testing.T) {
+	for _, input := range []string{"/**/", "/*\r*/", "/* leading space */", "/*first\nsecond*/"} {
+		tokens, errs := lexer.New(input, "comments.luxo").Tokenize()
+		if len(errs) != 0 {
+			t.Fatal(errs)
+		}
+		out := FormatTokens(tokens)
+		if out != input+"\n" {
+			t.Errorf("changed comment body %q to %q", input, out)
+		}
+	}
+}
+
+func TestFormatTupleReturnTypeWithAnnotation(t *testing.T) {
+	for _, src := range []string{
+		"fn check(): (Int, String) @native",
+		"override api check(): (Int, String) @cache(// Policy\n policy: \"demo\") { return 1 }",
+	} {
+		assertFormatTokensUnchanged(t, src)
+	}
+}
+
+func TestFormatNoParamsAPIKeepsMultilineAnnotation(t *testing.T) {
+	const source = "api ready: Boolean @cache(\n // Project policy\n policy: \"ready\"\n) { return true }"
+	assertFormatTokensUnchanged(t, source)
+	out, err := Format(source, "annotations.luxo")
+	if err != nil || !strings.Contains(out, "policy: \"ready\") { return true }") {
+		t.Fatalf("formatter detached the annotation arguments or API body: %v\n%s", err, out)
+	}
+}
+
+func TestFormatRetainsEmptyCommentDelimiters(t *testing.T) {
+	for _, sample := range []struct{ input, expected string }{
+		{"//", "//\n"},
+		{"///", "///\n"},
+		{"//\nval value = 1\n", "//\nval value = 1\n"},
+		{"//   \t\r\nval value = 1\n", "//\nval value = 1\n"},
+		{"///\nmodel Value {\n id: Int\n}\n", "///\nmodel Value {\n  id: Int\n}\n"},
+		{"/**/\nval value = 1\n", "/**/\nval value = 1\n"},
+	} {
+		t.Run(sample.input, func(t *testing.T) {
+			tokens, errs := lexer.New(sample.input, "comments.luxo").Tokenize()
+			if len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			got := FormatTokensWithSource(tokens, sample.input)
+			if got != sample.expected {
+				t.Errorf("got %q, want %q", got, sample.expected)
+			}
+			assertFormatTokensUnchanged(t, sample.input)
+		})
+	}
+}
+
+func TestFormatTokensWithSourceRejectsMismatchedEmptyComment(t *testing.T) {
+	tokens, errs := lexer.New("//", "comments.luxo").Tokenize()
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if got := FormatTokensWithSource(tokens, "// different comment"); got != "/**/\n" {
+		t.Fatalf("used unrelated comment text: %q", got)
+	}
+}
+
+func TestFormatEmptyAnnotationCommentKeepsNextArgument(t *testing.T) {
+	const source = "model Member { teams: [Team] @via(//\n memberships.team) }"
+	assertFormatTokensUnchanged(t, source)
+	out, err := Format(source, "annotations.luxo")
+	if err != nil || !strings.Contains(out, "@via(//\n") || !strings.Contains(out, "memberships.team)") {
+		t.Fatalf("formatter changed the empty annotation comment: %v\n%s", err, out)
 	}
 }

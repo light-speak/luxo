@@ -11,10 +11,21 @@
   merely to accept an input change; introduce a separately named V2 benchmark.
 - Scope: lexical analysis, parsing, formatting, and semantic analysis including
   diagnostics. The original baseline already reports semantic errors for this
-  corpus. It is not a valid current application or an end-to-end compiler test.
+  corpus. The current parser recovers five Elvis precedence diagnostics in this
+  source. Use the editor example for a current syntax test.
 - Current editor examples remain in their original directory and are validated
   separately. This fixture must never be used as an application template.
 
 The shared test helper embeds the source so benchmark execution cannot silently
 skip it because of a working-directory or packaging mistake. The integrity test
 checks the original bytes, not a reformatted or normalized replacement.
+
+The parser also measures [compiler-demo-v2.luxo](../../../pkg/parser/testdata/compiler-demo-v2.luxo)
+with `BenchmarkParseDemoFileV2`. It preserves the V1 declarations and changes
+the seven Boolean guard spellings to explicit `if` statements accepted on both
+sides of the syntax change. This 34,762-byte fixture has SHA-256
+`7b78de3520c10327c19db0d8692277bc67c3e23a64f1e8d07280ab2665333025`.
+Its benchmark verifies the checksum and accepts only a clean lex and parse.
+Compare revisions using the same V2 source and benchmark function. V1 retains
+its original workload and benchmark names, including parser recovery and
+semantic diagnostics where applicable.

@@ -191,10 +191,6 @@ func (w *asyncCaptures) expression(expression ast.Expr) {
 		}
 		w.expression(value.Left)
 		w.expression(value.Right)
-	case *ast.BangElvisExpr:
-		w.noteAwaitProgress()
-		w.expression(value.Left)
-		w.expression(value.Right)
 	case *ast.WhenExpr:
 		w.when(value)
 	case *ast.ListExpr:

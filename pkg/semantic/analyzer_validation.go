@@ -445,8 +445,9 @@ func (a *Analyzer) addWarningWithLen(pos token.Position, nameLen int, format str
 	})
 }
 
-func (a *Analyzer) addErrorWithSuggestion(pos token.Position, name string, format string, args ...any) {
+func (a *Analyzer) addErrorWithSuggestion(pos token.Position, code, name string, format string, args ...any) *Error {
 	err := Error{
+		Code:    code,
 		Pos:     pos,
 		Message: fmt.Sprintf(format, args...),
 	}
@@ -455,11 +456,12 @@ func (a *Analyzer) addErrorWithSuggestion(pos token.Position, name string, forma
 		err.Suggestion = fmt.Sprintf("did you mean '%s'?", suggestion)
 	}
 	a.errors = append(a.errors, err)
+	return &a.errors[len(a.errors)-1]
 }
 
 func (a *Analyzer) addFieldError(pos token.Position, objType *ResolvedType, fieldName string) {
 	msg := fmt.Sprintf("'%s' has no field '%s' / '%s' 没有字段 '%s'", objType.Name, fieldName, objType.Name, fieldName)
-	err := Error{Pos: pos, Message: msg}
+	err := Error{Pos: pos, Code: UnknownFieldCode, Message: msg}
 
 	// suggest closest field name
 	if objType.Fields != nil {

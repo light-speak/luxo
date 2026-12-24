@@ -1,4 +1,7 @@
-examples/
+examples/**
+!examples/demo.luxo
+!examples/luxo.cache.json
+!examples/membership/origin/main/membership.luxo
 extension.test.js
 *.vsix
 .vscodeignore

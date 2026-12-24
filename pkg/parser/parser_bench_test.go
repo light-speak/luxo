@@ -80,6 +80,16 @@ api complexExpr(x: Int, y: Float, flag: Boolean): String {
 }
 `
 
+func BenchmarkParseByMapping(b *testing.B) {
+	tokens := tokenize(b, `model Post @noTime { id: Int @id authorId: Int author: User @by(authorId -> id) }`)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, errors := New(tokens).Parse("bench.luxo"); len(errors) != 0 {
+			b.Fatal(errors)
+		}
+	}
+}
+
 func tokenize(b *testing.B, input string) []token.Token {
 	b.Helper()
 	l := lexer.New(input, "bench.luxo")
@@ -155,6 +165,7 @@ func BenchmarkParseAssignmentStatements(b *testing.B) {
 	}
 }
 
+// BenchmarkParse retains the medium-sized historical source and benchmark identity.
 func BenchmarkParse(b *testing.B) {
 	tokens := tokenize(b, benchParseInput)
 	b.ReportAllocs()

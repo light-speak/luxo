@@ -251,6 +251,35 @@ void main() {
   });
 
   group('LuxoModel', () {
+    test('preserves via paths alongside ordinary list relation fields', () {
+      final model = LuxoModel.fromJson({
+        'name': 'Account',
+        'fields': [
+          {
+            'id': 3,
+            'name': 'teams',
+            'type': 'Model',
+            'typeName': 'Team',
+            'isList': true,
+            'relation': true,
+            'relationKind': 'via',
+          },
+        ],
+        'viaPaths': {
+          'teams': {'collection': 'memberships', 'member': 'team'},
+        },
+      });
+      expect(model.fields.single.relation, isTrue);
+      expect(model.fields.single.isList, isTrue);
+      expect(model.fields.single.relationKind, 'via');
+      expect(model.viaPaths['teams']!.collection, 'memberships');
+      expect(model.viaPaths['teams']!.member, 'team');
+      expect(
+        LuxoModel.fromJson({'name': 'Team', 'fields': []}).viaPaths,
+        isEmpty,
+      );
+    });
+
     test('preserves computed source metadata without changing fields', () {
       final model = LuxoModel.fromJson({
         'name': 'User',

@@ -8,6 +8,7 @@ const semanticScopeLookupSHA = "c22d40bd6eac17128ac0bc65bfb8bc055548f5567599826d
 // Changes to tests after newCompiler must preserve the projected helper.
 const codegenCompileSourceSHA = "4a5fdb53694d84132be177cf1abc478dd572eef99989eef32d52c13c19003584"
 const codegenCompileEncryptionSHA = "0a41b1e8281cb98200f261e51ba5eaa2296816a48b835418b3e9be17ed3a8a3c"
+const codegenCompileSyntaxSHA = "f05f5a55250f5c2226228c79d1ec872b1b093164bbfee350428d63a84b1bc539"
 const codegenCompileProjectionSHA = "ef72763ae65c312f522718994f5c3011ecd6f1e6b06fb1a50716ea36f8598981"
 
 // Handler registration and RPC tests changed after the retained helpers.
@@ -15,14 +16,16 @@ const codegenCompileProjectionSHA = "ef72763ae65c312f522718994f5c3011ecd6f1e6b06
 const codegenHandlerSourceSHA = "b06a2a88624ded2d7579555bd540ac773c24deb97dbe307bc589e5507785b3f0"
 const codegenHandlerLocalLimitSHA = "898db0c8bbe0b59c070468586ac6bd91ec040ed5a7af38b145739ab1cfbe3082"
 const codegenHandlerWireSHA = "26365649dd5602fdaa9769d40cf5f23e9c9a44932a9cb07cb73897f7d3a19e6f"
+const codegenHandlerSyntaxSHA = "76fbbc90d06b7a71a1f555e7fea38cab5bbb821e7d43154cb64ec6ab7a024d46"
 const codegenAuthSourceSHA = "aabfc4d4e76aa8a7e69721b62ce9c278f52b5f73404b958c77ffa6ba245a5758"
 const codegenAuthWireSHA = "e372bc6f0bdda1eb10c9eb19ed827eebdc76455494bdff4de4e089e47f06ab45"
+const codegenAuthSyntaxSHA = "94e0a66b004ed6f93d544bfe374c92e80fe29c036c906fde28e7fa242097b3a4"
 const codegenAuthProjectionSHA = "d1820367c0d22379726407530f5fbc171957069f40f2d7d09ba60cbb705b741e"
 
 const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_bench_test.go=e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73 bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7" +
-	"\ncodegen-find-read-overlay-v1 compile_test.go=" + codegenCompileProjectionSHA + " " + codegenCompileSourceSHA + " " + codegenCompileEncryptionSHA +
-	"\ncodegen-find-read-overlay-v1 handler_test.go=d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346 " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA +
-	"\ncodegen-numeric-range-overlay-v1 compile_auth_test.go=" + codegenAuthProjectionSHA + " " + codegenAuthSourceSHA + " " + codegenAuthWireSHA +
+	"\ncodegen-find-read-overlay-v1 compile_test.go=" + codegenCompileProjectionSHA + " " + codegenCompileSourceSHA + " " + codegenCompileEncryptionSHA + " " + codegenCompileSyntaxSHA +
+	"\ncodegen-find-read-overlay-v1 handler_test.go=d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346 " + codegenHandlerSourceSHA + " " + codegenHandlerLocalLimitSHA + " " + codegenHandlerWireSHA + " " + codegenHandlerSyntaxSHA +
+	"\ncodegen-numeric-range-overlay-v1 compile_auth_test.go=" + codegenAuthProjectionSHA + " " + codegenAuthSourceSHA + " " + codegenAuthWireSHA + " " + codegenAuthSyntaxSHA +
 	"\ncodegen-numeric-range-overlay-v1 numeric_literal_bench_test.go=7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129 8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a" +
 	"\ncodegen-numeric-range-overlay-v1 numeric_range_bench_test.go=e9c98c6cbdda0c1470ee30911b8825c935de96058689a30dfbdfe7350ac168ed e5068c469e3d1a2dd2472dc048ed2a6b19f2cfbecb7a351677e34229a2bda666" +
 	"\nsemantic-event-snapshot-overlay-v1 event_contract_test.go=07f8dad5b54ebc212c0afcd207a96aca629cc4d6c9ca7093739f37b227fe6dda ac3fd6cf95db8f4ac2a51333c78aafeb8d319ab892f0b778b5f1c6d50a066f74" +
@@ -31,15 +34,15 @@ const sealedCompilerFixtureBindings = "\ncodegen-find-read-overlay-v1 codegen_be
 var codegenFindReadFixtures = []pairedBenchmarkFixture{
 	{name: "codegen_bench_test.go", sourceSHA: "bca2f8c336051736ebb635ab0217f9c865e8551cd2126c1af5e706ffee2243d7", projectionSHA: "e78e8f6209b54ea83f55f336b46451625877d09e3017c0467caf25c852461a73",
 		imports: []string{"\"testing\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"BenchmarkFindRead"}},
-	{name: "compile_test.go", sourceSHA: codegenCompileSourceSHA, alternateSourceSHAs: []string{codegenCompileEncryptionSHA}, projectionSHA: codegenCompileProjectionSHA,
+	{name: "compile_test.go", sourceSHA: codegenCompileSourceSHA, alternateSourceSHAs: []string{codegenCompileEncryptionSHA, codegenCompileSyntaxSHA}, projectionSHA: codegenCompileProjectionSHA,
 		imports: []string{"\"strings\"", "\"github.com/light-speak/luxo/pkg/ast\""}, functions: []string{"newCompiler"}},
-	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA},
+	{name: "handler_test.go", sourceSHA: codegenHandlerSourceSHA, alternateSourceSHAs: []string{codegenHandlerLocalLimitSHA, codegenHandlerWireSHA, codegenHandlerSyntaxSHA},
 		projectionSHA: "d07a252816fdb4b9bdb8dfb24efa028079dd03962a5983db8f81e6f2cfca7346",
 		imports:       []string{"\"github.com/light-speak/luxo/pkg/ast\"", "\"github.com/light-speak/luxo/pkg/token\""}, functions: []string{"testModel", "testField", "directive"}},
 }
 
 var codegenNumericRangeFixtures = []pairedBenchmarkFixture{
-	{name: "compile_auth_test.go", sourceSHA: codegenAuthSourceSHA, alternateSourceSHAs: []string{codegenAuthWireSHA}, projectionSHA: codegenAuthProjectionSHA,
+	{name: "compile_auth_test.go", sourceSHA: codegenAuthSourceSHA, alternateSourceSHAs: []string{codegenAuthWireSHA, codegenAuthSyntaxSHA}, projectionSHA: codegenAuthProjectionSHA,
 		imports: []string{"\"testing\"", "\"github.com/light-speak/luxo/pkg/ast\"", "\"github.com/light-speak/luxo/pkg/lexer\"", "\"github.com/light-speak/luxo/pkg/parser\"", "\"github.com/light-speak/luxo/pkg/semantic\""}, functions: []string{"analyzePermissionFixture"}},
 	{name: "numeric_literal_bench_test.go", sourceSHA: "8f95bd3b1454ad4f190459b2a3184722ef7eef6717e53723ca8be5935e4ce05a", projectionSHA: "7e978e414df41e93ff919b0396f81cdbd83ff3adaa4623881b40aff156762129",
 		imports: []string{}, functions: []string{}, variables: []string{"numericLiteralSourceSink"}},
@@ -56,8 +59,6 @@ func compilerProfileOverlay(root, pkg string, baseline bool, profile string) (st
 	switch profile {
 	case benchlayout.CodegenRelationLoaderProfile:
 		return pairedBenchmarkOverlay(root, pkg, profile, codegenRelationLoaderFixture)
-	case benchlayout.SemanticEventEmitsProfile:
-		return pairedBenchmarkOverlay(root, pkg, profile, semanticEventEmitsFixture)
 	case benchlayout.CodegenFindReadProfile:
 		return pairedBenchmarkGroupOverlay(root, pkg, profile, codegenFindReadFixtures)
 	case benchlayout.CodegenNumericRangeProfile:

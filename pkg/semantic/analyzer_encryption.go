@@ -6,6 +6,17 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+// EncryptionConflictsWithDirective reports field annotations incompatible with encrypted storage.
+// Keep checks that depend on the model or the field type in the analyzer.
+func EncryptionConflictsWithDirective(name string) bool {
+	switch name {
+	case "id", "auto", "serial", "hash", "unique", "index", "brin", "search", "sortable", "filterable",
+		"varchar", "length", "bigint", "smallint", "decimal", "uuid", "inet", "point", "date", "time", "vector", "upload":
+		return true
+	}
+	return false
+}
+
 func (a *Analyzer) validateEncryptionField(field *ast.FieldDecl, storedModel bool) {
 	if !storedModel || field.Computed != nil {
 		a.addError(field.Pos, "@encrypt requires a field declared on a persisted model / @encrypt 只能用于持久化模型中声明的字段")
@@ -18,46 +29,24 @@ func (a *Analyzer) validateEncryptionField(field *ast.FieldDecl, storedModel boo
 	a.hasEncryptedFields = true
 	seen := false
 	for _, directive := range field.Directives {
-		switch directive.Name {
-		case "encrypt":
+		switch {
+		case directive.Name == "encrypt":
 			if seen {
 				a.addError(directive.Pos, "duplicate @encrypt directive / @encrypt 不能重复声明")
 			}
 			seen = true
-		case "id", "auto", "serial", "hash", "unique", "index", "brin", "search", "sortable", "filterable",
-			"varchar", "length", "bigint", "smallint", "decimal", "uuid", "inet", "point", "date", "time", "vector", "upload":
+		case EncryptionConflictsWithDirective(directive.Name):
 			a.addError(directive.Pos, "@encrypt cannot be combined with @%s / @encrypt 不能与 @%s 并用", directive.Name, directive.Name)
 		}
 	}
 }
 
-func (a *Analyzer) validateEncryptedModelConstraints(model *ast.ModelDecl) {
+func (a *Analyzer) validateEncryptedPrimaryKey(model *ast.ModelDecl) {
 	// Explicit keys were checked on their declarations. The conventional id
 	// needs the effective model to know whether another key takes precedence.
 	if key := a.types[model.Name].LookupField("id"); key != nil && key.encrypted && inferred.PrimaryKeyName(model) == "id" {
 		a.addError(key.Pos, "@encrypt field '%s.%s' cannot be the primary key / @encrypt 字段 '%s.%s' 不能用作主键",
 			model.Name, key.Name, model.Name, key.Name)
-	}
-	for _, directive := range model.Directives {
-		if directive.Name == "index" || directive.Name == "unique" {
-			for _, arg := range directive.Args {
-				a.checkEncryptedIndexArgument(model, arg.Value)
-			}
-		}
-	}
-}
-
-func (a *Analyzer) checkEncryptedIndexArgument(model *ast.ModelDecl, value ast.Expr) {
-	if list, ok := value.(*ast.ListExpr); ok {
-		for _, item := range list.Items {
-			a.checkEncryptedIndexArgument(model, item)
-		}
-		return
-	}
-	name := authOwnershipName(value)
-	if field := findModelField(model, name); field != nil && hasModelDirective(field.Directives, "encrypt") {
-		a.addError(value.GetPos(), "@encrypt field '%s.%s' cannot be part of a database index / @encrypt 字段 '%s.%s' 不能用于数据库索引",
-			model.Name, name, model.Name, name)
 	}
 }
 

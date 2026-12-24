@@ -33,11 +33,17 @@ func documentOrigin(path string) string {
 func analyzeProjects(files []*ast.File) map[*ast.File]*semantic.Result {
 	projects := make(map[string][]*ast.File)
 	for _, file := range files {
-		root := documentProjectRoot(file.Name)
-		projects[root] = append(projects[root], file)
+		// A scratch file next to origin/ shares the policy catalog, but
+		// the CLI never includes it in the application's declarations.
+		group := documentOrigin(file.Name)
+		if group == "" {
+			group = filepath.Dir(file.Name)
+		}
+		projects[group] = append(projects[group], file)
 	}
 	results := make(map[*ast.File]*semantic.Result, len(files))
-	for root, projectFiles := range projects {
+	for _, projectFiles := range projects {
+		root := documentProjectRoot(projectFiles[0].Name)
 		policies, err := cachepolicy.Load(filepath.Join(root, cachepolicy.Filename))
 		result := semantic.AnalyzeWithOptions(projectFiles, semantic.Options{ModuleIsolation: true, CachePolicies: policies})
 		if err != nil {

@@ -2,6 +2,7 @@ package ast_test
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/internal/testutil"
@@ -20,6 +21,21 @@ func parseCloneFixture(t *testing.T, source string) *ast.File {
 	file, parseErrors := parser.New(tokens).Parse("clone.luxo")
 	if len(parseErrors) != 0 {
 		t.Fatal(parseErrors)
+	}
+	return file
+}
+
+func parseHistoricalCloneFixture(t testing.TB) *ast.File {
+	t.Helper()
+	tokens, lexErrors := lexer.New(testutil.CompilerDemoV1(), "historical.luxo").Tokenize()
+	file, parseErrors := parser.New(tokens).Parse("historical.luxo")
+	if len(lexErrors) != 0 || len(parseErrors) != 5 {
+		t.Fatalf("historical input should recover five Elvis precedence diagnostics: %v %v", lexErrors, parseErrors)
+	}
+	for _, issue := range parseErrors {
+		if !strings.Contains(issue.Message, "when mixing '?:'") {
+			t.Fatalf("unexpected historical parsing error: %v", issue)
+		}
 	}
 	return file
 }
@@ -153,8 +169,7 @@ func TestCloneFilesRealParserCorpora(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range []string{testutil.CompilerDemoV1(), string(data)} {
-		file := parseCloneFixture(t, source)
+	for _, file := range []*ast.File{parseHistoricalCloneFixture(t), parseCloneFixture(t, string(data))} {
 		clones, mapping := cloneFixture(t, []*ast.File{file})
 		if len(mapping.Exprs) < 50 || clones[0].Name != file.Name || clones[0] == file {
 			t.Fatal("real source graph was not cloned")
@@ -189,8 +204,8 @@ func TestCloneFilesRejectsForeignNodes(t *testing.T) {
 	}
 }
 
-func TestCloneFilesParserBangElvisAndLegacyTransaction(t *testing.T) {
-	file := parseCloneFixture(t, `fn recoverValue(): Int { return true !: 7 }`)
+func TestCloneFilesParserElvisAndLegacyTransaction(t *testing.T) {
+	file := parseCloneFixture(t, `fn recoverValue(value: Int?): Int { return value ?: 7 }`)
 	block := file.Functions[0].Body
 	// TransactionExpr is a retained fragment node; current source parses transaction as a call.
 	legacy := &ast.TransactionExpr{Pos: block.Pos, Body: block}
@@ -199,9 +214,9 @@ func TestCloneFilesParserBangElvisAndLegacyTransaction(t *testing.T) {
 	if mapping.Exprs[legacy].(*ast.TransactionExpr).Body != clones[0].Functions[0].Body {
 		t.Fatal("legacy fragment lost the shared parsed body")
 	}
-	bang := block.Stmts[0].(*ast.ReturnStmt).Value.(*ast.BangElvisExpr)
-	if mapping.Exprs[bang].(*ast.BangElvisExpr).Left != mapping.Exprs[bang.Left] {
-		t.Fatal("parsed bang-Elvis child was not rebound")
+	elvis := block.Stmts[0].(*ast.ReturnStmt).Value.(*ast.ElvisExpr)
+	if mapping.Exprs[elvis].(*ast.ElvisExpr).Left != mapping.Exprs[elvis.Left] {
+		t.Fatal("parsed Elvis child was not rebound")
 	}
 }
 
@@ -214,8 +229,8 @@ func TestCloneFilesKeepsFirstUnsupportedNodeError(t *testing.T) {
 }
 
 func TestCloneFilesSharedSourceOwners(t *testing.T) {
-	files := []*ast.File{parseCloneFixture(t, testutil.CompilerDemoV1()), analyzedCloneFixture(t).Files[0]}
-	parsed := parseCloneFixture(t, `fn recoverValue(): Int { return true !: 7 }`)
+	files := []*ast.File{parseHistoricalCloneFixture(t), analyzedCloneFixture(t).Files[0]}
+	parsed := parseCloneFixture(t, `fn recoverValue(value: Int?): Int { return value ?: 7 }`)
 	parsed.Globals = []*ast.ValStmt{{Value: &ast.TransactionExpr{Body: parsed.Functions[0].Body}}}
 	files = append(files, parsed)
 	_, sourceNodes := cloneFixture(t, files)
@@ -328,7 +343,7 @@ func sharedCloneAnnotations(nodes *ast.CloneMap, extra *ast.File, body *ast.Bloc
 }
 
 func TestCloneFilesNilNodeKinds(t *testing.T) {
-	expressionKinds := []ast.Expr{(*ast.Literal)(nil), (*ast.Ident)(nil), (*ast.MemberExpr)(nil), (*ast.CallExpr)(nil), (*ast.BinaryExpr)(nil), (*ast.UnaryExpr)(nil), (*ast.ElvisExpr)(nil), (*ast.BangElvisExpr)(nil), (*ast.WhenExpr)(nil), (*ast.LambdaExpr)(nil), (*ast.ListExpr)(nil), (*ast.ObjectExpr)(nil), (*ast.TemplateString)(nil), (*ast.RangeExpr)(nil), (*ast.TransactionExpr)(nil), (*ast.YieldExpr)(nil), (*ast.AsyncExpr)(nil), (*ast.AwaitExpr)(nil), (*ast.ForStmt)(nil)}
+	expressionKinds := []ast.Expr{(*ast.Literal)(nil), (*ast.Ident)(nil), (*ast.MemberExpr)(nil), (*ast.CallExpr)(nil), (*ast.BinaryExpr)(nil), (*ast.UnaryExpr)(nil), (*ast.ElvisExpr)(nil), (*ast.WhenExpr)(nil), (*ast.LambdaExpr)(nil), (*ast.ListExpr)(nil), (*ast.ObjectExpr)(nil), (*ast.TemplateString)(nil), (*ast.RangeExpr)(nil), (*ast.TransactionExpr)(nil), (*ast.YieldExpr)(nil), (*ast.AsyncExpr)(nil), (*ast.AwaitExpr)(nil), (*ast.ForStmt)(nil)}
 	statementKinds := []ast.Stmt{(*ast.OnDecl)(nil), (*ast.ValStmt)(nil), (*ast.IfStmt)(nil), (*ast.ForStmt)(nil), (*ast.ReturnStmt)(nil), (*ast.ThrowStmt)(nil), (*ast.EmitStmt)(nil), (*ast.AssignStmt)(nil), (*ast.BreakStmt)(nil), (*ast.ContinueStmt)(nil), (*ast.ExprStmt)(nil)}
 	body := &ast.Block{Stmts: append([]ast.Stmt{}, statementKinds...)}
 	for _, node := range expressionKinds {
@@ -365,9 +380,9 @@ func assertCloneExpressionMetadata(t *testing.T, mapping *ast.CloneMap) {
 }
 
 func cloneIdentityFixtures(t *testing.T) []*ast.File {
-	parsed := parseCloneFixture(t, `fn recoverValue(): Int { return true !: 7 }`)
+	parsed := parseCloneFixture(t, `fn recoverValue(value: Int?): Int { return value ?: 7 }`)
 	parsed.Globals = []*ast.ValStmt{{Value: &ast.TransactionExpr{Body: parsed.Functions[0].Body}}}
-	return []*ast.File{parseCloneFixture(t, testutil.CompilerDemoV1()), analyzedCloneFixture(t).Files[0], parsed}
+	return []*ast.File{parseHistoricalCloneFixture(t), analyzedCloneFixture(t).Files[0], parsed}
 }
 
 func TestCloneFilesEveryNodeCanOwnTheMemo(t *testing.T) {
@@ -418,15 +433,7 @@ func TestCloneFilesConcurrentContexts(t *testing.T) {
 }
 
 func BenchmarkCloneFiles(b *testing.B) {
-	tokens, lexErrors := lexer.New(testutil.CompilerDemoV1(), "benchmark.luxo").Tokenize()
-	if len(lexErrors) != 0 {
-		b.Fatal(lexErrors)
-	}
-	file, parseErrors := parser.New(tokens).Parse("benchmark.luxo")
-	if len(parseErrors) != 0 {
-		b.Fatal(parseErrors)
-	}
-	files := []*ast.File{file}
+	files := []*ast.File{parseHistoricalCloneFixture(b)}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {

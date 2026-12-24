@@ -299,12 +299,14 @@ class LuxoModel {
   final TypeUsage? usage;
   final List<LuxoField> fields;
   final Map<String, LuxoComputedSource> computedSources;
+  final Map<String, LuxoViaPath> viaPaths;
 
   const LuxoModel({
     required this.name,
     this.usage,
     required this.fields,
     this.computedSources = const {},
+    this.viaPaths = const {},
   });
 
   factory LuxoModel.fromJson(Map<String, dynamic> json) => LuxoModel(
@@ -318,6 +320,14 @@ class LuxoModel {
           (name, value) => MapEntry(
             name,
             LuxoComputedSource.fromJson(value as Map<String, dynamic>),
+          ),
+        ) ??
+        const {},
+    viaPaths:
+        (json['viaPaths'] as Map<String, dynamic>?)?.map(
+          (name, value) => MapEntry(
+            name,
+            LuxoViaPath.fromJson(value as Map<String, dynamic>),
           ),
         ) ??
         const {},
@@ -337,6 +347,18 @@ class LuxoComputedSource {
       );
 }
 
+class LuxoViaPath {
+  final String collection;
+  final String member;
+
+  const LuxoViaPath({required this.collection, required this.member});
+
+  factory LuxoViaPath.fromJson(Map<String, dynamic> json) => LuxoViaPath(
+    collection: json['collection'] as String,
+    member: json['member'] as String,
+  );
+}
+
 class LuxoField {
   final int id;
   final String name;
@@ -346,6 +368,7 @@ class LuxoField {
   final bool hasDefault;
   final bool isList;
   final bool relation;
+  final String? relationKind;
 
   const LuxoField({
     required this.id,
@@ -356,6 +379,7 @@ class LuxoField {
     this.hasDefault = false,
     this.isList = false,
     this.relation = false,
+    this.relationKind,
   });
 
   factory LuxoField.fromJson(Map<String, dynamic> json) => LuxoField(
@@ -367,6 +391,7 @@ class LuxoField {
     hasDefault: json['hasDefault'] as bool? ?? false,
     isList: json['isList'] as bool? ?? false,
     relation: json['relation'] as bool? ?? false,
+    relationKind: json['relationKind'] as String?,
   );
 }
 

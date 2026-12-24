@@ -1,0 +1,21 @@
+model Account @noTime {
+  id: Int @id
+  memberships: [Membership] @by(id -> accountId)
+  teams: [Team] @via(memberships.team)
+}
+
+model Team @noTime {
+  id: Int @id
+  name: String
+}
+
+model Membership @noTime {
+  id: Int @id
+  accountId: Int
+  teamId: Int
+  team: Team @by(teamId -> id)
+}
+
+api account(): Account {
+  return Account.find(id: 1)
+}

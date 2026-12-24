@@ -42,12 +42,20 @@ export interface LuxoModel {
   usage?: TypeUsage
   fields: LuxoField[]
   computedSources?: Record<string, LuxoComputedSource>
+  viaPaths?: Record<string, LuxoViaPath>
 }
 
 export interface LuxoComputedSource {
   model: string
   module?: string
 }
+
+export interface LuxoViaPath {
+  collection: string
+  member: string
+}
+
+export type LuxoRelationKind = 'belongsTo' | 'hasMany' | 'hasOne' | 'via'
 
 export interface LuxoField {
   id: number
@@ -59,6 +67,7 @@ export interface LuxoField {
   isList?: boolean
   list?: boolean // alias for isList
   relation?: boolean // true if relation field (not DB column)
+  relationKind?: LuxoRelationKind
 }
 
 export interface LuxoEnum {

@@ -24,12 +24,11 @@ func (c *compiler) compileDefaultExpr(expr *ast.ElvisExpr) string {
 		}
 		return c.compileDefaultFallback(expr, result)
 	}
-	booleanGuard := throws && isBoolExpr(expr.Left)
-	if !expr.Left.IsNullable() && !booleanGuard {
+	if !expr.Left.IsNullable() {
 		return c.compileMaterializedValue(expr.Left, result)
 	}
 	if throws {
-		return c.compileThrowDefault(expr, thrown.Value, booleanGuard)
+		return c.compileThrowDefault(expr, thrown.Value)
 	}
 	sub := c.expressionCompiler(expr)
 	page := c.pageBranch(expr)
@@ -64,17 +63,13 @@ func (c *compiler) compileDefaultFallback(expr *ast.ElvisExpr, result *ast.TypeR
 
 // A throwing fallback has no value to merge, so it needs no value closure.
 // Its guard still belongs to the current short-circuit/lambda execution scope.
-func (c *compiler) compileThrowDefault(expr *ast.ElvisExpr, failure ast.Expr, boolean bool) string {
+func (c *compiler) compileThrowDefault(expr *ast.ElvisExpr, failure ast.Expr) string {
 	c.resultTmp++
 	name := fmt.Sprintf("_default%d", c.resultTmp)
 	value := c.compileMaterializedValue(expr.Left, nil)
 	c.write("%s := %s", name, value)
-	condition := name + " == nil"
-	if boolean {
-		condition = "!" + name
-	}
-	c.writeConditionalThrow(condition, failure)
-	if !boolean && !expr.IsNullable() && !expr.Left.IsListType() && c.models[expr.Left.GetTypeTag()] == nil {
+	c.writeConditionalThrow(name+" == nil", failure)
+	if !expr.IsNullable() && !expr.Left.IsListType() && c.models[expr.Left.GetTypeTag()] == nil {
 		return "(*" + name + ")"
 	}
 	return name

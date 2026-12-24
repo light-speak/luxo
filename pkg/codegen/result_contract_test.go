@@ -39,7 +39,7 @@ func TestGenerateRejectsLocalAPICalls(t *testing.T) {
 
 func TestPublicGenerationRejectsIdentityDataReferences(t *testing.T) {
 	for _, sample := range []struct{ name, source string }{
-		{"stored_claim", `model User @noTime @withAuth(stores: [id, peers]) { id: Int @id peers: [Identity] @by(id, id) } api probe(): Int @auth { return my.peers.size }`},
+		{"stored_claim", `model User @noTime @withAuth(stores: [id, peers]) { id: Int @id peers: [Identity] @by(id -> id) } api probe(): Int @auth { return my.peers.size }`},
 		{"type", `type Packet { value: [Identity]? }`},
 		{"api", `api probe(value: Identity): Int { return 1 }`},
 		{"native", `fn probe(): Result<Identity> @native`},

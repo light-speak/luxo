@@ -45,7 +45,7 @@ func TestNativeResultPayloadKeepsSupportedShapes(t *testing.T) {
 
 func TestIdentityContextCannotBeAnExplicitDataType(t *testing.T) {
 	for _, sample := range []struct{ name, source string }{
-		{"stored_claim", `model User @noTime @withAuth(stores: [id, peers]) { id: Int @id peers: [Identity] @by(id, id) } api probe(): Int @auth { return my.peers.size }`},
+		{"stored_claim", `model User @noTime @withAuth(stores: [id, peers]) { id: Int @id peers: [Identity] @by(id -> id) } api probe(): Int @auth { return my.peers.size }`},
 		{"model", `model Item @noTime { id: Int @id value: Identity }`},
 		{"nullable_model", `model Item @noTime { id: Int @id value: Identity? }`},
 		{"type", `type Packet { value: Identity }`},

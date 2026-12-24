@@ -35,7 +35,7 @@ func TestWirePlanRejectsInvalidPayloadsAndProjections(t *testing.T) {
 
 func TestWirePlanPreservesRelationAndQueryMetadata(t *testing.T) {
 	file := parseStreamEnumSource(t, "origin/shop/main.luxo", `model Vendor @noTime {id: Int @id}
-model Item @noTime {id: Int @id vendorId: Int vendor: Vendor @by(id, vendorId)}
+model Item @noTime {id: Int @id vendorId: Int vendor: Vendor @by(vendorId -> id)}
 event Changed(count: Int = 9)`)
 	plan, err := CompileWire([]*ast.File{file})
 	if err != nil {
@@ -165,8 +165,8 @@ func TestWirePlanMergesLocalExtensionsWithoutAProjectionIndex(t *testing.T) {
 	models := parseStreamEnumSource(t, "origin/notes/models.luxo", `model Note @noTime { id: Int @id }
 model Tag @noTime { id: Int @id noteId: Int }
 model Comment @noTime { id: Int @id noteId: Int }`)
-	tags := parseStreamEnumSource(t, "origin/notes/tags.luxo", `extend Note { tags: [Tag] @by(noteId, id) }`)
-	comments := parseStreamEnumSource(t, "origin/notes/comments.luxo", `extend Note { comments: [Comment] @by(noteId, id) }`)
+	tags := parseStreamEnumSource(t, "origin/notes/tags.luxo", `extend Note { tags: [Tag] @by(id -> noteId) }`)
+	comments := parseStreamEnumSource(t, "origin/notes/comments.luxo", `extend Note { comments: [Comment] @by(id -> noteId) }`)
 	input := semantic.AnalyzeModules([]*ast.File{models, tags, comments})
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)

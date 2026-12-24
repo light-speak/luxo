@@ -94,6 +94,9 @@ func (s *Schema) validateDeclarations() error {
 		if err := validateFields(name, model.Fields); err != nil {
 			return err
 		}
+		if err := s.validateModelViaPaths(model); err != nil {
+			return err
+		}
 	}
 	for name, decl := range s.Types {
 		if decl == nil || decl.Name != name {
@@ -101,6 +104,11 @@ func (s *Schema) validateDeclarations() error {
 		}
 		if err := validateFields(name, decl.Fields); err != nil {
 			return err
+		}
+		for _, field := range decl.Fields {
+			if field.RelationKind == RelationVia {
+				return fmt.Errorf("schema: via path %s.%s must declare a model list relation", name, field.Name)
+			}
 		}
 	}
 	return s.validateSealedDeclarations()

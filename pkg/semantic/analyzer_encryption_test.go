@@ -63,6 +63,15 @@ func TestEncryptionRejectsUnsupportedStorageDeclarations(t *testing.T) {
 	}
 }
 
+func TestEncryptionPreservesModelUniqueArgumentValidation(t *testing.T) {
+	expectError(t, analyze(t, `
+model Record @noTime @unique(fields: [id, secret]) {
+    id: Int @id
+    secret: String @encrypt
+}
+`), "@unique expects at most 0 argument(s)")
+}
+
 func TestEncryptionRejectsSQLColumnOperations(t *testing.T) {
 	const model = "model Record @noTime { id: Int @id secret: String @encrypt note: String }\n"
 	for _, tc := range []struct{ query, result string }{
@@ -137,9 +146,9 @@ model Record : Parent @noTime { label: String }
 
 func TestEncryptionRejectsExplicitImplicitAndFederatedRelationKeys(t *testing.T) {
 	for _, source := range []string{
-		"model Record @noTime { id: Int @id code: String @encrypt target: Target @by(code, code) }\n" +
+		"model Record @noTime { id: Int @id code: String @encrypt target: Target @by(code -> code) }\n" +
 			"model Target @noTime { id: Int @id code: String }",
-		"model Record @noTime { id: Int @id code: String target: Target @by(code, code) }\n" +
+		"model Record @noTime { id: Int @id code: String target: Target @by(code -> code) }\n" +
 			"model Target @noTime { id: Int @id code: String @encrypt }",
 		"model Record @noTime { code: String @id targets: [Target] }\n" +
 			"model Target @noTime { id: Int @id recordCode: String @encrypt }",
@@ -167,6 +176,19 @@ func BenchmarkAnalyzeEncryptionDeclarations(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestEncryptionConflictsWithDirective(t *testing.T) {
+	for _, name := range strings.Fields("id auto serial hash unique index brin search sortable filterable varchar length bigint smallint decimal uuid inet point date time vector upload") {
+		if !EncryptionConflictsWithDirective(name) {
+			t.Errorf("@encrypt must reject @%s", name)
+		}
+	}
+	for _, name := range strings.Fields("hidden internal beforeSave") {
+		if EncryptionConflictsWithDirective(name) {
+			t.Errorf("@encrypt must allow @%s", name)
+		}
 	}
 }
 

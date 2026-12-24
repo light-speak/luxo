@@ -18,12 +18,17 @@ func Format(source, filename string) (string, error) {
 		}
 		return "", &FormatError{Messages: msgs}
 	}
-	return FormatTokens(tokens), nil
+	return FormatTokensWithSource(tokens, source), nil
 }
 
 // FormatTokens formats using a pre-existing token stream, avoiding redundant lexing.
 func FormatTokens(tokens []token.Token) string {
-	f := &formatter{tokens: tokens}
+	return FormatTokensWithSource(tokens, "")
+}
+
+// FormatTokensWithSource formats existing tokens while retaining their comment delimiters.
+func FormatTokensWithSource(tokens []token.Token, source string) string {
+	f := &formatter{tokens: tokens, source: source}
 	f.formatFile()
 	return f.out.String()
 }
@@ -40,6 +45,7 @@ func (e *FormatError) Error() string {
 // formatter holds all state for a single formatting operation.
 type formatter struct {
 	tokens    []token.Token
+	source    string
 	pos       int
 	indent    int
 	out       strings.Builder
@@ -125,26 +131,9 @@ func (f *formatter) emitBlankLineIfNeeded(tok token.Token) {
 // Block comments (/* ... */) store the content between delimiters; we detect
 // them by checking if Col > 1 offset from "//" length or by checking for
 // leading whitespace/newline patterns. The most reliable signal: the lexer's
-// readLineComment skips leading whitespace, so a line comment Val never starts
-// with a space. Block comments preserve everything between /* and */, so they
-// often start with a space or newline.
-// However, this heuristic isn't perfect. We use a more reliable approach:
-// block comments were originally at a column that accounts for "/*" (2 chars),
-// while line comments account for "// " (3 chars). But since the lexer strips
-// leading space for line comments, we detect block comments by checking if the
-// Val, when prefixed with "// ", would produce different content on re-lex.
-// Simplest reliable approach: store the comment kind in the Val itself.
-// Since we can't modify the lexer, we use the heuristic that block comment
-// Val starts with content immediately (possibly space/newline) and the Pos.Col
-// indicates the start of "/*". A line comment's Val is after "// " whitespace skip.
-//
-// Practical solution: check if the comment value, when reconstructed as "// X",
-// would re-lex to the same value. If not, it's a block comment.
-// Even simpler: the lexer's line comment reader calls skipWhitespace() after "//",
-// so a line comment Val never starts with ' ' or '\t'. Block comments often do.
-// Edge case: empty line comment "// " → Val = "".
-// We'll use: if Val contains '\n' OR Val starts with ' ' or '\t', it's a block comment.
-func tokenText(tok token.Token) string {
+// The lexer uses the same token kind for ordinary line and block comments.
+// Use matching source when available, and otherwise preserve the token value.
+func tokenText(tok token.Token, source string) string {
 	switch tok.Type {
 	case token.String:
 		return "\"" + escapeStringVal(tok.Val) + "\""
@@ -156,32 +145,49 @@ func tokenText(tok token.Token) string {
 		return "}" + escapeStringVal(tok.Val) + "\""
 	case token.Comment:
 		val := tok.Val
-		// Multiline → must use /* */ (line comments can't span lines)
-		if strings.ContainsRune(val, '\n') {
-			return "/*" + val + "*/"
+		if tok.Pos.Offset >= 0 && tok.Pos.Offset < len(source) {
+			raw := source[tok.Pos.Offset:]
+			if val == "" && strings.HasPrefix(raw, "//") && emptyLineComment(raw[2:]) {
+				return "//"
+			}
+			if len(val) <= len(raw)-4 && raw[:2] == "/*" {
+				end := 2 + len(val)
+				if raw[2:end] == val && raw[end:end+2] == "*/" {
+					return raw[:end+2]
+				}
+			}
 		}
-		// Empty → use /* */ (// followed by newline would eat next line)
+		// A line comment cannot have a newline or retain its leading whitespace.
 		if val == "" {
+			// Without matching source, either ordinary comment delimiter is possible.
 			return "/**/"
 		}
-		// Strip \r for line comments (lexer treats \r as whitespace)
-		val = strings.ReplaceAll(val, "\r", "")
-		if val == "" {
-			return "/**/"
-		}
-		// Leading whitespace → use /* */ (lexer strips it after //)
-		if val[0] == ' ' || val[0] == '\t' {
+		if val[0] == ' ' || val[0] == '\t' || val[0] == '\r' || strings.ContainsRune(val, '\n') {
 			return "/*" + val + "*/"
 		}
-		return "// " + val
+		return "// " + strings.TrimSuffix(val, "\r")
 	case token.DocComment:
 		if tok.Val == "" {
-			return "/**/" // empty doc comment → block to prevent newline eating
+			return "///"
 		}
 		return "/// " + tok.Val
 	default:
 		return tok.Val
 	}
+}
+
+// emptyLineComment checks that the token's source contains no text before EOL.
+func emptyLineComment(source string) bool {
+	for _, ch := range source {
+		switch ch {
+		case ' ', '\t', '\r':
+		case '\n':
+			return true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // escapeStringVal re-escapes raw control characters that the lexer may have stored literally.
@@ -217,7 +223,7 @@ func (f *formatter) formatFile() {
 		switch tok.Type {
 		case token.Comment, token.DocComment:
 			f.writeIndent()
-			text := tokenText(tok)
+			text := tokenText(tok, f.source)
 			f.writeStr(text)
 			// For multiline block comments, lastLine should be the last line of the comment
 			f.lastLine = tok.Pos.Line + strings.Count(text, "\n")
@@ -247,7 +253,7 @@ func (f *formatter) formatFile() {
 		default:
 			// Unknown top-level token — emit as-is
 			f.writeIndent()
-			f.writeStr(tokenText(tok))
+			f.writeStr(tokenText(tok, f.source))
 			f.lastLine = tok.Pos.Line
 			f.advance()
 			f.newline()
@@ -354,6 +360,10 @@ func (f *formatter) emitHeaderUntilBrace() {
 		if tok.Type == token.RBrace {
 			break // don't consume closing braces in headers
 		}
+		if tok.Type == token.At && f.emitParenthesizedAnnotation(prevType) {
+			prevType = f.tokens[f.pos-1].Type
+			continue
+		}
 		f.emitTokenWithSpacing(tok, prevType)
 		prevType = tok.Type
 		f.advance()
@@ -384,7 +394,7 @@ func (f *formatter) emitFieldLine(fld field, prevFieldLine, maxName, maxType int
 			f.newline()
 		}
 		f.writeIndent()
-		f.writeStr(tokenText(c))
+		f.writeStr(tokenText(c, f.source))
 		f.newline()
 		prevFieldLine = c.Pos.Line
 	}
@@ -420,16 +430,16 @@ func (f *formatter) emitFieldLine(fld field, prevFieldLine, maxName, maxType int
 		}
 		if len(fld.annTokens) > 0 {
 			f.space()
-			f.writeStr(writeTokensCompact(fld.annTokens))
+			f.emitAnnotationTokens(fld.annTokens, 0)
 		}
 		if fld.eolComment != nil {
 			f.space()
-			f.writeStr(tokenText(*fld.eolComment))
+			f.writeStr(tokenText(*fld.eolComment, f.source))
 		}
 	}
 
 	if len(fld.tokens) > 0 {
-		prevFieldLine = fld.tokens[0].Pos.Line
+		prevFieldLine = fld.tokens[len(fld.tokens)-1].Pos.Line
 	}
 	f.newline()
 	return prevFieldLine
@@ -449,27 +459,17 @@ func (f *formatter) emitClosingBrace() {
 
 // emitRawFieldTokens formats a raw (non-field) line, handling nested blocks with proper indentation.
 func (f *formatter) emitRawFieldTokens(fld field) {
-	hasBlock := false
-	for _, tok := range fld.tokens {
-		if tok.Type == token.LBrace {
-			hasBlock = true
-			break
-		}
-	}
-
-	if !hasBlock {
-		// Simple single-line raw tokens
-		f.writeStr(writeTokensCompact(fld.tokens))
-		if fld.eolComment != nil {
-			f.space()
-			f.writeStr(tokenText(*fld.eolComment))
-		}
-		return
-	}
-
-	// Has a block — format with proper indentation
 	var prevType token.Type
-	for i, tok := range fld.tokens {
+	for i := 0; i < len(fld.tokens); {
+		tok := fld.tokens[i]
+		if tok.Type == token.At {
+			if end := parenthesizedAnnotationEnd(fld.tokens, i); end > i {
+				f.emitAnnotationTokens(fld.tokens[i:end], prevType)
+				prevType = fld.tokens[end-1].Type
+				i = end
+				continue
+			}
+		}
 		if tok.Type == token.LBrace {
 			f.space()
 			f.writeStr("{")
@@ -481,6 +481,11 @@ func (f *formatter) emitRawFieldTokens(fld field) {
 		}
 		f.emitTokenWithSpacing(tok, prevType)
 		prevType = tok.Type
+		i++
+	}
+	if fld.eolComment != nil {
+		f.space()
+		f.writeStr(tokenText(*fld.eolComment, f.source))
 	}
 }
 
@@ -550,6 +555,14 @@ func (f *formatter) collectRawLine() field {
 			fld.eolComment = &c
 			break
 		}
+		if tok.Type == token.At {
+			if end := parenthesizedAnnotationEnd(f.tokens, f.pos); end > f.pos {
+				fld.tokens = append(fld.tokens, f.tokens[f.pos:end]...)
+				f.pos = end
+				line = f.tokens[end-1].Pos.Line
+				continue
+			}
+		}
 		fld.tokens = append(fld.tokens, tok)
 		f.advance()
 		// If we just consumed a LBrace, consume the entire body and stop
@@ -594,7 +607,7 @@ func (f *formatter) parseField() field {
 
 	f.parseFieldTypeTokens(&fld, fieldLine)
 	f.parseFieldDefaultValue(&fld, fieldLine)
-	f.parseFieldAnnotations(&fld, fieldLine)
+	fieldLine = f.parseFieldAnnotations(&fld, fieldLine)
 
 	// End-of-line comment
 	if f.isCommentOnLine(fieldLine) {
@@ -657,10 +670,12 @@ func (f *formatter) parseFieldDefaultValue(fld *field, fieldLine int) {
 }
 
 // parseFieldAnnotations collects annotation tokens (@ ...).
-func (f *formatter) parseFieldAnnotations(fld *field, fieldLine int) {
+func (f *formatter) parseFieldAnnotations(fld *field, fieldLine int) int {
 	for f.peek().Type == token.At && f.peek().Pos.Line == fieldLine {
 		f.parseOneAnnotation(fld, fieldLine)
+		fieldLine = fld.annTokens[len(fld.annTokens)-1].Pos.Line
 	}
+	return fieldLine
 }
 
 // parseOneAnnotation collects tokens for a single annotation.
@@ -698,7 +713,8 @@ func (f *formatter) parseOneAnnotation(fld *field, fieldLine int) {
 	var st annState
 	for !f.atEnd() {
 		tok := f.peek()
-		if st.atTopLevel() && (tok.Pos.Line != fieldLine || isFieldTerminator(tok)) {
+		if st.atTopLevel() && tok.Type != token.LParen && tok.Type != token.LBrace &&
+			(tok.Pos.Line != fieldLine || isFieldTerminator(tok)) {
 			break
 		}
 		fld.annTokens = append(fld.annTokens, tok)
@@ -716,6 +732,68 @@ func (f *formatter) parseOneAnnotation(fld *field, fieldLine int) {
 			}
 		}
 	}
+}
+
+// emitParenthesizedAnnotation consumes the entire annotation before the
+// surrounding declaration resumes formatting.
+func (f *formatter) emitParenthesizedAnnotation(prevType token.Type) bool {
+	end := parenthesizedAnnotationEnd(f.tokens, f.pos)
+	if end == f.pos {
+		return false
+	}
+	f.emitAnnotationTokens(f.tokens[f.pos:end], prevType)
+	f.pos = end
+	return true
+}
+
+func parenthesizedAnnotationEnd(tokens []token.Token, start int) int {
+	if start+2 >= len(tokens) || tokens[start+1].Type != token.Ident || tokens[start+2].Type != token.LParen {
+		return start
+	}
+	var state annState
+	for i := start + 2; i < len(tokens) && tokens[i].Type != token.EOF; i++ {
+		if state.updateDepth(tokens[i]) {
+			return i + 1
+		}
+	}
+	return start
+}
+
+func (f *formatter) emitAnnotationTokens(tokens []token.Token, prevType token.Type) {
+	for i, tok := range tokens {
+		if tok.Type != token.Comment && tok.Type != token.DocComment {
+			f.emitTokenWithSpacing(tok, prevType)
+			prevType = tok.Type
+			continue
+		}
+		next := token.Token{Type: token.EOF}
+		if i+1 < len(tokens) {
+			next = tokens[i+1]
+		}
+		prevType = f.emitAnnotationComment(tok, next, prevType)
+	}
+}
+
+func (f *formatter) emitAnnotationComment(tok, next token.Token, prevType token.Type) token.Type {
+	text := tokenText(tok, f.source)
+	if tok.Type == token.Comment && next.Pos.Line == tok.Pos.Line && next.Pos.Offset > tok.Pos.Offset &&
+		strings.HasPrefix(text, "//") {
+		// A second token on the same source line proves this was an inline block.
+		text = "/*" + tok.Val + "*/"
+	}
+	if prevType != 0 && needSpaceAfter(prevType) {
+		f.space()
+	}
+	f.writeStr(text)
+	if !strings.HasPrefix(text, "//") || next.Type == token.EOF {
+		return tok.Type
+	}
+	f.newline()
+	f.writeIndent()
+	if next.Type != token.RParen && next.Type != token.RBrace {
+		f.writeStr("  ")
+	}
+	return 0
 }
 
 // --- Enum ---
@@ -754,7 +832,7 @@ func (f *formatter) emitSimpleBodyItems() {
 		}
 		f.emitBlankLineIfNeeded(tok)
 		f.writeIndent()
-		f.writeStr(tokenText(tok))
+		f.writeStr(tokenText(tok, f.source))
 		f.lastLine = tok.Pos.Line
 		f.advance()
 		f.newline()
@@ -798,7 +876,7 @@ func (f *formatter) emitSealedVariants() {
 		f.emitBlankLineIfNeeded(tok)
 		if tok.Type == token.Comment || tok.Type == token.DocComment {
 			f.writeIndent()
-			f.writeStr(tokenText(tok))
+			f.writeStr(tokenText(tok, f.source))
 			f.newline()
 			f.lastLine = tok.Pos.Line
 			f.advance()
@@ -838,10 +916,10 @@ func (f *formatter) formatApiOrFn() {
 
 	// Emit keyword + name
 	kwTok := f.advance() // api or fn
-	f.writeStr(tokenText(kwTok))
+	f.writeStr(tokenText(kwTok, f.source))
 	f.space()
 	nameTok := f.advance() // name
-	f.writeStr(tokenText(nameTok))
+	f.writeStr(tokenText(nameTok, f.source))
 
 	if f.peek().Type != token.LParen {
 		// No params — emit rest of line
@@ -871,10 +949,10 @@ func (f *formatter) formatOverride() {
 // formatOverrideApiOrFn handles the api/fn portion after the "override" keyword.
 func (f *formatter) formatOverrideApiOrFn() {
 	kwTok := f.advance()
-	f.writeStr(tokenText(kwTok))
+	f.writeStr(tokenText(kwTok, f.source))
 	f.space()
 	nameTok := f.advance()
-	f.writeStr(tokenText(nameTok))
+	f.writeStr(tokenText(nameTok, f.source))
 
 	startLine := kwTok.Pos.Line
 	if f.peek().Type == token.LParen {
@@ -913,6 +991,10 @@ func (f *formatter) emitDeclTail(checkTopLevel bool) {
 		if checkTopLevel && parenDepth == 0 && isTopLevelKeyword(tok.Type) {
 			break
 		}
+		if tok.Type == token.At && f.emitParenthesizedAnnotation(prevType) {
+			prevType = f.tokens[f.pos-1].Type
+			continue
+		}
 		f.emitTokenWithSpacing(tok, prevType)
 		prevType = tok.Type
 		f.advance()
@@ -925,11 +1007,12 @@ func (f *formatter) emitDeclTail(checkTopLevel bool) {
 	}
 }
 
-// emitDeclTailBounded emits tokens after the parameter list, stopping when the
-// token line exceeds startLine+1 (used by override declarations).
+// emitDeclTailBounded formats an override's tail through the following line
+// and retains later annotations on the closing line of a multiline annotation.
 func (f *formatter) emitDeclTailBounded(startLine int) {
 	var prevType token.Type = token.RParen
 	parenDepth := 0
+	lastLine := startLine + 1
 	for !f.atEnd() {
 		tok := f.peek()
 		if tok.Type == token.LBrace && parenDepth == 0 {
@@ -938,8 +1021,14 @@ func (f *formatter) emitDeclTailBounded(startLine int) {
 		if tok.Type == token.Comment || tok.Type == token.DocComment {
 			break
 		}
-		if tok.Pos.Line > startLine+1 && parenDepth == 0 {
+		if tok.Pos.Line > lastLine && parenDepth == 0 {
 			break
+		}
+		if tok.Type == token.At && f.emitParenthesizedAnnotation(prevType) {
+			last := f.tokens[f.pos-1]
+			prevType = last.Type
+			lastLine = max(lastLine, last.Pos.Line)
+			continue
 		}
 		f.emitTokenWithSpacing(tok, prevType)
 		prevType = tok.Type
@@ -1063,7 +1152,7 @@ func (f *formatter) formatInlineParams() {
 		if needSpaceBefore(tok.Type) && f.needSpace {
 			f.space()
 		}
-		f.writeStr(tokenText(tok))
+		f.writeStr(tokenText(tok, f.source))
 		f.needSpace = needSpaceAfter(tok.Type)
 		f.advance()
 	}
@@ -1117,7 +1206,7 @@ func (f *formatter) formatMultilineParams() {
 		// Emit doc comments before this parameter
 		for _, c := range p.comments {
 			f.writeIndent()
-			f.writeStr(tokenText(c))
+			f.writeStr(tokenText(c, f.source))
 			f.newline()
 		}
 		f.writeIndent()
@@ -1175,7 +1264,7 @@ func (f *formatter) emitAlignedParam(p paramGroup, maxParamName int) {
 			if j > 2 {
 				f.space()
 			}
-			f.writeStr(tokenText(p.tokens[j]))
+			f.writeStr(tokenText(p.tokens[j], f.source))
 		}
 	} else {
 		f.writeStr(writeTokensCompact(p.tokens))
@@ -1192,7 +1281,7 @@ func (f *formatter) formatEvent() {
 	f.writeStr("event")
 	f.advance()
 	f.space()
-	f.writeStr(tokenText(f.peek())) // name
+	f.writeStr(tokenText(f.peek(), f.source)) // name
 	f.advance()
 
 	if f.peek().Type == token.LParen {
@@ -1219,7 +1308,7 @@ func (f *formatter) formatOn() {
 	f.writeStr("on")
 	f.advance()
 	f.space()
-	f.writeStr(tokenText(f.peek())) // event name
+	f.writeStr(tokenText(f.peek(), f.source)) // event name
 	f.advance()
 
 	// Remaining same-line tokens that aren't @ or { — emit inline
@@ -1228,22 +1317,25 @@ func (f *formatter) formatOn() {
 		return
 	}
 
-	// Check for @native or { body }
+	// Format handler annotations before a body.
 	if f.peek().Type == token.At {
 		var prevType token.Type = token.Ident // after event name
 		for !f.atEnd() {
 			tok := f.peek()
-			if tok.Pos.Line != startLine {
+			if tok.Pos.Line != startLine || tok.Type == token.LBrace {
 				break
+			}
+			if tok.Type == token.At && f.emitParenthesizedAnnotation(prevType) {
+				last := f.tokens[f.pos-1]
+				prevType = last.Type
+				startLine = last.Pos.Line
+				continue
 			}
 			f.emitTokenWithSpacing(tok, prevType)
 			prevType = tok.Type
 			f.advance()
 		}
 		f.lastLine = startLine
-		f.newline()
-		f.needSpace = false
-		return
 	}
 
 	if f.peek().Type == token.LBrace {
@@ -1322,6 +1414,12 @@ func (f *formatter) formatMiddleware() {
 		if tok.Type == token.Comment || tok.Type == token.DocComment {
 			break
 		}
+		if tok.Type == token.At && f.emitParenthesizedAnnotation(prevType) {
+			last := f.tokens[f.pos-1]
+			prevType = last.Type
+			startLine = last.Pos.Line
+			continue
+		}
 		f.emitTokenWithSpacing(tok, prevType)
 		prevType = tok.Type
 		f.advance()
@@ -1360,7 +1458,7 @@ func (f *formatter) formatBody() {
 
 		if tok.Type == token.Comment || tok.Type == token.DocComment {
 			f.writeIndent()
-			f.writeStr(tokenText(tok))
+			f.writeStr(tokenText(tok, f.source))
 			f.lastLine = tok.Pos.Line
 			f.advance()
 			f.newline()
@@ -1438,7 +1536,7 @@ func (f *formatter) stmtShouldBreak(tok token.Token, st *stmtState) bool {
 	if tok.Type == token.Comment || tok.Type == token.DocComment {
 		if tok.Pos.Line == st.curLine {
 			f.space()
-			f.writeStr(tokenText(tok))
+			f.writeStr(tokenText(tok, f.source))
 			f.advance()
 		}
 		return true
@@ -1564,7 +1662,7 @@ func (f *formatter) emitLambdaParams() {
 		if tok.Type != token.Comma {
 			f.space()
 		}
-		f.writeStr(tokenText(tok))
+		f.writeStr(tokenText(tok, f.source))
 		f.advance()
 	}
 }
@@ -1601,6 +1699,12 @@ func (f *formatter) emitRestOfLineFrom(line int, prevType token.Type) {
 		if isTopLevelKeyword(tok.Type) {
 			break
 		}
+		if tok.Type == token.At && f.emitParenthesizedAnnotation(prevType) {
+			last := f.tokens[f.pos-1]
+			prevType = last.Type
+			line = last.Pos.Line
+			continue
+		}
 		f.emitTokenWithSpacing(tok, prevType)
 		prevType = tok.Type
 		f.advance()
@@ -1627,7 +1731,7 @@ func (f *formatter) emitEolComment(line int) {
 	if f.peek().Type == token.Comment || f.peek().Type == token.DocComment {
 		if f.peek().Pos.Line == line {
 			f.space()
-			f.writeStr(tokenText(f.peek()))
+			f.writeStr(tokenText(f.peek(), f.source))
 			f.advance()
 		}
 	}
@@ -1663,7 +1767,7 @@ func (f *formatter) emitTokenWithSpacing(tok token.Token, prevType token.Type) {
 	if prevType != 0 && needSpaceAfter(prevType) && needSpaceBefore(tok.Type) {
 		f.space()
 	}
-	f.writeStr(tokenText(tok))
+	f.writeStr(tokenText(tok, f.source))
 }
 
 // writeTokensCompact writes tokens with context-aware spacing.
@@ -1676,7 +1780,7 @@ func writeTokensCompact(toks []token.Token) string {
 				sb.WriteByte(' ')
 			}
 		}
-		sb.WriteString(tokenText(tok))
+		sb.WriteString(tokenText(tok, ""))
 	}
 	return sb.String()
 }

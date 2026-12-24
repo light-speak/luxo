@@ -65,6 +65,7 @@ type Model struct {
 	Directives  []string  `json:"directives,omitempty"`
 	// ComputedSources is startup metadata kept outside the hot field descriptors.
 	ComputedSources map[string]ComputedSource `json:"computedSources,omitempty"`
+	ViaPaths        map[string]ViaPath        `json:"viaPaths,omitempty"`
 	byID            map[int]*Field
 	byName          map[string]*Field
 }
@@ -75,6 +76,12 @@ type ComputedSource struct {
 	Module string `json:"module,omitempty"`
 }
 
+// ViaPath describes the two direct relation fields used by a projected list.
+type ViaPath struct {
+	Collection string `json:"collection"`
+	Member     string `json:"member"`
+}
+
 // RelationKind describes where the join key is stored.
 type RelationKind string
 
@@ -82,6 +89,7 @@ const (
 	RelationBelongsTo RelationKind = "belongsTo"
 	RelationHasMany   RelationKind = "hasMany"
 	RelationHasOne    RelationKind = "hasOne"
+	RelationVia       RelationKind = "via"
 )
 
 // Field describes a single model field.
@@ -316,6 +324,7 @@ func (s *Schema) RegisterModel(m *Model) error {
 func mergeModels(existing, incoming *Model) *Model {
 	merged := &Model{Name: existing.Name, Module: existing.Module, Description: existing.Description, Directives: existing.Directives}
 	merged.ComputedSources = maps.Clone(existing.ComputedSources)
+	merged.ViaPaths = maps.Clone(existing.ViaPaths)
 	if incoming.Module != "" {
 		merged.Module = incoming.Module
 	}
@@ -340,6 +349,7 @@ func mergeModels(existing, incoming *Model) *Model {
 		if exists {
 			old := merged.Fields[index]
 			delete(merged.ComputedSources, old.Name)
+			delete(merged.ViaPaths, old.Name)
 			field.PrimaryKey = field.PrimaryKey || old.PrimaryKey
 			delete(byID, old.ID)
 			delete(byName, old.Name)
@@ -356,6 +366,13 @@ func mergeModels(existing, incoming *Model) *Model {
 			}
 			merged.ComputedSources[field.Name] = source
 		}
+	}
+	// Preserve even unrecognized new paths for startup validation after all
+	// fragments have arrived. Replaced fields no longer own their old paths.
+	if merged.ViaPaths == nil {
+		merged.ViaPaths = maps.Clone(incoming.ViaPaths)
+	} else {
+		maps.Copy(merged.ViaPaths, incoming.ViaPaths)
 	}
 	sort.Slice(merged.Fields, func(i, j int) bool { return merged.Fields[i].ID < merged.Fields[j].ID })
 	return merged

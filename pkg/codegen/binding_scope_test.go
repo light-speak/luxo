@@ -725,7 +725,7 @@ func TestBindingSymbolsUseExactOwnersAndConstants(t *testing.T) {
 }
 
 func TestGeneratedReaderWriterSymbolBindings(t *testing.T) {
-	runGeneratedFixture(t, `model Item @noTime { id: Int @id children: [Other] @by(itemId, id) val total: Int get @count(children) }
+	runGeneratedFixture(t, `model Item @noTime { id: Int @id children: [Other] @by(id -> itemId) val total: Int get @count(children) }
 model Other @noTime { id: Int @id itemId: Int }
 api probe(WriteColumnarItem: Int, ReadJSONInputItemList: Int, referenceItemList: Int, resolveItemComputed: Int, items: [Item]): [Item] @native
 api readComputed(resolveItemComputed: Int, row: Item): Item { return row }
@@ -759,7 +759,7 @@ func TestEventErrorBindings(t *testing.T){
 }
 
 func TestGeneratedSelectorLoadAndInferredSymbolBindings(t *testing.T) {
-	runGeneratedFixture(t, `model Item @noTime { id: Int @id a: Int b: Int selectItemSQLColumns: Int resolveItemListRelations: Int children: [Other] @by(itemId, id) }
+	runGeneratedFixture(t, `model Item @noTime { id: Int @id a: Int b: Int selectItemSQLColumns: Int resolveItemListRelations: Int children: [Other] @by(id -> itemId) }
 model Other @noTime { id: Int @id itemId: Int }
 api selected(selectItemSQLColumns: Int): [Item] { return Item.select().all() }
 api keyed(ItemByAAndBKey: Int): [Item] { return Item.load(a: 1, b: 2) }

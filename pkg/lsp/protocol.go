@@ -37,7 +37,33 @@ type Notification struct {
 // ========== LSP Initialize ==========
 
 type InitializeParams struct {
-	RootURI string `json:"rootUri"`
+	RootURI      string             `json:"rootUri"`
+	Capabilities ClientCapabilities `json:"capabilities"`
+}
+
+type ClientCapabilities struct {
+	Workspace struct {
+		WorkspaceEdit struct {
+			DocumentChanges bool `json:"documentChanges"`
+		} `json:"workspaceEdit"`
+	} `json:"workspace"`
+	TextDocument struct {
+		Completion struct {
+			CompletionItem struct {
+				SnippetSupport bool `json:"snippetSupport"`
+			} `json:"completionItem"`
+		} `json:"completion"`
+		PublishDiagnostics struct {
+			DataSupport bool `json:"dataSupport"`
+		} `json:"publishDiagnostics"`
+		CodeAction struct {
+			CodeActionLiteralSupport struct {
+				CodeActionKind struct {
+					ValueSet []string `json:"valueSet"`
+				} `json:"codeActionKind"`
+			} `json:"codeActionLiteralSupport"`
+		} `json:"codeAction"`
+	} `json:"textDocument"`
 }
 
 type InitializeResult struct {
@@ -51,14 +77,21 @@ type ServerInfo struct {
 }
 
 type ServerCapabilities struct {
-	TextDocumentSync           int                    `json:"textDocumentSync"` // 1=Full, 2=Incremental
-	CompletionProvider         *CompletionOpt         `json:"completionProvider,omitempty"`
-	HoverProvider              bool                   `json:"hoverProvider"`
-	DefinitionProvider         bool                   `json:"definitionProvider"`
-	ReferencesProvider         bool                   `json:"referencesProvider"`
-	DocumentFormattingProvider bool                   `json:"documentFormattingProvider"`
-	InlayHintProvider          bool                   `json:"inlayHintProvider"`
-	Workspace                  *WorkspaceCapabilities `json:"workspace,omitempty"`
+	TextDocumentSync           TextDocumentSyncOptions `json:"textDocumentSync"`
+	CodeActionProvider         *CodeActionOptions      `json:"codeActionProvider,omitempty"`
+	CompletionProvider         *CompletionOpt          `json:"completionProvider,omitempty"`
+	HoverProvider              bool                    `json:"hoverProvider"`
+	DefinitionProvider         bool                    `json:"definitionProvider"`
+	ReferencesProvider         bool                    `json:"referencesProvider"`
+	DocumentFormattingProvider bool                    `json:"documentFormattingProvider"`
+	InlayHintProvider          bool                    `json:"inlayHintProvider"`
+	Workspace                  *WorkspaceCapabilities  `json:"workspace,omitempty"`
+}
+
+type TextDocumentSyncOptions struct {
+	OpenClose bool `json:"openClose"`
+	Change    int  `json:"change"` // 1=Full, 2=Incremental
+	Save      bool `json:"save"`
 }
 
 type CompletionOpt struct {
@@ -104,14 +137,61 @@ type DidSaveParams struct {
 
 type PublishDiagnosticsParams struct {
 	URI         string       `json:"uri"`
+	Version     *int         `json:"version,omitempty"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
 
 type Diagnostic struct {
-	Range    Range  `json:"range"`
-	Severity int    `json:"severity"` // 1=Error, 2=Warning, 3=Info, 4=Hint
-	Source   string `json:"source"`
-	Message  string `json:"message"`
+	Range    Range           `json:"range"`
+	Severity int             `json:"severity"` // 1=Error, 2=Warning, 3=Info, 4=Hint
+	Source   string          `json:"source"`
+	Message  string          `json:"message"`
+	Code     string          `json:"code,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
+}
+
+type CodeActionOptions struct {
+	CodeActionKinds []string `json:"codeActionKinds"`
+}
+
+type CodeActionParams struct {
+	TextDocument TextDocumentID `json:"textDocument"`
+	Range        Range          `json:"range"`
+	Context      struct {
+		Diagnostics []CodeActionDiagnostic `json:"diagnostics"`
+		Only        []string               `json:"only,omitempty"`
+	} `json:"context"`
+}
+
+type CodeActionDiagnostic struct {
+	Range   Range           `json:"range"`
+	Source  string          `json:"source"`
+	Message string          `json:"message"`
+	Code    json.RawMessage `json:"code"` // Another provider may use a numeric code.
+	Data    json.RawMessage `json:"data"`
+}
+
+type CodeAction struct {
+	Title       string         `json:"title"`
+	Kind        string         `json:"kind"`
+	Diagnostics []Diagnostic   `json:"diagnostics"`
+	Edit        WorkspaceEdit  `json:"edit"`
+	Data        CodeActionData `json:"data"`
+}
+
+type CodeActionData struct {
+	LuxoQuickFix bool   `json:"luxoQuickFix"`
+	URI          string `json:"uri"`
+	Version      int    `json:"version"`
+}
+
+type WorkspaceEdit struct {
+	DocumentChanges []TextDocumentEdit `json:"documentChanges"`
+}
+
+type TextDocumentEdit struct {
+	TextDocument VersionedTextDocID `json:"textDocument"`
+	Edits        []TextEdit         `json:"edits"`
 }
 
 // ========== Position & Range ==========
@@ -134,6 +214,9 @@ type Location struct {
 // ========== Completion ==========
 
 type CompletionParams struct {
+	Context struct {
+		TriggerCharacter string `json:"triggerCharacter,omitempty"`
+	} `json:"context"`
 	TextDocument TextDocumentID `json:"textDocument"`
 	Position     Position       `json:"position"`
 }
@@ -148,12 +231,13 @@ type CompletionList struct {
 }
 
 type CompletionItem struct {
-	Label         string `json:"label"`
-	Kind          int    `json:"kind"` // 1=Text,2=Method,3=Function,6=Variable,7=Class,8=Interface,13=Enum,14=Keyword,15=Snippet
-	Detail        string `json:"detail,omitempty"`
-	Documentation string `json:"documentation,omitempty"`
-	InsertText    string `json:"insertText,omitempty"`
-	SortText      string `json:"sortText,omitempty"`
+	Label            string `json:"label"`
+	Kind             int32  `json:"kind"`
+	InsertTextFormat int32  `json:"insertTextFormat,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+	Documentation    string `json:"documentation,omitempty"`
+	InsertText       string `json:"insertText,omitempty"`
+	SortText         string `json:"sortText,omitempty"`
 }
 
 // ========== Hover ==========
@@ -181,6 +265,9 @@ type DefinitionParams struct {
 }
 
 type ReferenceParams struct {
+	Context struct {
+		IncludeDeclaration bool `json:"includeDeclaration"`
+	} `json:"context"`
 	TextDocument TextDocumentID `json:"textDocument"`
 	Position     Position       `json:"position"`
 }

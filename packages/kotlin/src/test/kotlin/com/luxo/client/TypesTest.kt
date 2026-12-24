@@ -57,6 +57,23 @@ class PageTest {
 class LuxoSchemaTest {
 
     @Test
+    fun `Go via relations round trip with strict introspection`() {
+        val source = """
+        {"models":{"Account":{"name":"Account","usage":"output","fields":[
+          {"id":3,"name":"teams","type":"Model","typeName":"Team","isList":true,"relation":true,"relationKind":"via"}],
+          "viaPaths":{"teams":{"collection":"memberships","member":"team"}}},
+          "Team":{"name":"Team","usage":"output","fields":[{"id":1,"name":"id","type":"Int"}]}}}
+        """.trimIndent()
+        val schema = Json.decodeFromString<LuxoSchema>(source)
+        val account = schema.models.getValue("Account")
+        assertEquals("Team", account.fields.single().typeName)
+        assertEquals(RelationKind.VIA, account.fields.single().relationKind)
+        assertEquals(LuxoViaPath("memberships", "team"), account.viaPaths.getValue("teams"))
+        assertEquals(Json.parseToJsonElement(source), Json.encodeToJsonElement(schema))
+        assertTrue(LuxoCodegen.genTypes(schema, "fixture").contains("val teams: Selected<List<Team>>"))
+    }
+
+    @Test
     fun `Go introspection metadata is preserved without ignoring unknown fields`() {
         val source = """
         {

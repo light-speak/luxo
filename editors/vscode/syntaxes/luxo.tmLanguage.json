@@ -112,6 +112,27 @@
     "directives": {
       "patterns": [
         {
+          "name": "meta.directive.relation.luxo",
+          "begin": "(@)(by|via)\\s*(\\()",
+          "end": "(\\))|(?=[@:{}\\[\\]])",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.annotation.luxo" },
+            "2": { "name": "entity.name.function.decorator.luxo" },
+            "3": { "name": "punctuation.definition.parameters.begin.luxo" }
+          },
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.parameters.end.luxo" }
+          },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "name": "keyword.operator.mapping.luxo", "match": "->" },
+            { "name": "punctuation.accessor.luxo", "match": "\\." },
+            { "name": "invalid.illegal.luxo", "match": "," },
+            { "name": "variable.other.property.luxo", "match": "[\\p{L}_][\\p{L}0-9_]*" }
+          ]
+        },
+        {
           "comment": "@ 用 punctuation.definition.annotation，指令名用 entity.name.function.decorator",
           "match": "(@)(\\w+)(\\()",
           "captures": {
@@ -281,6 +302,10 @@
     "operators": {
       "patterns": [
         {
+          "name": "invalid.illegal.luxo",
+          "match": "!:"
+        },
+        {
           "name": "keyword.operator.comparison.luxo",
           "match": "(==|!=|>=|<=|>|<)"
         },
@@ -299,7 +324,7 @@
           "match": "\\?\\."
         },
         {
-          "comment": "箭头 — when 分支、->",
+          "comment": "箭头 — when 分支、lambda 参数、关系字段映射",
           "name": "keyword.control.luxo",
           "match": "->"
         },

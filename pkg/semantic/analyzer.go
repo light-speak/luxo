@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -9,8 +10,17 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+// Specific codes let tooling locate the responsible token without parsing messages.
+const (
+	UnknownTypeCode   = "semantic.unknown_type"
+	UnknownFieldCode  = "semantic.unknown_field"
+	UndefinedNameCode = "semantic.undefined_name"
+)
+
 // Error represents a semantic error.
 type Error struct {
+	Reference  *token.Position // Optional type token inside the declaration at Pos.
+	Code       string          // Empty for a general semantic error.
 	Pos        token.Position
 	Message    string
 	Suggestion string // "did you mean ...?"
@@ -27,7 +37,7 @@ func (e Error) Error() string {
 // Warning represents a semantic warning.
 type Warning struct {
 	Pos     token.Position
-	NameLen int // length of the identifier for diagnostic range
+	NameLen int // byte length of an unused local identifier, otherwise zero
 	Message string
 }
 
@@ -170,8 +180,9 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 		for _, file := range files {
 			for _, model := range file.Models {
 				a.validateInheritedStoredFields(model)
+				a.validateModelIndexes(model)
 				if a.hasEncryptedFields {
-					a.validateEncryptedModelConstraints(model)
+					a.validateEncryptedPrimaryKey(model)
 				}
 				if len(model.Parents) > 0 {
 					a.validatePrimaryKeyFields(model)
@@ -187,7 +198,7 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 		Scope:                      a.scope,
 		Types:                      a.types,
 		Files:                      files,
-		Errors:                     a.errors,
+		Errors:                     uniqueReferenceErrors(a.errors),
 		Warnings:                   a.warnings,
 		GenericExprTypes:           a.genericExprTypes,
 		ExecutionCacheDependencies: a.executionCacheDependencies,
@@ -275,4 +286,21 @@ func (a *Analyzer) runPostAnalysisPass(files []*ast.File) {
 	a.validateCacheableDeclarations(files)
 	a.validateCacheEffects(files)
 	a.validatePaginationPlans(files)
+}
+
+// Multiple declaration and body passes can resolve the same type node.
+// Keep distinct spellings at distinct locations, even within a single API.
+func uniqueReferenceErrors(problems []Error) []Error {
+	if len(problems) < 2 {
+		return problems
+	}
+	seen := make(map[*token.Position]bool)
+	return slices.DeleteFunc(problems, func(problem Error) bool {
+		if problem.Reference == nil {
+			return false
+		}
+		duplicate := seen[problem.Reference]
+		seen[problem.Reference] = true
+		return duplicate
+	})
 }

@@ -92,8 +92,8 @@ model Ordered : OrderBase @noTime {
  asc: Int
  desc: Int
  childId: Int
- child: OrderChild @by(id, childId)
- children: [OrderChild] @by(orderedId, id)
+ child: OrderChild @by(childId -> id)
+ children: [OrderChild] @by(id -> orderedId)
  val childCount: Int get @count(children)
 }
 model OrderChild @noTime { id: Int @id orderedId: Int }
@@ -256,8 +256,8 @@ func TestQueryOrderScopeSelectors(t *testing.T) {
 
 func TestQueryOrderQualifierIgnoresNonColumnIt(t *testing.T) {
 	for _, fields := range []string{
-		`otherId: Int it: Other @by(id, otherId)`,
-		`children: [Other] @by(itemId, id) val it: Int get @count(children)`,
+		`otherId: Int it: Other @by(otherId -> id)`,
+		`children: [Other] @by(id -> itemId) val it: Int get @count(children)`,
 	} {
 		expectNoErrors(t, analyze(t, `model Item @noTime { id: Int @id asc: Int `+fields+` } model Other @noTime { id: Int @id itemId: Int } api sorted(): [Item] { return Item.orderBy(it.asc).all() }`))
 	}

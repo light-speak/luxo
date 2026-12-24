@@ -47,6 +47,29 @@ DateTime 在 JSON 和 Binary 中都保留纳秒。JSON 要求带时区的 RFC333
 
 PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚微秒部分在此存储边界截断。生成的 Create／CreateMany 结果及后续 API 读取返回实际保存值，JSON／Binary 传输仍保留纳秒。参见 [PostgreSQL 时间类型](https://www.postgresql.org/docs/16/datatype-datetime.html)。
 
+### 模型关系
+
+Luxo 根据模型名和主键推断关系键。显式指定时写 `@by(localField -> targetField)`。左侧字段属于声明关系的模型，右侧字段属于目标模型。两侧必须是类型相同的持久化标量字段，支持 `Int`、`String` 和 `UUID`。
+
+```luxo
+model User @noTime {
+  id: Int @id
+  posts: [Post] @by(id -> authorId)
+}
+
+model Post @noTime {
+  id: Int @id
+  authorId: Int
+  author: User @by(authorId -> id)
+}
+```
+
+迁移旧声明时，把 `@by(id, authorId)` 改为 `@by(authorId -> id)`。旧的单参数写法如 `@by(authorId)`，需在左侧补上声明关系的模型主键，例如 `@by(id -> authorId)`。
+
+要让账户直接返回团队列表，在 `Account` 上写 `teams: [Team] @via(memberships.team)`。[完整示例](../editors/vscode/examples/membership/origin/main/membership.luxo)中，`memberships` 是账户的成员关系列表，`team` 是每条成员关系指向的单个团队。两段都必须是同一模块内可公开访问的直接关系。
+
+`@via` 增加可选字段，数据库不增加列。选中时按两层关系计算深度。找不到目标时跳过。同一团队若有两条成员记录，结果会保留两项，顺序不保证。需要角色等中间表字段时，直接选择 `memberships`。
+
 ### 空安全
 
 ```luxo
@@ -55,6 +78,16 @@ val maybe = User.where(name == "Lin").first() // User?（可空）
 val name = maybe?.name                        // 安全访问
 val sure = maybe ?: throw error.not_found
 ```
+
+`value ?: fallback` 仅在 `value` 为空时求值右侧。`value ?: throw error.NotFound` 遵循同一规则，
+非空的 `Boolean?` 即使是 `false` 也会通过守卫。
+
+布尔条件使用显式 `if`。`blocked !: throw ...` 改写为 `if blocked { throw ... }`。
+当 `allowed` 的类型是 `Boolean` 时，`allowed ?: throw ...` 改写为 `if !allowed { throw ... }`。
+
+`?:` 与 `&&`、`||`、相等或大小比较、`in` 或 `is` 混写时，必须用括号明确分组。
+例如 `(maybeEnabled ?: false) && hasAccess` 或 `maybeEnabled ?: (enabled && hasAccess)`。
+算术运算照常按优先级求值，`maybeCount ?: base + 1` 的缺省值是 `base + 1`。
 
 ### 模式匹配 — `when`
 
@@ -72,6 +105,12 @@ when(result) {
   is Err -> throw result.error
 }
 ```
+
+有限类型可通过显式分支穷举。`Boolean` 覆盖 `true` 和 `false`，枚举覆盖每个枚举常量，密封类型
+覆盖每个变体。可空主体还需覆盖 `null`。动态表达式可用于匹配，其值由运行时决定。使用 `else`
+覆盖剩余情况，包括开放类型和无主体的 `when`。
+
+新分支的括号条件可以另起一行，前一分支可使用单行值。
 
 ### Result 类型 + `?` 操作符
 
@@ -184,7 +223,7 @@ api getUser(id: Int): User @cache(policy: "userPreview")
 
 // 2. 带逻辑 — 用 Luxo 写
 api register(input: RegisterInput): AuthResult {
-  input.password.length >= 8 ?: throw PasswordTooShort
+  if input.password.length < 8 { throw PasswordTooShort }
   val user = User.create(name: input.name, email: input.email, password: input.password)
   val token = generateToken(user, expires: 7d)
   AuthResult { token, user }         // 简写 — 字段名 = 变量名

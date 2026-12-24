@@ -290,7 +290,7 @@ error Defaulted(value: Int = 7, detail: String? = null) { code: 422 message: "de
 fn bareDefault(): Int { throw Defaulted }
 fn explicitDefault(): Int { throw Defaulted() }
 fn nullableField(): Int { throw Defaulted(detail: "text") }
-fn guardDefault(): Int { false ?: throw Defaulted return 1 }
+fn guardDefault(): Int { if true { throw Defaulted } return 1 }
 `, `package generated
 import("context";"errors";"testing";luxerrors "github.com/light-speak/luxo/pkg/lux/errors")
 
@@ -311,11 +311,11 @@ func TestGeneratedThrowingDefaultEvaluation(t *testing.T) {
 error Rejected(detail: String) { code: 422 message: "error.rejected" }
 fn nativeErrorText(): Result<String> @native
 fn errorText(): String { return nativeErrorText()? }
-fn booleanStatement(value: Boolean): Boolean { value ?: throw Rejected(detail: errorText()) return value }
-fn booleanExpression(value: Boolean): Boolean { return value ?: throw Rejected(detail: errorText()) }
-fn booleanBang(value: Boolean): Boolean { value !: throw Rejected(detail: errorText()) return !value }
-fn booleanNegation(value: Boolean): Boolean { !value ?: throw Rejected(detail: errorText()) return !value }
-fn booleanComparison(value: Int): Int { value > 0 ?: throw Rejected(detail: errorText()) return value }
+fn booleanStatement(value: Boolean): Boolean { if !value { throw Rejected(detail: errorText()) } return value }
+fn booleanExpression(value: Boolean): Boolean { if !value { throw Rejected(detail: errorText()) } return value }
+fn booleanRejectTrue(value: Boolean): Boolean { if value { throw Rejected(detail: errorText()) } return !value }
+fn booleanNegation(value: Boolean): Boolean { if !!value { throw Rejected(detail: errorText()) } return !value }
+fn booleanComparison(value: Int): Int { if value <= 0 { throw Rejected(detail: errorText()) } return value }
 fn nullableStatement(value: Int?): Int { value ?: throw Rejected(detail: errorText()) return value }
 fn nullableExpression(value: Int?): Int { return value ?: throw Rejected(detail: errorText()) }
 fn nullableBoolean(value: Boolean?): Boolean { return value ?: throw error.NotFound }
@@ -329,13 +329,13 @@ type guardResolver struct{calls int;failure error}
 func(r *guardResolver)NativeErrorText(context.Context)(string,error){r.calls++;return "detail",r.failure}
 func TestThrowingDefault(t *testing.T){
  for _,fail:=range []bool{false,true}{for _,present:=range []bool{false,true}{
-  for _,name:=range []string{"booleanStatement","booleanExpression","booleanBang","booleanNegation","booleanComparison","nullableStatement","nullableExpression"}{t.Run(name,func(t *testing.T){
+  for _,name:=range []string{"booleanStatement","booleanExpression","booleanRejectTrue","booleanNegation","booleanComparison","nullableStatement","nullableExpression"}{t.Run(name,func(t *testing.T){
    resolver:=&guardResolver{};if fail{resolver.failure=errors.New("detail failed")};app:=&App{Resolver:resolver}
    var value *int64;if present{value=new(int64(42))};var err error
    switch name{
    case "booleanStatement":var got bool;got,err=app.booleanStatement(t.Context(),present);if err==nil&&!got{t.Fatal("false accepted")}
    case "booleanExpression":var got bool;got,err=app.booleanExpression(t.Context(),present);if err==nil&&!got{t.Fatal("false accepted")}
-   case "booleanBang":var got bool;got,err=app.booleanBang(t.Context(),!present);if err==nil&&!got{t.Fatal("true accepted")}
+   case "booleanRejectTrue":var got bool;got,err=app.booleanRejectTrue(t.Context(),!present);if err==nil&&!got{t.Fatal("true accepted")}
    case "booleanNegation":var got bool;got,err=app.booleanNegation(t.Context(),!present);if err==nil&&!got{t.Fatal("true accepted")}
    case "booleanComparison":var input int64;if present{input=42};var got int64;got,err=app.booleanComparison(t.Context(),input);if err==nil&&got!=42{t.Fatal(got)}
    case "nullableStatement":var got int64;got,err=app.nullableStatement(t.Context(),value);if err==nil&&got!=42{t.Fatal(got)}

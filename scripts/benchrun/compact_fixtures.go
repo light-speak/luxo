@@ -59,8 +59,10 @@ const (
 	apiWSEnvelopeReferenceSourceSHA     = "1083df3cc04de3b7d37382f4ea9577616da8bd101d0d286892069f680da730eb"
 	apiWSEnvelopeReferenceProjectionSHA = "2509aea04aec808f1dde1fd7cc36b514d1dce939753ecb0f532d173acca8cb72"
 
-	semanticIdentityFieldLookupFilename      = "analyzer_bench_test.go"
-	semanticIdentityFieldLookupSourceSHA     = "ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51"
+	semanticAnalyzerFixture                  = "analyzer_bench_test.go"
+	semanticAnalyzerSourceSHA                = "ee8320cdca18a8700a37b504b8ee2f3ff05624c8e25a6ef35fe9ea8d4bad2a51"
+	semanticAnalyzerSyntaxSHA                = "c73ef2d2dee92a153bc97fb4b057d1c5bd853d82e2b3fe5026a5cbf9fbc853d8"
+	semanticEventEmitsProjectionSHA          = "3af6a58e64585f264d9ee4dfe3dde3eb0da738a26e6f4eaf3e62b0f762464c50"
 	semanticIdentityFieldLookupProjectionSHA = "3296dba49d96e77441508efa15c0bf81a40ccfbb00ab956626ff1187f1e2b032"
 
 	compactBenchmarkFingerprint = "\n" + benchlayout.APIStaticValueParamsProfile + "-overlay-v1 " +
@@ -90,7 +92,9 @@ const (
 		apiWSEnvelopeBenchmarkFixture + "=" + apiWSEnvelopeBenchmarkProjectionSHA + " " + apiWSEnvelopeBenchmarkSourceSHA + " " +
 		apiWSEnvelopeReferenceFixture + "=" + apiWSEnvelopeReferenceProjectionSHA + " " + apiWSEnvelopeReferenceSourceSHA +
 		"\n" + benchlayout.SemanticIdentityFieldLookupProfile + "-overlay-v1 " +
-		semanticIdentityFieldLookupFilename + "=" + semanticIdentityFieldLookupProjectionSHA + " " + semanticIdentityFieldLookupSourceSHA
+		semanticAnalyzerFixture + "=" + semanticIdentityFieldLookupProjectionSHA + " " + semanticAnalyzerSourceSHA + " " + semanticAnalyzerSyntaxSHA +
+		"\n" + benchlayout.SemanticEventEmitsProfile + "-overlay-v1 " +
+		semanticAnalyzerFixture + "=" + semanticEventEmitsProjectionSHA + " " + semanticAnalyzerSourceSHA + " " + semanticAnalyzerSyntaxSHA
 )
 
 var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
@@ -156,8 +160,15 @@ var compactBenchmarkFixtures = map[string][]pairedBenchmarkFixture{
 			imports:   []string{`"strconv"`, `"testing"`, `"github.com/light-speak/luxo/pkg/lux"`},
 			functions: []string{benchlayout.PGUniqueAssignmentsBenchmark, "scanCreateAssignment", "scanUpdateAssignment"}},
 	},
+	// Unrelated guard examples precede these benchmarks. Project just their
+	// verified imports and declarations for both source revisions.
+	benchlayout.SemanticEventEmitsProfile: {
+		{name: semanticAnalyzerFixture, sourceSHA: semanticAnalyzerSourceSHA, alternateSourceSHAs: []string{semanticAnalyzerSyntaxSHA}, projectionSHA: semanticEventEmitsProjectionSHA,
+			imports:   []string{"\"fmt\"", "\"testing\"", "\"github.com/light-speak/luxo/pkg/ast\""},
+			functions: []string{benchlayout.SemanticEventEmitsBenchmark}},
+	},
 	benchlayout.SemanticIdentityFieldLookupProfile: {
-		{name: semanticIdentityFieldLookupFilename, sourceSHA: semanticIdentityFieldLookupSourceSHA, projectionSHA: semanticIdentityFieldLookupProjectionSHA,
+		{name: semanticAnalyzerFixture, sourceSHA: semanticAnalyzerSourceSHA, alternateSourceSHAs: []string{semanticAnalyzerSyntaxSHA}, projectionSHA: semanticIdentityFieldLookupProjectionSHA,
 			imports: []string{`"testing"`}, functions: []string{benchlayout.SemanticIdentityFieldLookupBenchmark, "previousIdentityFieldLookup"}},
 	},
 }

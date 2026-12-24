@@ -290,20 +290,19 @@ func collectIndexes(m *ast.ModelDecl, table string, dialect lux.Dialect) []lux.I
 
 // extractIndexFields extracts field names from @index(fields: [name, email]).
 func extractIndexFields(d *ast.Directive) []string {
-	for _, arg := range d.Args {
-		if arg.Name == "fields" {
-			if list, ok := arg.Value.(*ast.ListExpr); ok {
-				var cols []string
-				for _, item := range list.Items {
-					if ident, ok := item.(*ast.Ident); ok {
-						cols = append(cols, str.ToSnakeCase(ident.Name))
-					}
-				}
-				return cols
-			}
-		}
+	fields := d.IndexFields()
+	if len(fields) == 0 {
+		return nil
 	}
-	return nil
+	cols := make([]string, len(fields))
+	for i, item := range fields {
+		name := ast.IndexFieldName(item)
+		if name == "" {
+			return nil
+		}
+		cols[i] = str.ToSnakeCase(name)
+	}
+	return cols
 }
 
 // extractDirectiveInfos converts AST directives to the dialect-layer DirectiveInfo.

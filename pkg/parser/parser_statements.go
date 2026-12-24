@@ -67,6 +67,24 @@ func (list *parsedList[T]) values() []T {
 	return append([]T(nil), list.local[:list.count]...)
 }
 
+func (list *parsedList[T]) len() int {
+	if list.overflow != nil {
+		return len(list.overflow)
+	}
+	return list.count
+}
+
+func (list *parsedList[T]) truncate(size int) {
+	if size <= list.count {
+		clear(list.local[size:list.count])
+		list.count = size
+		list.overflow = nil
+		return
+	}
+	clear(list.overflow[size:])
+	list.overflow = list.overflow[:size]
+}
+
 // ========== Statements ==========
 
 func (p *Parser) parseStmt() ast.Stmt {

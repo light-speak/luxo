@@ -44,10 +44,6 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 		resolved = a.checkUnaryExpr(e, scope)
 	case *ast.ElvisExpr:
 		resolved = a.checkElvisExpr(e, scope)
-	case *ast.BangElvisExpr:
-		a.addError(e.Pos, "operator '!:' is only valid as a guard statement / 运算符 '!:' 只能用作守卫语句")
-		a.checkBangElvisGuard(e, scope)
-		resolved = &ResolvedType{Kind: TypeVoid, Name: "Void"}
 	case *ast.WhenExpr:
 		resolved = a.checkWhenExpr(e, scope)
 	case *ast.LambdaExpr:
@@ -307,7 +303,7 @@ func (a *Analyzer) checkObjectExpr(e *ast.ObjectExpr, scope *Scope) *ResolvedTyp
 	typ, ok := a.types[e.TypeName]
 	if !ok {
 		a.checkObjectExprValues(e.Fields, scope)
-		a.addErrorWithSuggestion(e.Pos, e.TypeName, "unknown type '%s' / 未知类型 '%s'", e.TypeName, e.TypeName)
+		a.addErrorWithSuggestion(e.Pos, UnknownTypeCode, e.TypeName, "unknown type '%s' / 未知类型 '%s'", e.TypeName, e.TypeName)
 		return nil
 	}
 	if a.isBuiltinIdentityDataType(typ) {
@@ -551,7 +547,7 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
 		}
 		return nil
 	}
-	a.addErrorWithSuggestion(e.Pos, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
+	a.addErrorWithSuggestion(e.Pos, UndefinedNameCode, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
 	return nil
 }
 
@@ -987,7 +983,7 @@ func (a *Analyzer) checkRandomBuiltin(call *ast.CallExpr, scope *Scope) (*Resolv
 	case "randomBytes":
 		resultName = "Bytes"
 	default:
-		a.errors = append(a.errors, Error{Pos: member.Pos,
+		a.errors = append(a.errors, Error{Pos: member.Pos, Code: UnknownFieldCode,
 			Message: "unknown crypto." + member.Field + ". Available methods are crypto.randomHex and crypto.randomBytes / crypto 方法不存在，仅支持 randomHex 和 randomBytes",
 		})
 		// Continue ordinary argument checking so independent errors still surface.
@@ -2023,17 +2019,6 @@ func (a *Analyzer) checkBooleanNegation(inner *ResolvedType, pos token.Position)
 	return inner
 }
 
-func (a *Analyzer) checkBangElvisGuard(e *ast.BangElvisExpr, scope *Scope) {
-	if condition := a.checkExpr(e.Left, scope); condition != nil && !condition.IsNonNullBoolean() {
-		a.addError(e.Pos, "operator '!:' requires non-null Boolean / 运算符 '!:' 需要非空 Boolean")
-	}
-	if thrown, ok := e.Right.(*ast.UnaryExpr); !ok || thrown.Op != "throw" {
-		a.addError(e.Pos, "operator '!:' requires a throw expression / 运算符 '!:' 的右侧必须是 throw 表达式")
-	}
-	// The rejected branch cannot narrow values in the continuing scope.
-	a.checkExpr(e.Right, scope.Child())
-}
-
 func (a *Analyzer) checkElvisExpr(e *ast.ElvisExpr, scope *Scope) *ResolvedType {
 	leftType := a.checkExpr(e.Left, scope)
 	rightType := a.checkExpr(e.Right, scope.Child())
@@ -2042,6 +2027,11 @@ func (a *Analyzer) checkElvisExpr(e *ast.ElvisExpr, scope *Scope) *ResolvedType 
 	}
 	// A throwing guard proves the original is present; a fallback does not.
 	if thrown, ok := e.Right.(*ast.UnaryExpr); ok && thrown.Op == "throw" {
+		if leftType.IsNonNullBoolean() {
+			a.errors = append(a.errors, Error{Code: "semantic.removed_boolean_elvis_guard", Pos: e.Pos,
+				Message: "Boolean '?: throw' guards have been removed; use an explicit if guard, e.g. if !allowed { throw ... } / Boolean 的 '?: throw' 守卫已移除，请用显式 if 守卫，如 if !allowed { throw ... }"})
+			return leftType
+		}
 		if ident, ok := e.Left.(*ast.Ident); ok {
 			scope.Narrow(ident.Name, leftType.AsNonNull())
 		}
@@ -2150,7 +2140,6 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 		elseType := a.checkWhenBranch(e.Else, scope, usage)
 		resultType = a.mergeWhenBranchType(resultType, elseType, e.Else.GetPos(), usage == whenMergedValue)
 	}
-	// sealed exhaustiveness check
 	a.checkWhenExhaustive(e, subjectType)
 	a.checkEmptySealedWhen(e, subjectType, usage != whenStatement)
 	return resultType
@@ -2216,55 +2205,72 @@ func isNullType(typ *ResolvedType) bool {
 	return typ != nil && typ.Kind == TypeUnknown && typ.Name == "null"
 }
 
-// checkWhenExhaustive verifies when exhaustiveness for sealed/enum types and else requirement.
-func (a *Analyzer) checkWhenExhaustive(e *ast.WhenExpr, subjectType *ResolvedType) {
-	// when without subject (no sealed/enum) — must have else
-	if subjectType == nil {
-		if e.Else == nil {
-			a.addError(e.Pos, "when expression must have 'else' branch / when 表达式必须有 'else' 分支")
-		}
+func (a *Analyzer) checkWhenExhaustive(e *ast.WhenExpr, subject *ResolvedType) {
+	if subject != nil && subject.Kind == TypeSealed {
+		a.checkSealedWhenExhaustive(e, subject)
 		return
 	}
-	// enum exhaustiveness
-	if subjectType.Kind == TypeEnum {
-		a.checkEnumExhaustive(e, subjectType)
-		return
-	}
-	if subjectType.Kind != TypeSealed {
-		if e.Else == nil {
-			a.addError(e.Pos, "when expression must have 'else' branch / when 表达式必须有 'else' 分支")
-		}
-		return
-	}
-	a.checkSealedWhenExhaustive(e, subjectType)
-}
-
-// checkEnumExhaustive verifies that when on an enum type covers all values.
-func (a *Analyzer) checkEnumExhaustive(e *ast.WhenExpr, subjectType *ResolvedType) {
 	if e.Else != nil {
 		return
 	}
-	// collect matched enum values from branch conditions (e.g. Role.ADMIN -> ...)
-	matched := map[string]bool{}
-	for _, b := range e.Branches {
-		a.collectEnumValues(b.Condition, matched)
-	}
-	for _, v := range subjectType.EnumValues {
-		if !matched[v] {
-			a.addError(e.Pos,
-				"when on enum '%s' is not exhaustive, missing value '%s' / when 未穷举枚举 '%s'，缺少值 '%s'",
-				subjectType.Name, v, subjectType.Name, v)
+	if subject != nil && !subject.IsList {
+		switch subject.Kind {
+		case TypeEnum:
+			a.checkEnumWhenExhaustive(e, subject)
+			return
+		case TypeBool:
+			a.checkBooleanWhenExhaustive(e, subject)
+			return
 		}
 	}
+	a.addError(e.Pos, "when expression must have 'else' branch / when 表达式必须有 'else' 分支")
 }
 
-func (a *Analyzer) collectEnumValues(expr ast.Expr, matched map[string]bool) {
-	if expr == nil {
+func (a *Analyzer) checkEnumWhenExhaustive(e *ast.WhenExpr, subject *ResolvedType) {
+	matched := make(map[string]bool, len(subject.EnumValues))
+	for _, branch := range e.Branches {
+		if member, ok := branch.Condition.(*ast.MemberExpr); ok && member.EnumConstant && member.GetTypeTag() == subject.Name {
+			matched[member.Field] = true
+		}
+	}
+	for _, name := range subject.EnumValues {
+		if !matched[name] {
+			a.addError(e.Pos,
+				"when on enum '%s' is not exhaustive, missing value '%s' / when 未穷举枚举 '%s'，缺少值 '%s'",
+				subject.Name, name, subject.Name, name)
+		}
+	}
+	a.checkWhenNullCoverage(e, subject)
+}
+
+func (a *Analyzer) checkBooleanWhenExhaustive(e *ast.WhenExpr, subject *ResolvedType) {
+	var matchedTrue, matchedFalse bool
+	for _, branch := range e.Branches {
+		literal, ok := branch.Condition.(*ast.Literal)
+		if ok {
+			matchedTrue = matchedTrue || literal.Kind == token.True
+			matchedFalse = matchedFalse || literal.Kind == token.False
+		}
+	}
+	if !matchedTrue {
+		a.addError(e.Pos, "when on Boolean is not exhaustive, missing true / when 未穷举 Boolean，缺少 true")
+	}
+	if !matchedFalse {
+		a.addError(e.Pos, "when on Boolean is not exhaustive, missing false / when 未穷举 Boolean，缺少 false")
+	}
+	a.checkWhenNullCoverage(e, subject)
+}
+
+func (a *Analyzer) checkWhenNullCoverage(e *ast.WhenExpr, subject *ResolvedType) {
+	if !subject.Nullable {
 		return
 	}
-	if member, ok := expr.(*ast.MemberExpr); ok {
-		matched[member.Field] = true
+	for _, branch := range e.Branches {
+		if literal, ok := branch.Condition.(*ast.Literal); ok && literal.Kind == token.Null {
+			return
+		}
 	}
+	a.addError(e.Pos, "when on nullable '%s' is not exhaustive, missing null / when 未穷举可空类型 '%s'，缺少 null", subject.Name, subject.Name)
 }
 
 func (a *Analyzer) checkLambdaExpr(e *ast.LambdaExpr, scope *Scope) *ResolvedType {

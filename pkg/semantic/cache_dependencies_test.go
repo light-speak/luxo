@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/light-speak/luxo/internal/testutil"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -29,7 +28,7 @@ return user.team.id`},
 model User { id: Int @id
 score: Int
 teamId: Int
-team: Team @by(id, teamId) }
+team: Team @by(teamId -> id) }
 ` + test.declarations + "\napi cached(): " + returnType + " @cache(policy: \"preview\") {\n" + test.body + "\n}"
 			result := analyzeCached(t, source)
 			expectNoErrors(t, result)
@@ -156,7 +155,7 @@ api cached(): Int @cache(policy: "preview") { return User.count() }`, "valid.lux
 func TestSkippingDiscardedCacheMetadataPreservesHistoricalDiagnostics(t *testing.T) {
 	var results []*Result
 	for _, forceRecording := range []bool{false, true} {
-		file := parseFileWithName(t, testutil.CompilerDemoV1(), "historical.luxo")
+		file := parseHistoricalCompilerCorpus(t)
 		files := []*ast.File{file}
 		analyzer := New()
 		analyzer.files = files

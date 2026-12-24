@@ -16,9 +16,9 @@ func TestFormalGenerateRejectsUnsafePagination(t *testing.T) {
 		`var rows = [Node { id: 1 }] val ids: [Int] = [] for id in ids { rows = Node.all() } return rows`,
 		`var rows = Node.all() for id in [1] { rows = [Node { id: id }] } return rows`,
 		`var rows = [Node { id: 1 }] val ignored = [1].map { rows = Node.all() it } return rows`,
-		`val rows = Node.all() rows.size() > 1 !: throw error.Conflict return rows`,
-		`val rows = Node.all() rows.size > 1 !: throw error.Conflict return rows`,
-		`val rows = Node.all() rows.isEmpty !: throw error.Conflict return rows`,
+		`val rows = Node.all() if rows.size() > 1 { throw error.Conflict } return rows`,
+		`val rows = Node.all() if rows.size > 1 { throw error.Conflict } return rows`,
+		`val rows = Node.all() if rows.isEmpty { throw error.Conflict } return rows`,
 		`val rows = Node.all() val label = "rows=${rows.size()}" return rows`,
 		`val rows = Node.all() for index in 1..rows.size() { val value = index } return rows`,
 		`val rows = Node.all() async { val count = rows.size() } return rows`,
@@ -32,7 +32,7 @@ func TestFormalGenerateRejectsUnsafePagination(t *testing.T) {
 		`val box = Box { rows: Node.all() } val size = box.rows.size() return box.rows`,
 		`return Outer { snapshot: Snapshot { ids: Node.all().map { it.id } } }.snapshot.ids.map { Node { id: it } }.filter { it.id > 1 }`,
 		`val rows = Node.all() val box = Box { rows: [] } if true { box.rows = rows } return rows`,
-		`val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } snapshot.ids.size() > 1 !: throw error.Conflict return rows`,
+		`val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } if snapshot.ids.size() > 1 { throw error.Conflict } return rows`,
 	} {
 		input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id } type Box { rows: [Node] } type Snapshot { ids: [Int] } type Outer { snapshot: Snapshot } event Counted(count: Int) api page(): [Node] { `+body+` }`)
 		if len(input.Errors) != 0 {
@@ -87,7 +87,7 @@ func TestPaginationObjectFieldsPreserveSQLWindow(t *testing.T) {
 	source := `model Node @noTime { id: Int @id name: String }
 type Box { rows: [Node] }
 type Outer { box: Box }
-model Holder @noTime { id: Int @id rows: [Node] @by(id, id) parent: Holder? @by(id, id) }
+model Holder @noTime { id: Int @id rows: [Node] @by(id -> id) parent: Holder? @by(id -> id) }
 api plain(): [Node] @paginate { return Node.select().orderBy(id.asc).all() }
 api directBox(): [Node] @paginate { return Box { rows: Node.select().orderBy(id.asc).all() }.rows }
 api aliasBox(): [Node] @paginate { val box = Box { rows: Node.select().orderBy(id.asc).all() } return box.rows }

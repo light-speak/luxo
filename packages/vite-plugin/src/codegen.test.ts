@@ -14,6 +14,21 @@ vi.mock('fs', () => ({
 
 import { generateTypes } from './codegen'
 
+it('ends each SDK file with one newline and reports the exact bytes written', async () => {
+  const schema: LuxoSchema = { models: {}, apis: {
+    scores: { id: 1, name: 'scores', module: 'test', returnType: 'Int', paginated: true,
+      params: [{ id: 1, name: 'page', type: 'Int' }, { id: 2, name: 'pageSize', type: 'Int' }],
+      query: { filters: [{ field: 'score', type: 'Int', operators: ['eq'] }] } },
+  } }
+  const written = new Map<string, string>()
+  await generateTypes(schema, 'sdk-files', { onWrite: (name, contents) => written.set(name, contents) })
+  expect(written.size).toBe(5)
+  for (const [name, contents] of written) {
+    expect(outputs.get(name)).toBe(contents)
+    expect.soft(contents, name).toMatch(/\S\n$/)
+  }
+})
+
 it('writes sealed scalar and ordinary payloads with equivalent static and legacy codecs', async () => {
   const fields = [
     { id: 1, name: 'number', type: 'Float' }, { id: 2, name: 'enabled', type: 'Boolean' },

@@ -17,4 +17,4 @@ export type { WireFieldInspection, WireRequestInspection } from './wire-inspecto
 export type { CallOptions, StreamObserver, Transport, TransportMode, TransportOptions, TransportEvent, TransportObserver, APISchema, JSONResponseSchema } from './transport'
 export type { GeneratedTransport } from './transport'
 export type { ResumableSubscription } from './stream-resume'
-export type { Page, Filter, FilterOperator, Sorter, Selected, TypeUsage, LuxoSchema, LuxoSealed, LuxoSealedVariant, LuxoModel, LuxoComputedSource, LuxoField, LuxoTypeDecl, LuxoAPI, LuxoParam } from './types'
+export type { Page, Filter, FilterOperator, Sorter, Selected, TypeUsage, LuxoSchema, LuxoSealed, LuxoSealedVariant, LuxoModel, LuxoComputedSource, LuxoViaPath, LuxoRelationKind, LuxoField, LuxoTypeDecl, LuxoAPI, LuxoParam } from './types'

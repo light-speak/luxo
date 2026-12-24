@@ -23,6 +23,8 @@ function fixture({
     const watchers = [];
     const lines = [];
     const clients = [];
+    const commands = new Map();
+    const editors = [];
     const context = { subscriptions: [] };
 
     function runGo(args) {
@@ -45,6 +47,12 @@ function fixture({
 
     const mocks = {
         vscode: {
+            commands: {
+                registerCommand(name, handler) {
+                    commands.set(name, handler);
+                    return { dispose() { this.disposed = true; commands.delete(name); } };
+                },
+            },
             workspace: {
                 getConfiguration: () => ({ get: () => configured }),
                 createFileSystemWatcher: (glob) => {
@@ -54,6 +62,7 @@ function fixture({
                 },
             },
             window: {
+                visibleTextEditors: editors,
                 createOutputChannel: () => ({
                     appendLine: (line) => lines.push(line),
                     dispose() { this.disposed = true; },
@@ -152,7 +161,7 @@ function fixture({
         await hostActivate(context);
         await new Promise((resolve) => setImmediate(resolve));
     }
-    return { activate, hostActivate, deactivate, context, calls, errors, watchers, lines, clients };
+    return { activate, hostActivate, deactivate, context, calls, errors, watchers, lines, clients, commands, editors };
 }
 
 test('starts a configured absolute executable and disposes the output and watchers', async () => {
@@ -162,10 +171,10 @@ test('starts a configured absolute executable and disposes the output and watche
     const [client] = testExtension.clients;
     assert.equal(client.command, configured);
     assert.deepEqual(testExtension.watchers.map((watcher) => watcher.glob), [
-        '**/*.luxo', '**/luxo.cache.json',
+        '**/*.luxo', '**/luxo.cache.json', '**/luxo.lock',
     ]);
     assert.deepEqual(Array.from(client.watchers), testExtension.watchers);
-    assert.equal(testExtension.context.subscriptions.length, 1 + testExtension.watchers.length);
+    assert.equal(testExtension.context.subscriptions.length, 2 + testExtension.watchers.length);
     assert.deepEqual(testExtension.calls, []);
     await testExtension.deactivate();
     assert.equal(client.stopped, true);
@@ -173,6 +182,45 @@ test('starts a configured absolute executable and disposes the output and watche
         disposable.dispose();
         assert.equal(disposable.disposed, true);
     }
+});
+
+test('applies only the server quick fix from the current document version', async () => {
+    const configured = '/bin/luxo-lsp';
+    const host = fixture({ configured, files: [configured] });
+    await host.activate(host.context);
+    const middleware = host.clients[0].clientOptions.middleware;
+    const uri = { toString: () => 'file:///origin/shop.luxo' };
+    const document = { uri, version: 7 };
+    const range = { start: { line: 0, character: 13 }, end: { line: 0, character: 14 } };
+    const accepted = [];
+    host.editors.push({
+        document,
+        edit: async (callback) => {
+            callback({ replace: (selected, replacement) => accepted.push([selected, replacement]) });
+            return true;
+        },
+    });
+    const original = () => ({
+        title: 'Replace fullwidth colon',
+        data: { luxoQuickFix: true, uri: uri.toString(), version: 7 },
+        edit: { entries: () => [[uri, [{ range, newText: ':' }]]] },
+    });
+    const [action] = await middleware.provideCodeActions(document, range, {}, {}, async () => [original()]);
+    assert.equal(action.edit, undefined);
+    const execute = host.commands.get(action.command.command);
+    assert.ok(execute);
+    await execute(...action.command.arguments);
+    assert.deepEqual(accepted, [[range, ':']]);
+    await execute(...action.command.arguments);
+    assert.equal(accepted.length, 1);
+
+    const [staleAction] = await middleware.provideCodeActions(document, range, {}, {}, async () => [original()]);
+    document.version++;
+    await execute(...staleAction.command.arguments);
+    assert.equal(accepted.length, 1);
+    const staleResponse = await middleware.provideCodeActions(document, range, {}, {}, async () => [original()]);
+    assert.equal(staleResponse.length, 0);
+    await host.deactivate();
 });
 
 test('finds Windows .exe files on quoted, mixed-case PATH without running Go', async () => {
@@ -520,6 +568,108 @@ test('deactivation releases a restart that never completes initialization', asyn
     assert.deepEqual(testExtension.errors, []);
 });
 
+test('the packaged grammar marks the removed Boolean guard as invalid', () => {
+    const grammar = JSON.parse(fs.readFileSync(path.join(__dirname, 'syntaxes', 'luxo.tmLanguage.json'), 'utf8'));
+    function scope(operator) {
+        return grammar.repository.operators.patterns.find(({match}) => new RegExp(match).test(operator))?.name;
+    }
+    assert.equal(scope('!:'), 'invalid.illegal.luxo');
+    assert.equal(scope('!'), 'keyword.operator.not.luxo');
+    assert.equal(scope('?:'), 'keyword.control.luxo');
+});
+
+test('the packaged grammar distinguishes relation mappings and paths', () => {
+    const grammar = require('./syntaxes/luxo.tmLanguage.json');
+    const relation = grammar.repository.directives.patterns.find(({ name }) => name === 'meta.directive.relation.luxo');
+    assert.ok(relation);
+    assert.match('@by (', new RegExp(relation.begin));
+    assert.match('@via(', new RegExp(relation.begin));
+    assert.doesNotMatch('@withAuth(', new RegExp(relation.begin));
+    assert.match(')', new RegExp(relation.end));
+    assert.equal(relation.beginCaptures['2'].name, 'entity.name.function.decorator.luxo');
+    const scopes = new Map(relation.patterns.flatMap(({ name, match }) => match ? [[name, new RegExp(match, 'u')]] : []));
+    assert.match('->', scopes.get('keyword.operator.mapping.luxo'));
+    assert.match('.', scopes.get('punctuation.accessor.luxo'));
+    assert.match('本地字段', scopes.get('variable.other.property.luxo'));
+    assert.match(',', scopes.get('invalid.illegal.luxo'));
+});
+
+const vscodeSyntaxModules = process.env.LUXO_TEST_VSCODE_SYNTAX_MODULES;
+test('VS Code tokenizes relations, explicit and nullable guards, and parenthesized when arms', {
+    skip: !vscodeSyntaxModules,
+}, async () => {
+    const textmate = require(path.join(vscodeSyntaxModules, 'vscode-textmate'));
+    const oniguruma = require(path.join(vscodeSyntaxModules, 'vscode-oniguruma'));
+    await oniguruma.loadWASM(fs.readFileSync(path.join(vscodeSyntaxModules, 'vscode-oniguruma', 'release', 'onig.wasm')));
+    const grammarPath = path.join(__dirname, 'syntaxes', 'luxo.tmLanguage.json');
+    const grammar = textmate.parseRawGrammar(fs.readFileSync(grammarPath, 'utf8'), grammarPath);
+    const registry = new textmate.Registry({
+        onigLib: Promise.resolve({
+            createOnigScanner: oniguruma.createOnigScanner,
+            createOnigString: oniguruma.createOnigString,
+        }),
+        loadGrammar: async (scope) => scope === grammar.scopeName ? grammar : null,
+    });
+    const engine = await registry.loadGrammar(grammar.scopeName);
+    let state = textmate.INITIAL;
+    function check(line, expected) {
+        const { tokens, ruleStack } = engine.tokenizeLine(line, state);
+        state = ruleStack;
+        for (const [fragment, scope] of expected) {
+            const start = line.lastIndexOf(fragment);
+            assert.ok(start >= 0, `${fragment} missing from ${line}`);
+            const matching = tokens.find(({ startIndex, endIndex }) => startIndex <= start && endIndex >= start + fragment.length);
+            assert.ok(matching?.scopes.includes(scope), `${fragment} in ${line}: ${JSON.stringify(tokens)}`);
+        }
+    }
+    check('memberships: [Membership] @by (', [['by', 'entity.name.function.decorator.luxo']]);
+    check('  本地字段 -> accountId', [
+        ['本地字段', 'variable.other.property.luxo'],
+        ['->', 'keyword.operator.mapping.luxo'],
+        ['accountId', 'variable.other.property.luxo'],
+    ]);
+    check(')', [[')', 'punctuation.definition.parameters.end.luxo']]);
+    check('teams: [Team] @via(memberships.team)', [
+        ['via', 'entity.name.function.decorator.luxo'],
+        ['memberships', 'variable.other.property.luxo'],
+        ['.', 'punctuation.accessor.luxo'],
+        ['team', 'variable.other.property.luxo'],
+    ]);
+    check('memberships: [Membership] @by(id, accountId)', [[',', 'invalid.illegal.luxo']]);
+    check('if !allowed { throw ReviewRequired }', [
+        ['if', 'keyword.control.luxo'],
+        ['!', 'keyword.operator.not.luxo'],
+        ['throw', 'keyword.control.luxo'],
+    ]);
+    check('val account = Account.load(id) ?: throw error.NotFound', [
+        ['?:', 'keyword.control.luxo'],
+        ['throw', 'keyword.control.luxo'],
+    ]);
+    check('blocked !: throw ReviewRequired', [['!:', 'invalid.illegal.luxo']]);
+    check('// blocked !: throw ReviewRequired', [['!:', 'comment.line.double-slash.luxo']]);
+    check('val old = "!:"', [['!:', 'string.quoted.double.luxo']]);
+    check('return when {', [['when', 'keyword.control.luxo']]);
+    check('  score < 0 -> Decision.BLOCKED', [['->', 'keyword.control.luxo']]);
+    check('  (score >= minimum) && (reviewed ?: false) -> Decision.READY', [
+        ['(', 'punctuation.bracket.round.luxo'],
+        ['>=', 'keyword.operator.comparison.luxo'],
+        ['&&', 'keyword.operator.logical.luxo'],
+        ['?:', 'keyword.control.luxo'],
+        ['->', 'keyword.control.luxo'],
+    ]);
+    check('}', [['}', 'punctuation.bracket.curly.luxo']]);
+    check('teams: [Team] @via(memberships.team', [['via', 'entity.name.function.decorator.luxo']]);
+    check('}', [['}', 'punctuation.bracket.curly.luxo']]);
+    check('api open(): Boolean', [['api', 'storage.type.luxo']]);
+    state = textmate.INITIAL;
+    const demo = fs.readFileSync(path.join(__dirname, 'examples', 'membership', 'origin', 'main', 'membership.luxo'), 'utf8');
+    for (const line of demo.split('\n')) {
+        const { tokens, ruleStack } = engine.tokenizeLine(line, state);
+        state = ruleStack;
+        assert.equal(tokens.some(({ scopes }) => scopes.includes('invalid.illegal.luxo')), false, line);
+    }
+});
+
 test('the packaged grammar highlights continue as a control keyword', () => {
     const grammar = require('./syntaxes/luxo.tmLanguage.json');
     const control = grammar.repository.keywords.patterns.find((pattern) => pattern.name === 'keyword.control.luxo');
@@ -533,24 +683,14 @@ test('the extension restricts workspace launch paths and excludes tests from the
     assert.ok(manifest.capabilities.untrustedWorkspaces.restrictedConfigurations.includes('luxo.lsp.path'));
     const ignore = fs.readFileSync(path.join(__dirname, '.vscodeignore'), 'utf8');
     assert.match(ignore, /^extension\.test\.js$/m);
+    for (const example of ['demo.luxo', 'luxo.cache.json', 'membership/origin/main/membership.luxo']) {
+        assert.ok(ignore.split(/\r?\n/).includes('!examples/' + example));
+        assert.ok(fs.statSync(path.join(__dirname, 'examples', example)).isFile());
+    }
 });
 
 const lspBinary = process.env.LUXO_TEST_LSP_BINARY;
-test('the built language server handles standalone files and escaped workspace paths over stdio', {
-    skip: !lspBinary,
-    timeout: 15000,
-}, async (t) => {
-    const root = fs.mkdtempSync(path.join(path.dirname(lspBinary), 'Luxo #1 %20-'));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const origin = path.join(root, 'origin', 'main');
-    fs.mkdirSync(origin, { recursive: true });
-    const helper = path.join(origin, 'helper.luxo');
-    fs.writeFileSync(helper, 'fn answer(): Int { return 42 }');
-    const standalone = pathToFileURL(path.join(root, 'standalone.luxo')).href;
-    const api = pathToFileURL(path.join(origin, 'api.luxo')).href;
-    const open = (uri, text) => ({ method: 'textDocument/didOpen', params: {
-        textDocument: { uri, text, languageId: 'luxo', version: 1 },
-    } });
+async function exchangeLsp(t, messages) {
     const server = spawn(lspBinary, [], { windowsHide: true });
     t.after(() => { if (server.exitCode === null) server.kill(); });
     const output = [];
@@ -558,19 +698,6 @@ test('the built language server handles standalone files and escaped workspace p
     server.stdout.on('data', (chunk) => output.push(chunk));
     server.stderr.on('data', (chunk) => diagnostics.push(chunk));
     const closed = once(server, 'close');
-    const messages = [
-        { id: 1, method: 'initialize', params: { capabilities: {} } },
-        open(standalone, 'model User { name: String }'),
-        { id: 2, method: 'textDocument/hover', params: {
-            textDocument: { uri: standalone }, position: { line: 0, character: 7 },
-        } },
-        open(api, 'api value(): Int { return answer() }'),
-        { id: 3, method: 'textDocument/definition', params: {
-            textDocument: { uri: api }, position: { line: 0, character: 27 },
-        } },
-        { id: 4, method: 'shutdown' },
-        { method: 'exit' },
-    ];
     server.stdin.end(messages.map((message) => {
         const payload = JSON.stringify({ jsonrpc: '2.0', ...message });
         return 'Content-Length: ' + Buffer.byteLength(payload) + '\r\n\r\n' + payload;
@@ -587,14 +714,162 @@ test('the built language server handles standalone files and escaped workspace p
         const end = separator + 4 + Number(header[1]);
         assert.ok(end <= bytes.length, 'truncated LSP response');
         const message = JSON.parse(bytes.subarray(separator + 4, end));
-        if (message.id !== undefined) responses.push(message);
+        responses.push(message);
         bytes = bytes.subarray(end);
     }
+    assert.match(Buffer.concat(diagnostics).toString(), /initialize/);
+    return responses;
+}
+
+test('the built language server handles standalone files and escaped workspace paths over stdio', {
+    skip: !lspBinary,
+    timeout: 15000,
+}, async (t) => {
+    const root = fs.mkdtempSync(path.join(path.dirname(lspBinary), 'Luxo #1 %20-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const origin = path.join(root, 'origin', 'main');
+    fs.mkdirSync(origin, { recursive: true });
+    const helper = path.join(origin, 'helper.luxo');
+    fs.writeFileSync(helper, 'fn answer(): Int { return 42 }');
+    const standalone = pathToFileURL(path.join(root, 'standalone.luxo')).href;
+    const api = pathToFileURL(path.join(origin, 'api.luxo')).href;
+    const open = (uri, text) => ({ method: 'textDocument/didOpen', params: {
+        textDocument: { uri, text, languageId: 'luxo', version: 1 },
+    } });
+    const messages = [
+        { id: 1, method: 'initialize', params: { capabilities: {} } },
+        open(standalone, 'model User { name: String }'),
+        { id: 2, method: 'textDocument/hover', params: {
+            textDocument: { uri: standalone }, position: { line: 0, character: 7 },
+        } },
+        open(api, 'api value(): Int { return answer() }'),
+        { id: 3, method: 'textDocument/definition', params: {
+            textDocument: { uri: api }, position: { line: 0, character: 27 },
+        } },
+        { id: 4, method: 'shutdown' },
+        { method: 'exit' },
+    ];
+    const responses = (await exchangeLsp(t, messages)).filter((message) => message.id !== undefined);
     assert.deepEqual(responses.map((response) => response.id), [1, 2, 3, 4]);
     assert.equal(responses[0].result.serverInfo.name, 'luxo-lsp');
     assert.equal(responses[0].result.capabilities.definitionProvider, true);
     assert.match(responses[1].result.contents.value, /model User/);
     assert.equal(responses[2].result.uri, pathToFileURL(helper).href);
     assert.equal(responses[3].result, null);
-    assert.match(Buffer.concat(diagnostics).toString(), /initialize/);
+});
+
+// Keep the developer-facing example on the real stdio path. JS string
+// offsets and LSP characters both count UTF-16 code units.
+test('the bundled example and new syntax use typed completions, hover, references and lint', {
+    skip: !lspBinary,
+    timeout: 15000,
+}, async (t) => {
+    const root = fs.mkdtempSync(path.join(path.dirname(lspBinary), 'Luxo syntax #1-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const example = fs.readFileSync(path.join(__dirname, 'examples/membership/origin/main/membership.luxo'), 'utf8');
+    const uri = pathToFileURL(path.join(root, 'origin', 'main', 'membership.luxo')).href;
+    const open = (filename, text) => ({ method: 'textDocument/didOpen', params: {
+        textDocument: { uri: filename, text, languageId: 'luxo', version: 1 },
+    } });
+    const at = (fragment, prefix) => {
+        const start = example.indexOf(fragment);
+        assert.ok(start >= 0, 'missing example fragment ' + fragment);
+        const lines = example.slice(0, start + prefix.length).split('\n');
+        return { line: lines.length - 1, character: lines.at(-1).length };
+    };
+    const query = (id, method, position, context) => ({
+        id, method: 'textDocument/' + method, params: { textDocument: { uri }, position, context },
+    });
+    const by = '@by(teamId -> id)';
+    const via = '@via(memberships.team)';
+    const invalid = pathToFileURL(path.join(root, 'legacy.luxo')).href;
+    const legacy = 'api check(blocked: Boolean) { blocked !: throw error.Conflict }';
+    const typing = pathToFileURL(path.join(root, 'typing.luxo')).href;
+    const partial = 'model Team { id: Int @id }\nmodel U { teams: [Team] @vi }';
+    const replies = await exchangeLsp(t, [
+        { id: 1, method: 'initialize', params: { capabilities: {
+            textDocument: { completion: { completionItem: { snippetSupport: true } } },
+        } } },
+        open(uri, example),
+        query(2, 'completion', at(via, '@via(memberships.'), { triggerCharacter: '.' }),
+        query(3, 'completion', at(by, '@by(teamId ->'), { triggerCharacter: '>' }),
+        query(4, 'definition', at(via, '@via(memberships.t')),
+        query(5, 'references', at(via, '@via(memberships.t'), { includeDeclaration: true }),
+        query(6, 'hover', at(by, '@by(teamId -')),
+        query(7, 'hover', at('?: false', '?')),
+        query(8, 'completion', at(via, '@vi'), { triggerKind: 1 }),
+        open(typing, partial),
+        { id: 9, method: 'textDocument/completion', params: {
+            textDocument: { uri: typing }, position: { line: 1, character: partial.split('\n')[1].indexOf('@vi') + 3 },
+        } },
+        open(invalid, legacy),
+        { id: 10, method: 'shutdown' },
+        { method: 'exit' },
+    ]);
+    const results = new Map(replies.filter((r) => r.id !== undefined).map((r) => [r.id, r.result]));
+    const labels = (id) => results.get(id).items.map(({ label }) => label);
+    for (const trigger of ['.', '(', '>']) {
+        assert.ok(results.get(1).capabilities.completionProvider.triggerCharacters.includes(trigger));
+    }
+    assert.deepEqual(labels(2), ['team']);
+    assert.deepEqual(labels(3), ['id']);
+    const target = at('team: Team @by', '');
+    assert.equal(results.get(4).uri, uri);
+    assert.deepEqual(results.get(4).range.start, target);
+    assert.equal(results.get(5).length, 2);
+    assert.ok(results.get(5).some(({ range }) => range.start.line === target.line));
+    assert.match(results.get(6).contents.value, /localField/);
+    assert.match(results.get(7).contents.value, /false/);
+    const viaItem = (id) => results.get(id).items.find(({ label }) => label === 'via');
+    assert.ok(viaItem(8));
+    assert.equal(viaItem(8).insertText, undefined);
+    assert.equal(viaItem(9).insertTextFormat, 2);
+    assert.equal(viaItem(9).insertText, 'via(${1:collection}.${2:member})$0');
+    const lint = (file) => replies.filter((r) => r.method === 'textDocument/publishDiagnostics' && r.params.uri === file)
+        .flatMap((r) => r.params.diagnostics);
+    assert.deepEqual(lint(uri).filter((d) => d.severity === 1), []);
+    const removed = lint(invalid).find((d) => d.code === 'parser.removed_bang_elvis');
+    assert.ok(removed);
+    assert.equal(legacy.slice(removed.range.start.character, removed.range.end.character), '!:');
+});
+
+test('the language server explains storage encryption and preserves in-flight edits', {
+    skip: !lspBinary,
+    timeout: 15000,
+}, async (t) => {
+    const root = fs.mkdtempSync(path.join(path.dirname(lspBinary), 'Storage #1-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const uri = pathToFileURL(path.join(root, 'vault.luxo')).href;
+    const text = 'model Vault @noTime { id: Int @id note: String @encrypt }\n' +
+        'fn probe(): String { return crypto.encrypt() }';
+    const changed = 'model Vault @noTime {\n id:Int @id\n // 新字段\n fresh:String? @encrypt\n}';
+    const position = (line, prefix) => ({ line, character: text.split('\n')[line].indexOf(prefix) + prefix.length });
+    const request = (id, method, extra) => ({
+        id, method: 'textDocument/' + method, params: { textDocument: { uri }, ...extra },
+    });
+    const replies = await exchangeLsp(t, [
+        { id: 1, method: 'initialize', params: { capabilities: {} } },
+        { method: 'textDocument/didOpen', params: { textDocument: { uri, languageId: 'luxo', version: 1, text } } },
+        request(2, 'hover', { position: position(0, '@enc') }),
+        request(3, 'completion', { position: position(1, 'crypto.') }),
+        { method: 'textDocument/didChange', params: {
+            textDocument: { uri, version: 2 }, contentChanges: [{ text: changed }],
+        } },
+        request(4, 'formatting', { options: { tabSize: 2, insertSpaces: true } }),
+        { id: 5, method: 'shutdown' },
+        { method: 'exit' },
+    ]);
+    const result = (id) => replies.find((r) => r.id === id).result;
+    const hover = result(2).contents.value;
+    for (const word of ['LUXO_FIELD_ENCRYPTION_KEY', 'migrate encrypt', '@hidden']) {
+        assert.ok(hover.includes(word), word);
+    }
+    assert.deepEqual(result(3).items.map((item) => item.label).sort(), ['randomBytes', 'randomHex']);
+    const errors = replies.filter((r) => r.method === 'textDocument/publishDiagnostics')
+        .flatMap((r) => r.params.diagnostics).filter((item) => item.severity === 1);
+    assert.ok(errors.some((issue) => issue.message.includes('crypto.encrypt')));
+    const edits = result(4);
+    assert.equal(edits.length, 1);
+    assert.match(edits[0].newText, /\/\/ 新字段\s+fresh:\s+String\?\s+@encrypt/);
+    assert.doesNotMatch(edits[0].newText, /note|probe/);
 });

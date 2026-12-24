@@ -112,7 +112,7 @@ func TestDocumentStoreDiscardsSupersededAnalysis(t *testing.T) {
 	revision := store.revision
 	const latest = `api value(): Int { return 2 }`
 	store.Update(uri, 2, latest)
-	store.publishAnalysis(revision, []*Document{previous}, []documentAnalysis{{file: previous.File}}, nil)
+	store.publishAnalysis(revision, []*Document{previous}, []documentAnalysis{{file: previous.File}}, nil, nil)
 	if got := store.Get(uri); got.Version != 2 || got.Content != latest || got.Result == nil {
 		t.Fatal("superseded analysis overwrote the current document")
 	}

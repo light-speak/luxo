@@ -425,10 +425,10 @@ func TestGeneratedMixedNumericComparison(t *testing.T) {
 	}
 }
 
-func TestGenerateRejectsNonBooleanBangElvis(t *testing.T) {
+func TestGenerateRejectsNonBooleanIfGuard(t *testing.T) {
 	for _, kind := range []string{"Int", "String", "Boolean?", "[Boolean]"} {
 		t.Run(kind, func(t *testing.T) {
-			result := analyzePermissionFixture(t, "fn guard(value: "+kind+"): Boolean { value !: throw error.Conflict return true }")
+			result := analyzePermissionFixture(t, "fn guard(value: "+kind+"): Boolean { if value { throw error.Conflict } return true }")
 			output, err := Generate(result, "generated", GeneratorConfig{})
 			if err == nil || output != nil || !strings.Contains(err.Error(), "requires non-null Boolean") {
 				t.Fatalf("invalid guard emitted code: %v", err)
@@ -439,7 +439,7 @@ func TestGenerateRejectsNonBooleanBangElvis(t *testing.T) {
 
 func TestGenerateRejectsNonErrorThrow(t *testing.T) {
 	for _, value := range []string{"42", "\"failure\"", "null", "true", "[1]"} {
-		for _, body := range []string{"throw " + value, "true !: throw " + value + " return true", "return false ?: throw " + value} {
+		for _, body := range []string{"throw " + value, "if true { throw " + value + " } return true", "val value: Boolean? = null return value ?: throw " + value} {
 			result := analyzePermissionFixture(t, "fn guard(): Boolean { "+body+" }")
 			output, err := Generate(result, "generated", GeneratorConfig{})
 			if err == nil || output != nil || !strings.Contains(err.Error(), "throw requires") {
@@ -449,15 +449,8 @@ func TestGenerateRejectsNonErrorThrow(t *testing.T) {
 	}
 }
 
-func TestGeneratedBangElvisGuardBoundary(t *testing.T) {
-	for _, body := range []string{"true !: false return true", "return true !: throw error.Conflict", "val result = true !: throw error.Conflict return result"} {
-		result := analyzePermissionFixture(t, "fn guard(): Boolean { "+body+" }")
-		output, err := Generate(result, "generated", GeneratorConfig{})
-		if err == nil || output != nil || !strings.Contains(err.Error(), "!:") {
-			t.Fatalf("invalid guard emitted code: %v", err)
-		}
-	}
-	runGeneratedFixture(t, `fn guard(value: Boolean): Boolean { value !: throw error.Conflict return true }`, `package generated
+func TestGeneratedBooleanIfGuardBoundary(t *testing.T) {
+	runGeneratedFixture(t, `fn guard(value: Boolean): Boolean { if value { throw error.Conflict } return true }`, `package generated
 import "testing"
 
 func TestGuard(t *testing.T){
@@ -468,12 +461,12 @@ func TestGuard(t *testing.T){
 `, StableIDs{})
 }
 
-func TestGeneratedBangElvisEvaluation(t *testing.T) {
+func TestGeneratedBooleanIfGuardEvaluation(t *testing.T) {
 	runGeneratedFixture(t, `
 error Rejected(detail: String) { code: 409 message: "error.rejected" }
 fn condition(): Result<Boolean> @native
 fn detail(): Result<String> @native
-fn guarded(): Boolean { condition()? !: throw Rejected(detail: detail()?) return true }
+fn guarded(): Boolean { if condition()? { throw Rejected(detail: detail()?) } return true }
 `, `package generated
 import("context";"errors";"slices";"testing")
 type guardResolver struct{value bool;failAt string;calls []string}
@@ -1328,13 +1321,13 @@ func TestGeneratedRepeatedDatabaseGuards(t *testing.T) {
 	runGeneratedTransactionFixture(t, `
 model User @noTime { id: Int @id }
 fn requireTwice(id: Int): Int {
- User.where { it.id == id }.exists() ?: throw error.NotFound
- User.where { it.id == id }.exists() ?: throw error.NotFound
+ if !User.where(it.id == id).exists() { throw error.NotFound }
+ if !User.where(it.id == id).exists() { throw error.NotFound }
  return 7
 }
 fn rejectTwice(id: Int): Int {
- User.where { it.id == id }.exists() !: throw error.NotFound
- User.where { it.id == id }.exists() !: throw error.NotFound
+ if User.where(it.id == id).exists() { throw error.NotFound }
+ if User.where(it.id == id).exists() { throw error.NotFound }
  return 8
 }
 fn queryAnd(enabled: Boolean, id: Int): Boolean { return enabled && User.where { it.id == id }.exists() }
@@ -1352,35 +1345,35 @@ fn queryWhenYield(enabled: Boolean): Int? {
  return found
 }
 fn rejectNegated(id: Int): Int {
- !User.where { it.id == id }.exists() ?: throw error.NotFound
+ if User.where(it.id == id).exists() { throw error.NotFound }
  return 9
 }
 fn requireNegated(id: Int): Int {
- !User.where { it.id == id }.exists() !: throw error.NotFound
+ if !User.where(it.id == id).exists() { throw error.NotFound }
  return 10
 }
 fn requireDoubleNegated(id: Int): Int {
- !!User.where { it.id == id }.exists() ?: throw error.NotFound
+ if !!!User.where(it.id == id).exists() { throw error.NotFound }
  return 11
 }
 fn requireByFunction(key: Int): Int {
- exists(User, where: it.id == key) ?: throw error.NotFound
+ if !exists(User, where: it.id == key) { throw error.NotFound }
  return key
 }
 fn rejectByFunction(key: Int): Int {
- exists(User, where: it.id == key) !: throw error.NotFound
+ if exists(User, where: it.id == key) { throw error.NotFound }
  return key
 }
 fn requireNegatedByFunction(key: Int): Int {
- !exists(User, where: it.id == key) !: throw error.NotFound
+ if !exists(User, where: it.id == key) { throw error.NotFound }
  return key
 }
 fn rejectNegatedByFunction(key: Int): Int {
- !exists(User, where: it.id == key) ?: throw error.NotFound
+ if exists(User, where: it.id == key) { throw error.NotFound }
  return key
 }
 fn requireDoubleNegatedByFunction(key: Int): Int {
- !!exists(User, where: it.id == key) ?: throw error.NotFound
+ if !!!exists(User, where: it.id == key) { throw error.NotFound }
  return key
 }
 `, `package generated
@@ -1413,11 +1406,11 @@ func TestGuards(t *testing.T){
   check func(context.Context,int64)(int64,error)
   accepted int64
  }{
-  {"exists ?:",app.requireByFunction,1},
-  {"exists !:",app.rejectByFunction,2},
-  {"!exists !:",app.requireNegatedByFunction,1},
-  {"!exists ?:",app.rejectNegatedByFunction,2},
-  {"!!exists ?:",app.requireDoubleNegatedByFunction,1},
+  {"require exists",app.requireByFunction,1},
+  {"reject exists",app.rejectByFunction,2},
+  {"require negated exists",app.requireNegatedByFunction,1},
+  {"reject negated exists",app.rejectNegatedByFunction,2},
+  {"require double negated exists",app.requireDoubleNegatedByFunction,1},
  }
  for _,guard:=range guards{
   for _,id:=range []int64{1,2}{

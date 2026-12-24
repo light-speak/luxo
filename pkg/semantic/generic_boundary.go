@@ -46,7 +46,10 @@ func (a *Analyzer) resolveNamedType(ref *ast.TypeRef, pos token.Position, contex
 	}
 	typ := a.types[ref.Name]
 	if typ == nil {
-		a.addErrorWithSuggestion(pos, ref.Name, "unknown type '%s' / 未知类型 '%s'", ref.Name, ref.Name)
+		problem := a.addErrorWithSuggestion(pos, UnknownTypeCode, ref.Name, "unknown type '%s' / 未知类型 '%s'", ref.Name, ref.Name)
+		if ref.Pos.Line > 0 {
+			problem.Reference = &ref.Pos
+		}
 		return nil
 	}
 	if a.isBuiltinIdentityDataType(typ) {
