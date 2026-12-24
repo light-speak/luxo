@@ -14,6 +14,8 @@ The [support desk fixture](../assets/supportdesk/support.luxo) shows a generated
 
 ## Keep data and compatibility
 
+Run `luxo lint --json` and `luxo context <name>` with the project compiler. Use `luxo gen --check` to verify generated files. With two generated v3 application snapshots, `luxo changes --base-dir <base> --target-dir <target>` prints a JSON contract report. Confirm the actual deployment separately.
+
 Beta.2 can store `@encrypt` fields in plaintext. With the updated generator, use `@encrypt` on stored `String` or `String?` only and `@hidden` to exclude values from responses. Keep recoverable keys outside the repository. For existing data, stop writers and follow the matching reference's offline `luxo migrate encrypt` procedure before restarting. Never auto-apply a conversion.
 
 1. Generate with `luxo gen`. Review the source and `luxo.lock` diff for API, parameter and field identities, nullability, and externally visible type changes. Treat a breaking-change diagnostic as a contract decision. Use `--allow-breaking` only for an explicitly accepted contract change with a client update plan.

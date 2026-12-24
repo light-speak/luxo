@@ -22,6 +22,9 @@ One language, one protocol, one toolchain for API and data services.
 Commands / 命令:
   init <project>     Create a new project / 创建新项目
   add <module>       Add a service module / 添加服务模块
+  check (lint)       Check source and wire contracts / 检查源码和通信契约
+  context [name]     Find declarations and field usage / 查声明和字段使用位置
+  changes            Export differences between app revisions / 导出应用版本差异
   gen                Generate Go code / 生成 Go 代码
   rpc verify         Verify compiled service contracts / 核对服务间的 RPC 契约
   run                Start server / 启动服务
@@ -32,5 +35,6 @@ Commands / 命令:
 }
 
 func init() {
+	rootCmd.AddCommand(newCheckCommand(), newContextCommand(), changesCmd)
 	rootCmd.SetVersionTemplate("luxo version {{.Version}}\n")
 }

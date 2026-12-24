@@ -55,7 +55,9 @@ restart VS Code to pick up the new environment.
 
 ## Diagnostics and quick fixes
 
-The editor checks the
+The editor shares source diagnostics and locations with `luxo check`. Use
+`luxo check --json` for structured output or `luxo check --base-lock <file>` to
+compare against an explicitly selected v3 lock in CI. The editor checks the
 project's `luxo.lock` on open and save and when it observes a source or lock
 change. The Problems panel shows the affected wire methods for a breaking change.
 
