@@ -1,8 +1,9 @@
 package codegen
 
 import (
-	"github.com/light-speak/luxo/pkg/ast"
 	"slices"
+
+	"github.com/light-speak/luxo/pkg/ast"
 )
 
 type extensionPosition struct{ file, declaration int }
@@ -81,4 +82,57 @@ func mergedFileExtensions(fi int, file *ast.File, groups map[extensionScope]*ext
 		output = append(output, extension)
 	}
 	return output, changed
+}
+
+// Keep the owner's storage and error policies separate from the consumer's
+// declarations. Only the local database scanner opens a stored value.
+type projectionPolicy struct {
+	omit      bool
+	encrypted bool
+	mask      fieldMaskRule
+}
+
+func (context *EventContext) recordProjectedFieldPolicies(files []*ast.File) {
+	if len(context.remotePKModels) == 0 {
+		return
+	}
+	for _, file := range files {
+		for _, model := range file.Models {
+			if !context.remotePKModels[model.Name] {
+				continue
+			}
+			for _, field := range model.Fields {
+				context.recordProjectedFieldPolicy(model.Name, field)
+			}
+		}
+	}
+}
+
+func (context *EventContext) recordProjectedFieldPolicy(model string, field *ast.FieldDecl) {
+	if len(field.Directives) == 0 {
+		return
+	}
+	policy := errorPolicyFor(field, true)
+	policy.encrypted = encryptedField(field)
+	if policy == (projectionPolicy{}) {
+		return
+	}
+	if context.modelFieldPolicies == nil {
+		context.modelFieldPolicies = make(map[string]map[string]projectionPolicy)
+	}
+	fields := context.modelFieldPolicies[model]
+	if fields == nil {
+		fields = make(map[string]projectionPolicy)
+		context.modelFieldPolicies[model] = fields
+	}
+	fields[field.Name] = policy
+}
+
+type projectionFields map[string]projectionPolicy
+
+func (g *GeneratorContext) projectionFields(model string) projectionFields {
+	if g.events == nil {
+		return nil
+	}
+	return g.events.modelFieldPolicies[model]
 }

@@ -79,8 +79,8 @@ type EventContext struct {
 	// ModelFields records fields declared by each model's owning module. Extend
 	// projections reuse these fields; only absent names are federation additions.
 	ModelFields map[string]map[string]bool
-	// Only fields with an error response policy need an immutable entry.
-	modelErrorPolicies map[string]map[string]errorFieldPolicy
+	// Only projected models with storage or response rules need an entry.
+	modelFieldPolicies map[string]map[string]projectionPolicy
 	// remoteLoadCalls maps the owning module to named load patterns used by
 	// another module. The owner uses these to generate internal RPC endpoints.
 	remoteLoadCalls map[string][]loadCallInfo
@@ -152,7 +152,7 @@ func buildEventContext(allFiles []*ast.File, modulePath string, counts projectDe
 			}
 		}
 	}
-	ctx.recordProjectedErrorPolicies(allFiles)
+	ctx.recordProjectedFieldPolicies(allFiles)
 	seenLoads := make(map[string]bool)
 	for _, call := range collectLoadCalls(&semantic.Result{Files: allFiles}) {
 		owner := ctx.ModelModule[call.modelName]
@@ -935,6 +935,7 @@ func writeDBImports(b *strings.Builder, files []*ast.File) {
 
 func (g *GeneratorContext) writeDBImports(b *strings.Builder, files []*ast.File, enums map[string]bool, preparations ...string) {
 	var needs dbImportNeeds
+	var packages generatedImports
 	needsEnum := false
 	hasModels := false
 	for _, file := range files {
@@ -948,15 +949,12 @@ func (g *GeneratorContext) writeDBImports(b *strings.Builder, files []*ast.File,
 			}
 		}
 		for _, ext := range file.Extends {
-			for _, f := range ext.Fields {
-				needsEnum = needsEnum || storedEnumField(f, enums)
-			}
+			packages |= g.projectionFields(ext.Name).scannerImports(ext.Fields, enums)
 		}
 	}
 
-	var packages generatedImports
 	if len(preparations) > 0 {
-		packages = generatedPackages(preparations[0])
+		packages |= generatedPackages(preparations[0])
 	}
 	needs.time = needs.time || packages.has("time")
 	needs.json = needs.json || packages.has("json")
@@ -1017,7 +1015,7 @@ func (g *GeneratorContext) generateExtendScanners(b *strings.Builder, files []*a
 				}
 				fields = append(fields, f)
 			}
-			generateScanner(b, &ast.ModelDecl{Name: ext.Name, Fields: fields}, enums)
+			g.generateScanner(b, &ast.ModelDecl{Name: ext.Name, Fields: fields}, enums)
 			b.WriteByte('\n')
 		}
 	}

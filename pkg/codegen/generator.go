@@ -203,7 +203,7 @@ func cloneEventContext(source *EventContext) *EventContext {
 		ModulePath:        source.ModulePath,
 	}
 	// The private policy catalog is immutable after BuildEventContext returns.
-	result.modelErrorPolicies = source.modelErrorPolicies
+	result.modelFieldPolicies = source.modelFieldPolicies
 	return result
 }
 

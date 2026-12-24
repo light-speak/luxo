@@ -197,3 +197,17 @@ func (a *Analyzer) checkEncryptedInferredFields(api *ast.ApiDecl, query *inferre
 		a.rejectEncryptedColumn(model.LookupField(query.OrderBy), api.Pos, "inferred API order")
 	}
 }
+
+// Embedded projections read the column directly. They cannot rely on the
+// owner's response writer to omit, authorize or mask a decrypted value.
+func (a *Analyzer) validateEncryptedProjection(model string, field *ast.FieldDecl, owner *FieldInfo) {
+	for _, name := range owner.Directives {
+		switch name {
+		case "hidden", "internal", "visible", "mask":
+			a.addError(field.Pos,
+				"cannot project @encrypt field '%s.%s' with @%s across modules; expose a safe result from the owner / 不能跨模块投影带 @%s 的 @encrypt 字段 '%s.%s'，请由所属模块提供可公开的结果",
+				model, field.Name, name, name, model, field.Name)
+			return
+		}
+	}
+}

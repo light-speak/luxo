@@ -251,3 +251,21 @@ func TestEncryptedWritesRejectMethodsWithoutACompiledStoragePath(t *testing.T) {
 	expectNoErrors(t, analyze(t, models+
 		"api probe(input: String): Int { return updateMany(Entry, where: id == 1, secret: input) }"))
 }
+
+func TestEncryptedProjectionRespectsOwnerResponseRules(t *testing.T) {
+	for _, rule := range []string{"@hidden", "@internal", "@visible { false }", "@mask"} {
+		t.Run(rule, func(t *testing.T) {
+			owner := parseFileWithName(t, "model Vault @noTime { id: Int @id secret: String? @encrypt "+rule+" }", "origin/owner/vault.luxo")
+			reader := parseFileWithName(t, "extend Vault { secret: String? }", "origin/reader/vault.luxo")
+			result := analyzeModules(t, []*ast.File{reader, owner})
+			expectError(t, result, "Vault.secret")
+			expectError(t, result, "@encrypt")
+		})
+	}
+}
+
+func TestEncryptedProjectionRequiresNoStorageDirectiveOnReader(t *testing.T) {
+	owner := parseFileWithName(t, "model Vault @noTime { id: Int @id secret: String @encrypt value: String? @encrypt }", "origin/owner/vault.luxo")
+	reader := parseFileWithName(t, "extend Vault { secret: String value: String? }", "origin/reader/vault.luxo")
+	expectNoErrors(t, analyzeModules(t, []*ast.File{reader, owner}))
+}

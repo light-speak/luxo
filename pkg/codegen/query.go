@@ -97,7 +97,7 @@ func (g *GeneratorContext) generateExtendQueryBuilder(b *strings.Builder, ext *a
 		dbFields = append(dbFields, f)
 	}
 
-	generateScanner(b, &ast.ModelDecl{Name: name, Fields: dbFields}, nil)
+	g.generateScanner(b, &ast.ModelDecl{Name: name, Fields: dbFields}, nil)
 	g.generateExtendClient(b, name, tableName, dbFields)
 	g.generateQueryFacade(b, name, dbFields, false)
 	g.generateFieldConstants(b, name, dbFields)
