@@ -843,6 +843,9 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 
 	argTypes := make([]*ResolvedType, len(e.Args))
 	a.checkCallArguments(e, scope, callScope, callType, isCRUD, argTypes)
+	if a.hasEncryptedFields && !declaredFunction {
+		a.checkEncryptedDatabaseCall(e, scope)
+	}
 	a.checkQueryWhereArguments(e, scope)
 	a.checkLoadArguments(e, argTypes)
 	a.checkDeclaredFunctionCall(e, argTypes)
@@ -984,6 +987,10 @@ func (a *Analyzer) checkRandomBuiltin(call *ast.CallExpr, scope *Scope) (*Resolv
 	case "randomBytes":
 		resultName = "Bytes"
 	default:
+		a.errors = append(a.errors, Error{Pos: member.Pos,
+			Message: "unknown crypto." + member.Field + ". Available methods are crypto.randomHex and crypto.randomBytes / crypto 方法不存在，仅支持 randomHex 和 randomBytes",
+		})
+		// Continue ordinary argument checking so independent errors still surface.
 		return nil, false
 	}
 	if len(call.Args) > 1 {
@@ -1589,6 +1596,9 @@ func (a *Analyzer) checkNamedLoadArguments(e *ast.CallExpr, modelType *ResolvedT
 		field := modelType.LookupField(arg.Name)
 		if field == nil || field.Type == nil {
 			a.addError(arg.Value.GetPos(), "model '%s' has no load field '%s' / 模型 '%s' 没有 load 字段 '%s'", modelType.Name, arg.Name, modelType.Name, arg.Name)
+			continue
+		}
+		if a.rejectEncryptedColumn(field, arg.Value.GetPos(), "load key") {
 			continue
 		}
 		if !isLoadKeyType(field) {

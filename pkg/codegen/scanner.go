@@ -82,7 +82,7 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 	if plan := g.instanceSaves[m.Name]; plan != nil {
 		tracking = plan.prefix
 	}
-	writeScannerResult(b, receiver, jsonFields, checkedFields, enums, tracking)
+	writeScannerResult(b, name, receiver, jsonFields, checkedFields, enums, tracking)
 	fmt.Fprintf(b, "}\n\n")
 }
 
@@ -117,13 +117,17 @@ func nullableJSONScanField(f *ast.FieldDecl) bool {
 	return f.Computed == nil && f.Type != nil && f.Type.Name == "JSON" && f.Type.Nullable && !f.Type.IsList
 }
 
-func writeScannerResult(b *strings.Builder, receiver string, jsonFields []string, checkedFields []*ast.FieldDecl, enums map[string]bool, tracked ...string) {
+func writeScannerResult(b *strings.Builder, model, receiver string, jsonFields []string, checkedFields []*ast.FieldDecl, enums map[string]bool, tracked ...string) {
 	b.WriteString("\tif err := rows.Scan(dests...); err != nil { return nil, err }\n")
 	for _, field := range jsonFields {
 		fmt.Fprintf(b, "\tif _json%s != nil { %s.%s = _json%s.Pointer() }\n", field, receiver, field, field)
 	}
 	for _, f := range checkedFields {
-		writeScanFieldValidation(b, receiver, f, enums)
+		if encryptedField(f) {
+			writeOpenField(b, model, receiver, f)
+		} else {
+			writeScanFieldValidation(b, receiver, f, enums)
+		}
 	}
 	if len(tracked) > 0 && tracked[0] != "" {
 		fmt.Fprintf(b, "\t%s.%sCapture()\n", receiver, tracked[0])
@@ -132,7 +136,7 @@ func writeScannerResult(b *strings.Builder, receiver string, jsonFields []string
 }
 
 func checkedScanField(f *ast.FieldDecl, enums map[string]bool) bool {
-	return f.Computed == nil && f.Type != nil && (f.Type.Name == "Float" || f.Type.Name == "DateTime" || enums[f.Type.Name])
+	return f.Computed == nil && f.Type != nil && (f.Type.Name == "Float" || f.Type.Name == "DateTime" || enums[f.Type.Name] || encryptedField(f))
 }
 
 func writeScanFieldValidation(b *strings.Builder, receiver string, f *ast.FieldDecl, enums map[string]bool) {

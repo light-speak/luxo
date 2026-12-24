@@ -20,7 +20,7 @@ func (a *Analyzer) checkGlobalDeclarations(file *ast.File) {
 }
 
 func (a *Analyzer) checkBodies(file *ast.File) {
-	a.checkScopeOrders(file)
+	a.checkScopeQueries(file)
 	for _, api := range file.APIs {
 		a.checkAuthPermissionConditions(api.Directives)
 		if api.Body != nil {

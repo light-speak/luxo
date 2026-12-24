@@ -32,6 +32,7 @@ var migrateCmd = &cobra.Command{
 Commands / 子命令:
   diff [name]    Generate migration from origin changes / 从 origin 变更生成迁移
   up             Apply pending migrations / 执行未执行的迁移
+  encrypt        Preview or apply offline field encryption / 预览或执行离线字段加密
   status         Show migration status / 查看迁移状态
   reconcile      Inspect or resolve a migration attempt / 查看或处理迁移尝试`,
 }
@@ -97,6 +98,7 @@ func init() {
 	migrateCmd.AddCommand(migrateDownCmd)
 	migrateCmd.AddCommand(migrateStatusCmd)
 	migrateCmd.AddCommand(newMigrateReconcileCmd())
+	migrateCmd.AddCommand(newMigrateEncryptCmd())
 	migrateCmd.AddCommand(migrateVerifyCmd)
 	migrateCmd.AddCommand(migrateSquashCmd)
 	rootCmd.AddCommand(migrateCmd)
@@ -252,8 +254,12 @@ func writeMigrationOutput(ops []codegen.DiffOp, desired *codegen.SchemaState, di
 	content.WriteString(output.header)
 	content.WriteString("-- ====== UP ======\n\n")
 	content.WriteString(up)
-	content.WriteString("\n-- ====== DOWN ======\n\n")
-	content.WriteString(down)
+	if codegen.RequiresEncryptionConversion(ops) {
+		content.WriteString("\n-- ====== MANUAL DOWN ======\n\n-- @encrypt requires an explicit data migration. Stop writers before UP.\n-- After UP, preview with luxo migrate encrypt and convert with luxo migrate encrypt --apply.\n")
+	} else {
+		content.WriteString("\n-- ====== DOWN ======\n\n")
+		content.WriteString(down)
+	}
 	if err := writeNewModuleFile(root, path, []byte(content.String())); err != nil {
 		return "", err
 	}

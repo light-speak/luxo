@@ -337,7 +337,7 @@ api createOrder(productId: Int, quantity: Int): Order @auth {
     product.stock -= quantity
     product.update(stock: product.stock)
     Order.create(
-      orderNo: crypto.randomToken(16),
+      orderNo: crypto.randomHex(16),
       userId: my.id,
       productId: productId,
       quantity: quantity,
@@ -1180,10 +1180,7 @@ api mathDemo(value: Float): Float {
 
 /// crypto 模块 / Crypto module
 api cryptoDemo(): String {
-  val token = crypto.randomToken(32)
-  val id = crypto.uuid()
-  val digest = crypto.sha256("hello")
-  token
+  return crypto.randomHex(32)
 }
 
 /// convert 模块 / Convert module
@@ -1220,7 +1217,7 @@ api placeOrder(productId: Int, qty: Int): Order @auth(User) {
     product.stock -= qty
     product.update(stock: product.stock)
     Order.create(
-      orderNo: crypto.randomToken(16),
+      orderNo: crypto.randomHex(16),
       userId: my.id,
       productId: productId,
       quantity: qty,

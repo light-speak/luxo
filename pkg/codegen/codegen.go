@@ -825,6 +825,7 @@ func generateAppFile(result *semantic.Result, packageName string, enums map[stri
 
 	var b strings.Builder
 	writeHeader(&b, packageName, "app.gen.go")
+	encrypted := filesUseFieldEncryption(result.Files)
 
 	b.WriteString("import (\n")
 	b.WriteString("\t\"context\"\n")
@@ -834,6 +835,9 @@ func generateAppFile(result *semantic.Result, packageName string, enums map[stri
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/event\"\n")
 	}
 	b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/queue\"\n")
+	if encrypted {
+		b.WriteString("\tluxocrypto \"github.com/light-speak/luxo/pkg/lux/crypto\"\n")
+	}
 	fmt.Fprintf(&b, "\tpg %q\n", driver.DriverImport())
 	b.WriteString(")\n\n")
 
@@ -864,6 +868,9 @@ func generateAppFile(result *semantic.Result, packageName string, enums map[stri
 	b.WriteString("// New creates an App by reading DATABASE_* config from the environment.\n")
 	b.WriteString("// Call env.Load(\".env\") before New() if using a .env file.\n")
 	b.WriteString("func " + generatedAppNewName + "(ctx context.Context) (*App, error) {\n")
+	if encrypted {
+		b.WriteString("\tif err:=luxocrypto.CheckFieldEncryption();err!=nil { return nil,err }\n")
+	}
 	b.WriteString("\tcfg := lux.DBConfigFromEnv()\n")
 	b.WriteString("\tdb, err := pg.NewDBWithConfig(ctx, cfg.ConnectionString(), cfg)\n")
 	b.WriteString("\tif err != nil {\n")

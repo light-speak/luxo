@@ -30,12 +30,13 @@ type ModelState struct {
 
 // ColumnState represents a single column's state.
 type ColumnState struct {
-	Type     string `json:"type"`
-	Nullable bool   `json:"nullable,omitempty"`
-	PK       bool   `json:"pk,omitempty"`
-	Unique   bool   `json:"unique,omitempty"`
-	Serial   bool   `json:"serial,omitempty"`
-	Default  string `json:"default,omitempty"`
+	Type      string `json:"type"`
+	Nullable  bool   `json:"nullable,omitempty"`
+	PK        bool   `json:"pk,omitempty"`
+	Unique    bool   `json:"unique,omitempty"`
+	Serial    bool   `json:"serial,omitempty"`
+	Encrypted bool   `json:"encrypted,omitempty"`
+	Default   string `json:"default,omitempty"`
 }
 
 // LoadState reads the schema state from a file. Returns empty state if not found.
@@ -200,6 +201,7 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		cs.Type = dialect.ColumnType(f.Type.Name, cs.Serial, directives)
 		cs.Nullable = f.Type.Nullable
 		cs.Unique = hasDirective(f.Directives, "unique")
+		cs.Encrypted = hasDirective(f.Directives, "encrypt")
 	}
 	// A database constant cannot execute Go transforms or produce a fresh hash.
 	// Generated creates prepare these defaults before calling the database.
@@ -383,6 +385,9 @@ func Diff(current, desired *SchemaState, fieldIDs map[string]*FieldIDMap) ([]Dif
 	if err := validateSchemaState(desired); err != nil {
 		return nil, fmt.Errorf("desired migration state: %w", err)
 	}
+	if err := current.CheckEncryptedColumns(desired); err != nil {
+		return nil, err
+	}
 	var ops []DiffOp
 	desiredNames := sortedMigrationKeys(desired.Models)
 
@@ -486,6 +491,9 @@ func diffRenamedColumns(model, table string, renames map[string]string, current,
 		return nil, nil
 	}
 	for _, old := range sortedMigrationKeys(renames) {
+		if current.Columns[old].Encrypted || desired.Columns[renames[old]].Encrypted {
+			return nil, encryptedRenameError(model, old)
+		}
 		if err := validateColumnTransition(model, old, current.Columns[old], desired.Columns[renames[old]]); err != nil {
 			return nil, err
 		}
@@ -555,7 +563,7 @@ func diffChangedColumns(model, table string, current, desired *ModelState, renam
 }
 
 func columnChanged(old, new_ *ColumnState) bool {
-	return old.Type != new_.Type || old.Nullable != new_.Nullable || old.Unique != new_.Unique || old.Default != new_.Default
+	return old.Type != new_.Type || old.Nullable != new_.Nullable || old.Unique != new_.Unique || old.Default != new_.Default || old.Encrypted != new_.Encrypted
 }
 
 // detectRenames uses field ID mapping to find renamed columns.
@@ -615,7 +623,8 @@ func sameIndexDefinition(left, right *lux.IndexInfo) bool {
 	return left.Kind == right.Kind && left.Lang == right.Lang && slices.Equal(left.Columns, right.Columns)
 }
 
-// GenerateMigrationSQL validates all operations before emission and reverses rollback blocks.
+// GenerateMigrationSQL validates operations before emission. Adopting @encrypt
+// returns an empty down script: reversing the DDL cannot undo data conversion.
 func GenerateMigrationSQL(ops []DiffOp, desired *SchemaState, dialect lux.Dialect) (up, down string, err error) {
 	if err := validateMigrationSQL(ops, desired, dialect); err != nil {
 		return "", "", err
@@ -630,6 +639,9 @@ func GenerateMigrationSQL(ops []DiffOp, desired *SchemaState, dialect lux.Dialec
 		if boundaries != nil {
 			boundaries[index] = downB.Len()
 		}
+	}
+	if RequiresEncryptionConversion(ops) {
+		return upB.String(), "", nil
 	}
 	if len(ops) <= 1 {
 		return upB.String(), downB.String(), nil
@@ -693,8 +705,26 @@ func generateAddColumnSQL(b *strings.Builder, table, name string, column *Column
 	}
 }
 
+// RequiresEncryptionConversion reports whether a migration adopts encrypted
+// storage on an existing column. Reversing its DDL cannot decrypt data.
+func RequiresEncryptionConversion(ops []DiffOp) bool {
+	return slices.ContainsFunc(ops, adoptsEncryption)
+}
+
+func adoptsEncryption(op DiffOp) bool {
+	return op.Kind == AlterColumn && op.OldColumn != nil && op.NewColumn != nil && !op.OldColumn.Encrypted && op.NewColumn.Encrypted
+}
+
 func generateAlterColumnSQL(upB, downB *strings.Builder, op DiffOp, d lux.Dialect) {
 	writeAlterColumnSQL(upB, op.Table, op.Column, op.OldColumn, op.NewColumn, d)
+	if adoptsEncryption(op) {
+		// Remove even an untracked database default. Conversion is an explicit
+		// offline operation; never restore the old plaintext as rollback SQL.
+		if op.OldColumn.Default == "" {
+			writeColumnDefaultSQL(upB, d.QuoteIdentifier(op.Table), d.QuoteIdentifier(op.Column), "")
+		}
+		return
+	}
 	writeAlterColumnSQL(downB, op.Table, op.Column, op.NewColumn, op.OldColumn, d)
 }
 
@@ -856,7 +886,14 @@ func classifyWarning(op *DiffOp) string {
 	case DropColumn:
 		return "DANGEROUS: column data will be lost"
 	case AlterColumn:
-		return classifyAlterWarning(op)
+		warning := classifyAlterWarning(op)
+		if adoptsEncryption(*op) {
+			if warning != "" {
+				warning += " "
+			}
+			warning += "@encrypt: stop writers before UP. After UP, preview with luxo migrate encrypt, then convert with luxo migrate encrypt --apply."
+		}
+		return warning
 	}
 	return ""
 }
@@ -950,4 +987,44 @@ func sortedMigrationKeys[V any](values map[string]V) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// HasEncryptedColumns lets generation avoid constructing a second schema when
+// there is no persisted encryption policy to check.
+func (s *SchemaState) HasEncryptedColumns() bool {
+	for _, model := range s.Models {
+		for _, col := range model.Columns {
+			if col.Encrypted {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckEncryptedColumns compares validated physical schemas. A missing column
+// would also discard its protection metadata on the next migration diff.
+func (s *SchemaState) CheckEncryptedColumns(desired *SchemaState) error {
+	var first string
+	for model, table := range s.Models {
+		next := desired.Models[model]
+		for name, col := range table.Columns {
+			if !col.Encrypted {
+				continue
+			}
+			if next != nil && next.Table == table.Table {
+				if current := next.Columns[name]; current != nil && current.Encrypted {
+					continue
+				}
+			}
+			field := table.Table + "." + name
+			if first == "" || field < first {
+				first = field
+			}
+		}
+	}
+	if first != "" {
+		return fmt.Errorf("%s is protected by @encrypt; removing, renaming or rebinding the column requires an explicit data migration", first)
+	}
+	return nil
 }

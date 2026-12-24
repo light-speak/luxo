@@ -2791,8 +2791,8 @@ func TestStdlibCryptoCompletions(t *testing.T) {
 	for _, item := range items {
 		names[item.Label] = true
 	}
-	if !names["randomToken"] || !names["uuid"] || !names["hash"] {
-		t.Errorf("missing crypto methods, got: %v", names)
+	if len(names) != 2 || !names["randomHex"] || !names["randomBytes"] {
+		t.Errorf("crypto completions must match the compiler, got: %v", names)
 	}
 }
 
@@ -5569,5 +5569,23 @@ model User : Base @withAuth(stores: [id], default: false) { id: Int @id }`)
 	}
 	if pos := findMyLoadFieldDefinition(doc, "label"); pos == nil || !strings.HasSuffix(pos.File, "user.luxo") {
 		t.Fatalf("definition retained the previous inherited field: %v", pos)
+	}
+}
+func TestEncryptedFieldEditorGuidance(t *testing.T) {
+	server, output := newTestServer()
+	const uri = "file:///encrypt.luxo"
+	const source = "model Secret { id: Int @id ssn: String @encrypt }"
+	openDoc(server, output, uri, source)
+	hover := requestHover(server, output, uri, Position{Character: strings.Index(source, "encrypt") + 2})
+	for _, want := range []string{"@encrypt", "String?", "LUXO_FIELD_ENCRYPTION_KEY", "@hidden", "migrate encrypt", "数据库"} {
+		if !strings.Contains(hover, want) {
+			t.Errorf("missing %q from field protection hover", want)
+		}
+	}
+	if strings.Contains(hover, "Salted") || strings.Contains(hover, "加盐") {
+		t.Fatal("obsolete storage advice")
+	}
+	if !strings.Contains(builtinFunctionDescription("crypto"), "randomHex") || !strings.Contains(memberMethodDescription("randomBytes"), "Bytes") {
+		t.Error("crypto hints disagree with supported built-ins")
 	}
 }

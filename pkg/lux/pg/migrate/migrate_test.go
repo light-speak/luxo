@@ -497,3 +497,12 @@ func TestDatabaseCreationConflictCodes(t *testing.T) {
 		}
 	}
 }
+func TestFieldEncryptionManualRollback(t *testing.T) {
+	const content = "-- ====== UP ======\nALTER TABLE records ALTER COLUMN note DROP DEFAULT;\n-- ====== MANUAL DOWN ======\n-- @encrypt\n"
+	if up, err := migrationSection(content, "UP"); err != nil || up != "ALTER TABLE records ALTER COLUMN note DROP DEFAULT;" {
+		t.Error(up, err)
+	}
+	if down, err := migrationSection(content, "DOWN"); err == nil || down != "" || !strings.Contains(err.Error(), "manual") {
+		t.Error(down, err)
+	}
+}

@@ -27,18 +27,21 @@ func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInherit
 			}
 			var query inferred.InferredAPI
 			var parsed *inferred.InferredAPI
-			if len(api.Params) != 0 {
+			if len(api.Params) != 0 || a.hasEncryptedFields {
 				parsed = &query
 			}
 			issue := inferred.CheckName(api.Name, models, parsed, fieldLookup.find)
 			if issue.Kind == inferred.NameValid {
-				if parsed != nil {
+				if a.hasEncryptedFields {
+					a.checkEncryptedInferredFields(api, parsed)
+				}
+				if len(api.Params) != 0 {
 					expected := inferred.Parameters(parsed, models[parsed.ModelName])
 					a.validateInferredParameterTypes(api, expected)
 				}
 			} else if issue.Kind != inferred.NameUnrecognized {
 				a.reportRejectedInferredName(api.Pos, api.Name, issue)
-			} else if parsed == nil && api.ReturnType == nil {
+			} else if len(api.Params) == 0 && api.ReturnType == nil {
 				a.reportUnrecognizedBareInferredName(api)
 			}
 		}

@@ -113,10 +113,17 @@ func (p *columnRenamePlanner) temporaryName(old, next string) string {
 }
 
 func validateColumnTransition(model, name string, old, next *ColumnState) error {
+	if old.Encrypted && !next.Encrypted {
+		return fmt.Errorf("%s.%s cannot drop @encrypt automatically; use an explicit data migration", model, name)
+	}
 	if old.PK != next.PK || old.Serial != next.Serial || old.Serial && old.Type != next.Type {
 		return columnIdentityError(model, name)
 	}
 	return nil
+}
+
+func encryptedRenameError(model, name string) error {
+	return fmt.Errorf("%s.%s cannot rename an @encrypt column automatically; re-encrypt with the new column binding in an explicit migration", model, name)
 }
 
 func columnIdentityError(model, name string) error {

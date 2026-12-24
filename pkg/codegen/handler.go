@@ -1104,7 +1104,9 @@ func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl,
 		b.WriteString("\t\tif result != nil {\n")
 	}
 	fmt.Fprintf(b, "\t\t\tbuilder := new%sUpdateBuilder(app.%s.db, %q, id)\n", m.Name, m.Name, g.sqlTable(m.Name))
+	encryptedInput := false
 	for _, field := range fields {
+		encryptedInput = encryptedInput || encryptedField(field.field)
 		field.optional = !singleInput
 		generateMutationInputApply(b, field, "Set"+str.Capitalize(field.field.Name), "\t\t\t", m.Name)
 	}
@@ -1112,7 +1114,10 @@ func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl,
 	indent := "\t\t\t"
 	checkSets := !autoTimestamp && !singleInput
 	if checkSets {
-		b.WriteString("\t\t\tif len(builder.Sets) != 0 {\n")
+		if encryptedInput {
+			b.WriteString("\t\t\tif builder._prepareErr != nil {return builder._prepareErr}\n")
+		}
+		writeStringParts(b, "\t\t\tif len(builder.", mutationSets(hasEncryptedFields(m.Fields)), ") != 0 {\n")
 		indent = "\t\t\t\t"
 	}
 	if owned {

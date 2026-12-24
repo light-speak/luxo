@@ -95,7 +95,7 @@ func (a *Analyzer) checkAuthMethodArguments(call *ast.CallExpr, argTypes []*Reso
 	case "refreshToken":
 		parameters = []*ast.ParamDecl{{Name: "token", Type: &ast.TypeRef{Name: "String"}}}
 	case "verify":
-		if len(effectiveHashFields(model)) != 1 {
+		if len(effectiveStorageFields(model, "hash")) != 1 {
 			a.addError(call.Pos, "verify requires exactly one @hash field; use a field-specific verification method")
 			return
 		}

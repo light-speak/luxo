@@ -72,13 +72,19 @@ func NewDBWithConfig(ctx context.Context, connString string, cfg lux.DBConfig) (
 	if err != nil {
 		return nil, fmt.Errorf("pg: connect to database: %w", err)
 	}
+	if cfg.DebugSQL {
+		return NewDBFromPool(pool), nil
+	}
 	return &DB{pool: pool, conn: pool}, nil
 }
 
 // NewDBFromPool creates a DB from an existing pgxpool.Pool.
 func NewDBFromPool(pool *pgxpool.Pool) *DB {
-	return &DB{pool: pool, conn: pool}
+	// Preserve query-level hooks on caller-owned pools and debug connections.
+	return &DB{pool: pool, conn: observedPool{pool}}
 }
+
+type observedPool struct{ *pgxpool.Pool }
 
 // Close closes the underlying connection pool.
 func (db *DB) Close() {
@@ -247,11 +253,19 @@ func Exec(ctx context.Context, db *DB, query string, args ...any) (int64, error)
 
 // InsertReturning inserts a row and scans the RETURNING * result.
 func InsertReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, vals []any) (*T, error) {
+	query, err := insertReturningSQL(table, cols, vals)
+	if err != nil {
+		return nil, err
+	}
+	return QueryRow(ctx, db, scan, query, vals...)
+}
+
+func insertReturningSQL(table string, cols []string, vals []any) (string, error) {
 	if len(vals) != len(cols) {
-		return nil, fmt.Errorf("pg: insert has %d values for %d columns", len(vals), len(cols))
+		return "", fmt.Errorf("pg: insert has %d values for %d columns", len(vals), len(cols))
 	}
 	if len(cols) == 0 {
-		return QueryRow(ctx, db, scan, "INSERT INTO "+table+" DEFAULT VALUES RETURNING *", vals...)
+		return "INSERT INTO " + table + " DEFAULT VALUES RETURNING *", nil
 	}
 	var b strings.Builder
 	var tmp [20]byte
@@ -268,23 +282,31 @@ func InsertReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table
 		b.Write(strconv.AppendInt(tmp[:0], int64(i+1), 10))
 	}
 	b.WriteString(") RETURNING *")
-	return QueryRow(ctx, db, scan, b.String(), vals...)
+	return b.String(), nil
 }
 
 // InsertManyReturning inserts multiple rows and scans all RETURNING * results.
 func InsertManyReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any) ([]*T, error) {
+	query, args, err := insertManyReturningSQL(table, cols, rows)
+	if err != nil || query == "" {
+		return nil, err
+	}
+	return QueryRows(ctx, db, scan, query, args...)
+}
+
+func insertManyReturningSQL(table string, cols []string, rows [][]any) (string, []any, error) {
 	if len(rows) == 0 {
-		return nil, nil
+		return "", nil, nil
 	}
 	for i, row := range rows {
 		if len(row) != len(cols) {
-			return nil, fmt.Errorf("pg: insert row %d has %d values for %d columns", i, len(row), len(cols))
+			return "", nil, fmt.Errorf("pg: insert row %d has %d values for %d columns", i, len(row), len(cols))
 		}
 	}
 	if len(cols) == 0 {
 		// An empty target list lets PostgreSQL apply every column default to
 		// each source row, preserving one atomic statement for the batch.
-		return QueryRows(ctx, db, scan, "INSERT INTO "+table+" SELECT FROM generate_series(1, $1::bigint) RETURNING *", int64(len(rows)))
+		return "INSERT INTO " + table + " SELECT FROM generate_series(1, $1::bigint) RETURNING *", []any{int64(len(rows))}, nil
 	}
 
 	var b strings.Builder
@@ -315,7 +337,7 @@ func InsertManyReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], t
 	}
 	b.WriteString(" RETURNING *")
 
-	return QueryRows(ctx, db, scan, b.String(), args...)
+	return b.String(), args, nil
 }
 
 // UpdateReturning updates a single record by ID and scans the RETURNING * result.
@@ -325,6 +347,11 @@ func UpdateReturning[T any, ID comparable](ctx context.Context, db *DB, scan Sca
 
 // UpdateReturningBy updates one record by a schema-declared primary-key column.
 func UpdateReturningBy[T any, ID comparable](ctx context.Context, db *DB, scan ScanFunc[T], table, idColumn string, id ID, sets []lux.SetField) (*T, error) {
+	query, args := updateReturningSQL(table, idColumn, id, sets)
+	return QueryRow(ctx, db, scan, query, args...)
+}
+
+func updateReturningSQL[ID comparable](table, idColumn string, id ID, sets []lux.SetField) (string, []any) {
 	if idColumn == "" {
 		idColumn = "id"
 	}
@@ -361,5 +388,5 @@ func UpdateReturningBy[T any, ID comparable](ctx context.Context, db *DB, scan S
 	b.WriteString(" RETURNING *")
 	args = append(args, id)
 
-	return QueryRow(ctx, db, scan, b.String(), args...)
+	return b.String(), args
 }

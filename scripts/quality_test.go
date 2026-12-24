@@ -52,6 +52,33 @@ type qualityWorkflow struct {
 	}
 }
 
+func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
+	job := readQualityWorkflow(t).Jobs["test"]
+	const dsn = "postgres://postgres:postgres@127.0.0.1:5432/luxo_encrypt_convert?sslmode=disable"
+	if job.Env["LUXO_ENCRYPT_TEST_DATABASE_URL"] != dsn || job.Services["postgres"].Image == "" {
+		t.Fatal("conversion tests need the dedicated loopback database on the test job's PostgreSQL service")
+	}
+	prepare, cli, adapter := -1, -1, -1
+	for i, step := range job.Steps {
+		switch step.Name {
+		case "Create the field conversion test database":
+			if step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError ||
+				step.Env["PG_SERVICE"] != "${{ job.services.postgres.id }}" ||
+				strings.TrimSpace(step.Run) != `docker exec "$PG_SERVICE" createdb -U postgres luxo_encrypt_convert` {
+				t.Fatal("create the conversion database inside the isolated service before running the tests")
+			}
+			prepare = i
+		case "Run CLI module tests":
+			cli = i
+		case "Verify independent adapters against this core revision":
+			adapter = i
+		}
+	}
+	if prepare < 0 || cli <= prepare || adapter <= cli {
+		t.Fatalf("conversion tests must run sequentially, got setup=%d CLI=%d adapter=%d", prepare, cli, adapter)
+	}
+}
+
 func TestStorageCIRequiresRealS3(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["test"]
 	for key, value := range map[string]string{

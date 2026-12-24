@@ -53,7 +53,7 @@ func makeDeployRenderModules(count int, streams bool) []moduleInfo {
 func TestSharedRateLimitRenderSizes(t *testing.T) {
 	modules := []moduleInfo{
 		{name: "redis", hasRateLimit: true, hasExtend: true, hasLoaders: true},
-		{name: "gateway", hasRateLimit: true, hasCache: true},
+		{name: "gateway", hasRateLimit: true, hasCache: true, hasFieldEncryption: true},
 		{name: "watch", hasStreams: true},
 	}
 	selection := EntryBackends{RateLimit: "redis", Cache: "redis", Queue: "nats", Events: "nats"}
@@ -64,6 +64,7 @@ func TestSharedRateLimitRenderSizes(t *testing.T) {
 	for _, mode := range []helmBackends{
 		{}, {legacyEvents: true}, {redis: true, rateLimit: true},
 		{redis: true, cache: true, nats: true},
+		{fieldEncryption: true},
 		{selection: selection, nats: true, redis: true, rateLimit: true, cache: true},
 	} {
 		for _, transport := range []string{"", "binary-only"} {

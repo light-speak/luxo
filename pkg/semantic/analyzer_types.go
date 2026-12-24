@@ -198,7 +198,7 @@ func (a *Analyzer) resolveModelFields(file *ast.File) {
 		fields := make([]FieldInfo, len(m.Fields))
 		for index, field := range m.Fields {
 			resolved := &fields[index]
-			a.fillFieldDecl(field, resolved)
+			a.fillFieldDecl(field, resolved, true)
 			a.validateStoredField(m.Name, field, resolved)
 			a.registerDeclaredField(typ, resolved, "model", "模型")
 		}
@@ -405,6 +405,10 @@ func (a *Analyzer) validateComputedRelationKeys(model *ast.ModelDecl, relation *
 		a.addError(relation.Pos,
 			"computed relation '%s.%s' remote key '%s.%s' does not exist / 计算关系 '%s.%s' 的远端键 '%s.%s' 不存在",
 			model.Name, relation.Name, target.Name, remoteName, model.Name, relation.Name, target.Name, remoteName)
+		return false
+	}
+	if a.hasEncryptedFields && (hasModelDirective(local.Directives, "encrypt") || hasModelDirective(remote.Directives, "encrypt")) {
+		a.addError(relation.Pos, "@encrypt fields cannot be used as computed relation keys / @encrypt 字段不能用作计算关系的连接键")
 		return false
 	}
 	if !validComputedKey(remote, true) || local.Type.Name != remote.Type.Name {
@@ -1271,6 +1275,9 @@ func (a *Analyzer) validateFederationForeignKey(modelName string, owner, related
 			modelName, field.Name, foreignKey, related.Name, modelName, field.Name, related.Name, foreignKey)
 		return
 	}
+	if a.rejectEncryptedColumn(primaryKey, field.Pos, "federation key") || a.rejectEncryptedColumn(foreignField, field.Pos, "federation key") {
+		return
+	}
 	if foreignField.Type.IsList || foreignField.Type.Kind != primaryKey.Type.Kind || foreignField.Type.Name != primaryKey.Type.Name {
 		a.addError(field.Pos,
 			"foreign-key field '%s.%s' must match primary key '%s.%s' type '%s', got '%s' / 外键字段 '%s.%s' 必须匹配主键 '%s.%s' 的类型 '%s'，实际为 '%s'",
@@ -1314,11 +1321,11 @@ func upperFirstIdentifier(value string) string {
 
 func (a *Analyzer) resolveFieldDecl(f *ast.FieldDecl) *FieldInfo {
 	fi := new(FieldInfo)
-	a.fillFieldDecl(f, fi)
+	a.fillFieldDecl(f, fi, false)
 	return fi
 }
 
-func (a *Analyzer) fillFieldDecl(f *ast.FieldDecl, fi *FieldInfo) {
+func (a *Analyzer) fillFieldDecl(f *ast.FieldDecl, fi *FieldInfo, storedModel bool) {
 	*fi = FieldInfo{
 		Name:     f.Name,
 		Pos:      f.Pos,
@@ -1336,11 +1343,20 @@ func (a *Analyzer) fillFieldDecl(f *ast.FieldDecl, fi *FieldInfo) {
 		a.validateFieldDefault(f, fi.Type)
 	}
 
-	for _, d := range f.Directives {
-		fi.Directives = append(fi.Directives, d.Name)
+	if len(f.Directives) > 0 {
+		fi.Directives = make([]string, len(f.Directives))
+		for i, d := range f.Directives {
+			fi.Directives[i] = d.Name
+			if d.Name == "encrypt" {
+				fi.encrypted = true
+			}
+		}
 	}
 
 	a.checkFieldDirectives(f)
+	if fi.encrypted {
+		a.validateEncryptionField(f, storedModel)
+	}
 }
 
 func (a *Analyzer) validateFieldDefault(field *ast.FieldDecl, expected *ResolvedType) {

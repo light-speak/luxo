@@ -1607,3 +1607,25 @@ func testMigrationCommandsPropagateMetadataSchemaErrors(t *testing.T, fixture *m
 		})
 	}
 }
+func TestEncryptedColumnMigrationNeedsOfflineConversion(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	if err := os.Mkdir("migrations", 0700); err != nil {
+		t.Fatal(err)
+	}
+	op := codegen.DiffOp{Kind: codegen.AlterColumn, Table: "records", Column: "note",
+		OldColumn: &codegen.ColumnState{Type: "TEXT", Default: "'legacy-default'"},
+		NewColumn: &codegen.ColumnState{Type: "TEXT", Encrypted: true},
+	}
+	file, err := writeMigrationOutput([]codegen.DiffOp{op}, nil, pgdialect.Dialect{}, migrationOutput{fileName: "adopt.sql"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(data)
+	if strings.Contains(sql, "legacy-default") || strings.Contains(sql, "-- ====== DOWN ======") || !strings.Contains(sql, "luxo migrate encrypt") || !strings.Contains(sql, "-- ====== MANUAL DOWN ======") || !strings.Contains(sql, "before UP") {
+		t.Errorf("unsafe migration output: %s", sql)
+	}
+}

@@ -340,6 +340,41 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 - Redis 7+ 需允许 `SCRIPT LOAD`、`EVALSHA`、`TIME`、`GET` 和带 `PXAT` 的 `SET`。
   响应丢失时令牌可能已经扣除。请为 `rl/luxo/v1/` 的键预留内存，驱逐或丢失状态可能重置额度。
 
+### 字段加密
+
+**Beta.2 等使用旧生成器的项目即使声明了 `@encrypt`，自动 CRUD 也可能把明文写入数据库。** 请使用修复后的编译器和同版核心、PostgreSQL 模块重新生成服务。切换前先核对存量数据。
+
+```luxo
+model Customer {
+  id: Int @id
+  passport: String? @encrypt @hidden
+}
+```
+
+生成的写入路径在 `@beforeSave` 执行后加密持久化的 `String` 和 `String?` 字段，读取时只对选中的列验密、解密。SQL `NULL` 保持为空，空字符串会加密。旧明文、损坏值或错误密钥会导致读取失败。用 `@hidden` 控制响应可见性，用 `@auth` 和归属条件控制访问。密码用 `@hash`。
+
+支持模型创建、条件更新、实例更新、`save()` 和生成的 Go `CreateMany` 构建器。加密字段不能作为键、索引、SQL 筛选、排序或聚合条件。生成代码使用随机化的 XChaCha20-Poly1305，并绑定物理表名和列名。它无法区分同一列的不同行。原生 SQL、日志和旧备份需单独保护。源码默认值可能进入生成代码和 `luxo.lock`，请勿在默认值中写入秘密。
+
+所有读写进程和转换任务共用同一把密钥。将 32 个随机字节编码为带填充的标准 Base64，配置到 `LUXO_FIELD_ENCRYPTION_KEY`，或用 `LUXO_FIELD_ENCRYPTION_KEY_FILE` 指向保存该文本的文件。两者只设其一。用密钥管理服务保管并确保可以恢复。生成的 Compose 从环境变量读取并挂载为密钥文件。Helm 通过 `fieldEncryption.existingSecret` 引用已有 Secret，其中 `LUXO_FIELD_ENCRYPTION_KEY` 对应的值为上述 Base64 文本。直接换密钥会导致旧数据无法读取。
+
+#### 转换已有数据
+
+旧项目使用 v3 之前的锁文件时，请保留原项目、锁文件和迁移历史。在独立副本准备 [v3 构建](#wire-兼容性)，先用恢复出来的数据库验证。下列转换只处理字段值。
+
+1. 先验证备份能恢复。执行 `luxo gen` 和 `luxo migrate diff protect_fields`，审阅生成结果。带字面量默认值的创建参数可能改由服务端填充，需要核对契约变化。
+2. 停止旧服务及其他写入方，保持停写直到验收完成。用同一套源码、数据库和密钥运行新版 CLI。
+
+```sh
+luxo migrate up
+luxo migrate encrypt
+luxo migrate encrypt --apply
+luxo migrate encrypt
+```
+
+3. 核对每一列的 `legacy=0`，再用新版应用做一次授权读取，确认后恢复流量。`migrate verify` 校验表结构和迁移记录，不检查密文。
+
+默认预览只读。`--apply` 锁住相关表的写入，在一个事务内完成转换，已有密文通过验证后保持原值。全明文库首次转换时没有密文可以核验密钥。遇到无法验证的 `luxo:enc:` 前缀、行级权限过滤、非普通持久表、启用的 UPDATE 触发器或规则，以及保护列上的外键，转换会拒绝执行。字段改名、密钥轮换或恢复明文需要专门的数据迁移，自动 DOWN 无法撤销转换。
+
 ### PostgreSQL 迁移
 
 PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。
