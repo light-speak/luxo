@@ -1264,6 +1264,9 @@ func (a *Analyzer) validateFederationExtendField(currentModule, modelName string
 	}
 	fieldType := a.resolveTypeRef(field.Type, field.Pos)
 	if ownerField := target.LookupField(field.Name); ownerField != nil {
+		if ownerField.encrypted {
+			a.validateEncryptedProjection(modelName, field, ownerField)
+		}
 		if !sameResolvedType(ownerField.Type, fieldType) {
 			a.addError(field.Pos,
 				"extend projection '%s.%s' must match owner type '%s', got '%s' / extend 投影 '%s.%s' 必须匹配所属模块类型 '%s'，实际为 '%s'",

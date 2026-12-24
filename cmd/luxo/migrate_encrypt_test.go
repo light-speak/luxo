@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
+	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/lux/crypto"
 	"github.com/light-speak/luxo/pkg/lux/pg/migrate"
 )
@@ -89,6 +91,106 @@ func TestMigrateEncryptRejectsChangedHistoricalEncryptionBinding(t *testing.T) {
 			err := command.ExecuteContext(t.Context())
 			if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(output.String(), "No @encrypt columns") {
 				t.Fatalf("historical encryption check did not fail early: %v", err)
+			}
+		})
+	}
+}
+
+const protectedSquashState = `{"models":{"Record":{"table":"records","columns":{"ssn":{"type":"TEXT","encrypted":true}}}}}`
+
+func TestMigrationSquashPreservesHistoricalEncryption(t *testing.T) {
+	for _, test := range []struct{ name, source string }{
+		{"remove annotation", `model Record @noTime { id: Int @id ssn: String }`},
+		{"move column", `model Record @noTime { id: Int @id taxpayerID: String @encrypt }`},
+		{"move table", `model Archive @noTime { id: Int @id ssn: String @encrypt }`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeEncryptionOrigin(t, test.source)
+			if err := os.Mkdir("migrations", 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeEncryptionTestFile(t, "migrations/.state.json", protectedSquashState)
+			writeEncryptionTestFile(t, "migrations/001_existing.sql", "-- preserve previous migration\n")
+			before := addProjectSnapshot(t)
+			output, err := captureCLIResponse(t, func() error { return runMigrateSquash(nil, nil) })
+			if err == nil || !strings.Contains(err.Error(), "records.ssn is protected by @encrypt") || output != "" {
+				t.Errorf("squash accepted a changed encryption binding: %v %q", err, output)
+			}
+			assertAddProjectSnapshot(t, before)
+		})
+	}
+}
+
+func TestMigrationSquashPreservesLinkedEncryptedState(t *testing.T) {
+	target, _ := prepareMigrationStateSymlink(t, "external")
+	writeEncryptionTestFile(t, "origin/main.luxo", `model Record @noTime { id: Int @id ssn: String }`)
+	writeEncryptionTestFile(t, target, protectedSquashState)
+	before := addProjectSnapshot(t)
+	output, err := captureCLIResponse(t, func() error { return runMigrateSquash(nil, nil) })
+	if err == nil || !strings.Contains(err.Error(), "records.ssn is protected by @encrypt") || output != "" {
+		t.Errorf("squash accepted a changed encryption binding in linked state: %v %q", err, output)
+	}
+	if state, err := os.ReadFile(target); err != nil || string(state) != protectedSquashState {
+		t.Errorf("squash replaced the linked target: %v", err)
+	}
+	assertAddProjectSnapshot(t, before)
+}
+
+func TestMigrationSquashRejectsChangedEncryptionStateAfterWaiting(t *testing.T) {
+	for _, test := range []struct{ name, state, diagnostic string }{
+		{"new protection", protectedSquashState, "records.ssn is protected by @encrypt"},
+		{"invalid state", "{", "load state:"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeEncryptionOrigin(t, `model Record @noTime { id: Int @id ssn: String }`)
+			if err := os.Mkdir("migrations", 0700); err != nil {
+				t.Fatal(err)
+			}
+			const statePath = "migrations/.state.json"
+			writeEncryptionTestFile(t, statePath, `{"models":{}}`)
+			output, err := captureCLIResponse(t, func() error {
+				return runMigrationAfterWaiting(t, runMigrateSquash, func() error {
+					return os.WriteFile(statePath, []byte(test.state), 0600)
+				})
+			})
+			if err == nil || !strings.Contains(err.Error(), test.diagnostic) || output != "" {
+				t.Errorf("squash did not check the state held by the previous lock owner: %v %q", err, output)
+			}
+			if state, err := os.ReadFile(statePath); err != nil || string(state) != test.state {
+				t.Errorf("squash replaced the previous lock owner's state: %v", err)
+			}
+			assertMigrationRecheckOutput(t, "", false)
+		})
+	}
+}
+
+func TestMigrationSquashAcceptsFirstAndUnchangedEncryptionBinding(t *testing.T) {
+	for _, test := range []struct{ name, previous string }{
+		{"first", ""}, {"unchanged binding", protectedSquashState},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeEncryptionOrigin(t, `model Record @noTime { id: Int @id ssn: String @encrypt }`)
+			if test.previous != "" {
+				if err := os.Mkdir("migrations", 0700); err != nil {
+					t.Fatal(err)
+				}
+				writeEncryptionTestFile(t, "migrations/.state.json", test.previous)
+			}
+			output, err := captureCLIResponse(t, func() error { return runMigrateSquash(nil, nil) })
+			if err != nil || !strings.Contains(output, "Migrations squashed") {
+				t.Fatalf("squash rejected a valid encryption binding: %v %q", err, output)
+			}
+			state, err := codegen.LoadState("migrations/.state.json")
+			if err != nil || state.Models["Record"] == nil || state.Models["Record"].Columns["ssn"] == nil || !state.Models["Record"].Columns["ssn"].Encrypted {
+				t.Fatalf("squash did not persist the encrypted binding: %v %v", state, err)
+			}
+			paths, err := filepath.Glob("migrations/*_001_initial.sql")
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("expected exactly one initial migration: %v %v", paths, err)
+			}
+			sql, err := os.ReadFile(paths[0])
+			if err != nil || !bytes.Contains(sql, []byte("CREATE TABLE")) || !bytes.Contains(sql, []byte("ssn")) {
+				t.Fatalf("squash did not generate SQL for a fresh database: %v %q", err, sql)
 			}
 		})
 	}

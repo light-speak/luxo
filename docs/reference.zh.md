@@ -392,6 +392,10 @@ model Customer {
 
 生成的写入路径在 `@beforeSave` 执行后加密持久化的 `String` 和 `String?` 字段，读取时只对选中的列验密、解密。SQL `NULL` 保持为空，空字符串会加密。旧明文、损坏值或错误密钥会导致读取失败。用 `@hidden` 控制响应可见性，用 `@auth` 和归属条件控制访问。密码用 `@hash`。
 
+跨模块的 `extend` 可以读取公开加密字段，消费方无需重复声明 `@encrypt`。内嵌模式由本地扫描器解密选中的值。集群模式由所属服务解密，只通过 RPC 读取的服务无需持有字段密钥。若所属字段还声明了 `@hidden`、`@internal`、`@visible` 或 `@mask`，两种模式无法一致执行这些规则，编译器会拒绝直接投影。请在所属模块完成授权并返回允许公开的结果。
+
+`luxo migrate squash` 会保留迁移状态中的加密绑定。移除或移动受保护的列需要单独迁移数据。
+
 支持模型创建、条件更新、实例更新、`save()` 和生成的 Go `CreateMany` 构建器。加密字段不能作为键、索引、SQL 筛选、排序或聚合条件。生成代码使用随机化的 XChaCha20-Poly1305，并绑定物理表名和列名。它无法区分同一列的不同行。原生 SQL、日志和旧备份需单独保护。源码默认值可能进入生成代码和 `luxo.lock`，请勿在默认值中写入秘密。
 
 所有读写进程和转换任务共用同一把密钥。将 32 个随机字节编码为带填充的标准 Base64，配置到 `LUXO_FIELD_ENCRYPTION_KEY`，或用 `LUXO_FIELD_ENCRYPTION_KEY_FILE` 指向保存该文本的文件。两者只设其一。用密钥管理服务保管并确保可以恢复。生成的 Compose 从环境变量读取并挂载为密钥文件。Helm 通过 `fieldEncryption.existingSecret` 引用已有 Secret，其中 `LUXO_FIELD_ENCRYPTION_KEY` 对应的值为上述 Base64 文本。直接换密钥会导致旧数据无法读取。
