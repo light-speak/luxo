@@ -1026,7 +1026,7 @@ func TestGeneratedScannerValidationBenchmark(t *testing.T) {
 	generateScanner(&current, model, nil)
 	previous := strings.Replace(current.String(), "func scanReading(", "func scanReadingPrevious(", 1)
 	for _, field := range model.Fields {
-		if !checkedScanField(field, nil) {
+		if !projectionFields(nil).checkedScanField(field, nil) {
 			continue
 		}
 		name := strings.ToUpper(field.Name[:1]) + field.Name[1:]

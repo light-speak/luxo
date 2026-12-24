@@ -17,7 +17,7 @@ func fieldEncryptionDeploymentResult(t *testing.T) *semantic.Result {
 	sources := []struct{ name, content string }{
 		{"origin/vault/model.luxo", "model Vault @noTime { id: Int @id\n secret: String @encrypt }"},
 		{"origin/vault/api.luxo", "api version(): Int { return 1 }"},
-		{"origin/plain.luxo", "model PublicNote @noTime { id: Int @id\n signature: String @hash }"},
+		{"origin/plain.luxo", "model PublicNote @noTime { id: Int @id\n signature: String @hash }\nextend Vault { secret: String }"},
 	}
 	var files []*ast.File
 	for _, source := range sources {

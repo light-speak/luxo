@@ -21,55 +21,15 @@ type errorDataGenerator struct {
 	owner           *GeneratorContext
 }
 
-type errorFieldPolicy struct {
-	omit bool
-	mask fieldMaskRule
-}
-
-func errorPolicyFor(field *ast.FieldDecl, public bool) errorFieldPolicy {
+func errorPolicyFor(field *ast.FieldDecl, public bool) projectionPolicy {
 	if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") ||
 		(public && hasDirective(field.Directives, "visible")) {
-		return errorFieldPolicy{omit: true}
+		return projectionPolicy{omit: true}
 	}
 	if public && field.Type != nil {
-		return errorFieldPolicy{mask: fieldMaskFor(field, field.Type.Name)}
+		return projectionPolicy{mask: fieldMaskFor(field, field.Type.Name)}
 	}
-	return errorFieldPolicy{}
-}
-
-func (context *EventContext) recordProjectedErrorPolicies(files []*ast.File) {
-	if len(context.remotePKModels) == 0 {
-		return
-	}
-	for _, file := range files {
-		for _, model := range file.Models {
-			if !context.remotePKModels[model.Name] {
-				continue
-			}
-			for _, field := range model.Fields {
-				context.recordErrorFieldPolicy(model.Name, field)
-			}
-		}
-	}
-}
-
-func (context *EventContext) recordErrorFieldPolicy(model string, field *ast.FieldDecl) {
-	if len(field.Directives) == 0 {
-		return
-	}
-	policy := errorPolicyFor(field, true)
-	if policy == (errorFieldPolicy{}) {
-		return
-	}
-	if context.modelErrorPolicies == nil {
-		context.modelErrorPolicies = make(map[string]map[string]errorFieldPolicy)
-	}
-	fields := context.modelErrorPolicies[model]
-	if fields == nil {
-		fields = make(map[string]errorFieldPolicy)
-		context.modelErrorPolicies[model] = fields
-	}
-	fields[field.Name] = policy
+	return projectionPolicy{}
 }
 
 func newErrorDataGenerator(result *semantic.Result, generator *GeneratorContext) *errorDataGenerator {
@@ -274,13 +234,13 @@ func (g *errorDataGenerator) writeObjects(b *strings.Builder) {
 	}
 }
 
-func (g *errorDataGenerator) objectFieldPolicy(model string, field *ast.FieldDecl) errorFieldPolicy {
+func (g *errorDataGenerator) objectFieldPolicy(model string, field *ast.FieldDecl) projectionPolicy {
 	local := errorPolicyFor(field, g.publicErrorData)
 	if local.omit || !g.publicErrorData || g.owner.events == nil || !g.models[model] ||
 		g.owner.modelDeclarations[model] != nil {
 		return local
 	}
-	owner := g.owner.events.modelErrorPolicies[model][field.Name]
+	owner := g.owner.events.modelFieldPolicies[model][field.Name]
 	switch {
 	case owner.omit:
 		return owner
@@ -290,6 +250,6 @@ func (g *errorDataGenerator) objectFieldPolicy(model string, field *ast.FieldDec
 		return owner
 	default:
 		// A context-free error cannot choose between incompatible masks.
-		return errorFieldPolicy{omit: true}
+		return projectionPolicy{omit: true}
 	}
 }

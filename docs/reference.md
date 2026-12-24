@@ -426,6 +426,10 @@ model Customer {
 
 The generated writes encrypt stored `String` and `String?` fields after `@beforeSave`. Readers authenticate selected values before exposing them to application code. SQL `NULL` stays null and empty strings are encrypted. A corrupt value, legacy plaintext or a mismatched key fails the read. Use `@hidden` for response visibility and `@auth` plus ownership checks for access control. Use `@hash` for passwords.
 
+An `extend` declaration can read a public encrypted field without repeating `@encrypt`. In embedded mode the local scanner opens selected values. In a cluster the owner opens them, so a service that only reads them over RPC needs no field key. If the owner also uses `@hidden`, `@internal`, `@visible` or `@mask`, expose an authorized result from that module instead. The compiler rejects a direct projection that cannot enforce those rules consistently.
+
+`luxo migrate squash` preserves the encryption bindings recorded in migration state. Removing or moving a protected column requires a separate data migration.
+
 Use typed creates, filtered updates, instance updates, `save()` or the generated Go `CreateMany` builder. Protected columns cannot be keys, indexes, SQL filters, sort or aggregate expressions. The generated path uses randomized XChaCha20-Poly1305 and binds each value to its physical table and column. That binding does not identify a row. Direct SQL, logs, old backups and source literals need separate controls. Keep secrets out of defaults, which can appear in generated source and `luxo.lock`.
 
 Configure **one** of `LUXO_FIELD_ENCRYPTION_KEY` or `LUXO_FIELD_ENCRYPTION_KEY_FILE` for every writer, reader and conversion job. Supply the same 32 random bytes in standard padded Base64, as a value or a path to a file containing that value. Keep a recoverable copy in your secret manager. The generated Compose configuration mounts the value as a secret. In Helm, point `fieldEncryption.existingSecret` to an existing Secret whose `LUXO_FIELD_ENCRYPTION_KEY` entry contains the Base64 text. Changing this key alone makes existing data unreadable.

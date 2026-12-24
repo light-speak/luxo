@@ -231,6 +231,16 @@
       "maxBytes": 32,
       "maxAllocs": 0,
       "reason": "仅限 PR #309 的标准 HTTP 网关启动。为避免滚动退出时丢失已到达长连接的请求，监听器需要跟踪连接状态和退出通知。Go 1.27.4、Linux amd64、Xeon 6975P-C，run 49459644609 产物 16843822428 在 6510a7be 与 d77f00e5 上的两组各十对样本均增加 32 B。耗时、分配次数和逐请求路径不适用。 Standard HTTP gateway startup only. The listener tracks live connections and drain completion to preserve requests already crossing keep-alive sockets. Both sets of ten pairs in artifact 16843822428 added 32 bytes on Go 1.27.4 Linux amd64. Timing, allocation count and per-request paths retain their gates."
+    },
+    {
+      "id": "compiler-demo-crypto-diagnostics-ffae8b15",
+      "baseSHA": "ffae8b15a9c478f43d82ff2d4333d44257cba64b",
+      "package": "github.com/light-speak/luxo/pkg/semantic",
+      "benchmark": "AnalyzeDemoFile-2",
+      "platform": "linux/amd64",
+      "maxBytes": 11124,
+      "maxAllocs": 0,
+      "reason": "PR #324. The invalid CompilerDemoV1 fixture contains five unsupported crypto calls. Reporting all five raises the diagnostic count from 71 to 76 and grows the Go slice from 74 to 151 slots. Go 1.27.4 linux/amd64, run 51557596696 job 159348046485, two 10-sample groups, +11113 and +11118 B/op, largest paired increase +11124 B/op. Only this input on this baseline. No allocation-count or timing increase is authorized. 仅限此基线的旧错误样例，按维护者的必要正确性成本授权记录。保留五处新增诊断，其他样例、分配次数和耗时均不放宽。Fixture SHA-256 0f5e8717ae3031e8d1ae08eb473d929c9f9b4a00164f6a6d329726f30f9b8c2e."
     }
   ]
 }

@@ -428,7 +428,7 @@ error PlainRejected(record: PlainRecord) { code: 422 message: "error.plain" }
 		"PlainRecord": {"key": 1, "title": 2},
 	}}
 	events := BuildEventContext(full.Files, "")
-	if _, exists := events.modelErrorPolicies["UnprojectedRecord"]; exists {
+	if _, exists := events.modelFieldPolicies["UnprojectedRecord"]; exists {
 		t.Fatal("an unprojected model contributed to the owner policy catalog")
 	}
 	g := mustNewGenerator(t, GeneratorConfig{IDs: ids, Events: events})

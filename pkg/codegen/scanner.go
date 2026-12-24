@@ -39,7 +39,8 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 	fmt.Fprintf(b, "// %s scans a row into a %s using statically selected destinations.\n", fnName, name)
 	fmt.Fprintf(b, "func %s(rows pg.Rows) (*%s, error) {\n", fnName, name)
 	fmt.Fprintf(b, "\tvar %s %s\n", receiver, name)
-	jsonFields, checkedFields := writeScannerLocals(b, m, enums)
+	owner := g.projectionFields(name)
+	jsonFields, checkedFields := owner.writeScannerLocals(b, m, enums)
 	fmt.Fprintf(b, "\tfds := rows.FieldDescriptions()\n")
 	fmt.Fprintf(b, "\tdests := make([]any, len(fds))\n")
 	fmt.Fprintf(b, "\tfor i, fd := range fds {\n")
@@ -55,7 +56,7 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 		if plan := g.instanceSaves[m.Name]; plan != nil {
 			fmt.Fprintf(b, "\t\t\t%s\n", plan.bitSet(receiver, "Loaded", plan.index[f.Name]))
 		}
-		if checkedScanField(f, enums) {
+		if owner.checkedScanField(f, enums) {
 			fmt.Fprintf(b, "\t\t\t_check%s = true\n", goField)
 		}
 		if nullableJSONScanField(f) {
@@ -82,7 +83,7 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 	if plan := g.instanceSaves[m.Name]; plan != nil {
 		tracking = plan.prefix
 	}
-	writeScannerResult(b, name, receiver, jsonFields, checkedFields, enums, tracking)
+	owner.writeScannerResult(b, name, receiver, jsonFields, checkedFields, enums, tracking)
 	fmt.Fprintf(b, "}\n\n")
 }
 
@@ -96,11 +97,11 @@ func durationScanFormat(typ *ast.TypeRef) string {
 	return "\t\t\tdests[i] = (*pg.DurationScanValue)(&%s.%s)\n"
 }
 
-func writeScannerLocals(b *strings.Builder, m *ast.ModelDecl, enums map[string]bool) ([]string, []*ast.FieldDecl) {
+func (owner projectionFields) writeScannerLocals(b *strings.Builder, m *ast.ModelDecl, enums map[string]bool) ([]string, []*ast.FieldDecl) {
 	var jsonFields []string
 	var checkedFields []*ast.FieldDecl
 	for _, f := range m.Fields {
-		if checkedScanField(f, enums) {
+		if owner.checkedScanField(f, enums) {
 			checkedFields = append(checkedFields, f)
 			fmt.Fprintf(b, "\tvar _check%s bool\n", str.Capitalize(f.Name))
 		}
@@ -117,13 +118,13 @@ func nullableJSONScanField(f *ast.FieldDecl) bool {
 	return f.Computed == nil && f.Type != nil && f.Type.Name == "JSON" && f.Type.Nullable && !f.Type.IsList
 }
 
-func writeScannerResult(b *strings.Builder, model, receiver string, jsonFields []string, checkedFields []*ast.FieldDecl, enums map[string]bool, tracked ...string) {
+func (owner projectionFields) writeScannerResult(b *strings.Builder, model, receiver string, jsonFields []string, checkedFields []*ast.FieldDecl, enums map[string]bool, tracked ...string) {
 	b.WriteString("\tif err := rows.Scan(dests...); err != nil { return nil, err }\n")
 	for _, field := range jsonFields {
 		fmt.Fprintf(b, "\tif _json%s != nil { %s.%s = _json%s.Pointer() }\n", field, receiver, field, field)
 	}
 	for _, f := range checkedFields {
-		if encryptedField(f) {
+		if owner.encrypted(f) {
 			writeOpenField(b, model, receiver, f)
 		} else {
 			writeScanFieldValidation(b, receiver, f, enums)
@@ -135,8 +136,12 @@ func writeScannerResult(b *strings.Builder, model, receiver string, jsonFields [
 	fmt.Fprintf(b, "\treturn &%s, nil\n", receiver)
 }
 
-func checkedScanField(f *ast.FieldDecl, enums map[string]bool) bool {
-	return f.Computed == nil && f.Type != nil && (f.Type.Name == "Float" || f.Type.Name == "DateTime" || enums[f.Type.Name] || encryptedField(f))
+func (owner projectionFields) encrypted(f *ast.FieldDecl) bool {
+	return encryptedField(f) || len(owner) != 0 && owner[f.Name].encrypted
+}
+
+func (owner projectionFields) checkedScanField(f *ast.FieldDecl, enums map[string]bool) bool {
+	return f.Computed == nil && f.Type != nil && (f.Type.Name == "Float" || f.Type.Name == "DateTime" || enums[f.Type.Name] || owner.encrypted(f))
 }
 
 func writeScanFieldValidation(b *strings.Builder, receiver string, f *ast.FieldDecl, enums map[string]bool) {
@@ -163,4 +168,17 @@ func writeScanFieldValidation(b *strings.Builder, receiver string, f *ast.FieldD
 
 func storedEnumField(f *ast.FieldDecl, enums map[string]bool) bool {
 	return f.Computed == nil && f.Type != nil && enums[f.Type.Name]
+}
+
+func (owner projectionFields) scannerImports(fields []*ast.FieldDecl, enums map[string]bool) generatedImports {
+	var imports generatedImports
+	for _, f := range fields {
+		if storedEnumField(f, enums) {
+			imports |= generatedPackageBit("codec")
+		}
+		if len(owner) != 0 && f.Computed == nil && owner[f.Name].encrypted {
+			imports |= generatedPackageBit("luxocrypto")
+		}
+	}
+	return imports
 }

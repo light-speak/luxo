@@ -813,7 +813,15 @@ func runMigrateSquash(cmd *cobra.Command, args []string) error {
 		if err := checkMigrationOutputAvailable(path); err != nil {
 			return err
 		}
-		var err error
+		current, err := codegen.LoadState(filepath.Join("migrations", ".state.json"))
+		if err != nil {
+			return fmt.Errorf("load state: %w", err)
+		}
+		// The initial SQL targets an empty database, but publishing its state
+		// must preserve existing encrypted column bindings.
+		if err := current.CheckEncryptedColumns(desired); err != nil {
+			return err
+		}
 		path, err = writeMigrationWithState(desired, func() (string, error) {
 			return writeInitialMigration(desired, dialect, output)
 		})
