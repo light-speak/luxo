@@ -292,3 +292,204 @@ func TestCallerSelection(t *testing.T) {
  }
 }
 `
+
+func BenchmarkRecursiveWritebackProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, recursiveWritebackSource)
+}
+
+func TestProjectionWritebackWithFreshRecursiveTargets(t *testing.T) {
+	input := analyzePermissionFixture(t, writebackClientModels+`
+fn nextHolder(holder: Holder, remaining: Int): Boolean {
+  if remaining > 0 {
+    return nextHolder(Holder { id: holder.id, article: null }, remaining - 1)
+  }
+  return populate(holder)
+}
+api bounded(): Article? {
+  val holder = Holder { id: 3, article: null }
+  nextHolder(holder, 0)
+  return holder.article
+}`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models, _ := collectInferredAPIs(input)
+	functions := collectFunctionDeclarations(input)
+	w := analyzeQueryWritebacks(input, models, functions)
+	if len(w.inputs[functions["nextHolder"]]) != 1 || w.calls != nil {
+		t.Fatal("a fresh destination per call should still use one finite projection")
+	}
+}
+
+func TestGeneratedRecursiveQueryWriteback(t *testing.T) {
+	runGeneratedFixture(t, recursiveWritebackSource, recursiveWritebackAssertions, StableIDs{ModelFields: map[string]map[string]int{
+		"Author":    {"id": 1, "name": 2},
+		"Draft":     {"id": 1, "title": 2, "authorId": 3, "author": 4},
+		"DraftBox":  {"id": 1, "draft": 2},
+		"DraftPair": {"left": 1, "right": 2},
+	}})
+}
+
+const recursiveWritebackSource = `
+model Author @noTime { id: Int @id name: String }
+model Draft @noTime { id: Int @id title: String authorId: Int author: Author? @by(authorId -> id) }
+model DraftBox @noTime { id: Int @id draft: Draft? @by(id -> id) }
+type DraftPair { left: Draft? right: Draft? }
+
+fn storeDraft(box: DraftBox): Boolean {
+  box.draft = Draft.find(box.id)
+  return true
+}
+fn uncalledHelper(box: DraftBox): Boolean { return storeDraft(box) }
+fn directDraft(box: DraftBox, again: Boolean): Boolean {
+  if again { return directDraft(box, false) }
+  return storeDraft(box)
+}
+fn forwardDraft(box: DraftBox, again: Boolean): Boolean {
+  if again { return relayDraft(box) }
+  return storeDraft(box)
+}
+fn relayDraft(box: DraftBox): Boolean { return forwardDraft(box, false) }
+fn forwardPair(first: DraftBox, second: DraftBox, again: Boolean): Boolean {
+  if again { return relayPair(second, first) }
+  storeDraft(first)
+  return storeDraft(second)
+}
+fn relayPair(second: DraftBox, first: DraftBox): Boolean { return forwardPair(first, second, false) }
+fn swapPair(first: DraftBox, second: DraftBox, again: Boolean): Boolean {
+  if again { return swapRelay(first, second) }
+  storeDraft(first)
+  return storeDraft(second)
+}
+fn swapRelay(left: DraftBox, right: DraftBox): Boolean {
+  return swapPair(second: left, first: right, again: false)
+}
+fn fillOne(first: DraftBox, second: DraftBox, again: Boolean): Boolean {
+  if again { return fillOne(second, first, false) }
+  return storeDraft(first)
+}
+fn rotate(first: DraftBox, second: DraftBox, third: DraftBox, turns: Int): Boolean {
+  if turns > 0 { return rotate(second, third, first, turns - 1) }
+  return storeDraft(first)
+}
+
+api recursivePreview(): Draft? {
+  val box = DraftBox { id: 2, draft: null }
+  forwardDraft(box, true)
+  return box.draft
+}
+api saveDirectDraft(): String {
+  val box = DraftBox { id: 1, draft: null }
+  directDraft(box, true)
+  val draft = box.draft ?: throw error.NotFound
+  draft.title = draft.title + "!"
+  draft.save()
+  return draft.title
+}
+api saveForwardedDraft(): String {
+  val box = DraftBox { id: 2, draft: null }
+  forwardDraft(box, true)
+  val draft = box.draft ?: throw error.NotFound
+  draft.title = draft.title + "!"
+  draft.save()
+  return draft.title
+}
+api recursiveLoopPair(): DraftPair {
+  val first = DraftBox { id: 3, draft: null }
+  val second = DraftBox { id: 4, draft: null }
+  for step in 1..2 {
+    if step == 1 { forwardPair(first, second, true) }
+    if step == 2 { forwardPair(second, first, true) }
+  }
+  return DraftPair { left: first.draft, right: second.draft }
+}
+api recursiveSwapPair(): DraftPair {
+  val first = DraftBox { id: 3, draft: null }
+  val second = DraftBox { id: 4, draft: null }
+  swapPair(first, second, true)
+  return DraftPair { left: first.draft, right: second.draft }
+}
+api recursiveSingleTarget(): String {
+  val first = DraftBox { id: 3, draft: null }
+  val second = DraftBox { id: 4, draft: null }
+  fillOne(first, second, true)
+  val draft = second.draft ?: throw error.NotFound
+  draft.title = draft.title + "!"
+  draft.save()
+  return draft.title
+}
+api recursiveRotation(): Draft? {
+  val first = DraftBox { id: 1, draft: null }
+  val second = DraftBox { id: 2, draft: null }
+  val third = DraftBox { id: 3, draft: null }
+  rotate(first, second, third, 2)
+  return third.draft
+}
+`
+
+const recursiveWritebackAssertions = `package generated
+
+import (
+ "bytes"
+ "encoding/json"
+ "net/http/httptest"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux/api"
+ "github.com/light-speak/luxo/pkg/lux/dataloader"
+ "github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestRecursiveWriteback(t *testing.T) {
+ ctx := t.Context()
+ db, err := pg.NewDB(ctx, fixturePostgresConnection(t))
+ if err != nil { t.Fatal(err) }
+ t.Cleanup(db.Close)
+ for _, statement := range []string{
+  "CREATE TABLE authors(id bigint PRIMARY KEY, name text NOT NULL); INSERT INTO authors VALUES (11,'North'),(12,'South')",
+  "CREATE TABLE drafts(id bigint PRIMARY KEY, title text NOT NULL, author_id bigint NOT NULL); INSERT INTO drafts VALUES (1,'Direct',11),(2,'Forwarded',12),(3,'First',11),(4,'Second',12)",
+ } {
+  if _, err := pg.Exec(ctx, db, statement); err != nil { t.Fatal(err) }
+ }
+ app := NewFromDB(db)
+ app.SetLoaders(NewDefaultLoaders(app, dataloader.DefaultConfig()))
+ router := api.NewRouter()
+ if err := RegisterSchema(router.Schema); err != nil { t.Fatal(err) }
+ if err := RegisterHandlers(router, app); err != nil { t.Fatal(err) }
+ if err := router.Prepare(); err != nil { t.Fatal(err) }
+ for _, sample := range []struct {
+  name, fields, expected string
+  savedID, authorID int64
+  savedTitle string
+ }{
+  {name: "recursivePreview", fields: "title,author{name}", expected: "{\"title\":\"Forwarded\",\"author\":{\"name\":\"South\"}}"},
+  {name: "saveDirectDraft", expected: "\"Direct!\"", savedID: 1, authorID: 11, savedTitle: "Direct!"},
+  {name: "saveForwardedDraft", expected: "\"Forwarded!\"", savedID: 2, authorID: 12, savedTitle: "Forwarded!"},
+  {name: "recursiveLoopPair", fields: "left{title},right{authorId}", expected: "{\"left\":{\"title\":\"First\"},\"right\":{\"authorId\":12}}"},
+  {name: "recursiveLoopPair", fields: "left{authorId},right{title}", expected: "{\"left\":{\"authorId\":11},\"right\":{\"title\":\"Second\"}}"},
+  {name: "recursiveSwapPair", fields: "left{title},right{authorId}", expected: "{\"left\":{\"title\":\"First\"},\"right\":{\"authorId\":12}}"},
+  {name: "recursiveSwapPair", fields: "left{author{name}},right{title}", expected: "{\"left\":{\"author\":{\"name\":\"North\"}},\"right\":{\"title\":\"Second\"}}"},
+  {name: "recursiveSingleTarget", expected: "\"Second!\"", savedID: 4, authorID: 12, savedTitle: "Second!"},
+  {name: "recursiveRotation", fields: "title,author{name}", expected: "{\"title\":\"First\",\"author\":{\"name\":\"North\"}}"},
+ } {
+  t.Run(sample.name+"/"+sample.fields, func(t *testing.T) {
+   body, err := json.Marshal(map[string]string{"$api": sample.name, "$select": sample.fields})
+   if err != nil { t.Fatal(err) }
+   request := httptest.NewRequest("POST", "/luvia", bytes.NewReader(body)).WithContext(ctx)
+   request.Header.Set("Content-Type", "application/json")
+   response := httptest.NewRecorder()
+   router.ServeHTTP(response, request)
+   if sample.savedID != 0 {
+    row, err := pg.QueryRow(ctx, db, scanDraft, "SELECT title, author_id FROM drafts WHERE id = $1", sample.savedID)
+    if err != nil || row == nil || row.Title != sample.savedTitle || row.AuthorId != sample.authorID {
+     t.Errorf("unexpected stored draft after save: %+v (%v)", row, err)
+    }
+   }
+   var envelope struct{ Data json.RawMessage }
+   if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || response.Code != 200 || string(envelope.Data) != sample.expected {
+    t.Fatalf("HTTP %d %s (%v), expected %s", response.Code, response.Body.String(), err, sample.expected)
+   }
+  })
+ }
+}
+`

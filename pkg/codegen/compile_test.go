@@ -4170,37 +4170,18 @@ func TestCompileElvisWithThrow(t *testing.T) {
 	}
 }
 
-// TestCompileChainedModelOps — User.where(...).first()
 func TestCompileChainedModelOps(t *testing.T) {
-	models := makeModels("User")
-	c := newCompiler(models)
-
-	// User.where(it.id == id).first()
-	whereCall := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "where"},
-		Args: []*ast.NamedArg{{
-			Value: &ast.BinaryExpr{
-				Left:  &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "id"},
-				Op:    "==",
-				Right: &ast.Ident{Name: "id"},
-			},
-		}},
+	input := analyzePermissionFixture(t, `model User @noTime { id: Int @id name: String }
+api readUser(id: Int): User? { return User.where(it.id == id).first() }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
 	}
-	whereCall.SetTypeTag("UserQueryBuilder")
-	firstCall := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: whereCall, Field: "first"},
-	}
-	body := &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: firstCall}}}
-	c.querySelections = analyzeQueryDemand(body, &ast.TypeRef{Name: "User"}, models, nil)
-	got := c.compileExpr(firstCall)
-	if !strings.Contains(got, "app.User.Where(UserWhere.Id.Eq(id))") {
-		t.Fatalf("missing where clause, got:\n%s", got)
-	}
-	if !strings.Contains(got, ".Select(selectUserSQLColumns(req.Select)...)") {
-		t.Fatalf("missing select, got:\n%s", got)
-	}
-	if !strings.Contains(got, ".First(ctx)") {
-		t.Fatalf("missing .First(ctx), got:\n%s", got)
+	file := input.Files[0]
+	var generated strings.Builder
+	compileAPIBody(&generated, file.APIs[0], map[string]*ast.ModelDecl{"User": file.Models[0]}, nil)
+	const want = "app.User.Where(UserWhere.Id.Eq(id)).Select(selectUserSQLColumns(req.Select)...).First(ctx)"
+	if strings.Count(generated.String(), want) != 1 {
+		t.Fatalf("expected one filtered first read with automatic client columns %q, got:\n%s", want, generated.String())
 	}
 }
 
@@ -7309,7 +7290,7 @@ func TestCompileCallTransactionLambda(t *testing.T) {
 	}
 }
 
-// ─── compileModifierMethod — select, groupBy, offset, unknown method ────────
+// ─── Query columns and modifiers ────────
 
 func TestCompileAutomaticQueryColumns(t *testing.T) {
 	models := makeModels("User")

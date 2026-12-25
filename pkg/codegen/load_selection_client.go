@@ -19,8 +19,48 @@ type writebackInvocation struct {
 }
 
 type writebackCalls struct {
-	current *writebackInvocation
-	frames  []*writebackInvocation
+	current   *writebackInvocation
+	frames    []*writebackInvocation
+	cycles    []writebackEdge
+	pending   []writebackReentry
+	replaying bool
+}
+
+type writebackReentry struct {
+	frame    *writebackInvocation
+	bindings map[string][]loadOrigin
+}
+
+type writebackEdge struct {
+	from, to *ast.FnDecl
+	call     *ast.CallExpr
+}
+
+// Stop object tracing at an active ancestor, but keep the calls that must
+// forward its projection, including helpers with no queries of their own.
+func (calls *writebackCalls) recursive(call *ast.CallExpr, fn *ast.FnDecl, bindings map[string][]loadOrigin) bool {
+	for ancestor := calls.current; ancestor.fn != nil; ancestor = ancestor.parent {
+		if ancestor.fn != fn {
+			continue
+		}
+		calls.pending = append(calls.pending, writebackReentry{ancestor, bindings})
+		// Direct recursion reuses the same formal slots at emission time.
+		if ancestor == calls.current {
+			return true
+		}
+		for frame := calls.current; ; frame = frame.parent {
+			edge := writebackEdge{frame.fn, fn, call}
+			if !slices.Contains(calls.cycles, edge) {
+				calls.cycles = append(calls.cycles, edge)
+			}
+			if frame == ancestor {
+				break
+			}
+			fn, call = frame.fn, frame.call
+		}
+		return true
+	}
+	return false
 }
 
 type writebackSite struct {
@@ -157,16 +197,57 @@ func (w *loadWritebacks) routeClient(frame *writebackInvocation, expr ast.Expr, 
 	}
 	input := writebackInput{expr, writebackQuery}
 	for ; frame.fn != nil; frame = frame.parent {
-		params := w.inputs[frame.fn]
-		index := slices.Index(params, input)
-		if index == -1 {
-			index = len(params)
-			w.inputs[frame.fn] = append(params, input)
-			w.fields[input] = writebackParameter(index)
-		}
-		input = writebackInput{frame.call, index}
+		input = writebackInput{frame.call, w.inputIndex(frame.fn, input)}
 	}
 	w.fields[input] = client
+}
+
+func (w *loadWritebacks) inputIndex(fn *ast.FnDecl, input writebackInput) int {
+	params := w.inputs[fn]
+	if index := slices.Index(params, input); index >= 0 {
+		return index
+	}
+	index := len(params)
+	w.inputs[fn] = append(params, input)
+	w.fields[input] = writebackParameter(index)
+	return index
+}
+
+// Grow only simple paths to a query. When a path already passes through
+// the caller, reuse its slot instead of unrolling another lap. Intersecting
+// cycles may introduce slots on an edge that was visited earlier.
+func (w *loadWritebacks) routeCycles(functions map[string]*ast.FnDecl) {
+	for changed := true; changed; {
+		changed = false
+		for _, edge := range w.calls.cycles {
+			for index := range w.inputs[edge.to] {
+				input := writebackInput{edge.call, index}
+				if w.fields[input] != "" {
+					continue
+				}
+				if slot := w.pathIndex(functions, edge.from, edge.to, index); slot >= 0 {
+					w.fields[input] = writebackParameter(slot)
+				} else {
+					w.inputIndex(edge.from, input)
+					changed = true
+				}
+			}
+		}
+	}
+}
+
+func (w *loadWritebacks) pathIndex(functions map[string]*ast.FnDecl, caller, current *ast.FnDecl, index int) int {
+	for current != caller {
+		input := w.inputs[current][index]
+		if input.index == writebackQuery {
+			return -1
+		}
+		// Only writebackCall creates non-query inputs, for named local calls.
+		call := input.expr.(*ast.CallExpr)
+		current = functions[call.Func.(*ast.Ident).Name]
+		index = input.index
+	}
+	return index
 }
 
 func (g *GeneratorContext) writebackParams(fn *ast.FnDecl) int {

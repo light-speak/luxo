@@ -10,7 +10,6 @@ import (
 
 type loadWritebacks struct {
 	effects map[string]bool
-	active  map[*ast.FnDecl]bool
 	bodies  map[*ast.Block]queryDemands
 	loops   []loadWritebackLoop
 	calls   *writebackCalls
@@ -32,7 +31,7 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 	if len(effects) == 0 {
 		return nil
 	}
-	writebacks := &loadWritebacks{effects: effects, active: make(map[*ast.FnDecl]bool), bodies: make(map[*ast.Block]queryDemands)}
+	writebacks := &loadWritebacks{effects: effects, bodies: make(map[*ast.Block]queryDemands)}
 	for _, file := range result.Files {
 		for _, api := range file.APIs {
 			writebacks.analyze(api.Body, api.ReturnType, models, functions)
@@ -46,8 +45,11 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 			writebacks.analyze(listener.Body, nil, models, functions)
 		}
 	}
-	writebacks.calls = nil
 	writebacks.routeSelections(models)
+	if writebacks.calls != nil {
+		writebacks.routeCycles(functions)
+		writebacks.calls = nil
+	}
 	return writebacks
 }
 
@@ -171,24 +173,73 @@ func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bo
 		return nil, false
 	}
 	fn := a.functions[ident.Name]
-	if !isCompiledLocalFunction(fn) || a.writebacks.active[fn] ||
-		!a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
+	calls := a.writebacks.calls
+	if !isCompiledLocalFunction(fn) || !a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
 		return nil, false
 	}
 	bindings := a.writebackArguments(call, fn)
+	if calls.recursive(call, fn, bindings) {
+		return nil, true
+	}
 	depth := len(a.writebacks.loops)
 	if a.repeated != nil {
 		a.writebacks.loops = append(a.writebacks.loops, loadWritebackLoop{a.repeated, a.scopes})
 	}
-	a.writebacks.active[fn] = true
-	calls := a.writebacks.calls
 	child := loadDemandAnalysis{models: a.models, functions: a.functions, writebacks: a.writebacks,
 		queries: calls.enter(call, fn, a.writebacks.replaying()), objectStorage: true, storageWrites: true, controlDepth: a.controlDepth}
 	results := child.block(fn.Body, bindings, true, false)
+	if len(calls.pending) != 0 {
+		results = child.replayWritebacks(fn, bindings, results)
+	}
 	calls.current = calls.current.parent
-	delete(a.writebacks.active, fn)
 	a.writebacks.loops = a.writebacks.loops[:depth]
 	return results, true
+}
+
+// Recursion can rotate destinations even when every call returns a scalar.
+// Reuse the same query origins, adding only the aliases reaching each formal
+// parameter within this invocation. A permutation closes in at most N steps
+// for N parameters. A fresh object per call must not unroll indefinitely.
+func (a *loadDemandAnalysis) replayWritebacks(fn *ast.FnDecl, bindings map[string][]loadOrigin, results []loadOrigin) []loadOrigin {
+	calls := a.writebacks.calls
+	previous := calls.replaying
+	for round := 0; calls.joinReentries(fn, bindings); round++ {
+		if round >= len(fn.Params) {
+			for _, param := range fn.Params {
+				a.consume(bindings[param.Name])
+			}
+			break
+		}
+		calls.replaying = true
+		results = append(results, a.conditionalBlock(fn.Body, bindings, true, false)...)
+	}
+	calls.replaying = previous
+	return results
+}
+
+func (calls *writebackCalls) joinReentries(fn *ast.FnDecl, bindings map[string][]loadOrigin) bool {
+	changed := false
+	keep := calls.pending[:0]
+	for _, entry := range calls.pending {
+		if entry.frame != calls.current {
+			keep = append(keep, entry)
+			continue
+		}
+		for _, param := range fn.Params {
+			name := param.Name
+			for _, origin := range entry.bindings[name] {
+				if !slices.ContainsFunc(bindings[name], func(current loadOrigin) bool {
+					return current.demand == origin.demand && slices.Equal(current.path, origin.path)
+				}) {
+					bindings[name] = append(slices.Clone(bindings[name]), origin)
+					changed = true
+				}
+			}
+		}
+	}
+	clear(calls.pending[len(keep):])
+	calls.pending = keep
+	return changed
 }
 
 func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, statement *ast.AssignStmt, value []loadOrigin) {
@@ -198,6 +249,9 @@ func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, state
 }
 
 func (writebacks *loadWritebacks) replaying() bool {
+	if writebacks.calls.replaying {
+		return true
+	}
 	for _, loop := range writebacks.loops {
 		if loop.repeated.replaying {
 			return true
