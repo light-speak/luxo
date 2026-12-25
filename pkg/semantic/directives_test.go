@@ -161,6 +161,40 @@ func TestUniqueDirectiveKeepsIndependentModelDiagnostics(t *testing.T) {
 	expectError(t, result, "@unique cannot be used on model")
 }
 
+func TestListColumnDirectives(t *testing.T) {
+	for _, fieldType := range []string{"[String]", "[String]?", "[Int]", "[Float]", "[State]", "[State]?"} {
+		for _, directive := range []string{"unique", "search"} {
+			t.Run(fieldType+"/"+directive, func(t *testing.T) {
+				source := "enum State { OPEN CLOSED }\nmodel Product @noTime { id: Int @id tags: " + fieldType + " @" + directive + " }"
+				result := analyze(t, source)
+				if len(result.Errors) != 1 || result.Errors[0].Pos.Offset != strings.Index(source, "@"+directive) {
+					t.Fatalf("expected one error at the directive, got %v", result.Errors)
+				}
+				expectError(t, result, "@"+directive+" cannot be used on list field 'tags'")
+			})
+		}
+	}
+}
+
+func TestScalarColumnDirectives(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+enum State { OPEN CLOSED }
+model Product @noTime {
+  id: Int @id
+  sku: String? @unique
+  state: State @unique
+  title: String @search
+  summary: String? @search
+  tags: [String] @index
+}`))
+	result := analyze(t, `model Line @noTime { id: Int @id productId: Int }
+model Product @noTime { id: Int @id lines: [Line] @unique }`)
+	if len(result.Errors) != 1 {
+		t.Fatalf("expected the relation diagnostic only, got %v", result.Errors)
+	}
+	expectError(t, result, "@unique cannot be applied to relation 'Product.lines'")
+}
+
 func TestDirectiveNativeOnApi(t *testing.T) {
 	result := analyze(t, `api oauthLogin(): Int @native`)
 	expectNoErrors(t, result)

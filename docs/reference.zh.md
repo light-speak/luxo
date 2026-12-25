@@ -49,7 +49,9 @@ PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚�
 
 ### 字段约束
 
-单列唯一约束写在字段上，例如 `email: String @unique`。模型级 `@unique` 会报错。复合索引 `@index(fields: [teamId, email])` 允许重复的字段组合。
+单列唯一约束写在标量或枚举字段上，例如 `email: String @unique`。模型和列表字段不能使用 `@unique`。复合索引 `@index(fields: [teamId, email])` 允许重复的字段组合。
+
+全文检索注解 `@search` 适用于 `String` 和 `String?` 字段。字符串列表不支持这种索引。
 
 自动 CRUD 中的 `score: Int? @range(0, 100)` 接受 0 和 100，也允许 `null`。按顺序写两个数值字面量，下界可以等于上界。端点不能带参数名。Int 只接受整数端点，Float 也接受小数端点。范围校验不会创建数据库约束。
 

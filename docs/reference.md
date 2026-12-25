@@ -49,7 +49,9 @@ PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. S
 
 ### Field constraints
 
-Put `@unique` on a single field, as in `email: String @unique`. A model-level `@unique` is invalid. A composite `@index(fields: [teamId, email])` creates an ordinary index and allows duplicate pairs.
+Put `@unique` on a single scalar or enum field, as in `email: String @unique`. It cannot be applied to a model or a list. A composite `@index(fields: [teamId, email])` creates an ordinary index and allows duplicate pairs.
+
+Use `@search` on a `String` or `String?` field for full-text search. A list of strings cannot use this index.
 
 For generated CRUD, `score: Int? @range(0, 100)` accepts both endpoints and permits `null`. Supply two positional numeric literals in ascending order. Equal bounds are valid. `Int` fields require integer bounds. `Float` fields also accept fractional bounds. This check does not create a database constraint.
 

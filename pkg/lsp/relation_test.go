@@ -170,15 +170,28 @@ func TestModelDirectiveCompletionWhileTyping(t *testing.T) {
 
 func TestFieldConstraintCompletions(t *testing.T) {
 	for _, tc := range []struct {
-		typ        string
-		offerRange bool
+		typ                      string
+		hasRange, unique, search bool
 	}{
-		{"Int", true}, {"Float?", true}, {"Int @index", true},
-		{"String", false}, {"UUID", false}, {"Decimal", false}, {"Stage", false}, {"[Int]", false},
+		{"Int", true, true, false},
+		{"Float?", true, true, false},
+		{"Int @index", true, true, false},
+		{"String", false, true, true},
+		{"String?", false, true, true},
+		{"String @encrypt", false, false, false},
+		{"UUID", false, true, false},
+		{"Decimal", false, true, false},
+		{"Stage", false, true, false},
+		{"[Int]", false, false, false},
+		{"[String]", false, false, false},
+		{"[Stage]", false, false, false},
+		{"[String]?", false, false, false},
+		{"[Stage]?", false, false, false},
+		{"[Other]", false, false, false},
 	} {
-		srv, doc, pos := relationFixture(t, "enum Stage { Pending } model Item { amount: "+tc.typ+" @| }")
+		srv, doc, pos := relationFixture(t, "enum Stage { Pending } model Other { id: Int @id } model Item { amount: "+tc.typ+" @| }")
 		got := labelsOf(srv.getCompletions(doc, pos))
-		if slices.Contains(got, "range") != tc.offerRange || !slices.Contains(got, "unique") {
+		if slices.Contains(got, "range") != tc.hasRange || slices.Contains(got, "unique") != tc.unique || slices.Contains(got, "search") != tc.search {
 			t.Errorf("unexpected constraints for %s: %v", tc.typ, got)
 		}
 	}
@@ -198,6 +211,16 @@ func TestDirectiveCompletionUsesParsedFieldContext(t *testing.T) {
 		{`model Item { amount: Int = -3 @ran| }`, "range", ""},
 		{`model Item { amount: Int = (1 + 2) @| }`, "range", "email"},
 		{`model Item { amount: Float? = null @index(/* hint */) @ran| }`, "range", ""},
+		{`model Item { tags: [String] = [] @| }`, "index", "unique"},
+		{`model Item { tags: [Int] @fil| }`, "", "filterable"},
+		{`model Item { tag: String? @fil| }`, "filterable", ""},
+		{`model Item { tags: [String]? = null @sea| }`, "", "search"},
+		{`model Item { bad amount: Int = 3 @| }`, "range", "email"},
+		{`model Item { bad title: String = concat(first: "foo", second: "bar") @ran| }`, "", "range"},
+		{`model Item { bad amount: Int? = (3 + 1) @| }`, "range", "email"},
+		{`model Item { bad amount: Int = 3 /* separator */ @| }`, "index", "range"},
+		{`model Item { bad val count: Int get @| }`, "count", "unique"},
+		{`model Item { bad @uni| }`, "unique", ""},
 		{`model Item { id: Int @id /* separator */ @uni| }`, "", "unique"},
 		{"model Item { id: Int @id // separator\n @| }", "index", "unique"},
 		{`model Item { title: String = "foo" /* separator */ @| }`, "index", "email"},

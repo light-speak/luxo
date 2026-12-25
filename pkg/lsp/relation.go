@@ -21,6 +21,7 @@ const (
 	modelDirective
 	computedDirective
 	scalarField
+	scalarListField
 	numericField
 	stringField
 	encryptedStringField
@@ -62,8 +63,10 @@ func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 		return site == listField
 	case "range":
 		return site == numericField
-	case "index", "unique", "sortable", "filterable", "search", "brin":
+	case "unique", "filterable":
 		return site == scalarField || site == numericField || site == stringField
+	case "index", "sortable", "brin":
+		return site == scalarListField || site == scalarField || site == numericField || site == stringField
 	}
 	return len(d.TypeConstraint) == 0 || site == stringField && slices.Contains(d.TypeConstraint, "String")
 }
@@ -243,20 +246,58 @@ func resolvedAnnotationSite(doc *Document, tokens []token.Token, at int, site di
 			return anyDirective
 		}
 	}
-	start := containingAnnotationHeader(tokens, at)
+	start, brace := containingAnnotationHeader(tokens, at)
 	if start < 0 {
 		return anyDirective
 	}
-	// Repair only the containing declaration's prefix when the unfinished
-	// annotation prevented the parser from publishing it.
-	prefix := make([]token.Token, 0, at-start+3)
-	prefix = append(prefix, tokens[start:at+1]...)
+	header, members := tokens[start:brace+1], tokens[brace+1:at+1]
+	found, failed := parseAnnotationPrefix(doc, header, members, site)
+	if !failed || found != anyDirective {
+		return found
+	}
+	// The parser discards a declaration on syntax errors. If an earlier member
+	// is incomplete, retry with just the nearest member and the same header.
+	member := precedingAnnotationField(members)
+	if member <= 0 {
+		return anyDirective
+	}
+	found, _ = parseAnnotationPrefix(doc, header, members[member:], site)
+	return found
+}
+
+func parseAnnotationPrefix(doc *Document, header, members []token.Token, site directiveSite) (directiveSite, bool) {
+	prefix := make([]token.Token, 0, len(header)+len(members)+2)
+	prefix = append(prefix, header...)
+	prefix = append(prefix, members...)
+	position := members[len(members)-1].Pos
+	offset := position.Offset
 	position.Offset++
 	position.Col++
 	prefix = append(prefix, token.Token{Type: token.Ident, Val: "_editor", Pos: position},
 		token.Token{Type: token.RBrace, Pos: position})
-	file, _ := parser.New(prefix).Parse(doc.sourcePath())
-	return parsedAnnotationSite(doc, file, tokens[at].Pos.Offset, site)
+	file, errors := parser.New(prefix).Parse(doc.sourcePath())
+	return parsedAnnotationSite(doc, file, offset, site), len(errors) != 0
+}
+
+func precedingAnnotationField(members []token.Token) int {
+	depth := 0
+	for i := len(members) - 2; i > 0; i-- {
+		switch members[i].Type {
+		case token.RBrace, token.RParen, token.RBracket:
+			depth++
+		case token.LBrace, token.LParen, token.LBracket:
+			depth--
+		case token.Colon:
+			if depth == 0 {
+				field := previousNonComment(members, i-1)
+				if val := previousNonComment(members, field-1); val >= 0 && members[val].Type == token.Val {
+					return val
+				}
+				return field
+			}
+		}
+	}
+	return -1
 }
 
 func annotationHeaderStart(tokens []token.Token, brace int) int {
@@ -281,7 +322,7 @@ func annotationHeaderStart(tokens []token.Token, brace int) int {
 	return -1
 }
 
-func containingAnnotationHeader(tokens []token.Token, at int) int {
+func containingAnnotationHeader(tokens []token.Token, at int) (start, brace int) {
 	depth := 0
 	for i := at - 1; i >= 0; i-- {
 		switch tokens[i].Type {
@@ -290,19 +331,19 @@ func containingAnnotationHeader(tokens []token.Token, at int) int {
 		case token.LBrace, token.LParen, token.LBracket:
 			if depth == 0 {
 				if tokens[i].Type == token.LBrace {
-					return annotationHeaderStart(tokens, i)
+					return annotationHeaderStart(tokens, i), i
 				}
-				return -1
+				return -1, -1
 			}
 			depth--
 		case token.Model, token.Interface, token.Enum, token.Sealed, token.KwType, token.Api, token.Fn,
 			token.Error, token.Event, token.On, token.Middleware, token.Extend, token.Override, token.Use, token.Var:
 			if depth == 0 {
-				return -1
+				return -1, -1
 			}
 		}
 	}
-	return -1
+	return -1, -1
 }
 
 // Common field and model headers can be classified directly from tokens.
@@ -351,13 +392,16 @@ func fieldAnnotationSite(doc *Document, name string, site directiveSite, list, n
 			return numericField
 		}
 	}
-	if semantic.IsBuiltinTypeName(name) {
-		return scalarField
+	scalar := semantic.IsBuiltinTypeName(name)
+	if !scalar && doc.Result != nil {
+		typ := doc.Result.Types[name]
+		scalar = typ != nil && typ.Kind != semantic.TypeModel
 	}
-	if doc.Result != nil {
-		if typ := doc.Result.Types[name]; typ != nil && typ.Kind != semantic.TypeModel {
-			return scalarField
+	if scalar {
+		if list {
+			return scalarListField
 		}
+		return scalarField
 	}
 	if list && !nullable {
 		return listField

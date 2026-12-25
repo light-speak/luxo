@@ -110,7 +110,7 @@ var builtinDirectives = []DirectiveDef{
 	},
 	{
 		Name: "unique", Contexts: OnField,
-		Description: "make one field unique",
+		Description: "require unique values in one non-list column",
 	},
 	{
 		Name: "index", Contexts: OnField | OnModel,
@@ -195,7 +195,7 @@ var builtinDirectives = []DirectiveDef{
 	{
 		Name: "search", Contexts: OnField,
 		TypeConstraint: []string{"String"},
-		Description:    "enable full-text search index",
+		Description:    "enable full-text search on a String or String? column",
 	},
 	{
 		Name: "auto", Contexts: OnField,
