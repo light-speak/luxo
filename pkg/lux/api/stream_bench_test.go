@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/codec"
@@ -99,6 +100,42 @@ func subscribeSharedWSBaseline(h *StreamHub, parent context.Context) (*StreamSub
 
 func subscribeIndependentWS(h *StreamHub, parent context.Context) (*StreamSub, context.Context, context.Context) {
 	return h.subscribeWS(parent, "watch", nil, nil, nil, false)
+}
+
+// Include producer scheduling and cleanup, not just subscription registration.
+func BenchmarkSubscribedWebSocketProducer(b *testing.B) {
+	for _, mode := range []string{"Native", "Prepared"} {
+		b.Run(mode, func(b *testing.B) {
+			router := NewRouter()
+			var run PreparedStreamHandler
+			if mode == "Native" {
+				router.HandleStreamNative("watch", func(context.Context, *StreamParams, any, *Stream) error {
+					return nil
+				})
+			} else {
+				run = func(context.Context, *Stream) error { return nil }
+				router.HandleStreamPrepared("watch", func(context.Context, *Request, any) (PreparedStreamHandler, error) {
+					return run, nil
+				})
+			}
+			var workers sync.WaitGroup
+			b.ReportAllocs()
+			for b.Loop() {
+				sub := router.Streams.Subscribe("watch", nil, nil, nil, nil)
+				if sub == nil {
+					b.Fatal("subscription rejected")
+				}
+				router.startNativeStreamHandler(b.Context(), "watch", sub, run, &workers)
+				workers.Wait()
+				if _, open := <-sub.Ch; open || sub.result != nil {
+					b.Fatal("worker returned unexpected data")
+				}
+			}
+			if router.Streams.SubCount("watch") != 0 {
+				b.Fatal("subscription leak")
+			}
+		})
+	}
 }
 
 func BenchmarkWSStreamLifetime(b *testing.B) {

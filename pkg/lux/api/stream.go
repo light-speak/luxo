@@ -34,7 +34,7 @@ type StreamSub struct {
 	connHasClaim bool               // the disconnect owns the release, protected by hub.mu
 	cancel       context.CancelFunc // cancel this sub's producer
 	cancelWriter context.CancelFunc // optional WS writer; independent of completion
-	sendMu       sync.RWMutex       // native Send vs. hub-owned channel close
+	sendMu       sync.RWMutex       // producer registration and Send vs. hub-owned channel close
 	releaseMu    sync.Mutex         // held only while a claimed source release is pending
 	result       error              // terminal result, protected by sendMu
 	onClose      func()             // typed event detachment, called under hub.mu
@@ -232,37 +232,65 @@ func (s *TypedStream[T]) Context() context.Context {
 	return s.stream.Context()
 }
 
-// InternalStream is a transport-neutral subscription used by RPC bridges.
-type InternalStream struct {
+// streamOrigin pins the subscription's owner, even if routing later changes.
+type streamOrigin struct {
 	hub     *StreamHub
 	apiName string
-	sub     *StreamSub
-	mu      sync.Mutex
-	started bool
-	closed  atomic.Bool
-	workers sync.WaitGroup
-	router  *Router
-	ctx     context.Context
-	run     PreparedStreamHandler
+	parent  context.Context
 }
+
+// InternalStream is a transport-neutral subscription used by RPC bridges.
+type InternalStream struct {
+	streamOrigin
+	sub      *StreamSub
+	state    atomic.Uint32
+	producer *internalStreamProducer
+	handler  StreamHandlerFunc
+	ctx      context.Context
+	run      PreparedStreamHandler
+}
+
+// A native producer needs both the handler's stream and a way for shutdown
+// to join it. Event subscriptions and cancellations before Start need neither.
+type internalStreamProducer struct {
+	stream Stream
+	done   sync.WaitGroup
+}
+
+const (
+	internalStreamPending uint32 = iota
+	internalStreamStarted
+	internalStreamClosed
+)
 
 // Start begins producing after the owning transport acknowledges the subscription.
 // It is idempotent; a subscription closed before Start never invokes its handler.
 func (s *InternalStream) Start() {
-	s.mu.Lock()
-	if s.started || s.closed.Load() {
-		s.mu.Unlock()
+	parentDone := s.parent.Done()
+	// The CAS selects one starter. Keep the queue open until it registers
+	// the worker, without making a duplicate Start wait for queue space.
+	s.sub.sendMu.RLock()
+	if s.sub.closed || !s.state.CompareAndSwap(internalStreamPending, internalStreamStarted) {
+		s.sub.sendMu.RUnlock()
 		return
 	}
-	s.started = true
-	canceled := s.ctx.Err()
-	if canceled == nil {
-		s.router.startNativeStreamHandler(s.ctx, s.apiName, s.sub, s.run, &s.workers)
+	active := s.ctx.Err() == nil
+	// The parent can report cancellation before it reaches the producer context.
+	select {
+	case <-parentDone:
+		active = false
+	default:
 	}
+	if active && (s.handler != nil || s.run != nil) {
+		s.producer = &internalStreamProducer{stream: Stream{sub: s.sub, ctx: s.ctx}}
+		s.producer.done.Add(1)
+		go s.streamOrigin.produce(&s.producer.stream, s.handler, s.run, &s.producer.done)
+	}
+	s.handler = nil
 	s.run = nil
-	s.mu.Unlock()
-	if canceled != nil {
-		s.hub.finish(s.apiName, s.sub, canceled)
+	s.sub.sendMu.RUnlock()
+	if !active {
+		s.Close()
 	}
 }
 
@@ -279,10 +307,10 @@ func (s *InternalStream) Err() error {
 	return s.sub.result
 }
 
-// Close removes the subscription and cancels its handler context. Resource
-// callbacks run outside the lifecycle gate so cleanup can safely reenter Close.
+// Close removes the subscription and cancels its handler context. Release
+// callbacks run outside the hub lock so cleanup can safely reenter Close.
 func (s *InternalStream) Close() {
-	if !s.closed.Load() {
+	if s.state.Load() != internalStreamClosed {
 		s.closeSlow()
 	}
 }
@@ -290,15 +318,23 @@ func (s *InternalStream) Close() {
 // Keep the repeated Close fast path inline. Publication must follow the
 // release claim, so a concurrent CloseAndWait cannot pass that claim.
 func (s *InternalStream) closeSlow() {
-	s.mu.Lock()
-	if s.closed.Load() {
-		s.mu.Unlock()
+	err := s.parent.Err()
+	if err == nil {
+		err = context.Canceled
+	}
+	s.hub.mu.Lock()
+	if s.state.Load() == internalStreamClosed {
+		s.hub.mu.Unlock()
 		return
 	}
-	release, _ := s.hub.cancelSubscription(s.apiName, s.sub, cancelStream)
+	s.sub.stopWriting()
+	// Every removal closes the queue under sendMu before dropping hub.mu.
+	// Even if another owner removed it, no Start can still register work.
+	release := s.hub.finishLocked(s.apiName, s.sub, err)
+	s.handler = nil
 	s.run = nil
-	s.closed.Store(true)
-	s.mu.Unlock()
+	s.state.Store(internalStreamClosed)
+	s.hub.mu.Unlock()
 	if release.callback != nil {
 		release.run()
 	}
@@ -309,7 +345,9 @@ func (s *InternalStream) closeSlow() {
 // Close without waiting on themselves. Producers must honor cancellation.
 func (s *InternalStream) CloseAndWait() {
 	s.Close()
-	s.workers.Wait()
+	if s.producer != nil {
+		s.producer.done.Wait()
+	}
 	s.sub.waitRelease()
 }
 
@@ -783,7 +821,8 @@ func (rt *Router) PrepareInternalStream(ctx context.Context, req *Request) (*Int
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	params := rt.streamInputValues(req)
-	sub := rt.Streams.subscribePreparedMode(req.API, params, identity, preparedStreamFieldMask(req, prepared), true, cancel, nil, prepared)
+	hub := rt.Streams
+	sub := hub.subscribePreparedMode(req.API, params, identity, preparedStreamFieldMask(req, prepared), true, cancel, nil, prepared)
 	if sub == nil {
 		cancel()
 		if prepared.release != nil {
@@ -794,8 +833,13 @@ func (rt *Router) PrepareInternalStream(ctx context.Context, req *Request) (*Int
 	if !prepared.valid() {
 		sub.Params.binary = append([]byte(nil), req.BinaryParams()...)
 	}
-	return &InternalStream{hub: rt.Streams, apiName: req.API, sub: sub,
-		router: rt, ctx: streamCtx, run: prepared.run}, nil
+	return &InternalStream{
+		streamOrigin: streamOrigin{hub: hub, apiName: req.API, parent: ctx},
+		sub:          sub,
+		ctx:          streamCtx,
+		handler:      rt.streamHandlers[req.API].handler,
+		run:          prepared.run,
+	}, nil
 }
 
 func (rt *Router) startNativeStreamHandler(ctx context.Context, apiName string, sub *StreamSub, run PreparedStreamHandler, workers *sync.WaitGroup) {
@@ -803,31 +847,43 @@ func (rt *Router) startNativeStreamHandler(ctx context.Context, apiName string, 
 	if !ok || route.eventPrepare != nil {
 		return
 	}
-	stream := &Stream{sub: sub, ctx: ctx}
-	handler := route.handler
+	// Keep the owner and handler input in one allocation. Launch the same
+	// worker as an RPC stream without adding another producer stack frame.
+	source := &struct {
+		streamOrigin
+		stream Stream
+	}{
+		streamOrigin: streamOrigin{hub: rt.Streams, apiName: apiName, parent: ctx},
+		stream:       Stream{sub: sub, ctx: ctx},
+	}
 	workers.Add(1)
-	go func() {
-		defer workers.Done()
-		returned := false
-		defer func() {
-			if !returned {
-				// Also finish if user code exits this goroutine without returning.
-				_ = recover()
-				rt.Streams.finish(apiName, sub, luxerrors.InternalError)
-			}
-		}()
-		var err error
-		if run != nil {
-			err = run(ctx, stream)
-		} else {
-			err = handler(ctx, sub.Params, sub.Identity, stream)
+	go source.produce(&source.stream, route.handler, run, workers)
+}
+
+func (o *streamOrigin) produce(stream *Stream, handler StreamHandlerFunc, run PreparedStreamHandler, workers *sync.WaitGroup) {
+	defer workers.Done()
+	ctx, sub := stream.ctx, stream.sub
+	returned := false
+	defer func() {
+		if !returned {
+			// Also finish if user code exits this goroutine without returning.
+			_ = recover()
+			o.hub.finish(o.apiName, sub, luxerrors.InternalError)
 		}
-		returned = true
-		if err == nil {
-			err = ctx.Err()
-		}
-		rt.Streams.finish(apiName, sub, err)
 	}()
+	var err error
+	if run != nil {
+		err = run(ctx, stream)
+	} else {
+		err = handler(ctx, sub.Params, sub.Identity, stream)
+	}
+	if err == nil {
+		// Internal cancellation can reach the owner before the producer.
+		// A local close already owns the hub result before canceling the child.
+		err = o.parent.Err()
+	}
+	returned = true
+	o.hub.finish(o.apiName, sub, err)
 }
 
 // Binary returns the canonical encoded parameter fields including the end marker.
