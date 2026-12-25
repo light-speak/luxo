@@ -574,6 +574,76 @@ func TestPreparedStreamDeadlineBeforeStartPreservesResult(t *testing.T) {
 	})
 }
 
+// Delay the callback used by WithCancel while the parent's Done is already closed.
+type delayedStreamCancellation struct {
+	context.Context
+	resume <-chan struct{}
+}
+
+func (c delayedStreamCancellation) Value(any) any { return nil }
+
+func (c delayedStreamCancellation) AfterFunc(propagate func()) func() bool {
+	return context.AfterFunc(c.Context, func() {
+		<-c.resume
+		propagate()
+	})
+}
+
+func TestPreparedStreamTerminatesBeforeParentCancellationPropagates(t *testing.T) {
+	for _, operation := range []string{"Start", "Close", "Concurrent"} {
+		t.Run(operation, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				resume := make(chan struct{})
+				defer close(resume)
+				router := NewRouter()
+				var stream *InternalStream
+				var started, released atomic.Int32
+				router.HandleStreamForwarded("watch", func(context.Context, *Request, any) (PreparedStreamSource, error) {
+					return PreparedStreamSource{
+						Run: func(context.Context, *Stream) error { started.Add(1); return nil },
+						Close: func() {
+							released.Add(1)
+							stream.Close()
+							stream.Start()
+						},
+					}, nil
+				})
+				var err error
+				stream, err = router.PrepareInternalStream(delayedStreamCancellation{ctx, resume}, &Request{API: "watch"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stream.Close()
+				<-ctx.Done()
+				if stream.ctx.Err() != nil {
+					t.Fatal("test must pause cancellation propagation")
+				}
+				switch operation {
+				case "Start":
+					stream.Start()
+				case "Close":
+					stream.Close()
+				case "Concurrent":
+					for range 8 {
+						go stream.Start()
+						go stream.Close()
+					}
+				}
+				synctest.Wait()
+				if stream.Err() != context.DeadlineExceeded || started.Load() != 0 || released.Load() != 1 || router.Streams.SubCount("watch") != 0 {
+					t.Fatalf("deadline lost: result=%v starts=%d releases=%d subscribers=%d", stream.Err(), started.Load(), released.Load(), router.Streams.SubCount("watch"))
+				}
+				if _, open := <-stream.Messages(); open {
+					t.Fatal("expired subscription emitted data")
+				}
+				stream.CloseAndWait()
+			})
+		})
+	}
+}
+
 func TestPreparedStreamConcurrentStartAndClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		router := preparedInputRouter(t, true)

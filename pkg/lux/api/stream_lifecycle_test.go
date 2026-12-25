@@ -279,6 +279,92 @@ func TestInternalStreamStaleCloseDoesNotCancelTwice(t *testing.T) {
 	}
 }
 
+func TestInternalStreamClosesOnOriginalHub(t *testing.T) {
+	router := NewRouter()
+	router.HandleStreamNative("watch", func(context.Context, *StreamParams, any, *Stream) error { return nil })
+	previous := router.Streams
+	stream, err := router.PrepareInternalStream(t.Context(), &Request{API: "watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	router.Streams = NewStreamHub()
+	other := router.Streams.Subscribe("watch", nil, nil, nil, nil)
+	defer router.Streams.Unsubscribe("watch", other)
+	stream.CloseAndWait()
+	if previous.SubCount("watch") != 0 || router.Streams.SubCount("watch") != 1 || stream.Err() != context.Canceled {
+		t.Fatalf("close changed the wrong hub: original=%d replacement=%d err=%v", previous.SubCount("watch"), router.Streams.SubCount("watch"), stream.Err())
+	}
+}
+
+func TestInternalStreamFinishesOnOriginalHub(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			router := NewRouter()
+			want := errors.New("producer finished")
+			router.HandleStreamNative("watch", func(context.Context, *StreamParams, any, *Stream) error {
+				if fail {
+					panic("producer failed")
+				}
+				return want
+			})
+			original := router.Streams
+			stream, err := router.PrepareInternalStream(t.Context(), &Request{API: "watch"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.CloseAndWait()
+			router.Streams = NewStreamHub()
+			stream.Start()
+			synctest.Wait()
+			if fail {
+				want = luxerrors.InternalError
+			}
+			if stream.Err() != want || original.SubCount("watch") != 0 {
+				t.Fatalf("producer failed=%t: result=%v original subscribers=%d", fail, stream.Err(), original.SubCount("watch"))
+			}
+		})
+	}
+}
+
+func TestInternalStreamWaitersJoinProducerCleanup(t *testing.T) {
+	router := NewRouter()
+	started, stopping := make(chan struct{}), make(chan struct{})
+	resume, stopped := make(chan struct{}), make(chan struct{})
+	router.HandleStreamNative("watch", func(ctx context.Context, _ *StreamParams, _ any, _ *Stream) error {
+		close(started)
+		<-ctx.Done()
+		close(stopping)
+		<-resume
+		close(stopped)
+		return ctx.Err()
+	})
+	stream, err := router.OpenInternalStream(t.Context(), &Request{API: "watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	var waiters sync.WaitGroup
+	for range 8 {
+		waiters.Go(func() {
+			stream.CloseAndWait()
+			select {
+			case <-stopped:
+			default:
+				t.Error("CloseAndWait returned before producer cleanup")
+			}
+		})
+	}
+	<-stopping
+	// A plain Close must still return while the producer is stopping.
+	stream.Close()
+	close(resume)
+	waiters.Wait()
+	if stream.Err() != context.Canceled || router.Streams.SubCount("watch") != 0 {
+		t.Fatalf("waiters lost terminal result: %v", stream.Err())
+	}
+}
+
 func TestInternalNativeStreamResultAndAcceptedQueue(t *testing.T) {
 	want := errors.New("native failed")
 	for _, result := range []error{nil, want} {
