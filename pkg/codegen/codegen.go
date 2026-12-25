@@ -294,7 +294,7 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 		return nil, err
 	}
 	g.functionNames = g.planFunctionBindings(result, enums)
-	g.asyncSnapshots, g.debugLogs = nil, nil
+	g.asyncSnapshots = nil
 	g.emissionOwner = g
 	g.prepareBindingSymbols(result, enums, softModels)
 	if err := g.prepareSealeds(result); err != nil {

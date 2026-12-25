@@ -58,6 +58,12 @@ func (g *GeneratorContext) writeRowReaderHeader(b *strings.Builder, m *ast.Model
 	// snapshot. Required and defaulted fields are always assigned by the reader.
 	if input && len(tracked) < len(m.Fields) {
 		writeStringParts(b, "\t*", recv, " = ", name, "{}\n")
+	} else if debug := g.debugColumns(name); debug != nil {
+		if input {
+			fmt.Fprintf(b, "\t%s.%s = [%d]byte{}\n", recv, debug.marker, debug.width())
+		} else {
+			debug.writeStart(b, recv)
+		}
 	}
 }
 
@@ -92,7 +98,11 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	}
 	b.WriteString("\tfor dec.NextField() {\n")
 	b.WriteString("\t\tswitch dec.FieldID() {\n")
-	g.writeRowReadFields(b, m, recv, seen, enums, input, useArena)
+	var debug *columnOmissions
+	if mode != readInput {
+		debug = g.debugColumns(name)
+	}
+	g.writeRowReadFields(b, m, recv, seen, enums, input, useArena, debug)
 	b.WriteString("\t\tdefault: dec.SkipField()\n")
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t}\n")
@@ -121,7 +131,7 @@ func writeRowReadArena(b *strings.Builder, useArena bool) {
 	}
 }
 
-func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDecl, recv string, tracked []rowInputField, enums map[string]bool, input, useArena bool) {
+func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDecl, recv string, tracked []rowInputField, enums map[string]bool, input, useArena bool, debug *columnOmissions) {
 	index := 0
 	for _, f := range m.Fields {
 		fieldID := g.readableObjectFieldID(m.Name, f)
@@ -132,6 +142,7 @@ func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDe
 		goField := recv + "." + str.Capitalize(f.Name)
 		fmt.Fprintf(b, "\t\tcase %d:\n", fieldID)
 		g.batchPresence(m.Name).writePresent(b, recv, f.Name)
+		debug.writePresent(b, recv, f.Name)
 		if index < len(tracked) && tracked[index].field == f {
 			fmt.Fprintf(b, "\t\t\t_inputSeen%d |= %#x\n", index/64, uint64(1)<<(index%64))
 			index++

@@ -303,6 +303,10 @@ on OrderCreated { order ->                       // 事件监听
 val user = User.find(id: 1).d        // .d 打印并返回自身
 ```
 
+查询只读取部分列时，模型日志将未读取的列标为 `<unloaded>`。
+实际读到的 `0`、`false` 和 `null` 会原样显示，受保护字段仍显示
+`<redacted>`。打印模型不会让 SQL 多查列。
+
 ### 查询顺序与行数限制
 
 数据库先筛选和排序，再跳过 `offset` 行，

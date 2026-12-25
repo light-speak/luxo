@@ -78,7 +78,11 @@ func TestInstanceReceiverNoOp(t *testing.T) {
 
 func TestGeneratedInstanceSavePostgres(t *testing.T) {
 	if os.Getenv("LUXO_AUDIT_POSTGRES_URL") == "" {
-		t.Skip("requires an isolated LUXO_AUDIT_POSTGRES_URL")
+		connection := os.Getenv("LUXO_TEST_DATABASE_URL")
+		if connection == "" {
+			t.Skip("requires an isolated PostgreSQL test database")
+		}
+		t.Setenv("LUXO_AUDIT_POSTGRES_URL", connection)
 	}
 	runGeneratedFixture(t, instanceSaveSource, instanceSavePostgresAssertions, instanceSaveIDs())
 }
@@ -95,7 +99,7 @@ func saveDatabase(t testing.TB)*pg.DB{
 }
 func TestInstanceSavePostgres(t *testing.T){
  db:=saveDatabase(t);app:=NewFromDB(db);ctx:=t.Context()
- if got,err:=app.queryPersist(ctx,7);err!=nil||got==nil||got.Count!=10{t.Fatal("query receiver",got,err)}
+ if got,err:=app.queryPersist(ctx,nil,7);err!=nil||got==nil||got.Count!=10{t.Fatal("query receiver",got,err)}
  read:=func()*Entry{t.Helper();v,err:=app.Entry.Find(ctx,7);if err!=nil{t.Fatal(err)};return v}
  partial:=func(columns ...string)*Entry{t.Helper();v,err:=app.Entry.Where(EntryWhere.Id.Eq(7)).Select(columns...).First(ctx);if err!=nil||v==nil{t.Fatal(v,err)};return v}
  value:=partial("id","name");value.Name="changed";if got,err:=app.persist(ctx,value);err!=nil||got!=value{t.Fatal(got,err)}
