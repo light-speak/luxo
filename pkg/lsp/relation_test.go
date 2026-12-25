@@ -112,15 +112,72 @@ func TestModelDirectiveCatalogMatchesCompiler(t *testing.T) {
 	}
 }
 
+func TestModelDirectiveCompletionWithinBody(t *testing.T) {
+	for _, sample := range []struct {
+		name, source string
+		model        bool
+	}{
+		{"scope then bare annotation", "model Item { scope recent = where(id > 0) @| id: Int @id }", true},
+		{"scope then named prefix", "model Item { scope recent = where(id > 0) @uni| id: Int @id }", true},
+		{"scope with contextual keyword", "model error { scope recent = where(error > 0) @| id: Int @id error: Int }", true},
+		{"scope then next model annotation", "model Item { scope recent = where(id > 0) @noTime @uni| id: Int @id }", true},
+		{"scope then unfinished model", "model Item { scope recent = where(id > 0) @uni|", true},
+		{"computed body then annotation", "model Item { val total: Int get { return 1 } @| id: Int @id }", true},
+		{"computed annotation then model annotation", "model Item { val total: Int get @count(children) /* separator */ @uni| }", true},
+		{"computed field annotation", "model Item { val total: Int get @count(children) @uni| }", false},
+		{"field then annotation", "model Item { id: Int @uni| }", false},
+		{"field and model annotation separated by comment", "model Item { id: Int @id /* separator */ @index(fields: [id]) @uni| }", true},
+		{"mapped field and model annotation separated by comment", "model Item { children: [Child] @by(id -> itemId) /* separator */ @noTime @| id: Int @id }", true},
+		{"unfinished field type", "model Item { label: @uni| }", false},
+		{"following function", "model Item { id: Int @id } fn probe() { @uni| }", false},
+		{"following top-level directive", "model Item { id: Int @id } fn probe(): Int @|", false},
+		{"unrelated top-level directive", "Other @uni|", false},
+		{"inside scope arguments", "model Item { scope recent = where(@uni|) }", false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			srv, doc, pos := relationFixture(t, sample.source)
+			got := labelsOf(srv.getCompletions(doc, pos))
+			if slices.Contains(got, "unique") == sample.model {
+				t.Fatalf("unexpected model annotation completion in %q: %v", sample.source, got)
+			}
+			if strings.Contains(sample.source, "@|") && !slices.Contains(got, "index") {
+				t.Fatalf("model annotation completion omitted index: %v", got)
+			}
+		})
+	}
+}
+
+func TestModelDirectiveCompletionWhileTyping(t *testing.T) {
+	const uri = "file:///origin/model-directives.luxo"
+	const baseline = "model Item { scope recent = where(id > 0) id: Int @id }"
+	for _, test := range []struct {
+		annotation string
+		want       string
+	}{
+		{"@|", "index"}, {"@uni|", ""}, {"@noTime @in|", "index"},
+	} {
+		srv, _ := newTestServer()
+		srv.docs.Open(uri, 1, baseline)
+		text, pos := markedPosition(t, strings.Replace(baseline, "id: Int", test.annotation+" id: Int", 1))
+		doc := srv.docs.Update(uri, 2, text)
+		got := labelsOf(srv.getCompletions(doc, pos))
+		srv.docs.Close(uri)
+		if slices.Contains(got, "unique") || test.want != "" && !slices.Contains(got, test.want) ||
+			test.want == "" && len(got) != 0 {
+			t.Errorf("%q produced %v", test.annotation, got)
+		}
+	}
+}
+
 func TestFieldConstraintCompletions(t *testing.T) {
 	for _, tc := range []struct {
 		typ        string
 		offerRange bool
 	}{
 		{"Int", true}, {"Float?", true}, {"Int @index", true},
-		{"String", false}, {"UUID", false}, {"Decimal", false}, {"[Int]", false},
+		{"String", false}, {"UUID", false}, {"Decimal", false}, {"Stage", false}, {"[Int]", false},
 	} {
-		srv, doc, pos := relationFixture(t, "model Item { amount: "+tc.typ+" @| }")
+		srv, doc, pos := relationFixture(t, "enum Stage { Pending } model Item { amount: "+tc.typ+" @| }")
 		got := labelsOf(srv.getCompletions(doc, pos))
 		if slices.Contains(got, "range") != tc.offerRange || !slices.Contains(got, "unique") {
 			t.Errorf("unexpected constraints for %s: %v", tc.typ, got)

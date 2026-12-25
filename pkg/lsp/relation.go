@@ -95,10 +95,15 @@ var directiveCatalog = sync.OnceValue(func() *[siteCount]struct{ plain, template
 })
 
 // Skip complete modifiers while looking back to the declared field type.
-func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite) {
+func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite, bool) {
 	site := stringField
+	separated := false
+	cursor := at
 	for at >= 2 {
 		name := previousNonComment(tokens, at-1)
+		// A comment can separate an earlier model directive from a field.
+		// Keep field suggestions when the cursor alone follows the comment.
+		separated = separated || at != cursor && name != at-1
 		if name < 1 {
 			break
 		}
@@ -113,7 +118,7 @@ func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite) {
 		}
 		switch tokens[name].Val {
 		case "by", "via":
-			return -1, mappedField
+			return -1, mappedField, separated
 		case "encrypt":
 			site = encryptedStringField
 		default:
@@ -123,7 +128,7 @@ func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite) {
 		}
 		at = name - 1
 	}
-	return previousNonComment(tokens, at-1), site
+	return previousNonComment(tokens, at-1), site, separated
 }
 
 func beforeAnnotationGroup(tokens []token.Token, close int, openKind, closeKind token.Type) int {
@@ -149,37 +154,102 @@ func previousNonComment(tokens []token.Token, i int) int {
 	return i
 }
 
-// A model directive may follow the name, its parents, or the opening brace.
-// A brace between a field and its enclosing model ends the backward scan.
-func atModelHeader(tokens []token.Token, i int) bool {
+// The model header ends at its opening brace.
+func modelHeaderStart(tokens []token.Token, i int) int {
 	if i >= 0 && tokens[i].Type == token.LBrace {
-		i, _ = precedingAnnotation(tokens, i)
+		i, _, _ = precedingAnnotation(tokens, i)
 	}
-	for i > 0 && tokens[i].Type == token.Ident {
+	for i > 0 && (tokens[i].Type == token.Ident || tokens[i].Type == token.Error) {
 		prev := previousNonComment(tokens, i-1)
 		if prev < 0 {
 			break
 		}
 		switch tokens[prev].Type {
 		case token.Model:
-			return true
+			return prev
 		case token.Colon, token.Comma:
 			i = previousNonComment(tokens, prev-1)
 		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+func parsedModelDirective(file *ast.File, offset int) bool {
+	model, _ := slices.BinarySearchFunc(file.Models, offset, func(declaration *ast.ModelDecl, offset int) int {
+		return cmp.Compare(declaration.Pos.Offset, offset)
+	})
+	if model == 0 {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(file.Models[model-1].Directives, offset, func(directive *ast.Directive, offset int) int {
+		return cmp.Compare(directive.Pos.Offset, offset)
+	})
+	return found
+}
+
+func modelDirectiveAt(doc *Document, tokens []token.Token, at int) bool {
+	position := tokens[at].Pos
+	if doc.analysisRevision != 0 {
+		if parsedModelDirective(doc.File, position.Offset) {
+			return true
+		}
+		if len(doc.parseErrors) == 0 {
 			return false
 		}
 	}
-	return false
+	start := containingModelHeader(tokens, at)
+	if start < 0 {
+		return false
+	}
+	// Repair only the prefix of this model. A bare @ can discard its entire
+	// declaration from the published AST, even when all earlier members parse.
+	prefix := make([]token.Token, 0, at-start+3)
+	prefix = append(prefix, tokens[start:at+1]...)
+	position.Offset++
+	position.Col++
+	prefix = append(prefix, token.Token{Type: token.Ident, Val: "_editor", Pos: position},
+		token.Token{Type: token.RBrace, Pos: position})
+	file, _ := parser.New(prefix).Parse(doc.sourcePath())
+	return parsedModelDirective(file, tokens[at].Pos.Offset)
+}
+
+func containingModelHeader(tokens []token.Token, at int) int {
+	depth := 0
+	for i := at - 1; i >= 0; i-- {
+		switch tokens[i].Type {
+		case token.RBrace, token.RParen, token.RBracket:
+			depth++
+		case token.LBrace, token.LParen, token.LBracket:
+			if depth == 0 {
+				if tokens[i].Type == token.LBrace {
+					return modelHeaderStart(tokens, i)
+				}
+				return -1
+			}
+			depth--
+		case token.Model, token.Interface, token.Enum, token.Sealed, token.KwType, token.Api, token.Fn,
+			token.Error, token.Event, token.On, token.Middleware, token.Extend, token.Override, token.Use, token.Var:
+			if depth == 0 {
+				return -1
+			}
+		}
+	}
+	return -1
 }
 
 // Use only a complete field type immediately to the left of the annotation.
 // In an incomplete declaration we keep the full catalog available.
 func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
-	i, site := precedingAnnotation(tokens, at)
+	i, site, separated := precedingAnnotation(tokens, at)
 	if site == mappedField {
+		if separated && modelDirectiveAt(doc, tokens, at) {
+			return modelDirective
+		}
 		return mappedField
 	}
-	if atModelHeader(tokens, i) {
+	if modelHeaderStart(tokens, i) >= 0 {
 		return modelDirective
 	}
 	nullable := i >= 0 && tokens[i].Type == token.Question
@@ -194,10 +264,17 @@ func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 	if list {
 		colon--
 	}
-	if colon < 1 || tokens[colon].Type != token.Colon || tokens[colon-1].Type == token.RParen || tokens[i].Type != token.Ident {
+	field := colon >= 1 && tokens[colon].Type == token.Colon && tokens[colon-1].Type != token.RParen && tokens[i].Type == token.Ident
+	if (separated || !field) && modelDirectiveAt(doc, tokens, at) {
+		return modelDirective
+	}
+	if !field {
 		return anyDirective
 	}
-	name := tokens[i].Val
+	return fieldAnnotationSite(doc, tokens[i].Val, site, list, nullable)
+}
+
+func fieldAnnotationSite(doc *Document, name string, site directiveSite, list, nullable bool) directiveSite {
 	if !list {
 		switch name {
 		case "String":
