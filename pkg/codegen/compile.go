@@ -1138,10 +1138,6 @@ func (c *compiler) compileExprStmt(s *ast.ExprStmt) {
 		}
 		return
 	}
-	if bang, ok := s.Expr.(*ast.BangElvisExpr); ok {
-		c.compileBangElvisGuard(bang)
-		return
-	}
 	// Standalone Result propagation still evaluates and discards the value.
 	if _, hasQ := unwrapQuestion(s.Expr); hasQ {
 		expr := c.compileExpr(s.Expr)
@@ -1242,21 +1238,8 @@ func (c *compiler) compileIf(s *ast.IfStmt) {
 	c.write("}")
 }
 
-// compileElvisGuard: x ?: throw Error
-// - nullable: x == nil → throw
-// - bool: !x → throw
-// - (bool, error): val, err := x; if err → return err; if !val → throw
-// - model query: val, err := x; if err → return err; if nullable && val == nil → throw (else _ = val)
+// A throwing Elvis guard checks that its left-hand value is present.
 func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
-	if c.compileQueryBoolGuard(e.Left, e.Right, false) {
-		return
-	}
-	// !expr ?: throw → if expr { return ... }
-	if unary, ok := e.Left.(*ast.UnaryExpr); ok && unary.Op == "!" {
-		inner := c.compileExpr(unary.Value)
-		c.writeConditionalThrow(inner, e.Right)
-		return
-	}
 	if c.isModelQuery(e.Left) {
 		value := c.compileMaterializedValue(e.Left, nil)
 		if e.Left.IsNullable() {
@@ -1266,73 +1249,8 @@ func (c *compiler) compileElvisGuard(e *ast.ElvisExpr) {
 		}
 		return
 	}
-
-	// Default: pointer nil check — x ?: throw → if x == nil { return ... }
 	left := c.compileExpr(e.Left)
-	// Bool (non-error): if !val { throw }
-	if isBoolExpr(e.Left) {
-		if _, binary := e.Left.(*ast.BinaryExpr); binary {
-			left = "(" + left + ")"
-		}
-		c.writeConditionalThrow("!"+left, e.Right)
-	} else {
-		c.writeConditionalThrow(left+" == nil", e.Right)
-	}
-}
-
-// compileBangElvisGuard: x !: throw Error
-// - bool: if x → throw
-// - (bool, error): val, err := x; if err → return err; if val → throw
-func (c *compiler) compileBangElvisGuard(e *ast.BangElvisExpr) {
-	if c.compileQueryBoolGuard(e.Left, e.Right, true) {
-		return
-	}
-
-	left := c.compileExpr(e.Left)
-	c.writeConditionalThrow(left, e.Right)
-}
-
-// Boolean negation changes the rejection condition, never the query error channel.
-func (c *compiler) compileQueryBoolGuard(value, failure ast.Expr, rejectTrue bool) bool {
-	for {
-		unary, ok := value.(*ast.UnaryExpr)
-		if !ok || unary.Op != "!" {
-			break
-		}
-		value = unary.Value
-		rejectTrue = !rejectTrue
-	}
-	if !isErrorReturningBool(value) {
-		// Resolve exists(Model, ...) through the same binding as the query emitter.
-		// A user-defined function named exists keeps its ordinary call semantics.
-		call, ok := value.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		if _, result := c.modelTerminalFunctionModel(call); result != "Boolean" {
-			return false
-		}
-	}
-	condition := "!_ok"
-	if rejectTrue {
-		condition = "_ok"
-	}
-	c.compileErrorReturningBoolGuard(value, failure, condition)
-	return true
-}
-
-// Keep query result temporaries local to each guard without changing execution order.
-func (c *compiler) compileErrorReturningBoolGuard(value, failure ast.Expr, condition string) {
-	c.write("{")
-	c.indent += "\t"
-	left := c.compileExpr(value)
-	c.write("_ok, _err := %s", left)
-	c.write("if _err != nil {")
-	c.writeErrorReturn("\t", "_err")
-	c.write("}")
-	c.writeConditionalThrow(condition, failure)
-	c.indent = strings.TrimSuffix(c.indent, "\t")
-	c.write("}")
+	c.writeConditionalThrow(left+" == nil", e.Right)
 }
 
 // isErrorReturningBool checks if an expression is a method call that returns (bool, error).
@@ -1345,25 +1263,6 @@ func isErrorReturningBool(expr ast.Expr) bool {
 	if member, ok := call.Func.(*ast.MemberExpr); ok {
 		switch member.Field {
 		case "exists":
-			return true
-		}
-	}
-	return false
-}
-
-// isBoolExpr checks if an expression returns a plain bool (not nullable, not error).
-// Detects: member.verifyPassword(), it.contains(), etc.
-func isBoolExpr(expr ast.Expr) bool {
-	if expr != nil && expr.GetTypeTag() == "Boolean" && !expr.IsListType() && !expr.IsNullable() {
-		return true
-	}
-	call, ok := expr.(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	if member, ok := call.Func.(*ast.MemberExpr); ok {
-		switch member.Field {
-		case "verifyPassword", "contains", "startsWith", "endsWith", "isEmpty", "matches":
 			return true
 		}
 	}
@@ -1416,8 +1315,6 @@ func (c *compiler) compileExprValue(expr ast.Expr) string {
 		return c.compileBinary(e)
 	case *ast.ElvisExpr:
 		return c.compileDefaultExpr(e)
-	case *ast.BangElvisExpr:
-		return fmt.Sprintf("/* !: */ %s", c.compileExpr(e.Left))
 	case *ast.UnaryExpr:
 		return c.compileUnary(e)
 	case *ast.ListExpr:
@@ -3661,7 +3558,10 @@ func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
 		}
 		sub.compileWhenSwitch(e, subject)
 	}
-	return c.finishWhenClosure(sub, e, e.Else == nil)
+	if e.Else == nil {
+		sub.writeErrorReturn("", unmatchedWhenSubjectError)
+	}
+	return c.finishValueClosure(sub, c.inferWhenReturnType(e), sub.b.String())
 }
 
 func (c *compiler) compileWhenSwitch(e *ast.WhenExpr, subject string) {
@@ -3739,7 +3639,9 @@ func (c *compiler) compileSelect(e *ast.WhenExpr) string {
 	sub := c.branchValueCompiler(e)
 	sub.indent += "\t"
 	sub.compileSelectBody(e)
-	return c.finishWhenClosure(sub, e, true)
+	goType := c.inferWhenReturnType(e)
+	sub.writeValueCompletion("", zeroValueForType(goType))
+	return c.finishValueClosure(sub, goType, sub.b.String())
 }
 
 func (c *compiler) compileSelectBody(e *ast.WhenExpr) {

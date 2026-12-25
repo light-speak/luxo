@@ -7,9 +7,9 @@ import (
 
 func TestExplicitByCustomKeyGeneratedCompilation(t *testing.T) {
 	for _, sample := range []struct{ name, source string }{
-		{"nullable_string", `model Target @noTime { key: String @id } model Source @noTime { id: Int @id ownerId: String? target: Target? @by(key, ownerId) }`},
-		{"uuid_list", `model Target @noTime { id: Int @id sourceId: UUID? } model Source @noTime { key: UUID @id targets: [Target] @by(sourceId) }`},
-		{"inherited_string", `model Base @noTime { key: String @id } model Source : Base { targets: [Target] @by(sourceKey) } model Target @noTime { id: Int @id sourceKey: String }`},
+		{"nullable_string", `model Target @noTime { key: String @id } model Source @noTime { id: Int @id ownerId: String? target: Target? @by(ownerId -> key) }`},
+		{"uuid_list", `model Target @noTime { id: Int @id sourceId: UUID? } model Source @noTime { key: UUID @id targets: [Target] @by(key -> sourceId) }`},
+		{"inherited_string", `model Base @noTime { key: String @id } model Source : Base { targets: [Target] @by(key -> sourceKey) } model Target @noTime { id: Int @id sourceKey: String }`},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			runGeneratedFixture(t, sample.source, "package generated\n", StableIDs{ModelFields: map[string]map[string]int{
@@ -27,7 +27,7 @@ func TestGeneratedNullableRemoteRelationKeys(t *testing.T) {
 			name := keyType + "/implicit"
 			directive := ""
 			if explicit {
-				name, directive = keyType+"/explicit", " @by(sourceId)"
+				name, directive = keyType+"/explicit", " @by(id -> sourceId)"
 			}
 			t.Run(name, func(t *testing.T) {
 				source := "model Source @noTime { id: " + keyType + " @id targets: [Target]" + directive + " target: Target?" + directive + " }\n" +
@@ -51,8 +51,8 @@ func TestGeneratedNullableLocalListRecursion(t *testing.T) {
 
 func nullableLocalListFixture(keyType string) (string, StableIDs) {
 	source := strings.ReplaceAll(`
-model Source @noTime { id: Int @id groupKey: KEY_TYPE? targets: [Target] @by(groupKey, groupKey) }
-model Target @noTime { id: Int @id groupKey: KEY_TYPE leafId: Int? leaf: Leaf? @by(id, leafId) }
+model Source @noTime { id: Int @id groupKey: KEY_TYPE? targets: [Target] @by(groupKey -> groupKey) }
+model Target @noTime { id: Int @id groupKey: KEY_TYPE leafId: Int? leaf: Leaf? @by(leafId -> id) }
 model Leaf @noTime { id: Int @id name: String }
 `, "KEY_TYPE", keyType)
 	return source, StableIDs{ModelFields: map[string]map[string]int{
@@ -195,7 +195,7 @@ func TestGrouping(t *testing.T){
 `
 
 func TestGeneratedNullableRelationPostgres(t *testing.T) {
-	runGeneratedFixture(t, `model Source @noTime { key: UUID @id targets: [Target] @by(sourceId) target: Target? @by(sourceId) }
+	runGeneratedFixture(t, `model Source @noTime { key: UUID @id targets: [Target] @by(key -> sourceId) target: Target? @by(key -> sourceId) }
 model Target @noTime { id: Int @id sourceId: UUID? }
 api lookupSource(key: UUID): Source { return Source.find(key: key) }
 api getSourceByKey

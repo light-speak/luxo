@@ -77,7 +77,7 @@ func TestOverlappingRelationAndOpaqueDemand(t *testing.T){
 `
 
 func TestQueryRelationDemandBoundaries(t *testing.T) {
-	source := `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(id, parentId) }
+	source := `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 fn read(id: Int): Node { return Node.find(id: id) }
 api selected(): Node { val row = Node.find(id: 2) val alias = row return alias }
 api scalar(): Int { return Node.find(id: 2).id }
@@ -121,7 +121,7 @@ func TestQueryRelationLoopOrigins(t *testing.T) {
 		{"manual", "[Node]", `return for value in [1] { Node { id: value, parentId: null, parent: null } }`, 0},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(id, parentId) }
+			input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 api lookup(outerId: Int, innerId: Int): `+sample.result+` { `+sample.body+` }`)
 			if len(input.Errors) != 0 {
 				t.Fatal(input.Errors)
@@ -148,7 +148,7 @@ func TestQueryRelationCollectionOrigins(t *testing.T) {
 		`val rows = Node.select().all() return rows.filter { it.id > 0 }`,
 		`return Node.select().all().map { row -> row }`,
 	} {
-		input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(id, parentId) }
+		input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 api lookup(): [Node] { `+body+` }`)
 		if len(input.Errors) != 0 {
 			t.Fatal(input.Errors)
@@ -162,7 +162,7 @@ api lookup(): [Node] { `+body+` }`)
 }
 
 func TestQueryRelationBusinessDemand(t *testing.T) {
-	input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(id, parentId) }
+	input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 api lookup(): [Int] { return Node.select().all().map { (it.parent ?: throw error.NotFound).id } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
@@ -290,7 +290,7 @@ func TestRelationScopeHelpers(t *testing.T) {
 
 func TestGeneratedQueryRelationOrigins(t *testing.T) {
 	runGeneratedFixture(t, `
-model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(id, parentId) }
+model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 fn queried(id: Int): Node { return Node.find(id: id) }
 fn forwarded(id: Int): Node { return queried(id) }
 fn nativeNode(id: Int): Result<Node> @native
@@ -534,15 +534,15 @@ api manualSort(): [Node] @paginate { val rows = [Node { id: 3 }, Node { id: 1 },
 api manualLoop(ids: [Int]): [Node] @paginate { var rows = [Node { id: 8 }, Node { id: 9 }] for id in ids { rows = [Node { id: id }, Node { id: id + 1 }] } return rows }
 api manualLoopValue(ids: [Int]): [Node] @paginate { var rows = [Node { id: 8 }, Node { id: 9 }] val ignored = for id in ids { rows = [Node { id: id }, Node { id: id + 1 }] id } return rows }
 api manualLoopMethod(ids: [Int]): [Node] @paginate { var rows = [Node { id: 8 }, Node { id: 9 }] val ignored = ids.map { rows = [Node { id: it }, Node { id: it + 1 }] it } return rows }
-api manualInputs(): [Node] @paginate { val rows = [Node { id: 8 }, Node { id: 9 }] val label = "rows=${rows.size()}" rows.size() > 4 !: throw error.Conflict for index in 1..rows.size() { val value = index } emit Counted(count: rows.size()) return rows }
-api unrelatedInputs(): [Node] @paginate { val rows = Node.all() val label = "rows=${rows.size()}" rows.size() > 4 !: throw error.Conflict for index in 1..rows.size() { val value = index } emit Counted(count: rows.size()) return [Node { id: 8 }, Node { id: 9 }] }
-api aggregateGuard(): [Node] @paginate { val count = Node.count() count > 4 !: throw error.Conflict return Node.orderBy(id.asc).all() }
+api manualInputs(): [Node] @paginate { val rows = [Node { id: 8 }, Node { id: 9 }] val label = "rows=${rows.size()}" if rows.size() > 4 { throw error.Conflict } for index in 1..rows.size() { val value = index } emit Counted(count: rows.size()) return rows }
+api unrelatedInputs(): [Node] @paginate { val rows = Node.all() val label = "rows=${rows.size()}" if rows.size() > 4 { throw error.Conflict } for index in 1..rows.size() { val value = index } emit Counted(count: rows.size()) return [Node { id: 8 }, Node { id: 9 }] }
+api aggregateGuard(): [Node] @paginate { val count = Node.count() if count > 4 { throw error.Conflict } return Node.orderBy(id.asc).all() }
 api queryInput(): [Node] @paginate { val rows = Node.all() val ignored = Node.where(id > rows.size()).all() return Node.orderBy(id.asc).all() }
 api terminalInput(): [Node] @paginate { val rows = Node.all() return Node.findMany(id: rows.size()) }
 api assignedInput(): [Node] @paginate { var rows = Node.all() rows = Node.findMany(id: rows.size()) return rows }
 api builderInput(): [Node] @paginate { val rows = Node.all() val query = Node.where(id > rows.size()) val ignored = query.all() return Node.orderBy(id.asc).all() }
-api manualField(): [Node] @paginate { val rows = [Node { id: 8 }, Node { id: 9 }] val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } snapshot.ids.size() > 2 !: throw error.Conflict return rows }
-api independentField(): [Node] @paginate { val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } snapshot.ids.size() != 3 !: throw error.Conflict return Node.where(id > 1).orderBy(id.asc).all() }
+api manualField(): [Node] @paginate { val rows = [Node { id: 8 }, Node { id: 9 }] val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } if snapshot.ids.size() > 2 { throw error.Conflict } return rows }
+api independentField(): [Node] @paginate { val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } if snapshot.ids.size() != 3 { throw error.Conflict } return Node.where(id > 1).orderBy(id.asc).all() }
 api scalarField(): [Node] @paginate { val counter = Counter { count: 0 } counter.count = 1 return Node.orderBy(id.asc).all() }
 `, paginatedLoopAssertions, StableIDs{ModelFields: map[string]map[string]int{"Node": {"id": 1}, "Snapshot": {"ids": 1}, "Counter": {"count": 1}, "PageSource": {"FromDatabase": 1, "FromMemory": 2}}, EventFields: map[string]map[string]int{"Counted": {"count": 1}}})
 }

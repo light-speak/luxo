@@ -92,8 +92,6 @@ func (c *cloneContext) cloneExpr(source Expr) Expr {
 		return c.cloneUnaryExpr(source)
 	case *ElvisExpr:
 		return c.cloneElvisExpr(source)
-	case *BangElvisExpr:
-		return c.cloneBangElvisExpr(source)
 	case *WhenExpr:
 		return c.cloneWhenExpr(source)
 	case *LambdaExpr:
@@ -705,23 +703,6 @@ func (c *cloneContext) cloneElvisExpr(source *ElvisExpr) *ElvisExpr {
 	}
 	if target, ok := c.Exprs[source]; ok {
 		return target.(*ElvisExpr)
-	}
-	target := *source
-	if c.Exprs == nil {
-		c.Exprs = make(map[Expr]Expr)
-	}
-	c.Exprs[source] = &target
-	target.Left = c.cloneExpr(source.Left)
-	target.Right = c.cloneExpr(source.Right)
-	return &target
-}
-
-func (c *cloneContext) cloneBangElvisExpr(source *BangElvisExpr) *BangElvisExpr {
-	if source == nil {
-		return nil
-	}
-	if target, ok := c.Exprs[source]; ok {
-		return target.(*BangElvisExpr)
 	}
 	target := *source
 	if c.Exprs == nil {

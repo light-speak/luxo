@@ -89,6 +89,7 @@ data class LuxoSealedVariant(
     val id: Int,
     val name: String,
     val fields: List<LuxoParam> = emptyList(),
+    val description: String = "",
 )
 
 @Serializable
@@ -118,6 +119,7 @@ data class LuxoModel(
     val description: String = "",
     val directives: List<String> = emptyList(),
     val computedSources: Map<String, LuxoComputedSource> = emptyMap(),
+    val viaPaths: Map<String, LuxoViaPath> = emptyMap(),
 )
 
 @Serializable
@@ -127,10 +129,14 @@ data class LuxoComputedSource(
 )
 
 @Serializable
+data class LuxoViaPath(val collection: String, val member: String)
+
+@Serializable
 enum class RelationKind {
     @SerialName("belongsTo") BELONGS_TO,
     @SerialName("hasMany") HAS_MANY,
     @SerialName("hasOne") HAS_ONE,
+    @SerialName("via") VIA,
 }
 
 @Serializable

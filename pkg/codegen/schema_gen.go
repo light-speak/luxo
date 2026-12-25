@@ -104,8 +104,8 @@ func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName s
 
 	// Register models
 	allModels := append(models, stubs...)
-	for _, m := range allModels {
-		g.writeModelRegistration(&b, m, modelOwner[m.Name], enums, extendFieldModules[m.Name])
+	for i, m := range allModels {
+		g.writeModelRegistration(&b, m, modelOwner[m.Name], enums, extendFieldModules[m.Name], modelOwner, i >= len(models))
 	}
 
 	// Register APIs
@@ -368,11 +368,20 @@ func crudParamDecls(model *ast.ModelDecl, enums map[string]bool, update bool) ([
 	return params, optional
 }
 
-// writeModelRegistration generates schema.RegisterModel for one model.
+// writeModelRegistration registers an owned declaration or an extension.
 // extendModules maps fieldName → source module for extend fields.
-func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.ModelDecl, moduleName string, enums map[string]bool, extendModules map[string]string) {
+func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.ModelDecl, moduleName string, enums map[string]bool, extendModules, modelOwner map[string]string, extension bool) {
 	name := m.Name
-	fmt.Fprintf(b, "\tif err := s.RegisterModel(&schema.Model{\n")
+	var policies projectionFields
+	var primaryKey string
+	if extension {
+		b.WriteString("\tif err := s.RegisterModelExtension(&schema.Model{\n")
+		policies = g.projectionFields(name)
+		primaryKey = g.externalModelIDFieldName(name)
+	} else {
+		b.WriteString("\tif err := s.RegisterModel(&schema.Model{\n")
+		primaryKey = primaryKeyFieldName(m)
+	}
 	fmt.Fprintf(b, "\t\tName: %q,\n", name)
 	if moduleName != "" {
 		fmt.Fprintf(b, "\t\tModule: %q,\n", moduleName)
@@ -381,20 +390,13 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 	writeSchemaDirectives(b, "\t\t", m.Directives)
 	modelRelations := g.analyzeRelations(m, enums)
 	g.writeComputedSources(b, m, modelRelations, moduleName)
+	g.writeViaPaths(b, m, modelRelations)
 	fmt.Fprintf(b, "\t\tFields: []schema.Field{\n")
 	relations := relationMap(modelRelations)
-	primaryKey := primaryKeyFieldName(m)
 
 	for _, f := range m.Fields {
-		if f.Type == nil {
-			continue
-		}
-		if hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
-			continue
-		}
-
-		fieldID := g.modelFieldID(name, f.Name)
-		if fieldID == 0 {
+		fieldID := g.readableObjectFieldID(name, f)
+		if fieldID == 0 || (policies != nil && policies[f.Name].hideFromSchema) {
 			continue
 		}
 
@@ -428,7 +430,7 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 			fk = g.inferFederationForeignKey(m, f)
 		}
 		fmt.Fprintf(b, "\t\t\t{ID: %d, Name: %q, Type: schema.%s, TypeName: %q, Nullable: %v, IsList: %v, Relation: true, Module: %q, ForeignKey: %q, RelationKind: schema.%s, LocalKey: %q, RemoteKey: %q, TargetModule: %q",
-			fieldID, f.Name, fieldType, f.Type.Name, f.Type.Nullable, f.Type.IsList, module, fk, schemaRelationKindName(relation.Type), relation.LocalKey, relation.RemoteKey, g.remoteModelModule(relation.TargetName))
+			fieldID, f.Name, fieldType, f.Type.Name, f.Type.Nullable, f.Type.IsList, module, fk, schemaRelationKindName(relation.Type), relation.LocalKey, relation.RemoteKey, g.relationTargetModule(relation.TargetName, modelOwner))
 		if optional {
 			b.WriteString(", HasDefault: true")
 		}
@@ -511,6 +513,15 @@ func writeEnumRegistration(b *strings.Builder, enumDecl *ast.EnumDecl, moduleNam
 	b.WriteString("}})\n")
 }
 
+// Prefer the declaration owner over a module inferred from the type name.
+// One module can contain a complete graph of differently named models.
+func (g *GeneratorContext) relationTargetModule(name string, owners map[string]string) string {
+	if module := owners[name]; module != "" {
+		return module
+	}
+	return g.remoteModelModule(name)
+}
+
 func relationMap(relations []Relation) map[string]Relation {
 	result := make(map[string]Relation, len(relations))
 	for _, relation := range relations {
@@ -525,6 +536,8 @@ func schemaRelationKindName(kind RelationType) string {
 		return "RelationBelongsTo"
 	case HasMany:
 		return "RelationHasMany"
+	case Via:
+		return "RelationVia"
 	default:
 		return "RelationHasOne"
 	}
@@ -536,6 +549,8 @@ func schemaRelationKind(kind RelationType) schema.RelationKind {
 		return schema.RelationBelongsTo
 	case HasMany:
 		return schema.RelationHasMany
+	case Via:
+		return schema.RelationVia
 	default:
 		return schema.RelationHasOne
 	}
@@ -638,17 +653,23 @@ func (g *GeneratorContext) writeAPIRegistrationSchema(b *strings.Builder, api sc
 }
 
 func writeAPIDeprecationSchema(b *strings.Builder, directives []*ast.Directive) {
-	for _, d := range directives {
-		if d.Name != "deprecated" {
-			continue
-		}
-		fmt.Fprintf(b, "\t\tDeprecated: true,\n")
-		if len(d.Args) > 0 {
-			if lit, ok := d.Args[0].Value.(*ast.Literal); ok {
-				fmt.Fprintf(b, "\t\tDeprecatedReason: %q,\n", lit.Value)
-			}
-		}
+	deprecated, reason := schemaAPIDeprecation(directives)
+	if !deprecated {
+		return
 	}
+	b.WriteString("\t\tDeprecated: true,\n")
+	if reason != nil {
+		fmt.Fprintf(b, "\t\tDeprecatedReason: %q,\n", reason.Value)
+	}
+}
+
+func schemaAPIDeprecation(directives []*ast.Directive) (bool, *ast.Literal) {
+	directive := findDirective(directives, "deprecated")
+	if directive == nil || len(directive.Args) == 0 {
+		return directive != nil, nil
+	}
+	reason, _ := directive.Args[0].Value.(*ast.Literal)
+	return true, reason
 }
 
 func (g *GeneratorContext) writeAPIParamSchema(b *strings.Builder, name string, p *ast.ParamDecl, enums map[string]bool, optional bool) {
@@ -739,6 +760,16 @@ func BuildSchemaJSON(result *semantic.Result, enums map[string]bool, config Gene
 }
 
 func (g *GeneratorContext) BuildSchemaJSON(result *semantic.Result, enums map[string]bool) ([]byte, error) {
+	doc, err := g.BuildSchema(result, enums)
+	if err != nil {
+		return nil, err
+	}
+	return doc.ToJSON()
+}
+
+// BuildSchema derives the same typed contract used by the SDK export. Local
+// tools can inspect it without first encoding and then parsing a JSON document.
+func (g *GeneratorContext) BuildSchema(result *semantic.Result, enums map[string]bool) (*schema.Schema, error) {
 	if err := validateSemanticResult(result); err != nil {
 		return nil, err
 	}
@@ -785,7 +816,7 @@ func (g *GeneratorContext) BuildSchemaJSON(result *semantic.Result, enums map[st
 		return nil, err
 	}
 	s.InferTypeUsage()
-	return s.ToJSON()
+	return s, nil
 }
 
 func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.Result, enums map[string]bool) error {
@@ -796,7 +827,11 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 		for _, m := range file.Models {
 			modelModule[m.Name] = modName
 			modelDecls[m.Name] = m
-			if err := s.RegisterModel(g.schemaModelFromDecl(m, modName, enums)); err != nil {
+		}
+	}
+	for _, file := range result.Files {
+		for _, m := range file.Models {
+			if err := s.RegisterModel(g.schemaModelFromDecl(m, modelModule, enums)); err != nil {
 				return err
 			}
 		}
@@ -805,22 +840,26 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 	for _, file := range result.Files {
 		modName := moduleNameFromFile(file.Name)
 		for _, ext := range file.Extends {
-			stub := &schema.Model{Name: ext.Name, Module: modelModule[ext.Name]}
+			stub := &schema.Model{Name: ext.Name, Module: g.relationTargetModule(ext.Name, modelModule)}
 			owner := modelDecls[ext.Name]
+			policies := g.projectionFields(ext.Name)
+			primaryKey := g.externalModelIDFieldName(ext.Name)
 			extendModel := &ast.ModelDecl{Name: ext.Name, Fields: ext.Fields}
 			relations := relationMap(g.analyzeRelations(extendModel, enums))
 			for _, f := range ext.Fields {
-				if owner != nil && modelDeclHasField(owner, f.Name) {
+				if (owner != nil && modelDeclHasField(owner, f.Name)) || policies[f.Name].hideFromSchema {
 					continue
 				}
 				relation, relationFound := relations[f.Name]
-				field, ok := g.schemaFieldFromDecl(extendModel, f, "", enums, relation, relationFound)
+				field, ok := g.schemaFieldFromDecl(extendModel, f, primaryKey, enums, relation, relationFound, modelModule)
 				if !ok {
 					continue
 				}
-				field.Module = modName
-				if field.Relation {
-					field.ForeignKey = g.inferFederationForeignKey(&ast.ModelDecl{Name: ext.Name}, f)
+				if !g.ownerModelHasField(ext.Name, f.Name) {
+					field.Module = modName
+					if field.Relation {
+						field.ForeignKey = g.inferFederationForeignKey(&ast.ModelDecl{Name: ext.Name}, f)
+					}
 				}
 				stub.Fields = append(stub.Fields, field)
 			}
@@ -832,15 +871,17 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 	return nil
 }
 
-func (g *GeneratorContext) schemaModelFromDecl(model *ast.ModelDecl, module string, enums map[string]bool) *schema.Model {
+func (g *GeneratorContext) schemaModelFromDecl(model *ast.ModelDecl, owners map[string]string, enums map[string]bool) *schema.Model {
+	module := owners[model.Name]
 	result := &schema.Model{Name: model.Name, Module: module, Description: model.Doc, Directives: schemaDirectiveNames(model.Directives)}
 	primaryKey := primaryKeyFieldName(model)
 	modelRelations := g.analyzeRelations(model, enums)
 	result.ComputedSources = g.computedModelSources(model, modelRelations, module)
+	result.ViaPaths = g.viaPaths(model, modelRelations)
 	relations := relationMap(modelRelations)
 	for _, field := range model.Fields {
 		relation, relationFound := relations[field.Name]
-		converted, ok := g.schemaFieldFromDecl(model, field, primaryKey, enums, relation, relationFound)
+		converted, ok := g.schemaFieldFromDecl(model, field, primaryKey, enums, relation, relationFound, owners)
 		if ok {
 			result.Fields = append(result.Fields, converted)
 		}
@@ -848,7 +889,7 @@ func (g *GeneratorContext) schemaModelFromDecl(model *ast.ModelDecl, module stri
 	return result
 }
 
-func (g *GeneratorContext) schemaFieldFromDecl(model *ast.ModelDecl, field *ast.FieldDecl, primaryKey string, enums map[string]bool, relation Relation, relationFound bool) (schema.Field, bool) {
+func (g *GeneratorContext) schemaFieldFromDecl(model *ast.ModelDecl, field *ast.FieldDecl, primaryKey string, enums map[string]bool, relation Relation, relationFound bool, owners map[string]string) (schema.Field, bool) {
 	if field.Type == nil || hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
 		return schema.Field{}, false
 	}
@@ -870,7 +911,7 @@ func (g *GeneratorContext) schemaFieldFromDecl(model *ast.ModelDecl, field *ast.
 		result.RelationKind = schemaRelationKind(relation.Type)
 		result.LocalKey = relation.LocalKey
 		result.RemoteKey = relation.RemoteKey
-		result.TargetModule = g.remoteModelModule(relation.TargetName)
+		result.TargetModule = g.relationTargetModule(relation.TargetName, owners)
 	}
 	return result, true
 }
@@ -894,9 +935,8 @@ func inferForeignKey(m *ast.ModelDecl, f *ast.FieldDecl, enums map[string]bool) 
 func (g *GeneratorContext) inferForeignKey(m *ast.ModelDecl, f *ast.FieldDecl, enums map[string]bool) string {
 	// Check explicit @by directive
 	byDir := findDirective(f.Directives, "by")
-	if byDir != nil {
-		remoteKey, _ := extractByArgs(byDir)
-		return remoteKey
+	if _, target := byDir.ByFields(); target != nil {
+		return target.Name
 	}
 	// Auto-infer: hasMany/hasOne use "{modelName}{PrimaryKey}".
 	if f.Type != nil && f.Type.IsList {
@@ -906,10 +946,9 @@ func (g *GeneratorContext) inferForeignKey(m *ast.ModelDecl, f *ast.FieldDecl, e
 }
 
 func (g *GeneratorContext) inferFederationForeignKey(model *ast.ModelDecl, field *ast.FieldDecl) string {
-	if by := findDirective(field.Directives, "by"); by != nil {
-		if remote, _ := extractByArgs(by); remote != "" {
-			return remote
-		}
+	by := findDirective(field.Directives, "by")
+	if _, target := by.ByFields(); target != nil {
+		return target.Name
 	}
 	return g.relationForeignKeyName(model)
 }
@@ -927,11 +966,15 @@ func (g *GeneratorContext) buildSchemaAPIs(s *schema.Schema, result *semantic.Re
 		if info.internal {
 			continue
 		}
+		deprecated, reason := schemaAPIDeprecation(info.directives)
 		a := &schema.API{
 			ID: g.apiID(info.name), Name: info.name, Module: info.moduleName,
 			Description: info.description, Directives: schemaDirectiveNames(info.directives),
 			Paginated: info.paginated, DefaultPageSize: info.defaultPageSize,
-			Stream: info.stream, Query: info.query,
+			Stream: info.stream, Query: info.query, Deprecated: deprecated,
+		}
+		if reason != nil {
+			a.DeprecatedReason = reason.Value
 		}
 		if t := info.returnType; t != nil {
 			a.ReturnType = t.Name

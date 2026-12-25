@@ -153,7 +153,7 @@ func TestServerInitialize(t *testing.T) {
 	if !strings.Contains(resp, "luxo-lsp") {
 		t.Error("expected server name in response")
 	}
-	if !strings.Contains(resp, `"textDocumentSync":1`) {
+	if !strings.Contains(resp, `"textDocumentSync":{"openClose":true,"change":1,"save":true}`) {
 		t.Error("expected textDocumentSync capability")
 	}
 	if !strings.Contains(resp, `"hoverProvider":true`) {
@@ -2734,7 +2734,9 @@ func TestMultiLineCRUDCompletion(t *testing.T) {
   userId: Int
 }
 api test(): Int {
-  val order = Order.find(    userId: 1)
+  val order = Order.find(
+    userId: 1
+  )
   0
 }`)
 	// completion on line 6, inside multi-line find() call

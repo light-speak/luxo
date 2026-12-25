@@ -393,8 +393,6 @@ func sealedProofExpr(expr ast.Expr, name string) sealedFlow {
 		return operand
 	case *ast.ElvisExpr:
 		return sealedProofExpr(e.Left, name).then(next.either(sealedProofExpr(e.Right, name)))
-	case *ast.BangElvisExpr:
-		return sealedProofExpr(e.Left, name).then(next.either(sealedProofExpr(e.Right, name)))
 	case *ast.WhenExpr:
 		return sealedProofWhen(e, name)
 	case *ast.LambdaExpr:

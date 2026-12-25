@@ -12,7 +12,7 @@ func TestGeneratedShadowedExistsGuard(t *testing.T) {
 	runGeneratedFixture(t, `
 fn exists(value: Boolean): Boolean { return value }
 fn requireFlag(value: Boolean): Boolean {
- exists(value) ?: throw error.NotFound
+ if !exists(value) { throw error.NotFound }
  return true
 }
 `, `package generated

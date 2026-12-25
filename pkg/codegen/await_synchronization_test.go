@@ -734,7 +734,7 @@ func TestGeneratedAwaitChecksStorageBehindModelPointers(t *testing.T) {
 const awaitModelAliasBoundaries = `model Node @noTime {
  id: Int @id
  parentId: Int?
- parent: Node? @by(id, parentId)
+ parent: Node? @by(parentId -> id)
  value: Int
  other: Int
  optional: Int?

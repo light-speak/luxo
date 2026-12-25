@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/light-speak/luxo/internal/compilerdiag"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/parser"
@@ -24,8 +26,12 @@ type Document struct {
 	Result  *semantic.Result
 	Tokens  []token.Token
 
-	lexErrors   []lexer.Error
-	parseErrors []parser.Error
+	path                string
+	contractRoot        string
+	lexErrors           []lexer.Error
+	parseErrors         []parser.Error
+	analysisRevision    uint64
+	contractDiagnostics []compilerdiag.Issue
 }
 
 type siblingSource struct {
@@ -42,15 +48,18 @@ type documentAnalysis struct {
 
 // DocumentStore manages all open documents.
 type DocumentStore struct {
-	mu            sync.RWMutex
-	docs          map[string]*Document
-	revision      uint64
-	analyzeMu     sync.Mutex
-	debounceTimer *time.Timer
-	debounceMu    sync.Mutex
-	siblingCache  []siblingSource
-	siblingDirty  bool   // true when sibling cache needs refresh
-	OnAnalyzed    func() // called after analyzeAll completes (for pushing diagnostics)
+	mu              sync.RWMutex
+	docs            map[string]*Document
+	revision        uint64
+	analyzeMu       sync.Mutex
+	debounceTimer   *time.Timer
+	debounceMu      sync.Mutex
+	siblingCache    []siblingSource
+	unreadableRoots map[string]bool
+	siblingDirty    bool // true when sibling cache needs refresh
+	contractRefresh map[string]bool
+	contracts       map[string]contractDiagnostics
+	OnAnalyzed      func() // called after analyzeAll completes (for pushing diagnostics)
 }
 
 const analyzeDebounce = 100 * time.Millisecond
@@ -58,22 +67,23 @@ const analyzeDebounce = 100 * time.Millisecond
 // NewDocumentStore creates a new document store.
 func NewDocumentStore() *DocumentStore {
 	return &DocumentStore{
-		docs: make(map[string]*Document),
+		docs:            make(map[string]*Document),
+		contractRefresh: make(map[string]bool),
+		contracts:       make(map[string]contractDiagnostics),
 	}
 }
 
 // Open adds or updates a document and triggers analysis.
 func (s *DocumentStore) Open(uri string, version int, content string) *Document {
-	doc := &Document{
-		URI:     uri,
-		Version: version,
-		Content: content,
-	}
+	doc := newDocument(uri)
+	doc.Version = version
+	doc.Content = content
 
 	s.mu.Lock()
-	s.docs[uri] = doc
+	s.docs[uri] = &doc
 	s.revision++
 	s.siblingDirty = true // new file opened, refresh sibling discovery
+	s.refreshContract(doc.contractRoot)
 	s.mu.Unlock()
 
 	s.analyzeAll()
@@ -84,14 +94,23 @@ func (s *DocumentStore) Open(uri string, version int, content string) *Document 
 // Rapid keystrokes only trigger one analysis after the last keystroke.
 func (s *DocumentStore) Update(uri string, version int, content string) *Document {
 	s.mu.Lock()
-	doc := Document{URI: uri}
+	var doc Document
 	if previous := s.docs[uri]; previous != nil {
+		if version <= previous.Version {
+			s.mu.Unlock()
+			return previous
+		}
 		doc = *previous
 	} else {
+		doc = newDocument(uri)
 		s.siblingDirty = true
 	}
 	doc.Version = version
 	doc.Content = content
+	doc.analysisRevision = 0
+	doc.contractDiagnostics = nil
+	delete(s.contracts, doc.contractRoot)
+	delete(s.contractRefresh, doc.contractRoot)
 	// Keep stale File/Result/Tokens for completions — analyzeAll will overwrite
 	s.docs[uri] = &doc
 	s.revision++
@@ -99,6 +118,18 @@ func (s *DocumentStore) Update(uri string, version int, content string) *Documen
 
 	s.scheduleAnalysis()
 	return s.Get(uri)
+}
+
+func newDocument(uri string) Document {
+	path := URIToPath(uri)
+	return Document{URI: uri, path: path, contractRoot: sourceContractRoot(path)}
+}
+
+func (d *Document) sourcePath() string {
+	if d.path != "" {
+		return d.path
+	}
+	return URIToPath(d.URI)
 }
 
 // scheduleAnalysis debounces analysis — resets the timer on each call.
@@ -120,15 +151,36 @@ func (s *DocumentStore) Get(uri string) *Document {
 	return s.docs[uri]
 }
 
+// currentAnalysis returns only the immutable snapshot of the current store state.
+func (s *DocumentStore) currentAnalysis(uri string) *Document {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	doc := s.docs[uri]
+	if doc == nil || doc.analysisRevision == 0 || doc.analysisRevision != s.revision {
+		return nil
+	}
+	return doc
+}
+
 // Close removes a document and re-analyzes remaining documents.
 func (s *DocumentStore) Close(uri string) {
 	s.mu.Lock()
+	doc := s.docs[uri]
 	delete(s.docs, uri)
 	s.revision++
 	s.siblingDirty = true
+	if doc != nil {
+		root := doc.contractRoot
+		delete(s.contracts, root)
+		delete(s.contractRefresh, root)
+		if s.hasContractProject(root) {
+			s.refreshContract(root)
+		}
+	}
 	remaining := len(s.docs)
 	if remaining == 0 {
 		s.siblingCache = nil
+		s.unreadableRoots = nil
 	}
 	s.mu.Unlock()
 	if remaining > 0 {
@@ -136,12 +188,37 @@ func (s *DocumentStore) Close(uri string) {
 	}
 }
 
-func (s *DocumentStore) watchedFilesChanged(sourceChanged bool) {
+func (s *DocumentStore) saved(uri string) {
 	s.mu.Lock()
+	doc := s.docs[uri]
+	if doc == nil || doc.contractRoot == "" {
+		s.mu.Unlock()
+		return
+	}
 	s.revision++
-	s.siblingDirty = s.siblingDirty || sourceChanged
+	s.siblingDirty = true
+	s.refreshContract(doc.contractRoot)
 	s.mu.Unlock()
 	s.scheduleAnalysis()
+}
+
+func (s *DocumentStore) watchedFilesChanged(sourceChanged, policyChanged bool, roots map[string]bool) {
+	s.mu.Lock()
+	changed := sourceChanged || policyChanged
+	for root := range roots {
+		if s.hasContractProject(root) {
+			s.refreshContract(root)
+			changed = true
+		}
+	}
+	if changed {
+		s.revision++
+		s.siblingDirty = s.siblingDirty || sourceChanged
+	}
+	s.mu.Unlock()
+	if changed {
+		s.scheduleAnalysis()
+	}
 }
 
 // analyzeAll runs analysis on all open documents together for cross-file resolution.
@@ -158,17 +235,21 @@ func (s *DocumentStore) analyzeAll() {
 	}
 	// Refresh disk discovery only when the source files may have changed.
 	if s.siblingDirty {
-		s.siblingCache = s.discoverSiblingFiles(docs)
+		s.siblingCache, s.unreadableRoots = s.discoverSiblingFiles(docs)
 		s.siblingDirty = false
 	}
-	siblings := s.siblingCache // copy slice header under lock
+	siblings, unreadableRoots := s.siblingCache, s.unreadableRoots
+	var refresh map[string]bool
+	if len(s.contractRefresh) != 0 {
+		refresh = maps.Clone(s.contractRefresh)
+	}
 	s.mu.Unlock()
 
 	// Only open files need editor tokens and diagnostics.
 	results := make([]documentAnalysis, len(docs))
 	files := make([]*ast.File, 0, len(docs)+len(siblings))
 	for i, doc := range docs {
-		results[i] = parseDocument(doc.Content, URIToPath(doc.URI))
+		results[i] = parseDocument(doc.Content, doc.sourcePath())
 		files = append(files, results[i].file)
 	}
 	for _, sibling := range siblings {
@@ -177,15 +258,19 @@ func (s *DocumentStore) analyzeAll() {
 	}
 
 	// Phase 2: analyze each project independently with its own policy catalog.
-	s.publishAnalysis(revision, docs, results, analyzeProjects(files))
+	s.publishAnalysis(revision, docs, results, analyzeProjects(files), checkProjectContracts(refresh, unreadableRoots, docs, siblings))
 }
 
 // publishAnalysis keeps snapshots immutable and discards results for superseded input.
-func (s *DocumentStore) publishAnalysis(revision uint64, docs []*Document, results []documentAnalysis, semantics map[*ast.File]*semantic.Result) {
+func (s *DocumentStore) publishAnalysis(revision uint64, docs []*Document, results []documentAnalysis, semantics map[*ast.File]*semantic.Result, contracts map[string]contractDiagnostics) {
 	s.mu.Lock()
 	if s.revision != revision {
 		s.mu.Unlock()
 		return
+	}
+	for root, diagnostics := range contracts {
+		s.contracts[root] = diagnostics
+		delete(s.contractRefresh, root)
 	}
 	for i, doc := range docs {
 		analyzed := *doc
@@ -194,6 +279,13 @@ func (s *DocumentStore) publishAnalysis(revision uint64, docs []*Document, resul
 		analyzed.File = results[i].file
 		analyzed.parseErrors = results[i].parseErrors
 		analyzed.Result = semantics[results[i].file]
+		analyzed.analysisRevision = revision
+		if contract := s.contracts[doc.contractRoot]; contract != nil {
+			analyzed.contractDiagnostics = append([]compilerdiag.Issue(nil), contract[results[i].file.Name]...)
+			analyzed.contractDiagnostics = append(analyzed.contractDiagnostics, contract[""]...)
+		} else {
+			analyzed.contractDiagnostics = nil
+		}
 		s.docs[doc.URI] = &analyzed
 	}
 	s.mu.Unlock()
@@ -214,12 +306,12 @@ func parseDocument(content, path string) documentAnalysis {
 
 // discoverSiblingFiles finds .luxo files in the same origin/ directory
 // that aren't already open. Reads them from disk.
-func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []siblingSource {
+func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) ([]siblingSource, map[string]bool) {
 	// Find origin/ directories from open files
 	originDirs := make(map[string]bool)
 	openPaths := make(map[string]bool)
 	for _, doc := range openDocs {
-		p := URIToPath(doc.URI)
+		p := doc.sourcePath()
 		openPaths[p] = true
 		if origin := documentOrigin(p); origin != "" {
 			originDirs[origin] = true
@@ -227,10 +319,15 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []siblingSour
 	}
 
 	var discovered []siblingSource
+	unreadable := make(map[string]bool)
 	for originDir := range originDirs {
 		// Walk origin/ recursively for .luxo files
 		filepath.WalkDir(originDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				unreadable[filepath.Dir(originDir)] = true
+				return nil
+			}
+			if d.IsDir() {
 				return nil
 			}
 			if !strings.HasSuffix(path, ".luxo") {
@@ -241,173 +338,86 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) []siblingSour
 			}
 			content, err := os.ReadFile(path)
 			if err != nil {
+				unreadable[filepath.Dir(originDir)] = true
 				return nil
 			}
 			discovered = append(discovered, siblingSource{path: path, content: string(content)})
 			return nil
 		})
 	}
-	return discovered
+	return discovered, unreadable
 }
 
-// Diagnostics returns all LSP diagnostics (lexer + parser + semantic errors).
+// Diagnostics returns compiler diagnostics in the editor's coordinate system.
 func (d *Document) Diagnostics() []Diagnostic {
-	var diags []Diagnostic
+	return d.diagnostics(false)
+}
 
-	// lexer errors
-	for _, err := range d.lexErrors {
-		diags = append(diags, Diagnostic{
-			Range:    tokenPosToRange(err.Pos, 1),
-			Severity: 1,
-			Source:   "luxo/lexer",
-			Message:  err.Message,
-		})
+func (d *Document) diagnostics(withFixData bool) []Diagnostic {
+	var diagnostics []Diagnostic
+	if count := len(d.lexErrors) + len(d.parseErrors) + len(d.contractDiagnostics); count != 0 {
+		diagnostics = make([]Diagnostic, 0, count)
 	}
-
-	// parser errors
-	for _, err := range d.parseErrors {
-		diags = append(diags, Diagnostic{
-			Range:    tokenPosToRange(err.Pos, 1),
-			Severity: 1,
-			Source:   "luxo/parser",
-			Message:  err.Message,
-		})
+	compilerdiag.VisitFile(d.Content, d.sourcePath(), d.Tokens, d.lexErrors, d.parseErrors, d.Result, func(issue compilerdiag.Issue) {
+		diagnostics = append(diagnostics, d.editorDiagnostic(issue, withFixData))
+	})
+	for _, issue := range d.contractDiagnostics {
+		diagnostics = append(diagnostics, d.editorDiagnostic(issue, false))
 	}
+	return diagnostics
+}
 
-	// semantic errors — only for this file
-	if d.Result != nil {
-		filename := URIToPath(d.URI)
-		for _, err := range d.Result.Errors {
-			if err.Pos.File != filename && err.Pos.File != "" {
-				continue
-			}
-			msg := err.Message
-			if err.Suggestion != "" {
-				msg += " (" + err.Suggestion + ")"
-			}
-			diags = append(diags, Diagnostic{
-				Range:    tokenPosToRange(err.Pos, 1),
-				Severity: 1,
-				Source:   "luxo/semantic",
-				Message:  msg,
-			})
-		}
-		for _, warn := range d.Result.Warnings {
-			if warn.Pos.File != filename && warn.Pos.File != "" {
-				continue
-			}
-			warnLen := warn.NameLen
-			if warnLen < 1 {
-				warnLen = 1
-			}
-			diags = append(diags, Diagnostic{
-				Range:    tokenPosToRange(warn.Pos, warnLen),
-				Severity: 2,
-				Source:   "luxo/semantic",
-				Message:  warn.Message,
-			})
-		}
-	}
-
-	return diags
+func (d *Document) compilerIssues() []compilerdiag.Issue {
+	return compilerdiag.ForFile(d.Content, d.sourcePath(), d.Tokens, d.lexErrors, d.parseErrors, d.Result)
 }
 
 // TokenAt returns the token at the given LSP position.
 func (d *Document) TokenAt(pos Position) *token.Token {
-	for i := range d.Tokens {
-		t := &d.Tokens[i]
-		tLine := t.Pos.Line - 1 // LSP 0-based
-		tCol := t.Pos.Col - 1
-		if tLine == pos.Line && tCol <= pos.Character && pos.Character < tCol+len(t.Val) {
-			return t
-		}
+	c, ok := cursorAt(d.Content, pos)
+	if !ok {
+		return nil
 	}
-	return nil
+	return d.tokenAtOffset(c.offset)
 }
 
 // WordAt returns the word at the given LSP position.
 func (d *Document) WordAt(pos Position) string {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
-		return ""
-	}
-	line := lines[pos.Line]
-	if pos.Character >= len(line) {
-		return ""
-	}
-
-	start := pos.Character
-	for start > 0 && isIdentChar(line[start-1]) {
-		start--
-	}
-	end := pos.Character
-	for end < len(line) && isIdentChar(line[end]) {
-		end++
-	}
-	if start == end {
-		return ""
-	}
-	return line[start:end]
+	c, _ := cursorAt(d.Content, pos)
+	return c.word()
 }
 
-// CharAt returns the character at the given LSP position.
+// CharAt returns the byte at the given position.
 func (d *Document) CharAt(pos Position) byte {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
+	c, ok := cursorAt(d.Content, pos)
+	if !ok || c.offset == len(d.Content) || d.Content[c.offset] == '\n' {
 		return 0
 	}
-	line := lines[pos.Line]
-	if pos.Character >= len(line) {
-		return 0
-	}
-	return line[pos.Character]
+	return d.Content[c.offset]
 }
 
-// PrevChar returns the character before the given position.
+// PrevChar returns the byte before the given position.
 func (d *Document) PrevChar(pos Position) byte {
-	if pos.Character > 0 {
-		lines := strings.Split(d.Content, "\n")
-		if pos.Line < len(lines) && pos.Character-1 < len(lines[pos.Line]) {
-			return lines[pos.Line][pos.Character-1]
-		}
-	}
-	return 0
+	c, _ := cursorAt(d.Content, pos)
+	return c.previous()
 }
 
 // IsNamedArgLabel checks if the word at pos is a named argument label (followed by ':').
 func (d *Document) IsNamedArgLabel(pos Position) bool {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
-		return false
-	}
-	line := lines[pos.Line]
-	// find end of word
-	end := pos.Character
-	for end < len(line) && isIdentChar(line[end]) {
-		end++
-	}
-	// skip whitespace after word
-	for end < len(line) && line[end] == ' ' {
-		end++
-	}
-	return end < len(line) && line[end] == ':'
+	c, ok := cursorAt(d.Content, pos)
+	return ok && strings.HasPrefix(strings.TrimLeft(c.source[c.end:], " \t"), ":")
 }
 
 // FindEnclosingCall returns the function name and model name of a CRUD call enclosing pos.
 // Supports multi-line calls by scanning backward across lines.
 func (d *Document) FindEnclosingCall(pos Position) (funcName string, modelName string) {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
+	cursor, ok := cursorAt(d.Content, pos)
+	if !ok {
 		return "", ""
 	}
-
-	// build a flat string from start of file to cursor, tracking line positions
+	lines := strings.Split(d.Content, "\n")
 	parenDepth := 0
 	lineIdx := pos.Line
-	col := pos.Character
-	if col >= len(lines[lineIdx]) {
-		col = len(lines[lineIdx]) - 1
-	}
+	col := cursor.offset - (strings.LastIndexByte(d.Content[:cursor.offset], '\n') + 1) - 1
 
 	for lineIdx >= 0 {
 		line := lines[lineIdx]
@@ -477,75 +487,25 @@ func (d *Document) extractCallInfo(lines []string, lineIdx, parenCol int) (strin
 
 // IsAfterAt checks if the word at pos is preceded by '@' (directive context).
 func (d *Document) IsAfterAt(pos Position) bool {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
-		return false
-	}
-	line := lines[pos.Line]
-	start := pos.Character
-	for start > 0 && isIdentChar(line[start-1]) {
-		start--
-	}
-	return start > 0 && line[start-1] == '@'
+	c, _ := cursorAt(d.Content, pos)
+	return c.after('@')
 }
 
-// IsAfterDot checks if the word at pos is preceded by a dot (member access context).
+// IsAfterDot checks if a dot precedes the current member.
 func (d *Document) IsAfterDot(pos Position) bool {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
-		return false
-	}
-	line := lines[pos.Line]
-	start := pos.Character
-	for start > 0 && isIdentChar(line[start-1]) {
-		start--
-	}
-	return start > 0 && line[start-1] == '.'
+	c, _ := cursorAt(d.Content, pos)
+	return c.after('.')
 }
 
 // IsAfterItDot checks if the word at pos is preceded by "it." (model field access).
 func (d *Document) IsAfterItDot(pos Position) bool {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
-		return false
-	}
-	line := lines[pos.Line]
-	// find start of current word
-	start := pos.Character
-	for start > 0 && isIdentChar(line[start-1]) {
-		start--
-	}
-	// check if preceded by "it."
-	if start >= 3 && line[start-3:start] == "it." {
-		return true
-	}
-	return false
+	return d.ObjectBeforeDot(pos) == "it"
 }
 
-// ObjectBeforeDot returns the identifier name before the dot at the given position.
+// ObjectBeforeDot returns the identifier before a regular or safe member access.
 func (d *Document) ObjectBeforeDot(pos Position) string {
-	lines := strings.Split(d.Content, "\n")
-	if pos.Line >= len(lines) {
-		return ""
-	}
-	line := lines[pos.Line]
-	start := pos.Character
-	for start > 0 && isIdentChar(line[start-1]) {
-		start--
-	}
-	if start < 2 || line[start-1] != '.' {
-		return ""
-	}
-	objEnd := start - 1
-	objStart := objEnd - 1
-	for objStart >= 0 && isIdentChar(line[objStart]) {
-		objStart--
-	}
-	objStart++
-	if objStart >= objEnd {
-		return ""
-	}
-	return line[objStart:objEnd]
+	c, _ := cursorAt(d.Content, pos)
+	return c.receiver()
 }
 
 // FindEnclosingObjectType returns the type name of an enclosing object construction.

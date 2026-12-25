@@ -26,10 +26,10 @@ func contractFile(t *testing.T, path string) []byte {
 func TestLockV3DeclaresOnlyRegisteredMethods(t *testing.T) {
 	writeGlobalGenerationProject(t, map[string]string{
 		"catalog/main": `model User @noTime { id: Int @id name: String }
-model Project @noTime { id: Int @id ownerId: Int owner: User @by(id, ownerId) }
+model Project @noTime { id: Int @id ownerId: Int owner: User @by(ownerId -> id) }
 api quantity(value: Int = 9): Int { return value }
 fn internalPrice(qty: Int): Int @service { return qty }`,
-		"billing/main": `extend Project { id: Int ownerId: Int owner: User @by(id, ownerId) }
+		"billing/main": `extend Project { id: Int ownerId: Int owner: User @by(ownerId -> id) }
 extend User { id: Int name: String }
 api invoice(): Int { return 1 }`,
 	})

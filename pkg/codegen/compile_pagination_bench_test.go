@@ -25,13 +25,13 @@ func BenchmarkPaginationCandidate(b *testing.B) {
 		{"mapped", `model Node @noTime { id: Int @id } api page(): [Node] @paginate { val rows = Node.all() return for row in rows { row } }`},
 		{"manual", `model Node @noTime { id: Int @id } api page(): [Node] @paginate { return [Node { id: 1 }, Node { id: 2 }] }`},
 		{"manual-loop", `model Node @noTime { id: Int @id } api page(): [Node] @paginate { var rows = [Node { id: 1 }] for id in [2] { rows = [Node { id: id }] } return rows }`},
-		{"inputs", `model Node @noTime { id: Int @id } event Counted(count: Int) api page(): [Node] @paginate { val rows = [Node { id: 1 }, Node { id: 2 }] val label = "rows=${rows.size()}" rows.size() > 4 !: throw error.Conflict for index in 1..rows.size() { val value = index } async { val count = rows.size() } emit Counted(count: rows.size()) return rows }`},
+		{"inputs", `model Node @noTime { id: Int @id } event Counted(count: Int) api page(): [Node] @paginate { val rows = [Node { id: 1 }, Node { id: 2 }] val label = "rows=${rows.size()}" if rows.size() > 4 { throw error.Conflict } for index in 1..rows.size() { val value = index } async { val count = rows.size() } emit Counted(count: rows.size()) return rows }`},
 		{"object-direct", `model Node @noTime { id: Int @id } type Box { rows: [Node] } api page(): [Node] @paginate { return Box { rows: Node.select().all() }.rows }`},
 		{"object-nested", `model Node @noTime { id: Int @id } type Box { rows: [Node] } type Outer { box: Box } api page(): [Node] @paginate { val outer = Outer { box: Box { rows: Node.select().all() } } return outer.box.rows }`},
 		{"object-write", `model Node @noTime { id: Int @id } type Box { rows: [Node] } api page(): [Node] @paginate { val box = Box { rows: [] } box.rows = Node.select().all() return box.rows }`},
 		{"object-copy", `model Node @noTime { id: Int @id } type Box { rows: [Node] } api page(): [Node] @paginate { val box = Box { rows: Node.select().all() } val alias = box box.rows = [] return alias.rows }`},
 		{"object-nullable", `model Node @noTime { id: Int @id } type Box { rows: [Node] } api page(): [Node] @paginate { val box: Box? = Box { rows: Node.select().all() } val alias = box ?: throw error.NotFound alias.rows = [] return (box ?: throw error.NotFound).rows }`},
-		{"outer-literal", `model Node @noTime { id: Int @id } model Holder @noTime { id: Int @id rows: [Node] @by(id, id) } api page(): [Holder] @paginate { return [Holder { id: 1, rows: Node.all() }] }`},
+		{"outer-literal", `model Node @noTime { id: Int @id } model Holder @noTime { id: Int @id rows: [Node] @by(id -> id) } api page(): [Holder] @paginate { return [Holder { id: 1, rows: Node.all() }] }`},
 	} {
 		tokens, lexErrors := lexer.New(sample.source, "page.luxo").Tokenize()
 		file, parseErrors := parser.New(tokens).Parse("page.luxo")

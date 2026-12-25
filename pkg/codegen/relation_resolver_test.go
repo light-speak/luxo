@@ -66,8 +66,8 @@ const nestedRelationBatchSource = `
 model Node @noTime {
  id: Int @id
  parentId: Int?
- parent: Node? @by(id, parentId)
- children: [Node] @by(parentId, id)
+ parent: Node? @by(parentId -> id)
+ children: [Node] @by(id -> parentId)
 }
 `
 
@@ -79,8 +79,8 @@ func TestGeneratedNestedRelationsBatchAcrossParents(t *testing.T) {
 
 func TestGeneratedNestedRelationsPostgres(t *testing.T) {
 	runGeneratedFixture(t, `
-model User @noTime { id: Int @id posts: [Post] @by(userId, id) }
-model Post @noTime { id: Int @id userId: Int comments: [Comment] @by(postId, id) val commentCount: Int get @count(comments) }
+model User @noTime { id: Int @id posts: [Post] @by(id -> userId) }
+model Post @noTime { id: Int @id userId: Int comments: [Comment] @by(id -> postId) val commentCount: Int get @count(comments) }
 model Comment @noTime { id: Int @id postId: Int }
 api queryUsers(): [User] { return User.all() }
 api listTop10Users

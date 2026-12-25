@@ -1419,3 +1419,40 @@ func TestDetectRenamesNotInDesired(t *testing.T) {
 		t.Errorf("new name not in desired should not be rename, got %v", renames)
 	}
 }
+
+func TestExtractIndexFieldsKeepsDeclaredOrderAndQuotedNames(t *testing.T) {
+	d := &ast.Directive{Name: "index", Args: []*ast.NamedArg{{Name: "fields", Value: &ast.ListExpr{Items: []ast.Expr{
+		&ast.Literal{Kind: token.String, Value: "userName"}, &ast.Ident{Name: "ownerId"},
+	}}}}}
+	if got := strings.Join(extractIndexFields(d), ","); got != "user_name,owner_id" {
+		t.Fatal(got)
+	}
+	d.Args[0].Value.(*ast.ListExpr).Items[0] = &ast.Literal{Kind: token.Int, Value: "1"}
+	if got := extractIndexFields(d); len(got) != 0 {
+		t.Fatalf("invalid index emitted a subset: %v", got)
+	}
+}
+
+func TestViaHasNoPhysicalColumnOrIndex(t *testing.T) {
+	baseline := strings.Replace(viaSource, "teams: [Team] @via(memberships.team)", "", 1)
+	posted := strings.Replace(viaSource, "Membership @noTime", `Membership @noTime @index(fields: ["account", teamId])`, 1)
+	before, err := ComputeState(analyzePermissionFixture(t, baseline), nil, pgDialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := ComputeState(analyzePermissionFixture(t, viaSource), nil, pgDialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ops := mustMigrationDiff(t, before, after, nil); len(ops) != 0 {
+		t.Fatalf("projected alias changed storage: %v", ops)
+	}
+	indexed, err := ComputeState(analyzePermissionFixture(t, posted), nil, pgDialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, _, err := GenerateMigrationSQL(mustMigrationDiff(t, after, indexed, nil), indexed, pgDialect())
+	if err != nil || !strings.Contains(up, `"account", "team_id"`) {
+		t.Fatalf("incorrect composite index: %v %s", err, up)
+	}
+}

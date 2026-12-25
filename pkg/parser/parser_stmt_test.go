@@ -18,8 +18,8 @@ func TestParseBlockAllocatesOneShortStatementSlice(t *testing.T) {
 	allocations := testing.AllocsPerRun(20, func() {
 		parser := New(tokens)
 		block := parser.parseBlock()
-		if len(block.Stmts) != 5 || len(parser.errors) != 0 {
-			t.Fatalf("failed to parse all statements: %d %v", len(block.Stmts), parser.errors)
+		if len(block.Stmts) != 5 || parser.errors.len() != 0 {
+			t.Fatalf("failed to parse all statements: %d %v", len(block.Stmts), parser.errors.values())
 		}
 	})
 	if allocations > 12 {
@@ -421,7 +421,7 @@ func TestExpectIdentErrorPathDirect(t *testing.T) {
 	if !panicked {
 		t.Error("expected expectIdent to panic with bailout")
 	}
-	if len(p.errors) == 0 {
+	if p.errors.len() == 0 {
 		t.Error("expected error from expectIdent")
 	}
 }

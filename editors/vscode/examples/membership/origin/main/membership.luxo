@@ -1,0 +1,42 @@
+model Account @noTime {
+  id: Int @id
+  memberships: [Membership] @by(id -> accountId)
+  teams: [Team] @via(memberships.team)
+}
+
+model Membership @noTime {
+  id: Int @id
+  accountId: Int
+  teamId: Int
+  team: Team @by(teamId -> id)
+}
+
+model Team @noTime {
+  id: Int @id
+  name: String
+}
+
+enum Decision {
+  BLOCKED
+  PENDING
+  READY
+}
+
+error ReviewRequired {
+  code: 409
+  message: "A review is required"
+}
+
+api accountTeams(accountId: Int): Account {
+  val account = Account.load(accountId) ?: throw error.NotFound
+  return account
+}
+
+api reviewDecision(score: Int, minimum: Int, allowed: Boolean, reviewed: Boolean? = null): Decision {
+  if !allowed { throw ReviewRequired }
+  return when {
+    score < 0 -> Decision.BLOCKED
+    (score >= minimum) && (reviewed ?: false) -> Decision.READY
+    else -> Decision.PENDING
+  }
+}

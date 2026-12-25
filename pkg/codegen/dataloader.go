@@ -18,6 +18,7 @@ const (
 	BelongsTo RelationType = iota // user: User, FK = userId (on this model)
 	HasMany                       // posts: [Post], FK = Post.userId (on the other model)
 	HasOne                        // profile: Profile, FK = Profile.userId (on the other model)
+	Via                           // teams: [Team] @via(memberships.team)
 )
 
 // Relation describes a single model relationship.
@@ -29,6 +30,7 @@ type Relation struct {
 	RemoteKey         string       // key on target model (e.g., "id" for belongsTo, "userId" for hasMany)
 	IsList            bool         // [Post] vs Post
 	FKNullable        bool         // true if the FK field is nullable (e.g., userId: Int?)
+	Projects          bool         // the direct collection supplies one or more @via fields
 	RemoteKeyNullable bool         // the target row stores its grouping key as a pointer
 	KeyGoType         string       // Go type of the local key (e.g., "int64", "uuid.UUID")
 }
@@ -40,6 +42,7 @@ func analyzeRelations(m *ast.ModelDecl, enums map[string]bool) []Relation {
 
 func (g *GeneratorContext) analyzeRelations(m *ast.ModelDecl, enums map[string]bool) []Relation {
 	var relations []Relation
+	hasVia := false
 	for _, f := range m.Fields {
 		if f.Type == nil || f.Computed != nil {
 			continue
@@ -54,13 +57,21 @@ func (g *GeneratorContext) analyzeRelations(m *ast.ModelDecl, enums map[string]b
 			IsList:     f.Type.IsList,
 		}
 
-		// Check for explicit @by
-		byDirective := findDirective(f.Directives, "by")
+		// A projected list uses the collection's real local key. It has no
+		// direct foreign key on the final target and creates no third loader.
+		origin := f
+		if via := findDirective(f.Directives, "via"); via != nil {
+			collection, _ := via.ViaFields()
+			origin = modelField(m, collection)
+			hasVia = true
+		}
+		byDirective := findDirective(origin.Directives, "by")
 		if byDirective != nil {
-			rel.RemoteKey, rel.LocalKey = extractByArgs(byDirective)
-			if len(byDirective.Args) < 2 {
-				rel.LocalKey = primaryKeyFieldName(m)
+			local, target := byDirective.ByFields()
+			if local == nil {
+				continue
 			}
+			rel.LocalKey, rel.RemoteKey = local.Name, target.Name
 			if rel.IsList {
 				rel.Type = HasMany
 			} else if hasFKField(m.Fields, rel.LocalKey) {
@@ -70,7 +81,7 @@ func (g *GeneratorContext) analyzeRelations(m *ast.ModelDecl, enums map[string]b
 			}
 		} else {
 			var belongsTo bool
-			rel.LocalKey, rel.RemoteKey, belongsTo = inferred.ImplicitRelationKeys(m, f, g.externalModelIDFieldName(rel.TargetName))
+			rel.LocalKey, rel.RemoteKey, belongsTo = inferred.ImplicitRelationKeys(m, origin, g.externalModelIDFieldName(origin.Type.Name))
 			switch {
 			case rel.IsList:
 				rel.Type = HasMany
@@ -82,6 +93,9 @@ func (g *GeneratorContext) analyzeRelations(m *ast.ModelDecl, enums map[string]b
 
 		}
 
+		if origin != f {
+			rel.Type, rel.RemoteKey = Via, ""
+		}
 		// Check if the FK field is nullable (e.g., userId: Int?)
 		rel.FKNullable = isFKNullable(m.Fields, rel.LocalKey)
 
@@ -89,6 +103,9 @@ func (g *GeneratorContext) analyzeRelations(m *ast.ModelDecl, enums map[string]b
 		rel.KeyGoType = fkGoType(m.Fields, rel.LocalKey)
 
 		relations = append(relations, rel)
+	}
+	if hasVia {
+		markViaRoots(m, relations)
 	}
 	return relations
 }
@@ -386,9 +403,18 @@ func (g *GeneratorContext) collectDataLoaderInputs(result *semantic.Result, enum
 	for _, file := range result.Files {
 		for _, m := range file.Models {
 			rels := g.analyzeRelations(m, enums)
+			n := 0
 			for i := range rels {
+				if rels[i].Type == Via {
+					continue
+				}
 				rels[i].RemoteKeyNullable = relationRemoteKeyNullable(result, rels[i])
+				if n != i {
+					rels[n] = rels[i]
+				}
+				n++
 			}
+			rels = rels[:n]
 			if len(rels) > 0 {
 				inputs.relations = append(inputs.relations, modelRelations{m.Name, rels})
 			}
@@ -1169,24 +1195,6 @@ func findDirective(directives []*ast.Directive, name string) *ast.Directive {
 		}
 	}
 	return nil
-}
-
-// extractByArgs extracts (remote, local) from @by directive args.
-func extractByArgs(d *ast.Directive) (remote, local string) {
-	if len(d.Args) >= 1 {
-		if ident, ok := d.Args[0].Value.(*ast.Ident); ok {
-			remote = ident.Name
-		}
-	}
-	if len(d.Args) >= 2 {
-		if ident, ok := d.Args[1].Value.(*ast.Ident); ok {
-			local = ident.Name
-		}
-	}
-	if local == "" {
-		local = "id"
-	}
-	return
 }
 
 // hasFKField checks if a field with the given name exists in the field list.

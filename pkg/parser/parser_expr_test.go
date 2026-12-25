@@ -1292,7 +1292,7 @@ func TestParseExprStmtStuckAtEOF(t *testing.T) {
 	if result != nil {
 		t.Error("expected nil from statement expression stuck guard")
 	}
-	if len(p.errors) == 0 {
+	if p.errors.len() == 0 {
 		t.Error("expected error from stuck guard")
 	}
 }
@@ -1498,6 +1498,59 @@ api test(): AuthResult {
 	}
 }
 
+func TestParseEmptyObjectAllocatesOnlyItsNode(t *testing.T) {
+	tokens, lexErrors := lexer.New("Result {}", "object.luxo").Tokenize()
+	if len(lexErrors) != 0 {
+		t.Fatal(lexErrors)
+	}
+	var object *ast.ObjectExpr
+	allocations := testing.AllocsPerRun(20, func() {
+		p := New(tokens)
+		object = p.parseExpr(precNone).(*ast.ObjectExpr)
+		if p.errors.len() != 0 {
+			t.Fatal(p.errors.values())
+		}
+	})
+	if object.TypeName != "Result" || object.Pos != tokens[0].Pos || object.Fields != nil {
+		t.Fatalf("unexpected empty object: %+v", object)
+	}
+	if testing.CoverMode() == "" && allocations > 1 {
+		t.Fatalf("empty object used %.0f allocations, want at most one", allocations)
+	}
+}
+
+func TestParseMethodChainOwnsItsCallees(t *testing.T) {
+	tokens, lexErrors := lexer.New("client.first().last()", "call.luxo").Tokenize()
+	if len(lexErrors) != 0 {
+		t.Fatal(lexErrors)
+	}
+	var call *ast.CallExpr
+	allocations := testing.AllocsPerRun(20, func() {
+		p := New(tokens)
+		call = p.parseExpr(precNone).(*ast.CallExpr)
+		if p.errors.len() != 0 {
+			t.Fatal(p.errors.values())
+		}
+	})
+	last := call.Func.(*ast.MemberExpr)
+	firstCall := last.Object.(*ast.CallExpr)
+	first := firstCall.Func.(*ast.MemberExpr)
+	if last.Field != "last" || first.Field != "first" || first.Object.(*ast.Ident).Name != "client" {
+		t.Fatalf("broken receiver chain: %+v %+v", last, first)
+	}
+	if call.Args != nil || firstCall.Args != nil || call.Pos != tokens[5].Pos || firstCall.Pos != tokens[1].Pos {
+		t.Fatalf("unexpected arguments or source positions: %+v %+v", call, firstCall)
+	}
+	other := New(tokens).parseExpr(precNone).(*ast.CallExpr)
+	last.Field = "changed"
+	if other.Func.(*ast.MemberExpr).Field != "last" || first.Field != "first" {
+		t.Fatal("callee storage was shared across calls")
+	}
+	if testing.CoverMode() == "" && allocations > 3 {
+		t.Fatalf("receiver and two member calls used %.0f allocations, want at most 3", allocations)
+	}
+}
+
 func TestParseGenericConstructorCalls(t *testing.T) {
 	for _, test := range []struct {
 		expression, name string
@@ -1579,7 +1632,7 @@ func TestGenericConstructorLookaheadKeepsParserState(t *testing.T) {
 		if got := p.constructorTypeCallAhead(); got != test.expected {
 			t.Fatalf("%s: got %v", test.source, got)
 		}
-		if p.pos != position || len(p.errors) != 0 {
+		if p.pos != position || p.errors.len() != 0 {
 			t.Fatal("lookahead changed live parser state")
 		}
 	}
@@ -1598,7 +1651,7 @@ func FuzzGenericConstructorLookahead(f *testing.F) {
 		p.advance()
 		position := p.pos
 		p.constructorTypeCallAhead()
-		if p.pos != position || len(p.errors) != 0 {
+		if p.pos != position || p.errors.len() != 0 {
 			t.Fatal("lookahead modified parser state")
 		}
 	})
@@ -1607,7 +1660,7 @@ func FuzzGenericConstructorLookahead(f *testing.F) {
 func TestGenericConstructorLookaheadExhaustedTokens(t *testing.T) {
 	for _, tokens := range [][]token.Token{nil, {}, {{Type: token.Lt}}} {
 		p := New(tokens)
-		if p.constructorTypeCallAhead() || len(p.errors) != 0 {
+		if p.constructorTypeCallAhead() || p.errors.len() != 0 {
 			t.Fatal("exhausted lookahead must fail without diagnostics")
 		}
 	}

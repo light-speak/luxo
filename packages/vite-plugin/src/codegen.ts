@@ -35,7 +35,8 @@ export async function generateTypes(schema: LuxoSchema, outDir: string, candidat
     const existing = statSync(file, { throwIfNoEntry: false })
     if (existing && !existing.isFile()) throw new Error(`[luxo] Cannot replace non-file SDK output: ${file}`)
   }
-  for (const [name, contents] of files) {
+  for (const [name, source] of files) {
+    const contents = source.trimEnd() + '\n'
     const file = join(outDir, name)
     writeFileSync(file, contents)
     candidate?.onWrite?.(file, contents)

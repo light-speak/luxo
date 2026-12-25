@@ -165,15 +165,22 @@ Performance and Android device validation remain separate acceptance gates.
 收到的字符串均作为 Unknown 保留原文。已知值复用常量，但未知包装及列表转换并非
 零分配；性能和 Android 真机仍需独立验收。
 
-Introspection preserves known Go metadata, including descriptions, directives,
-deprecation, primary/foreign keys and relationships. Unknown schema properties
-are still rejected rather than ignored globally. Network introspection shares
+Introspection preserves known public Go metadata, including descriptions,
+directives and relationships. Read `schema.apis["browse"]?.deprecatedReason`
+or `defaultPageSize` for API metadata, and `LuxoModel.viaPaths` and `LuxoField`
+for relation and federation metadata. Absent keys and module names default to
+empty strings. Parameter `hasDefault` reports whether a default exists.
+Keep the original Schema JSON for exact artifact comparisons.
+Unknown schema properties are rejected. Network introspection shares
 the runtime's strict UTF-8 document decoder, accepts one leading document BOM,
 and then decodes the typed schema once. Invalid encoding or schema data fails
 before creating or overwriting the snapshot and generated sources.
 
-Introspection 补齐 Go 已定义的描述、指令、废弃信息、主外键及关联元数据。
-未知 Schema 属性仍严格拒绝，不使用全局忽略未知字段掩盖兼容问题。
+Introspection 保留 Go 公开的描述、指令和关联元数据。通过
+`schema.apis["browse"]?.deprecatedReason` 或 `defaultPageSize` 读取 API 信息，
+通过 `LuxoModel.viaPaths` 和 `LuxoField` 读取关联与联邦元数据。缺省的键和模块名为空字符串。
+参数的 `hasDefault` 表示是否存在默认值。需要精确比对时保留原始 Schema JSON。
+未知 Schema 属性会报错。
 网络 Introspection 与运行时共用严格 UTF-8 文档读取，接受一个文档前导 BOM，
 随后只做一次强类型 Schema 解析。坏编码或 Schema 数据在创建/覆盖快照及生成文件前报错。
 

@@ -94,3 +94,22 @@ func TestForeignKeyNameBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestRelationDirectiveRules(t *testing.T) {
+	for _, name := range []string{"String", "Int", "UUID"} {
+		if !RelationKeyType(name) {
+			t.Fatal(name)
+		}
+	}
+	if RelationKeyType("Boolean") {
+		t.Fatal("Boolean key")
+	}
+	for _, name := range []string{"via", "hidden", "visible", "internal"} {
+		if !BlocksViaHop(name) {
+			t.Fatal(name)
+		}
+	}
+	if BlocksViaHop("by") {
+		t.Fatal("direct key remapping blocks selection")
+	}
+}

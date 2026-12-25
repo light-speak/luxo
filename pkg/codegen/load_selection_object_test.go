@@ -104,7 +104,7 @@ func TestSelectedQueryModelIdentityAvoidsDataFields(t *testing.T) {
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			input := analyzePermissionFixture(t, `model Owner @noTime { id: Int @id name: String secret: String }
-model Node @noTime { id: Int @id name: String secret: String ownerId: Int owner: Owner @by(id, ownerId) }
+model Node @noTime { id: Int @id name: String secret: String ownerId: Int owner: Owner @by(ownerId -> id) }
 sealed Holder { Model(value: Node) Labeled(value: Node,label: String) }
 api same(): Boolean { val row = Node.select().first() ?: throw error.NotFound `+sample.body+` }`)
 			view, err := semantic.CompilationView(input)
@@ -287,7 +287,7 @@ func TestSelectedQueryObjectStorage(t *testing.T) {
 func selectedObjectProjections(t *testing.T, body, result string) []loadProjection {
 	t.Helper()
 	input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id name: String }
-model Holder @noTime { id: Int @id rows: [Node] @by(id, id) parent: Holder? @by(id, id) }
+model Holder @noTime { id: Int @id rows: [Node] @by(id -> id) parent: Holder? @by(id -> id) }
 type Box { rows: [Node] }
 type Outer { box: Box }
 type Counter { total: Int }

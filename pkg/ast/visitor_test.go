@@ -127,7 +127,6 @@ func TestWalkExpressionShapes(t *testing.T) {
 		{&BinaryExpr{Left: leaf, Right: leaf}, 2},
 		{&UnaryExpr{Value: leaf}, 1},
 		{&ElvisExpr{Left: leaf, Right: leaf}, 2},
-		{&BangElvisExpr{Left: leaf, Right: leaf}, 2},
 		{&LambdaExpr{Body: body}, 1},
 		{&ListExpr{Items: []Expr{leaf}}, 1},
 		{&ObjectExpr{Fields: []*NamedArg{{Value: leaf}}}, 1},

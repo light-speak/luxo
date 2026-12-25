@@ -51,6 +51,15 @@ We started with one question: **from storage to screen, what is the minimum numb
                      Binary (prod, 3x smaller)
 ```
 
+## Schema metadata
+
+On the introspection `LuxoSchema` returned by the Vite plugin's `generateSDK`,
+read `schema.apis.browse?.deprecatedReason` or `defaultPageSize` for API
+metadata. The model and field entries expose descriptions, directives and
+relationship metadata, including `viaPaths` and the federation keys.
+Omitted properties read as `undefined`. Parameter `hasDefault` reports
+whether a default exists. Keep the original Schema JSON for exact artifact comparisons.
+
 ## Typed query controls
 
 For a generated API `listUsers` exposing an Int `count` filter and sorter, the generated query helpers preserve the full Int64 range:

@@ -35,8 +35,6 @@ func (a *loadDemandAnalysis) expressionValue(expr ast.Expr) []loadOrigin {
 		a.consume(origins)
 	case *ast.ElvisExpr:
 		return append(slices.Clone(a.expression(value.Left)), a.expression(value.Right)...)
-	case *ast.BangElvisExpr:
-		return append(slices.Clone(a.expression(value.Left)), a.expression(value.Right)...)
 	case *ast.LambdaExpr:
 		return a.conditionalBlock(value.Body, lambdaOriginBindings(value, nil), true, false)
 	case *ast.ListExpr:

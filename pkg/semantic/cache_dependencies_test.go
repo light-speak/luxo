@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/light-speak/luxo/internal/testutil"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -29,7 +28,7 @@ return user.team.id`},
 model User { id: Int @id
 score: Int
 teamId: Int
-team: Team @by(id, teamId) }
+team: Team @by(teamId -> id) }
 ` + test.declarations + "\napi cached(): " + returnType + " @cache(policy: \"preview\") {\n" + test.body + "\n}"
 			result := analyzeCached(t, source)
 			expectNoErrors(t, result)
@@ -41,6 +40,48 @@ team: Team @by(id, teamId) }
 				t.Fatalf("compiled read dependencies: got %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestCacheDependenciesIncludeViaCollectionReads(t *testing.T) {
+	file := parseFileWithName(t, `
+model Account @noTime {
+ id: Int @id
+ memberships: [Membership] @by(id -> accountId)
+ teams: [Team] @via(memberships.team)
+}
+model PremiumAccount : Account {}
+model Membership @noTime { id: Int @id accountId: Int teamId: Int team: Team }
+model Team @noTime { id: Int @id }
+
+fn firstTeam(id: Int): Int {
+ val account = PremiumAccount.find(id)
+ for team in account.teams { return team.id }
+ return 0
+}
+api cachedTeam(id: Int): Int @cache(policy: "preview") { return firstTeam(id) }
+api cachedAccount(id: Int): Int @cache(policy: "preview") { return PremiumAccount.find(id).id }
+api cachedMembership(id: Int): Int @cache(policy: "preview") {
+ val account = PremiumAccount.find(id)
+ for membership in account.memberships { return membership.id }
+ return 0
+}
+`, "origin/accounts/api.luxo")
+	result := analyzeCachedModules(t, []*ast.File{file})
+	expectNoErrors(t, result)
+	want := []CacheDependency{
+		{Kind: CacheModelDependency, Name: "Membership", Module: "accounts"},
+		{Kind: CacheModelDependency, Name: "PremiumAccount", Module: "accounts"},
+		{Kind: CacheModelDependency, Name: "Team", Module: "accounts"},
+	}
+	if got := result.ExecutionCacheDependencies[file.APIs[0]]; !slices.Equal(got, want) {
+		t.Fatalf("projected read dependencies: got %v, want %v", got, want)
+	}
+	if got := result.ExecutionCacheDependencies[file.APIs[1]]; !slices.Equal(got, want[1:2]) {
+		t.Fatalf("scalar read dependencies: got %v, want %v", got, want[1:2])
+	}
+	if got := result.ExecutionCacheDependencies[file.APIs[2]]; !slices.Equal(got, want[:2]) {
+		t.Fatalf("direct read dependencies: got %v, want %v", got, want[:2])
 	}
 }
 
@@ -114,6 +155,15 @@ api query(): Int { return User.count() }`)
 	}
 }
 
+func TestViaCacheDependencyNeedsAResolvedReceiver(t *testing.T) {
+	node := &cacheEffectNode{}
+	member := &ast.MemberExpr{Object: &ast.Ident{Name: "unknown"}, Field: "teams"}
+	New().addViaCacheDependency(node, member, map[*FieldInfo]string{{Name: "teams"}: "memberships"})
+	if len(node.dependencies) != 0 {
+		t.Fatal("unresolved member introduced a dependency by name alone")
+	}
+}
+
 func TestCacheReadRecordingRequiresPersistentModel(t *testing.T) {
 	analyzer := New()
 	analyzer.cacheModelReads = make(map[ast.Expr]CacheDependency)
@@ -156,7 +206,7 @@ api cached(): Int @cache(policy: "preview") { return User.count() }`, "valid.lux
 func TestSkippingDiscardedCacheMetadataPreservesHistoricalDiagnostics(t *testing.T) {
 	var results []*Result
 	for _, forceRecording := range []bool{false, true} {
-		file := parseFileWithName(t, testutil.CompilerDemoV1(), "historical.luxo")
+		file := parseHistoricalCompilerCorpus(t)
 		files := []*ast.File{file}
 		analyzer := New()
 		analyzer.files = files

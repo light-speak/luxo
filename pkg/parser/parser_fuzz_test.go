@@ -17,7 +17,7 @@ func FuzzParser(f *testing.F) {
 		"sealed Result { Ok(v: String) Failed(e: String) }",
 		"type Page<T> { items: [T] total: Int }",
 		"extend User { posts: [Post] }",
-		"model Post { authorId: Int author: User @by(id, authorId) }",
+		"model Post { authorId: Int author: User @by(authorId -> id) }",
 		"use common.{ Base }",
 		"error NotFound { code: 404 message: error.not_found }",
 		"middleware auth @native",

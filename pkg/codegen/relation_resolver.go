@@ -32,6 +32,13 @@ func generateRelationResolver(b *strings.Builder, m *ast.ModelDecl, rels []Relat
 		name, ", fields []*selection.Field, depth ...int) error {\n")
 	b.WriteString("\tif value == nil { return nil }\n\td := MaxRelationDepth\n\tif len(depth) > 0 { d = depth[0] }\n")
 	for _, relation := range rels {
+		if relation.Type == Via {
+			continue
+		}
+		if relation.Projects {
+			writeViaDispatch(b, m, rels, relation, viaSingle, modelRels, computedModels)
+			continue
+		}
 		b.WriteString("\tfor _, f := range fields {\n")
 		fmt.Fprintf(b, "\t\tif f.Name == %q && f.Children != nil {\n", relation.FieldName)
 		writeSingleRelationResult(b, name, relation, modelRels, computedModels)
@@ -121,6 +128,17 @@ func generateListRelationResolverMode(b *strings.Builder, m *ast.ModelDecl, rels
 	b.WriteString("\td := MaxRelationDepth\n\tif len(depth) > 0 { d = depth[0] }\n")
 	computedModels := firstBoolSet(computedSets)
 	for _, relation := range rels {
+		if relation.Type == Via {
+			continue
+		}
+		if relation.Projects {
+			mode := viaPointers
+			if valueSlice {
+				mode = viaValues
+			}
+			writeViaDispatch(b, m, rels, relation, mode, modelRels, computedModels)
+			continue
+		}
 		writeListRelation(b, name, relation, valueSlice, modelRels, computedModels)
 	}
 	b.WriteString("\treturn nil\n}\n\n")
@@ -129,13 +147,17 @@ func generateListRelationResolverMode(b *strings.Builder, m *ast.ModelDecl, rels
 func writeListRelation(b *strings.Builder, name string, relation Relation, valueSlice bool, modelRels, computedModels map[string]bool) {
 	b.WriteString("\tfor _, f := range fields {\n")
 	fmt.Fprintf(b, "\t\tif f.Name == %q && f.Children != nil {\n", relation.FieldName)
+	writeListRelationBody(b, name, relation, valueSlice, modelRels, computedModels)
+	b.WriteString("\t\t\tbreak\n\t\t}\n\t}\n")
+}
+
+func writeListRelationBody(b *strings.Builder, name string, relation Relation, valueSlice bool, modelRels, computedModels map[string]bool) {
 	writeListRelationKeys(b, relation, valueSlice)
 	writeRelationDepthCheck(b, "\t\t\t", true)
 	fmt.Fprintf(b, "\t\t\tresultMap, err := app.loaders.%s.LoadAll(ctx, keys, f.Children)\n", loaderFieldName(name, relation))
 	b.WriteString("\t\t\tif err != nil { return err }\n")
 	writeListRelationAssignments(b, relation, valueSlice)
 	writeNestedListResolvers(b, relation, valueSlice, modelRels, computedModels)
-	b.WriteString("\t\t\tbreak\n\t\t}\n\t}\n")
 }
 
 func writeListRelationKeys(b *strings.Builder, relation Relation, valueSlice bool) {

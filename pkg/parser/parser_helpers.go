@@ -41,16 +41,6 @@ func (p *Parser) currentPrec() int {
 	return precNone
 }
 
-func (p *Parser) isBinaryOp() bool {
-	switch p.current().Type {
-	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
-		token.Eq, token.Neq, token.Gt, token.Gte, token.Lt, token.Lte,
-		token.And, token.Or, token.In, token.Is:
-		return true
-	}
-	return false
-}
-
 func (p *Parser) isCallable(expr ast.Expr) bool {
 	switch expr.(type) {
 	case *ast.Ident, *ast.MemberExpr:
@@ -198,7 +188,7 @@ func (p *Parser) takeDoc() string {
 }
 
 func (p *Parser) error(format string, args ...any) {
-	p.errors = append(p.errors, Error{
+	p.errors.add(Error{
 		Pos:     p.current().Pos,
 		Message: fmt.Sprintf(format, args...),
 	})

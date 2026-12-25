@@ -326,6 +326,48 @@ func TestSDKInteropCIIncludesBothTopologies(t *testing.T) {
 	}
 }
 
+func TestKotlinCIUsesVerifiedTemurinArchive(t *testing.T) {
+	job := readQualityWorkflow(t).Jobs["sdk-kotlin"]
+	const filename = "temurin-26.tar.gz"
+	for i, step := range job.Steps {
+		if !strings.HasPrefix(step.Uses, "actions/setup-java@") {
+			continue
+		}
+		if i == 0 || step.With["distribution"] != "jdkfile" || step.With["java-version"] != "26.0.2+101" ||
+			step.With["jdk-file"] != "${{ runner.temp }}/"+filename || step.With["cache"] != "gradle" {
+			t.Fatal("the Kotlin job must use the pinned Temurin archive and keep Gradle caching")
+		}
+		download := job.Steps[i-1]
+		if download.ContinueOnError || download.If != "" || !strings.HasPrefix(download.Env["JDK_URL"],
+			"https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/") ||
+			download.Env["JDK_SHA256"] != "451c12e68747bcfa2fb5a2c16b00483fedb9fa6d77bc962d30957f76ac17044d" {
+			t.Fatal("verify the official Temurin archive before setup-java")
+		}
+		checkTemurinDownload(t, download.Run, filename)
+		return
+	}
+	t.Fatal("missing setup-java in Kotlin job")
+}
+
+func checkTemurinDownload(t *testing.T, script, filename string) {
+	t.Helper()
+	// Exercise the workflow with local bytes. A corrupt archive or failed
+	// transfer must stop the step before the installer can read it.
+	for _, tc := range []struct{ content, status string }{{"abc", "0"}, {"broken", "0"}, {"abc", "22"}} {
+		dir := t.TempDir()
+		stub := "curl() { printf %s \"$BODY\" > \"${!#}\"; return \"$STATUS\"; }\n"
+		cmd := exec.Command("bash", "-c", stub+script)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "BODY="+tc.content, "STATUS="+tc.status,
+			"JDK_URL=https://example.invalid/temurin.tar.gz", "JDK_SHA256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+		out, err := cmd.CombinedOutput()
+		data, readErr := os.ReadFile(filepath.Join(dir, filename))
+		if (err == nil) != (tc.content == "abc" && tc.status == "0") || readErr != nil || string(data) != tc.content {
+			t.Fatalf("archive %q with curl status %s: %v, read %v, %s", tc.content, tc.status, err, readErr, out)
+		}
+	}
+}
+
 func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	found := 0
@@ -924,12 +966,14 @@ func TestReactCIInstallsImportedGeneratorDependencies(t *testing.T) {
 }
 
 func TestEditorCacheCatalogIsNotIgnored(t *testing.T) {
-	command := exec.Command("git", "check-ignore", "--no-index", "editors/vscode/examples/luxo.cache.json")
+	command := exec.Command("git", "check-ignore", "--no-index",
+		"editors/vscode/examples/luxo.cache.json", "editors/vscode/examples/demo.luxo",
+		"editors/vscode/examples/membership/origin/main/membership.luxo")
 	command.Dir = ".."
 	output, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("editor cache catalog must be publishable: %s (%v)", output, err)
+		t.Fatalf("editor examples and cache catalog must be publishable: %s (%v)", output, err)
 	}
 }
 

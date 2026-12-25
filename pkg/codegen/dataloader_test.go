@@ -158,8 +158,8 @@ func TestAnalyzeRelationsWithBy(t *testing.T) {
 			{Name: "authorId", Type: &ast.TypeRef{Name: "Int"}},
 			{Name: "author", Type: &ast.TypeRef{Name: "User"}, Directives: []*ast.Directive{
 				{Name: "by", Args: []*ast.NamedArg{
-					{Name: "remote", Value: &ast.Ident{Name: "id"}},
-					{Name: "local", Value: &ast.Ident{Name: "authorId"}},
+					{Value: &ast.Ident{Name: "authorId"}},
+					{Value: &ast.Ident{Name: "id"}},
 				}},
 			}},
 		},
@@ -291,19 +291,6 @@ func TestLowerFirst(t *testing.T) {
 	}
 }
 
-func TestExtractByArgsDefault(t *testing.T) {
-	d := &ast.Directive{
-		Name: "by",
-		Args: []*ast.NamedArg{
-			{Name: "remote", Value: &ast.Ident{Name: "uuid"}},
-		},
-	}
-	remote, local := extractByArgs(d)
-	if remote != "uuid" || local != "id" {
-		t.Errorf("got remote=%s local=%s, want uuid/id", remote, local)
-	}
-}
-
 func TestAnalyzeRelationsWithByHasMany(t *testing.T) {
 	// @by on a list field → HasMany
 	m := &ast.ModelDecl{
@@ -312,8 +299,8 @@ func TestAnalyzeRelationsWithByHasMany(t *testing.T) {
 			{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
 			{Name: "articles", Type: &ast.TypeRef{Name: "Article", IsList: true}, Directives: []*ast.Directive{
 				{Name: "by", Args: []*ast.NamedArg{
-					{Name: "remote", Value: &ast.Ident{Name: "authorId"}},
-					{Name: "local", Value: &ast.Ident{Name: "id"}},
+					{Value: &ast.Ident{Name: "id"}},
+					{Value: &ast.Ident{Name: "authorId"}},
 				}},
 			}},
 		},
@@ -340,10 +327,8 @@ func TestAnalyzeRelationsWithByHasOne(t *testing.T) {
 			{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
 			{Name: "settings", Type: &ast.TypeRef{Name: "Settings"}, Directives: []*ast.Directive{
 				{Name: "by", Args: []*ast.NamedArg{
-					{Name: "remote", Value: &ast.Ident{Name: "userId"}},
-					// local defaults to "id" via extractByArgs, but "id" IS a field
-					// So use a local key that doesn't exist as a field
-					{Name: "local", Value: &ast.Ident{Name: "nonExistentKey"}},
+					{Value: &ast.Ident{Name: "nonExistentKey"}},
+					{Value: &ast.Ident{Name: "userId"}},
 				}},
 			}},
 		},
@@ -407,7 +392,7 @@ func TestAnalyzeRelationsUsesTargetPrimaryKeyName(t *testing.T) {
 	}
 }
 
-func TestAnalyzeRelationsByDefaultsToDeclaredPrimaryKey(t *testing.T) {
+func TestAnalyzeRelationsByUsesExplicitCustomKey(t *testing.T) {
 	model := &ast.ModelDecl{
 		Name: "User",
 		Fields: []*ast.FieldDecl{
@@ -417,7 +402,7 @@ func TestAnalyzeRelationsByDefaultsToDeclaredPrimaryKey(t *testing.T) {
 				Type: &ast.TypeRef{Name: "Post", IsList: true},
 				Directives: []*ast.Directive{{
 					Name: "by",
-					Args: []*ast.NamedArg{{Name: "remote", Value: &ast.Ident{Name: "authorId"}}},
+					Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "uuid"}}, {Value: &ast.Ident{Name: "authorId"}}},
 				}},
 			},
 		},
@@ -425,6 +410,12 @@ func TestAnalyzeRelationsByDefaultsToDeclaredPrimaryKey(t *testing.T) {
 	relations := analyzeRelations(model, nil)
 	if len(relations) != 1 || relations[0].LocalKey != "uuid" || relations[0].RemoteKey != "authorId" {
 		t.Fatalf("relation = %+v", relations)
+	}
+	// A syntactically incomplete mapping never reaches generation after analysis.
+	// Direct callers with a hand-built AST still should not generate a relation.
+	model.Fields[1].Directives[0].Args = model.Fields[1].Directives[0].Args[1:]
+	if got := analyzeRelations(model, nil); len(got) != 0 {
+		t.Fatalf("incomplete explicit mapping produced a relation: %+v", got)
 	}
 }
 
@@ -463,14 +454,6 @@ func TestGenerateDataLoaderDedup(t *testing.T) {
 	count := strings.Count(code, "type UserByIdLoader")
 	if count != 1 {
 		t.Errorf("UserByIdLoader type should be defined once, found %d times", count)
-	}
-}
-
-func TestExtractByArgsEmpty(t *testing.T) {
-	d := &ast.Directive{Name: "by"}
-	remote, local := extractByArgs(d)
-	if remote != "" || local != "id" {
-		t.Errorf("got remote=%s local=%s", remote, local)
 	}
 }
 
@@ -931,8 +914,8 @@ func TestGenerateRemoteLoadersUsesRPCForExternalBelongsToRelations(t *testing.T)
 				{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
 				{Name: "authorId", Type: &ast.TypeRef{Name: "Int"}},
 				{Name: "author", Type: &ast.TypeRef{Name: "User"}, Directives: []*ast.Directive{{Name: "by", Args: []*ast.NamedArg{
-					{Value: &ast.Ident{Name: "id"}},
 					{Value: &ast.Ident{Name: "authorId"}},
+					{Value: &ast.Ident{Name: "id"}},
 				}}}},
 			},
 		}},
@@ -1569,7 +1552,7 @@ func TestDefaultExtendLoaderPreservesSoftDelete(t *testing.T) {
 
 func TestExplicitByPreservesChosenForeignKey(t *testing.T) {
 	source := `model User @noTime { id: Int @id }
-model Post @noTime { id: Int @id userId: Int authorId: Int author: User @by(id, authorId) }`
+model Post @noTime { id: Int @id userId: Int authorId: Int author: User @by(authorId -> id) }`
 	tokens, lexErrors := lexer.New(source, "probe.luxo").Tokenize()
 	if len(lexErrors) != 0 {
 		t.Fatal(lexErrors)
@@ -1596,7 +1579,7 @@ model Post @noTime { id: Int @id userId: Int authorId: Int author: User @by(id, 
 }
 
 func TestGenerateRejectsInvalidRelationArguments(t *testing.T) {
-	for _, directive := range []string{"@by", `@by("id")`, "@by(id, null)", "@by(id, authorId) @by(id, userId)", "@by(missing, authorId)", "@by(id, missing)"} {
+	for _, directive := range []string{"@by(authorId -> id) @by(userId -> id)", "@by(authorId -> missing)", "@by(missing -> id)"} {
 		source := `model User @noTime { id: Int @id }
 model Post @noTime { id: Int @id userId: Int authorId: Int author: User ` + directive + ` }`
 		tokens, lexErrors := lexer.New(source, "relation.luxo").Tokenize()

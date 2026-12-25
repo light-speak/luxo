@@ -114,3 +114,101 @@ describe('schema computed sources', () => {
     expect(schema.models.User.fields[0]?.type).toBe('Int')
   })
 })
+
+it('exposes direct and via relation metadata on the public Schema', () => {
+  const schema = {
+    models: {
+      Account: {
+        name: 'Account',
+        module: 'accounts',
+        fields: [
+          { id: 2, name: 'owner', type: 'Model', typeName: 'User', relation: true, relationKind: 'belongsTo',
+            localKey: 'ownerId', remoteKey: 'id', targetModule: 'identity', module: 'accounts', foreignKey: 'ownerId' },
+          { id: 3, name: 'teams', type: 'Model', typeName: 'Team', isList: true, relation: true, relationKind: 'via',
+            localKey: 'id', targetModule: 'accounts' },
+        ],
+        viaPaths: { teams: { collection: 'memberships', member: 'team' } },
+      },
+      Team: { name: 'Team', fields: [{ id: 1, name: 'rank', type: 'Int', module: 'directory' }] },
+    },
+    apis: {},
+  } satisfies LuxoSchema
+  const introspection: LuxoSchema = schema
+  validateSchemaIDs(introspection)
+  const { Account, Team } = introspection.models
+  const [owner, teams] = Account.fields
+  expect(Account.module).toBe('accounts')
+  expect(owner.localKey).toBe('ownerId')
+  expect(owner.remoteKey).toBe('id')
+  expect(owner.targetModule).toBe('identity')
+  expect(owner.module).toBe('accounts')
+  expect(owner.foreignKey).toBe('ownerId')
+  expect(owner.relationKind).toBe('belongsTo')
+  expect(Account.viaPaths?.teams).toEqual({ collection: 'memberships', member: 'team' })
+  expect(teams.relationKind).toBe('via')
+  expect(teams.localKey).toBe('id')
+  expect(teams.remoteKey).toBeUndefined()
+  expect(Team.module).toBeUndefined()
+  expect(Team.viaPaths).toBeUndefined()
+  expect(Team.fields[0].module).toBe('directory')
+  expect(Team.fields[0].foreignKey).toBeUndefined()
+  expectTypeOf(Account.module).toEqualTypeOf<string | undefined>()
+  expectTypeOf(owner.localKey).toEqualTypeOf<string | undefined>()
+  expectTypeOf(owner.remoteKey).toEqualTypeOf<string | undefined>()
+  expectTypeOf(owner.targetModule).toEqualTypeOf<string | undefined>()
+  expectTypeOf(owner.module).toEqualTypeOf<string | undefined>()
+  expectTypeOf(owner.foreignKey).toEqualTypeOf<string | undefined>()
+})
+
+it('exposes declaration descriptions, deprecated APIs, and pagination metadata', () => {
+  const schema: LuxoSchema = {
+    models: {
+      Team: {
+        name: 'Team', description: 'Team description', directives: ['noTime'],
+        fields: [
+          { id: 1, name: 'id', type: 'Int', primaryKey: true, description: 'Identifier', directives: ['id'] },
+          { id: 2, name: 'memberCount', type: 'Int', computed: true },
+        ],
+      },
+    },
+    apis: {
+      browse: {
+        id: 1, name: 'browse', module: 'club', description: 'Browse teams',
+        directives: ['paginate', 'deprecated'], deprecated: true, deprecatedReason: 'Use search',
+        paginated: true, defaultPageSize: 50,
+        params: [{ id: 1, name: 'page', type: 'Int' }, { id: 2, name: 'pageSize', type: 'Int' }],
+        query: { filters: [{ field: 'id', type: 'Int', operators: ['eq'] }], sorters: ['id'] },
+      },
+      search: { id: 2, name: 'search', module: 'club' },
+    },
+    enums: { State: { name: 'State', module: 'club', description: 'Team status', values: ['OPEN'] } },
+    types: {
+      Input: { name: 'Input', module: 'club', description: 'Team filter', directives: ['test'], fields: [] },
+    },
+    sealeds: {
+      Result: { name: 'Result', description: 'Team search result', variants: [
+        { id: 1, name: 'Match', description: 'Team found', fields: [{ id: 1, name: 'id', type: 'Int', description: 'Team ID' }] },
+      ] },
+    },
+  }
+  validateSchemaIDs(schema)
+  const team = schema.models.Team
+  expect(team.description).toBe('Team description')
+  expect(team.directives).toEqual(['noTime'])
+  expect(team.fields[0]).toMatchObject({ primaryKey: true, description: 'Identifier', directives: ['id'] })
+  expect(team.fields[1].computed).toBe(true)
+  const browse = schema.apis.browse
+  expect(browse.description).toBe('Browse teams')
+  expect(browse.directives).toEqual(['paginate', 'deprecated'])
+  expect(browse.deprecated).toBe(true)
+  expect(browse.deprecatedReason).toBe('Use search')
+  expect(browse.defaultPageSize).toBe(50)
+  expect(browse.query?.filters?.[0].operators).toEqual(['eq'])
+  expect(browse.query?.sorters).toEqual(['id'])
+  expect(schema.apis.search.deprecated).toBeUndefined()
+  expect(schema.apis.search.deprecatedReason).toBeUndefined()
+  expect(schema.apis.search.defaultPageSize).toBeUndefined()
+  expect(schema.enums?.State).toMatchObject({ module: 'club', description: 'Team status' })
+  expect(schema.types?.Input).toMatchObject({ module: 'club', description: 'Team filter', directives: ['test'] })
+  expect(schema.sealeds?.Result?.variants[0].description).toBe('Team found')
+})

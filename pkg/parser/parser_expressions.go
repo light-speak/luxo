@@ -8,19 +8,26 @@ import (
 // ========== Pratt Expression Parser ==========
 
 func (p *Parser) parseExpr(prec int) ast.Expr {
+	expr, _ := p.parseExpression(prec)
+	return expr
+}
+
+// Track a root whose grouping is explicit or has already been diagnosed.
+func (p *Parser) parseExpression(prec int) (ast.Expr, bool) {
+	grouped := p.check(token.LParen)
 	left := p.parsePrefixExpr()
 	if left == nil {
-		return nil
+		return nil, false
 	}
 
-	for prec < p.currentPrec() && !p.isEOF() {
+	for next := p.currentPrec(); prec < next; next = p.currentPrec() {
 		startPos := p.pos
-		left = p.parseInfixExpr(left)
+		left, grouped = p.parseInfixExpr(left, grouped, next)
 		if p.pos == startPos {
 			break // prevent infinite loop
 		}
 	}
-	return left
+	return left, grouped
 }
 
 func (p *Parser) parsePrefixExpr() ast.Expr {
@@ -71,10 +78,10 @@ func (p *Parser) parsePrefixExpr() ast.Expr {
 // parseIdentOrConstruction parses an identifier or object construction expression.
 func (p *Parser) parseIdentOrConstruction(pos token.Position) ast.Expr {
 	tok := p.advance()
-	ident := &ast.Ident{Pos: pos, Name: tok.Val}
 	if p.check(token.LBrace) && p.isTypeName(tok.Val) {
 		return p.parseObjectConstruction(pos, tok.Val)
 	}
+	ident := &ast.Ident{Pos: pos, Name: tok.Val}
 	if p.check(token.Lt) && p.constructorTypeCallAhead() {
 		return p.parseConstructorCall(pos, ident)
 	}
@@ -258,96 +265,161 @@ func (p *Parser) parseLiteral(pos token.Position) ast.Expr {
 	}
 }
 
-func (p *Parser) parseInfixExpr(left ast.Expr) ast.Expr {
-	pos := p.current().Pos
+func (p *Parser) parseInfixExpr(left ast.Expr, grouped bool, prec int) (ast.Expr, bool) {
+	operator := p.current()
+	pos := operator.Pos
 
-	switch {
+	switch operator.Type {
 	// Member access: user.name
-	case p.check(token.Dot):
+	case token.Dot:
 		p.advance()
 		field := p.expectIdent()
+		if p.check(token.LParen) {
+			return p.parseMemberCall(ast.MemberExpr{Pos: pos, Object: left, Field: field}), false
+		}
 		member := &ast.MemberExpr{Pos: pos, Object: left, Field: field}
 
-		// Method call: user.filter { ... }
-		if p.check(token.LParen) {
-			return p.parseCallArgs(pos, member)
-		}
 		// Lambda call: items.map { it.name } or items.map { x -> x.name }
 		// Skip in condition context (noBraceLambda) to avoid consuming if/for block
 		if p.check(token.LBrace) && !p.noBraceLambda {
-			return p.parseTrailingLambdaCall(pos, member)
+			return p.parseTrailingLambdaCall(pos, member), false
 		}
-		return member
+		return member, false
 
 	// Safe member access: user?.name
-	case p.check(token.SafeDot):
+	case token.SafeDot:
 		p.advance()
 		field := p.expectIdent()
-		return &ast.MemberExpr{Pos: pos, Object: left, Field: field, SafeCall: true}
+		return &ast.MemberExpr{Pos: pos, Object: left, Field: field, SafeCall: true}, false
 
 	// Postfix ? operator: riskyOperation(id)?
-	case p.check(token.Question):
+	case token.Question:
 		p.advance()
-		return &ast.UnaryExpr{Pos: pos, Op: "?", Value: left}
+		return &ast.UnaryExpr{Pos: pos, Op: "?", Value: left}, false
 
 	// Function call: find(User, id: 1)
-	case p.check(token.LParen):
-		return p.parseCallArgs(pos, left)
+	case token.LParen:
+		return p.parseCallArgs(pos, left), false
 
 	// Trailing lambda: items.filter { it.active } or { x -> x.active }
-	case p.check(token.LBrace) && p.isCallable(left):
-		return p.parseTrailingLambdaCall(pos, left)
+	case token.LBrace:
+		if p.isCallable(left) {
+			return p.parseTrailingLambdaCall(pos, left), false
+		}
 
 	// Elvis: expr ?: fallback
-	case p.check(token.Elvis):
+	case token.Elvis:
 		p.advance()
-		return &ast.ElvisExpr{Pos: pos, Left: left, Right: p.parseExpr(precElvis)}
+		right, rightGrouped := p.parseExpression(precElvis)
+		mixed := mixesElvisWith(left, grouped) || mixesElvisWith(right, rightGrouped)
+		if mixed {
+			p.elvisGroupingError(pos)
+		}
+		return &ast.ElvisExpr{Pos: pos, Left: left, Right: right}, mixed
 
-	// BangElvis: expr !: fallback
-	case p.check(token.BangElvis):
+	// Recognize the old token to report the migration at its source.
+	case token.BangElvis:
+		p.errors.add(Error{Pos: pos, Message: removedBangElvis})
 		p.advance()
-		return &ast.BangElvisExpr{Pos: pos, Left: left, Right: p.parseExpr(precElvis)}
+		p.parseExpr(precElvis)
+		return left, grouped
 
 	// Range: 1..10
-	case p.check(token.DotDot):
+	case token.DotDot:
 		p.advance()
-		return &ast.RangeExpr{Pos: pos, Start: left, End: p.parseExpr(precRange)}
+		return &ast.RangeExpr{Pos: pos, Start: left, End: p.parseExpr(precRange)}, false
 
 	// Channel send: ch <- 42
-	case p.check(token.ChanSend):
-		op := p.current().Val
-		prec := p.currentPrec()
+	case token.ChanSend:
 		p.advance()
-		return &ast.BinaryExpr{Pos: pos, Left: left, Op: op, Right: p.parseExpr(prec)}
+		return &ast.BinaryExpr{Pos: pos, Left: left, Op: operator.Val, Right: p.parseExpr(prec)}, false
 
-	// Binary operators
-	case p.isBinaryOp():
-		op := p.current().Val
-		prec := p.currentPrec()
-		p.advance()
-		return &ast.BinaryExpr{Pos: pos, Left: left, Op: op, Right: p.parseExpr(prec)}
+	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
+		token.Eq, token.Neq, token.Gt, token.Gte, token.Lt, token.Lte,
+		token.And, token.Or, token.In, token.Is:
+		return p.parseBinaryExpr(operator, left, grouped, prec), false
+	}
+	return left, grouped
+}
 
-	default:
-		return left
+func (p *Parser) parseBinaryExpr(operator token.Token, left ast.Expr, grouped bool, prec int) ast.Expr {
+	p.advance()
+	right, rightGrouped := p.parseExpression(prec)
+	if prec >= precOr && prec <= precComparison {
+		p.requireGroupedElvis(left, grouped)
+		p.requireGroupedElvis(right, rightGrouped)
+	}
+	return &ast.BinaryExpr{Pos: operator.Pos, Left: left, Op: operator.Val, Right: right}
+}
+
+func mixesElvisWith(operand ast.Expr, grouped bool) bool {
+	if grouped {
+		return false
+	}
+	binary, ok := operand.(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+	switch binary.Op {
+	case "&&", "||", "==", "!=", "<", "<=", ">", ">=", "in", "is":
+		return true
+	}
+	return false
+}
+
+func (p *Parser) requireGroupedElvis(operand ast.Expr, grouped bool) {
+	if elvis, ok := operand.(*ast.ElvisExpr); ok && !grouped {
+		p.elvisGroupingError(elvis.Pos)
 	}
 }
 
+func (p *Parser) elvisGroupingError(pos token.Position) {
+	p.errors.add(Error{Pos: pos, Message: elvisGrouping})
+}
+
 func (p *Parser) parseTrailingLambdaCall(pos token.Position, fn ast.Expr) *ast.CallExpr {
+	return singleArgumentCall(pos, fn, ast.NamedArg{Value: p.parseLambdaExpr()})
+}
+
+func singleArgumentCall(pos token.Position, fn ast.Expr, argument ast.NamedArg) *ast.CallExpr {
 	// The single argument and its pointer slice belong to the same call.
 	node := &struct {
 		call      ast.CallExpr
 		argument  ast.NamedArg
 		arguments [1]*ast.NamedArg
-	}{call: ast.CallExpr{Pos: pos, Func: fn}, argument: ast.NamedArg{Value: p.parseLambdaExpr()}}
+	}{call: ast.CallExpr{Pos: pos, Func: fn}, argument: argument}
 	node.arguments[0] = &node.argument
 	node.call.Args = node.arguments[:]
 	return &node.call
 }
 
 func (p *Parser) parseCallArgs(pos token.Position, fn ast.Expr) *ast.CallExpr {
-	p.expect(token.LParen)
 	var args parsedArguments
+	p.parseCallArguments(&args)
+	if args.count == 1 && args.arguments == nil {
+		return singleArgumentCall(pos, fn, args.local[0])
+	}
+	return &ast.CallExpr{Pos: pos, Func: fn, Args: args.pointers()}
+}
 
+func (p *Parser) parseMemberCall(member ast.MemberExpr) *ast.CallExpr {
+	var args parsedArguments
+	p.parseCallArguments(&args)
+	if args.count == 1 && args.arguments == nil {
+		callee := member
+		return singleArgumentCall(member.Pos, &callee, args.local[0])
+	}
+	// The member expression is owned by this call.
+	node := &struct {
+		call   ast.CallExpr
+		member ast.MemberExpr
+	}{call: ast.CallExpr{Pos: member.Pos, Args: args.pointers()}, member: member}
+	node.call.Func = &node.member
+	return &node.call
+}
+
+func (p *Parser) parseCallArguments(args *parsedArguments) {
+	p.expect(token.LParen)
 	for !p.check(token.RParen) && !p.isEOF() {
 		arg := ast.NamedArg{}
 		// named arg: key: value
@@ -377,8 +449,6 @@ func (p *Parser) parseCallArgs(pos token.Position, fn ast.Expr) *ast.CallExpr {
 			Value: p.parseLambdaExpr(),
 		})
 	}
-
-	return &ast.CallExpr{Pos: pos, Func: fn, Args: args.pointers()}
 }
 
 func (p *Parser) parseListExpr(pos token.Position) ast.Expr {
@@ -446,20 +516,91 @@ func (p *Parser) parseWhenBody() ast.Expr {
 	if p.check(token.LBrace) {
 		return p.parseLambdaExpr()
 	}
-	return p.parseWhenArmExpr(true)
+	start, errorCount := p.pos, p.errors.len()
+	body := p.parseWhenArmExpr(true)
+	if !p.check(token.Arrow) {
+		return body
+	}
+	// A bare value can absorb a parenthesized condition as a call. The next
+	// arrow disambiguates the arms. Keep the longest complete preceding value
+	// so a multiline call before the new condition stays part of that value.
+	boundary := whenArmBoundary(p.tokens[start:p.pos])
+	if boundary < 0 {
+		return body
+	}
+	end := start + boundary
+	value, errors, complete := p.probeWhenArm(start, end)
+	if !complete {
+		return body
+	}
+	p.pos = end
+	p.errors.truncate(errorCount)
+	for _, issue := range errors {
+		p.errors.add(issue)
+	}
+	return value
+}
+
+func (p *Parser) probeWhenArm(start, end int) (ast.Expr, []Error, bool) {
+	// A trial boundary can truncate a complete construct, such as a for
+	// condition with its arguments on the next line. Leave the outer parse
+	// untouched when the trial expects more tokens.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, expected := recovered.(bailout); !expected {
+				panic(recovered)
+			}
+		}
+	}()
+	prefix := Parser{tokens: p.tokens[:end], pos: start, noBraceLambda: p.noBraceLambda}
+	value := prefix.parseWhenArmExpr(true)
+	return value, prefix.errors.values(), prefix.pos == end
+}
+
+func whenArmBoundary(tokens []token.Token) int {
+	boundary, depth := -1, 0
+	for i, current := range tokens {
+		if depth == 0 && current.Type == token.LParen && i > 0 {
+			previous := tokens[i-1]
+			if current.Pos.Line > previous.Pos.Line && canEndWhenValue(previous.Type) {
+				boundary = i
+			}
+		}
+		switch current.Type {
+		case token.LParen, token.LBracket, token.LBrace, token.StringStart:
+			depth++
+		case token.RParen, token.RBracket, token.RBrace, token.StringEnd:
+			depth--
+		}
+	}
+	return boundary
+}
+
+func canEndWhenValue(typ token.Type) bool {
+	switch typ {
+	case token.Ident, token.Error, token.My, token.Int, token.Float, token.String,
+		token.Duration, token.True, token.False, token.Null, token.RParen, token.RBracket,
+		token.RBrace, token.StringEnd, token.Question:
+		return true
+	}
+	return false
 }
 
 // A bare arm body stops before the next membership pattern. A condition can
 // contain a membership expression before its delimiter.
 func (p *Parser) parseWhenArmExpr(body bool) ast.Expr {
+	grouped := p.check(token.LParen)
 	left := p.parsePrefixExpr()
 	if left == nil {
 		return nil
 	}
 	for !p.check(token.Arrow) && !p.check(token.LBrace) && !p.check(token.RBrace) &&
-		!p.check(token.Else) && !p.check(token.Is) && (!body || !p.check(token.In)) &&
-		!p.isEOF() && p.currentPrec() > precNone {
-		left = p.parseInfixExpr(left)
+		!p.check(token.Else) && !p.check(token.Is) && (!body || !p.check(token.In)) {
+		prec := p.currentPrec()
+		if prec == precNone {
+			break
+		}
+		left, grouped = p.parseInfixExpr(left, grouped, prec)
 	}
 	return left
 }
@@ -479,12 +620,5 @@ func (p *Parser) parseConditionExpr() ast.Expr {
 	p.noBraceLambda = true
 	defer func() { p.noBraceLambda = old }()
 
-	left := p.parsePrefixExpr()
-	if left == nil {
-		return nil
-	}
-	for p.currentPrec() > precNone && !p.check(token.LBrace) {
-		left = p.parseInfixExpr(left)
-	}
-	return left
+	return p.parseExpr(precNone)
 }

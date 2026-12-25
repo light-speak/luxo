@@ -1882,23 +1882,6 @@ func TestCompileElvisGuardPointerNilCheck(t *testing.T) {
 	}
 }
 
-func TestCompileElvisGuardUnaryNot(t *testing.T) {
-	c := newCompiler(nil)
-	c.compileStmt(&ast.ExprStmt{
-		Expr: &ast.ElvisExpr{
-			Left:  &ast.UnaryExpr{Op: "!", Value: &ast.Ident{Name: "exists"}},
-			Right: &ast.UnaryExpr{Op: "throw", Value: &ast.Ident{Name: "errDuplicate"}},
-		},
-	})
-	out := compilerOut(c)
-	if !strings.Contains(out, "if exists {") {
-		t.Fatalf("expected 'if exists {', got %q", out)
-	}
-	if !strings.Contains(out, "return errDuplicate") {
-		t.Fatalf("expected 'return errDuplicate', got %q", out)
-	}
-}
-
 // ─── compileAPIBody ───────────────────────────────────────────────────────────
 
 func TestCompileAPIBodyMinimal(t *testing.T) {
@@ -2760,6 +2743,7 @@ func TestCompileWhenWithoutSubject(t *testing.T) {
 			{Condition: &ast.BinaryExpr{Left: &ast.Ident{Name: "x"}, Op: ">", Right: &ast.Literal{Kind: token.Int, Value: "0"}},
 				Body: &ast.Literal{Kind: token.String, Value: "positive"}},
 		},
+		Else: &ast.Literal{Kind: token.Int, Value: "0"},
 	})
 	if !strings.Contains(got, "switch {") {
 		t.Fatalf("missing switch {, got %q", got)
@@ -2903,7 +2887,7 @@ func TestResolveQueryTypeUpdateDeleteCount(t *testing.T) {
 //
 //	api register(name: String, email: String, password: String): User {
 //	  val exists = User.where(it.email == email).exists()
-//	  !exists ?: throw error.Conflict
+//	  if exists { throw error.Conflict }
 //	  val user = User.create(name: name, email: email, password: password)
 //	  return user
 //	}
@@ -2937,12 +2921,12 @@ func TestCompileRegisterAPI(t *testing.T) {
 					},
 				},
 			},
-			// !exists ?: throw error.Conflict
-			&ast.ExprStmt{
-				Expr: &ast.ElvisExpr{
-					Left:  &ast.UnaryExpr{Op: "!", Value: &ast.Ident{Name: "exists"}},
-					Right: &ast.UnaryExpr{Op: "throw", Value: &ast.MemberExpr{Object: &ast.Ident{Name: "error"}, Field: "conflict"}},
-				},
+			// if exists { throw error.Conflict }
+			&ast.IfStmt{
+				Condition: &ast.Ident{Name: "exists"},
+				Then: &ast.Block{Stmts: []ast.Stmt{&ast.ThrowStmt{
+					Error: &ast.MemberExpr{Object: &ast.Ident{Name: "error"}, Field: "conflict"},
+				}}},
 			},
 			// val user = User.create(name: name, email: email, password: password)
 			&ast.ValStmt{
@@ -2986,9 +2970,9 @@ func TestCompileRegisterAPI(t *testing.T) {
 	if !strings.Contains(out, ".Exists(ctx)") {
 		t.Fatalf("missing .Exists(ctx), got:\n%s", out)
 	}
-	// Check elvis guard: !exists ?: throw error.Conflict → if exists { return errors.Conflict }
+	// Check that an existing user returns the business error.
 	if !strings.Contains(out, "if exists {") {
-		t.Fatalf("missing elvis guard, got:\n%s", out)
+		t.Fatalf("missing if guard, got:\n%s", out)
 	}
 	if !strings.Contains(out, "return errors.Conflict") {
 		t.Fatalf("missing throw error.Conflict, got:\n%s", out)
@@ -4367,7 +4351,7 @@ func TestCompileIfWithElvisGuard(t *testing.T) {
 	})
 	out := compilerOut(c)
 	if !strings.Contains(out, "if data == nil {") {
-		t.Fatalf("missing elvis guard, got:\n%s", out)
+		t.Fatalf("missing if guard, got:\n%s", out)
 	}
 	if !strings.Contains(out, "return errors.BadRequest") {
 		t.Fatalf("missing throw, got:\n%s", out)
@@ -6044,32 +6028,24 @@ func TestCompileNestedForLoops(t *testing.T) {
 	}
 }
 
-// TestCompileWhenWithoutElse — when with no else clause
-func TestCompileWhenWithoutElse(t *testing.T) {
+func TestCompileWhenWithoutElseReturnsAnErrorOnUnexpectedSubject(t *testing.T) {
 	c := newCompiler(nil)
-	got := c.compileExpr(&ast.WhenExpr{
-		Subject: &ast.Ident{Name: "status"},
+	c.compileExpr(&ast.WhenExpr{
+		TypeTagged: ast.TypeTagged{TypeTag: "Int"},
+		Subject:    &ast.Ident{Name: "status", TypeTagged: ast.TypeTagged{TypeTag: "Boolean"}},
 		Branches: []*ast.WhenBranch{
-			{Condition: &ast.Literal{Kind: token.String, Value: "OK"}, Body: &ast.Literal{Kind: token.Int, Value: "200"}},
-			{Condition: &ast.Literal{Kind: token.String, Value: "ERR"}, Body: &ast.Literal{Kind: token.Int, Value: "500"}},
+			{Condition: &ast.Literal{Kind: token.True}, Body: &ast.Literal{Kind: token.Int, Value: "200"}},
+			{Condition: &ast.Literal{Kind: token.False}, Body: &ast.Literal{Kind: token.Int, Value: "500"}},
 		},
-		Else: nil,
 	})
-	if !strings.Contains(got, "switch status") {
-		t.Fatalf("missing switch, got:\n%s", got)
+	got := compilerOut(c)
+	for _, want := range []string{"switch status", "case true:", "case false:", unmatchedWhenSubjectError} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in generated when:\n%s", want, got)
+		}
 	}
-	if !strings.Contains(got, `case "OK"`) {
-		t.Fatalf("missing case OK, got:\n%s", got)
-	}
-	if !strings.Contains(got, `case "ERR"`) {
-		t.Fatalf("missing case ERR, got:\n%s", got)
-	}
-	if strings.Contains(got, "default:") {
-		t.Fatalf("should NOT have default clause when no else, got:\n%s", got)
-	}
-	// Should still have return nil as fallback
-	if !strings.Contains(got, "return nil") {
-		t.Fatalf("missing return nil fallback, got:\n%s", got)
+	if strings.Contains(got, "return nil") {
+		t.Fatalf("an unmatched subject returned success:\n%s", got)
 	}
 }
 
@@ -6873,20 +6849,6 @@ func TestInferWhenReturnTypeUsesSemanticType(t *testing.T) {
 	}
 }
 
-func TestCompileElvisGuardUsesSemanticBooleanType(t *testing.T) {
-	c := newCompiler(nil)
-	condition := &ast.Ident{Name: "valid"}
-	condition.SetTypeTag("Boolean")
-	c.compileElvisGuard(&ast.ElvisExpr{
-		Left:  condition,
-		Right: &ast.MemberExpr{Object: &ast.Ident{Name: "error"}, Field: "ValidationFailed"},
-	})
-	out := compilerOut(c)
-	if !strings.Contains(out, "if !valid {") || strings.Contains(out, "valid == nil") {
-		t.Fatalf("boolean elvis guard was not compiled as a boolean check:\n%s", out)
-	}
-}
-
 func TestCompileWhereNullComparisons(t *testing.T) {
 	c := newCompiler(nil)
 	field := &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "storyPoints"}
@@ -7523,8 +7485,8 @@ func TestFormalGenerateOrderQualifierIgnoresNonColumnIt(t *testing.T) {
 		fields string
 		ids    map[string]int
 	}{
-		{`otherId: Int it: Other @by(id, otherId)`, map[string]int{"id": 1, "asc": 2, "otherId": 3, "it": 4}},
-		{`children: [Other] @by(itemId, id) val it: Int get @count(children)`, map[string]int{"id": 1, "asc": 2, "children": 3, "it": 4}},
+		{`otherId: Int it: Other @by(otherId -> id)`, map[string]int{"id": 1, "asc": 2, "otherId": 3, "it": 4}},
+		{`children: [Other] @by(id -> itemId) val it: Int get @count(children)`, map[string]int{"id": 1, "asc": 2, "children": 3, "it": 4}},
 	} {
 		input := analyzePermissionFixture(t, `model Item @noTime { id: Int @id asc: Int `+sample.fields+` } model Other @noTime { id: Int @id itemId: Int } api sorted(): [Item] { return Item.orderBy(it.asc).all() }`)
 		if len(input.Errors) != 0 {
@@ -7800,6 +7762,7 @@ func TestCompileWhenSubjectSwitch(t *testing.T) {
 			{Condition: &ast.Literal{Kind: token.String, Value: "active"}, Body: &ast.Literal{Kind: token.Int, Value: "1"}},
 			{Condition: &ast.Literal{Kind: token.String, Value: "inactive"}, Body: &ast.Literal{Kind: token.Int, Value: "0"}},
 		},
+		Else: &ast.Literal{Kind: token.Int, Value: "0"},
 	})
 	if !strings.Contains(got, "switch status") {
 		t.Fatalf("when with subject should generate switch, got:\n%s", got)
@@ -7814,6 +7777,7 @@ func TestCompileWhenTypeSwitch(t *testing.T) {
 			{IsType: "string", Body: &ast.Literal{Kind: token.String, Value: "str"}},
 			{IsType: "int64", Body: &ast.Literal{Kind: token.String, Value: "num"}},
 		},
+		Else: &ast.Literal{Kind: token.Int, Value: "0"},
 	})
 	if !strings.Contains(got, "switch val.(type)") {
 		t.Fatalf("when with isType should generate type switch, got:\n%s", got)
@@ -8702,90 +8666,6 @@ func TestCompileFieldExpr_MemberNonIt(t *testing.T) {
 	}
 }
 
-func TestCompileBangElvisGuard(t *testing.T) {
-	c := newCompiler(nil)
-	c.indent = "\t\t"
-	e := &ast.BangElvisExpr{
-		Left:  &ast.Ident{Name: "exists"},
-		Right: &ast.Ident{Name: "AlreadySetup"},
-	}
-	c.compileBangElvisGuard(e)
-	out := c.b.String()
-	if !strings.Contains(out, "if exists {") {
-		t.Errorf("should check if true: %s", out)
-	}
-	if !strings.Contains(out, "NewAlreadySetup()") {
-		t.Errorf("should compile throw: %s", out)
-	}
-}
-
-func TestCompileBangElvisExpr(t *testing.T) {
-	c := newCompiler(nil)
-	got := c.compileExpr(&ast.BangElvisExpr{
-		Left: &ast.Ident{Name: "x"},
-	})
-	if !strings.Contains(got, "!:") {
-		t.Errorf("expr should contain !: marker, got %q", got)
-	}
-}
-
-func TestCompileElvisGuard_BoolMethod(t *testing.T) {
-	c := newCompiler(nil)
-	c.indent = "\t\t"
-	e := &ast.ElvisExpr{
-		Left: &ast.CallExpr{
-			Func: &ast.MemberExpr{Object: &ast.Ident{Name: "member"}, Field: "verifyPassword"},
-			Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "password"}}},
-		},
-		Right: &ast.Ident{Name: "InvalidCredentials"},
-	}
-	c.compileElvisGuard(e)
-	out := c.b.String()
-	if !strings.Contains(out, "!member.VerifyPassword") {
-		t.Errorf("bool ?: should generate if !val: %s", out)
-	}
-}
-
-func TestCompileElvisGuard_ErrorReturningBool(t *testing.T) {
-	c := newCompiler(nil)
-	c.indent = "\t\t"
-	e := &ast.ElvisExpr{
-		Left: &ast.CallExpr{
-			Func: &ast.MemberExpr{Object: &ast.Ident{Name: "app"}, Field: "exists"},
-			Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "ctx"}}},
-		},
-		Right: &ast.Ident{Name: "NotFound"},
-	}
-	c.compileElvisGuard(e)
-	out := c.b.String()
-	if !strings.Contains(out, "_ok, _err :=") {
-		t.Errorf("should generate _ok, _err: %s", out)
-	}
-	if !strings.Contains(out, "if !_ok") {
-		t.Errorf("should check !_ok: %s", out)
-	}
-}
-
-func TestCompileBangElvisGuard_ErrorReturning(t *testing.T) {
-	c := newCompiler(nil)
-	c.indent = "\t\t"
-	e := &ast.BangElvisExpr{
-		Left: &ast.CallExpr{
-			Func: &ast.MemberExpr{Object: &ast.Ident{Name: "app"}, Field: "exists"},
-			Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "ctx"}}},
-		},
-		Right: &ast.Ident{Name: "AlreadySetup"},
-	}
-	c.compileBangElvisGuard(e)
-	out := c.b.String()
-	if !strings.Contains(out, "_ok, _err :=") {
-		t.Errorf("should generate _ok, _err: %s", out)
-	}
-	if !strings.Contains(out, "if _ok {") {
-		t.Errorf("should check if _ok: %s", out)
-	}
-}
-
 func TestIsErrorReturningBool(t *testing.T) {
 	if !isErrorReturningBool(&ast.CallExpr{Func: &ast.MemberExpr{Field: "exists"}}) {
 		t.Error("exists should be error-returning")
@@ -8798,20 +8678,6 @@ func TestIsErrorReturningBool(t *testing.T) {
 	}
 	if isErrorReturningBool(&ast.CallExpr{Func: &ast.Ident{Name: "foo"}}) {
 		t.Error("non-member should not be error-returning")
-	}
-}
-
-func TestIsBoolExpr(t *testing.T) {
-	for _, name := range []string{"verifyPassword", "contains", "startsWith", "endsWith", "isEmpty", "matches"} {
-		if !isBoolExpr(&ast.CallExpr{Func: &ast.MemberExpr{Field: name}}) {
-			t.Errorf("%s should be bool", name)
-		}
-	}
-	if isBoolExpr(&ast.CallExpr{Func: &ast.MemberExpr{Field: "find"}}) {
-		t.Error("find should not be bool")
-	}
-	if isBoolExpr(&ast.Ident{Name: "x"}) {
-		t.Error("ident should not be bool")
 	}
 }
 

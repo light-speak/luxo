@@ -90,3 +90,18 @@ func ImplicitRelationKeys(model *ast.ModelDecl, field *ast.FieldDecl, targetPrim
 	local = PrimaryKeyName(model)
 	return local, ForeignKeyName(model.Name, local), false
 }
+
+// RelationKeyType reports the scalar domain supported for relation keys.
+func RelationKeyType(name string) bool {
+	return name == "Int" || name == "String" || name == "UUID"
+}
+
+// BlocksViaHop keeps projections from skipping a visibility check or chaining
+// another projection. A direct @by mapping preserves access to the relation.
+func BlocksViaHop(directive string) bool {
+	switch directive {
+	case "via", "internal", "hidden", "visible":
+		return true
+	}
+	return false
+}

@@ -324,9 +324,9 @@ func (l *Lexer) readSlashOrComment(pos token.Position) token.Token {
 		l.advance()
 		if l.peek() == '/' {
 			l.advance()
-			return l.readDocComment(pos)
+			return l.readLineComment(pos, token.DocComment)
 		}
-		return l.readLineComment(pos)
+		return l.readLineComment(pos, token.Comment)
 	case '*':
 		l.advance()
 		return l.readBlockComment(pos)
@@ -429,26 +429,16 @@ func (l *Lexer) readStringBody(pos token.Position, plainType, interpType token.T
 	}
 }
 
-// readLineComment reads a single-line comment (// ...).
-func (l *Lexer) readLineComment(pos token.Position) token.Token {
-	l.skipWhitespace() // skip space after //
-	start := l.pos
-	for l.peek() != '\n' && l.peek() != 0 {
+// readLineComment reads a // or /// comment up to the end of its line.
+func (l *Lexer) readLineComment(pos token.Position, kind token.Type) token.Token {
+	for ch := l.peek(); ch == ' ' || ch == '\t' || ch == '\r'; ch = l.peek() {
 		l.advance()
 	}
-	val := l.source[start:l.pos]
-	return l.makeToken(token.Comment, val, pos)
-}
-
-// readDocComment reads a doc comment (/// ...).
-func (l *Lexer) readDocComment(pos token.Position) token.Token {
-	l.skipWhitespace()
 	start := l.pos
-	for l.peek() != '\n' && l.peek() != 0 {
+	for ch := l.peek(); ch != '\n' && ch != 0; ch = l.peek() {
 		l.advance()
 	}
-	val := l.source[start:l.pos]
-	return l.makeToken(token.DocComment, val, pos)
+	return l.makeToken(kind, l.source[start:l.pos], pos)
 }
 
 // readBlockComment reads a block comment (/* ... */), supporting nesting.

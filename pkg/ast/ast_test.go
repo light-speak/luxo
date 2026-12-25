@@ -30,7 +30,6 @@ func TestExprGetPos(t *testing.T) {
 		&BinaryExpr{Pos: pos},
 		&UnaryExpr{Pos: pos},
 		&ElvisExpr{Pos: pos},
-		&BangElvisExpr{Pos: pos},
 		&WhenExpr{Pos: pos},
 		&LambdaExpr{Pos: pos},
 		&ListExpr{Pos: pos},
@@ -350,5 +349,65 @@ func TestStructFieldAccessNodes(t *testing.T) {
 	es := &EmitStmt{EventName: "UserCreated"}
 	if es.EventName != "UserCreated" {
 		t.Error("EmitStmt.EventName not accessible")
+	}
+}
+
+func TestByFields(t *testing.T) {
+	local, target := &Ident{Name: "authorId"}, &Ident{Name: "id"}
+	mapping := []*NamedArg{{Value: local}, {Value: target}}
+	directive := &Directive{Name: "by", Args: mapping}
+	if from, to := directive.ByFields(); from != local || to != target {
+		t.Fatalf("expected original local and target identifiers, got %v -> %v", from, to)
+	}
+	for _, invalid := range []*Directive{
+		nil,
+		{Name: "other", Args: mapping},
+		{Name: "by", Args: mapping, Body: &Block{}},
+		{Name: "by", Args: mapping[:1]},
+		{Name: "by", Args: []*NamedArg{nil, mapping[1]}},
+		{Name: "by", Args: []*NamedArg{{Name: "local", Value: local}, mapping[1]}},
+		{Name: "by", Args: []*NamedArg{mapping[0], {Value: (*Ident)(nil)}}},
+		{Name: "by", Args: []*NamedArg{mapping[0], {Value: &Ident{}}}},
+	} {
+		if from, to := invalid.ByFields(); from != nil || to != nil {
+			t.Fatalf("invalid directive %+v yielded %v -> %v", invalid, from, to)
+		}
+	}
+}
+
+func TestViaFields(t *testing.T) {
+	valid := &MemberExpr{Object: &Ident{Name: "links"}, Field: "profile"}
+	d := &Directive{Name: "via", Args: []*NamedArg{{Value: valid}}}
+	if from, to := d.ViaFields(); from != "links" || to != "profile" {
+		t.Fatal(from, to)
+	}
+	for _, invalid := range []*Directive{
+		nil, {Name: "other", Args: d.Args}, {Name: "via"}, {Name: "via", Args: []*NamedArg{nil}},
+		{Name: "via", Args: d.Args, Body: &Block{}}, {Name: "via", Args: []*NamedArg{{Name: "field", Value: valid}}},
+		{Name: "via", Args: []*NamedArg{{Value: &Ident{Name: "profile"}}}},
+		{Name: "via", Args: []*NamedArg{{Value: &MemberExpr{Object: valid, Field: "name"}}}},
+		{Name: "via", Args: []*NamedArg{{Value: &MemberExpr{Object: valid.Object, SafeCall: true, Field: "name"}}}},
+	} {
+		if from, to := invalid.ViaFields(); from != "" || to != "" {
+			t.Fatalf("invalid path %q %q", from, to)
+		}
+	}
+}
+
+func TestIndexFieldReferences(t *testing.T) {
+	items := []Expr{&Ident{Name: "userId"}, &Literal{Kind: token.String, Value: "groupId"}}
+	d := &Directive{Name: "index", Args: []*NamedArg{{Name: "fields", Value: &ListExpr{Items: items}}}}
+	if got := d.IndexFields(); len(got) != 2 || IndexFieldName(got[0]) != "userId" || IndexFieldName(got[1]) != "groupId" {
+		t.Fatal(got)
+	}
+	for _, bad := range []*Directive{nil, {Name: "index"}, {Name: "other", Args: d.Args}, {Name: "index", Args: []*NamedArg{nil}}, {Name: "index", Args: []*NamedArg{{Name: "other", Value: d.Args[0].Value}}}, {Name: "index", Args: []*NamedArg{{Name: "fields", Value: items[0]}}}} {
+		if bad.IndexFields() != nil {
+			t.Fatal(bad)
+		}
+	}
+	for _, bad := range []Expr{nil, (*Ident)(nil), (*Literal)(nil), &Literal{Kind: token.Int, Value: "1"}} {
+		if name := IndexFieldName(bad); name != "" {
+			t.Fatal(name)
+		}
 	}
 }

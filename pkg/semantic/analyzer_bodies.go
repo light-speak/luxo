@@ -254,9 +254,6 @@ func (a *Analyzer) checkStmt(stmt ast.Stmt, scope *Scope) {
 		switch expression := s.Expr.(type) {
 		case *ast.WhenExpr:
 			a.setExprResolvedType(expression, a.checkWhen(expression, scope, whenStatement))
-		case *ast.BangElvisExpr:
-			a.checkBangElvisGuard(expression, scope)
-			a.setExprResolvedType(expression, &ResolvedType{Kind: TypeVoid, Name: "Void"})
 		case *ast.AwaitExpr:
 			a.checkAwaitStatement(expression, scope)
 		default:

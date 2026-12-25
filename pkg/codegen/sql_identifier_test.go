@@ -230,8 +230,8 @@ func TestSQLIdentifierMigrationDefaults(t *testing.T) {
 }
 
 func TestGeneratedSQLReservedIdentifiers(t *testing.T) {
-	const source = `model Probe @noTime { id: Int @id order: Int @filterable @sortable value: Value? @by(id, order) }
-model Value @noTime { id: Int @id amount: Int probes: [Probe] @by(order, id) val probeCount: Int get @count(probes) val totalOrder: Int get @sum(probes.order) }
+	const source = `model Probe @noTime { id: Int @id order: Int @filterable @sortable value: Value? @by(order -> id) }
+model Value @noTime { id: Int @id amount: Int probes: [Probe] @by(id -> order) val probeCount: Int get @count(probes) val totalOrder: Int get @sum(probes.order) }
 type OrderSummary { order: Int count: Int }
 api byOrder(minimum: Int): [Probe] { return Probe.where(it.order >= minimum).orderBy(order.desc).all() }
 api listProbesByOrderOrId(order: Int, id: Int): [Probe]

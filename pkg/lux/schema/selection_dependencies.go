@@ -14,7 +14,7 @@ type SelectionDependencies struct {
 	root     *dependencyNode
 	sources  []ComputedSource
 	index    map[ComputedSource]int
-	implicit bool
+	metadata *dependencyMetadata
 }
 
 type dependencyNode struct {
@@ -28,8 +28,22 @@ type dependencyField struct {
 	child    *dependencyNode
 }
 
-// A case leaf selects only the tag; negative values never identify a source.
+// A case leaf selects only the tag. Smaller values identify pairs of sources
+// for via fields, keeping the field descriptor compact.
 const sealedCaseDependency = -1
+const firstViaDependency = sealedCaseDependency - 1
+
+type viaDependency struct {
+	intermediate int
+	target       int
+}
+
+type dependencyMetadata struct {
+	via      []viaDependency
+	implicit bool
+}
+
+var implicitSelectionMetadata = dependencyMetadata{implicit: true}
 
 type dependencyBuilder struct {
 	schema  *Schema
@@ -38,6 +52,7 @@ type dependencyBuilder struct {
 	parents map[*dependencyNode][]*dependencyNode
 	sources []ComputedSource
 	index   map[ComputedSource]int
+	via     []viaDependency
 }
 
 // PrepareSelectionDependencies validates and snapshots reachable metadata during
@@ -54,7 +69,14 @@ func (s *Schema) PrepareSelectionDependencies(root string) (*SelectionDependenci
 		}
 	}
 	b.closeDependencies()
-	return &SelectionDependencies{root: node, sources: b.sources, index: b.index, implicit: s.Sealeds[root] != nil}, nil
+	implicit := s.Sealeds[root] != nil
+	var metadata *dependencyMetadata
+	if len(b.via) != 0 {
+		metadata = &dependencyMetadata{via: b.via, implicit: implicit}
+	} else if implicit {
+		metadata = &implicitSelectionMetadata
+	}
+	return &SelectionDependencies{root: node, sources: b.sources, index: b.index, metadata: metadata}, nil
 }
 
 func (b *dependencyBuilder) node(name string) *dependencyNode {
@@ -72,6 +94,11 @@ func (b *dependencyBuilder) prepareNode(node *dependencyNode) error {
 	if model == nil {
 		return fmt.Errorf("cache dependency type %q is not registered", node.name)
 	}
+	if len(model.ViaPaths) != 0 {
+		if err := validateViaEntries(model); err != nil {
+			return err
+		}
+	}
 	for _, field := range model.Fields {
 		if _, exists := node.fields[field.Name]; exists {
 			return fmt.Errorf("duplicate cache dependency field %s.%s", node.name, field.Name)
@@ -81,8 +108,12 @@ func (b *dependencyBuilder) prepareNode(node *dependencyNode) error {
 			return err
 		}
 		node.fields[field.Name] = prepared
-		if prepared.sourceID > 0 && !slices.Contains(node.all, prepared.sourceID) {
-			node.all = append(node.all, prepared.sourceID)
+		if prepared.sourceID < sealedCaseDependency {
+			via := b.via[firstViaDependency-prepared.sourceID]
+			node.addSource(via.intermediate)
+			node.addSource(via.target)
+		} else {
+			node.addSource(prepared.sourceID)
 		}
 		if prepared.child != nil {
 			b.parents[prepared.child] = append(b.parents[prepared.child], node)
@@ -97,7 +128,25 @@ func (b *dependencyBuilder) prepareNode(node *dependencyNode) error {
 	return nil
 }
 
+func (n *dependencyNode) addSource(id int) {
+	if id > 0 && !slices.Contains(n.all, id) {
+		n.all = append(n.all, id)
+	}
+}
+
 func (b *dependencyBuilder) prepareField(model *Model, field Field) (dependencyField, error) {
+	if field.RelationKind == RelationVia {
+		intermediate, target, err := b.schema.resolveViaPath(model, field)
+		if err != nil {
+			return dependencyField{}, err
+		}
+		sourceID := firstViaDependency - len(b.via)
+		b.via = append(b.via, viaDependency{
+			intermediate: b.sourceID(ComputedSource{Model: intermediate.Name, Module: intermediate.Module}),
+			target:       b.sourceID(ComputedSource{Model: target.Name, Module: target.Module}),
+		})
+		return dependencyField{sourceID: sourceID, child: b.node(target.Name)}, nil
+	}
 	var prepared dependencyField
 	if b.schema.Sealeds[model.Name] != nil {
 		prepared.sourceID = sealedCaseDependency
@@ -198,10 +247,10 @@ func (b *dependencyBuilder) closeDependencies() {
 // nested selections conservatively include the prebuilt reachable closure, not
 // an implicit change to the response selection. The plan is safe to share.
 func (p *SelectionDependencies) AppendSources(dst []ComputedSource, fields []*selection.Field) ([]ComputedSource, error) {
-	if len(fields) == 0 && !p.implicit {
+	if len(fields) == 0 && (p.metadata == nil || !p.metadata.implicit) {
 		return dst, fmt.Errorf("cache dependencies require an explicit root selection")
 	}
-	collector := dependencyCollector{dst: dst, sources: p.sources}
+	collector := dependencyCollector{dst: dst, sources: p.sources, metadata: p.metadata}
 	if len(p.sources) > 256 {
 		collector.overflow = make([]uint64, (len(p.sources)+63)/64)
 	}
@@ -237,6 +286,9 @@ func (n *dependencyNode) appendSelected(collector *dependencyCollector, fields [
 		if prepared.sourceID > 0 {
 			collector.add(prepared.sourceID)
 		}
+		if prepared.child == nil && len(field.Children) == 0 {
+			continue
+		}
 		if err := prepared.appendChildren(collector, field, depth); err != nil {
 			return err
 		}
@@ -245,6 +297,11 @@ func (n *dependencyNode) appendSelected(collector *dependencyCollector, fields [
 }
 
 func (f dependencyField) appendChildren(collector *dependencyCollector, selected *selection.Field, depth int) error {
+	if f.sourceID < sealedCaseDependency {
+		via := collector.metadata.via[firstViaDependency-f.sourceID]
+		collector.add(via.intermediate)
+		collector.add(via.target)
+	}
 	if len(selected.Children) != 0 {
 		if f.child == nil {
 			return fmt.Errorf("cache dependency scalar %s has children", selected.Name)
@@ -264,6 +321,7 @@ type dependencyCollector struct {
 	sources  []ComputedSource
 	seen     [4]uint64
 	overflow []uint64
+	metadata *dependencyMetadata
 }
 
 func (c *dependencyCollector) add(id int) {

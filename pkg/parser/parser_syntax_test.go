@@ -210,7 +210,6 @@ func TestParseChanSendPayloadPrecedence(t *testing.T) {
 		{"value > 0 && value < 10", "&&"},
 		{"first || second", "||"},
 		{"value ?: fallback", "?:"},
-		{"value !: fallback", "!:"},
 		{"1..value + 1", ".."},
 		{"<-source + 1", "+"},
 		{"value.method() + 1", "+"},
@@ -238,8 +237,6 @@ func channelPayloadOperation(expr ast.Expr) string {
 		return value.Op
 	case *ast.ElvisExpr:
 		return "?:"
-	case *ast.BangElvisExpr:
-		return "!:"
 	case *ast.RangeExpr:
 		return ".."
 	}

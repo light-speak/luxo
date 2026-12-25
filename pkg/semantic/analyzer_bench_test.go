@@ -344,18 +344,18 @@ func BenchmarkAnalyzeCompoundInferredAPIs(b *testing.B) {
 
 // Reuse parsed syntax to measure warm semantic checks, excluding parsing and I/O.
 func BenchmarkAnalyzeErrorGuards(b *testing.B) {
-	for _, sample := range []struct{ name, body string }{
-		{"control", "return value"},
-		{"bang", "value !: throw Rejected(detail: text) return value"},
-		{"elvis", "return value ?: throw Rejected(detail: text)"},
-		{"throw", "throw Rejected(detail: text)"},
+	for _, sample := range []struct{ name, param, body string }{
+		{"control", "Boolean", "return value"},
+		{"explicit-if", "Boolean", "if value { throw Rejected(detail: text) } return value"},
+		{"nullable-elvis", "Boolean?", "return value ?: throw Rejected(detail: text)"},
+		{"throw", "Boolean", "throw Rejected(detail: text)"},
 	} {
 		for _, count := range []int{1, 32} {
 			b.Run(fmt.Sprintf("%s/%d", sample.name, count), func(b *testing.B) {
 				var source strings.Builder
 				source.WriteString("error Rejected(detail: String) { code: 409 message: \"rejected\" }\n")
 				for index := range count {
-					fmt.Fprintf(&source, "fn guard%d(value: Boolean, text: String): Boolean { %s }\n", index, sample.body)
+					fmt.Fprintf(&source, "fn guard%d(value: %s, text: String): Boolean { %s }\n", index, sample.param, sample.body)
 				}
 				tokens, lexErrors := lexer.New(source.String(), "guard.luxo").Tokenize()
 				file, parseErrors := parser.New(tokens).Parse("guard.luxo")
@@ -688,8 +688,7 @@ func BenchmarkAnalyzeLargeFile(b *testing.B) {
 // BenchmarkAnalyzeDemoFile retains the immutable V1 analysis/diagnostics workload.
 // The historical corpus is not a valid current application; errors are intentional here.
 func BenchmarkAnalyzeDemoFile(b *testing.B) {
-	src := testutil.CompilerDemoV1()
-	file := parseFile(b, src)
+	file := parseHistoricalCompilerCorpus(b)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
@@ -698,12 +697,23 @@ func BenchmarkAnalyzeDemoFile(b *testing.B) {
 	}
 }
 
-func TestHistoricalCompilerCorpusIncludesDiagnostics(t *testing.T) {
-	tokens, lexErrors := lexer.New(testutil.CompilerDemoV1(), "bench.luxo").Tokenize()
-	file, parseErrors := parser.New(tokens).Parse("bench.luxo")
-	if len(lexErrors) != 0 || len(parseErrors) != 0 {
-		t.Fatalf("historical input must be syntactically complete: %v %v", lexErrors, parseErrors)
+func parseHistoricalCompilerCorpus(t testing.TB) *ast.File {
+	t.Helper()
+	tokens, lexErrors := lexer.New(testutil.CompilerDemoV1(), "historical.luxo").Tokenize()
+	file, parseErrors := parser.New(tokens).Parse("historical.luxo")
+	if len(lexErrors) != 0 || len(parseErrors) != 5 {
+		t.Fatalf("historical input should recover five Elvis precedence diagnostics: %v %v", lexErrors, parseErrors)
 	}
+	for _, issue := range parseErrors {
+		if !strings.Contains(issue.Message, "when mixing '?:'") {
+			t.Fatalf("unexpected historical parsing error: %v", issue)
+		}
+	}
+	return file
+}
+
+func TestHistoricalCompilerCorpusIncludesDiagnostics(t *testing.T) {
+	file := parseHistoricalCompilerCorpus(t)
 	if result := New().Analyze([]*ast.File{file}); len(result.Errors) == 0 {
 		t.Fatal("reassess benchmark classification: the historical diagnostics workload no longer reports errors")
 	}
@@ -825,6 +835,33 @@ func BenchmarkAnalyzeImplicitRelations(b *testing.B) {
 			b.Fatal(lexErrors, parseErrors)
 		}
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if result := Analyze([]*ast.File{file}); len(result.Errors) != 0 {
+					b.Fatal(result.Errors)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkAnalyzeImplicitRoleRelations(b *testing.B) {
+	for _, fields := range []struct{ name, relations string }{
+		{"conventional", "user: User"},
+		{"role", "author: User"},
+		{"multiple_targets", "author: User project: Project"},
+	} {
+		b.Run(fields.name, func(b *testing.B) {
+			var source strings.Builder
+			source.WriteString("model User @noTime { id: Int @id } model Project @noTime { id: Int @id }\n")
+			for i := range 128 {
+				fmt.Fprintf(&source, "model Post%d @noTime { id: Int @id userId: Int projectId: Int headline: String %s }\n", i, fields.relations)
+			}
+			tokens, lexErrors := lexer.New(source.String(), "relations.luxo").Tokenize()
+			file, parseErrors := parser.New(tokens).Parse("relations.luxo")
+			if len(lexErrors)+len(parseErrors) != 0 {
+				b.Fatal(lexErrors, parseErrors)
+			}
 			b.ReportAllocs()
 			for b.Loop() {
 				if result := Analyze([]*ast.File{file}); len(result.Errors) != 0 {

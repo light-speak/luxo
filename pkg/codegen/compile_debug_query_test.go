@@ -110,7 +110,7 @@ func TestDebugPaginationFormalGeneration(t *testing.T) {
 }
 
 const debugQuerySource = `
-model Node @noTime { id: Int @id name: String parentId: Int? parent: Node? @by(id, parentId) }
+model Node @noTime { id: Int @id name: String parentId: Int? parent: Node? @by(parentId -> id) }
 fn debugQueryAll(): [Node] { return Node.select().orderBy(id.asc).all().d }
 api plainRows(): [Node] { return Node.select().orderBy(id.asc).all() }
 api loggedRows(): [Node] { return Node.select().orderBy(id.asc).all().d }

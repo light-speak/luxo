@@ -21,7 +21,7 @@ func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, s
 		return a.types["Boolean"]
 	}
 	if a.types[target.Name] == nil {
-		a.addErrorWithSuggestion(target.Pos, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
+		a.addErrorWithSuggestion(target.Pos, unknownTypeError, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
 		return a.types["Boolean"]
 	}
 	resolved := a.resolveNamedType(&ast.TypeRef{Name: target.Name}, target.Pos, 0)
@@ -64,7 +64,7 @@ func (a *Analyzer) resolveInheritance(file *ast.File) bool {
 		for _, parentName := range m.Parents {
 			parent, ok := a.types[parentName]
 			if !ok {
-				a.addErrorWithSuggestion(m.Pos, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
+				a.addErrorWithSuggestion(m.Pos, unknownTypeError, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
 				continue
 			}
 			if a.isBuiltinIdentityDataType(parent) {
@@ -215,11 +215,53 @@ func (a *Analyzer) validateStoredField(owner string, field *ast.FieldDecl, resol
 		return
 	}
 	switch resolved.Type.Kind {
+	case TypeModel:
+		for _, directive := range field.Directives {
+			switch directive.Name {
+			case "index", "unique", "sortable", "brin", "search":
+				a.addError(directive.Pos, "@%s cannot be applied to relation '%s.%s', use its stored key / 关系字段没有独立列，请在实际存储的关联键上声明", directive.Name, owner, field.Name)
+			}
+		}
+		return
 	case TypeCustom, TypeInterface, TypeSealed:
 	default:
 		return
 	}
 	a.addError(field.Pos, "type '%s' has no database mapping for stored field '%s.%s'", resolved.Type.Name, owner, field.Name)
+}
+
+// Validate the effective model after inheritance and implicit fields are known.
+func (a *Analyzer) validateModelIndexes(model *ast.ModelDecl) {
+	for _, d := range model.Directives {
+		if d.Name != "index" {
+			continue
+		}
+		fields := d.IndexFields()
+		if len(fields) == 0 {
+			a.addError(d.Pos, "model @index needs a non-empty fields list, e.g. @index(fields: [ownerId, status]) / 模型索引需要非空字段列表")
+			continue
+		}
+		seen := make(map[string]struct{}, len(fields))
+		for _, item := range fields {
+			name := ast.IndexFieldName(item)
+			if name == "" {
+				a.addError(item.GetPos(), "@index expects a field name / 索引列必须为字段名")
+				continue
+			}
+			field := a.types[model.Name].LookupField(name)
+			if field == nil || field.IsMethod || field.Computed || field.Type == nil || field.Type.Kind == TypeModel {
+				a.addError(item.GetPos(), "@index requires a persisted column for '%s.%s' / 索引必须引用实际存储的列", model.Name, name)
+				continue
+			}
+			if a.rejectEncryptedColumn(field, item.GetPos(), "database index") {
+				continue
+			}
+			if _, duplicate := seen[name]; duplicate {
+				a.addError(item.GetPos(), "duplicate @index field '%s.%s' / 索引字段重复", model.Name, name)
+			}
+			seen[name] = struct{}{}
+		}
+	}
 }
 
 // Validate effective fields after inheritance and local overrides are resolved.
@@ -279,7 +321,7 @@ func (a *Analyzer) validateGeneratedInteger(model string, field *ast.FieldDecl) 
 }
 
 func isPrimaryKeyType(name string) bool {
-	return name == "Int" || name == "String" || name == "UUID"
+	return inferred.RelationKeyType(name)
 }
 
 func (a *Analyzer) validateComputedFields(files []*ast.File) {
@@ -357,6 +399,10 @@ func (a *Analyzer) validateComputedField(model *ast.ModelDecl, field *ast.FieldD
 			aggregate.Name, relationName, aggregate.Name, relationName)
 		return
 	}
+	if hasModelDirective(relation.Directives, "via") {
+		a.addError(aggregate.Pos, "cannot aggregate over @via '%s.%s'; use the direct relation / 无法直接聚合 @via 字段，请指定原始关联", model.Name, relationName)
+		return
+	}
 	targetModel := models[relation.Type.Name]
 	if modelModules[model.Name] != modelModules[targetModel.Name] {
 		a.addError(aggregate.Pos,
@@ -421,23 +467,11 @@ func (a *Analyzer) validateComputedRelationKeys(model *ast.ModelDecl, relation *
 }
 
 func computedRelationKeyNames(model *ast.ModelDecl, relation *ast.FieldDecl) (local, remote string) {
-	local = computedModelPrimaryKeyName(model)
-	for _, directive := range relation.Directives {
-		if directive.Name != "by" {
-			continue
-		}
-		if len(directive.Args) > 0 {
-			if ident, ok := directive.Args[0].Value.(*ast.Ident); ok {
-				remote = ident.Name
-			}
-		}
-		if len(directive.Args) > 1 {
-			if ident, ok := directive.Args[1].Value.(*ast.Ident); ok {
-				local = ident.Name
-			}
-		}
-		return local, remote
+	directive, _ := findAPIDirective(relation.Directives, "by")
+	if from, to := directive.ByFields(); from != nil {
+		return from.Name, to.Name
 	}
+	local = computedModelPrimaryKeyName(model)
 	return local, inferred.ForeignKeyName(model.Name, local)
 }
 
@@ -935,7 +969,7 @@ func (a *Analyzer) validateStreamMatcherExpr(expr ast.Expr, eventParams, apiPara
 			return
 		}
 		a.addError(value.Pos, "generated @stream matchers do not support member access on '%s'; use @native / 生成的 @stream 匹配器不支持访问 '%s' 的成员，请使用 @native", ident.Name, ident.Name)
-	case *ast.CallExpr, *ast.ElvisExpr, *ast.BangElvisExpr, *ast.WhenExpr, *ast.LambdaExpr, *ast.ListExpr, *ast.ObjectExpr, *ast.RangeExpr, *ast.TransactionExpr, *ast.YieldExpr, *ast.AsyncExpr, *ast.AwaitExpr:
+	case *ast.CallExpr, *ast.ElvisExpr, *ast.WhenExpr, *ast.LambdaExpr, *ast.ListExpr, *ast.ObjectExpr, *ast.RangeExpr, *ast.TransactionExpr, *ast.YieldExpr, *ast.AsyncExpr, *ast.AwaitExpr:
 		a.addError(expr.GetPos(), "expression is not supported by generated @stream matchers; use @native / 生成的 @stream 匹配器不支持该表达式，请使用 @native")
 	}
 }
@@ -1290,28 +1324,11 @@ func (a *Analyzer) validateFederationForeignKey(modelName string, owner, related
 }
 
 func federationRelationKeys(modelName, primaryKey string, field *ast.FieldDecl) (string, string) {
-	for _, directive := range field.Directives {
-		if directive.Name != "by" {
-			continue
-		}
-		foreignKey := directiveIdentifierArg(directive, 0)
-		localKey := directiveIdentifierArg(directive, 1)
-		if foreignKey != "" {
-			return foreignKey, localKey
-		}
+	directive, _ := findAPIDirective(field.Directives, "by")
+	if local, target := directive.ByFields(); local != nil {
+		return target.Name, local.Name
 	}
 	return inferred.ForeignKeyName(modelName, primaryKey), primaryKey
-}
-
-func directiveIdentifierArg(directive *ast.Directive, index int) string {
-	if index >= len(directive.Args) {
-		return ""
-	}
-	identifier, _ := directive.Args[index].Value.(*ast.Ident)
-	if identifier == nil {
-		return ""
-	}
-	return identifier.Name
 }
 
 func upperFirstIdentifier(value string) string {
@@ -1357,6 +1374,11 @@ func (a *Analyzer) fillFieldDecl(f *ast.FieldDecl, fi *FieldInfo, storedModel bo
 	}
 
 	a.checkFieldDirectives(f)
+	if !storedModel {
+		if via, _ := findAPIDirective(f.Directives, "via"); via != nil {
+			a.addError(via.Pos, "@via is allowed only on a model / @via 只能声明在模型中")
+		}
+	}
 	if fi.encrypted {
 		a.validateEncryptionField(f, storedModel)
 	}

@@ -143,7 +143,7 @@ return result.rows`, 0, true},
 		{"manual_loop_assignment", "", `var rows = [Node { id: 1 }] for id in [2] { rows = [Node { id: id }] } return rows`, 0, false},
 		{"unused_loop_assignment", "", `var rows = [Node { id: 1 }] for id in [1] { rows = Node.all() } return [Node { id: 2 }]`, 0, false},
 		{"loop_scope_restored", "", `var rows = [Node { id: 1 }] for id in [1] { val local = id } rows = Node.all() return rows`, 1, false},
-		{"guard_consumes_rows", "", `val rows = Node.all() rows.size() > 1 !: throw error.Conflict return rows`, 0, true},
+		{"guard_consumes_rows", "", `val rows = Node.all() if rows.size() > 1 { throw error.Conflict } return rows`, 0, true},
 		{"template_consumes_rows", "", `val rows = Node.all() val label = "rows=${rows.size()}" return rows`, 0, true},
 		{"range_end_consumes_rows", "", `val rows = Node.all() for index in 1..rows.size() { val value = index } return rows`, 0, true},
 		{"range_start_consumes_rows", "", `val rows = Node.all() for index in rows.size()..3 { val value = index } return rows`, 0, true},
@@ -152,7 +152,7 @@ return result.rows`, 0, true},
 		{"event_consumes_rows", `event Counted(count: Int)`, `val rows = Node.all() emit Counted(count: rows.size()) return rows`, 0, true},
 		{"event_snapshot_consumes_rows", `type Snapshot { ids: [Int] } event Captured(snapshot: Snapshot)`, `val rows = Node.all() emit Captured(snapshot: Snapshot { ids: rows.map { it.id } }) return rows`, 0, true},
 		{"native_snapshot_consumes_rows", `type Snapshot { ids: [Int] } fn inspect(snapshot: Snapshot): Result<Int> @native`, `val rows = Node.all() val snapshot = Snapshot { ids: rows.map { it.id } } inspect(snapshot)? return rows`, 0, true},
-		{"manual_guard", "", `val rows = [Node { id: 1 }] rows.size() > 2 !: throw error.Conflict return rows`, 0, false},
+		{"manual_guard", "", `val rows = [Node { id: 1 }] if rows.size() > 2 { throw error.Conflict } return rows`, 0, false},
 		{"manual_template", "", `val rows = [Node { id: 1 }] val label = "rows=${rows.size()}" return rows`, 0, false},
 		{"manual_range", "", `val rows = [Node { id: 1 }] for index in 1..rows.size() { val value = index } return rows`, 0, false},
 		{"unrelated_event", `event Counted(count: Int)`, `val rows = Node.all() emit Counted(count: rows.size()) return [Node { id: 1 }]`, 0, false},
@@ -171,7 +171,7 @@ return result.rows`, 0, true},
 		{"field_mapping_preserves_rows", `type Snapshot { ids: [Int] }`, `val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } return rows`, 1, false},
 		{"nested_field_preserves_rows", `type Snapshot { ids: [Int] } type Outer { snapshot: Snapshot }`, `val rows = Node.all() val outer = Outer { snapshot: Snapshot { ids: [] } } outer.snapshot.ids = rows.map { it.id } return rows`, 1, false},
 		{"conditional_field_consumes_rows", `type Box { rows: [Node] }`, `val rows = Node.all() val box = Box { rows: [] } if choose { box.rows = rows } return rows`, 0, true},
-		{"field_guard_consumes_rows", `type Snapshot { ids: [Int] }`, `val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } snapshot.ids.size() > 1 !: throw error.Conflict return rows`, 0, true},
+		{"field_guard_consumes_rows", `type Snapshot { ids: [Int] }`, `val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } if snapshot.ids.size() > 1 { throw error.Conflict } return rows`, 0, true},
 		{"independent_field_assignment", `type Snapshot { ids: [Int] }`, `val rows = Node.all() val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } return Node.where(id > 0).all()`, 1, false},
 		{"manual_field_assignment", `type Snapshot { ids: [Int] }`, `val rows = [Node { id: 1 }] val snapshot = Snapshot { ids: [] } snapshot.ids = rows.map { it.id } return rows`, 0, false},
 		{"scalar_field_assignment", `type Counter { count: Int }`, `val rows = Node.all() val counter = Counter { count: 0 } counter.count = 1 return rows`, 1, false},
@@ -283,7 +283,7 @@ func TestPaginationObjectFieldLineage(t *testing.T) {
 
 func TestPaginationFiniteObjectListDoesNotPageInnerQueries(t *testing.T) {
 	file := parsePagination(t, `model Node @noTime { id: Int @id }
-model Holder @noTime { id: Int @id rows: [Node] @by(id, id) }
+model Holder @noTime { id: Int @id rows: [Node] @by(id -> id) }
 api page(): [Holder] @paginate { return [Holder { id: 1, rows: Node.all() }] }`)
 	result := semantic.Analyze([]*ast.File{file})
 	if len(result.Errors) != 0 {
@@ -298,7 +298,7 @@ api page(): [Holder] @paginate { return [Holder { id: 1, rows: Node.all() }] }`)
 func checkPaginationObjectCase(t *testing.T, extra, body string, queries int, rejected bool) {
 	t.Helper()
 	file := parsePagination(t, `model Node @noTime { id: Int @id }
-model Holder @noTime { id: Int @id rows: [Node] @by(id, id) parent: Holder? @by(id, id) }
+model Holder @noTime { id: Int @id rows: [Node] @by(id -> id) parent: Holder? @by(id -> id) }
 type Box { rows: [Node] count: Int = 0 }
 type Outer { box: Box }
 `+extra+` api page(choose: Boolean, input: Box, provided: Outer, holder: Holder): [Node] @paginate { `+body+` }`)

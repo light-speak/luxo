@@ -3,6 +3,7 @@ package codegen
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,33 @@ import (
 	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
 )
+
+func TestBuildSchemaSharesTypedMetadataWithExport(t *testing.T) {
+	result := analyzePermissionFixture(t, "model Profile @noTime { id: Int @id bio: String? }\napi find(id: Int): Profile? { return Profile.find(id) }")
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
+		APIs: map[string]int{"find": 3}, APIParams: map[string]map[string]int{"find": {"id": 2}},
+		ModelFields: map[string]map[string]int{"Profile": {"id": 5, "bio": 12}},
+	}})
+	metadata, err := g.BuildSchema(result, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata.APIs["find"] == nil || metadata.APIs["find"].ID != 3 || len(metadata.Models["Profile"].Fields) != 2 {
+		t.Fatal("missing typed contract metadata")
+	}
+	encoded, err := metadata.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := g.BuildSchemaJSON(result, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b schema.Schema
+	if json.Unmarshal(encoded, &a) != nil || json.Unmarshal(exported, &b) != nil || !reflect.DeepEqual(&a, &b) {
+		t.Fatal("typed schema and public export disagree")
+	}
+}
 
 func TestNestedDefaultsReachBothSchemaFormats(t *testing.T) {
 	input := analyzePermissionFixture(t, `type Parcel {
@@ -106,6 +134,28 @@ api reflectPacket(value: Packet): Packet { return value }`)
 	line, _, _ := strings.Cut(after, "\n")
 	if !ok || !strings.Contains(line, "Relation: true") {
 		t.Errorf("generated runtime schema lost nested field: %s", line)
+	}
+}
+
+func TestBuildSchemaJSONModelWithoutPublicFields(t *testing.T) {
+	result := analyzePermissionFixture(t, `model InternalRow @noTime { id: Int @id @hidden secret: String @internal }`)
+	if len(result.Errors) > 0 {
+		t.Fatal(result.Errors)
+	}
+	config := GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{"InternalRow": {"id": 1, "secret": 2}}}}
+	raw, err := BuildSchemaJSON(result, nil, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported schema.Schema
+	if err := json.Unmarshal(raw, &exported); err != nil {
+		t.Fatal(err)
+	}
+	if m := exported.Models["InternalRow"]; m == nil || m.Fields == nil || len(m.Fields) > 0 {
+		t.Fatalf("the public model must have fields: [] with no hidden or internal column: %s", raw)
+	}
+	if len(result.Files[0].Models[0].Fields) != 2 {
+		t.Fatal("schema export mutated the source model")
 	}
 }
 
@@ -772,7 +822,7 @@ func TestLuxoParamToSchemaTypeUsesModelForStructuredValues(t *testing.T) {
 
 func TestInferFederationForeignKeyUsesExplicitRemoteField(t *testing.T) {
 	field := &ast.FieldDecl{Directives: []*ast.Directive{{
-		Name: "by", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "tenantId"}}},
+		Name: "by", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}, {Value: &ast.Ident{Name: "tenantId"}}},
 	}}}
 	if got := defaultGenerator().inferFederationForeignKey(&ast.ModelDecl{Name: "User"}, field); got != "tenantId" {
 		t.Fatalf("federation foreign key = %q", got)
@@ -976,9 +1026,9 @@ func TestBuildSchemaJSON_WithExtendStubs(t *testing.T) {
 	}
 }
 
-func TestBuildSchemaJSON_WithAPIPaginated(t *testing.T) {
+func TestBuildSchemaJSON_WithAPIPaginatedAndDeprecated(t *testing.T) {
 	generator := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
-		APIs:      map[string]int{"search": 1},
+		APIs:      map[string]int{"search": 1, "browse": 2},
 		APIParams: map[string]map[string]int{"search": {"page": 1, "pageSize": 2}},
 	}})
 
@@ -988,9 +1038,14 @@ func TestBuildSchemaJSON_WithAPIPaginated(t *testing.T) {
 			APIs: []*ast.ApiDecl{{
 				Name:       "search",
 				ReturnType: &ast.TypeRef{Name: "User", IsList: true},
-				Directives: []*ast.Directive{{Name: "paginate", Args: []*ast.NamedArg{{
-					Name: "defaultPageSize", Value: &ast.Literal{Kind: token.Int, Value: "50"},
-				}}}},
+				Directives: []*ast.Directive{
+					{Name: "paginate", Args: []*ast.NamedArg{{Name: "defaultPageSize", Value: &ast.Literal{Kind: token.Int, Value: "50"}}}},
+					{Name: "deprecated", Args: []*ast.NamedArg{{Name: "reason", Value: &ast.Literal{Kind: token.String, Value: "Use browse"}}}},
+				},
+			}, {
+				Name:       "browse",
+				ReturnType: &ast.TypeRef{Name: "User", IsList: true},
+				Directives: []*ast.Directive{{Name: "deprecated"}},
 			}},
 		}},
 	}
@@ -1004,11 +1059,14 @@ func TestBuildSchemaJSON_WithAPIPaginated(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := got.APIs["search"]
-	if !api.Paginated || api.DefaultPageSize != 50 {
+	if !api.Paginated || api.DefaultPageSize != 50 || !api.Deprecated || api.DeprecatedReason != "Use browse" {
 		t.Fatalf("paginated API metadata = %+v", api)
 	}
 	if len(api.Params) != 2 || api.Params[0].Name != "page" || !api.Params[0].HasDefault || api.Params[1].Name != "pageSize" || !api.Params[1].HasDefault {
 		t.Fatalf("paginated API params = %+v", api.Params)
+	}
+	if api := got.APIs["browse"]; !api.Deprecated || api.DeprecatedReason != "" || api.DefaultPageSize != 0 {
+		t.Fatalf("deprecated API without reason = %+v", api)
 	}
 }
 
@@ -1611,7 +1669,7 @@ func TestWriteModelRegistration_ExtendRelation(t *testing.T) {
 	}
 
 	var b strings.Builder
-	generator.writeModelRegistration(&b, m, "base", nil, extendModules)
+	generator.writeModelRegistration(&b, m, "base", nil, extendModules, nil, false)
 	code := b.String()
 
 	// Should include relation field with Module and ForeignKey
@@ -1641,7 +1699,7 @@ func TestWriteModelRegistrationPreservesScalarTypeNameAndListShape(t *testing.T)
 	}}
 
 	var output strings.Builder
-	generator.writeModelRegistration(&output, model, "task", map[string]bool{"TaskStatus": true}, nil)
+	generator.writeModelRegistration(&output, model, "task", map[string]bool{"TaskStatus": true}, nil, nil, false)
 	code := output.String()
 	for _, expected := range []string{
 		`Name: "status", Type: schema.FieldEnum, TypeName: "TaskStatus"`,
@@ -1669,7 +1727,7 @@ func TestWriteModelRegistrationPreservesNullableRelation(t *testing.T) {
 	}}
 
 	var output strings.Builder
-	generator.writeModelRegistration(&output, model, "task", nil, nil)
+	generator.writeModelRegistration(&output, model, "task", nil, nil, nil, false)
 	code := output.String()
 	if !strings.Contains(code, `Name: "assignee", Type: schema.FieldModel, TypeName: "User", Nullable: true`) {
 		t.Fatalf("generated runtime schema lost nullable relation metadata:\n%s", code)
@@ -1746,6 +1804,34 @@ func TestBuildSchemaModels_HasExtendFields(t *testing.T) {
 	}
 }
 
+func TestExplicitByExportsBothRelationKeys(t *testing.T) {
+	input := analyzePermissionFixture(t, `model User @noTime { id: Int @id externalId: String }
+model Post @noTime { id: Int @id authorId: String author: User? @by(authorId -> externalId) }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	g := generatorWithModelFieldIDs(map[string]map[string]int{
+		"User": {"id": 1, "externalId": 2}, "Post": {"id": 1, "authorId": 2, "author": 3},
+	})
+	data, err := g.BuildSchemaJSON(input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported schema.Schema
+	if err := json.Unmarshal(data, &exported); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range exported.Models["Post"].Fields {
+		if field.Name == "author" {
+			if field.LocalKey != "authorId" || field.RemoteKey != "externalId" || field.TypeName != "User" {
+				t.Fatalf("explicit relation was exported with incorrect keys: %+v", field)
+			}
+			return
+		}
+	}
+	t.Fatal("explicit relation was omitted from the exported model")
+}
+
 func TestInferForeignKey_ExplicitBy(t *testing.T) {
 	f := &ast.FieldDecl{
 		Name: "posts",
@@ -1753,8 +1839,8 @@ func TestInferForeignKey_ExplicitBy(t *testing.T) {
 		Directives: []*ast.Directive{{
 			Name: "by",
 			Args: []*ast.NamedArg{
-				{Value: &ast.Ident{Name: "authorId"}},
 				{Value: &ast.Ident{Name: "id"}},
+				{Value: &ast.Ident{Name: "authorId"}},
 			},
 		}},
 	}

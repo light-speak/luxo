@@ -29,6 +29,41 @@ type Error struct {
 	Message string
 }
 
+const (
+	ByLegacyOrderCode = "parser.by_legacy_order"
+	byLegacyOrder     = "replace @by(targetField, localField) with @by(localField -> targetField) / 请将逗号写法改为本地字段指向目标字段"
+	byLegacyScope     = "legacy @by comma mappings can only be migrated on model fields / 只有模型字段上的旧 @by 逗号映射可以迁移"
+	byImplicitLocal   = "write the local field explicitly in @by(localField -> targetField) / 请补全本地字段"
+	byInvalidMapping  = "expected exactly one field mapping in @by(localField -> targetField) / @by 只接受一个从本地字段到目标字段的映射"
+	removedBangElvis  = "operator '!:' has been removed; use an explicit if guard, e.g. if blocked { throw ... } / 运算符 '!:' 已移除，请用显式 if 守卫，如 if blocked { throw ... }"
+	elvisGrouping     = "use parentheses when mixing '?:' with logical or comparison operators / '?:' 与逻辑或比较运算符混用时须加括号"
+)
+
+// DiagnosticCode identifies the parser's fixed diagnostics without adding
+// storage to the inline error buffer on valid parses.
+func (e Error) DiagnosticCode() string {
+	switch e.Message {
+	case byLegacyOrder, byLegacyScope:
+		return ByLegacyOrderCode
+	case byImplicitLocal:
+		return "parser.by_implicit_local"
+	case byInvalidMapping:
+		return "parser.by_invalid_mapping"
+	case removedBangElvis:
+		return "parser.removed_bang_elvis"
+	case elvisGrouping:
+		return "parser.elvis_grouping"
+	default:
+		return "parser.syntax"
+	}
+}
+
+// LegacyByModelField reports whether the old comma mapping occurred after a
+// model field declaration, where its original operand roles are known.
+func (e Error) LegacyByModelField() bool {
+	return e.Message == byLegacyOrder
+}
+
 func (e Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Pos, e.Message)
 }
@@ -43,7 +78,7 @@ type bailout struct{}
 type Parser struct {
 	tokens        []token.Token
 	pos           int
-	errors        []Error
+	errors        parsedList[Error]
 	lastDoc       string
 	noBraceLambda bool // when true, { is not treated as trailing lambda in expressions
 }
@@ -61,7 +96,7 @@ func (p *Parser) Parse(filename string) (*ast.File, []Error) {
 		p.parseTopLevelRecover(file)
 	}
 
-	return file, p.errors
+	return file, p.errors.values()
 }
 
 // parseTopLevelRecover wraps parseTopLevel with panic recovery.

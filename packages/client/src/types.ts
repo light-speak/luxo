@@ -39,15 +39,26 @@ export interface LuxoSchema {
 
 export interface LuxoModel {
   name: string
+  module?: string
   usage?: TypeUsage
   fields: LuxoField[]
+  description?: string
+  directives?: string[]
   computedSources?: Record<string, LuxoComputedSource>
+  viaPaths?: Record<string, LuxoViaPath>
 }
 
 export interface LuxoComputedSource {
   model: string
   module?: string
 }
+
+export interface LuxoViaPath {
+  collection: string
+  member: string
+}
+
+export type LuxoRelationKind = 'belongsTo' | 'hasMany' | 'hasOne' | 'via'
 
 export interface LuxoField {
   id: number
@@ -59,17 +70,32 @@ export interface LuxoField {
   isList?: boolean
   list?: boolean // alias for isList
   relation?: boolean // true if relation field (not DB column)
+  computed?: boolean
+  primaryKey?: boolean
+  description?: string
+  directives?: string[]
+  relationKind?: LuxoRelationKind
+  localKey?: string
+  remoteKey?: string
+  targetModule?: string
+  module?: string
+  foreignKey?: string
 }
 
 export interface LuxoEnum {
   name: string
+  module?: string
   values: string[]
+  description?: string
 }
 
 export interface LuxoTypeDecl {
   name: string
+  module?: string
   usage?: TypeUsage
   fields: LuxoField[]
+  description?: string
+  directives?: string[]
 }
 
 export interface LuxoSealed {
@@ -84,6 +110,7 @@ export interface LuxoSealedVariant {
   id: number
   name: string
   fields: LuxoParam[]
+  description?: string
 }
 
 export interface LuxoAPI {
@@ -98,6 +125,10 @@ export interface LuxoAPI {
   defaultPageSize?: number
   stream?: boolean
   params?: LuxoParam[]
+  deprecated?: boolean
+  deprecatedReason?: string
+  description?: string
+  directives?: string[]
   query?: {
     filters?: { field: string; type: string; operators: FilterOperator[] }[]
     sorters?: string[]

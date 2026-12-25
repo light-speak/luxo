@@ -877,7 +877,7 @@ func TestSealedPayloadProofTracksNestedExpressionEffects(t *testing.T) {
     }
     else -> throw error.NotFound
    })`},
-		{"bang guard", `flag !: throw error.NotFound
+		{"if guard", `if flag { throw error.NotFound }
    current = Outcome.Pending()`},
 		{"await statement", `await { current = Outcome.Pending() }`},
 		{"transaction", `transaction { current = Outcome.Pending() }`},

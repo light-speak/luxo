@@ -70,7 +70,7 @@ model Task @crud @noTime {
  priority: Int
  done: Boolean
  note: String?
- comments: [Comment] @by(taskId, id)
+ comments: [Comment] @by(id -> taskId)
  val commentCount: Int get @count(comments)
 }
 model Comment @noTime { id: Int @id taskId: Int }

@@ -322,6 +322,7 @@ func (g *GeneratorContext) generateCRUDHandlers(b *strings.Builder, models []*as
 	for _, m := range computedUniverse {
 		rels := g.analyzeRelations(m, enums)
 		if len(rels) > 0 {
+			writeViaLoaders(b, m, rels, computedModels)
 			generateRelationResolver(b, m, rels, modelRels, computedModels)
 			generateListRelationResolver(b, m, rels, modelRels, computedModels)
 			generateValueListRelationResolver(b, m, rels, modelRels, computedModels)

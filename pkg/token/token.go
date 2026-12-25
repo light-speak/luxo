@@ -54,7 +54,7 @@ const (
 	DotDot        // ..
 	DotDotDot     // ...
 	Elvis         // ?:
-	BangElvis     // !:
+	BangElvis     // removed !:, retained for parser diagnostics
 	SafeDot       // ?.
 	ChanSend      // <-
 	PlusAssign    // +=
@@ -300,4 +300,13 @@ func (t Token) String() string {
 		return t.Type.String() + "(" + t.Val + ")"
 	}
 	return t.Type.String()
+}
+
+// SkipComments advances an index to the next non-comment token or len(tokens).
+// The original tokens remain available for formatting and source edits.
+func SkipComments(tokens []Token, index int) int {
+	for index < len(tokens) && (tokens[index].Type == Comment || tokens[index].Type == DocComment) {
+		index++
+	}
+	return index
 }

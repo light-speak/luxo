@@ -1,0 +1,143 @@
+{
+  "models": {
+    "Account": {
+      "name": "Account",
+      "module": "accounts",
+      "usage": "output",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "Int",
+          "typeName": "Int",
+          "primaryKey": true,
+          "directives": [
+            "id"
+          ]
+        },
+        {
+          "id": 2,
+          "name": "memberships",
+          "type": "Model",
+          "typeName": "Membership",
+          "isList": true,
+          "relation": true,
+          "hasDefault": true,
+          "directives": [
+            "by"
+          ],
+          "relationKind": "hasMany",
+          "localKey": "id",
+          "remoteKey": "accountId",
+          "targetModule": "accounts"
+        },
+        {
+          "id": 3,
+          "name": "teams",
+          "type": "Model",
+          "typeName": "Team",
+          "isList": true,
+          "relation": true,
+          "hasDefault": true,
+          "directives": [
+            "via"
+          ],
+          "relationKind": "via",
+          "localKey": "id",
+          "targetModule": "accounts"
+        }
+      ],
+      "directives": [
+        "noTime"
+      ],
+      "viaPaths": {
+        "teams": {
+          "collection": "memberships",
+          "member": "team"
+        }
+      }
+    },
+    "Membership": {
+      "name": "Membership",
+      "module": "accounts",
+      "usage": "output",
+      "fields": [
+        {
+          "id": 2,
+          "name": "id",
+          "type": "Int",
+          "typeName": "Int",
+          "primaryKey": true,
+          "directives": [
+            "id"
+          ]
+        },
+        {
+          "id": 1,
+          "name": "accountId",
+          "type": "Int",
+          "typeName": "Int"
+        },
+        {
+          "id": 4,
+          "name": "teamId",
+          "type": "Int",
+          "typeName": "Int"
+        },
+        {
+          "id": 3,
+          "name": "team",
+          "type": "Model",
+          "typeName": "Team",
+          "relation": true,
+          "hasDefault": true,
+          "directives": [
+            "by"
+          ],
+          "relationKind": "belongsTo",
+          "localKey": "teamId",
+          "remoteKey": "id",
+          "targetModule": "accounts"
+        }
+      ],
+      "directives": [
+        "noTime"
+      ]
+    },
+    "Team": {
+      "name": "Team",
+      "module": "accounts",
+      "usage": "output",
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "type": "Int",
+          "typeName": "Int",
+          "primaryKey": true,
+          "directives": [
+            "id"
+          ]
+        },
+        {
+          "id": 2,
+          "name": "name",
+          "type": "String",
+          "typeName": "String"
+        }
+      ],
+      "directives": [
+        "noTime"
+      ]
+    }
+  },
+  "apis": {
+    "account": {
+      "id": 1,
+      "name": "account",
+      "module": "accounts",
+      "internal": false,
+      "returnType": "Account"
+    }
+  }
+}

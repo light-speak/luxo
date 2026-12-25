@@ -228,10 +228,19 @@ void _validateFieldIDs(List<LuxoField> fields, String owner) {
 class LuxoEnum {
   final String name;
   final List<String> values;
-  const LuxoEnum({required this.name, required this.values});
+  final String? module;
+  final String? description;
+  const LuxoEnum({
+    required this.name,
+    required this.values,
+    this.module,
+    this.description,
+  });
   factory LuxoEnum.fromJson(Map<String, dynamic> json) => LuxoEnum(
     name: json['name'] as String,
     values: List<String>.from(json['values'] as List),
+    module: json['module'] as String?,
+    description: json['description'] as String?,
   );
 }
 
@@ -239,13 +248,26 @@ class LuxoTypeDecl {
   final String name;
   final TypeUsage? usage;
   final List<LuxoField> fields;
-  const LuxoTypeDecl({required this.name, this.usage, required this.fields});
+  final String? module;
+  final String? description;
+  final List<String> directives;
+  const LuxoTypeDecl({
+    required this.name,
+    this.usage,
+    required this.fields,
+    this.module,
+    this.description,
+    this.directives = const [],
+  });
   factory LuxoTypeDecl.fromJson(Map<String, dynamic> json) => LuxoTypeDecl(
     name: json['name'] as String,
     usage: _typeUsageFromJson(json['usage']),
     fields: (json['fields'] as List)
         .map((e) => LuxoField.fromJson(e as Map<String, dynamic>))
         .toList(),
+    module: json['module'] as String?,
+    description: json['description'] as String?,
+    directives: _schemaDirectives(json['directives'] as List?),
   );
 }
 
@@ -279,10 +301,12 @@ class LuxoSealedVariant {
   final int id;
   final String name;
   final List<LuxoParam> fields;
+  final String? description;
   const LuxoSealedVariant({
     required this.id,
     required this.name,
     required this.fields,
+    this.description,
   });
   factory LuxoSealedVariant.fromJson(Map<String, dynamic> json) =>
       LuxoSealedVariant(
@@ -291,33 +315,53 @@ class LuxoSealedVariant {
         fields: (json['fields'] as List)
             .map((value) => LuxoParam.fromJson(value as Map<String, dynamic>))
             .toList(),
+        description: json['description'] as String?,
       );
 }
 
 class LuxoModel {
   final String name;
+  final String? module;
   final TypeUsage? usage;
   final List<LuxoField> fields;
+  final String? description;
+  final List<String> directives;
   final Map<String, LuxoComputedSource> computedSources;
+  final Map<String, LuxoViaPath> viaPaths;
 
   const LuxoModel({
     required this.name,
+    this.module,
     this.usage,
     required this.fields,
+    this.description,
+    this.directives = const [],
     this.computedSources = const {},
+    this.viaPaths = const {},
   });
 
   factory LuxoModel.fromJson(Map<String, dynamic> json) => LuxoModel(
     name: json['name'] as String,
+    module: json['module'] as String?,
     usage: _typeUsageFromJson(json['usage']),
     fields: (json['fields'] as List)
         .map((e) => LuxoField.fromJson(e as Map<String, dynamic>))
         .toList(),
+    description: json['description'] as String?,
+    directives: _schemaDirectives(json['directives'] as List?),
     computedSources:
         (json['computedSources'] as Map<String, dynamic>?)?.map(
           (name, value) => MapEntry(
             name,
             LuxoComputedSource.fromJson(value as Map<String, dynamic>),
+          ),
+        ) ??
+        const {},
+    viaPaths:
+        (json['viaPaths'] as Map<String, dynamic>?)?.map(
+          (name, value) => MapEntry(
+            name,
+            LuxoViaPath.fromJson(value as Map<String, dynamic>),
           ),
         ) ??
         const {},
@@ -337,6 +381,31 @@ class LuxoComputedSource {
       );
 }
 
+class LuxoViaPath {
+  final String collection;
+  final String member;
+
+  const LuxoViaPath({required this.collection, required this.member});
+
+  factory LuxoViaPath.fromJson(Map<String, dynamic> json) => LuxoViaPath(
+    collection: json['collection'] as String,
+    member: json['member'] as String,
+  );
+}
+
+typedef _FieldMetadata = ({
+  bool computed,
+  bool primaryKey,
+  String? description,
+  List<String> directives,
+  String? relationKind,
+  String? localKey,
+  String? remoteKey,
+  String? targetModule,
+  String? module,
+  String? foreignKey,
+});
+
 class LuxoField {
   final int id;
   final String name;
@@ -346,6 +415,18 @@ class LuxoField {
   final bool hasDefault;
   final bool isList;
   final bool relation;
+  final _FieldMetadata? _metadata;
+
+  bool get computed => _metadata?.computed ?? false;
+  bool get primaryKey => _metadata?.primaryKey ?? false;
+  String? get description => _metadata?.description;
+  List<String> get directives => _metadata?.directives ?? const [];
+  String? get relationKind => _metadata?.relationKind;
+  String? get localKey => _metadata?.localKey;
+  String? get remoteKey => _metadata?.remoteKey;
+  String? get targetModule => _metadata?.targetModule;
+  String? get module => _metadata?.module;
+  String? get foreignKey => _metadata?.foreignKey;
 
   const LuxoField({
     required this.id,
@@ -356,18 +437,72 @@ class LuxoField {
     this.hasDefault = false,
     this.isList = false,
     this.relation = false,
-  });
+    bool computed = false,
+    bool primaryKey = false,
+    String? description,
+    List<String> directives = const [],
+    String? relationKind,
+    String? localKey,
+    String? remoteKey,
+    String? targetModule,
+    String? module,
+    String? foreignKey,
+  }) : _metadata =
+           computed ||
+               primaryKey ||
+               description != null ||
+               !identical(directives, const <String>[]) ||
+               relationKind != null ||
+               localKey != null ||
+               remoteKey != null ||
+               targetModule != null ||
+               module != null ||
+               foreignKey != null
+           ? (
+               computed: computed,
+               primaryKey: primaryKey,
+               description: description,
+               directives: directives,
+               relationKind: relationKind,
+               localKey: localKey,
+               remoteKey: remoteKey,
+               targetModule: targetModule,
+               module: module,
+               foreignKey: foreignKey,
+             )
+           : null;
 
-  factory LuxoField.fromJson(Map<String, dynamic> json) => LuxoField(
-    id: json['id'] as int,
-    name: json['name'] as String,
-    type: json['type'] as String,
-    typeName: json['typeName'] as String?,
-    nullable: json['nullable'] as bool? ?? false,
-    hasDefault: json['hasDefault'] as bool? ?? false,
-    isList: json['isList'] as bool? ?? false,
-    relation: json['relation'] as bool? ?? false,
-  );
+  factory LuxoField.fromJson(Map<String, dynamic> json) {
+    final id = json['id'] as int;
+    final name = json['name'] as String;
+    final type = json['type'] as String;
+    // Skip optional lookups only when every key is accounted for.
+    final size = json.length;
+    final typeName = size == 3 ? null : json['typeName'] as String?;
+    if (size == 3 || (size == 4 && typeName != null)) {
+      return LuxoField(id: id, name: name, type: type, typeName: typeName);
+    }
+    return LuxoField(
+      id: id,
+      name: name,
+      type: type,
+      typeName: typeName,
+      nullable: json['nullable'] as bool? ?? false,
+      hasDefault: json['hasDefault'] as bool? ?? false,
+      isList: json['isList'] as bool? ?? false,
+      relation: json['relation'] as bool? ?? false,
+      computed: json['computed'] as bool? ?? false,
+      primaryKey: json['primaryKey'] as bool? ?? false,
+      description: json['description'] as String?,
+      directives: _schemaDirectives(json['directives'] as List?),
+      relationKind: json['relationKind'] as String?,
+      localKey: json['localKey'] as String?,
+      remoteKey: json['remoteKey'] as String?,
+      targetModule: json['targetModule'] as String?,
+      module: json['module'] as String?,
+      foreignKey: json['foreignKey'] as String?,
+    );
+  }
 }
 
 class LuxoAPI {
@@ -383,6 +518,10 @@ class LuxoAPI {
   final bool stream;
   final List<LuxoParam> params;
   final LuxoQueryCapabilities? query;
+  final bool deprecated;
+  final String? deprecatedReason;
+  final String? description;
+  final List<String> directives;
 
   const LuxoAPI({
     required this.id,
@@ -397,6 +536,10 @@ class LuxoAPI {
     this.stream = false,
     this.params = const [],
     this.query,
+    this.deprecated = false,
+    this.deprecatedReason,
+    this.description,
+    this.directives = const [],
   });
 
   factory LuxoAPI.fromJson(Map<String, dynamic> json) => LuxoAPI(
@@ -410,6 +553,10 @@ class LuxoAPI {
     paginated: json['paginated'] as bool? ?? false,
     defaultPageSize: json['defaultPageSize'] as int?,
     stream: json['stream'] as bool? ?? false,
+    deprecated: json['deprecated'] as bool? ?? false,
+    deprecatedReason: json['deprecatedReason'] as String?,
+    description: json['description'] as String?,
+    directives: _schemaDirectives(json['directives'] as List?),
     query: json['query'] == null
         ? null
         : LuxoQueryCapabilities.fromJson(json['query'] as Map<String, dynamic>),
@@ -420,6 +567,9 @@ class LuxoAPI {
         [],
   );
 }
+
+List<String> _schemaDirectives(List? values) =>
+    values == null || values.isEmpty ? const [] : List<String>.from(values);
 
 class LuxoQueryCapabilities {
   final List<LuxoQueryFilter> filters;

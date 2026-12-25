@@ -47,6 +47,29 @@ DateTime preserves nanoseconds in both JSON and Binary. JSON requires timezone-b
 
 PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. Sub-microsecond digits are truncated at this storage boundary; generated Create/CreateMany results and later API reads contain the actual stored value. JSON/Binary transport still preserves nanoseconds. See [PostgreSQL date/time types](https://www.postgresql.org/docs/16/datatype-datetime.html).
 
+### Model relations
+
+Luxo infers relation keys from model names and primary keys. Use `@by(localField -> targetField)` to choose the fields explicitly. The left field belongs to the model that declares the relation. The right field belongs to the target model. Both keys must be stored scalar fields of the same type (`Int`, `String`, or `UUID`).
+
+```luxo
+model User @noTime {
+  id: Int @id
+  posts: [Post] @by(id -> authorId)
+}
+
+model Post @noTime {
+  id: Int @id
+  authorId: Int
+  author: User @by(authorId -> id)
+}
+```
+
+When migrating an older declaration, rewrite `@by(id, authorId)` as `@by(authorId -> id)`. For an old list mapping such as `@by(authorId)`, spell out the declaring model’s primary key as the local field, for example `@by(id -> authorId)`.
+
+To expose teams through a membership table, declare `teams: [Team] @via(memberships.team)` on `Account`. The [complete example](../editors/vscode/examples/membership/origin/main/membership.luxo) defines both relations. `memberships` is a list on `Account` and `team` is a single relation on `Membership`. Both must be public direct relations in the same module.
+
+`@via` adds a selectable field without adding a column. Selecting it follows both hops and consumes two levels of relation depth. Missing targets are skipped. Two memberships pointing to the same team yield two entries. The list has no guaranteed order. Use the membership relation when the caller also needs the role or other data on the link.
+
 ### Null Safety
 
 ```luxo
@@ -55,6 +78,19 @@ val maybe = User.where(name == "Lin").first() // User? (nullable)
 val name = maybe?.name                        // safe access
 val sure = maybe ?: throw error.not_found
 ```
+
+`value ?: fallback` evaluates the fallback only when `value` is null. The same
+rule applies to `value ?: throw error.NotFound`; a non-null `Boolean?` value
+passes the guard even when it is `false`.
+
+Use an explicit `if` for Boolean conditions. Rewrite `blocked !: throw ...`
+as `if blocked { throw ... }` and `allowed ?: throw ...` as
+`if !allowed { throw ... }` when `allowed` has type `Boolean`.
+
+Group the intended operands when combining `?:` with `&&`, `||`, equality, ordering,
+membership (`in`), or type tests (`is`). For example, use `(maybeEnabled ?: false) && hasAccess` or
+`maybeEnabled ?: (enabled && hasAccess)`. Arithmetic keeps its usual precedence,
+so `maybeCount ?: base + 1` uses `base + 1` as the fallback.
 
 ### Pattern Matching — `when`
 
@@ -72,6 +108,15 @@ when(result) {
   is Err -> throw result.error
 }
 ```
+
+A finite subject can be covered by explicit arms. Match both `true` and `false`
+for `Boolean`, every enum constant for an enum, and every variant for a sealed
+type. Cover `null` as well for a nullable subject. Dynamic patterns are
+evaluated at runtime. Use `else` for the remaining cases, including open types
+and `when` without a subject.
+
+A parenthesized condition can start the next arm on its own line after a bare
+value.
 
 ### Result Type + `?` Operator
 
@@ -185,7 +230,7 @@ api getUser(id: Int): User @cache(policy: "userPreview")
 
 // 2. With logic — write in Luxo
 api register(input: RegisterInput): AuthResult {
-  input.password.length >= 8 ?: throw PasswordTooShort
+  if input.password.length < 8 { throw PasswordTooShort }
   val user = User.create(name: input.name, email: input.email, password: input.password)
   val token = generateToken(user, expires: 7d)
   AuthResult { token, user }         // shorthand — field name = variable name
@@ -571,7 +616,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-The Swift interoperability job checks out commit `f6ca30f46896a293b3f6d778a792e27a9eb2c8db` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+The Swift interoperability job checks out commit `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 

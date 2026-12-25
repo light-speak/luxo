@@ -6,9 +6,12 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"github.com/light-speak/luxo/internal/compilerdiag"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/formatter"
@@ -23,6 +26,8 @@ type Server struct {
 	logger        *log.Logger
 	shutdown      bool
 	diagnosticsMu sync.Mutex
+	codeActions   atomic.Bool
+	snippets      atomic.Bool
 }
 
 // NewServer creates a new LSP server.
@@ -87,7 +92,7 @@ func (s *Server) handleMessage(req *Request) error {
 	case "initialized":
 		return s.handleInitialized()
 	case "textDocument/didSave":
-		return nil
+		return s.handleDidSave(req)
 	case "shutdown":
 		s.shutdown = true
 		return s.transport.SendResponse(req.ID, nil)
@@ -108,6 +113,8 @@ func (s *Server) handleTextDocument(req *Request) error {
 		return s.handleDidChange(req)
 	case "textDocument/didClose":
 		return s.handleDidClose(req)
+	case "textDocument/codeAction":
+		return s.handleCodeAction(req)
 	case "textDocument/completion":
 		return s.handleCompletion(req)
 	case "textDocument/hover":
@@ -131,11 +138,24 @@ func (s *Server) handleTextDocument(req *Request) error {
 // ========== Initialize ==========
 
 func (s *Server) handleInitialize(req *Request) error {
+	var params InitializeParams
+	if len(req.Params) != 0 {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return err
+		}
+	}
+	var codeActionProvider *CodeActionOptions
+	if params.Capabilities.supportsQuickFixes() {
+		codeActionProvider = &CodeActionOptions{CodeActionKinds: []string{quickFixKind}}
+	}
+	s.codeActions.Store(codeActionProvider != nil)
+	s.snippets.Store(params.Capabilities.TextDocument.Completion.CompletionItem.SnippetSupport)
 	return s.transport.SendResponse(req.ID, InitializeResult{
 		Capabilities: ServerCapabilities{
-			TextDocumentSync: 1, // Full
+			TextDocumentSync:   TextDocumentSyncOptions{OpenClose: true, Change: 1, Save: true},
+			CodeActionProvider: codeActionProvider,
 			CompletionProvider: &CompletionOpt{
-				TriggerCharacters: []string{".", "@", ":"},
+				TriggerCharacters: []string{".", "@", ":", "(", ">"},
 			},
 			HoverProvider:              true,
 			DefinitionProvider:         true,
@@ -162,6 +182,7 @@ func (s *Server) handleInitialized() error {
 					Watchers: []FileSystemWatcher{
 						{GlobPattern: "**/*.luxo", Kind: 7}, // Created|Changed|Deleted
 						{GlobPattern: "**/luxo.cache.json", Kind: 7},
+						{GlobPattern: "**/luxo.lock", Kind: 7},
 					},
 				},
 			},
@@ -177,14 +198,25 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) error {
 	}
 
 	var sourceChanged, policyChanged bool
+	roots := make(map[string]bool)
 	for _, change := range params.Changes {
 		path := URIToPath(change.URI)
-		sourceChanged = sourceChanged || strings.HasSuffix(path, ".luxo")
-		policyChanged = policyChanged || filepath.Base(path) == cachepolicy.Filename
+		switch {
+		case strings.HasSuffix(path, ".luxo"):
+			sourceChanged = true
+			if root := sourceContractRoot(path); root != "" {
+				roots[root] = true
+			}
+		case filepath.Base(path) == cachepolicy.Filename:
+			policyChanged = true
+			roots[filepath.Dir(path)] = true
+		case filepath.Base(path) == contractLockFilename:
+			roots[filepath.Dir(path)] = true
+		}
 	}
-	if sourceChanged || policyChanged {
+	if sourceChanged || policyChanged || len(roots) > 0 {
 		s.logger.Printf("watched files changed: %d events", len(params.Changes))
-		s.docs.watchedFilesChanged(sourceChanged)
+		s.docs.watchedFilesChanged(sourceChanged, policyChanged, roots)
 	}
 	return nil
 }
@@ -219,6 +251,15 @@ func (s *Server) handleDidChange(req *Request) error {
 	return nil
 }
 
+func (s *Server) handleDidSave(req *Request) error {
+	var params DidSaveParams
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return err
+	}
+	s.docs.saved(params.TextDocument.URI)
+	return nil
+}
+
 func (s *Server) handleDidClose(req *Request) error {
 	var params DidCloseParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -235,16 +276,17 @@ func (s *Server) handleDidClose(req *Request) error {
 }
 
 func (s *Server) publishDiagnostics(doc *Document) error {
-	if doc == nil {
+	if doc == nil || s.docs.currentAnalysis(doc.URI) != doc {
 		return nil
 	}
-	diags := doc.Diagnostics()
+	diags := doc.diagnostics(s.codeActions.Load())
 	if diags == nil {
 		diags = []Diagnostic{}
 	}
 	s.logger.Printf("→ diagnostics: %d items for %s", len(diags), doc.URI)
 	return s.transport.SendNotification("textDocument/publishDiagnostics", PublishDiagnosticsParams{
 		URI:         doc.URI,
+		Version:     &doc.Version,
 		Diagnostics: diags,
 	})
 }
@@ -257,22 +299,35 @@ func (s *Server) handleCompletion(req *Request) error {
 		return err
 	}
 
-	doc := s.docs.Get(params.TextDocument.URI)
-	if doc == nil {
-		return s.transport.SendResponse(req.ID, CompletionList{})
+	var items []CompletionItem
+	if doc := s.docs.Get(params.TextDocument.URI); doc != nil {
+		switch params.Context.TriggerCharacter {
+		case "(", ">":
+			// These characters also occur in calls, comparisons and generics.
+			// Only open the automatic popup inside a relation annotation.
+			if c, ok := cursorAt(doc.Content, params.Position); ok {
+				items, _ = s.annotationCompletions(doc, c)
+			}
+		default:
+			items = s.getCompletions(doc, params.Position)
+		}
 	}
-
-	items := s.getCompletions(doc, params.Position)
+	if items == nil {
+		items = []CompletionItem{}
+	}
 	return s.transport.SendResponse(req.ID, CompletionList{Items: items})
 }
 
 func (s *Server) getCompletions(doc *Document, pos Position) []CompletionItem {
 	var items []CompletionItem
 
-	prevChar := doc.PrevChar(pos)
-	word := doc.WordAt(pos)
-	prefix := strings.ToLower(word)
-
+	cur, valid := cursorAt(doc.Content, pos)
+	if !valid {
+		return nil
+	}
+	if suggestions, handled := s.annotationCompletions(doc, cur); handled {
+		return suggestions
+	}
 	// inside @scope(...) — suggest scope names from the API's return type model
 	if doc.IsInsideScopeDirective(pos) && doc.File != nil {
 		items = append(items, s.getScopeCompletions(doc, pos)...)
@@ -280,17 +335,23 @@ func (s *Server) getCompletions(doc *Document, pos Position) []CompletionItem {
 	}
 
 	// after '.' — field/method completion
-	if prevChar == '.' {
-		items = append(items, s.getMemberCompletions(doc, pos)...)
-		return items
+	if cur.after('.') {
+		members := s.getMemberCompletions(doc, pos)
+		prefix := cur.prefix()
+		if prefix == "" {
+			return members
+		}
+		matches := members[:0]
+		for _, member := range members {
+			if strings.HasPrefix(member.Label, prefix) {
+				matches = append(matches, member)
+			}
+		}
+		return matches
 	}
 
-	// after '@' — directive completion
-	if prevChar == '@' || strings.HasPrefix(word, "@") {
-		items = append(items, getDirectiveCompletions()...)
-		return items
-	}
-
+	word := cur.prefix()
+	prefix := strings.ToLower(word)
 	// inferred API name completions (after "api " keyword)
 	if doc.File != nil {
 		if inferred := s.getInferredAPICompletions(doc, pos, word); inferred != nil {
@@ -299,10 +360,10 @@ func (s *Server) getCompletions(doc *Document, pos Position) []CompletionItem {
 	}
 
 	// keyword completions
-	items = append(items, getKeywordCompletions(prefix)...)
+	items = append(items, getKeywordCompletions(prefix, s.snippets.Load())...)
 
 	// built-in function completions
-	items = append(items, getBuiltinFunctionCompletions(prefix)...)
+	items = append(items, getBuiltinFunctionCompletions(prefix, s.snippets.Load())...)
 
 	// type and symbol completions from analysis
 	if doc.Result != nil && doc.Result.Scope != nil {
@@ -327,29 +388,10 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 		return items
 	}
 
-	// find the word before the dot
-	lines := strings.Split(doc.Content, "\n")
-	if pos.Line >= len(lines) {
+	objName := doc.ObjectBeforeDot(pos)
+	if objName == "" {
 		return items
 	}
-	line := lines[pos.Line]
-
-	// find the object name before '.'
-	dotPos := pos.Character - 1
-	if dotPos < 0 || dotPos >= len(line) || line[dotPos] != '.' {
-		return items
-	}
-
-	end := dotPos
-	start := end - 1
-	for start >= 0 && isIdentChar(line[start]) {
-		start--
-	}
-	start++
-	if start >= end {
-		return items
-	}
-	objName := line[start:end]
 
 	// stdlib module methods: time., http., json., crypto., math., log., request.
 	if methods := getStdlibModuleMethods(objName); len(methods) > 0 {
@@ -387,7 +429,9 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 		}
 	}
 	// model field access
+	encrypted := false
 	for name, field := range typ.Fields {
+		encrypted = encrypted || slices.Contains(field.Directives, "encrypt")
 		detail := field.Type.Name
 		if field.Nullable {
 			detail += "?"
@@ -402,6 +446,7 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 	// inherited fields
 	for _, parent := range typ.Parents {
 		for name, field := range parent.Fields {
+			encrypted = encrypted || slices.Contains(field.Directives, "encrypt")
 			detail := field.Type.Name + " (from " + parent.Name + ")"
 			items = append(items, CompletionItem{
 				Label:    name,
@@ -413,7 +458,13 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 	}
 	// CRUD chain methods for model types
 	if typ.Kind == semantic.TypeModel {
-		items = append(items, getQueryMethodCompletions()...)
+		methods := getQueryMethodCompletions()
+		if encrypted {
+			methods = slices.DeleteFunc(methods, func(item CompletionItem) bool {
+				return item.Label == "upsert" || item.Label == "update" || item.Label == "createMany"
+			})
+		}
+		items = append(items, methods...)
 	}
 	return items
 }
@@ -536,6 +587,7 @@ func getQueryMethodCompletions() []CompletionItem {
 		{"create", "create(fields) — create a record / 创建记录"},
 		{"createMany", "createMany(records) — create multiple records / 批量创建记录"},
 		{"update", "update(fields) — update a record / 更新记录"},
+		{"updateMany", "updateMany(where: condition, field: value) — update matching records / 按条件更新记录"},
 		{"delete", "delete() — delete a record / 删除记录"},
 		{"deleteMany", "deleteMany(condition) — delete multiple records / 批量删除记录"},
 		{"orderBy", "orderBy(field.asc/desc) — sort results / 排序"},
@@ -684,7 +736,7 @@ func (s *Server) getSymbolCompletions(doc *Document, prefix string) []Completion
 
 		items = append(items, CompletionItem{
 			Label:         sym.Name,
-			Kind:          kind,
+			Kind:          int32(kind),
 			Detail:        detail,
 			Documentation: sym.Doc,
 		})
@@ -719,53 +771,7 @@ func symbolKindToCompletionKind(kind semantic.SymbolKind) int {
 	}
 }
 
-func getDirectiveCompletions() []CompletionItem {
-	directives := []struct {
-		name, detail string
-	}{
-		{"id", "primary key"}, {"unique", "unique constraint"}, {"index", "database index"},
-		{"varchar", "string length"}, {"hidden", "never return to client"}, {"hash", "auto bcrypt hash"},
-		{"immutable", "cannot change after create"}, {"internal", "only set internally"},
-		{"visible", "conditional visibility"}, {"transform", "transform on return"},
-		{"beforeSave", "transform before save"}, {"mask", "mask sensitive data"},
-		{"filterable", "enable filtering"}, {"sortable", "enable sorting"},
-		{"search", "full-text search"}, {"crud", "auto generate CRUD"},
-		{"auth", "require authentication"}, {"native", "native code implementation"},
-		{"cache", "cache result"}, {"rateLimit", "rate limiting"}, {"scope", "query preset"},
-		{"deprecated", "mark as deprecated"}, {"count", "aggregate count"},
-		{"sum", "aggregate sum"}, {"avg", "aggregate average"},
-		{"min", "aggregate min"}, {"max", "aggregate max"},
-		{"cron", "scheduled task"}, {"retry", "retry on failure"},
-		{"email", "email validation"}, {"url", "URL validation"},
-		{"pattern", "regex validation"}, {"minLength", "minimum length"},
-		{"maxLength", "maximum length"}, {"range", "numeric range"},
-		{"notBlank", "not blank"}, {"webhook", "webhook endpoint"},
-		// database type annotations
-		{"length", "string length limit"}, {"serial", "auto-increment"},
-		{"bigint", "big integer"}, {"smallint", "small integer"},
-		{"decimal", "high precision float"}, {"uuid", "UUID type"},
-		{"inet", "IP address type"}, {"point", "geographic coordinate"},
-		{"date", "date only"}, {"time", "time only"},
-		{"vector", "vector type (pgvector)"}, {"brin", "BRIN index"},
-		// model annotations
-		{"soft", "soft delete"}, {"noTime", "disable auto timestamps"},
-		{"encrypt", "authenticated storage for String or String?, requires a field key"},
-		// api annotations
-		{"global", "global middleware"}, {"broadcast", "broadcast event"},
-	}
-
-	items := make([]CompletionItem, 0, len(directives))
-	for _, d := range directives {
-		items = append(items, CompletionItem{
-			Label:  d.name,
-			Kind:   14,
-			Detail: "@" + d.name + " — " + d.detail,
-		})
-	}
-	return items
-}
-
-func getKeywordCompletions(prefix string) []CompletionItem {
+func getKeywordCompletions(prefix string, snippets bool) []CompletionItem {
 	keywords := []struct {
 		label, detail, snippet string
 	}{
@@ -812,7 +818,8 @@ func getKeywordCompletions(prefix string) []CompletionItem {
 				Kind:   14, // Keyword
 				Detail: kw.detail,
 			}
-			if kw.snippet != "" {
+			if snippets && kw.snippet != "" {
+				item.InsertTextFormat = 2
 				item.InsertText = kw.snippet
 				item.Kind = 15 // Snippet
 			}
@@ -822,20 +829,16 @@ func getKeywordCompletions(prefix string) []CompletionItem {
 	return items
 }
 
-func getBuiltinFunctionCompletions(prefix string) []CompletionItem {
+func getBuiltinFunctionCompletions(prefix string, snippets bool) []CompletionItem {
 	builtins := []struct {
 		label, detail, snippet string
 	}{
-		{"find", "find records", "find(${1:Model}, ${2:where: condition})"},
-		{"create", "create record", "create(${1:Model}, ${2:field: value})"},
-		{"update", "update record", "update(${1:record}, ${2:field: value})"},
-		{"delete", "delete record", "delete(${1:record})"},
-		{"emit", "emit event", "emit(\"$1\", $0)"},
+		{"find", "find by primary key", "${1:Model}.find(id: ${2:id})"},
+		{"create", "create record", "${1:Model}.create(${2:field}: ${3:value})"},
+		{"update", "update record", "${1:record}.update(${2:field}: ${3:value})"},
+		{"delete", "delete record", "${1:record}.delete()"},
+		{"emit", "emit typed event", "emit ${1:EventName}($0)"},
 		{"transaction", "transaction block", "transaction {\n\t$0\n}"},
-		{"cache", "cache operation", "cache($0)"},
-		{"storage", "storage operation", "storage($0)"},
-		{"mail", "send mail", "mail($0)"},
-		{"task", "async task", "task($0)"},
 	}
 
 	var items []CompletionItem
@@ -846,7 +849,8 @@ func getBuiltinFunctionCompletions(prefix string) []CompletionItem {
 				Kind:   3, // Function
 				Detail: "built-in: " + fn.detail,
 			}
-			if fn.snippet != "" {
+			if snippets && fn.snippet != "" {
+				item.InsertTextFormat = 2
 				item.InsertText = fn.snippet
 				item.Kind = 15 // Snippet
 			}
@@ -1133,6 +1137,12 @@ func formatFieldHover(modelName string, f *ast.FieldDecl) string {
 	if len(f.Directives) > 0 {
 		for _, d := range f.Directives {
 			b.WriteString(" @" + d.Name)
+			if local, target := d.ByFields(); local != nil {
+				b.WriteString("(" + local.Name + " -> " + target.Name + ")")
+			}
+			if root, member := d.ViaFields(); root != "" {
+				b.WriteString("(" + root + "." + member + ")")
+			}
 		}
 	}
 	b.WriteString("\n```")
@@ -1150,12 +1160,19 @@ func (s *Server) handleHover(req *Request) error {
 		return err
 	}
 
-	doc := s.docs.Get(params.TextDocument.URI)
+	doc := s.docs.currentAnalysis(params.TextDocument.URI)
 	if doc == nil || doc.Result == nil {
 		return s.transport.SendResponse(req.ID, nil)
 	}
 
-	word := doc.WordAt(params.Position)
+	cursor, valid := cursorAt(doc.Content, params.Position)
+	if !valid {
+		return s.transport.SendResponse(req.ID, nil)
+	}
+	if h := doc.operatorHover(cursor); h != nil {
+		return s.transport.SendResponse(req.ID, h)
+	}
+	word := cursor.word()
 	if word == "" {
 		return s.transport.SendResponse(req.ID, nil)
 	}
@@ -1171,6 +1188,12 @@ func (s *Server) handleHover(req *Request) error {
 
 // resolveHover returns a hover string for the word at the given position, or "" if none.
 func (s *Server) resolveHover(doc *Document, word string, pos Position) string {
+	if target, field, active := relationReference(doc, pos, word); active {
+		if field == nil {
+			return ""
+		}
+		return formatFieldHover(target, field)
+	}
 	// Inferred API SQL preview
 	if hover := s.resolveInferredAPIHover(doc, word, pos); hover != "" {
 		return hover
@@ -1330,8 +1353,8 @@ func keywordDescription(word string) string {
 		"fn":        "`fn` — Define a function\n\n定义函数",
 		"val":       "`val` — Declare an immutable variable\n\n定义不可变变量",
 		"var":       "`var` — Declare a mutable variable\n\n定义可变变量",
-		"when":      "`when` — Pattern matching expression\n\n模式匹配表达式",
-		"if":        "`if` — Single-branch guard (no else, use `when` for multi-branch)\n\n单分支守卫（无 else，多分支用 `when`）",
+		"when":      "`when` — Cover every possible value, including null, or add an else arm.\n\n枚举、布尔和密封类型需覆盖全部可能值（含可空时的 null），其余使用 else 兜底。",
+		"if":        "`if` — Single-branch guard. Write if !allowed { throw error.Forbidden } to reject false. Use when for multiple branches.\n\n单分支守卫。用 if !allowed 显式处理 false，多分支用 when。",
 		"else":      "`else` — Default branch in `when` expression\n\n`when` 表达式的默认分支",
 		"for":       "`for` — Loop over a collection\n\n遍历集合",
 		"in":        "`in` — Used in for loops and range checks\n\n用于 for 循环和范围检查",
@@ -1471,10 +1494,6 @@ func builtinFunctionDescription(word string) string {
 		"delete":      "`record.delete()` — Delete a database record\n\n删除数据库记录",
 		"transaction": "`transaction { ... }` — Database transaction, all-or-nothing\n\n数据库事务，全成功或全回滚",
 		"emit":        "`emit EventName(args)` — Send typed event (async). Inside transaction: delayed until commit, discarded on rollback\n\n发送类型化事件（异步）。事务内：延迟到提交后发送，回滚时丢弃",
-		"cache":       "`cache(...)` — Cache operation\n\n缓存操作",
-		"storage":     "`storage(...)` — Storage operation\n\n存储操作",
-		"mail":        "`mail(...)` — Send mail\n\n发送邮件",
-		"task":        "`task(...)` — Async task\n\n异步任务",
 		"Channel":     "`Channel<T>(size)` — Create a buffered channel for coroutine communication\n\n创建缓冲 channel 用于协程通信",
 		"http":        "`http.get(url)` / `http.post(url, body)` — HTTP client\n\nHTTP 客户端",
 		"json":        "`json.parse(str)` / `json.stringify(obj)` — JSON serialization\n\nJSON 序列化",
@@ -1493,6 +1512,9 @@ func builtinFunctionDescription(word string) string {
 
 func directiveDescription(name string) string {
 	descriptions := map[string]string{
+		"by":  "`@by(localField -> targetField)`\n\nMap a stored field on this model to one of the same type on the related model. Both keys must use Int, UUID or String. Neither key can use @encrypt.\n\n箭头左侧是当前模型的字段，右侧是目标模型的同类型字段。两端都不能使用 @encrypt。",
+		"via": "`@via(memberships.team)`\n\nFollow a list of links, then one team on each link. Only selected paths are loaded. Both relations must be directly accessible in this module.\n\n先取关联列表，再沿每条记录上的单对象关系读取目标。只读投影，不新增数据库列。",
+
 		// database type annotations
 		"length":   "`@length(n)` — PG: varchar(n), Go: string\n\n限制字符串长度",
 		"serial":   "`@serial` — PG: serial (auto-increment), Go: int64\n\n自增主键",
@@ -1512,7 +1534,7 @@ func directiveDescription(name string) string {
 		"noTime": "`@noTime` — Disable auto createdAt/updatedAt timestamps\n\n禁用自动时间戳",
 		// field annotations
 		"unique":     "`@unique` — PG: UNIQUE constraint\n\n唯一约束",
-		"index":      "`@index` — PG: B-tree index\n\n数据库索引",
+		"index":      "`@index` / `@index(fields: [accountId, status])` — PG: B-tree index\n\n数据库索引",
 		"hidden":     "`@hidden` — Never returned to client, write-only\n\n不返回客户端，只写",
 		"hash":       "`@hash` — Auto bcrypt hash on save\n\n保存时自动 bcrypt 加密",
 		"immutable":  "`@immutable` — Cannot change after create\n\n创建后不可修改",
@@ -1541,6 +1563,9 @@ func directiveDescription(name string) string {
 	}
 	if desc, ok := descriptions[name]; ok {
 		return desc
+	}
+	if d := semantic.LookupDirective(name); d != nil {
+		return "@" + name + " " + d.Description
 	}
 	return ""
 }
@@ -1571,7 +1596,7 @@ func (s *Server) handleReferences(req *Request) error {
 		return err
 	}
 
-	doc := s.docs.Get(params.TextDocument.URI)
+	doc := s.docs.currentAnalysis(params.TextDocument.URI)
 	if doc == nil {
 		return s.transport.SendResponse(req.ID, nil)
 	}
@@ -1581,16 +1606,15 @@ func (s *Server) handleReferences(req *Request) error {
 		return s.transport.SendResponse(req.ID, nil)
 	}
 
+	if owner, handled := modelFieldAt(doc, params.Position, word); handled {
+		locations := s.docs.fieldReferences(doc, owner, word, params.Context.IncludeDeclaration)
+		return s.transport.SendResponse(req.ID, locations)
+	}
 	var locations []Location
+	source := navigationSource{uri: doc.URI, text: doc.Content}
 	for _, tok := range doc.Tokens {
-		if tok.Val == word {
-			locations = append(locations, Location{
-				URI: params.TextDocument.URI,
-				Range: Range{
-					Start: Position{Line: tok.Pos.Line - 1, Character: tok.Pos.Col - 1},
-					End:   Position{Line: tok.Pos.Line - 1, Character: tok.Pos.Col - 1 + len(word)},
-				},
-			})
+		if tok.Val == word && (tok.Type == token.Ident || token.IsKeyword(tok.Type)) {
+			locations = append(locations, source.location(tok.Pos, word))
 		}
 	}
 	return s.transport.SendResponse(req.ID, locations)
@@ -1604,32 +1628,36 @@ func (s *Server) handleDefinition(req *Request) error {
 		return err
 	}
 
-	doc := s.docs.Get(params.TextDocument.URI)
+	doc := s.docs.currentAnalysis(params.TextDocument.URI)
 	if doc == nil || doc.Result == nil {
 		return s.transport.SendResponse(req.ID, nil)
 	}
 
 	word := doc.WordAt(params.Position)
-	if word == "" {
-		return s.transport.SendResponse(req.ID, nil)
+	var defPos *token.Position
+	if word != "" {
+		defPos = s.resolveDefinition(doc, word, params.Position)
+	} else if target := relationArrowDefinition(doc, params.Position); target != nil {
+		word, defPos = target.Name, &target.Pos
 	}
-
-	defPos := s.resolveDefinition(doc, word, params.Position)
 	if defPos == nil {
 		return s.transport.SendResponse(req.ID, nil)
 	}
 
-	location := Location{
-		URI: PathToURI(defPos.File),
-		Range: Range{
-			Start: Position{Line: defPos.Line - 1, Character: defPos.Col - 1},
-			End:   Position{Line: defPos.Line - 1, Character: defPos.Col - 1 + len(word)},
-		},
+	source := s.docs.navigation(doc, defPos.File)
+	if source.uri == "" {
+		return s.transport.SendResponse(req.ID, nil)
 	}
-	return s.transport.SendResponse(req.ID, location)
+	return s.transport.SendResponse(req.ID, source.location(*defPos, word))
 }
 
 func (s *Server) resolveDefinition(doc *Document, word string, pos Position) *token.Position {
+	if _, field, active := relationReference(doc, pos, word); active {
+		if field == nil {
+			return nil
+		}
+		return &field.Pos
+	}
 	if p := resolveGlobalDefinition(doc, word); p != nil {
 		return p
 	}
@@ -2146,7 +2174,7 @@ func findObjectFieldDefinition(doc *Document, fieldName string, pos Position) *t
 // getCRUDCompletions provides CRUD parameter and model field completions.
 func (s *Server) getCRUDCompletions(doc *Document, pos Position) []CompletionItem {
 	funcName, modelName := doc.FindEnclosingCall(pos)
-	if !isCRUDFunc(funcName) || modelName == "" {
+	if (!isCRUDFunc(funcName) && funcName != "where" && funcName != "orderBy") || modelName == "" {
 		return nil
 	}
 	var items []CompletionItem
@@ -2158,6 +2186,12 @@ func (s *Server) getCRUDCompletions(doc *Document, pos Position) []CompletionIte
 	if doc.Result != nil {
 		if typ, ok := doc.Result.Types[modelName]; ok && typ.Fields != nil {
 			for fieldName, field := range typ.Fields {
+				if funcName != "create" && funcName != "update" && slices.Contains(field.Directives, "encrypt") {
+					continue
+				}
+				if field.Computed || field.IsMethod || field.Type != nil && field.Type.Kind == semantic.TypeModel {
+					continue
+				}
 				detail := "field"
 				if field.Type != nil {
 					detail = field.Type.Name
@@ -2305,9 +2339,10 @@ func (s *Server) handleFormatting(req *Request) error {
 
 	source := doc.Content
 	var formatted string
-	if len(doc.Tokens) > 0 && len(doc.lexErrors) == 0 {
-		// Reuse existing token stream from analysis, avoiding redundant lexing.
-		formatted = formatter.FormatTokens(doc.Tokens)
+	if doc.analysisRevision != 0 && len(doc.Tokens) > 0 && len(doc.lexErrors) == 0 {
+		// Updates keep the previous analysis for completion only. Formatting
+		// from those tokens would overwrite edits made during the debounce.
+		formatted = formatter.FormatTokensWithSource(doc.Tokens, source)
 	} else {
 		var err error
 		formatted, err = formatter.Format(source, params.TextDocument.URI)
@@ -2322,10 +2357,7 @@ func (s *Server) handleFormatting(req *Request) error {
 
 	// Replace entire document
 	lines := strings.Count(source, "\n")
-	lastLineLen := len(source)
-	if idx := strings.LastIndexByte(source, '\n'); idx >= 0 {
-		lastLineLen = len(source) - idx - 1
-	}
+	lastLineLen := compilerdiag.UTF16Length(source[strings.LastIndexByte(source, '\n')+1:])
 
 	edits := []TextEdit{{
 		Range: Range{

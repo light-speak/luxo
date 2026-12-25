@@ -23,7 +23,7 @@ func BenchmarkSelectedQueryObjectGeneration(b *testing.B) {
 		for _, count := range []int{1, 32} {
 			b.Run(fmt.Sprintf("%s/%d", sample.name, count), func(b *testing.B) {
 				var source strings.Builder
-				source.WriteString(selectedQueryBenchmarkModel + "\ntype Box { rows: [Product] }\ntype Outer { box: Box }\nmodel Holder @noTime { id: Int @id rows: [Product] @by(id,id) }\n")
+				source.WriteString(selectedQueryBenchmarkModel + "\ntype Box { rows: [Product] }\ntype Outer { box: Box }\nmodel Holder @noTime { id: Int @id rows: [Product] @by(id -> id) }\n")
 				if sample.name == "opaque" {
 					source.WriteString("fn inspectBox(box: Box): Result<Int> @native\n")
 				}

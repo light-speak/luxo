@@ -87,9 +87,6 @@ func (p *paginationAnalysis) consumeInputs(expression ast.Expr) {
 	case *ast.RangeExpr:
 		p.consumeInput(value.Start)
 		p.consumeInput(value.End)
-	case *ast.BangElvisExpr:
-		p.consumeInput(value.Left)
-		p.consumeInput(value.Right)
 	case *ast.AsyncExpr:
 		p.conditionalBlock(value.Body, nil, false, false)
 	}

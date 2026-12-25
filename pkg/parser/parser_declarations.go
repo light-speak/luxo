@@ -31,7 +31,7 @@ func (p *Parser) parseModel() *ast.ModelDecl {
 	}
 
 	// model-level directives: @crud
-	model.Directives = p.parseDirectives()
+	model.Directives = p.parseDirectives(false)
 
 	// fields
 	var parsed parsedList[*ast.FieldDecl]
@@ -59,11 +59,11 @@ func (p *Parser) parseModel() *ast.ModelDecl {
 
 		// @unique([field1, field2]) - model-level directive
 		if p.check(token.At) {
-			model.Directives = append(model.Directives, p.parseDirective())
+			model.Directives = append(model.Directives, p.parseDirective(false))
 			continue
 		}
 
-		parsed.add(p.parseField())
+		parsed.add(p.parseField(true))
 	}
 	p.expect(token.RBrace)
 	model.Fields = parsed.values()
@@ -90,7 +90,7 @@ func (p *Parser) parseInterface() *ast.InterfaceDecl {
 		} else if p.check(token.Val) {
 			parsed.add(p.parseComputedField())
 		} else {
-			parsed.add(p.parseField())
+			parsed.add(p.parseField(false))
 		}
 	}
 	p.expect(token.RBrace)
@@ -174,7 +174,7 @@ func (p *Parser) parseType() *ast.TypeDecl {
 		if p.check(token.RBrace) || p.isEOF() {
 			break
 		}
-		parsed.add(p.parseField())
+		parsed.add(p.parseField(false))
 	}
 	p.expect(token.RBrace)
 	td.Fields = parsed.values()
@@ -215,7 +215,7 @@ func (p *Parser) parseAPI() *ast.ApiDecl {
 	}
 
 	// directives
-	api.Directives = p.parseDirectives()
+	api.Directives = p.parseDirectives(false)
 
 	// body (optional)
 	if p.check(token.LBrace) {
@@ -243,7 +243,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 		fn.ReturnType = p.parseTypeRef()
 	}
 
-	fn.Directives = p.parseDirectives()
+	fn.Directives = p.parseDirectives(false)
 
 	if p.check(token.LBrace) {
 		fn.Body = p.parseBlock()
@@ -283,7 +283,7 @@ func (p *Parser) parseErrorAttribute(decl *ast.ErrorDecl, seen *uint8) {
 	key := p.expectIdent()
 	bit := errorAttributeBit(key)
 	if bit == 0 || *seen&bit != 0 {
-		p.errors = append(p.errors, Error{Pos: pos, Message: "unknown or duplicate error attribute: " + key})
+		p.errors.add(Error{Pos: pos, Message: "unknown or duplicate error attribute: " + key})
 		panic(bailout{})
 	}
 	*seen |= bit
@@ -293,7 +293,7 @@ func (p *Parser) parseErrorAttribute(decl *ast.ErrorDecl, seen *uint8) {
 		value := p.expect(token.Int)
 		code, err := strconv.Atoi(value.Val)
 		if err != nil {
-			p.errors = append(p.errors, Error{Pos: value.Pos, Message: "error code is out of range"})
+			p.errors.add(Error{Pos: value.Pos, Message: "error code is out of range"})
 			return
 		}
 		decl.Code = code
@@ -337,7 +337,7 @@ func (p *Parser) parseExtend() *ast.ExtendDecl {
 	var parsed parsedList[*ast.FieldDecl]
 	p.expect(token.LBrace)
 	for !p.check(token.RBrace) && !p.isEOF() {
-		parsed.add(p.parseField())
+		parsed.add(p.parseField(true))
 	}
 	p.expect(token.RBrace)
 	ext.Fields = parsed.values()
@@ -385,7 +385,7 @@ func (p *Parser) parseMiddleware() *ast.MiddlewareDecl {
 		Name: p.expectIdent(),
 	}
 
-	mw.Directives = p.parseDirectives()
+	mw.Directives = p.parseDirectives(false)
 
 	if p.check(token.LBrace) {
 		mw.Body = p.parseBlock()
@@ -449,7 +449,7 @@ func (p *Parser) parseOn() *ast.OnDecl {
 		EventName: p.expectIdent(),
 	}
 	if p.check(token.At) {
-		dirs := p.parseDirectives()
+		dirs := p.parseDirectives(false)
 		for _, d := range dirs {
 			switch d.Name {
 			case "native":
@@ -525,7 +525,7 @@ func (p *Parser) parseScope() *ast.ScopeDecl {
 
 // ========== Fields & Params ==========
 
-func (p *Parser) parseField() *ast.FieldDecl {
+func (p *Parser) parseField(modelField bool) *ast.FieldDecl {
 	doc := p.takeDoc()
 	pos := p.current().Pos
 
@@ -544,7 +544,7 @@ func (p *Parser) parseField() *ast.FieldDecl {
 	}
 
 	// directives
-	field.Directives = p.parseDirectives()
+	field.Directives = p.parseDirectives(modelField)
 
 	return field
 }
@@ -569,7 +569,7 @@ func (p *Parser) parseComputedField() *ast.FieldDecl {
 		computed := &ast.ComputedField{}
 
 		// @native, @count, @avg, etc.
-		computed.Directives = p.parseDirectives()
+		computed.Directives = p.parseDirectives(false)
 
 		// body { ... }
 		if p.check(token.LBrace) {
@@ -643,7 +643,7 @@ func (p *Parser) parseTypeRef() *ast.TypeRef {
 	}
 
 	if p.check(token.LParen) {
-		p.error("parenthesized type suffixes are unsupported; use @by(remoteField, localField) for model relations")
+		p.error("parenthesized type suffixes are unsupported; use @by(localField -> targetField) for model relations")
 		panic(bailout{})
 	}
 
@@ -657,7 +657,7 @@ func (p *Parser) parseTypeRef() *ast.TypeRef {
 
 func (p *Parser) validateListElement(inner *ast.TypeRef) {
 	if inner.IsList || inner.Nullable || len(inner.Tuple) != 0 {
-		p.errors = append(p.errors, Error{
+		p.errors.add(Error{
 			Pos:     inner.Pos,
 			Message: "list elements must be non-null, non-list named types / 列表元素必须是非空、非列表的具名类型",
 		})
@@ -681,15 +681,15 @@ func (p *Parser) parseTupleType(pos token.Position) *ast.TypeRef {
 
 // ========== Directives ==========
 
-func (p *Parser) parseDirectives() []*ast.Directive {
+func (p *Parser) parseDirectives(modelField bool) []*ast.Directive {
 	var directives parsedList[*ast.Directive]
 	for p.check(token.At) {
-		directives.add(p.parseDirective())
+		directives.add(p.parseDirective(modelField))
 	}
 	return directives.values()
 }
 
-func (p *Parser) parseDirective() *ast.Directive {
+func (p *Parser) parseDirective(modelField bool) *ast.Directive {
 	pos := p.current().Pos
 	p.expect(token.At)
 
@@ -697,28 +697,16 @@ func (p *Parser) parseDirective() *ast.Directive {
 		Pos:  pos,
 		Name: p.expectIdent(),
 	}
-
-	// args: (ttl: 60, max: 100)
-	if p.match(token.LParen) {
-		var args parsedArguments
-		for !p.check(token.RParen) && !p.isEOF() {
-			arg := ast.NamedArg{}
-			// check if named: key: value
-			if p.check(token.Ident) && p.peekType() == token.Colon {
-				arg.Name = p.expectIdent()
-				p.expect(token.Colon)
-			}
-			// lambda body for permission: { expr }
-			if p.check(token.LBrace) {
-				arg.Value = p.parseLambdaExpr()
-			} else {
-				arg.Value = p.parseExpr(precNone)
-			}
-			args.add(arg)
-			p.match(token.Comma)
+	if dir.Name == "by" {
+		dir.Args = p.parseByFields(modelField)
+		return dir
+	}
+	if p.check(token.LParen) {
+		if tokens, end := p.commentedArguments(); tokens != nil {
+			dir.Args = p.parseCommentedArguments(tokens, end)
+		} else {
+			dir.Args = p.parseDirectiveArgs()
 		}
-		p.expect(token.RParen)
-		dir.Args = args.pointers()
 	}
 
 	// body: @transform { ... }, @beforeSave { ... }, @visible(expr) { ... }
@@ -728,6 +716,114 @@ func (p *Parser) parseDirective() *ast.Directive {
 	}
 
 	return dir
+}
+
+// Ignore comments only inside balanced annotation arguments. Never change
+// the lexer's slice: the exact comments and positions also drive the editor.
+func (p *Parser) commentedArguments() ([]token.Token, int) {
+	start := p.pos
+	depth, comments := 1, 0
+	for i := start + 1; i < len(p.tokens); i++ {
+		switch p.tokens[i].Type {
+		case token.LParen:
+			depth++
+		case token.RParen:
+			depth--
+			if depth == 0 {
+				if comments == 0 {
+					return nil, 0
+				}
+				args := make([]token.Token, 0, i-start+1-comments)
+				for j := start; j <= i; j++ {
+					j = token.SkipComments(p.tokens, j)
+					args = append(args, p.tokens[j])
+				}
+				return args, i + 1
+			}
+		case token.Comment, token.DocComment:
+			comments++
+		}
+	}
+	return nil, 0
+}
+
+// Restore the outer token stream on both success and parser recovery.
+func (p *Parser) parseCommentedArguments(args []token.Token, end int) []*ast.NamedArg {
+	outer := p.tokens
+	defer func() { p.tokens, p.pos = outer, end }()
+	p.tokens, p.pos = args, 0
+	return p.parseDirectiveArgs()
+}
+
+func (p *Parser) parseDirectiveArgs() []*ast.NamedArg {
+	p.advance() // (
+	var args parsedArguments
+	for !p.check(token.RParen) && !p.isEOF() {
+		arg := ast.NamedArg{}
+		// check if named: key: value
+		if p.check(token.Ident) && p.peekType() == token.Colon {
+			arg.Name = p.expectIdent()
+			p.expect(token.Colon)
+		}
+		// lambda body for permission: { expr }
+		if p.check(token.LBrace) {
+			arg.Value = p.parseLambdaExpr()
+		} else {
+			arg.Value = p.parseExpr(precNone)
+		}
+		args.add(arg)
+		p.match(token.Comma)
+	}
+	p.expect(token.RParen)
+	return args.pointers()
+}
+
+func (p *Parser) byKey() *token.Token {
+	p.pos = token.SkipComments(p.tokens, p.pos)
+	if p.pos >= len(p.tokens) || p.tokens[p.pos].Type != token.Ident && !p.isKeywordUsedAsIdent() {
+		return nil
+	}
+	key := &p.tokens[p.pos]
+	p.pos = token.SkipComments(p.tokens, p.pos+1)
+	return key
+}
+
+// Both key identifiers and their argument slots live as long as the mapping.
+func mappedKeys(local, target *token.Token) []*ast.NamedArg {
+	pair := new(struct {
+		fields [2]ast.Ident
+		args   [2]ast.NamedArg
+		refs   [2]*ast.NamedArg
+	})
+	pair.fields = [2]ast.Ident{{Name: local.Val, Pos: local.Pos}, {Name: target.Val, Pos: target.Pos}}
+	pair.args = [2]ast.NamedArg{{Value: &pair.fields[0]}, {Value: &pair.fields[1]}}
+	pair.refs = [2]*ast.NamedArg{&pair.args[0], &pair.args[1]}
+	return pair.refs[:]
+}
+
+func (p *Parser) parseByFields(modelField bool) []*ast.NamedArg {
+	if p.match(token.LParen) {
+		if local := p.byKey(); local != nil {
+			switch {
+			case p.check(token.Comma):
+				message := byLegacyScope
+				if modelField {
+					message = byLegacyOrder
+				}
+				p.errors.add(Error{Pos: p.current().Pos, Message: message})
+				panic(bailout{})
+			case p.check(token.RParen):
+				p.errors.add(Error{Pos: local.Pos, Message: byImplicitLocal})
+				panic(bailout{})
+			case p.match(token.Arrow):
+				if target := p.byKey(); target != nil && p.match(token.RParen) {
+					return mappedKeys(local, target)
+				}
+			}
+		}
+	}
+	p.errors.add(Error{Pos: p.current().Pos, Message: byInvalidMapping})
+	panic(bailout{})
 }
 
 func (p *Parser) parseParameterList() []*ast.ParamDecl {

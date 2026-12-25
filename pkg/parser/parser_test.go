@@ -28,7 +28,16 @@ func parse(t *testing.T, input string) *ast.File {
 
 func TestCompilerCorporaParseIndependently(t *testing.T) {
 	t.Run("historical-benchmark-v1", func(t *testing.T) {
-		parse(t, testutil.CompilerDemoV1())
+		tokens, lexErrors := lexer.New(testutil.CompilerDemoV1(), "historical.luxo").Tokenize()
+		file, parseErrors := New(tokens).Parse("historical.luxo")
+		if len(lexErrors) != 0 || len(file.APIs) < 10 || len(parseErrors) != 5 {
+			t.Fatalf("historical corpus did not recover its expected API declarations: %v %v", lexErrors, parseErrors)
+		}
+		for _, issue := range parseErrors {
+			if !strings.Contains(issue.Message, "when mixing '?:'") {
+				t.Fatalf("unexpected historical parsing error: %v", issue)
+			}
+		}
 	})
 	t.Run("current-editor-example", func(t *testing.T) {
 		data, err := os.ReadFile("../../editors/vscode/examples/demo.luxo")
@@ -431,9 +440,9 @@ enum Role {
 api getUser(id: Int): User @cache(ttl: 60)
 
 api register(input: RegisterInput): AuthResult {
-  input.password.length >= 8 ?: throw error.password_too_short
+  if input.password.length < 8 { throw error.password_too_short }
   val exists = User.find(where: email == input.email)
-  exists == null ?: throw error.email_exists
+  if exists != null { throw error.email_exists }
   val user = User.create(name: input.name, email: input.email, password: input.password)
   val tok = generateToken(user, expires: 7d)
   return AuthResult { token: tok, user: user }
@@ -503,7 +512,7 @@ func TestParseMiddleware(t *testing.T) {
 func TestParseForeignKey(t *testing.T) {
 	input := `model Post : Base {
   authorId: Int
-  author: User @by(id, authorId)
+  author: User @by(authorId -> id)
 }`
 	file := parse(t, input)
 	m := file.Models[0]
@@ -513,8 +522,34 @@ func TestParseForeignKey(t *testing.T) {
 		t.Fatalf("expected explicit @by directive, got %+v", f.Directives)
 	}
 	args := f.Directives[0].Args
-	if len(args) != 2 || args[0].Value.(*ast.Ident).Name != "id" || args[1].Value.(*ast.Ident).Name != "authorId" {
-		t.Errorf("expected remote id and local authorId, got %+v", args)
+	if len(args) != 2 || args[0].Value.(*ast.Ident).Name != "authorId" || args[1].Value.(*ast.Ident).Name != "id" {
+		t.Fatalf("expected local authorId and target id, got %+v", args)
+	}
+	if args[0].Value.GetPos().Col != 20 || args[1].Value.GetPos().Col != 32 {
+		t.Fatalf("relation fields should retain separate source positions: %+v", args)
+	}
+}
+
+func TestRejectInvalidByMappings(t *testing.T) {
+	for _, mapping := range []string{
+		"@by", "@by()", "@by(id)", "@by(id, authorId)", `@by("authorId" -> id)`, "@by(-> id)", "@by(authorId ->)",
+		"@by(authorId => id)", "@by(authorId -> id, other -> code)", "@by(authorId -> id,)",
+		"@by(authorId + 1 -> id)", "@by(authorId -> target.id)", "@by(local: authorId -> id)", "@by(authorId -> 1)",
+	} {
+		t.Run(mapping, func(t *testing.T) {
+			source := "model Post { author: User " + mapping + " }\nmodel Recovered { id: Int }"
+			tokens, lexErrors := lexer.New(source, "relation.luxo").Tokenize()
+			if len(lexErrors) != 0 {
+				t.Fatal(lexErrors)
+			}
+			file, errors := New(tokens).Parse("relation.luxo")
+			if len(errors) != 1 || !strings.Contains(errors[0].Message, "@by(localField -> targetField)") {
+				t.Fatalf("expected one diagnostic with the replacement syntax, got %v", errors)
+			}
+			if len(file.Models) != 1 || file.Models[0].Name != "Recovered" {
+				t.Fatalf("declaration recovery failed: %+v", file.Models)
+			}
+		})
 	}
 }
 
@@ -531,7 +566,7 @@ func TestRejectParenthesizedTypeReferences(t *testing.T) {
 		"generic":    "fn lookup(): Page<User(key: authorId)> @native",
 		"empty":      "model Post { author: User() }",
 		"other-name": "model Post { author: User(other: authorId) }",
-		"conflict":   "model Post { author: User(key: authorId) @by(id, userId) }",
+		"conflict":   "model Post { author: User(key: authorId) @by(userId -> id) }",
 	}
 	for name, source := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1224,29 +1259,6 @@ func testApiParamDocUnicode(t *testing.T) {
 	}
 }
 
-func TestParseBangElvis(t *testing.T) {
-	input := `api test: Boolean {
-  Member.exists() !: throw AlreadySetup
-  return true
-}`
-	file := parse(t, input)
-	if len(file.APIs) != 1 {
-		t.Fatalf("expected 1 API, got %d", len(file.APIs))
-	}
-	api := file.APIs[0]
-	if api.Body == nil || len(api.Body.Stmts) < 1 {
-		t.Fatal("expected body stmts")
-	}
-	es, ok := api.Body.Stmts[0].(*ast.ExprStmt)
-	if !ok {
-		t.Fatalf("expected ExprStmt, got %T", api.Body.Stmts[0])
-	}
-	_, ok = es.Expr.(*ast.BangElvisExpr)
-	if !ok {
-		t.Fatalf("expected BangElvisExpr, got %T", es.Expr)
-	}
-}
-
 func TestParseIfConditionWithMemberExpr(t *testing.T) {
 	// Regression: MemberRole.OWNER followed by { was parsed as lambda call
 	input := `api test(role: Int): Int {
@@ -1318,18 +1330,6 @@ func TestParseWhenMemberExprSubject(t *testing.T) {
 	}
 	if member.Field != "metric" {
 		t.Errorf("expected field 'metric', got %q", member.Field)
-	}
-}
-
-func TestParseBangElvisInForCondition(t *testing.T) {
-	input := `api test: Boolean {
-  val x = true
-  x !: throw error.Conflict
-  return true
-}`
-	file := parse(t, input)
-	if len(file.APIs) != 1 {
-		t.Fatal("expected 1 API")
 	}
 }
 

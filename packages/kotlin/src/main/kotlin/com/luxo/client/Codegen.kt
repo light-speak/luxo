@@ -418,7 +418,7 @@ object LuxoCodegen {
         requireFields: Boolean = false,
     ): String = buildString {
         if (!output) appendLine("@Serializable")
-        appendLine("data class $name(")
+        appendLine(if (fields.isEmpty()) "class $name(" else "data class $name(")
         for ((index, field) in fields.withIndex()) {
             val base = resolveFieldType(field, schema, usages, input = !output)
             val value = if (field.nullable) "$base?" else base

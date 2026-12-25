@@ -217,6 +217,75 @@ type Directive struct {
 	Body        *Block // @transform { ... }, @beforeSave { ... }
 }
 
+// IndexFields returns the references in a model-level @index(fields: [...]).
+// Keep their source positions for diagnostics and preserve the declared order.
+func (d *Directive) IndexFields() []Expr {
+	if d == nil || d.Name != "index" || len(d.Args) != 1 || d.Args[0] == nil || d.Args[0].Name != "fields" {
+		return nil
+	}
+	list, _ := d.Args[0].Value.(*ListExpr)
+	if list == nil {
+		return nil
+	}
+	return list.Items
+}
+
+// IndexFieldName accepts both identifiers and literal schema field names.
+func IndexFieldName(item Expr) string {
+	switch value := item.(type) {
+	case *Ident:
+		if value != nil {
+			return value.Name
+		}
+	case *Literal:
+		if value != nil && value.Kind == token.String {
+			return value.Value
+		}
+	}
+	return ""
+}
+
+// ByFields returns the local and target identifiers in @by(local -> target).
+// A missing or invalid mapping returns two nil identifiers.
+func (d *Directive) ByFields() (local, target *Ident) {
+	if d == nil || d.Name != "by" || d.Body != nil || len(d.Args) != 2 {
+		return nil, nil
+	}
+	local, target = byField(d.Args[0]), byField(d.Args[1])
+	if local == nil || target == nil {
+		return nil, nil
+	}
+	return local, target
+}
+
+func byField(argument *NamedArg) *Ident {
+	if argument == nil || argument.Name != "" {
+		return nil
+	}
+	identifier, _ := argument.Value.(*Ident)
+	if identifier == nil || identifier.Name == "" {
+		return nil
+	}
+	return identifier
+}
+
+// ViaFields returns the two relation fields in @via(collection.item).
+// The path is resolved at compile time, never evaluated as a business expression.
+func (d *Directive) ViaFields() (collection, item string) {
+	if d == nil || d.Name != "via" || d.Body != nil || len(d.Args) != 1 || d.Args[0] == nil || d.Args[0].Name != "" {
+		return "", ""
+	}
+	leaf, ok := d.Args[0].Value.(*MemberExpr)
+	if !ok || leaf == nil || leaf.SafeCall || leaf.Field == "" {
+		return "", ""
+	}
+	root, ok := leaf.Object.(*Ident)
+	if !ok || root == nil || root.Name == "" {
+		return "", ""
+	}
+	return root.Name, leaf.Field
+}
+
 // SingleExpression returns an unambiguous positional or expression-body value.
 func (d *Directive) SingleExpression() Expr {
 	if d == nil {
@@ -383,14 +452,6 @@ type UnaryExpr struct {
 
 // ElvisExpr: expr ?: fallback
 type ElvisExpr struct {
-	TypeTagged
-	Pos   token.Position
-	Left  Expr
-	Right Expr
-}
-
-// BangElvisExpr: expr !: fallback
-type BangElvisExpr struct {
 	TypeTagged
 	Pos   token.Position
 	Left  Expr
@@ -589,7 +650,6 @@ func (n *CallExpr) exprNode()        {}
 func (n *BinaryExpr) exprNode()      {}
 func (n *UnaryExpr) exprNode()       {}
 func (n *ElvisExpr) exprNode()       {}
-func (n *BangElvisExpr) exprNode()   {}
 func (n *WhenExpr) exprNode()        {}
 func (n *LambdaExpr) exprNode()      {}
 func (n *ListExpr) exprNode()        {}
@@ -621,7 +681,6 @@ func (n *CallExpr) GetPos() token.Position        { return n.Pos }
 func (n *BinaryExpr) GetPos() token.Position      { return n.Pos }
 func (n *UnaryExpr) GetPos() token.Position       { return n.Pos }
 func (n *ElvisExpr) GetPos() token.Position       { return n.Pos }
-func (n *BangElvisExpr) GetPos() token.Position   { return n.Pos }
 func (n *WhenExpr) GetPos() token.Position        { return n.Pos }
 func (n *LambdaExpr) GetPos() token.Position      { return n.Pos }
 func (n *ListExpr) GetPos() token.Position        { return n.Pos }
@@ -746,9 +805,6 @@ func (visitor Visitor) walkExpr(e Expr) {
 	case *UnaryExpr:
 		visitor.walkExpr(v.Value)
 	case *ElvisExpr:
-		visitor.walkExpr(v.Left)
-		visitor.walkExpr(v.Right)
-	case *BangElvisExpr:
 		visitor.walkExpr(v.Left)
 		visitor.walkExpr(v.Right)
 	case *LambdaExpr:

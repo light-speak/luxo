@@ -229,3 +229,12 @@ func TestItoaZero(t *testing.T) {
 		t.Errorf("Position.String() with zeros = %q, want %q", got, want)
 	}
 }
+
+func TestSkipComments(t *testing.T) {
+	tokens := []Token{{Type: Ident}, {Type: Comment}, {Type: DocComment}, {Type: Dot}, {Type: Comment}}
+	for start, want := range []int{0, 3, 3, 3, 5, 5} {
+		if got := SkipComments(tokens, start); got != want {
+			t.Errorf("skip from %d: %d, want %d", start, got, want)
+		}
+	}
+}

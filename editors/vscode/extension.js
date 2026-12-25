@@ -11,6 +11,7 @@ const windows = process.platform === 'win32';
 const suffix = windows ? '.exe' : '';
 const serverName = 'luxo-lsp' + suffix;
 const installTarget = 'github.com/light-speak/luxo/cmd/luxo-lsp@latest';
+const applyQuickFix = 'luxo.applyQuickFix';
 
 let activation;
 let client;
@@ -116,12 +117,52 @@ function activate(context) {
     void startClient(context, activation.signal, outputChannel);
 }
 
+function quickFixMiddleware(context, signal) {
+    const pending = new WeakMap();
+    let nextID = 0;
+    context.subscriptions.push(vscode.commands.registerCommand(applyQuickFix, (uri, id) => {
+        if (signal.aborted) return;
+        const editor = vscode.window.visibleTextEditors.find(({ document }) => document.uri.toString() === uri);
+        if (!editor) return;
+        const batch = pending.get(editor.document);
+        if (batch?.version !== editor.document.version) return;
+        const edit = batch.edits.get(id);
+        if (!edit) return;
+        batch.edits.delete(id);
+        return editor.edit((builder) => builder.replace(edit.range, edit.newText));
+    }));
+
+    return {
+        async provideCodeActions(document, range, actionContext, token, next) {
+            const actions = await next(document, range, actionContext, token);
+            if (!actions || signal.aborted || token.isCancellationRequested) return;
+            const uri = document.uri.toString();
+            const batch = { version: document.version, edits: new Map() };
+            pending.set(document, batch);
+            return actions.filter((action) => {
+                if (!action.data?.luxoQuickFix) return true;
+                if (action.data.uri !== uri || action.data.version !== batch.version) return false;
+                const entries = action.edit?.entries();
+                if (entries?.length !== 1 || entries[0][0].toString() !== uri || entries[0][1].length !== 1) return false;
+
+                // The language client's CodeAction converter drops the edit's version.
+                // TextEditor.edit applies against the document checked at execution time.
+                const id = ++nextID;
+                batch.edits.set(id, entries[0][1][0]);
+                action.edit = undefined;
+                action.command = { title: action.title, command: applyQuickFix, arguments: [uri, id] };
+                return true;
+            });
+        },
+    };
+}
+
 async function startClient(context, signal, outputChannel) {
     try {
         const binary = await findLspBinary(signal, outputChannel);
         if (signal.aborted) return;
 
-        const watchers = ['**/*.luxo', '**/luxo.cache.json'].map((glob) =>
+        const watchers = ['**/*.luxo', '**/luxo.cache.json', '**/luxo.lock'].map((glob) =>
             vscode.workspace.createFileSystemWatcher(glob)
         );
         context.subscriptions.push(...watchers);
@@ -131,6 +172,7 @@ async function startClient(context, signal, outputChannel) {
             documentSelector: [{ scheme: 'file', language: 'luxo' }],
             outputChannel,
             synchronize: { fileEvents: watchers },
+            middleware: quickFixMiddleware(context, signal),
         };
 
         outputChannel.appendLine('LSP binary: ' + binary);

@@ -71,6 +71,7 @@ func (s *Server) getInferredAPICompletions(doc *Document, pos Position, word str
 // collectQueryableFields extracts scalar/enum fields from a model for API completion.
 func collectQueryableFields(m *ast.ModelDecl, enumNames map[string]bool) []fieldMeta {
 	var fields []fieldMeta
+fieldLoop:
 	for _, f := range m.Fields {
 		if f.Type == nil || f.Computed != nil {
 			continue
@@ -81,6 +82,8 @@ func collectQueryableFields(m *ast.ModelDecl, enumNames map[string]bool) []field
 		fm := fieldMeta{name: f.Name, typeName: f.Type.Name, nullable: f.Type.Nullable}
 		for _, d := range f.Directives {
 			switch d.Name {
+			case "encrypt":
+				continue fieldLoop
 			case "filterable":
 				fm.filterable = true
 			case "sortable":
@@ -92,19 +95,10 @@ func collectQueryableFields(m *ast.ModelDecl, enumNames map[string]bool) []field
 		fields = append(fields, fm)
 	}
 	// Implicit timestamp fields
-	has := func(n string) bool {
-		for _, f := range fields {
-			if f.name == n {
-				return true
-			}
+	for _, name := range []string{"createdAt", "updatedAt", "deletedAt"} {
+		if inferred.ManagedTimestampName(m, name) != "" && relationField(m, name) == nil {
+			fields = append(fields, fieldMeta{name: name, typeName: "DateTime", nullable: name == "deletedAt"})
 		}
-		return false
-	}
-	if !has("createdAt") {
-		fields = append(fields, fieldMeta{name: "createdAt", typeName: "DateTime"})
-	}
-	if !has("updatedAt") {
-		fields = append(fields, fieldMeta{name: "updatedAt", typeName: "DateTime"})
 	}
 	return fields
 }

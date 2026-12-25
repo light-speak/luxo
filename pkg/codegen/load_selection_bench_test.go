@@ -110,7 +110,7 @@ func queryLoopBenchmarkInput(tb testing.TB, query, shape string) (*semantic.Resu
 	} else if shape == "yielded" {
 		result, body = "Node?", "val rows = "+query+" return for row in rows { if row.id == 2 { yield row } }"
 	}
-	source := "model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(id, parentId) }\napi lookup(): " + result + " { " + body + " }"
+	source := "model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }\napi lookup(): " + result + " { " + body + " }"
 	tokens, lexErrors := lexer.New(source, "loop.luxo").Tokenize()
 	if len(lexErrors) != 0 {
 		tb.Fatal(lexErrors)

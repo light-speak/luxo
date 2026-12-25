@@ -1,0 +1,50 @@
+import { FetchTransport, prepareSelection } from '@luxojs/client'
+import { LuxoClient } from './client.js'
+import type { Account, Team } from './types.js'
+
+const select = 'teams{name}'
+const prepared = prepareSelection(select)
+const binaryRequest = [1, 6, 1, 4, 3, 2, 1, 2, 0]
+// Generated Go Account.WriteLuxo with only teams{name} selected.
+const binaryResponses = [[0, 3, 8, 1, 3, 2, 3, 79, 112, 115, 0, 0], [0, 3, 3, 0, 0, 0, 0]]
+
+function check(value: boolean, message: string): void {
+  if (!value) throw new Error(message)
+}
+
+let calls = 0
+globalThis.fetch = async (_request, init) => {
+  const index = calls++ % 2
+  const body = init?.body
+  if (typeof body === 'string') {
+    const request = JSON.parse(body) as { $api?: string; $select?: string }
+    check(request.$api === 'account' && request.$select === select, 'JSON selection expanded the join path')
+    return new Response(JSON.stringify({ data: { teams: index === 0 ? [{ name: 'Ops' }] : [] } }))
+  }
+  if (!(body instanceof Uint8Array)) throw new Error('unexpected Binary request body')
+  check(body.length === binaryRequest.length && body.every((byte, i) => byte === binaryRequest[i]),
+    'Binary selection must contain only the public teams field and its name')
+  return new Response(Uint8Array.from(binaryResponses[index]))
+}
+
+for (const mode of ['json', 'binary'] as const) {
+  const client = new LuxoClient(new FetchTransport('http://via.fixture.invalid', { mode }))
+  try {
+    const selected = await client.account({ $select: select })
+    const account: Account<true> = selected
+    const teams: Team<true>[] | undefined = account.teams
+    if (selected.teams) {
+      // @ts-expect-error Field-selected results may omit fields inside Team.
+      const fullySelected: Team<false>[] = selected.teams
+      void fullySelected
+    }
+    check(teams?.length === 1 && teams[0]?.name === 'Ops', 'selected projected list did not decode')
+    check(teams?.[0]?.id === undefined && account.memberships === undefined, 'unselected fields leaked into the response')
+    const empty = await client.account({ $select: prepared })
+    check(Array.isArray(empty.teams) && empty.teams.length === 0, 'selected empty list was lost')
+  } finally {
+    client.close()
+  }
+}
+check(calls === 4, 'both selection forms must run in both transport modes')
+console.log('via JSON and Binary passed')

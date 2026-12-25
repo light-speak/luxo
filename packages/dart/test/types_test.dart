@@ -1,8 +1,20 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
 import 'package:luxo_client/src/types.dart';
+
+final class _CountingFieldMap extends MapView<String, Object?> {
+  _CountingFieldMap(super.map);
+  int reads = 0;
+
+  @override
+  Object? operator [](Object? key) {
+    reads++;
+    return super[key];
+  }
+}
 
 void main() {
   test('sealed metadata preserves variant and payload ID namespaces', () {
@@ -98,8 +110,16 @@ void main() {
         'returnNullable',
         'paginated',
         'stream',
+        'deprecated',
       ],
-      'field': ['nullable', 'isList', 'relation'],
+      'field': [
+        'nullable',
+        'isList',
+        'relation',
+        'hasDefault',
+        'computed',
+        'primaryKey',
+      ],
       'param': ['nullable', 'isList', 'hasDefault'],
     };
     for (final group in groups.entries) {
@@ -109,7 +129,7 @@ void main() {
             'id': 1,
             'name': 'value',
             'type': 'String',
-            'module': 'test',
+            if (group.key == 'api') 'module': 'test',
             flag: value,
           };
           Object parse() => switch (group.key) {
@@ -221,36 +241,130 @@ void main() {
 
   group('LuxoField', () {
     test('fromJson with all fields', () {
-      final json = {
+      final field = LuxoField.fromJson({
         'id': 1,
-        'name': 'username',
-        'type': 'String',
+        'name': 'owner',
+        'type': 'Model',
         'typeName': 'User',
         'nullable': true,
         'isList': true,
         'relation': true,
-      };
-      final field = LuxoField.fromJson(json);
+        'relationKind': 'belongsTo',
+        'localKey': 'ownerId',
+        'remoteKey': 'id',
+        'targetModule': 'identity',
+        'module': 'accounts',
+        'foreignKey': 'ownerId',
+      });
       expect(field.id, equals(1));
-      expect(field.name, equals('username'));
-      expect(field.type, equals('String'));
+      expect(field.name, equals('owner'));
+      expect(field.type, equals('Model'));
       expect(field.typeName, equals('User'));
       expect(field.nullable, isTrue);
       expect(field.isList, isTrue);
       expect(field.relation, isTrue);
+      expect(field.relationKind, 'belongsTo');
+      expect(field.localKey, 'ownerId');
+      expect(field.remoteKey, 'id');
+      expect(field.targetModule, 'identity');
+      expect(field.module, 'accounts');
+      expect(field.foreignKey, 'ownerId');
     });
 
     test('fromJson with defaults', () {
-      final json = {'id': 2, 'name': 'email', 'type': 'String'};
+      final json = _CountingFieldMap({
+        'id': 2,
+        'name': 'email',
+        'type': 'String',
+      });
       final field = LuxoField.fromJson(json);
+      expect(json.reads, lessThanOrEqualTo(json.length));
+      expect(field.id, 2);
+      expect(field.name, 'email');
+      expect(field.type, 'String');
       expect(field.nullable, isFalse);
       expect(field.isList, isFalse);
       expect(field.relation, isFalse);
       expect(field.typeName, isNull);
+      expect(field.relationKind, isNull);
+      expect(field.localKey, isNull);
+      expect(field.remoteKey, isNull);
+      expect(field.targetModule, isNull);
+      expect(field.module, isNull);
+      expect(field.foreignKey, isNull);
+    });
+
+    test('plain Go schema fields also carry the source type name', () {
+      final json = _CountingFieldMap({
+        'id': 3,
+        'name': 'owner',
+        'type': 'Int',
+        'typeName': 'Int',
+      });
+      final field = LuxoField.fromJson(json);
+      expect(json.reads, lessThanOrEqualTo(json.length));
+      expect(field.typeName, 'Int');
+      expect(field.primaryKey, isFalse);
+      expect(field.directives, isEmpty);
+    });
+
+    test('a three-key field still requires id, name and type', () {
+      const plain = {'id': 2, 'name': 'email', 'type': 'String'};
+      for (final missing in plain.keys) {
+        final json = {...plain, 'module': 'accounts'}..remove(missing);
+        expect(() => LuxoField.fromJson(json), throwsA(isA<TypeError>()));
+      }
+    });
+
+    test('preserves the module of a federated scalar', () {
+      final field = LuxoField.fromJson({
+        'id': 1,
+        'name': 'rank',
+        'type': 'Int',
+        'module': 'directory',
+      });
+      expect(field.module, 'directory');
+      expect(field.relation, isFalse);
+      expect(field.foreignKey, isNull);
     });
   });
 
   group('LuxoModel', () {
+    test('preserves via paths alongside ordinary list relation fields', () {
+      final model = LuxoModel.fromJson({
+        'name': 'Account',
+        'module': 'accounts',
+        'fields': [
+          {
+            'id': 3,
+            'name': 'teams',
+            'type': 'Model',
+            'typeName': 'Team',
+            'isList': true,
+            'relation': true,
+            'relationKind': 'via',
+            'localKey': 'id',
+            'targetModule': 'accounts',
+          },
+        ],
+        'viaPaths': {
+          'teams': {'collection': 'memberships', 'member': 'team'},
+        },
+      });
+      expect(model.module, 'accounts');
+      expect(model.fields.single.relation, isTrue);
+      expect(model.fields.single.isList, isTrue);
+      expect(model.fields.single.relationKind, 'via');
+      expect(model.fields.single.localKey, 'id');
+      expect(model.fields.single.remoteKey, isNull);
+      expect(model.fields.single.targetModule, 'accounts');
+      expect(model.viaPaths['teams']!.collection, 'memberships');
+      expect(model.viaPaths['teams']!.member, 'team');
+      final team = LuxoModel.fromJson({'name': 'Team', 'fields': []});
+      expect(team.module, isNull);
+      expect(team.viaPaths, isEmpty);
+    });
+
     test('preserves computed source metadata without changing fields', () {
       final model = LuxoModel.fromJson({
         'name': 'User',
@@ -369,6 +483,125 @@ void main() {
   });
 
   group('LuxoSchema', () {
+    test('reads declaration metadata and defaults from introspection', () {
+      final schema = LuxoSchema.fromJson({
+        'models': {
+          'Team': {
+            'name': 'Team',
+            'description': 'Team description',
+            'directives': ['noTime'],
+            'fields': [
+              {
+                'id': 1,
+                'name': 'id',
+                'type': 'Int',
+                'primaryKey': true,
+                'description': 'Identifier',
+                'directives': ['id'],
+              },
+              {'id': 2, 'name': 'memberCount', 'type': 'Int', 'computed': true},
+              {'id': 3, 'name': 'name', 'type': 'String'},
+            ],
+          },
+        },
+        'apis': {
+          'browse': {
+            'id': 1,
+            'name': 'browse',
+            'module': 'club',
+            'description': 'Browse teams',
+            'directives': ['paginate', 'deprecated'],
+            'deprecated': true,
+            'deprecatedReason': 'Use search',
+            'paginated': true,
+            'defaultPageSize': 50,
+            'query': {
+              'filters': [
+                {
+                  'field': 'id',
+                  'type': 'Int',
+                  'operators': ['eq'],
+                },
+              ],
+              'sorters': ['id'],
+            },
+          },
+          'search': {'id': 2, 'name': 'search', 'module': 'club'},
+        },
+        'enums': {
+          'State': {
+            'name': 'State',
+            'module': 'club',
+            'description': 'Team status',
+            'values': ['OPEN'],
+          },
+        },
+        'types': {
+          'Input': {
+            'name': 'Input',
+            'module': 'club',
+            'description': 'Team filter',
+            'directives': ['test'],
+            'fields': [],
+          },
+        },
+        'sealeds': {
+          'Result': {
+            'name': 'Result',
+            'description': 'Team search result',
+            'variants': [
+              {
+                'id': 1,
+                'name': 'Match',
+                'description': 'Team found',
+                'fields': [
+                  {
+                    'id': 1,
+                    'name': 'id',
+                    'type': 'Int',
+                    'description': 'Team ID',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
+      final team = schema.models['Team']!;
+      expect(team.description, 'Team description');
+      expect(team.directives, ['noTime']);
+      expect(team.fields[0].primaryKey, isTrue);
+      expect(team.fields[0].description, 'Identifier');
+      expect(team.fields[0].directives, ['id']);
+      expect(team.fields[1].computed, isTrue);
+      expect(team.fields[2].primaryKey, isFalse);
+      expect(team.fields[2].computed, isFalse);
+      expect(team.fields[2].description, isNull);
+      expect(team.fields[2].directives, isEmpty);
+      final browse = schema.apis['browse']!;
+      expect(browse.description, 'Browse teams');
+      expect(browse.directives, ['paginate', 'deprecated']);
+      expect(browse.deprecated, isTrue);
+      expect(browse.deprecatedReason, 'Use search');
+      expect(browse.defaultPageSize, 50);
+      expect(browse.query!.filters.single.operators, ['eq']);
+      expect(browse.query!.sorters, ['id']);
+      final search = schema.apis['search']!;
+      expect(search.deprecated, isFalse);
+      expect(search.deprecatedReason, isNull);
+      expect(search.defaultPageSize, isNull);
+      expect(search.description, isNull);
+      expect(search.directives, isEmpty);
+      expect(schema.enums['State']!.module, 'club');
+      expect(schema.enums['State']!.description, 'Team status');
+      expect(schema.types['Input']!.module, 'club');
+      expect(schema.types['Input']!.description, 'Team filter');
+      expect(schema.types['Input']!.directives, ['test']);
+      final match = schema.sealeds['Result']!.variants.single;
+      expect(match.description, 'Team found');
+      expect(match.fields.single.description, 'Team ID');
+    });
+
     test('fromJson with all sections', () {
       final json = {
         'models': {

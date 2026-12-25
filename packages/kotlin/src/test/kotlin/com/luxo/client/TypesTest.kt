@@ -57,6 +57,25 @@ class PageTest {
 class LuxoSchemaTest {
 
     @Test
+    fun `Go via relations round trip with strict introspection`() {
+        val source = """
+        {"models":{"Account":{"name":"Account","usage":"output","fields":[
+          {"id":3,"name":"teams","type":"Model","typeName":"Team","isList":true,"relation":true,"relationKind":"via"}],
+          "viaPaths":{"teams":{"collection":"memberships","member":"team"}}},
+          "Team":{"name":"Team","usage":"output","fields":[{"id":1,"name":"id","type":"Int"}]}}}
+        """.trimIndent()
+        val schema = Json.decodeFromString<LuxoSchema>(source)
+        val account = schema.models.getValue("Account")
+        assertEquals("", account.module)
+        assertEquals("Team", account.fields.single().typeName)
+        assertEquals(RelationKind.VIA, account.fields.single().relationKind)
+        assertEquals("", account.fields.single().remoteKey)
+        assertEquals(LuxoViaPath("memberships", "team"), account.viaPaths.getValue("teams"))
+        assertEquals(Json.parseToJsonElement(source), Json.encodeToJsonElement(schema))
+        assertTrue(LuxoCodegen.genTypes(schema, "fixture").contains("val teams: Selected<List<Team>>"))
+    }
+
+    @Test
     fun `Go introspection metadata is preserved without ignoring unknown fields`() {
         val source = """
         {
@@ -69,12 +88,43 @@ class LuxoSchemaTest {
           "enums":{"Role":{"name":"Role","module":"user","values":["ADMIN"],"description":"权限"}},
           "types":{"Precision":{"name":"Precision","module":"precision","usage":"inputOutput","description":"精度",
             "directives":["example"],"fields":[{"id":1,"name":"value","type":"Int","description":"完整整数"}]}},
+          "sealeds":{"Result":{"name":"Result","module":"precision","description":"结果","variants":[
+            {"id":1,"name":"Match","description":"找到","fields":[{"id":1,"name":"value","type":"Int","description":"编号"}]}]}},
           "apis":{"echo":{"id":1,"name":"echo","module":"precision","returnType":"Precision",
             "description":"返回输入","directives":["native"],"deprecated":true,"deprecatedReason":"替代示例",
-            "params":[{"id":1,"name":"input","type":"Model","typeName":"Precision","description":"输入对象"}]}}
+            "params":[{"id":1,"name":"input","type":"Model","typeName":"Precision","description":"输入对象"}]},
+            "browse":{"id":2,"name":"browse","module":"precision","returnType":"Project","returnList":true,
+            "paginated":true,"defaultPageSize":50,"params":[{"id":1,"name":"page","type":"Int"},{"id":2,"name":"pageSize","type":"Int"}],
+            "query":{"filters":[{"field":"taskCount","type":"Int","operators":["eq"]}],"sorters":["taskCount"]}}}
         }
         """.trimIndent()
         val schema = Json.decodeFromString<LuxoSchema>(source)
+        val project = schema.models.getValue("Project")
+        val (owner, taskCount) = project.fields
+        assertEquals("project", project.module)
+        assertEquals(RelationKind.BELONGS_TO, owner.relationKind)
+        assertEquals("ownerId", owner.localKey)
+        assertEquals("id", owner.remoteKey)
+        assertEquals("user", owner.targetModule)
+        assertEquals("project", owner.module)
+        assertEquals("ownerId", owner.foreignKey)
+        assertNull(taskCount.relationKind)
+        assertEquals("", taskCount.localKey)
+        assertEquals("", taskCount.remoteKey)
+        assertEquals("", taskCount.targetModule)
+        assertEquals("", taskCount.module)
+        assertEquals("", taskCount.foreignKey)
+        val echo = schema.apis.getValue("echo")
+        assertTrue(echo.deprecated)
+        assertEquals("替代示例", echo.deprecatedReason)
+        assertNull(echo.defaultPageSize)
+        val browse = schema.apis.getValue("browse")
+        assertFalse(browse.deprecated)
+        assertEquals(50, browse.defaultPageSize)
+        assertEquals(listOf("eq"), browse.query?.filters?.single()?.operators)
+        val match = schema.sealeds.getValue("Result").variants.single()
+        assertEquals("找到", match.description)
+        assertEquals("编号", match.fields.single().description)
         assertEquals(Json.parseToJsonElement(source), Json.encodeToJsonElement(schema))
         assertFailsWith<SerializationException> {
             Json.decodeFromString<LuxoSchema>("""{"futureWireEncoding":"unknown"}""")

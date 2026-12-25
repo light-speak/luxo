@@ -36,7 +36,7 @@ func TestAsyncCapturesFollowLexicalScopes(t *testing.T) {
 		{"lists", "return [value, it]", []string{"it", "value"}},
 		{"range", "return value..it", []string{"it", "value"}},
 		{"elvis", "return value ?: it", []string{"it", "value"}},
-		{"bang elvis", "return value !: it", []string{"it", "value"}},
+		{"if guard", "if value { throw it }", []string{"it", "value"}},
 		{"transaction", "transaction { return value }", []string{"value"}},
 		{"yield", "yield value", []string{"value"}},
 	} {
