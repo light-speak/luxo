@@ -57,7 +57,7 @@ func (q *queryReader[T]) AggregateBatchTo(ctx context.Context, targets []Aggrega
 	if len(targets) != len(specs) {
 		return errInvalidScanValue
 	}
-	query, args, err := buildAggregateBatchSQL(q.table, q.conds, specs)
+	query, args, err := q.aggregateBatchSQL(specs)
 	if err != nil {
 		return err
 	}

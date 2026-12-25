@@ -17,21 +17,21 @@ import (
 // Holds *pg.DB directly — zero interface, zero any.
 type Query[T any] struct {
 	queryReader[T]
-	limitSet     bool
-	idPrimaryKey bool
 }
 
 // queryReader promotes read terminals to nominal generated query types. The
 // raw PostgreSQL mutation and chaining methods belong to Query itself.
 type queryReader[T any] struct {
-	db      *DB
-	table   string
-	fields  []string
-	conds   []lux.Condition
-	orderBy []string
-	limit   int
-	offset  int
-	scan    ScanFunc[T]
+	db           *DB
+	table        string
+	fields       []string
+	conds        []lux.Condition
+	orderBy      []string
+	limit        int
+	offset       int
+	scan         ScanFunc[T]
+	limitSet     bool
+	idPrimaryKey bool
 }
 
 // NewQuery creates a Query for the given table.
@@ -60,6 +60,9 @@ func (q *Query[T]) Select(fields ...string) *Query[T] {
 
 // All returns all matching records.
 func (q *queryReader[T]) All(ctx context.Context) ([]*T, error) {
+	if q.skipRead() {
+		return nil, q.emptyReadError(ctx)
+	}
 	query, args := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, q.limit, q.offset)
 	return q.db.QueryRows(ctx, q.scan, query, args...)
 }
@@ -68,6 +71,13 @@ func (q *queryReader[T]) All(ctx context.Context) ([]*T, error) {
 // Pool queries run concurrently. A transaction owns one connection and must
 // finish reading its rows before executing the count on that same connection.
 func (q *queryReader[T]) AllWithCount(ctx context.Context) ([]*T, int64, error) {
+	if q.skipRead() {
+		if err := q.emptyReadError(ctx); err != nil {
+			return nil, 0, err
+		}
+		total, err := q.totalCount(ctx)
+		return nil, total, err
+	}
 	selectSQL, selectArgs := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, q.limit, q.offset)
 	countSQL, countArgs := lux.BuildCountSQL(q.table, q.conds)
 	switch q.db.conn.(type) {
@@ -117,6 +127,9 @@ func (q *queryReader[T]) allWithCountInTransaction(ctx context.Context, selectSQ
 
 // First returns the first matching record, or nil.
 func (q *queryReader[T]) First(ctx context.Context) (*T, error) {
+	if q.skipRead() {
+		return nil, q.emptyReadError(ctx)
+	}
 	query, args := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, 1, q.offset)
 	return q.db.QueryRow(ctx, q.scan, query, args...)
 }
@@ -134,16 +147,23 @@ func (q *queryReader[T]) FirstRequired(ctx context.Context) (*T, error) {
 	return value, nil
 }
 
-// Count returns the number of matching records.
+// Count returns the number of matching rows left after Offset and Limit.
 func (q *queryReader[T]) Count(ctx context.Context) (int64, error) {
-	query, args := lux.BuildCountSQL(q.table, q.conds)
-	return q.db.QueryScalar[int64](ctx, query, args...)
+	if !q.hasWindow() {
+		return q.totalCount(ctx)
+	}
+	if q.skipRead() {
+		return 0, q.emptyReadError(ctx)
+	}
+	// Reordering a fixed number of rows cannot affect cardinality.
+	rows, args := lux.BuildSelectSQL(q.table, []string{"1"}, q.conds, nil, q.limit, q.offset)
+	return q.db.QueryScalar[int64](ctx, "SELECT COUNT(*) FROM ("+rows+") AS _window", args...)
 }
 
-// AggregateBatch executes compatible scalar aggregates in one database
-// statement. Query conditions are shared; each spec may add its own filter.
+// AggregateBatch computes aggregates over one shared query window.
+// Per-aggregate filters apply to the rows left in that window.
 func (q *queryReader[T]) AggregateBatch(ctx context.Context, specs ...lux.AggregateSpec) ([]int64, error) {
-	query, args, err := buildAggregateBatchSQL(q.table, q.conds, specs)
+	query, args, err := q.aggregateBatchSQL(specs)
 	if err != nil {
 		return nil, err
 	}
@@ -235,8 +255,7 @@ func appendAggregateConditionsSQL(query []byte, conditions []lux.Condition, args
 
 // Sum returns an Int sum and reports overflow or a non-integral result.
 func (q *queryReader[T]) Sum(ctx context.Context, col string) (int64, error) {
-	query, args := lux.BuildAggregateSQL(q.table, "SUM", col, q.conds)
-	return q.db.QueryScalar[int64](ctx, query, args...)
+	return q.intAggregate(ctx, "SUM", col)
 }
 
 // Avg returns a finite floating-point average without integer truncation.
@@ -246,19 +265,24 @@ func (q *queryReader[T]) Avg(ctx context.Context, col string) (float64, error) {
 
 // Max returns the maximum of an Int column without floating-point conversion.
 func (q *queryReader[T]) Max(ctx context.Context, col string) (int64, error) {
-	query, args := lux.BuildAggregateSQL(q.table, "MAX", col, q.conds)
-	return q.db.QueryScalar[int64](ctx, query, args...)
+	return q.intAggregate(ctx, "MAX", col)
 }
 
 // Min returns the minimum of an Int column without floating-point conversion.
 func (q *queryReader[T]) Min(ctx context.Context, col string) (int64, error) {
-	query, args := lux.BuildAggregateSQL(q.table, "MIN", col, q.conds)
-	return q.db.QueryScalar[int64](ctx, query, args...)
+	return q.intAggregate(ctx, "MIN", col)
 }
 
 // Exists returns true if any matching record exists.
 // Uses SELECT EXISTS(SELECT 1 ... LIMIT 1) — short-circuits on first match.
 func (q *queryReader[T]) Exists(ctx context.Context) (bool, error) {
+	if q.skipRead() {
+		return false, q.emptyReadError(ctx)
+	}
+	if q.offset != 0 {
+		rows, args := lux.BuildSelectSQL(q.table, []string{"1"}, q.conds, nil, 1, q.offset)
+		return q.db.QueryScalar[bool](ctx, "SELECT EXISTS("+rows+")", args...)
+	}
 	query, args := lux.BuildExistsSQL(q.table, q.conds)
 	return q.db.QueryScalar[bool](ctx, query, args...)
 }
@@ -269,7 +293,8 @@ func (q *Query[T]) OrderBy(clauses ...string) *Query[T] {
 	return q
 }
 
-// Limit sets the maximum number of records.
+// Limit sets the maximum row count. Zero requests an empty read.
+// Writes require a strictly positive limit when set.
 func (q *Query[T]) Limit(n int) *Query[T] {
 	q.limit = n
 	q.limitSet = true
@@ -285,6 +310,9 @@ func (q *Query[T]) Offset(n int) *Query[T] {
 // GroupBy reads an explicit projection with a concrete result scanner.
 // The query retains its current pool or transaction connection.
 func (q *queryReader[T]) GroupBy[R any](ctx context.Context, groupCols []string, columns []lux.GroupAgg, scan func(Rows) (R, error), having ...lux.Condition) ([]R, error) {
+	if q.skipRead() {
+		return nil, q.emptyReadError(ctx)
+	}
 	query, args := lux.BuildGroupBySQL(q.table, groupCols, columns, q.conds, q.orderBy, q.limit, q.offset, having...)
 	return queryValues(ctx, q.db, scan, query, args...)
 }
