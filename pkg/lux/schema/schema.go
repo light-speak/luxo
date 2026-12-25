@@ -239,17 +239,29 @@ func (t FieldType) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes the stable string form used by luxo.schema.json.
 func (t *FieldType) UnmarshalJSON(data []byte) error {
+	// Generated tokens are quoted ASCII names. Only an exact match can
+	// bypass the decoder. Escapes and whitespace still use JSON semantics.
+	if len(data) >= 2 && data[0] == '"' && data[len(data)-1] == '"' && t.setName(string(data[1:len(data)-1])) {
+		return nil
+	}
 	var name string
 	if err := json.Unmarshal(data, &name); err != nil {
 		return err
 	}
+	if !t.setName(name) {
+		return fmt.Errorf("schema: unknown field type %q", name)
+	}
+	return nil
+}
+
+func (t *FieldType) setName(name string) bool {
 	for value, candidate := range fieldTypeNames {
 		if candidate == name {
 			*t = FieldType(value)
-			return nil
+			return true
 		}
 	}
-	return fmt.Errorf("schema: unknown field type %q", name)
+	return false
 }
 
 // ToJSON serializes the schema to JSON for introspection.
@@ -301,6 +313,16 @@ func (s *Schema) registerType(t *TypeDecl) {
 
 // RegisterModel adds a model definition to the schema.
 func (s *Schema) RegisterModel(m *Model) error {
+	return s.registerModel(m, false)
+}
+
+// RegisterModelExtension supplies a consumer's projection and any additional
+// relations. An owner always defines the metadata of its own fields.
+func (s *Schema) RegisterModelExtension(m *Model) error {
+	return s.registerModel(m, true)
+}
+
+func (s *Schema) registerModel(m *Model, extension bool) error {
 	if m == nil {
 		return fmt.Errorf("schema: nil model declaration")
 	}
@@ -308,7 +330,7 @@ func (s *Schema) RegisterModel(m *Model) error {
 		return err
 	}
 	if existing := s.Models[m.Name]; existing != nil {
-		m = mergeModels(existing, m)
+		m = mergeModels(existing, m, extension)
 		if err := validateFields(m.Name, m.Fields); err != nil {
 			return err
 		}
@@ -326,22 +348,23 @@ func (s *Schema) RegisterModel(m *Model) error {
 	return nil
 }
 
-func mergeModels(existing, incoming *Model) *Model {
-	merged := &Model{Name: existing.Name, Module: existing.Module, Description: existing.Description, Directives: existing.Directives}
+func mergeModels(existing, incoming *Model, extension bool) *Model {
+	// Reuse the registered field indexes when sizing the merged tables.
+	// A projection can repeat most of the owner's fields.
+	capacity := len(existing.Fields)
+	for i := range incoming.Fields {
+		f := &incoming.Fields[i]
+		if existing.FieldByID(f.ID) == nil && existing.FieldByName(f.Name) == nil {
+			capacity++
+		}
+	}
+	merged := mergedModelHeader(existing, incoming, extension)
 	merged.ComputedSources = maps.Clone(existing.ComputedSources)
 	merged.ViaPaths = maps.Clone(existing.ViaPaths)
-	if incoming.Module != "" {
-		merged.Module = incoming.Module
-	}
-	if incoming.Description != "" {
-		merged.Description = incoming.Description
-	}
-	if len(incoming.Directives) > 0 {
-		merged.Directives = incoming.Directives
-	}
-	merged.Fields = append(merged.Fields, existing.Fields...)
-	byID := make(map[int]int, len(merged.Fields))
-	byName := make(map[string]int, len(merged.Fields))
+	merged.Fields = make([]Field, len(existing.Fields), capacity)
+	copy(merged.Fields, existing.Fields)
+	byID := make(map[int]int, capacity)
+	byName := make(map[string]int, capacity)
 	for i := range merged.Fields {
 		byID[merged.Fields[i].ID] = i
 		byName[merged.Fields[i].Name] = i
@@ -352,6 +375,9 @@ func mergeModels(existing, incoming *Model) *Model {
 			index, exists = byName[field.Name]
 		}
 		if exists {
+			if extension {
+				continue
+			}
 			old := merged.Fields[index]
 			delete(merged.ComputedSources, old.Name)
 			delete(merged.ViaPaths, old.Name)
@@ -374,12 +400,34 @@ func mergeModels(existing, incoming *Model) *Model {
 	}
 	// Preserve even unrecognized new paths for startup validation after all
 	// fragments have arrived. Replaced fields no longer own their old paths.
-	if merged.ViaPaths == nil {
-		merged.ViaPaths = maps.Clone(incoming.ViaPaths)
-	} else {
-		maps.Copy(merged.ViaPaths, incoming.ViaPaths)
+	for name, path := range incoming.ViaPaths {
+		if extension && existing.FieldByName(name) != nil {
+			continue
+		}
+		if merged.ViaPaths == nil {
+			merged.ViaPaths = make(map[string]ViaPath)
+		}
+		merged.ViaPaths[name] = path
 	}
 	sort.Slice(merged.Fields, func(i, j int) bool { return merged.Fields[i].ID < merged.Fields[j].ID })
+	return merged
+}
+
+func mergedModelHeader(base, overlay *Model, extension bool) *Model {
+	if extension {
+		// A projection must not redefine its owner.
+		base, overlay = overlay, base
+	}
+	merged := &Model{Name: base.Name, Module: base.Module, Description: base.Description, Directives: base.Directives}
+	if overlay.Module != "" {
+		merged.Module = overlay.Module
+	}
+	if overlay.Description != "" {
+		merged.Description = overlay.Description
+	}
+	if len(overlay.Directives) > 0 {
+		merged.Directives = overlay.Directives
+	}
 	return merged
 }
 

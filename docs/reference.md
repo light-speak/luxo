@@ -305,6 +305,20 @@ event publishers and consumers together. Valid wire bytes remain unchanged.
 val user = User.find(id: 1).d        // .d prints and returns self
 ```
 
+### Query order and row limits
+
+A query filters and sorts the rows, skips `offset`, then keeps up to `limit`
+rows. Either order of the two calls has the same effect for fixed values.
+Use a unique sort key to make the selected rows predictable. Repeating a
+limit or offset on a plain query replaces its previous value.
+
+For scores 2, 3 and 5, `Job.orderBy(score.desc).offset(1).limit(1).sum(score)`
+returns 3. Ordinary `count()`, `exists()` and numeric aggregates use the same
+rows. A paginated API still reports the full filtered total.
+
+Omitting `limit` leaves a read unbounded. `limit(0)` reads no rows. Negative
+limits and offsets fail. An explicit limit on a write must be positive.
+
 ### Field Selection — All The Way Down
 
 ```
@@ -347,7 +361,10 @@ API body. Set each limit and offset in one place. An inferred page already
 supplies both. A scoped query cannot silently override either value.
 
 `@scope` filters direct model queries in the API. It does not propagate to
-helper functions. To modify a matching row, use a query such as
+helper functions or constrain inserts via `create` and `createMany`.
+For the scoped model, use `find` instead of `load`. The compiler rejects
+`load` because the shared loader cannot apply the filter.
+To modify a matching row, use a query such as
 `Article.where(id: id).update(title: title)`. The compiler rejects instance
 `update`, `delete` and `save` on the scoped model in that API.
 
@@ -465,9 +482,9 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 ### Check a change before shipping
 
-From the [membership project](../editors/vscode/examples/membership/), run `luxo lint --json` for diagnostics and `luxo context Account.teams` to look up the relation. JSON locations start at zero and columns count UTF-16 code units. `luxo gen --check` also checks whether generated files match the source.
+From the [membership project](../editors/vscode/examples/membership/), run `luxo lint --json` for diagnostics and `luxo context Account.teams` to look up the relation. Structured diagnostic ranges use zero-based lines and UTF-16 columns. The `field.at` string uses `path:line:column` with one-based lines and columns. Each Unicode code point counts as one column. `luxo gen --check` also checks whether generated files match the source.
 
-For an application with a committed v3 `luxo.lock` and `luxo.schema.json`, run `luxo changes --from HEAD > changes.json` to compare that commit to your working directory. Use `--to` for another local revision, or `--base-dir` and `--target-dir` for two project directories. Generate both snapshots with the matching toolchain first. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
+For an application with a committed v3 `luxo.lock` and `luxo.schema.json`, run `luxo changes --from HEAD > changes.json` to compare that commit to your working directory. Use `--to` for another local revision, or `--base-dir` and `--target-dir` for two project directories. Generate both snapshots with the matching toolchain first. If the public Schema disagrees with its lock on API signatures, filters, sort fields, model fields, types, sealed variants or enum members, the command exits with an error and emits no report. The SDK section shows changes to public model primary keys and the input and output roles of models, data types and sealed types. A change to the primary key can leave the lock unchanged. When Schema bytes differ, the report links both files. Formatting or field order alone does not count as a contract change. Run `luxo gen --check` in each project to also verify the generated files against the source. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
 
 ### Encrypted fields
 
@@ -678,7 +695,7 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 ### Release and Stability Policy
 
-The Swift interoperability job checks out commit `f6ca30f46896a293b3f6d778a792e27a9eb2c8db` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
+The Swift interoperability job checks out commit `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 

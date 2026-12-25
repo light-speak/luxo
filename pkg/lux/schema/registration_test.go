@@ -3,10 +3,66 @@ package schema
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/codec"
 )
+
+func TestValidateDeclarationsLeavesOfflineSchemaUnprepared(t *testing.T) {
+	product := &Model{Name: "Product", Fields: []Field{{ID: 1, Name: "id", Type: FieldInt}}}
+	payload := &TypeDecl{Name: "Payload", Fields: []Field{{ID: 1, Name: "label", Type: FieldString}}}
+	doc := &Schema{Models: map[string]*Model{"Product": product}, Types: map[string]*TypeDecl{"Payload": payload}}
+	doc.Sealeds = map[string]*Sealed{"State": {Name: "State", Variants: []Variant{
+		{ID: 1, Name: "Ready", Fields: []Param{{ID: 1, Name: "value", Type: FieldString}}},
+	}}}
+	if err := doc.ValidateDeclarations(); err != nil {
+		t.Fatal(err)
+	}
+	if doc.LookupModel("Payload") != nil || product.FieldByName("id") != nil || product.Fields[0].JSONPrefix != nil {
+		t.Fatal("validation populated runtime-only metadata")
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if err := doc.ValidateDeclarations(); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("validation of small declarations allocated %v times", allocs)
+	}
+	ready := &doc.Sealeds["State"].Variants[0]
+	ready.Fields[0].ID = 0
+	if err := doc.ValidateDeclarations(); err == nil || err.Error() != "schema: State.Ready member \"value\" ID 0 must be in 1.."+strconv.Itoa(codec.MaxSelectionFieldID)+" with a nonempty name" {
+		t.Fatalf("variant error lost its owner: %v", err)
+	}
+	ready.Fields[0].ID = 1
+	payload.Fields = append(payload.Fields, Field{ID: 2, Name: "label", Type: FieldInt})
+	if err := doc.ValidateDeclarations(); err == nil {
+		t.Fatal("duplicate field escaped offline validation")
+	}
+}
+
+func TestDeclarationIdentityBoundaries(t *testing.T) {
+	for _, count := range []int{8, 9, 128} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			fields := make([]Field, count)
+			for i := range fields {
+				fields[i] = Field{ID: codec.MaxSelectionFieldID - i, Name: "f" + strconv.Itoa(i), Type: FieldInt}
+			}
+			if err := validateFields("Product", fields); err != nil {
+				t.Fatal(err)
+			}
+			last := &fields[count-1]
+			last.Name = fields[0].Name
+			if err := validateFields("Product", fields); err == nil || !strings.Contains(err.Error(), "duplicate name") {
+				t.Fatalf("duplicate at end: %v", err)
+			}
+			last.ID = fields[1].ID
+			if err := validateFields("Product", fields); err == nil || !strings.Contains(err.Error(), "duplicate ID") {
+				t.Fatalf("ID conflict must take precedence: %v", err)
+			}
+		})
+	}
+}
 
 func TestRegistrationRejectsUnknownFieldKinds(t *testing.T) {
 	for _, kind := range []FieldType{-1, FieldSealed + 1, FieldType(math.MaxInt)} {

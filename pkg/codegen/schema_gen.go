@@ -104,8 +104,8 @@ func (g *GeneratorContext) emitSchemaFile(result *semantic.Result, packageName s
 
 	// Register models
 	allModels := append(models, stubs...)
-	for _, m := range allModels {
-		g.writeModelRegistration(&b, m, modelOwner[m.Name], enums, extendFieldModules[m.Name], modelOwner)
+	for i, m := range allModels {
+		g.writeModelRegistration(&b, m, modelOwner[m.Name], enums, extendFieldModules[m.Name], modelOwner, i >= len(models))
 	}
 
 	// Register APIs
@@ -368,11 +368,20 @@ func crudParamDecls(model *ast.ModelDecl, enums map[string]bool, update bool) ([
 	return params, optional
 }
 
-// writeModelRegistration generates schema.RegisterModel for one model.
+// writeModelRegistration registers an owned declaration or an extension.
 // extendModules maps fieldName → source module for extend fields.
-func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.ModelDecl, moduleName string, enums map[string]bool, extendModules, modelOwner map[string]string) {
+func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.ModelDecl, moduleName string, enums map[string]bool, extendModules, modelOwner map[string]string, extension bool) {
 	name := m.Name
-	fmt.Fprintf(b, "\tif err := s.RegisterModel(&schema.Model{\n")
+	var policies projectionFields
+	var primaryKey string
+	if extension {
+		b.WriteString("\tif err := s.RegisterModelExtension(&schema.Model{\n")
+		policies = g.projectionFields(name)
+		primaryKey = g.externalModelIDFieldName(name)
+	} else {
+		b.WriteString("\tif err := s.RegisterModel(&schema.Model{\n")
+		primaryKey = primaryKeyFieldName(m)
+	}
 	fmt.Fprintf(b, "\t\tName: %q,\n", name)
 	if moduleName != "" {
 		fmt.Fprintf(b, "\t\tModule: %q,\n", moduleName)
@@ -384,18 +393,10 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 	g.writeViaPaths(b, m, modelRelations)
 	fmt.Fprintf(b, "\t\tFields: []schema.Field{\n")
 	relations := relationMap(modelRelations)
-	primaryKey := primaryKeyFieldName(m)
 
 	for _, f := range m.Fields {
-		if f.Type == nil {
-			continue
-		}
-		if hasDirective(f.Directives, "hidden") || hasDirective(f.Directives, "internal") {
-			continue
-		}
-
-		fieldID := g.modelFieldID(name, f.Name)
-		if fieldID == 0 {
+		fieldID := g.readableObjectFieldID(name, f)
+		if fieldID == 0 || (policies != nil && policies[f.Name].hideFromSchema) {
 			continue
 		}
 
@@ -839,22 +840,26 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 	for _, file := range result.Files {
 		modName := moduleNameFromFile(file.Name)
 		for _, ext := range file.Extends {
-			stub := &schema.Model{Name: ext.Name, Module: modelModule[ext.Name]}
+			stub := &schema.Model{Name: ext.Name, Module: g.relationTargetModule(ext.Name, modelModule)}
 			owner := modelDecls[ext.Name]
+			policies := g.projectionFields(ext.Name)
+			primaryKey := g.externalModelIDFieldName(ext.Name)
 			extendModel := &ast.ModelDecl{Name: ext.Name, Fields: ext.Fields}
 			relations := relationMap(g.analyzeRelations(extendModel, enums))
 			for _, f := range ext.Fields {
-				if owner != nil && modelDeclHasField(owner, f.Name) {
+				if (owner != nil && modelDeclHasField(owner, f.Name)) || policies[f.Name].hideFromSchema {
 					continue
 				}
 				relation, relationFound := relations[f.Name]
-				field, ok := g.schemaFieldFromDecl(extendModel, f, "", enums, relation, relationFound, modelModule)
+				field, ok := g.schemaFieldFromDecl(extendModel, f, primaryKey, enums, relation, relationFound, modelModule)
 				if !ok {
 					continue
 				}
-				field.Module = modName
-				if field.Relation {
-					field.ForeignKey = g.inferFederationForeignKey(&ast.ModelDecl{Name: ext.Name}, f)
+				if !g.ownerModelHasField(ext.Name, f.Name) {
+					field.Module = modName
+					if field.Relation {
+						field.ForeignKey = g.inferFederationForeignKey(&ast.ModelDecl{Name: ext.Name}, f)
+					}
 				}
 				stub.Fields = append(stub.Fields, field)
 			}

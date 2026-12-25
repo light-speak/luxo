@@ -203,3 +203,30 @@ func TestCheckLocalBaselineOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckProtectsNumberingWithoutLocalLock(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"shop/api": checkAPI})
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const protected = "protected.lock"
+	if err := os.Rename("luxo.lock", protected); err != nil {
+		t.Fatal(err)
+	}
+	before := contractFile(t, protected)
+	report := checkJSON(t, false, "--base-lock", protected)
+	d := checkIssue(t, report, "contract.numbering")
+	if !strings.Contains(d.Message, "counter went backwards") {
+		t.Fatal(d)
+	}
+	setGenerationFlag(t, "base-lock", protected)
+	if err := runGen(nil, nil); err == nil || !strings.Contains(err.Error(), "counter went backwards") {
+		t.Fatalf("protected generation disagreed: %v", err)
+	}
+	if _, err := os.Stat("luxo.lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed check or generation published a local lock: %v", err)
+	}
+	if !bytes.Equal(contractFile(t, protected), before) {
+		t.Fatal("the protected lock changed")
+	}
+}

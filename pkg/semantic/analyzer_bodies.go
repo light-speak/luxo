@@ -499,7 +499,7 @@ func (a *Analyzer) checkForBody(s *ast.ForStmt, scope *Scope, required bool) *Re
 			return sealedProofLoop(s, name, required, sealedPlainBlock).writes&sealedNext != 0
 		})
 	}
-	return a.inferForExprType(s.Body, childScope)
+	return a.inferForExprType(s.Body, childScope, required)
 }
 
 type awaitCheckContext uint8

@@ -227,7 +227,7 @@ func sameResolvedTypeIgnoringNullability(left, right *ResolvedType) bool {
 		typeArgsAssignable(left.TypeArgs, right.TypeArgs) && typeArgsAssignable(right.TypeArgs, left.TypeArgs)
 }
 
-func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope) *ResolvedType {
+func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool) *ResolvedType {
 	var yieldType *ResolvedType
 	hasYield := false
 	ast.WalkYields(body, func(yieldExpr *ast.YieldExpr) {
@@ -256,6 +256,9 @@ func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope) *ResolvedType
 		return result
 	}
 
+	if !required {
+		return nil
+	}
 	value := blockResultExpr(body)
 	actual := a.resolvedExprType(value)
 	if actual == nil || actual.Kind == TypeModel && !a.checkModelListElement(value, actual, scope) {
@@ -319,7 +322,7 @@ func (a *Analyzer) checkObjectExpr(e *ast.ObjectExpr, scope *Scope) *ResolvedTyp
 	typ, ok := a.types[e.TypeName]
 	if !ok {
 		a.checkObjectExprValues(e.Fields, scope)
-		a.addErrorWithSuggestion(e.Pos, UnknownTypeCode, e.TypeName, "unknown type '%s' / 未知类型 '%s'", e.TypeName, e.TypeName)
+		a.addErrorWithSuggestion(e.Pos, unknownTypeError, e.TypeName, "unknown type '%s' / 未知类型 '%s'", e.TypeName, e.TypeName)
 		return nil
 	}
 	if a.isBuiltinIdentityDataType(typ) {
@@ -563,7 +566,7 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
 		}
 		return nil
 	}
-	a.addErrorWithSuggestion(e.Pos, UndefinedNameCode, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
+	a.addErrorWithSuggestion(e.Pos, undefinedNameError, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
 	return nil
 }
 
@@ -1033,7 +1036,7 @@ func (a *Analyzer) checkRandomBuiltin(call *ast.CallExpr, scope *Scope) (*Resolv
 	case "randomBytes":
 		resultName = "Bytes"
 	default:
-		a.errors = append(a.errors, Error{Pos: member.Pos, Code: UnknownFieldCode,
+		a.errors = append(a.errors, Error{Pos: member.Pos, metadata: unknownFieldError,
 			Message: "unknown crypto." + member.Field + ". Available methods are crypto.randomHex and crypto.randomBytes / crypto 方法不存在，仅支持 randomHex 和 randomBytes",
 		})
 		// Continue ordinary argument checking so independent errors still surface.
@@ -2069,7 +2072,7 @@ func (a *Analyzer) checkElvisExpr(e *ast.ElvisExpr, scope *Scope) *ResolvedType 
 	// A throwing guard proves the original is present; a fallback does not.
 	if thrown, ok := e.Right.(*ast.UnaryExpr); ok && thrown.Op == "throw" {
 		if leftType.IsNonNullBoolean() {
-			a.errors = append(a.errors, Error{Code: "semantic.removed_boolean_elvis_guard", Pos: e.Pos,
+			a.errors = append(a.errors, Error{metadata: removedBooleanElvisGuardError, Pos: e.Pos,
 				Message: "Boolean '?: throw' guards have been removed; use an explicit if guard, e.g. if !allowed { throw ... } / Boolean 的 '?: throw' 守卫已移除，请用显式 if 守卫，如 if !allowed { throw ... }"})
 			return leftType
 		}

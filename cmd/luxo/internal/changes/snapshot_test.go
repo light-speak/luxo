@@ -13,6 +13,38 @@ import (
 	"time"
 )
 
+func TestSnapshotRejectsStaleSchemaWithoutModels(t *testing.T) {
+	const source = `enum State { ACTIVE CLOSED }
+type ResultRow { state: State name: String }
+api getRow(id: Int): ResultRow @native`
+	for _, tc := range []struct{ name, before, after string }{
+		{"type field", "name: String", "name: String price: Int?"},
+		{"enum", "ACTIVE CLOSED", "ACTIVE CLOSED PAUSED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := compiledProject(t, strings.Replace(source, tc.before, tc.after, 1))
+			stale := compiledProject(t, source)
+			raw, err := os.ReadFile(filepath.Join(current, lockPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeArtifact(t, stale, lockPath, string(raw))
+			report, err := Compare(t.Context(), Input{Directory: stale}, Input{Directory: current})
+			if err == nil || !strings.Contains(err.Error(), "baseline") || report.FormatVersion != 0 {
+				t.Fatalf("inconsistent baseline produced a report: %+v / %v", report, err)
+			}
+		})
+	}
+}
+
+func TestSnapshotRejectsWrongParameterKind(t *testing.T) {
+	dir := changesProject(t, oldFixture())
+	editArtifact(t, dir, schemaPath, `"type":"Int"`, `"type":"String"`)
+	if _, err := readSnapshot(t.Context(), Input{Directory: dir}, false); err == nil || !strings.Contains(err.Error(), "API") {
+		t.Fatalf("accepted a string parameter tagged with an Int type name: %v", err)
+	}
+}
+
 func TestSnapshotReadRejectsFileChangesAndDisappearance(t *testing.T) {
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)

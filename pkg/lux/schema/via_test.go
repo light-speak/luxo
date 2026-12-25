@@ -364,3 +364,21 @@ func TestViaSelectionPreservesSealedCaseLeaves(t *testing.T) {
 		t.Fatalf("implicit sealed projection lost via closure: %v / %v", found, err)
 	}
 }
+
+func TestProjectedViaMetadataCannotOverwriteOwner(t *testing.T) {
+	s := viaTestSchema(t)
+	owner := s.Models["User"]
+	original := owner.ViaPaths["teams"]
+	projection := &Model{Name: "User", Fields: []Field{*owner.FieldByName("teams")},
+		ViaPaths: map[string]ViaPath{"teams": {Collection: "other", Member: "team"}},
+	}
+	if err := s.RegisterModelExtension(projection); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Models["User"].ViaPaths["teams"]; got != original {
+		t.Fatalf("registered projection changed the owner's path from %v to %v", original, got)
+	}
+}

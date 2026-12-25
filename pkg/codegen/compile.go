@@ -731,7 +731,7 @@ func (c *compiler) compileQueryLocal(s *ast.ValStmt, expr string) {
 	if lift && !qt.isList && !qt.isModel {
 		result = c.discardedBindingName()
 	}
-	// @paginate + all → AllWithCount returns (results, total, error)
+	// @paginate + all → PageWithCount returns (results, total, error)
 	beforeIO := c.b.Len() + 1
 	if c.isPagedQuery(s.Value) {
 		totalName := "_luxoTotal" + str.Capitalize(s.Name)
@@ -1991,7 +1991,11 @@ func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requ
 // compileModelChain compiles Model.method() chains to Go code.
 func (c *compiler) compileModelChain(modelName string, links []chainLink) string {
 	var b strings.Builder
-	scopeInjected := c.compileQueryScopes(&b, modelName, false)
+	scopeInjected := false
+	// Inserts and DataLoader calls use their own receivers.
+	if len(links) == 0 || (links[0].method != "create" && links[0].method != "load") {
+		scopeInjected = c.compileQueryScopes(&b, modelName, false)
+	}
 
 	for i, link := range links {
 		if inferred.ModelTerminalType(link.method) == "" {
@@ -3134,7 +3138,7 @@ func (c *compiler) compileTerminalResult(b *strings.Builder, modelName string, l
 		return true
 	case "all":
 		if c.pagingQuery || c.pagePlan == nil && c.paginate {
-			b.WriteString(".Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)")
+			b.WriteString(paginatedQuerySuffix)
 		} else {
 			b.WriteString(".All(ctx)")
 		}

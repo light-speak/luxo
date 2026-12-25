@@ -140,6 +140,8 @@ fn findItems(): [Item] { return Item.all() }
 		diagnostic string
 	}{
 		{`api scoped(): [Item] @scope(visible) { return [] }`, "@scope requires a directly scoped query"},
+		{`api scoped(): Item @scope(visible) { return Item.create(id: 1) }`, "@scope requires a directly scoped query"},
+		{`api scoped(): [Item] @scope(visible) { return Item.createMany([Item { id: 1 }]) }`, "@scope requires a directly scoped query"},
 		{`api scoped(): [Item] @scope(visible) { return findItems() }`, "@scope requires a directly scoped query"},
 		{`api scoped(): [Item] @scope(visible) { Other.deleteMany() return [] }`, "@scope requires a directly scoped query"},
 		{`api scoped(): Int @scope(visible) { return Item.count() + Other.count() }`, "@scope requires a directly scoped query"},
@@ -160,6 +162,27 @@ api scopedDelete(): Int @scope(visible) { return deleteMany(Item, where: id > 0)
 type ScopeSummary { key: Int total: Int }
 api scopedGroups(): [ScopeSummary] @scope(visible) {
   return Item.groupBy { it.id }.select { ScopeSummary { key: it.key, total: it.count() } }
+}
+`))
+}
+
+func TestScopeRejectsLoadsThatCannotApplyItsFilter(t *testing.T) {
+	const models = `
+model Item @noTime { id: Int @id scope visible = where(id > 1) }
+model Other @noTime { id: Int @id scope visible = where(id > 2) }
+`
+	for _, source := range []string{
+		`api scoped(id: Int): Item? @scope(visible) { return Item.load(id) }`,
+		`api scoped(id: Int): Item? @scope(visible) { Item.count() return Item.load(id) }`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			expectError(t, analyze(t, models+source), "@scope cannot filter load for 'Item'. Use find or an explicit filtered query")
+		})
+	}
+	expectNoErrors(t, analyze(t, models+`
+api scoped(id: Int): Item @scope(visible) {
+ Other.load(id)
+ return Item.find(id)
 }
 `))
 }

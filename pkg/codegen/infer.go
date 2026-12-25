@@ -235,7 +235,7 @@ func (g *GeneratorContext) writeInferredAction(b *strings.Builder, inf *Inferred
 			writeComputedResolve(b, model, "results", "\t\t")
 			fmt.Fprintf(b, "\t\tif err := WriteColumnar%s(req.Buf, results, req.FieldMask); err != nil { return err }\n", modelName)
 		} else {
-			fmt.Fprintf(b, "\t\tresults, total, err := q.Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)\n")
+			b.WriteString("\t\tresults, total, err := q" + paginatedQuerySuffix + "\n")
 			fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 			if hasRels {
 				fmt.Fprintf(b, "\t\tif err := resolve%sListRelations(ctx, app, results, req.Select); err != nil {\n", modelName)

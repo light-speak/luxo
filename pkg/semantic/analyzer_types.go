@@ -22,7 +22,7 @@ func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, s
 		return a.types["Boolean"]
 	}
 	if a.types[target.Name] == nil {
-		a.addErrorWithSuggestion(target.Pos, UnknownTypeCode, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
+		a.addErrorWithSuggestion(target.Pos, unknownTypeError, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
 		return a.types["Boolean"]
 	}
 	resolved := a.resolveNamedType(&ast.TypeRef{Name: target.Name}, target.Pos, 0)
@@ -65,7 +65,7 @@ func (a *Analyzer) resolveInheritance(file *ast.File) bool {
 		for _, parentName := range m.Parents {
 			parent, ok := a.types[parentName]
 			if !ok {
-				a.addErrorWithSuggestion(m.Pos, UnknownTypeCode, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
+				a.addErrorWithSuggestion(m.Pos, unknownTypeError, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
 				continue
 			}
 			if a.isBuiltinIdentityDataType(parent) {
@@ -1083,6 +1083,13 @@ func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl) {
 	}
 	scopedModel := a.boundScopedModel()
 	if api.Body == nil || scopedModel == "" {
+		if api.Body != nil && typ.Kind == TypeModel {
+			before := len(a.errors)
+			a.checkExplicitScopeUses(api, typ.Name, inferredScopeWindow{})
+			if len(a.errors) != before {
+				return
+			}
+		}
 		a.addError(api.Pos, "@scope requires a directly scoped query with one identifiable model. Add an explicit where filter on the query / @scope 需要可确定模型的直接查询，请在实际查询上设置 where")
 		return
 	}

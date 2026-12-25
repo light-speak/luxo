@@ -8,6 +8,62 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestScopedAPIKeepsReadsAndWritesFilteredWithoutScopingInserts(t *testing.T) {
+	result := analyzePermissionFixture(t, `
+model ScopeItem @noTime {
+ id: Int @id
+ allowed: Boolean
+ value: Int
+ scope allowedRows = where(allowed: true)
+}
+api readAndInsert(id: Int): ScopeItem @scope(allowedRows) {
+ val existing = ScopeItem.find(id)
+ ScopeItem.where(id: id).update(value: 4)
+ ScopeItem.createMany([ScopeItem { id: id + 1, allowed: false, value: existing.value }])
+ return ScopeItem.create(id: id + 2, allowed: false, value: existing.value)
+}
+model Other @noTime {
+ id: Int @id
+ scope allowedRows = where(id > 2)
+}
+api readAndLoad(id: Int): ScopeItem @scope(allowedRows) {
+ Other.load(id)
+ return ScopeItem.find(id)
+}
+`)
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	ids := completeFixtureAPIIDs(result, StableIDs{ModelFields: map[string]map[string]int{
+		"ScopeItem": {"id": 1, "allowed": 2, "value": 3},
+		"Other":     {"id": 1},
+	}})
+	generator := mustNewGenerator(t, GeneratorConfig{Driver: DriverPG, IDs: ids})
+	generated, err := generator.Generate(result, "generated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := string(generated.Files["handler.gen.go"])
+	for _, want := range []string{
+		"app.ScopeItem.Where(ScopeItemWhere.Allowed.Eq(true)).Where(ScopeItemWhere.Id.Eq(id)).FirstRequired(ctx)",
+		"app.ScopeItem.Where(ScopeItemWhere.Allowed.Eq(true)).Where(ScopeItemWhere.Id.Eq(id)).updatePrepared(ctx",
+		"app.ScopeItem.createManyFromModels(ctx",
+		"app.ScopeItem.Create()",
+		"app.loaders.ExtendOther.Load(ctx",
+	} {
+		if !strings.Contains(handler, want) {
+			t.Errorf("generated handler is missing %q", want)
+		}
+	}
+	if count := strings.Count(handler, "ScopeItemWhere.Allowed.Eq(true)"); count != 3 {
+		t.Fatalf("scope applied %d times, want 3", count)
+	}
+	if strings.Contains(handler, "OtherWhere.Id.Gt(2)") {
+		t.Fatal("the scope for ScopeItem reached the unrelated loader")
+	}
+	runGeneratedCompilation(t, generated, "package generated\n")
+}
+
 func TestGeneratedScopeQueryWindows(t *testing.T) {
 	runGeneratedFixture(t, `
 model ScopeItem @noTime {

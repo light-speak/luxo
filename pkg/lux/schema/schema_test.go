@@ -283,6 +283,35 @@ func TestFieldTypeUnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestFieldTypeGeneratedJSON(t *testing.T) {
+	for kind := FieldInt; kind <= FieldSealed; kind++ {
+		raw, err := kind.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got FieldType
+		if allocs := testing.AllocsPerRun(100, func() {
+			if err := got.UnmarshalJSON(raw); err != nil || got != kind {
+				t.Fatalf("generated token %s decoded as %v: %v", raw, got, err)
+			}
+		}); allocs != 0 {
+			t.Fatalf("generated token %s took %v allocations", raw, allocs)
+		}
+	}
+	for _, input := range []string{`"\u0053tring"`, " \t\"String\"\n"} {
+		var got FieldType
+		if err := got.UnmarshalJSON([]byte(input)); err != nil || got != FieldString {
+			t.Fatalf("valid JSON %q decoded as %v: %v", input, got, err)
+		}
+	}
+	for _, input := range []string{`"String" "Int"`, `"Str\ing"`, `"Unknown"`, `"Int'`, `'Int"`, `null`, ""} {
+		got := FieldSealed
+		if err := got.UnmarshalJSON([]byte(input)); err == nil || got != FieldSealed {
+			t.Fatalf("invalid JSON field type %q accepted or changed receiver", input)
+		}
+	}
+}
+
 func TestModelPrimaryKeyFallbackAndExtendMetadata(t *testing.T) {
 	s := New()
 	for _, model := range []*Model{
@@ -742,5 +771,44 @@ func TestInvalidNegativeFieldTypeIsUnknown(t *testing.T) {
 	data, err := FieldType(-1).MarshalJSON()
 	if err == nil || data != nil {
 		t.Fatalf("invalid type exported: %s / %v", data, err)
+	}
+}
+
+func TestRegisterModelExtensionKeepsOwnerAndNewRelations(t *testing.T) {
+	for _, ownerFirst := range []bool{true, false} {
+		s := New()
+		owner := &Model{Name: "Article", Module: "news", Description: "Article",
+			Fields:          []Field{{ID: 1, Name: "score", Type: FieldInt, Computed: true}, {ID: 2, Name: "key", PrimaryKey: true, Type: FieldUUID}},
+			ComputedSources: map[string]ComputedSource{"score": {Model: "Vote", Module: "news"}},
+		}
+		projection := &Model{Name: "Article", Module: "news", Fields: []Field{
+			{ID: 1, Name: "score", Type: FieldInt},
+			{ID: 3, Name: "tags", Type: FieldModel, TypeName: "Tag", IsList: true, Relation: true, Module: "tags", ForeignKey: "articleKey"},
+		}}
+		if ownerFirst {
+			if err := s.RegisterModel(owner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.RegisterModelExtension(projection); err != nil {
+			t.Fatal(err)
+		}
+		if !ownerFirst {
+			if s.Models["Article"].FieldByName("score") == nil {
+				t.Fatal("projection must work without the owner")
+			}
+			if err := s.RegisterModel(owner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		article := s.Models["Article"]
+		if len(article.Fields) != 3 || article.Description != "Article" || !article.FieldByName("score").Computed ||
+			article.ComputedSources["score"].Model != "Vote" || article.PrimaryKeyField().Name != "key" ||
+			article.FieldByName("tags").Module != "tags" {
+			t.Fatalf("owner first = %v: %+v", ownerFirst, article)
+		}
+		if err := s.RegisterModelExtension(&Model{Name: "Article", Fields: []Field{{ID: 0, Name: "bad", Type: FieldInt}}}); err == nil || s.Models["Article"] != article {
+			t.Fatal("invalid projection was accepted or modified the registered model")
+		}
 	}
 }

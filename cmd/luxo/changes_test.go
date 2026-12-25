@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/cmd/luxo/internal/changes"
 )
 
 func TestChangesExportsVerifiedSourceLocation(t *testing.T) {
@@ -85,6 +87,60 @@ func TestChangesDoesNotAttributeStaleSource(t *testing.T) {
 	}
 }
 
+func TestChangesRejectsStaleGeneratedModelSchema(t *testing.T) {
+	const origin = "origin/shop.luxo"
+	const schemaPath = "luxo.schema.json"
+	const old = `model Product @noTime { id: Int @id label: String }
+api getProduct(id: Int): Product { return Product.find(id: id) }`
+	writeGlobalGenerationProject(t, map[string]string{"shop": old})
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	stale := contractFile(t, schemaPath)
+	writeCoverageFile(t, origin, strings.Replace(old, "label: String", "label: String price: Int?", 1))
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	current := t.TempDir()
+	for _, path := range []string{origin, "luxo.lock", schemaPath} {
+		putChangesFile(t, current, path, string(contractFile(t, path)))
+	}
+	executeChanges(t, "--base-dir", current, "--target-dir", current)
+	writeCoverageFile(t, schemaPath, string(stale))
+	expectSchemaMismatch(t, "Product.price", "--base-dir", current)
+	if !bytes.Equal(contractFile(t, schemaPath), stale) || !bytes.Equal(contractFile(t, "luxo.lock"), contractFile(t, filepath.Join(current, "luxo.lock"))) {
+		t.Fatal("changes rewrote the snapshot artifacts")
+	}
+
+	// A stale committed Schema must still fail when the working copy has
+	// already been repaired. Neither side may fall back to disk.
+	t.Chdir(current)
+	runChangesGit(t, current, "init", "-q")
+	good := changesRevision(t, current, "valid", "refs/heads/valid")
+	updated := contractFile(t, schemaPath)
+	writeCoverageFile(t, schemaPath, string(stale))
+	bad := changesRevision(t, current, "stale", "refs/heads/stale")
+	writeCoverageFile(t, schemaPath, string(updated))
+	expectSchemaMismatch(t, "Product.price", "--from", good, "--to", bad)
+	expectSchemaMismatch(t, "Product.price", "--from", bad, "--to", good)
+	if !bytes.Equal(contractFile(t, schemaPath), updated) {
+		t.Fatal("changes changed the working copy while reading Git revisions")
+	}
+}
+
+func expectSchemaMismatch(t *testing.T, member string, args ...string) {
+	t.Helper()
+	cmd := newChangesCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "luxo.schema.json") ||
+		!strings.Contains(err.Error(), member) || out.Len() != 0 {
+		t.Fatalf("stale model Schema yielded %q / %v", out.String(), err)
+	}
+}
+
 func TestChangesRejectsPartialOrConflictingInvocation(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"--base-dir", filepath.Join(t.TempDir(), "missing")}, {"--to", "HEAD"}, {"--target-dir", "."}, {"--from="}, {"--from", "HEAD", "--to="},
@@ -104,8 +160,13 @@ func TestChangesRejectsPartialOrConflictingInvocation(t *testing.T) {
 
 func TestChangesReadsGitObjectsWithoutSwitchingOrWriting(t *testing.T) {
 	dir := changesFixture(t, true)
+	foreignIndex := filepath.Join(t.TempDir(), "outer-index")
+	t.Setenv("GIT_INDEX_FILE", foreignIndex)
 	runChangesGit(t, dir, "init", "-q")
 	base := changesRevision(t, dir, "baseline", "refs/heads/base")
+	if _, err := os.Stat(foreignIndex); !os.IsNotExist(err) {
+		t.Fatalf("fixture touched the inherited index: %v", err)
+	}
 	target := changesFixture(t, false)
 	for _, file := range []string{"origin/shop.luxo", "luxo.lock", "luxo.schema.json"} {
 		data, err := os.ReadFile(filepath.Join(target, file))
@@ -181,10 +242,61 @@ func changesRevision(t *testing.T, dir, message, ref string) string {
 
 func runChangesGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null"}, args...)...)
+	cmd := changes.LocalGitCommand(t.Context(), dir, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v (%s)", args, err, output)
 	}
 	return strings.TrimSpace(string(output))
+}
+
+func TestChangesReportsDotPrefixedSourceUsedByGeneration(t *testing.T) {
+	const sourcePath = "origin/shop/.count.luxo"
+	base, target := t.TempDir(), t.TempDir()
+	for _, sample := range []struct{ dir, value string }{{base, "1"}, {target, "2"}} {
+		putChangesFile(t, sample.dir, "go.mod", "module example\n\ngo 1.27.4\n")
+		putChangesFile(t, sample.dir, sourcePath, "api readCount(): Int { return "+sample.value+" }\n")
+		t.Chdir(sample.dir)
+		if err := runGen(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putChangesFile(t, target, "origin/.scratch/nested/private.luxo", "ignored nested module")
+	putChangesFile(t, target, "origin/shop/.fixture.txt", "ignored non-source file")
+	putChangesFile(t, target, "service/shop/.scratch/private.go", "ignored hidden service directory")
+	result := executeChanges(t, "--base-dir", base, "--target-dir", target)
+	var report changes.Report
+	if err := json.Unmarshal(result, &report); err != nil {
+		t.Fatal(err)
+	}
+	versions := report.Sources["application"]
+	if versions.Baseline.Digest == versions.Target.Digest || len(report.Changes) != 1 ||
+		report.Changes[0].ID != "implementation" || len(report.Changes[0].Details) != 1 ||
+		report.Changes[0].Details[0].Subject != sourcePath {
+		t.Fatalf("compiler source did not appear as the sole implementation change: %s", result)
+	}
+}
+
+func TestChangesReportsDotPrefixedModuleInDirectoriesAndGit(t *testing.T) {
+	const path = "origin/.draft/preview.luxo"
+	dir := changesFixture(t, true)
+	t.Chdir(dir)
+	runChangesGit(t, dir, "init", "-q")
+	changesRevision(t, dir, "baseline", "refs/heads/base")
+	putChangesFile(t, dir, path, "fn preview(): Int { return 1 }\n")
+	files, err := findSchemaFiles()
+	if err != nil || !slices.Contains(files, path) {
+		t.Fatalf("expected compiler input %s in %v, got %v", path, files, err)
+	}
+	changesRevision(t, dir, "candidate", "refs/heads/candidate")
+	for _, args := range [][]string{{"--from", "base"}, {"--from", "base", "--to", "candidate"}} {
+		var report changes.Report
+		if err := json.Unmarshal(executeChanges(t, args...), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Changes) != 1 || report.Changes[0].ID != "implementation" ||
+			len(report.Changes[0].Details) != 1 || report.Changes[0].Details[0].Subject != path {
+			t.Errorf("changes %v missed %s: %+v", args, path, report.Changes)
+		}
+	}
 }

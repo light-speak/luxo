@@ -246,13 +246,13 @@ func TestAnalyzerCollectionExpressionEdgeCases(t *testing.T) {
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: intValue}},
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: stringValue}},
 	}}
-	if result := analyzer.inferForExprType(body, analyzer.scope); result == nil || result.Name != "Int" || !result.Nullable {
+	if result := analyzer.inferForExprType(body, analyzer.scope, true); result == nil || result.Name != "Int" || !result.Nullable {
 		t.Fatalf("for expression type = %#v", result)
 	}
 	onlyUntypedYield := &ast.Block{Stmts: []ast.Stmt{
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: &ast.Literal{Kind: token.Int, Value: "1"}}},
 	}}
-	if result := analyzer.inferForExprType(onlyUntypedYield, analyzer.scope); result != nil {
+	if result := analyzer.inferForExprType(onlyUntypedYield, analyzer.scope, true); result != nil {
 		t.Fatalf("untyped yield result = %#v", result)
 	}
 	if len(analyzer.errors) < 2 {

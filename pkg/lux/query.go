@@ -37,27 +37,63 @@ func BuildSelectSQL(table string, fields []string, conds []Condition, orderBy []
 // parameter index so it can follow parameters in an enclosing statement.
 func BuildSelectSQLStartingAt(argIdx int, table string, fields []string, conds []Condition, orderBy []string, limit, offset int) (string, []any) {
 	var b strings.Builder
-	var args []any
-
 	b.Grow(selectPrefixSize(table, fields))
-	b.WriteString("SELECT ")
-	if len(fields) > 0 {
-		for index, field := range fields {
-			if index > 0 {
-				b.WriteString(", ")
-			}
+	if len(fields) == 0 {
+		b.WriteString("SELECT *")
+	} else {
+		b.WriteString("SELECT ")
+		b.WriteString(fields[0])
+		for _, field := range fields[1:] {
+			b.WriteString(", ")
 			b.WriteString(field)
 		}
-	} else {
-		b.WriteByte('*')
 	}
+	args := appendSelectFrom(&b, nil, argIdx, table, conds, orderBy, limit, offset)
+	return b.String(), args
+}
+
+// AppendSelectFrom adds FROM and the remaining query clauses after a SELECT
+// list. Bound parameters continue after those already present in args.
+func AppendSelectFrom(b *strings.Builder, args []any, table string, conds []Condition, orderBy []string, limit, offset int) []any {
+	return appendSelectFrom(b, args, len(args)+1, table, conds, orderBy, limit, offset)
+}
+
+func appendSelectFrom(b *strings.Builder, args []any, argIdx int, table string, conds []Condition, orderBy []string, limit, offset int) []any {
 	b.WriteString(" FROM ")
 	b.WriteString(table)
-	argIdx, args = appendWhere(&b, argIdx, args, conds)
-	appendOrderBy(&b, orderBy)
-	appendLimitOffset(&b, &argIdx, &args, limit, offset)
+	if len(conds) == 0 && len(orderBy) == 0 && limit <= 0 && offset <= 0 {
+		return args
+	}
+	if args == nil {
+		args = selectBindings(conds, limit, offset)
+	}
+	argIdx, args = appendWhere(b, argIdx, args, conds)
+	appendOrderBy(b, orderBy)
+	appendLimitOffset(b, &argIdx, &args, limit, offset)
 
-	return b.String(), args
+	return args
+}
+
+// Reserve only known bindings. Other conditions can bind any number of
+// parameters, including none. Do not evaluate them to estimate their size.
+func selectBindings(conditions []Condition, limit, offset int) []any {
+	n := 0
+	if limit > 0 {
+		n++
+	}
+	if offset > 0 {
+		n++
+	}
+	for _, condition := range conditions {
+		if _, ok := condition.(*cmpCond); !ok {
+			break
+		}
+		n++
+	}
+	if n < 2 {
+		return nil
+	}
+	return make([]any, 0, n)
 }
 
 func selectPrefixSize(table string, fields []string) int {

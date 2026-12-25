@@ -103,7 +103,7 @@ func TestDebugPaginationFormalGeneration(t *testing.T) {
 			t.Errorf("diagnostic changed a safe query: %s / %v", body, err)
 			continue
 		}
-		if !strings.Contains(string(generated.Files["handler.gen.go"]), ".AllWithCount(ctx)") {
+		if !strings.Contains(string(generated.Files["handler.gen.go"]), ".PageWithCount(ctx, req.Page, req.PageSize)") {
 			t.Error("diagnostic removed SQL paging", body)
 		}
 	}
