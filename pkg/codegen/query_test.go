@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 func TestGenerateQueryBuilderUsesDeclaredPrimaryKey(t *testing.T) {
@@ -319,6 +320,32 @@ func TestCompileWhereComparisonKeepsFieldCaseAndCapturedValue(t *testing.T) {
 		want := "OrderWhere." + field.want + ".Eq(string(_captured))"
 		if got := c.compileWhereComparison("Order", field.name, "Eq", value); got != want {
 			t.Errorf("%q: got %s, want %s", field.name, got, want)
+		}
+	}
+}
+
+func TestWhereOperandsAreIndependentOfUnrelatedQueryMetadata(t *testing.T) {
+	c := newCompiler(nil)
+	c.enums = map[string]bool{"State": true}
+	c.vars["state"] = valType{name: "State"}
+	for _, item := range []struct {
+		value ast.Expr
+		want  string
+	}{
+		{&ast.Literal{Kind: token.Int, Value: "042"}, "42"},
+		{&ast.MemberExpr{Object: &ast.Ident{Name: "State"}, Field: "OPEN"}, "string(StateOPEN)"},
+		{&ast.Ident{Name: "state"}, "string(state)"},
+	} {
+		want := "PostWhere.Value.Eq(" + item.want + ")"
+		for _, metadata := range []bool{false, true} {
+			c.queryRelations = nil
+			if metadata {
+				c.queryRelations = map[ast.Expr]loadProjection{&ast.CallExpr{}: {client: true}}
+			}
+			c.pagingQuery = metadata
+			if got := c.compileWhereComparison("Post", "value", "Eq", item.value); got != want || c.pagingQuery != metadata {
+				t.Errorf("metadata=%v: got %q, want %q, parent paging=%v", metadata, got, want, c.pagingQuery)
+			}
 		}
 	}
 }
