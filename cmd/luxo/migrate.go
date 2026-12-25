@@ -34,6 +34,7 @@ Commands / 子命令:
   up             Apply pending migrations / 执行未执行的迁移
   encrypt        Preview or apply offline field encryption / 预览或执行离线字段加密
   status         Show migration status / 查看迁移状态
+  verify         Verify origin tables, columns, primary keys, unique constraints, declared indexes and migrations / 验证 origin 表、列、主键、唯一约束、声明的索引及迁移
   reconcile      Inspect or resolve a migration attempt / 查看或处理迁移尝试`,
 }
 
@@ -78,8 +79,8 @@ var migrateStatusCmd = &cobra.Command{
 
 var migrateVerifyCmd = &cobra.Command{
 	Use:   "verify",
-	Short: "Verify origin tables, columns and migrations / 验证 origin 表、列及迁移状态",
-	Long:  "Compare live table and column names, SQL types and nullability with the current origin, and check migration history.\n对照当前 origin 检查数据库表名、列名、SQL 类型和可空性，并检查迁移记录。",
+	Short: "Verify origin tables, columns, primary keys, unique constraints, declared indexes and migrations / 验证 origin 表、列、主键、唯一约束、声明的索引及迁移",
+	Long:  "Compare live table and column names, column types and nullability, primary keys, unique constraints and declared indexes with origin. Check migration history and report pending migrations.\n对照 origin 检查数据库表名、列名、列类型及可空性、主键、唯一约束和声明的索引。检查迁移记录并报告待执行迁移。",
 	Args:  cobra.NoArgs,
 	RunE:  runMigrateVerify,
 }
@@ -743,13 +744,14 @@ func runMigrateVerify(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	drifts, err := runner.VerifyTables(ctx, migrationTableColumns(expected))
+	tables, keys := migrationSchema(expected)
+	drifts, err := runner.VerifySchema(ctx, tables, keys)
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
 
 	if len(drifts) == 0 {
-		fmt.Printf("\n  %s%s✓ Tables and columns match origin, with no pending migrations / 表和列与 origin 一致，无待执行迁移%s\n\n", bold, green, reset)
+		fmt.Printf("\n  %s%s✓ Tables, columns, primary keys, unique constraints and declared indexes match origin, with no pending migrations / 表、列、主键、唯一约束及声明的索引与 origin 一致，无待执行迁移%s\n\n", bold, green, reset)
 		return nil
 	}
 
@@ -761,16 +763,25 @@ func runMigrateVerify(cmd *cobra.Command, args []string) error {
 	return fmt.Errorf("%d drift(s) found", len(drifts))
 }
 
-func migrationTableColumns(state *codegen.SchemaState) migrate.TableColumns {
+func migrationSchema(state *codegen.SchemaState) (migrate.TableColumns, map[string]migrate.TableKeys) {
 	tables := make(migrate.TableColumns, len(state.Models))
+	keys := make(map[string]migrate.TableKeys, len(state.Models))
 	for _, table := range state.Models {
 		columns := make(map[string]migrate.ColumnDefinition, len(table.Columns))
+		tableKeys := migrate.TableKeys{Indexes: table.Indexes}
 		for name, column := range table.Columns {
 			columns[name] = migrate.ColumnDefinition{Type: column.Type, Nullable: column.Nullable && !column.PK}
+			if column.PK {
+				// PostgreSQL folds a same-column UNIQUE into the PRIMARY KEY on CREATE TABLE.
+				tableKeys.PrimaryKey = name
+			} else if column.Unique {
+				tableKeys.UniqueColumns = append(tableKeys.UniqueColumns, name)
+			}
 		}
 		tables[table.Table] = columns
+		keys[table.Table] = tableKeys
 	}
-	return tables
+	return tables, keys
 }
 
 func runMigrateSquash(cmd *cobra.Command, args []string) error {

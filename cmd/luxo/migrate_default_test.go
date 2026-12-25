@@ -1165,7 +1165,7 @@ func testMigrationCLIVerifyInvalidOrigin(t *testing.T, db *pg.DB) {
 	writeCoverageFile(t, "origin/account.luxo", "model {")
 	before := addProjectSnapshot(t)
 	output, err := captureCLIResponse(t, func() error { return runMigrateVerify(command, nil) })
-	if err == nil || !strings.Contains(err.Error(), "parse") || strings.Contains(output, "Tables and columns match") {
+	if err == nil || !strings.Contains(err.Error(), "parse") || strings.Contains(output, migrationVerifySuccess) {
 		t.Fatalf("verify did not report the origin parser error: output=%q error=%v", output, err)
 	}
 	assertAddProjectSnapshot(t, before)

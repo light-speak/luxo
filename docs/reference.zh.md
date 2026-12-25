@@ -514,6 +514,11 @@ luxo migrate encrypt
 
 ### PostgreSQL 迁移
 
+迁移后运行 `luxo migrate verify`。命令读取当前 `origin`，检查迁移记录，
+核对实际表、列类型和可空性、主键、唯一约束及声明的索引。
+对象缺失、无效或定义不符会报错，校验不会修改数据库。
+允许 DBA 额外建立索引。普通联合 `@index` 允许重复组合。
+
 PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语句须放在独立的编号 SQL 文件中。例如先在 `002_add_column.sql` 添加列，再在 `003_create_index.sql` 创建索引。每个 `UP` 或 `DOWN` 段可以包含多条普通事务 SQL，或单条事务外语句。Luxo 在执行任何迁移或回滚前检查本次涉及的段。回滚还会核对所选文件已记录的校验和。`luxo migrate up --dry-run` 只读预览待执行计划，不会创建历史表或执行迁移 SQL。
 
 新建表时，`id: Int @id @auto` 生成 64 位自增列，`@smallint` 对应 16 位。显式写了 `@serial` 就声明了主键，即使同时写了 `@auto` 也沿用原有的 32 位序列。例如，声明 `jobKey: Int @serial` 后，生成的 CRUD 接口用参数 `id` 匹配 `job_key` 列。每个模型只能声明一个主键。
