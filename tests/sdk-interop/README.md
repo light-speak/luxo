@@ -116,8 +116,9 @@ Keep stdin open while the consumer runs. Closing stdin stops the fixture and
 prints the H2/other request counts and captured SQL. The caller owns database
 and scratch cleanup. Neither this server nor its credentials are for deployment.
 
-`products` reads all database columns; `selectedProducts` applies the explicit
-selection to SQL; inferred `listProducts` applies projection and pagination.
+`products` uses a fixture-only `@native` resolver to read all database columns.
+`selectedProducts` uses ordinary `Product.all()` to infer columns from the
+request. The inferred `listProducts` also applies pagination.
 Consumers should verify selected/unselected fields, exact IDs, two 64-row pages,
 and the captured SQL. These are correctness checks, not performance measurements.
 `sql/runner.py` additionally owns a disposable database container and validates
@@ -227,8 +228,11 @@ python3 -B tests/sdk-interop/sql/runner.py --image "$PG_TEST_IMAGE" --projection
 python3 -B tests/sdk-interop/sql/runner.py --image "$PG_TEST_IMAGE" --projection-benchmark -- python3 -B tests/sdk-interop/sql/swift.py
 ```
 
-Both paths return only the same 128 names. `products` reads all database columns;
-`selectedProducts` reads `name, id`. Each module format warms both paths 20 times,
+Both paths return the same 128 names. The `products` control reads all columns
+through the native resolver. `selectedProducts` reads `name, id` through the
+compiled query. Timings include this difference in dispatch, so the comparison
+cannot isolate the cost of extra columns or extend an older benchmark series.
+Each module format warms both paths 20 times,
 then runs three alternating batches of 50 calls per path. Assertions run outside
 the timed call and check every name and the absence of unselected fields.
 The owner checks exactly 340 Binary H2 calls and matching API and SQL counts

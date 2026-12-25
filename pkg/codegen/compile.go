@@ -6,7 +6,6 @@ import (
 	"github.com/light-speak/luxo/internal/builtinerror"
 	"github.com/light-speak/luxo/internal/inferred"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -138,7 +137,7 @@ func (g *GeneratorContext) compileAPIBody(b *strings.Builder, api *ast.ApiDecl, 
 func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiDecl, models map[string]*ast.ModelDecl, enums map[string]bool, nativeFunctions map[string]bool, functions map[string]*ast.FnDecl, selectionFunctions map[string]bool, handler string) {
 	fmt.Fprintf(b, "func %s(app *App) api.HandlerFunc {\n", handler)
 	loadSelections := analyzeLoadProjections(api.Body, models, api.ReturnType)
-	writeLoadProjectionBindings(b, api.Body, loadSelections)
+	g.writeLoadProjectionBindings(b, api.Body, loadSelections)
 	fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
 
 	// @auth — require authenticated identity
@@ -163,6 +162,8 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	}
 
 	// Compile body statements
+	queries := analyzeQueryDemand(api.Body, api.ReturnType, models, functions)
+	g.queryWritebacks.merge(api.Body, queries, models)
 	c := &compiler{
 		generator:          g,
 		b:                  b,
@@ -179,9 +180,8 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 		clientSelection:    "req.Select",
 		paginate:           hasDirective(api.Directives, "paginate"),
 		loadSelections:     loadSelections,
-		querySelections:    analyzeSelectedQueryProjections(api.Body, models, api.ReturnType, functions),
-		queryRelations:     analyzeQueryRelations(api.Body, api.ReturnType, models, functions),
-		explicitSelections: g.explicitCallableSelections(functions),
+		querySelections:    queries,
+		queryRelations:     queries.relations(models),
 	}
 	registerCallableParams(c, api.Params)
 	c.initializePagination(g.paginationPlans[api])
@@ -369,7 +369,7 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 	if emittedName == "" {
 		signature.Name = g.functionGoName(fn.Name)
 	}
-	writeCompiledFunctionSignature(b, &signature, models, selectionFunctions[fn.Name], bindings, emittedName)
+	writeCompiledFunctionSignature(b, &signature, models, selectionFunctions[fn.Name], g.writebackParams(fn), bindings, emittedName)
 	c := &compiler{
 		generator:          g,
 		b:                  b,
@@ -386,7 +386,6 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 		functionResult:     fn.ReturnType,
 		bindings:           bindings,
 		inFunction:         true,
-		explicitSelections: g.explicitCallableSelections(functions),
 	}
 	c.useFunctionQueryMetadata(fn)
 	if selectionFunctions[fn.Name] {
@@ -399,11 +398,13 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 
 func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
 	c.loadSelections = analyzeLoadProjections(fn.Body, c.models, nil)
-	c.querySelections = analyzeSelectedQueryProjections(fn.Body, c.models, fn.ReturnType, c.functions)
-	c.queryRelations = analyzeQueryRelations(fn.Body, fn.ReturnType, c.models, c.functions)
+	queries := analyzeQueryDemand(fn.Body, fn.ReturnType, c.models, c.functions, fn.Params...)
+	c.generator.queryWritebacks.merge(fn.Body, queries, c.models)
+	c.querySelections = queries
+	c.queryRelations = queries.relations(c.models)
 }
 
-func writeCompiledFunctionSignature(b *strings.Builder, fn *ast.FnDecl, models map[string]*ast.ModelDecl, usesSelection bool, bindings localBindings, staticTarget string) {
+func writeCompiledFunctionSignature(b *strings.Builder, fn *ast.FnDecl, models map[string]*ast.ModelDecl, usesSelection bool, writebackCount int, bindings localBindings, staticTarget string) {
 	separator := ", "
 	if staticTarget == "" {
 		fmt.Fprintf(b, "func (app *App) %s(ctx context.Context", fn.Name)
@@ -414,6 +415,7 @@ func writeCompiledFunctionSignature(b *strings.Builder, fn *ast.FnDecl, models m
 	if usesSelection {
 		b.WriteString(", " + functionSelectionParameter + " []*selection.Field")
 	}
+	emitWritebackParameters(b, writebackCount)
 	for _, param := range fn.Params {
 		goType := compiledFunctionGoType(param.Type, models)
 		if param.Spread {
@@ -557,9 +559,8 @@ type compiler struct {
 	inlineValue        *inlineValueScope
 	closureError       string                           // local failure slot for an immediately invoked value closure
 	loadSelections     map[*ast.NamedArg]loadProjection // exact load expression → compiled demand
-	querySelections    map[ast.Expr]loadProjection
+	querySelections    queryDemands
 	queryRelations     map[ast.Expr]loadProjection
-	explicitSelections map[string]bool
 	expressionBindings map[ast.Expr]string // Specialized condition leaves retain their static Go representation.
 	awaitPhasePrefix   *awaitPhasePrefix
 
@@ -1707,8 +1708,9 @@ func (c *compiler) compileLocalFunctionCall(call *ast.CallExpr, fn *ast.FnDecl) 
 		args = append(args, "ctx")
 	}
 	if c.selectionFunctions[fn.Name] {
-		args = append(args, c.functionSelection(call, fn.Name))
+		args = append(args, c.functionSelection(call))
 	}
+	args = c.writebackArguments(args, call, fn)
 	args = append(args, c.compileDeclaredFunctionArguments(call, fn)...)
 	expression := fmt.Sprintf("%s(%s)", target, strings.Join(args, ", "))
 	if fn.ReturnType == nil {
@@ -2023,7 +2025,7 @@ func (c *compiler) captureQueryReceiver(b *strings.Builder, args []*ast.NamedArg
 func (c *compiler) compileModifierMethod(b *strings.Builder, modelName string, link chainLink, i, totalLinks int, scopeInjected bool) {
 	if b.Len() == 0 {
 		switch link.method {
-		case "select", "orderBy", "limit", "offset":
+		case "orderBy", "limit", "offset":
 			fmt.Fprintf(b, "app.%s.Where()", modelName)
 		}
 	}
@@ -2032,23 +2034,6 @@ func (c *compiler) compileModifierMethod(b *strings.Builder, modelName string, l
 		c.compileWhereChain(b, modelName, link.args, i == 0 && !scopeInjected)
 	case "create":
 		c.compileCreateLink(b, modelName, link, i == totalLinks-1)
-	case "select":
-		selector := "select" + modelName + "SQLColumns"
-		selection := c.clientSelection
-		if selection == "" {
-			selection = "req.Select"
-		}
-		if projection, ok := c.querySelections[link.expr]; ok {
-			if len(projection.columns) != 0 {
-				fmt.Fprintf(b, ".Select(%s...)", c.compiledQueryColumns(modelName, projection, selection))
-				return
-			}
-			selection = c.compiledProjectionSelection(projection)
-			if projection.private || c.clientSelection == functionSelectionParameter && projection.client && hasPrivateSQLFields(c.models[modelName]) {
-				selector = "(*" + modelName + ")(nil).loadSQLColumns"
-			}
-		}
-		fmt.Fprintf(b, ".Select(%s(%s)...)", selector, selection)
 	case "orderBy":
 		c.compileOrderByChain(b, modelName, link.args)
 	case "limit", "offset":
@@ -2868,6 +2853,10 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	if len(sources) != 0 {
 		source = sources[0]
 	}
+	fields := c.generator.writebackFields(source)
+	if fields == "" {
+		fields = c.compiledLoadSelection(args)
+	}
 
 	// Check if this is a PK load (no named args) or FK/multi-condition load
 	hasNamedArgs := false
@@ -2881,7 +2870,7 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	if !hasNamedArgs {
 		// PK load: User.load(id) → app.loaders.ExtendUser.Load(ctx, id, fields)
 		val := c.prepareAwaitLoadArgument(source, args[0].Value, c.compileExpr(args[0].Value))
-		fmt.Fprintf(b, "app.loaders.Extend%s.Load(ctx, %s, %s)", modelName, val, c.compiledLoadSelection(args))
+		fmt.Fprintf(b, "app.loaders.Extend%s.Load(ctx, %s, %s)", modelName, val, fields)
 		return
 	}
 
@@ -2904,7 +2893,7 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 
 	if len(names) == 1 {
 		// Single FK: Post.load(userId: x) → app.loaders.PostByUserId.Load(ctx, x, fields)
-		fmt.Fprintf(b, "app.loaders.%s.Load(ctx, %s, %s)", loaderName, vals[0], c.compiledLoadSelection(args))
+		fmt.Fprintf(b, "app.loaders.%s.Load(ctx, %s, %s)", loaderName, vals[0], fields)
 	} else {
 		// Composite key: Post.load(userId: x, type: y)
 		// → app.loaders.PostByUserIdAndType.Load(ctx, PostByUserIdAndTypeKey{UserId: x, Type: y}, nil)
@@ -2916,7 +2905,7 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 			}
 			fmt.Fprintf(b, "%s: %s", str.Capitalize(name), vals[i])
 		}
-		fmt.Fprintf(b, "}, %s)", c.compiledLoadSelection(args))
+		fmt.Fprintf(b, "}, %s)", fields)
 	}
 }
 
@@ -2932,10 +2921,13 @@ func (c *compiler) compiledLoadSelection(args []*ast.NamedArg) string {
 }
 
 func (c *compiler) compiledProjectionSelection(projection loadProjection) string {
+	return projectionSelection(projection, c.clientSelection)
+}
+
+func projectionSelection(projection loadProjection, client string) string {
 	if !projection.client {
 		return projection.logic
 	}
-	client := c.clientSelection
 	if client == "" {
 		client = "req.Select"
 	}
@@ -3001,11 +2993,14 @@ func modelField(model *ast.ModelDecl, name string) *ast.FieldDecl {
 }
 
 func pruneSelectionPrefixes(paths [][]string) [][]string {
-	sort.Slice(paths, func(i, j int) bool {
-		if len(paths[i]) != len(paths[j]) {
-			return len(paths[i]) > len(paths[j])
+	if len(paths) < 2 {
+		return paths
+	}
+	slices.SortFunc(paths, func(left, right []string) int {
+		if len(left) != len(right) {
+			return len(right) - len(left)
 		}
-		return strings.Join(paths[i], "\x00") < strings.Join(paths[j], "\x00")
+		return slices.Compare(left, right)
 	})
 	result := make([][]string, 0, len(paths))
 	for _, path := range paths {
@@ -3041,6 +3036,9 @@ type compiledSelectionNode struct {
 }
 
 func compileSelectionLiteral(paths [][]string) string {
+	if len(paths) == 0 {
+		return "[]*selection.Field{}"
+	}
 	roots := make(map[string]*compiledSelectionNode)
 	for _, path := range paths {
 		insertCompiledSelection(roots, path)
@@ -3064,7 +3062,7 @@ func renderCompiledSelection(nodes map[string]*compiledSelectionNode) string {
 	for name := range nodes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
 		node := nodes[name]
@@ -3120,6 +3118,9 @@ func (c *compiler) compileTerminalMethod(b *strings.Builder, modelName string, l
 		}
 	}
 	c.prepareAwaitQueryReceiver(b, link.expr)
+	if link.method == "first" || link.method == "all" {
+		c.projectQuery(b, modelName, link.expr)
+	}
 	return c.compileTerminalResult(b, modelName, link)
 }
 
@@ -3739,7 +3740,6 @@ func (c *compiler) subCompiler() *compiler {
 		pagePlan:           c.pagePlan,
 		pageQueries:        c.pageQueries,
 		pageSlots:          c.pageSlots,
-		explicitSelections: c.explicitSelections,
 		resultTmp:          c.resultTmp,
 	}
 }

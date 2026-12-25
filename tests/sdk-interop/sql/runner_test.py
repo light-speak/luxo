@@ -271,7 +271,7 @@ class PrecisionReportTests(unittest.TestCase):
                                 'precisionRecords': 2 * runs},
                 'sql': ([runner.PRECISION_INSERT] * 12 +
                         [runner.PRECISION_READ] * 14 +
-                        ['SELECT * FROM "precision_records"'] * 2) * runs}
+                        ['SELECT "id", "whole", "ratio", "amount", "moment", "elapsed", "token" FROM "precision_records"'] * 2) * runs}
 
     def test_both_modes_and_real_gateway(self):
         for runs in (1, 2):
@@ -324,7 +324,7 @@ class NullableReportTests(unittest.TestCase):
                                 'readNullableRecord': 8 * runs,
                                 'nullableRecords': 2 * runs},
                 'sql': ([runner.NULLABLE_INSERT] * 6 + [runner.NULLABLE_READ] * 8 +
-                        ['SELECT * FROM "nullable_records"'] * 2) * runs}
+                        ['SELECT "id", "number", "items" FROM "nullable_records"'] * 2) * runs}
 
     def test_actual_gateway_both_modes(self):
         for runs in (1, 2):

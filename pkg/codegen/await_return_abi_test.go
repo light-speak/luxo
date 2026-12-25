@@ -4,9 +4,9 @@ import "testing"
 
 func TestAwaitReturnDoesNotChangeAPIABI(t *testing.T) {
 	for _, sample := range []struct{ name, body string }{
-		{"elvis", `val ignored = value ?: await { if early { return Node.select().all() } 42 }`},
-		{"when arm", `val ignored = when { early -> await { if early { return Node.select().all() } 42 } else -> 13 }`},
-		{"loop source", `val ignored = for item in (await { if early { return Node.select().all() } [42, 13] }) { item }`},
+		{"elvis", `val ignored = value ?: await { if early { return Node.all() } 42 }`},
+		{"when arm", `val ignored = when { early -> await { if early { return Node.all() } 42 } else -> 13 }`},
+		{"loop source", `val ignored = for item in (await { if early { return Node.all() } [42, 13] }) { item }`},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			runGeneratedFixture(t, `model Node @noTime { id: Int @id name: String }

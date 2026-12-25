@@ -33,8 +33,22 @@ func (c *compiler) compileQueryAlias(name, model string, links []chainLink) stri
 	b.WriteString(c.bindings.name(name))
 	suspending := len(links) > 0 && c.awaitPhasePrefix.splitsQuery(links[len(links)-1].expr)
 	for i, link := range links {
-		if suspending && inferred.ModelTerminalType(link.method) == "" {
+		// A later argument can emit code that mutates an earlier bound or
+		// predicate even outside await. Evaluate the receiver first.
+		if len(link.args) != 0 && inferred.ModelTerminalType(link.method) == "" {
 			c.captureQueryReceiver(&b, link.args)
+		}
+		if !suspending && i == len(links)-1 {
+			if _, read := c.querySelections[link.expr]; read {
+				// Keep the copy in the read expression so short-circuiting and
+				// preceding argument evaluation retain their original order.
+				receiver := b.String()
+				b.Reset()
+				b.Grow(len(receiver) + len("selection.ForRead().Select().First(ctx)"))
+				b.WriteString("selection.ForRead(")
+				b.WriteString(receiver)
+				b.WriteByte(')')
+			}
 		}
 		if c.compileTerminalMethod(&b, model, link) {
 			return b.String()

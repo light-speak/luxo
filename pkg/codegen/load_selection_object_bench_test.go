@@ -7,15 +7,31 @@ import (
 )
 
 var selectedObjectGenerationCases = []struct{ name, directive, body string }{
-	{"direct", "@paginate", `return Product.select().orderBy(id.asc).all()`},
-	{"wrapper", "@paginate", `return Box { rows: Product.select().orderBy(id.asc).all() }.rows`},
-	{"nested", "@paginate", `val outer = Outer { box: Box { rows: Product.select().orderBy(id.asc).all() } } return outer.box.rows`},
-	{"assignment", "@paginate", `val box = Box { rows: [] } box.rows = Product.select().orderBy(id.asc).all() return box.rows`},
-	{"copy", "@paginate", `val box = Box { rows: Product.select().orderBy(id.asc).all() } val alias = box box.rows = [] return alias.rows`},
-	{"reference", "@paginate", `val holder = Holder { id: 1, rows: [] } val alias = holder holder.rows = Product.select().orderBy(id.asc).all() return alias.rows`},
-	{"ordinary", "", `val box = Box { rows: Product.select().all() } return box.rows.filter { it.price > 0 }`},
-	{"conditional", "", `var box = Box { rows: Product.select().all() } if true { box = Box { rows: [] } } return box.rows`},
-	{"opaque", "", `val box = Box { rows: Product.select().all() } val ignored = inspectBox(box)? return box.rows`},
+	{"direct", "@paginate", `return Product.orderBy(id.asc).all()`},
+	{"wrapper", "@paginate", `return Box { rows: Product.orderBy(id.asc).all() }.rows`},
+	{"nested", "@paginate", `val outer = Outer { box: Box { rows: Product.orderBy(id.asc).all() } } return outer.box.rows`},
+	{"assignment", "@paginate", `val box = Box { rows: [] } box.rows = Product.orderBy(id.asc).all() return box.rows`},
+	{"copy", "@paginate", `val box = Box { rows: Product.orderBy(id.asc).all() } val alias = box box.rows = [] return alias.rows`},
+	{"reference", "@paginate", `val holder = Holder { id: 1, rows: [] } val alias = holder holder.rows = Product.orderBy(id.asc).all() return alias.rows`},
+	{"ordinary", "", `val box = Box { rows: Product.all() } return box.rows.filter { it.price > 0 }`},
+	{"conditional", "", `var box = Box { rows: Product.all() } if true { box = Box { rows: [] } } return box.rows`},
+	{"opaque", "", `val box = Box { rows: Product.all() } val ignored = inspectBox(box)? return box.rows`},
+}
+
+func BenchmarkWritebackClientProjection(b *testing.B) {
+	input := analyzePermissionFixture(b, writebackClientModels)
+	if len(input.Errors) != 0 {
+		b.Fatal(input.Errors)
+	}
+	models, _ := collectInferredAPIs(input)
+	functions := collectFunctionDeclarations(input)
+	b.ReportAllocs()
+	for b.Loop() {
+		projection := analyzeQueryWritebacks(input, models, functions)
+		if projection == nil || len(projection.inputs) == 0 {
+			b.Fatal("missing nested caller selections")
+		}
+	}
 }
 
 func BenchmarkSelectedQueryObjectGeneration(b *testing.B) {

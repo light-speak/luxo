@@ -42,7 +42,7 @@ api probe(pageSize: Int, maybe: Int?): [Item] {
   return query.orderBy(id.asc).offset(maybe ?: 0).all()
 }
 api selected(pageSize: Int): [Item] {
-  return Item.select().limit(pageSize * 2).offset(0).all()
+  return Item.limit(pageSize * 2).offset(0).all()
 }
 `))
 	expectError(t, analyze(t, queryWindowModel+` api probe(): [Item] { return Item.limit(id).all() }`), "undefined: 'id'")
@@ -122,14 +122,14 @@ func TestOrdinaryQuerySelectRejectsExplicitFields(t *testing.T) {
 	} {
 		t.Run(call, func(t *testing.T) {
 			source := queryWindowModel + " api probe(): [Item] { return " + call + " }"
-			expectError(t, analyze(t, source), "use select() to infer selected fields automatically")
+			expectError(t, analyze(t, source), "query fields are inferred automatically")
 		})
 	}
 }
 
 func TestQueryArgumentChecksPreserveExistingReceivers(t *testing.T) {
 	for _, source := range []string{
-		queryWindowModel + `api probe(): [Item] { return Item.select().where(id > 0).all() }`,
+		queryWindowModel + `api probe(): [Item] { return Item.where(id > 0).all() }`,
 		queryWindowModel + `api probe(): Item? { return Item.offset(0).limit(1).first() }`,
 		queryWindowModel + `api probe(): Item { val row = Item.find(id: 1) return row.save() }`,
 		queryWindowModel + `api probe(): Int { val row = Item.find(id: 1) return row.delete() }`,

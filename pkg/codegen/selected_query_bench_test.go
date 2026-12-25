@@ -12,12 +12,12 @@ import (
 const selectedQueryBenchmarkModel = `model Product @noTime { id: Int @id name: String price: Int secret: Int @hidden }`
 
 const closureQueryBenchmarkFunction = `
-fn closureStored(): [Product] { return [1].map { number -> Product.select().first() ?: throw error.NotFound } }
+fn closureStored(): [Product] { return [1].map { number -> Product.first() ?: throw error.NotFound } }
 `
 
 const ownQueryBenchmarkFunctions = `
-fn ownStored(): [Product] { return Product.select().all().filter { it.price > 0 } }
-fn privateStored(): [Product] { return Product.select().all().filter { it.secret > 0 } }
+fn ownStored(): [Product] { return Product.all().filter { it.price > 0 } }
+fn privateStored(): [Product] { return Product.all().filter { it.secret > 0 } }
 fn combinedStored(): [Product] { return ownStored().filter { it.secret > 0 } }
 fn forwardedOwn(): [Product] { val rows = combinedStored() val alias = rows return alias }
 `
@@ -33,16 +33,16 @@ var ownQueryGenerationCases = []struct{ name, result, body string }{
 
 var selectedQueryGenerationCases = []struct{ name, result, body string }{
 	{"scalar", "Int", `return 1`},
-	{"full", "[Product]", `return Product.all()`},
-	{"selected", "[Product]", `return Product.select().all()`},
-	{"filter", "[Product]", `return Product.select().all().filter { it.price > 0 }`},
-	{"scalar_map", "[String]", `return Product.select().all().filter { it.price > 0 }.map { it.name }`},
-	{"private", "[Product]", `return Product.select().all().filter { it.secret > 0 }`},
-	{"multiple", "[Product]", `return Product.select().all().filter { it.price > 0 && it.secret > 0 }`},
-	{"named_capture", "[String]", `val it = Product.select().first() ?: throw error.NotFound return [1].map { number -> it.name }`},
-	{"nested_capture", "[Product]", `return Product.select().all().filter { [0].any { number -> it.price > number } }`},
-	{"explicit_shadow", "Boolean", `val it = Product.select().first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it -> it > 0 }`},
-	{"implicit_shadow", "Boolean", `val it = Product.select().first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it > 0 }`},
+	{"builder", "[Product]", `val q = Product.where() return q.all()`},
+	{"selected", "[Product]", `return Product.all()`},
+	{"filter", "[Product]", `return Product.all().filter { it.price > 0 }`},
+	{"scalar_map", "[String]", `return Product.all().filter { it.price > 0 }.map { it.name }`},
+	{"private", "[Product]", `return Product.all().filter { it.secret > 0 }`},
+	{"multiple", "[Product]", `return Product.all().filter { it.price > 0 && it.secret > 0 }`},
+	{"named_capture", "[String]", `val it = Product.first() ?: throw error.NotFound return [1].map { number -> it.name }`},
+	{"nested_capture", "[Product]", `return Product.all().filter { [0].any { number -> it.price > number } }`},
+	{"explicit_shadow", "Boolean", `val it = Product.first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it -> it > 0 }`},
+	{"implicit_shadow", "Boolean", `val it = Product.first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it > 0 }`},
 }
 
 func BenchmarkSelectedQueryGeneration(b *testing.B) {
@@ -88,7 +88,7 @@ func BenchmarkSelectedQueryFunctionGeneration(b *testing.B) {
 				var source strings.Builder
 				functions := sample.functions
 				if functions == "" {
-					functions = "\nfn stored(): [Product] { return Product.select().all() }\nfn forwarded(): [Product] { return stored() }\n"
+					functions = "\nfn stored(): [Product] { return Product.all() }\nfn forwarded(): [Product] { return stored() }\n"
 				}
 				source.WriteString(selectedQueryBenchmarkModel + functions)
 				for index := range count {
@@ -126,7 +126,7 @@ func TestBuildSelectedQueryRuntimeBenchmark(t *testing.T) {
 		fmt.Fprintf(&source, "api %s(): %s { %s }\n", sample.name, sample.result, sample.body)
 	}
 	source.WriteString(`
-fn stored(): [Product] { return Product.select().all() }
+fn stored(): [Product] { return Product.all() }
 api fnFilter(): [Product] { return stored().filter { it.price > 0 } }
 api fnPrivate(): [Product] { return stored().filter { it.secret > 0 } }
 api fnMap(): [String] { return stored().filter { it.price > 0 }.map { it.name } }
@@ -162,18 +162,6 @@ api fnMap(): [String] { return stored().filter { it.price > 0 }.map { it.name } 
 	dir := writeProtocolFixture(t, "package generated\n", assertions)
 	for name, data := range generated.Files {
 		writeAutomaticBenchmarkFile(t, archive, name, data)
-		if name == "db.gen.go" {
-			for _, terminal := range []struct{ original, replacement string }{
-				{"return (*pg.Query[Product])(q).All(ctx)", "return selectedQueryBenchmarkRows, nil"},
-				{"return (*pg.Query[Product])(q).First(ctx)", "return selectedQueryBenchmarkRows[0], nil"},
-			} {
-				if strings.Count(string(data), terminal.original) != 1 {
-					t.Fatal("query terminal no longer has one known database call", terminal.original)
-				}
-				data = []byte(strings.Replace(string(data), terminal.original, terminal.replacement, 1))
-			}
-			writeAutomaticBenchmarkFile(t, archive, "instrumented_db.gen.go", data)
-		}
 		writeAutomaticBenchmarkFile(t, dir, name, data)
 	}
 	writeAutomaticBenchmarkFile(t, archive, "wire_test.go", []byte(assertions))
@@ -197,15 +185,18 @@ func ownQueryRuntimeBenchmark(closure bool) string {
 	return strings.Replace(assertions, `sample.name=="fn_map"||sample.name=="named_capture"`, `sample.name=="scalarOwn"`, 1)
 }
 
-const selectedQueryBenchmarkFactories = `  {"selected",handleSelected},{"filter",handleFilter},{"private",handlePrivate},{"multiple",handleMultiple},
+const selectedQueryBenchmarkFactories = `  {"selected",handleSelected},{"builder",handleBuilder},{"filter",handleFilter},{"private",handlePrivate},{"multiple",handleMultiple},
   {"fn_filter",handleFnFilter},{"fn_private",handleFnPrivate},{"fn_map",handleFnMap},
   {"named_capture",handleNamed_capture},{"nested_capture",handleNested_capture},`
 
 // Only the database terminal is replaced. Generated query construction,
 // projection merging, filtering and response encoding execute unchanged.
 const selectedQueryRuntimeBenchmark = `package generated
-import("bytes";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/selection")
+import("bytes";"context";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";"github.com/light-speak/luxo/pkg/lux/selection")
 var selectedQueryBenchmarkRows = func()[]*Product{rows:=make([]*Product,128);for i:=range rows{rows[i]=&Product{Id:int64(i+1),Name:"wanted",Price:99,Secret:99}};return rows}()
+// Shadow the promoted PG terminals only in this test package.
+func (*ProductQuery) All(context.Context)([]*Product,error){return selectedQueryBenchmarkRows,nil}
+func (*ProductQuery) First(context.Context)(*Product,error){return selectedQueryBenchmarkRows[0],nil}
 var selectedQueryBenchmarkHandler api.HandlerFunc
 func BenchmarkSelectedQueryHandler(b *testing.B){
  app:=NewFromDB(nil)

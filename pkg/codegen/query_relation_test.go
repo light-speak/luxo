@@ -23,16 +23,16 @@ model Profile @noTime { id: Int @id name: String secret: String }
 model Record @noTime { id: Int @id profileId: Int profile: Profile? }
 fn opaque(record: Record): Result<String> @native
 api overlap(id: Int): String {
- val record = Record.select().where(id: id).first() ?: throw error.NotFound
+ val record = Record.where(id: id).first() ?: throw error.NotFound
  val name = (record.profile ?: throw error.NotFound).name
  return name + "|" + opaque(record)?
 }
 api whole(id: Int): String {
- val record = Record.select().where(id: id).first() ?: throw error.NotFound
+ val record = Record.where(id: id).first() ?: throw error.NotFound
  return opaque(record)?
 }
 api nestedOnly(id: Int): String {
- val record = Record.select().where(id: id).first() ?: throw error.NotFound
+ val record = Record.where(id: id).first() ?: throw error.NotFound
  return (record.profile ?: throw error.NotFound).name
 }
 `
@@ -144,9 +144,9 @@ api lookup(outerId: Int, innerId: Int): `+sample.result+` { `+sample.body+` }`)
 
 func TestQueryRelationCollectionOrigins(t *testing.T) {
 	for _, body := range []string{
-		`return Node.select().all().filter { it.id > 0 }`,
-		`val rows = Node.select().all() return rows.filter { it.id > 0 }`,
-		`return Node.select().all().map { row -> row }`,
+		`return Node.all().filter { it.id > 0 }`,
+		`val rows = Node.all() return rows.filter { it.id > 0 }`,
+		`return Node.all().map { row -> row }`,
 	} {
 		input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
 api lookup(): [Node] { `+body+` }`)
@@ -163,7 +163,7 @@ api lookup(): [Node] { `+body+` }`)
 
 func TestQueryRelationBusinessDemand(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id parentId: Int? parent: Node? @by(parentId -> id) }
-api lookup(): [Int] { return Node.select().all().map { (it.parent ?: throw error.NotFound).id } }`)
+api lookup(): [Int] { return Node.all().map { (it.parent ?: throw error.NotFound).id } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
 	}
@@ -232,15 +232,15 @@ func TestQueryRelationEmission(t *testing.T) {
 	if code := c.compileExpr(call); code != "forwarded()" {
 		t.Fatal("local function result was hydrated twice", code)
 	}
-	if c.functionSelection(call, "forwarded") != "req.Select" || c.functionSelection(query, "other") != "req.Select" {
+	if c.functionSelection(call) != "req.Select" || c.functionSelection(query) != "req.Select" {
 		t.Fatal("returned query lost call-local selection")
 	}
-	if c.functionSelection(&ast.CallExpr{}, "other") != "nil" {
+	if c.functionSelection(&ast.CallExpr{}) != "nil" {
 		t.Fatal("unconsumed result inherited the response selection")
 	}
 	logic := compileSelectionLiteral([][]string{{"parent", "id"}})
 	c.queryRelations[call] = loadProjection{logic: logic}
-	if c.functionSelection(call, "forwarded") != logic {
+	if c.functionSelection(call) != logic {
 		t.Fatal("business-only function demand was replaced by response fields")
 	}
 	c.expressionBindings = map[ast.Expr]string{query: "capturedQuery"}
@@ -280,10 +280,10 @@ func TestRelationScopeHelpers(t *testing.T) {
 			t.Fatal("runtime import collided with another package", name, got)
 		}
 	}
-	call := &ast.CallExpr{}
-	analysis := loadDemandAnalysis{source: func(*ast.CallExpr) (string, bool) { return "Node", true }, origins: make(map[ast.Expr]*ast.NamedArg)}
-	_, first := analysis.callSource(call)
-	if _, again := analysis.callSource(call); again != first {
+	call := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Node"}, Field: "first"}}
+	analysis := loadDemandAnalysis{models: map[string]*ast.ModelDecl{"Node": {Name: "Node"}}, queries: make(queryDemands)}
+	first := analysis.callDemand(call)
+	if first == nil || analysis.callDemand(call) != first {
 		t.Fatal("a repeated query AST changed its provenance identity")
 	}
 }
@@ -298,22 +298,22 @@ api direct(id: Int): Node { return Node.find(id: id) }
 api loaded(id: Int): Node { return Node.load(id) ?: throw error.NotFound }
 api alias(id: Int): Node { val row = Node.find(id: id) val other = row return other }
 api guarded(id: Int): Node { return Node.where(id: id).first() ?: throw error.NotFound }
-api projected(id: Int): Node { return Node.where(id: id).select().first() ?: throw error.NotFound }
+api projected(id: Int): Node { return Node.where(id: id).first() ?: throw error.NotFound }
 api cropped(id: Int): Node { val row = Node.find(id: id) row.parent = null return row }
 api optional(id: Int): Node? { return Node.where(id: id).first() }
 api many(): [Node] { return Node.where(parentId: 1).all() }
-api filtered(): [Node] { return Node.where(id: 2).select().all().filter { it.id > 0 } }
-api mapped(): [Node] { return Node.where(id: 2).select().all().map { row -> row } }
-api sorted(): [Node] { return Node.where(id: 2).select().all().sortBy { it.id } }
-api logicFiltered(): [Node] { return Node.where(id: 2).select().all().filter { (it.parent ?: throw error.NotFound).id == 1 } }
-api scalarParent(): [Int] { return Node.where(id: 2).select().all().map { (it.parent ?: throw error.NotFound).id } }
-fn relatedRows(): [Node] { return Node.where(id: 2).select().all() }
+api filtered(): [Node] { return Node.where(id: 2).all().filter { it.id > 0 } }
+api mapped(): [Node] { return Node.where(id: 2).all().map { row -> row } }
+api sorted(): [Node] { return Node.where(id: 2).all().sortBy { it.id } }
+api logicFiltered(): [Node] { return Node.where(id: 2).all().filter { (it.parent ?: throw error.NotFound).id == 1 } }
+api scalarParent(): [Int] { return Node.where(id: 2).all().map { (it.parent ?: throw error.NotFound).id } }
+fn relatedRows(): [Node] { return Node.where(id: 2).all() }
 api scalarCalledParent(): [Int] { return relatedRows().map { (it.parent ?: throw error.NotFound).id } }
 api logicCalledFiltered(): [Node] { return relatedRows().filter { (it.parent ?: throw error.NotFound).id == 1 } }
-fn filteredRelatedRows(): [Node] { return Node.where(id: 2).select().all().filter { (it.parent ?: throw error.NotFound).id == 1 } }
+fn filteredRelatedRows(): [Node] { return Node.where(id: 2).all().filter { (it.parent ?: throw error.NotFound).id == 1 } }
 fn forwardedRelatedRows(): [Node] { return filteredRelatedRows() }
 fn optionalRelated(id: Int): Node? {
-  val row = Node.where(id: id).select().first()
+  val row = Node.where(id: id).first()
   if row != null { val parent = row.parent if parent != null && parent.id > 0 { return row } }
   return null
 }
@@ -495,9 +495,9 @@ type Counter { count: Int }
 event Counted(count: Int)
 sealed PageSource { FromDatabase FromMemory }
 api plain(): [Node] @paginate { return Node.orderBy(id.asc).all() }
-api selectedPage(): [Node] @paginate { return Node.select().orderBy(id.asc).all() }
-api selectedFiltered(): [Node] @paginate { return Node.where(id > 1).select().orderBy(id.asc).all() }
-api selectedBuilder(): [Node] @paginate { val query = Node.select() return query.orderBy(id.asc).all() }
+api selectedPage(): [Node] @paginate { return Node.orderBy(id.asc).all() }
+api selectedFiltered(): [Node] @paginate { return Node.where(id > 1).orderBy(id.asc).all() }
+api selectedBuilder(): [Node] @paginate { val query = Node.where() return query.orderBy(id.asc).all() }
 api aliased(): [Node] @paginate { val rows = Node.orderBy(id.asc).all() return rows }
 api mapped(): [Node] @paginate { val rows = Node.orderBy(id.asc).all() return for row in rows { row } }
 api directMapped(): [Node] @paginate { return for row in Node.orderBy(id.asc).all() { row } }

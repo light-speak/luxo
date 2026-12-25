@@ -170,7 +170,7 @@ func (c *compiler) planAwaitPrefix(source ast.Expr, deferRange bool) *awaitPhase
 				return &awaitPhasePrefix{terminalQuery: expr, forwarders: forwarders, cut: awaitPhaseCut{kind: awaitQueryBoundary}}
 			}
 			function := awaitLocalFunction(expr, c.functions)
-			if function == nil || visited[function] || c.selectionFunctions[function.Name] ||
+			if function == nil || visited[function] || c.usesFunctionSelection(function) ||
 				hasVariadicParameter(function) {
 				return nil
 			}
@@ -450,7 +450,7 @@ func awaitFieldOperand(expr *ast.MemberExpr) ast.Expr {
 }
 
 func (c *compiler) awaitReadOnlyCallArguments(call *ast.CallExpr, function *ast.FnDecl, sites *awaitForwardingSites, deferRange bool) awaitForwardingStatus {
-	if function == nil || c.selectionFunctions[function.Name] || hasVariadicParameter(function) ||
+	if function == nil || c.usesFunctionSelection(function) || hasVariadicParameter(function) ||
 		!awaitReadOnlyReturn(function) || !awaitNonblockingDefaults(function) {
 		return awaitForwardingBlocked
 	}
@@ -926,7 +926,7 @@ func (c *compiler) planAwaitForwardedCompletion(call *ast.CallExpr, independentR
 	var nested compiler
 	for {
 		fn := awaitLocalFunction(call, c.functions)
-		if fn == nil || c.selectionFunctions[fn.Name] || len(fn.Body.Stmts) == 0 ||
+		if fn == nil || c.usesFunctionSelection(fn) || len(fn.Body.Stmts) == 0 ||
 			slices.Contains(functions, fn) {
 			return nil
 		}
@@ -1337,7 +1337,7 @@ func (c *compiler) awaitPrivateCompletionCall(call *ast.CallExpr, locals map[str
 		return receiver && operands, true
 	}
 	fn := awaitLocalFunction(call, c.functions)
-	if fn == nil || c.selectionFunctions[fn.Name] || len(call.Args) != len(fn.Params) || hasVariadicParameter(fn) || slices.Contains(calls, fn) {
+	if fn == nil || c.usesFunctionSelection(fn) || len(call.Args) != len(fn.Params) || hasVariadicParameter(fn) || slices.Contains(calls, fn) {
 		return false, false
 	}
 	body := fn.Body.Stmts

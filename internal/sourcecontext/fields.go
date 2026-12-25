@@ -163,7 +163,7 @@ func (a *analysis) scanQuery(node *callable, operation string, args []*ast.Named
 		}
 	case "find", "findFirst", "findMany", "count", "exists", "delete", "deleteMany", "paginate":
 		a.scanNamedPredicate(node, args, filtered)
-	case "raw", "save", "createMany", "orderBy", "select", "groupBy", "aggregate", "sum", "avg", "min", "max":
+	case "raw", "save", "createMany", "orderBy", "groupBy", "aggregate", "sum", "avg", "min", "max":
 		a.usage.Incomplete = true
 	}
 }

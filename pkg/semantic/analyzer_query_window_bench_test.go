@@ -37,7 +37,7 @@ func BenchmarkAnalyzeScopedQueries(b *testing.B) {
 }`
 	for _, sample := range []struct{ name, api string }{
 		{"inferred", "api listItems(): [Item] @scope(live)"},
-		{"explicit", "api feed(): [Item] @scope(live) { return Item.select().all() }"},
+		{"explicit", "api feed(): [Item] @scope(live) { return Item.all() }"},
 		{"window", "api feed(): [Item] @scope(chosen) { return Item.offset(1).all() }"},
 	} {
 		b.Run(sample.name, func(b *testing.B) {

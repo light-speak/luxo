@@ -202,9 +202,9 @@ api lookup(id: Int): `+sample.result+` { `+sample.body+` }`)
 
 func TestSelectedQueryBusinessDemand(t *testing.T) {
 	for _, body := range []string{
-		`val rows = Product.select().all() return rows.filter { it.price > 0 }`,
-		`return Product.select().all().filter { row -> row.price > 0 }`,
-		`val query = Product.select() val rows = query.all() return rows.filter { it.price > 0 }`,
+		`val rows = Product.all() return rows.filter { it.price > 0 }`,
+		`return Product.all().filter { row -> row.price > 0 }`,
+		`val query = Product.where() val rows = query.all() return rows.filter { it.price > 0 }`,
 	} {
 		input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int description: String }
 api priced(): [Product] { `+body+` }`)
@@ -225,23 +225,23 @@ func TestSelectedQueryProjectionBoundaries(t *testing.T) {
 		fields             []string
 		client             bool
 	}{
-		{"public", `return Product.select().all()`, "[Product]", nil, true},
-		{"scalar_map", `return Product.select().all().filter { it.price > 0 }.map { it.name }`, "[String]", []string{"price", "name"}, false},
-		{"map_alias", `val rows = Product.select().all() val alias = rows.map { row -> row } return alias.filter { it.price > 0 }`, "[Product]", []string{"price"}, true},
-		{"sort", `return Product.select().all().sortBy { it.price }`, "[Product]", []string{"price"}, true},
-		{"any", `return Product.select().all().any { it.price > 0 }`, "Boolean", []string{"price"}, false},
-		{"sum", `return Product.select().all().sumOf { it.price }`, "Int", []string{"price"}, false},
-		{"query_count", `return Product.select().count()`, "Int", nil, false},
-		{"selected_builder", `val query = Product.where(id: 1) return query.select().all()`, "[Product]", nil, true},
-		{"first", `return Product.select().first() ?: throw error.NotFound`, "Product", nil, true},
-		{"captured", `val rows = Product.select().all() return [1].map { rows.sumOf { row -> row.price } }`, "[Int]", []string{"price"}, false},
-		{"named_capture_it", `val it = Product.select().first() ?: throw error.NotFound return [1].map { number -> it.name }`, "[String]", []string{"name"}, false},
-		{"nested_named_capture_it", `return Product.select().all().filter { [0].any { number -> it.price > number } }`, "[Product]", []string{"price"}, true},
-		{"explicit_it_shadow", `val it = Product.select().first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it -> it > 0 }`, "Boolean", []string{"id"}, false},
-		{"implicit_it_shadow", `val it = Product.select().first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it > 0 }`, "Boolean", []string{"id"}, false},
-		{"builder_chain", `val query = Product.select() return query.limit(3).all().filter { it.price > 0 }`, "[Product]", []string{"price"}, true},
-		{"opaque", `return identity(Product.select().first() ?: throw error.NotFound)`, "Product", []string{"id", "name", "price", "secret"}, false},
-		{"loop", `val rows = Product.select().all() return for row in rows { if row.price > 0 { yield row } }`, "Product?", []string{"price"}, true},
+		{"public", `return Product.all()`, "[Product]", nil, true},
+		{"scalar_map", `return Product.all().filter { it.price > 0 }.map { it.name }`, "[String]", []string{"price", "name"}, false},
+		{"map_alias", `val rows = Product.all() val alias = rows.map { row -> row } return alias.filter { it.price > 0 }`, "[Product]", []string{"price"}, true},
+		{"sort", `return Product.all().sortBy { it.price }`, "[Product]", []string{"price"}, true},
+		{"any", `return Product.all().any { it.price > 0 }`, "Boolean", []string{"price"}, false},
+		{"sum", `return Product.all().sumOf { it.price }`, "Int", []string{"price"}, false},
+		{"query_count", `return Product.count()`, "Int", nil, false},
+		{"selected_builder", `val query = Product.where(id: 1) return query.all()`, "[Product]", nil, true},
+		{"first", `return Product.first() ?: throw error.NotFound`, "Product", nil, true},
+		{"captured", `val rows = Product.all() return [1].map { rows.sumOf { row -> row.price } }`, "[Int]", []string{"price"}, false},
+		{"named_capture_it", `val it = Product.first() ?: throw error.NotFound return [1].map { number -> it.name }`, "[String]", []string{"name"}, false},
+		{"nested_named_capture_it", `return Product.all().filter { [0].any { number -> it.price > number } }`, "[Product]", []string{"price"}, true},
+		{"explicit_it_shadow", `val it = Product.first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it -> it > 0 }`, "Boolean", []string{"id"}, false},
+		{"implicit_it_shadow", `val it = Product.first() ?: throw error.NotFound if it.id < 0 { throw error.NotFound } return [1].any { it > 0 }`, "Boolean", []string{"id"}, false},
+		{"builder_chain", `val query = Product.where() return query.limit(3).all().filter { it.price > 0 }`, "[Product]", []string{"price"}, true},
+		{"opaque", `return identity(Product.first() ?: throw error.NotFound)`, "Product", []string{"id", "name", "price", "secret"}, false},
+		{"loop", `val rows = Product.all() return for row in rows { if row.price > 0 { yield row } }`, "Product?", []string{"price"}, true},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int secret: String @hidden }
@@ -252,6 +252,12 @@ api lookup(): `+sample.result+` { `+sample.body+` }`)
 			}
 			declaration := input.Files[0].APIs[0]
 			projections := analyzeSelectedQueryProjections(declaration.Body, map[string]*ast.ModelDecl{"Product": input.Files[0].Models[0]}, declaration.ReturnType)
+			if sample.name == "query_count" {
+				if len(projections) != 0 {
+					t.Fatalf("count must not load model fields: %v", projections)
+				}
+				return
+			}
 			if len(projections) != 1 {
 				t.Fatalf("projections=%d", len(projections))
 			}
@@ -270,7 +276,7 @@ api lookup(): `+sample.result+` { `+sample.body+` }`)
 
 func TestSelectedQueryPrivateBusinessField(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String secret: Int @hidden }
-api lookup(): [Product] { return Product.select().all().filter { it.secret > 0 } }`)
+api lookup(): [Product] { return Product.all().filter { it.secret > 0 } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
 	}
@@ -284,9 +290,9 @@ api lookup(): [Product] { return Product.select().all().filter { it.secret > 0 }
 func TestSelectedQueriesKeepSeparateDemand(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int }
 api lookup(): [Product] {
- val rows = Product.select().all()
+ val rows = Product.all()
  val prices = rows.map { it.price }
- val other = Product.select().all()
+ val other = Product.all()
  return other.filter { it.name != "" }
 }`)
 	if len(input.Errors) != 0 {
@@ -307,7 +313,7 @@ api lookup(): [Product] {
 
 func TestSelectedQueryCallBusinessDemand(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int }
-fn stored(): [Product] { return Product.select().all() }
+fn stored(): [Product] { return Product.all() }
 api lookup(): [Product] { return stored().filter { it.price > 0 } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
@@ -323,7 +329,7 @@ api lookup(): [Product] { return stored().filter { it.price > 0 } }`)
 
 func TestSelectedQueryFunctionKeepsPrivateDemand(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String secret: Int @hidden }
-fn stored(): [Product] { return Product.select().all() }
+fn stored(): [Product] { return Product.all() }
 api lookup(): [Product] { return stored().filter { it.secret > 0 } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
@@ -343,7 +349,7 @@ api lookup(): [Product] { return stored().filter { it.secret > 0 } }`)
 
 func TestSelectedQueryClosureKeepsPrivateDemand(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String secret: Int @hidden }
-fn nestedStored(): [Product] { return [1].map { number -> Product.select().first() ?: throw error.NotFound } }
+fn nestedStored(): [Product] { return [1].map { number -> Product.first() ?: throw error.NotFound } }
 api lookup(): [Product] { return nestedStored().filter { it.secret > 0 } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
@@ -361,7 +367,7 @@ api lookup(): [Product] { return nestedStored().filter { it.secret > 0 } }`)
 
 func TestGeneratedQueryClosurePrivateDemand(t *testing.T) {
 	runGeneratedFixture(t, `model Product @noTime { id: Int @id name: String secret: Int @hidden }
-fn nestedStored(): [Product] { return [1].map { number -> Product.select().first() ?: throw error.NotFound } }
+fn nestedStored(): [Product] { return [1].map { number -> Product.first() ?: throw error.NotFound } }
 api lookup(): [Product] { return nestedStored().filter { it.secret > 0 } }`, queryClosurePrivateAssertions,
 		StableIDs{ModelFields: map[string]map[string]int{"Product": {"id": 1, "name": 2, "secret": 3}}})
 }
@@ -412,7 +418,7 @@ api plain(): Int { return 1 }`)
 
 func TestQueryProjectionUnionsColumnsWithoutTreeCopies(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int secret: Int @hidden }
-api lookup(): [Product] { return Product.select().all().filter { it.price > 0 && it.secret > 0 } }`)
+api lookup(): [Product] { return Product.all().filter { it.price > 0 && it.secret > 0 } }`)
 	if len(input.Errors) != 0 {
 		t.Fatal(input.Errors)
 	}
@@ -430,7 +436,7 @@ api lookup(): [Product] { return Product.select().all().filter { it.price > 0 &&
 func TestQueryColumnUnionReusesModelMapping(t *testing.T) {
 	for _, hidden := range []string{"", "@hidden"} {
 		input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int secret: Int `+hidden+` }
-api lookup(): [Product] { return Product.select().all().filter { it.price > 0 && it.secret > 0 } }`)
+api lookup(): [Product] { return Product.all().filter { it.price > 0 && it.secret > 0 } }`)
 		if len(input.Errors) != 0 {
 			t.Fatal(input.Errors)
 		}
@@ -452,8 +458,8 @@ api lookup(): [Product] { return Product.select().all().filter { it.price > 0 &&
 
 func TestQueryColumnUnionGeneratorReuse(t *testing.T) {
 	const model = `model Product @noTime { id: Int @id name: String price: Int }`
-	selected := analyzePermissionFixture(t, model+` api lookup(): [Product] { return Product.select().all().filter { it.price > 0 } }`)
-	plain := analyzePermissionFixture(t, model+` api lookup(): [Product] { return Product.select().all() }`)
+	selected := analyzePermissionFixture(t, model+` api lookup(): [Product] { return Product.all().filter { it.price > 0 } }`)
+	plain := analyzePermissionFixture(t, model+` api lookup(): [Product] { return Product.all() }`)
 	if len(selected.Errors) != 0 || len(plain.Errors) != 0 {
 		t.Fatal(selected.Errors, plain.Errors)
 	}
@@ -484,8 +490,8 @@ func TestQueryColumnUnionGeneratorReuse(t *testing.T) {
 func TestQueryColumnUnionKeepsIndependentQueries(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Product @noTime { id: Int @id name: String price: Int }
 api lookup(): Int {
- val names = Product.select().all().map { it.name }
- val prices = Product.select().all().map { it.price }
+ val names = Product.all().map { it.name }
+ val prices = Product.all().map { it.price }
  return names.size + prices.size
 }`)
 	if len(input.Errors) != 0 {
@@ -498,7 +504,7 @@ api lookup(): Int {
 	}
 	code := string(generated.Files["handler.gen.go"])
 	for _, field := range []string{"name", "price"} {
-		if !strings.Contains(code, `selectProductSQLColumns([]*selection.Field{}, "`+field+`")`) {
+		if !strings.Contains(code, `.Select("\"`+field+`\"", "\"id\"")`) {
 			t.Fatalf("independent query lost %s: %s", field, code)
 		}
 	}
@@ -525,7 +531,7 @@ func TestGeneratedQueryColumnUnion(t *testing.T) {
 			}
 			runGeneratedFixture(t, `model User @noTime { id: Int @id name: String }
 model Product @noTime { id: Int @id name: String price: Int secret: Int `+visibility+` ownerId: Int owner: User @by(ownerId -> id) }
-api lookup(): [Product] { return Product.select().all().filter { it.price > 0 && it.secret > 0 } }`, assertions,
+api lookup(): [Product] { return Product.all().filter { it.price > 0 && it.secret > 0 } }`, assertions,
 				StableIDs{ModelFields: map[string]map[string]int{"User": {"id": 1, "name": 2}, "Product": {"id": 1, "name": 2, "price": 3, "secret": 4, "ownerId": 5, "owner": 6}}})
 		})
 	}
@@ -560,12 +566,12 @@ func TestQueryProjectionRejectsUnrelatedMemberCalls(t *testing.T) {
 		&ast.Ident{Name: "ordinary", TypeTagged: ast.TypeTagged{TypeTag: "Product"}},
 		&ast.Ident{Name: "missing", TypeTagged: ast.TypeTagged{TypeTag: "MissingQueryBuilder"}},
 	} {
-		call := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "select"}}
+		call := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "first"}}
 		if selectedQueryModel(call, models) != "" {
 			t.Fatal("ordinary member became a database projection")
 		}
 	}
-	analysis := loadDemandAnalysis{models: models, selectedQueries: true}
+	analysis := loadDemandAnalysis{models: models}
 	receiver := &ast.Ident{Name: "rows", TypeTagged: ast.TypeTagged{TypeTag: "Product", ListTypeTag: true}}
 	call := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "filter"}, Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "callback"}}}}
 	if origins, handled := analysis.selectedQueryCall(call); handled || origins != nil {

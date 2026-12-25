@@ -713,6 +713,10 @@ func (q *query) Avg(ctx context.Context, _ string) (float64, error) {
  return float64(value) + 0.5, err
 }
 func (q *query) Sum(context.Context, string) (int64, error) { return q.value, nil }
+func (q *query) Select(columns ...string) *query {
+ if len(columns)!=2 || columns[0]!="\"value\"" || columns[1]!="\"id\"" {panic(fmt.Sprintf("unexpected await selection: %v",columns))}
+ return q
+}
 func (q *query) FirstRequired(ctx context.Context) (*Entry, error) {
  value, err := q.Count(ctx)
  return &Entry{Value: value}, err
@@ -979,4 +983,27 @@ fn currentStage(): Stage? { return Stage.Active }
 			t.Fatalf("string result is not a query alias: %v, %v", alias, write)
 		}
 	})
+}
+
+func TestQueryAliasCapturesEarlierModifierBeforeArgumentEffects(t *testing.T) {
+	for _, sample := range []struct{ expression, earlier string }{
+		{"q.limit(marker.id).offset(advance(marker)).count()", ".Limit(int(marker.Id))"},
+		{"q.where(id > marker.id).limit(advance(marker)).count()", ".Where(ItemWhere.Id.Gt(marker.Id))"},
+		{"q.offset(marker.id).limit(advance(marker)).first()", ".Offset(int(marker.Id))"},
+	} {
+		t.Run(sample.expression, func(t *testing.T) {
+			code := compileQueryTerminalFixture(t, `
+fn advance(marker: Item): Int { marker.id = 99 return 1 }
+api probe(): Int {
+  val marker = Item { id: 1 }
+  val q = Item.where()
+  val result = `+sample.expression+`
+  return marker.id
+}`)
+			before, call := strings.Index(code, sample.earlier), strings.Index(code, "app.advance(")
+			if before < 0 || call < before || strings.Count(code, "app.advance(") != 1 {
+				t.Fatalf("expected %s before a single call to advance:\n%s", sample.earlier, code)
+			}
+		})
+	}
 }

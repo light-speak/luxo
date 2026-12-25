@@ -84,9 +84,12 @@ func VisitFile(content, filename string, tokens []token.Token, lexErrs []lexer.E
 		if warning.Pos.File != "" && warning.Pos.File != filename {
 			continue
 		}
-		d := s.at(warning.Pos, warning.NameLen, "luxo/semantic", "semantic.warning", warning.Message)
-		if warning.NameLen > 0 {
+		d := s.at(warning.Pos, int(warning.NameLen), "luxo/semantic", "semantic.warning", warning.Message)
+		switch warning.Kind {
+		case semantic.WarningUnusedVariable:
 			d.Code = "semantic.unused_variable"
+		case semantic.WarningNativeModelRead:
+			d.Code = semantic.NativeModelReadCode
 		}
 		d.Severity = "warning"
 		visit(d)
@@ -113,7 +116,39 @@ func (s sourceFile) semanticError(problem semantic.Error) Issue {
 	}
 	issue := s.at(pos, 0, "luxo/semantic", code, problem.Message)
 	issue.Suggestion = problem.Suggestion
+	if code == semantic.RemovedSelectCode {
+		s.removedSelectFix(pos, &issue)
+	}
 	return issue
+}
+
+// Only remove an empty invocation when the following operation accepts both
+// model types and builders with the same meaning. Preserve arguments and comments.
+func (s sourceFile) removedSelectFix(pos token.Position, issue *Issue) {
+	index, found := s.tokenIndex(pos)
+	if !found || index+6 >= len(s.tokens) {
+		return
+	}
+	chain := s.tokens[index : index+5]
+	if chain[0].Type != token.Dot || chain[1].Type != token.Ident || chain[1].Val != "select" ||
+		chain[2].Type != token.LParen || chain[3].Type != token.RParen || chain[4].Type != token.Dot || !s.onlyWhitespaceBetween(chain) ||
+		!acceptsProjectionRemoval(s.tokens[index+5], s.tokens[index+6]) {
+		return
+	}
+	issue.Range.End = Span(s.text, chain[3].Pos, 1).End
+	issue.Fix = &Edit{Title: "Remove redundant .select() / 移除多余的 .select()"}
+}
+
+func acceptsProjectionRemoval(method, argument token.Token) bool {
+	if method.Type != token.Ident || argument.Type != token.LParen && argument.Type != token.LBrace {
+		return false
+	}
+	switch method.Val {
+	case "where", "orderBy", "limit", "offset", "groupBy",
+		"all", "first", "find", "findFirst", "findMany", "count", "exists":
+		return true
+	}
+	return false
 }
 
 // legacyByFix requires both old arguments to be plain identifiers. Any extra

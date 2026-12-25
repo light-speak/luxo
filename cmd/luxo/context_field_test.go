@@ -272,7 +272,7 @@ func TestContextRelationPath(t *testing.T) {
 model User @noTime { id: Int @id ref: String teams: [Team] @via(memberships.team) memberships: [Membership] @by(ref -> account) }
 model Membership @noTime { id: Int @id account: String teamId: Int team: Team }
 model Team @noTime { id: Int @id name: String }
-api roster(): [User] {return User.select().all()}
+api roster(): [User] {return User.all()}
 `})
 	before := addProjectSnapshot(t)
 	f := querySource(t, "User.teams").Field

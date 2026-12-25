@@ -319,7 +319,7 @@ func TestSecondSealedPayloadMutation(t *testing.T){
 }
 
 func TestReturnedCyclicObjectKeepsSelectedQueryContract(t *testing.T) {
-	projections := selectedObjectProjections(t, `val holder = Holder { id: 1, rows: Node.select().all() } holder.parent = holder return holder`, "Holder")
+	projections := selectedObjectProjections(t, `val holder = Holder { id: 1, rows: Node.all() } holder.parent = holder return holder`, "Holder")
 	if len(projections) != 1 {
 		t.Fatal("cyclic returned object lost its selected source", projections)
 	}
@@ -332,7 +332,7 @@ func TestFunctionProjectionCoalescesParentAndChildDemands(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id name: String secret: String }
 type Box<T> { value: T }
 type Outer { box: Box<Node?> }
-fn fetch(): Outer { return Outer { box: Box<Node?>(value: Node.select().first()) } }
+fn fetch(): Outer { return Outer { box: Box<Node?>(value: Node.first()) } }
 fn inspect(value: Box<Node?>): Result<Int> @native
 api page(): String {
  val outer = fetch()

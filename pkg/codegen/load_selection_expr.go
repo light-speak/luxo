@@ -124,22 +124,28 @@ func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
 	if isLoadObjectConstructor(call) {
 		return a.constructedObject(call)
 	}
-	if a.selectedQueries || a.collectionQueries {
+	if a.demands == nil {
 		if origins, handled := a.selectedQueryCall(call); handled {
 			return origins
 		}
 	}
-	for _, argument := range call.Args {
-		a.consume(a.expression(argument.Value))
+	if a.writebacks != nil {
+		if origins, handled := a.writebackCall(call); handled {
+			return origins
+		}
 	}
-	if model, argument := a.callSource(call); argument != nil {
+	external := a.consumeCallArguments(call)
+	if demand := a.callDemand(call); demand != nil {
 		if member, ok := call.Func.(*ast.MemberExpr); ok {
 			a.expression(member.Object)
 		}
-		if a.demands[argument] == nil {
-			a.demands[argument] = &loadDemand{model: model}
+		origins := []loadOrigin{{demand: demand}}
+		if external {
+			object := newLoadObject(origins)
+			a.markExternal(object, call.IsNullable() || call.IsListType() || a.models[demand.model] != nil)
+			return []loadOrigin{loadObjectOrigin(object)}
 		}
-		return []loadOrigin{{demand: a.demands[argument]}}
+		return origins
 	}
 	if member, ok := call.Func.(*ast.MemberExpr); ok {
 		a.consume(a.expression(member.Object))
@@ -149,18 +155,99 @@ func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
 	return nil
 }
 
+// A scalar helper cannot return a model alias. Trace its parameter reads
+// with the same lexical rules as the caller. Other calls consume the model.
+func (a *loadDemandAnalysis) consumeCallArguments(call *ast.CallExpr) bool {
+	var fn *ast.FnDecl
+	if ident, ok := call.Func.(*ast.Ident); ok {
+		fn = a.functions[ident.Name]
+	}
+	external := false
+	next := 0
+	for _, arg := range call.Args {
+		origins := a.expression(arg.Value)
+		index := next
+		if arg.Name == "" {
+			next++
+		} else if fn != nil {
+			index = slices.IndexFunc(fn.Params, func(p *ast.ParamDecl) bool { return p.Name == arg.Name })
+		}
+		if len(origins) == 0 {
+			continue
+		}
+		if !external && len(a.external) != 0 && fn != nil && fn.ReturnType != nil && inferred.StructuredType(fn.ReturnType.Name) {
+			external = a.hasExternalStorage(origins)
+		}
+		if !isCompiledLocalFunction(fn) || fn.ReturnType == nil || inferred.StructuredType(fn.ReturnType.Name) || hasVariadicParameter(fn) {
+			a.consume(origins)
+			continue
+		}
+		reads := a.functionParameterReads(fn)
+		if index < 0 || index >= len(reads) || reads[index] == nil {
+			a.consume(origins)
+			continue
+		}
+		a.applyParameterReads(origins, reads[index])
+	}
+	return external
+}
+
+func (a *loadDemandAnalysis) applyParameterReads(origins []loadOrigin, reads *loadDemand) {
+	for _, origin := range origins {
+		if a.originModel(origin) != a.models[reads.model] {
+			a.consume([]loadOrigin{origin})
+			continue
+		}
+		if len(origin.path) != 0 && len(reads.paths) == 0 {
+			a.add(origin, []string{primaryKeyFieldName(a.models[reads.model])})
+		}
+		for _, path := range reads.paths {
+			a.add(origin, path)
+		}
+	}
+}
+
+func (a *loadDemandAnalysis) functionParameterReads(fn *ast.FnDecl) []*loadDemand {
+	if reads, ok := a.parameterReads[fn]; ok {
+		return reads
+	}
+	if a.parameterReads == nil {
+		a.parameterReads = make(map[*ast.FnDecl][]*loadDemand)
+	}
+	// Recursion and object mutations need the complete parameter contract.
+	a.parameterReads[fn] = nil
+	if storage, _ := walkLoadInputs(fn.Body, func(ast.Expr) {}); storage {
+		return nil
+	}
+	bindings := make(map[string][]loadOrigin)
+	reads := make([]*loadDemand, len(fn.Params))
+	for i, param := range fn.Params {
+		if param.Type != nil && a.models[param.Type.Name] != nil {
+			reads[i] = &loadDemand{model: param.Type.Name}
+			bindings[param.Name] = []loadOrigin{{demand: reads[i]}}
+		}
+	}
+	child := loadDemandAnalysis{models: a.models, functions: a.functions, parameterReads: a.parameterReads}
+	child.consume(child.block(fn.Body, bindings, true, false))
+	a.parameterReads[fn] = reads
+	return reads
+}
+
 func (a *loadDemandAnalysis) selectedQueryCall(call *ast.CallExpr) ([]loadOrigin, bool) {
 	member, ok := call.Func.(*ast.MemberExpr)
 	if !ok {
 		return nil, false
 	}
-	if member.Object.IsListType() && builtin.CollectionMethod(member.Field) == builtin.CollectionLambda && len(call.Args) == 1 {
+	if member.Object != nil && member.Object.IsListType() && builtin.CollectionMethod(member.Field) == builtin.CollectionLambda && len(call.Args) == 1 {
 		callback, ok := call.Args[0].Value.(*ast.LambdaExpr)
 		if !ok {
 			return nil, false
 		}
 		origins := a.expression(member.Object)
-		result := a.conditionalBlock(callback.Body, lambdaOriginBindings(callback, origins), true, false)
+		bindings := lambdaOriginBindings(callback, origins)
+		result := a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
+			return a.conditionalBlock(callback.Body, scope, true, false)
+		})
 		switch member.Field {
 		case "map":
 			return result, true
@@ -172,20 +259,7 @@ func (a *loadDemandAnalysis) selectedQueryCall(call *ast.CallExpr) ([]loadOrigin
 			return nil, true
 		}
 	}
-	if !a.selectedQueries || !strings.HasSuffix(member.Object.GetTypeTag(), "QueryBuilder") {
-		return nil, false
-	}
-	if member.Field == "select" {
-		return nil, false
-	}
-	for _, argument := range call.Args {
-		a.consume(a.expression(argument.Value))
-	}
-	origins := a.expression(member.Object)
-	if strings.HasSuffix(call.GetTypeTag(), "QueryBuilder") || a.models[call.GetTypeTag()] != nil {
-		return origins, true
-	}
-	return nil, true
+	return nil, false
 }
 
 // Explicit parameters preserve an outer it; only an implicit parameter or an
@@ -202,22 +276,24 @@ func lambdaOriginBindings(callback *ast.LambdaExpr, origins []loadOrigin) map[st
 	return bindings
 }
 
-func (a *loadDemandAnalysis) callSource(call *ast.CallExpr) (string, *ast.NamedArg) {
-	if a.source != nil {
-		if model, ok := a.source(call); ok {
-			argument := a.origins[call]
-			if argument == nil {
-				argument = &ast.NamedArg{Value: call}
-				a.origins[call] = argument
-			}
-			return model, argument
+func (a *loadDemandAnalysis) callDemand(call *ast.CallExpr) *loadDemand {
+	if a.queries != nil {
+		if demand := a.queries[call]; demand != nil {
+			return demand
 		}
-		return "", nil
+		if model := selectedQuerySource(call, a.models, a.functions); model != "" {
+			demand := &loadDemand{model: model}
+			a.queries[call] = demand
+			return demand
+		}
+	} else if model, ok := directLoadModel(call); ok && len(call.Args) > 0 && a.demands != nil {
+		argument := call.Args[0]
+		if a.demands[argument] == nil {
+			a.demands[argument] = &loadDemand{model: model}
+		}
+		return a.demands[argument]
 	}
-	if model, ok := directLoadModel(call); ok && len(call.Args) > 0 {
-		return model, call.Args[0]
-	}
-	return "", nil
+	return nil
 }
 
 func (a *loadDemandAnalysis) member(member *ast.MemberExpr) []loadOrigin {

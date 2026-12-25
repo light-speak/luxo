@@ -231,9 +231,9 @@ func TestGenerateSQLColumnSelectorUsesDeclaredDatabaseFields(t *testing.T) {
 	for _, want := range []string{
 		"func selectProductSQLColumns(fields []*selection.Field) []string",
 		`case "sku":`,
-		`cols = ensureSelectedColumn(cols, "\"sku\"")`,
+		`cols = selection.WithColumn(cols, "\"sku\"")`,
 		`case "displayName":`,
-		`cols = ensureSelectedColumn(cols, "\"display_name\"")`,
+		`cols = selection.WithColumn(cols, "\"display_name\"")`,
 		`case "reviews":`,
 		`if !hasPrimaryKey { cols = append(cols, "\"sku\"") }`,
 	} {
@@ -267,7 +267,7 @@ func TestGenerateSQLColumnSelectorIncludesSelectedRelationLocalKey(t *testing.T)
 	code := b.String()
 	for _, want := range []string{
 		`case "user":`,
-		`cols = ensureSelectedColumn(cols, "\"user_id\"")`,
+		`cols = selection.WithColumn(cols, "\"user_id\"")`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("selected relation dependency missing %q:\n%s", want, code)
@@ -3129,54 +3129,14 @@ func TestCompiledLocalCalls(t *testing.T){
 `
 
 func TestCompiledFunctionsPropagateClientSelectionTransitively(t *testing.T) {
-	model := testModel("User", nil, []*ast.FieldDecl{
-		testField("id", "Int", directive("id")),
-		testField("name", "String"),
-	})
-	findUser := &ast.CallExpr{
-		Func: &ast.MemberExpr{
-			Object: &ast.CallExpr{
-				Func: &ast.MemberExpr{
-					Object: &ast.CallExpr{
-						Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "where"},
-						Args: []*ast.NamedArg{{Value: &ast.BinaryExpr{
-							Left: &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "id"},
-							Op:   "==", Right: &ast.Ident{Name: "id"},
-						}}},
-					},
-					Field: "select",
-				},
-			},
-			Field: "first",
-		},
+	result := analyzePermissionFixture(t, `
+model User @noTime { id: Int @id name: String }
+fn loadUser(id: Int): User? { return User.where(id: id).first() }
+fn getUser(id: Int): User? { return loadUser(id) }
+api findUser(id: Int): User? { return getUser(id) }`)
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
 	}
-	loadUser := &ast.FnDecl{
-		Name:       "loadUser",
-		Params:     []*ast.ParamDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}},
-		ReturnType: &ast.TypeRef{Name: "User"},
-		Body:       &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: findUser}}},
-	}
-	getUser := &ast.FnDecl{
-		Name:       "getUser",
-		Params:     []*ast.ParamDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}},
-		ReturnType: &ast.TypeRef{Name: "User"},
-		Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: &ast.CallExpr{
-			Func: &ast.Ident{Name: "loadUser"}, Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}},
-		}}}},
-	}
-	result := &semantic.Result{Files: []*ast.File{{
-		Models:    []*ast.ModelDecl{model},
-		Functions: []*ast.FnDecl{loadUser, getUser},
-		APIs: []*ast.ApiDecl{{
-			Name:       "findUser",
-			Params:     []*ast.ParamDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}},
-			ReturnType: &ast.TypeRef{Name: "User"},
-			Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: &ast.CallExpr{
-				Func: &ast.Ident{Name: "getUser"}, Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}},
-			}}}},
-		}},
-	}}}
-
 	code := string(generateHandlerFile(result, "luxo", nil))
 	for _, want := range []string{
 		"func (app *App) loadUser(ctx context.Context, _select []*selection.Field, id int64)",
@@ -3184,7 +3144,8 @@ func TestCompiledFunctionsPropagateClientSelectionTransitively(t *testing.T) {
 		".Select(selectUserSQLColumns(_select)...)",
 		"var _argument1 int64 = id",
 		"app.loadUser(ctx, _select, _argument1)",
-		"app.getUser(ctx, req.Select, _argument1)",
+		"var _argument2 int64 = id",
+		"app.getUser(ctx, req.Select, _argument2)",
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("selection-aware function output missing %q:\n%s", want, code)
@@ -3810,8 +3771,8 @@ func TestGenerateComputedResolversCustomRelationKeys(t *testing.T) {
 	generator.generateSelectedSQLFields(&selector, product, map[string]bool{})
 	for _, want := range []string{
 		`case "reviewCount":`,
-		`cols = ensureSelectedColumn(cols, "\"tenant\"")`,
-		`if codec.FieldMaskHas(fieldMask, 3) { fields = ensureSelectedColumn(fields, "\"tenant\"") }`,
+		`cols = selection.WithColumn(cols, "\"tenant\"")`,
+		`if codec.FieldMaskHas(fieldMask, 3) { fields = selection.WithColumn(fields, "\"tenant\"") }`,
 	} {
 		if !strings.Contains(selector.String(), want) {
 			t.Errorf("computed selection dependency missing %q:\n%s", want, selector.String())

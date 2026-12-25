@@ -68,10 +68,10 @@ def validate_relationship_report(report, runs, gateway):
 
 PRECISION_INSERT = ('INSERT INTO "precision_records" ("id", "whole", "ratio", "amount", '
                     '"moment", "elapsed", "token") VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *')
-PRECISION_READ = 'SELECT * FROM "precision_records" WHERE "id" = $1 LIMIT $2'
+PRECISION_READ = 'SELECT "id", "whole", "ratio", "amount", "moment", "elapsed", "token" FROM "precision_records" WHERE "id" = $1 LIMIT $2'
 NULLABLE_INSERT = ('INSERT INTO "nullable_records" ("id", "number", "items") '
                    'VALUES ($1, $2, $3) RETURNING *')
-NULLABLE_READ = 'SELECT * FROM "nullable_records" WHERE "id" = $1 LIMIT $2'
+NULLABLE_READ = 'SELECT "id", "number", "items" FROM "nullable_records" WHERE "id" = $1 LIMIT $2'
 
 
 def validate_nullable_report(report, runs, gateway):
@@ -86,7 +86,7 @@ def validate_nullable_report(report, runs, gateway):
         if report.get(key) != value:
             raise ValueError('unexpected nullable ' + key + ': ' + str(report))
     queries = {NULLABLE_INSERT: 6 * runs, NULLABLE_READ: 8 * runs,
-               'SELECT * FROM "nullable_records"': 2 * runs}
+               'SELECT "id", "number", "items" FROM "nullable_records"': 2 * runs}
     if collections.Counter(report['sql']) != queries:
         raise ValueError('unexpected nullable SQL: ' + str(report))
 
@@ -123,7 +123,7 @@ def validate_precision_report(report, runs, gateway):
             raise ValueError('unexpected precision ' + key + ': ' + str(report))
     queries = collections.Counter({PRECISION_INSERT: 12 * runs,
                                    PRECISION_READ: 14 * runs,
-                                   'SELECT * FROM "precision_records"': 2 * runs})
+                                   'SELECT "id", "whole", "ratio", "amount", "moment", "elapsed", "token" FROM "precision_records"': 2 * runs})
     if collections.Counter(report['sql']) != queries:
         raise ValueError('unexpected precision SQL: ' + str(report))
 

@@ -376,7 +376,7 @@ func durationStorageIDs() StableIDs {
 func TestGeneratedDurationDatabaseBoundary(t *testing.T) {
 	imports := `"bytes";"encoding/json";"errors";"net";"net/http/httptest";"strconv";"github.com/light-speak/luxo/internal/testutil";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec";luxerrors "github.com/light-speak/luxo/pkg/lux/errors";"github.com/light-speak/luxo/pkg/lux/rpc";"github.com/light-speak/luxo/pkg/lux/schema";"github.com/light-speak/luxo/pkg/lux/selection";"github.com/jackc/pgx/v5";"github.com/jackc/pgx/v5/pgxpool";"github.com/testcontainers/testcontainers-go";"github.com/testcontainers/testcontainers-go/modules/postgres";`
 	assertions := strings.Replace(durationStorageAssertions, "import(", "import("+imports, 1)
-	runGeneratedFixture(t, durationStorageModel+` api reading(key: Int): Reading? { return Reading.where(id == key).select().first() }`, assertions+durationDatabaseAssertions, durationStorageIDs())
+	runGeneratedFixture(t, durationStorageModel+` api reading(key: Int): Reading? { return Reading.where(id == key).first() }`, assertions+durationDatabaseAssertions, durationStorageIDs())
 }
 
 const durationDatabaseAssertions = `
@@ -1138,15 +1138,19 @@ func TestGeneratedEnumScannerHTTPProjection(t *testing.T) {
 	runGeneratedFixture(t, `
 enum Role { USER ADMIN }
 model Account @noTime { id: Int @id role: Role }
-api accounts(): [Account] { return Account.where { it.id > 0 }.select().all() }
-api fullAccounts(): [Account] { return Account.where { it.id > 0 }.all() }
+api accounts(): [Account] { return Account.where { it.id > 0 }.all() }
+fn readAllRows(): Result<[Account]> @native
+api fullAccounts(): [Account] { return readAllRows()? }
+api adminAccounts(): [Account] { return Account.where { it.id > 0 }.all().filter { it.role == Role.ADMIN } }
 `, `package generated
-import("bytes";"encoding/json";"fmt";"net/http/httptest";"os";"testing"
+import("bytes";"context";"encoding/json";"fmt";"net/http/httptest";"os";"testing"
 "github.com/light-speak/luxo/pkg/lux/api"
 "github.com/light-speak/luxo/pkg/lux/codec"
 "github.com/light-speak/luxo/pkg/lux/pg"
 "github.com/testcontainers/testcontainers-go"
 "github.com/testcontainers/testcontainers-go/modules/postgres")
+type accountReader struct{app *App}
+func (r accountReader)ReadAllRows(ctx context.Context)([]*Account,error){return r.app.Account.Where().All(ctx)}
 func TestEnumProjection(t *testing.T){
  image:=os.Getenv("LUXO_TEST_POSTGRES_IMAGE");if image==""{image="postgres:17-alpine"}
  container,err:=postgres.Run(t.Context(),image,postgres.WithDatabase("luxo_test"),postgres.WithUsername("test"),postgres.WithPassword("test"),postgres.BasicWaitStrategies())
@@ -1155,10 +1159,13 @@ func TestEnumProjection(t *testing.T){
  db,err:=pg.NewDB(t.Context(),connection);if err!=nil{t.Fatal(err)};t.Cleanup(db.Close)
  if _,err:=pg.Exec(t.Context(),db,"CREATE TABLE accounts(id bigint PRIMARY KEY,role text); INSERT INTO accounts VALUES(1,'UNKNOWN')");err!=nil{t.Fatal(err)}
  router:=api.NewRouter();if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
- if err:=RegisterHandlers(router,NewFromDB(db));err!=nil{t.Fatal(err)}
+ app:=NewFromDB(db);app.Resolver=accountReader{app}
+ if err:=RegisterHandlers(router,app);err!=nil{t.Fatal(err)}
  for _,binary:=range []bool{false,true}{t.Run(fmt.Sprint(binary),func(t *testing.T){
   for _,role:=range []string{"UNKNOWN","","ADMIN"}{
    if _,err:=pg.Exec(t.Context(),db,"UPDATE accounts SET role=$1",role);err!=nil{t.Fatal(err)}
+   checked:=groupedResponse(t,router,"adminAccounts","id",[]byte{1},binary)
+   if (checked.Code==200)!=(role=="ADMIN"){t.Fatalf("business enum read: role=%q status=%d",role,checked.Code)}
    full:=groupedResponse(t,router,"fullAccounts","id",[]byte{1},binary)
    if (full.Code==200)!=(role=="ADMIN"){t.Fatalf("full model read: role=%q status=%d",role,full.Code)}
    for _,selected:=range []bool{false,true}{

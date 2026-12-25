@@ -328,7 +328,14 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	if pos.Line == 0 {
 		pos = s.Pos // fallback for older AST without NamePos
 	}
-	if a.defineVariable(scope, s.Name, exprType, pos, s.Mutable) && s.Type == nil && hasSealedPayloadView(binding) {
+	constructed := !s.Mutable && exprType != nil && exprType.Kind == TypeModel && constructedModel(s.Value, scope)
+	if !a.defineVariable(scope, s.Name, exprType, pos, s.Mutable) {
+		return
+	}
+	if constructed {
+		scope.LookupLocal(s.Name).constructedModel = true
+	}
+	if s.Type == nil && hasSealedPayloadView(binding) {
 		scope.Narrow(s.Name, binding)
 	}
 }

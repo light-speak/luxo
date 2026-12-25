@@ -304,8 +304,8 @@ getUser(1) {
 }
 ```
 
-自动 CRUD 和按名称推导的读取接口会自动使用客户端选择。自定义查询写无参
-`.select()`，编译器会补上后端逻辑需要的列。直接调用 `.all()` 可能读取整行。
+自定义查询直接写 `.first()`、`.all()` 或 `find` 系列方法。编译器根据客户端请求、
+后端逻辑、主键和关联关系推导所需列。同一个查询构建器用两次，分别推导。
 
 ```luxo
 model Article @noTime {
@@ -318,7 +318,7 @@ model Article @noTime {
 api listArticles(): [Article] @scope(published)
 
 api readArticle(id: Int): Article? {
-  val article = Article.where(id: id).select().first()
+  val article = Article.where(id: id).first()
   if article != null {
     if article.status == "published" { return article }
   }
@@ -327,7 +327,15 @@ api readArticle(id: Int): Article? {
 ```
 
 客户端调用 `readArticle` 只要 `id` 时，SQL 会读取 `id` 和判断要用的 `status`。
-找到已发布文章后，客户端只收到 `id`。分组查询用 `groupBy { ... }.select { ... }` 构造聚合结果。
+找到已发布文章后，客户端只收到 `id`。
+
+普通查询请删掉 `.select()`。不改变后续操作语义时，编辑器会提供一键移除。
+复用查询构建器时，把 `val q = Article.select()` 改为 `val q = Article.where()`。
+`.select(name)` 也不再接受。分组查询仍用 `groupBy { ... }.select { ... }` 定义聚合结果。
+客户端 SDK 的字段选择保持不变。
+
+把模型传给 `@native` 可能需要读取全部存储列。编译器看不到原生实现，编辑器会给出警告。
+如果函数只需要标题，把参数改成 `String`，调用时传 `article.title` 即可。
 
 `listArticles` 的列表和总数都受 `@scope(published)` 限制。作用域直接写名称。
 动态条件写在接口体的 `.where(...)` 中。`limit` 和 `offset` 各由一处设置，

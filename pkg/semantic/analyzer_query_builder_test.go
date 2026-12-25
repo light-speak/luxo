@@ -103,7 +103,7 @@ type OrderedGroup { id: Int }
 func orderQueryForms(expression string) map[string]string {
 	return map[string]string{
 		"direct":        `Ordered.orderBy(` + expression + `).all()`,
-		"selected":      `Ordered.select().orderBy(` + expression + `).all()`,
+		"selected":      `Ordered.where().orderBy(` + expression + `).all()`,
 		"local":         `val query = Ordered.where(id > 0) query.orderBy(` + expression + `).all()`,
 		"method":        `Ordered.findMany(order: ` + expression + `)`,
 		"function":      `findMany(Ordered, order: ` + expression + `)`,
@@ -145,8 +145,8 @@ func TestQueryOrderPreservesStoredFieldSelectors(t *testing.T) {
 	}
 	for _, body := range []string{
 		`Ordered.orderBy(id.asc, name.desc, it.inherited).all()`,
-		`Ordered.select().orderBy((id.asc), it.name.desc).all()`,
-		`val query = Ordered.select() query.orderBy(id, name).all()`,
+		`Ordered.where().orderBy((id.asc), it.name.desc).all()`,
+		`val query = Ordered.where() query.orderBy(id, name).all()`,
 		`Ordered.orderBy().all()`,
 	} {
 		expectNoErrors(t, analyze(t, orderQueryModels+`api valid(): [Ordered] { `+body+` return Ordered.all() }`))
@@ -827,19 +827,16 @@ func TestQueryBuilderChainWhereSum(t *testing.T) {
 }
 
 func TestQueryBuilderGroupBySelect(t *testing.T) {
-	// Order.groupBy(status).select { ... }
-	inner := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "groupBy",
-	}
-	expr := &ast.MemberExpr{
-		Object: inner,
-		Field:  "select",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := analyze(t, `model Order @noTime { id: Int @id status: Int }
+type Summary { status: Int count: Int }
+api summarize(): [Summary] {
+  return Order.groupBy { it.status }.select { Summary { status: it.key, count: it.count() } }
+}`)
 	expectNoErrors(t, result)
+	group := result.Files[0].APIs[0].Body.Stmts[0].(*ast.ReturnStmt).Value.(*ast.CallExpr)
+	if group.Group == nil || group.GetTypeTag() != "Summary" || !group.IsListType() {
+		t.Fatalf("missing grouped result: %+v", group)
+	}
 }
 
 func TestQueryBuilderFirst(t *testing.T) {
@@ -988,7 +985,6 @@ func TestQueryBuilderReturnTypes(t *testing.T) {
 		{"orderBy", TypeQueryBuilder, false, false},
 		{"limit", TypeQueryBuilder, false, false},
 		{"offset", TypeQueryBuilder, false, false},
-		{"select", TypeQueryBuilder, false, false},
 		{"count", TypeInt, false, false},
 		{"first", TypeModel, false, true},
 		{"all", TypeModel, true, false},
@@ -1020,9 +1016,9 @@ func TestQueryBuilderReturnTypes(t *testing.T) {
 
 func TestSelectedQueryPreservesResultType(t *testing.T) {
 	for _, body := range []string{
-		`return Item.select().all()`,
-		`return Item.where(id > 0).select().orderBy(id.asc).all()`,
-		`val query = Item.select() return query.all()`,
+		`return Item.all()`,
+		`return Item.where(id > 0).orderBy(id.asc).all()`,
+		`val query = Item.where() return query.all()`,
 	} {
 		result := analyze(t, `model Item @noTime { id: Int @id } api items(): [Item] @paginate { `+body+` }`)
 		expectNoErrors(t, result)
@@ -1032,8 +1028,8 @@ func TestSelectedQueryPreservesResultType(t *testing.T) {
 		}
 	}
 	for _, body := range []string{
-		`return Item.select().all()`,
-		`return Item.select().unknown()`,
+		`return Item.all()`,
+		`return Item.unknown()`,
 	} {
 		result := analyze(t, `model Item @noTime { id: Int @id } api invalid(): Int { `+body+` }`)
 		if len(result.Errors) == 0 {
@@ -1043,13 +1039,13 @@ func TestSelectedQueryPreservesResultType(t *testing.T) {
 }
 
 func TestIsQueryMethod(t *testing.T) {
-	valid := []string{"where", "groupBy", "orderBy", "sum", "avg", "count", "min", "max", "select", "first", "all", "limit", "offset", "save"}
+	valid := []string{"where", "groupBy", "orderBy", "sum", "avg", "count", "min", "max", "first", "all", "limit", "offset", "save"}
 	for _, m := range valid {
 		if !isQueryMethod(m) {
 			t.Errorf("isQueryMethod(%q) = false, want true", m)
 		}
 	}
-	invalid := []string{"foo", "bar", "map", "filter", "toString"}
+	invalid := []string{"foo", "bar", "map", "filter", "toString", "select"}
 	for _, m := range invalid {
 		if isQueryMethod(m) {
 			t.Errorf("isQueryMethod(%q) = true, want false", m)

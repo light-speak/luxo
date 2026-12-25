@@ -521,3 +521,30 @@ func TestParseUnicodeIdentifiers(t *testing.T) {
 		})
 	}
 }
+
+func TestWithColumnPreservesOrderAndBackingArray(t *testing.T) {
+	cols := make([]string, 0, 3)
+	cols = WithColumn(cols, "title")
+	cols = WithColumn(cols, "author_id")
+	cols[:cap(cols)][2] = "untouched"
+	got := WithColumn(cols, "author_id")
+	if !slices.Equal(got, []string{"title", "author_id"}) || &got[0] != &cols[0] || got[:cap(got)][2] != "untouched" {
+		t.Fatalf("duplicate column changed selection: %v", got)
+	}
+	if got := WithColumn(nil, "id"); !slices.Equal(got, []string{"id"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestForReadCopiesHeaderOnly(t *testing.T) {
+	type query struct {
+		columns []string
+		filters []int
+	}
+	original := query{columns: []string{"title"}, filters: []int{5}}
+	read := ForRead(&original)
+	read.columns = []string{"name"}
+	if &read.filters[0] != &original.filters[0] || original.columns[0] != "title" {
+		t.Fatalf("query header was reused or filters were copied: %+v", read)
+	}
+}

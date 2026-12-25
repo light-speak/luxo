@@ -52,7 +52,7 @@ func (t generationTypes) awaitQueryAliasAccess(call *ast.CallExpr) (alias *ast.I
 		return nil, false
 	}
 	switch member.Field {
-	case "where", "select", "orderBy", "limit", "offset":
+	case "where", "orderBy", "limit", "offset":
 		write = true
 	case "find", "findMany", "findFirst":
 		write = len(call.Args) != 0
@@ -184,7 +184,7 @@ func (c *compiler) awaitQueryReceiver(receiver ast.Expr, sites *awaitForwardingS
 				if !c.awaitQueryArguments(value.Args, sites) {
 					return false
 				}
-			case "select", "orderBy":
+			case "orderBy":
 				// These modifiers lower validated selectors to Go data.
 			default:
 				return false
@@ -380,7 +380,7 @@ func (c *compiler) awaitQueryOperand(expr ast.Expr, sites *awaitForwardingSites)
 		return !expressionMayHaveEffects(expr)
 	case *ast.CallExpr:
 		function := awaitLocalFunction(value, c.functions)
-		return function != nil && !c.selectionFunctions[function.Name] && awaitReadOnlyReturn(function) &&
+		return function != nil && !c.usesFunctionSelection(function) && awaitReadOnlyReturn(function) &&
 			awaitNonblockingArguments(value, function) && c.awaitQueryArguments(value.Args, nil)
 	default:
 		return false
@@ -439,7 +439,7 @@ func (c *compiler) awaitQueryMembership(expr ast.Expr) bool {
 			return len(value.Args) == 1 && c.awaitQueryMembership(member.Object) && c.awaitQueryArgument(value.Args[0].Value, nil)
 		}
 		function := awaitLocalFunction(value, c.functions)
-		return expr.IsListType() && function != nil && !c.selectionFunctions[function.Name] && awaitReadOnlyReturn(function) &&
+		return expr.IsListType() && function != nil && !c.usesFunctionSelection(function) && awaitReadOnlyReturn(function) &&
 			awaitNonblockingArguments(value, function) && c.awaitQueryArguments(value.Args, nil)
 	default:
 		return false

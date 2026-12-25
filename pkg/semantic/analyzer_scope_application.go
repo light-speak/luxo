@@ -117,7 +117,7 @@ func boundScopeQueryModel(receiver ast.Expr, scope *Scope) *ResolvedType {
 			return nil
 		}
 		switch member.Field {
-		case "where", "orderBy", "select", "limit", "offset":
+		case "where", "orderBy", "limit", "offset":
 			receiver = member.Object
 		default:
 			return nil

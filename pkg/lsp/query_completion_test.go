@@ -4,6 +4,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 const completionQueryModel = `
@@ -39,6 +42,16 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		{"query alias", "fn edit() { val query = Record.where(id: 1) query.| }", []string{"all", "first", "update", "delete", "updateMany", "deleteMany"}, []string{"save", "upsert", "paginate"}},
 		{"model shadowed by query", "fn edit() { val Record = Record.where(id: 1) Record.| }", []string{"update", "delete", "updateMany", "deleteMany"}, []string{"save"}},
 		{"nested row shadow", "fn edit() { if true { val Record = Record.find(id: 1) Record.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
+		{"loop iterator shadows model", "fn edit() { for Record in 1..2 { Record.| } }", nil, []string{"createMany", "updateMany", "label"}},
+		{"lambda parameter shadows model", "fn edit() { [1].map { Record -> Record.| } }", nil, []string{"createMany", "updateMany", "label"}},
+		{"loop iterator ends with block", "fn edit() { for Record in 1..2 {} Record.| }", []string{"createMany"}, nil},
+		{"destructuring shadows model", "fn edit() { val (x, Record) = await { 1 2 } Record.| }", nil, []string{"createMany", "updateMany", "label"}},
+		{"initializer uses outer name", "fn edit() { val Record = Record.| }", []string{"createMany", "label"}, nil},
+		{"initializer uses outer name in lambda", "fn edit() { val Record = [1].map { Record.| } }", []string{"createMany", "label"}, nil},
+		{"async shadow", "fn edit() { async { val Record = 1 Record.| } }", nil, []string{"createMany", "updateMany", "label"}},
+		{"await shadow", "fn edit() { await { val Record = 1 Record.| } }", nil, []string{"createMany", "updateMany", "label"}},
+		{"nested transaction query", "fn edit() { transaction { val q = Record.where() q.| } }", []string{"all", "where", "orderBy"}, []string{"createMany", "save"}},
+		{"string with dot", "fn edit() { val hint = \"Record. |\" }", nil, []string{"createMany", "updateMany", "label"}},
 		{"loop block", "fn edit() { for id in 1..2 { val row = Record.find(id: id) row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"outer row inside loop", "fn edit() { val row = Record.find(id: 1) for id in 1..2 { row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"query chain", "fn edit() { Record.where(id: 1).| }", []string{"all", "first", "update", "delete", "updateMany", "deleteMany"}, []string{"save", "upsert", "paginate"}},
@@ -98,10 +111,33 @@ func checkQueryCompletionLabels(t *testing.T, completions []CompletionItem, want
 	}
 }
 
+func TestQueryBindingsInTransactionNode(t *testing.T) {
+	local := &ast.ValStmt{Name: "q", Pos: token.Position{Offset: 4}}
+	body := &ast.Block{EndPos: token.Position{Offset: 20}, Stmts: []ast.Stmt{local}}
+	block := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: &ast.TransactionExpr{Body: body}}}}
+	if got, ok := queryCompletionLocal(block, "q", 10); !ok || got != local {
+		t.Fatal("transaction binding is missing inside its block")
+	}
+	if _, ok := queryCompletionLocal(block, "q", 21); ok {
+		t.Fatal("transaction binding escaped its block")
+	}
+}
+
 func TestQueryArgumentContextPreservesDeclaredFunction(t *testing.T) {
 	source := completionQueryModel + "fn findMany(typeName: Record): Int { return 1 } fn edit(row: Record) { findMany(row, |) }"
 	server, doc, pos := relationFixture(t, source)
 	checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), nil, []string{"where", "order", "label"})
+}
+
+func TestQueryArgumentContextPreservesLocalShadowing(t *testing.T) {
+	for _, source := range []string{
+		"fn edit(findMany: Int) { findMany(Record, |) }",
+		"fn edit() { val findMany = 1 findMany(Record, |) }",
+		"fn edit() { for findMany in 1..2 { findMany(Record, |) } }",
+	} {
+		server, doc, pos := relationFixture(t, completionQueryModel+source)
+		checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), nil, []string{"where", "order", "label"})
+	}
 }
 
 func TestQueryCompletionWithIncompleteAnalysis(t *testing.T) {
@@ -118,6 +154,31 @@ func TestQueryHoverDoesNotAdvertiseUnsupportedPagination(t *testing.T) {
 	for _, method := range []string{"find", "findMany", "findFirst"} {
 		if desc := builtinFunctionDescription(method); !strings.Contains(desc, "order:") {
 			t.Errorf("%s hover lacks named sorting: %q", method, desc)
+		}
+	}
+}
+
+func TestQueryWindowHints(t *testing.T) {
+	const source = "model Row @noTime { id: Int @id }\napi rows(): [Row] { return Row.offset(1).limit(2).all() }"
+	const uri = "file:///query-window.luxo"
+	server, output := newTestServer()
+	openDoc(server, output, uri, source)
+	line := strings.SplitN(source, "\n", 2)[1]
+	for name, detail := range map[string]string{"limit": "limit(0)", "offset": "before limit"} {
+		output.Reset()
+		pos := Position{Line: 1, Character: strings.Index(line, name) + 2}
+		if hover := requestHover(server, output, uri, pos); !strings.Contains(hover, detail) {
+			t.Errorf("%s hover lacks %q: %s", name, detail, hover)
+		}
+	}
+	for _, expr := range []string{"Record.where().|", "Record.findMany(|)"} {
+		server, doc, pos := relationFixture(t, completionQueryModel+"fn test() { "+expr+" }")
+		hints := map[string]string{}
+		for _, item := range server.getCompletions(doc, pos) {
+			hints[item.Label] = item.Detail
+		}
+		if !strings.Contains(hints["limit"], "0") || !strings.Contains(hints["offset"], "before limit") {
+			t.Errorf("%s: missing zero and order hints: %s, %s", expr, hints["limit"], hints["offset"])
 		}
 	}
 }

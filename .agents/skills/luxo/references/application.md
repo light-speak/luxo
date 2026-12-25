@@ -7,6 +7,7 @@
 - To project an existing link table, declare `teams: [Team] @via(memberships.team)`. Follow a public list then a public single relation in the same module. Keep the link model when returning link attributes. Expect duplicate entries for duplicate links and omit missing targets.
 - Write Boolean guards as `if !allowed { throw error.Forbidden }` with a declared error. Reserve `?:` for nulls and parenthesize it when mixing it with logical or comparison operators.
 - Apply `@auth` to protected operations and filter against the verified identity, such as `my.id`. Check ownership in the query or write scope. Treat `$select` as response projection. For password-bearing models, use the existing hidden and hashing patterns and verify credentials on the server.
+- On versions with automatic query projection, use `.first()`, `.all()` or a `find` method for ordinary reads. Use `Model.where()` to start a reusable builder and `groupBy { ... }.select { ... }` for grouped results. The compiler includes columns needed by backend logic even when the client omits them from `$select`.
 - Reuse the app's `@native` declarations and resolver registration pattern when Go is needed. Check the generated signatures and preserve typed parameters, result types and error propagation.
 - Use the exact types at each boundary. For example, `Int` is signed 64-bit, TypeScript represents it as `bigint`, and PostgreSQL storage has its own limits for time and numeric types. For an unfamiliar directive or syntax, use a matching compiler fixture or the reference at the app revision.
 

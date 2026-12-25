@@ -125,6 +125,24 @@ func cloneField(field *Field) *Field {
 	return &Field{Name: field.Name, Children: cloneFields(field.Children)}
 }
 
+// ForRead isolates the column selection of one synchronous read on a
+// reusable query. The builder header is copied, its filters stay shared.
+func ForRead[Q any](query *Q) *Q {
+	read := *query
+	return &read
+}
+
+// WithColumn adds a compiler-resolved SQL identifier once, preserving
+// the order of client fields followed by required backend columns.
+func WithColumn(columns []string, name string) []string {
+	for _, column := range columns {
+		if column == name {
+			return columns
+		}
+	}
+	return append(columns, name)
+}
+
 // SQLColumns extracts leaf field names as snake_case SQL column names.
 // Relation fields (with Children) are excluded — they're not DB columns.
 // Always includes "id" if not already selected (needed for DataLoader FK resolution).

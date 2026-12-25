@@ -30,3 +30,15 @@ func BenchmarkParseUnicode(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkWithColumn(b *testing.B) {
+	for _, name := range []string{"owner_id", "id"} {
+		b.Run(name, func(b *testing.B) {
+			columns := []string{"title", "owner_id", "status", ""}
+			b.ReportAllocs()
+			for b.Loop() {
+				WithColumn(columns[:3], name)
+			}
+		})
+	}
+}

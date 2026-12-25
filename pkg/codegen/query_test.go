@@ -1170,13 +1170,13 @@ func(r *queryFailureResolver)Step(_ context.Context,index int64)(int64,error){
 }
 func TestQueryFailureStopsExecution(t *testing.T){
  for _,tc:=range []struct{name string;call func(*App)error}{
-  {"find",func(app *App)error{_,err:=app.stopFind(t.Context());return err}},
+  {"find",func(app *App)error{_,err:=app.stopFind(t.Context(),nil);return err}},
   {"chain",func(app *App)error{_,err:=app.stopChain(t.Context());return err}},
   {"bulkConditionFirst",func(app *App)error{_,err:=app.stopBulkConditionFirst(t.Context());return err}},
   {"bulkValueFirst",func(app *App)error{_,err:=app.stopBulkValueFirst(t.Context());return err}},
   {"deleteNested",func(app *App)error{_,err:=app.stopDeleteNested(t.Context());return err}},
-  {"range",func(app *App)error{_,err:=app.stopRange(t.Context());return err}},
-  {"functionFind",func(app *App)error{_,err:=app.stopFunctionFind(t.Context());return err}},
+  {"range",func(app *App)error{_,err:=app.stopRange(t.Context(),nil);return err}},
+  {"functionFind",func(app *App)error{_,err:=app.stopFunctionFind(t.Context(),nil);return err}},
  }{t.Run(tc.name,func(t *testing.T){
   for failAt:=int64(1);failAt<=3;failAt++{
    resolver:=&queryFailureResolver{failAt:failAt}
@@ -1227,6 +1227,24 @@ model WindowJob @noTime { jobKey: Int @id id: Int state: String }
 fn updateWindow(): Int {
  return WindowJob.where(state: "queued").orderBy(jobKey.asc).offset(1).limit(1).update(state: "running")
 }
+fn widenWindow(cursor: WindowJob): Int {
+ cursor.id = 99
+ return 1
+}
+fn updateState(cursor: WindowJob): String {
+ cursor.id = 99
+ return "running"
+}
+fn updateWithEffectfulOffset(): Int {
+ val cursor = WindowJob { jobKey: 0, id: 1, state: "cursor" }
+ val jobs = WindowJob.where(state: "queued").orderBy(jobKey.asc)
+ return jobs.limit(cursor.id).offset(widenWindow(cursor)).update(state: "running")
+}
+fn updateWithEffectfulSetter(): Int {
+ val cursor = WindowJob { jobKey: 0, id: 1, state: "cursor" }
+ val jobs = WindowJob.where(state: "queued").orderBy(jobKey.asc)
+ return jobs.offset(1).limit(cursor.id).update(state: updateState(cursor))
+}
 fn previewAndUpdateWindow(): Int {
  val jobs = WindowJob.where(state: "queued").orderBy(jobKey.asc).offset(1).limit(1)
  val visible = jobs.all()
@@ -1258,6 +1276,8 @@ func TestUpdateKeepsWindow(t *testing.T) {
   update func(context.Context) (int64, error)
  }{
   {"inline", app.updateWindow},
+  {"offset mutates limit input", app.updateWithEffectfulOffset},
+  {"setter mutates limit input", app.updateWithEffectfulSetter},
   {"reused DSL builder", app.previewAndUpdateWindow},
   {"reused Go builder", func(ctx context.Context) (int64, error) {
    jobs := app.WindowJob.Where(WindowJobWhere.State.Eq("queued")).OrderBy("job_key ASC").Offset(1).Limit(1)
@@ -1406,7 +1426,7 @@ func TestSelectedRow(t *testing.T){
  })}
  t.Run("find",func(t *testing.T){
   source.Id=1
-  rows,err:=app.findSelected(ctx,source)
+  rows,err:=app.findSelected(ctx,nil,source)
   if err!=nil||len(rows)!=1||rows[0].Id!=1||source.Id!=2{t.Fatalf("find changed target: rows=%+v source=%+v err=%v",rows,source,err)}
  })
  t.Run("bulkWhereFirst",func(t *testing.T){
@@ -1426,8 +1446,8 @@ func TestSelectedRow(t *testing.T){
   if first.Value!=1||second.Value!=1||source.Id!=2{t.Fatalf("bulk changed value: first=%+v second=%+v source=%+v",first,second,source)}
  })
  for _,tc:=range []struct{name string;call func(*Record)([]*Record,error)}{
-  {"range",func(source *Record)([]*Record,error){return app.rangeSelected(ctx,source)}},
-  {"functionFind",func(source *Record)([]*Record,error){return app.functionSelected(ctx,source)}},
+  {"range",func(source *Record)([]*Record,error){return app.rangeSelected(ctx,nil,source)}},
+  {"functionFind",func(source *Record)([]*Record,error){return app.functionSelected(ctx,nil,source)}},
  }{t.Run(tc.name,func(t *testing.T){
   source.Id=1
   rows,err:=tc.call(source)

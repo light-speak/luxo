@@ -445,7 +445,7 @@ func TestDeleteManyWhereContract(t *testing.T) {
 }
 
 func TestRequiresModelQueryReceiverScope(t *testing.T) {
-	for _, method := range []string{"where", "select", "orderBy", "limit", "offset", "groupBy", "deleteMany"} {
+	for _, method := range []string{"where", "orderBy", "limit", "offset", "groupBy", "deleteMany"} {
 		if !RequiresModelQueryReceiver(method) {
 			t.Fatal("query modifier escaped receiver validation", method)
 		}

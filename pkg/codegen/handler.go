@@ -135,7 +135,10 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	g = g.withRequestDeclarations(declarations)
 	g.querySQLSelectors = nil
 	g.scopeFunctions = collectScopeAwareFunctions(compiledFunctions)
-	g.explicitSelections = collectSelectionAwareFunctions(compiledFunctions)
+	g.queryWritebacks = analyzeQueryWritebacks(result, modelMap, functionDeclarations)
+	if owner := g.emissionOwner; owner != nil {
+		owner.queryWritebacks = g.queryWritebacks
+	}
 
 	features := g.detectHandlerFeatures(result, models, inferredAPIs, modelMap)
 
@@ -143,7 +146,9 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	// derived from what the generated code actually references (e.g. a module
 	// whose native list handlers all became columnar no longer needs codec).
 	var b strings.Builder
-	b.Grow(initialSourceSize(1024 * int64(len(declarations))))
+	// Explicit pagination plans emit an additional count/window path. Include
+	// their weight without reserving that space for simple CRUD list handlers.
+	b.Grow(initialSourceSize(1024 * (int64(len(declarations)) + int64(len(g.paginationPlans)))))
 	selectionModels := g.collectSelectionModels(result, allModels)
 	g.addHandlerBindingSymbols(selectionModels)
 	g.addImportBindingSymbols(features.crossEventImports)
@@ -204,7 +209,6 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 	out.Grow(512)
 	writeHeader(&out, packageName, "handler.gen.go")
 	g.writeHandlerImports(&out, result, allModels, features, strings.Contains(body, "codec."), body, selectorImports)
-	generateSelectedColumnHelper(&out)
 	for _, model := range selectionModels {
 		g.generateSQLColumnSelector(&out, model, enums)
 	}
@@ -411,18 +415,20 @@ func (g *GeneratorContext) generateCompiledFunctions(b *strings.Builder, result 
 	}
 }
 
-func collectSelectionAwareFunctions(functions map[string]*ast.FnDecl, modelSets ...map[string]*ast.ModelDecl) map[string]bool {
-	return collectFunctionRequirements(functions, func(call *ast.CallExpr) bool {
-		member, ok := call.Func.(*ast.MemberExpr)
-		if ok && member.Field == "select" && len(call.Args) == 0 {
-			return true
+func collectSelectionAwareFunctions(functions map[string]*ast.FnDecl, models map[string]*ast.ModelDecl) map[string]bool {
+	needs := collectFunctionRequirements(functions, func(call *ast.CallExpr) bool {
+		if model, load := directLoadModel(call); load {
+			return modelHasStoredRelations(models[model], models)
 		}
-		if len(modelSets) == 0 {
-			return false
-		}
-		_, query := relationQueryModel(call, modelSets[0])
-		return query
+		return selectedQueryModel(call, models) != ""
 	})
+	for name := range needs {
+		result := functions[name].ReturnType
+		if result == nil || !inferred.StructuredType(result.Name) {
+			delete(needs, name)
+		}
+	}
+	return needs
 }
 
 func collectFunctionRequirements(functions map[string]*ast.FnDecl, required func(*ast.CallExpr) bool) map[string]bool {
@@ -1224,9 +1230,7 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 	withRequired := len(query) > 0 && query[0]
 	primaryKey := primaryKeyFieldName(model)
 	relationLocalKeys := make(map[string]string)
-	for _, relation := range analyzeRelations(model, enums) {
-		relationLocalKeys[relation.FieldName] = relation.LocalKey
-	}
+	g.collectProjectionKeys(relationLocalKeys, model, enums)
 	fmt.Fprintf(b, "// select%sSQLColumns maps API fields to database columns.\n", model.Name)
 	if includePrivate {
 		// An unnamed pointer receiver keeps this metadata helper allocation-free
@@ -1255,15 +1259,7 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 	for _, field := range model.Fields {
 		if localKey, ok := relationLocalKeys[field.Name]; ok {
 			fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
-			fmt.Fprintf(b, "\t\t\tcols = ensureSelectedColumn(cols, %q)\n", g.sqlColumn(localKey))
-			if localKey == primaryKey {
-				b.WriteString("\t\t\thasPrimaryKey = true\n")
-			}
-			continue
-		}
-		if localKey, ok := computedFieldLocalKey(model, field, enums); ok {
-			fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
-			fmt.Fprintf(b, "\t\t\tcols = ensureSelectedColumn(cols, %q)\n", g.sqlColumn(localKey))
+			fmt.Fprintf(b, "\t\t\tcols = selection.WithColumn(cols, %q)\n", g.sqlColumn(localKey))
 			if localKey == primaryKey {
 				b.WriteString("\t\t\thasPrimaryKey = true\n")
 			}
@@ -1274,7 +1270,7 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 			continue
 		}
 		fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
-		fmt.Fprintf(b, "\t\t\tcols = ensureSelectedColumn(cols, %q)\n", g.sqlColumn(field.Name))
+		fmt.Fprintf(b, "\t\t\tcols = selection.WithColumn(cols, %q)\n", g.sqlColumn(field.Name))
 		if field.Name == primaryKey {
 			b.WriteString("\t\t\thasPrimaryKey = true\n")
 		}
@@ -1286,13 +1282,23 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 	b.WriteString("}\n\n")
 }
 
-func generateSelectedColumnHelper(b *strings.Builder) {
-	b.WriteString("func ensureSelectedColumn(columns []string, name string) []string {\n")
-	b.WriteString("\tfor _, column := range columns {\n")
-	b.WriteString("\t\tif column == name { return columns }\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\treturn append(columns, name)\n")
-	b.WriteString("}\n\n")
+// Static reads and request-driven selectors must use the same keys for
+// ordinary, projected and aggregate relations, including non-ID joins.
+func (g *GeneratorContext) collectProjectionKeys(keys map[string]string, model *ast.ModelDecl, enums map[string]bool) {
+	relations := g.analyzeRelations(model, enums)
+	if len(relations) == 0 {
+		return
+	}
+	for _, relation := range relations {
+		keys[relation.FieldName] = relation.LocalKey
+	}
+	for _, field := range model.Fields {
+		if field.Computed != nil {
+			if relation, ok := computedFieldRelation(field, relations); ok {
+				keys[field.Name] = relation.LocalKey
+			}
+		}
+	}
 }
 
 func computedFieldLocalKey(model *ast.ModelDecl, field *ast.FieldDecl, enums map[string]bool) (string, bool) {
@@ -1715,7 +1721,7 @@ func (g *GeneratorContext) generateSelectedSQLFields(b *strings.Builder, model *
 	for _, field := range model.Fields {
 		if localKey, ok := computedFieldLocalKey(model, field, enums); ok {
 			if fieldID := g.modelFieldID(model.Name, field.Name); fieldID > 0 {
-				fmt.Fprintf(b, "\t\t\tif codec.FieldMaskHas(fieldMask, %d) { fields = ensureSelectedColumn(fields, %q) }\n",
+				fmt.Fprintf(b, "\t\t\tif codec.FieldMaskHas(fieldMask, %d) { fields = selection.WithColumn(fields, %q) }\n",
 					fieldID, g.sqlColumn(localKey))
 			}
 			continue

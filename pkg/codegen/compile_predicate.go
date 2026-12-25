@@ -190,6 +190,7 @@ func (c *compiler) compileFindChain(b *strings.Builder, model string, link chain
 	}
 	seedFindBuilder(b, model)
 	c.prepareAwaitQueryReceiver(b, link.expr)
+	c.projectQuery(b, model, link.expr)
 	if link.method == "find" && !findReturnsList(link) {
 		b.WriteString(".FirstRequired(ctx)")
 		return
@@ -198,7 +199,7 @@ func (c *compiler) compileFindChain(b *strings.Builder, model string, link chain
 	if findReturnsList(link) {
 		method = "all"
 	}
-	c.compileTerminalMethod(b, model, chainLink{method: method})
+	c.compileTerminalResult(b, model, chainLink{method: method})
 }
 
 func seedFindBuilder(b *strings.Builder, model string) {

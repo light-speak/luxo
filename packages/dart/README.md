@@ -399,7 +399,7 @@ HttpTransport createAuthenticatedTransport(
 
 ### Field Selection — End to End
 
-The magic of Luxo: your client selects fields, the server only serializes those fields, and the SQL only queries those columns.
+Use `$select` to choose which fields the server returns.
 
 ```dart
 final user = await transport.call<Map<String, Object?>>(
@@ -412,9 +412,9 @@ final user = await transport.call<Map<String, Object?>>(
 print(user);
 ```
 
-The server combines this explicit selection with business-logic fields and
-relationship keys. SQL may therefore include required primary/foreign keys
-that are not part of the selected response; omitted selection is not “all fields”.
+For ordinary reads, Luxo also queries columns needed for backend logic and
+relationship loading. These extra columns stay on the server. Public APIs
+returning structured values require a non-empty field selection.
 
 Generated output fields use `Selected<T>`. Check `isSelected` before reading
 `value`; a selected nullable field may still contain `null`. Input DTOs remain
