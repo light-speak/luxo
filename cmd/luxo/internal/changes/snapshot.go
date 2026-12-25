@@ -154,8 +154,11 @@ func (c *collector) walk(ctx context.Context, root *os.Root) fs.WalkDirFunc {
 			return err
 		}
 		if entry.IsDir() {
-			if !displayable(entry.Name()) || strings.HasPrefix(entry.Name(), ".") ||
-				(strings.HasPrefix(path, "origin/") && strings.Count(path, "/") > 1) {
+			// The compiler reads every direct module under origin, even a
+			// dot-prefixed one. Other trees exclude hidden directories.
+			module, source := strings.CutPrefix(path, "origin/")
+			if !displayable(entry.Name()) || (source && strings.Contains(module, "/")) ||
+				(!source && strings.HasPrefix(entry.Name(), ".")) {
 				return fs.SkipDir
 			}
 			return nil

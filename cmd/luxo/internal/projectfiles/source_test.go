@@ -10,7 +10,7 @@ func TestSourcePaths(t *testing.T) {
 		{"origin/shop.luxo", true},
 		{"origin/shop/count.luxo", true},
 		{"origin/shop/.count.luxo", true},
-		{"origin/.private/count.luxo", false},
+		{"origin/.private/count.luxo", true},
 		{"origin/shop/deeper/count.luxo", false},
 		{"origin/shop/count.luxo.bak", false},
 		{"other/count.luxo", false},
