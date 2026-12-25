@@ -205,10 +205,24 @@ func TestCompareIdentifiesStaleBaselineRelations(t *testing.T) {
 
 func TestRelationDisplayIncludesRemoteResolverIdentity(t *testing.T) {
 	mapping := relationMapping{target: "Customer", localKey: "customerId", remoteKey: "id", module: "billing", targetModule: "accounts", foreignKey: "uuid"}
-	line := mapping.display(relationName{"Order", "customer"})
+	line := mapping.display(relationName{"Order", "customer"}, false)
 	for _, part := range []string{"Order.customerId", "Customer.id", "billing", "accounts", "uuid"} {
 		if !strings.Contains(line, part) {
 			t.Errorf("missing %s in %s", part, line)
 		}
+	}
+}
+
+func TestChangedRelationsIdentifyModuleMove(t *testing.T) {
+	name := relationName{"Order", "customer"}
+	graph := func(module string) relationGraph {
+		return relationGraph{mappings: map[relationName]relationMapping{
+			name: {target: "Customer", localKey: "customerId", remoteKey: "id", module: module, targetModule: module},
+		}}
+	}
+	details := changedRelations(graph("shop"), graph("billing"))
+	if len(details) != 1 || details[0].Before == details[0].After ||
+		!strings.Contains(details[0].Before, "shop") || !strings.Contains(details[0].After, "billing") {
+		t.Fatalf("module move must identify both endpoints: %+v", details)
 	}
 }

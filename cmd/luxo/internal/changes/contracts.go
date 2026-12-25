@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/wire"
@@ -229,24 +230,57 @@ func matchesSchema(lf *lockfile.LockFile, doc *schema.Schema) bool {
 func matchesAPI(lf *lockfile.LockFile, name string, method *lockfile.APILock, api *schema.API) bool {
 	if api == nil || api.Name != name || api.ID != method.ID || api.Internal || api.Module != method.Service ||
 		api.Stream != (method.Mode == "stream" || method.Mode == "nativeStream") ||
-		api.Paginated != (method.Mode == "page") ||
+		(api.Stream && slices.Contains(api.Directives, "native") != (method.Mode == "nativeStream")) ||
+		!matchesPagination(method, api) ||
 		!matchesWireType(method.Result, valueOr(api.ReturnType, "Void"), api.ReturnList, api.ReturnNullable) ||
 		len(api.Params) != len(method.Params) || !matchesQuery(lf, method, api) {
 		return false
 	}
-	seen := make(map[string]bool, len(api.Params))
-	for _, param := range api.Params {
+	return len(api.Params) == 0 || matchesParams(lf, method, api.Params)
+}
+
+func matchesParams(lf *lockfile.LockFile, method *lockfile.APILock, params []schema.Param) bool {
+	// The lock already guarantees unique IDs. A matched ID therefore also
+	// identifies a unique name, independent of the exported parameter order.
+	var seen map[int]bool
+	if len(params) > 8 {
+		seen = make(map[int]bool, len(params))
+	}
+	for i := range params {
+		param := &params[i]
 		field, present := method.Params[param.Name]
 		typeName := valueOr(param.TypeName, param.Type.String())
-		if seen[param.Name] || !present || param.ID != field.ID ||
+		if !present || param.ID != field.ID ||
 			param.HasDefault != field.Missing().Optional() ||
 			!matchesWireType(field.Type, typeName, param.IsList, param.Nullable) ||
 			param.Type != publicModelFieldKind(lf, typeName) {
 			return false
 		}
-		seen[param.Name] = true
+		if seen != nil {
+			if seen[param.ID] {
+				return false
+			}
+			seen[param.ID] = true
+			continue
+		}
+		for j := range i {
+			if params[j].ID == param.ID {
+				return false
+			}
+		}
 	}
 	return true
+}
+
+func matchesPagination(method *lockfile.APILock, api *schema.API) bool {
+	if api.Paginated != (method.Mode == "page") {
+		return false
+	}
+	if !api.Paginated {
+		return api.DefaultPageSize == 0
+	}
+	size, err := strconv.Atoi(method.Params["pageSize"].Missing().Default)
+	return err == nil && size > 0 && size == api.DefaultPageSize
 }
 
 func matchesQuery(lf *lockfile.LockFile, method *lockfile.APILock, api *schema.API) bool {

@@ -94,10 +94,10 @@ func VisitFile(content, filename string, tokens []token.Token, lexErrs []lexer.E
 }
 
 func (s sourceFile) semanticError(problem semantic.Error) Issue {
-	code := cmp.Or(problem.Code, "semantic.error")
+	code := cmp.Or(problem.Code(), "semantic.error")
 	pos := problem.Pos
-	if problem.Reference != nil {
-		pos = *problem.Reference
+	if reference := problem.Reference(); reference != nil {
+		pos = *reference
 	}
 	if code == semantic.UnknownFieldCode || code == semantic.UnknownTypeCode || code == semantic.ViaMemberCode {
 		index, ok := s.tokenIndex(pos)
@@ -112,7 +112,7 @@ func (s sourceFile) semanticError(problem semantic.Error) Issue {
 		}
 	}
 	issue := s.at(pos, 0, "luxo/semantic", code, problem.Message)
-	issue.Suggestion = problem.Suggestion
+	issue.Suggestion = problem.Suggestion()
 	return issue
 }
 

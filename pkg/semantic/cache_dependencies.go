@@ -37,6 +37,48 @@ func (a *Analyzer) recordCacheModelRead(expr ast.Expr, model *ResolvedType) {
 		Name: model.Name, Module: a.typeOwners.ownerOf(model.Name)}
 }
 
+func (a *Analyzer) cacheViaCollections(files []*ast.File) map[*FieldInfo]string {
+	var collections map[*FieldInfo]string
+	for _, file := range files {
+		for _, model := range file.Models {
+			for _, field := range model.Fields {
+				via, _ := findAPIDirective(field.Directives, "via")
+				collection, _ := via.ViaFields()
+				if collection == "" {
+					continue
+				}
+				if collections == nil {
+					collections = make(map[*FieldInfo]string)
+				}
+				collections[a.types[model.Name].Fields[field.Name]] = collection
+			}
+		}
+	}
+	return collections
+}
+
+// A DSL member read loads the intermediate model as well as the target.
+// Resolve the collection on the receiver so inherited projections use its fields.
+func (a *Analyzer) addViaCacheDependency(node *cacheEffectNode, expression ast.Expr, collections map[*FieldInfo]string) {
+	member, ok := expression.(*ast.MemberExpr)
+	if !ok {
+		return
+	}
+	model := a.types[member.Object.GetTypeTag()]
+	if model == nil {
+		return
+	}
+	name, ok := collections[model.LookupField(member.Field)]
+	if !ok {
+		return
+	}
+	collection := model.LookupField(name)
+	if collection != nil && collection.Type != nil && collection.Type.Kind == TypeModel && collection.Type.IsList {
+		name := collection.Type.Name
+		node.addDependency(CacheDependency{Kind: CacheModelDependency, Name: name, Module: a.typeOwners.ownerOf(name)})
+	}
+}
+
 func (node *cacheEffectNode) addDependency(dependency CacheDependency) {
 	if node.dependencies == nil {
 		node.dependencies = make(map[CacheDependency]bool)

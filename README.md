@@ -146,7 +146,7 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 Go tags are `v1.0.0-beta.2`, `cmd/luxo/v1.0.0-beta.2`, `pkg/lux/pg/v1.0.0-beta.2`, `pkg/lux/nats/v1.0.0-beta.2`, `pkg/lux/cache/redis/v1.0.0-beta.2`, and `pkg/lux/storage/s3/v1.0.0-beta.2`.
 
-This checkout tests Swift interoperability at [`f6ca30f46896a293b3f6d778a792e27a9eb2c8db`](https://github.com/light-speak/luxo-swift/commit/f6ca30f46896a293b3f6d778a792e27a9eb2c8db). Use the Beta.2 SDK and server together for WebSocket draining and opt-in subscription recovery. The [new lock format](docs/reference.md#wire-compatibility) requires regenerating clients, gateways and services together.
+This checkout tests Swift interoperability at [`5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`](https://github.com/light-speak/luxo-swift/commit/5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a). Use the Beta.2 SDK and server together for WebSocket draining and opt-in subscription recovery. The [new lock format](docs/reference.md#wire-compatibility) requires regenerating clients, gateways and services together.
 
 </details>
 

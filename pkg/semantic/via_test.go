@@ -98,7 +98,7 @@ model Membership @noTime { id: Int @id userId: Int teamId: Int team: Team }
 `, "origin/membership/api.luxo")
 	result := analyzeModules(t, []*ast.File{user, remote})
 	for _, diagnostic := range result.Errors {
-		if diagnostic.Code == viaCollectionCode && strings.Contains(diagnostic.Message, "same module") {
+		if diagnostic.Code() == viaCollectionCode && strings.Contains(diagnostic.Message, "same module") {
 			echoed := user.Models[0].Fields[2].Directives[0].Args[0].Value.(*ast.MemberExpr)
 			if diagnostic.Pos != echoed.Object.GetPos() {
 				t.Fatalf("cross-module collection used the wrong location: %+v", diagnostic)

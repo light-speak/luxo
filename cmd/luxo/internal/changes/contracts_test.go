@@ -177,6 +177,84 @@ api checkOrders(limit: Int = 20): Int { return limit }`
 	}
 }
 
+func TestAPIParameterOrderAndDuplicates(t *testing.T) {
+	for _, args := range []string{
+		"a: Int, b: Int",
+		"a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int",
+		"a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int",
+	} {
+		dir := compiledProject(t, "api check("+args+"): Int { return a }")
+		s, err := readSnapshot(t.Context(), Input{Directory: dir}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := s.schema.APIs["check"].Params
+		slices.Reverse(params)
+		if !matchesSchema(s.lock, s.schema) {
+			t.Errorf("reordering %d parameters invalidated the contract", len(params))
+		}
+		params[len(params)-1] = params[0]
+		if matchesSchema(s.lock, s.schema) {
+			t.Errorf("duplicate in %d parameters hid a missing parameter", len(params))
+		}
+	}
+}
+
+func TestCompareRejectsStalePublicAPISchema(t *testing.T) {
+	const page = `model Product @noTime { id: Int @id }
+api browse(): [Product] @paginate { return [Product { id: 1 }] }`
+	const eventStream = `event Changed(value: Int)
+api watch(): Int @stream(Changed) { true }`
+	const nativeStream = `event Changed(value: Int)
+api watch(): Int @stream @native`
+	for _, tc := range []struct{ name, old, next string }{
+		{"pagination removed", page, strings.Replace(page, " @paginate", "", 1)},
+		{"pagination added", strings.Replace(page, " @paginate", "", 1), page},
+		{"pagination size", page, strings.Replace(page, "@paginate", "@paginate(defaultPageSize: 100)", 1)},
+		{"native stream", eventStream, nativeStream},
+		{"event stream", nativeStream, eventStream},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := compiledProject(t, tc.old), compiledProject(t, tc.next)
+			compareFixtures(t, before, after)
+			stale, err := os.ReadFile(filepath.Join(before, schemaPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeArtifact(t, after, schemaPath, string(stale))
+			for _, dirs := range [][2]string{{before, after}, {after, before}} {
+				report, err := Compare(t.Context(), Input{Directory: dirs[0]}, Input{Directory: dirs[1]})
+				if err == nil || !strings.Contains(err.Error(), "public API schema") || report.FormatVersion != 0 {
+					t.Fatalf("stale generated API Schema yielded report version %d / %v", report.FormatVersion, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompareRejectsInvalidPublicPaginationDefaults(t *testing.T) {
+	const source = `model Product @noTime @crud { id: Int @id }
+api choose(pageSize: Int = 20): Int { return pageSize }`
+	before := compiledProject(t, source)
+	for _, tc := range []struct {
+		name, api string
+		size      int
+	}{
+		{"missing on CRUD list", "listProducts", 0},
+		{"present on unary API", "choose", 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := compiledProject(t, source)
+			compareFixtures(t, before, after)
+			editPublicModelSchema(t, after, func(doc *schema.Schema) { doc.APIs[tc.api].DefaultPageSize = tc.size })
+			report, err := Compare(t.Context(), Input{Directory: before}, Input{Directory: after})
+			if err == nil || !strings.Contains(err.Error(), "public API schema") || report.FormatVersion != 0 {
+				t.Fatalf("invalid pagination metadata yielded report version %d / %v", report.FormatVersion, err)
+			}
+		})
+	}
+}
+
 func compiledProject(t testing.TB, source string) string {
 	t.Helper()
 	return compiledProjectWithLock(t, source, lockfile.New())
@@ -343,5 +421,56 @@ func TestFieldFactsRedactUnprintableSourceNames(t *testing.T) {
 	got := scope["Order.total · 字段元数据"].display
 	if strings.Contains(got, "sensitive") || !strings.Contains(got, "名称略") {
 		t.Fatalf("unexpected source label %q", got)
+	}
+}
+
+func TestSchemaArtifactEvidence(t *testing.T) {
+	base := compiledProject(t, publicModelFixture)
+	const id = "schema-artifact"
+	if slices.ContainsFunc(compareFixtures(t, base, base).Unknowns, func(u Unknown) bool { return u.ID == id }) {
+		t.Fatal("identical artifacts should not be flagged")
+	}
+	next := compiledProject(t, publicModelFixture)
+	editPublicModelSchema(t, next, func(doc *schema.Schema) {
+		doc.Models["Product"].Description = "do-not-export"
+	})
+	report := compareFixtures(t, base, next)
+	i := slices.IndexFunc(report.Unknowns, func(u Unknown) bool { return u.ID == id })
+	if len(report.Changes) != 0 || i < 0 || !slices.Equal(report.Unknowns[i].Evidence, []string{"baseline:" + schemaPath, "target:" + schemaPath}) {
+		t.Fatalf("expected both artifacts without claiming a contract change: %+v", report.Unknowns)
+	}
+	data, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(data), "do-not-export") {
+		t.Fatalf("unexpected Schema contents in report: %v", err)
+	}
+}
+
+func TestSchemaUsageChanges(t *testing.T) {
+	base, next := compiledProject(t, publicModelFixture), compiledProject(t, publicModelFixture)
+	editPublicModelSchema(t, next, func(doc *schema.Schema) {
+		doc.Models["Product"].Usage = schema.TypeUsageInputOutput
+		doc.Types["Profile"].Usage = schema.TypeUsageInput
+		doc.Sealeds["Marker"].Usage = schema.TypeUsageOutput
+	})
+	report := compareFixtures(t, base, next)
+	usage := reportChange(t, report, "sdk-contract")
+	if len(usage.Details) != 3 {
+		t.Fatalf("usage changes: %+v", usage.Details)
+	}
+	for name, expected := range map[string]string{"Product": "inputOutput", "Profile": "input", "Marker": "output"} {
+		if !slices.ContainsFunc(usage.Details, func(d Detail) bool {
+			return strings.Contains(d.Subject, name) && d.Before != d.After && d.After == expected
+		}) {
+			t.Fatalf("missing usage for %s: %+v", name, usage.Details)
+		}
+	}
+	editPublicModelSchema(t, next, func(doc *schema.Schema) {
+		doc.Models["Product"].Usage = "do-not-export"
+		doc.Types["Profile"].Usage = ""
+	})
+	report = compareFixtures(t, base, next)
+	data, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(data), "do-not-export") {
+		t.Fatalf("unexpected raw usage in report: %v", err)
 	}
 }

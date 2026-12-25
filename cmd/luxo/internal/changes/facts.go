@@ -114,6 +114,47 @@ func schemaFacts(doc *schema.Schema) facts {
 	return data
 }
 
+// Added and removed declarations are already represented by the lock.
+// Record only changed roles on matching declarations.
+func compareTypeUsage(before, after *schema.Schema, old, next facts) {
+	record := func(kind, name string, a, b schema.TypeUsage) {
+		if a == b {
+			return
+		}
+		subject := kind + " " + safeName(name) + " · 类型用途"
+		old[subject] = usageFact(a)
+		next[subject] = usageFact(b)
+	}
+	for name, m := range before.Models {
+		if other := after.Models[name]; other != nil {
+			record("模型", name, m.Usage, other.Usage)
+		}
+	}
+	for name, t := range before.Types {
+		if other := after.Types[name]; other != nil {
+			record("类型", name, t.Usage, other.Usage)
+		}
+	}
+	for name, s := range before.Sealeds {
+		if other := after.Sealeds[name]; other != nil {
+			record("sealed", name, s.Usage, other.Usage)
+		}
+	}
+}
+
+func usageFact(usage schema.TypeUsage) fact {
+	value := fact{raw: string(usage)}
+	switch usage {
+	case schema.TypeUsageInput, schema.TypeUsageOutput, schema.TypeUsageInputOutput, schema.TypeUsageUnused:
+		value.display = value.raw
+	case "":
+		value.display = "未声明"
+	default:
+		value.display = "未知（值略）"
+	}
+	return value
+}
+
 func listFact(items []string, source binding) fact {
 	return fact{strings.Join(items, "\x00"), fmt.Sprintf("%d 项（值略）", len(items)), source}
 }

@@ -54,19 +54,23 @@ func TestQuickFixOnlyForIllegalWidthVariants(t *testing.T) {
 }
 
 func TestDiagnosticScopeAndHints(t *testing.T) {
-	text := "api lookup(orderId: Int): Int { return orderId }"
+	text := "api lookup(orderId: Strng): Int { return 1 }"
 	pos := token.Position{Line: 1, Col: 12, Offset: 11, File: samplePath}
 	tokens, _ := lexer.New(text, samplePath).Tokenize()
 	other := token.Position{File: "origin/other.luxo"}
-	result := &semantic.Result{
-		Errors:   []semantic.Error{{Pos: other}, {Pos: pos, Message: "unknown", Suggestion: "did you mean?"}},
-		Warnings: []semantic.Warning{{Pos: other}, {Pos: pos, Message: "unused", NameLen: 7}},
+	file, parseErrors := parser.New(tokens).Parse(samplePath)
+	if len(parseErrors) != 0 {
+		t.Fatal(parseErrors)
 	}
+	result := semantic.AnalyzeModules([]*ast.File{file})
+	result.Errors = append(result.Errors, semantic.Error{Pos: other})
+	result.Warnings = []semantic.Warning{{Pos: other}, {Pos: pos, Message: "unused", NameLen: 7}}
 	issues := ForFile(text, samplePath, tokens, nil, nil, result)
 	if len(issues) != 2 {
 		t.Fatal(issues)
 	}
-	if d := issues[0]; d.Fix != nil || d.Suggestion != "did you mean?" || d.Message != "unknown" || d.Range.End.Character != 18 {
+	if d := issues[0]; d.Fix != nil || d.Suggestion != "did you mean 'String'?" || !strings.Contains(d.Message, "unknown type") ||
+		d.Range.Start.Character != 20 || d.Range.End.Character != 25 {
 		t.Fatalf("%+v", d)
 	}
 	if d := issues[1]; d.Severity != "warning" || d.Range.Start.Character != 11 || d.Range.End.Character != 18 || d.Code == "" {

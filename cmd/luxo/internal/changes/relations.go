@@ -78,22 +78,24 @@ func (g relationGraph) define(name relationName, mapping relationMapping) relati
 	return definition
 }
 
-func (d relationDefinition) display(name relationName) string {
+func (d relationDefinition) display(name relationName, moved bool) string {
 	if d.mapping.kind != schema.RelationVia {
-		return d.mapping.display(name)
+		return d.mapping.display(name, moved)
 	}
 	collection := relationName{name.model, d.path.Collection}
 	member := relationName{d.collection.target, d.path.Member}
 	return "via · " + collection.display() + " → " + member.display() + " · " +
-		d.collection.display(collection) + "；" + d.member.display(member)
+		d.collection.display(collection, moved) + "；" + d.member.display(member, moved)
 }
 
-func (m relationMapping) display(name relationName) string {
+func (m relationMapping) display(name relationName, moved bool) string {
 	local, remote := relationName{name.model, m.localKey}, relationName{m.target, m.remoteKey}
 	result := valueOr(safeName(string(m.kind)), "关系") + " · " +
 		local.display() + " → " + remote.display()
 	if m.module != m.targetModule {
 		result += " · 模块 " + valueOr(safeName(m.module), "未声明") + " → " + valueOr(safeName(m.targetModule), "未声明")
+	} else if moved {
+		result += " · 模块 " + valueOr(safeName(m.module), "未声明")
 	}
 	if m.foreignKey != "" {
 		result += " · 远端解析键 " + safeName(m.foreignKey)
@@ -160,16 +162,17 @@ func changedRelations(before, after relationGraph) []Detail {
 		if next, found := after.mappings[name]; found {
 			current := after.define(name, next)
 			if old != current {
-				details = append(details, Detail{Subject: "关系 " + name.display(), Before: old.display(name), After: current.display(name)})
+				moved := mapping.module != next.module || mapping.targetModule != next.targetModule
+				details = append(details, Detail{Subject: "关系 " + name.display(), Before: old.display(name, moved), After: current.display(name, moved)})
 			}
 		} else {
-			details = append(details, Detail{Subject: "关系 " + name.display(), Before: old.display(name), After: "无"})
+			details = append(details, Detail{Subject: "关系 " + name.display(), Before: old.display(name, false), After: "无"})
 		}
 	}
 	for name, next := range after.mappings {
 		if _, found := before.mappings[name]; !found {
 			current := after.define(name, next)
-			details = append(details, Detail{Subject: "关系 " + name.display(), Before: "无", After: current.display(name)})
+			details = append(details, Detail{Subject: "关系 " + name.display(), Before: "无", After: current.display(name, false)})
 		}
 	}
 	slices.SortFunc(details, func(a, b Detail) int {

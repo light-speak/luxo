@@ -9,6 +9,43 @@ import (
 	"testing"
 )
 
+func BenchmarkChangesMatchAPI(b *testing.B) {
+	const page = "model Product @noTime { id: Int @id }\napi browse(): [Product] @paginate"
+	const rows = " { return [Product { id: 1 }] }"
+	const eight = "a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int"
+	for _, sample := range []struct {
+		name, source string
+	}{
+		{"unary", "api browse(): Int { return 1 }"},
+		{"eightParams", "api browse(" + eight + "): Int { return a }"},
+		{"nineParams", "api browse(" + eight + ", i: Int): Int { return a }"},
+		{"defaultPage", page + rows},
+		{"customPage", page + "(defaultPageSize: 100)" + rows},
+		{"eventStream", "event Changed(value: Int)\napi browse(): Int @stream(Changed) { true }"},
+		{"nativeStream", "api browse(): Int @stream @native"},
+		{"stalePage", page + rows},
+	} {
+		b.Run(sample.name, func(b *testing.B) {
+			dir := compiledProject(b, sample.source)
+			s, err := readSnapshot(b.Context(), Input{Directory: dir}, false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			api, method := s.schema.APIs["browse"], s.lock.APIs["browse"]
+			valid := sample.name != "stalePage"
+			if !valid {
+				api.DefaultPageSize++
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if matchesAPI(s.lock, "browse", method, api) != valid {
+					b.Fatal("unexpected public API validation result")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkChangesCompareDirectories(b *testing.B) {
 	base := changesProject(b, oldFixture())
 	target := changesProject(b, requiredFixture())

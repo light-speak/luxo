@@ -26,8 +26,9 @@ func (a *Analyzer) validateCacheEffects(files []*ast.File) {
 		return
 	}
 	nodes, byName := a.cacheEffectNodes(files)
+	viaCollections := a.cacheViaCollections(files)
 	for _, node := range nodes {
-		a.scanCacheEffects(node, byName)
+		a.scanCacheEffects(node, byName, viaCollections)
 	}
 	propagateCacheEffects(nodes)
 	for _, node := range nodes {
@@ -74,7 +75,7 @@ func (a *Analyzer) cacheEffectNodes(files []*ast.File) ([]*cacheEffectNode, map[
 	return nodes, byName
 }
 
-func (a *Analyzer) scanCacheEffects(node *cacheEffectNode, byName map[callableKey]*cacheEffectNode) {
+func (a *Analyzer) scanCacheEffects(node *cacheEffectNode, byName map[callableKey]*cacheEffectNode, viaCollections map[*FieldInfo]string) {
 	ast.Walk(node.body, ast.Visitor{
 		Stmt: func(statement ast.Stmt) {
 			switch statement := statement.(type) {
@@ -89,6 +90,9 @@ func (a *Analyzer) scanCacheEffects(node *cacheEffectNode, byName map[callableKe
 		Expr: func(expression ast.Expr) {
 			if dependency, ok := a.cacheModelReads[expression]; ok {
 				node.addDependency(dependency)
+				if len(viaCollections) != 0 {
+					a.addViaCacheDependency(node, expression, viaCollections)
+				}
 			}
 			switch expression := expression.(type) {
 			case *ast.AsyncExpr:
