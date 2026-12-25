@@ -642,7 +642,7 @@ func TestVerifyTablesReportsMigrationMetadataFailures(t *testing.T) {
 				}}
 			}
 			operation := migrationOperation{db: db, dir: t.TempDir(), metadata: sample.metadata}
-			drifts, err := operation.verifyTables(t.Context(), nil)
+			drifts, err := operation.verifySchema(t.Context(), nil, nil)
 			if err == nil || !strings.Contains(err.Error(), sample.diagnostic) || drifts != nil {
 				t.Fatalf("verify reported incomplete metadata as healthy: drifts=%v err=%v", drifts, err)
 			}
