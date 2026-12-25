@@ -17,7 +17,7 @@ func (s *Schema) LookupModel(name string) *Model {
 // metadata. Prepare is not safe concurrently with requests or registration.
 // Call InferTypeUsage afterwards when API roots or field graphs have changed.
 func (s *Schema) Prepare() error {
-	if err := s.validateDeclarations(); err != nil {
+	if err := s.ValidateDeclarations(); err != nil {
 		return err
 	}
 	ids, err := s.validatedAPIIndex()

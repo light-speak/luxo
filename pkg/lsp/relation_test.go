@@ -523,29 +523,66 @@ func TestCompilerBackedSnippets(t *testing.T) {
 }
 
 func TestCreateManyIsAStaticModelOperation(t *testing.T) {
-	const model = "model Tag @noTime { id: Int @id name: String }\n"
+	const models = `model Tag @noTime { id: Int @id name: String }
+model Record @noTime { id: Int @id createMany: String }
+type Box { Tag: Tag }
+`
 	for _, test := range []struct {
-		source string
-		want   bool
+		name, source, other string
+		want                bool
 	}{
-		{"fn add(records: [Tag]) { Tag.| }", true},
-		{"fn one(record: Tag) { record.| }", false},
-		{"fn many(records: [Tag]) { records.| }", false},
-		{"fn filtered() { val q = Tag.where(id: 1) q.| }", false},
+		{"static", "fn probe(records: [Tag]) { Tag.|createMany(records) }", "where", true},
+		{"instance parameter", "fn probe(record: Tag) { val value = record.|name }", "name", false},
+		{"nullable parameter", "fn probe(record: Tag?) { val value = record?.|name }", "name", false},
+		{"list parameter", "fn probe(records: [Tag]) { val count = records.|size }", "size", false},
+		{"instance variable", "fn probe(record: Tag) { val row = record val value = row.|name }", "save", false},
+		{"query variable", "fn probe() { val q = Tag.where(id: 1) val window = q.|limit(1) }", "limit", false},
+		{"safe access on model", "fn probe() { val value = Tag?.|name }", "name", false},
+		{"parameter shadows model", "fn probe(Tag: Tag) { val value = Tag.|name }", "name", false},
+		{"local shadows model", "fn probe(record: Tag) { val Tag = record val value = Tag.|name }", "name", false},
+		{"model name copied to a local", "fn probe() { val row = Tag val value = row.|name }", "name", false},
+		{"model name copied to a shadow", "fn probe() { val Tag = Tag val value = Tag.|name }", "name", false},
+		{"nested local shadows model", "fn probe(record: Tag) { if true { val Tag = record val value = Tag.|name } }", "name", false},
+		{"nested binding does not escape", "fn probe(records: [Tag]) { if false { val Tag = records.first } Tag.|createMany(records) }", "where", true},
+		{"loop binding shadows model", "fn probe(records: [Tag]) { for Tag in records { val value = Tag.|name } }", "name", false},
+		{"loop binding does not escape", "fn probe(records: [Tag]) { for Tag in records { val value = Tag.name } Tag.|createMany(records) }", "where", true},
+		{"static call in shadow initializer", "fn probe(records: [Tag]) { val Tag = Tag.|createMany(records) }", "where", true},
+		{"api parameter shadows model", "api probe(Tag: Tag): String { return Tag.|name }", "name", false},
+		{"middleware local shadows model", "middleware probe { val Tag = Tag.find(id: 1) val value = Tag.|name }", "name", false},
+		{"listener binding shadows model", "event Changed(record: Tag) on Changed { Tag -> val value = Tag.|record }", "", false},
+		{"model inside a listener payload", "event Changed(record: Tag) on Changed { Tag -> val value = Tag.record.|name }", "name", false},
+		{"lambda parameter shadows model", "fn probe(records: [Tag]) { val values = records.map { Tag -> Tag.|name } }", "name", false},
+		{"transaction local shadows model", "fn probe(record: Tag) { transaction { val Tag = record val value = Tag.|name } }", "name", false},
+		{"async local shadows model", "fn probe(record: Tag) { async { val Tag = record val value = Tag.|name } }", "name", false},
+		{"await local shadows model", "fn probe(record: Tag) { val value = await { val Tag = record Tag.|name } }", "name", false},
+		{"member named like model", "fn probe(box: Box) { val value = box.Tag.|name }", "name", false},
+		{"field named createMany", "fn probe(record: Record) { val value = record.|createMany }", "createMany", false},
 	} {
-		s, doc, pos := relationFixture(t, model+test.source)
-		found := false
-		for _, item := range s.getCompletions(doc, pos) {
-			if item.Label == "createMany" {
-				found = true
-				if !strings.Contains(item.Detail, "createMany(records: [Tag]): [Tag]") {
-					t.Errorf("wrong input/output shape in completion: %q", item.Detail)
+		t.Run(test.name, func(t *testing.T) {
+			s, doc, pos := relationFixture(t, models+test.source)
+			if doc.File == nil || len(doc.File.Functions)+len(doc.File.APIs)+len(doc.File.Middlewares)+len(doc.File.Listeners) != 1 {
+				t.Fatal("fixture must retain the enclosing declaration")
+			}
+			if len(doc.File.Functions) == 1 && doc.File.Functions[0].Body == nil {
+				t.Fatal("fixture must retain the enclosing function body")
+			}
+			found := false
+			items := s.getCompletions(doc, pos)
+			for _, item := range items {
+				if item.Label == "createMany" && item.Kind == 2 {
+					found = true
+					if test.want && !strings.Contains(item.Detail, "createMany(records: [Tag]): [Tag]") {
+						t.Errorf("wrong input/output shape in completion: %q", item.Detail)
+					}
 				}
 			}
-		}
-		if found != test.want {
-			t.Errorf("%s: createMany present = %t", test.source, found)
-		}
+			if found != test.want {
+				t.Errorf("createMany method present = %t, want %t", found, test.want)
+			}
+			if test.other != "" && !slices.Contains(labelsOf(items), test.other) {
+				t.Errorf("missing existing completion %q", test.other)
+			}
+		})
 	}
 	if !strings.Contains(memberMethodDescription("createMany"), "Model.createMany(records)") {
 		t.Error("missing createMany hover")

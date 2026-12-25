@@ -25,6 +25,7 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		want, absent []string
 	}{
 		{"model", "fn edit() { Record.| }", []string{"find", "findFirst", "findMany", "deleteMany", "updateMany"}, []string{"delete", "update", "save", "upsert", "paginate"}},
+		{"safe access on a model", "fn edit() { Record?.| }", []string{"label"}, []string{"createMany", "where", "save"}},
 		{"row", "fn edit(record: Record) { record.| }", []string{"label", "delete", "update", "save"}, []string{"find", "deleteMany", "updateMany", "upsert", "paginate"}},
 		{"nullable row", "fn edit(record: Record?) { record?.| }", []string{"delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
 		{"model name shadowed", "fn edit(Record: Record) { Record.| }", []string{"label", "delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
@@ -51,6 +52,8 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		{"async shadow", "fn edit() { async { val Record = 1 Record.| } }", nil, []string{"createMany", "updateMany", "label"}},
 		{"await shadow", "fn edit() { await { val Record = 1 Record.| } }", nil, []string{"createMany", "updateMany", "label"}},
 		{"nested transaction query", "fn edit() { transaction { val q = Record.where() q.| } }", []string{"all", "where", "orderBy"}, []string{"createMany", "save"}},
+		{"incomplete middleware shadow", "middleware edit { val Record = Record.find(id: 1) Record.| }", []string{"label", "save"}, []string{"createMany", "updateMany"}},
+		{"incomplete listener shadow", "event Changed(record: Record) on Changed { Record -> Record.| }", nil, []string{"createMany", "updateMany", "label"}},
 		{"string with dot", "fn edit() { val hint = \"Record. |\" }", nil, []string{"createMany", "updateMany", "label"}},
 		{"loop block", "fn edit() { for id in 1..2 { val row = Record.find(id: id) row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"outer row inside loop", "fn edit() { val row = Record.find(id: 1) for id in 1..2 { row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
@@ -64,6 +67,58 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			server, doc, pos := relationFixture(t, completionQueryModel+test.source)
 			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), test.want, test.absent)
+		})
+	}
+}
+
+func TestLoopRowCompletion(t *testing.T) {
+	for _, test := range []struct {
+		name, source string
+		want, absent []string
+	}{
+		{"checked row", `fn edit(rows: [Record]) { for row in rows { row.up|date(label: "x") } }`, []string{"update"}, []string{"updateMany"}},
+		{"unfinished member", `fn edit(rows: [Record]) { for row in rows { row.|`, []string{"label", "update", "delete", "save"}, []string{"find", "deleteMany", "updateMany"}},
+		{"iterator name reused from list", `fn edit(rows: [Record]) { for rows in rows { rows.|`, []string{"update", "delete"}, []string{"updateMany"}},
+		{"local list alias", `fn edit(rows: [Record]) { val records = rows for row in records { row.|`, []string{"update", "delete"}, []string{"updateMany"}},
+		{"query result list", `fn edit() { val rows = Record.where(id: 1).all() for row in rows { row.|`, []string{"update", "delete"}, []string{"find", "updateMany"}},
+		{"filtered list", `fn edit() { for row in Record.find(where: id == 1) { row.|`, []string{"update", "delete"}, []string{"updateMany"}},
+		{"uncalled list function", `fn list(): [Record] { return [] } fn edit() { for row in list { row.|`, nil, []string{"label", "update", "delete"}},
+		{"query builder", `fn edit() { val rows = Record.where(id: 1) for row in rows { row.|`, nil, []string{"label", "update", "delete", "updateMany"}},
+		{"loop shadows model", `fn edit(rows: [Record]) { for Record in rows { Record.|`, []string{"label", "update", "delete"}, []string{"createMany", "updateMany"}},
+		{"nested row", `fn edit(rows: [Record]) { for row in rows { for index in 0..1 { row.|`, []string{"update", "delete"}, []string{"updateMany"}},
+		{"nested index shadows iterator", `fn edit(rows: [Record]) { for Record in rows { for Record in 0..1 { Record.|`, nil, []string{"label", "update", "delete", "updateMany"}},
+		{"scalar local shadows iterator", `fn edit(rows: [Record]) { for Record in rows { val Record = 1 Record.|`, nil, []string{"label", "update", "delete", "updateMany"}},
+		{"iterator ends with block", `fn edit(rows: [Record]) { for Record in rows {} Record.|`, []string{"label", "createMany", "updateMany"}, []string{"update", "delete"}},
+		{"for expression", `fn edit(rows: [Record]) { val picked = for row in rows { row.|`, []string{"update", "delete"}, []string{"updateMany"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, completionQueryModel+test.source)
+			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), test.want, test.absent)
+		})
+	}
+}
+
+func TestLoopRowCompletionSetterArguments(t *testing.T) {
+	const checked = `fn edit(rows: [Record]) { for row in rows { row.update(|label: "x") } }`
+	want := []string{"label", "secret"}
+	absent := []string{"where", "fixed", "inherited"}
+	server, doc, pos := relationFixture(t, completionQueryModel+checked)
+	checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), want, absent)
+
+	for _, test := range []struct {
+		name, source string
+		want, absent []string
+	}{
+		{"unfinished setter", `fn edit(rows: [Record]) { for Record in rows { Record.update(|`, want, absent},
+		{"scalar index", `fn edit(rows: [Record]) { for Record in rows { for Record in 0..1 { Record.update(|`, nil, want},
+		{"different parameter type", `fn edit(rows: [Int]) { for Record in rows { Record.update(|`, nil, want},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source, pos := markedPosition(t, completionQueryModel+test.source)
+			edited := *doc
+			edited.Content = source
+			edited.analysisRevision = 0
+			checkQueryCompletionLabels(t, server.getCRUDCompletions(&edited, pos), test.want, test.absent)
 		})
 	}
 }
@@ -92,6 +147,61 @@ func TestQueryCompletionOnlySuggestsAcceptedArguments(t *testing.T) {
 		t.Run(test.source, func(t *testing.T) {
 			server, doc, pos := relationFixture(t, completionQueryModel+"fn edit(record: Record) { "+test.source+" }")
 			checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), test.want, test.absent)
+		})
+	}
+}
+
+func TestQueryCompletionFollowsMutationFieldRules(t *testing.T) {
+	const models = `
+model Related @noTime { id: Int @id managedId: Int }
+model Base @noTime {
+  id: Int @serial
+  createdAt: DateTime
+  inheritedInternal: String @internal
+  inheritedFixed: String @immutable
+  inherited: String
+  overridden: String @internal
+}
+model Middle : Base @noTime {}
+model Alternate : Base @noTime { inherited: String @internal }
+model Managed : Middle, Alternate @soft {
+  updatedAt: DateTime
+  deletedAt: DateTime?
+  secret: String @internal
+  encrypted: String @encrypt
+  digest: String @hash
+  hidden: String @hidden
+  fixed: String @immutable
+  overridden: String
+  where: Boolean
+  label: String
+  related: [Related]
+  val computed: Int get @count(related)
+}
+model Manual : Middle @noTime {
+  id: Int @id
+  updatedAt: DateTime
+}
+model Automatic @noTime { id: UUID @id @auto label: String }
+`
+	for _, test := range []struct {
+		call string
+		want []string
+	}{
+		{"Managed.create(|)", []string{"deletedAt", "digest", "encrypted", "fixed", "hidden", "inherited", "inheritedFixed", "label", "overridden", "where"}},
+		{"row.update(|)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret"}},
+		{"Managed.where(id: 1).update(|)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret"}},
+		{"Managed.updateMany(|)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret", "where"}},
+		{"updateMany(Managed, |)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret", "where"}},
+		{"create(Manual, |)", []string{"createdAt", "id", "inherited", "inheritedFixed", "updatedAt"}},
+		{"manual.update(|)", []string{"createdAt", "id", "inherited", "inheritedInternal", "overridden", "updatedAt"}},
+		{"Automatic.create(|)", []string{"label"}},
+	} {
+		t.Run(test.call, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, models+"fn write(row: Managed, manual: Manual) { "+test.call+" }")
+			if got := labelsOf(server.getCRUDCompletions(doc, pos)); !slices.Equal(got, test.want) {
+				t.Fatalf("setter suggestions = %v, want %v", got, test.want)
+			}
 		})
 	}
 }
@@ -137,6 +247,27 @@ func TestQueryArgumentContextPreservesLocalShadowing(t *testing.T) {
 	} {
 		server, doc, pos := relationFixture(t, completionQueryModel+source)
 		checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), nil, []string{"where", "order", "label"})
+	}
+}
+
+func TestQueryArgumentBoundary(t *testing.T) {
+	for _, input := range []struct {
+		call, method string
+	}{
+		{"Record.create(label: wrap([1, 2]), fi|xed: 2)", "create"},
+		{"Record.create(label: { fi|xed: 2 })", ""},
+		{"Record.create(label: [fi|xed])", ""},
+	} {
+		_, doc, pos := relationFixture(t, completionQueryModel+"fn edit() { "+input.call+" }")
+		if method, _ := getQueryArgumentContext(doc, pos); method != input.method {
+			t.Errorf("%s: got method %q, want %q", input.call, method, input.method)
+		}
+	}
+	_, doc, pos := relationFixture(t, completionQueryModel+"fn edit() { unknown().| }")
+	cursor, _ := cursorAt(doc.Content, pos)
+	dot, _ := tokenIndex(doc.Tokens, cursor.offset-1)
+	if receiver := (queryCompletionScope{doc: doc}).receiverAtDot(dot); receiver.model != nil {
+		t.Fatal("an unresolved call must not supply a model")
 	}
 }
 
@@ -190,4 +321,37 @@ func TestQueryReceiverCompletionBeforeReanalysis(t *testing.T) {
 	edited.Content = source
 	edited.analysisRevision = 0
 	checkQueryCompletionLabels(t, server.getCompletions(&edited, pos), []string{"save", "delete", "update"}, []string{"deleteMany", "updateMany"})
+}
+
+func TestQueryArgumentCompletionBeforeReanalysis(t *testing.T) {
+	for _, test := range []struct {
+		name, source string
+		want, absent []string
+	}{
+		{"model", "fn edit() { Record.find(|", []string{"where", "order", "label"}, nil},
+		{"row", "fn edit(row: Record) { row.update(|", []string{"label", "secret"}, []string{"where"}},
+		{"chain", "fn edit() { Record.where(id: 1).update(|", []string{"label", "secret"}, []string{"where"}},
+		{"local model shadow", "fn edit(Record: Int) { Record.find(|", nil, []string{"where", "order", "label"}},
+		{"safe model access", "fn edit() { Record?.find(|", nil, []string{"where", "order", "label"}},
+		{"builtin", "fn edit() { findMany(Record, |", []string{"where", "order", "label"}, nil},
+		{"local builtin shadow", "fn edit(findMany: Int) { findMany(Record, |", nil, []string{"where", "order", "label"}},
+		{"ordinary call", "fn edit() { print(|", nil, []string{"where", "order", "label"}},
+		{"no call", "Record|", nil, []string{"where", "order", "label"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, original, _ := relationFixture(t, completionQueryModel+"fn edit() { Record| }")
+			source, pos := markedPosition(t, completionQueryModel+test.source)
+			server.docs.analyzeMu.Lock()
+			defer server.docs.analyzeMu.Unlock()
+			edited := server.docs.Update(original.URI, original.Version+1, source)
+			defer server.docs.debounceTimer.Stop()
+			if edited.analysisRevision != 0 || edited.File != original.File || edited.Result != original.Result {
+				t.Fatal("expected an updated document awaiting analysis")
+			}
+			checkQueryCompletionLabels(t, server.getCRUDCompletions(edited, pos), test.want, test.absent)
+			if test.name == "model" {
+				checkQueryCompletionLabels(t, server.getCompletions(edited, pos), test.want, nil)
+			}
+		})
+	}
 }

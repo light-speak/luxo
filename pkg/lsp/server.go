@@ -1676,13 +1676,19 @@ func (s *Server) resolveDefinition(doc *Document, word string, pos Position) *to
 		}
 		return &field.Pos
 	}
+	named := doc.File != nil && doc.IsNamedArgLabel(pos)
+	if named {
+		if definition, handled := findCRUDFieldDefinition(doc, word, pos); handled {
+			return definition
+		}
+	}
 	if p := resolveGlobalDefinition(doc, word); p != nil {
 		return p
 	}
 	if doc.File == nil {
 		return nil
 	}
-	return resolveLocalDefinition(doc, word, pos)
+	return resolveLocalDefinition(doc, word, pos, named)
 }
 
 // resolveGlobalDefinition checks types, symbols, and enum values from semantic results.
@@ -1710,8 +1716,8 @@ func findEnumValueDefinition(doc *Document, word string) *token.Position {
 	return nil
 }
 
-// resolveLocalDefinition checks position-dependent definitions (scope, my.load, member, local, CRUD).
-func resolveLocalDefinition(doc *Document, word string, pos Position) *token.Position {
+// resolveLocalDefinition checks position-dependent definitions after global lookups.
+func resolveLocalDefinition(doc *Document, word string, pos Position, named bool) *token.Position {
 	if doc.IsInsideScopeDirective(pos) {
 		if p := findScopeDefinition(doc, word); p != nil {
 			return p
@@ -1722,8 +1728,8 @@ func resolveLocalDefinition(doc *Document, word string, pos Position) *token.Pos
 			return p
 		}
 	}
-	if doc.IsNamedArgLabel(pos) {
-		return resolveNamedArgDefinition(doc, word, pos)
+	if named {
+		return findObjectFieldDefinition(doc, word, pos)
 	}
 	if doc.IsAfterDot(pos) {
 		if p := findMemberFieldDefinition(doc, word, pos); p != nil {
@@ -1904,22 +1910,6 @@ func findCRUDBareFieldDefinition(doc *Document, fieldName string, pos Position) 
 		return nil
 	}
 	return findFieldInType(doc.File, modelName, fieldName)
-}
-
-// resolveNamedArgDefinition resolves a named arg key to a field definition.
-func resolveNamedArgDefinition(doc *Document, word string, pos Position) *token.Position {
-	if p := findCRUDFieldDefinition(doc, word, pos); p != nil {
-		return p
-	}
-	// named arg keys in CRUD calls are query parameters, not variable references
-	funcName, _ := doc.FindEnclosingCall(pos)
-	if isCRUDFunc(funcName) {
-		return nil
-	}
-	if p := findObjectFieldDefinition(doc, word, pos); p != nil {
-		return p
-	}
-	return nil
 }
 
 // findMemberFieldDefinition resolves member access to a type's field definition.
@@ -2147,30 +2137,38 @@ func findParamByName(params []*ast.ParamDecl, name string) *token.Position {
 	return nil
 }
 
-// findCRUDFieldDefinition resolves a named arg label in a CRUD call to a model field definition.
-// e.g., find(Order, id: id) — clicking on "id:" jumps to Order.id field.
-func findCRUDFieldDefinition(doc *Document, fieldName string, pos Position) *token.Position {
-	funcName, modelName := doc.FindEnclosingCall(pos)
-	if !isCRUDFunc(funcName) || modelName == "" {
-		return nil
-	}
-	// CRUD params like "where", "id", "orderBy" are not model fields
-	if isCRUDParam(fieldName) {
-		return nil
-	}
+// findCRUDFieldDefinition resolves field labels before global symbols can claim them.
+func findCRUDFieldDefinition(doc *Document, fieldName string, pos Position) (*token.Position, bool) {
 	if doc.File == nil {
-		return nil
+		return nil, false
 	}
-	for _, m := range doc.File.Models {
-		if m.Name == modelName {
-			for _, f := range m.Fields {
-				if f.Name == fieldName {
-					return &f.Pos
-				}
-			}
+	method, receiver := getQueryArgumentContext(doc, pos)
+	if receiver.model == nil || !receiver.allowsMethod(method) {
+		return nil, false
+	}
+	if isCRUDFieldLabel(method, fieldName) {
+		if field := receiver.model.LookupField(fieldName); field != nil {
+			return &field.Pos, true
 		}
 	}
-	return nil
+	return nil, true
+}
+
+func isCRUDFieldLabel(method, name string) bool {
+	switch method {
+	case "create", "where":
+		return true
+	case "update", "updateMany":
+		return name != "where"
+	case "find", "findFirst", "findMany":
+		switch name {
+		case "where", "order", "limit", "offset":
+			return false
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // findObjectFieldDefinition resolves a named arg label in an object construction
@@ -2195,14 +2193,10 @@ func (s *Server) getCRUDCompletions(doc *Document, pos Position) []CompletionIte
 	if receiver.model == nil || !receiver.allowsMethod(method) {
 		return nil
 	}
-	switch method {
-	case "find", "findMany", "findFirst", "where", "orderBy", "create", "update", "updateMany":
-		return queryFieldCompletions(receiver.model, method, getCRUDParamCompletions(method))
-	case "deleteMany":
+	if method == "deleteMany" {
 		return getCRUDParamCompletions(method)
-	default:
-		return nil
 	}
+	return queryFieldCompletions(doc.Result, receiver.model, method, getCRUDParamCompletions(method))
 }
 
 func getCRUDParamCompletions(funcName string) []CompletionItem {
@@ -2224,14 +2218,6 @@ func getCRUDParamCompletions(funcName string) []CompletionItem {
 func isCRUDFunc(name string) bool {
 	switch name {
 	case "find", "create", "update", "delete":
-		return true
-	}
-	return false
-}
-
-func isCRUDParam(name string) bool {
-	switch name {
-	case "where", "id", "order", "limit", "offset":
 		return true
 	}
 	return false

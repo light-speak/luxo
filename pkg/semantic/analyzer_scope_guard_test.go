@@ -34,6 +34,7 @@ func TestScopeQueryPreservesValidForms(t *testing.T) {
 	for _, expression := range []string{
 		`where`,
 		`where()`,
+		`where(active && !it.active)`,
 		`orderBy().limit(2)`,
 		`limit(2).where(id > 0)`,
 		`offset(START).where(id > 0).limit(1)`,
@@ -41,9 +42,109 @@ func TestScopeQueryPreservesValidForms(t *testing.T) {
 	} {
 		t.Run(expression, func(t *testing.T) {
 			expectNoErrors(t, analyze(t, `val START = 1
-model Item @noTime { id: Int @id scope visible = `+expression+` }
+model Item @noTime { id: Int @id active: Boolean scope visible = `+expression+` }
 api scoped(): [Item] @scope(visible) { return Item.all() }`))
 		})
+	}
+}
+
+func TestScopeWhereResolvesBoundSQLValues(t *testing.T) {
+	for _, sample := range []struct {
+		name, declaration, tag string
+	}{
+		{"named load", `= where(id: Flag.load(42)?.value ?: 1)`, "Int"},
+		{"comparison load", `= where(id <= (Flag.load(42)?.value ?: 1))`, "Int"},
+		{"lambda string", `= where { row -> row.title.startsWith(Flag.load(42)?.label ?: "") }`, "String"},
+		{"enum value", `= where(status: Status.OPEN)`, "Status"},
+		{"named value membership", `= where(active: Flag.find(id: 42).value in [1])`, "Boolean"},
+		{"parameter and timestamp", `(days: Int) = where(createdAt > now() - days.days)`, "DateTime"},
+		{"identity", `= where(id == my.id)`, "Int"},
+		{"boolean value", `= where(allows())`, "Boolean"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, `enum Status { OPEN CLOSED }
+model Flag @noTime { id: Int @id value: Int label: String }
+model Article { id: Int @id title: String status: Status active: Boolean scope allowed `+sample.declaration+` }
+fn allows(): Boolean { return true }`)
+			expectNoErrors(t, result)
+			where := result.Files[0].Models[1].Scopes[0].Expr.(*ast.CallExpr)
+			argument := where.Args[0]
+			value := argument.Value
+			if argument.Name == "" {
+				if lambda, ok := value.(*ast.LambdaExpr); ok {
+					body, _ := lambda.SingleExpression()
+					value = body.(*ast.CallExpr).Args[0].Value
+				} else if binary, ok := value.(*ast.BinaryExpr); ok {
+					value = binary.Right
+				}
+			}
+			if value.GetTypeTag() != sample.tag || value.IsNullable() || value.IsListType() {
+				t.Fatalf("scope value must resolve to %s, got %s (nullable %v, list %v)", sample.tag, value.GetTypeTag(), value.IsNullable(), value.IsListType())
+			}
+			if choice, ok := value.(*ast.ElvisExpr); ok {
+				member := choice.Left.(*ast.MemberExpr)
+				load := member.Object.(*ast.CallExpr)
+				if member.GetTypeTag() != sample.tag || !member.IsNullable() || load.GetTypeTag() != "Flag" || !load.IsNullable() || !load.IsModelType() {
+					t.Fatalf("safe member and load must retain their nullable types, got %#v and %#v", member, load)
+				}
+			}
+		})
+	}
+}
+
+func TestScopeWhereRejectsInvalidBoundSQLValues(t *testing.T) {
+	for _, sample := range []struct{ expression, diagnostic string }{
+		{`where(id: Flag.load("bad")?.value ?: 1)`, "load key expects 'Int'"},
+		{`where(id > (Flag.load(it.id)?.value ?: 1))`, "query value must be row-independent"},
+		{`where { row -> id == (Flag.load(row.id)?.value ?: 1) }`, "query value must be row-independent"},
+		{`where(it.id > 0 && id <= missingValue())`, "undefined: 'missingValue'"},
+		{`where { row -> return row.id > 0 }`, "where requires a single predicate expression"},
+		{`where(1 + "value")`, "requires numeric types"},
+	} {
+		t.Run(sample.expression, func(t *testing.T) {
+			result := analyze(t, `model Flag @noTime { id: Int @id value: Int }
+model Article @noTime { id: Int @id scope allowed = `+sample.expression+` }`)
+			expectError(t, result, sample.diagnostic)
+		})
+	}
+}
+
+func TestScopeWherePreservesExplicitAuthSubject(t *testing.T) {
+	result := analyze(t, `model User @noTime @withAuth(stores: [id], default: true) { id: String @id }
+model Admin @noTime @withAuth(stores: [id]) { id: Int @id }
+model Article @noTime { id: Int @id scope mine = where(id == my.id) }
+api listArticles(): [Article] @auth(subject: Admin) @scope(mine)`)
+	expectNoErrors(t, result)
+	where := result.Files[0].Models[2].Scopes[0].Expr.(*ast.CallExpr)
+	member := where.Args[0].Value.(*ast.BinaryExpr).Right
+	if member.GetTypeTag() != "" {
+		t.Fatalf("scope without a fixed auth subject must retain legacy identity lowering, got %q", member.GetTypeTag())
+	}
+}
+
+func TestScopeWherePreservesUntypedIdentityField(t *testing.T) {
+	result := analyze(t, `model Article @noTime { id: Int @id owner: String scope mine = where(owner: my.legacyClaim) }`)
+	expectNoErrors(t, result)
+	where := result.Files[0].Models[0].Scopes[0].Expr.(*ast.CallExpr)
+	if got := where.Args[0].Value.GetTypeTag(); got != "" {
+		t.Fatalf("scope must keep legacy lowering for a claim without a declared type, got %q", got)
+	}
+}
+
+func TestScopeWhereRefreshesIdentityTypeAcrossAnalyses(t *testing.T) {
+	article := parseFileWithName(t, `model Article @noTime { id: Int @id owner: String scope mine = where(owner: my.id + "suffix") }`, "article.luxo")
+	user := parseFileWithName(t, `model User @noTime @withAuth(stores: [id], default: true) { id: String @id }`, "user.luxo")
+	admin := parseFileWithName(t, `model Admin @noTime @withAuth(stores: [id]) { id: Int @id }`, "admin.luxo")
+	where := article.Models[0].Scopes[0].Expr.(*ast.CallExpr)
+	value := where.Args[0].Value.(*ast.BinaryExpr)
+	member := value.Left.(*ast.MemberExpr)
+	expectNoErrors(t, Analyze([]*ast.File{user, article}))
+	if member.GetTypeTag() != "String" || value.GetTypeTag() != "String" {
+		t.Fatalf("scope must resolve the agreed identity type, got %q and %q", member.GetTypeTag(), value.GetTypeTag())
+	}
+	expectNoErrors(t, Analyze([]*ast.File{user, admin, article}))
+	if member.GetTypeTag() != "" || member.Object.GetTypeTag() != "" || value.GetTypeTag() != "" {
+		t.Fatalf("scope must discard previous inferred types when subjects disagree, got %q, %q and %q", member.GetTypeTag(), member.Object.GetTypeTag(), value.GetTypeTag())
 	}
 }
 
@@ -140,6 +241,8 @@ fn findItems(): [Item] { return Item.all() }
 		diagnostic string
 	}{
 		{`api scoped(): [Item] @scope(visible) { return [] }`, "@scope requires a directly scoped query"},
+		{`api scoped(): Item @scope(visible) { return Item.create(id: 1) }`, "@scope requires a directly scoped query"},
+		{`api scoped(): [Item] @scope(visible) { return Item.createMany([Item { id: 1 }]) }`, "@scope requires a directly scoped query"},
 		{`api scoped(): [Item] @scope(visible) { return findItems() }`, "@scope requires a directly scoped query"},
 		{`api scoped(): [Item] @scope(visible) { Other.deleteMany() return [] }`, "@scope requires a directly scoped query"},
 		{`api scoped(): Int @scope(visible) { return Item.count() + Other.count() }`, "@scope requires a directly scoped query"},
@@ -160,6 +263,27 @@ api scopedDelete(): Int @scope(visible) { return deleteMany(Item, where: id > 0)
 type ScopeSummary { key: Int total: Int }
 api scopedGroups(): [ScopeSummary] @scope(visible) {
   return Item.groupBy { it.id }.select { ScopeSummary { key: it.key, total: it.count() } }
+}
+`))
+}
+
+func TestScopeRejectsLoadsThatCannotApplyItsFilter(t *testing.T) {
+	const models = `
+model Item @noTime { id: Int @id scope visible = where(id > 1) }
+model Other @noTime { id: Int @id scope visible = where(id > 2) }
+`
+	for _, source := range []string{
+		`api scoped(id: Int): Item? @scope(visible) { return Item.load(id) }`,
+		`api scoped(id: Int): Item? @scope(visible) { Item.count() return Item.load(id) }`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			expectError(t, analyze(t, models+source), "@scope cannot filter load for 'Item'. Use find or an explicit filtered query")
+		})
+	}
+	expectNoErrors(t, analyze(t, models+`
+api scoped(id: Int): Item @scope(visible) {
+ Other.load(id)
+ return Item.find(id)
 }
 `))
 }
@@ -201,6 +325,72 @@ api unrelatedWindow(): [Item] @scope(limited) {
   return Item.all()
 }
 `))
+}
+
+func TestScopeGuardsDistinguishBuilderFromSameNamedModel(t *testing.T) {
+	const models = `
+model Item @noTime {
+  id: Int @id
+  value: Int
+  scope visible = where(id > 0)
+  scope limited = where(id > 0).limit(1)
+}
+model ItemQueryBuilder @noTime {
+  id: Int @id
+  value: Int
+  scope active = where(id > 0)
+}
+`
+	for _, source := range []string{
+		`api selected(): [Item] @scope(limited) { ItemQueryBuilder.count() return Item.all() }`,
+		`api selected(id: Int): [Item] @scope(visible) { ItemQueryBuilder.load(id) return Item.all() }`,
+		`api selected(): [ItemQueryBuilder] @scope(active) {
+  val query = Item.where(id > 0)
+  query.update(value: 1)
+  return ItemQueryBuilder.all()
+}`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			expectNoErrors(t, analyze(t, models+source))
+		})
+	}
+	expectError(t, analyze(t, models+`
+api selected(): [Item] @scope(limited) {
+  val query = Item.where(id > 0)
+  query.count()
+  return Item.all()
+}
+`), "@scope limit conflicts with the query")
+}
+
+func TestQueryBuilderMetadataIsRecomputed(t *testing.T) {
+	initial := analyze(t, `
+model Item @noTime { id: Int @id }
+model ItemQueryBuilder @noTime { id: Int @id }
+fn countRows(): Int {
+  val query = Item.where()
+  return query.count()
+}
+`)
+	expectNoErrors(t, initial)
+	files := initial.Files
+	call := files[0].Functions[0].Body.Stmts[1].(*ast.ReturnStmt).Value.(*ast.CallExpr)
+	receiver := call.Func.(*ast.MemberExpr).Object.(*ast.Ident)
+	if !receiver.IsQueryBuilderType() || ast.QueryReceiverModelName(receiver) != "Item" {
+		t.Fatalf("wrong builder metadata: %+v", receiver.TypeTagged)
+	}
+	receiver.Name = "ItemQueryBuilder"
+	expectNoErrors(t, Analyze(files))
+	if receiver.IsQueryBuilderType() || ast.QueryReceiverModelName(receiver) != "ItemQueryBuilder" {
+		t.Fatalf("wrong concrete model metadata: %+v", receiver.TypeTagged)
+	}
+	receiver.Name = "query"
+	expectNoErrors(t, Analyze(files))
+	receiver.Name = "missing"
+	expectError(t, Analyze(files), "undefined: 'missing'")
+	if receiver.IsQueryBuilderType() || ast.QueryReceiverModelName(receiver) != "" {
+		t.Fatalf("unresolved expression kept its builder metadata: %+v", receiver.TypeTagged)
+	}
 }
 
 func TestScopeRejectsRepeatedWindows(t *testing.T) {

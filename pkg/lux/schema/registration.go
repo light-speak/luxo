@@ -2,42 +2,85 @@ package schema
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/light-speak/luxo/pkg/lux/codec"
 )
 
+// Each set checks a single declaration of known size. Use a bounded scan
+// for short declarations and maps for larger ones.
+const inlineIdentifiers = 8
+
 type identifierSet struct {
-	ids     map[int]struct{}
-	names   map[string]struct{}
-	owner   string
-	maximum int
+	smallIDs   [inlineIdentifiers]int
+	smallNames [inlineIdentifiers]string
+	count      int
+	ids        map[int]struct{}
+	names      map[string]struct{}
+	maximum    int
 }
 
-func newIdentifierSet(owner string, maximum, count int) identifierSet {
-	return identifierSet{ids: make(map[int]struct{}, count), names: make(map[string]struct{}, count), owner: owner, maximum: maximum}
+func newIdentifierSet(maximum, count int) identifierSet {
+	if count <= inlineIdentifiers {
+		return identifierSet{maximum: maximum}
+	}
+	return identifierSet{ids: make(map[int]struct{}, count), names: make(map[string]struct{}, count), maximum: maximum}
 }
 
-func (set identifierSet) add(name string, id int) error {
+type declarationPath struct {
+	name, variant string
+}
+
+func (p declarationPath) String() string {
+	if p.variant == "" {
+		return p.name
+	}
+	return p.name + "." + p.variant
+}
+
+// Keep diagnostic strings separate so a failed check can format the owner
+// without making both scratch maps escape on the successful path.
+func (set *identifierSet) add(owner declarationPath, name string, id int) error {
 	if name == "" || id <= 0 || id > set.maximum {
-		return fmt.Errorf("schema: %s member %q ID %d must be in 1..%d with a nonempty name", set.owner, name, id, set.maximum)
+		return fmt.Errorf("schema: %s member %q ID %d must be in 1..%d with a nonempty name", owner, name, id, set.maximum)
+	}
+	if set.ids == nil {
+		if slices.Contains(set.smallIDs[:set.count], id) {
+			return owner.duplicateID(id)
+		}
+		if slices.Contains(set.smallNames[:set.count], name) {
+			return owner.duplicateName(name)
+		}
+		set.smallIDs[set.count], set.smallNames[set.count] = id, name
+		set.count++
+		return nil
 	}
 	if _, exists := set.ids[id]; exists {
-		return fmt.Errorf("schema: %s has duplicate ID %d", set.owner, id)
+		return owner.duplicateID(id)
 	}
 	if _, exists := set.names[name]; exists {
-		return fmt.Errorf("schema: %s has duplicate name %q", set.owner, name)
+		return owner.duplicateName(name)
 	}
 	set.ids[id], set.names[name] = struct{}{}, struct{}{}
 	return nil
+}
+
+func (p declarationPath) duplicateID(id int) error {
+	return fmt.Errorf("schema: %s has duplicate ID %d", p, id)
+}
+
+func (p declarationPath) duplicateName(name string) error {
+	return fmt.Errorf("schema: %s has duplicate name %q", p, name)
 }
 
 func validateFields(name string, fields []Field) error {
 	if name == "" {
 		return fmt.Errorf("schema: declaration must have a nonempty name")
 	}
-	set := newIdentifierSet(name, codec.MaxSelectionFieldID, len(fields))
-	for _, field := range fields {
-		if err := set.add(field.Name, field.ID); err != nil {
+	set := newIdentifierSet(codec.MaxSelectionFieldID, len(fields))
+	for i := range fields {
+		field := &fields[i]
+		if err := set.add(declarationPath{name: name}, field.Name, field.ID); err != nil {
 			return err
 		}
 		if !field.Type.valid() {
@@ -54,9 +97,9 @@ func validateAPIDefinition(a *API) error {
 	if a.Name == "" || a.ID <= 0 || a.ID > codec.MaxAPIID {
 		return fmt.Errorf("schema: API %q ID %d must be in 1..%d with a nonempty name", a.Name, a.ID, codec.MaxAPIID)
 	}
-	set := newIdentifierSet(a.Name, codec.MaxParameterID, len(a.Params))
+	set := newIdentifierSet(codec.MaxParameterID, len(a.Params))
 	for _, param := range a.Params {
-		if err := set.add(param.Name, param.ID); err != nil {
+		if err := set.add(declarationPath{name: a.Name}, param.Name, param.ID); err != nil {
 			return err
 		}
 		if !param.Type.valid() {
@@ -83,7 +126,10 @@ func (s *Schema) validatedAPIIndex() (map[int]string, error) {
 	return ids, nil
 }
 
-func (s *Schema) validateDeclarations() error {
+// ValidateDeclarations checks model, type and sealed declarations, via paths
+// and sealed references without building runtime indexes. Use Prepare to also
+// validate API identities and make a decoded Schema ready to serve requests.
+func (s *Schema) ValidateDeclarations() error {
 	if s == nil {
 		return fmt.Errorf("schema: nil runtime schema")
 	}
@@ -105,9 +151,9 @@ func (s *Schema) validateDeclarations() error {
 		if err := validateFields(name, decl.Fields); err != nil {
 			return err
 		}
-		for _, field := range decl.Fields {
-			if field.RelationKind == RelationVia {
-				return fmt.Errorf("schema: via path %s.%s must declare a model list relation", name, field.Name)
+		for i := range decl.Fields {
+			if decl.Fields[i].RelationKind == RelationVia {
+				return fmt.Errorf("schema: via path %s.%s must declare a model list relation", name, decl.Fields[i].Name)
 			}
 		}
 	}

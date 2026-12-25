@@ -84,6 +84,45 @@ func TestCreateManyRequiresMatchingInputParameter(t *testing.T) {
 	}
 }
 
+func TestCreateManyProjectsDeclaredSoftDeleteColumn(t *testing.T) {
+	const source = `
+model ExplicitTag @soft @noTime { id: Int @id deletedAt: DateTime? }
+model ImplicitTag @soft @noTime { id: Int @id }
+model InternalTag @soft @noTime { id: Int @id deletedAt: DateTime? @internal }
+fn createOne(id: Int, whenDeleted: DateTime): ExplicitTag {
+  return ExplicitTag.create(id: id, deletedAt: whenDeleted)
+}
+fn createExplicit(rows: [ExplicitTag]): [ExplicitTag] { return ExplicitTag.createMany(rows) }
+fn createImplicit(rows: [ImplicitTag]): [ImplicitTag] { return ImplicitTag.createMany(rows) }
+fn createInternal(rows: [InternalTag]): [InternalTag] { return InternalTag.createMany(rows) }
+`
+	result := analyzePermissionFixture(t, source)
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	ids := StableIDs{ModelFields: map[string]map[string]int{
+		"ExplicitTag": {"id": 1, "deletedAt": 2},
+		"ImplicitTag": {"id": 1, "deletedAt": 2},
+		"InternalTag": {"id": 1, "deletedAt": 2},
+	}}
+	g := mustNewGenerator(t, GeneratorConfig{Driver: DriverPG, IDs: ids})
+	files, err := g.Generate(result, "generated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(files.Files["handler.gen.go"]), ".SetDeletedAt(") {
+		t.Fatal("single create did not bind the declared deletedAt")
+	}
+	batch := string(files.Files["create_many.gen.go"])
+	for name, want := range map[string]bool{"ExplicitTag": true, "ImplicitTag": false, "InternalTag": false} {
+		_, method, found := strings.Cut(batch, "func (c *"+name+"Client) createManyFromModels")
+		body, _, _ := strings.Cut(method, "\n}\n")
+		if !found || strings.Contains(body, "record.DeletedAt") != want {
+			t.Errorf("%s projects deletedAt = %v, want %v\n%s", name, strings.Contains(body, "record.DeletedAt"), want, body)
+		}
+	}
+}
+
 func TestGeneratedCreateManyCalls(t *testing.T) {
 	runGeneratedFixture(t, `
 model Tag @soft {
@@ -114,6 +153,9 @@ fn collectedTags(records: [Tag]): Int {
   return inserted.size
 }
 fn discardTags(records: [Tag]) { Tag.createMany(records) }
+fn repeatTags(records: [Tag]) {
+  for record in records { Tag.createMany([record]) }
+}
 fn emptyTags(): [Tag] { return Tag.createMany([]) }
 fn emptyBatch(): [Empty] { return Empty.createMany([]) }
 fn literalTags(): [Tag] { return Tag.createMany([Tag { name: "blocked" }]) }
@@ -171,6 +213,8 @@ func TestBatchCalls(t *testing.T) {
   if got, err := app.directSize(ctx, blocked); got != 0 || !errors.Is(err, luxerrors.NotFound) { t.Fatal(got, err) }
   if got, err := app.directMap(ctx, blocked); len(got) != 0 || !errors.Is(err, luxerrors.NotFound) { t.Fatal(got, err) }
   if err := app.discardTags(ctx, []*Tag{{Name: "blocked"}, nil}); !errors.Is(err, luxerrors.NotFound) { t.Fatal(err) }
+  if err := app.repeatTags(ctx, nil); err != nil { t.Fatal(err) }
+  if err := app.repeatTags(ctx, blocked); !errors.Is(err, luxerrors.NotFound) { t.Fatal(err) }
   if got, err := app.emptyTags(ctx); err != nil || len(got) != 0 { t.Fatal(got, err) }
   if got, err := app.emptyBatch(ctx); err != nil || len(got) != 0 { t.Fatal(got, err) }
   if got, err := app.literalTags(ctx); len(got) != 0 || !errors.Is(err, luxerrors.NotFound) { t.Fatal(got, err) }

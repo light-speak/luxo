@@ -21,7 +21,6 @@ type writebackInvocation struct {
 type writebackCalls struct {
 	current *writebackInvocation
 	frames  []*writebackInvocation
-	stored  map[*loadDemand]bool
 }
 
 type writebackSite struct {
@@ -47,15 +46,15 @@ func (calls *writebackCalls) enter(call *ast.CallExpr, fn *ast.FnDecl, replay bo
 	return frame.queries
 }
 
-func (calls *writebackCalls) store(origins []loadOrigin) {
+func markStoredOrigins(origins []loadOrigin) {
 	for _, origin := range origins {
-		if calls.stored[origin.demand] {
+		if origin.demand.stored {
 			continue
 		}
-		calls.stored[origin.demand] = true
+		origin.demand.stored = true
 		if object := origin.demand.object; object != nil {
-			calls.store(object.base)
-			object.eachField(calls.store)
+			markStoredOrigins(object.base)
+			object.eachField(markStoredOrigins)
 		}
 	}
 }
@@ -75,7 +74,6 @@ func writebackParameter(index int) string {
 
 func (w *loadWritebacks) finishClients(body *ast.Block, models map[string]*ast.ModelDecl) {
 	calls := w.calls
-	w.calls = nil
 	for _, frame := range calls.frames {
 		block := body
 		if frame.fn != nil {
@@ -87,6 +85,12 @@ func (w *loadWritebacks) finishClients(body *ast.Block, models map[string]*ast.M
 			if demand == nil || !modelHasStoredRelations(models[demand.model], models) {
 				return
 			}
+			if demand.stored || returnsStructuredValue(frame.fn) {
+				w.sites = append(w.sites, writebackSite{frame, expr, demand})
+				if !demand.stored {
+					return
+				}
+			}
 			queries := w.queries(block)
 			shared := queries[expr]
 			if shared == nil {
@@ -94,12 +98,14 @@ func (w *loadWritebacks) finishClients(body *ast.Block, models map[string]*ast.M
 				queries[expr] = shared
 			}
 			mergeWritebackPaths(shared, demand.paths)
-			if calls.stored[demand] {
-				w.sites = append(w.sites, writebackSite{frame, expr, demand})
-			}
 		})
 		frame.queries = nil
 	}
+	// Reuse only the slice storage. Sites keep their own parent chains until
+	// routing, and the next entry must never replay a previous invocation.
+	calls.current = nil
+	clear(calls.frames)
+	calls.frames = calls.frames[:0]
 }
 
 // Keep the static projection for a single fixed access pattern. A query
@@ -109,6 +115,12 @@ func (w *loadWritebacks) routeSelections(models map[string]*ast.ModelDecl) {
 	dynamic := make(map[ast.Expr]bool)
 	first := make(map[ast.Expr]*loadDemand)
 	for _, site := range w.sites {
+		if !site.demand.stored {
+			// Ordinary calls keep their own demands if this query also
+			// writes back elsewhere. Otherwise use normal return selection.
+			dynamic[site.expr] = true
+			continue
+		}
 		previous := first[site.expr]
 		// Loaders need the relation key in the batch selection itself, before
 		// hydration can run. Always carry their caller's projection.
@@ -119,7 +131,7 @@ func (w *loadWritebacks) routeSelections(models map[string]*ast.ModelDecl) {
 		first[site.expr] = site.demand
 	}
 	for _, site := range w.sites {
-		if !dynamic[site.expr] {
+		if !dynamic[site.expr] || first[site.expr] == nil {
 			continue
 		}
 		demand := site.demand

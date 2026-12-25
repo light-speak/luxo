@@ -86,14 +86,15 @@ func validateSealed(declaration *Sealed) error {
 	if declaration == nil || declaration.Name == "" {
 		return fmt.Errorf("schema: sealed declaration must have a nonempty name")
 	}
-	variants := newIdentifierSet(declaration.Name, codec.MaxSelectionFieldID, len(declaration.Variants))
+	variants := newIdentifierSet(codec.MaxSelectionFieldID, len(declaration.Variants))
 	for _, variant := range declaration.Variants {
-		if err := variants.add(variant.Name, variant.ID); err != nil {
+		if err := variants.add(declarationPath{name: declaration.Name}, variant.Name, variant.ID); err != nil {
 			return err
 		}
-		fields := newIdentifierSet(declaration.Name+"."+variant.Name, codec.MaxSelectionFieldID, len(variant.Fields))
+		owner := declarationPath{name: declaration.Name, variant: variant.Name}
+		fields := newIdentifierSet(codec.MaxSelectionFieldID, len(variant.Fields))
 		for _, field := range variant.Fields {
-			if err := fields.add(field.Name, field.ID); err != nil {
+			if err := fields.add(owner, field.Name, field.ID); err != nil {
 				return err
 			}
 			if !field.Type.valid() {
@@ -164,8 +165,8 @@ func (s *Schema) validateSealedRoots() error {
 }
 
 func (s *Schema) validateSealedFields(fields []Field) error {
-	for _, field := range fields {
-		if err := s.validateSealedReference(field.Type, field.TypeName, false); err != nil {
+	for i := range fields {
+		if err := s.validateSealedReference(fields[i].Type, fields[i].TypeName, false); err != nil {
 			return err
 		}
 	}

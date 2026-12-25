@@ -235,7 +235,7 @@ func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
 			continue
 		}
 		checkouts++
-		if step.With["ref"] != "f6ca30f46896a293b3f6d778a792e27a9eb2c8db" {
+		if step.With["ref"] != "5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a" {
 			t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", step.With["ref"])
 		}
 		if step.With["path"] != ".tmp/luxo-swift" || step.With["persist-credentials"] != "false" || step.If != "" || step.ContinueOnError {

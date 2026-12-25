@@ -19,7 +19,19 @@ var selectedObjectGenerationCases = []struct{ name, directive, body string }{
 }
 
 func BenchmarkWritebackClientProjection(b *testing.B) {
-	input := analyzePermissionFixture(b, writebackClientModels)
+	benchmarkWritebackProjection(b, writebackClientModels)
+}
+
+func BenchmarkSharedWritebackProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+writebackSharedQueries)
+}
+
+func BenchmarkVerifiedWritebackProjection(b *testing.B) {
+	benchmarkWritebackProjection(b, writebackClientModels+writebackSharedQueries+writebackCheckedQueries)
+}
+
+func benchmarkWritebackProjection(b *testing.B, source string) {
+	input := analyzePermissionFixture(b, source)
 	if len(input.Errors) != 0 {
 		b.Fatal(input.Errors)
 	}

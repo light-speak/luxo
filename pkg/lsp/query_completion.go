@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/parser"
@@ -14,11 +15,14 @@ import (
 type queryReceiverKind uint8
 
 const (
-	queryModel queryReceiverKind = iota + 1
+	queryFields queryReceiverKind = iota
+	queryModel
 	queryRow
 	queryValue
 	queryBuilder
 	queryGrouped
+	queryBlockedGroup
+	queryList
 )
 
 type queryReceiver struct {
@@ -27,36 +31,40 @@ type queryReceiver struct {
 }
 
 type queryCompletionScope struct {
-	doc    *Document
-	params []*ast.ParamDecl
-	body   *ast.Block
+	doc      *Document
+	params   []*ast.ParamDecl
+	body     *ast.Block
+	listener *ast.OnDecl
+}
+
+func queryCompletionView(doc *Document) *Document {
+	if doc.analysisRevision != 0 || doc.Result == nil {
+		return doc
+	}
+	// Keep resolved declarations while token and AST positions catch up.
+	current := *doc
+	current.Tokens, _ = lexer.New(doc.Content, doc.sourcePath()).Tokenize()
+	current.File = nil
+	return &current
 }
 
 func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor editorCursor, dot int) ([]CompletionItem, bool) {
-	view := doc
-	if doc.analysisRevision == 0 && doc.Result != nil {
-		// A dot can trigger completion before the debounced analysis publishes
-		// its tokens. Keep the resolved declarations and use current offsets.
-		current := *doc
-		current.Tokens, _ = lexer.New(doc.Content, doc.sourcePath()).Tokenize()
-		current.File = nil
-		view = &current
-	}
+	view := queryCompletionView(doc)
 	index, ok := tokenIndex(view.Tokens, dot)
 	memberContext := ok && isQueryDot(view.Tokens[index].Type)
 	if memberContext && view.Result != nil {
-		params, body := queryCompletionBody(view.File, dot)
-		if body == nil {
+		scope := queryCompletionScopeAt(view, view.File, dot)
+		if scope.body == nil {
 			if receiver := unshadowedModelBeforeDot(view, index); receiver.model != nil {
-				return s.modelQueryCompletions(receiver), true
+				return s.modelQueryCompletions(receiver.forAccess(view.Tokens[index].Type == token.SafeDot)), true
 			}
-			params, body = queryCompletionBody(repairMissingMember(view, index), dot)
+			scope = queryCompletionScopeAt(view, repairMissingMember(view, index), dot)
 		}
-		receiver := queryReceiverAtDot(view, params, body, index)
+		receiver := scope.receiverAtDot(index)
 		if receiver.model != nil {
 			return s.modelQueryCompletions(receiver), true
 		}
-		if body != nil && hasNamedQueryReceiver(view.Tokens, index) {
+		if scope.body != nil && hasNamedQueryReceiver(view.Tokens, index) {
 			// A lexical binding with the model's name must not get its fields
 			// from the fallback's global type lookup.
 			if typ := view.Result.Types[view.Tokens[index-1].Val]; typ != nil && typ.Kind == semantic.TypeModel {
@@ -75,8 +83,11 @@ func isQueryMethodCompletion(item CompletionItem) bool {
 }
 
 func (s *Server) modelQueryCompletions(receiver queryReceiver) []CompletionItem {
-	if receiver.kind == queryGrouped {
+	switch receiver.kind {
+	case queryGrouped:
 		return []CompletionItem{{Label: "select", Kind: 2, Detail: "select { ... } — grouped projection / 分组投影"}}
+	case queryBlockedGroup:
+		return nil
 	}
 	items := s.getTypeMemberCompletions(receiver.model, receiver.model.Name)
 	items = slices.DeleteFunc(items, func(item CompletionItem) bool {
@@ -111,6 +122,13 @@ func (receiver queryReceiver) allowsMethod(name string) bool {
 	}
 }
 
+func (receiver queryReceiver) forAccess(safe bool) queryReceiver {
+	if safe && receiver.kind == queryModel {
+		receiver.kind = queryFields
+	}
+	return receiver
+}
+
 // A bare model name can use its declaration when its callable prefix
 // contains no matching identifier that could shadow it.
 func unshadowedModelBeforeDot(doc *Document, dot int) queryReceiver {
@@ -124,7 +142,7 @@ func unshadowedModelBeforeDot(doc *Document, dot int) queryReceiver {
 	}
 	for i := dot - 2; i >= 0; i-- {
 		item := doc.Tokens[i]
-		if item.Type == token.Api || item.Type == token.Fn {
+		if isQueryCompletionCallable(item.Type) {
 			break
 		}
 		if item.Type == token.Ident && item.Val == name {
@@ -137,14 +155,21 @@ func unshadowedModelBeforeDot(doc *Document, dot int) queryReceiver {
 // A trailing dot makes the parser drop the declaration. Recover its prefix
 // from the existing tokens so earlier bindings survive an unfinished body.
 func repairMissingMember(doc *Document, dot int) *ast.File {
-	start := dot
-	for start >= 0 && doc.Tokens[start].Type != token.Api && doc.Tokens[start].Type != token.Fn {
+	position := doc.Tokens[dot].Pos
+	position.Offset++
+	position.Col++
+	return repairQueryPrefix(doc, dot+1, position, token.Token{Type: token.Ident, Val: "_completion", Pos: position})
+}
+
+func repairQueryPrefix(doc *Document, end int, position token.Position, suffix ...token.Token) *ast.File {
+	start := end - 1
+	for start >= 0 && !isQueryCompletionCallable(doc.Tokens[start].Type) {
 		start--
 	}
 	if start < 0 {
 		return nil
 	}
-	prefix := doc.Tokens[start : dot+1]
+	prefix := doc.Tokens[start:end]
 	var stack [16]token.Type
 	closers := stack[:0]
 	for _, item := range prefix {
@@ -161,12 +186,9 @@ func repairMissingMember(doc *Document, dot int) *ast.File {
 			}
 		}
 	}
-	tokens := make([]token.Token, 0, len(prefix)+len(closers)+1)
+	tokens := make([]token.Token, 0, len(prefix)+len(closers)+len(suffix))
 	tokens = append(tokens, prefix...)
-	position := doc.Tokens[dot].Pos
-	position.Offset++
-	position.Col++
-	tokens = append(tokens, token.Token{Type: token.Ident, Val: "_completion", Pos: position})
+	tokens = append(tokens, suffix...)
 	for _, closer := range slices.Backward(closers) {
 		tokens = append(tokens, token.Token{Type: closer, Pos: position})
 	}
@@ -174,21 +196,40 @@ func repairMissingMember(doc *Document, dot int) *ast.File {
 	return file
 }
 
-func queryCompletionBody(file *ast.File, offset int) ([]*ast.ParamDecl, *ast.Block) {
+func isQueryCompletionCallable(kind token.Type) bool {
+	return kind == token.Api || kind == token.Fn || kind == token.Middleware || kind == token.On
+}
+
+func queryCompletionScopeAt(doc *Document, file *ast.File, offset int) queryCompletionScope {
+	scope := queryCompletionScope{doc: doc}
 	if file == nil {
-		return nil, nil
+		return scope
 	}
 	for _, api := range file.APIs {
 		if queryBlockContains(api.Body, offset) {
-			return api.Params, api.Body
+			scope.params, scope.body = api.Params, api.Body
+			return scope
 		}
 	}
 	for _, fn := range file.Functions {
 		if queryBlockContains(fn.Body, offset) {
-			return fn.Params, fn.Body
+			scope.params, scope.body = fn.Params, fn.Body
+			return scope
 		}
 	}
-	return nil, nil
+	for _, middleware := range file.Middlewares {
+		if queryBlockContains(middleware.Body, offset) {
+			scope.body = middleware.Body
+			return scope
+		}
+	}
+	for _, listener := range file.Listeners {
+		if queryBlockContains(listener.Body, offset) {
+			scope.listener, scope.body = listener, listener.Body
+			return scope
+		}
+	}
+	return scope
 }
 
 func queryBlockContains(block *ast.Block, offset int) bool {
@@ -199,28 +240,57 @@ func hasNamedQueryReceiver(tokens []token.Token, dot int) bool {
 	return dot > 0 && tokens[dot-1].Type == token.Ident && (dot < 2 || !isQueryDot(tokens[dot-2].Type))
 }
 
-func queryReceiverAtDot(doc *Document, params []*ast.ParamDecl, body *ast.Block, dot int) queryReceiver {
+func (scope queryCompletionScope) receiverAtDot(dot int) queryReceiver {
+	doc := scope.doc
 	offset := doc.Tokens[dot].Pos.Offset
 	var expression ast.Expr
-	ast.WalkExprs(body, func(expr ast.Expr) {
-		if member, ok := expr.(*ast.MemberExpr); ok && member.Pos.Offset == offset {
-			expression = member.Object
+	var inCollectionLambda bool
+	ast.WalkExprs(scope.body, func(expr ast.Expr) {
+		if expression != nil {
+			return
+		}
+		switch node := expr.(type) {
+		case *ast.MemberExpr:
+			if node.Pos.Offset == offset {
+				expression = node.Object
+			}
+		case *ast.CallExpr:
+			inCollectionLambda = inCollectionLambda || queryCollectionLambdaContains(node, offset)
 		}
 	})
 	if expression == nil && hasNamedQueryReceiver(doc.Tokens, dot) {
 		expression = &ast.Ident{Name: doc.Tokens[dot-1].Val, Pos: doc.Tokens[dot-1].Pos}
 	}
-	scope := queryCompletionScope{doc, params, body}
 	if call, ok := expression.(*ast.CallExpr); ok {
 		if group, ok := call.Func.(*ast.MemberExpr); ok && group.Field == "groupBy" {
-			receiver := scope.receiver(group.Object, offset)
+			receiver := scope.receiver(group.Object, offset).forAccess(group.SafeCall)
 			if receiver.kind == queryModel || receiver.kind == queryBuilder {
 				receiver.kind = queryGrouped
+				if inCollectionLambda {
+					receiver.kind = queryBlockedGroup
+				}
 				return receiver
 			}
 		}
 	}
-	return scope.receiver(expression, offset)
+	receiver := scope.receiver(expression, offset)
+	if receiver.kind == queryList {
+		return queryReceiver{}
+	}
+	return receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot)
+}
+
+// Recognize the executable callback body even in the repaired, untyped AST.
+func queryCollectionLambdaContains(call *ast.CallExpr, offset int) bool {
+	if len(call.Args) != 1 || call.Args[0].Name != "" {
+		return false
+	}
+	lambda, ok := call.Args[0].Value.(*ast.LambdaExpr)
+	if !ok || !queryBlockContains(lambda.Body, offset) {
+		return false
+	}
+	member, ok := call.Func.(*ast.MemberExpr)
+	return ok && builtin.CollectionMethod(member.Field) == builtin.CollectionLambda
 }
 
 func groupedSelectHover(doc *Document, pos Position) string {
@@ -233,20 +303,28 @@ func groupedSelectHover(doc *Document, pos Position) string {
 		return ""
 	}
 	dot := index - 1
-	params, body := queryCompletionBody(doc.File, doc.Tokens[dot].Pos.Offset)
-	if queryReceiverAtDot(doc, params, body, dot).kind == queryGrouped {
+	scope := queryCompletionScopeAt(doc, doc.File, doc.Tokens[dot].Pos.Offset)
+	if scope.receiverAtDot(dot).kind == queryGrouped {
 		return memberMethodDescription("select")
 	}
 	return ""
 }
 
 func (scope queryCompletionScope) receiver(expression ast.Expr, before int) queryReceiver {
-	if expression == nil || expression.IsListType() {
+	if expression == nil {
+		return queryReceiver{}
+	}
+	if expression.IsListType() {
+		if expression.IsModelType() && !expression.IsQueryBuilderType() {
+			return modelQueryReceiver(scope.doc, expression.GetTypeTag(), queryList)
+		}
 		return queryReceiver{}
 	}
 	switch expr := expression.(type) {
 	case *ast.Ident:
-		return scope.name(expr.Name, before)
+		if receiver := scope.name(expr.Name, before); receiver.model != nil {
+			return receiver
+		}
 	case *ast.CallExpr:
 		return scope.call(expr, before)
 	}
@@ -263,20 +341,23 @@ func modelQueryReceiver(doc *Document, name string, kind queryReceiverKind) quer
 
 func (scope queryCompletionScope) name(name string, before int) queryReceiver {
 	if value, bound := queryCompletionLocal(scope.body, name, before); bound {
-		if value == nil {
-			return queryReceiver{}
+		switch declaration := value.(type) {
+		case *ast.ValStmt:
+			return scope.localValue(declaration)
+		case *ast.ForStmt:
+			receiver := scope.receiver(declaration.Collection, declaration.Pos.Offset)
+			if receiver.kind == queryList {
+				receiver.kind = queryRow
+				return receiver
+			}
 		}
-		if value.Type != nil {
-			return queryCompletionDeclared(scope.doc, value.Type)
-		}
-		receiver := scope.receiver(value.Value, value.Pos.Offset)
-		if receiver.kind == queryValue {
-			receiver.kind = queryRow
-		}
-		return receiver
+		return queryReceiver{}
 	}
 	if param := scope.param(name); param != nil {
 		return queryCompletionDeclared(scope.doc, param.Type)
+	}
+	if scope.listenerBinds(name) {
+		return queryReceiver{}
 	}
 	if scope.doc.Result.Scope != nil {
 		if symbol := scope.doc.Result.Scope.LookupReadOnly(name); symbol != nil && symbol.Type != nil && !symbol.Type.IsList {
@@ -289,6 +370,28 @@ func (scope queryCompletionScope) name(name string, before int) queryReceiver {
 	return queryReceiver{}
 }
 
+func (scope queryCompletionScope) localValue(value *ast.ValStmt) queryReceiver {
+	if value.Type != nil {
+		return queryCompletionDeclared(scope.doc, value.Type)
+	}
+	receiver := scope.receiver(value.Value, value.Pos.Offset)
+	switch receiver.kind {
+	case queryModel:
+		// Naming the model in a local initializer does not declare a model.
+		receiver.kind = queryFields
+	case queryValue:
+		receiver.kind = queryRow
+	}
+	return receiver
+}
+
+func (scope queryCompletionScope) listenerBinds(name string) bool {
+	if scope.listener == nil {
+		return false
+	}
+	return slices.Contains(scope.listener.Params, name) || len(scope.listener.Params) == 0 && name == "it"
+}
+
 func (scope queryCompletionScope) param(name string) *ast.ParamDecl {
 	for _, param := range scope.params {
 		if param.Name == name {
@@ -299,14 +402,17 @@ func (scope queryCompletionScope) param(name string) *ast.ParamDecl {
 }
 
 func queryCompletionDeclared(doc *Document, typ *ast.TypeRef) queryReceiver {
-	if typ == nil || typ.IsList {
+	if typ == nil {
 		return queryReceiver{}
+	}
+	if typ.IsList {
+		return modelQueryReceiver(doc, typ.Name, queryList)
 	}
 	return modelQueryReceiver(doc, typ.Name, queryRow)
 }
 
 // A binding without a val declaration can still shadow a model or built-in.
-func queryCompletionLocal(body *ast.Block, name string, before int) (*ast.ValStmt, bool) {
+func queryCompletionLocal(body *ast.Block, name string, before int) (ast.Stmt, bool) {
 	if body == nil {
 		return nil, false
 	}
@@ -317,9 +423,12 @@ func queryCompletionLocal(body *ast.Block, name string, before int) (*ast.ValStm
 		}
 		if active {
 			active = false
-			inner, shadows, inside := queryCompletionInner(body.Stmts[i:i+1], name, before)
+			inner, loop, shadows, inside := queryCompletionInner(body.Stmts[i:i+1], name, before)
 			if value, bound := queryCompletionLocal(inner, name, before); bound {
 				return value, true
+			}
+			if loop != nil {
+				return loop, true
 			}
 			if shadows {
 				return nil, true
@@ -344,55 +453,63 @@ func queryCompletionLocal(body *ast.Block, name string, before int) (*ast.ValStm
 
 // Find the outermost nested block that contains the cursor. Its own locals
 // take precedence over a loop iterator or lambda parameter.
-func queryCompletionInner(stmts []ast.Stmt, name string, before int) (inner *ast.Block, shadows, inside bool) {
-	check := func(block *ast.Block, matches bool) {
+func queryCompletionInner(stmts []ast.Stmt, name string, before int) (inner *ast.Block, loop *ast.ForStmt, shadows, inside bool) {
+	check := func(block *ast.Block, iterator *ast.ForStmt, matches bool) {
 		if inner == nil && queryBlockContains(block, before) {
 			inner, shadows = block, matches
+			if matches {
+				loop = iterator
+			}
 		}
 	}
 	ast.Walk(&ast.Block{Stmts: stmts}, ast.Visitor{
 		Stmt: func(stmt ast.Stmt) {
 			switch statement := stmt.(type) {
 			case *ast.IfStmt:
-				check(statement.Then, false)
+				check(statement.Then, nil, false)
 			case *ast.ForStmt:
-				check(statement.Body, statement.VarName == name)
+				check(statement.Body, statement, statement.VarName == name)
 			}
 		},
 		Expr: func(expr ast.Expr) {
 			inside = inside || expr.GetPos().Offset >= before
 			switch expression := expr.(type) {
 			case *ast.LambdaExpr:
-				check(expression.Body, slices.Contains(expression.Params, name) || len(expression.Params) == 0 && name == "it")
+				check(expression.Body, nil, slices.Contains(expression.Params, name) || len(expression.Params) == 0 && name == "it")
 			case *ast.TransactionExpr:
-				check(expression.Body, false)
+				check(expression.Body, nil, false)
 			case *ast.AsyncExpr:
-				check(expression.Body, false)
+				check(expression.Body, nil, false)
 			case *ast.AwaitExpr:
-				check(expression.Body, false)
+				check(expression.Body, nil, false)
 			}
 		},
 	})
-	return inner, shadows, inside
+	return inner, loop, shadows, inside
 }
 
 func (scope queryCompletionScope) call(call *ast.CallExpr, before int) queryReceiver {
 	if target, ok := call.Func.(*ast.MemberExpr); ok {
 		switch target.Field {
 		case "where", "orderBy", "limit", "offset":
-			receiver := scope.receiver(target.Object, before)
+			receiver := scope.receiver(target.Object, before).forAccess(target.SafeCall)
 			if receiver.kind == queryModel || receiver.kind == queryBuilder {
 				receiver.kind = queryBuilder
 				return receiver
 			}
 			return queryReceiver{}
-		case "find", "findFirst", "first", "create":
-			if target.Field == "find" && slices.ContainsFunc(call.Args, func(arg *ast.NamedArg) bool { return arg.Name == "where" }) {
-				return queryReceiver{}
-			}
-			receiver := scope.receiver(target.Object, before)
+		case "all", "findMany", "createMany", "find", "findFirst", "first", "create":
+			receiver := scope.receiver(target.Object, before).forAccess(target.SafeCall)
 			if receiver.kind == queryModel || receiver.kind == queryBuilder {
 				receiver.kind = queryValue
+				switch target.Field {
+				case "all", "findMany", "createMany":
+					receiver.kind = queryList
+				case "find":
+					if slices.ContainsFunc(call.Args, func(arg *ast.NamedArg) bool { return arg.Name == "where" }) {
+						receiver.kind = queryList
+					}
+				}
 				return receiver
 			}
 			return queryReceiver{}
@@ -406,21 +523,39 @@ func getQueryArgumentContext(doc *Document, pos Position) (string, queryReceiver
 	if !valid || doc.Result == nil {
 		return "", queryReceiver{}
 	}
+	if doc.analysisRevision == 0 && !strings.ContainsRune(cursor.source[:cursor.offset], '(') {
+		return "", queryReceiver{}
+	}
+	doc = queryCompletionView(doc)
 	open := queryArgumentOpen(doc.Tokens, cursor.offset)
 	if open < 1 {
 		return "", queryReceiver{}
 	}
 	name := doc.Tokens[open-1].Val
-	params, body := queryCompletionBody(doc.File, doc.Tokens[open].Pos.Offset)
-	if open >= 2 && isQueryDot(doc.Tokens[open-2].Type) {
-		return name, queryReceiverAtDot(doc, params, body, open-2)
+	switch name {
+	case "find", "findMany", "findFirst", "where", "orderBy", "create", "update", "updateMany", "deleteMany":
+	default:
+		return "", queryReceiver{}
+	}
+	position := doc.Tokens[open].Pos
+	scope := queryCompletionScopeAt(doc, doc.File, position.Offset)
+	if dot := open - 2; dot >= 0 && isQueryDot(doc.Tokens[dot].Type) {
+		if scope.body == nil {
+			if receiver := unshadowedModelBeforeDot(doc, dot); receiver.model != nil {
+				return name, receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot)
+			}
+			scope = queryCompletionScopeAt(doc, repairMissingMember(doc, dot), doc.Tokens[dot].Pos.Offset)
+		}
+		return name, scope.receiverAtDot(dot)
 	}
 	if open+1 >= len(doc.Tokens) || doc.Tokens[open+1].Type != token.Ident ||
 		doc.Result.Scope != nil && doc.Result.Scope.LookupReadOnly(name) != nil {
 		return "", queryReceiver{}
 	}
-	scope := queryCompletionScope{doc, params, body}
-	if _, local := queryCompletionLocal(body, name, doc.Tokens[open].Pos.Offset); local || scope.param(name) != nil {
+	if scope.body == nil {
+		scope = queryCompletionScopeAt(doc, repairQueryPrefix(doc, open, position), position.Offset)
+	}
+	if _, local := queryCompletionLocal(scope.body, name, position.Offset); local || scope.param(name) != nil || scope.listenerBinds(name) {
 		return "", queryReceiver{}
 	}
 	model := doc.Tokens[open+1]
@@ -436,10 +571,14 @@ func queryArgumentOpen(tokens []token.Token, offset int) int {
 	depth := 0
 	for i := end - 1; i >= 0; i-- {
 		switch tokens[i].Type {
-		case token.RParen:
+		case token.RParen, token.RBrace, token.RBracket:
 			depth++
-		case token.LParen:
+		case token.LParen, token.LBrace, token.LBracket:
 			if depth == 0 {
+				// Nested object and list entries aren't labels of the outer call.
+				if tokens[i].Type != token.LParen {
+					return -1
+				}
 				return i
 			}
 			depth--
@@ -448,15 +587,19 @@ func queryArgumentOpen(tokens []token.Token, offset int) int {
 	return -1
 }
 
-func queryFieldCompletions(model *semantic.ResolvedType, method string, params []CompletionItem) []CompletionItem {
+func queryFieldCompletions(result *semantic.Result, model *semantic.ResolvedType, method string, params []CompletionItem) []CompletionItem {
 	items := make([]CompletionItem, len(params), len(params)+len(model.Fields))
 	copy(items, params)
-	write := method == "create" || method == "update" || method == "updateMany"
+	if method == "create" || method == "update" || method == "updateMany" {
+		result.VisitMutationSetterFields(model, method == "create", func(name string, field *semantic.FieldInfo) {
+			items = append(items, CompletionItem{Label: name, Kind: 5, Detail: field.Type.Name})
+		})
+		return items
+	}
 	for _, fields := range append([]*semantic.ResolvedType{model}, model.Parents...) {
 		for name, field := range fields.Fields {
 			if field != model.LookupField(name) || field.Computed || field.IsMethod || field.Type == nil ||
-				field.Type.Kind == semantic.TypeModel || !write && slices.Contains(field.Directives, "encrypt") ||
-				write && method != "create" && (name == "where" || slices.Contains(field.Directives, "immutable")) {
+				field.Type.Kind == semantic.TypeModel || slices.Contains(field.Directives, "encrypt") {
 				continue
 			}
 			items = append(items, CompletionItem{Label: name, Kind: 5, Detail: field.Type.Name})

@@ -266,10 +266,11 @@ func (a *Analyzer) checkScopeQueryExpression(scope *ast.ScopeDecl, model *Resolv
 		case "orderBy":
 			a.checkOrderSelectors(args, model)
 		case "where":
-			if a.hasEncryptedFields && model != nil {
-				for _, argument := range args {
-					a.checkEncryptedScopePredicate(argument, model)
+			if len(args) != 0 {
+				if len(scope.Params) != 0 && values == a.scope {
+					values = a.callableScope(scope.Params, scope.Pos)
 				}
+				a.checkScopeWhereArguments(args, values, model)
 			}
 		case "limit", "offset":
 			if !window.claim(method) {
@@ -282,6 +283,77 @@ func (a *Analyzer) checkScopeQueryExpression(scope *ast.ScopeDecl, model *Resolv
 			a.checkQueryWindowValue(method, value, a.checkExpr(value, values))
 		}
 		expression = receiver
+	}
+}
+
+func (a *Analyzer) checkScopeWhereArguments(args []*ast.NamedArg, scope *Scope, model *ResolvedType) {
+	previous := a.inScopeWhere
+	a.inScopeWhere = true
+	for _, arg := range args {
+		if arg.Name != "" {
+			if a.hasEncryptedFields && model != nil {
+				a.rejectEncryptedColumn(model.LookupField(arg.Name), arg.Value.GetPos(), "scope where")
+			}
+			a.checkExpr(arg.Value, scope)
+			continue
+		}
+		expression, parameter := arg.Value, "it"
+		if lambda, ok := expression.(*ast.LambdaExpr); ok {
+			expression, parameter = lambda.SingleExpression()
+			if expression == nil {
+				a.addError(lambda.Pos, "where requires a single predicate expression / where 需要单个条件表达式")
+				continue
+			}
+		}
+		values := queryValueScope{parent: scope, parameter: parameter, model: model}
+		a.checkScopeWhereExpression(expression, &values)
+	}
+	a.inScopeWhere = previous
+}
+
+// Scope predicates lower columns into SQL and evaluate bound values in the
+// caller. Check those values as ordinary expressions, including their queries.
+func (a *Analyzer) checkScopeWhereExpression(expression ast.Expr, values *queryValueScope) {
+	switch predicate := expression.(type) {
+	case *ast.BinaryExpr:
+		switch predicate.Op {
+		case "&&", "||":
+			a.checkScopeWhereExpression(predicate.Left, values)
+			a.checkScopeWhereExpression(predicate.Right, values)
+			return
+		case "==", "!=", ">", ">=", "<", "<=", "in":
+			a.checkEncryptedScopeColumn(predicate.Left, values)
+			expression = predicate.Right
+		default:
+			a.checkEncryptedScopeColumn(predicate.Left, values)
+		}
+	case *ast.UnaryExpr:
+		if predicate.Op == "!" {
+			a.checkScopeWhereExpression(predicate.Value, values)
+			return
+		}
+	case *ast.CallExpr:
+		if member, ok := predicate.Func.(*ast.MemberExpr); ok {
+			field := membershipField(member.Object, values.parameter, values.model)
+			if field != nil {
+				a.rejectEncryptedColumn(field, member.Object.GetPos(), "scope where")
+				if isWhereStringPredicate(member.Field) && len(predicate.Args) != 0 {
+					expression = predicate.Args[0].Value
+				}
+			}
+		}
+	default:
+		if field := membershipField(expression, values.parameter, values.model); field != nil {
+			a.rejectEncryptedColumn(field, expression.GetPos(), "scope where")
+			return
+		}
+	}
+	a.checkExpr(expression, values.forExpr(expression))
+}
+
+func (a *Analyzer) checkEncryptedScopeColumn(expression ast.Expr, values *queryValueScope) {
+	if a.hasEncryptedFields && expression != nil {
+		a.rejectEncryptedColumn(membershipField(expression, values.parameter, values.model), expression.GetPos(), "scope where")
 	}
 }
 
@@ -323,10 +395,14 @@ func storedOrderField(field *FieldInfo) bool {
 // Managed timestamps have database columns without declared wire fields. Only
 // these missing names need a declaration lookup; normal fields use their type.
 func (a *Analyzer) managedOrderField(model, name string) bool {
+	return managedOrderFieldIn(a.files, model, name)
+}
+
+func managedOrderFieldIn(files []*ast.File, model, name string) bool {
 	if name != "createdAt" && name != "updatedAt" && name != "deletedAt" {
 		return false
 	}
-	for _, file := range a.files {
+	for _, file := range files {
 		for _, declaration := range file.Models {
 			if declaration.Name == model {
 				return inferred.ManagedTimestampName(declaration, name) != ""
@@ -464,9 +540,13 @@ func (a *Analyzer) checkWhereValue(expression ast.Expr, fields *Scope, values *q
 	return a.checkExpr(expression, values.forExpr(expression))
 }
 
+func isWhereStringPredicate(method string) bool {
+	return method == "contains" || method == "startsWith" || method == "endsWith"
+}
+
 func (a *Analyzer) checkWhereStringCall(call *ast.CallExpr, fields *Scope, values *queryValueScope) (*ResolvedType, bool) {
 	member, ok := call.Func.(*ast.MemberExpr)
-	if !ok || member.Field != "contains" && member.Field != "startsWith" && member.Field != "endsWith" {
+	if !ok || !isWhereStringPredicate(member.Field) {
 		return nil, false
 	}
 	field := membershipField(member.Object, values.parameter, values.model)

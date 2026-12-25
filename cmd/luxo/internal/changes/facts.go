@@ -114,6 +114,62 @@ func schemaFacts(doc *schema.Schema) facts {
 	return data
 }
 
+// The lock represents added and removed declarations. Compare Schema metadata
+// on declarations present on both sides.
+func compareSchemaDeclarations(before, after *schema.Schema, old, next facts) {
+	recordUsage := func(kind, name string, a, b schema.TypeUsage) {
+		if a == b {
+			return
+		}
+		subject := kind + " " + safeName(name) + " · 类型用途"
+		old[subject] = usageFact(a)
+		next[subject] = usageFact(b)
+	}
+	for name, m := range before.Models {
+		if other := after.Models[name]; other != nil {
+			recordUsage("模型", name, m.Usage, other.Usage)
+			previous, current := publicPrimaryKey(m), publicPrimaryKey(other)
+			if previous != current {
+				subject := "模型 " + safeName(name) + " · 公开主键"
+				old[subject] = fact{raw: previous, display: safeName(previous)}
+				next[subject] = fact{raw: current, display: safeName(current)}
+			}
+		}
+	}
+	for name, t := range before.Types {
+		if other := after.Types[name]; other != nil {
+			recordUsage("类型", name, t.Usage, other.Usage)
+		}
+	}
+	for name, s := range before.Sealeds {
+		if other := after.Sealeds[name]; other != nil {
+			recordUsage("sealed", name, s.Usage, other.Usage)
+		}
+	}
+}
+
+func publicPrimaryKey(model *schema.Model) string {
+	for i := range model.Fields {
+		if model.Fields[i].PrimaryKey {
+			return model.Fields[i].Name
+		}
+	}
+	return ""
+}
+
+func usageFact(usage schema.TypeUsage) fact {
+	value := fact{raw: string(usage)}
+	switch usage {
+	case schema.TypeUsageInput, schema.TypeUsageOutput, schema.TypeUsageInputOutput, schema.TypeUsageUnused:
+		value.display = value.raw
+	case "":
+		value.display = "未声明"
+	default:
+		value.display = "未知（值略）"
+	}
+	return value
+}
+
 func listFact(items []string, source binding) fact {
 	return fact{strings.Join(items, "\x00"), fmt.Sprintf("%d 项（值略）", len(items)), source}
 }

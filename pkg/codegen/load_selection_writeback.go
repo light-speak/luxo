@@ -28,7 +28,7 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 	if len(functions) == 0 || !hasWritebackRelations(models) {
 		return nil
 	}
-	effects := queryWritebackFunctions(functions)
+	effects := queryWritebackFunctions(functions, models)
 	if len(effects) == 0 {
 		return nil
 	}
@@ -46,6 +46,7 @@ func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.Mode
 			writebacks.analyze(listener.Body, nil, models, functions)
 		}
 	}
+	writebacks.calls = nil
 	writebacks.routeSelections(models)
 	return writebacks
 }
@@ -59,7 +60,7 @@ func hasWritebackRelations(models map[string]*ast.ModelDecl) bool {
 	return false
 }
 
-func queryWritebackFunctions(functions map[string]*ast.FnDecl) map[string]bool {
+func queryWritebackFunctions(functions map[string]*ast.FnDecl, models map[string]*ast.ModelDecl) map[string]bool {
 	var effects map[string]bool
 	for name, fn := range functions {
 		if !isCompiledLocalFunction(fn) || !hasStructuredLoadParameter(fn) || !hasStructuredMemberWrite(fn.Body) {
@@ -75,10 +76,16 @@ func queryWritebackFunctions(functions map[string]*ast.FnDecl) map[string]bool {
 	}
 	callers := make(map[string][]string, len(functions))
 	for name, fn := range functions {
+		// An inlined helper can return the same query to a writer and to an
+		// ordinary reader. Include its callers in this traversal only once.
+		returnsQuery := isCompiledLocalFunction(fn) && returnsStructuredValue(fn) && traceStructuredArguments(fn, models)
 		ast.WalkExprs(fn.Body, func(expr ast.Expr) {
 			call, ok := expr.(*ast.CallExpr)
 			if !ok {
 				return
+			}
+			if returnsQuery && !effects[name] && modelHasStoredRelations(models[selectedQuerySource(call, models, functions)], models) {
+				effects[name] = true
 			}
 			if ident, ok := call.Func.(*ast.Ident); ok && functions[ident.Name] != nil {
 				callers[ident.Name] = append(callers[ident.Name], name)
@@ -87,6 +94,27 @@ func queryWritebackFunctions(functions map[string]*ast.FnDecl) map[string]bool {
 	}
 	propagateSelectionFunctions(effects, callers)
 	return effects
+}
+
+func returnsStructuredValue(fn *ast.FnDecl) bool {
+	return fn != nil && fn.ReturnType != nil && inferred.StructuredType(fn.ReturnType.Name)
+}
+
+// A direct database read returns a fresh row, never an alias of its inputs.
+// Keep that source at the call site and reuse its ordinary return selection.
+// Functions with actual writes are always traced, including argument effects.
+func traceStructuredArguments(fn *ast.FnDecl, models map[string]*ast.ModelDecl) bool {
+	if !hasStructuredLoadParameter(fn) {
+		return false
+	}
+	if len(fn.Body.Stmts) == 1 {
+		if returned, ok := fn.Body.Stmts[0].(*ast.ReturnStmt); ok {
+			if call, ok := returned.Value.(*ast.CallExpr); ok && selectedQueryModel(call, models) != "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func hasStructuredLoadParameter(fn *ast.FnDecl) bool {
@@ -119,7 +147,9 @@ func (writebacks *loadWritebacks) analyze(body *ast.Block, result *ast.TypeRef, 
 	if !found {
 		return
 	}
-	writebacks.calls = &writebackCalls{stored: make(map[*loadDemand]bool)}
+	if writebacks.calls == nil {
+		writebacks.calls = &writebackCalls{}
+	}
 	analysis := loadDemandAnalysis{models: models, functions: functions, writebacks: writebacks,
 		queries: writebacks.calls.enter(nil, nil, false), objectStorage: true, storageWrites: true, resultType: result}
 	analysis.block(body, nil, true, result != nil && inferred.StructuredType(result.Name))
@@ -142,7 +172,7 @@ func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bo
 	}
 	fn := a.functions[ident.Name]
 	if !isCompiledLocalFunction(fn) || a.writebacks.active[fn] ||
-		!a.writebacks.effects[ident.Name] && !hasStructuredLoadParameter(fn) {
+		!a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
 		return nil, false
 	}
 	bindings := a.writebackArguments(call, fn)

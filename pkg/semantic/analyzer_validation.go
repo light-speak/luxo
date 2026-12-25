@@ -427,17 +427,24 @@ func (a *Analyzer) supportsFilterableType(ref *ast.TypeRef) bool {
 
 // ========== Error Helpers ==========
 
+func diagnosticMessage(format string, args ...any) string {
+	if len(args) == 0 && !strings.Contains(format, "%") {
+		return format
+	}
+	return fmt.Sprintf(format, args...)
+}
+
 func (a *Analyzer) addError(pos token.Position, format string, args ...any) {
 	a.errors = append(a.errors, Error{
 		Pos:     pos,
-		Message: fmt.Sprintf(format, args...),
+		Message: diagnosticMessage(format, args...),
 	})
 }
 
 func (a *Analyzer) addWarning(pos token.Position, format string, args ...any) {
 	a.warnings = append(a.warnings, Warning{
 		Pos:     pos,
-		Message: fmt.Sprintf(format, args...),
+		Message: diagnosticMessage(format, args...),
 	})
 }
 
@@ -449,29 +456,22 @@ func warningNameLength(length uint64) uint32 {
 	return uint32(length)
 }
 
-func (a *Analyzer) addErrorWithSuggestion(pos token.Position, code, name string, format string, args ...any) *Error {
-	err := Error{
-		Code:    code,
-		Pos:     pos,
-		Message: fmt.Sprintf(format, args...),
-	}
-	// find closest match
-	if suggestion := a.findClosest(name); suggestion != "" {
-		err.Suggestion = fmt.Sprintf("did you mean '%s'?", suggestion)
+func (a *Analyzer) addErrorWithSuggestion(pos token.Position, metadata errorMetadata, name string, format string, args ...any) {
+	err := Error{Pos: pos, Message: diagnosticMessage(format, args...), metadata: metadata}
+	if closest := a.findClosest(name); closest != "" {
+		details := metadata.diagnosticDetails()
+		details.closest = closest
+		err.metadata = details
 	}
 	a.errors = append(a.errors, err)
-	return &a.errors[len(a.errors)-1]
 }
 
 func (a *Analyzer) addFieldError(pos token.Position, objType *ResolvedType, fieldName string) {
 	msg := fmt.Sprintf("'%s' has no field '%s' / '%s' 没有字段 '%s'", objType.Name, fieldName, objType.Name, fieldName)
-	err := Error{Pos: pos, Code: UnknownFieldCode, Message: msg}
-
-	// suggest closest field name
+	err := Error{Pos: pos, Message: msg, metadata: unknownFieldError}
 	if objType.Fields != nil {
-		closest := findClosestString(fieldName, fieldNames(objType))
-		if closest != "" {
-			err.Suggestion = fmt.Sprintf("did you mean '%s'?", closest)
+		if closest := findClosestString(fieldName, fieldNames(objType)); closest != "" {
+			err.metadata = errorDetails{closest: closest, code: unknownFieldError}
 		}
 	}
 	a.errors = append(a.errors, err)
@@ -600,7 +600,7 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 	case "where", "groupBy", "orderBy", "limit", "offset":
 		return &ResolvedType{
 			Kind:      TypeQueryBuilder,
-			Name:      modelType.Name + "QueryBuilder",
+			Name:      modelType.Name + ast.QueryBuilderTypeSuffix,
 			Fields:    modelType.Fields,
 			ModelType: modelType,
 		}

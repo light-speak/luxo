@@ -309,7 +309,7 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 		if a.writebacks != nil {
 			a.writebacks.recordRepeatedWrites(object, statement, bound)
 			if calls := a.writebacks.calls; calls != nil && calls.current.fn != nil {
-				calls.store(bound)
+				markStoredOrigins(bound)
 			}
 		}
 		if a.controlDepth != 0 || statement.Op != "=" {

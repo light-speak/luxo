@@ -1,8 +1,6 @@
 package sourcecontext
 
 import (
-	"strings"
-
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
@@ -68,7 +66,8 @@ func (a *analysis) hasField(typ *semantic.ResolvedType) bool {
 }
 
 func (a *analysis) memberField(member *ast.MemberExpr) bool {
-	if member.Field != a.field.Name {
+	// Builder members do not read or write a materialized row.
+	if member.Field != a.field.Name || member.Object.IsQueryBuilderType() {
 		return false
 	}
 	receiver := a.valueType(member.Object)
@@ -108,7 +107,7 @@ func (a *analysis) scanCall(node *callable, call *ast.CallExpr, filtered *map[as
 			return
 		}
 		first, ok := call.Args[0].Value.(*ast.Ident)
-		if !ok || first.Name != first.GetTypeTag() {
+		if !ok || first.IsQueryBuilderType() || first.Name != ast.QueryReceiverModelName(first) {
 			return
 		}
 		if symbol := a.result.Scope.LookupReadOnly(first.Name); symbol != nil && symbol.Kind == semantic.SymModel && a.hasField(symbol.Type) {
@@ -122,26 +121,9 @@ func (a *analysis) scanCall(node *callable, call *ast.CallExpr, filtered *map[as
 }
 
 func (a *analysis) queryModel(receiver ast.Expr) *semantic.ResolvedType {
-	if !receiver.IsModelType() || receiver.IsListType() {
-		return nil
-	}
-	name := receiver.GetTypeTag()
-	direct := a.result.Types[name]
-	// The compiler tags typed query builders with their model's nominal name
-	// plus QueryBuilder. A colliding declared model cannot be distinguished
-	// from a builder by that metadata alone.
-	builder := a.result.Types[strings.TrimSuffix(name, "QueryBuilder")]
-	if direct != nil && builder != nil && direct != builder && direct.Kind == semantic.TypeModel && builder.Kind == semantic.TypeModel {
-		if a.hasField(direct) || a.hasField(builder) {
-			a.usage.Incomplete = true
-		}
-		return nil
-	}
-	if direct != nil && direct.Kind == semantic.TypeModel {
-		return direct
-	}
-	if builder != nil && builder.Kind == semantic.TypeModel {
-		return builder
+	model := a.result.Types[ast.QueryReceiverModelName(receiver)]
+	if model != nil && model.Kind == semantic.TypeModel {
+		return model
 	}
 	return nil
 }

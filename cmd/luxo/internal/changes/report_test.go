@@ -84,7 +84,7 @@ func reportChange(t testing.TB, report Report, id string) Change {
 func TestComparePreservesNoChangeAndScope(t *testing.T) {
 	base, target := changesProject(t, oldFixture()), changesProject(t, oldFixture())
 	for path, data := range map[string]string{
-		".env": "PRIVATE_KEY=do-not-export", "origin/.hidden/shop.luxo": "secret",
+		".env": "PRIVATE_KEY=do-not-export", "origin/.hidden/shop.txt": "secret",
 		"origin/shop/deeper/ignored.luxo": "ignored", "service/shop/controller_test.go": "ignored",
 		"service/shop/luxo/handler.gen.go": "ignored", "migrations/ignored.md": "ignored",
 	} {
@@ -96,13 +96,19 @@ func TestComparePreservesNoChangeAndScope(t *testing.T) {
 	}
 	for path, data := range map[string]string{
 		"service/shop/controller.go": "package shop", "migrations/first.sql": "SELECT 1", "go.mod": "module app",
+		"origin/.hidden/shop.luxo": `fn label(): String { return "do-not-export" }`,
 	} {
 		writeArtifact(t, target, path, data)
 	}
 	report = compareFixtures(t, base, target)
 	change := reportChange(t, report, "implementation")
-	if len(report.Changes) != 1 || len(change.Details) != 3 {
+	if len(report.Changes) != 1 || len(change.Details) != 4 {
 		t.Fatalf("wrong implementation scope: %+v", change)
+	}
+	var out bytes.Buffer
+	if err := Write(&out, report); err != nil || !strings.Contains(out.String(), "origin/.hidden/shop.luxo") ||
+		strings.Contains(out.String(), "do-not-export") {
+		t.Fatalf("expected the compiler input path without its contents: %v", err)
 	}
 	removed := reportChange(t, compareFixtures(t, target, base), "implementation")
 	for _, detail := range removed.Details {

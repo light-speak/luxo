@@ -123,6 +123,78 @@ fn probe(where: String): Expression { return Expression.create(id: 1, where: whe
 `))
 }
 
+func TestMutationGuardsDistinguishBuilderFromSameNamedModel(t *testing.T) {
+	t.Run("mutable", func(t *testing.T) {
+		expectNoErrors(t, analyze(t, `
+model Item @noTime { id: Int @id value: Int }
+model ItemQueryBuilder @noTime { id: Int @id other: String }
+fn change(row: ItemQueryBuilder): Int {
+  Item.where(id > 0).update(value: 1)
+  val query = Item.where(id > 0).limit(1)
+  query.update(value: 2)
+  row.update(other: "updated")
+  return row.id
+}
+`))
+	})
+	for _, receiver := range []string{"Item.where(id > 0)", "query"} {
+		t.Run(receiver, func(t *testing.T) {
+			expectError(t, analyze(t, `
+model Item @noTime { id: Int @id value: Int @immutable }
+model ItemQueryBuilder @noTime { id: Int @id value: Int }
+fn change(): Int {
+  val query = Item.where(id > 0)
+  return `+receiver+`.update(value: 1)
+}
+`), "cannot change an immutable field")
+		})
+	}
+}
+
+func TestMutationSetterFieldsSkipUnresolvedFields(t *testing.T) {
+	result := analyze(t, `
+model Base @noTime { id: Int @id }
+model Item : Base @noTime {}
+`)
+	expectNoErrors(t, result)
+	model := result.Types["Item"]
+	model.Fields["unresolved"] = &FieldInfo{Name: "unresolved"}
+	count := 0
+	result.VisitMutationSetterFields(model, true, func(name string, field *FieldInfo) {
+		if field != result.Types["Base"].LookupField(name) {
+			t.Fatalf("unexpected inherited field %q", name)
+		}
+		count++
+	})
+	if count != 1 {
+		t.Fatalf("visited %d fields, want 1", count)
+	}
+}
+
+func TestMutationSetterFieldsRespectInheritanceOrder(t *testing.T) {
+	result := analyze(t, `
+model Base @noTime { id: Int @id name: String }
+model Left : Base @noTime { left: String }
+model Right : Base @noTime { right: String }
+model Item : Left, Right @noTime { description: String }
+`)
+	expectNoErrors(t, result)
+	model := result.Types["Item"]
+	// Completion must still honor shadowing in a partially edited model.
+	model.Fields["name"] = &FieldInfo{Type: model.Fields["description"].Type, Directives: []string{"immutable"}}
+	model.Parents = append(model.Parents, nil)
+	seen := map[string]bool{}
+	result.VisitMutationSetterFields(model, false, func(name string, field *FieldInfo) {
+		if seen[name] || field != model.LookupField(name) || name == "name" {
+			t.Fatalf("unexpected setter %q", name)
+		}
+		seen[name] = true
+	})
+	if !seen["id"] || !seen["left"] || !seen["right"] || !seen["description"] {
+		t.Fatalf("missing setters: %v", seen)
+	}
+}
+
 func BenchmarkAnalyzeMutationSetters(b *testing.B) {
 	for _, sample := range []struct{ name, response, expression string }{
 		{"create", "Item", `Item.create(id: 1, name: name)`},

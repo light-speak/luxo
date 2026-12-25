@@ -4,14 +4,15 @@ import (
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
 )
 
 func (c *compiler) queryAliasModel(name string) string {
 	value := c.vars[name]
-	if value.isModel || value.isList {
+	if !value.isBuilder || value.isList {
 		return ""
 	}
-	model, ok := strings.CutSuffix(value.name, "QueryBuilder")
+	model, ok := strings.CutSuffix(value.name, ast.QueryBuilderTypeSuffix)
 	if !ok || c.models[model] == nil {
 		return ""
 	}
@@ -40,14 +41,14 @@ func (c *compiler) compileQueryAlias(name, model string, links []chainLink) stri
 		}
 		if !suspending && i == len(links)-1 {
 			if _, read := c.querySelections[link.expr]; read {
-				// Keep the copy in the read expression so short-circuiting and
-				// preceding argument evaluation retain their original order.
-				receiver := b.String()
-				b.Reset()
-				b.Grow(len(receiver) + len("selection.ForRead().Select().First(ctx)"))
-				b.WriteString("selection.ForRead(")
-				b.WriteString(receiver)
-				b.WriteByte(')')
+				switch link.method {
+				case "find", "findMany", "findFirst":
+					c.compileFindChain(&b, model, link, true)
+					return b.String()
+				default:
+					beginQueryReadCopy(&b)
+					b.WriteByte(')')
+				}
 			}
 		}
 		if c.compileTerminalMethod(&b, model, link) {
@@ -56,4 +57,13 @@ func (c *compiler) compileQueryAlias(name, model string, links []chainLink) stri
 		c.compileModifierMethod(&b, model, link, i, len(links), true)
 	}
 	return b.String()
+}
+
+// Keep the copy in the read expression to preserve short-circuiting.
+func beginQueryReadCopy(b *strings.Builder) {
+	receiver := b.String()
+	b.Reset()
+	b.Grow(len(receiver) + len("selection.ForRead().Select().First(ctx)"))
+	b.WriteString("selection.ForRead(")
+	b.WriteString(receiver)
 }

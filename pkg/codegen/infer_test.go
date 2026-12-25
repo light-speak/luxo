@@ -480,8 +480,8 @@ func TestGenerateInferredHandler(t *testing.T) {
 		defaultGenerator().generateInferredHandler(&b, api, inf, enums, m)
 		out := b.String()
 
-		if !strings.Contains(out, "AllWithCount(ctx)") {
-			t.Errorf("missing AllWithCount for list action, got:\n%s", out)
+		if !strings.Contains(out, "PageWithCount(ctx, req.Page, req.PageSize)") {
+			t.Errorf("missing PageWithCount for list action, got:\n%s", out)
 		}
 		if !strings.Contains(out, "\\\"created_at\\\" DESC") {
 			t.Errorf("missing ORDER BY created_at DESC, got:\n%s", out)
@@ -649,7 +649,7 @@ func TestGenerateInferredTopListPropagatesRelationError(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", expected, code)
 		}
 	}
-	if strings.Contains(code, "AllWithCount") {
+	if strings.Contains(code, "PageWithCount") {
 		t.Fatal("fixed top list unexpectedly enabled pagination")
 	}
 }
@@ -848,8 +848,8 @@ func TestWriteInferredAction(t *testing.T) {
 		if !strings.Contains(out, "\\\"name\\\" ASC") {
 			t.Errorf("list: missing ASC order:\n%s", out)
 		}
-		if !strings.Contains(out, "AllWithCount(ctx)") {
-			t.Errorf("list: missing AllWithCount:\n%s", out)
+		if !strings.Contains(out, "PageWithCount(ctx, req.Page, req.PageSize)") {
+			t.Errorf("list: missing PageWithCount:\n%s", out)
 		}
 	})
 
@@ -861,8 +861,8 @@ func TestWriteInferredAction(t *testing.T) {
 		if !strings.Contains(out, "Limit(10)") {
 			t.Errorf("list topN: missing Limit(10):\n%s", out)
 		}
-		if strings.Contains(out, "AllWithCount") {
-			t.Errorf("list topN: should not have AllWithCount:\n%s", out)
+		if strings.Contains(out, "PageWithCount") {
+			t.Errorf("list topN: should not have PageWithCount:\n%s", out)
 		}
 	})
 }

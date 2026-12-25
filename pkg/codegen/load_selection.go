@@ -71,6 +71,7 @@ type loadDemand struct {
 	paths           [][]string
 	client          bool
 	whole           bool
+	stored          bool // This invocation assigns the source to a caller-visible field.
 	object          *loadObject
 	clientSelection *loadClientSelection
 }
@@ -237,10 +238,14 @@ func selectedQueryModel(call *ast.CallExpr, models map[string]*ast.ModelDecl) st
 	}
 	// A local builder may shadow a model name. Prefer the resolved
 	// result, then the receiver type for partially annotated trees.
-	if name := call.GetTypeTag(); call.IsModelType() && models[name] != nil {
+	if name := call.GetTypeTag(); call.IsModelType() && !call.IsQueryBuilderType() && models[name] != nil {
 		return name
 	}
-	if name, ok := strings.CutSuffix(object.GetTypeTag(), "QueryBuilder"); ok && models[name] != nil {
+	if object.IsQueryBuilderType() {
+		name := ast.QueryReceiverModelName(object)
+		if models[name] == nil {
+			return ""
+		}
 		return name
 	}
 	if root, ok := object.(*ast.Ident); ok && models[root.Name] != nil {
@@ -263,7 +268,13 @@ func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr)
 	if !projection.client && c.writeStoredColumns(b, declaration, projection.columns) {
 		return
 	}
-	client := c.queryClient(expr)
+	// A caller can pass business-only columns in both return and writeback
+	// projections. Raw request fields still go through the public selector.
+	client := c.generator.writebackFields(expr)
+	fromCaller := client != "" || c.clientSelection == functionSelectionParameter
+	if client == "" {
+		client = c.clientSelection
+	}
 	if client == "" {
 		client = "req.Select"
 	}
@@ -273,7 +284,7 @@ func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr)
 	}
 	// Every selector includes the primary key, even for a presence check.
 	selector := "select" + model + "SQLColumns"
-	if client == functionSelectionParameter && hasPrivateSQLFields(declaration) {
+	if fromCaller && hasPrivateSQLFields(declaration) {
 		selector = "(*" + model + ")(nil).loadSQLColumns"
 	}
 	fmt.Fprintf(b, ".Select(%s(%s)...)", selector, compiledClientSelection(projection, client))

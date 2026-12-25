@@ -132,44 +132,6 @@ func (a *Analyzer) checkEncryptedDatabaseCall(call *ast.CallExpr, scope *Scope) 
 	}
 }
 
-func (a *Analyzer) checkEncryptedScopePredicate(arg *ast.NamedArg, model *ResolvedType) {
-	if arg.Name != "" {
-		a.rejectEncryptedColumn(model.LookupField(arg.Name), arg.Value.GetPos(), "scope where")
-		return
-	}
-	value, parameter := arg.Value, "it"
-	if lambda, ok := value.(*ast.LambdaExpr); ok {
-		value, parameter = lambda.SingleExpression()
-	}
-	a.checkEncryptedScopeExpression(value, parameter, model)
-}
-
-func (a *Analyzer) checkEncryptedScopeExpression(value ast.Expr, parameter string, model *ResolvedType) {
-	switch expr := value.(type) {
-	case *ast.BinaryExpr:
-		switch expr.Op {
-		case "&&", "||":
-			a.checkEncryptedScopeExpression(expr.Left, parameter, model)
-			a.checkEncryptedScopeExpression(expr.Right, parameter, model)
-			return
-		default:
-			value = expr.Left
-		}
-	case *ast.UnaryExpr:
-		if expr.Op == "!" {
-			a.checkEncryptedScopeExpression(expr.Value, parameter, model)
-		}
-		return
-	case *ast.CallExpr:
-		if member, ok := expr.Func.(*ast.MemberExpr); ok {
-			value = member.Object
-		}
-	}
-	if value != nil {
-		a.rejectEncryptedColumn(membershipField(value, parameter, model), value.GetPos(), "scope where")
-	}
-}
-
 func (a *Analyzer) checkEncryptedInferredFields(api *ast.ApiDecl, query *inferred.InferredAPI) {
 	model := a.types[query.ModelName]
 	if model == nil {

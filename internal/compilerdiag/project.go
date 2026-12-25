@@ -5,8 +5,8 @@ import (
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
-// CheckContracts compiles once for both baselines. When both locks exist, also
-// check the numbering that generation would assign, without updating the input.
+// CheckContracts compiles once for both baselines. It verifies generated
+// numbering against a protected lock even when the local lock is missing.
 func CheckContracts(result *semantic.Result, sources map[string]string, local, protected *lockfile.LockFile) ([]Issue, error) {
 	view, current, err := compileContract(result, local)
 	if err != nil {
@@ -29,11 +29,15 @@ func CheckContracts(result *semantic.Result, sources map[string]string, local, p
 	}
 	if protected != nil && protected != local {
 		compare(protected, "protected")
-		if local != nil {
-			snapshot := *local
-			if err := snapshot.UpdateAgainst(current, protected); err != nil {
-				issues = append(issues, Issue{Code: "contract.numbering", Severity: "error", Source: contractSource, Message: err.Error()})
-			}
+		// Generation starts with an empty numbering space when the local
+		// lock is absent. Check it against the same protected history.
+		numbering := local
+		if numbering == nil {
+			numbering = lockfile.New()
+		}
+		snapshot := *numbering
+		if err := snapshot.UpdateAgainst(current, protected); err != nil {
+			issues = append(issues, Issue{Code: "contract.numbering", Severity: "error", Source: contractSource, Message: err.Error()})
 		}
 	}
 	return issues, nil

@@ -2,7 +2,6 @@ package codegen
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/internal/inferred"
@@ -11,7 +10,7 @@ import (
 
 func (a *loadDemandAnalysis) expression(expr ast.Expr) []loadOrigin {
 	origins := a.expressionValue(expr)
-	if a.objectStorage && len(origins) != 0 && origins[0].demand.object == nil && !expr.IsListType() && inferred.StructuredType(expr.GetTypeTag()) && !strings.HasSuffix(expr.GetTypeTag(), "QueryBuilder") {
+	if a.objectStorage && len(origins) != 0 && origins[0].demand.object == nil && !expr.IsListType() && inferred.StructuredType(expr.GetTypeTag()) && !expr.IsQueryBuilderType() {
 		return []loadOrigin{loadObjectOrigin(newLoadObject(origins))}
 	}
 	return origins

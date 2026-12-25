@@ -106,13 +106,95 @@ api changed(): Article? {
 }
 `
 
+// A stored query can also be reached by ordinary callers of the same helper.
+const writebackSharedQueries = `
+model Draft @noTime {
+  id: Int @id
+  title: String
+  approved: Boolean @hidden
+  revision: Int @internal
+  authorId: Int
+  author: Author? @by(authorId -> id)
+}
+model DraftBox @noTime { id: Int @id draft: Draft? @by(id -> id) }
+fn loadDraft(box: DraftBox) { box.draft = Draft.where(id: box.id).first() }
+api canPublish(): Boolean {
+  val box = DraftBox { id: 1, draft: null }
+  loadDraft(box)
+  val item = box.draft ?: throw error.NotFound
+  return item.approved && item.revision == 7
+}
+api draftPreview(): Draft? {
+  val box = DraftBox { id: 1, draft: null }
+  loadDraft(box)
+  return box.draft
+}
+fn readDraft(box: DraftBox): Draft { return Draft.find(id: box.id) }
+fn assignDraft(box: DraftBox) { box.draft = readDraft(box) }
+fn readById(id: Int): Draft { return readDraft(DraftBox { id: id, draft: null }) }
+api assignedDraft(): Draft? {
+  val box = DraftBox { id: 1, draft: null }
+  assignDraft(box)
+  return box.draft
+}
+api draftTitle(): String {
+  val box = DraftBox { id: 1, draft: null }
+  val item = readDraft(box)
+  return item.title
+}
+api draftById(): Draft { return readById(1) }
+api appendTitle(): String {
+  val box = DraftBox { id: 1, draft: null }
+  val item = readDraft(box)
+  item.title = item.title + "!"
+  item.save()
+  return item.title
+}
+`
+
+const writebackCheckedQueries = `
+fn checkedDraft(box: DraftBox): Draft {
+  val row = Draft.find(id: box.id)
+  if row.revision < 1 { throw error.NotFound }
+  return row
+}
+fn storeChecked(box: DraftBox) { box.draft = checkedDraft(box) }
+api storedChecked(): Draft? {
+  val box = DraftBox { id: 1, draft: null }
+  storeChecked(box)
+  return box.draft
+}
+api directChecked(): String {
+  val row = checkedDraft(DraftBox { id: 1, draft: null })
+  return row.title
+}
+`
+
+func TestProjectionWritebackKeepsDirectQueryReturnSelection(t *testing.T) {
+	input := analyzePermissionFixture(t, writebackClientModels+writebackSharedQueries)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models, _ := collectInferredAPIs(input)
+	functions := collectFunctionDeclarations(input)
+	writebacks := analyzeQueryWritebacks(input, models, functions)
+	if writebacks.calls != nil || len(writebacks.sites) != 0 {
+		t.Fatal("writeback analysis retained per-entry call state")
+	}
+	if len(writebacks.inputs[functions["readDraft"]]) != 0 || len(writebacks.inputs[functions["assignDraft"]]) != 1 {
+		t.Fatal("the writer should pass its projection through the reader's normal return selection")
+	}
+}
+
 func TestGeneratedQueryWritebackClientFields(t *testing.T) {
-	runGeneratedFixture(t, writebackClientModels, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
+	runGeneratedFixture(t, writebackClientModels+writebackSharedQueries+writebackCheckedQueries, writebackClientAssertions, StableIDs{ModelFields: map[string]map[string]int{
 		"Publisher": {"id": 1, "name": 2},
 		"Author":    {"id": 1, "publisherId": 2, "publisher": 3},
 		"Article":   {"id": 1, "authorId": 2, "author": 3},
 		"Holder":    {"id": 1, "article": 2},
 		"Pair":      {"left": 1, "right": 2},
+		"Draft":     {"id": 1, "title": 2, "approved": 3, "revision": 4, "authorId": 5, "author": 6},
+		"DraftBox":  {"id": 1, "draft": 2},
 	}})
 }
 
@@ -141,6 +223,7 @@ func TestCallerSelection(t *testing.T) {
  t.Cleanup(db.Close)
  for _,statement := range []string{
   "CREATE TABLE articles(id bigint PRIMARY KEY, author_id bigint); INSERT INTO articles VALUES (1,4),(2,7)",
+  "CREATE TABLE drafts(id bigint PRIMARY KEY, title text, approved boolean, revision bigint, author_id bigint); INSERT INTO drafts VALUES (1,'Article',true,7,4)",
   "CREATE TABLE authors(id bigint PRIMARY KEY, publisher_id bigint); INSERT INTO authors VALUES (4,9),(7,10)",
   "CREATE TABLE publishers(id bigint PRIMARY KEY, name text); INSERT INTO publishers VALUES (9,'North'),(10,'South')",
  } {
@@ -157,6 +240,16 @@ func TestCallerSelection(t *testing.T) {
   {"single", "id", ` + "`" + `{"id":1}` + "`" + `, 1},
   {"viaForward", "author{publisher{name}}", ` + "`" + `{"author":{"publisher":{"name":"North"}}}` + "`" + `, 3},
   {"unselected", "", "2", 1},
+  {"canPublish", "", "true", 1},
+  {"storedChecked", "id", ` + "`" + `{"id":1}` + "`" + `, 1},
+  {"directChecked", "", ` + "`" + `"Article"` + "`" + `, 1},
+  {"draftPreview", "id", ` + "`" + `{"id":1}` + "`" + `, 1},
+  {"assignedDraft", "id", ` + "`" + `{"id":1}` + "`" + `, 1},
+  {"assignedDraft", "author{publisher{name}}", ` + "`" + `{"author":{"publisher":{"name":"North"}}}` + "`" + `, 3},
+  {"draftById", "title", ` + "`" + `{"title":"Article"}` + "`" + `, 1},
+  {"draftById", "author{publisher{name}}", ` + "`" + `{"author":{"publisher":{"name":"North"}}}` + "`" + `, 3},
+  {"draftTitle", "", ` + "`" + `"Article"` + "`" + `, 1},
+  {"appendTitle", "", ` + "`" + `"Article!"` + "`" + `, 1},
   {"internalName", "", ` + "`" + `"South"` + "`" + `, 3},
   {"loaded", "author{publisher{name}}", ` + "`" + `{"author":{"publisher":{"name":"South"}}}` + "`" + `, 3},
   {"loaded", "id", ` + "`" + `{"id":2}` + "`" + `, 1},
@@ -184,6 +277,17 @@ func TestCallerSelection(t *testing.T) {
     t.Fatalf("HTTP %d %s (%v), SQL %s",res.Code,res.Body.String(),err,strings.Join(sink.statements," | "))
    }
    if test.reads != 0 && len(sink.statements)!=test.reads {t.Fatal(fmt.Sprintf("expected %d reads, got %v",test.reads,sink.statements))}
+   switch test.name {
+   case "draftPreview","assignedDraft","draftById","draftTitle":
+    if strings.Contains(sink.statements[0],"approved") || strings.Contains(sink.statements[0],"revision") {
+     t.Fatalf("unrelated caller read private fields: %v",sink.statements)
+    }
+   case "appendTitle":
+    saved,err:=pg.QueryRow(ctx,db,scanDraft,"SELECT title,approved,revision,author_id FROM drafts WHERE id=1")
+    if err!=nil || saved==nil || saved.Title!="Article!" || !saved.Approved || saved.Revision!=7 || saved.AuthorId!=4 {
+     t.Fatalf("unexpected stored draft after save: %+v (%v)",saved,err)
+    }
+   }
   })
  }
 }

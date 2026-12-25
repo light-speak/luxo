@@ -41,7 +41,7 @@ api mistaken(row: Item): String { return row.select() }
 api unrelated(row: Item): Int { return row.missing() }`)
 	expectError(t, result, "member 'select' is not callable")
 	for _, issue := range result.Errors {
-		if issue.Code == RemovedSelectCode {
+		if issue.Code() == RemovedSelectCode {
 			t.Fatalf("non-query field produced a migration diagnostic: %+v", issue)
 		}
 	}
@@ -55,6 +55,11 @@ func TestProjectionNativeModelBoundary(t *testing.T) {
 		{"val item = Item.find(id: 1) return inspect(item)?", 1},
 		{"return inspect(Item.find(id: 1))?", 1},
 		{"return inspectRows(Item.all())?", 1},
+		{`return inspectRows([Item { id: 1, name: "A", pageSize: "1" }])?`, 0},
+		{`val item = Item { id: 1, name: "A", pageSize: "1" } val rows = [item] val copy = rows return inspectRows(copy)?`, 0},
+		{`val rows: [Item] = [] return inspectRows(rows)?`, 0},
+		{`return inspectRows([Item { id: 1, name: "A", pageSize: "1" }, Item.find(id: 2)])?`, 1},
+		{`var rows: [Item] = [] rows = Item.all() val copy = rows return inspectRows(copy)?`, 1},
 		{"return inspectName(Item.find(id: 1).name)?", 0},
 		{"return local(Item.find(id: 1))", 0},
 		{`val item = Item { id: 1, name: "A", pageSize: "1" } return inspect(item)?`, 0},

@@ -100,12 +100,14 @@ func compare(before, after snapshot) Report {
 	schemaEvidence := report.recordArtifacts("public_schema", schemaPath, "公开 Schema")
 	var baseSource, targetSource snapshotSource
 	report.compareLocks(before, after, lockEvidence, &targetSource)
-	report.compareSchemas(before.schema, after.schema, schemaEvidence)
+	if before.files[schemaPath] != after.files[schemaPath] {
+		report.compareSchemas(before.schema, after.schema, schemaEvidence)
+	}
 	report.compareRelations(before, after, schemaEvidence, &baseSource, &targetSource)
 	storageOnly := report.compareStorage(before, after, lockEvidence, &baseSource, &targetSource)
 	implementationEvidence := report.compareImplementation(before, after, storageOnly)
 	report.Unknowns = append(report.Unknowns,
-		Unknown{"build-and-routing", "已核对锁和 Schema 的公开 API 及参数。实际路由、二进制注册和新旧调用组合需构建与实调。", append(lockEvidence, schemaEvidence...)},
+		Unknown{"build-and-routing", "已按各版锁核对公开 API、查询条件、模型字段、类型和枚举。实际路由、二进制注册和新旧调用组合需构建与实调。", append(lockEvidence, schemaEvidence...)},
 		Unknown{"business-behavior", "业务结果、权限、SQL 读写、事件及存量客户端依赖独立验收。", evidenceOr(implementationEvidence, lockEvidence)},
 		Unknown{"deployment", "部署顺序、存量数据与回退需核对环境和受支持的调用方。", schemaEvidence},
 	)
@@ -164,10 +166,17 @@ func (r *Report) compareLocks(before, after snapshot, refs []string, targetSourc
 }
 
 func (r *Report) compareSchemas(before, after *schema.Schema, refs []string) {
-	details := compareFacts(schemaFacts(before), schemaFacts(after))
+	// A byte difference can come from formatting, reordering or metadata
+	// outside the structured comparison. Keep the evidence in mixed diffs too.
+	r.Unknowns = append(r.Unknowns, Unknown{
+		"schema-artifact", "公开 Schema 文件内容不同。排版、声明顺序或未列入明细的元数据也会造成差异。请在两版分别运行 luxo gen --check。", refs,
+	})
+	old, next := schemaFacts(before), schemaFacts(after)
+	compareSchemaDeclarations(before, after, old, next)
+	details := compareFacts(old, next)
 	if len(details) != 0 {
 		r.Changes = append(r.Changes, Change{
-			"sdk-contract", "公开 Schema", "客户端生成元数据变化", "默认页大小或弃用标记发生变化。",
+			"sdk-contract", "公开 Schema", "客户端生成元数据变化", "类型用途、公开主键、默认页大小或弃用标记发生变化。",
 			"重新生成受影响的客户端并验证调用。", details, refs,
 		})
 	}

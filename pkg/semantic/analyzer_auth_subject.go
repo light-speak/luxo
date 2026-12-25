@@ -85,6 +85,30 @@ func (a *Analyzer) authIdentity(directives []*ast.Directive) *ResolvedType {
 	return a.types["Identity"]
 }
 
+// A model scope has no fixed auth subject. Keep legacy claim lowering unless
+// all subjects agree on the claim's type.
+func (a *Analyzer) checkScopeIdentityField(member *ast.MemberExpr, scope *Scope) (*ResolvedType, bool) {
+	name, ok := member.Object.(*ast.Ident)
+	if !ok || name.Name != "my" || scope.LookupReadOnly(name.Name) != nil {
+		return nil, false
+	}
+	// Clear cached receiver metadata when a reused AST has no common claim type.
+	name.SetTypeMetadata("", false, false, false, false)
+	identity := a.types["Identity"]
+	field := identity.LookupField(member.Field)
+	if field == nil || field.Type == nil {
+		return nil, true
+	}
+	for _, subject := range a.authIdentities {
+		claim := subject.LookupField(member.Field)
+		if claim == nil || claim.Type == nil || !sameResolvedType(field.Type, claim.Type) {
+			return nil, true
+		}
+	}
+	a.setExprResolvedType(name, identity)
+	return a.resolveFieldAccess(member, identity), true
+}
+
 func (a *Analyzer) bindVisibleSubject(directive *ast.Directive, expression ast.Expr) {
 	usesIdentity := false
 	ast.WalkExpr(expression, func(value ast.Expr) {

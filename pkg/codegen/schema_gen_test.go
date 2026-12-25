@@ -1669,7 +1669,7 @@ func TestWriteModelRegistration_ExtendRelation(t *testing.T) {
 	}
 
 	var b strings.Builder
-	generator.writeModelRegistration(&b, m, "base", nil, extendModules, nil)
+	generator.writeModelRegistration(&b, m, "base", nil, extendModules, nil, false)
 	code := b.String()
 
 	// Should include relation field with Module and ForeignKey
@@ -1699,7 +1699,7 @@ func TestWriteModelRegistrationPreservesScalarTypeNameAndListShape(t *testing.T)
 	}}
 
 	var output strings.Builder
-	generator.writeModelRegistration(&output, model, "task", map[string]bool{"TaskStatus": true}, nil, nil)
+	generator.writeModelRegistration(&output, model, "task", map[string]bool{"TaskStatus": true}, nil, nil, false)
 	code := output.String()
 	for _, expected := range []string{
 		`Name: "status", Type: schema.FieldEnum, TypeName: "TaskStatus"`,
@@ -1727,7 +1727,7 @@ func TestWriteModelRegistrationPreservesNullableRelation(t *testing.T) {
 	}}
 
 	var output strings.Builder
-	generator.writeModelRegistration(&output, model, "task", nil, nil, nil)
+	generator.writeModelRegistration(&output, model, "task", nil, nil, nil, false)
 	code := output.String()
 	if !strings.Contains(code, `Name: "assignee", Type: schema.FieldModel, TypeName: "User", Nullable: true`) {
 		t.Fatalf("generated runtime schema lost nullable relation metadata:\n%s", code)

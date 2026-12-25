@@ -17,19 +17,83 @@ const (
 	UndefinedNameCode = "semantic.undefined_name"
 )
 
-// Error represents a semantic error.
+type errorCode uint8
+
+const (
+	generalError errorCode = iota
+	unknownTypeError
+	unknownFieldError
+	undefinedNameError
+	viaCollectionError
+	viaMemberError
+	removedBooleanElvisGuardError
+	removedSelectError
+)
+
+var errorCodeNames = [...]string{
+	generalError:                  "",
+	unknownTypeError:              UnknownTypeCode,
+	unknownFieldError:             UnknownFieldCode,
+	undefinedNameError:            UndefinedNameCode,
+	viaCollectionError:            viaCollectionCode,
+	viaMemberError:                ViaMemberCode,
+	removedBooleanElvisGuardError: "semantic.removed_boolean_elvis_guard",
+	removedSelectError:            RemovedSelectCode,
+}
+
+// Error represents a semantic error. The compact code and optional details
+// share one field so every diagnostic slice entry stays small.
 type Error struct {
-	Reference  *token.Position // Optional type token inside the declaration at Pos.
-	Code       string          // Empty for a general semantic error.
-	Pos        token.Position
-	Message    string
-	Suggestion string // "did you mean ...?"
+	Pos      token.Position
+	Message  string
+	metadata errorMetadata
+}
+
+type errorMetadata interface {
+	diagnosticDetails() errorDetails
+}
+
+// Borrow the AST position when the diagnostic has no spelling suggestion.
+type unknownTypeReference token.Position
+
+func (p *unknownTypeReference) diagnosticDetails() errorDetails {
+	return errorDetails{reference: (*token.Position)(p), code: unknownTypeError}
+}
+
+type errorDetails struct {
+	reference *token.Position
+	closest   string
+	code      errorCode
+}
+
+func (c errorCode) diagnosticDetails() errorDetails    { return errorDetails{code: c} }
+func (d errorDetails) diagnosticDetails() errorDetails { return d }
+
+func (e Error) diagnosticDetails() errorDetails {
+	if e.metadata == nil {
+		return errorDetails{}
+	}
+	return e.metadata.diagnosticDetails()
+}
+
+// Code returns the stable diagnostic identifier, or "" for a general error.
+func (e Error) Code() string { return errorCodeNames[e.diagnosticDetails().code] }
+
+// Reference identifies a more precise type token within the declaration at Pos.
+func (e Error) Reference() *token.Position { return e.diagnosticDetails().reference }
+
+// Suggestion formats the closest known spelling, if one was found.
+func (e Error) Suggestion() string {
+	if closest := e.diagnosticDetails().closest; closest != "" {
+		return "did you mean '" + closest + "'?"
+	}
+	return ""
 }
 
 func (e Error) Error() string {
 	s := fmt.Sprintf("%s: %s", e.Pos, e.Message)
-	if e.Suggestion != "" {
-		s += " (" + e.Suggestion + ")"
+	if suggestion := e.Suggestion(); suggestion != "" {
+		s += " (" + suggestion + ")"
 	}
 	return s
 }
@@ -96,6 +160,7 @@ type Analyzer struct {
 	errorConstructors          map[string]*ast.ErrorDecl
 	warnings                   []Warning
 	inLambda                   bool // Database-query restricted collection or predicate context.
+	inScopeWhere               bool // Scope predicates can bind claims shared by their auth subjects.
 	inTransaction              bool // true when checking inside a transaction block
 	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext
@@ -313,11 +378,12 @@ func uniqueReferenceErrors(problems []Error) []Error {
 	}
 	seen := make(map[*token.Position]bool)
 	return slices.DeleteFunc(problems, func(problem Error) bool {
-		if problem.Reference == nil {
+		reference := problem.Reference()
+		if reference == nil {
 			return false
 		}
-		duplicate := seen[problem.Reference]
-		seen[problem.Reference] = true
+		duplicate := seen[reference]
+		seen[reference] = true
 		return duplicate
 	})
 }

@@ -408,6 +408,34 @@ func TestAwaitReadQueryPhaseChecksPreparation(t *testing.T) {
 	}
 }
 
+func TestQueryBuilderIdentityDoesNotDependOnTypeSpelling(t *testing.T) {
+	c := newCompiler(makeModels("Item", "ItemQueryBuilder"))
+	row := &ast.Ident{Name: "row"}
+	row.SetTypeMetadata("ItemQueryBuilder", false, false, true, false)
+	if c.generationTypes().awaitQueryAlias(row) != nil || c.awaitQueryReceiver(row, nil) {
+		t.Fatal("row with a builder-like name was prepared as a query")
+	}
+	rowCall := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Item"}, Field: "where"}}
+	rowCall.SetQueryBuilderTypeMetadata("ItemQueryBuilder", false, false)
+	if !c.awaitQueryBuilder(rowCall) || c.awaitQueryBuilder(row) {
+		t.Fatal("await prepared the wrong receiver for a colliding builder name")
+	}
+	binding, ok := c.valTypeFromExpr(rowCall)
+	if !ok || binding.isModel {
+		t.Fatal("query alias was emitted as a model instance")
+	}
+	c.vars["query"] = binding
+	if got := c.queryAliasModel("query"); got != "Item" {
+		t.Fatalf("query resolved to %q", got)
+	}
+	for _, bad := range []string{"Item", "MissingQueryBuilder"} {
+		c.vars["bad"] = valType{name: bad, isBuilder: true}
+		if got := c.queryAliasModel("bad"); got != "" {
+			t.Errorf("invalid builder %q resolved to %q", bad, got)
+		}
+	}
+}
+
 func TestAwaitReadQueryPhaseChecksInjectedScopes(t *testing.T) {
 	c := newCompiler(makeModels("Entry"))
 	c.models["Entry"].Scopes = []*ast.ScopeDecl{
@@ -423,6 +451,12 @@ func TestAwaitReadQueryPhaseChecksInjectedScopes(t *testing.T) {
 	query := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Entry"}, Field: "count"}}
 	if !c.awaitQueryTerminal(query) {
 		t.Fatal("a local scalar scope prevented preparation")
+	}
+	otherScope := &ast.Ident{Name: "blocking"}
+	otherScope.SetTypeTag("Other")
+	c.api.Directives[1].Args = []*ast.NamedArg{{Value: otherScope}}
+	if !c.awaitQueryTerminal(query) {
+		t.Fatal("a same-named scope on a different model prevented query preparation")
 	}
 	c.api.Directives[1].Args = nil
 	if c.awaitQueryTerminal(query) {
@@ -990,6 +1024,7 @@ func TestQueryAliasCapturesEarlierModifierBeforeArgumentEffects(t *testing.T) {
 		{"q.limit(marker.id).offset(advance(marker)).count()", ".Limit(int(marker.Id))"},
 		{"q.where(id > marker.id).limit(advance(marker)).count()", ".Where(ItemWhere.Id.Gt(marker.Id))"},
 		{"q.offset(marker.id).limit(advance(marker)).first()", ".Offset(int(marker.Id))"},
+		{"q.findMany(limit: marker.id, offset: advance(marker))", ".Limit(int(marker.Id))"},
 	} {
 		t.Run(sample.expression, func(t *testing.T) {
 			code := compileQueryTerminalFixture(t, `
@@ -1006,4 +1041,102 @@ api probe(): Int {
 			}
 		})
 	}
+}
+
+func TestGeneratedFindAliasPreservesWindowAndIsolatesColumns(t *testing.T) {
+	input := analyzePermissionFixture(t, `model Entry @noTime { id: Int @id value: Int other: Int }
+fn syncFind(): Int {
+ val q = Entry.where()
+ val found = q.findMany(where: it.value > 0, order: id.desc, limit: 2, offset: 1)
+ val read = q.all()
+ return found.sumOf { it.value } + read.sumOf { it.other } + q.update(value: 9)
+}
+fn awaitFind(): Int {
+ val q = Entry.where()
+ val (found, read) = await {
+  q.findMany(where: it.value > 0, order: id.desc, limit: 2, offset: 1)
+  q.all()
+ }
+ return found.sumOf { it.value } + read.sumOf { it.other } + q.update(value: 9)
+}`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "value": 2, "other": 3}}}
+	output, err := Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedProtocolPackage(t, string(output.Files["handler.gen.go"]), `package generated
+
+import (
+ "context"
+ "fmt"
+ "slices"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux"
+)
+
+type App struct { Entry *entryClient }
+type Entry struct { Id, Value, Other int64 }
+type entryClient struct{}
+type entryQuery struct {
+ filters []lux.Condition
+ order, columns []string
+ limit, offset int
+}
+
+var EntryWhere = struct { Value lux.IntField }{lux.NewIntField("value")}
+func (*entryClient) Where(filters ...lux.Condition) *entryQuery { return &entryQuery{filters: filters} }
+func (q *entryQuery) Where(filters ...lux.Condition) *entryQuery { q.filters = append(q.filters, filters...); return q }
+func (q *entryQuery) OrderBy(order ...string) *entryQuery { q.order = append(q.order, order...); return q }
+func (q *entryQuery) Limit(limit int) *entryQuery { q.limit = limit; return q }
+func (q *entryQuery) Offset(offset int) *entryQuery { q.offset = offset; return q }
+func (q *entryQuery) Select(columns ...string) *entryQuery { q.columns = columns; return q }
+
+func (q *entryQuery) checkWindow() error {
+ sql, args := lux.BuildSelectSQL("entries", []string{"id"}, q.filters, q.order, q.limit, q.offset)
+ if sql != "SELECT id FROM entries WHERE value > $1 ORDER BY \"id\" DESC LIMIT $2 OFFSET $3" ||
+  fmt.Sprint(args) != "[0 2 1]" {
+  return fmt.Errorf("window = %s %v", sql, args)
+ }
+ return nil
+}
+
+func (q *entryQuery) All(context.Context) ([]*Entry, error) {
+ if err := q.checkWindow(); err != nil { return nil, err }
+ if len(q.columns) != 2 || !slices.Contains(q.columns, "\"id\"") {
+  return nil, fmt.Errorf("unexpected projection %v", q.columns)
+ }
+ switch {
+ case slices.Contains(q.columns, "\"value\""):
+  return []*Entry{{Id: 7, Value: 11}}, nil
+ case slices.Contains(q.columns, "\"other\""):
+  return []*Entry{{Id: 7, Other: 13}}, nil
+ default:
+  return nil, fmt.Errorf("unexpected projection %v", q.columns)
+ }
+}
+
+func (q *entryQuery) updatePrepared(context.Context, ...lux.SetField) (int64, error) {
+ if err := q.checkWindow(); err != nil { return 0, err }
+ if len(q.columns) != 0 { return 0, fmt.Errorf("read columns escaped to the write: %v", q.columns) }
+ return 1, nil
+}
+
+func TestFindAliasWindow(t *testing.T) {
+ for _, sample := range []struct {
+  name string
+  run func(*App, context.Context) (int64,error)
+ }{{"sync", (*App).syncFind}, {"await", (*App).awaitFind}} {
+  t.Run(sample.name, func(t *testing.T) {
+   app := &App{Entry: &entryClient{}}
+   if got, err := sample.run(app, t.Context()); err != nil || got != 25 {
+    t.Fatalf("result = %d, error = %v; want both projections and one bounded write", got, err)
+   }
+  })
+ }
+}
+`)
 }

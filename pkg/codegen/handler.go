@@ -964,7 +964,7 @@ func (g *GeneratorContext) generateHandler(b *strings.Builder, m *ast.ModelDecl,
 		b.WriteString("\t\tif len(sorts) > 0 {\n")
 		fmt.Fprintf(b, "\t\t\tq = q.OrderBy(sorts...)\n")
 		fmt.Fprintf(b, "\t\t}\n")
-		fmt.Fprintf(b, "\t\tresults, total, err := q.Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)\n")
+		b.WriteString("\t\tresults, total, err := q" + paginatedQuerySuffix + "\n")
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 		if hasRels {
 			fmt.Fprintf(b, "\t\tif err := resolve%sListRelations(ctx, app, results, req.Select); err != nil {\n", name)

@@ -565,6 +565,7 @@ func TestQueryProjectionRejectsUnrelatedMemberCalls(t *testing.T) {
 	for _, receiver := range []ast.Expr{
 		&ast.Ident{Name: "ordinary", TypeTagged: ast.TypeTagged{TypeTag: "Product"}},
 		&ast.Ident{Name: "missing", TypeTagged: ast.TypeTagged{TypeTag: "MissingQueryBuilder"}},
+		&ast.Ident{Name: "Product", TypeTagged: ast.TypeTagged{TypeTag: "MissingQueryBuilder", ModelTypeTag: true, QueryBuilderTypeTag: true}},
 	} {
 		call := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "first"}}
 		if selectedQueryModel(call, models) != "" {

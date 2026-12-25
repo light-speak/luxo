@@ -60,9 +60,7 @@ type query struct { calls int }
 func (q *query) Where(...lux.Condition) *query { q.calls++; return q }
 func (q *query) Select(...string) *query { return q }
 func (q *query) OrderBy(...string) *query { return q }
-func (q *query) Limit(int) *query { return q }
-func (q *query) Offset(int) *query { return q }
-func (q *query) AllWithCount(context.Context) ([]int, int64, error) { return nil, 0, nil }
+func (q *query) PageWithCount(context.Context,int,int) ([]int, int64, error) { return nil, 0, nil }
 func selectProbeSQLColumns([]*selection.Field) []string { return nil }
 func WriteColumnarProbe(buf *api.ResponseBuf, _ []int, _ []byte) error { buf.B=append(buf.B,0,0,0); return nil }
 `

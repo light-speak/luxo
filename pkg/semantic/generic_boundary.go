@@ -13,6 +13,7 @@ const (
 	allowLocalChannel typeContext = 1 << iota
 	allowNativeResult
 	nativeChannelModelValues
+	borrowBodyScalar
 )
 
 func (a *Analyzer) resolveTypeParameters(declaration *ast.TypeDecl) []string {
@@ -46,10 +47,11 @@ func (a *Analyzer) resolveNamedType(ref *ast.TypeRef, pos token.Position, contex
 	}
 	typ := a.types[ref.Name]
 	if typ == nil {
-		problem := a.addErrorWithSuggestion(pos, UnknownTypeCode, ref.Name, "unknown type '%s' / 未知类型 '%s'", ref.Name, ref.Name)
+		var metadata errorMetadata = unknownTypeError
 		if ref.Pos.Line > 0 {
-			problem.Reference = &ref.Pos
+			metadata = (*unknownTypeReference)(&ref.Pos)
 		}
+		a.addErrorWithSuggestion(pos, metadata, ref.Name, "unknown type '%s' / 未知类型 '%s'", ref.Name, ref.Name)
 		return nil
 	}
 	if a.isBuiltinIdentityDataType(typ) {

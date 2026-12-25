@@ -295,6 +295,20 @@ on OrderCreated { order ->                       // 事件监听
 val user = User.find(id: 1).d        // .d 打印并返回自身
 ```
 
+### 查询顺序与行数限制
+
+数据库先筛选和排序，再跳过 `offset` 行，
+最后最多取 `limit` 行。参数值固定时，两个调用交换顺序不影响结果。
+要稳定选中同一批记录，请用能唯一确定顺序的排序键。
+普通查询重复设置 `limit` 或 `offset` 时，同一项以后一次为准。
+
+三条记录的分数为 2、3、5 时，`Job.orderBy(score.desc).offset(1).limit(1).sum(score)`
+返回 3。普通查询的 `count()`、`exists()` 和数值聚合都按截取后的记录计算。
+分页接口的总数仍包含筛选后的全部记录。
+
+读取时，省略 `limit` 表示不限行数，`limit(0)` 返回空。负数限制或偏移会报错。
+写入时，显式指定的 `limit` 必须为正数。
+
 ### 字段选择 — 贯穿全链路
 
 ```
@@ -306,6 +320,9 @@ getUser(1) {
 
 自定义查询直接写 `.first()`、`.all()` 或 `find` 系列方法。编译器根据客户端请求、
 后端逻辑、主键和关联关系推导所需列。同一个查询构建器用两次，分别推导。
+
+`find` 系列方法的参数按源码从左到右各求值一次。复用构建器时，筛选、排序、
+限制和偏移也会用于该构建器上的后续操作。推导的列只用于本次读取。
 
 ```luxo
 model Article @noTime {
@@ -341,7 +358,11 @@ api readArticle(id: Int): Article? {
 动态条件写在接口体的 `.where(...)` 中。`limit` 和 `offset` 各由一处设置，
 自动分页已经提供这两项，与作用域中的设置冲突时会报错。
 
-`@scope` 只过滤接口体内直接写出的模型查询，不会传入辅助函数。
+`@scope` 只作用于一个模型。接口返回模型或模型列表时，作用域属于该模型。
+其他返回类型要求能从直接查询中确定唯一模型。另一个模型即使声明了同名作用域，
+也只使用查询本身的条件。作用域不会传入辅助函数，也不限制
+`create` 和 `createMany` 插入的数据。读取作用域目标模型时用 `find`。
+共享加载器无法附加过滤条件，因此编译器会拒绝对目标模型调用 `load`。
 要更新作用域内的一行，写 `Article.where(id: id).update(title: title)`。
 在这个接口内，对作用域目标模型的实例直接调用 `update`、`delete`、`save` 会报错。
 
@@ -440,9 +461,9 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 ### 发布前核对变更
 
-在[成员关系示例](../editors/vscode/examples/membership/)目录运行 `luxo lint --json` 查看诊断，用 `luxo context Account.teams` 查询这条关系。JSON 行列从零开始，列按 UTF-16 代码单元计算。`luxo gen --check` 还会检查生成文件与源码是否一致。
+在[成员关系示例](../editors/vscode/examples/membership/)目录运行 `luxo lint --json` 查看诊断，用 `luxo context Account.teams` 查询这条关系。诊断的结构化范围从第 0 行、第 0 列开始，列按 UTF-16 代码单元计。`field.at` 等位置字符串采用 `路径:行:列`，行列从 1 开始，每个 Unicode 码点算一列。`luxo gen --check` 还会检查生成文件与源码是否一致。
 
-应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
+应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。公开 Schema 中的 API 签名、筛选和排序条件、模型字段、类型、sealed 变体或枚举成员与同份快照的锁不一致时，命令会报错并停止输出报告。SDK 部分列出模型公开主键和各类型输入输出用途的变化。主键变化时，锁文件可能保持不变。Schema 文件内容不同时，报告保留两侧文件证据。仅改变排版或字段顺序不计为契约变更。要核对生成文件与源码是否一致，在各项目中运行 `luxo gen --check`。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
 
 ### 字段加密
 
@@ -644,7 +665,7 @@ CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受�
 
 ### 发布与稳定性规范
 
-Swift 互通测试固定检出提交 `f6ca30f46896a293b3f6d778a792e27a9eb2c8db`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
+Swift 互通测试固定检出提交 `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) 于 2026 年 12 月 9 日发布，是 1.0 的首个预发布版。Luxo 遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。Git 标签带 `v` 前缀，各包按所属生态的格式标记版本。
 

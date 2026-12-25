@@ -157,7 +157,8 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	if scopeFunctions == nil && len(functions) > 0 {
 		scopeFunctions = collectScopeAwareFunctions(functions)
 	}
-	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) {
+	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
+		queryScopesCallScopedFunction(api, models, "", scopeFunctions) {
 		writeRequestScope(b, "\t\t", "ctx")
 	}
 
@@ -470,6 +471,7 @@ type valType struct {
 	isList    bool         // true if this is a list (e.g., []*Model)
 	isChan    bool         // true if this is a channel (Channel<T>)
 	nullable  bool         // true if this is a pointer type (nullable param/field)
+	isBuilder bool         // Not a model value, even if its type tag is also a model name.
 	sealedTag uint16       // Active case proven by the nearest sealed when branch.
 	name      string       // model name or luxo type name (Int/String/Boolean/Float)
 }
@@ -486,16 +488,18 @@ func (c *compiler) valTypeFromExpr(expr ast.Expr) (valType, bool) {
 	if expr == nil || expr.GetTypeTag() == "" {
 		return valType{}, false
 	}
-	_, isModel := c.models[expr.GetTypeTag()]
+	builder := expr.IsQueryBuilderType()
+	isModel := !builder && c.models[expr.GetTypeTag()] != nil
 	_, isObject := expr.(*ast.ObjectExpr)
 	return valType{
-		typeRef:  c.genericTypeRef(expr),
-		isChan:   expr.GetTypeTag() == "Channel" && !expr.IsNullable() && !expr.IsListType(),
-		isModel:  isModel,
-		isValue:  isModel && isObject,
-		isList:   expr.IsListType(),
-		nullable: expr.IsNullable(),
-		name:     expr.GetTypeTag(),
+		typeRef:   c.genericTypeRef(expr),
+		isChan:    expr.GetTypeTag() == "Channel" && !expr.IsNullable() && !expr.IsListType(),
+		isModel:   isModel,
+		isBuilder: builder,
+		isValue:   isModel && isObject,
+		isList:    expr.IsListType(),
+		nullable:  expr.IsNullable(),
+		name:      expr.GetTypeTag(),
 	}, true
 }
 
@@ -732,7 +736,7 @@ func (c *compiler) compileQueryLocal(s *ast.ValStmt, expr string) {
 	if lift && !qt.isList && !qt.isModel {
 		result = c.discardedBindingName()
 	}
-	// @paginate + all → AllWithCount returns (results, total, error)
+	// @paginate + all → PageWithCount returns (results, total, error)
 	beforeIO := c.b.Len() + 1
 	if c.isPagedQuery(s.Value) {
 		totalName := "_luxoTotal" + str.Capitalize(s.Name)
@@ -1952,6 +1956,13 @@ collect:
 	return chain
 }
 
+// The analyzer tags each valid scope name with its model. Untyped
+// declarations still go through the generator's structural checks.
+func queryScopeMatchesModel(arg *ast.NamedArg, model string) bool {
+	owner := arg.Value.GetTypeTag()
+	return owner == "" || owner == model
+}
+
 // Explicit and name-derived handlers share the same scope lowering.
 func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requireAll bool) bool {
 	if c.api == nil {
@@ -1976,7 +1987,7 @@ func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requ
 			}
 			matched := false
 			for _, scope := range scopes {
-				if scope.Name == name {
+				if scope.Name == name && queryScopeMatchesModel(arg, modelName) {
 					c.compileScopeExpr(b, modelName, scope)
 					matched = true
 				}
@@ -1993,7 +2004,11 @@ func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requ
 // compileModelChain compiles Model.method() chains to Go code.
 func (c *compiler) compileModelChain(modelName string, links []chainLink) string {
 	var b strings.Builder
-	scopeInjected := c.compileQueryScopes(&b, modelName, false)
+	scopeInjected := false
+	// Inserts and DataLoader calls use their own receivers.
+	if len(links) == 0 || (links[0].method != "create" && links[0].method != "load") {
+		scopeInjected = c.compileQueryScopes(&b, modelName, false)
+	}
 
 	for i, link := range links {
 		if inferred.ModelTerminalType(link.method) == "" {
@@ -3078,7 +3093,7 @@ func renderCompiledSelection(nodes map[string]*compiledSelectionNode) string {
 func (c *compiler) compileTerminalMethod(b *strings.Builder, modelName string, link chainLink) bool {
 	switch link.method {
 	case "find", "findMany", "findFirst":
-		c.compileFindChain(b, modelName, link)
+		c.compileFindChain(b, modelName, link, false)
 		return true
 	case "load":
 		c.compileLoad(b, modelName, link.args, link.expr)
@@ -3135,7 +3150,7 @@ func (c *compiler) compileTerminalResult(b *strings.Builder, modelName string, l
 		return true
 	case "all":
 		if c.pagingQuery || c.pagePlan == nil && c.paginate {
-			b.WriteString(".Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)")
+			b.WriteString(paginatedQuerySuffix)
 		} else {
 			b.WriteString(".All(ctx)")
 		}

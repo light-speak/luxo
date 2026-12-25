@@ -398,11 +398,7 @@ func (p *valueTypeLowering) rebindExpressionTypes(context concreteClone) error {
 			return err
 		}
 		concrete := p.resolvedReference(reference)
-		target.SetTypeTag(concrete.Name)
-		target.SetNullable(concrete.Nullable)
-		target.SetListType(concrete.IsList)
-		target.SetModelType(concrete.Kind == TypeModel || concrete.Kind == TypeQueryBuilder)
-		target.SetEnumType(concrete.Kind == TypeEnum)
+		setExprTypeTags(target, concrete)
 		if p.view.GenericExprTypes == nil {
 			p.view.GenericExprTypes = make(map[ast.Expr]*ResolvedType)
 		}

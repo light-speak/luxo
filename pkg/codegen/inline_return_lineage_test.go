@@ -58,7 +58,7 @@ return Node.orderBy(id.asc).all()
 			}
 			handler := string(generated.Files["handler.gen.go"])
 			selected := strings.Count(handler, "selectNodeSQLColumns(req.Select)")
-			pages := strings.Count(handler, ".AllWithCount(ctx)")
+			pages := strings.Count(handler, ".PageWithCount(ctx, req.Page, req.PageSize)")
 			if selected != sample.projected || pages != sample.projected {
 				t.Fatalf("client selection count=%d paged count=%d, want %d each", selected, pages, sample.projected)
 			}

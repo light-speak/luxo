@@ -156,10 +156,11 @@ func buildModelFieldIndex(result *semantic.Result) map[string][]*ast.FieldDecl {
 	return idx
 }
 
-// collectLoadCalls scans executable bodies for Model.load(...) calls
+// collectLoadCalls scans executable bodies and applied scopes for Model.load(...) calls
 // and returns unique (model, args) combinations for DataLoader generation.
 func collectLoadCalls(result *semantic.Result) []loadCallInfo {
-	if !hasLoadCallBodies(result) {
+	scopes := indexScopeLoads(result.Files)
+	if len(scopes) == 0 && !hasLoadCallBodies(result) {
 		return nil
 	}
 	var calls []loadCallInfo
@@ -174,17 +175,64 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 			seenByModule[moduleName] = seen
 		}
 		start := len(calls)
+		record := func(expr ast.Expr) { recordLoadCallExpr(expr, seen, &calls, fieldIndex) }
 		visitQueryBodies(file, func(body *ast.Block, _ *ast.ApiDecl) bool {
-			ast.WalkExprs(body, func(expr ast.Expr) {
-				recordLoadCallExpr(expr, seen, &calls, fieldIndex)
-			})
+			ast.WalkExprs(body, record)
 			return false
 		})
+		if len(scopes) != 0 {
+			scopes.visit(file.APIs, record)
+		}
 		for i := start; i < len(calls); i++ {
 			calls[i].sourceModule = moduleName
 		}
 	}
 	return calls
+}
+
+type scopeLoadKey struct{ model, name string }
+type scopeLoads map[scopeLoadKey][]ast.Expr
+
+// A scope is declared on a model but executed by the API which applies it.
+// Index only direct loads, without allocating an index for ordinary scopes.
+func indexScopeLoads(files []*ast.File) scopeLoads {
+	var loads scopeLoads
+	for _, file := range files {
+		for _, model := range file.Models {
+			for _, scope := range model.Scopes {
+				ast.WalkExpr(scope.Expr, func(expr ast.Expr) {
+					if _, ok := directLoadModel(expr); !ok {
+						return
+					}
+					if loads == nil {
+						loads = make(scopeLoads)
+					}
+					key := scopeLoadKey{model.Name, scope.Name}
+					loads[key] = append(loads[key], expr)
+				})
+			}
+		}
+	}
+	return loads
+}
+
+func (loads scopeLoads) visit(apis []*ast.ApiDecl, record func(ast.Expr)) {
+	for _, api := range apis {
+		for _, directive := range api.Directives {
+			if directive.Name != "scope" {
+				continue
+			}
+			for _, arg := range directive.Args {
+				name := inferred.ScopeApplicationName(arg)
+				if name == "" {
+					continue
+				}
+				for _, load := range loads[scopeLoadKey{arg.Value.GetTypeTag(), name}] {
+					record(load)
+				}
+			}
+		}
+	}
 }
 
 func hasLoadCallBodies(result *semantic.Result) bool {

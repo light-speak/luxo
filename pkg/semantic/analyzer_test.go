@@ -12,6 +12,26 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestDiagnosticMessagesKeepLiteralAndFormattedText(t *testing.T) {
+	var a Analyzer
+	pos := token.Position{Line: 8, Col: 3}
+	a.addError(pos, "expected %s at 100%%", "name")
+	a.addWarning(pos, "progress 75%%")
+	if a.errors[0].Message != "expected name at 100%" || a.warnings[0].Message != "progress 75%" {
+		t.Fatalf("diagnostics changed: %v, %v", a.errors, a.warnings)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		a.errors = a.errors[:0]
+		a.warnings = a.warnings[:0]
+		a.addError(pos, "a fixed message")
+		a.addWarning(pos, "a fixed warning")
+	})
+	if allocs != 0 || a.errors[0].Message != "a fixed message" || a.warnings[0].Message != "a fixed warning" ||
+		a.errors[0].Pos != pos || a.warnings[0].Pos != pos || a.warnings[0].NameLen != 0 {
+		t.Fatalf("fixed messages should reuse literal text: allocs=%v, %v, %v", allocs, a.errors, a.warnings)
+	}
+}
+
 func TestConcurrentAnalysesAreIsolated(t *testing.T) {
 	const workers = 64
 	var wait sync.WaitGroup

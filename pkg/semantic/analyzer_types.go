@@ -22,7 +22,7 @@ func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, s
 		return a.types["Boolean"]
 	}
 	if a.types[target.Name] == nil {
-		a.addErrorWithSuggestion(target.Pos, UnknownTypeCode, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
+		a.addErrorWithSuggestion(target.Pos, unknownTypeError, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
 		return a.types["Boolean"]
 	}
 	resolved := a.resolveNamedType(&ast.TypeRef{Name: target.Name}, target.Pos, 0)
@@ -65,7 +65,7 @@ func (a *Analyzer) resolveInheritance(file *ast.File) bool {
 		for _, parentName := range m.Parents {
 			parent, ok := a.types[parentName]
 			if !ok {
-				a.addErrorWithSuggestion(m.Pos, UnknownTypeCode, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
+				a.addErrorWithSuggestion(m.Pos, unknownTypeError, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
 				continue
 			}
 			if a.isBuiltinIdentityDataType(parent) {
@@ -1083,6 +1083,13 @@ func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl) {
 	}
 	scopedModel := a.boundScopedModel()
 	if api.Body == nil || scopedModel == "" {
+		if api.Body != nil && typ.Kind == TypeModel {
+			before := len(a.errors)
+			a.checkExplicitScopeUses(api, typ.Name, inferredScopeWindow{})
+			if len(a.errors) != before {
+				return
+			}
+		}
 		a.addError(api.Pos, "@scope requires a directly scoped query with one identifiable model. Add an explicit where filter on the query / @scope 需要可确定模型的直接查询，请在实际查询上设置 where")
 		return
 	}
@@ -1131,6 +1138,9 @@ func (a *Analyzer) checkQueryScopes(api *ast.ApiDecl, modelName string, scopes [
 			if scope == nil {
 				continue
 			}
+			// Bind the scope reference to its owner. A second model in the
+			// same handler may expose a different scope with the same name.
+			argument.Value.SetTypeTag(modelName)
 			conflict := window.conflict(scope, query)
 			if conflict == "" {
 				continue
@@ -1482,7 +1492,7 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 			Nullable: ref.Nullable,
 		}
 		for _, t := range ref.Tuple {
-			resolved := a.resolveTypeRefInContext(t, pos, context&^allowNativeResult)
+			resolved := a.resolveTypeRefInContext(t, pos, context&^(allowNativeResult|borrowBodyScalar))
 			result.Tuple = append(result.Tuple, resolved)
 		}
 		return result
@@ -1496,6 +1506,12 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 	typ := a.resolveNamedType(ref, pos, context)
 	if typ == nil {
 		return &ResolvedType{Kind: TypeUnknown, Name: ref.Name, Nullable: ref.Nullable}
+	}
+	// Body bindings only read the analyzer's builtins. Declaration types and
+	// nested arguments retain independent metadata.
+	if context&borrowBodyScalar != 0 && typ.Kind >= TypeInt && typ.Kind <= TypeJSON &&
+		!ref.Nullable && !ref.IsList && len(ref.TypeArgs) == 0 {
+		return typ
 	}
 
 	result := &ResolvedType{
@@ -1513,7 +1529,7 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 	if len(ref.TypeArgs) != 0 {
 		result.TypeArgs = make([]*ResolvedType, len(ref.TypeArgs))
 		for index, arg := range ref.TypeArgs {
-			result.TypeArgs[index] = a.resolveTypeRefInContext(arg, pos, context&^allowNativeResult)
+			result.TypeArgs[index] = a.resolveTypeRefInContext(arg, pos, context&^(allowNativeResult|borrowBodyScalar))
 		}
 		if context&nativeChannelModelValues != 0 && result.Name == builtinChannelName && len(result.TypeArgs) == 1 {
 			result.legacyModelChannel = nativeModelChannelPayload(result.TypeArgs[0])

@@ -8,6 +8,46 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestBodyParameterTypesStayLocalToTheAnalyzer(t *testing.T) {
+	a := New()
+	other := New()
+	bind := func(owner *Analyzer, ref *ast.TypeRef) *ResolvedType {
+		scope := owner.callableScope([]*ast.ParamDecl{{Name: "x", Type: ref}}, token.Position{})
+		return scope.LookupLocal("x").Type
+	}
+	for _, name := range []string{"Int", "Float", "String", "Boolean", "DateTime", "Duration", "UUID", "Decimal", "Bytes", "JSON"} {
+		ref := &ast.TypeRef{Name: name}
+		value := bind(a, ref)
+		if value == nil || value != a.types[name] || value == bind(other, ref) {
+			t.Errorf("%s: plain parameter should use this analyzer's builtin", name)
+		}
+		if a.resolveTypeRef(ref, token.Position{}) == value {
+			t.Errorf("%s: declaration lost ownership of its type", name)
+		}
+	}
+	for _, ref := range []*ast.TypeRef{
+		{Name: "Int", Nullable: true}, {Name: "Int", IsList: true},
+		{Name: "Page", TypeArgs: []*ast.TypeRef{{Name: "Int"}}},
+		{Tuple: []*ast.TypeRef{{Name: "Int"}, {Name: "String"}}},
+	} {
+		value := bind(a, ref)
+		if value == a.types[ref.Name] || value.Nullable != ref.Nullable || value.IsList != ref.IsList ||
+			len(value.TypeArgs) != len(ref.TypeArgs) || len(value.Tuple) != len(ref.Tuple) {
+			t.Errorf("lost parameter shape for %+v", ref)
+		}
+		for _, types := range [][]*ResolvedType{value.TypeArgs, value.Tuple} {
+			for _, nested := range types {
+				if nested == a.types[nested.Name] {
+					t.Errorf("nested %s must keep independent type metadata", nested.Name)
+				}
+			}
+		}
+	}
+	if len(a.errors) != 0 || len(other.errors) != 0 {
+		t.Errorf("unexpected diagnostics: %v %v", a.errors, other.errors)
+	}
+}
+
 func TestParameterResolutionSingleFieldsKeepOwnedTypes(t *testing.T) {
 	for _, sample := range []struct {
 		name, declaration string
@@ -246,13 +286,13 @@ func TestAnalyzerCollectionExpressionEdgeCases(t *testing.T) {
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: intValue}},
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: stringValue}},
 	}}
-	if result := analyzer.inferForExprType(body, analyzer.scope); result == nil || result.Name != "Int" || !result.Nullable {
+	if result := analyzer.inferForExprType(body, analyzer.scope, true); result == nil || result.Name != "Int" || !result.Nullable {
 		t.Fatalf("for expression type = %#v", result)
 	}
 	onlyUntypedYield := &ast.Block{Stmts: []ast.Stmt{
 		&ast.ExprStmt{Expr: &ast.YieldExpr{Value: &ast.Literal{Kind: token.Int, Value: "1"}}},
 	}}
-	if result := analyzer.inferForExprType(onlyUntypedYield, analyzer.scope); result != nil {
+	if result := analyzer.inferForExprType(onlyUntypedYield, analyzer.scope, true); result != nil {
 		t.Fatalf("untyped yield result = %#v", result)
 	}
 	if len(analyzer.errors) < 2 {

@@ -100,7 +100,7 @@ func (g *GeneratorContext) planCreateMany(call *ast.CallExpr, enums map[string]b
 	model := g.modelDeclarations[name]
 	plan := &batchCreatePlan{marker: instanceSavePrefix(model) + "Omitted", directInput: direct}
 	for _, field := range model.Fields {
-		if !isCRUDInputField(field, model, enums, false) || field.Name == "deletedAt" && isSoftDelete(model) {
+		if !isCRUDInputField(field, model, enums, false) {
 			continue
 		}
 		plan.fields = append(plan.fields, field)

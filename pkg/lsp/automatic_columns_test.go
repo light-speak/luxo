@@ -16,6 +16,11 @@ api constructed(): Int {
   val row = Article { id: 1, title: "Title", body: "Body" }
   val alias = row
   return inspect(alias)?
+}
+fn inspectRows(rows: [Article]): Result<Int> @native
+api constructedList(): Int {
+  val rows = [Article { id: 1, title: "Title", body: "Body" }]
+  return inspectRows(rows)?
 }`
 	doc := NewDocumentStore().Open("file:///native.luxo", 1, source)
 	issues := doc.Diagnostics()
@@ -161,5 +166,41 @@ func TestProjectionOffersOnlyGroupedSelectMethod(t *testing.T) {
 				t.Fatalf("grouped projection completion: %s", result)
 			}
 		})
+	}
+}
+
+func TestProjectionGroupedCompletionRespectsCollectionLambda(t *testing.T) {
+	const definitions = "model Item @noTime { id: Int @id } type Summary { total: Int } "
+	const group = "Item.groupBy { it.id }."
+	const projection = "select { Summary { total: it.count() } }"
+	for _, test := range []struct {
+		name, before, after string
+		allowed             bool
+	}{
+		{"literal receiver", "fn probe() { [1].map { _ -> ", "| } }", false},
+		{"parameter receiver", "fn probe(rows: [Int]) { rows.forEach { _ -> ", "| } }", false},
+		{"nested branch", "fn probe() { [1].forEach { _ -> when { true -> { ", "| } else -> {} } } }", false},
+		{"async", "fn probe() { async { ", "| } }", true},
+		{"when branch", "fn probe() { when { true -> { ", "| } else -> {} } }", true},
+		{"after lambda", "fn probe() { [1].forEach { it } ", "| }", true},
+		{"collection receiver", "fn retain(rows: [Summary]): [Summary] { return rows } fn probe() { retain(", "|" + projection + ").forEach { it.total } }", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, definitions+test.before+group+test.after)
+			if test.allowed {
+				checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{"select"}, nil)
+			} else {
+				checkQueryCompletionLabels(t, server.getCompletions(doc, pos), nil, []string{"select"})
+			}
+		})
+	}
+	source := definitions + "fn probe() { [1].forEach { _ -> " + group + "|" + projection + " } }"
+	server, doc, pos := relationFixture(t, source)
+	if issues := doc.Diagnostics(); len(issues) == 0 || !strings.Contains(issues[0].Message, "inside collection lambda") {
+		t.Fatalf("expected a collection lambda diagnostic, got %+v", issues)
+	}
+	checkQueryCompletionLabels(t, server.getCompletions(doc, pos), nil, []string{"select"})
+	if got := server.resolveHover(doc, "select", pos); strings.Contains(got, "Grouped projection") {
+		t.Fatalf("forbidden grouped select hover = %q", got)
 	}
 }

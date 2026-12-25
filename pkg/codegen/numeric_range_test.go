@@ -293,18 +293,19 @@ func numericRangeGeneratedDigest(files map[string]string) string {
 	return fmt.Sprintf("%x", digest.Sum(nil))
 }
 
-// These hashes pin every generated file for the numeric range fixtures.
+// These hashes pin every generated file for the numeric range fixtures,
+// including the CRUD list handler's pagination.
 func TestNumericRangeGeneratedSource(t *testing.T) {
 	expected := map[string]string{
-		"none":               "6de35f37919689192e46860b99ca9d4713a5760e4746bce3211a7f166a23ce72",
-		"positive":           "4cf11b24fae618fad16f0aa769ada5fa733b20ea3a9864071d62d6df4ac78388",
-		"signed_int":         "55cfe85ff6b1b7962b93ceeceb56da792c247d9399fb3ec23b2a4ca80782e50c",
-		"negative_int":       "b2b1a4b2cfbd0d157f9c0c412942637a5def68f2805abaa05c9104fe50eb9875",
-		"nested_sign":        "26e25a9453224a2f4e4c9fc3d9ad31b221927e5a54ae1304fe03c0e242c0c821",
-		"positive_float":     "4f24ed7e1669435bf63aa3236ae2e68e896c9fd3802d4f26dce37abf2de3af05",
-		"signed_float":       "2997fafb081c79906d02069b61e52a41cd4210e0bd720cabf79d5d8e9462e237",
-		"negative_zero":      "fa555b896ce16ec0cdc1e7da8e8b42b02b1f5597a79bd2f72a22b4fa8a734dc9",
-		"leading_zero_float": "610274070852e0d1fad2716f0f70efc63a2e3f763da3b694d80394a56e24d39e",
+		"none":               "01553d1ef9f15d743d3a95177aa2d7fb0288523450a42a98655bc9d0e1f04bba",
+		"positive":           "d3d9bf126c5ef09ab1dbfdef141498a76f73e282743cc49c366515d80790c0db",
+		"signed_int":         "3b137f113838af0ce2974335d7816e1302ad08cebabcf306bae19817a5bd454f",
+		"negative_int":       "97c5720e473c5ce9ffe7eef9c9c7d05083a972ea36b73b127d2aec3a12b6eca3",
+		"nested_sign":        "1bfefba5258a2ebf8f7b96042f6dc16a792b28e43f308a6f92bfa93791434327",
+		"positive_float":     "b79212901f3fdcabaaa3080ff9d31c6f4bc5a871330f0df806663e0ea501f1c6",
+		"signed_float":       "78e7b863de20a6cb25383619cfced1404ab9d04ad25585c227d34ff9e646f268",
+		"negative_zero":      "01d6cc1ac8146025d963f1e3c2e901ea931c0c3e75c81cd96ac7db653f9d1341",
+		"leading_zero_float": "bc19e59785fc616d01689d1ec0c8bf381ca775362259b2ec8ff0d6cb54e8cccc",
 	}
 	for _, sample := range numericRangeEmissionCases() {
 		t.Run(sample.name, func(t *testing.T) {

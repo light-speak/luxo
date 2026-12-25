@@ -34,6 +34,7 @@ var ownQueryGenerationCases = []struct{ name, result, body string }{
 var selectedQueryGenerationCases = []struct{ name, result, body string }{
 	{"scalar", "Int", `return 1`},
 	{"builder", "[Product]", `val q = Product.where() return q.all()`},
+	{"find_builder", "[Product]", `val q = Product.where() return q.findMany(where: it.price > 0, order: id.desc, limit: 2, offset: 1)`},
 	{"selected", "[Product]", `return Product.all()`},
 	{"filter", "[Product]", `return Product.all().filter { it.price > 0 }`},
 	{"scalar_map", "[String]", `return Product.all().filter { it.price > 0 }.map { it.name }`},

@@ -32,6 +32,8 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 			if e.SafeCall && a.callTarget != e {
 				resolved = resolved.AsNullable()
 			}
+		} else if a.inScopeWhere {
+			e.ValueNullable = false
 		}
 	case *ast.CallExpr:
 		resolved = a.checkCallExpr(e, scope)
@@ -80,6 +82,11 @@ func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType
 		}
 		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && a.resultOperand == 0 {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
+		}
+	} else if a.inScopeWhere || expr.IsQueryBuilderType() {
+		expr.SetTypeMetadata("", false, false, false, false)
+		if a.inScopeWhere {
+			delete(a.genericExprTypes, expr)
 		}
 	}
 }
@@ -173,8 +180,7 @@ func (a *Analyzer) setExprResolvedType(expr ast.Expr, resolved *ResolvedType) {
 	if expr == nil || resolved == nil {
 		return
 	}
-	expr.SetTypeMetadata(resolved.Name, resolved.Nullable, resolved.IsList,
-		resolved.Kind == TypeModel || resolved.Kind == TypeQueryBuilder, resolved.Kind == TypeEnum)
+	setExprTypeTags(expr, resolved)
 	// Result is a transient error ABI; only its unwrapped value reaches codegen.
 	if len(resolved.TypeArgs) > 0 && resolved.Name != "Result" {
 		if a.genericExprTypes == nil {
@@ -184,6 +190,15 @@ func (a *Analyzer) setExprResolvedType(expr ast.Expr, resolved *ResolvedType) {
 	} else if a.genericExprTypes != nil {
 		delete(a.genericExprTypes, expr)
 	}
+}
+
+func setExprTypeTags(expr ast.Expr, resolved *ResolvedType) {
+	if resolved.Kind == TypeQueryBuilder {
+		expr.SetQueryBuilderTypeMetadata(resolved.Name, resolved.Nullable, resolved.IsList)
+		return
+	}
+	expr.SetTypeMetadata(resolved.Name, resolved.Nullable, resolved.IsList,
+		resolved.Kind == TypeModel, resolved.Kind == TypeEnum)
 }
 
 func isEmptyListExpr(expr ast.Expr) bool {
@@ -228,7 +243,7 @@ func sameResolvedTypeIgnoringNullability(left, right *ResolvedType) bool {
 		typeArgsAssignable(left.TypeArgs, right.TypeArgs) && typeArgsAssignable(right.TypeArgs, left.TypeArgs)
 }
 
-func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope) *ResolvedType {
+func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool) *ResolvedType {
 	var yieldType *ResolvedType
 	hasYield := false
 	ast.WalkYields(body, func(yieldExpr *ast.YieldExpr) {
@@ -257,6 +272,9 @@ func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope) *ResolvedType
 		return result
 	}
 
+	if !required {
+		return nil
+	}
 	value := blockResultExpr(body)
 	actual := a.resolvedExprType(value)
 	if actual == nil || actual.Kind == TypeModel && !a.checkModelListElement(value, actual, scope) {
@@ -320,7 +338,7 @@ func (a *Analyzer) checkObjectExpr(e *ast.ObjectExpr, scope *Scope) *ResolvedTyp
 	typ, ok := a.types[e.TypeName]
 	if !ok {
 		a.checkObjectExprValues(e.Fields, scope)
-		a.addErrorWithSuggestion(e.Pos, UnknownTypeCode, e.TypeName, "unknown type '%s' / 未知类型 '%s'", e.TypeName, e.TypeName)
+		a.addErrorWithSuggestion(e.Pos, unknownTypeError, e.TypeName, "unknown type '%s' / 未知类型 '%s'", e.TypeName, e.TypeName)
 		return nil
 	}
 	if a.isBuiltinIdentityDataType(typ) {
@@ -564,7 +582,7 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
 		}
 		return nil
 	}
-	a.addErrorWithSuggestion(e.Pos, UndefinedNameCode, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
+	a.addErrorWithSuggestion(e.Pos, undefinedNameError, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
 	return nil
 }
 
@@ -578,6 +596,11 @@ func isEnumDeclarationMember(expression *ast.MemberExpr, resolved *ResolvedType,
 }
 
 func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedType {
+	if a.inScopeWhere {
+		if resolved, handled := a.checkScopeIdentityField(e, scope); handled {
+			return resolved
+		}
+	}
 	if a.checkBuiltinNamespaceMember(e, scope) {
 		return nil
 	}
@@ -713,7 +736,7 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 	// field named select, and recover the builder type after an obsolete call.
 	if e.Field == "select" && a.callTarget == e &&
 		(objType.Kind == TypeQueryBuilder || objType.Kind == TypeModel && modelDeclaration(e.Object, scope) != nil) {
-		a.errors = append(a.errors, Error{Code: RemovedSelectCode, Pos: e.Pos,
+		a.errors = append(a.errors, Error{metadata: removedSelectError, Pos: e.Pos,
 			Message: "query fields are inferred automatically; remove the obsolete select call or use .where() when a query builder is needed / 查询字段已自动推导，请移除旧 select 调用，需要查询构建器时可用 .where()"})
 		return a.resolveQueryMethod("where", objType, e, scope), true
 	}
@@ -1044,7 +1067,7 @@ func (a *Analyzer) checkRandomBuiltin(call *ast.CallExpr, scope *Scope) (*Resolv
 	case "randomBytes":
 		resultName = "Bytes"
 	default:
-		a.errors = append(a.errors, Error{Pos: member.Pos, Code: UnknownFieldCode,
+		a.errors = append(a.errors, Error{Pos: member.Pos, metadata: unknownFieldError,
 			Message: "unknown crypto." + member.Field + ". Available methods are crypto.randomHex and crypto.randomBytes / crypto 方法不存在，仅支持 randomHex 和 randomBytes",
 		})
 		// Continue ordinary argument checking so independent errors still surface.
@@ -1096,6 +1119,13 @@ func (a *Analyzer) checkDeclaredFunctionCall(call *ast.CallExpr, argTypes []*Res
 func constructedModel(expr ast.Expr, scope *Scope) bool {
 	switch value := expr.(type) {
 	case *ast.ObjectExpr:
+		return true
+	case *ast.ListExpr:
+		for _, item := range value.Items {
+			if !constructedModel(item, scope) {
+				return false
+			}
+		}
 		return true
 	case *ast.Ident:
 		symbol := scope.LookupReadOnly(value.Name)
@@ -2115,7 +2145,7 @@ func (a *Analyzer) checkElvisExpr(e *ast.ElvisExpr, scope *Scope) *ResolvedType 
 	// A throwing guard proves the original is present; a fallback does not.
 	if thrown, ok := e.Right.(*ast.UnaryExpr); ok && thrown.Op == "throw" {
 		if leftType.IsNonNullBoolean() {
-			a.errors = append(a.errors, Error{Code: "semantic.removed_boolean_elvis_guard", Pos: e.Pos,
+			a.errors = append(a.errors, Error{metadata: removedBooleanElvisGuardError, Pos: e.Pos,
 				Message: "Boolean '?: throw' guards have been removed; use an explicit if guard, e.g. if !allowed { throw ... } / Boolean 的 '?: throw' 守卫已移除，请用显式 if 守卫，如 if !allowed { throw ... }"})
 			return leftType
 		}

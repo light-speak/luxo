@@ -87,6 +87,9 @@ func (c *compiler) compileExpr(expr ast.Expr) string {
 			return value
 		}
 	}
+	if !c.paginate && c.pagePlan == nil && !c.pagingQuery && c.queryRelations == nil {
+		return c.compileExprValue(expr)
+	}
 	previous := c.pagingQuery
 	c.pagingQuery = c.isPagedQuery(expr)
 	value := c.compileExprValue(expr)

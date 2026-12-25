@@ -491,9 +491,8 @@ func TestDiagnosticsSemanticErrorFiltering(t *testing.T) {
 	if doc.Result != nil {
 		// Add an error for a different file — should be filtered out
 		doc.Result.Errors = append(doc.Result.Errors, semantic.Error{
-			Pos:        token.Position{File: "/other.luxo", Line: 1, Col: 1},
-			Message:    "error in other file",
-			Suggestion: "fix it",
+			Pos:     token.Position{File: "/other.luxo", Line: 1, Col: 1},
+			Message: "error in other file",
 		})
 	}
 
@@ -507,27 +506,13 @@ func TestDiagnosticsSemanticErrorFiltering(t *testing.T) {
 
 func TestDiagnosticsSemanticErrorWithSuggestion(t *testing.T) {
 	store := NewDocumentStore()
-	store.Open("file:///test.luxo", 1, "model User { name: String }")
-	doc := store.Get("file:///test.luxo")
-
-	if doc.Result != nil {
-		doc.Result.Errors = append(doc.Result.Errors, semantic.Error{
-			Pos:        token.Position{File: URIToPath("file:///test.luxo"), Line: 1, Col: 1},
-			Message:    "unknown type",
-			Suggestion: "did you mean String?",
-		})
-	}
-
-	diags := doc.Diagnostics()
-	found := false
-	for _, d := range diags {
-		if strings.Contains(d.Message, "did you mean String?") {
-			found = true
+	doc := store.Open("file:///test.luxo", 1, "model User { name: Strng }")
+	for _, diagnostic := range doc.Diagnostics() {
+		if strings.Contains(diagnostic.Message, "did you mean 'String'?") {
+			return
 		}
 	}
-	if !found {
-		t.Error("expected suggestion in diagnostic message")
-	}
+	t.Error("expected suggestion in diagnostic message")
 }
 
 func TestDiagnosticsFileFiltering(t *testing.T) {

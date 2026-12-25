@@ -61,7 +61,7 @@ api ordinary(): [Node] { return Node.all() }`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count := strings.Count(string(first.Files["handler.gen.go"]), ".AllWithCount(ctx)"); count != 1 {
+	if count := strings.Count(string(first.Files["handler.gen.go"]), ".PageWithCount(ctx, req.Page, req.PageSize)"); count != 1 {
 		t.Fatalf("unpaged API inherited SQL pagination: %d", count)
 	}
 	input.Files[0].APIs[0].Directives = nil
@@ -69,7 +69,7 @@ api ordinary(): [Node] { return Node.all() }`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(second.Files["handler.gen.go"]), ".AllWithCount(ctx)") {
+	if strings.Contains(string(second.Files["handler.gen.go"]), ".PageWithCount(ctx, req.Page, req.PageSize)") {
 		t.Fatal("old pagination plan survived generator reuse")
 	}
 }

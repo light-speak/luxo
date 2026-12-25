@@ -15,20 +15,24 @@ func TestGeneratedOwnershipCollectionsAndConcurrentChange(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			source := `model User @noTime @crud @auth(Admin, own: "name") SOFT {
- id: Int @id
+ id: Int @id @sortable
  name: Int
  scope recent = where(id > 2)
 }
 api countUsers(): Int @scope(recent)
 api countUsersByName
 api deleteUsersByName
+api listUsersByNameOrderByIdDesc
+api listSelectedUsers(): [User] @paginate {
+ return User.where(name: 42).orderBy(id.desc).all()
+}
 `
 			runGeneratedFixture(t, strings.ReplaceAll(source, "SOFT", directive), strings.ReplaceAll(ownershipCollectionsFixture, "SOFT_ENABLED", enabled), StableIDs{ModelFields: map[string]map[string]int{"User": {"id": 1, "name": 2, "deletedAt": 3}}}, ownershipInterleaveFixture)
 		})
 	}
 }
 
-const ownershipCollectionsFixture = `package generated
+const ownershipFixtureImports = `package generated
 import (
  "bytes"
  "encoding/json"
@@ -42,7 +46,9 @@ import (
  "github.com/light-speak/luxo/pkg/lux/pg"
  "github.com/light-speak/luxo/pkg/lux/schema"
 )
-const softEnabled = SOFT_ENABLED
+`
+
+const ownershipFixtureHelpers = `const softEnabled = SOFT_ENABLED
 
 func ownershipDB(t *testing.T)*pg.DB {
  t.Helper()
@@ -74,14 +80,20 @@ func ownershipRequest(t *testing.T,router *api.Router,endpoint http.Handler,toke
  request.Header.Set("Authorization","Bearer "+token)
  response:=httptest.NewRecorder();endpoint.ServeHTTP(response,request);return response
 }
+`
 
+const ownershipCollectionsFixture = ownershipFixtureImports + `import (
+ "fmt"
+ "math"
+)
+` + ownershipFixtureHelpers + `
 func ownershipInteger(t *testing.T,response *httptest.ResponseRecorder,binary bool)int64{
  t.Helper();if response.Code!=200{t.Fatalf("status=%d body=%s",response.Code,response.Body)}
  if binary{dec:=codec.NewDecoder(response.Body.Bytes());value:=dec.ReadInt();if err:=dec.Finish();err!=nil{t.Fatal(err)};return value}
  var envelope struct{Data int64};if err:=json.Unmarshal(response.Body.Bytes(),&envelope);err!=nil{t.Fatal(err)};return envelope.Data
 }
 
-func ownershipPage(t *testing.T,router *api.Router,response *httptest.ResponseRecorder,binary bool,want int,counts ...int){
+func ownershipPage(t *testing.T,router *api.Router,response *httptest.ResponseRecorder,binary bool,want int,counts ...int)[]User{
  t.Helper();if response.Code!=200{t.Fatalf("status=%d body=%s",response.Code,response.Body)}
  raw:=response.Body.Bytes();var err error
  if binary{raw,err=schema.BinaryPaginatedListToJSON(nil,raw,router.Schema.Models["User"],router.Schema)}else{var envelope struct{Data json.RawMessage};err=json.Unmarshal(raw,&envelope);raw=envelope.Data};if err!=nil{t.Fatal(err)}
@@ -89,6 +101,33 @@ func ownershipPage(t *testing.T,router *api.Router,response *httptest.ResponseRe
  wantItems:=want;if len(counts)>0{wantItems=counts[0]}
  if page.Total!=want||len(page.Items)!=wantItems{t.Fatalf("page=%+v want total=%d items=%d",page,want,wantItems)}
  if want==2{for _,row:=range page.Items{if row.Name!=42{t.Fatalf("foreign row leaked: %+v",row)}}}
+ return page.Items
+}
+
+func testOwnershipPageBounds(t *testing.T,router *api.Router,endpoint http.Handler,token string,binary,admin bool){
+ t.Helper()
+ owned := []int64{3,2}
+ all := owned
+ if admin { all = []int64{4,3,2,1} }
+ for _, query := range []struct { name string; params map[string]any; ids []int64 }{
+  {"listUsers",map[string]any{"$sorters":[]api.Sorter{{Field:"id",Order:"desc"}}},all},
+  {"listUsersByNameOrderByIdDesc",map[string]any{"name":int64(42)},owned},
+  {"listSelectedUsers",nil,owned},
+ } {
+  for _, page := range []struct { number, size int64; ids []int64 }{
+   {2,0,query.ids},
+   {2,1,query.ids[1:2]},
+   {math.MaxInt,50,nil},
+  } {
+   name:=fmt.Sprintf("%s/page=%d/size=%d/binary=%t/admin=%t",query.name,page.number,page.size,binary,admin)
+   t.Run(name,func(t *testing.T){
+    params:=map[string]any{"page":page.number,"pageSize":page.size}
+    for key,value:=range query.params{params[key]=value}
+    rows:=ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,query.name,params,binary),binary,len(query.ids),len(page.ids))
+    for i,id:=range page.ids{if rows[i].Id!=id{t.Fatalf("page=%d size=%d rows=%+v want IDs %v",page.number,page.size,rows,page.ids)}}
+   })
+  }
+ }
 }
 
 func TestOwnershipCollections(t *testing.T){
@@ -104,6 +143,7 @@ func TestOwnershipCollections(t *testing.T){
   token,err:=auth.Sign(cfg,func(dst []byte)([]byte,error){return append(dst,claims...),nil});if err!=nil{t.Fatal(err)}
   for _,binary:=range []bool{false,true}{
    resetOwnershipRows(t,db);want:=2;if admin{want=4}
+   testOwnershipPageBounds(t,router,endpoint,token,binary,admin)
    for _,id:=range []int64{1,2,99}{
     response:=ownershipRequest(t,router,endpoint,token,"updateUser",map[string]any{"id":id},binary)
     status:=200;if !admin&&id!=2{status=403}else if id==99{status=404}
@@ -236,8 +276,7 @@ func TestGeneratedOwnershipCreateDefaultsAndTransforms(t *testing.T) {
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			source := "model User @noTime @crud @auth(Admin, own: \"name\") { id: Int @id " + sample.field + " }"
-			helpers := strings.Split(ownershipCollectionsFixture, "\nfunc ownershipInteger")[0]
-			helpers = strings.ReplaceAll(helpers, ` "github.com/light-speak/luxo/pkg/lux/schema"`, "")
+			helpers := strings.ReplaceAll(ownershipFixtureImports, ` "github.com/light-speak/luxo/pkg/lux/schema"`, "") + ownershipFixtureHelpers
 			if sample.name == "default" {
 				helpers = strings.ReplaceAll(helpers, "name bigint NOT NULL", "name bigint NOT NULL DEFAULT 42")
 			}
@@ -298,8 +337,7 @@ func TestGeneratedOwnershipCreateWithoutWritableOwner(t *testing.T) {
 }`, "id bigint GENERATED BY DEFAULT AS IDENTITY (START WITH 42) PRIMARY KEY,name bigint NOT NULL DEFAULT 42", `map[string]any{"name": int64(42)}`},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			helpers := strings.Split(ownershipCollectionsFixture, "\nfunc ownershipInteger")[0]
-			helpers = strings.ReplaceAll(helpers, "SOFT_ENABLED", "false")
+			helpers := ownershipFixtureImports + strings.ReplaceAll(ownershipFixtureHelpers, "SOFT_ENABLED", "false")
 			helpers = strings.ReplaceAll(helpers, "id bigint PRIMARY KEY,name bigint NOT NULL", sample.columns)
 			helpers = strings.ReplaceAll(helpers, "[]byte{3}", "[]byte{1}")
 			helpers = strings.ReplaceAll(helpers, `"$select":"id,name"`, `"$select":"id"`)

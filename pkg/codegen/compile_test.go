@@ -6635,8 +6635,8 @@ func TestCompileTerminalMethodAllPaginate(t *testing.T) {
 	if !done {
 		t.Fatal("all should return true")
 	}
-	if !strings.Contains(b.String(), "AllWithCount(ctx)") {
-		t.Fatalf("paginated all should use AllWithCount, got: %s", b.String())
+	if !strings.Contains(b.String(), "PageWithCount(ctx, req.Page, req.PageSize)") {
+		t.Fatalf("paginated all should use PageWithCount, got: %s", b.String())
 	}
 }
 
@@ -7816,7 +7816,7 @@ func TestCompileWhenWithElse(t *testing.T) {
 
 // ─── compileVal — paginate + all → _total ───────────────────────────────────
 
-func TestCompileValPaginateAllWithCount(t *testing.T) {
+func TestCompileValPaginatePageWithCount(t *testing.T) {
 	models := makeModels("Post")
 	c := newCompiler(models)
 	c.paginate = true
@@ -7831,8 +7831,8 @@ func TestCompileValPaginateAllWithCount(t *testing.T) {
 	if !strings.Contains(out, "_luxoTotalPosts") {
 		t.Fatalf("paginate + all should generate a variable-specific total, got:\n%s", out)
 	}
-	if !strings.Contains(out, "AllWithCount") {
-		t.Fatalf("paginate + all should call AllWithCount, got:\n%s", out)
+	if !strings.Contains(out, "PageWithCount") {
+		t.Fatalf("paginate + all should call PageWithCount, got:\n%s", out)
 	}
 }
 
@@ -7854,7 +7854,7 @@ func TestCompilePaginatedLoadUsesInMemoryTotal(t *testing.T) {
 		t.Fatalf("paginated load must use in-memory total, got:\n%s", out)
 	}
 	if strings.Contains(out, "posts, _luxoTotalPosts, err :=") {
-		t.Fatalf("paginated load was treated as AllWithCount, got:\n%s", out)
+		t.Fatalf("paginated load was treated as PageWithCount, got:\n%s", out)
 	}
 }
 
@@ -7989,7 +7989,7 @@ func TestCompileReturnPaginatedQueryUsesExactTotal(t *testing.T) {
 
 	out := compilerOut(c)
 	for _, want := range []string{
-		"_result, _luxoTotal1, err := app.Post.Where().Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)",
+		"_result, _luxoTotal1, err := app.Post.Where().PageWithCount(ctx, req.Page, req.PageSize)",
 		"codec.AppendSvarint(req.Buf.B, _luxoTotal1)",
 	} {
 		if !strings.Contains(out, want) {
