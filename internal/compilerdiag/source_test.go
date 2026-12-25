@@ -64,7 +64,7 @@ func TestDiagnosticScopeAndHints(t *testing.T) {
 	}
 	result := semantic.AnalyzeModules([]*ast.File{file})
 	result.Errors = append(result.Errors, semantic.Error{Pos: other})
-	result.Warnings = []semantic.Warning{{Pos: other}, {Pos: pos, Message: "unused", NameLen: 7}}
+	result.Warnings = []semantic.Warning{{Pos: other}, {Pos: pos, Message: "unused", NameLen: 7, Kind: semantic.WarningUnusedVariable}}
 	issues := ForFile(text, samplePath, tokens, nil, nil, result)
 	if len(issues) != 2 {
 		t.Fatal(issues)
@@ -73,7 +73,7 @@ func TestDiagnosticScopeAndHints(t *testing.T) {
 		d.Range.Start.Character != 20 || d.Range.End.Character != 25 {
 		t.Fatalf("%+v", d)
 	}
-	if d := issues[1]; d.Severity != "warning" || d.Range.Start.Character != 11 || d.Range.End.Character != 18 || d.Code == "" {
+	if d := issues[1]; d.Severity != "warning" || d.Range.Start.Character != 11 || d.Range.End.Character != 18 || d.Code != "semantic.unused_variable" {
 		t.Fatalf("%+v", d)
 	}
 	raw, err := json.Marshal(issues)
@@ -144,7 +144,7 @@ func BenchmarkForFile(b *testing.B) {
 			var lexErrs []lexer.Error
 			switch name {
 			case "Warning":
-				input.Warnings = []semantic.Warning{{Pos: tokens[1].Pos, NameLen: 6, Message: "warning"}}
+				input.Warnings = []semantic.Warning{{Pos: tokens[1].Pos, NameLen: 6, Kind: semantic.WarningUnusedVariable, Message: "warning"}}
 			case "Error":
 				input.Errors = []semantic.Error{{Pos: tokens[1].Pos, Message: "error"}}
 			case "Correction":
@@ -293,4 +293,94 @@ func expectSourceIssue(t *testing.T, text, code, selected string) Issue {
 	}
 	t.Fatalf("missing %s in %+v", code, inspectSample(text))
 	return Issue{}
+}
+
+func TestAutomaticProjectionFix(t *testing.T) {
+	const prefix = "model Note @noTime { id: Int @id name: String }\napi list(): [Note] { /* 辅助 */ return Note"
+	const suffix = ".all() }"
+	for _, chain := range []string{".select()", ".select (\r\n )"} {
+		issue := expectSourceIssue(t, prefix+chain+suffix, semantic.RemovedSelectCode, chain)
+		if issue.Fix == nil || issue.Fix.NewText != "" {
+			t.Fatalf("missing safe deletion: %+v", issue)
+		}
+		if items := inspectSample(prefix + issue.Fix.NewText + suffix); len(items) != 0 {
+			t.Fatal(items)
+		}
+	}
+	for _, chain := range []string{".select(name)", ".select(fields: name)", ".select(/* keep */)", ".select() /* keep */"} {
+		issues := inspectSample(prefix + chain + suffix)
+		if len(issues) == 0 {
+			t.Fatalf("missing diagnostic for %s", chain)
+		}
+		for _, item := range issues {
+			if item.Fix != nil {
+				t.Fatalf("dropped argument or comment in %s: %+v", chain, item.Fix)
+			}
+		}
+		if (chain == ".select(name)" || chain == ".select(fields: name)") && issues[0].Code != semantic.RemovedSelectCode {
+			t.Fatalf("unsafe edit for %s: %+v", chain, issues)
+		}
+	}
+	const standalone = "model Note @noTime { id: Int @id } api list(): [Note] { val q = Note.select() return q.all() }"
+	if issues := inspectSample(standalone); len(issues) != 1 || issues[0].Fix != nil {
+		t.Fatalf("ambiguous builder edit: %+v", issues)
+	}
+}
+
+func TestAutomaticProjectionFixRequiresCompatibleChain(t *testing.T) {
+	const model = "model Note @noTime { id: Int @id name: String }\n"
+	for _, tail := range []string{"delete()", "update(name: \"changed\")", "name", "unknown()", "sum(id)", "avg(id)", "min(id)", "max(id)", "paginate()"} {
+		t.Run(tail, func(t *testing.T) {
+			issues := inspectSample(model + "api probe() { Note.select()." + tail + " }")
+			for _, issue := range issues {
+				if issue.Code == semantic.RemovedSelectCode {
+					if issue.Fix != nil {
+						t.Fatalf("deletion can change query semantics before %s: %+v", tail, issue.Fix)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing migration diagnostic: %+v", issues)
+		})
+	}
+}
+
+func TestAutomaticProjectionFixRequiresCurrentTokens(t *testing.T) {
+	const text = "model M @noTime {id: Int @id} api rows(): [M] { return M.select().all() }"
+	tokens, _ := lexer.New(text, samplePath).Tokenize()
+	pos := tokens[0].Pos
+	for _, tok := range tokens {
+		if tok.Type == token.Dot {
+			pos = tok.Pos
+			break
+		}
+	}
+	for _, s := range []sourceFile{{text: text}, {text: strings.Replace(text, "select", "marked", 1), tokens: tokens}} {
+		var issue Issue
+		s.removedSelectFix(pos, &issue)
+		if issue.Fix != nil {
+			t.Fatal("stale tokens produced a deletion")
+		}
+	}
+}
+
+func TestNativeWarningIdentifiesTheExactConsumer(t *testing.T) {
+	const call = "  return inspect(Article.find(id: 1))?"
+	issues := inspectSample(`model Article @noTime { id: Int @id title: String }
+fn inspect(row: Article): Result<Int> @native
+api probe(): Int {
+` + call + `
+}
+fn inspectRows(rows: [Article]): Result<Int> @native
+api direct(): Int { return inspectRows([Article { id: 1, title: "Title" }])? }
+`)
+	if len(issues) != 1 {
+		t.Fatalf("expected one native warning, got %+v", issues)
+	}
+	d := issues[0]
+	start := strings.Index(call, "inspect")
+	if d.Code != "semantic.native_model_read" || d.Severity != "warning" || d.Range.Start.Line != 3 ||
+		d.Range.Start.Character != start || d.Range.End.Character != start+len("inspect") || d.Fix != nil {
+		t.Fatalf("unexpected consumer diagnostic: %+v", d)
+	}
 }

@@ -334,20 +334,16 @@ func (s *Server) getCompletions(doc *Document, pos Position) []CompletionItem {
 		return items
 	}
 
-	// after '.' — field/method completion
-	if cur.after('.') {
-		members := s.queryAwareMemberCompletions(doc, pos, cur)
-		prefix := cur.prefix()
-		if prefix == "" {
-			return members
-		}
-		matches := members[:0]
-		for _, member := range members {
-			if strings.HasPrefix(member.Label, prefix) {
-				matches = append(matches, member)
+	if dot := cur.memberDot(); dot >= 0 {
+		if members, memberContext := s.queryAwareMemberCompletions(doc, pos, cur, dot); memberContext {
+			prefix := cur.prefix()
+			if prefix == "" {
+				return members
 			}
+			return slices.DeleteFunc(members, func(item CompletionItem) bool {
+				return !strings.HasPrefix(item.Label, prefix)
+			})
 		}
-		return matches
 	}
 
 	word := cur.prefix()
@@ -574,6 +570,11 @@ func getCollectionMethodCompletions() []CompletionItem {
 	return items
 }
 
+const (
+	queryLimitHint  = "0 returns no rows. Writes require n > 0 / 读取时 0 返回空，写入须为正数"
+	queryOffsetHint = "Skip n rows before limit (n ≥ 0) / 先跳过 n 行再截取，n 不能为负数"
+)
+
 // A model name is available only for a static receiver, not rows or query builders.
 func getQueryMethodCompletions(model string) []CompletionItem {
 	methods := []struct {
@@ -581,8 +582,8 @@ func getQueryMethodCompletions(model string) []CompletionItem {
 		detail string
 	}{
 		{"where", "where(condition) — filter records / 按条件筛选记录"},
-		{"all", "all() — fetch all matching records / 获取所有匹配记录"},
-		{"first", "first() — fetch first matching record / 获取第一条匹配记录"},
+		{"all", "all() — fetch matching records with inferred columns / 获取所有匹配记录，自动推导字段"},
+		{"first", "first() — fetch the first record with inferred columns / 获取第一条匹配记录，自动推导字段"},
 		{"find", "find(id: value) — find by primary key, throws NotFound if missing / 按主键查找，找不到抛出 NotFound"},
 		{"findFirst", "findFirst(where: condition, order: field.asc) — fetch a nullable first record / 获取可空的第一条记录"},
 		{"findMany", "findMany(where: condition, order: field.asc) — fetch matching records / 获取匹配记录"},
@@ -592,16 +593,15 @@ func getQueryMethodCompletions(model string) []CompletionItem {
 		{"delete", "delete() — delete a record / 删除记录"},
 		{"deleteMany", "deleteMany(where: condition) — delete matching records / 按条件批量删除"},
 		{"orderBy", "orderBy(field.asc/desc) — sort results / 排序"},
-		{"limit", "limit(n) — limit number of results / 限制返回数量"},
-		{"offset", "offset(n) — skip N results / 跳过 N 条结果"},
+		{"limit", "limit(n) — " + queryLimitHint},
+		{"offset", "offset(n) — " + queryOffsetHint},
 		{"groupBy", "groupBy { field } — group by field / 按字段分组"},
-		{"select", "select() — infer columns from client selection and backend use / 自动识别客户端与后端所需字段"},
 		{"sum", "sum { field } — sum field values / 求和"},
 		{"avg", "avg { field } — average field values / 求平均"},
-		{"count", "count() — count matching records / 计数"},
+		{"count", "count() — count rows after offset and limit / 统计跳过和截取后的行数"},
 		{"min", "min { field } — minimum value / 最小值"},
 		{"max", "max { field } — maximum value / 最大值"},
-		{"exists", "exists() — check if records exist / 检查记录是否存在"},
+		{"exists", "exists() — check for rows after offset and limit / 检查跳过和截取后是否还有记录"},
 		{"save", "save() — save dirty fields / 保存修改的字段"},
 	}
 	items := make([]CompletionItem, 0, len(methods)+1)
@@ -1208,6 +1208,11 @@ func (s *Server) resolveHover(doc *Document, word string, pos Position) string {
 	if hover := s.resolveContextualHover(doc, word, pos); hover != "" {
 		return hover
 	}
+	if word == "select" {
+		if hover := groupedSelectHover(doc, pos); hover != "" {
+			return hover
+		}
+	}
 	if hover := resolveSemanticHover(doc, word, pos); hover != "" {
 		return hover
 	}
@@ -1250,7 +1255,7 @@ func resolveSemanticHover(doc *Document, word string, pos Position) string {
 
 // resolveBuiltinHover checks member methods, built-in functions, and keyword hovers.
 func resolveBuiltinHover(doc *Document, word string, pos Position) string {
-	if doc.PrevChar(pos) == '.' || doc.IsAfterDot(pos) {
+	if word != "select" && (doc.PrevChar(pos) == '.' || doc.IsAfterDot(pos)) {
 		if desc := memberMethodDescription(word); desc != "" {
 			return desc
 		}
@@ -1471,13 +1476,13 @@ func memberMethodDescription(word string) string {
 
 		"where":   "`where(condition)` — Filter records by condition / 按条件筛选记录\n\n`Model.where(field == value).all()`",
 		"orderBy": "`orderBy(field.asc/desc)` — Sort results / 排序\n\n`Model.where(...).orderBy(field.desc)`",
-		"limit":   "`limit(n)` — Limit number of results / 限制返回数量",
-		"offset":  "`offset(n)` — Skip N results / 跳过 N 条结果",
+		"limit":   "`limit(n)` — Keep at most n rows after offset. Reads allow `limit(0)`. Writes require n > 0.\n\n跳过指定行数后最多取 n 行。读取时 0 返回空，写入须为正数。负数报错。",
+		"offset":  "`offset(n)` — " + queryOffsetHint,
 		"sum":     "`sum { field }` — Sum field values (DB aggregate) / 求和\n\n`orders.sum { it.total }`",
 		"avg":     "`avg { field }` — Average field values (DB aggregate) / 求平均\n\n`orders.avg { it.total }`",
 		"min":     "`min { field }` — Minimum value (DB aggregate) / 最小值\n\n`orders.min { it.price }`",
 		"max":     "`max { field }` — Maximum value (DB aggregate) / 最大值\n\n`orders.max { it.price }`",
-		"select":  "`select()` — Infer query columns from the client selection and backend use / 自动识别客户端与后端所需字段\n\n`Model.select().all()`\n\nGrouped projection / 分组投影 `Model.groupBy { it.status }.select { ... }`",
+		"select":  "Grouped projection / 分组投影 `Model.groupBy { it.status }.select { ... }`",
 
 		"deleteMany": "`Model.deleteMany(where: condition)` — Delete matching records / 按条件批量删除",
 
@@ -2200,8 +2205,8 @@ func getCRUDParamCompletions(funcName string) []CompletionItem {
 		return []CompletionItem{
 			{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"},
 			{Label: "order", Kind: 5, Detail: "order: — sort order / 排序"},
-			{Label: "limit", Kind: 5, Detail: "limit: — max results / 最大结果数"},
-			{Label: "offset", Kind: 5, Detail: "offset: — skip results / 跳过条数"},
+			{Label: "limit", Kind: 5, Detail: "limit: — at most n rows, 0 returns none / 最多取 n 行，0 返回空"},
+			{Label: "offset", Kind: 5, Detail: "offset: — " + queryOffsetHint},
 		}
 	case "updateMany", "deleteMany":
 		return []CompletionItem{{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"}}

@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/light-speak/luxo/internal/builtin"
@@ -254,7 +255,10 @@ func (a *Analyzer) checkUnusedVariables(scope *Scope) {
 			continue
 		}
 		// Use name length so the diagnostic range highlights the full identifier
-		a.addWarningWithLen(sym.Pos, len(sym.Name), "variable '%s' is declared but never used / 变量 '%s' 已声明但未使用", sym.Name, sym.Name)
+		a.warnings = append(a.warnings, Warning{
+			Pos: sym.Pos, Kind: WarningUnusedVariable, NameLen: warningNameLength(uint64(len(sym.Name))),
+			Message: fmt.Sprintf("variable '%[1]s' is declared but never used / 变量 '%[1]s' 已声明但未使用", sym.Name),
+		})
 	}
 }
 
@@ -444,12 +448,12 @@ func (a *Analyzer) addWarning(pos token.Position, format string, args ...any) {
 	})
 }
 
-func (a *Analyzer) addWarningWithLen(pos token.Position, nameLen int, format string, args ...any) {
-	a.warnings = append(a.warnings, Warning{
-		Pos:     pos,
-		NameLen: nameLen,
-		Message: diagnosticMessage(format, args...),
-	})
+// Retain the full token fallback instead of wrapping large byte widths.
+func warningNameLength(length uint64) uint32 {
+	if length > math.MaxUint32 {
+		return 0
+	}
+	return uint32(length)
 }
 
 func (a *Analyzer) addErrorWithSuggestion(pos token.Position, metadata errorMetadata, name string, format string, args ...any) {
@@ -551,7 +555,7 @@ func isQueryMethod(name string) bool {
 	switch name {
 	case "where", "groupBy", "orderBy",
 		"sum", "avg", "count", "min", "max",
-		"select", "first", "all",
+		"first", "all",
 		"limit", "offset",
 		"aggregate", "paginate", "exists",
 		"deleteMany", "save":
@@ -593,7 +597,7 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 		modelType = receiver.ModelType
 	}
 	switch method {
-	case "where", "groupBy", "orderBy", "limit", "offset", "select":
+	case "where", "groupBy", "orderBy", "limit", "offset":
 		return &ResolvedType{
 			Kind:      TypeQueryBuilder,
 			Name:      modelType.Name + ast.QueryBuilderTypeSuffix,

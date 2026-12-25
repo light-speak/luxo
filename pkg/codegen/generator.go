@@ -72,37 +72,37 @@ type GeneratorConfig struct {
 // GeneratorContext owns every piece of state used by one compilation.
 // Separate generators can safely run concurrently without locks.
 type GeneratorContext struct {
-	wirePlan           *WirePlan
-	registrations      map[string]compiledRPCMethod
-	codecDepthNames    map[string]bool
-	singleObjectDepth  bool
-	sqlDialect         lux.Dialect
-	ids                StableIDs
-	events             *EventContext
-	requestParams      map[string][]*ast.ParamDecl
-	modelDeclarations  map[string]*ast.ModelDecl
-	typeDeclarations   map[string]*ast.TypeDecl
-	objectDefaults     map[string][]*ast.FieldDecl
-	fieldTransforms    map[*ast.FieldDecl]string
-	functionNames      localBindings
-	enumSymbols        enumSymbols
-	bindingPlan        *bindingSymbolPlan
-	bindingSource      *semantic.Result
-	scopeFunctions     map[string]bool
-	scopeExpansion     *queryScopeExpansion
-	explicitSelections map[string]bool
-	querySQLSelectors  map[string]bool
-	paginationPlans    map[*ast.ApiDecl]*inferred.PaginationPlan
-	genericExprTypes   map[ast.Expr]*ast.TypeRef
-	valueTypes         *compiledValuePlan
-	asyncSnapshots     *asyncSnapshotGenerator
-	emissionOwner      *GeneratorContext
-	debugLogs          *debugLogGenerator
-	globalValues       map[string]generatedGlobalValue
-	sealed             *sealedPlan
-	instanceSaves      map[string]*instanceSavePlan
-	batchCreateModels  map[string]*batchCreatePlan
-	awaitHandler       *awaitHandlerPlan
+	wirePlan          *WirePlan
+	registrations     map[string]compiledRPCMethod
+	codecDepthNames   map[string]bool
+	singleObjectDepth bool
+	sqlDialect        lux.Dialect
+	ids               StableIDs
+	events            *EventContext
+	requestParams     map[string][]*ast.ParamDecl
+	modelDeclarations map[string]*ast.ModelDecl
+	typeDeclarations  map[string]*ast.TypeDecl
+	objectDefaults    map[string][]*ast.FieldDecl
+	fieldTransforms   map[*ast.FieldDecl]string
+	functionNames     localBindings
+	enumSymbols       enumSymbols
+	bindingPlan       *bindingSymbolPlan
+	bindingSource     *semantic.Result
+	scopeFunctions    map[string]bool
+	queryWritebacks   *loadWritebacks
+	scopeExpansion    *queryScopeExpansion
+	querySQLSelectors map[string]bool
+	paginationPlans   map[*ast.ApiDecl]*inferred.PaginationPlan
+	genericExprTypes  map[ast.Expr]*ast.TypeRef
+	valueTypes        *compiledValuePlan
+	asyncSnapshots    *asyncSnapshotGenerator
+	emissionOwner     *GeneratorContext
+	debugLogs         *debugLogGenerator
+	globalValues      map[string]generatedGlobalValue
+	sealed            *sealedPlan
+	instanceSaves     map[string]*instanceSavePlan
+	batchCreateModels map[string]*batchCreatePlan
+	awaitHandler      *awaitHandlerPlan
 }
 
 // Nested binding contexts still emit async and debug helpers for the

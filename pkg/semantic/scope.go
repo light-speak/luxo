@@ -51,6 +51,8 @@ type Symbol struct {
 	Used    bool   // true if referenced after declaration
 	// An RPC-only declaration keeps its boundary even if an API shares its name.
 	serviceFunction bool
+	// An immutable alias of a model literal has no query to widen.
+	constructedModel bool
 }
 
 // Scope represents a lexical scope with symbols.

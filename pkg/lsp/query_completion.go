@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/parser"
@@ -19,6 +20,8 @@ const (
 	queryRow
 	queryValue
 	queryBuilder
+	queryGrouped
+	queryBlockedGroup
 	queryList
 )
 
@@ -45,35 +48,34 @@ func queryCompletionView(doc *Document) *Document {
 	return &current
 }
 
-func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor editorCursor) []CompletionItem {
+func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor editorCursor, dot int) ([]CompletionItem, bool) {
 	view := queryCompletionView(doc)
-	dot := cursor.start - 1
-	if dot > 0 && cursor.source[dot-1] == '?' {
-		dot--
-	}
 	index, ok := tokenIndex(view.Tokens, dot)
 	memberContext := ok && isQueryDot(view.Tokens[index].Type)
 	if memberContext && view.Result != nil {
 		scope := queryCompletionScopeAt(view, view.File, dot)
 		if scope.body == nil {
 			if receiver := unshadowedModelBeforeDot(view, index); receiver.model != nil {
-				return s.modelQueryCompletions(receiver.forAccess(view.Tokens[index].Type == token.SafeDot))
+				return s.modelQueryCompletions(receiver.forAccess(view.Tokens[index].Type == token.SafeDot)), true
 			}
 			scope = queryCompletionScopeAt(view, repairMissingMember(view, index), dot)
 		}
 		receiver := scope.receiverAtDot(index)
 		if receiver.model != nil {
-			return s.modelQueryCompletions(receiver)
+			return s.modelQueryCompletions(receiver), true
 		}
 		if scope.body != nil && hasNamedQueryReceiver(view.Tokens, index) {
 			// A lexical binding with the model's name must not get its fields
 			// from the fallback's global type lookup.
 			if typ := view.Result.Types[view.Tokens[index-1].Val]; typ != nil && typ.Kind == semantic.TypeModel {
-				return nil
+				return nil, true
 			}
 		}
 	}
-	return slices.DeleteFunc(s.getMemberCompletions(doc, pos), isQueryMethodCompletion)
+	if !memberContext && !cursor.after('.') {
+		return nil, false
+	}
+	return slices.DeleteFunc(s.getMemberCompletions(doc, pos), isQueryMethodCompletion), true
 }
 
 func isQueryMethodCompletion(item CompletionItem) bool {
@@ -81,6 +83,12 @@ func isQueryMethodCompletion(item CompletionItem) bool {
 }
 
 func (s *Server) modelQueryCompletions(receiver queryReceiver) []CompletionItem {
+	switch receiver.kind {
+	case queryGrouped:
+		return []CompletionItem{{Label: "select", Kind: 2, Detail: "select { ... } — grouped projection / 分组投影"}}
+	case queryBlockedGroup:
+		return nil
+	}
 	items := s.getTypeMemberCompletions(receiver.model, receiver.model.Name)
 	items = slices.DeleteFunc(items, func(item CompletionItem) bool {
 		if !isQueryMethodCompletion(item) {
@@ -236,19 +244,70 @@ func (scope queryCompletionScope) receiverAtDot(dot int) queryReceiver {
 	doc := scope.doc
 	offset := doc.Tokens[dot].Pos.Offset
 	var expression ast.Expr
+	var inCollectionLambda bool
 	ast.WalkExprs(scope.body, func(expr ast.Expr) {
-		if member, ok := expr.(*ast.MemberExpr); ok && member.Pos.Offset == offset {
-			expression = member.Object
+		if expression != nil {
+			return
+		}
+		switch node := expr.(type) {
+		case *ast.MemberExpr:
+			if node.Pos.Offset == offset {
+				expression = node.Object
+			}
+		case *ast.CallExpr:
+			inCollectionLambda = inCollectionLambda || queryCollectionLambdaContains(node, offset)
 		}
 	})
 	if expression == nil && hasNamedQueryReceiver(doc.Tokens, dot) {
 		expression = &ast.Ident{Name: doc.Tokens[dot-1].Val, Pos: doc.Tokens[dot-1].Pos}
+	}
+	if call, ok := expression.(*ast.CallExpr); ok {
+		if group, ok := call.Func.(*ast.MemberExpr); ok && group.Field == "groupBy" {
+			receiver := scope.receiver(group.Object, offset).forAccess(group.SafeCall)
+			if receiver.kind == queryModel || receiver.kind == queryBuilder {
+				receiver.kind = queryGrouped
+				if inCollectionLambda {
+					receiver.kind = queryBlockedGroup
+				}
+				return receiver
+			}
+		}
 	}
 	receiver := scope.receiver(expression, offset)
 	if receiver.kind == queryList {
 		return queryReceiver{}
 	}
 	return receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot)
+}
+
+// Recognize the executable callback body even in the repaired, untyped AST.
+func queryCollectionLambdaContains(call *ast.CallExpr, offset int) bool {
+	if len(call.Args) != 1 || call.Args[0].Name != "" {
+		return false
+	}
+	lambda, ok := call.Args[0].Value.(*ast.LambdaExpr)
+	if !ok || !queryBlockContains(lambda.Body, offset) {
+		return false
+	}
+	member, ok := call.Func.(*ast.MemberExpr)
+	return ok && builtin.CollectionMethod(member.Field) == builtin.CollectionLambda
+}
+
+func groupedSelectHover(doc *Document, pos Position) string {
+	cursor, valid := cursorAt(doc.Content, pos)
+	if !valid || doc.File == nil {
+		return ""
+	}
+	index, exact := tokenIndex(doc.Tokens, cursor.start)
+	if !exact || index == 0 || !isQueryDot(doc.Tokens[index-1].Type) {
+		return ""
+	}
+	dot := index - 1
+	scope := queryCompletionScopeAt(doc, doc.File, doc.Tokens[dot].Pos.Offset)
+	if scope.receiverAtDot(dot).kind == queryGrouped {
+		return memberMethodDescription("select")
+	}
+	return ""
 }
 
 func (scope queryCompletionScope) receiver(expression ast.Expr, before int) queryReceiver {
@@ -432,7 +491,7 @@ func queryCompletionInner(stmts []ast.Stmt, name string, before int) (inner *ast
 func (scope queryCompletionScope) call(call *ast.CallExpr, before int) queryReceiver {
 	if target, ok := call.Func.(*ast.MemberExpr); ok {
 		switch target.Field {
-		case "where", "orderBy", "limit", "offset", "select":
+		case "where", "orderBy", "limit", "offset":
 			receiver := scope.receiver(target.Object, before).forAccess(target.SafeCall)
 			if receiver.kind == queryModel || receiver.kind == queryBuilder {
 				receiver.kind = queryBuilder

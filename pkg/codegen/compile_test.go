@@ -978,9 +978,9 @@ func TestCompileModelChainCreateExec(t *testing.T) {
 	}
 }
 
-// ─── compileModelChain — select ──────────────────────────────────────────────
+// ─── compileModelChain — projection ──────────────────────────────────────────────
 
-func TestCompileModelChainSelect(t *testing.T) {
+func TestCompileModelChainDefersProjection(t *testing.T) {
 	models := makeModels("User")
 	c := newCompiler(models)
 
@@ -994,13 +994,8 @@ func TestCompileModelChainSelect(t *testing.T) {
 			},
 		}},
 	}
-	selectCall := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: whereCall, Field: "select"},
-		Args: nil,
-	}
-	got := c.compileExpr(selectCall)
-	if !strings.Contains(got, ".Select(selectUserSQLColumns(req.Select)...)") {
-		t.Fatalf("expected select in output, got %q", got)
+	if got := c.compileExpr(whereCall); got != "app.User.Where(UserWhere.Id.Eq(id))" {
+		t.Fatalf("builder should have no projection until a read, got %q", got)
 	}
 }
 
@@ -3054,7 +3049,7 @@ func TestCompileUpdateProfileAPI(t *testing.T) {
 		t.Fatalf("missing ParamString for name, got:\n%s", out)
 	}
 	// Check find
-	if !strings.Contains(out, "app.User.Where(UserWhere.Id.Eq(id)).FirstRequired(ctx)") {
+	if !strings.Contains(out, "app.User.Where(UserWhere.Id.Eq(id)).Select(selectUserSQLColumns(req.Select)...).FirstRequired(ctx)") {
 		t.Fatalf("missing find chain, got:\n%s", out)
 	}
 	// Check assignments
@@ -3134,7 +3129,7 @@ func TestCompileDeleteWithCheckAPI(t *testing.T) {
 		t.Fatalf("missing function signature, got:\n%s", out)
 	}
 	// Check find
-	if !strings.Contains(out, "app.User.Where(UserWhere.Id.Eq(id)).FirstRequired(ctx)") {
+	if !strings.Contains(out, `app.User.Where(UserWhere.Id.Eq(id)).Select("\"id\"").FirstRequired(ctx)`) {
 		t.Fatalf("missing find, got:\n%s", out)
 	}
 	// Check elvis nil guard
@@ -4175,39 +4170,18 @@ func TestCompileElvisWithThrow(t *testing.T) {
 	}
 }
 
-// TestCompileChainedModelOps — User.where(...).select(...).first()
 func TestCompileChainedModelOps(t *testing.T) {
-	models := makeModels("User")
-	c := newCompiler(models)
-
-	// User.where(it.id == id).select(...).first()
-	whereCall := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "where"},
-		Args: []*ast.NamedArg{{
-			Value: &ast.BinaryExpr{
-				Left:  &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "id"},
-				Op:    "==",
-				Right: &ast.Ident{Name: "id"},
-			},
-		}},
+	input := analyzePermissionFixture(t, `model User @noTime { id: Int @id name: String }
+api readUser(id: Int): User? { return User.where(it.id == id).first() }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
 	}
-	selectCall := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: whereCall, Field: "select"},
-		Args: nil,
-	}
-	firstCall := &ast.CallExpr{
-		Func: &ast.MemberExpr{Object: selectCall, Field: "first"},
-		Args: nil,
-	}
-	got := c.compileExpr(firstCall)
-	if !strings.Contains(got, "app.User.Where(UserWhere.Id.Eq(id))") {
-		t.Fatalf("missing where clause, got:\n%s", got)
-	}
-	if !strings.Contains(got, ".Select(selectUserSQLColumns(req.Select)...)") {
-		t.Fatalf("missing select, got:\n%s", got)
-	}
-	if !strings.Contains(got, ".First(ctx)") {
-		t.Fatalf("missing .First(ctx), got:\n%s", got)
+	file := input.Files[0]
+	var generated strings.Builder
+	compileAPIBody(&generated, file.APIs[0], map[string]*ast.ModelDecl{"User": file.Models[0]}, nil)
+	const want = "app.User.Where(UserWhere.Id.Eq(id)).Select(selectUserSQLColumns(req.Select)...).First(ctx)"
+	if strings.Count(generated.String(), want) != 1 {
+		t.Fatalf("expected one filtered first read with automatic client columns %q, got:\n%s", want, generated.String())
 	}
 }
 
@@ -4856,6 +4830,7 @@ func TestCompileModelChainSum(t *testing.T) {
 //	}
 func TestCompileTransferAPI(t *testing.T) {
 	models := makeModels("User")
+	models["User"].Fields = []*ast.FieldDecl{testField("id", "Int"), testField("balance", "Float")}
 	api := &ast.ApiDecl{
 		Name: "transfer",
 		Params: []*ast.ParamDecl{
@@ -4944,7 +4919,7 @@ func TestCompileTransferAPI(t *testing.T) {
 		t.Fatalf("missing ParamFloat for amount, got:\n%s", out)
 	}
 	// Check find
-	if !strings.Contains(out, "app.User.Where(UserWhere.Id.Eq(fromId)).FirstRequired(ctx)") {
+	if !strings.Contains(out, `app.User.Where(UserWhere.Id.Eq(fromId)).Select("\"balance\"", "\"id\"").FirstRequired(ctx)`) {
 		t.Fatalf("missing User.find, got:\n%s", out)
 	}
 	// Check elvis guard
@@ -5803,7 +5778,7 @@ func TestCompileForWithNestedIf(t *testing.T) {
 func TestCompileQuestionWithModelFind(t *testing.T) {
 	models := makeModels("User")
 	c := newCompiler(models)
-	c.compileStmt(&ast.ValStmt{
+	statement := &ast.ValStmt{
 		Name: "user",
 		Value: &ast.UnaryExpr{
 			Op: "?",
@@ -5812,13 +5787,16 @@ func TestCompileQuestionWithModelFind(t *testing.T) {
 				Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "id"}}},
 			},
 		},
-	})
+	}
+	body := &ast.Block{Stmts: []ast.Stmt{statement, &ast.ReturnStmt{Value: &ast.Ident{Name: "user"}}}}
+	c.querySelections = analyzeQueryDemand(body, &ast.TypeRef{Name: "User"}, models, nil)
+	c.compileStmt(statement)
 	out := compilerOut(c)
 	// Result lowering happens before the val binding so nested expressions use the same path.
 	if !strings.Contains(out, "_result1, err :=") || !strings.Contains(out, "user := _result1") {
 		t.Fatalf("missing user, err :=, got:\n%s", out)
 	}
-	if !strings.Contains(out, "app.User.Where(UserWhere.Id.Eq(id)).FirstRequired(ctx)") {
+	if !strings.Contains(out, "app.User.Where(UserWhere.Id.Eq(id)).Select(selectUserSQLColumns(req.Select)...).FirstRequired(ctx)") {
 		t.Fatalf("missing find chain, got:\n%s", out)
 	}
 	if !strings.Contains(out, "if err != nil") {
@@ -7312,15 +7290,14 @@ func TestCompileCallTransactionLambda(t *testing.T) {
 	}
 }
 
-// ─── compileModifierMethod — select, groupBy, offset, unknown method ────────
+// ─── Query columns and modifiers ────────
 
-func TestCompileModifierMethodSelect(t *testing.T) {
+func TestCompileAutomaticQueryColumns(t *testing.T) {
 	models := makeModels("User")
 	c := newCompiler(models)
-	got := c.compileModelChain("User", []chainLink{
-		{method: "select"},
-		{method: "all"},
-	})
+	read := &ast.CallExpr{}
+	c.querySelections = queryDemands{read: {client: true}}
+	got := c.compileModelChain("User", []chainLink{{method: "all", expr: read}})
 	if got != "app.User.Where().Select(selectUserSQLColumns(req.Select)...).All(ctx)" {
 		t.Fatalf("select must start a typed query and use the SQL selector, got %q", got)
 	}
@@ -7378,7 +7355,7 @@ func TestFormalGenerateStoredOrderSelectors(t *testing.T) {
 	} {
 		for name, query := range map[string]string{
 			"direct":   `Item.orderBy(` + sample.expression + `).all()`,
-			"selected": `Item.select().orderBy(` + sample.expression + `).all()`,
+			"selected": `Item.where().orderBy(` + sample.expression + `).all()`,
 			"method":   `Item.findMany(order: ` + sample.expression + `)`,
 			"function": `findMany(Item, order: ` + sample.expression + `)`,
 		} {
@@ -7453,7 +7430,7 @@ func TestFormalGenerateOrderFieldNamedIt(t *testing.T) {
 		{`it.asc.desc`, `"\"asc\" DESC"`}, {`it.desc.asc`, `"\"desc\" ASC"`},
 	} {
 		for name, query := range map[string]string{
-			"direct": `Item.orderBy(` + sample.expression + `).all()`, "selected": `Item.select().orderBy(` + sample.expression + `).all()`,
+			"direct": `Item.orderBy(` + sample.expression + `).all()`, "selected": `Item.where().orderBy(` + sample.expression + `).all()`,
 			"method": `Item.findMany(order: ` + sample.expression + `)`, "function": `findMany(Item, order: ` + sample.expression + `)`,
 		} {
 			t.Run(name+"/"+sample.expression, func(t *testing.T) {
@@ -7548,10 +7525,10 @@ func TestCompileModifierMethodProjectionSelection(t *testing.T) {
 				models["User"].Fields = append(models["User"].Fields, testField("secret", "String", directive("hidden")))
 			}
 			c := newCompiler(models)
-			selectCall := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "select"}}
-			c.querySelections = map[ast.Expr]loadProjection{selectCall: sample.projection}
+			selectCall := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "all"}}
+			c.querySelections = queryDemands{selectCall: {client: sample.projection.client, paths: sample.projection.columns}}
 			c.clientSelection = sample.client
-			got := c.compileModelChain("User", []chainLink{{method: "select", expr: selectCall}, {method: "all"}})
+			got := c.compileModelChain("User", []chainLink{{method: "all", expr: selectCall}})
 			if got != sample.want {
 				t.Fatalf("projection changed SQL columns or private selection: got %s; want %s", got, sample.want)
 			}
@@ -9494,8 +9471,8 @@ api firstProduct(): Product? { return Product.first() }
 api orderedProducts(): [Product] { return Product.orderBy(price.desc).all() }
 api limitedProducts(): [Product] { return Product.limit(2).all() }
 api offsetProducts(): [Product] { return Product.offset(1).all() }
-api selectedProducts(): [Product] { return Product.select().all() }
-api filteredProducts(): [Product] { return Product.where(it.id > 0).select().all() }
+api selectedProducts(): [Product] { return Product.where().all() }
+api filteredProducts(): [Product] { return Product.where(it.id > 0).all() }
 `, `package generated
 import (
  "slices"

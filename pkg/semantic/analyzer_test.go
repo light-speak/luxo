@@ -24,10 +24,10 @@ func TestDiagnosticMessagesKeepLiteralAndFormattedText(t *testing.T) {
 		a.errors = a.errors[:0]
 		a.warnings = a.warnings[:0]
 		a.addError(pos, "a fixed message")
-		a.addWarningWithLen(pos, 4, "a fixed warning")
+		a.addWarning(pos, "a fixed warning")
 	})
 	if allocs != 0 || a.errors[0].Message != "a fixed message" || a.warnings[0].Message != "a fixed warning" ||
-		a.errors[0].Pos != pos || a.warnings[0].Pos != pos || a.warnings[0].NameLen != 4 {
+		a.errors[0].Pos != pos || a.warnings[0].Pos != pos || a.warnings[0].NameLen != 0 {
 		t.Fatalf("fixed messages should reuse literal text: allocs=%v, %v, %v", allocs, a.errors, a.warnings)
 	}
 }

@@ -639,7 +639,9 @@ require separate validation beyond Node tests.
 
 ### Field Selection — End to End
 
-The magic of Luxo: your client selects fields, the server only serializes those fields, and the SQL only queries those columns.
+The client selects fields for the response. For ordinary reads, Luxo also reads
+columns needed for backend logic, primary keys and relationship loading.
+The response contains the requested fields.
 
 ```ts
 // With @luxojs/vite-plugin, this happens automatically at compile time
@@ -647,8 +649,6 @@ const user = await transport.call('getUser', {
   id: 1n,
   $select: 'name, email, posts { title }',
 })
-// SQL: SELECT name, email FROM users WHERE id = 1
-// + DataLoader: SELECT title FROM posts WHERE user_id IN (1)
 ```
 
 Public APIs returning structured values require a non-empty `$select`; omitting

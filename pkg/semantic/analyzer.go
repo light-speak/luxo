@@ -27,6 +27,7 @@ const (
 	viaCollectionError
 	viaMemberError
 	removedBooleanElvisGuardError
+	removedSelectError
 )
 
 var errorCodeNames = [...]string{
@@ -37,6 +38,7 @@ var errorCodeNames = [...]string{
 	viaCollectionError:            viaCollectionCode,
 	viaMemberError:                ViaMemberCode,
 	removedBooleanElvisGuardError: "semantic.removed_boolean_elvis_guard",
+	removedSelectError:            RemovedSelectCode,
 }
 
 // Error represents a semantic error. The compact code and optional details
@@ -96,10 +98,25 @@ func (e Error) Error() string {
 	return s
 }
 
+const (
+	RemovedSelectCode   = "semantic.removed_select"
+	NativeModelReadCode = "semantic.native_model_read"
+)
+
+// WarningKind is independent of the localized message and its source span.
+type WarningKind uint8
+
+const (
+	WarningGeneral WarningKind = iota
+	WarningUnusedVariable
+	WarningNativeModelRead
+)
+
 // Warning represents a semantic warning.
 type Warning struct {
 	Pos     token.Position
-	NameLen int // byte length of an unused local identifier, otherwise zero
+	NameLen uint32 // Byte width of an unused name. Zero asks the editor to use the original token.
+	Kind    WarningKind
 	Message string
 }
 

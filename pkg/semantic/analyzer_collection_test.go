@@ -89,7 +89,7 @@ func TestCollectionMembersDoNotRestrictScalarFieldsOrQueries(t *testing.T) {
 		`type Value { first: Int count: Int } fn probe(value: Value): Int { return value.first + value.count }`,
 		`model Node @noTime { id: Int @id } api probe(): Node? { return Node.where(id > 0).first() }`,
 		`model Node @noTime { id: Int @id } api probe(): Int { return Node.count() }`,
-		`model Node @noTime { id: Int @id } api probe(): [Node] { return Node.select().orderBy(id.asc).limit(1).all() }`,
+		`model Node @noTime { id: Int @id } api probe(): [Node] { return Node.orderBy(id.asc).limit(1).all() }`,
 	} {
 		expectNoErrors(t, analyze(t, source))
 	}

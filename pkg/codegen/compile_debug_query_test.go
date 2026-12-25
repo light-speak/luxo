@@ -91,10 +91,10 @@ func TestDebugConnectionSelection(t *testing.T) {
 
 func TestDebugPaginationFormalGeneration(t *testing.T) {
 	for _, body := range []string{
-		`return Node.select().orderBy(id.asc).all().d`,
-		`val rows = Node.select().orderBy(id.asc).all() return rows.d`,
-		`val rows = Node.select().orderBy(id.asc).all().d return rows`,
-		`val rows = Node.select().orderBy(id.asc).all() rows.d return rows`,
+		`return Node.orderBy(id.asc).all().d`,
+		`val rows = Node.orderBy(id.asc).all() return rows.d`,
+		`val rows = Node.orderBy(id.asc).all().d return rows`,
+		`val rows = Node.orderBy(id.asc).all() rows.d return rows`,
 	} {
 		input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id } api page(): [Node] @paginate { `+body+` }`)
 		config := GeneratorConfig{IDs: completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Node": {"id": 1}}})}
@@ -111,18 +111,18 @@ func TestDebugPaginationFormalGeneration(t *testing.T) {
 
 const debugQuerySource = `
 model Node @noTime { id: Int @id name: String parentId: Int? parent: Node? @by(parentId -> id) }
-fn debugQueryAll(): [Node] { return Node.select().orderBy(id.asc).all().d }
-api plainRows(): [Node] { return Node.select().orderBy(id.asc).all() }
-api loggedRows(): [Node] { return Node.select().orderBy(id.asc).all().d }
-api aliasRows(): [Node] { val rows = Node.select().orderBy(id.asc).all() return rows.d }
+fn debugQueryAll(): [Node] { return Node.orderBy(id.asc).all().d }
+api plainRows(): [Node] { return Node.orderBy(id.asc).all() }
+api loggedRows(): [Node] { return Node.orderBy(id.asc).all().d }
+api aliasRows(): [Node] { val rows = Node.orderBy(id.asc).all() return rows.d }
 api indirectRows(): [Node] { return debugQueryAll() }
-api loggedFirst(inputId: Int): Node? { return Node.where(it.id == inputId).select().first()?.d }
-api plainFirst(inputId: Int): Node? { return Node.where(it.id == inputId).select().first() }
-api plainPage(): [Node] @paginate { return Node.select().orderBy(id.asc).all() }
-api loggedPage(): [Node] @paginate { return Node.select().orderBy(id.asc).all().d }
-api aliasPage(): [Node] @paginate { val rows = Node.select().orderBy(id.asc).all() return rows.d }
-api assignedPage(): [Node] @paginate { val rows = Node.select().orderBy(id.asc).all().d return rows }
-api statementPage(): [Node] @paginate { val rows = Node.select().orderBy(id.asc).all() rows.d return rows }
+api loggedFirst(inputId: Int): Node? { return Node.where(it.id == inputId).first()?.d }
+api plainFirst(inputId: Int): Node? { return Node.where(it.id == inputId).first() }
+api plainPage(): [Node] @paginate { return Node.orderBy(id.asc).all() }
+api loggedPage(): [Node] @paginate { return Node.orderBy(id.asc).all().d }
+api aliasPage(): [Node] @paginate { val rows = Node.orderBy(id.asc).all() return rows.d }
+api assignedPage(): [Node] @paginate { val rows = Node.orderBy(id.asc).all().d return rows }
+api statementPage(): [Node] @paginate { val rows = Node.orderBy(id.asc).all() rows.d return rows }
 `
 
 const debugQueryImports = `package generated

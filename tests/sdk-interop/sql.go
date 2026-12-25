@@ -15,7 +15,16 @@ var fixtureSQLServer []byte
 
 func generateSQLFixture(out string) error {
 	const setup = "CREATE TABLE products(id bigint PRIMARY KEY,name text,price bigint,description text,secret bigint); INSERT INTO products SELECT 9007199254740992+i,'item-'||i,i,repeat('x',4096),i FROM generate_series(1,128) i"
-	return generateSQLFixtureWithSetup(out, fixtureSQLSchema, setup, nil)
+	// Keep the full-row control independent of Luxo query optimization.
+	const initialize = `package main
+import "context"
+type fullRowControl struct { app *App }
+func (c fullRowControl) FullRows(ctx context.Context) ([]*Product, error) {
+    return c.app.Product.Where().All(ctx)
+}
+func configureSQLApp(app *App) { app.Resolver = fullRowControl{app} }
+`
+	return generateSQLFixtureWithSetup(out, fixtureSQLSchema, setup, []byte(initialize))
 }
 
 func generateSQLFixtureWithSetup(out, source, setup string, appSetup []byte) error {

@@ -7,43 +7,22 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
-// Reuse lexical demand analysis to identify query results that escape as the
-// declared response. Hydrate at the query boundary, before business mutations.
-func analyzeQueryRelations(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) map[ast.Expr]loadProjection {
-	found := false
-	ast.WalkExprs(body, func(expr ast.Expr) {
-		if call, ok := expr.(*ast.CallExpr); ok && !found {
-			_, found = queryRelationSource(call, models, functions)
+// Hydrate relations at the query boundary, before business mutations.
+func (queries queryDemands) relations(models map[string]*ast.ModelDecl) map[ast.Expr]loadProjection {
+	var selected map[ast.Expr]loadProjection
+	for expr, demand := range queries {
+		if !modelHasStoredRelations(models[demand.model], models) {
+			continue
 		}
-	})
-	if !found {
-		return nil
-	}
-	analysis := loadDemandAnalysis{models: models, resultType: resultType, collectionQueries: true,
-		demands: make(map[*ast.NamedArg]*loadDemand), origins: make(map[ast.Expr]*ast.NamedArg)}
-	analysis.source = func(call *ast.CallExpr) (string, bool) {
-		return queryRelationSource(call, models, functions)
-	}
-	analysis.block(body, nil, true, true)
-	selected := make(map[ast.Expr]loadProjection)
-	for expr, argument := range analysis.origins {
-		demand := analysis.demands[argument]
 		paths := relationBusinessPaths(demand, models)
 		if demand.client || len(paths) > 0 {
+			if selected == nil {
+				selected = make(map[ast.Expr]loadProjection)
+			}
 			selected[expr] = projectionForDemand(demand, pruneSelectionPrefixes(paths))
 		}
 	}
 	return selected
-}
-
-func queryRelationSource(call *ast.CallExpr, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) (string, bool) {
-	if ident, ok := call.Func.(*ast.Ident); ok {
-		fn := functions[ident.Name]
-		if isCompiledLocalFunction(fn) && fn.ReturnType != nil && modelHasStoredRelations(models[fn.ReturnType.Name], models) {
-			return fn.ReturnType.Name, true
-		}
-	}
-	return relationQueryModel(call, models)
 }
 
 // A whole related value needs concrete stored fields. A leaf selection has no
@@ -95,19 +74,11 @@ func relationQueryModel(expr ast.Expr, models map[string]*ast.ModelDecl) (string
 	if !ok {
 		return "", false
 	}
-	member, ok := call.Func.(*ast.MemberExpr)
-	if !ok {
-		return "", false
+	name, load := directLoadModel(call)
+	if !load {
+		name = selectedQueryModel(call, models)
 	}
-	switch member.Field {
-	case "find", "findMany", "findFirst", "first", "all", "load":
-		name := ast.QueryReceiverModelName(member.Object)
-		if root, ok := member.Object.(*ast.Ident); ok && name == "" && models[root.Name] != nil {
-			name = root.Name
-		}
-		return name, modelHasStoredRelations(models[name], models)
-	}
-	return "", false
+	return name, modelHasStoredRelations(models[name], models)
 }
 
 func (c *compiler) compileExpr(expr ast.Expr) string {
@@ -145,7 +116,7 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 		selection = "nil"
 	}
 	if projection := c.queryRelations[expr]; projection.logic != "" {
-		selection = c.compiledProjectionSelection(projection)
+		selection = projectionSelection(projection, c.queryClient(expr))
 	}
 	result, failure, returned := "result, err", "nil, err", "result, nil"
 	returns := goType + ", error"
@@ -165,23 +136,16 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 	return b.String()
 }
 
-func (c *compiler) functionSelection(call *ast.CallExpr, name string) string {
-	if projection, selected := c.querySelections[call]; selected {
-		return c.compiledProjectionSelection(projection)
+func (c *compiler) functionSelection(call *ast.CallExpr) string {
+	if demand := c.querySelections[call]; demand != nil {
+		return projectionSelection(projectionForDemand(demand, pruneSelectionPrefixes(demand.paths)), c.queryClient(call))
 	}
 	if projection, selected := c.queryRelations[call]; selected && projection.logic != "" {
 		return c.compiledProjectionSelection(projection)
 	}
 	_, selected := c.queryRelations[call]
-	if c.clientSelection != "" && (selected || c.explicitSelections[name]) {
+	if c.clientSelection != "" && selected {
 		return c.clientSelection
 	}
 	return "nil"
-}
-
-func (g *GeneratorContext) explicitCallableSelections(functions map[string]*ast.FnDecl) map[string]bool {
-	if g.explicitSelections != nil {
-		return g.explicitSelections
-	}
-	return collectSelectionAwareFunctions(functions)
 }

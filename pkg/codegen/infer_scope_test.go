@@ -16,7 +16,7 @@ func BenchmarkGenerateInferredScopes(b *testing.B) {
 	for _, tc := range []struct{ name, api string }{
 		{"plain", "api listPosts(): [Post]"},
 		{"scoped", "api listPosts(): [Post] @scope(published)"},
-		{"explicit", "api feed(): [Post] @scope(published) { return Post.select().all() }"},
+		{"explicit", "api feed(): [Post] @scope(published) { return Post.all() }"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			input := analyzePermissionFixture(b, model+"\n"+tc.api)

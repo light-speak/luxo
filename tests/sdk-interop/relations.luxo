@@ -13,12 +13,12 @@ model Article @noTime {
 }
 type ArticleBox { rows: [Article] }
 
-api articleRows(): [Article] { return Article.select().orderBy(id.asc).all() }
-api peopleRows(): [Person] { return Person.select().orderBy(id.asc).all() }
+api articleRows(): [Article] { return Article.orderBy(id.asc).all() }
+api peopleRows(): [Person] { return Person.orderBy(id.asc).all() }
 api articlePage(): [Article] @paginate(defaultPageSize: 2) {
-  return Article.select().orderBy(id.asc).all()
+  return Article.orderBy(id.asc).all()
 }
 api boxedArticlePage(): [Article] @paginate(defaultPageSize: 2) {
-  val box = ArticleBox { rows: Article.select().orderBy(id.asc).all() }
+  val box = ArticleBox { rows: Article.orderBy(id.asc).all() }
   return box.rows
 }

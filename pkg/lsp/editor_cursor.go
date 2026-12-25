@@ -60,6 +60,23 @@ func cursorAt(src string, pos Position) (editorCursor, bool) {
 
 func identifierRune(r rune) bool          { return r == '_' || r >= '0' && r <= '9' || unicode.IsLetter(r) }
 func (c editorCursor) after(ch byte) bool { return c.start > 0 && c.source[c.start-1] == ch }
+func (c editorCursor) memberDot() int {
+	for i := c.start - 1; i >= 0; i-- {
+		switch c.source[i] {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '.':
+			if i > 0 && c.source[i-1] == '?' {
+				return i - 1
+			}
+			return i
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
 func (c editorCursor) previous() byte {
 	if c.offset == 0 || c.source[c.offset-1] == '\n' {
 		return 0

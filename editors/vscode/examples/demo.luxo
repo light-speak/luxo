@@ -1149,13 +1149,13 @@ type AdminAuthResult {
 /// @scope 零代码 API / Zero-code API with scopes
 api listAuditablePosts(): [AuditablePost] @scope(published)
 api listMyPosts(): [AuditablePost] @auth(User) @scope(published, mine) {
-  return AuditablePost.select().all()
+  return AuditablePost.all()
 }
 api listRecentPosts(since: DateTime): [AuditablePost] @scope(published) {
-  return AuditablePost.where(createdAt > since).select().all()
+  return AuditablePost.where(createdAt > since).all()
 }
 api listHotRecentPosts(since: DateTime): [AuditablePost] @scope(hot) {
-  return AuditablePost.where(createdAt > since).select().all()
+  return AuditablePost.where(createdAt > since).all()
 }
 
 // ============================================
@@ -1247,7 +1247,7 @@ api placeOrder(productId: Int, qty: Int): Order @auth(User) {
 
 // @scope 链式使用 / Chained scope usage on API
 // api countAuditablePosts(): Int @auth(User) @scope(published, mine)
-// api listHotPosts(): [AuditablePost] @scope(published, hot) { return AuditablePost.select().all() }
+// api listHotPosts(): [AuditablePost] @scope(published, hot) { return AuditablePost.all() }
 
 // @crud 细粒度控制 / Fine-grained CRUD control
 // model Config @crud(only: [get, list]) { key: String @unique, value: String }

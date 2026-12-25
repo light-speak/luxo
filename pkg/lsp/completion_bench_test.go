@@ -48,3 +48,20 @@ func BenchmarkBatchMemberCompletion(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkGroupedSelectCompletion(b *testing.B) {
+	const definitions = "model Item @noTime { id: Int @id } type Summary { total: Int } "
+	const query = "Item.groupBy { it.id }.|select { Summary { total: it.count() } }"
+	for _, sample := range []struct{ name, source string }{
+		{"query", "fn probe() { " + query + " }"},
+		{"collection lambda", "fn probe() { [1].forEach { _ -> " + query + " } }"},
+	} {
+		b.Run(sample.name, func(b *testing.B) {
+			server, doc, pos := relationFixture(b, definitions+sample.source)
+			b.ReportAllocs()
+			for b.Loop() {
+				server.getCompletions(doc, pos)
+			}
+		})
+	}
+}

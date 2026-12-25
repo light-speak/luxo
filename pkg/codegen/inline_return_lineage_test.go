@@ -11,32 +11,32 @@ func TestInlineAwaitReturnKeepsPublicQueryLineage(t *testing.T) {
 		projected  int
 	}{
 		{"discarded when arm", `val ignored = when {
- early -> await { if early { return Node.select().orderBy(id.asc).all() } 42 }
+ early -> await { if early { return Node.orderBy(id.asc).all() } 42 }
  else -> 13
 }`, 2},
 		{"standalone when arm", `when {
- early -> await { if early { return Node.select().orderBy(id.asc).all() } 42 }
+ early -> await { if early { return Node.orderBy(id.asc).all() } 42 }
  else -> 13
 }`, 2},
-		{"standalone when subject", `when (await { if early { return Node.select().orderBy(id.asc).all() } 42 }) {
+		{"standalone when subject", `when (await { if early { return Node.orderBy(id.asc).all() } 42 }) {
  42 -> 13
  else -> 7
 }`, 2},
 		{"discarded elvis operand", `(await {
- if early { return Node.select().orderBy(id.asc).all() }
+ if early { return Node.orderBy(id.asc).all() }
  null
 }) ?: 42`, 2},
 		{"discarded for collection", `val ignored = for item in (await {
- if early { return Node.select().orderBy(id.asc).all() }
+ if early { return Node.orderBy(id.asc).all() }
  [42, 13]
 }) { item }`, 2},
 		{"discarded for body", `val ignored = for item in [42, 13] {
- val n = await { if early { return Node.select().orderBy(id.asc).all() } 0 }
+ val n = await { if early { return Node.orderBy(id.asc).all() } 0 }
  item + n
 }`, 2},
 		{"discarded lexical when block", `val ignored = when {
  early -> {
-  val rows = await { if early { return Node.select().orderBy(id.asc).all() } [Node { id: 9, name: "local" }] }
+  val rows = await { if early { return Node.orderBy(id.asc).all() } [Node { id: 9, name: "local" }] }
   rows
  }
  else -> [Node { id: 8, name: "normal" }]
@@ -46,7 +46,7 @@ func TestInlineAwaitReturnKeepsPublicQueryLineage(t *testing.T) {
 			input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id name: String }
 api page(early: Boolean): [Node] @paginate {
 `+sample.body+`
-return Node.select().orderBy(id.asc).all()
+return Node.orderBy(id.asc).all()
 }`)
 			if len(input.Errors) != 0 {
 				t.Fatal(input.Errors)

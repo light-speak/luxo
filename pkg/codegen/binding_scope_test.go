@@ -761,7 +761,7 @@ func TestEventErrorBindings(t *testing.T){
 func TestGeneratedSelectorLoadAndInferredSymbolBindings(t *testing.T) {
 	runGeneratedFixture(t, `model Item @noTime { id: Int @id a: Int b: Int selectItemSQLColumns: Int resolveItemListRelations: Int children: [Other] @by(id -> itemId) }
 model Other @noTime { id: Int @id itemId: Int }
-api selected(selectItemSQLColumns: Int): [Item] { return Item.select().all() }
+api selected(selectItemSQLColumns: Int): [Item] { return Item.all() }
 api keyed(ItemByAAndBKey: Int): [Item] { return Item.load(a: 1, b: 2) }
 api listItemsBySelectItemSQLColumns
 api listItemsByResolveItemListRelations

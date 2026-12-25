@@ -25,7 +25,7 @@ func TestFormalGenerateRejectsUnsafePagination(t *testing.T) {
 		`val rows = Node.all() emit Counted(count: rows.size()) return rows`,
 		`val rows = Node.all() val ignored = Node.where(id > rows.size()).all() return rows`,
 		`val rows = Node.all() val ignored = Node.where(id > rows.size).all() return rows`,
-		`val rows = Node.all() val ignored = Node.where(id > rows.size()).select().orderBy(id.asc).all() return rows`,
+		`val rows = Node.all() val ignored = Node.where(id > rows.size()).orderBy(id.asc).all() return rows`,
 		`val rows = Node.all() val ignored = Node.findMany(id: rows.size()) return rows`,
 		`val rows = Node.all() val ignored = Node.limit(rows.size()).all() return rows`,
 		`return Box { rows: Node.all() }.rows.filter { it.id > 1 }`,
@@ -88,37 +88,37 @@ func TestPaginationObjectFieldsPreserveSQLWindow(t *testing.T) {
 type Box { rows: [Node] }
 type Outer { box: Box }
 model Holder @noTime { id: Int @id rows: [Node] @by(id -> id) parent: Holder? @by(id -> id) }
-api plain(): [Node] @paginate { return Node.select().orderBy(id.asc).all() }
-api directBox(): [Node] @paginate { return Box { rows: Node.select().orderBy(id.asc).all() }.rows }
-api aliasBox(): [Node] @paginate { val box = Box { rows: Node.select().orderBy(id.asc).all() } return box.rows }
-api nestedBox(): [Node] @paginate { val box = Outer { box: Box { rows: Node.select().orderBy(id.asc).all() } } return box.box.rows }
-api assignedBox(): [Node] @paginate { val box = Box { rows: [] } box.rows = Node.select().orderBy(id.asc).all() return box.rows }
-api copiedBox(): [Node] @paginate { val box = Box { rows: Node.select().orderBy(id.asc).all() } val alias = box box.rows = [] return alias.rows }
-api destructuredQuery(): [Node] @paginate { val (_, rows) = Node.select().orderBy(id.asc).all() return rows }
-api destructuredBox(): [Node] @paginate { val (box, alias) = Box { rows: Node.select().orderBy(id.asc).all() } box.rows = [] return alias.rows }
+api plain(): [Node] @paginate { return Node.orderBy(id.asc).all() }
+api directBox(): [Node] @paginate { return Box { rows: Node.orderBy(id.asc).all() }.rows }
+api aliasBox(): [Node] @paginate { val box = Box { rows: Node.orderBy(id.asc).all() } return box.rows }
+api nestedBox(): [Node] @paginate { val box = Outer { box: Box { rows: Node.orderBy(id.asc).all() } } return box.box.rows }
+api assignedBox(): [Node] @paginate { val box = Box { rows: [] } box.rows = Node.orderBy(id.asc).all() return box.rows }
+api copiedBox(): [Node] @paginate { val box = Box { rows: Node.orderBy(id.asc).all() } val alias = box box.rows = [] return alias.rows }
+api destructuredQuery(): [Node] @paginate { val (_, rows) = Node.orderBy(id.asc).all() return rows }
+api destructuredBox(): [Node] @paginate { val (box, alias) = Box { rows: Node.orderBy(id.asc).all() } box.rows = [] return alias.rows }
 api destructuredShadow(choose: Boolean): [Node] @paginate {
- val rows = Node.select().orderBy(id.asc).all()
+ val rows = Node.orderBy(id.asc).all()
  if choose {
   val (_, rows) = [Node { id: 8, name: "eight" }, Node { id: 9, name: "nine" }]
   return rows
  }
  return rows
 }
-api nestedCopy(): [Node] @paginate { val outer = Outer { box: Box { rows: Node.select().orderBy(id.asc).all() } } val alias = outer.box outer.box.rows = [] return alias.rows }
-api modelImplicitReference(): [Node] @paginate { val holder = Holder { id: 1, rows: Node.select().orderBy(id.asc).all() } val alias = holder holder.rows = [] return alias.rows }
-api modelReference(): [Node] @paginate { val holder: Holder = Holder { id: 1, rows: [] } val alias = holder holder.rows = Node.select().orderBy(id.asc).all() return alias.rows }
-api modelCycle(): [Node] @paginate { val holder: Holder = Holder { id: 1, rows: Node.select().orderBy(id.asc).all() } holder.parent = holder return holder.parent?.rows ?: [] }
+api nestedCopy(): [Node] @paginate { val outer = Outer { box: Box { rows: Node.orderBy(id.asc).all() } } val alias = outer.box outer.box.rows = [] return alias.rows }
+api modelImplicitReference(): [Node] @paginate { val holder = Holder { id: 1, rows: Node.orderBy(id.asc).all() } val alias = holder holder.rows = [] return alias.rows }
+api modelReference(): [Node] @paginate { val holder: Holder = Holder { id: 1, rows: [] } val alias = holder holder.rows = Node.orderBy(id.asc).all() return alias.rows }
+api modelCycle(): [Node] @paginate { val holder: Holder = Holder { id: 1, rows: Node.orderBy(id.asc).all() } holder.parent = holder return holder.parent?.rows ?: [] }
 fn buildHolder(): Holder { return Holder { id: 1, rows: [] } }
-api helperReference(): [Node] @paginate { val holder = buildHolder() val alias = holder holder.rows = Node.select().orderBy(id.asc).all() return alias.rows }
-api nullableCopy(): [Node] @paginate { val box: Box? = Box { rows: Node.select().orderBy(id.asc).all() } val alias = box ?: throw error.NotFound alias.rows = [] return (box ?: throw error.NotFound).rows }
-api nullableAssigned(): [Node] @paginate { var box: Box? = Box { rows: [] } box = Box { rows: Node.select().orderBy(id.asc).all() } val alias = box val present = box ?: throw error.NotFound present.rows = [] return (alias ?: throw error.NotFound).rows }
-api nestedStorage(): [Node] @paginate { val outer = Outer { box: Box { rows: Node.select().orderBy(id.asc).all() } } val alias = outer outer.box.rows = [] return alias.box.rows }
-api modelReferenceEmpty(): [Node] @paginate { val holder: Holder = Holder { id: 1, rows: Node.select().orderBy(id.asc).all() } val alias = holder holder.rows = [] return alias.rows }
-api inputAlias(input: Outer): [Node] @paginate { val alias = input input.box.rows = Node.select().orderBy(id.asc).all() return alias.box.rows }
-api inputCopy(input: Outer): [Node] @paginate { val alias = input.box input.box.rows = Node.select().orderBy(id.asc).all() return alias.rows }
-api inputModelAlias(holder: Holder): [Node] @paginate { val alias = holder holder.rows = Node.select().orderBy(id.asc).all() return alias.rows }
-api inputModelRebind(holder: Holder): [Node] @paginate { val alias = holder holder = Holder { id: 2, rows: Node.select().orderBy(id.asc).all() } return alias.rows }
-api storedCopy(): [Node] @paginate { val rows = Node.select().orderBy(id.asc).all() val box = Box { rows: [] } box.rows = rows return rows }
+api helperReference(): [Node] @paginate { val holder = buildHolder() val alias = holder holder.rows = Node.orderBy(id.asc).all() return alias.rows }
+api nullableCopy(): [Node] @paginate { val box: Box? = Box { rows: Node.orderBy(id.asc).all() } val alias = box ?: throw error.NotFound alias.rows = [] return (box ?: throw error.NotFound).rows }
+api nullableAssigned(): [Node] @paginate { var box: Box? = Box { rows: [] } box = Box { rows: Node.orderBy(id.asc).all() } val alias = box val present = box ?: throw error.NotFound present.rows = [] return (alias ?: throw error.NotFound).rows }
+api nestedStorage(): [Node] @paginate { val outer = Outer { box: Box { rows: Node.orderBy(id.asc).all() } } val alias = outer outer.box.rows = [] return alias.box.rows }
+api modelReferenceEmpty(): [Node] @paginate { val holder: Holder = Holder { id: 1, rows: Node.orderBy(id.asc).all() } val alias = holder holder.rows = [] return alias.rows }
+api inputAlias(input: Outer): [Node] @paginate { val alias = input input.box.rows = Node.orderBy(id.asc).all() return alias.box.rows }
+api inputCopy(input: Outer): [Node] @paginate { val alias = input.box input.box.rows = Node.orderBy(id.asc).all() return alias.rows }
+api inputModelAlias(holder: Holder): [Node] @paginate { val alias = holder holder.rows = Node.orderBy(id.asc).all() return alias.rows }
+api inputModelRebind(holder: Holder): [Node] @paginate { val alias = holder holder = Holder { id: 2, rows: Node.orderBy(id.asc).all() } return alias.rows }
+api storedCopy(): [Node] @paginate { val rows = Node.orderBy(id.asc).all() val box = Box { rows: [] } box.rows = rows return rows }
 api manualBox(): [Node] @paginate { val box = Box { rows: [Node { id: 8, name: "eight" }, Node { id: 9, name: "nine" }] } return box.rows }
 `
 	prefix, _, ok := strings.Cut(paginatedLoopAssertions, "func TestPaginatedLoopCount")

@@ -37,10 +37,6 @@ func (a *Analyzer) checkQueryWindowArguments(call *ast.CallExpr, scope *Scope, t
 		if len(call.Args) != 0 {
 			a.addError(call.Pos, "%s accepts no arguments / %s 不接受参数", member.Field, member.Field)
 		}
-	case "select":
-		if len(call.Args) != 0 && isQueryWindowReceiver(member) {
-			a.addError(call.Pos, "query select accepts no arguments, use select() to infer selected fields automatically / 查询 select 不接受参数，请用 select() 自动识别字段")
-		}
 	}
 }
 

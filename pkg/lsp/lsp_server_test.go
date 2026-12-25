@@ -5362,9 +5362,12 @@ func TestGetQueryMethodCompletions(t *testing.T) {
 			t.Errorf("expected Kind=2 (Method) for %q, got %d", item.Label, item.Kind)
 		}
 	}
+	if found["select"] {
+		t.Fatal("obsolete query method suggested")
+	}
 	for _, name := range []string{"where", "all", "first", "find", "create", "createMany",
 		"update", "delete", "deleteMany", "findFirst", "findMany", "orderBy", "limit", "offset",
-		"groupBy", "select", "sum", "avg", "count", "min", "max", "exists"} {
+		"groupBy", "sum", "avg", "count", "min", "max", "exists"} {
 		if !found[name] {
 			t.Errorf("expected query method %q in completions", name)
 		}
@@ -5375,18 +5378,18 @@ func TestQueryHintsUseAutomaticSelectionAndNamedPredicates(t *testing.T) {
 	server, output := newTestServer()
 	openDoc(server, output, "file:///test.luxo", "model User { id: Int @id }\napi test(): Int {\n  val u = User.\n}")
 	completion := requestCompletion(server, output, "file:///test.luxo", Position{Line: 2, Character: 15})
-	for _, method := range []string{"select()", "deleteMany(where: condition)"} {
+	for _, method := range []string{"inferred columns", "deleteMany(where: condition)"} {
 		if !strings.Contains(completion, method) {
 			t.Errorf("query completion missing %q", method)
 		}
 	}
-	for _, method := range []string{"select { fields }", "deleteMany(condition)"} {
+	for _, method := range []string{"select()", "select { fields }", "deleteMany(condition)"} {
 		if strings.Contains(completion, method) {
 			t.Errorf("query completion advertised invalid syntax %q", method)
 		}
 	}
 	hover := memberMethodDescription("select")
-	if !strings.Contains(hover, "select()") || !strings.Contains(hover, "groupBy") {
+	if strings.Contains(hover, "select()") || !strings.Contains(hover, "groupBy") {
 		t.Errorf("hover must distinguish automatic selection and grouped projections: %s", hover)
 	}
 	if !strings.Contains(memberMethodDescription("deleteMany"), "where:") {

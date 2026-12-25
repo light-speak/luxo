@@ -57,9 +57,9 @@ func TestGeneratedAwaitProjectionComposition(t *testing.T) {
 	input := analyzePermissionFixture(t, `
 model Node @noTime { id: Int @id name: String }
 api scoped(): [Node] {
- val rows = Node.select().all()
+ val rows = Node.all()
  val (_, result) = await {
-  val rows = Node.select().all()
+  val rows = Node.all()
   rows
  }
  val names = rows.map { it.name }
@@ -88,7 +88,7 @@ fn mixedDependent(value: Int, seen: Channel<Int>): Int {
 		t.Fatal(err)
 	}
 	handler := string(generated.Files["handler.gen.go"])
-	before, after, found := strings.Cut(handler, `selectNodeSQLColumns([]*selection.Field{}, "name")`)
+	before, after, found := strings.Cut(handler, `.Select("\"name\"", "\"id\"")`)
 	if !found || strings.Contains(before, "selectNodeSQLColumns(req.Select)") || !strings.Contains(after, "selectNodeSQLColumns(req.Select)") {
 		t.Fatalf("ordinary and scoped query selections are out of order:\n%s", handler)
 	}
@@ -99,8 +99,8 @@ func TestGeneratedAwaitEarlyReturnPreservesProjection(t *testing.T) {
 	const choice = `when {
  early -> {
   val rows = await {
-   if early { return Node.select().all() }
-   Node.select().all()
+   if early { return Node.all() }
+   Node.all()
   }
   rows
  }
@@ -111,23 +111,23 @@ func TestGeneratedAwaitEarlyReturnPreservesProjection(t *testing.T) {
 		projected, discarded int
 	}{
 		{"scalar", `val rows = await {
- if early { return Node.select().all() }
- Node.select().all()
+ if early { return Node.all() }
+ Node.all()
 }
 return rows`, 2, 0},
 		{"tuple", `val (_, rows) = await {
- if early { if early { return Node.select().all() } }
+ if early { if early { return Node.all() } }
  42
- Node.select().all()
+ Node.all()
 }
 return rows`, 2, 0},
 		{"statement", `await {
- if early { return Node.select().all() }
- Node.select().all()
+ if early { return Node.all() }
+ Node.all()
 }
-return Node.select().all()`, 2, 1},
+return Node.all()`, 2, 1},
 		{"returned local value", "return " + choice, 2, 0},
-		{"discarded local value", "val ignored = " + choice + "\nreturn Node.select().all()", 1, 2},
+		{"discarded local value", "val ignored = " + choice + "\nreturn Node.all()", 1, 2},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			input := analyzePermissionFixture(t, `model Node @noTime { id: Int @id name: String }
@@ -143,7 +143,7 @@ api page(early: Boolean): [Node] {
 			}
 			handler := string(generated.Files["handler.gen.go"])
 			selected := strings.Count(handler, "selectNodeSQLColumns(req.Select)")
-			discarded := strings.Count(handler, "selectNodeSQLColumns([]*selection.Field{})")
+			discarded := strings.Count(handler, `.Select("\"id\"")`)
 			if selected != sample.projected || discarded != sample.discarded {
 				t.Fatalf("projected queries=%d, discarded queries=%d; want %d and %d:\n%s", selected, discarded, sample.projected, sample.discarded, handler)
 			}

@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -731,6 +732,14 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 		}
 		return a.resolveCollectionMethod(e.Field, objType), true
 	}
+	// Grouped projections are resolved before ordinary calls. Preserve a real
+	// field named select, and recover the builder type after an obsolete call.
+	if e.Field == "select" && a.callTarget == e &&
+		(objType.Kind == TypeQueryBuilder || objType.Kind == TypeModel && modelDeclaration(e.Object, scope) != nil) {
+		a.errors = append(a.errors, Error{metadata: removedSelectError, Pos: e.Pos,
+			Message: "query fields are inferred automatically; remove the obsolete select call or use .where() when a query builder is needed / 查询字段已自动推导，请移除旧 select 调用，需要查询构建器时可用 .where()"})
+		return a.resolveQueryMethod("where", objType, e, scope), true
+	}
 	// query builder chain methods — Model.where(...).sum(...) etc.
 	if (objType.Kind == TypeModel || objType.Kind == TypeQueryBuilder) && isQueryMethod(e.Field) {
 		// Calls to createMany are checked before member-value resolution.
@@ -905,7 +914,9 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 		a.recordScopedQuery(e, scope, declaredFunction)
 	}
 	a.checkLoadArguments(e, argTypes)
-	a.checkDeclaredFunctionCall(e, argTypes)
+	if native := a.checkDeclaredFunctionCall(e, argTypes); native != nil {
+		a.warnNativeModelRead(e, native, argTypes, scope)
+	}
 	a.checkErrorConstructor(e, argTypes, scope)
 	a.checkStringCallArguments(e, argTypes)
 	a.checkAuthMethodArguments(e, argTypes)
@@ -1076,27 +1087,69 @@ func (a *Analyzer) checkRandomBuiltin(call *ast.CallExpr, scope *Scope) (*Resolv
 	return a.types[resultName], true
 }
 
-func (a *Analyzer) checkDeclaredFunctionCall(call *ast.CallExpr, argTypes []*ResolvedType) {
+// Return the native declaration only for a valid call.
+func (a *Analyzer) checkDeclaredFunctionCall(call *ast.CallExpr, argTypes []*ResolvedType) *ast.FnDecl {
 	ident, ok := call.Func.(*ast.Ident)
 	if !ok {
-		return
+		return nil
 	}
 	symbol := a.scope.LookupLocal(ident.Name)
 	if symbol != nil && symbol.serviceFunction {
 		a.addError(call.Pos, "@service fn '%s' cannot be called as a local function / @service fn '%s' 不能作为本地函数调用", ident.Name, ident.Name)
-		return
+		return nil
 	}
 	if a.functions == nil {
 		if symbol == nil || symbol.Kind != SymFn {
-			return
+			return nil
 		}
 		a.indexFunctionDeclarations()
 	}
 	fn := a.functions[ident.Name]
 	if fn == nil {
+		return nil
+	}
+	before := len(a.errors)
+	a.checkFunctionArguments(call, fn, argTypes)
+	if len(a.errors) == before && fn.Body == nil && hasNamedDirective(fn.Directives, "native") {
+		return fn
+	}
+	return nil
+}
+
+func constructedModel(expr ast.Expr, scope *Scope) bool {
+	switch value := expr.(type) {
+	case *ast.ObjectExpr:
+		return true
+	case *ast.ListExpr:
+		for _, item := range value.Items {
+			if !constructedModel(item, scope) {
+				return false
+			}
+		}
+		return true
+	case *ast.Ident:
+		symbol := scope.LookupReadOnly(value.Name)
+		return symbol != nil && symbol.constructedModel
+	}
+	return false
+}
+
+// A native implementation can read any stored field of a model argument.
+// Never suggest changing a function signature automatically.
+func (a *Analyzer) warnNativeModelRead(call *ast.CallExpr, fn *ast.FnDecl, types []*ResolvedType, scope *Scope) {
+	for i, typ := range types {
+		if typ == nil || typ.Kind != TypeModel {
+			continue
+		}
+		if constructedModel(call.Args[i].Value, scope) {
+			continue
+		}
+		a.warnings = append(a.warnings, Warning{
+			Kind: WarningNativeModelRead, Pos: call.Func.GetPos(),
+			Message: fmt.Sprintf("@native %s receives a whole %s. Queries supplying it need all stored columns. Pass only the required fields when possible / @native %s 接收完整的 %s，提供该模型的查询需要读取全部存储列，若只用部分字段可改传这些字段", fn.Name, typ.Name, fn.Name, typ.Name),
+		})
 		return
 	}
-	a.checkFunctionArguments(call, fn, argTypes)
 }
 
 // A bare declared error has the same argument contract as an empty constructor call.

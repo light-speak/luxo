@@ -47,7 +47,8 @@ api readAndLoad(id: Int): ScopeItem @scope(allowedRows) {
 	}
 	handler := string(generated.Files["handler.gen.go"])
 	for _, want := range []string{
-		"app.ScopeItem.Where(ScopeItemWhere.Allowed.Eq(true)).Where(ScopeItemWhere.Id.Eq(id)).FirstRequired(ctx)",
+		`app.ScopeItem.Where(ScopeItemWhere.Allowed.Eq(true)).Where(ScopeItemWhere.Id.Eq(id)).Select("\"value\"", "\"id\"").FirstRequired(ctx)`,
+		"app.ScopeItem.Where(ScopeItemWhere.Allowed.Eq(true)).Where(ScopeItemWhere.Id.Eq(id)).Select(selectScopeItemSQLColumns(req.Select)...).FirstRequired(ctx)",
 		"app.ScopeItem.Where(ScopeItemWhere.Allowed.Eq(true)).Where(ScopeItemWhere.Id.Eq(id)).updatePrepared(ctx",
 		"app.ScopeItem.createManyFromModels(ctx",
 		"app.ScopeItem.Create()",
@@ -97,6 +98,26 @@ model ScopeItem @noTime {
   scope startsWithOffset = offset(1).limit(1).orderBy(id.asc)
   scope startsWithLimit = limit(1 + 0).orderBy(id.asc)
 }
+fn syncWriteWindow(): [Int] {
+  val q = ScopeItem.where()
+  val found = q.findMany(where: it.id != 3, order: id.desc, limit: 1, offset: 1)
+  val read = q.all()
+  val written = q.update(value: 99)
+  val foundId = found.sumOf { it.id }
+  val readId = read.sumOf { it.id }
+  return [found.size, foundId, read.size, readId, written]
+}
+fn awaitWriteWindow(): [Int] {
+  val q = ScopeItem.where()
+  val (found, read) = await {
+    q.findMany(where: it.id != 3, order: id.desc, limit: 1, offset: 1)
+    q.all()
+  }
+  val written = q.update(value: 99)
+  val foundId = found.sumOf { it.id }
+  val readId = read.sumOf { it.id }
+  return [found.size, foundId, read.size, readId, written]
+}
 api scopedRead(): [ScopeItem] @scope(chosen) { return ScopeItem.all() }
 api scopedCount(): Int @scope(allowedRows) { return ScopeItem.count() }
 api scopedUpdateCount(): Int @scope(chosen) { return ScopeItem.updateMany(value: 7) }
@@ -114,8 +135,10 @@ api scopedLimit(): [ScopeItem] @scope(startsWithLimit) { return ScopeItem.all() 
 `, `package generated
 
 import (
+  "context"
   "encoding/json"
   "net/http/httptest"
+  "slices"
   "strings"
   "testing"
 
@@ -132,6 +155,26 @@ func TestRetainedScopeWindows(t *testing.T) {
     "INSERT INTO scope_items VALUES (1,false,0),(2,true,0),(3,true,0),(4,true,0)"
   if _, err := pg.Exec(ctx, db, setup); err != nil { t.Fatal(err) }
   app := NewFromDB(db)
+  for _, sample := range []struct {
+    name string
+    write func(context.Context) ([]int64, error)
+  }{
+    {"sync", app.syncWriteWindow},
+    {"await", app.awaitWriteWindow},
+  } {
+    t.Run(sample.name, func(t *testing.T) {
+      result, err := sample.write(t.Context())
+      if err != nil { t.Fatal(err) }
+      const changed = "SELECT COALESCE(string_agg(id::text, ',' ORDER BY id), '') FROM scope_items WHERE value=99"
+      ids, err := pg.QueryScalar[string](ctx, db, changed)
+      if err != nil { t.Fatal(err) }
+      if ids != "2" { t.Errorf("changed IDs %q, want only row 2", ids) }
+      if !slices.Equal(result, []int64{1, 2, 1, 2, 1}) {
+        t.Errorf("read sizes and IDs followed by write count = %v, want [1 2 1 2 1]", result)
+      }
+      if _, err := pg.Exec(ctx, db, "UPDATE scope_items SET value=0"); err != nil { t.Fatal(err) }
+    })
+  }
   router := api.NewRouter()
   if err := RegisterSchema(router.Schema); err != nil { t.Fatal(err) }
   if err := RegisterHandlers(router, app); err != nil { t.Fatal(err) }

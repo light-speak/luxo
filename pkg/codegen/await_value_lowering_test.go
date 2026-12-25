@@ -80,7 +80,7 @@ fn absent(): Int? { return await { null } }
 fn empty(): [Int] { return await { [] } }
 fn localQuery(): [Item] {
   val result = await {
-    val rows = Item.select().all()
+    val rows = Item.all()
     rows
   }
   return result

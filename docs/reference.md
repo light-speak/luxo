@@ -328,9 +328,14 @@ getUser(1) {
 }
 ```
 
-Generated CRUD and name-derived reads use the client selection automatically.
-In a custom query, call `.select()` without arguments. The compiler also
-includes columns used by backend logic. Plain `.all()` can fetch the whole row.
+Write the query with `.first()`, `.all()` or a `find` method. The compiler
+combines fields requested by the client with columns needed for backend
+logic, primary keys and relationships. It does this separately for each
+read, even when two reads share a query builder.
+
+A `find` method evaluates its arguments once from left to right. On a reusable
+builder, its filters, sort order, limit and offset also apply to subsequent
+operations on that builder. The inferred columns apply only to the current read.
 
 ```luxo
 model Article @noTime {
@@ -343,7 +348,7 @@ model Article @noTime {
 api listArticles(): [Article] @scope(published)
 
 api readArticle(id: Int): Article? {
-  val article = Article.where(id: id).select().first()
+  val article = Article.where(id: id).first()
   if article != null {
     if article.status == "published" { return article }
   }
@@ -352,8 +357,18 @@ api readArticle(id: Int): Article? {
 ```
 
 If the client requests only `id` from `readArticle`, SQL reads `id` and `status`.
-The client receives only `id` for a published article. A grouped query uses
-`groupBy { ... }.select { ... }` to construct its aggregate result.
+The client receives only `id` for a published article.
+
+Remove `.select()` from ordinary reads. The editor can remove it when the
+next operation keeps the same meaning. For a reusable builder, change
+`val q = Article.select()` to `val q = Article.where()`. An explicit
+`.select(name)` is also invalid. Grouped queries still use
+`groupBy { ... }.select { ... }` to define the aggregate result. Client SDK
+field selection is unchanged.
+
+Passing a model to `@native` can require all its stored fields. The editor
+warns because the compiler cannot inspect the native implementation. If
+the function needs only a title, pass `article.title` to a `String` parameter.
 
 `@scope(published)` filters both the page and the total for `listArticles`.
 Use scope names directly. For a variable filter, use `.where(...)` in the

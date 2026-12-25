@@ -21,9 +21,9 @@ func TestGeneratedViaPostgres(t *testing.T) {
 	).Replace(viaSource)
 	src += `
 model Tag @noTime { id: Int @id membershipId: Int }
-api roster(): [User] { return User.select().orderBy(id.asc).all() }
+api roster(): [User] { return User.orderBy(id.asc).all() }
 api firstTeamName(id: Int): String {
-  val user = User.select().where(id: id).first() ?: throw error.NotFound
+  val user = User.where(id: id).first() ?: throw error.NotFound
   for team in user.teams { return team.name }
   return "none"
 }

@@ -495,7 +495,6 @@ func (g *GeneratorContext) generateRegisterEvents(b *strings.Builder, listeners 
 	compiledFunctions := collectCompiledFunctions(result)
 	selectionFunctions := collectSelectionAwareFunctions(compiledFunctions, models)
 	scopeFunctions := collectScopeAwareFunctions(compiledFunctions)
-	explicitSelections := collectSelectionAwareFunctions(compiledFunctions)
 	for _, l := range listeners {
 		sourceName, paramName, bindings := g.listenerPayloadBinding(l)
 
@@ -515,6 +514,8 @@ func (g *GeneratorContext) generateRegisterEvents(b *strings.Builder, listeners 
 		// Compile on-handler body if present
 		if l.Body != nil && len(l.Body.Stmts) > 0 {
 			loadSelections := analyzeLoadProjections(l.Body, models, nil)
+			queries := analyzeQueryDemand(l.Body, nil, models, functions)
+			g.queryWritebacks.merge(l.Body, queries, models)
 			if len(loadSelections) > 0 || bodyCallsScopedFunction(l.Body, scopeFunctions) {
 				writeRequestScope(b, "\t\t", "ctx")
 			}
@@ -529,10 +530,11 @@ func (g *GeneratorContext) generateRegisterEvents(b *strings.Builder, listeners 
 				functions:          functions,
 				nativeFunctions:    nativeFunctions,
 				selectionFunctions: selectionFunctions,
-				explicitSelections: explicitSelections,
 				clientSelection:    "nil",
 				api:                &ast.ApiDecl{Pos: l.Pos},
 				loadSelections:     loadSelections,
+				querySelections:    queries,
+				queryRelations:     queries.relations(models),
 			}
 			// Register event param as a known variable so event.field compiles correctly
 			c.vars[sourceName] = valType{name: l.EventName + "Event"}

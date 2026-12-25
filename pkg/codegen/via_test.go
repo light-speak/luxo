@@ -223,7 +223,7 @@ model Follow @noTime {
   followed: User @by(followedId -> id)
   approver: User @by(reviewerId -> id)
 }
-api network(): [User] {return User.select().all()}
+api network(): [User] {return User.all()}
 `, viaSelfAssertions, StableIDs{ModelFields: map[string]map[string]int{
 		"User":   {"id": 1, "ref": 2, "outgoing": 3, "incoming": 4, "following": 5, "approvers": 6, "followers": 7},
 		"Follow": {"id": 1, "actor": 2, "followedId": 3, "reviewerId": 4, "follower": 5, "followed": 6, "approver": 7},

@@ -70,7 +70,7 @@ fn insertWide(records: [Wide]): [Wide] { return Wide.createMany(records) }
 fn insertTickets(records: [Ticket]): [Ticket] { return Ticket.createMany(records) }
 fn saveTicket(record: Ticket): Ticket { return record.save() }
 fn copyTickets(): [Ticket] {
-  val records = Ticket.where(id > 0).select().all()
+  val records = Ticket.where(id > 0).all()
   return Ticket.createMany(records)
 }
 fn editTicket(): [Ticket] {

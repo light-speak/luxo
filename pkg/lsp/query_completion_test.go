@@ -58,7 +58,6 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		{"loop block", "fn edit() { for id in 1..2 { val row = Record.find(id: id) row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"outer row inside loop", "fn edit() { val row = Record.find(id: 1) for id in 1..2 { row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"query chain", "fn edit() { Record.where(id: 1).| }", []string{"all", "first", "update", "delete", "updateMany", "deleteMany"}, []string{"save", "upsert", "paginate"}},
-		{"query chain with select", "fn edit() { Record.where(id: 1).select().| }", []string{"all", "first", "where"}, []string{"createMany", "save"}},
 		{"incomplete statement", "fn edit(record: Record) { (record.|", []string{"delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
 		{"incomplete list declaration", "fn other() {} fn edit(records: [Record]) { val row: Record = Record.find(id: 1) val values = [row.|", []string{"delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"found rows", "fn edit() { val rows = Record.findMany() rows.| }", []string{"map"}, []string{"delete", "save", "update", "deleteMany", "updateMany"}},
@@ -286,6 +285,31 @@ func TestQueryHoverDoesNotAdvertiseUnsupportedPagination(t *testing.T) {
 	for _, method := range []string{"find", "findMany", "findFirst"} {
 		if desc := builtinFunctionDescription(method); !strings.Contains(desc, "order:") {
 			t.Errorf("%s hover lacks named sorting: %q", method, desc)
+		}
+	}
+}
+
+func TestQueryWindowHints(t *testing.T) {
+	const source = "model Row @noTime { id: Int @id }\napi rows(): [Row] { return Row.offset(1).limit(2).all() }"
+	const uri = "file:///query-window.luxo"
+	server, output := newTestServer()
+	openDoc(server, output, uri, source)
+	line := strings.SplitN(source, "\n", 2)[1]
+	for name, detail := range map[string]string{"limit": "limit(0)", "offset": "before limit"} {
+		output.Reset()
+		pos := Position{Line: 1, Character: strings.Index(line, name) + 2}
+		if hover := requestHover(server, output, uri, pos); !strings.Contains(hover, detail) {
+			t.Errorf("%s hover lacks %q: %s", name, detail, hover)
+		}
+	}
+	for _, expr := range []string{"Record.where().|", "Record.findMany(|)"} {
+		server, doc, pos := relationFixture(t, completionQueryModel+"fn test() { "+expr+" }")
+		hints := map[string]string{}
+		for _, item := range server.getCompletions(doc, pos) {
+			hints[item.Label] = item.Detail
+		}
+		if !strings.Contains(hints["limit"], "0") || !strings.Contains(hints["offset"], "before limit") {
+			t.Errorf("%s: missing zero and order hints: %s, %s", expr, hints["limit"], hints["offset"])
 		}
 	}
 }

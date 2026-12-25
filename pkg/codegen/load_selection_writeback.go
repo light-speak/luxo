@@ -1,0 +1,349 @@
+package codegen
+
+import (
+	"slices"
+
+	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/semantic"
+)
+
+type loadWritebacks struct {
+	effects map[string]bool
+	bodies  map[*ast.Block]queryDemands
+	loops   []loadWritebackLoop
+	calls   *writebackCalls
+	sites   []writebackSite
+	inputs  map[*ast.FnDecl][]writebackInput
+	fields  map[writebackInput]string
+}
+
+type loadWritebackLoop struct {
+	repeated *loadRepetition
+	scopes   []map[string][]loadOrigin
+}
+
+func analyzeQueryWritebacks(result *semantic.Result, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) *loadWritebacks {
+	if len(functions) == 0 || !hasWritebackRelations(models) {
+		return nil
+	}
+	effects := queryWritebackFunctions(functions, models)
+	if len(effects) == 0 {
+		return nil
+	}
+	writebacks := &loadWritebacks{effects: effects, bodies: make(map[*ast.Block]queryDemands)}
+	for _, file := range result.Files {
+		for _, api := range file.APIs {
+			writebacks.analyze(api.Body, api.ReturnType, models, functions)
+		}
+		for _, fn := range file.Functions {
+			if hasDirective(fn.Directives, "service") {
+				writebacks.analyze(fn.Body, fn.ReturnType, models, functions)
+			}
+		}
+		for _, listener := range file.Listeners {
+			writebacks.analyze(listener.Body, nil, models, functions)
+		}
+	}
+	writebacks.routeSelections(models)
+	if writebacks.calls != nil {
+		writebacks.routeCycles(functions)
+		writebacks.calls = nil
+	}
+	return writebacks
+}
+
+func hasWritebackRelations(models map[string]*ast.ModelDecl) bool {
+	for _, model := range models {
+		if modelHasStoredRelations(model, models) {
+			return true
+		}
+	}
+	return false
+}
+
+func queryWritebackFunctions(functions map[string]*ast.FnDecl, models map[string]*ast.ModelDecl) map[string]bool {
+	var effects map[string]bool
+	for name, fn := range functions {
+		if !isCompiledLocalFunction(fn) || !hasStructuredLoadParameter(fn) || !hasStructuredMemberWrite(fn.Body) {
+			continue
+		}
+		if effects == nil {
+			effects = make(map[string]bool)
+		}
+		effects[name] = true
+	}
+	if effects == nil {
+		return nil
+	}
+	callers := make(map[string][]string, len(functions))
+	for name, fn := range functions {
+		// An inlined helper can return the same query to a writer and to an
+		// ordinary reader. Include its callers in this traversal only once.
+		returnsQuery := isCompiledLocalFunction(fn) && returnsStructuredValue(fn) && traceStructuredArguments(fn, models)
+		ast.WalkExprs(fn.Body, func(expr ast.Expr) {
+			call, ok := expr.(*ast.CallExpr)
+			if !ok {
+				return
+			}
+			if returnsQuery && !effects[name] && modelHasStoredRelations(models[selectedQuerySource(call, models, functions)], models) {
+				effects[name] = true
+			}
+			if ident, ok := call.Func.(*ast.Ident); ok && functions[ident.Name] != nil {
+				callers[ident.Name] = append(callers[ident.Name], name)
+			}
+		})
+	}
+	propagateSelectionFunctions(effects, callers)
+	return effects
+}
+
+func returnsStructuredValue(fn *ast.FnDecl) bool {
+	return fn != nil && fn.ReturnType != nil && inferred.StructuredType(fn.ReturnType.Name)
+}
+
+// A direct database read returns a fresh row, never an alias of its inputs.
+// Keep that source at the call site and reuse its ordinary return selection.
+// Functions with actual writes are always traced, including argument effects.
+func traceStructuredArguments(fn *ast.FnDecl, models map[string]*ast.ModelDecl) bool {
+	if !hasStructuredLoadParameter(fn) {
+		return false
+	}
+	if len(fn.Body.Stmts) == 1 {
+		if returned, ok := fn.Body.Stmts[0].(*ast.ReturnStmt); ok {
+			if call, ok := returned.Value.(*ast.CallExpr); ok && selectedQueryModel(call, models) != "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func hasStructuredLoadParameter(fn *ast.FnDecl) bool {
+	return slices.ContainsFunc(fn.Params, func(param *ast.ParamDecl) bool {
+		return param.Type != nil && inferred.StructuredType(param.Type.Name)
+	})
+}
+
+func hasStructuredMemberWrite(body *ast.Block) bool {
+	found := false
+	ast.Walk(body, ast.Visitor{Stmt: func(statement ast.Stmt) {
+		if assignment, ok := statement.(*ast.AssignStmt); ok {
+			if member, ok := assignment.Target.(*ast.MemberExpr); ok && inferred.StructuredType(member.GetTypeTag()) {
+				found = true
+			}
+		}
+	}})
+	return found
+}
+
+func (writebacks *loadWritebacks) analyze(body *ast.Block, result *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) {
+	found := false
+	ast.WalkExprs(body, func(expr ast.Expr) {
+		if call, ok := expr.(*ast.CallExpr); ok && !found {
+			if ident, ok := call.Func.(*ast.Ident); ok && writebacks.effects[ident.Name] {
+				found = true
+			}
+		}
+	})
+	if !found {
+		return
+	}
+	if writebacks.calls == nil {
+		writebacks.calls = &writebackCalls{}
+	}
+	analysis := loadDemandAnalysis{models: models, functions: functions, writebacks: writebacks,
+		queries: writebacks.calls.enter(nil, nil, false), objectStorage: true, storageWrites: true, resultType: result}
+	analysis.block(body, nil, true, result != nil && inferred.StructuredType(result.Name))
+	writebacks.finishClients(body, models)
+}
+
+func (writebacks *loadWritebacks) queries(body *ast.Block) queryDemands {
+	queries := writebacks.bodies[body]
+	if queries == nil {
+		queries = make(queryDemands)
+		writebacks.bodies[body] = queries
+	}
+	return queries
+}
+
+func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bool) {
+	ident, ok := call.Func.(*ast.Ident)
+	if !ok {
+		return nil, false
+	}
+	fn := a.functions[ident.Name]
+	calls := a.writebacks.calls
+	if !isCompiledLocalFunction(fn) || !a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
+		return nil, false
+	}
+	bindings := a.writebackArguments(call, fn)
+	if calls.recursive(call, fn, bindings) {
+		return nil, true
+	}
+	depth := len(a.writebacks.loops)
+	if a.repeated != nil {
+		a.writebacks.loops = append(a.writebacks.loops, loadWritebackLoop{a.repeated, a.scopes})
+	}
+	child := loadDemandAnalysis{models: a.models, functions: a.functions, writebacks: a.writebacks,
+		queries: calls.enter(call, fn, a.writebacks.replaying()), objectStorage: true, storageWrites: true, controlDepth: a.controlDepth}
+	results := child.block(fn.Body, bindings, true, false)
+	if len(calls.pending) != 0 {
+		results = child.replayWritebacks(fn, bindings, results)
+	}
+	// The caller retains origins, never the completed function's lexical
+	// scope. Keep one map for the next sibling in this analysis only.
+	calls.spare = bindings
+	calls.current = calls.current.parent
+	a.writebacks.loops = a.writebacks.loops[:depth]
+	return results, true
+}
+
+// Recursive calls may walk a chain of caller-owned objects much deeper than
+// the parameter list. Track each reachable destination once per parameter.
+// Snapshot the graph before replay so newly constructed or lazily expanded
+// values cannot make the analysis chase an unbounded chain.
+func (a *loadDemandAnalysis) replayWritebacks(fn *ast.FnDecl, bindings map[string][]loadOrigin, results []loadOrigin) []loadOrigin {
+	calls := a.writebacks.calls
+	previous := calls.replaying
+	var reachable []*loadObject
+	for next := calls.nextReentry(); next != nil; next = calls.nextReentry() {
+		if !a.newWritebackTargets(fn, bindings, next, reachable) {
+			calls.spare = next
+			continue
+		}
+		if reachable == nil {
+			var local [8]*loadObject
+			reachable = local[:0]
+			for _, param := range fn.Params {
+				visitStorageObjects(bindings[param.Name], &reachable, func(*loadObject) bool { return false })
+			}
+		}
+		calls.replaying = true
+		// Replay just the incoming arguments. Revisiting all earlier receivers
+		// at each hop would duplicate their writes and mix separate call sites.
+		results = append(results, a.conditionalBlock(fn.Body, next, true, false)...)
+		calls.spare = next
+	}
+	calls.replaying = previous
+	return results
+}
+
+func (calls *writebackCalls) nextReentry() map[string][]loadOrigin {
+	for i, entry := range calls.pending {
+		if entry.frame == calls.current {
+			calls.pending = slices.Delete(calls.pending, i, i+1)
+			return entry.bindings
+		}
+	}
+	return nil
+}
+
+func (a *loadDemandAnalysis) newWritebackTargets(fn *ast.FnDecl, seen, next map[string][]loadOrigin, reachable []*loadObject) bool {
+	changed := false
+	for _, param := range fn.Params {
+		name := param.Name
+		for _, origin := range next[name] {
+			if slices.ContainsFunc(seen[name], func(current loadOrigin) bool {
+				return current.demand == origin.demand && slices.Equal(current.path, origin.path)
+			}) {
+				continue
+			}
+			if reachable != nil && !slices.Contains(reachable, origin.demand.object) {
+				a.consume([]loadOrigin{origin})
+				continue
+			}
+			seen[name] = append(seen[name], origin)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, statement *ast.AssignStmt, value []loadOrigin) {
+	for _, loop := range writebacks.loops {
+		loop.repeated.recordWrite(loop.scopes, object, statement, -1, value)
+	}
+}
+
+func (writebacks *loadWritebacks) replaying() bool {
+	if writebacks.calls.replaying {
+		return true
+	}
+	for _, loop := range writebacks.loops {
+		if loop.repeated.replaying {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *loadDemandAnalysis) writebackArguments(call *ast.CallExpr, fn *ast.FnDecl) map[string][]loadOrigin {
+	var bindings map[string][]loadOrigin
+	if a.writebacks != nil {
+		bindings, a.writebacks.calls.spare = a.writebacks.calls.spare, nil
+	}
+	if bindings == nil {
+		bindings = make(map[string][]loadOrigin, len(fn.Params))
+	} else {
+		clear(bindings)
+	}
+	next := 0
+	for _, arg := range call.Args {
+		origins := a.expression(arg.Value)
+		index := next
+		if arg.Name != "" {
+			index = slices.IndexFunc(fn.Params, func(param *ast.ParamDecl) bool { return param.Name == arg.Name })
+		} else if next < len(fn.Params) && !fn.Params[next].Spread {
+			next++
+		}
+		if index < 0 || index >= len(fn.Params) {
+			a.consume(origins)
+			continue
+		}
+		param := fn.Params[index]
+		bound := a.bindObject(origins, arg.Value, param.Type)
+		bindings[param.Name] = append(bindings[param.Name], bound...)
+	}
+	for _, param := range fn.Params {
+		if _, bound := bindings[param.Name]; !bound {
+			if param.Default != nil {
+				bindings[param.Name] = a.bindObject(a.expression(param.Default), param.Default, param.Type)
+			} else {
+				bindings[param.Name] = nil
+			}
+		}
+	}
+	return bindings
+}
+
+func (writebacks *loadWritebacks) merge(body *ast.Block, queries queryDemands, models map[string]*ast.ModelDecl) {
+	if writebacks == nil {
+		return
+	}
+	for expr, propagated := range writebacks.bodies[body] {
+		query := queries[expr]
+		if query == nil || !modelHasStoredRelations(models[query.model], models) {
+			continue
+		}
+		if writebacks.fields[writebackInput{expr, writebackQuery}] != "" {
+			// The caller supplies its own business and response fields. A union
+			// across all callers would hydrate unrelated relations on every call.
+			query.paths = nil
+			query.client = true
+			query.clientSelection = nil
+			continue
+		}
+		for _, path := range propagated.paths {
+			if len(path) < 2 {
+				continue
+			}
+			field := modelField(models[query.model], path[0])
+			if field != nil && field.Computed == nil && field.Type != nil && models[field.Type.Name] != nil {
+				if !slices.ContainsFunc(query.paths, func(existing []string) bool { return slices.Equal(path, existing) }) {
+					query.paths = append(query.paths, path)
+				}
+			}
+		}
+	}
+}

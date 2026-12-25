@@ -168,9 +168,20 @@ func findReturnsList(link chainLink) bool {
 	return false
 }
 
-func (c *compiler) compileFindChain(b *strings.Builder, model string, link chainLink) {
-	for _, argument := range link.args {
+func (c *compiler) compileFindChain(b *strings.Builder, model string, link chainLink, isolateRead bool) {
+	copyAfterCapture := len(link.args)
+	if isolateRead {
+		copyAfterCapture = lastEffectfulArgument(link.args)
+		if copyAfterCapture < 0 {
+			beginQueryReadCopy(b)
+		}
+	}
+	for index, argument := range link.args {
 		c.captureQueryReceiver(b, []*ast.NamedArg{argument})
+		if index == copyAfterCapture {
+			// All receiver captures must use a complete expression.
+			beginQueryReadCopy(b)
+		}
 		switch argument.Name {
 		case "where":
 			appendFindCondition(b, model, c.compileWhereArg(model, argument.Value))
@@ -189,7 +200,12 @@ func (c *compiler) compileFindChain(b *strings.Builder, model string, link chain
 		}
 	}
 	seedFindBuilder(b, model)
+	// Find arguments update the shared builder before this read selects columns.
+	if isolateRead {
+		b.WriteByte(')')
+	}
 	c.prepareAwaitQueryReceiver(b, link.expr)
+	c.projectQuery(b, model, link.expr)
 	if link.method == "find" && !findReturnsList(link) {
 		b.WriteString(".FirstRequired(ctx)")
 		return
@@ -198,7 +214,7 @@ func (c *compiler) compileFindChain(b *strings.Builder, model string, link chain
 	if findReturnsList(link) {
 		method = "all"
 	}
-	c.compileTerminalMethod(b, model, chainLink{method: method})
+	c.compileTerminalResult(b, model, chainLink{method: method})
 }
 
 func seedFindBuilder(b *strings.Builder, model string) {

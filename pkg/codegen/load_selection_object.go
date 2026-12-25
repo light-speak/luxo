@@ -40,13 +40,13 @@ func (object *loadObject) initialFields() *loadObjectFields {
 	return object.initial
 }
 
-func walkLoadInputs(body *ast.Block, visit func(ast.Expr)) bool {
-	storage := false
+func walkLoadInputs(body *ast.Block, visit func(ast.Expr)) (storage, writes bool) {
 	ast.Walk(body, ast.Visitor{
 		Stmt: func(statement ast.Stmt) {
 			if assignment, ok := statement.(*ast.AssignStmt); ok {
 				_, member := assignment.Target.(*ast.MemberExpr)
 				storage = storage || member
+				writes = writes || inferred.StructuredType(assignment.Target.GetTypeTag())
 			}
 		},
 		Expr: func(expression ast.Expr) {
@@ -58,7 +58,7 @@ func walkLoadInputs(body *ast.Block, visit func(ast.Expr)) bool {
 			visit(expression)
 		},
 	})
-	return storage
+	return storage, writes
 }
 
 func (object *loadObjectFields) set(name string, value []loadOrigin) {
@@ -96,7 +96,11 @@ func (a *loadDemandAnalysis) object(expression *ast.ObjectExpr) []loadOrigin {
 func (a *loadDemandAnalysis) objectFields(fields []*ast.NamedArg) []loadOrigin {
 	object := newLoadObject(nil)
 	for _, field := range fields {
-		object.set(field.Name, a.bindObject(a.expression(field.Value), field.Value, field.ExpectedType))
+		// A fresh literal has no inherited fields to shadow. Evaluate every
+		// initializer, but only store slots that carry a query origin.
+		if origins := a.expression(field.Value); len(origins) != 0 {
+			object.set(field.Name, a.bindObject(origins, field.Value, field.ExpectedType))
+		}
 	}
 	return []loadOrigin{loadObjectOrigin(object)}
 }
@@ -112,7 +116,7 @@ func (a *loadDemandAnalysis) bindObject(origins []loadOrigin, expression ast.Exp
 	if call, ok := expression.(*ast.CallExpr); ok && isLoadObjectConstructor(call) {
 		return origins
 	}
-	return copyLoadObjectSlots(origins, false)
+	return a.copyLoadObjectSlots(origins, false)
 }
 
 func (a *loadDemandAnalysis) loadObjectValue(origins []loadOrigin, expression ast.Expr, expected *ast.TypeRef) bool {
@@ -136,7 +140,7 @@ func (a *loadDemandAnalysis) bindLoadAliases(scope map[string][]loadOrigin, name
 		// Scalar fan-out evaluates the initializer once. Each value alias has
 		// its own top-level slots and shares the same reference fields.
 		if used && copySlots {
-			bound = copyLoadObjectSlots(bound, true)
+			bound = a.copyLoadObjectSlots(bound, true)
 		}
 		scope[name] = bound
 		used = true
@@ -187,6 +191,19 @@ func (object *loadObject) shareInitialSlots() {
 	object.loadObjectFields = loadObjectFields{}
 }
 
+func (a *loadDemandAnalysis) copyLoadObjectSlots(origins []loadOrigin, shareFresh bool) []loadOrigin {
+	bound := copyLoadObjectSlots(origins, shareFresh)
+	if len(a.external) == 0 {
+		return bound
+	}
+	for i, origin := range origins {
+		if _, external := a.external[origin.demand.object]; external {
+			a.markExternal(bound[i].demand.object, false)
+		}
+	}
+	return bound
+}
+
 func copyLoadObjectSlots(origins []loadOrigin, shareFresh bool) []loadOrigin {
 	bound := slices.Clone(origins)
 	for index, origin := range bound {
@@ -233,10 +250,18 @@ func (a *loadDemandAnalysis) lookupObject(expression *ast.Ident) []loadOrigin {
 	if origins, exists := a.lookup(expression.Name); exists {
 		return origins
 	}
-	if !a.objectStorage || expression.IsListType() || !inferred.StructuredType(expression.GetTypeTag()) {
+	if !a.objectStorage || !inferred.StructuredType(expression.GetTypeTag()) {
 		return nil
 	}
-	origins := []loadOrigin{loadObjectOrigin(newLoadObject(nil))}
+	external := slices.ContainsFunc(a.params, func(param *ast.ParamDecl) bool { return param.Name == expression.Name })
+	if expression.IsListType() && !external {
+		return nil
+	}
+	object := newLoadObject(nil)
+	if external {
+		a.markExternal(object, expression.IsNullable() || a.models[expression.GetTypeTag()] != nil)
+	}
+	origins := []loadOrigin{loadObjectOrigin(object)}
 	a.scopes[0][expression.Name] = origins
 	return origins
 }
@@ -254,8 +279,13 @@ func (a *loadDemandAnalysis) objectField(object *loadObject, member *ast.MemberE
 		// Dispatch the original typed model path without re-evaluating its AST.
 		origins = a.memberOrigins(object.base, member)
 	}
-	if !member.IsListType() && inferred.StructuredType(member.GetTypeTag()) {
-		origins = []loadOrigin{loadObjectOrigin(newLoadObject(origins))}
+	_, external := a.external[object]
+	if (!member.IsListType() || external) && inferred.StructuredType(member.GetTypeTag()) {
+		child := newLoadObject(origins)
+		if external {
+			a.markExternal(child, true)
+		}
+		origins = []loadOrigin{loadObjectOrigin(child)}
 	}
 	initial.set(member.Field, origins)
 	return origins
@@ -268,6 +298,20 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 	expected := &ast.TypeRef{Name: member.GetTypeTag(), IsList: member.IsListType(), Nullable: member.IsNullable()}
 	for _, origin := range base {
 		bound := a.bindObject(value, statement.Value, expected)
+		object := origin.demand.object
+		if a.external[object] {
+			a.consume(bound)
+			a.propagateExternal(bound)
+		}
+		if a.repeated != nil {
+			a.recordRepeatedWrite(object, statement, -1, bound)
+		}
+		if a.writebacks != nil {
+			a.writebacks.recordRepeatedWrites(object, statement, bound)
+			if calls := a.writebacks.calls; calls != nil && calls.current.fn != nil {
+				markStoredOrigins(bound)
+			}
+		}
 		if a.controlDepth != 0 || statement.Op != "=" {
 			bound = append(slices.Clone(a.objectField(origin.demand.object, member)), bound...)
 		}
@@ -276,12 +320,15 @@ func (a *loadDemandAnalysis) assignObject(base []loadOrigin, member *ast.MemberE
 	return true
 }
 
-func (a *loadDemandAnalysis) assignObjectBinding(scope map[string][]loadOrigin, target *ast.Ident, previous, value []loadOrigin, statement *ast.AssignStmt) bool {
+func (a *loadDemandAnalysis) assignObjectBinding(scope map[string][]loadOrigin, depth int, target *ast.Ident, previous, value []loadOrigin, statement *ast.AssignStmt) bool {
 	if !slices.ContainsFunc(previous, func(origin loadOrigin) bool { return origin.demand.object != nil }) && !slices.ContainsFunc(value, func(origin loadOrigin) bool { return origin.demand.object != nil }) {
 		return false
 	}
 	expected := &ast.TypeRef{Name: target.GetTypeTag(), IsList: target.IsListType(), Nullable: target.IsNullable()}
 	bound := a.bindObject(value, statement.Value, expected)
+	if a.repeated != nil {
+		a.recordRepeatedWrite(nil, statement, depth, bound)
+	}
 	if a.controlDepth != 0 {
 		bound = append(slices.Clone(previous), bound...)
 	}

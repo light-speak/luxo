@@ -14,7 +14,6 @@ import (
 type loadProjection struct {
 	logic           string
 	client          bool
-	private         bool
 	columns         [][]string
 	clientSelection *loadClientSelection
 }
@@ -40,14 +39,14 @@ func projectionForDemand(demand *loadDemand, paths [][]string) loadProjection {
 
 // Batch functions receive immutable selection metadata. Bind fixed projections
 // once per handler, retaining request-specific client selection at each call.
-func writeLoadProjectionBindings(b *strings.Builder, body *ast.Block, projections map[*ast.NamedArg]loadProjection) {
+func (g *GeneratorContext) writeLoadProjectionBindings(b *strings.Builder, body *ast.Block, projections map[*ast.NamedArg]loadProjection) {
 	if len(projections) == 0 {
 		return
 	}
 	index := 0
 	ast.WalkExprs(body, func(expr ast.Expr) {
 		call, ok := expr.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
+		if !ok || len(call.Args) == 0 || g.writebackFields(call) != "" {
 			return
 		}
 		projection, ok := projections[call.Args[0]]
@@ -72,6 +71,7 @@ type loadDemand struct {
 	paths           [][]string
 	client          bool
 	whole           bool
+	stored          bool // This invocation assigns the source to a caller-visible field.
 	object          *loadObject
 	clientSelection *loadClientSelection
 }
@@ -82,28 +82,32 @@ type loadReturnFlow struct {
 }
 
 type loadDemandAnalysis struct {
-	models            map[string]*ast.ModelDecl
-	resultType        *ast.TypeRef
-	demands           map[*ast.NamedArg]*loadDemand
-	scopes            []map[string][]loadOrigin
-	source            func(*ast.CallExpr) (string, bool)
-	origins           map[ast.Expr]*ast.NamedArg
-	loopYields        []loadOrigin
-	selectedQueries   bool
-	collectionQueries bool
-	objectStorage     bool
-	controlDepth      int
-	valueReturns      loadReturnFlow
+	models         map[string]*ast.ModelDecl
+	resultType     *ast.TypeRef
+	demands        map[*ast.NamedArg]*loadDemand
+	scopes         []map[string][]loadOrigin
+	queries        queryDemands
+	parameterReads map[*ast.FnDecl][]*loadDemand
+	functions      map[string]*ast.FnDecl
+	loopYields     []loadOrigin
+	objectStorage  bool
+	storageWrites  bool
+	controlDepth   int
+	valueReturns   loadReturnFlow
+	params         []*ast.ParamDecl
+	external       map[*loadObject]bool
+	repeated       *loadRepetition
+	writebacks     *loadWritebacks
 }
 
-// Selected queries seed lexical origins at select(), including saved builders.
-func analyzeSelectedQueryProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef, functionSets ...map[string]*ast.FnDecl) map[ast.Expr]loadProjection {
-	var functions map[string]*ast.FnDecl
-	if len(functionSets) > 0 {
-		functions = functionSets[0]
-	}
+// Key the analysis by the read expression. Reusing a builder does not
+// merge the field needs of different reads. SQL and relation hydration
+// share one traversal so they agree on the origin of every value.
+type queryDemands map[ast.Expr]*loadDemand
+
+func analyzeQueryDemand(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, params ...*ast.ParamDecl) queryDemands {
 	found := false
-	storage := walkLoadInputs(body, func(expr ast.Expr) {
+	storage, writes := walkLoadInputs(body, func(expr ast.Expr) {
 		if call, ok := expr.(*ast.CallExpr); ok && !found {
 			found = selectedQuerySource(call, models, functions) != ""
 		}
@@ -111,27 +115,13 @@ func analyzeSelectedQueryProjections(body *ast.Block, models map[string]*ast.Mod
 	if !found {
 		return nil
 	}
-	analysis := loadDemandAnalysis{models: models, resultType: resultType, selectedQueries: true, objectStorage: storage,
-		demands: make(map[*ast.NamedArg]*loadDemand), origins: make(map[ast.Expr]*ast.NamedArg)}
-	analysis.source = func(call *ast.CallExpr) (string, bool) {
-		model := selectedQuerySource(call, models, functions)
-		return model, model != ""
+	if !writes {
+		params = nil
 	}
+	analysis := loadDemandAnalysis{models: models, resultType: resultType, functions: functions,
+		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params}
 	analysis.block(body, nil, true, resultType != nil)
-	result := make(map[ast.Expr]loadProjection, len(analysis.origins))
-	for expr, argument := range analysis.origins {
-		demand := analysis.demands[argument]
-		paths := pruneSelectionPrefixes(demand.paths)
-		projection := projectionForDemand(demand, paths)
-		for _, path := range paths {
-			field := modelField(models[demand.model], path[0])
-			if field != nil && (hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal")) {
-				projection.private = true
-			}
-		}
-		result[expr] = projection
-	}
-	return result
+	return analysis.queries
 }
 
 func queryColumnArguments(paths [][]string) string {
@@ -211,36 +201,139 @@ func compiledClientSelection(projection loadProjection, client string) string {
 }
 
 func selectedQuerySource(call *ast.CallExpr, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl) string {
-	if ident, ok := call.Func.(*ast.Ident); ok {
+	if ident, ok := call.Func.(*ast.Ident); ok && functions[ident.Name] != nil {
 		fn := functions[ident.Name]
 		if isCompiledLocalFunction(fn) && fn.ReturnType != nil && inferred.StructuredType(fn.ReturnType.Name) {
 			return fn.ReturnType.Name
 		}
+		return ""
+	}
+	if name, load := directLoadModel(call); load && modelHasStoredRelations(models[name], models) {
+		return name
 	}
 	return selectedQueryModel(call, models)
 }
 
 func selectedQueryModel(call *ast.CallExpr, models map[string]*ast.ModelDecl) string {
-	member, ok := call.Func.(*ast.MemberExpr)
-	if !ok || member.Field != "select" || len(call.Args) != 0 {
+	var object ast.Expr
+	switch target := call.Func.(type) {
+	case *ast.MemberExpr:
+		if target.DeclaredField || target.Object == nil || target.Object.IsListType() {
+			return ""
+		}
+		switch target.Field {
+		case "first", "all", "find", "findFirst", "findMany":
+			object = target.Object
+		default:
+			return ""
+		}
+	case *ast.Ident:
+		model, _ := functionFindModel(call)
+		if model == nil {
+			return ""
+		}
+		object = model
+	default:
 		return ""
 	}
-	if member.Object.IsQueryBuilderType() {
-		name := ast.QueryReceiverModelName(member.Object)
+	// A local builder may shadow a model name. Prefer the resolved
+	// result, then the receiver type for partially annotated trees.
+	if name := call.GetTypeTag(); call.IsModelType() && !call.IsQueryBuilderType() && models[name] != nil {
+		return name
+	}
+	if object.IsQueryBuilderType() {
+		name := ast.QueryReceiverModelName(object)
 		if models[name] == nil {
 			return ""
 		}
 		return name
 	}
-	if root, ok := member.Object.(*ast.Ident); ok && models[root.Name] != nil {
+	if root, ok := object.(*ast.Ident); ok && models[root.Name] != nil {
 		return root.Name
 	}
 	return ""
 }
 
+// Apply columns only after all filters and await snapshots are prepared.
+// A missing analysis (such as a manually assembled AST) keeps the full read.
+func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr) {
+	demand := c.querySelections[expr]
+	if demand == nil {
+		return
+	}
+	// A SQL terminal needs column paths, never a generated selection tree.
+	projection := loadProjection{columns: pruneSelectionPrefixes(demand.paths),
+		client: demand.client, clientSelection: demand.clientSelection}
+	declaration := c.models[model]
+	if !projection.client && c.writeStoredColumns(b, declaration, projection.columns) {
+		return
+	}
+	// A caller can pass business-only columns in both return and writeback
+	// projections. Raw request fields still go through the public selector.
+	client := c.generator.writebackFields(expr)
+	fromCaller := client != "" || c.clientSelection == functionSelectionParameter
+	if client == "" {
+		client = c.clientSelection
+	}
+	if client == "" {
+		client = "req.Select"
+	}
+	if len(projection.columns) != 0 && projection.singleColumn() != primaryKeyFieldName(declaration) {
+		fmt.Fprintf(b, ".Select(%s...)", c.compiledQueryColumns(model, projection, client))
+		return
+	}
+	// Every selector includes the primary key, even for a presence check.
+	selector := "select" + model + "SQLColumns"
+	if fromCaller && hasPrivateSQLFields(declaration) {
+		selector = "(*" + model + ")(nil).loadSQLColumns"
+	}
+	fmt.Fprintf(b, ".Select(%s(%s)...)", selector, compiledClientSelection(projection, client))
+}
+
+// Resolve known fields at compile time. Listeners and other non-client reads
+// can project relationship keys without relying on an API selector signature.
+func (c *compiler) writeStoredColumns(b *strings.Builder, model *ast.ModelDecl, paths [][]string) bool {
+	g := c.generator
+	if g == nil {
+		g = defaultGenerator()
+	}
+	var keys map[string]string
+	var storage [8]string
+	columns := storage[:0]
+	for _, path := range paths {
+		field := modelField(model, path[0])
+		if field == nil {
+			return false
+		}
+		name := field.Name
+		if field.Computed != nil || isRelationField(field, c.enums) {
+			if keys == nil {
+				keys = make(map[string]string)
+				g.collectProjectionKeys(keys, model, c.enums)
+			}
+			name = keys[name]
+		}
+		if name != "" && !slices.Contains(columns, name) {
+			columns = append(columns, name)
+		}
+	}
+	if key := primaryKeyFieldName(model); !slices.Contains(columns, key) {
+		columns = append(columns, key)
+	}
+	b.WriteString(".Select(")
+	for i, name := range columns {
+		if i != 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(strconv.Quote(g.sqlColumn(name)))
+	}
+	b.WriteByte(')')
+	return true
+}
+
 func analyzeLoadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
 	found := false
-	storage := walkLoadInputs(body, func(expr ast.Expr) {
+	storage, _ := walkLoadInputs(body, func(expr ast.Expr) {
 		if _, load := directLoadModel(expr); load {
 			found = true
 		}
@@ -422,7 +515,7 @@ func (a *loadDemandAnalysis) assignment(value *ast.AssignStmt) {
 	if target, ok := value.Target.(*ast.Ident); ok {
 		for index := len(a.scopes) - 1; index >= 0; index-- {
 			if previous, exists := a.scopes[index][target.Name]; exists {
-				if a.assignObjectBinding(a.scopes[index], target, previous, origins, value) {
+				if a.assignObjectBinding(a.scopes[index], index, target, previous, origins, value) {
 					return
 				}
 				a.consume(origins)
@@ -442,7 +535,10 @@ func (a *loadDemandAnalysis) loop(loop *ast.ForStmt, lastValue, publicReturn boo
 	// Every batch loader already fetches its correlation keys. Presence/iteration
 	// alone must not guess an external model's primary-key name.
 	a.presence(origins)
-	return a.conditionalBlock(loop.Body, map[string][]loadOrigin{loop.VarName: origins}, lastValue, publicReturn)
+	bindings := map[string][]loadOrigin{loop.VarName: origins}
+	return a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
+		return a.conditionalBlock(loop.Body, scope, lastValue, publicReturn)
+	})
 }
 
 func (a *loadDemandAnalysis) loopValue(loop *ast.ForStmt) []loadOrigin {
@@ -451,18 +547,21 @@ func (a *loadDemandAnalysis) loopValue(loop *ast.ForStmt) []loadOrigin {
 	// Ordinary nested loops share this target; value loops save their own target.
 	origins := a.expression(loop.Collection)
 	a.presence(origins)
-	result := a.loopValueBody(loop, origins)
+	bindings := map[string][]loadOrigin{loop.VarName: origins}
+	result := a.repeatedBlock(bindings, func(scope map[string][]loadOrigin) []loadOrigin {
+		return a.loopValueBody(loop, scope)
+	})
 	result = append(result, a.loopYields...)
 	a.loopYields = previous
 	return result
 }
 
-func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, origins []loadOrigin) []loadOrigin {
+func (a *loadDemandAnalysis) loopValueBody(loop *ast.ForStmt, bindings map[string][]loadOrigin) []loadOrigin {
 	if loop.Body == nil {
 		return nil
 	}
 	a.controlDepth++
-	a.scopes = append(a.scopes, map[string][]loadOrigin{loop.VarName: origins})
+	a.scopes = append(a.scopes, bindings)
 	defer func() {
 		a.scopes = a.scopes[:len(a.scopes)-1]
 		a.controlDepth--

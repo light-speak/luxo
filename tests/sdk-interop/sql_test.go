@@ -38,6 +38,15 @@ func TestGenerateSQLFixture(t *testing.T) {
 	if err := generateSQLFixture(out); err != nil {
 		t.Fatal(err)
 	}
+	generated, err := os.ReadFile(filepath.Join(out, "handler.gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"app.Resolver.FullRows(ctx)", "app.Product.Where().Select(selectProductSQLColumns(req.Select)...).All(ctx)"} {
+		if !bytes.Contains(generated, []byte(part)) {
+			t.Fatalf("missing separate full-row control or automatic projection: %s", part)
+		}
+	}
 	original, err := os.ReadFile(filepath.Join(out, "main.go"))
 	if err != nil {
 		t.Fatal(err)

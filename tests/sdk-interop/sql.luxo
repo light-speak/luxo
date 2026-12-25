@@ -5,20 +5,22 @@ model Product @noTime {
   description: String
   secret: Int @hidden
 }
-api products(): [Product] { return Product.all() }
-api selectedProducts(): [Product] { return Product.select().all() }
+// Explicit full-row control for the same-output SQL benchmark.
+fn fullRows(): Result<[Product]> @native
+api products(): [Product] { return fullRows()? }
+api selectedProducts(): [Product] { return Product.all() }
 api pricedProducts(): [Product] {
-  val rows = Product.select().all()
+  val rows = Product.all()
   return rows.filter { it.price > 0 }
 }
 api listProducts(): [Product]
-api privateProducts(): [Product] { return Product.select().all().filter { it.secret > 0 } }
-fn storedProducts(): [Product] { return Product.select().all() }
+api privateProducts(): [Product] { return Product.where().all().filter { it.secret > 0 } }
+fn storedProducts(): [Product] { return Product.where().all() }
 api calledProducts(): [Product] { return storedProducts().filter { it.price > 0 } }
 api calledPrivateProducts(): [Product] { return storedProducts().filter { it.secret > 0 } }
-api nestedProducts(): [Product] { return Product.select().all().filter { [0].any { number -> it.price > number } } }
-fn pricedStoredProducts(): [Product] { return Product.select().all().filter { it.price > 0 } }
-fn privateStoredProducts(): [Product] { return Product.select().all().filter { it.secret > 0 } }
+api nestedProducts(): [Product] { return Product.where().all().filter { [0].any { number -> it.price > number } } }
+fn pricedStoredProducts(): [Product] { return Product.where().all().filter { it.price > 0 } }
+fn privateStoredProducts(): [Product] { return Product.where().all().filter { it.secret > 0 } }
 fn combinedStoredProducts(): [Product] { return pricedStoredProducts().filter { it.secret > 0 } }
 fn forwardedStoredProducts(): [Product] { val rows = combinedStoredProducts() val alias = rows return alias }
 api ownProducts(): [Product] { return pricedStoredProducts() }

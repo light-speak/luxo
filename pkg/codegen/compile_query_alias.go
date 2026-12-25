@@ -34,8 +34,22 @@ func (c *compiler) compileQueryAlias(name, model string, links []chainLink) stri
 	b.WriteString(c.bindings.name(name))
 	suspending := len(links) > 0 && c.awaitPhasePrefix.splitsQuery(links[len(links)-1].expr)
 	for i, link := range links {
-		if suspending && inferred.ModelTerminalType(link.method) == "" {
+		// A later argument can emit code that mutates an earlier bound or
+		// predicate even outside await. Evaluate the receiver first.
+		if len(link.args) != 0 && inferred.ModelTerminalType(link.method) == "" {
 			c.captureQueryReceiver(&b, link.args)
+		}
+		if !suspending && i == len(links)-1 {
+			if _, read := c.querySelections[link.expr]; read {
+				switch link.method {
+				case "find", "findMany", "findFirst":
+					c.compileFindChain(&b, model, link, true)
+					return b.String()
+				default:
+					beginQueryReadCopy(&b)
+					b.WriteByte(')')
+				}
+			}
 		}
 		if c.compileTerminalMethod(&b, model, link) {
 			return b.String()
@@ -43,4 +57,13 @@ func (c *compiler) compileQueryAlias(name, model string, links []chainLink) stri
 		c.compileModifierMethod(&b, model, link, i, len(links), true)
 	}
 	return b.String()
+}
+
+// Keep the copy in the read expression to preserve short-circuiting.
+func beginQueryReadCopy(b *strings.Builder) {
+	receiver := b.String()
+	b.Reset()
+	b.Grow(len(receiver) + len("selection.ForRead().Select().First(ctx)"))
+	b.WriteString("selection.ForRead(")
+	b.WriteString(receiver)
 }
