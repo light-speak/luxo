@@ -39,6 +39,13 @@ type ColumnState struct {
 	Default   string `json:"default,omitempty"`
 }
 
+// PostgreSQL can fold a same-column UNIQUE into the PRIMARY KEY and
+// give that key the UNIQUE name. A saved state or direct DiffOp with
+// both flags must never schedule a DROP or RENAME of that constraint.
+func (c *ColumnState) separateUnique() bool {
+	return c.Unique && !c.PK
+}
+
 // LoadState reads the schema state from a file. Returns empty state if not found.
 func LoadState(path string) (*SchemaState, error) {
 	data, err := os.ReadFile(path)
@@ -200,7 +207,7 @@ func buildColumnState(f *ast.FieldDecl, dialect lux.Dialect) (*ColumnState, erro
 		}
 		cs.Type = dialect.ColumnType(f.Type.Name, cs.Serial, directives)
 		cs.Nullable = f.Type.Nullable
-		cs.Unique = hasDirective(f.Directives, "unique")
+		cs.Unique = !cs.PK && hasDirective(f.Directives, "unique")
 		cs.Encrypted = hasDirective(f.Directives, "encrypt")
 	}
 	// A database constant cannot execute Go transforms or produce a fresh hash.
@@ -562,7 +569,7 @@ func diffChangedColumns(model, table string, current, desired *ModelState, renam
 }
 
 func columnChanged(old, new_ *ColumnState) bool {
-	return old.Type != new_.Type || old.Nullable != new_.Nullable || old.Unique != new_.Unique || old.Default != new_.Default || old.Encrypted != new_.Encrypted
+	return old.Type != new_.Type || old.Nullable != new_.Nullable || old.separateUnique() != new_.separateUnique() || old.Default != new_.Default || old.Encrypted != new_.Encrypted
 }
 
 // detectRenames uses field ID mapping to find renamed columns.
@@ -679,7 +686,7 @@ func generateOpSQL(upB, downB *strings.Builder, op DiffOp, desired *SchemaState,
 		generateAddColumnSQL(downB, op.Table, op.Column, op.OldColumn, d)
 	case RenameColumn:
 		fmt.Fprintf(upB, "ALTER TABLE %s RENAME COLUMN %s TO %s;\n", d.QuoteIdentifier(op.Table), d.QuoteIdentifier(op.OldName), d.QuoteIdentifier(op.Column))
-		if op.OldColumn.Unique {
+		if op.OldColumn.separateUnique() {
 			upB.WriteString(d.RenameUnique(op.Table, op.OldName, op.Column))
 			downB.WriteString(d.RenameUnique(op.Table, op.Column, op.OldName))
 		}
@@ -699,7 +706,7 @@ func generateAddColumnSQL(b *strings.Builder, table, name string, column *Column
 	info := toColumnInfo(column)
 	info.Unique = false
 	b.WriteString(d.AddColumn(table, d.ColumnDef(name, info)))
-	if column.Unique {
+	if column.separateUnique() {
 		b.WriteString(d.AddUnique(table, name))
 	}
 }
@@ -730,7 +737,7 @@ func generateAlterColumnSQL(upB, downB *strings.Builder, op DiffOp, d lux.Dialec
 func writeAlterColumnSQL(b *strings.Builder, table, column string, old, next *ColumnState, d lux.Dialect) {
 	typeChanged := old.Type != next.Type
 	defaultDropped := typeChanged && old.Default != ""
-	if old.Unique && !next.Unique {
+	if old.separateUnique() && !next.separateUnique() {
 		b.WriteString(d.DropUnique(table, column))
 	}
 	if defaultDropped {
@@ -745,7 +752,7 @@ func writeAlterColumnSQL(b *strings.Builder, table, column string, old, next *Co
 	if old.Nullable && !next.Nullable {
 		b.WriteString(d.SetNotNull(table, column))
 	}
-	if !old.Unique && next.Unique {
+	if !old.separateUnique() && next.separateUnique() {
 		b.WriteString(d.AddUnique(table, column))
 	}
 	if old.Default != next.Default || typeChanged && next.Default != "" {
@@ -798,7 +805,7 @@ func toColumnInfo(cs *ColumnState) lux.ColumnInfo {
 		Type:     cs.Type,
 		Nullable: cs.Nullable,
 		PK:       cs.PK,
-		Unique:   cs.Unique,
+		Unique:   cs.separateUnique(),
 		Serial:   cs.Serial,
 		Default:  cs.Default,
 	}

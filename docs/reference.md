@@ -557,6 +557,8 @@ In PostgreSQL migrations, run each supported statement that requires execution o
 
 With `id: Int @id @auto`, a new table gets a 64-bit identity column. `@smallint` selects a 16-bit identity. An explicit `@serial` declares a primary key with a 32-bit sequence, even when paired with `@auto`. For example, with `jobKey: Int @serial`, the `id` argument to generated CRUD operations selects `job_key`. Declare only one primary key per model.
 
+A primary key already enforces uniqueness. Adding or removing `@unique` on that column generates no migration. Check any previously generated, unapplied `DROP CONSTRAINT` on the primary key column before running it.
+
 Use a non-nullable integer without a default or `@beforeSave`. Omit it from `create` so PostgreSQL supplies the value. To import explicit IDs, use SQL and check the sequence afterward.
 
 To upgrade a plain `BIGINT PRIMARY KEY` from Beta.1, first confirm that `origin/task.luxo` declares `id: Int @id @auto`. If it still declares `id: Int @id`, add `@auto`. Run `luxo gen` and keep the generated service offline until the migration is complete.

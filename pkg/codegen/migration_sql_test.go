@@ -7,6 +7,55 @@ import (
 	"github.com/light-speak/luxo/pkg/lux"
 )
 
+func TestMigrationSQLPrimaryKeyAlreadyEnsuresUniqueness(t *testing.T) {
+	for _, field := range []string{"Int @id", "Int @serial", "Int @id @auto"} {
+		t.Run(field, func(t *testing.T) {
+			state := func(suffix string) *SchemaState {
+				input := analyzePermissionFixture(t, "model Ledger @noTime { id: "+field+suffix+" }")
+				s, err := ComputeState(input, nil, pgDialect())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			plain, redundant := state(""), state(" @unique")
+			key := redundant.Models["Ledger"].Columns["id"]
+			if !key.PK || key.Unique {
+				t.Errorf("expected one physical key, got %+v", key)
+			}
+			// A state file can carry the redundant flag even when PostgreSQL
+			// has folded the generated UNIQUE name into its only primary key.
+			key.Unique = true
+			for _, ops := range [][]DiffOp{mustMigrationDiff(t, plain, redundant, nil), mustMigrationDiff(t, redundant, plain, nil)} {
+				if len(ops) != 0 {
+					t.Errorf("toggling @unique on a primary key produced operations: %+v", ops)
+				}
+			}
+			ddl := generateCreateTableSQL(redundant.Models["Ledger"], pgDialect())
+			if strings.Count(ddl, "PRIMARY KEY") != 1 || strings.Contains(ddl, "UNIQUE") {
+				t.Fatalf("unexpected primary key definition: %s", ddl)
+			}
+		})
+	}
+}
+
+func TestMigrationSQLPrimaryKeyChangeKeepsFoldedConstraint(t *testing.T) {
+	old := &ColumnState{Type: "BIGINT", PK: true, Unique: true}
+	next := &ColumnState{Type: "BIGINT", PK: true, Default: "7"}
+	ops := []DiffOp{
+		{Kind: RenameColumn, Model: "Ledger", Table: "ledgers", OldName: "id", Column: "ref", OldColumn: old, NewColumn: next},
+		{Kind: AlterColumn, Model: "Ledger", Table: "ledgers", Column: "ref", OldColumn: old, NewColumn: next},
+	}
+	up, down, err := GenerateMigrationSQL(ops, nil, pgDialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(up+down, "CONSTRAINT") || !strings.Contains(up, "SET DEFAULT 7") ||
+		!strings.Contains(down, "DROP DEFAULT") || strings.Count(up+down, "RENAME COLUMN") != 2 {
+		t.Fatalf("primary-key rename and default change should leave constraints alone: %s / %s", up, down)
+	}
+}
+
 func TestMigrationSQLRejectsInvalidMetadata(t *testing.T) {
 	column := &ColumnState{Type: "BIGINT"}
 	for _, sample := range []struct {
