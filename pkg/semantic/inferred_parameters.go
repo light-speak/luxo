@@ -27,11 +27,15 @@ func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInherit
 			}
 			var query inferred.InferredAPI
 			var parsed *inferred.InferredAPI
-			if len(api.Params) != 0 || a.hasEncryptedFields {
+			scoped := hasNamedDirective(api.Directives, "scope")
+			if len(api.Params) != 0 || a.hasEncryptedFields || scoped {
 				parsed = &query
 			}
 			issue := inferred.CheckName(api.Name, models, parsed, fieldLookup.find)
 			if issue.Kind == inferred.NameValid {
+				if scoped {
+					a.checkInferredScope(api, parsed, models[parsed.ModelName])
+				}
 				if a.hasEncryptedFields {
 					a.checkEncryptedInferredFields(api, parsed)
 				}
@@ -41,11 +45,64 @@ func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInherit
 				}
 			} else if issue.Kind != inferred.NameUnrecognized {
 				a.reportRejectedInferredName(api.Pos, api.Name, issue)
+			} else if scoped {
+				a.addError(api.Pos, "@scope has no inferred query for '%s'. Write an explicit query body / '%s' 没有可应用 @scope 的推导查询，请显式编写查询体", api.Name, api.Name)
 			} else if len(api.Params) == 0 && api.ReturnType == nil {
 				a.reportUnrecognizedBareInferredName(api)
 			}
 		}
 	}
+}
+
+// Bind scopes to the queried model even when the API returns a count or a flag.
+func (a *Analyzer) checkInferredScope(api *ast.ApiDecl, query *inferred.InferredAPI, model *ast.ModelDecl) {
+	a.checkQueryScopes(api, model.Name, model.Scopes, query)
+	if result := api.ReturnType; result != nil {
+		want := model.Name
+		switch query.Action {
+		case "count", "delete":
+			want = "Int"
+		case "exists":
+			want = "Boolean"
+		}
+		if result.Name != want || result.IsList != (query.Action == "list") || result.Nullable {
+			a.addError(result.Pos, "scoped API '%s' targets '%s' with an incompatible return type '%s' / 带作用域的 API '%s' 查询 '%s'，返回类型 '%s' 不匹配", api.Name, model.Name, formatTypeRef(result), api.Name, model.Name, formatTypeRef(result))
+		}
+	}
+}
+
+// A window may only have one owner. Pagination, TopN and First set their
+// own limits. Count and Exists operate on all rows matching the predicates.
+type inferredScopeWindow struct{ limit, offset bool }
+
+func (w *inferredScopeWindow) claim(method string) bool {
+	claimed := &w.offset
+	if method == "limit" {
+		claimed = &w.limit
+	}
+	if *claimed {
+		return false
+	}
+	*claimed = true
+	return true
+}
+
+func (w *inferredScopeWindow) conflict(scope *ast.ScopeDecl, query *inferred.InferredAPI) string {
+	for expr := scope.Expr; expr != nil; {
+		method, _, receiver, _ := inferred.ScopeQueryModifier(expr)
+		switch method {
+		case "limit":
+			if query != nil && query.Action != "delete" || !w.claim(method) {
+				return method
+			}
+		case "offset":
+			if query != nil && (query.Action == "count" || query.Action == "exists" || query.Action == "list" && query.TopN == 0) || !w.claim(method) {
+				return method
+			}
+		}
+		expr = receiver
+	}
+	return ""
 }
 
 // One type pass owns this resolver. Declaration metadata and resolved field

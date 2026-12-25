@@ -1,0 +1,102 @@
+package semantic
+
+import (
+	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
+)
+
+// Only built-in find calls interpret unnamed values as a primary key.
+func findQueryMethod(call *ast.CallExpr) string {
+	var name string
+	switch target := call.Func.(type) {
+	case *ast.MemberExpr:
+		if target.DeclaredField || !target.Object.IsModelType() || target.Object.IsListType() {
+			return ""
+		}
+		name = target.Field
+	case *ast.Ident:
+		name = target.Name
+	}
+	switch name {
+	case "find", "findFirst", "findMany":
+		return name
+	default:
+		return ""
+	}
+}
+
+// Values and window arguments belong to the caller. Only where and order
+// expressions refer to fields of the selected model.
+func (a *Analyzer) checkFindArguments(call *ast.CallExpr, method string, outer, fields *Scope, types []*ResolvedType) {
+	model, args := a.queryModelArguments(call, outer)
+	if model == nil {
+		a.addError(call.Pos, "%s requires a positional model argument / %s 的首个位置参数必须是模型", method, method)
+		return
+	}
+	if len(args) != len(call.Args) {
+		types[0] = a.checkExpr(call.Args[0].Value, outer)
+		types = types[1:]
+	}
+	a.checkDuplicateQueryArguments(args, findArguments)
+	var key *FieldInfo
+	for i, arg := range args {
+		if arg.Name == "order" {
+			a.checkQueryOrder(arg.Value, model)
+			continue
+		}
+		if arg.Name == "where" {
+			types[i] = a.checkWhereArgument(arg.Value, fields, outer, model)
+			continue
+		}
+		if arg.Name == "" && i != 0 {
+			a.reportExtraFindArgument(method, arg.Value)
+			continue
+		}
+		types[i] = a.checkExpr(arg.Value, outer)
+		switch arg.Name {
+		case "limit", "offset":
+			a.checkQueryWindowValue(arg.Name, arg.Value, types[i])
+		case "":
+			key = resolvedPrimaryKeyField(model)
+			if key != nil {
+				a.checkFilterField(model, key.Name, arg.Value, types[i])
+			}
+		default:
+			if key != nil && arg.Name == key.Name {
+				a.addError(arg.Value.GetPos(), "duplicate argument '%s' / 参数 '%s' 重复", arg.Name, arg.Name)
+				continue
+			}
+			a.checkFilterField(model, arg.Name, arg.Value, types[i])
+		}
+	}
+}
+
+func (a *Analyzer) reportExtraFindArgument(method string, value ast.Expr) {
+	if member, ok := value.(*ast.MemberExpr); ok && (member.Field == "asc" || member.Field == "desc") {
+		if field, _, _ := inferred.ParseOrderExpression(value); field != "" {
+			a.addError(value.GetPos(), "%s requires a separate order: for each sort key. Use order: %s.%s / %s 的每个排序字段都要写 order:，请使用 order: %s.%s", method, field, member.Field, method, field, member.Field)
+			return
+		}
+	}
+	a.addError(value.GetPos(), "%s accepts one positional key as its first argument / %s 只接受一个位置主键，且必须放在首位", method, method)
+}
+
+func (a *Analyzer) checkFilterField(model *ResolvedType, name string, value ast.Expr, actual *ResolvedType) {
+	field := model.LookupField(name)
+	if field == nil {
+		// Unkeyed model stubs use the conventional id until key validation.
+		if name == "id" && resolvedPrimaryKeyField(model) == nil || a.managedOrderField(model.Name, name) {
+			return
+		}
+		a.addError(value.GetPos(), "model '%s' has no filter field '%s' / 模型 '%s' 没有筛选字段 '%s'", model.Name, name, model.Name, name)
+		return
+	}
+	if !storedOrderField(field) || field.Type.IsList {
+		a.addError(value.GetPos(), "filter field '%s' must be a stored scalar / 筛选字段 '%s' 必须是已存储的标量", name, name)
+		return
+	}
+	if !isTypeAssignable(field.Type, actual) {
+		want, got := formatResolvedType(field.Type), formatResolvedType(actual)
+		a.addError(value.GetPos(), "filter field '%s' expects '%s', got '%s' / 筛选字段 '%s' 需要 '%s'，得到 '%s'", name, want, got, name, want, got)
+	}
+}

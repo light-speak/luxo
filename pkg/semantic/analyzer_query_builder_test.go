@@ -1342,7 +1342,7 @@ api probe(maybe: String?): Int { val query = Item.where(id > 0) return `+strings
 
 func TestUpdateManyPreservesExistingWrites(t *testing.T) {
 	for _, expression := range []string{
-		`Item.updateMany()`, `Item.updateMany(where: false)`, `Item.updateMany(name: name)`,
+		`Item.updateMany(where: false, name: name)`, `Item.updateMany(name: name)`,
 		`Item.updateMany(id: 2)`, `Item.updateMany(secret: name)`, `Item.updateMany(optional: maybe)`,
 		`Item.updateMany(createdAt: stamp)`, `Item.where(id > 0).updateMany(name: name)`,
 		`query.updateMany(where: id < 5, name: name)`, `updateMany(Item, name: name)`,
@@ -1448,7 +1448,7 @@ func TestBulkSetterDuplicateIndexPreservesSourceOrder(t *testing.T) {
 			}
 			original := append([]*ast.NamedArg(nil), arguments...)
 			analyzer := New()
-			analyzer.checkDuplicateBulkSetters(arguments)
+			analyzer.checkDuplicateQueryArguments(arguments, updateArguments)
 			if len(analyzer.errors) != 0 {
 				t.Fatal(analyzer.errors)
 			}
@@ -1458,7 +1458,7 @@ func TestBulkSetterDuplicateIndexPreservesSourceOrder(t *testing.T) {
 				}
 			}
 			arguments[count-1] = &ast.NamedArg{Name: arguments[0].Name, Value: &ast.Literal{Pos: token.Position{Line: 12, Col: 9}, Kind: token.Int, Value: "2"}}
-			analyzer.checkDuplicateBulkSetters(arguments)
+			analyzer.checkDuplicateQueryArguments(arguments, updateArguments)
 			if len(analyzer.errors) != 1 || analyzer.errors[0].Pos.Line != 12 || analyzer.errors[0].Pos.Col != 9 {
 				t.Fatal("duplicate validation failed to locate the later setter", analyzer.errors)
 			}
@@ -1471,7 +1471,7 @@ func TestBulkSetterDuplicateHashCollision(t *testing.T) {
 	bucket := uint64(0)
 	for candidate := 0; len(arguments) < 3; candidate++ {
 		name := fmt.Sprintf("field%d", candidate)
-		slot := maphash.String(bulkSetterHashSeed, name) & 255
+		slot := maphash.String(queryArgumentHashSeed, name) & 255
 		if len(arguments) == 0 {
 			bucket = slot
 		}
@@ -1480,12 +1480,12 @@ func TestBulkSetterDuplicateHashCollision(t *testing.T) {
 		}
 	}
 	analyzer := New()
-	analyzer.checkDuplicateBulkSetters(arguments)
+	analyzer.checkDuplicateQueryArguments(arguments, updateArguments)
 	if len(analyzer.errors) != 0 {
 		t.Fatal(analyzer.errors)
 	}
 	arguments = append(arguments, &ast.NamedArg{Name: arguments[1].Name, Value: &ast.Literal{Pos: token.Position{Line: 17, Col: 4}, Kind: token.Int, Value: "2"}})
-	analyzer.checkDuplicateBulkSetters(arguments)
+	analyzer.checkDuplicateQueryArguments(arguments, updateArguments)
 	if len(analyzer.errors) != 1 || analyzer.errors[0].Pos.Line != 17 {
 		t.Fatal("colliding names lost unique setters or the later duplicate", analyzer.errors)
 	}
@@ -1498,7 +1498,7 @@ func TestBulkSetterDuplicateScratchAllocations(t *testing.T) {
 			arguments[index] = &ast.NamedArg{Name: fmt.Sprintf("field%d", index), Value: &ast.Literal{Kind: token.Int, Value: "1"}}
 		}
 		analyzer := New()
-		allocations := testing.AllocsPerRun(10, func() { analyzer.checkDuplicateBulkSetters(arguments) })
+		allocations := testing.AllocsPerRun(10, func() { analyzer.checkDuplicateQueryArguments(arguments, updateArguments) })
 		want := float64(0)
 		if count > 128 {
 			want = 1

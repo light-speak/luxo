@@ -3941,7 +3941,11 @@ func TestCompileAwaitAggregateFusionFallsBackSafely(t *testing.T) {
 		{
 			name: "scoped API",
 			setup: func(c *compiler) {
-				c.api.Directives = []*ast.Directive{{Name: "scope"}}
+				c.models["Task"].Scopes = []*ast.ScopeDecl{{Name: "visible", Expr: &ast.CallExpr{
+					Func: &ast.Ident{Name: "where"},
+					Args: []*ast.NamedArg{{Name: "id", Value: &ast.Literal{Kind: token.Int, Value: "1"}}},
+				}}}
+				c.api.Directives = []*ast.Directive{{Name: "scope", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "visible"}}}}}
 			},
 			exprs: []ast.Expr{
 				modelAggregateCall("Task", "count", ""),
@@ -3964,6 +3968,9 @@ func TestCompileAwaitAggregateFusionFallsBackSafely(t *testing.T) {
 			out := compilerOut(c)
 			if strings.Contains(out, ".AggregateBatch(") || strings.Count(out, "ctx := gctx") != 2 || strings.Count(out, ".Count(ctx)") != 2 {
 				t.Fatalf("unsafe aggregates must retain independent execution:\n%s", out)
+			}
+			if test.name == "scoped API" && strings.Count(out, ".Where(") != 2 {
+				t.Fatalf("both aggregates must retain their scope:\n%s", out)
 			}
 		})
 	}
@@ -6971,12 +6978,20 @@ func TestCompileModelChainWithScope(t *testing.T) {
 	if !strings.Contains(got, "PostWhere.Status.Eq") {
 		t.Fatalf("scope injection should add where condition, got:\n%s", got)
 	}
-	c.api.Directives[0].Args = []*ast.NamedArg{
+	for _, argument := range []*ast.NamedArg{
 		{Value: &ast.Literal{Kind: token.Int, Value: "0"}},
 		{Name: "published", Value: &ast.Ident{Name: "published"}},
-	}
-	if got := c.compileModelChain("Post", []chainLink{{method: "all"}}); strings.Count(got, "PostWhere.Status.Eq") != 1 {
-		t.Fatalf("named scope or malformed argument handling changed: %s", got)
+	} {
+		func() {
+			defer func() {
+				failure, ok := recover().(*InternalCompilerError)
+				if !ok || !strings.Contains(failure.Detail, "@scope expects positional scope names") {
+					t.Fatalf("malformed @scope escaped lowering: %v", failure)
+				}
+			}()
+			c.api.Directives[0].Args = []*ast.NamedArg{argument}
+			c.compileModelChain("Post", []chainLink{{method: "all"}})
+		}()
 	}
 }
 
@@ -10138,8 +10153,6 @@ func TestAwaitModelNameHandlerCompiles(t *testing.T) {
 
 func TestFormalUpdateManyPreservesWrites(t *testing.T) {
 	for _, sample := range []struct{ expression, query string }{
-		{`Item.updateMany()`, `app.Item.Where().updatePrepared(ctx)`},
-		{`Item.updateMany(where: false)`, `app.Item.Where(lux.BoolCondition(false)).updatePrepared(ctx)`},
 		{`Item.updateMany(where: false, where: true, name: name)`, `app.Item.Where(lux.BoolCondition(false)).Where(lux.BoolCondition(true)).updatePrepared(ctx, lux.SetField{Col: "\"name\"", Val: name})`},
 		{`Item.updateMany(name: name)`, `.updatePrepared(ctx, lux.SetField{Col: "\"name\"", Val: name})`},
 		{`Item.where(id > 0).updateMany(name: name)`, `app.Item.Where(ItemWhere.Id.Gt(0)).updatePrepared(ctx, lux.SetField{Col: "\"name\"", Val: name})`},
@@ -10160,12 +10173,23 @@ func TestFormalUpdateManyPreservesWrites(t *testing.T) {
 	}
 }
 
+func TestFormalUpdateManyRejectsMissingSetters(t *testing.T) {
+	for _, expression := range []string{`Item.updateMany()`, `Item.updateMany(where: false)`} {
+		t.Run(expression, func(t *testing.T) {
+			input := analyzePermissionFixture(t, `model Item @noTime { id: Int @id name: String } api probe(): Int { return `+expression+` }`)
+			if len(input.Errors) != 1 || !strings.Contains(input.Errors[0].Message, "updateMany requires at least one field setter") {
+				t.Fatalf("missing setter must produce one semantic diagnostic: %v", input.Errors)
+			}
+		})
+	}
+}
+
 func TestFormalUpdateManyRejectsMutatedSetters(t *testing.T) {
 	for name, expression := range map[string]string{
 		"model": `Item.updateMany(where: id > 0, name: "kept")`, "chain": `Item.where(id > 0).updateMany(name: "kept")`,
 		"alias": `query.updateMany(name: "kept")`, "function": `updateMany(Item, name: "kept")`,
 	} {
-		for _, kind := range []string{"unknown", "positional", "wrong-type", "nullable", "immutable", "missing-value", "side-effect"} {
+		for _, kind := range []string{"unknown", "positional", "wrong-type", "nullable", "immutable", "missing-value", "side-effect", "no-arguments", "where-only"} {
 			t.Run(name+"/"+kind, func(t *testing.T) {
 				input := analyzePermissionFixture(t, `fn sideEffect(): Result<Int> @native model Item @noTime { id: Int @id name: String locked: String @immutable }
 api probe(): Int { val query = Item.where(id > 0) return `+expression+` }`)
@@ -10200,6 +10224,14 @@ func mutateBulkUpdateSetter(body *ast.Block, kind string) {
 		if method != "updateMany" {
 			return
 		}
+		if kind == "no-arguments" {
+			if _, function := call.Func.(*ast.Ident); function {
+				call.Args = call.Args[:1]
+			} else {
+				call.Args = nil
+			}
+			return
+		}
 		for _, argument := range call.Args {
 			if argument.Name != "name" {
 				continue
@@ -10225,6 +10257,11 @@ func mutateBulkUpdateSetter(body *ast.Block, kind string) {
 			case "side-effect":
 				argument.Name = "missing"
 				argument.Value = &ast.CallExpr{Pos: call.Pos, Func: &ast.Ident{Name: "sideEffect"}}
+			case "where-only":
+				value := &ast.Literal{Pos: call.Pos, Kind: token.False, Value: "false"}
+				value.SetTypeTag("Boolean")
+				argument.Name = "where"
+				argument.Value = value
 			}
 			return
 		}
@@ -10305,12 +10342,12 @@ api nonemptyLists(): Int { return Item.updateMany(values: [1, 2]) }
 api nullableList(values: [Int]?): Int { return Item.updateMany(maybe: values) }
 api nullList(): Int { return Item.updateMany(maybe: null) }
 api shadowAlias(): Int { val Item = Other.where(id > 0) return Item.updateMany(name: "kept") }
-api emptySets(): Int { return Item.updateMany() }
+api matchNothing(): Int { return Item.updateMany(where: false, name: "kept") }
 fn rejectedHash(password: String): Int { return Item.updateMany(password: password) }
 `, `package generated
 import("strings";"testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux";luxocrypto "github.com/light-speak/luxo/pkg/lux/crypto")
 func TestUpdateHandlersCompile(t *testing.T) {
- for _,handler:=range []api.HandlerFunc{handleDirect(nil),handleAlias(nil),handleFunction(nil),handleInherited(nil),handleInternal(nil),handlePrimary(nil),handleNullable(nil),handleNoTime(nil),handleEmptyLists(nil),handleNonemptyLists(nil),handleNullableList(nil),handleNullList(nil),handleShadowAlias(nil),handleEmptySets(nil)} {
+ for _,handler:=range []api.HandlerFunc{handleDirect(nil),handleAlias(nil),handleFunction(nil),handleInherited(nil),handleInternal(nil),handlePrimary(nil),handleNullable(nil),handleNoTime(nil),handleEmptyLists(nil),handleNonemptyLists(nil),handleNullableList(nil),handleNullList(nil),handleShadowAlias(nil),handleMatchNothing(nil)} {
   if handler==nil { t.Fatal("nil update handler") }
  }
 }

@@ -818,6 +818,7 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 		return result
 	}
 	if result, handled := a.checkGroupedQuery(e, scope); handled {
+		a.recordScopedGroup(e.Group)
 		return result
 	}
 	if result, handled := a.checkCreateManyCall(e, scope); handled {
@@ -855,21 +856,31 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	if a.checkOrderByArguments(e, callType) {
 		return a.inferCheckedCallReturnType(e, callType)
 	}
+	return a.checkResolvedCall(e, scope, callType, declaredFunction)
+}
 
+func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *ResolvedType, declaredFunction bool) *ResolvedType {
 	// load accepts key values, not query predicates. Model fields must never
 	// shadow caller parameters, and there is no query scope to allocate here.
 	isCRUD := isCRUDIdent(e) && !declaredFunction
 	callScope := scope
 	if !isModelLoadCall(e) && !declaredFunction {
-		callScope = a.injectCRUDScope(e, scope, callNeedsModelFields(e.Args, isCRUD))
+		callScope = a.injectCRUDScope(e, scope, !isQueryWindowModifier(e) && callNeedsModelFields(e.Args, isCRUD))
 	}
 
 	argTypes := make([]*ResolvedType, len(e.Args))
 	a.checkCallArguments(e, scope, callScope, callType, isCRUD, argTypes)
+	a.checkQueryWindowArguments(e, scope, argTypes)
+	if isCRUD {
+		a.checkMutationSetters(e, scope)
+	}
 	if a.hasEncryptedFields && !declaredFunction {
 		a.checkEncryptedDatabaseCall(e, scope)
 	}
 	a.checkQueryWhereArguments(e, scope)
+	if a.scopeState.tracking() {
+		a.recordScopedQuery(e, scope, declaredFunction)
+	}
 	a.checkLoadArguments(e, argTypes)
 	a.checkDeclaredFunctionCall(e, argTypes)
 	a.checkErrorConstructor(e, argTypes, scope)
@@ -900,14 +911,26 @@ func callNeedsModelFields(args []*ast.NamedArg, crud bool) bool {
 }
 
 func (a *Analyzer) checkCallArguments(e *ast.CallExpr, scope, callScope *Scope, callType *ResolvedType, isCRUD bool, argTypes []*ResolvedType) {
+	var setterMethod string
+	if isCRUD {
+		if method := findQueryMethod(e); method != "" {
+			a.checkFindArguments(e, method, scope, callScope, argTypes)
+			return
+		}
+		setterMethod = mutationSetterMethod(e)
+	}
 	for i, arg := range e.Args {
-		// skip order/select/include/distinct — these use query modifier syntax (field.desc)
-		if isCRUD && isQueryModifierArg(arg.Name) {
+		// Setters with names such as order or limit are ordinary caller values.
+		if isCRUD && setterMethod == "" && isQueryModifierArg(arg.Name) {
 			a.checkCRUDOrderArgument(arg, callScope, scope)
 			continue
 		}
+		if setterMethod == "update" && arg.Name == "where" {
+			// checkMutationSetters diagnoses predicates on the wrong method.
+			continue
+		}
 		argScope := callScope
-		if isCRUD && arg.Name != "" && arg.Name != "where" {
+		if isCRUD && arg.Name != "" && (arg.Name != "where" || setterMethod == "create") {
 			// Named CRUD values come from the caller. Resolving them in the
 			// injected model scope makes a same-named nullable field overwrite
 			// the actual parameter type (create(detail: detail)).
@@ -1690,8 +1713,7 @@ func (a *Analyzer) checkChainCreateRequiredFields(e *ast.CallExpr) {
 	if !ok || modelType.Fields == nil {
 		return
 	}
-	provided := map[string]bool{}
-	a.checkCreateInputs(modelType, e.Args, provided)
+	provided := providedCreateFields(e.Args)
 	for _, field := range modelType.Fields {
 		if isAutoManagedField(field) || provided[field.Name] {
 			continue
@@ -1714,8 +1736,7 @@ func (a *Analyzer) checkCreateRequiredFields(e *ast.CallExpr) {
 	if !ok || modelType.Fields == nil {
 		return
 	}
-	provided := map[string]bool{}
-	a.checkCreateInputs(modelType, e.Args[1:], provided)
+	provided := providedCreateFields(e.Args[1:])
 	for _, field := range modelType.Fields {
 		if isAutoManagedField(field) || provided[field.Name] {
 			continue
@@ -1725,20 +1746,12 @@ func (a *Analyzer) checkCreateRequiredFields(e *ast.CallExpr) {
 	}
 }
 
-func (a *Analyzer) checkCreateInputs(model *ResolvedType, args []*ast.NamedArg, provided map[string]bool) {
+func providedCreateFields(args []*ast.NamedArg) map[string]bool {
+	provided := make(map[string]bool, len(args))
 	for _, arg := range args {
-		if arg.Name == "" {
-			a.addError(arg.Value.GetPos(), "create requires named field arguments / create 必须按字段名传参")
-			continue
-		}
 		provided[arg.Name] = true
-		field := model.LookupField(arg.Name)
-		if field != nil && field.Type != nil && field.Type.Kind == TypeInt &&
-			(hasDirective(field.Directives, "auto") || hasDirective(field.Directives, "serial")) {
-			a.addError(arg.Value.GetPos(), "cannot set database-generated field '%s.%s' in create / 创建记录时不能指定数据库自增字段 '%s.%s'",
-				model.Name, arg.Name, model.Name, arg.Name)
-		}
 	}
+	return provided
 }
 
 // isAutoManagedField returns true for fields that don't need explicit values in create().

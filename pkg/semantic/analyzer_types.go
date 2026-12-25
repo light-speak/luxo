@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -631,7 +632,6 @@ func (a *Analyzer) resolveApiTypes(file *ast.File) {
 		a.validatePaginateAPI(api)
 		a.validateStreamAPI(api)
 		a.validateNativeReturnType(api)
-		a.validateScopeDirective(api)
 	}
 }
 
@@ -1058,65 +1058,128 @@ func (a *Analyzer) validateNativeReturnType(api *ast.ApiDecl) {
 	}
 }
 
-// validateScopeDirective checks @scope usage on an API:
-// 1. The return type must be a model (not a custom type, enum, etc.)
-// 2. Each scope name must exist on the target model
 func (a *Analyzer) validateScopeDirective(api *ast.ApiDecl) {
-	for _, d := range api.Directives {
-		if d.Name != "scope" {
+	if !a.checkScopeArgumentShapes(api) {
+		return
+	}
+	if hasNamedDirective(api.Directives, "native") {
+		a.addError(api.Pos, "@scope cannot be applied to a native API. Add an explicit where filter in the implementation / @scope 不能用于 native API，请在实现中显式设置 where")
+		return
+	}
+	if inferred.IsNameDerivedDeclaration(api) {
+		return // The inferred endpoint validates against its actual query model.
+	}
+	if api.ReturnType == nil {
+		a.addError(api.Pos, "@scope requires an explicit return type and a model query. Add an explicit where filter on the query / @scope 需要显式返回类型和模型查询，请在实际查询上设置 where")
+		return
+	}
+	typ := a.types[api.ReturnType.Name]
+	if typ == nil {
+		return // The return type already has its own diagnostic.
+	}
+	var window inferredScopeWindow
+	if typ.Kind == TypeModel {
+		window = a.checkModelScopeNames(api, typ.Name)
+	}
+	scopedModel := a.boundScopedModel()
+	if api.Body == nil || scopedModel == "" {
+		a.addError(api.Pos, "@scope requires a directly scoped query with one identifiable model. Add an explicit where filter on the query / @scope 需要可确定模型的直接查询，请在实际查询上设置 where")
+		return
+	}
+	if typ.Kind != TypeModel {
+		window = a.checkModelScopeNames(api, scopedModel)
+	}
+	a.checkExplicitScopeUses(api, scopedModel, window)
+}
+
+func (a *Analyzer) checkScopeArgumentShapes(api *ast.ApiDecl) bool {
+	valid := true
+	for _, directive := range api.Directives {
+		if directive.Name != "scope" {
 			continue
 		}
-		// resolve the base return type name (strip list wrapper)
-		baseTypeName := ""
-		if api.ReturnType != nil {
-			baseTypeName = api.ReturnType.Name
+		if len(directive.Args) == 0 {
+			a.addError(directive.Pos, "%s", inferred.ScopeNamesRequired)
+			valid = false
 		}
-		if baseTypeName == "" {
-			a.addWarning(d.Pos, "@scope can only be used on APIs returning a model type / @scope 只能用在返回模型类型的 API 上")
-			return
-		}
-		typ, ok := a.types[baseTypeName]
-		if !ok {
-			return // type not found — already reported by resolveTypeRef
-		}
-		if typ.Kind != TypeModel {
-			a.addWarning(d.Pos, "@scope can only be used on APIs returning a model type, '%s' is %s / @scope 只能用在返回模型类型的 API 上，'%s' 是 %s",
-				baseTypeName, typ.Kind, baseTypeName, typ.Kind)
-			return
-		}
-		// validate each scope name arg exists on the model
-		modelScopes := a.findModelScopes(baseTypeName)
-		for _, arg := range d.Args {
-			scopeName := ""
-			if ident, ok := arg.Value.(*ast.Ident); ok {
-				scopeName = ident.Name
-			}
-			if scopeName == "" {
-				continue
-			}
-			if !stringInSlice(scopeName, modelScopes) {
-				closest := findClosestString(scopeName, modelScopes)
-				if closest != "" {
-					a.addError(d.Pos, "scope '%s' not found on model '%s', did you mean '%s'? / 模型 '%s' 上未找到 scope '%s'，你是不是想写 '%s'？",
-						scopeName, baseTypeName, closest, baseTypeName, scopeName, closest)
-				} else {
-					a.addError(d.Pos, "scope '%s' not found on model '%s' / 模型 '%s' 上未找到 scope '%s'",
-						scopeName, baseTypeName, baseTypeName, scopeName)
-				}
+		for _, argument := range directive.Args {
+			if inferred.ScopeApplicationName(argument) == "" {
+				a.addError(directive.Pos, "%s", inferred.ScopeNamesPositional)
+				valid = false
 			}
 		}
 	}
+	return valid
 }
 
-// findModelScopes returns all scope names defined on a model across all files.
-func (a *Analyzer) findModelScopes(modelName string) []string {
-	var scopes []string
+func (a *Analyzer) checkModelScopeNames(api *ast.ApiDecl, modelName string) inferredScopeWindow {
+	return a.checkQueryScopes(api, modelName, a.findModelScopes(modelName), nil)
+}
+
+func (a *Analyzer) checkQueryScopes(api *ast.ApiDecl, modelName string, scopes []*ast.ScopeDecl, query *inferred.InferredAPI) inferredScopeWindow {
+	var window inferredScopeWindow
+	for _, directive := range api.Directives {
+		if directive.Name != "scope" {
+			continue
+		}
+		for _, argument := range directive.Args {
+			name := inferred.ScopeApplicationName(argument)
+			if name == "" {
+				continue
+			}
+			scope := a.checkModelScopeName(directive, modelName, name, scopes)
+			if scope == nil {
+				continue
+			}
+			conflict := window.conflict(scope, query)
+			if conflict == "" {
+				continue
+			}
+			if query == nil {
+				a.addError(argument.Value.GetPos(), "@scope cannot apply more than one %s / @scope 不能应用多个 %s", conflict, conflict)
+			} else {
+				a.addError(argument.Value.GetPos(), "inferred API '%s' cannot combine this query with scope '%s' using %s. Write an explicit query body / 推导 API '%s' 与作用域 '%s' 的 %s 冲突，请显式编写查询体", api.Name, name, conflict, api.Name, name, conflict)
+			}
+		}
+	}
+	return window
+}
+
+func (a *Analyzer) checkModelScopeName(directive *ast.Directive, modelName, name string, scopes []*ast.ScopeDecl) *ast.ScopeDecl {
+	for _, scope := range scopes {
+		if scope.Name == name {
+			if len(scope.Params) != 0 {
+				a.addError(directive.Pos, "scope %q declares parameters. Apply an explicit where filter / 作用域 %q 声明了参数，请使用显式 where", name, name)
+			}
+			return scope
+		}
+	}
+	names := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		names = append(names, scope.Name)
+	}
+	if closest := findClosestString(name, names); closest != "" {
+		a.addError(directive.Pos, "scope '%s' not found on model '%s', did you mean '%s'? / 模型 '%s' 上未找到 scope '%s'，你是不是想写 '%s'？",
+			name, modelName, closest, modelName, name, closest)
+		return nil
+	}
+	a.addError(directive.Pos, "scope '%s' not found on model '%s' / 模型 '%s' 上未找到 scope '%s'",
+		name, modelName, modelName, name)
+	return nil
+}
+
+// findModelScopes returns scopes defined on a model across all files.
+func (a *Analyzer) findModelScopes(modelName string) []*ast.ScopeDecl {
+	var scopes []*ast.ScopeDecl
 	for _, file := range a.files {
-		for _, m := range file.Models {
-			if m.Name == modelName {
-				for _, sc := range m.Scopes {
-					scopes = append(scopes, sc.Name)
-				}
+		for _, model := range file.Models {
+			if model.Name != modelName || len(model.Scopes) == 0 {
+				continue
+			}
+			if len(scopes) == 0 {
+				scopes = model.Scopes
+			} else {
+				scopes = slices.Concat(scopes, model.Scopes)
 			}
 		}
 	}

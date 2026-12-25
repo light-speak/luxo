@@ -85,7 +85,9 @@ type Analyzer struct {
 	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext
 	typePassDone               bool
-	loopDepth                  int      // Explicit loops reachable in the current execution scope.
+	scopeState                 scopeQueryState
+	loopDepth                  int // Explicit loops reachable in the current execution scope.
+	scopeModel                 *ResolvedType
 	callTarget                 ast.Expr // exact callee being checked, not its nested receivers
 	resultOperand              int      // positive while checking the direct operand of Result<T>?
 	expectedReturn             *ResolvedType

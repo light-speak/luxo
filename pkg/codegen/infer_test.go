@@ -10,6 +10,11 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func (g *GeneratorContext) generateInferredHandler(b *strings.Builder, api *ast.ApiDecl, inf *InferredAPI, enums map[string]bool, m *ast.ModelDecl) {
+	handlers := inferredHandlers{GeneratorContext: g, models: inferModels(m), enums: enums}
+	handlers.writeHandler(b, api, inf, m)
+}
+
 func inferModels(ms ...*ast.ModelDecl) map[string]*ast.ModelDecl {
 	m := make(map[string]*ast.ModelDecl)
 	for _, model := range ms {
@@ -779,7 +784,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("count", func(t *testing.T) {
 		inf := &InferredAPI{Action: "count", ModelName: "User"}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "User", false, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "app.User.Where(conds...).Count(ctx)") {
 			t.Errorf("count: missing Count call:\n%s", out)
@@ -792,7 +797,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("exists", func(t *testing.T) {
 		inf := &InferredAPI{Action: "exists", ModelName: "User"}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "User", false, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "app.User.Where(conds...).Exists(ctx)") {
 			t.Errorf("exists: missing Exists call:\n%s", out)
@@ -805,7 +810,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("delete hard", func(t *testing.T) {
 		inf := &InferredAPI{Action: "delete", ModelName: "Post"}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "Post", false, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "app.Post.Where(conds...).Delete(ctx)") {
 			t.Errorf("delete hard: missing Delete call:\n%s", out)
@@ -815,7 +820,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("delete soft", func(t *testing.T) {
 		inf := &InferredAPI{Action: "delete", ModelName: "Post"}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "Post", true, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName, Directives: []*ast.Directive{{Name: "soft"}}}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "app.Post.SoftDelete(ctx, conds...)") {
 			t.Errorf("delete soft: missing SoftDelete call:\n%s", out)
@@ -825,7 +830,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("get default", func(t *testing.T) {
 		inf := &InferredAPI{Action: "get", ModelName: "User"}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "User", false, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "First(ctx)") {
 			t.Errorf("get: missing First(ctx):\n%s", out)
@@ -838,7 +843,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("list with orderBy asc", func(t *testing.T) {
 		inf := &InferredAPI{Action: "list", ModelName: "User", OrderBy: "name", OrderDesc: false}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "User", false, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "\\\"name\\\" ASC") {
 			t.Errorf("list: missing ASC order:\n%s", out)
@@ -851,7 +856,7 @@ func TestWriteInferredAction(t *testing.T) {
 	t.Run("list topN no pagination", func(t *testing.T) {
 		inf := &InferredAPI{Action: "list", ModelName: "User", TopN: 10}
 		var b strings.Builder
-		defaultGenerator().writeInferredAction(&b, inf, "User", false, nil)
+		defaultGenerator().writeInferredAction(&b, inf, &ast.ModelDecl{Name: inf.ModelName}, nil, "")
 		out := b.String()
 		if !strings.Contains(out, "Limit(10)") {
 			t.Errorf("list topN: missing Limit(10):\n%s", out)

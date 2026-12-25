@@ -1,0 +1,179 @@
+package codegen
+
+import (
+	"strings"
+	"testing"
+)
+
+func BenchmarkGenerateInferredScopes(b *testing.B) {
+	const model = `model Post @noTime {
+  id: Int @id
+  active: Boolean
+  scope published = where(active: true)
+}`
+	for _, tc := range []struct{ name, api string }{
+		{"plain", "api listPosts(): [Post]"},
+		{"scoped", "api listPosts(): [Post] @scope(published)"},
+		{"explicit", "api feed(): [Post] @scope(published) { return Post.select().all() }"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			input := analyzePermissionFixture(b, model+"\n"+tc.api)
+			if len(input.Errors) != 0 {
+				b.Fatal(input.Errors)
+			}
+			ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Post": {"id": 1, "active": 2}}})
+			generator, err := NewGenerator(GeneratorConfig{Driver: DriverPG, IDs: ids})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if generated, err := generator.Generate(input, "generated", nil); err != nil || generated == nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestInferredScopeStartsWithoutAnEmptyFilter(t *testing.T) {
+	for _, sample := range []struct {
+		name, modelAuth, action, expected string
+	}{
+		{"scope alone", "", "listPosts()", "app.Post.Where(PostWhere.Active.Eq(true))"},
+		{"name filter", "", "listPostsById(id: Int)", "app.Post.Where(conds...).Where(PostWhere.Active.Eq(true))"},
+		{"owner filter", `@auth(own: "id")`, "listPosts()", "conds = append(conds, _ownConditions...)"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			input := analyzePermissionFixture(t, `model Post @noTime `+sample.modelAuth+` {
+  id: Int @id
+  active: Boolean
+  scope published = where(active: true)
+}
+api `+sample.action+`: [Post] @scope(published)`)
+			if len(input.Errors) != 0 {
+				t.Fatal(input.Errors)
+			}
+			ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Post": {"id": 1, "active": 2}}})
+			output, err := Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := string(output.Files["handler.gen.go"])
+			if !strings.Contains(handler, sample.expected) || !strings.Contains(handler, "PostWhere.Active.Eq(true)") {
+				t.Fatalf("missing query fragment %q or publication scope", sample.expected)
+			}
+			if sample.name == "scope alone" {
+				if strings.Contains(handler, "conds :=") {
+					t.Fatal("the scope alone needs no empty conditions slice")
+				}
+				runGeneratedCompilation(t, output, "package generated\n")
+			}
+		})
+	}
+}
+
+func TestInferredDeleteCannotLoseCheckedScope(t *testing.T) {
+	input := analyzePermissionFixture(t, `model Post @noTime {
+  id: Int @id
+  scope published = where(id > 0)
+  scope permitted = where(id < 10)
+}
+api deletePosts(): Int @scope(published, permitted)`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Post": {"id": 1}}})
+	input.Files[0].Models[0].Scopes = input.Files[0].Models[0].Scopes[:1]
+	output, err := Generate(input, "generated", GeneratorConfig{IDs: ids})
+	if err == nil || !strings.Contains(err.Error(), "scope 'permitted'") || output != nil {
+		t.Fatalf("missing scope allowed partial deletion: %v, output present: %v", err, output != nil)
+	}
+}
+
+func TestGeneratedInferredScopePredicates(t *testing.T) {
+	runGeneratedFixture(t, `
+model Post @noTime {
+  id: Int @id
+  active: Boolean
+  rank: Int
+  scope published = where(active: true)
+  scope ranked = where(rank > 1).orderBy(rank.desc)
+  scope later = orderBy(id.asc).offset(1)
+  scope one = limit(1)
+}
+model Note @noTime @soft {
+  id: Int @id
+  active: Boolean
+  scope public = where(active: true)
+}
+api listPosts(): [Post] @scope(published, ranked)
+api listTop1Posts(): [Post] @scope(published, later)
+api getPost(): Post @scope(published, later)
+api deletePosts(): Int @scope(published, later, one)
+api listPostsByIdOrRank(key: Int, score: Int): [Post] @scope(published)
+api getPostById(id: Int): Post @scope(published)
+api countPosts(): Int @scope(published)
+api existsPostById(id: Int): Boolean @scope(published)
+api deletePostById(id: Int): Int @scope(published)
+api deleteNoteById(id: Int): Int @scope(public)
+api listPostsOrderByRankDesc(): [Post]
+`, `package generated
+import (
+ "encoding/json"
+ "net/http/httptest"
+ "strings"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux/api"
+ "github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestInferredScopedQueries(t *testing.T) {
+ ctx:=t.Context()
+ db,err:=pg.NewDB(ctx,fixturePostgresConnection(t))
+ if err!=nil {t.Fatal(err)}
+ t.Cleanup(db.Close)
+ setup:="CREATE TABLE posts(id bigint PRIMARY KEY, active boolean NOT NULL, rank bigint NOT NULL);"+
+ "INSERT INTO posts VALUES(1,true,2),(2,false,4),(3,true,1),(4,true,3);"+
+ "CREATE TABLE notes(id bigint PRIMARY KEY, active boolean NOT NULL, deleted_at timestamptz);"+
+ "INSERT INTO notes(id,active) VALUES(1,true),(2,false)"
+ if _,err:=pg.Exec(ctx,db,setup);err!=nil{t.Fatal(err)}
+ router:=api.NewRouter()
+ if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
+ if err:=RegisterHandlers(router,NewFromDB(db));err!=nil{t.Fatal(err)}
+ if err:=router.Prepare();err!=nil{t.Fatal(err)}
+ for _,tc:=range []struct{ api,params string; status int; data string }{
+  {"listPosts",",\"$select\":\"id\"",200,"{\"items\":[{\"id\":4},{\"id\":1}],\"total\":2,\"page\":1,\"pageSize\":20}"},
+  {"listTop1Posts",",\"$select\":\"id\"",200,"[{\"id\":3}]"},
+  {"getPost",",\"$select\":\"id\"",200,"{\"id\":3}"},
+  {"listPostsByIdOrRank",",\"$select\":\"id\",\"key\":2,\"score\":1",200,"{\"items\":[{\"id\":3}],\"total\":1,\"page\":1,\"pageSize\":20}"},
+  {"getPostById",",\"$select\":\"id\",\"id\":1",200,"{\"id\":1}"},
+  {"getPostById",",\"$select\":\"id\",\"id\":2",404,"{\"resource\":\"Post\"}"},
+  {"countPosts","",200,"3"},
+  {"existsPostById",",\"id\":2",200,"false"},
+  {"deletePostById",",\"id\":2",404,"{\"resource\":\"Post\"}"},
+  {"deleteNoteById",",\"id\":2",404,"{\"resource\":\"Note\"}"},
+  {"deletePostById",",\"id\":1",200,"1"},
+  {"deleteNoteById",",\"id\":1",200,"1"},
+  {"listPostsOrderByRankDesc",",\"$select\":\"id\"",200,"{\"items\":[{\"id\":2},{\"id\":4},{\"id\":3}],\"total\":3,\"page\":1,\"pageSize\":20}"},
+  {"deletePosts","",200,"1"},
+  {"listPostsOrderByRankDesc",",\"$select\":\"id\"",200,"{\"items\":[{\"id\":2},{\"id\":3}],\"total\":2,\"page\":1,\"pageSize\":20}"},
+ }{
+  t.Run(tc.api,func(t *testing.T){
+    req:=httptest.NewRequest("POST","/luvia",strings.NewReader("{\"$api\":\""+tc.api+"\""+tc.params+"}"))
+    req.Header.Set("Content-Type","application/json")
+    out:=httptest.NewRecorder();router.ServeHTTP(out,req)
+    var response struct{ Data json.RawMessage }
+    if out.Code!=tc.status || json.Unmarshal(out.Body.Bytes(),&response)!=nil || string(response.Data)!=tc.data{
+      t.Fatal(tc.api,out.Code,out.Body.String())
+    }
+  })
+ }
+ if n,err:=pg.QueryScalar[int64](ctx,db,"SELECT count(*) FROM notes WHERE (id=1 AND deleted_at IS NOT NULL) OR (id=2 AND deleted_at IS NULL)");err!=nil||n!=2{t.Fatal("soft delete escaped scope",n,err)}
+}
+`, StableIDs{ModelFields: map[string]map[string]int{
+		"Post": {"id": 1, "active": 2, "rank": 3},
+		"Note": {"id": 1, "active": 2, "deletedAt": 3},
+	}})
+}

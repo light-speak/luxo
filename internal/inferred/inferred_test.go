@@ -526,6 +526,16 @@ func TestMutationArgumentContract(t *testing.T) {
 	}
 }
 
+func TestMutationSetterAcceptsStoredFieldNamedWhere(t *testing.T) {
+	argument := &ast.NamedArg{Name: "where", Value: &ast.Literal{Kind: token.String, Value: "stored"}}
+	if message := MutationSetter(argument, MutationField{TypeName: "String"}); message != "" {
+		t.Fatalf("stored where field rejected: %s", message)
+	}
+	if message := MutationSetter(argument, MutationField{TypeName: "Boolean"}); message != " setter value does not match the field type" {
+		t.Fatalf("stored where field lost its type check: %s", message)
+	}
+}
+
 func TestCheckNameValidationKeepsOperatorLookupPrecedence(t *testing.T) {
 	models := map[string]*ast.ModelDecl{"User": {Name: "User", Fields: []*ast.FieldDecl{
 		{Name: "score", Type: &ast.TypeRef{Name: "Int"}},

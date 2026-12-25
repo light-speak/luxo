@@ -45,9 +45,9 @@ enum OrderStatus {
 // ============================================
 
 /// 用户 / User — @withAuth marks as auth subject
-model User @withAuth(secret: env("JWT_SECRET"), expires: 7d, stores: [id, role], default: true) @crud {
+model User @withAuth(stores: [id, role], default: true) @crud {
   /// 用户 ID / User ID
-  id:        Int
+  id:        Int      @id
   /// 用户名 / Username
   name:      String   @filterable
   /// 邮箱 / Email
@@ -65,7 +65,7 @@ model User @withAuth(secret: env("JWT_SECRET"), expires: 7d, stores: [id, role],
 }
 
 /// 管理员 / Admin — separate auth subject
-model Admin @withAuth(secret: env("ADMIN_JWT_SECRET"), expires: 1d, stores: [id, role], refresh: true) {
+model Admin @withAuth(stores: [id, role]) {
   id:       Int       @id @auto
   email:    String    @email @unique
   password: String    @hash @hidden
@@ -614,7 +614,7 @@ api getRequestInfo(): String @auth {
 
 /// 基础模型 / Base model
 model Base {
-  id:        Int
+  id:        Int      @id
   createdAt: DateTime
   updatedAt: DateTime
 }
@@ -622,6 +622,9 @@ model Base {
 /// 带审计的文章（继承 Base）/ Auditable post (inherits Base)
 model AuditablePost: Base {
   title:      String
+  userId:     Int
+  status:     PostStatus
+  likes:      Int
   /// 内部状态（用户不可设）/ Internal status
   internal:   String  @internal
   /// 可见性条件 / Visibility condition
@@ -648,9 +651,6 @@ model AuditablePost: Base {
   scope published = where(status == PostStatus.PUBLISHED)
 
   scope mine = where(userId == my.id)
-
-  // 带参数的 scope / Parameterized scope
-  scope recent(days: Int) = where(createdAt > now() - days.days)
 
   scope hot = where(likes > 100).orderBy(likes.desc)
 }
@@ -1143,14 +1143,20 @@ type AdminAuthResult {
 }
 
 // ============================================
-// @scope 带参数 / Parameterized scope usage
+// @scope 与动态筛选 / Scopes and dynamic filters
 // ============================================
 
 /// @scope 零代码 API / Zero-code API with scopes
-api listPublishedPosts(): [AuditablePost] @scope(published)
-api listMyPosts(): [AuditablePost] @auth(User) @scope(published, mine)
-api listRecentPosts(days: Int = 7): [AuditablePost] @scope(published, recent(days))
-api listHotRecentPosts(days: Int = 30): [AuditablePost] @scope(hot, recent(days))
+api listAuditablePosts(): [AuditablePost] @scope(published)
+api listMyPosts(): [AuditablePost] @auth(User) @scope(published, mine) {
+  return AuditablePost.select().all()
+}
+api listRecentPosts(since: DateTime): [AuditablePost] @scope(published) {
+  return AuditablePost.where(createdAt > since).select().all()
+}
+api listHotRecentPosts(since: DateTime): [AuditablePost] @scope(hot) {
+  return AuditablePost.where(createdAt > since).select().all()
+}
 
 // ============================================
 // request.fields — 字段选择感知
@@ -1240,8 +1246,8 @@ api placeOrder(productId: Int, qty: Int): Order @auth(User) {
 // ============================================
 
 // @scope 链式使用 / Chained scope usage on API
-// api listMyPublishedPosts(): [Post] @auth @scope(published, mine)
-// api listHotPosts(): [Post] @scope(published, hot)
+// api countAuditablePosts(): Int @auth(User) @scope(published, mine)
+// api listHotPosts(): [AuditablePost] @scope(published, hot) { return AuditablePost.select().all() }
 
 // @crud 细粒度控制 / Fine-grained CRUD control
 // model Config @crud(only: [get, list]) { key: String @unique, value: String }

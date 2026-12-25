@@ -22,6 +22,10 @@ func (a *Analyzer) checkGlobalDeclarations(file *ast.File) {
 func (a *Analyzer) checkBodies(file *ast.File) {
 	a.checkScopeQueries(file)
 	for _, api := range file.APIs {
+		scoped := hasNamedDirective(api.Directives, "scope")
+		if scoped {
+			a.beginScopedAPI(api)
+		}
 		a.checkAuthPermissionConditions(api.Directives)
 		if api.Body != nil {
 			scope := a.callableScope(api.Params, api.Pos)
@@ -35,6 +39,10 @@ func (a *Analyzer) checkBodies(file *ast.File) {
 			a.checkCallableBody(api.Body, scope, expected)
 			a.validateStreamMatcherResult(api)
 			a.checkUnusedVariables(scope)
+		}
+		if scoped {
+			a.validateScopeDirective(api)
+			a.scopeModel, a.scopeState = nil, scopeInactive
 		}
 	}
 

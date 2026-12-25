@@ -2428,18 +2428,10 @@ func TestGetCRUDParamCompletionsCreate(t *testing.T) {
 }
 
 func TestGetCRUDParamCompletionsDelete(t *testing.T) {
-	items := getCRUDParamCompletions("delete")
-	found := false
-	for _, item := range items {
-		if item.Label == "where" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("expected 'where' param for delete")
+	if items := getCRUDParamCompletions("delete"); len(items) != 0 {
+		t.Errorf("ordinary delete has no query parameters: %v", items)
 	}
 }
-
 func TestIsCRUDFunc(t *testing.T) {
 	if !isCRUDFunc("find") {
 		t.Error("find should be CRUD")
@@ -2573,18 +2565,10 @@ func TestResolveDefinitionNilFile(t *testing.T) {
 }
 
 func TestGetCRUDParamCompletionsUpdate(t *testing.T) {
-	items := getCRUDParamCompletions("update")
-	found := false
-	for _, item := range items {
-		if item.Label == "where" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("expected 'where' param for update")
+	if items := getCRUDParamCompletions("update"); len(items) != 0 {
+		t.Errorf("ordinary update has no query parameters: %v", items)
 	}
 }
-
 func TestIsCRUDParam(t *testing.T) {
 	if !isCRUDParam("where") {
 		t.Error("where should be CRUD param")
@@ -5304,11 +5288,34 @@ func TestGetQueryMethodCompletions(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"where", "all", "first", "find", "create", "createMany",
-		"update", "delete", "deleteMany", "orderBy", "limit", "offset",
-		"groupBy", "select", "sum", "avg", "count", "min", "max", "exists", "upsert", "paginate"} {
+		"update", "delete", "deleteMany", "findFirst", "findMany", "orderBy", "limit", "offset",
+		"groupBy", "select", "sum", "avg", "count", "min", "max", "exists"} {
 		if !found[name] {
 			t.Errorf("expected query method %q in completions", name)
 		}
+	}
+}
+
+func TestQueryHintsUseAutomaticSelectionAndNamedPredicates(t *testing.T) {
+	server, output := newTestServer()
+	openDoc(server, output, "file:///test.luxo", "model User { id: Int @id }\napi test(): Int {\n  val u = User.\n}")
+	completion := requestCompletion(server, output, "file:///test.luxo", Position{Line: 2, Character: 15})
+	for _, method := range []string{"select()", "deleteMany(where: condition)"} {
+		if !strings.Contains(completion, method) {
+			t.Errorf("query completion missing %q", method)
+		}
+	}
+	for _, method := range []string{"select { fields }", "deleteMany(condition)"} {
+		if strings.Contains(completion, method) {
+			t.Errorf("query completion advertised invalid syntax %q", method)
+		}
+	}
+	hover := memberMethodDescription("select")
+	if !strings.Contains(hover, "select()") || !strings.Contains(hover, "groupBy") {
+		t.Errorf("hover must distinguish automatic selection and grouped projections: %s", hover)
+	}
+	if !strings.Contains(memberMethodDescription("deleteMany"), "where:") {
+		t.Error("bulk deletion hover must name the predicate")
 	}
 }
 
@@ -5316,7 +5323,7 @@ func TestMemberCompletionIncludesQueryMethods(t *testing.T) {
 	server, output := newTestServer()
 	openDoc(server, output, "file:///test.luxo", "model User { name: String }\napi test(): String {\n  val u = User.\n}")
 	resp := requestCompletion(server, output, "file:///test.luxo", Position{Line: 2, Character: 15})
-	for _, method := range []string{"where", "create", "delete", "paginate"} {
+	for _, method := range []string{"where", "create", "deleteMany", "updateMany"} {
 		if !strings.Contains(resp, method) {
 			t.Errorf("expected query method %q in member completion", method)
 		}

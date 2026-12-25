@@ -1,0 +1,132 @@
+package lsp
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+const completionQueryModel = `
+type RecordFields { inherited: String @immutable }
+model Record : RecordFields @noTime {
+  id: Int @id
+  label: String
+  fixed: String @immutable
+  secret: String @encrypt
+}
+`
+
+func TestQueryCompletionRespectsReceiver(t *testing.T) {
+	for _, test := range []struct {
+		name, source string
+		want, absent []string
+	}{
+		{"model", "fn edit() { Record.| }", []string{"find", "findFirst", "findMany", "deleteMany", "updateMany"}, []string{"delete", "update", "save", "upsert", "paginate"}},
+		{"row", "fn edit(record: Record) { record.| }", []string{"label", "delete", "update", "save"}, []string{"find", "deleteMany", "updateMany", "upsert", "paginate"}},
+		{"nullable row", "fn edit(record: Record?) { record?.| }", []string{"delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
+		{"model name shadowed", "fn edit(Record: Record) { Record.| }", []string{"label", "delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
+		{"row alias", "fn edit() { val row = Record.find(id: 1) row.| }", []string{"delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
+		{"typed row alias", "fn edit() { val row: Record = Record.find(id: 1) row.| }", []string{"delete", "update", "save"}, []string{"deleteMany"}},
+		{"API row", "api edit(record: Record): Record { record.sa|ve() }", []string{"save"}, []string{"updateMany"}},
+		{"resolved member", "type Box { row: Record } fn edit(box: Box) { box.row.sa|ve() }", []string{"save"}, []string{"updateMany"}},
+		{"resolved model member cannot delete", "type Box { row: Record } fn edit(box: Box) { box.row.de|lete() }", nil, []string{"delete", "deleteMany"}},
+		{"incomplete member named like model", "type Box { Record: Record } fn edit(box: Box) { box.Record.| }", nil, []string{"deleteMany", "updateMany"}},
+		{"unbound query result cannot update", `fn edit() { Record.find(id: 1).up|date(label: "x") }`, nil, []string{"update", "updateMany"}},
+		{"invalid row query", "fn edit(record: Record) { record.where(id: 1).up| }", nil, []string{"update", "updateMany"}},
+		{"invalid list find", "fn edit(records: [Record]) { records.find(id: 1).de| }", nil, []string{"delete", "deleteMany"}},
+		{"direct filtered list", "fn edit() { Record.find(where: id == 1).| }", nil, []string{"delete", "deleteMany"}},
+		{"direct empty query", "fn edit() { Record.findMany().sa| }", nil, []string{"save"}},
+		{"query alias", "fn edit() { val query = Record.where(id: 1) query.| }", []string{"all", "first", "update", "delete", "updateMany", "deleteMany"}, []string{"save", "upsert", "paginate"}},
+		{"model shadowed by query", "fn edit() { val Record = Record.where(id: 1) Record.| }", []string{"update", "delete", "updateMany", "deleteMany"}, []string{"save"}},
+		{"nested row shadow", "fn edit() { if true { val Record = Record.find(id: 1) Record.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
+		{"loop block", "fn edit() { for id in 1..2 { val row = Record.find(id: id) row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
+		{"outer row inside loop", "fn edit() { val row = Record.find(id: 1) for id in 1..2 { row.| } }", []string{"update", "delete", "save"}, []string{"deleteMany", "updateMany"}},
+		{"query chain", "fn edit() { Record.where(id: 1).| }", []string{"all", "first", "update", "delete", "updateMany", "deleteMany"}, []string{"save", "upsert", "paginate"}},
+		{"incomplete statement", "fn edit(record: Record) { (record.|", []string{"delete", "update", "save"}, []string{"deleteMany", "updateMany"}},
+		{"incomplete list declaration", "fn other() {} fn edit(records: [Record]) { val row: Record = Record.find(id: 1) val values = [row.|", []string{"delete", "save"}, []string{"deleteMany", "updateMany"}},
+		{"found rows", "fn edit() { val rows = Record.findMany() rows.| }", []string{"map"}, []string{"delete", "save", "update", "deleteMany", "updateMany"}},
+		{"list", "fn edit(records: [Record]) { records.| }", []string{"filter"}, []string{"delete", "save", "update", "deleteMany", "updateMany"}},
+		{"non-model", "fn edit(text: String) { text.| }", []string{"trim"}, []string{"delete", "save", "update", "deleteMany", "updateMany", "paginate"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, completionQueryModel+test.source)
+			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), test.want, test.absent)
+		})
+	}
+}
+
+func TestQueryCompletionOnlySuggestsAcceptedArguments(t *testing.T) {
+	for _, test := range []struct {
+		source       string
+		want, absent []string
+	}{
+		{"Record.find(|)", []string{"where", "order", "limit", "offset", "label"}, []string{"orderBy", "first", "last"}},
+		{"Record.findMany(|)", []string{"where", "order", "limit", "offset"}, []string{"orderBy", "first", "last"}},
+		{"Record.findFirst(|)", []string{"where", "order", "limit", "offset"}, []string{"orderBy", "first", "last"}},
+		{"findMany(Record, |)", []string{"where", "order"}, []string{"orderBy", "first", "last"}},
+		{"record.update(|)", []string{"label", "secret"}, []string{"where", "fixed", "inherited"}},
+		{"record?.update(|)", []string{"label", "secret"}, []string{"where", "fixed", "inherited"}},
+		{"Record.where(id: 1).update(|)", []string{"label", "secret"}, []string{"where", "fixed", "inherited"}},
+		{"Record.where(id: 1).updateMany(|)", []string{"where", "label", "secret"}, []string{"fixed", "inherited"}},
+		{"Record.updateMany(|)", []string{"where", "label", "secret"}, []string{"fixed", "inherited"}},
+		{"Record.deleteMany(|)", []string{"where"}, nil},
+		{"Record.where(id: 1).deleteMany(|)", []string{"where"}, nil},
+		{"record.delete(|)", nil, []string{"where", "label"}},
+		{"Record.where(id: 1).delete(|)", nil, []string{"where", "label"}},
+		{"Record.update(|)", nil, []string{"where", "label", "fixed"}},
+		{"Record.create(|)", []string{"label", "fixed", "secret", "inherited"}, []string{"where"}},
+	} {
+		t.Run(test.source, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, completionQueryModel+"fn edit(record: Record) { "+test.source+" }")
+			checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), test.want, test.absent)
+		})
+	}
+}
+
+func checkQueryCompletionLabels(t *testing.T, completions []CompletionItem, want, absent []string) {
+	t.Helper()
+	labels := labelsOf(completions)
+	for _, label := range want {
+		if !slices.Contains(labels, label) {
+			t.Errorf("missing %q in %v", label, labels)
+		}
+	}
+	for _, label := range absent {
+		if slices.Contains(labels, label) {
+			t.Errorf("unexpected %q in %v", label, labels)
+		}
+	}
+}
+
+func TestQueryArgumentContextPreservesDeclaredFunction(t *testing.T) {
+	source := completionQueryModel + "fn findMany(typeName: Record): Int { return 1 } fn edit(row: Record) { findMany(row, |) }"
+	server, doc, pos := relationFixture(t, source)
+	checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), nil, []string{"where", "order", "label"})
+}
+
+func TestQueryCompletionWithIncompleteAnalysis(t *testing.T) {
+	server, doc, pos := relationFixture(t, completionQueryModel+"Record.|")
+	truncated := *doc
+	truncated.File = nil
+	checkQueryCompletionLabels(t, server.getCompletions(&truncated, pos), []string{"deleteMany"}, []string{"delete"})
+}
+
+func TestQueryHoverDoesNotAdvertiseUnsupportedPagination(t *testing.T) {
+	if desc := builtinFunctionDescription("paginate"); desc != "" {
+		t.Errorf("hover advertised unsupported pagination call: %q", desc)
+	}
+	for _, method := range []string{"find", "findMany", "findFirst"} {
+		if desc := builtinFunctionDescription(method); !strings.Contains(desc, "order:") {
+			t.Errorf("%s hover lacks named sorting: %q", method, desc)
+		}
+	}
+}
+
+func TestQueryReceiverCompletionBeforeReanalysis(t *testing.T) {
+	server, original, _ := relationFixture(t, completionQueryModel+"fn edit(Record: Record) { Record| }")
+	source, pos := markedPosition(t, completionQueryModel+"fn edit(Record: Record) { Record.| }")
+	edited := *original
+	edited.Content = source
+	edited.analysisRevision = 0
+	checkQueryCompletionLabels(t, server.getCompletions(&edited, pos), []string{"save", "delete", "update"}, []string{"deleteMany", "updateMany"})
+}

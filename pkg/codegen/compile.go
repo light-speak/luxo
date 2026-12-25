@@ -1831,38 +1831,31 @@ func (c *compiler) dbPackage() string {
 	return c.generator.databaseDriver().DriverPkg()
 }
 
-// compileScopeExpr compiles a scope declaration's expression into Where conditions.
-// scope published = where(status == "PUBLISHED") → .Where(ModelWhere.Status.Eq("PUBLISHED"))
+// Apply every scope modifier to the same builder as the caller's query.
 func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope *ast.ScopeDecl) {
+	if len(scope.Params) != 0 {
+		panic(queryCompilerFailure(scope.Pos, "@scope", " cannot apply a parameterized scope"))
+	}
 	if !c.generator.beginQueryScope(modelName, scope) {
 		return
 	}
 	defer c.generator.endQueryScope()
-	chain := flattenChain(scope.Expr)
-	for _, link := range chain {
-		switch scopeLinkMethod(link) {
-		case "where":
-			c.compileWhereChain(b, modelName, link.args, b.Len() == 0)
-		case "orderBy":
-			seedFindBuilder(b, modelName)
-			c.compileOrderByChain(b, modelName, link.args)
-		case "limit":
-			if len(link.args) > 0 {
-				val := c.compileExpr(link.args[0].Value)
-				fmt.Fprintf(b, ".Limit(%s)", val)
-			}
+	var storage chainStorage
+	links := storage[:0]
+	for expression := scope.Expr; expression != nil; {
+		method, args, receiver, problem := inferred.ScopeQueryModifier(expression)
+		if problem != "" {
+			panic(queryCompilerFailure(expression.GetPos(), "", problem))
 		}
+		links = append(links, chainLink{method: method, args: args, expr: expression})
+		expression = receiver
 	}
-}
-
-func scopeLinkMethod(link chainLink) string {
-	if link.method != "" {
-		return link.method
+	slices.Reverse(links)
+	scopeAlreadySeeded := b.Len() != 0
+	for index, link := range links {
+		c.captureQueryReceiver(b, link.args)
+		c.compileModifierMethod(b, modelName, link, index, len(links), scopeAlreadySeeded)
 	}
-	if ident, ok := link.expr.(*ast.Ident); ok {
-		return ident.Name
-	}
-	return ""
 }
 
 type queryScopeFrame struct {
@@ -1957,32 +1950,48 @@ collect:
 	return chain
 }
 
+// Explicit and name-derived handlers share the same scope lowering.
+func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requireAll bool) bool {
+	if c.api == nil {
+		return false
+	}
+	applied := false
+	for _, d := range c.api.Directives {
+		if d.Name != "scope" {
+			continue
+		}
+		if len(d.Args) == 0 {
+			panic(queryCompilerFailure(d.Pos, "", inferred.ScopeNamesRequired))
+		}
+		var scopes []*ast.ScopeDecl
+		if model := c.models[modelName]; model != nil {
+			scopes = model.Scopes
+		}
+		for _, arg := range d.Args {
+			name := inferred.ScopeApplicationName(arg)
+			if name == "" {
+				panic(queryCompilerFailure(d.Pos, "", inferred.ScopeNamesPositional))
+			}
+			matched := false
+			for _, scope := range scopes {
+				if scope.Name == name {
+					c.compileScopeExpr(b, modelName, scope)
+					matched = true
+				}
+			}
+			if requireAll && !matched {
+				panic(queryCompilerFailure(d.Pos, "", fmt.Sprintf("missing scope '%s' on model '%s'", name, modelName)))
+			}
+			applied = applied || matched
+		}
+	}
+	return applied
+}
+
 // compileModelChain compiles Model.method() chains to Go code.
 func (c *compiler) compileModelChain(modelName string, links []chainLink) string {
 	var b strings.Builder
-
-	// @scope injection: prepend scope where conditions before user's chain
-	scopeInjected := false
-	if c.api != nil {
-		for _, d := range c.api.Directives {
-			if d.Name == "scope" {
-				for _, arg := range d.Args {
-					scopeName := queryScopeName(arg)
-					if scopeName == "" {
-						continue
-					}
-					if m, ok := c.models[modelName]; ok {
-						for _, s := range m.Scopes {
-							if s.Name == scopeName {
-								c.compileScopeExpr(&b, modelName, s)
-								scopeInjected = true
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+	scopeInjected := c.compileQueryScopes(&b, modelName, false)
 
 	for i, link := range links {
 		if inferred.ModelTerminalType(link.method) == "" {
@@ -1996,16 +2005,6 @@ func (c *compiler) compileModelChain(modelName string, links []chainLink) string
 		c.compileModifierMethod(&b, modelName, link, i, len(links), scopeInjected)
 	}
 	return b.String()
-}
-
-func queryScopeName(arg *ast.NamedArg) string {
-	if arg.Name != "" {
-		return arg.Name
-	}
-	if ident, ok := arg.Value.(*ast.Ident); ok {
-		return ident.Name
-	}
-	return ""
 }
 
 // Evaluate the preceding query before lowering side effects in the next call.

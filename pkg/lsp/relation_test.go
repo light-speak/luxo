@@ -474,11 +474,11 @@ func TestRelationEditorMissingCloseAndFollowup(t *testing.T) {
 }
 
 func TestRelationDoesNotSuggestWriteColumn(t *testing.T) {
-	for _, op := range []string{"create", "update"} {
-		srv, doc, pos := relationFixture(t, relationDocument+"\napi save() { User."+op+"(|) }")
+	for _, call := range []string{"User.create(|)", "user.update(|)"} {
+		srv, doc, pos := relationFixture(t, relationDocument+"\nfn save(user: User) { "+call+" }")
 		got := labelsOf(srv.getCRUDCompletions(doc, pos))
 		if !slices.Contains(got, "accountId") || slices.Contains(got, "teams") || slices.Contains(got, "memberships") {
-			t.Error(op, got)
+			t.Error(call, got)
 		}
 	}
 }

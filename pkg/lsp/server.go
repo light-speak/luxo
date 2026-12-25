@@ -336,7 +336,7 @@ func (s *Server) getCompletions(doc *Document, pos Position) []CompletionItem {
 
 	// after '.' — field/method completion
 	if cur.after('.') {
-		members := s.getMemberCompletions(doc, pos)
+		members := s.queryAwareMemberCompletions(doc, pos, cur)
 		prefix := cur.prefix()
 		if prefix == "" {
 			return members
@@ -583,25 +583,25 @@ func getQueryMethodCompletions(model string) []CompletionItem {
 		{"where", "where(condition) — filter records / 按条件筛选记录"},
 		{"all", "all() — fetch all matching records / 获取所有匹配记录"},
 		{"first", "first() — fetch first matching record / 获取第一条匹配记录"},
-		{"find", "find(id) — find record by ID, throws NotFound if missing / 按 ID 查找，找不到自动抛出 NotFound"},
+		{"find", "find(id: value) — find by primary key, throws NotFound if missing / 按主键查找，找不到抛出 NotFound"},
+		{"findFirst", "findFirst(where: condition, order: field.asc) — fetch a nullable first record / 获取可空的第一条记录"},
+		{"findMany", "findMany(where: condition, order: field.asc) — fetch matching records / 获取匹配记录"},
 		{"create", "create(fields) — create a record / 创建记录"},
 		{"update", "update(fields) — update a record / 更新记录"},
 		{"updateMany", "updateMany(where: condition, field: value) — update matching records / 按条件更新记录"},
 		{"delete", "delete() — delete a record / 删除记录"},
-		{"deleteMany", "deleteMany(condition) — delete multiple records / 批量删除记录"},
+		{"deleteMany", "deleteMany(where: condition) — delete matching records / 按条件批量删除"},
 		{"orderBy", "orderBy(field.asc/desc) — sort results / 排序"},
 		{"limit", "limit(n) — limit number of results / 限制返回数量"},
 		{"offset", "offset(n) — skip N results / 跳过 N 条结果"},
 		{"groupBy", "groupBy { field } — group by field / 按字段分组"},
-		{"select", "select { fields } — project/transform results / 投影"},
+		{"select", "select() — infer columns from client selection and backend use / 自动识别客户端与后端所需字段"},
 		{"sum", "sum { field } — sum field values / 求和"},
 		{"avg", "avg { field } — average field values / 求平均"},
 		{"count", "count() — count matching records / 计数"},
 		{"min", "min { field } — minimum value / 最小值"},
 		{"max", "max { field } — maximum value / 最大值"},
 		{"exists", "exists() — check if records exist / 检查记录是否存在"},
-		{"upsert", "upsert(fields) — create or update record / 创建或更新记录"},
-		{"paginate", "paginate(page:, size:) — paginated query / 分页查询"},
 		{"save", "save() — save dirty fields / 保存修改的字段"},
 	}
 	items := make([]CompletionItem, 0, len(methods)+1)
@@ -1477,7 +1477,10 @@ func memberMethodDescription(word string) string {
 		"avg":     "`avg { field }` — Average field values (DB aggregate) / 求平均\n\n`orders.avg { it.total }`",
 		"min":     "`min { field }` — Minimum value (DB aggregate) / 最小值\n\n`orders.min { it.price }`",
 		"max":     "`max { field }` — Maximum value (DB aggregate) / 最大值\n\n`orders.max { it.price }`",
-		"select":  "`select { fields }` — Project/transform query results / 投影\n\n`Model.groupBy { it.status }.select { ... }`",
+		"select":  "`select()` — Infer query columns from the client selection and backend use / 自动识别客户端与后端所需字段\n\n`Model.select().all()`\n\nGrouped projection / 分组投影 `Model.groupBy { it.status }.select { ... }`",
+
+		"deleteMany": "`Model.deleteMany(where: condition)` — Delete matching records / 按条件批量删除",
+
 		// request.fields methods
 		"fields": "`request.fields` — Client-requested field set / 客户端请求的字段集合\n\n`request.fields.has(\"posts\")`",
 		"has":    "`has(name)` — Check if field was requested (O(1) hash lookup) / 检查字段是否被请求",
@@ -1497,7 +1500,9 @@ func memberMethodDescription(word string) string {
 
 func builtinFunctionDescription(word string) string {
 	descriptions := map[string]string{
-		"find":        "`Model.find(id)` — Find record by primary key, throws NotFound if not found. Use first() for nullable.\n\n按主键查找，找不到自动抛出 NotFound。如需 nullable 返回请用 first()",
+		"find":        "`Model.find(id: value)` — Find record by primary key, throws NotFound if missing. For a filtered list, use `Model.find(where: condition, order: field.asc)`.\n\n按主键查找，找不到抛出 NotFound。按条件读取列表可传入 where: 与 order:。",
+		"findFirst":   "`Model.findFirst(where: condition, order: field.asc)` — Read the first matching record or null.\n\n读取首条匹配记录，无结果时返回 null。",
+		"findMany":    "`Model.findMany(where: condition, order: field.asc)` — Read matching records.\n\n读取匹配记录列表。",
 		"create":      "`Model.create(...)` — Create a database record\n\n创建数据库记录",
 		"update":      "`record.update(...)` — Update a database record\n\n更新数据库记录",
 		"delete":      "`record.delete()` — Delete a database record\n\n删除数据库记录",
@@ -1514,7 +1519,6 @@ func builtinFunctionDescription(word string) string {
 		"aggregate":   "`aggregate(Model, sum:, avg:, ...)` — Aggregate query\n\n聚合查询",
 		"groupBy":     "`groupBy(Model, by:, sum:, ...)` — Group by aggregation\n\n分组聚合",
 		"raw":         "`raw<T>(sql, params:)` — SQL escape hatch (⚠ bypasses type safety)\n\nSQL 逃生舱（⚠ 绕过类型安全）",
-		"paginate":    "`paginate(Model, page:, ...)` — Offset or cursor pagination\n\n分页查询（offset 或 cursor）",
 	}
 	return descriptions[word]
 }
@@ -2182,65 +2186,34 @@ func findObjectFieldDefinition(doc *Document, fieldName string, pos Position) *t
 
 // getCRUDCompletions provides CRUD parameter and model field completions.
 func (s *Server) getCRUDCompletions(doc *Document, pos Position) []CompletionItem {
-	funcName, modelName := doc.FindEnclosingCall(pos)
-	if (!isCRUDFunc(funcName) && funcName != "where" && funcName != "orderBy") || modelName == "" {
+	method, receiver := getQueryArgumentContext(doc, pos)
+	if receiver.model == nil || !receiver.allowsMethod(method) {
 		return nil
 	}
-	var items []CompletionItem
-
-	// CRUD operation params
-	items = append(items, getCRUDParamCompletions(funcName)...)
-
-	// model field completions for where/create/update context
-	if doc.Result != nil {
-		if typ, ok := doc.Result.Types[modelName]; ok && typ.Fields != nil {
-			for fieldName, field := range typ.Fields {
-				if funcName != "create" && funcName != "update" && slices.Contains(field.Directives, "encrypt") {
-					continue
-				}
-				if field.Computed || field.IsMethod || field.Type != nil && field.Type.Kind == semantic.TypeModel {
-					continue
-				}
-				detail := "field"
-				if field.Type != nil {
-					detail = field.Type.Name
-				}
-				items = append(items, CompletionItem{
-					Label:  fieldName,
-					Kind:   5, // Field
-					Detail: detail,
-				})
-			}
-		}
+	switch method {
+	case "find", "findMany", "findFirst", "where", "orderBy", "create", "update", "updateMany":
+		return queryFieldCompletions(receiver.model, method, getCRUDParamCompletions(method))
+	case "deleteMany":
+		return getCRUDParamCompletions(method)
+	default:
+		return nil
 	}
-	return items
 }
 
 func getCRUDParamCompletions(funcName string) []CompletionItem {
-	var items []CompletionItem
 	switch funcName {
-	case "find":
-		items = append(items,
-			CompletionItem{Label: "id", Kind: 5, Detail: "id: — find by primary key / 按主键查找"},
-			CompletionItem{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"},
-			CompletionItem{Label: "orderBy", Kind: 5, Detail: "orderBy: — sort order / 排序"},
-			CompletionItem{Label: "limit", Kind: 5, Detail: "limit: — max results / 最大结果数"},
-			CompletionItem{Label: "offset", Kind: 5, Detail: "offset: — skip results / 跳过条数"},
-			CompletionItem{Label: "first", Kind: 5, Detail: "first: — first N results / 前 N 条"},
-			CompletionItem{Label: "last", Kind: 5, Detail: "last: — last N results / 后 N 条"},
-		)
-	case "create":
-		// model fields are the params — no extra keywords
-	case "update":
-		items = append(items,
-			CompletionItem{Label: "where", Kind: 5, Detail: "where: — update condition / 更新条件"},
-		)
-	case "delete":
-		items = append(items,
-			CompletionItem{Label: "where", Kind: 5, Detail: "where: — delete condition / 删除条件"},
-		)
+	case "find", "findMany", "findFirst":
+		return []CompletionItem{
+			{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"},
+			{Label: "order", Kind: 5, Detail: "order: — sort order / 排序"},
+			{Label: "limit", Kind: 5, Detail: "limit: — max results / 最大结果数"},
+			{Label: "offset", Kind: 5, Detail: "offset: — skip results / 跳过条数"},
+		}
+	case "updateMany", "deleteMany":
+		return []CompletionItem{{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"}}
+	default:
+		return nil
 	}
-	return items
 }
 
 func isCRUDFunc(name string) bool {
@@ -2253,7 +2226,7 @@ func isCRUDFunc(name string) bool {
 
 func isCRUDParam(name string) bool {
 	switch name {
-	case "where", "id", "orderBy", "limit", "offset", "first", "last":
+	case "where", "id", "order", "limit", "offset":
 		return true
 	}
 	return false

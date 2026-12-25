@@ -275,13 +275,18 @@ func TestMembershipSnapshot(t *testing.T) {
 
 func TestAwaitQueryScopeAndEmitterFallbacks(t *testing.T) {
 	c := newCompiler(makeModels("Entry"))
-	var scope strings.Builder
-	c.compileScopeExpr(&scope, "Entry", &ast.ScopeDecl{
-		Expr: &ast.CallExpr{Func: &ast.Literal{Kind: token.Int, Value: "1"}},
+	t.Run("malformed scope", func(t *testing.T) {
+		defer func() {
+			failure, ok := recover().(*InternalCompilerError)
+			if !ok || !strings.Contains(failure.Detail, "scope requires a chain of query modifier calls") {
+				t.Fatalf("unexpected compiler diagnostic: %v", failure)
+			}
+		}()
+		var scope strings.Builder
+		c.compileScopeExpr(&scope, "Entry", &ast.ScopeDecl{
+			Expr: &ast.CallExpr{Func: &ast.Literal{Kind: token.Int, Value: "1"}},
+		})
 	})
-	if scope.Len() != 0 {
-		t.Fatalf("unknown scope form emitted %q", scope.String())
-	}
 
 	literal := &ast.Literal{Kind: token.Int, Value: "0"}
 	tasks := []awaitTask{{varName: "first", source: literal}, {varName: "second", source: literal}}
@@ -408,6 +413,9 @@ func TestAwaitReadQueryPhaseChecksInjectedScopes(t *testing.T) {
 	c.models["Entry"].Scopes = []*ast.ScopeDecl{
 		{Name: "safe", Expr: &ast.CallExpr{Func: &ast.Ident{Name: "where"}, Args: []*ast.NamedArg{{Value: &ast.Literal{Kind: token.True, Value: "true"}}}}},
 		{Name: "blocking", Expr: &ast.CallExpr{Func: &ast.Ident{Name: "where"}, Args: []*ast.NamedArg{{Value: &ast.CallExpr{Func: &ast.Ident{Name: "wait"}}}}}},
+		{Name: "offset", Expr: &ast.CallExpr{Func: &ast.Ident{Name: "offset"}, Args: []*ast.NamedArg{{Value: &ast.Literal{Kind: token.Int, Value: "1"}}}}},
+		{Name: "blockingOffset", Expr: &ast.CallExpr{Func: &ast.Ident{Name: "offset"}, Args: []*ast.NamedArg{{Value: &ast.CallExpr{Func: &ast.Ident{Name: "wait"}}}}}},
+		{Name: "malformed", Expr: &ast.CallExpr{Func: &ast.Ident{Name: "offset"}}},
 	}
 	c.api = &ast.ApiDecl{Directives: []*ast.Directive{
 		{Name: "public"}, {Name: "scope", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "safe"}}}},
@@ -416,9 +424,23 @@ func TestAwaitReadQueryPhaseChecksInjectedScopes(t *testing.T) {
 	if !c.awaitQueryTerminal(query) {
 		t.Fatal("a local scalar scope prevented preparation")
 	}
-	c.api.Directives[1].Args = []*ast.NamedArg{{Name: "blocking"}}
+	c.api.Directives[1].Args = nil
 	if c.awaitQueryTerminal(query) {
-		t.Fatal("a potentially blocking scope was treated as query preparation")
+		t.Fatal("an empty scope must not reach concurrent query preparation")
+	}
+	for _, sample := range []struct {
+		name string
+		want bool
+	}{
+		{"blocking", false},
+		{"offset", true},
+		{"blockingOffset", false},
+		{"malformed", false},
+	} {
+		c.api.Directives[1].Args = []*ast.NamedArg{{Value: &ast.Ident{Name: sample.name}}}
+		if got := c.awaitQueryTerminal(query); got != sample.want {
+			t.Errorf("%s: scope preparation = %v, want %v", sample.name, got, sample.want)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -224,8 +225,12 @@ func (c *compiler) awaitQueryScopes(model string) bool {
 		if directive.Name != "scope" {
 			continue
 		}
+		if len(directive.Args) == 0 {
+			return false
+		}
 		for _, argument := range directive.Args {
-			if !c.awaitQueryScope(model, queryScopeName(argument)) {
+			name := inferred.ScopeApplicationName(argument)
+			if name == "" || !c.awaitQueryScope(model, name) {
 				return false
 			}
 		}
@@ -238,11 +243,12 @@ func (c *compiler) awaitQueryScope(model, name string) bool {
 		if scope.Name != name {
 			continue
 		}
-		for _, link := range flattenChain(scope.Expr) {
-			method := scopeLinkMethod(link)
-			if (method == "where" || method == "limit") && !c.awaitQueryArguments(link.args, nil) {
+		for expression := scope.Expr; expression != nil; {
+			method, args, receiver, problem := inferred.ScopeQueryModifier(expression)
+			if problem != "" || method != "orderBy" && !c.awaitQueryArguments(args, nil) {
 				return false
 			}
+			expression = receiver
 		}
 	}
 	return true

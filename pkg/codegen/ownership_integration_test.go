@@ -17,7 +17,9 @@ func TestGeneratedOwnershipCollectionsAndConcurrentChange(t *testing.T) {
 			source := `model User @noTime @crud @auth(Admin, own: "name") SOFT {
  id: Int @id
  name: Int
+ scope recent = where(id > 2)
 }
+api countUsers(): Int @scope(recent)
 api countUsersByName
 api deleteUsersByName
 `
@@ -110,6 +112,8 @@ func TestOwnershipCollections(t *testing.T){
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",nil,binary),binary,want)
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",map[string]any{"page":int64(1),"pageSize":int64(1)},binary),binary,want,1)
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",map[string]any{"page":int64(10),"pageSize":int64(1)},binary),binary,want,0)
+   scoped:=ownershipInteger(t,ownershipRequest(t,router,endpoint,token,"countUsers",nil,binary),binary)
+   recent:=int64(1);if admin{recent=2};if scoped!=recent{t.Fatalf("scoped ownership count=%d want=%d",scoped,recent)}
    count:=ownershipInteger(t,ownershipRequest(t,router,endpoint,token,"countUsersByName",map[string]any{"name":int64(99)},binary),binary)
    expected:=int64(0);if admin{expected=2};if count!=expected{t.Fatalf("inferred count=%d want=%d",count,expected)}
    testOwnershipDeletes(t,db,router,endpoint,token,binary,admin)

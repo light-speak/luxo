@@ -2484,7 +2484,7 @@ func TestFunctionStyleUpdateManyReturnType(t *testing.T) {
 	result := analyze(t, `
 model User { name: String }
 api test(): Int {
-  updateMany(User, where: name == "a")
+  updateMany(User, where: name == "a", name: "b")
 }
 `)
 	expectNoErrors(t, result)
@@ -2623,14 +2623,14 @@ func TestFunctionStyleCreateEmptyArgs(t *testing.T) {
 // ========== @scope Directive Validation Tests ==========
 
 func TestScopeDirectiveOnNonModelReturn(t *testing.T) {
-	// @scope on API returning a custom type (not a model) — should warn
+	// @scope cannot apply to a returned value when no query runs.
 	result := analyze(t, `
 type MyType { value: String }
 api test(): MyType @scope(active) {
   MyType { value: "test" }
 }
 `)
-	expectWarning(t, result, "@scope can only be used on APIs returning a model type")
+	expectError(t, result, "@scope requires a directly scoped query")
 }
 
 func TestScopeDirectiveNoReturnType(t *testing.T) {
@@ -2655,7 +2655,7 @@ func TestScopeDirectiveNoReturnType(t *testing.T) {
 		},
 	}
 	result := a.Analyze([]*ast.File{file})
-	expectWarning(t, result, "@scope can only be used on APIs returning a model type")
+	expectError(t, result, "@scope requires an explicit return type")
 }
 
 func TestScopeDirectiveScopeNotFoundWithSuggestion(t *testing.T) {
@@ -2734,7 +2734,7 @@ api test(): UnknownType @scope(active) {
 }
 
 func TestScopeDirectiveNonIdentArg(t *testing.T) {
-	// @scope arg is not an Ident (e.g., a literal) — exercises scopeName == "" continue path
+	// A string argument cannot name the scope selected by lowering.
 	a := New()
 	file := &ast.File{
 		Models: []*ast.ModelDecl{
@@ -2762,10 +2762,7 @@ func TestScopeDirectiveNonIdentArg(t *testing.T) {
 		},
 	}
 	result := a.Analyze([]*ast.File{file})
-	// scopeName is "" because arg.Value is a Literal, not an Ident — should skip without error
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
+	expectError(t, result, "@scope expects positional scope names")
 }
 
 // ========== Compound Assignment Atomic Tests ==========
@@ -3045,7 +3042,7 @@ func TestChainCRUDUpdateManyReturnType(t *testing.T) {
 	result := analyze(t, `
 model User { name: String }
 api test(): Int {
-  User.updateMany(where: name == "old")
+  User.updateMany(where: name == "old", name: "new")
 }
 `)
 	expectNoErrors(t, result)
@@ -4230,7 +4227,7 @@ func TestInstanceMutationReturnTypes(t *testing.T) {
 		{"rejectModel", "fn remove(user: User): User { return user.delete() }", true},
 		{"rejectNullableModel", "fn rename(user: User?): User? { return user?.update(name: \"new\") }", true},
 		{"rejectUnsafeNull", "fn remove(user: User?): Int { return user.delete() }", true},
-		{"modelDelete", "fn remove(): User { return User.delete(id: 1) }", false},
+		{"modelDelete", "fn remove(): User { return User.delete(id: 1) }", true},
 		{"modelUpdate", "fn rename(): User { return User.update(id: 1, name: \"new\") }", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

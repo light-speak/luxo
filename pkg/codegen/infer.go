@@ -18,9 +18,16 @@ func InferAPI(name string, models map[string]*ast.ModelDecl) *InferredAPI {
 	return inferred.Parse(name, models)
 }
 
-func (g *GeneratorContext) generateInferredHandler(b *strings.Builder, api *ast.ApiDecl, inf *InferredAPI, enums map[string]bool, m *ast.ModelDecl) {
+type inferredHandlers struct {
+	*GeneratorContext
+	models                              map[string]*ast.ModelDecl
+	enums                               map[string]bool
+	functions                           map[string]*ast.FnDecl
+	nativeFunctions, selectionFunctions map[string]bool
+}
+
+func (h *inferredHandlers) writeHandler(b *strings.Builder, api *ast.ApiDecl, inf *InferredAPI, m *ast.ModelDecl) {
 	name := api.Name
-	modelName := inf.ModelName
 
 	// Auto-infer params if not declared
 	params := api.Params
@@ -30,34 +37,59 @@ func (g *GeneratorContext) generateInferredHandler(b *strings.Builder, api *ast.
 
 	fmt.Fprintf(b, "func handle%s(app *App) api.HandlerFunc {\n", str.Capitalize(name))
 	fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
-	if directive := findDirective(api.Directives, "auth"); directive != nil {
+	directive := findDirective(api.Directives, "auth")
+	if directive != nil {
 		writeAuthCheck(b, "\t\t", directive)
 	} else if directive := findDirective(m.Directives, "auth"); directive != nil || hasDirective(m.Directives, "withAuth") {
 		writeModelAuthorization(b, "\t\t", m, true)
 	}
 
-	params = g.writeInferredParamBindings(b, params, enums)
+	locals, bindings := h.writeInferredParamBindings(b, params, h.enums)
 	cached := writeCachedBodyStart(b, api.Directives)
-	g.
-
-		// Build conditions
-		writeInferredConditions(b, inf, m, params)
-	if findDirective(api.Directives, "auth") == nil && modelOwnershipField(m) != nil {
+	owned := directive == nil && modelOwnershipField(m) != nil
+	hasScope := hasDirective(api.Directives, "scope")
+	needsConditions := owned || len(inf.Groups) != 0
+	if !hasScope || needsConditions {
+		h.writeInferredConditions(b, inf, m, locals)
+	}
+	if owned {
 		b.WriteString("\t\tconds = append(conds, _ownConditions...)\n")
 	}
 
-	rels := analyzeRelations(m, enums)
-	g.writeInferredAction(b, inf, modelName, isSoftDelete(m), rels, m)
+	var scoped string
+	if hasScope {
+		scoped = h.scopedQuery(b, api, m, params, bindings, needsConditions)
+	}
+	h.writeInferredAction(b, inf, m, analyzeRelations(m, h.enums), scoped)
 	writeCachedBodyEnd(b, cached)
 	fmt.Fprintf(b, "\t}\n}\n\n")
 }
 
-// Keep request keys stable while isolating query locals from generated variables.
-func writeInferredParamBindings(b *strings.Builder, params []*ast.ParamDecl, enums map[string]bool) []*ast.ParamDecl {
-	return defaultGenerator().writeInferredParamBindings(b, params, enums)
+// Keep the name-derived disjunction and ownership predicates on the same
+// builder as every declared scope, before either the read or the write.
+func (h *inferredHandlers) scopedQuery(b *strings.Builder, api *ast.ApiDecl, model *ast.ModelDecl, params []*ast.ParamDecl, bindings localBindings, needsConditions bool) string {
+	c := compiler{
+		generator: h.GeneratorContext, b: b, indent: "\t\t", api: api,
+		models: h.models, enums: h.enums, functions: h.functions, bindings: bindings,
+		selectionFunctions: h.selectionFunctions, nativeFunctions: h.nativeFunctions,
+		vars: make(map[string]valType), clientSelection: "req.Select",
+	}
+	registerCallableParams(&c, params)
+	var query strings.Builder
+	if needsConditions {
+		writeStringParts(&query, "app.", model.Name, ".Where(conds...)")
+	}
+	c.compileQueryScopes(&query, model.Name, true)
+	return query.String()
 }
 
-func (g *GeneratorContext) writeInferredParamBindings(b *strings.Builder, params []*ast.ParamDecl, enums map[string]bool) []*ast.ParamDecl {
+// Keep request keys stable while isolating query locals from generated variables.
+func writeInferredParamBindings(b *strings.Builder, params []*ast.ParamDecl, enums map[string]bool) []*ast.ParamDecl {
+	locals, _ := defaultGenerator().writeInferredParamBindings(b, params, enums)
+	return locals
+}
+
+func (g *GeneratorContext) writeInferredParamBindings(b *strings.Builder, params []*ast.ParamDecl, enums map[string]bool) ([]*ast.ParamDecl, localBindings) {
 	names := g.parameterBindings(params, nil, nil, enums, "conds", "orParts", "orArgs", "argIdx", "parts", "count", "exists", "q", "cols", "results", "total", "n", "ph")
 	locals := params
 	if len(names) != 0 {
@@ -77,7 +109,7 @@ func (g *GeneratorContext) writeInferredParamBindings(b *strings.Builder, params
 			writeCallableParamBinding(b, param, local.Name, enums, "\t\t")
 		}
 	}
-	return locals
+	return locals, names
 }
 
 // writeInferredConditions generates the WHERE conditions for an inferred handler.
@@ -150,28 +182,32 @@ func (g *GeneratorContext) writeAndClause(b *strings.Builder, clause InferClause
 }
 
 // writeInferredAction generates the query execution + response writing for an inferred handler.
-func (g *GeneratorContext) writeInferredAction(b *strings.Builder, inf *InferredAPI, modelName string, soft bool, rels []Relation, models ...*ast.ModelDecl) {
+func (g *GeneratorContext) writeInferredAction(b *strings.Builder, inf *InferredAPI, model *ast.ModelDecl, rels []Relation, scoped string) {
 	hasRels := len(rels) > 0
-	var model *ast.ModelDecl
-	if len(models) > 0 {
-		model = models[0]
+	modelName := model.Name
+	query := scoped
+	if query == "" {
+		query = "app." + modelName + ".Where(conds...)"
 	}
 	switch inf.Action {
 	case "count":
-		fmt.Fprintf(b, "\t\tcount, err := app.%s.Where(conds...).Count(ctx)\n", modelName)
+		writeStringParts(b, "\t\tcount, err := ", query, ".Count(ctx)\n")
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 		fmt.Fprintf(b, "\t\treq.Buf.B = codec.AppendSvarint(req.Buf.B, count)\n")
 
 	case "exists":
-		fmt.Fprintf(b, "\t\texists, err := app.%s.Where(conds...).Exists(ctx)\n", modelName)
+		writeStringParts(b, "\t\texists, err := ", query, ".Exists(ctx)\n")
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 		fmt.Fprintf(b, "\t\treq.Buf.B = codec.AppendBool(req.Buf.B, exists)\n")
 
 	case "delete":
-		if soft {
-			fmt.Fprintf(b, "\t\tn, err := app.%s.SoftDelete(ctx, conds...)\n", modelName)
-		} else {
-			fmt.Fprintf(b, "\t\tn, err := app.%s.Where(conds...).Delete(ctx)\n", modelName)
+		switch {
+		case !isSoftDelete(model):
+			writeStringParts(b, "\t\tn, err := ", query, ".Delete(ctx)\n")
+		case scoped != "":
+			writeStringParts(b, "\t\tn, err := ", query, ".SoftDelete(ctx)\n")
+		default:
+			writeStringParts(b, "\t\tn, err := app.", modelName, ".SoftDelete(ctx, conds...)\n")
 		}
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 		fmt.Fprintf(b, "\t\tif n == 0 {\n\t\t\treturn errors.NotFound.WithData(errors.ResourceError{Resource: %q})\n\t\t}\n", modelName)
@@ -179,7 +215,7 @@ func (g *GeneratorContext) writeInferredAction(b *strings.Builder, inf *Inferred
 
 	case "list":
 		fmt.Fprintf(b, "\t\tcols := select%sSQLColumns(req.Select)\n", modelName)
-		fmt.Fprintf(b, "\t\tq := app.%s.Where(conds...).Select(cols...)\n", modelName)
+		writeStringParts(b, "\t\tq := ", query, ".Select(cols...)\n")
 		if inf.OrderBy != "" {
 			order := g.sqlColumn(inf.OrderBy)
 			if inf.OrderDesc {
@@ -214,7 +250,7 @@ func (g *GeneratorContext) writeInferredAction(b *strings.Builder, inf *Inferred
 
 	default: // get
 		fmt.Fprintf(b, "\t\tcols := select%sSQLColumns(req.Select)\n", modelName)
-		fmt.Fprintf(b, "\t\tresult, err := app.%s.Where(conds...).Select(cols...).First(ctx)\n", modelName)
+		writeStringParts(b, "\t\tresult, err := ", query, ".Select(cols...).First(ctx)\n")
 		fmt.Fprintf(b, "\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 		fmt.Fprintf(b, "\t\tif result == nil {\n\t\t\treturn errors.NotFound.WithData(errors.ResourceError{Resource: %q})\n\t\t}\n", modelName)
 		if hasRels {
