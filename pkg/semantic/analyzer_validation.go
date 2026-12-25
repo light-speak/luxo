@@ -374,6 +374,10 @@ func (a *Analyzer) checkFieldDirectives(f *ast.FieldDecl) {
 	seenVisible := false
 	seenBy := false
 	for _, d := range f.Directives {
+		if d.Name == "range" {
+			a.checkRangeDirective(d, f.Type)
+			continue
+		}
 		if d.Name == "by" {
 			target := a.types[typeName]
 			if target == nil || target.Kind != TypeModel {

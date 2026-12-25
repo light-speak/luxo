@@ -18,7 +18,9 @@ type directiveSite uint8
 
 const (
 	anyDirective directiveSite = iota
+	modelDirective
 	scalarField
+	numericField
 	stringField
 	encryptedStringField
 	encryptionBlockedStringField
@@ -31,6 +33,9 @@ const (
 func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 	if site == anyDirective {
 		return true
+	}
+	if site == modelDirective {
+		return d.Contexts&semantic.OnModel != 0
 	}
 	if d.Contexts&semantic.OnField == 0 {
 		return false
@@ -52,8 +57,10 @@ func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 		return site == objectField || site == listField
 	case "via":
 		return site == listField
+	case "range":
+		return site == numericField
 	case "index", "unique", "sortable", "filterable", "search", "brin":
-		return site == scalarField || site == stringField
+		return site == scalarField || site == numericField || site == stringField
 	}
 	return len(d.TypeConstraint) == 0 || site == stringField && slices.Contains(d.TypeConstraint, "String")
 }
@@ -142,12 +149,38 @@ func previousNonComment(tokens []token.Token, i int) int {
 	return i
 }
 
+// A model directive may follow the name, its parents, or the opening brace.
+// A brace between a field and its enclosing model ends the backward scan.
+func atModelHeader(tokens []token.Token, i int) bool {
+	if i >= 0 && tokens[i].Type == token.LBrace {
+		i, _ = precedingAnnotation(tokens, i)
+	}
+	for i > 0 && tokens[i].Type == token.Ident {
+		prev := previousNonComment(tokens, i-1)
+		if prev < 0 {
+			break
+		}
+		switch tokens[prev].Type {
+		case token.Model:
+			return true
+		case token.Colon, token.Comma:
+			i = previousNonComment(tokens, prev-1)
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // Use only a complete field type immediately to the left of the annotation.
 // In an incomplete declaration we keep the full catalog available.
 func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 	i, site := precedingAnnotation(tokens, at)
 	if site == mappedField {
 		return mappedField
+	}
+	if atModelHeader(tokens, i) {
+		return modelDirective
 	}
 	nullable := i >= 0 && tokens[i].Type == token.Question
 	if nullable {
@@ -165,8 +198,13 @@ func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 		return anyDirective
 	}
 	name := tokens[i].Val
-	if name == "String" && !list {
-		return site
+	if !list {
+		switch name {
+		case "String":
+			return site
+		case "Int", "Float":
+			return numericField
+		}
 	}
 	if semantic.IsBuiltinTypeName(name) {
 		return scalarField

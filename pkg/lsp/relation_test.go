@@ -69,7 +69,7 @@ func labelsOf(items []CompletionItem) []string {
 func TestDirectiveCatalogMatchesCompiler(t *testing.T) {
 	names := semantic.AllDirectiveNames()
 	slices.Sort(names)
-	for _, input := range []string{"model A { @| }", "@|", "/* first */\n// second\n@|", ")) @|"} {
+	for _, input := range []string{"@|", "/* first */\n// second\n@|", ")) @|", "/* pending */ Other @|"} {
 		srv, doc, pos := relationFixture(t, input)
 		items := srv.getCompletions(doc, pos)
 		if got := labelsOf(items); !slices.Equal(names, got) {
@@ -86,6 +86,48 @@ func TestDirectiveCatalogMatchesCompiler(t *testing.T) {
 		if got := labelsOf(srv.getCompletions(doc, pos)); !slices.Contains(got, tc.want) {
 			t.Errorf("completion %q = %v", tc.prefix, got)
 		}
+	}
+}
+
+func TestModelDirectiveCatalogMatchesCompiler(t *testing.T) {
+	var names []string
+	for _, name := range semantic.AllDirectiveNames() {
+		if semantic.LookupDirective(name).Contexts&semantic.OnModel != 0 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, src := range []string{
+		"model A @|",
+		"model A { @| }",
+		"model A @crud(only: [get]) { @| }",
+		"model A : Base, Other @noTime /* next */ @| { }",
+		"model /* header */ A : Base { @index(fields: [name]) @| name: String }",
+	} {
+		srv, doc, pos := relationFixture(t, src)
+		got := labelsOf(srv.getCompletions(doc, pos))
+		if !slices.Equal(got, names) || slices.Contains(got, "unique") || !slices.Contains(got, "index") {
+			t.Errorf("%s: expected model directives %v, got %v", src, names, got)
+		}
+	}
+}
+
+func TestFieldConstraintCompletions(t *testing.T) {
+	for _, tc := range []struct {
+		typ        string
+		offerRange bool
+	}{
+		{"Int", true}, {"Float?", true}, {"Int @index", true},
+		{"String", false}, {"UUID", false}, {"Decimal", false}, {"[Int]", false},
+	} {
+		srv, doc, pos := relationFixture(t, "model Item { amount: "+tc.typ+" @| }")
+		got := labelsOf(srv.getCompletions(doc, pos))
+		if slices.Contains(got, "range") != tc.offerRange || !slices.Contains(got, "unique") {
+			t.Errorf("unexpected constraints for %s: %v", tc.typ, got)
+		}
+	}
+	if !strings.Contains(directiveDescription("range"), "@range(min, max)") || !strings.Contains(directiveDescription("unique"), "field") {
+		t.Fatal("constraint hover must explain arguments and placement")
 	}
 }
 

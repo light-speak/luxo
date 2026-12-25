@@ -47,6 +47,12 @@ DateTime 在 JSON 和 Binary 中都保留纳秒。JSON 要求带时区的 RFC333
 
 PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚微秒部分在此存储边界截断。生成的 Create／CreateMany 结果及后续 API 读取返回实际保存值，JSON／Binary 传输仍保留纳秒。参见 [PostgreSQL 时间类型](https://www.postgresql.org/docs/16/datatype-datetime.html)。
 
+### 字段约束
+
+单列唯一约束写在字段上，例如 `email: String @unique`。模型级 `@unique` 会报错。复合索引 `@index(fields: [teamId, email])` 允许重复的字段组合。
+
+自动 CRUD 中的 `score: Int? @range(0, 100)` 接受 0 和 100，也允许 `null`。按顺序写两个数值字面量，下界可以等于上界。端点不能带参数名。Int 只接受整数端点，Float 也接受小数端点。范围校验不会创建数据库约束。
+
 ### 模型关系
 
 Luxo 根据模型名和主键推断关系键。显式指定时写 `@by(localField -> targetField)`。左侧字段属于声明关系的模型，右侧字段属于目标模型。两侧必须是类型相同的持久化标量字段，支持 `Int`、`String` 和 `UUID`。
