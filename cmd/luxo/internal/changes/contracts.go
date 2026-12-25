@@ -142,7 +142,17 @@ func matchesModelField(lf *lockfile.LockFile, locked lockfile.Field, field *sche
 		field.Module == options.Source &&
 		field.Computed == (options.Role == wire.Computed) &&
 		field.HasDefault == (options.Missing.Policy == wire.Unloaded) &&
-		field.Relation == (options.Role == wire.Relation) && (!field.Relation || hasRelationKeys(field))
+		field.Relation == (options.Role == wire.Relation) && (!field.Relation || hasRelationKeys(field)) &&
+		matchesDeclaredPrimaryKey(field, options.Role)
+}
+
+// Missing directives cannot distinguish a conventional key from @serial or
+// reveal a hidden key. Use the directives only when the Schema includes them.
+func matchesDeclaredPrimaryKey(field *schema.Field, role wire.Role) bool {
+	if slices.Contains(field.Directives, "id") {
+		return field.PrimaryKey && role == wire.Key
+	}
+	return field.PrimaryKey || !slices.Contains(field.Directives, "serial")
 }
 
 var scalarSchemaFieldKinds = func() map[string]schema.FieldType {

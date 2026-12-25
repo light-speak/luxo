@@ -172,11 +172,11 @@ func (r *Report) compareSchemas(before, after *schema.Schema, refs []string) {
 		"schema-artifact", "公开 Schema 文件内容不同。排版、声明顺序或未列入明细的元数据也会造成差异。请在两版分别运行 luxo gen --check。", refs,
 	})
 	old, next := schemaFacts(before), schemaFacts(after)
-	compareTypeUsage(before, after, old, next)
+	compareSchemaDeclarations(before, after, old, next)
 	details := compareFacts(old, next)
 	if len(details) != 0 {
 		r.Changes = append(r.Changes, Change{
-			"sdk-contract", "公开 Schema", "客户端生成元数据变化", "类型用途、默认页大小或弃用标记发生变化。",
+			"sdk-contract", "公开 Schema", "客户端生成元数据变化", "类型用途、公开主键、默认页大小或弃用标记发生变化。",
 			"重新生成受影响的客户端并验证调用。", details, refs,
 		})
 	}

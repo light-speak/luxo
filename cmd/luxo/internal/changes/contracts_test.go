@@ -1,6 +1,7 @@
 package changes
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -63,7 +64,21 @@ func TestCompareValidatesPublicModelFields(t *testing.T) {
 		{"wrong omission flag", "Product.price", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").HasDefault = false }},
 
 		{"missing explicit primary key", "Product", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("id").PrimaryKey = false }},
+		{"missing locked key without directives", "Product", "target", func(doc *schema.Schema) {
+			key := doc.Models["Product"].FieldByName("id")
+			key.Directives = nil
+			key.PrimaryKey = false
+		}},
 		{"multiple primary key flags", "Product", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").PrimaryKey = true }},
+		{"serial primary key replaced by conventional id", "SerialStock.serialNumber", "target", func(doc *schema.Schema) {
+			model := doc.Models["SerialStock"]
+			model.FieldByName("serialNumber").PrimaryKey = false
+			model.FieldByName("id").PrimaryKey = true
+		}},
+		{"id directive contradicts lock", "SerialStock.serialNumber", "baseline", func(doc *schema.Schema) {
+			field := doc.Models["SerialStock"].FieldByName("serialNumber")
+			field.Directives = append(field.Directives, "id")
+		}},
 		{"missing local relation key", "Product.stocks", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("stocks").LocalKey = "" }},
 		{"wrong cardinality", "Product.tags", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("tags").IsList = false }},
 		{"hidden field exposed", "Product.hidden", "target", func(doc *schema.Schema) {
@@ -88,6 +103,45 @@ func TestCompareValidatesPublicModelFields(t *testing.T) {
 				t.Fatalf("bad Schema yielded a report: %+v / %v", report, err)
 			}
 		})
+	}
+}
+
+func TestCompareReportsPublicModelPrimaryKeyChanges(t *testing.T) {
+	const oldSource = `model Job @noTime { id: Int @auto jobKey: Int @serial privateKey: Int @auto @hidden }`
+	baseLock := lockfile.New()
+	base := compiledProjectWithLock(t, oldSource, baseLock)
+	oldLock, err := os.ReadFile(filepath.Join(base, lockPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct{ name, source, want string }{
+		{"move to visible field", `model Job @noTime { id: Int @serial jobKey: Int @auto privateKey: Int @auto @hidden }`, "id"},
+		{"move to hidden field", `model Job @noTime { id: Int @auto jobKey: Int @auto privateKey: Int @serial @hidden }`, "无"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			targetLock := *baseLock
+			target := compiledProjectWithLock(t, scenario.source, &targetLock)
+			newLock, err := os.ReadFile(filepath.Join(target, lockPath))
+			if err != nil || !bytes.Equal(oldLock, newLock) {
+				t.Fatalf("changing the serial primary key should preserve the wire lock: %v", err)
+			}
+			change := reportChange(t, compareFixtures(t, base, target), "sdk-contract")
+			if len(change.Details) != 1 || change.Details[0].Subject != "模型 Job · 公开主键" ||
+				change.Details[0].Before != "jobKey" || change.Details[0].After != scenario.want {
+				t.Fatalf("public primary key details: %+v", change.Details)
+			}
+		})
+	}
+}
+
+func TestCompareAcceptsExplicitPrimaryKeyWithSerialAndMissingDirectives(t *testing.T) {
+	const source = `model Job @noTime { id: Int @auto jobKey: Int @id @serial }`
+	base, target := compiledProject(t, source), compiledProject(t, source)
+	editPublicModelSchema(t, target, func(doc *schema.Schema) {
+		doc.Models["Job"].FieldByName("jobKey").Directives = nil
+	})
+	if report := compareFixtures(t, base, target); len(report.Changes) != 0 {
+		t.Fatalf("omitting optional directives changed the report: %+v", report.Changes)
 	}
 }
 

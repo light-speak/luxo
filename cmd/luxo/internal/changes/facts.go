@@ -114,10 +114,10 @@ func schemaFacts(doc *schema.Schema) facts {
 	return data
 }
 
-// Added and removed declarations are already represented by the lock.
-// Record only changed roles on matching declarations.
-func compareTypeUsage(before, after *schema.Schema, old, next facts) {
-	record := func(kind, name string, a, b schema.TypeUsage) {
+// The lock represents added and removed declarations. Compare Schema metadata
+// on declarations present on both sides.
+func compareSchemaDeclarations(before, after *schema.Schema, old, next facts) {
+	recordUsage := func(kind, name string, a, b schema.TypeUsage) {
 		if a == b {
 			return
 		}
@@ -127,19 +127,34 @@ func compareTypeUsage(before, after *schema.Schema, old, next facts) {
 	}
 	for name, m := range before.Models {
 		if other := after.Models[name]; other != nil {
-			record("模型", name, m.Usage, other.Usage)
+			recordUsage("模型", name, m.Usage, other.Usage)
+			previous, current := publicPrimaryKey(m), publicPrimaryKey(other)
+			if previous != current {
+				subject := "模型 " + safeName(name) + " · 公开主键"
+				old[subject] = fact{raw: previous, display: safeName(previous)}
+				next[subject] = fact{raw: current, display: safeName(current)}
+			}
 		}
 	}
 	for name, t := range before.Types {
 		if other := after.Types[name]; other != nil {
-			record("类型", name, t.Usage, other.Usage)
+			recordUsage("类型", name, t.Usage, other.Usage)
 		}
 	}
 	for name, s := range before.Sealeds {
 		if other := after.Sealeds[name]; other != nil {
-			record("sealed", name, s.Usage, other.Usage)
+			recordUsage("sealed", name, s.Usage, other.Usage)
 		}
 	}
+}
+
+func publicPrimaryKey(model *schema.Model) string {
+	for i := range model.Fields {
+		if model.Fields[i].PrimaryKey {
+			return model.Fields[i].Name
+		}
+	}
+	return ""
 }
 
 func usageFact(usage schema.TypeUsage) fact {
