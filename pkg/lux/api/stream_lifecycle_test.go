@@ -279,6 +279,56 @@ func TestInternalStreamStaleCloseDoesNotCancelTwice(t *testing.T) {
 	}
 }
 
+func TestInternalStreamRestartWithWaitingSender(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router := NewRouter()
+		var calls atomic.Int32
+		router.HandleStreamNative("watch", func(_ context.Context, _ *StreamParams, _ any, stream *Stream) error {
+			calls.Add(1)
+			for range cap(stream.sub.Ch) + 1 {
+				if err := stream.SendWait([]byte{1}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		stream, err := router.OpenInternalStream(t.Context(), &Request{API: "watch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.CloseAndWait()
+		synctest.Wait()
+		if len(stream.Messages()) != cap(stream.Messages()) {
+			t.Fatal("producer did not fill the queue")
+		}
+		begin := time.Now()
+		stream.Start()
+		stream.CloseAndWait()
+		if time.Since(begin) != 0 || calls.Load() != 1 || stream.Err() != context.Canceled {
+			t.Fatalf("duplicate start waited for a sender or restarted it: elapsed=%v starts=%d err=%v", time.Since(begin), calls.Load(), stream.Err())
+		}
+	})
+}
+
+func TestInternalStreamStartAfterHubRemoval(t *testing.T) {
+	router := NewRouter()
+	var starts atomic.Int32
+	router.HandleStreamNative("watch", func(context.Context, *StreamParams, any, *Stream) error {
+		starts.Add(1)
+		return nil
+	})
+	stream, err := router.PrepareInternalStream(t.Context(), &Request{API: "watch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.Streams.Unsubscribe("watch", stream.sub)
+	stream.Start()
+	stream.CloseAndWait()
+	if starts.Load() != 0 || stream.Err() != context.Canceled || stream.handler != nil {
+		t.Fatalf("revived removed stream: starts=%d result=%v", starts.Load(), stream.Err())
+	}
+}
+
 func TestInternalStreamClosesOnOriginalHub(t *testing.T) {
 	router := NewRouter()
 	router.HandleStreamNative("watch", func(context.Context, *StreamParams, any, *Stream) error { return nil })
