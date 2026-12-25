@@ -148,7 +148,17 @@ model Item @index(fields: [id, unique]) { id: Int @id unique: String @unique }
 fn unique(): Int { return 1 }
 api read(): Int { return unique() }
 `))
+	expectNoErrors(t, analyze(t, `model Item { code: String @unique @transform { it.trim() } }`))
 	expectError(t, analyze(t, `model Item { id: Int @id label: String @unique(fields: [id]) }`), "@unique expects at most 0 argument(s)")
+}
+
+func TestUniqueDirectiveKeepsIndependentModelDiagnostics(t *testing.T) {
+	result := analyze(t, `model Item @auth(own: "") @unique { id: Int @id code: String @unique }`)
+	if len(result.Errors) != 2 {
+		t.Fatalf("expected one diagnostic per invalid model directive, got %v", result.Errors)
+	}
+	expectError(t, result, "invalid @auth argument 'own'")
+	expectError(t, result, "@unique cannot be used on model")
 }
 
 func TestDirectiveNativeOnApi(t *testing.T) {
