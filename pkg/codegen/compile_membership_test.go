@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -14,6 +15,61 @@ func TestWhenMembershipChecksEffectsOfList(t *testing.T) {
 	pattern.Right = &ast.CallExpr{Func: &ast.Ident{Name: "readValues"}}
 	if !expressionMayHaveEffects(pattern) {
 		t.Fatal("a membership pattern may call a list-producing function")
+	}
+}
+
+// Exercise the lowerer directly. Normal scope analysis now annotates these
+// expressions before code generation, including empty list literals.
+func TestMembershipWithoutExpressionMetadata(t *testing.T) {
+	decimal := &ast.TypeRef{Name: "Decimal"}
+	fields := []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}, {Name: "amount", Type: decimal}}
+	call := func(name string) *ast.CallExpr { return &ast.CallExpr{Func: &ast.Ident{Name: name}} }
+	query := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Balance"}, Field: "find"}}
+	for _, tc := range []struct {
+		name string
+		expr ast.Expr
+	}{
+		{"function", call("amount")},
+		{"model field", &ast.MemberExpr{Object: query, Field: "amount"}},
+		{"object field", &ast.MemberExpr{Object: call("box"), Field: "amount"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCompiler(map[string]*ast.ModelDecl{"Balance": {Name: "Balance", Fields: fields}})
+			c.generator.typeDeclarations = map[string]*ast.TypeDecl{"Box": {Name: "Box", Fields: fields}}
+			c.functions = map[string]*ast.FnDecl{
+				"amount": {ReturnType: decimal},
+				"box":    {ReturnType: &ast.TypeRef{Name: "Box"}},
+			}
+			list := &ast.ListExpr{Items: []ast.Expr{&ast.Ident{Name: "first"}, &ast.Ident{Name: "second"}}}
+			result := c.compileValueMembership(tc.expr, "readAmount()", list, false)
+			setup := compilerOut(c)
+			if strings.Count(result, ".Equal(") != 2 || !strings.Contains(result, " || ") ||
+				strings.Count(setup, "readAmount()") != 1 || strings.Count(setup, "first") != 1 || strings.Count(setup, "second") != 1 ||
+				strings.Index(setup, "readAmount()") > strings.Index(setup, "first") || strings.Index(setup, "second") < strings.Index(setup, "first") {
+				t.Fatalf("expected eager, ordered decimal comparisons: %s%s", setup, result)
+			}
+		})
+	}
+}
+
+func TestMembershipWithoutElementMetadata(t *testing.T) {
+	element := &ast.Ident{Name: "untyped"}
+	empty := newCompiler(nil)
+	result := empty.compileValueMembership(element, "next()", &ast.ListExpr{}, false)
+	if result != "false" || strings.Count(compilerOut(empty), "next()") != 1 || !strings.Contains(compilerOut(empty), "_ = ") {
+		t.Fatalf("empty membership must still evaluate its subject once: %s%s", compilerOut(empty), result)
+	}
+	for _, values := range []ast.Expr{
+		&ast.ListExpr{Items: []ast.Expr{&ast.Ident{Name: "stamp"}}},
+		&ast.Ident{Name: "stamps"},
+	} {
+		c := newCompiler(nil)
+		c.vars["stamp"] = valType{name: "DateTime"}
+		c.vars["stamps"] = valType{name: "DateTime", isList: true}
+		result := c.compileValueMembership(element, "current", values, false)
+		if code := compilerOut(c) + result; !strings.Contains(code, ".Equal(") || strings.Contains(code, " == ") {
+			t.Fatalf("collection should supply the time comparison type: %s", code)
+		}
 	}
 }
 
