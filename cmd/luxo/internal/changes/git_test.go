@@ -28,6 +28,9 @@ func TestGitPipeSetupFailureDoesNotStartTheCommand(t *testing.T) {
 
 func TestGitNestedProjectUsesObjectsAndIgnoresAmbientGitDir(t *testing.T) {
 	repo := t.TempDir()
+	outer := t.TempDir()
+	t.Setenv("GIT_DIR", filepath.Join(outer, ".git"))
+	t.Setenv("GIT_WORK_TREE", outer)
 	dir := filepath.Join(repo, "apps", "orders")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -37,6 +40,9 @@ func TestGitNestedProjectUsesObjectsAndIgnoresAmbientGitDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitTest(t, repo, "init", "-q")
+	if _, err := os.Stat(filepath.Join(repo, ".git", "HEAD")); err != nil {
+		t.Fatalf("fixture must initialize its own repository: %v", err)
+	}
 	first := gitSnapshot(t, repo)
 	writeArtifact(t, repo, "origin/root.luxo", "unrelated parent")
 	editArtifact(t, dir, "origin/shop.luxo", "return limit", "return limit + 1")
@@ -62,7 +68,7 @@ func TestGitNestedProjectUsesObjectsAndIgnoresAmbientGitDir(t *testing.T) {
 
 func TestGitSHA256KeepsStudioCommitFormat(t *testing.T) {
 	dir := changesProject(t, oldFixture())
-	cmd := exec.Command("git", "-C", dir, "init", "--object-format=sha256", "-q")
+	cmd := LocalGitCommand(t.Context(), dir, "init", "--object-format=sha256", "-q")
 	if err := cmd.Run(); err != nil {
 		t.Skip("installed Git cannot create a SHA-256 test repository")
 	}
@@ -138,7 +144,7 @@ func gitSnapshot(t testing.TB, dir string) string {
 
 func gitTest(t testing.TB, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null"}, args...)...)
+	cmd := LocalGitCommand(t.Context(), dir, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v (%s)", args, err, output)
@@ -258,7 +264,7 @@ func TestGitWithoutArtifactsAndMissingTreeFailTruthfully(t *testing.T) {
 	if _, err := readGit(t.Context(), dir, "\n", &collector{}); err == nil || !strings.Contains(err.Error(), "invalid Git revision") {
 		t.Fatalf("invalid revision gave unexpected diagnosis %v", err)
 	}
-	cmd := exec.Command("git", "-C", dir, "hash-object", "-t", "commit", "-w", "--stdin")
+	cmd := LocalGitCommand(t.Context(), dir, "hash-object", "-t", "commit", "-w", "--stdin")
 	cmd.Stdin = strings.NewReader("tree " + strings.Repeat("1", len(rev)) + "\nauthor Test <test@example.invalid> 0 +0000\ncommitter Test <test@example.invalid> 0 +0000\n\nmissing tree\n")
 	raw, err := cmd.Output()
 	if err != nil {

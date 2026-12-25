@@ -31,6 +31,7 @@ type queryReader[T any] struct {
 	offset       int
 	scan         ScanFunc[T]
 	limitSet     bool
+	offsetSet    bool
 	idPrimaryKey bool
 }
 
@@ -78,7 +79,11 @@ func (q *queryReader[T]) AllWithCount(ctx context.Context) ([]*T, int64, error) 
 		total, err := q.totalCount(ctx)
 		return nil, total, err
 	}
-	selectSQL, selectArgs := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, q.limit, q.offset)
+	return q.allWithCount(ctx, q.limit, q.offset)
+}
+
+func (q *queryReader[T]) allWithCount(ctx context.Context, limit, offset int) ([]*T, int64, error) {
+	selectSQL, selectArgs := lux.BuildSelectSQL(q.table, q.fields, q.conds, q.orderBy, limit, offset)
 	countSQL, countArgs := lux.BuildCountSQL(q.table, q.conds)
 	switch q.db.conn.(type) {
 	case *pgxpool.Pool:
@@ -304,6 +309,7 @@ func (q *Query[T]) Limit(n int) *Query[T] {
 // Offset sets the number of records to skip.
 func (q *Query[T]) Offset(n int) *Query[T] {
 	q.offset = n
+	q.offsetSet = true
 	return q
 }
 

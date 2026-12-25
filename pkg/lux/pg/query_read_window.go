@@ -2,6 +2,8 @@ package pg
 
 import (
 	"context"
+	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +11,39 @@ import (
 	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 )
+
+// PageWithCount reads an API page and returns the filtered total.
+// A zero page size requests all matching rows.
+func (q *queryReader[T]) PageWithCount(ctx context.Context, page, pageSize int) ([]*T, int64, error) {
+	if q.limitSet || q.offsetSet {
+		return nil, 0, readWindowError("page", "cannot combine pagination with an explicit limit or offset")
+	}
+	if page < 1 {
+		return nil, 0, readWindowError("page", "must be positive")
+	}
+	if pageSize < 0 {
+		return nil, 0, readWindowError("pageSize", "must be non-negative")
+	}
+	high, offset := bits.Mul(uint(page-1), uint(pageSize))
+	if high != 0 || offset > math.MaxInt {
+		return q.pageBeyondOffset(ctx, page, pageSize)
+	}
+	return q.allWithCount(ctx, pageSize, int(offset))
+}
+
+// PostgreSQL counts are 64-bit even on a 32-bit client. Only return an empty
+// page when the count proves that the requested offset is past the last row.
+func (q *queryReader[T]) pageBeyondOffset(ctx context.Context, page, pageSize int) ([]*T, int64, error) {
+	total, err := q.totalCount(ctx)
+	if err == nil && int64(page-1) <= (total-1)/int64(pageSize) {
+		return nil, 0, readWindowError("page", "offset exceeds platform range")
+	}
+	return nil, total, err
+}
+
+func readWindowError(param, message string) error {
+	return errors.BadRequest.WithData(&errors.ParamError{Param: param, Error: message})
+}
 
 func (q *queryReader[T]) hasWindow() bool {
 	return q.limitSet || q.offset != 0
@@ -29,10 +64,10 @@ func (q *queryReader[T]) emptyReadError(ctx context.Context) error {
 
 func (q *queryReader[T]) validateBounds() error {
 	if q.limit < 0 {
-		return errors.BadRequest.WithData(&errors.ParamError{Param: "limit", Error: "must be non-negative"})
+		return readWindowError("limit", "must be non-negative")
 	}
 	if q.offset < 0 {
-		return errors.BadRequest.WithData(&errors.ParamError{Param: "offset", Error: "must be non-negative"})
+		return readWindowError("offset", "must be non-negative")
 	}
 	return nil
 }

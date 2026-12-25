@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -82,6 +83,38 @@ func BenchmarkReadWindowFilteredBatch(b *testing.B) {
 		v, err := q.AggregateBatch(b.Context(), specs...)
 		if err != nil || len(v) != 2 || v[0] != 42 || v[1] != 42 {
 			b.Fatal(v, err)
+		}
+	}
+}
+
+func BenchmarkReadWindowPageWithCount(b *testing.B) {
+	db := &DB{conn: &queryMethodConn{rows: queryMethodRows{value: 42}}}
+	const size = 8
+	for _, page := range []int{1, 2} {
+		terminal := NewQuery(db, "jobs", scanMethodValue, []lux.Condition{lux.NewIntField("owner").Eq(2)}).
+			Select("id").OrderBy("score DESC")
+		chain := *terminal
+		for _, read := range []struct {
+			name string
+			run  func(context.Context) ([]*int64, int64, error)
+		}{
+			{"chain", func(ctx context.Context) ([]*int64, int64, error) {
+				return chain.Limit(size).Offset((page - 1) * size).AllWithCount(ctx)
+			}},
+			{"terminal", func(ctx context.Context) ([]*int64, int64, error) {
+				return terminal.PageWithCount(ctx, page, size)
+			}},
+		} {
+			b.Run(strconv.Itoa(page)+"/"+read.name, func(b *testing.B) {
+				b.ReportAllocs()
+				ctx := b.Context()
+				for b.Loop() {
+					rows, total, err := read.run(ctx)
+					if err != nil || len(rows) != 1 || total != 42 || *rows[0] != 42 {
+						b.Fatal(rows, total, err)
+					}
+				}
+			})
 		}
 	}
 }

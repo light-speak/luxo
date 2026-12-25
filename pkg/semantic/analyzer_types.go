@@ -21,7 +21,7 @@ func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, s
 		return a.types["Boolean"]
 	}
 	if a.types[target.Name] == nil {
-		a.addErrorWithSuggestion(target.Pos, UnknownTypeCode, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
+		a.addErrorWithSuggestion(target.Pos, unknownTypeError, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
 		return a.types["Boolean"]
 	}
 	resolved := a.resolveNamedType(&ast.TypeRef{Name: target.Name}, target.Pos, 0)
@@ -64,7 +64,7 @@ func (a *Analyzer) resolveInheritance(file *ast.File) bool {
 		for _, parentName := range m.Parents {
 			parent, ok := a.types[parentName]
 			if !ok {
-				a.addErrorWithSuggestion(m.Pos, UnknownTypeCode, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
+				a.addErrorWithSuggestion(m.Pos, unknownTypeError, parentName, "type '%s' not found / 类型 '%s' 未找到", parentName, parentName)
 				continue
 			}
 			if a.isBuiltinIdentityDataType(parent) {

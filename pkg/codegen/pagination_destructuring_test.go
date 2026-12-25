@@ -15,7 +15,7 @@ func TestGeneratedScalarDestructuringPreservesPagination(t *testing.T) {
 			name: "query alias",
 			body: `val (_, rows) = Node.orderBy(id.asc).all()
 return rows`,
-			required: []string{".Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)", "codec.AppendSvarint(req.Buf.B, _luxoPageTotal0)"},
+			required: []string{".PageWithCount(ctx, req.Page, req.PageSize)", "codec.AppendSvarint(req.Buf.B, _luxoPageTotal0)"},
 		},
 		{
 			name: "shadow with manual list",

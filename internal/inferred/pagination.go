@@ -18,14 +18,16 @@ type PaginationPlan struct {
 }
 
 type pageValue struct {
-	owner   ast.Expr
-	queries []ast.Expr
-	bad     bool
-	builder string
-	limited bool
-	object  *pageObject
-	ref     bool
-	opaque  ast.Expr
+	owner        ast.Expr
+	queries      []ast.Expr
+	builder      string
+	opaque       ast.Expr
+	object       *pageObject
+	builderRoot  *ast.CallExpr
+	bad          bool
+	limited      bool
+	ref          bool
+	builderModel bool
 }
 
 type paginationAnalysis struct {
@@ -38,6 +40,7 @@ type paginationAnalysis struct {
 	returns      []pageValue
 	used         map[ast.Expr]bool
 	invalid      map[ast.Expr]token.Position
+	windows      map[*ast.CallExpr]bool
 	active       map[string]bool
 	depth        int
 	publicReturn bool
@@ -267,7 +270,7 @@ func (p *paginationAnalysis) consume(value pageValue, expression ast.Expr) {
 
 func mergePageValues(left, right pageValue) pageValue {
 	left, right = flattenPageObject(left), flattenPageObject(right)
-	value := pageValue{owner: left.owner, builder: left.builder, bad: left.bad || right.bad, limited: left.limited || right.limited, opaque: left.opaque}
+	value := pageValue{owner: left.owner, builder: left.builder, builderRoot: left.builderRoot, bad: left.bad || right.bad, limited: left.limited || right.limited, opaque: left.opaque}
 	if value.opaque == nil {
 		value.opaque = right.opaque
 	}
@@ -276,6 +279,10 @@ func mergePageValues(left, right pageValue) pageValue {
 	}
 	if value.builder == "" {
 		value.builder = right.builder
+		value.builderRoot = right.builderRoot
+	} else if right.builder != "" && value.builderRoot != right.builderRoot {
+		// A conditional rebind may select either builder.
+		value.builderRoot = nil
 	}
 	if len(left.queries) == 0 {
 		value.queries = right.queries
@@ -302,7 +309,7 @@ func (p *paginationAnalysis) builder(expr ast.Expr) pageValue {
 			return binding
 		}
 		if p.models[value.Name] != nil {
-			return pageValue{builder: value.Name}
+			return pageValue{builder: value.Name, builderModel: true}
 		}
 		name := strings.TrimSuffix(value.GetTypeTag(), "QueryBuilder")
 		if strings.HasSuffix(value.GetTypeTag(), "QueryBuilder") && p.models[name] != nil {
@@ -311,9 +318,24 @@ func (p *paginationAnalysis) builder(expr ast.Expr) pageValue {
 	case *ast.CallExpr:
 		if member, ok := value.Func.(*ast.MemberExpr); ok {
 			base := p.builder(member.Object)
+			if base.builderModel {
+				base.builderRoot = value
+				base.builderModel = false
+			}
 			base.limited = base.limited || member.Field == "limit" || member.Field == "offset"
 			return base
 		}
 	}
 	return pageValue{}
+}
+
+// Track bounds by the call that created the builder, shared by its aliases.
+func (p *paginationAnalysis) recordBuilderWindow(value pageValue) bool {
+	if value.limited && value.builderRoot != nil {
+		if p.windows == nil {
+			p.windows = make(map[*ast.CallExpr]bool)
+		}
+		p.windows[value.builderRoot] = true
+	}
+	return value.limited || p.windows[value.builderRoot]
 }

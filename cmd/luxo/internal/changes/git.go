@@ -181,9 +181,7 @@ func localGit(ctx context.Context, directory string, max int64, args ...string) 
 }
 
 func streamLocalGit(ctx context.Context, directory string, input io.Reader, consume func(io.Reader) error, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "--literal-pathspecs"}, args...)...)
-	cmd.Dir = directory
-	cmd.Env = localGitEnvironment()
+	cmd := LocalGitCommand(ctx, directory, args...)
 	cmd.Stdin = input
 	return streamGitOutput(ctx, cmd, consume)
 }
@@ -213,6 +211,15 @@ func streamGitOutput(ctx context.Context, cmd *exec.Cmd, consume func(io.Reader)
 	return nil
 }
 
+// LocalGitCommand sets up Git in the requested project without inheriting another
+// repository's worktree, object store, index, or trace destinations.
+func LocalGitCommand(ctx context.Context, directory string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "--literal-pathspecs"}, args...)...)
+	cmd.Dir = directory
+	cmd.Env = localGitEnvironment()
+	return cmd
+}
+
 func localGitEnvironment() []string {
 	process := os.Environ()
 	env := make([]string, 0, len(process)+7)
@@ -224,7 +231,8 @@ func localGitEnvironment() []string {
 		}
 		switch name {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_PREFIX",
-			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REDIRECT_STDERR", "GIT_REDIRECT_STDOUT":
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE", "GIT_IMPLICIT_WORK_TREE",
+			"GIT_QUARANTINE_PATH", "GIT_REDIRECT_STDERR", "GIT_REDIRECT_STDOUT":
 			continue
 		}
 		env = append(env, variable)

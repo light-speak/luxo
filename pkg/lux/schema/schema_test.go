@@ -744,3 +744,42 @@ func TestInvalidNegativeFieldTypeIsUnknown(t *testing.T) {
 		t.Fatalf("invalid type exported: %s / %v", data, err)
 	}
 }
+
+func TestRegisterModelExtensionKeepsOwnerAndNewRelations(t *testing.T) {
+	for _, ownerFirst := range []bool{true, false} {
+		s := New()
+		owner := &Model{Name: "Article", Module: "news", Description: "Article",
+			Fields:          []Field{{ID: 1, Name: "score", Type: FieldInt, Computed: true}, {ID: 2, Name: "key", PrimaryKey: true, Type: FieldUUID}},
+			ComputedSources: map[string]ComputedSource{"score": {Model: "Vote", Module: "news"}},
+		}
+		projection := &Model{Name: "Article", Module: "news", Fields: []Field{
+			{ID: 1, Name: "score", Type: FieldInt},
+			{ID: 3, Name: "tags", Type: FieldModel, TypeName: "Tag", IsList: true, Relation: true, Module: "tags", ForeignKey: "articleKey"},
+		}}
+		if ownerFirst {
+			if err := s.RegisterModel(owner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.RegisterModelExtension(projection); err != nil {
+			t.Fatal(err)
+		}
+		if !ownerFirst {
+			if s.Models["Article"].FieldByName("score") == nil {
+				t.Fatal("projection must work without the owner")
+			}
+			if err := s.RegisterModel(owner); err != nil {
+				t.Fatal(err)
+			}
+		}
+		article := s.Models["Article"]
+		if len(article.Fields) != 3 || article.Description != "Article" || !article.FieldByName("score").Computed ||
+			article.ComputedSources["score"].Model != "Vote" || article.PrimaryKeyField().Name != "key" ||
+			article.FieldByName("tags").Module != "tags" {
+			t.Fatalf("owner first = %v: %+v", ownerFirst, article)
+		}
+		if err := s.RegisterModelExtension(&Model{Name: "Article", Fields: []Field{{ID: 0, Name: "bad", Type: FieldInt}}}); err == nil || s.Models["Article"] != article {
+			t.Fatal("invalid projection was accepted or modified the registered model")
+		}
+	}
+}

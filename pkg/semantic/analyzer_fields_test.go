@@ -41,8 +41,8 @@ func TestUnknownFieldTypeSuggestion(t *testing.T) {
 	result := analyze(t, `model User { name: Stirng }`)
 	for _, err := range result.Errors {
 		if strings.Contains(err.Message, "Stirng") {
-			if err.Suggestion == "" || !strings.Contains(err.Suggestion, "String") {
-				t.Errorf("expected suggestion 'String', got %q", err.Suggestion)
+			if err.Suggestion() == "" || !strings.Contains(err.Suggestion(), "String") {
+				t.Errorf("expected suggestion 'String', got %q", err.Suggestion())
 			}
 			return
 		}
@@ -365,8 +365,8 @@ func TestFieldNotFoundSuggestion(t *testing.T) {
 	for _, err := range result.Errors {
 		if strings.Contains(err.Message, "has no field 'nme'") {
 			found = true
-			if err.Suggestion == "" || !strings.Contains(err.Suggestion, "name") {
-				t.Errorf("expected suggestion containing 'name', got %q", err.Suggestion)
+			if err.Suggestion() == "" || !strings.Contains(err.Suggestion(), "name") {
+				t.Errorf("expected suggestion containing 'name', got %q", err.Suggestion())
 			}
 		}
 	}

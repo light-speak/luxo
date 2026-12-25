@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,93 @@ func TestReadWindowZeroLimit(t *testing.T) {
 	}
 	if rows, total, err := q.Limit(1).AllWithCount(ctx); err != nil || total != 3 || len(rows) != 1 || *rows[0] != 5 {
 		t.Errorf("reuse = %v, total = %d, err = %v", rows, total, err)
+	}
+}
+
+func TestReadWindowPageWithCount(t *testing.T) {
+	q := rankedItems(t)
+	for _, tc := range []struct {
+		page, size int
+		scores     []int64
+	}{
+		{2, 0, []int64{7, 5, 3}},
+		{1, 2, []int64{7, 5}},
+		{2, 2, []int64{3}},
+		{math.MaxInt, 2, nil},
+	} {
+		rows, total, err := q.PageWithCount(t.Context(), tc.page, tc.size)
+		if err != nil || total != 3 || len(rows) != len(tc.scores) {
+			t.Fatalf("page %d size %d: rows=%v total=%d err=%v", tc.page, tc.size, rows, total, err)
+		}
+		for i, want := range tc.scores {
+			if *rows[i] != want {
+				t.Errorf("page %d size %d: score=%d want=%d", tc.page, tc.size, *rows[i], want)
+			}
+		}
+		if n, err := q.Count(t.Context()); err != nil || n != 3 {
+			t.Fatalf("page changed the receiver: count=%d err=%v", n, err)
+		}
+	}
+}
+
+func TestReadWindowPageBeyondOffsetRange(t *testing.T) {
+	// A 32-bit builder cannot represent this offset, even though the table
+	// can hold enough rows for the requested page to be nonempty.
+	const page, size = math.MaxInt32, 2
+	const offset = int64(page-1) * size
+	conn := &queryMethodConn{rows: queryMethodRows{value: offset + 1}}
+	q := NewQuery(&DB{conn: conn}, "ranked_items", scanMethodValue, nil)
+	_, _, err := q.pageBeyondOffset(t.Context(), page, size)
+	assertReadWindowParamError(t, err, "page")
+	conn.rows.value = offset
+	rows, total, err := q.pageBeyondOffset(t.Context(), page, size)
+	if err != nil || total != offset || len(rows) != 0 {
+		t.Fatalf("offset at end: rows=%v total=%d err=%v", rows, total, err)
+	}
+}
+
+func TestReadWindowPageRejectsConflicts(t *testing.T) {
+	base := rankedItems(t)
+	for _, tt := range []struct {
+		name      string
+		configure func(*Query[int64])
+	}{
+		{"limit", func(q *Query[int64]) { q.Limit(1) }},
+		{"zero limit", func(q *Query[int64]) { q.Limit(0) }},
+		{"offset", func(q *Query[int64]) { q.Offset(1) }},
+		{"zero offset", func(q *Query[int64]) { q.Offset(0) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q := *base
+			tt.configure(&q)
+			before, err := q.Count(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = q.PageWithCount(t.Context(), 1, 0)
+			assertReadWindowParamError(t, err, "page")
+			if after, err := q.Count(t.Context()); err != nil || after != before {
+				t.Fatalf("conflict modified the receiver: before=%d after=%d err=%v", before, after, err)
+			}
+		})
+	}
+	for _, bounds := range []struct {
+		page, size int
+		param      string
+	}{{0, 1, "page"}, {-1, 1, "page"}, {1, -1, "pageSize"}} {
+		_, _, err := base.PageWithCount(t.Context(), bounds.page, bounds.size)
+		assertReadWindowParamError(t, err, bounds.param)
+	}
+}
+
+func assertReadWindowParamError(t *testing.T, err error, param string) {
+	t.Helper()
+	var app *luxerrors.AppError
+	if !errors.As(err, &app) || app.Code != 400 {
+		t.Fatalf("%s = %v, want BadRequest", param, err)
+	}
+	if detail, ok := app.Data.(*luxerrors.ParamError); !ok || detail.Param != param {
+		t.Fatalf("%s detail = %v", param, app.Data)
 	}
 }
 

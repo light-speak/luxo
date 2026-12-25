@@ -9,6 +9,8 @@ import (
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
+const paginatedQuerySuffix = ".PageWithCount(ctx, req.Page, req.PageSize)"
+
 func (g *GeneratorContext) preparePaginationPlans(result *semantic.Result) error {
 	g.paginationPlans = nil
 	needed := false

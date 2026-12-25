@@ -176,6 +176,7 @@ func (p *paginationAnalysis) call(call *ast.CallExpr) pageValue {
 		return arguments
 	}
 	if value := p.builder(call); value.builder != "" {
+		p.recordBuilderWindow(value)
 		return value
 	}
 	return p.unknownObject(call)
@@ -199,7 +200,7 @@ func (p *paginationAnalysis) query(call *ast.CallExpr) (pageValue, bool) {
 	for _, argument := range call.Args {
 		base.limited = base.limited || argument.Name == "limit" || argument.Name == "offset"
 	}
-	value := pageValue{owner: call, queries: []ast.Expr{call}, bad: base.limited || member.Field == "load"}
+	value := pageValue{owner: call, queries: []ast.Expr{call}, bad: p.recordBuilderWindow(base) || member.Field == "load"}
 	p.queries = append(p.queries, call)
 	return value, true
 }
