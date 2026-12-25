@@ -101,8 +101,8 @@ func relationQueryModel(expr ast.Expr, models map[string]*ast.ModelDecl) (string
 	}
 	switch member.Field {
 	case "find", "findMany", "findFirst", "first", "all", "load":
-		name := strings.TrimSuffix(member.Object.GetTypeTag(), "QueryBuilder")
-		if root, ok := member.Object.(*ast.Ident); ok && models[root.Name] != nil {
+		name := ast.QueryReceiverModelName(member.Object)
+		if root, ok := member.Object.(*ast.Ident); ok && name == "" && models[root.Name] != nil {
 			name = root.Name
 		}
 		return name, modelHasStoredRelations(models[name], models)

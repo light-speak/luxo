@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -20,13 +21,88 @@ func bodyCallsScopedFunction(body *ast.Block, functions map[string]bool) bool {
 	}
 	found := false
 	ast.WalkExprs(body, func(expr ast.Expr) {
-		if call, ok := expr.(*ast.CallExpr); ok {
-			if name, ok := call.Func.(*ast.Ident); ok && functions[name.Name] {
-				found = true
-			}
-		}
+		found = found || callsScopedFunction(expr, functions)
 	})
 	return found
+}
+
+func callsScopedFunction(expr ast.Expr, functions map[string]bool) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	name, ok := call.Func.(*ast.Ident)
+	return ok && functions[name.Name]
+}
+
+// Scope arguments are evaluated by the query handler, outside the API body AST.
+func queryScopesCallScopedFunction(api *ast.ApiDecl, models map[string]*ast.ModelDecl, inferredModel string, functions map[string]bool) bool {
+	if len(functions) == 0 {
+		return false
+	}
+	for _, directive := range api.Directives {
+		if directive.Name != "scope" {
+			continue
+		}
+		for _, argument := range directive.Args {
+			name := inferred.ScopeApplicationName(argument)
+			if name == "" {
+				continue
+			}
+			model := inferredModel
+			if model == "" {
+				model = argument.Value.GetTypeTag()
+			}
+			if queryScopeMatchesModel(argument, model) && selectedScopeCallsScopedFunction(name, model, models, functions) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func selectedScopeCallsScopedFunction(name, model string, models map[string]*ast.ModelDecl, functions map[string]bool) bool {
+	if model != "" {
+		return modelScopeCallsScopedFunction(models[model], name, functions)
+	}
+	// A scope reference without analysis metadata can match any queried model.
+	for _, candidate := range models {
+		if modelScopeCallsScopedFunction(candidate, name, functions) {
+			return true
+		}
+	}
+	return false
+}
+
+func modelScopeCallsScopedFunction(model *ast.ModelDecl, name string, functions map[string]bool) bool {
+	if model == nil {
+		return false
+	}
+	for _, scope := range model.Scopes {
+		if scope.Name == name && scopeArgumentsCallScopedFunction(scope.Expr, functions) {
+			return true
+		}
+	}
+	return false
+}
+
+func scopeArgumentsCallScopedFunction(expr ast.Expr, functions map[string]bool) bool {
+	found := false
+	visit := func(value ast.Expr) { found = found || callsScopedFunction(value, functions) }
+	for expr != nil {
+		_, args, receiver, _ := inferred.ScopeQueryModifier(expr)
+		for _, argument := range args {
+			if argument == nil {
+				continue
+			}
+			ast.WalkExpr(argument.Value, visit)
+			if found {
+				return true
+			}
+		}
+		expr = receiver
+	}
+	return false
 }
 
 // A block isolates temporary bindings from every user parameter and local.

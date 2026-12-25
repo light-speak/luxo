@@ -80,6 +80,8 @@ func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType
 		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && a.resultOperand == 0 {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
 		}
+	} else if expr.IsQueryBuilderType() {
+		expr.SetTypeMetadata("", false, false, false, false)
 	}
 }
 
@@ -172,8 +174,7 @@ func (a *Analyzer) setExprResolvedType(expr ast.Expr, resolved *ResolvedType) {
 	if expr == nil || resolved == nil {
 		return
 	}
-	expr.SetTypeMetadata(resolved.Name, resolved.Nullable, resolved.IsList,
-		resolved.Kind == TypeModel || resolved.Kind == TypeQueryBuilder, resolved.Kind == TypeEnum)
+	setExprTypeTags(expr, resolved)
 	// Result is a transient error ABI; only its unwrapped value reaches codegen.
 	if len(resolved.TypeArgs) > 0 && resolved.Name != "Result" {
 		if a.genericExprTypes == nil {
@@ -183,6 +184,15 @@ func (a *Analyzer) setExprResolvedType(expr ast.Expr, resolved *ResolvedType) {
 	} else if a.genericExprTypes != nil {
 		delete(a.genericExprTypes, expr)
 	}
+}
+
+func setExprTypeTags(expr ast.Expr, resolved *ResolvedType) {
+	if resolved.Kind == TypeQueryBuilder {
+		expr.SetQueryBuilderTypeMetadata(resolved.Name, resolved.Nullable, resolved.IsList)
+		return
+	}
+	expr.SetTypeMetadata(resolved.Name, resolved.Nullable, resolved.IsList,
+		resolved.Kind == TypeModel, resolved.Kind == TypeEnum)
 }
 
 func isEmptyListExpr(expr ast.Expr) bool {

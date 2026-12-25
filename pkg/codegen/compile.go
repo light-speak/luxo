@@ -158,7 +158,8 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	if scopeFunctions == nil && len(functions) > 0 {
 		scopeFunctions = collectScopeAwareFunctions(functions)
 	}
-	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) {
+	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
+		queryScopesCallScopedFunction(api, models, "", scopeFunctions) {
 		writeRequestScope(b, "\t\t", "ctx")
 	}
 
@@ -468,6 +469,7 @@ type valType struct {
 	isList    bool         // true if this is a list (e.g., []*Model)
 	isChan    bool         // true if this is a channel (Channel<T>)
 	nullable  bool         // true if this is a pointer type (nullable param/field)
+	isBuilder bool         // Not a model value, even if its type tag is also a model name.
 	sealedTag uint16       // Active case proven by the nearest sealed when branch.
 	name      string       // model name or luxo type name (Int/String/Boolean/Float)
 }
@@ -484,16 +486,18 @@ func (c *compiler) valTypeFromExpr(expr ast.Expr) (valType, bool) {
 	if expr == nil || expr.GetTypeTag() == "" {
 		return valType{}, false
 	}
-	_, isModel := c.models[expr.GetTypeTag()]
+	builder := expr.IsQueryBuilderType()
+	isModel := !builder && c.models[expr.GetTypeTag()] != nil
 	_, isObject := expr.(*ast.ObjectExpr)
 	return valType{
-		typeRef:  c.genericTypeRef(expr),
-		isChan:   expr.GetTypeTag() == "Channel" && !expr.IsNullable() && !expr.IsListType(),
-		isModel:  isModel,
-		isValue:  isModel && isObject,
-		isList:   expr.IsListType(),
-		nullable: expr.IsNullable(),
-		name:     expr.GetTypeTag(),
+		typeRef:   c.genericTypeRef(expr),
+		isChan:    expr.GetTypeTag() == "Channel" && !expr.IsNullable() && !expr.IsListType(),
+		isModel:   isModel,
+		isBuilder: builder,
+		isValue:   isModel && isObject,
+		isList:    expr.IsListType(),
+		nullable:  expr.IsNullable(),
+		name:      expr.GetTypeTag(),
 	}, true
 }
 
@@ -1950,6 +1954,13 @@ collect:
 	return chain
 }
 
+// The analyzer tags each valid scope name with its model. Untyped
+// declarations still go through the generator's structural checks.
+func queryScopeMatchesModel(arg *ast.NamedArg, model string) bool {
+	owner := arg.Value.GetTypeTag()
+	return owner == "" || owner == model
+}
+
 // Explicit and name-derived handlers share the same scope lowering.
 func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requireAll bool) bool {
 	if c.api == nil {
@@ -1974,7 +1985,7 @@ func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requ
 			}
 			matched := false
 			for _, scope := range scopes {
-				if scope.Name == name {
+				if scope.Name == name && queryScopeMatchesModel(arg, modelName) {
 					c.compileScopeExpr(b, modelName, scope)
 					matched = true
 				}

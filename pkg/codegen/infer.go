@@ -79,6 +79,9 @@ func (h *inferredHandlers) scopedQuery(b *strings.Builder, api *ast.ApiDecl, mod
 	if needsConditions {
 		writeStringParts(&query, "app.", model.Name, ".Where(conds...)")
 	}
+	if queryScopesCallScopedFunction(api, c.models, model.Name, h.scopeFunctions) {
+		writeRequestScope(b, c.indent, "ctx")
+	}
 	c.compileQueryScopes(&query, model.Name, true)
 	return query.String()
 }

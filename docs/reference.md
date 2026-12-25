@@ -360,8 +360,11 @@ Use scope names directly. For a variable filter, use `.where(...)` in the
 API body. Set each limit and offset in one place. An inferred page already
 supplies both. A scoped query cannot silently override either value.
 
-`@scope` filters direct model queries in the API. It does not propagate to
-helper functions or constrain inserts via `create` and `createMany`.
+`@scope` filters direct queries on one model. For an API returning a model
+or a list of models, that model owns the scope. Other return types require
+one identifiable query model. Queries on other models keep their own filters
+even if they declare a scope with the same name. The scope does not propagate
+to helper functions or constrain inserts via `create` and `createMany`.
 For the scoped model, use `find` instead of `load`. The compiler rejects
 `load` because the shared loader cannot apply the filter.
 To modify a matching row, use a query such as

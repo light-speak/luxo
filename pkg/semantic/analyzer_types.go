@@ -1138,6 +1138,9 @@ func (a *Analyzer) checkQueryScopes(api *ast.ApiDecl, modelName string, scopes [
 			if scope == nil {
 				continue
 			}
+			// Bind the scope reference to its owner. A second model in the
+			// same handler may expose a different scope with the same name.
+			argument.Value.SetTypeTag(modelName)
 			conflict := window.conflict(scope, query)
 			if conflict == "" {
 				continue

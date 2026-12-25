@@ -1,10 +1,6 @@
 package semantic
 
-import (
-	"strings"
-
-	"github.com/light-speak/luxo/pkg/ast"
-)
+import "github.com/light-speak/luxo/pkg/ast"
 
 func (a *Analyzer) checkExplicitScopeUses(api *ast.ApiDecl, model string, window inferredScopeWindow) {
 	hasWindow := window.limit || window.offset
@@ -18,7 +14,7 @@ func (a *Analyzer) checkExplicitScopeUses(api *ast.ApiDecl, model string, window
 		if !ok {
 			return
 		}
-		if target, ok := call.Func.(*ast.MemberExpr); ok && !target.DeclaredField && target.Field == "load" && scopedWindowMember(call, target, model) {
+		if target, ok := call.Func.(*ast.MemberExpr); ok && !target.DeclaredField && target.Field == "load" && ast.QueryReceiverModelName(target.Object) == model {
 			a.addError(call.Pos, "@scope cannot filter load for '%s'. Use find or an explicit filtered query / @scope 不能限定 '%s' 的 load，请使用 find 或显式带条件的查询", model, model)
 			return
 		}
@@ -42,7 +38,7 @@ func (a *Analyzer) checkExplicitScopeUses(api *ast.ApiDecl, model string, window
 func explicitScopeWindowConflict(call *ast.CallExpr, model string, window inferredScopeWindow) string {
 	switch target := call.Func.(type) {
 	case *ast.MemberExpr:
-		if target.DeclaredField || !scopedWindowMember(call, target, model) {
+		if target.DeclaredField || ast.QueryReceiverModelName(target.Object) != model {
 			return ""
 		}
 		return queryScopeWindowConflict(target.Field, call.Args, window)
@@ -58,28 +54,7 @@ func explicitScopeWindowConflict(call *ast.CallExpr, model string, window inferr
 }
 
 func isScopedWindowModel(value ast.Expr, model string) bool {
-	return value.IsModelType() && !value.IsListType() && value.GetTypeTag() == model
-}
-
-func scopedWindowMember(call *ast.CallExpr, member *ast.MemberExpr, model string) bool {
-	switch member.Field {
-	case "limit", "offset":
-		// These methods produce a builder. Its result distinguishes a concrete
-		// model named ItemQueryBuilder from a builder for Item.
-		base, builder := strings.CutSuffix(call.GetTypeTag(), "QueryBuilder")
-		return call.IsModelType() && builder && base == model
-	case "find", "findFirst", "findMany", "first":
-		return call.IsModelType() && call.GetTypeTag() == model
-	}
-	value := member.Object
-	if isScopedWindowModel(value, model) {
-		return true
-	}
-	if !value.IsModelType() || value.IsListType() {
-		return false
-	}
-	base, builder := strings.CutSuffix(value.GetTypeTag(), "QueryBuilder")
-	return builder && base == model
+	return value.IsModelType() && !value.IsListType() && !value.IsQueryBuilderType() && value.GetTypeTag() == model
 }
 
 func queryScopeWindowConflict(method string, args []*ast.NamedArg, window inferredScopeWindow) string {

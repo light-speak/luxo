@@ -408,6 +408,34 @@ func TestAwaitReadQueryPhaseChecksPreparation(t *testing.T) {
 	}
 }
 
+func TestQueryBuilderIdentityDoesNotDependOnTypeSpelling(t *testing.T) {
+	c := newCompiler(makeModels("Item", "ItemQueryBuilder"))
+	row := &ast.Ident{Name: "row"}
+	row.SetTypeMetadata("ItemQueryBuilder", false, false, true, false)
+	if c.generationTypes().awaitQueryAlias(row) != nil || c.awaitQueryReceiver(row, nil) {
+		t.Fatal("row with a builder-like name was prepared as a query")
+	}
+	rowCall := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Item"}, Field: "where"}}
+	rowCall.SetQueryBuilderTypeMetadata("ItemQueryBuilder", false, false)
+	if !c.awaitQueryBuilder(rowCall) || c.awaitQueryBuilder(row) {
+		t.Fatal("await prepared the wrong receiver for a colliding builder name")
+	}
+	binding, ok := c.valTypeFromExpr(rowCall)
+	if !ok || binding.isModel {
+		t.Fatal("query alias was emitted as a model instance")
+	}
+	c.vars["query"] = binding
+	if got := c.queryAliasModel("query"); got != "Item" {
+		t.Fatalf("query resolved to %q", got)
+	}
+	for _, bad := range []string{"Item", "MissingQueryBuilder"} {
+		c.vars["bad"] = valType{name: bad, isBuilder: true}
+		if got := c.queryAliasModel("bad"); got != "" {
+			t.Errorf("invalid builder %q resolved to %q", bad, got)
+		}
+	}
+}
+
 func TestAwaitReadQueryPhaseChecksInjectedScopes(t *testing.T) {
 	c := newCompiler(makeModels("Entry"))
 	c.models["Entry"].Scopes = []*ast.ScopeDecl{
@@ -423,6 +451,12 @@ func TestAwaitReadQueryPhaseChecksInjectedScopes(t *testing.T) {
 	query := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Entry"}, Field: "count"}}
 	if !c.awaitQueryTerminal(query) {
 		t.Fatal("a local scalar scope prevented preparation")
+	}
+	otherScope := &ast.Ident{Name: "blocking"}
+	otherScope.SetTypeTag("Other")
+	c.api.Directives[1].Args = []*ast.NamedArg{{Value: otherScope}}
+	if !c.awaitQueryTerminal(query) {
+		t.Fatal("a same-named scope on a different model prevented query preparation")
 	}
 	c.api.Directives[1].Args = nil
 	if c.awaitQueryTerminal(query) {

@@ -225,12 +225,15 @@ func selectedQueryModel(call *ast.CallExpr, models map[string]*ast.ModelDecl) st
 	if !ok || member.Field != "select" || len(call.Args) != 0 {
 		return ""
 	}
+	if member.Object.IsQueryBuilderType() {
+		name := ast.QueryReceiverModelName(member.Object)
+		if models[name] == nil {
+			return ""
+		}
+		return name
+	}
 	if root, ok := member.Object.(*ast.Ident); ok && models[root.Name] != nil {
 		return root.Name
-	}
-	name := strings.TrimSuffix(member.Object.GetTypeTag(), "QueryBuilder")
-	if member.Object.GetTypeTag() != name && models[name] != nil {
-		return name
 	}
 	return ""
 }

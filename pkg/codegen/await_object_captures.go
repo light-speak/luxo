@@ -1,10 +1,6 @@
 package codegen
 
-import (
-	"strings"
-
-	"github.com/light-speak/luxo/pkg/ast"
-)
+import "github.com/light-speak/luxo/pkg/ast"
 
 // Different local slots can hold references to the same object. Use the DSL
 // type of each reachable storage object when its identity is not known.
@@ -74,7 +70,7 @@ func (a *awaitObjectCaptures) begin(c *compiler) {
 }
 
 func (a *awaitObjectCaptures) preparesQueryBuilder(call *ast.CallExpr) bool {
-	if !strings.HasSuffix(call.GetTypeTag(), "QueryBuilder") {
+	if !call.IsQueryBuilderType() {
 		return false
 	}
 	// Receiver analysis needs lexical metadata without the emission state.
@@ -129,7 +125,7 @@ func (a *awaitObjectCaptures) pointerRoot(expr ast.Expr, model string, shadow ma
 	if v.name != model || v.isValue || v.isList {
 		return ""
 	}
-	if !v.isModel && !strings.HasSuffix(v.name, "QueryBuilder") {
+	if !v.isModel && !v.isBuilder {
 		return ""
 	}
 	return ident.Name

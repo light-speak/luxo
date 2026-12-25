@@ -64,10 +64,11 @@ func TestScopeExpansionRejectsCycles(t *testing.T) {
 }`
 	for _, sample := range []struct {
 		name, source, path string
+		unbound            bool
 	}{
-		{"direct", self + scopedCycleAPI, "Probe.allowed -> Probe.allowed"},
-		{"await", self + scopedAwaitCycleAPI, "Probe.allowed -> Probe.allowed"},
-		{"indirect", `model Probe @noTime {
+		{"direct", self + scopedCycleAPI, "Probe.allowed -> Probe.allowed", false},
+		{"await", self + scopedAwaitCycleAPI, "Probe.allowed -> Probe.allowed", false},
+		{"unbound_indirect", `model Probe @noTime {
  id: Int @id
  flag: Boolean
  scope allowed = where(flag: Gate.count() > 0)
@@ -76,12 +77,12 @@ model Gate @noTime {
  id: Int @id
  flag: Boolean
  scope allowed = where(flag: Probe.count() > 0)
-}` + scopedCycleAPI, "Probe.allowed -> Gate.allowed -> Probe.allowed"},
+}` + scopedCycleAPI, "Probe.allowed -> Gate.allowed -> Probe.allowed", true},
 	} {
 		if child != "" {
 			if child == sample.name {
 				debug.SetMaxStack(256 << 10)
-				assertScopeExpansionError(t, sample.source, sample.path)
+				assertScopeExpansionError(t, sample.source, sample.path, sample.unbound)
 				return
 			}
 			continue
@@ -94,20 +95,20 @@ model Gate @noTime {
 			}
 			// Once the bounded child proves termination, cover the generation
 			// error in this process as well.
-			assertScopeExpansionError(t, sample.source, sample.path)
+			assertScopeExpansionError(t, sample.source, sample.path, sample.unbound)
 		})
 	}
 }
 
-func assertScopeExpansionError(t *testing.T, source, path string) {
+func assertScopeExpansionError(t *testing.T, source, path string, unbound bool) {
 	t.Helper()
-	generated, err := generateScopeExpansion(t, source)
+	generated, err := generateScopeExpansion(t, source, unbound)
 	if generated != nil || err == nil || !strings.Contains(err.Error(), "permission.luxo:") || !strings.Contains(err.Error(), path) {
 		t.Fatalf("scope cycle %s: generated=%v, error=%v", path, generated != nil, err)
 	}
 }
 
-func TestScopeExpansionPreservesNestedFilters(t *testing.T) {
+func TestScopeExpansionPreservesNestedQueryOwnership(t *testing.T) {
 	generated, err := generateScopeExpansion(t, `model Probe @noTime {
  id: Int @id
  flag: Boolean
@@ -116,24 +117,29 @@ func TestScopeExpansionPreservesNestedFilters(t *testing.T) {
 model Gate @noTime {
  id: Int @id
  flag: Boolean
- scope allowed = where(flag: true)
-}`+scopedCycleAPI)
+ scope allowed = where(flag: Probe.count() > 0)
+}`+scopedCycleAPI, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(generated.Files["handler.gen.go"])
-	if strings.Count(text, "app.Gate.Where(GateWhere.Flag.Eq(true)).Count(ctx)") != 2 ||
+	if strings.Count(text, "app.Gate.Count(ctx)") != 2 || strings.Contains(text, "app.Gate.Where(") ||
 		strings.Count(text, "app.Probe.Where(ProbeWhere.Flag.Eq(") != 2 {
-		t.Fatalf("scope filters missing from nested query:\n%s", text)
+		t.Fatalf("only Probe should receive the declared filter:\n%s", text)
 	}
 	runGeneratedCompilation(t, generated, "package generated\n")
 }
 
-func generateScopeExpansion(t *testing.T, source string) (*GenerateResult, error) {
+func generateScopeExpansion(t *testing.T, source string, unbound bool) (*GenerateResult, error) {
 	t.Helper()
 	result := analyzePermissionFixture(t, source)
 	if len(result.Errors) != 0 {
 		t.Fatal(result.Errors)
+	}
+	if unbound {
+		// A caller supplying an unbound AST must still get a bounded
+		// diagnostic instead of overflowing the stack during generation.
+		result.Files[0].APIs[0].Directives[0].Args[0].Value.SetTypeTag("")
 	}
 	ids := StableIDs{ModelFields: map[string]map[string]int{
 		"Probe": {"id": 1, "flag": 2},

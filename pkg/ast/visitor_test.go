@@ -108,10 +108,35 @@ func TestSetTypeMetadataPreservesFlowTags(t *testing.T) {
 	if expr.GetTypeTag() != "Account" || !expr.IsNullable() || !expr.IsListType() || !expr.IsModelType() || expr.IsEnumType() {
 		t.Fatalf("wrong inferred type metadata: %+v", node.TypeTagged)
 	}
+	expr.SetQueryBuilderTypeMetadata("AccountQueryBuilder", false, false)
+	if !expr.IsQueryBuilderType() || !expr.IsModelType() || expr.GetTypeTag() != "AccountQueryBuilder" {
+		t.Fatal("query builder tag was not retained")
+	}
 	expr.SetTypeMetadata("Role", false, false, false, true)
 	if expr.GetTypeTag() != "Role" || expr.IsNullable() || expr.IsListType() || expr.IsModelType() || !expr.IsEnumType() ||
-		!node.NarrowedTag || !node.ResultValueNullable {
+		expr.IsQueryBuilderType() || !node.NarrowedTag || !node.ResultValueNullable {
 		t.Fatalf("updating inferred type changed unrelated flow tags: %+v", node.TypeTagged)
+	}
+}
+
+func TestQueryReceiverModelName(t *testing.T) {
+	for _, sample := range []struct {
+		label    string
+		receiver Expr
+		want     string
+	}{
+		{label: "missing"},
+		{label: "untyped", receiver: &Ident{Name: "ItemQueryBuilder"}},
+		{label: "concrete", receiver: &Ident{TypeTagged: TypeTagged{TypeTag: "ItemQueryBuilder", ModelTypeTag: true}}, want: "ItemQueryBuilder"},
+		{label: "builder", receiver: &Ident{TypeTagged: TypeTagged{TypeTag: "ItemQueryBuilder", ModelTypeTag: true, QueryBuilderTypeTag: true}}, want: "Item"},
+		{label: "malformed builder", receiver: &Ident{TypeTagged: TypeTagged{TypeTag: "Item", ModelTypeTag: true, QueryBuilderTypeTag: true}}},
+		{label: "model list", receiver: &Ident{TypeTagged: TypeTagged{TypeTag: "Item", ModelTypeTag: true, ListTypeTag: true}}},
+	} {
+		t.Run(sample.label, func(t *testing.T) {
+			if got := QueryReceiverModelName(sample.receiver); got != sample.want {
+				t.Fatalf("receiver model = %q, want %q", got, sample.want)
+			}
+		})
 	}
 }
 

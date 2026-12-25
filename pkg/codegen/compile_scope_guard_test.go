@@ -24,10 +24,12 @@ api readAndInsert(id: Int): ScopeItem @scope(allowedRows) {
 }
 model Other @noTime {
  id: Int @id
- scope allowedRows = where(id > 2)
+ scope allowedRows = where(id > 2).offset(8)
 }
 api readAndLoad(id: Int): ScopeItem @scope(allowedRows) {
  Other.load(id)
+ Other.where(id: id).offset(1).deleteMany()
+ Other.count()
  return ScopeItem.find(id)
 }
 `)
@@ -58,10 +60,29 @@ api readAndLoad(id: Int): ScopeItem @scope(allowedRows) {
 	if count := strings.Count(handler, "ScopeItemWhere.Allowed.Eq(true)"); count != 3 {
 		t.Fatalf("scope applied %d times, want 3", count)
 	}
-	if strings.Contains(handler, "OtherWhere.Id.Gt(2)") {
-		t.Fatal("the scope for ScopeItem reached the unrelated loader")
+	if strings.Contains(handler, "OtherWhere.Id.Gt(2)") || strings.Contains(handler, ".Offset(8)") {
+		t.Fatal("the scope for ScopeItem reached a query on a different model with the same scope name")
 	}
 	runGeneratedCompilation(t, generated, "package generated\n")
+}
+
+func TestGeneratedQueryAliasWithSameNamedModel(t *testing.T) {
+	runGeneratedFixture(t, `
+model Item @noTime { id: Int @id value: Int }
+model ItemQueryBuilder @noTime {
+  id: Int @id
+  other: String
+  scope active = where(id > 0)
+}
+api updateAndRead(): [ItemQueryBuilder] @scope(active) {
+  val query = Item.where(id > 0)
+  query.update(value: 1)
+  return ItemQueryBuilder.all()
+}
+`, "package generated\n", StableIDs{ModelFields: map[string]map[string]int{
+		"Item":             {"id": 1, "value": 2},
+		"ItemQueryBuilder": {"id": 1, "other": 2},
+	}})
 }
 
 func TestGeneratedScopeQueryWindows(t *testing.T) {
@@ -170,10 +191,24 @@ func assertScopedRow(t *testing.T, router *api.Router, name string, id int64) {
 }
 
 func TestRequiredScopeCannotLoseItsModel(t *testing.T) {
+	for _, test := range []string{"missing", "different owner"} {
+		t.Run(test, func(t *testing.T) {
+			assertRequiredScopeOwner(t, test == "different owner")
+		})
+	}
+}
+
+func assertRequiredScopeOwner(t *testing.T, differentOwner bool) {
+	t.Helper()
 	c := newCompiler(nil)
 	c.api.Directives = []*ast.Directive{{
 		Name: "scope", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "visible"}}},
 	}}
+	if differentOwner {
+		c.models = makeModels("Item")
+		c.models["Item"].Scopes = []*ast.ScopeDecl{{Name: "visible"}}
+		c.api.Directives[0].Args[0].Value.SetTypeTag("Other")
+	}
 	var query strings.Builder
 	defer func() {
 		failure, ok := recover().(*InternalCompilerError)

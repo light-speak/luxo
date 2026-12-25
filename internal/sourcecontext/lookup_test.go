@@ -164,14 +164,31 @@ api shadowed(Order: Order): Int { return Order.count }`})
 	}
 }
 
-func TestLookupFlagsAmbiguousQueryBuilderField(t *testing.T) {
+func TestLookupSeparatesSameNamedModelAndQueryBuilder(t *testing.T) {
 	result := analyze(t, source{"origin/order/action.luxo", `model Order @noTime { id: Int @id count: Int }
 model OrderQueryBuilder @noTime { id: Int @id count: Int }
-api ambiguous(row: OrderQueryBuilder): Int { return row.count }`})
-	got := Lookup(result, "order", "OrderQueryBuilder", "count")
-	assertSites(t, got, nil)
-	if !got.Incomplete {
-		t.Fatal("colliding model and query builder tags should limit coverage")
+api ambiguous(row: OrderQueryBuilder): Int { return row.count }
+api updateOrder(row: Order): Int {
+  val query = Order.where(count: row.count)
+  return query.updateMany(count: 1)
+}
+api updateSameNamedModel(row: OrderQueryBuilder): Int {
+  row.count += 1
+  return OrderQueryBuilder.where(count: row.count).updateMany(count: 1)
+}
+api countSameNamedModel(): Int { return OrderQueryBuilder.count(where: count > 0) }`})
+	builderModel := Lookup(result, "order", "Order", "count")
+	assertSites(t, builderModel, []string{"order.updateOrder:filter:5", "order.updateOrder:read:5", "order.updateOrder:write:6"})
+	assertEntries(t, builderModel, "order.updateOrder")
+	concreteModel := Lookup(result, "order", "OrderQueryBuilder", "count")
+	assertSites(t, concreteModel, []string{
+		"order.ambiguous:read:3", "order.updateSameNamedModel:read:9", "order.updateSameNamedModel:write:9",
+		"order.updateSameNamedModel:filter:10", "order.updateSameNamedModel:read:10", "order.updateSameNamedModel:write:10",
+		"order.countSameNamedModel:filter:12",
+	})
+	assertEntries(t, concreteModel, "order.ambiguous", "order.countSameNamedModel", "order.updateSameNamedModel")
+	if builderModel.Incomplete || concreteModel.Incomplete {
+		t.Fatal("resolved model and query builder identities should retain coverage")
 	}
 }
 
@@ -200,9 +217,12 @@ api saveRow(row: Order): Order { return row.save() }
 api updateAlias(): Int { val q = Order.where(id > 0) return q.updateMany(status: 1) }
 `})
 	got := Lookup(result, "order", "Order", "status")
-	assertSites(t, got, nil)
+	assertSites(t, got, []string{"order.updateAlias:write:4"})
 	if !got.Incomplete {
-		t.Fatal("scopes, instance save and ambiguous query aliases should limit field coverage")
+		t.Fatal("scopes and instance save should limit field coverage")
+	}
+	if got := Lookup(result, "order", "OrderQueryBuilder", "status"); len(got.Sites) != 0 || got.Incomplete {
+		t.Fatalf("unrelated model usage leaked across a builder tag: %+v", got)
 	}
 	if got := Lookup(result, "order", "Order", "absent"); len(got.Sites) != 0 || got.Incomplete {
 		t.Fatalf("non-field lookup produced %+v", got)

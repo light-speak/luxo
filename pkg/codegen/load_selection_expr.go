@@ -2,7 +2,6 @@ package codegen
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/internal/inferred"
@@ -11,7 +10,7 @@ import (
 
 func (a *loadDemandAnalysis) expression(expr ast.Expr) []loadOrigin {
 	origins := a.expressionValue(expr)
-	if a.objectStorage && len(origins) != 0 && origins[0].demand.object == nil && !expr.IsListType() && inferred.StructuredType(expr.GetTypeTag()) && !strings.HasSuffix(expr.GetTypeTag(), "QueryBuilder") {
+	if a.objectStorage && len(origins) != 0 && origins[0].demand.object == nil && !expr.IsListType() && inferred.StructuredType(expr.GetTypeTag()) && !expr.IsQueryBuilderType() {
 		return []loadOrigin{loadObjectOrigin(newLoadObject(origins))}
 	}
 	return origins
@@ -172,7 +171,7 @@ func (a *loadDemandAnalysis) selectedQueryCall(call *ast.CallExpr) ([]loadOrigin
 			return nil, true
 		}
 	}
-	if !a.selectedQueries || !strings.HasSuffix(member.Object.GetTypeTag(), "QueryBuilder") {
+	if !a.selectedQueries || !member.Object.IsQueryBuilderType() {
 		return nil, false
 	}
 	if member.Field == "select" {
@@ -182,7 +181,7 @@ func (a *loadDemandAnalysis) selectedQueryCall(call *ast.CallExpr) ([]loadOrigin
 		a.consume(a.expression(argument.Value))
 	}
 	origins := a.expression(member.Object)
-	if strings.HasSuffix(call.GetTypeTag(), "QueryBuilder") || a.models[call.GetTypeTag()] != nil {
+	if call.IsQueryBuilderType() || a.models[call.GetTypeTag()] != nil {
 		return origins, true
 	}
 	return nil, true

@@ -2190,14 +2190,10 @@ func (s *Server) getCRUDCompletions(doc *Document, pos Position) []CompletionIte
 	if receiver.model == nil || !receiver.allowsMethod(method) {
 		return nil
 	}
-	switch method {
-	case "find", "findMany", "findFirst", "where", "orderBy", "create", "update", "updateMany":
-		return queryFieldCompletions(receiver.model, method, getCRUDParamCompletions(method))
-	case "deleteMany":
+	if method == "deleteMany" {
 		return getCRUDParamCompletions(method)
-	default:
-		return nil
 	}
+	return queryFieldCompletions(doc.Result, receiver.model, method, getCRUDParamCompletions(method))
 }
 
 func getCRUDParamCompletions(funcName string) []CompletionItem {

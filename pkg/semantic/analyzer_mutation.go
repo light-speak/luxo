@@ -38,14 +38,7 @@ func (a *Analyzer) checkMutationSetters(call *ast.CallExpr, scope *Scope) {
 
 func (a *Analyzer) queryModelArguments(call *ast.CallExpr, scope *Scope) (*ResolvedType, []*ast.NamedArg) {
 	if target, ok := call.Func.(*ast.MemberExpr); ok {
-		if !target.Object.IsModelType() {
-			return nil, nil
-		}
-		model := a.types[target.Object.GetTypeTag()]
-		if model == nil {
-			model = a.resolveChainModelType(call, scope)
-		}
-		return model, call.Args
+		return a.types[ast.QueryReceiverModelName(target.Object)], call.Args
 	}
 	if len(call.Args) > 0 && call.Args[0].Name == "" {
 		if name, ok := call.Args[0].Value.(*ast.Ident); ok {
@@ -105,32 +98,18 @@ func (a *Analyzer) modelMutationArgumentError(model *ResolvedType, argument *ast
 
 func (a *Analyzer) mutationSetterField(model *ResolvedType, name string, create bool) (inferred.MutationField, string) {
 	field := model.LookupField(name)
-	if field == nil || field.Type == nil {
-		return inferred.MutationField{}, ""
-	}
-	metadata := inferred.MutationField{TypeName: field.Type.Name, List: field.Type.IsList, Nullable: field.Type.Nullable,
-		Computed: field.Computed || field.IsMethod, Relation: field.Type.Kind == TypeModel}
-	if metadata.Computed || metadata.Relation {
+	metadata := resolvedMutationField(field)
+	if field == nil || field.Type == nil || metadata.Computed || metadata.Relation {
 		return metadata, ""
 	}
-	var generated, internal bool
-	for _, directive := range field.Directives {
-		switch directive {
-		case "auto", "serial":
-			generated = true
-		case "internal":
-			internal = true
-		case "immutable":
-			metadata.Immutable = !create
-		}
-	}
-	if generated && create && field.Type.Kind == TypeInt {
+	immutable, restriction := mutationSetterPolicy(a.files, model.Name, name, field, create)
+	metadata.Immutable = immutable
+	switch restriction {
+	case mutationFieldGeneratedInteger:
 		return metadata, fmt.Sprintf(" cannot set database-generated field '%s.%s' in create / 创建记录时不能指定数据库自增字段 '%s.%s'", model.Name, name, model.Name, name)
-	}
-	if generated || field.Type.Kind == TypeDateTime && (name == "createdAt" || name == "updatedAt") && a.managedOrderField(model.Name, name) {
+	case mutationFieldManaged:
 		return metadata, " cannot set a database-managed field / 不能设置数据库管理的字段"
-	}
-	if internal && create {
+	case mutationFieldInternal:
 		return metadata, " cannot set an internal field / 不能设置内部字段"
 	}
 	return metadata, ""

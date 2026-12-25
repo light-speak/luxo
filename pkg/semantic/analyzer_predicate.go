@@ -323,10 +323,14 @@ func storedOrderField(field *FieldInfo) bool {
 // Managed timestamps have database columns without declared wire fields. Only
 // these missing names need a declaration lookup; normal fields use their type.
 func (a *Analyzer) managedOrderField(model, name string) bool {
+	return managedOrderFieldIn(a.files, model, name)
+}
+
+func managedOrderFieldIn(files []*ast.File, model, name string) bool {
 	if name != "createdAt" && name != "updatedAt" && name != "deletedAt" {
 		return false
 	}
-	for _, file := range a.files {
+	for _, file := range files {
 		for _, declaration := range file.Models {
 			if declaration.Name == model {
 				return inferred.ManagedTimestampName(declaration, name) != ""

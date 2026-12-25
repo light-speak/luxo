@@ -3,7 +3,6 @@ package inferred
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -342,8 +341,7 @@ func (p *paginationAnalysis) builder(expr ast.Expr) pageValue {
 		if p.models[value.Name] != nil {
 			return pageValue{builder: true, builderModel: true}
 		}
-		name := strings.TrimSuffix(value.GetTypeTag(), "QueryBuilder")
-		if strings.HasSuffix(value.GetTypeTag(), "QueryBuilder") && p.models[name] != nil {
+		if value.IsQueryBuilderType() && p.models[ast.QueryReceiverModelName(value)] != nil {
 			return pageValue{builder: true}
 		}
 	case *ast.CallExpr:

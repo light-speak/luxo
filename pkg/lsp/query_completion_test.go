@@ -100,6 +100,61 @@ func TestQueryCompletionOnlySuggestsAcceptedArguments(t *testing.T) {
 	}
 }
 
+func TestQueryCompletionFollowsMutationFieldRules(t *testing.T) {
+	const models = `
+model Related @noTime { id: Int @id managedId: Int }
+model Base @noTime {
+  id: Int @serial
+  createdAt: DateTime
+  inheritedInternal: String @internal
+  inheritedFixed: String @immutable
+  inherited: String
+  overridden: String @internal
+}
+model Middle : Base @noTime {}
+model Alternate : Base @noTime { inherited: String @internal }
+model Managed : Middle, Alternate @soft {
+  updatedAt: DateTime
+  deletedAt: DateTime?
+  secret: String @internal
+  encrypted: String @encrypt
+  digest: String @hash
+  hidden: String @hidden
+  fixed: String @immutable
+  overridden: String
+  where: Boolean
+  label: String
+  related: [Related]
+  val computed: Int get @count(related)
+}
+model Manual : Middle @noTime {
+  id: Int @id
+  updatedAt: DateTime
+}
+model Automatic @noTime { id: UUID @id @auto label: String }
+`
+	for _, test := range []struct {
+		call string
+		want []string
+	}{
+		{"Managed.create(|)", []string{"deletedAt", "digest", "encrypted", "fixed", "hidden", "inherited", "inheritedFixed", "label", "overridden", "where"}},
+		{"row.update(|)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret"}},
+		{"Managed.where(id: 1).update(|)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret"}},
+		{"Managed.updateMany(|)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret", "where"}},
+		{"updateMany(Managed, |)", []string{"deletedAt", "digest", "encrypted", "hidden", "inherited", "inheritedInternal", "label", "overridden", "secret", "where"}},
+		{"create(Manual, |)", []string{"createdAt", "id", "inherited", "inheritedFixed", "updatedAt"}},
+		{"manual.update(|)", []string{"createdAt", "id", "inherited", "inheritedInternal", "overridden", "updatedAt"}},
+		{"Automatic.create(|)", []string{"label"}},
+	} {
+		t.Run(test.call, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, models+"fn write(row: Managed, manual: Manual) { "+test.call+" }")
+			if got := labelsOf(server.getCRUDCompletions(doc, pos)); !slices.Equal(got, test.want) {
+				t.Fatalf("setter suggestions = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func checkQueryCompletionLabels(t *testing.T, completions []CompletionItem, want, absent []string) {
 	t.Helper()
 	labels := labelsOf(completions)
@@ -169,4 +224,37 @@ func TestQueryReceiverCompletionBeforeReanalysis(t *testing.T) {
 	edited.Content = source
 	edited.analysisRevision = 0
 	checkQueryCompletionLabels(t, server.getCompletions(&edited, pos), []string{"save", "delete", "update"}, []string{"deleteMany", "updateMany"})
+}
+
+func TestQueryArgumentCompletionBeforeReanalysis(t *testing.T) {
+	for _, test := range []struct {
+		name, source string
+		want, absent []string
+	}{
+		{"model", "fn edit() { Record.find(|", []string{"where", "order", "label"}, nil},
+		{"row", "fn edit(row: Record) { row.update(|", []string{"label", "secret"}, []string{"where"}},
+		{"chain", "fn edit() { Record.where(id: 1).update(|", []string{"label", "secret"}, []string{"where"}},
+		{"local model shadow", "fn edit(Record: Int) { Record.find(|", nil, []string{"where", "order", "label"}},
+		{"safe model access", "fn edit() { Record?.find(|", nil, []string{"where", "order", "label"}},
+		{"builtin", "fn edit() { findMany(Record, |", []string{"where", "order", "label"}, nil},
+		{"local builtin shadow", "fn edit(findMany: Int) { findMany(Record, |", nil, []string{"where", "order", "label"}},
+		{"ordinary call", "fn edit() { print(|", nil, []string{"where", "order", "label"}},
+		{"no call", "Record|", nil, []string{"where", "order", "label"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, original, _ := relationFixture(t, completionQueryModel+"fn edit() { Record| }")
+			source, pos := markedPosition(t, completionQueryModel+test.source)
+			server.docs.analyzeMu.Lock()
+			defer server.docs.analyzeMu.Unlock()
+			edited := server.docs.Update(original.URI, original.Version+1, source)
+			defer server.docs.debounceTimer.Stop()
+			if edited.analysisRevision != 0 || edited.File != original.File || edited.Result != original.Result {
+				t.Fatal("expected an updated document awaiting analysis")
+			}
+			checkQueryCompletionLabels(t, server.getCRUDCompletions(edited, pos), test.want, test.absent)
+			if test.name == "model" {
+				checkQueryCompletionLabels(t, server.getCompletions(edited, pos), test.want, nil)
+			}
+		})
+	}
 }

@@ -423,17 +423,24 @@ func (a *Analyzer) supportsFilterableType(ref *ast.TypeRef) bool {
 
 // ========== Error Helpers ==========
 
+func diagnosticMessage(format string, args ...any) string {
+	if len(args) == 0 && !strings.Contains(format, "%") {
+		return format
+	}
+	return fmt.Sprintf(format, args...)
+}
+
 func (a *Analyzer) addError(pos token.Position, format string, args ...any) {
 	a.errors = append(a.errors, Error{
 		Pos:     pos,
-		Message: fmt.Sprintf(format, args...),
+		Message: diagnosticMessage(format, args...),
 	})
 }
 
 func (a *Analyzer) addWarning(pos token.Position, format string, args ...any) {
 	a.warnings = append(a.warnings, Warning{
 		Pos:     pos,
-		Message: fmt.Sprintf(format, args...),
+		Message: diagnosticMessage(format, args...),
 	})
 }
 
@@ -441,12 +448,12 @@ func (a *Analyzer) addWarningWithLen(pos token.Position, nameLen int, format str
 	a.warnings = append(a.warnings, Warning{
 		Pos:     pos,
 		NameLen: nameLen,
-		Message: fmt.Sprintf(format, args...),
+		Message: diagnosticMessage(format, args...),
 	})
 }
 
 func (a *Analyzer) addErrorWithSuggestion(pos token.Position, metadata errorMetadata, name string, format string, args ...any) {
-	err := Error{Pos: pos, Message: fmt.Sprintf(format, args...), metadata: metadata}
+	err := Error{Pos: pos, Message: diagnosticMessage(format, args...), metadata: metadata}
 	if closest := a.findClosest(name); closest != "" {
 		details := metadata.diagnosticDetails()
 		details.closest = closest
@@ -589,7 +596,7 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 	case "where", "groupBy", "orderBy", "limit", "offset", "select":
 		return &ResolvedType{
 			Kind:      TypeQueryBuilder,
-			Name:      modelType.Name + "QueryBuilder",
+			Name:      modelType.Name + ast.QueryBuilderTypeSuffix,
 			Fields:    modelType.Fields,
 			ModelType: modelType,
 		}

@@ -226,6 +226,72 @@ api unrelatedWindow(): [Item] @scope(limited) {
 `))
 }
 
+func TestScopeGuardsDistinguishBuilderFromSameNamedModel(t *testing.T) {
+	const models = `
+model Item @noTime {
+  id: Int @id
+  value: Int
+  scope visible = where(id > 0)
+  scope limited = where(id > 0).limit(1)
+}
+model ItemQueryBuilder @noTime {
+  id: Int @id
+  value: Int
+  scope active = where(id > 0)
+}
+`
+	for _, source := range []string{
+		`api selected(): [Item] @scope(limited) { ItemQueryBuilder.count() return Item.all() }`,
+		`api selected(id: Int): [Item] @scope(visible) { ItemQueryBuilder.load(id) return Item.all() }`,
+		`api selected(): [ItemQueryBuilder] @scope(active) {
+  val query = Item.where(id > 0)
+  query.update(value: 1)
+  return ItemQueryBuilder.all()
+}`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			expectNoErrors(t, analyze(t, models+source))
+		})
+	}
+	expectError(t, analyze(t, models+`
+api selected(): [Item] @scope(limited) {
+  val query = Item.where(id > 0)
+  query.count()
+  return Item.all()
+}
+`), "@scope limit conflicts with the query")
+}
+
+func TestQueryBuilderMetadataIsRecomputed(t *testing.T) {
+	initial := analyze(t, `
+model Item @noTime { id: Int @id }
+model ItemQueryBuilder @noTime { id: Int @id }
+fn countRows(): Int {
+  val query = Item.where()
+  return query.count()
+}
+`)
+	expectNoErrors(t, initial)
+	files := initial.Files
+	call := files[0].Functions[0].Body.Stmts[1].(*ast.ReturnStmt).Value.(*ast.CallExpr)
+	receiver := call.Func.(*ast.MemberExpr).Object.(*ast.Ident)
+	if !receiver.IsQueryBuilderType() || ast.QueryReceiverModelName(receiver) != "Item" {
+		t.Fatalf("wrong builder metadata: %+v", receiver.TypeTagged)
+	}
+	receiver.Name = "ItemQueryBuilder"
+	expectNoErrors(t, Analyze(files))
+	if receiver.IsQueryBuilderType() || ast.QueryReceiverModelName(receiver) != "ItemQueryBuilder" {
+		t.Fatalf("wrong concrete model metadata: %+v", receiver.TypeTagged)
+	}
+	receiver.Name = "query"
+	expectNoErrors(t, Analyze(files))
+	receiver.Name = "missing"
+	expectError(t, Analyze(files), "undefined: 'missing'")
+	if receiver.IsQueryBuilderType() || ast.QueryReceiverModelName(receiver) != "" {
+		t.Fatalf("unresolved expression kept its builder metadata: %+v", receiver.TypeTagged)
+	}
+}
+
 func TestScopeRejectsRepeatedWindows(t *testing.T) {
 	for _, method := range []string{"limit", "offset"} {
 		t.Run(method, func(t *testing.T) {

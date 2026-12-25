@@ -33,16 +33,19 @@ type queryCompletionScope struct {
 	listener *ast.OnDecl
 }
 
-func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor editorCursor) []CompletionItem {
-	view := doc
-	if doc.analysisRevision == 0 && doc.Result != nil {
-		// A dot can trigger completion before the debounced analysis publishes
-		// its tokens. Keep the resolved declarations and use current offsets.
-		current := *doc
-		current.Tokens, _ = lexer.New(doc.Content, doc.sourcePath()).Tokenize()
-		current.File = nil
-		view = &current
+func queryCompletionView(doc *Document) *Document {
+	if doc.analysisRevision != 0 || doc.Result == nil {
+		return doc
 	}
+	// Keep resolved declarations while token and AST positions catch up.
+	current := *doc
+	current.Tokens, _ = lexer.New(doc.Content, doc.sourcePath()).Tokenize()
+	current.File = nil
+	return &current
+}
+
+func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor editorCursor) []CompletionItem {
+	view := queryCompletionView(doc)
 	dot := cursor.start - 1
 	if dot > 0 && cursor.source[dot-1] == '?' {
 		dot--
@@ -143,14 +146,21 @@ func unshadowedModelBeforeDot(doc *Document, dot int) queryReceiver {
 // A trailing dot makes the parser drop the declaration. Recover its prefix
 // from the existing tokens so earlier bindings survive an unfinished body.
 func repairMissingMember(doc *Document, dot int) *ast.File {
-	start := dot
+	position := doc.Tokens[dot].Pos
+	position.Offset++
+	position.Col++
+	return repairQueryPrefix(doc, dot+1, position, token.Token{Type: token.Ident, Val: "_completion", Pos: position})
+}
+
+func repairQueryPrefix(doc *Document, end int, position token.Position, suffix ...token.Token) *ast.File {
+	start := end - 1
 	for start >= 0 && !isQueryCompletionCallable(doc.Tokens[start].Type) {
 		start--
 	}
 	if start < 0 {
 		return nil
 	}
-	prefix := doc.Tokens[start : dot+1]
+	prefix := doc.Tokens[start:end]
 	var stack [16]token.Type
 	closers := stack[:0]
 	for _, item := range prefix {
@@ -167,12 +177,9 @@ func repairMissingMember(doc *Document, dot int) *ast.File {
 			}
 		}
 	}
-	tokens := make([]token.Token, 0, len(prefix)+len(closers)+1)
+	tokens := make([]token.Token, 0, len(prefix)+len(closers)+len(suffix))
 	tokens = append(tokens, prefix...)
-	position := doc.Tokens[dot].Pos
-	position.Offset++
-	position.Col++
-	tokens = append(tokens, token.Token{Type: token.Ident, Val: "_completion", Pos: position})
+	tokens = append(tokens, suffix...)
 	for _, closer := range slices.Backward(closers) {
 		tokens = append(tokens, token.Token{Type: closer, Pos: position})
 	}
@@ -421,20 +428,39 @@ func getQueryArgumentContext(doc *Document, pos Position) (string, queryReceiver
 	if !valid || doc.Result == nil {
 		return "", queryReceiver{}
 	}
+	if doc.analysisRevision == 0 && !strings.ContainsRune(cursor.source[:cursor.offset], '(') {
+		return "", queryReceiver{}
+	}
+	doc = queryCompletionView(doc)
 	open := queryArgumentOpen(doc.Tokens, cursor.offset)
 	if open < 1 {
 		return "", queryReceiver{}
 	}
 	name := doc.Tokens[open-1].Val
-	scope := queryCompletionScopeAt(doc, doc.File, doc.Tokens[open].Pos.Offset)
-	if open >= 2 && isQueryDot(doc.Tokens[open-2].Type) {
-		return name, scope.receiverAtDot(open - 2)
+	switch name {
+	case "find", "findMany", "findFirst", "where", "orderBy", "create", "update", "updateMany", "deleteMany":
+	default:
+		return "", queryReceiver{}
+	}
+	position := doc.Tokens[open].Pos
+	scope := queryCompletionScopeAt(doc, doc.File, position.Offset)
+	if dot := open - 2; dot >= 0 && isQueryDot(doc.Tokens[dot].Type) {
+		if scope.body == nil {
+			if receiver := unshadowedModelBeforeDot(doc, dot); receiver.model != nil {
+				return name, receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot)
+			}
+			scope = queryCompletionScopeAt(doc, repairMissingMember(doc, dot), doc.Tokens[dot].Pos.Offset)
+		}
+		return name, scope.receiverAtDot(dot)
 	}
 	if open+1 >= len(doc.Tokens) || doc.Tokens[open+1].Type != token.Ident ||
 		doc.Result.Scope != nil && doc.Result.Scope.LookupReadOnly(name) != nil {
 		return "", queryReceiver{}
 	}
-	if _, local := queryCompletionLocal(scope.body, name, doc.Tokens[open].Pos.Offset); local || scope.param(name) != nil || scope.listenerBinds(name) {
+	if scope.body == nil {
+		scope = queryCompletionScopeAt(doc, repairQueryPrefix(doc, open, position), position.Offset)
+	}
+	if _, local := queryCompletionLocal(scope.body, name, position.Offset); local || scope.param(name) != nil || scope.listenerBinds(name) {
 		return "", queryReceiver{}
 	}
 	model := doc.Tokens[open+1]
@@ -462,15 +488,19 @@ func queryArgumentOpen(tokens []token.Token, offset int) int {
 	return -1
 }
 
-func queryFieldCompletions(model *semantic.ResolvedType, method string, params []CompletionItem) []CompletionItem {
+func queryFieldCompletions(result *semantic.Result, model *semantic.ResolvedType, method string, params []CompletionItem) []CompletionItem {
 	items := make([]CompletionItem, len(params), len(params)+len(model.Fields))
 	copy(items, params)
-	write := method == "create" || method == "update" || method == "updateMany"
+	if method == "create" || method == "update" || method == "updateMany" {
+		result.VisitMutationSetterFields(model, method == "create", func(name string, field *semantic.FieldInfo) {
+			items = append(items, CompletionItem{Label: name, Kind: 5, Detail: field.Type.Name})
+		})
+		return items
+	}
 	for _, fields := range append([]*semantic.ResolvedType{model}, model.Parents...) {
 		for name, field := range fields.Fields {
 			if field != model.LookupField(name) || field.Computed || field.IsMethod || field.Type == nil ||
-				field.Type.Kind == semantic.TypeModel || !write && slices.Contains(field.Directives, "encrypt") ||
-				write && method != "create" && (name == "where" || slices.Contains(field.Directives, "immutable")) {
+				field.Type.Kind == semantic.TypeModel || slices.Contains(field.Directives, "encrypt") {
 				continue
 			}
 			items = append(items, CompletionItem{Label: name, Kind: 5, Detail: field.Type.Name})
