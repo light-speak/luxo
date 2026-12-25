@@ -28,6 +28,19 @@ func BenchmarkAnalyzeQueryWindows(b *testing.B) {
 	}
 }
 
+func BenchmarkAnalyzeParameterizedScope(b *testing.B) {
+	file := parseFile(b, `model Item @noTime {
+  id: Int @id
+  scope from(minimum: Int) = where(id >= minimum)
+}`)
+	b.ReportAllocs()
+	for b.Loop() {
+		if result := Analyze([]*ast.File{file}); len(result.Errors) != 0 {
+			b.Fatal(result.Errors)
+		}
+	}
+}
+
 func BenchmarkAnalyzeScopedQueries(b *testing.B) {
 	const model = `model Item @noTime {
   id: Int @id

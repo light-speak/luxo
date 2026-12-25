@@ -76,7 +76,8 @@ func (a *Analyzer) callableScope(params []*ast.ParamDecl, pos token.Position) *S
 	// Parameters become reachable and expire together with the body scope.
 	symbols := make([]Symbol, len(params))
 	for index, param := range params {
-		symbols[index] = Symbol{Name: param.Name, Kind: SymParam, Type: a.resolveTypeRef(param.Type, pos), Pos: pos}
+		typ := a.resolveTypeRefInContext(param.Type, pos, allowLocalChannel|borrowBodyScalar)
+		symbols[index] = Symbol{Name: param.Name, Kind: SymParam, Type: typ, Pos: pos}
 		scope.Define(&symbols[index])
 	}
 	return scope

@@ -1492,7 +1492,7 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 			Nullable: ref.Nullable,
 		}
 		for _, t := range ref.Tuple {
-			resolved := a.resolveTypeRefInContext(t, pos, context&^allowNativeResult)
+			resolved := a.resolveTypeRefInContext(t, pos, context&^(allowNativeResult|borrowBodyScalar))
 			result.Tuple = append(result.Tuple, resolved)
 		}
 		return result
@@ -1506,6 +1506,12 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 	typ := a.resolveNamedType(ref, pos, context)
 	if typ == nil {
 		return &ResolvedType{Kind: TypeUnknown, Name: ref.Name, Nullable: ref.Nullable}
+	}
+	// Body bindings only read the analyzer's builtins. Declaration types and
+	// nested arguments retain independent metadata.
+	if context&borrowBodyScalar != 0 && typ.Kind >= TypeInt && typ.Kind <= TypeJSON &&
+		!ref.Nullable && !ref.IsList && len(ref.TypeArgs) == 0 {
+		return typ
 	}
 
 	result := &ResolvedType{
@@ -1523,7 +1529,7 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 	if len(ref.TypeArgs) != 0 {
 		result.TypeArgs = make([]*ResolvedType, len(ref.TypeArgs))
 		for index, arg := range ref.TypeArgs {
-			result.TypeArgs[index] = a.resolveTypeRefInContext(arg, pos, context&^allowNativeResult)
+			result.TypeArgs[index] = a.resolveTypeRefInContext(arg, pos, context&^(allowNativeResult|borrowBodyScalar))
 		}
 		if context&nativeChannelModelValues != 0 && result.Name == builtinChannelName && len(result.TypeArgs) == 1 {
 			result.legacyModelChannel = nativeModelChannelPayload(result.TypeArgs[0])
