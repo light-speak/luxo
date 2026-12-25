@@ -644,6 +644,31 @@ func TestPreparedStreamTerminatesBeforeParentCancellationPropagates(t *testing.T
 	}
 }
 
+func TestInternalStreamDeadlineDuringProducerReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		resume := make(chan struct{})
+		defer close(resume)
+		router := NewRouter()
+		router.HandleStreamNative("watch", func(child context.Context, _ *StreamParams, _ any, _ *Stream) error {
+			<-ctx.Done()
+			if child.Err() != nil {
+				t.Error("test must pause cancellation propagation")
+			}
+			return nil
+		})
+		stream, err := router.OpenInternalStream(delayedStreamCancellation{ctx, resume}, &Request{API: "watch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.CloseAndWait()
+		if _, open := <-stream.Messages(); open || stream.Err() != context.DeadlineExceeded {
+			t.Fatalf("producer lost parent deadline: open=%v result=%v", open, stream.Err())
+		}
+	})
+}
+
 func TestPreparedStreamConcurrentStartAndClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		router := preparedInputRouter(t, true)

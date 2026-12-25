@@ -291,7 +291,7 @@ func (s *InternalStream) Start() {
 
 func (s *InternalStream) produce(handler StreamHandlerFunc, run PreparedStreamHandler) {
 	defer s.producer.done.Done()
-	s.hub.runNativeStreamHandler(s.apiName, &s.producer.stream, handler, run)
+	s.hub.runNativeStreamHandler(s.parent, s.apiName, &s.producer.stream, handler, run)
 }
 
 // Messages returns canonical Luxo binary stream payloads.
@@ -848,11 +848,11 @@ func (rt *Router) startNativeStreamHandler(ctx context.Context, apiName string, 
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		hub.runNativeStreamHandler(apiName, &Stream{sub: sub, ctx: ctx}, handler, run)
+		hub.runNativeStreamHandler(ctx, apiName, &Stream{sub: sub, ctx: ctx}, handler, run)
 	}()
 }
 
-func (h *StreamHub) runNativeStreamHandler(apiName string, stream *Stream, handler StreamHandlerFunc, run PreparedStreamHandler) {
+func (h *StreamHub) runNativeStreamHandler(owner context.Context, apiName string, stream *Stream, handler StreamHandlerFunc, run PreparedStreamHandler) {
 	ctx, sub := stream.ctx, stream.sub
 	returned := false
 	defer func() {
@@ -868,10 +868,12 @@ func (h *StreamHub) runNativeStreamHandler(apiName string, stream *Stream, handl
 	} else {
 		err = handler(ctx, sub.Params, sub.Identity, stream)
 	}
-	returned = true
 	if err == nil {
-		err = ctx.Err()
+		// Internal cancellation can reach the owner before the producer.
+		// A local close already owns the hub result before canceling the child.
+		err = owner.Err()
 	}
+	returned = true
 	h.finish(apiName, sub, err)
 }
 
