@@ -72,6 +72,11 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 	if batch != nil {
 		fmt.Fprintf(b, "for i := range items { items[i].%s = %s }\n", batch.marker, batch.omissions(nil))
 	}
+	// Every row in a columnar response shares the same set of decoded fields.
+	debug := g.debugColumns(model.Name)
+	if debug != nil {
+		fmt.Fprintf(b, "_debugUnloaded := %s\n", debug.omissions(nil))
+	}
 	if useArena {
 		b.WriteString("var _arena []byte\nvar _arenaOff int\nif _arenaSize > 0 { _arena = make([]byte, _arenaSize) }\n")
 	}
@@ -84,7 +89,13 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 		if fid == 0 {
 			continue
 		}
-		fmt.Fprintf(b, "case %d:\nfor _row := range items {\nif dec.Err() != nil { break }\n", fid)
+		fmt.Fprintf(b, "case %d:\n", fid)
+		if debug != nil {
+			if slot, ok := debug.index[f.Name]; ok {
+				fmt.Fprintf(b, "_debugUnloaded[%d] &^= %#x\n", slot/8, 1<<(slot%8))
+			}
+		}
+		b.WriteString("for _row := range items {\nif dec.Err() != nil { break }\n")
 		batch.writePresent(b, "items[_row]", f.Name)
 		if plan := g.instanceSaves[model.Name]; plan != nil {
 			if slot, ok := plan.index[f.Name]; ok {
@@ -97,6 +108,9 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 	b.WriteString("default: dec.SkipField()\n}\n}\nif err := dec.Finish(); err != nil { return nil, err }\n")
 	if plan := g.instanceSaves[model.Name]; plan != nil {
 		plan.write(b, "for i := range items { items[i]._luxoSaveCapture() }\n")
+	}
+	if debug != nil {
+		fmt.Fprintf(b, "for i := range items { items[i].%s = _debugUnloaded }\n", debug.marker)
 	}
 	b.WriteString("return items, nil\n}\n\n")
 }

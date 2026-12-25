@@ -41,6 +41,8 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 	fmt.Fprintf(b, "\tvar %s %s\n", receiver, name)
 	batch := g.batchPresence(name)
 	batch.writeStart(b, receiver)
+	debug := g.debugColumns(name)
+	debug.writeStart(b, receiver)
 	owner := g.projectionFields(name)
 	jsonFields, checkedFields := owner.writeScannerLocals(b, m, enums)
 	fmt.Fprintf(b, "\tfds := rows.FieldDescriptions()\n")
@@ -56,6 +58,7 @@ func (g *GeneratorContext) generateScanner(b *strings.Builder, m *ast.ModelDecl,
 		goField := str.Capitalize(f.Name)
 		fmt.Fprintf(b, "\t\tcase %q:\n", col)
 		batch.writePresent(b, receiver, f.Name)
+		debug.writePresent(b, receiver, f.Name)
 		if plan := g.instanceSaves[m.Name]; plan != nil {
 			fmt.Fprintf(b, "\t\t\t%s\n", plan.bitSet(receiver, "Loaded", plan.index[f.Name]))
 		}

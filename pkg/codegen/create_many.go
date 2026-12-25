@@ -52,10 +52,16 @@ func (c *compiler) compileCreateMany(model string, records ast.Expr) string {
 }
 
 type batchCreatePlan struct {
+	columnOmissions
 	fields      []*ast.FieldDecl
-	index       map[string]int
-	marker      string
 	directInput bool
+}
+
+// A zero mask represents a complete native value. Batch inputs and projected
+// results track omissions separately because their columns can differ.
+type columnOmissions struct {
+	index  map[string]int
+	marker string
 }
 
 // API arguments have passed the complete input reader. Only skip a second
@@ -98,7 +104,8 @@ func (g *GeneratorContext) planCreateMany(call *ast.CallExpr, enums map[string]b
 		g.batchCreateModels = make(map[string]*batchCreatePlan)
 	}
 	model := g.modelDeclarations[name]
-	plan := &batchCreatePlan{marker: instanceSavePrefix(model) + "Omitted", directInput: direct}
+	plan := &batchCreatePlan{directInput: direct}
+	plan.marker = instanceSavePrefix(model) + "Omitted"
 	for _, field := range model.Fields {
 		if !isCRUDInputField(field, model, enums, false) {
 			continue
@@ -119,19 +126,19 @@ func (g *GeneratorContext) planCreateMany(call *ast.CallExpr, enums map[string]b
 
 // Models that support save already carry loaded and assigned column masks.
 // Other batch models need only one bit per required or defaulted input.
-func (g *GeneratorContext) batchPresence(name string) *batchCreatePlan {
+func (g *GeneratorContext) batchPresence(name string) *columnOmissions {
 	plan := g.batchCreateModels[name]
 	if plan == nil || len(plan.index) == 0 || g.instanceSaves[name] != nil {
 		return nil
 	}
-	return plan
+	return &plan.columnOmissions
 }
 
-func (plan *batchCreatePlan) width() int { return (len(plan.index) + 7) / 8 }
+func (plan *columnOmissions) width() int { return (len(plan.index) + 7) / 8 }
 
 // A zero mask means a complete native Go value. Partial Luxo values record
 // omissions until INSERT, without exposing defaults to reads or patch saves.
-func (plan *batchCreatePlan) omissions(explicit []*ast.NamedArg) string {
+func (plan *columnOmissions) omissions(explicit []*ast.NamedArg) string {
 	missing := make([]byte, plan.width())
 	for i := range len(plan.index) {
 		missing[i/8] |= 1 << (i % 8)
@@ -150,17 +157,17 @@ func (plan *batchCreatePlan) omissions(explicit []*ast.NamedArg) string {
 	return mask.String()
 }
 
-func (plan *batchCreatePlan) mark(value string, index int) string {
+func (plan *columnOmissions) mark(value string, index int) string {
 	return fmt.Sprintf("%s.%s[%d] &^= %#x", value, plan.marker, index/8, 1<<(index%8))
 }
 
-func (plan *batchCreatePlan) writeStart(b *strings.Builder, receiver string) {
+func (plan *columnOmissions) writeStart(b *strings.Builder, receiver string) {
 	if plan != nil {
 		fmt.Fprintf(b, "%s.%s = %s\n", receiver, plan.marker, plan.omissions(nil))
 	}
 }
 
-func (plan *batchCreatePlan) writePresent(b *strings.Builder, receiver, field string) {
+func (plan *columnOmissions) writePresent(b *strings.Builder, receiver, field string) {
 	if plan != nil {
 		if slot, ok := plan.index[field]; ok {
 			writeStringParts(b, plan.mark(receiver, slot), "\n")

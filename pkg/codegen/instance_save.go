@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -20,16 +21,20 @@ type instanceSavePlan struct {
 	prefix    string
 }
 
-// Identify write paths in one pass before emitting model readers and literals.
+// Identify writes and whole-model diagnostics before emitting readers and literals.
 // Only models with an actual instance-save call pay for persistence snapshots.
 func (g *GeneratorContext) prepareInstanceSaves(result *semantic.Result, enums map[string]bool) error {
 	g.instanceSaves = nil
 	g.batchCreateModels = nil
+	g.debugLogs = nil
 	var failure error
 	visit := func(body *ast.Block, api *ast.ApiDecl) bool {
 		ast.WalkExprs(body, func(expr ast.Expr) {
 			call, ok := expr.(*ast.CallExpr)
 			if !ok {
+				if member, ok := expr.(*ast.MemberExpr); ok && builtin.IsDebugProperty(member) {
+					g.planDebugColumns(member.Object.GetTypeTag(), result, enums)
+				}
 				return
 			}
 			if call.IsListType() && call.IsModelType() {
@@ -139,6 +144,9 @@ func (g *GeneratorContext) generateInstanceSaveState(b *strings.Builder, name st
 		plan.write(b, "\t}\n\t_luxoSaveLoaded [%d]uint64\n\t_luxoSaveExplicit [%d]uint64\n\t_luxoSaveConstructed bool\n\t_luxoSaveHasSnapshot bool\n", plan.wordCount(), plan.wordCount())
 	} else if batch := g.batchPresence(name); batch != nil {
 		fmt.Fprintf(b, "\t%s [%d]byte\n", batch.marker, batch.width())
+	}
+	if debug := g.debugColumns(name); debug != nil {
+		fmt.Fprintf(b, "\t%s [%d]byte\n", debug.marker, debug.width())
 	}
 }
 
@@ -312,7 +320,13 @@ func (c *compiler) compileSaveAssignmentTarget(expr ast.Expr) (string, string) {
 	} else if batch := c.generator.batchPresence(name); batch != nil {
 		index, stored = batch.index[member.Field]
 	}
-	if !stored {
+	debug := c.generator.debugColumns(name)
+	var debugSlot int
+	var traced bool
+	if debug != nil {
+		debugSlot, traced = debug.index[member.Field]
+	}
+	if !stored && !traced {
 		return c.compileExpr(expr), ""
 	}
 	value := c.compileMaterializedValue(member.Object, &ast.TypeRef{Name: name})
@@ -321,7 +335,17 @@ func (c *compiler) compileSaveAssignmentTarget(expr ast.Expr) (string, string) {
 	if plan != nil {
 		return target, plan.bitSet(value, "Explicit", index)
 	}
-	return target, c.generator.batchCreateModels[name].mark(value, index)
+	var marks string
+	if stored {
+		marks = c.generator.batchCreateModels[name].mark(value, index)
+	}
+	if traced {
+		if stored {
+			marks += "\n"
+		}
+		marks += debug.mark(value, debugSlot)
+	}
+	return target, marks
 }
 
 // Semantic checking rejects bare model/query save receivers before instance-state lowering.

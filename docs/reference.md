@@ -313,6 +313,11 @@ event publishers and consumers together. Valid wire bytes remain unchanged.
 val user = User.find(id: 1).d        // .d prints and returns self
 ```
 
+When a query reads only some columns, model logs show `<unloaded>` for
+columns the database did not return. A loaded `0`, `false`, or `null` prints
+as its actual value. Protected fields stay `<redacted>`. Logging a model
+does not add columns to the query.
+
 ### Query order and row limits
 
 A query filters and sorts the rows, skips `offset`, then keeps up to `limit`

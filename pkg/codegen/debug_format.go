@@ -16,6 +16,64 @@ type debugLogGenerator struct {
 	objects map[string][]*ast.FieldDecl
 	events  map[string]bool
 	queue   []string
+	columns map[string]*columnOmissions
+}
+
+// Resolve the reachable models before scanners and assignment targets are
+// emitted. A diagnostic on a wrapper can print a nested model or model list.
+func (g *GeneratorContext) planDebugColumns(name string, source *semantic.Result, enums map[string]bool) {
+	if len(g.modelDeclarations) == 0 || !g.isModelReference(name) && g.typeDeclarations[name] == nil && !strings.HasSuffix(name, "Event") {
+		return
+	}
+	if g.debugLogs == nil {
+		g.debugLogs = &debugLogGenerator{owner: g, source: source, enums: enums, columns: make(map[string]*columnOmissions)}
+	}
+	if _, seen := g.debugLogs.columns[name]; seen {
+		return
+	}
+	g.debugLogs.columns[name] = nil
+	fields, _ := g.debugLogs.findObject(name)
+	model := g.isModelReference(name)
+	for _, field := range fields {
+		if debugRedacted(field) {
+			continue
+		}
+		if isRelationField(field, enums) {
+			g.planDebugColumns(field.Type.Name, source, enums)
+		} else if model && field.Computed == nil {
+			plan := g.debugLogs.columns[name]
+			if plan == nil {
+				prefix := instanceSavePrefix(&ast.ModelDecl{Fields: fields})
+				plan = &columnOmissions{marker: prefix + "Unloaded", index: make(map[string]int)}
+				g.debugLogs.columns[name] = plan
+			}
+			plan.index[field.Name] = len(plan.index)
+		}
+	}
+}
+
+func debugRedacted(field *ast.FieldDecl) bool {
+	return hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") || hasDirective(field.Directives, "hash") || encryptedField(field)
+}
+
+func (g *GeneratorContext) debugColumns(name string) *columnOmissions {
+	if g.debugLogs == nil || g.instanceSaves[name] != nil {
+		return nil
+	}
+	return g.debugLogs.columns[name]
+}
+
+func (g *debugLogGenerator) unloaded(name, field string) string {
+	if plan := g.owner.instanceSaves[name]; plan != nil {
+		if i, ok := plan.index[field]; ok {
+			return fmt.Sprintf("value.%sHasSnapshot && !(%s || %s)", plan.prefix, plan.bitTest("value", "Loaded", i), plan.bitTest("value", "Explicit", i))
+		}
+	} else if mask := g.columns[name]; mask != nil {
+		if i, ok := mask.index[field]; ok {
+			return fmt.Sprintf("value.%s[%d] & %#x != 0", mask.marker, i/8, 1<<(i%8))
+		}
+	}
+	return ""
 }
 
 func (g *debugLogGenerator) requireObject(name string) {
@@ -37,17 +95,14 @@ func (g *debugLogGenerator) findObject(name string) ([]*ast.FieldDecl, bool) {
 	if g.source == nil {
 		return nil, false
 	}
+	if model := g.owner.modelDeclarations[name]; model != nil {
+		return model.Fields, true
+	}
+	if typ := g.owner.typeDeclarations[name]; typ != nil {
+		return typ.Fields, true
+	}
+	// External models need a local stub; events use a synthesized payload.
 	for _, file := range g.source.Files {
-		for _, declaration := range file.Models {
-			if declaration.Name == name {
-				return declaration.Fields, true
-			}
-		}
-		for _, declaration := range file.Types {
-			if declaration.Name == name {
-				return declaration.Fields, true
-			}
-		}
 		for _, declaration := range file.Extends {
 			if declaration.Name == name {
 				return g.owner.extendStubModel(declaration).Fields, true
@@ -106,12 +161,19 @@ func (g *debugLogGenerator) writeObject(b *strings.Builder, name string) {
 			prefix = ", " + prefix
 		}
 		fmt.Fprintf(b, "record.Text(%q)\n", prefix)
-		if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") || hasDirective(field.Directives, "hash") || encryptedField(field) {
+		if debugRedacted(field) {
 			b.WriteString("record.Text(\"<redacted>\")\n")
 			continue
 		}
+		unloaded := g.unloaded(name, field.Name)
+		if unloaded != "" {
+			fmt.Fprintf(b, "if %s { record.Text(\"<unloaded>\") } else {\n", unloaded)
+		}
 		pointer := !g.events[name] && field.Type != nil && !field.Type.IsList && isRelationField(field, g.enums)
 		g.writeValue(b, field.Type, "value."+str.Capitalize(field.Name), "record", "depth + 1", "", pointer, false)
+		if unloaded != "" {
+			b.WriteString("}\n")
+		}
 	}
 	b.WriteString("record.Text(\"}\")\n}\n\n")
 }
