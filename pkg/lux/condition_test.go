@@ -987,9 +987,11 @@ func TestRawConditionDollarAtEnd(t *testing.T) {
 func TestSearchField_Match(t *testing.T) {
 	f := NewSearchField("title")
 	cond := f.Match("hello world")
-	sql, args := cond.ToSQL(1)
-	if !strings.Contains(sql, "to_tsvector") || !strings.Contains(sql, "plainto_tsquery") {
-		t.Errorf("search SQL = %s", sql)
+	sql, args := cond.ToSQL(4)
+	const want = "pg_catalog.to_tsvector('pg_catalog.simple', title) " +
+		"OPERATOR(pg_catalog.@@) pg_catalog.plainto_tsquery('pg_catalog.simple', $4)"
+	if sql != want {
+		t.Errorf("search SQL = %s, want %s", sql, want)
 	}
 	if len(args) != 1 || args[0] != "hello world" {
 		t.Errorf("args = %v", args)

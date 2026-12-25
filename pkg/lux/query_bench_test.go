@@ -135,6 +135,22 @@ func BenchmarkConditionToSQL(b *testing.B) {
 	}
 }
 
+func BenchmarkDefaultSearchSQL(b *testing.B) {
+	conditions := []Condition{NewSearchField("title").Match("runner")}
+	b.Run("predicate", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			scalarAggregateSQLSink, scalarAggregateArgsSink = conditions[0].ToSQL(1)
+		}
+	})
+	b.Run("select", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			scalarAggregateSQLSink, scalarAggregateArgsSink = BuildSelectSQL("articles", []string{"id"}, conditions, nil, 0, 0)
+		}
+	})
+}
+
 // BenchmarkInConditionToSQL benchmarks IN condition SQL generation.
 func BenchmarkInConditionToSQL(b *testing.B) {
 	cond := NewIntField("id").In(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)

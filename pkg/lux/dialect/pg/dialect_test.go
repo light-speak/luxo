@@ -304,7 +304,7 @@ func TestCreateIndexSearch(t *testing.T) {
 	idx := lux.IndexInfo{Name: "idx_posts_title_search", Kind: lux.SearchIndex, Columns: []string{"title"}}
 	got := d().CreateIndexSQL(idx, "posts")
 	// Default lang is "simple"
-	if !strings.Contains(got, "USING gin(to_tsvector('simple', \"title\"))") {
+	if !strings.Contains(got, `USING gin(pg_catalog.to_tsvector('pg_catalog.simple', "title"))`) {
 		t.Errorf("Search index default lang: %q", got)
 	}
 }

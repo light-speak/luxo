@@ -274,11 +274,10 @@ func (d Dialect) CreateIndexSQL(idx lux.IndexInfo, table string) string {
 	table, index := d.QuoteIdentifier(table), d.QuoteIdentifier(idx.Name)
 	switch idx.Kind {
 	case lux.SearchIndex:
-		lang := idx.Lang
-		if lang == "" {
-			lang = "simple"
+		if idx.Lang == "" {
+			return fmt.Sprintf("CREATE INDEX %s ON %s USING gin(pg_catalog.to_tsvector('pg_catalog.simple', %s));\n", index, table, cols)
 		}
-		return fmt.Sprintf("CREATE INDEX %s ON %s USING gin(to_tsvector(%s, %s));\n", index, table, quoteDefaultString(lang), cols)
+		return fmt.Sprintf("CREATE INDEX %s ON %s USING gin(to_tsvector(%s, %s));\n", index, table, quoteDefaultString(idx.Lang), cols)
 	case lux.BrinIndex:
 		return fmt.Sprintf("CREATE INDEX %s ON %s USING brin(%s);\n", index, table, cols)
 	case lux.UniqueIndex:
