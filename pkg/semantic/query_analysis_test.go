@@ -172,6 +172,43 @@ func TestCreateManyRespectsModuleAndLambdaRestrictions(t *testing.T) {
 	}
 }
 
+func TestDiscardModelListsInForStatements(t *testing.T) {
+	const model = `model Tag @noTime { id: Int @id }`
+	expectNoErrors(t, analyze(t, model+`
+api write(ids: [Int]): Boolean {
+  for id in ids { Tag.createMany([Tag { id: id }]) }
+  return true
+}
+api read(ids: [Int]): Boolean {
+  for id in ids { Tag.where(id: id).all() }
+  return true
+}
+api batchRecords(records: [Tag]): [Tag] {
+  return Tag.createMany(for record in records { record })
+}
+`))
+	expectError(t, analyze(t, model+`
+api write(ids: [Int]): Boolean {
+  for id in ids { Tag.createMany([id]) }
+  return true
+}
+`), "createMany expects a non-null [Tag]")
+	expectError(t, analyze(t, model+`
+api invalid(ids: [Int]): [Tag] {
+  return for id in ids { Tag.where(id: id).all() }
+}
+`), "model list elements must be non-null model values")
+	expectError(t, analyze(t, `
+api invalidYield(ids: [Int]): Boolean {
+  for id in ids {
+    if id > 0 { yield id }
+    if id < 0 { yield "invalid" }
+  }
+  return true
+}
+`), "yield type mismatch")
+}
+
 func TestCount(t *testing.T) {
 	result := analyze(t, `
 model User {

@@ -87,9 +87,10 @@ func mergedFileExtensions(fi int, file *ast.File, groups map[extensionScope]*ext
 // Keep the owner's storage and error policies separate from the consumer's
 // declarations. Only the local database scanner opens a stored value.
 type projectionPolicy struct {
-	omit      bool
-	encrypted bool
-	mask      fieldMaskRule
+	hideFromSchema bool
+	omit           bool
+	encrypted      bool
+	mask           fieldMaskRule
 }
 
 func (context *EventContext) recordProjectedFieldPolicies(files []*ast.File) {

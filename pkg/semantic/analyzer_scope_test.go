@@ -540,7 +540,7 @@ func TestErrorStringFormat(t *testing.T) {
 	}
 
 	// With suggestion
-	e.Suggestion = "did you mean 'Foo2'?"
+	e.metadata = errorDetails{closest: "Foo2"}
 	s = e.Error()
 	if !strings.Contains(s, "did you mean 'Foo2'?") {
 		t.Errorf("expected suggestion in error string, got %q", s)

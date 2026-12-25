@@ -490,7 +490,8 @@ jobs:
         run: |
           set -euo pipefail
           benchmark_packages() {
-            find pkg -type f -name '*_test.go' -exec grep -l '^func Benchmark' {} + |
+            # Fixtures under testdata are compiled by their owning package after generation.
+            find pkg -type d -name testdata -prune -o -type f -name '*_test.go' -exec grep -l '^func Benchmark' {} + |
               while IFS= read -r file; do
                 dirname "${file}"
               done |
@@ -1093,11 +1094,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # Pin the same Temurin archive used by the last qualified build.
+      # Source: adoptium/containers@47683eb1, 26/jdk/ubuntu/noble/Dockerfile (amd64).
+      - name: Verify Temurin 26.0.2.1+1 for Linux x64
+        env:
+          JDK_URL: https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_linux_hotspot_26.0.2.1_1.tar.gz
+          JDK_SHA256: 451c12e68747bcfa2fb5a2c16b00483fedb9fa6d77bc962d30957f76ac17044d
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/temurin-26.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 180 "$JDK_URL" --output "$archive"
+          printf '%s  %s\n' "$JDK_SHA256" "$archive" | sha256sum --check -
+
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
-          java-version: '26'
-          check-latest: true
+          distribution: jdkfile
+          # setup-java normalizes the Temurin patch and build to this SemVer.
+          java-version: '26.0.2+101'
+          jdk-file: ${{ runner.temp }}/temurin-26.tar.gz
+          cache-jdk: false
           cache: gradle
 
       - uses: actions/setup-go@v7
@@ -1165,7 +1180,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: light-speak/luxo-swift
-          ref: f6ca30f46896a293b3f6d778a792e27a9eb2c8db
+          ref: 5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a
           path: .tmp/luxo-swift
           persist-credentials: false
 

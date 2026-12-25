@@ -23,6 +23,35 @@ func performanceStep(t *testing.T, job, name string) string {
 	return ""
 }
 
+func TestPerformanceDiscoversRunnablePackagesOutsideTestdata(t *testing.T) {
+	script := performanceStep(t, "performance-scope", "Select affected benchmark packages")
+	discovery, _, found := strings.Cut(script, "\n}")
+	if !found || !strings.Contains(discovery, "benchmark_packages()") {
+		t.Fatal("missing benchmark discovery function")
+	}
+	root := t.TempDir()
+	for _, path := range []string{
+		"pkg/codegen/scanner_test.go",
+		"pkg/codegen/testdata/encryption/projection_test.go",
+		"pkg/lux/pg/query_test.go",
+		"pkg/testdatax/standalone_test.go",
+	} {
+		file := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("func BenchmarkRead(b *testing.B) {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", discovery+"\n}\nbenchmark_packages")
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "pkg/codegen\npkg/lux/pg\npkg/testdatax\n" {
+		t.Fatalf("expected standalone packages without generated fixtures, got %q (%v)", out, err)
+	}
+}
+
 func TestPerformanceCIKeepsSamplingAndEvidenceGates(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	job := workflow.Jobs["performance-samples"]

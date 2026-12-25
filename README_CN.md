@@ -146,7 +146,7 @@ api watchLiveScore(matchId: Int): ScoreEvent @stream @native
 
 Go 标签为 `v1.0.0-beta.2`、`cmd/luxo/v1.0.0-beta.2`、`pkg/lux/pg/v1.0.0-beta.2`、`pkg/lux/nats/v1.0.0-beta.2`、`pkg/lux/cache/redis/v1.0.0-beta.2` 和 `pkg/lux/storage/s3/v1.0.0-beta.2`。
 
-当前源码的 Swift 互通测试固定使用 [`f6ca30f46896a293b3f6d778a792e27a9eb2c8db`](https://github.com/light-speak/luxo-swift/commit/f6ca30f46896a293b3f6d778a792e27a9eb2c8db)。使用 WebSocket 平滑下线和按需恢复订阅时，请将 SDK 和服务端一起升级到 Beta.2。切换到[新版锁文件](docs/reference.zh.md#wire-兼容性)时须一起重新生成客户端、网关和服务。
+当前源码的 Swift 互通测试固定使用 [`5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`](https://github.com/light-speak/luxo-swift/commit/5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a)。使用 WebSocket 平滑下线和按需恢复订阅时，请将 SDK 和服务端一起升级到 Beta.2。切换到[新版锁文件](docs/reference.zh.md#wire-兼容性)时须一起重新生成客户端、网关和服务。
 
 </details>
 
