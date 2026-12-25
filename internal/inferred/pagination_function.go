@@ -27,7 +27,7 @@ func (p *paginationAnalysis) function(call *ast.CallExpr, function *ast.FnDecl) 
 	p.active[function.Name] = true
 	defer delete(p.active, function.Name)
 	sub := paginationAnalysis{models: p.models, functions: p.functions, active: p.active}
-	sub.block(function.Body, bindings, true, true)
+	sub.block(function.Body, bindings, true, pageFunction)
 	for _, query := range sub.queries {
 		p.invalidateQuery(query, call.GetPos())
 	}

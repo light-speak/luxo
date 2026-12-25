@@ -7,6 +7,20 @@ import (
 	"time"
 )
 
+func TestAppendSelectFromContinuesOuterBindings(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("SELECT $1 FROM (SELECT id, score")
+	args := []any{"outer"}
+	args = AppendSelectFrom(&b, args, "jobs",
+		[]Condition{NewIntField("owner").Eq(2), RawCondition("score > $1", int64(4))},
+		[]string{"id DESC", "score"}, 8, 2)
+	b.WriteString(") AS jobs")
+	const want = "SELECT $1 FROM (SELECT id, score FROM jobs WHERE owner = $2 AND (score > $3) ORDER BY id DESC, score LIMIT $4 OFFSET $5) AS jobs"
+	if b.String() != want || !slices.Equal(args, []any{"outer", int64(2), int64(4), 8, 2}) {
+		t.Fatalf("composed SELECT = %s %#v", b.String(), args)
+	}
+}
+
 func TestBuildSelectSimple(t *testing.T) {
 	sql, args := BuildSelectSQL("users", nil, nil, nil, 0, 0)
 	if sql != "SELECT * FROM users" {

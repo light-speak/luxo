@@ -10,10 +10,7 @@ func (p *paginationAnalysis) expression(expr ast.Expr) pageValue {
 		value.ref = false
 	}
 	if value.owner != nil && len(value.queries) != 0 {
-		if p.values == nil {
-			p.values = make(map[ast.Expr]pageValue)
-		}
-		p.values[expr] = value
+		p.values = append(p.values, pageLineage{expression: expr, owner: value.owner, queries: value.queries})
 	}
 	return value
 }
@@ -52,7 +49,7 @@ func (p *paginationAnalysis) expressionValue(expr ast.Expr) pageValue {
 	case *ast.TransactionExpr:
 		return p.opaqueBlock(value.Body)
 	case *ast.LambdaExpr:
-		return p.block(value.Body, nil, true, false)
+		return p.block(value.Body, nil, true, pageClosure)
 	case *ast.AwaitExpr:
 		return p.opaqueAwait(value.Body)
 	case *ast.YieldExpr:
@@ -88,7 +85,7 @@ func (p *paginationAnalysis) consumeInputs(expression ast.Expr) {
 		p.consumeInput(value.Start)
 		p.consumeInput(value.End)
 	case *ast.AsyncExpr:
-		p.conditionalBlock(value.Body, nil, false, false)
+		p.conditionalBlock(value.Body, nil, false, pageClosure)
 	}
 }
 
@@ -104,7 +101,7 @@ func (p *paginationAnalysis) defaultValue(value *ast.ElvisExpr) pageValue {
 }
 
 func (p *paginationAnalysis) opaqueBlock(body *ast.Block) pageValue {
-	result := p.block(body, nil, true, false)
+	result := p.block(body, nil, true, pageClosure)
 	result.bad = len(result.queries) != 0
 	return result
 }
@@ -129,7 +126,7 @@ func (p *paginationAnalysis) visitAwaitResults(body *ast.Block, visit func(ast.E
 			if len(p.scopes) == outer {
 				p.scopes = append(p.scopes, nil)
 			}
-			p.statement(stmt, p.publicReturn)
+			p.statement(stmt)
 			continue
 		}
 		visit(expression.Expr)
@@ -175,7 +172,11 @@ func (p *paginationAnalysis) call(call *ast.CallExpr) pageValue {
 		arguments.bad = true
 		return arguments
 	}
-	if value := p.builder(call); value.builder != "" {
+	if value := p.builder(call); value.builder {
+		p.recordBuilderWindow(value)
+		if !value.origins.empty() {
+			value.limited = false
+		}
 		return value
 	}
 	return p.unknownObject(call)
@@ -187,7 +188,7 @@ func (p *paginationAnalysis) query(call *ast.CallExpr) (pageValue, bool) {
 		return pageValue{}, false
 	}
 	base := p.builder(member.Object)
-	if base.builder == "" {
+	if !base.builder {
 		return pageValue{}, false
 	}
 	switch member.Field {
@@ -199,7 +200,7 @@ func (p *paginationAnalysis) query(call *ast.CallExpr) (pageValue, bool) {
 	for _, argument := range call.Args {
 		base.limited = base.limited || argument.Name == "limit" || argument.Name == "offset"
 	}
-	value := pageValue{owner: call, queries: []ast.Expr{call}, bad: base.limited || member.Field == "load"}
+	value := pageValue{owner: call, queries: []ast.Expr{call}, bad: p.recordBuilderWindow(base) || member.Field == "load"}
 	p.queries = append(p.queries, call)
 	return value, true
 }
@@ -218,11 +219,10 @@ func (p *paginationAnalysis) queryInputs(expression ast.Expr) {
 
 func (p *paginationAnalysis) mapping(collection ast.Expr, body *ast.Block, name string, expression ast.Expr) pageValue {
 	base := p.expression(collection)
-	bindings := map[string]pageValue{name: p.iterationItem(collection)}
-	if _, forValue := expression.(*ast.ForStmt); forValue {
-		p.forValueBody(body, bindings)
+	if loop, forValue := expression.(*ast.ForStmt); forValue {
+		p.loop(loop, true)
 	} else {
-		p.conditionalBlock(body, bindings, true, false)
+		p.conditionalBlock(body, map[string]pageValue{name: p.iterationItem(collection)}, true, pageClosure)
 	}
 	if len(base.queries) == 0 {
 		return pageValue{}
@@ -235,9 +235,6 @@ func (p *paginationAnalysis) mapping(collection ast.Expr, body *ast.Block, name 
 }
 
 func (p *paginationAnalysis) forValueBody(body *ast.Block, bindings map[string]pageValue) {
-	if body == nil {
-		return
-	}
 	p.depth++
 	p.scopes = append(p.scopes, bindings)
 	defer func() {
@@ -259,7 +256,8 @@ func (p *paginationAnalysis) forValueBody(body *ast.Block, bindings map[string]p
 				}
 			}
 		}
-		if _, returned := p.statement(statement, p.publicReturn); returned {
+		if _, returned := p.statement(statement); returned || p.path.exits {
+			p.path.exits = true
 			return
 		}
 	}
@@ -294,20 +292,53 @@ func purePageExpression(expression ast.Expr) bool {
 	return false
 }
 
+type whenReturn struct {
+	path  builderPath
+	value pageValue
+}
+
 func (p *paginationAnalysis) when(value *ast.WhenExpr) pageValue {
 	p.consumeInput(value.Subject)
+	enclosing, start := p.localScope, len(p.localReturns)
+	p.localScope = len(p.scopes)
 	var combined pageValue
+	var paths []builderPath
+	var count int
+	visit := func(expr ast.Expr) {
+		parent := p.startPath()
+		result := p.branchValue(expr)
+		effects := p.endPath(parent)
+		if effects.exits {
+			return
+		}
+		combined = mergePageValues(combined, result)
+		count++
+		if effects.slot.name != "" || !effects.windows.empty() {
+			paths = append(paths, effects)
+		}
+	}
 	for _, branch := range value.Branches {
 		p.consumeInput(branch.Condition)
-		combined = mergePageValues(combined, p.branchValue(branch.Body))
+		visit(branch.Body)
 	}
-	combined = mergePageValues(combined, p.branchValue(value.Else))
+	visit(value.Else)
+	// A return in a when block exits the block, not the enclosing API.
+	for _, result := range p.localReturns[start:] {
+		paths = append(paths, result.path)
+		combined = mergePageValues(combined, result.value)
+		count++
+	}
+	p.localScope, p.localReturns = enclosing, p.localReturns[:start]
+	p.joinChoices(paths, count)
+	if count == 0 {
+		p.path.exits = true
+	}
 	return p.branch(value, combined, pageValue{})
 }
 
 func (p *paginationAnalysis) branchValue(value ast.Expr) pageValue {
 	if block, ok := value.(*ast.LambdaExpr); ok {
-		return p.conditionalBlock(block.Body, nil, true, false)
+		return p.conditionalBlock(block.Body, nil, true, pageWhen)
 	}
 	return p.expression(value)
 }

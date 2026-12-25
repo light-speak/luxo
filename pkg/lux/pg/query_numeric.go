@@ -4,12 +4,14 @@ import (
 	"context"
 	"math"
 
-	"github.com/light-speak/luxo/pkg/lux"
 	"github.com/shopspring/decimal"
 )
 
 func (q *queryReader[T]) floatAggregate(ctx context.Context, operation, col string) (float64, error) {
-	query, args := lux.BuildAggregateSQL(q.table, operation, col, q.conds)
+	query, args, err := q.aggregateSQL(operation, col)
+	if err != nil {
+		return 0, err
+	}
 	value, err := q.db.QueryScalar[float64](ctx, query, args...)
 	if err != nil {
 		return 0, err
@@ -21,7 +23,10 @@ func (q *queryReader[T]) floatAggregate(ctx context.Context, operation, col stri
 }
 
 func (q *Query[T]) decimalAggregate(ctx context.Context, operation, col string) (decimal.Decimal, error) {
-	query, args := lux.BuildAggregateSQL(q.table, operation, col, q.conds)
+	query, args, err := q.aggregateSQL(operation, col)
+	if err != nil {
+		return decimal.Decimal{}, err
+	}
 	value, err := q.db.QueryScalar[DecimalValue](ctx, query, args...)
 	if err != nil {
 		return decimal.Decimal{}, err

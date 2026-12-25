@@ -305,6 +305,20 @@ event publishers and consumers together. Valid wire bytes remain unchanged.
 val user = User.find(id: 1).d        // .d prints and returns self
 ```
 
+### Query order and row limits
+
+A query filters and sorts the rows, skips `offset`, then keeps up to `limit`
+rows. Either order of the two calls has the same effect for fixed values.
+Use a unique sort key to make the selected rows predictable. Repeating a
+limit or offset on a plain query replaces its previous value.
+
+For scores 2, 3 and 5, `Job.orderBy(score.desc).offset(1).limit(1).sum(score)`
+returns 3. Ordinary `count()`, `exists()` and numeric aggregates use the same
+rows. A paginated API still reports the full filtered total.
+
+Omitting `limit` leaves a read unbounded. `limit(0)` reads no rows. Negative
+limits and offsets fail. An explicit limit on a write must be positive.
+
 ### Field Selection — All The Way Down
 
 ```

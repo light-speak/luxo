@@ -731,7 +731,7 @@ func (c *compiler) compileQueryLocal(s *ast.ValStmt, expr string) {
 	if lift && !qt.isList && !qt.isModel {
 		result = c.discardedBindingName()
 	}
-	// @paginate + all → AllWithCount returns (results, total, error)
+	// @paginate + all → PageWithCount returns (results, total, error)
 	beforeIO := c.b.Len() + 1
 	if c.isPagedQuery(s.Value) {
 		totalName := "_luxoTotal" + str.Capitalize(s.Name)
@@ -3135,7 +3135,7 @@ func (c *compiler) compileTerminalResult(b *strings.Builder, modelName string, l
 		return true
 	case "all":
 		if c.pagingQuery || c.pagePlan == nil && c.paginate {
-			b.WriteString(".Limit(req.PageSize).Offset((req.Page - 1) * req.PageSize).AllWithCount(ctx)")
+			b.WriteString(paginatedQuerySuffix)
 		} else {
 			b.WriteString(".All(ctx)")
 		}
