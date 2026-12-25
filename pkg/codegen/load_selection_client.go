@@ -24,6 +24,7 @@ type writebackCalls struct {
 	cycles    []writebackEdge
 	pending   []writebackReentry
 	replaying bool
+	spare     map[string][]loadOrigin
 }
 
 type writebackReentry struct {

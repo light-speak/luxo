@@ -11,7 +11,7 @@ const codegenCompileEncryptionSHA = "0a41b1e8281cb98200f261e51ba5eaa2296816a48b8
 const codegenCompileSyntaxSHA = "f05f5a55250f5c2226228c79d1ec872b1b093164bbfee350428d63a84b1bc539"
 const codegenCompilePaginationSHA = "6215ad36505fbd04856be2fdeef6e42b0f2dff980a8f1124d5d28e03274fcb1b"
 const codegenCompileScopeSHA = "5b5e61781640bb7397cd792b9de9890f4bc2da055263ffefb94892df16899a85"
-const codegenCompileAutomaticColumnsSHA = "880a8d10277466a98509f745d7189734f347c53f1db5cf8a1a327137e544473f"
+const codegenCompileAutomaticColumnsSHA = "cb107fe52ff20c03c30856fb55f09711855dcdffdf08e8227b38e1983fdb43ee"
 const codegenCompileProjectionSHA = "ef72763ae65c312f522718994f5c3011ecd6f1e6b06fb1a50716ea36f8598981"
 
 // Handler registration and RPC tests changed after the retained helpers.

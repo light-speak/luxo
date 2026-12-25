@@ -323,17 +323,24 @@ api bounded(): Article? {
 
 func TestGeneratedRecursiveQueryWriteback(t *testing.T) {
 	runGeneratedFixture(t, recursiveWritebackSource, recursiveWritebackAssertions, StableIDs{ModelFields: map[string]map[string]int{
-		"Author":    {"id": 1, "name": 2},
+		"Author":    {"id": 1, "name": 2, "teamId": 3, "team": 4},
 		"Draft":     {"id": 1, "title": 2, "authorId": 3, "author": 4},
-		"DraftBox":  {"id": 1, "draft": 2},
+		"DraftBox":  {"id": 1, "draft": 2, "nextId": 3, "next": 4},
 		"DraftPair": {"left": 1, "right": 2},
+		"Team":      {"id": 1, "name": 2},
 	}})
 }
 
 const recursiveWritebackSource = `
-model Author @noTime { id: Int @id name: String }
+model Team @noTime { id: Int @id name: String }
+model Author @noTime { id: Int @id name: String teamId: Int team: Team? @by(teamId -> id) }
 model Draft @noTime { id: Int @id title: String authorId: Int author: Author? @by(authorId -> id) }
-model DraftBox @noTime { id: Int @id draft: Draft? @by(id -> id) }
+model DraftBox @noTime {
+  id: Int @id
+  draft: Draft? @by(id -> id)
+  nextId: Int?
+  next: DraftBox? @by(nextId -> id)
+}
 type DraftPair { left: Draft? right: Draft? }
 
 fn storeDraft(box: DraftBox): Boolean {
@@ -371,6 +378,14 @@ fn fillOne(first: DraftBox, second: DraftBox, again: Boolean): Boolean {
 fn rotate(first: DraftBox, second: DraftBox, third: DraftBox, turns: Int): Boolean {
   if turns > 0 { return rotate(second, third, first, turns - 1) }
   return storeDraft(first)
+}
+fn fillChain(box: DraftBox, remaining: Int): Boolean {
+  if remaining > 0 {
+    val next = box.next ?: throw error.NotFound
+    return fillChain(next, remaining - 1)
+  }
+  box.draft = Draft.find(box.id)
+  return true
 }
 
 api recursivePreview(): Draft? {
@@ -425,6 +440,23 @@ api recursiveRotation(): Draft? {
   rotate(first, second, third, 2)
   return third.draft
 }
+api recursiveShallowChain(): String {
+  val last = DraftBox { id: 3, draft: null }
+  val middle = DraftBox { id: 2, nextId: 3, next: last }
+  val first = DraftBox { id: 1, nextId: 2, next: middle }
+  fillChain(first, 2)
+  return last.draft?.author?.team?.name ?: "missing"
+}
+api recursiveDeepChain(): String {
+  val last = DraftBox { id: 6, draft: null }
+  val fifth = DraftBox { id: 5, nextId: 6, next: last }
+  val fourth = DraftBox { id: 4, nextId: 5, next: fifth }
+  val third = DraftBox { id: 3, nextId: 4, next: fourth }
+  val second = DraftBox { id: 2, nextId: 3, next: third }
+  val first = DraftBox { id: 1, nextId: 2, next: second }
+  fillChain(first, 5)
+  return last.draft?.author?.team?.name ?: "missing"
+}
 `
 
 const recursiveWritebackAssertions = `package generated
@@ -446,8 +478,9 @@ func TestRecursiveWriteback(t *testing.T) {
  if err != nil { t.Fatal(err) }
  t.Cleanup(db.Close)
  for _, statement := range []string{
-  "CREATE TABLE authors(id bigint PRIMARY KEY, name text NOT NULL); INSERT INTO authors VALUES (11,'North'),(12,'South')",
-  "CREATE TABLE drafts(id bigint PRIMARY KEY, title text NOT NULL, author_id bigint NOT NULL); INSERT INTO drafts VALUES (1,'Direct',11),(2,'Forwarded',12),(3,'First',11),(4,'Second',12)",
+  "CREATE TABLE teams(id bigint PRIMARY KEY, name text NOT NULL); INSERT INTO teams VALUES (21,'Editorial'),(22,'Review')",
+  "CREATE TABLE authors(id bigint PRIMARY KEY, name text NOT NULL, team_id bigint NOT NULL); INSERT INTO authors VALUES (11,'North',21),(12,'South',22)",
+  "CREATE TABLE drafts(id bigint PRIMARY KEY, title text NOT NULL, author_id bigint NOT NULL); INSERT INTO drafts VALUES (1,'Direct',11),(2,'Forwarded',12),(3,'First',11),(4,'Second',12),(6,'Last',12)",
  } {
   if _, err := pg.Exec(ctx, db, statement); err != nil { t.Fatal(err) }
  }
@@ -471,6 +504,8 @@ func TestRecursiveWriteback(t *testing.T) {
   {name: "recursiveSwapPair", fields: "left{author{name}},right{title}", expected: "{\"left\":{\"author\":{\"name\":\"North\"}},\"right\":{\"title\":\"Second\"}}"},
   {name: "recursiveSingleTarget", expected: "\"Second!\"", savedID: 4, authorID: 12, savedTitle: "Second!"},
   {name: "recursiveRotation", fields: "title,author{name}", expected: "{\"title\":\"First\",\"author\":{\"name\":\"North\"}}"},
+  {name: "recursiveShallowChain", expected: "\"Editorial\""},
+  {name: "recursiveDeepChain", expected: "\"Review\""},
  } {
   t.Run(sample.name+"/"+sample.fields, func(t *testing.T) {
    body, err := json.Marshal(map[string]string{"$api": sample.name, "$select": sample.fields})

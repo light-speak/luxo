@@ -191,54 +191,72 @@ func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bo
 	if len(calls.pending) != 0 {
 		results = child.replayWritebacks(fn, bindings, results)
 	}
+	// The caller retains origins, never the completed function's lexical
+	// scope. Keep one map for the next sibling in this analysis only.
+	calls.spare = bindings
 	calls.current = calls.current.parent
 	a.writebacks.loops = a.writebacks.loops[:depth]
 	return results, true
 }
 
-// Recursion can rotate destinations even when every call returns a scalar.
-// Reuse the same query origins, adding only the aliases reaching each formal
-// parameter within this invocation. A permutation closes in at most N steps
-// for N parameters. A fresh object per call must not unroll indefinitely.
+// Recursive calls may walk a chain of caller-owned objects much deeper than
+// the parameter list. Track each reachable destination once per parameter.
+// Snapshot the graph before replay so newly constructed or lazily expanded
+// values cannot make the analysis chase an unbounded chain.
 func (a *loadDemandAnalysis) replayWritebacks(fn *ast.FnDecl, bindings map[string][]loadOrigin, results []loadOrigin) []loadOrigin {
 	calls := a.writebacks.calls
 	previous := calls.replaying
-	for round := 0; calls.joinReentries(fn, bindings); round++ {
-		if round >= len(fn.Params) {
+	var reachable []*loadObject
+	for next := calls.nextReentry(); next != nil; next = calls.nextReentry() {
+		if !a.newWritebackTargets(fn, bindings, next, reachable) {
+			calls.spare = next
+			continue
+		}
+		if reachable == nil {
+			var local [8]*loadObject
+			reachable = local[:0]
 			for _, param := range fn.Params {
-				a.consume(bindings[param.Name])
+				visitStorageObjects(bindings[param.Name], &reachable, func(*loadObject) bool { return false })
 			}
-			break
 		}
 		calls.replaying = true
-		results = append(results, a.conditionalBlock(fn.Body, bindings, true, false)...)
+		// Replay just the incoming arguments. Revisiting all earlier receivers
+		// at each hop would duplicate their writes and mix separate call sites.
+		results = append(results, a.conditionalBlock(fn.Body, next, true, false)...)
+		calls.spare = next
 	}
 	calls.replaying = previous
 	return results
 }
 
-func (calls *writebackCalls) joinReentries(fn *ast.FnDecl, bindings map[string][]loadOrigin) bool {
-	changed := false
-	keep := calls.pending[:0]
-	for _, entry := range calls.pending {
-		if entry.frame != calls.current {
-			keep = append(keep, entry)
-			continue
-		}
-		for _, param := range fn.Params {
-			name := param.Name
-			for _, origin := range entry.bindings[name] {
-				if !slices.ContainsFunc(bindings[name], func(current loadOrigin) bool {
-					return current.demand == origin.demand && slices.Equal(current.path, origin.path)
-				}) {
-					bindings[name] = append(slices.Clone(bindings[name]), origin)
-					changed = true
-				}
-			}
+func (calls *writebackCalls) nextReentry() map[string][]loadOrigin {
+	for i, entry := range calls.pending {
+		if entry.frame == calls.current {
+			calls.pending = slices.Delete(calls.pending, i, i+1)
+			return entry.bindings
 		}
 	}
-	clear(calls.pending[len(keep):])
-	calls.pending = keep
+	return nil
+}
+
+func (a *loadDemandAnalysis) newWritebackTargets(fn *ast.FnDecl, seen, next map[string][]loadOrigin, reachable []*loadObject) bool {
+	changed := false
+	for _, param := range fn.Params {
+		name := param.Name
+		for _, origin := range next[name] {
+			if slices.ContainsFunc(seen[name], func(current loadOrigin) bool {
+				return current.demand == origin.demand && slices.Equal(current.path, origin.path)
+			}) {
+				continue
+			}
+			if reachable != nil && !slices.Contains(reachable, origin.demand.object) {
+				a.consume([]loadOrigin{origin})
+				continue
+			}
+			seen[name] = append(seen[name], origin)
+			changed = true
+		}
+	}
 	return changed
 }
 
@@ -261,7 +279,15 @@ func (writebacks *loadWritebacks) replaying() bool {
 }
 
 func (a *loadDemandAnalysis) writebackArguments(call *ast.CallExpr, fn *ast.FnDecl) map[string][]loadOrigin {
-	bindings := make(map[string][]loadOrigin, len(fn.Params))
+	var bindings map[string][]loadOrigin
+	if a.writebacks != nil {
+		bindings, a.writebacks.calls.spare = a.writebacks.calls.spare, nil
+	}
+	if bindings == nil {
+		bindings = make(map[string][]loadOrigin, len(fn.Params))
+	} else {
+		clear(bindings)
+	}
 	next := 0
 	for _, arg := range call.Args {
 		origins := a.expression(arg.Value)
