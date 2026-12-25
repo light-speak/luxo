@@ -250,12 +250,60 @@ func TestUnknownCryptoDoesNotCompileAsFieldEncryption(t *testing.T) {
 	expectNoErrors(t, analyze(t, "fn clean(crypto: String): String { return crypto.trim() }"))
 }
 
+const encryptedWriteModels = `
+model Base @noTime { id: Int @id secret: String @encrypt }
+model Entry : Base @noTime { name: String }
+`
+
+func TestEncryptedCreateManyAcceptsModelRecords(t *testing.T) {
+	result := analyze(t, encryptedWriteModels+`
+api batchBase(records: [Base]): [Base] { return Base.createMany(records) }
+api batchEntry(records: [Entry]): [Entry] { return Entry.createMany(records) }
+api batchFunction(records: [Base]): [Base] { return createMany(Base, records) }
+api batchEntryFunction(records: [Entry]): [Entry] { return createMany(Entry, records) }
+api batchBaseEmpty(): [Base] { return Base.createMany([]) }
+api batchEntryEmpty(): [Entry] { return createMany(Entry, []) }
+`)
+	expectNoErrors(t, result)
+}
+
+func TestEncryptedCreateManyRejectsInvalidArguments(t *testing.T) {
+	for _, tt := range []struct{ call, diagnostic string }{
+		{"Base.createMany(id: 1, secret: input)", "@encrypt"},
+		{"Entry.createMany(id: 1, secret: input, name: input)", "@encrypt"},
+		{"createMany(Base, secret: input)", "@encrypt"},
+		{"Base.createMany([input])", "createMany expects a non-null [Base]"},
+		{"createMany(Entry, nullable)", "createMany expects a non-null [Entry]"},
+		{"Base.createMany(entries)", "createMany expects a non-null [Base]"},
+		{"entry.createMany(entries)", "createMany requires a model declaration"},
+		{"Entry.where(id: 1).createMany(entries)", "createMany requires a model declaration"},
+	} {
+		t.Run(tt.call, func(t *testing.T) {
+			result := analyze(t, encryptedWriteModels+`api probe(input: String, entries: [Entry], entry: Entry, nullable: [Entry]?): Boolean { `+tt.call+` return true }`)
+			expectError(t, result, tt.diagnostic)
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected one error, got %v", result.Errors)
+			}
+		})
+	}
+}
+
+func TestEncryptedCreateManyRequiresTheModelModule(t *testing.T) {
+	for _, call := range []string{"Vault.createMany(records)", "createMany(Vault, records)"} {
+		t.Run(call, func(t *testing.T) {
+			owner := parseFileWithName(t, `model Vault @noTime { id: Int @id secret: String @encrypt }`, "origin/owner/vault.luxo")
+			reader := parseFileWithName(t, `extend Vault { id: Int } api probe(records: [Vault]): Boolean { `+call+` return true }`, "origin/reader/vault.luxo")
+			result := analyzeModules(t, []*ast.File{owner, reader})
+			expectError(t, result, "can only use 'load', not 'createMany'")
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected one error, got %v", result.Errors)
+			}
+		})
+	}
+}
+
 func TestEncryptedWritesRejectMethodsWithoutACompiledStoragePath(t *testing.T) {
-	const models = "model Base @noTime {id: Int @id secret: String @encrypt}\nmodel Entry : Base @noTime { name: String }\n"
 	for _, expr := range []string{
-		"Base.createMany(id: 1, secret: input)",
-		"Entry.createMany(id: 1, secret: input, name: input)",
-		"createMany(Base, secret: input)",
 		"create(Base, id: 1, secret: input)",
 		"update(Base, where: it.id == 1, secret: input)",
 		"Base.update(secret: input)",
@@ -264,13 +312,13 @@ func TestEncryptedWritesRejectMethodsWithoutACompiledStoragePath(t *testing.T) {
 		"upsert(Entry, where: it.id == 1, secret: input)",
 	} {
 		t.Run(expr, func(t *testing.T) {
-			expectError(t, analyze(t, models+"api probe(input: String): Boolean { "+expr+" return true }"), "@encrypt")
+			expectError(t, analyze(t, encryptedWriteModels+"api probe(input: String): Boolean { "+expr+" return true }"), "@encrypt")
 		})
 	}
-	expectNoErrors(t, analyze(t, models+
+	expectNoErrors(t, analyze(t, encryptedWriteModels+
 		"fn update(value: String): String { return value }\n"+
 		"api probe(input: String): Int { val row = Base.create(id: 1, secret: update(input)) row.update(secret: input) return Base.where(id: 1).update(secret: input) }"))
-	expectNoErrors(t, analyze(t, models+
+	expectNoErrors(t, analyze(t, encryptedWriteModels+
 		"api probe(input: String): Int { return updateMany(Entry, where: id == 1, secret: input) }"))
 }
 

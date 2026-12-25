@@ -10,6 +10,8 @@ import (
 func TestCachedAPIRejectsKnownSideEffects(t *testing.T) {
 	for _, test := range []struct{ name, declarations, body string }{
 		{"create", "", `User.create(name: "changed", score: 1)`},
+		{"batch create", "", `User.createMany([])`},
+		{"function batch create", "", `createMany(User, [])`},
 		{"query update", "", `User.where(id: 1).update(name: "changed")`},
 		{"builder alias", "", `val query = User.where(id: 1)
 query.delete()`},
@@ -37,6 +39,14 @@ event Changed(id: Int)
 			expectError(t, analyzeCached(t, source), "@cache cannot skip side effects")
 		})
 	}
+}
+
+func TestCacheAllowsFunctionNamedCreateMany(t *testing.T) {
+	expectNoErrors(t, analyzeCached(t, `
+model User @noTime { id: Int @id }
+fn createMany(records: [User]): [User] { return records }
+api cached(User: [User]): [User] @cache(policy: "preview") { return createMany(User) }
+`))
 }
 
 func TestCacheEffectsRecursiveReadOnlyGraph(t *testing.T) {

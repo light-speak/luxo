@@ -391,7 +391,7 @@ func TestGenerateCreateManyBuilder(t *testing.T) {
 	}
 
 	var b strings.Builder
-	defaultGenerator().generateCreateManyBuilder(&b, "User", fields)
+	defaultGenerator().generateCreateManyBuilder(&b, "User", fields, nil)
 	got := b.String()
 
 	checks := []string{

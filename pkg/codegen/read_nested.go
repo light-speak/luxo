@@ -68,6 +68,10 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 	}
 	writeStringParts(b, "dec, count, ", size, " := codec.NewColumnarReader(data).Decoder(", depth, ")\n")
 	writeStringParts(b, "items := make([]", model.Name, ", count)\n")
+	batch := g.batchPresence(model.Name)
+	if batch != nil {
+		fmt.Fprintf(b, "for i := range items { items[i].%s = %s }\n", batch.marker, batch.omissions(nil))
+	}
 	if useArena {
 		b.WriteString("var _arena []byte\nvar _arenaOff int\nif _arenaSize > 0 { _arena = make([]byte, _arenaSize) }\n")
 	}
@@ -81,6 +85,7 @@ func (g *GeneratorContext) generateReadColumnar(b *strings.Builder, model *ast.M
 			continue
 		}
 		fmt.Fprintf(b, "case %d:\nfor _row := range items {\nif dec.Err() != nil { break }\n", fid)
+		batch.writePresent(b, "items[_row]", f.Name)
 		if plan := g.instanceSaves[model.Name]; plan != nil {
 			if slot, ok := plan.index[f.Name]; ok {
 				fmt.Fprintf(b, "%s\n", plan.bitSet("items[_row]", "Loaded", slot))

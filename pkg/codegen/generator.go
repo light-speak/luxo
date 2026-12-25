@@ -76,7 +76,6 @@ type GeneratorContext struct {
 	registrations      map[string]compiledRPCMethod
 	codecDepthNames    map[string]bool
 	singleObjectDepth  bool
-	driver             DBDriver
 	sqlDialect         lux.Dialect
 	ids                StableIDs
 	events             *EventContext
@@ -102,6 +101,7 @@ type GeneratorContext struct {
 	globalValues       map[string]generatedGlobalValue
 	sealed             *sealedPlan
 	instanceSaves      map[string]*instanceSavePlan
+	batchCreateModels  map[string]*batchCreatePlan
 	awaitHandler       *awaitHandlerPlan
 }
 
@@ -118,7 +118,7 @@ func (g *GeneratorContext) emissionSource() *semantic.Result {
 type Generator = GeneratorContext
 
 func defaultGenerator() *GeneratorContext {
-	return &GeneratorContext{driver: DriverPG, sqlDialect: pgdialect.Dialect{}}
+	return &GeneratorContext{sqlDialect: pgdialect.Dialect{}}
 }
 
 // NewGenerator creates an isolated generator for one compilation.
@@ -134,11 +134,18 @@ func NewGenerator(config GeneratorConfig) (*GeneratorContext, error) {
 		return nil, err
 	}
 	return &GeneratorContext{
-		driver:     driver,
 		sqlDialect: pgdialect.Dialect{},
 		ids:        cloneStableIDs(config.IDs),
 		events:     cloneEventContext(config.Events),
 	}, nil
+}
+
+// Keep generated imports and call sites bound to the same SQL dialect.
+func (g *GeneratorContext) databaseDriver() DBDriver {
+	if g == nil || g.sqlDialect == nil {
+		return DriverPG
+	}
+	return DBDriver(g.sqlDialect.Name())
 }
 
 func validateDriver(driver DBDriver) error {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/light-speak/luxo/internal/compilerdiag"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -388,7 +389,8 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 		return items
 	}
 
-	objName := doc.ObjectBeforeDot(pos)
+	cursor, _ := cursorAt(doc.Content, pos)
+	objName := cursor.receiver()
 	if objName == "" {
 		return items
 	}
@@ -400,7 +402,8 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 
 	// look up the type
 	if typ, ok := doc.Result.Types[objName]; ok {
-		return s.getTypeMemberCompletions(typ, objName)
+		staticModel := typ.Kind == semantic.TypeModel && isStaticModelReceiver(doc.File, cursor, objName)
+		return s.getTypeMemberCompletions(typ, objName, staticModel)
 	}
 
 	// variable member access: look up variable type
@@ -409,12 +412,114 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 	// collection methods + string properties + DateTime methods + query methods
 	items = append(items, getCollectionMethodCompletions()...)
 	items = append(items, getDateTimeMethods()...)
-	items = append(items, getQueryMethodCompletions()...)
+	items = append(items, getQueryMethodCompletions("")...)
 
 	return items
 }
 
-func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName string) []CompletionItem {
+func isStaticModelReceiver(file *ast.File, cursor editorCursor, name string) bool {
+	receiverStart := cursor.start - 1 - len(name)
+	// The receiver must be a bare identifier followed by an ordinary dot.
+	if receiverStart < 0 || cursor.source[receiverStart:cursor.start-1] != name {
+		return false
+	}
+	if strings.HasSuffix(strings.TrimRightFunc(cursor.source[:receiverStart], unicode.IsSpace), ".") {
+		return false
+	}
+	return !hasLocalModelBinding(file, name, receiverStart)
+}
+
+func hasLocalModelBinding(file *ast.File, name string, offset int) bool {
+	if file == nil {
+		return false
+	}
+	for _, api := range file.APIs {
+		if blockContainsOffset(api.Body, offset) {
+			return hasModelParam(api.Params, name) || hasScopedModelBinding(api.Body, name, offset)
+		}
+	}
+	for _, fn := range file.Functions {
+		if blockContainsOffset(fn.Body, offset) {
+			return hasModelParam(fn.Params, name) || hasScopedModelBinding(fn.Body, name, offset)
+		}
+	}
+	for _, middleware := range file.Middlewares {
+		if blockContainsOffset(middleware.Body, offset) {
+			return hasScopedModelBinding(middleware.Body, name, offset)
+		}
+	}
+	for _, listener := range file.Listeners {
+		if blockContainsOffset(listener.Body, offset) {
+			return slices.Contains(listener.Params, name) || hasScopedModelBinding(listener.Body, name, offset)
+		}
+	}
+	return false
+}
+
+func blockContainsOffset(block *ast.Block, offset int) bool {
+	return block != nil && block.Pos.Offset < offset && offset < block.EndPos.Offset
+}
+
+func hasModelParam(params []*ast.ParamDecl, name string) bool {
+	return slices.ContainsFunc(params, func(param *ast.ParamDecl) bool { return param.Name == name })
+}
+
+func hasScopedModelBinding(body *ast.Block, name string, offset int) bool {
+	if blockBindsModelName(body, name, offset) {
+		return true
+	}
+	shadowed := false
+	ast.Walk(body, ast.Visitor{
+		Stmt: func(stmt ast.Stmt) {
+			switch node := stmt.(type) {
+			case *ast.IfStmt:
+				shadowed = shadowed || blockBindsModelName(node.Then, name, offset)
+			case *ast.ForStmt:
+				if !shadowed && blockContainsOffset(node.Body, offset) {
+					shadowed = node.VarName == name || blockBindsModelName(node.Body, name, offset)
+				}
+			}
+		},
+		Expr: func(expr ast.Expr) {
+			switch node := expr.(type) {
+			case *ast.LambdaExpr:
+				if !shadowed && blockContainsOffset(node.Body, offset) {
+					shadowed = slices.Contains(node.Params, name) || blockBindsModelName(node.Body, name, offset)
+				}
+			case *ast.AsyncExpr:
+				shadowed = shadowed || blockBindsModelName(node.Body, name, offset)
+			case *ast.AwaitExpr:
+				shadowed = shadowed || blockBindsModelName(node.Body, name, offset)
+			}
+		},
+	})
+	return shadowed
+}
+
+func blockBindsModelName(block *ast.Block, name string, offset int) bool {
+	if !blockContainsOffset(block, offset) {
+		return false
+	}
+	for _, stmt := range block.Stmts {
+		val, ok := stmt.(*ast.ValStmt)
+		if !ok || val.Pos.Offset >= offset || val.Name != name && !slices.Contains(val.Names, name) {
+			continue
+		}
+		// The binding is visible only after its initializer has been evaluated.
+		inInitializer := false
+		ast.WalkExpr(val.Value, func(expr ast.Expr) {
+			if ident, ok := expr.(*ast.Ident); ok && ident.Pos.Offset == offset {
+				inInitializer = true
+			}
+		})
+		if !inInitializer {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName string, staticModel bool) []CompletionItem {
 	var items []CompletionItem
 
 	// type member access: Role.USER, Role.ADMIN
@@ -458,10 +563,14 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 	}
 	// CRUD chain methods for model types
 	if typ.Kind == semantic.TypeModel {
-		methods := getQueryMethodCompletions()
+		model := ""
+		if staticModel {
+			model = objName
+		}
+		methods := getQueryMethodCompletions(model)
 		if encrypted {
 			methods = slices.DeleteFunc(methods, func(item CompletionItem) bool {
-				return item.Label == "upsert" || item.Label == "update" || item.Label == "createMany"
+				return item.Label == "upsert" || item.Label == "update"
 			})
 		}
 		items = append(items, methods...)
@@ -506,7 +615,7 @@ func (s *Server) getParamMemberCompletions(doc *Document, paramName string) []Co
 	if !ok {
 		return nil
 	}
-	return s.getTypeMemberCompletions(typ, typeName)
+	return s.getTypeMemberCompletions(typ, typeName, false)
 }
 
 func getCollectionMethodCompletions() []CompletionItem {
@@ -574,8 +683,8 @@ func getCollectionMethodCompletions() []CompletionItem {
 	return items
 }
 
-// getQueryMethodCompletions returns CRUD chain method completions for Model/QueryBuilder types.
-func getQueryMethodCompletions() []CompletionItem {
+// A model name is available only for a static receiver, not rows or query builders.
+func getQueryMethodCompletions(model string) []CompletionItem {
 	methods := []struct {
 		name   string
 		detail string
@@ -585,7 +694,6 @@ func getQueryMethodCompletions() []CompletionItem {
 		{"first", "first() — fetch first matching record / 获取第一条匹配记录"},
 		{"find", "find(id) — find record by ID, throws NotFound if missing / 按 ID 查找，找不到自动抛出 NotFound"},
 		{"create", "create(fields) — create a record / 创建记录"},
-		{"createMany", "createMany(records) — create multiple records / 批量创建记录"},
 		{"update", "update(fields) — update a record / 更新记录"},
 		{"updateMany", "updateMany(where: condition, field: value) — update matching records / 按条件更新记录"},
 		{"delete", "delete() — delete a record / 删除记录"},
@@ -605,7 +713,15 @@ func getQueryMethodCompletions() []CompletionItem {
 		{"paginate", "paginate(page:, size:) — paginated query / 分页查询"},
 		{"save", "save() — save dirty fields / 保存修改的字段"},
 	}
-	items := make([]CompletionItem, 0, len(methods))
+	items := make([]CompletionItem, 0, len(methods)+1)
+	if model != "" {
+		items = append(items, CompletionItem{
+			Label:    "createMany",
+			Kind:     2,
+			Detail:   "createMany(records: [" + model + "]): [" + model + "] — batch insert / 批量创建",
+			SortText: "c_createMany",
+		})
+	}
 	for _, m := range methods {
 		items = append(items, CompletionItem{
 			Label:    m.name,
@@ -1460,6 +1576,8 @@ func memberMethodDescription(word string) string {
 		// Identity methods
 		"load": "`.load(fields...): Identity` — Lazy load user fields from database\n\n从数据库懒加载用户字段",
 		// CRUD chain methods
+		"createMany": "`Model.createMany(records)` — Insert a list of the same model and return the stored rows.\n\n传入同一模型的列表，返回写入后的记录。空列表不执行 SQL。",
+
 		"where":   "`where(condition)` — Filter records by condition / 按条件筛选记录\n\n`Model.where(field == value).all()`",
 		"orderBy": "`orderBy(field.asc/desc)` — Sort results / 排序\n\n`Model.where(...).orderBy(field.desc)`",
 		"limit":   "`limit(n)` — Limit number of results / 限制返回数量",

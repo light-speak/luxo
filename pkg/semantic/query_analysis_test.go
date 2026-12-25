@@ -60,15 +60,153 @@ api createNote(detail: String): Note {
 }
 
 func TestCreateMany(t *testing.T) {
-	result := analyze(t, `
-model Tag {
-  id: Int @id
-  name: String
+	const declarations = `model Tag @noTime { id: Int @id name: String records: [String] }`
+	for _, call := range []string{
+		`Tag.createMany(records)`,
+		`createMany(Tag, records)`,
+		`Tag.createMany([Tag { id: 1 name: "red" records: [] }])`,
+		`createMany(Tag, [])`,
+	} {
+		t.Run(call, func(t *testing.T) {
+			result := analyze(t, declarations+` api batchTags(records: [Tag]): [Tag] { return `+call+` }`)
+			expectNoErrors(t, result)
+			expression := result.Files[0].APIs[0].Body.Stmts[0].(*ast.ReturnStmt).Value.(*ast.CallExpr)
+			records := expression.Args[len(expression.Args)-1].Value
+			for _, node := range []ast.Expr{expression, records} {
+				if node.GetTypeTag() != "Tag" || !node.IsModelType() || !node.IsListType() || node.IsNullable() {
+					t.Errorf("%T must be tagged as [Tag]", node)
+				}
+			}
+		})
+	}
+	expectNoErrors(t, analyze(t, declarations+`
+fn createMany(values: [Tag]): [Tag] { return values }
+api probe(records: [Tag]): [Tag] { return createMany(records) }
+api batch(records: [Tag]): [Tag] { val alias = records return Tag.createMany(alias) }
+`))
+	expectNoErrors(t, analyze(t, declarations+`
+api guarded(records: [Tag]?): [Tag] {
+  if records != null { return Tag.createMany(records) }
+  return []
 }
-api batchTags(names: [String]): [Tag] @auth {
-  Tag.createMany(names)
-}`)
-	expectNoErrors(t, result)
+api guardedRow(row: Tag?): [Tag] {
+  if row != null { return createMany(Tag, [row]) }
+  return []
+}
+`))
+}
+
+func TestCreateManyRejectsInvalidRecords(t *testing.T) {
+	const declarations = `
+model Tag @noTime { id: Int @id name: String records: [String] }
+model Other : Tag @noTime { extra: Int }
+`
+	for _, tt := range []struct{ body, diagnostic string }{
+		{`Tag.createMany()`, "one positional records argument"},
+		{`Tag.createMany(records, records)`, "one positional records argument"},
+		{`Tag.createMany(name: "red")`, "one positional records argument"},
+		{`createMany(Tag)`, "one positional records argument"},
+		{`createMany(Tag, name: "red")`, "one positional records argument"},
+		{`createMany(Tag, records, records)`, "one positional records argument"},
+		{`Tag.createMany(["red"])`, "expects a non-null [Tag]"},
+		{`createMany(Tag, 42)`, "expects a non-null [Tag]"},
+		{`Tag.createMany(transaction {})`, "expects a non-null [Tag] value"},
+		{`Tag.createMany(null)`, "expects a non-null [Tag]"},
+		{`Tag.createMany(nullable)`, "expects a non-null [Tag]"},
+		{`Tag.createMany(child)`, "expects a non-null [Tag]"},
+		{`Tag.createMany([null])`, "list elements cannot be null"},
+		{`Tag.createMany([Tag])`, "model list elements require model values"},
+		{`Tag.createMany([row])`, "model list elements must be non-null"},
+		{`val alias = [row] return Tag.createMany(alias)`, "model list elements must be non-null"},
+		{`val alias = [records] return Tag.createMany(alias)`, "model list elements must be non-null"},
+		{`val alias = for value in records { row } return Tag.createMany(alias)`, "model list elements must be non-null"},
+		{`val alias = [] return Tag.createMany(alias)`, "expects a non-null [Tag]"},
+		{`Tag.createMany(name)`, "undefined: 'name'"},
+	} {
+		t.Run(tt.body, func(t *testing.T) {
+			result := analyze(t, declarations+` api probe(records: [Tag], nullable: [Tag]?, child: [Other], row: Tag?): [Tag] { `+tt.body+` }`)
+			expectError(t, result, tt.diagnostic)
+		})
+	}
+}
+
+func TestCreateManyRequiresModelDeclaration(t *testing.T) {
+	const declarations = `
+model Tag @noTime { id: Int @id createMany: String }
+type TagInput { id: Int }
+`
+	for _, body := range []string{
+		`createMany()`,
+		`createMany(target: Tag, records)`,
+		`createMany(TagInput, records)`,
+		`createMany(row, records)`,
+		`createMany(records, records)`,
+		`val Tag = row return createMany(Tag, records)`,
+		`val Tag = row return Tag.createMany(records)`,
+		`val alias = Tag return alias.createMany(records)`,
+		`row.createMany(records)`,
+		`records.createMany(records)`,
+		`Tag.where(id: 1).createMany(records)`,
+		`val query = Tag.where(id: 1) return query.createMany(records)`,
+		`Tag?.createMany(records)`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			result := analyze(t, declarations+` api probe(records: [Tag], row: Tag): [Tag] { `+body+` }`)
+			expectError(t, result, "createMany requires a model declaration")
+		})
+	}
+	expectNoErrors(t, analyze(t, declarations+` api probe(row: Tag): String { return row.createMany }`))
+	expectNoErrors(t, analyze(t, declarations+` api probe(records: [Tag]): [Tag] { return Tag.createMany(records) }`))
+	expectError(t, analyze(t, declarations+` api probe(): [Tag] { return Tag.createMany }`), "createMany requires an invocation")
+}
+
+func TestCreateManyRespectsModuleAndLambdaRestrictions(t *testing.T) {
+	const model = `model Tag @noTime { id: Int @id }`
+	for _, call := range []string{`Tag.createMany([])`, `createMany(Tag, [])`} {
+		t.Run(call, func(t *testing.T) {
+			owner := parseFileWithName(t, model, "origin/owner/tag.luxo")
+			reader := parseFileWithName(t, `extend Tag { id: Int } api batch(): Boolean { `+call+` return true }`, "origin/reader/tag.luxo")
+			expectError(t, analyzeModules(t, []*ast.File{owner, reader}), "can only use 'load', not 'createMany'")
+			expectError(t, analyze(t, model+` api batch(ids: [Int]): [Int] { return ids.filter { `+call+` it > 0 } }`), "database query inside collection lambda is forbidden")
+		})
+	}
+}
+
+func TestDiscardModelListsInForStatements(t *testing.T) {
+	const model = `model Tag @noTime { id: Int @id }`
+	expectNoErrors(t, analyze(t, model+`
+api write(ids: [Int]): Boolean {
+  for id in ids { Tag.createMany([Tag { id: id }]) }
+  return true
+}
+api read(ids: [Int]): Boolean {
+  for id in ids { Tag.where(id: id).all() }
+  return true
+}
+api batchRecords(records: [Tag]): [Tag] {
+  return Tag.createMany(for record in records { record })
+}
+`))
+	expectError(t, analyze(t, model+`
+api write(ids: [Int]): Boolean {
+  for id in ids { Tag.createMany([id]) }
+  return true
+}
+`), "createMany expects a non-null [Tag]")
+	expectError(t, analyze(t, model+`
+api invalid(ids: [Int]): [Tag] {
+  return for id in ids { Tag.where(id: id).all() }
+}
+`), "model list elements must be non-null model values")
+	expectError(t, analyze(t, `
+api invalidYield(ids: [Int]): Boolean {
+  for id in ids {
+    if id > 0 { yield id }
+    if id < 0 { yield "invalid" }
+  }
+  return true
+}
+`), "yield type mismatch")
 }
 
 func TestCount(t *testing.T) {

@@ -130,6 +130,9 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 			a.addError(item.GetPos(), "list elements cannot be null / 列表元素不能为 null")
 			continue
 		}
+		if actual.Kind == TypeModel && !a.checkModelListElement(item, actual, scope) {
+			continue
+		}
 		if elementType == nil {
 			elementType = actual
 			continue
@@ -151,6 +154,18 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 	result.IsList = true
 	result.Nullable = false
 	return result
+}
+
+func (a *Analyzer) checkModelListElement(value ast.Expr, typ *ResolvedType, scope *Scope) bool {
+	if typ.Nullable || typ.IsList {
+		a.addError(value.GetPos(), "model list elements must be non-null model values, got '%s' / 模型列表元素必须是非空模型值，得到 '%s'", formatResolvedType(typ), formatResolvedType(typ))
+		return false
+	}
+	if modelDeclaration(value, scope) != nil {
+		a.addError(value.GetPos(), "model list elements require model values / 模型列表元素必须使用模型值")
+		return false
+	}
+	return true
 }
 
 func (a *Analyzer) setExprResolvedType(expr ast.Expr, resolved *ResolvedType) {
@@ -212,7 +227,7 @@ func sameResolvedTypeIgnoringNullability(left, right *ResolvedType) bool {
 		typeArgsAssignable(left.TypeArgs, right.TypeArgs) && typeArgsAssignable(right.TypeArgs, left.TypeArgs)
 }
 
-func (a *Analyzer) inferForExprType(body *ast.Block) *ResolvedType {
+func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool) *ResolvedType {
 	var yieldType *ResolvedType
 	hasYield := false
 	ast.WalkYields(body, func(yieldExpr *ast.YieldExpr) {
@@ -241,11 +256,15 @@ func (a *Analyzer) inferForExprType(body *ast.Block) *ResolvedType {
 		return result
 	}
 
-	value := blockResultExpr(body)
-	result := cloneResolvedType(a.resolvedExprType(value))
-	if result == nil {
+	if !required {
 		return nil
 	}
+	value := blockResultExpr(body)
+	actual := a.resolvedExprType(value)
+	if actual == nil || actual.Kind == TypeModel && !a.checkModelListElement(value, actual, scope) {
+		return nil
+	}
+	result := cloneResolvedType(actual)
 	result.IsList = true
 	result.Nullable = false
 	return result
@@ -694,6 +713,14 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 	}
 	// query builder chain methods — Model.where(...).sum(...) etc.
 	if (objType.Kind == TypeModel || objType.Kind == TypeQueryBuilder) && isQueryMethod(e.Field) {
+		// Calls to createMany are checked before member-value resolution.
+		if e.Field == "createMany" {
+			if objType.Kind == TypeModel && modelDeclaration(e.Object, scope) == nil && objType.LookupField(e.Field) != nil {
+				return a.resolveFieldAccess(e, objType), true
+			}
+			a.addError(e.Pos, "createMany requires an invocation; callable values are not supported / createMany 必须显式调用，不能作为函数值使用")
+			return nil, true
+		}
 		return a.resolveQueryMethod(e.Field, objType, e, scope), true
 	}
 	// .let scope function — works on any type
@@ -794,6 +821,9 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 		return result
 	}
 	if result, handled := a.checkGroupedQuery(e, scope); handled {
+		return result
+	}
+	if result, handled := a.checkCreateManyCall(e, scope); handled {
 		return result
 	}
 	prev := a.callTarget
@@ -1782,11 +1812,14 @@ func chainCRUDInfo(e *ast.CallExpr) (method string, modelName string) {
 // checkCrossModuleCRUD restricts cross-module models to load() only.
 // e.g., User.find(id) in post module → error; User.load(id) → ok.
 func (a *Analyzer) checkCrossModuleCRUD(e *ast.CallExpr) {
-	if a.moduleMap == nil || a.currentFile == nil {
-		return
+	if a.moduleMap != nil && a.currentFile != nil {
+		method, modelName := chainCRUDInfo(e)
+		a.checkCrossModuleModelCRUD(e, method, modelName)
 	}
-	method, modelName := chainCRUDInfo(e)
-	if modelName == "" {
+}
+
+func (a *Analyzer) checkCrossModuleModelCRUD(e *ast.CallExpr, method, modelName string) {
+	if a.moduleMap == nil || a.currentFile == nil || modelName == "" || method == "load" {
 		return
 	}
 	ownerMod := a.typeOwners.ownerOf(modelName)
@@ -1802,11 +1835,9 @@ func (a *Analyzer) checkCrossModuleCRUD(e *ast.CallExpr) {
 		return
 	}
 	// Cross-module: only load is allowed
-	if method != "load" {
-		a.addError(e.Pos,
-			"cross-module model '%s' can only use 'load', not '%s' — use %s.load(id) / 跨模块 model '%s' 只能用 load，不能用 '%s'",
-			modelName, method, modelName, modelName, method)
-	}
+	a.addError(e.Pos,
+		"cross-module model '%s' can only use 'load', not '%s' — use %s.load(id) / 跨模块 model '%s' 只能用 load，不能用 '%s'",
+		modelName, method, modelName, modelName, method)
 }
 
 // resolveChainModelType resolves the underlying model type from a chain call on a variable.

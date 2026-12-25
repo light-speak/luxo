@@ -86,6 +86,7 @@ func TestEncryptedWrites(t *testing.T) {
 	})
 	t.Run("builders", func(t *testing.T) { assertEncryptedBuilders(t, app, db) })
 	t.Run("compiled", func(t *testing.T) { assertEncryptedDSL(t, app, db) })
+	t.Run("compiledBatch", func(t *testing.T) { assertEncryptedBatch(t, app, db) })
 	t.Run("failure", func(t *testing.T) { assertEncryptedFailures(t, app, db) })
 	t.Run("privateDefault", func(t *testing.T) { assertPrivateDefault(t, app, db) })
 	t.Run("missingKey", func(t *testing.T) {
@@ -279,6 +280,35 @@ func assertEncryptedDSL(t *testing.T, app *App, db *pg.DB) {
 	}
 }
 
+func assertEncryptedBatch(t *testing.T, app *App, db *pg.DB) {
+	ctx := t.Context()
+	empty := ""
+	input := []*Vault{{Id: 6, Token: "batch", Note: &empty}, {Id: 7, Token: "batch"}}
+	rows, err := app.vaultBatch(ctx, input)
+	if err != nil || len(rows) != 2 || rows[0].Token != "batch!" || rows[1].Token != "batch!" ||
+		rows[0].Note == nil || *rows[0].Note != "" || rows[1].Note != nil ||
+		input[0].Token != "batch" || input[1].Token != "batch" || empty != "" {
+		t.Fatal("compiled batch preparation or input isolation", err)
+	}
+	a, b := rawVault(t, db, 6), rawVault(t, db, 7)
+	if a == b {
+		t.Error("compiled batch reused a ciphertext")
+	}
+	assertEncryptedColumn(t, "vaults.token", a, "batch!")
+	assertEncryptedColumn(t, "vaults.token", b, "batch!")
+	note, err := pg.QueryScalar[string](ctx, db, "SELECT note FROM vaults WHERE id=6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEncryptedColumn(t, "vaults.note", note, "")
+	if got, err := app.validatedBatch(ctx, []*Validated{{Id: 11, Content: "ok"}, {Id: 12, Content: "blocked"}}); err == nil || len(got) != 0 {
+		t.Error("invalid row allowed a compiled batch to proceed")
+	}
+	if n, err := app.Validated.Count(ctx); err != nil || n != 0 {
+		t.Fatal("failed compiled batch stored rows", n, err)
+	}
+}
+
 func assertEncryptedFailures(t *testing.T, app *App, db *pg.DB) {
 	ctx := t.Context()
 	if got, err := app.Validated.CreateMany().Add(ValidatedCreateInput{Id: 41, Content: "ok"}).Add(ValidatedCreateInput{Id: 42, Content: "blocked"}).Exec(ctx); err == nil || len(got) > 0 {
@@ -304,6 +334,11 @@ func assertEncryptedFailures(t *testing.T, app *App, db *pg.DB) {
 	if n, err := pg.QueryScalar[int64](ctx, db, "SELECT count(*) FROM vaults WHERE id=52 AND memo IS NOT NULL"); err != nil || n != 0 {
 		t.Error("scanner error committed an update", err)
 	}
+	assertEncryptedScanRollback(t, app, db)
+}
+
+func assertEncryptedScanRollback(t *testing.T, app *App, db *pg.DB) {
+	ctx := t.Context()
 	if _, err := pg.Exec(ctx, db, "CREATE FUNCTION damage_note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id=63 THEN NEW.note='legacy-invalid';END IF; RETURN NEW;END; $$;CREATE TRIGGER damage BEFORE INSERT ON vaults FOR EACH ROW EXECUTE FUNCTION damage_note()"); err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +350,9 @@ func assertEncryptedFailures(t *testing.T, app *App, db *pg.DB) {
 	}
 	if rows, err := app.Vault.CreateMany().Add(VaultCreateInput{Id: 62}).Add(VaultCreateInput{Id: 63}).Exec(ctx); len(rows) != 0 || err == nil {
 		t.Error("failed batch scanner returned success")
+	}
+	if rows, err := app.vaultBatch(ctx, []*Vault{{Id: 62}, {Id: 63}}); len(rows) != 0 || err == nil {
+		t.Error("compiled batch returned success after a failed scan")
 	}
 	if n, err := app.Vault.Where(VaultWhere.Id.Gte(62)).Count(ctx); err != nil || n != 0 {
 		t.Error("scanner error committed a batch", err)
@@ -362,27 +400,7 @@ func assertEncryptedMissingKey(t *testing.T, db *pg.DB) {
 		t.Fatal(err)
 	}
 	app := NewFromDB(db)
-	if row, err := app.Vault.Create().SetId(90).Exec(ctx); err == nil || row != nil {
-		t.Error("missing key accepted defaults")
-	}
-	if rows, err := app.Vault.CreateMany().Add(VaultCreateInput{Id: 91, Token: "forbidden"}).Exec(ctx); err == nil || len(rows) > 0 {
-		t.Error("missing key accepted create-many")
-	}
-	if row, err := app.vaultCreate(ctx, 92, nil, "forbidden"); err == nil || row != nil {
-		t.Error("missing key accepted DSL create")
-	}
-	if n, err := app.vaultUpdate(ctx, 1, nil); err == nil || n != 0 {
-		t.Error("missing key cleared a protected column")
-	}
-	if n, err := app.Vault.Where(VaultWhere.Id.Eq(1)).Update().SetToken("forbidden").Exec(ctx); err == nil || n != 0 {
-		t.Error("missing key accepted a bulk update")
-	}
-	if row, err := app.Vault.Find(ctx, 1); err == nil || row != nil {
-		t.Error("missing key read a row")
-	}
-	if row, err := newVaultUpdateBuilder(db, "vaults", 1).SetNote(nil).Exec(ctx); err == nil || row != nil {
-		t.Error("missing key accepted a nullable update")
-	}
+	assertNoKeyRejectsMutations(t, app, db)
 	router := api.NewRouter()
 	if err := RegisterSchema(router.Schema); err != nil {
 		t.Fatal(err)
@@ -408,5 +426,33 @@ func assertEncryptedMissingKey(t *testing.T, db *pg.DB) {
 	}
 	if got, err := pg.QueryScalar[string](ctx, db, "SELECT note FROM vaults WHERE id=1"); err != nil || got != note {
 		t.Fatal("a failed update changed the stored nullable field", err)
+	}
+}
+
+func assertNoKeyRejectsMutations(t *testing.T, app *App, db *pg.DB) {
+	ctx := t.Context()
+	if row, err := app.Vault.Create().SetId(90).Exec(ctx); err == nil || row != nil {
+		t.Error("missing key accepted defaults")
+	}
+	if rows, err := app.Vault.CreateMany().Add(VaultCreateInput{Id: 91, Token: "forbidden"}).Exec(ctx); err == nil || len(rows) > 0 {
+		t.Error("missing key accepted create-many")
+	}
+	if rows, err := app.vaultBatch(ctx, []*Vault{{Id: 93, Token: "forbidden"}}); err == nil || len(rows) != 0 {
+		t.Error("missing key accepted compiled create-many")
+	}
+	if row, err := app.vaultCreate(ctx, 92, nil, "forbidden"); err == nil || row != nil {
+		t.Error("missing key accepted DSL create")
+	}
+	if n, err := app.vaultUpdate(ctx, 1, nil); err == nil || n != 0 {
+		t.Error("missing key cleared a protected column")
+	}
+	if n, err := app.Vault.Where(VaultWhere.Id.Eq(1)).Update().SetToken("forbidden").Exec(ctx); err == nil || n != 0 {
+		t.Error("missing key accepted a bulk update")
+	}
+	if row, err := app.Vault.Find(ctx, 1); err == nil || row != nil {
+		t.Error("missing key read a row")
+	}
+	if row, err := newVaultUpdateBuilder(db, "vaults", 1).SetNote(nil).Exec(ctx); err == nil || row != nil {
+		t.Error("missing key accepted a nullable update")
 	}
 }

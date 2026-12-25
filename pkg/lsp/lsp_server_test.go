@@ -5291,7 +5291,7 @@ func TestInferBlockTypeNameLastValNoType(t *testing.T) {
 // ========== Query Method Completions Tests ==========
 
 func TestGetQueryMethodCompletions(t *testing.T) {
-	items := getQueryMethodCompletions()
+	items := getQueryMethodCompletions("User")
 	if len(items) == 0 {
 		t.Fatal("expected query method completions")
 	}

@@ -77,6 +77,7 @@ func (g *GeneratorContext) generateRowReader(b *strings.Builder, m *ast.ModelDec
 	useArena := g.hasArenaFields(m, enums)
 	writeRowReadArena(b, useArena)
 	seen := tracked
+	g.batchPresence(name).writeStart(b, recv)
 	if plan := g.instanceSaves[name]; plan != nil {
 		if input {
 			seen = nil
@@ -130,6 +131,7 @@ func (g *GeneratorContext) writeRowReadFields(b *strings.Builder, m *ast.ModelDe
 
 		goField := recv + "." + str.Capitalize(f.Name)
 		fmt.Fprintf(b, "\t\tcase %d:\n", fieldID)
+		g.batchPresence(m.Name).writePresent(b, recv, f.Name)
 		if index < len(tracked) && tracked[index].field == f {
 			fmt.Fprintf(b, "\t\t\t_inputSeen%d |= %#x\n", index/64, uint64(1)<<(index%64))
 			index++

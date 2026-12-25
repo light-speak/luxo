@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	pgdialect "github.com/light-speak/luxo/pkg/lux/dialect/pg"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
 
@@ -24,6 +25,22 @@ func TestGenericMetadataIsBoundToOneCompilation(t *testing.T) {
 	}
 	if next := bound.withModelReferences(&semantic.Result{}); next.genericExprTypes != nil {
 		t.Fatal("generic metadata leaked into a later compilation")
+	}
+}
+
+// Stand in for a second dialect without enabling a new database backend.
+type namedTestDialect struct{ pgdialect.Dialect }
+
+func (namedTestDialect) Name() string { return string(DriverSQLite) }
+
+func TestCompilerUsesBoundDialectPackage(t *testing.T) {
+	c := &compiler{generator: &GeneratorContext{sqlDialect: namedTestDialect{}}}
+	if got := c.dbPackage(); got != DriverSQLite.DriverPkg() {
+		t.Fatalf("generated package %q does not match the bound dialect", got)
+	}
+	c.generator = &GeneratorContext{}
+	if got := c.dbPackage(); got != DriverPG.DriverPkg() {
+		t.Fatalf("unbound package = %q", got)
 	}
 }
 

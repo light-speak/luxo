@@ -201,6 +201,23 @@ val names = users.map { it.name }.joinToString(", ")
 val vip = users.any { it.role == Role.VIP }
 ```
 
+### 批量创建
+
+```luxo
+model Tag @noTime {
+  id: Int @id @auto @serial
+  name: String @unique
+}
+
+api addTags(records: [Tag]): [Tag] {
+  return Tag.createMany(records)
+}
+```
+
+传入一个同模型的列表。服务逐行准备字段，最后用一条多行 `INSERT` 写入。空列表不发 SQL。列表含空行、字段处理失败或违反数据库约束时，整批失败。
+
+创建时，省略的字段采用声明的默认值，显式传入的 `0`、`false`、空字符串和允许的 `null` 都会保留。必填字段缺失时，整批在写入前失败。服务生成自增主键并填充内部默认值。必填隐藏字段需要由服务端赋值。用原生 Go 直接构造模型时，请填全可写字段，结构体零值也算显式赋值。
+
 ### API 定义 — 三个层级
 
 先在项目的 `luxo.cache.json` 中显式声明缓存行为：
@@ -402,7 +419,7 @@ model Customer {
 
 `luxo migrate squash` 会保留迁移状态中的加密绑定。移除或移动受保护的列需要单独迁移数据。
 
-支持模型创建、条件更新、实例更新、`save()` 和生成的 Go `CreateMany` 构建器。加密字段不能作为键、索引、SQL 筛选、排序或聚合条件。生成代码使用随机化的 XChaCha20-Poly1305，并绑定物理表名和列名。它无法区分同一列的不同行。原生 SQL、日志和旧备份需单独保护。源码默认值可能进入生成代码和 `luxo.lock`，请勿在默认值中写入秘密。
+支持模型创建、条件更新、实例更新、`save()`、`Model.createMany(records)` 和生成的 Go `CreateMany` 构建器。加密字段不能作为键、索引、SQL 筛选、排序或聚合条件。生成代码使用随机化的 XChaCha20-Poly1305，并绑定物理表名和列名。它无法区分同一列的不同行。原生 SQL、日志和旧备份需单独保护。源码默认值可能进入生成代码和 `luxo.lock`，请勿在默认值中写入秘密。
 
 所有读写进程和转换任务共用同一把密钥。将 32 个随机字节编码为带填充的标准 Base64，配置到 `LUXO_FIELD_ENCRYPTION_KEY`，或用 `LUXO_FIELD_ENCRYPTION_KEY_FILE` 指向保存该文本的文件。两者只设其一。用密钥管理服务保管并确保可以恢复。生成的 Compose 从环境变量读取并挂载为密钥文件。Helm 通过 `fieldEncryption.existingSecret` 引用已有 Secret，其中 `LUXO_FIELD_ENCRYPTION_KEY` 对应的值为上述 Base64 文本。直接换密钥会导致旧数据无法读取。
 

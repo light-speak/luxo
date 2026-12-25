@@ -174,7 +174,7 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 			seenByModule[moduleName] = seen
 		}
 		start := len(calls)
-		visitLoadCallBodies(file, func(body *ast.Block) bool {
+		visitQueryBodies(file, func(body *ast.Block, _ *ast.ApiDecl) bool {
 			ast.WalkExprs(body, func(expr ast.Expr) {
 				recordLoadCallExpr(expr, seen, &calls, fieldIndex)
 			})
@@ -189,26 +189,26 @@ func collectLoadCalls(result *semantic.Result) []loadCallInfo {
 
 func hasLoadCallBodies(result *semantic.Result) bool {
 	for _, file := range result.Files {
-		if visitLoadCallBodies(file, func(*ast.Block) bool { return true }) {
+		if visitQueryBodies(file, func(*ast.Block, *ast.ApiDecl) bool { return true }) {
 			return true
 		}
 	}
 	return false
 }
 
-func visitLoadCallBodies(file *ast.File, visit func(*ast.Block) bool) bool {
+func visitQueryBodies(file *ast.File, visit func(*ast.Block, *ast.ApiDecl) bool) bool {
 	for _, api := range file.APIs {
-		if api.Body != nil && visit(api.Body) {
+		if api.Body != nil && visit(api.Body, api) {
 			return true
 		}
 	}
 	for _, fn := range file.Functions {
-		if fn.Body != nil && visit(fn.Body) {
+		if fn.Body != nil && visit(fn.Body, nil) {
 			return true
 		}
 	}
 	for _, listener := range file.Listeners {
-		if listener.Body != nil && visit(listener.Body) {
+		if listener.Body != nil && visit(listener.Body, nil) {
 			return true
 		}
 	}
@@ -346,12 +346,6 @@ func (inputs dataLoaderInputs) needed() bool {
 }
 
 // generateDataLoaderFile produces dataloader.gen.go with loader types and batch function signatures.
-func generateDataLoaderFile(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool, driver DBDriver) []byte {
-	generator := defaultGenerator()
-	generator.driver = driver
-	return generator.generateDataLoaderFile(result, packageName, enums, externalSoftModels)
-}
-
 func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) []byte {
 	var inputs dataLoaderInputs
 	if g.bindingPlan != nil && g.bindingPlan.source == result && g.bindingPlan.loaders != nil {

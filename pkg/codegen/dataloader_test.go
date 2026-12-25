@@ -216,7 +216,7 @@ func TestGenerateDataLoaderFile(t *testing.T) {
 		}},
 	}
 
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	if src == nil {
 		t.Fatal("should generate dataloader file")
 	}
@@ -237,7 +237,7 @@ func TestGenerateDataLoaderFile(t *testing.T) {
 
 func TestDataLoaderGenericQueryDoesNotImportDriver(t *testing.T) {
 	result := &semantic.Result{Files: []*ast.File{{Extends: []*ast.ExtendDecl{{Name: "User"}}}}}
-	source := string(generateDataLoaderFile(result, "generated", nil, nil, DriverPG))
+	source := string(defaultGenerator().generateDataLoaderFile(result, "generated", nil, nil))
 	if !strings.Contains(source, "app.DB.QueryRows(") {
 		t.Fatal("expected the generic database method")
 	}
@@ -259,7 +259,7 @@ func TestGenerateDataLoaderFileNoRelations(t *testing.T) {
 			}},
 		}},
 	}
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	if src != nil {
 		t.Error("should return nil when no relations")
 	}
@@ -447,7 +447,7 @@ func TestGenerateDataLoaderDedup(t *testing.T) {
 			},
 		}},
 	}
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	code := string(src)
 
 	// UserByIdLoader type should appear only once
@@ -493,7 +493,7 @@ func TestGenerateDataLoaderWithExternalSoftModels(t *testing.T) {
 
 	// User is soft-deleted externally
 	externalSoft := map[string]bool{"User": true}
-	src := generateDataLoaderFile(result, "luxo", nil, externalSoft, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, externalSoft)
 	if src == nil {
 		t.Fatal("should generate dataloader file")
 	}
@@ -532,7 +532,7 @@ func TestGenerateDataLoaderWithLocalSoftModel(t *testing.T) {
 		}},
 	}
 
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	if src == nil {
 		t.Fatal("should generate dataloader file")
 	}
@@ -614,7 +614,7 @@ func TestGenerateDefaultLoadersDeduplicate(t *testing.T) {
 		}},
 	}
 
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	code := string(src)
 
 	// UserByIdLoader should only appear once as a type definition
@@ -722,7 +722,7 @@ func TestGenerateDataLoaderWithStringFK(t *testing.T) {
 		}},
 	}
 
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	if src == nil {
 		t.Fatal("should generate dataloader file")
 	}
@@ -752,7 +752,7 @@ func TestGenerateDataLoaderWithUUIDFK(t *testing.T) {
 		}},
 	}
 
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	if src == nil {
 		t.Fatal("should generate dataloader file")
 	}
@@ -792,7 +792,7 @@ func TestGenerateDataLoaderDefaultLoadersDedupSeenMap(t *testing.T) {
 		}},
 	}
 
-	src := generateDataLoaderFile(result, "luxo", nil, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "luxo", nil, nil)
 	if src == nil {
 		t.Fatal("should generate dataloader file")
 	}
@@ -1033,7 +1033,7 @@ func TestGenerateDataLoaderFKLoad(t *testing.T) {
 		},
 	}
 
-	src := generateDataLoaderFile(result, "post_luxo", map[string]bool{}, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "post_luxo", map[string]bool{}, nil)
 	if src == nil {
 		t.Fatal("expected dataloader file for FK load")
 	}
@@ -1208,7 +1208,7 @@ func TestGenerateDataLoaderCompositeKeyLoad(t *testing.T) {
 		},
 	}
 
-	src := generateDataLoaderFile(result, "post_luxo", map[string]bool{}, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "post_luxo", map[string]bool{}, nil)
 	if src == nil {
 		t.Fatal("expected dataloader file for composite load")
 	}
@@ -1273,7 +1273,7 @@ func TestGenerateDataLoaderSingleStringFKLoad(t *testing.T) {
 		},
 	}
 
-	src := generateDataLoaderFile(result, "post_luxo", map[string]bool{}, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "post_luxo", map[string]bool{}, nil)
 	if src == nil {
 		t.Fatal("expected dataloader file for string FK load")
 	}
@@ -1521,7 +1521,7 @@ func TestGenerateDataLoaderExtendOnlyModule(t *testing.T) {
 		},
 	}
 
-	src := generateDataLoaderFile(result, "notification_luxo", map[string]bool{}, nil, DriverPG)
+	src := defaultGenerator().generateDataLoaderFile(result, "notification_luxo", map[string]bool{}, nil)
 	if src == nil {
 		t.Fatal("expected dataloader file even for extend-only module")
 	}

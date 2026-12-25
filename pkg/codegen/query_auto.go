@@ -26,14 +26,13 @@ func automaticValueReference(field *ast.FieldDecl, expression string) string {
 	return expression
 }
 
-// Automatic values share the typed preparation used by explicit setters.
+// Automatic values and internal defaults share typed preparation with explicit setters.
 // A nested scope keeps the shared preparation temporaries local to each field.
-func writeAutomaticValue(b *strings.Builder, model string, field *ast.FieldDecl, expression, indent, onError string) string {
-	if encryptedField(field) {
+func writeAutomaticValue(b *strings.Builder, model string, field *ast.FieldDecl, expression, indent, onError string, enums map[string]bool) string {
+	if expression == "" {
 		value := automaticValueName(field)
-		fmt.Fprintf(b, "%svar %s %s\n", indent, value, resolveGoType(field.Type))
-		writeObjectDefaultAssignment(b, field, value, indent, nil)
-		fmt.Fprintf(b, "%s{\n", indent)
+		fmt.Fprintf(b, "%svar %s %s\n%s{\n", indent, value, resolveGoType(field.Type), indent)
+		writeObjectDefaultAssignment(b, field, value, indent+"\t", enums)
 		writeMutationPreparation(b, model, field, value, indent+"\t", onError)
 		fmt.Fprintf(b, "%s}\n", indent)
 		return value
@@ -68,7 +67,7 @@ func automaticUpdateField(fields []*ast.FieldDecl, directives ...[]*ast.Directiv
 }
 
 func (g *GeneratorContext) writeAutomaticSet(b *strings.Builder, model string, field *ast.FieldDecl, expression, receiver, indent, onError string) {
-	value := writeAutomaticValue(b, model, field, expression, indent, onError)
+	value := writeAutomaticValue(b, model, field, expression, indent, onError, nil)
 	fmt.Fprintf(b, "%s%s.Set(%q, %s)\n", indent, receiver, g.sqlColumn(field.Name), value)
 }
 
@@ -79,7 +78,7 @@ func (g *GeneratorContext) generatePreparedQueryUpdate(b *strings.Builder, model
 		b.WriteString("\tif err:=luxocrypto.CheckFieldEncryption();err!=nil{return 0,err}\n")
 	}
 	if field := automaticUpdateField(fields, directives...); field != nil {
-		value := writeAutomaticValue(b, model, field, "time.Now()", "\t", "return 0, err")
+		value := writeAutomaticValue(b, model, field, "time.Now()", "\t", "return 0, err", nil)
 		fmt.Fprintf(b, "\tsets = append(sets, lux.SetField{Col: %q, Val: %s})\n", g.sqlColumn(field.Name), value)
 	}
 	writeQueryFacadeParts(b, "\treturn (*pg.Query[", model, "])(q).Update", terminalSuffix, "(ctx", keyArgument, ",sets...)\n}\n")

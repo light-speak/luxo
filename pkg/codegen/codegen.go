@@ -341,7 +341,7 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if schemaSrc != "" {
 		gr.Files["schema.gen.go"] = joinGeneratedSource(schemaSrc)
 	}
-	if appSrc := generateAppFile(result, packageName, enums, g.driver); appSrc != nil {
+	if appSrc := generateAppFile(result, packageName, enums, g.databaseDriver()); appSrc != nil {
 		gr.Files["app.gen.go"] = appSrc
 	}
 	if nativeSrc := GenerateNativeFile(result, packageName); nativeSrc != nil {
@@ -374,6 +374,10 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	}
 	if saved := g.generateInstanceSaveFile(result, packageName); saved != nil {
 		gr.Files["save.gen.go"] = saved
+	}
+
+	if batch := g.generateCreateManyFile(packageName, enums); batch != nil {
+		gr.Files["create_many.gen.go"] = batch
 	}
 
 	return gr, nil
@@ -981,7 +985,7 @@ func (g *GeneratorContext) writeDBImports(b *strings.Builder, files []*ast.File,
 	if hasModels {
 		b.WriteString("\n\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	}
-	fmt.Fprintf(b, "\tpg %q\n", g.driver.DriverImport())
+	fmt.Fprintf(b, "\tpg %q\n", g.databaseDriver().DriverImport())
 	if needsEnum || packages.has("codec") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/codec\"\n")
 	}

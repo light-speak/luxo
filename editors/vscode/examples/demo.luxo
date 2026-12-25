@@ -428,9 +428,9 @@ api restockAll(amount: Int): Int @auth {
   Product.where(stock == 0).update(stock: amount)
 }
 
-/// 批量创建标签 / Batch create tags
-api batchCreateProducts(names: [String], price: Float): [Product] @auth {
-  Product.createMany(names)
+/// 批量创建商品 / Batch create products
+api batchCreateProducts(products: [Product]): [Product] @auth {
+  return Product.createMany(products)
 }
 
 /// 统计 / Count
