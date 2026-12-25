@@ -2387,6 +2387,82 @@ api test(orderId: Int): Int {
 	}
 }
 
+func TestCRUDFieldNavigationNamedArguments(t *testing.T) {
+	const model = `model Item @noTime {
+  id: Int @id
+  order: Int
+  where: Boolean?
+  limit: Int?
+  offset: Int?
+}
+type Payload {
+  offset: Int
+}
+model Natural @noTime {
+  key: Int @id
+  id: Int
+}
+model Conventional @noTime {
+  id: Int
+}
+model Incomplete @noTime { name: String }
+fn order(): Int { return 1 }
+fn limit(): Int { return 2 }`
+	for _, test := range []struct {
+		name, call, label string
+		line              int
+	}{
+		{"create order field", "Item.create(id: 1, order: 1)", "order", 2},
+		{"create field with global namesake", "Item.create(id: 1, order: order())", "order", 2},
+		{"object field inside setter value", "Item.create(id: 1, order: 1, offset: Payload { offset: 1 })", "offset", 8},
+		{"create id field", "Item.create(id: 1, order: 1)", "id", 1},
+		{"create where field", "Item.create(id: 1, order: 1, where: true)", "where", 3},
+		{"function create limit field", "create(Item, id: 1, order: 1, limit: 2)", "limit", 4},
+		{"row update offset field", "row.update(offset: 2)", "offset", 5},
+		{"filtered update order field", "Item.where(id: 1).update(order: 2)", "order", 2},
+		{"bulk update order field", "Item.updateMany(where: id == 1, order: 2)", "order", 2},
+		{"function bulk update order field", "updateMany(Item, order: 2)", "order", 2},
+		{"query alias bulk update order field", "query.updateMany(order: 2)", "order", 2},
+		{"bulk update where predicate", "Item.updateMany(where: id == 1, order: 2)", "where", -1},
+		{"bulk delete where predicate", "Item.deleteMany(where: id == 1)", "where", -1},
+		{"find where predicate", "Item.find(where: id == 1)", "where", -1},
+		{"find first order modifier", "Item.findFirst(order: id.asc)", "order", -1},
+		{"find many limit modifier with global namesake", "Item.findMany(limit: limit())", "limit", -1},
+		{"find many offset modifier", "Item.findMany(offset: 2)", "offset", -1},
+		{"find many id field", "Item.findMany(id: 1)", "id", 1},
+		{"find named custom key", "Natural.find(key: 1)", "key", 11},
+		{"find id beside custom key", "Natural.find(id: 1)", "id", 12},
+		{"find id as conventional key", "Conventional.find(id: 1)", "id", 15},
+		{"find without an id declaration", "Incomplete.find(id: 1)", "id", -1},
+		{"where order field", "Item.where(order: 1).first()", "order", 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, output := newTestServer()
+			const uri = "file:///crud_field_navigation.luxo"
+			const prefix = model + "\nfn probe(row: Item) {\n  val query = Item.where(id: 1)\n  "
+			openDoc(server, output, uri, prefix+test.call+"\n}")
+			response := requestDefinition(server, output, uri, Position{
+				Line: strings.Count(prefix, "\n"), Character: 2 + strings.LastIndex(test.call, test.label+":"),
+			})
+			_, body, ok := strings.Cut(response, "\r\n\r\n")
+			var result struct{ Result *Location }
+			if !ok || json.Unmarshal([]byte(body), &result) != nil {
+				t.Fatalf("invalid definition response: %s", response)
+			}
+			if test.line < 0 {
+				if result.Result != nil {
+					t.Fatalf("expected no definition for %s, got %+v", test.label, result.Result)
+				}
+				return
+			}
+			want := Position{Line: test.line, Character: 2}
+			if result.Result == nil || result.Result.URI != uri || result.Result.Range.Start != want {
+				t.Fatalf("expected %s definition at %+v, got %+v", test.label, want, result.Result)
+			}
+		})
+	}
+}
+
 func TestIsNamedArgLabel(t *testing.T) {
 	store := NewDocumentStore()
 	store.Open("file:///test.luxo", 1, `User.find(id: 1, where: x == y)`)
@@ -2428,18 +2504,10 @@ func TestGetCRUDParamCompletionsCreate(t *testing.T) {
 }
 
 func TestGetCRUDParamCompletionsDelete(t *testing.T) {
-	items := getCRUDParamCompletions("delete")
-	found := false
-	for _, item := range items {
-		if item.Label == "where" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("expected 'where' param for delete")
+	if items := getCRUDParamCompletions("delete"); len(items) != 0 {
+		t.Errorf("ordinary delete has no query parameters: %v", items)
 	}
 }
-
 func TestIsCRUDFunc(t *testing.T) {
 	if !isCRUDFunc("find") {
 		t.Error("find should be CRUD")
@@ -2483,39 +2551,40 @@ func TestFindEnclosingCallOutOfBounds(t *testing.T) {
 }
 
 func TestFindCRUDFieldDefinitionNonCRUD(t *testing.T) {
-	doc := &Document{
-		URI:     "file:///test.luxo",
-		Content: `val x = someFunc(Order, name: 1)`,
-		File:    &ast.File{},
-	}
-	pos := findCRUDFieldDefinition(doc, "name", Position{Line: 0, Character: 24})
-	if pos != nil {
-		t.Error("expected nil for non-CRUD func")
+	store := NewDocumentStore()
+	const uri = "file:///test.luxo"
+	const call = "fn probe() { someFunc(Order, name: 1) }"
+	store.Open(uri, 1, `model Order @noTime { id: Int @id name: Int }
+fn someFunc(row: Order, name: Int): Int { return name }
+`+call)
+	doc := store.Get(uri)
+	pos, handled := findCRUDFieldDefinition(doc, "name", Position{Line: 2, Character: strings.Index(call, "name:")})
+	if pos != nil || handled {
+		t.Fatalf("expected non-CRUD call, got %v, handled %t", pos, handled)
 	}
 }
 
 func TestFindCRUDFieldDefinitionCRUDParam(t *testing.T) {
-	doc := &Document{
-		URI:     "file:///test.luxo",
-		Content: `val x = Order.find(where: true)`,
-		File:    &ast.File{},
-	}
-	// "where" is a CRUD param, not a model field
-	pos := findCRUDFieldDefinition(doc, "where", Position{Line: 0, Character: 20})
-	if pos != nil {
-		t.Error("expected nil for CRUD param 'where'")
+	store := NewDocumentStore()
+	const uri = "file:///test.luxo"
+	store.Open(uri, 1, `model Order @noTime { id: Int @id where: Boolean }
+fn lookup() { Order.find(where: true) }`)
+	doc := store.Get(uri)
+	pos, handled := findCRUDFieldDefinition(doc, "where", Position{Line: 1, Character: 25})
+	if pos != nil || !handled {
+		t.Fatalf("expected query parameter 'where' without a definition, got %v, handled %t", pos, handled)
 	}
 }
 
 func TestFindCRUDFieldDefinitionModelNotFound(t *testing.T) {
-	doc := &Document{
-		URI:     "file:///test.luxo",
-		Content: `val x = Unknown.find(name: 1)`,
-		File:    &ast.File{Models: []*ast.ModelDecl{{Name: "Other"}}},
-	}
-	pos := findCRUDFieldDefinition(doc, "name", Position{Line: 0, Character: 22})
-	if pos != nil {
-		t.Error("expected nil when model not found in file")
+	store := NewDocumentStore()
+	const uri = "file:///test.luxo"
+	const call = "fn probe() { Unknown.find(name: 1) }"
+	store.Open(uri, 1, "model Other @noTime { id: Int @id name: Int }\n"+call)
+	doc := store.Get(uri)
+	pos, handled := findCRUDFieldDefinition(doc, "name", Position{Line: 1, Character: strings.Index(call, "name:")})
+	if pos != nil || handled {
+		t.Fatalf("expected no definition for unknown model, got %v, handled %t", pos, handled)
 	}
 }
 
@@ -2551,9 +2620,9 @@ func TestFindCRUDFieldDefinitionNoFile(t *testing.T) {
 		URI:     "file:///test.luxo",
 		Content: `val x = Order.find(name: 1)`,
 	}
-	pos := findCRUDFieldDefinition(doc, "name", Position{Line: 0, Character: 20})
-	if pos != nil {
-		t.Error("expected nil for nil file")
+	pos, handled := findCRUDFieldDefinition(doc, "name", Position{Line: 0, Character: 20})
+	if pos != nil || handled {
+		t.Fatalf("expected no definition without a parsed file, got %v, handled %t", pos, handled)
 	}
 }
 
@@ -2573,23 +2642,15 @@ func TestResolveDefinitionNilFile(t *testing.T) {
 }
 
 func TestGetCRUDParamCompletionsUpdate(t *testing.T) {
-	items := getCRUDParamCompletions("update")
-	found := false
-	for _, item := range items {
-		if item.Label == "where" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("expected 'where' param for update")
+	if items := getCRUDParamCompletions("update"); len(items) != 0 {
+		t.Errorf("ordinary update has no query parameters: %v", items)
 	}
 }
-
-func TestIsCRUDParam(t *testing.T) {
-	if !isCRUDParam("where") {
+func TestCRUDFieldNavigationFindParameterClassification(t *testing.T) {
+	if isCRUDFieldLabel("find", "where") {
 		t.Error("where should be CRUD param")
 	}
-	if isCRUDParam("userId") {
+	if !isCRUDFieldLabel("find", "userId") {
 		t.Error("userId should not be CRUD param")
 	}
 }
@@ -4063,11 +4124,10 @@ func TestFindImplicitReturnEmptyBlock(t *testing.T) {
 	}
 }
 
-func TestCRUDNamedArgKeyNoGotoDefinition(t *testing.T) {
+func TestCRUDFieldNavigationFindExplicitIDAndCallerValue(t *testing.T) {
 	server, output := newTestServer()
 	uri := "file:///test_crud_key.luxo"
-	// In Post.find(id: id), the first "id" (named arg key) should NOT jump
-	// to the api parameter "id". It is a CRUD query parameter name.
+	// The label and value of a named filter belong to different scopes.
 	openDoc(server, output, uri, `model Post {
   id:    Int
   title: String
@@ -4081,9 +4141,8 @@ api getPost(id: Int): Post {
 	// Line 5 is "  val post = Post.find(id: id)"
 	// "id" before ":" starts at character 23
 	result := requestDefinition(server, output, uri, Position{Line: 5, Character: 23})
-	// The named arg key "id" in a CRUD call should NOT resolve to any definition
-	if strings.Contains(result, `"line"`) {
-		t.Errorf("expected no definition for CRUD named arg key 'id:', got: %s", result)
+	if !strings.Contains(result, `"line":1`) {
+		t.Errorf("expected definition at line 1 (Post.id), got: %s", result)
 	}
 
 	output.Reset()
@@ -5304,11 +5363,34 @@ func TestGetQueryMethodCompletions(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"where", "all", "first", "find", "create", "createMany",
-		"update", "delete", "deleteMany", "orderBy", "limit", "offset",
-		"groupBy", "select", "sum", "avg", "count", "min", "max", "exists", "upsert", "paginate"} {
+		"update", "delete", "deleteMany", "findFirst", "findMany", "orderBy", "limit", "offset",
+		"groupBy", "select", "sum", "avg", "count", "min", "max", "exists"} {
 		if !found[name] {
 			t.Errorf("expected query method %q in completions", name)
 		}
+	}
+}
+
+func TestQueryHintsUseAutomaticSelectionAndNamedPredicates(t *testing.T) {
+	server, output := newTestServer()
+	openDoc(server, output, "file:///test.luxo", "model User { id: Int @id }\napi test(): Int {\n  val u = User.\n}")
+	completion := requestCompletion(server, output, "file:///test.luxo", Position{Line: 2, Character: 15})
+	for _, method := range []string{"select()", "deleteMany(where: condition)"} {
+		if !strings.Contains(completion, method) {
+			t.Errorf("query completion missing %q", method)
+		}
+	}
+	for _, method := range []string{"select { fields }", "deleteMany(condition)"} {
+		if strings.Contains(completion, method) {
+			t.Errorf("query completion advertised invalid syntax %q", method)
+		}
+	}
+	hover := memberMethodDescription("select")
+	if !strings.Contains(hover, "select()") || !strings.Contains(hover, "groupBy") {
+		t.Errorf("hover must distinguish automatic selection and grouped projections: %s", hover)
+	}
+	if !strings.Contains(memberMethodDescription("deleteMany"), "where:") {
+		t.Error("bulk deletion hover must name the predicate")
 	}
 }
 
@@ -5316,7 +5398,7 @@ func TestMemberCompletionIncludesQueryMethods(t *testing.T) {
 	server, output := newTestServer()
 	openDoc(server, output, "file:///test.luxo", "model User { name: String }\napi test(): String {\n  val u = User.\n}")
 	resp := requestCompletion(server, output, "file:///test.luxo", Position{Line: 2, Character: 15})
-	for _, method := range []string{"where", "create", "delete", "paginate"} {
+	for _, method := range []string{"where", "create", "deleteMany", "updateMany"} {
 		if !strings.Contains(resp, method) {
 			t.Errorf("expected query method %q in member completion", method)
 		}

@@ -318,7 +318,45 @@ getUser(1) {
 }
 ```
 
-客户端选字段 → API 只序列化这些 → SQL 只查这些。端到端。
+自动 CRUD 和按名称推导的读取接口会自动使用客户端选择。自定义查询写无参
+`.select()`，编译器会补上后端逻辑需要的列。直接调用 `.all()` 可能读取整行。
+
+```luxo
+model Article @noTime {
+  id: Int @id
+  title: String
+  status: String
+  scope published = where(status == "published")
+}
+
+api listArticles(): [Article] @scope(published)
+
+api readArticle(id: Int): Article? {
+  val article = Article.where(id: id).select().first()
+  if article != null {
+    if article.status == "published" { return article }
+  }
+  return null
+}
+```
+
+客户端调用 `readArticle` 只要 `id` 时，SQL 会读取 `id` 和判断要用的 `status`。
+找到已发布文章后，客户端只收到 `id`。分组查询用 `groupBy { ... }.select { ... }` 构造聚合结果。
+
+`listArticles` 的列表和总数都受 `@scope(published)` 限制。作用域直接写名称。
+动态条件写在接口体的 `.where(...)` 中。`limit` 和 `offset` 各由一处设置，
+自动分页已经提供这两项，与作用域中的设置冲突时会报错。
+
+`@scope` 只作用于一个模型。接口返回模型或模型列表时，作用域属于该模型。
+其他返回类型要求能从直接查询中确定唯一模型。另一个模型即使声明了同名作用域，
+也只使用查询本身的条件。作用域不会传入辅助函数，也不限制
+`create` 和 `createMany` 插入的数据。读取作用域目标模型时用 `find`。
+共享加载器无法附加过滤条件，因此编译器会拒绝对目标模型调用 `load`。
+要更新作用域内的一行，写 `Article.where(id: id).update(title: title)`。
+在这个接口内，对作用域目标模型的实例直接调用 `update`、`delete`、`save` 会报错。
+
+条件更新写 `.where(...).update(字段: 值)`，只给可写字段赋值，每个字段只写一次。
+批量删除用 `.deleteMany(where: ...)`，直接对模型声明调用 `.delete()` 会报错。
 
 所有返回结构化数据的公开 API 都必须携带非空 `$select`；缺少字段选择是协议错误，不会
 隐式退化为全字段查询。Vite 分析器会为生成客户端的普通请求和流式订阅回调在编译期

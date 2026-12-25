@@ -474,11 +474,11 @@ func TestRelationEditorMissingCloseAndFollowup(t *testing.T) {
 }
 
 func TestRelationDoesNotSuggestWriteColumn(t *testing.T) {
-	for _, op := range []string{"create", "update"} {
-		srv, doc, pos := relationFixture(t, relationDocument+"\napi save() { User."+op+"(|) }")
+	for _, call := range []string{"User.create(|)", "user.update(|)"} {
+		srv, doc, pos := relationFixture(t, relationDocument+"\nfn save(user: User) { "+call+" }")
 		got := labelsOf(srv.getCRUDCompletions(doc, pos))
 		if !slices.Contains(got, "accountId") || slices.Contains(got, "teams") || slices.Contains(got, "memberships") {
-			t.Error(op, got)
+			t.Error(call, got)
 		}
 	}
 }
@@ -540,6 +540,8 @@ type Box { Tag: Tag }
 		{"safe access on model", "fn probe() { val value = Tag?.|name }", "name", false},
 		{"parameter shadows model", "fn probe(Tag: Tag) { val value = Tag.|name }", "name", false},
 		{"local shadows model", "fn probe(record: Tag) { val Tag = record val value = Tag.|name }", "name", false},
+		{"model name copied to a local", "fn probe() { val row = Tag val value = row.|name }", "name", false},
+		{"model name copied to a shadow", "fn probe() { val Tag = Tag val value = Tag.|name }", "name", false},
 		{"nested local shadows model", "fn probe(record: Tag) { if true { val Tag = record val value = Tag.|name } }", "name", false},
 		{"nested binding does not escape", "fn probe(records: [Tag]) { if false { val Tag = records.first } Tag.|createMany(records) }", "where", true},
 		{"loop binding shadows model", "fn probe(records: [Tag]) { for Tag in records { val value = Tag.|name } }", "name", false},
@@ -547,7 +549,8 @@ type Box { Tag: Tag }
 		{"static call in shadow initializer", "fn probe(records: [Tag]) { val Tag = Tag.|createMany(records) }", "where", true},
 		{"api parameter shadows model", "api probe(Tag: Tag): String { return Tag.|name }", "name", false},
 		{"middleware local shadows model", "middleware probe { val Tag = Tag.find(id: 1) val value = Tag.|name }", "name", false},
-		{"listener binding shadows model", "event Changed(name: String) on Changed { Tag -> val value = Tag.|name }", "name", false},
+		{"listener binding shadows model", "event Changed(record: Tag) on Changed { Tag -> val value = Tag.|record }", "", false},
+		{"model inside a listener payload", "event Changed(record: Tag) on Changed { Tag -> val value = Tag.record.|name }", "name", false},
 		{"lambda parameter shadows model", "fn probe(records: [Tag]) { val values = records.map { Tag -> Tag.|name } }", "name", false},
 		{"transaction local shadows model", "fn probe(record: Tag) { transaction { val Tag = record val value = Tag.|name } }", "name", false},
 		{"async local shadows model", "fn probe(record: Tag) { async { val Tag = record val value = Tag.|name } }", "name", false},
@@ -576,7 +579,7 @@ type Box { Tag: Tag }
 			if found != test.want {
 				t.Errorf("createMany method present = %t, want %t", found, test.want)
 			}
-			if !slices.Contains(labelsOf(items), test.other) {
+			if test.other != "" && !slices.Contains(labelsOf(items), test.other) {
 				t.Errorf("missing existing completion %q", test.other)
 			}
 		})

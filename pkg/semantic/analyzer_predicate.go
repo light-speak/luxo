@@ -138,7 +138,7 @@ func (a *Analyzer) checkQueryWhereArguments(call *ast.CallExpr, scope *Scope) {
 		return
 	}
 	if method == "updateMany" {
-		a.checkBulkUpdateArguments(call, arguments, model)
+		a.checkModelMutationArguments(call, model, arguments, method)
 		return
 	}
 	_, index, message := inferred.QueryWhere(arguments)
@@ -177,32 +177,19 @@ func (a *Analyzer) queryWhereArguments(call *ast.CallExpr, scope *Scope) ([]*ast
 	return nil, "", nil
 }
 
-func (a *Analyzer) checkBulkUpdateArguments(call *ast.CallExpr, arguments []*ast.NamedArg, model *ResolvedType) {
-	a.checkDuplicateBulkSetters(arguments)
-	for _, argument := range arguments {
-		var field inferred.MutationField
-		if argument != nil && argument.Name != "where" {
-			if resolved := model.LookupField(argument.Name); resolved != nil && resolved.Type != nil {
-				field = inferred.MutationField{TypeName: resolved.Type.Name, List: resolved.Type.IsList,
-					Nullable: resolved.Type.Nullable, Computed: resolved.Computed || resolved.IsMethod,
-					Immutable: hasDirective(resolved.Directives, "immutable"), Relation: resolved.Type.Kind == TypeModel}
-			}
-		}
-		_, message := inferred.MutationArgument(argument, field)
-		if message != "" {
-			position := call.Pos
-			if argument != nil && argument.Value != nil {
-				position = argument.Value.GetPos()
-			}
-			a.addError(position, "updateMany%s", message)
-		}
-	}
-}
+var queryArgumentHashSeed = maphash.MakeSeed()
 
-var bulkSetterHashSeed = maphash.MakeSeed()
+type queryArgumentMode uint8
 
-// A bulk call may combine where predicates, but each named setter is unique.
-func (a *Analyzer) checkDuplicateBulkSetters(arguments []*ast.NamedArg) {
+const (
+	createArguments queryArgumentMode = iota
+	updateArguments
+	findArguments
+)
+
+// Updates can combine predicates. Reads can also supply multiple sort keys.
+// On create, both where and order are ordinary field names.
+func (a *Analyzer) checkDuplicateQueryArguments(arguments []*ast.NamedArg, mode queryArgumentMode) {
 	if len(arguments) < 2 {
 		return
 	}
@@ -214,10 +201,13 @@ func (a *Analyzer) checkDuplicateBulkSetters(arguments []*ast.NamedArg) {
 	}
 	mask := uint64(len(slots) - 1)
 	for position, argument := range arguments {
-		if argument == nil || argument.Name == "" || argument.Name == "where" || argument.Value == nil {
+		if argument == nil || argument.Name == "" || argument.Value == nil {
 			continue
 		}
-		index := maphash.String(bulkSetterHashSeed, argument.Name) & mask
+		if mode != createArguments && argument.Name == "where" || mode == findArguments && argument.Name == "order" {
+			continue
+		}
+		index := maphash.String(queryArgumentHashSeed, argument.Name) & mask
 		for slots[index] != 0 {
 			previous := arguments[slots[index]-1]
 			if argument.Name == previous.Name {
@@ -235,10 +225,18 @@ func (a *Analyzer) checkOrderByArguments(call *ast.CallExpr, resolved *ResolvedT
 		return false
 	}
 	a.recordCacheModelRead(call, resolved.ModelType)
-	for _, argument := range call.Args {
-		a.checkQueryOrder(argument.Value, resolved.ModelType)
-	}
+	a.checkOrderSelectors(call.Args, resolved.ModelType)
 	return true
+}
+
+func (a *Analyzer) checkOrderSelectors(args []*ast.NamedArg, model *ResolvedType) {
+	for _, argument := range args {
+		if argument.Name != "" {
+			a.addError(argument.Value.GetPos(), "orderBy expects positional fields, e.g. orderBy(id.asc) / orderBy 只接受位置参数，例如 orderBy(id.asc)")
+			continue
+		}
+		a.checkQueryOrder(argument.Value, model)
+	}
 }
 
 func (a *Analyzer) checkCRUDOrderArgument(argument *ast.NamedArg, fields, outer *Scope) {
@@ -250,37 +248,112 @@ func (a *Analyzer) checkCRUDOrderArgument(argument *ast.NamedArg, fields, outer 
 func (a *Analyzer) checkScopeQueries(file *ast.File) {
 	for _, declaration := range file.Models {
 		for _, scope := range declaration.Scopes {
-			a.checkScopeQueryExpression(scope.Expr, a.types[declaration.Name])
+			a.checkScopeQueryExpression(scope, a.types[declaration.Name])
 		}
 	}
 }
 
-// Scope query modifiers form a single outer chain. Their values and predicates
-// are separate expressions, not additional modifiers of the scope's model.
-func (a *Analyzer) checkScopeQueryExpression(expression ast.Expr, model *ResolvedType) {
-	for expression != nil {
-		call, ok := expression.(*ast.CallExpr)
-		if !ok {
+func (a *Analyzer) checkScopeQueryExpression(scope *ast.ScopeDecl, model *ResolvedType) {
+	values := a.scope
+	var window inferredScopeWindow
+	for expression := scope.Expr; expression != nil; {
+		method, args, receiver, problem := inferred.ScopeQueryModifier(expression)
+		if problem != "" {
+			a.addError(expression.GetPos(), "%s", problem)
 			return
 		}
-		var method string
-		expression = nil
-		switch target := call.Func.(type) {
-		case *ast.Ident:
-			method = target.Name
-		case *ast.MemberExpr:
-			method, expression = target.Field, target.Object
+		switch method {
+		case "orderBy":
+			a.checkOrderSelectors(args, model)
+		case "where":
+			if len(args) != 0 {
+				if len(scope.Params) != 0 && values == a.scope {
+					values = a.callableScope(scope.Params, scope.Pos)
+				}
+				a.checkScopeWhereArguments(args, values, model)
+			}
+		case "limit", "offset":
+			if !window.claim(method) {
+				a.addError(expression.GetPos(), "scope query window repeats %s / 作用域查询窗口重复指定 %s", method, method)
+			}
+			if len(scope.Params) != 0 && values == a.scope {
+				values = a.callableScope(scope.Params, scope.Pos)
+			}
+			value := args[0].Value
+			a.checkQueryWindowValue(method, value, a.checkExpr(value, values))
 		}
-		if method == "orderBy" {
-			for _, argument := range call.Args {
-				a.checkQueryOrder(argument.Value, model)
+		expression = receiver
+	}
+}
+
+func (a *Analyzer) checkScopeWhereArguments(args []*ast.NamedArg, scope *Scope, model *ResolvedType) {
+	previous := a.inScopeWhere
+	a.inScopeWhere = true
+	for _, arg := range args {
+		if arg.Name != "" {
+			if a.hasEncryptedFields && model != nil {
+				a.rejectEncryptedColumn(model.LookupField(arg.Name), arg.Value.GetPos(), "scope where")
+			}
+			a.checkExpr(arg.Value, scope)
+			continue
+		}
+		expression, parameter := arg.Value, "it"
+		if lambda, ok := expression.(*ast.LambdaExpr); ok {
+			expression, parameter = lambda.SingleExpression()
+			if expression == nil {
+				a.addError(lambda.Pos, "where requires a single predicate expression / where 需要单个条件表达式")
+				continue
 			}
 		}
-		if a.hasEncryptedFields && method == "where" && model != nil {
-			for _, argument := range call.Args {
-				a.checkEncryptedScopePredicate(argument, model)
+		values := queryValueScope{parent: scope, parameter: parameter, model: model}
+		a.checkScopeWhereExpression(expression, &values)
+	}
+	a.inScopeWhere = previous
+}
+
+// Scope predicates lower columns into SQL and evaluate bound values in the
+// caller. Check those values as ordinary expressions, including their queries.
+func (a *Analyzer) checkScopeWhereExpression(expression ast.Expr, values *queryValueScope) {
+	switch predicate := expression.(type) {
+	case *ast.BinaryExpr:
+		switch predicate.Op {
+		case "&&", "||":
+			a.checkScopeWhereExpression(predicate.Left, values)
+			a.checkScopeWhereExpression(predicate.Right, values)
+			return
+		case "==", "!=", ">", ">=", "<", "<=", "in":
+			a.checkEncryptedScopeColumn(predicate.Left, values)
+			expression = predicate.Right
+		default:
+			a.checkEncryptedScopeColumn(predicate.Left, values)
+		}
+	case *ast.UnaryExpr:
+		if predicate.Op == "!" {
+			a.checkScopeWhereExpression(predicate.Value, values)
+			return
+		}
+	case *ast.CallExpr:
+		if member, ok := predicate.Func.(*ast.MemberExpr); ok {
+			field := membershipField(member.Object, values.parameter, values.model)
+			if field != nil {
+				a.rejectEncryptedColumn(field, member.Object.GetPos(), "scope where")
+				if isWhereStringPredicate(member.Field) && len(predicate.Args) != 0 {
+					expression = predicate.Args[0].Value
+				}
 			}
 		}
+	default:
+		if field := membershipField(expression, values.parameter, values.model); field != nil {
+			a.rejectEncryptedColumn(field, expression.GetPos(), "scope where")
+			return
+		}
+	}
+	a.checkExpr(expression, values.forExpr(expression))
+}
+
+func (a *Analyzer) checkEncryptedScopeColumn(expression ast.Expr, values *queryValueScope) {
+	if a.hasEncryptedFields && expression != nil {
+		a.rejectEncryptedColumn(membershipField(expression, values.parameter, values.model), expression.GetPos(), "scope where")
 	}
 }
 
@@ -322,10 +395,14 @@ func storedOrderField(field *FieldInfo) bool {
 // Managed timestamps have database columns without declared wire fields. Only
 // these missing names need a declaration lookup; normal fields use their type.
 func (a *Analyzer) managedOrderField(model, name string) bool {
+	return managedOrderFieldIn(a.files, model, name)
+}
+
+func managedOrderFieldIn(files []*ast.File, model, name string) bool {
 	if name != "createdAt" && name != "updatedAt" && name != "deletedAt" {
 		return false
 	}
-	for _, file := range a.files {
+	for _, file := range files {
 		for _, declaration := range file.Models {
 			if declaration.Name == model {
 				return inferred.ManagedTimestampName(declaration, name) != ""
@@ -342,7 +419,9 @@ func (a *Analyzer) checkQueryArgument(call *ast.CallExpr, argument *ast.NamedArg
 			if a.hasEncryptedFields && callType.ModelType != nil {
 				a.rejectEncryptedColumn(callType.ModelType.LookupField(argument.Name), argument.Value.GetPos(), "where")
 			}
-			return a.checkExpr(argument.Value, outer)
+			actual := a.checkExpr(argument.Value, outer)
+			a.checkFilterField(callType.ModelType, argument.Name, argument.Value, actual)
+			return actual
 		}
 		return a.checkWhereArgument(argument.Value, scope, outer, callType.ModelType)
 	}
@@ -461,9 +540,13 @@ func (a *Analyzer) checkWhereValue(expression ast.Expr, fields *Scope, values *q
 	return a.checkExpr(expression, values.forExpr(expression))
 }
 
+func isWhereStringPredicate(method string) bool {
+	return method == "contains" || method == "startsWith" || method == "endsWith"
+}
+
 func (a *Analyzer) checkWhereStringCall(call *ast.CallExpr, fields *Scope, values *queryValueScope) (*ResolvedType, bool) {
 	member, ok := call.Func.(*ast.MemberExpr)
-	if !ok || member.Field != "contains" && member.Field != "startsWith" && member.Field != "endsWith" {
+	if !ok || !isWhereStringPredicate(member.Field) {
 		return nil, false
 	}
 	field := membershipField(member.Object, values.parameter, values.model)

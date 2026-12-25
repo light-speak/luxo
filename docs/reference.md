@@ -328,7 +328,52 @@ getUser(1) {
 }
 ```
 
-Client selects fields → API serializes only those → SQL queries only those. End to end.
+Generated CRUD and name-derived reads use the client selection automatically.
+In a custom query, call `.select()` without arguments. The compiler also
+includes columns used by backend logic. Plain `.all()` can fetch the whole row.
+
+```luxo
+model Article @noTime {
+  id: Int @id
+  title: String
+  status: String
+  scope published = where(status == "published")
+}
+
+api listArticles(): [Article] @scope(published)
+
+api readArticle(id: Int): Article? {
+  val article = Article.where(id: id).select().first()
+  if article != null {
+    if article.status == "published" { return article }
+  }
+  return null
+}
+```
+
+If the client requests only `id` from `readArticle`, SQL reads `id` and `status`.
+The client receives only `id` for a published article. A grouped query uses
+`groupBy { ... }.select { ... }` to construct its aggregate result.
+
+`@scope(published)` filters both the page and the total for `listArticles`.
+Use scope names directly. For a variable filter, use `.where(...)` in the
+API body. Set each limit and offset in one place. An inferred page already
+supplies both. A scoped query cannot silently override either value.
+
+`@scope` filters direct queries on one model. For an API returning a model
+or a list of models, that model owns the scope. Other return types require
+one identifiable query model. Queries on other models keep their own filters
+even if they declare a scope with the same name. The scope does not propagate
+to helper functions or constrain inserts via `create` and `createMany`.
+For the scoped model, use `find` instead of `load`. The compiler rejects
+`load` because the shared loader cannot apply the filter.
+To modify a matching row, use a query such as
+`Article.where(id: id).update(title: title)`. The compiler rejects instance
+`update`, `delete` and `save` on the scoped model in that API.
+
+For a filtered update, write `.where(...).update(field: value)`. Each field
+must be writable and appear once. For bulk deletion, use `.deleteMany(where: ...)`.
+Calling `.delete()` on a model declaration is rejected.
 
 Every public API returning a structured value requires a non-empty `$select`;
 an omitted selection is a protocol error rather than an implicit full-table

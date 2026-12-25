@@ -189,7 +189,8 @@ func TestRelationQueryModelBoundaries(t *testing.T) {
 		{&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Scalar"}, Field: "all"}}, false},
 		{&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Node"}, Field: "count"}}, false},
 		{&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Node"}, Field: "find"}}, true},
-		{&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "query", TypeTagged: ast.TypeTagged{TypeTag: "NodeQueryBuilder"}}, Field: "all"}}, true},
+		{&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "row", TypeTagged: ast.TypeTagged{TypeTag: "NodeQueryBuilder", ModelTypeTag: true}}, Field: "all"}}, false},
+		{&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "query", TypeTagged: ast.TypeTagged{TypeTag: "NodeQueryBuilder", ModelTypeTag: true, QueryBuilderTypeTag: true}}, Field: "all"}}, true},
 	} {
 		if name, got := relationQueryModel(sample.expr, models); got != sample.want || got && name != "Node" {
 			t.Fatal("non-query expression acquired database provenance", name, got)

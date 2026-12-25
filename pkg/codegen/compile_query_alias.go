@@ -4,14 +4,15 @@ import (
 	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
 )
 
 func (c *compiler) queryAliasModel(name string) string {
 	value := c.vars[name]
-	if value.isModel || value.isList {
+	if !value.isBuilder || value.isList {
 		return ""
 	}
-	model, ok := strings.CutSuffix(value.name, "QueryBuilder")
+	model, ok := strings.CutSuffix(value.name, ast.QueryBuilderTypeSuffix)
 	if !ok || c.models[model] == nil {
 		return ""
 	}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 
 	"github.com/light-speak/luxo/internal/compilerdiag"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -337,7 +336,7 @@ func (s *Server) getCompletions(doc *Document, pos Position) []CompletionItem {
 
 	// after '.' — field/method completion
 	if cur.after('.') {
-		members := s.getMemberCompletions(doc, pos)
+		members := s.queryAwareMemberCompletions(doc, pos, cur)
 		prefix := cur.prefix()
 		if prefix == "" {
 			return members
@@ -389,8 +388,7 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 		return items
 	}
 
-	cursor, _ := cursorAt(doc.Content, pos)
-	objName := cursor.receiver()
+	objName := doc.ObjectBeforeDot(pos)
 	if objName == "" {
 		return items
 	}
@@ -402,8 +400,7 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 
 	// look up the type
 	if typ, ok := doc.Result.Types[objName]; ok {
-		staticModel := typ.Kind == semantic.TypeModel && isStaticModelReceiver(doc.File, cursor, objName)
-		return s.getTypeMemberCompletions(typ, objName, staticModel)
+		return s.getTypeMemberCompletions(typ, objName)
 	}
 
 	// variable member access: look up variable type
@@ -417,109 +414,7 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 	return items
 }
 
-func isStaticModelReceiver(file *ast.File, cursor editorCursor, name string) bool {
-	receiverStart := cursor.start - 1 - len(name)
-	// The receiver must be a bare identifier followed by an ordinary dot.
-	if receiverStart < 0 || cursor.source[receiverStart:cursor.start-1] != name {
-		return false
-	}
-	if strings.HasSuffix(strings.TrimRightFunc(cursor.source[:receiverStart], unicode.IsSpace), ".") {
-		return false
-	}
-	return !hasLocalModelBinding(file, name, receiverStart)
-}
-
-func hasLocalModelBinding(file *ast.File, name string, offset int) bool {
-	if file == nil {
-		return false
-	}
-	for _, api := range file.APIs {
-		if blockContainsOffset(api.Body, offset) {
-			return hasModelParam(api.Params, name) || hasScopedModelBinding(api.Body, name, offset)
-		}
-	}
-	for _, fn := range file.Functions {
-		if blockContainsOffset(fn.Body, offset) {
-			return hasModelParam(fn.Params, name) || hasScopedModelBinding(fn.Body, name, offset)
-		}
-	}
-	for _, middleware := range file.Middlewares {
-		if blockContainsOffset(middleware.Body, offset) {
-			return hasScopedModelBinding(middleware.Body, name, offset)
-		}
-	}
-	for _, listener := range file.Listeners {
-		if blockContainsOffset(listener.Body, offset) {
-			return slices.Contains(listener.Params, name) || hasScopedModelBinding(listener.Body, name, offset)
-		}
-	}
-	return false
-}
-
-func blockContainsOffset(block *ast.Block, offset int) bool {
-	return block != nil && block.Pos.Offset < offset && offset < block.EndPos.Offset
-}
-
-func hasModelParam(params []*ast.ParamDecl, name string) bool {
-	return slices.ContainsFunc(params, func(param *ast.ParamDecl) bool { return param.Name == name })
-}
-
-func hasScopedModelBinding(body *ast.Block, name string, offset int) bool {
-	if blockBindsModelName(body, name, offset) {
-		return true
-	}
-	shadowed := false
-	ast.Walk(body, ast.Visitor{
-		Stmt: func(stmt ast.Stmt) {
-			switch node := stmt.(type) {
-			case *ast.IfStmt:
-				shadowed = shadowed || blockBindsModelName(node.Then, name, offset)
-			case *ast.ForStmt:
-				if !shadowed && blockContainsOffset(node.Body, offset) {
-					shadowed = node.VarName == name || blockBindsModelName(node.Body, name, offset)
-				}
-			}
-		},
-		Expr: func(expr ast.Expr) {
-			switch node := expr.(type) {
-			case *ast.LambdaExpr:
-				if !shadowed && blockContainsOffset(node.Body, offset) {
-					shadowed = slices.Contains(node.Params, name) || blockBindsModelName(node.Body, name, offset)
-				}
-			case *ast.AsyncExpr:
-				shadowed = shadowed || blockBindsModelName(node.Body, name, offset)
-			case *ast.AwaitExpr:
-				shadowed = shadowed || blockBindsModelName(node.Body, name, offset)
-			}
-		},
-	})
-	return shadowed
-}
-
-func blockBindsModelName(block *ast.Block, name string, offset int) bool {
-	if !blockContainsOffset(block, offset) {
-		return false
-	}
-	for _, stmt := range block.Stmts {
-		val, ok := stmt.(*ast.ValStmt)
-		if !ok || val.Pos.Offset >= offset || val.Name != name && !slices.Contains(val.Names, name) {
-			continue
-		}
-		// The binding is visible only after its initializer has been evaluated.
-		inInitializer := false
-		ast.WalkExpr(val.Value, func(expr ast.Expr) {
-			if ident, ok := expr.(*ast.Ident); ok && ident.Pos.Offset == offset {
-				inInitializer = true
-			}
-		})
-		if !inInitializer {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName string, staticModel bool) []CompletionItem {
+func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName string) []CompletionItem {
 	var items []CompletionItem
 
 	// type member access: Role.USER, Role.ADMIN
@@ -563,11 +458,7 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 	}
 	// CRUD chain methods for model types
 	if typ.Kind == semantic.TypeModel {
-		model := ""
-		if staticModel {
-			model = objName
-		}
-		methods := getQueryMethodCompletions(model)
+		methods := getQueryMethodCompletions(objName)
 		if encrypted {
 			methods = slices.DeleteFunc(methods, func(item CompletionItem) bool {
 				return item.Label == "upsert" || item.Label == "update"
@@ -615,7 +506,7 @@ func (s *Server) getParamMemberCompletions(doc *Document, paramName string) []Co
 	if !ok {
 		return nil
 	}
-	return s.getTypeMemberCompletions(typ, typeName, false)
+	return s.getTypeMemberCompletions(typ, typeName)
 }
 
 func getCollectionMethodCompletions() []CompletionItem {
@@ -692,25 +583,25 @@ func getQueryMethodCompletions(model string) []CompletionItem {
 		{"where", "where(condition) — filter records / 按条件筛选记录"},
 		{"all", "all() — fetch all matching records / 获取所有匹配记录"},
 		{"first", "first() — fetch first matching record / 获取第一条匹配记录"},
-		{"find", "find(id) — find record by ID, throws NotFound if missing / 按 ID 查找，找不到自动抛出 NotFound"},
+		{"find", "find(id: value) — find by primary key, throws NotFound if missing / 按主键查找，找不到抛出 NotFound"},
+		{"findFirst", "findFirst(where: condition, order: field.asc) — fetch a nullable first record / 获取可空的第一条记录"},
+		{"findMany", "findMany(where: condition, order: field.asc) — fetch matching records / 获取匹配记录"},
 		{"create", "create(fields) — create a record / 创建记录"},
 		{"update", "update(fields) — update a record / 更新记录"},
 		{"updateMany", "updateMany(where: condition, field: value) — update matching records / 按条件更新记录"},
 		{"delete", "delete() — delete a record / 删除记录"},
-		{"deleteMany", "deleteMany(condition) — delete multiple records / 批量删除记录"},
+		{"deleteMany", "deleteMany(where: condition) — delete matching records / 按条件批量删除"},
 		{"orderBy", "orderBy(field.asc/desc) — sort results / 排序"},
 		{"limit", "limit(n) — limit number of results / 限制返回数量"},
 		{"offset", "offset(n) — skip N results / 跳过 N 条结果"},
 		{"groupBy", "groupBy { field } — group by field / 按字段分组"},
-		{"select", "select { fields } — project/transform results / 投影"},
+		{"select", "select() — infer columns from client selection and backend use / 自动识别客户端与后端所需字段"},
 		{"sum", "sum { field } — sum field values / 求和"},
 		{"avg", "avg { field } — average field values / 求平均"},
 		{"count", "count() — count matching records / 计数"},
 		{"min", "min { field } — minimum value / 最小值"},
 		{"max", "max { field } — maximum value / 最大值"},
 		{"exists", "exists() — check if records exist / 检查记录是否存在"},
-		{"upsert", "upsert(fields) — create or update record / 创建或更新记录"},
-		{"paginate", "paginate(page:, size:) — paginated query / 分页查询"},
 		{"save", "save() — save dirty fields / 保存修改的字段"},
 	}
 	items := make([]CompletionItem, 0, len(methods)+1)
@@ -1586,7 +1477,10 @@ func memberMethodDescription(word string) string {
 		"avg":     "`avg { field }` — Average field values (DB aggregate) / 求平均\n\n`orders.avg { it.total }`",
 		"min":     "`min { field }` — Minimum value (DB aggregate) / 最小值\n\n`orders.min { it.price }`",
 		"max":     "`max { field }` — Maximum value (DB aggregate) / 最大值\n\n`orders.max { it.price }`",
-		"select":  "`select { fields }` — Project/transform query results / 投影\n\n`Model.groupBy { it.status }.select { ... }`",
+		"select":  "`select()` — Infer query columns from the client selection and backend use / 自动识别客户端与后端所需字段\n\n`Model.select().all()`\n\nGrouped projection / 分组投影 `Model.groupBy { it.status }.select { ... }`",
+
+		"deleteMany": "`Model.deleteMany(where: condition)` — Delete matching records / 按条件批量删除",
+
 		// request.fields methods
 		"fields": "`request.fields` — Client-requested field set / 客户端请求的字段集合\n\n`request.fields.has(\"posts\")`",
 		"has":    "`has(name)` — Check if field was requested (O(1) hash lookup) / 检查字段是否被请求",
@@ -1606,7 +1500,9 @@ func memberMethodDescription(word string) string {
 
 func builtinFunctionDescription(word string) string {
 	descriptions := map[string]string{
-		"find":        "`Model.find(id)` — Find record by primary key, throws NotFound if not found. Use first() for nullable.\n\n按主键查找，找不到自动抛出 NotFound。如需 nullable 返回请用 first()",
+		"find":        "`Model.find(id: value)` — Find record by primary key, throws NotFound if missing. For a filtered list, use `Model.find(where: condition, order: field.asc)`.\n\n按主键查找，找不到抛出 NotFound。按条件读取列表可传入 where: 与 order:。",
+		"findFirst":   "`Model.findFirst(where: condition, order: field.asc)` — Read the first matching record or null.\n\n读取首条匹配记录，无结果时返回 null。",
+		"findMany":    "`Model.findMany(where: condition, order: field.asc)` — Read matching records.\n\n读取匹配记录列表。",
 		"create":      "`Model.create(...)` — Create a database record\n\n创建数据库记录",
 		"update":      "`record.update(...)` — Update a database record\n\n更新数据库记录",
 		"delete":      "`record.delete()` — Delete a database record\n\n删除数据库记录",
@@ -1623,7 +1519,6 @@ func builtinFunctionDescription(word string) string {
 		"aggregate":   "`aggregate(Model, sum:, avg:, ...)` — Aggregate query\n\n聚合查询",
 		"groupBy":     "`groupBy(Model, by:, sum:, ...)` — Group by aggregation\n\n分组聚合",
 		"raw":         "`raw<T>(sql, params:)` — SQL escape hatch (⚠ bypasses type safety)\n\nSQL 逃生舱（⚠ 绕过类型安全）",
-		"paginate":    "`paginate(Model, page:, ...)` — Offset or cursor pagination\n\n分页查询（offset 或 cursor）",
 	}
 	return descriptions[word]
 }
@@ -1776,13 +1671,19 @@ func (s *Server) resolveDefinition(doc *Document, word string, pos Position) *to
 		}
 		return &field.Pos
 	}
+	named := doc.File != nil && doc.IsNamedArgLabel(pos)
+	if named {
+		if definition, handled := findCRUDFieldDefinition(doc, word, pos); handled {
+			return definition
+		}
+	}
 	if p := resolveGlobalDefinition(doc, word); p != nil {
 		return p
 	}
 	if doc.File == nil {
 		return nil
 	}
-	return resolveLocalDefinition(doc, word, pos)
+	return resolveLocalDefinition(doc, word, pos, named)
 }
 
 // resolveGlobalDefinition checks types, symbols, and enum values from semantic results.
@@ -1810,8 +1711,8 @@ func findEnumValueDefinition(doc *Document, word string) *token.Position {
 	return nil
 }
 
-// resolveLocalDefinition checks position-dependent definitions (scope, my.load, member, local, CRUD).
-func resolveLocalDefinition(doc *Document, word string, pos Position) *token.Position {
+// resolveLocalDefinition checks position-dependent definitions after global lookups.
+func resolveLocalDefinition(doc *Document, word string, pos Position, named bool) *token.Position {
 	if doc.IsInsideScopeDirective(pos) {
 		if p := findScopeDefinition(doc, word); p != nil {
 			return p
@@ -1822,8 +1723,8 @@ func resolveLocalDefinition(doc *Document, word string, pos Position) *token.Pos
 			return p
 		}
 	}
-	if doc.IsNamedArgLabel(pos) {
-		return resolveNamedArgDefinition(doc, word, pos)
+	if named {
+		return findObjectFieldDefinition(doc, word, pos)
 	}
 	if doc.IsAfterDot(pos) {
 		if p := findMemberFieldDefinition(doc, word, pos); p != nil {
@@ -2004,22 +1905,6 @@ func findCRUDBareFieldDefinition(doc *Document, fieldName string, pos Position) 
 		return nil
 	}
 	return findFieldInType(doc.File, modelName, fieldName)
-}
-
-// resolveNamedArgDefinition resolves a named arg key to a field definition.
-func resolveNamedArgDefinition(doc *Document, word string, pos Position) *token.Position {
-	if p := findCRUDFieldDefinition(doc, word, pos); p != nil {
-		return p
-	}
-	// named arg keys in CRUD calls are query parameters, not variable references
-	funcName, _ := doc.FindEnclosingCall(pos)
-	if isCRUDFunc(funcName) {
-		return nil
-	}
-	if p := findObjectFieldDefinition(doc, word, pos); p != nil {
-		return p
-	}
-	return nil
 }
 
 // findMemberFieldDefinition resolves member access to a type's field definition.
@@ -2247,30 +2132,38 @@ func findParamByName(params []*ast.ParamDecl, name string) *token.Position {
 	return nil
 }
 
-// findCRUDFieldDefinition resolves a named arg label in a CRUD call to a model field definition.
-// e.g., find(Order, id: id) — clicking on "id:" jumps to Order.id field.
-func findCRUDFieldDefinition(doc *Document, fieldName string, pos Position) *token.Position {
-	funcName, modelName := doc.FindEnclosingCall(pos)
-	if !isCRUDFunc(funcName) || modelName == "" {
-		return nil
-	}
-	// CRUD params like "where", "id", "orderBy" are not model fields
-	if isCRUDParam(fieldName) {
-		return nil
-	}
+// findCRUDFieldDefinition resolves field labels before global symbols can claim them.
+func findCRUDFieldDefinition(doc *Document, fieldName string, pos Position) (*token.Position, bool) {
 	if doc.File == nil {
-		return nil
+		return nil, false
 	}
-	for _, m := range doc.File.Models {
-		if m.Name == modelName {
-			for _, f := range m.Fields {
-				if f.Name == fieldName {
-					return &f.Pos
-				}
-			}
+	method, receiver := getQueryArgumentContext(doc, pos)
+	if receiver.model == nil || !receiver.allowsMethod(method) {
+		return nil, false
+	}
+	if isCRUDFieldLabel(method, fieldName) {
+		if field := receiver.model.LookupField(fieldName); field != nil {
+			return &field.Pos, true
 		}
 	}
-	return nil
+	return nil, true
+}
+
+func isCRUDFieldLabel(method, name string) bool {
+	switch method {
+	case "create", "where":
+		return true
+	case "update", "updateMany":
+		return name != "where"
+	case "find", "findFirst", "findMany":
+		switch name {
+		case "where", "order", "limit", "offset":
+			return false
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // findObjectFieldDefinition resolves a named arg label in an object construction
@@ -2291,78 +2184,35 @@ func findObjectFieldDefinition(doc *Document, fieldName string, pos Position) *t
 
 // getCRUDCompletions provides CRUD parameter and model field completions.
 func (s *Server) getCRUDCompletions(doc *Document, pos Position) []CompletionItem {
-	funcName, modelName := doc.FindEnclosingCall(pos)
-	if (!isCRUDFunc(funcName) && funcName != "where" && funcName != "orderBy") || modelName == "" {
+	method, receiver := getQueryArgumentContext(doc, pos)
+	if receiver.model == nil || !receiver.allowsMethod(method) {
 		return nil
 	}
-	var items []CompletionItem
-
-	// CRUD operation params
-	items = append(items, getCRUDParamCompletions(funcName)...)
-
-	// model field completions for where/create/update context
-	if doc.Result != nil {
-		if typ, ok := doc.Result.Types[modelName]; ok && typ.Fields != nil {
-			for fieldName, field := range typ.Fields {
-				if funcName != "create" && funcName != "update" && slices.Contains(field.Directives, "encrypt") {
-					continue
-				}
-				if field.Computed || field.IsMethod || field.Type != nil && field.Type.Kind == semantic.TypeModel {
-					continue
-				}
-				detail := "field"
-				if field.Type != nil {
-					detail = field.Type.Name
-				}
-				items = append(items, CompletionItem{
-					Label:  fieldName,
-					Kind:   5, // Field
-					Detail: detail,
-				})
-			}
-		}
+	if method == "deleteMany" {
+		return getCRUDParamCompletions(method)
 	}
-	return items
+	return queryFieldCompletions(doc.Result, receiver.model, method, getCRUDParamCompletions(method))
 }
 
 func getCRUDParamCompletions(funcName string) []CompletionItem {
-	var items []CompletionItem
 	switch funcName {
-	case "find":
-		items = append(items,
-			CompletionItem{Label: "id", Kind: 5, Detail: "id: — find by primary key / 按主键查找"},
-			CompletionItem{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"},
-			CompletionItem{Label: "orderBy", Kind: 5, Detail: "orderBy: — sort order / 排序"},
-			CompletionItem{Label: "limit", Kind: 5, Detail: "limit: — max results / 最大结果数"},
-			CompletionItem{Label: "offset", Kind: 5, Detail: "offset: — skip results / 跳过条数"},
-			CompletionItem{Label: "first", Kind: 5, Detail: "first: — first N results / 前 N 条"},
-			CompletionItem{Label: "last", Kind: 5, Detail: "last: — last N results / 后 N 条"},
-		)
-	case "create":
-		// model fields are the params — no extra keywords
-	case "update":
-		items = append(items,
-			CompletionItem{Label: "where", Kind: 5, Detail: "where: — update condition / 更新条件"},
-		)
-	case "delete":
-		items = append(items,
-			CompletionItem{Label: "where", Kind: 5, Detail: "where: — delete condition / 删除条件"},
-		)
+	case "find", "findMany", "findFirst":
+		return []CompletionItem{
+			{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"},
+			{Label: "order", Kind: 5, Detail: "order: — sort order / 排序"},
+			{Label: "limit", Kind: 5, Detail: "limit: — max results / 最大结果数"},
+			{Label: "offset", Kind: 5, Detail: "offset: — skip results / 跳过条数"},
+		}
+	case "updateMany", "deleteMany":
+		return []CompletionItem{{Label: "where", Kind: 5, Detail: "where: — filter condition / 过滤条件"}}
+	default:
+		return nil
 	}
-	return items
 }
 
 func isCRUDFunc(name string) bool {
 	switch name {
 	case "find", "create", "update", "delete":
-		return true
-	}
-	return false
-}
-
-func isCRUDParam(name string) bool {
-	switch name {
-	case "where", "id", "orderBy", "limit", "offset", "first", "last":
 		return true
 	}
 	return false

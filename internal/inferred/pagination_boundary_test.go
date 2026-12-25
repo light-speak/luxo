@@ -54,7 +54,13 @@ func TestPaginationTransactionWithoutBodyKeepsOuterScope(t *testing.T) {
 
 func TestPaginationBuilderMetadataAndMutation(t *testing.T) {
 	// Prepared type metadata must not disguise a database list as a manual list.
-	root := &ast.Ident{Name: "provided", TypeTagged: ast.TypeTagged{TypeTag: "NodeQueryBuilder"}}
+	root := &ast.Ident{Name: "provided"}
+	root.SetTypeMetadata("NodeQueryBuilder", false, false, true, false)
+	p := paginationAnalysis{models: map[string]*ast.ModelDecl{"Node": {Name: "Node"}}}
+	if p.builder(root).builder {
+		t.Fatal("a model with a builder-like name became a pagination source")
+	}
+	root.SetQueryBuilderTypeMetadata("NodeQueryBuilder", false, false)
 	query := &ast.CallExpr{TypeTagged: ast.TypeTagged{TypeTag: "Node", ListTypeTag: true}, Func: &ast.MemberExpr{Object: root, Field: "all"}}
 	api := &ast.ApiDecl{Directives: []*ast.Directive{{Name: "paginate"}}, Body: &ast.Block{Stmts: []ast.Stmt{
 		&ast.ForStmt{Body: &ast.Block{}},

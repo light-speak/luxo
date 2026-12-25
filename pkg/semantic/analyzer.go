@@ -143,11 +143,14 @@ type Analyzer struct {
 	errorConstructors          map[string]*ast.ErrorDecl
 	warnings                   []Warning
 	inLambda                   bool // Database-query restricted collection or predicate context.
+	inScopeWhere               bool // Scope predicates can bind claims shared by their auth subjects.
 	inTransaction              bool // true when checking inside a transaction block
 	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext
 	typePassDone               bool
-	loopDepth                  int      // Explicit loops reachable in the current execution scope.
+	scopeState                 scopeQueryState
+	loopDepth                  int // Explicit loops reachable in the current execution scope.
+	scopeModel                 *ResolvedType
 	callTarget                 ast.Expr // exact callee being checked, not its nested receivers
 	resultOperand              int      // positive while checking the direct operand of Result<T>?
 	expectedReturn             *ResolvedType

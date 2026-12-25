@@ -272,7 +272,13 @@ func TestDirectiveTooManyArgsHidden(t *testing.T) {
 
 func TestDirectiveScopeUnlimitedArgs(t *testing.T) {
 	// @scope has MaxArgs = -1 (unlimited positional args)
-	result := analyze(t, `api getUsers(): Int @scope(published, active, mine)`)
+	result := analyze(t, `model User @noTime {
+  id: Int @id
+  scope published = where(id > 0)
+  scope active = where(id > 0)
+  scope mine = where(id > 0)
+}
+api listUsers(): [User] @scope(published, active, mine)`)
 	expectNoErrors(t, result)
 }
 
@@ -726,8 +732,11 @@ func TestScopeDirectiveOnModelType(t *testing.T) {
 	// @scope on API returning a model — valid, no errors/warnings
 	result := analyze(t, `
 model Post {
+  id: Int @id
   title: String
+  status: String
   scope published = where(status == "PUBLISHED")
+  createdAt: DateTime
   scope recent = where(createdAt > now())
 }
 api listPosts(): [Post] @scope(published, recent)
@@ -742,28 +751,30 @@ api listPosts(): [Post] @scope(published, recent)
 }
 
 func TestScopeDirectiveOnNonModelType(t *testing.T) {
-	// @scope on API returning a custom type — warning
+	// A custom response with no query has no scope target.
 	result := analyze(t, `
 type MyResult { data: String }
-api test(): MyResult @scope(published)
+api test(): MyResult @scope(published) { return MyResult { data: "value" } }
 `)
-	expectWarning(t, result, "@scope can only be used on APIs returning a model type")
+	expectError(t, result, "@scope requires a directly scoped query")
 }
 
 func TestScopeDirectiveOnEnumType(t *testing.T) {
-	// @scope on API returning an enum — warning
+	// An enum response with no query has no scope target.
 	result := analyze(t, `
 enum Status { ACTIVE INACTIVE }
-api getStatus(): Status @scope(active)
+api getStatus(): Status @scope(active) { return Status.ACTIVE }
 `)
-	expectWarning(t, result, "@scope can only be used on APIs returning a model type")
+	expectError(t, result, "@scope requires a directly scoped query")
 }
 
 func TestScopeDirectiveUnknownScopeName(t *testing.T) {
 	// scope name does not exist on the model — error
 	result := analyze(t, `
 model Post {
+  id: Int @id
   title: String
+  status: String
   scope published = where(status == "PUBLISHED")
 }
 api listPosts(): [Post] @scope(published, nonexistent)
@@ -775,7 +786,9 @@ func TestScopeDirectiveScopeNameTypo(t *testing.T) {
 	// scope name is a typo — error with suggestion
 	result := analyze(t, `
 model Post {
+  id: Int @id
   title: String
+  status: String
   scope published = where(status == "PUBLISHED")
 }
 api listPosts(): [Post] @scope(publised)
@@ -785,21 +798,25 @@ api listPosts(): [Post] @scope(publised)
 
 func TestScopeDirectiveOnBuiltinReturnType(t *testing.T) {
 	// API returning a built-in type (Int) — not a model, but also not custom/enum
-	// @scope should warn since Int is not a model
-	result := analyze(t, `api test(): Int @scope(published)`)
-	expectWarning(t, result, "@scope can only be used on APIs returning a model type")
+	// Returning a constant Int leaves no query to scope.
+	result := analyze(t, `api test(): Int @scope(published) { return 1 }`)
+	expectError(t, result, "@scope requires a directly scoped query")
 }
 
 func TestScopeDirectiveAllScopesValid(t *testing.T) {
 	// all scopes are valid — no errors
 	result := analyze(t, `
 model AuditablePost {
+  id: Int @id
   title: String
+  status: String
+  userId: Int
+  likes: Int
   scope published = where(status == "PUBLISHED")
   scope mine = where(userId == my.id)
   scope hot = where(likes > 100)
 }
-api listPosts(): [AuditablePost] @scope(published, mine, hot)
+api listAuditablePosts(): [AuditablePost] @auth @scope(published, mine, hot)
 `)
 	expectNoErrors(t, result)
 }

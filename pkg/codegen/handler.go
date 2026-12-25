@@ -158,9 +158,14 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 
 	g.awaitHandler = pendingAwaitHandlerPlan
 	g.generateCompiledFunctions(&b, result, compiledFunctions, functionDeclarations, selectionFunctions, modelMap, callableEnums)
-	compiledNames := g.generateCompiledHandlers(&b, result, modelMap, callableEnums, functionDeclarations, selectionFunctions)
+	nativeFunctions := collectNativeFunctionNames(result)
+	compiledNames := g.generateCompiledHandlers(&b, result, modelMap, callableEnums, functionDeclarations, selectionFunctions, nativeFunctions)
 	nativeNames := g.generateNativeAPIHandlers(&b, result)
-	inferredNames := g.generateInferredHandlers(&b, inferredAPIs, modelMap, enums)
+	queries := inferredHandlers{
+		GeneratorContext: g, models: modelMap, enums: enums,
+		functions: functionDeclarations, nativeFunctions: nativeFunctions, selectionFunctions: selectionFunctions,
+	}
+	inferredNames := queries.generate(&b, inferredAPIs)
 
 	unaryNames := append(inferredNames, compiledNames...)
 	unaryNames = append(unaryNames, nativeNames...)
@@ -330,15 +335,15 @@ func (g *GeneratorContext) generateCRUDHandlers(b *strings.Builder, models []*as
 	}
 }
 
-func (g *GeneratorContext) generateInferredHandlers(b *strings.Builder, apis []*ast.ApiDecl, modelMap map[string]*ast.ModelDecl, enums map[string]bool) []string {
+func (h *inferredHandlers) generate(b *strings.Builder, apis []*ast.ApiDecl) []string {
 	var names []string
 	for _, api := range apis {
-		inf := InferAPI(api.Name, modelMap)
+		inf := InferAPI(api.Name, h.models)
 		if inf != nil {
 			if errMsg := ValidateInferredReturnType(api, inf); errMsg != "" {
 				fmt.Fprintf(os.Stderr, "warning: %s:%d: %s\n", api.Pos.File, api.Pos.Line, errMsg)
 			}
-			g.generateInferredHandler(b, api, inf, enums, modelMap[inf.ModelName])
+			h.writeHandler(b, api, inf, h.models[inf.ModelName])
 			names = append(names, api.Name)
 		}
 	}
@@ -347,11 +352,10 @@ func (g *GeneratorContext) generateInferredHandlers(b *strings.Builder, apis []*
 
 func generateCompiledHandlers(b *strings.Builder, result *semantic.Result, modelMap map[string]*ast.ModelDecl) []string {
 	functions := collectFunctionDeclarations(result)
-	return defaultGenerator().generateCompiledHandlers(b, result, modelMap, CollectEnumsFromResult(result), functions, collectSelectionAwareFunctions(collectCompiledFunctions(result), modelMap))
+	return defaultGenerator().generateCompiledHandlers(b, result, modelMap, CollectEnumsFromResult(result), functions, collectSelectionAwareFunctions(collectCompiledFunctions(result), modelMap), collectNativeFunctionNames(result))
 }
 
-func (g *GeneratorContext) generateCompiledHandlers(b *strings.Builder, result *semantic.Result, modelMap map[string]*ast.ModelDecl, enumSet map[string]bool, functions map[string]*ast.FnDecl, selectionFunctions map[string]bool) []string {
-	nativeFunctions := collectNativeFunctionNames(result)
+func (g *GeneratorContext) generateCompiledHandlers(b *strings.Builder, result *semantic.Result, modelMap map[string]*ast.ModelDecl, enumSet map[string]bool, functions map[string]*ast.FnDecl, selectionFunctions, nativeFunctions map[string]bool) []string {
 	var names []string
 	for _, file := range result.Files {
 		for _, api := range file.APIs {

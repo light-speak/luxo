@@ -5,12 +5,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
 func (c *compiler) awaitQueryBuilder(expr ast.Expr) bool {
 	call, ok := expr.(*ast.CallExpr)
-	return ok && strings.HasSuffix(call.GetTypeTag(), "QueryBuilder") && c.awaitQueryReceiver(call, nil)
+	return ok && call.IsQueryBuilderType() && c.awaitQueryReceiver(call, nil)
 }
 
 func (t generationTypes) awaitQueryAlias(expr ast.Expr) *ast.Ident {
@@ -23,8 +24,7 @@ func (t generationTypes) awaitQueryAlias(expr ast.Expr) *ast.Ident {
 			}
 			expr = member.Object
 		case *ast.Ident:
-			model, found := strings.CutSuffix(receiver.GetTypeTag(), "QueryBuilder")
-			if found && t.models[model] != nil {
+			if receiver.IsQueryBuilderType() && t.models[ast.QueryReceiverModelName(receiver)] != nil {
 				return receiver
 			}
 			return nil
@@ -169,7 +169,7 @@ func (c *compiler) awaitQueryReceiver(receiver ast.Expr, sites *awaitForwardingS
 	for {
 		switch value := receiver.(type) {
 		case *ast.Ident:
-			if model, alias := strings.CutSuffix(value.GetTypeTag(), "QueryBuilder"); alias && c.models[model] != nil {
+			if value.IsQueryBuilderType() && c.models[ast.QueryReceiverModelName(value)] != nil {
 				return true
 			}
 			return c.queryAliasModel(value.Name) != "" || c.awaitGlobalQueryModel(value.Name) && c.awaitQueryScopes(value.Name)
@@ -224,8 +224,12 @@ func (c *compiler) awaitQueryScopes(model string) bool {
 		if directive.Name != "scope" {
 			continue
 		}
+		if len(directive.Args) == 0 {
+			return false
+		}
 		for _, argument := range directive.Args {
-			if !c.awaitQueryScope(model, queryScopeName(argument)) {
+			name := inferred.ScopeApplicationName(argument)
+			if name == "" || queryScopeMatchesModel(argument, model) && !c.awaitQueryScope(model, name) {
 				return false
 			}
 		}
@@ -238,11 +242,12 @@ func (c *compiler) awaitQueryScope(model, name string) bool {
 		if scope.Name != name {
 			continue
 		}
-		for _, link := range flattenChain(scope.Expr) {
-			method := scopeLinkMethod(link)
-			if (method == "where" || method == "limit") && !c.awaitQueryArguments(link.args, nil) {
+		for expression := scope.Expr; expression != nil; {
+			method, args, receiver, problem := inferred.ScopeQueryModifier(expression)
+			if problem != "" || method != "orderBy" && !c.awaitQueryArguments(args, nil) {
 				return false
 			}
+			expression = receiver
 		}
 	}
 	return true

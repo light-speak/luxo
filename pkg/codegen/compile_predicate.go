@@ -31,6 +31,7 @@ func (c *compiler) modelTerminalFunctionModel(call *ast.CallExpr) (*ast.Ident, s
 }
 
 func (c *compiler) validateBulkUpdate(model *ast.ModelDecl, arguments []*ast.NamedArg, position token.Position) {
+	hasSetter := false
 	for _, argument := range arguments {
 		var field inferred.MutationField
 		if model != nil && argument != nil && argument.Name != "where" {
@@ -40,13 +41,17 @@ func (c *compiler) validateBulkUpdate(model *ast.ModelDecl, arguments []*ast.Nam
 					Immutable: hasDirective(declaration.Directives, "immutable"), Relation: c.models[declaration.Type.Name] != nil}
 			}
 		}
-		_, message := inferred.MutationArgument(argument, field)
+		predicate, message := inferred.MutationArgument(argument, field)
 		if message != "" {
 			if argument != nil && argument.Value != nil {
 				position = argument.Value.GetPos()
 			}
 			panic(queryCompilerFailure(position, "updateMany", message))
 		}
+		hasSetter = hasSetter || !predicate
+	}
+	if !hasSetter {
+		panic(queryCompilerFailure(position, "updateMany", " requires at least one field setter"))
 	}
 }
 

@@ -158,7 +158,8 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	if scopeFunctions == nil && len(functions) > 0 {
 		scopeFunctions = collectScopeAwareFunctions(functions)
 	}
-	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) {
+	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
+		queryScopesCallScopedFunction(api, models, "", scopeFunctions) {
 		writeRequestScope(b, "\t\t", "ctx")
 	}
 
@@ -468,6 +469,7 @@ type valType struct {
 	isList    bool         // true if this is a list (e.g., []*Model)
 	isChan    bool         // true if this is a channel (Channel<T>)
 	nullable  bool         // true if this is a pointer type (nullable param/field)
+	isBuilder bool         // Not a model value, even if its type tag is also a model name.
 	sealedTag uint16       // Active case proven by the nearest sealed when branch.
 	name      string       // model name or luxo type name (Int/String/Boolean/Float)
 }
@@ -484,16 +486,18 @@ func (c *compiler) valTypeFromExpr(expr ast.Expr) (valType, bool) {
 	if expr == nil || expr.GetTypeTag() == "" {
 		return valType{}, false
 	}
-	_, isModel := c.models[expr.GetTypeTag()]
+	builder := expr.IsQueryBuilderType()
+	isModel := !builder && c.models[expr.GetTypeTag()] != nil
 	_, isObject := expr.(*ast.ObjectExpr)
 	return valType{
-		typeRef:  c.genericTypeRef(expr),
-		isChan:   expr.GetTypeTag() == "Channel" && !expr.IsNullable() && !expr.IsListType(),
-		isModel:  isModel,
-		isValue:  isModel && isObject,
-		isList:   expr.IsListType(),
-		nullable: expr.IsNullable(),
-		name:     expr.GetTypeTag(),
+		typeRef:   c.genericTypeRef(expr),
+		isChan:    expr.GetTypeTag() == "Channel" && !expr.IsNullable() && !expr.IsListType(),
+		isModel:   isModel,
+		isBuilder: builder,
+		isValue:   isModel && isObject,
+		isList:    expr.IsListType(),
+		nullable:  expr.IsNullable(),
+		name:      expr.GetTypeTag(),
 	}, true
 }
 
@@ -1831,38 +1835,31 @@ func (c *compiler) dbPackage() string {
 	return c.generator.databaseDriver().DriverPkg()
 }
 
-// compileScopeExpr compiles a scope declaration's expression into Where conditions.
-// scope published = where(status == "PUBLISHED") → .Where(ModelWhere.Status.Eq("PUBLISHED"))
+// Apply every scope modifier to the same builder as the caller's query.
 func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope *ast.ScopeDecl) {
+	if len(scope.Params) != 0 {
+		panic(queryCompilerFailure(scope.Pos, "@scope", " cannot apply a parameterized scope"))
+	}
 	if !c.generator.beginQueryScope(modelName, scope) {
 		return
 	}
 	defer c.generator.endQueryScope()
-	chain := flattenChain(scope.Expr)
-	for _, link := range chain {
-		switch scopeLinkMethod(link) {
-		case "where":
-			c.compileWhereChain(b, modelName, link.args, b.Len() == 0)
-		case "orderBy":
-			seedFindBuilder(b, modelName)
-			c.compileOrderByChain(b, modelName, link.args)
-		case "limit":
-			if len(link.args) > 0 {
-				val := c.compileExpr(link.args[0].Value)
-				fmt.Fprintf(b, ".Limit(%s)", val)
-			}
+	var storage chainStorage
+	links := storage[:0]
+	for expression := scope.Expr; expression != nil; {
+		method, args, receiver, problem := inferred.ScopeQueryModifier(expression)
+		if problem != "" {
+			panic(queryCompilerFailure(expression.GetPos(), "", problem))
 		}
+		links = append(links, chainLink{method: method, args: args, expr: expression})
+		expression = receiver
 	}
-}
-
-func scopeLinkMethod(link chainLink) string {
-	if link.method != "" {
-		return link.method
+	slices.Reverse(links)
+	scopeAlreadySeeded := b.Len() != 0
+	for index, link := range links {
+		c.captureQueryReceiver(b, link.args)
+		c.compileModifierMethod(b, modelName, link, index, len(links), scopeAlreadySeeded)
 	}
-	if ident, ok := link.expr.(*ast.Ident); ok {
-		return ident.Name
-	}
-	return ""
 }
 
 type queryScopeFrame struct {
@@ -1957,31 +1954,58 @@ collect:
 	return chain
 }
 
+// The analyzer tags each valid scope name with its model. Untyped
+// declarations still go through the generator's structural checks.
+func queryScopeMatchesModel(arg *ast.NamedArg, model string) bool {
+	owner := arg.Value.GetTypeTag()
+	return owner == "" || owner == model
+}
+
+// Explicit and name-derived handlers share the same scope lowering.
+func (c *compiler) compileQueryScopes(b *strings.Builder, modelName string, requireAll bool) bool {
+	if c.api == nil {
+		return false
+	}
+	applied := false
+	for _, d := range c.api.Directives {
+		if d.Name != "scope" {
+			continue
+		}
+		if len(d.Args) == 0 {
+			panic(queryCompilerFailure(d.Pos, "", inferred.ScopeNamesRequired))
+		}
+		var scopes []*ast.ScopeDecl
+		if model := c.models[modelName]; model != nil {
+			scopes = model.Scopes
+		}
+		for _, arg := range d.Args {
+			name := inferred.ScopeApplicationName(arg)
+			if name == "" {
+				panic(queryCompilerFailure(d.Pos, "", inferred.ScopeNamesPositional))
+			}
+			matched := false
+			for _, scope := range scopes {
+				if scope.Name == name && queryScopeMatchesModel(arg, modelName) {
+					c.compileScopeExpr(b, modelName, scope)
+					matched = true
+				}
+			}
+			if requireAll && !matched {
+				panic(queryCompilerFailure(d.Pos, "", fmt.Sprintf("missing scope '%s' on model '%s'", name, modelName)))
+			}
+			applied = applied || matched
+		}
+	}
+	return applied
+}
+
 // compileModelChain compiles Model.method() chains to Go code.
 func (c *compiler) compileModelChain(modelName string, links []chainLink) string {
 	var b strings.Builder
-
-	// @scope injection: prepend scope where conditions before user's chain
 	scopeInjected := false
-	if c.api != nil {
-		for _, d := range c.api.Directives {
-			if d.Name == "scope" {
-				for _, arg := range d.Args {
-					scopeName := queryScopeName(arg)
-					if scopeName == "" {
-						continue
-					}
-					if m, ok := c.models[modelName]; ok {
-						for _, s := range m.Scopes {
-							if s.Name == scopeName {
-								c.compileScopeExpr(&b, modelName, s)
-								scopeInjected = true
-							}
-						}
-					}
-				}
-			}
-		}
+	// Inserts and DataLoader calls use their own receivers.
+	if len(links) == 0 || (links[0].method != "create" && links[0].method != "load") {
+		scopeInjected = c.compileQueryScopes(&b, modelName, false)
 	}
 
 	for i, link := range links {
@@ -1996,16 +2020,6 @@ func (c *compiler) compileModelChain(modelName string, links []chainLink) string
 		c.compileModifierMethod(&b, modelName, link, i, len(links), scopeInjected)
 	}
 	return b.String()
-}
-
-func queryScopeName(arg *ast.NamedArg) string {
-	if arg.Name != "" {
-		return arg.Name
-	}
-	if ident, ok := arg.Value.(*ast.Ident); ok {
-		return ident.Name
-	}
-	return ""
 }
 
 // Evaluate the preceding query before lowering side effects in the next call.

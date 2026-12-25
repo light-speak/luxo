@@ -1,6 +1,10 @@
 package ast
 
-import "github.com/light-speak/luxo/pkg/token"
+import (
+	"strings"
+
+	"github.com/light-speak/luxo/pkg/token"
+)
 
 // File represents a parsed .luxo file.
 type File struct {
@@ -319,6 +323,8 @@ type Expr interface {
 	SetListType(bool)
 	IsModelType() bool
 	SetModelType(bool)
+	IsQueryBuilderType() bool
+	SetQueryBuilderTypeMetadata(name string, nullable, list bool)
 	IsEnumType() bool
 	SetEnumType(bool)
 	SetTypeMetadata(name string, nullable, list, model, enum bool)
@@ -335,6 +341,7 @@ type TypeTagged struct {
 	NarrowedTag         bool // Identifier read narrowed from a nullable lexical binding.
 	ResultValueNullable bool // Result<T> payload nullability before '?' lifts a nullable call.
 	NoAwaitResult       bool // An intrinsic Void await, distinct from a business type named Void.
+	QueryBuilderTypeTag bool // ModelTypeTag also includes builders whose nominal names can match models.
 }
 
 func (t *TypeTagged) GetTypeTag() string  { return t.TypeTag }
@@ -348,6 +355,13 @@ func (t *TypeTagged) SetModelType(v bool) { t.ModelTypeTag = v }
 func (t *TypeTagged) IsEnumType() bool    { return t.EnumTypeTag }
 func (t *TypeTagged) SetEnumType(v bool)  { t.EnumTypeTag = v }
 
+func (t *TypeTagged) IsQueryBuilderType() bool { return t.QueryBuilderTypeTag }
+
+func (t *TypeTagged) SetQueryBuilderTypeMetadata(name string, nullable, list bool) {
+	t.SetTypeMetadata(name, nullable, list, true, false)
+	t.QueryBuilderTypeTag = true
+}
+
 // SetTypeMetadata stores the inferred type while preserving flow-specific tags.
 func (t *TypeTagged) SetTypeMetadata(name string, nullable, list, model, enum bool) {
 	t.TypeTag = name
@@ -355,6 +369,26 @@ func (t *TypeTagged) SetTypeMetadata(name string, nullable, list, model, enum bo
 	t.ListTypeTag = list
 	t.ModelTypeTag = model
 	t.EnumTypeTag = enum
+	t.QueryBuilderTypeTag = false
+}
+
+// QueryBuilderTypeSuffix is appended to the underlying model name.
+const QueryBuilderTypeSuffix = "QueryBuilder"
+
+// QueryReceiverModelName returns the model name of a typed model or query builder receiver.
+func QueryReceiverModelName(receiver Expr) string {
+	if receiver == nil || !receiver.IsModelType() || receiver.IsListType() {
+		return ""
+	}
+	name := receiver.GetTypeTag()
+	if receiver.IsQueryBuilderType() {
+		name, ok := strings.CutSuffix(name, QueryBuilderTypeSuffix)
+		if !ok {
+			return ""
+		}
+		return name
+	}
+	return name
 }
 
 // Literal: 42, 3.14, "hello", true, false, null, 7d

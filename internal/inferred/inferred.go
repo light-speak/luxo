@@ -55,31 +55,36 @@ type MutationField struct {
 
 // MutationArgument validates one named setter or query predicate before lowering.
 func MutationArgument(argument *ast.NamedArg, field MutationField) (bool, string) {
-	if argument == nil || argument.Name == "" {
-		return false, " requires named field setters"
-	}
-	if argument.Value == nil {
-		return false, " argument requires a value"
-	}
-	if argument.Name == "where" {
+	if argument != nil && argument.Name == "where" && argument.Value != nil {
 		if !queryPredicate(argument.Value) {
 			return true, " where must be a non-null Boolean"
 		}
 		return true, ""
 	}
+	return false, MutationSetter(argument, field)
+}
+
+// MutationSetter validates a write argument even if its field is named where.
+func MutationSetter(argument *ast.NamedArg, field MutationField) string {
+	if argument == nil || argument.Name == "" {
+		return " requires named field setters"
+	}
+	if argument.Value == nil {
+		return " argument requires a value"
+	}
 	if field.TypeName == "" {
-		return false, " setter field does not exist"
+		return " setter field does not exist"
 	}
 	if field.Computed || field.Relation {
-		return false, " setter requires a stored field"
+		return " setter requires a stored field"
 	}
 	if field.Immutable {
-		return false, " cannot change an immutable field"
+		return " cannot change an immutable field"
 	}
 	if !mutationValueMatches(argument.Value, field) {
-		return false, " setter value does not match the field type"
+		return " setter value does not match the field type"
 	}
-	return false, ""
+	return ""
 }
 
 func mutationValueMatches(value ast.Expr, field MutationField) bool {
