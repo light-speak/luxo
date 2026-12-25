@@ -239,6 +239,59 @@ func TestEmailOnNonString(t *testing.T) {
 	expectError(t, result, "@email can only be used on String")
 }
 
+func TestRangeDirectiveRejectsInvalidBounds(t *testing.T) {
+	for _, sample := range []struct{ name, fieldType, annotation, diagnostic string }{
+		{"bare", "Int", `@range`, "requires exactly two positional endpoints"},
+		{"empty", "Int", `@range()`, "requires exactly two positional endpoints"},
+		{"one", "Int", `@range(2)`, "requires exactly two positional endpoints"},
+		{"extra", "Int", `@range(1, 2, 3)`, "requires exactly two positional endpoints"},
+		{"named", "Int", `@range(min: 1, 2)`, "requires exactly two positional endpoints"},
+		{"list", "[Int]", `@range(1, 2)`, "can only be used on numeric scalar fields"},
+		{"fractional Int", "Int", `@range(1, 3.0)`, "requires Int literal endpoints"},
+		{"quoted", "Int", `@range("1", 2)`, "requires Int literal endpoints"},
+		{"duration", "Int", `@range(0, 2s)`, "requires Int literal endpoints"},
+		{"expression", "Int", `@range(1+1, 3)`, "requires Int literal endpoints"},
+		{"identifier", "Int", `@range(MINIMUM, 3)`, "requires Int literal endpoints"},
+		{"boolean", "Float", `@range(false, 1.0)`, "requires Int or Float literal endpoints"},
+		{"invalid sign", "Float", `@range(!true, 1.0)`, "requires Int or Float literal endpoints"},
+		{"null endpoint", "Float?", `@range(0.0, null)`, "requires Int or Float literal endpoints"},
+		{"positive overflow", "Int", `@range(0, 9223372036854775808)`, "literal must fit its Int64 range"},
+		{"negative overflow", "Int", `@range(-9223372036854775809, 0)`, "literal must fit its Int64 range"},
+		{"nested overflow", "Int", `@range(0, --9223372036854775808)`, "constant Int arithmetic fails"},
+		{"reverse Int", "Int", `@range(9007199254740993, 9007199254740992)`, "lower endpoint must not exceed the upper endpoint"},
+		{"reverse Float", "Float", `@range(-0.5, -1)`, "lower endpoint must not exceed the upper endpoint"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, `model Measure @noTime @crud { id: Int @id value: `+sample.fieldType+` `+sample.annotation+` }`)
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected a single range diagnostic, got %v", result.Errors)
+			}
+			expectError(t, result, sample.diagnostic)
+			if result.Errors[0].Pos.Line == 0 || result.Errors[0].Pos.Col == 0 {
+				t.Fatalf("range diagnostic has no location: %v", result.Errors)
+			}
+		})
+	}
+}
+
+func TestRangeDirectiveAcceptsValidBounds(t *testing.T) {
+	for _, declaration := range []string{
+		`value: Int @range(0, 0)`,
+		`value: Int? @range(-010, 020)`,
+		`value: Int @range(--1, 10)`,
+		`value: Int @range(-9223372036854775808, 9223372036854775807)`,
+		`value: Int @range(9007199254740992, 9007199254740993)`,
+		`value: Float @range(1, 99)`,
+		`value: Float? @range(-1, 2.5)`,
+		`value: Float @range(-0.0, 0)`,
+		`value: Float @range(9007199254740993, 9007199254740992.0)`,
+	} {
+		t.Run(declaration, func(t *testing.T) {
+			expectNoErrors(t, analyze(t, `model Measure @noTime @crud { id: Int @id `+declaration+` }`))
+		})
+	}
+}
+
 func TestRangeOnNonNumeric(t *testing.T) {
 	result := analyze(t, `model User { name: String @range(0, 150) }`)
 	expectError(t, result, "@range can only be used on numeric")

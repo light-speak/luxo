@@ -1551,7 +1551,8 @@ func directiveDescription(name string) string {
 		"soft":   "`@soft` — Soft delete (deletedAt column, auto WHERE deletedAt IS NULL)\n\n软删除",
 		"noTime": "`@noTime` — Disable auto createdAt/updatedAt timestamps\n\n禁用自动时间戳",
 		// field annotations
-		"unique":     "`@unique` — PG: UNIQUE constraint\n\n唯一约束",
+		"unique":     "`@unique` — Add a unique constraint to one field.\n\n在单个字段上声明唯一约束，不接受参数。",
+		"range":      "`@range(min, max)` — Inclusive numeric bounds for Int and Float fields. Int requires integer literals.\n\n数值范围包含两端，下界不能大于上界。Int 字段的两个端点都必须是整数。",
 		"index":      "`@index` / `@index(fields: [accountId, status])` — PG: B-tree index\n\n数据库索引",
 		"hidden":     "`@hidden` — Never returned to client, write-only\n\n不返回客户端，只写",
 		"hash":       "`@hash` — Auto bcrypt hash on save\n\n保存时自动 bcrypt 加密",

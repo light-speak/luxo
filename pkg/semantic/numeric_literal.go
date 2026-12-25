@@ -5,9 +5,93 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/arith"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/token"
 )
+
+type rangeEndpoint struct {
+	integer  int64
+	floating float64
+}
+
+func (a *Analyzer) checkRangeDirective(d *ast.Directive, field *ast.TypeRef) {
+	if field.IsList || field.Name != "Int" && field.Name != "Float" {
+		a.addError(d.Pos, "@range can only be used on numeric scalar fields (Int or Float) / @range 只能用于 Int 或 Float 标量字段")
+		return
+	}
+	if len(d.Args) != 2 || !positionalRangeEndpoint(d.Args[0]) || !positionalRangeEndpoint(d.Args[1]) {
+		a.addError(d.Pos, "@range requires exactly two positional endpoints / @range 需要两个位置参数作为端点")
+		return
+	}
+	lower, lowerOK := a.checkRangeEndpoint(d.Args[0].Value, field.Name)
+	upper, upperOK := a.checkRangeEndpoint(d.Args[1].Value, field.Name)
+	if !lowerOK || !upperOK {
+		return
+	}
+	reversed := lower.floating > upper.floating
+	if field.Name == "Int" {
+		reversed = lower.integer > upper.integer
+	}
+	if reversed {
+		a.addError(d.Pos, "@range lower endpoint must not exceed the upper endpoint / @range 下界不能大于上界")
+	}
+}
+
+func positionalRangeEndpoint(argument *ast.NamedArg) bool {
+	return argument != nil && argument.Name == "" && argument.Value != nil
+}
+
+func (a *Analyzer) checkRangeEndpoint(expression ast.Expr, fieldType string) (rangeEndpoint, bool) {
+	literal, negations := rangeSignedLiteral(expression)
+	if literal != nil && literal.Kind == token.Int {
+		value, ok := a.checkRangeIntEndpoint(expression, literal, negations)
+		return rangeEndpoint{integer: value, floating: float64(value)}, ok
+	}
+	if literal != nil && literal.Kind == token.Float && fieldType == "Float" {
+		value, ok := a.validateFloatLiteral(literal)
+		if negations%2 != 0 {
+			value = -value
+		}
+		return rangeEndpoint{floating: value}, ok
+	}
+	if fieldType == "Int" {
+		a.addError(expression.GetPos(), "@range requires Int literal endpoints for an Int field / Int 字段的 @range 端点必须是 Int 字面量")
+	} else {
+		a.addError(expression.GetPos(), "@range requires Int or Float literal endpoints for a Float field / Float 字段的 @range 端点必须是 Int 或 Float 字面量")
+	}
+	return rangeEndpoint{}, false
+}
+
+func rangeSignedLiteral(expression ast.Expr) (*ast.Literal, int) {
+	negations := 0
+	for unary, ok := expression.(*ast.UnaryExpr); ok; unary, ok = expression.(*ast.UnaryExpr) {
+		if unary.Op != "-" {
+			return nil, 0
+		}
+		negations++
+		expression = unary.Value
+	}
+	literal, _ := expression.(*ast.Literal)
+	return literal, negations
+}
+
+func (a *Analyzer) checkRangeIntEndpoint(expression ast.Expr, literal *ast.Literal, negations int) (int64, bool) {
+	// The innermost minus may form MinInt64. Any later minus would overflow it.
+	constant, ok := integralConstantLiteral(literal, negations != 0)
+	if !ok {
+		a.addError(literal.Pos, "Int literal must fit its Int64 range / Int 字面量必须在对应的 Int64 范围内")
+		return 0, false
+	}
+	if negations > 1 && constant.value == math.MinInt64 {
+		a.addError(expression.GetPos(), "constant Int arithmetic fails: %s / 常量 Int 运算失败：%s", arith.ErrOverflow, arith.ErrOverflow)
+		return 0, false
+	}
+	if negations > 0 && negations%2 == 0 {
+		return -constant.value, true
+	}
+	return constant.value, true
+}
 
 func signedIntegralLiteral(expression *ast.UnaryExpr) (*ast.Literal, bool) {
 	if expression.Op != "-" {

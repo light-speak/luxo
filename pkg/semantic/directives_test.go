@@ -113,6 +113,88 @@ func TestDirectiveWrongContextField(t *testing.T) {
 	expectError(t, result, "@native cannot be used on field")
 }
 
+func TestUniqueDirectiveRejectsModelPlacement(t *testing.T) {
+	for _, sample := range []struct {
+		name, directives string
+		errors           int
+	}{
+		{"bare", "@unique", 1},
+		{"empty arguments", "@unique()", 1},
+		{"field list", "@unique(fields: [id, label])", 1},
+		{"with index", "@unique @index(fields: [id, label])", 1},
+		{"repeated", "@unique @unique", 2},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			source := "model Item " + sample.directives + " { id: Int @id label: String @unique }"
+			result := analyze(t, source)
+			if len(result.Errors) != sample.errors {
+				t.Fatalf("expected %d position diagnostics, got %v", sample.errors, result.Errors)
+			}
+			offset := 0
+			for _, problem := range result.Errors {
+				offset += strings.Index(source[offset:], "@unique")
+				if problem.Pos.Offset != offset || !strings.Contains(problem.Message, "@unique cannot be used on model, allowed on: field") {
+					t.Errorf("expected model placement diagnostic at offset %d, got %+v", offset, problem)
+				}
+				offset += len("@unique")
+			}
+		})
+	}
+}
+
+func TestUniqueDirectivePreservesFieldPlacement(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+model Item @index(fields: [id, unique]) { id: Int @id unique: String @unique }
+fn unique(): Int { return 1 }
+api read(): Int { return unique() }
+`))
+	expectNoErrors(t, analyze(t, `model Item { code: String @unique @transform { it.trim() } }`))
+	expectError(t, analyze(t, `model Item { id: Int @id label: String @unique(fields: [id]) }`), "@unique expects at most 0 argument(s)")
+}
+
+func TestUniqueDirectiveKeepsIndependentModelDiagnostics(t *testing.T) {
+	result := analyze(t, `model Item @auth(own: "") @unique { id: Int @id code: String @unique }`)
+	if len(result.Errors) != 2 {
+		t.Fatalf("expected one diagnostic per invalid model directive, got %v", result.Errors)
+	}
+	expectError(t, result, "invalid @auth argument 'own'")
+	expectError(t, result, "@unique cannot be used on model")
+}
+
+func TestListColumnDirectives(t *testing.T) {
+	for _, fieldType := range []string{"[String]", "[String]?", "[Int]", "[Float]", "[State]", "[State]?"} {
+		for _, directive := range []string{"unique", "search"} {
+			t.Run(fieldType+"/"+directive, func(t *testing.T) {
+				source := "enum State { OPEN CLOSED }\nmodel Product @noTime { id: Int @id tags: " + fieldType + " @" + directive + " }"
+				result := analyze(t, source)
+				if len(result.Errors) != 1 || result.Errors[0].Pos.Offset != strings.Index(source, "@"+directive) {
+					t.Fatalf("expected one error at the directive, got %v", result.Errors)
+				}
+				expectError(t, result, "@"+directive+" cannot be used on list field 'tags'")
+			})
+		}
+	}
+}
+
+func TestScalarColumnDirectives(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+enum State { OPEN CLOSED }
+model Product @noTime {
+  id: Int @id
+  sku: String? @unique
+  state: State @unique
+  title: String @search
+  summary: String? @search
+  tags: [String] @index
+}`))
+	result := analyze(t, `model Line @noTime { id: Int @id productId: Int }
+model Product @noTime { id: Int @id lines: [Line] @unique }`)
+	if len(result.Errors) != 1 {
+		t.Fatalf("expected the relation diagnostic only, got %v", result.Errors)
+	}
+	expectError(t, result, "@unique cannot be applied to relation 'Product.lines'")
+}
+
 func TestDirectiveNativeOnApi(t *testing.T) {
 	result := analyze(t, `api oauthLogin(): Int @native`)
 	expectNoErrors(t, result)

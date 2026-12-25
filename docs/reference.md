@@ -47,6 +47,14 @@ DateTime preserves nanoseconds in both JSON and Binary. JSON requires timezone-b
 
 PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. Sub-microsecond digits are truncated at this storage boundary; generated Create/CreateMany results and later API reads contain the actual stored value. JSON/Binary transport still preserves nanoseconds. See [PostgreSQL date/time types](https://www.postgresql.org/docs/16/datatype-datetime.html).
 
+### Field constraints
+
+Put `@unique` on a single scalar or enum field, as in `email: String @unique`. It cannot be applied to a model or a list. A composite `@index(fields: [teamId, email])` creates an ordinary index and allows duplicate pairs.
+
+Use `@search` on a `String` or `String?` field for full-text search. A list of strings cannot use this index.
+
+For generated CRUD, `score: Int? @range(0, 100)` accepts both endpoints and permits `null`. Supply two positional numeric literals in ascending order. Equal bounds are valid. `Int` fields require integer bounds. `Float` fields also accept fractional bounds. This check does not create a database constraint.
+
 ### Model relations
 
 Luxo infers relation keys from model names and primary keys. Use `@by(localField -> targetField)` to choose the fields explicitly. The left field belongs to the model that declares the relation. The right field belongs to the target model. Both keys must be stored scalar fields of the same type (`Int`, `String`, or `UUID`).

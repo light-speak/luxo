@@ -57,7 +57,7 @@ func (p *Parser) parseModel() *ast.ModelDecl {
 			continue
 		}
 
-		// @unique([field1, field2]) - model-level directive
+		// @index(fields: [field1, field2]) - model-level directive
 		if p.check(token.At) {
 			model.Directives = append(model.Directives, p.parseDirective(false))
 			continue

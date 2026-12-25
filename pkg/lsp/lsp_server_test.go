@@ -514,8 +514,8 @@ func TestMemberCompletionEnum(t *testing.T) {
 
 func TestDirectiveCompletion(t *testing.T) {
 	server, output := newTestServer()
-	openDoc(server, output, "file:///test.luxo", "model User {\n  @")
-	resp := requestCompletion(server, output, "file:///test.luxo", Position{Line: 1, Character: 3})
+	openDoc(server, output, "file:///test.luxo", "model User {\n  email: String @")
+	resp := requestCompletion(server, output, "file:///test.luxo", Position{Line: 1, Character: len("  email: String @")})
 	if !strings.Contains(resp, "unique") {
 		t.Error("expected directive 'unique' in completion")
 	}
@@ -1173,7 +1173,7 @@ func TestDirectiveCompletionAtTriggerChar(t *testing.T) {
 	server, output := newTestServer()
 	// Place '@' right at cursor position — prevChar check
 	// "  @" on line 1, cursor at col 3 (right after @)
-	openDoc(server, output, "file:///test.luxo", "model User {\n@")
+	openDoc(server, output, "file:///test.luxo", "model User { email: String\n@")
 	resp := requestCompletion(server, output, "file:///test.luxo", Position{Line: 1, Character: 1})
 	if !strings.Contains(resp, "unique") {
 		t.Error("expected directive 'unique' when triggered by @")

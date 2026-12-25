@@ -63,13 +63,17 @@ func TestEncryptionRejectsUnsupportedStorageDeclarations(t *testing.T) {
 	}
 }
 
-func TestEncryptionPreservesModelUniqueArgumentValidation(t *testing.T) {
-	expectError(t, analyze(t, `
+func TestModelUniqueWithEncryptedFieldReportsPlacement(t *testing.T) {
+	result := analyze(t, `
 model Record @noTime @unique(fields: [id, secret]) {
     id: Int @id
     secret: String @encrypt
 }
-`), "@unique expects at most 0 argument(s)")
+`)
+	if len(result.Errors) != 1 {
+		t.Fatalf("expected only the position diagnostic, got %v", result.Errors)
+	}
+	expectError(t, result, "@unique cannot be used on model")
 }
 
 func TestEncryptionRejectsSQLColumnOperations(t *testing.T) {

@@ -378,6 +378,18 @@ func (a *Analyzer) checkFieldDirectives(f *ast.FieldDecl) {
 	seenVisible := false
 	seenBy := false
 	for _, d := range f.Directives {
+		if d.Name == "range" {
+			a.checkRangeDirective(d, f.Type)
+			continue
+		}
+		if f.Type.IsList && (d.Name == "unique" || d.Name == "search") {
+			// Relation lists have a separate diagnostic pointing to the stored key.
+			if element := a.types[typeName]; element == nil || element.Kind != TypeModel {
+				a.addError(d.Pos, "@%s cannot be used on list field '%s' / @%s 不能用于列表字段 '%s'",
+					d.Name, f.Name, d.Name, f.Name)
+				continue
+			}
+		}
 		if d.Name == "by" {
 			target := a.types[typeName]
 			if target == nil || target.Kind != TypeModel {

@@ -18,7 +18,11 @@ type directiveSite uint8
 
 const (
 	anyDirective directiveSite = iota
+	modelDirective
+	computedDirective
 	scalarField
+	scalarListField
+	numericField
 	stringField
 	encryptedStringField
 	encryptionBlockedStringField
@@ -29,8 +33,13 @@ const (
 )
 
 func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
-	if site == anyDirective {
+	switch site {
+	case anyDirective:
 		return true
+	case modelDirective:
+		return d.Contexts&semantic.OnModel != 0
+	case computedDirective:
+		return d.Contexts&semantic.OnComputed != 0
 	}
 	if d.Contexts&semantic.OnField == 0 {
 		return false
@@ -52,8 +61,12 @@ func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 		return site == objectField || site == listField
 	case "via":
 		return site == listField
-	case "index", "unique", "sortable", "filterable", "search", "brin":
-		return site == scalarField || site == stringField
+	case "range":
+		return site == numericField
+	case "unique", "filterable":
+		return site == scalarField || site == numericField || site == stringField
+	case "index", "sortable", "brin":
+		return site == scalarListField || site == scalarField || site == numericField || site == stringField
 	}
 	return len(d.TypeConstraint) == 0 || site == stringField && slices.Contains(d.TypeConstraint, "String")
 }
@@ -88,10 +101,13 @@ var directiveCatalog = sync.OnceValue(func() *[siteCount]struct{ plain, template
 })
 
 // Skip complete modifiers while looking back to the declared field type.
-func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite) {
+func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite, bool) {
 	site := stringField
+	separated := false
 	for at >= 2 {
 		name := previousNonComment(tokens, at-1)
+		// Comments outside annotation arguments may end the field declaration.
+		separated = separated || name != at-1
 		if name < 1 {
 			break
 		}
@@ -106,7 +122,7 @@ func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite) {
 		}
 		switch tokens[name].Val {
 		case "by", "via":
-			return -1, mappedField
+			return -1, mappedField, separated
 		case "encrypt":
 			site = encryptedStringField
 		default:
@@ -116,7 +132,7 @@ func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite) {
 		}
 		at = name - 1
 	}
-	return previousNonComment(tokens, at-1), site
+	return previousNonComment(tokens, at-1), site, separated
 }
 
 func beforeAnnotationGroup(tokens []token.Token, close int, openKind, closeKind token.Type) int {
@@ -142,12 +158,192 @@ func previousNonComment(tokens []token.Token, i int) int {
 	return i
 }
 
-// Use only a complete field type immediately to the left of the annotation.
-// In an incomplete declaration we keep the full catalog available.
+// The model header ends at its opening brace.
+func modelHeaderStart(tokens []token.Token, i int) int {
+	if i >= 0 && tokens[i].Type == token.LBrace {
+		i, _, _ = precedingAnnotation(tokens, i)
+	}
+	for i > 0 && (tokens[i].Type == token.Ident || tokens[i].Type == token.Error) {
+		prev := previousNonComment(tokens, i-1)
+		if prev < 0 {
+			break
+		}
+		switch tokens[prev].Type {
+		case token.Model:
+			return prev
+		case token.Colon, token.Comma:
+			i = previousNonComment(tokens, prev-1)
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+func declarationBefore[T any](declarations []*T, offset int, position func(*T) int) *T {
+	index, _ := slices.BinarySearchFunc(declarations, offset, func(declaration *T, offset int) int {
+		return cmp.Compare(position(declaration), offset)
+	})
+	if index == 0 {
+		return nil
+	}
+	return declarations[index-1]
+}
+
+func hasDirectiveAt(directives []*ast.Directive, offset int) bool {
+	_, found := slices.BinarySearchFunc(directives, offset, func(directive *ast.Directive, offset int) int {
+		return cmp.Compare(directive.Pos.Offset, offset)
+	})
+	return found
+}
+
+func parsedAnnotationSite(doc *Document, file *ast.File, offset int, site directiveSite) directiveSite {
+	if model := declarationBefore(file.Models, offset, func(d *ast.ModelDecl) int { return d.Pos.Offset }); model != nil {
+		if hasDirectiveAt(model.Directives, offset) {
+			return modelDirective
+		}
+		if field := parsedFieldAnnotationSite(doc, model.Fields, offset, site); field != anyDirective {
+			return field
+		}
+	}
+	if typ := declarationBefore(file.Types, offset, func(d *ast.TypeDecl) int { return d.Pos.Offset }); typ != nil {
+		if field := parsedFieldAnnotationSite(doc, typ.Fields, offset, site); field != anyDirective {
+			return field
+		}
+	}
+	if iface := declarationBefore(file.Interfaces, offset, func(d *ast.InterfaceDecl) int { return d.Pos.Offset }); iface != nil {
+		if field := parsedFieldAnnotationSite(doc, iface.Fields, offset, site); field != anyDirective {
+			return field
+		}
+	}
+	if extension := declarationBefore(file.Extends, offset, func(d *ast.ExtendDecl) int { return d.Pos.Offset }); extension != nil {
+		return parsedFieldAnnotationSite(doc, extension.Fields, offset, site)
+	}
+	return anyDirective
+}
+
+func parsedFieldAnnotationSite(doc *Document, fields []*ast.FieldDecl, offset int, site directiveSite) directiveSite {
+	field := declarationBefore(fields, offset, func(d *ast.FieldDecl) int { return d.Pos.Offset })
+	if field == nil {
+		return anyDirective
+	}
+	if field.Computed != nil && hasDirectiveAt(field.Computed.Directives, offset) {
+		return computedDirective
+	}
+	if !hasDirectiveAt(field.Directives, offset) {
+		return anyDirective
+	}
+	return fieldAnnotationSite(doc, field.Type.Name, site, field.Type.IsList, field.Type.Nullable)
+}
+
+func resolvedAnnotationSite(doc *Document, tokens []token.Token, at int, site directiveSite) directiveSite {
+	position := tokens[at].Pos
+	if doc.analysisRevision != 0 {
+		if found := parsedAnnotationSite(doc, doc.File, position.Offset, site); found != anyDirective {
+			return found
+		}
+		if len(doc.parseErrors) == 0 {
+			return anyDirective
+		}
+	}
+	start, brace := containingAnnotationHeader(tokens, at)
+	if start < 0 {
+		return anyDirective
+	}
+	header, members := tokens[start:brace+1], tokens[brace+1:at+1]
+	// Keep the declaration kind and the current field. An unfinished sibling
+	// must neither hide this field nor make each completion parse it again.
+	if member := precedingAnnotationField(members); member > 0 {
+		members = members[member:]
+	}
+	prefix := make([]token.Token, 0, len(header)+len(members)+2)
+	prefix = append(prefix, header...)
+	prefix = append(prefix, members...)
+	offset := position.Offset
+	position.Offset++
+	position.Col++
+	prefix = append(prefix, token.Token{Type: token.Ident, Val: "_editor", Pos: position},
+		token.Token{Type: token.RBrace, Pos: position})
+	file, _ := parser.New(prefix).Parse(doc.sourcePath())
+	return parsedAnnotationSite(doc, file, offset, site)
+}
+
+func precedingAnnotationField(members []token.Token) int {
+	depth := 0
+	for i := len(members) - 2; i > 0; i-- {
+		switch members[i].Type {
+		case token.RBrace, token.RParen, token.RBracket:
+			depth++
+		case token.LBrace, token.LParen, token.LBracket:
+			depth--
+		case token.Colon:
+			if depth == 0 {
+				field := previousNonComment(members, i-1)
+				if val := previousNonComment(members, field-1); val >= 0 && members[val].Type == token.Val {
+					return val
+				}
+				return field
+			}
+		}
+	}
+	return -1
+}
+
+func annotationHeaderStart(tokens []token.Token, brace int) int {
+	if model := modelHeaderStart(tokens, brace); model >= 0 {
+		return model
+	}
+	name := previousNonComment(tokens, brace-1)
+	if name >= 0 && tokens[name].Type == token.Gt {
+		name = beforeAnnotationGroup(tokens, name, token.Lt, token.Gt)
+	}
+	if name < 1 || tokens[name].Type != token.Ident && tokens[name].Type != token.Error {
+		return -1
+	}
+	keyword := previousNonComment(tokens, name-1)
+	if keyword < 0 {
+		return -1
+	}
+	switch tokens[keyword].Type {
+	case token.KwType, token.Interface, token.Extend:
+		return keyword
+	}
+	return -1
+}
+
+func containingAnnotationHeader(tokens []token.Token, at int) (start, brace int) {
+	depth := 0
+	for i := at - 1; i >= 0; i-- {
+		switch tokens[i].Type {
+		case token.RBrace, token.RParen, token.RBracket:
+			depth++
+		case token.LBrace, token.LParen, token.LBracket:
+			if depth == 0 {
+				if tokens[i].Type == token.LBrace {
+					return annotationHeaderStart(tokens, i), i
+				}
+				return -1, -1
+			}
+			depth--
+		case token.Model, token.Interface, token.Enum, token.Sealed, token.KwType, token.Api, token.Fn,
+			token.Error, token.Event, token.On, token.Middleware, token.Extend, token.Override, token.Use, token.Var:
+			if depth == 0 {
+				return -1, -1
+			}
+		}
+	}
+	return -1, -1
+}
+
+// Common field and model headers can be classified directly from tokens.
+// Defaults and ambiguous boundaries use the parser's annotation placement.
 func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
-	i, site := precedingAnnotation(tokens, at)
-	if site == mappedField {
+	i, site, separated := precedingAnnotation(tokens, at)
+	if site == mappedField && !separated {
 		return mappedField
+	}
+	if modelHeaderStart(tokens, i) >= 0 {
+		return modelDirective
 	}
 	nullable := i >= 0 && tokens[i].Type == token.Question
 	if nullable {
@@ -161,20 +357,40 @@ func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 	if list {
 		colon--
 	}
-	if colon < 1 || tokens[colon].Type != token.Colon || tokens[colon-1].Type == token.RParen || tokens[i].Type != token.Ident {
+	field := colon >= 1 && tokens[colon].Type == token.Colon && tokens[colon-1].Type != token.RParen && tokens[i].Type == token.Ident
+	if separated || !field {
+		if found := resolvedAnnotationSite(doc, tokens, at, site); found != anyDirective {
+			return found
+		}
+	}
+	if site == mappedField {
+		return mappedField
+	}
+	if !field {
 		return anyDirective
 	}
-	name := tokens[i].Val
-	if name == "String" && !list {
-		return site
-	}
-	if semantic.IsBuiltinTypeName(name) {
-		return scalarField
-	}
-	if doc.Result != nil {
-		if typ := doc.Result.Types[name]; typ != nil && typ.Kind != semantic.TypeModel {
-			return scalarField
+	return fieldAnnotationSite(doc, tokens[i].Val, site, list, nullable)
+}
+
+func fieldAnnotationSite(doc *Document, name string, site directiveSite, list, nullable bool) directiveSite {
+	if !list {
+		switch name {
+		case "String":
+			return site
+		case "Int", "Float":
+			return numericField
 		}
+	}
+	scalar := semantic.IsBuiltinTypeName(name)
+	if !scalar && doc.Result != nil {
+		typ := doc.Result.Types[name]
+		scalar = typ != nil && typ.Kind != semantic.TypeModel
+	}
+	if scalar {
+		if list {
+			return scalarListField
+		}
+		return scalarField
 	}
 	if list && !nullable {
 		return listField

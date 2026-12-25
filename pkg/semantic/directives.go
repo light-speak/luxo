@@ -109,8 +109,8 @@ var builtinDirectives = []DirectiveDef{
 		Description: "mark field as primary key",
 	},
 	{
-		Name: "unique", Contexts: OnField | OnModel,
-		Description: "add unique constraint",
+		Name: "unique", Contexts: OnField,
+		Description: "require unique values in one non-list column",
 	},
 	{
 		Name: "index", Contexts: OnField | OnModel,
@@ -195,7 +195,7 @@ var builtinDirectives = []DirectiveDef{
 	{
 		Name: "search", Contexts: OnField,
 		TypeConstraint: []string{"String"},
-		Description:    "enable full-text search index",
+		Description:    "enable full-text search on a String or String? column",
 	},
 	{
 		Name: "auto", Contexts: OnField,
@@ -254,7 +254,7 @@ var builtinDirectives = []DirectiveDef{
 		Name: "range", Contexts: OnField,
 		Params:      []ParamDef{{}}, // positional
 		MaxArgs:     2,
-		Description: "range constraint for numeric fields",
+		Description: "inclusive bounds @range(min, max) for Int or Float fields",
 	},
 
 	// ===== Field-level directives — database types =====
@@ -798,10 +798,6 @@ func (a *Analyzer) checkDirectiveType(d *ast.Directive, def *DirectiveDef, field
 		a.addError(d.Pos, "@%s can only be used on %s fields, got '%s' / @%s 只能用在 %s 字段上，得到 '%s'",
 			d.Name, def.TypeConstraint[0], fieldTypeName,
 			d.Name, def.TypeConstraint[0], fieldTypeName)
-	}
-	if d.Name == "range" && fieldTypeName != "Int" && fieldTypeName != "Float" {
-		a.addError(d.Pos, "@%s can only be used on numeric fields, got '%s' / @%s 只能用在数字字段上，得到 '%s'",
-			d.Name, fieldTypeName, d.Name, fieldTypeName)
 	}
 }
 
