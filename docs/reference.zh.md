@@ -523,6 +523,8 @@ PostgreSQL 迁移中，`CREATE INDEX CONCURRENTLY` 等受支持的事务外语�
 
 新建表时，`id: Int @id @auto` 生成 64 位自增列，`@smallint` 对应 16 位。显式写了 `@serial` 就声明了主键，即使同时写了 `@auto` 也沿用原有的 32 位序列。例如，声明 `jobKey: Int @serial` 后，生成的 CRUD 接口用参数 `id` 匹配 `job_key` 列。每个模型只能声明一个主键。
 
+主键本身已经保证唯一。在主键列上增删 `@unique` 不产生迁移。如果之前生成的待执行迁移含有针对主键列的 `DROP CONSTRAINT`，执行前先核对它是否会删掉主键。
+
 自增整数字段必须非空，不能设置默认值或 `@beforeSave`。调用 `create` 时省略该字段，由 PostgreSQL 赋值。导入时需要指定 ID，可直接用 SQL 写入，随后核对序列。
 
 从 Beta.1 的普通 `BIGINT PRIMARY KEY` 升级时，先确认 `origin/task.luxo` 中的声明为 `id: Int @id @auto`。如果仍是 `id: Int @id`，补上 `@auto`。运行 `luxo gen`，等迁移完成后再部署新生成的服务。

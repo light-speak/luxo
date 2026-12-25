@@ -86,6 +86,9 @@ func (v *sqlNameValidation) validateModel(model *ast.ModelDecl, enums map[string
 		if field.Type == nil || field.Type.IsList || field.Computed != nil || isRelationField(field, enums) || !hasDirective(field.Directives, "unique") {
 			continue
 		}
+		if primary, _, _ := inferred.ColumnKeyDirectives(field.Directives); primary {
+			continue
+		}
 		name := v.dialect.UniqueConstraintName(table, databaseFieldColumnName(field.Name))
 		if err := v.addRelation(name, "unique constraint for "+model.Name+"."+field.Name); err != nil {
 			return err

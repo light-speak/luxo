@@ -61,7 +61,7 @@ func validateMigrationColumn(table, name string, column *ColumnState, v *sqlName
 	if column.Encrypted && (column.Default != "" || column.Unique || column.PK || column.Serial || column.Type != v.dialect.ColumnType("String", false, nil)) {
 		return fmt.Errorf("migration column %q with @encrypt must be an unkeyed String without a database default", name)
 	}
-	if column.Unique {
+	if column.separateUnique() {
 		return v.validateName(v.dialect.UniqueConstraintName(table, name), "unique constraint")
 	}
 	return nil
@@ -104,7 +104,7 @@ func validateMigrationCreate(op DiffOp, desired *SchemaState, v *sqlNameValidati
 		if err := validateMigrationColumn(model.Table, name, column, v); err != nil {
 			return err
 		}
-		if column.Unique {
+		if column.separateUnique() {
 			if err := v.addRelation(v.dialect.UniqueConstraintName(model.Table, name), "unique constraint on "+op.Model); err != nil {
 				return err
 			}

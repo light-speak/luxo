@@ -83,6 +83,8 @@ model IdxProbe @noTime { id: Int @id value: Int @unique }`, true},
 model Probe @noTime { id: Int @id valueKey: Int @index }`, true},
 		{"separate-names", `model Probe @noTime { id: Int @id valueKey: Int @index }
 model IdxProbe @noTime { id: Int @id other: Int @unique }`, false},
+		{"primary-is-unique", `model Probe @noTime { id: Int @id valueKey: Int @index }
+model IdxProbe @noTime { value: Int @id @unique }`, false},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			input := analyzePermissionFixture(t, sample.source)
