@@ -90,22 +90,42 @@ func (q *queryReader[T]) aggregateSQL(operation, col string) (string, []any, err
 		query, args := lux.BuildAggregateSQL(q.table, operation, col, q.conds)
 		return query, args, nil
 	}
-	// The column may be a qualified identifier. Use a stable alias outside
-	// the subquery and preserve the original numeric type through the driver.
-	source, args, err := q.windowSource(1, col, q.conds)
+	// Keep positional references bound to the original projection. For a named
+	// order, project only the aggregate input and alias it outside the SELECT.
+	projection, input, alias := col, "_value", "_window(_value)"
+	if q.windowOrderUsesProjection() {
+		if !q.retainsAggregateColumn(col) || !q.canRetainProjection() {
+			return "", nil, aggregateProjectionError()
+		}
+		projection, input, alias = q.retainedColumns(), col, q.table
+	}
+	var query strings.Builder
+	query.Grow(128 + len(q.table) + len(col))
+	query.WriteString("SELECT COALESCE(")
+	query.WriteString(operation)
+	query.WriteByte('(')
+	query.WriteString(input)
+	query.WriteString("), 0) FROM (")
+	args, err := q.appendWindowSource(&query, nil, projection, q.conds)
 	if err != nil {
 		return "", nil, err
 	}
-	return "SELECT COALESCE(" + operation + "(_value), 0) FROM (" + source + ") AS _window(_value)", args, nil
+	query.WriteString(") AS ")
+	query.WriteString(alias)
+	return query.String(), args, nil
 }
 
 func (q *queryReader[T]) aggregateBatchSQL(specs []lux.AggregateSpec) (string, []any, error) {
 	if !q.hasWindow() || len(specs) == 0 {
 		return buildAggregateBatchSQL(q.table, q.conds, specs)
 	}
+	if q.windowOrderUsesProjection() {
+		return q.aggregateBatchWithProjection(specs)
+	}
 	// Project inputs and predicate values where table-qualified references
 	// are still in scope. Apply FILTER only after the common row window.
 	var query strings.Builder
+	query.Grow(112 + len(q.table) + 32*len(specs))
 	var projection windowProjection
 	var args []any
 	var scratch [128]byte
@@ -133,23 +153,226 @@ func (q *queryReader[T]) aggregateBatchSQL(specs []lux.AggregateSpec) (string, [
 	}
 	// Like the unbounded batch, allow omitted conditions without rewriting
 	// the query or a caller-owned slice in place.
-	common := q.conds
-	if slices.Contains(common, nil) {
-		common = slices.DeleteFunc(slices.Clone(common), func(c lux.Condition) bool { return c == nil })
-	}
-	source, bindings, err := q.windowSource(len(args)+1, projection.fields.String(), common)
+	query.WriteString(" FROM (")
+	args, err := q.appendWindowSource(&query, args, projection.fields.String(), aggregateCommonConditions(q.conds))
 	if err != nil {
 		return "", nil, err
 	}
-	query.WriteString(" FROM (")
-	query.WriteString(source)
 	query.WriteString(") AS _window(")
 	query.WriteString(projection.names.String())
 	query.WriteByte(')')
-	if len(args) == 0 {
-		return query.String(), bindings, nil
+	return query.String(), args, nil
+}
+
+func aggregateCommonConditions(conditions []lux.Condition) []lux.Condition {
+	if slices.Contains(conditions, nil) {
+		return slices.DeleteFunc(slices.Clone(conditions), func(c lux.Condition) bool { return c == nil })
 	}
-	return query.String(), append(args, bindings...), nil
+	return conditions
+}
+
+func (q *queryReader[T]) aggregateBatchWithProjection(specs []lux.AggregateSpec) (string, []any, error) {
+	for _, spec := range specs {
+		if spec.Column != "" && !q.retainsAggregateColumn(spec.Column) {
+			return "", nil, aggregateProjectionError()
+		}
+		if !q.selectsAllColumns() && slices.ContainsFunc(spec.Conditions, func(c lux.Condition) bool { return c != nil }) {
+			return "", nil, readWindowError("orderBy", "aggregate filters require all columns to preserve this ordering")
+		}
+	}
+	if !q.canRetainProjection() {
+		return "", nil, aggregateProjectionError()
+	}
+	var source strings.Builder
+	source.Grow(96 + len(q.table))
+	source.WriteByte('(')
+	args, err := q.appendWindowSource(&source, nil, q.retainedColumns(), aggregateCommonConditions(q.conds))
+	if err != nil {
+		return "", nil, err
+	}
+	source.WriteString(") AS ")
+	source.WriteString(q.table)
+	return buildAggregateBatchSQLWithBindings(source.String(), nil, specs, args)
+}
+
+// Preserve the original target list when ORDER BY could refer to it.
+// Appending inputs would change which positions are valid in SQL.
+func (q *queryReader[T]) canRetainProjection() bool {
+	return windowColumnOnly(q.table) && q.windowProjectionHasOnlyColumns(false)
+}
+
+func (q *queryReader[T]) retainedColumns() string {
+	if len(q.fields) == 0 {
+		return "*"
+	}
+	return strings.Join(q.fields, ", ")
+}
+
+func aggregateProjectionError() error {
+	return readWindowError("orderBy", "cannot preserve the ordered aggregate window with this projection")
+}
+
+func (q *queryReader[T]) retainsAggregateColumn(column string) bool {
+	name, rest := windowIdentifier(column)
+	if qualifier, found := strings.CutPrefix(rest, "."); found && windowColumnName(name) == windowColumnName(strings.TrimSpace(q.table)) {
+		name, rest = windowIdentifier(qualifier)
+	}
+	if name == "" || rest != "" {
+		return false
+	}
+	if q.selectsAllColumns() {
+		return true
+	}
+	for _, field := range q.fields {
+		if field == name {
+			return true
+		}
+		selected, _, _ := windowQualifiedIdentifier(field)
+		if selected == name || windowColumnName(selected) == windowColumnName(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (q *queryReader[T]) selectsAllColumns() bool {
+	return len(q.fields) == 0 || len(q.fields) == 1 && strings.TrimSpace(q.fields[0]) == "*"
+}
+
+func (q *queryReader[T]) windowProjectionHasOnlyColumns(allowAlias bool) bool {
+	if q.selectsAllColumns() {
+		return true
+	}
+	for _, field := range q.fields {
+		name, rest, qualified := windowQualifiedIdentifier(field)
+		// With multiple sources, an unqualified ORDER BY may resolve to the
+		// projected column name instead of the aggregate input of the same name.
+		if qualified && !allowAlias && !windowColumnOnly(q.table) {
+			return false
+		}
+		if name == "" || rest != "" && (!allowAlias || !windowColumnAlias(rest)) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the ordinary named-column sort needs no projection to resolve it.
+// Let PostgreSQL interpret all other order expressions in their original SELECT.
+func (q *queryReader[T]) windowOrderUsesProjection() bool {
+	if len(q.orderBy) == 0 || q.limitSet && q.limit == 0 {
+		return false
+	}
+	qualifiedOnly := true
+	for _, order := range q.orderBy {
+		qualified, named := windowNamedOrder(order)
+		if !named {
+			return true
+		}
+		qualifiedOnly = qualifiedOnly && qualified
+	}
+	// A qualified ORDER BY cannot refer to an output alias. A direct column
+	// alias leaves cardinality unchanged, unlike a projection expression.
+	return !q.windowProjectionHasOnlyColumns(qualifiedOnly)
+}
+
+func windowNamedOrder(order string) (qualifiedOnly, named bool) {
+	qualifiedOnly = true
+	for {
+		qualified, rest, ok := windowNamedOrderTerm(order)
+		if !ok {
+			return false, false
+		}
+		qualifiedOnly = qualifiedOnly && qualified
+		if rest == "" {
+			return qualifiedOnly, true
+		}
+		var comma bool
+		if order, comma = strings.CutPrefix(rest, ","); !comma {
+			return false, false
+		}
+	}
+}
+
+func windowNamedOrderTerm(order string) (qualified bool, rest string, ok bool) {
+	name, rest, qualified := windowQualifiedIdentifier(order)
+	if name == "" {
+		return false, "", false
+	}
+	if rest == "" || rest == "ASC" || rest == "DESC" {
+		return qualified, "", true
+	}
+	word, next := windowIdentifier(rest)
+	if strings.EqualFold(word, "ASC") || strings.EqualFold(word, "DESC") {
+		rest = next
+		word, next = windowIdentifier(rest)
+	}
+	if strings.EqualFold(word, "NULLS") {
+		firstOrLast, end := windowIdentifier(next)
+		if strings.EqualFold(firstOrLast, "FIRST") || strings.EqualFold(firstOrLast, "LAST") {
+			rest = end
+		}
+	}
+	return qualified, rest, true
+}
+
+func windowColumnAlias(rest string) bool {
+	kind, alias := windowIdentifier(rest)
+	return strings.EqualFold(kind, "AS") && windowColumnOnly(alias)
+}
+
+func windowColumnOnly(column string) bool {
+	name, rest := windowIdentifier(column)
+	return name != "" && rest == ""
+}
+
+func windowQualifiedIdentifier(sql string) (name, rest string, qualified bool) {
+	name, rest = windowIdentifier(sql)
+	for strings.HasPrefix(rest, ".") && name != "" {
+		qualified = true
+		name, rest = windowIdentifier(rest[1:])
+	}
+	return name, rest, qualified
+}
+
+func windowColumnName(identifier string) string {
+	if len(identifier) >= 2 && identifier[0] == '"' {
+		return strings.ReplaceAll(identifier[1:len(identifier)-1], `""`, `"`)
+	}
+	return strings.ToLower(identifier)
+}
+
+// Recognize a single ordinary or double-quoted SQL identifier. Expressions
+// are deliberately opaque because the PostgreSQL parser decides their meaning.
+func windowIdentifier(sql string) (string, string) {
+	sql = strings.TrimSpace(sql)
+	if sql == "" {
+		return "", ""
+	}
+	if sql[0] == '"' {
+		for index := 1; index < len(sql); index++ {
+			if sql[index] != '"' {
+				continue
+			}
+			if index+1 < len(sql) && sql[index+1] == '"' {
+				index++
+				continue
+			}
+			return sql[:index+1], strings.TrimSpace(sql[index+1:])
+		}
+		return "", sql
+	}
+	if !isSQLIdentifier(sql[0]) || isSQLDigit(sql[0]) {
+		return "", sql
+	}
+	end := 1
+	for end < len(sql) && (isSQLIdentifier(sql[end]) || sql[end] == '$') {
+		end++
+	}
+	if end == len(sql) {
+		return sql, ""
+	}
+	return sql[:end], strings.TrimSpace(sql[end:])
 }
 
 // Alias columns outside the subquery. Inside it, an alias could silently
@@ -170,15 +393,17 @@ func (p *windowProjection) add(expression, name string) string {
 	return name
 }
 
-func (q *queryReader[T]) windowSource(start int, fields string, conditions []lux.Condition) (string, []any, error) {
+func (q *queryReader[T]) appendWindowSource(query *strings.Builder, args []any, projection string, conditions []lux.Condition) ([]any, error) {
 	if err := q.validateBounds(); err != nil {
-		return "", nil, err
+		return nil, err
 	}
+	query.WriteString("SELECT ")
+	query.WriteString(projection)
 	if q.limitSet && q.limit == 0 {
 		// Retain the column types for aggregates over an empty input.
-		rows, args := lux.BuildSelectSQLStartingAt(start, q.table, []string{fields}, conditions, nil, 0, 0)
-		return rows + " LIMIT 0", args, nil
+		args = lux.AppendSelectFrom(query, args, q.table, conditions, nil, 0, 0)
+		query.WriteString(" LIMIT 0")
+		return args, nil
 	}
-	rows, args := lux.BuildSelectSQLStartingAt(start, q.table, []string{fields}, conditions, q.orderBy, q.limit, q.offset)
-	return rows, args, nil
+	return lux.AppendSelectFrom(query, args, q.table, conditions, q.orderBy, q.limit, q.offset), nil
 }

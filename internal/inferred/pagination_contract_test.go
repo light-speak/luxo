@@ -38,6 +38,10 @@ rows.size()
 }
 return Node.findMany(id: selected ?: 1)`, 2, false},
 		{"identity_map", "", `return Node.all().map { row -> row }`, 1, false},
+		{"when_nested_transaction", "", `return when { choose -> { val ignored = transaction { return Node.limit(1).all() } Node.all() } else -> Node.all() }`, 2, false},
+		{"when_nested_mapping", "type Group { rows: [Node] }", `return when { choose -> { val ignored = [1].map { id -> if choose { return Group { rows: Node.limit(id).all() } } Group { rows: [] } } Node.all() } else -> Node.all() }`, 2, false},
+		{"nested_when_query_return", "", `return when { choose -> { if choose { return Node.where(id > 0).all() } Node.all() } else -> Node.all() }`, 3, false},
+		{"nested_when_limited_return", "", `return when { choose -> { if choose { return Node.limit(1).all() } Node.all() } else -> Node.all() }`, 0, true},
 		{"when_queries", "", `return when { choose -> Node.where(id == 1).all() else -> Node.all() }`, 2, false},
 		{"discarded_query", "", `Node.where(id == 2).all() return Node.all()`, 1, false},
 		{"unused_query", "", `val unused = Node.all() return Node.where(id > 1).all()`, 1, false},
@@ -78,6 +82,30 @@ return Node.findMany(id: selected ?: 1)`, 2, false},
 		{"query_limit_alias_in_branch", "", `val query = Node.where() val alias = query if choose { alias.limit(1) } return query.all()`, 0, true},
 		{"query_window_in_independent_builder", "", `val query = Node.where() val other = Node.where() other.limit(1) return query.all()`, 1, false},
 		{"query_window_after_alias_rebind", "", `var query = Node.where() val original = query if choose { query = Node.where() query.limit(1) } return original.all()`, 1, false},
+		{"query_window_after_conditional_alias", "", `var query = Node.where() val original = query if choose { query = Node.where() } query.limit(1) return original.all()`, 0, true},
+		{"query_window_conditional_target", "", `val other = Node.where() var query = Node.where() if choose { query = other } query.offset(0) return other.all()`, 0, true},
+		{"query_window_after_nested_rebind", "", `val other = Node.where() var query = Node.where() if choose { if choose { query = other } } val copy = query copy.limit(2) return other.all()`, 0, true},
+		{"query_window_after_second_rebind", "", `val first = Node.where() val second = Node.where() var query = first if choose { query = second } if !choose { query = Node.where() } query.limit(2) return second.all()`, 0, true},
+		{"query_window_rebound_once", "", `val other = Node.where() var query = Node.where() if choose { query = other query = Node.where() query.offset(1) } return other.all()`, 1, false},
+		{"query_window_on_early_return", "", `val query = Node.where() if choose { query.limit(1) return [Node { id: 2 }] } return query.all()`, 1, false},
+		{"query_window_on_throw", "", `val query = Node.where() if choose { query.offset(0) throw error.NotFound } return query.all()`, 1, false},
+		{"query_window_on_nested_early_return", "", `val query = Node.where() if choose { if choose { query.limit(1) return [Node { id: 2 }] } } return query.all()`, 1, false},
+		{"query_window_early_return_read", "", `val query = Node.where() if choose { query.limit(1) return query.all() } return [Node { id: 1 }]`, 0, true},
+		{"query_window_parallel_when", "", `val query = Node.where() return when { choose -> { query.limit(1) [Node { id: 2 }] } else -> query.all() }`, 1, false},
+		{"query_window_through_next_iteration", "", `val other = Node.where() var query = Node.where() for id in [1, 2] { query.limit(id) query = other } return other.all()`, 0, true},
+		{"query_window_via_loop_rebind", "", `val other = Node.where() var query = Node.where() for id in [1, 2] { query = other } query.offset(1) return other.all()`, 0, true},
+		{"query_window_via_second_root", "", `val other = Node.where() var query = Node.where() if choose { query = other } other.offset(0) return query.all()`, 0, true},
+		{"query_window_distinct_rebindings", "", `var left = Node.where() var right = Node.where() val outside = right if choose { left = Node.where() right = left } right.limit(2) return outside.all()`, 0, true},
+		{"query_window_rebound_local_only", "", `val first = Node.where() val second = Node.where() if choose { var selected = first selected = second selected.limit(1) } return first.all()`, 1, false},
+		{"query_window_rebound_conditionally", "", `val original = Node.where() var selected = original if choose { selected = Node.limit(1) } selected.count() return original.all()`, 1, false},
+		{"query_window_on_both_sides", "", `var selected = Node.where() val original = selected when { choose -> { selected = Node.where() 1 } else -> { selected = Node.where() 2 } } selected.limit(1) return original.all()`, 1, false},
+		{"query_window_loop_reads_prior_iteration", "", `val query = Node.where() for id in [1, 2] { if id > 1 { return query.all() } query.limit(1) } return [Node { id: 1 }]`, 0, true},
+		{"query_window_two_when_slots", "", `var left = Node.where() var right = Node.where() val original = left when { choose -> { left = Node.where() right = Node.where() 1 } else -> { right = Node.where() 2 } } left.limit(1) return original.all()`, 0, true},
+		{"query_window_other_arm_exits", "", `var selected = Node.where() val original = selected when { choose -> { selected = Node.where() 1 } else -> { throw error.NotFound } } selected.limit(1) return original.all()`, 1, false},
+		{"query_window_fresh_loop_binding", "", `for i in [1,2] { val query = Node.where() if i > 1 { return query.all() } query.limit(i) } return [Node { id: 1 }]`, 1, false},
+		{"query_window_after_break", "", `val row = Node.where() var next = Node.where() for i in [1, 2] { next = row break next = Node.where() } next.limit(1) return row.all()`, 0, true},
+		{"query_window_third_target", "", `var q = Node.where() val a = Node.where() val b = Node.where() if choose { q = a } if !choose { q = b } b.limit(1) return q.all()`, 0, true},
+		{"query_window_fourth_target", "", `var q = Node.where() val a = Node.where() val b = Node.where() val c = Node.where() if choose { q = a } if choose { q = b } if choose { q = c } q.limit(1) return a.all()`, 0, true},
 		{"query_window_after_read", "", `val query = Node.where() val rows = query.all() query.limit(1) return rows`, 1, false},
 		{"transaction_result", "", `return transaction { Node.all() }`, 0, true},
 		{"await_source", "", `val (rows, other) = await { Node.all() Node.all() } return rows`, 0, true},
@@ -335,7 +363,7 @@ type Outer { box: Box }
 	}
 }
 
-func parsePagination(t *testing.T, source string) *ast.File {
+func parsePagination(t testing.TB, source string) *ast.File {
 	t.Helper()
 	tokens, lexErrors := lexer.New(source, "pagination.luxo").Tokenize()
 	if len(lexErrors) != 0 {

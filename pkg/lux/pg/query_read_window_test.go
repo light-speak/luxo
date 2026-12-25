@@ -279,6 +279,168 @@ func TestReadWindowBatchPreservesSortColumn(t *testing.T) {
 	}
 }
 
+func TestReadWindowAggregateKeepsPositionSort(t *testing.T) {
+	for _, tt := range []struct {
+		fields []string
+		want   string
+	}{
+		{nil, "SELECT *"},
+		{[]string{"*"}, "SELECT *"},
+		{[]string{"id", "score"}, "SELECT id, score"},
+		{[]string{"ranked_items.id", "ranked_items.score"}, "SELECT ranked_items.id, ranked_items.score"},
+		{[]string{`"sort key"`, `"Score ""quoted"""`}, `SELECT "sort key", "Score ""quoted"""`},
+	} {
+		col := "score"
+		if len(tt.fields) > 1 {
+			col = tt.fields[1]
+		}
+		q := NewQuery[int64](nil, "ranked_items", nil, nil).Select(tt.fields...).OrderBy("1 ASC").Limit(1)
+		for _, aggregate := range []func() (string, []any, error){
+			func() (string, []any, error) { return q.aggregateSQL("SUM", col) },
+			func() (string, []any, error) {
+				return q.aggregateBatchSQL([]lux.AggregateSpec{{Function: lux.AggregateSum, Column: col}})
+			},
+		} {
+			query, args, err := aggregate()
+			want := tt.want + " FROM ranked_items ORDER BY 1 ASC LIMIT $1"
+			if err != nil || !strings.Contains(query, want) || !slices.Equal(args, []any{1}) {
+				t.Errorf("position sort must retain %q: %s %v %v", want, query, args, err)
+			}
+		}
+	}
+}
+
+func TestReadWindowAggregateKeepsRawOrderExpressions(t *testing.T) {
+	for _, order := range []string{"id, 2 DESC", "score + id DESC"} {
+		q := NewQuery[int64](nil, "ranked_items", nil, nil).Select("id", "score").OrderBy(order).Limit(1)
+		query, _, err := q.aggregateSQL("SUM", "score")
+		want := "SELECT id, score FROM ranked_items ORDER BY " + order + " LIMIT $1"
+		if err != nil || !strings.Contains(query, want) {
+			t.Errorf("custom ordering was not preserved: %s, %v", query, err)
+		}
+	}
+	q := NewQuery[int64](nil, "ranked_items", nil, nil).Select("id").OrderBy("1").Limit(0)
+	query, _, err := q.aggregateSQL("SUM", "score")
+	if err != nil || !strings.Contains(query, "SELECT score FROM ranked_items LIMIT 0") || strings.Contains(query, "ORDER BY") {
+		t.Fatalf("empty windows do not depend on the ordering: %s, %v", query, err)
+	}
+}
+
+func TestReadWindowAggregateRejectsUnverifiableProjection(t *testing.T) {
+	for _, tt := range []struct {
+		fields []string
+		order  string
+		col    string
+	}{
+		{[]string{"id"}, "1", "score"},
+		{[]string{"id", `"Score"`}, "1", "score"},
+		{[]string{"id", "score + 1 AS score"}, "score", "score"},
+		{[]string{"generate_series(1, 2) AS label"}, "ranked_items.score", "score"},
+		{[]string{"id AS score"}, "score", "score"},
+	} {
+		q := NewQuery[int64](nil, "ranked_items", nil, nil).Select(tt.fields...).OrderBy(tt.order).Limit(1)
+		_, _, err := q.aggregateSQL("SUM", tt.col)
+		assertReadWindowParamError(t, err, "orderBy")
+		_, _, err = q.aggregateBatchSQL([]lux.AggregateSpec{{Function: lux.AggregateSum, Column: tt.col}})
+		assertReadWindowParamError(t, err, "orderBy")
+	}
+
+	q := NewQuery[int64](nil, "ranked_items", nil, nil).Select("score").OrderBy("1").Limit(1)
+	_, _, err := q.aggregateBatchSQL([]lux.AggregateSpec{{Function: lux.AggregateSum, Column: "score", Conditions: []lux.Condition{lux.NewIntField("id").Gt(1)}}})
+	assertReadWindowParamError(t, err, "orderBy")
+}
+
+func TestReadWindowAggregatePositionSortKeepsBatchBindings(t *testing.T) {
+	q := NewQuery[int64](nil, "ranked_items", nil, []lux.Condition{nil, lux.NewIntField("id").Gt(2)}).
+		OrderBy("2 DESC").Limit(2).Offset(1)
+	spec := lux.AggregateSpec{Function: lux.AggregateSum, Column: "ranked_items.score",
+		Conditions: []lux.Condition{lux.RawCondition("ranked_items.score > $1", int64(3))}}
+	query, args, err := q.aggregateBatchSQL([]lux.AggregateSpec{spec})
+	want := "SELECT COALESCE(SUM(ranked_items.score) FILTER (WHERE (ranked_items.score > $4)), 0) FROM " +
+		"(SELECT * FROM ranked_items WHERE id > $1 ORDER BY 2 DESC LIMIT $2 OFFSET $3) AS ranked_items"
+	if err != nil || query != want || !slices.Equal(args, []any{int64(2), 2, 1, int64(3)}) {
+		t.Fatalf("query = %s %v %v, want %s", query, args, err, want)
+	}
+}
+
+func TestReadWindowAggregateNamedOrderKeepsNarrowProjection(t *testing.T) {
+	for _, tt := range []struct{ selection, order string }{
+		{"id", `ranked_items."score" DESC`},
+		{"id", "score DESC NULLS\tLAST, id ASC"},
+		{"ranked_items.id", "score DESC"},
+		{`id AS "output id"`, `ranked_items."score" DESC, ranked_items.id ASC`},
+		{`ranked_items.id AS "output id"`, `ranked_items."score" DESC, ranked_items.id ASC`},
+	} {
+		q := NewQuery[int64](nil, "ranked_items", nil, nil).Select(tt.selection).OrderBy(tt.order).Limit(1)
+		query, _, err := q.aggregateSQL("SUM", "score")
+		want := "SELECT score FROM ranked_items ORDER BY " + tt.order + " LIMIT $1"
+		if err != nil || !strings.Contains(query, want) {
+			t.Errorf("named sort need not retain the selected fields: %s, %v", query, err)
+		}
+	}
+}
+
+func TestReadWindowJoinedOrderDoesNotSwitchSortColumn(t *testing.T) {
+	q := NewQuery[int64](nil, "a JOIN b ON a.id = b.id", nil, nil).
+		Select("b.score").OrderBy("score").Limit(1)
+	_, _, err := q.aggregateSQL("SUM", "a.score")
+	assertReadWindowParamError(t, err, "orderBy")
+	_, _, err = q.aggregateBatchSQL([]lux.AggregateSpec{{Function: lux.AggregateSum, Column: "a.score"}})
+	assertReadWindowParamError(t, err, "orderBy")
+
+	qualified := NewQuery[int64](nil, "a JOIN b ON a.id = b.id", nil, nil).
+		Select("b.score").OrderBy("b.score").Limit(1)
+	query, _, err := qualified.aggregateSQL("SUM", "a.score")
+	if err != nil || !strings.Contains(query, "SELECT a.score FROM a JOIN b ON a.id = b.id ORDER BY b.score LIMIT $1") {
+		t.Fatalf("qualified ordering should not depend on the output name: %s, %v", query, err)
+	}
+}
+
+func TestReadWindowAggregateProjectionErrors(t *testing.T) {
+	const column = "score"
+	for _, tt := range []struct {
+		table, order, column, param string
+		limit                       int
+	}{
+		{"ranked_items", "1", column, "limit", -1},
+		{"ranked_items AS r", "1", column, "orderBy", 1},
+		{"ranked_items", "1", "other.score", "orderBy", 1},
+		{"ranked_items", "1", `"unterminated`, "orderBy", 1},
+		{"ranked_items", "1", " ", "orderBy", 1},
+	} {
+		q := NewQuery[int64](nil, tt.table, nil, nil).OrderBy(tt.order).Limit(tt.limit)
+		_, _, err := q.aggregateSQL("SUM", tt.column)
+		assertReadWindowParamError(t, err, tt.param)
+		_, _, err = q.aggregateBatchSQL([]lux.AggregateSpec{{Function: lux.AggregateSum, Column: tt.column}})
+		assertReadWindowParamError(t, err, tt.param)
+	}
+}
+
+func TestReadWindowAggregateMatchesPositionSortedRows(t *testing.T) {
+	base := rankedItems(t)
+	ctx := t.Context()
+	if _, err := Exec(ctx, base.db, "UPDATE ranked_items SET score = 10 - id"); err != nil {
+		t.Fatal(err)
+	}
+	scan := func(rows Rows) (*int64, error) {
+		var id, score int64
+		err := rows.Scan(&id, &score)
+		return &score, err
+	}
+	q := NewQuery(base.db, "ranked_items", scan, nil).Select("id", "score").OrderBy("1 ASC").Limit(1)
+	rows, err := q.All(ctx)
+	if err != nil || len(rows) != 1 || *rows[0] != 9 {
+		t.Fatalf("position-sorted scores = %v, %v", rows, err)
+	}
+	if sum, err := q.Sum(ctx, "score"); err != nil || sum != 9 {
+		t.Errorf("sum over first id = %d, %v", sum, err)
+	}
+	values, err := q.AggregateBatch(ctx, lux.AggregateSpec{Function: lux.AggregateSum, Column: "score"})
+	if err != nil || !slices.Equal(values, []int64{9}) {
+		t.Errorf("batch over first id = %v, %v", values, err)
+	}
+}
+
 func TestReadWindowBatchPreservesOptionalConditions(t *testing.T) {
 	base := rankedItems(t)
 	conditions := []lux.Condition{nil, lux.NewIntField("id").Gt(1), nil}

@@ -187,11 +187,15 @@ func (q *queryReader[T]) AggregateBatch(ctx context.Context, specs ...lux.Aggreg
 }
 
 func buildAggregateBatchSQL(table string, common []lux.Condition, specs []lux.AggregateSpec) (string, []any, error) {
+	return buildAggregateBatchSQLWithBindings(table, common, specs, nil)
+}
+
+func buildAggregateBatchSQLWithBindings(table string, common []lux.Condition, specs []lux.AggregateSpec, bindings []any) (string, []any, error) {
 	if len(specs) == 0 {
 		return "", nil, fmt.Errorf("pg: aggregate batch requires at least one result")
 	}
 	var commonScratch, filterScratch [128]byte
-	commonSQL, args := appendAggregateConditionsSQL(commonScratch[:0], common, nil)
+	commonSQL, args := appendAggregateConditionsSQL(commonScratch[:0], common, bindings)
 	filterSQL := filterScratch[:0]
 	var query strings.Builder
 	query.WriteString("SELECT ")
@@ -293,6 +297,8 @@ func (q *queryReader[T]) Exists(ctx context.Context) (bool, error) {
 }
 
 // OrderBy adds ORDER BY clauses.
+// A window aggregate with a projection-dependent sort, such as ORDER BY 1,
+// requires a simple table name and selects the aggregate columns by name or *.
 func (q *Query[T]) OrderBy(clauses ...string) *Query[T] {
 	q.orderBy = append(q.orderBy, clauses...)
 	return q

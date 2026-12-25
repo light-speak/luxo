@@ -87,6 +87,34 @@ func BenchmarkReadWindowFilteredBatch(b *testing.B) {
 	}
 }
 
+func BenchmarkReadWindowAggregateSQL(b *testing.B) {
+	for _, shape := range []struct{ name, order string }{
+		{"named", "id DESC"},
+		{"position", "1 DESC"},
+	} {
+		q := NewQuery[int64](nil, "jobs", nil, []lux.Condition{lux.NewIntField("owner").Eq(2)}).
+			Select("id", "score").OrderBy(shape.order).Limit(8).Offset(2)
+		specs := []lux.AggregateSpec{{Function: lux.AggregateCount}, {Function: lux.AggregateSum, Column: "score"}}
+		for _, terminal := range []struct {
+			name  string
+			build func() (string, []any, error)
+		}{
+			{"scalar", func() (string, []any, error) { return q.aggregateSQL("SUM", "score") }},
+			{"batch", func() (string, []any, error) { return q.aggregateBatchSQL(specs) }},
+		} {
+			b.Run(shape.name+"/"+terminal.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					query, args, err := terminal.build()
+					if err != nil || query == "" || len(args) != 3 {
+						b.Fatal(query, args, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func BenchmarkReadWindowPageWithCount(b *testing.B) {
 	db := &DB{conn: &queryMethodConn{rows: queryMethodRows{value: 42}}}
 	const size = 8
