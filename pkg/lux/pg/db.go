@@ -103,6 +103,8 @@ func (db *DB) Pool() *pgxpool.Pool {
 // A nested call uses a savepoint on the current connection, not a new pool
 // transaction, so releasing it never commits independently of its parent.
 func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
+	var tx pgx.Tx
+	var err error
 	switch current := db.conn.(type) {
 	case pgx.Tx:
 		return db.runSavepoint(ctx, current, fn)
@@ -111,8 +113,11 @@ func (db *DB) Tx(ctx context.Context, fn func(tx *DB) error) error {
 			return fmt.Errorf("pg: begin tx: %w", pgx.ErrTxClosed)
 		}
 		return db.runSavepoint(ctx, current.tx, fn)
+	case *pgxpool.Conn:
+		tx, err = current.Begin(ctx)
+	default:
+		tx, err = db.pool.Begin(ctx)
 	}
-	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("pg: begin tx: %w", err)
 	}
@@ -175,14 +180,14 @@ func QueryRows[T any](ctx context.Context, db *DB, scan ScanFunc[T], query strin
 // queryValues supports both model pointers and plain projection values without
 // a dynamic row map or an intermediate result conversion.
 func queryValues[T any](ctx context.Context, db *DB, scan func(Rows) (T, error), query string, args ...any) ([]T, error) {
-	return appendQueryValues(ctx, db, nil, scan, query, args...)
-}
-
-func appendQueryValues[T any](ctx context.Context, db *DB, results []T, scan func(Rows) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := db.queryBound(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	return appendQueryValues(nil, scan, rows)
+}
+
+func appendQueryValues[T any](results []T, scan func(Rows) (T, error), rows Rows) ([]T, error) {
 	defer rows.Close()
 
 	for rows.Next() {
@@ -309,51 +314,105 @@ func insertManyReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], t
 	if width > maxParameters {
 		return nil, fmt.Errorf("pg: insert row requires %d parameters, exceeding the limit of %d", width, maxParameters)
 	}
-	overLimit := width > 0 && (count > maxParameters || uint64(count)*uint64(width) > maxParameters)
-	if overLimit && !db.usesSimpleProtocol() {
-		result, err := insertManyChunks(ctx, db, scan, table, cols, rows, maxParameters/width)
-		if !checked && len(result) == 0 {
-			return nil, err
-		}
-		return result, err
+	if width > 0 && (count > maxParameters || uint64(count)*uint64(width) > maxParameters) {
+		return insertManyOverLimit(ctx, db, scan, table, cols, rows, maxParameters/width, checked)
 	}
-	query, args := insertManyReturningSQL(table, cols, rows, make([]any, 0, count*width))
+	return insertManyStatement(ctx, db, scan, table, cols, rows, checked)
+}
+
+func insertManyStatement[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any, checked bool) ([]*T, error) {
+	query, args := insertManyReturningSQL(table, cols, rows)
 	if checked {
-		return checkedInsertMany(ctx, db, scan, query, args, count)
+		return checkedInsertMany(ctx, db, scan, query, args, len(rows))
 	}
 	return QueryRows(ctx, db, scan, query, args...)
 }
 
-func (db *DB) usesSimpleProtocol() bool {
+func (db *DB) usesSimpleProtocol() (simple, known bool) {
 	switch current := db.conn.(type) {
 	case *savepoint:
-		return current.tx.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
+		return current.tx.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol, true
 	case pgx.Tx:
-		return current.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
+		return current.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol, true
 	default:
 		config := db.pool.Config()
 		// BeforeConnect can override the pool's default per connection.
-		return config.BeforeConnect == nil && config.ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
+		return config.ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol, config.BeforeConnect == nil
 	}
 }
 
-func insertManyChunks[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any, batchSize int) ([]*T, error) {
-	var result []*T
-	err := db.Tx(ctx, func(tx *DB) error {
-		result = make([]*T, 0, len(rows))
-		args := make([]any, 0, batchSize*len(cols))
-		var query string
-		for chunk := range slices.Chunk(rows, batchSize) {
-			args = args[:0]
-			if query == "" || len(chunk) < batchSize {
-				query, args = insertManyReturningSQL(table, cols, chunk, args)
-			} else {
-				for _, row := range chunk {
-					args = append(args, row...)
+func insertManyOverLimit[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any, batchSize int, checked bool) ([]*T, error) {
+	simple, known := db.usesSimpleProtocol()
+	if !known {
+		// Inspect and use the same connection even when the pool has one slot.
+		held, err := db.pool.Acquire(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("pg: acquire connection: %w", err)
+		}
+		defer held.Release()
+		db = &DB{pool: db.pool, conn: held}
+		simple = held.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
+	}
+	if simple {
+		return insertManyStatement(ctx, db, scan, table, cols, rows, checked)
+	}
+	result, err := insertManyChunks(ctx, db, scan, table, cols, rows, batchSize)
+	if !checked && len(result) == 0 {
+		return nil, err
+	}
+	return result, err
+}
+
+// Validate the entire batch before a statement can advance a sequence. A
+// chunk needs owned storage only when binding replaces a value (e.g. Decimal).
+func prepareInsertChunks(rows [][]any, width, batchSize int) ([][]any, error) {
+	chunks := make([][]any, 0, 1+(len(rows)-1)/batchSize)
+	for chunk := range slices.Chunk(rows, batchSize) {
+		var args []any
+		for i, row := range chunk {
+			for j, value := range row {
+				bound, changed, err := bindArgument(value)
+				if err != nil {
+					return nil, err
+				}
+				if changed {
+					if args == nil {
+						args = insertManyArguments(nil, chunk, width)
+					}
+					args[i*width+j] = bound
 				}
 			}
-			var err error
-			result, err = appendQueryValues(ctx, tx, result, scan, query, args...)
+		}
+		chunks = append(chunks, args)
+	}
+	return chunks, nil
+}
+
+func insertManyChunks[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any, batchSize int) ([]*T, error) {
+	chunks, err := prepareInsertChunks(rows, len(cols), batchSize)
+	if err != nil {
+		return nil, err
+	}
+	query := insertManyValuesSQL(table, cols, batchSize)
+	var result []*T
+	err = db.Tx(ctx, func(tx *DB) error {
+		result = make([]*T, 0, len(rows))
+		var scratch []any
+		for i, args := range chunks {
+			tail := rows[i*batchSize:]
+			n := min(batchSize, len(tail))
+			if n < batchSize {
+				query = insertManyValuesSQL(table, cols, n)
+			}
+			if args == nil {
+				scratch = insertManyArguments(scratch[:0], tail[:n], len(cols))
+				args = scratch
+			}
+			returned, err := tx.conn.Query(ctx, query, args...)
+			if err != nil {
+				return err
+			}
+			result, err = appendQueryValues(result, scan, returned)
 			if err != nil {
 				return err
 			}
@@ -366,22 +425,49 @@ func insertManyChunks[T any](ctx context.Context, db *DB, scan ScanFunc[T], tabl
 	return result, nil
 }
 
-func insertManyReturningSQL(table string, cols []string, rows [][]any, args []any) (string, []any) {
+func insertManyReturningSQL(table string, cols []string, rows [][]any) (string, []any) {
 	if len(cols) == 0 {
 		// The empty target list applies all defaults with one bound row count.
 		return "INSERT INTO " + table + " SELECT FROM generate_series(1, $1::bigint) RETURNING *", []any{int64(len(rows))}
 	}
+	return insertManyValuesSQL(table, cols, len(rows)), insertManyArguments(nil, rows, len(cols))
+}
 
+func insertManyArguments(args []any, rows [][]any, width int) []any {
+	if args == nil {
+		args = make([]any, 0, len(rows)*width)
+	}
+	for _, row := range rows {
+		args = append(args, row...)
+	}
+	return args
+}
+
+func insertManyValuesSQL(table string, cols []string, count int) string {
 	var b strings.Builder
 	var tmp [20]byte
+	// Per row the parentheses replace the final ", ". Count a dollar sign,
+	// one digit and two separators per parameter, then the extra digits
+	// through $65535. Larger simple-protocol statements can grow further.
+	params := count * len(cols)
+	size := len("INSERT INTO  () VALUES  RETURNING *") + len(table) + 2*(len(cols)-1) + 2*(count-1)
+	size += 4*params + max(0, params-9) + max(0, params-99) + max(0, params-999) + max(0, params-9999)
+	for _, col := range cols {
+		size += len(col)
+	}
+	b.Grow(size)
 	b.WriteString("INSERT INTO ")
 	b.WriteString(table)
 	b.WriteString(" (")
-	b.WriteString(strings.Join(cols, ", "))
+	b.WriteString(cols[0])
+	for _, col := range cols[1:] {
+		b.WriteString(", ")
+		b.WriteString(col)
+	}
 	b.WriteString(") VALUES ")
 
 	argIdx := 1
-	for i, row := range rows {
+	for i := range count {
 		if i > 0 {
 			b.WriteString(", ")
 		}
@@ -392,13 +478,12 @@ func insertManyReturningSQL(table string, cols []string, rows [][]any, args []an
 			}
 			b.WriteByte('$')
 			b.Write(strconv.AppendInt(tmp[:0], int64(argIdx), 10))
-			args = append(args, row[j])
 			argIdx++
 		}
 		b.WriteByte(')')
 	}
 	b.WriteString(" RETURNING *")
-	return b.String(), args
+	return b.String()
 }
 
 // UpdateReturning updates a single record by ID and scans the RETURNING * result.

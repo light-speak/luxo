@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/shopspring/decimal"
 )
 
 const batchParameterTable = "batch_parameter_rows"
@@ -140,6 +143,68 @@ func TestInsertManyParameterLimitSimpleProtocol(t *testing.T) {
 	}
 }
 
+func TestInsertManyParameterLimitPoolHook(t *testing.T) {
+	db := testDB(t)
+	const table, count = "batch_parameter_nodes", 32768
+	if _, err := Exec(t.Context(), db, "CREATE TABLE "+table+" (id bigint PRIMARY KEY, parent bigint REFERENCES "+table+"(id))"); err != nil {
+		t.Fatal(err)
+	}
+	input := make([][]any, count)
+	for i := range input {
+		input[i] = []any{int64(i + 1), nil}
+	}
+	input[0][1] = int64(count)
+	for _, sample := range []struct {
+		name         string
+		initial, use pgx.QueryExecMode
+	}{
+		{"SimpleWithHook", pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeSimpleProtocol},
+		{"HookSelectsSimple", pgx.QueryExecModeCacheStatement, pgx.QueryExecModeSimpleProtocol},
+		{"HookSelectsExtended", pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeCacheStatement},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			config := db.pool.Config()
+			config.ConnConfig.DefaultQueryExecMode = sample.initial
+			config.MaxConns, config.MinConns = 1, 0
+			config.BeforeConnect = func(_ context.Context, connection *pgx.ConnConfig) error {
+				connection.DefaultQueryExecMode = sample.use
+				return nil
+			}
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(pool.Close)
+			assertBatchParameterHook(t, db, NewDBFromPool(pool), table, input, sample.use)
+		})
+	}
+}
+
+func assertBatchParameterHook(t *testing.T, admin, target *DB, table string, input [][]any, mode pgx.QueryExecMode) {
+	t.Helper()
+	scan := func(rows Rows) (*int64, error) {
+		var id int64
+		return &id, rows.Scan(&id, nil)
+	}
+	for _, insert := range []func(context.Context, *DB, ScanFunc[int64], string, []string, [][]any) ([]*int64, error){
+		InsertManyReturning[int64], InsertManyCheckedReturning[int64],
+	} {
+		if _, err := Exec(t.Context(), admin, "TRUNCATE "+table); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		out, err := insert(ctx, target, scan, table, []string{"id", "parent"}, input)
+		cancel()
+		if mode == pgx.QueryExecModeSimpleProtocol {
+			if err != nil || len(out) != len(input) || *out[0] != 1 || *out[len(out)-1] != int64(len(input)) {
+				t.Fatalf("simple protocol returned %d rows: %v", len(out), err)
+			}
+		} else if constraint, ok := errors.AsType[*pgconn.PgError](err); out != nil || !ok || constraint.Code != "23503" {
+			t.Fatalf("extended protocol should check the foreign key after the first chunk: returned %d rows, %v", len(out), err)
+		}
+	}
+}
+
 func assertBatchInsertStatements(t *testing.T, trace *api.DebugTraceSession, want int) {
 	t.Helper()
 	var inserts int
@@ -209,6 +274,110 @@ func assertNestedBatchParameterRollback(t *testing.T, db *DB, cols []string, inp
 	assertBatchParameterCount(t, db, 0)
 }
 
+func TestInsertManyParameterLimitValidatesBindBeforeWriting(t *testing.T) {
+	const table, count = "batch_parameter_intervals", 32768
+	db := testDB(t)
+	if _, err := Exec(t.Context(), db, "CREATE TABLE "+table+" (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, duration interval, padding bigint)"); err != nil {
+		t.Fatal(err)
+	}
+	input := make([][]any, count)
+	for i := range input {
+		input[i] = []any{time.Microsecond, int64(0)}
+	}
+	input[count-1][0] = time.Nanosecond
+	for _, insert := range []func(context.Context, *DB, ScanFunc[int64], string, []string, [][]any) ([]*int64, error){
+		InsertManyReturning[int64], InsertManyCheckedReturning[int64],
+	} {
+		if _, err := Exec(t.Context(), db, "TRUNCATE "+table+" RESTART IDENTITY"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, trace := api.WithDebugTrace(t.Context(), "invalid-late-bind")
+		scan := func(rows Rows) (*int64, error) {
+			var id int64
+			return &id, rows.Scan(&id, nil, nil)
+		}
+		out, err := insert(ctx, db, scan, table, []string{"duration", "padding"}, input)
+		if out != nil || !errors.Is(err, ErrDurationPrecision) {
+			t.Fatalf("returned %d rows: %v", len(out), err)
+		}
+		called, err := QueryScalar[bool](t.Context(), db, "SELECT is_called FROM "+table+"_id_seq")
+		if err != nil || called {
+			t.Errorf("invalid late bind advanced the identity sequence: %v, %v", called, err)
+		}
+		if spans := trace.Snapshot().Spans; len(spans) != 0 {
+			t.Errorf("invalid late bind entered the database: %d spans", len(spans))
+		}
+	}
+}
+
+func TestInsertManyPreparesOnlyConvertedChunks(t *testing.T) {
+	price := decimal.New(235, -2)
+	rows := [][]any{{1, "plain"}, {2, nil}, {3, price}, {4, &price}, {5, time.Microsecond}}
+	bound, err := prepareInsertChunks(rows, 2, 2)
+	if err != nil || len(bound) != 3 || bound[0] != nil || bound[2] != nil {
+		t.Fatalf("unexpected preflight results: %v %v", bound, err)
+	}
+	if args := bound[1]; len(args) != 4 || args[0] != 3 || args[2] != 4 {
+		t.Fatalf("lost row order: %v", args)
+	}
+	for _, i := range []int{1, 3} {
+		value, ok := bound[1][i].(pgtype.Numeric)
+		if !ok || !value.Valid || value.Exp != -2 || value.Int.Int64() != 235 {
+			t.Fatalf("incorrect decimal binding at %d: %v", i, bound[1][i])
+		}
+	}
+	if rows[2][1] != price || rows[3][1] != &price {
+		t.Fatal("preflight mutated the input")
+	}
+	rows[4][1] = decimal.New(1, numericIntegerDigitLimit)
+	if b, err := prepareInsertChunks(rows, 2, 2); b != nil || !errors.Is(err, ErrDecimalRange) {
+		t.Fatalf("expected invalid final decimal to reject the batch, got %v %v", b, err)
+	}
+}
+
+func TestInsertManyMixedBindingChunks(t *testing.T) {
+	db := testDB(t)
+	input := [][]any{{1, nil}, {2, decimal.New(235, -2)}, {3, nil}}
+	cols := []string{"id", "price"}
+	scan := func(rows Rows) (*int64, error) {
+		var id int64
+		return &id, rows.Scan(&id, nil)
+	}
+	// Exercise a missing relation during statement preparation, independently
+	// of driver errors raised later while consuming RETURNING rows.
+	const table = "batch_mixed_bindings"
+	out, err := insertManyChunks(t.Context(), db, scan, table, cols, input, 1)
+	if cause, ok := errors.AsType[*pgconn.PgError](err); !ok || cause.Code != "42P01" || out != nil {
+		t.Fatalf("expected missing relation, got %v, %v", out, err)
+	}
+	if _, err := Exec(t.Context(), db, "CREATE TABLE "+table+" (id bigint PRIMARY KEY, price numeric)"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = insertManyChunks(t.Context(), db, scan, table, cols, input, 1)
+	if err != nil || len(out) != 3 || *out[0] != 1 || *out[1] != 2 || *out[2] != 3 {
+		t.Fatalf("unexpected result order: %v, %v", out, err)
+	}
+	total, err := QueryScalar[int64](t.Context(), db, "SELECT count(*) FROM "+table+" WHERE (id = 2 AND price = 2.35) OR (id <> 2 AND price IS NULL)")
+	if err != nil || total != 3 {
+		t.Fatalf("stored %d correctly bound rows, want 3: %v", total, err)
+	}
+}
+
+func TestInsertManyPoolHookAcquireFailure(t *testing.T) {
+	db := testDB(t)
+	config := db.pool.Config()
+	config.BeforeConnect = func(context.Context, *pgx.ConnConfig) error { return nil }
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	out, err := InsertManyReturning(t.Context(), NewDBFromPool(pool), scanMethodValue, "not_used", []string{"a", "b"}, batchParameterInputs(32768, 2))
+	if out != nil || err == nil || !strings.Contains(err.Error(), "acquire connection") {
+		t.Fatalf("acquiring a closed pool should fail: %v %v", out, err)
+	}
+}
+
 func TestLargeDefaultBatchUsesOneBoundParameter(t *testing.T) {
 	const count = 65536
 	connection := &methodTestConn{rows: &methodTestRows{left: 1}}
@@ -249,5 +418,20 @@ func TestBatchRowExceedsParameterLimit(t *testing.T) {
 	}
 	if connection.sql != "" {
 		t.Fatal("invalid input reached database")
+	}
+}
+
+func TestInsertManySQLBuffer(t *testing.T) {
+	cols := []string{"id", `"displayName"`, "code"}
+	const single = `INSERT INTO entries (id, "displayName", code) VALUES ($1, $2, $3) RETURNING *`
+	if got := insertManyValuesSQL("entries", cols, 1); got != single {
+		t.Fatalf("unexpected insert: %s", got)
+	}
+	for _, n := range []int{1, 4, 34, 334, 3334, 21845} {
+		var query string
+		allocs := testing.AllocsPerRun(3, func() { query = insertManyValuesSQL("entries", cols, n) })
+		if allocs > 1 || strings.Count(query, "$") != n*len(cols) {
+			t.Errorf("building %d rows used %.0f allocations or lost parameters", n, allocs)
+		}
 	}
 }
