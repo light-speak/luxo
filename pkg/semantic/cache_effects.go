@@ -115,6 +115,9 @@ func (a *Analyzer) cacheModelWrite(call *ast.CallExpr) bool {
 		if !isModelWriteMethod(function.Name) || len(call.Args) == 0 {
 			return false
 		}
+		if function.Name == "createMany" && function.GetTypeTag() != "" {
+			return false // A declared function carries its return type.
+		}
 		model, ok := call.Args[0].Value.(*ast.Ident)
 		return ok && a.types[model.Name] != nil && a.types[model.Name].Kind == TypeModel
 	}

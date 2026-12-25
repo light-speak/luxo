@@ -32,11 +32,16 @@ fn vaultCreate(id: Int, input: String?, value: String): Vault { return Vault.cre
 fn vaultUpdate(id: Int, input: String?): Int { return Vault.where(id: id).update(note: input) }
 fn vaultPatch(value: Vault, input: String): Int { return value.update(token: input) }
 fn vaultSave(value: Vault): Vault { return value.save() }
+fn vaultBatch(records: [Vault]): [Vault] { return Vault.createMany(records) }
+fn validatedBatch(records: [Validated]): [Validated] { return createMany(Validated, records) }
 api readProtected(id: Int): Secret @auth(role: "admin") { return Secret.find(id: id) }
 `
 
 func TestGeneratedEncryptedPostgres(t *testing.T) {
 	result := analyzePermissionFixture(t, encryptedFixture)
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
 	state, err := ComputeState(result, nil, pgDialect())
 	if err != nil {
 		t.Fatal(err)

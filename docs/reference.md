@@ -207,6 +207,23 @@ val names = users.map { it.name }.joinToString(", ")
 val vip = users.any { it.role == Role.VIP }
 ```
 
+### Batch creation
+
+```luxo
+model Tag @noTime {
+  id: Int @id @auto @serial
+  name: String @unique
+}
+
+api addTags(records: [Tag]): [Tag] {
+  return Tag.createMany(records)
+}
+```
+
+Pass a single list of model values. The generated service prepares each row and issues one multi-row `INSERT`. An empty list issues no SQL. A null row, failed field preparation, or a database constraint violation fails the batch.
+
+An omitted field uses its declared default at insertion. An explicit `0`, `false`, empty string or permitted `null` keeps its value. Missing required fields fail the batch before the insert. The service supplies generated IDs and internal defaults. Supply required hidden fields in server code. When constructing a Go struct directly in native code, set every writable field because its zero values count as explicit.
+
 ### API Definition — Three Levels
 
 Declare cache behavior explicitly in the project's `luxo.cache.json`:
@@ -430,7 +447,7 @@ An `extend` declaration can read a public encrypted field without repeating `@en
 
 `luxo migrate squash` preserves the encryption bindings recorded in migration state. Removing or moving a protected column requires a separate data migration.
 
-Use typed creates, filtered updates, instance updates, `save()` or the generated Go `CreateMany` builder. Protected columns cannot be keys, indexes, SQL filters, sort or aggregate expressions. The generated path uses randomized XChaCha20-Poly1305 and binds each value to its physical table and column. That binding does not identify a row. Direct SQL, logs, old backups and source literals need separate controls. Keep secrets out of defaults, which can appear in generated source and `luxo.lock`.
+Use typed creates, filtered updates, instance updates, `save()`, `Model.createMany(records)`, or the generated Go `CreateMany` builder. Protected columns cannot be keys, indexes, SQL filters, sort or aggregate expressions. The generated path uses randomized XChaCha20-Poly1305 and binds each value to its physical table and column. That binding does not identify a row. Direct SQL, logs, old backups and source literals need separate controls. Keep secrets out of defaults, which can appear in generated source and `luxo.lock`.
 
 Configure **one** of `LUXO_FIELD_ENCRYPTION_KEY` or `LUXO_FIELD_ENCRYPTION_KEY_FILE` for every writer, reader and conversion job. Supply the same 32 random bytes in standard padded Base64, as a value or a path to a file containing that value. Keep a recoverable copy in your secret manager. The generated Compose configuration mounts the value as a secret. In Helm, point `fieldEncryption.existingSecret` to an existing Secret whose `LUXO_FIELD_ENCRYPTION_KEY` entry contains the Base64 text. Changing this key alone makes existing data unreadable.
 

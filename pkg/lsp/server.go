@@ -409,7 +409,7 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 	// collection methods + string properties + DateTime methods + query methods
 	items = append(items, getCollectionMethodCompletions()...)
 	items = append(items, getDateTimeMethods()...)
-	items = append(items, getQueryMethodCompletions()...)
+	items = append(items, getQueryMethodCompletions("")...)
 
 	return items
 }
@@ -458,10 +458,10 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 	}
 	// CRUD chain methods for model types
 	if typ.Kind == semantic.TypeModel {
-		methods := getQueryMethodCompletions()
+		methods := getQueryMethodCompletions(objName)
 		if encrypted {
 			methods = slices.DeleteFunc(methods, func(item CompletionItem) bool {
-				return item.Label == "upsert" || item.Label == "update" || item.Label == "createMany"
+				return item.Label == "upsert" || item.Label == "update"
 			})
 		}
 		items = append(items, methods...)
@@ -574,8 +574,8 @@ func getCollectionMethodCompletions() []CompletionItem {
 	return items
 }
 
-// getQueryMethodCompletions returns CRUD chain method completions for Model/QueryBuilder types.
-func getQueryMethodCompletions() []CompletionItem {
+// A model name is available only for a static receiver, not rows or query builders.
+func getQueryMethodCompletions(model string) []CompletionItem {
 	methods := []struct {
 		name   string
 		detail string
@@ -585,7 +585,6 @@ func getQueryMethodCompletions() []CompletionItem {
 		{"first", "first() — fetch first matching record / 获取第一条匹配记录"},
 		{"find", "find(id) — find record by ID, throws NotFound if missing / 按 ID 查找，找不到自动抛出 NotFound"},
 		{"create", "create(fields) — create a record / 创建记录"},
-		{"createMany", "createMany(records) — create multiple records / 批量创建记录"},
 		{"update", "update(fields) — update a record / 更新记录"},
 		{"updateMany", "updateMany(where: condition, field: value) — update matching records / 按条件更新记录"},
 		{"delete", "delete() — delete a record / 删除记录"},
@@ -605,7 +604,15 @@ func getQueryMethodCompletions() []CompletionItem {
 		{"paginate", "paginate(page:, size:) — paginated query / 分页查询"},
 		{"save", "save() — save dirty fields / 保存修改的字段"},
 	}
-	items := make([]CompletionItem, 0, len(methods))
+	items := make([]CompletionItem, 0, len(methods)+1)
+	if model != "" {
+		items = append(items, CompletionItem{
+			Label:    "createMany",
+			Kind:     2,
+			Detail:   "createMany(records: [" + model + "]): [" + model + "] — batch insert / 批量创建",
+			SortText: "c_createMany",
+		})
+	}
 	for _, m := range methods {
 		items = append(items, CompletionItem{
 			Label:    m.name,
@@ -1460,6 +1467,8 @@ func memberMethodDescription(word string) string {
 		// Identity methods
 		"load": "`.load(fields...): Identity` — Lazy load user fields from database\n\n从数据库懒加载用户字段",
 		// CRUD chain methods
+		"createMany": "`Model.createMany(records)` — Insert a list of the same model and return the stored rows.\n\n传入同一模型的列表，返回写入后的记录。空列表不执行 SQL。",
+
 		"where":   "`where(condition)` — Filter records by condition / 按条件筛选记录\n\n`Model.where(field == value).all()`",
 		"orderBy": "`orderBy(field.asc/desc)` — Sort results / 排序\n\n`Model.where(...).orderBy(field.desc)`",
 		"limit":   "`limit(n)` — Limit number of results / 限制返回数量",

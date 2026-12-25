@@ -56,6 +56,82 @@ func isDeclaredFunctionCall(call *ast.CallExpr, scope *Scope) bool {
 	return symbol != nil && symbol.Kind == SymFn
 }
 
+func modelDeclaration(expression ast.Expr, scope *Scope) *ResolvedType {
+	name, ok := expression.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	symbol := scope.Lookup(name.Name)
+	if symbol == nil || symbol.Kind != SymModel {
+		return nil
+	}
+	return symbol.Type
+}
+
+func (a *Analyzer) checkCreateManyCall(call *ast.CallExpr, scope *Scope) (*ResolvedType, bool) {
+	args := call.Args
+	var receiver ast.Expr
+	switch target := call.Func.(type) {
+	case *ast.Ident:
+		if target.Name != "createMany" || scope.LookupReadOnly(target.Name) != nil {
+			return nil, false
+		}
+		if len(args) > 0 && args[0].Name == "" {
+			receiver, args = args[0].Value, args[1:]
+		}
+	case *ast.MemberExpr:
+		if target.Field != "createMany" {
+			return nil, false
+		}
+		if !target.SafeCall {
+			receiver = target.Object
+		}
+	}
+	model := modelDeclaration(receiver, scope)
+	if model == nil {
+		a.addError(call.Pos, "createMany requires a model declaration and a records list / createMany 需要模型声明与记录列表")
+		return nil, true
+	}
+	a.setExprResolvedType(receiver, model)
+	if a.inLambda {
+		a.addError(call.Pos, "database query inside collection lambda is forbidden, use batch query instead / 集合 lambda 内禁止数据库查询，请使用批量查询")
+	}
+	a.checkCrossModuleModelCRUD(call, "createMany", model.Name)
+	a.recordCacheModelRead(call, model)
+	return a.checkCreateManyRecords(call, model.AsList(), args, scope), true
+}
+
+func (a *Analyzer) checkCreateManyRecords(call *ast.CallExpr, expected *ResolvedType, args []*ast.NamedArg, scope *Scope) *ResolvedType {
+	if member, ok := call.Func.(*ast.MemberExpr); ok {
+		member.DeclaredField = false
+		a.setExprResolvedType(member, expected)
+	}
+	if len(args) != 1 || args[0].Name != "" {
+		if a.hasEncryptedFields && len(effectiveStorageFields(expected, "encrypt")) > 0 {
+			a.addError(call.Pos, "createMany with @encrypt requires one positional records argument of type [%s] / 含 @encrypt 的模型必须通过一个位置参数传入 [%s] 记录列表", expected.Name, expected.Name)
+		} else {
+			a.addError(call.Pos, "createMany requires one positional records argument / createMany 需要一个按位置传入的记录列表")
+		}
+		return expected
+	}
+	value := args[0].Value
+	if isEmptyListExpr(value) {
+		a.setExprResolvedType(value, expected)
+		return expected
+	}
+	before := len(a.errors)
+	actual := a.checkExpr(value, scope)
+	if len(a.errors) != before || actual != nil && sameResolvedType(expected, actual) {
+		return expected
+	}
+	if actual == nil {
+		a.addError(value.GetPos(), "createMany expects a non-null [%s] value / createMany 需要非空 [%s] 值", expected.Name, expected.Name)
+		return expected
+	}
+	a.addError(value.GetPos(), "createMany expects a non-null [%s], got '%s' / createMany 需要非空 [%s]，得到 '%s'", expected.Name, formatResolvedType(actual), expected.Name, formatResolvedType(actual))
+	return expected
+}
+
 func (a *Analyzer) checkQueryWhereArguments(call *ast.CallExpr, scope *Scope) {
 	arguments, method, model := a.queryWhereArguments(call, scope)
 	if model == nil {

@@ -2433,8 +2433,8 @@ api test(): [User] {
 func TestFunctionStyleCreateManyReturnType(t *testing.T) {
 	result := analyze(t, `
 model User { name: String }
-api test(): [User] {
-  createMany(User, name: "a")
+api test(records: [User]): [User] {
+  createMany(User, records)
 }
 `)
 	expectNoErrors(t, result)
@@ -3084,8 +3084,8 @@ api test(): User {
 func TestChainCRUDCreateManyReturnType(t *testing.T) {
 	result := analyze(t, `
 model User { name: String }
-api test(): [User] {
-  User.createMany(name: "a")
+api test(records: [User]): [User] {
+  User.createMany(records)
 }
 `)
 	expectNoErrors(t, result)

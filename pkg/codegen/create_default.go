@@ -11,11 +11,15 @@ import (
 func preparedCreateDefaults(fields []*ast.FieldDecl, modelDirectives ...[]*ast.Directive) []*ast.FieldDecl {
 	var defaults []*ast.FieldDecl
 	for _, field := range fields {
-		if hasObjectDefault(field) && preparedMutationField(field) && !isAutoManaged(field, modelDirectives...) {
+		if requiresPreparedCreateDefault(field, modelDirectives...) {
 			defaults = append(defaults, field)
 		}
 	}
 	return defaults
+}
+
+func requiresPreparedCreateDefault(field *ast.FieldDecl, modelDirectives ...[]*ast.Directive) bool {
+	return hasObjectDefault(field) && preparedMutationField(field) && !isAutoManaged(field, modelDirectives...)
 }
 
 // Presence comes from actual bound columns, including trusted raw Set calls.

@@ -20,15 +20,20 @@ type instanceSavePlan struct {
 	prefix    string
 }
 
+// Identify write paths in one pass before emitting model readers and literals.
 // Only models with an actual instance-save call pay for persistence snapshots.
 func (g *GeneratorContext) prepareInstanceSaves(result *semantic.Result, enums map[string]bool) error {
 	g.instanceSaves = nil
+	g.batchCreateModels = nil
 	var failure error
-	visit := func(body *ast.Block) bool {
+	visit := func(body *ast.Block, api *ast.ApiDecl) bool {
 		ast.WalkExprs(body, func(expr ast.Expr) {
 			call, ok := expr.(*ast.CallExpr)
 			if !ok {
 				return
+			}
+			if call.IsListType() && call.IsModelType() {
+				g.planCreateMany(call, enums, api)
 			}
 			member, ok := call.Func.(*ast.MemberExpr)
 			if !ok || member.Field != "save" {
@@ -58,9 +63,9 @@ func (g *GeneratorContext) prepareInstanceSaves(result *semantic.Result, enums m
 		return false
 	}
 	for _, file := range result.Files {
-		visitLoadCallBodies(file, visit)
+		visitQueryBodies(file, visit)
 		for _, middleware := range file.Middlewares {
-			visit(middleware.Body)
+			visit(middleware.Body, nil)
 		}
 	}
 	return failure
@@ -132,6 +137,8 @@ func (g *GeneratorContext) generateInstanceSaveState(b *strings.Builder, name st
 			fmt.Fprintf(b, "\t\t%s %s\n", str.Capitalize(field.Name), typ)
 		}
 		plan.write(b, "\t}\n\t_luxoSaveLoaded [%d]uint64\n\t_luxoSaveExplicit [%d]uint64\n\t_luxoSaveConstructed bool\n\t_luxoSaveHasSnapshot bool\n", plan.wordCount(), plan.wordCount())
+	} else if batch := g.batchPresence(name); batch != nil {
+		fmt.Fprintf(b, "\t%s [%d]byte\n", batch.marker, batch.width())
 	}
 }
 
@@ -296,17 +303,25 @@ func (c *compiler) compileSaveAssignmentTarget(expr ast.Expr) (string, string) {
 	if !ok || c.generator == nil {
 		return c.compileExpr(expr), ""
 	}
-	plan := c.generator.instanceSaves[member.Object.GetTypeTag()]
-	if plan == nil {
-		return c.compileExpr(expr), ""
+	name := member.Object.GetTypeTag()
+	plan := c.generator.instanceSaves[name]
+	var index int
+	var stored bool
+	if plan != nil {
+		index, stored = plan.index[member.Field]
+	} else if batch := c.generator.batchPresence(name); batch != nil {
+		index, stored = batch.index[member.Field]
 	}
-	index, stored := plan.index[member.Field]
 	if !stored {
 		return c.compileExpr(expr), ""
 	}
-	value := c.compileMaterializedValue(member.Object, &ast.TypeRef{Name: plan.model.Name})
-	value = c.captureExpressionValue(member.Object, value, "*"+plan.model.Name)
-	return value + "." + str.Capitalize(member.Field), plan.bitSet(value, "Explicit", index)
+	value := c.compileMaterializedValue(member.Object, &ast.TypeRef{Name: name})
+	value = c.captureExpressionValue(member.Object, value, "*"+name)
+	target := value + "." + str.Capitalize(member.Field)
+	if plan != nil {
+		return target, plan.bitSet(value, "Explicit", index)
+	}
+	return target, c.generator.batchCreateModels[name].mark(value, index)
 }
 
 // Semantic checking rejects bare model/query save receivers before instance-state lowering.
@@ -328,6 +343,9 @@ func (c *compiler) compileSaveObjectState(name string, explicit []*ast.NamedArg,
 	}
 	plan := c.generator.instanceSaves[name]
 	if plan == nil {
+		if batch := c.generator.batchPresence(name); batch != nil {
+			fields = append(fields, batch.marker+": "+batch.omissions(explicit))
+		}
 		return fields
 	}
 	words := make([]uint64, plan.wordCount())

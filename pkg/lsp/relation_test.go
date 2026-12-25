@@ -522,6 +522,36 @@ func TestCompilerBackedSnippets(t *testing.T) {
 	}
 }
 
+func TestCreateManyIsAStaticModelOperation(t *testing.T) {
+	const model = "model Tag @noTime { id: Int @id name: String }\n"
+	for _, test := range []struct {
+		source string
+		want   bool
+	}{
+		{"fn add(records: [Tag]) { Tag.| }", true},
+		{"fn one(record: Tag) { record.| }", false},
+		{"fn many(records: [Tag]) { records.| }", false},
+		{"fn filtered() { val q = Tag.where(id: 1) q.| }", false},
+	} {
+		s, doc, pos := relationFixture(t, model+test.source)
+		found := false
+		for _, item := range s.getCompletions(doc, pos) {
+			if item.Label == "createMany" {
+				found = true
+				if !strings.Contains(item.Detail, "createMany(records: [Tag]): [Tag]") {
+					t.Errorf("wrong input/output shape in completion: %q", item.Detail)
+				}
+			}
+		}
+		if found != test.want {
+			t.Errorf("%s: createMany present = %t", test.source, found)
+		}
+	}
+	if !strings.Contains(memberMethodDescription("createMany"), "Model.createMany(records)") {
+		t.Error("missing createMany hover")
+	}
+}
+
 func TestEncryptedColumnCompletionIsContextual(t *testing.T) {
 	const model = "model Vault @noTime { id: Int @id label: String secret: String @encrypt }\n"
 	for _, tc := range []struct {
@@ -539,12 +569,12 @@ func TestEncryptedColumnCompletionIsContextual(t *testing.T) {
 	}
 	modelServer, modelDoc, modelPos := relationFixture(t, model+"fn probe() { Vault.| }")
 	methods := labelsOf(modelServer.getCompletions(modelDoc, modelPos))
-	for _, invalid := range []string{"createMany", "update", "upsert"} {
+	for _, invalid := range []string{"update", "upsert"} {
 		if slices.Contains(methods, invalid) {
 			t.Errorf("unimplemented encrypted write %s", invalid)
 		}
 	}
-	if !slices.Contains(methods, "create") || !slices.Contains(methods, "updateMany") {
+	if !slices.Contains(methods, "create") || !slices.Contains(methods, "createMany") || !slices.Contains(methods, "updateMany") {
 		t.Errorf("missing typed writes: %v", methods)
 	}
 	server, doc, pos := relationFixture(t, model+"api getVaultBy|")

@@ -60,7 +60,7 @@ func (g *GeneratorContext) generateQueryBuilder(b *strings.Builder, m *ast.Model
 	g.generateFieldConstants(b, name, dbFields)
 	g.generateWhereFields(b, name, dbFields)
 	g.generateCreateBuilder(b, name, dbFields, enums, m.Directives)
-	g.generateCreateManyBuilder(b, name, dbFields, m.Directives)
+	g.generateCreateManyBuilder(b, name, dbFields, enums, m.Directives)
 	g.generateUpdateBuilder(b, name, dbFields, m.Directives)
 }
 
@@ -409,7 +409,7 @@ type %[1]sCreateBuilder struct {
 // autoCol represents an auto-managed column with its Go expression.
 type autoCol struct {
 	col   string
-	expr  string
+	expr  string // An empty expression uses the field's declared default.
 	field *ast.FieldDecl
 }
 
@@ -470,12 +470,12 @@ func (g *GeneratorContext) buildCreateManyColumns(userFields []*ast.FieldDecl, a
 	return allCols.String(), valsExtract.String()
 }
 
-func (g *GeneratorContext) generateCreateManyBuilder(b *strings.Builder, name string, fields []*ast.FieldDecl, modelDirectives ...[]*ast.Directive) {
+func (g *GeneratorContext) generateCreateManyBuilder(b *strings.Builder, name string, fields []*ast.FieldDecl, enums map[string]bool, modelDirectives ...[]*ast.Directive) {
 	userFields := collectUserFields(fields, modelDirectives...)
 	autoCols := collectAutoCols(fields, modelDirectives...)
-	// Internal defaults have no input slot; each row needs its own envelope.
+	// Internal defaults have no input slot and must be prepared separately for each row.
 	for _, field := range fields {
-		if encryptedField(field) && hasDirective(field.Directives, "internal") && hasObjectDefault(field) {
+		if hasDirective(field.Directives, "internal") && requiresPreparedCreateDefault(field, modelDirectives...) {
 			autoCols = append(autoCols, autoCol{str.ToSnakeCase(field.Name), "", field})
 		}
 	}
@@ -531,7 +531,7 @@ func (b *%sCreateManyBuilder) Exec(ctx context.Context) ([]*%s, error) {
 		b.WriteString("\tfor i, r := range b.rows {\n")
 	}
 	for _, column := range autoCols {
-		writeAutomaticValue(b, name, column.field, column.expr, "\t\t", "return nil, err")
+		writeAutomaticValue(b, name, column.field, column.expr, "\t\t", "return nil, err", enums)
 	}
 	fmt.Fprintf(b, "\t\trows[i] = []any{%s}\n", valsStr)
 	fmt.Fprintf(b, "\t}\n")

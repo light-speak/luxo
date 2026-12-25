@@ -1624,6 +1624,9 @@ func (c *compiler) compileChannelClose(e *ast.CallExpr) (string, bool) {
 }
 
 func (c *compiler) compileModelCallChain(e *ast.CallExpr) (string, bool) {
+	if model, records := c.createManyCall(e); model != "" {
+		return c.compileCreateMany(model, records), true
+	}
 	if model, _ := c.modelTerminalFunctionModel(e); model != nil {
 		method := e.Func.(*ast.Ident).Name
 		return c.compileModelChain(model.Name, []chainLink{{method: method, args: e.Args[1:], expr: e}}), true
@@ -1825,10 +1828,7 @@ func (c *compiler) writeErrorGuard() {
 }
 
 func (c *compiler) dbPackage() string {
-	if c.generator == nil {
-		return DriverPG.DriverPkg()
-	}
-	return c.generator.driver.DriverPkg()
+	return c.generator.databaseDriver().DriverPkg()
 }
 
 // compileScopeExpr compiles a scope declaration's expression into Where conditions.
@@ -2642,6 +2642,9 @@ func (c *compiler) compileThrowExpr(expr ast.Expr) string {
 // resolveQueryType determines the return type of a model query chain.
 func (c *compiler) resolveQueryType(expr ast.Expr) valType {
 	if call, ok := expr.(*ast.CallExpr); ok {
+		if model, _ := c.createManyCall(call); model != "" {
+			return valType{name: model, isModel: true, isList: true}
+		}
 		if plan := c.instanceSaveCall(call); plan != nil {
 			return valType{isModel: true, name: plan.model.Name}
 		}
@@ -2717,6 +2720,9 @@ func (c *compiler) isModelQuery(expr ast.Expr) bool {
 		return false
 	}
 	if call, ok := expr.(*ast.CallExpr); ok {
+		if model, _ := c.createManyCall(call); model != "" {
+			return true
+		}
 		if c.instanceSaveCall(call) != nil {
 			return true
 		}

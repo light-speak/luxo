@@ -61,10 +61,10 @@ func (a *Analyzer) rejectEncryptedColumn(field *FieldInfo, pos token.Position, o
 
 // Only typed mutation paths can guarantee preparation before SQL. Model.create
 // and instance or filtered updates enter those paths. Function-style aliases,
-// unfiltered Model.update, upsert and createMany have no such lowering.
+// unfiltered Model.update and upsert have no such lowering.
 func unsupportedStorageWrite(method string, call *ast.CallExpr, scope *Scope) bool {
 	switch method {
-	case "createMany", "upsert":
+	case "upsert":
 		return true
 	case "create", "update":
 		member, ok := call.Func.(*ast.MemberExpr)

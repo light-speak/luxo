@@ -49,6 +49,9 @@ func (g *GeneratorContext) writeJSONInputBody(b *strings.Builder, model *ast.Mod
 	if plan := g.instanceSaves[model.Name]; plan != nil && !identity {
 		plan.write(b, "out._luxoSaveConstructed = true\n")
 	}
+	if !identity {
+		g.batchPresence(model.Name).writeStart(b, "out")
+	}
 	for i, field := range fields {
 		g.writeJSONInputField(b, model, field, enums, i, identity)
 	}
@@ -76,6 +79,10 @@ func (g *GeneratorContext) writeJSONInputField(b *strings.Builder, model *ast.Mo
 	mode := g.inputFieldPresence(model, field, enums)
 	if identity {
 		fmt.Fprintf(b, "\tif fields[%d] == nil { return fmt.Errorf(%q) }\n", index, model.Name+"."+field.Name+": missing identity field")
+	} else if batch := g.batchPresence(model.Name); batch != nil {
+		if slot, ok := batch.index[field.Name]; ok {
+			fmt.Fprintf(b, "if fields[%d] != nil { %s }\n", index, batch.mark("out", slot))
+		}
 	}
 	if !field.Type.IsList && (identity || g.instanceSaves[model.Name] == nil && mode != inputFieldDefaulted) {
 		if reader := directJSONInputReader(field.Type.Name, enums[field.Type.Name]); reader != "" {
