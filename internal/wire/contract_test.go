@@ -66,7 +66,7 @@ func TestTypeAndMissing(t *testing.T) {
 		m        Missing
 		describe string
 		optional bool
-	}{{Missing{}, "required", false}, {IntegerDefault(-2), "default -2", true}, {Missing{Policy: Preserve}, "preserve", true}} {
+	}{{Missing{}, "required", false}, {IntegerDefault(-2), "default -2", true}, {Missing{Default: "\"private\""}, "default <redacted>", true}, {Missing{Policy: Preserve}, "preserve", true}} {
 		if v.m.String() != v.describe || v.m.Optional() != v.optional {
 			t.Error(v)
 		}

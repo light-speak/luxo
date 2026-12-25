@@ -113,6 +113,9 @@ func migrationSection(content, direction string) (string, error) {
 			if body >= 0 {
 				return strings.Trim(content[body:i], migrationSQLWhitespace), nil
 			}
+			if direction == "DOWN" && strings.TrimSpace(token) == "-- ====== MANUAL DOWN ======" {
+				return "", fmt.Errorf("migration requires manual rollback; use an explicit data migration")
+			}
 			if strings.TrimSpace(token) == marker {
 				body = end
 			}

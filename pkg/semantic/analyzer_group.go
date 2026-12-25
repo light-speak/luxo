@@ -166,6 +166,9 @@ func (a *Analyzer) groupModelField(expression ast.Expr, parameter string, model 
 		a.addError(expression.GetPos(), "unknown grouping field '%s' / 未知分组字段 '%s'", name, name)
 		return nil
 	}
+	if a.rejectEncryptedColumn(field, expression.GetPos(), "SQL grouping or aggregation") {
+		return nil
+	}
 	if !groupScalarField(field) {
 		a.addError(expression.GetPos(), "unsupported grouping field '%s' / 分组暂不支持字段 '%s' 的类型", name, name)
 		return nil

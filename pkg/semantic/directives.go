@@ -158,7 +158,7 @@ var builtinDirectives = []DirectiveDef{
 	{
 		Name: "encrypt", Contexts: OnField,
 		TypeConstraint: []string{"String"},
-		Description:    "auto-encrypt value before save",
+		Description:    "authenticated storage for String or String?, requires a field key / 字符串加密存储，需配置字段密钥",
 	},
 	{
 		Name: "immutable", Contexts: OnField,
@@ -643,6 +643,10 @@ func (a *Analyzer) checkModelAuthOwnership(model *ast.ModelDecl) {
 				continue // Invalid argument forms are reported by checkAuthArguments.
 			}
 			field := findModelField(model, name)
+			if field != nil && a.hasEncryptedFields && hasModelDirective(field.Directives, "encrypt") {
+				a.addError(directive.Pos, "@auth own cannot use @encrypt field '%s' / @auth own 不能使用 @encrypt 字段 '%s'", name, name)
+				continue
+			}
 			if field == nil || field.Type == nil || field.Computed != nil || field.Type.Name != "Int" || field.Type.IsList {
 				a.addError(directive.Pos, "model @auth own must reference a stored scalar Int field: '%s' / 模型 @auth own 必须引用存储的标量 Int 字段：'%s'", name, name)
 			}

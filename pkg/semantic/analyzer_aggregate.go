@@ -28,6 +28,9 @@ func (a *Analyzer) checkScalarAggregate(call *ast.CallExpr, scope *Scope) (*Reso
 		expr, parameter = lambda.SingleExpression()
 	}
 	field := aggregateField(owner, expr, parameter)
+	if field != nil && a.rejectEncryptedColumn(field, expr.GetPos(), "SQL aggregation") {
+		return nil, true
+	}
 	if field == nil || field.Computed || field.Type == nil || field.Type.IsList || !aggregateNumeric(field.Type.Kind) {
 		a.addError(call.Pos, "aggregate requires one stored numeric field / 聚合必须指定一个已存储的数值字段")
 		return nil, true

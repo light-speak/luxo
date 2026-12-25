@@ -106,7 +106,7 @@ func (g *debugLogGenerator) writeObject(b *strings.Builder, name string) {
 			prefix = ", " + prefix
 		}
 		fmt.Fprintf(b, "record.Text(%q)\n", prefix)
-		if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") || hasDirective(field.Directives, "hash") {
+		if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") || hasDirective(field.Directives, "hash") || encryptedField(field) {
 			b.WriteString("record.Text(\"<redacted>\")\n")
 			continue
 		}

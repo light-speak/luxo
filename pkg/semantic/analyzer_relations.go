@@ -80,6 +80,9 @@ func (a *Analyzer) checkRelationKeyPair(model *ast.ModelDecl, field *ast.FieldDe
 			model.Name, field.Name, model.Name, localName, target.Name, remoteName)
 		return
 	}
+	if a.rejectEncryptedColumn(local, pos, "relation key") || a.rejectEncryptedColumn(remote, pos, "relation key") {
+		return
+	}
 	if !supportedRelationKey(local) || !supportedRelationKey(remote) || local.Type.Name != remote.Type.Name {
 		a.addError(pos, "%s '%s.%s' requires matching stored Int, String, or UUID scalar keys / 关系两侧必须是类型一致的持久化 Int、String 或 UUID 标量键", kind, model.Name, field.Name)
 	}

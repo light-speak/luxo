@@ -191,7 +191,7 @@ func fallibleSave(field *ast.FieldDecl) bool {
 
 func hasFallibleSave(fields []*ast.FieldDecl) bool {
 	for _, field := range fields {
-		if fallibleSave(field) || hasDirective(field.Directives, "hash") {
+		if fallibleSave(field) || hasDirective(field.Directives, "hash") || encryptedField(field) {
 			return true
 		}
 	}
@@ -210,6 +210,7 @@ func (g *GeneratorContext) generateSaveFunctions(result *semantic.Result, enums 
 			for _, field := range model.Fields {
 				generateSavePreparation(&body, model.Name, field)
 				generateHashPreparation(&body, model.Name, field)
+				generateSealPreparation(&body, model.Name, field)
 				if fallibleSave(field) {
 					helpers = append(helpers, fieldDirectiveFunction(field, findDirective(field.Directives, "beforeSave"), saveBodyName(model.Name, field)))
 				}

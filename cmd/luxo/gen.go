@@ -103,6 +103,9 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 		return 0, 0, err
 	}
 
+	if err := checkStoredEncryption(result); err != nil {
+		return 0, 0, err
+	}
 	modulePath, err := goModulePath()
 	if err != nil {
 		return 0, 0, err
@@ -143,6 +146,26 @@ func planGeneration(plan *generationPlan) (int, int, error) {
 	}
 	plan.write("luxo.lock", lockData, replaceGeneratedFile, "save luxo.lock / 保存 luxo.lock 失败", generatedFileReady)
 	return totalFiles, len(schemaFiles), nil
+}
+
+func checkStoredEncryption(result *semantic.Result) error {
+	const path = "migrations/.state.json"
+	state, err := codegen.LoadState(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !state.HasEncryptedColumns() {
+		return nil
+	}
+	dialect, err := loadDialect()
+	if err != nil {
+		return err
+	}
+	next, err := computeMigrationState(result, dialect)
+	if err != nil {
+		return err
+	}
+	return state.CheckEncryptedColumns(next)
 }
 
 func planEntryPoints(plan *generationPlan, result *semantic.Result, modulePath string, backends codegen.EntryBackends) (int, error) {

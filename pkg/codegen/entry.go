@@ -12,25 +12,26 @@ import (
 )
 
 type moduleInfo struct {
-	remoteMethods map[string][]string
-	name          string
-	hasRuntime    bool // has executable or storage declarations, not only shared types
-	hasDatabase   bool // requires the configured database adapter
-	hasCrud       bool
-	hasLoaders    bool
-	hasExtend     bool // has cross-module extend (needs remote loaders in cluster mode)
-	hasEvents     bool
-	emitsEvents   bool
-	hasServiceFns bool
-	hasSchema     bool // has models or APIs (generates RegisterSchema)
-	hasUnaryAPIs  bool // needs RegisterHandlers wiring even without @crud
-	hasStreams    bool
-	hasCache      bool
-	hasRateLimit  bool
-	nativeStreams []string
-	hasBatchRPC   bool // owns a model exposed through an internal batch endpoint
-	hasRemoteLoad bool // owns named load endpoints used by another module
-	hasFederation bool // owns at least one cross-module relation resolver
+	remoteMethods      map[string][]string
+	name               string
+	hasRuntime         bool // has executable or storage declarations, not only shared types
+	hasDatabase        bool // requires the configured database adapter
+	hasCrud            bool
+	hasFieldEncryption bool
+	hasLoaders         bool
+	hasExtend          bool // has cross-module extend (needs remote loaders in cluster mode)
+	hasEvents          bool
+	emitsEvents        bool
+	hasServiceFns      bool
+	hasSchema          bool // has models or APIs (generates RegisterSchema)
+	hasUnaryAPIs       bool // needs RegisterHandlers wiring even without @crud
+	hasStreams         bool
+	hasCache           bool
+	hasRateLimit       bool
+	nativeStreams      []string
+	hasBatchRPC        bool // owns a model exposed through an internal batch endpoint
+	hasRemoteLoad      bool // owns named load endpoints used by another module
+	hasFederation      bool // owns at least one cross-module relation resolver
 }
 
 func collectModules(result *semantic.Result) []moduleInfo {
@@ -123,6 +124,7 @@ func collectModuleFileInfo(info *moduleInfo, file *ast.File, moduleName string, 
 	info.hasDatabase = info.hasDatabase || fileAppUsesDatabase(file)
 	for _, model := range file.Models {
 		modelOwners[model.Name] = moduleName
+		info.hasFieldEncryption = info.hasFieldEncryption || hasEncryptedFields(model.Fields)
 		if hasDirective(model.Directives, "crud") {
 			info.hasCrud = true
 			info.hasBatchRPC = true
@@ -239,6 +241,8 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 		writeEventBackendImport(&b, backends.Events)
 	}
 	b.WriteString(entryProtocolImports)
+	encrypted := modulesUseFieldEncryption(modules)
+	writeEncryptionImport(&b, encrypted)
 	if anyDatabase {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/pg/migrate\"\n")
 		b.WriteString("\tpg \"github.com/light-speak/luxo/pkg/lux/pg\"\n")
@@ -256,6 +260,7 @@ func emitEntryFile(modules []moduleInfo, modulePath string, backends EntryBacken
 	writeContractExport(&b, modules, rpcApplication, "", "")
 	b.WriteString("\tctx := context.Background()\n\n")
 	b.WriteString(entryDotEnvLoad)
+	writeEncryptionPreflight(&b, encrypted)
 
 	router.writeRateLimit(&b)
 	if anyDatabase {
@@ -733,6 +738,7 @@ func generateSingleModuleEntry(target moduleInfo, allModules []moduleInfo, resul
 	writeContractExport(&b, []moduleInfo{target}, rpcService, dependencies, image)
 	b.WriteString("\tctx := context.Background()\n\n")
 	b.WriteString(entryDotEnvLoad)
+	writeEncryptionPreflight(&b, target.hasFieldEncryption)
 
 	router.writeRateLimit(&b)
 	// Cluster mode: DB name = PROJECT_MODULE (e.g., wechat_user)
@@ -1177,6 +1183,7 @@ func writeSingleModuleEntryImports(b *bytes.Buffer, target moduleInfo, modulePat
 		writeEventBackendImport(b, backends.Events)
 	}
 	b.WriteString(entryProtocolImports)
+	writeEncryptionImport(b, target.hasFieldEncryption)
 	if target.hasDatabase {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/pg/migrate\"\n")
 	}

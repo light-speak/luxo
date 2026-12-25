@@ -194,6 +194,12 @@ const (
 	composeJetStreamEnvironment = "      " + natsJetStreamReadinessEnv + ": \"${" + natsJetStreamReadinessEnv + ":-true}\"\n"
 	composeRedisEnvironment     = "      REDIS_URL: redis://redis:6379\n"
 
+	fieldEncryptionKeyEnv             = "LUXO_FIELD_ENCRYPTION_KEY"
+	composeFieldEncryptionName        = "luxo_field_encryption_key"
+	composeFieldEncryptionDefinition  = "secrets:\n  " + composeFieldEncryptionName + ":\n    environment: " + fieldEncryptionKeyEnv + "\n"
+	composeFieldEncryptionEnvironment = "      " + fieldEncryptionKeyEnv + "_FILE: /run/secrets/" + composeFieldEncryptionName + "\n"
+	composeFieldEncryptionMount       = "    secrets:\n      - " + composeFieldEncryptionName + "\n"
+
 	composeGatewayHead = `  gateway:
     build: { context: ., target: gateway-run }
     restart: always
@@ -223,6 +229,7 @@ type composeInfrastructure struct {
 	redis            string
 	gatewayNATS      bool
 	gatewayRateLimit bool
+	fieldEncryption  bool
 }
 
 // Determine which infrastructure sections apply before allocating the output.
@@ -246,6 +253,7 @@ func resolveComposeInfrastructure(modules []moduleInfo, backends composeBackends
 		infra.redis = composeRedisHealthcheck + "\n"
 	}
 	infra.gatewayNATS = eventNATS && gatewayHasStreams(modules)
+	infra.fieldEncryption = modulesUseFieldEncryption(modules)
 	return infra
 }
 
@@ -287,6 +295,9 @@ func generateDockerCompose(modules []moduleInfo, projectName string, backends co
 	if backends.selection.Queue == "nats" {
 		b.WriteString(composeNATSVolume)
 	}
+	if infra.fieldEncryption {
+		b.WriteString(composeFieldEncryptionDefinition)
+	}
 	return b.Bytes()
 }
 
@@ -314,6 +325,9 @@ func composeOutputSize(projectName string, backends composeBackends, names compo
 	}
 	if backends.selection.Queue == "nats" {
 		size += len(composeNATSVolume)
+	}
+	if infra.fieldEncryption {
+		size += len(composeFieldEncryptionDefinition)
 	}
 	if len(names.services) != 0 {
 		size += names.rpcAddressSize("")
@@ -354,6 +368,9 @@ func composeModuleSize(module moduleInfo, projectSize, serviceSize, stageSize, j
 	}
 	if settings.nats {
 		size += len(composeNATSDependency)
+	}
+	if module.hasFieldEncryption {
+		size += len(composeFieldEncryptionEnvironment) + len(composeFieldEncryptionMount)
 	}
 	return size
 }
@@ -418,6 +435,10 @@ func writeComposeModule(b *bytes.Buffer, module moduleInfo, prefix *composeDatab
 		names.writeRPCAddresses(b, module.name)
 	}
 	writeComposeJWTEnvironment(b)
+	if module.hasFieldEncryption {
+		b.WriteString(composeFieldEncryptionEnvironment)
+		b.WriteString(composeFieldEncryptionMount)
+	}
 	b.WriteString(composeDependsOn)
 	b.WriteString(composePostgresDependency)
 	if settings.nats {

@@ -40,6 +40,9 @@ func validateMigrationOperation(op DiffOp, desired *SchemaState, v *sqlNameValid
 		if err := validateMigrationColumn(op.Table, op.Column, op.NewColumn, v); err != nil {
 			return err
 		}
+		if op.Kind == RenameColumn && (op.OldColumn.Encrypted || op.NewColumn.Encrypted) {
+			return encryptedRenameError(op.Model, op.OldName)
+		}
 		return validateColumnTransition(op.Model, op.Column, op.OldColumn, op.NewColumn)
 	case AddIndex, DropIndex:
 		return validateMigrationIndex(op.Index, v)
@@ -54,6 +57,9 @@ func validateMigrationColumn(table, name string, column *ColumnState, v *sqlName
 	}
 	if column == nil || column.Type == "" {
 		return fmt.Errorf("migration column %q requires a type definition", name)
+	}
+	if column.Encrypted && (column.Default != "" || column.Unique || column.PK || column.Serial || column.Type != v.dialect.ColumnType("String", false, nil)) {
+		return fmt.Errorf("migration column %q with @encrypt must be an unkeyed String without a database default", name)
 	}
 	if column.Unique {
 		return v.validateName(v.dialect.UniqueConstraintName(table, name), "unique constraint")

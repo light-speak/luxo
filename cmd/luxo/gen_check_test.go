@@ -182,3 +182,91 @@ func TestGenerationBaselineRefusesValidButConflictingSnapshots(t *testing.T) {
 		t.Fatal("baseline overwritten")
 	}
 }
+func TestGenerationProtectsExistingEncryptedColumns(t *testing.T) {
+	const protected = "model Record @noTime {id: Int @id ssn: String @encrypt}"
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": protected})
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrateDiff(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	original := contractFile(t, "service/shop/luxo/db.gen.go")
+	setGenerationFlag(t, "allow-breaking", "true")
+	for _, unsafe := range []string{strings.Replace(protected, "@encrypt", "", 1), strings.Replace(protected, "ssn:", "pin:", 1)} {
+		writeCoverageFile(t, "origin/shop/main.luxo", unsafe)
+		for _, check := range []string{"true", "false"} {
+			setGenerationFlag(t, "check", check)
+			if err := runGen(genCmd, nil); err == nil || !strings.Contains(err.Error(), "@encrypt") {
+				t.Errorf("unprotected generation (check=%s): %v", check, err)
+			}
+			if !bytes.Equal(original, contractFile(t, "service/shop/luxo/db.gen.go")) {
+				t.Error("replaced protected DB writer")
+			}
+		}
+	}
+	writeCoverageFile(t, "origin/shop/main.luxo", protected)
+	writeCoverageFile(t, "migrations/.state.json", "{")
+	if err := runGen(nil, nil); err == nil || !strings.Contains(err.Error(), ".state.json") {
+		t.Error("unreadable state", err)
+	}
+}
+
+func TestProtectedGenerationRequiresValidatedStorage(t *testing.T) {
+	const protected = "model Record @noTime {id: Int @id ssn: String @encrypt}"
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": protected})
+	if err := runMigrateDiff(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	state := contractFile(t, "migrations/.state.json")
+	for _, tc := range []struct{ driver, source, problem string }{
+		{"unsupported", protected, "DATABASE_DRIVER"},
+		{"pg", protected + "\nmodel Probe @noTime { value: String = \"\xff\" }", "Probe.value"},
+	} {
+		t.Run(tc.problem, func(t *testing.T) {
+			t.Setenv("DATABASE_DRIVER", tc.driver)
+			writeCoverageFile(t, "origin/shop/main.luxo", tc.source)
+			if err := runGen(nil, nil); err == nil || !strings.Contains(err.Error(), tc.problem) {
+				t.Fatalf("generation should stop at %s, got %v", tc.problem, err)
+			}
+			if !bytes.Equal(state, contractFile(t, "migrations/.state.json")) {
+				t.Fatal("generation changed the stored encryption policy")
+			}
+		})
+	}
+}
+
+func TestEncryptAdoptionKeepsRealDefaultChangesAndRedactsTheirValues(t *testing.T) {
+	for _, test := range []struct {
+		name, plain, protected string
+		contractChange         bool
+	}{
+		{"required", "String", "String @encrypt", false},
+		{"nullable", "String?", "String? @encrypt", false},
+		{"literal", "String = \"private-sample\"", "String = \"private-sample\" @encrypt", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const start = "model Secret @crud { id: Int @id ssn: "
+			writeGlobalGenerationProject(t, map[string]string{"shop/main": start + test.plain + " }"})
+			if err := runGen(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			previous := contractFile(t, "luxo.lock")
+			writeCoverageFile(t, "origin/shop/main.luxo", start+test.protected+" }")
+			err := runGen(nil, nil)
+			if test.contractChange {
+				if err == nil || !strings.Contains(err.Error(), "createSecret.ssn default") || !strings.Contains(err.Error(), "default <redacted>") || strings.Contains(err.Error(), "private-sample") {
+					t.Fatalf("unredacted or missing default change: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(previous, contractFile(t, "luxo.lock")) {
+				t.Fatal("unexpected wire contract replacement")
+			}
+		})
+	}
+}

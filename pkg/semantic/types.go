@@ -113,6 +113,7 @@ type FieldInfo struct {
 	HasDefault bool
 	Computed   bool
 	IsMethod   bool     // true if this field is a method requiring ()
+	encrypted  bool     // stored column is encrypted, while the Luxo value remains a String
 	Directives []string // directive names for quick lookup
 	Pos        token.Position
 	Doc        string

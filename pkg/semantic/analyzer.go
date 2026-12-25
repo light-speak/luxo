@@ -72,6 +72,7 @@ type Analyzer struct {
 	warnings                   []Warning
 	inLambda                   bool // Database-query restricted collection or predicate context.
 	inTransaction              bool // true when checking inside a transaction block
+	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext
 	typePassDone               bool
 	loopDepth                  int      // Explicit loops reachable in the current execution scope.
@@ -169,6 +170,9 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 		for _, file := range files {
 			for _, model := range file.Models {
 				a.validateInheritedStoredFields(model)
+				if a.hasEncryptedFields {
+					a.validateEncryptedModelConstraints(model)
+				}
 				if len(model.Parents) > 0 {
 					a.validatePrimaryKeyFields(model)
 				}

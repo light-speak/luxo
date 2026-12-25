@@ -274,7 +274,7 @@ func (g *GeneratorContext) generateInstanceSaveWriter(b *strings.Builder, plan *
 		}
 		fmt.Fprintf(b, "builder.Set%s(%s) }\n", fieldName, argument)
 	}
-	b.WriteString("if len(builder.Sets) == 0 {\n")
+	writeStringParts(b, "if len(builder.", mutationSets(hasEncryptedFields(model.Fields)), ") == 0 {\n")
 	if hasFallibleSave(plan.setters) {
 		b.WriteString("if builder._prepareErr != nil { return nil,builder._prepareErr }\n")
 	}

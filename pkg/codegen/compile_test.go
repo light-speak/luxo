@@ -6574,13 +6574,13 @@ func TestIsHashField(t *testing.T) {
 			{Name: "password", Type: &ast.TypeRef{Name: "String"}, Directives: []*ast.Directive{{Name: "hash"}}},
 		},
 	}
-	if !isHashField(m, "password") {
+	if !isHashField(modelField(m, "password")) {
 		t.Error("password should be a hash field")
 	}
-	if isHashField(m, "name") {
+	if isHashField(modelField(m, "name")) {
 		t.Error("name should not be a hash field")
 	}
-	if isHashField(m, "missing") {
+	if isHashField(modelField(m, "missing")) {
 		t.Error("missing field should return false")
 	}
 }

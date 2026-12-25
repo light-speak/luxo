@@ -171,17 +171,17 @@ func (a *Analyzer) checkCRUDOrderArgument(argument *ast.NamedArg, fields, outer 
 	}
 }
 
-func (a *Analyzer) checkScopeOrders(file *ast.File) {
+func (a *Analyzer) checkScopeQueries(file *ast.File) {
 	for _, declaration := range file.Models {
 		for _, scope := range declaration.Scopes {
-			a.checkScopeOrderExpression(scope.Expr, a.types[declaration.Name])
+			a.checkScopeQueryExpression(scope.Expr, a.types[declaration.Name])
 		}
 	}
 }
 
 // Scope query modifiers form a single outer chain. Their values and predicates
 // are separate expressions, not additional modifiers of the scope's model.
-func (a *Analyzer) checkScopeOrderExpression(expression ast.Expr, model *ResolvedType) {
+func (a *Analyzer) checkScopeQueryExpression(expression ast.Expr, model *ResolvedType) {
 	for expression != nil {
 		call, ok := expression.(*ast.CallExpr)
 		if !ok {
@@ -200,6 +200,11 @@ func (a *Analyzer) checkScopeOrderExpression(expression ast.Expr, model *Resolve
 				a.checkQueryOrder(argument.Value, model)
 			}
 		}
+		if a.hasEncryptedFields && method == "where" && model != nil {
+			for _, argument := range call.Args {
+				a.checkEncryptedScopePredicate(argument, model)
+			}
+		}
 	}
 }
 
@@ -216,6 +221,7 @@ func (a *Analyzer) checkQueryOrder(expression ast.Expr, model *ResolvedType) {
 		}
 		if field != nil {
 			if storedOrderField(field) {
+				a.rejectEncryptedColumn(field, expression.GetPos(), "order")
 				return
 			}
 		} else if a.managedOrderField(model.Name, name) {
@@ -257,6 +263,9 @@ func (a *Analyzer) checkQueryArgument(call *ast.CallExpr, argument *ast.NamedArg
 	member, ok := call.Func.(*ast.MemberExpr)
 	if ok && member.Field == "where" && callType != nil && callType.Kind == TypeQueryBuilder {
 		if argument.Name != "" {
+			if a.hasEncryptedFields && callType.ModelType != nil {
+				a.rejectEncryptedColumn(callType.ModelType.LookupField(argument.Name), argument.Value.GetPos(), "where")
+			}
 			return a.checkExpr(argument.Value, outer)
 		}
 		return a.checkWhereArgument(argument.Value, scope, outer, callType.ModelType)
@@ -352,6 +361,9 @@ func (a *Analyzer) checkWhereExpression(expression ast.Expr, fields *Scope, valu
 		left = a.checkWhereExpression(binary.Left, fields, values)
 		right = a.checkWhereExpression(binary.Right, fields, values)
 	} else {
+		if a.hasEncryptedFields {
+			a.rejectEncryptedColumn(membershipField(binary.Left, values.parameter, values.model), binary.Left.GetPos(), "where")
+		}
 		left = a.checkExpr(binary.Left, fields)
 		right = a.checkExpr(binary.Right, values.forExpr(binary.Right))
 	}
@@ -364,6 +376,7 @@ func (a *Analyzer) checkWhereExpression(expression ast.Expr, fields *Scope, valu
 
 func (a *Analyzer) checkWhereValue(expression ast.Expr, fields *Scope, values *queryValueScope) *ResolvedType {
 	if field := membershipField(expression, values.parameter, values.model); field != nil {
+		a.rejectEncryptedColumn(field, expression.GetPos(), "where")
 		if !groupScalarField(field) {
 			a.addError(expression.GetPos(), "predicate requires a stored scalar field / 查询条件需要已存储的标量字段")
 		}
@@ -382,6 +395,7 @@ func (a *Analyzer) checkWhereStringCall(call *ast.CallExpr, fields *Scope, value
 		a.addError(call.Pos, "string predicate requires a stored String field / 字符串条件需要已存储的 String 字段")
 		return nil, true
 	}
+	a.rejectEncryptedColumn(field, member.Object.GetPos(), "where")
 	// SQL predicates inspect nullable columns; they do not dereference Go values.
 	a.checkExpr(member.Object, fields)
 	a.warnStringContains(member, field.Type)

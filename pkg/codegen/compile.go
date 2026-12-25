@@ -1607,7 +1607,7 @@ func (c *compiler) compileInstanceMethod(e *ast.CallExpr) string {
 		lastEffect := lastEffectfulArgument(e.Args)
 		for index, arg := range e.Args {
 			if arg.Name != "" {
-				val, _, _ := c.compileMutationArgument(model, arg, index < lastEffect)
+				val := c.compileMutationArgument(model, arg, index < lastEffect).value
 				sets = append(sets, fmt.Sprintf("lux.SetField{Col: %q, Val: %s}", c.generator.sqlColumn(arg.Name), val))
 			}
 		}
@@ -2179,58 +2179,45 @@ func (c *compiler) compileModifierMethod(b *strings.Builder, modelName string, l
 	}
 }
 
-// compileCreateLink compiles a create() link with @hash and nullable field handling.
+// compileCreateLink compiles a create() link with @hash, @encrypt and nullable field handling.
 func (c *compiler) compileCreateLink(b *strings.Builder, modelName string, link chainLink, isLast bool) {
 	m := c.models[modelName]
 	fmt.Fprintf(b, "app.%s.Create()", modelName)
 	lastEffect := lastEffectfulArgument(link.args)
 	for index, arg := range link.args {
-		val, prepared, hashed := c.compileMutationArgument(m, arg, index < lastEffect)
-		// Wrap with & if the model field is nullable (SetXxx expects pointer)
-		// but skip if the value is already a pointer (tracked via vars nullable flag)
-		if m != nil {
-			for _, f := range m.Fields {
-				if f.Name == arg.Name && f.Type != nil && f.Type.Nullable {
-					// Check if value expression is already a pointer (nullable)
-					// Uses NullableTag from semantic analyzer — zero guessing
-					alreadyPtr := prepared || hashed || arg.Value.IsNullable()
-					if !alreadyPtr {
-						// Also check vars map for API params
-						if ident, ok := arg.Value.(*ast.Ident); ok {
-							if vt, ok := c.vars[ident.Name]; ok && vt.nullable {
-								alreadyPtr = true
-							}
-						}
-					}
-					if !alreadyPtr {
-						// Plain identifiers (and hashed temp vars) are
-						// addressable; any other expression (literal, call
-						// like now(), binary op) must be hoisted into a temp
-						// var first — Go rejects taking the address of a
-						// non-addressable value.
-						_, isIdent := arg.Value.(*ast.Ident)
-						if isIdent || hashed {
-							val = "&" + val
-						} else {
-							tmp := fmt.Sprintf("%sPtr%d", arg.Name, c.ptrTmpCount)
-							c.ptrTmpCount++
-							c.write("%s := %s", tmp, val)
-							val = "&" + tmp
-						}
-					}
-					break
-				}
-			}
-		}
+		input := c.compileMutationArgument(m, arg, index < lastEffect)
+		val := input.value
 		setter := "Set"
-		if prepared || hashed {
+		if input.prepared {
 			setter = "setPrepared"
+		} else if f := input.field; f != nil && f.Type != nil && f.Type.Nullable {
+			val = c.nullableCreateArgument(arg, val)
 		}
 		fmt.Fprintf(b, ".%s%s(%s)", setter, str.Capitalize(arg.Name), val)
 	}
 	if isLast {
 		b.WriteString(".Exec(ctx)")
 	}
+}
+
+// Wrap with & if the model field is nullable (SetXxx expects pointer).
+// Skip if the expression or an API parameter is already a pointer.
+func (c *compiler) nullableCreateArgument(arg *ast.NamedArg, value string) string {
+	if arg.Value.IsNullable() {
+		return value
+	}
+	if ident, ok := arg.Value.(*ast.Ident); ok {
+		if vt, ok := c.vars[ident.Name]; ok && vt.nullable {
+			return value
+		}
+		return "&" + value
+	}
+	// Plain identifiers are addressable. Hoist literals, calls and other
+	// expressions into a temporary before taking an address.
+	tmp := fmt.Sprintf("%sPtr%d", arg.Name, c.ptrTmpCount)
+	c.ptrTmpCount++
+	c.write("%s := %s", tmp, value)
+	return "&" + tmp
 }
 
 // compileWhereChain compiles a where() link into the query builder.
@@ -2884,7 +2871,7 @@ func isCountedPaginationQuery(expr ast.Expr) bool {
 }
 
 // compileUpdateChain sends statically prepared values through the private query writer.
-// Checks @hash fields and auto-hashes values before update.
+// Prepare @hash and @encrypt values before update.
 func (c *compiler) compileUpdateChain(b *strings.Builder, modelName string, args []*ast.NamedArg, snapshot ...bool) {
 	model := c.models[modelName]
 	var sets []string
@@ -2898,16 +2885,14 @@ func (c *compiler) compileUpdateChain(b *strings.Builder, modelName string, args
 
 func (c *compiler) compileUpdateSet(model *ast.ModelDecl, arg *ast.NamedArg, capture, snapshot bool) string {
 	detach := snapshot && updateValueNeedsSnapshot(arg.Value)
-	value, prepared, hashed := c.compileMutationArgument(model, arg, capture && !detach)
-	if detach && !hashed {
-		field := modelField(model, arg.Name)
-		if field != nil && field.Type != nil {
-			actual := *field.Type
-			if !prepared && !actual.IsList {
-				actual.Nullable = arg.Value.IsNullable()
-			}
-			value = c.captureMutationStorage(value, &actual)
+	input := c.compileMutationArgument(model, arg, capture && !detach)
+	value := input.value
+	if field := input.field; detach && !input.protected && field != nil && field.Type != nil {
+		actual := *field.Type
+		if !input.prepared && !actual.IsList {
+			actual.Nullable = arg.Value.IsNullable()
 		}
+		value = c.captureMutationStorage(value, &actual)
 	}
 	return fmt.Sprintf("lux.SetField{Col: %q, Val: %s}", c.generator.sqlColumn(arg.Name), value)
 }
@@ -2963,17 +2948,8 @@ func (c *compiler) compileBulkMutationBase(b *strings.Builder, modelName string,
 }
 
 // isHashField checks if a model field has @hash directive.
-func isHashField(model *ast.ModelDecl, fieldName string) bool {
-	for _, f := range model.Fields {
-		if f.Name == fieldName {
-			for _, d := range f.Directives {
-				if d.Name == "hash" {
-					return true
-				}
-			}
-		}
-	}
-	return false
+func isHashField(field *ast.FieldDecl) bool {
+	return field != nil && hasDirective(field.Directives, "hash")
 }
 
 // compileTerminalMethod handles chain methods that terminate the chain and return a result.

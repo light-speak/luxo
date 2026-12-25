@@ -178,12 +178,13 @@ func GenerateHelmFilesWithOptions(result *semantic.Result, projectName string, o
 }
 
 type helmBackends struct {
-	selection    EntryBackends
-	nats         bool
-	redis        bool
-	rateLimit    bool
-	cache        bool
-	legacyEvents bool
+	selection       EntryBackends
+	nats            bool
+	redis           bool
+	rateLimit       bool
+	cache           bool
+	legacyEvents    bool
+	fieldEncryption bool
 }
 
 func renderHelmFiles(modules []moduleInfo, projectName string, backends helmBackends, apiTransport string) *HelmFiles {
@@ -193,6 +194,7 @@ func renderHelmFiles(modules []moduleInfo, projectName string, backends helmBack
 
 	// The normalized name contains only ASCII letters, digits, and hyphens.
 	projectName = normalizeChartName(projectName)
+	backends.fieldEncryption = modulesUseFieldEncryption(modules)
 	gatewayNATS := backends.selection.Events == "nats" && gatewayHasStreams(modules)
 	images := planDeploymentAliases(modules, "", "gateway")
 	names := planHelmResourceNames(modules, images)
@@ -238,6 +240,16 @@ const (
 		"  url: redis://redis:6379\n" + helmExistingSecret
 	helmNATSSettings  = "nats:\n  url: nats://nats:4222\n"
 	helmNATSReadiness = "  jetStreamReadiness: false\n"
+
+	helmFieldEncryptionValues = "fieldEncryption:\n" +
+		"  # Existing Secret with " + fieldEncryptionKeyEnv + " (32 bytes encoded as standard Base64).\n" +
+		helmExistingSecret + "\n"
+
+	helmFieldEncryptionEnvironment = "            - name: " + fieldEncryptionKeyEnv + "\n" +
+		"              valueFrom:\n" +
+		"                secretKeyRef:\n" +
+		`                  name: {{ required "set fieldEncryption.existingSecret" (get (.Values.fieldEncryption | default dict) "existingSecret") | quote }}` + "\n" +
+		"                  key: " + fieldEncryptionKeyEnv + "\n"
 )
 
 func helmValuesSize(modules []moduleInfo, projectName string, backends helmBackends, apiTransport string) int {
@@ -262,6 +274,9 @@ func helmValuesSize(modules []moduleInfo, projectName string, backends helmBacke
 	}
 	if backends.cache {
 		size += len(helmCacheValues)
+	}
+	if backends.fieldEncryption {
+		size += len(helmFieldEncryptionValues)
 	}
 	for _, m := range modules {
 		size += perModule + min(len(m.name), deployBufferHintLimit)
@@ -301,6 +316,9 @@ func generateValuesYAML(modules []moduleInfo, projectName string, backends helmB
   revision: ""
 
 `)
+	if backends.fieldEncryption {
+		b.WriteString(helmFieldEncryptionValues)
+	}
 	b.WriteString(helmShutdownValues)
 
 	// Gateway
@@ -1091,6 +1109,9 @@ func generateModuleDeployment(m moduleInfo, resource, image string, backends hel
 	// Reserve the fixed template, seven values references and five resource names.
 	size := 2368 + 7*min(len(m.name), deployBufferHintLimit) + 5*len(resource) + min(len(image), deployBufferHintLimit)
 	size += settings.helmEnvironmentSize()
+	if m.hasFieldEncryption {
+		size += len(helmFieldEncryptionEnvironment)
+	}
 	b := bytes.NewBuffer(make([]byte, 0, min(size, deployBufferHintLimit)))
 	writeHelmModulePod(b, m, resource)
 	b.WriteString("          image: \"{{ .Values.image.repository }}/")
@@ -1112,6 +1133,9 @@ func generateModuleDeployment(m moduleInfo, resource, image string, backends hel
 	b.WriteString("            - name: AUTO_MIGRATE\n")
 	b.WriteString(`              value: {{ include "luxo.moduleAutoMigrate" .Values.database | quote }}` + "\n")
 	settings.writeHelmEnvironment(b)
+	if m.hasFieldEncryption {
+		b.WriteString(helmFieldEncryptionEnvironment)
+	}
 	b.WriteString("            {{- include \"luxo.jwtEnvironment\" . | nindent 12 }}\n")
 	b.WriteString("          envFrom:\n")
 	b.WriteString(`            {{- include "luxo.environmentSources" . | nindent 12 }}` + "\n")

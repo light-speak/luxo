@@ -10,8 +10,10 @@ func hashVerificationParameters(name string) *ast.FnDecl {
 }
 
 // Resolve effective stored fields before injecting methods, including inherited fields.
-func effectiveHashFields(model *ResolvedType) []*FieldInfo {
+func effectiveStorageFields(model *ResolvedType, directive string) []*FieldInfo {
 	var fields []*FieldInfo
+	// A flat model already has unique names. Track overrides only across parents.
+	inherited := model != nil && len(model.Parents) != 0
 	seenNames := make(map[string]bool)
 	seenTypes := make(map[*ResolvedType]bool)
 	var visit func(*ResolvedType)
@@ -21,11 +23,16 @@ func effectiveHashFields(model *ResolvedType) []*FieldInfo {
 		}
 		seenTypes[typ] = true
 		for name, field := range typ.Fields {
-			if field.IsMethod || seenNames[name] {
+			if field.IsMethod {
 				continue
 			}
-			seenNames[name] = true
-			if hasDirective(field.Directives, "hash") {
+			if inherited {
+				if seenNames[name] {
+					continue
+				}
+				seenNames[name] = true
+			}
+			if hasDirective(field.Directives, directive) {
 				fields = append(fields, field)
 			}
 		}
@@ -38,7 +45,7 @@ func effectiveHashFields(model *ResolvedType) []*FieldInfo {
 }
 
 func (a *Analyzer) injectHashMethods(model *ResolvedType) {
-	for _, field := range effectiveHashFields(model) {
+	for _, field := range effectiveStorageFields(model, "hash") {
 		name := "verify" + str.Capitalize(field.Name)
 		if existing := model.LookupField(name); existing != nil && !existing.IsMethod {
 			a.addError(existing.Pos, "field '%s' conflicts with @hash injected method", name)

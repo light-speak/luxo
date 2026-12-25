@@ -724,3 +724,44 @@ func TestGatewayStartupAllocationApproval(t *testing.T) {
 		})
 	}
 }
+
+func TestCompilerDemoCryptoDiagnosticBudget(t *testing.T) {
+	const base = "ffae8b15a9c478f43d82ff2d4333d44257cba64b"
+	const linux = "goos: linux\ngoarch: amd64\n"
+	const sample = "AnalyzeDemoFile-2"
+	const pkg = "github.com/light-speak/luxo/pkg/semantic"
+	costs, err := loadApprovedCosts("approved-costs.json", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := costs[costKey{pkg, sample}]
+	if cost.ID != "compiler-demo-crypto-diagnostics-ffae8b15" || cost.Platform != "linux/amd64" ||
+		cost.MaxBytes != 11124 || cost.MaxAllocs != 0 || cost.MaxNanoseconds != 0 || len(cost.PlatformNanoseconds) != 0 {
+		t.Fatalf("unexpected diagnostic budget: %+v", cost)
+	}
+	for _, tc := range []struct {
+		name, baseline, benchmark, platform, timing string
+		primary, confirmation, allocs               float64
+		pass                                        bool
+	}{
+		{"observed", base, sample, linux, "~", 11113, 11118, -4, true},
+		{"ceiling", base, sample, linux, "~", 11124, 11124, 0, true},
+		{"other baseline", strings.Repeat("a", 40), sample, linux, "~", 11113, 11118, -4, false},
+		{"valid input", base, "Analyze-2", linux, "~", 11113, 11118, -4, false},
+		{"other platform", base, sample, "goos: darwin\ngoarch: arm64\n", "~", 11113, 11118, -4, false},
+		{"primary exceeded", base, sample, linux, "~", 11124.5, 11118, -4, false},
+		{"confirmation exceeded", base, sample, linux, "~", 11113, 11125, -4, false},
+		{"more allocations", base, sample, linux, "~", 11113, 11118, 1, false},
+		{"slower", base, sample, linux, "+6%", 11113, 11118, -4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := func(bytes float64) string {
+				return writeRunInput(t, tc.platform+allocationCostCSV(pkg, tc.benchmark, tc.timing, 336073, bytes, 2149, tc.allocs))
+			}
+			args := []string{"--approved-costs", "approved-costs.json", "--base-sha", tc.baseline, report(tc.primary), report(tc.confirmation)}
+			if err := run(args, io.Discard); (err == nil) != tc.pass {
+				t.Fatalf("gate error = %v, want pass=%t", err, tc.pass)
+			}
+		})
+	}
+}

@@ -1350,6 +1350,40 @@ func TestDeployComposeUsesGenerationBackendSelection(t *testing.T) {
 	}
 }
 
+func TestDeployPublishesOnlyFieldEncryptionSecretReferences(t *testing.T) {
+	prepareDeployProject(t, "example.com/deploy-probe")
+	const variable = "LUXO_FIELD_ENCRYPTION_KEY"
+	const placeholder = "deployment-test-placeholder"
+	t.Setenv(variable, placeholder)
+	writeCoverageFile(t, "origin/user.luxo", "model User @noTime { id: Int @id\n privateNote: String @encrypt\n}\n")
+
+	for _, target := range []string{"compose", "helm"} {
+		output, err := captureCLIResponse(t, func() error { return runDeploy(nil, []string{target}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(output, placeholder) {
+			t.Fatalf("%s printed the configured key", target)
+		}
+	}
+	assertDeployArtifactContains(t, "docker-compose.yml", "environment: "+variable,
+		variable+"_FILE: /run/secrets/luxo_field_encryption_key")
+	assertDeployArtifactContains(t, "deploy/helm/values.yaml", "fieldEncryption:")
+	const templates = "deploy/helm/templates/"
+	assertDeployArtifactContains(t, templates+"module-user-deployment.yaml", "name: "+variable, "key: "+variable)
+	for _, path := range []string{"docker-compose.yml", "Dockerfile", "deploy/helm/values.yaml",
+		templates + "module-user-deployment.yaml", templates + "module-post-deployment.yaml", templates + "secret.yaml",
+		templates + "configmap.yaml", templates + "gateway-deployment.yaml"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), placeholder) {
+			t.Errorf("%s embedded the configured key", path)
+		}
+	}
+}
+
 func TestDeployHelmUsesGenerationBackendSelection(t *testing.T) {
 	prepareDeployProject(t, "example.com/deploy-probe")
 	writeCoverageFile(t, "origin/watch.luxo", "api watchValue(): Int @stream @native\n")

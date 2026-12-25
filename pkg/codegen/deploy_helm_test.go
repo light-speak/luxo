@@ -626,6 +626,9 @@ func TestHelmRolloutTemplateAllocations(t *testing.T) {
 		{"module-stream", func() []byte {
 			return generateModuleDeployment(moduleInfo{name: "user", hasStreams: true}, "user", "user", helmBackends{selection: EntryBackends{Events: "nats"}})
 		}},
+		{"module-encrypted", func() []byte {
+			return generateModuleDeployment(moduleInfo{name: "vault", hasFieldEncryption: true}, "vault", "vault", helmBackends{})
+		}},
 		{"module-queue-cache", func() []byte {
 			return generateModuleDeployment(moduleInfo{name: long, hasCache: true}, long, long, helmBackends{selection: EntryBackends{Queue: "nats", Cache: "redis"}})
 		}},

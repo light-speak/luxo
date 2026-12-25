@@ -29,6 +29,15 @@ func automaticValueReference(field *ast.FieldDecl, expression string) string {
 // Automatic values share the typed preparation used by explicit setters.
 // A nested scope keeps the shared preparation temporaries local to each field.
 func writeAutomaticValue(b *strings.Builder, model string, field *ast.FieldDecl, expression, indent, onError string) string {
+	if encryptedField(field) {
+		value := automaticValueName(field)
+		fmt.Fprintf(b, "%svar %s %s\n", indent, value, resolveGoType(field.Type))
+		writeObjectDefaultAssignment(b, field, value, indent, nil)
+		fmt.Fprintf(b, "%s{\n", indent)
+		writeMutationPreparation(b, model, field, value, indent+"\t", onError)
+		fmt.Fprintf(b, "%s}\n", indent)
+		return value
+	}
 	if isAutomaticUUID(field) {
 		raw := automaticValueName(field) + "Raw"
 		fmt.Fprintf(b, "%s%s, err := %s\n%sif err != nil { %s }\n", indent, raw, expression, indent, onError)
@@ -66,6 +75,9 @@ func (g *GeneratorContext) writeAutomaticSet(b *strings.Builder, model string, f
 // Both DSL writes and the public query builder enter this method exactly once.
 func (g *GeneratorContext) generatePreparedQueryUpdate(b *strings.Builder, model, terminalSuffix, keyArgument string, fields []*ast.FieldDecl, directives ...[]*ast.Directive) {
 	writeQueryFacadeParts(b, "func (q *", model, "Query) updatePrepared(ctx context.Context, sets ...lux.SetField) (int64,error) {\n")
+	if hasEncryptedFields(fields) {
+		b.WriteString("\tif err:=luxocrypto.CheckFieldEncryption();err!=nil{return 0,err}\n")
+	}
 	if field := automaticUpdateField(fields, directives...); field != nil {
 		value := writeAutomaticValue(b, model, field, "time.Now()", "\t", "return 0, err")
 		fmt.Fprintf(b, "\tsets = append(sets, lux.SetField{Col: %q, Val: %s})\n", g.sqlColumn(field.Name), value)

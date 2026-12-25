@@ -94,7 +94,7 @@ func writeMutationValueRead(b *strings.Builder, field, key, goType, indent strin
 // belong to the completed validation phase.
 func generateMutationInputApply(b *strings.Builder, input mutationInputField, setter, indent string, modelNames ...string) {
 	field, outer := input.field, indent
-	if preparedMutationField(field) && strings.HasPrefix(setter, "Set") {
+	if preparedMutationField(field) && !encryptedField(field) && strings.HasPrefix(setter, "Set") {
 		setter = "setPrepared" + strings.TrimPrefix(setter, "Set")
 	}
 	if input.optional {
@@ -107,16 +107,18 @@ func generateMutationInputApply(b *strings.Builder, input mutationInputField, se
 		indent += "\t"
 	}
 	name := field.Name + "Val"
-	if fallibleSave(field) {
-		if len(modelNames) == 0 {
-			panic(&InternalCompilerError{Detail: "missing save model name"})
+	if !encryptedField(field) {
+		if fallibleSave(field) {
+			if len(modelNames) == 0 {
+				panic(&InternalCompilerError{Detail: "missing save model name"})
+			}
+			fmt.Fprintf(b, "%[1]sif _prepared, err := %[2]s(%[3]s); err != nil {\n%[1]s\treturn err\n%[1]s} else {\n%[1]s\t%[3]s = _prepared\n%[1]s}\n",
+				indent, saveBodyName(modelNames[0], field), name)
+		} else {
+			generateBeforeSave(b, field, name, indent)
 		}
-		fmt.Fprintf(b, "%[1]sif _prepared, err := %[2]s(%[3]s); err != nil {\n%[1]s\treturn err\n%[1]s} else {\n%[1]s\t%[3]s = _prepared\n%[1]s}\n",
-			indent, saveBodyName(modelNames[0], field), name)
-	} else {
-		generateBeforeSave(b, field, name, indent)
+		generateMutationHash(b, field, name, indent)
 	}
-	generateMutationHash(b, field, name, indent)
 	arg := name
 	if nullable && !field.Type.IsList {
 		// Only a present, non-null value needs an escaping setter argument.
@@ -169,11 +171,10 @@ func savePreparationName(model, field string) string {
 	return fmt.Sprintf("prepareSave%d%s%s", len(model), model, str.Capitalize(field))
 }
 
-// Compiled mutations apply conversion before hashing and preserve nullable storage.
-func (c *compiler) compileMutationValue(model *ast.ModelDecl, argument *ast.NamedArg) (string, bool) {
-	field := modelField(model, argument.Name)
+// Compiled mutations apply conversion before hashing or encryption and preserve nullable storage.
+func (c *compiler) compileMutationValue(model *ast.ModelDecl, field *ast.FieldDecl, argument *ast.NamedArg) (string, bool) {
 	if field == nil || !hasDirective(field.Directives, "beforeSave") {
-		if field != nil && field.Type != nil && (field.Type.IsList || field.Type.Nullable && hasDirective(field.Directives, "hash")) {
+		if field != nil && field.Type != nil && (field.Type.IsList || field.Type.Nullable && (hasDirective(field.Directives, "hash") || encryptedField(field))) {
 			return c.compileAssignedValue(argument.Value, field.Type), false
 		}
 		return c.compileExpr(argument.Value), false
@@ -211,7 +212,7 @@ func mutationSetterFields(fields []*ast.FieldDecl, primaryKey *ast.FieldDecl, up
 	return result
 }
 
-func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kind string, field *ast.FieldDecl, fallible bool) {
+func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kind string, field *ast.FieldDecl, fallible, encrypted bool) {
 	builder := model + kind + "Builder"
 	name, typ := str.Capitalize(field.Name), resolveGoType(field.Type)
 	writeStringParts(b, "func (b *", builder, ") Set", name, "(v ", typ, ") *", builder, " {\n")
@@ -224,9 +225,9 @@ func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kin
 		writeStringParts(b, "func (b *", builder, ") setPrepared", name, "(v ", typ, ") *", builder, " {\n")
 	}
 	if kind == "Create" {
-		b.WriteString("\tpg.SetCreateSlot(&b.CreateBase, &b._setSlot")
+		writeStringParts(b, "\tpg.SetCreateSlot(&b.", mutationBase("Create", encrypted), ", &b._setSlot")
 	} else {
-		b.WriteString("\tpg.SetUpdateSlot(&b.Sets, &b._setSlot")
+		writeStringParts(b, "\tpg.SetUpdateSlot(&b.", mutationSets(encrypted), ", &b._setSlot")
 	}
 	writeStringParts(b, name, ", ")
 	writeGoString(b, g.sqlColumn(field.Name))
@@ -250,41 +251,56 @@ func generateCreateManyAdd(b *strings.Builder, model string, fields []*ast.Field
 			name := str.Capitalize(field.Name)
 			fmt.Fprintf(b, "\t{ hashed, err := %s(input.%s); if err != nil { b._prepareErr = err; return b }; input.%s = hashed }\n", hashPreparationName(model, field), name, name)
 		}
+		if encryptedField(field) {
+			writePrepareEncryption(b, model, field, "input."+str.Capitalize(field.Name), "\t", "b._prepareErr = err; return b")
+		}
 	}
 	b.WriteString("\tb.rows = append(b.rows, input)\n\treturn b\n}\n\n")
 }
 
 // Unique temporaries keep repeated writes valid in the same generated Go scope.
-func (c *compiler) compileMutationHash(model *ast.ModelDecl, field, value string) (string, bool) {
-	if model == nil || !isHashField(model, field) {
-		return value, false
-	}
+func (c *compiler) compileProtectedValue(model *ast.ModelDecl, field *ast.FieldDecl, value string) string {
 	c.resultTmp++
-	name := fmt.Sprintf("hashed%s%d", str.Capitalize(field), c.resultTmp)
-	declaration := modelField(model, field)
-	if declaration != nil && declaration.Type != nil && declaration.Type.Nullable {
-		c.write("%s, err := %s(%s)", name, hashPreparationName(model.Name, declaration), value)
+	var name string
+	if encryptedField(field) {
+		name = fmt.Sprintf("_sealed%d", c.resultTmp)
+		c.write("%s, err := %s(%s)", name, sealFieldName(model.Name, field), value)
 	} else {
-		c.write("%s, err := luxocrypto.HashPassword(%s)", name, value)
+		name = fmt.Sprintf("hashed%s%d", str.Capitalize(field.Name), c.resultTmp)
+		if field.Type != nil && field.Type.Nullable {
+			c.write("%s, err := %s(%s)", name, hashPreparationName(model.Name, field), value)
+		} else {
+			c.write("%s, err := luxocrypto.HashPassword(%s)", name, value)
+		}
 	}
 	c.writeErrorGuard()
-	return name, true
+	return name
+}
+
+type compiledMutation struct {
+	field     *ast.FieldDecl
+	value     string
+	prepared  bool // The setter must not apply the hook or storage conversion again.
+	protected bool // A hash or ciphertext already owns its storage.
 }
 
 // Retain ordinary values before later arguments can modify their source storage.
-func (c *compiler) compileMutationArgument(model *ast.ModelDecl, argument *ast.NamedArg, capture bool) (string, bool, bool) {
-	value, prepared := c.compileMutationValue(model, argument)
-	value, hashed := c.compileMutationHash(model, argument.Name, value)
-	if capture && !prepared && !hashed {
+func (c *compiler) compileMutationArgument(model *ast.ModelDecl, argument *ast.NamedArg, capture bool) compiledMutation {
+	field := modelField(model, argument.Name)
+	value, prepared := c.compileMutationValue(model, field, argument)
+	if isHashField(field) || (field != nil && encryptedField(field)) {
+		return compiledMutation{field: field, value: c.compileProtectedValue(model, field, value), prepared: true, protected: true}
+	}
+	if capture && !prepared {
 		typ := c.goTypeForExpr(argument.Value)
-		if field := modelField(model, argument.Name); field != nil && field.Type != nil {
+		if field != nil && field.Type != nil {
 			declared := *field.Type
 			declared.Nullable = argument.Value.IsNullable()
 			typ = resolveGoType(&declared)
 		}
 		value = c.captureExpressionValue(argument.Value, value, typ)
 	}
-	return value, prepared, hashed
+	return compiledMutation{field: field, value: value, prepared: prepared}
 }
 
 func (c *compiler) captureMutationStorage(value string, typ *ast.TypeRef) string {
@@ -296,7 +312,7 @@ func (c *compiler) captureMutationStorage(value string, typ *ast.TypeRef) string
 }
 
 func preparedMutationField(field *ast.FieldDecl) bool {
-	return hasDirective(field.Directives, "beforeSave") || hasDirective(field.Directives, "hash")
+	return hasDirective(field.Directives, "beforeSave") || hasDirective(field.Directives, "hash") || encryptedField(field)
 }
 
 func writeSetterPreparation(b *strings.Builder, model string, field *ast.FieldDecl) {
@@ -312,5 +328,8 @@ func writeMutationPreparation(b *strings.Builder, model string, field *ast.Field
 	}
 	if hasDirective(field.Directives, "hash") {
 		fmt.Fprintf(b, "%shashed, err := %s(%s)\n%sif err != nil { %s }\n%s%s = hashed\n", indent, hashPreparationName(model, field), value, indent, onError, indent, value)
+	}
+	if encryptedField(field) {
+		writePrepareEncryption(b, model, field, value, indent, onError)
 	}
 }

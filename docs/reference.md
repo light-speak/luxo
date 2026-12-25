@@ -362,6 +362,45 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
   A lost reply can still cost a token. Reserve memory for `rl/luxo/v1/`
   keys because eviction or lost state can reset quotas.
 
+### Encrypted fields
+
+**Beta.2 and earlier builds with the original CRUD generator can store plaintext despite `@encrypt`.** Rebuild with the updated compiler and matching core and PostgreSQL modules. Inspect existing rows before switching over.
+
+```luxo
+model Customer {
+  id: Int @id
+  passport: String? @encrypt @hidden
+}
+```
+
+The generated writes encrypt stored `String` and `String?` fields after `@beforeSave`. Readers authenticate selected values before exposing them to application code. SQL `NULL` stays null and empty strings are encrypted. A corrupt value, legacy plaintext or a mismatched key fails the read. Use `@hidden` for response visibility and `@auth` plus ownership checks for access control. Use `@hash` for passwords.
+
+An `extend` declaration can read a public encrypted field without repeating `@encrypt`. In embedded mode the local scanner opens selected values. In a cluster the owner opens them, so a service that only reads them over RPC needs no field key. If the owner also uses `@hidden`, `@internal`, `@visible` or `@mask`, expose an authorized result from that module instead. The compiler rejects a direct projection that cannot enforce those rules consistently.
+
+`luxo migrate squash` preserves the encryption bindings recorded in migration state. Removing or moving a protected column requires a separate data migration.
+
+Use typed creates, filtered updates, instance updates, `save()` or the generated Go `CreateMany` builder. Protected columns cannot be keys, indexes, SQL filters, sort or aggregate expressions. The generated path uses randomized XChaCha20-Poly1305 and binds each value to its physical table and column. That binding does not identify a row. Direct SQL, logs, old backups and source literals need separate controls. Keep secrets out of defaults, which can appear in generated source and `luxo.lock`.
+
+Configure **one** of `LUXO_FIELD_ENCRYPTION_KEY` or `LUXO_FIELD_ENCRYPTION_KEY_FILE` for every writer, reader and conversion job. Supply the same 32 random bytes in standard padded Base64, as a value or a path to a file containing that value. Keep a recoverable copy in your secret manager. The generated Compose configuration mounts the value as a secret. In Helm, point `fieldEncryption.existingSecret` to an existing Secret whose `LUXO_FIELD_ENCRYPTION_KEY` entry contains the Base64 text. Changing this key alone makes existing data unreadable.
+
+#### Convert existing rows
+
+If your project predates lock v3, keep the original project, lock and migration history intact. Prepare the [v3 build](#wire-compatibility) in a separate working copy and verify it against a restored database first. The commands below convert field values only.
+
+1. Test a backup restore. Review `luxo gen` and `luxo migrate diff protect_fields` together. A create parameter with a literal default can move from database defaulting to service defaulting. Review the resulting contract change before proceeding.
+2. Stop old instances and all other writers. Keep the table offline through verification. Run the following with the upgraded CLI, the same project sources, database and key.
+
+```sh
+luxo migrate up
+luxo migrate encrypt
+luxo migrate encrypt --apply
+luxo migrate encrypt
+```
+
+3. Check that every column reports `legacy=0` and verify an authorized read with the new application. Resume traffic only after these checks. `migrate verify` checks the schema and migration history. It does not decrypt rows.
+
+The preview is read-only. Applying converts the declared columns in one transaction, locks out concurrent writes and authenticates existing ciphertext without rewriting it. The first conversion of an all-plaintext table cannot verify your choice of key. The converter rejects ambiguous `luxo:enc:` values, filtered views of rows, nonstandard tables, enabled UPDATE triggers or rules, and foreign keys on the protected columns. Resolve these conditions explicitly. Renaming a protected column, rotating keys or restoring plaintext requires a planned data migration. Automatic DOWN cannot reverse conversion.
+
 ### PostgreSQL migrations
 
 In PostgreSQL migrations, run each supported statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`, in its own numbered SQL file. For example, add the column in `002_add_column.sql` and create its index in `003_create_index.sql`. Write each `UP` or `DOWN` section as either ordinary transactional SQL or one standalone statement. Luxo validates the selected sections before applying or rolling back any migration. Rollback also checks each selected file against its recorded checksum when one exists. `luxo migrate up --dry-run` reads the pending plan without creating the history table or running migration SQL.

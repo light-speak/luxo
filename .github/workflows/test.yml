@@ -105,6 +105,7 @@ jobs:
       DATABASE_PREFIX: luxo_test
       DATABASE_SSL: disable
       LUXO_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/luxo_test?sslmode=disable
+      LUXO_ENCRYPT_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/luxo_encrypt_convert?sslmode=disable
       NATS_URL: nats://127.0.0.1:4222
       STORAGE_ENDPOINT: 127.0.0.1:9000
       STORAGE_REGION: us-east-1
@@ -196,6 +197,12 @@ jobs:
       - name: Cover Decimal coefficient storage on 32-bit Go
         if: env.LUXO_DOCS_ONLY != 'true'
         run: GOARCH=386 CGO_ENABLED=0 go test ./pkg/lux -run '^TestParseWideDecimal$' -coverprofile=.tmp/decimal-386-coverage.out -timeout=30s -count=1
+
+      - name: Create the field conversion test database
+        if: env.LUXO_DOCS_ONLY != 'true'
+        env:
+          PG_SERVICE: ${{ job.services.postgres.id }}
+        run: docker exec "$PG_SERVICE" createdb -U postgres luxo_encrypt_convert
 
       - name: Run CLI module tests
         if: env.LUXO_DOCS_ONLY != 'true'

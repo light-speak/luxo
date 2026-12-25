@@ -477,6 +477,15 @@ func (b *UpdateBase[T, ID]) ExecWhere(ctx context.Context, conditions ...lux.Con
 	if len(conditions) == 0 {
 		return b.Exec(ctx)
 	}
+	query, args := b.returningWhereSQL(conditions)
+	row, err := QueryRow(ctx, b.Db, b.Scan, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+func (b *UpdateBase[T, ID]) returningWhereSQL(conditions []lux.Condition) (string, []any) {
 	column := b.IDColumn
 	if column == "" {
 		column = "id"
@@ -485,9 +494,5 @@ func (b *UpdateBase[T, ID]) ExecWhere(ctx context.Context, conditions ...lux.Con
 	constraints[0] = lux.RawCondition(column+" = $1", b.ID)
 	constraints = append(constraints, conditions...)
 	query, args := lux.BuildUpdateSQL(b.Table, b.Sets, constraints)
-	result, err := QueryRow(ctx, b.Db, b.Scan, query+" RETURNING *", args...)
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return query + " RETURNING *", args
 }

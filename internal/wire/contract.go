@@ -95,7 +95,12 @@ type Missing struct {
 	Policy  Policy `json:"policy,omitzero"`
 }
 
+// String is for diagnostics. Compare the original values and keep their
+// canonical representation in the contract, but never log a string literal.
 func (m Missing) String() string {
+	if strings.HasPrefix(m.Default, "\"") {
+		return "default <redacted>"
+	}
 	if m.Default != "" {
 		return "default " + m.Default
 	}
