@@ -379,6 +379,12 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 - Redis 7+ 需允许 `SCRIPT LOAD`、`EVALSHA`、`TIME`、`GET` 和带 `PXAT` 的 `SET`。
   响应丢失时令牌可能已经扣除。请为 `rl/luxo/v1/` 的键预留内存，驱逐或丢失状态可能重置额度。
 
+### 发布前核对变更
+
+在[成员关系示例](../editors/vscode/examples/membership/)目录运行 `luxo lint --json` 查看诊断，用 `luxo context Account.teams` 查询这条关系。诊断的结构化范围从第 0 行、第 0 列开始，列按 UTF-16 代码单元计。`field.at` 等位置字符串采用 `路径:行:列`，行列从 1 开始，每个 Unicode 码点算一列。`luxo gen --check` 还会检查生成文件与源码是否一致。
+
+应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
+
 ### 字段加密
 
 **Beta.2 等使用旧生成器的项目即使声明了 `@encrypt`，自动 CRUD 也可能把明文写入数据库。** 请使用修复后的编译器和同版核心、PostgreSQL 模块重新生成服务。切换前先核对存量数据。

@@ -1,0 +1,109 @@
+package changes
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/light-speak/luxo/internal/compilerdiag"
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/cachepolicy"
+	"github.com/light-speak/luxo/pkg/lexer"
+	"github.com/light-speak/luxo/pkg/parser"
+	"github.com/light-speak/luxo/pkg/semantic"
+)
+
+func (r *Report) annotateContract(change *Change, before, after snapshot, targetSource *snapshotSource) bool {
+	compiled := targetSource.verify(after)
+	if compiled == nil {
+		return false
+	}
+	issues, err := compiled.Compare(before.lock, after.sources)
+	if err != nil {
+		return false
+	}
+	byBinding := make(map[binding][]compilerdiag.Issue, len(issues))
+	for _, issue := range issues {
+		key := binding{issue.Change.Path, issue.Code}
+		byBinding[key] = append(byBinding[key], issue)
+	}
+	seen := make(map[binding]bool, len(issues))
+	complete := len(issues) > 0
+	for index := range change.Details {
+		entry := &change.Details[index]
+		group := byBinding[entry.binding]
+		if len(group) != 1 {
+			continue
+		}
+		issue := group[0]
+		seen[entry.binding] = true
+		complete = r.attachLocation(change, entry, issue, after.sources) && complete
+	}
+	return complete && len(seen) == len(issues)
+}
+
+func (r *Report) attachLocation(change *Change, entry *Detail, issue compilerdiag.Issue, sources map[string]string) bool {
+	entry.Code = issue.Code
+	for _, method := range issue.Change.Affected {
+		entry.Affected = append(entry.Affected, safeName(method))
+	}
+	if _, found := sources[issue.File]; !found {
+		return false
+	}
+	entry.Path = issue.File
+	entry.Line = issue.Range.Start.Line + 1
+	entry.Range = &issue.Range
+	ref := r.record("target", "source_location", entry.Path, "候选声明", entry.Line)
+	if !slices.Contains(change.Evidence, ref) {
+		change.Evidence = append(change.Evidence, ref)
+	}
+	return !issue.Change.Incomplete
+}
+
+type snapshotSource struct {
+	checked  bool
+	compiled *compilerdiag.CompiledSnapshot
+}
+
+func (s *snapshotSource) verify(current snapshot) *compilerdiag.CompiledSnapshot {
+	if !s.checked {
+		s.compiled = compileSource(current)
+		s.checked = true
+	}
+	return s.compiled
+}
+
+func compileSource(target snapshot) *compilerdiag.CompiledSnapshot {
+	if len(target.sources) == 0 {
+		return nil
+	}
+	policies, valid := sourceCachePolicy(target.cache)
+	if !valid {
+		return nil
+	}
+	files := make([]*ast.File, 0, len(target.sources))
+	for _, path := range slices.Sorted(maps.Keys(target.sources)) {
+		tokens, lexErrors := lexer.New(target.sources[path], path).Tokenize()
+		if len(lexErrors) != 0 {
+			return nil
+		}
+		file, parseErrors := parser.New(tokens).Parse(path)
+		if len(parseErrors) != 0 {
+			return nil
+		}
+		files = append(files, file)
+	}
+	analyzed := semantic.AnalyzeWithOptions(files, semantic.Options{ModuleIsolation: true, CachePolicies: policies})
+	if len(analyzed.Errors) != 0 {
+		return nil
+	}
+	compiled, _ := compilerdiag.CompileSnapshot(analyzed, target.lock)
+	return compiled
+}
+
+func sourceCachePolicy(raw []byte) (*cachepolicy.Catalog, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	policies, err := cachepolicy.Parse(raw)
+	return policies, err == nil
+}
