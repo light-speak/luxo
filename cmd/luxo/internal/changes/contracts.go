@@ -3,6 +3,8 @@ package changes
 import (
 	"encoding/json/v2"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/light-speak/luxo/internal/wire"
 	"github.com/light-speak/luxo/pkg/lockfile"
@@ -26,56 +28,157 @@ func readContracts(artifacts map[string][]byte) (*lockfile.LockFile, *schema.Sch
 	if !matchesSchema(lf, doc) {
 		return nil, nil, fmt.Errorf("public API schema does not match the lock / 公开 API Schema 与锁不一致")
 	}
-	// Relation validation uses the model indexes. API-only snapshots already
-	// have the required visibility, IDs and types checked against the lock.
-	if len(doc.Models) != 0 {
-		if err := doc.Prepare(); err != nil {
-			return nil, nil, fmt.Errorf("invalid %s / Schema 校验失败", schemaPath)
-		}
+	// API identities and parameter IDs are checked against the validated lock.
+	// Offline comparison needs declaration checks, not serving indexes.
+	if err := doc.ValidateDeclarations(); err != nil {
+		return nil, nil, fmt.Errorf("invalid %s / Schema 校验失败", schemaPath)
 	}
-	if !matchesPublicRelations(lf, doc) {
-		return nil, nil, fmt.Errorf("public relation Schema metadata does not match the lock or is incomplete / 公开关系 Schema 与锁不一致或元数据缺失")
+	if err := validatePublicModels(lf, doc); err != nil {
+		return nil, nil, err
+	}
+	if err := validatePublicTypes(lf, doc); err != nil {
+		return nil, nil, err
 	}
 	return lf, doc, nil
 }
 
-func matchesPublicRelations(lf *lockfile.LockFile, doc *schema.Schema) bool {
+func validatePublicModels(lf *lockfile.LockFile, doc *schema.Schema) error {
 	for name, object := range lf.Models {
+		if object.Service == "" {
+			continue // Retired models retain numbering history only.
+		}
 		model := doc.Models[name]
-		for fieldName, field := range object.Fields {
-			if !publicRelation(field) {
-				continue
-			}
-			if model == nil || !matchesRelation(field, model.FieldByName(fieldName)) {
-				return false
-			}
+		if model == nil || model.Module != object.Service {
+			return publicModelMismatch(safeName(name))
+		}
+		if err := validatePublicModelFields(lf, object, model); err != nil {
+			return err
 		}
 	}
-	for name, model := range doc.Models {
-		object := lf.Models[name]
-		for _, field := range model.Fields {
-			if field.Relation && (object == nil || !publicRelation(object.Fields[field.Name])) {
-				return false
-			}
+	for name := range doc.Models {
+		if object := lf.Models[name]; object == nil || object.Service == "" {
+			return publicModelMismatch(safeName(name))
 		}
 	}
-	return true
+	return nil
 }
 
-func publicRelation(field lockfile.Field) bool {
-	return field.Role() == wire.Relation && (field.Access() == wire.Public || field.Access() == wire.Conditional)
+func validatePublicModelFields(lf *lockfile.LockFile, object *lockfile.ModelLock, model *schema.Model) error {
+	var primaryKey, markedKey string
+	var hasLockedKey bool
+	publicCount := 0
+	for name, locked := range object.Fields {
+		public := publicAccess(locked.Access())
+		if locked.Role() == wire.Key {
+			hasLockedKey = true
+			if public {
+				primaryKey = name
+			}
+		}
+		if public {
+			publicCount++
+		}
+	}
+	for i := range model.Fields {
+		field := &model.Fields[i]
+		locked, ok := object.Fields[field.Name]
+		if !ok || !matchesModelField(lf, locked, field) {
+			return publicModelMismatch(safeName(model.Name) + "." + safeName(field.Name))
+		}
+		if field.PrimaryKey {
+			if markedKey != "" {
+				return publicModelMismatch(safeName(model.Name))
+			}
+			markedKey = field.Name
+		}
+	}
+	if len(model.Fields) != publicCount {
+		return missingModelField(object, model)
+	}
+	// The lock records explicit @id. Conventional id and @serial do not
+	// establish a primary key in the lock.
+	if hasLockedKey && markedKey != primaryKey {
+		return publicModelMismatch(safeName(model.Name))
+	}
+	return nil
 }
 
-func matchesRelation(locked lockfile.Field, field *schema.Field) bool {
-	if field == nil || !field.Relation || field.Type != schema.FieldModel || field.ID != locked.ID ||
-		wireType(field.TypeName, field.IsList, field.Nullable) != locked.Type || field.LocalKey == "" {
+// Unique fields with matching names and different counts imply a missing
+// public field. Build the reverse index only for diagnostics.
+func missingModelField(object *lockfile.ModelLock, model *schema.Model) error {
+	found := make(map[string]bool, len(model.Fields))
+	for i := range model.Fields {
+		found[model.Fields[i].Name] = true
+	}
+	var missing string
+	for name, field := range object.Fields {
+		if publicAccess(field.Access()) && !found[name] && (missing == "" || name < missing) {
+			missing = name
+		}
+	}
+	return publicModelMismatch(safeName(model.Name) + "." + safeName(missing))
+}
+
+func publicModelMismatch(path string) error {
+	return fmt.Errorf("%s public model %s does not match the lock / 公开模型 Schema 与锁不一致，请核对同版生成产物", schemaPath, path)
+}
+
+func publicAccess(access wire.Access) bool {
+	return access == wire.Public || access == wire.Conditional
+}
+
+func matchesPublicField(lf *lockfile.LockFile, locked lockfile.Field, field *schema.Field, access wire.Access) bool {
+	return publicAccess(access) && field.ID == locked.ID &&
+		matchesWireType(locked.Type, field.TypeName, field.IsList, field.Nullable) &&
+		field.Type == publicModelFieldKind(lf, field.TypeName) &&
+		slices.Contains(field.Directives, "visible") == (access == wire.Conditional) &&
+		!slices.Contains(field.Directives, "hidden") && !slices.Contains(field.Directives, "internal")
+}
+
+func matchesModelField(lf *lockfile.LockFile, locked lockfile.Field, field *schema.Field) bool {
+	options := locked.Options()
+	return matchesPublicField(lf, locked, field, options.Access) &&
+		field.Module == options.Source &&
+		field.Computed == (options.Role == wire.Computed) &&
+		field.HasDefault == (options.Missing.Policy == wire.Unloaded) &&
+		field.Relation == (options.Role == wire.Relation) && (!field.Relation || hasRelationKeys(field))
+}
+
+var scalarSchemaFieldKinds = func() map[string]schema.FieldType {
+	// Use the Schema's own names for primitive wire kinds.
+	kinds := make(map[string]schema.FieldType)
+	for kind := schema.FieldInt; kind <= schema.FieldSealed; kind++ {
+		switch kind {
+		case schema.FieldEnum, schema.FieldModel, schema.FieldSealed:
+		default:
+			kinds[kind.String()] = kind
+		}
+	}
+	return kinds
+}()
+
+func publicModelFieldKind(lf *lockfile.LockFile, name string) schema.FieldType {
+	if lf.Enums[name] != nil {
+		return schema.FieldEnum
+	}
+	if typ := lf.Types[name]; typ != nil && typ.Kind == "sealed" {
+		return schema.FieldSealed
+	}
+	if kind, ok := scalarSchemaFieldKinds[name]; ok {
+		return kind
+	}
+	return schema.FieldModel
+}
+
+func hasRelationKeys(field *schema.Field) bool {
+	if field.LocalKey == "" {
 		return false
 	}
 	switch field.RelationKind {
 	case schema.RelationBelongsTo, schema.RelationHasMany, schema.RelationHasOne:
 		return field.RemoteKey != ""
 	case schema.RelationVia:
-		return true // Schema.Prepare verifies the two hops and their keys.
+		return true // ValidateDeclarations verifies the two hops and their keys.
 	default:
 		return false
 	}
@@ -111,7 +214,7 @@ func matchesSchema(lf *lockfile.LockFile, doc *schema.Schema) bool {
 		return false
 	}
 	for name, method := range lf.APIs {
-		if method.Access == "public" && !matchesAPI(name, method, doc.APIs[name]) {
+		if method.Access == "public" && !matchesAPI(lf, name, method, doc.APIs[name]) {
 			return false
 		}
 	}
@@ -123,20 +226,22 @@ func matchesSchema(lf *lockfile.LockFile, doc *schema.Schema) bool {
 	return true
 }
 
-func matchesAPI(name string, method *lockfile.APILock, api *schema.API) bool {
+func matchesAPI(lf *lockfile.LockFile, name string, method *lockfile.APILock, api *schema.API) bool {
 	if api == nil || api.Name != name || api.ID != method.ID || api.Internal || api.Module != method.Service ||
 		api.Stream != (method.Mode == "stream" || method.Mode == "nativeStream") ||
 		api.Paginated != (method.Mode == "page") ||
-		wireType(valueOr(api.ReturnType, "Void"), api.ReturnList, api.ReturnNullable) != method.Result ||
-		len(api.Params) != len(method.Params) {
+		!matchesWireType(method.Result, valueOr(api.ReturnType, "Void"), api.ReturnList, api.ReturnNullable) ||
+		len(api.Params) != len(method.Params) || !matchesQuery(lf, method, api) {
 		return false
 	}
 	seen := make(map[string]bool, len(api.Params))
 	for _, param := range api.Params {
 		field, present := method.Params[param.Name]
+		typeName := valueOr(param.TypeName, param.Type.String())
 		if seen[param.Name] || !present || param.ID != field.ID ||
 			param.HasDefault != field.Missing().Optional() ||
-			wireType(valueOr(param.TypeName, param.Type.String()), param.IsList, param.Nullable) != field.Type {
+			!matchesWireType(field.Type, typeName, param.IsList, param.Nullable) ||
+			param.Type != publicModelFieldKind(lf, typeName) {
 			return false
 		}
 		seen[param.Name] = true
@@ -144,14 +249,43 @@ func matchesAPI(name string, method *lockfile.APILock, api *schema.API) bool {
 	return true
 }
 
-func wireType(name string, list, nullable bool) string {
+func matchesQuery(lf *lockfile.LockFile, method *lockfile.APILock, api *schema.API) bool {
+	query := api.Query
+	if query == nil {
+		return len(method.Filters) == 0 && len(method.Sorters) == 0
+	}
+	if len(query.Filters) != len(method.Filters) || !matchesLockedValues(method.Sorters, query.Sorters) {
+		return false
+	}
+	model := lf.Models[api.ReturnType]
+	seen := make(map[string]bool, len(query.Filters))
+	for _, filter := range query.Filters {
+		operators, ok := method.Filters[filter.Field]
+		if !ok || seen[filter.Field] || model == nil || !matchesLockedValues(operators, filter.Operators) {
+			return false
+		}
+		field, ok := model.Fields[filter.Field]
+		if !ok || filter.Type != strings.TrimSuffix(field.Type, "?") {
+			return false
+		}
+		seen[filter.Field] = true
+	}
+	return true
+}
+
+func matchesWireType(locked, name string, list, nullable bool) bool {
+	base, lockedNullable := strings.CutSuffix(locked, "?")
+	if lockedNullable != nullable {
+		return false
+	}
+	lockedList := len(base) > 1 && base[0] == '[' && base[len(base)-1] == ']'
+	if lockedList != list {
+		return false
+	}
 	if list {
-		name = "[" + name + "]"
+		base = base[1 : len(base)-1]
 	}
-	if nullable {
-		name += "?"
-	}
-	return name
+	return base == name
 }
 
 func valueOr(value, fallback string) string {

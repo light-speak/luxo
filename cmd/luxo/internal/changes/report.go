@@ -105,7 +105,7 @@ func compare(before, after snapshot) Report {
 	storageOnly := report.compareStorage(before, after, lockEvidence, &baseSource, &targetSource)
 	implementationEvidence := report.compareImplementation(before, after, storageOnly)
 	report.Unknowns = append(report.Unknowns,
-		Unknown{"build-and-routing", "已核对锁和 Schema 的公开 API 及参数。实际路由、二进制注册和新旧调用组合需构建与实调。", append(lockEvidence, schemaEvidence...)},
+		Unknown{"build-and-routing", "已按各版锁核对公开 API、查询条件、模型字段、类型和枚举。实际路由、二进制注册和新旧调用组合需构建与实调。", append(lockEvidence, schemaEvidence...)},
 		Unknown{"business-behavior", "业务结果、权限、SQL 读写、事件及存量客户端依赖独立验收。", evidenceOr(implementationEvidence, lockEvidence)},
 		Unknown{"deployment", "部署顺序、存量数据与回退需核对环境和受支持的调用方。", schemaEvidence},
 	)

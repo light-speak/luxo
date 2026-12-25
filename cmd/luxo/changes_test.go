@@ -85,6 +85,60 @@ func TestChangesDoesNotAttributeStaleSource(t *testing.T) {
 	}
 }
 
+func TestChangesRejectsStaleGeneratedModelSchema(t *testing.T) {
+	const origin = "origin/shop.luxo"
+	const schemaPath = "luxo.schema.json"
+	const old = `model Product @noTime { id: Int @id label: String }
+api getProduct(id: Int): Product { return Product.find(id: id) }`
+	writeGlobalGenerationProject(t, map[string]string{"shop": old})
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	stale := contractFile(t, schemaPath)
+	writeCoverageFile(t, origin, strings.Replace(old, "label: String", "label: String price: Int?", 1))
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	current := t.TempDir()
+	for _, path := range []string{origin, "luxo.lock", schemaPath} {
+		putChangesFile(t, current, path, string(contractFile(t, path)))
+	}
+	executeChanges(t, "--base-dir", current, "--target-dir", current)
+	writeCoverageFile(t, schemaPath, string(stale))
+	expectSchemaMismatch(t, "Product.price", "--base-dir", current)
+	if !bytes.Equal(contractFile(t, schemaPath), stale) || !bytes.Equal(contractFile(t, "luxo.lock"), contractFile(t, filepath.Join(current, "luxo.lock"))) {
+		t.Fatal("changes rewrote the snapshot artifacts")
+	}
+
+	// A stale committed Schema must still fail when the working copy has
+	// already been repaired. Neither side may fall back to disk.
+	t.Chdir(current)
+	runChangesGit(t, current, "init", "-q")
+	good := changesRevision(t, current, "valid", "refs/heads/valid")
+	updated := contractFile(t, schemaPath)
+	writeCoverageFile(t, schemaPath, string(stale))
+	bad := changesRevision(t, current, "stale", "refs/heads/stale")
+	writeCoverageFile(t, schemaPath, string(updated))
+	expectSchemaMismatch(t, "Product.price", "--from", good, "--to", bad)
+	expectSchemaMismatch(t, "Product.price", "--from", bad, "--to", good)
+	if !bytes.Equal(contractFile(t, schemaPath), updated) {
+		t.Fatal("changes changed the working copy while reading Git revisions")
+	}
+}
+
+func expectSchemaMismatch(t *testing.T, member string, args ...string) {
+	t.Helper()
+	cmd := newChangesCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "luxo.schema.json") ||
+		!strings.Contains(err.Error(), member) || out.Len() != 0 {
+		t.Fatalf("stale model Schema yielded %q / %v", out.String(), err)
+	}
+}
+
 func TestChangesRejectsPartialOrConflictingInvocation(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"--base-dir", filepath.Join(t.TempDir(), "missing")}, {"--to", "HEAD"}, {"--target-dir", "."}, {"--from="}, {"--from", "HEAD", "--to="},

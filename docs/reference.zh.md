@@ -383,7 +383,7 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 在[成员关系示例](../editors/vscode/examples/membership/)目录运行 `luxo lint --json` 查看诊断，用 `luxo context Account.teams` 查询这条关系。JSON 行列从零开始，列按 UTF-16 代码单元计算。`luxo gen --check` 还会检查生成文件与源码是否一致。
 
-应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
+应用已提交 v3 `luxo.lock` 和 `luxo.schema.json` 时，运行 `luxo changes --from HEAD > changes.json` 比较当前提交与工作目录。可用 `--to` 指定另一份本地提交，或用 `--base-dir` 和 `--target-dir` 比较两个项目目录。两份快照都要先用对应工具链生成。公开 Schema 中的 API 签名、筛选和排序条件、模型字段、类型、sealed 变体或枚举成员与同份快照的锁不一致时，命令会报错并停止输出报告。要核对生成文件与源码是否一致，在各项目中运行 `luxo gen --check`。将 JSON 导入 Studio 查看契约差异。数据库迁移、实际部署和业务结果需单独验证。
 
 ### 字段加密
 

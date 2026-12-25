@@ -283,6 +283,35 @@ func TestFieldTypeUnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestFieldTypeGeneratedJSON(t *testing.T) {
+	for kind := FieldInt; kind <= FieldSealed; kind++ {
+		raw, err := kind.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got FieldType
+		if allocs := testing.AllocsPerRun(100, func() {
+			if err := got.UnmarshalJSON(raw); err != nil || got != kind {
+				t.Fatalf("generated token %s decoded as %v: %v", raw, got, err)
+			}
+		}); allocs != 0 {
+			t.Fatalf("generated token %s took %v allocations", raw, allocs)
+		}
+	}
+	for _, input := range []string{`"\u0053tring"`, " \t\"String\"\n"} {
+		var got FieldType
+		if err := got.UnmarshalJSON([]byte(input)); err != nil || got != FieldString {
+			t.Fatalf("valid JSON %q decoded as %v: %v", input, got, err)
+		}
+	}
+	for _, input := range []string{`"String" "Int"`, `"Str\ing"`, `"Unknown"`, `"Int'`, `'Int"`, `null`, ""} {
+		got := FieldSealed
+		if err := got.UnmarshalJSON([]byte(input)); err == nil || got != FieldSealed {
+			t.Fatalf("invalid JSON field type %q accepted or changed receiver", input)
+		}
+	}
+}
+
 func TestModelPrimaryKeyFallbackAndExtendMetadata(t *testing.T) {
 	s := New()
 	for _, model := range []*Model{

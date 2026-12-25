@@ -411,7 +411,7 @@ LUXO_RATE_LIMIT_NAMESPACE=shop:production
 
 From the [membership project](../editors/vscode/examples/membership/), run `luxo lint --json` for diagnostics and `luxo context Account.teams` to look up the relation. JSON locations start at zero and columns count UTF-16 code units. `luxo gen --check` also checks whether generated files match the source.
 
-For an application with a committed v3 `luxo.lock` and `luxo.schema.json`, run `luxo changes --from HEAD > changes.json` to compare that commit to your working directory. Use `--to` for another local revision, or `--base-dir` and `--target-dir` for two project directories. Generate both snapshots with the matching toolchain first. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
+For an application with a committed v3 `luxo.lock` and `luxo.schema.json`, run `luxo changes --from HEAD > changes.json` to compare that commit to your working directory. Use `--to` for another local revision, or `--base-dir` and `--target-dir` for two project directories. Generate both snapshots with the matching toolchain first. If the public Schema disagrees with its lock on API signatures, filters, sort fields, model fields, types, sealed variants or enum members, the command exits with an error and emits no report. Run `luxo gen --check` in each project to also verify the generated files against the source. Import the JSON into Studio to review the contract changes. Verify database migrations, deployment and business results separately.
 
 ### Encrypted fields
 

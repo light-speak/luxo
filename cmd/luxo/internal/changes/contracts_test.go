@@ -1,7 +1,10 @@
 package changes
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +16,154 @@ import (
 	"github.com/light-speak/luxo/pkg/parser"
 	"github.com/light-speak/luxo/pkg/semantic"
 )
+
+const publicModelFixture = `enum State { Live Draft }
+type Profile { city: String }
+sealed Marker { Point(x: Int) Line(length: Int) }
+model Product @noTime {
+  id: Int @id
+  price: Int?
+  tags: [String]
+  hidden: String @hidden
+  internal: String @internal
+  conditional: String? @visible(true)
+  state: State
+  stocks: [PrivateStock] @by(id -> productId)
+  val stockCount: Int get @count(stocks)
+}
+model PrivateStock @noTime { id: Int productId: Int quantity: Int @internal }
+model History @soft { id: Int @id }
+model SerialStock @noTime { serialNumber: Int @serial id: Int }
+model HiddenPrimary @noTime { secretKey: Int @id @hidden label: String }
+api getProduct(id: Int): Product { return Product.find(id: id) }`
+
+func TestCompareValidatesPublicModelFields(t *testing.T) {
+	project := compiledProject(t, publicModelFixture)
+	for _, test := range []struct {
+		name, member, side string
+		mutate             func(*schema.Schema)
+	}{
+		{"missing field", "Product.price", "target", func(doc *schema.Schema) {
+			model := doc.Models["Product"]
+			model.Fields = slices.DeleteFunc(model.Fields, func(field schema.Field) bool { return field.Name == "price" })
+		}},
+		{"extra field", "Product.removed", "baseline", func(doc *schema.Schema) {
+			doc.Models["Product"].Fields = append(doc.Models["Product"].Fields, schema.Field{ID: 997, Name: "removed", Type: schema.FieldInt, TypeName: "Int"})
+		}},
+		{"wrong field ID", "Product.price", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").ID = 997 }},
+		{"wrong field type", "Product.price", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").TypeName = "String" }},
+		{"wrong field kind", "Product.price", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").Type = schema.FieldString }},
+		{"wrong nullability", "Product.price", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").Nullable = false }},
+		{"nullability smuggled into type name", "Product.price", "target", func(doc *schema.Schema) {
+			field := doc.Models["Product"].FieldByName("price")
+			field.TypeName, field.Type, field.Nullable = "Int?", schema.FieldModel, false
+		}},
+		{"wrong computed role", "Product.stockCount", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("stockCount").Computed = false }},
+		{"wrong conditional access", "Product.conditional", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("conditional").Directives = nil }},
+		{"wrong omission flag", "Product.price", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").HasDefault = false }},
+
+		{"missing explicit primary key", "Product", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("id").PrimaryKey = false }},
+		{"multiple primary key flags", "Product", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("price").PrimaryKey = true }},
+		{"missing local relation key", "Product.stocks", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("stocks").LocalKey = "" }},
+		{"wrong cardinality", "Product.tags", "target", func(doc *schema.Schema) { doc.Models["Product"].FieldByName("tags").IsList = false }},
+		{"hidden field exposed", "Product.hidden", "target", func(doc *schema.Schema) {
+			doc.Models["Product"].Fields = append(doc.Models["Product"].Fields, schema.Field{ID: 997, Name: "hidden", Type: schema.FieldString, TypeName: "String"})
+		}},
+		{"internal field exposed on an unused model", "PrivateStock.quantity", "target", func(doc *schema.Schema) {
+			doc.Models["PrivateStock"].Fields = append(doc.Models["PrivateStock"].Fields, schema.Field{ID: 997, Name: "quantity", Type: schema.FieldInt, TypeName: "Int"})
+		}},
+		{"missing model", "Product", "target", func(doc *schema.Schema) { delete(doc.Models, "Product") }},
+		{"extra model", "Retired", "target", func(doc *schema.Schema) { doc.Models["Retired"] = &schema.Model{Name: "Retired", Module: "shop"} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			altered := compiledProject(t, publicModelFixture)
+			editPublicModelSchema(t, altered, test.mutate)
+			baseline, target := project, altered
+			if test.side == "baseline" {
+				baseline, target = target, baseline
+			}
+			report, err := Compare(t.Context(), Input{Directory: baseline}, Input{Directory: target})
+			if err == nil || !strings.Contains(err.Error(), "read "+test.side) ||
+				!strings.Contains(err.Error(), schemaPath) || !strings.Contains(err.Error(), test.member) || report.FormatVersion != 0 {
+				t.Fatalf("bad Schema yielded a report: %+v / %v", report, err)
+			}
+		})
+	}
+}
+
+func TestCompareAcceptsReorderedPublicModelSchema(t *testing.T) {
+	base, target := compiledProject(t, publicModelFixture), compiledProject(t, publicModelFixture)
+	editPublicModelSchema(t, target, func(doc *schema.Schema) {
+		for _, model := range doc.Models {
+			slices.Reverse(model.Fields)
+		}
+	})
+	if report := compareFixtures(t, base, target); len(report.Changes) != 0 {
+		t.Fatalf("field order or JSON formatting changed the comparison: %+v", report)
+	}
+}
+
+func TestPublicModelFieldKindUsesNumberedDeclarations(t *testing.T) {
+	project := compiledProject(t, publicModelFixture)
+	locked, err := lockfile.LoadExisting(filepath.Join(project, lockPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]schema.FieldType{
+		"Int": schema.FieldInt, "State": schema.FieldEnum, "Marker": schema.FieldSealed, "Profile": schema.FieldModel,
+	} {
+		if got := publicModelFieldKind(locked, name); got != want {
+			t.Errorf("public field kind for %s = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestCompareAcceptsRetiredModelNumbering(t *testing.T) {
+	const next = `api quantity(): Int { return 1 }`
+	base := compiledProject(t, `model Retired @noTime { id: Int @id }`+"\n"+next)
+	working, err := lockfile.LoadExisting(filepath.Join(base, lockPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := compiledProjectWithLock(t, next, working)
+	current, err := lockfile.LoadExisting(filepath.Join(target, lockPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retired := current.Models["Retired"]; retired == nil || retired.Service != "" {
+		t.Fatalf("fixture did not retain retired numbering: %+v", retired)
+	}
+	compareFixtures(t, base, target)
+	old, err := os.ReadFile(filepath.Join(base, schemaPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeArtifact(t, target, schemaPath, string(old))
+	if _, err := Compare(t.Context(), Input{Directory: base}, Input{Directory: target}); err == nil || !strings.Contains(err.Error(), "Retired") {
+		t.Fatalf("Schema retained a retired model: %v", err)
+	}
+}
+
+func editPublicModelSchema(t *testing.T, dir string, mutate func(*schema.Schema)) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, schemaPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc schema.Schema
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	mutate(&doc)
+	altered, err := json.MarshalIndent(&doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeArtifact(t, dir, schemaPath, string(altered))
+}
 
 func TestCompareAcceptsGeneratedCRUDOmissionRules(t *testing.T) {
 	const source = `model Order @noTime @crud {id: Int @id title: String note: String?}
@@ -68,6 +219,44 @@ func compiledProjectWithLock(t testing.TB, source string, lf *lockfile.LockFile)
 	writeArtifact(t, dir, lockPath, string(encoded))
 	writeArtifact(t, dir, schemaPath, string(doc))
 	return dir
+}
+
+func TestCompareRejectsStalePublicQueryFields(t *testing.T) {
+	const source = `model Order @noTime @crud {
+  id: Int @id label: String @filterable @sortable value: Int? @filterable @sortable
+}`
+	base := compiledProject(t, source)
+	for _, tc := range []struct {
+		name string
+		edit func(*schema.API)
+	}{
+		{"missing", func(api *schema.API) { api.Query = nil }},
+		{"removed filter", func(api *schema.API) { api.Query.Filters = api.Query.Filters[:1] }},
+		{"duplicate filter", func(api *schema.API) { api.Query.Filters[1] = api.Query.Filters[0] }},
+		{"unknown filter", func(api *schema.API) { api.Query.Filters[0].Field = "previous" }},
+		{"wrong filter type", func(api *schema.API) { api.Query.Filters[0].Type = "Float" }},
+		{"wrong operator", func(api *schema.API) { api.Query.Filters[1].Operators[0] = "contains" }},
+		{"wrong sort field", func(api *schema.API) { api.Query.Sorters[0] = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := compiledProject(t, source)
+			editPublicModelSchema(t, dir, func(doc *schema.Schema) { tc.edit(doc.APIs["listOrders"]) })
+			input := Input{Directory: dir}
+			if report, err := Compare(t.Context(), Input{Directory: base}, input); err == nil || report.FormatVersion != 0 {
+				t.Fatalf("accepted stale query capabilities: %v", err)
+			}
+		})
+	}
+	next := compiledProject(t, source)
+	editPublicModelSchema(t, next, func(doc *schema.Schema) {
+		query := doc.APIs["listOrders"].Query
+		slices.Reverse(query.Sorters)
+		slices.Reverse(query.Filters[0].Operators)
+		slices.Reverse(query.Filters)
+	})
+	if changes := compareFixtures(t, base, next).Changes; len(changes) != 0 {
+		t.Fatalf("declaration order changed the contract: %+v", changes)
+	}
 }
 
 func TestComparePreservesRetiredNumberingAndQueryChanges(t *testing.T) {
