@@ -30,6 +30,31 @@ describe('QueryClient', () => {
     await expect(second).resolves.toBe('ready')
   })
 
+  it('notifies subscribers after publishing each new shared request', async () => {
+    const client = new QueryClient({ staleTime: Infinity })
+    const result = deferred<string>()
+    const options = { queryKey: ['status'], queryFn: vi.fn(() => result.promise) }
+    const requests: Promise<string>[] = []
+    const events: string[] = []
+    const listener = client.subscribe(options.queryKey, event => {
+      events.push(event.type)
+      if (client.getQueryState(options.queryKey).isFetching) requests.push(client.fetchQuery(options))
+    })
+
+    const first = client.fetchQuery(options)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toBe(first)
+    expect(options.queryFn).toHaveBeenCalledOnce()
+    expect(events).toEqual(['fetching'])
+
+    result.resolve('ready')
+    await expect(first).resolves.toBe('ready')
+    await expect(client.fetchQuery(options)).resolves.toBe('ready')
+    expect(events).toEqual(['fetching', 'updated'])
+    expect(options.queryFn).toHaveBeenCalledOnce()
+    listener()
+  })
+
   it('does not reuse completed data with the zero-cache defaults', async () => {
     const client = new QueryClient()
     const queryFn = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(2)
@@ -181,6 +206,18 @@ describe('QueryClient', () => {
       queryFn: async () => { throw new Error('offline') },
     })).resolves.toBeUndefined()
     expect(client.getQueryState(['prefetch']).error?.message).toBe('offline')
+  })
+
+  it('keeps an unobserved prefetched result for its configured gcTime', async () => {
+    vi.useFakeTimers()
+    const client = new QueryClient()
+    const queryKey = ['project', 1]
+    await client.prefetchQuery({ queryKey, queryFn: async () => 'prefetched', gcTime: 60_000, staleTime: 10_000 })
+
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(client.getQueryData(queryKey)).toBe('prefetched')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(client.getQueryData(queryKey)).toBeUndefined()
   })
 
   it('keeps active subscriptions attached when cached data is removed', async () => {

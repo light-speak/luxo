@@ -411,6 +411,9 @@ box values; they are not an unconditional zero-allocation guarantee.
 
 ## WebSocket / 订阅
 
+The default Luvia gateway upgrades WebSocket connections on the same `/luvia`
+path used for HTTP. 默认网关的 WebSocket 与 HTTP 使用同一个 `/luvia` 路径。
+
 An authenticated connection closed with code `4001` ends calls and subscriptions
 already sent on that socket with an authentication error. Configure `LuxoWebSocket(onTokenExpired =
 { refreshAccessToken() })` to obtain a new access token before reconnecting. Old calls
@@ -423,7 +426,7 @@ reconnecting with the expired credential; `setToken` replaces it explicitly.
 
 
 ```kotlin
-val ws = LuxoWebSocket("ws://localhost:4000/luvia/ws")
+val ws = LuxoWebSocket("ws://localhost:4000/luvia")
 ws.connect()
 val cancel = ws.subscribe("liveTraces", { it }, mapOf("projectId" to 1L)) { data ->
     println("Trace: $data")

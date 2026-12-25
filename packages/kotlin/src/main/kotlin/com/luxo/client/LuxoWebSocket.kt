@@ -25,7 +25,7 @@ private val DRAIN_ACK = byteArrayOf(0x21).toByteString()
  * - Subscription API for streaming data
  *
  * Usage:
- *   val ws = LuxoWebSocket("ws://localhost:4000/luvia/ws")
+ *   val ws = LuxoWebSocket("ws://localhost:4000/luvia")
  *   ws.connect()
  *   val result = ws.call("getUser", mapOf("id" to 1))  // RPC over WS
  *   ws.subscribe("liveTraces", { it }, mapOf("projectId" to 1)) { data -> ... }

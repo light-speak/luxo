@@ -157,20 +157,27 @@ This example assumes `createProject(name: String)` returns a project with `id` a
 `QueryClient` owns in-flight requests and optional memory caching. Completed responses are not retained by default.
 
 ```tsx
-const queryClient = new QueryClient({ staleTime: 0, gcTime: 0 })
+const queryClient = new QueryClient()
 
-queryClient.prefetchQuery({
+await queryClient.prefetchQuery({
   queryKey: ['project', id],
   queryFn: ({ signal }) => fetchProject(id, signal),
   staleTime: 10_000,
+  gcTime: 60_000,
 })
+```
 
+The prefetch example keeps the unobserved result in memory for 60 seconds. Pass the same `staleTime` to the consuming hook to reuse the result without fetching again for the first 10 seconds.
+
+```tsx
 queryClient.invalidateQueries({ queryKey: ['project'] })
 queryClient.cancelQueries({ queryKey: ['project', id], exact: true })
 queryClient.setQueryData(['project', id], updatedProject)
 ```
 
 Supported operations include `fetchQuery`, `prefetchQuery`, `getQueryData`, `getQueryState`, `setQueryData`, `invalidateQueries`, `cancelQueries`, `removeQueries`, and `clear`.
+
+Enabled hooks on the same client and key share `loading` during a manual refresh. Disabled hooks receive cache updates and stay idle unless they call `refetch()` themselves.
 
 Invalidation retires any matching in-flight read before subscribed hooks refetch. Hooks with the same key share the replacement read, and a retired read cannot update the cache. A batch of overlapping filters invalidates each matching key once.
 
