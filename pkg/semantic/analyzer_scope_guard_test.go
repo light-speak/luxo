@@ -34,6 +34,7 @@ func TestScopeQueryPreservesValidForms(t *testing.T) {
 	for _, expression := range []string{
 		`where`,
 		`where()`,
+		`where(active && !it.active)`,
 		`orderBy().limit(2)`,
 		`limit(2).where(id > 0)`,
 		`offset(START).where(id > 0).limit(1)`,
@@ -41,9 +42,109 @@ func TestScopeQueryPreservesValidForms(t *testing.T) {
 	} {
 		t.Run(expression, func(t *testing.T) {
 			expectNoErrors(t, analyze(t, `val START = 1
-model Item @noTime { id: Int @id scope visible = `+expression+` }
+model Item @noTime { id: Int @id active: Boolean scope visible = `+expression+` }
 api scoped(): [Item] @scope(visible) { return Item.all() }`))
 		})
+	}
+}
+
+func TestScopeWhereResolvesBoundSQLValues(t *testing.T) {
+	for _, sample := range []struct {
+		name, declaration, tag string
+	}{
+		{"named load", `= where(id: Flag.load(42)?.value ?: 1)`, "Int"},
+		{"comparison load", `= where(id <= (Flag.load(42)?.value ?: 1))`, "Int"},
+		{"lambda string", `= where { row -> row.title.startsWith(Flag.load(42)?.label ?: "") }`, "String"},
+		{"enum value", `= where(status: Status.OPEN)`, "Status"},
+		{"named value membership", `= where(active: Flag.find(id: 42).value in [1])`, "Boolean"},
+		{"parameter and timestamp", `(days: Int) = where(createdAt > now() - days.days)`, "DateTime"},
+		{"identity", `= where(id == my.id)`, "Int"},
+		{"boolean value", `= where(allows())`, "Boolean"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, `enum Status { OPEN CLOSED }
+model Flag @noTime { id: Int @id value: Int label: String }
+model Article { id: Int @id title: String status: Status active: Boolean scope allowed `+sample.declaration+` }
+fn allows(): Boolean { return true }`)
+			expectNoErrors(t, result)
+			where := result.Files[0].Models[1].Scopes[0].Expr.(*ast.CallExpr)
+			argument := where.Args[0]
+			value := argument.Value
+			if argument.Name == "" {
+				if lambda, ok := value.(*ast.LambdaExpr); ok {
+					body, _ := lambda.SingleExpression()
+					value = body.(*ast.CallExpr).Args[0].Value
+				} else if binary, ok := value.(*ast.BinaryExpr); ok {
+					value = binary.Right
+				}
+			}
+			if value.GetTypeTag() != sample.tag || value.IsNullable() || value.IsListType() {
+				t.Fatalf("scope value must resolve to %s, got %s (nullable %v, list %v)", sample.tag, value.GetTypeTag(), value.IsNullable(), value.IsListType())
+			}
+			if choice, ok := value.(*ast.ElvisExpr); ok {
+				member := choice.Left.(*ast.MemberExpr)
+				load := member.Object.(*ast.CallExpr)
+				if member.GetTypeTag() != sample.tag || !member.IsNullable() || load.GetTypeTag() != "Flag" || !load.IsNullable() || !load.IsModelType() {
+					t.Fatalf("safe member and load must retain their nullable types, got %#v and %#v", member, load)
+				}
+			}
+		})
+	}
+}
+
+func TestScopeWhereRejectsInvalidBoundSQLValues(t *testing.T) {
+	for _, sample := range []struct{ expression, diagnostic string }{
+		{`where(id: Flag.load("bad")?.value ?: 1)`, "load key expects 'Int'"},
+		{`where(id > (Flag.load(it.id)?.value ?: 1))`, "query value must be row-independent"},
+		{`where { row -> id == (Flag.load(row.id)?.value ?: 1) }`, "query value must be row-independent"},
+		{`where(it.id > 0 && id <= missingValue())`, "undefined: 'missingValue'"},
+		{`where { row -> return row.id > 0 }`, "where requires a single predicate expression"},
+		{`where(1 + "value")`, "requires numeric types"},
+	} {
+		t.Run(sample.expression, func(t *testing.T) {
+			result := analyze(t, `model Flag @noTime { id: Int @id value: Int }
+model Article @noTime { id: Int @id scope allowed = `+sample.expression+` }`)
+			expectError(t, result, sample.diagnostic)
+		})
+	}
+}
+
+func TestScopeWherePreservesExplicitAuthSubject(t *testing.T) {
+	result := analyze(t, `model User @noTime @withAuth(stores: [id], default: true) { id: String @id }
+model Admin @noTime @withAuth(stores: [id]) { id: Int @id }
+model Article @noTime { id: Int @id scope mine = where(id == my.id) }
+api listArticles(): [Article] @auth(subject: Admin) @scope(mine)`)
+	expectNoErrors(t, result)
+	where := result.Files[0].Models[2].Scopes[0].Expr.(*ast.CallExpr)
+	member := where.Args[0].Value.(*ast.BinaryExpr).Right
+	if member.GetTypeTag() != "" {
+		t.Fatalf("scope without a fixed auth subject must retain legacy identity lowering, got %q", member.GetTypeTag())
+	}
+}
+
+func TestScopeWherePreservesUntypedIdentityField(t *testing.T) {
+	result := analyze(t, `model Article @noTime { id: Int @id owner: String scope mine = where(owner: my.legacyClaim) }`)
+	expectNoErrors(t, result)
+	where := result.Files[0].Models[0].Scopes[0].Expr.(*ast.CallExpr)
+	if got := where.Args[0].Value.GetTypeTag(); got != "" {
+		t.Fatalf("scope must keep legacy lowering for a claim without a declared type, got %q", got)
+	}
+}
+
+func TestScopeWhereRefreshesIdentityTypeAcrossAnalyses(t *testing.T) {
+	article := parseFileWithName(t, `model Article @noTime { id: Int @id owner: String scope mine = where(owner: my.id + "suffix") }`, "article.luxo")
+	user := parseFileWithName(t, `model User @noTime @withAuth(stores: [id], default: true) { id: String @id }`, "user.luxo")
+	admin := parseFileWithName(t, `model Admin @noTime @withAuth(stores: [id]) { id: Int @id }`, "admin.luxo")
+	where := article.Models[0].Scopes[0].Expr.(*ast.CallExpr)
+	value := where.Args[0].Value.(*ast.BinaryExpr)
+	member := value.Left.(*ast.MemberExpr)
+	expectNoErrors(t, Analyze([]*ast.File{user, article}))
+	if member.GetTypeTag() != "String" || value.GetTypeTag() != "String" {
+		t.Fatalf("scope must resolve the agreed identity type, got %q and %q", member.GetTypeTag(), value.GetTypeTag())
+	}
+	expectNoErrors(t, Analyze([]*ast.File{user, admin, article}))
+	if member.GetTypeTag() != "" || member.Object.GetTypeTag() != "" || value.GetTypeTag() != "" {
+		t.Fatalf("scope must discard previous inferred types when subjects disagree, got %q, %q and %q", member.GetTypeTag(), member.Object.GetTypeTag(), value.GetTypeTag())
 	}
 }
 

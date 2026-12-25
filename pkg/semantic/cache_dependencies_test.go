@@ -118,6 +118,38 @@ api pure(): Int @cache(policy: "preview") { return 1 }`)
 	}
 }
 
+func TestCacheDependenciesIncludeAppliedScopeReads(t *testing.T) {
+	result := analyzeCached(t, `
+model Flag @noTime { id: Int @id value: Int }
+model Decoy @noTime { id: Int @id }
+model Item @noTime {
+  id: Int @id
+  scope visible = limit(Flag.load(42)?.value ?: 1)
+  scope later = where(id >= skipItems())
+  scope unused = limit(Decoy.count())
+}
+model Other @noTime { id: Int @id scope visible = limit(Decoy.count()) }
+fn skipItems(): Int { return Flag.count() }
+fn limit(value: Int): Int { Flag.create(id: 1, value: value) return value }
+api listVisible(): [Item] @cache(policy: "preview") @scope(visible) {
+  Other.count()
+  return Item.all()
+}
+api getItem @cache(policy: "preview") @scope(later)
+api listUnscoped(): [Item] @cache(policy: "preview") { return Item.all() }
+`)
+	expectNoErrors(t, result)
+	flag := CacheDependency{Kind: CacheModelDependency, Name: "Flag"}
+	item := CacheDependency{Kind: CacheModelDependency, Name: "Item"}
+	other := CacheDependency{Kind: CacheModelDependency, Name: "Other"}
+	for i, want := range [][]CacheDependency{{flag, item, other}, {flag, item}, {item}} {
+		api := result.Files[0].APIs[i]
+		if got := result.ExecutionCacheDependencies[api]; !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", api.Name, got, want)
+		}
+	}
+}
+
 func TestCacheDependenciesMergeNativeAndModuleReads(t *testing.T) {
 	owner := parseFileWithName(t, `model User { id: Int @id }`, "origin/users/model.luxo")
 	reader := parseFileWithName(t, `extend User { id: Int @id }

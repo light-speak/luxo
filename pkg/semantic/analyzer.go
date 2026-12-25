@@ -143,6 +143,7 @@ type Analyzer struct {
 	errorConstructors          map[string]*ast.ErrorDecl
 	warnings                   []Warning
 	inLambda                   bool // Database-query restricted collection or predicate context.
+	inScopeWhere               bool // Scope predicates can bind claims shared by their auth subjects.
 	inTransaction              bool // true when checking inside a transaction block
 	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext

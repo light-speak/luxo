@@ -19,6 +19,7 @@ const (
 	queryRow
 	queryValue
 	queryBuilder
+	queryList
 )
 
 type queryReceiver struct {
@@ -243,11 +244,21 @@ func (scope queryCompletionScope) receiverAtDot(dot int) queryReceiver {
 	if expression == nil && hasNamedQueryReceiver(doc.Tokens, dot) {
 		expression = &ast.Ident{Name: doc.Tokens[dot-1].Val, Pos: doc.Tokens[dot-1].Pos}
 	}
-	return scope.receiver(expression, offset).forAccess(doc.Tokens[dot].Type == token.SafeDot)
+	receiver := scope.receiver(expression, offset)
+	if receiver.kind == queryList {
+		return queryReceiver{}
+	}
+	return receiver.forAccess(doc.Tokens[dot].Type == token.SafeDot)
 }
 
 func (scope queryCompletionScope) receiver(expression ast.Expr, before int) queryReceiver {
-	if expression == nil || expression.IsListType() {
+	if expression == nil {
+		return queryReceiver{}
+	}
+	if expression.IsListType() {
+		if expression.IsModelType() && !expression.IsQueryBuilderType() {
+			return modelQueryReceiver(scope.doc, expression.GetTypeTag(), queryList)
+		}
 		return queryReceiver{}
 	}
 	switch expr := expression.(type) {
@@ -271,21 +282,17 @@ func modelQueryReceiver(doc *Document, name string, kind queryReceiverKind) quer
 
 func (scope queryCompletionScope) name(name string, before int) queryReceiver {
 	if value, bound := queryCompletionLocal(scope.body, name, before); bound {
-		if value == nil {
-			return queryReceiver{}
+		switch declaration := value.(type) {
+		case *ast.ValStmt:
+			return scope.localValue(declaration)
+		case *ast.ForStmt:
+			receiver := scope.receiver(declaration.Collection, declaration.Pos.Offset)
+			if receiver.kind == queryList {
+				receiver.kind = queryRow
+				return receiver
+			}
 		}
-		if value.Type != nil {
-			return queryCompletionDeclared(scope.doc, value.Type)
-		}
-		receiver := scope.receiver(value.Value, value.Pos.Offset)
-		switch receiver.kind {
-		case queryModel:
-			// Naming the model in a local initializer does not declare a model.
-			receiver.kind = queryFields
-		case queryValue:
-			receiver.kind = queryRow
-		}
-		return receiver
+		return queryReceiver{}
 	}
 	if param := scope.param(name); param != nil {
 		return queryCompletionDeclared(scope.doc, param.Type)
@@ -302,6 +309,21 @@ func (scope queryCompletionScope) name(name string, before int) queryReceiver {
 		}
 	}
 	return queryReceiver{}
+}
+
+func (scope queryCompletionScope) localValue(value *ast.ValStmt) queryReceiver {
+	if value.Type != nil {
+		return queryCompletionDeclared(scope.doc, value.Type)
+	}
+	receiver := scope.receiver(value.Value, value.Pos.Offset)
+	switch receiver.kind {
+	case queryModel:
+		// Naming the model in a local initializer does not declare a model.
+		receiver.kind = queryFields
+	case queryValue:
+		receiver.kind = queryRow
+	}
+	return receiver
 }
 
 func (scope queryCompletionScope) listenerBinds(name string) bool {
@@ -321,14 +343,17 @@ func (scope queryCompletionScope) param(name string) *ast.ParamDecl {
 }
 
 func queryCompletionDeclared(doc *Document, typ *ast.TypeRef) queryReceiver {
-	if typ == nil || typ.IsList {
+	if typ == nil {
 		return queryReceiver{}
+	}
+	if typ.IsList {
+		return modelQueryReceiver(doc, typ.Name, queryList)
 	}
 	return modelQueryReceiver(doc, typ.Name, queryRow)
 }
 
 // A binding without a val declaration can still shadow a model or built-in.
-func queryCompletionLocal(body *ast.Block, name string, before int) (*ast.ValStmt, bool) {
+func queryCompletionLocal(body *ast.Block, name string, before int) (ast.Stmt, bool) {
 	if body == nil {
 		return nil, false
 	}
@@ -339,9 +364,12 @@ func queryCompletionLocal(body *ast.Block, name string, before int) (*ast.ValStm
 		}
 		if active {
 			active = false
-			inner, shadows, inside := queryCompletionInner(body.Stmts[i:i+1], name, before)
+			inner, loop, shadows, inside := queryCompletionInner(body.Stmts[i:i+1], name, before)
 			if value, bound := queryCompletionLocal(inner, name, before); bound {
 				return value, true
+			}
+			if loop != nil {
+				return loop, true
 			}
 			if shadows {
 				return nil, true
@@ -366,36 +394,39 @@ func queryCompletionLocal(body *ast.Block, name string, before int) (*ast.ValStm
 
 // Find the outermost nested block that contains the cursor. Its own locals
 // take precedence over a loop iterator or lambda parameter.
-func queryCompletionInner(stmts []ast.Stmt, name string, before int) (inner *ast.Block, shadows, inside bool) {
-	check := func(block *ast.Block, matches bool) {
+func queryCompletionInner(stmts []ast.Stmt, name string, before int) (inner *ast.Block, loop *ast.ForStmt, shadows, inside bool) {
+	check := func(block *ast.Block, iterator *ast.ForStmt, matches bool) {
 		if inner == nil && queryBlockContains(block, before) {
 			inner, shadows = block, matches
+			if matches {
+				loop = iterator
+			}
 		}
 	}
 	ast.Walk(&ast.Block{Stmts: stmts}, ast.Visitor{
 		Stmt: func(stmt ast.Stmt) {
 			switch statement := stmt.(type) {
 			case *ast.IfStmt:
-				check(statement.Then, false)
+				check(statement.Then, nil, false)
 			case *ast.ForStmt:
-				check(statement.Body, statement.VarName == name)
+				check(statement.Body, statement, statement.VarName == name)
 			}
 		},
 		Expr: func(expr ast.Expr) {
 			inside = inside || expr.GetPos().Offset >= before
 			switch expression := expr.(type) {
 			case *ast.LambdaExpr:
-				check(expression.Body, slices.Contains(expression.Params, name) || len(expression.Params) == 0 && name == "it")
+				check(expression.Body, nil, slices.Contains(expression.Params, name) || len(expression.Params) == 0 && name == "it")
 			case *ast.TransactionExpr:
-				check(expression.Body, false)
+				check(expression.Body, nil, false)
 			case *ast.AsyncExpr:
-				check(expression.Body, false)
+				check(expression.Body, nil, false)
 			case *ast.AwaitExpr:
-				check(expression.Body, false)
+				check(expression.Body, nil, false)
 			}
 		},
 	})
-	return inner, shadows, inside
+	return inner, loop, shadows, inside
 }
 
 func (scope queryCompletionScope) call(call *ast.CallExpr, before int) queryReceiver {
@@ -408,13 +439,18 @@ func (scope queryCompletionScope) call(call *ast.CallExpr, before int) queryRece
 				return receiver
 			}
 			return queryReceiver{}
-		case "find", "findFirst", "first", "create":
-			if target.Field == "find" && slices.ContainsFunc(call.Args, func(arg *ast.NamedArg) bool { return arg.Name == "where" }) {
-				return queryReceiver{}
-			}
+		case "all", "findMany", "createMany", "find", "findFirst", "first", "create":
 			receiver := scope.receiver(target.Object, before).forAccess(target.SafeCall)
 			if receiver.kind == queryModel || receiver.kind == queryBuilder {
 				receiver.kind = queryValue
+				switch target.Field {
+				case "all", "findMany", "createMany":
+					receiver.kind = queryList
+				case "find":
+					if slices.ContainsFunc(call.Args, func(arg *ast.NamedArg) bool { return arg.Name == "where" }) {
+						receiver.kind = queryList
+					}
+				}
 				return receiver
 			}
 			return queryReceiver{}
@@ -476,10 +512,14 @@ func queryArgumentOpen(tokens []token.Token, offset int) int {
 	depth := 0
 	for i := end - 1; i >= 0; i-- {
 		switch tokens[i].Type {
-		case token.RParen:
+		case token.RParen, token.RBrace, token.RBracket:
 			depth++
-		case token.LParen:
+		case token.LParen, token.LBrace, token.LBracket:
 			if depth == 0 {
+				// Nested object and list entries aren't labels of the outer call.
+				if tokens[i].Type != token.LParen {
+					return -1
+				}
 				return i
 			}
 			depth--

@@ -31,15 +31,15 @@ func callsScopedFunction(expr ast.Expr, functions map[string]bool) bool {
 	if !ok {
 		return false
 	}
-	name, ok := call.Func.(*ast.Ident)
-	return ok && functions[name.Name]
+	if name, ok := call.Func.(*ast.Ident); ok {
+		return functions[name.Name]
+	}
+	_, load := directLoadModel(call)
+	return load
 }
 
 // Scope arguments are evaluated by the query handler, outside the API body AST.
 func queryScopesCallScopedFunction(api *ast.ApiDecl, models map[string]*ast.ModelDecl, inferredModel string, functions map[string]bool) bool {
-	if len(functions) == 0 {
-		return false
-	}
 	for _, directive := range api.Directives {
 		if directive.Name != "scope" {
 			continue

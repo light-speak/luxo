@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/token"
 )
@@ -27,8 +28,9 @@ func (a *Analyzer) validateCacheEffects(files []*ast.File) {
 	}
 	nodes, byName := a.cacheEffectNodes(files)
 	viaCollections := a.cacheViaCollections(files)
+	modelScopes := make(map[string][]*ast.ScopeDecl)
 	for _, node := range nodes {
-		a.scanCacheEffects(node, byName, viaCollections)
+		a.scanCacheEffects(node, byName, viaCollections, modelScopes)
 	}
 	propagateCacheEffects(nodes)
 	for _, node := range nodes {
@@ -75,8 +77,8 @@ func (a *Analyzer) cacheEffectNodes(files []*ast.File) ([]*cacheEffectNode, map[
 	return nodes, byName
 }
 
-func (a *Analyzer) scanCacheEffects(node *cacheEffectNode, byName map[callableKey]*cacheEffectNode, viaCollections map[*FieldInfo]string) {
-	ast.Walk(node.body, ast.Visitor{
+func (a *Analyzer) scanCacheEffects(node *cacheEffectNode, byName map[callableKey]*cacheEffectNode, viaCollections map[*FieldInfo]string, modelScopes map[string][]*ast.ScopeDecl) {
+	visitor := ast.Visitor{
 		Stmt: func(statement ast.Stmt) {
 			switch statement := statement.(type) {
 			case *ast.EmitStmt:
@@ -108,7 +110,46 @@ func (a *Analyzer) scanCacheEffects(node *cacheEffectNode, byName map[callableKe
 				}
 			}
 		},
-	})
+	}
+	ast.Walk(node.body, visitor)
+	if node.api != nil {
+		a.scanCacheScopeEffects(node.api, modelScopes, visitor)
+	}
+}
+
+func (a *Analyzer) scanCacheScopeEffects(api *ast.ApiDecl, modelScopes map[string][]*ast.ScopeDecl, visitor ast.Visitor) {
+	for _, directive := range api.Directives {
+		if directive.Name != "scope" {
+			continue
+		}
+		for _, argument := range directive.Args {
+			// The validator binds each applied name to its query model.
+			model := argument.Value.GetTypeTag()
+			scopes, found := modelScopes[model]
+			if !found {
+				scopes = a.findModelScopes(model)
+				modelScopes[model] = scopes
+			}
+			name := inferred.ScopeApplicationName(argument)
+			for _, scope := range scopes {
+				if scope.Name == name {
+					walkScopeArguments(scope, visitor)
+				}
+			}
+		}
+	}
+}
+
+func walkScopeArguments(scope *ast.ScopeDecl, visitor ast.Visitor) {
+	// The modifier chain is query syntax. Only its arguments can call helpers.
+	for expression := scope.Expr; expression != nil; {
+		_, args, receiver, _ := inferred.ScopeQueryModifier(expression)
+		for _, argument := range args {
+			statement := &ast.ExprStmt{Expr: argument.Value}
+			ast.Walk(&ast.Block{Stmts: []ast.Stmt{statement}}, visitor)
+		}
+		expression = receiver
+	}
 }
 
 func (a *Analyzer) cacheModelWrite(call *ast.CallExpr) bool {

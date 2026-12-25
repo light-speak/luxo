@@ -117,6 +117,24 @@ func TestCachedInferredDeleteRejected(t *testing.T) {
 api deleteUsers @cache(policy: "preview")`), "@cache cannot skip side effects")
 }
 
+func TestCachedAPICannotSkipAppliedScopeEffects(t *testing.T) {
+	const declarations = `
+model Flag @noTime { id: Int @id }
+model Item @noTime { id: Int @id scope audited = offset(audit()) }
+fn audit(): Int {
+  Flag.create(id: 1)
+  return 1
+}
+`
+	for _, source := range []string{
+		`api listAudited(): [Item] @cache(policy: "preview") @scope(audited) { return Item.all() }`,
+		`api getItem @cache(policy: "preview") @scope(audited)`,
+	} {
+		expectNoErrors(t, analyzeCached(t, declarations+strings.Replace(source, `@cache(policy: "preview")`, "", 1)))
+		expectError(t, analyzeCached(t, declarations+source), "reaches 'audit' (model write)")
+	}
+}
+
 func TestCachedReadOnlyAndLocalMutationAllowed(t *testing.T) {
 	expectNoErrors(t, analyzeCached(t, `
 model User { id: Int @id

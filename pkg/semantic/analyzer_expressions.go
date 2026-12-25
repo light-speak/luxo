@@ -31,6 +31,8 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 			if e.SafeCall && a.callTarget != e {
 				resolved = resolved.AsNullable()
 			}
+		} else if a.inScopeWhere {
+			e.ValueNullable = false
 		}
 	case *ast.CallExpr:
 		resolved = a.checkCallExpr(e, scope)
@@ -80,8 +82,11 @@ func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType
 		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && a.resultOperand == 0 {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
 		}
-	} else if expr.IsQueryBuilderType() {
+	} else if a.inScopeWhere || expr.IsQueryBuilderType() {
 		expr.SetTypeMetadata("", false, false, false, false)
+		if a.inScopeWhere {
+			delete(a.genericExprTypes, expr)
+		}
 	}
 }
 
@@ -590,6 +595,11 @@ func isEnumDeclarationMember(expression *ast.MemberExpr, resolved *ResolvedType,
 }
 
 func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedType {
+	if a.inScopeWhere {
+		if resolved, handled := a.checkScopeIdentityField(e, scope); handled {
+			return resolved
+		}
+	}
 	if a.checkBuiltinNamespaceMember(e, scope) {
 		return nil
 	}

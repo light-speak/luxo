@@ -93,6 +93,82 @@ api deletePosts(): Int @scope(published, permitted)`)
 	}
 }
 
+func TestScopeOnlyLoadsAreRegisteredAtTheUseSite(t *testing.T) {
+	const declarations = `
+model Article @noTime {
+  id: Int @id
+  scope guarded = limit(Flag.load(42)?.value ?: 1)
+  scope inactive = limit(Article.load(1)?.id ?: 1)
+}
+model Flag @noTime {
+  id: Int @id
+  value: Int
+  scope guarded = limit(Article.load(2)?.id ?: 1)
+}
+`
+	for _, api := range []string{"", "api deleteArticles(): Int @scope(guarded)"} {
+		input := analyzePermissionFixture(t, declarations+api)
+		if len(input.Errors) != 0 {
+			t.Fatal(input.Errors)
+		}
+		calls := collectLoadCalls(input)
+		if api == "" {
+			if len(calls) != 0 {
+				t.Fatalf("an unreferenced scope registered loaders: %v", calls)
+			}
+			continue
+		}
+		if len(calls) != 1 || calls[0].modelName != "Flag" {
+			t.Fatalf("want exactly the applied scope's loader, got %v", calls)
+		}
+		ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{
+			"Article": {"id": 1}, "Flag": {"id": 1, "value": 2},
+		}})
+		output, err := Generate(input, "generated", GeneratorConfig{IDs: ids})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := string(output.Files["handler.gen.go"])
+		if strings.Count(handler, "dataloader.NewScope(ctx)") != 1 || !strings.Contains(handler, "app.loaders.ExtendFlag.Load(ctx,") {
+			t.Fatal("inferred handler omitted its direct loader or request scope")
+		}
+		runGeneratedCompilation(t, output, "package generated\n")
+	}
+}
+
+func TestGeneratedDirectLoaderScope(t *testing.T) {
+	input := analyzePermissionFixture(t, `
+model Article @noTime {
+  id: Int @id
+  scope guarded = limit(Flag.load(42)?.value ?: 1)
+  scope allowed = where(id <= (Flag.load(42)?.value ?: 1))
+}
+model Flag @noTime {
+  id: Int @id
+  value: Int
+}
+api checkedCount(): [Article] @scope(guarded) { return Article.all() }
+api countArticles(): Int @scope(allowed)
+fn visible(): Boolean { return true }
+api checkedAwait(): Int @scope(allowed) {
+  val (count, enabled) = await { Article.count() visible() }
+  if enabled { return count }
+  return 0
+}
+`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{
+		"Article": {"id": 1}, "Flag": {"id": 1, "value": 2},
+	}})
+	output, err := Generate(input, "generated", GeneratorConfig{IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGeneratedCompilation(t, output, loaderBackedScopeAssertions)
+}
+
 func TestGeneratedLoaderBackedScopeExpressions(t *testing.T) {
 	input := analyzePermissionFixture(t, `
 model Article @noTime {
@@ -171,6 +247,14 @@ func TestUnboundQueryScopeLoaderDetection(t *testing.T) {
 		"Flag": {},
 	}
 	functions := map[string]bool{"allows": true, "where": true}
+	name.Name = "guarded"
+	name.SetTypeTag("Article")
+	loads := scopeLoads{{"Article", "guarded"}: {name}}
+	visited := 0
+	loads.visit([]*ast.ApiDecl{api}, func(ast.Expr) { visited++ })
+	if visited != 1 {
+		t.Fatalf("malformed scope argument also registered a loader: %d visits", visited)
+	}
 	for _, sample := range []struct {
 		name, owner, inferred string
 		want                  bool
