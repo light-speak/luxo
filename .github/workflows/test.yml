@@ -490,7 +490,8 @@ jobs:
         run: |
           set -euo pipefail
           benchmark_packages() {
-            find pkg -type f -name '*_test.go' -exec grep -l '^func Benchmark' {} + |
+            # Fixtures under testdata are compiled by their owning package after generation.
+            find pkg -type d -name testdata -prune -o -type f -name '*_test.go' -exec grep -l '^func Benchmark' {} + |
               while IFS= read -r file; do
                 dirname "${file}"
               done |
