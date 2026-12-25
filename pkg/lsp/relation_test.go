@@ -200,6 +200,23 @@ func TestFieldConstraintCompletions(t *testing.T) {
 	}
 }
 
+func TestFieldCompletionDoesNotReparseEarlierMembers(t *testing.T) {
+	allocations := func(earlier string) float64 {
+		srv, doc, pos := relationFixture(t, "model Item { "+earlier+"price: Int = 3 @| }")
+		t.Cleanup(func() { srv.docs.Close(doc.URI) })
+		if got := labelsOf(srv.getCompletions(doc, pos)); !slices.Contains(got, "range") || slices.Contains(got, "email") {
+			t.Fatalf("expected numeric field directives, got %v", got)
+		}
+		return testing.AllocsPerRun(20, func() { _ = srv.getCompletions(doc, pos) })
+	}
+	single := allocations("")
+	for _, earlier := range []string{"id: Int @id name: String ", "bad "} {
+		if got := allocations(earlier); got > single {
+			t.Errorf("earlier %q increased allocations from %v to %v", earlier, single, got)
+		}
+	}
+}
+
 func TestDirectiveCompletionUsesParsedFieldContext(t *testing.T) {
 	for _, test := range []struct {
 		source, want, absent string

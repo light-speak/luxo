@@ -251,32 +251,21 @@ func resolvedAnnotationSite(doc *Document, tokens []token.Token, at int, site di
 		return anyDirective
 	}
 	header, members := tokens[start:brace+1], tokens[brace+1:at+1]
-	found, failed := parseAnnotationPrefix(doc, header, members, site)
-	if !failed || found != anyDirective {
-		return found
+	// Keep the declaration kind and the current field. An unfinished sibling
+	// must neither hide this field nor make each completion parse it again.
+	if member := precedingAnnotationField(members); member > 0 {
+		members = members[member:]
 	}
-	// The parser discards a declaration on syntax errors. If an earlier member
-	// is incomplete, retry with just the nearest member and the same header.
-	member := precedingAnnotationField(members)
-	if member <= 0 {
-		return anyDirective
-	}
-	found, _ = parseAnnotationPrefix(doc, header, members[member:], site)
-	return found
-}
-
-func parseAnnotationPrefix(doc *Document, header, members []token.Token, site directiveSite) (directiveSite, bool) {
 	prefix := make([]token.Token, 0, len(header)+len(members)+2)
 	prefix = append(prefix, header...)
 	prefix = append(prefix, members...)
-	position := members[len(members)-1].Pos
 	offset := position.Offset
 	position.Offset++
 	position.Col++
 	prefix = append(prefix, token.Token{Type: token.Ident, Val: "_editor", Pos: position},
 		token.Token{Type: token.RBrace, Pos: position})
-	file, errors := parser.New(prefix).Parse(doc.sourcePath())
-	return parsedAnnotationSite(doc, file, offset, site), len(errors) != 0
+	file, _ := parser.New(prefix).Parse(doc.sourcePath())
+	return parsedAnnotationSite(doc, file, offset, site)
 }
 
 func precedingAnnotationField(members []token.Token) int {
