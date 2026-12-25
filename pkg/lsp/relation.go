@@ -19,6 +19,7 @@ type directiveSite uint8
 const (
 	anyDirective directiveSite = iota
 	modelDirective
+	computedDirective
 	scalarField
 	numericField
 	stringField
@@ -31,11 +32,13 @@ const (
 )
 
 func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
-	if site == anyDirective {
+	switch site {
+	case anyDirective:
 		return true
-	}
-	if site == modelDirective {
+	case modelDirective:
 		return d.Contexts&semantic.OnModel != 0
+	case computedDirective:
+		return d.Contexts&semantic.OnComputed != 0
 	}
 	if d.Contexts&semantic.OnField == 0 {
 		return false
@@ -98,12 +101,10 @@ var directiveCatalog = sync.OnceValue(func() *[siteCount]struct{ plain, template
 func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite, bool) {
 	site := stringField
 	separated := false
-	cursor := at
 	for at >= 2 {
 		name := previousNonComment(tokens, at-1)
-		// A comment can separate an earlier model directive from a field.
-		// Keep field suggestions when the cursor alone follows the comment.
-		separated = separated || at != cursor && name != at-1
+		// Comments outside annotation arguments may end the field declaration.
+		separated = separated || name != at-1
 		if name < 1 {
 			break
 		}
@@ -176,35 +177,78 @@ func modelHeaderStart(tokens []token.Token, i int) int {
 	return -1
 }
 
-func parsedModelDirective(file *ast.File, offset int) bool {
-	model, _ := slices.BinarySearchFunc(file.Models, offset, func(declaration *ast.ModelDecl, offset int) int {
-		return cmp.Compare(declaration.Pos.Offset, offset)
+func declarationBefore[T any](declarations []*T, offset int, position func(*T) int) *T {
+	index, _ := slices.BinarySearchFunc(declarations, offset, func(declaration *T, offset int) int {
+		return cmp.Compare(position(declaration), offset)
 	})
-	if model == 0 {
-		return false
+	if index == 0 {
+		return nil
 	}
-	_, found := slices.BinarySearchFunc(file.Models[model-1].Directives, offset, func(directive *ast.Directive, offset int) int {
+	return declarations[index-1]
+}
+
+func hasDirectiveAt(directives []*ast.Directive, offset int) bool {
+	_, found := slices.BinarySearchFunc(directives, offset, func(directive *ast.Directive, offset int) int {
 		return cmp.Compare(directive.Pos.Offset, offset)
 	})
 	return found
 }
 
-func modelDirectiveAt(doc *Document, tokens []token.Token, at int) bool {
+func parsedAnnotationSite(doc *Document, file *ast.File, offset int, site directiveSite) directiveSite {
+	if model := declarationBefore(file.Models, offset, func(d *ast.ModelDecl) int { return d.Pos.Offset }); model != nil {
+		if hasDirectiveAt(model.Directives, offset) {
+			return modelDirective
+		}
+		if field := parsedFieldAnnotationSite(doc, model.Fields, offset, site); field != anyDirective {
+			return field
+		}
+	}
+	if typ := declarationBefore(file.Types, offset, func(d *ast.TypeDecl) int { return d.Pos.Offset }); typ != nil {
+		if field := parsedFieldAnnotationSite(doc, typ.Fields, offset, site); field != anyDirective {
+			return field
+		}
+	}
+	if iface := declarationBefore(file.Interfaces, offset, func(d *ast.InterfaceDecl) int { return d.Pos.Offset }); iface != nil {
+		if field := parsedFieldAnnotationSite(doc, iface.Fields, offset, site); field != anyDirective {
+			return field
+		}
+	}
+	if extension := declarationBefore(file.Extends, offset, func(d *ast.ExtendDecl) int { return d.Pos.Offset }); extension != nil {
+		return parsedFieldAnnotationSite(doc, extension.Fields, offset, site)
+	}
+	return anyDirective
+}
+
+func parsedFieldAnnotationSite(doc *Document, fields []*ast.FieldDecl, offset int, site directiveSite) directiveSite {
+	field := declarationBefore(fields, offset, func(d *ast.FieldDecl) int { return d.Pos.Offset })
+	if field == nil {
+		return anyDirective
+	}
+	if field.Computed != nil && hasDirectiveAt(field.Computed.Directives, offset) {
+		return computedDirective
+	}
+	if !hasDirectiveAt(field.Directives, offset) {
+		return anyDirective
+	}
+	return fieldAnnotationSite(doc, field.Type.Name, site, field.Type.IsList, field.Type.Nullable)
+}
+
+func resolvedAnnotationSite(doc *Document, tokens []token.Token, at int, site directiveSite) directiveSite {
 	position := tokens[at].Pos
 	if doc.analysisRevision != 0 {
-		if parsedModelDirective(doc.File, position.Offset) {
-			return true
+		if found := parsedAnnotationSite(doc, doc.File, position.Offset, site); found != anyDirective {
+			return found
 		}
 		if len(doc.parseErrors) == 0 {
-			return false
+			return anyDirective
 		}
 	}
-	start := containingModelHeader(tokens, at)
+	start := containingAnnotationHeader(tokens, at)
 	if start < 0 {
-		return false
+		return anyDirective
 	}
-	// Repair only the prefix of this model. A bare @ can discard its entire
-	// declaration from the published AST, even when all earlier members parse.
+	// Repair only the containing declaration's prefix when the unfinished
+	// annotation prevented the parser from publishing it.
 	prefix := make([]token.Token, 0, at-start+3)
 	prefix = append(prefix, tokens[start:at+1]...)
 	position.Offset++
@@ -212,10 +256,32 @@ func modelDirectiveAt(doc *Document, tokens []token.Token, at int) bool {
 	prefix = append(prefix, token.Token{Type: token.Ident, Val: "_editor", Pos: position},
 		token.Token{Type: token.RBrace, Pos: position})
 	file, _ := parser.New(prefix).Parse(doc.sourcePath())
-	return parsedModelDirective(file, tokens[at].Pos.Offset)
+	return parsedAnnotationSite(doc, file, tokens[at].Pos.Offset, site)
 }
 
-func containingModelHeader(tokens []token.Token, at int) int {
+func annotationHeaderStart(tokens []token.Token, brace int) int {
+	if model := modelHeaderStart(tokens, brace); model >= 0 {
+		return model
+	}
+	name := previousNonComment(tokens, brace-1)
+	if name >= 0 && tokens[name].Type == token.Gt {
+		name = beforeAnnotationGroup(tokens, name, token.Lt, token.Gt)
+	}
+	if name < 1 || tokens[name].Type != token.Ident && tokens[name].Type != token.Error {
+		return -1
+	}
+	keyword := previousNonComment(tokens, name-1)
+	if keyword < 0 {
+		return -1
+	}
+	switch tokens[keyword].Type {
+	case token.KwType, token.Interface, token.Extend:
+		return keyword
+	}
+	return -1
+}
+
+func containingAnnotationHeader(tokens []token.Token, at int) int {
 	depth := 0
 	for i := at - 1; i >= 0; i-- {
 		switch tokens[i].Type {
@@ -224,7 +290,7 @@ func containingModelHeader(tokens []token.Token, at int) int {
 		case token.LBrace, token.LParen, token.LBracket:
 			if depth == 0 {
 				if tokens[i].Type == token.LBrace {
-					return modelHeaderStart(tokens, i)
+					return annotationHeaderStart(tokens, i)
 				}
 				return -1
 			}
@@ -239,14 +305,11 @@ func containingModelHeader(tokens []token.Token, at int) int {
 	return -1
 }
 
-// Use only a complete field type immediately to the left of the annotation.
-// In an incomplete declaration we keep the full catalog available.
+// Common field and model headers can be classified directly from tokens.
+// Defaults and ambiguous boundaries use the parser's annotation placement.
 func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 	i, site, separated := precedingAnnotation(tokens, at)
-	if site == mappedField {
-		if separated && modelDirectiveAt(doc, tokens, at) {
-			return modelDirective
-		}
+	if site == mappedField && !separated {
 		return mappedField
 	}
 	if modelHeaderStart(tokens, i) >= 0 {
@@ -265,8 +328,13 @@ func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 		colon--
 	}
 	field := colon >= 1 && tokens[colon].Type == token.Colon && tokens[colon-1].Type != token.RParen && tokens[i].Type == token.Ident
-	if (separated || !field) && modelDirectiveAt(doc, tokens, at) {
-		return modelDirective
+	if separated || !field {
+		if found := resolvedAnnotationSite(doc, tokens, at, site); found != anyDirective {
+			return found
+		}
+	}
+	if site == mappedField {
+		return mappedField
 	}
 	if !field {
 		return anyDirective

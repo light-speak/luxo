@@ -124,7 +124,6 @@ func TestModelDirectiveCompletionWithinBody(t *testing.T) {
 		{"scope then unfinished model", "model Item { scope recent = where(id > 0) @uni|", true},
 		{"computed body then annotation", "model Item { val total: Int get { return 1 } @| id: Int @id }", true},
 		{"computed annotation then model annotation", "model Item { val total: Int get @count(children) /* separator */ @uni| }", true},
-		{"computed field annotation", "model Item { val total: Int get @count(children) @uni| }", false},
 		{"field then annotation", "model Item { id: Int @uni| }", false},
 		{"field and model annotation separated by comment", "model Item { id: Int @id /* separator */ @index(fields: [id]) @uni| }", true},
 		{"mapped field and model annotation separated by comment", "model Item { children: [Child] @by(id -> itemId) /* separator */ @noTime @| id: Int @id }", true},
@@ -185,6 +184,49 @@ func TestFieldConstraintCompletions(t *testing.T) {
 	}
 	if !strings.Contains(directiveDescription("range"), "@range(min, max)") || !strings.Contains(directiveDescription("unique"), "field") {
 		t.Fatal("constraint hover must explain arguments and placement")
+	}
+}
+
+func TestDirectiveCompletionUsesParsedFieldContext(t *testing.T) {
+	for _, test := range []struct {
+		source, want, absent string
+	}{
+		{`model Item { title: String = "foo" @ran| }`, "", "range"},
+		{`model Item { title: String = "foo" @unique @ran| }`, "", "range"},
+		{`model Item { title: String = "foo" @| }`, "email", "range"},
+		{`model Item { title: String = "foo" @uni| }`, "unique", ""},
+		{`model Item { amount: Int = -3 @ran| }`, "range", ""},
+		{`model Item { amount: Int = (1 + 2) @| }`, "range", "email"},
+		{`model Item { amount: Float? = null @index(/* hint */) @ran| }`, "range", ""},
+		{`model Item { id: Int @id /* separator */ @uni| }`, "", "unique"},
+		{"model Item { id: Int @id // separator\n @| }", "index", "unique"},
+		{`model Item { title: String = "foo" /* separator */ @| }`, "index", "email"},
+		{`model Item { val count: Int get @uni| }`, "", "unique"},
+		{`model Item { val count: Int get @ran| }`, "", "range"},
+		{`model Item { val count: Int get @| }`, "count", "unique"},
+		{`model Item { val count: Int get @count(children) @uni| }`, "", "unique"},
+		{`type Input { value: String = "x" @ran| }`, "", "range"},
+		{`type Input<T> { value: Int = 1 @| }`, "range", "email"},
+		{`interface Sized { val count: Int get @cou| }`, "count", ""},
+		{`extend Item { value: String = "x" @ran| }`, "", "range"},
+		{`model Item { val count: Int get @count(children) /* separator */ @| }`, "index", "count"},
+		{`model Empty {} fn sample(): Int @uni| { return 1 }`, "unique", ""},
+		{`api sample(): Int { @uni| }`, "unique", ""},
+		{`/* pending */ Other { @uni| }`, "unique", ""},
+		{`type Input { values: [Other] @via(path.other) /* pending */ @hi| }`, "hidden", "unique"},
+	} {
+		t.Run(test.source, func(t *testing.T) {
+			srv, doc, pos := relationFixture(t, test.source)
+			pending := srv.docs.Update(doc.URI, doc.Version+1, doc.Content)
+			t.Cleanup(func() { srv.docs.Close(doc.URI) })
+			for _, view := range []*Document{doc, pending} {
+				got := labelsOf(srv.getCompletions(view, pos))
+				if test.want == "" && len(got) != 0 || test.want != "" && !slices.Contains(got, test.want) ||
+					test.absent != "" && slices.Contains(got, test.absent) {
+					t.Errorf("wanted %q, excluded %q, got %v", test.want, test.absent, got)
+				}
+			}
+		})
 	}
 }
 
@@ -493,11 +535,11 @@ func TestEditorEncryptionDirectiveCompatibility(t *testing.T) {
 		absent, present []string
 	}{
 		{"String @encrypt", []string{"encrypt", "hash", "id", "index", "filterable", "unique", "varchar"}, []string{"hidden", "mask", "beforeSave"}},
-		{"String? @encrypt /* protected */", []string{"index", "hash"}, []string{"mask"}},
+		{"String? @encrypt(/* protected */)", []string{"index", "hash"}, []string{"mask"}},
 		{"String @hash @hidden", []string{"encrypt"}, []string{"mask"}},
 		{"String @hash @beforeSave { it.trim() }", []string{"encrypt"}, []string{"mask"}},
 		{"String @id", []string{"encrypt"}, []string{"hash"}},
-		{"String @varchar(32) /* size */", []string{"encrypt"}, []string{"hash"}},
+		{"String @varchar(/* size */ 32)", []string{"encrypt"}, []string{"hash"}},
 		{"String @mask", nil, []string{"encrypt"}},
 	} {
 		srv, doc, pos := relationFixture(t, "model Account { id: Int @id value: "+tc.field+" @| }")
