@@ -30,7 +30,7 @@ function readSnapshot<T>(client: QueryClient, key: QueryKey, mode: 'initial' | '
   return {
     data: state.data ?? null,
     error: state.error ?? null,
-    loading: mode === 'current' ? state.isFetching : mode === 'initial' && !state.hasData,
+    loading: mode === 'current' ? state.isFetching : mode === 'initial' && (state.isFetching || !state.hasData),
   }
 }
 
@@ -49,6 +49,7 @@ function createQueryStore<T>(
   }
 
   async function execute(force = false) {
+    const previous = snapshot
     let request: Promise<T>
     try {
       request = queryClient.fetchQuery({ queryKey, queryFn, staleTime, gcTime, force })
@@ -57,7 +58,7 @@ function createQueryStore<T>(
       sync({ ...snapshot, loading: false, error: error instanceof Error ? error : new Error(String(error)) })
       return
     }
-    sync()
+    if (snapshot === previous) sync()
     // Only QueryClient knows whether a response survived cancellation or invalidation.
     // Its events publish both accepted results and errors, including shared requests.
     try { await request } catch { /* Reported through the store. */ }
@@ -67,7 +68,8 @@ function createQueryStore<T>(
     notify = listener
     const unsubscribe = queryClient.subscribe(queryKey, event => {
       if (enabled && event.type === 'invalidated') void execute()
-      else sync()
+      else if (enabled) sync()
+      else if (event.type !== 'fetching') sync(readSnapshot<T>(queryClient, queryKey, 'idle'))
     })
     if (enabled) void execute()
     // A layout effect can start a manual read before the subscription is installed.

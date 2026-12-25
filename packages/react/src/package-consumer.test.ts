@@ -91,6 +91,30 @@ it('compiles and loads documented React examples against the generated client', 
     writeFileSync(join(directory, file), example)
     return file
   })
+  const prefetch = readme.split('### `QueryClient`\n')[1]?.match(/```tsx\n([\s\S]*?)```/)?.[1]
+  if (!prefetch) throw new Error('Missing React README prefetch example')
+  files.push('prefetch.tsx')
+  writeFileSync(join(directory, 'prefetch.tsx'), `
+    import { QueryClient } from '@luxojs/react'
+    const id = 7n
+    let calls = 0
+    async function fetchProject(id: bigint, signal: AbortSignal) {
+      signal.throwIfAborted()
+      calls++
+      return id
+    }
+    async function main() {
+      ${prefetch}
+      const value = await queryClient.fetchQuery({
+        queryKey: ['project', id],
+        queryFn: ({ signal }) => fetchProject(id, signal),
+        staleTime: 10_000,
+      })
+      queryClient.clear()
+      if (value !== id || calls !== 1) throw new Error('Prefetch did not serve the first read')
+    }
+    void main()
+  `)
   writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({
     compilerOptions: {
       strict: true, skipLibCheck: false, target: 'ES2022', jsx: 'react-jsx',

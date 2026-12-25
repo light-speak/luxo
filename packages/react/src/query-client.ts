@@ -25,7 +25,7 @@ export interface QueryFilters {
 }
 
 export interface QueryEvent {
-  type: 'updated' | 'error' | 'invalidated' | 'cancelled' | 'removed'
+  type: 'fetching' | 'updated' | 'error' | 'invalidated' | 'cancelled' | 'removed'
 }
 
 export interface QueryState<T> {
@@ -275,7 +275,10 @@ export class QueryClient {
         throw error
       },
     )
-    if (entry.revision === revision) entry.promise = promise
+    if (entry.revision === revision) {
+      entry.promise = promise
+      if (entry.listeners.size > 0) this.notify(entry, { type: 'fetching' })
+    }
     return promise
   }
 

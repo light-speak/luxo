@@ -237,6 +237,66 @@ describe('useLuxoQuery', () => {
     expect(queryFn).toHaveBeenCalledOnce()
   })
 
+  it.each(['success', 'error', 'cancel'])('shares manual refetch state through %s', async outcome => {
+    const queryClient = new QueryClient({ staleTime: Infinity, gcTime: Infinity })
+    const queryKey = ['shared', 1]
+    queryClient.setQueryData(queryKey, 'cached')
+    let finish!: (value: string) => void
+    let fail!: (reason: Error) => void
+    const read = vi.fn(() => new Promise<string>((resolve, reject) => { finish = resolve; fail = reject }))
+    const first = renderHook(() => useLuxoQuery(read, [], { queryClient, queryKey }))
+    const second = renderHook(() => useLuxoQuery(read, [], { queryClient, queryKey: ['shared', 1] }))
+    const idle = renderHook(() => useLuxoQuery(read, [], { queryClient, queryKey, enabled: false }))
+    expect(read).not.toHaveBeenCalled()
+
+    let requested!: Promise<void>
+    act(() => { requested = first.result.current.refetch() })
+    for (const observer of [first, second]) {
+      expect(observer.result.current).toMatchObject({ data: 'cached', loading: true, error: null })
+    }
+    expect(idle.result.current.loading).toBe(false)
+
+    let joined!: Promise<void>
+    act(() => { joined = second.result.current.refetch() })
+    expect(read).toHaveBeenCalledOnce()
+
+    const error = new Error('offline')
+    if (outcome === 'cancel') {
+      act(() => queryClient.cancelQueries({ queryKey, exact: true }))
+      expect(first.result.current.loading).toBe(false)
+      expect(second.result.current.loading).toBe(false)
+    }
+    await act(async () => {
+      if (outcome === 'error') fail(error)
+      else finish('updated')
+      await Promise.all([requested, joined])
+    })
+    for (const observer of [first, second, idle]) {
+      expect(observer.result.current).toMatchObject({
+        data: outcome === 'success' ? 'updated' : 'cached',
+        loading: false,
+        error: outcome === 'error' ? error : null,
+      })
+    }
+  })
+
+  it('shows a pending shared refresh on the first render of a new observer', () => {
+    const queryClient = new QueryClient({ staleTime: Infinity })
+    const queryKey = ['shared']
+    queryClient.setQueryData(queryKey, 'cached')
+    const read = vi.fn(() => new Promise<string>(() => {}))
+    const options = { queryClient, queryKey }
+    const first = renderHook(() => useLuxoQuery(read, [], options))
+    act(() => { void first.result.current.refetch() })
+
+    const frames: boolean[] = []
+    renderHook(() => {
+      frames.push(useLuxoQuery(read, [], options).loading)
+    })
+    expect(frames[0]).toBe(true)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
   it('refetches active queries after prefix invalidation', async () => {
     const client = new QueryClient({ gcTime: Infinity })
     const queryFn = vi.fn().mockResolvedValueOnce('old').mockResolvedValueOnce('new')
@@ -250,6 +310,30 @@ describe('useLuxoQuery', () => {
     act(() => client.invalidateQueries({ queryKey: ['project'] }))
     await waitFor(() => expect(result.current.data).toBe('new'))
     expect(queryFn).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([true, false])('keeps disabled observers idle through invalidation (mounted first: %s)', async idleFirst => {
+    const queryClient = new QueryClient({ staleTime: Infinity, gcTime: Infinity })
+    const queryKey = ['shared', 'disabled']
+    queryClient.setQueryData(queryKey, 'cached')
+    let resolve!: (value: string) => void
+    const read = vi.fn(() => new Promise<string>(done => { resolve = done }))
+    const observe = (enabled: boolean) => renderHook(() => useLuxoQuery(read, [], { queryClient, queryKey, enabled }))
+    const first = observe(!idleFirst)
+    const second = observe(idleFirst)
+    const [active, idle] = idleFirst ? [second, first] : [first, second]
+    act(() => queryClient.invalidateQueries({ queryKey }))
+    expect(read).toHaveBeenCalledOnce()
+    expect(active.result.current).toMatchObject({ data: 'cached', loading: true })
+    expect(idle.result.current).toMatchObject({ data: 'cached', loading: false })
+    await act(async () => { resolve('fresh') })
+    expect(idle.result.current).toMatchObject({ data: 'fresh', loading: false })
+    let manual!: Promise<void>
+    act(() => { manual = idle.result.current.refetch() })
+    expect(idle.result.current.loading).toBe(true)
+    await act(async () => { resolve('manual'); await manual })
+    expect(active.result.current).toMatchObject({ data: 'manual', loading: false })
+    expect(idle.result.current).toMatchObject({ data: 'manual', loading: false })
   })
 
   it('does not execute disabled queries', () => {
