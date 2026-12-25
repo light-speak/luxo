@@ -50,3 +50,24 @@ func BenchmarkSchemaRegistration(b *testing.B) {
 		})
 	}
 }
+
+// Model projections repeat some owner fields and add a relation in another module.
+func BenchmarkSchemaProjection(b *testing.B) {
+	for _, width := range []int{2, 16, 128} {
+		decl := runtimeBenchmarkType(width)
+		projected := []Field{decl.Fields[0], {Name: "extra", ID: width + 1, Type: FieldModel, Relation: true, Module: "extra", TypeName: "Extra"}}
+		b.Run(fmt.Sprintf("fields=%d", width), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				s := New()
+				if err := s.RegisterModel(&Model{Name: decl.Name, Fields: slices.Clone(decl.Fields)}); err != nil {
+					b.Fatal(err)
+				}
+				if err := s.RegisterModelExtension(&Model{Name: decl.Name, Fields: slices.Clone(projected)}); err != nil {
+					b.Fatal(err)
+				}
+				runtimeBenchmarkSchema = s
+			}
+		})
+	}
+}

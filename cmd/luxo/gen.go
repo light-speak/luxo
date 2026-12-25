@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/light-speak/luxo/cmd/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/codegen"
@@ -249,7 +250,7 @@ func findSchemaFiles() ([]string, error) {
 	}
 	var files []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".luxo") {
+		if !e.IsDir() && projectfiles.IsSourceName(e.Name()) {
 			// AST file names use slash-delimited origin paths on every platform.
 			files = append(files, filepath.ToSlash(filepath.Join("origin", e.Name())))
 		} else if e.IsDir() {
@@ -260,7 +261,7 @@ func findSchemaFiles() ([]string, error) {
 				return nil, err
 			}
 			for _, se := range subEntries {
-				if !se.IsDir() && strings.HasSuffix(se.Name(), ".luxo") {
+				if !se.IsDir() && projectfiles.IsSourceName(se.Name()) {
 					files = append(files, filepath.ToSlash(filepath.Join(moduleDir, se.Name())))
 				}
 			}

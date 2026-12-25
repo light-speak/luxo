@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/cmd/luxo/internal/changes"
 )
 
 func TestChangesExportsVerifiedSourceLocation(t *testing.T) {
@@ -187,4 +189,31 @@ func runChangesGit(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v (%s)", args, err, output)
 	}
 	return strings.TrimSpace(string(output))
+}
+
+func TestChangesReportsDotPrefixedSourceUsedByGeneration(t *testing.T) {
+	const sourcePath = "origin/shop/.count.luxo"
+	base, target := t.TempDir(), t.TempDir()
+	for _, sample := range []struct{ dir, value string }{{base, "1"}, {target, "2"}} {
+		putChangesFile(t, sample.dir, "go.mod", "module example\n\ngo 1.27.4\n")
+		putChangesFile(t, sample.dir, sourcePath, "api readCount(): Int { return "+sample.value+" }\n")
+		t.Chdir(sample.dir)
+		if err := runGen(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putChangesFile(t, target, "origin/.scratch/private.luxo", "ignored hidden module")
+	putChangesFile(t, target, "origin/shop/.fixture.txt", "ignored non-source file")
+	putChangesFile(t, target, "service/shop/.scratch/private.go", "ignored hidden service directory")
+	result := executeChanges(t, "--base-dir", base, "--target-dir", target)
+	var report changes.Report
+	if err := json.Unmarshal(result, &report); err != nil {
+		t.Fatal(err)
+	}
+	versions := report.Sources["application"]
+	if versions.Baseline.Digest == versions.Target.Digest || len(report.Changes) != 1 ||
+		report.Changes[0].ID != "implementation" || len(report.Changes[0].Details) != 1 ||
+		report.Changes[0].Details[0].Subject != sourcePath {
+		t.Fatalf("compiler source did not appear as the sole implementation change: %s", result)
+	}
 }

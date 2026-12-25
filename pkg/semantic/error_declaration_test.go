@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -109,15 +110,18 @@ func TestErrorDeclarationAllowsCommonAndLocalTypes(t *testing.T) {
 	}
 }
 func TestRepeatedTypePassesRetainEachMissingReferenceOnce(t *testing.T) {
-	file := parseFileWithName(t, "api lookup(a: Missing, b: Missing): Int { return 1 }", "origin/items.luxo")
+	file := parseFileWithName(t, "api lookup(a: Strng, b: Strng): Int { return 1 }", "origin/items.luxo")
 	result := AnalyzeModules([]*ast.File{file})
 	if len(result.Errors) != 2 {
 		t.Fatalf("expected one failure per reference: %+v", result.Errors)
 	}
 	for i, problem := range result.Errors {
 		param := file.APIs[0].Params[i]
-		if problem.Code != UnknownTypeCode || problem.Pos != param.Pos || problem.Reference == nil || *problem.Reference != param.Type.Pos {
+		if problem.Code() != UnknownTypeCode || problem.Pos != param.Pos || problem.Reference() == nil || *problem.Reference() != param.Type.Pos {
 			t.Fatalf("missing parameter or type location: %+v", problem)
+		}
+		if want := "did you mean 'String'?"; problem.Suggestion() != want || !strings.Contains(problem.Error(), want) {
+			t.Fatalf("missing suggestion for parameter %s: %s", param.Name, problem)
 		}
 	}
 }

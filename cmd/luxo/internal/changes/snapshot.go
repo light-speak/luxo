@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/light-speak/luxo/cmd/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/internal/filepublish"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/lockfile"
@@ -247,6 +248,9 @@ func selectedPath(path string) bool {
 	if !fs.ValidPath(path) || !displayable(path) {
 		return false
 	}
+	if strings.HasPrefix(path, "origin/") {
+		return projectfiles.IsSource(path)
+	}
 	for part := range strings.SplitSeq(path, "/") {
 		if strings.HasPrefix(part, ".") {
 			return false
@@ -257,8 +261,6 @@ func selectedPath(path string) bool {
 		return true
 	}
 	switch {
-	case strings.HasPrefix(path, "origin/"):
-		return strings.Count(path, "/") <= 2 && strings.HasSuffix(path, ".luxo")
 	case strings.HasPrefix(path, "service/"):
 		return strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".gen.go") && !strings.HasSuffix(path, "_test.go")
 	case strings.HasPrefix(path, "migrations/"):

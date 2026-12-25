@@ -22,8 +22,12 @@ type errorDataGenerator struct {
 }
 
 func errorPolicyFor(field *ast.FieldDecl, public bool) projectionPolicy {
-	if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") ||
-		(public && hasDirective(field.Directives, "visible")) {
+	if hasDirective(field.Directives, "hidden") || hasDirective(field.Directives, "internal") {
+		return projectionPolicy{omit: true, hideFromSchema: true}
+	}
+	// Conditional fields belong in the schema, but a context-free error
+	// cannot establish permission to disclose their values.
+	if public && hasDirective(field.Directives, "visible") {
 		return projectionPolicy{omit: true}
 	}
 	if public && field.Type != nil {

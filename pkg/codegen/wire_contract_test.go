@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -448,3 +449,123 @@ func TestWirePlanRejectsDuplicateDeclarations(t *testing.T) {
 		}
 	}
 }
+
+func projectedRelationInput(t *testing.T) *semantic.Result {
+	t.Helper()
+	input := semantic.AnalyzeModules([]*ast.File{
+		parseStreamEnumSource(t, "origin/aowner/data.luxo", `
+model Account @noTime {
+  id: Int @id
+  external: String
+  secret: String @hidden
+  internalNote: String @internal
+  nickname: String? @visible(my.id == 1)
+  memberships: [Membership] @by(external -> account)
+  teams: [Team] @via(memberships.team)
+}
+model Membership @noTime { id: Int @id account: String teamId: Int team: Team }
+model Team @noTime { id: Int @id }
+`),
+		parseStreamEnumSource(t, "origin/zreader/data.luxo", `
+extend Account { memberships: [Membership] secret: String internalNote: String nickname: String? }
+extend Membership { id: Int }
+api ping(): Int { return 1 }
+`),
+		parseStreamEnumSource(t, "origin/yteams/data.luxo", `
+extend Account { teams: [Team] }
+extend Team { id: Int }
+api pong(): Int { return 2 }
+`),
+	})
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	return input
+}
+
+func TestProjectedRelationsMatchOwnerInAnyRegistrationOrder(t *testing.T) {
+	input := projectedRelationInput(t)
+	plan, err := CompileWire(input.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf := lockfile.New()
+	if err := lf.Update(plan.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := plan.NewGenerator(lf.IDs(), DriverPG, "example.com/cart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := gen.BuildSchemaJSON(input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &GenerateResult{Files: make(map[string][]byte)}
+	for _, f := range input.Files {
+		part := *input
+		part.Files = []*ast.File{f}
+		module, err := gen.Generate(&part, "generated", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := moduleNameFromFile(f.Name)
+		if name == "zreader" {
+			projection, err := gen.BuildSchema(&part, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := projection.Models["Account"]
+			if model.FieldByName("secret") != nil || model.FieldByName("internalNote") != nil || model.FieldByName("nickname") == nil {
+				t.Errorf("incorrect partial export: %+v", model.Fields)
+			}
+		}
+		// Put the generated registrations in one test package.
+		out.Files[name+".go"] = bytes.Replace(module.Files["schema.gen.go"],
+			[]byte("func RegisterSchema("), []byte("func "+name+"("), 1)
+	}
+	runGeneratedCompilation(t, out, projectedRelationChecks+"\nconst exportedSchema = "+strconv.Quote(string(exported)))
+}
+
+const projectedRelationChecks = `package generated
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/light-speak/luxo/pkg/lux/schema"
+)
+
+func checkAccount(t *testing.T, s *schema.Schema) {
+	t.Helper()
+	if err := s.Prepare(); err != nil { t.Fatal(err) }
+	m := s.Models["Account"]
+	if m == nil { t.Fatal("missing account") }
+	f := m.FieldByName("memberships")
+	if f == nil || f.LocalKey != "external" || f.RemoteKey != "account" { t.Fatalf("membership keys: %+v", f) }
+	if m.ViaPaths["teams"] != (schema.ViaPath{Collection:"memberships", Member:"team"}) { t.Fatalf("teams path: %+v", m.ViaPaths) }
+	if m.FieldByName("secret") != nil || m.FieldByName("internalNote") != nil || m.FieldByName("nickname") == nil { t.Fatal("incorrect projection visibility") }
+}
+
+func TestAccount(t *testing.T) {
+	var exported schema.Schema
+	if err := json.Unmarshal([]byte(exportedSchema), &exported); err != nil { t.Fatal(err) }
+	checkAccount(t, &exported)
+	for name, order := range map[string][]func(*schema.Schema) error{
+		"owner-first": {aowner, zreader, yteams},
+		"reader-first": {zreader, yteams, aowner},
+		"owner-middle": {yteams, aowner, zreader},
+		"teams-owner-last": {yteams, zreader, aowner},
+		"teams-owner-middle": {zreader, aowner, yteams},
+		"teams-owner-first": {aowner, yteams, zreader},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := schema.New()
+			for _, register := range order {
+				if err := register(s); err != nil { t.Fatal(err) }
+			}
+			checkAccount(t, s)
+		})
+	}
+}
+`
