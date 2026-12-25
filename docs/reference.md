@@ -228,7 +228,9 @@ api addTags(records: [Tag]): [Tag] {
 }
 ```
 
-Pass a single list of model values. The generated service prepares each row and issues one multi-row `INSERT`. An empty list issues no SQL. A null row, failed field preparation, or a database constraint violation fails the batch.
+Pass one list of model values. An empty list issues no SQL. The generated service prepares each row before writing. A null row, failed field preparation, or a database constraint violation fails the entire batch.
+
+The PostgreSQL extended protocol accepts up to 65,535 bound parameters per statement. Luxo uses one multi-row `INSERT` within that limit. Larger batches use multiple statements in one transaction, or one savepoint inside an existing transaction. With 16 bound values per row, 4,096 rows split into 4,095 and 1. A failure in the last row rolls back both writes. Statement-level triggers run once per statement.
 
 An omitted field uses its declared default at insertion. An explicit `0`, `false`, empty string or permitted `null` keeps its value. Missing required fields fail the batch before the insert. The service supplies generated IDs and internal defaults. Supply required hidden fields in server code. When constructing a Go struct directly in native code, set every writable field because its zero values count as explicit.
 

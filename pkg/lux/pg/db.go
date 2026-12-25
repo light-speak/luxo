@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -174,13 +175,16 @@ func QueryRows[T any](ctx context.Context, db *DB, scan ScanFunc[T], query strin
 // queryValues supports both model pointers and plain projection values without
 // a dynamic row map or an intermediate result conversion.
 func queryValues[T any](ctx context.Context, db *DB, scan func(Rows) (T, error), query string, args ...any) ([]T, error) {
+	return appendQueryValues(ctx, db, nil, scan, query, args...)
+}
+
+func appendQueryValues[T any](ctx context.Context, db *DB, results []T, scan func(Rows) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := db.queryBound(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var results []T
 	for rows.Next() {
 		item, err := scan(rows)
 		if err != nil {
@@ -287,26 +291,85 @@ func insertReturningSQL(table string, cols []string, vals []any) (string, error)
 
 // InsertManyReturning inserts multiple rows and scans all RETURNING * results.
 func InsertManyReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any) ([]*T, error) {
-	query, args, err := insertManyReturningSQL(table, cols, rows)
-	if err != nil || query == "" {
-		return nil, err
+	return insertManyReturning(ctx, db, scan, table, cols, rows, false)
+}
+
+func insertManyReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any, checked bool) ([]*T, error) {
+	count, width := len(rows), len(cols)
+	if count == 0 {
+		return nil, nil
+	}
+	for i, row := range rows {
+		if len(row) != width {
+			return nil, fmt.Errorf("pg: insert row %d has %d values for %d columns", i, len(row), width)
+		}
+	}
+	// PostgreSQL's extended protocol stores the bind parameter count in 16 bits.
+	const maxParameters = math.MaxUint16
+	if width > maxParameters {
+		return nil, fmt.Errorf("pg: insert row requires %d parameters, exceeding the limit of %d", width, maxParameters)
+	}
+	overLimit := width > 0 && (count > maxParameters || uint64(count)*uint64(width) > maxParameters)
+	if overLimit && !db.usesSimpleProtocol() {
+		result, err := insertManyChunks(ctx, db, scan, table, cols, rows, maxParameters/width)
+		if !checked && len(result) == 0 {
+			return nil, err
+		}
+		return result, err
+	}
+	query, args := insertManyReturningSQL(table, cols, rows, make([]any, 0, count*width))
+	if checked {
+		return checkedInsertMany(ctx, db, scan, query, args, count)
 	}
 	return QueryRows(ctx, db, scan, query, args...)
 }
 
-func insertManyReturningSQL(table string, cols []string, rows [][]any) (string, []any, error) {
-	if len(rows) == 0 {
-		return "", nil, nil
+func (db *DB) usesSimpleProtocol() bool {
+	switch current := db.conn.(type) {
+	case *savepoint:
+		return current.tx.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
+	case pgx.Tx:
+		return current.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
+	default:
+		config := db.pool.Config()
+		// BeforeConnect can override the pool's default per connection.
+		return config.BeforeConnect == nil && config.ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol
 	}
-	for i, row := range rows {
-		if len(row) != len(cols) {
-			return "", nil, fmt.Errorf("pg: insert row %d has %d values for %d columns", i, len(row), len(cols))
+}
+
+func insertManyChunks[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any, batchSize int) ([]*T, error) {
+	var result []*T
+	err := db.Tx(ctx, func(tx *DB) error {
+		result = make([]*T, 0, len(rows))
+		args := make([]any, 0, batchSize*len(cols))
+		var query string
+		for chunk := range slices.Chunk(rows, batchSize) {
+			args = args[:0]
+			if query == "" || len(chunk) < batchSize {
+				query, args = insertManyReturningSQL(table, cols, chunk, args)
+			} else {
+				for _, row := range chunk {
+					args = append(args, row...)
+				}
+			}
+			var err error
+			result, err = appendQueryValues(ctx, tx, result, scan, query, args...)
+			if err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	return result, nil
+}
+
+func insertManyReturningSQL(table string, cols []string, rows [][]any, args []any) (string, []any) {
 	if len(cols) == 0 {
-		// An empty target list lets PostgreSQL apply every column default to
-		// each source row, preserving one atomic statement for the batch.
-		return "INSERT INTO " + table + " SELECT FROM generate_series(1, $1::bigint) RETURNING *", []any{int64(len(rows))}, nil
+		// The empty target list applies all defaults with one bound row count.
+		return "INSERT INTO " + table + " SELECT FROM generate_series(1, $1::bigint) RETURNING *", []any{int64(len(rows))}
 	}
 
 	var b strings.Builder
@@ -317,7 +380,6 @@ func insertManyReturningSQL(table string, cols []string, rows [][]any) (string, 
 	b.WriteString(strings.Join(cols, ", "))
 	b.WriteString(") VALUES ")
 
-	args := make([]any, 0, len(cols)*len(rows))
 	argIdx := 1
 	for i, row := range rows {
 		if i > 0 {
@@ -336,8 +398,7 @@ func insertManyReturningSQL(table string, cols []string, rows [][]any) (string, 
 		b.WriteByte(')')
 	}
 	b.WriteString(" RETURNING *")
-
-	return b.String(), args, nil
+	return b.String(), args
 }
 
 // UpdateReturning updates a single record by ID and scans the RETURNING * result.

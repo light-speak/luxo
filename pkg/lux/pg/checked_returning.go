@@ -56,13 +56,13 @@ func checkedRow[T any](ctx context.Context, db *DB, scan ScanFunc[T], query stri
 // InsertManyCheckedReturning verifies all rows before committing the batch.
 // A failed scan never publishes a partial result.
 func InsertManyCheckedReturning[T any](ctx context.Context, db *DB, scan ScanFunc[T], table string, cols []string, rows [][]any) ([]*T, error) {
-	query, args, err := insertManyReturningSQL(table, cols, rows)
-	if err != nil || query == "" {
-		return nil, err
-	}
+	return insertManyReturning(ctx, db, scan, table, cols, rows, true)
+}
+
+func checkedInsertMany[T any](ctx context.Context, db *DB, scan ScanFunc[T], query string, args []any, count int) ([]*T, error) {
 	var result []*T
-	err = db.checkedReturning(ctx, query, args, func(returned Rows) error {
-		result = make([]*T, 0, len(rows))
+	err := db.checkedReturning(ctx, query, args, func(returned Rows) error {
+		result = make([]*T, 0, count)
 		for returned.Next() {
 			item, err := scan(returned)
 			if err != nil {
