@@ -137,6 +137,28 @@ api reflectPacket(value: Packet): Packet { return value }`)
 	}
 }
 
+func TestBuildSchemaJSONModelWithoutPublicFields(t *testing.T) {
+	result := analyzePermissionFixture(t, `model InternalRow @noTime { id: Int @id @hidden secret: String @internal }`)
+	if len(result.Errors) > 0 {
+		t.Fatal(result.Errors)
+	}
+	config := GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{"InternalRow": {"id": 1, "secret": 2}}}}
+	raw, err := BuildSchemaJSON(result, nil, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported schema.Schema
+	if err := json.Unmarshal(raw, &exported); err != nil {
+		t.Fatal(err)
+	}
+	if m := exported.Models["InternalRow"]; m == nil || m.Fields == nil || len(m.Fields) > 0 {
+		t.Fatalf("the public model must have fields: [] with no hidden or internal column: %s", raw)
+	}
+	if len(result.Files[0].Models[0].Fields) != 2 {
+		t.Fatal("schema export mutated the source model")
+	}
+}
+
 func TestBuildSchemaJSONEmptyEnumValuesAreArray(t *testing.T) {
 	input := analyzePermissionFixture(t, "enum Empty {}")
 	data, err := BuildSchemaJSON(input, nil, GeneratorConfig{})
@@ -1004,9 +1026,9 @@ func TestBuildSchemaJSON_WithExtendStubs(t *testing.T) {
 	}
 }
 
-func TestBuildSchemaJSON_WithAPIPaginated(t *testing.T) {
+func TestBuildSchemaJSON_WithAPIPaginatedAndDeprecated(t *testing.T) {
 	generator := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{
-		APIs:      map[string]int{"search": 1},
+		APIs:      map[string]int{"search": 1, "browse": 2},
 		APIParams: map[string]map[string]int{"search": {"page": 1, "pageSize": 2}},
 	}})
 
@@ -1016,9 +1038,14 @@ func TestBuildSchemaJSON_WithAPIPaginated(t *testing.T) {
 			APIs: []*ast.ApiDecl{{
 				Name:       "search",
 				ReturnType: &ast.TypeRef{Name: "User", IsList: true},
-				Directives: []*ast.Directive{{Name: "paginate", Args: []*ast.NamedArg{{
-					Name: "defaultPageSize", Value: &ast.Literal{Kind: token.Int, Value: "50"},
-				}}}},
+				Directives: []*ast.Directive{
+					{Name: "paginate", Args: []*ast.NamedArg{{Name: "defaultPageSize", Value: &ast.Literal{Kind: token.Int, Value: "50"}}}},
+					{Name: "deprecated", Args: []*ast.NamedArg{{Name: "reason", Value: &ast.Literal{Kind: token.String, Value: "Use browse"}}}},
+				},
+			}, {
+				Name:       "browse",
+				ReturnType: &ast.TypeRef{Name: "User", IsList: true},
+				Directives: []*ast.Directive{{Name: "deprecated"}},
 			}},
 		}},
 	}
@@ -1032,11 +1059,14 @@ func TestBuildSchemaJSON_WithAPIPaginated(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := got.APIs["search"]
-	if !api.Paginated || api.DefaultPageSize != 50 {
+	if !api.Paginated || api.DefaultPageSize != 50 || !api.Deprecated || api.DeprecatedReason != "Use browse" {
 		t.Fatalf("paginated API metadata = %+v", api)
 	}
 	if len(api.Params) != 2 || api.Params[0].Name != "page" || !api.Params[0].HasDefault || api.Params[1].Name != "pageSize" || !api.Params[1].HasDefault {
 		t.Fatalf("paginated API params = %+v", api.Params)
+	}
+	if api := got.APIs["browse"]; !api.Deprecated || api.DeprecatedReason != "" || api.DefaultPageSize != 0 {
+		t.Fatalf("deprecated API without reason = %+v", api)
 	}
 }
 

@@ -195,10 +195,17 @@ void main() { test('internal API does not prevent public client generation', () 
     }, 'invalid declaration identifier');
   });
   test(
-    'empty enums generate unknown-only values with exact raw text',
+    'empty model projections and empty enums generate usable clients',
     () async {
       await _checkGeneratedConsumer(
         {
+          'models': {
+            'InternalRow': {
+              'name': 'InternalRow',
+              'usage': 'inputOutput',
+              'fields': <Object?>[],
+            },
+          },
           'enums': {
             'Empty': {'name': 'Empty', 'values': <String>[]},
           },
@@ -209,6 +216,20 @@ void main() { test('internal API does not prevent public client generation', () 
               'module': 'test',
               'returnType': 'Empty',
             },
+            'echo': {
+              'id': 2,
+              'name': 'echo',
+              'module': 'test',
+              'returnType': 'InternalRow',
+              'params': [
+                {
+                  'id': 1,
+                  'name': 'row',
+                  'type': 'Model',
+                  'typeName': 'InternalRow',
+                },
+              ],
+            },
           },
         },
         r'''
@@ -217,6 +238,16 @@ import 'package:luxo_client/luxo_client.dart' as sdk;
 import 'package:test/test.dart';
 import 'types.dart';
 void main() {
+  test('empty records carry no hidden fields', () {
+    const input = InternalRowInput();
+    final encoder = sdk.LuxoEncoder();
+    input.writeLuxo(encoder);
+    expect(encoder.bytes(), [0, 0]);
+    expect(sdk.encodeLuxoJSON(input), '{}');
+    expect(InternalRow.fromJson({'id': 7}).toJson(), isEmpty);
+    expect(decodeInternalRow(sdk.LuxoDecoder(Uint8List.fromList([0, 0]))).toJson(), isEmpty);
+    expect(() => InternalRow.$fromJsonItem({}), throwsFormatException);
+  });
   test('unknown-only enum retains exact text', () {
     expect(EmptyKnown.values, isEmpty);
     for (final raw in ['', 'FUTURE', '中文', 'é', 'e\u0301']) {

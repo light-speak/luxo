@@ -652,17 +652,23 @@ func (g *GeneratorContext) writeAPIRegistrationSchema(b *strings.Builder, api sc
 }
 
 func writeAPIDeprecationSchema(b *strings.Builder, directives []*ast.Directive) {
-	for _, d := range directives {
-		if d.Name != "deprecated" {
-			continue
-		}
-		fmt.Fprintf(b, "\t\tDeprecated: true,\n")
-		if len(d.Args) > 0 {
-			if lit, ok := d.Args[0].Value.(*ast.Literal); ok {
-				fmt.Fprintf(b, "\t\tDeprecatedReason: %q,\n", lit.Value)
-			}
-		}
+	deprecated, reason := schemaAPIDeprecation(directives)
+	if !deprecated {
+		return
 	}
+	b.WriteString("\t\tDeprecated: true,\n")
+	if reason != nil {
+		fmt.Fprintf(b, "\t\tDeprecatedReason: %q,\n", reason.Value)
+	}
+}
+
+func schemaAPIDeprecation(directives []*ast.Directive) (bool, *ast.Literal) {
+	directive := findDirective(directives, "deprecated")
+	if directive == nil || len(directive.Args) == 0 {
+		return directive != nil, nil
+	}
+	reason, _ := directive.Args[0].Value.(*ast.Literal)
+	return true, reason
 }
 
 func (g *GeneratorContext) writeAPIParamSchema(b *strings.Builder, name string, p *ast.ParamDecl, enums map[string]bool, optional bool) {
@@ -955,11 +961,15 @@ func (g *GeneratorContext) buildSchemaAPIs(s *schema.Schema, result *semantic.Re
 		if info.internal {
 			continue
 		}
+		deprecated, reason := schemaAPIDeprecation(info.directives)
 		a := &schema.API{
 			ID: g.apiID(info.name), Name: info.name, Module: info.moduleName,
 			Description: info.description, Directives: schemaDirectiveNames(info.directives),
 			Paginated: info.paginated, DefaultPageSize: info.defaultPageSize,
-			Stream: info.stream, Query: info.query,
+			Stream: info.stream, Query: info.query, Deprecated: deprecated,
+		}
+		if reason != nil {
+			a.DeprecatedReason = reason.Value
 		}
 		if t := info.returnType; t != nil {
 			a.ReturnType = t.Name

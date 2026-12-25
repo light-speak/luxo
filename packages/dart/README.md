@@ -210,6 +210,9 @@ backend-specific collection limits still apply independently.
 
 ### WebSocket — Real-time Subscriptions
 
+The default Luvia gateway upgrades WebSocket connections on the same `/luvia`
+path used for HTTP. 默认网关的 WebSocket 与 HTTP 使用同一个 `/luvia` 路径。
+
 `timeout` separately bounds connection setup, each response/subscription ACK and
 token renewal. A stalled handshake fails its waiters with `TimeoutError` and
 releases the socket; it is not a single deadline covering all these phases.
@@ -233,7 +236,7 @@ import 'dart:async';
 import 'package:luxo_client/luxo_client.dart';
 
 final ws = WsTransport(
-  'wss://api.example.com/ws',
+  'wss://api.example.com/luvia',
   autoReconnect: true,
 );
 
@@ -440,6 +443,13 @@ print('$metadata $text $integer $floating'); // 42 hello -100 3.14
 ```
 
 ## Code Generation
+
+`LuxoSchema.fromJson` exposes the public declaration metadata from introspection
+JSON. Read `schema.apis['browse']?.deprecatedReason` or `defaultPageSize` for API
+metadata, and `LuxoModel.viaPaths` and `LuxoField` for relation and federation
+metadata. Absent optional strings and page sizes read as `null`, absent flags as
+`false`, and absent directive lists are empty. Parameter `hasDefault` reports
+whether a default exists. Keep the original Schema JSON for exact artifact comparisons.
 
 Generate a typed client from your running Luxo service:
 

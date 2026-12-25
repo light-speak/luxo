@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -265,7 +266,29 @@ func TestSwiftCICheckoutIsDocumented(t *testing.T) {
 	}
 }
 
+func checkMobileWebSocketExamples(t *testing.T) {
+	t.Helper()
+	addresses := regexp.MustCompile("wss?://[^\\s\"'`]+")
+	for _, path := range []string{
+		"../packages/dart/README.md",
+		"../packages/kotlin/README.md",
+		"../packages/kotlin/src/main/kotlin/com/luxo/client/LuxoWebSocket.kt",
+	} {
+		examples := addresses.FindAllString(readQualityFile(t, path), -1)
+		if len(examples) == 0 {
+			t.Errorf("%s has no WebSocket connection example", path)
+		}
+		for _, address := range examples {
+			endpoint, err := url.Parse(address)
+			if err != nil || endpoint.Host == "" || endpoint.EscapedPath() != "/luvia" {
+				t.Errorf("%s: WebSocket examples must use the default /luvia route, got %q", path, address)
+			}
+		}
+	}
+}
+
 func TestSDKInstallationExamplesMatchCandidate(t *testing.T) {
+	checkMobileWebSocketExamples(t)
 	version := candidateVersion(t)
 	for path, coordinate := range map[string]string{
 		"../packages/dart/README.md":   "luxo_client: " + version,

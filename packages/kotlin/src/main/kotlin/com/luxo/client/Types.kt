@@ -89,6 +89,7 @@ data class LuxoSealedVariant(
     val id: Int,
     val name: String,
     val fields: List<LuxoParam> = emptyList(),
+    val description: String = "",
 )
 
 @Serializable
