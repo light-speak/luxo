@@ -139,6 +139,18 @@ api argumentLabel(row: Order): Order { return Order.create(id: row.id, count: ro
 	}
 }
 
+func TestLookupSeparatesListSizeFromRowField(t *testing.T) {
+	result := analyze(t, source{"origin/order/action.luxo", `model Order @noTime { id: Int @id size: Int }
+api listSize(rows: [Order]): Int { return rows.size }
+api rowSize(row: Order): Int { return row.size }`})
+	got := Lookup(result, "order", "Order", "size")
+	assertSites(t, got, []string{"order.rowSize:read:3"})
+	assertEntries(t, got, "order.rowSize")
+	if got.Incomplete {
+		t.Fatal("list length and the field of an individual row have distinct receivers")
+	}
+}
+
 func TestLookupFlagsConflictingMemberTypes(t *testing.T) {
 	for _, field := range []string{"String", "[Int]", "Int?"} {
 		t.Run(field, func(t *testing.T) {
