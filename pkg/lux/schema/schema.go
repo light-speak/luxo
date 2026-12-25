@@ -239,17 +239,29 @@ func (t FieldType) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes the stable string form used by luxo.schema.json.
 func (t *FieldType) UnmarshalJSON(data []byte) error {
+	// Generated tokens are quoted ASCII names. Only an exact match can
+	// bypass the decoder. Escapes and whitespace still use JSON semantics.
+	if len(data) >= 2 && data[0] == '"' && data[len(data)-1] == '"' && t.setName(string(data[1:len(data)-1])) {
+		return nil
+	}
 	var name string
 	if err := json.Unmarshal(data, &name); err != nil {
 		return err
 	}
+	if !t.setName(name) {
+		return fmt.Errorf("schema: unknown field type %q", name)
+	}
+	return nil
+}
+
+func (t *FieldType) setName(name string) bool {
 	for value, candidate := range fieldTypeNames {
 		if candidate == name {
 			*t = FieldType(value)
-			return nil
+			return true
 		}
 	}
-	return fmt.Errorf("schema: unknown field type %q", name)
+	return false
 }
 
 // ToJSON serializes the schema to JSON for introspection.
