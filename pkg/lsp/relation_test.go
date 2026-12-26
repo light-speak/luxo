@@ -171,6 +171,24 @@ func TestModelDirectiveCompletionWhileTyping(t *testing.T) {
 	}
 }
 
+func TestKeyCompletionKeepsExistingArguments(t *testing.T) {
+	for _, key := range []string{"uni|que", "in|dex", "|"} {
+		for _, sep := range []string{"", " \t", "\n  ", "\r\n", " /* key */ ", " // key\n"} {
+			srv, doc, pos := relationFixture(t, "model Tag @"+key+sep+"(fields: [a, b]) { a: Int b: Int }")
+			srv.snippets.Store(true)
+			items := srv.getCompletions(doc, pos)
+			if len(items) == 0 {
+				t.Fatalf("missing completions for %q %q", key, sep)
+			}
+			for _, item := range items {
+				if item.InsertText != "" || item.InsertTextFormat == 2 {
+					t.Errorf("existing arguments after @%s %q: %+v", key, sep, item)
+				}
+			}
+		}
+	}
+}
+
 func TestModelKeySnippets(t *testing.T) {
 	for _, name := range []string{"unique", "index"} {
 		for _, src := range []string{"model Tag @", "model Tag { tenantId: Int @"} {

@@ -62,6 +62,12 @@ type Dialect interface {
 	Name() string
 }
 
+// KeyColumnValidator lets a dialect reject storage types without a default
+// comparison operator for primary keys, unique constraints and ordered indexes.
+type KeyColumnValidator interface {
+	ValidateKeyColumn(columnType string) error
+}
+
 // CompositeUniqueDialect supports model-level uniqueness. A constraint-backed
 // index cannot necessarily be removed with a standalone DROP INDEX.
 type CompositeUniqueDialect interface {

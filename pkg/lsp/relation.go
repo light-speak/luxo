@@ -428,7 +428,7 @@ func (s *Server) annotationCompletions(doc *Document, c editorCursor) ([]Complet
 		if !found {
 			return nil, true
 		}
-		withSnippet := s.snippets.Load() && !strings.HasPrefix(strings.TrimLeft(c.source[c.end:], " \t"), "(")
+		withSnippet := s.snippets.Load() && !hasDirectiveArguments(tokens, index, c.end)
 		return directiveCompletions(annotationSite(doc, tokens, index), c.prefix(), withSnippet), true
 	}
 	query, ok := relationQueryAt(doc, c)
@@ -436,6 +436,17 @@ func (s *Server) annotationCompletions(doc *Document, c editorCursor) ([]Complet
 		return nil, false
 	}
 	return query.complete(c.prefix()), true
+}
+
+// Ignore whitespace and comments without rescanning the document. The cursor
+// may be inside the name or immediately after a bare '@'.
+func hasDirectiveArguments(tokens []token.Token, at, end int) bool {
+	i := at + 1
+	if i < len(tokens) && tokens[i].Pos.Offset < end {
+		i++
+	}
+	i = token.SkipComments(tokens, i)
+	return i < len(tokens) && tokens[i].Type == token.LParen
 }
 
 // During debounce the document carries tokens from the last published version.

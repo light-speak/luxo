@@ -9,6 +9,19 @@ import (
 
 func d() Dialect { return Dialect{} }
 
+func TestKeyColumnTypes(t *testing.T) {
+	for _, typ := range []string{"point", "POINT"} {
+		if err := d().ValidateKeyColumn(typ); err == nil || !strings.Contains(err.Error(), "B-tree") {
+			t.Errorf("ValidateKeyColumn(%q) = %v", typ, err)
+		}
+	}
+	for _, typ := range []string{"TEXT", "INET", "JSONB", "DECIMAL(8,2)", "BIGINT"} {
+		if err := d().ValidateKeyColumn(typ); err != nil {
+			t.Errorf("ValidateKeyColumn(%q) = %v", typ, err)
+		}
+	}
+}
+
 // ===== Name =====
 
 func TestDialectName(t *testing.T) {

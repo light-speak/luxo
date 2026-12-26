@@ -254,11 +254,12 @@ func TestScenarioRemoveUnique(t *testing.T) {
 
 func TestScenarioIndexChanges(t *testing.T) {
 	d := pgDialect()
+	columns := map[string]*ColumnState{"name": {Type: "TEXT"}, "email": {Type: "TEXT"}}
 	current := &SchemaState{Models: map[string]*ModelState{
-		"User": {Table: "users", Columns: map[string]*ColumnState{}, Indexes: []lux.IndexInfo{{Name: "idx_users_name", Kind: lux.BTreeIndex, Columns: []string{"name"}}}},
+		"User": {Table: "users", Columns: columns, Indexes: []lux.IndexInfo{{Name: "idx_users_name", Kind: lux.BTreeIndex, Columns: []string{"name"}}}},
 	}}
 	desired := &SchemaState{Models: map[string]*ModelState{
-		"User": {Table: "users", Columns: map[string]*ColumnState{}, Indexes: []lux.IndexInfo{{Name: "idx_users_email", Kind: lux.BTreeIndex, Columns: []string{"email"}}}},
+		"User": {Table: "users", Columns: columns, Indexes: []lux.IndexInfo{{Name: "idx_users_email", Kind: lux.BTreeIndex, Columns: []string{"email"}}}},
 	}}
 
 	ops := mustMigrationDiff(t, current, desired, nil)
@@ -278,6 +279,11 @@ func TestScenarioIndexChanges(t *testing.T) {
 	}
 	if !strings.Contains(down, "CREATE INDEX \"idx_users_name\" ON \"users\" (\"name\")") {
 		t.Errorf("DOWN should recreate old index:\n%s", down)
+	}
+	desired.Models["User"].Columns = map[string]*ColumnState{}
+	up, down, err := GenerateMigrationSQL(ops, desired, d)
+	if err == nil || !strings.Contains(err.Error(), `missing column "email"`) || up != "" || down != "" {
+		t.Fatalf("missing index target must reject the entire migration: %q %q %v", up, down, err)
 	}
 }
 

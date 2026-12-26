@@ -111,6 +111,44 @@ func TestCompositeUniqueRejectsCorruptMigrationMetadata(t *testing.T) {
 	}
 }
 
+func TestIndexColumnUsesStoredType(t *testing.T) {
+	for _, declaration := range []string{
+		"@unique(fields: [id, location]) { id: Int @id location: String @point }",
+		"@index(fields: [id, location]) { id: Int @id location: String @point }",
+		"{ id: Int @id location: String @point @unique }",
+		"{ id: Int @id location: String @point @index }",
+		"{ location: String @point @id }",
+	} {
+		input := analyzePermissionFixture(t, "model Place @noTime "+declaration)
+		_, err := ComputeState(input, nil, pgDialect())
+		if err == nil || !strings.Contains(err.Error(), "POINT") || !strings.Contains(err.Error(), "location") {
+			t.Errorf("expected a POINT key diagnostic for %s, got %v", declaration, err)
+		}
+	}
+	membershipState(t, "{ id: Int @id location: String @point }")
+	state := membershipState(t, "@unique(fields: [id, location]) { id: Int @id location: String @point @varchar(20) }")
+	if typ := state.Models["Membership"].Columns["location"].Type; typ != "VARCHAR(20)" {
+		t.Fatalf("expected varchar precedence, got %s", typ)
+	}
+}
+
+func TestCompositeUniqueMigrationRejectsInvalidPhysicalType(t *testing.T) {
+	state := membershipState(t, membershipKey+membershipColumns)
+	m := state.Models["Membership"]
+	m.Columns["team_id"].Type = "POINT"
+	for _, kind := range []DiffKind{CreateTable, AddIndex} {
+		op := DiffOp{Kind: kind, Model: "Membership", Table: m.Table, Index: &m.Indexes[0]}
+		if up, down, err := GenerateMigrationSQL([]DiffOp{op}, state, pgDialect()); err == nil || !strings.Contains(err.Error(), "POINT") || up != "" || down != "" {
+			t.Errorf("generated DDL for POINT in %v: %q %q %v", kind, up, down, err)
+		}
+	}
+	m.Columns["team_id"].Unique = true
+	op := DiffOp{Kind: AddColumn, Table: m.Table, Column: "team_id", NewColumn: m.Columns["team_id"]}
+	if _, _, err := GenerateMigrationSQL([]DiffOp{op}, state, pgDialect()); err == nil || !strings.Contains(err.Error(), "POINT") {
+		t.Fatalf("unique field must reject POINT: %v", err)
+	}
+}
+
 func TestCompositeUniqueColumnLimit(t *testing.T) {
 	var names, fields []string
 	for i := 1; i <= 33; i++ {

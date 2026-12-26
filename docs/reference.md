@@ -59,7 +59,9 @@ model Membership @unique(fields: [accountId, teamId]) {
 }
 ```
 
-List at least two distinct stored scalar or enum fields. Relations, computed fields, lists and `@encrypt` fields cannot participate. PostgreSQL creates a unique constraint with a backing index in declaration order. An ordinary `@index(fields: [accountId, teamId])` allows duplicates. Use required fields when every pair must be unique. PostgreSQL permits repeated combinations containing `NULL` by default. Soft-deleted rows still count.
+List at least two distinct stored scalar or enum fields. Relations, computed fields, lists and `@encrypt` fields cannot participate. PostgreSQL creates a unique constraint with a backing index in declaration order. A column stored as PostgreSQL `POINT` cannot participate in a primary key, a unique constraint or a default B-tree index.
+
+An ordinary `@index(fields: [accountId, teamId])` allows duplicates. Use required fields when every pair must be unique. PostgreSQL permits repeated combinations containing `NULL` by default. Soft-deleted rows still count.
 
 Run `luxo migrate diff`, review the SQL, apply it with `luxo migrate up`, then run `luxo migrate verify`. Existing duplicate pairs block the migration and leave the data intact. Resolve the duplicates before retrying.
 

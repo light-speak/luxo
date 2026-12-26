@@ -293,6 +293,13 @@ func (d Dialect) CreateIndexSQL(idx lux.IndexInfo, table string) string {
 	}
 }
 
+func (Dialect) ValidateKeyColumn(columnType string) error {
+	if strings.EqualFold(columnType, "POINT") {
+		return fmt.Errorf("PostgreSQL POINT has no default B-tree operator class")
+	}
+	return nil
+}
+
 // MaxIndexColumns is max_index_keys for standard PostgreSQL builds.
 func (Dialect) MaxIndexColumns() int { return 32 }
 

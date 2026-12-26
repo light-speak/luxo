@@ -59,7 +59,9 @@ model Membership @unique(fields: [accountId, teamId]) {
 }
 ```
 
-联合唯一约束至少需要两个不同的持久化标量或枚举字段。关系、计算字段、列表和 `@encrypt` 字段不能参与。PostgreSQL 会按声明顺序为约束建立唯一索引。普通的 `@index(fields: [accountId, teamId])` 允许重复组合。如果每个组合都必须唯一，请用非空字段。PostgreSQL 默认允许含 `NULL` 的组合重复，软删除的记录仍占用原组合。
+联合唯一约束至少需要两个不同的持久化标量或枚举字段。关系、计算字段、列表和 `@encrypt` 字段不能参与。PostgreSQL 会按声明顺序为约束建立唯一索引。实际存储类型为 PostgreSQL `POINT` 的列不能用于主键、唯一约束或默认 B-tree 索引。
+
+普通的 `@index(fields: [accountId, teamId])` 允许重复组合。如果每个组合都必须唯一，请用非空字段。PostgreSQL 默认允许含 `NULL` 的组合重复，软删除的记录仍占用原组合。
 
 用 `luxo migrate diff` 生成迁移，检查 SQL 后执行 `luxo migrate up` 和 `luxo migrate verify`。如果已有重复组合，迁移会失败并保留原数据。确认如何处理重复记录后再重试。
 

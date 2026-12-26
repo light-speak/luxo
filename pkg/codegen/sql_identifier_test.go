@@ -37,6 +37,20 @@ func TestSQLIdentifierNameValidationGuards(t *testing.T) {
 	}
 }
 
+func TestSQLIdentifierKeyColumnMetadata(t *testing.T) {
+	v := sqlNameValidation{dialect: pgdialect.Dialect{}}
+	field := &ast.FieldDecl{Name: "price", Type: &ast.TypeRef{Name: "Decimal"}, Directives: []*ast.Directive{
+		{Name: "decimal", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "invalid"}}}},
+	}}
+	if err := v.validateKeyField("Item", field); err == nil {
+		t.Fatal("malformed decimal arguments accepted")
+	}
+	managed := &ast.FieldDecl{Name: "createdAt", Type: &ast.TypeRef{Name: "DateTime"}}
+	if err := v.validateModel(&ast.ModelDecl{Name: "Item", Fields: []*ast.FieldDecl{managed}}, nil); err != nil || v.fields.columns["created_at"] != managed {
+		t.Fatalf("explicit managed column metadata was lost: %v", err)
+	}
+}
+
 func TestSQLIdentifierNamesRejectLossyMapping(t *testing.T) {
 	for _, sample := range []struct{ name, source string }{
 		{"columns", `model Probe @noTime { id: Int @id userId: Int userID: Int }`},
