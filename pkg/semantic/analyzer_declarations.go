@@ -139,17 +139,30 @@ func (a *Analyzer) fileModule(filename string) string {
 
 // collectExtendVisibility scans all files for extend declarations and records
 // which types and fields are made visible in each module via extend.
-func (a *Analyzer) collectExtendVisibility() {
+func (a *Analyzer) collectExtendVisibility() map[string][]*ast.FieldDecl {
+	var local map[string][]*ast.FieldDecl
 	for _, file := range a.files {
 		modName := a.fileModule(file.Name)
 		if modName == "" || len(file.Extends) == 0 {
 			continue
 		}
-		if a.extendVisible == nil {
-			a.extendVisible = make(map[string]map[string]bool)
-			a.extendFieldVisible = make(map[string]map[string]map[string]bool)
-		}
 		for _, ext := range file.Extends {
+			if a.isLocalModel(ext.Name, modName) {
+				if local == nil {
+					local = make(map[string][]*ast.FieldDecl, len(file.Extends))
+				}
+				if prior := local[ext.Name]; prior == nil {
+					// A later block must not append into the source AST.
+					local[ext.Name] = ext.Fields[:len(ext.Fields):len(ext.Fields)]
+				} else {
+					local[ext.Name] = append(prior, ext.Fields...)
+				}
+				continue
+			}
+			if a.extendVisible == nil {
+				a.extendVisible = make(map[string]map[string]bool)
+				a.extendFieldVisible = make(map[string]map[string]map[string]bool)
+			}
 			if a.extendVisible[modName] == nil {
 				a.extendVisible[modName] = make(map[string]bool)
 			}
@@ -167,6 +180,7 @@ func (a *Analyzer) collectExtendVisibility() {
 			}
 		}
 	}
+	return local
 }
 
 // checkCrossModuleDuplicates reports errors when different (non-common) modules

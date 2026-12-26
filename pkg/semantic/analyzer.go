@@ -252,7 +252,10 @@ func (a *Analyzer) AnalyzeWithModules(files []*ast.File) *Result {
 func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 	a.files = files
 	a.integerConstants = nil
-	a.runDeclarationPass(files)
+	if local := a.runDeclarationPass(files); len(local) != 0 && len(a.errors) == 0 {
+		files = a.withLocalRelations(files, local)
+		a.files = files
+	}
 	a.runTypePass(files)
 	a.runBodyPass(files)
 	a.runPostAnalysisPass(files)
@@ -289,28 +292,101 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 	}
 }
 
-func (a *Analyzer) runDeclarationPass(files []*ast.File) {
+// A local relation belongs to the model for type checking, loading and encoding.
+// Keep projections and the source AST separate from the effective model.
+func (a *Analyzer) withLocalRelations(files []*ast.File, local map[string][]*ast.FieldDecl) []*ast.File {
+	var inherited map[string]*ast.ModelDecl
+	var result []*ast.File
+	for i, file := range files {
+		for j, model := range file.Models {
+			fields := local[model.Name]
+			if len(fields) == 0 {
+				continue
+			}
+			owner := model
+			if len(model.Parents) > 0 {
+				if inherited == nil {
+					inherited = inferred.Models(files)
+				}
+				owner = inherited[model.Name]
+			}
+			updated := a.appendLocalRelations(model, owner, fields)
+			if updated == model {
+				continue
+			}
+			if result == nil {
+				result = slices.Clone(files)
+			}
+			if result[i] == file {
+				clone := *file
+				clone.Models = slices.Clone(file.Models)
+				result[i] = &clone
+			}
+			result[i].Models[j] = updated
+		}
+	}
+	if result == nil {
+		return files
+	}
+	return result
+}
+
+func (a *Analyzer) appendLocalRelations(model, owner *ast.ModelDecl, fields []*ast.FieldDecl) *ast.ModelDecl {
+	result := model
+	module := a.typeOwners.ownerOf(model.Name)
+	for _, field := range fields {
+		if field.Type == nil || !a.isLocalModel(field.Type.Name, module) || findModelField(owner, field.Name) != nil {
+			continue
+		}
+		if result == model {
+			clone := *model
+			clone.Fields = make([]*ast.FieldDecl, len(model.Fields), len(model.Fields)+len(fields))
+			copy(clone.Fields, model.Fields)
+			result = &clone
+		}
+		result.Fields = append(result.Fields, field)
+	}
+	return result
+}
+
+func (a *Analyzer) isLocalModel(name, module string) bool {
+	typ := a.types[name]
+	return typ != nil && typ.Kind == TypeModel && a.typeOwners.ownerOf(name) == module
+}
+
+func (a *Analyzer) runDeclarationPass(files []*ast.File) map[string][]*ast.FieldDecl {
 	// Pass 1: collect all top-level declarations.
 	for _, file := range files {
 		a.collectDeclarations(file)
 	}
 	if a.moduleMap != nil {
-		a.collectExtendVisibility()
+		local := a.collectExtendVisibility()
 		a.checkCrossModuleDuplicates()
+		return local
 	}
+	return nil
 }
 
 func (a *Analyzer) runTypePass(files []*ast.File) {
 	// Pass 2: resolve inheritance, fields, directives, and module visibility.
 	hasModelInheritance := false
+	extensionCount := 0
 	for _, file := range files {
+		extensionCount += len(file.Extends)
 		if a.resolveInheritance(file) {
 			hasModelInheritance = true
 		}
 	}
 	a.checkInheritanceCycles(files)
+	var extensions map[extensionField]token.Position
+	if extensionCount != 0 {
+		extensions = make(map[extensionField]token.Position, extensionCount)
+	}
 	for _, file := range files {
 		a.resolveFields(file)
+		if len(file.Extends) != 0 {
+			a.resolveExtendFields(file, extensions)
+		}
 	}
 	a.resolveGenericInstanceFields()
 	a.validateComputedFields(files)

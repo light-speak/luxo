@@ -1832,6 +1832,17 @@ model Post @noTime { id: Int @id authorId: String author: User? @by(authorId -> 
 	t.Fatal("explicit relation was omitted from the exported model")
 }
 
+func TestInferForeignKeyLocalListUsesDeclaredPrimaryKey(t *testing.T) {
+	owner := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+		{Name: "code", Type: &ast.TypeRef{Name: "String"}, Directives: []*ast.Directive{{Name: "id"}}},
+	}}
+	list := &ast.FieldDecl{Name: "posts", Type: &ast.TypeRef{Name: "Post", IsList: true}}
+	if key := inferForeignKey(owner, list, nil); key != "userCode" {
+		t.Fatalf("expected userCode, got %q", key)
+	}
+}
+
 func TestInferForeignKey_ExplicitBy(t *testing.T) {
 	f := &ast.FieldDecl{
 		Name: "posts",
@@ -1947,12 +1958,83 @@ func TestGenerateSchemaFileUsesExtendedModelPrimaryKey(t *testing.T) {
 	code := string(generator.generateSchemaFile(result, "app", nil))
 	for _, want := range []string{
 		`ForeignKey: "productSku"`,
+		`LocalKey: "sku", RemoteKey: "productSku"`,
 		`Name: "svc:resolve:Review:productSku"`,
 		`Name: "keys", Type: schema.FieldString, TypeName: "String", IsList: true`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("custom primary-key schema missing %q:\n%s", want, code)
 		}
+	}
+}
+
+func TestFederationSchemaUsesOwnerKeyAcrossProjections(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/catalog/model.luxo", `model Product @noTime { sku: String @id id: String }`)
+	consumer := parseStreamEnumSource(t, "origin/review/model.luxo", `
+model Review @noTime { productSku: String owner: String }
+extend Product { id: String sku: String reviews: [Review] latest: Review? @by(sku -> owner) }`)
+	result := semantic.AnalyzeModules([]*ast.File{owner, consumer})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	g := mustNewGenerator(t, GeneratorConfig{Events: BuildEventContext(result.Files, "example.test/catalog"), IDs: StableIDs{
+		APIs: map[string]int{"svc:batchLoad:Product": 1, "svc:resolve:Review:productSku": 2, "svc:resolve:Review:owner": 3},
+		APIParams: map[string]map[string]int{
+			"svc:batchLoad:Product":         {"keys": 1},
+			"svc:resolve:Review:productSku": {"keys": 1, "shape": 2},
+			"svc:resolve:Review:owner":      {"keys": 1, "shape": 2},
+		},
+		ModelFields: map[string]map[string]int{
+			"Product": {"id": 1, "sku": 2, "reviews": 3, "latest": 4},
+			"Review":  {"productSku": 1, "owner": 2},
+		},
+	}})
+	metadata, err := g.BuildSchema(result, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := metadata.Models["Product"]
+	if model.PrimaryKeyField().Name != "sku" || model.FieldByName("id").PrimaryKey {
+		t.Fatal("projection changed owner identity")
+	}
+	code := string(g.generateSchemaFile(&semantic.Result{Files: []*ast.File{consumer}}, "app", nil))
+	for _, tc := range []struct {
+		name, fk, literal string
+		kind              schema.RelationKind
+	}{
+		{"reviews", "productSku", "RelationHasMany", schema.RelationHasMany},
+		{"latest", "owner", "RelationHasOne", schema.RelationHasOne},
+	} {
+		field := model.FieldByName(tc.name)
+		if field == nil || field.RelationKind != tc.kind || field.LocalKey != "sku" || field.RemoteKey != tc.fk || field.ForeignKey != tc.fk {
+			t.Errorf("exported %s = %+v", tc.name, field)
+		}
+		want := fmt.Sprintf(`ForeignKey: %q, RelationKind: schema.%s, LocalKey: "sku", RemoteKey: %q`, tc.fk, tc.literal, tc.fk)
+		if !strings.Contains(code, want) {
+			t.Errorf("registration missing %s:\n%s", want, code)
+		}
+	}
+}
+
+func TestSameModuleExtensionPreservesExplicitJoinKeys(t *testing.T) {
+	file := parseStreamEnumSource(t, "origin/catalog/model.luxo", `
+model Product @noTime { sku: String @id ownerKey: Int }
+model User @noTime { key: Int @id }
+extend Product { owner: User @by(ownerKey -> key) }`)
+	result := semantic.AnalyzeModules([]*ast.File{file})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	g := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{
+		"Product": {"sku": 1, "ownerKey": 2, "owner": 3}, "User": {"key": 1},
+	}}})
+	metadata, err := g.BuildSchema(result, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := metadata.Models["Product"].FieldByName("owner")
+	if field == nil || field.LocalKey != "ownerKey" || field.RemoteKey != "key" {
+		t.Fatalf("local extension was rebound to the federation key: %+v", field)
 	}
 }
 

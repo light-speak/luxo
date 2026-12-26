@@ -427,7 +427,9 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 		module := extendModules[f.Name]
 		fk := ""
 		if module != "" {
-			fk = g.inferFederationForeignKey(m, f)
+			ownerKey := g.externalModelIDFieldName(name)
+			fk = federationForeignKey(name, ownerKey, f)
+			bindFederationRelation(&relation, ownerKey, fk)
 		}
 		fmt.Fprintf(b, "\t\t\t{ID: %d, Name: %q, Type: schema.%s, TypeName: %q, Nullable: %v, IsList: %v, Relation: true, Module: %q, ForeignKey: %q, RelationKind: schema.%s, LocalKey: %q, RemoteKey: %q, TargetModule: %q",
 			fieldID, f.Name, fieldType, f.Type.Name, f.Type.Nullable, f.Type.IsList, module, fk, schemaRelationKindName(relation.Type), relation.LocalKey, relation.RemoteKey, g.relationTargetModule(relation.TargetName, modelOwner))
@@ -851,15 +853,21 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 					continue
 				}
 				relation, relationFound := relations[f.Name]
+				extension := !g.ownerModelHasField(ext.Name, f.Name)
+				fk := ""
+				if extension && relationFound {
+					fk = federationForeignKey(ext.Name, primaryKey, f)
+					if stub.Module != modName {
+						bindFederationRelation(&relation, primaryKey, fk)
+					}
+				}
 				field, ok := g.schemaFieldFromDecl(extendModel, f, primaryKey, enums, relation, relationFound, modelModule)
 				if !ok {
 					continue
 				}
-				if !g.ownerModelHasField(ext.Name, f.Name) {
+				if extension {
 					field.Module = modName
-					if field.Relation {
-						field.ForeignKey = g.inferFederationForeignKey(&ast.ModelDecl{Name: ext.Name}, f)
-					}
+					field.ForeignKey = fk
 				}
 				stub.Fields = append(stub.Fields, field)
 			}
@@ -946,11 +954,26 @@ func (g *GeneratorContext) inferForeignKey(m *ast.ModelDecl, f *ast.FieldDecl, e
 }
 
 func (g *GeneratorContext) inferFederationForeignKey(model *ast.ModelDecl, field *ast.FieldDecl) string {
+	return federationForeignKey(model.Name, g.externalModelIDFieldName(model.Name), field)
+}
+
+// A projection can omit the owner's key or include an unrelated field named
+// id. A federation resolver always looks up the owner key on the remote row.
+func bindFederationRelation(relation *Relation, ownerKey, foreignKey string) {
+	relation.LocalKey = ownerKey
+	relation.RemoteKey = foreignKey
+	relation.Type = HasOne
+	if relation.IsList {
+		relation.Type = HasMany
+	}
+}
+
+func federationForeignKey(owner, key string, field *ast.FieldDecl) string {
 	by := findDirective(field.Directives, "by")
 	if _, target := by.ByFields(); target != nil {
 		return target.Name
 	}
-	return g.relationForeignKeyName(model)
+	return inferred.ForeignKeyName(owner, key)
 }
 
 func (g *GeneratorContext) relationForeignKeyName(model *ast.ModelDecl) string {

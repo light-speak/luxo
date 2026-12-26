@@ -358,7 +358,14 @@ func (g *GeneratorContext) collectWireExtensions(c *wire.Catalog, file *ast.File
 		if obj == nil {
 			return fmt.Errorf("extension %s has no owning model", extension.Name)
 		}
-		if err := g.addWireFields(obj, g.modelDeclarations[extension.Name], extension.Fields, module, enums); err != nil {
+		model := g.modelDeclarations[extension.Name]
+		if obj.Service == module {
+			if err := validateLocalExtension(model, extension); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := g.addWireFields(obj, model, extension.Fields, module, enums); err != nil {
 			return err
 		}
 	}

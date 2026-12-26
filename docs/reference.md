@@ -118,6 +118,8 @@ To expose teams through a membership table, declare `teams: [Team] @via(membersh
 
 `@via` adds a selectable field without adding a column. Selecting it follows both hops and consumes two levels of relation depth. Missing targets are skipped. The example enforces one row per pair through `@unique`. Without that constraint, repeated links produce repeated entries. The list has no guaranteed order. Use the membership relation when the caller also needs the role or other data on the link.
 
+In the same module, `extend` can add a relation or repeat a field with its original type. Declare stored columns and the primary key on the owning model. Across modules, the gateway joins rows by that model's declared primary key, even when another column is called `id`. This key must be public and unchanged. A hidden, masked or transformed key cannot identify a row across services.
+
 ### Null Safety
 
 ```luxo

@@ -183,6 +183,135 @@ model Comment @noTime { id: Int @id noteId: Int }`)
 	}
 }
 
+func TestLocalExtensionRelationMatchesRegisteredSchema(t *testing.T) {
+	owner := parseStreamEnumSource(t, "origin/catalog/models.luxo", `
+model Base @noTime { key: Int @id @hidden }
+model Note : Base @noTime { id: String }
+model Tag @noTime { id: Int @id noteKey: Int }`)
+	extension := parseStreamEnumSource(t, "origin/catalog/tags.luxo", `
+extend Note { key: Int @id id: String tags: [Tag] privateTags: [Tag] @hidden }`)
+	result := semantic.AnalyzeModules([]*ast.File{extension, owner})
+	if len(result.Errors) != 0 {
+		t.Fatal(result.Errors)
+	}
+	plan, err := CompileWire(result.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf := lockfile.New()
+	if err := lf.Update(plan.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	checkLocalExtensionLock(t, lf, plan)
+	g, err := plan.NewGenerator(lf.IDs(), DriverPG, "example.test/catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := g.BuildSchema(result, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := doc.Models["Note"]
+	f := m.FieldByName("tags")
+	if f == nil || f.ID != lf.Models["Note"].Fields["tags"].ID || f.Module != "" || f.ForeignKey != "" || f.LocalKey != "key" || f.RemoteKey != "noteKey" || f.RelationKind != schema.RelationHasMany || m.HasExtendFields() {
+		t.Errorf("local extension not owned by Note: %+v", f)
+	}
+	if m.FieldByName("key") != nil || m.FieldByName("privateTags") != nil {
+		t.Fatalf("projection exposed a private key or relation: %+v", m)
+	}
+	generated, err := g.Generate(result, "luxo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration := string(generated.Files["schema.gen.go"])
+	if !strings.Contains(registration, `Name: "tags"`) || strings.Contains(registration, `Name: "privateTags"`) || strings.Contains(registration, "svc:resolve:") {
+		t.Errorf("local registration differs from public schema:\n%s", registration)
+	}
+}
+
+func checkLocalExtensionLock(t *testing.T, lf *lockfile.LockFile, plan *WirePlan) {
+	t.Helper()
+	fields := lf.Models["Note"].Fields
+	if len(fields) != 4 || fields["key"].Access() != wire.Hidden || fields["key"].Role() != wire.Key {
+		t.Fatalf("projection replaced the key: %+v", fields)
+	}
+	key := fields["tags"]
+	if key.Source() != "" || key.Role() != wire.Relation || fields["privateTags"].Access() != wire.Hidden {
+		t.Errorf("local relation received foreign ownership or lost visibility: %+v", key.Options())
+	}
+	options := key.Options()
+	options.Source = "catalog"
+	key.FieldOptions = &options
+	lf.Models["Note"].Fields["tags"] = key
+	changes := lf.BreakingChanges(plan.Catalog)
+	if len(changes) != 1 || changes[0].Path != "model Note.tags" || !strings.Contains(changes[0].Before, "from catalog") || strings.Contains(changes[0].After, "from") {
+		t.Fatalf("old extension source must be reported before updating the lock: %+v", changes)
+	}
+	if err := lf.Update(plan.Catalog); err != nil {
+		t.Fatal(err)
+	}
+	if updated := lf.Models["Note"].Fields["tags"]; updated.ID != key.ID || updated.Source() != "" {
+		t.Fatalf("changing ownership lost the assigned field ID: %+v", updated)
+	}
+}
+
+func TestLocalExtensionCannotBypassOwnershipInGenerator(t *testing.T) {
+	for _, tc := range []struct{ projection, want string }{
+		{"note: String", "owning model"},
+		{"id: Int @serial", "owning model"},
+		{"id: String", "conflicting wire field"},
+	} {
+		file := parseStreamEnumSource(t, "origin/catalog/notes.luxo", "model Note @noTime { id: Int @id }")
+		input := semantic.AnalyzeModules([]*ast.File{file})
+		if len(input.Errors) > 0 {
+			t.Fatal(input.Errors)
+		}
+		file.Extends = parseStreamEnumSource(t, file.Name, "extend Note { "+tc.projection+" }").Extends
+		if _, err := CompileWire(input.Files); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("wire plan accepted %s: %v", tc.projection, err)
+		}
+		g := generatorWithModelFieldIDs(map[string]map[string]int{"Note": {"id": 1, "note": 2}})
+		if _, err := g.BuildSchema(input, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("schema accepted %s: %v", tc.projection, err)
+		}
+		if _, err := g.Generate(input, "luxo", nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("generator accepted %s: %v", tc.projection, err)
+		}
+	}
+}
+
+func BenchmarkExtensionContracts(b *testing.B) {
+	for _, owner := range []string{"catalog", "reviews"} {
+		for _, count := range []int{1, 128} {
+			var models, relations strings.Builder
+			for i := 0; i < count; i++ {
+				id := strconv.Itoa(i)
+				models.WriteString("model Product" + id + " @noTime { sku: String @id id: String }\n")
+				relations.WriteString("model Review" + id + " @noTime { id: Int @id productSku: String }\n")
+				relations.WriteString("extend Product" + id + " { reviews: [Review" + id + "] @by(sku -> productSku) }\n")
+			}
+			files := []*ast.File{
+				parseStreamEnumSource(b, "origin/catalog/model.luxo", models.String()),
+				parseStreamEnumSource(b, "origin/"+owner+"/reviews.luxo", relations.String()),
+			}
+			b.Run(owner+"/"+strconv.Itoa(count), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					result := semantic.AnalyzeModules(files)
+					if len(result.Errors) != 0 {
+						b.Fatal(result.Errors)
+					}
+					plan, err := CompileWire(result.Files)
+					if err != nil || len(plan.Catalog.Models) != 2*count ||
+						plan.Catalog.Models["Product0"].Fields["reviews"].Type != "[Review0]" {
+						b.Fatal("incomplete extension contract", err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestWirePlanForScalarServices(t *testing.T) {
 	files := []*ast.File{
 		parseStreamEnumSource(t, "origin/counter/read.luxo", "api readCount(): Int { return 1 }"),
