@@ -127,7 +127,7 @@ func collectModuleFileInfo(info *moduleInfo, file *ast.File, moduleName string, 
 		info.hasFieldEncryption = info.hasFieldEncryption || hasEncryptedFields(model.Fields)
 		if hasDirective(model.Directives, "crud") {
 			info.hasCrud = true
-			info.hasBatchRPC = true
+			info.hasBatchRPC = info.hasBatchRPC || declaredKeyName(model.Fields) != ""
 		}
 		if len(analyzeRelations(model, enums)) > 0 {
 			info.hasLoaders = true

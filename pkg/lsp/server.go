@@ -939,7 +939,7 @@ func getFnLocalCompletions(file *ast.File, pos Position) []CompletionItem {
 			items = append(items, CompletionItem{
 				Label:  p.Name,
 				Kind:   6,
-				Detail: "param: " + typeRefToString(p.Type),
+				Detail: "param: " + typeRefToString(p.BindingType()),
 			})
 		}
 		items = append(items, collectValsFromBlock(fn.Body, pos)...)
@@ -1071,7 +1071,7 @@ func getParamHover(file *ast.File, word string, pos Position) string {
 		}
 		for _, p := range fn.Params {
 			if p.Name == word {
-				return "```luxo\nparam " + p.Name + ": " + typeRefToString(p.Type) + "\n```"
+				return "```luxo\nparam " + p.Name + ": " + typeRefToString(p.BindingType()) + "\n```"
 			}
 		}
 	}
@@ -1548,7 +1548,7 @@ func directiveDescription(name string) string {
 		"vector":   "`@vector(n)` — PG: vector(n) (pgvector), Go: []float32\n\n向量类型",
 		"brin":     "`@brin` — PG: BRIN index (time-series optimization)\n\n时序索引",
 		// model annotations
-		"crud":   "`@crud` — Auto-generate admin CRUD APIs (get/list/create/update/delete)\n\n自动生成后台 CRUD 接口",
+		"crud":   "`@crud` generates get, list, create, update, delete and deleteMany. Use `only: [list, create]` or `except: [delete, deleteMany]`. Row operations need `@id` or `@serial`.\n\n用 only: 指定开放的接口，或用 except: 排除接口。按主键读写需要声明主键。",
 		"soft":   "`@soft` — Soft delete (deletedAt column, auto WHERE deletedAt IS NULL)\n\n软删除",
 		"noTime": "`@noTime` — Disable auto createdAt/updatedAt timestamps\n\n禁用自动时间戳",
 		// field annotations

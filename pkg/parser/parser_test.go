@@ -625,6 +625,17 @@ func parseWithErrors(t *testing.T, input string) (*ast.File, []Error) {
 	return p.Parse("test.luxo")
 }
 
+func TestSubscriptCannotSilentlyBecomeAnotherStatement(t *testing.T) {
+	for _, input := range []string{"args[0]", "(args)[0]", "echo()[0]", "[1, 2][0]"} {
+		_, errors := parseWithErrors(t, "fn probe(args: [Int]): [Int] { return "+input+" }")
+		if len(errors) == 0 || !strings.Contains(errors[0].Message, "subscript") {
+			t.Fatalf("%s: %v", input, errors)
+		}
+	}
+	parse(t, "fn probe() { await { [1] [2] } }")
+	parse(t, "fn probe() { val x = 1\n[2].forEach { it.d } }")
+}
+
 func TestParseModelUnique(t *testing.T) {
 	// @unique must appear as first token in a model body iteration (not after a field)
 	// to hit the model-level directive branch at line 145-148

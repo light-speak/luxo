@@ -69,6 +69,12 @@ Use `@search` on a `String` or `String?` field for full-text search. A list of s
 
 Use `@auto` on `Int`, `UUID` or `UUID?` without an explicit default. For a string with a default, omit `@auto` so generated writes can validate the default value.
 
+`@auto` generates a value. Declare the primary key with `@id` or `@serial`, even on a field called `id`. A key is required for positional `find` and `load` calls, cross-module extensions, and instance `update`, `delete` and `save`. Without a key you can still use named filters, create records, and request `@crud(only: [list, create])`. Review existing data for duplicate or null values before adding a key.
+
+Writes with a limit or a positive offset also require a primary key. The compiler rejects known cases. The database adapter checks the final window, including offsets computed at runtime. Across modules, use `load` for reads and call a service in the owning module to make changes.
+
+Bare `@crud` generates `get`, `list`, `create`, `update`, `delete` and `deleteMany`. Choose either `only:` or `except:` with unquoted operation names. To disable both deletion routes use `@crud(except: [delete, deleteMany])`. Invalid, repeated or unknown names stop compilation.
+
 Luxo checks the value produced by `@beforeSave` before hashing or encryption. For example, if the hook changes `10` to `11`, `@range(0, 10)` rejects the write. The same rule applies to generated CRUD, custom Luxo writes, typed Go builders, `save()` and `createMany()`. An invalid row prevents the batch from being sent. Omitted defaults are checked when applied. An omitted update field is left alone, and explicit `null` skips scalar checks on a nullable field.
 
 - `score: Int? @range(0, 100)` accepts both endpoints. Supply two ordered positional literals. Equal bounds are valid. `Int` requires integers, `Float` also accepts fractions and rejects NaN. A database-generated integer cannot have `@range`.
@@ -189,9 +195,11 @@ api releaseReady(projectId: Int, score: Int): Boolean {
 
 Named arguments are matched to declarations at compile time. Defaults must be type-safe compile-time constants, and invalid names, duplicates, missing required values, or type mismatches stop generation during semantic analysis.
 Value-returning native functions use `Result<T>` and explicit `?`; native functions without a value lower to Go `error` and propagate failures automatically.
-Function variadics use `...values: T`, must be last, cannot have defaults, and preserve the same direct Go variadic ABI for compiled and `@native` functions. Public APIs use `[T]` instead because their named parameter IDs must remain stable on the wire.
+Put `...values: T` last, without a default. Each argument has type `T` and the function body sees `values` as `[T]`. Use a non-null, non-list element type. Compiled and `@native` functions use the same Go variadic signature. Public APIs and `@service` functions take an explicit `[T]` to give the list a single parameter ID.
 
 ### Concurrency — No async/await Infection
+
+Give each result of `await` its own name. If several names bind a single result, the compiler warns that the expression runs only once. Declarations inside the block do not add results.
 
 ```luxo
 // Everything looks synchronous — Go runtime handles scheduling

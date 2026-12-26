@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 )
@@ -56,12 +57,16 @@ func (g *GeneratorContext) generateQueryBuilder(b *strings.Builder, m *ast.Model
 	g.generateScanner(b, &ast.ModelDecl{Name: m.Name, Fields: dbFields, Directives: m.Directives}, enums)
 	g.generateClient(b, name, tableName, dbFields, soft)
 	g.generateQueryFacade(b, name, dbFields, true, m.Directives)
-	generateQueryUpdateBuilder(b, name, dbFields, m.Directives)
+	primary := inferred.DeclaredPrimaryKeyField(dbFields)
+	setters := mutationSetterFields(dbFields, primary, true, m.Directives)
+	g.generateQueryUpdateBuilder(b, name, dbFields, setters, primary != nil)
 	g.generateFieldConstants(b, name, dbFields)
 	g.generateWhereFields(b, name, dbFields)
 	g.generateCreateBuilder(b, name, dbFields, enums, m.Directives)
 	g.generateCreateManyBuilder(b, name, dbFields, enums, m.Directives)
-	g.generateUpdateBuilder(b, name, dbFields, m.Directives)
+	if primary != nil {
+		g.generateUpdateBuilder(b, name, dbFields, setters, primary, m.Directives)
+	}
 }
 
 // generateExtendQueryBuilder generates minimal query support for extend models:
@@ -148,16 +153,10 @@ func (g *GeneratorContext) generateClient(b *strings.Builder, name, tableName st
 	}
 	scanFn := "scan" + name
 
-	primaryKey := primaryKeyField(&ast.ModelDecl{Name: name, Fields: fields})
-	idType := "int64"
-	idGoName := "Id"
-	if primaryKey != nil {
-		idType = resolveGoType(primaryKey.Type)
-		idGoName = str.Capitalize(primaryKey.Name)
-	}
+	primaryKey := inferred.DeclaredPrimaryKeyField(fields)
 	// Box the constant constructor names ahead of fmt's variadic call.
 	constructor := any("NewQuery")
-	if declaredMutationKey(fields) == "id" {
+	if primaryKey != nil && primaryKey.Name == "id" {
 		constructor = "NewIDQuery"
 	}
 
@@ -166,13 +165,15 @@ type %sClient struct {
 	db *pg.DB
 }
 
-// Find returns a %s by ID or NotFound.
+`, name, name, name)
+	if primaryKey != nil {
+		fmt.Fprintf(b, `// Find returns a %s by ID or NotFound.
 func (c *%sClient) Find(ctx context.Context, id %s) (*%s, error) {
 	return c.Where(%sWhere.%s.Eq(id)).FirstRequired(ctx)
 }
 
-`, name, name, name,
-		name, name, idType, name, name, idGoName)
+`, name, name, resolveGoType(primaryKey.Type), name, name, str.Capitalize(primaryKey.Name))
+	}
 
 	// Where — @soft models inject deleted_at IS NULL by default
 	if soft {
@@ -376,11 +377,8 @@ type %[1]sCreateBuilder struct {
 	%[2]spg.CreateBase[%[1]s]
 `, name, mutationBaseDecl(private))
 	setters := mutationSetterFields(fields, nil, false, modelDirectives...)
-	generateMutationSlots(b, setters)
 	fallible := hasFallibleSave(setters)
-	if fallible {
-		b.WriteString("\t_prepareErr error\n")
-	}
+	generateMutationSlots(b, setters, fallible)
 	b.WriteString("}\n\n")
 	for _, f := range setters {
 		g.generateMutationSetter(b, name, "Create", f, fallible, private)
@@ -514,7 +512,7 @@ type %sCreateManyBuilder struct {
 // Exec inserts all records and returns the created rows.
 func (b *%sCreateManyBuilder) Exec(ctx context.Context) ([]*%s, error) {
 `, name, name, name, structFields.String(),
-		name, name, name, saveErrorField(userFields),
+		name, name, name, saveErrorField(hasFallibleSave(userFields)),
 		name, name)
 
 	if hasFallibleSave(userFields) {
@@ -547,16 +545,10 @@ func (b *%sCreateManyBuilder) Exec(ctx context.Context) ([]*%s, error) {
 
 // --- Update builder ---
 
-func (g *GeneratorContext) generateUpdateBuilder(b *strings.Builder, name string, fields []*ast.FieldDecl, modelDirectives ...[]*ast.Directive) {
+func (g *GeneratorContext) generateUpdateBuilder(b *strings.Builder, name string, fields, setters []*ast.FieldDecl, primaryKey *ast.FieldDecl, modelDirectives ...[]*ast.Directive) {
 	scanFn := "scan" + name
-
-	primaryKey := primaryKeyField(&ast.ModelDecl{Name: name, Fields: fields})
-	idType := "int64"
-	idColumn := g.sqlColumn("id")
-	if primaryKey != nil {
-		idType = resolveGoType(primaryKey.Type)
-		idColumn = g.sqlColumn(primaryKey.Name)
-	}
+	idType := resolveGoType(primaryKey.Type)
+	idColumn := g.sqlColumn(primaryKey.Name)
 
 	encrypted := hasEncryptedFields(fields)
 	private := encrypted || hasWriteChecks(fields)
@@ -564,12 +556,8 @@ func (g *GeneratorContext) generateUpdateBuilder(b *strings.Builder, name string
 type %[1]sUpdateBuilder struct {
 	%[2]spg.UpdateBase[%[1]s, %[3]s]
 `, name, mutationBaseDecl(private), idType)
-	setters := mutationSetterFields(fields, primaryKey, true, modelDirectives...)
-	generateMutationSlots(b, setters)
 	fallible := hasFallibleSave(setters)
-	if fallible {
-		b.WriteString("\t_prepareErr error\n")
-	}
+	generateMutationSlots(b, setters, fallible)
 	b.WriteString("}\n\n")
 
 	fmt.Fprintf(b, `// new%[1]sUpdateBuilder creates an update builder with the scan function pre-set.
@@ -598,8 +586,8 @@ func new%[1]sUpdateBuilder(db *pg.DB, table string, id %[2]s) *%[1]sUpdateBuilde
 	}
 }
 
-func saveErrorField(fields []*ast.FieldDecl) string {
-	if hasFallibleSave(fields) {
+func saveErrorField(fallible bool) string {
+	if fallible {
 		return "\t_prepareErr error\n"
 	}
 	return ""

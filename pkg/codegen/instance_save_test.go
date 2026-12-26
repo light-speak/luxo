@@ -156,9 +156,11 @@ func TestInstanceSavePatchMethodNames(t *testing.T) {
 
 func TestInstanceSaveRequiresDeclaredPrimaryKey(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Entry @noTime { name: String } fn persist(value: Entry): Entry { value.save() return value }`)
-	if len(input.Errors) != 0 {
+	if len(input.Errors) != 1 || !strings.Contains(input.Errors[0].Message, "save model Entry requires a declared primary key") {
 		t.Fatal(input.Errors)
 	}
+	// The generator must still reject an unchecked program independently.
+	input.Errors = nil
 	generated, err := Generate(input, "generated", GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{"Entry": {"name": 1}}}})
 	if generated != nil || err == nil || !strings.Contains(err.Error(), "save model Entry requires a declared primary key") || !strings.Contains(err.Error(), ":1:") {
 		t.Fatalf("missing primary key emitted partial output or lost location: %v", err)

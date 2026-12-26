@@ -675,12 +675,12 @@ func TestDirectiveBeforeSave(t *testing.T) {
 // ========== Complex directive args ==========
 
 func TestDirectiveCrudOnly(t *testing.T) {
-	result := analyze(t, `model Config @crud(only: [get, list]) { key: String }`)
+	result := analyze(t, `model Config @crud(only: [get, list]) { key: String @id }`)
 	expectNoErrors(t, result)
 }
 
 func TestDirectiveCrudExcept(t *testing.T) {
-	result := analyze(t, `model Log @crud(except: [update, delete]) { action: String }`)
+	result := analyze(t, `model Log @crud(except: [update, delete]) { id: Int @id action: String }`)
 	expectNoErrors(t, result)
 }
 

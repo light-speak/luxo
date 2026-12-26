@@ -23,6 +23,26 @@ func TestColumnKeyDirectives(t *testing.T) {
 	}
 }
 
+func TestDeclaredPrimaryKeyField(t *testing.T) {
+	implicit := &ast.FieldDecl{Name: "id", Type: &ast.TypeRef{Name: "Int"}}
+	id := &ast.FieldDecl{Name: "key", Type: &ast.TypeRef{Name: "UUID"}, Directives: []*ast.Directive{{Name: "id"}}}
+	serial := &ast.FieldDecl{Name: "sequence", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "serial"}}}
+	for _, tc := range []struct {
+		fields []*ast.FieldDecl
+		want   *ast.FieldDecl
+	}{
+		{[]*ast.FieldDecl{implicit}, nil},
+		{[]*ast.FieldDecl{implicit, id}, id},
+		{[]*ast.FieldDecl{serial}, serial},
+		{[]*ast.FieldDecl{serial, id}, nil},
+		{[]*ast.FieldDecl{{}, {Type: &ast.TypeRef{Name: "Int", IsList: true}, Directives: id.Directives}}, nil},
+	} {
+		if got := DeclaredPrimaryKeyField(tc.fields); got != tc.want {
+			t.Errorf("declared key=%v want=%v", got, tc.want)
+		}
+	}
+}
+
 func TestPrimaryKeyField(t *testing.T) {
 	plain := &ast.FieldDecl{Name: "id", Type: &ast.TypeRef{Name: "Int"}}
 	serial := &ast.FieldDecl{Name: "jobKey", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "serial"}}}

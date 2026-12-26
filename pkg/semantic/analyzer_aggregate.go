@@ -14,6 +14,9 @@ func (a *Analyzer) checkScalarAggregate(call *ast.CallExpr, scope *Scope) (*Reso
 	}
 	if owner.Kind == TypeQueryBuilder {
 		owner = owner.ModelType
+	} else if owner.Kind == TypeModel && !owner.IsList && modelDeclaration(member.Object, scope) == nil {
+		a.addError(call.Pos, "aggregate requires a model type or query builder / 聚合需要模型类型或查询构建器")
+		return nil, true
 	}
 	if owner == nil || owner.Kind != TypeModel || owner.IsList {
 		return nil, false

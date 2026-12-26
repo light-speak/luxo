@@ -53,6 +53,8 @@ type Symbol struct {
 	serviceFunction bool
 	// An immutable alias of a model literal has no query to widen.
 	constructedModel bool
+	// A limit cannot be unset. An offset can be replaced through a shared builder.
+	queryBounds writeBounds
 }
 
 // Scope represents a lexical scope with symbols.

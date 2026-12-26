@@ -3908,7 +3908,7 @@ func TestNestedComputedResolveSupportsScalarRelations(t *testing.T) {
 
 func TestCollectBatchLoadModelsIncludesRemotePrimaryKeyModel(t *testing.T) {
 	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{remotePKModels: map[string]bool{"Post": true}}})
-	user := &ast.ModelDecl{Name: "User"}
+	user := &ast.ModelDecl{Name: "User", Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}}}}
 	post := &ast.ModelDecl{Name: "Post"}
 	models := generator.collectBatchLoadModels([]*ast.ModelDecl{user}, []*ast.ModelDecl{user, post})
 	if len(models) != 2 || models[1] != post {

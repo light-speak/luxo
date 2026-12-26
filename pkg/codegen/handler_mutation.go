@@ -210,10 +210,11 @@ func (c *compiler) compileMutationValue(model *ast.ModelDecl, field *ast.FieldDe
 }
 
 // Slot zero means absent; all stored indices are one-based.
-func generateMutationSlots(b *strings.Builder, fields []*ast.FieldDecl) {
+func generateMutationSlots(b *strings.Builder, fields []*ast.FieldDecl, fallible bool) {
 	for _, field := range fields {
 		writeStringParts(b, "\t_setSlot", str.Capitalize(field.Name), " int\n")
 	}
+	b.WriteString(saveErrorField(fallible))
 }
 
 func mutationSetterFields(fields []*ast.FieldDecl, primaryKey *ast.FieldDecl, update bool, modelDirectives ...[]*ast.Directive) []*ast.FieldDecl {
@@ -244,6 +245,8 @@ func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kin
 	}
 	if kind == "Create" {
 		writeStringParts(b, "\tpg.SetCreateSlot(&b.", mutationBase("Create", private), ", &b._setSlot")
+	} else if kind == "QueryUpdate" {
+		b.WriteString("\tpg.SetUpdateSlot(&b.sets, &b._setSlot")
 	} else {
 		writeStringParts(b, "\tpg.SetUpdateSlot(&b.", mutationSets(private), ", &b._setSlot")
 	}

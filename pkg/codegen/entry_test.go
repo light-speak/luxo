@@ -664,6 +664,7 @@ func TestGenerateEntryFileNoServiceFns(t *testing.T) {
 			Name: "origin/user.luxo",
 			Models: []*ast.ModelDecl{{
 				Name:       "User",
+				Fields:     []*ast.FieldDecl{testField("id", "Int", &ast.Directive{Name: "id"})},
 				Directives: []*ast.Directive{{Name: "crud"}},
 			}},
 		}},

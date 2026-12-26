@@ -16,6 +16,10 @@ func (a *Analyzer) checkQueryWindowArguments(call *ast.CallExpr, scope *Scope, t
 	if !ok {
 		return
 	}
+	if member.Object.IsQueryBuilderType() && isModelWriteMethod(member.Field) &&
+		a.queryWriteBounds(member.Object, scope, false) != 0 && !a.types[ast.QueryReceiverModelName(member.Object)].HasDeclaredPrimaryKey() {
+		a.addError(member.Pos, "bounded mutation requires a declared primary key (@id or @serial) / 限定写入范围需要声明 @id 或 @serial 主键")
+	}
 	switch member.Field {
 	case "limit", "offset":
 		if !isQueryWindowReceiver(member) {
@@ -38,6 +42,64 @@ func (a *Analyzer) checkQueryWindowArguments(call *ast.CallExpr, scope *Scope, t
 			a.addError(call.Pos, "%s accepts no arguments / %s 不接受参数", member.Field, member.Field)
 		}
 	}
+}
+
+type writeBounds uint8
+
+const (
+	limitWindow writeBounds = iota + 1
+	offsetWindow
+)
+
+// Another name or operation may overwrite a builder's offset before a write.
+func (a *Analyzer) invalidateSharedOffset(id *ast.Ident, symbol *Symbol) {
+	if member, ok := a.callTarget.(*ast.MemberExpr); !ok || member.Object != id || !isModelWriteMethod(member.Field) {
+		symbol.queryBounds = 0
+	}
+}
+
+// Walk backwards so only the last offset wins. Runtime checks still cover
+// dynamic offsets and builders mutated through another name.
+func (a *Analyzer) queryWriteBounds(expr ast.Expr, scope *Scope, binding bool) writeBounds {
+	var result writeBounds
+	var offsetSeen bool
+	for expr.IsQueryBuilderType() {
+		if id, ok := expr.(*ast.Ident); ok {
+			symbol := scope.LookupReadOnly(id.Name)
+			if symbol == nil {
+				break
+			}
+			if symbol.queryBounds == limitWindow {
+				return limitWindow
+			}
+			if binding {
+				return 0
+			}
+			if !offsetSeen {
+				return symbol.queryBounds
+			}
+			break
+		}
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			break
+		}
+		member, ok := call.Func.(*ast.MemberExpr)
+		if !ok {
+			break
+		}
+		if member.Field == "limit" {
+			return limitWindow
+		}
+		if member.Field == "offset" && !offsetSeen && len(call.Args) == 1 {
+			offsetSeen = true
+			if n, ok := a.integerConstantValue(call.Args[0].Value); ok && n.value > 0 {
+				result = offsetWindow
+			}
+		}
+		expr = member.Object
+	}
+	return result
 }
 
 func isQueryDeleteModelType(receiver ast.Expr, scope *Scope) bool {

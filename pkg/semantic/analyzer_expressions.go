@@ -444,7 +444,8 @@ func isTypeAssignable(expected, actual *ResolvedType) bool {
 		return false
 	}
 	if expected.Name == actual.Name {
-		if expected.Kind != actual.Kind && (expected.Kind == TypeVoid || actual.Kind == TypeVoid) {
+		if expected.Kind != actual.Kind && (expected.Kind == TypeVoid || actual.Kind == TypeVoid ||
+			expected.Kind == TypeQueryBuilder || actual.Kind == TypeQueryBuilder) {
 			return false
 		}
 		return expected.legacyModelChannel == actual.legacyModelChannel &&
@@ -562,6 +563,9 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
 		return resolved
 	}
 	if sym != nil {
+		if sym.queryBounds == offsetWindow {
+			a.invalidateSharedOffset(e, sym)
+		}
 		return sym.Type
 	}
 	if typ, ok := a.types[e.Name]; ok {
@@ -622,15 +626,6 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 
 	if e.SafeCall && !objType.Nullable {
 		a.addWarning(e.Pos, "unnecessary safe call (?.) on non-null type '%s' / 对非空类型 '%s' 使用了不必要的安全调用 (?.)", objType.Name, objType.Name)
-	}
-
-	// Instance mutations return affected-row counts, unlike model-level CRUD.
-	if objType.Kind == TypeModel && !objType.IsList && (e.Field == "update" || e.Field == "delete") {
-		if name, ok := e.Object.(*ast.Ident); ok {
-			if symbol := scope.Lookup(name.Name); symbol != nil && (symbol.Kind == SymVariable || symbol.Kind == SymParam) {
-				return a.types["Int"]
-			}
-		}
 	}
 
 	a.warnStringContains(e, objType)
@@ -879,9 +874,15 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 		return nil
 	}
 
+	if member, ok := e.Func.(*ast.MemberExpr); ok && member.Field == "load" && !member.DeclaredField {
+		if model := modelDeclaration(member.Object, scope); model != nil {
+			return a.checkModelLoad(e, model, scope)
+		}
+	}
+
 	// Cross-module model restriction: only load() allowed, not find/where/create etc.
 	if !declaredFunction {
-		a.checkCrossModuleCRUD(e)
+		a.checkCrossModuleCRUD(e, scope)
 	}
 
 	// Sort selectors need only the resolved row, not an injected field scope.
@@ -892,11 +893,9 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 }
 
 func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *ResolvedType, declaredFunction bool) *ResolvedType {
-	// load accepts key values, not query predicates. Model fields must never
-	// shadow caller parameters, and there is no query scope to allocate here.
 	isCRUD := isCRUDIdent(e) && !declaredFunction
 	callScope := scope
-	if !isModelLoadCall(e) && !declaredFunction {
+	if !declaredFunction {
 		callScope = a.injectCRUDScope(e, scope, !isQueryWindowModifier(e) && callNeedsModelFields(e.Args, isCRUD))
 	}
 
@@ -905,6 +904,7 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 	a.checkQueryWindowArguments(e, scope, argTypes)
 	if isCRUD {
 		a.checkMutationSetters(e, scope)
+		a.checkQueryInvocation(e, scope)
 	}
 	if a.hasEncryptedFields && !declaredFunction {
 		a.checkEncryptedDatabaseCall(e, scope)
@@ -913,7 +913,6 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 	if a.scopeState.tracking() {
 		a.recordScopedQuery(e, scope, declaredFunction)
 	}
-	a.checkLoadArguments(e, argTypes)
 	if native := a.checkDeclaredFunctionCall(e, argTypes); native != nil {
 		a.warnNativeModelRead(e, native, argTypes, scope)
 	}
@@ -921,6 +920,9 @@ func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *Re
 	a.checkStringCallArguments(e, argTypes)
 	a.checkAuthMethodArguments(e, argTypes)
 
+	if declaredFunction && callType == nil {
+		return a.voidResultType()
+	}
 	if !declaredFunction {
 		a.checkCallCreateFields(e)
 		if result, handled := a.checkScalarAggregate(e, scope); handled {
@@ -1591,9 +1593,18 @@ func (a *Analyzer) inferFindReturnType(e *ast.CallExpr, modelType *ResolvedType)
 	return modelType
 }
 
-func isModelLoadCall(call *ast.CallExpr) bool {
-	member, ok := call.Func.(*ast.MemberExpr)
-	return ok && member.Field == "load"
+// Every load argument is a key in the caller's scope, including fields
+// named order or limit. Loads never take query modifiers or predicates.
+func (a *Analyzer) checkModelLoad(call *ast.CallExpr, model *ResolvedType, scope *Scope) *ResolvedType {
+	argTypes := make([]*ResolvedType, len(call.Args))
+	for i, arg := range call.Args {
+		argTypes[i] = a.checkExpr(arg.Value, scope)
+	}
+	if a.scopeState.tracking() {
+		a.recordScopedQuery(call, scope, false)
+	}
+	a.checkLoadArguments(call, model, argTypes)
+	return a.inferLoadReturnType(call, model)
 }
 
 // inferLoadReturnType infers the return type for Model.load(...).
@@ -1613,15 +1624,11 @@ func (a *Analyzer) inferLoadReturnType(e *ast.CallExpr, modelType *ResolvedType)
 	return modelType.AsNullable() // Missing primary keys are represented explicitly.
 }
 
-func (a *Analyzer) checkLoadArguments(e *ast.CallExpr, argTypes []*ResolvedType) {
-	method, modelName := chainCRUDInfo(e)
-	if method != "load" {
-		return
-	}
-	modelType := a.types[modelName]
+func (a *Analyzer) checkLoadArguments(e *ast.CallExpr, modelType *ResolvedType, argTypes []*ResolvedType) {
 	if modelType == nil {
 		return
 	}
+	modelName := modelType.Name
 	a.recordCacheModelRead(e, modelType)
 	if len(e.Args) == 0 {
 		a.addError(e.Pos, "%s.load requires one primary key or named lookup fields / %s.load 需要主键或命名查询字段", modelName, modelName)
@@ -1663,6 +1670,11 @@ func (a *Analyzer) checkPrimaryKeyLoadArguments(e *ast.CallExpr, modelType *Reso
 	}
 }
 
+// HasDeclaredPrimaryKey checks the effective fields, including inherited keys.
+func (modelType *ResolvedType) HasDeclaredPrimaryKey() bool {
+	return resolvedPrimaryKeyField(modelType) != nil
+}
+
 func resolvedPrimaryKeyField(modelType *ResolvedType) *FieldInfo {
 	if modelType == nil {
 		return nil
@@ -1680,7 +1692,7 @@ func resolvedPrimaryKeyField(modelType *ResolvedType) *FieldInfo {
 			}
 		}
 	}
-	return modelType.LookupField("id")
+	return nil
 }
 
 func declaresPrimaryKey(field *FieldInfo) bool {
@@ -1897,10 +1909,21 @@ func chainCRUDInfo(e *ast.CallExpr) (method string, modelName string) {
 
 // checkCrossModuleCRUD restricts cross-module models to load() only.
 // e.g., User.find(id) in post module → error; User.load(id) → ok.
-func (a *Analyzer) checkCrossModuleCRUD(e *ast.CallExpr) {
-	if a.moduleMap != nil && a.currentFile != nil {
-		method, modelName := chainCRUDInfo(e)
-		a.checkCrossModuleModelCRUD(e, method, modelName)
+func (a *Analyzer) checkCrossModuleCRUD(e *ast.CallExpr, scope *Scope) {
+	if a.moduleMap == nil || a.currentFile == nil {
+		return
+	}
+	switch target := e.Func.(type) {
+	case *ast.MemberExpr:
+		if isQueryMethod(target.Field) && !target.DeclaredField {
+			a.checkCrossModuleModelCRUD(e, target.Field, ast.QueryReceiverModelName(target.Object))
+		}
+	case *ast.Ident:
+		if isCRUDOp(target.Name) {
+			if model, _ := a.queryModelArguments(e, scope); model != nil {
+				a.checkCrossModuleModelCRUD(e, target.Name, model.Name)
+			}
+		}
 	}
 }
 

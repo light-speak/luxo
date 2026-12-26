@@ -33,9 +33,9 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		{"typed row alias", "fn edit() { val row: Record = Record.find(id: 1) row.| }", []string{"delete", "update", "save"}, []string{"deleteMany"}},
 		{"API row", "api edit(record: Record): Record { record.sa|ve() }", []string{"save"}, []string{"updateMany"}},
 		{"resolved member", "type Box { row: Record } fn edit(box: Box) { box.row.sa|ve() }", []string{"save"}, []string{"updateMany"}},
-		{"resolved model member cannot delete", "type Box { row: Record } fn edit(box: Box) { box.row.de|lete() }", nil, []string{"delete", "deleteMany"}},
+		{"resolved model member can delete", "type Box { row: Record } fn edit(box: Box) { box.row.de|lete() }", []string{"delete"}, []string{"deleteMany"}},
 		{"incomplete member named like model", "type Box { Record: Record } fn edit(box: Box) { box.Record.| }", nil, []string{"deleteMany", "updateMany"}},
-		{"unbound query result cannot update", `fn edit() { Record.find(id: 1).up|date(label: "x") }`, nil, []string{"update", "updateMany"}},
+		{"single query result can update", `fn edit() { Record.find(id: 1).up|date(label: "x") }`, []string{"update"}, []string{"updateMany"}},
 		{"invalid row query", "fn edit(record: Record) { record.where(id: 1).up| }", nil, []string{"update", "updateMany"}},
 		{"invalid list find", "fn edit(records: [Record]) { records.find(id: 1).de| }", nil, []string{"delete", "deleteMany"}},
 		{"direct filtered list", "fn edit() { Record.find(where: id == 1).| }", nil, []string{"delete", "deleteMany"}},
@@ -62,6 +62,7 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 		{"incomplete list declaration", "fn other() {} fn edit(records: [Record]) { val row: Record = Record.find(id: 1) val values = [row.|", []string{"delete", "save"}, []string{"deleteMany", "updateMany"}},
 		{"found rows", "fn edit() { val rows = Record.findMany() rows.| }", []string{"map"}, []string{"delete", "save", "update", "deleteMany", "updateMany"}},
 		{"list", "fn edit(records: [Record]) { records.| }", []string{"filter"}, []string{"delete", "save", "update", "deleteMany", "updateMany"}},
+		{"variadic list", "fn edit(...records: Record) { records.| }", []string{"filter"}, []string{"delete", "save", "update", "deleteMany", "updateMany"}},
 		{"non-model", "fn edit(text: String) { text.| }", []string{"trim"}, []string{"delete", "save", "update", "deleteMany", "updateMany", "paginate"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -69,6 +70,13 @@ func TestQueryCompletionRespectsReceiver(t *testing.T) {
 			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), test.want, test.absent)
 		})
 	}
+}
+
+func TestQueryCompletionRequiresKeyForInstanceWrites(t *testing.T) {
+	server, doc, pos := relationFixture(t, "model Record { id: Int name: String } fn edit(row: Record) { row.| }")
+	checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{"name"}, []string{"save", "update", "delete"})
+	server, doc, pos = relationFixture(t, "model Root { key: UUID @id } model Record : Root { name: String } fn edit(row: Record) { row.| }")
+	checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{"name", "save", "update", "delete"}, nil)
 }
 
 func TestLoopRowCompletion(t *testing.T) {

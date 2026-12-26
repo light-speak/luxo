@@ -243,7 +243,7 @@ model Setting {
 api setSetting(key: String, value: String): Setting {
   Setting.upsert(where: it.key == key, key: key, value: value)
 }`)
-	expectNoErrors(t, result)
+	expectError(t, result, "upsert is unsupported")
 }
 
 func TestFindFirst(t *testing.T) {

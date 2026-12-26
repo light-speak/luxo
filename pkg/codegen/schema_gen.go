@@ -209,7 +209,7 @@ func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, 
 					apis = append(apis, buildCrudAPIInfo(m, op, modName, enums))
 				}
 			}
-			if crud || g.events != nil && g.events.remotePKModels[m.Name] {
+			if crud && declaredKeyName(m.Fields) != "" || g.events != nil && g.events.remotePKModels[m.Name] {
 				apis = append(apis, schemaAPIInfo{
 					name: "svc:batchLoad:" + m.Name, moduleName: modName, internal: true,
 					params: []*ast.ParamDecl{{
@@ -380,7 +380,7 @@ func (g *GeneratorContext) writeModelRegistration(b *strings.Builder, m *ast.Mod
 		primaryKey = g.externalModelIDFieldName(name)
 	} else {
 		b.WriteString("\tif err := s.RegisterModel(&schema.Model{\n")
-		primaryKey = primaryKeyFieldName(m)
+		primaryKey = declaredKeyName(m.Fields)
 	}
 	fmt.Fprintf(b, "\t\tName: %q,\n", name)
 	if moduleName != "" {
@@ -874,7 +874,7 @@ func (g *GeneratorContext) buildSchemaModels(s *schema.Schema, result *semantic.
 func (g *GeneratorContext) schemaModelFromDecl(model *ast.ModelDecl, owners map[string]string, enums map[string]bool) *schema.Model {
 	module := owners[model.Name]
 	result := &schema.Model{Name: model.Name, Module: module, Description: model.Doc, Directives: schemaDirectiveNames(model.Directives)}
-	primaryKey := primaryKeyFieldName(model)
+	primaryKey := declaredKeyName(model.Fields)
 	modelRelations := g.analyzeRelations(model, enums)
 	result.ComputedSources = g.computedModelSources(model, modelRelations, module)
 	result.ViaPaths = g.viaPaths(model, modelRelations)

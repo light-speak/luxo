@@ -7,6 +7,22 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestParameterBindingTypePreservesSignature(t *testing.T) {
+	element := &TypeRef{Name: "Int"}
+	param := &ParamDecl{Type: element}
+	if param.BindingType() != element {
+		t.Fatal("non-variadic binding must reuse the signature")
+	}
+	param.Spread = true
+	if local := param.BindingType(); local.Name != "Int" || !local.IsList || element.IsList {
+		t.Fatalf("binding=%+v signature=%+v", local, element)
+	}
+	param.Type = nil
+	if param.BindingType() != nil {
+		t.Fatal("incomplete variadic lost its missing type")
+	}
+}
+
 func TestNarrowingMetadataDoesNotGrowTypeTags(t *testing.T) {
 	type previousTags struct {
 		TypeTag      string
@@ -255,6 +271,9 @@ func TestStructFieldAccessDecls(t *testing.T) {
 }
 
 func TestCRUDModelNames(t *testing.T) {
+	if IsCRUDOperation("delet") {
+		t.Fatal("unknown operation was accepted")
+	}
 	for name, plural := range map[string]string{
 		"User": "Users", "Address": "Addresses", "Box": "Boxes", "Quiz": "Quizes",
 		"TimeEntry": "TimeEntries", "Gateway": "Gateways", "Key": "Keys", "y": "ys",
@@ -266,6 +285,9 @@ func TestCRUDModelNames(t *testing.T) {
 			"get": "get" + name, "list": "list" + plural, "create": "create" + name,
 			"update": "update" + name, "delete": "delete" + name, "deleteMany": "delete" + plural,
 		} {
+			if !IsCRUDOperation(operation) {
+				t.Fatalf("missing operation %q", operation)
+			}
 			if got := CRUDAPIName(name, operation); got != want {
 				t.Errorf("CRUDAPIName(%q, %q) = %q, want %q", name, operation, got, want)
 			}

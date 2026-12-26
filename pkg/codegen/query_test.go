@@ -211,7 +211,7 @@ func TestNoTimeTimestampContract(t *testing.T) {
 
 func TestGenerateClient(t *testing.T) {
 	fields := []*ast.FieldDecl{
-		{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+		testField("id", "Int", &ast.Directive{Name: "id"}),
 		{Name: "name", Type: &ast.TypeRef{Name: "String"}},
 	}
 	var b strings.Builder
@@ -224,7 +224,7 @@ func TestGenerateClient(t *testing.T) {
 		"func (c *UserClient) Find(ctx context.Context, id int64) (*User, error)",
 		"UserWhere.Id.Eq(id)",
 		"func (c *UserClient) Where(conds ...lux.Condition) *UserQuery",
-		"pg.NewQuery(c.db,",
+		"pg.NewIDQuery(c.db,",
 		"scanUser",
 		"func (c *UserClient) Create() *UserCreateBuilder",
 		"pg.CreateBase[User]",
@@ -447,7 +447,7 @@ func TestGenerateCreateManyBuilder(t *testing.T) {
 
 func TestGenerateUpdateBuilder(t *testing.T) {
 	fields := []*ast.FieldDecl{
-		{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "immutable"}}},
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}, {Name: "immutable"}}},
 		{Name: "name", Type: &ast.TypeRef{Name: "String"}},
 		{Name: "email", Type: &ast.TypeRef{Name: "String"}},
 		{Name: "internal", Type: &ast.TypeRef{Name: "String"}, Directives: []*ast.Directive{{Name: "internal"}}},
@@ -455,7 +455,7 @@ func TestGenerateUpdateBuilder(t *testing.T) {
 	}
 
 	var b strings.Builder
-	defaultGenerator().generateUpdateBuilder(&b, "User", fields)
+	defaultGenerator().generateUpdateBuilder(&b, "User", fields, mutationSetterFields(fields, fields[0], true), fields[0])
 	got := b.String()
 
 	checks := []string{
@@ -486,7 +486,7 @@ func TestGenerateQueryBuilder(t *testing.T) {
 	m := &ast.ModelDecl{
 		Name: "User",
 		Fields: []*ast.FieldDecl{
-			{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+			{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}}},
 			{Name: "name", Type: &ast.TypeRef{Name: "String"}},
 			{Name: "email", Type: &ast.TypeRef{Name: "String"}},
 		},
@@ -654,13 +654,13 @@ func TestGenerateCreateBuilderSerial(t *testing.T) {
 
 func TestGenerateUpdateBuilderAutoUpdatedAt(t *testing.T) {
 	fields := []*ast.FieldDecl{
-		{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "immutable"}}},
+		{Name: "id", Type: &ast.TypeRef{Name: "Int"}, Directives: []*ast.Directive{{Name: "id"}, {Name: "immutable"}}},
 		{Name: "name", Type: &ast.TypeRef{Name: "String"}},
 		{Name: "updatedAt", Type: &ast.TypeRef{Name: "DateTime"}},
 	}
 
 	var b strings.Builder
-	defaultGenerator().generateUpdateBuilder(&b, "User", fields)
+	defaultGenerator().generateUpdateBuilder(&b, "User", fields, mutationSetterFields(fields, fields[0], true), fields[0])
 	got := b.String()
 
 	// No SetUpdatedAt

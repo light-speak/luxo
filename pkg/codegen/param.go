@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -130,8 +131,9 @@ func validateCRUDParameterTypes(model *ast.ModelDecl) error {
 		if field.Type == nil {
 			return fmt.Errorf("CRUD model %s field %s requires an explicit type", model.Name, field.Name)
 		}
-	}
-	if field := primaryKeyField(model); field != nil {
+		if primary, _, _ := inferred.ColumnKeyDirectives(field.Directives); !primary {
+			continue
+		}
 		typ := field.Type
 		if typ.Nullable || typ.IsList || (typ.Name != "Int" && typ.Name != "String" && typ.Name != "UUID") {
 			return fmt.Errorf("CRUD model %s primary key %s must be a non-null Int, String or UUID", model.Name, field.Name)

@@ -1549,8 +1549,10 @@ func TestUpdateTypesNilTypesMap(t *testing.T) {
 func TestUpdateAPIsIncludesInternalClusterEndpoints(t *testing.T) {
 	lf := New()
 	user := model("User", field("id", "Int"))
+	user.Fields[0].Directives = []*ast.Directive{{Name: "id"}}
 	user.Directives = []*ast.Directive{{Name: "crud"}}
 	post := model("Post", field("id", "Int"), field("userId", "Int"))
+	post.Fields[0].Directives = []*ast.Directive{{Name: "id"}}
 	post.Directives = []*ast.Directive{{Name: "crud"}}
 	allFiles := []*ast.File{
 		{Name: "origin/user.luxo", Models: []*ast.ModelDecl{user}},

@@ -548,7 +548,7 @@ fn doSomething(x: Int) {
 
 func TestAwaitReturnsTuple(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 model Post { title: String  userId: Int }
 api loadProfile(id: Int): User {
   val (user, posts) = await {
@@ -564,7 +564,7 @@ api loadProfile(id: Int): User {
 func TestAwaitSingleExpr(t *testing.T) {
 	// single expression in await — should not be a tuple
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api getOne(id: Int): User {
   val user = await {
     User.find(id: id)
@@ -668,6 +668,14 @@ func TestAwaitValueBindingRequiresResultShape(t *testing.T) {
 	}
 }
 
+func TestAwaitRepeatedResultIsExplicit(t *testing.T) {
+	for _, binding := range []string{"val (a, b) = await { 1 }", "val (_, b) = await { val local = 1 local }"} {
+		result := analyze(t, "api test(): Int { "+binding+" return b }")
+		expectNoErrors(t, result)
+		expectWarning(t, result, "one await result")
+	}
+}
+
 func TestAwaitWithoutResultCannotSupplyValue(t *testing.T) {
 	for _, sample := range []struct {
 		name, source, diagnostic string
@@ -700,6 +708,14 @@ func TestAwaitWithoutResultCannotSupplyValue(t *testing.T) {
 }
 
 func TestAwaitTupleRejectsVoidResultSlots(t *testing.T) {
+	for _, binding := range []string{"ignored", "_"} {
+		expectError(t, analyze(t, `fn record() {} fn bad(): Int {
+  val (`+binding+`, n) = await { record() 42 }
+  return n
+}`), "await result cannot be void")
+	}
+	expectError(t, analyze(t, `fn record() {} fn bad() { val n = record() }`), "void operation cannot initialize")
+	expectNoErrors(t, analyze(t, `fn record() {} fn pair() { await { record() record() } }`))
 	for _, names := range []string{"discarded, answer", "_, answer"} {
 		t.Run(names, func(t *testing.T) {
 			result := analyze(t, `fn probe(mark: Channel<Int>): Int {
@@ -718,7 +734,7 @@ func TestAwaitTupleRejectsVoidResultSlots(t *testing.T) {
 func TestAwaitWithNonExprStatements(t *testing.T) {
 	// await block with mixed stmts — val is not ExprStmt
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): Int {
   val x = await {
     val temp = 1
@@ -736,7 +752,7 @@ api test(): Int {
 
 func TestCRUDDeleteReturnType(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(id: Int): User {
   val user = User.find(id: id)
   user.delete()
@@ -748,7 +764,7 @@ api test(id: Int): User {
 
 func TestCRUDUpdateReturnType(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(id: Int): Int {
   val user = User.find(id: id)
   val updated = user.update(name: "new")
@@ -760,7 +776,7 @@ api test(id: Int): Int {
 
 func TestSaveMethod(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(id: Int): User {
   val user = User.find(id: id) ?: throw error.not_found
   user.name = "updated"
@@ -1680,7 +1696,7 @@ api test(): [User] {
 func TestTransactionWithNonLambdaArg(t *testing.T) {
 	// transaction with a plain expression arg (not a lambda)
 	result := analyze(t, `
-model Product { stock: Int }
+model Product { id: Int @id stock: Int }
 api test(): Int {
   val p = Product.find(id: 1)
   transaction {
@@ -1915,7 +1931,7 @@ api test(keyword: String): [Post] {
 func TestCheckTransactionCallNonLambdaArg(t *testing.T) {
 	// transaction with a non-lambda argument
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): Int {
   transaction {
     val u = User.find(id: 1)
@@ -1931,7 +1947,7 @@ api test(): Int {
 
 func TestCheckCompositeExprAwait(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): Int {
   val (first, second) = await {
     User.find(id: 1)
@@ -1970,7 +1986,7 @@ api test(): Int {
   0
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "aggregate is unsupported")
 }
 
 func TestGroupByOperation(t *testing.T) {
@@ -1997,7 +2013,7 @@ api test(): Int {
   0
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "paginate is unsupported")
 }
 
 func TestRawOperation(t *testing.T) {
@@ -2007,7 +2023,7 @@ api test(): Int {
   0
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "raw is unsupported")
 }
 
 // ========== @withAuth Directive Tests ==========
@@ -2410,7 +2426,7 @@ api test(): User {
 func TestFunctionStyleFindReturnType(t *testing.T) {
 	// function-style find(User, id: 1) returns non-nullable (auto-throws NotFound)
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): User {
   find(User, id: 1)
 }
@@ -2467,7 +2483,7 @@ api test(): User {
   update(User, name: "b")
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "update requires a model instance")
 }
 
 func TestFunctionStyleUpsertReturnType(t *testing.T) {
@@ -2477,7 +2493,7 @@ api test(): User {
   upsert(User, name: "c")
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "upsert is unsupported")
 }
 
 func TestFunctionStyleDeleteReturnType(t *testing.T) {
@@ -2487,7 +2503,7 @@ api test(): User {
   delete(User, id: 1)
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "delete requires a model instance")
 }
 
 func TestFunctionStyleDeleteManyReturnType(t *testing.T) {
@@ -2538,7 +2554,7 @@ api test(): Int {
   0
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "aggregate is unsupported")
 }
 
 func TestFunctionStyleCreateRequiredFieldsMissing(t *testing.T) {
@@ -3095,7 +3111,7 @@ api test(): User {
   User.upsert(where: name == "x", name: "y")
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "upsert is unsupported")
 }
 
 func TestChainCRUDCreateManyReturnType(t *testing.T) {
@@ -3341,9 +3357,9 @@ func TestResolveQueryMethodCRUDChain(t *testing.T) {
 		{"findMany", false, TypeModel, true, false},
 		{"createMany", false, TypeModel, true, false},
 		{"create", false, TypeModel, false, false},
-		{"update", false, TypeModel, false, false},
-		{"upsert", false, TypeModel, false, false},
-		{"delete", false, TypeModel, false, false},
+		{"update", false, TypeInt, false, false},
+		{"upsert", true, 0, false, false},
+		{"delete", false, TypeInt, false, false},
 		{"deleteMany", false, TypeInt, false, false},
 		{"updateMany", false, TypeInt, false, false},
 		{"exists", false, TypeBool, false, false},
@@ -4248,7 +4264,7 @@ func TestInstanceMutationReturnTypes(t *testing.T) {
 		{"rejectNullableModel", "fn rename(user: User?): User? { return user?.update(name: \"new\") }", true},
 		{"rejectUnsafeNull", "fn remove(user: User?): Int { return user.delete() }", true},
 		{"modelDelete", "fn remove(): User { return User.delete(id: 1) }", true},
-		{"modelUpdate", "fn rename(): User { return User.update(id: 1, name: \"new\") }", false},
+		{"modelUpdate", "fn rename(): User { return User.update(id: 1, name: \"new\") }", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := analyze(t, "model User @noTime { id: Int @id name: String }\n"+test.source)

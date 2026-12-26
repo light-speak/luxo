@@ -29,7 +29,7 @@ func (g *GeneratorContext) generateQueryFacade(b *strings.Builder, name string, 
 	generateDecimalQueryMethods(b, name, fields)
 	if writable {
 		var terminalSuffix, keyArgument string
-		if key := declaredMutationKey(fields); key != "" && key != "id" {
+		if key := declaredKeyName(fields); key != "" && key != "id" {
 			terminalSuffix = "Window"
 			keyArgument = "," + strconv.Quote(str.ToSnakeCase(key))
 		}
@@ -43,21 +43,11 @@ func (g *GeneratorContext) generateQueryFacade(b *strings.Builder, name string, 
 	}
 }
 
-// Bounded writes need one actual database primary key from the stored columns.
-func declaredMutationKey(fields []*ast.FieldDecl) string {
-	var name string
-	for _, field := range fields {
-		if field.Type == nil || field.Type.IsList {
-			continue
-		}
-		if primaryKey, _, _ := inferred.ColumnKeyDirectives(field.Directives); primaryKey {
-			if name != "" {
-				return ""
-			}
-			name = field.Name
-		}
+func declaredKeyName(fields []*ast.FieldDecl) string {
+	if key := inferred.DeclaredPrimaryKeyField(fields); key != nil {
+		return key.Name
 	}
-	return name
+	return ""
 }
 
 // Short declarations use stack storage and reach the destination in one write.
@@ -102,17 +92,34 @@ func generateDecimalQueryMethods(b *strings.Builder, name string, fields []*ast.
 }
 
 // Bulk updates reuse the existing typed setter state and preparation rules.
-func generateQueryUpdateBuilder(b *strings.Builder, name string, fields []*ast.FieldDecl, directives []*ast.Directive) {
-	fmt.Fprintf(b, "type %sQueryUpdateBuilder struct { state %sUpdateBuilder; query *%sQuery }\n", name, name, name)
+func (g *GeneratorContext) generateQueryUpdateBuilder(b *strings.Builder, name string, fields, setters []*ast.FieldDecl, keyed bool) {
+	fallible := hasFallibleSave(setters)
+	if !keyed {
+		// A predicate update only needs assignments. A row update requires a real key.
+		fmt.Fprintf(b, "type %sQueryUpdateBuilder struct { query *%sQuery; sets []lux.SetField\n", name, name)
+		generateMutationSlots(b, setters, fallible)
+		b.WriteString("}\n")
+	} else {
+		fmt.Fprintf(b, "type %sQueryUpdateBuilder struct { state %sUpdateBuilder; query *%sQuery }\n", name, name, name)
+	}
 	fmt.Fprintf(b, "func (q *%sQuery) Update() *%sQueryUpdateBuilder { return &%sQueryUpdateBuilder{query:q} }\n", name, name, name)
-	primary := primaryKeyField(&ast.ModelDecl{Name: name, Fields: fields})
-	setters := mutationSetterFields(fields, primary, true, directives)
 	for _, field := range setters {
+		if !keyed {
+			g.generateMutationSetter(b, name, "QueryUpdate", field, fallible, true)
+			continue
+		}
 		method := str.Capitalize(field.Name)
 		fmt.Fprintf(b, "func (b *%sQueryUpdateBuilder) Set%s(value %s) *%sQueryUpdateBuilder {\n\tb.state.Set%s(value)\n\treturn b\n}\n", name, method, resolveGoType(field.Type), name, method)
 	}
 	fmt.Fprintf(b, "func (b *%sQueryUpdateBuilder) Exec(ctx context.Context) (int64,error) {\n", name)
-	if hasFallibleSave(setters) {
+	if !keyed {
+		if fallible {
+			b.WriteString("if b._prepareErr != nil { return 0,b._prepareErr }\n")
+		}
+		b.WriteString("return b.query.updatePrepared(ctx,b.sets...)\n}\n\n")
+		return
+	}
+	if fallible {
 		b.WriteString("if b.state._prepareErr != nil { return 0,b.state._prepareErr }\n")
 	}
 	writeStringParts(b, "update := b.state.", mutationBase("Update", privateMutationStorage(fields)), "\n")

@@ -15,7 +15,8 @@ func TestCachedAPIRejectsKnownSideEffects(t *testing.T) {
 		{"query update", "", `User.where(id: 1).update(name: "changed")`},
 		{"builder alias", "", `val query = User.where(id: 1)
 query.delete()`},
-		{"function CRUD", "", `delete(User, id: 1)`},
+		{"function deletion", "", `deleteMany(User, where: it.id == 1)`},
+		{"function creation", "", `create(User, name: "changed", score: 1)`},
 		{"emit", "", `emit Changed(id: 1)`},
 		{"nested emit", "", `transaction { if true { emit Changed(id: 1) } }`},
 		{"helper", `fn mutate() { User.where(id: 1).delete() }`, `mutate()`},

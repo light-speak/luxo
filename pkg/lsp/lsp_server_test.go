@@ -1479,6 +1479,27 @@ func TestGetAPILocalCompletions(t *testing.T) {
 	}
 }
 
+func TestCRUDHoverExplainsScopedAccess(t *testing.T) {
+	for _, term := range []string{"deleteMany", "only:", "except:", "@id"} {
+		if !strings.Contains(directiveDescription("crud"), term) {
+			t.Fatal("missing", term)
+		}
+	}
+}
+
+func TestVariadicLocalType(t *testing.T) {
+	server, output := newTestServer()
+	uri := "file:///variadic.luxo"
+	openDoc(server, output, uri, "fn count(...values: Int): Int {\n  return values.size\n}")
+	pos := Position{Line: 1, Character: 10}
+	if text := requestHover(server, output, uri, pos); !strings.Contains(text, "values: [Int]") {
+		t.Errorf("variadic hover: %s", text)
+	}
+	if text := requestCompletion(server, output, uri, pos); !strings.Contains(text, "param: [Int]") {
+		t.Errorf("variadic completion: %s", text)
+	}
+}
+
 func TestGetFnLocalCompletions(t *testing.T) {
 	server, output := newTestServer()
 	uri := "file:///test_fn_local.luxo"
@@ -3368,6 +3389,7 @@ func TestHandleReferencesMultiple(t *testing.T) {
 	uri := "file:///test_refs.luxo"
 	openDoc(server, output, uri, `model User {
   name: String
+  id: Int @id
 }
 api test(): String {
   val user = User.find(id: 1)

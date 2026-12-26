@@ -49,7 +49,7 @@ func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*Resolve
 		a.addError(group.Pos, "groupBy requires a model query, not a model value or mutation / groupBy 需要模型查询，不能接在模型值或写入操作后")
 		return nil, true
 	}
-	a.checkCrossModuleCRUD(group)
+	a.checkCrossModuleModelCRUD(group, "groupBy", model.Name)
 	a.recordCacheModelRead(group, model)
 	if a.inLambda {
 		a.addError(call.Pos, "database query inside collection lambda is forbidden / 集合 lambda 内禁止数据库查询")
