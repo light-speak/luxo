@@ -9,6 +9,21 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
+func TestLoweredTupleRetainsElementShapes(t *testing.T) {
+	source := analyze(t, `type Row { name: String }`)
+	expectNoErrors(t, source)
+	lowering := valueTypeLowering{view: source}
+	ref := &ast.TypeRef{Tuple: []*ast.TypeRef{{Name: "Row", IsList: true}, {Name: "Int", Nullable: true}}}
+	got := lowering.resolvedReference(ref)
+	if got.Kind != TypeTuple || len(got.Tuple) != 2 || !got.Tuple[0].IsList || got.Tuple[0].Name != "Row" ||
+		!got.Tuple[1].Nullable || got.Tuple[1].Kind != TypeInt {
+		t.Fatalf("tuple lost type information: %+v", got)
+	}
+	if source.Types["Row"].IsList || source.Types["Int"].Nullable {
+		t.Fatal("lowering changed the original field types")
+	}
+}
+
 func TestGenericCompilationViewPreservesSourceAndMetadata(t *testing.T) {
 	source := analyzeCached(t, `
 type Box<T> { value: T }

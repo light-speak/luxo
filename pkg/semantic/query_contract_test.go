@@ -6,6 +6,28 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
+func TestQueryLoadInferenceKeepsCardinality(t *testing.T) {
+	item := &ResolvedType{Name: "Item", Kind: TypeModel}
+	a := Analyzer{types: map[string]*ResolvedType{"Item": item}}
+	call := &ast.CallExpr{
+		Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Item"}, Field: "load"},
+		Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "key"}}},
+	}
+	if got := a.inferCallReturnType(call); got == nil || got.Name != "Item" || got.IsList || !got.Nullable {
+		t.Fatalf("positional lookup must handle a missing row: %+v", got)
+	}
+	call.Args[0].Name = "ownerId"
+	if got := a.inferCallReturnType(call); got == nil || got.Name != "Item" || !got.IsList || got.Nullable {
+		t.Fatalf("foreign-key lookup must return a list: %+v", got)
+	}
+}
+
+func TestFilterFieldsRespectManagedTimestampOptOut(t *testing.T) {
+	const probe = `fn lookup(stamp: DateTime): [Item] { return Item.findMany(createdAt: stamp) }`
+	expectNoErrors(t, analyze(t, `model Item { id: Int @id } `+probe))
+	expectError(t, analyze(t, `model Item @noTime { id: Int @id } `+probe), "has no filter field 'createdAt'")
+}
+
 func TestQueryOwnershipFollowsResolvedModel(t *testing.T) {
 	for _, tc := range []struct{ method, code string }{
 		{"create", `api add(): Item { return create(Item, id: 1, title: "x") }`},

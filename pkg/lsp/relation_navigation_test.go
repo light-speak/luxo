@@ -56,6 +56,33 @@ model Other { 账号: String }`
 	}
 }
 
+func TestFieldDeclarationLookupUsesTheCurrentFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "origin", "inventory")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	text, pos := markedPosition(t, `model Order { id: Int @id |label: String }`)
+	// Both labels have the same spelling and byte offset.
+	if err := os.WriteFile(filepath.Join(dir, "other.luxo"), []byte(strings.Replace(text, "Order", "Stock", 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := newTestServer()
+	doc := server.docs.Open(PathToURI(filepath.Join(dir, "orders.luxo")), 1, text)
+	if len(doc.Result.Files) != 2 || len(doc.Result.Errors) != 0 {
+		t.Fatalf("expected a two-file project, got %d files and %v", len(doc.Result.Files), doc.Result.Errors)
+	}
+	view := *doc
+	result := *doc.Result
+	result.Files = slices.Clone(result.Files)
+	view.Result = &result
+	for range 2 {
+		if name, ok := modelFieldAt(&view, pos, "label"); !ok || name != "Order" {
+			t.Fatalf("declaration resolved to %q (found=%t)", name, ok)
+		}
+		slices.Reverse(result.Files)
+	}
+}
+
 func TestRelationReferencesFromUnopenedFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "demo #1", "origin", "users")
 	if err := os.MkdirAll(dir, 0755); err != nil {
