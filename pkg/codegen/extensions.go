@@ -1,8 +1,10 @@
 package codegen
 
 import (
+	"fmt"
 	"slices"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
@@ -14,20 +16,59 @@ type extensionGroup struct {
 	merged      bool
 }
 
+// Analysis promotes same-service relations to the effective owner. A projection
+// may repeat a field but must never add storage or replace the model's key.
+func validateLocalExtension(model *ast.ModelDecl, extension *ast.ExtendDecl) error {
+	for _, field := range extension.Fields {
+		owned := modelField(model, field.Name)
+		if owned == nil {
+			return fmt.Errorf("declare field %s.%s on the owning model / 请在所属模型中声明字段 %s.%s", model.Name, field.Name, model.Name, field.Name)
+		}
+		if owned == field {
+			continue
+		}
+		if !sameTypeRef(owned.Type, field.Type) {
+			return fmt.Errorf("conflicting wire field %s.%s", model.Name, field.Name)
+		}
+		if inferred.ConflictingProjectionKey(owned, field) != nil {
+			return fmt.Errorf("projection '%[1]s.%[2]s' cannot change @by / 投影 '%[1]s.%[2]s' 不能更改 @by", model.Name, field.Name)
+		}
+		if hasDirective(field.Directives, "via") {
+			return fmt.Errorf("@via is allowed only on a model / @via 只能声明在模型中")
+		}
+		primary, serial, _ := inferred.ColumnKeyDirectives(field.Directives)
+		if primary {
+			ownerKey, ownerSerial, _ := inferred.ColumnKeyDirectives(owned.Directives)
+			if !ownerKey || serial && !ownerSerial {
+				return fmt.Errorf("declare primary key %s.%s on the owning model / 请在所属模型中声明主键 %s.%s", model.Name, field.Name, model.Name, field.Name)
+			}
+		}
+	}
+	return nil
+}
+
 // Merge only within a service; preserve cross-service field ownership and source ASTs.
 func mergeModuleExtensions(files []*ast.File) []*ast.File {
-	var groups map[extensionScope]*extensionGroup
+	count := 0
+	for _, file := range files {
+		count += len(file.Extends)
+	}
+	if count < 2 {
+		return files
+	}
+	groups := make(map[extensionScope]extensionGroup, count)
 	var skipped map[extensionPosition]bool
 	for fi, file := range files {
+		if len(file.Extends) == 0 {
+			continue
+		}
+		module := moduleNameFromFile(file.Name)
 		for ei, extension := range file.Extends {
-			if groups == nil {
-				groups = make(map[extensionScope]*extensionGroup)
-			}
-			key := extensionScope{moduleNameFromFile(file.Name), extension.Name}
+			key := extensionScope{module, extension.Name}
 			position := extensionPosition{fi, ei}
-			group := groups[key]
-			if group == nil {
-				groups[key] = &extensionGroup{first: position, declaration: extension}
+			group, found := groups[key]
+			if !found {
+				groups[key] = extensionGroup{first: position, declaration: extension}
 				continue
 			}
 			if !group.merged {
@@ -35,6 +76,7 @@ func mergeModuleExtensions(files []*ast.File) []*ast.File {
 				copy.Fields = slices.Clone(copy.Fields)
 				group.declaration = &copy
 				group.merged = true
+				groups[key] = group
 			}
 			group.declaration.Fields = append(group.declaration.Fields, extension.Fields...)
 			if skipped == nil {
@@ -58,12 +100,13 @@ func mergeModuleExtensions(files []*ast.File) []*ast.File {
 	return output
 }
 
-func mergedFileExtensions(fi int, file *ast.File, groups map[extensionScope]*extensionGroup, skipped map[extensionPosition]bool) ([]*ast.ExtendDecl, bool) {
+func mergedFileExtensions(fi int, file *ast.File, groups map[extensionScope]extensionGroup, skipped map[extensionPosition]bool) ([]*ast.ExtendDecl, bool) {
 	var output []*ast.ExtendDecl
 	changed := false
+	module := moduleNameFromFile(file.Name)
 	for ei, extension := range file.Extends {
 		position := extensionPosition{fi, ei}
-		group := groups[extensionScope{moduleNameFromFile(file.Name), extension.Name}]
+		group := groups[extensionScope{module, extension.Name}]
 		omit := skipped[position]
 		replace := group.merged && group.first == position
 		if !changed && (omit || replace) {

@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -135,6 +136,44 @@ func TestFileToModule_NoOrigin(t *testing.T) {
 	}
 }
 
+func TestPartialModuleLookupUsesFileName(t *testing.T) {
+	var partial *Result
+	if got := partial.ModuleForFile("origin/common/base.luxo"); !got.IsCommon || got.Name != "common" {
+		t.Fatal("a partial editor query lost its file context", got)
+	}
+}
+
+func TestSourceRootModuleNames(t *testing.T) {
+	for _, filename := range []string{"/outside/common.luxo", "../common.luxo"} {
+		if module := FileToModule(filename); module.Name != "common" || module.IsCommon {
+			t.Errorf("an external file must not become a shared module: %+v", module)
+		}
+	}
+	for input, want := range map[string]string{
+		"":                                     "",
+		"common.luxo":                          "common",
+		"common/model.luxo":                    "common",
+		"notes/models.luxo":                    "notes",
+		"origin/part/../notes/models.luxo":     "notes",
+		"origin//notes/models.luxo":            "notes",
+		"origin/./notes.luxo":                  "notes",
+		"origin/foo.bar.luxo":                  "foo.bar",
+		"origin/notes/comment/body.luxo":       "notes",
+		"/repo/notorigin/part/notes.luxo":      "notes",
+		"/repo/origin/notes/models.luxo":       "notes",
+		"/repo/origin/origin/notes.luxo":       "origin",
+		"origin/origin/notes.luxo":             "origin",
+		"/repo/origin/demo/origin/api.luxo":    "api",
+		"/repo/origin/origin/api/note.luxo":    "api",
+		"/repo/origin/origin/origin/post.luxo": "origin",
+		"./origin/notes/./models.luxo":         "notes",
+	} {
+		if got := FileToModule(input); got.Name != want || got.IsCommon != (want == "common") {
+			t.Errorf("FileToModule(%q)=%+v, want %q", input, got, want)
+		}
+	}
+}
+
 // ========== Cross-Module Visibility Tests ==========
 
 func TestDeclarationsWithoutModulesLeaveVisibilityIndexesEmpty(t *testing.T) {
@@ -252,6 +291,45 @@ extend Product {
 
 	result := analyzeModules(t, []*ast.File{productFile, reviewFile})
 	expectError(t, result, "foreign-key field 'Review.productSku' must match primary key 'Product.sku'")
+}
+
+func TestFederationExtendRequiresStoredForeignKey(t *testing.T) {
+	const owner = `model Product @noTime { key: Int @id }`
+	const notes = `model Note @noTime { id: Int @id reviewId: Int }`
+	const aggregates = `model Review @noTime {
+  id: Int @id
+  notes: [Note]
+  val productKey: Int get @count(notes)
+}`
+	for _, tc := range []struct {
+		name, models, extension string
+		wantError               bool
+	}{
+		{"computed without extension", aggregates, "", false},
+		{"computed implicit key", aggregates, "reviews: [Review]", true},
+		{"computed explicit key", aggregates, "review: Review? @by(key -> productKey)", true},
+		{"stored implicit key", "model Review @noTime { id: Int @id productKey: Int }", "reviews: [Review]", false},
+		{"stored nullable inherited key", `interface ReviewFields { productKey: Int? @hidden }
+model Review : ReviewFields @noTime { id: Int @id }`, "review: Review? @by(key -> productKey)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := notes + "\n" + tc.models
+			if tc.extension != "" {
+				source += "\nextend Product { " + tc.extension + " }"
+			}
+			product := parseFileWithName(t, owner, "origin/catalog/product.luxo")
+			review := parseFileWithName(t, source, "origin/review/review.luxo")
+			result := analyzeModules(t, []*ast.File{product, review})
+			if !tc.wantError {
+				expectNoErrors(t, result)
+				return
+			}
+			if len(result.Errors) != 1 || result.Errors[0].Pos != review.Extends[0].Fields[0].Pos {
+				t.Fatalf("expected one diagnostic on the invalid relation, got %v", result.Errors)
+			}
+			expectError(t, result, "foreign-key field 'Review.productKey' must be a stored scalar")
+		})
+	}
 }
 
 func TestModuleCommonTypesVisibleEverywhere(t *testing.T) {
@@ -863,4 +941,345 @@ func TestFederationUsesInheritedPrimaryKey(t *testing.T) {
 	consumer := parseFileWithName(t, `model Review @noTime { id: Int @id productKey: String }
 extend Product { reviews: [Review] @by(key -> productKey) }`, "origin/review/model.luxo")
 	expectNoErrors(t, analyzeModules(t, []*ast.File{owner, consumer}))
+}
+
+func TestFederationRequiresUnmodifiedPrimaryKey(t *testing.T) {
+	for _, directive := range []string{"@hidden", "@internal", "@mask", "@transform { it.trim() }"} {
+		t.Run(directive, func(t *testing.T) {
+			model := `model Base @noTime { key: String @id ` + directive + ` }
+model Product : Base @noTime { id: String name: String }`
+			for _, source := range []string{
+				`model Review @noTime { productKey: String } extend Product { id: String reviews: [Review] }`,
+				`model Review @noTime { code: String } extend Product { review: Review? @by(key -> code) }`,
+				`extend Product { name: String } api read(key: String): Product? { return Product.load(key) }`,
+			} {
+				owner := parseFileWithName(t, model, "origin/catalog/model.luxo")
+				consumer := parseFileWithName(t, source, "origin/review/model.luxo")
+				expectError(t, analyzeModules(t, []*ast.File{owner, consumer}), "federation primary key 'Product.key'")
+			}
+			owner := parseFileWithName(t, `model Product @noTime { key: String @id name: String }`, "origin/catalog/model.luxo")
+			consumer := parseFileWithName(t, `extend Product { key: String `+directive+` name: String }
+api read(key: String): Product? { return Product.load(key) }`, "origin/review/model.luxo")
+			expectError(t, analyzeModules(t, []*ast.File{owner, consumer}), "federation primary key 'Product.key'")
+		})
+	}
+}
+
+func TestFederationProjectionCannotReassignPrimaryKey(t *testing.T) {
+	for _, directive := range []string{"@id", "@serial"} {
+		owner := parseFileWithName(t, `model Product @noTime { key: String @id id: Int }`, "origin/catalog/model.luxo")
+		consumer := parseFileWithName(t, `extend Product { id: Int `+directive+` }`, "origin/review/model.luxo")
+		expectError(t, analyzeModules(t, []*ast.File{owner, consumer}), "projection 'Product.id' cannot declare a different primary key")
+	}
+}
+
+func TestFederationAllowsPrivateLocalKeys(t *testing.T) {
+	owner := parseFileWithName(t, `model Product @noTime { key: String @id id: String @hidden }`, "origin/catalog/model.luxo")
+	consumer := parseFileWithName(t, `model Review @noTime { id: Int @id @internal productKey: String @hidden }
+extend Product { reviews: [Review] }`, "origin/review/model.luxo")
+	expectNoErrors(t, analyzeModules(t, []*ast.File{owner, consumer}))
+}
+
+func TestStandaloneAnalysisOnlyPromotesSameModuleRelations(t *testing.T) {
+	for _, extension := range []string{"notes", "tags"} {
+		t.Run(extension, func(t *testing.T) {
+			files := []*ast.File{
+				parseFileWithName(t, `model Note @noTime { id: Int @id }`, "origin/notes/main.luxo"),
+				parseFileWithName(t, `model Tag @noTime { id: Int @id noteId: Int }`, "origin/tags/main.luxo"),
+				parseFileWithName(t, `extend Note { tags: [Tag] }`, "origin/"+extension+"/links.luxo"),
+			}
+			result := Analyze(files)
+			expectNoErrors(t, result)
+			if result.Types["Note"].LookupField("tags") != nil || len(result.Files[0].Models[0].Fields) != 1 {
+				t.Fatal("cross-module extension changed the owning model")
+			}
+		})
+	}
+}
+
+func TestStandaloneLocalExtensionChecksRelationOnce(t *testing.T) {
+	links := parseFileWithName(t, `extend Note { tags: [Tag] @index }`, "origin/notes/link.luxo")
+	models := parseFileWithName(t, `model Note @noTime { id: Int @id }
+model Tag @noTime { id: Int @id noteId: Int }`, "origin/notes/models.luxo")
+	result := Analyze([]*ast.File{links, models})
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "@index cannot be applied to relation") {
+		t.Fatalf("expected a single relation diagnostic: %v", result.Errors)
+	}
+}
+
+func TestStandaloneExtensionCannotPromoteUsingDiagnosticFile(t *testing.T) {
+	models := parseFileWithName(t, `model Note @noTime { id: Int @id }`, "origin/notes/original.luxo")
+	models.Name = "origin/products/models.luxo"
+	target := parseFileWithName(t, `model Tag @noTime { id: Int @id noteId: Int }`, "origin/products/tag.luxo")
+	links := parseFileWithName(t, `extend Note { tags: [Tag] }`, "origin/notes/links.luxo")
+	result := Analyze([]*ast.File{links, models, target})
+	expectNoErrors(t, result)
+	if result.Types["Note"].LookupField("tags") != nil || result.Files[1] != models {
+		t.Fatal("a diagnostic path turned a foreign extension into an owned relation")
+	}
+}
+
+func TestLocalExtensionUsesDeclarationIdentity(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		for _, projection := range []bool{false, true} {
+			existing := ""
+			if projection {
+				existing = " tags: [Tag]"
+			}
+			models := parseFileWithName(t, `model Note @noTime { id: Int @id`+existing+` }
+model Tag @noTime { id: Int @id noteId: Int }`, "origin/notes/models.luxo")
+			links := parseFileWithName(t, `extend Note { tags: [Tag] @index }`, "origin/notes/links.luxo")
+			field := links.Extends[0].Fields[0]
+			if projection {
+				field.Pos = models.Models[0].Fields[1].Pos
+			} else {
+				field.Pos.File = ""
+			}
+			result := AnalyzeWithOptions([]*ast.File{links, models}, Options{ModuleIsolation: isolated})
+			if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "@index cannot be applied to relation") {
+				t.Errorf("isolated=%t projection=%t: expected one diagnostic, got %v", isolated, projection, result.Errors)
+			}
+		}
+	}
+}
+
+func TestStandaloneExtensionKeepsProjectionAndPromotionSeparate(t *testing.T) {
+	models := parseFileWithName(t, `model Note @noTime { id: Int @id tags: [Tag] }
+model Tag @noTime { id: Int @id noteId: Int }`, "origin/notes/models.luxo")
+	project := parseFileWithName(t, `extend Note { id: Int tags: [Tag] @index }`, "origin/notes/project.luxo")
+	links := parseFileWithName(t, `extend Note { related: [Tag] @by(id -> noteId) }`, "origin/notes/links.luxo")
+	external := parseFileWithName(t, `extend Note { related: [Tag] @index }`, "origin/other/links.luxo")
+	result := Analyze([]*ast.File{external, links, models, project})
+	if len(result.Errors) != 2 || result.Types["Note"].LookupField("related") == nil {
+		t.Fatalf("expected invalid projections without losing the declared relation: %v", result.Errors)
+	}
+	expectError(t, result, "@index cannot be applied to relation 'Note.tags'")
+	expectError(t, result, "@index cannot be applied to relation 'Note.related'")
+}
+
+func TestLocalExtensionsResolveOnOwnerWithoutMutatingSource(t *testing.T) {
+	models := parseFileWithName(t, `
+model Base @noTime { sku: String @id }
+model Product : Base @noTime { id: Int ownerKey: Int }
+model Review @noTime { id: Int @id productSku: String }
+model User @noTime { key: Int @id name: String }`, "origin/catalog/model.luxo")
+	relations := parseFileWithName(t, `
+extend Product { id: Int sku: String reviews: [Review] }
+api reviews(sku: String): [Review] { return Product.find(sku).reviews }`, "origin/catalog/reviews.luxo")
+	author := parseFileWithName(t, `
+extend Product { owner: User @by(ownerKey -> key) }
+api author(sku: String): String { return Product.find(sku).owner.name }`, "origin/catalog/owner.luxo")
+	result := analyzeModules(t, []*ast.File{relations, models, author})
+	expectNoErrors(t, result)
+	model := result.Files[1].Models[1]
+	if len(model.Fields) != 5 || result.Types["Product"].LookupField("reviews") == nil || result.Types["Product"].LookupField("owner") == nil {
+		t.Fatal("local extensions were not merged into the effective model")
+	}
+	if len(models.Models[1].Fields) != 2 || len(relations.Extends[0].Fields) != 3 {
+		t.Fatal("local extension rewrote source declarations")
+	}
+}
+
+func TestExtensionConflictsUseModuleScope(t *testing.T) {
+	const model = `model Product @noTime { key: Int @id name: String }`
+	const projection = `extend Product { name: String }`
+	for _, module := range []string{"catalog", "orders"} {
+		t.Run(module, func(t *testing.T) {
+			owner := parseFileWithName(t, model, "origin/catalog/product.luxo")
+			project := parseFileWithName(t, projection, "origin/"+module+"/one.luxo")
+			foreign := parseFileWithName(t, projection, "origin/inventory/one.luxo")
+			expectNoErrors(t, analyzeModules(t, []*ast.File{owner, project, foreign}))
+			duplicate := parseFileWithName(t, projection, "origin/"+module+"/two.luxo")
+			result := analyzeModules(t, []*ast.File{owner, project, duplicate})
+			expectError(t, result, "extend field 'Product.name' conflicts")
+			expectError(t, result, project.Name)
+		})
+	}
+}
+
+func TestLocalExtensionProjectionUsesExistingRelationOnce(t *testing.T) {
+	owner := parseFileWithName(t, `model Product @noTime { key: Int @id reviews: [Review] }
+model Review @noTime { id: Int @id productKey: Int }`, "origin/catalog/products.luxo")
+	projection := parseFileWithName(t, `extend Product { key: Int reviews: [Review] }`, "origin/catalog/project.luxo")
+	consumer := parseFileWithName(t, `extend Product { key: Int }`, "origin/other/project.luxo")
+	result := analyzeModules(t, []*ast.File{owner, projection, consumer})
+	expectNoErrors(t, result)
+	if result.Files[0] != owner || len(owner.Models[0].Fields) != 2 {
+		t.Fatal("a projection changed the effective owner")
+	}
+}
+
+func TestInheritedLocalExtensionProjectionsPreserveRelationDeclarations(t *testing.T) {
+	const ancestors = `
+model Root @noTime { id: Int @id oldKey: Int }
+model Alternate @noTime { alternateKey: Int }
+model Tag @noTime { id: Int @id noteId: Int alternateId: Int entryId: Int rootId: Int middleId: Int }
+model Label @noTime { id: Int @id entryId: Int }
+interface Description { description: String }
+extend Root { tags: [Tag] %s }
+extend Alternate {
+  tags: [Tag] @by(alternateKey -> alternateId)
+  secondary: [Tag] @by(alternateKey -> alternateId)
+}
+`
+	const descendants = `
+model Entry : Middle, Alternate, Description @noTime { name: String }
+model Middle : Root @noTime { summary: String }
+extend Entry {
+  tags: [Tag] %s
+  secondary: [Tag]
+  description: String
+  labels: [Label] @by(id -> entryId)
+}
+`
+	for _, sample := range []struct{ name, owner, projection string }{
+		{"omitted", "@by(oldKey -> noteId)", ""},
+		{"matching", "@by(oldKey -> noteId)", "@by(oldKey -> noteId)"},
+		{"implicit owner", "", ""},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			for _, isolated := range []bool{false, true} {
+				for _, split := range []bool{false, true} {
+					for _, descendantsFirst := range []bool{false, true} {
+						before := fmt.Sprintf(ancestors, sample.owner)
+						after := fmt.Sprintf(descendants, sample.projection)
+						if descendantsFirst {
+							before, after = after, before
+						}
+						input := []*ast.File{parseFileWithName(t, before+after, "origin/notes/all.luxo")}
+						if split {
+							input = []*ast.File{
+								parseFileWithName(t, before, "origin/notes/first.luxo"),
+								parseFileWithName(t, after, "origin/notes/second.luxo"),
+							}
+						}
+						result := AnalyzeWithOptions(input, Options{ModuleIsolation: isolated})
+						expectNoErrors(t, result)
+						model := func(name string) *ast.ModelDecl {
+							for _, file := range result.Files {
+								for _, declaration := range file.Models {
+									if declaration.Name == name {
+										return declaration
+									}
+								}
+							}
+							t.Fatalf("missing model %s", name)
+							return nil
+						}
+						entry := model("Entry")
+						if findModelField(entry, "tags") != findModelField(model("Root"), "tags") ||
+							findModelField(entry, "secondary") != findModelField(model("Alternate"), "secondary") ||
+							findModelField(entry, "labels") == nil {
+							t.Fatalf("split=%t descendantsFirst=%t isolated=%t: extension replaced an inherited relation or lost a new one", split, descendantsFirst, isolated)
+						}
+						for _, file := range input {
+							for _, declaration := range file.Models {
+								if declaration.Name == "Entry" && len(declaration.Fields) != 1 {
+									t.Fatal("extension rewrote the source model")
+								}
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLocalProjectionLeavesViaOnOwningModel(t *testing.T) {
+	for _, via := range []string{"memberships.team", "memberships.user"} {
+		input := parseFileWithName(t, viaFixture+"\nextend User { teams: [Team] @via("+via+") }", "origin/teams/main.luxo")
+		expectError(t, AnalyzeModules([]*ast.File{input}), "@via is allowed only on a model")
+	}
+}
+
+func TestLocalProjectionCannotSilentlyReplaceRelationKeys(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		for _, source := range []string{
+			`model Note @noTime { id: Int @id code: Int tags: [Tag] @by(code -> noteId) }
+extend Note { tags: [Tag] @by(id -> otherId) }`,
+			`model Note @noTime { id: Int @id tags: [Tag] }
+extend Note { tags: [Tag] @by(id -> otherId) }`,
+			`model Note : Base @noTime { title: String }
+extend Note { tags: [Tag] @by(id -> otherId) }
+model Base @noTime { id: Int @id code: Int }
+extend Base { tags: [Tag] @by(code -> noteId) }`,
+		} {
+			input := parseFileWithName(t, source+"\nmodel Tag @noTime { id: Int @id noteId: Int otherId: Int }", "origin/notes/model.luxo")
+			result := AnalyzeWithOptions([]*ast.File{input}, Options{ModuleIsolation: isolated})
+			expectError(t, result, "projection 'Note.tags' cannot change")
+		}
+	}
+}
+
+func TestInheritedLocalExtensionCycleStillReportsInheritanceError(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		input := parseFileWithName(t, `
+model Child : Parent @noTime { id: Int @id }
+model Parent : Child @noTime { marker: Int }
+model Tag @noTime { id: Int @id childId: Int }
+extend Child { tags: [Tag] @by(id -> childId) }
+extend Parent { tags: [Tag] @by(id -> childId) }
+`, "origin/notes/all.luxo")
+		result := AnalyzeWithOptions([]*ast.File{input}, Options{ModuleIsolation: isolated})
+		expectError(t, result, "inheritance cycle")
+		if len(input.Models[0].Fields) != 1 || len(input.Models[1].Fields) != 1 {
+			t.Fatal("cyclic extensions changed the source models")
+		}
+	}
+}
+
+func TestInheritedLocalExtensionRepeatedProjectionStillConflicts(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		models := parseFileWithName(t, `
+model Note : Base @noTime { summary: String }
+model Base @noTime { id: Int @id oldKey: Int }
+model Tag @noTime { id: Int @id noteId: Int }
+extend Base { tags: [Tag] @by(oldKey -> noteId) }
+`, "origin/notes/models.luxo")
+		first := parseFileWithName(t, "extend Note { tags: [Tag] }", "origin/notes/first.luxo")
+		second := parseFileWithName(t, "extend Note { tags: [Tag] @by(id -> noteId) }", "origin/notes/second.luxo")
+		result := AnalyzeWithOptions([]*ast.File{first, models, second}, Options{ModuleIsolation: isolated})
+		expectError(t, result, "extend field 'Note.tags' conflicts with previous declaration")
+		expectError(t, result, first.Name)
+	}
+}
+
+func TestLocalProjectionPreservesOwnerDeclaration(t *testing.T) {
+	for _, tc := range []struct{ field, want string }{
+		{"memo: String", "owning model"},
+		{"key: Int @serial", "owning model"},
+		{"note: String @id", "owning model"},
+		{"note: Int", "must match owner type"},
+		{"note: String?", "must match owner type"},
+		{"key: Int @id note: String", ""},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			models := parseFileWithName(t, `model Report @noTime { key: Int @id note: String }`, "origin/reports/model.luxo")
+			extension := parseFileWithName(t, "extend Report { "+tc.field+" }", "origin/reports/summary.luxo")
+			result := analyzeModules(t, []*ast.File{extension, models})
+			if tc.want == "" {
+				expectNoErrors(t, result)
+				return
+			}
+			expectError(t, result, tc.want)
+		})
+	}
+}
+
+func TestLocalExtensionRelationsValidateKeysAndConflicts(t *testing.T) {
+	for _, tc := range []struct{ extra, want string }{
+		{`extend Product { reviews: [Review] @by(key -> missing) }`, "requires existing keys"},
+		{`extend Product { reviews: [Review] }`, "requires matching stored"},
+		{`extend Product { reviews: [Review] @by(key -> sku) }`, "duplicate field"},
+	} {
+		models := parseFileWithName(t, `model Product @noTime { key: String @id }
+model Review @noTime { id: Int @id sku: String productKey: Int }`, "origin/catalog/model.luxo")
+		fields := parseFileWithName(t, tc.extra, "origin/catalog/extension.luxo")
+		files := []*ast.File{models, fields}
+		if tc.want == "duplicate field" {
+			files = append(files, parseFileWithName(t, tc.extra, "origin/catalog/duplicate.luxo"))
+		}
+		expectError(t, analyzeModules(t, files), tc.want)
+	}
 }

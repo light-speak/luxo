@@ -118,6 +118,10 @@ To expose teams through a membership table, declare `teams: [Team] @via(membersh
 
 `@via` adds a selectable field without adding a column. Selecting it follows both hops and consumes two levels of relation depth. Missing targets are skipped. The example enforces one row per pair through `@unique`. Without that constraint, repeated links produce repeated entries. The list has no guaranteed order. Use the membership relation when the caller also needs the role or other data on the link.
 
+In the same module, `extend` can add a relation or repeat a field with its original type. For an existing or inherited relation, omit `@by` or repeat the exact pair explicitly declared by its owner. Declare `@via`, stored columns and the primary key on the model itself.
+
+Across modules, the gateway joins rows by the owning model's declared primary key, even when another column is called `id`. The key must be public and unchanged. A hidden, masked or transformed key cannot identify a row across services.
+
 ### Null Safety
 
 ```luxo
@@ -442,6 +446,11 @@ For the scoped model, use `find` instead of `load`. The compiler rejects
 To modify a matching row, use a query such as
 `Article.where(id: id).update(title: title)`. The compiler rejects instance
 `update`, `delete` and `save` on the scoped model in that API.
+
+In `.where(id == id)` the left `id` is a model field. The right `id`
+comes from the caller. The implicit row name `it` is reserved in this form.
+If a parameter is named `it`, name the row explicitly with
+`Article.where { row -> row.id == it }`.
 
 For a filtered update, write `.where(...).update(field: value)`. Each field
 must be writable and appear once. For bulk deletion, use `.deleteMany(where: ...)`.

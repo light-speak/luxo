@@ -109,6 +109,26 @@ func ImplicitRelationKeys(model *ast.ModelDecl, field *ast.FieldDecl, targetPrim
 	return local, ForeignKeyName(model.Name, local), false
 }
 
+// ConflictingProjectionKey finds an @by that would be silently ignored.
+// Only the owning declaration may establish a mapping. Projections can
+// omit it or repeat the same explicit pair.
+func ConflictingProjectionKey(owner, projection *ast.FieldDecl) *ast.Directive {
+	for _, directive := range projection.Directives {
+		if directive.Name != "by" {
+			continue
+		}
+		local, remote := directive.ByFields()
+		for _, original := range owner.Directives {
+			from, to := original.ByFields()
+			if local != nil && from != nil && local.Name == from.Name && remote.Name == to.Name {
+				return nil
+			}
+		}
+		return directive
+	}
+	return nil
+}
+
 // RelationKeyType reports the scalar domain supported for relation keys.
 func RelationKeyType(name string) bool {
 	return name == "Int" || name == "String" || name == "UUID"

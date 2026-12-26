@@ -474,7 +474,7 @@ func TestBreakingChangesCoverAllWireEntities(t *testing.T) {
 	service := &ast.Directive{Name: "service"}
 	base := []*ast.File{{
 		Name:   "contracts.luxo",
-		Models: []*ast.ModelDecl{model("User", field("id", "Int"))},
+		Models: []*ast.ModelDecl{model("User", field("id", "Int"), field("nickname", "String"))},
 		Extends: []*ast.ExtendDecl{{
 			Name:   "User",
 			Fields: []*ast.FieldDecl{field("nickname", "String")},
@@ -499,7 +499,7 @@ func TestBreakingChangesCoverAllWireEntities(t *testing.T) {
 
 	changed := []*ast.File{{
 		Name:   "contracts.luxo",
-		Models: []*ast.ModelDecl{model("User", field("id", "Int"))},
+		Models: []*ast.ModelDecl{model("User", field("id", "Int"), field("nickname", "Int"))},
 		Extends: []*ast.ExtendDecl{{
 			Name:   "User",
 			Fields: []*ast.FieldDecl{field("nickname", "Int")},

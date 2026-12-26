@@ -90,6 +90,33 @@ api invoice(): Int { return 1 }`,
 	}
 }
 
+func TestLocalExtensionCannotChangeStoredFields(t *testing.T) {
+	for _, declaration := range []string{"code: String", "secret: String @hidden", "addedKey: Int @id", "id: Int @serial", "id: Int @id"} {
+		t.Run(declaration, func(t *testing.T) {
+			writeGlobalGenerationProject(t, map[string]string{
+				"notes/main":  `model Note @noTime { key: String @id id: Int }`,
+				"notes/extra": "extend Note { " + declaration + " }",
+			})
+			report := checkProject("", false)
+			if report.OK || len(report.Diagnostics) == 0 || !strings.Contains(report.Diagnostics[0].Message, "owning model") {
+				t.Errorf("check accepted a storage change through extend: %+v", report.Diagnostics)
+			}
+			output, err := captureCLIResponse(t, func() error {
+				previous := os.Stderr
+				os.Stderr = os.Stdout
+				defer func() { os.Stderr = previous }()
+				return runGen(nil, nil)
+			})
+			if err == nil || !strings.Contains(output, "notes/extra.luxo:1:") || !strings.Contains(output, "owning model") {
+				t.Errorf("generation did not identify the invalid extension: %v, %s", err, output)
+			}
+			if _, err := os.Stat("luxo.lock"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid generation published a lock: %v", err)
+			}
+		})
+	}
+}
+
 func TestLockV3PropagatesPlanAndOriginalReadErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var plan generationPlan

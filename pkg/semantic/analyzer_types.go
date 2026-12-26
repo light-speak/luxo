@@ -127,7 +127,6 @@ func (a *Analyzer) resolveFields(file *ast.File) {
 	a.resolveErrorTypes(file)
 	a.resolveApiTypes(file)
 	a.resolveFnTypes(file)
-	a.resolveExtendFields(file)
 }
 
 func (a *Analyzer) resolveSealedFields(file *ast.File) {
@@ -611,12 +610,7 @@ func computedAggregateTargetSuffix(function string) string {
 }
 
 func findModelField(model *ast.ModelDecl, name string) *ast.FieldDecl {
-	for _, field := range model.Fields {
-		if field.Name == name {
-			return field
-		}
-	}
-	return nil
+	return inferred.FieldByName(model.Fields, name)
 }
 
 func isAggregateNumericType(name string) bool {
@@ -1367,26 +1361,41 @@ func hasNamedDirective(directives []*ast.Directive, name string) bool {
 	return false
 }
 
-func (a *Analyzer) resolveExtendFields(file *ast.File) {
-	// detect extend field conflicts: same model + same field name
-	extendFields := map[string]map[string]token.Position{} // model → field → first pos
+// The generator merges projections by module, even across source files.
+type extensionField struct{ module, model, field string }
+
+// Extensions are visited in declaration order in both passes. Consume the
+// appended fields in that order without rescanning a large relation list.
+type promotedRelations map[string][]*ast.FieldDecl
+
+func (p promotedRelations) consume(model string, field *ast.FieldDecl) bool {
+	fields := p[model]
+	if len(fields) == 0 || fields[0] != field {
+		return false
+	}
+	p[model] = fields[1:]
+	return true
+}
+
+func (a *Analyzer) resolveExtendFields(file *ast.File, seen map[extensionField]token.Position, promoted promotedRelations) {
+	module := a.extensionModule(file.Name)
 	for _, ext := range file.Extends {
-		if a.isBuiltinIdentityDataType(a.types[ext.Name]) {
+		target := a.types[ext.Name]
+		if a.isBuiltinIdentityDataType(target) {
 			a.reportIdentityDataType(ext.Pos)
 		}
-		if _, ok := a.types[ext.Name]; !ok {
-			// extend target might be in another module (resolved at gateway)
-		}
-		if extendFields[ext.Name] == nil {
-			extendFields[ext.Name] = map[string]token.Position{}
-		}
+		local := a.moduleMap != nil && module != "" && a.typeOwners.ownerOf(ext.Name) == module
 		for _, f := range ext.Fields {
-			if firstPos, exists := extendFields[ext.Name][f.Name]; exists {
+			key := extensionField{module, ext.Name, f.Name}
+			if first, exists := seen[key]; exists {
 				a.addError(f.Pos,
-					"extend field '%s.%s' conflicts with previous declaration at line %d / extend 字段 '%s.%s' 与第 %d 行的声明冲突",
-					ext.Name, f.Name, firstPos.Line, ext.Name, f.Name, firstPos.Line)
+					"extend field '%[1]s.%[2]s' conflicts with previous declaration at %[3]s / extend 字段 '%[1]s.%[2]s' 与 %[3]s 的声明冲突",
+					ext.Name, f.Name, first.String())
 			} else {
-				extendFields[ext.Name][f.Name] = f.Pos
+				seen[key] = f.Pos
+			}
+			if local || promoted.consume(ext.Name, f) {
+				continue
 			}
 			fi := a.resolveFieldDecl(f)
 			a.validateStoredField(ext.Name, f, fi, true)
@@ -1394,22 +1403,60 @@ func (a *Analyzer) resolveExtendFields(file *ast.File) {
 	}
 }
 
-func (a *Analyzer) validateFederationExtendFields() {
+func (a *Analyzer) validateFederationExtendFields(promoted promotedRelations) {
 	for _, file := range a.files {
 		currentModule := a.fileModule(file.Name)
 		for _, ext := range file.Extends {
 			target := a.types[ext.Name]
-			if target == nil || currentModule == "" || a.typeOwners.ownerOf(ext.Name) == currentModule {
+			if target == nil || currentModule == "" {
+				continue
+			}
+			if a.typeOwners.ownerOf(ext.Name) == currentModule {
+				for _, field := range ext.Fields {
+					if !promoted.consume(ext.Name, field) {
+						a.validateLocalProjection(target, field)
+					}
+				}
 				continue
 			}
 			// Every cross-module extension registers a primary-key batch loader.
-			if !target.HasDeclaredPrimaryKey() {
+			// It indexes decoded rows by the same key the gateway sends to resolvers.
+			if key := resolvedPrimaryKeyField(target); key == nil {
 				a.addError(ext.Pos, "federation model '%s' requires a primary key / 跨模块扩展的模型必须声明主键", ext.Name)
+			} else {
+				for _, directive := range key.Directives {
+					a.checkFederationKeyDirective(ext.Pos, ext.Name, key.Name, directive)
+				}
 			}
 			for _, field := range ext.Fields {
 				a.validateFederationExtendField(currentModule, ext.Name, target, field)
 			}
 		}
+	}
+}
+
+// Check projections after every owner is resolved, including inherited fields.
+func (a *Analyzer) validateLocalProjection(target *ResolvedType, field *ast.FieldDecl) {
+	owner := target.LookupField(field.Name)
+	if owner == nil {
+		a.addError(field.Pos, "declare field '%s.%s' on the owning model / 请在所属模型中声明字段", target.Name, field.Name)
+		return
+	}
+	projection := a.resolveFieldDecl(field)
+	a.validateStoredField(target.Name, field, projection, true)
+	if !sameResolvedType(owner.Type, projection.Type) {
+		a.addError(field.Pos, "projection '%s.%s' must match owner type '%s', got '%s' / 投影的类型必须匹配所属模型", target.Name, field.Name, formatResolvedType(owner.Type), formatResolvedType(projection.Type))
+	}
+	primary, serial, _ := inferred.ColumnKeyDirectives(field.Directives)
+	if primary && (!declaresPrimaryKey(owner) || serial && !slices.Contains(owner.Directives, "serial")) {
+		a.addError(field.Pos, "declare primary key '%s.%s' on the owning model / 请在所属模型中声明主键", target.Name, field.Name)
+	}
+}
+
+func (a *Analyzer) checkFederationKeyDirective(pos token.Position, model, key, directive string) {
+	switch directive {
+	case "hidden", "internal", "mask", "transform":
+		a.addError(pos, "federation primary key '%s.%s' must cross modules unchanged, cannot use @%s / 跨模块主键必须原样传递，不能隐藏或改写", model, key, directive)
 	}
 }
 
@@ -1419,6 +1466,13 @@ func (a *Analyzer) validateFederationExtendField(currentModule, modelName string
 	}
 	fieldType := a.resolveTypeRef(field.Type, field.Pos)
 	if ownerField := target.LookupField(field.Name); ownerField != nil {
+		if declaresPrimaryKey(ownerField) {
+			for _, directive := range field.Directives {
+				a.checkFederationKeyDirective(directive.Pos, modelName, field.Name, directive.Name)
+			}
+		} else if primary, _, _ := inferred.ColumnKeyDirectives(field.Directives); primary {
+			a.addError(field.Pos, "projection '%s.%s' cannot declare a different primary key / 投影不能改用与所属模型不同的主键", modelName, field.Name)
+		}
 		if ownerField.encrypted {
 			a.validateEncryptedProjection(modelName, field, ownerField)
 		}
@@ -1470,7 +1524,12 @@ func (a *Analyzer) validateFederationForeignKey(modelName string, owner, related
 	if a.rejectEncryptedColumn(primaryKey, field.Pos, "federation key") || a.rejectEncryptedColumn(foreignField, field.Pos, "federation key") {
 		return
 	}
-	if foreignField.Type.IsList || foreignField.Type.Kind != primaryKey.Type.Kind || foreignField.Type.Name != primaryKey.Type.Name {
+	if !supportedRelationKey(foreignField) {
+		a.addError(field.Pos, "foreign-key field '%[1]s.%[2]s' must be a stored scalar of type Int, String, or UUID / 外键字段 '%[1]s.%[2]s' 必须是持久化的 Int、String 或 UUID 标量",
+			related.Name, foreignKey)
+		return
+	}
+	if foreignField.Type.Kind != primaryKey.Type.Kind || foreignField.Type.Name != primaryKey.Type.Name {
 		a.addError(field.Pos,
 			"foreign-key field '%s.%s' must match primary key '%s.%s' type '%s', got '%s' / 外键字段 '%s.%s' 必须匹配主键 '%s.%s' 的类型 '%s'，实际为 '%s'",
 			related.Name, foreignKey, modelName, primaryKey.Name, formatResolvedType(primaryKey.Type), formatResolvedType(foreignField.Type),
