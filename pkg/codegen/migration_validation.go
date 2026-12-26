@@ -45,7 +45,7 @@ func validateMigrationOperation(op DiffOp, desired *SchemaState, v *sqlNameValid
 		}
 		return validateColumnTransition(op.Model, op.Column, op.OldColumn, op.NewColumn)
 	case AddIndex, DropIndex:
-		return validateMigrationIndex(op.Index, v)
+		return validateMigrationIndex(op.Table, op.Index, v)
 	default:
 		return fmt.Errorf("unknown migration operation %d", op.Kind)
 	}
@@ -67,23 +67,27 @@ func validateMigrationColumn(table, name string, column *ColumnState, v *sqlName
 	return nil
 }
 
-func validateMigrationIndex(index *lux.IndexInfo, v *sqlNameValidation) error {
+func validateMigrationIndex(table string, index *lux.IndexInfo, v *sqlNameValidation) error {
 	if index == nil {
 		return fmt.Errorf("migration index requires a definition")
 	}
 	if err := v.validateName(index.Name, "migration index"); err != nil {
 		return err
 	}
-	if index.Kind < lux.BTreeIndex || index.Kind > lux.CompositeIndex {
+	if index.Kind < lux.BTreeIndex || index.Kind > lux.CompositeUnique {
 		return fmt.Errorf("unknown index kind %d", index.Kind)
 	}
-	if len(index.Columns) == 0 || index.Kind == lux.SearchIndex && len(index.Columns) != 1 {
-		return fmt.Errorf("index %q has an invalid column count", index.Name)
+	if err := v.validateIndexShape(table, index); err != nil {
+		return err
 	}
 	for _, column := range index.Columns {
 		if err := v.validateName(column, "index column"); err != nil {
 			return err
 		}
+	}
+	// Corrupt state must never turn a composite key drop into a primary key drop.
+	if index.Kind == lux.CompositeUnique && index.Name != v.dialect.GeneratedIdentifier(modelIndexName(index.Kind, table, index.Columns)) {
+		return fmt.Errorf("invalid composite unique constraint metadata for %q", index.Name)
 	}
 	return nil
 }
@@ -111,7 +115,7 @@ func validateMigrationCreate(op DiffOp, desired *SchemaState, v *sqlNameValidati
 		}
 	}
 	for _, index := range model.Indexes {
-		if err := validateMigrationIndex(&index, v); err != nil {
+		if err := validateMigrationIndex(model.Table, &index, v); err != nil {
 			return err
 		}
 		if err := v.addRelation(index.Name, "index on "+op.Model); err != nil {

@@ -106,7 +106,7 @@ func TestModelDirectiveCatalogMatchesCompiler(t *testing.T) {
 	} {
 		srv, doc, pos := relationFixture(t, src)
 		got := labelsOf(srv.getCompletions(doc, pos))
-		if !slices.Equal(got, names) || slices.Contains(got, "unique") || !slices.Contains(got, "index") {
+		if !slices.Equal(got, names) || !slices.Contains(got, "unique") || !slices.Contains(got, "index") {
 			t.Errorf("%s: expected model directives %v, got %v", src, names, got)
 		}
 	}
@@ -135,9 +135,12 @@ func TestModelDirectiveCompletionWithinBody(t *testing.T) {
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			srv, doc, pos := relationFixture(t, sample.source)
-			got := labelsOf(srv.getCompletions(doc, pos))
-			if slices.Contains(got, "unique") == sample.model {
-				t.Fatalf("unexpected model annotation completion in %q: %v", sample.source, got)
+			srv.snippets.Store(true)
+			items := srv.getCompletions(doc, pos)
+			got := labelsOf(items)
+			i := slices.Index(got, "unique")
+			if i < 0 || strings.Contains(items[i].InsertText, "fields:") != sample.model {
+				t.Fatalf("unexpected model annotation completion in %q: %v", sample.source, items)
 			}
 			if strings.Contains(sample.source, "@|") && !slices.Contains(got, "index") {
 				t.Fatalf("model annotation completion omitted index: %v", got)
@@ -153,7 +156,7 @@ func TestModelDirectiveCompletionWhileTyping(t *testing.T) {
 		annotation string
 		want       string
 	}{
-		{"@|", "index"}, {"@uni|", ""}, {"@noTime @in|", "index"},
+		{"@|", "index"}, {"@uni|", "unique"}, {"@noTime @in|", "index"}, {"@uniqz|", ""},
 	} {
 		srv, _ := newTestServer()
 		srv.docs.Open(uri, 1, baseline)
@@ -161,10 +164,37 @@ func TestModelDirectiveCompletionWhileTyping(t *testing.T) {
 		doc := srv.docs.Update(uri, 2, text)
 		got := labelsOf(srv.getCompletions(doc, pos))
 		srv.docs.Close(uri)
-		if slices.Contains(got, "unique") || test.want != "" && !slices.Contains(got, test.want) ||
+		if test.want != "" && !slices.Contains(got, test.want) ||
 			test.want == "" && len(got) != 0 {
 			t.Errorf("%q produced %v", test.annotation, got)
 		}
+	}
+}
+
+func TestModelKeySnippets(t *testing.T) {
+	for _, name := range []string{"unique", "index"} {
+		for _, src := range []string{"model Tag @", "model Tag { tenantId: Int @"} {
+			srv, doc, pos := relationFixture(t, src+name+"|")
+			plain := srv.getCompletions(doc, pos)
+			if len(plain) != 1 || plain[0].Label != name || plain[0].InsertText != "" || plain[0].InsertTextFormat == 2 {
+				t.Fatalf("plain client: %+v", plain)
+			}
+			srv.snippets.Store(true)
+			items := srv.getCompletions(doc, pos)
+			if len(items) != 1 || items[0].Label != name {
+				t.Fatalf("missing @%s for %s", name, src)
+			}
+			if strings.Contains(src, "{") {
+				if items[0].InsertText != "" || items[0].InsertTextFormat == 2 {
+					t.Fatalf("field must stay bare: %+v", items[0])
+				}
+			} else if items[0].InsertText != name+"(fields: [${1:firstField}, ${2:secondField}])$0" || items[0].InsertTextFormat != 2 {
+				t.Fatalf("model snippet: %+v", items[0])
+			}
+		}
+	}
+	if !strings.Contains(directiveDescription("unique"), "@unique(fields: [") {
+		t.Fatal("hover omitted the model form")
 	}
 }
 
@@ -238,8 +268,8 @@ func TestDirectiveCompletionUsesParsedFieldContext(t *testing.T) {
 		{`model Item { bad amount: Int = 3 /* separator */ @| }`, "index", "range"},
 		{`model Item { bad val count: Int get @| }`, "count", "unique"},
 		{`model Item { bad @uni| }`, "unique", ""},
-		{`model Item { id: Int @id /* separator */ @uni| }`, "", "unique"},
-		{"model Item { id: Int @id // separator\n @| }", "index", "unique"},
+		{`model Item { id: Int @id /* separator */ @uni| }`, "unique", "range"},
+		{"model Item { id: Int @id // separator\n @| }", "unique", "range"},
 		{`model Item { title: String = "foo" /* separator */ @| }`, "index", "email"},
 		{`model Item { val count: Int get @uni| }`, "", "unique"},
 		{`model Item { val count: Int get @ran| }`, "", "range"},

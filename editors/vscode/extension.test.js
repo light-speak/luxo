@@ -622,6 +622,7 @@ test('VS Code tokenizes relations, explicit and nullable guards, and parenthesiz
             assert.ok(matching?.scopes.includes(scope), `${fragment} in ${line}: ${JSON.stringify(tokens)}`);
         }
     }
+    check('model Membership @unique(fields: [accountId, teamId]) {', [['unique', 'entity.name.function.decorator.luxo']]);
     check('memberships: [Membership] @by (', [['by', 'entity.name.function.decorator.luxo']]);
     check('  本地字段 -> accountId', [
         ['本地字段', 'variable.other.property.luxo'],
@@ -782,10 +783,11 @@ test('the bundled example and new syntax use typed completions, hover, reference
     });
     const by = '@by(teamId -> id)';
     const via = '@via(memberships.team)';
+    const key = '@unique(fields: [accountId, teamId])';
     const invalid = pathToFileURL(path.join(root, 'legacy.luxo')).href;
     const legacy = 'api check(blocked: Boolean) { blocked !: throw error.Conflict }';
     const typing = pathToFileURL(path.join(root, 'typing.luxo')).href;
-    const partial = 'model Team { id: Int @id }\nmodel U { teams: [Team] @vi }';
+    const partial = 'model Team { id: Int @id }\nmodel U { teams: [Team] @vi }\nmodel Member @uni';
     const replies = await exchangeLsp(t, [
         { id: 1, method: 'initialize', params: { capabilities: {
             textDocument: { completion: { completionItem: { snippetSupport: true } } },
@@ -798,7 +800,12 @@ test('the bundled example and new syntax use typed completions, hover, reference
         query(6, 'hover', at(by, '@by(teamId -')),
         query(7, 'hover', at('?: false', '?')),
         query(8, 'completion', at(via, '@vi'), { triggerKind: 1 }),
+        query(11, 'hover', at(key, '@uni')),
+        query(12, 'completion', at(key, '@uni'), { triggerKind: 1 }),
         open(typing, partial),
+        { id: 13, method: 'textDocument/completion', params: {
+            textDocument: { uri: typing }, position: { line: 2, character: partial.split('\n')[2].length },
+        } },
         { id: 9, method: 'textDocument/completion', params: {
             textDocument: { uri: typing }, position: { line: 1, character: partial.split('\n')[1].indexOf('@vi') + 3 },
         } },
@@ -825,6 +832,10 @@ test('the bundled example and new syntax use typed completions, hover, reference
     assert.equal(viaItem(8).insertText, undefined);
     assert.equal(viaItem(9).insertTextFormat, 2);
     assert.equal(viaItem(9).insertText, 'via(${1:collection}.${2:member})$0');
+    assert.ok(results.get(11).contents.value.includes(key));
+    const uniqueItem = (id) => results.get(id).items.find(({ label }) => label === 'unique');
+    assert.equal(uniqueItem(12).insertText, undefined);
+    assert.equal(uniqueItem(13).insertText, 'unique(fields: [${1:firstField}, ${2:secondField}])$0');
     const lint = (file) => replies.filter((r) => r.method === 'textDocument/publishDiagnostics' && r.params.uri === file)
         .flatMap((r) => r.params.diagnostics);
     assert.deepEqual(lint(uri).filter((d) => d.severity === 1), []);

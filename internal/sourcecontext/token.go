@@ -23,6 +23,12 @@ func FieldToken(tokens []token.Token, site Site, name string) (token.Token, bool
 		found = index < len(tokens)
 	}
 	if found {
+		if item := tokens[index]; item.Type == token.String && item.Val == name && (site.Kind == "index" || site.Kind == "unique") {
+			// A quoted field reference starts one byte after the opening quote.
+			item.Pos.Offset++
+			item.Pos.Col++
+			return item, true
+		}
 		if item := tokens[index]; item.Val == name && (item.Type == token.Ident || token.IsKeyword(item.Type)) {
 			return item, true
 		}

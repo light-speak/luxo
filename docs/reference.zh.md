@@ -49,7 +49,19 @@ PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚�
 
 ### 字段约束
 
-单列唯一约束写在标量或枚举字段上，例如 `email: String @unique`。模型和列表字段不能使用 `@unique`。复合索引 `@index(fields: [teamId, email])` 允许重复的字段组合。
+单列唯一约束直接写在字段上，例如 `email: String @unique`。要允许一个账户加入多个团队，同时禁止重复加入同一团队，把 `@unique` 写在模型上。
+
+```luxo
+model Membership @unique(fields: [accountId, teamId]) {
+  id: Int @id @auto
+  accountId: Int
+  teamId: Int
+}
+```
+
+联合唯一约束至少需要两个不同的持久化标量或枚举字段。关系、计算字段、列表和 `@encrypt` 字段不能参与。PostgreSQL 会按声明顺序为约束建立唯一索引。普通的 `@index(fields: [accountId, teamId])` 允许重复组合。如果每个组合都必须唯一，请用非空字段。PostgreSQL 默认允许含 `NULL` 的组合重复，软删除的记录仍占用原组合。
+
+用 `luxo migrate diff` 生成迁移，检查 SQL 后执行 `luxo migrate up` 和 `luxo migrate verify`。如果已有重复组合，迁移会失败并保留原数据。确认如何处理重复记录后再重试。
 
 全文检索注解 `@search` 适用于 `String` 和 `String?` 字段。字符串列表不支持这种索引。
 
@@ -76,7 +88,7 @@ model Post @noTime {
 
 要让账户直接返回团队列表，在 `Account` 上写 `teams: [Team] @via(memberships.team)`。[完整示例](../editors/vscode/examples/membership/origin/main/membership.luxo)中，`memberships` 是账户的成员关系列表，`team` 是每条成员关系指向的单个团队。两段都必须是同一模块内可公开访问的直接关系。
 
-`@via` 增加可选字段，数据库不增加列。选中时按两层关系计算深度。找不到目标时跳过。同一团队若有两条成员记录，结果会保留两项，顺序不保证。需要角色等中间表字段时，直接选择 `memberships`。
+`@via` 增加可选字段，数据库不增加列。选中时按两层关系计算深度。找不到目标时跳过。示例用 `@unique` 限制每个组合只有一条记录。去掉该约束后，重复关系会产生重复结果，顺序不保证。需要角色等中间表字段时，直接选择 `memberships`。
 
 ### 空安全
 

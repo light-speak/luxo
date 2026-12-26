@@ -19,6 +19,8 @@ Run `luxo lint --json` and `luxo context <name>` with the project compiler. Use 
 
 Beta.2 can store `@encrypt` fields in plaintext. With the updated generator, use `@encrypt` on stored `String` or `String?` only and `@hidden` to exclude values from responses. Keep recoverable keys outside the repository. For existing data, stop writers and follow the matching reference's offline `luxo migrate encrypt` procedure before restarting. Never auto-apply a conversion.
 
+For a unique combination such as one membership per account and team, use `model Membership @unique(fields: [accountId, teamId])` with required columns. Separate field-level `@unique` declarations would restrict each column independently. An ordinary `@index` still allows duplicates. Check existing duplicates and soft-deleted rows before upgrading. Never discard conflicting rows automatically.
+
 1. Generate with `luxo gen`. Review the source and `luxo.lock` diff for API, parameter and field identities, nullability, and externally visible type changes. Treat a breaking-change diagnostic as a contract decision. Use `--allow-breaking` only for an explicitly accepted contract change with a client update plan.
 2. Generate a **new** numbered migration with `luxo migrate diff <name>`. Review data effects, defaults, backfills and constraints. Use a separate file for a statement that requires execution outside a transaction, such as `CREATE INDEX CONCURRENTLY`.
 3. Confirm the selected database and run `luxo migrate up --dry-run`. Apply and verify against a safe copy of existing data before deploying. Use `luxo migrate verify` to check schema and pending migrations supported by that version, and exercise queries to verify domain invariants.

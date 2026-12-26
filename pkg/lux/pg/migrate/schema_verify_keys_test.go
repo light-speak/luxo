@@ -17,6 +17,7 @@ func TestIntegrationVerifySchemaQuotedIdentifiers(t *testing.T) {
 	indexes := []lux.IndexInfo{
 		{Name: `Search"Index`, Columns: []string{search}, Kind: lux.SearchIndex},
 		{Name: "order", Columns: []string{unique, search}, Kind: lux.CompositeIndex},
+		{Name: `Pair"Key`, Columns: []string{search, unique}, Kind: lux.CompositeUnique},
 	}
 	dialect := pgdialect.Dialect{}
 	sql := dialect.CreateTable(table, []lux.ColumnEntry{
@@ -32,6 +33,9 @@ func TestIntegrationVerifySchemaQuotedIdentifiers(t *testing.T) {
 	drifts, err := fixture.VerifySchema(t.Context(), columns, keys)
 	if err != nil || len(drifts) != 0 {
 		t.Fatalf("quoted identifiers did not match: drifts=%v, error=%v", drifts, err)
+	}
+	if indexes[2].Kind != lux.CompositeUnique {
+		t.Fatal("verification mutated the caller's declaration")
 	}
 }
 

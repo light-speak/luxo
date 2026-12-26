@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -95,6 +96,9 @@ func (v *sqlNameValidation) validateModel(model *ast.ModelDecl, enums map[string
 		}
 	}
 	for _, index := range collectIndexes(model, table, v.dialect) {
+		if err := v.validateIndexShape(table, &index); err != nil {
+			return err
+		}
 		if err := v.addRelation(index.Name, "index on "+model.Name); err != nil {
 			return err
 		}
@@ -102,6 +106,31 @@ func (v *sqlNameValidation) validateModel(model *ast.ModelDecl, enums map[string
 			if _, exists := v.fields.columns[column]; !exists {
 				return fmt.Errorf("index %q refers to non-stored column %q", index.Name, column)
 			}
+		}
+	}
+	return nil
+}
+
+func (v *sqlNameValidation) validateIndexShape(table string, key *lux.IndexInfo) error {
+	if len(key.Columns) == 0 || key.Kind == lux.SearchIndex && len(key.Columns) != 1 {
+		return fmt.Errorf("index %q has an invalid column count", key.Name)
+	}
+	if key.Kind != lux.CompositeUnique {
+		return nil
+	}
+	typed, ok := v.dialect.(lux.CompositeUniqueDialect)
+	if !ok {
+		return fmt.Errorf("dialect %q does not support model @unique on %q", v.dialect.Name(), table)
+	}
+	if limit := typed.MaxIndexColumns(); len(key.Columns) < 2 || len(key.Columns) > limit {
+		return fmt.Errorf("model @unique on %q requires 2..%d columns for %s", table, limit, typed.Name())
+	}
+	if key.Lang != "" {
+		return fmt.Errorf("unique constraint %q cannot have a search language", key.Name)
+	}
+	for i, column := range key.Columns {
+		if slices.Contains(key.Columns[:i], column) {
+			return fmt.Errorf("constraint %q repeats column %q", key.Name, column)
 		}
 	}
 	return nil

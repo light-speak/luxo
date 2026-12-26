@@ -468,14 +468,22 @@ func printDiffOps(ops []codegen.DiffOp) {
 		case codegen.AlterColumn:
 			fmt.Printf("    %sALTER COLUMN%s  %s.%s\n", yellow, reset, op.Table, op.Column)
 		case codegen.AddIndex:
-			fmt.Printf("    %sADD INDEX%s     %s\n", green, reset, op.Index.Name)
+			printIndexDiff("ADD", green, reset, op)
 		case codegen.DropIndex:
-			fmt.Printf("    %sDROP INDEX%s    %s\n", yellow, reset, op.Index.Name)
+			printIndexDiff("DROP", yellow, reset, op)
 		}
 		if op.Warning != "" {
 			fmt.Printf("      %s⚠ %s%s\n", yellow, op.Warning, reset)
 		}
 	}
+}
+
+func printIndexDiff(action, color, reset string, op codegen.DiffOp) {
+	if op.Index.Kind == lux.CompositeUnique {
+		fmt.Printf("    %s%s UNIQUE%s  %s (%s)  %s\n", color, action, reset, op.Table, strings.Join(op.Index.Columns, ", "), op.Index.Name)
+		return
+	}
+	fmt.Printf("    %s%s INDEX%s%*s%s\n", color, action, reset, 8-len(action), "", op.Index.Name)
 }
 
 func runMigrateUp(cmd *cobra.Command, args []string) error {

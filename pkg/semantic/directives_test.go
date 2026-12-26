@@ -113,14 +113,18 @@ func TestDirectiveWrongContextField(t *testing.T) {
 	expectError(t, result, "@native cannot be used on field")
 }
 
-func TestUniqueDirectiveRejectsModelPlacement(t *testing.T) {
+func TestUniqueDirectiveRequiresMultipleFieldsOnModel(t *testing.T) {
 	for _, sample := range []struct {
 		name, directives string
 		errors           int
 	}{
 		{"bare", "@unique", 1},
 		{"empty arguments", "@unique()", 1},
-		{"field list", "@unique(fields: [id, label])", 1},
+		{"empty list", "@unique(fields: [])", 1},
+		{"single field", "@unique(fields: [label])", 1},
+		{"not a list", "@unique(fields: label)", 1},
+		{"positional", "@unique([id, label])", 1},
+		{"wrong key", "@unique(columns: [id, label])", 1},
 		{"with index", "@unique @index(fields: [id, label])", 1},
 		{"repeated", "@unique @unique", 2},
 	} {
@@ -133,7 +137,7 @@ func TestUniqueDirectiveRejectsModelPlacement(t *testing.T) {
 			offset := 0
 			for _, problem := range result.Errors {
 				offset += strings.Index(source[offset:], "@unique")
-				if problem.Pos.Offset != offset || !strings.Contains(problem.Message, "@unique cannot be used on model, allowed on: field") {
+				if problem.Pos.Offset != offset || !strings.Contains(problem.Message, "model @unique needs at least two fields") {
 					t.Errorf("expected model placement diagnostic at offset %d, got %+v", offset, problem)
 				}
 				offset += len("@unique")
@@ -149,7 +153,7 @@ fn unique(): Int { return 1 }
 api read(): Int { return unique() }
 `))
 	expectNoErrors(t, analyze(t, `model Item { code: String @unique @transform { it.trim() } }`))
-	expectError(t, analyze(t, `model Item { id: Int @id label: String @unique(fields: [id]) }`), "@unique expects at most 0 argument(s)")
+	expectError(t, analyze(t, `model Item { id: Int @id label: String @unique(fields: [id]) }`), "use bare @unique on a field")
 }
 
 func TestUniqueDirectiveKeepsIndependentModelDiagnostics(t *testing.T) {
@@ -158,7 +162,29 @@ func TestUniqueDirectiveKeepsIndependentModelDiagnostics(t *testing.T) {
 		t.Fatalf("expected one diagnostic per invalid model directive, got %v", result.Errors)
 	}
 	expectError(t, result, "invalid @auth argument 'own'")
-	expectError(t, result, "@unique cannot be used on model")
+	expectError(t, result, "model @unique needs at least two fields")
+}
+
+func TestCompositeUniqueUsesStoredScalarFields(t *testing.T) {
+	const fields = ` { id: Int @id accountId: String teamId: Int? tags: [String] }`
+	const key = `@unique(fields: [accountId, teamId])`
+	expectNoErrors(t, analyze(t, `model Member `+key+` @unique(fields: ["teamId", id]) @index(fields: [teamId, accountId])`+fields))
+	expectNoErrors(t, analyze(t, `model Member @index(fields: [accountId]) @unique(fields: [id, accountId, teamId]) `+key+fields))
+	expectNoErrors(t, analyze(t, `model Base @noTime { accountId: String } model Member : Base `+key+` { id: Int @id teamId: Int }`))
+	expectNoErrors(t, analyze(t, `model Member { `+key+` id: Int @id accountId: String teamId: Int }`))
+	for _, tc := range []struct{ source, want string }{
+		{`model Member @unique(fields: [accountId, unknown])` + fields, "requires a persisted column"},
+		{`model Member @unique(fields: [accountId, 5])` + fields, "@unique expects a field name"},
+		{`model Member @unique(fields: [accountId, "accountId"])` + fields, "duplicate @unique field"},
+		{`model Member @unique(fields: [accountId, tags])` + fields, "list field"},
+		{`model Member @unique(accountId, teamId)` + fields, "@unique expects at most 1"},
+		{`model Member ` + key + " " + key + fields, "duplicate @unique constraint"},
+		{`model Member ` + key + ` @unique(fields: ["teamId", accountId])` + fields, "duplicate @unique constraint"},
+		{`model Item @unique(fields: [id, children]) {id: Int @id children: [Child]} model Child {id: Int @id itemId: Int}`, "requires a persisted column"},
+		{`model Item @unique(fields: [id, total]) {id: Int @id children: [Child] val total: Int get @count(children)} model Child {id: Int @id itemId: Int}`, "requires a persisted column"},
+	} {
+		t.Run(tc.source, func(t *testing.T) { expectError(t, analyze(t, tc.source), tc.want) })
+	}
 }
 
 func TestListColumnDirectives(t *testing.T) {

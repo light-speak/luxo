@@ -233,8 +233,8 @@ func (a *Analyzer) validateStoredField(owner string, field *ast.FieldDecl, resol
 
 // Validate the effective model after inheritance and implicit fields are known.
 func (a *Analyzer) validateModelIndexes(model *ast.ModelDecl) {
-	for _, d := range model.Directives {
-		if d.Name != "index" {
+	for i, d := range model.Directives {
+		if d.Name != "index" && d.Name != "unique" {
 			continue
 		}
 		fields := d.IndexFields()
@@ -246,23 +246,51 @@ func (a *Analyzer) validateModelIndexes(model *ast.ModelDecl) {
 		for _, item := range fields {
 			name := ast.IndexFieldName(item)
 			if name == "" {
-				a.addError(item.GetPos(), "@index expects a field name / 索引列必须为字段名")
+				a.addError(item.GetPos(), "@%s expects a field name / 索引列必须为字段名", d.Name)
 				continue
 			}
 			field := a.types[model.Name].LookupField(name)
 			if field == nil || field.IsMethod || field.Computed || field.Type == nil || field.Type.Kind == TypeModel {
-				a.addError(item.GetPos(), "@index requires a persisted column for '%s.%s' / 索引必须引用实际存储的列", model.Name, name)
+				a.addError(item.GetPos(), "@%s requires a persisted column for '%s.%s' / 索引必须引用实际存储的列", d.Name, model.Name, name)
+				continue
+			}
+			if d.Name == "unique" && field.Type.IsList {
+				a.addError(item.GetPos(), "@unique cannot be used on list field '%s.%s' / 唯一约束不支持列表字段", model.Name, name)
 				continue
 			}
 			if a.rejectEncryptedColumn(field, item.GetPos(), "database index") {
 				continue
 			}
 			if _, duplicate := seen[name]; duplicate {
-				a.addError(item.GetPos(), "duplicate @index field '%s.%s' / 索引字段重复", model.Name, name)
+				a.addError(item.GetPos(), "duplicate @%s field '%s.%s' / 索引字段重复", d.Name, model.Name, name)
 			}
 			seen[name] = struct{}{}
 		}
+		if d.Name == "unique" && len(seen) == len(fields) && hasUniqueSet(model.Directives[:i], seen) {
+			a.addError(d.Pos, "duplicate @unique constraint on '%s' / 同一组字段只能声明一次联合唯一约束", model.Name)
+		}
 	}
+}
+
+// Order matters for the backing index, but not for uniqueness.
+func hasUniqueSet(previous []*ast.Directive, columns map[string]struct{}) bool {
+next:
+	for _, d := range previous {
+		if d.Name != "unique" {
+			continue
+		}
+		fields := d.IndexFields()
+		if len(fields) != len(columns) {
+			continue
+		}
+		for _, item := range fields {
+			if _, found := columns[ast.IndexFieldName(item)]; !found {
+				continue next
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // Validate effective fields after inheritance and local overrides are resolved.

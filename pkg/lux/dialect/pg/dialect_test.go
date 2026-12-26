@@ -341,6 +341,26 @@ func TestCreateIndexComposite(t *testing.T) {
 	}
 }
 
+func TestCompositeUniqueSQL(t *testing.T) {
+	if limit := d().MaxIndexColumns(); limit != 32 {
+		t.Fatalf("unexpected index column limit for stock PostgreSQL: %d", limit)
+	}
+	table := `My"Table`
+	idx := lux.IndexInfo{Name: `My"Key`, Kind: lux.CompositeUnique, Columns: []string{"order", `mixed"Case`}}
+	add := `ALTER TABLE "My""Table" ADD CONSTRAINT "My""Key" UNIQUE ("order", "mixed""Case");` + "\n"
+	drop := `ALTER TABLE "My""Table" DROP CONSTRAINT "My""Key";` + "\n"
+	if got := d().CreateIndexSQL(idx, table); got != add {
+		t.Fatalf("create constraint: %q", got)
+	}
+	if got := d().DropIndexSQL(idx, table); got != drop {
+		t.Fatalf("drop constraint: %q", got)
+	}
+	idx.Kind = lux.UniqueIndex
+	if got := d().DropIndexSQL(idx, table); got != d().DropIndex(idx.Name) {
+		t.Fatalf("standalone index treated as a constraint: %q", got)
+	}
+}
+
 // ===== AlterColumnType =====
 
 func TestAlterColumnTypeBigint(t *testing.T) {
