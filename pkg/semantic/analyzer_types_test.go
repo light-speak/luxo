@@ -232,7 +232,7 @@ func TestAnalyzerModuleVisibilityEdgeCases(t *testing.T) {
 	if module := analyzer.fileModule("unknown.luxo"); module != "" {
 		t.Fatalf("unknown file module = %q", module)
 	}
-	analyzer.collectExtendVisibility()
+	analyzer.collectExtendVisibility(localExtensions{})
 	analyzer.checkModuleVisibility()
 
 	file := &ast.File{
@@ -471,7 +471,7 @@ func TestAnalyzerFederationValidationEdgeCases(t *testing.T) {
 		{Name: "empty.luxo", Extends: []*ast.ExtendDecl{{Name: "Known"}}},
 	}
 	analyzer.types["Known"] = &ResolvedType{Kind: TypeModel, Name: "Known"}
-	analyzer.validateFederationExtendFields()
+	analyzer.validateFederationExtendFields(nil)
 	analyzer.validateFederationExtendField("client", "Known", analyzer.types["Known"], &ast.FieldDecl{})
 
 	related := &ResolvedType{Kind: TypeModel, Name: "Related", Fields: map[string]*FieldInfo{}}

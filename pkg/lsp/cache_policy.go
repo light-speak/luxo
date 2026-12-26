@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"os"
 	"path/filepath"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -18,14 +19,18 @@ func documentProjectRoot(path string) string {
 }
 
 func documentOrigin(path string) string {
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == "origin" {
-			return dir
-		}
-		if parent := filepath.Dir(dir); parent == dir {
-			return ""
+	origin := filepath.FromSlash(semantic.OriginDirectory(path))
+	// /origin/origin/file.luxo can also be a flat module in a project
+	// named origin. Only inspect disk for that ambiguous layout.
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == "origin" && filepath.IsAbs(path) && filepath.Dir(dir) == origin {
+		for _, marker := range [...]string{"go.mod", contractLockFilename, cachepolicy.Filename} {
+			if info, err := os.Stat(filepath.Join(origin, marker)); err == nil && info.Mode().IsRegular() {
+				return dir
+			}
 		}
 	}
+	return origin
 }
 
 // analyzeProjects keeps catalogs, symbols and dependency analysis isolated
@@ -42,10 +47,14 @@ func analyzeProjects(files []*ast.File) map[*ast.File]*semantic.Result {
 		projects[group] = append(projects[group], file)
 	}
 	results := make(map[*ast.File]*semantic.Result, len(files))
-	for _, projectFiles := range projects {
+	for directory, projectFiles := range projects {
 		root := documentProjectRoot(projectFiles[0].Name)
 		policies, err := cachepolicy.Load(filepath.Join(root, cachepolicy.Filename))
-		result := semantic.AnalyzeWithOptions(projectFiles, semantic.Options{ModuleIsolation: true, CachePolicies: policies})
+		options := semantic.Options{ModuleIsolation: true, CachePolicies: policies}
+		if directory != root && filepath.Base(root) == "origin" {
+			options.SourceRoot = directory
+		}
+		result := semantic.AnalyzeWithOptions(projectFiles, options)
 		if err != nil {
 			// Empty position makes the project configuration error visible in
 			// each affected source document, not in unrelated projects.

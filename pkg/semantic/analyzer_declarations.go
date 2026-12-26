@@ -137,26 +137,89 @@ func (a *Analyzer) fileModule(filename string) string {
 	return ""
 }
 
+// Standalone analysis shares local relation ownership with the wire compiler
+// without enabling module visibility rules for the rest of the program.
+func (a *Analyzer) extensionModule(filename string) string {
+	if a.moduleMap == nil {
+		return fileModuleInfo(filename).Name
+	}
+	return a.fileModule(filename)
+}
+
+type localExtensions struct {
+	owners extensionOwners
+	fields promotedRelations
+}
+
+type extensionOwners struct {
+	single string
+	byName map[string]string
+}
+
+func (o extensionOwners) ownerOf(name string) string {
+	if o.byName == nil {
+		return o.single
+	}
+	return o.byName[name]
+}
+
+// Lexer positions identify diagnostic buffers, not the module being compiled.
+// Standalone ownership is private to the extension pass so that it cannot
+// enable cross-module restrictions or change unrelated cache dependencies.
+func (a *Analyzer) extensionOwners() extensionOwners {
+	if a.moduleMap != nil {
+		return extensionOwners{byName: a.typeOwners.owners}
+	}
+	// A single module needs no index, however many models it contains.
+	var first string
+	count, mixed := 0, false
+	for _, file := range a.files {
+		if len(file.Models) == 0 {
+			continue
+		}
+		module := fileModuleInfo(file.Name).Name
+		if count == 0 {
+			first = module
+		} else if module != first {
+			mixed = true
+		}
+		count += len(file.Models)
+	}
+	if !mixed {
+		return extensionOwners{single: first}
+	}
+	owners := make(map[string]string, count)
+	for _, file := range a.files {
+		module := fileModuleInfo(file.Name).Name
+		for _, model := range file.Models {
+			owners[model.Name] = module
+		}
+	}
+	return extensionOwners{byName: owners}
+}
+
 // collectExtendVisibility scans all files for extend declarations and records
 // which types and fields are made visible in each module via extend.
-func (a *Analyzer) collectExtendVisibility() map[string][]*ast.FieldDecl {
-	var local map[string][]*ast.FieldDecl
+func (a *Analyzer) collectExtendVisibility(local localExtensions) {
 	for _, file := range a.files {
-		modName := a.fileModule(file.Name)
-		if modName == "" || len(file.Extends) == 0 {
+		if len(file.Extends) == 0 {
+			continue
+		}
+		modName := a.extensionModule(file.Name)
+		if modName == "" {
 			continue
 		}
 		for _, ext := range file.Extends {
-			if a.isLocalModel(ext.Name, modName) {
-				if local == nil {
-					local = make(map[string][]*ast.FieldDecl, len(file.Extends))
-				}
-				if prior := local[ext.Name]; prior == nil {
+			if a.isLocalModel(local.owners, ext.Name, modName) {
+				if prior := local.fields[ext.Name]; prior == nil {
 					// A later block must not append into the source AST.
-					local[ext.Name] = ext.Fields[:len(ext.Fields):len(ext.Fields)]
+					local.fields[ext.Name] = ext.Fields[:len(ext.Fields):len(ext.Fields)]
 				} else {
-					local[ext.Name] = append(prior, ext.Fields...)
+					local.fields[ext.Name] = append(prior, ext.Fields...)
 				}
+				continue
+			}
+			if a.moduleMap == nil {
 				continue
 			}
 			if a.extendVisible == nil {
@@ -180,7 +243,6 @@ func (a *Analyzer) collectExtendVisibility() map[string][]*ast.FieldDecl {
 			}
 		}
 	}
-	return local
 }
 
 // checkCrossModuleDuplicates reports errors when different (non-common) modules

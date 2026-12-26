@@ -183,6 +183,93 @@ model Comment @noTime { id: Int @id noteId: Int }`)
 	}
 }
 
+func TestWireLocalRelationsWithoutModuleIsolation(t *testing.T) {
+	for _, name := range []string{"origin/notes/main.luxo", "origin/notes/links.luxo"} {
+		t.Run(name, func(t *testing.T) {
+			const models = `model Note @noTime { id: Int @id }
+model Tag @noTime { id: Int @id noteId: Int }`
+			const relation = `extend Note { tags: [Tag] @by(id -> noteId) }`
+			owner := parseStreamEnumSource(t, "origin/notes/main.luxo", models)
+			files := []*ast.File{owner}
+			if name == owner.Name {
+				owner.Extends = parseStreamEnumSource(t, name, relation).Extends
+			} else {
+				files = []*ast.File{parseStreamEnumSource(t, name, relation), owner}
+			}
+			input := semantic.Analyze(files)
+			if len(input.Errors) != 0 {
+				t.Fatal(input.Errors)
+			}
+			plan, err := CompileWire(input.Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			linked := plan.Catalog.Models["Note"].Fields["tags"]
+			if linked.Type != "[Tag]" || len(owner.Models[0].Fields) != 1 {
+				t.Fatalf("unexpected relation or mutated declaration: %+v", linked)
+			}
+			if field := input.Types["Note"].LookupField("tags"); field == nil || field.Type.Name != "Tag" {
+				t.Fatalf("missing local relation in analyzer: %+v", field)
+			}
+		})
+	}
+}
+
+func TestLocalExtensionOwnershipFollowsSourceFiles(t *testing.T) {
+	for _, dir := range []string{"origin/notes/", "notes/", "/workspace/origin/notes/"} {
+		t.Run(dir, func(t *testing.T) {
+			owner := parseStreamEnumSource(t, "editor-buffer", `model Note @noTime { id: Int @id }
+model Tag @noTime { id: Int @id noteId: Int }`)
+			owner.Name = dir + "models.luxo"
+			links := parseStreamEnumSource(t, dir+"links.luxo", `extend Note { tags: [Tag] }`)
+			for _, isolated := range []bool{false, true} {
+				input := semantic.AnalyzeWithOptions([]*ast.File{links, owner}, semantic.Options{ModuleIsolation: isolated})
+				if len(input.Errors) > 0 {
+					t.Errorf("isolated=%t: %v", isolated, input.Errors)
+					continue
+				}
+				plan, err := CompileWire(input.Files)
+				if err != nil {
+					t.Errorf("isolated=%t: %v", isolated, err)
+					continue
+				}
+				if input.Types["Note"].LookupField("tags") == nil || plan.Catalog.Models["Note"].Fields["tags"].Type != "[Tag]" || moduleNameFromFile(owner.Name) != "notes" {
+					t.Errorf("isolated=%t: owner and wire disagree about notes.Note.tags", isolated)
+				}
+			}
+		})
+	}
+}
+
+func TestWireServiceNamedOrigin(t *testing.T) {
+	for _, root := range []string{"origin/", "/workspace/demo/origin/"} {
+		for _, isolated := range []bool{false, true} {
+			owner := parseStreamEnumSource(t, root+"reviews/model.luxo", `model Note @noTime { id: Int @id }`)
+			link := parseStreamEnumSource(t, root+"origin/reviews.luxo", `model Tag @noTime { id: Int @id noteId: Int }
+extend Note { tags: [Tag] @by(id -> noteId) }`)
+			input := semantic.AnalyzeWithOptions([]*ast.File{link, owner}, semantic.Options{ModuleIsolation: isolated})
+			if len(input.Errors) > 0 || input.Types["Note"].LookupField("tags") != nil {
+				t.Errorf("%s, isolated=%t: cross-service extension must remain a projection: %v", root, isolated, input.Errors)
+				continue
+			}
+			plan, err := CompileWire(input.Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := plan.Catalog.Models["Note"].Fields["tags"].Source(); got != "origin" {
+				t.Errorf("projection source = %q, want origin", got)
+			}
+		}
+		owner := parseStreamEnumSource(t, root+"reviews/model.luxo", `model Note @noTime { id: Int @id @hidden }`)
+		link := parseStreamEnumSource(t, root+"origin/reviews.luxo", `model Tag @noTime { id: Int @id noteId: Int }
+extend Note { tags: [Tag] @by(id -> noteId) }`)
+		result := semantic.AnalyzeModules([]*ast.File{owner, link})
+		if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "federation primary key") {
+			t.Errorf("%s: hidden key must stay unavailable to projections: %v", root, result.Errors)
+		}
+	}
+}
+
 func TestLocalExtensionRelationMatchesRegisteredSchema(t *testing.T) {
 	owner := parseStreamEnumSource(t, "origin/catalog/models.luxo", `
 model Base @noTime { key: Int @id @hidden }
@@ -260,6 +347,8 @@ func TestLocalExtensionCannotBypassOwnershipInGenerator(t *testing.T) {
 		{"note: String", "owning model"},
 		{"id: Int @serial", "owning model"},
 		{"id: String", "conflicting wire field"},
+		{"id: Int @by(id -> id)", "cannot change"},
+		{"id: Int @via(links.item)", "@via is allowed only on a model"},
 	} {
 		file := parseStreamEnumSource(t, "origin/catalog/notes.luxo", "model Note @noTime { id: Int @id }")
 		input := semantic.AnalyzeModules([]*ast.File{file})
@@ -281,6 +370,14 @@ func TestLocalExtensionCannotBypassOwnershipInGenerator(t *testing.T) {
 }
 
 func BenchmarkExtensionContracts(b *testing.B) {
+	benchmarkExtensionContracts(b, semantic.AnalyzeModules)
+}
+
+func BenchmarkStandaloneExtensionContracts(b *testing.B) {
+	benchmarkExtensionContracts(b, semantic.Analyze)
+}
+
+func benchmarkExtensionContracts(b *testing.B, analyze func([]*ast.File) *semantic.Result) {
 	for _, owner := range []string{"catalog", "reviews"} {
 		for _, count := range []int{1, 128} {
 			var models, relations strings.Builder
@@ -297,7 +394,7 @@ func BenchmarkExtensionContracts(b *testing.B) {
 			b.Run(owner+"/"+strconv.Itoa(count), func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					result := semantic.AnalyzeModules(files)
+					result := analyze(files)
 					if len(result.Errors) != 0 {
 						b.Fatal(result.Errors)
 					}
@@ -309,6 +406,36 @@ func BenchmarkExtensionContracts(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+func BenchmarkInheritedExtensionContracts(b *testing.B) {
+	for _, count := range []int{1, 128} {
+		var children strings.Builder
+		for i := range count {
+			name := "Book" + strconv.Itoa(i)
+			children.WriteString("model " + name + " : Product @noTime { title: String }\n")
+			children.WriteString("extend " + name + " { reviews: [Review] @by(sku -> productSku) }\n")
+		}
+		files := []*ast.File{
+			parseStreamEnumSource(b, "origin/catalog/books.luxo", children.String()),
+			parseStreamEnumSource(b, "origin/catalog/products.luxo", `model Product @noTime { sku: String @id }
+model Review @noTime { id: Int @id productSku: String }
+extend Product { reviews: [Review] @by(sku -> productSku) }`),
+		}
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				result := semantic.AnalyzeModules(files)
+				if len(result.Errors) != 0 {
+					b.Fatal(result.Errors)
+				}
+				plan, err := CompileWire(result.Files)
+				if err != nil || len(plan.Catalog.Models) != count+2 || plan.Catalog.Models["Book0"].Fields["reviews"].Type != "[Review]" {
+					b.Fatal("missing inherited extension", err)
+				}
+			}
+		})
 	}
 }
 

@@ -31,14 +31,12 @@ func BenchmarkCacheEffectAnalysis(b *testing.B) {
 				for b.Loop() {
 					analyzer := New()
 					analyzer.cachePolicies = policies
-					analyzer.files = files
-					analyzer.runDeclarationPass(files)
-					analyzer.runTypePass(files)
-					analyzer.runBodyPass(files)
+					resolved := analyzer.resolveDeclarations(files)
+					analyzer.runBodyPass(resolved)
 					analyzer.checkEventCycles()
 					analyzer.analyzeQueries(file)
 					if validate {
-						analyzer.validateCacheEffects(files)
+						analyzer.validateCacheEffects(resolved)
 					}
 					if len(analyzer.errors) != 0 {
 						b.Fatal(analyzer.errors)

@@ -95,6 +95,25 @@ func TestInheritedSourcesDoNotBecomeQueryableModels(t *testing.T) {
 	}
 }
 
+func TestParentFieldLookupDoesNotExpandSiblings(t *testing.T) {
+	declared := &ast.FieldDecl{Name: "declared"}
+	extension := &ast.FieldDecl{Name: "links"}
+	other := &ast.FieldDecl{Name: "links"}
+	root := &ast.ModelDecl{Name: "Root", Fields: []*ast.FieldDecl{declared}}
+	child := &ast.ModelDecl{Name: "Child", Parents: []string{"Missing", "Root", "Sibling"}}
+	sibling := &ast.ModelDecl{Name: "Sibling", Parents: []string{"Child"}, Fields: []*ast.FieldDecl{other}}
+	files := []*ast.File{{Models: []*ast.ModelDecl{root, child, sibling}}}
+	parents := ParentFields(files)
+	extensions := map[string][]*ast.FieldDecl{"Root": {extension}}
+	if parents.Lookup(child, "declared", extensions) != declared || parents.Lookup(child, "links", extensions) != extension ||
+		parents.Lookup(child, "absent", extensions) != nil || parents.Lookup(root, "links", extensions) != nil {
+		t.Fatal("parent lookup must prefer earlier sources, exclude local extensions and terminate cycles")
+	}
+	if len(root.Fields) != 1 || len(child.Fields) != 0 || len(sibling.Fields) != 1 {
+		t.Fatal("lookup modified declaration fields")
+	}
+}
+
 func TestInheritedModelCyclesTerminateWithoutChangingAST(t *testing.T) {
 	a := &ast.ModelDecl{Name: "A", Parents: []string{"B"}}
 	b := &ast.ModelDecl{Name: "B", Parents: []string{"A"}}

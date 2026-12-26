@@ -80,8 +80,8 @@ func (a *analysis) scanRelationDirective(module string, owner *semantic.Resolved
 
 func (a *analysis) scanViaPath(module string, owner, destination *semantic.ResolvedType, field string, directive *ast.Directive) {
 	collection, member := directive.ViaFields()
-	if (a.field.Name != collection && a.field.Name != member) || semantic.FileToModule(owner.Pos.File).Name != module ||
-		semantic.FileToModule(destination.Pos.File).Name != module {
+	if (a.field.Name != collection && a.field.Name != member) || a.result.ModuleForFile(owner.Pos.File).Name != module ||
+		a.result.ModuleForFile(destination.Pos.File).Name != module {
 		return
 	}
 	// ViaFields already established the shape of the path. As with a member

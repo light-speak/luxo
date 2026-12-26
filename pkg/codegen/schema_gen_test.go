@@ -2038,6 +2038,49 @@ extend Product { owner: User @by(ownerKey -> key) }`)
 	}
 }
 
+func TestInheritedExtensionProjectionPreservesGeneratedJoinKeys(t *testing.T) {
+	const models = `
+model Note : Base @noTime { summary: String }
+model Tag @noTime { id: Int @id baseId: Int noteId: Int alternateId: Int }
+model Base @noTime { id: Int @id oldKey: Int }
+extend Base { tags: [Tag] %s }
+`
+	for _, sample := range []struct{ name, owner, projection, local, parentRemote, childRemote string }{
+		{"omitted", "@by(oldKey -> noteId)", "", "oldKey", "noteId", "noteId"},
+		{"same", "@by(oldKey -> noteId)", "@by(oldKey -> noteId)", "oldKey", "noteId", "noteId"},
+		{"implicit parent", "", "", "id", "baseId", "noteId"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			for _, isolated := range []bool{false, true} {
+				projection := parseStreamEnumSource(t, "origin/notes/project.luxo", "extend Note { tags: [Tag] "+sample.projection+" }")
+				file := parseStreamEnumSource(t, "origin/notes/model.luxo", fmt.Sprintf(models, sample.owner))
+				result := semantic.AnalyzeWithOptions([]*ast.File{projection, file}, semantic.Options{ModuleIsolation: isolated})
+				if len(result.Errors) != 0 {
+					t.Fatal(result.Errors)
+				}
+				if _, err := CompileWire(result.Files); err != nil {
+					t.Fatal(err)
+				}
+				generator := mustNewGenerator(t, GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{
+					"Note": {"id": 1, "oldKey": 2, "summary": 3, "tags": 4},
+					"Base": {"id": 1, "oldKey": 2, "tags": 3},
+					"Tag":  {"id": 1, "baseId": 2, "noteId": 3, "alternateId": 4},
+				}}})
+				metadata, err := generator.BuildSchema(result, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, owner := range []struct{ model, remote string }{{"Base", sample.parentRemote}, {"Note", sample.childRemote}} {
+					field := metadata.Models[owner.model].FieldByName("tags")
+					if field == nil || field.LocalKey != sample.local || field.RemoteKey != owner.remote {
+						t.Errorf("isolated=%t: projection changed %s.tags: %+v", isolated, owner.model, field)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestGenerateSchemaFileWithRemoteNamedLoad(t *testing.T) {
 	generator := mustNewGenerator(t, GeneratorConfig{Events: &EventContext{remoteLoadCalls: map[string][]loadCallInfo{
 		"user": {{

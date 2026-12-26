@@ -30,6 +30,12 @@ func validateLocalExtension(model *ast.ModelDecl, extension *ast.ExtendDecl) err
 		if !sameTypeRef(owned.Type, field.Type) {
 			return fmt.Errorf("conflicting wire field %s.%s", model.Name, field.Name)
 		}
+		if inferred.ConflictingProjectionKey(owned, field) != nil {
+			return fmt.Errorf("projection '%[1]s.%[2]s' cannot change @by / 投影 '%[1]s.%[2]s' 不能更改 @by", model.Name, field.Name)
+		}
+		if hasDirective(field.Directives, "via") {
+			return fmt.Errorf("@via is allowed only on a model / @via 只能声明在模型中")
+		}
 		primary, serial, _ := inferred.ColumnKeyDirectives(field.Directives)
 		if primary {
 			ownerKey, ownerSerial, _ := inferred.ColumnKeyDirectives(owned.Directives)

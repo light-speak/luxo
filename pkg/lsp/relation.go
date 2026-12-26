@@ -483,6 +483,7 @@ func (d *Document) atToken(offset int) ([]token.Token, int, bool) {
 }
 
 type relationQuery struct {
+	result                   *semantic.Result
 	models                   map[string]*ast.ModelDecl
 	owner                    *ast.ModelDecl
 	field                    *ast.FieldDecl
@@ -615,6 +616,7 @@ func relationQueryAt(doc *Document, c editorCursor) (relationQuery, bool) {
 		files = append(slices.Clip(files), file)
 	}
 	q.models = inferred.Models(files)
+	q.result = doc.Result
 	q.owner = q.models[q.owner.Name]
 	return q, true
 }
@@ -756,7 +758,7 @@ func (q relationQuery) direct(field *ast.FieldDecl, collection bool) bool {
 		return false
 	}
 	target := q.models[field.Type.Name]
-	if target == nil || target.Pos.File == "" || semantic.FileToModule(target.Pos.File).Name != semantic.FileToModule(q.owner.Pos.File).Name {
+	if target == nil || target.Pos.File == "" || q.result.ModuleForFile(target.Pos.File).Name != q.result.ModuleForFile(q.owner.Pos.File).Name {
 		return false
 	}
 	for _, d := range field.Directives {

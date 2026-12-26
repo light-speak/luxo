@@ -192,7 +192,7 @@ func TestEditorRegistersCachePolicyWatcher(t *testing.T) {
 }
 
 func TestEditorProjectRoot(t *testing.T) {
-	for _, name := range []string{"/project/origin/main/api.luxo", "/project/origin/api.luxo", "/project/api.luxo"} {
+	for _, name := range []string{"/project/origin/main/api.luxo", "/project/origin/origin/api.luxo", "/project/origin/api.luxo", "/project/api.luxo"} {
 		if got := documentProjectRoot(filepath.FromSlash(name)); got != filepath.FromSlash("/project") {
 			t.Fatalf("root for %s: %s", name, got)
 		}
@@ -217,6 +217,43 @@ func TestEditorCachePoliciesIncludeUnopenedSiblings(t *testing.T) {
 	assertEditorPolicy(t, doc, 3*time.Second)
 	if len(doc.Result.Files) != 2 {
 		t.Fatal("policy analysis lost sibling declarations")
+	}
+}
+
+func TestEditorProjectNamedOrigin(t *testing.T) {
+	for _, marker := range []string{"go.mod", "luxo.lock", "luxo.cache.json"} {
+		t.Run(marker, func(t *testing.T) {
+			root := filepath.Join(cacheEditorProject(t), "origin")
+			source := filepath.Join(root, "origin")
+			if err := os.MkdirAll(filepath.Join(source, "reader"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			common := filepath.Join(source, "common.luxo")
+			if err := os.WriteFile(common, []byte(`type Label { name: String }`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, marker), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := documentProjectRoot(common); got != root {
+				t.Fatalf("wrong project for %s: %s", common, got)
+			}
+			if marker == "luxo.lock" {
+				if err := os.Remove(filepath.Join(root, marker)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeEditorPolicy(t, root, "1s")
+			store := NewDocumentStore()
+			top := PathToURI(filepath.Join(source, "cached.luxo"))
+			assertEditorPolicy(t, store.Open(top, 1, cachedEditorSource), time.Second)
+			nested := PathToURI(filepath.Join(source, "reader", "read.luxo"))
+			doc := store.Open(nested, 1, `api sample(): Label { return Label(name: "value") }`)
+			if text := editorDiagnostics(doc); text != "" {
+				t.Fatalf("failed to load common module: %s", text)
+			}
+			assertEditorPolicy(t, store.Get(top), time.Second)
+		})
 	}
 }
 

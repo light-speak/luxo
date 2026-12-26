@@ -610,12 +610,7 @@ func computedAggregateTargetSuffix(function string) string {
 }
 
 func findModelField(model *ast.ModelDecl, name string) *ast.FieldDecl {
-	for _, field := range model.Fields {
-		if field.Name == name {
-			return field
-		}
-	}
-	return nil
+	return inferred.FieldByName(model.Fields, name)
 }
 
 func isAggregateNumericType(name string) bool {
@@ -1369,13 +1364,27 @@ func hasNamedDirective(directives []*ast.Directive, name string) bool {
 // The generator merges projections by module, even across source files.
 type extensionField struct{ module, model, field string }
 
-func (a *Analyzer) resolveExtendFields(file *ast.File, seen map[extensionField]token.Position) {
-	module := a.fileModule(file.Name)
+// Extensions are visited in declaration order in both passes. Consume the
+// appended fields in that order without rescanning a large relation list.
+type promotedRelations map[string][]*ast.FieldDecl
+
+func (p promotedRelations) consume(model string, field *ast.FieldDecl) bool {
+	fields := p[model]
+	if len(fields) == 0 || fields[0] != field {
+		return false
+	}
+	p[model] = fields[1:]
+	return true
+}
+
+func (a *Analyzer) resolveExtendFields(file *ast.File, seen map[extensionField]token.Position, promoted promotedRelations) {
+	module := a.extensionModule(file.Name)
 	for _, ext := range file.Extends {
-		if a.isBuiltinIdentityDataType(a.types[ext.Name]) {
+		target := a.types[ext.Name]
+		if a.isBuiltinIdentityDataType(target) {
 			a.reportIdentityDataType(ext.Pos)
 		}
-		local := module != "" && a.isLocalModel(ext.Name, module)
+		local := a.moduleMap != nil && module != "" && a.typeOwners.ownerOf(ext.Name) == module
 		for _, f := range ext.Fields {
 			key := extensionField{module, ext.Name, f.Name}
 			if first, exists := seen[key]; exists {
@@ -1385,15 +1394,16 @@ func (a *Analyzer) resolveExtendFields(file *ast.File, seen map[extensionField]t
 			} else {
 				seen[key] = f.Pos
 			}
-			if !local {
-				fi := a.resolveFieldDecl(f)
-				a.validateStoredField(ext.Name, f, fi, true)
+			if local || promoted.consume(ext.Name, f) {
+				continue
 			}
+			fi := a.resolveFieldDecl(f)
+			a.validateStoredField(ext.Name, f, fi, true)
 		}
 	}
 }
 
-func (a *Analyzer) validateFederationExtendFields() {
+func (a *Analyzer) validateFederationExtendFields(promoted promotedRelations) {
 	for _, file := range a.files {
 		currentModule := a.fileModule(file.Name)
 		for _, ext := range file.Extends {
@@ -1403,7 +1413,9 @@ func (a *Analyzer) validateFederationExtendFields() {
 			}
 			if a.typeOwners.ownerOf(ext.Name) == currentModule {
 				for _, field := range ext.Fields {
-					a.validateLocalProjection(target, field)
+					if !promoted.consume(ext.Name, field) {
+						a.validateLocalProjection(target, field)
+					}
 				}
 				continue
 			}
@@ -1428,10 +1440,6 @@ func (a *Analyzer) validateLocalProjection(target *ResolvedType, field *ast.Fiel
 	owner := target.LookupField(field.Name)
 	if owner == nil {
 		a.addError(field.Pos, "declare field '%s.%s' on the owning model / 请在所属模型中声明字段", target.Name, field.Name)
-		return
-	}
-	if field.Pos.File != "" && owner.Pos == field.Pos {
-		// This relation was checked as part of the effective model.
 		return
 	}
 	projection := a.resolveFieldDecl(field)
