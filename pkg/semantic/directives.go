@@ -264,7 +264,7 @@ var builtinDirectives = []DirectiveDef{
 		Name: "length", Contexts: OnField,
 		Params:      []ParamDef{{}},
 		MaxArgs:     1,
-		Description: "set column length",
+		Description: "unsupported on stored fields; use String @varchar(n)",
 	},
 	{
 		Name: "serial", Contexts: OnField,
@@ -286,7 +286,7 @@ var builtinDirectives = []DirectiveDef{
 	},
 	{
 		Name: "uuid", Contexts: OnField,
-		Description: "UUID type column",
+		Description: "unsupported on stored fields; use the UUID type",
 	},
 	{
 		Name: "inet", Contexts: OnField,

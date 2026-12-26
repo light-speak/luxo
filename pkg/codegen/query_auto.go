@@ -17,7 +17,7 @@ func isAutomaticUUID(field *ast.FieldDecl) bool {
 }
 
 func automaticValueReference(field *ast.FieldDecl, expression string) string {
-	if preparedMutationField(field) {
+	if expression == "" || preparedMutationField(field) {
 		return automaticValueName(field)
 	}
 	if isAutomaticUUID(field) {

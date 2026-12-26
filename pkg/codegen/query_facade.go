@@ -115,6 +115,6 @@ func generateQueryUpdateBuilder(b *strings.Builder, name string, fields []*ast.F
 	if hasFallibleSave(setters) {
 		b.WriteString("if b.state._prepareErr != nil { return 0,b.state._prepareErr }\n")
 	}
-	writeStringParts(b, "update := b.state.", mutationBase("Update", hasEncryptedFields(fields)), "\n")
+	writeStringParts(b, "update := b.state.", mutationBase("Update", privateMutationStorage(fields)), "\n")
 	b.WriteString("return b.query.updatePrepared(ctx,update.Sets...)\n}\n\n")
 }

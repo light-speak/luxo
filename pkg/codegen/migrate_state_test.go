@@ -268,6 +268,36 @@ func TestInheritedMigrationColumns(t *testing.T) {
 	}
 }
 
+func TestInheritedAndOwnerStorageDirectivesGenerateMigration(t *testing.T) {
+	result := analyzePermissionFixture(t, `
+interface IndexFields {
+    code: String @varchar(26) @unique
+    tags: [String] @index
+    changedAt: DateTime @brin
+}
+model Account : IndexFields @noTime { id: UUID @id }
+extend Account { code: String changedAt: DateTime }
+`)
+	state, err := ComputeState(result, nil, pgDialect())
+	if err != nil {
+		t.Fatalf("compute state: %v, diagnostics: %v", err, result.Errors)
+	}
+	up, _, err := GenerateMigrationSQL(mustMigrationDiff(t, &SchemaState{}, state, nil), state, pgDialect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"code" VARCHAR(26) NOT NULL CONSTRAINT "accounts_code_key" UNIQUE`,
+		`"id" UUID NOT NULL PRIMARY KEY`,
+		`CREATE INDEX "idx_accounts_tags" ON "accounts" ("tags");`,
+		`CREATE INDEX "idx_accounts_changed_at_brin" ON "accounts" USING brin("changed_at");`,
+	} {
+		if !strings.Contains(up, want) {
+			t.Errorf("missing %s in migration:\n%s", want, up)
+		}
+	}
+}
+
 func TestQualifiedEnumDefaultColumnState(t *testing.T) {
 	for _, value := range []ast.Expr{
 		&ast.MemberExpr{Object: &ast.Ident{Name: "Role"}, Field: "ADMIN"},

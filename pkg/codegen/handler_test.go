@@ -3577,9 +3577,9 @@ func TestGenerateStringValidation_Pattern(t *testing.T) {
 			{Name: "pattern", Args: []*ast.NamedArg{{Value: &ast.Literal{Kind: token.String, Value: "^[A-Z]{3}$"}}}},
 		},
 	}
-	generateStringValidation(&b, f, "codeVal", "\t")
-	if !strings.Contains(b.String(), "regexp.MatchString") {
-		t.Error("@pattern should use regexp")
+	generateCheckedSave(&b, "Ticket", f)
+	if !strings.Contains(b.String(), `regexp.MustCompile("^[A-Z]{3}$")`) || !strings.Contains(b.String(), ".MatchString(value)") {
+		t.Error("@pattern must compile once and validate every prepared value")
 	}
 }
 

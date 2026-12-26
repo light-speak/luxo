@@ -206,10 +206,10 @@ func numericRangeEmissionCases() []struct{ name, kind, bounds, condition, label 
 		{"signed_int", "Int", "-010, 020", "value < -(10) || value > 20", "-010, 020"},
 		{"negative_int", "Int", "-20, -10", "value < -(20) || value > -(10)", "-20, -10"},
 		{"nested_sign", "Int", "--1, 010", "value < -(-(1)) || value > 10", "--1, 010"},
-		{"positive_float", "Float", "0.0, 1.5", "value < float64(0.0) || value > float64(1.5)", "0.0, 1.5"},
-		{"signed_float", "Float", "-1.5, 1.5", "value < func(value float64) float64 { return -value }((float64(1.5))) || value > float64(1.5)", "-1.5, 1.5"},
-		{"negative_zero", "Float", "-0.0, 1.0", "value < func(value float64) float64 { return -value }((float64(0.0))) || value > float64(1.0)", "-0.0, 1.0"},
-		{"leading_zero_float", "Float", "00.25, 01.5", "value < float64(00.25) || value > float64(01.5)", "00.25, 01.5"},
+		{"positive_float", "Float", "0.0, 1.5", "!(value>=float64(0.0)&&value<=float64(1.5))", "0.0, 1.5"},
+		{"signed_float", "Float", "-1.5, 1.5", "!(value>=func(value float64) float64 { return -value }((float64(1.5)))&&value<=float64(1.5))", "-1.5, 1.5"},
+		{"negative_zero", "Float", "-0.0, 1.0", "!(value>=func(value float64) float64 { return -value }((float64(0.0)))&&value<=float64(1.0))", "-0.0, 1.0"},
+		{"leading_zero_float", "Float", "00.25, 01.5", "!(value>=float64(00.25)&&value<=float64(01.5))", "00.25, 01.5"},
 	}
 }
 
@@ -298,14 +298,14 @@ func numericRangeGeneratedDigest(files map[string]string) string {
 func TestNumericRangeGeneratedSource(t *testing.T) {
 	expected := map[string]string{
 		"none":               "01553d1ef9f15d743d3a95177aa2d7fb0288523450a42a98655bc9d0e1f04bba",
-		"positive":           "d3d9bf126c5ef09ab1dbfdef141498a76f73e282743cc49c366515d80790c0db",
-		"signed_int":         "3b137f113838af0ce2974335d7816e1302ad08cebabcf306bae19817a5bd454f",
-		"negative_int":       "97c5720e473c5ce9ffe7eef9c9c7d05083a972ea36b73b127d2aec3a12b6eca3",
-		"nested_sign":        "1bfefba5258a2ebf8f7b96042f6dc16a792b28e43f308a6f92bfa93791434327",
-		"positive_float":     "b79212901f3fdcabaaa3080ff9d31c6f4bc5a871330f0df806663e0ea501f1c6",
-		"signed_float":       "78e7b863de20a6cb25383619cfced1404ab9d04ad25585c227d34ff9e646f268",
-		"negative_zero":      "01d6cc1ac8146025d963f1e3c2e901ea931c0c3e75c81cd96ac7db653f9d1341",
-		"leading_zero_float": "bc19e59785fc616d01689d1ec0c8bf381ca775362259b2ec8ff0d6cb54e8cccc",
+		"positive":           "33bead24e074da963d0210429196f00cce5fda32545e9fafac265793031ea3f1",
+		"signed_int":         "4004eae679298640ae4e5eabb6197841dbf9dd952ba7876f25714c85d82ae347",
+		"negative_int":       "33834d2383ce42ceed8d1c081221acaa5c554df4b2df27af829ae40c41ed6e2f",
+		"nested_sign":        "a0d3cbad5cf232476151c439e67eb5d0544e56be6639189875584342456e1d32",
+		"positive_float":     "ac1aa6c41a5e0065eb2438e443cc7261eadbac466465160e778dd6da5159eec5",
+		"signed_float":       "cc500d5d3a3c3ad3e84f33a7d9e6e0c6fe74cf7b82c0800f0b1804025f28935d",
+		"negative_zero":      "48e150f76bca9510096a5aa6aaf2ee9ff858a06a39a64adf140220df56757d86",
+		"leading_zero_float": "5fe84ca3c1dfbeb09f7e6d05a001790e366eb35abbb5874395a9b7ab08d5af9c",
 	}
 	for _, sample := range numericRangeEmissionCases() {
 		t.Run(sample.name, func(t *testing.T) {

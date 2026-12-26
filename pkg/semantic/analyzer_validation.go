@@ -377,10 +377,14 @@ func (a *Analyzer) checkFieldDirectives(f *ast.FieldDecl) {
 	typeName := f.Type.Name
 	seenVisible := false
 	seenBy := false
+	var limits stringLimits
 	for _, d := range f.Directives {
-		if d.Name == "range" {
+		switch d.Name {
+		case "range":
 			a.checkRangeDirective(d, f.Type)
 			continue
+		case "email", "notBlank", "minLength", "maxLength", "pattern":
+			a.checkStringRule(d, f.Type, &limits)
 		}
 		if f.Type.IsList && (d.Name == "unique" || d.Name == "search") {
 			// Relation lists have a separate diagnostic pointing to the stored key.

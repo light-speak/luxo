@@ -53,6 +53,8 @@ func TestGeneratedMutationInputOrder(t *testing.T) {
 	enums := map[string]bool{"State": true}
 	generateEnum(&source, &ast.EnumDecl{Name: "State", Values: []string{"OPEN", "CLOSED"}})
 	model := mutationInputModel()
+	generateCheckedSave(&source, model.Name, model.Fields[1])
+	generateCheckedSave(&source, model.Name, model.Fields[2])
 	generateCreateHandler(&source, model, "createRecord", enums, false, nil)
 	defaultGenerator().generateUpdateHandler(&source, model, "updateRecord", "int64", enums, false, nil)
 	single := *model
@@ -233,7 +235,7 @@ func TestHashAfterRead(t *testing.T){
 // Existing scalar fixtures exercise the same read/apply helpers in isolation.
 func generateParamSet(b *strings.Builder, field *ast.FieldDecl, setter, indent string, enums map[string]bool) {
 	input := mutationInputField{field: field}
-	generateMutationInputRead(b, input, indent, enums, false)
+	generateMutationInputRead(b, input, indent, enums, false, "Record")
 	generateMutationInputApply(b, input, setter, indent)
 }
 
@@ -247,18 +249,20 @@ func recordHook(value string)string{activeProbe.effects=append(activeProbe.effec
 func prepareSave6RecordNameBody(value string)(string,error){return recordHook(value),nil}
 func prepareSave6RecordNoteBody(value string)(string,error){return recordHook(value),nil}
 type recordClient struct{db *mutationProbe}
-func(c *recordClient)Create()*recordBuilder{c.db.effects=append(c.db.effects,"create");return &recordBuilder{c.db,c.db.values}}
+func(c *recordClient)Create()*recordBuilder{c.db.effects=append(c.db.effects,"create");return &recordBuilder{c.db,recordSets{c.db.values}}}
 func(c *recordClient)Find(context.Context,int64)(*Record,error){c.db.effects=append(c.db.effects,"find");if c.db.missing{return nil,errors.NotFound};return &Record{},nil}
-func newRecordUpdateBuilder(db *mutationProbe,_ string,_ int64)*recordBuilder{db.effects=append(db.effects,"update");return &recordBuilder{db,db.values}}
-type recordBuilder struct{db *mutationProbe;Sets map[string]any}
+func newRecordUpdateBuilder(db *mutationProbe,_ string,_ int64)*recordBuilder{db.effects=append(db.effects,"update");return &recordBuilder{db,recordSets{db.values}}}
+type recordSets struct{Sets map[string]any}
+type recordBuilder struct{db *mutationProbe;storage recordSets}
 func(b *recordBuilder)setPreparedName(v string){b.SetName(v)}
+func(b *recordBuilder)setPreparedScore(v int64){b.SetScore(v)}
 func(b *recordBuilder)setPreparedNote(v *string){b.SetNote(v)}
-func(b *recordBuilder)SetName(v string){b.Sets["name"]=v}
-func(b *recordBuilder)SetScore(v int64){b.Sets["score"]=v}
-func(b *recordBuilder)SetNote(v *string){b.Sets["note"]=v}
-func(b *recordBuilder)SetTags(v []string){b.Sets["tags"]=v}
-func(b *recordBuilder)SetState(v State){b.Sets["state"]=v}
-func(b *recordBuilder)SetFrozen(v string){b.Sets["frozen"]=v}
+func(b *recordBuilder)SetName(v string){b.storage.Sets["name"]=v}
+func(b *recordBuilder)SetScore(v int64){b.storage.Sets["score"]=v}
+func(b *recordBuilder)SetNote(v *string){b.storage.Sets["note"]=v}
+func(b *recordBuilder)SetTags(v []string){b.storage.Sets["tags"]=v}
+func(b *recordBuilder)SetState(v State){b.storage.Sets["state"]=v}
+func(b *recordBuilder)SetFrozen(v string){b.storage.Sets["frozen"]=v}
 func(b *recordBuilder)Exec(context.Context)(*Record,error){b.db.effects=append(b.db.effects,"exec");return &Record{},nil}
 type Record struct{}
 // The fixture isolates input ordering; response-model encoding is tested elsewhere.

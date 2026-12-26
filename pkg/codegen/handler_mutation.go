@@ -38,7 +38,7 @@ func mutationInputFields(model *ast.ModelDecl, enums map[string]bool, update boo
 
 // Keep values in separate locals: taking the address of a nullable scalar must
 // not force every input value into one heap-allocated staging struct.
-func generateMutationInputRead(b *strings.Builder, input mutationInputField, indent string, enums map[string]bool, update bool) {
+func generateMutationInputRead(b *strings.Builder, input mutationInputField, indent string, enums map[string]bool, update bool, model string) {
 	field := input.field
 	typ := field.Type
 	if typ != nil && typ.Nullable {
@@ -72,7 +72,11 @@ func generateMutationInputRead(b *strings.Builder, input mutationInputField, ind
 	} else {
 		writeMutationValueRead(b, field.Name, key, goType, inner, update)
 	}
-	generateFieldValidation(b, field, name, inner)
+	// Unchanged values can be rejected before lookups and other fields' hooks.
+	// Encryption owns the whole preparation chain, including validation.
+	if validatesWrite(field) && !hasDirective(field.Directives, "beforeSave") && !encryptedField(field) {
+		writeScalarCheck(b, model, field, name, inner, "return err")
+	}
 	writeStringParts(b, indent, "}\n")
 }
 
@@ -94,7 +98,7 @@ func writeMutationValueRead(b *strings.Builder, field, key, goType, indent strin
 // belong to the completed validation phase.
 func generateMutationInputApply(b *strings.Builder, input mutationInputField, setter, indent string, modelNames ...string) {
 	field, outer := input.field, indent
-	if preparedMutationField(field) && !encryptedField(field) && strings.HasPrefix(setter, "Set") {
+	if (preparedMutationField(field) || validatesWrite(field)) && !encryptedField(field) && strings.HasPrefix(setter, "Set") {
 		setter = "setPrepared" + strings.TrimPrefix(setter, "Set")
 	}
 	if input.optional {
@@ -108,14 +112,19 @@ func generateMutationInputApply(b *strings.Builder, input mutationInputField, se
 	}
 	name := field.Name + "Val"
 	if !encryptedField(field) {
-		if fallibleSave(field) {
-			if len(modelNames) == 0 {
-				panic(&InternalCompilerError{Detail: "missing save model name"})
-			}
+		validateResult := validatesWrite(field) && hasDirective(field.Directives, "beforeSave")
+		fallible := fallibleSave(field)
+		if (fallible || validateResult) && len(modelNames) == 0 {
+			panic(&InternalCompilerError{Detail: "missing save model name"})
+		}
+		if fallible {
 			fmt.Fprintf(b, "%[1]sif _prepared, err := %[2]s(%[3]s); err != nil {\n%[1]s\treturn err\n%[1]s} else {\n%[1]s\t%[3]s = _prepared\n%[1]s}\n",
 				indent, saveBodyName(modelNames[0], field), name)
 		} else {
 			generateBeforeSave(b, field, name, indent)
+		}
+		if validateResult {
+			writeScalarCheck(b, modelNames[0], field, name, indent, "return err")
 		}
 		generateMutationHash(b, field, name, indent)
 	}
@@ -146,6 +155,10 @@ func generateMutationHash(b *strings.Builder, field *ast.FieldDecl, value, inden
 
 // Save preparation owns nullable scalar storage before applying field transforms.
 func generateSavePreparation(b *strings.Builder, model string, field *ast.FieldDecl) {
+	if validatesWrite(field) {
+		generateCheckedSave(b, model, field)
+		return
+	}
 	if field.Type == nil || !hasDirective(field.Directives, "beforeSave") {
 		return
 	}
@@ -173,7 +186,7 @@ func savePreparationName(model, field string) string {
 
 // Compiled mutations apply conversion before hashing or encryption and preserve nullable storage.
 func (c *compiler) compileMutationValue(model *ast.ModelDecl, field *ast.FieldDecl, argument *ast.NamedArg) (string, bool) {
-	if field == nil || !hasDirective(field.Directives, "beforeSave") {
+	if field == nil || !(hasDirective(field.Directives, "beforeSave") || validatesWrite(field)) {
 		if field != nil && field.Type != nil && (field.Type.IsList || field.Type.Nullable && (hasDirective(field.Directives, "hash") || encryptedField(field))) {
 			return c.compileAssignedValue(argument.Value, field.Type), false
 		}
@@ -182,7 +195,12 @@ func (c *compiler) compileMutationValue(model *ast.ModelDecl, field *ast.FieldDe
 	value := c.compileAssignedValue(argument.Value, field.Type)
 	c.resultTmp++
 	name := fmt.Sprintf("_saveValue%d", c.resultTmp)
-	if fallibleSave(field) {
+	if checksScalarInPlace(field) {
+		c.write("var %s %s = %s", name, resolveGoType(field.Type), value)
+		c.write("if err := %s(%s); err != nil {", validationName(model.Name, field), name)
+		c.writeErrorReturn("\t", "err")
+		c.write("}")
+	} else if checkedSave(field) {
 		c.write("%s, err := %s(%s)", name, savePreparationName(model.Name, field.Name), value)
 		c.writeErrorGuard()
 	} else {
@@ -212,22 +230,22 @@ func mutationSetterFields(fields []*ast.FieldDecl, primaryKey *ast.FieldDecl, up
 	return result
 }
 
-func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kind string, field *ast.FieldDecl, fallible, encrypted bool) {
+func (g *GeneratorContext) generateMutationSetter(b *strings.Builder, model, kind string, field *ast.FieldDecl, fallible, private bool) {
 	builder := model + kind + "Builder"
 	name, typ := str.Capitalize(field.Name), resolveGoType(field.Type)
 	writeStringParts(b, "func (b *", builder, ") Set", name, "(v ", typ, ") *", builder, " {\n")
 	if fallible {
 		b.WriteString("\tif b._prepareErr != nil { return b }\n")
 	}
-	if preparedMutationField(field) {
+	if preparedMutationField(field) || validatesWrite(field) {
 		writeSetterPreparation(b, model, field)
 		writeStringParts(b, "\treturn b.setPrepared", name, "(v)\n}\n\n")
 		writeStringParts(b, "func (b *", builder, ") setPrepared", name, "(v ", typ, ") *", builder, " {\n")
 	}
 	if kind == "Create" {
-		writeStringParts(b, "\tpg.SetCreateSlot(&b.", mutationBase("Create", encrypted), ", &b._setSlot")
+		writeStringParts(b, "\tpg.SetCreateSlot(&b.", mutationBase("Create", private), ", &b._setSlot")
 	} else {
-		writeStringParts(b, "\tpg.SetUpdateSlot(&b.", mutationSets(encrypted), ", &b._setSlot")
+		writeStringParts(b, "\tpg.SetUpdateSlot(&b.", mutationSets(private), ", &b._setSlot")
 	}
 	writeStringParts(b, name, ", ")
 	writeGoString(b, g.sqlColumn(field.Name))
@@ -240,7 +258,9 @@ func generateCreateManyAdd(b *strings.Builder, model string, fields []*ast.Field
 		b.WriteString("\tif b._prepareErr != nil { return b }\n")
 	}
 	for _, field := range fields {
-		if fallibleSave(field) {
+		if checksScalarInPlace(field) {
+			writeScalarCheck(b, model, field, "input."+str.Capitalize(field.Name), "\t", "b._prepareErr = err; return b")
+		} else if checkedSave(field) {
 			name := str.Capitalize(field.Name)
 			fmt.Fprintf(b, "\t{ prepared, err := %s(input.%s); if err != nil { b._prepareErr = err; return b }; input.%s = prepared }\n", savePreparationName(model, field.Name), name, name)
 		} else if hasDirective(field.Directives, "beforeSave") {
@@ -321,7 +341,9 @@ func writeSetterPreparation(b *strings.Builder, model string, field *ast.FieldDe
 
 // Reuse static preparation steps while preserving each caller's error boundary.
 func writeMutationPreparation(b *strings.Builder, model string, field *ast.FieldDecl, value, indent, onError string) {
-	if fallibleSave(field) {
+	if checksScalarInPlace(field) {
+		writeScalarCheck(b, model, field, value, indent, onError)
+	} else if checkedSave(field) {
 		fmt.Fprintf(b, "%sprepared, err := %s(%s)\n%sif err != nil { %s }\n%s%s = prepared\n", indent, savePreparationName(model, field.Name), value, indent, onError, indent, value)
 	} else if hasDirective(field.Directives, "beforeSave") {
 		fmt.Fprintf(b, "%s%s = %s(%s)\n", indent, value, savePreparationName(model, field.Name), value)

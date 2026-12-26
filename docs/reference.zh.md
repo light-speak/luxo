@@ -67,7 +67,16 @@ model Membership @unique(fields: [accountId, teamId]) {
 
 全文检索注解 `@search` 适用于 `String` 和 `String?` 字段。字符串列表不支持这种索引。
 
-自动 CRUD 中的 `score: Int? @range(0, 100)` 接受 0 和 100，也允许 `null`。按顺序写两个数值字面量，下界可以等于上界。端点不能带参数名。Int 只接受整数端点，Float 也接受小数端点。范围校验不会创建数据库约束。
+Luxo 在 `@beforeSave` 执行后、哈希或加密前校验业务值。例如钩子把 `10` 改成 `11`，`@range(0, 10)` 会拒绝这次写入。自动 CRUD、自定义 Luxo 写入、Go 类型化构建器、`save()` 和 `createMany()` 遵循同一规则。批量提交时只要有一行不合法，整批都不会发给数据库。创建时实际使用的默认值也会校验。更新省略的字段保持不变，可空字段显式传 `null` 时跳过标量检查。
+
+- `score: Int? @range(0, 100)` 接受两个端点。按顺序写两个不带参数名的数值字面量，下界可以等于上界。`Int` 只接受整数端点，`Float` 也接受小数端点，写入 NaN 会被拒绝。数据库自增整数不能用 `@range`。
+- `@notBlank` 拒绝空白文本，`@minLength` 和 `@maxLength` 按 UTF-8 字节数计算。`@pattern` 使用 Go 正则表达式。`@email` 只检查是否同时包含 `@` 和 `.`。
+
+这些检查由生成的写入代码执行，不创建数据库约束，也不涵盖任意 `type` 参数或手写 SQL。带校验的模型使用 `SetScore` 这类 Go 类型化方法赋值。赋值失败后要重新创建构建器，再次赋值不能清除原错误。
+
+单列 `@index`、`@unique` 和 `@brin` 声明在所属模块的模型持久化字段上。模型继承字段时会保留这些注解。`extend` 字段用于投影已有字段，不能声明这些索引或约束。
+
+限长文本列使用 `code: String @varchar(26)`，原生 UUID 列使用 `traceId: UUID`。编译器会拒绝持久化字段上的 `@length` 和 `@uuid`。
 
 ### 模型关系
 

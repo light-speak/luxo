@@ -67,7 +67,16 @@ Run `luxo migrate diff`, review the SQL, apply it with `luxo migrate up`, then r
 
 Use `@search` on a `String` or `String?` field for full-text search. A list of strings cannot use this index.
 
-For generated CRUD, `score: Int? @range(0, 100)` accepts both endpoints and permits `null`. Supply two positional numeric literals in ascending order. Equal bounds are valid. `Int` fields require integer bounds. `Float` fields also accept fractional bounds. This check does not create a database constraint.
+Luxo checks the value produced by `@beforeSave` before hashing or encryption. For example, if the hook changes `10` to `11`, `@range(0, 10)` rejects the write. The same rule applies to generated CRUD, custom Luxo writes, typed Go builders, `save()` and `createMany()`. An invalid row prevents the batch from being sent. Omitted defaults are checked when applied. An omitted update field is left alone, and explicit `null` skips scalar checks on a nullable field.
+
+- `score: Int? @range(0, 100)` accepts both endpoints. Supply two ordered positional literals. Equal bounds are valid. `Int` requires integers, `Float` also accepts fractions and rejects NaN. A database-generated integer cannot have `@range`.
+- `@notBlank` rejects whitespace-only text. `@minLength` and `@maxLength` count UTF-8 bytes. `@pattern` uses Go regular expressions. `@email` only checks for the presence of `@` and `.`.
+
+These checks run in generated writes. They do not add database constraints, validate arbitrary `type` inputs or cover handwritten SQL. On models with write checks, use typed Go setters such as `SetScore`. Recreate the builder after an invalid assignment. A later setter cannot clear the error.
+
+Declare single-column `@index`, `@unique`, and `@brin` on the stored field in the model's owning module. Fields inherited by a model retain those declarations. An `extend` field projects the existing field and cannot declare these indexes or constraints.
+
+Use `code: String @varchar(26)` for a bounded text column and `traceId: UUID` for a native UUID column. The compiler rejects `@length` and `@uuid` on stored fields.
 
 ### Model relations
 

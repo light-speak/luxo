@@ -57,6 +57,8 @@ func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 		site = stringField
 	}
 	switch d.Name {
+	case "length", "uuid":
+		return false
 	case "by":
 		return site == objectField || site == listField
 	case "via":

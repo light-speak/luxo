@@ -522,6 +522,9 @@ func TestDirectiveCompletion(t *testing.T) {
 	if !strings.Contains(resp, "hidden") {
 		t.Error("expected directive 'hidden' in completion")
 	}
+	if !strings.Contains(resp, `"label":"varchar"`) || strings.Contains(resp, `"label":"length"`) || strings.Contains(resp, `"label":"uuid"`) {
+		t.Errorf("expected @varchar and no unsupported column type directives: %s", resp)
+	}
 }
 
 func TestCompletionNoDoc(t *testing.T) {
@@ -3226,13 +3229,21 @@ func TestIsAfterAtOutOfBounds(t *testing.T) {
 // ========== Hover with directive ==========
 
 func TestHoverDirective(t *testing.T) {
-	server, output := newTestServer()
-	uri := "file:///test_dir.luxo"
-	openDoc(server, output, uri, "model User {\n  name: String @length(50)\n}")
-	// hover on "length" after "@" — line 1, character 17
-	resp := requestHover(server, output, uri, Position{Line: 1, Character: 17})
-	if !strings.Contains(resp, "varchar") {
-		t.Error("expected directive description for @length")
+	if hint := builtinTypeDescription("String"); !strings.Contains(hint, "@varchar(n)") || strings.Contains(hint, "@uuid") || strings.Contains(hint, "@length") {
+		t.Errorf("string storage hint: %s", hint)
+	}
+	for _, sample := range []struct{ annotation, hint string }{
+		{"@varchar(50)", "varchar(n)"},
+		{"@length(50)", "Use `String @varchar(n)`"},
+		{"@uuid", "Use the `UUID` type"},
+	} {
+		server, output := newTestServer()
+		uri := "file:///test_dir.luxo"
+		openDoc(server, output, uri, "model User {\n  name: String "+sample.annotation+"\n}")
+		resp := requestHover(server, output, uri, Position{Line: 1, Character: 17})
+		if !strings.Contains(resp, sample.hint) {
+			t.Errorf("hover for %s should contain %q: %s", sample.annotation, sample.hint, resp)
+		}
 	}
 }
 
