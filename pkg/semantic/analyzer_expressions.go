@@ -855,6 +855,9 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	a.callTarget = e.Func
 	callType := a.checkExpr(e.Func, scope)
 	a.callTarget = prev
+	if callType != nil && callType.Kind == TypeQueryBuilder {
+		a.trackQueryBuilderUse(e, scope)
+	}
 	if result, handled := a.checkCollectionCall(e, scope); handled {
 		return result
 	}

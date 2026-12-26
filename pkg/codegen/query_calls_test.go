@@ -164,7 +164,26 @@ type Container { row: Entry }
 fn insertEntry(key: Int, total: Int, price: Float): Entry { return create(Entry, entryKey: key, total: total, price: price) }
 fn remove(box: Container): Int { return box.row.delete() }
 fn change(box: Container, n: Int): Int { return box.row.update(total: n) }
+fn changeLocal(key: Int): Int {
+  val row = Entry{entryKey: key, total: 1, price: 0.5}
+  return row.update(total: 12)
+}
+fn removeLocal(key: Int): Int {
+  val row = Entry{entryKey: key, total: 1, price: 0.5}
+  return row.delete()
+}
 fn nextKey(): Result<Int> @native
+fn nextEntries(): Result<Channel<Entry>> @native
+fn changeReceived(): Int {
+  val entries = nextEntries()?
+  return (<-entries).update(total: 13)
+}
+fn removeReceived(): Int {
+  val entries = nextEntries()?
+  var removed = 0
+  for entry in entries { removed += entry.delete() }
+  return removed
+}
 fn updateWhileChangingKey(row: Entry): Int { return row.update(total: nextKey()?) }
 fn inc(key: Int): Int { return Entry.find(entryKey: key).update(total: 7) }
 fn sumTotal(): Int { return Entry.sum { it.total } }
@@ -178,6 +197,12 @@ import (
   "github.com/light-speak/luxo/pkg/lux/pg"
 )
 type keyResolver struct{row *Entry}
+func (r keyResolver) NextEntries(_ context.Context)(chan Entry,error){
+  entries:=make(chan Entry,1)
+  entries<-*r.row
+  close(entries)
+  return entries,nil
+}
 func (r keyResolver) NextKey(_ context.Context)(int64,error){
   r.row.EntryKey=2
   return 4,nil
@@ -208,6 +233,13 @@ func TestQueryWrites(t *testing.T){
   if n,err:=app.remove(ctx,box);n!=1||err!=nil { t.Fatal(n,err) }
   if n,err:=app.remove(ctx,box);n!=0||err!=nil { t.Fatal(n,err) }
   if n,err:=app.sumTotal(ctx);n!=7||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.changeLocal(ctx,2);n!=1||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.sumTotal(ctx);n!=12||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.changeReceived(ctx);n!=1||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.sumTotal(ctx);n!=13||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.removeLocal(ctx,1);n!=0||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.removeReceived(ctx);n!=1||err!=nil { t.Fatal(n,err) }
+  if n,err:=app.removeLocal(ctx,2);n!=0||err!=nil { t.Fatal(n,err) }
 }
 `, StableIDs{ModelFields: map[string]map[string]int{"Entry": {"entryKey": 1, "total": 2, "price": 3}, "Container": {"row": 1}}})
 }

@@ -1,8 +1,11 @@
 package semantic
 
 import (
-	"github.com/light-speak/luxo/pkg/ast"
+	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 func TestChannelCloseIgnoresNonChannelReceiver(t *testing.T) {
@@ -20,6 +23,7 @@ func TestTypedChannelContract(t *testing.T) {
 		`val ch = Channel<Int>(1) ch <- 42 return <-ch`,
 		`val ch: Channel<Int> = Channel<Int>(1) ch <- 42 return <-ch`,
 		`val ch = Channel<[Int]>(1) ch <- [42] val result = <-ch return result.size`,
+		`val inbox = Channel<Channel<Int?>>(1) val values: Channel<Int?> = Channel(1) inbox <- values val received = <-inbox received <- null return 1`,
 		`val ch: Channel<Int> = Channel(1) ch <- 42 return <-ch`,
 		`val ch: Channel<String> = Channel(1) ch <- "ok" ch.close() for item in ch { return 1 } return 0`,
 		`val ch: Channel<Int> = Channel(1) return when { <-ch -> 1 else -> 0 }`,
@@ -62,5 +66,40 @@ func TestTypedChannelRejectsInvalidOperations(t *testing.T) {
 				t.Fatal("invalid channel accepted")
 			}
 		})
+	}
+}
+
+func TestChannelRejectsTupleElements(t *testing.T) {
+	for _, test := range []struct{ name, source string }{
+		{"inferred", `fn probe() { val ch = Channel<(Int, String)>(1) }`},
+		{"declared", `fn probe() { val ch: Channel<(Int, String)> = Channel(1) }`},
+		{"nullable nested channel", `fn probe() { val ch = Channel<Channel<(Int, String)>?>(1) }`},
+		{"nested", `fn probe() { val ch = Channel<Channel<(Int, String)>>(1) }`},
+		{"nested in list element", `fn probe() { val ch = Channel<[Channel<(Int, String)>]>(1) }`},
+		{"local parameter", `fn probe(ch: Channel<(Int, String)>) {}`},
+		{"native return", `fn probe(): Result<Channel<Channel<(Int, String)>>> @native`},
+		{"api local", `api probe(): Int { val ch = Channel<(Int, String)>(1) return 1 }`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := analyze(t, test.source)
+			column := strings.Index(test.source, "(Int, String)") + 1
+			for _, diagnostic := range result.Errors {
+				if strings.Contains(diagnostic.Message, "tuple cannot be a Channel element") {
+					if diagnostic.Pos.Line != 1 || diagnostic.Pos.Col != column {
+						t.Fatalf("diagnostic position = %v, want 1:%d", diagnostic.Pos, column)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing tuple channel diagnostic: %v", result.Errors)
+		})
+	}
+}
+
+func TestChannelRejectsIncompleteElement(t *testing.T) {
+	a := New()
+	a.resolveTypeRef(&ast.TypeRef{Name: "Channel", TypeArgs: []*ast.TypeRef{nil}}, token.Position{})
+	if len(a.errors) == 0 || !strings.Contains(a.errors[0].Message, "Channel requires") {
+		t.Fatalf("missing element type: %v", a.errors)
 	}
 }

@@ -48,6 +48,9 @@ func TestKeylessWriteWindows(t *testing.T) {
 		`return Report.offset(0).offset(1).updateMany(name: "done")`,
 		`val rows = Report.limit(n) val copy = rows return copy.where(name: "x").delete()`,
 		`val rows = Report.offset(2) return rows.update(name: "done")`,
+		`val rows = Report.offset(2) return rows.where(name: "x").delete()`,
+		`val rows = Report.offset(2) return rows.where(name: "x").orderBy(name.asc).updateMany(name: "done")`,
+		`val rows = Report.offset(2) rows.count() return rows.where(name: "x").deleteMany()`,
 	} {
 		t.Run(source, func(t *testing.T) {
 			expectError(t, analyze(t, model+fn+source+" }"), "bounded mutation requires a declared primary key")
@@ -60,6 +63,13 @@ func TestKeylessWriteWindows(t *testing.T) {
 		`return Report.offset(1).offset(0).delete()`,
 		`val rows = Report.offset(1) return rows.offset(n).delete()`,
 		`val rows = Report.offset(2) val alias = rows alias.offset(0).count() return rows.delete()`,
+		`val rows = Report.offset(2) val alias = rows.where(name: "x") alias.offset(0).count() return rows.delete()`,
+		`val rows = Report.offset(2) val alias = rows.where(name: "x") rows.offset(0).count() return alias.delete()`,
+		`val rows = Report.offset(2) var alias = rows.where(name: "x") alias.offset(0).count() return rows.delete()`,
+		`val rows = Report.offset(2) var alias = Report.where(name: "x") alias = rows.orderBy(name.asc) alias.offset(0).count() return rows.delete()`,
+		`val rows = Report.offset(2) rows.where(name: "x").offset(0).count() return rows.delete()`,
+		`val rows = Report.offset(2) return rows.where(name: "x").offset(0).delete()`,
+		`val rows = Report.offset(2) return rows.where(name: "x").offset(2).offset(0).delete()`,
 		`val rows = Report.where(name: "x") val copy = rows.offset(0) return copy.delete()`,
 		`val rows = Report.where(name: "x") return rows.update(name: "done")`,
 	} {
@@ -78,6 +88,7 @@ func TestIncompleteWriteWindowMetadata(t *testing.T) {
 		&ast.CallExpr{Func: &ast.Ident{Name: "unfinished"}},
 	} {
 		expr.SetQueryBuilderTypeMetadata("Report"+ast.QueryBuilderTypeSuffix, false, false)
+		forgetPreviousOffset(expr, scope)
 		if a.queryWriteBounds(expr, scope, false) != 0 {
 			t.Fatalf("inferred a bound for incomplete %T", expr)
 		}

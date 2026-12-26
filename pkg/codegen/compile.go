@@ -1453,11 +1453,17 @@ func (c *compiler) compileMember(e *ast.MemberExpr) string {
 			return c.checkedIntegerCall("DurationFromUnits", "Duration."+e.Field, c.compileMaterializedValue(e.Object, nil), unit)
 		}
 	}
-	obj := c.compileMaterializedValue(e.Object, nil)
-	if receive, ok := e.Object.(*ast.UnaryExpr); ok && receive.Op == "<-" {
-		obj = "(" + obj + ")"
+	return c.structuredMemberValue(e, c.compileFieldAccess(e.Object, str.Capitalize(e.Field)))
+}
+
+// A Go selector works on both values and pointers. Taking the address of
+// a channel range variable here would take the address of its field instead.
+func (c *compiler) compileFieldAccess(receiver ast.Expr, field string) string {
+	value := c.compileMaterializedValue(receiver, nil)
+	if receive, ok := receiver.(*ast.UnaryExpr); ok && receive.Op == "<-" {
+		value = "(" + value + ")"
 	}
-	return c.structuredMemberValue(e, fmt.Sprintf("%s.%s", obj, str.Capitalize(e.Field)))
+	return value + "." + field
 }
 
 // compileInstanceMethod compiles model instance methods like variable.delete(), variable.update(...).
@@ -1482,14 +1488,10 @@ func (c *compiler) compileInstanceMethod(e *ast.CallExpr) string {
 	if modelName == "" {
 		return ""
 	}
-	key := primaryKeyGoName(c.models[modelName])
-	value, literal := c.compileLiteralModelReceiver(member.Object)
-	if !literal {
-		value = c.compileMaterializedValue(member.Object, &ast.TypeRef{Name: modelName})
-	}
 	// Snapshot the key before setters can mutate the receiver, but don't
 	// touch the database client when evaluating a setter can still fail.
-	id := value + "." + key
+	key := primaryKeyGoName(c.models[modelName])
+	id := c.compileFieldAccess(member.Object, key)
 	if !c.awaitPhasePrefix.splitsQuery(e) && lastEffectfulArgument(e.Args) >= 0 {
 		id = c.captureExpressionValue(member.Object, id, "")
 	}

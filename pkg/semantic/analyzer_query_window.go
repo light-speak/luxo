@@ -51,10 +51,46 @@ const (
 	offsetWindow
 )
 
-// Another name or operation may overwrite a builder's offset before a write.
+// A query method keeps the same builder. Passing it as a value can introduce
+// another name that changes the offset before the next write.
 func (a *Analyzer) invalidateSharedOffset(id *ast.Ident, symbol *Symbol) {
-	if member, ok := a.callTarget.(*ast.MemberExpr); !ok || member.Object != id || !isModelWriteMethod(member.Field) {
+	if member, ok := a.callTarget.(*ast.MemberExpr); !ok || member.Object != id || !isQueryMethod(member.Field) {
 		symbol.queryBounds = 0
+	}
+}
+
+// A chain ending in a builder can escape into another binding, including a
+// mutable assignment. A filter immediately consumed by a call cannot escape.
+func (a *Analyzer) trackQueryBuilderUse(call *ast.CallExpr, scope *Scope) {
+	member, ok := call.Func.(*ast.MemberExpr)
+	if !ok || !member.Object.IsQueryBuilderType() {
+		return
+	}
+	if next, chained := a.callTarget.(*ast.MemberExpr); member.Field != "offset" && chained && next.Object == call {
+		return
+	}
+	forgetPreviousOffset(member.Object, scope)
+}
+
+// An intervening filter or sort does not clone the builder. Stop at the
+// previous offset because that call already invalidated the original binding.
+func forgetPreviousOffset(receiver ast.Expr, scope *Scope) {
+	for receiver.IsQueryBuilderType() {
+		if id, ok := receiver.(*ast.Ident); ok {
+			if symbol := scope.LookupReadOnly(id.Name); symbol != nil && symbol.queryBounds == offsetWindow {
+				symbol.queryBounds = 0
+			}
+			return
+		}
+		call, ok := receiver.(*ast.CallExpr)
+		if !ok {
+			return
+		}
+		member, ok := call.Func.(*ast.MemberExpr)
+		if !ok || member.Field == "offset" {
+			return
+		}
+		receiver = member.Object
 	}
 }
 

@@ -579,9 +579,9 @@ func TestGenericCompilationRebindsTemplateTransformTypes(t *testing.T) {
 	}
 }
 
-func TestPublicCompilationViewKeepsLocalChannelTuple(t *testing.T) {
+func TestPublicCompilationViewKeepsNestedLocalChannel(t *testing.T) {
 	result := AnalyzeModules([]*ast.File{parseFileWithName(t, `type Box<T> { value: T }
-fn relay(value: Channel<(Int, String)>): Channel<(Int, String)> { return value }`, "bounded.luxo")})
+fn relay(value: Channel<Channel<[Int]>>): Channel<Channel<[Int]>> { return value }`, "bounded.luxo")})
 	expectNoErrors(t, result)
 	original := result.Files[0].Functions[0].Body.Stmts[0].(*ast.ReturnStmt).Value
 	view, err := CompilationView(result)
@@ -590,11 +590,13 @@ fn relay(value: Channel<(Int, String)>): Channel<(Int, String)> { return value }
 	}
 	returned := view.Files[0].Functions[0].Body.Stmts[0].(*ast.ReturnStmt).Value
 	typ := view.GenericExprTypes[returned]
-	if returned == original || typ == nil || typ.Name != "Channel" || len(typ.TypeArgs) != 1 || len(typ.TypeArgs[0].Tuple) != 2 || typ.TypeArgs[0].Tuple[0].Name != "Int" || typ.TypeArgs[0].Tuple[1].Name != "String" {
-		t.Fatalf("local channel tuple metadata was lost: %+v", typ)
+	if returned == original || typ == nil || typ.Name != "Channel" || len(typ.TypeArgs) != 1 || typ.TypeArgs[0].Name != "Channel" || len(typ.TypeArgs[0].TypeArgs) != 1 {
+		t.Fatalf("nested channel metadata was lost: %+v", typ)
 	}
-	if len(result.GenericExprTypes[original].TypeArgs[0].Tuple) != 2 {
-		t.Fatal("compilation changed the source tuple metadata")
+	element := typ.TypeArgs[0].TypeArgs[0]
+	sourceElement := result.GenericExprTypes[original].TypeArgs[0].TypeArgs[0]
+	if element.Name != "Int" || !element.IsList || sourceElement.Name != "Int" || !sourceElement.IsList {
+		t.Fatal("compilation changed the source or lowered element type")
 	}
 }
 

@@ -19,13 +19,22 @@ Generated SQL identifiers are quoted by the selected dialect during generation, 
 PostgreSQL stores `Duration` as whole-microsecond `INTERVAL`. Writes that cannot be preserved exactly return `pg.ErrDurationPrecision` before statement execution, including optional/list parameters and SQL-rewriter output. Generated Create/Update and transactions propagate the error; JSON/Binary `Duration` still uses the full signed Int64 nanosecond range. This does not migrate existing columns or round values automatically.
 
 ```luxo
+enum Role { USER ADMIN }
+
 model User @crud {
+  id:       Int @serial
   name:     String @filterable
   email:    String @unique
   password: String @hidden @hash
   role:     Role = Role.USER
   avatar:   String?
-  posts:    [Post]
+  posts:    [Post] @by(id -> authorId)
+}
+
+model Post {
+  id:       Int @serial
+  authorId: Int @index
+  title:    String
 }
 ```
 

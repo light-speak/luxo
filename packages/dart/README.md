@@ -45,12 +45,21 @@ Luxo is a **programming language** that compiles to Go — with a built-in API f
 Write `.luxo` files. Get: API server, database layer, client SDKs, migrations, monitoring dashboard. No glue code.
 
 ```luxo
+enum Role { USER ADMIN }
+
 model User @crud {
+  id:       Int @serial
   name:     String @filterable
   email:    String @unique
   password: String @hidden @hash
   role:     Role = Role.USER
-  posts:    [Post]
+  posts:    [Post] @by(id -> authorId)
+}
+
+model Post {
+  id:       Int @serial
+  authorId: Int @index
+  title:    String
 }
 ```
 

@@ -84,8 +84,10 @@ func (a *Analyzer) validateGenericTypeRef(ref *ast.TypeRef, typ *ResolvedType, p
 		if context&allowLocalChannel == 0 {
 			a.addError(pos, "Channel<T> is only valid in local functions and variables; it has no wire or storage representation / Channel<T> 只能用于本地函数和变量，没有传输或存储表示")
 		}
-		if len(ref.TypeArgs) != 1 {
+		if len(ref.TypeArgs) != 1 || ref.TypeArgs[0] == nil {
 			a.addError(pos, "Channel requires exactly one element type / Channel 必须有且仅有一个元素类型")
+		} else if element := ref.TypeArgs[0]; len(element.Tuple) != 0 {
+			a.addError(element.Pos, "tuple cannot be a Channel element; use a named type / 元组不能作为 Channel 元素，请使用具名类型")
 		}
 	}
 	if len(ref.TypeArgs) > 0 && typ.Kind != TypeGeneric && typ.Kind != TypeCustom {

@@ -1,5 +1,5 @@
 model User @crud {
-  id: UUID @auto
+  id: UUID @id @auto
   name: String
   createdAt: DateTime
   updatedAt: DateTime

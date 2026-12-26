@@ -19,13 +19,22 @@ Luxo 的目标是统一通常分散在 REST、GraphQL、gRPC、ORM 和手写客�
 PostgreSQL 将 `Duration` 保存为整微秒 `INTERVAL`。不能精确保留的写入在执行语句前返回 `pg.ErrDurationPrecision`，覆盖可空／列表参数及 SQL 改写后的最终参数，生成的 Create／Update 和事务传播该错误。JSON／Binary 的 `Duration` 仍保留完整 Int64 纳秒范围；不自动迁移已有列或舍入数值。
 
 ```luxo
+enum Role { USER ADMIN }
+
 model User @crud {
+  id:       Int @serial
   name:     String @filterable
   email:    String @unique
   password: String @hidden @hash
   role:     Role = Role.USER
   avatar:   String?
-  posts:    [Post]
+  posts:    [Post] @by(id -> authorId)
+}
+
+model Post {
+  id:       Int @serial
+  authorId: Int @index
+  title:    String
 }
 ```
 

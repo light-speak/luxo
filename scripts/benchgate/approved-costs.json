@@ -2,6 +2,26 @@
   "version": 1,
   "approvals": [
     {
+      "id": "beta3-require-crud-keys-1d41722e",
+      "baseSHA": "1d41722e0135a965093edd661e8fefc6e9eb57e6",
+      "package": "github.com/light-speak/luxo/pkg/semantic",
+      "benchmark": "Analyze-2",
+      "platform": "linux/amd64",
+      "maxBytes": 224,
+      "maxAllocs": 2,
+      "reason": "PR #342, run 51981970306, shard 08. Two keyless CRUD models in the historical input now report missing primary keys. Maximum positive pair across two ten-pair groups. Compiler diagnostics only."
+    },
+    {
+      "id": "beta3-query-diagnostics-demo-1d41722e",
+      "baseSHA": "1d41722e0135a965093edd661e8fefc6e9eb57e6",
+      "package": "github.com/light-speak/luxo/pkg/semantic",
+      "benchmark": "AnalyzeDemoFile-2",
+      "platform": "linux/amd64",
+      "maxBytes": 7031,
+      "maxAllocs": 40,
+      "reason": "PR #342, run 51981970306, shard 01. CompilerDemoV1 now reports 109 errors instead of 96, with 17 warnings on both sides. Maximum positive pair across two ten-pair groups. This invalid source only, no runtime or timing allowance."
+    },
+    {
       "id": "beta3-write-rules-demo-57334199",
       "baseSHA": "57334199a27678c4f8fe4fc2d98719cd5d4b4bd7",
       "package": "github.com/light-speak/luxo/pkg/semantic",
