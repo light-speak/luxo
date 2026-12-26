@@ -572,7 +572,8 @@ type SearchBuilder func(col string, argOffset int) string
 
 // DefaultSearchBuilder generates PostgreSQL full-text search SQL.
 var DefaultSearchBuilder SearchBuilder = func(col string, argOffset int) string {
-	return "to_tsvector('simple', " + col + ") @@ plainto_tsquery('simple', $" + strconv.Itoa(argOffset) + ")"
+	return "pg_catalog.to_tsvector('pg_catalog.simple', " + col +
+		") OPERATOR(pg_catalog.@@) pg_catalog.plainto_tsquery('pg_catalog.simple', $" + strconv.Itoa(argOffset) + ")"
 }
 
 // SearchField provides both ordinary string filters and full-text search for
