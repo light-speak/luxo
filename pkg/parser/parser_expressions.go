@@ -27,6 +27,14 @@ func (p *Parser) parseExpression(prec int) (ast.Expr, bool) {
 			break // prevent infinite loop
 		}
 	}
+	// Do not turn an attempted subscript into an unrelated list statement.
+	if prec == precNone && p.check(token.LBracket) {
+		prev := p.tokens[p.pos-1]
+		if prev.Pos.Offset+len(prev.Val) == p.current().Pos.Offset {
+			p.error("list subscripts are unsupported, use a collection operation / 不支持列表下标，请使用集合操作")
+			panic(bailout{})
+		}
+	}
 	return left, grouped
 }
 

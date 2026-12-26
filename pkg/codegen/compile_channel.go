@@ -79,7 +79,11 @@ func (c *compiler) compileChannelValue(s *ast.ValStmt) bool {
 	if !c.isChannelConstructor(s.Value) {
 		return false
 	}
-	if s.Type == nil || s.Type.Name != "Channel" || len(s.Type.TypeArgs) != 1 {
+	ref := s.Type
+	if ref == nil {
+		ref = c.genericTypeRef(s.Value)
+	}
+	if ref == nil || ref.Name != "Channel" || len(ref.TypeArgs) != 1 {
 		panic(&InternalCompilerError{Detail: "Channel constructor missing explicit element type"})
 	}
 	call := s.Value.(*ast.CallExpr)
@@ -91,8 +95,8 @@ func (c *compiler) compileChannelValue(s *ast.ValStmt) bool {
 		c.writeErrorReturn("\t", "errors.BadRequest")
 		c.write("}")
 	}
-	c.write("%s := make(%s, %s)", c.bindings.name(s.Name), compiledFunctionGoType(s.Type, c.models), capacity)
-	c.vars[s.Name] = valType{isChan: true, name: "Channel", typeRef: s.Type}
+	c.write("%s := make(%s, %s)", c.bindings.name(s.Name), compiledFunctionGoType(ref, c.models), capacity)
+	c.vars[s.Name] = valType{isChan: true, name: "Channel", typeRef: ref}
 	return true
 }
 

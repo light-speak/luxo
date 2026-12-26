@@ -2,10 +2,77 @@ package semantic
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
+
+// Built-in names alone do not imply that a storage operation exists. Resolve
+// the binding first so declared functions and non-database methods stay valid.
+func (a *Analyzer) checkQueryInvocation(call *ast.CallExpr, scope *Scope) {
+	var method string
+	switch target := call.Func.(type) {
+	case *ast.Ident:
+		method = target.Name
+		if method == "create" {
+			if model, _ := a.queryModelArguments(call, scope); model != nil {
+				return
+			}
+		}
+	case *ast.MemberExpr:
+		if !isQueryWindowReceiver(target) {
+			return
+		}
+		method = target.Field
+		switch method {
+		case "create":
+			if modelDeclaration(target.Object, scope) != nil {
+				return
+			}
+		case "update", "delete", "save":
+			if target.Object.IsQueryBuilderType() {
+				return
+			}
+			if modelDeclaration(target.Object, scope) == nil {
+				a.checkInstanceMutationKey(target)
+				return
+			}
+			if method != "update" {
+				// Delete and save report invalid static receivers separately.
+				return
+			}
+		case "load":
+			if target.Object.IsQueryBuilderType() {
+				a.addError(call.Pos, "load requires a model type, not a filtered query / load 需要模型类型，不能在已有查询上调用")
+			}
+			return
+		}
+	}
+	switch method {
+	case "upsert", "aggregate", "paginate", "raw":
+		a.errors = append(a.errors, Error{Pos: call.Pos, Message: strings.Join([]string{
+			method, " is unsupported as a query operation / 暂不支持 ", method, " 查询操作",
+		}, "")})
+	case "create":
+		a.addError(call.Pos, "create requires a model type / create 需要模型类型")
+	case "update", "delete":
+		a.addError(call.Pos, "%s requires a model instance or a query builder / %s 需要模型实例或查询构建器", method, method)
+	case "save":
+		a.addError(call.Pos, "save requires a model instance / save 需要模型实例")
+	}
+}
+
+// A conventionally named field can be queried, but only a database key
+// guarantees that an instance mutation affects at most one row.
+func (a *Analyzer) checkInstanceMutationKey(member *ast.MemberExpr) {
+	name := member.Object.GetTypeTag()
+	if !a.types[name].HasDeclaredPrimaryKey() {
+		a.errors = append(a.errors, Error{Pos: member.Pos, Message: strings.Join([]string{
+			member.Field, " model ", name, " requires a declared primary key (@id or @serial) / 实例写入需要为模型声明 @id 或 @serial 主键",
+		}, "")})
+	}
+}
 
 func mutationSetterMethod(call *ast.CallExpr) string {
 	switch target := call.Func.(type) {

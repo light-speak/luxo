@@ -271,7 +271,7 @@ api test(): [User] {
 func TestFindReturnsNonNullable(t *testing.T) {
 	// find by id returns non-nullable (auto-throws NotFound)
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): User {
   val u = User.find(id: 1)
   u
@@ -312,7 +312,7 @@ api test(): User {
 
 func TestUpdateWithModelFields(t *testing.T) {
 	result := analyze(t, `
-model Post {
+model Post { id: Int @id
   title: String
   status: String
 }

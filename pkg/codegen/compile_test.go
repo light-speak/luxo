@@ -3075,6 +3075,7 @@ func TestCompileUpdateProfileAPI(t *testing.T) {
 //	}
 func TestCompileDeleteWithCheckAPI(t *testing.T) {
 	models := makeModels("User")
+	models["User"].Fields = []*ast.FieldDecl{testField("id", "Int", &ast.Directive{Name: "id"})}
 	api := &ast.ApiDecl{
 		Name: "deleteUser",
 		Params: []*ast.ParamDecl{

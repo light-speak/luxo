@@ -4,6 +4,11 @@ import "strings"
 
 var allCRUDOperations = [...]string{"get", "list", "create", "update", "delete", "deleteMany"}
 
+// IsCRUDOperation reports whether the generator has a handler for this name.
+func IsCRUDOperation(name string) bool {
+	return containsCRUDOperation(allCRUDOperations[:], name)
+}
+
 // CRUDAPIName is shared by stable-ID assignment and route generation.
 func CRUDAPIName(modelName, operation string) string {
 	switch operation {

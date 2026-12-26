@@ -322,14 +322,14 @@ func TestAnalyzerLoadExpressionEdgeCases(t *testing.T) {
 	if got := analyzer.inferCRUDReturnType(&ast.CallExpr{Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "User"}}}}, "unknown"); got != userType {
 		t.Fatalf("unknown CRUD fallback = %#v", got)
 	}
-	analyzer.checkLoadArguments(&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Missing"}, Field: "load"}}, nil)
-	analyzer.checkLoadArguments(call(), nil)
+	analyzer.checkLoadArguments(&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Missing"}, Field: "load"}}, analyzer.types["Missing"], nil)
+	analyzer.checkLoadArguments(call(), userType, nil)
 	analyzer.checkLoadArguments(call(
 		&ast.NamedArg{Value: &ast.Literal{Kind: token.Int, Value: "1"}},
 		&ast.NamedArg{Value: &ast.Literal{Kind: token.Int, Value: "2"}},
-	), []*ResolvedType{analyzer.types["Int"], analyzer.types["Int"]})
+	), userType, []*ResolvedType{analyzer.types["Int"], analyzer.types["Int"]})
 	analyzer.checkPrimaryKeyLoadArguments(call(&ast.NamedArg{Value: intValue}), userType, []*ResolvedType{analyzer.types["Int"]})
-	userType.Fields["id"] = &FieldInfo{Name: "id", Type: analyzer.types["Int"]}
+	userType.Fields["id"] = &FieldInfo{Name: "id", Type: analyzer.types["Int"], Directives: []string{"id"}}
 	count := len(analyzer.errors)
 	analyzer.checkPrimaryKeyLoadArguments(call(&ast.NamedArg{Value: intValue}), userType, []*ResolvedType{nil})
 	if len(analyzer.errors) != count {
@@ -345,10 +345,13 @@ func TestAnalyzerLoadExpressionEdgeCases(t *testing.T) {
 	}
 
 	analyzer.typeOwners = newTypeOwnership()
-	analyzer.checkCrossModuleCRUD(&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "find"}})
+	receiver := &ast.Ident{Name: "User"}
+	analyzer.setExprResolvedType(receiver, userType)
+	find := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "find"}}
+	analyzer.checkCrossModuleCRUD(find, analyzer.scope)
 	analyzer.typeOwners.register("User", "owner")
 	analyzer.moduleMap = FileModuleMap{}
-	analyzer.checkCrossModuleCRUD(&ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "User"}, Field: "find"}})
+	analyzer.checkCrossModuleCRUD(find, analyzer.scope)
 	if len(analyzer.errors) < 4 {
 		t.Fatalf("expression edge-case errors = %v", analyzer.errors)
 	}
@@ -873,8 +876,8 @@ func TestResolvedCollectionAndLoadHelpers(t *testing.T) {
 		t.Fatal("directed primary key lookup failed")
 	}
 	conventional := &FieldInfo{Name: "id", Type: intType}
-	if resolvedPrimaryKeyField(&ResolvedType{Fields: map[string]*FieldInfo{"id": conventional}}) != conventional {
-		t.Fatal("conventional primary key lookup failed")
+	if resolvedPrimaryKeyField(&ResolvedType{Fields: map[string]*FieldInfo{"id": conventional}}) != nil {
+		t.Fatal("regular id column treated as a primary key")
 	}
 	valid := &FieldInfo{Type: intType}
 	if !isLoadKeyType(valid) {
@@ -1099,6 +1102,20 @@ fn join(prefix: String, ...values: String): String { prefix }
 api display(): String { join("release", "ready", "now") }
 `)
 	expectNoErrors(t, result)
+}
+
+func TestVariadicBindingIsAListOnlyInTheBody(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+fn echo(...args: Int): [Int] { return args }
+fn first(...args: Int): Int { for x in args { return x } return 0 }
+fn count(...args: Int): Int { return args.size }
+fn test(x: Int): Int { return first(x, 2) + count() + echo(3).size + x }
+`))
+	expectError(t, analyze(t, `fn wrong(...args: Int): Int { return args }`), "got '[Int]'")
+	expectError(t, analyze(t, `fn call(...args: Int): Int { return 1 } fn bad(): Int { return call([1, 2]) }`), "expects 'Int'")
+	for _, typ := range []string{"Int?", "[Int]", "(Int, Int)"} {
+		expectError(t, analyze(t, `fn test(...args: `+typ+`): Int { return args.size }`), "variadic element")
+	}
 }
 
 func TestFunctionDeclarationRejectsInvalidVariadicParameters(t *testing.T) {
@@ -1342,7 +1359,7 @@ func TestValueMembershipRejectsUnsupportedOperandsAndPatterns(t *testing.T) {
 
 func TestBinaryIs(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): Boolean {
   val x = User.find(id: 1)
   val result = x is User
@@ -1516,7 +1533,7 @@ api test(): Int {
 
 func TestMemberAccess(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(): String {
   val user = User.find(id: 1)
   user.name
@@ -3007,7 +3024,7 @@ fn process(user: User, count: Int): String {
 
 func TestApiParamTypeResolution(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api getUser(id: Int, name: String): User {
   val u = User.find(id: id)
   u
@@ -3158,7 +3175,7 @@ api test(): Int {
 
 func TestDebugChainMethods(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(id: Int): String {
   val user = User.find(id: id)
   val u1 = user.d
@@ -3245,7 +3262,7 @@ api test(): Int @auth {
 
 func TestLetScopeFunction(t *testing.T) {
 	result := analyze(t, `
-model User { name: String }
+model User { id: Int @id name: String }
 api test(id: Int): String {
   val user = User.find(id: id)
   val result = user?.let { "found" }
@@ -3614,8 +3631,12 @@ func TestInheritedPrimaryKeyPrecedenceAndCycles(t *testing.T) {
 	}
 	id := &FieldInfo{Name: "id", Type: key.Type}
 	child.Fields["id"] = id
+	if resolvedPrimaryKeyField(child) != nil {
+		t.Fatal("regular id column shadowed an overridden key")
+	}
+	id.Directives = []string{"id"}
 	if resolvedPrimaryKeyField(child) != id {
-		t.Fatal("conventional key was not selected after override")
+		t.Fatal("declared key was not selected after override")
 	}
 	parent.Parents = nil
 	first := &ResolvedType{Fields: map[string]*FieldInfo{"key": {Name: "key", Type: key.Type}}}

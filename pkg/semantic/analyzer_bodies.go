@@ -76,7 +76,7 @@ func (a *Analyzer) callableScope(params []*ast.ParamDecl, pos token.Position) *S
 	// Parameters become reachable and expire together with the body scope.
 	symbols := make([]Symbol, len(params))
 	for index, param := range params {
-		typ := a.resolveTypeRefInContext(param.Type, pos, allowLocalChannel|borrowBodyScalar)
+		typ := a.resolveTypeRefInContext(param.BindingType(), pos, allowLocalChannel|borrowBodyScalar)
 		symbols[index] = Symbol{Name: param.Name, Kind: SymParam, Type: typ, Pos: pos}
 		scope.Define(&symbols[index])
 	}
@@ -158,6 +158,10 @@ func (a *Analyzer) checkCallableBody(body *ast.Block, scope *Scope, expected *Re
 		// Exact concrete metadata needs no reconstructed nullable/list type.
 		// Generic arguments and inheritance still use full assignability checks.
 		expression := statement.Expr
+		if expression != nil && expression.IsQueryBuilderType() {
+			a.addError(expression.GetPos(), "cannot return a query builder, finish the query with a terminal method such as .all() / 不能返回查询构建器，请调用 .all() 等方法执行查询")
+			return
+		}
 		if expression != nil && expected.Name != "" && len(expected.TypeArgs) == 0 &&
 			expected.Name == expression.GetTypeTag() && expected.IsList == expression.IsListType() &&
 			(expected.Name != "Void" || !hasNoAwaitResult(expression)) &&
@@ -325,13 +329,24 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 		a.defineDestructured(s, exprType, scope)
 		return
 	}
+	a.bindLocalValue(s, scope, exprType, binding)
+}
+
+func (a *Analyzer) bindLocalValue(s *ast.ValStmt, scope *Scope, exprType, binding *ResolvedType) {
 	pos := s.NamePos
 	if pos.Line == 0 {
 		pos = s.Pos // fallback for older AST without NamePos
 	}
 	constructed := !s.Mutable && exprType != nil && exprType.Kind == TypeModel && constructedModel(s.Value, scope)
+	var bounds writeBounds
+	if !s.Mutable && exprType != nil && exprType.Kind == TypeQueryBuilder {
+		bounds = a.queryWriteBounds(s.Value, scope, true)
+	}
 	if !a.defineVariable(scope, s.Name, exprType, pos, s.Mutable) {
 		return
+	}
+	if bounds != 0 {
+		scope.LookupLocal(s.Name).queryBounds = bounds
 	}
 	if constructed {
 		scope.LookupLocal(s.Name).constructedModel = true
@@ -371,6 +386,9 @@ func (a *Analyzer) defineVariable(scope *Scope, name string, typ *ResolvedType, 
 // val (a, b, c) = await { expr1; expr2; expr3 }
 // a gets type of expr1, b gets type of expr2, c gets type of expr3.
 func (a *Analyzer) defineDestructured(s *ast.ValStmt, exprType *ResolvedType, scope *Scope) {
+	if _, await := s.Value.(*ast.AwaitExpr); await && len(s.Names) > 1 && exprType != nil && exprType.Kind != TypeTuple {
+		a.addWarning(s.Pos, "one await result is shared by %d bindings, the expression runs once / await 只有一个结果，表达式仅执行一次，多个名称共用该结果", len(s.Names))
+	}
 	for i, name := range s.Names {
 		var varType *ResolvedType
 		if exprType != nil && exprType.Kind == TypeTuple && i < len(exprType.Tuple) {
@@ -381,7 +399,6 @@ func (a *Analyzer) defineDestructured(s *ast.ValStmt, exprType *ResolvedType, sc
 		}
 		a.defineVariable(scope, name, varType, s.Pos, s.Mutable)
 	}
-	// warn if count mismatch
 	if exprType != nil && exprType.Kind == TypeTuple && len(s.Names) != len(exprType.Tuple) {
 		a.addError(s.Pos,
 			"destructuring count mismatch: %d variables but tuple has %d elements / 解构数量不匹配：%d 个变量但元组有 %d 个元素",

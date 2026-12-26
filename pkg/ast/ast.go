@@ -196,6 +196,16 @@ type ParamDecl struct {
 	Spread  bool // ...messages: String
 }
 
+// BindingType describes the local variable, leaving the caller's element type intact.
+func (p *ParamDecl) BindingType() *TypeRef {
+	if !p.Spread || p.Type == nil {
+		return p.Type
+	}
+	list := *p.Type
+	list.IsList = true
+	return &list
+}
+
 // TypeRef: String, String?, [Post], Page<User>, (Post, Video, Product)
 type TypeRef struct {
 	Pos      token.Position

@@ -224,7 +224,7 @@ func TestAddModuleSchema(t *testing.T) {
 	checks := []string{
 		"User module",
 		"model User",
-		"id:        UUID      @auto",
+		"id:        UUID      @id @auto",
 		"createdAt: DateTime",
 		"updatedAt: DateTime",
 	}

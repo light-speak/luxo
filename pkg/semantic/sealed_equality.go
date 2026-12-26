@@ -10,10 +10,10 @@ import (
 // Keep the unresolved values with dedicated lowering in compileSealedComparison:
 // a null literal and an await expression whose checked result is null.
 func sealedComparisonLacksValue(left, right ast.Expr, leftType, rightType *ResolvedType) bool {
-	if rightType == nil || rightType.Kind == TypeUnknown {
+	if rightType == nil || rightType.Kind == TypeUnknown || rightType.Kind == TypeVoid {
 		return leftType != nil && leftType.Kind == TypeSealed && !isSealedComparisonNull(right)
 	}
-	return rightType.Kind == TypeSealed && (leftType == nil || leftType.Kind == TypeUnknown) && !isSealedComparisonNull(left)
+	return rightType.Kind == TypeSealed && (leftType == nil || leftType.Kind == TypeUnknown || leftType.Kind == TypeVoid) && !isSealedComparisonNull(left)
 }
 
 func isSealedComparisonNull(expression ast.Expr) bool {

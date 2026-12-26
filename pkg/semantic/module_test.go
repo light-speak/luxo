@@ -374,6 +374,7 @@ func TestModuleExtendVisibilityForApiReturnType(t *testing.T) {
 	// user.luxo defines model User
 	userFile := parseFileWithName(t, `
 model User {
+  id: Int @id
   name: String
 }
 `, "/project/origin/user.luxo")
@@ -385,22 +386,18 @@ model Post {
 }
 
 extend User {
-  posts: [Post]
+  name: String
 }
 
-api getPostAuthor(postId: Int): User {
-  return find(User, id: postId)
+api getPostAuthor(userId: Int): User? {
+  return User.load(userId)
 }
 `, "/project/origin/post.luxo")
 
 	result := analyzeModules(t, []*ast.File{userFile, postFile})
 
 	// User is made visible by extend — no module visibility error
-	for _, err := range result.Errors {
-		if strings.Contains(err.Message, "module") && strings.Contains(err.Message, "User") {
-			t.Errorf("unexpected module visibility error: %v", err)
-		}
-	}
+	expectNoErrors(t, result)
 }
 
 func TestModuleCrossModuleWithoutExtendError(t *testing.T) {

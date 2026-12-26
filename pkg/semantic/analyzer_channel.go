@@ -23,7 +23,17 @@ func channelElement(typ *ResolvedType) *ResolvedType {
 
 func (a *Analyzer) checkChannelInitializer(s *ast.ValStmt, scope *Scope) *ResolvedType {
 	call, _ := channelConstructor(s.Value)
-	typ := a.resolveTypeRef(s.Type, s.Pos)
+	ref := s.Type
+	if call.TypeArgs != nil {
+		if len(call.TypeArgs) != 1 {
+			a.addError(call.Pos, "Channel requires exactly one type argument / Channel 只接受一个元素类型")
+		} else if ref == nil {
+			ref = &ast.TypeRef{Pos: call.Pos, Name: builtinChannelName, TypeArgs: call.TypeArgs}
+		} else if len(ref.TypeArgs) == 1 && !sameTypeRefExact(ref.TypeArgs[0], call.TypeArgs[0]) {
+			a.addError(call.Pos, "Channel element type does not match its declaration / Channel 元素类型与声明不一致")
+		}
+	}
+	typ := a.resolveTypeRef(ref, s.Pos)
 	if channelElement(typ) == nil {
 		a.addError(s.Pos, "Channel requires an explicit Channel<T> declaration / Channel 必须显式声明 Channel<T> 元素类型")
 	}

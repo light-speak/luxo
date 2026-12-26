@@ -544,7 +544,7 @@ func TestGenerateUUIDPrimaryKeyFind(t *testing.T) {
 			{
 				Name: "User",
 				Fields: []*ast.FieldDecl{
-					{Name: "id", Type: &ast.TypeRef{Name: "UUID"}, Directives: []*ast.Directive{{Name: "auto"}}},
+					{Name: "id", Type: &ast.TypeRef{Name: "UUID"}, Directives: []*ast.Directive{{Name: "id"}, {Name: "auto"}}},
 					{Name: "name", Type: &ast.TypeRef{Name: "String"}},
 				},
 			},

@@ -245,9 +245,30 @@ func (a *Analyzer) validateColumnDirectives(owner string, field *ast.FieldDecl, 
 	}
 }
 
+// List and create need no row identity. Other generated CRUD operations address
+// a row by key and must never assume a column named "id" is unique.
+func crudNeedsKey(model *ast.ModelDecl, directive *ast.Directive) bool {
+	if inferred.DeclaredPrimaryKeyField(model.Fields) != nil {
+		return false
+	}
+	if len(directive.Args) == 0 {
+		return true
+	}
+	for _, op := range model.CRUDOperations() {
+		switch op {
+		case "get", "update", "delete", "deleteMany":
+			return true
+		}
+	}
+	return false
+}
+
 // Validate the effective model after inheritance and implicit fields are known.
 func (a *Analyzer) validateModelIndexes(model *ast.ModelDecl) {
 	for i, d := range model.Directives {
+		if d.Name == "crud" && crudNeedsKey(model, d) {
+			a.addError(d.Pos, "@crud requires a declared primary key (@id or @serial) for get, update, delete and deleteMany / 生成按主键读写的接口需要声明 @id 或 @serial 主键")
+		}
 		if d.Name != "index" && d.Name != "unique" {
 			continue
 		}
@@ -377,16 +398,20 @@ func (a *Analyzer) validateComputedFields(files []*ast.File) {
 	}
 	models := make(map[string]*ast.ModelDecl)
 	modelModules := make(map[string]string)
-	for _, file := range files {
+	for _, file := range inferred.ExpandedFiles(files) {
 		for _, model := range file.Models {
 			models[model.Name] = model
 			modelModules[model.Name] = a.fileModule(file.Name)
 		}
 	}
-	for _, model := range models {
-		for _, field := range model.Fields {
-			if field.Computed != nil {
-				a.validateComputedField(model, field, models, modelModules)
+	// A model aggregate may refer to inherited columns. Only validate it at
+	// its declaration, not on inherited properties with interface getters.
+	for _, file := range files {
+		for _, model := range file.Models {
+			for _, field := range model.Fields {
+				if field.Computed != nil {
+					a.validateComputedField(models[model.Name], field, models, modelModules)
+				}
 			}
 		}
 	}
@@ -1269,7 +1294,8 @@ func (a *Analyzer) resolveFnTypes(file *ast.File) {
 
 func (a *Analyzer) validateFunctionParameters(fn *ast.FnDecl) {
 	context := allowLocalChannel
-	if hasNamedDirective(fn.Directives, "service") {
+	service := hasNamedDirective(fn.Directives, "service")
+	if service {
 		context = 0
 	}
 	a.validateCallableParametersInContext("fn", fn.Name, fn.Params, context)
@@ -1282,6 +1308,12 @@ func (a *Analyzer) validateFunctionParameters(fn *ast.FnDecl) {
 			a.addError(param.Pos, "only one variadic parameter is allowed / 只允许一个不定参数")
 		}
 		variadicSeen = true
+		if service {
+			a.addError(param.Pos, "@service parameter '%[1]s' cannot be variadic, use [%[2]s] / 服务参数不能是不定参数，请使用 [%[2]s]", param.Name, param.Type.Name)
+		}
+		if param.Type.IsList || param.Type.Nullable || len(param.Type.Tuple) != 0 {
+			a.addError(param.Pos, "variadic element must be a non-null, non-list named type / 不定参数的元素必须是非空、非列表的具名类型")
+		}
 		if index != len(fn.Params)-1 {
 			a.addError(param.Pos, "variadic parameter '%s' must be last / 不定参数 '%s' 必须位于最后", param.Name, param.Name)
 		}
@@ -1369,6 +1401,10 @@ func (a *Analyzer) validateFederationExtendFields() {
 			target := a.types[ext.Name]
 			if target == nil || currentModule == "" || a.typeOwners.ownerOf(ext.Name) == currentModule {
 				continue
+			}
+			// Every cross-module extension registers a primary-key batch loader.
+			if !target.HasDeclaredPrimaryKey() {
+				a.addError(ext.Pos, "federation model '%s' requires a primary key / 跨模块扩展的模型必须声明主键", ext.Name)
 			}
 			for _, field := range ext.Fields {
 				a.validateFederationExtendField(currentModule, ext.Name, target, field)

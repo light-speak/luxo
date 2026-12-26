@@ -24,6 +24,24 @@ func ColumnKeyDirectives(directives []*ast.Directive) (primary, serial, automati
 	return primary, false, automatic
 }
 
+// DeclaredPrimaryKeyField finds the explicit row key after inheritance.
+// A conventional "id" field does not guarantee uniqueness for writes.
+func DeclaredPrimaryKeyField(fields []*ast.FieldDecl) *ast.FieldDecl {
+	var key *ast.FieldDecl
+	for _, field := range fields {
+		if field.Type == nil || field.Type.IsList {
+			continue
+		}
+		if primaryKey, _, _ := ColumnKeyDirectives(field.Directives); primaryKey {
+			if key != nil {
+				return nil
+			}
+			key = field
+		}
+	}
+	return key
+}
+
 // PrimaryKeyField reads effective fields after inheritance expansion.
 func PrimaryKeyField(model *ast.ModelDecl) *ast.FieldDecl {
 	if model == nil {

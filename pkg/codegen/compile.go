@@ -451,13 +451,13 @@ func compiledFunctionGoType(ref *ast.TypeRef, models map[string]*ast.ModelDecl) 
 func registerCallableParams(c *compiler, params []*ast.ParamDecl) {
 	for _, param := range params {
 		valueType := valType{name: "string"}
-		if param.Type != nil {
-			valueType.name = param.Type.Name
-			valueType.typeRef = param.Type
-			valueType.isChan = param.Type.Name == "Channel" && !param.Type.IsList && !param.Type.Nullable
-			valueType.isList = param.Type.IsList
-			valueType.nullable = param.Type.Nullable
-			_, valueType.isModel = c.models[param.Type.Name]
+		if binding := param.BindingType(); binding != nil {
+			valueType.name = binding.Name
+			valueType.typeRef = binding
+			valueType.isChan = binding.Name == "Channel" && !binding.IsList && !binding.Nullable
+			valueType.isList = binding.IsList
+			valueType.nullable = binding.Nullable
+			_, valueType.isModel = c.models[binding.Name]
 		}
 		c.vars[param.Name] = valueType
 	}
@@ -1453,11 +1453,17 @@ func (c *compiler) compileMember(e *ast.MemberExpr) string {
 			return c.checkedIntegerCall("DurationFromUnits", "Duration."+e.Field, c.compileMaterializedValue(e.Object, nil), unit)
 		}
 	}
-	obj := c.compileMaterializedValue(e.Object, nil)
-	if receive, ok := e.Object.(*ast.UnaryExpr); ok && receive.Op == "<-" {
-		obj = "(" + obj + ")"
+	return c.structuredMemberValue(e, c.compileFieldAccess(e.Object, str.Capitalize(e.Field)))
+}
+
+// A Go selector works on both values and pointers. Taking the address of
+// a channel range variable here would take the address of its field instead.
+func (c *compiler) compileFieldAccess(receiver ast.Expr, field string) string {
+	value := c.compileMaterializedValue(receiver, nil)
+	if receive, ok := receiver.(*ast.UnaryExpr); ok && receive.Op == "<-" {
+		value = "(" + value + ")"
 	}
-	return c.structuredMemberValue(e, fmt.Sprintf("%s.%s", obj, str.Capitalize(e.Field)))
+	return value + "." + field
 }
 
 // compileInstanceMethod compiles model instance methods like variable.delete(), variable.update(...).
@@ -1478,43 +1484,37 @@ func (c *compiler) compileInstanceMethod(e *ast.CallExpr) string {
 	if !ok {
 		return ""
 	}
-	ident, ok := member.Object.(*ast.Ident)
-	if !ok {
+	modelName := c.instanceMutationModel(member)
+	if modelName == "" {
 		return ""
 	}
-	// Check if variable is a model instance via vars map
-	vt, known := c.vars[ident.Name]
-	if !known || !vt.isModel || vt.isList {
+	// Snapshot the key before setters can mutate the receiver, but don't
+	// touch the database client when evaluating a setter can still fail.
+	key := primaryKeyGoName(c.models[modelName])
+	id := c.compileFieldAccess(member.Object, key)
+	if !c.awaitPhasePrefix.splitsQuery(e) && lastEffectfulArgument(e.Args) >= 0 {
+		id = c.captureExpressionValue(member.Object, id, "")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "app.%s.Where(%sWhere.%s.Eq(%s))", modelName, modelName, key, id)
+	c.prepareAwaitQueryReceiver(&b, e)
+	c.compileTerminalResult(&b, modelName, chainLink{method: member.Field, args: e.Args, expr: e})
+	return b.String()
+}
+
+// Resolve the row itself, not the first model name in a nested query chain.
+func (c *compiler) instanceMutationModel(member *ast.MemberExpr) string {
+	if member.DeclaredField || (member.Field != "update" && member.Field != "delete") {
 		return ""
 	}
-	modelName := vt.name
-	varName := c.bindings.name(ident.Name)
-	model := c.models[modelName]
-	idGoName := primaryKeyGoName(model)
-	if c.awaitPhasePrefix.splitsQuery(e) {
-		var b strings.Builder
-		fmt.Fprintf(&b, "app.%s.Where(%sWhere.%s.Eq(%s.%s))", modelName, modelName, idGoName, varName, idGoName)
-		c.prepareAwaitQueryReceiver(&b, e)
-		c.compileTerminalResult(&b, modelName, chainLink{method: member.Field, args: e.Args, expr: e})
-		return b.String()
+	if name, ok := member.Object.(*ast.Ident); ok {
+		if vt, local := c.vars[name.Name]; local && vt.isModel && !vt.isBuilder && !vt.isList {
+			return vt.name
+		}
+		return ""
 	}
-	switch member.Field {
-	case "delete":
-		if model != nil && isSoftDelete(model) {
-			return fmt.Sprintf("app.%s.Where(%sWhere.%s.Eq(%s.%s)).SoftDelete(ctx)", modelName, modelName, idGoName, varName, idGoName)
-		}
-		return fmt.Sprintf("app.%s.Where(%sWhere.%s.Eq(%s.%s)).Delete(ctx)", modelName, modelName, idGoName, varName, idGoName)
-	case "update":
-		var sets []string
-		lastEffect := lastEffectfulArgument(e.Args)
-		for index, arg := range e.Args {
-			if arg.Name != "" {
-				val := c.compileMutationArgument(model, arg, index < lastEffect).value
-				sets = append(sets, fmt.Sprintf("lux.SetField{Col: %q, Val: %s}", c.generator.sqlColumn(arg.Name), val))
-			}
-		}
-		return fmt.Sprintf("app.%s.Where(%sWhere.%s.Eq(%s.%s)).updatePrepared(ctx, %s)",
-			modelName, modelName, idGoName, varName, idGoName, strings.Join(sets, ", "))
+	if !member.Object.IsQueryBuilderType() {
+		return ast.QueryReceiverModelName(member.Object)
 	}
 	return ""
 }
@@ -2651,18 +2651,10 @@ func (c *compiler) resolveQueryType(expr ast.Expr) valType {
 			return valType{name: call.Group.Result, isList: true}
 		}
 		if model, result := c.modelTerminalFunctionModel(call); model != nil {
-			return valType{name: result}
+			return valType{name: result, isModel: result == model.Name}
 		}
-		// Instance mutations return affected-row counts.
-		if member, ok := call.Func.(*ast.MemberExpr); ok {
-			if ident, ok := member.Object.(*ast.Ident); ok {
-				if vt, ok := c.vars[ident.Name]; ok && vt.isModel && !vt.isList {
-					switch member.Field {
-					case "update", "delete":
-						return valType{name: "Int"}
-					}
-				}
-			}
+		if member, ok := call.Func.(*ast.MemberExpr); ok && c.instanceMutationModel(member) != "" {
+			return valType{name: "Int"}
 		}
 	}
 
@@ -2736,13 +2728,8 @@ func (c *compiler) isModelQuery(expr ast.Expr) bool {
 			if member.SafeCall {
 				return false
 			}
-			if ident, ok := member.Object.(*ast.Ident); ok {
-				if vt, ok := c.vars[ident.Name]; ok && vt.isModel && !vt.isList {
-					switch member.Field {
-					case "delete", "update", "save":
-						return true
-					}
-				}
+			if c.instanceMutationModel(member) != "" {
+				return true
 			}
 		}
 	}
@@ -3128,7 +3115,7 @@ func (c *compiler) compileTerminalMethod(b *strings.Builder, modelName string, l
 	// Seed builder if empty (terminal-only chain without prior modifier)
 	if b.Len() == 0 {
 		fmt.Fprintf(b, "app.%s", modelName)
-		if link.method == "all" || link.method == "first" {
+		if link.method == "all" || link.method == "first" || link.method == "sum" || link.method == "avg" || link.method == "min" || link.method == "max" {
 			b.WriteString(".Where()")
 		}
 	}
@@ -3161,7 +3148,9 @@ func (c *compiler) compileTerminalResult(b *strings.Builder, modelName string, l
 	case "exists", "exec", "count":
 		fmt.Fprintf(b, ".%s(ctx)", str.Capitalize(link.method))
 		return true
-	case "update", "upsert":
+	case "upsert":
+		panic(queryCompilerFailure(link.expr.GetPos(), "upsert", " is unsupported as a query operation"))
+	case "update":
 		c.compileUpdateChain(b, modelName, link.args, c.awaitPhasePrefix.splitsQuery(link.expr))
 		return true
 	case "save":

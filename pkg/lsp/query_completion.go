@@ -88,6 +88,10 @@ func (s *Server) modelQueryCompletions(receiver queryReceiver) []CompletionItem 
 		return []CompletionItem{{Label: "select", Kind: 2, Detail: "select { ... } — grouped projection / 分组投影"}}
 	case queryBlockedGroup:
 		return nil
+	case queryRow, queryValue:
+		if !receiver.model.HasDeclaredPrimaryKey() {
+			receiver.kind = queryFields
+		}
 	}
 	items := s.getTypeMemberCompletions(receiver.model, receiver.model.Name)
 	items = slices.DeleteFunc(items, func(item CompletionItem) bool {
@@ -114,7 +118,7 @@ func (receiver queryReceiver) allowsMethod(name string) bool {
 	case "save":
 		return receiver.kind == queryRow || receiver.kind == queryValue
 	case "delete", "update":
-		return receiver.kind == queryRow || receiver.kind == queryBuilder
+		return receiver.kind == queryRow || receiver.kind == queryValue || receiver.kind == queryBuilder
 	case "create", "createMany":
 		return receiver.kind == queryModel
 	default:
@@ -354,7 +358,7 @@ func (scope queryCompletionScope) name(name string, before int) queryReceiver {
 		return queryReceiver{}
 	}
 	if param := scope.param(name); param != nil {
-		return queryCompletionDeclared(scope.doc, param.Type)
+		return queryCompletionDeclared(scope.doc, param.BindingType())
 	}
 	if scope.listenerBinds(name) {
 		return queryReceiver{}

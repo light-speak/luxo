@@ -35,13 +35,13 @@ func (a *Analyzer) rejectInstanceQueryReceiver(member *ast.MemberExpr, receiver 
 	if a.callTarget != member || receiver.Kind != TypeModel || receiver.IsList || !inferred.RequiresModelQueryReceiver(member.Field) {
 		return false
 	}
-	if field := receiver.LookupField(member.Field); field != nil && field.IsMethod {
-		return false
-	}
 	if name, ok := member.Object.(*ast.Ident); ok {
 		if symbol := scope.Lookup(name.Name); symbol != nil && symbol.Kind == SymModel {
 			return false
 		}
+	}
+	if field := receiver.LookupField(member.Field); field != nil && field.IsMethod {
+		return false
 	}
 	a.addError(member.Pos, "query method '%s' requires a model type or query builder receiver", member.Field)
 	return true

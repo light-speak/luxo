@@ -352,9 +352,15 @@ func (a *Analyzer) buildCyclePath(cycleStart, cycleEnd string, parent map[string
 // ========== Directive Validation ==========
 
 func (a *Analyzer) checkDirectives(directives []*ast.Directive, ctx DirectiveContext) {
-	var seenAuth, seenRateLimit bool
+	var seenAuth, seenRateLimit, seenCRUD bool
 	for _, d := range directives {
 		switch d.Name {
+		case "crud":
+			if seenCRUD {
+				a.addError(d.Pos, "duplicate @crud directive / @crud 不能重复声明")
+			}
+			seenCRUD = true
+			a.checkCRUDOptions(d)
 		case "auth":
 			if seenAuth {
 				a.addError(d.Pos, "duplicate @auth directive / @auth 不能重复声明")
@@ -367,6 +373,42 @@ func (a *Analyzer) checkDirectives(directives []*ast.Directive, ctx DirectiveCon
 			seenRateLimit = true
 		}
 		a.validateDirective(d, ctx, "")
+	}
+}
+
+// An ignored exclusion would leave an operation exposed. Check the source
+// list before deriving handlers, the API catalog or stable identifiers.
+func (a *Analyzer) checkCRUDOptions(d *ast.Directive) {
+	if len(d.Args) == 0 {
+		return
+	}
+	if len(d.Args) != 1 {
+		a.addError(d.Pos, "@crud accepts only one of only: and except: / @crud 只能指定一次 only: 或 except:")
+		return
+	}
+	arg := d.Args[0]
+	if arg.Name != "only" && arg.Name != "except" {
+		a.addError(d.Pos, "@crud expects only: or except: / @crud 需要 only: 或 except: 参数")
+		return
+	}
+	list, ok := arg.Value.(*ast.ListExpr)
+	if !ok {
+		a.addError(arg.Value.GetPos(), "@crud expects an operation list, e.g. @crud(only: [get, list]) / @crud 的参数应为操作列表")
+		return
+	}
+	seen := make(map[string]bool)
+	for _, op := range list.Items {
+		name, ok := op.(*ast.Ident)
+		switch {
+		case !ok:
+			a.addError(op.GetPos(), "@crud expects operation names without quotes / @crud 操作名无需引号")
+		case !ast.IsCRUDOperation(name.Name):
+			a.addError(op.GetPos(), "unknown @crud operation '%[1]s' / 未知 @crud 操作 '%[1]s'", name.Name)
+		case seen[name.Name]:
+			a.addError(op.GetPos(), "duplicate @crud operation '%[1]s' / 重复的 @crud 操作 '%[1]s'", name.Name)
+		default:
+			seen[name.Name] = true
+		}
 	}
 }
 
@@ -651,18 +693,15 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 			return nil
 		}
 		return modelType
-	case "update":
-		if receiver.Kind == TypeQueryBuilder {
-			return a.types["Int"]
-		}
-		return modelType
-	case "create", "upsert", "delete":
+	case "update", "delete":
+		return a.types["Int"]
+	case "create":
 		return modelType
 	case "deleteMany", "updateMany":
 		return a.types["Int"]
 	case "exists":
 		return a.types["Boolean"]
-	case "aggregate", "raw", "paginate":
+	case "aggregate", "raw", "paginate", "upsert":
 		return nil
 	default:
 		return nil

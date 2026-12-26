@@ -136,7 +136,7 @@ func ModelTerminalType(method string) string {
 // Instance update/delete/save and identity methods keep their existing ABI.
 func RequiresModelQueryReceiver(method string) bool {
 	switch method {
-	case "where", "orderBy", "limit", "offset", "groupBy":
+	case "where", "orderBy", "limit", "offset", "groupBy", "find", "findMany", "findFirst", "first", "all", "load":
 		return true
 	}
 	return ModelTerminalType(method) != ""

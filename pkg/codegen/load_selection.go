@@ -282,7 +282,7 @@ func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr)
 		fmt.Fprintf(b, ".Select(%s...)", c.compiledQueryColumns(model, projection, client))
 		return
 	}
-	// Every selector includes the primary key, even for a presence check.
+	// Selectors include a declared primary key even for a presence check.
 	selector := "select" + model + "SQLColumns"
 	if fromCaller && hasPrivateSQLFields(declaration) {
 		selector = "(*" + model + ")(nil).loadSQLColumns"
@@ -317,7 +317,7 @@ func (c *compiler) writeStoredColumns(b *strings.Builder, model *ast.ModelDecl, 
 			columns = append(columns, name)
 		}
 	}
-	if key := primaryKeyFieldName(model); !slices.Contains(columns, key) {
+	if key := declaredKeyName(model.Fields); key != "" && !slices.Contains(columns, key) {
 		columns = append(columns, key)
 	}
 	b.WriteString(".Select(")

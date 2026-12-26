@@ -60,6 +60,8 @@ func (a *Analyzer) checkFindArguments(call *ast.CallExpr, method string, outer, 
 			key = resolvedPrimaryKeyField(model)
 			if key != nil {
 				a.checkFilterField(model, key.Name, arg.Value, types[i])
+			} else {
+				a.addError(arg.Value.GetPos(), "positional %s requires a primary key on '%s' / 按位置查询需要模型主键", method, model.Name)
 			}
 		default:
 			if key != nil && arg.Name == key.Name {
@@ -84,8 +86,7 @@ func (a *Analyzer) reportExtraFindArgument(method string, value ast.Expr) {
 func (a *Analyzer) checkFilterField(model *ResolvedType, name string, value ast.Expr, actual *ResolvedType) {
 	field := model.LookupField(name)
 	if field == nil {
-		// Unkeyed model stubs use the conventional id until key validation.
-		if name == "id" && resolvedPrimaryKeyField(model) == nil || a.managedOrderField(model.Name, name) {
+		if a.managedOrderField(model.Name, name) {
 			return
 		}
 		a.addError(value.GetPos(), "model '%s' has no filter field '%s' / 模型 '%s' 没有筛选字段 '%s'", model.Name, name, model.Name, name)

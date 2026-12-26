@@ -1228,7 +1228,7 @@ func hasPrivateSQLFields(model *ast.ModelDecl) bool {
 
 func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast.ModelDecl, enums map[string]bool, includePrivate bool, query ...bool) {
 	withRequired := len(query) > 0 && query[0]
-	primaryKey := primaryKeyFieldName(model)
+	primaryKey := declaredKeyName(model.Fields)
 	relationLocalKeys := make(map[string]string)
 	g.collectProjectionKeys(relationLocalKeys, model, enums)
 	fmt.Fprintf(b, "// select%sSQLColumns maps API fields to database columns.\n", model.Name)
@@ -1249,7 +1249,9 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 	} else {
 		b.WriteString("\tcols := make([]string, 0, len(fields)+1)\n")
 	}
-	b.WriteString("\thasPrimaryKey := false\n")
+	if primaryKey != "" {
+		b.WriteString("\thasPrimaryKey := false\n")
+	}
 	if withRequired {
 		b.WriteString("\tfor index := 0; index < len(fields)+len(required); index++ {\n\t\tvar name string\n\t\tif index < len(fields) { name = fields[index].Name } else { name = required[index-len(fields)] }\n\t\tswitch name {\n")
 	} else {
@@ -1260,7 +1262,7 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 		if localKey, ok := relationLocalKeys[field.Name]; ok {
 			fmt.Fprintf(b, "\t\tcase %q:\n", field.Name)
 			fmt.Fprintf(b, "\t\t\tcols = selection.WithColumn(cols, %q)\n", g.sqlColumn(localKey))
-			if localKey == primaryKey {
+			if primaryKey != "" && localKey == primaryKey {
 				b.WriteString("\t\t\thasPrimaryKey = true\n")
 			}
 			continue
@@ -1277,7 +1279,9 @@ func (g *GeneratorContext) writeSQLColumnSelector(b *strings.Builder, model *ast
 	}
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t}\n")
-	fmt.Fprintf(b, "\tif !hasPrimaryKey { cols = append(cols, %q) }\n", g.sqlColumn(primaryKey))
+	if primaryKey != "" {
+		fmt.Fprintf(b, "\tif !hasPrimaryKey { cols = append(cols, %q) }\n", g.sqlColumn(primaryKey))
+	}
 	b.WriteString("\treturn cols\n")
 	b.WriteString("}\n\n")
 }
@@ -1516,8 +1520,12 @@ func collectBatchLoadModels(crudModels, allModels []*ast.ModelDecl) []*ast.Model
 
 func (g *GeneratorContext) collectBatchLoadModels(crudModels, allModels []*ast.ModelDecl) []*ast.ModelDecl {
 	selected := make(map[string]bool, len(crudModels))
-	result := append([]*ast.ModelDecl(nil), crudModels...)
+	result := make([]*ast.ModelDecl, 0, len(crudModels))
 	for _, model := range crudModels {
+		if declaredKeyName(model.Fields) == "" {
+			continue
+		}
+		result = append(result, model)
 		selected[model.Name] = true
 	}
 	if g.events == nil {

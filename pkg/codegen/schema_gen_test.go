@@ -1878,7 +1878,7 @@ func TestGenerateSchemaFile_WithExtendResolve(t *testing.T) {
 				Models: []*ast.ModelDecl{{
 					Name: "User",
 					Fields: []*ast.FieldDecl{
-						{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+						testField("id", "Int", &ast.Directive{Name: "id"}),
 						{Name: "name", Type: &ast.TypeRef{Name: "String"}},
 					},
 					Directives: []*ast.Directive{{Name: "crud"}},
@@ -1889,7 +1889,7 @@ func TestGenerateSchemaFile_WithExtendResolve(t *testing.T) {
 				Models: []*ast.ModelDecl{{
 					Name: "Post",
 					Fields: []*ast.FieldDecl{
-						{Name: "id", Type: &ast.TypeRef{Name: "Int"}},
+						testField("id", "Int", &ast.Directive{Name: "id"}),
 						{Name: "title", Type: &ast.TypeRef{Name: "String"}},
 					},
 					Directives: []*ast.Directive{{Name: "crud"}},

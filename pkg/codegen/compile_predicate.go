@@ -16,12 +16,15 @@ func (c *compiler) modelTerminalFunctionModel(call *ast.CallExpr) (*ast.Ident, s
 		return nil, ""
 	}
 	resultType := inferred.ModelTerminalType(name.Name)
-	if resultType == "" || c.functions[name.Name] != nil {
+	if (resultType == "" && name.Name != "create") || c.functions[name.Name] != nil {
 		return nil, ""
 	}
 	if len(call.Args) > 0 && call.Args[0] != nil && call.Args[0].Name == "" {
 		if model, ok := call.Args[0].Value.(*ast.Ident); ok && c.models[model.Name] != nil {
 			if _, local := c.vars[model.Name]; !local {
+				if name.Name == "create" {
+					return model, model.Name
+				}
 				return model, resultType
 			}
 		}
@@ -113,7 +116,7 @@ func (c *compiler) isInstanceQueryReceiver(expression ast.Expr) bool {
 		}
 		return false
 	}
-	return expression.IsModelType() && !expression.IsListType() && c.models[expression.GetTypeTag()] != nil
+	return expression.IsModelType() && !expression.IsQueryBuilderType() && !expression.IsListType() && c.models[expression.GetTypeTag()] != nil
 }
 
 func (c *compiler) compileWhereBoolean(model string, expr ast.Expr, receiver string) string {
