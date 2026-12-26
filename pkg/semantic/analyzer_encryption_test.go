@@ -63,7 +63,7 @@ func TestEncryptionRejectsUnsupportedStorageDeclarations(t *testing.T) {
 	}
 }
 
-func TestModelUniqueWithEncryptedFieldReportsPlacement(t *testing.T) {
+func TestCompositeUniqueRejectsEncryptedField(t *testing.T) {
 	result := analyze(t, `
 model Record @noTime @unique(fields: [id, secret]) {
     id: Int @id
@@ -71,9 +71,9 @@ model Record @noTime @unique(fields: [id, secret]) {
 }
 `)
 	if len(result.Errors) != 1 {
-		t.Fatalf("expected only the position diagnostic, got %v", result.Errors)
+		t.Fatalf("expected only the encryption diagnostic, got %v", result.Errors)
 	}
-	expectError(t, result, "@unique cannot be used on model")
+	expectError(t, result, "@encrypt field 'secret' cannot be used in database index")
 }
 
 func TestEncryptionRejectsSQLColumnOperations(t *testing.T) {

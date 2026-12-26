@@ -195,7 +195,7 @@ type goFieldName struct {
 
 type fieldNameValidation struct {
 	goNames         map[goFieldName]string
-	columns         map[string]string
+	columns         map[string]*ast.FieldDecl
 	databaseDialect lux.Dialect
 }
 
@@ -264,7 +264,7 @@ func (g *GeneratorContext) validateEventFieldIdentifiers(event *ast.EventDecl, n
 // Only persisted fields participate in database column naming.
 func (v *fieldNameValidation) validateDatabaseColumnNames(owner string, fields []*ast.FieldDecl, enums map[string]bool) error {
 	if v.columns == nil {
-		v.columns = make(map[string]string, len(fields))
+		v.columns = make(map[string]*ast.FieldDecl, len(fields))
 	} else {
 		clear(v.columns)
 	}
@@ -280,9 +280,9 @@ func (v *fieldNameValidation) validateDatabaseColumnNames(owner string, fields [
 			}
 		}
 		if previous, exists := names[column]; exists {
-			return fmt.Errorf("%s fields %q and %q map to the same database column %q", owner, previous, field.Name, column)
+			return fmt.Errorf("%s fields %q and %q map to the same database column %q", owner, previous.Name, field.Name, column)
 		}
-		names[column] = field.Name
+		names[column] = field
 	}
 	return nil
 }

@@ -13,8 +13,10 @@ Syntax highlighting and language support for `.luxo` files.
 ## Examples
 
 Open [the membership example](examples/membership/origin/main/membership.luxo) to see
-`@by(localField -> targetField)` and `@via(memberships.team)` in model
-declarations. The same file shows an explicit `if !allowed { throw ... }`
+how `@by(localField -> targetField)` and `@via(memberships.team)` connect models.
+On `Membership`, `@unique(fields: [accountId, teamId])` prevents an account from
+joining the same team twice. Type `@uni` on a model for the field list or on
+a field for a single-column constraint. The example also shows an explicit `if !allowed { throw ... }`
 guard, a nullable `?: throw` guard, and parenthesized Elvis and logical
 operands in a `when` condition. The [language demo](examples/demo.luxo)
 covers the rest of the syntax.

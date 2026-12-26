@@ -9,6 +9,19 @@ import (
 
 func d() Dialect { return Dialect{} }
 
+func TestKeyColumnTypes(t *testing.T) {
+	for _, typ := range []string{"point", "POINT"} {
+		if err := d().ValidateKeyColumn(typ); err == nil || !strings.Contains(err.Error(), "B-tree") {
+			t.Errorf("ValidateKeyColumn(%q) = %v", typ, err)
+		}
+	}
+	for _, typ := range []string{"TEXT", "INET", "JSONB", "DECIMAL(8,2)", "BIGINT"} {
+		if err := d().ValidateKeyColumn(typ); err != nil {
+			t.Errorf("ValidateKeyColumn(%q) = %v", typ, err)
+		}
+	}
+}
+
 // ===== Name =====
 
 func TestDialectName(t *testing.T) {
@@ -338,6 +351,26 @@ func TestCreateIndexComposite(t *testing.T) {
 	got := d().CreateIndexSQL(idx, "users")
 	if got != "CREATE INDEX \"idx_users_name_email\" ON \"users\" (\"name\", \"email\");\n" {
 		t.Errorf("Composite index: %q", got)
+	}
+}
+
+func TestCompositeUniqueSQL(t *testing.T) {
+	if limit := d().MaxIndexColumns(); limit != 32 {
+		t.Fatalf("unexpected index column limit for stock PostgreSQL: %d", limit)
+	}
+	table := `My"Table`
+	idx := lux.IndexInfo{Name: `My"Key`, Kind: lux.CompositeUnique, Columns: []string{"order", `mixed"Case`}}
+	add := `ALTER TABLE "My""Table" ADD CONSTRAINT "My""Key" UNIQUE ("order", "mixed""Case");` + "\n"
+	drop := `ALTER TABLE "My""Table" DROP CONSTRAINT "My""Key";` + "\n"
+	if got := d().CreateIndexSQL(idx, table); got != add {
+		t.Fatalf("create constraint: %q", got)
+	}
+	if got := d().DropIndexSQL(idx, table); got != drop {
+		t.Fatalf("drop constraint: %q", got)
+	}
+	idx.Kind = lux.UniqueIndex
+	if got := d().DropIndexSQL(idx, table); got != d().DropIndex(idx.Name) {
+		t.Fatalf("standalone index treated as a constraint: %q", got)
 	}
 }
 

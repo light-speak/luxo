@@ -267,6 +267,23 @@ func checkOrderUse(t *testing.T, f *fieldReport) {
 	}
 }
 
+func TestContextCompositeUnique(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{"shop/api": `
+model Membership @noTime @unique(fields: [accountId, "teamId"]) { id: Int @id accountId: Int teamId: Int }
+api roster(): [Membership] {return Membership.all()}
+`})
+	for _, name := range []string{"accountId", "teamId"} {
+		f := querySource(t, "Membership."+name).Field
+		if len(f.Sites) != 1 || len(f.Entries) != 0 || slices.Contains(f.Directives, "unique") {
+			t.Fatalf("model constraint must not imply a field constraint or read: %+v", f)
+		}
+		site := f.Sites[0]
+		if site.Kind != "unique" || site.Subject != "shop.Membership(accountId, teamId)" || site.Expression || site.Range.End.Character-site.Range.Start.Character != len(name) {
+			t.Fatalf("wrong unique constraint site: %+v", site)
+		}
+	}
+}
+
 func TestContextRelationPath(t *testing.T) {
 	writeGlobalGenerationProject(t, map[string]string{"shop/api": `
 model User @noTime { id: Int @id ref: String teams: [Team] @via(memberships.team) memberships: [Membership] @by(ref -> account) }

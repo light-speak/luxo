@@ -49,7 +49,21 @@ PostgreSQL stores `DateTime` in native `timestamptz` at microsecond precision. S
 
 ### Field constraints
 
-Put `@unique` on a single scalar or enum field, as in `email: String @unique`. It cannot be applied to a model or a list. A composite `@index(fields: [teamId, email])` creates an ordinary index and allows duplicate pairs.
+Use `email: String @unique` to keep one column unique. To let an account join several teams but each team only once, put `@unique` on the model.
+
+```luxo
+model Membership @unique(fields: [accountId, teamId]) {
+  id: Int @id @auto
+  accountId: Int
+  teamId: Int
+}
+```
+
+List at least two distinct stored scalar or enum fields. Relations, computed fields, lists and `@encrypt` fields cannot participate. PostgreSQL creates a unique constraint with a backing index in declaration order. A column stored as PostgreSQL `POINT` cannot participate in a primary key, a unique constraint or a default B-tree index.
+
+An ordinary `@index(fields: [accountId, teamId])` allows duplicates. Use required fields when every pair must be unique. PostgreSQL permits repeated combinations containing `NULL` by default. Soft-deleted rows still count.
+
+Run `luxo migrate diff`, review the SQL, apply it with `luxo migrate up`, then run `luxo migrate verify`. Existing duplicate pairs block the migration and leave the data intact. Resolve the duplicates before retrying.
 
 Use `@search` on a `String` or `String?` field for full-text search. A list of strings cannot use this index.
 
@@ -76,7 +90,7 @@ When migrating an older declaration, rewrite `@by(id, authorId)` as `@by(authorI
 
 To expose teams through a membership table, declare `teams: [Team] @via(memberships.team)` on `Account`. The [complete example](../editors/vscode/examples/membership/origin/main/membership.luxo) defines both relations. `memberships` is a list on `Account` and `team` is a single relation on `Membership`. Both must be public direct relations in the same module.
 
-`@via` adds a selectable field without adding a column. Selecting it follows both hops and consumes two levels of relation depth. Missing targets are skipped. Two memberships pointing to the same team yield two entries. The list has no guaranteed order. Use the membership relation when the caller also needs the role or other data on the link.
+`@via` adds a selectable field without adding a column. Selecting it follows both hops and consumes two levels of relation depth. Missing targets are skipped. The example enforces one row per pair through `@unique`. Without that constraint, repeated links produce repeated entries. The list has no guaranteed order. Use the membership relation when the caller also needs the role or other data on the link.
 
 ### Null Safety
 

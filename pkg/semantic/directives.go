@@ -109,8 +109,10 @@ var builtinDirectives = []DirectiveDef{
 		Description: "mark field as primary key",
 	},
 	{
-		Name: "unique", Contexts: OnField,
-		Description: "require unique values in one non-list column",
+		Name: "unique", Contexts: OnField | OnModel,
+		Params:      []ParamDef{{Name: "fields"}},
+		MaxArgs:     1,
+		Description: "require one field or a combination of fields to be unique",
 	},
 	{
 		Name: "index", Contexts: OnField | OnModel,
@@ -468,8 +470,11 @@ func (a *Analyzer) validateDirective(d *ast.Directive, ctx DirectiveContext, fie
 	if d.Name == "cache" {
 		a.checkCacheDirective(d)
 	}
-	if d.Name == "index" && ctx == OnField && len(d.Args) != 0 {
-		a.addError(d.Pos, "declare a composite @index on a model, use bare @index on a field / 复合索引声明在模型上，字段上的 @index 不接参数")
+	if (d.Name == "index" || d.Name == "unique") && ctx == OnField && len(d.Args) == 1 {
+		a.addError(d.Pos, "declare a composite @%[1]s on a model, use bare @%[1]s on a field / 联合声明写在模型上，字段上的 @%[1]s 不接参数", d.Name)
+	}
+	if d.Name == "unique" && ctx == OnModel && len(d.Args) <= 1 && len(d.IndexFields()) < 2 {
+		a.addError(d.Pos, "model @unique needs at least two fields, e.g. @unique(fields: [accountId, teamId]) / 联合唯一约束至少需要两个字段，单列请在字段上写 @unique")
 	}
 	if d.Name == "by" {
 		a.checkByArguments(d)

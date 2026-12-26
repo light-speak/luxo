@@ -49,7 +49,7 @@ type Dialect interface {
 	DropUnique(table, column string) string
 	RenameUnique(table, oldColumn, newColumn string) string
 
-	// CreateIndexSQL produces CREATE INDEX for any index type.
+	// CreateIndexSQL creates the declared index or its owning constraint.
 	CreateIndexSQL(idx IndexInfo, table string) string
 
 	// DropIndex produces DROP INDEX.
@@ -60,6 +60,20 @@ type Dialect interface {
 
 	// Name returns the dialect name ("pg", "mysql", "mongo").
 	Name() string
+}
+
+// KeyColumnValidator lets a dialect reject storage types without a default
+// comparison operator for primary keys, unique constraints and ordered indexes.
+type KeyColumnValidator interface {
+	ValidateKeyColumn(columnType string) error
+}
+
+// CompositeUniqueDialect supports model-level uniqueness. A constraint-backed
+// index cannot necessarily be removed with a standalone DROP INDEX.
+type CompositeUniqueDialect interface {
+	Dialect
+	MaxIndexColumns() int
+	DropIndexSQL(idx IndexInfo, table string) string
 }
 
 // DirectiveInfo is a simplified directive for the dialect layer (no AST dependency).
@@ -111,11 +125,12 @@ type ColumnDefault struct {
 type IndexKind int
 
 const (
-	BTreeIndex     IndexKind = iota // default B-tree index
-	UniqueIndex                     // UNIQUE constraint as index
-	SearchIndex                     // full-text search (@search)
-	BrinIndex                       // BRIN index (@brin, time-series)
-	CompositeIndex                  // multi-column index (@index(fields: [...]))
+	BTreeIndex      IndexKind = iota // default B-tree index
+	UniqueIndex                      // standalone unique index, or the backing index during verification
+	SearchIndex                      // full-text search (@search)
+	BrinIndex                        // BRIN index (@brin, time-series)
+	CompositeIndex                   // multi-column index (@index(fields: [...]))
+	CompositeUnique                  // multi-column constraint (@unique(fields: [...]))
 )
 
 // IndexInfo describes a database index.

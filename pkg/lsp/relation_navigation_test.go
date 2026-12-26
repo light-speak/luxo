@@ -27,6 +27,35 @@ func expectedLocation(t *testing.T, uri, marked, word string) Location {
 	return Location{URI: uri, Range: Range{Start: start, End: end}}
 }
 
+func TestCompositeKeyNavigation(t *testing.T) {
+	const uri = "file:///origin/links.luxo"
+	const declaration = `model Owner @noTime { |账号: String }
+model Member : Owner @noTime @unique(fields: ["账号", teamId]) @index(fields: [teamId, 账号]) {
+  id: Int @id
+  teamId: Int
+}
+model Other { 账号: String }`
+	text, pos := markedPosition(t, declaration)
+	srv, out := newTestServer()
+	doc := srv.docs.Open(uri, 1, text)
+	refs := requestFieldReferences(t, srv, out, uri, pos, false)
+	for i, marked := range []string{strings.Replace(text, `"账号"`, `"|账号"`, 1), strings.Replace(text, ", 账号]", ", |账号]", 1)} {
+		expected := expectedLocation(t, uri, marked, "账号")
+		if len(refs) != 2 || refs[i] != expected {
+			t.Fatalf("key references: %+v", refs)
+		}
+		if p := srv.resolveDefinition(doc, "账号", expected.Range.Start); p == nil || p.Offset != strings.Index(text, "账号") {
+			t.Fatalf("wrong inherited definition: %+v", p)
+		}
+		if hover := srv.resolveHover(doc, "账号", expected.Range.Start); !strings.Contains(hover, "Owner.账号") {
+			t.Fatalf("wrong field hover: %q", hover)
+		}
+		if got := requestFieldReferences(t, srv, out, uri, expected.Range.Start, true); len(got) != 3 {
+			t.Fatalf("missing references from key site: %+v", got)
+		}
+	}
+}
+
 func TestRelationReferencesFromUnopenedFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "demo #1", "origin", "users")
 	if err := os.MkdirAll(dir, 0755); err != nil {

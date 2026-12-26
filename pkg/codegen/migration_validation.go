@@ -45,7 +45,11 @@ func validateMigrationOperation(op DiffOp, desired *SchemaState, v *sqlNameValid
 		}
 		return validateColumnTransition(op.Model, op.Column, op.OldColumn, op.NewColumn)
 	case AddIndex, DropIndex:
-		return validateMigrationIndex(op.Index, v)
+		var model *ModelState
+		if op.Kind == AddIndex && desired != nil {
+			model = desired.Models[op.Model]
+		}
+		return validateMigrationIndex(op.Table, op.Index, model, v)
 	default:
 		return fmt.Errorf("unknown migration operation %d", op.Kind)
 	}
@@ -61,29 +65,59 @@ func validateMigrationColumn(table, name string, column *ColumnState, v *sqlName
 	if column.Encrypted && (column.Default != "" || column.Unique || column.PK || column.Serial || column.Type != v.dialect.ColumnType("String", false, nil)) {
 		return fmt.Errorf("migration column %q with @encrypt must be an unkeyed String without a database default", name)
 	}
+	if column.PK || column.Unique {
+		if err := v.validateKeyType(name, column.Type); err != nil {
+			return err
+		}
+	}
 	if column.separateUnique() {
 		return v.validateName(v.dialect.UniqueConstraintName(table, name), "unique constraint")
 	}
 	return nil
 }
 
-func validateMigrationIndex(index *lux.IndexInfo, v *sqlNameValidation) error {
+func (v *sqlNameValidation) validateKeyType(column, typ string) error {
+	if validator, ok := v.dialect.(lux.KeyColumnValidator); ok {
+		if err := validator.ValidateKeyColumn(typ); err != nil {
+			return fmt.Errorf("key column %q: %w", column, err)
+		}
+	}
+	return nil
+}
+
+func validateMigrationIndex(table string, index *lux.IndexInfo, model *ModelState, v *sqlNameValidation) error {
 	if index == nil {
 		return fmt.Errorf("migration index requires a definition")
 	}
 	if err := v.validateName(index.Name, "migration index"); err != nil {
 		return err
 	}
-	if index.Kind < lux.BTreeIndex || index.Kind > lux.CompositeIndex {
+	if index.Kind < lux.BTreeIndex || index.Kind > lux.CompositeUnique {
 		return fmt.Errorf("unknown index kind %d", index.Kind)
 	}
-	if len(index.Columns) == 0 || index.Kind == lux.SearchIndex && len(index.Columns) != 1 {
-		return fmt.Errorf("index %q has an invalid column count", index.Name)
+	if err := v.validateIndexShape(table, index); err != nil {
+		return err
 	}
 	for _, column := range index.Columns {
 		if err := v.validateName(column, "index column"); err != nil {
 			return err
 		}
+		if model == nil {
+			continue
+		}
+		col := model.Columns[column]
+		if col == nil {
+			return fmt.Errorf("index %q refers to missing column %q", index.Name, column)
+		}
+		if orderedIndex(index.Kind) {
+			if err := v.validateKeyType(column, col.Type); err != nil {
+				return err
+			}
+		}
+	}
+	// Corrupt state must never turn a composite key drop into a primary key drop.
+	if index.Kind == lux.CompositeUnique && index.Name != v.dialect.GeneratedIdentifier(modelIndexName(index.Kind, table, index.Columns)) {
+		return fmt.Errorf("invalid composite unique constraint metadata for %q", index.Name)
 	}
 	return nil
 }
@@ -111,16 +145,11 @@ func validateMigrationCreate(op DiffOp, desired *SchemaState, v *sqlNameValidati
 		}
 	}
 	for _, index := range model.Indexes {
-		if err := validateMigrationIndex(&index, v); err != nil {
+		if err := validateMigrationIndex(model.Table, &index, model, v); err != nil {
 			return err
 		}
 		if err := v.addRelation(index.Name, "index on "+op.Model); err != nil {
 			return err
-		}
-		for _, column := range index.Columns {
-			if _, exists := model.Columns[column]; !exists {
-				return fmt.Errorf("index %q refers to missing column %q", index.Name, column)
-			}
 		}
 	}
 	return nil

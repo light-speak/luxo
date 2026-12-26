@@ -256,7 +256,11 @@ func (d Dialect) AddUnique(table, column string) string {
 }
 
 func (d Dialect) DropUnique(table, column string) string {
-	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;\n", d.QuoteIdentifier(table), d.QuoteIdentifier(d.UniqueConstraintName(table, column)))
+	return d.dropConstraint(table, d.UniqueConstraintName(table, column))
+}
+
+func (d Dialect) dropConstraint(table, name string) string {
+	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;\n", d.QuoteIdentifier(table), d.QuoteIdentifier(name))
 }
 
 // RenameUnique keeps generated constraint and backing-index identity in sync.
@@ -282,9 +286,28 @@ func (d Dialect) CreateIndexSQL(idx lux.IndexInfo, table string) string {
 		return fmt.Sprintf("CREATE INDEX %s ON %s USING brin(%s);\n", index, table, cols)
 	case lux.UniqueIndex:
 		return fmt.Sprintf("CREATE UNIQUE INDEX %s ON %s (%s);\n", index, table, cols)
+	case lux.CompositeUnique:
+		return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s);\n", table, index, cols)
 	default: // BTreeIndex, CompositeIndex
 		return fmt.Sprintf("CREATE INDEX %s ON %s (%s);\n", index, table, cols)
 	}
+}
+
+func (Dialect) ValidateKeyColumn(columnType string) error {
+	if strings.EqualFold(columnType, "POINT") {
+		return fmt.Errorf("PostgreSQL POINT has no default B-tree operator class")
+	}
+	return nil
+}
+
+// MaxIndexColumns is max_index_keys for standard PostgreSQL builds.
+func (Dialect) MaxIndexColumns() int { return 32 }
+
+func (d Dialect) DropIndexSQL(idx lux.IndexInfo, table string) string {
+	if idx.Kind == lux.CompositeUnique {
+		return d.dropConstraint(table, idx.Name)
+	}
+	return d.DropIndex(idx.Name)
 }
 
 func (d Dialect) DropIndex(index string) string {

@@ -55,7 +55,12 @@ func (r *migrationOperation) verifySchemaKeys(ctx context.Context, tables map[st
 			names = append(names, name)
 		}
 		for _, index := range keys.Indexes {
-			expected = append(expected, schemaKeyDefinition{schemaKey{table, index.Name, schemaIndex}, index})
+			kind := schemaIndex
+			if index.Kind == lux.CompositeUnique {
+				// Match the owning constraint and compare the ordered backing index.
+				kind, index.Kind = schemaUnique, lux.UniqueIndex
+			}
+			expected = append(expected, schemaKeyDefinition{schemaKey{table, index.Name, kind}, index})
 			names = append(names, index.Name)
 		}
 	}

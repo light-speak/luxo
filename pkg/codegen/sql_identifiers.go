@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -83,10 +84,17 @@ func (v *sqlNameValidation) validateModel(model *ast.ModelDecl, enums map[string
 	}
 	table := modelTableName(model.Name)
 	for _, field := range model.Fields {
-		if field.Type == nil || field.Type.IsList || field.Computed != nil || isRelationField(field, enums) || !hasDirective(field.Directives, "unique") {
+		if field.Type == nil || field.Type.IsList || field.Computed != nil || isRelationField(field, enums) {
 			continue
 		}
-		if primary, _, _ := inferred.ColumnKeyDirectives(field.Directives); primary {
+		primary, _, _ := inferred.ColumnKeyDirectives(field.Directives)
+		if !primary && !hasDirective(field.Directives, "unique") {
+			continue
+		}
+		if err := v.validateKeyField(model.Name, field); err != nil {
+			return err
+		}
+		if primary {
 			continue
 		}
 		name := v.dialect.UniqueConstraintName(table, databaseFieldColumnName(field.Name))
@@ -95,13 +103,77 @@ func (v *sqlNameValidation) validateModel(model *ast.ModelDecl, enums map[string
 		}
 	}
 	for _, index := range collectIndexes(model, table, v.dialect) {
+		if err := v.validateIndexShape(table, &index); err != nil {
+			return err
+		}
 		if err := v.addRelation(index.Name, "index on "+model.Name); err != nil {
 			return err
 		}
 		for _, column := range index.Columns {
-			if _, exists := v.fields.columns[column]; !exists {
+			field, exists := v.fields.columns[column]
+			if !exists {
 				return fmt.Errorf("index %q refers to non-stored column %q", index.Name, column)
 			}
+			if orderedIndex(index.Kind) && field != nil {
+				if err := v.validateKeyField(model.Name, field); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func orderedIndex(kind lux.IndexKind) bool {
+	return kind != lux.SearchIndex && kind != lux.BrinIndex
+}
+
+// Unmodified scalar types and key markers cannot select a specialized storage
+// type. Resolve changed column types through the same mapping used by DDL.
+func (v *sqlNameValidation) validateKeyField(owner string, field *ast.FieldDecl) error {
+	validator, ok := v.dialect.(lux.KeyColumnValidator)
+	if !ok || field.Type.IsList {
+		return nil
+	}
+	for _, d := range field.Directives {
+		switch d.Name {
+		case "id", "serial", "auto", "unique", "index", "filterable":
+			continue
+		}
+		infos, err := extractDirectiveInfos(field.Directives)
+		if err != nil {
+			return err
+		}
+		_, serial, automatic := inferred.ColumnKeyDirectives(field.Directives)
+		typ := v.dialect.ColumnType(field.Type.Name, serial || automatic && field.Type.Name == "Int", infos)
+		if err := validator.ValidateKeyColumn(typ); err != nil {
+			return fmt.Errorf("%s: key column %s.%s: %w", field.Pos, owner, field.Name, err)
+		}
+		break
+	}
+	return nil
+}
+
+func (v *sqlNameValidation) validateIndexShape(table string, key *lux.IndexInfo) error {
+	if len(key.Columns) == 0 || key.Kind == lux.SearchIndex && len(key.Columns) != 1 {
+		return fmt.Errorf("index %q has an invalid column count", key.Name)
+	}
+	if key.Kind != lux.CompositeUnique {
+		return nil
+	}
+	typed, ok := v.dialect.(lux.CompositeUniqueDialect)
+	if !ok {
+		return fmt.Errorf("dialect %q does not support model @unique on %q", v.dialect.Name(), table)
+	}
+	if limit := typed.MaxIndexColumns(); len(key.Columns) < 2 || len(key.Columns) > limit {
+		return fmt.Errorf("model @unique on %q requires 2..%d columns for %s", table, limit, typed.Name())
+	}
+	if key.Lang != "" {
+		return fmt.Errorf("unique constraint %q cannot have a search language", key.Name)
+	}
+	for i, column := range key.Columns {
+		if slices.Contains(key.Columns[:i], column) {
+			return fmt.Errorf("constraint %q repeats column %q", key.Name, column)
 		}
 	}
 	return nil
@@ -114,10 +186,13 @@ func (v *sqlNameValidation) validateManagedColumns(model *ast.ModelDecl) error {
 			continue
 		}
 		column := databaseFieldColumnName(field)
-		if previous, exists := v.fields.columns[column]; exists && previous != field {
-			return fmt.Errorf("%s field %q conflicts with managed database column %q for %s", model.Name, previous, column, field)
+		if previous, exists := v.fields.columns[column]; exists {
+			if previous.Name != field {
+				return fmt.Errorf("%s field %q conflicts with managed database column %q for %s", model.Name, previous.Name, column, field)
+			}
+			continue
 		}
-		v.fields.columns[column] = field
+		v.fields.columns[column] = nil
 	}
 	return nil
 }

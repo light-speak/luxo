@@ -60,6 +60,36 @@ func TestLookupRelationEndpointsUseTheirDeclaringIdentity(t *testing.T) {
 	}
 }
 
+func TestLookupModelKeyReferences(t *testing.T) {
+	const file = "origin/shop/keys.luxo"
+	const text = `model Base @noTime { accountId: String }
+model Member : Base @noTime @unique(fields: ["accountId", teamId]) @index(fields: [teamId, accountId]) { id: Int @id teamId: Int }
+model Elsewhere @noTime @unique(fields: [accountId, tag]) { id: Int @id accountId: String tag: Int }`
+	result := analyze(t, source{file, text})
+	for _, owner := range []string{"Base", "Member"} {
+		usage := Lookup(result, "shop", owner, "accountId")
+		if len(usage.Sites) != 2 || usage.Incomplete || len(usage.Entries) != 0 {
+			t.Fatalf("unexpected uses of %s.accountId: %+v", owner, usage)
+		}
+		for i, expected := range []struct{ kind, columns, fragment string }{
+			{"unique", "accountId, teamId", `accountId", teamId`},
+			{"index", "teamId, accountId", "accountId])"},
+		} {
+			site := usage.Sites[i]
+			if site.Kind != expected.kind || site.Subject != "shop.Member("+expected.columns+")" || site.File != file {
+				t.Fatalf("wrong key: %+v", site)
+			}
+			got, ok := FieldToken(siteTokenStream(t, text), site, "accountId")
+			if !ok || got.Pos.Offset != strings.Index(text, expected.fragment) {
+				t.Fatalf("imprecise field reference: %+v, %v", got, ok)
+			}
+		}
+	}
+	if usage := Lookup(result, "shop", "Member", "id"); len(usage.Sites) != 0 {
+		t.Fatalf("invented key reference: %+v", usage)
+	}
+}
+
 func TestLookupFederatedRelationUsesBothModules(t *testing.T) {
 	const declaration = "extend User { id: Int memberships: [Membership] @by(id -> userId) }\n" +
 		"model Membership @noTime {id: Int @id userId: Int}"

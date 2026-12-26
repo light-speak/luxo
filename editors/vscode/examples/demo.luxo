@@ -135,7 +135,7 @@ model Message {
 }
 
 /// 聊天室成员 / Room Member
-model RoomMember {
+model RoomMember @unique(fields: [roomId, userId]) {
   id:     Int
   roomId: Int
   userId: Int

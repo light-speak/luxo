@@ -1,11 +1,34 @@
 package sourcecontext
 
 import (
+	"strings"
+
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
 )
+
+// Model declarations reference columns without reading a row or reaching an API.
+func (a *analysis) scanModelKeys(module string, model *ast.ModelDecl) {
+	for _, directive := range model.Directives {
+		fields := directive.IndexFields()
+		for _, field := range fields {
+			if ast.IndexFieldName(field) != a.field.Name || !a.hasField(a.result.Types[model.Name]) {
+				continue
+			}
+			columns := make([]string, len(fields))
+			for i, item := range fields {
+				columns[i] = ast.IndexFieldName(item)
+			}
+			pos := field.GetPos()
+			a.usage.Sites = append(a.usage.Sites, Site{
+				File: pos.File, Position: pos, Kind: directive.Name,
+				Subject: module + "." + model.Name + "(" + strings.Join(columns, ", ") + ")",
+			})
+		}
+	}
+}
 
 func (a *analysis) canReferenceRelation() bool {
 	typ := a.field.Type

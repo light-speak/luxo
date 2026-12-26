@@ -253,15 +253,17 @@ func decimalListColumnType(f *ast.FieldDecl, dialect lux.Dialect) (string, error
 func collectIndexes(m *ast.ModelDecl, table string, dialect lux.Dialect) []lux.IndexInfo {
 	var indexes []lux.IndexInfo
 
-	// Model-level @index(fields: [...]) → composite index
+	// Model keys preserve the declared order of the physical index.
 	for _, d := range m.Directives {
-		if d.Name == "index" {
-			cols := extractIndexFields(d)
-			if len(cols) > 0 {
-				name := "idx_" + table + "_" + strings.Join(cols, "_")
-				indexes = append(indexes, lux.IndexInfo{Name: name, Kind: lux.CompositeIndex, Columns: cols})
-			}
+		if d.Name != "index" && d.Name != "unique" {
+			continue
 		}
+		cols := extractIndexFields(d)
+		kind := lux.CompositeIndex
+		if d.Name == "unique" {
+			kind = lux.CompositeUnique
+		}
+		indexes = append(indexes, lux.IndexInfo{Name: modelIndexName(kind, table, cols), Kind: kind, Columns: cols})
 	}
 
 	// Field-level directives
@@ -295,7 +297,15 @@ func collectIndexes(m *ast.ModelDecl, table string, dialect lux.Dialect) []lux.I
 	return indexes
 }
 
-// extractIndexFields extracts field names from @index(fields: [name, email]).
+func modelIndexName(kind lux.IndexKind, table string, columns []string) string {
+	prefix := "idx_"
+	if kind == lux.CompositeUnique {
+		prefix = "uq_"
+	}
+	return prefix + table + "_" + strings.Join(columns, "_")
+}
+
+// extractIndexFields converts stored field names to column names.
 func extractIndexFields(d *ast.Directive) []string {
 	fields := d.IndexFields()
 	if len(fields) == 0 {
@@ -695,11 +705,18 @@ func generateOpSQL(upB, downB *strings.Builder, op DiffOp, desired *SchemaState,
 		generateAlterColumnSQL(upB, downB, op, d)
 	case AddIndex:
 		upB.WriteString(d.CreateIndexSQL(*op.Index, op.Table))
-		downB.WriteString(d.DropIndex(op.Index.Name))
+		downB.WriteString(dropIndexSQL(d, op))
 	case DropIndex:
-		upB.WriteString(d.DropIndex(op.Index.Name))
+		upB.WriteString(dropIndexSQL(d, op))
 		downB.WriteString(d.CreateIndexSQL(*op.Index, op.Table))
 	}
+}
+
+func dropIndexSQL(d lux.Dialect, op DiffOp) string {
+	if typed, ok := d.(lux.CompositeUniqueDialect); ok {
+		return typed.DropIndexSQL(*op.Index, op.Table)
+	}
+	return d.DropIndex(op.Index.Name)
 }
 
 func generateAddColumnSQL(b *strings.Builder, table, name string, column *ColumnState, d lux.Dialect) {
@@ -887,6 +904,13 @@ func addSafetyWarnings(ops []DiffOp) []DiffOp {
 
 func classifyWarning(op *DiffOp) string {
 	switch op.Kind {
+	case AddIndex, DropIndex:
+		if op.Index != nil && op.Index.Kind == lux.CompositeUnique {
+			if op.Kind == DropIndex {
+				return "removing this constraint allows duplicate combinations"
+			}
+			return "existing duplicate combinations will block this migration"
+		}
 	case DropTable:
 		return "DANGEROUS: table and all data will be lost"
 	case DropColumn:

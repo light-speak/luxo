@@ -221,10 +221,10 @@ type Directive struct {
 	Body        *Block // @transform { ... }, @beforeSave { ... }
 }
 
-// IndexFields returns the references in a model-level @index(fields: [...]).
+// IndexFields returns the fields of a model-level @index or @unique.
 // Keep their source positions for diagnostics and preserve the declared order.
 func (d *Directive) IndexFields() []Expr {
-	if d == nil || d.Name != "index" || len(d.Args) != 1 || d.Args[0] == nil || d.Args[0].Name != "fields" {
+	if d == nil || (d.Name != "index" && d.Name != "unique") || len(d.Args) != 1 || d.Args[0] == nil || d.Args[0].Name != "fields" {
 		return nil
 	}
 	list, _ := d.Args[0].Value.(*ListExpr)

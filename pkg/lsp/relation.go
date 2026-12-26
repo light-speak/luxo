@@ -80,25 +80,32 @@ var directiveCatalog = sync.OnceValue(func() *[siteCount]struct{ plain, template
 	for _, name := range names {
 		d := semantic.LookupDirective(name)
 		plain := CompletionItem{Label: name, Kind: 14, Detail: "@" + name + " — " + d.Description}
-		template := plain
-		switch name {
-		case "by":
-			template.InsertText = "by(${1:localField} -> ${2:targetField})$0"
-		case "via":
-			template.InsertText = "via(${1:collection}.${2:member})$0"
-		}
-		if template.InsertText != "" {
-			template.Kind, template.InsertTextFormat = 15, 2
-		}
 		for site := range siteCount {
 			if site.accepts(d) {
 				catalog[site].plain = append(catalog[site].plain, plain)
-				catalog[site].templates = append(catalog[site].templates, template)
+				catalog[site].templates = append(catalog[site].templates, directiveTemplate(site, plain))
 			}
 		}
 	}
 	return &catalog
 })
+
+func directiveTemplate(site directiveSite, item CompletionItem) CompletionItem {
+	switch item.Label {
+	case "by":
+		item.InsertText = "by(${1:localField} -> ${2:targetField})$0"
+	case "via":
+		item.InsertText = "via(${1:collection}.${2:member})$0"
+	case "unique", "index":
+		if site == modelDirective {
+			item.InsertText = item.Label + "(fields: [${1:firstField}, ${2:secondField}])$0"
+		}
+	}
+	if item.InsertText != "" {
+		item.Kind, item.InsertTextFormat = 15, 2
+	}
+	return item
+}
 
 // Skip complete modifiers while looking back to the declared field type.
 func precedingAnnotation(tokens []token.Token, at int) (int, directiveSite, bool) {
@@ -421,7 +428,7 @@ func (s *Server) annotationCompletions(doc *Document, c editorCursor) ([]Complet
 		if !found {
 			return nil, true
 		}
-		withSnippet := s.snippets.Load() && !strings.HasPrefix(strings.TrimLeft(c.source[c.end:], " \t"), "(")
+		withSnippet := s.snippets.Load() && !hasDirectiveArguments(tokens, index, c.end)
 		return directiveCompletions(annotationSite(doc, tokens, index), c.prefix(), withSnippet), true
 	}
 	query, ok := relationQueryAt(doc, c)
@@ -429,6 +436,17 @@ func (s *Server) annotationCompletions(doc *Document, c editorCursor) ([]Complet
 		return nil, false
 	}
 	return query.complete(c.prefix()), true
+}
+
+// Ignore whitespace and comments without rescanning the document. The cursor
+// may be inside the name or immediately after a bare '@'.
+func hasDirectiveArguments(tokens []token.Token, at, end int) bool {
+	i := at + 1
+	if i < len(tokens) && tokens[i].Pos.Offset < end {
+		i++
+	}
+	i = token.SkipComments(tokens, i)
+	return i < len(tokens) && tokens[i].Type == token.LParen
 }
 
 // During debounce the document carries tokens from the last published version.
@@ -808,10 +826,17 @@ func (q relationQuery) complete(prefix string) []CompletionItem {
 func relationReference(doc *Document, pos Position, word string) (string, *ast.FieldDecl, bool) {
 	cursor, _ := cursorAt(doc.Content, pos)
 	q, handled := relationQueryAt(doc, cursor)
-	if !handled {
-		return "", nil, false
-	}
 	source := q.candidates()
+	if !handled {
+		source = modelKeyOwner(doc, cursor, word)
+		if source == nil {
+			return "", nil, false
+		}
+		if len(source.Parents) != 0 {
+			q.models = inferred.Models(doc.Result.Files)
+			source = q.models[source.Name]
+		}
+	}
 	field := relationField(source, word)
 	if field == nil {
 		return "", nil, true
@@ -823,4 +848,25 @@ func relationReference(doc *Document, pos Position, word string) (string, *ast.F
 		}
 	}
 	return name, field, true
+}
+
+func modelKeyOwner(doc *Document, cursor editorCursor, word string) *ast.ModelDecl {
+	if doc.File == nil || doc.Result == nil || doc.analysisRevision == 0 {
+		return nil
+	}
+	offset := cursor.start
+	if cursor.after('"') {
+		offset--
+	}
+	model := declarationBefore(doc.File.Models, offset, func(m *ast.ModelDecl) int { return m.Pos.Offset })
+	if model == nil {
+		return nil
+	}
+	key := declarationBefore(model.Directives, offset, func(d *ast.Directive) int { return d.Pos.Offset })
+	for _, item := range key.IndexFields() {
+		if item.GetPos().Offset == offset && ast.IndexFieldName(item) == word {
+			return model
+		}
+	}
+	return nil
 }

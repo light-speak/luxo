@@ -4,7 +4,7 @@ model Account @noTime {
   teams: [Team] @via(memberships.team)
 }
 
-model Membership @noTime {
+model Membership @noTime @unique(fields: [accountId, teamId]) {
   id: Int @id
   accountId: Int
   teamId: Int

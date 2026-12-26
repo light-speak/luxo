@@ -103,6 +103,7 @@ func (a *analysis) index(files []*ast.File) []callable {
 			if len(model.Scopes) != 0 && a.hasField(a.result.Types[model.Name]) {
 				a.usage.Incomplete = true
 			}
+			a.scanModelKeys(module, model)
 			if relationSites {
 				a.scanRelationFields(module, model.Name, model.Fields, false)
 			}

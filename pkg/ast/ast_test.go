@@ -397,8 +397,11 @@ func TestViaFields(t *testing.T) {
 func TestIndexFieldReferences(t *testing.T) {
 	items := []Expr{&Ident{Name: "userId"}, &Literal{Kind: token.String, Value: "groupId"}}
 	d := &Directive{Name: "index", Args: []*NamedArg{{Name: "fields", Value: &ListExpr{Items: items}}}}
-	if got := d.IndexFields(); len(got) != 2 || IndexFieldName(got[0]) != "userId" || IndexFieldName(got[1]) != "groupId" {
-		t.Fatal(got)
+	for _, name := range []string{"index", "unique"} {
+		d.Name = name
+		if got := d.IndexFields(); len(got) != 2 || IndexFieldName(got[0]) != "userId" || IndexFieldName(got[1]) != "groupId" {
+			t.Fatalf("@%s lost ordered fields: %v", name, got)
+		}
 	}
 	for _, bad := range []*Directive{nil, {Name: "index"}, {Name: "other", Args: d.Args}, {Name: "index", Args: []*NamedArg{nil}}, {Name: "index", Args: []*NamedArg{{Name: "other", Value: d.Args[0].Value}}}, {Name: "index", Args: []*NamedArg{{Name: "fields", Value: items[0]}}}} {
 		if bad.IndexFields() != nil {
