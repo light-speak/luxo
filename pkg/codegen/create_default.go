@@ -19,7 +19,7 @@ func preparedCreateDefaults(fields []*ast.FieldDecl, modelDirectives ...[]*ast.D
 }
 
 func requiresPreparedCreateDefault(field *ast.FieldDecl, modelDirectives ...[]*ast.Directive) bool {
-	return hasObjectDefault(field) && preparedMutationField(field) && !isAutoManaged(field, modelDirectives...)
+	return hasObjectDefault(field) && (preparedMutationField(field) || validatesWrite(field)) && !isAutoManaged(field, modelDirectives...)
 }
 
 // Presence comes from actual bound columns, including trusted raw Set calls.

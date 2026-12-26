@@ -786,6 +786,65 @@ func TestInheritedStorageValidationAcrossModules(t *testing.T) {
 	}
 }
 
+func TestUnsupportedColumnTypeDirectives(t *testing.T) {
+	for _, sample := range []struct{ field, hint string }{
+		{"code: String @length(26)", "use String @varchar(n)"},
+		{"key: String? @uuid", "use the UUID type"},
+		{"keys: [String] @uuid", "use the UUID type"},
+	} {
+		t.Run(sample.field, func(t *testing.T) {
+			file := parseFileWithName(t, "model Record @noTime { "+sample.field+" }", "origin/record/main.luxo")
+			position := file.Models[0].Fields[0].Directives[0].Pos
+			result := analyzeModules(t, []*ast.File{file})
+			if len(result.Errors) != 1 || result.Errors[0].Pos != position {
+				t.Fatalf("expected one diagnostic at %v, got %v", position, result.Errors)
+			}
+			expectError(t, result, sample.hint)
+		})
+	}
+}
+
+func TestUnsupportedColumnTypeDirectiveOnInheritedField(t *testing.T) {
+	common := parseFileWithName(t, `interface RecordFields { code: String @length(26) }
+type AliasFields { key: String @uuid }`, "origin/common/types.luxo")
+	model := parseFileWithName(t, `model Record : RecordFields, AliasFields @noTime { id: Int @id }`, "origin/record/main.luxo")
+	result := analyzeModules(t, []*ast.File{model, common})
+	if len(result.Errors) != 2 {
+		t.Fatalf("expected both inherited column diagnostics, got %v", result.Errors)
+	}
+	for _, position := range []int{common.Interfaces[0].Fields[0].Directives[0].Pos.Offset, common.Types[0].Fields[0].Directives[0].Pos.Offset} {
+		found := false
+		for _, diagnostic := range result.Errors {
+			found = found || (diagnostic.Pos.File == common.Name && diagnostic.Pos.Offset == position)
+		}
+		if !found {
+			t.Errorf("missing inherited directive diagnostic at offset %d in %s", position, common.Name)
+		}
+	}
+}
+
+func TestProjectionOnlyIndexDirectives(t *testing.T) {
+	owner := parseFileWithName(t, `model Account @noTime { id: Int @id email: String changedAt: DateTime }`, "origin/accounts/model.luxo")
+	consumer := parseFileWithName(t, `extend Account { email: String @index @unique @length(40) @uuid changedAt: DateTime @brin }`, "origin/reader/api.luxo")
+	directives := []string{"@index", "@unique", "@brin", "@length", "@uuid"}
+	for _, moduleIsolation := range []bool{false, true} {
+		result := AnalyzeWithOptions([]*ast.File{consumer, owner}, Options{ModuleIsolation: moduleIsolation})
+		if len(result.Errors) != len(directives) {
+			t.Fatalf("module isolation %t: expected diagnostics for %v, got %v", moduleIsolation, directives, result.Errors)
+		}
+		for _, directive := range directives[:3] {
+			expectError(t, result, directive+" cannot be declared on extend field 'Account.")
+		}
+		expectError(t, result, "@length has no effect")
+		expectError(t, result, "@uuid has no effect")
+		for _, diagnostic := range result.Errors {
+			if diagnostic.Pos.File != consumer.Name || !strings.Contains(diagnostic.Message, "owning model") {
+				t.Errorf("expected a diagnostic in %s with an owning model hint, got %v", consumer.Name, diagnostic)
+			}
+		}
+	}
+}
+
 func TestCrossModuleLoadUsesInheritedPrimaryKey(t *testing.T) {
 	owner := parseFileWithName(t, `model Base @noTime { key: UUID @id } model Product : Base @noTime { name: String }`, "origin/catalog/model.luxo")
 	for _, sample := range []struct {

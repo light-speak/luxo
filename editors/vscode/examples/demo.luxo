@@ -855,14 +855,14 @@ api checkAge(age: Int): String {
 // ============================================
 
 model Config @noTime {
-  key:   String @length(50)
+  key:   String @varchar(50)
   value: String
 }
 
 model Payment @soft {
   orderId:  Int      @bigint
   amount:   Float    @decimal(19, 4)
-  traceId:  String   @uuid
+  traceId:  UUID
   clientIp: String   @inet
   paidDate: DateTime @date
   paidTime: DateTime @time
@@ -968,14 +968,14 @@ use event { PostCreated }
 // ============================================
 
 model AppConfig @noTime {
-  key:   String @length(50)
+  key:   String @varchar(50)
   value: String
 }
 
 model Invoice @soft {
   seqId:     Int      @serial
   amount:    Float    @decimal(19, 4)
-  traceId:   String   @uuid
+  traceId:   UUID
   clientIp:  String   @inet
   issueDate: DateTime @date
   issueTime: DateTime @time

@@ -208,7 +208,7 @@ func (c *%[1]sClient) CreateMany() *%[1]sCreateManyBuilder {
 	return &%[1]sCreateManyBuilder{db: c.db, table: %[3]q}
 }
 
-`, name, mutationBase("Create", hasEncryptedFields(fields)), tableName, scanFn)
+`, name, mutationBase("Create", privateMutationStorage(fields)), tableName, scanFn)
 
 	// Count — returns total count (optionally with conditions)
 	if soft {
@@ -370,10 +370,11 @@ func (g *GeneratorContext) collectAutoFills(model string, fields []*ast.FieldDec
 
 func (g *GeneratorContext) generateCreateBuilder(b *strings.Builder, name string, fields []*ast.FieldDecl, enums map[string]bool, modelDirectives ...[]*ast.Directive) {
 	encrypted := hasEncryptedFields(fields)
+	private := encrypted || hasWriteChecks(fields)
 	fmt.Fprintf(b, `// %[1]sCreateBuilder builds an INSERT statement.
 type %[1]sCreateBuilder struct {
 	%[2]spg.CreateBase[%[1]s]
-`, name, mutationBaseDecl(encrypted))
+`, name, mutationBaseDecl(private))
 	setters := mutationSetterFields(fields, nil, false, modelDirectives...)
 	generateMutationSlots(b, setters)
 	fallible := hasFallibleSave(setters)
@@ -382,17 +383,17 @@ type %[1]sCreateBuilder struct {
 	}
 	b.WriteString("}\n\n")
 	for _, f := range setters {
-		g.generateMutationSetter(b, name, "Create", f, fallible, encrypted)
+		g.generateMutationSetter(b, name, "Create", f, fallible, private)
 	}
 
 	autoFills := g.collectAutoFills(name, fields, "create", modelDirectives...)
 	defaults := preparedCreateDefaults(fields, modelDirectives...)
-	if len(autoFills) > 0 || fallible || len(defaults) > 0 || encrypted {
+	if len(autoFills) > 0 || fallible || len(defaults) > 0 || private {
 		fmt.Fprintf(b, "func (b *%sCreateBuilder) Exec(ctx context.Context) (*%s, error) {\n", name, name)
 		if fallible {
 			b.WriteString("\tif b._prepareErr != nil { return nil, b._prepareErr }\n")
 		}
-		writeStringParts(b, "\tcreate := b.", mutationBase("Create", encrypted), "\n")
+		writeStringParts(b, "\tcreate := b.", mutationBase("Create", private), "\n")
 		if len(defaults) > 0 {
 			g.generatePreparedCreateDefaults(b, name, defaults, enums)
 		}
@@ -558,10 +559,11 @@ func (g *GeneratorContext) generateUpdateBuilder(b *strings.Builder, name string
 	}
 
 	encrypted := hasEncryptedFields(fields)
+	private := encrypted || hasWriteChecks(fields)
 	fmt.Fprintf(b, `// %[1]sUpdateBuilder builds an UPDATE statement.
 type %[1]sUpdateBuilder struct {
 	%[2]spg.UpdateBase[%[1]s, %[3]s]
-`, name, mutationBaseDecl(encrypted), idType)
+`, name, mutationBaseDecl(private), idType)
 	setters := mutationSetterFields(fields, primaryKey, true, modelDirectives...)
 	generateMutationSlots(b, setters)
 	fallible := hasFallibleSave(setters)
@@ -575,22 +577,22 @@ func new%[1]sUpdateBuilder(db *pg.DB, table string, id %[2]s) *%[1]sUpdateBuilde
 	return &%[1]sUpdateBuilder{%[3]s: pg.UpdateBase[%[1]s, %[2]s]{Db: db, Table: table, IDColumn: %[4]q, ID: id, Scan: %[5]s}}
 }
 
-`, name, idType, mutationBase("Update", encrypted), idColumn, scanFn)
+`, name, idType, mutationBase("Update", private), idColumn, scanFn)
 
 	// Generate Set methods — skip auto-managed, @immutable, @internal, computed, relation
 	for _, f := range setters {
-		g.generateMutationSetter(b, name, "Update", f, fallible, encrypted)
+		g.generateMutationSetter(b, name, "Update", f, fallible, private)
 	}
 
 	// Auto-fill updatedAt on update
 	updatedAt := automaticUpdateField(fields, modelDirectives...)
-	if updatedAt != nil || fallible || encrypted {
+	if updatedAt != nil || fallible || private {
 		fmt.Fprintf(b, "func (b *%sUpdateBuilder) Exec(ctx context.Context) (*%s, error) {\n", name, name)
-		g.writeUpdatePreparation(b, name, updatedAt, fallible, encrypted)
+		g.writeUpdatePreparation(b, name, updatedAt, fallible, private)
 		writeReturningExec(b, "update", false, encrypted)
 		fmt.Fprintf(b, "}\n\n")
 		fmt.Fprintf(b, "func (b *%sUpdateBuilder) ExecWhere(ctx context.Context, conditions ...lux.Condition) (*%s, error) {\n", name, name)
-		g.writeUpdatePreparation(b, name, updatedAt, fallible, encrypted)
+		g.writeUpdatePreparation(b, name, updatedAt, fallible, private)
 		writeReturningExec(b, "update", true, encrypted)
 		b.WriteString("}\n\n")
 	}
@@ -603,11 +605,11 @@ func saveErrorField(fields []*ast.FieldDecl) string {
 	return ""
 }
 
-func (g *GeneratorContext) writeUpdatePreparation(b *strings.Builder, model string, timestamp *ast.FieldDecl, fallible, encrypted bool) {
+func (g *GeneratorContext) writeUpdatePreparation(b *strings.Builder, model string, timestamp *ast.FieldDecl, fallible, private bool) {
 	if fallible {
 		b.WriteString("\tif b._prepareErr != nil { return nil, b._prepareErr }\n")
 	}
-	writeStringParts(b, "\tupdate := b.", mutationBase("Update", encrypted), "\n")
+	writeStringParts(b, "\tupdate := b.", mutationBase("Update", private), "\n")
 	if timestamp != nil {
 		g.writeAutomaticSet(b, model, timestamp, "time.Now()", "update", "\t", "return nil, err")
 	}

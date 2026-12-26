@@ -1534,12 +1534,13 @@ func directiveDescription(name string) string {
 		"via": "`@via(memberships.team)`\n\nFollow a list of links, then one team on each link. Only selected paths are loaded. Both relations must be directly accessible in this module.\n\n先取关联列表，再沿每条记录上的单对象关系读取目标。只读投影，不新增数据库列。",
 
 		// database type annotations
-		"length":   "`@length(n)` — PG: varchar(n), Go: string\n\n限制字符串长度",
+		"varchar":  "`@varchar(n)` — PG: varchar(n), Go: string\n\n声明限长文本列",
+		"length":   "Use `String @varchar(n)` for a bounded text column. `@length` has no effect on stored columns.\n\n请使用 `String @varchar(n)` 声明限长文本列。",
 		"serial":   "`@serial` — PG: serial (auto-increment), Go: int64\n\n自增主键",
 		"bigint":   "`@bigint` — PG: bigint, Go: int64\n\n大整数",
 		"smallint": "`@smallint` — PG: smallint, Go: int16\n\n小整数",
 		"decimal":  "`@decimal(p, s)` — PG: numeric(p,s), Go: decimal.Decimal\n\n高精度浮点",
-		"uuid":     "`@uuid` — PG: uuid, Go: string\n\nUUID 类型",
+		"uuid":     "Use the `UUID` type for a UUID column. `@uuid` has no effect on stored columns.\n\n请使用 `UUID` 类型声明 UUID 列。",
 		"inet":     "`@inet` — PG: inet, Go: string\n\nIP 地址类型",
 		"point":    "`@point` — PG: point, Go: [2]float64\n\n地理坐标",
 		"date":     "`@date` — PG: date, Go: time.Time\n\n仅日期",
@@ -1593,7 +1594,7 @@ func builtinTypeDescription(name string) string {
 	descriptions := map[string]string{
 		"Int":      "```\nInt\n```\n\nGo: `int64` | PG: `integer`\n\nAnnotations: `@serial` (auto-increment), `@bigint`, `@smallint`",
 		"Float":    "```\nFloat\n```\n\nGo: `float64` | PG: `double precision`\n\nAnnotations: `@decimal(p, s)` → PG numeric",
-		"String":   "```\nString\n```\n\nGo: `string` | PG: `text`\n\nAnnotations: `@length(n)` → varchar(n), `@uuid`, `@inet`",
+		"String":   "```\nString\n```\n\nGo: `string` | PG: `text`\n\nAnnotations: `@varchar(n)` → varchar(n), `@inet`",
 		"Boolean":  "```\nBoolean\n```\n\nGo: `bool` | PG: `boolean`",
 		"DateTime": "```\nDateTime\n```\n\nGo: `time.Time` | PG: `timestamptz`\n\nAnnotations: `@date` → date only, `@time` → time only",
 		"Duration": "```\nDuration\n```\n\nGo: `time.Duration` | PG: `interval`\n\nLiterals: `7d`, `5m`, `1h`, `30s`, `500ms`",

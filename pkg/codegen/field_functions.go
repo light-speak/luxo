@@ -191,7 +191,7 @@ func fallibleSave(field *ast.FieldDecl) bool {
 
 func hasFallibleSave(fields []*ast.FieldDecl) bool {
 	for _, field := range fields {
-		if fallibleSave(field) || hasDirective(field.Directives, "hash") || encryptedField(field) {
+		if checkedSave(field) || hasDirective(field.Directives, "hash") || encryptedField(field) {
 			return true
 		}
 	}
@@ -261,7 +261,7 @@ func writeSaveFunctionImports(b *strings.Builder, packages generatedImports) {
 	if packages.has("luxocrypto") {
 		b.WriteString("\tluxocrypto \"github.com/light-speak/luxo/pkg/lux/crypto\"\n")
 	}
-	writeOptionalStandardImports(b, packages, "strings", "strconv", "math", "slices", "sync")
+	writeOptionalStandardImports(b, packages, "strings", "strconv", "math", "slices", "sync", "regexp")
 	if packages.has("errors") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
 	}

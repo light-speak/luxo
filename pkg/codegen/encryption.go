@@ -88,9 +88,9 @@ func writePrepareEncryption(b *strings.Builder, model string, field *ast.FieldDe
 }
 
 // Keep raw driver state private for protected models. Otherwise Go's
-// promoted Set method could insert plaintext without a typed setter.
-func mutationBase(kind string, encrypted bool) string {
-	if encrypted {
+// promoted Set method could skip a validator or insert plaintext.
+func mutationBase(kind string, private bool) string {
+	if private {
 		return "storage"
 	}
 	if kind == "Create" {
@@ -99,15 +99,15 @@ func mutationBase(kind string, encrypted bool) string {
 	return "UpdateBase"
 }
 
-func mutationBaseDecl(encrypted bool) string {
-	if encrypted {
+func mutationBaseDecl(private bool) string {
+	if private {
 		return "storage "
 	}
 	return ""
 }
 
-func mutationSets(encrypted bool) string {
-	if encrypted {
+func mutationSets(private bool) string {
+	if private {
 		return "storage.Sets"
 	}
 	return "Sets"

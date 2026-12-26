@@ -1048,7 +1048,7 @@ func generateCreateHandler(b *strings.Builder, m *ast.ModelDecl, apiName string,
 	}
 	fields := mutationInputFields(m, enums, false)
 	for _, field := range fields {
-		generateMutationInputRead(b, field, "\t\t", enums, false)
+		generateMutationInputRead(b, field, "\t\t", enums, false, m.Name)
 	}
 	fmt.Fprintf(b, "\t\tbuilder := app.%s.Create()\n", name)
 	for _, field := range fields {
@@ -1077,7 +1077,7 @@ func (g *GeneratorContext) generateUpdateHandler(b *strings.Builder, m *ast.Mode
 	}
 	writeParamID(b, idType, "\t\t")
 	for _, field := range fields {
-		generateMutationInputRead(b, field, "\t\t", enums, true)
+		generateMutationInputRead(b, field, "\t\t", enums, true, m.Name)
 	}
 	owned := modelOwnershipField(m) != nil
 	if owned {
@@ -1128,7 +1128,7 @@ func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl,
 		if encryptedInput {
 			b.WriteString("\t\t\tif builder._prepareErr != nil {return builder._prepareErr}\n")
 		}
-		writeStringParts(b, "\t\t\tif len(builder.", mutationSets(hasEncryptedFields(m.Fields)), ") != 0 {\n")
+		writeStringParts(b, "\t\t\tif len(builder.", mutationSets(privateMutationStorage(m.Fields)), ") != 0 {\n")
 		indent = "\t\t\t\t"
 	}
 	if owned {
@@ -2256,8 +2256,7 @@ func scanModelsForJSON(models []*ast.ModelDecl) bool {
 	return false
 }
 
-// generateFieldValidation generates validation code for field directives.
-// Runs after param extraction, before setter call.
+// Emit the business-value checks shared by every typed write.
 func generateFieldValidation(b *strings.Builder, f *ast.FieldDecl, varName, indent string) {
 	isString := f.Type != nil && f.Type.Name == "String"
 	if isString {
@@ -2291,13 +2290,6 @@ func generateStringValidation(b *strings.Builder, f *ast.FieldDecl, varName, ind
 					fmt.Sprintf("len(%s) > %s", varName, compileNumericLiteral(lit)), "too long, max "+lit.Value)
 			}
 		}
-		if d.Name == "pattern" && len(d.Args) > 0 {
-			if lit, ok := d.Args[0].Value.(*ast.Literal); ok {
-				fmt.Fprintf(b, "%sif matched, _ := regexp.MatchString(%q, %s); !matched {\n", indent, lit.Value, varName)
-				fmt.Fprintf(b, "%s\treturn errors.BadRequest.WithData(errors.ParamError{Param: %q, Error: \"invalid format\"})\n", indent, name)
-				fmt.Fprintf(b, "%s}\n", indent)
-			}
-		}
 	}
 }
 
@@ -2307,6 +2299,11 @@ func generateNumericValidation(b *strings.Builder, f *ast.FieldDecl, varName, in
 			minimum, minLabel, minOk := numericValidationBound(d.Args[0].Value)
 			maximum, maxLabel, maxOk := numericValidationBound(d.Args[1].Value)
 			if minOk && maxOk {
+				if f.Type != nil && f.Type.Name == "Float" {
+					writeValidationCheckParts(b, indent, f.Name, "out of range ["+minLabel+", "+maxLabel+"]",
+						"!(", varName, ">=", minimum, "&&", varName, "<=", maximum, ")")
+					continue
+				}
 				writeValidationCheckParts(b, indent, f.Name, "out of range ["+minLabel+", "+maxLabel+"]",
 					varName, " < ", minimum, " || ", varName, " > ", maximum)
 			}

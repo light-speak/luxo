@@ -200,7 +200,7 @@ func (a *Analyzer) resolveModelFields(file *ast.File) {
 		for index, field := range m.Fields {
 			resolved := &fields[index]
 			a.fillFieldDecl(field, resolved, true)
-			a.validateStoredField(m.Name, field, resolved)
+			a.validateStoredField(m.Name, field, resolved, false)
 			a.registerDeclaredField(typ, resolved, "model", "模型")
 		}
 		a.validatePrimaryKeyFields(m)
@@ -211,7 +211,7 @@ func (a *Analyzer) resolveModelFields(file *ast.File) {
 }
 
 // Value and abstract declarations have no database relation or column mapping.
-func (a *Analyzer) validateStoredField(owner string, field *ast.FieldDecl, resolved *FieldInfo) {
+func (a *Analyzer) validateStoredField(owner string, field *ast.FieldDecl, resolved *FieldInfo, projection bool) {
 	if field.Computed != nil || resolved == nil || resolved.Type == nil {
 		return
 	}
@@ -223,12 +223,26 @@ func (a *Analyzer) validateStoredField(owner string, field *ast.FieldDecl, resol
 				a.addError(directive.Pos, "@%s cannot be applied to relation '%s.%s', use its stored key / 关系字段没有独立列，请在实际存储的关联键上声明", directive.Name, owner, field.Name)
 			}
 		}
-		return
 	case TypeCustom, TypeInterface, TypeSealed:
+		a.addError(field.Pos, "type '%s' has no database mapping for stored field '%s.%s'", resolved.Type.Name, owner, field.Name)
 	default:
-		return
+		a.validateColumnDirectives(owner, field, projection)
 	}
-	a.addError(field.Pos, "type '%s' has no database mapping for stored field '%s.%s'", resolved.Type.Name, owner, field.Name)
+}
+
+func (a *Analyzer) validateColumnDirectives(owner string, field *ast.FieldDecl, projection bool) {
+	for _, directive := range field.Directives {
+		switch directive.Name {
+		case "index", "unique", "brin":
+			if projection {
+				a.addError(directive.Pos, "@%s cannot be declared on extend field '%s.%s'. Put it on the stored field in the owning model / 请在所属模型的持久化字段上声明该注解", directive.Name, owner, field.Name)
+			}
+		case "length":
+			a.addError(directive.Pos, "@length has no effect on a stored column, use String @varchar(n) in the owning model / @length 对持久化列无效，请在所属模型使用 String @varchar(n) 声明限长文本列")
+		case "uuid":
+			a.addError(directive.Pos, "@uuid has no effect on a stored column, use the UUID type in the owning model / @uuid 对持久化列无效，请在所属模型使用 UUID 类型")
+		}
+	}
 }
 
 // Validate the effective model after inheritance and implicit fields are known.
@@ -300,7 +314,7 @@ func (a *Analyzer) validateInheritedStoredFields(model *ast.ModelDecl) {
 	}
 	for _, field := range model.Fields {
 		if field.Type != nil {
-			a.validateStoredField(model.Name, field, &FieldInfo{Type: a.types[field.Type.Name]})
+			a.validateStoredField(model.Name, field, &FieldInfo{Type: a.types[field.Type.Name]}, false)
 		}
 	}
 }
@@ -345,6 +359,10 @@ func (a *Analyzer) validateGeneratedInteger(model string, field *ast.FieldDecl) 
 	}
 	if hasModelDirective(field.Directives, "beforeSave") {
 		a.addError(field.Pos, "@beforeSave cannot run on a database-generated integer '%s.%s' / 数据库自增整数字段 '%s.%s' 无法执行 @beforeSave",
+			model, field.Name, model, field.Name)
+	}
+	if hasModelDirective(field.Directives, "range") {
+		a.addError(field.Pos, "@range cannot check a database-generated integer '%s.%s' / 无法在写入前对数据库自增整数字段 '%s.%s' 检查范围",
 			model, field.Name, model, field.Name)
 	}
 }
@@ -1339,7 +1357,7 @@ func (a *Analyzer) resolveExtendFields(file *ast.File) {
 				extendFields[ext.Name][f.Name] = f.Pos
 			}
 			fi := a.resolveFieldDecl(f)
-			a.validateStoredField(ext.Name, f, fi)
+			a.validateStoredField(ext.Name, f, fi, true)
 		}
 	}
 }
