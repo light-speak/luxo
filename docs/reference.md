@@ -67,6 +67,8 @@ Run `luxo migrate diff`, review the SQL, apply it with `luxo migrate up`, then r
 
 Use `@search` on a `String` or `String?` field for full-text search. A list of strings cannot use this index.
 
+Use `@auto` on `Int`, `UUID` or `UUID?` without an explicit default. For a string with a default, omit `@auto` so generated writes can validate the default value.
+
 Luxo checks the value produced by `@beforeSave` before hashing or encryption. For example, if the hook changes `10` to `11`, `@range(0, 10)` rejects the write. The same rule applies to generated CRUD, custom Luxo writes, typed Go builders, `save()` and `createMany()`. An invalid row prevents the batch from being sent. Omitted defaults are checked when applied. An omitted update field is left alone, and explicit `null` skips scalar checks on a nullable field.
 
 - `score: Int? @range(0, 100)` accepts both endpoints. Supply two ordered positional literals. Equal bounds are valid. `Int` requires integers, `Float` also accepts fractions and rejects NaN. A database-generated integer cannot have `@range`.

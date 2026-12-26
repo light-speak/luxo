@@ -22,6 +22,8 @@ const (
 	computedDirective
 	scalarField
 	scalarListField
+	autoIntegerField
+	autoUUIDField
 	numericField
 	stringField
 	encryptedStringField
@@ -44,7 +46,14 @@ func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 	if d.Contexts&semantic.OnField == 0 {
 		return false
 	}
+	if d.Name == "auto" {
+		return site == autoIntegerField || site == autoUUIDField
+	}
 	switch site {
+	case autoIntegerField:
+		site = numericField
+	case autoUUIDField:
+		site = scalarField
 	case encryptedStringField:
 		if d.Name == "encrypt" || semantic.EncryptionConflictsWithDirective(d.Name) {
 			return false
@@ -56,6 +65,10 @@ func (site directiveSite) accepts(d *semantic.DirectiveDef) bool {
 		}
 		site = stringField
 	}
+	return site.acceptsField(d)
+}
+
+func (site directiveSite) acceptsField(d *semantic.DirectiveDef) bool {
 	switch d.Name {
 	case "length", "uuid":
 		return false
@@ -242,7 +255,7 @@ func parsedFieldAnnotationSite(doc *Document, fields []*ast.FieldDecl, offset in
 	if !hasDirectiveAt(field.Directives, offset) {
 		return anyDirective
 	}
-	return fieldAnnotationSite(doc, field.Type.Name, site, field.Type.IsList, field.Type.Nullable)
+	return fieldAnnotationSite(doc, field.Type.Name, site, field.Type.IsList, field.Type.Nullable, field.Default != nil)
 }
 
 func resolvedAnnotationSite(doc *Document, tokens []token.Token, at int, site directiveSite) directiveSite {
@@ -378,15 +391,22 @@ func annotationSite(doc *Document, tokens []token.Token, at int) directiveSite {
 	if !field {
 		return anyDirective
 	}
-	return fieldAnnotationSite(doc, tokens[i].Val, site, list, nullable)
+	return fieldAnnotationSite(doc, tokens[i].Val, site, list, nullable, false)
 }
 
-func fieldAnnotationSite(doc *Document, name string, site directiveSite, list, nullable bool) directiveSite {
+func fieldAnnotationSite(doc *Document, name string, site directiveSite, list, nullable, hasDefault bool) directiveSite {
 	if !list {
 		switch name {
 		case "String":
 			return site
+		case "UUID":
+			if !hasDefault {
+				return autoUUIDField
+			}
 		case "Int", "Float":
+			if name == "Int" && !nullable && !hasDefault {
+				return autoIntegerField
+			}
 			return numericField
 		}
 	}

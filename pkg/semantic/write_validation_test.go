@@ -29,3 +29,22 @@ func TestRejectInertWriteChecks(t *testing.T) {
 	expectNoErrors(t, analyze(t, `model Sample @noTime { id: Int @id @range(0,9) value: String? @minLength(0) @maxLength(010) @pattern("^[0-9]*$") }`))
 	expectNoErrors(t, analyze(t, `model Sample @noTime { id: Int @id name: String @notBlank mail: String? @email }`))
 }
+
+func TestAutomaticStorageRequiresSupportedValues(t *testing.T) {
+	for _, field := range []string{
+		`tag: String = "" @auto @notBlank`,
+		"flag: Boolean @auto",
+		"value: Float @auto @range(1,2)",
+		"ids: [UUID] @auto",
+		"token: UUID? = null @auto",
+	} {
+		t.Run(field, func(t *testing.T) {
+			expectError(t, analyze(t, "model Sample @noTime { id: Int @id "+field+" }"), "@auto requires")
+		})
+	}
+	expectNoErrors(t, analyze(t, `model Sample @noTime {
+	  id: Int @id @auto
+	  token: UUID @auto
+	  other: UUID? @auto @beforeSave { it }
+	}`))
+}

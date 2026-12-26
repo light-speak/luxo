@@ -380,6 +380,8 @@ func (a *Analyzer) checkFieldDirectives(f *ast.FieldDecl) {
 	var limits stringLimits
 	for _, d := range f.Directives {
 		switch d.Name {
+		case "auto":
+			a.checkAutomaticValue(d, f)
 		case "range":
 			a.checkRangeDirective(d, f.Type)
 			continue

@@ -270,6 +270,16 @@ func TestDirectiveCompletionUsesParsedFieldContext(t *testing.T) {
 		source, want, absent string
 	}{
 		{`model Item { title: String = "foo" @ran| }`, "", "range"},
+		{`model Item { title: String @aut| }`, "", "auto"},
+		{`model Item { score: Float @aut| }`, "", "auto"},
+		{`model Item { tokens: [UUID] @aut| }`, "", "auto"},
+		{`model Item { count: Int? @aut| }`, "", "auto"},
+		{`model Item { count: Int = 2 @aut| }`, "", "auto"},
+		{`model Item { key: UUID? = null @aut| }`, "", "auto"},
+		{`model Item { key: UUID? @aut| }`, "auto", ""},
+		{`model Item { key: UUID @id @aut| }`, "auto", ""},
+		{`model Item { key: Int @id @aut| }`, "auto", ""},
+		{`model Item { key: Int @ran| }`, "range", ""},
 		{`model Item { title: String = "foo" @unique @ran| }`, "", "range"},
 		{`model Item { title: String = "foo" @| }`, "email", "range"},
 		{`model Item { title: String = "foo" @uni| }`, "unique", ""},

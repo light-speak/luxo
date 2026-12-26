@@ -2,6 +2,36 @@
   "version": 1,
   "approvals": [
     {
+      "id": "beta3-write-rules-demo-57334199",
+      "baseSHA": "57334199a27678c4f8fe4fc2d98719cd5d4b4bd7",
+      "package": "github.com/light-speak/luxo/pkg/semantic",
+      "benchmark": "AnalyzeDemoFile-2",
+      "platform": "linux/amd64",
+      "maxBytes": 739,
+      "maxAllocs": 8,
+      "reason": "PR #341, run 51950332406, shard 02. CompilerDemoV1 includes a pattern that now requires syntax validation and invalid storage declarations that now report diagnostics. Largest positive pair across both ten-pair groups. Compiler analysis only."
+    },
+    {
+      "id": "beta3-write-rules-range-57334199",
+      "baseSHA": "57334199a27678c4f8fe4fc2d98719cd5d4b4bd7",
+      "package": "github.com/light-speak/luxo/pkg/codegen",
+      "benchmark": "GenerateNumericRange/0,_100-2",
+      "platform": "linux/amd64",
+      "maxBytes": 29452,
+      "maxAllocs": 803,
+      "reason": "PR #341, run 51950332406, shard 03. Generating, parsing and formatting the additional final-value checks for single and batch writes, including typed setters. Largest positive pair across both ten-pair groups. Full generation of this schema only, no request cost or time allowance."
+    },
+    {
+      "id": "beta3-write-rules-signed-range-57334199",
+      "baseSHA": "57334199a27678c4f8fe4fc2d98719cd5d4b4bd7",
+      "package": "github.com/light-speak/luxo/pkg/codegen",
+      "benchmark": "GenerateNumericRange/-010,_020-2",
+      "platform": "linux/amd64",
+      "maxBytes": 29150,
+      "maxAllocs": 798,
+      "reason": "PR #341, run 51950332406, shard 03. Same final-value validation for the signed-bound fixture. Independent maximum positive pair across both ten-pair groups. Full generation of this schema only, no request cost or time allowance."
+    },
+    {
       "id": "beta-event-snapshot-ChanBusEmit-2",
       "baseSHA": "dbd269d586a71739b69dd6acb1a26b85f50483d0",
       "package": "github.com/light-speak/luxo/pkg/lux/event",

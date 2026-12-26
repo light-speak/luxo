@@ -13,6 +13,13 @@ type stringLimits struct {
 	hasMaximum       bool
 }
 
+// Integer generation, including @serial, is checked on the stored model.
+func (a *Analyzer) checkAutomaticValue(d *ast.Directive, f *ast.FieldDecl) {
+	if f.Type.Name != "Int" && (f.Type.Name != "UUID" || f.Type.IsList || f.Default != nil) {
+		a.addError(d.Pos, "@auto requires a non-null Int or a scalar UUID without a default / @auto 只支持无默认值的非空 Int 或标量 UUID")
+	}
+}
+
 // Check declarations before generating typed validators. A skipped directive
 // would otherwise make the actual write contract weaker than the source.
 func (a *Analyzer) checkStringRule(d *ast.Directive, typ *ast.TypeRef, limits *stringLimits) {

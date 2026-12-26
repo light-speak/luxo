@@ -201,7 +201,7 @@ var builtinDirectives = []DirectiveDef{
 	},
 	{
 		Name: "auto", Contexts: OnField,
-		Description: "auto-generated value (e.g., UUID, sequence)",
+		Description: "generate a non-null Int or a scalar UUID without an explicit default",
 	},
 
 	// ===== Field-level directives — lifecycle =====
