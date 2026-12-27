@@ -34,10 +34,34 @@ func (r *ResponseBuf) EndArenaHeader(mark, stringBytes int) {
 	r.endPrefix(mark, stringBytes)
 }
 
+// BeginColumns writes the count for a nonempty list and reserves the arena size.
+func (r *ResponseBuf) BeginColumns(rows int) int {
+	r.WriteLuxoVarint(uint64(rows))
+	return r.BeginArenaHeader()
+}
+
+// EndColumns terminates the fields written after BeginColumns. An empty
+// projection returns false. String writers then patch the arena size with
+// EndArenaHeader using the same mark on successful writes.
+func (r *ResponseBuf) EndColumns(mark int) bool {
+	if len(r.B) == mark+1 {
+		return false
+	}
+	r.B = append(r.B, 0)
+	return true
+}
+
 // EmptyColumnarProjectionError reports when visibility denied every selected column.
 // Unmatched bits and malformed masks retain the codec error.
 func EmptyColumnarProjectionError(mask []byte, deniedColumns int) error {
-	if deniedColumns > 0 && (len(mask) == 0 || deniedColumns == countFieldMaskBits(codec.SelectionMaskFields(mask))) {
+	if deniedColumns <= 0 {
+		return codec.ErrEmptyColumnarProjection
+	}
+	return deniedColumnarProjectionError(mask, deniedColumns)
+}
+
+func deniedColumnarProjectionError(mask []byte, deniedColumns int) error {
+	if len(mask) == 0 || deniedColumns == countFieldMaskBits(codec.SelectionMaskFields(mask)) {
 		return errors.Forbidden.WithCause(codec.ErrEmptyColumnarProjection)
 	}
 	return codec.ErrEmptyColumnarProjection

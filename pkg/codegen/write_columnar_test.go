@@ -53,10 +53,9 @@ func TestGeneratedColumnarRequiresReturnedField(t *testing.T) {
 			g.generateDirectColumnar(&baseline, model, nil, writer+"BeforeProjection", "[]Projection", declaration == "model", nil)
 			source += strings.NewReplacer(
 				"\tselectionMask := mask\n", "",
-				"\t_columnStart := len(buf.B)\n", "",
 				"\tvar _deniedColumns int\n", "",
 				"\t\t} else { _deniedColumns++ }\n", "\t\t}\n",
-				"\tif len(buf.B) == _columnStart { return api.EmptyColumnarProjectionError(selectionMask, _deniedColumns) }\n", "",
+				"\tif !buf.EndColumns(_arenaMark) { return api.EmptyColumnarProjectionError(selectionMask, _deniedColumns) }\n", "\tbuf.B = append(buf.B, 0)\n",
 			).Replace(baseline.String())
 			runGeneratedProtocolPackage(t, source, strings.ReplaceAll(columnarProjectionAssertions+columnarProjectionBenchmark, "WRITE", writer))
 		})
@@ -268,6 +267,32 @@ func TestFinalColumnProjection(t *testing.T) {
             if err := WRITE(&buf, nil, mask); err != nil || !bytes.Equal(buf.B, []byte{0,0,0}) {
                 t.Fatalf("empty list changed: %x / %v",buf.B,err)
             }
+        }
+    }
+}
+func TestProjectionRetryKeepsPrefixAndIdentity(t *testing.T) {
+    items := make([]Projection, 128)
+    prefix := []byte{42, 11}
+    data := make([]byte, len(prefix), 256)
+    copy(data, prefix)
+    buf := api.ResponseBuf{B: data, Identity: &items}
+    selected := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{1}, nil))
+    unknown := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{2}, nil))
+    for _, mask := range [][]byte{selected, unknown} {
+        allowColumn = false
+        buf.B = buf.B[:len(prefix)]
+        err := WRITE(&buf, items, mask)
+        if err == nil || !bytes.Equal(buf.B, []byte{42, 11, 128, 1, 0}) {
+            t.Fatalf("missing columns added a terminator: %x / %v", buf.B, err)
+        }
+        allowColumn = true
+        buf.B = buf.B[:len(prefix)]
+        want := append([]byte{42, 11, 128, 1, 0, 1}, make([]byte, len(items)+1)...)
+        if err := WRITE(&buf, items, selected); err != nil || !bytes.Equal(buf.B, want) {
+            t.Fatalf("retry changed frame: %x / %v", buf.B, err)
+        }
+        if &buf.B[0] != &data[0] || buf.Identity != &items {
+            t.Fatal("writer lost the original buffer or caller")
         }
     }
 }

@@ -80,9 +80,6 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	g = depthContext.withCodecDepthNames(result, importDecls)
 	writers.GeneratorContext = *g
 	var input strings.Builder
-	// Every input reader emits object checks and a bounded list loop. Reserve
-	// their shared scaffolding once, before appending per-field decoders.
-	input.Grow(initialSourceSize(1536 * int64(len(importDecls))))
 	identityObjects := identityObjectNames(result, importDecls)
 	for _, declaration := range importDecls {
 		g.generateReadJSONInput(&input, declaration, enums)
@@ -93,9 +90,8 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	writers.writeWriteJSONImports(&header, importDecls, generatedPackages(input.String()), helpers)
 
 	var b strings.Builder
-	// Each declaration adds row and column read/write loops, even when it
-	// has only a single field. Use input length for the field-dependent part.
-	b.Grow(initialSourceSize(2*int64(input.Len()) + 2560*int64(len(importDecls))))
+	// Row and column codecs cover the same declarations as the JSON readers.
+	b.Grow(initialSourceSize(2 * int64(input.Len())))
 	for _, m := range models {
 		writers.generateWriteLuxo(&b, m, enums, modelNames)
 		g.generateReadLuxo(&b, m, enums)

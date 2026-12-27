@@ -72,8 +72,36 @@ func TestResponseBufArenaHeader(t *testing.T) {
 	}
 }
 
+func TestResponseBufEndColumnar(t *testing.T) {
+	for _, size := range []int{0, 1, 127, 128, 16384} {
+		buf := ResponseBuf{B: make([]byte, 0, size+64)}
+		out := []byte{15, 1}
+		out = codec.AppendVarint(out, uint64(size))
+		out = append(out, 1)
+		out = append(out, make([]byte, size+1)...)
+		data := make([]byte, size)
+		allocs := testing.AllocsPerRun(30, func() {
+			buf.B = append(buf.B[:0], 15)
+			mark := buf.BeginColumns(1)
+			buf.B = append(buf.B, 1)
+			buf.B = append(buf.B, data...)
+			if !buf.EndColumns(mark) {
+				t.Fatal("missing column")
+			}
+			buf.EndArenaHeader(mark, size)
+		})
+		if allocs != 0 || !bytes.Equal(buf.B, out) {
+			t.Fatalf("size %d: allocations %g, got %d bytes, want %d", size, allocs, len(buf.B), len(out))
+		}
+	}
+}
+
 func TestEmptyColumnarProjectionError(t *testing.T) {
 	mask, err := codec.AppendSelectionMask(nil, []byte{2, 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wide, err := codec.AppendSelectionMask(nil, bytes.Repeat([]byte{0xff}, 16), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +114,29 @@ func TestEmptyColumnarProjectionError(t *testing.T) {
 		{"both bitmap bytes", mask, 2, true},
 		{"unmatched bit", mask, 1, false},
 		{"no denial", mask, 0, false},
+		{"wide unmatched", wide, 0, false},
+		{"wide partial denial", wide, 127, false},
+		{"wide full denial", wide, 128, true},
 		{"select all", nil, 1, true},
 		{"malformed selection", []byte{0x80}, 1, false},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
+			var buf ResponseBuf
+			mark := buf.BeginColumns(2)
+			if buf.EndColumns(mark) {
+				t.Fatal("empty projection accepted")
+			}
 			got := EmptyColumnarProjectionError(sample.mask, sample.denied)
+			if !bytes.Equal(buf.B, []byte{2, 0}) {
+				t.Fatalf("empty projection was terminated as a successful message: %x", buf.B)
+			}
 			if !errors.Is(got, codec.ErrEmptyColumnarProjection) {
 				t.Fatalf("lost codec cause: %v", got)
 			}
 			if sample.forbidden {
+				if got == EmptyColumnarProjectionError(sample.mask, sample.denied) {
+					t.Fatal("mutable denial was shared across responses")
+				}
 				if app, ok := errors.AsType[*luxerrors.AppError](got); !ok || app.Code != http.StatusForbidden {
 					t.Fatalf("expected Forbidden error, got %v", got)
 				}
