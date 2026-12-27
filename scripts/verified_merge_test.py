@@ -17,7 +17,8 @@ class TestVerifiedMerge(unittest.TestCase):
         self.run = dict(id=42, event="pull_request", status="completed", conclusion="success",
                         path=".github/workflows/test.yml", head_sha=HEAD)
         self.artifact = dict(name=f"coverage-7-{MERGE}", expired=False)
-        names = ["pr-test-scope", "test", "runtime-race", "external-go-consumer", "fuzz", "lint",
+        names = ["pr-test-scope", "test", "go-coverage", "codegen-coverage",
+                 "runtime-race", "external-go-consumer", "fuzz", "lint",
                  "performance", "performance-scope", "sdk-ts (client)", "sdk-ts (react)",
                  "sdk-ts (vite-plugin)", "sdk-kotlin", "sdk-dart (3.13.0)", "sdk-dart (3.13.4)",
                  "race (0)", "race (1)", "race (2)", "race (3)"]
