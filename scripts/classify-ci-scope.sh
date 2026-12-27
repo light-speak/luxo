@@ -16,6 +16,8 @@ typescript="^packages/(client|react|vite-plugin)/src/$source_name\\.tsx?$"
 dart="^packages/dart/(bin|lib|test)/$source_name\\.dart$"
 kotlin="^packages/kotlin/(gradle-plugin/)?src/$source_name\\.kt$"
 backend="^(pkg|cmd|internal)/$source_name\\.go$"
+shared_transport='^pkg/(lockfile|lux/(api|codec|errors|h2transport|luvia|rpc|schema|selection))/'
+wire_generator='^pkg/codegen/(read|write|handler|param_|stream|gateway_|.*(binary|codec|rpc|schema|wire))'
 go_source=false
 interop_allowed=true
 docs=false
@@ -58,9 +60,12 @@ while IFS= read -r -d '' header; do
   elif [[ "$changed_path" =~ $kotlin ]]; then
     file_scope=kotlin-only
   elif [[ "$changed_path" =~ $backend ]]; then
-    # Protocol, layout and test inputs with their own consumers must stay full.
+    # HTTP and WebSocket share frame IDs and error envelopes with SDKs.
+    if [[ "$changed_path" =~ $shared_transport || "$changed_path" =~ $wire_generator ]]; then
+      full_scope
+    fi
     case "$changed_path" in
-      internal/benchlayout/*|internal/wire/*|pkg/lux/codec/*|pkg/lux/rpc/*|*/testdata/*) full_scope ;;
+      internal/benchlayout/*|internal/wire/*|*/testdata/*) full_scope ;;
     esac
     go_source=true
     continue

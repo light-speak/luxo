@@ -52,7 +52,7 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"symlink", record("000000 120000", "A", "packages/dart/lib/user.dart"), "full"},
 		{"benchmark report prose", modified("docs/benchmarks/native-rpc.md"), "docs-only"},
 		{"benchmark report data", modified("docs/benchmarks/4891d13-postgresql.json"), "full"},
-		{"docs and production", modified("README.md") + modified("pkg/lux/schema/convert.go"), "go-interop"},
+		{"docs and production", modified("README.md") + modified("pkg/lux/pg/db.go"), "go-interop"},
 		{"docs and benchmark code", modified("README_CN.md") + benchmarkFiles, "full"},
 		{"deleted public reference", record("100644 000000", "D", "docs/reference.md"), "full"},
 		{"changed package installation guide", modified("packages/dart/README.md"), "full"},
@@ -67,10 +67,20 @@ func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 		{"shared compiler", modified("pkg/codegen/compile.go"), "go-interop"},
 		{"only Go and reference", modified("cmd/luxo/gen.go") + modified("docs/reference.zh.md") + modified("internal/builtin/member.go"), "go-interop"},
 		{"test and production", modified("pkg/semantic/foo_test.go") + modified("pkg/semantic/analyzer.go"), "go-interop"},
-		{"new Go source", record("000000 100644", "A", "pkg/lux/api/handler.go"), "go-interop"},
+		{"new Go source", record("000000 100644", "A", "pkg/semantic/branch.go"), "go-interop"},
+		{"new API transport", record("000000 100644", "A", "pkg/lux/api/handler.go"), "full"},
+		{"shared error and frame identifiers", modified("pkg/lux/api/protocol.go"), "full"},
+		{"shared binary input", modified("pkg/lux/api/binary.go") + modified("pkg/semantic/analyzer.go"), "full"},
+		{"deleted transport", record("100644 000000", "D", "pkg/lux/luvia/http_transport.go"), "full"},
+		{"shared selection", modified("pkg/lux/selection/selection.go"), "full"},
+		{"shared schema", modified("pkg/lux/schema/convert.go") + modified("README.md"), "full"},
+		{"shared wire generation", modified("pkg/codegen/wire_contract.go"), "full"},
+		{"generated handlers", modified("pkg/codegen/handler.go"), "full"},
+		{"generated binary", modified("pkg/codegen/binary_write.go"), "full"},
+		{"catalog", modified("pkg/lockfile/lock.go"), "full"},
 		{"benchmark fixture and generator", modified("scripts/benchrun/fixture.go") + modified("pkg/codegen/model.go"), "go-interop"},
-		{"reference before benchmark", modified("docs/reference.md") + modified("scripts/benchrun/sealed_fixture.go") + modified("pkg/codegen/handler.go"), "go-interop"},
-		{"reference after benchmark", modified("pkg/codegen/handler.go") + modified("scripts/benchrun/sealed_fixture.go") + modified("docs/reference.md"), "go-interop"},
+		{"reference before benchmark", modified("docs/reference.md") + modified("scripts/benchrun/sealed_fixture.go") + modified("pkg/codegen/query.go"), "go-interop"},
+		{"reference after benchmark", modified("pkg/codegen/query.go") + modified("scripts/benchrun/sealed_fixture.go") + modified("docs/reference.md"), "go-interop"},
 		{"Go and benchmark layout", modified("pkg/codegen/model.go") + modified("internal/benchlayout/profile.go"), "full"},
 		{"Go and benchmark plan", modified("scripts/benchplan/inventory.go") + modified("pkg/codegen/model.go"), "full"},
 		{"Go and benchmark docs", modified("docs/benchmarks/native-rpc.md") + modified("pkg/codegen/model.go"), "full"},
@@ -133,11 +143,12 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		{"trusted main push", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
 		{"identical tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1\n", "verified-merge"},
 		{"changed CI implementation", "export EVENT_NAME=push ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1 CI_CHANGED=1 DIFF_PATH=.github/workflows/test.yml\n", "full"},
-		{"unknown prior checks", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "full"},
-		{"eligible tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go REQUIRE_SCOPE=go-interop MATCH=1\n", "verified-merge"},
+		{"unknown prior checks", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query.go\n", "full"},
+		{"eligible tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query.go REQUIRE_SCOPE=go-interop MATCH=1\n", "verified-merge"},
+		{"wire change rejects interop proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/lux/api/protocol.go REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
 		{"unrelated SDK proof", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=VERSION REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
 		{"classification failed", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go DIFF_FAILED=1 REQUIRE_SCOPE=go-interop MATCH=1\n", "full"},
-		{"PR cannot reuse a run", "export MATCH=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "go-interop"},
+		{"PR cannot reuse a run", "export MATCH=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/query.go\n", "go-interop"},
 		{"main merge", "export EVENT_NAME=push EVENT_HEAD_SHA= DIFF_PATH=packages/dart/lib/src/client.dart\n", "dart-only"},
 		{"non-contiguous push", "export EVENT_NAME=push EVENT_BASE_SHA=$EVENT_HEAD_SHA ONLY_PARENT=1\n", "full"},
 		{"invalid PR parent count", "export ONLY_PARENT=1\n", "full"},
@@ -211,7 +222,8 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 		{"packages/kotlin/src/test/Auth.kt", "kotlin-only", "go lint performance ts dart"},
 		{"README_CN.md", "docs-only", "go lint performance ts dart kotlin"},
 		{"scripts/benchgate/report.go", "benchmark-only", "go ts dart kotlin"},
-		{"pkg/codegen/handler.go", "go-interop", ""},
+		{"pkg/codegen/query.go", "go-interop", ""},
+		{"pkg/lux/api/protocol.go", "full", ""},
 		{"scripts/classify-ci-scope.sh", "full", ""},
 		{".github/workflows/test.yml", "full", ""},
 	} {
@@ -255,6 +267,15 @@ func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 
 func scopeGuard(group string) string {
 	return "(needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs." + group + " != 'skip')"
+}
+
+func TestCIOnlySupersedesOlderRunsOnTheSamePullRequest(t *testing.T) {
+	concurrency := readQualityWorkflow(t).Concurrency
+	// A shared group can replace a pending push even with cancellation off.
+	const group = "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}"
+	if concurrency.Group != group || concurrency.Cancel != "${{ github.event_name == 'pull_request' }}" {
+		t.Fatalf("preserve every main and qualification run: %+v", concurrency)
+	}
 }
 
 func TestBackendPRRetainsSDKInterop(t *testing.T) {

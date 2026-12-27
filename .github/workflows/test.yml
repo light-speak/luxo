@@ -27,8 +27,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'qualification' || 'checks' }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Main pushes may owe a full fallback. A newer push cannot replace that run.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pr-test-scope:
