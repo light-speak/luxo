@@ -107,6 +107,18 @@ func ownershipPage(t *testing.T,router *api.Router,response *httptest.ResponseRe
 
 func testOwnershipPageBounds(t *testing.T,router *api.Router,endpoint http.Handler,token string,binary,admin bool){
  t.Helper()
+ for _, control := range []map[string]any{
+  {"$sorters":[]api.Sorter{{Field:"id",Order:"asc"}}},
+  {"$filters":[]api.Filter{{Field:"name",Operator:"eq",Value:"99"}}},
+ }{
+  for _, name := range []string{"listSelectedUsers","listUsersByNameOrderByIdDesc"} {
+   params:=map[string]any{}
+   if name=="listUsersByNameOrderByIdDesc" { params["name"]=int64(42) }
+   for key,value:=range control { params[key]=value }
+   response:=ownershipRequest(t,router,endpoint,token,name,params,binary)
+   if response.Code!=http.StatusBadRequest{t.Fatalf("%s ignored %v: status=%d binary=%t admin=%t",name,control,response.Code,binary,admin)}
+  }
+ }
  owned := []int64{3,2}
  all := owned
  if admin { all = []int64{4,3,2,1} }

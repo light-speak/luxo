@@ -1,5 +1,8 @@
 part of 'codegen.dart';
 
+bool _hasFilters(LuxoAPI api) => api.query?.filters.isNotEmpty ?? false;
+bool _hasSorters(LuxoAPI api) => api.query?.sorters.isNotEmpty ?? false;
+
 String _requestCall(
   LuxoAPI api, {
   required bool selection,
@@ -16,9 +19,8 @@ String _requestCall(
     args.add('sel: $selected');
     args.add(r'$selectionPlan: $selectionPlan');
   }
-  if (api.paginated) {
-    args.addAll(['filters: filters', 'sorters: sorters']);
-  }
+  if (_hasFilters(api)) args.add('filters: filters');
+  if (_hasSorters(api)) args.add('sorters: sorters');
   return '_${dartSourceIdentifier(api.name)}Request(${args.join(', ')})';
 }
 
@@ -85,15 +87,13 @@ void _genRequest(
     fields[r'$selectionPlan'] = 'PreparedSelection?';
     declarations.add(r'PreparedSelection? $selectionPlan');
   }
-  if (api.paginated) {
-    fields.addAll({
-      'filters': 'List<LuxoFilter>?',
-      'sorters': 'List<LuxoSorter>?',
-    });
-    declarations.addAll([
-      'List<LuxoFilter>? filters',
-      'List<LuxoSorter>? sorters',
-    ]);
+  if (_hasFilters(api)) {
+    fields['filters'] = 'List<LuxoFilter>?';
+    declarations.add('List<LuxoFilter>? filters');
+  }
+  if (_hasSorters(api)) {
+    fields['sorters'] = 'List<LuxoSorter>?';
+    declarations.add('List<LuxoSorter>? sorters');
   }
   return (fields, declarations);
 }
@@ -110,10 +110,12 @@ void _writeRequestAccessors(
       '  @override\n  PreparedSelection? get selectionPlan => ${stored[r'$selectionPlan']};',
     );
   }
-  if (api.paginated) {
+  if (_hasFilters(api)) {
     b.writeln(
       '  @override\n  List<LuxoFilter>? get filters => ${stored['filters']};',
     );
+  }
+  if (_hasSorters(api)) {
     b.writeln(
       '  @override\n  List<LuxoSorter>? get sorters => ${stored['sorters']};',
     );

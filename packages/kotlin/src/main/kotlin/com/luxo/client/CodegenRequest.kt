@@ -3,6 +3,8 @@ package com.luxo.client
 internal object KotlinRequestCodegen {
     private val pagination = listOf("page", "pageSize")
     private fun optional(api: LuxoAPI, p: LuxoParam) = p.hasDefault || (api.paginated && p.name in pagination)
+    private fun hasFilters(api: LuxoAPI) = !api.query?.filters.isNullOrEmpty()
+    private fun hasSorters(api: LuxoAPI) = !api.query?.sorters.isNullOrEmpty()
     private fun type(api: LuxoAPI, p: LuxoParam, base: String): String = when {
         p.nullable && p.hasDefault -> "LuxoOptional<$base>"
         p.nullable || optional(api, p) -> "$base?"
@@ -15,13 +17,15 @@ internal object KotlinRequestCodegen {
             add("${p.name}: ${type(api, p, types(p))}$default")
         }
         if (selection) addAll(listOf("select: String? = null", "`\$selectionPlan`: PreparedSelection? = null"))
-        if (api.paginated) addAll(listOf("filters: List<LuxoFilter>? = null", "sorters: List<LuxoSorter>? = null"))
+        if (hasFilters(api)) add("filters: List<LuxoFilter>? = null")
+        if (hasSorters(api)) add("sorters: List<LuxoSorter>? = null")
     }
 
     fun invocation(api: LuxoAPI, selection: Boolean, select: String): String {
         val args = api.params.map { it.name }.toMutableList()
         if (selection) args += listOf(select, "`\$selectionPlan`")
-        if (api.paginated) args += listOf("filters", "sorters")
+        if (hasFilters(api)) args += "filters"
+        if (hasSorters(api)) args += "sorters"
         return "_${api.name}Request(${args.joinToString(", ")})"
     }
 
@@ -29,7 +33,8 @@ internal object KotlinRequestCodegen {
         scalar: (StringBuilder, LuxoField, String) -> Unit): String = buildString {
         val fields = api.params.mapIndexed { i, p -> "private val p$i: ${type(api, p, types(p))}" }.toMutableList()
         if (selection) fields += listOf("override val selection: String?", "override val selectionPlan: PreparedSelection?")
-        if (api.paginated) fields += listOf("override val filters: List<LuxoFilter>?", "override val sorters: List<LuxoSorter>?")
+        if (hasFilters(api)) fields += "override val filters: List<LuxoFilter>?"
+        if (hasSorters(api)) fields += "override val sorters: List<LuxoSorter>?"
         appendLine("\nprivate class _${api.name}Request(${fields.joinToString(", ")}) : GeneratedRequest {")
         appendLine("    override val apiID: Int = ${api.id}")
         appendLine("    override fun writeParameters(encoder: LuxoEncoder) {")
@@ -38,8 +43,10 @@ internal object KotlinRequestCodegen {
         appendLine("    override fun toJSONParameters(): Map<String, Any?> = buildMap {")
         for ((i, p) in api.params.withIndex()) writeJSON(this, api, p, i)
         if (selection) appendLine("        if (selection != null) put(\"\${'$'}select\", selection)")
-        if (api.paginated) {
+        if (hasFilters(api)) {
             appendLine("        if (filters != null) put(\"\${'$'}filters\", filters.map { mapOf(\"field\" to it.field, \"op\" to it.op, \"value\" to it.value) })")
+        }
+        if (hasSorters(api)) {
             appendLine("        if (sorters != null) put(\"\${'$'}sorters\", sorters.map { mapOf(\"field\" to it.field, \"order\" to it.order) })")
         }
         appendLine("    }\n}")

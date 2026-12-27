@@ -1,6 +1,7 @@
 import { PreparedSelection } from './selection'
 import type { Encoder } from './codec'
 import type { Filter, Sorter } from './types'
+import type { APISchema } from './transport'
 import { assertInt64 } from './int64'
 import { encodeBoundedLuxoJSON, encodeJSONBytes, encodeLuxoJSON } from './json'
 
@@ -54,16 +55,72 @@ export interface GeneratedRequest {
 /** Dynamic callers such as Studio explicitly retain schema-driven encoding. */
 export type RequestParameters = GeneratedRequest | Record<string, unknown>
 
-export function requestJSON(request?: RequestParameters): Record<string, unknown> | undefined {
-  const params = request instanceof GeneratedRequest ? request.toJSONParameters() : request
-  return params?.$select instanceof PreparedSelection ? { ...params, $select: params.$select.text } : params
+/** Generated parameter views expose their named fields to JSON without copying on the Binary path. */
+export const jsonRequestFields = Symbol.for('@luxojs/client/jsonRequestFields')
+
+type RequestView = Record<string, unknown> & { [jsonRequestFields]?(): Record<string, unknown> }
+type JSONRequestMeta = Pick<APISchema, 'params' | 'queryFilters' | 'querySorters'>
+const dynamicRequestMeta: JSONRequestMeta = Object.freeze({})
+
+export function readRequestControl<P extends RequestValues, K extends '$filters' | '$sorters'>(
+  values: P | undefined, field: K, declared?: boolean,
+): P[K] | undefined {
+  if (values == null) return undefined
+  if (declared === true || Object.hasOwn(values, field)) return values[field]
+  // The generated view already checked the ownership on the original input.
+  // Its own prototype accessor can forward an otherwise undeclared control.
+  if (typeof (values as RequestView)[jsonRequestFields] === 'function') {
+    const source: object | null = Object.getPrototypeOf(values)
+    if (source !== null && source !== Object.prototype && Object.hasOwn(source, field)) return values[field]
+  }
+  return undefined
 }
 
-export function staticJSONParameters<P extends RequestValues>(codec: RequestEncoder<P>, params?: P): string | undefined {
+export function requestJSON(request?: RequestParameters, meta?: JSONRequestMeta): Record<string, unknown> | undefined {
+  const values: RequestView | undefined = request instanceof GeneratedRequest ? request.toJSONParameters() : request
+  if (!values) return undefined
+  const view = values[jsonRequestFields]?.()
+  const params = view ? { ...view } : meta ? snapshotJSONFields(values, meta) : values
+  const selection = params.$select
+  if (selection instanceof PreparedSelection) {
+    if (params === values) return { ...params, $select: selection.text }
+    params.$select = selection.text
+  }
+  return params
+}
+
+// Give the transport an owned snapshot even for dynamic calls without a schema.
+export function jsonRequestBody(request?: RequestParameters, meta: JSONRequestMeta = dynamicRequestMeta): Record<string, unknown> {
+  return requestJSON(request, meta) ?? {}
+}
+
+// Validation and the final JSON document must observe the same getter results.
+// Spread materializes own enumerable fields. Only read missing named properties.
+function snapshotJSONFields(values: RequestView, meta: JSONRequestMeta): Record<string, unknown> {
+  const fields: Record<string, unknown> = { ...values }
+  if (meta.params) {
+    for (const { name } of meta.params) {
+      if (Object.hasOwn(fields, name)) continue
+      if (Object.hasOwn(Object.prototype, name) && !Object.hasOwn(values, name)) continue
+      setJSONField(fields, name, values[name])
+    }
+  }
+  if (!Object.hasOwn(fields, '$select')) setJSONField(fields, '$select', values.$select)
+  if (!Object.hasOwn(fields, '$filters')) setJSONField(fields, '$filters', readRequestControl(values, '$filters', meta.queryFilters))
+  if (!Object.hasOwn(fields, '$sorters')) setJSONField(fields, '$sorters', readRequestControl(values, '$sorters', meta.querySorters))
+  return fields
+}
+
+function setJSONField(fields: Record<string, unknown>, name: string, value: unknown): void {
+  if (value !== undefined) Object.defineProperty(fields, name, { value, enumerable: true, configurable: true, writable: true })
+}
+
+export function staticJSONParameters<P extends RequestValues>(codec: RequestEncoder<P>, params?: P, meta?: APISchema): string | undefined {
   if (!codec.writeJSONParameters) return undefined
   const writer = new JSONRequestWriter()
   codec.writeJSONParameters(writer, params)
-  writeJSONControls(writer, params?.$select, params?.$filters, params?.$sorters)
+  writeJSONControls(writer, params?.$select, readRequestControl(params, '$filters', meta?.queryFilters),
+    readRequestControl(params, '$sorters', meta?.querySorters))
   return writer.toString()
 }
 

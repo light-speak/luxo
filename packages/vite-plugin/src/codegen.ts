@@ -4,7 +4,7 @@ import type { LuxoSchema, LuxoAPI, LuxoModel, LuxoField, TypeUsage } from '@luxo
 import { validateSchemaIDs } from '@luxojs/client'
 import { genSealeds, sealedFields, selectionParameter } from './codegen-sealed'
 import { genRequests, requestClass } from './codegen-request'
-import { genQueryBuilders, isDSLIdentifier } from './codegen-query'
+import { appendQueryFields, appendQueryTypes, genQueryBuilders, isDSLIdentifier } from './codegen-query'
 import { genCompleteCheck, genResponseBody, genScalarJSONRead, hasStructuredReturn, inheritedObjectFields, inputMemberType, isScalar, luxoTypeToTS, schemaEntry } from './codegen-response'
 
 interface GenerationOptions {
@@ -732,6 +732,8 @@ function genSchema(schema: LuxoSchema): string {
   for (const api of Object.values(schema.apis)) {
     if (api.internal) continue
     out += `  ${literalPropertyName(api.name, true)}: { id: ${api.id}`
+    if (api.query?.filters?.length) out += ', queryFilters: true'
+    if (api.query?.sorters?.length) out += ', querySorters: true'
     const returnFields = api.returnType
       ? schemaEntry(selectionTypes, api.returnType)?.fields
       : undefined
@@ -766,7 +768,7 @@ function genClientImports(schema: LuxoSchema, usages: TypeUsages, staticRequests
   const types = [staticRequests ? 'GeneratedTransport as Transport' : 'Transport', 'TransportOptions']
   if (apis.some(api => !api.stream)) types.push('CallOptions')
   if (apis.some(api => api.paginated)) types.push('Page')
-  if (apis.some(api => api.paginated && !api.stream && api.params?.length)) types.push('Filter', 'Sorter')
+  appendQueryTypes(types, apis)
   if (apis.some(api => hasSelectableReturn(api, schema))) types.push('PreparedSelection')
   if (apis.some(api => api.stream)) types.push('StreamObserver')
   out += `import type { ${types.join(', ')} } from '@luxojs/client'\n`
@@ -897,9 +899,7 @@ function genMethod(api: LuxoAPI, schema: LuxoSchema, usages: TypeUsages, staticR
       return `${p.name}: ${resolveParamType(p, schema, usages)}`
     })
     if (structuredReturn) paramFields.push('$select?: Select')
-    if (api.paginated) {
-      paramFields.push('$filters?: Filter[]', '$sorters?: Sorter[]')
-    }
+    appendQueryFields(paramFields, api)
     const hasRequiredParam = api.params.some(p => !p.hasDefault && !(api.paginated && paginationNames.has(p.name)))
     const optional = hasRequiredParam ? '' : '?'
     return `  ${api.name}${typeParams}(params${optional}: { ${paramFields.join('; ')} }, options?: CallOptions): globalThis.Promise<${retTS}> {\n` +

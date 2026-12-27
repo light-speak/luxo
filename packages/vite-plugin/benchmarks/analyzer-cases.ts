@@ -8,6 +8,7 @@ export const schema: LuxoSchema = {
   ] } },
   apis: {
     getUser: { id: 1, name: 'getUser', module: 'users', returnType: 'User' },
+    findUser: { id: 3, name: 'findUser', module: 'users', returnType: 'User', params: [{ id: 1, name: 'id', type: 'Int' }] },
     allUsers: { id: 2, name: 'allUsers', module: 'users', returnType: 'User', returnList: true },
   },
 }
@@ -35,6 +36,8 @@ export const equivalentCases: Readonly<Record<string, string>> = {
 // These inputs change projections or fix a prior overflow. Keep their timings
 // separate from equivalent comparisons; a shorter invalid output is not a gain.
 export const correctedCases: Readonly<Record<string, string>> = {
+  dynamicGetter: 'class UserID { #id = 42n; get id() { return this.#id } } const user = await client.findUser(new UserID()); consume(user.name)',
+  dynamicTuple: 'const tuple = [{ id: 42n }] as const; const user = await client.findUser(...tuple); consume(user.name)',
   container: 'const users = await client.allUsers(); const packed = { first: users[0]! }; consume(packed.first.name)',
   rest: 'const users = await client.allUsers(); const [,...rest] = [0, users[0]!]; consume(rest[0].name)',
   defaults: 'const one = await client.getUser(); const two = await client.getUser(); const { first: chosen = two } = { first: one }; consume(chosen.name)',

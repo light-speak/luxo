@@ -14,11 +14,13 @@ func (r *APIRegistry) prepareLocalJSONRequest(req *Request) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareJSONPagination(req, definition); err != nil {
+	if err := prepareJSONControls(req, definition); err != nil {
 		return err
 	}
-	if err := validateKnownJSONParams(req, r.paramOrder[req.API]); err != nil {
-		return err
+	if len(req.Params) != 0 {
+		if err := validateKnownJSONParams(req, r.paramOrder[req.API]); err != nil {
+			return err
+		}
 	}
 	return validateRequiredParams(req, definition)
 }

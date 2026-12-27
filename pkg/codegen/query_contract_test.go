@@ -18,6 +18,7 @@ import (
  "github.com/light-speak/luxo/pkg/lux/api"
  "github.com/light-speak/luxo/pkg/lux/codec"
  "github.com/light-speak/luxo/pkg/lux/errors"
+ "github.com/light-speak/luxo/pkg/lux/schema"
  "github.com/light-speak/luxo/pkg/lux/selection"
 )
 `)
@@ -44,6 +45,11 @@ import (
 	defaultGenerator().generateSorterParser(&source, testModel("Empty", nil, nil))
 	defaultGenerator().generateHandler(&source, model, "list", enums, nil)
 	source.WriteString(queryContractFixture)
+	source.WriteString(`func probeListDefinition() *schema.API {
+ return &schema.API{ID:42,Name:"listProbes",ReturnType:"Probe",ReturnList:true,Paginated:true,
+`)
+	writeQueryCapabilities(&source, modelQueryCapabilities(model, enums))
+	source.WriteString("}\n}\n")
 	dir := writeProtocolFixture(t, source.String(), queryContractAssertions)
 	for _, args := range [][]string{{"test", "-count=1", "."}, {"vet", "."}} {
 		command := exec.Command("go", args...)
@@ -117,7 +123,7 @@ func queryRequest(t *testing.T, binary bool, filters []api.Filter, sorters []api
  router:=api.NewRouterWithOptions(api.RouterOptions{})
  router.Schema=schema.New()
  router.Schema.RegisterModel(&schema.Model{Name:"Probe",Fields:[]schema.Field{{ID:1,Name:"id",Type:schema.FieldInt}}})
- router.Schema.RegisterAPI(&schema.API{ID:42,Name:"listProbes",ReturnType:"Probe",ReturnList:true,Paginated:true})
+ router.Schema.RegisterAPI(probeListDefinition())
  router.Registry.RegisterSchemaAPIs(router.Schema)
  router.HandleLocal("listProbes",handleListProbes(&App{Probe:q}))
  params:=map[string]any{"$filters":filters,"$sorters":sorters}

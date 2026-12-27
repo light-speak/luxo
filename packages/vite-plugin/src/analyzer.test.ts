@@ -1,10 +1,11 @@
+import { stripTypeScriptTypes } from 'node:module'
 import { describe, it, expect, vi } from 'vitest'
 import { parse } from '@babel/parser'
 import traverse from '@babel/traverse'
 import { traverseFast } from '@babel/types'
 import { analyzeAndTransform, analyzeVerifiedEdits } from './analyzer'
 import type { LuxoSchema } from '@luxojs/client'
-import { Encoder, prepareSelection } from '@luxojs/client'
+import { Encoder, jsonRequestFields, prepareSelection } from '@luxojs/client'
 
 const finiteSealed: LuxoSchema = { models: {}, sealeds: { Outcome: { name: 'Outcome', variants: [
   { id: 1, name: 'A', fields: [{ id: 1, name: 'value', type: 'Int' }] },
@@ -365,10 +366,11 @@ describe('analyzeAndTransform', () => {
     expect(result).not.toBeNull()
     type Params = { id: bigint; $select: string | { text: string } }
     type Client = { getUser(params: Params): Promise<{ id: bigint; name: string }> }
-    const create = new Function('$luxoSelectionPrepare', result!.replace(/^import .*\n/gm, '') + '\nreturn view') as
-      (prepare: typeof prepareSelection) => (client: Client) => Promise<string>
+    const executable = stripTypeScriptTypes(result!.replace(/^import .*\n/gm, ''), { mode: 'strip' })
+    const create = new Function('$luxoSelectionPrepare', '$luxoSelectionFields', executable + '\nreturn view') as
+      (prepare: typeof prepareSelection, fields: typeof jsonRequestFields) => (client: Client) => Promise<string>
     const selections: string[] = []
-    const value = await create(prepareSelection)({ async getUser(params) {
+    const value = await create(prepareSelection, jsonRequestFields)({ async getUser(params) {
       expect(params.id).toBe(1n)
       const selected = params.$select
       selections.push(typeof selected === 'string' ? selected : selected.text)
@@ -1092,7 +1094,7 @@ const user = await client.getUser(params, { signal })
 console.log(user.name)
 `
     const result = analyzeAndTransform(code, 'test.ts', schema)
-    expect(result).toContain("getUser({ $select: 'name', ...(params) }, { signal })")
+    expect(result).toContain("getUser($luxoSelectionParams('name', (params)), { signal })")
   })
 
   it('injects params for a structured API called without arguments', () => {
@@ -1211,6 +1213,6 @@ async function run(params) {
   expect(output).toContain('$luxoSelection_Prepare("name")')
   expect(output).toContain('$luxoSelection_Prepare("email")')
   expect(output).toContain('getUser({ $select: $luxoSelection_0, id: 1 })')
-  expect(output).toContain('getUser({ $select: $luxoSelection_1, ...(params) })')
+  expect(output).toContain('getUser($luxoSelection_Params($luxoSelection_1, (params)))')
   expect(output.indexOf('const $luxoSelection_0')).toBeLessThan(output.indexOf('async function run'))
 })

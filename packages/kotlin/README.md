@@ -263,7 +263,7 @@ val filters = listOf(LuxoQuery_listUsers.count_eq(9007199254740993L))
 val sorters = listOf(LuxoQuery_listUsers.count_desc())
 ```
 
-Pass these to the generated API's `filters` / `sorters` arguments. Only advertised fields and operators get helpers; dynamic controls remain available and server validation remains mandatory.
+Pass these values to the generated `filters` / `sorters` arguments. The SDK generates each argument independently, only when the API advertises it in the Schema. A paginated API may support neither. The helpers cover the advertised fields and operators without a runtime Schema lookup. The server also checks dynamic requests and rejects unsupported filters or sort keys.
 
 构造器只依据 API 明确开放的字段和操作符生成，不根据返回模型猜测。直接创建条件值，不增加运行时 Schema 查找；Int 保持 Long 精度，服务端仍严格校验查询。
 

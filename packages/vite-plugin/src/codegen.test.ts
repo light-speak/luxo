@@ -53,7 +53,7 @@ it('writes sealed scalar and ordinary payloads with equivalent static and legacy
     await generateTypes(schema, directory, { staticRequests })
     const source = outputs.get(`${directory}/requests.ts`)!
     const js = stripTypeScriptTypes(source.replace(/^import .*\n/gm, '')).replace(/^export /gm, '')
-    return new Function('runtime', `const {GeneratedRequest,Encoder,enumRawValue,stringFromJSON,booleanFromJSON,utf8Length,dateTimeFromJSON}=runtime; ${js};return $echoRequest`)(runtime) as
+    return new Function('runtime', `const {GeneratedRequest,readRequestControl,Encoder,enumRawValue,stringFromJSON,booleanFromJSON,utf8Length,dateTimeFromJSON}=runtime; ${js};return $echoRequest`)(runtime) as
       import('@luxojs/client').RequestEncoder<{ value: unknown }> & (new(values: { value: unknown }) => import('@luxojs/client').GeneratedRequest)
   }
   const staticCodec = await make(true), Legacy = await make(false)
@@ -933,6 +933,7 @@ const schema: LuxoSchema = {
       name: 'listNodes',
       module: 'project',
       returnType: 'Node',
+      query: { filters: [{ field: 'id', type: 'Int', operators: ['eq'] }], sorters: ['id'] },
       returnList: true,
       paginated: true,
       params: [
@@ -958,6 +959,7 @@ const schema: LuxoSchema = {
       name: 'searchNodes',
       module: 'project',
       returnType: 'Node',
+      query: { filters: [{ field: 'id', type: 'Int', operators: ['eq'] }], sorters: ['id'] },
       returnList: true,
       paginated: true,
       params: [
@@ -975,6 +977,22 @@ const schema: LuxoSchema = {
 }
 
 beforeEach(() => outputs.clear())
+
+it('emits supported controls in the registered transport Schema', async () => {
+  const fixture = structuredClone(schema)
+  fixture.apis.listNodes.query!.sorters = []
+  fixture.apis.searchNodes.query!.filters = []
+  await generateTypes(fixture, 'query-capabilities')
+  const source = outputs.get('query-capabilities/schema.ts')!
+  const lines = source.split('\n')
+  const api = (name: string) => lines.find(line => line.startsWith(`  '${name}': { id:`))
+  expect(api('listNodes')).toContain('queryFilters: true')
+  expect(api('listNodes')).not.toContain('querySorters')
+  expect(api('searchNodes')).toContain('querySorters: true')
+  expect(api('searchNodes')).not.toContain('queryFilters')
+  expect(api('createSnapshot')).not.toContain('queryFilters')
+  expect(api('createSnapshot')).not.toContain('querySorters')
+})
 
 describe('stable Schema numbering', () => {
   for (const target of ['model', 'type', 'api', 'param'] as const) {

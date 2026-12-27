@@ -4,16 +4,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 import * as runtime from '@luxojs/client'
-import type { LuxoSchema, GeneratedRequest } from '@luxojs/client'
+import type { LuxoAPI, LuxoSchema, GeneratedRequest } from '@luxojs/client'
 import { encodeBinaryBody } from '@luxojs/client'
 import { generateTypes } from './codegen'
+import { analyzeAndTransform } from './analyzer'
 import { genRequests } from './codegen-request'
 
 function compile(schema: LuxoSchema): new (params: Record<string, unknown>) => GeneratedRequest {
   const source = genRequests(schema, name => name)
     .replace(/^import .*\n/gm, '').replace(/export class /g, 'class ')
   const js = stripTypeScriptTypes(source)
-  const names = ['GeneratedRequest', 'Encoder', 'enumRawValue', 'stringFromJSON', 'booleanFromJSON', 'encodeJSONParam', 'utf8Length'] as const
+  const names = ['GeneratedRequest', 'readRequestControl', 'Encoder', 'enumRawValue', 'stringFromJSON', 'booleanFromJSON', 'encodeJSONParam', 'utf8Length'] as const
   // Only the test executes generated source dynamically.
   return new Function(...names, `${js}\nreturn $saveRequest`)(...names.map(name => runtime[name])) as
     new (params: Record<string, unknown>) => GeneratedRequest
@@ -47,9 +48,22 @@ function prototypeInputSchema(): LuxoSchema {
 function strictSchemas(): Record<string, LuxoSchema> {
   const health = { id: 1, name: 'health', module: 'test', returnType: 'Int' }
   const save = { ...health, id: 2, name: 'save', params: [{ id: 1, name: 'id', type: 'Int' }] }
+  const models = { Item: { name: 'Item', fields: [{ id: 1, name: 'score', type: 'Int' }] } }
+  const page = { module: 'test', paginated: true, returnType: 'Item', returnList: true, params: [
+    { id: 1, name: 'page', type: 'Int' }, { id: 2, name: 'pageSize', type: 'Int' },
+  ] }
+  const filters: NonNullable<LuxoAPI['query']>['filters'] = [{ field: 'score', type: 'Int', operators: ['eq'] }]
+  const filter = { ...page, id: 3, name: 'filter', query: { filters, sorters: [] } }
+  const sort = { ...page, id: 4, name: 'sort', query: { filters: [], sorters: ['score'] } }
   const fixture = new URL('../../../pkg/lux/codec/testdata/sealed-v1.json', import.meta.url)
   return {
     prototypeInputs: prototypeInputSchema(),
+    filterOnly: { models, apis: { filter } },
+    sortOnly: { models, apis: { sort } },
+    controls: { models, apis: {
+      save, filter, sort, custom: { ...page, id: 5, name: 'custom' },
+      both: { ...page, id: 6, name: 'both', query: { filters, sorters: sort.query.sorters } },
+    } },
     empty: { models: {}, apis: { health } },
     scalar: { models: {}, apis: { save } },
     mixed: { models: {}, apis: { health, save } },
@@ -242,6 +256,34 @@ describe('generated parameter writers', () => {
         for (const [name, schema] of Object.entries(schemas)) {
           const target = resolve(directory, mode, name)
           await generateTypes(schema, target, mode === 'default' ? undefined : { staticRequests: false })
+          if (name === 'controls') writeFileSync(resolve(target, 'consumer.ts'), `import type { LuxoClient } from './client.js'
+import { $customRequest, $saveRequest, $filterRequest, $sortRequest, $bothRequest } from './requests.js'
+declare const client: LuxoClient
+client.custom({ page: 2n })
+client.filter({ $filters: [] })
+client.sort({ $sorters: [] })
+client.both({ $filters: [], $sorters: [] })
+// @ts-expect-error Pagination does not grant filters.
+client.custom({ page: 1n, $filters: [] })
+// @ts-expect-error Pagination does not grant sorting.
+client.custom({ $sorters: [] })
+// @ts-expect-error Filter-only route.
+client.filter({ $sorters: [] })
+// @ts-expect-error Sort-only route.
+client.sort({ $filters: [] })
+type Input<T> = T extends { writeParameters: (encoder: never, values: infer V) => void }
+  ? NonNullable<V> : T extends new (values?: infer V) => unknown ? NonNullable<V> : never
+const both: Input<typeof $bothRequest> = { $filters: [], $sorters: [] }
+export { both }
+// @ts-expect-error A custom request has no filters.
+export const custom: Input<typeof $customRequest> = { $filters: [] }
+// @ts-expect-error A mutation does not accept sorting.
+export const save: Input<typeof $saveRequest> = { id: 2n, $sorters: [] }
+// @ts-expect-error An empty sorter list in the Schema grants no sort control.
+export const filter: Input<typeof $filterRequest> = { $sorters: [] }
+// @ts-expect-error An empty filter list in the Schema grants no filter control.
+export const sort: Input<typeof $sortRequest> = { $filters: [] }
+`)
           if (name === 'output') writeFileSync(resolve(target, 'consumer.ts'), `import type { Blank } from './types.js'
 export type BothSelections = [Blank<true>, Blank<false>]
 `)
@@ -291,6 +333,34 @@ ${mode === 'default' ? '$healthRequest.writeParameters(new Encoder(), undefined)
     }
   })
 
+  it.each([false, true])('reads a Bytes getter once for sizing and encoding (static=%s)', async useStatic => {
+    const schema: LuxoSchema = {
+      models: { File: { name: 'File', fields: [{ id: 1, name: 'id', type: 'Int' }] } },
+      apis: { save: { id: 7, name: 'save', module: 'test', returnType: 'File', params: [
+        { id: 1, name: 'data', type: 'Bytes' }, { id: 2, name: 'thumbnail', type: 'Bytes', hasDefault: true },
+      ] } },
+    }
+    const source = 'async function open(client, input) { const file = await client.save(input); return file.id }'
+    const code = analyzeAndTransform(source, 'upload.ts', schema, false)!.replace(/^import .*\n/gm, '')
+    const run = new Function('$luxoSelectionFields', stripTypeScriptTypes(code) + '\nreturn open')(runtime.jsonRequestFields) as
+      (client: object, input: object) => Promise<bigint>
+    const meta = { id: 7, fields: { id: { fieldID: 1, type: 'Int' } } }
+    const Request = compile(schema), codec = compileStatic(schema)
+    const encode = (input: Record<string, unknown>) => useStatic
+      ? runtime.encodeStaticRequestBody(meta, codec, input) : encodeBinaryBody(meta, new Request(input))
+    const bytes = new Uint8Array([1, 2, 3])
+    const expected = encode({ data: bytes, $select: 'id' })
+    let reads = 0, thumbnails = 0
+    const input = { get data() { reads++; return bytes }, get thumbnail() { thumbnails++; return undefined } }
+    for (let invocation = 1; invocation <= 2; invocation++) {
+      await run({ save(values: Record<string, unknown>) {
+        expect(encode(values)).toEqual(expected)
+        return { id: 12n }
+      } }, input)
+      expect([reads, thumbnails]).toEqual([invocation, invocation])
+    }
+  })
+
   it('keeps the empty request wire and query controls in both encoders', () => {
     const schema: LuxoSchema = { models: {}, apis: { save: { id: 7, name: 'save', module: 'test' } } }
     const Request = compile(schema), codec = compileStatic(schema)
@@ -302,6 +372,39 @@ ${mode === 'default' ? '$healthRequest.writeParameters(new Encoder(), undefined)
       expect(runtime.encodeStaticRequestBody(meta, codec, values)).toEqual(wire)
       expect(request.toJSONParameters()).toEqual(values)
       expect(codec.writeJSONParameters).toBeUndefined()
+    }
+  })
+
+  it.each([false, true].flatMap(staticJSON => ['none', 'filters', 'sorters'].map(advertised => ({ staticJSON, advertised }))))
+  ('forwards class request controls for server validation (static JSON=$staticJSON, advertised=$advertised)', async ({ staticJSON, advertised }) => {
+    const params: NonNullable<LuxoAPI['params']> = [{ id: 1, name: 'page', type: 'Int' }]
+    if (staticJSON) params.push({ id: 2, name: 'constructor', type: 'Int', hasDefault: true })
+    const query: LuxoAPI['query'] = advertised === 'none' ? undefined : {
+      filters: advertised === 'filters' ? [{ field: 'label', type: 'String', operators: ['eq'] }] : [],
+      sorters: advertised === 'sorters' ? ['rank'] : [],
+    }
+    const save: LuxoAPI = { id: 7, name: 'save', module: 'test', paginated: true, params, query }
+    const Request = compile({ models: {}, apis: { save } })
+    const meta = { id: save.id, params: params.map(param => ({ ...param, fieldID: param.id })) }
+    const transport = new runtime.FetchTransport('http://test.invalid', { mode: 'json' })
+    transport.setSchema({ save: meta })
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    try {
+      for (const controls of [
+        { $filters: [{ field: 'label', op: 'eq', value: 'red' }] },
+        { $sorters: [{ field: 'rank', order: 'desc' }] },
+      ]) {
+        const values = { page: 1n, constructor: undefined, ...controls }
+        const request = new Request(values)
+        expect(request.writeJSONParameters !== undefined).toBe(staticJSON)
+        fetch.mockResolvedValueOnce(new Response('{"data":null}'))
+        await transport.call('save', request)
+        const body = fetch.mock.lastCall?.[1]?.body
+        expect.soft(runtime.decodeLuxoJSON(String(body))).toMatchObject(controls)
+        expect.soft(encodeBinaryBody(meta, request)).toEqual(encodeBinaryBody(meta, values))
+      }
+    } finally {
+      fetch.mockRestore()
     }
   })
 

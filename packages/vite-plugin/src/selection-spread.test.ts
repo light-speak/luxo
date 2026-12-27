@@ -1,7 +1,7 @@
 import { stripTypeScriptTypes } from 'node:module'
 import { parse } from '@babel/parser'
 import { describe, expect, it } from 'vitest'
-import { prepareSelection, type LuxoSchema } from '@luxojs/client'
+import { jsonRequestFields, prepareSelection, type LuxoSchema } from '@luxojs/client'
 import { analyzeAndTransform, analyzeVerifiedCalls } from './analyzer'
 
 const schema: LuxoSchema = {
@@ -16,16 +16,164 @@ const schema: LuxoSchema = {
   },
 }
 
-type Params = { id?: bigint; $select?: string | { text: string } }
+type Params = { [jsonRequestFields]?: () => Params; id?: bigint; $select?: string | { text: string } }
 type Options = { signal: AbortSignal }
 type User = { id: bigint; name: string }
 
 function executable<T>(source: string): T {
   const code = stripTypeScriptTypes(source.replace(/^import .*\n/gm, ''), { mode: 'strip' })
-  return new Function('$luxoSelectionPrepare', code + '\nreturn view')(prepareSelection) as T
+  const fields = /jsonRequestFields as (\w*\$\w+)/.exec(source)?.[1] ?? '$luxoSelectionFields'
+  return new Function('$luxoSelectionPrepare', fields, code + '\nreturn view')(prepareSelection, jsonRequestFields) as T
 }
 
 describe('spread argument selection', () => {
+  it.each([false, true])('materializes only present JSON fields and preserves nulls (prepared=%s)', async prepared => {
+    const source = 'async function view(client, input) { const user = await client.getUser(input); return user.name }'
+    const run = executable<(client: object, input: object) => Promise<string>>(
+      analyzeAndTransform(source, 'present.ts', schema, prepared)!,
+    )
+    for (const input of [{}, { id: undefined }, { id: null }, { id: 0n }]) {
+      const reads: string[] = []
+      await run({ getUser(value: Params) {
+        const fields = value[jsonRequestFields]!()
+        const expected = input.id === undefined ? { $select: 'name' } : { $select: 'name', id: input.id }
+        expect(fields).toStrictEqual(expected)
+        expect(reads).toEqual(['id', 'selection', 'filters', 'sorters'])
+        return { name: 'ok' }
+      } }, {
+        get id() { reads.push('id'); return input.id },
+        get $select() { reads.push('selection'); return undefined },
+        get $filters() { reads.push('filters'); return undefined },
+        get $sorters() { reads.push('sorters'); return undefined },
+      })
+    }
+  })
+
+  it('forwards own object-method parameters without inventing inherited defaults', async () => {
+    const withDefaults: LuxoSchema = { ...schema, apis: {
+      lookup: { ...schema.apis.getUser!, name: 'lookup', params: [
+        { id: 1, name: 'constructor', type: 'Int', hasDefault: true },
+        { id: 2, name: 'toString', type: 'String', hasDefault: true },
+      ] },
+    } }
+    const source = 'async function view(client, arg) { const user = await client.lookup(arg); return user.name }'
+    const run = executable<(client: object, arg: object) => Promise<string>>(
+      analyzeAndTransform(source, 'method-param.ts', withDefaults, true)!,
+    )
+    for (const input of [{ constructor: 9n, toString: 'text' }, {}]) {
+      await run({ lookup(actual: Record<string, unknown>) {
+        for (const key of ['constructor', 'toString'] as const) {
+          const own = (item: object) => Object.hasOwn(item, key) ? item[key] : undefined
+          expect(own(actual)).toBe(own(input))
+          const view = (actual as Params)[jsonRequestFields]!()
+          expect(own(view)).toBe(own(input))
+          expect(Object.hasOwn(view, key)).toBe(Object.hasOwn(input, key))
+        }
+        return { name: 'success' }
+      } }, input)
+    }
+  })
+
+  it('forwards only the parameters of each operation in one file', async () => {
+    const source = `async function view(client, input) {
+      const one = await client.getUser(input)
+      const two = await client.me(input)
+      return [one.name, two.id]
+    }`
+    const run = executable<(client: object, input: object) => Promise<unknown>>(
+      analyzeAndTransform(source, 'separate.ts', schema, true)!,
+    )
+    const input = { id: 42n }
+    await run({
+      getUser(value: Params) { expect((value[jsonRequestFields]?.() ?? value).id).toBe(42n); return { name: 'name' } },
+      me(value: Params) { expect(value[jsonRequestFields]?.() ?? value).not.toHaveProperty('id'); return { id: 42n } },
+    }, input)
+  })
+
+  it.each([false, true])('does not borrow undeclared query getters from a shared class (json=%s)', async json => {
+    const lists: LuxoSchema = { ...schema, apis: {
+      ...schema.apis,
+      byName: { ...schema.apis.getUser!, name: 'byName', id: 4, paginated: true,
+        query: { filters: [{ field: 'id', type: 'Int', operators: ['eq'] }] } },
+      ordered: { ...schema.apis.getUser!, name: 'ordered', id: 5, paginated: true, query: { sorters: ['id'] } },
+    } }
+    for (const method of ['getUser', 'byName', 'ordered']) {
+      const path = method === 'getUser' ? 'name' : 'items[0].name'
+      const source = `async function view(client, input) { const user = await client.${method}(input); return user.${path} }`
+      const run = executable<(client: object, input: object) => Promise<unknown>>(
+        analyzeAndTransform(source, 'criteria.ts', lists, true)!,
+      )
+      const reads: string[] = []
+      class Shared {
+        id = 1n
+        get $filters() { reads.push('filters'); return ['by id'] }
+        get $sorters() { reads.push('sorters'); return ['ascending'] }
+      }
+      type Controls = Params & { $filters?: string[]; $sorters?: string[] }
+      for (const own of [false, true]) {
+        reads.length = 0
+        const input = own ? { id: 1n, $filters: ['by id'], $sorters: ['ascending'] } : new Shared()
+        await run({ [method](params: Controls) {
+          const result = json ? params[jsonRequestFields]!() as Controls : params
+          expect(result.$filters).toEqual(own || method === 'byName' ? ['by id'] : undefined)
+          expect(result.$sorters).toEqual(own || method === 'ordered' ? ['ascending'] : undefined)
+          return method === 'getUser' ? { name: 'result' } : { items: [{ name: 'result' }] }
+        } }, input)
+        expect(reads).toEqual(own || method === 'getUser' ? [] : [method === 'byName' ? 'filters' : 'sorters'])
+      }
+    }
+  })
+
+  it.each([false, true].flatMap(prepared => [false, true].map(tuple => ({ prepared, tuple }))))
+  ('keeps receiver-bound request fields and selection (prepared=$prepared, tuple=$tuple)', async ({ prepared, tuple }) => {
+    const source = `async function view(client, input, options) {
+      const user = await client.getUser(${tuple ? '...[input]' : 'input'}, options())
+      return user.items[0].name
+    }`
+    const lists: LuxoSchema = { ...schema, apis: {
+      getUser: { ...schema.apis.getUser!, paginated: true,
+        query: { filters: [{ field: 'id', type: 'Int', operators: ['eq'] }], sorters: ['id'] } },
+    } }
+    const output = analyzeAndTransform(source, 'class-params.ts', lists, prepared)!
+    type Input = Params & { $filters?: readonly string[]; $sorters?: readonly string[] }
+    const run = executable<(client: object, input: Input, options: () => Options) => Promise<string>>(output)
+    const events: string[] = []
+    class Criteria {
+      #value = 42n
+      get id() { events.push('id'); return this.#value }
+      get $filters() { return [String(this.#value)] }
+      get $sorters() { return [this.#value > 0 ? 'desc' : 'asc'] }
+      get unrelated(): never { throw new Error('not a request parameter') }
+    }
+    class Manual extends Criteria {
+      get $select() { return 'id,name' }
+    }
+    class Optional extends Criteria {
+      get $select(): string | undefined { return undefined }
+    }
+    const options = { signal: new AbortController().signal }
+    for (const input of [Object.freeze(new Criteria()), new Manual(), new Optional(), {
+      get id() { events.push('id'); return 42n }, $filters: ['42'], $sorters: ['desc'],
+    }]) {
+      events.length = 0
+      const result = await run({ getUser(actual: Input, provided: Options) {
+        events.push('invoke')
+        expect(provided).toBe(options)
+        // Exercise the JSON projection separately from Binary property reads.
+        const fields = (actual[jsonRequestFields]?.() ?? actual) as Input
+        expect(fields.id).toBe(42n)
+        expect(fields.$filters).toEqual(['42'])
+        expect(fields.$sorters).toEqual(['desc'])
+        const value = fields.$select
+        expect(typeof value === 'string' ? value : value?.text).toBe(input instanceof Manual ? 'id,name' : 'name')
+        return { items: [{ name: 'success' }] }
+      } }, input, () => { events.push('options'); return options })
+      expect(result).toBe('success')
+      expect(events).toEqual(['options', 'invoke', 'id'])
+      expect(Object.hasOwn(input, '$select')).toBe(false)
+    }
+  })
+
   it.each([false, true].flatMap(prepared => [
     '...args', '...args, options()', '...empty, ...args, options()', '...args, ...options()',
   ].map(argumentsSource => ({ prepared, argumentsSource }))))
@@ -69,7 +217,7 @@ describe('spread argument selection', () => {
     const params = { id: 42n, $select: 'id' }
     const options = { signal: new AbortController().signal }
     expect(await run({ async getUser(actual: Params, actualOptions: Options) {
-      expect(actual).toEqual(params); expect(actualOptions).toBe(options)
+      expect(actual[jsonRequestFields]?.() ?? actual).toEqual(params); expect(actualOptions).toBe(options)
       return { id: 42n, name: 'manual' }
     } }, [params, options])).toBe('manual')
   })

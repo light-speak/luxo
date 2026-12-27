@@ -53,17 +53,13 @@ export class JSONParamValidator {
   }
 
   prepare(api: string, params?: Record<string, unknown>): Record<string, unknown> | undefined {
-    if (!params) return params
-    const plan = this.plans.get(api)
-    if (!plan) return params
-    validateObject(plan.checks, params, 0)
-    return plan.projections ? projectFields(plan.projections, params, 0) : params
+    return params && prepareFields(this.plans.get(api), params)
   }
 
   encode(api: string, body: Record<string, unknown>): string {
-    const resource = this.plans.get(api)?.resource
-    const text = encodeLuxoJSON(body)
-    if (resource) assertJSONResourceSource(text, resource, true)
+    const plan = this.plans.get(api)
+    const text = encodeLuxoJSON(prepareFields(plan, body))
+    if (plan?.resource) assertJSONResourceSource(text, plan.resource, true)
     return text
   }
 
@@ -76,6 +72,12 @@ export class JSONParamValidator {
   response(api: string): JSONResourcePlan {
     return this.plans.get(api)?.response ?? opaqueJSONResource
   }
+}
+
+function prepareFields(plan: ParameterPlan | undefined, fields: Record<string, unknown>): Record<string, unknown> {
+  if (!plan) return fields
+  validateObject(plan.checks, fields, 0)
+  return plan.projections ? projectFields(plan.projections, fields, 0) : fields
 }
 
 function compileParameterPlans(schema: Record<string, APISchema>): Map<string, ParameterPlan> {
