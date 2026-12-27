@@ -201,17 +201,20 @@ func TestCoreAndSwiftCandidateBindings(t *testing.T) {
 	if !strings.Contains(readQualityFile(t, "../cmd/luxo/root.go"), `var Version = "`+version+`"`) {
 		t.Error("CLI default must identify the current candidate, not an unrelated dev build")
 	}
-	checks := 0
-	for _, step := range readQualityWorkflow(t).Jobs[swiftNativeCIJob].Steps {
-		if step.Name == "Verify Swift candidate version" {
-			checks++
-			if step.Run != "cmp VERSION .tmp/luxo-swift/VERSION" || step.If != "" || step.ContinueOnError {
-				t.Error("Swift candidate mismatch must fail conformance")
+	for _, versionsMatch := range []bool{true, false} {
+		t.Run(fmt.Sprint(versionsMatch), func(t *testing.T) {
+			fixture := newSwiftNativeFixture(t)
+			fixture.write(t, "VERSION", version)
+			sdkVersion := version
+			if !versionsMatch {
+				sdkVersion += "-different"
 			}
-		}
-	}
-	if checks != 1 {
-		t.Fatalf("expected one Swift candidate gate, got %d", checks)
+			fixture.write(t, "swift/VERSION", sdkVersion)
+			_, _, err := fixture.runSwift(t, "version")
+			if (err == nil) != versionsMatch {
+				t.Fatalf("unexpected Swift candidate version check result: %v", err)
+			}
+		})
 	}
 }
 
@@ -229,34 +232,46 @@ func TestKotlinBuildPluginHasExplicitBytecodeTarget(t *testing.T) {
 }
 
 func TestSwiftCandidateCheckoutIsPinned(t *testing.T) {
-	checkouts := 0
-	for _, step := range readQualityWorkflow(t).Jobs[swiftNativeCIJob].Steps {
-		if step.With["repository"] != "light-speak/luxo-swift" {
+	job := readSwiftNativeWorkflow(t).Jobs[swiftNativeCIJob]
+	core, swift, pin := -1, -1, -1
+	for index, step := range job.Steps {
+		if step.ID == "swift-pin" {
+			pin = index
+			if step.If != "" || !strings.Contains(step.Run, swiftNativeScript+" swift-revision") || !strings.Contains(step.Run, "$GITHUB_OUTPUT") {
+				t.Error("Swift checkout must read the approved exact SDK revision from the same script used locally")
+			}
+		}
+		if step.Uses != "actions/checkout@v7" {
 			continue
 		}
-		checkouts++
-		if step.With["ref"] != "5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a" {
-			t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", step.With["ref"])
+		if step.With["persist-credentials"] != "false" || step.If != "" {
+			t.Error("checkout must fail closed and avoid persisting credentials")
 		}
-		if step.With["path"] != ".tmp/luxo-swift" || step.With["persist-credentials"] != "false" || step.If != "" || step.ContinueOnError {
-			t.Error("Swift checkout must fail closed in the isolated candidate path without persisted credentials")
+		switch step.With["repository"] {
+		case "":
+			if core >= 0 || step.With["ref"] != "${{ github.sha }}" || step.With["path"] != "" {
+				t.Error("core checkout must use the dispatched revision")
+			}
+			core = index
+		case "light-speak/luxo-swift":
+			if swift >= 0 || step.With["ref"] != "${{ steps.swift-pin.outputs.sha }}" || step.With["path"] != ".tmp/luxo-swift" {
+				t.Error("Swift checkout must use the approved exact SDK revision and isolated path")
+			}
+			swift = index
+		default:
+			t.Errorf("unexpected checkout: %v", step.With)
 		}
 	}
-	if checkouts != 1 {
-		t.Fatalf("expected one pinned Swift checkout, got %d", checkouts)
+	if core < 0 || pin <= core || swift <= pin {
+		t.Fatal("Swift workflow must check out the exact core revision, read its approved SDK revision, then check out the SDK")
+	}
+	if revision := swiftNativeRevision(t); revision != "5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a" {
+		t.Errorf("Swift conformance must use the verified Swift rollout candidate, got %q", revision)
 	}
 }
 
 func TestSwiftCICheckoutIsDocumented(t *testing.T) {
-	var revision string
-	for _, step := range readQualityWorkflow(t).Jobs[swiftNativeCIJob].Steps {
-		if step.With["repository"] == "light-speak/luxo-swift" {
-			revision = step.With["ref"]
-		}
-	}
-	if revision == "" {
-		t.Fatal("Swift checkout revision is absent")
-	}
+	revision := swiftNativeRevision(t)
 	for _, path := range []string{"../README.md", "../README_CN.md", "../docs/reference.md", "../docs/reference.zh.md"} {
 		t.Run(path, func(t *testing.T) {
 			if !strings.Contains(readQualityFile(t, path), "`"+revision+"`") {

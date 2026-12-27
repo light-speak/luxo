@@ -38,8 +38,8 @@ func TestTransactionNodePreservesValueAndScope(t *testing.T) {
 	if !isTransactionExpression(expr) {
 		t.Fatal("explicit transaction node was missed")
 	}
-	if typ := analyzer.checkExpr(expr, analyzer.scope); typ == nil || typ.Kind != TypeInt || analyzer.inTransaction {
-		t.Fatalf("result = %v, leaked scope = %v", typ, analyzer.inTransaction)
+	if typ := analyzer.checkExpr(expr, analyzer.scope); typ == nil || typ.Kind != TypeInt || analyzer.queryCaptureScope != nil || analyzer.queryCaptureInTransaction {
+		t.Fatalf("result = %v, capture scope = %v, transaction capture = %v", typ, analyzer.queryCaptureScope, analyzer.queryCaptureInTransaction)
 	}
 }
 

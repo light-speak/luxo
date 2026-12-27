@@ -168,7 +168,7 @@ type Analyzer struct {
 	inLambda                   bool // Database-query restricted collection or predicate context.
 	inScopeWhere               bool // Scope predicates can bind claims shared by their auth subjects.
 	scopeClaims                scopeClaimKind
-	inTransaction              bool // true when checking inside a transaction block
+	queryCaptureInTransaction  bool // The innermost query capture boundary is a transaction.
 	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext
 	typePassDone               bool
@@ -179,7 +179,7 @@ type Analyzer struct {
 	resultOperand              *ast.CallExpr // only this call can supply the current '?' operand
 	expectedReturn             *ResolvedType
 	letReturns                 []*ast.ReturnStmt
-	asyncCaptureBoundary       *Scope
+	queryCaptureScope          *Scope
 	sealedProofBoundary        *Scope        // Branches and closures update their own sealed facts.
 	sealedWriteVersion         uint64        // Avoid rescanning paths that checked no sealed assignment.
 	voidResult                 *ResolvedType // Read-only Void metadata, allocated once per analysis.

@@ -34,6 +34,9 @@ func (g *GeneratorContext) generateModel(b *strings.Builder, m *ast.ModelDecl, e
 
 	g.writeStructFields(b, m.Name, effectiveFields, enums, true)
 	g.generateInstanceSaveState(b, m.Name)
+	if g.aggregateSnapshots[m.Name] {
+		b.WriteString("\tluxoAggregateSnapshot bool\n")
+	}
 	b.WriteString("}\n")
 
 	generateHashMethods(b, m)

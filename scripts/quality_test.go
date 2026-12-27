@@ -20,14 +20,19 @@ type qualityEntry struct {
 }
 
 const (
-	swiftNativeCIJob      = "sdk-swift-native"
-	swiftConformanceCIJob = "sdk-swift-conformance"
-	swiftVersionReady     = "${{ !cancelled() && steps.swift-version.outcome == 'success' }}"
-	swiftGoReady          = "${{ !cancelled() && steps.swift-go.outcome == 'success' }}"
-	swiftModulesReady     = "${{ !cancelled() && steps.swift-modules.outcome == 'success' }}"
+	swiftNativeCIJob  = "sdk-swift-native"
+	swiftNativeScript = "bash scripts/verify-swift-native.sh"
+	swiftVersionReady = "${{ !cancelled() && steps.swift-version.outcome == 'success' }}"
+	swiftGoReady      = "${{ !cancelled() && steps.swift-go.outcome == 'success' }}"
+	swiftModulesReady = "${{ !cancelled() && steps.swift-modules.outcome == 'success' }}"
 )
 
 type qualityWorkflow struct {
+	Concurrency struct {
+		Group  string
+		Cancel string `yaml:"cancel-in-progress"`
+	}
+	On   map[string]yaml.Node
 	Jobs map[string]struct {
 		If              string
 		Needs           yaml.Node
@@ -41,7 +46,7 @@ type qualityWorkflow struct {
 		Strategy        struct {
 			FailFast    *bool `yaml:"fail-fast"`
 			MaxParallel int   `yaml:"max-parallel"`
-			Matrix      struct{ Dart, Lane []string }
+			Matrix      struct{ Dart, Lane, Shard []string }
 		}
 		Steps []struct {
 			Name, Run, Uses, If, ID string
@@ -53,7 +58,7 @@ type qualityWorkflow struct {
 }
 
 func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
+	job := readQualityWorkflow(t).Jobs["go-coverage"]
 	const dsn = "postgres://postgres:postgres@127.0.0.1:5432/luxo_encrypt_convert?sslmode=disable"
 	if job.Env["LUXO_ENCRYPT_TEST_DATABASE_URL"] != dsn || job.Services["postgres"].Image == "" {
 		t.Fatal("conversion tests need the dedicated loopback database on the test job's PostgreSQL service")
@@ -62,7 +67,7 @@ func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
 	for i, step := range job.Steps {
 		switch step.Name {
 		case "Create the field conversion test database":
-			if step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError ||
+			if step.If != "" || step.ContinueOnError ||
 				step.Env["PG_SERVICE"] != "${{ job.services.postgres.id }}" ||
 				strings.TrimSpace(step.Run) != `docker exec "$PG_SERVICE" createdb -U postgres luxo_encrypt_convert` {
 				t.Fatal("create the conversion database inside the isolated service before running the tests")
@@ -80,7 +85,7 @@ func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
 }
 
 func TestStorageCIRequiresRealS3(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
+	job := readQualityWorkflow(t).Jobs["go-coverage"]
 	for key, value := range map[string]string{
 		"STORAGE_ENDPOINT": "127.0.0.1:9000", "STORAGE_REGION": "us-east-1",
 		"STORAGE_ACCESS_KEY": "luxo-ci-storage", "STORAGE_SECRET_KEY": "luxo-ci-storage-secret",
@@ -112,7 +117,7 @@ func TestStorageCIRequiresRealS3(t *testing.T) {
 			tests = i
 		case "Stop MinIO test container":
 			stop = i
-			if step.If != "always() && env.LUXO_DOCS_ONLY != 'true'" || !strings.Contains(step.Run, "docker rm --force luxo-ci-minio") {
+			if step.If != "always()" || !strings.Contains(step.Run, "docker rm --force luxo-ci-minio") {
 				t.Error("S3 cleanup must run even after test failure")
 			}
 		}
@@ -123,7 +128,7 @@ func TestStorageCIRequiresRealS3(t *testing.T) {
 }
 
 func TestStorageCIBuildsPinnedOfficialSource(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
+	job := readQualityWorkflow(t).Jobs["go-coverage"]
 	checkout, build, start := -1, -1, -1
 	for i, step := range job.Steps {
 		switch step.Name {
@@ -153,7 +158,7 @@ func TestStorageCIBuildsPinnedOfficialSource(t *testing.T) {
 
 func TestStorageCIStartupPropagatesFailures(t *testing.T) {
 	var startup string
-	for _, step := range readQualityWorkflow(t).Jobs["test"].Steps {
+	for _, step := range readQualityWorkflow(t).Jobs["go-coverage"].Steps {
 		if step.Name == "Start MinIO and verify readiness" {
 			startup = step.Run
 		}
@@ -187,39 +192,58 @@ func TestStorageCIStartupPropagatesFailures(t *testing.T) {
 
 func readQualityWorkflow(t *testing.T) qualityWorkflow {
 	t.Helper()
+	return readQualityWorkflowFile(t, "test.yml")
+}
+
+func readSwiftNativeWorkflow(t *testing.T) qualityWorkflow {
+	t.Helper()
+	return readQualityWorkflowFile(t, "swift-native.yml")
+}
+
+func readQualityWorkflowFile(t *testing.T, filename string) qualityWorkflow {
+	t.Helper()
 	var workflow qualityWorkflow
-	if err := yaml.Unmarshal([]byte(readQualityFile(t, "../.github/workflows/test.yml")), &workflow); err != nil {
+	if err := yaml.Unmarshal([]byte(readQualityFile(t, "../.github/workflows/"+filename)), &workflow); err != nil {
 		t.Fatal(err)
 	}
 	return workflow
 }
 
-func TestCodegenCoverageUsesSeparateTimeoutAndKeepsTheCombinedProfile(t *testing.T) {
-	var coverage, cli, generator string
-	for _, step := range readQualityWorkflow(t).Jobs["test"].Steps {
-		switch step.Name {
-		case "Run tests with coverage":
-			coverage = step.Run
-		case "Run CLI module tests":
-			if step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError {
-				t.Fatal("CLI tests must run and block non-documentation changes on failure")
-			}
-			cli = step.Run
-		case "Run code generator tests with coverage":
-			generator = step.Run
+func TestCodegenCoverageRunsInParallelWithTheGoSuite(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	core, codegen, combined := workflow.Jobs["go-coverage"], workflow.Jobs["codegen-coverage"], workflow.Jobs["test"]
+	var dependencies []string
+	if err := combined.Needs.Decode(&dependencies); err != nil ||
+		!slices.Equal(dependencies, []string{"pr-test-scope", "go-coverage", "codegen-coverage"}) ||
+		combined.If != core.If || combined.ContinueOnError {
+		t.Fatalf("test must retain the Go scope and require both coverage jobs: %v (%v)", dependencies, err)
+	}
+	if core.Needs.Value != "pr-test-scope" || codegen.Needs.Value != "pr-test-scope" ||
+		core.If == "" || codegen.If != core.If || codegen.RunsOn != "ubuntu-latest" {
+		t.Fatal("both coverage jobs must be eligible to start in parallel")
+	}
+	for _, key := range []string{"DATABASE_HOST", "DATABASE_PORT", "DATABASE_USER", "DATABASE_PASSWORD",
+		"DATABASE_PREFIX", "DATABASE_SSL", "LUXO_TEST_DATABASE_URL", "NATS_URL"} {
+		if codegen.Env[key] == "" || codegen.Env[key] != core.Env[key] {
+			t.Errorf("codegen coverage lost the integration environment %s", key)
 		}
 	}
-	if coverage == "" || cli == "" || generator == "" {
-		t.Fatal("missing separate core, CLI, or generator test steps")
+	if postgres := codegen.Services["postgres"]; postgres.Image == "" || postgres.Options == "" || postgres != core.Services["postgres"] {
+		t.Fatal("codegen coverage requires the same healthy PostgreSQL service as core coverage")
 	}
+	start := performanceStep(t, "codegen-coverage", "Start NATS with JetStream and verify readiness")
+	if start != performanceStep(t, "go-coverage", "Start NATS with JetStream and verify readiness") ||
+		!strings.Contains(start, "-js -m 8222") || !strings.Contains(start, "/jsz") {
+		t.Fatal("codegen coverage requires the ready JetStream service")
+	}
+	coverage := performanceStep(t, "go-coverage", "Run tests with coverage")
+	cli := performanceStep(t, "go-coverage", "Run CLI module tests")
+	generator := performanceStep(t, "codegen-coverage", "Run code generator tests with coverage")
 	fixture := newQualityFixture(t)
-	fixture.write(t, "bin/tail", "#!/bin/sh\nexec /usr/bin/tail \"$@\"\n")
 	fixture.tool(t, "go", `
 case "$*" in
   "list ./pkg/codegen") printf '%s\n' example/pkg/codegen ;;
   "list ./pkg/... ./cmd/... ./scripts/... ./internal/...") printf '%s\n' example/pkg/codegen example/pkg/parser example/cmd/tool example/scripts example/internal/helper ;;
-  *-coverprofile=coverage.out*) printf 'mode: set\nparser.go:1.1,2.1 1 1\n' > coverage.out ;;
-  *-coverprofile=codegen-coverage.out*) printf 'mode: set\ncodegen.go:1.1,2.1 1 1\n' > codegen-coverage.out ;;
 esac`, false)
 	output, log, err := fixture.run(t, coverage+"\n"+cli+"\n"+generator)
 	if err != nil {
@@ -234,14 +258,94 @@ esac`, false)
 			t.Errorf("missing %q in:\n%s", want, log)
 		}
 	}
-	profile := readQualityFile(t, filepath.Join(string(fixture), "coverage.out"))
-	if profile != "mode: set\nparser.go:1.1,2.1 1 1\ncodegen.go:1.1,2.1 1 1\n" {
-		t.Errorf("combined profile lost coverage or duplicated its header:\n%s", profile)
+}
+
+func TestCICoverageRestoresOnlySuccessfulProducerArtifacts(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	for _, name := range []string{"go-coverage", "codegen-coverage"} {
+		job := workflow.Jobs[name]
+		artifactName := "${{ format('" + name + "-{0}', github.run_attempt) }}"
+		if job.Outputs["artifact"] != artifactName {
+			t.Fatalf("%s must report its own attempt's artifact", name)
+		}
+		found := false
+		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+				found = step.If == "" && !step.ContinueOnError && step.With["name"] == artifactName &&
+					step.With["if-no-files-found"] == "error" && step.With["retention-days"] == "3"
+			}
+		}
+		if !found {
+			t.Fatalf("%s must upload its own profile only after success", name)
+		}
+	}
+	restore := performanceStep(t, "test", "Restore and combine coverage from both jobs")
+	for _, step := range workflow.Jobs["test"].Steps {
+		if step.Run != restore {
+			continue
+		}
+		for key, value := range map[string]string{
+			"CORE_RESULT": "needs.go-coverage.result", "CODEGEN_RESULT": "needs.codegen-coverage.result",
+			"CORE_ARTIFACT": "needs.go-coverage.outputs.artifact", "CODEGEN_ARTIFACT": "needs.codegen-coverage.outputs.artifact",
+		} {
+			if step.Env[key] != "${{ "+value+" }}" {
+				t.Errorf("coverage restore %s must come from the direct dependency", key)
+			}
+		}
+	}
+	for _, tc := range []struct{ name, override string }{
+		{"successful producer from first attempt", ""},
+		{"failed producer", "export CODEGEN_RESULT=failure"},
+		{"missing artifact output", "export CORE_ARTIFACT="},
+		{"wrong run", "export GITHUB_RUN_ID=41"},
+		{"missing adapter profile", "export FIXTURE=missing"},
+		{"empty codegen profile", "export FIXTURE=empty"},
+		{"wrong coverage mode", "export FIXTURE=mode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newQualityFixture(t)
+			fixture.tool(t, "gh", fakeCoverageArtifactDownload, false)
+			output, log, err := fixture.run(t, `
+export PATH="$PATH:/usr/bin:/bin" RUNNER_TEMP="$PWD" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2
+export CORE_RESULT=success CODEGEN_RESULT=success CORE_ARTIFACT=go-coverage-1 CODEGEN_ARTIFACT=codegen-coverage-2
+`+tc.override+"\n"+restore)
+			if (err == nil) != (tc.override == "") {
+				t.Fatalf("coverage restore = %v\n%s\n%s", err, output, log)
+			}
+			if err == nil {
+				profile := readQualityFile(t, filepath.Join(string(fixture), "coverage.out"))
+				if profile != "mode: set\nparser.go:1.1,2.1 1 1\ncodegen.go:1.1,2.1 1 1\n" {
+					t.Errorf("combined profile lost coverage or duplicated its header:\n%s", profile)
+				}
+			}
+		})
 	}
 }
 
+const fakeCoverageArtifactDownload = `
+[ "$1 $2 $3 $4 $6" = 'run download 42 --name --dir' ] || exit 9
+mkdir -p "$7/.tmp"
+case "$5" in
+  go-coverage-1)
+    printf 'mode: set\nparser.go:1.1,2.1 1 1\n' > "$7/coverage.out"
+    for file in .tmp/decimal-386-coverage.out s3-coverage.out redis-coverage.out nats-coverage.out pg-coverage.out; do
+      printf 'mode: set\nfixture.go:1.1,2.1 1 1\n' > "$7/$file"
+    done
+    if [ "$FIXTURE" = missing ]; then rm "$7/pg-coverage.out"; fi ;;
+  codegen-coverage-2)
+    case "$FIXTURE" in
+      empty) printf 'mode: set\n' ;;
+      mode) printf 'mode: count\ncodegen.go:1.1,2.1 1 1\n' ;;
+      *) printf 'mode: set\ncodegen.go:1.1,2.1 1 1\n' ;;
+    esac > "$7/codegen-coverage.out" ;;
+  *) exit 9 ;;
+esac`
+
 func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["race"]
+	if !slices.Equal(job.Strategy.Matrix.Shard, []string{"0", "1", "2", "3"}) {
+		t.Error("compiler race CI must run all four distinct shards")
+	}
 	if job.TimeoutMinutes != 120 {
 		t.Errorf("compiler race job needs room for both bounded test groups, got %d", job.TimeoutMinutes)
 	}
@@ -257,12 +361,13 @@ func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 			continue
 		}
 		found++
-		if !slices.Contains(strings.Fields(step.Env["GOFLAGS"]), "-race") {
+		if step.Env["SHARD"] != "${{ matrix.shard }}" || !slices.Contains(strings.Fields(step.Env["GOFLAGS"]), "-race") {
 			t.Error("generated Go test children must inherit race instrumentation through GOFLAGS")
 		}
 		for _, required := range []string{
 			"go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m",
-			"GORACE=atexit_sleep_ms=0 go test ./pkg/codegen -count=1 -timeout=95m",
+			`if [[ "$SHARD" == 0 ]]; then`,
+			`GORACE=atexit_sleep_ms=0 bash scripts/test-codegen-shard.sh "$SHARD" 4`,
 		} {
 			if !strings.Contains(step.Run, required) {
 				t.Errorf("compiler race command lost %q", required)
@@ -280,7 +385,7 @@ func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 func qualityEntries(t *testing.T) []qualityEntry {
 	t.Helper()
 	entries := []qualityEntry{
-		{"pre-commit", readQualityFile(t, "pre-commit")},
+		{"pre-commit", "set -- --all\n" + readQualityFile(t, "pre-commit")},
 		{"lint", readQualityFile(t, "lint.sh")},
 	}
 	workflow := readQualityWorkflow(t)
@@ -297,31 +402,20 @@ func qualityEntries(t *testing.T) []qualityEntry {
 }
 
 func TestSDKInteropCIIncludesBothTopologies(t *testing.T) {
-	workflow := readQualityWorkflow(t)
-	for job, consumer := range map[string]string{
-		"sdk-kotlin":     "./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build",
-		swiftNativeCIJob: "bash tests/sdk-interop/swift/run.sh",
-	} {
-		for _, mode := range []string{"-run --", "-run -gateway --", "-run -enum-upgrade --", "-run -enum-upgrade -gateway --"} {
-			command := "go run ./tests/sdk-interop " + mode + " " + consumer
-			found := 0
-			for _, step := range workflow.Jobs[job].Steps {
-				if strings.Contains(step.Run, command) {
-					found++
-					if step.ContinueOnError {
-						t.Errorf("%s must not ignore %s failure", job, mode)
-					}
-					if job == swiftNativeCIJob {
-						if step.If != swiftModulesReady || strings.TrimSpace(step.Run) != command ||
-							step.Env["LUXO_SWIFT_PATH"] != "" {
-							t.Errorf("Swift %s must run the original consumer once after module setup", mode)
-						}
-					}
+	job := readQualityWorkflow(t).Jobs["sdk-kotlin"]
+	for _, mode := range []string{"-run --", "-run -gateway --", "-run -enum-upgrade --", "-run -enum-upgrade -gateway --"} {
+		command := "go run ./tests/sdk-interop " + mode + " ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build"
+		found := 0
+		for _, step := range job.Steps {
+			if strings.Contains(step.Run, command) {
+				found++
+				if step.ContinueOnError {
+					t.Errorf("Kotlin must not ignore %s failure", mode)
 				}
 			}
-			if found != 1 {
-				t.Errorf("%s needs exactly one %s consumer step; got %d", job, mode, found)
-			}
+		}
+		if found != 1 {
+			t.Errorf("Kotlin needs exactly one %s consumer step; got %d", mode, found)
 		}
 	}
 }
@@ -377,7 +471,7 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 				continue
 			}
 			found++
-			if jobName != "test" || step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError ||
+			if jobName != "go-coverage" || step.If != "" || step.ContinueOnError ||
 				step.Run != "go test ./tests/sdk-interop -count=1" {
 				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
 			}
@@ -402,16 +496,22 @@ func TestCIIndependentModulesHaveOneVetStep(t *testing.T) {
 			t.Errorf("required lint vet does not include %s", module)
 		}
 	}
-	for _, step := range workflow.Jobs["test"].Steps {
-		if strings.Contains(step.Run, "go vet ") {
-			t.Errorf("test job repeats the dedicated lint vet: %s", step.Name)
+	for _, job := range []string{"go-coverage", "codegen-coverage", "test"} {
+		for _, step := range workflow.Jobs[job].Steps {
+			if strings.Contains(step.Run, "go vet ") {
+				t.Errorf("%s job repeats the dedicated lint vet: %s", job, step.Name)
+			}
 		}
 	}
 }
 
 func TestSwiftCIUsesOneNativeHost(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs[swiftNativeCIJob]
-	if job.If != productCheckScope || job.Needs.Value != "pr-test-scope" || job.RunsOn != "macos-26" || job.TimeoutMinutes != 30 ||
+	workflow := readSwiftNativeWorkflow(t)
+	if _, ok := workflow.On["workflow_dispatch"]; !ok || len(workflow.On) != 1 || len(workflow.Jobs) != 1 {
+		t.Fatal("Swift workflow must have one manually dispatched job")
+	}
+	job := workflow.Jobs[swiftNativeCIJob]
+	if job.If != "" || job.Needs.Kind != 0 || job.RunsOn != "macos-26" || job.TimeoutMinutes != 30 ||
 		job.ContinueOnError || job.Strategy.FailFast != nil || job.Strategy.MaxParallel != 0 ||
 		len(job.Strategy.Matrix.Lane) != 0 {
 		t.Fatal("Swift checks must run on one bounded macOS job and propagate failures")
@@ -421,58 +521,39 @@ func TestSwiftCIUsesOneNativeHost(t *testing.T) {
 		len(job.Permissions) != 1 || job.Permissions["contents"] != "read" {
 		t.Fatal("Swift checks must use the shared pinned SDK, Xcode and read-only access")
 	}
-	assertSwiftWireBeforeGoSetup(t)
 }
 
-func assertSwiftWireBeforeGoSetup(t *testing.T) {
-	t.Helper()
-	version, wire, setup := -1, -1, -1
-	for index, step := range readQualityWorkflow(t).Jobs[swiftNativeCIJob].Steps {
-		switch step.Name {
-		case "Verify Swift candidate version":
-			version = index
-			if step.ID != "swift-version" {
-				t.Error("later steps must use the actual version check outcome")
-			}
-		case "Verify Swift wire protocol compatibility":
-			if wire >= 0 {
-				t.Fatal("duplicate Swift wire check")
-			}
-			wire = index
-			if step.If != "" || step.ContinueOnError ||
-				step.Run != "swift test --package-path .tmp/luxo-swift --filter ProtocolConformanceTests" ||
-				step.Env["LUXO_PROTOCOL_FIXTURE"] != "${{ github.workspace }}/pkg/lux/codec/testdata/protocol-v1.json" {
-				t.Error("Swift wire must run the original protocol check with the release corpus")
-			}
+func TestSwiftCIUsesSharedChecksAndPreservesFailureGates(t *testing.T) {
+	job := readSwiftNativeWorkflow(t).Jobs[swiftNativeCIJob]
+	want := []struct{ id, condition, run, uses string }{
+		{"swift-version", "", swiftNativeScript + " version", ""},
+		{"", "", swiftNativeScript + " wire", ""},
+		{"swift-go", swiftVersionReady, "", "actions/setup-go@v7"},
+		{"swift-modules", swiftGoReady, "", "./.github/actions/setup-modules"},
+		{"", swiftModulesReady, swiftNativeScript + " interop", ""},
+	}
+	found := 0
+	for _, step := range job.Steps {
+		if step.ContinueOnError {
+			t.Errorf("Swift step %q must propagate failures", step.Name)
 		}
-		if step.ID == "swift-go" {
-			setup = index
+		if !strings.HasPrefix(step.Run, swiftNativeScript+" ") && step.ID != "swift-go" && step.ID != "swift-modules" {
+			continue
 		}
+		if found >= len(want) {
+			t.Fatalf("unexpected Swift step %q", step.Name)
+		}
+		expected := want[found]
+		if step.ID != expected.id || step.If != expected.condition || step.Run != expected.run || step.Uses != expected.uses {
+			t.Errorf("unexpected Swift check at index %d: %+v", found, step)
+		}
+		if step.ID == "swift-go" && step.With["go-version-file"] != "go.mod" {
+			t.Error("Swift Go setup must use the candidate Go version")
+		}
+		found++
 	}
-	if version < 0 || wire <= version || setup <= wire {
-		t.Fatalf("expected Swift version, wire, Go setup in order, got %d %d %d", version, wire, setup)
-	}
-}
-
-func TestSwiftCIRequiresNativeResult(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs[swiftConformanceCIJob]
-	var dependencies []string
-	if err := job.Needs.Decode(&dependencies); err != nil || !slices.Equal(dependencies, []string{"pr-test-scope", swiftNativeCIJob}) ||
-		job.If != "${{ always() && github.event_name != 'workflow_dispatch' && "+requiresProductChecks+" }}" || job.ContinueOnError || job.Permissions == nil || len(job.Permissions) != 0 ||
-		len(job.Steps) != 1 {
-		t.Fatalf("the stable Swift check must require the native result without permissions: %v", err)
-	}
-	step := job.Steps[0]
-	if step.If != "" || step.ContinueOnError || step.Env["SWIFT_NATIVE_RESULT"] != "${{ needs.sdk-swift-native.result }}" {
-		t.Fatal("the Swift aggregate must require the native job's actual result")
-	}
-	for _, result := range []string{"success", "failure", "cancelled", "skipped", ""} {
-		t.Run(result, func(t *testing.T) {
-			fixture := newQualityFixture(t)
-			if _, _, err := fixture.run(t, "export SWIFT_NATIVE_RESULT="+shellQualityQuote(result)+"\n"+step.Run); (err == nil) != (result == "success") {
-				t.Fatalf("unexpected Swift aggregate outcome for %q: %v", result, err)
-			}
-		})
+	if found != len(want) {
+		t.Fatalf("expected %d Swift checks, got %d", len(want), found)
 	}
 }
 
@@ -711,14 +792,14 @@ esac
 			if entry.name == "lint" {
 				for _, command := range []string{
 					"go list ./pkg/... ./cmd/... ./scripts/... ./internal/...\n",
-					"go test example.com/luxo/pkg/lexer example.com/luxo/cmd/luxo-lsp example.com/luxo/scripts example.com/luxo/internal/sqllex -cover -timeout=180s\n",
-					"go test example.com/luxo/pkg/codegen -cover -timeout=75m\n",
+					"go test example.com/luxo/pkg/lexer example.com/luxo/cmd/luxo-lsp example.com/luxo/scripts example.com/luxo/internal/sqllex -cover -timeout=180s -count=1\n",
+					"go test example.com/luxo/pkg/codegen -cover -timeout=75m -count=1\n",
 				} {
 					if strings.Count(log, command) != 1 {
 						t.Errorf("expected exactly one %q, got:\n%s", command, log)
 					}
 				}
-				if !strings.Contains(log, "go test ./cmd/luxo/... -timeout=5m\n") {
+				if !strings.Contains(log, "go test ./cmd/luxo/... -timeout=5m -count=1\n") {
 					t.Errorf("lint must allow five minutes for the CLI test suite:\n%s", log)
 				}
 				for _, module := range []string{"cmd/luxo", "pkg/lux/pg", "pkg/lux/nats", "pkg/lux/cache/redis", "pkg/lux/storage/s3"} {
@@ -731,10 +812,16 @@ esac
 	}
 }
 
+func TestLocalChangeChecks(t *testing.T) {
+	if output, err := exec.Command("python3", "-B", "-m", "unittest", "check_test", "changed_go_test", "changed_sdk_test").CombinedOutput(); err != nil {
+		t.Fatalf("local checks: %v\n%s", err, output)
+	}
+}
+
 func TestCIGoCommandsIncludeInternalPackages(t *testing.T) {
 	workflow := readQualityWorkflow(t)
 	for _, test := range []struct{ job, step, command string }{
-		{"test", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
+		{"go-coverage", "Run tests with coverage", "go list ./pkg/... ./cmd/... ./scripts/... ./internal/..."},
 		{"lint", "Vet", "go vet ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
 		{"lint", "Build", "go build ./pkg/... ./cmd/... ./cmd/luxo/... ./scripts/... ./internal/... ./pkg/lux/pg/... ./pkg/lux/nats/... ./pkg/lux/cache/redis/... ./pkg/lux/storage/s3/..."},
 	} {
@@ -907,15 +994,12 @@ func shellQualityQuote(value string) string {
 
 func TestSDKInteropBindsCandidateModules(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, job := range []string{"sdk-ts", "sdk-dart", "sdk-kotlin", swiftNativeCIJob} {
+	for _, job := range []string{"sdk-ts", "sdk-dart", "sdk-kotlin"} {
 		t.Run(job, func(t *testing.T) {
 			goSetup, bindings, firstConsumer, count := -1, -1, -1, 0
 			for index, step := range workflow.Jobs[job].Steps {
 				if strings.HasPrefix(step.Uses, "actions/setup-go@") {
 					goSetup = index
-					if job == swiftNativeCIJob && (step.ID != "swift-go" || step.If != swiftVersionReady || step.ContinueOnError) {
-						t.Error("Go setup needs a successful SDK version check and may run after a wire failure")
-					}
 				}
 				if step.Uses == "./.github/actions/setup-modules" {
 					bindings = index
@@ -923,11 +1007,6 @@ func TestSDKInteropBindsCandidateModules(t *testing.T) {
 					condition := ""
 					if job == "sdk-ts" {
 						condition = "matrix.package == 'vite-plugin'"
-					} else if job == swiftNativeCIJob {
-						condition = swiftGoReady
-						if step.ID != "swift-modules" {
-							t.Error("consumer steps must use the actual module graph setup outcome")
-						}
 					}
 					if step.If != condition || step.ContinueOnError {
 						t.Error("module setup must match Go setup and propagate failures")

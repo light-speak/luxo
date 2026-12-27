@@ -13,8 +13,9 @@ import (
 // custom row's zero value into a computed result or disable transaction checks.
 type computedLoader struct {
 	loaderBindingSlot
-	model   *ast.ModelDecl
-	adapter string
+	model     *ast.ModelDecl
+	adapter   string
+	relations []Relation
 }
 
 func (g *GeneratorContext) computedLoaders(inputs dataLoaderInputs, slots []loaderBindingSlot) []computedLoader {
@@ -22,16 +23,26 @@ func (g *GeneratorContext) computedLoaders(inputs dataLoaderInputs, slots []load
 	for i, name := range inputs.pkModels {
 		model := g.modelDeclarations[name]
 		if modelHasComputedAggregates(model) && !slices.Contains(inputs.remotePKModels, name) {
-			loaders = append(loaders, computedLoader{slots[i], model, "ResolveRows"})
+			loaders = append(loaders, inputs.computedLoader(slots[i], model, "ResolveRows"))
 		}
 	}
 	for i, call := range inputs.loadCalls {
 		model := g.modelDeclarations[call.modelName]
 		if modelHasComputedAggregates(model) && !g.isRemoteLoadCall(call) {
-			loaders = append(loaders, computedLoader{slots[len(inputs.pkModels)+i], model, "ResolveGroups"})
+			loaders = append(loaders, inputs.computedLoader(slots[len(inputs.pkModels)+i], model, "ResolveGroups"))
 		}
 	}
 	return loaders
+}
+
+func (inputs dataLoaderInputs) computedLoader(slot loaderBindingSlot, model *ast.ModelDecl, adapter string) computedLoader {
+	loader := computedLoader{loaderBindingSlot: slot, model: model, adapter: adapter}
+	if index := slices.IndexFunc(inputs.relations, func(group modelRelations) bool {
+		return group.modelName == model.Name
+	}); index >= 0 {
+		loader.relations = inputs.relations[index].relations
+	}
+	return loader
 }
 
 func (loader computedLoader) writeAdapter(b *strings.Builder) {
@@ -42,7 +53,8 @@ func (loader computedLoader) writeAdapter(b *strings.Builder) {
 	fmt.Fprintf(b, "\t\t\treturn resolve%sComputedFields(ctx, a, rows, fields)\n\t\t}", loader.model.Name)
 	for _, field := range loader.model.Fields {
 		if field.Computed != nil {
-			fmt.Fprintf(b, ", %q", field.Name)
+			relation, _ := computedFieldRelation(field, loader.relations)
+			fmt.Fprintf(b, ", dataloader.ComputedColumn{Name: %q, Dependency: %q}", field.Name, relation.LocalKey)
 		}
 	}
 	b.WriteString(")\n")

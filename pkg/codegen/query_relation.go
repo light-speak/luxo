@@ -134,14 +134,18 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 	parts := make([]string, 0, 50)
 	parts = append(parts, "func() (", prefix, resultType.name, extra, ", error) {\n", result, " := ", value,
 		"\nif err != nil { return ", failure, " }\n")
-	if aggregates && projection.client && selection != "nil" && selection != functionSelectionParameter {
-		parts = append(parts, "fields := ", selection, "\n")
-		selection = "fields"
-	}
 	if aggregates {
+		computedSelection := selection
+		deferred := c.deferQueryResponseAggregates(expr, resultType.name, projection)
+		if deferred {
+			computedSelection = projection.logic
+		} else if projection.client && selection != "nil" && selection != functionSelectionParameter {
+			parts = append(parts, "fields := ", selection, "\n")
+			selection, computedSelection = "fields", "fields"
+		}
 		parts = append(parts, "if ", present)
-		if projection.client && selection != "nil" {
-			parts = append(parts, " && (", selection, " == nil || len(", selection, ") > 0)")
+		if projection.client && !deferred && computedSelection != "nil" {
+			parts = append(parts, " && (", computedSelection, " == nil || len(", computedSelection, ") > 0)")
 		}
 		parts = append(parts, " {\nif err := resolve", resultType.name, "ComputedFields(ctx, app, ")
 		if resultType.isList {
@@ -149,7 +153,7 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 		} else {
 			parts = append(parts, "[]*", resultType.name, "{result}")
 		}
-		parts = append(parts, ", ", selection, "); err != nil { return ", failure, " }\n}\n")
+		parts = append(parts, ", ", computedSelection, "); err != nil { return ", failure, " }\n}\n")
 	}
 	if relations {
 		parts = append(parts, "if ", present, " && has", resultType.name, "SelectedRelations(", selection,
@@ -157,6 +161,18 @@ func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 			"); err != nil { return ", failure, " }\n}\n")
 	}
 	return strings.Join(append(parts, "return ", returned, "\n}()"), "")
+}
+
+// Business reads keep their own selection when the response refreshes aggregates
+// after a possible write. Relation hydration still receives the client subtree.
+func (c *compiler) deferQueryResponseAggregates(expr ast.Expr, model string, projection loadProjection) bool {
+	if !projection.client || c.clientSelection != "req.Select" || c.generator.writebackFields(expr) != "" {
+		return false
+	}
+	if projection.clientSelection != nil {
+		return projection.clientSelection.responseOnly
+	}
+	return c.deferAggregates && !c.inFunction && c.api != nil && c.api.ReturnType != nil && c.api.ReturnType.Name == model
 }
 
 // API response fields are resolved at encoding time. A function or writeback
@@ -168,7 +184,7 @@ func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadPr
 		return false, true
 	}
 	_, load := directLoadModel(expr)
-	if projection.client && (projection.clientSelection != nil || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
+	if projection.client && ((projection.clientSelection != nil && !projection.clientSelection.responseOnly) || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
 		return !load, true
 	}
 	relations = projection.client
@@ -184,7 +200,7 @@ func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadPr
 
 func (c *compiler) functionSelection(call *ast.CallExpr) string {
 	if demand := c.querySelections[call]; demand != nil {
-		return projectionSelection(projectionForDemand(demand, pruneSelectionPrefixes(demand.paths)), c.queryClient(call))
+		return c.readSelection(call, demand, projectionForDemand(demand, pruneSelectionPrefixes(demand.paths)))
 	}
 	if projection, selected := c.queryRelations[call]; selected && projection.logic != "" {
 		return c.compiledProjectionSelection(projection)

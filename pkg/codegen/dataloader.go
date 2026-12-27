@@ -393,8 +393,14 @@ func (inputs dataLoaderInputs) needed() bool {
 	return len(inputs.relations) > 0 || len(inputs.pkModels) > 0 || len(inputs.loadCalls) > 0
 }
 
-// generateDataLoaderFile produces dataloader.gen.go with loader types and batch function signatures.
-func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) []byte {
+// Use the same loader plan for dataloader.gen.go and App.Tx. In particular,
+// custom transaction factories need the same computed bindings as App.SetLoaders.
+type generatedLoaders struct {
+	source   []byte
+	computed bool
+}
+
+func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) generatedLoaders {
 	var inputs dataLoaderInputs
 	if g.bindingPlan != nil && g.bindingPlan.source == result && g.bindingPlan.loaders != nil {
 		inputs = *g.bindingPlan.loaders
@@ -402,7 +408,7 @@ func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packa
 		inputs = g.collectDataLoaderInputs(result, enums, externalSoftModels)
 	}
 	if !inputs.needed() {
-		return nil
+		return generatedLoaders{}
 	}
 	needsUUID := g.dataLoaderNeedsUUID(inputs.relations, inputs.pkModels, inputs.loadCalls)
 
@@ -436,7 +442,7 @@ func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packa
 	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed...)
 	g.generateRemoteLoaders(&b, result, inputs, computed...)
 
-	return []byte(b.String())
+	return generatedLoaders{source: []byte(b.String()), computed: len(computed) > 0}
 }
 
 func (g *GeneratorContext) collectDataLoaderInputs(result *semantic.Result, enums map[string]bool, externalSoftModels map[string]bool) dataLoaderInputs {

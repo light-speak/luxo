@@ -32,12 +32,16 @@ func BenchmarkBatchResolution(b *testing.B) {
 			}
 			return nil
 		}
-		singles, lists := ResolveRows(one, resolve, "total"), ResolveGroups(many, resolve, "total")
-		for _, op := range []string{"stored", "single", "group"} {
+		column := ComputedColumn{Name: "total", Dependency: "ref"}
+		singles, lists := ResolveRows(one, resolve, column), ResolveGroups(many, resolve, column)
+		for _, op := range []string{"stored", "single", "group", "missing-dependency"} {
 			b.Run(fmt.Sprintf("%s/%d", op, n), func(b *testing.B) {
 				fields := []*selection.Field{{Name: "total"}}
-				if op == "stored" {
+				switch op {
+				case "stored":
 					fields[0].Name = "id"
+				case "single", "group":
+					fields = append(fields, &selection.Field{Name: "ref"})
 				}
 				ctx := b.Context()
 				b.ReportAllocs()
@@ -50,7 +54,7 @@ func BenchmarkBatchResolution(b *testing.B) {
 						continue
 					}
 					got, err := singles.LoadAll(ctx, keys, fields)
-					if err != nil || (got[n-1].total == 7) != (op == "single") {
+					if err != nil || (got[n-1].total == 7) != (op != "stored") {
 						b.Fatal("single", err)
 					}
 				}

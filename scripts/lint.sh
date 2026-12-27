@@ -26,12 +26,12 @@ while IFS= read -r package; do
         packages+=("$package")
     fi
 done <<< "$listed_packages"
-go test "${packages[@]}" -cover -timeout=180s
+go test "${packages[@]}" -cover -timeout=180s -count=1
 # Generate, build, and test standalone consumers with the same deadline as CI.
-go test "$codegen_package" -cover -timeout=75m
-go test ./cmd/luxo/... -timeout=5m
+go test "$codegen_package" -cover -timeout=75m -count=1
+go test ./cmd/luxo/... -timeout=5m -count=1
 for module in pkg/lux/pg pkg/lux/nats pkg/lux/cache/redis pkg/lux/storage/s3; do
-    go test "./$module/..." -cover -timeout 180s
+    go test "./$module/..." -cover -timeout 180s -count=1
 done
 echo "tests OK"
 

@@ -14,6 +14,10 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums, softModels map[string]bool) []byte {
+	return g.emitDataLoaders(result, packageName, enums, softModels).source
+}
+
 func pos0() token.Position {
 	return token.Position{File: "test.luxo", Line: 1, Col: 1}
 }

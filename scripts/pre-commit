@@ -1,10 +1,18 @@
 #!/bin/sh
 # Luxo pre-commit hook — static quality gate
 # Full tests run on CI (PR checks), not here.
-# Install: cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
-# Standalone checkout: run sh scripts/setup-modules.sh . once before these checks.
+# Install in a clean checkout with no existing pre-commit hook.
+# ln -s "$PWD/scripts/pre-commit" "$(git rev-parse --git-path hooks/pre-commit)"
 
 set -e
+
+if [ "$#" -eq 0 ]; then
+    exec ./scripts/check --staged --static
+fi
+if [ "$#" -ne 1 ] || [ "$1" != --all ]; then
+    echo "Usage: scripts/pre-commit [--all]" >&2
+    exit 2
+fi
 
 echo "=== gofmt ==="
 sh scripts/check-go.sh format pkg/ cmd/ scripts/ internal/
@@ -16,6 +24,6 @@ echo "=== gocyclo ==="
 sh scripts/check-go.sh complexity pkg/ cmd/ scripts/ internal/
 
 echo "=== go mod tidy ==="
-go mod tidy
+go mod tidy -diff
 
 echo "=== All checks passed ==="

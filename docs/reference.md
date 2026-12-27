@@ -295,6 +295,13 @@ val value = <-ch                     // receive
 
 `transaction { ... }` can run as a statement. When used as a value, end the block with an expression or `return expression`. Both yield a result to the caller after commit or, for a nested transaction, after the savepoint is released. An early `return` inside a value-producing transaction is a compile error. If the block or commit fails, the caller receives the error and no result.
 
+Build a query inside the transaction that executes it. Pass values such as
+`id` into the block, then call `Item.where(id: id)` there. A query builder
+keeps its database connection context, so it cannot cross into a nested
+transaction or an `async` block. Finish the query before returning a value
+or using `yield`. Chain builder methods with `.`. Use `?.` on a nullable
+result, as in `Item.where(id: id).first()?.id`.
+
 ### yield — For Loops as Expressions
 
 ```luxo
@@ -478,6 +485,22 @@ When a query reads only some columns, model logs show `<unloaded>` for
 columns the database did not return. A loaded `0`, `false`, or `null` prints
 as its actual value. Protected fields stay `<redacted>`. Logging a model
 does not add columns to the query.
+
+### Computed relation fields
+
+For a list relation `lines` with an integer `qty`, declare
+`val total: Int get @sum(lines.qty)` on the parent model. Reading `row.total`
+in a function loads the sum even if the client requests only `id`. Selecting
+just a count skips other aggregates on the same relation. List reads group
+the selected aggregates by relation key in SQL.
+
+If you save `val before = row.total`, delete the last line and then return
+both `before` and `row`, the scalar keeps its old value and the selected total
+on the returned model is zero. This also applies inside a response type.
+A literal that supplies all its computed values is an explicit snapshot.
+Custom local load callbacks must return the requested storage fields,
+including any local `@by` keys added to the selection. Luxo computes totals
+on copies of the returned rows.
 
 ### Query order and row limits
 
@@ -932,6 +955,16 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 The Swift interoperability job checks out commit `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
+For a PR that changes only React sources, the [Tests workflow](../.github/workflows/test.yml) runs scope detection and the React job. The latter builds its client dependency, runs tests, builds the package and checks types. Changes confined to the TypeScript client or Vite plugin run all three TypeScript packages. Dart and Kotlin source changes run their respective suites. Shared changes or an unverified diff keep the full automatic checks. After a merge, main reuses a successful PR run only if its tested tree, base and head match the merged change. Missing evidence falls back to normal test selection.
+
+For changes affecting Swift, run [Swift Native](../.github/workflows/swift-native.yml) manually on the candidate or check the committed sources on a Mac with Xcode 26.6 or 27.3. Use the Go version from `go.mod` on `PATH` and a Swift checkout containing the pinned commit. From the core repository run
+
+```sh
+bash scripts/verify-swift-native.sh local "$(git rev-parse HEAD)" ../luxo-swift
+```
+
+The command tests isolated snapshots and prints both commit IDs. Record them with the toolchain and result in the PR. A local run does not post a GitHub check. Release validation still requires the complete interoperability checks for the final candidate. The [VS Code workflow](../.github/workflows/vscode.yml) adds macOS to Linux and Windows when dispatched manually.
+
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 
 | Stage | Version sequence | Scope |
@@ -1117,7 +1150,22 @@ Dart CI pins both the supported minimum, 3.13.0, and the selected stable version
 
 The Go generator and generated projects move together: database entry points use generic methods `DB.QueryRows[T]`, `DB.QueryRow[T]` and `DB.QueryScalar[T]`, retaining package-level call compatibility over one implementation. Existing `Query[T]`, create/update bases and DataLoader already share generic algorithms; model scanners, field selection and codecs remain schema-specialized. `NativeResolver` keeps concrete signatures because interface methods cannot declare independent type parameters.
 
-Go-based analysis tools must also be built with a compiler that understands the project's syntax. From this repository root, rebuild the pinned checker with `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` and inspect it with `go version -m "$(command -v gocyclo)"` after upgrading Go. The tracked pre-commit hook, `bash scripts/lint.sh`, and CI share [check-go.sh](../scripts/check-go.sh), checking `pkg/`, `cmd/`, `scripts/`, and `internal/`. Missing tools, parse failures, unexpected diagnostics, unformatted files, and complexity above 25 all fail the gate with diagnostics preserved. Nothing is automatically installed or skipped locally; reinstall the tracked hook if using an older copied version.
+#### Checking changes locally
+
+From the core checkout, run `./scripts/check` with Python 3.9+, the project Go toolchain and the tools for the affected packages. It compares staged, unstaged and untracked files with HEAD. No changes means no tests.
+
+| Command | When to use it |
+| --- | --- |
+| `./scripts/check --plan` | Inspect package reasons and commands before running them. |
+| `./scripts/check --run '^TestTransactionResultTypes$'` | Iterate on a matching Go test in affected packages. An empty or entirely skipped selection fails. |
+| `./scripts/check --base "$(git merge-base origin/main HEAD)"` | Include changes already committed on the branch. |
+| `./scripts/check --all` | Run full Go checks plus affected SDK checks. |
+
+A change to a Go test selects its package. Production changes also select reverse dependencies, test imports and known consumers of generated code. Unrecognized paths expand to full Go checks. Local SDK tests use the installed toolchains. CI and release checks still cover other platforms, performance and packaged consumers.
+
+For eligible Go pull requests, `go-interop` keeps the Go and TypeScript checks and runs generated Dart and Kotlin clients against real services. The two Dart versions exercise VM, JavaScript and Wasm. Kotlin covers direct and gateway requests with both enum revisions. Changes to HTTP, WebSocket, shared codecs, RPC, dependencies, fixtures, workflows or release versions require broader checks. On merge, CI verifies the tested tree, its parents and the required SDK steps before reusing results. New commits supersede earlier runs on the same pull request. Each push to main completes its own required checks.
+
+The optional [pre-commit hook](../scripts/pre-commit) runs `./scripts/check --staged --static` against the index. It never rewrites a dependency file. Inspect an existing hook before replacing it. The hook, `bash scripts/lint.sh` and CI share [check-go.sh](../scripts/check-go.sh). Unformatted files, missing tools, parse errors and complexity above 25 fail the check. When upgrading Go, rebuild the checker with `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` and inspect it with `go version -m "$(command -v gocyclo)"`.
 
 For a standalone checkout, run `sh scripts/setup-modules.sh .` once to bind candidate modules locally; this is unnecessary when a complete parent workspace already exists. The script refuses to overwrite `go.work` and does not change release manifests. Since `go test ./pkg/...` excludes nested modules, local lint and CI check the CLI, PG, Redis, NATS, and S3 modules separately. Adapter integration tests still require their corresponding service configuration.
 

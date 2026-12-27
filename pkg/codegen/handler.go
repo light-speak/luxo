@@ -2658,20 +2658,17 @@ func generateComputedFieldResolver(b *strings.Builder, model *ast.ModelDecl, gro
 	b.WriteString("\tif len(items) == 0 { return nil }\n")
 	fmt.Fprintf(b, "\tif len(fields) == 0 { return resolve%sComputed(ctx, app, items, nil) }\n", model.Name)
 	for _, group := range groups {
-		fmt.Fprintf(b, "\tvar need%s bool\n", str.Capitalize(group.relation.FieldName))
+		fmt.Fprintf(b, "\tvar wanted%s [%d]bool\n", str.Capitalize(group.relation.FieldName), len(group.fields))
 	}
 	b.WriteString("\tfor _, field := range fields {\n\t\tswitch field.Name {\n")
 	for _, group := range groups {
-		for _, aggregate := range group.fields {
-			fmt.Fprintf(b, "\t\tcase %q: need%s = true\n", aggregate.field.Name, str.Capitalize(group.relation.FieldName))
+		for index, aggregate := range group.fields {
+			fmt.Fprintf(b, "\t\tcase %q: wanted%s[%d] = true\n", aggregate.field.Name, str.Capitalize(group.relation.FieldName), index)
 		}
 	}
 	b.WriteString("\t\t}\n\t}\n")
 	for _, group := range groups {
-		fmt.Fprintf(b, "\tif need%s {\n", str.Capitalize(group.relation.FieldName))
-		fmt.Fprintf(b, "\t\tif err := resolve%s%sComputed(ctx, app, items, nil); err != nil { return err }\n",
-			model.Name, str.Capitalize(group.relation.FieldName))
-		b.WriteString("\t}\n")
+		writeComputedGroupCall(b, model, group)
 	}
 	b.WriteString("\treturn nil\n}\n\n")
 }
@@ -2757,22 +2754,31 @@ func generateComputedResolver(b *strings.Builder, model *ast.ModelDecl, groups [
 	b.WriteString("\tif len(items) == 0 { return nil }\n")
 	b.WriteString("\tfieldMask := codec.SelectionMaskFields(selectionMask)\n")
 	for _, group := range groups {
-		fmt.Fprintf(b, "\tif %s {\n", computedMaskExpr(group.fields))
-		fmt.Fprintf(b, "\t\tif err := resolve%s%sComputed(ctx, app, items, fieldMask); err != nil { return err }\n",
-			model.Name, str.Capitalize(group.relation.FieldName))
-		b.WriteString("\t}\n")
+		fmt.Fprintf(b, "\twanted%s := [%d]bool{", str.Capitalize(group.relation.FieldName), len(group.fields))
+		for _, field := range group.fields {
+			fmt.Fprintf(b, "codec.FieldMaskHas(fieldMask, %d), ", field.fieldID)
+		}
+		b.WriteString("}\n")
+		writeComputedGroupCall(b, model, group)
 	}
-	b.WriteString("\treturn nil\n")
-	b.WriteString("}\n\n")
+	b.WriteString("\treturn nil\n}\n\n")
 }
 
-func computedMaskExpr(fields []computedAggregate) string {
-	var b strings.Builder
-	b.WriteString("len(fieldMask) == 0")
-	for _, field := range fields {
-		fmt.Fprintf(&b, " || codec.FieldMaskHas(fieldMask, %d)", field.fieldID)
+func writeComputedGroupCall(b *strings.Builder, model *ast.ModelDecl, group computedAggregateGroup) {
+	relation := str.Capitalize(group.relation.FieldName)
+	wanted := "wanted" + relation
+	b.WriteString("\tif ")
+	writeComputedSelectionCondition(b, wanted, len(group.fields), " || ")
+	fmt.Fprintf(b, " {\n\t\tif err := resolve%s%sComputed(ctx, app, items, %s); err != nil { return err }\n\t}\n", model.Name, relation, wanted)
+}
+
+func writeComputedSelectionCondition(b *strings.Builder, name string, count int, operator string) {
+	for index := range count {
+		if index > 0 {
+			b.WriteString(operator)
+		}
+		fmt.Fprintf(b, "%s[%d]", name, index)
 	}
-	return b.String()
 }
 
 func (g *GeneratorContext) generateComputedGroupResolver(b *strings.Builder, model *ast.ModelDecl, group computedAggregateGroup) {
@@ -2782,57 +2788,92 @@ func (g *GeneratorContext) generateComputedGroupResolver(b *strings.Builder, mod
 		fmt.Fprintf(b, "\t%s %s\n", str.Capitalize(aggregate.field.Name), resolveGoType(aggregate.field.Type))
 	}
 	b.WriteString("}\n\n")
-	fmt.Fprintf(b, "func resolve%s%sComputed(ctx context.Context, app *App, items []*%s, fieldMask []byte) error {\n",
-		model.Name, str.Capitalize(group.relation.FieldName), model.Name)
-	generateComputedKeys(b, model, group.relation)
+	fmt.Fprintf(b, "func resolve%s%sComputed(ctx context.Context, app *App, items []*%s, wanted [%d]bool) error {\n",
+		model.Name, str.Capitalize(group.relation.FieldName), model.Name, len(group.fields))
+	skip := "item == nil"
+	if g.aggregateSnapshots[model.Name] {
+		skip += " || item.luxoAggregateSnapshot"
+	}
+	generateComputedKeys(b, group.relation, skip)
 	g.generateComputedQuery(b, group)
-	generateComputedAssignments(b, model, group, valueType)
+	generateComputedAssignments(b, group, valueType, skip)
 	b.WriteString("\treturn nil\n")
 	b.WriteString("}\n\n")
 }
 
-func generateComputedKeys(b *strings.Builder, model *ast.ModelDecl, relation Relation) {
+func generateComputedKeys(b *strings.Builder, relation Relation, skip string) {
 	goKey := str.Capitalize(relation.LocalKey)
 	fmt.Fprintf(b, "\tkeys := make([]%s, 0, len(items))\n", relation.KeyGoType)
 	b.WriteString("\tfor _, item := range items {\n")
-	b.WriteString("\t\tif item == nil { continue }\n")
+	fmt.Fprintf(b, "\t\tif %s { continue }\n", skip)
 	fmt.Fprintf(b, "\t\tkeys = append(keys, item.%s)\n", goKey)
 	b.WriteString("\t}\n")
 	b.WriteString("\tif len(keys) == 0 { return nil }\n")
 }
 
 func (g *GeneratorContext) generateComputedQuery(b *strings.Builder, group computedAggregateGroup) {
-	query := g.computedGroupSQL(group)
-	fmt.Fprintf(b, "\tquery := `%s`\n", query)
+	key := g.sqlColumn(group.relation.RemoteKey)
+	prefix := "SELECT " + key
+	suffix := g.computedQuerySuffix(group, key)
+	columns := make([]string, len(group.fields)+2)
+	columns[0], columns[len(columns)-1] = prefix, suffix
+	for index, aggregate := range group.fields {
+		columns[index+1] = ", " + g.computedAggregateSQLExpr(aggregate)
+	}
+	fmt.Fprintf(b, "\tquery := `%s`\n", strings.Join(columns, ""))
+	if len(group.fields) > 1 {
+		generatePartialComputedQuery(b, group, columns)
+	}
 	b.WriteString("\trows, err := pg.QueryRaw(ctx, app.DB, query, keys)\n")
 	b.WriteString("\tif err != nil { return err }\n")
 	b.WriteString("\tdefer rows.Close()\n")
 }
 
-func (g *GeneratorContext) computedGroupSQL(group computedAggregateGroup) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, `SELECT %s`, g.sqlColumn(group.relation.RemoteKey))
+func generatePartialComputedQuery(b *strings.Builder, group computedAggregateGroup, columns []string) {
+	b.WriteString("\tif !(")
+	writeComputedSelectionCondition(b, "wanted", len(group.fields), " && ")
+	fmt.Fprintf(b, ") {\n\t\tcolumns := [...]string{%q, ", columns[0])
+	// Keep fixed scan destinations while skipping unselected aggregate expressions.
 	for _, aggregate := range group.fields {
-		b.WriteString(", ")
-		b.WriteString(g.computedAggregateSQLExpr(aggregate))
+		fmt.Fprintf(b, "%q, ", ", 0::"+computedAggregateSQLType(aggregate))
 	}
-	fmt.Fprintf(&b, ` FROM %s WHERE %s = ANY($1)`, g.sqlTable(group.target.Name), g.sqlColumn(group.relation.RemoteKey))
+	fmt.Fprintf(b, "%q}\n", columns[len(columns)-1])
+	for index := range group.fields {
+		fmt.Fprintf(b, "\t\tif wanted[%d] { columns[%d] = %q }\n", index, index+1, columns[index+1])
+	}
+	b.WriteString("\t\tquery = strings.Join(columns[:], \"\")\n\t}\n")
+}
+
+func (g *GeneratorContext) computedQuerySuffix(group computedAggregateGroup, key string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, ` FROM %s WHERE %s = ANY($1)`, g.sqlTable(group.target.Name), key)
 	if isSoftDelete(group.target) {
 		b.WriteString(` AND "deleted_at" IS NULL`)
 	}
-	fmt.Fprintf(&b, ` GROUP BY %s`, g.sqlColumn(group.relation.RemoteKey))
+	b.WriteString(" GROUP BY ")
+	b.WriteString(key)
 	return b.String()
+}
+
+func computedAggregateSQLType(aggregate computedAggregate) string {
+	switch aggregate.field.Type.Name {
+	case "Float":
+		return "double precision"
+	case "Decimal":
+		return "numeric"
+	default:
+		return "bigint"
+	}
 }
 
 func (g *GeneratorContext) computedAggregateSQLExpr(aggregate computedAggregate) string {
 	if aggregate.directive == "count" {
 		return "COUNT(*)::bigint"
 	}
-	cast := map[string]string{"Int": "bigint", "Float": "double precision", "Decimal": "numeric"}[aggregate.field.Type.Name]
-	return fmt.Sprintf(`COALESCE(%s(%s), 0)::%s`, strings.ToUpper(aggregate.directive), g.sqlIdentifier(aggregate.targetCol), cast)
+	return fmt.Sprintf(`COALESCE(%s(%s), 0)::%s`, strings.ToUpper(aggregate.directive), g.sqlIdentifier(aggregate.targetCol), computedAggregateSQLType(aggregate))
 }
 
-func generateComputedAssignments(b *strings.Builder, model *ast.ModelDecl, group computedAggregateGroup, valueType string) {
+func generateComputedAssignments(b *strings.Builder, group computedAggregateGroup, valueType, skip string) {
 	fmt.Fprintf(b, "\tvalues := make(map[%s]%s, len(items))\n", group.relation.KeyGoType, valueType)
 	b.WriteString("\tfor rows.Next() {\n")
 	fmt.Fprintf(b, "\t\tvar key %s\n", group.relation.KeyGoType)
@@ -2847,10 +2888,10 @@ func generateComputedAssignments(b *strings.Builder, model *ast.ModelDecl, group
 	b.WriteString("\tif err := rows.Err(); err != nil { return err }\n")
 	// The last related row may have been deleted since a business read.
 	// A missing group resets the requested aggregates, including on a reused item.
-	fmt.Fprintf(b, "\tfor _, item := range items {\n\t\tif item == nil { continue }\n\t\tvalue := values[item.%s]\n", str.Capitalize(group.relation.LocalKey))
-	for _, aggregate := range group.fields {
-		fmt.Fprintf(b, "\t\tif len(fieldMask) == 0 || codec.FieldMaskHas(fieldMask, %d) { item.%s = value.%s }\n",
-			aggregate.fieldID, str.Capitalize(aggregate.field.Name), str.Capitalize(aggregate.field.Name))
+	fmt.Fprintf(b, "\tfor _, item := range items {\n\t\tif %s { continue }\n\t\tvalue := values[item.%s]\n", skip, str.Capitalize(group.relation.LocalKey))
+	for index, aggregate := range group.fields {
+		fmt.Fprintf(b, "\t\tif wanted[%d] { item.%s = value.%s }\n",
+			index, str.Capitalize(aggregate.field.Name), str.Capitalize(aggregate.field.Name))
 	}
 	b.WriteString("\t}\n")
 }

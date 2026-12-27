@@ -17,6 +17,11 @@ model Purchase @noTime {
 }
 type PurchaseBox { value: Purchase }
 type PurchaseListBox { values: [Purchase] }
+type Receipt { order: PurchaseBox? previous: Int }
+type Cart { items: [PurchaseBox] }
+type Store { carts: [Cart] }
+type Ticket { entries: [PurchaseListBox] }
+type Sides { left: PurchaseBox right: PurchaseBox }
 
 api boxPurchase(): PurchaseBox {
   return PurchaseBox { value: Purchase.find(1) }
@@ -24,11 +29,121 @@ api boxPurchase(): PurchaseBox {
 api boxPurchaseList(): PurchaseListBox {
   return PurchaseListBox { values: Purchase.orderBy(id.asc).all() }
 }
+api loadBox(): PurchaseBox {
+  val row = Purchase.load(1) ?: throw error.NotFound
+  return PurchaseBox { value: row }
+}
+api boxMap(): [PurchaseBox] {
+  return Purchase.orderBy(id.asc).all().map { PurchaseBox { value: it } }
+}
+api sideBySide(): Sides {
+  val result = wrapLookup()
+  val check = Purchase.find(1)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == check.ref)
+  if removed == 0 { throw error.NotFound }
+  return Sides { left: result, right: result }
+}
+api boxAfterDelete(): PurchaseBox {
+  val row = Purchase.find(1)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == row.ref)
+  if removed == 0 { throw error.NotFound }
+  return PurchaseBox { value: row }
+}
+fn wrapLookup(): PurchaseBox { return PurchaseBox { value: Purchase.find(1) } }
+api rewrapped(): PurchaseBox {
+  val current = wrapLookup()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return PurchaseBox { value: current.value }
+}
+api manual(): Purchase { return Purchase { id: 99, ref: "manual", total: 42 } }
+api manualOrFetched(): PurchaseBox {
+  val flag = Purchase.find(1)
+  if flag.id == 1 {
+    return PurchaseBox { value: Purchase { id: 99, ref: "manual", total: 42 } }
+  }
+  val row = Purchase.find(2)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == row.ref)
+  if removed == 0 { throw error.NotFound }
+  return PurchaseBox { value: row }
+}
+api literalAlias(): Purchase {
+  val row = Purchase { id: 99, ref: "manual", total: 42 }
+  return row
+}
+api literalList(): [Purchase] { return [Purchase { id: 99, ref: "manual", total: 42 }] }
+fn explicitPurchase(): Purchase {
+  return Purchase { id: 99, ref: "A", total: 42 }
+}
+api mixedRows(): [Purchase] {
+  val row = Purchase.find(1)
+  val supplied = explicitPurchase()
+  return [row, supplied, Purchase { id: 100, ref: "A", total: 0 }]
+}
+api mixedBoxes(): [PurchaseBox] {
+  val row = Purchase.find(1)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return [PurchaseBox { value: row }, PurchaseBox { value: explicitPurchase() }]
+}
+api manualWhen(): PurchaseBox {
+  val row = Purchase.find(1)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  return when {
+    removed > 0 -> PurchaseBox { value: explicitPurchase() }
+    else -> PurchaseBox { value: row }
+  }
+}
+api materializedList(): [Purchase] { return [Purchase { id: 1, ref: "A" }] }
+api nestedBoxes(): Store {
+  val rows = Purchase.orderBy(id.asc).all()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return Store { carts: [Cart { items: rows.map { PurchaseBox { value: it } } }] }
+}
+api listOfLists(): Ticket {
+  val rows = Purchase.orderBy(id.asc).all()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return Ticket { entries: [PurchaseListBox { values: rows }] }
+}
+api afterForward(): PurchaseBox {
+  val result = wrapLookup()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return result
+}
+api afterAlias(): PurchaseListBox {
+  val rows = Purchase.orderBy(id.asc).all()
+  val alias = rows
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return PurchaseListBox { values: alias }
+}
+api listBoxes(): [PurchaseBox] {
+  val rows = Purchase.orderBy(id.asc).all()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  val boxes = rows.map { PurchaseBox { value: it } }
+  return boxes
+}
+api savedReceipt(): Receipt? {
+  val row = Purchase.find(1)
+  val previous = row.total
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == row.ref)
+  if removed == 0 { return null }
+  return Receipt { order: PurchaseBox { value: row }, previous: previous }
+}
 `, computedAggregateContainerAssertions, StableIDs{ModelFields: map[string]map[string]int{
 		"Purchase":        {"id": 1, "ref": 2, "lines": 3, "total": 4},
 		"PurchaseLine":    {"id": 1, "purchaseRef": 2, "qty": 3},
 		"PurchaseBox":     {"value": 1},
 		"PurchaseListBox": {"values": 1},
+		"Receipt":         {"order": 1, "previous": 2},
+		"Cart":            {"items": 1},
+		"Store":           {"carts": 1},
+		"Ticket":          {"entries": 1},
+		"Sides":           {"left": 1, "right": 2},
 	}})
 }
 
@@ -43,6 +158,7 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/api"
+	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/dataloader"
 	"github.com/light-speak/luxo/pkg/lux/pg"
 	"github.com/light-speak/luxo/pkg/lux/schema"
@@ -82,6 +198,8 @@ func TestComputedAggregateContainers(t *testing.T) {
 	}{
 		{"boxPurchase", "value{id}", "{\"value\":{\"id\":1}}", false},
 		{"boxPurchase", "value{id,total}", "{\"value\":{\"id\":1,\"total\":7}}", true},
+		{"loadBox", "value{id,total}", "{\"value\":{\"id\":1,\"total\":7}}", true},
+		{"boxMap", "value{id,total}", "[{\"value\":{\"id\":1,\"total\":7}},{\"value\":{\"id\":2,\"total\":0}}]", true},
 		{"boxPurchaseList", "values{id}", "{\"values\":[{\"id\":1},{\"id\":2}]}", false},
 		{"boxPurchaseList", "values{id,total}", "{\"values\":[{\"id\":1,\"total\":7},{\"id\":2,\"total\":0}]}", true},
 	} {
@@ -94,6 +212,57 @@ func TestComputedAggregateContainers(t *testing.T) {
 				assertPurchaseBoxReads(t, queries, sample.aggregate)
 			})
 		}
+	}
+
+	for _, after := range []struct {
+		name, fields, want string
+		sums int
+	}{
+		{"boxAfterDelete", "value{id}", "{\"value\":{\"id\":1}}", 0},
+		{"boxAfterDelete", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterForward", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterAlias", "values{id,total}", "{\"values\":[{\"id\":1,\"total\":0},{\"id\":2,\"total\":11}]}", 1},
+		{"listBoxes", "value{id,total}", "[{\"value\":{\"id\":1,\"total\":0}},{\"value\":{\"id\":2,\"total\":11}}]", 1},
+		{"savedReceipt", "order{value{id,total}},previous", "{\"order\":{\"value\":{\"id\":1,\"total\":0}},\"previous\":7}", 2},
+		{"savedReceipt", "previous", "{\"previous\":7}", 1},
+		{"rewrapped", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"sideBySide", "left{value{id,total}},right{value{id}}", "{\"left\":{\"value\":{\"id\":1,\"total\":0}},\"right\":{\"value\":{\"id\":1}}}", 1},
+		{"manual", "id,total", "{\"id\":99,\"total\":42}", 0},
+		{"manualOrFetched", "value{id,total}", "{\"value\":{\"id\":99,\"total\":42}}", 0},
+		{"literalAlias", "id,total", "{\"id\":99,\"total\":42}", 0},
+		{"literalList", "id,total", "[{\"id\":99,\"total\":42}]", 0},
+		{"mixedRows", "id,total", "[{\"id\":1,\"total\":7},{\"id\":99,\"total\":42},{\"id\":100,\"total\":0}]", 1},
+		{"mixedBoxes", "value{id,total}", "[{\"value\":{\"id\":1,\"total\":0}},{\"value\":{\"id\":99,\"total\":42}}]", 1},
+		{"manualWhen", "value{id,total}", "{\"value\":{\"id\":99,\"total\":42}}", 0},
+		{"materializedList", "id,total", "[{\"id\":1,\"total\":7}]", 1},
+		{"nestedBoxes", "carts{items{value{id,total}}}", "{\"carts\":[{\"items\":[{\"value\":{\"id\":1,\"total\":0}},{\"value\":{\"id\":2,\"total\":11}}]}]}", 1},
+		{"listOfLists", "entries{values{id,total}}", "{\"entries\":[{\"values\":[{\"id\":1,\"total\":0},{\"id\":2,\"total\":11}]}]}", 1},
+	} {
+	  for _, mode := range []string{"json", "binary"} {
+		t.Run(after.name+"/"+mode+"/"+after.fields, func(t *testing.T) {
+			if _, err := pg.Exec(t.Context(), db,
+				"DELETE FROM purchase_lines; INSERT INTO purchase_lines VALUES (1,'A',7),(2,'B',11)",
+			); err != nil {
+				t.Fatal(err)
+			}
+			body, queries := requestPurchaseBox(t, router, after.name, after.fields, mode == "binary")
+			if string(body) != after.want {
+				t.Fatalf("stale boxed aggregate: %s, SQL: %+v", body, queries)
+			}
+			sums := 0
+			for _, query := range queries {
+				if strings.Contains(query.Statement, "DELETE") {
+					wantBefore := 0
+					if after.name=="savedReceipt" { wantBefore=1 }
+					if sums != wantBefore {
+						t.Fatalf("got %d aggregate reads before the write, want %d: %+v",sums,wantBefore,queries)
+					}
+				}
+				if strings.Contains(query.Statement, "SUM(") { sums++ }
+			}
+			if sums != after.sums { t.Fatalf("got %d aggregate reads, want %d: %+v", sums, after.sums, queries) }
+		})
+	  }
 	}
 }
 
@@ -143,7 +312,15 @@ func requestPurchaseBox(t *testing.T, router *api.Router, name, fields string, b
 		t.Fatalf("response %d %s: %s, SQL: %+v", response.Code, response.Header().Get("Content-Type"), response.Body, queries)
 	}
 	if binary {
-		data, err := schema.BinaryToJSON(nil, response.Body.Bytes(), model, router.Schema)
+		data := response.Body.Bytes()
+		if declaration.ReturnNullable {
+			value, null, err := codec.UnwrapNullableRoot(data)
+			if err != nil || null { t.Fatalf("expected a present result, got null=%v, err=%v",null,err) }
+			data = value
+		}
+		convert := schema.BinaryToJSON
+		if declaration.ReturnList { convert = schema.BinaryListToJSON }
+		data, err := convert(nil, data, model, router.Schema)
 		if err != nil {
 			t.Fatal(err)
 		}

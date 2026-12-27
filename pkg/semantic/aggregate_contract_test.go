@@ -18,6 +18,19 @@ func TestAggregateIgnoresNonModelReceivers(t *testing.T) {
 	}
 }
 
+func TestScalarAggregateRequiresARegisteredModel(t *testing.T) {
+	receiver := &ast.Ident{Name: "metric"}
+	receiver.SetTypeTag("Metric")
+	receiver.SetModelType(true)
+	call := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "sum"}}
+	for _, owner := range []*ResolvedType{nil, {Kind: TypeInt}, {Kind: TypeModel, IsList: true}} {
+		a := &Analyzer{types: map[string]*ResolvedType{"Metric": owner}}
+		if result, handled := a.checkScalarAggregate(call, NewScope()); result != nil || handled {
+			t.Fatalf("resolved an aggregate without a concrete model: %+v", owner)
+		}
+	}
+}
+
 func TestAggregatePreservesNumericType(t *testing.T) {
 	for _, scalar := range []string{"Int", "Float", "Decimal"} {
 		for _, operation := range []string{"sum", "min", "max", "avg"} {

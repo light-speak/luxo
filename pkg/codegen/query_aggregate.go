@@ -1,12 +1,48 @@
 package codegen
 
-import "github.com/light-speak/luxo/pkg/ast"
+import (
+	"slices"
+
+	"github.com/light-speak/luxo/pkg/ast"
+)
+
+// Only models with complete literal snapshots need to distinguish them from
+// database rows after control flow or collection operations mix both sources.
+func (g *GeneratorContext) planAggregateLiteral(expr ast.Expr) {
+	var name string
+	var fields []*ast.NamedArg
+	switch e := expr.(type) {
+	case *ast.ObjectExpr:
+		name, fields = e.TypeName, e.Fields
+	case *ast.CallExpr:
+		if e.ConstructorType == nil {
+			return
+		}
+		name, fields = e.ConstructorType.Name, e.Args
+	default:
+		return
+	}
+	model := g.modelDeclarations[name]
+	if !g.aggregateSnapshots[name] && modelHasComputedAggregates(model) && allAggregatesSupplied(fields, model) {
+		if g.aggregateSnapshots == nil {
+			g.aggregateSnapshots = make(map[string]bool)
+		}
+		g.aggregateSnapshots[name] = true
+	}
+}
 
 // A returned read and its pure guards observe the same snapshot. Any write,
 // transaction boundary, unknown call or replaceable binding keeps the normal
-// response resolver. This proof does not add state to generated model values.
+// response resolver.
 func (c *compiler) aggregateResponseReady(ret *ast.ReturnStmt, model string) bool {
-	call := unchangedRead(c.api.Body, ret)
+	source := unchangedReturnValue(c.api.Body, ret)
+	if explicitAggregates(source, c.models[model]) {
+		return true
+	}
+	if c.deferAggregates {
+		return false
+	}
+	call := returnedRead(source)
 	projection, selected := c.queryRelations[call]
 	if !selected || !projection.client || projection.clientSelection != nil || c.isRemoteModel(model) {
 		return false
@@ -21,20 +57,45 @@ func (c *compiler) aggregateResponseReady(ret *ast.ReturnStmt, model string) boo
 	return computed
 }
 
-func unchangedRead(body *ast.Block, ret *ast.ReturnStmt) *ast.CallExpr {
-	if call := returnedRead(ret.Value); call != nil {
-		return call
+// A literal with an explicit value for every aggregate is already a snapshot.
+// Ordinary reads, and literals with missing fields, still require a resolver.
+func explicitAggregates(value ast.Expr, model *ast.ModelDecl) bool {
+	if list, ok := value.(*ast.ListExpr); ok {
+		for _, item := range list.Items {
+			if !explicitAggregates(item, model) {
+				return false
+			}
+		}
+		return true
 	}
+	obj, ok := value.(*ast.ObjectExpr)
+	return ok && allAggregatesSupplied(obj.Fields, model)
+}
+
+func allAggregatesSupplied(fields []*ast.NamedArg, model *ast.ModelDecl) bool {
+	for _, field := range model.Fields {
+		if field.Computed != nil && !slices.ContainsFunc(fields, func(arg *ast.NamedArg) bool { return arg.Name == field.Name }) {
+			return false
+		}
+	}
+	return true
+}
+
+func unchangedRead(body *ast.Block, ret *ast.ReturnStmt) *ast.CallExpr {
+	return returnedRead(unchangedReturnValue(body, ret))
+}
+
+func unchangedReturnValue(body *ast.Block, ret *ast.ReturnStmt) ast.Expr {
 	name, ok := ret.Value.(*ast.Ident)
 	if !ok || body == nil {
-		return nil
+		return ret.Value
 	}
 	index := aggregateReturnIndex(body.Stmts, ret)
 	for i := index - 1; i >= 0; i-- {
 		switch stmt := body.Stmts[i].(type) {
 		case *ast.ValStmt:
 			if !stmt.Mutable && stmt.Name == name.Name {
-				return returnedRead(stmt.Value)
+				return stmt.Value
 			}
 			if expressionMayHaveEffects(stmt.Value) {
 				return nil

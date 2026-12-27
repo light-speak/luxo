@@ -111,6 +111,9 @@ api lookup(key: String): Product { return (Product.load(key) ?: throw error.NotF
 		t.Fatal("module entry omitted local loader binding")
 	}
 	code := string(generated.Files["dataloader.gen.go"])
+	if !strings.Contains(string(generated.Files["app.gen.go"]), "txApp.loaders = a.loaders.rebind(&txApp)") {
+		t.Fatal("ordinary transaction loaders must bind directly without aggregate adapters")
+	}
 	if strings.Count(code, "type ExtendProductByIdLoader =") != 1 || strings.Contains(code, "func NewRemoteLoaders(") || strings.Contains(code, `"github.com/light-speak/luxo/pkg/lux/rpc"`) {
 		t.Fatal("local primary loader duplicated or acquired RPC dependencies", code)
 	}

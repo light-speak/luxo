@@ -7,9 +7,16 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/selection"
 )
 
+// ComputedColumn identifies a computed field and the local storage field its
+// resolver reads. An empty Dependency means the caller's selection is enough.
+type ComputedColumn struct {
+	Name       string
+	Dependency string
+}
+
 // ResolveRows decorates a custom batch for a single record per key. Resolution
 // runs once per batch on shallow row copies so a loader may return cached rows.
-func ResolveRows[K comparable, T any](source *Loader[K, *T], resolve func(context.Context, []*T, []*selection.Field) error, columns ...string) *Loader[K, *T] {
+func ResolveRows[K comparable, T any](source *Loader[K, *T], resolve func(context.Context, []*T, []*selection.Field) error, columns ...ComputedColumn) *Loader[K, *T] {
 	return resolvingLoader(source, resolve, columns, func(values map[K]*T) (map[K]*T, []*T) {
 		batch := newRowCopies[T](len(values))
 		result := make(map[K]*T, len(values))
@@ -22,7 +29,7 @@ func ResolveRows[K comparable, T any](source *Loader[K, *T], resolve func(contex
 
 // ResolveGroups is the list-valued form of ResolveRows. It preserves the order
 // and nil entries within each key's result, including nil versus empty groups.
-func ResolveGroups[K comparable, T any](source *Loader[K, []*T], resolve func(context.Context, []*T, []*selection.Field) error, columns ...string) *Loader[K, []*T] {
+func ResolveGroups[K comparable, T any](source *Loader[K, []*T], resolve func(context.Context, []*T, []*selection.Field) error, columns ...ComputedColumn) *Loader[K, []*T] {
 	return resolvingLoader(source, resolve, columns, func(values map[K][]*T) (map[K][]*T, []*T) {
 		count := 0
 		for _, group := range values {
@@ -61,14 +68,26 @@ func (b *rowCopies[T]) clone(row *T) *T {
 	return result
 }
 
-func resolvingLoader[K comparable, V, T any](source *Loader[K, V], resolve func(context.Context, []*T, []*selection.Field) error, columns []string, copyBatch func(map[K]V) (map[K]V, []*T)) *Loader[K, V] {
+type computedColumn struct {
+	name       string
+	dependency selection.Field
+}
+
+func resolvingLoader[K comparable, V, T any](source *Loader[K, V], resolve func(context.Context, []*T, []*selection.Field) error, columns []ComputedColumn, copyBatch func(map[K]V) (map[K]V, []*T)) *Loader[K, V] {
 	if source == nil || source.batchFn == nil {
 		return source
 	}
+	// BatchFn treats selections as immutable, so dependency field nodes can be
+	// shared across dispatches and only the augmented slice needs allocation.
+	bindings := make([]computedColumn, len(columns))
+	for i, column := range columns {
+		bindings[i] = computedColumn{name: column.Name, dependency: selection.Field{Name: column.Dependency}}
+	}
 	batch := source.batchFn
 	return New(func(ctx context.Context, keys []K, fields []*selection.Field) (map[K]V, error) {
-		values, err := batch(ctx, keys, fields)
-		if err != nil || len(values) == 0 || !selectsColumn(fields, columns) {
+		batchFields, selected := computedBatchFields(fields, bindings)
+		values, err := batch(ctx, keys, batchFields)
+		if err != nil || len(values) == 0 || !selected {
 			return values, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -84,11 +103,35 @@ func resolvingLoader[K comparable, V, T any](source *Loader[K, V], resolve func(
 	}, Config{Wait: source.wait, MaxBatch: source.maxBatch})
 }
 
-func selectsColumn(fields []*selection.Field, columns []string) bool {
-	for _, field := range fields {
-		if field != nil && slices.Contains(columns, field.Name) {
-			return true
-		}
+// Keep the public selection for resolution and add storage dependencies only
+// to the batch callback's view. A nil selection already requests all fields.
+func computedBatchFields(fields []*selection.Field, columns []computedColumn) ([]*selection.Field, bool) {
+	if fields == nil {
+		return nil, true
 	}
-	return fields == nil
+	batchFields := fields
+	selected, copied := false, false
+	for _, field := range fields {
+		if field == nil {
+			continue
+		}
+		index := slices.IndexFunc(columns, func(column computedColumn) bool { return column.name == field.Name })
+		if index < 0 {
+			continue
+		}
+		selected = true
+		dependency := &columns[index].dependency
+		if dependency.Name == "" || slices.ContainsFunc(batchFields, func(field *selection.Field) bool {
+			return field != nil && field.Name == dependency.Name
+		}) {
+			continue
+		}
+		if !copied {
+			batchFields = make([]*selection.Field, len(fields), len(fields)+min(len(fields), len(columns)))
+			copy(batchFields, fields)
+			copied = true
+		}
+		batchFields = append(batchFields, dependency)
+	}
+	return batchFields, selected
 }

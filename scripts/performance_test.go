@@ -101,7 +101,9 @@ func TestPerformanceLayoutUsesTheSameManualChoiceForPlanningAndSampling(t *testi
 
 func TestPerformanceSummaryFailsClosed(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["performance"]
-	if job.If != "always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')" || len(job.Needs.Content) != 2 {
+	scope := readQualityWorkflow(t).Jobs["performance-scope"]
+	event := "(github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && " + scopeGuard("performance") + "))"
+	if scope.If != "${{ !cancelled() && "+event+" }}" || scope.Needs.Value != "pr-test-scope" || job.If != "always() && "+event || len(job.Needs.Content) != 3 {
 		t.Fatal("stable performance check must aggregate both jobs even after failure")
 	}
 	script := performanceStep(t, "performance", "Require every selected benchmark batch")

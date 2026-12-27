@@ -35,7 +35,7 @@ func TestNativeEventHandlersCrossModule(t *testing.T) {
 	if strings.Count(code, "OnChanged func(") != 1 || strings.Count(code, "nativeOnChanged :=") != 1 {
 		t.Fatal("duplicate native handler declaration")
 	}
-	app := string(generateAppFile(result, "luxo", nil, DriverPG))
+	app := string(generateAppFile(result, "luxo", generatedLoaders{}, DriverPG))
 	if !strings.Contains(app, "EventHandlers NativeEventHandlers") || !strings.Contains(app, "EventBus event.Bus") {
 		t.Fatalf("listener-only module has no event dependencies:\n%s", app)
 	}

@@ -30,7 +30,7 @@ func TestResolveRowsKeepsSourcePrivate(t *testing.T) {
 			row.total = 7
 		}
 		return nil
-	}, "total")
+	}, ComputedColumn{Name: "total"})
 	if loader == source || loader.wait != cfg.Wait || loader.maxBatch != 1 {
 		t.Fatal("resolving must preserve the original batching configuration")
 	}
@@ -46,6 +46,52 @@ func TestResolveRowsKeepsSourcePrivate(t *testing.T) {
 	}
 	if batches != 4 || resolutions != 2 {
 		t.Fatalf("batches %d resolutions %d", batches, resolutions)
+	}
+}
+
+func TestResolveRowsAddsOnlySelectedDependencies(t *testing.T) {
+	id := &selection.Field{Name: "id"}
+	total := &selection.Field{Name: "total"}
+	quantity := &selection.Field{Name: "quantity"}
+	archivedTotal := &selection.Field{Name: "archivedTotal"}
+	archiveRef := &selection.Field{Name: "archiveRef"}
+	explicitRef := &selection.Field{Name: "ref"}
+	sentinel := &selection.Field{Name: "sentinel"}
+	for _, test := range []struct {
+		name   string
+		prefix []*selection.Field
+		want   []*selection.Field
+	}{
+		{"add shared dependency", []*selection.Field{id, nil, total, quantity}, []*selection.Field{id, nil, total, quantity, explicitRef}},
+		{"keep explicit dependency", []*selection.Field{id, explicitRef, total}, []*selection.Field{id, explicitRef, total}},
+		{"add both selected dependencies", []*selection.Field{total, archivedTotal}, []*selection.Field{total, archivedTotal, explicitRef, archiveRef}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backing := append(slices.Clone(test.prefix), sentinel)
+			fields := backing[:len(test.prefix)]
+			source := New(func(_ context.Context, _ []int, received []*selection.Field) (map[int]*invoice, error) {
+				if !slices.EqualFunc(received, test.want, func(a, b *selection.Field) bool {
+					return a == b || (a != nil && b != nil && a.Name == b.Name)
+				}) {
+					t.Errorf("callback received %v, want %v", received, test.want)
+				}
+				return map[int]*invoice{1: {}}, nil
+			}, Config{MaxBatch: 1})
+			loader := ResolveRows(source, func(_ context.Context, _ []*invoice, received []*selection.Field) error {
+				if !slices.Equal(received, test.prefix) {
+					t.Errorf("resolver received an augmented selection: %v", received)
+				}
+				return nil
+			}, ComputedColumn{Name: "total", Dependency: "ref"},
+				ComputedColumn{Name: "quantity", Dependency: "ref"},
+				ComputedColumn{Name: "archivedTotal", Dependency: "archiveRef"})
+			if _, err := loader.Load(t.Context(), 1, fields); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(fields, test.prefix) || backing[len(fields)] != sentinel {
+				t.Fatal("caller selection storage was modified")
+			}
+		})
 	}
 }
 
@@ -67,7 +113,7 @@ func TestResolveGroupsPreservesKeysAndOrder(t *testing.T) {
 			t.Fatalf("missing grouped rows: %v", totals)
 		}
 		return nil
-	}, "quantity", "total")
+	}, ComputedColumn{Name: "quantity"}, ComputedColumn{Name: "total"})
 	rows, err := loader.LoadAll(testScope(t, t.Context()), []int{1, 2, 3, 4}, []*selection.Field{{Name: "total"}})
 	if err != nil || calls != 1 || len(rows) != 4 || rows[1][0].total != 2 || rows[1][1] != nil ||
 		rows[1][2].total != 6 || rows[2] != nil || rows[3] == nil || rows[4][0].total != 8 || input[1][0].total != 1 {
@@ -91,7 +137,7 @@ func TestResolveRowsFailures(t *testing.T) {
 		calls++
 		return failure
 	}
-	loader := ResolveRows(source, resolve, "total")
+	loader := ResolveRows(source, resolve, ComputedColumn{Name: "total"})
 	ctx := testScope(t, t.Context())
 	for key, want := range []error{failure, nil, failure} {
 		if got, err := loader.Load(ctx, key, nil); got != nil || err != want {
@@ -99,7 +145,7 @@ func TestResolveRowsFailures(t *testing.T) {
 		}
 	}
 	empty := New[int, *invoice](nil, Config{MaxBatch: 1})
-	if _, err := ResolveRows(empty, resolve, "total").Load(ctx, 2, nil); err != errNilBatchFunction || calls != 1 {
+	if _, err := ResolveRows(empty, resolve, ComputedColumn{Name: "total"}).Load(ctx, 2, nil); err != errNilBatchFunction || calls != 1 {
 		t.Fatalf("empty batch %v; calls %d", err, calls)
 	}
 }
@@ -114,7 +160,7 @@ func TestResolutionStopsWhenSourceCancels(t *testing.T) {
 	resolved := ResolveRows(source, func(context.Context, []*invoice, []*selection.Field) error {
 		t.Fatal("started a second query after cancellation")
 		return nil
-	}, "total")
+	}, ComputedColumn{Name: "total"})
 	if _, err := resolved.Load(testScope(t, request), 1, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}

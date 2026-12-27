@@ -79,6 +79,142 @@ func TestQueryBusinessAggregateDemand(t *testing.T) {
 	}
 }
 
+func TestAggregateResponseReadBindings(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+type Statement { ledger: Ledger }
+fn statement(id: Int): Statement { return Statement { ledger: Ledger.find(id) } }
+api afterDirect(id: Int): Statement {
+ val row = Ledger.find(id)
+ val removed = Entry.deleteMany(where: it.ledgerRef == row.ref)
+ if removed == 0 { throw error.NotFound }
+ return Statement { ledger: row }
+}
+api afterLoad(id: Int): Statement {
+ val row = Ledger.load(id) ?: throw error.NotFound
+ val removed = Entry.deleteMany(where: it.ledgerRef == row.ref)
+ if removed == 0 { throw error.NotFound }
+ return Statement { ledger: row }
+}
+api afterModelHelper(id: Int): Statement {
+ val row = lookup(id)
+ val removed = Entry.deleteMany(where: it.ledgerRef == row.ref)
+ if removed == 0 { throw error.NotFound }
+ return Statement { ledger: row }
+}
+api afterContainerHelper(id: Int): Statement {
+ val result = statement(id)
+ val removed = Entry.deleteMany(where: it.ledgerRef == result.ledger.ref)
+ if removed == 0 {
+   return Statement { ledger: Ledger { id: id, ref: "manual", balance: 1, quantity: 1 } }
+ }
+ return result
+}
+`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	functions := collectFunctionDeclarations(input)
+	selected := collectSelectionAwareFunctions(functions, models)
+	g := defaultGenerator().withModelReferences(input)
+	want := map[string]bool{
+		"afterDirect": false, "afterLoad": true, "afterModelHelper": true, "afterContainerHelper": true,
+	}
+	for _, api := range input.Files[0].APIs {
+		wantBinding, ok := want[api.Name]
+		if !ok {
+			continue
+		}
+		t.Run(api.Name, func(t *testing.T) {
+			c := compiler{generator: g, api: api, models: models, functions: functions, selectionFunctions: selected}
+			c.planAPIQueries()
+			if c.responseAggregates == nil || c.needsAggregateReadBindings() != wantBinding {
+				t.Fatalf("response plan does not match expected read binding: %t", wantBinding)
+			}
+			var out strings.Builder
+			g.compileAPIBody(&out, api, models, nil, nil, functions, selected)
+			code := out.String()
+			binding := strings.Index(code, "_aggregateRead0 := selection.ReadProjection")
+			if (binding >= 0) != wantBinding || binding >= strings.Index(code, "return func(") {
+				t.Fatalf("read bindings must precede the request closure when needed: %s", code)
+			}
+			if strings.Count(code, "resolveLedgerComputedFields(ctx, app,") != 1 {
+				t.Fatalf("only the stored response needs refreshing: %s", code)
+			}
+		})
+	}
+}
+
+func TestAggregatePlannerRejectsUnprovenPaths(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+type Summary { target: Ledger label: String }
+sealed Outcome { Valid(value: Ledger) Skipped }
+`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	g := defaultGenerator().withModelReferences(input)
+	c := &compiler{generator: g, models: inferred.Models(input.Files)}
+	plan := aggregatePlanner{generationTypes: c.generationTypes(), root: &ast.TypeRef{Name: "Summary"}}
+	g.ids.ModelFields = map[string]map[string]int{"Outcome": {"Valid": 1, "Skipped": 2}, "Outcome.Valid": {"value": 1}}
+	if err := g.prepareSealeds(input); err != nil {
+		t.Fatal(err)
+	}
+	paths := &loadClientSelection{paths: []loadClientPath{
+		{response: []string{"target"}},
+		{response: []string{"missing"}},
+		{response: []string{"label"}},
+		{response: []string{"target", "id"}},
+	}}
+	// A partially known path cannot defer all of the original query's fields.
+	plan.collect(queryDemands{
+		&ast.CallExpr{}: {client: true, model: "Ledger", clientSelection: paths},
+		&ast.CallExpr{}: {client: true, model: "Ledger"},
+		&ast.CallExpr{}: {client: true, model: "Entry"},
+		&ast.Ident{}:    {client: true, model: "Summary"},
+		&ast.CallExpr{Func: &ast.Ident{Name: "external"}}: {client: true, model: "Summary"},
+		&ast.Ident{Name: "local"}:                         {model: "Ledger"},
+	}, true)
+	if paths.responseOnly || len(plan.paths) != 1 || plan.paths[0].fields[0].accessor != ".Target" {
+		t.Fatalf("invalid or unknown projection was treated as complete: %+v", plan.paths)
+	}
+	if !plan.add([]string{"target"}, "Ledger") || len(plan.paths) != 1 {
+		t.Fatal("two branches returning the same field should share one resolver")
+	}
+	if plan.aggregateResponseFields(nil, []string{"label"}) != nil {
+		t.Fatal("incomplete root produced an accessor")
+	}
+	for _, path := range [][]string{nil, {"Unknown", "value"}, {"Valid", "unknown"}} {
+		if plan.aggregateResponseFields(&ast.TypeRef{Name: "Outcome"}, path) != nil {
+			t.Fatalf("accepted invalid variant path %v", path)
+		}
+	}
+	c.clientSelection = "req.Select"
+	c.responseAggregates = &aggregateResponsePlan{}
+	for _, model := range []string{"Ledger", "Summary"} {
+		call := &ast.CallExpr{Func: &ast.Ident{Name: "native"}}
+		demand := &loadDemand{model: model, client: true, clientSelection: paths}
+		projection := projectionForDemand(demand, nil)
+		if c.readSelection(call, demand, projection) != projectionSelection(projection, "req.Select") {
+			t.Fatalf("unverified path for %s should keep the full selection", model)
+		}
+	}
+}
+
+func TestAggregatePlanStoresPrivateJoinKeys(t *testing.T) {
+	input := analyzePermissionFixture(t, strings.Replace(businessAggregateSource, "ref: String @unique", "ref: String @unique @hidden", 1))
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	c := &compiler{generator: defaultGenerator().withModelReferences(input), models: inferred.Models(input.Files)}
+	var out strings.Builder
+	c.writeAggregateReadPlan(&out, "Ledger", nil)
+	stored, _, _ := strings.Cut(out.String(), "Keys:")
+	if strings.Count(stored, `Name:"ref"`) != 1 {
+		t.Fatalf("full read needs the private dependency key exactly once: %s", out.String())
+	}
+}
+
 func TestAggregateLoaderBatches(t *testing.T) {
 	input := analyzePermissionFixture(t, businessAggregateSource)
 	if len(input.Errors) != 0 {

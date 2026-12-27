@@ -12,7 +12,7 @@ func TestGeneratedAppDoesNotExposeReliableCacheInfrastructure(t *testing.T) {
 		testField("id", "Int", &ast.Directive{Name: "id"}), testField("name", "String"),
 	})
 	input := result(&ast.File{Models: []*ast.ModelDecl{model}})
-	app := generateAppFile(input, "generated", nil, DriverPG)
+	app := generateAppFile(input, "generated", generatedLoaders{}, DriverPG)
 	db := defaultGenerator().generateDBFile(input, "generated", nil)
 	for _, source := range []string{string(app), string(db)} {
 		for _, forbidden := range []string{"NewWithCacheOutbox", "CacheModelBindings", "cache/outbox", "CacheWriterStage"} {

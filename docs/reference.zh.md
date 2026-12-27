@@ -277,6 +277,11 @@ val value = <-ch                     // 接收
 
 `transaction { ... }` 可以作为语句执行。用作表达式时，块末尾可以写表达式或 `return 表达式`。两种写法都在提交成功后交出结果，嵌套事务则要等保存点释放。提前 `return` 会报编译错误。块内操作或提交失败时，调用方只会收到错误。
 
+在哪个事务里执行查询，就在哪个事务里构建查询。可以从外部传入 `id`，
+再在块内调用 `Item.where(id: id)`。查询构建器绑定创建时的数据库上下文，
+不能带入另一个事务、嵌套事务或 `async` 块。返回结果或使用 `yield` 前要先执行查询。
+构建查询时用 `.` 连接方法。取得可空结果后才能用 `?.`，例如 `Item.where(id: id).first()?.id`。
+
 ### yield — for 循环作为表达式
 
 ```luxo
@@ -448,6 +453,18 @@ val user = User.find(id: 1).d        // .d 打印并返回自身
 查询只读取部分列时，模型日志将未读取的列标为 `<unloaded>`。
 实际读到的 `0`、`false` 和 `null` 会原样显示，受保护字段仍显示
 `<redacted>`。打印模型不会让 SQL 多查列。
+
+### 关联聚合字段
+
+如果列表关系 `lines` 上有整数列 `qty`，可在父模型声明
+`val total: Int get @sum(lines.qty)`。即使客户端只选了 `id`，函数读取
+`row.total` 时仍会计算总量。只请求计数时会跳过同一关系上的其他聚合。
+列表查询按关联键在 SQL 中分组计算。
+
+先用 `val before = row.total` 记下总量，再删除最后一行，同时返回 `before` 和
+`row`，前者保留原值，后者选出的总量为零。把模型嵌在返回类型中也一样。
+直接构造模型并显式填齐所有聚合值时，结果保留这些值。自定义本地加载回调
+需要返回选中的存储字段，包括自动补入的 `@by` 本地键。Luxo 在行副本上计算聚合。
 
 ### 查询顺序与行数限制
 
@@ -857,6 +874,16 @@ CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受�
 
 Swift 互通测试固定检出提交 `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
+只改 React 源码时，[Tests 工作流](../.github/workflows/test.yml)只判断改动范围并运行 React 任务，涵盖客户端依赖构建、单测、打包和类型检查。改动 TypeScript 客户端或 Vite 插件源码会检查全部三个 TypeScript 包。单独改 Dart 或 Kotlin 源码时运行对应套件。涉及共享代码或无法核实差异时保留完整自动检查。合并后，主线只有在核对通过 PR 成功记录、受测文件树、基线和分支提交后才会复用结果。证据不足时按正常流程选择测试。
+
+涉及 Swift 的改动，在候选分支手动运行 [Swift Native](../.github/workflows/swift-native.yml)，或用装有 Xcode 26.6 或 27.3 的 Mac 验证已提交的源码。确保 `PATH` 中的 Go 版本与 `go.mod` 一致，Swift 仓库包含固定提交。在核心仓库执行
+
+```sh
+bash scripts/verify-swift-native.sh local "$(git rev-parse HEAD)" ../luxo-swift
+```
+
+命令会在独立目录验证两个提交并打印提交号。将提交号、工具链和结果记录在 PR 中。本机执行不会写入 GitHub 检查状态。发行前仍须对最终候选完成跨端互通验收。[VS Code 工作流](../.github/workflows/vscode.yml)自动检查 Linux 和 Windows，手动触发时加测 macOS。
+
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) 于 2026 年 12 月 9 日发布，是 1.0 的首个预发布版。Luxo 遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。Git 标签带 `v` 前缀，各包按所属生态的格式标记版本。
 
 | 阶段 | 版本序列 | 范围 |
@@ -1021,7 +1048,22 @@ Dart CI 在[工作流](../.github/workflows/test.yml)中分别锁定最低支持
 
 Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryRows[T]`、`DB.QueryRow[T]`、`DB.QueryScalar[T]` 泛型方法，并保留已有包级调用兼容性，共用唯一实现。现有 `Query[T]`、创建/更新基类和 DataLoader 已复用泛型算法；模型 scanner、字段选择与编解码仍按 Schema 专门生成。`NativeResolver` 保留具体签名，不能改成声明独立类型参数的接口方法。
 
-Go 分析工具本身也必须用理解项目语法的编译器构建。升级 Go 后，在本仓库根目录运行 `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` 重编固定版本，再用 `go version -m "$(command -v gocyclo)"` 查看构建工具链。仓库内的提交钩子、`bash scripts/lint.sh` 和 CI 共用 [check-go.sh](../scripts/check-go.sh)，检查 `pkg/`、`cmd/`、`scripts/`、`internal/`；工具缺失、解析失败、异常诊断、未格式化和复杂度超过 25 都会阻断，保留错误详情。本地不自动安装、不跳过；若已复制旧版提交钩子，需要重新安装仓库中的钩子。
+#### 本地按改动检查
+
+在核心仓库根目录运行 `./scripts/check`。需要 Python 3.9+、项目要求的 Go 和受影响包的工具。默认比较 HEAD 与暂存、未暂存和未跟踪文件。没有改动时不跑测试。
+
+| 命令 | 适用场景 |
+| --- | --- |
+| `./scripts/check --plan` | 先看选了哪些包、原因和准备执行的命令 |
+| `./scripts/check --run '^TestTransactionResultTypes$'` | 调试受影响包中的指定 Go 用例。没有匹配或全部跳过会失败 |
+| `./scripts/check --base "$(git merge-base origin/main HEAD)"` | 检查整个分支，包含已提交的改动 |
+| `./scripts/check --all` | 完整检查 Go 并验证受影响的 SDK |
+
+只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。本地 SDK 测试使用已有工具链，其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
+
+符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。合并时先核对源码树、父提交和实际通过的 SDK 步骤，再复用结果。只有同一 PR 的新提交可以取消其旧检查。每次主线推送独立完成必要的补测。
+
+可选的[提交钩子](../scripts/pre-commit)运行 `./scripts/check --staged --static`，只查暂存区，不改写依赖文件。已有钩子请先核对再替换。钩子、`bash scripts/lint.sh` 和 CI 共用 [check-go.sh](../scripts/check-go.sh)。格式错误、工具缺失、解析失败和复杂度超过 25 都会阻断。升级 Go 后执行 `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` 重编检查器，用 `go version -m "$(command -v gocyclo)"` 查看构建工具链。
 
 独立克隆本仓库后，先执行一次 `sh scripts/setup-modules.sh .`，建立候选模块的本地工作区；已有完整父工作区时无需重复创建。此脚本拒绝覆盖现有 `go.work`，不修改发行模块清单。`go test ./pkg/...` 不会进入嵌套模块，因此本地 lint 与 CI 会另外检查 CLI、PG、Redis、NATS 和 S3；适配器集成测试仍需对应服务配置。
 

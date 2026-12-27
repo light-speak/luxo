@@ -76,33 +76,41 @@ func (a *Analyzer) checkAsyncExpr(expr *ast.AsyncExpr, scope *Scope) *ResolvedTy
 	result := a.voidResultType()
 	previous := a.expectedReturn
 	proofBoundary := a.sealedProofBoundary
-	captureBoundary := a.asyncCaptureBoundary
+	captureScope, captureInTransaction := a.queryCaptureScope, a.queryCaptureInTransaction
 	writes := a.sealedWriteVersion
 	child := scope.Child()
 	a.expectedReturn = result
 	a.sealedProofBoundary = child
-	a.asyncCaptureBoundary = child
+	a.queryCaptureScope, a.queryCaptureInTransaction = child, false
 	a.checkIsolatedLoopBlock(expr.Body, child, false)
-	a.asyncCaptureBoundary = captureBoundary
+	a.queryCaptureScope, a.queryCaptureInTransaction = captureScope, captureInTransaction
 	a.sealedProofBoundary = proofBoundary
 	a.sealedWriteVersion = writes
 	a.expectedReturn = previous
 	return result
 }
 
-func (a *Analyzer) checkAsyncCapture(ident *ast.Ident, scope *Scope, typ *ResolvedType) *ResolvedType {
-	if typ == nil || typ.Kind != TypeQueryBuilder {
+func (a *Analyzer) checkQueryBuilderCapture(ident *ast.Ident, scope *Scope, typ *ResolvedType) *ResolvedType {
+	if a.queryCaptureScope == nil || typ == nil || typ.Kind != TypeQueryBuilder {
 		return typ
 	}
+	return a.checkLocalQueryBuilder(ident, scope, typ)
+}
+
+func (a *Analyzer) checkLocalQueryBuilder(ident *ast.Ident, scope *Scope, typ *ResolvedType) *ResolvedType {
 	for current := scope; current != nil; current = current.parent {
 		if current.LookupLocal(ident.Name) != nil {
 			return typ
 		}
-		if current == a.asyncCaptureBoundary {
+		if current == a.queryCaptureScope {
 			break
 		}
 	}
-	a.addError(ident.Pos, "async cannot capture a query builder; build the query inside async / async 不能捕获查询构建器，请在 async 内构建查询")
+	if a.queryCaptureInTransaction {
+		a.addError(ident.Pos, "transaction cannot capture a query builder; build the query inside transaction / transaction 不能捕获查询构建器，请在 transaction 内构建查询")
+	} else {
+		a.addError(ident.Pos, "async cannot capture a query builder; build the query inside async / async 不能捕获查询构建器，请在 async 内构建查询")
+	}
 	return nil
 }
 

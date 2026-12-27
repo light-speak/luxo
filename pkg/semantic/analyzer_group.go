@@ -33,10 +33,15 @@ func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*Resolve
 	if group == nil {
 		return nil, false
 	}
-	input := group.Func.(*ast.MemberExpr).Object
+	groupMember := group.Func.(*ast.MemberExpr)
+	input := groupMember.Object
 	startErrors := len(a.errors)
 	model := a.checkExpr(input, scope)
-	if model == nil || model.IsList || model.Nullable {
+	if model == nil {
+		// Avoid checking a failed receiver again through the ordinary call path.
+		return nil, len(a.errors) != startErrors
+	}
+	if model.IsList || model.Nullable {
 		return nil, false
 	}
 	if model.Kind == TypeQueryBuilder {
@@ -49,6 +54,9 @@ func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*Resolve
 		a.addError(group.Pos, "groupBy requires a model query, not a model value or mutation / groupBy 需要模型查询，不能接在模型值或写入操作后")
 		return nil, true
 	}
+	if a.rejectSafeQueryBuilderAccess(groupMember) {
+		return nil, true
+	}
 	a.checkCrossModuleModelCRUD(group, "groupBy", model.Name)
 	a.recordCacheModelRead(group, model)
 	if a.inLambda {
@@ -59,6 +67,9 @@ func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*Resolve
 		a.addError(call.Pos, "groupBy requires an immediate explicit type projection using select / groupBy 必须紧接显式 type 的 select 投影")
 		return nil, true
 	}
+	if a.rejectSafeQueryBuilderAccess(projection.Func.(*ast.MemberExpr)) {
+		return nil, true
+	}
 	plan := &ast.GroupProjection{Input: input, Model: model.Name}
 	plan.Keys = a.checkGroupKeys(group, model)
 	result := a.checkGroupProjection(projection, model, plan)
@@ -66,6 +77,9 @@ func (a *Analyzer) checkGroupedQuery(call *ast.CallExpr, scope *Scope) (*Resolve
 		return nil, true
 	}
 	for _, condition := range conditions {
+		if a.rejectSafeQueryBuilderAccess(condition.Func.(*ast.MemberExpr)) {
+			return nil, true
+		}
 		a.checkGroupHaving(condition, model, plan, scope)
 	}
 	if len(a.errors) == startErrors {

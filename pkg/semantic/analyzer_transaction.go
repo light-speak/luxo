@@ -57,13 +57,17 @@ func (a *Analyzer) checkTransactionCall(call *ast.CallExpr, scope *Scope, value 
 }
 
 func (a *Analyzer) checkTransactionBlock(body *ast.Block, scope *Scope, pos token.Position, value bool) *ResolvedType {
-	previous, depth, expected := a.inTransaction, a.loopDepth, a.expectedReturn
-	a.inTransaction, a.loopDepth, a.expectedReturn = true, 0, a.voidResultType()
+	captureScope, captureInTransaction := a.queryCaptureScope, a.queryCaptureInTransaction
+	depth, expected := a.loopDepth, a.expectedReturn
+	child := scope.Child()
+	a.queryCaptureScope, a.queryCaptureInTransaction = child, true
+	a.loopDepth, a.expectedReturn = 0, a.voidResultType()
 	if value {
 		a.expectedReturn = transactionResultReturn
 	}
-	result := a.checkBlockTail(body, scope.Child(), value, value)
-	a.inTransaction, a.loopDepth, a.expectedReturn = previous, depth, expected
+	result := a.checkBlockTail(body, child, value, value)
+	a.queryCaptureScope, a.queryCaptureInTransaction = captureScope, captureInTransaction
+	a.loopDepth, a.expectedReturn = depth, expected
 	if !value {
 		return a.voidResultType()
 	}

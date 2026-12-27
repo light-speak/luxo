@@ -1,0 +1,129 @@
+"""Verify merge evidence offline, including unsuccessful and stale runs."""
+import io
+import os
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from verified_merge import main, verified_run
+
+BASE, HEAD, MERGE, PUSH, TREE = (char * 40 for char in "abcde")
+
+
+class TestVerifiedMerge(unittest.TestCase):
+    def setUp(self):
+        self.pr = dict(number=7, merged_at="2026-12-27T18:00:00Z", merge_commit_sha=PUSH,
+                       base=dict(ref="main", sha=BASE), head=dict(sha=HEAD))
+        self.run = dict(id=42, event="pull_request", status="completed", conclusion="success",
+                        path=".github/workflows/test.yml", head_sha=HEAD)
+        self.artifact = dict(name=f"coverage-7-{MERGE}", expired=False)
+        names = ["pr-test-scope", "test", "go-coverage", "codegen-coverage",
+                 "runtime-race", "external-go-consumer", "fuzz", "lint",
+                 "performance", "performance-scope", "sdk-ts (client)", "sdk-ts (react)",
+                 "sdk-ts (vite-plugin)", "sdk-kotlin", "sdk-dart (3.13.0)", "sdk-dart (3.13.4)",
+                 "race (0)", "race (1)", "race (2)", "race (3)"]
+        self.jobs = [dict(name=name, conclusion="success") for name in names]
+        for job in self.jobs:
+            if job["name"].startswith("sdk-dart ("):
+                checks = ["Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"]
+            elif job["name"] == "sdk-kotlin":
+                checks = ["Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer",
+                          "Test generated Kotlin client against Go",
+                          "Test Kotlin gateway responses, errors and stream terminals",
+                          "Test old Kotlin SDK against new enum services"]
+            else:
+                continue
+            job["steps"] = [dict(name=check, conclusion="success") for check in checks]
+        self.commit = dict(sha=MERGE, parents=[dict(sha=BASE), dict(sha=HEAD)], tree=dict(sha=TREE))
+        self.records = {
+            f"commits/{PUSH}/pulls": [self.pr],
+            f"actions/workflows/test.yml/runs?event=pull_request&head_sha={HEAD}&per_page=1":
+                {"workflow_runs": [self.run]},
+            "actions/runs/42/artifacts?per_page=100": {"artifacts": [self.artifact]},
+            "actions/runs/42/jobs?per_page=100": {"jobs": self.jobs},
+            f"git/commits/{MERGE}": self.commit,
+        }
+
+    def result(self):
+        return verified_run(self.records.__getitem__, PUSH, BASE, TREE)
+
+    def test_exact_match(self):
+        self.assertEqual(self.result(), f"42 coverage-7-{MERGE}")
+        for job in self.jobs:
+            with self.subTest(job=job["name"]):
+                job["conclusion"] = "skipped"
+                self.assertIsNone(self.result())
+                job["conclusion"] = "success"
+
+    def test_mobile_interop_evidence_is_not_a_full_sdk_run(self):
+        for job in self.jobs:
+            if "steps" not in job:
+                continue
+            for step in job["steps"][:2]:
+                step["conclusion"] = "skipped"
+            if job["name"].startswith("sdk-dart ("):
+                job["steps"].append(dict(name="Test Go interoperability", conclusion="success"))
+        self.assertIsNone(self.result())
+        with patch.dict(os.environ, EVENT_NAME="push", TESTED_SHA=PUSH, EVENT_BASE_SHA=BASE,
+                        CI_TEST_SCOPE="go-interop"), patch("verified_merge.github", side_effect=self.records.__getitem__):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(TREE), 0)
+                for job in self.jobs:
+                    for step in job.get("steps", []):
+                        if step["conclusion"] == "success":
+                            step["conclusion"] = "skipped"
+                            self.assertEqual(main(TREE), 1)
+                            step["conclusion"] = "success"
+
+    def test_complete_run_requires_the_mobile_checks(self):
+        for job in self.jobs:
+            for step in job.get("steps", []):
+                step["conclusion"] = "skipped"
+                self.assertIsNone(self.result())
+                step["conclusion"] = "success"
+
+    @patch.dict(os.environ, EVENT_NAME="push", TESTED_SHA=PUSH, EVENT_BASE_SHA=BASE)
+    def test_push_only(self):
+        with patch("verified_merge.github", side_effect=self.records.__getitem__) as api:
+            self.assertEqual(main(""), 1)
+            api.assert_not_called()
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(TREE), 0)
+            self.assertEqual(output.getvalue(), f"42 coverage-7-{MERGE}\n")
+            self.pr["merged_at"] = None
+            self.assertEqual(main(TREE), 1)
+        for error in (OSError("offline"), ValueError(), KeyError(), TypeError()):
+            with patch("verified_merge.github", side_effect=error), redirect_stderr(io.StringIO()):
+                self.assertEqual(main(TREE), 1)
+        with patch.dict(os.environ, EVENT_NAME="pull_request"), patch("verified_merge.github") as api:
+            self.assertEqual(main(TREE), 1)
+            api.assert_not_called()
+
+    def test_fallback(self):
+        for target, key, invalid in [
+            (self.pr, "merged_at", None), (self.pr, "merge_commit_sha", HEAD),
+            (self.pr["base"], "sha", HEAD), (self.pr["base"], "ref", "feature"),
+            (self.pr["head"], "sha", "HEAD"), (self.run, "head_sha", BASE),
+            (self.run, "event", "push"), (self.run, "path", ".github/workflows/other.yml"),
+            (self.run, "status", "in_progress"), (self.run, "conclusion", "failure"),
+            (self.run, "id", "unexpected"),
+            (self.artifact, "name", f"coverage-8-{MERGE}"),
+            (self.artifact, "name", f"coverage-7-{MERGE}1"),
+            (self.artifact, "name", "no merge identity"),
+            (self.artifact, "expired", True),
+            (self.records, "actions/runs/42/artifacts?per_page=100", {"artifacts": []}),
+            (self.commit, "sha", HEAD), (self.commit["tree"], "sha", HEAD),
+            (self.commit, "parents", [dict(sha=HEAD), dict(sha=BASE)]),
+            (self.commit, "parents", [dict(sha=BASE)]),
+            (self.records, f"commits/{PUSH}/pulls", []),
+            (self.records, f"commits/{PUSH}/pulls", [self.pr, self.pr]),
+        ]:
+            with self.subTest(key=key, value=invalid):
+                previous, target[key] = target[key], invalid
+                self.assertIsNone(self.result())
+                target[key] = previous
+
+
+if __name__ == "__main__":
+    unittest.main()
