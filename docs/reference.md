@@ -401,6 +401,17 @@ rows. A paginated API still reports the full filtered total.
 Omitting `limit` leaves a read unbounded. `limit(0)` reads no rows. Negative
 limits and offsets fail. An explicit limit on a write must be positive.
 
+In PostgreSQL queries, `==` and `!=` compare stored `Bytes` using binary values
+and stored `JSON` using JSONB equality. Named filters use the same equality rule.
+An explicit `null` or absent nullable value uses `IS NULL` for equality and
+`IS NOT NULL` for inequality. Empty bytes and a JSON document containing `null`
+are stored values. SQL predicate comparisons on list fields are rejected.
+
+For a stored `Boolean?`, `where(approved)` selects true and `where(!approved)`
+selects false. Neither includes SQL NULL. Use `where(approved == null)` to
+select missing values. In `where(score > minimum)` the column may be nullable,
+but `minimum` must be non-null. A missing score does not match.
+
 ### Field Selection — All The Way Down
 
 ```

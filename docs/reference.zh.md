@@ -387,6 +387,15 @@ val user = User.find(id: 1).d        // .d 打印并返回自身
 读取时，省略 `limit` 表示不限行数，`limit(0)` 返回空。负数限制或偏移会报错。
 写入时，显式指定的 `limit` 必须为正数。
 
+在 PostgreSQL 查询中，`==` 和 `!=` 按字节内容比较存储的 `Bytes`，按 JSONB
+相等规则比较存储的 `JSON`。命名筛选使用同样的相等规则。显式 `null` 或可空参数
+的空值在相等条件中生成 `IS NULL`，在不等条件中生成 `IS NOT NULL`。空字节和
+JSON 文档 `null` 都是具体值。列表字段上的 SQL 条件比较会在编译期报错。
+
+对可空的 `Boolean?` 列，`where(approved)` 只选真，`where(!approved)` 只选假。
+两者都排除 SQL NULL，查空值用 `where(approved == null)`。
+`where(score > minimum)` 允许列为空，但 `minimum` 必须非空。分数为空的行不匹配。
+
 ### 字段选择 — 贯穿全链路
 
 ```

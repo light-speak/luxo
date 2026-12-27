@@ -65,7 +65,7 @@ func (a *Analyzer) isBareTypeTestSubject(expr ast.Expr, scope *Scope) bool {
 		return a.types[name.Name] != nil
 	}
 	switch symbol.Kind {
-	case SymModel, SymType, SymInterface, SymEnum, SymSealed:
+	case SymModel, SymType, SymInterface, SymSealed:
 		return true
 	default:
 		return false
@@ -1713,7 +1713,7 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 			result.TypeArgs[index] = a.resolveTypeRefInContext(arg, pos, context&^(allowNativeResult|borrowBodyScalar))
 		}
 		if context&nativeChannelModelValues != 0 && result.Name == builtinChannelName && len(result.TypeArgs) == 1 {
-			result.legacyModelChannel = nativeModelChannelPayload(result.TypeArgs[0])
+			result.legacyModelChannel = nativeChannelPayload(result.TypeArgs[0])
 		}
 		a.registerGenericInstance(result, ref, pos)
 	}

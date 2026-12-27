@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
@@ -1845,6 +1844,20 @@ func (c *compiler) compileScopeExpr(b *strings.Builder, modelName string, scope 
 		return
 	}
 	defer c.generator.endQueryScope()
+	scope = c.generator.emissionSource().ScopeForAPI(scope, c.api)
+	// A scope is analyzed at its declaration. Applying it must not capture
+	// the handler's parameters or local variables with the same names.
+	vars, bindings, totals := c.vars, c.bindings, c.paginationTotals
+	if len(vars) != 0 {
+		c.vars = make(map[string]valType)
+	}
+	if len(totals) != 0 {
+		c.paginationTotals = make(map[string]string)
+	}
+	c.bindings = c.scopeBindings(scope.Expr)
+	defer func() {
+		c.vars, c.bindings, c.paginationTotals = vars, bindings, totals
+	}()
 	var storage chainStorage
 	links := storage[:0]
 	for expression := scope.Expr; expression != nil; {
@@ -2188,7 +2201,7 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 		return fmt.Sprintf("lux.%s(%s, %s)", combine, left, right)
 	}
 
-	field := wherePredicateField(bin.Left, receiver)
+	field := inferred.PredicateField(bin.Left, receiver)
 	if bin.Op == "in" {
 		return c.compileWhereMembership(modelName, field, bin)
 	}
@@ -2207,7 +2220,7 @@ func (c *compiler) compileWherePredicate(modelName string, expr ast.Expr, receiv
 	case "<=":
 		op = "Lte"
 	default:
-		return c.compileExpr(expr)
+		return c.compileWhereBoolean(modelName, expr, receiver)
 	}
 
 	return c.compileWhereComparison(modelName, field, op, bin.Right)
@@ -2223,19 +2236,8 @@ func (c *compiler) compileWhereComparison(model, field, operator string, expr as
 	if c.isWhereEnum(expr) {
 		prefix, suffix = "(string(", "))"
 	}
-	name := normalizedGoFieldName(field)
-	initialWidth := 0
-	if field != "" {
-		initialWidth = utf8.RuneLen(name.initial)
-	}
 	var out strings.Builder
-	out.Grow(len(model) + len("Where..") + initialWidth + len(name.suffix) + len(operator) + len(prefix) + len(value) + len(suffix))
-	out.WriteString(model)
-	out.WriteString("Where.")
-	if initialWidth != 0 {
-		out.WriteRune(name.initial)
-		out.WriteString(name.suffix)
-	}
+	c.writeFilterColumn(&out, model, field, 1+len(operator)+len(prefix)+len(value)+len(suffix))
 	out.WriteByte('.')
 	out.WriteString(operator)
 	out.WriteString(prefix)
@@ -2245,7 +2247,7 @@ func (c *compiler) compileWhereComparison(model, field, operator string, expr as
 }
 
 func (c *compiler) compileNullableWhereComparison(model, field, operator string, expr ast.Expr, value string) string {
-	column := model + "Where." + str.Capitalize(field)
+	column := c.filterColumn(model, field)
 	nullComparison := ".IsNull()"
 	if operator == "Neq" {
 		nullComparison = ".IsNotNull()"
@@ -2263,12 +2265,17 @@ func (c *compiler) compileNullableWhereComparison(model, field, operator string,
 }
 
 func (c *compiler) isWhereEnum(expr ast.Expr) bool {
-	if c.enums[expr.GetTypeTag()] || c.isEnumExpr(expr) {
+	if name := expr.GetTypeTag(); name != "" {
+		return c.enums[name]
+	}
+	if c.isEnumExpr(expr) {
 		return true
 	}
 	if member, ok := expr.(*ast.MemberExpr); ok {
-		ident, ok := member.Object.(*ast.Ident)
-		return ok && c.enums[ident.Name]
+		if ident, ok := member.Object.(*ast.Ident); ok {
+			_, local := c.vars[ident.Name]
+			return !local && c.enums[ident.Name]
+		}
 	}
 	return false
 }
@@ -2296,7 +2303,7 @@ func (c *compiler) compileWhereMethodCall(modelName string, expr ast.Expr, recei
 		return ""
 	}
 
-	fieldName := wherePredicateField(member.Object, receiver)
+	fieldName := inferred.PredicateField(member.Object, receiver)
 	if fieldName == "" {
 		return ""
 	}
@@ -2401,7 +2408,7 @@ func (c *compiler) compileScalarComparison(expr *ast.BinaryExpr, left, right str
 	case "Decimal":
 		return compileDecimalComparison(expr, left, right)
 	default:
-		return c.compileNullablePrimitiveComparison(expr, left, right)
+		return c.compileNullableValueComparison(expr, left, right)
 	}
 	if expr.Left.IsNullable() || expr.Right.IsNullable() {
 		if expr.Op == "==" || expr.Op == "!=" {
@@ -2421,23 +2428,37 @@ func (c *compiler) compileScalarComparison(expr *ast.BinaryExpr, left, right str
 	}
 }
 
-func (c *compiler) compileNullablePrimitiveComparison(expr *ast.BinaryExpr, left, right string) (string, bool) {
+func (c *compiler) compileNullableValueComparison(expr *ast.BinaryExpr, left, right string) (string, bool) {
 	if expr.Op != "==" && expr.Op != "!=" || !expr.Left.IsNullable() && !expr.Right.IsNullable() {
 		return "", false
 	}
-	switch expr.Left.GetTypeTag() {
+	name := expr.Left.GetTypeTag()
+	var ordinary bool
+	switch name {
 	case "Int", "Float", "String", "Boolean", "Duration", "UUID":
+	case "Channel":
+		// Ordinary channels already have a nil-capable reference representation.
+		return "", false
 	default:
-		if !c.enums[expr.Left.GetTypeTag()] {
+		ordinary = c.isTypeDecl(name)
+		if !c.enums[name] && !ordinary {
 			return "", false
 		}
 	}
 	goType := strings.TrimPrefix(c.goTypeForExpr(expr.Left), "*")
+	if ordinary {
+		return compileNullableEquality(expr, left, right, goType, "", false), true
+	}
 	return compileNullableScalarEquality(expr, left, right, goType, ""), true
 }
 
-// Typed arguments evaluate each operand once before null checks and comparison.
 func compileNullableScalarEquality(expr *ast.BinaryExpr, left, right, goType, method string) string {
+	return compileNullableEquality(expr, left, right, goType, method, goType != "float64")
+}
+
+// Typed arguments evaluate each operand once. Equal pointers shortcut a
+// comparison only when the value is guaranteed to be equal to itself.
+func compileNullableEquality(expr *ast.BinaryExpr, left, right, goType, method string, reflexive bool) string {
 	leftType, rightType, argument := goType, goType, "right"
 	guard := ""
 	if expr.Left.IsNullable() {
@@ -2460,7 +2481,11 @@ func compileNullableScalarEquality(expr *ast.BinaryExpr, left, right, goType, me
 	}
 	condition := guard + comparison
 	if expr.Left.IsNullable() && expr.Right.IsNullable() {
-		condition = "left == right || " + condition
+		if reflexive {
+			condition = "left == right || " + condition
+		} else {
+			condition = "left == nil && right == nil || " + condition
+		}
 	}
 	if expr.Op == "!=" {
 		condition = "!(" + condition + ")"
@@ -2601,6 +2626,11 @@ func (c *compiler) compileUnary(e *ast.UnaryExpr) string {
 	}
 	if c.receivedModelNeedsReference(e) {
 		return "new(<-" + operand + ")"
+	}
+	if e.Op == "<-" {
+		if element := c.nativeNullableChannelElement(e.Value); element != nil {
+			return unwrapNullableChannel("<-("+operand+")", element)
+		}
 	}
 	return compileUnaryOperation(e, operand)
 }
@@ -4143,7 +4173,7 @@ func (c *compiler) awaitAggregateCondition(model string, arg *ast.NamedArg) (str
 		return "", false
 	}
 	if arg.Name != "" {
-		return fmt.Sprintf("%sWhere.%s.Eq(%s)", model, str.Capitalize(arg.Name), c.compileExpr(arg.Value)), true
+		return c.compileWhereComparison(model, arg.Name, "Eq", arg.Value), true
 	}
 	return c.compileWhereArg(model, arg.Value), true
 }

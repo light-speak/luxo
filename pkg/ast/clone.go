@@ -53,6 +53,16 @@ func CloneFiles(files []*File) ([]*File, *CloneMap, error) {
 	return clones, c.CloneMap, nil
 }
 
+// CloneScope copies one scope and its independently owned type annotations.
+func CloneScope(scope *ScopeDecl) (*ScopeDecl, *CloneMap, error) {
+	c := &cloneContext{CloneMap: &CloneMap{}}
+	clone := c.cloneScopeDecl(scope)
+	if c.err != nil {
+		return nil, nil, c.err
+	}
+	return clone, c.CloneMap, nil
+}
+
 func cloneNodeSlice[T any](source []T, clone func(T) T) []T {
 	if source == nil {
 		return nil

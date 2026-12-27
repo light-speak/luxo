@@ -65,9 +65,13 @@ func CompilationView(source *Result) (*Result, error) {
 	view.Files, view.Types = files, maps.Clone(source.Types)
 	view.GenericExprTypes = nil
 	view.CachePolicies, view.ExecutionCacheDependencies = nil, nil
+	view.scopeAuth = nil
 	plan := newValueTypeLowering(source, &view)
 	plan.clones = append(plan.clones, concreteClone{nodes: nodes, owner: -1})
 	if err := plan.lowerReferences(nodes, nil, -1); err != nil {
+		return nil, err
+	}
+	if err := plan.lowerScopeAuth(nodes); err != nil {
 		return nil, err
 	}
 	if err := plan.rebindMetadata(); err != nil {
@@ -76,6 +80,30 @@ func CompilationView(source *Result) (*Result, error) {
 	plan.appendDeclarations()
 	view.valueTypes = plan.compilationCatalog()
 	return &view, nil
+}
+
+func (p *valueTypeLowering) lowerScopeAuth(declarations *ast.CloneMap) error {
+	if len(p.source.scopeAuth) == 0 {
+		return nil
+	}
+	p.view.scopeAuth = make(map[scopeAuthKey]*ast.ScopeDecl, len(p.source.scopeAuth))
+	for key, scope := range p.source.scopeAuth {
+		declaration := declarations.Scopes[key.scope]
+		if declaration == nil {
+			continue
+		}
+		clone, nodes, err := ast.CloneScope(scope)
+		if err != nil {
+			return err
+		}
+		p.view.scopeAuth[scopeAuthKey{declaration, key.subject}] = clone
+		owner := p.files[scope.Pos.File]
+		p.clones = append(p.clones, concreteClone{nodes: nodes, owner: owner})
+		if err := p.lowerReferences(nodes, nil, owner); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ConcreteTypeOrigins returns an independent catalog for stable wire-ID reuse.

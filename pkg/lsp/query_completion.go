@@ -77,11 +77,34 @@ func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor
 				return nil, true
 			}
 		}
+		if enum := scope.enumDeclarationAtDot(index); enum != nil {
+			if view.Tokens[index].Type == token.SafeDot {
+				return nil, true
+			}
+			return getEnumMemberCompletions(enum), true
+		}
 	}
 	if !memberContext && !cursor.after('.') {
 		return nil, false
 	}
 	return slices.DeleteFunc(s.getMemberCompletions(doc, pos), isQueryMethodCompletion), true
+}
+
+func (scope queryCompletionScope) enumDeclarationAtDot(dot int) *semantic.ResolvedType {
+	doc := scope.doc
+	if !hasNamedQueryReceiver(doc.Tokens, dot) {
+		return nil
+	}
+	name := doc.Tokens[dot-1].Val
+	enum := doc.Result.Types[name]
+	if enum == nil || enum.Kind != semantic.TypeEnum || doc.Result.Scope == nil {
+		return nil
+	}
+	symbol := doc.Result.Scope.LookupReadOnly(name)
+	if symbol == nil || symbol.Kind != semantic.SymEnum || scope.hasLocalBinding(name, doc.Tokens[dot].Pos.Offset) {
+		return nil
+	}
+	return enum
 }
 
 func isQueryMethodCompletion(item CompletionItem) bool {
@@ -429,6 +452,11 @@ func (scope queryCompletionScope) param(name string) *ast.ParamDecl {
 		}
 	}
 	return nil
+}
+
+func (scope queryCompletionScope) hasLocalBinding(name string, before int) bool {
+	_, bound := queryCompletionLocal(scope.body, name, before)
+	return bound || scope.param(name) != nil || scope.listenerBinds(name)
 }
 
 func queryCompletionDeclared(doc *Document, typ *ast.TypeRef) queryReceiver {

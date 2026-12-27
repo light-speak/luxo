@@ -204,6 +204,31 @@ func TestCloneFilesRejectsForeignNodes(t *testing.T) {
 	}
 }
 
+func TestCloneScopeOwnsItsAnnotations(t *testing.T) {
+	file := parseCloneFixture(t, `model Entry @noTime { id: Int @id scope owned(owner: Int) = where(id == owner) }`)
+	scope := file.Models[0].Scopes[0]
+	expr := scope.Expr.(*ast.CallExpr).Args[0].Value.(*ast.BinaryExpr).Right
+	expr.SetTypeTag("Int")
+	clone, nodes, err := ast.CloneScope(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clonedExpr := nodes.Exprs[expr]
+	if clone == scope || nodes.Scopes[scope] != clone || clone.Params[0] == scope.Params[0] || clonedExpr == expr || clonedExpr.GetTypeTag() != "Int" {
+		t.Fatal("scope clone did not own its parameter and predicate annotations")
+	}
+	clonedExpr.SetTypeTag("String")
+	if expr.GetTypeTag() != "Int" {
+		t.Fatal("cloned predicate mutated its source")
+	}
+	if clone, nodes, err := ast.CloneScope(nil); clone != nil || nodes == nil || err != nil {
+		t.Fatalf("empty scope clone = %v, %v, %v", clone, nodes, err)
+	}
+	if clone, nodes, err := ast.CloneScope(&ast.ScopeDecl{Expr: &foreignCloneExpr{}}); clone != nil || nodes != nil || err == nil {
+		t.Fatalf("unsupported scope clone = %v, %v, %v", clone, nodes, err)
+	}
+}
+
 func TestCloneFilesParserElvisAndLegacyTransaction(t *testing.T) {
 	file := parseCloneFixture(t, `fn recoverValue(value: Int?): Int { return value ?: 7 }`)
 	block := file.Functions[0].Body

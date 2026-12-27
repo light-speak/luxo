@@ -296,8 +296,7 @@ func (g *GeneratorContext) generateWhereFields(b *strings.Builder, name string, 
 	writeStringParts(b, "// ", name, "Where provides type-safe field conditions.\n")
 	writeStringParts(b, "var ", name, "Where = struct {\n")
 	for _, f := range fields {
-		// Array fields ([T]) have no scalar Condition — exclude from Where.
-		// (Array containment queries are a separate, future feature.)
+		// SQL predicates support stored scalar fields.
 		if f.Computed != nil || (f.Type != nil && f.Type.IsList) || encryptedField(f) {
 			continue
 		}
@@ -334,10 +333,16 @@ func fieldConditionType(t *ast.TypeRef) string {
 		return "BoolField"
 	case "DateTime":
 		return "TimeField"
+	case "Duration":
+		return "DurationField"
 	case "UUID":
 		return "UUIDField"
 	case "Decimal":
 		return "DecimalField"
+	case "Bytes":
+		return "BytesField"
+	case "JSON":
+		return "JSONField"
 	default:
 		return "StringField" // enum and others use string comparison
 	}

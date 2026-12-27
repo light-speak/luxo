@@ -85,19 +85,44 @@ func (a *Analyzer) reportExtraFindArgument(method string, value ast.Expr) {
 
 func (a *Analyzer) checkFilterField(model *ResolvedType, name string, value ast.Expr, actual *ResolvedType) {
 	field := model.LookupField(name)
+	var expected *ResolvedType
 	if field == nil {
-		if a.managedOrderField(model.Name, name) {
+		expected = a.managedQueryColumn(model.Name, name)
+		if expected == nil {
+			a.addError(value.GetPos(), "model '%s' has no filter field '%s' / 模型 '%s' 没有筛选字段 '%s'", model.Name, name, model.Name, name)
 			return
 		}
-		a.addError(value.GetPos(), "model '%s' has no filter field '%s' / 模型 '%s' 没有筛选字段 '%s'", model.Name, name, model.Name, name)
-		return
+	} else {
+		if !storedOrderField(field) || field.Type.IsList {
+			a.addError(value.GetPos(), "filter field '%s' must be a stored scalar / 筛选字段 '%s' 必须是已存储的标量", name, name)
+			return
+		}
+		expected = field.Type
 	}
-	if !storedOrderField(field) || field.Type.IsList {
-		a.addError(value.GetPos(), "filter field '%s' must be a stored scalar / 筛选字段 '%s' 必须是已存储的标量", name, name)
-		return
-	}
-	if !isTypeAssignable(field.Type, actual) {
-		want, got := formatResolvedType(field.Type), formatResolvedType(actual)
+	if !sqlFilterComparable(expected, actual) {
+		want, got := formatResolvedType(expected), formatResolvedType(actual)
 		a.addError(value.GetPos(), "filter field '%s' expects '%s', got '%s' / 筛选字段 '%s' 需要 '%s'，得到 '%s'", name, want, got, name, want, got)
 	}
+}
+
+func (a *Analyzer) managedQueryColumn(model, name string) *ResolvedType {
+	if !a.managedOrderField(model, name) {
+		return nil
+	}
+	typ := a.types["DateTime"]
+	if name == "deletedAt" {
+		return typ.AsNullable()
+	}
+	return typ
+}
+
+func sqlFilterComparable(expected, actual *ResolvedType) bool {
+	if isBinaryOrJSONColumn(expected) {
+		return actual == nil || !actual.IsList && (actual.Kind == TypeUnknown || actual.Kind == expected.Kind)
+	}
+	return isTypeAssignable(expected, actual)
+}
+
+func isBinaryOrJSONColumn(typ *ResolvedType) bool {
+	return typ.Kind == TypeBytes || typ.Kind == TypeJSON
 }

@@ -12,6 +12,15 @@ model Parcel @noTime {
 }
 `
 
+func TestManagedTimestampFilterTypes(t *testing.T) {
+	const decl = `model Item @soft { key: Int @id scope live = where(deletedAt: null) }
+api liveRows(): [Item] @scope(live) { return Item.all() }
+`
+	expectNoErrors(t, analyze(t, decl+`fn active(): [Item] { return Item.where(deletedAt: null).all() }`))
+	expectError(t, analyze(t, decl+`fn recent(): [Item] { return Item.where(createdAt: "today").all() }`), "expects 'DateTime'")
+	expectError(t, analyze(t, decl+`fn wrong(): [Item] { return Item.where(deletedAt: "never").all() }`), "expects 'DateTime?'")
+}
+
 func TestQueryRejectsMisboundFilters(t *testing.T) {
 	for _, tc := range []struct{ expression, message string }{
 		{`Parcel.where(typo: 1).update(stage: 0)`, "no filter field 'typo'"},
@@ -74,4 +83,79 @@ api purge(): Int @scope(chosen) { return Item.deleteMany() }`,
 	} {
 		expectError(t, analyze(t, source), "orderBy expects positional fields")
 	}
+}
+
+func TestSQLPredicateComparisonRejectsUnimplementedOperations(t *testing.T) {
+	for _, sample := range []struct{ query, diagnostic string }{
+		{`Report.where(years: input)`, "stored scalar"},
+		{`Report.where(it.years == input)`, "stored scalar"},
+		{`Report.where { row -> row.years != input }`, "stored scalar"},
+		{`Report.where(it.years == null)`, "stored scalar"},
+		{`Report.findMany(where: it.years == input)`, "stored scalar"},
+		{`Report.where(it.bits < bytes)`, "requires orderable"},
+		{`Report.where(it.data >= document)`, "requires orderable"},
+		{`Report.where(it.bits == document)`, "cannot compare incompatible types"},
+		{`Report.where(it.data == bytes)`, "cannot compare incompatible types"},
+		{`Report.where(bits: [])`, "filter field 'bits' expects 'Bytes'"},
+		{`Report.findMany(data: [])`, "filter field 'data' expects 'JSON'"},
+		{`Report.where(id: [])`, "filter field 'id' expects 'Int'"},
+		{`Report.where(it.bits == [])`, "cannot compare incompatible types"},
+		{`Report.findMany(where: data != [])`, "cannot compare incompatible types"},
+		{`Report.where { row -> row.id == [] }`, "does not support equality"},
+	} {
+		t.Run(sample.query, func(t *testing.T) {
+			result := analyze(t, `model Report @noTime { id: Int @id bits: Bytes data: JSON years: [Int]? }
+api probe(input: [Int], bytes: Bytes, document: JSON): Int { `+sample.query+` return 0 }`)
+			expectError(t, result, sample.diagnostic)
+		})
+	}
+}
+
+func TestQueryFilterEnumBindings(t *testing.T) {
+	const model = `enum Stage { READY DONE }
+model Shipment @noTime { id: Int @id stage: Stage?`
+	for _, sample := range []struct{ name, source string }{
+		{"equality", model + ` }
+fn selected(): Int { return Shipment.where(it.stage == Stage).count() }`},
+		{"inequality", model + ` }
+fn selected(): Int { return Shipment.where { row -> row.stage != Stage }.count() }`},
+		{"return", model + ` }
+fn invalid(): Stage { return Stage }`},
+		{"type test", model + ` }
+fn invalid(): Boolean { return Stage is Stage }`},
+		{"alias", model + ` }
+fn invalid(): Stage { val x = Stage
+return x }`},
+		{"membership", model + ` }
+fn invalid(): Int { return Shipment.where(it.stage in [Stage]).count() }`},
+		{"choice", model + ` }
+fn invalid(flag: Boolean): Stage { return when (flag) { true -> Stage
+else -> Stage.DONE } }`},
+		{"named where", model + ` }
+fn selected(): Int { return Shipment.where(stage: Stage).count() }`},
+		{"named find", model + ` }
+fn selected(): [Shipment] { return Shipment.findMany(stage: Stage) }`},
+		{"function find", model + ` }
+fn selected(): [Shipment] { return findMany(Shipment, where: it.stage == Stage) }`},
+		{"scope", model + ` scope selected = where(stage: Stage) }
+api listShipments @scope(selected)`},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, sample.source)
+			expectError(t, result, "enum 'Stage' requires a member; use Stage.VALUE")
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected one query binding diagnostic, got %v", result.Errors)
+			}
+		})
+	}
+	t.Run("values and lexical shadowing", func(t *testing.T) {
+		expectNoErrors(t, analyze(t, model+` }
+fn byMember(): Int { return Shipment.where(stage: Stage.READY).count() }
+fn byNull(): Int { return Shipment.where(it.stage == null).count() }
+fn byValue(input: Stage?): [Shipment] {
+  val Stage = input
+  return Shipment.where(it.stage == Stage).findMany(stage: Stage, order: stage.desc, order: id.asc)
+}
+`))
+	})
 }

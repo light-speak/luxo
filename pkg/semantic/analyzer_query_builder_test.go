@@ -153,6 +153,13 @@ func TestQueryOrderPreservesStoredFieldSelectors(t *testing.T) {
 	}
 }
 
+func TestWhereManagedTimeMembership(t *testing.T) {
+	const check = `fn count(stamps: [DateTime]): Int { return Item.where(it.createdAt in stamps).count() }`
+	expectNoErrors(t, analyze(t, `model Item { id: Int @id } `+check))
+	expectError(t, analyze(t, `model Item @noTime { id: Int @id } `+check), "undefined filter field")
+	expectError(t, analyze(t, `model Item { id: Int @id } fn invalid(values:[Int]): Int { return Item.where(it.updatedAt in values).count() }`), "membership requires a non-null [DateTime]")
+}
+
 func TestQueryOrderManagedColumns(t *testing.T) {
 	for _, sample := range []struct {
 		directives, field string
@@ -412,6 +419,9 @@ func TestWhereMembershipTypes(t *testing.T) {
 func TestMembershipFieldWithoutModel(t *testing.T) {
 	if membershipField(&ast.Ident{Name: "points"}, "it", nil) != nil {
 		t.Fatal("missing model produced a membership field")
+	}
+	if (&Analyzer{}).membershipColumnType(&ast.Ident{Name: "createdAt"}, "it", nil) != nil {
+		t.Fatal("missing model produced a managed column")
 	}
 }
 
@@ -773,56 +783,21 @@ func TestGroupedInputClassification(t *testing.T) {
 // ========== Query Builder — Model chain query syntax ==========
 
 // Build a void function body to isolate query expression checking from API output rules.
-func queryBuilderFile(expr ast.Expr) *ast.File {
-	return &ast.File{
-		Models: []*ast.ModelDecl{
-			{
-				Name: "Order",
-				Pos:  token.Position{File: "test.luxo", Line: 1},
-				Fields: []*ast.FieldDecl{
-					{Name: "total", Type: &ast.TypeRef{Name: "Float"}},
-					{Name: "status", Type: &ast.TypeRef{Name: "String"}},
-				},
-			},
-		},
-		Functions: []*ast.FnDecl{
-			{
-				Name: "testQuery",
-				Body: &ast.Block{
-					Stmts: []ast.Stmt{
-						&ast.ExprStmt{Expr: expr},
-					},
-				},
-			},
-		},
-	}
+func queryBuilderFile(t *testing.T, expression string) *ast.File {
+	t.Helper()
+	return parseFileWithName(t, `model Order { total: Float status: String }
+fn testQuery() { `+expression+` }`, "test.luxo")
 }
 
 func TestQueryBuilderWhereOnModel(t *testing.T) {
 	// Order.where(...) should not produce errors
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "where",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.where(status == "PAID")`)})
 	expectNoErrors(t, result)
 }
 
 func TestQueryBuilderChainWhereSum(t *testing.T) {
 	// Order.where(...).sum(total) — chain: where returns query builder, sum returns Float
-	inner := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "where",
-	}
-	expr := &ast.MemberExpr{
-		Object: inner,
-		Field:  "sum",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.where(status == "PAID").sum(total)`)})
 	expectNoErrors(t, result)
 }
 
@@ -841,53 +816,25 @@ api summarize(): [Summary] {
 
 func TestQueryBuilderFirst(t *testing.T) {
 	// Order.where(...).first() returns Order?
-	inner := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "where",
-	}
-	expr := &ast.MemberExpr{
-		Object: inner,
-		Field:  "first",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.where(status == "PAID").first()`)})
 	expectNoErrors(t, result)
 }
 
 func TestQueryBuilderAll(t *testing.T) {
 	// Order.all() returns [Order]
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "all",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.all()`)})
 	expectNoErrors(t, result)
 }
 
 func TestQueryBuilderCount(t *testing.T) {
 	// Order.count() returns Int
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "count",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.count()`)})
 	expectNoErrors(t, result)
 }
 
 func TestQueryBuilderAvg(t *testing.T) {
 	// Order.avg(total) returns Float
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "avg",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.avg(total)`)})
 	expectNoErrors(t, result)
 }
 
@@ -895,13 +842,7 @@ func TestQueryBuilderMinMax(t *testing.T) {
 	// Order.min(total) and Order.max(total) return Float
 	for _, method := range []string{"min", "max"} {
 		t.Run(method, func(t *testing.T) {
-			expr := &ast.MemberExpr{
-				Object: &ast.Ident{Name: "Order"},
-				Field:  method,
-			}
-			a := New()
-			file := queryBuilderFile(expr)
-			result := a.Analyze([]*ast.File{file})
+			result := Analyze([]*ast.File{queryBuilderFile(t, "Order."+method+"(total)")})
 			expectNoErrors(t, result)
 		})
 	}
@@ -909,61 +850,25 @@ func TestQueryBuilderMinMax(t *testing.T) {
 
 func TestQueryBuilderOrderByLimit(t *testing.T) {
 	// Order.orderBy(total).limit(10) — chaining
-	inner := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "orderBy",
-	}
-	expr := &ast.MemberExpr{
-		Object: inner,
-		Field:  "limit",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.orderBy(total).limit(10)`)})
 	expectNoErrors(t, result)
 }
 
 func TestQueryBuilderOffset(t *testing.T) {
 	// Order.offset(10) — returns query builder
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "offset",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.offset(10)`)})
 	expectNoErrors(t, result)
 }
 
 func TestQueryBuilderInvalidMethod(t *testing.T) {
 	// Order.foo() — should produce an error (foo is not a query method or field)
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "foo",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.foo()`)})
 	expectError(t, result, "foo")
 }
 
 func TestQueryBuilderTripleChain(t *testing.T) {
 	// Order.where(...).orderBy(total).first() — triple chain
-	step1 := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "where",
-	}
-	step2 := &ast.MemberExpr{
-		Object: step1,
-		Field:  "orderBy",
-	}
-	expr := &ast.MemberExpr{
-		Object: step2,
-		Field:  "first",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.where(status == "PAID").orderBy(total).first()`)})
 	expectNoErrors(t, result)
 }
 
@@ -1055,13 +960,7 @@ func TestIsQueryMethod(t *testing.T) {
 
 func TestQueryBuilderFieldAccessStillWorks(t *testing.T) {
 	// Order.total should still resolve as a field access, not a query method
-	expr := &ast.MemberExpr{
-		Object: &ast.Ident{Name: "Order"},
-		Field:  "total",
-	}
-	a := New()
-	file := queryBuilderFile(expr)
-	result := a.Analyze([]*ast.File{file})
+	result := Analyze([]*ast.File{queryBuilderFile(t, `Order.total`)})
 	expectNoErrors(t, result)
 }
 

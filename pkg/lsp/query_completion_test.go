@@ -19,6 +19,34 @@ model Record : RecordFields @noTime {
 }
 `
 
+func TestEnumMemberCompletionRequiresDeclarationAndPlainDot(t *testing.T) {
+	const stages = "enum Stage { READY review DONE }\n"
+	for _, test := range []struct {
+		name, source string
+		want, absent []string
+	}{
+		{"declaration", "fn current(): Stage { return Stage.RE| }", []string{"READY"}, []string{"review"}},
+		{"member case", "fn current(): Stage { return Stage.re| }", []string{"review"}, []string{"READY"}},
+		{"receiver case", "fn current(): Stage { return stage.RE| }", nil, []string{"READY"}},
+		{"parameter", "fn current(value: Stage): Stage { return value.RE| }", nil, []string{"READY"}},
+		{"nullable parameter", "fn current(value: Stage?): Stage? { return value?.RE| }", nil, []string{"READY"}},
+		{"alias", "fn current(value: Stage): Stage { val alias = value return alias.RE| }", nil, []string{"READY"}},
+		{"safe declaration", "fn current(): Stage? { return Stage?.RE| }", nil, []string{"READY"}},
+		{"parameter shadows declaration", "fn current(Stage: Stage): Stage { return Stage.RE| }", nil, []string{"READY"}},
+		{"local shadows declaration", "fn current(value: Stage): Stage { val Stage = value return Stage.RE| }", nil, []string{"READY"}},
+		{"unfinished shadow", "fn current(value: Stage): Stage { val Stage = value return Stage.|", nil, []string{"READY"}},
+		{"initializer uses declaration", "fn current(): Stage { val Stage = Stage.RE| return Stage }", []string{"READY"}, nil},
+		{"string shadows declaration", `fn current(): String { val Stage = "ready" return Stage.tr| }`, []string{"trim"}, []string{"READY"}},
+		{"record shadows declaration", "type Notes { remarks: String } fn current(Stage: Notes): String { return Stage.re| }", []string{"remarks"}, []string{"review"}},
+		{"other function parameter", "fn first(value: Stage): Stage { return value } fn current(value: String): String { return value.re| }", []string{"replace"}, []string{"review"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, stages+test.source)
+			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), test.want, test.absent)
+		})
+	}
+}
+
 func TestQueryCompletionRespectsReceiver(t *testing.T) {
 	for _, test := range []struct {
 		name, source string

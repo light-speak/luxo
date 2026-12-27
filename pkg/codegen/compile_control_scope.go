@@ -237,7 +237,10 @@ func (c *compiler) compileLoopHeader(loop *ast.ForStmt) {
 	collection := c.compileMaterializedValue(loop.Collection, nil)
 	c.markLoopHeader()
 	if c.isChannelVar(loop.Collection) {
-		c.write("for %s := range %s {", name, collection)
+		element := c.nativeNullableChannelElement(loop.Collection)
+		incoming := c.channelElementBinding(name, element)
+		c.write("for %s := range %s {", incoming, collection)
+		c.compileReceivedChannelBinding("\t", name, incoming, element)
 	} else {
 		c.write("for _, %s := range %s {", name, collection)
 	}

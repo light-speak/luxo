@@ -1772,12 +1772,12 @@ on OrderPlaced {
 // ========== collectAmbiguousIdents — UnaryExpr branch (boolean) ==========
 
 func TestCollectAmbiguousIdentsUnaryExprBoolean(t *testing.T) {
-	// !active == active — UnaryExpr wrapping an ident in CRUD where clause
+	// active == !active — UnaryExpr wrapping an ident in CRUD where clause
 	// exercises the UnaryExpr branch in collectAmbiguousIdents
 	result := analyze(t, `
 model User { email: String  active: Boolean }
 api test(active: Boolean): [User] {
-  val users = User.find(where: !active == active)
+  val users = User.find(where: active == !active)
   users
 }
 `)
@@ -1794,7 +1794,7 @@ func TestCollectAmbiguousIdentsCallExprFunction(t *testing.T) {
 model User { name: String  email: String }
 fn lower(s: String): String { s }
 api test(name: String): [User] {
-  val users = User.find(where: lower(name) == name)
+  val users = User.find(where: name == lower(name))
   users
 }
 `)
@@ -1838,12 +1838,12 @@ func TestItMemberFieldNonIdentObject(t *testing.T) {
 	result := analyze(t, `
 model User { name: String  email: String }
 api test(u: User): [User] {
-  val users = User.find(where: u.name == u.name)
+  val users = User.find(where: name == u.name)
   users
 }
 `)
 	// u.name is MemberExpr but object is Ident "u" (not "it"), so itMemberField returns ""
-	// both sides are MemberExpr, not same-name comparison, so recursive check proceeds
+	// The operands are not same-name identifiers, so the recursive check proceeds.
 	expectNoErrors(t, result)
 }
 
@@ -3739,7 +3739,7 @@ model Post {
   likes: Int
 }
 api test(): [Post] {
-  Post.orderBy(likes.desc).all
+  Post.orderBy(likes.desc).all()
 }
 `)
 	expectNoErrors(t, result)

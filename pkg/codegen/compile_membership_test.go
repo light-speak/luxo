@@ -73,6 +73,22 @@ func TestMembershipWithoutElementMetadata(t *testing.T) {
 	}
 }
 
+func TestWhereEmptyMembershipUsesDeclaredColumnType(t *testing.T) {
+	model := &ast.ModelDecl{
+		Name:   "Record",
+		Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}},
+	}
+	c := newCompiler(map[string]*ast.ModelDecl{model.Name: model})
+	predicate := &ast.BinaryExpr{
+		Left:  &ast.MemberExpr{Object: &ast.Ident{Name: "it"}, Field: "id"},
+		Op:    "in",
+		Right: &ast.ListExpr{},
+	}
+	if got := c.compileWhereArg(model.Name, predicate); got != "RecordWhere.Id.In([]int64{}...)" {
+		t.Fatalf("untyped empty membership = %q", got)
+	}
+}
+
 func TestGeneratedValueMembership(t *testing.T) {
 	runGeneratedFixture(t, `
 model Counter @noTime { id: Int @id value: Int }

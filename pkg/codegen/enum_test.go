@@ -46,6 +46,53 @@ func TestSharedEnumDefinitionsAndAliases(t *testing.T) {
 	}
 }
 
+func TestGeneratedEnumMemberReceivers(t *testing.T) {
+	runGeneratedFixture(t, `
+enum Stage { ready done d }
+type Input { ready: Stage }
+fn next(value: Stage): Stage {
+  val alias = value.d
+  return when (alias) {
+    Stage.ready -> Stage.done
+    Stage.done -> Stage.ready
+    Stage.d -> Stage.ready
+  }
+}
+fn memberNamedDebug(): Stage { return Stage.d }
+fn maybeDebug(value: Stage?): Stage? { return value?.d }
+fn maybeField(value: Input?): Stage? { return value?.ready }
+fn shadow(Stage: Input): Stage { return Stage.ready }
+`, `package generated
+
+import "testing"
+
+func TestEnumMembers(t *testing.T) {
+ app := &App{}
+ for _, sample := range []struct{ value, want Stage }{{Stageready, Stagedone}, {Stagedone, Stageready}} {
+  got, err := app.next(t.Context(), sample.value)
+  if err != nil || got != sample.want {
+   t.Fatalf("next(%v) = %v, %v; want %v", sample.value, got, err, sample.want)
+  }
+ }
+ if got, err := app.memberNamedDebug(t.Context()); err != nil || got != Staged {
+  t.Fatalf("enum member named d = %v, %v", got, err)
+ }
+ for _, value := range []*Stage{nil, new(Stagedone)} {
+  got, err := app.maybeDebug(t.Context(), value)
+  if err != nil || (got == nil) != (value == nil) || (value != nil && *got != *value) {
+   t.Fatalf("maybeDebug(%v) = %v, %v", value, got, err)
+  }
+ }
+ if got, err := app.maybeField(t.Context(), &Input{Ready: Stagedone}); err != nil || got == nil || *got != Stagedone {
+  t.Fatalf("safe field access = %v, %v", got, err)
+ }
+ if got, err := app.shadow(t.Context(), Input{Ready: Stagedone}); err != nil || got != Stagedone {
+  t.Fatalf("shadowed enum type name = %v, %v", got, err)
+ }
+}
+`, StableIDs{ModelFields: map[string]map[string]int{"Input": {"ready": 1}}})
+}
+
 func TestGeneratedSharedEnumMethods(t *testing.T) {
 	source, err := generateSharedEnumFile(map[string]*ast.EnumDecl{
 		"Role": {Name: "Role", Values: []string{"USER", "ADMIN"}},

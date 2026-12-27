@@ -450,7 +450,9 @@ func (a *Analyzer) validateDirective(d *ast.Directive, ctx DirectiveContext, fie
 	a.checkDirectiveArgs(d, def)
 	a.checkDirectiveType(d, def, fieldTypeName)
 	for _, argument := range d.Args {
-		a.checkNumericLiteralTree(argument.Value)
+		if argument != nil {
+			a.checkNumericLiteralTree(argument.Value)
+		}
 	}
 	if d.Name == "auth" {
 		a.checkAuthArguments(d)

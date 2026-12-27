@@ -810,7 +810,9 @@ func (a *Analyzer) selectDefaultIdentity(files []*ast.File) {
 	if selected == nil && count == 1 {
 		selected = sole
 	}
-	a.prepareAuthIdentities(files)
+	if count != 0 {
+		a.prepareAuthIdentities(files)
+	}
 	a.bindDefaultAuthSubject(files, selected, count > 1)
 	if selected != nil {
 		a.injectStoredIdentityFields(a.types[selected.Name], selected.Directives)

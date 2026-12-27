@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -120,6 +121,132 @@ api listArticles(): [Article] @auth(subject: Admin) @scope(mine)`)
 	if member.GetTypeTag() != "" {
 		t.Fatalf("scope without a fixed auth subject must retain legacy identity lowering, got %q", member.GetTypeTag())
 	}
+}
+
+func TestScopeWhereChecksTheSameColumnsAsInlineQueries(t *testing.T) {
+	for _, sample := range []struct{ clause, want string }{
+		{`missing: 1`, "has no filter field 'missing'"},
+		{`missing == 1`, "missing"},
+		{`it.missing == 1`, "missing"},
+		{`score: "bad"`, "filter field 'score' expects 'Int'"},
+		{`it.score == "bad"`, "cannot compare incompatible types"},
+		{`score > "bad"`, "cannot compare incompatible types"},
+		{`score: []`, "filter field 'score' expects 'Int'"},
+		{`score == []`, "does not support equality"},
+		{`score in ["bad"]`, "membership requires a non-null [Int]"},
+		{`it.bits == "bad"`, "cannot compare incompatible types"},
+		{`it.tags != null`, "stored scalar"},
+		{`title.startsWith("a", "b")`, "requires one unnamed String argument"},
+		{`it.title.contains(needle: "a")`, "requires one unnamed String argument"},
+		{`id > 0 && it.title.endsWith(4)`, "requires a non-null String value"},
+		{`score.contains("1")`, "requires a stored String field"},
+		{`it.score`, "where predicate must return non-null Boolean"},
+		{`title`, "where predicate must return non-null Boolean"},
+		{`it.active || 1`, "requires non-null Boolean operands"},
+	} {
+		t.Run(sample.clause, func(t *testing.T) {
+			const model = `model Record @noTime { id: Int @id score: Int active: Boolean title: String bits: Bytes tags: [String] `
+			expectError(t, analyze(t, model+"scope visible = where("+sample.clause+") }"), sample.want)
+			expectError(t, analyze(t, model+"} fn visible(): Int { return Record.where("+sample.clause+").count() }"), sample.want)
+		})
+	}
+}
+
+func TestPredicateRequiresTheSelectedReceiverOnTheColumnSide(t *testing.T) {
+	for _, predicate := range []string{
+		`where { row -> it.score == 1 }`,
+		`where { row -> other.score == 1 }`,
+		`where(1 == it.score)`,
+		`where((score + 1) == 2)`,
+		`where(1 == 2)`,
+	} {
+		t.Run(predicate, func(t *testing.T) {
+			const model = `model Record @noTime { id: Int @id score: Int `
+			for _, source := range []string{model + "scope visible = " + predicate + " }", model + "} fn visible(): Int { return Record." + predicate + ".count() }"} {
+				expectError(t, analyze(t, source), "stored column on the left")
+			}
+		})
+	}
+}
+
+func TestInvalidFindOperandsAreRejectedBeforeGeneration(t *testing.T) {
+	for _, predicate := range []string{"!active == active", "lower(name) == name", "u.name == u.name"} {
+		t.Run(predicate, func(t *testing.T) {
+			result := analyze(t, `model User { name: String email: String active: Boolean }
+fn lower(s: String): String { s }
+api test(u: User, name: String, active: Boolean): [User] {
+  val users = User.find(where: `+predicate+`)
+  users
+}`)
+			expectError(t, result, "stored column on the left")
+			for _, warning := range result.Warnings {
+				if strings.Contains(warning.Message, "ambiguous:") {
+					t.Fatal(warning)
+				}
+			}
+		})
+	}
+}
+
+func TestScopePredicateKeepsExplicitColumnAndValueBindings(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+model Order {
+  id: Int @id
+  title: String
+  active: Boolean
+  metadata: JSON?
+  scope recent = where(createdAt > now() - 1h, active)
+  scope named = where(title: "ok", metadata: null)
+  scope open = where { order -> order.active && order.title.startsWith("ab") }
+  scope exact(title: String) = where(it.title == title)
+  scope selected = where(id in [1,2] && it.metadata == null)
+}`))
+}
+
+func TestNullableSQLPredicateColumns(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+model Report @noTime {
+  id: Int @id
+  approved: Boolean?
+  score: Int?
+  publishedAt: DateTime?
+  scope approvedOnly = where(approved)
+  scope rejectedOnly = where(!it.approved)
+  scope aboveLimit = where(score > 10)
+  scope combined = where { row -> row.approved && row.score >= 10 }
+}
+api countApproved(): Int @scope(approvedOnly) { return Report.count() }
+fn scopedNull(): Int { return Report.where(it.approved == null).count() }
+fn lexical(score: Int): Int { return Report.where(score <= score).count() }
+fn mixed(it: Int, enabled: Boolean): Int { return Report.where { row -> row.score > it || (enabled && !row.approved) }.count() }
+fn before(cutoff: DateTime): Int { return Report.where(it.publishedAt < cutoff).count() }
+`))
+}
+
+func TestNullableSQLPredicateKeepsValueChecks(t *testing.T) {
+	const model = `model Report @noTime { id: Int @id approved: Boolean? score: Int? }`
+	for _, op := range []string{">", ">=", "<", "<="} {
+		t.Run(op, func(t *testing.T) {
+			expectError(t, analyze(t, model+`fn filtered(bound: Int?): Int { return Report.where(score `+op+` bound).count() }`), "requires non-null operands")
+			expectError(t, analyze(t, model+`fn ordinary(score: Int?): Boolean { return score `+op+` 10 }`), "requires non-null operands")
+			expectError(t, analyze(t, model+`fn ordinary(score: Int?): Boolean { return 10 `+op+` score }`), "requires non-null operands")
+		})
+	}
+	for _, sample := range []struct{ source, problem string }{
+		{`fn filtered(flag: Boolean?): Int { return Report.where(flag).count() }`, "where predicate must return non-null Boolean"},
+		{`fn filtered(flag: Boolean?): Int { return Report.where(it.approved && flag).count() }`, "requires non-null Boolean operands"},
+		{`fn ordinary(flag: Boolean?): Boolean { return flag && true }`, "requires non-null Boolean operands"},
+		{`fn ordinary(flag: Boolean?): Boolean { return !flag }`, "non-null Boolean"},
+	} {
+		t.Run(sample.source, func(t *testing.T) {
+			expectError(t, analyze(t, model+sample.source), sample.problem)
+		})
+	}
+	expectError(t, analyze(t, `model Report @noTime {
+  id: Int @id
+  score: Int?
+  scope above(bound: Int?) = where(it.score > bound)
+}`), "requires non-null operands")
 }
 
 func TestScopeWherePreservesUntypedIdentityField(t *testing.T) {

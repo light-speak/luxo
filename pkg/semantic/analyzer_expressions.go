@@ -21,7 +21,7 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 	case *ast.Literal:
 		resolved = a.checkLiteralExpr(e)
 	case *ast.Ident:
-		resolved = a.nominalValueType(a.checkIdentExpr(e, scope))
+		resolved = a.nominalValueType(a.checkIdentExpr(e, scope, valueUse))
 	case *ast.MemberExpr:
 		e.EnumConstant = false
 		e.DeclaredField = false
@@ -60,10 +60,17 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 	return resolved
 }
 
+type identifierUse uint8
+
+const (
+	valueUse identifierUse = iota
+	memberReceiver
+)
+
 // Only a lexical identifier can carry a payload view into a member or alias.
-func (a *Analyzer) checkExprBinding(expr ast.Expr, scope *Scope) (resolved, binding *ResolvedType) {
+func (a *Analyzer) checkExprBinding(expr ast.Expr, scope *Scope, use identifierUse) (resolved, binding *ResolvedType) {
 	if ident, ok := expr.(*ast.Ident); ok {
-		binding = a.checkIdentExpr(ident, scope)
+		binding = a.checkIdentExpr(ident, scope, use)
 		resolved = a.nominalValueType(binding)
 		a.recordCheckedExpression(ident, resolved)
 		return resolved, binding
@@ -143,7 +150,7 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 			a.addError(item.GetPos(), "list elements cannot be null / 列表元素不能为 null")
 			continue
 		}
-		if actual.Kind == TypeModel && !a.checkModelListElement(item, actual, scope) {
+		if !a.checkListElement(item, actual, scope) {
 			continue
 		}
 		if elementType == nil {
@@ -169,7 +176,14 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 	return result
 }
 
-func (a *Analyzer) checkModelListElement(value ast.Expr, typ *ResolvedType, scope *Scope) bool {
+func (a *Analyzer) checkListElement(value ast.Expr, typ *ResolvedType, scope *Scope) bool {
+	if typ.Kind != TypeModel {
+		if typ.Nullable || typ.IsList {
+			a.addError(value.GetPos(), "list elements must be non-null single values, got '%[1]s' / 列表元素必须是单个非空值，得到 '%[1]s'", formatResolvedType(typ))
+			return false
+		}
+		return true
+	}
 	if typ.Nullable || typ.IsList {
 		a.addError(value.GetPos(), "model list elements must be non-null model values, got '%s' / 模型列表元素必须是非空模型值，得到 '%s'", formatResolvedType(typ), formatResolvedType(typ))
 		return false
@@ -282,7 +296,7 @@ func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool
 	}
 	value := blockResultExpr(body)
 	actual := a.resolvedExprType(value)
-	if actual == nil || actual.Kind == TypeModel && !a.checkModelListElement(value, actual, scope) {
+	if actual == nil || !a.checkListElement(value, actual, scope) {
 		return nil
 	}
 	result := cloneResolvedType(actual)
@@ -446,6 +460,10 @@ func isTypeAssignable(expected, actual *ResolvedType) bool {
 		return true
 	}
 	if actual.Kind == TypeUnknown {
+		// An empty list still has a known shape, even without an element type.
+		if actual.IsList {
+			return expected.IsList || expected.Kind == TypeUnknown
+		}
 		return actual.Name != "null" || expected.Nullable
 	}
 	if expected.Kind == TypeUnknown {
@@ -538,28 +556,37 @@ func (a *Analyzer) checkLiteralExpr(e *ast.Literal) *ResolvedType {
 	return a.literalType(e)
 }
 
-func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
+func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse) *ResolvedType {
 	e.NarrowedTag = false
 	sym := scope.Lookup(e.Name)
-	if sym != nil && sym.Kind == SymQueryRow {
-		a.addError(e.Pos, "query value must be row-independent / 查询绑定值不能引用当前行: '%s'", e.Name)
-		return nil
-	}
-	if sym != nil && sym.Kind == SymApi {
-		a.addError(e.Pos, "API '%s' cannot be called locally; extract a fn for shared logic / API '%s' 不能在本地调用；请将复用逻辑抽成 fn", e.Name, e.Name)
-		return nil
-	}
-	if sym != nil && sym.Kind == SymSealed {
-		a.reportSealedValue(e.Pos, e.Name)
-		return nil
-	}
-	if sym != nil && sym.Kind == SymFn && a.callTarget != e {
-		a.addError(e.Pos, "'%s' must be called directly; callable values are not supported / '%s' 必须直接调用，不能作为函数值使用", e.Name, e.Name)
-		return nil
-	}
-	if sym != nil && sym.Kind == SymType && a.isBuiltinIdentityDataType(sym.Type) {
-		a.reportIdentityDataType(e.Pos)
-		return nil
+	if sym != nil {
+		switch sym.Kind {
+		case SymQueryRow:
+			a.addError(e.Pos, "query value must be row-independent / 查询绑定值不能引用当前行: '%s'", e.Name)
+			return nil
+		case SymApi:
+			a.addError(e.Pos, "API '%s' cannot be called locally; extract a fn for shared logic / API '%s' 不能在本地调用；请将复用逻辑抽成 fn", e.Name, e.Name)
+			return nil
+		case SymSealed:
+			a.reportSealedValue(e.Pos, e.Name)
+			return nil
+		case SymEnum:
+			if use != memberReceiver {
+				a.addError(e.Pos, "enum '%[1]s' requires a member; use %[1]s.VALUE / 需要枚举 '%[1]s' 的成员，请使用 %[1]s.VALUE", e.Name)
+				// Keep the element type for recovery in lists and SQL membership.
+				return sym.Type
+			}
+		case SymFn:
+			if a.callTarget != e {
+				a.addError(e.Pos, "'%s' must be called directly; callable values are not supported / '%s' 必须直接调用，不能作为函数值使用", e.Name, e.Name)
+				return nil
+			}
+		case SymType:
+			if a.isBuiltinIdentityDataType(sym.Type) {
+				a.reportIdentityDataType(e.Pos)
+				return nil
+			}
+		}
 	}
 	// Preserve lexical shadowing and null narrowing without treating a function's
 	// return type as the type of an uncalled function value.
@@ -607,6 +634,10 @@ func isEnumDeclarationMember(expression *ast.MemberExpr, resolved *ResolvedType,
 	return symbol != nil && symbol.Kind == SymEnum
 }
 
+func (a *Analyzer) warnRedundantSafeCall(e *ast.MemberExpr, receiver *ResolvedType) {
+	a.addWarning(e.Pos, "unnecessary safe call (?.) on non-null type '%s' / 对非空类型 '%s' 使用了不必要的安全调用 (?.)", receiver.Name, receiver.Name)
+}
+
 func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedType {
 	if a.inScopeWhere {
 		if resolved, handled := a.checkScopeIdentityField(e, scope); handled {
@@ -616,12 +647,12 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	if result, handled := a.checkBuiltinNamespaceMember(e, scope); handled {
 		return result
 	}
-	objType, binding := a.checkExprBinding(e.Object, scope)
+	objType, binding := a.checkExprBinding(e.Object, scope, memberReceiver)
 	if objType == nil {
 		return nil
 	}
 	if isEnumDeclarationMember(e, objType, scope) {
-		return a.resolveFieldAccess(e, objType)
+		return a.resolveEnumMember(e, objType)
 	}
 	if isDebugNamespace(e, objType, scope) {
 		a.addError(e.Pos, "debug receiver requires a runtime value / 日志接收者必须是运行时值，请访问具体字段或实例")
@@ -633,7 +664,7 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	}
 
 	if e.SafeCall && !objType.Nullable {
-		a.addWarning(e.Pos, "unnecessary safe call (?.) on non-null type '%s' / 对非空类型 '%s' 使用了不必要的安全调用 (?.)", objType.Name, objType.Name)
+		a.warnRedundantSafeCall(e, objType)
 	}
 
 	a.warnStringContains(e, objType)
@@ -755,20 +786,40 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 	}
 	// query builder chain methods — Model.where(...).sum(...) etc.
 	if (objType.Kind == TypeModel || objType.Kind == TypeQueryBuilder) && isQueryMethod(e.Field) {
-		// Calls to createMany are checked before member-value resolution.
-		if e.Field == "createMany" {
-			if objType.Kind == TypeModel && modelDeclaration(e.Object, scope) == nil && objType.LookupField(e.Field) != nil {
-				return a.resolveFieldAccess(e, objType), true
-			}
-			a.addError(e.Pos, "createMany requires an invocation; callable values are not supported / createMany 必须显式调用，不能作为函数值使用")
-			return nil, true
-		}
-		return a.resolveQueryMethod(e.Field, objType, e, scope), true
+		return a.resolveModelQueryMember(e, objType, scope), true
 	}
 	return nil, false
 }
 
-// resolveFieldAccess resolves a field or enum value access on a type.
+func (a *Analyzer) resolveModelQueryMember(member *ast.MemberExpr, receiver *ResolvedType, scope *Scope) *ResolvedType {
+	// createMany calls are checked before member resolution. save also checks
+	// its receiver when read without parentheses.
+	if member.Field != "createMany" && (a.callTarget == member || member.Field == "save") {
+		return a.resolveQueryMethod(member.Field, receiver, member, scope)
+	}
+	if receiver.Kind == TypeModel && receiver.LookupField(member.Field) != nil && modelDeclaration(member.Object, scope) == nil {
+		return a.resolveFieldAccess(member, receiver)
+	}
+	a.addError(member.Pos, "%[1]s requires an invocation; callable values are not supported / %[1]s 必须显式调用，不能作为函数值使用", member.Field)
+	return nil
+}
+
+func (a *Analyzer) resolveEnumMember(e *ast.MemberExpr, typ *ResolvedType) *ResolvedType {
+	if !slices.Contains(typ.EnumValues, e.Field) {
+		a.addFieldError(e.Pos, typ, e.Field)
+		return nil
+	}
+	if a.callTarget == e {
+		a.reportNonCallableMember(e)
+		return nil
+	}
+	if e.SafeCall {
+		a.addError(e.Pos, "enum members require '.'; use %[1]s.%[2]s / 枚举成员需要通过 '.' 访问，请使用 %[1]s.%[2]s", typ.Name, e.Field)
+		return nil
+	}
+	return typ
+}
+
 func (a *Analyzer) resolveFieldAccess(e *ast.MemberExpr, objType *ResolvedType) *ResolvedType {
 	if objType.IsList {
 		a.addError(e.Pos, "list has no field '%s'; access an element first / 列表没有字段 '%s'，请先访问列表元素", e.Field, e.Field)
@@ -776,16 +827,13 @@ func (a *Analyzer) resolveFieldAccess(e *ast.MemberExpr, objType *ResolvedType) 
 	}
 	field := objType.LookupField(e.Field)
 	if field == nil {
-		if objType.Kind == TypeEnum {
-			for _, v := range objType.EnumValues {
-				if v == e.Field {
-					if a.callTarget == e {
-						a.reportNonCallableMember(e)
-						return nil
-					}
-					return objType
-				}
+		if objType.Kind == TypeEnum && slices.Contains(objType.EnumValues, e.Field) {
+			if name, ok := e.Object.(*ast.Ident); ok && name.Name == objType.Name {
+				a.addError(e.Pos, "rename local binding '%[1]s' before using %[1]s.%[2]s / 局部名称 '%[1]s' 遮蔽了枚举类型，请先重命名再使用 %[1]s.%[2]s", objType.Name, e.Field)
+				return nil
 			}
+			a.addError(e.Pos, "enum member '%[2]s' requires the enum type; use %[1]s.%[2]s / 枚举成员 '%[2]s' 需要通过枚举类型访问，请使用 %[1]s.%[2]s", objType.Name, e.Field)
+			return nil
 		}
 		a.addFieldError(e.Pos, objType, e.Field)
 		return nil
@@ -913,12 +961,13 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 func (a *Analyzer) checkResolvedCall(e *ast.CallExpr, scope *Scope, callType *ResolvedType, declaredFunction bool) *ResolvedType {
 	isCRUD := isCRUDIdent(e) && !declaredFunction
 	callScope := scope
+	var queryModel *ResolvedType
 	if !declaredFunction {
-		callScope = a.injectCRUDScope(e, scope, !isQueryWindowModifier(e) && callNeedsModelFields(e.Args, isCRUD))
+		callScope, queryModel = a.injectCRUDScope(e, scope, !isQueryWindowModifier(e) && callNeedsModelFields(e.Args, isCRUD))
 	}
 
 	argTypes := make([]*ResolvedType, len(e.Args))
-	a.checkCallArguments(e, scope, callScope, callType, isCRUD, argTypes)
+	a.checkCallArguments(e, scope, callScope, callType, queryModel, isCRUD, argTypes)
 	a.checkQueryWindowArguments(e, scope, argTypes)
 	if isCRUD {
 		a.checkMutationSetters(e, scope)
@@ -964,7 +1013,7 @@ func callNeedsModelFields(args []*ast.NamedArg, crud bool) bool {
 	return false
 }
 
-func (a *Analyzer) checkCallArguments(e *ast.CallExpr, scope, callScope *Scope, callType *ResolvedType, isCRUD bool, argTypes []*ResolvedType) {
+func (a *Analyzer) checkCallArguments(e *ast.CallExpr, scope, callScope *Scope, callType, queryModel *ResolvedType, isCRUD bool, argTypes []*ResolvedType) {
 	var setterMethod string
 	if isCRUD {
 		if method := findQueryMethod(e); method != "" {
@@ -990,7 +1039,7 @@ func (a *Analyzer) checkCallArguments(e *ast.CallExpr, scope, callScope *Scope, 
 			// the actual parameter type (create(detail: detail)).
 			argScope = scope
 		}
-		argTypes[i] = a.checkQueryArgument(e, arg, argScope, scope, callType)
+		argTypes[i] = a.checkQueryArgument(e, arg, argScope, scope, callType, queryModel, isCRUD)
 		// Named args in CRUD create: also mark variable usage in outer scope
 		// (callScope may shadow variables with model fields)
 		if isCRUD && arg.Name != "" {
@@ -1387,16 +1436,14 @@ func (a *Analyzer) rejectIdentityLoad(member *ast.MemberExpr, scope *Scope) bool
 	return true
 }
 
-// injectCRUDScope creates a child scope with model fields injected for CRUD operations.
-// Handles both function-style find(User, where: ...) and chain-style User.find(where: ...).
-func (a *Analyzer) injectCRUDScope(e *ast.CallExpr, scope *Scope, needsFields bool) *Scope {
+// injectCRUDScope returns the predicate scope and its resolved model.
+// Reuse the caller scope when arguments do not read row fields.
+func (a *Analyzer) injectCRUDScope(e *ast.CallExpr, scope *Scope, needsFields bool) (*Scope, *ResolvedType) {
 	var modelType *ResolvedType
 
 	// function-style: find(User, where: ...)
 	if ident, ok := e.Func.(*ast.Ident); ok && isCRUDOp(ident.Name) && len(e.Args) > 0 {
-		if modelIdent, ok := e.Args[0].Value.(*ast.Ident); ok {
-			modelType = a.types[modelIdent.Name]
-		}
+		modelType = modelDeclaration(e.Args[0].Value, scope)
 	}
 
 	// Resolve chain receivers through their actual binding, including query aliases.
@@ -1405,20 +1452,20 @@ func (a *Analyzer) injectCRUDScope(e *ast.CallExpr, scope *Scope, needsFields bo
 	}
 
 	if modelType == nil {
-		return scope
+		return scope, nil
 	}
 	a.recordCacheModelRead(e, modelType)
 	if !needsFields {
-		return scope
+		return scope, modelType
 	}
 
 	if comparison := comparisonScope(scope, modelType, e); comparison != nil {
-		return comparison
+		return comparison, modelType
 	}
 	callScope := newCRUDScope(scope, modelType)
 	// warn about ambiguous identifiers: field name shadows an outer scope symbol
 	a.warnAmbiguousCRUDFields(e, callScope, scope)
-	return callScope
+	return callScope, modelType
 }
 
 // warnAmbiguousCRUDFields warns when a CRUD-injected field name shadows a symbol from the outer scope.
@@ -2125,7 +2172,7 @@ func (a *Analyzer) checkBinaryExpr(e *ast.BinaryExpr, scope *Scope) *ResolvedTyp
 		a.reportUnresolvedSealedComparison(e.Pos)
 		return a.types["Boolean"]
 	}
-	return a.checkBinaryOp(e.Op, left, right, e.Pos)
+	return a.checkBinaryOp(e.Op, left, right, e.Pos, valueComparison)
 }
 
 func (a *Analyzer) checkLogicalRightOperand(expr *ast.BinaryExpr, scope *Scope) *ResolvedType {
@@ -2353,7 +2400,7 @@ func (a *Analyzer) checkWhenCondition(condition, subjectExpr ast.Expr, subject *
 			a.reportUnresolvedSealedComparison(pos)
 			return
 		}
-		a.checkBinaryOp("==", subject, actual, pos)
+		a.checkBinaryOp("==", subject, actual, pos, valueComparison)
 	} else if actual != nil && !actual.IsNonNullBoolean() {
 		a.addError(condition.GetPos(), "when condition requires non-null Boolean / when 条件必须是非空 Boolean")
 	}
@@ -2505,7 +2552,14 @@ func (a *Analyzer) literalType(lit *ast.Literal) *ResolvedType {
 	return nil
 }
 
-func (a *Analyzer) checkBinaryOp(op string, left, right *ResolvedType, pos token.Position) *ResolvedType {
+type comparisonContext uint8
+
+const (
+	valueComparison comparisonContext = iota
+	sqlComparison
+)
+
+func (a *Analyzer) checkBinaryOp(op string, left, right *ResolvedType, pos token.Position, context comparisonContext) *ResolvedType {
 	if left == nil || right == nil {
 		return nil
 	}
@@ -2515,24 +2569,19 @@ func (a *Analyzer) checkBinaryOp(op string, left, right *ResolvedType, pos token
 		return a.checkArithmeticOp(op, left, right, pos)
 
 	case "==", "!=":
-		// 1.1: enum cannot compare with String
-		if left.Kind == TypeEnum && right.Kind == TypeString {
-			a.addError(pos, "cannot compare enum '%s' with String, use %s.VALUE / 不能用 String 和枚举 '%s' 比较，请使用 %s.VALUE", left.Name, left.Name, left.Name, left.Name)
-		}
-		if left.Kind == TypeString && right.Kind == TypeEnum {
-			a.addError(pos, "cannot compare String with enum '%s', use %s.VALUE / 不能用 String 和枚举 '%s' 比较，请使用 %s.VALUE", right.Name, right.Name, right.Name, right.Name)
-		}
-		a.checkComparisonTypes(op, left, right, pos)
+		a.checkComparisonTypes(op, left, right, pos, context)
 		return a.types["Boolean"]
 
 	case ">", ">=", "<", "<=":
-		if left.Nullable || right.Nullable {
+		// SQL handles a null stored column without dereferencing it. The
+		// bound value still needs a non-null operand for the generated call.
+		if right.Nullable || left.Nullable && context == valueComparison {
 			a.addError(pos, "operator '%s' requires non-null operands, unwrap first / 运算符 '%s' 要求非可空操作数，请先解除可空性", op, op)
 		}
 		if left.IsList || right.IsList || !left.IsOrderable() || !right.IsOrderable() {
 			a.addError(pos, "operator '%s' requires orderable type on both sides / 运算符 '%s' 的两侧都需要可排序的标量类型", op, op)
 		}
-		a.checkComparisonTypes(op, left, right, pos)
+		a.checkComparisonTypes(op, left, right, pos, context)
 		return a.types["Boolean"]
 
 	case "&&", "||":
@@ -2549,27 +2598,94 @@ func (a *Analyzer) checkBinaryOp(op string, left, right *ResolvedType, pos token
 	return nil
 }
 
-func (a *Analyzer) checkComparisonTypes(op string, left, right *ResolvedType, pos token.Position) {
+func (a *Analyzer) checkComparisonTypes(op string, left, right *ResolvedType, pos token.Position, context comparisonContext) {
+	equality := op == "==" || op == "!="
+	requireValueEquality := equality && context == valueComparison
 	if left.Kind == TypeUnknown || right.Kind == TypeUnknown {
+		// An empty list has no element type but still cannot be compared as a value.
+		if equality && !isNullType(left) && !isNullType(right) {
+			a.checkValueEqualityRepresentation(left, right, pos)
+		}
 		return
 	}
 	if left.IsList == right.IsList {
 		if left.Kind == right.Kind && left.Name == right.Name {
-			if op == "==" || op == "!=" {
-				if left.Kind == TypeSealed {
-					a.checkSealedEquality(left, pos)
-				}
-				if left.Name == builtinChannelName && conflictingModelChannelABI(left, right) {
-					a.addError(pos, "comparison uses an incompatible Go model channel payload representation / 比较使用了不兼容的 Go 模型通道载荷表示")
-				}
+			if !equality || a.checkEqualityTypes(left, right, pos, requireValueEquality) {
+				return
 			}
-			return
-		}
-		if left.inheritsFrom(right.Name) || right.inheritsFrom(left.Name) {
+		} else if !requireValueEquality && (left.inheritsFrom(right.Name) || right.inheritsFrom(left.Name)) {
 			return
 		}
 	}
-	a.addError(pos, "operator '%s' cannot compare incompatible types '%s' and '%s' / 运算符 '%s' 不能比较不兼容类型 '%s' 与 '%s'", op, left.Name, right.Name, op, left.Name, right.Name)
+	a.reportComparisonMismatch(op, left, right, pos)
+}
+
+func (a *Analyzer) reportComparisonMismatch(op string, left, right *ResolvedType, pos token.Position) {
+	// A scalar enum literal is not a replacement for a list operand.
+	if (op == "==" || op == "!=") && !left.IsList && !right.IsList {
+		if left.Kind == TypeEnum && right.Kind == TypeString {
+			a.addError(pos, "cannot compare enum '%[1]s' with String, use %[1]s.VALUE / 不能用 String 和枚举 '%[1]s' 比较，请使用 %[1]s.VALUE", left.Name)
+			return
+		}
+		if left.Kind == TypeString && right.Kind == TypeEnum {
+			a.addError(pos, "cannot compare String with enum '%[1]s', use %[1]s.VALUE / 不能用 String 和枚举 '%[1]s' 比较，请使用 %[1]s.VALUE", right.Name)
+			return
+		}
+	}
+	a.addError(pos, "operator '%[1]s' cannot compare incompatible types '%[2]s' and '%[3]s' / 运算符 '%[1]s' 不能比较不兼容类型 '%[2]s' 与 '%[3]s'",
+		op, formatResolvedType(left), formatResolvedType(right))
+}
+
+func (a *Analyzer) checkEqualityTypes(left, right *ResolvedType, pos token.Position, requireValueEquality bool) bool {
+	if left.Kind == TypeSealed {
+		a.checkSealedEquality(left, pos)
+		return true
+	}
+	if left.Name == builtinChannelName && conflictingModelChannelABI(left, right) {
+		a.addError(pos, "comparison uses an incompatible Go model channel payload representation / 比较使用了不兼容的 Go 模型通道载荷表示")
+		return true
+	}
+	if !requireValueEquality {
+		return true
+	}
+	if !sameResolvedTypeIgnoringNullability(left, right) {
+		return false
+	}
+	a.checkValueEqualityRepresentation(left, right, pos)
+	return true
+}
+
+func (a *Analyzer) checkValueEqualityRepresentation(left, right *ResolvedType, pos token.Position) {
+	unsupported := left
+	if supportsValueEquality(left) {
+		if supportsValueEquality(right) {
+			return
+		}
+		unsupported = right
+	}
+	name := formatResolvedType(unsupported)
+	a.addError(pos, "type '%[1]s' does not support equality / 类型 '%[1]s' 不支持相等比较", name)
+}
+
+func supportsValueEquality(typ *ResolvedType) bool {
+	if typ.IsList {
+		return false
+	}
+	switch typ.Kind {
+	case TypeBytes, TypeJSON:
+		return false
+	case TypeGeneric:
+		return typ.Name != builtinPageName && typ.Name != builtinCursorName
+	case TypeCustom:
+		for _, field := range typ.Fields {
+			// Nested object fields are references. Direct slices make the Go value non-comparable.
+			if !field.IsMethod && field.Type != nil &&
+				(field.Type.IsList || !field.Type.Nullable && (field.Type.Kind == TypeBytes || field.Type.Kind == TypeJSON)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (a *Analyzer) checkArithmeticOp(op string, left, right *ResolvedType, pos token.Position) *ResolvedType {
