@@ -387,17 +387,21 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 		bindings:           bindings,
 		inFunction:         true,
 	}
-	c.useFunctionQueryMetadata(fn)
 	if selectionFunctions[fn.Name] {
 		c.clientSelection = functionSelectionParameter
 	}
+	c.useFunctionQueryMetadata(fn)
 	registerCallableParams(c, fn.Params)
 	c.compileCallableBody(fn.Body.Stmts)
 	b.WriteString("}\n\n")
 }
 
 func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
-	c.loadSelections = analyzeLoadProjections(fn.Body, c.models, nil)
+	var result *ast.TypeRef
+	if c.clientSelection == functionSelectionParameter {
+		result = fn.ReturnType
+	}
+	c.loadSelections = analyzeLoadProjections(fn.Body, c.models, result)
 	queries := analyzeQueryDemand(fn.Body, fn.ReturnType, c.models, c.functions, fn.Params...)
 	c.generator.queryWritebacks.merge(fn.Body, queries, c.models)
 	c.querySelections = queries
@@ -568,15 +572,16 @@ type compiler struct {
 	awaitPhasePrefix   *awaitPhasePrefix
 
 	// Keep flags together to limit padding in each compiler and its child scopes.
-	inAsync      bool // true inside async { } — no return err
-	inForExpr    bool // true inside for-as-expression with yield — yield compiles to return
-	yieldAddr    bool // true when a yielded value must be wrapped in a pointer
-	paginate     bool // true when API has @paginate
-	pagingQuery  bool
-	inFunction   bool // true while compiling a local fn rather than a transport handler
-	valueClosure bool // Go value boundary; never writes a transport response
-	inlineWhen   bool
-	valueModel   bool // value closure returns a model pointer, not a local model value
+	inAsync       bool // true inside async { } — no return err
+	inForExpr     bool // true inside for-as-expression with yield — yield compiles to return
+	yieldAddr     bool // true when a yielded value must be wrapped in a pointer
+	paginate      bool // true when API has @paginate
+	pagingQuery   bool
+	inFunction    bool // true while compiling a local fn rather than a transport handler
+	valueClosure  bool // Go value boundary; never writes a transport response
+	inlineWhen    bool
+	valueModel    bool // value closure returns a model pointer, not a local model value
+	computedReady bool // The returned query already materialized the client's aggregates.
 }
 
 func (c *compiler) write(format string, args ...any) {
@@ -835,6 +840,11 @@ func (c *compiler) compileReturn(s *ast.ReturnStmt) {
 	if c.api != nil {
 		expected = c.api.ReturnType
 	}
+	c.computedReady = c.queryRelations != nil && expected != nil && modelHasComputedAggregates(c.models[expected.Name]) && c.aggregateResponseReady(s, expected.Name)
+	c.compileAPIResult(s, expected)
+}
+
+func (c *compiler) compileAPIResult(s *ast.ReturnStmt, expected *ast.TypeRef) {
 	if expected != nil && expected.Nullable {
 		c.compileNullableReturn(s.Value, expected)
 		return
@@ -879,6 +889,9 @@ func (c *compiler) compileReturn(s *ast.ReturnStmt) {
 	}
 
 	// 3. Fallback: use API return type declaration
+	if expected != nil && !expected.IsList && c.models[expected.Name] != nil {
+		expr = c.modelReference(s.Value, expr)
+	}
 	c.writeScalarReturn(expr, c.pageTotal(s.Value))
 	c.write("return nil")
 }
@@ -913,7 +926,11 @@ func (c *compiler) writeReturnByType(expr string, vt valType, totals ...string) 
 			}
 			c.writeModelListReturn(expr, vt.name, total)
 		} else {
-			c.writeComputedResolve(vt.name, expr, false)
+			items := expr
+			if vt.isValue {
+				items = "&" + expr
+			}
+			c.writeComputedResolve(vt.name, items, false)
 			c.writeBinaryCall("%s.WriteLuxo(req.Buf, req.FieldMask)", expr)
 		}
 		return
@@ -956,7 +973,7 @@ func (c *compiler) writeScalarReturn(expr string, totals ...string) {
 				}
 			} else {
 				c.write("_result := %s", expr)
-				c.writeComputedResolve(typeName, "&_result", false)
+				c.writeComputedResolve(typeName, "_result", false)
 				c.writeBinaryCall("_result.WriteLuxo(req.Buf, req.FieldMask)")
 			}
 			return
@@ -1022,7 +1039,7 @@ func (c *compiler) nextPaginationName(kind string) string {
 }
 
 func (c *compiler) writeComputedResolve(modelName, expr string, list bool) {
-	if !modelHasComputedAggregates(c.models[modelName]) {
+	if c.computedReady || !modelHasComputedAggregates(c.models[modelName]) {
 		return
 	}
 	items := expr
@@ -3085,6 +3102,12 @@ type compiledSelectionNode struct {
 func compileSelectionLiteral(paths [][]string) string {
 	if len(paths) == 0 {
 		return "[]*selection.Field{}"
+	}
+	if len(paths) == 1 && len(paths[0]) == 1 {
+		// A single field needs neither a tree nor a sorted list of keys.
+		var buf [96]byte
+		quoted := strconv.AppendQuote(buf[:0], paths[0][0])
+		return "[]*selection.Field{{Name: " + string(quoted) + "}}"
 	}
 	roots := make(map[string]*compiledSelectionNode)
 	for _, path := range paths {

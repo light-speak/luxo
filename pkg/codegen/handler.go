@@ -2845,7 +2845,9 @@ func generateComputedAssignments(b *strings.Builder, model *ast.ModelDecl, group
 	b.WriteString("\t\tvalues[key] = value\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\tif err := rows.Err(); err != nil { return err }\n")
-	fmt.Fprintf(b, "\tfor _, item := range items {\n\t\tif item == nil { continue }\n\t\tvalue, ok := values[item.%s]\n\t\tif !ok { continue }\n", str.Capitalize(group.relation.LocalKey))
+	// The last related row may have been deleted since a business read.
+	// A missing group resets the requested aggregates, including on a reused item.
+	fmt.Fprintf(b, "\tfor _, item := range items {\n\t\tif item == nil { continue }\n\t\tvalue := values[item.%s]\n", str.Capitalize(group.relation.LocalKey))
 	for _, aggregate := range group.fields {
 		fmt.Fprintf(b, "\t\tif len(fieldMask) == 0 || codec.FieldMaskHas(fieldMask, %d) { item.%s = value.%s }\n",
 			aggregate.fieldID, str.Capitalize(aggregate.field.Name), str.Capitalize(aggregate.field.Name))

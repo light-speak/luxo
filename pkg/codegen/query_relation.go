@@ -1,7 +1,6 @@
 package codegen
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -31,7 +30,11 @@ func relationBusinessPaths(demand *loadDemand, models map[string]*ast.ModelDecl)
 	var paths [][]string
 	for _, path := range demand.paths {
 		field := modelField(models[demand.model], path[0])
-		if field == nil || field.Type == nil || models[field.Type.Name] == nil || field.Computed != nil {
+		if field != nil && field.Computed != nil {
+			paths = append(paths, path)
+			continue
+		}
+		if field == nil || field.Type == nil || models[field.Type.Name] == nil {
 			continue
 		}
 		target := models[demand.model]
@@ -107,33 +110,76 @@ func (c *compiler) compileExpr(expr ast.Expr) string {
 // No runtime provenance map, model flag or serialization roundtrip is needed.
 func (c *compiler) hydratedQuery(expr ast.Expr, value string) string {
 	resultType := c.resolveQueryType(expr)
-	method, goType := "", "*"+resultType.name
-	if resultType.isList {
-		method, goType = "List", "[]*"+resultType.name
+	projection := c.queryRelations[expr]
+	aggregates, relations := c.queryHydration(expr, resultType.name, projection)
+	if !aggregates && !relations {
+		return value
 	}
 	selection := c.clientSelection
 	if selection == "" {
 		selection = "nil"
 	}
-	if projection := c.queryRelations[expr]; projection.logic != "" {
+	if projection.logic != "" {
 		selection = projectionSelection(projection, c.queryClient(expr))
 	}
-	result, failure, returned := "result, err", "nil, err", "result, nil"
-	returns := goType + ", error"
-	if c.isPagedQuery(expr) {
-		result, failure, returned = "result, total, err", "nil, 0, err", "result, total, nil"
-		returns = goType + ", int64, error"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "func() (%s) {\n%s := %s\nif err != nil { return %s }\n", returns, result, value, failure)
-	present := "result != nil"
+	method, prefix, present := "", "*", "result != nil"
 	if resultType.isList {
-		present = "len(result) > 0"
+		method, prefix, present = "List", "[]*", "len(result) > 0"
 	}
-	fmt.Fprintf(&b, "if %s && has%sSelectedRelations(%s) {\n", present, resultType.name, selection)
-	fmt.Fprintf(&b, "if err := resolve%s%sRelations(ctx, app, result, %s); err != nil { return %s }\n", resultType.name, method, selection, failure)
-	fmt.Fprintf(&b, "}\nreturn %s\n}()", returned)
-	return b.String()
+	result, failure, returned, extra := "result, err", "nil, err", "result, nil", ""
+	if c.isPagedQuery(expr) {
+		result, failure, returned, extra = "result, total, err", "nil, 0, err", "result, total, nil", ", int64"
+	}
+	// Assemble each query wrapper once, including the potentially large selection.
+	parts := make([]string, 0, 50)
+	parts = append(parts, "func() (", prefix, resultType.name, extra, ", error) {\n", result, " := ", value,
+		"\nif err != nil { return ", failure, " }\n")
+	if aggregates && projection.client && selection != "nil" && selection != functionSelectionParameter {
+		parts = append(parts, "fields := ", selection, "\n")
+		selection = "fields"
+	}
+	if aggregates {
+		parts = append(parts, "if ", present)
+		if projection.client && selection != "nil" {
+			parts = append(parts, " && (", selection, " == nil || len(", selection, ") > 0)")
+		}
+		parts = append(parts, " {\nif err := resolve", resultType.name, "ComputedFields(ctx, app, ")
+		if resultType.isList {
+			parts = append(parts, "result")
+		} else {
+			parts = append(parts, "[]*", resultType.name, "{result}")
+		}
+		parts = append(parts, ", ", selection, "); err != nil { return ", failure, " }\n}\n")
+	}
+	if relations {
+		parts = append(parts, "if ", present, " && has", resultType.name, "SelectedRelations(", selection,
+			") {\nif err := resolve", resultType.name, method, "Relations(ctx, app, result, ", selection,
+			"); err != nil { return ", failure, " }\n}\n")
+	}
+	return strings.Join(append(parts, "return ", returned, "\n}()"), "")
+}
+
+// API response fields are resolved at encoding time. A function or writeback
+// may receive additional business fields selected by its caller. Local load
+// batches resolve their own aggregates before returning individual rows.
+func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadProjection) (aggregates, relations bool) {
+	m := c.models[model]
+	if !modelHasComputedAggregates(m) {
+		return false, true
+	}
+	_, load := directLoadModel(expr)
+	if projection.client && (projection.clientSelection != nil || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
+		return !load, true
+	}
+	relations = projection.client
+	for _, path := range projection.columns {
+		if field := modelField(m, path[0]); field != nil && field.Computed != nil {
+			aggregates = !load
+		} else {
+			relations = true
+		}
+	}
+	return aggregates, relations
 }
 
 func (c *compiler) functionSelection(call *ast.CallExpr) string {

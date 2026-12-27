@@ -1,0 +1,243 @@
+package codegen
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
+)
+
+const businessAggregateSource = `
+model Entry @noTime {
+ id: Int @id
+ ledgerRef: String
+ amount: Int
+}
+model Ledger @noTime {
+ id: Int @id
+ ref: String @unique
+ entries: [Entry] @by(ref -> ledgerRef) @hidden
+ val balance: Int get @sum(entries.amount)
+ val quantity: Int get @count(entries)
+}
+fn lookup(id: Int): Ledger { return Ledger.find(id) }
+fn amount(row: Ledger): Int { return row.balance }
+api one(id: Int): Int {
+ val row = Ledger.find(id)
+ return row.balance + row.balance
+}
+api many(): [Int] { return Ledger.all().map { it.balance } }
+api forwarded(id: Int): Int { val row = lookup(id) return row.balance }
+api throughArgument(id: Int): Int { val row = Ledger.find(id) return amount(row) }
+api stored(id: Int): String { val row = Ledger.find(id) return row.ref }
+api response(id: Int): Ledger { return Ledger.find(id) }
+api both(id: Int): Ledger {
+ val row = Ledger.find(id)
+ if row.balance < 0 { throw error.NotFound }
+ return row
+}
+`
+
+func TestQueryBusinessAggregateDemand(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	functions := collectFunctionDeclarations(input)
+	selected := collectSelectionAwareFunctions(functions, models)
+	g := defaultGenerator()
+	for _, api := range input.Files[0].APIs {
+		var out strings.Builder
+		g.compileAPIBody(&out, api, models, nil, nil, functions, selected)
+		code := out.String()
+		switch api.Name {
+		case "stored", "response":
+			if strings.Contains(code, "resolveLedgerComputedFields") {
+				t.Errorf("%s added an early aggregation to a read without business demand: %s", api.Name, code)
+			}
+		case "forwarded":
+			if !strings.Contains(code, `Name: "balance"`) || strings.Contains(code, "resolveLedgerComputedFields") {
+				t.Errorf("forwarded result must be prepared by its source: %s", code)
+			}
+		default:
+			want := `Name: "balance"`
+			if api.Name == "both" {
+				want = `selection.EnsureField(req.Select, "balance")`
+			}
+			if strings.Count(code, "resolveLedgerComputedFields") != 1 ||
+				!strings.Contains(code, want) || strings.Contains(code, `Name: "quantity"`) {
+				t.Errorf("%s lost the single required aggregate at the query boundary: %s", api.Name, code)
+			}
+		}
+	}
+	var out strings.Builder
+	g.compileFunction(&out, functions["lookup"], models, nil, nil, functions, selected, nil, "")
+	if !strings.Contains(out.String(), "resolveLedgerComputedFields(ctx, app, []*Ledger{result}, _select)") {
+		t.Fatalf("function dropped its caller's aggregate demand: %s", out.String())
+	}
+}
+
+func TestAggregateLoaderBatches(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	g := defaultGenerator()
+	g.modelDeclarations = inferred.Models(input.Files)
+	for width := 0; width <= 2; width++ {
+		var out strings.Builder
+		if width == 0 {
+			g.generateExtendByPKBatchFunc(&out, "Ledger", false)
+		} else {
+			g.generateFKLoadBatchFunc(&out, loadCallInfo{
+				modelName: "Ledger", argNames: []string{"ref", "id"}[:width], argTypes: []string{"string", "int64"}[:width],
+			}, false)
+		}
+		code := out.String()
+		const call = "resolveLedgerComputedFields(ctx, app, rows, selected)"
+		if strings.Count(code, call) != 1 || strings.Index(code, call) > strings.Index(code, "for _, row := range rows") {
+			t.Errorf("loader width %d did not resolve aggregates once per batch: %s", width, code)
+		}
+	}
+}
+
+func TestQueryAggregateWriteback(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	body, read := &ast.Block{}, &ast.CallExpr{}
+	source := &loadDemand{model: "Ledger", paths: [][]string{nil, {"balance"}, {"balance"}, {"ref"}, {"missing"}}}
+	queries := queryDemands{read: {model: "Ledger"}}
+	w := &loadWritebacks{bodies: map[*ast.Block]queryDemands{body: {read: source}}}
+	w.merge(body, queries, models)
+	if paths := queries[read].paths; len(paths) != 1 || paths[0][0] != "balance" {
+		t.Fatalf("static writeback lost or widened an aggregate selection: %v", paths)
+	}
+}
+
+func TestAggregateProjectionThroughLoadedFunction(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+fn loadByID(id: Int): Ledger { Ledger.load(id) ?: throw error.NotFound }
+api apiLoad(id: Int): Ledger { return loadByID(id) }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	functions := collectFunctionDeclarations(input)
+	selected := collectSelectionAwareFunctions(functions, models)
+	g := defaultGenerator()
+	var out strings.Builder
+	g.compileFunction(&out, functions["loadByID"], models, nil, nil, functions, selected, nil, "")
+	if !strings.Contains(out.String(), "app.loaders.ExtendLedger.Load(ctx, id, _select)") {
+		t.Fatal("caller fields must reach a load batch without loading unrequested aggregates", out.String())
+	}
+}
+
+func TestAggregateReuseNeedsAnUnchangedQuery(t *testing.T) {
+	query := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Ledger"}, Field: "find"}}
+	row := &ast.ValStmt{Name: "row", Value: query}
+	out := &ast.ReturnStmt{Value: &ast.Ident{Name: "row"}}
+	for _, sample := range []struct {
+		name  string
+		stmts []ast.Stmt
+		want  *ast.CallExpr
+	}{
+		{"immutable", []ast.Stmt{row, out}, query},
+		{"implicit result", []ast.Stmt{row, &ast.ExprStmt{Expr: out.Value}}, query},
+		{"different result", []ast.Stmt{row, &ast.ExprStmt{Expr: &ast.Ident{Name: "row"}}}, nil},
+		{"empty", nil, nil},
+		{"pure neighbor", []ast.Stmt{row, &ast.ValStmt{Name: "n", Value: &ast.Literal{Value: "1"}}, out}, query},
+		{"return outside block", []ast.Stmt{row}, nil},
+		{"branch assignment", []ast.Stmt{row, &ast.IfStmt{Condition: &ast.Ident{Name: "flag"}, Then: &ast.Block{Stmts: []ast.Stmt{&ast.AssignStmt{}}}}, out}, nil},
+		{"outer parameter", []ast.Stmt{out}, nil},
+		{"intervening call", []ast.Stmt{row, &ast.ExprStmt{Expr: query}, out}, nil},
+		{"replaced binding", []ast.Stmt{row, &ast.ValStmt{Name: "other", Value: query}, out}, nil},
+	} {
+		if got := unchangedRead(&ast.Block{Stmts: sample.stmts}, out); got != sample.want {
+			t.Fatalf("%s: wrong SQL read identity: %v", sample.name, got)
+		}
+	}
+	if unchangedRead(nil, &ast.ReturnStmt{Value: &ast.ObjectExpr{}}) != nil {
+		t.Fatal("constructed object cannot use a query result")
+	}
+	c := &compiler{models: map[string]*ast.ModelDecl{"Ledger": {Name: "Ledger", Fields: []*ast.FieldDecl{{Type: &ast.TypeRef{Name: "Ledger"}}}}}}
+	if !c.returnsSelectedRead(&ast.FnDecl{Body: &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: query}}}}, "Ledger") ||
+		!c.returnsSelectedRead(&ast.FnDecl{Body: &ast.Block{Stmts: []ast.Stmt{row, out}}}, "Ledger") ||
+		c.returnsSelectedRead(&ast.FnDecl{Body: &ast.Block{Stmts: []ast.Stmt{out}}}, "Ledger") {
+		t.Fatal("only a known unmodified query can forward a fresh response")
+	}
+	self := &ast.CallExpr{Func: &ast.Ident{Name: "loop"}}
+	c.functions = map[string]*ast.FnDecl{"loop": {Body: &ast.Block{Stmts: []ast.Stmt{&ast.ReturnStmt{Value: self}}}}}
+	c.selectionFunctions = map[string]bool{"loop": true}
+	if c.returnsSelectedRead(c.functions["loop"], "Ledger") ||
+		c.returnsSelectedRead(nil, "Ledger") ||
+		c.returnsSelectedRead(&ast.FnDecl{Body: &ast.Block{Stmts: []ast.Stmt{row}}}, "Ledger") {
+		t.Fatal("recursion and unresolved function bodies cannot prove freshness")
+	}
+}
+
+func TestAggregateKeepsStoredRelationsAndValueRepresentation(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	var buf strings.Builder
+	c := &compiler{b: &buf, models: inferred.Models(input.Files)}
+	aggregate, relations := c.queryHydration(&ast.CallExpr{}, "Ledger", loadProjection{columns: [][]string{{"balance"}, {"entries", "id"}}})
+	if !aggregate || !relations {
+		t.Fatal("aggregate and related values must be prepared together")
+	}
+	c.writeReturnByType("row", valType{name: "Ledger", isModel: true, isValue: true})
+	if !strings.Contains(buf.String(), "[]*Ledger{&row}") {
+		t.Fatal(buf.String())
+	}
+}
+
+func TestAggregateFreshnessAcrossFunctionCalls(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+fn forward(id: Int): Ledger { return lookup(id) }
+fn localRow(id: Int): Ledger { val row = Ledger.find(id) return row }
+fn localBatch(id: Int): Ledger { val row = Ledger.load(id) ?: throw error.NotFound
+ row }
+fn refresh(id: Int): Ledger {
+ val row = Ledger.find(id)
+ val other = Ledger.find(id)
+ return row
+}
+fn fallback(id: Int): Ledger {
+ if id == 0 { return Ledger.find(1) }
+ return Ledger.find(id)
+}
+api queryEarly(id: Int): Ledger {
+ val row = Ledger.find(id)
+ if row.balance == 7 { return row }
+ return row
+}
+api queryForward(id: Int): Ledger { return forward(id) }
+api queryRow(id: Int): Ledger { return localRow(id) }
+api queryBatch(id: Int): Ledger { return localBatch(id) }
+api queryRefresh(id: Int): Ledger { return refresh(id) }
+api queryFallback(id: Int): Ledger { return fallback(id) }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	functions := collectFunctionDeclarations(input)
+	selected := collectSelectionAwareFunctions(functions, models)
+	g := defaultGenerator()
+	for _, api := range input.Files[0].APIs {
+		if !strings.HasPrefix(api.Name, "query") {
+			continue
+		}
+		var out strings.Builder
+		g.compileAPIBody(&out, api, models, nil, nil, functions, selected)
+		want := api.Name == "queryRefresh" || api.Name == "queryFallback"
+		if got := strings.Contains(out.String(), "resolveLedgerComputed("); got != want {
+			t.Errorf("%s: response query %v, want %v", api.Name, got, want)
+		}
+	}
+}

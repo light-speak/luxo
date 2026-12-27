@@ -930,7 +930,7 @@ func writeAppTransaction(b *strings.Builder, models []string, hasLoaders bool) {
 	}
 	if hasLoaders {
 		b.WriteString("\t\tif a.loaders.rebind != nil {\n")
-		b.WriteString("\t\t\ttxApp.loaders = a.loaders.rebind(&txApp)\n")
+		b.WriteString("\t\t\ttxApp.SetLoaders(a.loaders.rebind(&txApp))\n")
 		b.WriteString("\t\t\tif txApp.loaders.rebind == nil { txApp.loaders = txApp.loaders.WithTransactionFactory(a.loaders.rebind) }\n")
 		b.WriteString("\t\t\tif txApp.loaders.transactionFactoryRequired() { return fmt.Errorf(\"luxo: transaction factory returned modified DataLoader bindings\") }\n")
 		b.WriteString("\t\t}\n")

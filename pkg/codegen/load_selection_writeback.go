@@ -335,11 +335,11 @@ func (writebacks *loadWritebacks) merge(body *ast.Block, queries queryDemands, m
 			continue
 		}
 		for _, path := range propagated.paths {
-			if len(path) < 2 {
+			if len(path) == 0 {
 				continue
 			}
 			field := modelField(models[query.model], path[0])
-			if field != nil && field.Computed == nil && field.Type != nil && models[field.Type.Name] != nil {
+			if field != nil && (field.Computed != nil || len(path) >= 2 && field.Type != nil && models[field.Type.Name] != nil) {
 				if !slices.ContainsFunc(query.paths, func(existing []string) bool { return slices.Equal(path, existing) }) {
 					query.paths = append(query.paths, path)
 				}
