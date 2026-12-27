@@ -145,6 +145,29 @@ api afterContainerHelper(id: Int): Statement {
 	}
 }
 
+func TestAggregateDeferralBelongsToTheRead(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+"\ntype Summary { target: Ledger }\n")
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	g := defaultGenerator().withModelReferences(input)
+	c := &compiler{generator: g, models: inferred.Models(input.Files), clientSelection: "req.Select"}
+	plan := aggregatePlanner{generationTypes: c.generationTypes(), root: &ast.TypeRef{Name: "Summary"}}
+	handler, helper := &ast.CallExpr{}, &ast.CallExpr{}
+	read := &loadDemand{model: "Ledger"}
+	read.addClientPath(nil, []string{"target"})
+	// The same client path can be used by a response and a business read.
+	business := *read
+	plan.collectOne(handler, read, true)
+	plan.collectOne(helper, &business, false)
+	if !c.deferQueryResponseAggregates(handler, read.model, projectionForDemand(read, nil)) {
+		t.Fatal("response must refresh its aggregate after a write")
+	}
+	if c.deferQueryResponseAggregates(helper, business.model, projectionForDemand(&business, nil)) {
+		t.Fatal("planning the response also deferred an independent business read")
+	}
+}
+
 func TestAggregatePlannerRejectsUnprovenPaths(t *testing.T) {
 	input := analyzePermissionFixture(t, businessAggregateSource+`
 type Summary { target: Ledger label: String }
@@ -167,15 +190,16 @@ sealed Outcome { Valid(value: Ledger) Skipped }
 		{response: []string{"target", "id"}},
 	}}
 	// A partially known path cannot defer all of the original query's fields.
+	partial := &loadDemand{client: true, model: "Ledger", clientSelection: paths}
 	plan.collect(queryDemands{
-		&ast.CallExpr{}: {client: true, model: "Ledger", clientSelection: paths},
+		&ast.CallExpr{}: partial,
 		&ast.CallExpr{}: {client: true, model: "Ledger"},
 		&ast.CallExpr{}: {client: true, model: "Entry"},
 		&ast.Ident{}:    {client: true, model: "Summary"},
 		&ast.CallExpr{Func: &ast.Ident{Name: "external"}}: {client: true, model: "Summary"},
 		&ast.Ident{Name: "local"}:                         {model: "Ledger"},
 	}, true)
-	if paths.responseOnly || len(plan.paths) != 1 || plan.paths[0].fields[0].accessor != ".Target" {
+	if partial.responseOnly || len(plan.paths) != 1 || plan.paths[0].fields[0].accessor != ".Target" {
 		t.Fatalf("invalid or unknown projection was treated as complete: %+v", plan.paths)
 	}
 	if !plan.add([]string{"target"}, "Ledger") || len(plan.paths) != 1 {

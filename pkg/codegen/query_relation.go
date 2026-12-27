@@ -170,7 +170,7 @@ func (c *compiler) deferQueryResponseAggregates(expr ast.Expr, model string, pro
 		return false
 	}
 	if projection.clientSelection != nil {
-		return projection.clientSelection.responseOnly
+		return projection.responseOnly
 	}
 	return c.deferAggregates && !c.inFunction && c.api != nil && c.api.ReturnType != nil && c.api.ReturnType.Name == model
 }
@@ -184,7 +184,7 @@ func (c *compiler) queryHydration(expr ast.Expr, model string, projection loadPr
 		return false, true
 	}
 	_, load := directLoadModel(expr)
-	if projection.client && ((projection.clientSelection != nil && !projection.clientSelection.responseOnly) || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
+	if projection.client && ((projection.clientSelection != nil && !projection.responseOnly) || c.clientSelection == functionSelectionParameter || c.generator.writebackFields(expr) != "") {
 		return !load, true
 	}
 	relations = projection.client

@@ -14,13 +14,13 @@ import (
 type loadProjection struct {
 	logic           string
 	client          bool
+	responseOnly    bool
 	columns         [][]string
 	clientSelection *loadClientSelection
 }
 
 type loadClientSelection struct {
-	paths        []loadClientPath
-	responseOnly bool
+	paths []loadClientPath
 }
 
 type loadClientPath struct{ source, response []string }
@@ -33,11 +33,17 @@ func (projection loadProjection) singleColumn() string {
 }
 
 func projectionForDemand(demand *loadDemand, paths [][]string) loadProjection {
-	logic := "nil"
+	projection := demand.clientProjection()
+	projection.columns = paths
+	projection.logic = "nil"
 	if !demand.whole {
-		logic = compileSelectionLiteral(paths)
+		projection.logic = compileSelectionLiteral(paths)
 	}
-	return loadProjection{logic: logic, client: demand.client, columns: paths, clientSelection: demand.clientSelection}
+	return projection
+}
+
+func (demand *loadDemand) clientProjection() loadProjection {
+	return loadProjection{client: demand.client, responseOnly: demand.responseOnly, clientSelection: demand.clientSelection}
 }
 
 // Batch functions receive immutable selection metadata. Bind fixed projections
@@ -75,6 +81,7 @@ type loadDemand struct {
 	client          bool
 	whole           bool
 	stored          bool // This invocation assigns the source to a caller-visible field.
+	responseOnly    bool // This read can defer client aggregates until the response.
 	object          *loadObject
 	clientSelection *loadClientSelection
 }
@@ -270,8 +277,8 @@ func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr)
 		return
 	}
 	// A SQL terminal needs column paths, never a generated selection tree.
-	projection := loadProjection{columns: pruneSelectionPrefixes(demand.paths),
-		client: demand.client, clientSelection: demand.clientSelection}
+	projection := demand.clientProjection()
+	projection.columns = pruneSelectionPrefixes(demand.paths)
 	declaration := c.models[model]
 	if !projection.client && c.writeStoredColumns(b, declaration, projection.columns) {
 		return

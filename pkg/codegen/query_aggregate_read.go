@@ -38,7 +38,7 @@ func (c *compiler) readSelection(expr *ast.CallExpr, demand *loadDemand, project
 	var nested []responseAggregate
 	key := demand.model
 	if modelHasComputedAggregates(c.models[key]) {
-		if !c.deferQueryResponseAggregates(expr, key, loadProjection{client: demand.client, clientSelection: demand.clientSelection}) {
+		if !c.deferQueryResponseAggregates(expr, key, demand.clientProjection()) {
 			return projectionSelection(projection, client)
 		}
 	} else {

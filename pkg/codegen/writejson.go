@@ -80,6 +80,9 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 	g = depthContext.withCodecDepthNames(result, importDecls)
 	writers.GeneratorContext = *g
 	var input strings.Builder
+	// Each declaration emits both an object reader and a list reader, even
+	// when all fields are hidden. Reserve their fixed boilerplate together.
+	input.Grow(initialSourceSize(1024 * int64(len(importDecls))))
 	identityObjects := identityObjectNames(result, importDecls)
 	for _, declaration := range importDecls {
 		g.generateReadJSONInput(&input, declaration, enums)

@@ -62,15 +62,19 @@ func (c *compiler) planAPIQueries() {
 	}
 	c.querySelections = sites.analyzeQueries(c.api.Body, result, c.models, c.functions)
 	c.generator.queryWritebacks.merge(c.api.Body, c.querySelections, c.models)
-	c.queryRelations = c.querySelections.relations(c.models)
-	if !c.deferAggregates || len(c.querySelections) == 0 {
-		return
+	// Finish per-read decisions before taking the relation projections.
+	if c.deferAggregates && len(c.querySelections) != 0 {
+		c.planResponseAggregates(sites)
 	}
+	c.queryRelations = c.querySelections.relations(c.models)
+}
+
+func (c *compiler) planResponseAggregates(sites aggregateSites) {
 	c.responseAggregates = &aggregateResponsePlan{}
 	if len(sites) == 0 {
 		return
 	}
-	plan := aggregatePlanner{generationTypes: c.generationTypes(), functions: c.functions, root: result}
+	plan := aggregatePlanner{generationTypes: c.generationTypes(), functions: c.functions, root: c.api.ReturnType}
 	plan.collect(c.querySelections, true)
 	c.responseAggregates.returns = make(map[ast.Expr][]responseAggregate, len(sites))
 	// Without a writeback the client demand is the union of the return sites.
@@ -152,7 +156,7 @@ func (p *aggregatePlanner) collectOne(expr ast.Expr, demand *loadDemand, handler
 	// Leave business columns in the original read. The SQL projection
 	// still fetches the keys required by the final grouped lookup.
 	if complete && handler {
-		selection.responseOnly = true
+		demand.responseOnly = true
 	}
 }
 
