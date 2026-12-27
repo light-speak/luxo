@@ -3258,6 +3258,16 @@ final _schema = <String, Object>{
       'returnType': 'Payload',
       'returnList': true,
       'paginated': true,
+      'query': {
+        'filters': [
+          {
+            'field': 'id',
+            'type': 'Int',
+            'operators': ['eq'],
+          },
+        ],
+        'sorters': ['id'],
+      },
       'params': [
         {'id': 7, 'name': 'page', 'type': 'Int', 'hasDefault': true},
         {'id': 9, 'name': 'pageSize', 'type': 'Int', 'hasDefault': true},

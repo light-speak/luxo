@@ -1,6 +1,6 @@
 import { stripTypeScriptTypes } from 'node:module'
 import { expect, it } from 'vitest'
-import { prepareSelection, type LuxoSchema } from '@luxojs/client'
+import { jsonRequestFields, prepareSelection, type LuxoSchema } from '@luxojs/client'
 import { analyzeAndTransform, analyzeVerifiedCalls } from './analyzer'
 
 const schema: LuxoSchema = {
@@ -58,12 +58,12 @@ it.each([false, true])('delivers the projected relation and retains observer ide
   }`
   const output = analyzeAndTransform(source, 'stream.ts', schema, prepared)!
   const code = stripTypeScriptTypes(output.replace(/^import .*\n/gm, ''), { mode: 'strip' })
-  const create = new Function('$luxoSelectionPrepare', code + '\nreturn watch') as
-    (prepare: typeof prepareSelection) => (client: object, consume: (name: string) => void, observer: object) => Promise<() => void>
+  const create = new Function('$luxoSelectionPrepare', '$luxoSelectionFields', code + '\nreturn watch') as
+    (prepare: typeof prepareSelection, fields: typeof jsonRequestFields) => (client: object, consume: (name: string) => void, observer: object) => Promise<() => void>
   const values: string[] = []
   const observer = { onComplete() {} }
   const cancel = () => {}
-  const result = await create(prepareSelection)({
+  const result = await create(prepareSelection, jsonRequestFields)({
     async subscribeUpdates(params: { $select: string | { text: string } }, onData: (update: { user?: { name: string } }) => void, actualObserver: object) {
       const selected = typeof params.$select === 'string' ? params.$select : params.$select.text
       const update = selected === 'user{name}' ? { user: { name: 'selected' } } : {}

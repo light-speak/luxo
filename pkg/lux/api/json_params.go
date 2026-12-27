@@ -19,7 +19,7 @@ func (r *APIRegistry) prepareJSONRequest(req *Request) error {
 		return nil
 	}
 	definition := r.apiDefinition(req.API)
-	if err := prepareJSONPagination(req, definition); err != nil {
+	if err := prepareJSONControls(req, definition); err != nil {
 		return err
 	}
 	params, err := r.encodeJSONRequestParams(req, definition)
@@ -38,15 +38,13 @@ func (r *APIRegistry) prepareJSONRequest(req *Request) error {
 	return nil
 }
 
-func prepareJSONPagination(req *Request, definition *schema.API) error {
+func prepareJSONControls(req *Request, definition *schema.API) error {
+	if field := rejectedQueryControl(definition, len(req.Filters), len(req.Sorters)); field != "" {
+		return queryControlError(definition, field)
+	}
 	if definition == nil || !definition.Paginated {
 		return nil
 	}
-	return preparePaginatedJSON(req, definition)
-}
-
-// Keep the schema predicate inlineable for ordinary JSON requests.
-func preparePaginatedJSON(req *Request, definition *schema.API) error {
 	if err := req.parseJSONPagination(); err != nil {
 		return err
 	}

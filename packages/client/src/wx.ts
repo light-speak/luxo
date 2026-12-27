@@ -7,7 +7,7 @@ import { JSONParamValidator } from './json-params'
 import { JSONEnvelopeSource, JSONResourceError } from './json-resource'
 import type { JSONResourcePlan } from './json-resource'
 import { snapshotAPISchema } from './schema-runtime'
-import { requestJSON, staticJSONParameters, generatedJSONParameters } from './request'
+import { jsonRequestBody, staticJSONParameters, generatedJSONParameters } from './request'
 import type { RequestParameters, RequestEncoder, RequestValues } from './request'
 
 interface WxRequestOptions {
@@ -144,15 +144,15 @@ export class WxTransport implements Transport {
     const jsonParams = this.jsonParams
     return this.mode === 'binary'
       ? this.callBinary(api, undefined, signal, encodeStaticRequestBody(meta, codec, params))
-      : this.callJSON(api, params, signal, staticJSONParameters(codec, params), jsonParams)
+      : this.callJSON(api, params, signal, staticJSONParameters(codec, params, meta), jsonParams, meta)
   }
 
-  private callJSON<T>(api: string, params: RequestParameters | undefined, signal: AbortSignal | undefined, prepared?: string, jsonParams = this.jsonParams): Promise<T> {
+  private callJSON<T>(api: string, params: RequestParameters | undefined, signal: AbortSignal | undefined, prepared?: string, jsonParams = this.jsonParams, meta = this.schema[api]): Promise<T> {
     const responsePlan = jsonParams.response(api)
     const fragment = prepared ?? generatedJSONParameters(params)
     let body: string
     if (fragment === undefined) {
-      const values = { $api: api, ...jsonParams.prepare(api, requestJSON(params)) }
+      const values = { $api: api, ...jsonRequestBody(params, meta) }
       values.$api = api
       body = jsonParams.encode(api, values)
     } else body = jsonParams.validateEncoded(api, '{"$api":' + encodeLuxoJSON(api) + fragment + '}')

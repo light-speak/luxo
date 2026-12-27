@@ -70,7 +70,7 @@ const filters = [LuxoQuery_listUsers.count_eq(9007199254740993n)]
 const sorters = [LuxoQuery_listUsers.count_desc()]
 ```
 
-Pass these values to the generated API's `$filters` / `$sorters` arguments. Helpers come from the API's advertised capabilities, not all fields on its return model. Only advertised operators are generated. Dynamic controls remain available; the server still validates every query. These helpers do not perform runtime Schema lookup.
+Pass these values to the generated `$filters` / `$sorters` arguments. The SDK generates each argument independently, only when the API advertises it in the Schema. A paginated API may support neither. The helpers cover the advertised fields and operators without a runtime Schema lookup. The server also checks dynamic requests and rejects unsupported filters or sort keys.
 
 ## Install
 

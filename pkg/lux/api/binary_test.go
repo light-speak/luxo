@@ -1731,6 +1731,84 @@ func TestAPIRegistryRejectsInvalidSchemaPaginationDefaults(t *testing.T) {
 	}
 }
 
+func TestRequestControlsRespectQueryCapabilities(t *testing.T) {
+	filters := []schema.QueryFilter{{Field: "label", Type: "String", Operators: []string{"eq"}}}
+	sorters := []string{"rank"}
+	for _, tc := range []struct {
+		name             string
+		query            *schema.QueryCapabilities
+		filters, sorters bool
+	}{
+		{"custom", nil, false, false},
+		{"empty", &schema.QueryCapabilities{}, false, false},
+		{"filter", &schema.QueryCapabilities{Filters: filters}, true, false},
+		{"sort", &schema.QueryCapabilities{Sorters: sorters}, false, true},
+		{"both", &schema.QueryCapabilities{Filters: filters, Sorters: sorters}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewAPIRegistry()
+			reg.Register("listParcels", 1)
+			s := schema.New()
+			s.RegisterAPI(&schema.API{ID: 1, Name: "listParcels", Paginated: true, Query: tc.query})
+			if err := reg.SetSchema(s); err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				name     string
+				params   map[string]any
+				accepted bool
+			}{
+				{"plain", nil, true},
+				{"empty", map[string]any{"$filters": []Filter{}, "$sorters": []Sorter{}}, true},
+				{"filters", map[string]any{"$filters": []Filter{{Field: "label", Operator: "eq", Value: "red"}}}, tc.filters},
+				{"sorters", map[string]any{"$sorters": []Sorter{{Field: "rank", Order: "asc"}}}, tc.sorters},
+			} {
+				t.Run(test.name, func(t *testing.T) { checkQueryControls(t, reg, test.params, test.accepted) })
+			}
+		})
+	}
+}
+
+func checkQueryControls(t *testing.T, reg *APIRegistry, params map[string]any, accepted bool) {
+	t.Helper()
+	binary := mustEncodeBinaryRequest(t, 1, nil, params, nil)
+	_, err := reg.ParseBinaryRequest(binary)
+	if (err == nil) != accepted {
+		t.Errorf("Binary: want accepted=%v, got %v", accepted, err)
+	}
+	data := map[string]any{"$api": "listParcels"}
+	for key, value := range params {
+		data[key] = value
+	}
+	body, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []struct {
+		name    string
+		prepare func(*Request) error
+	}{
+		{"local JSON", reg.prepareLocalJSONRequest},
+		{"forwarded JSON", reg.prepareJSONRequest},
+	} {
+		req, err := ParseRequest(makeReq(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := path.prepare(req); (err == nil) != accepted {
+			t.Errorf("%s: want accepted=%v, got %v", path.name, accepted, err)
+		}
+		if !accepted && (req.BinaryRequest() != nil || req.BinaryParams() != nil) {
+			t.Errorf("%s: unsupported request was prepared", path.name)
+		}
+		if accepted && req.BinaryRequest() != nil {
+			if _, err := reg.ParseBinaryRequest(req.BinaryRequest()); err != nil {
+				t.Fatalf("forwarding: %v", err)
+			}
+		}
+	}
+}
+
 func TestBinaryRequestRoundTripsFiltersAndSorters(t *testing.T) {
 	reg := NewAPIRegistry()
 	reg.Register("listUsers", 1)

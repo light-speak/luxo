@@ -123,6 +123,7 @@ post.comments.forEach(c => {
 - Stream callback payloads: `subscribeLiveUsers(params, user => user.name, observer)`
 - Destructuring: `const { name, email } = await client.getUser({ id: 1n })`
 - Spread tuples: `client.getUser(...args)` retain argument order, options and an explicit `$select`
+- Parameter objects keep the original receiver for getters. An explicit selection wins. If a dynamic `$select` returns `undefined`, the plugin supplies the inferred selection without mutating the input.
 - Type wrappers: `as`, `satisfies`, non-null assertions and parentheses preserve result and inline callback field tracking
 - Source modules: `.ts`, `.tsx`, `.mts`, `.cts`; JSX is parsed only in `.tsx`
 - Surrounding syntax: decorators, auto-accessors, const type parameters and resource declarations
@@ -139,6 +140,8 @@ below. Supply `$select` explicitly when a helper's field usage is not visible.
 `$select`。Luxo `Int`、`Duration` 参数使用 `bigint`，不要先转成 `Number`。
 展开元组调用保留参数顺序、options、流回调和显式 `$select`；仅为首个参数补充自动选择，
 不修改原元组或参数对象。不可见回调内的字段使用仍遵循有界显式投影规则。
+传入参数对象时，getter 的 `this` 仍指向原对象。优先使用显式选择，动态参数的 `$select`
+返回 `undefined` 时才补入推导结果。
 订阅的 observer 不影响 onData 推断；内联回调的类型包裹同样保留字段选择。
 
 ### Code generation / 代码生成

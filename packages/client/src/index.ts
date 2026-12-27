@@ -1,7 +1,7 @@
 export { PreparedSelection, prepareSelection } from './selection'
 export { FetchTransport, WsTransport, encodeBinaryBody, encodeStaticRequestBody, encodeJSONParam, utf8Length } from './transport'
 export { WxTransport } from './wx'
-export { GeneratedRequest, JSONRequestWriter } from './request'
+export { GeneratedRequest, JSONRequestWriter, jsonRequestFields, readRequestControl } from './request'
 export type { RequestParameters, RequestEncoder, RequestValues } from './request'
 export { LuxoError } from './error'
 export { UnknownEnumValue, enumRawValue } from './enum'

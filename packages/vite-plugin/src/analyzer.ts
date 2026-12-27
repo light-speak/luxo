@@ -2,7 +2,7 @@ import { parse } from '@babel/parser'
 import traverse, { type Binding, type NodePath } from '@babel/traverse'
 import * as t from '@babel/types'
 import type { LuxoAPI, LuxoField, LuxoModel, LuxoSchema, LuxoTypeDecl } from '@luxojs/client'
-import { schemaEntry } from './codegen-response'
+import { inheritedObjectFields, schemaEntry } from './codegen-response'
 
 const MAX_NESTING_DEPTH = 5
 const ARRAY_CALLBACKS = new Set(['every', 'filter', 'find', 'flatMap', 'forEach', 'map', 'some'])
@@ -150,20 +150,34 @@ function collectTextEdits(code: string, ast: t.File, state: AnalysisState, prepa
   let prefix = '$luxoSelection'
   while (code.includes(prefix)) prefix += '_'
   const plans: string[] = []
-  let spread = false
-  const expression = (selection: string, spreadArgs: boolean): string => {
-    spread ||= spreadArgs
+  let helpers: Map<LuxoAPI, { name: string; spread: boolean }> | undefined
+  const parameters = (api: LuxoAPI, spread: boolean): string => {
+    helpers ??= new Map()
+    let helper = helpers.get(api)
+    if (!helper) {
+      helper = { name: helpers.size ? prefix + helpers.size : prefix, spread }
+      helpers.set(api, helper)
+    } else {
+      helper.spread ||= spread
+    }
+    return helper.name
+  }
+  const expression = (selection: string): string => {
     if (!preparedSelections) return `'${selection}'`
     const name = `${prefix}${plans.length}`
     plans.push(`const ${name} = ${prefix}Prepare(${JSON.stringify(selection)});`)
     return name
   }
-  const edits = state.usages.flatMap(usage => createSelectionEdit(usage, state.schema, expression, `${prefix}Args`))
-  if (plans.length || spread) {
+  const edits = state.usages.flatMap(usage => createSelectionEdit(usage, state.schema, expression, parameters))
+  if (plans.length || helpers) {
     const directives = ast.program.directives
     const point = directives.at(-1)?.end ?? ast.program.interpreter?.end ?? 0
-    const imports = plans.length ? `import { prepareSelection as ${prefix}Prepare } from '@luxojs/client';\n` : ''
-    const helper = spread ? spreadArgumentHelper(`${prefix}Args`) : ''
+    let imports = plans.length ? `import { prepareSelection as ${prefix}Prepare } from '@luxojs/client';\n` : ''
+    let helper = ''
+    if (helpers) {
+      imports += `import { jsonRequestFields as ${prefix}Fields } from '@luxojs/client';\n`
+      for (const [api, { name, spread }] of helpers) helper += parameterHelper(name, api, spread, prefix)
+    }
     edits.push({ start: point, end: point, replacement: `\n${imports}${plans.join('\n')}\n${helper}` })
   }
   if (edits.length === 0) return null
@@ -1003,7 +1017,7 @@ function unwrapExpression(path: NodePath<t.Node>): NodePath<t.Node> {
 }
 
 function createSelectionEdit(
-  usage: CallUsage, schema: LuxoSchema, expression: (text: string, spreadArgs: boolean) => string, spreadHelper: string,
+  usage: CallUsage, schema: LuxoSchema, expression: (text: string) => string, parameters: (api: LuxoAPI, spread: boolean) => string,
 ): TextEdit[] {
   if (hasManualSelection(usage.call)) return []
   if (usage.escaped) addSafeProjection(usage.tree, usage.api.returnType ?? '', schema)
@@ -1014,11 +1028,11 @@ function createSelectionEdit(
   warnDeepSelection(usage.api.name, usage.tree)
 
   const first = usage.call.arguments[0]
-  const value = expression(selection, t.isSpreadElement(first))
+  const value = expression(selection)
   if (!first) return insertEmptyParams(usage.call, value)
   if (t.isObjectExpression(first)) return mergeObjectParams(first, value)
-  if (t.isSpreadElement(first)) return wrapSpreadArguments(usage.call, first, value, spreadHelper)
-  return wrapDynamicParams(first, value)
+  if (t.isSpreadElement(first)) return wrapSpreadArguments(usage.call, first, value, `${parameters(usage.api, true)}Args`)
+  return wrapDynamicParams(first, value, `${parameters(usage.api, false)}Params`)
 }
 
 // Collect the whole argument list once; an initial empty spread must not shift
@@ -1033,9 +1047,93 @@ function wrapSpreadArguments(call: t.CallExpression, first: t.SpreadElement, sel
   ]
 }
 
-function spreadArgumentHelper(name: string): string {
-  return `function ${name}<S, P extends object, R extends unknown[]>(selection: S, ...args: [P?, ...R]) {
-  const params = { $select: selection, ...(args[0] as P) };
+// A request may use a Bytes value for its capacity hint before writing it.
+// Cache even undefined, but only for this invocation and after first use.
+function bytesReader(key: string, index: number): string {
+  return `  #read${index} = false;
+  #data${index}: unknown;
+  #bytes${index}() {
+    if (!this.#read${index}) {
+      this.#data${index} = this.#values[${key}];
+      this.#read${index} = true;
+    }
+    return this.#data${index};
+  }\n`
+}
+
+// Carry explicit extra controls through to server validation. Only an API
+// declaring a control should evaluate it on a shared criteria prototype.
+function queryGetter(key: '$filters' | '$sorters', declared: number | undefined): string {
+  const source = `this.#values["${key}"]`
+  const read = declared ? source : `({}).hasOwnProperty.call(this.#values, "${key}") ? ${source} : void 0`
+  return `  get ${key}() { return ${read} }\n`
+}
+
+// Omitted arguments must stay absent. Evaluate each getter exactly once, in
+// declaration order, before reading the selection and the two query controls.
+function jsonViewField(name: string, read: string, index: number): string {
+  const key = JSON.stringify(name)
+  const value = `field${index}`
+  const write = inheritedObjectFields.has(name)
+    ? `globalThis.Object.defineProperty(result, ${key}, { value: ${value}, enumerable: true })`
+    : `result[${key}] = ${value}`
+  return `    const ${value} = ${read};\n    if (${value} !== void 0) ${write};\n`
+}
+
+// Prototype accessors keep the original receiver and evaluate after later
+// arguments. Materialize own properties only when the JSON transport asks.
+function parameterHelper(prefix: string, api: LuxoAPI, spread: boolean, root: string): string {
+  let getters = ''
+  let own = ''
+  let fields = ''
+  for (const [index, { name, type, isList }] of (api.params ?? []).entries()) {
+    const key = JSON.stringify(name)
+    let read = `this.#values[${key}]`
+    if (type === 'Bytes' && !isList) {
+      getters += bytesReader(key, index)
+      read = `this.#bytes${index}()`
+    }
+    if (inheritedObjectFields.has(name)) {
+      own += `    if (({}).hasOwnProperty.call(source, ${key})) {
+      globalThis.Object.defineProperty(this, ${key}, { get: () => ${read} });
+    }\n`
+      fields += jsonViewField(name, `({}).hasOwnProperty.call(this, ${key}) ? ${read} : void 0`, index)
+    } else {
+      getters += `  get [${key}]() { return ${read} }\n`
+      fields += jsonViewField(name, `this[${key}]`, index)
+    }
+  }
+  getters += queryGetter('$filters', api.query?.filters?.length)
+  getters += queryGetter('$sorters', api.query?.sorters?.length)
+  const helper = `class ${prefix}Values {
+  #values: { readonly [key: string]: unknown };
+  #fallback: unknown;
+  constructor(selection: unknown, source: object) {
+    this.#values = source as { readonly [key: string]: unknown };
+    this.#fallback = selection;
+${own}  }
+  get $select() {
+    const selected = this.#values["$select"];
+    return selected === void 0 ? this.#fallback : selected;
+  }
+${getters}  [${root}Fields]() {
+    const result: { [key: string]: unknown } = { $select: void 0 };
+${fields}    const selected = this.$select;
+    result["$select"] = selected === this.#fallback && typeof selected !== 'string' ? (selected as { text: string }).text : selected;
+    const filters = this.$filters;
+    if (filters !== void 0) result["$filters"] = filters;
+    const sorters = this.$sorters;
+    if (sorters !== void 0) result["$sorters"] = sorters;
+    return result;
+  }
+}
+function ${prefix}Params<S, P extends object>(selection: S, source: P | undefined) {
+  const params: object = source == null ? { $select: selection } : new ${prefix}Values(selection, source);
+  return params as P & { $select: S };
+}\n`
+  if (!spread) return helper
+  return helper + `function ${prefix}Args<S, P extends object, R extends unknown[]>(selection: S, ...args: [P?, ...R]) {
+  const params = ${prefix}Params(selection, args[0]);
   args[0] = params;
   return args as [typeof params, ...R];
 }\n`
@@ -1163,11 +1261,12 @@ function mergeObjectParams(params: t.ObjectExpression, selection: string): TextE
 function wrapDynamicParams(
   params: t.Expression | t.SpreadElement | t.JSXNamespacedName | t.ArgumentPlaceholder,
   selection: string,
+  helper: string,
 ): TextEdit[] {
   if (params.start === null || params.start === undefined || params.end === null || params.end === undefined) return []
   return [
-    { start: params.start, end: params.start, replacement: `{ $select: ${selection}, ...(` },
-    { start: params.end, end: params.end, replacement: ') }' },
+    { start: params.start, end: params.start, replacement: `${helper}(${selection}, (` },
+    { start: params.end, end: params.end, replacement: '))' },
   ]
 }
 

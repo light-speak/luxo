@@ -1,5 +1,6 @@
 import type { LuxoAPI, LuxoField, LuxoParam, LuxoSchema } from '@luxojs/client'
 import { genJSONInputCodecs, genJSONParameters, jsonInputNames, needsStaticJSON } from './codegen-json-request'
+import { appendQueryFields, appendQueryTypes } from './codegen-query'
 import { genEmptySealedWriter, sealedFields } from './codegen-sealed'
 import { inputFieldSource, inputMemberType, isScalar, luxoTypeToTS, rejectOwnObjectMethod, schemaEntry } from './codegen-response'
 
@@ -17,7 +18,7 @@ export function genRequests(schema: LuxoSchema, inputName: InputName, staticEnco
   if (!apis.length) return out + 'export {}\n'
   const jsonAPIs = new Set(apis.filter(api => needsStaticJSON(api, schema)))
   const jsonInputs = jsonInputNames(schema, jsonAPIs)
-  const runtime = new Set(staticEncoding ? [] : ['GeneratedRequest'])
+  const runtime = new Set(staticEncoding ? [] : ['GeneratedRequest', 'readRequestControl'])
   const used = new Set<string>()
   const visit = (field: Field, nested: boolean, json: boolean): void => {
     if (field.type === 'Enum') runtime.add('enumRawValue')
@@ -33,8 +34,9 @@ export function genRequests(schema: LuxoSchema, inputName: InputName, staticEnco
     for (const child of fields) visit(child, true, jsonInputs.has(name))
   }
   for (const api of apis) for (const param of api.params ?? []) visit(param, false, jsonAPIs.has(api))
-  const types = ['Filter', 'Sorter', 'PreparedSelection']
-  if (staticEncoding) types.push('RequestEncoder')
+  const types = ['PreparedSelection']
+  appendQueryTypes(types, apis)
+  types.push(staticEncoding ? 'RequestEncoder' : 'RequestValues')
   if (!staticEncoding || used.size) types.push('Encoder')
   if (jsonAPIs.size) types.push('JSONRequestWriter')
   if (runtime.size) out += `import { ${Array.from(runtime).join(', ')} } from '@luxojs/client'\n`
@@ -60,7 +62,8 @@ function fieldType(field: Field, schema: LuxoSchema, inputName: InputName): stri
 function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, staticEncoding: boolean, staticJSON: boolean): string {
   const params = api.params ?? []
   const fields = params.map(p => `${JSON.stringify(p.name)}${p.hasDefault || (api.paginated && ['page', 'pageSize'].includes(p.name)) ? '?' : ''}: ${fieldType(p, schema, inputName)}`)
-  fields.push('$select?: string | PreparedSelection', '$filters?: Filter[]', '$sorters?: Sorter[]')
+  fields.push('$select?: string | PreparedSelection')
+  appendQueryFields(fields, api)
   if (staticEncoding) {
     let out = `export const ${requestClass(api)}: RequestEncoder<{ ${fields.join('; ')} }> = {\n  apiID: ${api.id},\n`
     out += capacityHint(api, true)
@@ -71,12 +74,13 @@ function genRequest(api: LuxoAPI, schema: LuxoSchema, inputName: InputName, stat
     return out + '}\n\n'
   }
   let out = `export class ${requestClass(api)} extends GeneratedRequest {\n  readonly apiID = ${api.id}\n`
-  out += `  private readonly values: { ${fields.join('; ')} } | undefined\n`
+  out += `  private readonly values: RequestValues & { ${fields.join('; ')} } | undefined\n`
   out += `  constructor(values?: { ${fields.join('; ')} }) { super(); this.values = values }\n`
   out += capacityHint(api)
   out += '  override get selection(): string | PreparedSelection | undefined { return this.values?.$select }\n'
-  out += '  override get filters(): readonly Filter[] | undefined { return this.values?.$filters }\n'
-  out += '  override get sorters(): readonly Sorter[] | undefined { return this.values?.$sorters }\n'
+  // Forward structurally compatible values so the server can check explicit controls.
+  out += `  override get filters(): RequestValues["$filters"] { return readRequestControl(this.values, '$filters'${api.query?.filters?.length ? ', true' : ''}) }\n`
+  out += `  override get sorters(): RequestValues["$sorters"] { return readRequestControl(this.values, '$sorters'${api.query?.sorters?.length ? ', true' : ''}) }\n`
   out += '  toJSONParameters(): { [key: string]: unknown } { return this.values ?? {} }\n'
   // Keep the public call signature even when there are no fields to write.
   if (!params.length) return out + '  writeParameters(enc: Encoder): void\n  writeParameters(): void {}\n}\n\n'

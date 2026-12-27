@@ -1641,8 +1641,8 @@ List<String> _unaryDeclarations(
     result.add('String? select');
     result.add(r'PreparedSelection? $selectionPlan');
   }
-  if (api.paginated)
-    result.addAll(['List<LuxoFilter>? filters', 'List<LuxoSorter>? sorters']);
+  if (_hasFilters(api)) result.add('List<LuxoFilter>? filters');
+  if (_hasSorters(api)) result.add('List<LuxoSorter>? sorters');
   return result;
 }
 
@@ -1658,8 +1658,10 @@ void _writeUnaryParams(StringBuffer b, LuxoAPI api, {required bool selection}) {
   if (selection) {
     b.writeln("      if (sel != null) r'\$select': sel,");
   }
-  if (api.paginated) {
+  if (_hasFilters(api)) {
     b.writeln("      if (filters != null) r'\$filters': filters,");
+  }
+  if (_hasSorters(api)) {
     b.writeln("      if (sorters != null) r'\$sorters': sorters,");
   }
 }

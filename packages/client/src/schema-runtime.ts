@@ -24,6 +24,8 @@ export function snapshotAPISchema(schema: Record<string, APISchema>): Record<str
       fields: api.fields && snapshots.fields(api.fields, `API ${name}`),
       types: api.types && snapshots.types(api.types),
       response: response && snapshotResponse(response, name),
+      queryFilters: Object.hasOwn(api, 'queryFilters') ? api.queryFilters : undefined,
+      querySorters: Object.hasOwn(api, 'querySorters') ? api.querySorters : undefined,
     })
     selectionSnapshots.add(snapshot)
     return [name, snapshot]

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/schema"
@@ -102,9 +103,15 @@ func TestPreparedJSONStructuredParamLifecycle(t *testing.T) {
 }
 
 func TestPreparedJSONClearsCacheOnLaterFailures(t *testing.T) {
-	for _, failure := range []string{"scalar", "missing", "filters", "sorters", "unregistered"} {
+	for _, failure := range []string{"scalar", "missing", "filters", "sorters", "unsupportedFilters", "unsupportedSorters", "unregistered"} {
 		t.Run(failure, func(t *testing.T) {
 			r := preparedParamRegistry()
+			if failure == "filters" || failure == "sorters" {
+				r.apiDefinition("create").Query = &schema.QueryCapabilities{
+					Filters: []schema.QueryFilter{{Field: "name", Type: "String", Operators: []string{"eq"}}},
+					Sorters: []string{"name"},
+				}
+			}
 			req := &Request{API: "create", Params: map[string]json.RawMessage{
 				"input": []byte(`{"name":"old"}`), "count": []byte(`42`),
 			}}
@@ -116,15 +123,22 @@ func TestPreparedJSONClearsCacheOnLaterFailures(t *testing.T) {
 				req.Params["count"] = []byte(`true`)
 			case "missing":
 				delete(req.Params, "count")
-			case "filters":
+			case "filters", "unsupportedFilters":
 				req.Filters = []Filter{{Field: "name", Operator: "invalid"}}
-			case "sorters":
+			case "sorters", "unsupportedSorters":
 				req.Sorters = []Sorter{{Field: "name", Order: "invalid"}}
 			case "unregistered":
 				req.API = "unregistered"
 			}
-			if err := r.prepareJSONRequest(req); (err == nil) != (failure == "unregistered") {
+			err := r.prepareJSONRequest(req)
+			if (err == nil) != (failure == "unregistered") {
 				t.Fatalf("prepare %s: %v", failure, err)
+			}
+			if (failure == "filters" || failure == "sorters") && !strings.Contains(err.Error(), "$"+failure+"[0]") {
+				t.Fatalf("invalid control did not reach its encoder: %v", err)
+			}
+			if strings.HasPrefix(failure, "unsupported") && !strings.Contains(err.Error(), "does not accept") {
+				t.Fatalf("undeclared control reached the encoder: %v", err)
 			}
 			if req.BinaryRequest() != nil || req.BinaryParams() != nil || req.paramNames != nil || req.paramCount != 0 || req.paramSet != 0 || req.paramNull != 0 {
 				t.Fatal("preparation retained canonical state")

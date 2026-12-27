@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Encoder } from './codec'
-import { GeneratedRequest, requestJSON, JSONRequestWriter, staticJSONParameters, generatedJSONParameters } from './request'
+import { GeneratedRequest, requestJSON, JSONRequestWriter, staticJSONParameters, generatedJSONParameters, jsonRequestFields } from './request'
 import { prepareSelection } from './selection'
 import type { RequestEncoder, RequestValues } from './request'
 import { FetchTransport, encodeBinaryBody, encodeStaticRequestBody } from './transport'
@@ -129,6 +129,18 @@ describe('static encoder with original parameters', () => {
     } }
     expect(encodeStaticRequestBody(guarded, checking, values)).toEqual(encodeBinaryBody(schema, values))
   })
+  it('encodes each computed query control once on the static Binary path', () => {
+    const filters: Filter[] = [{ field: 'id', op: 'eq', value: 42n }]
+    const sorters: Sorter[] = [{ field: 'id', order: 'desc' }]
+    const reads: string[] = []
+    const bytes = encodeStaticRequestBody(schema, codec, {
+      id: 42n,
+      get $filters() { reads.push('filters'); return filters },
+      get $sorters() { reads.push('sorters'); return sorters },
+    })
+    expect(bytes).toEqual(encodeBinaryBody(schema, { id: 42n, $filters: filters, $sorters: sorters }))
+    expect(reads).toEqual(['filters', 'sorters'])
+  })
   it('preserves exact integers, controls and independent output ownership', () => {
     for (const id of [0n, -(1n << 63n), (1n << 63n) - 1n]) {
       const values: Values = { id, $filters: [{ field: 'id', op: 'eq', value: id }], $sorters: [{ field: 'id', order: 'desc' }] }
@@ -249,6 +261,24 @@ describe('generated request boundary', () => {
     expect(requestJSON(dynamic)).toBe(dynamic)
     expect(requestJSON(undefined)).toBeUndefined()
   })
+  it('materializes a typed parameter view exactly once and only when JSON needs it', () => {
+    const read = vi.fn(() => ({ id: 42n, $select: prepareSelection('id') }))
+    class Input {
+      readonly [key: string]: unknown
+      get id() { return 42n }
+      [jsonRequestFields]() { return read() }
+    }
+    const input = new Input()
+    const legacy = new GetUserRequest(42n)
+    legacy.toJSONParameters = () => input
+    encodeBinaryBody(schema, legacy)
+    expect(read).not.toHaveBeenCalled()
+    expect(requestJSON(input)).toEqual({ id: 42n, $select: 'id' })
+    expect(requestJSON(legacy)).toEqual({ id: 42n, $select: 'id' })
+    expect(read).toHaveBeenCalledTimes(2)
+    const direct = { id: 1n, jsonRequestFields: 'ordinary' }
+    expect(requestJSON(direct)).toBe(direct)
+  })
   it('preserves control wire and validation on the typed request path', () => {
     class Controls extends GetUserRequest {
       override get filters(): Filter[] { return filters }
@@ -269,5 +299,103 @@ describe('generated request boundary', () => {
     filters.length = 0
     sorters.length = 101
     expect(() => encodeBinaryBody(schema, request)).toThrow()
+  })
+})
+
+describe('generated request controls with prototype getters', () => {
+  const meta = {
+    id: 7,
+    params: [{ name: 'id', type: 'Int', fieldID: 3 }],
+    queryFilters: true,
+    querySorters: true,
+  }
+  const codec: RequestEncoder<RequestValues & { id: bigint }> = {
+    apiID: 7,
+    initialCapacity: () => 64,
+    writeParameters(encoder, values) {
+      if (!values) throw new Error('missing request')
+      encoder.writeVarint(3)
+      encoder.writeSvarint(values.id)
+    },
+  }
+  const filters: Filter[] = [{ field: 'id', op: 'eq', value: 9007199254740993n }]
+  const sorters: Sorter[] = [{ field: 'id', order: 'desc' }]
+
+  it.each(['object', 'view', 'dynamic'] as const)('encodes each JSON getter once on the %s path', async kind => {
+    let ids = 0
+    let selections = 0
+    const values = Object.freeze({
+      get id() { return ++ids === 1 ? 41n : 42n },
+      get $select() { return ++selections === 1 ? 'id' : 'name' },
+    })
+    const transport = new FetchTransport('http://test.invalid', { mode: 'json' })
+    if (kind !== 'dynamic') transport.setSchema({ listUsers: meta })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('{"data":null}'))
+    try {
+      const input = kind !== 'view' ? values : Object.freeze({
+        get id(): bigint { throw new Error('must use the JSON view') },
+        [jsonRequestFields]() { return values },
+      })
+      if (kind === 'dynamic') await transport.call('listUsers', input)
+      else await transport.callGenerated('listUsers', codec, input)
+      expect(fetchMock.mock.lastCall?.[1]?.body).toBe('{"id":41,"$select":"id","$api":"listUsers"}')
+      expect([ids, selections]).toEqual([1, 1])
+    } finally { fetchMock.mockRestore() }
+  })
+
+  it.each(['binary', 'json'] as const)('encodes declared getters from the original receiver once in %s', async mode => {
+    const reads: string[] = []
+    class Criteria {
+      readonly [key: string]: unknown
+      #id = 9007199254740993n
+      get id() { reads.push('id'); return this.#id }
+      get $filters() { reads.push('filters'); return this.#id === filters[0].value ? filters : [] }
+      get $sorters() { reads.push('sorters'); return sorters }
+      get unrelated(): never { throw new Error('unrelated getter') }
+    }
+    const transport = new FetchTransport('http://test.invalid', { mode })
+    transport.setSchema({ listUsers: meta })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(mode === 'binary'
+      ? new Uint8Array([84]) : '{"data":null}'))
+    try {
+      await transport.callGenerated('listUsers', codec, Object.freeze(new Criteria()))
+      const body = fetchMock.mock.lastCall?.[1]?.body
+      if (mode === 'binary') expect(new Uint8Array(body as ArrayBuffer)).toEqual(encodeBinaryBody(meta, {
+        id: 9007199254740993n, $filters: filters, $sorters: sorters,
+      }))
+      else expect(body).toBe('{"id":9007199254740993,"$filters":[{"field":"id","op":"eq","value":9007199254740993}],"$sorters":[{"field":"id","order":"desc"}],"$api":"listUsers"}')
+      expect(reads).toEqual(['id', 'filters', 'sorters'])
+    } finally { fetchMock.mockRestore() }
+  })
+
+  it.each(['binary', 'json'] as const)('omits only undeclared inherited controls in %s', async mode => {
+    const target = { ...meta, queryFilters: false, querySorters: false }
+    const transport = new FetchTransport('http://test.invalid', { mode })
+    transport.setSchema({ listUsers: target })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(mode === 'binary'
+      ? new Uint8Array([84]) : '{"data":null}'))
+    let inheritedReads = 0
+    let ownReads = 0
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, '$filters')
+    const values = { id: 7n, get $sorters() { ownReads++; return sorters } }
+    try {
+      let pending: Promise<unknown>
+      try {
+        Object.defineProperty(Object.prototype, '$filters', {
+          configurable: true, get() { inheritedReads++; return filters },
+        })
+        pending = transport.callGenerated('listUsers', codec, values)
+      } finally {
+        if (previous) Object.defineProperty(Object.prototype, '$filters', previous)
+        else Reflect.deleteProperty(Object.prototype, '$filters')
+      }
+      await pending
+      const body = fetchMock.mock.lastCall?.[1]?.body
+      if (mode === 'binary') expect(new Uint8Array(body as ArrayBuffer)).toEqual(encodeBinaryBody(target, {
+        id: 7n, $sorters: sorters,
+      }))
+      else expect(body).toBe('{"id":7,"$sorters":[{"field":"id","order":"desc"}],"$api":"listUsers"}')
+      expect([inheritedReads, ownReads]).toEqual([0, 1])
+    } finally { fetchMock.mockRestore() }
   })
 })

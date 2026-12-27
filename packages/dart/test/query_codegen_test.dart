@@ -88,6 +88,43 @@ void main() {
           'returnType': 'Int',
           'returnList': true,
         },
+        for (final (id, name, query) in [
+          (
+            3,
+            'filterUsers',
+            {
+              'filters': [
+                {
+                  'field': 'id',
+                  'type': 'Int',
+                  'operators': ['eq'],
+                },
+              ],
+            },
+          ),
+          (
+            4,
+            'sortUsers',
+            {
+              'sorters': ['id'],
+            },
+          ),
+          (5, 'customPage', null),
+          (6, 'plainPage', <String, dynamic>{}),
+        ])
+          name: {
+            'id': id,
+            'name': name,
+            'module': 'user',
+            'returnType': 'User',
+            'returnList': true,
+            'paginated': true,
+            'params': [
+              {'id': 7, 'name': 'page', 'type': 'Int', 'hasDefault': true},
+              {'id': 9, 'name': 'pageSize', 'type': 'Int', 'hasDefault': true},
+            ],
+            if (query != null) 'query': query,
+          },
       },
     };
     final schema = LuxoSchema.fromJson(document);
@@ -116,11 +153,44 @@ Future<void> _runGenerated(Map<String, dynamic> document) async {
       key: 'test',
       outDir: directory.path,
     );
+    final client = File('${directory.path}/client.dart').readAsStringSync();
+    for (final (name, filters, sorters) in [
+      ('listUsers', true, true),
+      ('filterUsers', true, false),
+      ('sortUsers', false, true),
+      ('customPage', false, false),
+      ('plainPage', false, false),
+      ('custom', false, false),
+    ]) {
+      final method = RegExp(' $name\\([^\\n]*').firstMatch(client)!.group(0)!;
+      final request = client
+          .split('class _${name}Request extends GeneratedRequest {')[1]
+          .split('\nclass ')[0];
+      expect(method.contains('LuxoInt64? pageSize'), name != 'custom');
+      for (final (control, enabled) in [
+        ('filters', filters),
+        ('sorters', sorters),
+      ]) {
+        expect(method.contains('>? $control'), enabled, reason: name);
+        expect(request.contains('get $control =>'), enabled, reason: name);
+        expect(
+          request.contains("r'\$$control': $control"),
+          enabled,
+          reason: name,
+        );
+      }
+    }
     final probe = File('${directory.path}/main.dart')
       ..writeAsStringSync('''
+import 'client.dart' as generated;
 import 'queries.dart';
 import 'types.dart';
 import 'package:luxo_client/luxo_client.dart';
+void compileClientCalls(generated.LuxoClient client) {
+  client.filterUsers(filters: [LuxoQuery_filterUsers.id_eq(LuxoInt64.parse('1'))]);
+  client.sortUsers(sorters: [LuxoQuery_sortUsers.id_desc()]);
+  client.customPage(page: LuxoInt64.parse('2'));
+}
 void main() {
   final value = LuxoInt64.parse('9007199254740993');
   final filter = LuxoQuery_listUsers.id_eq(value);

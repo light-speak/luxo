@@ -385,6 +385,10 @@ class CodegenTest {
                 returnList = true,
                 paginated = true,
                 params = listOf(LuxoParam(7, "page", "Int", hasDefault = true), LuxoParam(9, "pageSize", "Int", hasDefault = true)),
+                query = LuxoQueryCapabilities(
+                    filters = listOf(LuxoQueryFilter("id", "Int", listOf("eq"))),
+                    sorters = listOf("id"),
+                ),
             ),
             "createSnapshot" to LuxoAPI(
                 id = 11,
@@ -938,6 +942,48 @@ class CodegenTest {
         assertContains(client, "suspend fun createPayload(input: CreateInput, note: String?, caption: LuxoOptional<String> = LuxoOptional.Absent, select: String? = null, `\$selectionPlan`: PreparedSelection? = null)")
         assertFalse(client.contains("try { SelectHints.hints[api] }"))
         assertFalse(client.contains("!!"))
+    }
+
+    @Test
+    fun `generated clients only expose advertised list controls`() {
+        val filter = LuxoQueryFilter("id", "Int", listOf("eq"))
+        val capabilities = mapOf(
+            "withBoth" to LuxoQueryCapabilities(filters = listOf(filter), sorters = listOf("id")),
+            "filterOnly" to LuxoQueryCapabilities(filters = listOf(filter)),
+            "sortOnly" to LuxoQueryCapabilities(sorters = listOf("id")),
+            "emptyPage" to LuxoQueryCapabilities(),
+            "customPage" to null,
+            "customList" to null,
+        )
+        val apis = capabilities.entries.mapIndexed { index, (name, query) ->
+            val paginated = name != "customList"
+            val params = if (paginated) {
+                listOf(LuxoParam(7, "page", "Int"), LuxoParam(9, "pageSize", "Int"))
+            } else {
+                emptyList()
+            }
+            name to LuxoAPI(
+                index + 1, name, "file", returnType = "Payload", returnList = true,
+                paginated = paginated, params = params, query = query,
+            )
+        }.toMap()
+        val client = LuxoCodegen.genClient(schema.copy(apis = apis), "com.example")
+        for ((name, query) in capabilities) {
+            val method = client.lineSequence().first { it.contains("suspend fun $name(") }
+            val invocation = client.lineSequence().first { "transport.call(\"$name\"," in it }
+            val arguments = invocation.substringAfter("_${name}Request(").substringBeforeLast("))").split(", ")
+            val request = client.split("private class _${name}Request(")[1].substringBefore("\nprivate class ")
+            assertEquals(name != "customList", "pageSize: Long? = null" in method, name)
+            for ((control, enabled) in listOf(
+                "filters" to !query?.filters.isNullOrEmpty(),
+                "sorters" to !query?.sorters.isNullOrEmpty(),
+            )) {
+                assertEquals(enabled, "$control: List<" in method, name)
+                assertEquals(enabled, control in arguments, name)
+                assertEquals(enabled, "override val $control: List<" in request, name)
+                assertEquals(enabled, "put(\"\${'$'}$control\"" in request, name)
+            }
+        }
     }
 
     @Test

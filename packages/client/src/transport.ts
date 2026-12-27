@@ -15,7 +15,7 @@ import { cancelledSubscription, reconnectJitter, ResumeAttempt, ResumingStream }
 import type { ResumableSubscription } from './stream-resume'
 import { readHTTPBody, responseLimit } from './http-response'
 import { enumRawValue } from './enum'
-import { GeneratedRequest, requestJSON, staticJSONParameters, generatedJSONParameters } from './request'
+import { GeneratedRequest, jsonRequestBody, staticJSONParameters, generatedJSONParameters, readRequestControl } from './request'
 import type { RequestEncoder, RequestValues } from './request'
 import type { RequestParameters } from './request'
 import { writeFilters, writeSorters, writeDynamicFilters, writeDynamicSorters } from './query-controls'
@@ -277,6 +277,8 @@ export interface APISchema {
   fields?: Record<string, SelectionFieldSchema>
   types?: Record<string, Record<string, SelectionFieldSchema>>
   response?: JSONResponseSchema
+  queryFilters?: boolean
+  querySorters?: boolean
 }
 
 export interface JSONResponseSchema {
@@ -320,8 +322,10 @@ export function encodeStaticRequestBody<P extends RequestValues>(
   enc.writeVarint(codec.apiID)
   writeSelectionMask(enc, meta, params?.$select)
   codec.writeParameters(enc, params)
-  if (params?.$filters !== undefined) writeFilters(enc, params.$filters)
-  if (params?.$sorters !== undefined) writeSorters(enc, params.$sorters)
+  const filters = readRequestControl(params, '$filters', meta.queryFilters)
+  if (filters !== undefined) writeFilters(enc, filters)
+  const sorters = readRequestControl(params, '$sorters', meta.querySorters)
+  if (sorters !== undefined) writeSorters(enc, sorters)
   enc.writeEnd()
   return enc.takeBytes()
 }
@@ -332,7 +336,7 @@ function prepareStaticBody<P extends RequestValues>(
   if (!meta) throw new LuxoError('ConfigError', 0, 'generated request API has no registered schema')
   if (mode === 'binary') return encodeStaticRequestBody(meta, codec, params)
   if (meta.id !== codec.apiID) throw new LuxoError('ConfigError', 0, 'generated request API ID differs from registered schema')
-  return staticJSONParameters(codec, params)
+  return staticJSONParameters(codec, params, meta)
 }
 
 function encodeGeneratedBody(meta: APISchema, params: GeneratedRequest): Uint8Array<ArrayBuffer> {
@@ -361,8 +365,8 @@ export function encodeBinaryBody(meta: APISchema, params?: RequestParameters): U
       encodeParam(enc, param, value, meta.types)
     }
   }
-  const filters = params?.$filters
-  const sorters = params?.$sorters
+  const filters = readRequestControl(params, '$filters', meta.queryFilters)
+  const sorters = readRequestControl(params, '$sorters', meta.querySorters)
   if (filters !== undefined) writeDynamicFilters(enc, filters)
   if (sorters !== undefined) writeDynamicSorters(enc, sorters)
   enc.writeEnd()
@@ -536,10 +540,11 @@ export class FetchTransport implements Transport {
     try {
       if (options?.signal?.aborted) throw new LuxoError('CancelledError', 0, 'request cancelled')
       const jsonParams = this.jsonParams
-      const body = prepareStaticBody(this.schema[api], this.mode, codec, params)
+      const meta = this.schema[api]
+      const body = prepareStaticBody(meta, this.mode, codec, params)
       return body instanceof Uint8Array
         ? this.binaryCall(api, undefined, options, body)
-        : this.jsonCall(api, params, options, body, jsonParams)
+        : this.jsonCall(api, params, options, body, jsonParams, meta)
     } catch (error) {
       return Promise.reject(error)
     }
@@ -634,13 +639,16 @@ export class FetchTransport implements Transport {
     }
   }
 
-  private jsonCall(api: string, params?: RequestParameters, options?: CallOptions, prepared?: string, jsonParams = this.jsonParams): Promise<unknown> {
+  private jsonCall(api: string, params?: RequestParameters, options?: CallOptions, prepared?: string, jsonParams = this.jsonParams, meta = this.schema[api]): Promise<unknown> {
     try {
       const responsePlan = jsonParams.response(api)
       const fragment = prepared ?? generatedJSONParameters(params)
-      const body = fragment === undefined
-        ? jsonParams.encode(api, { ...jsonParams.prepare(api, requestJSON(params)), $api: api })
-        : jsonParams.validateEncoded(api, '{"$api":' + encodeLuxoJSON(api) + fragment + '}')
+      let body: string
+      if (fragment === undefined) {
+        const fields = jsonRequestBody(params, meta)
+        fields.$api = api
+        body = jsonParams.encode(api, fields)
+      } else body = jsonParams.validateEncoded(api, '{"$api":' + encodeLuxoJSON(api) + fragment + '}')
       return this.jsonRequest(body, responsePlan, options)
     } catch (error) {
       return Promise.reject(error)
@@ -1518,10 +1526,11 @@ export class WsTransport implements Transport {
         const key = kind === BinaryFrame.callRequest ? ',"$api":' : ',"$sub":'
         return jsonParams.validateEncoded(api, '{"$id":' + id + key + encodeLuxoJSON(api) + fragment + '}')
       }
-      const fields = jsonParams.prepare(api, requestJSON(params))
-      return jsonParams.encode(api, kind === BinaryFrame.callRequest
-        ? { ...fields, $id: id, $api: api }
-        : { ...fields, $id: id, $sub: api })
+      const fields = jsonRequestBody(params, meta)
+      fields.$id = id
+      if (kind === BinaryFrame.callRequest) fields.$api = api
+      else fields.$sub = api
+      return jsonParams.encode(api, fields)
     } catch (error) {
       // Cancellation or teardown in a user encoder takes precedence over its exception.
       checkCallCancellation(signal)

@@ -94,6 +94,54 @@ func registryBenchmarkCatalog(tb testing.TB, count, width, types int) (*schema.S
 	return s, names, metadata
 }
 
+// Exercise the same two controls in all three request preparation paths.
+func BenchmarkRegistryQueryControls(b *testing.B) {
+	s := schema.New()
+	s.RegisterAPI(&schema.API{ID: 1, Name: "listParcels", Paginated: true, Query: &schema.QueryCapabilities{
+		Filters: []schema.QueryFilter{{Field: "label", Type: "String", Operators: []string{"eq"}}},
+		Sorters: []string{"rank"},
+	}})
+	r := NewAPIRegistry()
+	if err := r.RegisterSchemaAPIs(s); err != nil {
+		b.Fatal(err)
+	}
+	filters := []Filter{{Field: "label", Operator: "eq", Value: "red"}}
+	sorters := []Sorter{{Field: "rank", Order: "asc"}}
+	body, err := EncodeBinaryRequest(1, nil, map[string]any{"$filters": filters, "$sorters": sorters}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("binary", func(b *testing.B) {
+		var req Request
+		if err := r.ParseBinaryRequestInto(body, &req); err != nil || len(req.Filters) != 1 || len(req.Sorters) != 1 {
+			b.Fatalf("invalid control fixture: %v", err)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := r.ParseBinaryRequestInto(body, &req); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	for _, path := range []struct {
+		name    string
+		prepare func(*Request) error
+	}{
+		{"local", r.prepareLocalJSONRequest},
+		{"forwarded", r.prepareJSONRequest},
+	} {
+		b.Run(path.name, func(b *testing.B) {
+			req := &Request{API: "listParcels", Filters: filters, Sorters: sorters}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := path.prepare(req); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // This is a warm, reusable-request control, not a complete HTTP/RPC benchmark.
 func BenchmarkRegistrySteadyRequest(b *testing.B) {
 	for _, width := range []int{1, 16} {

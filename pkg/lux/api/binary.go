@@ -296,6 +296,9 @@ func (d *binaryParamDecoder) decodeFilters() error {
 	if err != nil {
 		return err
 	}
+	if field := rejectedQueryControl(d.req.binaryPlan.definition, len(filters), 0); field != "" {
+		return queryControlError(d.req.binaryPlan.definition, field)
+	}
 	d.req.Filters = filters
 	d.off += consumed
 	d.filtersSet = true
@@ -309,6 +312,9 @@ func (d *binaryParamDecoder) decodeSorters() error {
 	sorters, consumed, err := readBinarySorters(d.buf, d.off)
 	if err != nil {
 		return err
+	}
+	if field := rejectedQueryControl(d.req.binaryPlan.definition, 0, len(sorters)); field != "" {
+		return queryControlError(d.req.binaryPlan.definition, field)
 	}
 	d.req.Sorters = sorters
 	d.off += consumed

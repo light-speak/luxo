@@ -309,6 +309,17 @@ export async function selectManualSpread(client: LuxoClient, signal: AbortSignal
   return metric.id!
 }
 
+export async function selectWithGetters(client: LuxoClient, manual: boolean): Promise<bigint> {
+  class Lookup {
+    #id = 9223372036854775807n
+    get id() { return this.#id }
+    get $select() { return manual ? 'id,label' : undefined }
+    get unused(): never { throw new Error('unrelated getter') }
+  }
+  const metric = await client.getMetric(Object.freeze(new Lookup()))
+  return metric.id!
+}
+
 export async function watchOwner(client: LuxoClient, receive: (name: string) => void, observer: StreamObserver): Promise<() => void> {
   const params = [{ id: 9223372036854775807n }] as const
   return client.subscribeLiveMetrics(...params, metric => receive(metric.owner!.name!), observer)
@@ -353,7 +364,7 @@ await build({
 })
 assert.match(readFileSync(join(directory, 'src/luxo/types.ts'), 'utf8'), /id.*bigint/)
 const location = join(directory, 'out', filename)
-const { selectMetric, selectLabel, selectFilteredOwners, selectFoundOwner, selectNested, selectExplicit, selectSpread, selectLeadingEmptySpread, selectManualSpread, watchOwner, createClient, ordinaryMetric } = commonjs ? require(location) : await import(pathToFileURL(location).href)
+const { selectMetric, selectLabel, selectFilteredOwners, selectFoundOwner, selectNested, selectExplicit, selectSpread, selectLeadingEmptySpread, selectManualSpread, selectWithGetters, watchOwner, createClient, ordinaryMetric } = commonjs ? require(location) : await import(pathToFileURL(location).href)
 assert.equal(await ordinaryMetric(), 'local')
 const value = 9223372036854775807n
 const selectionIdentities = new Map()
@@ -380,6 +391,7 @@ const { createServer } = await import('node:http')
 const { decodeLuxoJSON } = await import('@luxojs/client')
 const { Encoder, encodeBinaryBody } = await import('@luxojs/client')
 const selections = []
+const ids = []
 let binaryRequests = 0
 const server = createServer(async (request, response) => {
   const parts = []
@@ -399,6 +411,7 @@ const server = createServer(async (request, response) => {
   }
   const body = decodeLuxoJSON(raw.toString())
   selections.push(body.$select)
+  if (body.$api === 'getMetric') ids.push(body.id)
   response.setHeader('content-type', 'application/json')
   if (body.$select === 'label,owner{name}' || body.$select === 'owner{name},label') {
     response.end('{"data":[{"label":"keep","owner":{"name":"selected"}},{"label":"drop","owner":{"name":"excluded"}}]}')
@@ -412,7 +425,8 @@ const client = createClient(endpoint, { mode: 'json' })
 const binaryClient = createClient(endpoint, { token: 'binary-token' })
 try {
   assert.equal(await selectMetric(binaryClient), value)
-  assert.equal(binaryRequests, 1)
+  assert.equal(await selectWithGetters(binaryClient, false), value)
+  assert.equal(binaryRequests, 2)
   assert.equal(await selectMetric(client), value)
   assert.equal(await selectLabel(client), 'network')
   assert.equal(await selectNested(client), 'network')
@@ -420,9 +434,12 @@ try {
   assert.equal(await selectSpread(client, signal), 'network')
   assert.equal(await selectLeadingEmptySpread(client, signal), value)
   assert.equal(await selectManualSpread(client, signal), value)
+  assert.equal(await selectWithGetters(client, false), value)
+  assert.equal(await selectWithGetters(client, true), value)
+  assert.deepEqual(ids, Array(9).fill(value))
   assert.deepEqual(await selectFilteredOwners(client), ['selected'])
   assert.equal(await selectFoundOwner(client), 'selected')
-  assert.deepEqual(selections, ['id', 'label', 'id', 'label', 'label', 'id', 'id', 'label,owner{name}', 'owner{name},label'])
+  assert.deepEqual(selections, ['id', 'label', 'id', 'label', 'label', 'id', 'id', 'id', 'id,label', 'label,owner{name}', 'owner{name},label'])
 } finally {
   binaryClient.close()
   client.close()

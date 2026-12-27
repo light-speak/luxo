@@ -3,10 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
+	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
 // Filter represents a single filter condition from $filters.
@@ -41,6 +43,26 @@ func (f *Filter) UnmarshalJSON(data []byte) error {
 type Sorter struct {
 	Field string `json:"field"`
 	Order string `json:"order"` // "asc" or "desc"
+}
+
+// Pagination alone does not mean the handler consumes either control.
+// The generated handler checks the individual fields, operators and values.
+func rejectedQueryControl(definition *schema.API, filters, sorters int) string {
+	if definition == nil {
+		return "" // A standalone registry may only know wire IDs.
+	}
+	query := definition.Query
+	if filters > 0 && (query == nil || len(query.Filters) == 0) {
+		return "$filters"
+	}
+	if sorters > 0 && (query == nil || len(query.Sorters) == 0) {
+		return "$sorters"
+	}
+	return ""
+}
+
+func queryControlError(definition *schema.API, field string) error {
+	return errors.New("API " + definition.Name + " does not accept " + field)
 }
 
 func parseListObjects[T any](raw []byte, limit int, action string, parse func(listMetadata) (T, error)) ([]T, error) {
