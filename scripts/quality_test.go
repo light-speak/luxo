@@ -28,6 +28,10 @@ const (
 )
 
 type qualityWorkflow struct {
+	Concurrency struct {
+		Group  string
+		Cancel string `yaml:"cancel-in-progress"`
+	}
 	On   map[string]yaml.Node
 	Jobs map[string]struct {
 		If              string

@@ -1049,6 +1049,8 @@ Go 生成器与生成项目一起升级：数据库查询入口采用 `DB.QueryR
 
 只改 Go 测试时选本包。改生产代码会追踪反向依赖、测试导入以及已知的生成代码使用方。无法确定范围时扩大到完整 Go 检查。本地 SDK 测试使用已有工具链，其他平台、性能和正式包消费仍由 CI 与发行验收覆盖。
 
+符合条件的 Go PR 使用 `go-interop`，保留 Go 和 TypeScript 检查，让生成的 Dart 和 Kotlin 客户端调用真实服务。两个 Dart 版本都验证 VM、JavaScript 和 Wasm，Kotlin 验证两版枚举的直连和网关请求。HTTP、WebSocket、共享编解码、RPC、依赖、夹具、工作流或发行版本变化时扩大范围。合并时先核对源码树、父提交和实际通过的 SDK 步骤，再复用结果。只有同一 PR 的新提交可以取消其旧检查。每次主线推送独立完成必要的补测。
+
 可选的[提交钩子](../scripts/pre-commit)运行 `./scripts/check --staged --static`，只查暂存区，不改写依赖文件。已有钩子请先核对再替换。钩子、`bash scripts/lint.sh` 和 CI 共用 [check-go.sh](../scripts/check-go.sh)。格式错误、工具缺失、解析失败和复杂度超过 25 都会阻断。升级 Go 后执行 `go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0` 重编检查器，用 `go version -m "$(command -v gocyclo)"` 查看构建工具链。
 
 独立克隆本仓库后，先执行一次 `sh scripts/setup-modules.sh .`，建立候选模块的本地工作区；已有完整父工作区时无需重复创建。此脚本拒绝覆盖现有 `go.work`，不修改发行模块清单。`go test ./pkg/...` 不会进入嵌套模块，因此本地 lint 与 CI 会另外检查 CLI、PG、Redis、NATS 和 S3；适配器集成测试仍需对应服务配置。

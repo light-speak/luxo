@@ -23,6 +23,17 @@ class TestVerifiedMerge(unittest.TestCase):
                  "sdk-ts (vite-plugin)", "sdk-kotlin", "sdk-dart (3.13.0)", "sdk-dart (3.13.4)",
                  "race (0)", "race (1)", "race (2)", "race (3)"]
         self.jobs = [dict(name=name, conclusion="success") for name in names]
+        for job in self.jobs:
+            if job["name"].startswith("sdk-dart ("):
+                checks = ["Test SDK", "Test JavaScript and Wasm precision and WebSocket adapter"]
+            elif job["name"] == "sdk-kotlin":
+                checks = ["Test Kotlin SDK and Gradle plugin", "Test external Kotlin consumer",
+                          "Test generated Kotlin client against Go",
+                          "Test Kotlin gateway responses, errors and stream terminals",
+                          "Test old Kotlin SDK against new enum services"]
+            else:
+                continue
+            job["steps"] = [dict(name=check, conclusion="success") for check in checks]
         self.commit = dict(sha=MERGE, parents=[dict(sha=BASE), dict(sha=HEAD)], tree=dict(sha=TREE))
         self.records = {
             f"commits/{PUSH}/pulls": [self.pr],
@@ -43,6 +54,33 @@ class TestVerifiedMerge(unittest.TestCase):
                 job["conclusion"] = "skipped"
                 self.assertIsNone(self.result())
                 job["conclusion"] = "success"
+
+    def test_mobile_interop_evidence_is_not_a_full_sdk_run(self):
+        for job in self.jobs:
+            if "steps" not in job:
+                continue
+            for step in job["steps"][:2]:
+                step["conclusion"] = "skipped"
+            if job["name"].startswith("sdk-dart ("):
+                job["steps"].append(dict(name="Test Go interoperability", conclusion="success"))
+        self.assertIsNone(self.result())
+        with patch.dict(os.environ, EVENT_NAME="push", TESTED_SHA=PUSH, EVENT_BASE_SHA=BASE,
+                        CI_TEST_SCOPE="go-interop"), patch("verified_merge.github", side_effect=self.records.__getitem__):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(TREE), 0)
+                for job in self.jobs:
+                    for step in job.get("steps", []):
+                        if step["conclusion"] == "success":
+                            step["conclusion"] = "skipped"
+                            self.assertEqual(main(TREE), 1)
+                            step["conclusion"] = "success"
+
+    def test_complete_run_requires_the_mobile_checks(self):
+        for job in self.jobs:
+            for step in job.get("steps", []):
+                step["conclusion"] = "skipped"
+                self.assertIsNone(self.result())
+                step["conclusion"] = "success"
 
     @patch.dict(os.environ, EVENT_NAME="push", TESTED_SHA=PUSH, EVENT_BASE_SHA=BASE)
     def test_push_only(self):
