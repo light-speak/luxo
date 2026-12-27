@@ -329,6 +329,32 @@ api roster(): [User] {return User.all()}
 	assertAddProjectSnapshot(t, before)
 }
 
+func TestLocalExtensionContextUsesEffectiveRelationAndSourceSites(t *testing.T) {
+	writeGlobalGenerationProject(t, map[string]string{
+		"notes/models": `model Base @noTime { key: Int @id }
+model Note : Base @noTime { id: String ownerId: Int }
+model User @noTime { id: Int @id }
+model Tag @noTime { id: Int @id noteKey: Int }`,
+		"notes/relations": `extend Note { id: String tags: [Tag] owner: User @by(ownerId -> id) }`,
+	})
+	if got := querySource(t, "Note").Declarations; len(got) != 2 {
+		t.Fatalf("source declarations merged: %+v", got)
+	}
+	for _, hop := range []relationHop{
+		{Field: "Note.tags", Local: "Note.key", Target: "Tag.noteKey", Inferred: true},
+		{Field: "Note.owner", Local: "Note.ownerId", Target: "User.id"},
+	} {
+		f := querySource(t, hop.Field).Field
+		if f.Relation == nil || f.Incomplete || !slices.Equal(f.Relation.Hops, []relationHop{hop}) || !strings.HasPrefix(f.At, "origin/notes/relations.luxo:") {
+			t.Fatalf("missing effective relation or source: %+v", f)
+		}
+	}
+	uses := querySource(t, "Note.ownerId").Field.Sites
+	if len(uses) != 1 || uses[0].File != "origin/notes/relations.luxo" {
+		t.Fatalf("incorrect local relation sites: %+v", uses)
+	}
+}
+
 func TestContextIncompleteProjection(t *testing.T) {
 	writeGlobalGenerationProject(t, map[string]string{"shop/api": `model User @noTime { id: Int @id memberships: [Membership] teams: [Team] @via(memberships.team) }
 model Membership @noTime { id: Int @id userId: Int teamId: Int team: Team }

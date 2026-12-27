@@ -1414,6 +1414,9 @@ func (a *Analyzer) injectCRUDScope(e *ast.CallExpr, scope *Scope, needsFields bo
 		return scope
 	}
 
+	if comparison := comparisonScope(scope, modelType, e); comparison != nil {
+		return comparison
+	}
 	callScope := newCRUDScope(scope, modelType)
 	// warn about ambiguous identifiers: field name shadows an outer scope symbol
 	a.warnAmbiguousCRUDFields(e, callScope, scope)
@@ -1484,6 +1487,56 @@ func itMemberField(expr ast.Expr) string {
 		return ""
 	}
 	return m.Field
+}
+
+// A direct comparison can only refer to its two operand roots and the
+// implicit row. Keep caller bindings, field precedence and per-query usage
+// tracking without copying every relation into each predicate's scope.
+func comparisonScope(parent *Scope, model *ResolvedType, call *ast.CallExpr) *Scope {
+	if len(call.Args) != 1 || call.Args[0].Name != "" || len(model.Parents) != 0 || len(model.Fields) < 3 {
+		return nil
+	}
+	member, ok := call.Func.(*ast.MemberExpr)
+	if !ok || member.Field != "where" {
+		return nil
+	}
+	comparison, ok := call.Args[0].Value.(*ast.BinaryExpr)
+	if !ok || !isComparisonOp(comparison.Op) {
+		return nil
+	}
+	left, simpleLeft := comparisonRoot(comparison.Left)
+	right, simpleRight := comparisonRoot(comparison.Right)
+	if !simpleLeft || !simpleRight {
+		return nil
+	}
+
+	scope := &Scope{parent: parent, symbols: make(map[string]*Symbol, 3)}
+	var symbols [3]Symbol
+	for i, name := range [...]string{"it", left, right} {
+		if field := model.Fields[name]; field != nil {
+			symbols[i] = Symbol{Name: name, Kind: SymField, Type: field.Type}
+		} else if i == 0 {
+			symbols[i] = Symbol{Name: "it", Kind: SymVariable, Type: model}
+		} else {
+			continue
+		}
+		scope.symbols[name] = &symbols[i]
+	}
+	return scope
+}
+
+func comparisonRoot(expr ast.Expr) (string, bool) {
+	switch value := expr.(type) {
+	case *ast.Literal:
+		return "", true
+	case *ast.Ident:
+		return value.Name, true
+	case *ast.MemberExpr:
+		if root, ok := value.Object.(*ast.Ident); ok {
+			return root.Name, true
+		}
+	}
+	return "", false
 }
 
 func newCRUDScope(parent *Scope, model *ResolvedType) *Scope {

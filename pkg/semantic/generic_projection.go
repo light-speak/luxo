@@ -241,23 +241,25 @@ func (p *valueTypeLowering) declarationOwner(reference *ast.TypeRef, useOwner in
 		return owner
 	}
 	for index, file := range p.view.Files {
-		if FileToModule(file.Name).IsCommon {
+		if p.source.ModuleForFile(file.Name).IsCommon {
 			return index
 		}
 	}
-	name := p.source.Files[useOwner].Name
-	prefix := ""
-	if index := strings.LastIndex(name, "origin/"); index >= 0 {
-		prefix = name[:index]
+	root := OriginDirectory(p.source.Files[useOwner].Name)
+	if p.source.sourceRoot != nil {
+		root = strings.TrimSuffix(p.source.sourceRoot.prefix, "/")
 	}
-	p.view.Files = append(p.view.Files, &ast.File{Name: prefix + "origin/common/luxo_value_types.luxo"})
+	if root == "" {
+		root = "origin"
+	}
+	p.view.Files = append(p.view.Files, &ast.File{Name: root + "/common/luxo_value_types.luxo"})
 	return len(p.view.Files) - 1
 }
 
 // Normal instantiation recursively rejects Tuple generic arguments before owner resolution.
 // Keep tuple descent for incomplete metadata; ordinary Tuple fields do not use this path.
 func (p *valueTypeLowering) privateArgumentOwner(reference *ast.TypeRef) int {
-	if owner, exists := p.owners[reference.Name]; exists && !FileToModule(p.source.Files[owner].Name).IsCommon {
+	if owner, exists := p.owners[reference.Name]; exists && !p.source.ModuleForFile(p.source.Files[owner].Name).IsCommon {
 		return owner
 	}
 	for _, argument := range reference.TypeArgs {

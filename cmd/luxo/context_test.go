@@ -133,7 +133,7 @@ error InvalidOrder(id: Int) { code: 409 message: "not-in-context" }
 val initial = 100
 middleware audit { log("not-in-context") }
 model Invoice @noTime { id: Int @id }
-extend Purchase { note: String }
+extend Purchase { units: Int }
 on Reduced @broadcast { val id = it.id }
 event Archived(id: Int)
 on Archived @native
@@ -169,7 +169,7 @@ func TestContextTypesAndSameNameDeclarations(t *testing.T) {
 			t.Fatalf("%s has %d declarations, want %d", name, got, count)
 		}
 	}
-	for _, e := range []struct{ kind, name, member string }{{"model", "Purchase", "id"}, {"extend", "Purchase", "note"}, {"type", "Box", "value"}, {"interface", "Tag", "title"}} {
+	for _, e := range []struct{ kind, name, member string }{{"model", "Purchase", "id"}, {"extend", "Purchase", "units"}, {"type", "Box", "value"}, {"interface", "Tag", "title"}} {
 		if d := queryDeclaration(t, e.name, e.kind); len(d.Fields) == 0 || d.Fields[0].Name != e.member || d.Fields[0].At == "" {
 			t.Fatal(d)
 		}

@@ -1,8 +1,11 @@
 package lsp
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -18,34 +21,58 @@ func documentProjectRoot(path string) string {
 }
 
 func documentOrigin(path string) string {
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == "origin" {
-			return dir
-		}
-		if parent := filepath.Dir(dir); parent == dir {
-			return ""
+	path = filepath.Clean(path)
+	origin := filepath.FromSlash(semantic.OriginDirectory(path))
+	if origin == "" || !filepath.IsAbs(path) {
+		return origin
+	}
+	// A project named origin has the same spelling as an origin module.
+	// Inspect only the ambiguous directories, nearest project first.
+	const child = string(filepath.Separator) + "origin"
+	end := len(origin)
+	for strings.HasPrefix(path[end:], child+string(filepath.Separator)) {
+		end += len(child)
+	}
+	for ; end > len(origin); end -= len(child) {
+		project := path[:end-len(child)]
+		if projectfiles.HasMarker(project, os.Lstat) {
+			return path[:end]
 		}
 	}
+	return origin
 }
 
-// analyzeProjects keeps catalogs, symbols and dependency analysis isolated
-// across projects. Each pass reads the current catalog, including deletions.
-func analyzeProjects(files []*ast.File) map[*ast.File]*semantic.Result {
-	projects := make(map[string][]*ast.File)
-	for _, file := range files {
+type projectSource struct {
+	file         *ast.File
+	contractRoot string
+}
+
+type projectSourceGroup struct {
+	root   string
+	origin bool
+}
+
+// analyzeProjects uses the ownership resolved for the current source snapshot.
+// Each pass reads the current policy catalog, including deletions.
+func analyzeProjects(files []projectSource) map[*ast.File]*semantic.Result {
+	projects := make(map[projectSourceGroup][]*ast.File)
+	for _, source := range files {
 		// A scratch file next to origin/ shares the policy catalog, but
 		// the CLI never includes it in the application's declarations.
-		group := documentOrigin(file.Name)
-		if group == "" {
-			group = filepath.Dir(file.Name)
+		group := projectSourceGroup{root: source.contractRoot, origin: source.contractRoot != ""}
+		if !group.origin {
+			group.root = filepath.Dir(source.file.Name)
 		}
-		projects[group] = append(projects[group], file)
+		projects[group] = append(projects[group], source.file)
 	}
 	results := make(map[*ast.File]*semantic.Result, len(files))
-	for _, projectFiles := range projects {
-		root := documentProjectRoot(projectFiles[0].Name)
-		policies, err := cachepolicy.Load(filepath.Join(root, cachepolicy.Filename))
-		result := semantic.AnalyzeWithOptions(projectFiles, semantic.Options{ModuleIsolation: true, CachePolicies: policies})
+	for group, projectFiles := range projects {
+		policies, err := cachepolicy.Load(filepath.Join(group.root, cachepolicy.Filename))
+		options := semantic.Options{ModuleIsolation: true, CachePolicies: policies}
+		if group.origin && filepath.Base(group.root) == "origin" {
+			options.SourceRoot = filepath.Join(group.root, "origin")
+		}
+		result := semantic.AnalyzeWithOptions(projectFiles, options)
 		if err != nil {
 			// Empty position makes the project configuration error visible in
 			// each affected source document, not in unrelated projects.

@@ -241,9 +241,7 @@ func TestSkippingDiscardedCacheMetadataPreservesHistoricalDiagnostics(t *testing
 		file := parseHistoricalCompilerCorpus(t)
 		files := []*ast.File{file}
 		analyzer := New()
-		analyzer.files = files
-		analyzer.runDeclarationPass(files)
-		analyzer.runTypePass(files)
+		files = analyzer.resolveDeclarations(files)
 		if len(analyzer.errors) == 0 {
 			t.Fatal("fixture must already be invalid before checking bodies")
 		}

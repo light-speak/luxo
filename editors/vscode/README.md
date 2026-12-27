@@ -61,7 +61,9 @@ The editor shares source diagnostics and locations with `luxo check`. Use
 `luxo check --json` for structured output or `luxo check --base-lock <file>` to
 compare against an explicitly selected v3 lock in CI. The editor checks the
 project's `luxo.lock` on open and save and when it observes a source or lock
-change. The Problems panel shows the affected wire methods for a breaking change.
+change. If a project or module is named `origin`, the editor also watches
+`go.mod` and `luxo.cache.json` to keep open files associated with the correct
+project. The Problems panel shows the affected wire methods for a breaking change.
 
 Available quick fixes appear in the editor's lightbulb menu. A fix replaces one
 unambiguous source range, such as a fullwidth colon or comma used as Luxo syntax.

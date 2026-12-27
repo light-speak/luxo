@@ -693,6 +693,12 @@ func TestModuleNameFromFile(t *testing.T) {
 		{"origin/user/model.luxo", "user"},
 		{"origin/order/types.luxo", "order"},
 		{"user.luxo", "user"}, // no origin/ prefix — still strips .luxo
+		{"/workspace/origin/user/model.luxo", "user"},
+		{"/workspace/notorigin/user/model.luxo", "model"},
+		{"notes/links.luxo", "notes"},
+		{"./user/model.luxo", "user"},
+		{"../user/model.luxo", "model"},
+		{"", ""},
 	}
 	for _, tt := range tests {
 		got := moduleNameFromFile(tt.path)

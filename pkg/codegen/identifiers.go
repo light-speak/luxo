@@ -128,15 +128,25 @@ func (g *GeneratorContext) conflictsWithAppMember(name string, result *semantic.
 // External stubs synthesize the owner's primary key even when extend only lists
 // other fields. That key must keep its owner-assigned wire ID, never zero.
 func (g *GeneratorContext) validateExternalKeyIdentifiers(result *semantic.Result, enums map[string]bool) error {
-	localModels := make(map[string]bool)
+	type modelOwner struct {
+		module string
+		model  *ast.ModelDecl
+	}
+	localModels := make(map[string]modelOwner)
 	for _, file := range result.Files {
+		module := moduleNameFromFile(file.Name)
 		for _, model := range file.Models {
-			localModels[model.Name] = true
+			localModels[model.Name] = modelOwner{module, model}
 		}
 	}
 	for _, file := range result.Files {
 		for _, extension := range file.Extends {
-			if localModels[extension.Name] {
+			if owner, ok := localModels[extension.Name]; ok {
+				if owner.module == moduleNameFromFile(file.Name) {
+					if err := validateLocalExtension(owner.model, extension); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			key := g.externalModelIDFieldName(extension.Name)

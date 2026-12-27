@@ -96,6 +96,54 @@ func inheritedSources(models map[string]*ast.ModelDecl, files []*ast.File) map[s
 	return sources
 }
 
+// ParentFieldIndex resolves projected keys before local extensions are
+// promoted. Full model expansion is only needed after validation.
+type ParentFieldIndex map[string]*ast.ModelDecl
+
+func ParentFields(files []*ast.File) ParentFieldIndex {
+	models, _ := indexDeclarations(files)
+	return inheritedSources(models, files)
+}
+
+// Lookup searches declarations before parent extensions, in inheritance order.
+// The child's own projections are not declarations and must not shadow a key.
+func (p ParentFieldIndex) Lookup(child *ast.ModelDecl, name string, extensions map[string][]*ast.FieldDecl) *ast.FieldDecl {
+	if len(child.Parents) == 0 {
+		return FieldByName(child.Fields, name)
+	}
+	return p.lookup(child, name, extensions, make(map[*ast.ModelDecl]bool))
+}
+
+func (p ParentFieldIndex) lookup(child *ast.ModelDecl, name string, extensions map[string][]*ast.FieldDecl, visited map[*ast.ModelDecl]bool) *ast.FieldDecl {
+	if field := FieldByName(child.Fields, name); field != nil {
+		return field
+	}
+	visited[child] = true
+	for _, key := range child.Parents {
+		parent := p[key]
+		if parent == nil || visited[parent] {
+			continue
+		}
+		if field := p.lookup(parent, name, extensions, visited); field != nil {
+			return field
+		}
+		if field := FieldByName(extensions[key], name); field != nil {
+			return field
+		}
+	}
+	return nil
+}
+
+// FieldByName preserves source order and the declaration's identity.
+func FieldByName(fields []*ast.FieldDecl, name string) *ast.FieldDecl {
+	for _, field := range fields {
+		if field.Name == name {
+			return field
+		}
+	}
+	return nil
+}
+
 // Retain an unchanged prefix without copying or writing into source capacity.
 type inheritedFields struct {
 	source []*ast.FieldDecl

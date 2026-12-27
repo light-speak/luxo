@@ -110,7 +110,7 @@ func (p *sourceProject) describeField(report *sourceReport) bool {
 				entry.Storage = &fieldStorage{true, "切换此声明时须停写并离线转换旧格式的值 / When changing this declaration, stop writes and convert values in the previous format offline."}
 			}
 			if t.Kind == semantic.TypeModel && f.Type.Kind == semantic.TypeModel && !f.Computed {
-				entry.describeRelation(inferred.Models(p.files))
+				entry.describeRelation(inferred.Models(p.result.Files))
 			}
 			usage := sourcecontext.Lookup(p.result, module, entry.Owner, entry.Name)
 			entry.Entries = usage.Entries

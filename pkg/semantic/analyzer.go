@@ -135,12 +135,16 @@ type Result struct {
 	// CachePolicies contains value snapshots, never runtime policy-name lookups.
 	CachePolicies map[*ast.Directive]cachepolicy.Policy
 	valueTypes    *valueTypeCompilation
+	sourceRoot    *sourceRoot
 }
 
 // Options binds source-controlled contracts to one isolated compilation.
 type Options struct {
 	CachePolicies   *cachepolicy.Catalog
 	ModuleIsolation bool
+	// SourceRoot identifies the actual origin directory when an editor
+	// supplies absolute paths. CLI-relative file names need no override.
+	SourceRoot string
 }
 
 // Analyzer owns the mutable state of one semantic compilation.
@@ -229,10 +233,14 @@ func AnalyzeModules(files []*ast.File) *Result {
 func AnalyzeWithOptions(files []*ast.File, options Options) *Result {
 	a := newAnalyzer()
 	a.cachePolicies = options.CachePolicies
+	var root *sourceRoot
 	if options.ModuleIsolation {
-		a.moduleMap = BuildFileModuleMap(files)
+		root = newSourceRoot(options.SourceRoot)
+		a.moduleMap = root.modules(files)
 	}
-	return a.analyzeInternal(files)
+	result := a.analyzeInternal(files)
+	result.sourceRoot = root
+	return result
 }
 
 // Analyze performs semantic analysis on one or more parsed files.
@@ -250,10 +258,8 @@ func (a *Analyzer) AnalyzeWithModules(files []*ast.File) *Result {
 }
 
 func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
-	a.files = files
 	a.integerConstants = nil
-	a.runDeclarationPass(files)
-	a.runTypePass(files)
+	files = a.resolveDeclarations(files)
 	a.runBodyPass(files)
 	a.runPostAnalysisPass(files)
 	if len(a.errors) == 0 {
@@ -289,18 +295,104 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 	}
 }
 
-func (a *Analyzer) runDeclarationPass(files []*ast.File) {
-	// Pass 1: collect all top-level declarations.
-	for _, file := range files {
-		a.collectDeclarations(file)
+func (a *Analyzer) resolveDeclarations(files []*ast.File) []*ast.File {
+	a.files = files
+	extensions := a.runDeclarationPass(files)
+	var promoted promotedRelations
+	if extensions != 0 {
+		// Keep the index local to the two passes. Most modules extend one model.
+		local := localExtensions{owners: a.extensionOwners(), fields: make(promotedRelations, extensions)}
+		a.collectExtendVisibility(local)
+		if len(local.fields) != 0 && len(a.errors) == 0 {
+			a.files = a.withLocalRelations(files, local)
+			promoted = local.fields
+		}
 	}
-	if a.moduleMap != nil {
-		a.collectExtendVisibility()
-		a.checkCrossModuleDuplicates()
-	}
+	a.runTypePass(a.files, promoted, extensions)
+	return a.files
 }
 
-func (a *Analyzer) runTypePass(files []*ast.File) {
+// A local relation belongs to the model for type checking, loading and encoding.
+// Keep projections and the source AST separate from the effective model.
+func (a *Analyzer) withLocalRelations(files []*ast.File, local localExtensions) []*ast.File {
+	var inherited inferred.ParentFieldIndex
+	var result []*ast.File
+	for i, file := range files {
+		for j, model := range file.Models {
+			fields := local.fields[model.Name]
+			if len(fields) == 0 {
+				continue
+			}
+			if len(model.Parents) != 0 && inherited == nil {
+				inherited = inferred.ParentFields(files)
+			}
+			updated := a.appendLocalRelations(model, inherited, local, fields)
+			// Only the appended declarations were checked as model fields.
+			// Projections can have the same position, especially in an editor.
+			local.fields[model.Name] = updated.Fields[len(model.Fields):]
+			if updated == model {
+				continue
+			}
+			if result == nil {
+				result = slices.Clone(files)
+			}
+			if result[i] == file {
+				clone := *file
+				clone.Models = slices.Clone(file.Models)
+				result[i] = &clone
+			}
+			result[i].Models[j] = updated
+		}
+	}
+	if result == nil {
+		return files
+	}
+	return result
+}
+
+func (a *Analyzer) appendLocalRelations(model *ast.ModelDecl, inherited inferred.ParentFieldIndex, local localExtensions, fields []*ast.FieldDecl) *ast.ModelDecl {
+	result := model
+	module := local.owners.ownerOf(model.Name)
+	for _, field := range fields {
+		if field.Type == nil || !a.isLocalModel(local.owners, field.Type.Name, module) {
+			continue
+		}
+		if existing := inherited.Lookup(model, field.Name, local.fields); existing != nil {
+			if directive := inferred.ConflictingProjectionKey(existing, field); directive != nil {
+				a.addError(directive.Pos, "projection '%[1]s.%[2]s' cannot change @by, declare the mapping on the owner / 请在所属模型声明关系键，投影 '%[1]s.%[2]s' 不能更改 @by", model.Name, field.Name)
+			}
+			continue
+		}
+		if result == model {
+			clone := *model
+			clone.Fields = make([]*ast.FieldDecl, len(model.Fields), len(model.Fields)+len(fields))
+			copy(clone.Fields, model.Fields)
+			result = &clone
+		}
+		result.Fields = append(result.Fields, field)
+	}
+	return result
+}
+
+func (a *Analyzer) isLocalModel(owners extensionOwners, name, module string) bool {
+	typ := a.types[name]
+	return typ != nil && typ.Kind == TypeModel && owners.ownerOf(name) == module
+}
+
+func (a *Analyzer) runDeclarationPass(files []*ast.File) int {
+	// Pass 1: collect all top-level declarations.
+	extensionCount := 0
+	for _, file := range files {
+		a.collectDeclarations(file)
+		extensionCount += len(file.Extends)
+	}
+	if a.moduleMap != nil {
+		a.checkCrossModuleDuplicates()
+	}
+	return extensionCount
+}
+
+func (a *Analyzer) runTypePass(files []*ast.File, promoted promotedRelations, extensionCount int) {
 	// Pass 2: resolve inheritance, fields, directives, and module visibility.
 	hasModelInheritance := false
 	for _, file := range files {
@@ -312,11 +404,20 @@ func (a *Analyzer) runTypePass(files []*ast.File) {
 	for _, file := range files {
 		a.resolveFields(file)
 	}
+	if extensionCount != 0 {
+		// An extension can precede its owning file in the input.
+		extensions := make(map[extensionField]token.Position, extensionCount)
+		for _, file := range files {
+			if len(file.Extends) != 0 {
+				a.resolveExtendFields(file, extensions, promoted)
+			}
+		}
+	}
 	a.resolveGenericInstanceFields()
 	a.validateComputedFields(files)
 	a.validateInferredParameters(files, hasModelInheritance)
 	if a.moduleMap != nil {
-		a.validateFederationExtendFields()
+		a.validateFederationExtendFields(promoted)
 		a.checkModuleVisibility()
 	}
 }

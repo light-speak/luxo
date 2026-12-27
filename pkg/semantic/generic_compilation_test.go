@@ -406,6 +406,49 @@ func TestGenericDiagnosticsIncludeArgumentShapes(t *testing.T) {
 	expectError(t, result, "Box<Int>")
 }
 
+func TestGenericOwnershipInOriginModule(t *testing.T) {
+	for name, want := range map[string]string{
+		"/workspace/demo/origin/origin/orders.luxo": "/workspace/demo/origin/common/luxo_value_types.luxo",
+		"origin/origin/users.luxo":                  "origin/common/luxo_value_types.luxo",
+		"/repo/notorigin/orders.luxo":               "origin/common/luxo_value_types.luxo",
+	} {
+		file := parseFileWithName(t, `fn total(page: Page<Int>): Int { return page.total }`, name)
+		source := AnalyzeModules([]*ast.File{file})
+		expectNoErrors(t, source)
+		view, err := CompilationView(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Files) != 2 || view.Files[1].Name != want || !FileToModule(view.Files[1].Name).IsCommon {
+			t.Errorf("%s: expected generic in %q, got %s", name, want, view.Files[len(view.Files)-1].Name)
+		}
+	}
+}
+
+func TestProjectRootDisambiguatesOriginModule(t *testing.T) {
+	const root = "/repo/origin/origin"
+	file := parseFileWithName(t, `fn total(page: Page<Int>): Int { return page.total }`, root+"/orders.luxo")
+	source := AnalyzeWithOptions([]*ast.File{file}, Options{ModuleIsolation: true, SourceRoot: root + "/"})
+	expectNoErrors(t, source)
+	view, err := CompilationView(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Files) != 2 || view.Files[1].Name != root+"/common/luxo_value_types.luxo" {
+		t.Fatalf("wrong common projection: %s", view.Files[len(view.Files)-1].Name)
+	}
+	for path, want := range map[string]string{
+		file.Name:                   "orders",
+		root + "/origin/notes.luxo": "origin",
+		view.Files[1].Name:          "common",
+		root + "backup/other.luxo":  "originbackup",
+	} {
+		if got := view.ModuleForFile(path); got.Name != want || got.IsCommon != (want == "common") {
+			t.Errorf("%s: got %+v, want %s", path, got, want)
+		}
+	}
+}
+
 func TestBuiltinGenericOwnershipIsIndependentOfInputOrder(t *testing.T) {
 	for _, order := range [][]string{{"beta", "alpha"}, {"alpha", "beta"}} {
 		var files []*ast.File

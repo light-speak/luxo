@@ -5,7 +5,6 @@ import (
 	"github.com/light-speak/luxo/internal/sourcecontext"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
-	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -82,7 +81,7 @@ func (s *DocumentStore) fieldReferences(doc *Document, owner, word string, inclu
 			}
 		}
 	}
-	usage := sourcecontext.Lookup(doc.Result, semantic.FileToModule(t.Pos.File).Name, owner, word)
+	usage := sourcecontext.Lookup(doc.Result, doc.Result.ModuleForFile(t.Pos.File).Name, owner, word)
 	// Sites are grouped by file and offset. Tokenize unopened siblings once,
 	// and report a compound assignment's read and write as a single location.
 	var current string

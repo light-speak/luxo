@@ -171,7 +171,7 @@ test('starts a configured absolute executable and disposes the output and watche
     const [client] = testExtension.clients;
     assert.equal(client.command, configured);
     assert.deepEqual(testExtension.watchers.map((watcher) => watcher.glob), [
-        '**/*.luxo', '**/luxo.cache.json', '**/luxo.lock',
+        '**/*.luxo', '**/luxo.cache.json', '**/luxo.lock', '**/go.mod',
     ]);
     assert.deepEqual(Array.from(client.watchers), testExtension.watchers);
     assert.equal(testExtension.context.subscriptions.length, 2 + testExtension.watchers.length);

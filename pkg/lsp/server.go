@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/light-speak/luxo/internal/compilerdiag"
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/formatter"
@@ -173,17 +174,17 @@ func (s *Server) handleInitialize(req *Request) error {
 // handleInitialized registers dynamic capabilities after the client is ready.
 func (s *Server) handleInitialized() error {
 	// Generated Go is not an input to source or cache policy analysis.
+	watchers := []FileSystemWatcher{{GlobPattern: "**/*.luxo", Kind: 7}} // Created|Changed|Deleted
+	for _, marker := range projectfiles.Markers() {
+		watchers = append(watchers, FileSystemWatcher{GlobPattern: "**/" + marker, Kind: 7})
+	}
 	return s.transport.SendNotification("client/registerCapability", RegistrationParams{
 		Registrations: []Registration{
 			{
 				ID:     "file-watcher",
 				Method: "workspace/didChangeWatchedFiles",
 				RegisterOptions: DidChangeWatchedFilesRegistrationOptions{
-					Watchers: []FileSystemWatcher{
-						{GlobPattern: "**/*.luxo", Kind: 7}, // Created|Changed|Deleted
-						{GlobPattern: "**/luxo.cache.json", Kind: 7},
-						{GlobPattern: "**/luxo.lock", Kind: 7},
-					},
+					Watchers: watchers,
 				},
 			},
 		},
@@ -198,25 +199,35 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) error {
 	}
 
 	var sourceChanged, policyChanged bool
+	var markers map[string]bool
 	roots := make(map[string]bool)
 	for _, change := range params.Changes {
 		path := URIToPath(change.URI)
+		name := filepath.Base(path)
 		switch {
 		case strings.HasSuffix(path, ".luxo"):
 			sourceChanged = true
 			if root := sourceContractRoot(path); root != "" {
 				roots[root] = true
 			}
-		case filepath.Base(path) == cachepolicy.Filename:
-			policyChanged = true
-			roots[filepath.Dir(path)] = true
-		case filepath.Base(path) == contractLockFilename:
-			roots[filepath.Dir(path)] = true
+		case projectfiles.IsMarker(name):
+			root := filepath.Dir(path)
+			// Only creating or deleting a marker can change source ownership.
+			if change.Type != 2 {
+				if markers == nil {
+					markers = make(map[string]bool)
+				}
+				markers[root] = true
+			}
+			policyChanged = policyChanged || name == cachepolicy.Filename
+			if name == cachepolicy.Filename || name == contractLockFilename {
+				roots[root] = true
+			}
 		}
 	}
-	if sourceChanged || policyChanged || len(roots) > 0 {
+	if sourceChanged || len(markers) > 0 || len(roots) > 0 {
 		s.logger.Printf("watched files changed: %d events", len(params.Changes))
-		s.docs.watchedFilesChanged(sourceChanged, policyChanged, roots)
+		s.docs.watchedFilesChanged(sourceChanged, policyChanged, roots, markers)
 	}
 	return nil
 }

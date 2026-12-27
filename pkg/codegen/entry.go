@@ -193,11 +193,7 @@ func fileEmitsEvents(file *ast.File) bool {
 // "origin/user.luxo" → "user"
 // "origin/user/model.luxo" → "user"
 func moduleNameFromFile(path string) string {
-	name, _, directory := strings.Cut(strings.TrimPrefix(path, "origin/"), "/")
-	if !directory {
-		return strings.TrimSuffix(name, ".luxo")
-	}
-	return name
+	return semantic.FileToModule(path).Name
 }
 
 // emitEntryFile produces lucis/app/main.gen.go — the embedded entry point

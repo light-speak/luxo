@@ -765,13 +765,18 @@ model Other { x: String }
 
 func TestExtendDecl(t *testing.T) {
 	result := analyze(t, `
-model Post { title: String }
-model User { name: String }
+model Post { title: String userId: Int }
+model User { id: Int @id name: String }
 extend User {
   posts: [Post]
 }
 `)
 	expectNoErrors(t, result)
+	expectError(t, analyze(t, `
+model Post { title: String }
+model User { name: String }
+extend User { posts: [Post] }
+`), "requires existing keys")
 }
 
 func TestExtendTargetNotFound(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/light-speak/luxo/internal/compilerdiag"
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/lockfile"
@@ -89,7 +90,7 @@ func contractUnavailable(message string) contractDiagnostics {
 func contractSources(root string, docs []*Document, siblings []siblingSource) map[string]string {
 	sources := make(map[string]string)
 	for _, sibling := range siblings {
-		if sourceContractRoot(sibling.path) == root {
+		if sibling.contractRoot == root {
 			addContractSource(sources, root, sibling.path, sibling.content)
 		}
 	}
@@ -103,7 +104,10 @@ func contractSources(root string, docs []*Document, siblings []siblingSource) ma
 
 func addContractSource(sources map[string]string, root, filename, content string) {
 	if relative, err := filepath.Rel(root, filename); err == nil {
-		sources[filepath.ToSlash(relative)] = content
+		name := filepath.ToSlash(relative)
+		if projectfiles.IsSource(name) {
+			sources[name] = content
+		}
 	}
 }
 

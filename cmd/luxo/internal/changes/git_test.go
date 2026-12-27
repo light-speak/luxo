@@ -211,6 +211,30 @@ func TestGitPrefixWithNewlineKeepsProjectBoundary(t *testing.T) {
 	}
 }
 
+func TestGitNestedOriginUsesRegularMarkersFromItsOwnTree(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	line := func(mode, name string) string {
+		return mode + " blob " + oid + "\tapp/origin/" + name + "\x00"
+	}
+	entry := line("100644", "origin/api.luxo")
+	for _, tc := range []struct {
+		marker string
+		files  int
+	}{
+		{line("100755", "go.mod"), 0},
+		{line("100644", "luxo.cache.json"), 0},
+		{line("100644", "luxo.lock"), 0},
+		{line("120000", "go.mod"), 1},
+		{line("100644", "shop/go.mod"), 1},
+		{line("100644", "other\tapp/origin/go.mod"), 1},
+	} {
+		got, err := parseGitEntries("app/", []byte(entry+tc.marker))
+		if err != nil || len(got) != tc.files {
+			t.Fatalf("marker %q: blobs = %v, err = %v", tc.marker, got, err)
+		}
+	}
+}
+
 func TestGitRevisionAndTreeFraming(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	for _, packet := range []string{sha + "\n", "\nno-hash\n", "../\n" + sha + "\n", "/\n" + sha + "\n"} {

@@ -767,15 +767,20 @@ func hasDirective(directives []*ast.Directive, name string) bool {
 
 // Models indexes local models and extension stubs for compile-time name resolution.
 func Models(files []*ast.File) map[string]*ast.ModelDecl {
+	models, inherited := indexDeclarations(files)
+	if inherited {
+		resolveInheritedModels(models, files)
+	}
+	return models
+}
+
+func indexDeclarations(files []*ast.File) (map[string]*ast.ModelDecl, bool) {
 	count := 0
 	for _, file := range files {
 		count += len(file.Models) + len(file.Extends)
 	}
 	models := make(map[string]*ast.ModelDecl, count)
-	if IndexModelDeclarations(files, models) {
-		resolveInheritedModels(models, files)
-	}
-	return models
+	return models, IndexModelDeclarations(files, models)
 }
 
 // Synthetic remote declarations share this read-only storage policy.

@@ -50,6 +50,139 @@ func TestEditorContractUsesCurrentProjectOnOpenSaveAndWatch(t *testing.T) {
 	editorContractDiagnostic(t, server.docs.Get(uri), "contract.baseline_unavailable")
 }
 
+func TestEditorContractFollowsProjectMarkerOwnership(t *testing.T) {
+	for _, marker := range []string{contractLockFilename, "go.mod", "luxo.cache.json"} {
+		t.Run(marker, func(t *testing.T) {
+			outer := cacheEditorProject(t)
+			inner := filepath.Join(outer, "origin")
+			file := filepath.Join(inner, "origin", "api.luxo")
+			uri := PathToURI(file)
+			writeEditorContractBaseline(t, outer, file, editorContractBaseline)
+			server, output := newTestServer()
+			openDoc(server, output, uri, editorContractBreaking)
+			editorContractDiagnostic(t, server.docs.Get(uri), "contract.default_changed")
+
+			switch marker {
+			case contractLockFilename:
+				writeEditorContractBaseline(t, inner, file, editorContractBreaking)
+			case "go.mod":
+				if err := os.WriteFile(filepath.Join(inner, marker), []byte("module example.com/nested\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "luxo.cache.json":
+				writeEditorPolicy(t, inner, "1s")
+			}
+			path := filepath.Join(inner, marker)
+			watchEditorProjectMarker(t, server, output, path, 1)
+			doc := server.docs.Get(uri)
+			if doc.contractRoot != inner {
+				t.Fatalf("new marker left the document in %q, want %q", doc.contractRoot, inner)
+			}
+			assertNoEditorContractDiagnostics(t, doc)
+
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			watchEditorProjectMarker(t, server, output, path, 3)
+			doc = server.docs.Get(uri)
+			if doc.contractRoot != outer {
+				t.Fatalf("removed marker left the document in %q, want %q", doc.contractRoot, outer)
+			}
+			editorContractDiagnostic(t, doc, "contract.default_changed")
+		})
+	}
+}
+
+func TestEditorContractChecksNewNestedLockAndRediscoversSiblings(t *testing.T) {
+	outer := cacheEditorProject(t)
+	inner := filepath.Join(outer, "origin")
+	file := filepath.Join(inner, "origin", "api.luxo")
+	uri := PathToURI(file)
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	server, output := newTestServer()
+	openDoc(server, output, uri, editorContractBreaking)
+	assertNoEditorContractDiagnostics(t, server.docs.Get(uri))
+	sibling := filepath.Join(filepath.Dir(file), "helper.luxo")
+	if err := os.WriteFile(sibling, []byte("type Helper { value: Int }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeEditorContractBaseline(t, inner, file, editorContractBaseline)
+	lock := filepath.Join(inner, contractLockFilename)
+	watchEditorProjectMarker(t, server, output, lock, 1)
+	doc := server.docs.Get(uri)
+	editorContractDiagnostic(t, doc, "contract.default_changed")
+	if doc.Result.Types["Helper"] == nil {
+		t.Fatal("switching project roots retained the old sibling cache")
+	}
+
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	watchEditorProjectMarker(t, server, output, lock, 3)
+	assertNoEditorContractDiagnostics(t, server.docs.Get(uri))
+}
+
+func TestContractSourcesOnlyIncludesCompilerInputs(t *testing.T) {
+	root := t.TempDir()
+	inputs := make(map[string]string)
+	for _, name := range []string{"origin/post.luxo", "origin/post/author.luxo", "origin/post/internal/notes.luxo", "scratch.luxo"} {
+		addContractSource(inputs, root, filepath.Join(root, name), name)
+	}
+	if len(inputs) != 2 || inputs["origin/post.luxo"] == "" || inputs["origin/post/author.luxo"] == "" {
+		t.Fatalf("contract sources differ from CLI discovery: %v", inputs)
+	}
+}
+
+func TestEditorContractRejoinsUnopenedSourcesAfterMarkerDeletion(t *testing.T) {
+	outer := cacheEditorProject(t)
+	inner := filepath.Join(outer, "origin")
+	sibling := filepath.Join(inner, "origin", "api.luxo")
+	writeEditorContractBaseline(t, outer, sibling, editorContractBaseline)
+	if err := os.WriteFile(sibling, []byte(editorContractBaseline), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, output := newTestServer()
+	uri := PathToURI(filepath.Join(inner, "main.luxo"))
+	openDoc(server, output, uri, "api other(): Int { return 1 }")
+	assertNoEditorContractDiagnostics(t, server.docs.Get(uri))
+
+	marker := filepath.Join(inner, "go.mod")
+	if err := os.WriteFile(marker, []byte("module example.com/nested\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	watchEditorProjectMarker(t, server, output, marker, 1)
+	editorContractDiagnostic(t, server.docs.Get(uri), "contract.removed")
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	watchEditorProjectMarker(t, server, output, marker, 3)
+	doc := server.docs.Get(uri)
+	assertNoEditorContractDiagnostics(t, doc)
+	if len(doc.Result.Files) != 2 {
+		t.Fatalf("the unopened source did not rejoin the original project: %+v", doc.Result.Files)
+	}
+}
+
+func watchEditorProjectMarker(t *testing.T, server *Server, output *synchronizedBuffer, path string, event int) {
+	t.Helper()
+	server.docs.debounceMu.Lock()
+	before := server.docs.debounceTimer
+	server.docs.debounceMu.Unlock()
+	codeActionMessage(t, server, output, "workspace/didChangeWatchedFiles", DidChangeWatchedFilesParams{
+		Changes: []FileEvent{{URI: PathToURI(path), Type: event}},
+	}, false)
+	server.docs.debounceMu.Lock()
+	after := server.docs.debounceTimer
+	server.docs.debounceMu.Unlock()
+	if after == nil || after == before {
+		t.Fatalf("project marker change did not schedule analysis: %s", path)
+	}
+	server.docs.analyzeAll()
+}
+
 func TestEditorContractSeparatesProjectsAndUnfinishedSources(t *testing.T) {
 	first, second := cacheEditorProject(t), cacheEditorProject(t)
 	firstFile := filepath.Join(first, "origin", "app.luxo")
@@ -69,6 +202,42 @@ func TestEditorContractSeparatesProjectsAndUnfinishedSources(t *testing.T) {
 	codeActionMessage(t, server, output, "textDocument/didSave", DidSaveParams{TextDocument: TextDocumentID{URI: firstURI}}, false)
 	server.docs.analyzeAll()
 	assertNoEditorContractDiagnostics(t, server.docs.Get(firstURI))
+}
+
+func TestContractDirectoryTracksNestedOwnership(t *testing.T) {
+	root := cacheEditorProject(t)
+	origin := filepath.Join(root, "origin")
+	nested := filepath.Join(origin, "origin")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !contractDirectory(origin, origin) || !contractDirectory(origin, nested) ||
+		contractDirectory(origin, filepath.Join(nested, "tools")) {
+		t.Fatal("unexpected unmarked module depth")
+	}
+	if err := os.WriteFile(filepath.Join(origin, "go.mod"), []byte("module example.org/inner"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if contractDirectory(origin, nested) || !contractDirectory(origin, filepath.Join(origin, "app")) {
+		t.Fatal("a nested project must not affect its sibling module")
+	}
+}
+
+func TestContractIgnoresUnreadableNonCompilerInputs(t *testing.T) {
+	root := cacheEditorProject(t)
+	file := filepath.Join(root, "origin", "app", "main.luxo")
+	writeEditorContractBaseline(t, root, file, editorContractBaseline)
+	deep := filepath.Join(filepath.Dir(file), "internal")
+	if err := os.MkdirAll(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "absent"), filepath.Join(deep, "broken.luxo")); err != nil {
+		t.Skipf("cannot create unreadable source: %v", err)
+	}
+	server, output := newTestServer()
+	uri := PathToURI(file)
+	openDoc(server, output, uri, editorContractBreaking)
+	editorContractDiagnostic(t, server.docs.Get(uri), "contract.default_changed")
 }
 
 func TestEditorContractRequiresReadableSiblingSnapshot(t *testing.T) {

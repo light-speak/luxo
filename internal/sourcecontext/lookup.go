@@ -40,7 +40,7 @@ func Lookup(result *semantic.Result, module, owner, field string) Usage {
 	}
 	decl := result.Types[owner]
 	if decl == nil || (decl.Kind != semantic.TypeModel && decl.Kind != semantic.TypeCustom) ||
-		semantic.FileToModule(decl.Pos.File).Name != module {
+		result.ModuleForFile(decl.Pos.File).Name != module {
 		return Usage{}
 	}
 	target := decl.LookupField(field)
@@ -85,7 +85,7 @@ func (a *analysis) index(files []*ast.File) []callable {
 	a.funcs = make(map[callableKey]*callable)
 	relationSites := a.canReferenceRelation()
 	for _, file := range files {
-		module := semantic.FileToModule(file.Name).Name
+		module := a.result.ModuleForFile(file.Name).Name
 		for _, fn := range file.Functions {
 			a.usage.Incomplete = a.usage.Incomplete || hasDirective(fn.Directives, "native")
 			nodes = append(nodes, callable{module: module, name: fn.Name, body: fn.Body})
