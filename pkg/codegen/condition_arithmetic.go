@@ -9,10 +9,46 @@ import (
 
 func conditionHasCheckedArithmetic(expression ast.Expr) bool {
 	found := false
-	walkExpr(expression, func(value ast.Expr) {
+	ast.WalkExpr(expression, func(value ast.Expr) {
 		found = found || fieldExpressionMayFail(value)
 	})
 	return found
+}
+
+// Check both requirements during the same walk. A literal has no dependencies.
+func visibleConditionRequirements(expression ast.Expr) (typed, identity bool) {
+	if _, literal := expression.(*ast.Literal); literal {
+		return false, false
+	}
+	ast.WalkExpr(expression, func(value ast.Expr) {
+		typed = typed || visibleExpressionNeedsCompiler(value)
+		if member, ok := value.(*ast.MemberExpr); ok && isIdentityMember(member) {
+			identity = true
+		}
+	})
+	return typed, identity
+}
+
+// Only direct comparisons and simple Boolean operations can use the inline
+// condition writer. Nested expressions need the same lowering as a function.
+func visibleExpressionNeedsCompiler(value ast.Expr) bool {
+	switch e := value.(type) {
+	case *ast.WhenExpr, *ast.ElvisExpr, *ast.TemplateString, *ast.ListExpr, *ast.RangeExpr:
+		return true
+	case *ast.CallExpr:
+		if e.GetTypeTag() != "" {
+			return true
+		}
+	case *ast.MemberExpr:
+		if !e.EnumConstant && !isIdentityMember(e) && e.GetTypeTag() != "" {
+			return true
+		}
+	case *ast.BinaryExpr:
+		if e.Op == "in" || e.Op == "is" {
+			return true
+		}
+	}
+	return fieldExpressionMayFail(value)
 }
 
 // Reuse ordinary typed lowering and its short-circuit/error boundaries. Only
@@ -23,7 +59,7 @@ func compileCheckedCondition(expression ast.Expr, leaf func(ast.Expr) (string, b
 
 func compileConditionWithCompiler(c *compiler, expression ast.Expr, leaf func(ast.Expr) (string, bool), identityReader string) string {
 	var bindings map[ast.Expr]string
-	walkExpr(expression, func(value ast.Expr) {
+	ast.WalkExpr(expression, func(value ast.Expr) {
 		switch value.(type) {
 		case *ast.Ident, *ast.MemberExpr:
 			if code, ok := leaf(value); ok {
@@ -59,15 +95,17 @@ func compileVisibleWithCompiler(c *compiler, expression ast.Expr, enums map[stri
 		identity = "_identity"
 	}
 	return compileConditionWithCompiler(c, expression, func(value ast.Expr) (string, bool) {
+		// Keep local identifiers under the compiler's lexical name bindings.
+		if _, member := value.(*ast.MemberExpr); !member {
+			return "", false
+		}
 		code := compileVisibleCondition(value, enums, identity)
 		return code, code != ""
 	}, reader)
 }
 
 func writeVisibleConditionAt(b *strings.Builder, field *ast.FieldDecl, enums map[string]bool, indent string) string {
-	condition := compileVisibleDirectiveExprWithEnums(field, enums)
-	fallible := condition != "" && conditionHasCheckedArithmetic(findDirective(field.Directives, "visible").SingleExpression())
-	return writeVisibleConditionPlanAt(b, visibleConditionPlan{code: condition, fallible: fallible}, indent)
+	return writeVisibleConditionPlanAt(b, compileVisibleDirectivePlan(field, enums), indent)
 }
 
 func writeVisibleConditionPlanAt(b *strings.Builder, plan visibleConditionPlan, indent string) string {
@@ -83,9 +121,11 @@ func writeVisibleConditionPlanAt(b *strings.Builder, plan visibleConditionPlan, 
 // Copy configuration by value; own one compiler context only when a typed condition needs it.
 type writeJSONContext struct {
 	GeneratorContext
-	enums          map[string]bool
-	typedVisible   map[*ast.FieldDecl]visibleConditionPlan
-	typedGenerator *GeneratorContext
+	enums            map[string]bool
+	typedVisible     map[*ast.FieldDecl]visibleConditionPlan
+	typedGenerator   *GeneratorContext
+	visibleFunctions map[string]*ast.FnDecl
+	visibleTargets   map[string]string
 }
 
 type visibleConditionPlan struct {
@@ -108,7 +148,10 @@ func (w *writeJSONContext) prepareVisibleCondition(field *ast.FieldDecl, directi
 		generation := w.GeneratorContext
 		w.typedGenerator = &generation
 	}
-	c := &compiler{generator: w.typedGenerator, models: w.modelDeclarations, enums: w.enums}
+	c := &compiler{
+		generator: w.typedGenerator, models: w.modelDeclarations, enums: w.enums,
+		functions: w.visibleFunctions, staticFunctions: w.visibleTargets,
+	}
 	plan := visibleConditionPlan{code: compileVisibleWithCompiler(c, directive.SingleExpression(), w.enums, reader), fallible: true}
 	if w.typedVisible == nil {
 		w.typedVisible = make(map[*ast.FieldDecl]visibleConditionPlan)

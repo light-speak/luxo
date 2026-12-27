@@ -98,7 +98,7 @@ func inferMyFieldType(compiled string, self ast.Expr, other ast.Expr, identityEx
 
 func conditionUsesIdentity(expr ast.Expr) bool {
 	found := false
-	walkExpr(expr, func(value ast.Expr) {
+	ast.WalkExpr(expr, func(value ast.Expr) {
 		if member, ok := value.(*ast.MemberExpr); ok && isIdentityMember(member) {
 			found = true
 		}

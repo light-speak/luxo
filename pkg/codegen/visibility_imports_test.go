@@ -8,6 +8,35 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
+func TestVisiblePlanRetainsInlineAndFallibleConditions(t *testing.T) {
+	for _, example := range []struct {
+		source             string
+		fallible, identity bool
+	}{
+		{"true", false, false},
+		{"false", false, false},
+		{"my.id == 1", false, true},
+		{"true.let { active -> active }", true, false},
+		{"true.let { active -> active && my.id == 1 }", true, true},
+	} {
+		t.Run(example.source, func(t *testing.T) {
+			result := analyzePermissionFixture(t, visibilityBenchmarkSource(example.source))
+			if len(result.Errors) != 0 {
+				t.Fatal(result.Errors)
+			}
+			field := result.Files[0].Models[1].Fields[1]
+			plan := compileVisibleDirectivePlan(field, nil)
+			if plan.code == "" || plan.fallible != example.fallible ||
+				strings.Contains(plan.code, "api.NewIdentityReader") != example.identity {
+				t.Fatalf("wrong visibility plan: %+v", plan)
+			}
+			if !example.fallible && !example.identity && plan.code != example.source {
+				t.Fatalf("literal changed to %q", plan.code)
+			}
+		})
+	}
+}
+
 func TestVisibleExpressionPlansNamesWithoutASyntheticBlock(t *testing.T) {
 	c := &compiler{}
 	condition := &ast.LambdaExpr{Params: []string{"active"}, Body: &ast.Block{Stmts: []ast.Stmt{
@@ -41,6 +70,13 @@ func TestGeneratedVisibleUtilityImports(t *testing.T) {
 		{"package names in strings", `convert.toString("math.pi") == "math.pi"`, true, false},
 		{"different packages", `math.sqrt(convert.toFloat("4")) == 2.0 && math.absInt(-7) == 7`, true, false},
 		{"shadowed conversion package", `true.let { convert -> convert && "1".toInt()? == 1 }`, true, false},
+		{"simple when", `when (false) { true -> false false -> true }`, true, false},
+		{"string length", `"active".length == 6`, true, false},
+		{"uncalled branch", `when (true) { true -> true false -> my.id == 1 }`, true, false},
+		{"visible membership condition", `when (2) { in [1, 2] -> true else -> false }`, true, false},
+		{"method with implicit subject", `"active".startsWith("a")`, true, false},
+		{"membership", `1 in [1, 2]`, true, false},
+		{"template", `"key-${1}" == "key-1"`, true, false},
 		{"binding in when branch", `convert.toBool("true") && (when (true) {
 			true -> true.let { convert -> convert && "1".toInt()? == 1 }
 			false -> false
@@ -82,6 +118,89 @@ func TestVisibleUtility(t *testing.T) {
     t.Fatalf("visibility = %t, want %t", present, EXPECT_VISIBLE)
    }
   })
+ }
+}
+`
+
+func TestGeneratedVisibleCallsStaticFunction(t *testing.T) {
+	source := `
+fn member(role: String): Boolean { return role == "member" }
+fn allowed(role: String): Boolean { return member(role) }
+model Probe @noTime {
+ id: Int @id
+ secret: String? @visible { allowed("member") && member("member") }
+}
+`
+	assertions := strings.NewReplacer("EXPECT_VISIBLE", "true", "EXPECT_ERROR", "false").Replace(visibleImportAssertions)
+	runGeneratedFixture(t, source, assertions, StableIDs{ModelFields: map[string]map[string]int{"Probe": {"id": 1, "secret": 2}}})
+}
+
+func TestGeneratedVisibleNestedIdentity(t *testing.T) {
+	runGeneratedFixture(t, `
+model Account @noTime @withAuth(stores: [id, role]) { id: Int @id role: String }
+model Probe @noTime {
+ id: Int @id
+ secret: String? @visible { true.let { active -> my.id == 1 && active } }
+ role: String? @visible { true.let { convert -> convert && (when (true) {
+   true -> !(my.role == "guest")
+   false -> false
+ }) } }
+ public: String? @visible { true.let { active -> active || my.id == 1 } }
+}
+`, visibleNestedAssertions, StableIDs{ModelFields: map[string]map[string]int{
+		"Account": {"id": 1, "role": 2},
+		"Probe":   {"id": 1, "secret": 2, "role": 3, "public": 4},
+	}})
+}
+
+const visibleNestedAssertions = `package generated
+
+import (
+ "bytes"
+ "testing"
+ "time"
+
+ "github.com/light-speak/luxo/pkg/lux/api"
+ "github.com/light-speak/luxo/pkg/lux/auth"
+ "github.com/light-speak/luxo/pkg/lux/codec"
+)
+
+func TestNestedIdentity(t *testing.T) {
+ value := Probe{Id: 1, Secret: new("secret-marker"), Role: new("role-marker"), Public: new("public-marker")}
+ writers := map[string]func(*api.ResponseBuf, []byte) error{
+  "row": value.WriteLuxo,
+  "column pointers": func(b *api.ResponseBuf, mask []byte) error { return WriteColumnarProbe(b, []*Probe{&value}, mask) },
+  "column values": func(b *api.ResponseBuf, mask []byte) error { return WriteColumnarProbeValues(b, []Probe{value}, mask) },
+ }
+ mask, err := codec.AppendSelectionMask(nil, []byte{15}, nil)
+ if err != nil { t.Fatal(err) }
+ cfg := &auth.Config{Secret: "nested-visible", Expires: time.Hour}
+ identity := func(subject, raw string) any {
+  t.Helper()
+  token, err := auth.SignForSubject(cfg, subject, func(dst []byte) ([]byte, error) { return append(dst, raw...), nil })
+  if err != nil { t.Fatal(err) }
+  claims, err := auth.Verify(cfg, token)
+  if err != nil { t.Fatal(err) }
+  return claims
+ }
+ const valid = "{\"id\":1,\"role\":\"editor\"}"
+ for _, s := range []struct{ name string; claims any; secret, role bool }{
+  {"owner", identity("Account", valid), true, true},
+  {"guest", identity("Account", "{\"id\":1,\"role\":\"guest\"}"), true, false},
+  {"missing", identity("Account", "{\"id\":2}"), false, false},
+  {"malformed", identity("Account", "{\"id\":\"1\",\"role\":3}"), false, false},
+  {"other", identity("Other", valid), false, false},
+  {"anonymous", nil, false, false},
+ } {
+  for name, write := range writers {
+   t.Run(s.name+"/"+name, func(t *testing.T) {
+    out := &api.ResponseBuf{Identity:s.claims}
+    if err := write(out, mask); err != nil { t.Fatal(err) }
+    for marker, want := range map[string]bool{"secret-marker":s.secret, "role-marker":s.role, "public-marker":true} {
+     if bytes.Contains(out.B, []byte(marker)) != want { t.Errorf("expected %s visible = %t", marker, want) }
+    }
+   })
+  }
  }
 }
 `

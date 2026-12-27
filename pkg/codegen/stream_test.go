@@ -980,7 +980,7 @@ func TestWalkExpr_AllBranches(t *testing.T) {
 			Args: []*ast.NamedArg{{Value: &ast.Literal{Kind: token.Int, Value: "1"}}},
 		},
 	}
-	walkExpr(expr, func(e ast.Expr) {
+	ast.WalkExpr(expr, func(e ast.Expr) {
 		switch e.(type) {
 		case *ast.BinaryExpr:
 			visited = append(visited, "binary")
@@ -1002,7 +1002,7 @@ func TestWalkExpr_AllBranches(t *testing.T) {
 	}
 
 	// walkExpr with nil — should not panic
-	walkExpr(nil, func(e ast.Expr) { t.Error("should not visit nil") })
+	ast.WalkExpr(nil, func(e ast.Expr) { t.Error("should not visit nil") })
 }
 
 func TestCompileStreamExpr_GenericMember(t *testing.T) {

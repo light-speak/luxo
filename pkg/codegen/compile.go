@@ -3730,6 +3730,7 @@ func (c *compiler) subCompiler() *compiler {
 		api:                c.api,
 		vars:               childVars,
 		bindings:           c.bindings,
+		expressionBindings: c.expressionBindings,
 		nativeFunctions:    c.nativeFunctions,
 		functions:          c.functions,
 		staticFunctions:    c.staticFunctions,

@@ -66,8 +66,9 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 			importDecls = append(importDecls, &ast.ModelDecl{Name: t.Name, Fields: t.Fields})
 		}
 	}
+	writers := &writeJSONContext{enums: enums}
 	var helpers string
-	g, helpers = g.withTransformFunctions(result, importDecls, enums)
+	g, helpers = writers.withFieldFunctions(g, result, importDecls)
 	depthContext := *g
 	depthContext.singleObjectDepth = g.valueTypes == nil
 	for _, declaration := range importDecls {
@@ -77,7 +78,7 @@ func (g *GeneratorContext) generateWriteJSONFile(result *semantic.Result, packag
 		}
 	}
 	g = depthContext.withCodecDepthNames(result, importDecls)
-	writers := &writeJSONContext{GeneratorContext: *g, enums: enums}
+	writers.GeneratorContext = *g
 	var input strings.Builder
 	identityObjects := identityObjectNames(result, importDecls)
 	for _, declaration := range importDecls {
@@ -196,8 +197,8 @@ func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJS
 
 func (w *writeJSONContext) scanVisibleImportNeeds(field *ast.FieldDecl, directive *ast.Directive, needs *writeJSONImportNeeds) {
 	typed, identity := false, false
-	walkExpr(directive.SingleExpression(), func(value ast.Expr) {
-		typed = typed || fieldExpressionMayFail(value)
+	ast.WalkExpr(directive.SingleExpression(), func(value ast.Expr) {
+		typed = typed || visibleExpressionNeedsCompiler(value)
 		if value.GetTypeTag() == "Duration" {
 			needs.time = true
 		}
@@ -1028,32 +1029,37 @@ func (w *writeJSONContext) writeVisibleDirectiveWithEnums(b *strings.Builder, f 
 }
 
 func compileVisibleDirectiveExprWithEnums(f *ast.FieldDecl, enums map[string]bool) string {
+	return compileVisibleDirectivePlan(f, enums).code
+}
+
+func compileVisibleDirectivePlan(f *ast.FieldDecl, enums map[string]bool) visibleConditionPlan {
 	visible := findDirective(f.Directives, "visible")
 	if visible == nil {
-		return ""
+		return visibleConditionPlan{}
 	}
 	expression := visible.SingleExpression()
 	if expression == nil {
 		panic(&InternalCompilerError{Detail: "invalid @visible expression for field " + f.Name})
 	}
+	typed, usesIdentity := visibleConditionRequirements(expression)
 	identity, reader := "buf.Identity", ""
-	if conditionUsesIdentity(expression) {
+	if usesIdentity {
 		identity, reader = "_identity", "api.NewIdentityReader(buf.Identity)"
 		if visible.AuthSubject != "" {
 			reader = fmt.Sprintf("api.NewIdentityReaderForSubject(buf.Identity, %q)", visible.AuthSubject)
 		}
 	}
-	if conditionHasCheckedArithmetic(expression) {
-		return compileCheckedVisibleCondition(expression, enums, reader)
+	if typed {
+		return visibleConditionPlan{code: compileCheckedVisibleCondition(expression, enums, reader), fallible: true}
 	}
 	compiled := compileVisibleCondition(expression, enums, identity)
 	if compiled == "" {
 		panic(&InternalCompilerError{Detail: "unsupported @visible expression for field " + f.Name})
 	}
 	if reader != "" {
-		return "func() bool { _identity := " + reader + "; return _identity.Allowed(" + compiled + ") }()"
+		compiled = "func() bool { _identity := " + reader + "; return _identity.Allowed(" + compiled + ") }()"
 	}
-	return compiled
+	return visibleConditionPlan{code: compiled}
 }
 
 // compileVisibleExpr compiles a @visible body expression to Go.
