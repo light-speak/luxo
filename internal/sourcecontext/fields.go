@@ -7,7 +7,6 @@ import (
 
 func (a *analysis) scan(node *callable) {
 	var assigned, filtered map[ast.Expr]bool
-	var invoked *ast.MemberExpr
 	ast.Walk(node.body, ast.Visitor{
 		Stmt: func(statement ast.Stmt) {
 			if assignment, ok := statement.(*ast.AssignStmt); ok {
@@ -22,11 +21,9 @@ func (a *analysis) scan(node *callable) {
 		Expr: func(expression ast.Expr) {
 			switch item := expression.(type) {
 			case *ast.CallExpr:
-				// The visitor walks the callee immediately after the call.
-				invoked, _ = item.Func.(*ast.MemberExpr)
 				a.scanCall(node, item, &filtered)
 			case *ast.MemberExpr:
-				if filtered[item] || (item == invoked && !item.DeclaredField) || !a.memberField(item) {
+				if filtered[item] || !a.memberField(item) {
 					return
 				}
 				compound, write := assigned[item]
@@ -66,38 +63,10 @@ func (a *analysis) hasField(typ *semantic.ResolvedType) bool {
 }
 
 func (a *analysis) memberField(member *ast.MemberExpr) bool {
-	// Builder members do not read or write a materialized row.
-	if member.Field != a.field.Name || member.Object.IsQueryBuilderType() {
-		return false
-	}
-	receiver := a.valueType(member.Object)
-	if !a.hasField(receiver) {
-		return false
-	}
-	if member.DeclaredField {
-		return true
-	}
-	return a.modelFieldInValuePosition(member, receiver)
-}
-
-// A query method name such as count can also be a declared model field. For
-// an uncalled member, codegen emits a field access even when the checker gave
-// the member the query method's type. Require the remaining evidence to agree.
-func (a *analysis) modelFieldInValuePosition(member *ast.MemberExpr, receiver *semantic.ResolvedType) bool {
-	if receiver.Kind != semantic.TypeModel || a.queryModel(member.Object) != receiver {
-		return false
-	}
-	if identifier, ok := member.Object.(*ast.Ident); ok && identifier.Name == receiver.Name {
-		// The nominal tag cannot distinguish a model type from a same-named local.
-		a.usage.Incomplete = true
-		return false
-	}
-	typ := receiver.LookupField(member.Field).Type
-	if typ == nil || member.GetTypeTag() != typ.Name || member.IsListType() != typ.IsList || member.ValueNullable != typ.Nullable {
-		a.usage.Incomplete = true
-		return false
-	}
-	return true
+	// The checker distinguishes row.count from Model.count(), even for
+	// a row binding with the same name as its model.
+	return member.DeclaredField && member.Field == a.field.Name &&
+		!member.Object.IsQueryBuilderType() && a.hasField(a.valueType(member.Object))
 }
 
 func (a *analysis) scanCall(node *callable, call *ast.CallExpr, filtered *map[ast.Expr]bool) {

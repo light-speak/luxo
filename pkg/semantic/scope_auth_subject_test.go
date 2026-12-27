@@ -7,6 +7,58 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
+func TestScopeBindingsKeepModuleOwnership(t *testing.T) {
+	const root = "/work/origin/origin"
+	file := parseFileWithName(t, `
+type Box<T> { value: T }
+model Operator @noTime @withAuth(stores: [id]) { id: Int @id }
+model Account @noTime @withAuth(stores: [id]) {
+ id: String @id
+ scope mine = where(id: Box<String>(value: my.id).value)
+}
+api countAccounts @auth(subject: Account) @scope(mine)
+`, root+"/reports/accounts.luxo")
+	result := AnalyzeWithOptions([]*ast.File{file}, Options{ModuleIsolation: true, SourceRoot: root + "/"})
+	expectNoErrors(t, result)
+	if result.ModuleForFile(file.Name).Name != "reports" || result.ModuleForFile(root+"Extra/note.luxo").Name != "originExtra" {
+		t.Fatal("source root did not respect directory boundaries")
+	}
+	scope := file.Models[1].Scopes[0]
+	specialized := result.ScopeForAPI(scope, file.APIs[0])
+	if specialized == scope {
+		t.Fatal("project root replaced the subject-specific binding")
+	}
+	view, err := CompilationView(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view == result || view.ModuleForFile(file.Name).Name != "reports" {
+		t.Fatal("compiled view lost the project root")
+	}
+	projected := view.Files[0]
+	declaration := projected.Models[1].Scopes[0]
+	bound := view.ScopeForAPI(declaration, projected.APIs[0])
+	if bound == declaration || bound.Expr == specialized.Expr {
+		t.Fatal("compiled view did not own its bound scope")
+	}
+	origins := view.ConcreteTypeOrigins()
+	var box, claim bool
+	ast.WalkExpr(bound.Expr, func(expr ast.Expr) {
+		switch e := expr.(type) {
+		case *ast.CallExpr:
+			box = box || origins[e.GetTypeTag()] == "Box"
+		case *ast.MemberExpr:
+			claim = claim || e.Field == "id" && e.GetTypeTag() == "String"
+		}
+	})
+	if !box || !claim {
+		t.Fatal("projected predicate lost generic or subject types")
+	}
+	if got := newSourceRoot("/").module("/billing/receipt.luxo"); got.Name != "billing" {
+		t.Fatalf("filesystem root lost the module directory: %+v", got)
+	}
+}
+
 func TestScopeAuthSkipsUnusedIdentityTables(t *testing.T) {
 	a := newAnalyzer()
 	result := a.Analyze([]*ast.File{parseFileWithName(t, `
@@ -17,7 +69,7 @@ model Record @noTime {
 api countRecords(): Int @scope(chosen) { return Record.count() }
 `, "origin/public.luxo")})
 	expectNoErrors(t, result)
-	if a.authIdentities != nil || result.scopeAuth != nil {
+	if a.authIdentities != nil || result.scopeBindings() != nil {
 		t.Fatal("a claim-free project allocated identity tables")
 	}
 }
@@ -40,7 +92,7 @@ model Article @noTime {
 	}
 	result := analyze(t, declarations+`api countArticles @auth @scope(mine, visible)`)
 	expectNoErrors(t, result)
-	if result.scopeAuth != nil {
+	if result.scopeBindings() != nil {
 		t.Fatal("common identity fields must reuse the checked declaration")
 	}
 }
@@ -88,7 +140,7 @@ api countItems @auth(subject: Reader) @scope(owned)
 api countOthers(): Int @auth(subject: Editor) @scope(owned) { return Item.count() }
 `)
 	expectNoErrors(t, result)
-	if result.scopeAuth != nil {
+	if result.scopeBindings() != nil {
 		t.Fatal("a common String claim was specialized against the implicit Int fallback")
 	}
 	where := result.Files[0].Models[2].Scopes[0].Expr.(*ast.CallExpr)
@@ -118,8 +170,8 @@ api byOwner(): Int @auth(subject: Account) @scope(reviewed) { return Article.cou
 `, "api.luxo")
 	result := Analyze([]*ast.File{apis, models})
 	expectNoErrors(t, result)
-	if len(result.scopeAuth) != 3 {
-		t.Fatalf("expected three subject-specific scopes, got %d", len(result.scopeAuth))
+	if len(result.scopeBindings()) != 3 {
+		t.Fatalf("expected three subject-specific scopes, got %d", len(result.scopeBindings()))
 	}
 	last := models.Models[2].Scopes[3]
 	if result.ScopeForAPI(last, apis.APIs[0]) != result.ScopeForAPI(last, apis.APIs[1]) {
@@ -141,7 +193,7 @@ model Record @noTime {
 api allowed(): Int @auth(subject: TextAccount) @scope(exact) { return Record.count() }
 `)
 	expectNoErrors(t, allowed)
-	if len(allowed.scopeAuth) != 1 {
+	if len(allowed.scopeBindings()) != 1 {
 		t.Fatal("scope claim types should be specialized only for the applied subject")
 	}
 	expectError(t, analyze(t, declarations+`
@@ -237,7 +289,7 @@ api records(): Int @auth(subject: TextAccount) @scope(exact) { return Record.cou
 			scope.Args = sample.args
 			result := Analyze([]*ast.File{file})
 			expectError(t, result, sample.want)
-			if len(result.scopeAuth) != 0 {
+			if len(result.scopeBindings()) != 0 {
 				t.Fatal("invalid scope arguments produced a specialized declaration")
 			}
 		})
@@ -273,7 +325,7 @@ func TestCompilationViewProjectsScopeAuthByDeclaration(t *testing.T) {
 	omitted := &ast.ScopeDecl{Name: "selected", Expr: &ast.Ident{Name: "where"}}
 	bound := &ast.ScopeDecl{Name: "selected", Expr: &ast.Ident{Name: "where"}}
 	source := scopeAuthCompilationFixture(original, bound)
-	source.scopeAuth[scopeAuthKey{omitted, "TextAccount"}] = bound
+	source.scopeBindings()[scopeAuthKey{omitted, "TextAccount"}] = bound
 
 	view, err := CompilationView(source)
 	if err != nil {
@@ -282,7 +334,10 @@ func TestCompilationViewProjectsScopeAuthByDeclaration(t *testing.T) {
 	api := &ast.ApiDecl{Directives: []*ast.Directive{{Name: "auth", AuthSubject: "TextAccount"}}}
 	cloned := view.Files[0].Models[0].Scopes[0]
 	resolved := view.ScopeForAPI(cloned, api)
-	if len(view.scopeAuth) != 1 || cloned == original || resolved == cloned || resolved == bound || resolved.Expr == bound.Expr {
+	if view.bindings == source.bindings || view.sourceRoot() != source.sourceRoot() {
+		t.Fatal("projected scope bindings need independent storage with the same source root")
+	}
+	if len(view.scopeBindings()) != 1 || cloned == original || resolved == cloned || resolved == bound || resolved.Expr == bound.Expr {
 		t.Fatal("compilation scope metadata was not independently projected with its declaration")
 	}
 	if source.ScopeForAPI(original, api) != bound {
@@ -318,6 +373,6 @@ func scopeAuthCompilationFixture(original, bound *ast.ScopeDecl) *Result {
 			{Name: "Record", Scopes: []*ast.ScopeDecl{original}},
 		}}},
 		valueTypes: &valueTypeCompilation{},
-		scopeAuth:  map[scopeAuthKey]*ast.ScopeDecl{{original, "TextAccount"}: bound},
+		bindings:   newSourceBindings("/project/origin", map[scopeAuthKey]*ast.ScopeDecl{{original, "TextAccount"}: bound}),
 	}
 }

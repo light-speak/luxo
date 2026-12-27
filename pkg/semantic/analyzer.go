@@ -134,9 +134,8 @@ type Result struct {
 	ExecutionCacheDependencies map[*ast.ApiDecl][]CacheDependency
 	// CachePolicies contains value snapshots, never runtime policy-name lookups.
 	CachePolicies map[*ast.Directive]cachepolicy.Policy
-	scopeAuth     map[scopeAuthKey]*ast.ScopeDecl
+	bindings      *sourceBindings
 	valueTypes    *valueTypeCompilation
-	sourceRoot    *sourceRoot
 }
 
 // Options binds source-controlled contracts to one isolated compilation.
@@ -237,20 +236,18 @@ func AnalyzeModules(files []*ast.File) *Result {
 func AnalyzeWithOptions(files []*ast.File, options Options) *Result {
 	a := newAnalyzer()
 	a.cachePolicies = options.CachePolicies
-	var root *sourceRoot
+	var root sourceRoot
 	if options.ModuleIsolation {
 		root = newSourceRoot(options.SourceRoot)
 		a.moduleMap = root.modules(files)
 	}
-	result := a.analyzeInternal(files)
-	result.sourceRoot = root
-	return result
+	return a.analyzeInternal(files, root)
 }
 
 // Analyze performs semantic analysis on one or more parsed files.
 // When module isolation is not needed (e.g., single-file analysis), use this method.
 func (a *Analyzer) Analyze(files []*ast.File) *Result {
-	return a.analyzeInternal(files)
+	return a.analyzeInternal(files, "")
 }
 
 // AnalyzeWithModules performs semantic analysis with module scope isolation.
@@ -258,10 +255,10 @@ func (a *Analyzer) Analyze(files []*ast.File) *Result {
 // Cross-module type references are only allowed via extend declarations.
 func (a *Analyzer) AnalyzeWithModules(files []*ast.File) *Result {
 	a.moduleMap = BuildFileModuleMap(files)
-	return a.analyzeInternal(files)
+	return a.analyzeInternal(files, "")
 }
 
-func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
+func (a *Analyzer) analyzeInternal(files []*ast.File, root sourceRoot) *Result {
 	a.integerConstants = nil
 	files = a.resolveDeclarations(files)
 	scopeAuth := a.runBodyPass(files)
@@ -295,7 +292,7 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 		GenericExprTypes:           a.genericExprTypes,
 		ExecutionCacheDependencies: a.executionCacheDependencies,
 		CachePolicies:              a.resolvedCachePolicies,
-		scopeAuth:                  scopeAuth,
+		bindings:                   newSourceBindings(root, scopeAuth),
 		valueTypes:                 a.valueTypeCompilation(),
 	}
 }

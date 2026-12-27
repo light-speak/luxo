@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -27,7 +28,7 @@ func TestNativeResultRequiresBoundDeclaration(t *testing.T) {
 }
 
 func TestGeneratedNullableChannelIdentityAcrossNativeBoundary(t *testing.T) {
-	runGeneratedFixture(t, `
+	source := `
 model Counter @noTime { id: Int @id value: Int }
 fn source(which: Int): Result<Channel<Int>?> @native
 fn fallback(): Result<Channel<Int>> @native
@@ -67,6 +68,16 @@ fn selectNested(input: Channel<Int>?): Boolean {
   queue <- input
   return when { <-queue -> { value -> value == input } else -> false }
 }
+fn selectMixed(input: Channel<Int>?, legacy: Boolean): Boolean {
+  val nativeQueue = nested()?
+  val local: Channel<Channel<Int>?> = Channel(1)
+  if legacy { nativeQueue <- input }
+  if !legacy { local <- input }
+  return when {
+` + strings.Repeat("   <-local -> { nativeQueue -> nativeQueue == input }\n", 8) + `   <-nativeQueue -> { local -> local == input }
+   else -> false
+  }
+}
 fn rangeNested(input: Channel<Int>?): Boolean {
   val queue = nested()?
   queue <- input
@@ -100,7 +111,8 @@ fn checkNestedRange(): Boolean {
   return rangeWorker(queue)?
 }
 fn rangeWorker(queue: Channel<Channel<Int>?>): Result<Boolean> @native
-`, `package generated
+`
+	const assertions = `package generated
 import("context";"errors";"testing")
 type nullableChannelResolver struct {
  queue, alternative chan int64
@@ -149,6 +161,10 @@ func TestChannelIdentity(t *testing.T) {
   {"when null",true,func()(bool,error){return app.selectNative(ctx,nil,0)}},
   {"receive nested",true,func()(bool,error){return app.receiveNested(ctx,q)}},
   {"select nested",true,func()(bool,error){return app.selectNested(ctx,q)}},
+  {"select local",true,func()(bool,error){return app.selectMixed(ctx,q,false)}},
+  {"select local null",true,func()(bool,error){return app.selectMixed(ctx,nil,false)}},
+  {"select native",true,func()(bool,error){return app.selectMixed(ctx,q,true)}},
+  {"select native null",true,func()(bool,error){return app.selectMixed(ctx,nil,true)}},
   {"range nested",true,func()(bool,error){return app.rangeNested(ctx,q)}},
   {"await nested",true,func()(bool,error){return app.awaitedNested(ctx,q)}},
   {"nested null",true,func()(bool,error){return app.receiveNested(ctx,nil)}},
@@ -170,5 +186,18 @@ func TestChannelIdentity(t *testing.T) {
  if got,err:=app.choose(ctx,0);got!=fallback||err!=nil||resolver.fallbacks!=1{t.Fatal("absent fallback",got,err,resolver.fallbacks)}
  if _,err:=app.choose(ctx,4);!errors.Is(err,failure)||resolver.fallbacks!=1{t.Fatal("failed source",err,resolver.fallbacks)}
 }
-`, StableIDs{ModelFields: map[string]map[string]int{"Counter": {"id": 1, "value": 2}}})
+`
+	t.Run("direct", func(t *testing.T) {
+		runGeneratedFixture(t, source, assertions, StableIDs{ModelFields: map[string]map[string]int{"Counter": {"id": 1, "value": 2}}})
+	})
+	t.Run("generic compilation view", func(t *testing.T) {
+		// Specializing an unrelated value type must not change native channel representation.
+		const generic = `
+type Box<T> { value: T }
+fn witness(): Box<Int> { return Box<Int>(value: 1) }
+`
+		runGeneratedFixture(t, generic+source, assertions, StableIDs{ModelFields: map[string]map[string]int{
+			"Box": {"value": 1}, "Counter": {"id": 1, "value": 2},
+		}})
+	})
 }

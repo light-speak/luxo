@@ -33,9 +33,8 @@ func wrapNullableChannel(value string, ref *ast.TypeRef, nullable bool) string {
 }
 
 type selectReceive struct {
-	channel        string
-	element        valType
-	nativeNullable *ast.TypeRef
+	channel string
+	element valType
 }
 
 // Only ordinary channels with a different model element layout need the
@@ -74,19 +73,24 @@ func (c *compiler) prepareSelectReceive(condition ast.Expr, capture bool) select
 		c.write("%s := %s", name, value)
 		value = name
 	}
-	return selectReceive{channel: value, element: element, nativeNullable: c.nativeNullableChannelElement(receive.Value)}
+	return selectReceive{channel: value, element: element}
 }
 
 func (c *compiler) compileSelectBranch(branch *ast.WhenBranch, receive selectReceive) {
 	binding, incoming := "", ""
 	var previous lexicalBinding
+	var nativeNullable *ast.TypeRef
 	if lambda, ok := branch.Body.(*ast.LambdaExpr); ok && len(lambda.Params) > 0 {
 		name := lambda.Params[0]
 		previous = c.saveBinding(name)
 		c.vars[name] = receive.element
 		delete(c.paginationTotals, name)
 		binding = c.bindings.name(name)
-		incoming = c.channelElementBinding(binding, receive.nativeNullable)
+		// The captured element already records the native channel layout.
+		if receive.element.isValue && nullableChannelType(receive.element.typeRef) {
+			nativeNullable = receive.element.typeRef
+		}
+		incoming = c.channelElementBinding(binding, nativeNullable)
 		c.write("case %s := <-%s:", incoming, receive.channel)
 	} else {
 		c.write("case <-%s:", receive.channel)
@@ -94,7 +98,7 @@ func (c *compiler) compileSelectBranch(branch *ast.WhenBranch, receive selectRec
 	indent := c.indent
 	c.indent += "\t"
 	if binding != "" {
-		c.compileReceivedChannelBinding("", binding, incoming, receive.nativeNullable)
+		c.compileReceivedChannelBinding("", binding, incoming, nativeNullable)
 		c.write("_ = %s", binding)
 	}
 	c.compileValueBranch(branch.Body)

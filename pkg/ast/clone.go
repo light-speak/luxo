@@ -53,7 +53,22 @@ func CloneFiles(files []*File) ([]*File, *CloneMap, error) {
 	return clones, c.CloneMap, nil
 }
 
-// CloneScope copies one scope and its independently owned type annotations.
+// Clone detaches one declaration for type checking. Its parameters and
+// predicate cannot contain a scope declaration, so the root needs no index.
+func (s *ScopeDecl) Clone() (*ScopeDecl, error) {
+	if s == nil {
+		return nil, nil
+	}
+	c := cloneContext{CloneMap: &CloneMap{}}
+	target := *s
+	c.cloneScopeBody(s, &target)
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &target, nil
+}
+
+// CloneScope copies a scope and returns the source index for generic lowering.
 func CloneScope(scope *ScopeDecl) (*ScopeDecl, *CloneMap, error) {
 	c := &cloneContext{CloneMap: &CloneMap{}}
 	clone := c.cloneScopeDecl(scope)
@@ -461,9 +476,13 @@ func (c *cloneContext) cloneScopeDecl(source *ScopeDecl) *ScopeDecl {
 		c.Scopes = make(map[*ScopeDecl]*ScopeDecl)
 	}
 	c.Scopes[source] = &target
+	c.cloneScopeBody(source, &target)
+	return &target
+}
+
+func (c *cloneContext) cloneScopeBody(source, target *ScopeDecl) {
 	target.Params = cloneNodeSlice(source.Params, c.cloneParamDecl)
 	target.Expr = c.cloneExpr(source.Expr)
-	return &target
 }
 
 func (c *cloneContext) cloneFieldDecl(source *FieldDecl) *FieldDecl {

@@ -65,7 +65,6 @@ func CompilationView(source *Result) (*Result, error) {
 	view.Files, view.Types = files, maps.Clone(source.Types)
 	view.GenericExprTypes = nil
 	view.CachePolicies, view.ExecutionCacheDependencies = nil, nil
-	view.scopeAuth = nil
 	plan := newValueTypeLowering(source, &view)
 	plan.clones = append(plan.clones, concreteClone{nodes: nodes, owner: -1})
 	if err := plan.lowerReferences(nodes, nil, -1); err != nil {
@@ -83,11 +82,13 @@ func CompilationView(source *Result) (*Result, error) {
 }
 
 func (p *valueTypeLowering) lowerScopeAuth(declarations *ast.CloneMap) error {
-	if len(p.source.scopeAuth) == 0 {
+	bindings := p.source.scopeBindings()
+	if len(bindings) == 0 {
 		return nil
 	}
-	p.view.scopeAuth = make(map[scopeAuthKey]*ast.ScopeDecl, len(p.source.scopeAuth))
-	for key, scope := range p.source.scopeAuth {
+	resolved := make(map[scopeAuthKey]*ast.ScopeDecl, len(bindings))
+	p.view.bindings = newSourceBindings(p.source.sourceRoot(), resolved)
+	for key, scope := range bindings {
 		declaration := declarations.Scopes[key.scope]
 		if declaration == nil {
 			continue
@@ -96,7 +97,7 @@ func (p *valueTypeLowering) lowerScopeAuth(declarations *ast.CloneMap) error {
 		if err != nil {
 			return err
 		}
-		p.view.scopeAuth[scopeAuthKey{declaration, key.subject}] = clone
+		resolved[scopeAuthKey{declaration, key.subject}] = clone
 		owner := p.files[scope.Pos.File]
 		p.clones = append(p.clones, concreteClone{nodes: nodes, owner: owner})
 		if err := p.lowerReferences(nodes, nil, owner); err != nil {
@@ -384,6 +385,7 @@ func (p *valueTypeLowering) resolvedReference(reference *ast.TypeRef) *ResolvedT
 		*result = *base
 	}
 	result.Nullable, result.IsList = reference.Nullable, reference.IsList
+	result.legacyModelChannel = reference.LegacyModelChannel
 	result.TypeArgs = nil
 	for _, argument := range reference.TypeArgs {
 		result.TypeArgs = append(result.TypeArgs, p.resolvedReference(argument))

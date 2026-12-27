@@ -54,17 +54,25 @@ type scopeAuthPass struct {
 	resolved map[scopeAuthKey]*ast.ScopeDecl
 }
 
+func (r *Result) scopeBindings() map[scopeAuthKey]*ast.ScopeDecl {
+	if r == nil || r.bindings == nil {
+		return nil
+	}
+	return r.bindings.scopes
+}
+
 // ScopeForAPI returns the declaration checked with the calling API's subject.
 // Scopes whose identity types are shared by all subjects reuse the source.
 func (r *Result) ScopeForAPI(scope *ast.ScopeDecl, api *ast.ApiDecl) *ast.ScopeDecl {
-	if r == nil || len(r.scopeAuth) == 0 || api == nil {
+	bindings := r.scopeBindings()
+	if len(bindings) == 0 || api == nil {
 		return scope
 	}
 	for _, directive := range api.Directives {
 		if directive.Name != "auth" && (directive.Name != "scope" || directive.AuthSubject == "") {
 			continue
 		}
-		if resolved := r.scopeAuth[scopeAuthKey{scope, directive.AuthSubject}]; resolved != nil {
+		if resolved := bindings[scopeAuthKey{scope, directive.AuthSubject}]; resolved != nil {
 			return resolved
 		}
 		break
@@ -142,7 +150,7 @@ func (a *scopeAuthPass) checkScopeClaimsForSubject(arg *ast.NamedArg, source sco
 	if a.resolved[key] != nil {
 		return
 	}
-	resolved, _, err := ast.CloneScope(scope)
+	resolved, err := scope.Clone()
 	if err != nil {
 		a.addError(scope.Pos, "cannot check scope %q for its auth subject: %v / 无法按认证主体检查作用域", scope.Name, err)
 		return

@@ -154,25 +154,52 @@ api rowSize(row: Order): Int { return row.size }`})
 func TestLookupFlagsConflictingMemberTypes(t *testing.T) {
 	for _, field := range []string{"String", "[Int]", "Int?"} {
 		t.Run(field, func(t *testing.T) {
-			result := analyze(t, source{"origin/order/action.luxo", `model Order @noTime { id: Int @id count: ` + field + ` }
-api ambiguous(row: Order): Int { return row.count }`})
+			model := `model Order @noTime { id: Int @id count: ` + field + ` }
+`
+			result := analyzeWithDiagnostic(t, model+`api ambiguous(row: Order): Int { return row.count }`, "return expects 'Int', got '"+field+"'")
 			got := Lookup(result, "order", "Order", "count")
 			assertSites(t, got, nil)
 			if !got.Incomplete {
 				t.Fatal("inconsistent property and field types should limit coverage")
+			}
+
+			valid := analyze(t, source{"origin/order/action.luxo", model + `api readCount(row: Order): ` + field + ` { return row.count }
+api total(): Int { return Order.count() }`})
+			got = Lookup(valid, "order", "Order", "count")
+			assertSites(t, got, []string{"order.readCount:read:2"})
+			assertEntries(t, got, "order.readCount")
+			if got.Incomplete {
+				t.Fatal("a checked count field must remain distinct from the count aggregate")
 			}
 		})
 	}
 }
 
 func TestLookupFlagsSameNamedReceiver(t *testing.T) {
-	result := analyze(t, source{"origin/order/action.luxo", `model Order @noTime { id: Int @id count: Int }
-api fallback(): Int { return Order.count }
-api shadowed(Order: Order): Int { return Order.count }`})
+	const model = `model Order @noTime { id: Int @id count: Int }
+`
+	result := analyzeWithDiagnostic(t, model+`api fallback(): Int { return Order.count }`, "count requires an invocation")
 	got := Lookup(result, "order", "Order", "count")
 	assertSites(t, got, nil)
 	if !got.Incomplete {
-		t.Fatal("nominal metadata alone cannot separate the type and a same-named value")
+		t.Fatal("a method missing its call must not produce a complete result")
+	}
+
+	const root = "origin/origin"
+	files := parseLookupSources(t, source{root + "/order/action.luxo", model + `api shadowed(Order: Order): Int { return Order.count }
+api total(): Int { return Order.count() }`})
+	valid := semantic.AnalyzeWithOptions(files, semantic.Options{ModuleIsolation: true, SourceRoot: root})
+	if len(valid.Errors) != 0 {
+		t.Fatal(valid.Errors)
+	}
+	if other := Lookup(valid, "origin", "Order", "count"); other.Incomplete || len(other.Sites) != 0 || len(other.Entries) != 0 {
+		t.Fatal("source root leaked a field use into the outer module")
+	}
+	got = Lookup(valid, "order", "Order", "count")
+	assertSites(t, got, []string{"order.shadowed:read:2"})
+	assertEntries(t, got, "order.shadowed")
+	if got.Incomplete {
+		t.Fatal("the checked parameter resolves the same-named receiver")
 	}
 }
 
@@ -303,9 +330,44 @@ func BenchmarkLookup(b *testing.B) {
 	}
 }
 
+func BenchmarkLookupQueryNamedField(b *testing.B) {
+	result := analyze(b, source{"origin/order/action.luxo", `model Order @noTime { id: Int @id count: String }
+api readCount(Order: Order): String { return Order.count }
+api total(): Int { return Order.count() }`})
+	b.ReportAllocs()
+	for b.Loop() {
+		got := Lookup(result, "order", "Order", "count")
+		if got.Incomplete || len(got.Entries) != 1 || got.Entries[0] != "order.readCount" {
+			b.Fatal(got)
+		}
+	}
+}
+
 type source struct{ file, content string }
 
 func analyze(t testing.TB, input ...source) *semantic.Result {
+	t.Helper()
+	result := analyzeSources(t, input...)
+	if len(result.Errors) != 0 {
+		t.Fatalf("analyze: %v", result.Errors)
+	}
+	return result
+}
+
+func analyzeWithDiagnostic(t testing.TB, content, want string) *semantic.Result {
+	t.Helper()
+	result := analyzeSources(t, source{"origin/order/action.luxo", content})
+	if len(result.Errors) != 1 || result.Errors[0].Pos.Line != 2 || !strings.Contains(result.Errors[0].Message, want) {
+		t.Fatalf("expected %q on line 2, got %v", want, result.Errors)
+	}
+	return result
+}
+
+func analyzeSources(t testing.TB, input ...source) *semantic.Result {
+	t.Helper()
+	return semantic.AnalyzeModules(parseLookupSources(t, input...))
+}
+func parseLookupSources(t testing.TB, input ...source) []*ast.File {
 	t.Helper()
 	files := make([]*ast.File, 0, len(input))
 	for _, src := range input {
@@ -319,11 +381,7 @@ func analyze(t testing.TB, input ...source) *semantic.Result {
 		}
 		files = append(files, file)
 	}
-	result := semantic.AnalyzeModules(files)
-	if len(result.Errors) != 0 {
-		t.Fatalf("analyze: %v", result.Errors)
-	}
-	return result
+	return files
 }
 
 func assertSites(t *testing.T, result Usage, want []string) {

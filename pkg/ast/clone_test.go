@@ -204,6 +204,24 @@ func TestCloneFilesRejectsForeignNodes(t *testing.T) {
 	}
 }
 
+func TestDetachedScopeOwnsItsAnnotations(t *testing.T) {
+	if empty, err := (*ast.ScopeDecl)(nil).Clone(); empty != nil || err != nil {
+		t.Fatalf("empty scope: %v, %v", empty, err)
+	}
+	scope := parseCloneFixture(t, `model Entry @noTime { id: Int @id scope owned(owner: Int) = where(id == owner) }`).Models[0].Scopes[0]
+	copy, err := scope.Clone()
+	if err != nil || copy == scope || copy.Params[0] == scope.Params[0] || copy.Expr == scope.Expr {
+		t.Fatalf("scope copy retained mutable analysis nodes: %v", err)
+	}
+	copy.Expr.SetTypeTag("Checked")
+	if scope.Expr.GetTypeTag() == "Checked" {
+		t.Fatal("specialized scope changed the declaration")
+	}
+	if invalid, err := (&ast.ScopeDecl{Expr: &foreignCloneExpr{}}).Clone(); err == nil || invalid != nil {
+		t.Fatalf("unknown scope expression exposed a partial clone: %v, %v", invalid, err)
+	}
+}
+
 func TestCloneScopeOwnsItsAnnotations(t *testing.T) {
 	file := parseCloneFixture(t, `model Entry @noTime { id: Int @id scope owned(owner: Int) = where(id == owner) }`)
 	scope := file.Models[0].Scopes[0]

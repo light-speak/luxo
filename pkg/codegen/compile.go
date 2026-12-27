@@ -3698,9 +3698,12 @@ func (c *compiler) compileSelect(e *ast.WhenExpr) string {
 
 func (c *compiler) compileSelectBody(e *ast.WhenExpr) {
 	var local [8]selectReceive
-	receives := local[:0]
-	for _, branch := range e.Branches {
-		receives = append(receives, c.prepareSelectReceive(branch.Condition, len(e.Branches) > 1))
+	receives := local[:]
+	if len(e.Branches) > len(local) {
+		receives = make([]selectReceive, len(e.Branches))
+	}
+	for i, branch := range e.Branches {
+		receives[i] = c.prepareSelectReceive(branch.Condition, len(e.Branches) > 1)
 	}
 	c.write("select {")
 	for index, branch := range e.Branches {
