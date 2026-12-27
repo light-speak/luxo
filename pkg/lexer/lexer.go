@@ -100,7 +100,7 @@ func (l *Lexer) nextToken() token.Token {
 		return l.readNumber(pos)
 
 	// Identifier or Keyword
-	case isLetter(ch) || ch == '_':
+	case isIdentStart(ch):
 		return l.readIdent(pos)
 
 	default:
@@ -355,8 +355,8 @@ func (l *Lexer) readNumber(pos token.Position) token.Token {
 		l.advance()
 	}
 
-	// Float
-	if l.peek() == '.' && l.peekAt(1) != '.' {
+	// A decimal point must not consume a range or a member such as 7.days.
+	if l.atDecimalPoint() {
 		l.advance()
 		for isDigit(l.peek()) {
 			l.advance()
@@ -383,6 +383,14 @@ func (l *Lexer) readNumber(pos token.Position) token.Token {
 
 	val := l.source[start:l.pos]
 	return l.makeToken(token.Int, val, pos)
+}
+
+func (l *Lexer) atDecimalPoint() bool {
+	if l.peek() != '.' {
+		return false
+	}
+	next := l.peekAt(1)
+	return next != '.' && !isIdentStart(next)
 }
 
 // readString reads a string literal, handling template interpolation ${expr}.
@@ -536,4 +544,8 @@ func isDigit(ch rune) bool {
 
 func isLetter(ch rune) bool {
 	return unicode.IsLetter(ch)
+}
+
+func isIdentStart(ch rune) bool {
+	return ch == '_' || isLetter(ch)
 }

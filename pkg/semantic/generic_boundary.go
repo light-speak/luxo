@@ -16,9 +16,16 @@ const (
 	borrowBodyScalar
 )
 
-func (a *Analyzer) resolveTypeParameters(declaration *ast.TypeDecl) []string {
+func (a *Analyzer) typeParameters() []string {
+	if a.activeType == nil {
+		return nil
+	}
+	return a.activeType.TypeParams
+}
+
+func (a *Analyzer) checkTypeParameters(declaration *ast.TypeDecl) {
 	if len(declaration.TypeParams) < 2 {
-		return declaration.TypeParams
+		return
 	}
 	seen := make(map[string]bool, len(declaration.TypeParams))
 	for _, name := range declaration.TypeParams {
@@ -28,11 +35,10 @@ func (a *Analyzer) resolveTypeParameters(declaration *ast.TypeDecl) []string {
 		}
 		seen[name] = true
 	}
-	return declaration.TypeParams
 }
 
 func (a *Analyzer) resolveTypeParameter(ref *ast.TypeRef, pos token.Position) *ResolvedType {
-	if !slices.Contains(a.typeParameters, ref.Name) {
+	if !slices.Contains(a.typeParameters(), ref.Name) {
 		return nil
 	}
 	if len(ref.TypeArgs) != 0 {

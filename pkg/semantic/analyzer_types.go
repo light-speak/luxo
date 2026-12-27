@@ -674,15 +674,16 @@ func (a *Analyzer) resolveTypeFields(file *ast.File) {
 		if typ.Fields == nil {
 			typ.Fields = make(map[string]*FieldInfo)
 		}
-		previousParameters := a.typeParameters
-		a.typeParameters = a.resolveTypeParameters(t)
+		previous := a.activeType
+		a.checkTypeParameters(t)
+		a.activeType = t
 		for _, f := range t.Fields {
 			fi := a.resolveFieldDecl(f)
 			if fi != nil {
 				a.registerDeclaredField(typ, fi, "type", "类型")
 			}
 		}
-		a.typeParameters = previousParameters
+		a.activeType = previous
 	}
 }
 
@@ -707,7 +708,7 @@ func (a *Analyzer) resolveApiTypes(file *ast.File) {
 			a.addError(api.Pos, "API with a body must declare a return type")
 		}
 		retType := a.resolveWireTypeRef(api.ReturnType, api.Pos)
-		if sym.Kind == SymFn {
+		if sym.Kind == SymFn || sym.Kind == SymType {
 			if api.Body != nil {
 				if a.apiBodyReturns == nil {
 					a.apiBodyReturns = make(map[*ast.ApiDecl]*ResolvedType)
@@ -1293,7 +1294,7 @@ func (a *Analyzer) findModelScopes(modelName string) []*ast.ScopeDecl {
 
 func (a *Analyzer) resolveFnTypes(file *ast.File) {
 	for _, fn := range file.Functions {
-		sym := a.scope.Lookup(fn.Name)
+		sym := a.valueBinding(a.scope.Lookup(fn.Name))
 		if sym == nil {
 			continue
 		}
@@ -1679,7 +1680,7 @@ func (a *Analyzer) resolveTypeRefInContext(ref *ast.TypeRef, pos token.Position,
 		return result
 	}
 
-	if len(a.typeParameters) != 0 {
+	if a.activeType != nil && len(a.activeType.TypeParams) != 0 {
 		if parameter := a.resolveTypeParameter(ref, pos); parameter != nil {
 			return parameter
 		}

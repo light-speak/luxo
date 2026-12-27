@@ -84,7 +84,7 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr) {
 // analyzeCallExpr checks a CRUD call for index coverage.
 // Supports both function-style find(Model, ...) and chain-style Model.find(...).
 func (a *Analyzer) analyzeCallExpr(e *ast.CallExpr) {
-	if isDeclaredFunctionCall(e, a.scope) {
+	if a.isDeclaredFunctionCall(e, a.scope) {
 		return
 	}
 	var opName string
@@ -283,7 +283,7 @@ func (a *Analyzer) detectN1InExpr(expr ast.Expr, stmtPos token.Position) {
 		return
 	}
 	call, ok := expr.(*ast.CallExpr)
-	if !ok || isDeclaredFunctionCall(call, a.scope) {
+	if !ok || a.isDeclaredFunctionCall(call, a.scope) {
 		return
 	}
 

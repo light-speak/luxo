@@ -21,10 +21,14 @@ func reservedNamespaceAtDot(scope queryCompletionScope, dot int) (name string, d
 		return "", false
 	}
 	name = tokens[receiver].Val
-	if !builtin.TransportNamespace(name) && !builtin.UtilityNamespace(name) || scope.bindsNamespaceName(name, tokens[dot].Pos.Offset) {
+	if !completionNamespace(name) || scope.bindsNamespaceName(name, tokens[dot].Pos.Offset) {
 		return "", false
 	}
 	return name, receiver == dot-1 && tokens[dot].Type == token.Dot
+}
+
+func completionNamespace(name string) bool {
+	return name == "time" || builtin.TransportNamespace(name) || builtin.UtilityNamespace(name)
 }
 
 func (scope queryCompletionScope) bindsNamespaceName(name string, before int) bool {
@@ -46,7 +50,7 @@ func transportNamespaceHover(doc *Document, word string, pos Position) (string, 
 	}
 	scope := queryCompletionScopeAt(view, view.File, view.Tokens[dot].Pos.Offset)
 	namespace, direct := reservedNamespaceAtDot(scope, dot)
-	if namespace == "" || builtin.UtilityNamespace(namespace) {
+	if !builtin.TransportNamespace(namespace) {
 		return "", false
 	}
 	if namespace == "json" && direct {

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/light-speak/luxo/pkg/lux/auth"
 	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/datetime"
 	"github.com/light-speak/luxo/pkg/lux/errors"
 	"github.com/light-speak/luxo/pkg/lux/jsonutil"
 	"github.com/shopspring/decimal"
@@ -23,7 +24,12 @@ func ReadIdentityDuration(value auth.ClaimValue) (time.Duration, error) {
 }
 
 func ReadIdentityDateTime(value auth.ClaimValue) (time.Time, error) {
-	return jsonutil.ParseDateTime([]byte(value.Raw()))
+	// Verification already decoded the JSON string, including any escapes.
+	text, ok := value.String()
+	if !ok {
+		return time.Time{}, errors.Unauthorized
+	}
+	return datetime.ParseRFC3339(text)
 }
 
 func ReadIdentityUUID(value auth.ClaimValue) (uuid.UUID, error) {

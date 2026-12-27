@@ -739,7 +739,18 @@ func spellingDistanceBelow(left, right string, limit int) int {
 	return 1 + best
 }
 
-func isBuiltinOp(name string) bool {
+type builtinUse uint8
+
+const (
+	unknownBuiltin builtinUse = iota
+	builtinFunction
+	builtinNamespace
+	reservedBuiltin
+)
+
+// Only unbound identifiers reach this table. Reserved spellings carry
+// diagnostics, but do not imply a callable or a namespace in generated code.
+func classifyBuiltin(name string) builtinUse {
 	switch name {
 	case "find", "findFirst", "findMany",
 		"create", "createMany",
@@ -747,16 +758,15 @@ func isBuiltinOp(name string) bool {
 		"delete", "deleteMany",
 		"upsert", "count", "exists",
 		"aggregate", "groupBy", "raw", "paginate", "save",
-		"throw", "transaction", "cache", "storage",
-		"mail", "task", "services", "error", "request",
-		"Channel", "Result", "my",
-		"http", "json", "time", "math", "crypto", "convert",
-		"regex", "base64", "url", "uuid",
-		"print", "env", "now", "today",
-		"verifyHash", "generateToken":
-		return true
+		"transaction", "Channel", "print", "now", "today":
+		return builtinFunction
+	case "error", "request", "http", "json", "time", "math", "crypto", "convert":
+		return builtinNamespace
+	case "throw", "Result", "cache", "storage", "mail", "task", "services",
+		"regex", "base64", "url", "uuid", "env", "verifyHash", "generateToken":
+		return reservedBuiltin
 	}
-	return false
+	return unknownBuiltin
 }
 
 func kindToSymbol(kind TypeKind) SymbolKind {

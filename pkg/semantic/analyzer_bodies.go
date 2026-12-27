@@ -128,7 +128,7 @@ func (a *Analyzer) apiBodyReturnType(api *ast.ApiDecl) *ResolvedType {
 }
 
 func (a *Analyzer) symbolReturnType(name string) *ResolvedType {
-	symbol := a.scope.Lookup(name)
+	symbol := a.valueBinding(a.scope.Lookup(name))
 	if symbol == nil {
 		return nil
 	}
@@ -322,7 +322,7 @@ func (a *Analyzer) checkIfStmt(s *ast.IfStmt, scope *Scope) {
 
 func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	var exprType, binding *ResolvedType
-	if _, channel := channelConstructor(s.Value); channel {
+	if a.isChannelInitializer(s.Value, scope) {
 		exprType = a.checkChannelInitializer(s, scope)
 	} else {
 		exprType, binding = a.checkExprBinding(s.Value, scope, valueUse)
@@ -648,10 +648,10 @@ func (a *Analyzer) checkFieldConditions(file *ast.File) {
 		a.checkFieldConditionsForFields(model.Fields)
 	}
 	for _, declaration := range file.Types {
-		previousParameters := a.typeParameters
-		a.typeParameters = declaration.TypeParams
+		previous := a.activeType
+		a.activeType = declaration
 		a.checkFieldConditionsForFields(declaration.Fields)
-		a.typeParameters = previousParameters
+		a.activeType = previous
 	}
 	for _, declaration := range file.Interfaces {
 		a.checkFieldConditionsForFields(declaration.Fields)

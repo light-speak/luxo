@@ -6353,10 +6353,7 @@ func TestCompileChannelSelectMixed(t *testing.T) {
 			{
 				// The timer expression is also an explicit receive.
 				Condition: &ast.UnaryExpr{Op: "<-", Value: &ast.CallExpr{
-					Func: &ast.MemberExpr{
-						Object: &ast.Ident{Name: "time"},
-						Field:  "After",
-					},
+					Func: &ast.Ident{Name: "timer"},
 					Args: []*ast.NamedArg{{Value: &ast.Literal{Value: "1000"}}},
 				}},
 				Body: &ast.Literal{Value: `"timeout"`},
@@ -6370,7 +6367,7 @@ func TestCompileChannelSelectMixed(t *testing.T) {
 	if !strings.Contains(got, "case msg := <-_selectChannel1:") {
 		t.Fatalf("should have a captured channel case, got:\n%s", got)
 	}
-	if !strings.Contains(got, "_selectChannel2 := time.After(1000)") || !strings.Contains(got, "case <-_selectChannel2:") {
+	if !strings.Contains(got, "_selectChannel2 := timer(1000)") || !strings.Contains(got, "case <-_selectChannel2:") {
 		t.Fatalf("should evaluate and receive the timer channel, got:\n%s", got)
 	}
 }

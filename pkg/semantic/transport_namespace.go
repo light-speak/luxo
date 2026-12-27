@@ -7,6 +7,9 @@ import (
 )
 
 func (a *Analyzer) checkStaticBuiltinCall(call *ast.CallExpr, scope *Scope) (*ResolvedType, bool) {
+	if result, handled := a.checkTimeNamespaceCall(call, scope); handled {
+		return result, true
+	}
 	if result, handled := a.checkUtilityCall(call, scope); handled {
 		return result, true
 	}

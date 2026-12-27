@@ -776,14 +776,14 @@ func (c *compiler) isChannelVar(expr ast.Expr) bool {
 	return exists && vt.isChan
 }
 
-// isChannelConstructor checks if expr is `Channel(n)`.
+// An explicit Channel<T> still constructs a channel when a function owns Channel(n).
 func (c *compiler) isChannelConstructor(expr ast.Expr) bool {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return false
 	}
 	ident, ok := call.Func.(*ast.Ident)
-	return ok && ident.Name == "Channel"
+	return ok && ident.Name == "Channel" && (call.TypeArgs != nil || c.functions[ident.Name] == nil && !c.nativeFunctions[ident.Name])
 }
 
 // unwrapQuestion checks if expr is `inner?` (UnaryExpr with "?" operator).
@@ -1430,6 +1430,9 @@ func (c *compiler) compileMember(e *ast.MemberExpr) string {
 	if value := c.compileLengthMember(e); value != "" {
 		return value
 	}
+	if value := c.compileDateTimeProperty(e); value != "" {
+		return value
+	}
 	if ident, ok := e.Object.(*ast.Ident); ok {
 		// error.NotFound → errors.NotFound
 		if _, local := c.vars[ident.Name]; ident.Name == "error" && !local {
@@ -1600,8 +1603,7 @@ func (c *compiler) compileCall(e *ast.CallExpr) string {
 }
 
 func (c *compiler) rejectUntypedChannelConstructor(e *ast.CallExpr) {
-	ident, ok := e.Func.(*ast.Ident)
-	if !ok || ident.Name != "Channel" {
+	if !c.isChannelConstructor(e) {
 		return
 	}
 	panic(&InternalCompilerError{Detail: "Channel constructor requires a typed variable declaration"})
@@ -2515,11 +2517,21 @@ func isDurationExpr(e ast.Expr) bool {
 	return false
 }
 
-// compileBuiltinCall compiles built-in function calls: now(), crypto.randomHex(), etc.
+// compileBuiltinCall compiles built-in time and random operations.
 func (c *compiler) compileBuiltinCall(e *ast.CallExpr) string {
-	// now() → time.Now()
-	if ident, ok := e.Func.(*ast.Ident); ok && ident.Name == "now" && c.functions[ident.Name] == nil && !c.nativeFunctions[ident.Name] && c.vars[ident.Name].name == "" {
-		return "time.Now()"
+	if ident, ok := e.Func.(*ast.Ident); ok && builtinClockAlias(ident) && c.functions[ident.Name] == nil && !c.nativeFunctions[ident.Name] && c.vars[ident.Name].name == "" {
+		switch ident.Name {
+		case "now":
+			return "time.Now()"
+		case "today":
+			return "time.Now().UTC().Truncate(24 * time.Hour)"
+		}
+	}
+	if value := c.compileTimeNamespaceCall(e); value != "" {
+		return value
+	}
+	if value := c.compileDateTimeCall(e); value != "" {
+		return value
 	}
 	// crypto.randomHex(n) / crypto.randomBytes(n)
 	member, ok := e.Func.(*ast.MemberExpr)

@@ -40,6 +40,19 @@ func TestStringMethodsRejectInvalidArguments(t *testing.T) {
 	}
 }
 
+func TestStringMethodBindingDiagnostics(t *testing.T) {
+	for _, sample := range []struct{ expression, want string }{
+		{`value.substring()`, "String.substring expects 1..2 arguments, got 0"},
+		{`value.split()`, "String.split expects 1 argument, got 0"},
+		{`value.substring(end: 1)`, `missing argument "start"`},
+		{`value.padEnd(pad: " ", 2)`, "positional after named"},
+		{`value.replace(old: "a", old: "b")`, `duplicate argument "old"`},
+		{`value.contains(unknown: "a")`, `unknown argument "unknown"`},
+	} {
+		expectError(t, analyze(t, "fn run(value: String) { "+sample.expression+" }"), sample.want)
+	}
+}
+
 func TestStringMethodArgumentControls(t *testing.T) {
 	for _, expression := range []string{
 		`value.lowercase()`, `value.uppercase()`, `value.trim()`, `value.reversed()`,

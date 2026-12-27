@@ -2183,7 +2183,7 @@ model User @withAuth(stores: id) {
 
 func TestDurationProperties(t *testing.T) {
 	// Duration properties on Int variables: n.days, n.hours, n.minutes, n.seconds
-	// Note: literal 7.days is lexed as FLOAT("7.") + IDENT("days"), use variable instead
+	// The literal 7.days used to split into FLOAT("7.") and IDENT("days").
 	result := analyze(t, `
 model Task @crud {
   id: Int @id @auto @serial
@@ -2195,6 +2195,7 @@ api test(n: Int): Boolean {
   val m = n.minutes
   val s = n.seconds
   val ms = n.milliseconds
+  val literal: Duration = 7.days + 1.hours + 0.milliseconds
   return true
 }
 `)

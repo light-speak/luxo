@@ -541,27 +541,36 @@ func TestAdjacentOperators(t *testing.T) {
 }
 
 func TestDotAfterNumber(t *testing.T) {
-	// 42.toString: the lexer sees '42', then '.', peekAt(1) is 't' (not '.'),
-	// so it parses as a float "42." followed by ident "toString"
-	input := `42.toString`
-	l := New(input, "test.luxo")
-	tokens, errs := l.Tokenize()
-
-	if len(errs) > 0 {
-		t.Fatalf("unexpected errors: %v", errs)
-	}
-
-	if tokens[0].Type != token.Float {
-		t.Errorf("expected FLOAT for '42.', got %s (%q)", tokens[0].Type, tokens[0].Val)
-	}
-	if tokens[0].Val != "42." {
-		t.Errorf("expected val %q, got %q", "42.", tokens[0].Val)
-	}
-	if tokens[1].Type != token.Ident {
-		t.Errorf("expected IDENT for 'toString', got %s (%q)", tokens[1].Type, tokens[1].Val)
-	}
-	if tokens[1].Val != "toString" {
-		t.Errorf("expected val %q, got %q", "toString", tokens[1].Val)
+	// 42.toString used to produce FLOAT("42.") followed by IDENT("toString").
+	// Preserve the trailing-dot float only when there is no member or range.
+	for _, sample := range []struct {
+		input  string
+		kinds  []token.Type
+		values []string
+	}{
+		{"42.toString", []token.Type{token.Int, token.Dot, token.Ident}, []string{"42", ".", "toString"}},
+		{"7.days", []token.Type{token.Int, token.Dot, token.Ident}, []string{"7", ".", "days"}},
+		{"0._field", []token.Type{token.Int, token.Dot, token.Ident}, []string{"0", ".", "_field"}},
+		{"2.小时", []token.Type{token.Int, token.Dot, token.Ident}, []string{"2", ".", "小时"}},
+		{"1..3", []token.Type{token.Int, token.DotDot, token.Int}, []string{"1", "..", "3"}},
+		{"7.0", []token.Type{token.Float}, []string{"7.0"}},
+		{"7.", []token.Type{token.Float}, []string{"7."}},
+		{"7.+2", []token.Type{token.Float, token.Plus, token.Int}, []string{"7.", "+", "2"}},
+	} {
+		t.Run(sample.input, func(t *testing.T) {
+			tokens, errs := New(sample.input, "test.luxo").Tokenize()
+			if len(errs) != 0 || len(tokens) != len(sample.kinds)+1 || tokens[len(sample.kinds)].Type != token.EOF {
+				t.Fatalf("tokens = %v, errors = %v", tokens, errs)
+			}
+			offset := 0
+			for i, kind := range sample.kinds {
+				tok := tokens[i]
+				if tok.Type != kind || tok.Val != sample.values[i] || tok.Pos.Offset != offset {
+					t.Errorf("token %d = %v, want %s %q at %d", i, tok, kind, sample.values[i], offset)
+				}
+				offset += len(sample.values[i])
+			}
+		})
 	}
 }
 

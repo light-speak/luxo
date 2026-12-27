@@ -54,6 +54,28 @@ Luxo 是后端编程语言，不只是 Schema DSL。标量类型包括 `Int`、`
 
 DateTime 在 JSON 和 Binary 中都保留纳秒。JSON 要求带时区的 RFC3339、最多 9 位小数及 UTC 年份0000～9999。Binary 写入向下取整的 Unix 秒与非负纳秒。超精度或越界直接报错。服务与 SDK 要配套重新生成，数据库存储精度和性能单独验收。
 
+`time.now()` 和 `now()` 返回当前时间，`today()` 返回 UTC 当日零点。
+`time.parse(str, layout)` 按 Go 布局解析为 `DateTime`。文本省略时区时按 UTC
+解析，有数字偏移时在本地值中保留该偏移。Go 布局解析会把超出的秒小数位截断到纳秒，
+传输时仍须满足 JSON 和 Binary 的 DateTime 取值范围。解析失败返回 `BadRequest`。
+`time.since(t)` 和 `time.until(t)` 返回以纳秒计的有符号 `Duration`，超出范围时返回错误。
+
+`DateTime` 的 `format(layout)` 使用值当前的时区。`add(duration)` 和
+`sub(duration)` 移动时刻，`before(other)` 和 `after(other)` 比较时刻。
+`year`、`month`、`day`、`hour`、`minute`、`second` 和 `unix` 返回 `Int`，
+其中 `unix` 为 Unix 纪元秒数。可空值通过 `?.` 访问成员。
+
+若登录身份存有非空的 `expiresAt: DateTime`，API 可以声明
+`@auth(permission: { time.now().before(my.expiresAt) })`。权限条件也支持内建的
+`now()` 和 `today()`，同名自定义函数不能替代内建函数。到期、身份字段无效或时间运算失败时拒绝请求。
+若身份中保存的是可空的 `reviewedAt: DateTime?`，`@visible(my.reviewedAt == null)`
+仅在值明确为 `null` 时展示该字段。缺失或格式错误时隐藏。两种条件都不会读取被短路跳过的分支。
+
+`Int` 可以通过 `days`、`hours`、`minutes`、`seconds` 和 `milliseconds` 表示时长。
+`stamp.add(7.days)` 会增加整整 168 小时，也可以用整型变量写成 `stamp.add(n.days)`。
+业务代码可比较两个非空时长，例如 `time.until(deadline) > 0.seconds`。
+SQL 时长列支持等值筛选，暂不支持范围比较。
+
 PostgreSQL 使用原生 `timestamptz` 保存 `DateTime`，精度为微秒；亚微秒部分在此存储边界截断。生成的 Create／CreateMany 结果及后续 API 读取返回实际保存值，JSON／Binary 传输仍保留纳秒。参见 [PostgreSQL 时间类型](https://www.postgresql.org/docs/16/datatype-datetime.html)。
 
 ### 字段约束

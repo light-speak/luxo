@@ -559,6 +559,9 @@ func (a *Analyzer) checkLiteralExpr(e *ast.Literal) *ResolvedType {
 func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse) *ResolvedType {
 	e.NarrowedTag = false
 	sym := scope.Lookup(e.Name)
+	if use == valueUse {
+		sym = a.valueBinding(sym)
+	}
 	if sym != nil {
 		switch sym.Kind {
 		case SymQueryRow:
@@ -582,9 +585,8 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 				return nil
 			}
 		case SymType:
-			if a.isBuiltinIdentityDataType(sym.Type) {
-				a.reportIdentityDataType(e.Pos)
-				return nil
+			if resolved, handled := a.checkBuiltinTypeIdentifier(e, sym.Type, use); handled {
+				return resolved
 			}
 		}
 	}
@@ -615,14 +617,29 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 		return nil
 	}
 	// Built-ins are call targets or namespace receivers, never implicit values.
-	if isBuiltinOp(e.Name) {
+	if use := classifyBuiltin(e.Name); use != unknownBuiltin {
 		if a.callTarget != e {
 			a.addError(e.Pos, "built-in '%s' cannot be used as a value; call a function or select a member / 内建 '%s' 不能作为值使用；请调用函数或访问成员", e.Name, e.Name)
+		} else if use != builtinFunction {
+			a.addError(e.Pos, "'%[1]s' is not a built-in function / '%[1]s' 不能作为内建函数调用", e.Name)
 		}
 		return nil
 	}
 	a.addErrorWithSuggestion(e.Pos, undefinedNameError, e.Name, "undefined: '%s' / 未定义: '%s'", e.Name, e.Name)
 	return nil
+}
+
+func (a *Analyzer) checkBuiltinTypeIdentifier(e *ast.Ident, typ *ResolvedType, use identifierUse) (*ResolvedType, bool) {
+	if a.isBuiltinIdentityDataType(typ) {
+		a.reportIdentityDataType(e.Pos)
+		return nil, true
+	}
+	if use == valueUse && typ != nil && typ.Kind != TypeGeneric && IsBuiltinTypeName(typ.Name) {
+		a.addError(e.Pos, "type '%[1]s' cannot be used as a value / 类型 '%[1]s' 不能作为值使用", e.Name)
+		// Retain the checked type so contextual diagnostics can recover.
+		return typ, true
+	}
+	return nil, false
 }
 
 func isEnumDeclarationMember(expression *ast.MemberExpr, resolved *ResolvedType, scope *Scope) bool {
@@ -674,12 +691,20 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 	if objType.Kind == TypeInt && !objType.IsList {
 		switch e.Field {
 		case "days", "hours", "minutes", "seconds", "milliseconds":
+			if memberUsesTypeName(e, "Int", scope) {
+				a.addError(e.Pos, "member '%[1]s' requires an Int value / 成员 '%[1]s' 需要 Int 值", e.Field)
+				return nil
+			}
 			if a.callTarget == e {
 				a.reportNonCallableMember(e)
 				return nil
 			}
 			return a.types["Duration"]
 		}
+	}
+
+	if result, handled := a.resolveDateTimeMember(e, objType, scope); handled {
+		return result
 	}
 
 	if a.rejectInstanceQueryReceiver(e, objType, scope) {
@@ -695,8 +720,23 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 // Namespace syntax does not override local bindings or authenticated identity.
 func (a *Analyzer) checkBuiltinNamespaceMember(expression *ast.MemberExpr, scope *Scope) (*ResolvedType, bool) {
 	name, ok := expression.Object.(*ast.Ident)
-	if !ok || name.Name == "my" || !isBuiltinOp(name.Name) || scope.Lookup(name.Name) != nil {
+	if !ok {
 		return nil, false
+	}
+	use := classifyBuiltin(name.Name)
+	if use == unknownBuiltin || scope.Lookup(name.Name) != nil {
+		return nil, false
+	}
+	if use != builtinNamespace {
+		a.addError(name.Pos, "'%[1]s' is not a built-in namespace / '%[1]s' 不能作为内建命名空间使用", name.Name)
+		return nil, true
+	}
+	if name.Name == "crypto" && a.callTarget != expression {
+		a.addError(expression.Pos, "crypto.%[1]s must be called / crypto.%[1]s 必须通过函数调用使用", expression.Field)
+	}
+	if name.Name == "time" {
+		a.reportTimeNamespaceMember(expression)
+		return nil, true
 	}
 	if builtin.UtilityNamespace(name.Name) {
 		return a.checkUtilityMember(expression, name.Name), true
@@ -926,10 +966,13 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	if callType != nil && callType.Kind == TypeQueryBuilder {
 		a.trackQueryBuilderUse(e, scope)
 	}
+	if result, handled := a.checkDateTimeMemberCall(e, scope); handled {
+		return result
+	}
 	if result, handled := a.checkCollectionCall(e, scope); handled {
 		return result
 	}
-	declaredFunction := isDeclaredFunctionCall(e, scope)
+	declaredFunction := a.isDeclaredFunctionCall(e, scope)
 
 	// check CRUD inside lambda (function-style and chain-style)
 	if a.inLambda && isCRUDCall(e) && !declaredFunction {
@@ -1104,24 +1147,50 @@ func (a *Analyzer) checkBuiltinValueCall(call *ast.CallExpr, scope *Scope) (*Res
 		return nil, false
 	}
 	switch name.Name {
+	case "print":
+		if scope.Lookup(name.Name) != nil {
+			return nil, false
+		}
+		a.checkPrintArguments(call, scope)
+		return a.voidResultType(), true
 	case "now", "today":
 		if scope.Lookup(name.Name) != nil {
 			return nil, false
 		}
-		if name.Name == "now" && len(call.Args) != 0 {
-			a.addError(call.Pos, "now accepts no arguments / now不接受参数")
+		if len(call.Args) != 0 {
+			a.addError(call.Pos, "%[1]s accepts no arguments / %[1]s 不接受参数", name.Name)
 			for _, argument := range call.Args {
 				a.checkExpr(argument.Value, scope)
 			}
 		}
 		return a.types["DateTime"], true
 	case "transaction":
-		if isDeclaredFunctionCall(call, scope) {
+		if a.isDeclaredFunctionCall(call, scope) {
 			return nil, false
 		}
 		return a.checkTransactionCall(call, scope, true), true
 	default:
 		return nil, false
+	}
+}
+
+// print has no result. Structured values require an explicit representation.
+func (a *Analyzer) checkPrintArguments(call *ast.CallExpr, scope *Scope) {
+	for _, argument := range call.Args {
+		if argument.Name != "" {
+			a.addError(argument.Value.GetPos(), "print accepts only positional arguments / print 只接受位置参数")
+		}
+		actual := a.checkExpr(argument.Value, scope)
+		if actual == nil {
+			continue
+		}
+		if !actual.Nullable && !actual.IsList {
+			switch actual.Kind {
+			case TypeString, TypeInt, TypeFloat, TypeBool, TypeDuration, TypeEnum:
+				continue
+			}
+		}
+		a.addError(argument.Value.GetPos(), "print expects a non-null scalar (String, Int, Float, Boolean, Duration or enum) / print 需要非空字符串、整数、浮点、布尔、时长或枚举")
 	}
 }
 
@@ -1168,7 +1237,7 @@ func (a *Analyzer) checkDeclaredFunctionCall(call *ast.CallExpr, argTypes []*Res
 	if !ok {
 		return nil
 	}
-	symbol := a.scope.LookupLocal(ident.Name)
+	symbol := a.valueBinding(a.scope.LookupLocal(ident.Name))
 	if symbol != nil && symbol.serviceFunction {
 		a.addError(call.Pos, "@service fn '%s' cannot be called as a local function / @service fn '%s' 不能作为本地函数调用", ident.Name, ident.Name)
 		return nil
@@ -1329,7 +1398,7 @@ func functionParameterPositions(params []*ast.ParamDecl) map[string]int {
 func (a *Analyzer) indexFunctionDeclarations() {
 	for _, file := range a.files {
 		for _, fn := range file.Functions {
-			symbol := a.scope.LookupLocal(fn.Name)
+			symbol := a.valueBinding(a.scope.LookupLocal(fn.Name))
 			if symbol == nil || symbol.Kind != SymFn {
 				continue
 			}
@@ -1628,7 +1697,7 @@ func (a *Analyzer) inferCallReturnType(e *ast.CallExpr) *ResolvedType {
 		if isCRUDOp(ident.Name) && len(e.Args) > 0 {
 			return a.inferCRUDReturnType(e, ident.Name)
 		}
-		sym := a.scope.Lookup(ident.Name)
+		sym := a.valueBinding(a.scope.Lookup(ident.Name))
 		if sym != nil {
 			return sym.Type
 		}
@@ -2559,6 +2628,12 @@ const (
 	sqlComparison
 )
 
+func (context comparisonContext) orderable(t *ResolvedType) bool {
+	// Duration values have a signed nanosecond order. SQL intervals only
+	// expose equality filters through the current backend field contract.
+	return !t.IsList && (t.IsOrderable() || context == valueComparison && t.Kind == TypeDuration)
+}
+
 func (a *Analyzer) checkBinaryOp(op string, left, right *ResolvedType, pos token.Position, context comparisonContext) *ResolvedType {
 	if left == nil || right == nil {
 		return nil
@@ -2578,7 +2653,7 @@ func (a *Analyzer) checkBinaryOp(op string, left, right *ResolvedType, pos token
 		if right.Nullable || left.Nullable && context == valueComparison {
 			a.addError(pos, "operator '%s' requires non-null operands, unwrap first / 运算符 '%s' 要求非可空操作数，请先解除可空性", op, op)
 		}
-		if left.IsList || right.IsList || !left.IsOrderable() || !right.IsOrderable() {
+		if !context.orderable(left) || !context.orderable(right) {
 			a.addError(pos, "operator '%s' requires orderable type on both sides / 运算符 '%s' 的两侧都需要可排序的标量类型", op, op)
 		}
 		a.checkComparisonTypes(op, left, right, pos, context)

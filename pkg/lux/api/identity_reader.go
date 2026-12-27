@@ -1,6 +1,10 @@
 package api
 
-import "github.com/light-speak/luxo/pkg/lux/auth"
+import (
+	"time"
+
+	"github.com/light-speak/luxo/pkg/lux/auth"
+)
 
 // IdentityReader tracks only claims actually read by a generated condition.
 // Keep one reader per evaluation so invalid values cannot become valid through
@@ -53,6 +57,21 @@ func (r *IdentityReader) Bool(key string) bool {
 func (r *IdentityReader) Float(key string) float64 {
 	value, valid := r.claims.Get(key).Float64()
 	r.invalid = r.invalid || !valid
+	return value
+}
+
+// ReadConditionValue runs a generated typed read at its point of use. A
+// successful nil means explicit null. A failed read invalidates the condition.
+func ReadConditionValue[T any](reader *IdentityReader, read func(auth.Claims) (T, error)) T {
+	value, err := read(reader.claims)
+	reader.invalid = reader.invalid || err != nil
+	return value
+}
+
+// DateTime applies the same wire validation used for ordinary typed claims.
+func (r *IdentityReader) DateTime(key string) time.Time {
+	value, err := ReadIdentityDateTime(r.claims.Get(key))
+	r.invalid = r.invalid || err != nil
 	return value
 }
 

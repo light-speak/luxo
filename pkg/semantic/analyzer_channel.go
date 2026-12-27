@@ -14,6 +14,15 @@ func channelConstructor(expr ast.Expr) (*ast.CallExpr, bool) {
 	return call, ok && name.Name == "Channel"
 }
 
+func (a *Analyzer) isChannelInitializer(expr ast.Expr, scope *Scope) bool {
+	call, ok := channelConstructor(expr)
+	if !ok {
+		return false
+	}
+	symbol := a.valueBinding(scope.LookupReadOnly(builtinChannelName))
+	return symbol == nil || symbol.Kind == SymType || (symbol.Kind == SymFn && call.TypeArgs != nil)
+}
+
 func channelElement(typ *ResolvedType) *ResolvedType {
 	if typ == nil || typ.Name != "Channel" || typ.Nullable || typ.IsList || len(typ.TypeArgs) != 1 {
 		return nil
@@ -56,7 +65,7 @@ func (a *Analyzer) checkChannelInitializer(s *ast.ValStmt, scope *Scope) *Resolv
 }
 
 func (a *Analyzer) checkChannelCall(call *ast.CallExpr, scope *Scope) (*ResolvedType, bool) {
-	if _, ok := channelConstructor(call); ok {
+	if _, ok := channelConstructor(call); ok && !a.isDeclaredFunctionCall(call, scope) {
 		a.addError(call.Pos, "Channel requires an explicit Channel<T> declaration / Channel 必须显式声明 Channel<T> 元素类型")
 		return nil, true
 	}
