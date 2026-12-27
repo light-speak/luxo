@@ -185,6 +185,11 @@ func (f BoolField) IsNotNull() Condition { return &nullCond{col: f.col, isNull: 
 // In returns a condition matching any of the Boolean values.
 func (f BoolField) In(vs ...bool) Condition { return scalarInCondition(f.col, vs) }
 
+// NotIn excludes the supplied values. An empty set excludes nothing.
+func (f BoolField) NotIn(vs ...bool) Condition {
+	return &notInCond{col: f.col, vals: scalarConditionValues(vs)}
+}
+
 // TimeField provides typed conditions for timestamp columns.
 type TimeField struct{ col string }
 

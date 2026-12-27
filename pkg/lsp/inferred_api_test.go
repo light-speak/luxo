@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,63 @@ func TestInferredAPICompletionUnicodeFields(t *testing.T) {
 	}
 }
 
+func TestInferredCompletionUsesTypedModelWidth(t *testing.T) {
+	for _, sample := range []struct{ model, prefix, want string }{
+		{"Key", "getkeyByI", "getKeyById"},
+		{"İtem", "listitemsByI", "listİtemsById"},
+		{"Key", "getKeyByI", "getKeyById"},
+	} {
+		t.Run(sample.prefix, func(t *testing.T) {
+			model := &ast.ModelDecl{Name: sample.model, Fields: []*ast.FieldDecl{{Name: "id", Type: &ast.TypeRef{Name: "Int"}}}}
+			items := buildModelAPICompletions(model, nil, sample.prefix)
+			if !slices.ContainsFunc(items, func(item CompletionItem) bool { return item.Label == sample.want }) {
+				t.Fatalf("missing %s for %q: %+v", sample.want, sample.prefix, items)
+			}
+		})
+	}
+}
+
+func TestInferredCompletionFollowsUnicodeNameSeparators(t *testing.T) {
+	const model = "model Ticket @noTime { id: Int @id école: String 𐐨field: String 用户: String pageViews: Int idAnd用户: String }\n"
+	for _, sample := range []struct {
+		name, want, avoid string
+	}{
+		{"getTicketByÉc", "getTicketByÉcole", ""},
+		{"getTicketBy用", "getTicketBy用户", ""},
+		{"getTicketByIdAndÉc", "getTicketByIdAndÉcole", ""},
+		{"getTicketByIdOr𐐀f", "getTicketByIdOr𐐀field", ""},
+		{"getTicketByIdAndPageV", "getTicketByIdAndPageViews", ""},
+		{"getTicketByIdAnd用", "getTicketByIdAnd用户", ""},
+		{"getTicketByIdAnd", "getTicketByIdAnd用户", ""},
+		{"getTicketByIdOr用", "", "getTicketByIdOr用户"},
+		{"getTicketByIdOr", "getTicketByIdOrÉcole", "getTicketByIdOr用户"},
+		{"listTicketsByIdOrderByÉc", "listTicketsByIdOrderByÉcoleDesc", ""},
+		{"listTicketsByIdOrderBy𐐀f", "listTicketsByIdOrderBy𐐀fieldAsc", ""},
+		{"listTicketsOrderBy用", "listTicketsOrderBy用户Asc", ""},
+		{"getTicketByIdOrderByÉc", "", "getTicketByIdOrderByÉcoleAsc"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, model+"api "+sample.name+"|")
+			items := server.getInferredAPICompletions(doc, pos, sample.name)
+			offered := func(label string) bool {
+				return slices.ContainsFunc(items, func(item CompletionItem) bool { return item.Label == label })
+			}
+			if sample.want != "" {
+				if !offered(sample.want) {
+					t.Errorf("missing %q", sample.want)
+				}
+				_, checked, _ := relationFixture(t, model+"api "+sample.want+"|")
+				if len(checked.Result.Errors) != 0 {
+					t.Errorf("completion %q has semantic errors: %v", sample.want, checked.Result.Errors)
+				}
+			}
+			if sample.avoid != "" && offered(sample.avoid) {
+				t.Errorf("offered invalid completion %q", sample.avoid)
+			}
+		})
+	}
+}
+
 func TestInferredAPICompletionFieldLevel(t *testing.T) {
 	m := testModelForCompletion()
 	items := buildModelAPICompletions(m, map[string]bool{}, "get")
@@ -60,7 +118,6 @@ func TestInferredAPICompletionBaseActions(t *testing.T) {
 	for _, action := range []struct{ prefix, label, detail string }{
 		{"li", "listUsers", "list all User (paginated)"},
 		{"COUNT", "countUsers", "count all User"},
-		{"deleteUser", "deleteUser", "delete User by id"},
 	} {
 		t.Run(action.prefix, func(t *testing.T) {
 			items := buildModelAPICompletions(testModelForCompletion(), nil, action.prefix)
@@ -74,6 +131,57 @@ func TestInferredAPICompletionBaseActions(t *testing.T) {
 			}
 			t.Fatalf("missing %s in %+v", action.label, items)
 		})
+	}
+}
+
+func TestInferredDeleteCompletionRequiresACondition(t *testing.T) {
+	for _, prefix := range []string{"del", "deleteUser", "deleteUserBy"} {
+		found := false
+		for _, item := range buildModelAPICompletions(testModelForCompletion(), nil, prefix) {
+			if item.Label == "deleteUser" || item.InsertText == "deleteUser" {
+				t.Fatalf("suggested an unbounded deletion for %q: %+v", prefix, item)
+			}
+			found = found || item.Label == "deleteUserById"
+		}
+		if !found {
+			t.Errorf("missing deleteUserById for %q", prefix)
+		}
+	}
+}
+
+func TestInferredCompletionsMatchColumnCapabilities(t *testing.T) {
+	model := testModelForCompletion()
+	for name, kind := range map[string]string{"content": "Bytes", "elapsed": "Duration", "meta": "JSON"} {
+		model.Fields = append(model.Fields, &ast.FieldDecl{Name: name, Type: &ast.TypeRef{Name: kind}})
+	}
+	model.Fields = append(model.Fields, &ast.FieldDecl{Name: "labels", Type: &ast.TypeRef{Name: "String", IsList: true}})
+	for _, test := range []struct {
+		prefix      string
+		want, avoid []string
+	}{
+		{"", []string{"Meta", "Content", "Elapsed"}, []string{"Labels"}},
+		{"Active", []string{"True", "In", "NotIn", "Not"}, []string{"Like", "Between"}},
+		{"Email", []string{"NotLike", "Not", "Between", "LessThanEqual", "GreaterThan"}, []string{"False"}},
+		{"Content", []string{"Not"}, []string{"In", "NotIn", "LessThan"}},
+		{"Meta", []string{"Not"}, []string{"In", "NotIn"}},
+		{"Elapsed", []string{"Not"}, []string{"In", "NotIn", "GreaterThan"}},
+	} {
+		prefix := "deleteUserBy" + test.prefix
+		items := buildModelAPICompletions(model, nil, prefix)
+		offered := map[string]bool{}
+		for _, item := range items {
+			offered[item.Label] = true
+		}
+		for _, op := range test.want {
+			if !offered[prefix+op] {
+				t.Errorf("missing suggestion %s%s", prefix, op)
+			}
+		}
+		for _, op := range test.avoid {
+			if offered[prefix+op] {
+				t.Errorf("invalid suggestion %s%s", prefix, op)
+			}
+		}
 	}
 }
 
@@ -183,7 +291,7 @@ func testFields() []fieldMeta {
 
 func TestBuildContinuationsAfterOr(t *testing.T) {
 	// afterBy ends with "Or" → suggest next field names
-	items := buildContinuations("getUserBy", "EmailOr", testFields())
+	items := buildContinuations("getUserBy", "EmailOr", testFields(), nil)
 	if len(items) == 0 {
 		t.Fatal("expected field suggestions after Or")
 	}
@@ -204,7 +312,7 @@ func TestBuildContinuationsAfterOr(t *testing.T) {
 
 func TestBuildContinuationsAfterOr_OnlyFieldSuggestions(t *testing.T) {
 	// afterBy ends with "Or" → suggestions should only be field names, no operators
-	items := buildContinuations("getUserBy", "EmailOr", testFields())
+	items := buildContinuations("getUserBy", "EmailOr", testFields(), nil)
 	for _, item := range items {
 		if strings.Contains(item.Label, "Containing") || strings.Contains(item.Detail, "LIKE") {
 			t.Errorf("unexpected operator suggestion after Or: %s", item.Label)
@@ -214,7 +322,7 @@ func TestBuildContinuationsAfterOr_OnlyFieldSuggestions(t *testing.T) {
 
 func TestBuildContinuationsCompleteField(t *testing.T) {
 	// afterBy ends with complete field "Email" → suggest operators + And/Or continuations
-	items := buildContinuations("getUserBy", "Email", testFields())
+	items := buildContinuations("getUserBy", "Email", testFields(), nil)
 	hasContaining := false
 	hasAndName := false
 	for _, item := range items {
@@ -235,7 +343,7 @@ func TestBuildContinuationsCompleteField(t *testing.T) {
 
 func TestBuildContinuationsEmpty(t *testing.T) {
 	// afterBy is "" → suggest all field names directly
-	items := buildContinuations("getUserBy", "", testFields())
+	items := buildContinuations("getUserBy", "", testFields(), nil)
 	if len(items) == 0 {
 		t.Fatal("expected field suggestions for empty afterBy")
 	}
@@ -252,7 +360,7 @@ func TestBuildContinuationsEmpty(t *testing.T) {
 
 func TestBuildContinuationsListOrderBy(t *testing.T) {
 	// base starts with "list" → OrderBy suggestions should appear after complete field
-	items := buildContinuations("listUsersBy", "Email", testFields())
+	items := buildContinuations("listUsersBy", "Email", testFields(), nil)
 	hasOrderBy := false
 	for _, item := range items {
 		if strings.Contains(item.Label, "OrderBy") {
@@ -267,7 +375,7 @@ func TestBuildContinuationsListOrderBy(t *testing.T) {
 
 func TestBuildContinuationsGetNoOrderBy(t *testing.T) {
 	// base starts with "get" → no OrderBy suggestions
-	items := buildContinuations("getUserBy", "Email", testFields())
+	items := buildContinuations("getUserBy", "Email", testFields(), nil)
 	for _, item := range items {
 		if strings.Contains(item.Label, "OrderBy") {
 			t.Errorf("unexpected OrderBy for get action: %s", item.Label)
@@ -435,37 +543,6 @@ func TestMatchesPrefixNoMatch(t *testing.T) {
 func TestMatchesPrefixCaseInsensitive(t *testing.T) {
 	if !matchesPrefix("GetUserByEmail", "getuser") {
 		t.Error("expected case-insensitive prefix match")
-	}
-}
-
-// ========== lastSegment Tests ==========
-
-func TestLastSegmentOr(t *testing.T) {
-	got := lastSegment("EmailOr")
-	if got != "Or" {
-		t.Errorf("lastSegment(%q) = %q, want %q", "EmailOr", got, "Or")
-	}
-}
-
-func TestLastSegmentFieldName(t *testing.T) {
-	got := lastSegment("EmailOrName")
-	if got != "Name" {
-		t.Errorf("lastSegment(%q) = %q, want %q", "EmailOrName", got, "Name")
-	}
-}
-
-func TestLastSegmentSingleWord(t *testing.T) {
-	// single word, no uppercase split point after first char
-	got := lastSegment("Email")
-	if got != "Email" {
-		t.Errorf("lastSegment(%q) = %q, want %q", "Email", got, "Email")
-	}
-}
-
-func TestLastSegmentEmpty(t *testing.T) {
-	got := lastSegment("")
-	if got != "" {
-		t.Errorf("lastSegment(%q) = %q, want %q", "", got, "")
 	}
 }
 
@@ -1016,6 +1093,19 @@ func TestResolveInferredAPIHoverNoModels(t *testing.T) {
 	}
 }
 
+func TestInferredDeleteHoverOnlyShowsFilteredSQL(t *testing.T) {
+	server, _ := newTestServer()
+	doc := &Document{URI: "test.luxo", File: &ast.File{Models: []*ast.ModelDecl{testModelForCompletion()}}}
+	doc.Content = "api deleteUser"
+	if got := server.resolveInferredAPIHover(doc, "deleteUser", Position{}); strings.Contains(got, "DELETE FROM") {
+		t.Fatalf("suggested SQL for an invalid declaration: %s", got)
+	}
+	doc.Content = "api deleteUserById"
+	if got := server.resolveInferredAPIHover(doc, "deleteUserById", Position{}); !strings.Contains(got, "WHERE") {
+		t.Fatalf("missing predicate preview: %s", got)
+	}
+}
+
 func TestResolveInferredAPIHoverSuccess(t *testing.T) {
 	server, _ := newTestServer()
 	userModel := testModelWithFields()
@@ -1435,7 +1525,7 @@ func TestBuildContinuationsMidTypingField(t *testing.T) {
 		{name: "name", typeName: "String"},
 	}
 	// User typed "Em" after "By" — should match "Email"
-	items := buildContinuations("getUserBy", "Em", fields)
+	items := buildContinuations("getUserBy", "Em", fields, nil)
 	hasEmail := false
 	for _, item := range items {
 		if strings.Contains(item.Label, "Email") {
@@ -1444,5 +1534,205 @@ func TestBuildContinuationsMidTypingField(t *testing.T) {
 	}
 	if !hasEmail {
 		t.Error("expected Email suggestion while mid-typing 'Em'")
+	}
+}
+
+func TestInferredCompletionRespectsPaginationParameters(t *testing.T) {
+	const model = "model Ticket @noTime { id: Int @id rank: Int page: Int pageSize: Int pageViews: Int }\n"
+	for _, sample := range []struct {
+		declaration, want string
+		avoid             []string
+	}{
+		{"listTicketsBy<cursor>", "listTicketsById", []string{"listTicketsByPage", "listTicketsByPageSize"}},
+		{"listTicketsByPage<cursor>", "listTicketsByPageBetween", []string{"listTicketsByPageGreaterThan", "listTicketsByPageOrderByIdAsc"}},
+		{"listTicketsByPageSize<cursor>", "listTicketsByPageSizeBetween", []string{"listTicketsByPageSizeLessThan"}},
+		{"listTicketsByPa<cursor>", "listTicketsByPageViews", []string{"listTicketsByPage", "listTicketsByPageSize"}},
+		{"listTicketsByRankOrPageSize<cursor>", "listTicketsByRankOrPageSizeBetween", []string{"listTicketsByRankOrPageSizeAndId", "listTicketsByRankOrPageSizeOrderByIdAsc"}},
+		{"listTicketsByPageBetweenAnd<cursor>", "listTicketsByPageBetweenAndId", []string{"listTicketsByPageBetweenAndPageSize"}},
+		{"listTicketsByPageBetweenOrId<cursor>", "listTicketsByPageBetweenOrIdOrderByPageSizeAsc", []string{"listTicketsByPageBetweenOrIdAndPage"}},
+		{"listTicketsById<cursor>", "listTicketsByIdOrderByPageAsc", nil},
+		{"listTicketsByIdAnd<cursor>", "listTicketsByIdAndRank", []string{"listTicketsByIdAndPage", "listTicketsByIdAndPageSize"}},
+		{"listTicketsBypageAnd<cursor>", "", []string{"listTicketsBypageAndId"}},
+		{"listTicketsByPa<cursor>(sheet: Int): [Ticket]", "listTicketsByPage", nil},
+		{"listTicketsByPa<cursor>\n(sheet: Int): [Ticket]", "listTicketsByPage", nil},
+		{"listTicketsByPa<cursor>\n(sheet: Int): [Ticket] @paginate", "listTicketsByPage", nil},
+		{"listTicketsByI<cursor>(page: Int): [Ticket]", "", []string{"listTicketsById"}},
+		{"listTicketsByI<cursor>\n(page: Int): [Ticket]", "", []string{"listTicketsById"}},
+		{"listTicketsByI<cursor>\n(): [Ticket] @native", "", []string{"listTicketsById"}},
+		{"listTicketsByI<cursor>\n(): [Ticket] { return Ticket.all() }", "", []string{"listTicketsById"}},
+		{"listTicketsByI<cursor>(", "", []string{"listTicketsById"}},
+		{"listTicketsByPa<cursor>(): [Ticket] @paginate", "listTicketsByPageViews", []string{"listTicketsByPage", "listTicketsByPageSize"}},
+		{"listTicketsByPa<cursor>(sheet: Int): [Ticket] @paginate(defaultPageSize: 7)", "listTicketsByPage", nil},
+		{"listTicketsByI<cursor>(pageSize: Int): [Ticket] @paginate", "", []string{"listTicketsById"}},
+		{"countTicketsBy<cursor>", "countTicketsByPage", nil},
+	} {
+		t.Run(sample.declaration, func(t *testing.T) {
+			server, output := newTestServer()
+			const uri = "file:///inferred_page_completions.luxo"
+			name, tail, _ := strings.Cut(sample.declaration, "<cursor>")
+			openDoc(server, output, uri, model+"api "+name+tail)
+			items := server.getCompletions(server.docs.Get(uri), Position{Line: 1, Character: len("api ") + len(name)})
+			offered := make(map[string]bool, len(items))
+			for _, item := range items {
+				offered[item.Label] = true
+			}
+			if sample.want != "" && !offered[sample.want] {
+				t.Errorf("missing %q", sample.want)
+			}
+			for _, label := range sample.avoid {
+				if offered[label] {
+					t.Errorf("offered invalid name %q", label)
+				}
+			}
+		})
+	}
+}
+
+func TestInferredCompletionPaginationIgnoresConstantAndRenamedParameters(t *testing.T) {
+	const model = "model Ticket @noTime { id: Int @id page: Boolean pageSize: String }\n"
+	for _, sample := range []struct{ name, want, avoid string }{
+		{"listTicketsByPage", "listTicketsByPageTrue", "listTicketsByPageNot"},
+		{"listTicketsByPageSize", "listTicketsByPageSizeStartingWith", "listTicketsByPageSizeNotLike"},
+		{"listTicketsByPageTrueOrId", "listTicketsByPageTrueOrIdOrderByPageAsc", "listTicketsByPageTrueOrIdAndPageSize"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, model+"api "+sample.name+"|")
+			items := server.getInferredAPICompletions(doc, pos, sample.name)
+			contains := func(label string) bool {
+				return slices.ContainsFunc(items, func(item CompletionItem) bool { return item.Label == label })
+			}
+			if !contains(sample.want) || contains(sample.avoid) {
+				t.Errorf("expected %q and excluded %q, got %v", sample.want, sample.avoid, items)
+			}
+		})
+	}
+}
+
+func TestInferredCompletionPaginationPreservesUnsplitFieldNames(t *testing.T) {
+	const name = "listTicketsByPage"
+	const model = "model Ticket @noTime { id: Int @id page: Int _rank: Int pageAnd_rank: Int }\n"
+	server, doc, pos := relationFixture(t, model+"api "+name+"|")
+	items := server.getInferredAPICompletions(doc, pos, name)
+	if !slices.ContainsFunc(items, func(item CompletionItem) bool { return item.Label == "listTicketsByPageAnd_rank" }) {
+		t.Fatalf("missing completion for the single column pageAnd_rank, got %v", items)
+	}
+}
+
+func TestInferredCompletionForListColumnOperations(t *testing.T) {
+	const model = "model Ticket @noTime { id: Int @id tags: [Int]? counts: [Int] previousTags: Int }\n"
+	for _, test := range []struct {
+		name         string
+		want, absent []string
+	}{
+		{"listTicketsBy", []string{"TagsIsNull", "TagsIsNotNull"}, []string{"Tags", "Counts"}},
+		{"listTicketsByTa", []string{"gsIsNull"}, []string{"gs"}},
+		{"listTicketsByTags", []string{"IsNull", "IsNotNull"}, []string{"In", "AndId", "OrderByIdAsc"}},
+		{"listTicketsByIdAndTags", []string{"IsNull", "IsNotNull"}, []string{"In", "OrderByIdAsc"}},
+		{"listTicketsByPreviousTags", []string{"In"}, []string{"IsNull"}},
+		{"listTicketsById", []string{"OrderByTagsAsc", "OrderByCountsDesc", "OrTagsIsNotNull"}, []string{"AndTags", "AndCounts"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, model+"api "+test.name+"|")
+			items := server.getInferredAPICompletions(doc, pos, test.name)
+			for _, suffix := range test.want {
+				name := test.name + suffix
+				if !slices.ContainsFunc(items, func(item CompletionItem) bool { return item.Label == name }) {
+					t.Errorf("missing %q", name)
+				}
+				_, valid, _ := relationFixture(t, model+"api "+name+"|")
+				if len(valid.Result.Errors) != 0 {
+					t.Errorf("completion %q has semantic errors: %v", name, valid.Result.Errors)
+				}
+			}
+			for _, suffix := range test.absent {
+				name := test.name + suffix
+				if slices.ContainsFunc(items, func(item CompletionItem) bool { return item.Label == name }) {
+					t.Errorf("offered invalid completion %q", name)
+				}
+			}
+		})
+	}
+}
+
+func TestInferredHoverRespectsQueryWindow(t *testing.T) {
+	const model = `model Ticket @noTime {
+ id: Int @id
+ page: Int
+ scope later = orderBy(id.asc).offset(1)
+ scope filtered = where(id > 3)
+ scope popular(min: Int) = where(id > min)
+}
+`
+	for _, sample := range []struct {
+		declaration string
+		want, avoid []string
+	}{
+		{"listTop2TicketsByIdBetweenOrderByIdDesc", []string{"BETWEEN $1 AND $2", "ORDER BY id DESC", "LIMIT 2"}, []string{"COUNT(*)", "OFFSET"}},
+		{"listFirst2TicketsByPage", []string{"page = $1", "LIMIT 2"}, []string{"COUNT(*)"}},
+		{"listTicketsByPage", nil, []string{"SELECT", "COUNT(*)"}},
+		{"listTicketsByPage(sheet: Int): [Ticket]", []string{"page = $1", "COUNT(*)"}, nil},
+		{"listTicketsById(pageSize: Int): [Ticket]", nil, []string{"SELECT"}},
+		{"listTop2Tickets(): [Ticket] @paginate", nil, []string{"SELECT", "COUNT(*)"}},
+		{"listTop2TicketsByIdBetweenOrderByIdDesc @scope(later)", []string{"`later` (orderBy, offset)", "Appends `id.desc`", "Fixed row limit of 2"}, []string{"```sql", "COUNT(*)"}},
+		{"listTickets @scope(later)", nil, []string{"Inferred API", "filtered total"}},
+		{"listTickets(): [Ticket] @paginate @scope(later)", nil, []string{"Inferred API"}},
+		{"listTop2Tickets @scope(later) @scope(later)", nil, []string{"Inferred API"}},
+		{"listTicketsById(a: Int, b: Int): [Ticket] @scope(filtered)", nil, []string{"Inferred API"}},
+		{"listTickets @scope(popular)", nil, []string{"Inferred API"}},
+		{"listTicketsByIdBetween @scope(filtered)", []string{"`filtered`", "pagination"}, []string{"```sql"}},
+		{"listTicketsByPage(sheet: Int): [Ticket] @paginate @scope(filtered)", []string{"`filtered`", "pagination"}, []string{"```sql"}},
+		{"listTickets @scope(missing)", nil, []string{"Inferred API"}},
+		{"listTickets @scope(invalid)", nil, []string{"Inferred API"}},
+		{"listTickets @scope()", nil, []string{"Inferred API"}},
+		{"listTickets(): [Ticket] { return Ticket.all() }", nil, []string{"Inferred API"}},
+	} {
+		t.Run(sample.declaration, func(t *testing.T) {
+			server, output := newTestServer()
+			const uri = "file:///inferred_page_hover.luxo"
+			source := model
+			if strings.Contains(sample.declaration, "@scope(invalid)") {
+				source = strings.Replace(model, "scope filtered", "scope invalid = offset()\n scope filtered", 1)
+			}
+			openDoc(server, output, uri, source+"api "+sample.declaration)
+			doc := server.docs.Get(uri)
+			if len(sample.want) > 0 && len(doc.Result.Errors) != 0 {
+				t.Fatalf("valid declaration has semantic errors: %v", doc.Result.Errors)
+			}
+			name := sample.declaration
+			if end := strings.IndexAny(name, "( "); end >= 0 {
+				name = name[:end]
+			}
+			hover := server.resolveHover(doc, name, Position{Line: strings.Count(source, "\n"), Character: 5})
+			for _, part := range sample.want {
+				if !strings.Contains(hover, part) {
+					t.Errorf("missing %q in %s", part, hover)
+				}
+			}
+			for _, part := range sample.avoid {
+				if strings.Contains(hover, part) {
+					t.Errorf("unexpected %q in %s", part, hover)
+				}
+			}
+		})
+	}
+}
+
+func TestInferredScopeHoverKeepsValidPreviewAcrossSnapshots(t *testing.T) {
+	const base = "model Ticket @noTime { id: Int @id scope filtered = where(id > 3) }\n"
+	const name = "listTickets"
+	server, _ := newTestServer()
+	server.docs.Open("file:///origin/other.luxo", 1, "api invalid(): Unknown @native")
+	doc := server.docs.Open("file:///origin/ticket.luxo", 1, base+"api "+name+" @scope(filtered)")
+	pos := Position{Line: 1, Character: 5}
+	if len(doc.Result.Errors) == 0 {
+		t.Fatal("expected a sibling diagnostic")
+	}
+	if hover := server.resolveInferredAPIHover(doc, name, pos); !strings.Contains(hover, "pagination with a filtered total") {
+		t.Fatalf("sibling diagnostics hid a valid preview: %s", hover)
+	}
+	pending := *doc
+	pending.Result = nil
+	if hover := server.resolveInferredAPIHover(&pending, name, pos); !strings.Contains(hover, "pagination with a filtered total") {
+		t.Fatalf("missing syntax preview before semantic analysis: %s", hover)
 	}
 }

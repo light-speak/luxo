@@ -31,6 +31,54 @@ func TestScopeQueryModifierKeepsReceiverAndValues(t *testing.T) {
 	}
 }
 
+func TestInferredDeleteRequiresAnAppliedConstraint(t *testing.T) {
+	field := &ast.NamedArg{Name: "enabled", Value: &ast.Ident{Name: "active"}}
+	filter := &ast.CallExpr{Func: &ast.Ident{Name: "where"}, Args: []*ast.NamedArg{field}}
+	order := &ast.CallExpr{Func: &ast.MemberExpr{Object: filter, Field: "orderBy"}}
+	scope := &ast.ScopeDecl{Name: "current", Expr: order}
+	model := &ast.ModelDecl{Name: "Ticket", Scopes: []*ast.ScopeDecl{scope}}
+	api := &ast.ApiDecl{Name: "deleteTickets"}
+	query := &InferredAPI{Action: "delete", ModelName: model.Name}
+	if problem := query.QueryProblem(api, model, nil); !strings.Contains(problem, "unbounded inferred delete") {
+		t.Fatal(problem)
+	}
+	api.Directives = []*ast.Directive{{Name: "scope", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: scope.Name}}}}}
+	if problem := query.QueryProblem(api, model, nil); problem != "" {
+		t.Fatal(problem)
+	}
+	for _, args := range [][]*ast.NamedArg{nil, {nil, {}}} {
+		filter.Args = args
+		if problem := query.QueryProblem(api, model, nil); !strings.Contains(problem, "unbounded inferred delete") {
+			t.Fatal(problem)
+		}
+	}
+}
+
+func TestModelInheritsWithoutResolvedTypes(t *testing.T) {
+	models := map[string]*ast.ModelDecl{
+		"Child": {Parents: []string{"Left", "Right"}},
+		"Left":  {Parents: []string{"Child"}},
+		"Right": {Parents: []string{"Base"}},
+		"Leaf":  {},
+	}
+	if !ModelInherits(models, "Child", "Base") || !ModelInherits(models, "Child", "Right") {
+		t.Fatal("lost immediate or transitive ancestry")
+	}
+	for _, actual := range []string{"Child", "Leaf", "Unknown"} {
+		if ModelInherits(models, actual, "Unrelated") {
+			t.Fatalf("%s acquired an unrelated parent", actual)
+		}
+	}
+}
+
+func TestInvalidScopeDoesNotAuthorizeDelete(t *testing.T) {
+	model := &ast.ModelDecl{Scopes: []*ast.ScopeDecl{{Name: "broken", Expr: &ast.Ident{Name: "notAQuery"}}}}
+	api := &ast.ApiDecl{Directives: []*ast.Directive{{Name: "auth"}, {Name: "scope", Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "broken"}}}}}}
+	if boundedDeleteScope(api, model, nil) {
+		t.Fatal("an invalid scope must not enable a delete")
+	}
+}
+
 func TestScopeQueryModifierRejectsUnconsumedArguments(t *testing.T) {
 	limit := &ast.Ident{Name: "limit"}
 	for _, tc := range []struct {

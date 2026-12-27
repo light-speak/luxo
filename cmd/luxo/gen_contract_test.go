@@ -12,6 +12,7 @@ import (
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/codegen"
 	"github.com/light-speak/luxo/pkg/lockfile"
+	"github.com/light-speak/luxo/pkg/lux/schema"
 )
 
 func contractFile(t *testing.T, path string) []byte {
@@ -130,6 +131,38 @@ func TestLockV3PropagatesPlanAndOriginalReadErrors(t *testing.T) {
 	if err := checkLockInput(root, transaction, entry, []byte("planned")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing backup: %v", err)
 	}
+}
+
+func TestLockAndPublicSchemaDescribeDeleteCounts(t *testing.T) {
+	const declaration = "model Ticket @crud(only: [delete]) @noTime { id: Int @id }\n"
+	writeGlobalGenerationProject(t, map[string]string{"shop/main": declaration + "api deleteTicketsById"})
+	if err := runGen(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	locked, err := lockfile.Load("luxo.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var public schema.Schema
+	if err := json.Unmarshal(contractFile(t, "luxo.schema.json"), &public); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"deleteTicket", "deleteTicketsById"} {
+		call, api := locked.APIs[name], public.APIs[name]
+		if call == nil || api == nil || call.ID != api.ID || call.Result != "Int" || api.ReturnType != "Int" || api.ReturnList || api.ReturnNullable {
+			t.Fatalf("%s: lock=%+v schema=%+v", name, call, api)
+		}
+		if len(api.Params) != 1 || api.Params[0].Name != "id" || api.Params[0].ID <= 0 || api.Params[0].ID != call.Params["id"].ID {
+			t.Fatalf("%s: lock parameters=%+v schema=%+v", name, call.Params, api.Params)
+		}
+	}
+	// A model-level CRUD handler must not be overridden by an unfiltered deletion.
+	writeCoverageFile(t, "origin/shop/main.luxo", declaration+"api deleteTicket")
+	report := checkProject("", false)
+	if report.OK || len(report.Diagnostics) != 1 || !strings.Contains(report.Diagnostics[0].Message, "unbounded inferred delete") {
+		t.Fatalf("expected a diagnostic before generation: %+v", report)
+	}
+	assertContractFailure(t, []string{"luxo.lock", "luxo.schema.json", "service/shop/luxo/handler.gen.go"}, "1 error(s)")
 }
 
 func TestLockV3CannotPublishAnAPIWithoutAHandler(t *testing.T) {

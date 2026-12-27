@@ -165,6 +165,23 @@ func TestSeparatorScansPastFieldTextAndReadsUnicode(t *testing.T) {
 	}
 }
 
+func TestLastNameClauseFollowsParserSeparators(t *testing.T) {
+	for _, sample := range []struct{ input, prefix, clause string }{
+		{"", "", ""},
+		{"Email", "", "Email"},
+		{"EmailOr", "", "EmailOr"},
+		{"EmailOrName", "EmailOr", "Name"},
+		{"EmailAndNameOrRankAnd𐐀field", "EmailAndNameOrRankAnd", "𐐀field"},
+		{"EmailAndÉcoleOr用户", "EmailAnd", "ÉcoleOr用户"},
+		{"EmailAnd用户", "", "EmailAnd用户"},
+		{"EmailOrécole", "", "EmailOrécole"},
+	} {
+		if prefix, clause := LastNameClause(sample.input); prefix != sample.prefix || clause != sample.clause {
+			t.Errorf("LastNameClause(%q) = (%q, %q), want (%q, %q)", sample.input, prefix, clause, sample.prefix, sample.clause)
+		}
+	}
+}
+
 func TestParseUnicodeCompoundGroups(t *testing.T) {
 	model := &ast.ModelDecl{Name: "User"}
 	for _, name := range []string{"orderId", "name", "école", "𐐨value", "nameOrécole"} {
@@ -188,6 +205,15 @@ func TestParseUnicodeCompoundGroups(t *testing.T) {
 			if !slices.Equal(fields, want[index]) {
 				t.Errorf("%s group %d: %v, want %v", api, index, fields, want[index])
 			}
+		}
+	}
+}
+
+func TestPaginationParameterNamesAreExact(t *testing.T) {
+	for _, name := range []string{"page", "pageSize", "Page", "pageFrom", "pageSizeTo", "pages", "perPage", ""} {
+		want := name == "page" || name == "pageSize"
+		if IsPaginationParameter(name) != want {
+			t.Errorf("pagination reservation for %q: want %t", name, want)
 		}
 	}
 }
@@ -336,7 +362,7 @@ func TestContractMetadata(t *testing.T) {
 		{"listTop5UsersByName", "User", true, false, 1},
 		{"existsUserByIdIn", "Boolean", false, false, 1},
 		{"countUsersByIdBetween", "Int", false, false, 2},
-		{"deleteUserById", "", false, false, 1},
+		{"deleteUserById", "Int", false, false, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			original := &ast.ApiDecl{Name: test.name}
@@ -344,17 +370,34 @@ func TestContractMetadata(t *testing.T) {
 			if original.ReturnType != nil || len(original.Params) != 0 || len(original.Directives) != 0 {
 				t.Fatal("contract inference mutated the source")
 			}
-			if test.result == "" {
-				if contract.ReturnType != nil {
-					t.Fatal("void delete acquired a result")
-				}
-			} else if contract.ReturnType == nil || contract.ReturnType.Name != test.result || contract.ReturnType.IsList != test.list {
+			if contract.ReturnType == nil || contract.ReturnType.Name != test.result || contract.ReturnType.IsList != test.list {
 				t.Fatalf("unexpected result: %+v", contract.ReturnType)
 			}
 			if len(contract.EffectiveParams()) != test.params || hasDirective(contract.Directives, "paginate") != test.page {
 				t.Fatalf("incorrect parameters or pagination: %+v", contract)
 			}
 		})
+	}
+}
+
+func TestExplicitReturnMustMatchInferredPayload(t *testing.T) {
+	list := &InferredAPI{Action: "list", ModelName: "Ticket"}
+	api := &ast.ApiDecl{Name: "listTickets"}
+	if issue := list.ReturnTypeProblem(api); issue != "" {
+		t.Fatal(issue)
+	}
+	api.ReturnType = &ast.TypeRef{Name: "Ticket", IsList: true}
+	if issue := list.ReturnTypeProblem(api); issue != "" {
+		t.Fatal(issue)
+	}
+	api.ReturnType.Nullable = true
+	if issue := list.ReturnTypeProblem(api); !strings.Contains(issue, "[Ticket]") {
+		t.Fatal(issue)
+	}
+	api.Directives = []*ast.Directive{{Name: "paginate"}}
+	list.TopN = 3
+	if issue := list.QueryProblem(api, nil, nil); !strings.Contains(issue, "@paginate") {
+		t.Fatal(issue)
 	}
 }
 
@@ -555,6 +598,64 @@ func TestMutationSetterAcceptsStoredFieldNamedWhere(t *testing.T) {
 	}
 }
 
+func TestInspectNameVisitsCanonicalPredicatesWithoutBuildingGroups(t *testing.T) {
+	models := map[string]*ast.ModelDecl{"User": {Name: "User", Fields: []*ast.FieldDecl{
+		{Name: "score", Type: &ast.TypeRef{Name: "Int"}},
+		{Name: "scoreIn", Type: &ast.TypeRef{Name: "Boolean"}},
+	}}}
+	var got []InferClause
+	var multiple []bool
+	visit := func(model *ast.ModelDecl, clause InferClause, multiplePredicates bool) {
+		if model != models["User"] {
+			t.Fatalf("wrong owner: %v", model)
+		}
+		got = append(got, clause)
+		multiple = append(multiple, multiplePredicates)
+	}
+	issue := InspectName("listUsersByScoreInOrCreatedAtAfterOrderByScore", models, nil, nil, visit)
+	if issue.Kind != NameValid || !slices.Equal(got, []InferClause{{"score", "order"}, {"score", "in"}, {"createdAt", "gt"}}) ||
+		!slices.Equal(multiple, []bool{false, true, true}) {
+		t.Fatalf("inspection = %v, %v, %v", issue, got, multiple)
+	}
+	got, multiple = nil, nil
+	issue = InspectName("listUsersByScoreBetweenOrderByScore", models, nil, nil, visit)
+	if issue.Kind != NameValid || !slices.Equal(got, []InferClause{{"score", "order"}, {"score", "between"}}) ||
+		!slices.Equal(multiple, []bool{false, false}) {
+		t.Fatalf("single predicate inspection = %v, %v, %v", issue, got, multiple)
+	}
+	if issue := CheckName("deleteUserByScoreOrderByScore", models, nil, nil); issue.Kind != NameInvalidOrder {
+		t.Fatalf("ignored ordering on mutation: %v", issue)
+	}
+}
+
+func TestInferredParameterNameKeepsPatternSuffix(t *testing.T) {
+	clause := InferClause{Field: "title", Op: "endswith"}
+	first, second := ParameterNames(clause)
+	if !first.Equal(ParameterName{Base: "titleSuffix"}) || second.Base != "" || ParamName(clause) != "titleSuffix" {
+		t.Fatalf("unexpected parameter names %q and %q", first, second)
+	}
+}
+
+func TestInferredParameterNamesCompareCompleteSpelling(t *testing.T) {
+	plain := ParameterName{Base: "valueFrom"}
+	for _, sample := range []struct {
+		name ParameterName
+		same bool
+	}{
+		{ParameterName{Base: "valueFrom"}, true},
+		{ParameterName{Base: "valueNext"}, false},
+		{ParameterName{Base: "value", Suffix: "From"}, true},
+		{ParameterName{Base: "valueF", Suffix: "rom"}, true},
+		{ParameterName{Base: "value", Suffix: "To"}, false},
+		{ParameterName{Base: "value", Suffix: "Next"}, false},
+		{ParameterName{Base: "v", Suffix: "alueMore"}, false},
+	} {
+		if got := plain.Equal(sample.name); got != sample.same || sample.name.Equal(plain) != sample.same {
+			t.Fatalf("equality between %q and %q = %t, want %t", plain, sample.name, got, sample.same)
+		}
+	}
+}
+
 func TestCheckNameValidationKeepsOperatorLookupPrecedence(t *testing.T) {
 	models := map[string]*ast.ModelDecl{"User": {Name: "User", Fields: []*ast.FieldDecl{
 		{Name: "score", Type: &ast.TypeRef{Name: "Int"}},
@@ -698,6 +799,23 @@ func TestFoldNameFieldInitialKeepsUnicodeAndEmptySemantics(t *testing.T) {
 		}
 		if written != expectedWritten || tail != expectedTail || string(got[:written]) != string(want[:expectedWritten]) {
 			t.Fatalf("fold %q = (%x,%q), want (%x,%q)", name, got[:written], tail, want[:expectedWritten], expectedTail)
+		}
+	}
+}
+
+func TestUsesInferredPagination(t *testing.T) {
+	for _, sample := range []struct {
+		name string
+		want bool
+	}{
+		{"listRecords", true},
+		{"listRecordsByTitle", true},
+		{"listTop3Records", false},
+		{"listFirst2Records", false},
+		{"countRecords", false},
+	} {
+		if got := UsesInferredPagination(sample.name); got != sample.want {
+			t.Errorf("%s inferred pagination = %t, want %t", sample.name, got, sample.want)
 		}
 	}
 }

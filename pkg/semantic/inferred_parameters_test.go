@@ -18,6 +18,140 @@ model Item @noTime {
 }
 `
 
+const inferredClauseModel = `
+enum Status { OPEN CLOSED }
+model Ticket {
+ id: Int @id
+ title: String?
+ enabled: Boolean
+ elapsed: Duration
+ data: JSON?
+ raw: Bytes
+ ref: UUID
+ years: [Int]
+ state: Status
+ notes: [Note]
+ val total: Int get @count(notes)
+}
+model Note @noTime { id: Int @id ticketId: Int }
+`
+
+func TestInferredEffectiveParameterNames(t *testing.T) {
+	const model = `model Ticket @noTime { id: Int @id idFrom: Int idTo: Int idNext: Int title: String summary: String page: Int pageSize: Int }
+`
+	for _, sample := range []struct{ declaration, diagnostic string }{
+		{"listTicketsByTitleContainingOrSummaryContaining", "duplicate inferred parameter 'keyword'"},
+		{"countTicketsByIdOrIdGreaterThan", "duplicate inferred parameter 'id'"},
+		{"countTicketsByIdBetweenAndIdFrom", "duplicate inferred parameter 'idFrom'"},
+		{"countTicketsByIdFromAndIdBetween", "duplicate inferred parameter 'idFrom'"},
+		{"countTicketsByIdToAndIdBetween", "duplicate inferred parameter 'idTo'"},
+		{"listTicketsByPage", "pagination reserves parameter 'page'"},
+		{"listTicketsByPageSize", "pagination reserves parameter 'pageSize'"},
+		{"listTicketsById(page: Int): [Ticket]", "pagination reserves parameter 'page'"},
+		{"listTicketsById(page: Int): [Ticket] @paginate", "automatically injects 'page'"},
+	} {
+		t.Run(sample.declaration, func(t *testing.T) {
+			result := analyze(t, model+"api "+sample.declaration)
+			if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, sample.diagnostic) {
+				t.Fatalf("want one error containing %q, got %v", sample.diagnostic, result.Errors)
+			}
+		})
+	}
+	for _, declaration := range []string{
+		"listTicketsByTitleContainingOrSummaryContaining(title: String, summary: String)",
+		"listTicketsByPage(sheet: Int): [Ticket]",
+		"listTicketsByPage(sheet: Int): [Ticket] @paginate",
+		"listTop2TicketsByPage",
+		"listTicketsByPageBetween",
+		"listTicketsByPageIn",
+		"listTicketsOrderByPage",
+		"countTicketsByPage",
+		"countTicketsById(page: Int): Int",
+		"countTicketsByIdBetweenAndIdNext",
+	} {
+		t.Run(declaration, func(t *testing.T) {
+			expectNoErrors(t, analyze(t, model+"api "+declaration))
+		})
+	}
+}
+
+func TestInferredListRequiresPositiveFixedWindow(t *testing.T) {
+	const model = "model Ticket @noTime { id: Int @id }\n"
+	for _, declaration := range []string{
+		"listTop0Tickets",
+		"listFirst0Tickets(): [Ticket] @paginate",
+	} {
+		expectError(t, analyze(t, model+"api "+declaration), "invalid limit after Top or First")
+	}
+	expectNoErrors(t, analyze(t, model+"api listTop1Tickets\napi listTickets"))
+}
+
+func TestInferredParameterNamesAcrossWideDeclarations(t *testing.T) {
+	const model = `model Ticket @noTime {
+  id: Int @id p0: Int p1: Int p2: Int p3: Int p4: Int p5: Int p6: Int p7: Int p8: Int
+}
+`
+	const conditions = "ByP0AndP1AndP2AndP3AndP4AndP5AndP6AndP7AndP8"
+	result := analyze(t, model+"api countTicket"+conditions+"\napi existsTicket"+conditions+"\napi listTickets"+conditions+"OrP8")
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "duplicate inferred parameter 'p8' in API 'listTickets") {
+		t.Fatalf("expected one duplicate from the last API, got %v", result.Errors)
+	}
+}
+
+func TestInferredNamesRejectInvalidColumnOperations(t *testing.T) {
+	for _, sample := range []struct{ name, want string }{
+		{"countTicketByElapsedGreaterThan", "Ticket.elapsed"},
+		{"listTicketsByElapsedIn", "Ticket.elapsed"},
+		{"getTicketByIdOrElapsedNotIn", "Ticket.elapsed"},
+		{"countTicketByRawBetween", "Ticket.raw"},
+		{"existsTicketByDataNotIn", "Ticket.data"},
+		{"deleteTicketByDataLessThanOrEnabledTrue", "Ticket.data"},
+		{"deleteTicketByTitleAndRefLessThan", "Ticket.ref"},
+		{"deleteTicketByEnabledGreaterThan", "Ticket.enabled"},
+		{"countTicketByStateBetween", "Ticket.state"},
+		{"getTicketByTitleFalse", "Ticket.title"},
+		{"listTicketsByIdTrueOrTitle", "Ticket.id"},
+		{"countTicketsByIdLike", "Ticket.id"},
+		{"countTicketsByRefIgnoreCase", "Ticket.ref"},
+		{"existsTicketByEnabledStartingWith", "Ticket.enabled"},
+		{"getTicketByRawContaining(keyword: String): Ticket", "Ticket.raw"},
+		{"getTicketByYears", "Ticket.years"},
+		{"getTicketByYearsIn", "Ticket.years"},
+		{"deleteTicketByNotesIsNotNull", "Ticket.notes"},
+		{"countTicketByNotes", "Ticket.notes"},
+		{"listTicketsOrderByNotes", "Ticket.notes"},
+		{"existsTicketByTotal", "Ticket.total"},
+		{"listTicketsOrderByTotal", "Ticket.total"},
+		{"getTicketByIdOrderByTitle", "OrderBy requires a list"},
+		{"countTicketByIdOrderByTitle", "OrderBy requires a list"},
+		{"existsTicketOrderById", "OrderBy requires a list"},
+		{"deleteTicketByIdOrderByTitle", "OrderBy requires a list"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			expectError(t, analyze(t, inferredClauseModel+"api "+sample.name), sample.want)
+		})
+	}
+}
+
+func TestInferredNamesKeepSupportedColumnOperations(t *testing.T) {
+	for _, name := range []string{
+		"getTicketByTitleContaining", "countTicketByTitleBetween", "existsTicketByTitleLessThan",
+		"countTicketsByState", "countTicketByStateIn", "getTicketByStateNot", "deleteTicketByEnabledNotIn",
+		"countTicketByIdAndEnabledTrueOrTitleIsNull", "listTicketsByEnabledFalseOrderByTitleDesc",
+		"countTicketByRaw", "countTicketByDataNot", "countTicketByDataIsNull", "getTicketByElapsed",
+		"countTicketByElapsedNot", "countTicketByYearsIsNotNull", "getTicketByRefNotIn",
+		"listTicketsByCreatedAtAfterOrderByUpdatedAtDesc", "countTicketByCreatedAtBetween",
+	} {
+		t.Run(name, func(t *testing.T) {
+			expectNoErrors(t, analyze(t, inferredClauseModel+"api "+name))
+		})
+	}
+	expectError(t, analyze(t, `interface Entry { rank: Int } model Book : Entry { id: Int @id }
+api deleteBookByRankContaining(keyword: String): Int`), "Book.rank")
+	expectNoErrors(t, analyze(t, `model Ticket { id: Int @id }
+api countTicketByIdTrue(): Int { return 1 }`))
+}
+
 func TestInferredUnicodeFieldNames(t *testing.T) {
 	for field, suffix := range map[string]string{"école": "École", "用户": "用户", "𐐨value": "𐐀value"} {
 		t.Run(field, func(t *testing.T) {
@@ -234,6 +368,15 @@ func TestSignedInferredCompleteFieldKeepsOperatorParameterTypes(t *testing.T) {
 		expectNoErrors(t, analyze(t, model+"api listItemsByScoreIn"+signature))
 	}
 	expectError(t, analyze(t, model+"api listItemsByScoreIn(value: Boolean): [Item]"), "inferred parameter")
+}
+
+func TestUnresolvedInferredFieldDoesNotInventAnotherType(t *testing.T) {
+	a := &Analyzer{}
+	lookup := inferredNameFieldResolver{analyzer: a}
+	lookup.check(&ast.ModelDecl{Name: "External"}, inferred.InferClause{Field: "id", Op: "eq"}, false)
+	if supportsInferredPredicate(&ResolvedType{Kind: TypeInt}, "unknown") {
+		t.Fatal("unknown predicate accepted")
+	}
 }
 
 func TestInferredNameFieldResolverKeepsInterleavedDeclarations(t *testing.T) {

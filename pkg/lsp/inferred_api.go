@@ -1,8 +1,11 @@
 package lsp
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -19,8 +22,17 @@ func (s *Server) getInferredAPICompletions(doc *Document, pos Position, word str
 	}
 	line := strings.TrimSpace(lines[pos.Line])
 
-	// Only trigger after "api " at the start of a line
-	if !strings.HasPrefix(line, "api ") {
+	typed, tail := inferredAPIName(line)
+	if typed == "" || tail != "" && word != typed {
+		return nil
+	}
+	var params []*ast.ParamDecl
+	if api := inferredAPIAt(doc, typed, pos.Line); api != nil {
+		if !inferred.IsNameDerivedDeclaration(api) {
+			return nil
+		}
+		params = api.Params
+	} else if tail != "" {
 		return nil
 	}
 
@@ -48,9 +60,6 @@ func (s *Server) getInferredAPICompletions(doc *Document, pos Position, word str
 		return nil
 	}
 
-	// Extract the text typed after "api " — keep original case for PascalCase parsing.
-	typed := line[4:] // strip "api "
-
 	enumNames := make(map[string]bool)
 	if doc.File != nil {
 		for _, e := range doc.File.Enums {
@@ -59,10 +68,88 @@ func (s *Server) getInferredAPICompletions(doc *Document, pos Position, word str
 	}
 
 	var items []CompletionItem
+	explicitPage := hasExplicitPageParameter(params)
 	for _, m := range models {
-		items = append(items, buildModelAPICompletions(m, enumNames, typed)...)
+		if len(params) == 0 {
+			items = appendCompletions(items, buildModelAPICompletions(m, enumNames, typed))
+			continue
+		}
+		candidates := buildModelAPICompletionsWithParams(m, enumNames, typed, false)
+		if explicitPage {
+			candidates = slices.DeleteFunc(candidates, func(item CompletionItem) bool {
+				return inferred.UsesInferredPagination(item.Label)
+			})
+		}
+		items = appendCompletions(items, candidates)
 	}
 	return items
+}
+
+func inferredAPIName(line string) (name, tail string) {
+	rest, api := strings.CutPrefix(line, "api ")
+	if !api {
+		return "", ""
+	}
+	rest = strings.TrimSpace(rest)
+	if end := strings.IndexAny(rest, " \t(:{@/"); end >= 0 {
+		return rest[:end], strings.TrimSpace(rest[end:])
+	}
+	return rest, ""
+}
+
+func inferredAPIAt(doc *Document, name string, line int) *ast.ApiDecl {
+	if doc.File == nil || doc.Result != nil && doc.analysisRevision == 0 {
+		return nil
+	}
+	line++
+	apis := doc.File.APIs
+	index, found := slices.BinarySearchFunc(apis, line, func(api *ast.ApiDecl, line int) int {
+		return cmp.Compare(api.Pos.Line, line)
+	})
+	if !found || apis[index].Name != name {
+		return nil
+	}
+	return apis[index]
+}
+
+func hasExplicitPageParameter(params []*ast.ParamDecl) bool {
+	return slices.ContainsFunc(params, func(param *ast.ParamDecl) bool {
+		return inferred.IsPaginationParameter(param.Name)
+	})
+}
+
+func mayReservePageName(name string) bool {
+	return strings.Contains(name, "Page") || strings.Contains(name, "page")
+}
+
+// Resolve suffixes without constructing the full query for each candidate.
+func reservesPageName(name string, model *ast.ModelDecl) bool {
+	reserved := false
+	issue := inferred.InspectName(name, map[string]*ast.ModelDecl{model.Name: model}, nil, nil,
+		func(_ *ast.ModelDecl, clause inferred.InferClause, _ bool) {
+			reserved = reserved || clauseUsesPageName(clause)
+		})
+	return issue.Kind == inferred.NameValid && reserved
+}
+
+func clauseUsesPageName(clause inferred.InferClause) bool {
+	first, _ := inferred.ParameterNames(clause)
+	return first.Suffix == "" && inferred.IsPaginationParameter(first.Base)
+}
+
+func hasInferredPageParameter(query *inferred.InferredAPI, params []*ast.ParamDecl) bool {
+	if query.Action != "list" || query.TopN != 0 {
+		return false
+	}
+	if len(params) != 0 {
+		return hasExplicitPageParameter(params)
+	}
+	for _, group := range query.Groups {
+		if slices.ContainsFunc(group.Clauses, clauseUsesPageName) {
+			return true
+		}
+	}
+	return false
 }
 
 // buildModelAPICompletions generates incremental completion items for a model.
@@ -79,7 +166,7 @@ fieldLoop:
 		if !isBuiltinType(f.Type.Name) && !enumNames[f.Type.Name] {
 			continue
 		}
-		fm := fieldMeta{name: f.Name, typeName: f.Type.Name, nullable: f.Type.Nullable}
+		fm := fieldMeta{name: f.Name, typeName: f.Type.Name, nullable: f.Type.Nullable, list: f.Type.IsList}
 		for _, d := range f.Directives {
 			switch d.Name {
 			case "encrypt":
@@ -104,6 +191,18 @@ fieldLoop:
 }
 
 func buildModelAPICompletions(m *ast.ModelDecl, enumNames map[string]bool, prefix string) []CompletionItem {
+	return buildModelAPICompletionsWithParams(m, enumNames, prefix, true)
+}
+
+// Both slices are owned by this completion request.
+func appendCompletions(items, candidates []CompletionItem) []CompletionItem {
+	if len(items) == 0 {
+		return candidates
+	}
+	return append(items, candidates...)
+}
+
+func buildModelAPICompletionsWithParams(m *ast.ModelDecl, enumNames map[string]bool, prefix string, implicitParams bool) []CompletionItem {
 	name := m.Name
 	plural := ast.PluralModelName(name)
 	fields := collectQueryableFields(m, enumNames)
@@ -112,16 +211,15 @@ func buildModelAPICompletions(m *ast.ModelDecl, enumNames map[string]bool, prefi
 	baseActions := []struct{ match, label, detail string }{
 		{"list" + strings.ToLower(plural), "list" + plural, "list all " + name + " (paginated)"},
 		{"count" + strings.ToLower(plural), "count" + plural, "count all " + name},
-		{"delete" + strings.ToLower(name), "delete" + name, "delete " + name + " by id"},
 	}
 
 	// By-actions (e.g., getUserByEmail, listUsersByName)
 	byActions := []struct{ match, label string }{
-		{"get" + strings.ToLower(name) + "by", "get" + name + "By"},
-		{"list" + strings.ToLower(plural) + "by", "list" + plural + "By"},
-		{"count" + strings.ToLower(plural) + "by", "count" + plural + "By"},
-		{"exists" + strings.ToLower(name) + "by", "exists" + name + "By"},
-		{"delete" + strings.ToLower(name) + "by", "delete" + name + "By"},
+		{"get" + strings.ToLower(name) + "by", "get" + name + inferred.NameBySeparator},
+		{"list" + strings.ToLower(plural) + "by", "list" + plural + inferred.NameBySeparator},
+		{"count" + strings.ToLower(plural) + "by", "count" + plural + inferred.NameBySeparator},
+		{"exists" + strings.ToLower(name) + "by", "exists" + name + inferred.NameBySeparator},
+		{"delete" + strings.ToLower(name) + "by", "delete" + name + inferred.NameBySeparator},
 	}
 
 	var items []CompletionItem
@@ -130,6 +228,13 @@ func buildModelAPICompletions(m *ast.ModelDecl, enumNames map[string]bool, prefi
 	for _, ba := range baseActions {
 		if !strings.HasPrefix(typedLower, ba.match) && !strings.HasPrefix(ba.match, typedLower) {
 			continue
+		}
+		if strings.HasPrefix(ba.label, "list") && len(typedLower) > len(ba.match) {
+			suffix := inferredActionSuffix(prefix, ba.label)
+			if order, ok := strings.CutPrefix(suffix, inferred.NameOrderSeparator); ok {
+				items = appendOrderCompletions(items, ba.label, order, fields)
+				continue
+			}
 		}
 		items = append(items, CompletionItem{
 			Label:      ba.label,
@@ -145,18 +250,38 @@ func buildModelAPICompletions(m *ast.ModelDecl, enumNames map[string]bool, prefi
 			continue
 		}
 
-		if len(typedLower) <= len(action.match) {
-			// User is still typing → show field-level options directly
-			items = append(items, buildContinuations(action.label, "", fields)...)
-			continue
+		// An empty suffix requests all field names.
+		afterBy := ""
+		if len(typedLower) > len(action.match) {
+			afterBy = inferredActionSuffix(prefix, action.label)
 		}
-
-		// User has typed past "By" → suggest field continuations
-		afterBy := prefix[len(action.label):]
-		items = append(items, buildContinuations(action.label, afterBy, fields)...)
+		var paginationModel *ast.ModelDecl
+		if implicitParams && inferred.UsesInferredPagination(action.label) {
+			paginationModel = m
+		}
+		candidates := buildContinuations(action.label, afterBy, fields, paginationModel)
+		if paginationModel != nil {
+			candidates = slices.DeleteFunc(candidates, func(item CompletionItem) bool {
+				return mayReservePageName(item.Label) && reservesPageName(item.Label, m)
+			})
+		}
+		items = appendCompletions(items, candidates)
 	}
 
 	return items
+}
+
+// The label already matched case-insensitively. Its spelling can use a
+// different number of UTF-8 bytes from the corresponding typed prefix.
+func inferredActionSuffix(typed, label string) string {
+	if suffix, ok := strings.CutPrefix(typed, label); ok {
+		return suffix
+	}
+	for range label {
+		_, size := utf8.DecodeRuneInString(typed)
+		typed = typed[size:]
+	}
+	return typed
 }
 
 type fieldMeta struct {
@@ -166,112 +291,137 @@ type fieldMeta struct {
 	sortable   bool // has @sortable
 	searchable bool // has @search
 	nullable   bool // is nullable (T?)
+	list       bool // is a stored list
 }
 
 // buildContinuations suggests the next segment after the current typed text.
 // afterBy is the text after "By" — could be "", "Email", "EmailOr", "EmailOrName", etc.
-func buildContinuations(base, afterBy string, fields []fieldMeta) []CompletionItem {
-	var items []CompletionItem
-	afterLower := strings.ToLower(afterBy)
-
-	// Check if afterBy ends with "And" or "Or" → suggest next field
-	endsWithAnd := strings.HasSuffix(afterBy, "And")
-	endsWithOr := strings.HasSuffix(afterBy, "Or")
-
-	if afterBy == "" || endsWithAnd || endsWithOr {
+func buildContinuations(base, afterBy string, fields []fieldMeta, paginationModel *ast.ModelDecl) []CompletionItem {
+	if predicate, order, hasOrder := inferred.CutNameOrder(afterBy); hasOrder {
+		if !strings.HasPrefix(base, "list") {
+			return nil
+		}
+		return appendOrderCompletions(nil, base+predicate, order, fields)
+	}
+	previous, clause := inferred.LastNameClause(afterBy)
+	trailingSeparator := len(clause) > len(inferred.NameAndSeparator) && strings.HasSuffix(clause, inferred.NameAndSeparator) ||
+		len(clause) > len(inferred.NameOrSeparator) && strings.HasSuffix(clause, inferred.NameOrSeparator)
+	if afterBy == "" || trailingSeparator {
 		// Suggest field names
+		items := make([]CompletionItem, 0, len(fields))
 		for _, f := range fields {
-			label := base + afterBy + capitalize(f.name)
-			items = append(items, CompletionItem{
-				Label:      label,
-				Kind:       3,
-				Detail:     f.name + ": " + f.typeName,
-				InsertText: label,
-			})
+			// An exact, unsuffixed pagination field would consume the
+			// handler's own argument. Operator completions are checked later.
+			reserved := paginationModel != nil && !f.list && inferred.IsPaginationParameter(f.name)
+			if reserved && !trailingSeparator {
+				continue
+			}
+			field := capitalize(f.name)
+			if trailingSeparator && strings.HasPrefix(field, clause) {
+				items = appendFieldPredicate(items, base+previous+field, f, "")
+			}
+			if !reserved && (!trailingSeparator || inferred.StartsNameClause(field)) {
+				items = appendFieldPredicate(items, base+afterBy+field, f, "")
+			}
 		}
 		return items
 	}
 
-	// Check if afterBy ends with a complete field name → suggest operators + And/Or
+	var items []CompletionItem
+	clauseLower := strings.ToLower(clause)
 	for _, f := range fields {
 		capField := capitalize(f.name)
-		if !strings.HasSuffix(afterBy, capField) {
-			// Check if user is mid-typing a field name
-			if strings.HasPrefix(strings.ToLower(capField), afterLower) ||
-				(len(afterBy) > 0 && strings.HasPrefix(strings.ToLower(capField), lastSegmentLower(afterBy))) {
-				label := base + afterBy[:len(afterBy)-len(lastSegment(afterBy))] + capField
-				items = append(items, CompletionItem{
-					Label:      label,
-					Kind:       3,
-					Detail:     f.name + ": " + f.typeName,
-					InsertText: label,
-				})
-			}
+		if previous != "" && !inferred.StartsNameClause(capField) {
 			continue
 		}
-
 		// Field is complete — suggest operators, And/Or, OrderBy
-		items = append(items, suggestAfterField(base, afterBy, f, fields)...)
-		break
+		if clause == capField {
+			return appendCompletions(items, suggestAfterField(base, afterBy, f, fields, paginationModel))
+		}
+		if matchesPrefix(capField, clauseLower) {
+			items = appendFieldPredicate(items, base+previous+capField, f, "")
+		}
 	}
 
 	return items
 }
 
-// lastSegment extracts the last PascalCase segment from a string.
-// "EmailOr" → "Or", "EmailOrName" → "Name", "Email" → "Email"
-func lastSegment(s string) string {
-	for i := len(s) - 1; i > 0; i-- {
-		if s[i] >= 'A' && s[i] <= 'Z' {
-			return s[i:]
-		}
+// Stored lists may be sorted and tested for null. A bare predicate on a list
+// is invalid, including on the right side of a new And/Or segment.
+func appendFieldPredicate(items []CompletionItem, label string, field fieldMeta, separator string) []CompletionItem {
+	if field.list {
+		return appendOperatorCompletions(items, label, getFieldOperators(field))
 	}
-	return s
+	var detail string
+	if separator == "" {
+		detail = field.name + ": " + field.typeName
+	} else {
+		detail = separator + " " + field.name
+	}
+	return append(items, CompletionItem{Label: label, Kind: 3, Detail: detail, InsertText: label})
 }
 
 // suggestAfterField generates completions after a complete field name.
-func suggestAfterField(base, afterBy string, f fieldMeta, fields []fieldMeta) []CompletionItem {
+func suggestAfterField(base, afterBy string, f fieldMeta, fields []fieldMeta, paginationModel *ast.ModelDecl) []CompletionItem {
 	var items []CompletionItem
 	fieldBase := base + afterBy
+	if f.list {
+		return appendOperatorCompletions(items, fieldBase, getFieldOperators(f))
+	}
+	// A new clause or sort leaves the parameters of this complete predicate intact.
+	// An operator can change them, so its candidates still go through name resolution.
+	reserved := paginationModel != nil && mayReservePageName(afterBy) &&
+		inferred.UsesInferredPagination(fieldBase) && reservesPageName(fieldBase, paginationModel)
 
 	// And/Or + next field
-	for _, sep := range []string{"And", "Or"} {
+	for _, sep := range [...]string{inferred.NameAndSeparator, inferred.NameOrSeparator} {
 		for _, f2 := range fields {
 			if f2.name == f.name {
 				continue
 			}
-			label := fieldBase + sep + capitalize(f2.name)
-			items = append(items, CompletionItem{
-				Label: label, Kind: 3, Detail: sep + " " + f2.name, InsertText: label,
-			})
+			field := capitalize(f2.name)
+			label := fieldBase + sep + field
+			if !inferred.StartsNameClause(field) {
+				// A spelling without a separator can still name a single
+				// declared field, e.g. PageAnd_rank.
+				whole := capitalize(f.name) + sep + field
+				if index := slices.IndexFunc(fields, func(candidate fieldMeta) bool {
+					return capitalize(candidate.name) == whole
+				}); index >= 0 {
+					items = appendFieldPredicate(items, label, fields[index], "")
+				}
+			} else if !reserved {
+				items = appendFieldPredicate(items, label, f2, sep)
+			}
 		}
 	}
 
 	// Type-appropriate operators
-	for _, op := range getFieldOperators(f) {
-		label := fieldBase + op.name
-		items = append(items, CompletionItem{
-			Label: label, Kind: 3, Detail: op.detail, InsertText: label,
-		})
-	}
+	items = appendOperatorCompletions(items, fieldBase, getFieldOperators(f))
 
 	// OrderBy for list actions
-	if strings.HasPrefix(base, "list") {
-		for _, f2 := range fields {
-			for _, dir := range []string{"Asc", "Desc"} {
-				label := fieldBase + "OrderBy" + capitalize(f2.name) + dir
-				items = append(items, CompletionItem{
-					Label: label, Kind: 3, Detail: "order by " + f2.name + " " + strings.ToLower(dir), InsertText: label,
-				})
-			}
-		}
+	if !reserved && strings.HasPrefix(base, "list") {
+		items = appendOrderCompletions(items, fieldBase, "", fields)
 	}
 
 	return items
 }
 
-func lastSegmentLower(s string) string {
-	return strings.ToLower(lastSegment(s))
+func appendOrderCompletions(items []CompletionItem, base, typed string, fields []fieldMeta) []CompletionItem {
+	lower := strings.ToLower(typed)
+	for _, field := range fields {
+		spelling := capitalize(field.name)
+		for _, direction := range [...]struct{ name, detail string }{{"Asc", " asc"}, {"Desc", " desc"}} {
+			if lower != "" && !matchesPrefix(spelling+direction.name, lower) {
+				continue
+			}
+			label := base + inferred.NameOrderSeparator + spelling + direction.name
+			items = append(items, CompletionItem{
+				Label: label, Kind: 3, Detail: "order by " + field.name + direction.detail, InsertText: label,
+			})
+		}
+	}
+	return items
 }
 
 type opSuggestion struct {
@@ -279,9 +429,25 @@ type opSuggestion struct {
 	detail string
 }
 
+var nullFieldOperators = [...]opSuggestion{{"IsNull", "IS NULL"}, {"IsNotNull", "IS NOT NULL"}}
+
+func appendOperatorCompletions(items []CompletionItem, base string, ops []opSuggestion) []CompletionItem {
+	for _, op := range ops {
+		label := base + op.name
+		items = append(items, CompletionItem{Label: label, Kind: 3, Detail: op.detail, InsertText: label})
+	}
+	return items
+}
+
 // getFieldOperators returns type-appropriate operators for a field.
 func getFieldOperators(f fieldMeta) []opSuggestion {
-	var ops []opSuggestion
+	if f.list {
+		if f.nullable {
+			return nullFieldOperators[:]
+		}
+		return nil
+	}
+	ops := make([]opSuggestion, 0, 8)
 
 	switch f.typeName {
 	case "String":
@@ -291,21 +457,9 @@ func getFieldOperators(f fieldMeta) []opSuggestion {
 			opSuggestion{"StartingWith", "LIKE ...%"},
 			opSuggestion{"EndingWith", "LIKE %..."},
 			opSuggestion{"Like", "LIKE pattern"},
-			opSuggestion{"IgnoreCase", "ILIKE (case-insensitive)"},
+			opSuggestion{"NotLike", "NOT LIKE pattern"},
+			opSuggestion{"IgnoreCase", "case-insensitive literal match"},
 			opSuggestion{"NotContaining", "NOT LIKE"},
-			opSuggestion{"In", "IN (...)"},
-			opSuggestion{"NotIn", "NOT IN (...)"},
-		)
-	case "Int", "Float", "Decimal":
-		ops = append(ops,
-			opSuggestion{"GreaterThan", "> value"},
-			opSuggestion{"GreaterThanEqual", ">= value"},
-			opSuggestion{"LessThan", "< value"},
-			opSuggestion{"LessThanEqual", "<= value"},
-			opSuggestion{"Between", "BETWEEN from AND to"},
-			opSuggestion{"In", "IN (...)"},
-			opSuggestion{"NotIn", "NOT IN (...)"},
-			opSuggestion{"Not", "!= value"},
 		)
 	case "Boolean":
 		ops = append(ops,
@@ -316,25 +470,29 @@ func getFieldOperators(f fieldMeta) []opSuggestion {
 		ops = append(ops,
 			opSuggestion{"After", "> time"},
 			opSuggestion{"Before", "< time"},
-			opSuggestion{"Between", "BETWEEN from AND to"},
-			opSuggestion{"GreaterThan", "> time"},
-			opSuggestion{"LessThan", "< time"},
 		)
-	default:
-		// Enum or other: equality + In
+	}
+	switch f.typeName {
+	case "String", "Int", "Float", "Decimal", "DateTime":
+		ops = append(ops,
+			opSuggestion{"GreaterThan", "> value"},
+			opSuggestion{"GreaterThanEqual", ">= value"},
+			opSuggestion{"LessThan", "< value"},
+			opSuggestion{"LessThanEqual", "<= value"},
+			opSuggestion{"Between", "BETWEEN from AND to"},
+		)
+	}
+	if f.typeName != "Duration" && f.typeName != "Bytes" && f.typeName != "JSON" {
 		ops = append(ops,
 			opSuggestion{"In", "IN (...)"},
 			opSuggestion{"NotIn", "NOT IN (...)"},
-			opSuggestion{"Not", "!= value"},
 		)
 	}
+	ops = append(ops, opSuggestion{"Not", "!= value"})
 
 	// Null check for nullable fields
 	if f.nullable {
-		ops = append(ops,
-			opSuggestion{"IsNull", "IS NULL"},
-			opSuggestion{"IsNotNull", "IS NOT NULL"},
-		)
+		ops = append(ops, nullFieldOperators[:]...)
 	}
 
 	return ops
@@ -354,7 +512,7 @@ func capitalize(s string) string {
 
 func isBuiltinType(name string) bool {
 	switch name {
-	case "Int", "Float", "String", "Boolean", "DateTime", "Duration", "UUID", "Decimal", "Bytes":
+	case "Int", "Float", "String", "Boolean", "DateTime", "Duration", "UUID", "Decimal", "Bytes", "JSON":
 		return true
 	}
 	return false
@@ -380,23 +538,18 @@ func (s *Server) resolveInferredAPIHover(doc *Document, word string, pos Positio
 	if pos.Line >= len(lines) {
 		return ""
 	}
-	line := strings.TrimSpace(lines[pos.Line])
-	if !strings.HasPrefix(line, "api ") {
+	name, tail := inferredAPIName(strings.TrimSpace(lines[pos.Line]))
+	if name == "" || name != word {
 		return ""
 	}
-	// Only for bare API declarations (no params, no return type, no body)
-	rest := strings.TrimSpace(line[4:])
-	if strings.ContainsAny(rest, "(:{") {
-		return ""
+	api := inferredAPIAt(doc, name, pos.Line)
+	if api == nil {
+		if tail != "" && !strings.HasPrefix(tail, "//") {
+			return ""
+		}
+		api = &ast.ApiDecl{Name: name}
 	}
-
-	// Extract API name from line
-	apiName := strings.TrimSpace(line[4:])
-	// Strip params/return type if present
-	if idx := strings.IndexAny(apiName, "(:{ "); idx > 0 {
-		apiName = apiName[:idx]
-	}
-	if apiName == "" || apiName != word {
+	if !inferred.IsNameDerivedDeclaration(api) {
 		return ""
 	}
 
@@ -418,14 +571,96 @@ func (s *Server) resolveInferredAPIHover(doc *Document, word string, pos Positio
 		return ""
 	}
 
-	// Try to parse as inferred API
-	inf := inferred.Parse(apiName, modelMap)
-	if inf == nil {
+	query := inferred.Parse(name, modelMap)
+	if query == nil || query.ReturnTypeProblem(api) != "" || hasInferredPageParameter(query, api.Params) {
 		return ""
 	}
+	model := modelMap[query.ModelName]
+	if query.QueryProblem(api, model, nil) != "" {
+		return ""
+	}
+	if slices.ContainsFunc(api.Directives, func(d *ast.Directive) bool { return d.Name == "scope" }) {
+		preview := inferredScopePreview(query, api, model)
+		if preview != "" && inferredScopeHasErrors(doc, api) {
+			return ""
+		}
+		return preview
+	}
+	return buildSQLPreview(query, modelMap)
+}
 
-	// Build SQL preview
-	return buildSQLPreview(inf, modelMap)
+// Scope contract errors are reported at the API, the annotation, or the scope
+// argument. Use the analyzer's decisions without copying its window rules.
+func inferredScopeHasErrors(doc *Document, api *ast.ApiDecl) bool {
+	if doc.Result == nil {
+		return false
+	}
+	for _, issue := range doc.Result.Errors {
+		if issue.Pos.File != api.Pos.File {
+			continue
+		}
+		if issue.Pos == api.Pos {
+			return true
+		}
+		for _, directive := range api.Directives {
+			if directive.Name != "scope" {
+				continue
+			}
+			if issue.Pos == directive.Pos || slices.ContainsFunc(directive.Args, func(arg *ast.NamedArg) bool {
+				return issue.Pos == arg.Value.GetPos()
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The scope declaration can include caller-dependent expressions. Describe
+// its query clauses without inventing SQL or evaluating its arguments.
+func inferredScopePreview(query *inferred.InferredAPI, api *ast.ApiDecl, model *ast.ModelDecl) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "**Inferred API** `%s` on `%s`\n\n", query.Action, query.ModelName)
+	b.WriteString("**Declared scopes**\n")
+	for _, directive := range api.Directives {
+		if directive.Name != "scope" {
+			continue
+		}
+		if len(directive.Args) == 0 {
+			return ""
+		}
+		for _, arg := range directive.Args {
+			name := inferred.ScopeApplicationName(arg)
+			index := slices.IndexFunc(model.Scopes, func(scope *ast.ScopeDecl) bool { return scope.Name == name })
+			if index < 0 {
+				return ""
+			}
+			var modifiers []string
+			for expr := model.Scopes[index].Expr; expr != nil; {
+				method, _, receiver, problem := inferred.ScopeQueryModifier(expr)
+				if problem != "" {
+					return ""
+				}
+				modifiers = append(modifiers, method)
+				expr = receiver
+			}
+			slices.Reverse(modifiers)
+			fmt.Fprintf(&b, "\n- `%s` (%s)", name, strings.Join(modifiers, ", "))
+		}
+	}
+	if query.OrderBy != "" {
+		direction := "asc"
+		if query.OrderDesc {
+			direction = "desc"
+		}
+		fmt.Fprintf(&b, "\n\nAppends `%s.%s` from the API name.", query.OrderBy, direction)
+	}
+	if query.TopN > 0 {
+		fmt.Fprintf(&b, "\n\nFixed row limit of %d.", query.TopN)
+	} else if query.Action == "list" {
+		b.WriteString("\n\nThe API name requests pagination with a filtered total.")
+	}
+	return b.String()
 }
 
 // buildSQLPreview generates a SQL preview for an inferred API.
@@ -498,8 +733,8 @@ func buildSQLPreview(inf *inferred.InferredAPI, models map[string]*ast.ModelDecl
 			fmt.Fprintf(&b, "\nLIMIT %d", inf.TopN)
 		} else {
 			b.WriteString("\nLIMIT $N OFFSET $M")
+			b.WriteString("\n\n-- + COUNT(*) for pagination")
 		}
-		b.WriteString("\n\n-- + COUNT(*) for pagination")
 	default: // get
 		b.WriteString("SELECT ")
 		b.WriteString(selectCols(model))

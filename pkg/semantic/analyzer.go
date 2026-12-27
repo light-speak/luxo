@@ -262,8 +262,9 @@ func (a *Analyzer) AnalyzeWithModules(files []*ast.File) *Result {
 
 func (a *Analyzer) analyzeInternal(files []*ast.File, root sourceRoot) *Result {
 	a.integerConstants = nil
-	files = a.resolveDeclarations(files)
+	files, scopedDeletes := a.resolveDeclarations(files)
 	scopeAuth := a.runBodyPass(files)
+	a.checkInferredDeleteScopes(scopedDeletes)
 	a.runPostAnalysisPass(files)
 	if len(a.errors) == 0 {
 		files = inferred.ExpandedFiles(files)
@@ -299,7 +300,7 @@ func (a *Analyzer) analyzeInternal(files []*ast.File, root sourceRoot) *Result {
 	}
 }
 
-func (a *Analyzer) resolveDeclarations(files []*ast.File) []*ast.File {
+func (a *Analyzer) resolveDeclarations(files []*ast.File) ([]*ast.File, []inferredDeleteScopeCheck) {
 	a.files = files
 	extensions := a.runDeclarationPass(files)
 	var promoted promotedRelations
@@ -312,8 +313,8 @@ func (a *Analyzer) resolveDeclarations(files []*ast.File) []*ast.File {
 			promoted = local.fields
 		}
 	}
-	a.runTypePass(a.files, promoted, extensions)
-	return a.files
+	scopedDeletes := a.runTypePass(a.files, promoted, extensions)
+	return a.files, scopedDeletes
 }
 
 // A local relation belongs to the model for type checking, loading and encoding.
@@ -396,7 +397,7 @@ func (a *Analyzer) runDeclarationPass(files []*ast.File) int {
 	return extensionCount
 }
 
-func (a *Analyzer) runTypePass(files []*ast.File, promoted promotedRelations, extensionCount int) {
+func (a *Analyzer) runTypePass(files []*ast.File, promoted promotedRelations, extensionCount int) []inferredDeleteScopeCheck {
 	// Pass 2: resolve inheritance, fields, directives, and module visibility.
 	hasModelInheritance := false
 	for _, file := range files {
@@ -419,11 +420,12 @@ func (a *Analyzer) runTypePass(files []*ast.File, promoted promotedRelations, ex
 	}
 	a.resolveGenericInstanceFields()
 	a.validateComputedFields(files)
-	a.validateInferredParameters(files, hasModelInheritance)
+	scopedDeletes := a.validateInferredParameters(files, hasModelInheritance)
 	if a.moduleMap != nil {
 		a.validateFederationExtendFields(promoted)
 		a.checkModuleVisibility()
 	}
+	return scopedDeletes
 }
 
 func (a *Analyzer) runBodyPass(files []*ast.File) map[scopeAuthKey]*ast.ScopeDecl {

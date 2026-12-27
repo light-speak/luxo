@@ -3,7 +3,6 @@ package codegen
 import (
 	"cmp"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -170,7 +169,10 @@ func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, p
 		GeneratorContext: g, models: modelMap, enums: enums,
 		functions: functionDeclarations, nativeFunctions: nativeFunctions, selectionFunctions: selectionFunctions,
 	}
-	inferredNames := queries.generate(&b, inferredAPIs)
+	inferredNames, err := queries.generate(&b, inferredAPIs, result.Files)
+	if err != nil {
+		return nil, err
+	}
 
 	unaryNames := append(inferredNames, compiledNames...)
 	unaryNames = append(unaryNames, nativeNames...)
@@ -339,19 +341,28 @@ func (g *GeneratorContext) generateCRUDHandlers(b *strings.Builder, models []*as
 	}
 }
 
-func (h *inferredHandlers) generate(b *strings.Builder, apis []*ast.ApiDecl) []string {
+func (h *inferredHandlers) generate(b *strings.Builder, apis []*ast.ApiDecl, files []*ast.File) ([]string, error) {
 	var names []string
+	facts := inferred.QueryFacts{
+		Files: files,
+		Inherits: func(actual, target string) bool {
+			return h.modelInherits(h.models, actual, target)
+		},
+	}
 	for _, api := range apis {
 		inf := InferAPI(api.Name, h.models)
 		if inf != nil {
-			if errMsg := ValidateInferredReturnType(api, inf); errMsg != "" {
-				fmt.Fprintf(os.Stderr, "warning: %s:%d: %s\n", api.Pos.File, api.Pos.Line, errMsg)
+			if problem := inf.QueryProblem(api, h.models[inf.ModelName], &facts); problem != "" {
+				return nil, fmt.Errorf("%s:%d: %s", api.Pos.File, api.Pos.Line, problem)
+			}
+			if problem := ValidateInferredReturnType(api, inf); problem != "" {
+				return nil, fmt.Errorf("%s:%d: %s", api.Pos.File, api.Pos.Line, problem)
 			}
 			h.writeHandler(b, api, inf, h.models[inf.ModelName])
 			names = append(names, api.Name)
 		}
 	}
-	return names
+	return names, nil
 }
 
 func generateCompiledHandlers(b *strings.Builder, result *semantic.Result, modelMap map[string]*ast.ModelDecl) []string {

@@ -119,6 +119,20 @@ type FieldInfo struct {
 	Doc        string
 }
 
+// IsStoredQueryColumn reports whether the field has a stored type accepted
+// by query operations. Each operation can impose further restrictions.
+func (f *FieldInfo) IsStoredQueryColumn() bool {
+	if f == nil || f.Computed || f.IsMethod || f.Type == nil {
+		return false
+	}
+	switch f.Type.Kind {
+	case TypeInt, TypeFloat, TypeString, TypeBool, TypeDateTime, TypeDuration, TypeUUID, TypeDecimal, TypeBytes, TypeJSON, TypeEnum:
+		return true
+	default:
+		return false
+	}
+}
+
 // SealedVariantInfo represents a variant of a sealed type.
 type SealedVariantInfo struct {
 	Name   string
@@ -325,21 +339,24 @@ func (t *ResolvedType) lookupInheritedField(name string, visited map[*ResolvedTy
 	return nil
 }
 
+// ModelInherits reports a model's declared ancestry after type resolution.
+func (t *ResolvedType) ModelInherits(target string) bool {
+	return t != nil && t.Kind == TypeModel && t.inheritsFrom(target)
+}
+
 func (t *ResolvedType) inheritsFrom(name string) bool {
-	visited := make(map[*ResolvedType]bool)
-	pending := append([]*ResolvedType(nil), t.Parents...)
-	for len(pending) > 0 {
-		last := len(pending) - 1
-		parent := pending[last]
-		pending = pending[:last]
-		if parent == nil || visited[parent] {
-			continue
-		}
-		if parent.Name == name {
+	return len(t.Parents) != 0 && t.hasAncestor(name, make(map[*ResolvedType]bool))
+}
+
+func (t *ResolvedType) hasAncestor(name string, visited map[*ResolvedType]bool) bool {
+	if visited[t] {
+		return false
+	}
+	visited[t] = true
+	for _, parent := range t.Parents {
+		if parent != nil && (parent.Name == name || parent.hasAncestor(name, visited)) {
 			return true
 		}
-		visited[parent] = true
-		pending = append(pending, parent.Parents...)
 	}
 	return false
 }

@@ -1694,7 +1694,7 @@ func TestGenerateFilterParserDefaultBranch(t *testing.T) {
 
 // TestGenerateInferredHandlerWithReturnTypeWarning covers the warning branch in
 // generateInferredHandlers when ValidateInferredReturnType returns a non-empty message.
-func TestGenerateInferredHandlerWithReturnTypeWarning(t *testing.T) {
+func TestGenerateInferredHandlerRejectsIncompatibleContracts(t *testing.T) {
 	// getUserByEmail but declared return type is [User] (wrong — get returns single, not list)
 	result := &semantic.Result{
 		Files: []*ast.File{{
@@ -1713,14 +1713,15 @@ func TestGenerateInferredHandlerWithReturnTypeWarning(t *testing.T) {
 			},
 		}},
 	}
-	// Should not panic — warning goes to stderr, handler still generated
-	src := generateHandlerFile(result, "app", nil)
-	if src == nil {
-		t.Fatal("should generate handler file even with return type mismatch warning")
-	}
-	code := string(src)
-	if !strings.Contains(code, "handleGetUserByEmail") {
-		t.Errorf("handler should be generated despite warning:\n%s", code)
+	for _, reason := range []string{"incompatible return type", "unbounded inferred delete", "cannot combine @paginate"} {
+		src, err := defaultGenerator().generateHandlerFileChecked(result, "app", nil, nil)
+		if err == nil || !strings.Contains(err.Error(), reason) || src != nil {
+			t.Errorf("expected %s before emitting any code, got %v (%d bytes)", reason, err, len(src))
+		}
+		result.Files[0].APIs[0] = &ast.ApiDecl{Name: "deleteUser"}
+		if reason == "unbounded inferred delete" {
+			result.Files[0].APIs[0] = &ast.ApiDecl{Name: "listTop5Users", Directives: []*ast.Directive{{Name: "paginate"}}}
+		}
 	}
 }
 

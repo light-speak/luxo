@@ -104,6 +104,26 @@ func TestGenerateOrdinaryIsRequiresAnalyzedOperands(t *testing.T) {
 	}
 }
 
+func TestOrdinaryIsUsesDeclaredParentsWithoutBindings(t *testing.T) {
+	models := map[string]*ast.ModelDecl{
+		"Entity":  {Name: "Entity"},
+		"Article": {Name: "Article", Parents: []string{"Entity"}},
+		"Draft":   {Name: "Draft", Parents: []string{"Article"}},
+		"Editor":  {Name: "Editor"},
+	}
+	for target, want := range map[string]string{"Entity": "true", "Editor": "false"} {
+		c := newCompiler(models)
+		subject := &ast.Ident{Name: "draft"}
+		subject.SetTypeTag("Draft")
+		parent := &ast.Ident{Name: target}
+		parent.SetTypeTag(target)
+		test := &ast.BinaryExpr{Left: subject, Op: "is", Right: parent}
+		if got := c.compileTypeTest(test); got != want {
+			t.Errorf("draft is %s = %s, want %s", target, got, want)
+		}
+	}
+}
+
 func TestGeneratedOrdinaryIsEvaluation(t *testing.T) {
 	runGeneratedFixture(t, `
 fn next(value: Int): Result<Int?> @native
