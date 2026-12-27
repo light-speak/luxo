@@ -20,14 +20,15 @@ type qualityEntry struct {
 }
 
 const (
-	swiftNativeCIJob      = "sdk-swift-native"
-	swiftConformanceCIJob = "sdk-swift-conformance"
-	swiftVersionReady     = "${{ !cancelled() && steps.swift-version.outcome == 'success' }}"
-	swiftGoReady          = "${{ !cancelled() && steps.swift-go.outcome == 'success' }}"
-	swiftModulesReady     = "${{ !cancelled() && steps.swift-modules.outcome == 'success' }}"
+	swiftNativeCIJob  = "sdk-swift-native"
+	swiftNativeScript = "bash scripts/verify-swift-native.sh"
+	swiftVersionReady = "${{ !cancelled() && steps.swift-version.outcome == 'success' }}"
+	swiftGoReady      = "${{ !cancelled() && steps.swift-go.outcome == 'success' }}"
+	swiftModulesReady = "${{ !cancelled() && steps.swift-modules.outcome == 'success' }}"
 )
 
 type qualityWorkflow struct {
+	On   map[string]yaml.Node
 	Jobs map[string]struct {
 		If              string
 		Needs           yaml.Node
@@ -41,7 +42,7 @@ type qualityWorkflow struct {
 		Strategy        struct {
 			FailFast    *bool `yaml:"fail-fast"`
 			MaxParallel int   `yaml:"max-parallel"`
-			Matrix      struct{ Dart, Lane []string }
+			Matrix      struct{ Dart, Lane, Shard []string }
 		}
 		Steps []struct {
 			Name, Run, Uses, If, ID string
@@ -62,7 +63,7 @@ func TestCIRequiresEncryptedColumnConversion(t *testing.T) {
 	for i, step := range job.Steps {
 		switch step.Name {
 		case "Create the field conversion test database":
-			if step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError ||
+			if step.If != "" || step.ContinueOnError ||
 				step.Env["PG_SERVICE"] != "${{ job.services.postgres.id }}" ||
 				strings.TrimSpace(step.Run) != `docker exec "$PG_SERVICE" createdb -U postgres luxo_encrypt_convert` {
 				t.Fatal("create the conversion database inside the isolated service before running the tests")
@@ -112,7 +113,7 @@ func TestStorageCIRequiresRealS3(t *testing.T) {
 			tests = i
 		case "Stop MinIO test container":
 			stop = i
-			if step.If != "always() && env.LUXO_DOCS_ONLY != 'true'" || !strings.Contains(step.Run, "docker rm --force luxo-ci-minio") {
+			if step.If != "always()" || !strings.Contains(step.Run, "docker rm --force luxo-ci-minio") {
 				t.Error("S3 cleanup must run even after test failure")
 			}
 		}
@@ -187,8 +188,18 @@ func TestStorageCIStartupPropagatesFailures(t *testing.T) {
 
 func readQualityWorkflow(t *testing.T) qualityWorkflow {
 	t.Helper()
+	return readQualityWorkflowFile(t, "test.yml")
+}
+
+func readSwiftNativeWorkflow(t *testing.T) qualityWorkflow {
+	t.Helper()
+	return readQualityWorkflowFile(t, "swift-native.yml")
+}
+
+func readQualityWorkflowFile(t *testing.T, filename string) qualityWorkflow {
+	t.Helper()
 	var workflow qualityWorkflow
-	if err := yaml.Unmarshal([]byte(readQualityFile(t, "../.github/workflows/test.yml")), &workflow); err != nil {
+	if err := yaml.Unmarshal([]byte(readQualityFile(t, "../.github/workflows/"+filename)), &workflow); err != nil {
 		t.Fatal(err)
 	}
 	return workflow
@@ -201,7 +212,7 @@ func TestCodegenCoverageUsesSeparateTimeoutAndKeepsTheCombinedProfile(t *testing
 		case "Run tests with coverage":
 			coverage = step.Run
 		case "Run CLI module tests":
-			if step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError {
+			if step.If != "" || step.ContinueOnError {
 				t.Fatal("CLI tests must run and block non-documentation changes on failure")
 			}
 			cli = step.Run
@@ -242,6 +253,9 @@ esac`, false)
 
 func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["race"]
+	if !slices.Equal(job.Strategy.Matrix.Shard, []string{"0", "1", "2", "3"}) {
+		t.Error("compiler race CI must run all four distinct shards")
+	}
 	if job.TimeoutMinutes != 120 {
 		t.Errorf("compiler race job needs room for both bounded test groups, got %d", job.TimeoutMinutes)
 	}
@@ -257,12 +271,13 @@ func TestCompilerRaceCIIncludesGeneratedChildren(t *testing.T) {
 			continue
 		}
 		found++
-		if !slices.Contains(strings.Fields(step.Env["GOFLAGS"]), "-race") {
+		if step.Env["SHARD"] != "${{ matrix.shard }}" || !slices.Contains(strings.Fields(step.Env["GOFLAGS"]), "-race") {
 			t.Error("generated Go test children must inherit race instrumentation through GOFLAGS")
 		}
 		for _, required := range []string{
 			"go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m",
-			"GORACE=atexit_sleep_ms=0 go test ./pkg/codegen -count=1 -timeout=95m",
+			`if [[ "$SHARD" == 0 ]]; then`,
+			`GORACE=atexit_sleep_ms=0 bash scripts/test-codegen-shard.sh "$SHARD" 4`,
 		} {
 			if !strings.Contains(step.Run, required) {
 				t.Errorf("compiler race command lost %q", required)
@@ -297,31 +312,20 @@ func qualityEntries(t *testing.T) []qualityEntry {
 }
 
 func TestSDKInteropCIIncludesBothTopologies(t *testing.T) {
-	workflow := readQualityWorkflow(t)
-	for job, consumer := range map[string]string{
-		"sdk-kotlin":     "./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build",
-		swiftNativeCIJob: "bash tests/sdk-interop/swift/run.sh",
-	} {
-		for _, mode := range []string{"-run --", "-run -gateway --", "-run -enum-upgrade --", "-run -enum-upgrade -gateway --"} {
-			command := "go run ./tests/sdk-interop " + mode + " " + consumer
-			found := 0
-			for _, step := range workflow.Jobs[job].Steps {
-				if strings.Contains(step.Run, command) {
-					found++
-					if step.ContinueOnError {
-						t.Errorf("%s must not ignore %s failure", job, mode)
-					}
-					if job == swiftNativeCIJob {
-						if step.If != swiftModulesReady || strings.TrimSpace(step.Run) != command ||
-							step.Env["LUXO_SWIFT_PATH"] != "" {
-							t.Errorf("Swift %s must run the original consumer once after module setup", mode)
-						}
-					}
+	job := readQualityWorkflow(t).Jobs["sdk-kotlin"]
+	for _, mode := range []string{"-run --", "-run -gateway --", "-run -enum-upgrade --", "-run -enum-upgrade -gateway --"} {
+		command := "go run ./tests/sdk-interop " + mode + " ./packages/kotlin/gradlew -p tests/sdk-interop/kotlin build"
+		found := 0
+		for _, step := range job.Steps {
+			if strings.Contains(step.Run, command) {
+				found++
+				if step.ContinueOnError {
+					t.Errorf("Kotlin must not ignore %s failure", mode)
 				}
 			}
-			if found != 1 {
-				t.Errorf("%s needs exactly one %s consumer step; got %d", job, mode, found)
-			}
+		}
+		if found != 1 {
+			t.Errorf("Kotlin needs exactly one %s consumer step; got %d", mode, found)
 		}
 	}
 }
@@ -377,7 +381,7 @@ func TestCIExecutesSharedInteropFixtureSuiteOnce(t *testing.T) {
 				continue
 			}
 			found++
-			if jobName != "test" || step.If != "env.LUXO_DOCS_ONLY != 'true'" || step.ContinueOnError ||
+			if jobName != "test" || step.If != "" || step.ContinueOnError ||
 				step.Run != "go test ./tests/sdk-interop -count=1" {
 				t.Errorf("shared Go fixture suite must run as a required Linux check, got %s: %s", jobName, step.Run)
 			}
@@ -410,8 +414,12 @@ func TestCIIndependentModulesHaveOneVetStep(t *testing.T) {
 }
 
 func TestSwiftCIUsesOneNativeHost(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs[swiftNativeCIJob]
-	if job.If != productCheckScope || job.Needs.Value != "pr-test-scope" || job.RunsOn != "macos-26" || job.TimeoutMinutes != 30 ||
+	workflow := readSwiftNativeWorkflow(t)
+	if _, ok := workflow.On["workflow_dispatch"]; !ok || len(workflow.On) != 1 || len(workflow.Jobs) != 1 {
+		t.Fatal("Swift workflow must have one manually dispatched job")
+	}
+	job := workflow.Jobs[swiftNativeCIJob]
+	if job.If != "" || job.Needs.Kind != 0 || job.RunsOn != "macos-26" || job.TimeoutMinutes != 30 ||
 		job.ContinueOnError || job.Strategy.FailFast != nil || job.Strategy.MaxParallel != 0 ||
 		len(job.Strategy.Matrix.Lane) != 0 {
 		t.Fatal("Swift checks must run on one bounded macOS job and propagate failures")
@@ -421,58 +429,39 @@ func TestSwiftCIUsesOneNativeHost(t *testing.T) {
 		len(job.Permissions) != 1 || job.Permissions["contents"] != "read" {
 		t.Fatal("Swift checks must use the shared pinned SDK, Xcode and read-only access")
 	}
-	assertSwiftWireBeforeGoSetup(t)
 }
 
-func assertSwiftWireBeforeGoSetup(t *testing.T) {
-	t.Helper()
-	version, wire, setup := -1, -1, -1
-	for index, step := range readQualityWorkflow(t).Jobs[swiftNativeCIJob].Steps {
-		switch step.Name {
-		case "Verify Swift candidate version":
-			version = index
-			if step.ID != "swift-version" {
-				t.Error("later steps must use the actual version check outcome")
-			}
-		case "Verify Swift wire protocol compatibility":
-			if wire >= 0 {
-				t.Fatal("duplicate Swift wire check")
-			}
-			wire = index
-			if step.If != "" || step.ContinueOnError ||
-				step.Run != "swift test --package-path .tmp/luxo-swift --filter ProtocolConformanceTests" ||
-				step.Env["LUXO_PROTOCOL_FIXTURE"] != "${{ github.workspace }}/pkg/lux/codec/testdata/protocol-v1.json" {
-				t.Error("Swift wire must run the original protocol check with the release corpus")
-			}
+func TestSwiftCIUsesSharedChecksAndPreservesFailureGates(t *testing.T) {
+	job := readSwiftNativeWorkflow(t).Jobs[swiftNativeCIJob]
+	want := []struct{ id, condition, run, uses string }{
+		{"swift-version", "", swiftNativeScript + " version", ""},
+		{"", "", swiftNativeScript + " wire", ""},
+		{"swift-go", swiftVersionReady, "", "actions/setup-go@v7"},
+		{"swift-modules", swiftGoReady, "", "./.github/actions/setup-modules"},
+		{"", swiftModulesReady, swiftNativeScript + " interop", ""},
+	}
+	found := 0
+	for _, step := range job.Steps {
+		if step.ContinueOnError {
+			t.Errorf("Swift step %q must propagate failures", step.Name)
 		}
-		if step.ID == "swift-go" {
-			setup = index
+		if !strings.HasPrefix(step.Run, swiftNativeScript+" ") && step.ID != "swift-go" && step.ID != "swift-modules" {
+			continue
 		}
+		if found >= len(want) {
+			t.Fatalf("unexpected Swift step %q", step.Name)
+		}
+		expected := want[found]
+		if step.ID != expected.id || step.If != expected.condition || step.Run != expected.run || step.Uses != expected.uses {
+			t.Errorf("unexpected Swift check at index %d: %+v", found, step)
+		}
+		if step.ID == "swift-go" && step.With["go-version-file"] != "go.mod" {
+			t.Error("Swift Go setup must use the candidate Go version")
+		}
+		found++
 	}
-	if version < 0 || wire <= version || setup <= wire {
-		t.Fatalf("expected Swift version, wire, Go setup in order, got %d %d %d", version, wire, setup)
-	}
-}
-
-func TestSwiftCIRequiresNativeResult(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs[swiftConformanceCIJob]
-	var dependencies []string
-	if err := job.Needs.Decode(&dependencies); err != nil || !slices.Equal(dependencies, []string{"pr-test-scope", swiftNativeCIJob}) ||
-		job.If != "${{ always() && github.event_name != 'workflow_dispatch' && "+requiresProductChecks+" }}" || job.ContinueOnError || job.Permissions == nil || len(job.Permissions) != 0 ||
-		len(job.Steps) != 1 {
-		t.Fatalf("the stable Swift check must require the native result without permissions: %v", err)
-	}
-	step := job.Steps[0]
-	if step.If != "" || step.ContinueOnError || step.Env["SWIFT_NATIVE_RESULT"] != "${{ needs.sdk-swift-native.result }}" {
-		t.Fatal("the Swift aggregate must require the native job's actual result")
-	}
-	for _, result := range []string{"success", "failure", "cancelled", "skipped", ""} {
-		t.Run(result, func(t *testing.T) {
-			fixture := newQualityFixture(t)
-			if _, _, err := fixture.run(t, "export SWIFT_NATIVE_RESULT="+shellQualityQuote(result)+"\n"+step.Run); (err == nil) != (result == "success") {
-				t.Fatalf("unexpected Swift aggregate outcome for %q: %v", result, err)
-			}
-		})
+	if found != len(want) {
+		t.Fatalf("expected %d Swift checks, got %d", len(want), found)
 	}
 }
 
@@ -907,15 +896,12 @@ func shellQualityQuote(value string) string {
 
 func TestSDKInteropBindsCandidateModules(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, job := range []string{"sdk-ts", "sdk-dart", "sdk-kotlin", swiftNativeCIJob} {
+	for _, job := range []string{"sdk-ts", "sdk-dart", "sdk-kotlin"} {
 		t.Run(job, func(t *testing.T) {
 			goSetup, bindings, firstConsumer, count := -1, -1, -1, 0
 			for index, step := range workflow.Jobs[job].Steps {
 				if strings.HasPrefix(step.Uses, "actions/setup-go@") {
 					goSetup = index
-					if job == swiftNativeCIJob && (step.ID != "swift-go" || step.If != swiftVersionReady || step.ContinueOnError) {
-						t.Error("Go setup needs a successful SDK version check and may run after a wire failure")
-					}
 				}
 				if step.Uses == "./.github/actions/setup-modules" {
 					bindings = index
@@ -923,11 +909,6 @@ func TestSDKInteropBindsCandidateModules(t *testing.T) {
 					condition := ""
 					if job == "sdk-ts" {
 						condition = "matrix.package == 'vite-plugin'"
-					} else if job == swiftNativeCIJob {
-						condition = swiftGoReady
-						if step.ID != "swift-modules" {
-							t.Error("consumer steps must use the actual module graph setup outcome")
-						}
 					}
 					if step.If != condition || step.ContinueOnError {
 						t.Error("module setup must match Go setup and propagate failures")

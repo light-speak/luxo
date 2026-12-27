@@ -1,0 +1,55 @@
+name: Swift Native
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sdk-swift-native:
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      LUXO_SWIFT_PATH: ${{ github.workspace }}/.tmp/luxo-swift
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the approved Swift revision
+        id: swift-pin
+        run: |
+          sha=$(bash scripts/verify-swift-native.sh swift-revision)
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out Swift SDK
+        uses: actions/checkout@v7
+        with:
+          repository: light-speak/luxo-swift
+          ref: ${{ steps.swift-pin.outputs.sha }}
+          path: .tmp/luxo-swift
+          persist-credentials: false
+
+      - name: Verify Swift candidate version
+        id: swift-version
+        run: bash scripts/verify-swift-native.sh version
+
+      - name: Verify Swift wire protocol compatibility
+        run: bash scripts/verify-swift-native.sh wire
+
+      - uses: actions/setup-go@v7
+        id: swift-go
+        if: ${{ !cancelled() && steps.swift-version.outcome == 'success' }}
+        with:
+          go-version-file: go.mod
+
+      - name: Bind candidate modules for generated SDK fixtures
+        id: swift-modules
+        if: ${{ !cancelled() && steps.swift-go.outcome == 'success' }}
+        uses: ./.github/actions/setup-modules
+
+      - name: Verify generated Swift clients against Go
+        if: ${{ !cancelled() && steps.swift-modules.outcome == 'success' }}
+        run: bash scripts/verify-swift-native.sh interop

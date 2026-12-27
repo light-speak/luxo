@@ -7,10 +7,7 @@ import (
 	"testing"
 )
 
-const requiresProductChecks = "(needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only'))"
-const productCheckScope = "${{ !cancelled() && github.event_name != 'workflow_dispatch' && " + requiresProductChecks + " }}"
-
-func TestCIScopeRequiresOnlyOrdinaryBenchmarkToolFiles(t *testing.T) {
+func TestCIScopeRequiresOrdinaryFilesWithKnownConsumers(t *testing.T) {
 	record := func(mode, status, path string) string {
 		const object = " 0123456789abcdef0123456789abcdef01234567"
 		return ":" + mode + object + object + " " + status + "\x00" + path + "\x00"
@@ -36,6 +33,23 @@ func TestCIScopeRequiresOnlyOrdinaryBenchmarkToolFiles(t *testing.T) {
 		{"benchmark profiles", modified("internal/benchlayout/profile.go"), "benchmark-only"},
 		{"HTTP transport benchmark tools", transportBenchmarkFiles, "benchmark-only"},
 		{"README and reference edits", modified("README.md") + modified("docs/reference.zh.md"), "docs-only"},
+		{"React hook and test", modified("packages/react/src/use-mutation.ts") + modified("packages/react/src/use-mutation.test.ts"), "react-only"},
+		{"new React source", record("000000 100644", "A", "packages/react/src/feature/view.tsx"), "react-only"},
+		{"deleted React test", record("100644 000000", "D", "packages/react/src/use-query.test.ts"), "react-only"},
+		{"client affects consumers", modified("packages/client/src/client.ts"), "typescript-only"},
+		{"generator affects consumers", modified("packages/vite-plugin/src/generator.ts"), "typescript-only"},
+		{"mixed TypeScript", modified("packages/react/src/test.ts") + modified("packages/client/src/client.ts"), "typescript-only"},
+		{"Dart SDK", modified("packages/dart/lib/src/transport.dart") + modified("packages/dart/test/transport_test.dart"), "dart-only"},
+		{"Kotlin SDK", modified("packages/kotlin/src/main/kotlin/com/luxo/client/Transport.kt") + modified("packages/kotlin/gradle-plugin/src/main/kotlin/Generate.kt"), "kotlin-only"},
+		{"changed package metadata", modified("packages/react/package.json"), "full"},
+		{"lock", modified("packages/react/pnpm-lock.yaml"), "full"},
+		{"SDK and backend", modified("packages/react/src/use-query.ts") + modified("pkg/lux/api/binary.go"), "full"},
+		{"different SDK families", modified("packages/dart/bin/test.dart") + modified("packages/client/src/client.ts"), "full"},
+		{"script among sources", modified("packages/react/src/build.sh"), "full"},
+		{"unexpected source path", modified("packages/react/src/../client.ts"), "full"},
+		{"ambiguous content", modified("packages/react/src/file.ts\nother.ts"), "full"},
+		{"SDK mode change", record("100644 100755", "M", "packages/react/src/client.ts"), "full"},
+		{"symlink", record("000000 120000", "A", "packages/dart/lib/user.dart"), "full"},
 		{"benchmark report prose", modified("docs/benchmarks/native-rpc.md"), "docs-only"},
 		{"benchmark report data", modified("docs/benchmarks/4891d13-postgresql.json"), "full"},
 		{"docs and production", modified("README.md") + modified("pkg/lux/schema/convert.go"), "full"},
@@ -78,7 +92,7 @@ func TestCIScopeRequiresOnlyOrdinaryBenchmarkToolFiles(t *testing.T) {
 
 func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 	job := readQualityWorkflow(t).Jobs["pr-test-scope"]
-	if job.If != "github.event_name == 'pull_request'" || len(job.Steps) != 2 {
+	if job.If != "" || len(job.Steps) != 2 {
 		t.Fatal("scope must classify the verified PR merge before running tests")
 	}
 	step := job.Steps[1]
@@ -90,6 +104,12 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 	}{
 		{"matching benchmark changes", "", "benchmark-only"},
 		{"matching benchmark layout", "export DIFF_PATH=internal/benchlayout/profile.go\n", "benchmark-only"},
+		{"trusted React source", "export DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
+		{"trusted main push", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
+		{"main merge", "export EVENT_NAME=push EVENT_HEAD_SHA= DIFF_PATH=packages/dart/lib/src/client.dart\n", "dart-only"},
+		{"non-contiguous push", "export EVENT_NAME=push EVENT_BASE_SHA=$EVENT_HEAD_SHA ONLY_PARENT=1\n", "full"},
+		{"invalid PR parent count", "export ONLY_PARENT=1\n", "full"},
+		{"other event", "export EVENT_NAME=workflow_dispatch\n", "full"},
 		{"matching docs", "export DIFF_PATH=docs/reference.md\n", "docs-only"},
 		{"unavailable checkout", "export CHECKOUT_OUTCOME=failure\n", "full"},
 		{"unavailable baseline helper", "export MISSING_HELPER=1\n", "full"},
@@ -101,7 +121,7 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		{"unlisted layout path", "export DIFF_PATH=internal/benchlayout/new.go\n", "full"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := runCIScopeWorkflowStep(t, step.Run, test.adjustment); got != "kind="+test.want+"\n" {
+			if got := runCIScopeWorkflowStep(t, step.Run, test.adjustment); !strings.HasPrefix(got, "kind="+test.want+"\n") {
 				t.Fatalf("classification output = %q, want %q", got, test.want)
 			}
 		})
@@ -115,7 +135,8 @@ func runCIScopeWorkflowStep(t *testing.T, step, adjustment string) string {
 	fixture.tool(t, "bash", "exec /bin/bash \"$@\"", false)
 	fixture.tool(t, "git", `
 case "$1" in
-  rev-list) printf '%s %s %s\n' "$TESTED_SHA" "$ACTUAL_BASE_SHA" "$ACTUAL_HEAD_SHA" ;;
+  rev-list) if [ "${ONLY_PARENT:-}" = 1 ]; then printf '%s %s\n' "$TESTED_SHA" "$ACTUAL_BASE_SHA"; exit 0;fi
+    printf '%s %s %s\n' "$TESTED_SHA" "$ACTUAL_BASE_SHA" "$ACTUAL_HEAD_SHA" ;;
   show)
     [ "${MISSING_HELPER:-}" != 1 ] || exit 128
     [ "$2" = "$ACTUAL_BASE_SHA:scripts/classify-ci-scope.sh" ] || exit 2
@@ -126,7 +147,7 @@ case "$1" in
   *) exit 2 ;;
 esac`, false)
 	const setup = `
-export GITHUB_OUTPUT=output
+export EVENT_NAME=pull_request GITHUB_OUTPUT=output
 export CHECKOUT_OUTCOME=success
 export TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export EVENT_BASE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -140,59 +161,101 @@ export DIFF_PATH=scripts/benchplan/inventory.go
 	return readQualityFile(t, string(fixture)+"/output")
 }
 
-func TestCIScopeLeavesCoreAndPerformanceChecksRequired(t *testing.T) {
+func TestCISelectsOnlyIndependentChecks(t *testing.T) {
 	workflow := readQualityWorkflow(t)
-	for _, name := range []string{"lint", "performance-scope", "performance-samples", "performance"} {
-		job, ok := workflow.Jobs[name]
-		if !ok || strings.Contains(job.If, "pr-test-scope") || strings.Contains(job.Needs.Value, "pr-test-scope") {
-			t.Errorf("CI scope must leave %s required", name)
-		}
-	}
-	for _, name := range []string{"race", "runtime-race", "external-go-consumer", "fuzz", "sdk-ts", "sdk-dart",
-		"sdk-kotlin", swiftNativeCIJob} {
-		job := workflow.Jobs[name]
-		if job.Needs.Value != "pr-test-scope" || job.If != productCheckScope || job.ContinueOnError {
-			t.Errorf("%s must run unless the verified PR changes only benchmark tools or public documentation", name)
-		}
-	}
-}
-
-func TestManualPerformanceQualificationDoesNotRepeatCoreChecks(t *testing.T) {
-	workflow := readQualityWorkflow(t)
-	if workflow.Jobs["lint"].If != "github.event_name != 'workflow_dispatch'" {
-		t.Error("lint must run on ordinary push and PR events")
-	}
-	if workflow.Jobs["test"].If != "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}" {
-		t.Error("core tests must run on ordinary push and PR events even when classification is unavailable")
-	}
-}
-
-func TestCIScopeRequiresDocumentationChecksWithoutStoppingTheCoreJob(t *testing.T) {
-	job := readQualityWorkflow(t).Jobs["test"]
-	if job.Needs.Value != "pr-test-scope" || job.Env["LUXO_DOCS_ONLY"] != "${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'docs-only' }}" || job.ContinueOnError {
-		t.Fatal("the core job must require successful classification before selecting documentation checks")
-	}
-	const docStep = "Check documentation release coordinates and Quick Start"
-	conditions := map[string]string{
-		docStep:                                  "env.LUXO_DOCS_ONLY == 'true'",
-		"Run tests with coverage":                "env.LUXO_DOCS_ONLY != 'true'",
-		"Run CLI module tests":                   "env.LUXO_DOCS_ONLY != 'true'",
-		"Run code generator tests with coverage": "env.LUXO_DOCS_ONLY != 'true'",
-		"Verify independent adapters against this core revision": "env.LUXO_DOCS_ONLY != 'true'",
-		"Upload coverage to Codecov":                             "env.LUXO_DOCS_ONLY != 'true'",
-	}
-	for _, step := range job.Steps {
-		if required, ok := conditions[step.Name]; ok {
-			if step.If != required || step.ContinueOnError {
-				t.Errorf("%s must run and block on failure when %s", step.Name, required)
+	scope := workflow.Jobs["pr-test-scope"]
+	step := scope.Steps[1]
+	for _, tc := range []struct{ path, kind, skip string }{
+		{"packages/react/src/use-mutation.ts", "react-only", "go lint performance dart kotlin"},
+		{"packages/client/src/client.ts", "typescript-only", "go lint performance dart kotlin"},
+		{"packages/vite-plugin/src/plugin.ts", "typescript-only", "go lint performance dart kotlin"},
+		{"packages/dart/test/client_test.dart", "dart-only", "go lint performance ts kotlin"},
+		{"packages/kotlin/src/test/Auth.kt", "kotlin-only", "go lint performance ts dart"},
+		{"README_CN.md", "docs-only", "go lint performance ts dart kotlin"},
+		{"scripts/benchgate/report.go", "benchmark-only", "go ts dart kotlin"},
+		{"pkg/codegen/handler.go", "full", ""},
+		{"scripts/classify-ci-scope.sh", "full", ""},
+		{".github/workflows/test.yml", "full", ""},
+	} {
+		t.Run(tc.kind+"/"+tc.path, func(t *testing.T) {
+			result := runCIScopeWorkflowStep(t, step.Run, "export DIFF_PATH="+tc.path+"\n")
+			want := "kind=" + tc.kind + "\n"
+			for _, group := range strings.Fields(tc.skip) {
+				want += group + "=skip\n"
+				if scope.Outputs[group] != "${{ steps.classification.outputs."+group+" }}" {
+					t.Errorf("missing %s output", group)
+				}
 			}
-			delete(conditions, step.Name)
-		}
-		if step.Name == docStep && !strings.Contains(step.Run, "TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate") {
-			t.Error("documentation changes must verify release coordinates and initial migration instructions")
+			if result != want {
+				t.Fatalf("check routing = %q, want %q", result, want)
+			}
+		})
+	}
+	for name, group := range map[string]string{
+		"test": "go", "race": "go", "runtime-race": "go", "external-go-consumer": "go", "fuzz": "go", "lint": "lint",
+		"sdk-ts": "ts", "sdk-dart": "dart", "sdk-kotlin": "kotlin",
+	} {
+		job := workflow.Jobs[name]
+		if job.Needs.Value != "pr-test-scope" || job.ContinueOnError || job.If != "${{ !cancelled() && github.event_name != 'workflow_dispatch' && "+scopeGuard(group)+" }}" {
+			t.Errorf("%s must run unless its scope was explicitly excluded", name)
 		}
 	}
-	if len(conditions) != 0 {
-		t.Errorf("core job lost required steps: %v", conditions)
+	if _, ok := workflow.Jobs["sdk-swift-native"]; ok {
+		t.Fatal("regular CI must not acquire a Mac")
+	}
+	body := readQualityFile(t, "../.github/workflows/test.yml")
+	for _, part := range []string{
+		"EVENT_NAME: ${{ github.event_name }}",
+		"EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}",
+		`package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || '["client","react","vite-plugin"]') }}`,
+	} {
+		if !strings.Contains(body, part) {
+			t.Errorf("missing workflow binding %q", part)
+		}
+	}
+}
+
+func scopeGuard(group string) string {
+	return "(needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs." + group + " != 'skip')"
+}
+
+func TestCIScopeRetainsLightweightChecks(t *testing.T) {
+	workflow := readQualityWorkflow(t)
+	job := workflow.Jobs["project-checks"]
+	if job.Needs.Value != "pr-test-scope" || job.If != "${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' }}" || job.ContinueOnError || len(job.Services) != 0 {
+		t.Fatal("documentation and benchmark changes must run isolated checks")
+	}
+	checks := map[string]string{"docs-only": "TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate", "benchmark-only": "go test ./scripts/... ./internal/benchlayout"}
+	for _, step := range job.Steps {
+		for kind, command := range checks {
+			if strings.Contains(step.Run, command) && !step.ContinueOnError && step.If == "needs.pr-test-scope.outputs.kind == '"+kind+"'" {
+				delete(checks, kind)
+			}
+		}
+	}
+	if len(checks) != 0 {
+		t.Fatalf("missing scoped checks %v", checks)
+	}
+	for _, step := range workflow.Jobs["test"].Steps {
+		if step.ContinueOnError || step.If != "" && step.If != "always()" {
+			t.Errorf("mandatory test step %q may be skipped", step.Name)
+		}
+	}
+}
+
+func TestKotlinScopeIncludesPublicSDKExamples(t *testing.T) {
+	for _, step := range readQualityWorkflow(t).Jobs["sdk-kotlin"].Steps {
+		if step.If == "needs.pr-test-scope.outputs.kind == 'kotlin-only'" &&
+			!step.ContinueOnError && step.Run == "GOWORK=off go test ./scripts -run '^TestSDKInstallationExamplesMatchCandidate$' -count=1" {
+			return
+		}
+	}
+	t.Fatal("Kotlin sources include WebSocket examples that the Gradle project does not check")
+}
+
+func TestEditorRunsNativeMacChecksOnRequest(t *testing.T) {
+	body := readQualityFile(t, "../.github/workflows/vscode.yml")
+	if !strings.Contains(body, "  workflow_dispatch:") || !strings.Contains(body, `os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}`) {
+		t.Fatal("macOS editor validation must be available without blocking automatic checks")
 	}
 }
