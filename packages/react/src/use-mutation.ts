@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useInsertionEffect, useRef } from 'react'
 import { type QueryClient, type QueryKey } from './query-client'
 import { useQueryClient } from './provider'
 
@@ -62,10 +62,15 @@ export function useLuxoMutation<T, V = void>(
   const mountedRef = useRef(true)
   const pendingRef = useRef(0)
   const generationRef = useRef(0)
-  const mutationFnRef = useRef(mutationFn)
-  const optionsRef = useRef(options)
-  mutationFnRef.current = mutationFn
-  optionsRef.current = options
+  const committedMutationRef = useRef({ mutationFn, options, queryClient })
+
+  // Publish the committed inputs before a child layout effect can call mutate.
+  useInsertionEffect(() => {
+    const committed = committedMutationRef.current
+    committed.mutationFn = mutationFn
+    committed.options = options
+    committed.queryClient = queryClient
+  }, [mutationFn, options, queryClient])
 
   useEffect(() => {
     mountedRef.current = true
@@ -73,7 +78,7 @@ export function useLuxoMutation<T, V = void>(
   }, [])
 
   const mutate = useCallback(async (variables: V): Promise<T> => {
-    const mutationOptions = optionsRef.current
+    const { mutationFn: runMutation, options: mutationOptions, queryClient: mutationClient } = committedMutationRef.current
     const generation = generationRef.current
     pendingRef.current++
     if (mountedRef.current) {
@@ -84,7 +89,7 @@ export function useLuxoMutation<T, V = void>(
     try {
       let result: T
       try {
-        result = await mutationFnRef.current(variables)
+        result = await runMutation(variables)
       } catch (failure) {
         const err = normalizeMutationError(failure)
         if (mountedRef.current && generation === generationRef.current) setError(err)
@@ -98,7 +103,7 @@ export function useLuxoMutation<T, V = void>(
         followupError = normalizeMutationError(failure)
       }
       try {
-        invalidateMutationQueries(queryClient, mutationOptions, result, variables)
+        invalidateMutationQueries(mutationClient, mutationOptions, result, variables)
       } catch (failure) {
         const err = normalizeMutationError(failure)
         followupError = followupError
@@ -116,7 +121,7 @@ export function useLuxoMutation<T, V = void>(
         if (mountedRef.current) setLoading(pendingRef.current > 0)
       }
     }
-  }, [queryClient])
+  }, [])
 
   const reset = useCallback(() => {
     generationRef.current++
