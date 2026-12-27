@@ -3,9 +3,9 @@ package lsp
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/semantic"
@@ -18,12 +18,6 @@ func documentProjectRoot(path string) string {
 		return filepath.Dir(origin)
 	}
 	return filepath.Dir(path)
-}
-
-var projectMarkers = [...]string{"go.mod", contractLockFilename, cachepolicy.Filename}
-
-func isProjectMarker(name string) bool {
-	return slices.Contains(projectMarkers[:], name)
 }
 
 func documentOrigin(path string) string {
@@ -41,10 +35,8 @@ func documentOrigin(path string) string {
 	}
 	for ; end > len(origin); end -= len(child) {
 		project := path[:end-len(child)]
-		for _, marker := range projectMarkers {
-			if info, err := os.Stat(filepath.Join(project, marker)); err == nil && info.Mode().IsRegular() {
-				return path[:end]
-			}
+		if projectfiles.HasMarker(project, os.Lstat) {
+			return path[:end]
 		}
 	}
 	return origin

@@ -16,8 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/light-speak/luxo/cmd/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/internal/filepublish"
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/lockfile"
 	"github.com/light-speak/luxo/pkg/lux/schema"
@@ -154,6 +154,9 @@ func (c *collector) walk(ctx context.Context, root *os.Root) fs.WalkDirFunc {
 			return err
 		}
 		if entry.IsDir() {
+			if path == "origin/origin" && projectfiles.HasMarker("origin", root.Lstat) {
+				return fs.SkipDir
+			}
 			// The compiler reads every direct module under origin, even a
 			// dot-prefixed one. Other trees exclude hidden directories.
 			module, source := strings.CutPrefix(path, "origin/")

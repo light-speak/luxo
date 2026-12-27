@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/light-speak/luxo/internal/projectfiles"
 )
 
 func readGit(ctx context.Context, directory, revision string, content *collector) (string, error) {
@@ -61,9 +63,17 @@ func parseGitEntries(prefix string, entries []byte) ([]gitBlob, error) {
 	if len(entries) > 0 && entries[len(entries)-1] != 0 {
 		return nil, errors.New("incomplete local Git tree output / 本地 Git 树输出不完整")
 	}
+	nested := []byte(prefix + "origin/origin/")
+	skipNested := bytes.Contains(entries, nested) && gitOriginHasMarker(prefix, entries)
 	var blobs []gitBlob
 	for entry := range bytes.SplitSeq(entries, []byte{0}) {
 		if len(entry) != 0 {
+			if skipNested {
+				_, name, _ := bytes.Cut(entry, []byte{'\t'})
+				if bytes.HasPrefix(name, nested) {
+					continue
+				}
+			}
 			blob, selected, err := parseGitEntry(prefix, string(entry))
 			if err != nil {
 				return nil, err
@@ -77,6 +87,21 @@ func parseGitEntries(prefix string, entries []byte) ([]gitBlob, error) {
 		}
 	}
 	return blobs, nil
+}
+
+// The marker can sort after the nested files. Resolve it from this tree,
+// never from the checkout used to run the comparison.
+func gitOriginHasMarker(prefix string, entries []byte) bool {
+	dir := []byte(prefix + "origin/")
+	for entry := range bytes.SplitSeq(entries, []byte{0}) {
+		header, name, _ := bytes.Cut(entry, []byte{'\t'})
+		base, ok := bytes.CutPrefix(name, dir)
+		if ok && projectfiles.IsMarker(string(base)) &&
+			(bytes.HasPrefix(header, []byte("100644 blob ")) || bytes.HasPrefix(header, []byte("100755 blob "))) {
+			return true
+		}
+	}
+	return false
 }
 
 type gitBlob struct {

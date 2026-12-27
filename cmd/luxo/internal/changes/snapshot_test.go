@@ -13,6 +13,19 @@ import (
 	"time"
 )
 
+func TestSnapshotSkipsOnlySourcesOwnedByNestedProject(t *testing.T) {
+	dir := compiledProject(t, "api list(): Int { return 1 }")
+	writeArtifact(t, dir, "origin/origin/draft.luxo", "not an outer source")
+	writeArtifact(t, dir, "origin/luxo.cache.json", "{}")
+	snap, err := readSnapshot(t.Context(), Input{Directory: dir}, true)
+	if err != nil || len(snap.sources) != 1 {
+		t.Fatalf("unexpected outer inputs: %v, %v", snap.sources, err)
+	}
+	if _, ok := snap.files["origin/origin/draft.luxo"]; ok {
+		t.Fatal("a nested source affected the outer digest")
+	}
+}
+
 func TestSnapshotRejectsStaleSchemaWithoutModels(t *testing.T) {
 	const source = `enum State { ACTIVE CLOSED }
 type ResultRow { state: State name: String }

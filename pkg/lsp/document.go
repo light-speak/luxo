@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/light-speak/luxo/internal/compilerdiag"
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/parser"
@@ -383,7 +384,9 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) ([]siblingSou
 		// Walk origin/ recursively for .luxo files
 		filepath.WalkDir(originDir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
-				unreadable[root] = true
+				if contractDirectory(originDir, path) {
+					unreadable[root] = true
+				}
 				return nil
 			}
 			if d.IsDir() {
@@ -397,7 +400,9 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) ([]siblingSou
 			}
 			content, err := os.ReadFile(path)
 			if err != nil {
-				unreadable[root] = true
+				if contractDirectory(originDir, filepath.Dir(path)) {
+					unreadable[root] = true
+				}
 				return nil
 			}
 			discovered = append(discovered, siblingSource{path: path, content: string(content), contractRoot: root})
@@ -405,6 +410,13 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) ([]siblingSou
 		})
 	}
 	return discovered, unreadable
+}
+
+// A recursive editor scan can encounter unreadable directories and sources
+// outside the compiler's flat and single-module inputs.
+func contractDirectory(origin, dir string) bool {
+	return dir == origin || filepath.Dir(dir) == origin &&
+		(filepath.Base(dir) != "origin" || !projectfiles.HasMarker(origin, os.Lstat))
 }
 
 // Reuse the root selected at open or marker refresh. Reconstructing it on

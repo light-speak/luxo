@@ -124,6 +124,17 @@ func TestEditorContractChecksNewNestedLockAndRediscoversSiblings(t *testing.T) {
 	assertNoEditorContractDiagnostics(t, server.docs.Get(uri))
 }
 
+func TestContractSourcesOnlyIncludesCompilerInputs(t *testing.T) {
+	root := t.TempDir()
+	inputs := make(map[string]string)
+	for _, name := range []string{"origin/post.luxo", "origin/post/author.luxo", "origin/post/internal/notes.luxo", "scratch.luxo"} {
+		addContractSource(inputs, root, filepath.Join(root, name), name)
+	}
+	if len(inputs) != 2 || inputs["origin/post.luxo"] == "" || inputs["origin/post/author.luxo"] == "" {
+		t.Fatalf("contract sources differ from CLI discovery: %v", inputs)
+	}
+}
+
 func TestEditorContractRejoinsUnopenedSourcesAfterMarkerDeletion(t *testing.T) {
 	outer := cacheEditorProject(t)
 	inner := filepath.Join(outer, "origin")
@@ -191,6 +202,42 @@ func TestEditorContractSeparatesProjectsAndUnfinishedSources(t *testing.T) {
 	codeActionMessage(t, server, output, "textDocument/didSave", DidSaveParams{TextDocument: TextDocumentID{URI: firstURI}}, false)
 	server.docs.analyzeAll()
 	assertNoEditorContractDiagnostics(t, server.docs.Get(firstURI))
+}
+
+func TestContractDirectoryTracksNestedOwnership(t *testing.T) {
+	root := cacheEditorProject(t)
+	origin := filepath.Join(root, "origin")
+	nested := filepath.Join(origin, "origin")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !contractDirectory(origin, origin) || !contractDirectory(origin, nested) ||
+		contractDirectory(origin, filepath.Join(nested, "tools")) {
+		t.Fatal("unexpected unmarked module depth")
+	}
+	if err := os.WriteFile(filepath.Join(origin, "go.mod"), []byte("module example.org/inner"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if contractDirectory(origin, nested) || !contractDirectory(origin, filepath.Join(origin, "app")) {
+		t.Fatal("a nested project must not affect its sibling module")
+	}
+}
+
+func TestContractIgnoresUnreadableNonCompilerInputs(t *testing.T) {
+	root := cacheEditorProject(t)
+	file := filepath.Join(root, "origin", "app", "main.luxo")
+	writeEditorContractBaseline(t, root, file, editorContractBaseline)
+	deep := filepath.Join(filepath.Dir(file), "internal")
+	if err := os.MkdirAll(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "absent"), filepath.Join(deep, "broken.luxo")); err != nil {
+		t.Skipf("cannot create unreadable source: %v", err)
+	}
+	server, output := newTestServer()
+	uri := PathToURI(file)
+	openDoc(server, output, uri, editorContractBreaking)
+	editorContractDiagnostic(t, server.docs.Get(uri), "contract.default_changed")
 }
 
 func TestEditorContractRequiresReadableSiblingSnapshot(t *testing.T) {

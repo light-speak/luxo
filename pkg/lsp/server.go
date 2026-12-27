@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/light-speak/luxo/internal/compilerdiag"
+	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
 	"github.com/light-speak/luxo/pkg/formatter"
@@ -174,7 +175,7 @@ func (s *Server) handleInitialize(req *Request) error {
 func (s *Server) handleInitialized() error {
 	// Generated Go is not an input to source or cache policy analysis.
 	watchers := []FileSystemWatcher{{GlobPattern: "**/*.luxo", Kind: 7}} // Created|Changed|Deleted
-	for _, marker := range projectMarkers {
+	for _, marker := range projectfiles.Markers() {
 		watchers = append(watchers, FileSystemWatcher{GlobPattern: "**/" + marker, Kind: 7})
 	}
 	return s.transport.SendNotification("client/registerCapability", RegistrationParams{
@@ -209,7 +210,7 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) error {
 			if root := sourceContractRoot(path); root != "" {
 				roots[root] = true
 			}
-		case isProjectMarker(name):
+		case projectfiles.IsMarker(name):
 			root := filepath.Dir(path)
 			// Only creating or deleting a marker can change source ownership.
 			if change.Type != 2 {
