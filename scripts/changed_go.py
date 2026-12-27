@@ -13,6 +13,7 @@ GENERATED_RUNNERS = ("pkg/codegen", "cmd/luxo", "tests/sdk-interop")
 def select_packages(
     changed: list[str],
     graph: dict[str, tuple[list[str], list[str]]],
+    test_fixtures: Optional[dict[str, set[str]]] = None,
 ) -> Optional[dict[str, str]]:
     """Return selected packages and reasons, or None for a full Go check."""
     if not changed:
@@ -25,6 +26,10 @@ def select_packages(
             return None
         package = path.rpartition("/")[0] or "."
         if package not in graph:
+            if test_fixtures and path in test_fixtures:
+                for owner in test_fixtures[path]:
+                    test_changes[owner] = "tests embed " + path
+                continue
             return None
         if path.endswith("_test.go"):
             test_changes[package] = "changed Go test"

@@ -13,6 +13,7 @@ VITE = "packages/vite-plugin"
 DART = "packages/dart"
 DART_TEST = ("python3", "-B", "../../scripts/changed_sdk.py")
 KOTLIN = "packages/kotlin"
+KOTLIN_INTEROP = "tests/sdk-interop/kotlin"
 VSCODE = "editors/vscode"
 
 
@@ -46,6 +47,15 @@ class ChangedSDKTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(sdk_checks([f"{CLIENT}/{path}"]), expected)
 
+    def test_packaged_license_only_changes_leave_sdk_checks_to_the_release_guard(self):
+        files = [f"{directory}/{name}" for directory in (CLIENT, REACT, VITE, DART, VSCODE)
+                 for name in ("LICENSE", "NOTICE")]
+        self.assertEqual(sdk_checks(files + ["NOTICE", "other/NOTICE"]), [])
+        self.assertEqual(sdk_checks(files + [f"{REACT}/src/provider.ts"]),
+                         [(CLIENT, ["pnpm", "build"])] + pnpm_checks(REACT))
+        self.assertEqual(sdk_checks([f"{CLIENT}/src/NOTICE"]), pnpm_checks(CLIENT) +
+                         pnpm_checks(VITE) + pnpm_checks(REACT))
+
     def test_shared_node_configuration_includes_all_node_consumers(self):
         expected = pnpm_checks(CLIENT) + pnpm_checks(VITE) + pnpm_checks(REACT)
         expected += [(VSCODE, ["npm", "test"])]
@@ -58,7 +68,7 @@ class ChangedSDKTest(unittest.TestCase):
             (DART, ["dart", "analyze", "--fatal-infos", "--packages=.dart_tool/package_config.json"]),
             (DART, ["python3", "-B", "../../scripts/changed_sdk.py", "-p", "vm", "-j", "1", "test"]),
         ]
-        for path in ("pubspec.yaml", "lib/src/transport.dart", "test/http2_integration_test.dart"):
+        for path in ("pubspec.yaml", "lib/src/http2_socket.dart", "test/http2_integration_test.dart"):
             with self.subTest(path=path):
                 self.assertEqual(sdk_checks([f"{DART}/{path}"]), expected)
 
@@ -70,13 +80,20 @@ class ChangedSDKTest(unittest.TestCase):
         checks = sdk_checks(inputs)
         self.assertIn((VITE, ["pnpm", "test", "src/go-consumer.test.ts"]), checks)
         self.assertIn((DART, [*DART_TEST, "-p", "vm", "-j", "1", "test/go_interop_test.dart"]), checks)
+        self.assertEqual(sum(directory == "." and command[:3] == ["go", "run", "./tests/sdk-interop"]
+                             for directory, command in checks), 4)
         self.assertFalse(any(directory == REACT for directory, _ in checks))
         both = sdk_checks(inputs + [f"{VITE}/src/codegen.ts", f"{DART}/lib/client.dart"])
         self.assertEqual(sum(directory == DART and "-p" in cmd for directory, cmd in both), 1)
         self.assertEqual(sum(directory == VITE and "test" in cmd for directory, cmd in both), 1)
 
     def test_dart_web_selects_headless_node_and_no_browser(self):
-        for path in ("lib/src/socket.dart", "lib/src/int64_web.dart", "test/socket_web_test.dart"):
+        for path in (
+            "lib/src/socket.dart", "lib/src/int64_web.dart", "test/socket_web_test.dart",
+            "lib/luxo_client.dart", "lib/src/transport.dart", "lib/src/int64.dart",
+            "lib/src/int64_validation.dart", "lib/src/unicode.dart", "lib/src/uint64.dart",
+            "lib/src/json_parameters.dart", "test/int64_json_test.dart",
+        ):
             with self.subTest(path=path):
                 checks = sdk_checks([f"{DART}/{path}"])
                 self.assertEqual([directory for directory, _ in checks], [DART, DART, DART])
@@ -84,8 +101,14 @@ class ChangedSDKTest(unittest.TestCase):
                 self.assertEqual(argv[3:9], ["-p", "node", "-c", "dart2js", "-j", "1"])
                 self.assertIn("test/socket_web_test.dart", argv)
                 self.assertIn("test/int64_test.dart", argv)
+                self.assertIn("test/uint64_test.dart", argv)
+                self.assertIn("test/json_parameters_test.dart", argv)
+                self.assertIn("test/http_protocol_test.dart", argv)
                 for test in argv[9:]:
                     self.assertTrue((ROOT / DART / test).is_file(), test)
+                notes = " ".join(sdk_notes([f"{DART}/{path}"]))
+                self.assertIn("Wasm", notes)
+                self.assertIn("CI", notes)
 
     def test_dart_runs_the_local_test_executable_without_pub(self):
         config = ROOT / DART / ".dart_tool/package_config.json"
@@ -129,6 +152,19 @@ class ChangedSDKTest(unittest.TestCase):
             "--tests", "*LuxoGradlePluginTest", "--tests", "*SelectionCompilationTest",
         ])
         self.assertNotIn("build", argv)
+
+    def test_kotlin_fixture_runs_all_live_topologies_without_other_sdks(self):
+        for path in ("build.gradle.kts", "settings.gradle.kts", "src/main/kotlin/app/GoProtocolConsumer.kt"):
+            with self.subTest(path=path):
+                commands = sdk_checks([f"{KOTLIN_INTEROP}/{path}"])
+                self.assertEqual(commands, [
+                    (".", ["go", "run", "./tests/sdk-interop", "-run", *flags, "--",
+                           "gradle", "--offline", "-p", KOTLIN_INTEROP, "build",
+                           "--no-daemon", "--warning-mode", "fail"])
+                    for flags in ([], ["-gateway"], ["-enum-upgrade"], ["-enum-upgrade", "-gateway"])
+                ])
+                mixed = sdk_checks([f"{KOTLIN_INTEROP}/{path}", "tests/sdk-interop/main.go"])
+                self.assertEqual([(directory, argv) for directory, argv in mixed if directory == "."], commands)
 
     def test_kotlin_gradle_environment_tests_report_the_ci_boundary(self):
         for path in (

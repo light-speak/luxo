@@ -267,6 +267,56 @@ class CheckTest(unittest.TestCase):
         self.assertIn("[benchmark/compare] GOWORK=off go test -mod=readonly ./...", plan)
         self.assertNotIn("lint.sh", plan)
 
+    def test_hook_rejects_invalid_go_in_an_independent_consumer(self):
+        self.write("tests/go-consumer/service/user/resolver/resolver.go", "package resolver\nfunc broken(")
+        self.git("add", "tests/go-consumer")
+        self.assertIn("gofmt", self.check(hook=True, fail=True))
+
+    def test_embedded_go_testdata_belongs_to_its_test_package(self):
+        self.write("pkg/a/handler_test.go", 'package a\n\nimport _ "embed"\n\n'
+                   '//go:embed testdata/case/contract_test.go\nvar source string\n')
+        self.git("add", "pkg/a")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "embed"))
+        self.write("pkg/a/testdata/case/contract_test.go", "package service\n")
+        plan = self.check("--plan")
+        self.assertIn("./pkg/a", plan)
+        self.assertNotIn("./pkg/b", plan)
+        self.assertNotIn("lint.sh", plan)
+        self.write("pkg/a/testdata/case/other_test.go", "package service\n")
+        self.assertIn("lint.sh", self.check("--plan"))
+
+    def test_licenses_and_benchmark_guide_run_the_release_checks(self):
+        for path in ("packages/client/NOTICE", "pkg/lux/pg/NOTICE", "LICENSE", "benchmark/compare/README.md"):
+            self.write(path, "fixture")
+            plan = self.check("--plan")
+            self.assertIn("TestReleaseLicenses", plan)
+            self.assertNotIn("pnpm", plan)
+            self.assertNotIn("lint.sh", plan)
+
+    def test_kotlin_fixture_only_runs_the_kotlin_consumer(self):
+        self.write("tests/sdk-interop/kotlin/build.gradle.kts", "fixture")
+        plan = self.check("--plan")
+        self.assertIn("tests/sdk-interop/kotlin", plan)
+        self.assertIn("gradle", plan)
+        self.assertIn("go run ./tests/sdk-interop", plan)
+        for command in ("pnpm", "dart", "lint.sh"):
+            self.assertNotIn(command, plan)
+
+    def test_node_and_editor_workflow_checks_do_not_require_all_go_packages(self):
+        self.write("scripts/check-node.sh", "exit 0\n")
+        self.write(".github/workflows/vscode.yml", "name: Editor\n")
+        plan = self.check("--plan")
+        self.assertIn("go test ./scripts -count=1", plan)
+        self.assertIn("sh scripts/check-node.sh", plan)
+        self.assertNotIn("lint.sh", plan)
+
+    def test_dart_node_tests_check_the_runtime(self):
+        self.write("packages/dart/lib/src/int64.dart", "")
+        plan = self.check("--plan")
+        self.assertIn("sh scripts/check-node.sh", plan)
+        self.assertIn("-p node -c dart2js", plan)
+        self.assertNotIn("pnpm", plan)
+
     def test_runtime_executes_the_generated_consumers_without_stale_go_cache(self):
         for directory in ("pkg/lux", "pkg/codegen", "tests/sdk-interop"):
             self.write(directory + "/fixture.go", "package fixture\n")
@@ -281,6 +331,13 @@ class CheckTest(unittest.TestCase):
         self.write("pkg/a/a_test.go", "package a\n")
         self.assertIn("./scripts/benchrun", self.check("--plan"))
         self.assertNotIn("./pkg/b", self.check("--plan"))
+
+    def test_test_filename_suffix_does_not_select_the_benchmark_runner(self):
+        self.write("scripts/benchrun/linked.go", 'package benchrun\n\nconst fixture = "event_contract_test.go"\n')
+        self.git("add", "scripts/benchrun")
+        self.git("update-ref", "HEAD", self.git("commit-tree", self.git("write-tree"), "-p", "HEAD", "-m", "runner"))
+        self.write("pkg/a/contract_test.go", "package a\n")
+        self.assertNotIn("./scripts/benchrun", self.check("--plan"))
 
 
 if __name__ == "__main__":
