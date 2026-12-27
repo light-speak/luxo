@@ -36,8 +36,11 @@ jobs:
     timeout-minutes: 3
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     outputs:
       kind: ${{ steps.classification.outputs.kind }}
+      proof: ${{ steps.classification.outputs.proof }}
       go: ${{ steps.classification.outputs.go }}
       lint: ${{ steps.classification.outputs.lint }}
       performance: ${{ steps.classification.outputs.performance }}
@@ -58,6 +61,7 @@ jobs:
         id: classification
         env:
           EVENT_NAME: ${{ github.event_name }}
+          CI_READ_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           TESTED_SHA: ${{ github.sha }}
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -76,13 +80,21 @@ jobs:
               *) return 1 ;;
             esac
           }
-          if verified_parents &&
-             classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
-             result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
-               "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
-            case "$result" in
-              docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only) kind="$result" ;;
-            esac
+          if verified_parents; then
+            if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
+               git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
+               tree=$(git rev-parse 'HEAD^{tree}') &&
+               proof=$(python3 -I scripts/verified_merge.py "$tree") &&
+               [[ "$proof" =~ ^[1-9][0-9]*\ coverage-[0-9]+-[0-9a-f]{40}$ ]]; then
+              printf 'Tree %s passed in PR run %s\n' "$tree" "$proof"
+              kind=verified-merge
+            elif classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
+                 result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
+                   "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
+              case "$result" in
+                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only) kind="$result" ;;
+              esac
+            fi
           fi
           # A missing output never skips a check, including when the classifier fails.
           skip=
@@ -90,11 +102,12 @@ jobs:
             react-only|typescript-only) skip="go lint performance dart kotlin" ;;
             dart-only) skip="go lint performance ts kotlin" ;;
             kotlin-only) skip="go lint performance ts dart" ;;
-            docs-only) skip="go lint performance ts dart kotlin" ;;
+            docs-only|verified-merge) skip="go lint performance ts dart kotlin" ;;
             benchmark-only) skip="go ts dart kotlin" ;;
           esac
           {
             printf 'kind=%s\n' "$kind"
+            if [[ "$kind" == verified-merge ]]; then printf 'proof=%s\n' "$proof"; fi
             for check in $skip; do printf '%s=skip\n' "$check"; done
           } >> "$GITHUB_OUTPUT"
           printf 'Test scope: %s\n' "$kind"
@@ -295,6 +308,23 @@ jobs:
           use_oidc: true
           fail_ci_if_error: true
 
+      - name: Save the tested profiles for main
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-${{ github.event.number }}-${{ github.sha }}
+          path: |
+            coverage.out
+            .tmp/decimal-386-coverage.out
+            s3-coverage.out
+            redis-coverage.out
+            nats-coverage.out
+            pg-coverage.out
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
       - name: Stop MinIO test container
         if: always()
         run: |
@@ -306,6 +336,43 @@ jobs:
         run: |
           docker logs luxo-ci-nats || true
           docker rm --force luxo-ci-nats || true
+
+  main-coverage:
+    needs: pr-test-scope
+    if: github.event_name == 'push' && needs.pr-test-scope.outputs.kind == 'verified-merge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore only the six verified coverage profiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PROOF: ${{ needs.pr-test-scope.outputs.proof }}
+        run: |
+          set -euo pipefail
+          read -r run artifact <<<"$PROOF"
+          profiles=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
+          gh run download "$run" --name "$artifact" --dir "$profiles"
+          mkdir -p .tmp
+          for profile in coverage.out .tmp/decimal-386-coverage.out {s3,redis,nats,pg}-coverage.out; do
+            test -f "$profiles/$profile" && test ! -L "$profiles/$profile" || exit 1
+            IFS= read -r mode < "$profiles/$profile"
+            [[ "$mode" =~ ^mode:\ (atomic|count|set)$ ]] || exit 1
+            cp "$profiles/$profile" "$profile"
+          done
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: coverage.out,.tmp/decimal-386-coverage.out,s3-coverage.out,redis-coverage.out,nats-coverage.out,pg-coverage.out
+          use_oidc: true
+          fail_ci_if_error: true
 
   lint:
     needs: pr-test-scope

@@ -857,7 +857,7 @@ CI 用 `luxo gen --check --base-lock path/to/target.lock` 对照目标分支受�
 
 Swift 互通测试固定检出提交 `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a`，并验证 Swift 与核心的 `VERSION` 一致。该兼容性门禁覆盖 JSON 和 Binary 下的直连、网关调用、WebSocket 令牌续期和枚举滚动升级。发行验收还需完成远端检出及完整发行门禁。每次升级候选版本时记录受测提交和兼容矩阵。
 
-只改 React 源码时，[Tests 工作流](../.github/workflows/test.yml)只判断改动范围并运行 React 任务，涵盖客户端依赖构建、单测、打包和类型检查。改动 TypeScript 客户端或 Vite 插件源码会检查全部三个 TypeScript 包。单独改 Dart 或 Kotlin 源码时运行对应套件。涉及共享代码或无法核实差异时保留完整自动检查。
+只改 React 源码时，[Tests 工作流](../.github/workflows/test.yml)只判断改动范围并运行 React 任务，涵盖客户端依赖构建、单测、打包和类型检查。改动 TypeScript 客户端或 Vite 插件源码会检查全部三个 TypeScript 包。单独改 Dart 或 Kotlin 源码时运行对应套件。涉及共享代码或无法核实差异时保留完整自动检查。合并后，主线只有在核对通过 PR 成功记录、受测文件树、基线和分支提交后才会复用结果。证据不足时按正常流程选择测试。
 
 涉及 Swift 的改动，在候选分支手动运行 [Swift Native](../.github/workflows/swift-native.yml)，或用装有 Xcode 26.6 或 27.3 的 Mac 验证已提交的源码。确保 `PATH` 中的 Go 版本与 `go.mod` 一致，Swift 仓库包含固定提交。在核心仓库执行
 

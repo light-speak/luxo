@@ -106,6 +106,10 @@ func TestCIScopeRunsProductChecksForUnclassifiedRevisions(t *testing.T) {
 		{"matching benchmark layout", "export DIFF_PATH=internal/benchlayout/profile.go\n", "benchmark-only"},
 		{"trusted React source", "export DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
 		{"trusted main push", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 DIFF_PATH=packages/react/src/use-query.ts\n", "react-only"},
+		{"identical tested merge", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1\n", "verified-merge"},
+		{"changed CI implementation", "export EVENT_NAME=push ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1 CI_CHANGED=1 DIFF_PATH=.github/workflows/test.yml\n", "full"},
+		{"unknown prior checks", "export EVENT_NAME=push EVENT_HEAD_SHA= ONLY_PARENT=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "full"},
+		{"PR cannot reuse a run", "export MATCH=1 CI_READ_TOKEN=fixture DIFF_PATH=pkg/codegen/handler.go\n", "full"},
 		{"main merge", "export EVENT_NAME=push EVENT_HEAD_SHA= DIFF_PATH=packages/dart/lib/src/client.dart\n", "dart-only"},
 		{"non-contiguous push", "export EVENT_NAME=push EVENT_BASE_SHA=$EVENT_HEAD_SHA ONLY_PARENT=1\n", "full"},
 		{"invalid PR parent count", "export ONLY_PARENT=1\n", "full"},
@@ -132,9 +136,14 @@ func runCIScopeWorkflowStep(t *testing.T, step, adjustment string) string {
 	t.Helper()
 	fixture := newQualityFixture(t)
 	fixture.write(t, "trusted-classifier.sh", readQualityFile(t, "classify-ci-scope.sh"))
+	fixture.tool(t, "python3", `
+  [ "${MATCH:-}" = 1 ] && [ "$1" = -I ] && [ "$2" = scripts/verified_merge.py ] || exit 1
+  printf '42 coverage-7-%s\n' "$ACTUAL_HEAD_SHA"`, false)
 	fixture.tool(t, "bash", "exec /bin/bash \"$@\"", false)
 	fixture.tool(t, "git", `
 case "$1" in
+  diff-index) [ "${CI_CHANGED:-}" != 1 ] ;;
+  rev-parse) printf '%s\n' eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
   rev-list) if [ "${ONLY_PARENT:-}" = 1 ]; then printf '%s %s\n' "$TESTED_SHA" "$ACTUAL_BASE_SHA"; exit 0;fi
     printf '%s %s %s\n' "$TESTED_SHA" "$ACTUAL_BASE_SHA" "$ACTUAL_HEAD_SHA" ;;
   show)
@@ -237,9 +246,74 @@ func TestCIScopeRetainsLightweightChecks(t *testing.T) {
 		t.Fatalf("missing scoped checks %v", checks)
 	}
 	for _, step := range workflow.Jobs["test"].Steps {
+		if step.Name == "Save the tested profiles for main" && step.If == "github.event_name == 'pull_request'" && !step.ContinueOnError {
+			continue
+		}
 		if step.ContinueOnError || step.If != "" && step.If != "always()" {
 			t.Errorf("mandatory test step %q may be skipped", step.Name)
 		}
+	}
+}
+
+func TestCIMergeProof(t *testing.T) {
+	if out, err := exec.Command("python3", "-B", "verified_merge_test.py").CombinedOutput(); err != nil {
+		t.Fatalf("merge verification: %v\n%s", err, out)
+	}
+	job := readQualityWorkflow(t).Jobs["pr-test-scope"]
+	if job.Steps[1].Env["CI_READ_TOKEN"] != "${{ github.event_name == 'push' && github.token || '' }}" {
+		t.Fatal("only main pushes can look up completed pull request runs")
+	}
+	workflow := readQualityWorkflow(t)
+	saved, uploaded := false, false
+	for _, step := range workflow.Jobs["test"].Steps {
+		if step.Name == "Save the tested profiles for main" {
+			saved = step.With["name"] == "coverage-${{ github.event.number }}-${{ github.sha }}" && step.With["include-hidden-files"] == "true" && step.With["overwrite"] == "true"
+		}
+	}
+	restore := workflow.Jobs["main-coverage"]
+	for _, step := range restore.Steps {
+		if step.Uses == "codecov/codecov-action@v7" && step.With["fail_ci_if_error"] == "true" && step.With["use_oidc"] == "true" {
+			uploaded = true
+		}
+	}
+	if !saved || !uploaded || restore.If != "github.event_name == 'push' && needs.pr-test-scope.outputs.kind == 'verified-merge'" {
+		t.Fatal("main must publish the verified PR coverage for the merged commit")
+	}
+	result := runCIScopeWorkflowStep(t, job.Steps[1].Run, "export EVENT_NAME=push ONLY_PARENT=1 CI_READ_TOKEN=fixture MATCH=1\n")
+	if result != "kind=verified-merge\nproof=42 coverage-7-"+strings.Repeat("c", 40)+"\ngo=skip\nlint=skip\nperformance=skip\nts=skip\ndart=skip\nkotlin=skip\n" {
+		t.Errorf("expected just the merge proof, got %q", result)
+	}
+}
+
+func TestCIReusedCoverageIsComplete(t *testing.T) {
+	step := performanceStep(t, "main-coverage", "Restore only the six verified coverage profiles")
+	const setup = `
+set -euo pipefail
+export RUNNER_TEMP="$PWD" PROOF='42 coverage-7-cccccccccccccccccccccccccccccccccccccccc'
+export PATH="$PATH:/usr/bin:/bin"
+gh() {
+  [[ "$*" == "run download 42 --name coverage-7-cccccccccccccccccccccccccccccccccccccccc --dir "* ]] || return 2
+  mkdir -p "$7/.tmp"
+  for file in coverage.out .tmp/decimal-386-coverage.out {s3,redis,nats,pg}-coverage.out; do
+    printf 'mode: set\n' > "$7/$file"
+  done
+  printf 'ignored' > "$7/extra"
+  case "$SCENARIO" in
+    incomplete) rm "$7/pg-coverage.out" ;;
+    malformed) printf 'invalid\nmode: set\n' > "$7/coverage.out" ;;
+    symlink) ln -sf coverage.out "$7/s3-coverage.out" ;;
+    unavailable) return 7 ;;
+  esac
+}
+`
+	for _, mode := range []string{"complete", "incomplete", "malformed", "symlink", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newQualityFixture(t)
+			out, _, err := fixture.run(t, "SCENARIO="+mode+"\n"+setup+step+"\ntest ! -e extra\n")
+			if (err == nil) != (mode == "complete") {
+				t.Fatalf("unexpected profile restore result: %v\n%s", err, out)
+			}
+		})
 	}
 }
 
