@@ -761,13 +761,21 @@ func TestGroupedInputClassification(t *testing.T) {
 	model := &ResolvedType{Kind: TypeModel, Name: "Order"}
 	query := &ResolvedType{Kind: TypeQueryBuilder, Name: "OrderQueryBuilder", ModelType: model}
 	analyzer.scope.Define(&Symbol{Name: "orders", Kind: SymVariable, Type: query})
+	analyzer.scope.Define(&Symbol{Name: "untyped", Kind: SymVariable})
 	analyzer.types["Order"] = model
-	for _, expression := range []ast.Expr{&ast.Literal{Kind: token.Int, Value: "1"}, &ast.Ident{Name: "orders"}, &ast.Ident{Name: "unknown"}} {
-		call := &ast.CallExpr{Func: &ast.MemberExpr{Object: expression, Field: "groupBy"}}
+	for _, sample := range []struct {
+		expression ast.Expr
+		handled    bool
+	}{
+		{&ast.Literal{Kind: token.Int, Value: "1"}, false},
+		{&ast.Ident{Name: "orders"}, true},
+		{&ast.Ident{Name: "untyped"}, false},
+		{&ast.Ident{Name: "unknown"}, true},
+	} {
+		call := &ast.CallExpr{Func: &ast.MemberExpr{Object: sample.expression, Field: "groupBy"}}
 		_, handled := analyzer.checkGroupedQuery(call, analyzer.scope)
-		ident, isIdent := expression.(*ast.Ident)
-		if want := isIdent && ident.Name == "orders"; handled != want {
-			t.Fatalf("handled=%v want=%v", handled, want)
+		if handled != sample.handled {
+			t.Fatalf("input %v: handled=%v want=%v", sample.expression, handled, sample.handled)
 		}
 	}
 	if !groupQueryInput(&ast.Ident{Name: "orders"}, "Order", analyzer.scope) {

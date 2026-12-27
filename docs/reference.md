@@ -295,6 +295,13 @@ val value = <-ch                     // receive
 
 `transaction { ... }` can run as a statement. When used as a value, end the block with an expression or `return expression`. Both yield a result to the caller after commit or, for a nested transaction, after the savepoint is released. An early `return` inside a value-producing transaction is a compile error. If the block or commit fails, the caller receives the error and no result.
 
+Build a query inside the transaction that executes it. Pass values such as
+`id` into the block, then call `Item.where(id: id)` there. A query builder
+keeps its database connection context, so it cannot cross into a nested
+transaction or an `async` block. Finish the query before returning a value
+or using `yield`. Chain builder methods with `.`. Use `?.` on a nullable
+result, as in `Item.where(id: id).first()?.id`.
+
 ### yield — For Loops as Expressions
 
 ```luxo

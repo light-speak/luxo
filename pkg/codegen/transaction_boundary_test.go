@@ -196,22 +196,27 @@ event Changed(id: Int)
 api nativeMarker(): Int @native
 api rollbackUser(id: Int): Boolean {
   transaction {
-    User.where(id: id).update(name: "changed")
+    val query = User.where(id: id)
+    query.update(name: "changed")
+    if User.find(id: id).name != "changed" { throw error.Conflict }
     throw error.NotFound
   }
   return true
 }
 api commitUser(id: Int): Boolean {
   transaction {
-    User.where(id: id).update(name: "committed")
+    val query = User.where(id: id)
+    query.update(name: "committed")
   }
   return true
 }
 api nestedRollback(id: Int): Boolean {
   transaction {
     transaction {
-      User.where(id: id).update(name: "nested")
+      val query = User.where(id: id)
+      query.update(name: "nested")
     }
+    if User.find(id: id).name != "nested" { throw error.Conflict }
     throw error.NotFound
   }
   return true
@@ -220,11 +225,14 @@ api nestedRollback(id: Int): Boolean {
 
 const transactionBoundaryAssertions = `package generated
 import (
+  "bytes"
   "context"
   "crypto/rand"
   "encoding/hex"
   "encoding/json"
   "errors"
+  "net/http"
+  "net/http/httptest"
   "net/url"
   "os"
   "testing"
@@ -379,20 +387,7 @@ func TestGeneratedTransactions(t *testing.T) {
   app.Queue=taskQueue
   app.EventBus=event.NewChanBus(8)
   t.Cleanup(func(){_=app.Queue.Close();app.EventBus.Close()})
-  for _,tc:=range []struct{name string; handler api.HandlerFunc; want string; wantError bool}{
-    {"rollback",handleRollbackUser(app),"original",true},
-    {"nested",handleNestedRollback(app),"original",true},
-    {"commit",handleCommitUser(app),"committed",false},
-  } {
-    t.Run(tc.name,func(t *testing.T){
-      req:=&api.Request{Params:map[string]json.RawMessage{"id":json.RawMessage("1")},Buf:&api.ResponseBuf{}}
-      err:=tc.handler(ctx,req)
-      if tc.wantError && !errors.Is(err,luxerrors.NotFound) {t.Fatalf("error=%v",err)}
-      if !tc.wantError && err!=nil {t.Fatal(err)}
-      value,err:=db.QueryScalar[string](ctx,"SELECT name FROM users WHERE id=1")
-      if err!=nil || value!=tc.want {t.Fatalf("write escaped transaction: name=%q err=%v want=%q",value,err,tc.want)}
-    })
-  }
+  testTransactionBuilderRequests(t,app)
   if err:=app.Tx(ctx,func(tx *App) error {
     if tx==app || tx.DB==app.DB || tx.User==app.User {t.Fatal("transaction did not rebind model clients")}
     if tx.Resolver!=app.Resolver || tx.Queue!=app.Queue || tx.EventBus!=app.EventBus {t.Error("transaction lost injected application dependencies")}
@@ -402,6 +397,42 @@ func TestGeneratedTransactions(t *testing.T) {
   testConcurrentTransactionLoaders(t,app)
   testCustomTransactionFactory(t,app)
   testFactoryRejectsModifiedResult(t,app)
+}
+
+func testTransactionBuilderRequests(t *testing.T, app *App) {
+  t.Helper()
+  router := api.NewRouter()
+  if err := RegisterSchema(router.Schema); err != nil { t.Fatal(err) }
+  if err := RegisterHandlers(router, app); err != nil { t.Fatal(err) }
+  if err := router.Prepare(); err != nil { t.Fatal(err) }
+
+  for _, tc := range []struct { name string; status int; want string }{
+    {"rollbackUser", http.StatusNotFound, "original"},
+    {"nestedRollback", http.StatusNotFound, "original"},
+    {"commitUser", http.StatusOK, "committed"},
+  } {
+    t.Run(tc.name, func(t *testing.T) {
+      if _, err := pg.Exec(t.Context(), app.DB, "UPDATE users SET name='original' WHERE id=1"); err != nil { t.Fatal(err) }
+      body := checkedJSON(t)(json.Marshal(map[string]any{"$api":tc.name, "id":1}))
+      req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(body))
+      req.Header.Set("Content-Type", "application/json")
+      response := httptest.NewRecorder()
+      router.ServeHTTP(response, req)
+      if response.Code != tc.status {
+        t.Fatalf("HTTP status=%d, want %d: %s", response.Code, tc.status, response.Body.String())
+      }
+      var payload struct { Error string; Data bool }
+      if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil { t.Fatal(err) }
+      if (tc.status == http.StatusNotFound && payload.Error != "NotFound") ||
+         (tc.status == http.StatusOK && !payload.Data) {
+        t.Fatalf("unexpected HTTP body: %s", response.Body.String())
+      }
+      value, err := app.DB.QueryScalar[string](t.Context(), "SELECT name FROM users WHERE id=1")
+      if err != nil || value != tc.want {
+        t.Fatalf("stored name=%q, want %q: %v", value, tc.want, err)
+      }
+    })
+  }
 }
 
 func testFactoryRejectsModifiedResult(t *testing.T,app *App) {

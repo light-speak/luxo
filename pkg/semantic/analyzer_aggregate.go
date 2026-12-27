@@ -8,18 +8,19 @@ func (a *Analyzer) checkScalarAggregate(call *ast.CallExpr, scope *Scope) (*Reso
 	if !ok || !isScalarAggregate(member.Field) {
 		return nil, false
 	}
-	owner := a.checkExpr(member.Object, scope)
-	if owner == nil {
+	// Checking the member already visited its receiver. Rechecking a rejected
+	// capture would report the same scope violation twice.
+	name := ast.QueryReceiverModelName(member.Object)
+	if name == "" {
 		return nil, false
 	}
-	if owner.Kind == TypeQueryBuilder {
-		owner = owner.ModelType
-	} else if owner.Kind == TypeModel && !owner.IsList && modelDeclaration(member.Object, scope) == nil {
-		a.addError(call.Pos, "aggregate requires a model type or query builder / 聚合需要模型类型或查询构建器")
-		return nil, true
-	}
+	owner := a.types[name]
 	if owner == nil || owner.Kind != TypeModel || owner.IsList {
 		return nil, false
+	}
+	if !member.Object.IsQueryBuilderType() && modelDeclaration(member.Object, scope) == nil {
+		a.addError(call.Pos, "aggregate requires a model type or query builder / 聚合需要模型类型或查询构建器")
+		return nil, true
 	}
 	if len(call.Args) != 1 {
 		a.addError(call.Pos, "aggregate requires one stored numeric field / 聚合必须指定一个已存储的数值字段")
