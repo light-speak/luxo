@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -14,7 +15,7 @@ func (c *compiler) isNarrowedScalar(expr *ast.Ident, declared valType) bool {
 }
 
 func (t generationTypes) isNarrowedScalar(expr *ast.Ident, declared valType) bool {
-	if !declared.nullable || declared.isList || declared.isModel || expr.GetTypeTag() == "" || expr.IsNullable() {
+	if !declared.nullable || declared.isList || declared.isModel || declared.name == "Channel" || expr.GetTypeTag() == "" || expr.IsNullable() {
 		return false
 	}
 	if _, model := t.models[declared.name]; model {
@@ -210,21 +211,18 @@ func (c *compiler) finishValueClosure(sub *compiler, goType, body string) string
 	if sub.inlineValue != nil {
 		return c.writeInlineValueScope(sub, goType, body)
 	}
-	signature := goType
-	if sub.closureError != "" {
-		signature = "(_value " + goType + ")"
-	}
-	expr := fmt.Sprintf("func() %s {\n%s%s}()", signature, body, c.indent)
 	if sub.closureError == "" {
-		return expr
+		return "func() " + goType + " {\n" + body + c.indent + "}()"
 	}
-	c.write("var %s error", sub.closureError)
 	c.resultTmp++
-	name := fmt.Sprintf("_closureValue%d", c.resultTmp)
-	c.write("%s := %s", name, expr)
-	c.write("if %s != nil {", sub.closureError)
+	name := "_closureValue" + strconv.Itoa(c.resultTmp)
+	writeStringParts(c.b,
+		c.indent, "var ", sub.closureError, " error\n",
+		c.indent, name, " := func() (_value ", goType, ") {\n", body, c.indent, "}()\n",
+		c.indent, "if ", sub.closureError, " != nil {\n",
+	)
 	c.writeErrorReturn("\t", sub.closureError)
-	c.write("}")
+	writeStringParts(c.b, c.indent, "}\n")
 	return name
 }
 
@@ -327,7 +325,7 @@ func (c *compiler) compileBranchStatements(block *ast.Block) {
 const unmatchedWhenSubjectError = `fmt.Errorf("unmatched when subject")`
 
 // Nested else scopes preserve lazy condition evaluation, including statements
-// emitted by fallible fn/native calls used as later branch conditions.
+// emitted by fallible calls or checked identity reads in later branch conditions.
 func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 	indent := c.indent
 	branches := runtimeWhenBranches(expr)
@@ -336,7 +334,7 @@ func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 		if completion != nil && completion.when.branches[index].beforeCondition {
 			c.emitAwaitCompletionWait()
 		}
-		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
+		condition := c.compileWhenCondition(expr, branch, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
 		if completion != nil && completion.when.branches[index].beforeBody {
@@ -380,7 +378,11 @@ func hasWhenMembershipPattern(expr *ast.WhenExpr) bool {
 	return false
 }
 
-func (c *compiler) compileWhenCondition(subject, condition ast.Expr, value string) string {
+func (c *compiler) compileWhenCondition(expression *ast.WhenExpr, branch *ast.WhenBranch, value string) string {
+	subject, condition := expression.Subject, branch.Condition
+	if branch.IsType != "" && c.sealedWhenOwner(expression) == nil {
+		return c.compileTypeMatch(subject, branch.IsType, value)
+	}
 	if membership := whenMembershipPattern(condition); membership != nil {
 		return c.compileValueMembership(subject, value, membership.Right, false)
 	}
@@ -407,7 +409,7 @@ func whenNeedsValueEquality(expr *ast.WhenExpr) bool {
 }
 
 func (c *compiler) compileWhenEquality(subject, pattern ast.Expr, left, right string) string {
-	if isStaticWhenNullSubject(subject) {
+	if isStaticallyNull(subject) {
 		return c.compileStaticNullMatch(pattern, right)
 	}
 	comparison := &ast.BinaryExpr{Left: subject, Right: pattern, Op: "=="}
@@ -417,24 +419,19 @@ func (c *compiler) compileWhenEquality(subject, pattern ast.Expr, left, right st
 	return left + " == " + right
 }
 
-func isStaticWhenNullSubject(expr ast.Expr) bool {
-	return isNullLiteral(expr) || isNullAwait(expr)
+func isStaticallyNull(expr ast.Expr) bool {
+	return expr != nil && (expr.GetTypeTag() == "null" || isNullLiteral(expr))
 }
 
-func isNullAwait(expr ast.Expr) bool {
-	await, ok := expr.(*ast.AwaitExpr)
-	return ok && await.GetTypeTag() == "null"
-}
-
-func (c *compiler) compileAwaitNullComparison(expr *ast.BinaryExpr, left, right string) (string, bool) {
+func (c *compiler) compileComputedNullComparison(expr *ast.BinaryExpr, left, right string) (string, bool) {
 	if left != "nil" && right != "nil" || expr.Op != "==" && expr.Op != "!=" {
 		return "", false
 	}
 	var result string
 	switch {
-	case isNullAwait(expr.Left):
+	case needsStaticNullMatch(expr.Left, expr.Right):
 		result = c.compileStaticNullMatch(expr.Right, right)
-	case isNullAwait(expr.Right):
+	case needsStaticNullMatch(expr.Right, expr.Left):
 		result = c.compileStaticNullMatch(expr.Left, left)
 	default:
 		return "", false
@@ -445,8 +442,12 @@ func (c *compiler) compileAwaitNullComparison(expr *ast.BinaryExpr, left, right 
 	return result, true
 }
 
+func needsStaticNullMatch(value, other ast.Expr) bool {
+	return isStaticallyNull(value) && (!isNullLiteral(value) || other.GetTypeTag() != "" && !other.IsNullable())
+}
+
 func (c *compiler) compileStaticNullMatch(pattern ast.Expr, value string) string {
-	nullPattern := isNullLiteral(pattern) || pattern.GetTypeTag() == "null"
+	nullPattern := isStaticallyNull(pattern)
 	if !nullPattern && pattern.IsNullable() {
 		return value + " == nil"
 	}
@@ -462,7 +463,7 @@ func (c *compiler) compileStaticNullMatch(pattern ast.Expr, value string) string
 
 // A statically null subject has no possible type match.
 func runtimeWhenBranches(expr *ast.WhenExpr) []*ast.WhenBranch {
-	if !isStaticWhenNullSubject(expr.Subject) || !hasWhenTypeBranch(expr) {
+	if !isStaticallyNull(expr.Subject) || !hasWhenTypeBranch(expr) {
 		return expr.Branches
 	}
 	branches := make([]*ast.WhenBranch, 0, len(expr.Branches))
@@ -475,18 +476,35 @@ func runtimeWhenBranches(expr *ast.WhenExpr) []*ast.WhenBranch {
 }
 
 func whenConditionsNeedStatements(expr *ast.WhenExpr) bool {
-	found := false
 	for _, branch := range expr.Branches {
-		ast.WalkExprs(&ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: branch.Condition}}}, func(value ast.Expr) {
-			switch node := value.(type) {
-			case *ast.CallExpr, *ast.AwaitExpr:
-				found = true
-			case *ast.BinaryExpr:
-				found = found || node.Op == "in"
-			}
-		})
+		if !simpleWhenCondition(branch.Condition) {
+			return true
+		}
 	}
-	return found
+	return false
+}
+
+// Only emit a switch for conditions known to produce a single Go expression.
+// A qualified guard can need temporaries even without a function call.
+func simpleWhenCondition(expression ast.Expr) bool {
+	switch value := expression.(type) {
+	case *ast.Ident, *ast.Literal:
+		return true
+	case *ast.MemberExpr:
+		return value.EnumConstant
+	case *ast.BinaryExpr:
+		if isStaticallyNull(value.Left) || isStaticallyNull(value.Right) {
+			return false
+		}
+		switch value.Op {
+		case "<", ">", "<=", ">=", "==", "!=":
+			switch value.Left.GetTypeTag() {
+			case "", "Int", "Float", "String", "Boolean", "Duration":
+				return simpleWhenCondition(value.Left) && simpleWhenCondition(value.Right)
+			}
+		}
+	}
+	return false
 }
 
 // Keep a yielding statement branch inside the enclosing loop return boundary.
@@ -510,7 +528,7 @@ func (c *compiler) compileYieldWhenBranches(expr *ast.WhenExpr, result string, e
 		subject = c.compileBooleanValue(expr.Subject)
 		if hasWhenMembershipPattern(expr) {
 			subject = c.captureExpressionValue(expr.Subject, subject, c.goTypeForExpr(expr.Subject))
-		} else if !isStaticWhenNullSubject(expr.Subject) {
+		} else if !isStaticallyNull(expr.Subject) {
 			c.resultTmp++
 			name := fmt.Sprintf("_yieldSubject%d", c.resultTmp)
 			c.write("%s := %s", name, subject)
@@ -519,7 +537,7 @@ func (c *compiler) compileYieldWhenBranches(expr *ast.WhenExpr, result string, e
 	}
 	branches := runtimeWhenBranches(expr)
 	for _, branch := range branches {
-		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
+		condition := c.compileWhenCondition(expr, branch, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
 		c.compileYieldBranch(branch.Body, result, expected)

@@ -8,6 +8,28 @@ import (
 	"github.com/light-speak/luxo/pkg/lexer"
 )
 
+func TestWhenNegativeConditionAfterSubtraction(t *testing.T) {
+	source := "fn choose(n: Int): Int { return when(n) { 0 -> 8\n - 2\n -1 -> 2\n else -> 3 } }"
+	file := parse(t, source)
+	expr := file.Functions[0].Body.Stmts[0].(*ast.ReturnStmt).Value.(*ast.WhenExpr)
+	if len(expr.Branches) != 2 || expr.Branches[0].Body.(*ast.BinaryExpr).Op != "-" || expr.Branches[1].Condition.(*ast.UnaryExpr).Op != "-" {
+		t.Fatalf("subtraction or negative condition lost: %#v", expr)
+	}
+}
+
+func TestWhenRejectsBranchesAfterElse(t *testing.T) {
+	for _, arm := range []string{"else -> 2", "flag -> 3"} {
+		tokens, lexErrors := lexer.New("fn pick(flag: Boolean): Int { return when { else -> 1\n"+arm+" } }", "when.luxo").Tokenize()
+		if len(lexErrors) != 0 {
+			t.Fatal(lexErrors)
+		}
+		_, issues := New(tokens).Parse("when.luxo")
+		if len(issues) != 1 || issues[0].Pos.Line != 2 || !strings.Contains(issues[0].Message, "after else") {
+			t.Fatalf("expected diagnostic at %s, got %v", arm, issues)
+		}
+	}
+}
+
 func TestWhenParenthesizedConditionAfterBareValue(t *testing.T) {
 	source := `fn release(): ReleaseDecision {
   val decision = when {

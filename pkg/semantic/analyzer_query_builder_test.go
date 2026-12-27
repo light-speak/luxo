@@ -548,7 +548,7 @@ api summary(): [Summary] {
 
 func TestHavingRejectsNullableBoundValues(t *testing.T) {
 	for _, body := range []string{
-		`val bound = null`,
+		`val bound: Int? = null`,
 		`val bound = value`,
 	} {
 		expectError(t, analyze(t, groupedQueryModel+`type Summary { count: Int }

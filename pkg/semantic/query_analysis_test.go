@@ -110,7 +110,7 @@ model Other : Tag @noTime { extra: Int }
 		{`createMany(Tag, records, records)`, "one positional records argument"},
 		{`Tag.createMany(["red"])`, "expects a non-null [Tag]"},
 		{`createMany(Tag, 42)`, "expects a non-null [Tag]"},
-		{`Tag.createMany(transaction {})`, "expects a non-null [Tag] value"},
+		{`Tag.createMany(transaction {})`, "transaction expression must end with a value"},
 		{`Tag.createMany(null)`, "expects a non-null [Tag]"},
 		{`Tag.createMany(nullable)`, "expects a non-null [Tag]"},
 		{`Tag.createMany(child)`, "expects a non-null [Tag]"},

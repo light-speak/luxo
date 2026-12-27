@@ -993,6 +993,121 @@ func TestModuleGenerationPreservesInheritedFields(t *testing.T) {
 	}
 }
 
+func TestEditorDemoMatchesSubjectsAndRoleNames(t *testing.T) {
+	source, err := os.ReadFile("../../editors/vscode/examples/demo.luxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := parseGenerationSource(t, string(source), "origin/demo/main.luxo")
+	want := map[string]string{
+		"createPost": "User", "watchChat": "User", "viewOrder": "User", "deleteUser": "Admin",
+		"updateMyProfile": "User", "listMyPosts": "User", "getUserProfile": "User", "placeOrder": "User",
+	}
+	for _, api := range file.APIs {
+		for _, directive := range api.Directives {
+			if directive.Name != "auth" || want[api.Name] == "" {
+				continue
+			}
+			var subject string
+			var roles []string
+			for _, arg := range directive.Args {
+				if name, ok := arg.Value.(*ast.Ident); ok {
+					switch arg.Name {
+					case "subject":
+						subject = name.Name
+					case "":
+						roles = append(roles, name.Name)
+					}
+				}
+			}
+			if subject != want[api.Name] {
+				t.Errorf("%s: explicit subject %q, want %q", api.Name, subject, want[api.Name])
+			}
+			if api.Name == "viewOrder" {
+				if !slices.Equal(roles, []string{"USER", "ADMIN"}) {
+					t.Errorf("viewOrder: expected USER and ADMIN token roles, got %v", roles)
+				}
+			} else if len(roles) > 0 {
+				t.Errorf("%s: unexpected role restriction %v", api.Name, roles)
+			}
+			delete(want, api.Name)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing protected demo endpoints: %v", want)
+	}
+}
+
+func TestEditorDemoStorageExamples(t *testing.T) {
+	source, err := os.ReadFile("../../editors/vscode/examples/demo.luxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Check the copyable CRUD variants too, even though they are comments.
+	var examples []string
+	for line := range strings.SplitSeq(string(source), "\n") {
+		crud := strings.HasPrefix(line, "// model ") && strings.Contains(line, "@crud(")
+		if crud || strings.HasPrefix(line, "// api batchCreate") {
+			examples = append(examples, strings.TrimPrefix(line, "// "))
+		}
+	}
+	if len(examples) < 3 {
+		t.Fatal("missing CRUD selection examples")
+	}
+	variants := parseGenerationSource(t, strings.Join(examples, "\n"), "origin/demo/variants.luxo")
+	if result := semantic.AnalyzeModules([]*ast.File{variants}); len(result.Errors) > 0 {
+		t.Errorf("invalid CRUD examples: %v", result.Errors)
+	}
+	file := parseGenerationSource(t, string(source), "origin/demo/main.luxo")
+	user := semantic.AnalyzeModules([]*ast.File{file}).Types["User"]
+	if user == nil {
+		t.Fatal("missing User model")
+	}
+	for field, directive := range map[string]string{"name": "notBlank", "email": "email", "password": "minLength", "phone": "pattern"} {
+		if f := user.LookupField(field); f == nil || !slices.Contains(f.Directives, directive) {
+			t.Errorf("User.%s must enforce @%s on writes", field, directive)
+		}
+	}
+}
+
+func TestEditorDemoChecksGeneratesAndBuilds(t *testing.T) {
+	source, err := os.ReadFile("../../editors/vscode/examples/demo.luxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies, err := os.ReadFile("../../editors/vscode/examples/luxo.cache.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enterCacheGenerationScratch(t)
+	configureGeneratedModuleWorkspace(t)
+	t.Setenv("LUXO_EVENT_BACKEND", "memory")
+	t.Setenv("LUXO_CACHE_BACKEND", "memory")
+	if err := os.Mkdir("origin", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("origin/main.luxo", source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("luxo.cache.json", policies, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if report := checkProject("", false); !report.OK {
+		var output bytes.Buffer
+		if err := report.write(&output, false); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("editor demo check failed:\n%s", output.String())
+	}
+	if output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
+		t.Fatalf("editor demo generation failed: %v\n%s", err, output)
+	}
+	command := exec.CommandContext(t.Context(), "go", "build", "./service/...", "./lucis/...")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("editor demo generated Go did not build: %v\n%s", err, output)
+	}
+}
+
 func TestModuleGenerationPreservesExternalStoredFields(t *testing.T) {
 	enterCacheGenerationScratch(t)
 	configureGeneratedModuleWorkspace(t)

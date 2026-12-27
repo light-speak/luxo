@@ -379,7 +379,11 @@ func (g *GeneratorContext) writeStreamImports(b *strings.Builder, streams []stre
 		b.WriteString("\t\"fmt\"\n")
 	}
 	writeScalarTypeImports(b, body)
-	writeOptionalStandardImports(b, packages, "math", "sync")
+	writeOptionalStandardImports(b, packages, "math", "strconv", "sync")
+	writeRuntimeMathImport(b, packages)
+	if packages.has("convert") {
+		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/convert\"\n")
+	}
 	if packages.has("lux") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux\"\n")
 	}
@@ -771,7 +775,7 @@ func extractMatcherExpr(body *ast.Block) ast.Expr {
 func collectItFields(expr ast.Expr) []string {
 	var fields []string
 	seen := make(map[string]bool)
-	walkExpr(expr, func(e ast.Expr) {
+	ast.WalkExpr(expr, func(e ast.Expr) {
 		if me, ok := e.(*ast.MemberExpr); ok {
 			if ident, ok := me.Object.(*ast.Ident); ok && ident.Name == "it" {
 				if !seen[me.Field] {
@@ -791,7 +795,7 @@ func collectStreamParams(expr ast.Expr, params []*ast.ParamDecl) []*ast.ParamDec
 	}
 	seen := make(map[string]bool)
 	var result []*ast.ParamDecl
-	walkExpr(expr, func(candidate ast.Expr) {
+	ast.WalkExpr(expr, func(candidate ast.Expr) {
 		ident, ok := candidate.(*ast.Ident)
 		if !ok || seen[ident.Name] {
 			return
@@ -804,28 +808,6 @@ func collectStreamParams(expr ast.Expr, params []*ast.ParamDecl) []*ast.ParamDec
 		result = append(result, param)
 	})
 	return result
-}
-
-// walkExpr recursively walks an expression tree calling fn on each node.
-func walkExpr(expr ast.Expr, fn func(ast.Expr)) {
-	if expr == nil {
-		return
-	}
-	fn(expr)
-	switch e := expr.(type) {
-	case *ast.BinaryExpr:
-		walkExpr(e.Left, fn)
-		walkExpr(e.Right, fn)
-	case *ast.UnaryExpr:
-		walkExpr(e.Value, fn)
-	case *ast.MemberExpr:
-		walkExpr(e.Object, fn)
-	case *ast.CallExpr:
-		walkExpr(e.Func, fn)
-		for _, arg := range e.Args {
-			walkExpr(arg.Value, fn)
-		}
-	}
 }
 
 // compileStreamExpr compiles a boolean expression to Go code.

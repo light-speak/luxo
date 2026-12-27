@@ -10,14 +10,14 @@ import (
 
 // Evaluate a nullable value once and keep its fallback lazy, including failures.
 func (c *compiler) compileDefaultExpr(expr *ast.ElvisExpr) string {
-	result := &ast.TypeRef{Name: expr.GetTypeTag(), Nullable: expr.IsNullable(), IsList: expr.IsListType()}
+	result := c.valueTypeRef(expr)
 	if isNullLiteral(expr.Left) {
 		return c.compileDefaultFallback(expr, result)
 	}
 	thrown, throws := expr.Right.(*ast.UnaryExpr)
 	throws = throws && thrown.Op == "throw"
-	if await, ok := expr.Left.(*ast.AwaitExpr); ok && await.GetTypeTag() == "null" {
-		c.compileAwaitValue(await, nil)
+	if isStaticallyNull(expr.Left) {
+		c.compileExpr(expr.Left)
 		if throws {
 			c.writeConditionalThrow("true", thrown.Value)
 			return "nil"
@@ -41,7 +41,7 @@ func (c *compiler) compileDefaultExpr(expr *ast.ElvisExpr) string {
 	name := fmt.Sprintf("_default%d", sub.resultTmp)
 	sub.write("%s := %s", name, left)
 	sub.write("if %s != nil {", name)
-	if !expr.IsNullable() && !expr.Left.IsListType() && c.models[expr.Left.GetTypeTag()] == nil {
+	if !expr.IsNullable() && !expr.Left.IsListType() && expr.Left.GetTypeTag() != "Channel" && c.models[expr.Left.GetTypeTag()] == nil {
 		sub.writeValueCompletion("\t", "*"+name)
 	} else {
 		sub.indent += "\t"
@@ -53,7 +53,7 @@ func (c *compiler) compileDefaultExpr(expr *ast.ElvisExpr) string {
 	right := sub.compileMaterializedValue(expr.Right, result)
 	right = sub.pageBranchValue(page, expr.Right, right)
 	sub.writeValueCompletion("", right)
-	return c.finishValueClosure(sub, compiledFunctionGoType(result, c.models), sub.b.String())
+	return c.finishValueClosure(sub, c.scopedValueGoType(result), sub.b.String())
 }
 
 func (c *compiler) compileDefaultFallback(expr *ast.ElvisExpr, result *ast.TypeRef) string {
@@ -69,7 +69,7 @@ func (c *compiler) compileThrowDefault(expr *ast.ElvisExpr, failure ast.Expr) st
 	value := c.compileMaterializedValue(expr.Left, nil)
 	c.write("%s := %s", name, value)
 	c.writeConditionalThrow(name+" == nil", failure)
-	if !expr.IsNullable() && !expr.Left.IsListType() && c.models[expr.Left.GetTypeTag()] == nil {
+	if !expr.IsNullable() && !expr.Left.IsListType() && expr.Left.GetTypeTag() != "Channel" && c.models[expr.Left.GetTypeTag()] == nil {
 		return "(*" + name + ")"
 	}
 	return name
@@ -108,7 +108,7 @@ func nullableNullCondition(ref *ast.TypeRef, value string) string {
 
 // Nullable roots wrap the complete value, not its fields or list elements.
 func (c *compiler) compileNullableReturn(value ast.Expr, expected *ast.TypeRef) {
-	if value.GetTypeTag() == "null" || isNullLiteral(value) {
+	if isStaticallyNull(value) {
 		if !isNullLiteral(value) {
 			if expression := c.compileExpectedExpr(value, expected); expression != "nil" {
 				c.write("_ = %s", expression)
@@ -146,13 +146,13 @@ func (c *compiler) compileNullableResult(name string, value ast.Expr, expected *
 	}
 	actual := *expected
 	actual.Nullable = value.IsNullable()
-	c.write("var %s %s = %s", name, compiledFunctionGoType(&actual, c.models), expression)
+	c.write("var %s %s = %s", name, c.scopedValueGoType(&actual), expression)
 }
 
 // Preserve the declared nullable representation without evaluating a value twice.
 func (c *compiler) compileAssignedValue(value ast.Expr, expected *ast.TypeRef) string {
 	expression := c.compileMaterializedValue(value, expected)
-	if expected == nil || !expected.Nullable || value.IsNullable() || expression == "nil" {
+	if expected == nil || !expected.Nullable || nullableChannelType(expected) || value.IsNullable() || expression == "nil" {
 		return expression
 	}
 	if expected.IsList {
@@ -298,12 +298,15 @@ func (c *compiler) compileSafeAccessValue(member *ast.MemberExpr, call *ast.Call
 	sub.indent = c.indent + "\t"
 	sub.resultTmp++
 	name := "_safeReceiver" + strconv.Itoa(sub.resultTmp)
-	receiver := &ast.TypeRef{Name: member.Object.GetTypeTag(), IsList: member.Object.IsListType(), Nullable: member.Object.IsNullable()}
+	receiver := c.valueTypeRef(member.Object)
 	sub.compileNullableResult(name, member.Object, receiver)
 	if receiver.Nullable {
 		sub.writeConditionalValue(name+" == nil", "nil")
 	}
 	valueType := valType{name: receiver.Name, isList: receiver.IsList, nullable: receiver.Nullable, isModel: c.models[receiver.Name] != nil}
+	if len(receiver.TypeArgs) > 0 {
+		valueType.typeRef = receiver
+	}
 	if member.DeclaredField {
 		if ident, ok := member.Object.(*ast.Ident); ok {
 			valueType.sealedTag = c.vars[ident.Name].sealedTag
@@ -326,6 +329,7 @@ func (c *compiler) compileSafeAccessValue(member *ast.MemberExpr, call *ast.Call
 		propagation.Value = expression
 		propagation.NullableTag = unwrap.ResultValueNullable
 		expression = &propagation
+		source = unwrap
 	}
 	if sub.isModelQuery(expression) {
 		sub.resultTmp++
@@ -334,10 +338,11 @@ func (c *compiler) compileSafeAccessValue(member *ast.MemberExpr, call *ast.Call
 		sub.compileNullableResult(queryName, expression, queryType)
 		expression = &ast.Ident{Name: queryName, TypeTagged: ast.TypeTagged{TypeTag: queryType.Name, ListTypeTag: queryType.IsList, NullableTag: queryType.Nullable}}
 	}
-	result := &ast.TypeRef{Name: expression.GetTypeTag(), IsList: expression.IsListType(), Nullable: true}
-	value := sub.compileAssignedValue(expression, result)
+	result := *c.valueTypeRef(source)
+	result.Nullable = true
+	value := sub.compileAssignedValue(expression, &result)
 	sub.writeValueCompletion("", value)
-	return c.finishValueClosure(sub, compiledFunctionGoType(result, c.models), sub.b.String())
+	return c.finishValueClosure(sub, c.scopedValueGoType(&result), sub.b.String())
 }
 
 // A non-null empty Go slice must not become null when lifted to a nullable list.

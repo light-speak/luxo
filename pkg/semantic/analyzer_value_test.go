@@ -3,7 +3,7 @@ package semantic
 import "testing"
 
 func TestStaticNullWhenResolvesTypePatterns(t *testing.T) {
-	for _, subject := range []string{"null", "await { null }"} {
+	for _, subject := range []string{"null", "await { null }", "transaction { null }", "when { true -> null else -> null }"} {
 		t.Run(subject, func(t *testing.T) {
 			base := "fn probe(): Int { return when (" + subject + ") { is "
 			end := " -> 1 null -> 2 else -> 3 } }"
@@ -11,6 +11,33 @@ func TestStaticNullWhenResolvesTypePatterns(t *testing.T) {
 			expectError(t, analyze(t, base+"MissingEntry"+end), "MissingEntry")
 		})
 	}
+}
+
+func TestDuplicateWhenValues(t *testing.T) {
+	for _, sample := range []struct{ kind, first, second string }{
+		{"Int", "01", "1"},
+		{"Int", "-1", "-01"},
+		{"Int", "1 + 1", "2"},
+		{"Duration", "1s", "1000ms"},
+		{"Float", "1.0", "1.00"},
+		{"Float", "-0.0", "0.0"},
+		{"Boolean", "true", "true"},
+		{"String", `"two"`, `"two"`},
+		{"String?", "null", "null"},
+		{"Color", "Color.RED", "Color.RED"},
+	} {
+		t.Run(sample.kind+sample.first, func(t *testing.T) {
+			source := "enum Color { RED BLUE } fn choose(value: " + sample.kind + "): Int { return when(value) {\n" + sample.first + " -> 1\n" + sample.second + " -> 2\nelse -> 3 } }"
+			result := analyze(t, source)
+			expectError(t, result, "duplicate when value")
+			if len(result.Errors) != 1 || result.Errors[0].Pos.Line != 3 {
+				t.Fatalf("wrong branch: %v", result.Errors)
+			}
+		})
+	}
+	expectNoErrors(t, analyze(t, `fn choose(n: Int, m: Int): Int {
+  return when(n) { 1 -> 1 m -> 2 m -> 3 else -> 4 }
+}`))
 }
 
 func TestWhenRejectsIncompatibleGenericBlocks(t *testing.T) {

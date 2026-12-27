@@ -79,6 +79,21 @@ func TestQueryCompletionRequiresKeyForInstanceWrites(t *testing.T) {
 	checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{"name", "save", "update", "delete"}, nil)
 }
 
+func TestLoadCompletionDistinguishesModelFromRowsAndBuilders(t *testing.T) {
+	server, doc, pos := relationFixture(t, "model Record @noTime { key: String @id } fn lookup() { Record.| }")
+	items := server.getCompletions(doc, pos)
+	checkQueryCompletionLabels(t, items, []string{"find", "load"}, nil)
+	for _, item := range items {
+		if item.Label == "find" && strings.Contains(item.Detail, "id:") {
+			t.Fatal("find completion hardcodes a nonexistent id column")
+		}
+	}
+	for _, receiver := range []string{"item", "Record.where(key: \"x\")"} {
+		server, doc, pos = relationFixture(t, "model Record @noTime { key: String @id } fn lookup(item: Record) { "+receiver+".| }")
+		checkQueryCompletionLabels(t, server.getCompletions(doc, pos), nil, []string{"load"})
+	}
+}
+
 func TestLoopRowCompletion(t *testing.T) {
 	for _, test := range []struct {
 		name, source string
@@ -294,6 +309,36 @@ func TestQueryHoverDoesNotAdvertiseUnsupportedPagination(t *testing.T) {
 		if desc := builtinFunctionDescription(method); !strings.Contains(desc, "order:") {
 			t.Errorf("%s hover lacks named sorting: %q", method, desc)
 		}
+	}
+}
+
+func TestEditorHintsMatchExecutableDeclarations(t *testing.T) {
+	checkQueryCompletionLabels(t, getCollectionMethodCompletions(),
+		[]string{"filter", "joinToString", "size", "any"},
+		[]string{"count", "all", "firstOrNull", "groupBy", "first", "last", "distinct", "flatten", "take", "drop"})
+	for _, name := range []string{"firstOrNull", "last", "distinct"} {
+		if desc := memberMethodDescription(name); desc != "" {
+			t.Errorf("unsupported list method %q advertised: %q", name, desc)
+		}
+	}
+	for _, name := range []string{"first", "count"} {
+		if desc := memberMethodDescription(name); !strings.Contains(desc, name+"()") {
+			t.Errorf("expected query syntax for %q, got %q", name, desc)
+		}
+	}
+	for _, name := range []string{"aggregate", "raw", "groupBy"} {
+		if desc := builtinFunctionDescription(name); desc != "" {
+			t.Errorf("unsupported top-level call %q advertised: %q", name, desc)
+		}
+	}
+	if desc := memberMethodDescription("groupBy"); !strings.Contains(desc, ".select {") || !strings.Contains(desc, "group.key") {
+		t.Errorf("missing grouped query projection: %q", desc)
+	}
+	for _, snippets := range []bool{false, true} {
+		checkQueryCompletionLabels(t, getKeywordCompletions("us", snippets), nil, []string{"use"})
+	}
+	if desc := keywordDescription("use"); !strings.Contains(desc, "does not import") || !strings.Contains(desc, "不会导入") {
+		t.Errorf("missing import limitation: %q", desc)
 	}
 }
 

@@ -120,6 +120,11 @@ func (a *loadDemandAnalysis) consumeEquality(origins []loadOrigin, seen map[*loa
 }
 
 func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
+	if member, block := scopeLetBlock(call); block != nil {
+		origins := a.expression(member.Object)
+		a.presence(origins)
+		return a.conditionalBlock(block.Body, lambdaOriginBindings(block, origins), true, false)
+	}
 	if isLoadObjectConstructor(call) {
 		return a.constructedObject(call)
 	}

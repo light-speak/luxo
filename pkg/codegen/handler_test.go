@@ -2107,27 +2107,35 @@ func TestBodyContainsAwait(t *testing.T) {
 	}
 }
 
+func transactionCallFixture() *ast.CallExpr {
+	return &ast.CallExpr{
+		Func: &ast.Ident{Name: "transaction"},
+		Args: []*ast.NamedArg{{Value: &ast.LambdaExpr{Body: &ast.Block{}}}},
+	}
+}
+
 func TestBodyContainsTransaction(t *testing.T) {
 	if bodyContainsTransaction(nil) {
 		t.Error("nil block should return false")
 	}
 	// ExprStmt with transaction call
 	block := &ast.Block{Stmts: []ast.Stmt{
-		&ast.ExprStmt{Expr: &ast.CallExpr{
-			Func: &ast.Ident{Name: "transaction"},
-		}},
+		&ast.ExprStmt{Expr: transactionCallFixture()},
 	}}
 	if !bodyContainsTransaction(block) {
 		t.Error("should detect transaction ExprStmt")
 	}
 	// ValStmt with transaction call
 	block2 := &ast.Block{Stmts: []ast.Stmt{
-		&ast.ValStmt{Name: "result", Value: &ast.CallExpr{
-			Func: &ast.Ident{Name: "transaction"},
-		}},
+		&ast.ValStmt{Name: "result", Value: transactionCallFixture()},
 	}}
 	if !bodyContainsTransaction(block2) {
 		t.Error("should detect transaction ValStmt")
+	}
+	// A declared function called transaction can take zero arguments.
+	call := &ast.CallExpr{Func: &ast.Ident{Name: "transaction"}}
+	if bodyContainsTransaction(&ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: call}}}) {
+		t.Error("ordinary function call introduced a database dependency")
 	}
 	// ExprStmt with non-transaction call
 	block3 := &ast.Block{Stmts: []ast.Stmt{

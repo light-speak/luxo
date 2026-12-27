@@ -2741,7 +2741,7 @@ api test(): Duration {
 func TestNullLiteral(t *testing.T) {
 	result := analyze(t, `
 api test(): String {
-  val x = null
+  val x: String? = null
   "hello"
 }
 `)
@@ -3241,14 +3241,28 @@ func TestValuesShadowTypeNames(t *testing.T) {
 	expectNoErrors(t, analyze(t, `fn probe(Int: String): String { return Int.d }`))
 }
 
-func TestMyMethodCall(t *testing.T) {
-	result := analyze(t, `
-api test(): String @auth {
-  val user = my.load(name, role)
-  "done"
-}
-`)
-	expectNoErrors(t, result)
+func TestIdentityLoadRequiresAnExplicitModelRead(t *testing.T) {
+	for _, subject := range []string{
+		"",
+		`model User @noTime @withAuth(stores: [name]) { id: Int @id name: String }`,
+		`model User @noTime @withAuth(stores: [id, name]) { id: Int @id name: String }`,
+	} {
+		source := subject + "\napi test(): String @auth { val user = my.load(name, role) return \"done\" }"
+		result := analyze(t, source)
+		if len(result.Errors) != 1 || result.Errors[0].Pos.Offset != strings.Index(source, ".load") {
+			t.Fatalf("expected one error on the unsupported load member, got %v", result.Errors)
+		}
+		expectError(t, result, "my.load is not supported")
+		expectError(t, result, "Model.load(key)")
+		if strings.Contains(result.Errors[0].Message, "my.id") {
+			t.Fatalf("diagnostic assumed a model key in the identity: %s", result.Errors[0].Message)
+		}
+	}
+	expectError(t, analyze(t, `api test(): String { val user = my.load(name) return "done" }`), "my requires an authenticated API scope")
+	expectNoErrors(t, analyze(t, `
+model User @noTime @withAuth(stores: [id]) { id: Int @id name: String }
+api test(): String @auth { val user = User.load(my.id) ?: throw error.NotFound return user.name }
+`))
 }
 
 func TestMyIdAccess(t *testing.T) {
@@ -3673,5 +3687,18 @@ func TestPrimaryKeyLoadReturnsNullableModel(t *testing.T) {
 	call := result.Files[0].APIs[0].Body.Stmts[0].(*ast.ReturnStmt).Value
 	if !call.IsNullable() || call.IsListType() {
 		t.Fatal("primary load has wrong nullable/list flags")
+	}
+}
+
+func TestOrdinaryWhenTypePatternRequiresAValueAndKnownType(t *testing.T) {
+	for _, sample := range []struct{ source, diagnostic string }{
+		{`fn selectValue(): Int { return when { is Int -> 1 else -> 0 } }`, "an 'is' pattern requires a when subject"},
+		{`fn selectValue(value: Int?): Int { return when (value) { is Missing -> 1 else -> 0 } }`, "unknown type after 'is'"},
+		{`model Item @noTime { id: Int @id }
+fn selectValue(): Int { return when (Item) { is Item -> 1 else -> 0 } }`, "expected a value before 'is'"},
+	} {
+		t.Run(sample.source, func(t *testing.T) {
+			expectError(t, analyze(t, sample.source), sample.diagnostic)
+		})
 	}
 }

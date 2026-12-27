@@ -5,6 +5,64 @@ import (
 	"testing"
 )
 
+func TestIntegerListUsesOneOutputBuffer(t *testing.T) {
+	bytes := make([]byte, 4096)
+	for i := range bytes {
+		bytes[i] = byte(i)
+	}
+	values := []int64{gomath.MinInt64, -9999, -100, -10, -1, 0, 9, 10, 99, 100, 255, 999, 1000, gomath.MaxInt64}
+	checkIntegerListBuffer(t, values)
+	checkIntegerListBuffer(t, bytes)
+	for i := range bytes {
+		bytes[i] = 255
+	}
+	checkIntegerListBuffer(t, bytes)
+	clear(bytes)
+	checkIntegerListBuffer(t, bytes)
+}
+
+func checkIntegerListBuffer[T byte | int64](t *testing.T, values []T) {
+	t.Helper()
+	var got string
+	allocs := testing.AllocsPerRun(10, func() { got = IntegerListToString(values) })
+	if got != ToString(values) {
+		t.Fatalf("format changed for %d %T elements", len(values), values[0])
+	}
+	if allocs > 1 {
+		t.Errorf("formatting %d %T elements used %g allocations, want at most one", len(values), values[0], allocs)
+	}
+}
+
+func TestListToString(t *testing.T) {
+	for _, values := range [][]int64{nil, {}, {0}, {-3, 4, gomath.MinInt64}, {gomath.MaxInt64}} {
+		if got, want := ListToString(values, IntToString), ToString(values); got != want {
+			t.Fatalf("format %v: got %q, want %q", values, got, want)
+		}
+		if got, want := IntegerListToString(values), ToString(values); got != want {
+			t.Fatalf("format %v: got %q, want %q", values, got, want)
+		}
+	}
+	if got := IntegerListToString([]byte{0, 8, 255}); got != "[0 8 255]" {
+		t.Fatal(got)
+	}
+	floats := []float64{0, gomath.Copysign(0, -1), 1000000, gomath.SmallestNonzeroFloat64, gomath.MaxFloat64, gomath.NaN(), gomath.Inf(1)}
+	if got, want := FloatListToString(floats), ToString(floats); got != want {
+		t.Fatalf("float list: got %q, want %q", got, want)
+	}
+}
+
+func TestNullablePreservesZeroAndDistinguishesFailedConversions(t *testing.T) {
+	if got := Nullable(StringToInt("0")); got == nil || *got != 0 {
+		t.Fatalf("zero integer: got %v", got)
+	}
+	if got := Nullable(StringToFloat("3.5")); got == nil || *got != 3.5 {
+		t.Fatalf("valid float: got %v", got)
+	}
+	if Nullable(StringToInt("1.5")) != nil || Nullable(StringToFloat("x")) != nil {
+		t.Fatal("invalid input must produce null")
+	}
+}
+
 func TestToString(t *testing.T) {
 	tests := []struct {
 		input any

@@ -488,10 +488,16 @@ func (p *Parser) parseWhenExpr(pos token.Position) ast.Expr {
 
 	p.expect(token.LBrace)
 	for !p.check(token.RBrace) && !p.isEOF() {
+		if when.Else != nil {
+			p.error("when cannot have a branch after else / when 的 else 之后不能再写分支")
+		}
 		// else -> ...
 		if p.match(token.Else) {
 			p.expect(token.Arrow)
-			when.Else = p.parseWhenBody()
+			body := p.parseWhenBody()
+			if when.Else == nil {
+				when.Else = body
+			}
 			continue
 		}
 
@@ -529,7 +535,7 @@ func (p *Parser) parseWhenBody() ast.Expr {
 	if !p.check(token.Arrow) {
 		return body
 	}
-	// A bare value can absorb a parenthesized condition as a call. The next
+	// A bare value can absorb a call or a subtraction from the next line. The next
 	// arrow disambiguates the arms. Keep the longest complete preceding value
 	// so a multiline call before the new condition stays part of that value.
 	boundary := whenArmBoundary(p.tokens[start:p.pos])
@@ -568,7 +574,7 @@ func (p *Parser) probeWhenArm(start, end int) (ast.Expr, []Error, bool) {
 func whenArmBoundary(tokens []token.Token) int {
 	boundary, depth := -1, 0
 	for i, current := range tokens {
-		if depth == 0 && current.Type == token.LParen && i > 0 {
+		if depth == 0 && i > 0 && (current.Type == token.LParen || current.Type == token.Minus) {
 			previous := tokens[i-1]
 			if current.Pos.Line > previous.Pos.Line && canEndWhenValue(previous.Type) {
 				boundary = i

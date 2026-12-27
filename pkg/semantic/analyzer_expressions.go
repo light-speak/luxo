@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/token"
 )
@@ -80,7 +81,7 @@ func (a *Analyzer) recordCheckedExpression(expr ast.Expr, resolved *ResolvedType
 				a.checkIntegerConstant(expr)
 			}
 		}
-		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && a.resultOperand == 0 {
+		if resolved.Kind == TypeGeneric && resolved.Name == "Result" && expr != a.callTarget && expr != a.resultOperand {
 			a.addError(expr.GetPos(), "Result<T> must be consumed directly with '?' / Result<T> 必须直接使用 '?' 解包")
 		}
 	} else if a.inScopeWhere || expr.IsQueryBuilderType() {
@@ -101,7 +102,7 @@ func (a *Analyzer) checkCompositeExpr(expr ast.Expr, scope *Scope) (resolved *Re
 	case *ast.RangeExpr:
 		resolved = a.checkRangeExpr(e, scope)
 	case *ast.TransactionExpr:
-		resolved = a.checkTransactionExpr(e, scope)
+		resolved = a.checkTransactionBlock(e.Body, scope, e.Pos, true)
 	case *ast.TemplateString:
 		resolved = a.checkTemplateString(e, scope)
 	case *ast.YieldExpr:
@@ -132,6 +133,10 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 		}
 		if isVoidResult(actual) {
 			a.addError(item.GetPos(), "void operation cannot be a list element / 无返回值操作不能作为列表元素")
+			continue
+		}
+		if actual.Kind == TypeQueryBuilder {
+			a.addError(item.GetPos(), "query builder cannot be a list element / 查询构建器不能作为列表元素")
 			continue
 		}
 		if actual.Kind == TypeUnknown && actual.Name == "null" {
@@ -313,6 +318,15 @@ func (a *Analyzer) resolvedExprType(expr ast.Expr) *ResolvedType {
 	}
 	if generic := a.genericExprTypes[expr]; generic != nil {
 		return generic
+	}
+	if expr.IsQueryBuilderType() {
+		model := a.types[ast.QueryReceiverModelName(expr)]
+		if model == nil || model.Kind != TypeModel {
+			return nil
+		}
+		builder := queryBuilderType(tag, model)
+		builder.Nullable = expr.IsNullable()
+		return builder
 	}
 	base := a.types[tag]
 	if base == nil {
@@ -498,15 +512,6 @@ func (a *Analyzer) checkRangeExpr(e *ast.RangeExpr, scope *Scope) *ResolvedType 
 	return intType.AsList()
 }
 
-func (a *Analyzer) checkTransactionExpr(e *ast.TransactionExpr, scope *Scope) *ResolvedType {
-	childScope := scope.Child()
-	prev := a.inTransaction
-	a.inTransaction = true
-	a.checkIsolatedLoopBlock(e.Body, childScope)
-	a.inTransaction = prev
-	return nil
-}
-
 func (a *Analyzer) checkTemplateString(e *ast.TemplateString, scope *Scope) *ResolvedType {
 	for _, part := range e.Parts {
 		typ := a.checkExpr(part, scope)
@@ -514,7 +519,7 @@ func (a *Analyzer) checkTemplateString(e *ast.TemplateString, scope *Scope) *Res
 			a.addError(part.GetPos(), "template interpolation requires a non-null scalar or enum, got '%s'; convert explicitly to String / 模板插值要求非空标量或枚举，得到 '%s'；请显式转换为 String", formatResolvedType(typ), formatResolvedType(typ))
 		}
 	}
-	return &ResolvedType{Kind: TypeString, Name: "String"}
+	return a.types["String"]
 }
 
 func templateScalar(typ *ResolvedType) bool {
@@ -566,6 +571,9 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
 		if sym.queryBounds == offsetWindow {
 			a.invalidateSharedOffset(e, sym)
 		}
+		if a.asyncCaptureBoundary != nil {
+			return a.checkAsyncCapture(e, scope, sym.Type)
+		}
 		return sym.Type
 	}
 	if typ, ok := a.types[e.Name]; ok {
@@ -605,8 +613,8 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 			return resolved
 		}
 	}
-	if a.checkBuiltinNamespaceMember(e, scope) {
-		return nil
+	if result, handled := a.checkBuiltinNamespaceMember(e, scope); handled {
+		return result
 	}
 	objType, binding := a.checkExprBinding(e.Object, scope)
 	if objType == nil {
@@ -654,15 +662,22 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 }
 
 // Namespace syntax does not override local bindings or authenticated identity.
-func (a *Analyzer) checkBuiltinNamespaceMember(expression *ast.MemberExpr, scope *Scope) bool {
+func (a *Analyzer) checkBuiltinNamespaceMember(expression *ast.MemberExpr, scope *Scope) (*ResolvedType, bool) {
 	name, ok := expression.Object.(*ast.Ident)
 	if !ok || name.Name == "my" || !isBuiltinOp(name.Name) || scope.Lookup(name.Name) != nil {
-		return false
+		return nil, false
+	}
+	if builtin.UtilityNamespace(name.Name) {
+		return a.checkUtilityMember(expression, name.Name), true
+	}
+	if builtin.TransportNamespace(name.Name) {
+		a.checkTransportNamespaceMember(expression, name.Name)
+		return nil, true
 	}
 	if name.Name == "error" && !isBuiltinErrorName(expression.Field) {
 		a.addError(expression.Pos, "unknown built-in error '%s' / 未知内建错误 '%s'", expression.Field, expression.Field)
 	}
-	return true
+	return nil, true
 }
 
 func isDebugNamespace(member *ast.MemberExpr, receiver *ResolvedType, scope *Scope) bool {
@@ -700,6 +715,9 @@ func (a *Analyzer) warnStringContains(e *ast.MemberExpr, objType *ResolvedType) 
 // resolveMemberMethod checks lexically proven sealed fields and built-in members.
 // Returns (result, true) if resolved, (nil, false) if it should fall through to field access.
 func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *ResolvedType, scope *Scope) (*ResolvedType, bool) {
+	if e.Field == "let" && a.callTarget == e {
+		return nil, true
+	}
 	if hasSealedPayloadView(binding) && binding.Fields[e.Field] != nil {
 		return a.resolveFieldAccess(e, binding), true
 	}
@@ -746,10 +764,6 @@ func (a *Analyzer) resolveMemberMethod(e *ast.MemberExpr, objType, binding *Reso
 			return nil, true
 		}
 		return a.resolveQueryMethod(e.Field, objType, e, scope), true
-	}
-	// .let scope function — works on any type
-	if e.Field == "let" {
-		return nil, true
 	}
 	return nil, false
 }
@@ -831,6 +845,12 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 	e.ConstructorType = nil
 	if member, ok := e.Func.(*ast.MemberExpr); ok {
 		member.SealedConstructor = false
+		if member.Field == "load" && a.rejectIdentityLoad(member, scope) {
+			return nil
+		}
+	}
+	if result, handled := a.checkStaticBuiltinCall(e, scope); handled {
+		return result
 	}
 	if !a.checkCallTarget(e, scope) {
 		return nil
@@ -870,11 +890,6 @@ func (a *Analyzer) checkCallExpr(e *ast.CallExpr, scope *Scope) *ResolvedType {
 
 	if result, handled := a.checkBuiltinValueCall(e, scope); handled {
 		return result
-	}
-
-	// my.load(field, ...) — field names are not variables, skip checking args
-	if a.isMyMethodCall(e) {
-		return nil
 	}
 
 	if member, ok := e.Func.(*ast.MemberExpr); ok && member.Field == "load" && !member.DeclaredField {
@@ -1032,6 +1047,9 @@ func (a *Analyzer) checkBuiltinValueCall(call *ast.CallExpr, scope *Scope) (*Res
 	if result, handled := a.checkRandomBuiltin(call, scope); handled {
 		return result, true
 	}
+	if member, ok := call.Func.(*ast.MemberExpr); ok && member.Field == "let" {
+		return a.checkScopeLet(call, member, scope), true
+	}
 	name, ok := call.Func.(*ast.Ident)
 	if !ok {
 		return nil, false
@@ -1049,7 +1067,10 @@ func (a *Analyzer) checkBuiltinValueCall(call *ast.CallExpr, scope *Scope) (*Res
 		}
 		return a.types["DateTime"], true
 	case "transaction":
-		return a.checkTransactionCall(call, scope), true
+		if isDeclaredFunctionCall(call, scope) {
+			return nil, false
+		}
+		return a.checkTransactionCall(call, scope, true), true
 	default:
 		return nil, false
 	}
@@ -1352,41 +1373,18 @@ func (a *Analyzer) checkMissingFunctionArguments(call *ast.CallExpr, fn *ast.FnD
 	}
 }
 
-// checkTransactionCall handles transaction { ... } which is parsed as
-// CallExpr(Ident("transaction"), [LambdaExpr]). It sets inTransaction
-// and inherits the enclosing database-query restriction.
-func (a *Analyzer) checkTransactionCall(e *ast.CallExpr, scope *Scope) *ResolvedType {
-	prevTx := a.inTransaction
-	a.inTransaction = true
-	for _, arg := range e.Args {
-		// If the arg is a LambdaExpr, check its body directly without
-		// entering checkLambdaExpr (which would set inLambda=true).
-		if lambda, ok := arg.Value.(*ast.LambdaExpr); ok {
-			childScope := scope.Child()
-			childScope.Define(&Symbol{
-				Name: "it",
-				Kind: SymVariable,
-			})
-			a.checkIsolatedLoopBlock(lambda.Body, childScope)
-		} else {
-			a.checkExpr(arg.Value, scope)
-		}
-	}
-	a.inTransaction = prevTx
-	return nil
-}
-
-// isMyMethodCall returns true if the call is my.load(...) or similar my.xxx() builtin.
-func (a *Analyzer) isMyMethodCall(e *ast.CallExpr) bool {
-	member, ok := e.Func.(*ast.MemberExpr)
-	if !ok {
+// The reserved my receiver exposes claims. Database loads use a model receiver.
+func (a *Analyzer) rejectIdentityLoad(member *ast.MemberExpr, scope *Scope) bool {
+	receiver, ok := member.Object.(*ast.Ident)
+	if !ok || receiver.Name != "my" {
 		return false
 	}
-	ident, ok := member.Object.(*ast.Ident)
-	if !ok {
-		return false
+	if scope.LookupReadOnly(receiver.Name) == nil {
+		a.checkExpr(receiver, scope)
+		return true
 	}
-	return ident.Name == "my"
+	a.addError(member.Pos, "my.load is not supported. Load the model explicitly with Model.load(key) / my.load 不受支持，请使用 Model.load(key) 显式加载模型")
+	return true
 }
 
 // injectCRUDScope creates a child scope with model fields injected for CRUD operations.
@@ -2170,17 +2168,16 @@ func (a *Analyzer) checkUnaryExpr(e *ast.UnaryExpr, scope *Scope) *ResolvedType 
 		e.Value = a.checkThrownValue(e.Value, scope, e.Pos)
 		return nil // throw never returns
 	}
+	previous := a.resultOperand
 	if e.Op == "?" {
-		a.resultOperand++
+		a.resultOperand, _ = e.Value.(*ast.CallExpr)
 	}
 	inner := a.checkExpr(e.Value, scope)
 	if e.Op == "<-" {
 		return a.checkChannelReceive(inner, e.Pos)
 	}
 	if e.Op == "?" {
-		a.resultOperand--
-	}
-	if e.Op == "?" {
+		a.resultOperand = previous
 		if _, ok := e.Value.(*ast.CallExpr); !ok {
 			a.addError(e.Pos, "operator '?' must be applied directly to a Result<T> call / 运算符 '?' 必须直接用于 Result<T> 调用")
 		}
@@ -2294,9 +2291,6 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 	if e.Subject != nil {
 		subjectType = a.checkExpr(e.Subject, scope)
 	}
-	_, awaitedSubject := e.Subject.(*ast.AwaitExpr)
-	literal, literalSubject := e.Subject.(*ast.Literal)
-	staticNullSubject := isNullType(subjectType) && (awaitedSubject || literalSubject && literal.Kind == token.Null)
 	boundSubject, _ := e.Subject.(*ast.Ident)
 	narrowSubject := boundSubject != nil && subjectType != nil && subjectType.Kind == TypeSealed
 	// check duplicate branches
@@ -2307,9 +2301,7 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 				a.addError(e.Pos, "duplicate when branch 'is %s' / 重复的 when 分支 'is %s'", b.IsType, b.IsType)
 			}
 			seenBranches[b.IsType] = true
-			if staticNullSubject {
-				a.resolveNamedType(&ast.TypeRef{Name: b.IsType}, e.Pos, 0)
-			}
+			a.checkWhenTypePattern(e, b.IsType, subjectType, scope)
 		}
 		if b.Condition != nil {
 			a.checkWhenCondition(b.Condition, e.Subject, subjectType, scope)
@@ -2331,6 +2323,9 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 	}
 	if len(seenBranches) != 0 {
 		a.rejectMixedWhenPatterns(e.Branches)
+	}
+	if subjectType != nil && len(e.Branches) > 1 {
+		a.checkDistinctWhenValues(e.Branches)
 	}
 	if e.Else != nil {
 		elseType := a.checkWhenBranch(e.Else, scope, usage)
@@ -2365,6 +2360,9 @@ func (a *Analyzer) checkWhenCondition(condition, subjectExpr ast.Expr, subject *
 }
 
 func (a *Analyzer) mergeWhenBranchType(current, next *ResolvedType, pos token.Position, merged bool) *ResolvedType {
+	if merged && a.rejectQueryBuilderResult(pos, next) {
+		return current
+	}
 	if next == nil {
 		return current
 	}
@@ -2484,7 +2482,7 @@ func (a *Analyzer) checkLambdaExpr(e *ast.LambdaExpr, scope *Scope) *ResolvedTyp
 	previousReturn := a.expectedReturn
 	a.inLambda = true
 	a.expectedReturn = nil
-	a.checkIsolatedLoopBlock(e.Body, childScope)
+	a.checkIsolatedLoopBlock(e.Body, childScope, false)
 	a.inLambda = prev
 	a.expectedReturn = previousReturn
 	return nil

@@ -76,7 +76,11 @@ func TestListsRejectUnimplementedAndQueryMembers(t *testing.T) {
 						access = "?."
 					}
 					source := `model Node @noTime { id: Int @id } type Value { first: Int count: Int } fn probe(values: ` + receiver + `): Int { values` + access + method + suffix + ` return 1 }`
-					expectError(t, analyze(t, source), "has no field")
+					want := "has no field"
+					if method == "let" && suffix == "()" {
+						want = "let requires one block with at most one parameter"
+					}
+					expectError(t, analyze(t, source), want)
 				})
 			}
 		}

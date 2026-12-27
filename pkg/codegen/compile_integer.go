@@ -9,36 +9,33 @@ import (
 )
 
 func checkedIntegerMethod(operator string, left, right ast.Expr) (string, string) {
-	kind := "Int"
-	if !isIntScalar(left) || !isIntScalar(right) {
-		if left == nil || right == nil || left.GetTypeTag() != "Duration" || right.GetTypeTag() != "Duration" || left.IsNullable() || right.IsNullable() || left.IsListType() || right.IsListType() {
-			return "", ""
+	if isIntScalar(left) && isIntScalar(right) {
+		switch operator {
+		case "+":
+			return "AddInt", "Int.+"
+		case "-":
+			return "SubInt", "Int.-"
+		case "*":
+			return "MulInt", "Int.*"
+		case "/":
+			return "DivInt", "Int./"
+		case "%":
+			return "ModInt", "Int.%"
 		}
-		kind = "Duration"
-	}
-	method := ""
-	switch operator {
-	case "+":
-		method = "Add"
-	case "-":
-		method = "Sub"
-	case "*":
-		if kind == "Int" {
-			method = "Mul"
-		}
-	case "/":
-		if kind == "Int" {
-			method = "Div"
-		}
-	case "%":
-		if kind == "Int" {
-			method = "Mod"
-		}
-	}
-	if method == "" {
 		return "", ""
 	}
-	return method + kind, kind + "." + operator
+	if left == nil || right == nil || left.GetTypeTag() != "Duration" || right.GetTypeTag() != "Duration" ||
+		left.IsNullable() || right.IsNullable() || left.IsListType() || right.IsListType() {
+		return "", ""
+	}
+	switch operator {
+	case "+":
+		return "AddDuration", "Duration.+"
+	case "-":
+		return "SubDuration", "Duration.-"
+	default:
+		return "", ""
+	}
 }
 
 func (c *compiler) checkedIntegerCall(method, operation string, arguments ...string) string {
@@ -74,6 +71,13 @@ func checkedIntegerNegationMethod(expression *ast.UnaryExpr) (string, string) {
 		return "NegDuration", "Duration.-"
 	}
 	return "", ""
+}
+
+func checkedDurationUnit(expression *ast.MemberExpr) string {
+	if expression.GetTypeTag() == "Duration" && isIntScalar(expression.Object) {
+		return durationUnits[expression.Field]
+	}
+	return ""
 }
 
 func (c *compiler) compileIntegerNegation(expression *ast.UnaryExpr, value string) (string, bool) {

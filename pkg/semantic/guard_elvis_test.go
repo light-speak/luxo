@@ -23,6 +23,7 @@ func TestElvisBooleanThrowRequiresExplicitIf(t *testing.T) {
 }
 
 func TestElvisKeepsNullableBooleanPresenceAndDefault(t *testing.T) {
+	expectNoErrors(t, analyze(t, `fn constantFallback(): String { return null ?: "default" }`))
 	source := `api guard(value: Boolean?): Boolean {
   value ?: throw error.Conflict
   return value

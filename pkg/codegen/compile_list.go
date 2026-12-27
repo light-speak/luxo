@@ -227,7 +227,7 @@ func (c *compiler) compileListItems(e *ast.ListExpr, goType string, modelElement
 	items := make([]string, 0, len(e.Items))
 	lastEffect := -1
 	for index := len(e.Items) - 1; index >= 0; index-- {
-		if expressionMayHaveEffects(e.Items[index]) {
+		if expressionNeedsOrderedEvaluation(e.Items[index]) {
 			lastEffect = index
 			break
 		}
@@ -245,43 +245,62 @@ func (c *compiler) compileListItems(e *ast.ListExpr, goType string, modelElement
 	return goType + "{" + strings.Join(items, ", ") + "}"
 }
 
-// Earlier operands must be retained before this argument emits side effects.
+// Earlier operands must be retained before this argument emits effects or checks.
 func lastEffectfulArgument(arguments []*ast.NamedArg) int {
 	for index := len(arguments) - 1; index >= 0; index-- {
-		if expressionMayHaveEffects(arguments[index].Value) {
+		if expressionNeedsOrderedEvaluation(arguments[index].Value) {
 			return index
 		}
 	}
 	return -1
 }
 
-// Calls and control-flow expressions may emit statements before their Go value.
+// Await planning can execute checked integer and duration arithmetic within a phase.
 func expressionMayHaveEffects(expr ast.Expr) bool {
+	return expressionEffects(expr, false)
+}
+
+// Arithmetic error guards must run after earlier operands, even without blocking.
+func expressionNeedsOrderedEvaluation(expr ast.Expr) bool {
+	return expressionEffects(expr, true)
+}
+
+func expressionEffects(expr ast.Expr, includeIntegerChecks bool) bool {
 	switch value := expr.(type) {
 	case *ast.Literal, *ast.Ident:
 		return false
 	case *ast.MemberExpr:
-		return memberMayHaveEffects(value)
+		return memberMayHaveEffects(value, includeIntegerChecks)
 	case *ast.BinaryExpr:
 		if value.Op == "in" && value.Left == nil {
-			return expressionMayHaveEffects(value.Right)
+			return expressionEffects(value.Right, includeIntegerChecks)
+		}
+		if includeIntegerChecks {
+			if method, _ := checkedIntegerMethod(value.Op, value.Left, value.Right); method != "" {
+				return true
+			}
 		}
 		if value.Left.GetTypeTag() == "Decimal" && value.Right.GetTypeTag() == "Decimal" && decimalArithmeticMethod(value.Op) != "" {
 			return true
 		}
-		return value.Op == "<-" || expressionMayHaveEffects(value.Left) || expressionMayHaveEffects(value.Right)
+		return value.Op == "<-" || expressionEffects(value.Left, includeIntegerChecks) || expressionEffects(value.Right, includeIntegerChecks)
 	case *ast.UnaryExpr:
-		return value.Op != "+" && value.Op != "-" && value.Op != "!" || expressionMayHaveEffects(value.Value)
+		if includeIntegerChecks {
+			if method, _ := checkedIntegerNegationMethod(value); method != "" {
+				return true
+			}
+		}
+		return value.Op != "+" && value.Op != "-" && value.Op != "!" || expressionEffects(value.Value, includeIntegerChecks)
 	case *ast.ListExpr:
 		for _, item := range value.Items {
-			if expressionMayHaveEffects(item) {
+			if expressionEffects(item, includeIntegerChecks) {
 				return true
 			}
 		}
 		return false
 	case *ast.ObjectExpr:
 		for _, field := range value.Fields {
-			if expressionMayHaveEffects(field.Value) {
+			if expressionEffects(field.Value, includeIntegerChecks) {
 				return true
 			}
 		}
@@ -291,8 +310,8 @@ func expressionMayHaveEffects(expr ast.Expr) bool {
 	}
 }
 
-func memberMayHaveEffects(value *ast.MemberExpr) bool {
-	if value.SafeCall {
+func memberMayHaveEffects(value *ast.MemberExpr, includeIntegerChecks bool) bool {
+	if value.SafeCall || includeIntegerChecks && checkedDurationUnit(value) != "" {
 		return true
 	}
 	if ident, ok := value.Object.(*ast.Ident); ok && ident.Name == "my" {
@@ -301,7 +320,7 @@ func memberMayHaveEffects(value *ast.MemberExpr) bool {
 	if builtin.IsDebugProperty(value) {
 		return true
 	}
-	return expressionMayHaveEffects(value.Object)
+	return expressionEffects(value.Object, includeIntegerChecks)
 }
 
 // Capture a value before later operands can mutate the storage it reads.

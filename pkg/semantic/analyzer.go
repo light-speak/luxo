@@ -172,9 +172,11 @@ type Analyzer struct {
 	scopeState                 scopeQueryState
 	loopDepth                  int // Explicit loops reachable in the current execution scope.
 	scopeModel                 *ResolvedType
-	callTarget                 ast.Expr // exact callee being checked, not its nested receivers
-	resultOperand              int      // positive while checking the direct operand of Result<T>?
+	callTarget                 ast.Expr      // exact callee being checked, not its nested receivers
+	resultOperand              *ast.CallExpr // only this call can supply the current '?' operand
 	expectedReturn             *ResolvedType
+	letReturns                 []*ast.ReturnStmt
+	asyncCaptureBoundary       *Scope
 	sealedProofBoundary        *Scope        // Branches and closures update their own sealed facts.
 	sealedWriteVersion         uint64        // Avoid rescanning paths that checked no sealed assignment.
 	voidResult                 *ResolvedType // Read-only Void metadata, allocated once per analysis.

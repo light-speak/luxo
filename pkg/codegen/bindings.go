@@ -68,7 +68,7 @@ func (g *GeneratorContext) functionGoName(source string) string {
 }
 
 func parameterBindings(params []*ast.ParamDecl, body *ast.Block, reserved ...string) localBindings {
-	return planParameterBindings(params, body, bindingTypes{}, reserved)
+	return planParameterBindings(params, bindingSource{body: body}, bindingTypes{}, reserved)
 }
 
 // Borrow the compilation's type indexes; ordinary bindings require no new catalog.
@@ -105,18 +105,33 @@ func (types bindingTypes) contains(name string) bool {
 }
 
 func (g *GeneratorContext) parameterBindings(params []*ast.ParamDecl, body *ast.Block, models map[string]*ast.ModelDecl, enums map[string]bool, reserved ...string) localBindings {
+	return planParameterBindings(params, bindingSource{body: body}, g.bindingTypes(models, enums), reserved)
+}
 
+func (c *compiler) scopeBindings(expr ast.Expr) localBindings {
+	return planParameterBindings(nil, bindingSource{expression: expr}, c.generator.bindingTypes(c.models, c.enums), nil)
+}
+
+func (g *GeneratorContext) bindingTypes(models map[string]*ast.ModelDecl, enums map[string]bool) bindingTypes {
+	if g == nil {
+		return bindingTypes{models: models, enums: enums}
+	}
 	if g.bindingPlan != nil {
-		return planParameterBindings(params, body, bindingTypes{plan: g.bindingPlan}, reserved)
+		return bindingTypes{plan: g.bindingPlan}
 	}
 	declarations := g.modelDeclarations
 	if declarations == nil {
 		declarations = models
 	}
-	return planParameterBindings(params, body, bindingTypes{models: declarations, types: g.typeDeclarations, enums: enums, symbols: g.enumSymbols}, reserved)
+	return bindingTypes{models: declarations, types: g.typeDeclarations, enums: enums, symbols: g.enumSymbols}
 }
 
-func planParameterBindings(params []*ast.ParamDecl, body *ast.Block, types bindingTypes, reserved []string) localBindings {
+type bindingSource struct {
+	body       *ast.Block
+	expression ast.Expr
+}
+
+func planParameterBindings(params []*ast.ParamDecl, source bindingSource, types bindingTypes, reserved []string) localBindings {
 	var candidates []string
 	hasTypes := len(types.models) != 0 || len(types.types) != 0 || len(types.enums) != 0 || len(types.symbols) != 0 || types.plan != nil
 	consider := func(name string) {
@@ -127,7 +142,7 @@ func planParameterBindings(params []*ast.ParamDecl, body *ast.Block, types bindi
 	for _, param := range params {
 		consider(param.Name)
 	}
-	walkSourceNames(body, consider, false)
+	source.walkNames(consider, false)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -135,7 +150,7 @@ func planParameterBindings(params []*ast.ParamDecl, body *ast.Block, types bindi
 	for _, param := range params {
 		used[param.Name] = true
 	}
-	walkSourceNames(body, func(name string) { used[name] = true }, true)
+	source.walkNames(func(name string) { used[name] = true }, true)
 	names := make(localBindings)
 	index := 0
 	for _, source := range candidates {
@@ -154,8 +169,8 @@ func planParameterBindings(params []*ast.ParamDecl, body *ast.Block, types bindi
 	return names
 }
 
-func walkSourceNames(body *ast.Block, visit func(string), references bool) {
-	ast.Walk(body, ast.Visitor{
+func (source bindingSource) walkNames(visit func(string), references bool) {
+	visitor := ast.Visitor{
 		Stmt: func(stmt ast.Stmt) {
 			switch value := stmt.(type) {
 			case *ast.ValStmt:
@@ -181,7 +196,12 @@ func walkSourceNames(body *ast.Block, visit func(string), references bool) {
 				visit(value.VarName)
 			}
 		},
-	})
+	}
+	if source.expression != nil {
+		visitor.WalkExpr(source.expression)
+		return
+	}
+	ast.Walk(source.body, visitor)
 }
 
 func runtimeLocalName(name string) bool {

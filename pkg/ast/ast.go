@@ -756,7 +756,7 @@ func WalkExprs(block *Block, fn func(Expr)) {
 
 // WalkExpr visits an expression and its descendants without a temporary block.
 func WalkExpr(expression Expr, fn func(Expr)) {
-	Visitor{Expr: fn}.walkExpr(expression)
+	Visitor{Expr: fn}.WalkExpr(expression)
 }
 
 // Visitor observes statements and expressions before their children.
@@ -765,6 +765,11 @@ type Visitor struct {
 	Stmt               func(Stmt)
 	Expr               func(Expr)
 	skipForExpressions bool
+}
+
+// WalkExpr visits an expression and the statements in any nested blocks.
+func (visitor Visitor) WalkExpr(expression Expr) {
+	visitor.walkExpr(expression)
 }
 
 // WalkYields visits yields owned by the enclosing for expression.

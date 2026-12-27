@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/light-speak/luxo/internal/builtin"
 	"github.com/light-speak/luxo/internal/compilerdiag"
 	"github.com/light-speak/luxo/internal/projectfiles"
 	"github.com/light-speak/luxo/pkg/ast"
@@ -400,9 +401,11 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 		return items
 	}
 
-	// stdlib module methods: time., http., json., crypto., math., log., request.
-	if methods := getStdlibModuleMethods(objName); len(methods) > 0 {
-		return methods
+	// Namespace bindings were checked by queryAwareMemberCompletions.
+	if !builtin.TransportNamespace(objName) && !builtin.UtilityNamespace(objName) {
+		if methods := getStdlibModuleMethods(objName); len(methods) > 0 {
+			return methods
+		}
 	}
 
 	// look up the type
@@ -525,20 +528,10 @@ func getCollectionMethodCompletions() []CompletionItem {
 		{"filter", "filter { condition } — 过滤"},
 		{"map", "map { transform } — 转换"},
 		{"sumOf", "sumOf { expr } — 求和"},
-		{"count", "count { condition } — 计数"},
 		{"any", "any { condition } — 任一匹配"},
-		{"all", "all { condition } — 全部匹配"},
-		{"firstOrNull", "firstOrNull { condition } — 第一个匹配"},
 		{"sortBy", "sortBy { field } — 排序"},
-		{"groupBy", "groupBy { field } — 分组"},
 		{"forEach", "forEach { action } — 遍历"},
 		{"joinToString", "joinToString(separator) — 连接为字符串"},
-		{"first", "first — 第一个元素"},
-		{"last", "last — 最后一个元素"},
-		{"distinct", "distinct — 去重"},
-		{"flatten", "flatten — 展平嵌套集合"},
-		{"take", "take(n) — 取前 N 个"},
-		{"drop", "drop(n) — 跳过前 N 个"},
 		{"reversed", "reversed — 反转"},
 		{"size", "size — 集合大小"},
 		{"isEmpty", "isEmpty — 是否为空"},
@@ -595,7 +588,7 @@ func getQueryMethodCompletions(model string) []CompletionItem {
 		{"where", "where(condition) — filter records / 按条件筛选记录"},
 		{"all", "all() — fetch matching records with inferred columns / 获取所有匹配记录，自动推导字段"},
 		{"first", "first() — fetch the first record with inferred columns / 获取第一条匹配记录，自动推导字段"},
-		{"find", "find(id: value) — find by primary key, throws NotFound if missing / 按主键查找，找不到抛出 NotFound"},
+		{"find", "find(field: value) — match a field or pass a declared primary key / 按字段查找，也可传入已声明的主键值"},
 		{"findFirst", "findFirst(where: condition, order: field.asc) — fetch a nullable first record / 获取可空的第一条记录"},
 		{"findMany", "findMany(where: condition, order: field.asc) — fetch matching records / 获取匹配记录"},
 		{"create", "create(fields) — create a record / 创建记录"},
@@ -606,7 +599,7 @@ func getQueryMethodCompletions(model string) []CompletionItem {
 		{"orderBy", "orderBy(field.asc/desc) — sort results / 排序"},
 		{"limit", "limit(n) — " + queryLimitHint},
 		{"offset", "offset(n) — " + queryOffsetHint},
-		{"groupBy", "groupBy { field } — group by field / 按字段分组"},
+		{"groupBy", "groupBy { it.field }.select { ... } — typed group projection / 分组后投影到类型"},
 		{"sum", "sum { field } — sum field values / 求和"},
 		{"avg", "avg { field } — average field values / 求平均"},
 		{"count", "count() — count rows after offset and limit / 统计跳过和截取后的行数"},
@@ -643,32 +636,26 @@ func getStdlibModuleMethods(module string) []CompletionItem {
 			{"since", "since(t): Duration — duration since t / 距 t 的时间"},
 			{"until", "until(t): Duration — duration until t / 到 t 的时间"},
 		},
-		"http": {
-			{"get", "get(url): Response — HTTP GET request / HTTP GET 请求"},
-			{"post", "post(url, body): Response — HTTP POST request / HTTP POST 请求"},
-			{"put", "put(url, body): Response — HTTP PUT request / HTTP PUT 请求"},
-			{"delete", "delete(url): Response — HTTP DELETE request / HTTP DELETE 请求"},
-			{"patch", "patch(url, body): Response — HTTP PATCH request / HTTP PATCH 请求"},
-		},
 		"json": {
-			{"parse", "parse(str): Json — parse JSON string / 解析 JSON 字符串"},
-			{"stringify", "stringify(value): String — convert to JSON string / 转为 JSON 字符串"},
+			{"valid", jsonValidHint},
+			{"rawMessage", jsonRawMessageHint},
 		},
 		"crypto": {
 			{"randomHex", "randomHex(n: Int = 32): String — hex from n random bytes / 将随机字节编码为十六进制"},
 			{"randomBytes", "randomBytes(n: Int = 32): Bytes — generate n random bytes / 生成随机字节"},
 		},
 		"math": {
-			{"abs", "abs(x): Number — absolute value / 绝对值"},
-			{"max", "max(a, b): Number — maximum / 最大值"},
-			{"min", "min(a, b): Number — minimum / 最小值"},
-			{"ceil", "ceil(x): Int — round up / 向上取整"},
-			{"floor", "floor(x): Int — round down / 向下取整"},
-			{"round", "round(x): Int — round to nearest / 四舍五入"},
+			{"abs", "abs(x): Float — absolute value / 绝对值"},
+			{"max", "max(a, b): Float — maximum / 最大值"},
+			{"min", "min(a, b): Float — minimum / 最小值"},
+			{"ceil", "ceil(x): Float — round up / 向上取整"},
+			{"floor", "floor(x): Float — round down / 向下取整"},
+			{"round", "round(x): Float — round to nearest / 四舍五入"},
 			{"random", "random(): Float — random 0.0~1.0 / 随机数"},
 			{"pow", "pow(base, exp): Float — power / 幂运算"},
 			{"sqrt", "sqrt(x): Float — square root / 平方根"},
-			{"clamp", "clamp(value, min, max): Number — clamp to range / 限制范围"},
+			{"clamp", "clamp(value, min, max): Float — clamp to range / 限制范围"},
+			{"clampInt", "clampInt(value, min, max): Int — clamp an integer / 限制整数范围"},
 		},
 		"convert": {
 			{"toInt", "toInt(value): Int — convert to Int / 转为整数"},
@@ -678,18 +665,8 @@ func getStdlibModuleMethods(module string) []CompletionItem {
 			{"tryInt", "tryInt(value): Int? — safe convert to Int / 安全转为整数"},
 			{"tryFloat", "tryFloat(value): Float? — safe convert to Float / 安全转为浮点数"},
 		},
-		"request": {
-			{"ip", "ip: String — client IP address / 客户端 IP"},
-			{"method", "method: String — HTTP method / HTTP 方法"},
-			{"path", "path: String — request path / 请求路径"},
-			{"header", "header(name): String — get header value / 获取请求头"},
-			{"query", "query(name): String — get query param / 获取查询参数"},
-			{"body", "body: String — request body / 请求体"},
-			{"fields", "fields: FieldSet — client requested fields / 客户端请求的字段集"},
-		},
 		"my": {
-			{"id", "id: Int — user ID from JWT (zero-cost) / JWT 中的用户 ID（零开销）"},
-			{"load", "load(fields...): Identity — lazy load user fields / 懒加载用户字段"},
+			{"id", "id — ID claim from JWT / JWT 中的身份 ID"},
 			{"role", "role — user role from JWT / JWT 中的用户角色"},
 		},
 	}
@@ -815,7 +792,6 @@ func getKeywordCompletions(prefix string, snippets bool) []CompletionItem {
 		{"yield", "exit loop with value", "yield $0"},
 		{"async", "launch coroutine", "async {\n\t$0\n}"},
 		{"await", "concurrent wait", "await {\n\t$0\n}"},
-		{"use", "use stdlib or module", "use $0"},
 		{"override", "override api", "override api $0"},
 		{"true", "boolean true", ""},
 		{"false", "boolean false", ""},
@@ -851,7 +827,7 @@ func getBuiltinFunctionCompletions(prefix string, snippets bool) []CompletionIte
 	builtins := []struct {
 		label, detail, snippet string
 	}{
-		{"find", "find by primary key", "${1:Model}.find(id: ${2:id})"},
+		{"find", "find by primary key", "${1:Model}.find(${2:key})"},
 		{"create", "create record", "${1:Model}.create(${2:field}: ${3:value})"},
 		{"update", "update record", "${1:record}.update(${2:field}: ${3:value})"},
 		{"delete", "delete record", "${1:record}.delete()"},
@@ -1242,6 +1218,9 @@ func (s *Server) resolveContextualHover(doc *Document, word string, pos Position
 			return hover
 		}
 	}
+	if hint, matched := transportNamespaceHover(doc, word, pos); matched {
+		return hint
+	}
 	if desc := builtinTypeDescription(word); desc != "" {
 		return desc
 	}
@@ -1389,12 +1368,12 @@ func keywordDescription(word string) string {
 		"async":     "`async` — Launch a coroutine (fire and forget)\n\n启动协程（不等待结果）",
 		"await":     "`await` — Run multiple operations concurrently and wait for all\n\n并发执行多个操作并等待全部完成",
 		"extend":    "`extend` — Extend a type across modules (gateway aggregation)\n\n跨模块扩展类型（网关聚合）",
-		"use":       "`use` — Import a stdlib module (`use http`) or shared module (`use common.{ Base }`)\n\n导入标准库模块或共享模块",
+		"use":       "`use` is parsed but does not import declarations or enable built-ins.\n\n解析器识别 `use`，但它不会导入声明或启用内建功能。",
 		"override":  "`override` — Override an auto-generated API implementation\n\n覆盖自动生成的 API 实现",
 		"is":        "`is` — Type check in `when` branches\n\n`when` 分支中的类型匹配",
 		"event":     "`event` — Define a typed event\n\n定义类型化事件",
 		"on":        "`on` — Subscribe to an event\n\n订阅事件",
-		"my":        "`my` — Current authenticated user (my.id is always available, my.load() for full data)\n\n当前认证用户（my.id 零开销，my.load() 懒加载）",
+		"my":        "`my` — Claims of the current authenticated identity.\n\n当前已认证主体的身份声明。",
 		"null":      "`null` — Null value\n\n空值",
 		"true":      "`true` — Boolean true\n\n布尔真",
 		"false":     "`false` — Boolean false\n\n布尔假",
@@ -1410,15 +1389,12 @@ func memberMethodDescription(word string) string {
 		"map":          "`map { transform }` — Transform each element\n\n转换每个元素",
 		"sumOf":        "`sumOf { expr }` — Sum of expression values\n\n表达式值的总和",
 		"any":          "`any { condition }` — True if any element matches\n\n任意元素匹配则为 true",
-		"count":        "`count { condition }` — Count matching elements\n\n计算匹配元素数量",
-		"firstOrNull":  "`firstOrNull { condition }` — First matching element or null\n\n第一个匹配元素，无则 null",
+		"count":        "`Model.count()` — Count rows in the query window.\n\n统计查询窗口内的记录数。",
 		"sortBy":       "`sortBy { field }` — Sort by field\n\n按字段排序",
-		"groupBy":      "`groupBy { field }` — Group by field\n\n按字段分组",
+		"groupBy":      "A grouped database query requires a typed projection.\n\n数据库分组查询须紧接类型投影。\n\n`Order.groupBy { it.status }.select { group -> Stats { status: group.key, count: group.count() } }`",
 		"forEach":      "`forEach { action }` — Execute action for each element\n\n对每个元素执行操作",
 		"joinToString": "`joinToString(separator)` — Join elements as string\n\n将元素连接为字符串",
-		"first":        "`first` — First element\n\n第一个元素",
-		"last":         "`last` — Last element\n\n最后一个元素",
-		"distinct":     "`distinct` — Remove duplicates\n\n去重",
+		"first":        "`Model.first()` — Read the first matching row or null.\n\n读取首条匹配记录，无结果时返回 null。",
 		// string properties
 		"length":     "`length` — String length\n\n字符串长度",
 		"isEmpty":    "`isEmpty` — True if string is empty\n\n字符串是否为空",
@@ -1464,26 +1440,16 @@ func memberMethodDescription(word string) string {
 		// stdlib module methods (also accessible as hover on now/parse/etc)
 		"now":         "`time.now()` — Current time\n\n当前时间",
 		"parse":       "`parse(...)` — Parse from string\n\n解析字符串",
-		"stringify":   "`json.stringify(value)` — Convert to JSON string\n\n转为 JSON 字符串",
-		"get":         "`http.get(url)` — HTTP GET request\n\nHTTP GET 请求",
-		"post":        "`http.post(url, body)` — HTTP POST request\n\nHTTP POST 请求",
 		"randomHex":   "`crypto.randomHex(n: 32)` — 32 random bytes as 64 hex characters\n\n32 个随机字节，返回 64 个十六进制字符",
 		"randomBytes": "`crypto.randomBytes(n: 32)` — returns `Bytes`\n\n返回随机字节",
-		"ip":          "`request.ip` — Client IP address\n\n客户端 IP",
-		"method":      "`request.method` — HTTP method\n\nHTTP 方法",
-		"path":        "`request.path` — Request path\n\n请求路径",
-		"header":      "`request.header(name)` — Get header value\n\n获取请求头",
-		"query":       "`request.query(name)` — Get query parameter\n\n获取查询参数",
-		"body":        "`request.body` — Request body\n\n请求体",
 		// @withAuth injected methods
 		"createToken":        "`.createToken(expires?: Duration): String` — Generate access token\n\n生成访问令牌",
 		"createRefreshToken": "`.createRefreshToken(): String` — Generate refresh token when enabled\n\n启用刷新时签发刷新令牌",
 		"verify":             "`.verify(plain: String): Boolean` — Verify the single @hash field\n\n仅校验唯一的 @hash 字段",
 		"refreshToken":       "`.refreshToken(token: String): String` — Exchange refresh for access token\n\n使用刷新令牌换取访问令牌",
-		// Identity methods
-		"load": "`.load(fields...): Identity` — Lazy load user fields from database\n\n从数据库懒加载用户字段",
 		// CRUD chain methods
 		"createMany": "`Model.createMany(records)` — Insert a list of the same model and return the stored rows.\n\n传入同一模型的列表，返回写入后的记录。空列表不执行 SQL。",
+		"load":       "`Model.load(key)` — Load a model by its primary key.\n\n按主键加载模型。",
 
 		"where":   "`where(condition)` — Filter records by condition / 按条件筛选记录\n\n`Model.where(field == value).all()`",
 		"orderBy": "`orderBy(field.asc/desc)` — Sort results / 排序\n\n`Model.where(...).orderBy(field.desc)`",
@@ -1497,9 +1463,6 @@ func memberMethodDescription(word string) string {
 
 		"deleteMany": "`Model.deleteMany(where: condition)` — Delete matching records / 按条件批量删除",
 
-		// request.fields methods
-		"fields": "`request.fields` — Client-requested field set / 客户端请求的字段集合\n\n`request.fields.has(\"posts\")`",
-		"has":    "`has(name)` — Check if field was requested (O(1) hash lookup) / 检查字段是否被请求",
 		// debug chain methods
 		"d": "`.d` — Debug log, returns self for chaining\n\n调试日志，返回自身用于链式调用",
 		"i": "`.i` — Info log, returns self for chaining\n\n信息日志，返回自身用于链式调用",
@@ -1516,7 +1479,7 @@ func memberMethodDescription(word string) string {
 
 func builtinFunctionDescription(word string) string {
 	descriptions := map[string]string{
-		"find":        "`Model.find(id: value)` — Find record by primary key, throws NotFound if missing. For a filtered list, use `Model.find(where: condition, order: field.asc)`.\n\n按主键查找，找不到抛出 NotFound。按条件读取列表可传入 where: 与 order:。",
+		"find":        "`Model.find(key)` — Find record by primary key, throws NotFound if missing. `find(id: value)` filters the column named `id`. Use `find(where: condition, order: field.asc)` for a list.\n\n按主键查找，无记录时抛出 NotFound。`find(id: value)` 根据名为 `id` 的列筛选。使用 where: 与 order: 可读取列表。",
 		"findFirst":   "`Model.findFirst(where: condition, order: field.asc)` — Read the first matching record or null.\n\n读取首条匹配记录，无结果时返回 null。",
 		"findMany":    "`Model.findMany(where: condition, order: field.asc)` — Read matching records.\n\n读取匹配记录列表。",
 		"create":      "`Model.create(...)` — Create a database record\n\n创建数据库记录",
@@ -1525,16 +1488,13 @@ func builtinFunctionDescription(word string) string {
 		"transaction": "`transaction { ... }` — Database transaction, all-or-nothing\n\n数据库事务，全成功或全回滚",
 		"emit":        "`emit EventName(args)` — Send typed event (async). Inside transaction: delayed until commit, discarded on rollback\n\n发送类型化事件（异步）。事务内：延迟到提交后发送，回滚时丢弃",
 		"Channel":     "`Channel<T>(size)` — Create a buffered channel for coroutine communication\n\n创建缓冲 channel 用于协程通信",
-		"http":        "`http.get(url)` / `http.post(url, body)` — HTTP client\n\nHTTP 客户端",
-		"json":        "`json.parse(str)` / `json.stringify(obj)` — JSON serialization\n\nJSON 序列化",
+		"http":        "HTTP client calls are not supported by this compiler. / 当前编译器不支持 HTTP 客户端调用。",
+		"json":        "`json.valid(value)` checks JSON syntax. `json.rawMessage(value)` preserves raw bytes. / 前者检查 JSON 语法，后者保留原始字节。",
 		"time":        "`time.now()` / `time.today()` — Date and time\n\n日期时间",
 		"math":        "`math.abs()` / `math.max()` / `math.clamp()` — Math functions\n\n数学函数",
 		"crypto":      "`crypto.randomHex()` / `crypto.randomBytes()` — Secure random data\n\n生成随机数据",
 		"convert":     "`convert.toInt()` / `convert.toFloat()` / `convert.tryInt()` — Type conversion\n\n类型转换",
-		"request":     "`request.ip` / `request.header(name)` / `request.fields` — Current HTTP request context\n\n当前 HTTP 请求上下文",
-		"aggregate":   "`aggregate(Model, sum:, avg:, ...)` — Aggregate query\n\n聚合查询",
-		"groupBy":     "`groupBy(Model, by:, sum:, ...)` — Group by aggregation\n\n分组聚合",
-		"raw":         "`raw<T>(sql, params:)` — SQL escape hatch (⚠ bypasses type safety)\n\nSQL 逃生舱（⚠ 绕过类型安全）",
+		"request":     "Request metadata and requested fields are not available through a built-in namespace. / 当前不支持通过内建命名空间访问请求元数据或所选字段。",
 	}
 	return descriptions[word]
 }
@@ -1580,7 +1540,7 @@ func directiveDescription(name string) string {
 		"transform":  "`@transform { expr }` — Transform value on return\n\n返回时转换",
 		"beforeSave": "`@beforeSave { expr }` — Transform before saving\n\n保存前转换",
 		// api annotations
-		"auth":      "`@auth` / `@auth(User, Admin)` / `@auth(Admin, permission: { it.role == ... })` — Require authentication with optional identity and permission\n\n认证鉴权，可指定认证主体和权限",
+		"auth":      "`@auth(subject: User)` selects the identity model. `@auth(USER, ADMIN)` matches case-sensitive values of the \"role\" claim on the default subject.\n\n`subject:` 指定认证模型。位置参数匹配默认主体的 \"role\" 值，区分大小写。",
 		"withAuth":  "`@withAuth(stores: [id])` — Mark model as auth subject; JWT configuration comes from the environment\n\n标记模型为认证主体，JWT 使用环境配置。`.createToken()` 签发 access；`.createRefreshToken()` 仅在 JWT_REFRESH 启用时签发 refresh；`.refreshToken(token)` 仅接受 refresh 并换取新的 access。不会自动签发令牌对。",
 		"native":    "`@native` — Implementation in Go\n\n使用 Go 实现",
 		"cache":     "`@cache(policy: \"name\")` — Cache response using an explicit policy in luxo.cache.json\n\n引用 luxo.cache.json 中显式声明的缓存策略；mode 和正 TTL 必填，默认按身份隔离",

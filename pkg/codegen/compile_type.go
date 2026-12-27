@@ -18,9 +18,16 @@ func (c *compiler) compileTypeTest(expr *ast.BinaryExpr) string {
 	if isNullLiteral(expr.Left) || emptyList {
 		return "false"
 	}
-	value := c.compileBooleanValue(expr.Left)
-	matching := !expr.Left.IsListType() && c.matchesTypeTest(expr.Left.GetTypeTag(), target.GetTypeTag())
-	if matching && expr.Left.IsNullable() {
+	return c.compileTypeMatch(expr.Left, target.GetTypeTag(), c.compileBooleanValue(expr.Left))
+}
+
+// Use the static type after evaluating the subject exactly once.
+func (c *compiler) compileTypeMatch(subject ast.Expr, target, value string) string {
+	if value == "nil" {
+		return "false"
+	}
+	matching := !subject.IsListType() && c.matchesTypeTest(subject.GetTypeTag(), target)
+	if matching && subject.IsNullable() {
 		return "(" + value + " != nil)"
 	}
 	c.write("_ = %s", value)

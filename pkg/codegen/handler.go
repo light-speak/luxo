@@ -1958,7 +1958,7 @@ func bodyContainsTransaction(block *ast.Block) bool {
 		case *ast.TransactionExpr:
 			found = true
 		case *ast.CallExpr:
-			if name, ok := value.Func.(*ast.Ident); ok && name.Name == "transaction" {
+			if transactionCallBody(value) != nil {
 				found = true
 			}
 		}
@@ -2524,6 +2524,11 @@ func compileFieldExpr(expr ast.Expr, itVar string) string {
 // Normal analysis binds the supported fixed argument slots before field-method lowering.
 // Retain invalid-slot handling for inconsistent named-argument metadata.
 func compileFieldMethod(call *ast.CallExpr, member *ast.MemberExpr, itVar string) string {
+	if name, ok := member.Object.(*ast.Ident); ok && name.Name == "json" && name.GetTypeTag() == "" {
+		if _, supported := builtin.JSONMethod(member.Field); supported {
+			return compileFieldJSONCall(call, member.Field, itVar)
+		}
+	}
 	positions, valid := fieldStringArgumentOrder(call, member.Field)
 	if !valid {
 		return ""

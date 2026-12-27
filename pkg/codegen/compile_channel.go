@@ -1,10 +1,36 @@
 package codegen
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
 )
+
+func nullableChannelType(ref *ast.TypeRef) bool {
+	return ref != nil && ref.Name == "Channel" && ref.Nullable && !ref.IsList
+}
+
+// Channel values carry their own nil state. Resolver ABI pointers are
+// converted at the boundary without changing the channel's identity.
+func unwrapNullableChannel(value string, ref *ast.TypeRef) string {
+	pointerType := resolveGoType(ref)
+	channelType := strings.TrimPrefix(pointerType, "*")
+	return fmt.Sprintf("func(value %s) %s { if value == nil { return nil }; return *value }(%s)", pointerType, channelType, value)
+}
+
+func wrapNullableChannel(value string, ref *ast.TypeRef, nullable bool) string {
+	if value == "nil" {
+		return value
+	}
+	if !nullable {
+		return "new(" + value + ")"
+	}
+	pointerType := resolveGoType(ref)
+	channelType := strings.TrimPrefix(pointerType, "*")
+	return fmt.Sprintf("func(value %s) %s { if value == nil { return nil }; return &value }(%s)", channelType, pointerType, value)
+}
 
 type selectReceive struct {
 	channel string
