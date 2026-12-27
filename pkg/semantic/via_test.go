@@ -33,6 +33,43 @@ func TestViaUsesDeclaredRelations(t *testing.T) {
     `))
 }
 
+func TestViaCannotBeIntroducedByLocalExtension(t *testing.T) {
+	const (
+		viaField = "teams: [Team] @via(memberships.team)"
+		root     = "memberships: [Membership]"
+		leaf     = "team: Team?"
+	)
+	models := strings.NewReplacer(root, "", leaf, "").Replace(viaFixture)
+	declared := parseFileWithName(t, models, "origin/teams/models.luxo")
+	owners := parseFileWithName(t, strings.Replace(models, viaField, "", 1), declared.Name)
+	relations := parseFileWithName(t, "extend User { "+root+" }\nextend Membership { "+leaf+" }", "origin/teams/links.luxo")
+	projection := parseFileWithName(t, "extend User { "+viaField+" }", "origin/teams/projection.luxo")
+	for _, entry := range []struct {
+		name    string
+		analyze func([]*ast.File) *Result
+	}{
+		{"standalone", Analyze},
+		{"isolated", AnalyzeModules},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			expectNoErrors(t, entry.analyze([]*ast.File{declared, relations}))
+			for _, files := range [][]*ast.File{{owners, projection, relations}, {owners, relations, projection}} {
+				result := entry.analyze(files)
+				if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "@via is allowed only on a model") {
+					t.Fatalf("expected a single model-only @via diagnostic, got %v", result.Errors)
+				}
+				if result.Errors[0].Pos != projection.Extends[0].Fields[0].Directives[0].Pos {
+					t.Fatalf("diagnostic must point to the extension directive: %+v", result.Errors[0])
+				}
+				user, membership := result.Types["User"], result.Types["Membership"]
+				if user.LookupField("teams") != nil || user.LookupField("memberships") == nil || membership.LookupField("team") == nil {
+					t.Fatal("model fields must include only the valid extension relations")
+				}
+			}
+		})
+	}
+}
+
 func TestViaRejectsAmbiguousPaths(t *testing.T) {
 	for _, test := range []struct{ name, old, replacement, message string }{
 		{"noArgument", "@via(memberships.team)", "@via", "@via expects"},

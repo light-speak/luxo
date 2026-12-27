@@ -20,6 +20,9 @@ type extensionGroup struct {
 // may repeat a field but must never add storage or replace the model's key.
 func validateLocalExtension(model *ast.ModelDecl, extension *ast.ExtendDecl) error {
 	for _, field := range extension.Fields {
+		if hasDirective(field.Directives, "via") {
+			return fmt.Errorf("@via is allowed only on a model / @via 只能声明在模型中")
+		}
 		owned := modelField(model, field.Name)
 		if owned == nil {
 			return fmt.Errorf("declare field %s.%s on the owning model / 请在所属模型中声明字段 %s.%s", model.Name, field.Name, model.Name, field.Name)
@@ -32,9 +35,6 @@ func validateLocalExtension(model *ast.ModelDecl, extension *ast.ExtendDecl) err
 		}
 		if inferred.ConflictingProjectionKey(owned, field) != nil {
 			return fmt.Errorf("projection '%[1]s.%[2]s' cannot change @by / 投影 '%[1]s.%[2]s' 不能更改 @by", model.Name, field.Name)
-		}
-		if hasDirective(field.Directives, "via") {
-			return fmt.Errorf("@via is allowed only on a model / @via 只能声明在模型中")
 		}
 		primary, serial, _ := inferred.ColumnKeyDirectives(field.Directives)
 		if primary {

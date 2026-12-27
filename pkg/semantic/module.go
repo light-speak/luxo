@@ -46,12 +46,12 @@ func splitOrigin(clean string) (root, relative string) {
 	if i < 0 {
 		return "", clean
 	}
-	end := i + len(marker)
-	// In .../origin/origin/name.luxo the second origin is a legal
-	// directory module. Keep it in the path, just like the CLI does.
-	if strings.HasSuffix(clean[:i], marker) && !strings.Contains(clean[end+1:], "/") {
-		end = i
+	// Without an explicit project root, the first adjacent origin directory
+	// is the source root. Descending into a module cannot change its owner.
+	for strings.HasSuffix(clean[:i], marker) {
+		i -= len(marker)
 	}
+	end := i + len(marker)
 	return clean[:end], clean[end+1:]
 }
 

@@ -162,7 +162,7 @@ async function startClient(context, signal, outputChannel) {
         const binary = await findLspBinary(signal, outputChannel);
         if (signal.aborted) return;
 
-        const watchers = ['**/*.luxo', '**/luxo.cache.json', '**/luxo.lock'].map((glob) =>
+        const watchers = ['**/*.luxo', '**/luxo.cache.json', '**/luxo.lock', '**/go.mod'].map((glob) =>
             vscode.workspace.createFileSystemWatcher(glob)
         );
         context.subscriptions.push(...watchers);

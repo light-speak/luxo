@@ -1,9 +1,41 @@
 package codegen
 
 import (
-	"github.com/light-speak/luxo/pkg/ast"
+	"strings"
 	"testing"
+
+	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/semantic"
 )
+
+func TestPromotedExtensionCannotBypassViaValidationInGenerator(t *testing.T) {
+	file := parseStreamEnumSource(t, "origin/teams/models.luxo", `
+model User @noTime { id: Int @id memberships: [Membership] teams: [Team] @via(memberships.team) }
+model Membership @noTime { id: Int @id userId: Int teamId: Int team: Team }
+model Team @noTime { id: Int @id }
+`)
+	input := semantic.Analyze([]*ast.File{file})
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	owner := file.Models[0]
+	file.Extends = []*ast.ExtendDecl{{Name: owner.Name, Fields: owner.Fields[1:]}}
+	const want = "@via is allowed only on a model"
+	if _, err := CompileWire(input.Files); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("wire plan did not reject extension @via: %v", err)
+	}
+	g := generatorWithModelFieldIDs(map[string]map[string]int{
+		"User":       {"id": 1, "memberships": 2, "teams": 3},
+		"Membership": {"id": 1, "userId": 2, "teamId": 3, "team": 4},
+		"Team":       {"id": 1},
+	})
+	if _, err := g.BuildSchema(input, nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("schema did not reject extension @via: %v", err)
+	}
+	if _, err := g.Generate(input, "luxo", nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("generator did not reject extension @via: %v", err)
+	}
+}
 
 func TestMergeModuleExtensionsScopesAndOwnership(t *testing.T) {
 	left := &ast.FieldDecl{Name: "left", Type: &ast.TypeRef{Name: "Int"}}

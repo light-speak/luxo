@@ -211,11 +211,11 @@ func (a *Analyzer) collectExtendVisibility(local localExtensions) {
 		}
 		for _, ext := range file.Extends {
 			if a.isLocalModel(local.owners, ext.Name, modName) {
+				fields := localRelationCandidates(ext.Fields)
 				if prior := local.fields[ext.Name]; prior == nil {
-					// A later block must not append into the source AST.
-					local.fields[ext.Name] = ext.Fields[:len(ext.Fields):len(ext.Fields)]
+					local.fields[ext.Name] = fields
 				} else {
-					local.fields[ext.Name] = append(prior, ext.Fields...)
+					local.fields[ext.Name] = append(prior, fields...)
 				}
 				continue
 			}
@@ -243,6 +243,17 @@ func (a *Analyzer) collectExtendVisibility(local localExtensions) {
 			}
 		}
 	}
+}
+
+// Keep @via out of effective model fields and inherited relation candidates.
+// Extension resolution reports the diagnostic on the original directive.
+func localRelationCandidates(fields []*ast.FieldDecl) []*ast.FieldDecl {
+	hasVia := func(field *ast.FieldDecl) bool { return hasNamedDirective(field.Directives, "via") }
+	if slices.ContainsFunc(fields, hasVia) {
+		return slices.DeleteFunc(slices.Clone(fields), hasVia)
+	}
+	// A later block must not append into the source AST.
+	return fields[:len(fields):len(fields)]
 }
 
 // checkCrossModuleDuplicates reports errors when different (non-common) modules

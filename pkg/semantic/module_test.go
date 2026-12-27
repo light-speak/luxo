@@ -164,13 +164,30 @@ func TestSourceRootModuleNames(t *testing.T) {
 		"/repo/origin/origin/notes.luxo":       "origin",
 		"origin/origin/notes.luxo":             "origin",
 		"/repo/origin/demo/origin/api.luxo":    "api",
-		"/repo/origin/origin/api/note.luxo":    "api",
+		"/repo/origin/origin/api/note.luxo":    "origin",
 		"/repo/origin/origin/origin/post.luxo": "origin",
 		"./origin/notes/./models.luxo":         "notes",
 	} {
 		if got := FileToModule(input); got.Name != want || got.IsCommon != (want == "common") {
 			t.Errorf("FileToModule(%q)=%+v, want %q", input, got, want)
 		}
+	}
+}
+
+func TestAdjacentOriginDirectoriesShareLexicalRoot(t *testing.T) {
+	const source = "/repo/origin"
+	for _, suffix := range []string{"origin/models.luxo", "origin/api/note.luxo", "origin/origin/sub/links.luxo"} {
+		path := source + "/" + suffix
+		if got := OriginDirectory(path); got != source {
+			t.Errorf("OriginDirectory(%q) = %q, want %q", path, got, source)
+		}
+		if got := FileToModule(path); got.Name != FileToModule("origin/"+suffix).Name {
+			t.Errorf("absolute and relative modules disagree for %s: %+v", path, got)
+		}
+	}
+	root := newSourceRoot(source + "/origin")
+	if got := root.module(source + "/origin/api/note.luxo"); got.Name != "api" {
+		t.Fatalf("explicit source root lost a directory module: %+v", got)
 	}
 }
 

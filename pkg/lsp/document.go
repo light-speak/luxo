@@ -35,8 +35,9 @@ type Document struct {
 }
 
 type siblingSource struct {
-	path    string
-	content string
+	path         string
+	content      string
+	contractRoot string
 }
 
 type documentAnalysis struct {
@@ -75,11 +76,11 @@ func NewDocumentStore() *DocumentStore {
 
 // Open adds or updates a document and triggers analysis.
 func (s *DocumentStore) Open(uri string, version int, content string) *Document {
+	s.mu.Lock()
 	doc := newDocument(uri)
 	doc.Version = version
 	doc.Content = content
 
-	s.mu.Lock()
 	s.docs[uri] = &doc
 	s.revision++
 	s.siblingDirty = true // new file opened, refresh sibling discovery
@@ -202,9 +203,10 @@ func (s *DocumentStore) saved(uri string) {
 	s.scheduleAnalysis()
 }
 
-func (s *DocumentStore) watchedFilesChanged(sourceChanged, policyChanged bool, roots map[string]bool) {
+func (s *DocumentStore) watchedFilesChanged(sourceChanged, policyChanged bool, roots, markers map[string]bool) {
 	s.mu.Lock()
-	changed := sourceChanged || policyChanged
+	rediscover := len(markers) > 0 && s.updateProjectRoots(markers, roots)
+	changed := sourceChanged || policyChanged || rediscover
 	for root := range roots {
 		if s.hasContractProject(root) {
 			s.refreshContract(root)
@@ -213,11 +215,67 @@ func (s *DocumentStore) watchedFilesChanged(sourceChanged, policyChanged bool, r
 	}
 	if changed {
 		s.revision++
-		s.siblingDirty = s.siblingDirty || sourceChanged
+		s.siblingDirty = s.siblingDirty || sourceChanged || rediscover
 	}
 	s.mu.Unlock()
 	if changed {
 		s.scheduleAnalysis()
+	}
+}
+
+// Reassign existing snapshots and rediscover sources split off by older markers.
+func (s *DocumentStore) updateProjectRoots(markers, roots map[string]bool) bool {
+	rediscover := false
+	for uri, doc := range s.docs {
+		root := doc.contractRoot
+		path := doc.sourcePath()
+		if hasProjectMarkerAncestor(path, markers) {
+			root = sourceContractRoot(path)
+		}
+		// A sibling on disk can move projects even if the open file stays
+		// put. Discard its old symbols before the debounced analysis runs.
+		if root == doc.contractRoot && !markerWithinProjectOrigin(root, markers) {
+			continue
+		}
+		updated := *doc
+		updated.contractRoot = root
+		updated.Result = nil
+		updated.analysisRevision = 0
+		updated.contractDiagnostics = nil
+		s.docs[uri] = &updated
+
+		delete(s.contracts, doc.contractRoot)
+		delete(s.contractRefresh, doc.contractRoot)
+		roots[doc.contractRoot], roots[root] = true, true
+		rediscover = true
+	}
+	return rediscover
+}
+
+func markerWithinProjectOrigin(root string, markers map[string]bool) bool {
+	if root == "" {
+		return false
+	}
+	// Only adjacent origin directories are disambiguated by markers.
+	for marker := range markers {
+		for filepath.Base(marker) == "origin" {
+			marker = filepath.Dir(marker)
+			if marker == root {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasProjectMarkerAncestor(path string, markers map[string]bool) bool {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if markers[dir] {
+			return true
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
 	}
 }
 
@@ -247,14 +305,14 @@ func (s *DocumentStore) analyzeAll() {
 
 	// Only open files need editor tokens and diagnostics.
 	results := make([]documentAnalysis, len(docs))
-	files := make([]*ast.File, 0, len(docs)+len(siblings))
+	files := make([]projectSource, 0, len(docs)+len(siblings))
 	for i, doc := range docs {
 		results[i] = parseDocument(doc.Content, doc.sourcePath())
-		files = append(files, results[i].file)
+		files = append(files, projectSource{file: results[i].file, contractRoot: doc.contractRoot})
 	}
 	for _, sibling := range siblings {
 		analysis := parseDocument(sibling.content, sibling.path)
-		files = append(files, analysis.file)
+		files = append(files, projectSource{file: analysis.file, contractRoot: sibling.contractRoot})
 	}
 
 	// Phase 2: analyze each project independently with its own policy catalog.
@@ -313,18 +371,19 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) ([]siblingSou
 	for _, doc := range openDocs {
 		p := doc.sourcePath()
 		openPaths[p] = true
-		if origin := documentOrigin(p); origin != "" {
-			originDirs[origin] = true
+		if doc.contractRoot != "" {
+			originDirs[projectOriginPath(doc.contractRoot, p)] = true
 		}
 	}
 
 	var discovered []siblingSource
 	unreadable := make(map[string]bool)
 	for originDir := range originDirs {
+		root := filepath.Dir(originDir)
 		// Walk origin/ recursively for .luxo files
 		filepath.WalkDir(originDir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
-				unreadable[filepath.Dir(originDir)] = true
+				unreadable[root] = true
 				return nil
 			}
 			if d.IsDir() {
@@ -333,19 +392,31 @@ func (s *DocumentStore) discoverSiblingFiles(openDocs []*Document) ([]siblingSou
 			if !strings.HasSuffix(path, ".luxo") {
 				return nil
 			}
-			if openPaths[path] {
-				return nil // already open
+			if openPaths[path] || sourceContractRoot(path) != root {
+				return nil // already open or belongs to a nested project
 			}
 			content, err := os.ReadFile(path)
 			if err != nil {
-				unreadable[filepath.Dir(originDir)] = true
+				unreadable[root] = true
 				return nil
 			}
-			discovered = append(discovered, siblingSource{path: path, content: string(content)})
+			discovered = append(discovered, siblingSource{path: path, content: string(content), contractRoot: root})
 			return nil
 		})
 	}
 	return discovered, unreadable
+}
+
+// Reuse the root selected at open or marker refresh. Reconstructing it on
+// every save allocates a path per open document, even for shared roots.
+func projectOriginPath(root, source string) string {
+	const separator = string(filepath.Separator)
+	const tail = separator + "origin"
+	if rest, ok := strings.CutPrefix(source, root); ok && strings.HasPrefix(rest, tail+separator) {
+		return source[:len(root)+len(tail)]
+	}
+	// Relative paths and filesystem roots may not include a separator here.
+	return filepath.Join(root, "origin")
 }
 
 // Diagnostics returns compiler diagnostics in the editor's coordinate system.

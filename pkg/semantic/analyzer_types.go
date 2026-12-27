@@ -1439,7 +1439,9 @@ func (a *Analyzer) validateFederationExtendFields(promoted promotedRelations) {
 func (a *Analyzer) validateLocalProjection(target *ResolvedType, field *ast.FieldDecl) {
 	owner := target.LookupField(field.Name)
 	if owner == nil {
-		a.addError(field.Pos, "declare field '%s.%s' on the owning model / 请在所属模型中声明字段", target.Name, field.Name)
+		if !a.rejectNonModelVia(field) {
+			a.addError(field.Pos, "declare field '%s.%s' on the owning model / 请在所属模型中声明字段", target.Name, field.Name)
+		}
 		return
 	}
 	projection := a.resolveFieldDecl(field)
@@ -1589,13 +1591,21 @@ func (a *Analyzer) fillFieldDecl(f *ast.FieldDecl, fi *FieldInfo, storedModel bo
 
 	a.checkFieldDirectives(f)
 	if !storedModel {
-		if via, _ := findAPIDirective(f.Directives, "via"); via != nil {
-			a.addError(via.Pos, "@via is allowed only on a model / @via 只能声明在模型中")
-		}
+		a.rejectNonModelVia(f)
 	}
 	if fi.encrypted {
 		a.validateEncryptionField(f, storedModel)
 	}
+}
+
+func (a *Analyzer) rejectNonModelVia(field *ast.FieldDecl) bool {
+	for _, directive := range field.Directives {
+		if directive.Name == "via" {
+			a.addError(directive.Pos, "@via is allowed only on a model / @via 只能声明在模型中")
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Analyzer) validateFieldDefault(field *ast.FieldDecl, expected *ResolvedType) {

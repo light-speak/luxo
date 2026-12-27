@@ -5546,6 +5546,11 @@ func TestInitializedRegistersFileWatchers(t *testing.T) {
 	if !strings.Contains(resp, "**/*.luxo") {
 		t.Error("expected *.luxo glob pattern")
 	}
+	for _, marker := range []string{"go.mod", "luxo.lock", "luxo.cache.json"} {
+		if !strings.Contains(resp, "**/"+marker) {
+			t.Errorf("expected watcher for %s", marker)
+		}
+	}
 }
 
 func TestDidChangeWatchedFilesTriggersReanalysis(t *testing.T) {

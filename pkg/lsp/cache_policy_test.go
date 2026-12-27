@@ -300,9 +300,10 @@ func TestEditorSiblingDiscoveryIgnoresOpenAndUnreadableFiles(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(dir, "broken.luxo")); err != nil {
 		t.Fatal(err)
 	}
-	open := &Document{URI: PathToURI(filepath.Join(dir, "api.luxo")), Content: "unsaved buffer"}
+	open := newDocument(PathToURI(filepath.Join(dir, "api.luxo")))
+	open.Content = "unsaved buffer"
 	store := NewDocumentStore()
-	discovered, unreadable := store.discoverSiblingFiles([]*Document{open})
+	discovered, unreadable := store.discoverSiblingFiles([]*Document{&open})
 	if len(discovered) != 1 || discovered[0].path != filepath.Join(dir, "helper.luxo") || discovered[0].content != "fn answer(): Int { return 42 }" {
 		t.Fatalf("unexpected discovered files: %+v", discovered)
 	}

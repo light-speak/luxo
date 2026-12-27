@@ -104,6 +104,43 @@ func TestImplicitRelationKeys(t *testing.T) {
 	}
 }
 
+func TestConflictingProjectionKey(t *testing.T) {
+	by := func(local, remote string) *ast.Directive {
+		return &ast.Directive{Name: "by", Args: []*ast.NamedArg{
+			{Value: &ast.Ident{Name: local}}, {Value: &ast.Ident{Name: remote}},
+		}}
+	}
+	hidden := &ast.Directive{Name: "hidden"}
+	owner := &ast.FieldDecl{Directives: []*ast.Directive{hidden, by("authorId", "id")}}
+	for _, test := range []struct {
+		name     string
+		key      *ast.Directive
+		conflict bool
+	}{
+		{"implicit", nil, false},
+		{"same", by("authorId", "id"), false},
+		{"changed source", by("editorId", "id"), true},
+		{"changed target", by("authorId", "accountId"), true},
+		{"malformed", by("authorId", ""), true},
+	} {
+		projection := &ast.FieldDecl{Directives: []*ast.Directive{hidden}}
+		var want *ast.Directive
+		if test.key != nil {
+			projection.Directives = append(projection.Directives, test.key)
+			if test.conflict {
+				want = test.key
+			}
+		}
+		if got := ConflictingProjectionKey(owner, projection); got != want {
+			t.Errorf("%s: got %p, want %p", test.name, got, want)
+		}
+	}
+	projection := &ast.FieldDecl{Directives: []*ast.Directive{by("authorId", "id")}}
+	if got := ConflictingProjectionKey(&ast.FieldDecl{}, projection); got != projection.Directives[0] {
+		t.Fatal("a projection cannot establish an implicit owner's key")
+	}
+}
+
 func TestForeignKeyNameBoundaries(t *testing.T) {
 	for _, sample := range []struct{ model, key, want string }{
 		{"", "", ""}, {"", "id", "Id"}, {"Source", "", "source"},

@@ -3,6 +3,8 @@ package lsp
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/cachepolicy"
@@ -18,41 +20,65 @@ func documentProjectRoot(path string) string {
 	return filepath.Dir(path)
 }
 
+var projectMarkers = [...]string{"go.mod", contractLockFilename, cachepolicy.Filename}
+
+func isProjectMarker(name string) bool {
+	return slices.Contains(projectMarkers[:], name)
+}
+
 func documentOrigin(path string) string {
+	path = filepath.Clean(path)
 	origin := filepath.FromSlash(semantic.OriginDirectory(path))
-	// /origin/origin/file.luxo can also be a flat module in a project
-	// named origin. Only inspect disk for that ambiguous layout.
-	dir := filepath.Dir(path)
-	if filepath.Base(dir) == "origin" && filepath.IsAbs(path) && filepath.Dir(dir) == origin {
-		for _, marker := range [...]string{"go.mod", contractLockFilename, cachepolicy.Filename} {
-			if info, err := os.Stat(filepath.Join(origin, marker)); err == nil && info.Mode().IsRegular() {
-				return dir
+	if origin == "" || !filepath.IsAbs(path) {
+		return origin
+	}
+	// A project named origin has the same spelling as an origin module.
+	// Inspect only the ambiguous directories, nearest project first.
+	const child = string(filepath.Separator) + "origin"
+	end := len(origin)
+	for strings.HasPrefix(path[end:], child+string(filepath.Separator)) {
+		end += len(child)
+	}
+	for ; end > len(origin); end -= len(child) {
+		project := path[:end-len(child)]
+		for _, marker := range projectMarkers {
+			if info, err := os.Stat(filepath.Join(project, marker)); err == nil && info.Mode().IsRegular() {
+				return path[:end]
 			}
 		}
 	}
 	return origin
 }
 
-// analyzeProjects keeps catalogs, symbols and dependency analysis isolated
-// across projects. Each pass reads the current catalog, including deletions.
-func analyzeProjects(files []*ast.File) map[*ast.File]*semantic.Result {
-	projects := make(map[string][]*ast.File)
-	for _, file := range files {
+type projectSource struct {
+	file         *ast.File
+	contractRoot string
+}
+
+type projectSourceGroup struct {
+	root   string
+	origin bool
+}
+
+// analyzeProjects uses the ownership resolved for the current source snapshot.
+// Each pass reads the current policy catalog, including deletions.
+func analyzeProjects(files []projectSource) map[*ast.File]*semantic.Result {
+	projects := make(map[projectSourceGroup][]*ast.File)
+	for _, source := range files {
 		// A scratch file next to origin/ shares the policy catalog, but
 		// the CLI never includes it in the application's declarations.
-		group := documentOrigin(file.Name)
-		if group == "" {
-			group = filepath.Dir(file.Name)
+		group := projectSourceGroup{root: source.contractRoot, origin: source.contractRoot != ""}
+		if !group.origin {
+			group.root = filepath.Dir(source.file.Name)
 		}
-		projects[group] = append(projects[group], file)
+		projects[group] = append(projects[group], source.file)
 	}
 	results := make(map[*ast.File]*semantic.Result, len(files))
-	for directory, projectFiles := range projects {
-		root := documentProjectRoot(projectFiles[0].Name)
-		policies, err := cachepolicy.Load(filepath.Join(root, cachepolicy.Filename))
+	for group, projectFiles := range projects {
+		policies, err := cachepolicy.Load(filepath.Join(group.root, cachepolicy.Filename))
 		options := semantic.Options{ModuleIsolation: true, CachePolicies: policies}
-		if directory != root && filepath.Base(root) == "origin" {
-			options.SourceRoot = directory
+		if group.origin && filepath.Base(group.root) == "origin" {
+			options.SourceRoot = filepath.Join(group.root, "origin")
 		}
 		result := semantic.AnalyzeWithOptions(projectFiles, options)
 		if err != nil {

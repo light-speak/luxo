@@ -89,7 +89,7 @@ func contractUnavailable(message string) contractDiagnostics {
 func contractSources(root string, docs []*Document, siblings []siblingSource) map[string]string {
 	sources := make(map[string]string)
 	for _, sibling := range siblings {
-		if sourceContractRoot(sibling.path) == root {
+		if sibling.contractRoot == root {
 			addContractSource(sources, root, sibling.path, sibling.content)
 		}
 	}
