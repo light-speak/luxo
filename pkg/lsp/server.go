@@ -727,7 +727,7 @@ func (s *Server) getSymbolCompletions(doc *Document, prefix string) []Completion
 
 	symbols := doc.Result.Scope.LookupPrefix(prefix)
 	for _, sym := range symbols {
-		if seen[sym.Name] {
+		if sym.Kind == semantic.SymMiddleware || seen[sym.Name] {
 			continue
 		}
 		seen[sym.Name] = true
@@ -788,7 +788,6 @@ func getKeywordCompletions(prefix string, snippets bool) []CompletionItem {
 		{"fn", "function", "fn ${1:name}(${2:params}): ${3:Type} {\n\t$0\n}"},
 		{"error", "error declaration", "error ${1:Name} {\n\tcode: ${2:400}\n\tmessage: error.${3:name}\n}"},
 		{"extend", "extend type", "extend ${1:Type} {\n\t$0\n}"},
-		{"middleware", "middleware", "middleware ${1:name} {\n\t$0\n}"},
 		{"val", "immutable variable", "val ${1:name} = $0"},
 		{"var", "mutable variable", "var ${1:name} = $0"},
 		{"when", "when expression", "when {\n\t$0\n}"},
@@ -1543,9 +1542,6 @@ func directiveDescription(name string) string {
 		"native":    "`@native` — Implementation in Go\n\n使用 Go 实现",
 		"cache":     "`@cache(policy: \"name\")` — Cache response using an explicit policy in luxo.cache.json\n\n引用 luxo.cache.json 中显式声明的缓存策略；mode 和正 TTL 必填，默认按身份隔离",
 		"rateLimit": "`@rateLimit(max, window)` — Rate limiting\n\n限流",
-		"global":    "`@global` — Global middleware\n\n全局中间件",
-		"retry":     "`@retry(max, delay)` — Retry on failure\n\n失败重试",
-		"broadcast": "`@broadcast` — All instances receive event\n\n所有实例都接收事件",
 		"scope":     "`@scope(scopeNames...)` — Apply query scope(s) to API\n\n应用查询预设",
 		"stream":    "`@stream(EventName?)` — WebSocket streaming with optional event source\n\n启用 WebSocket 流式推送，可选绑定事件源\n\n```luxo\n// 全局广播\napi watch: T @stream(EventName)\n// 带过滤，it 引用事件数据\napi watch(id: Int): T @stream(EventName) {\n    it.id == id\n}\n// Go 控制\napi watch: T @stream @native\n```",
 		"paginate":  "`@paginate` / `@paginate(defaultPageSize: 50)` — Auto-inject page/pageSize params, wrap return type [T] → Page<T>\n\n自动注入分页参数，返回类型从 [T] 包装为 Page<T>",

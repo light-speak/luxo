@@ -1079,6 +1079,34 @@ func TestEditorDemoChecksGeneratesAndBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkGeneratedExample(t, source, policies)
+}
+
+func TestReferenceAPIsCheckGenerateAndBuild(t *testing.T) {
+	for _, name := range []string{"reference.md", "reference.zh.md"} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := os.ReadFile(filepath.Join("..", "..", "docs", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			block := func(language, contains string) []byte {
+				t.Helper()
+				for _, section := range bytes.Split(doc, []byte("```"+language+"\n"))[1:] {
+					source, _, closed := bytes.Cut(section, []byte("\n```"))
+					if closed && bytes.Contains(source, []byte(contains)) {
+						return source
+					}
+				}
+				t.Fatalf("missing %s example containing %q", language, contains)
+				return nil
+			}
+			checkGeneratedExample(t, block("luxo", "api register("), block("json", "userPreview"))
+		})
+	}
+}
+
+func checkGeneratedExample(t *testing.T, source, policies []byte) {
+	t.Helper()
 	enterCacheGenerationScratch(t)
 	configureGeneratedModuleWorkspace(t)
 	t.Setenv("LUXO_EVENT_BACKEND", "memory")
@@ -1097,14 +1125,14 @@ func TestEditorDemoChecksGeneratesAndBuilds(t *testing.T) {
 		if err := report.write(&output, false); err != nil {
 			t.Fatal(err)
 		}
-		t.Fatalf("editor demo check failed:\n%s", output.String())
+		t.Fatalf("example check failed:\n%s", output.String())
 	}
 	if output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
-		t.Fatalf("editor demo generation failed: %v\n%s", err, output)
+		t.Fatalf("example generation failed: %v\n%s", err, output)
 	}
 	command := exec.CommandContext(t.Context(), "go", "build", "./service/...", "./lucis/...")
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("editor demo generated Go did not build: %v\n%s", err, output)
+		t.Fatalf("generated example did not build: %v\n%s", err, output)
 	}
 }
 

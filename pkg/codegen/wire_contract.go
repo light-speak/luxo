@@ -132,6 +132,9 @@ func (plan *WirePlan) modelOwnership() (map[string]string, map[string]map[string
 }
 
 func (plan *WirePlan) collectWireModule(g *GeneratorContext, files []*ast.File, enums map[string]bool, models map[string]*ast.ModelDecl) error {
+	if err := validateGeneratedCRUDContracts(files, models, enums); err != nil {
+		return err
+	}
 	owners, fields := plan.modelOwnership()
 	apis := g.collectSchemaAPIsWithModels(&semantic.Result{Files: files}, enums, owners, fields, models)
 	for _, api := range apis {

@@ -112,12 +112,10 @@ func (g *GeneratorContext) scanHandlerBodyBuiltins(result *semantic.Result, feat
 	}
 }
 
-// generateHandlerFileChecked produces handler.gen.go containing CRUD handlers,
-// inferred handlers (zero-body APIs), and RegisterHandlers.
-func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, packageName string, enums map[string]bool, declarations []schemaAPIInfo) ([]byte, error) {
+// generateHandlers emits CRUD and inferred handlers with their registrations.
+func (g *GeneratorContext) generateHandlers(result *semantic.Result, packageName string, enums map[string]bool, declarations []schemaAPIInfo, modelMap map[string]*ast.ModelDecl, inferredAPIs []*ast.ApiDecl) ([]byte, error) {
 	g = g.bindingContext(result, enums)
 	models, allModels := collectHandlerModels(result)
-	modelMap, inferredAPIs := collectInferredAPIs(result)
 	hasCompiledAPIs, hasNativeAPIs, hasServiceFns := handlerDeclarationKinds(result)
 	compiledFunctions := collectCompiledFunctions(result)
 	functionDeclarations := collectFunctionDeclarations(result)
@@ -357,6 +355,9 @@ func (h *inferredHandlers) generate(b *strings.Builder, apis []*ast.ApiDecl, fil
 			}
 			if problem := ValidateInferredReturnType(api, inf); problem != "" {
 				return nil, fmt.Errorf("%s:%d: %s", api.Pos.File, api.Pos.Line, problem)
+			}
+			if inf.CRUDListModel(api, h.models) != nil {
+				continue
 			}
 			h.writeHandler(b, api, inf, h.models[inf.ModelName])
 			names = append(names, api.Name)
@@ -1157,34 +1158,10 @@ func (g *GeneratorContext) writeCRUDUpdate(b *strings.Builder, m *ast.ModelDecl,
 	b.WriteString("\t\t}\n")
 }
 
-// skipHandlerField returns true if a field should be excluded from create/update handlers.
-func skipHandlerField(f *ast.FieldDecl, enums map[string]bool, modelDirectives ...[]*ast.Directive) bool {
-	if isAutoManaged(f, modelDirectives...) || hasDirective(f.Directives, "internal") || f.Computed != nil {
-		return true
-	}
-	if isRelationField(f, enums) {
-		return true
-	}
-	return false
-}
-
 // isRelationField detects if a field is a relation to another model.
 // Non-built-in, non-enum types are relations. [String]/[Int] are scalar arrays, not relations.
 func isRelationField(f *ast.FieldDecl, enums map[string]bool) bool {
-	if f.Type == nil {
-		return false
-	}
-	// Check the base type name (works for both scalar and list)
-	switch f.Type.Name {
-	case "Int", "Float", "String", "Boolean", "DateTime", "Duration", "UUID", "Decimal", "Bytes", "JSON":
-		return false // String, [String], Int, [Int] etc. are never relations
-	}
-	// Enum types — not relations
-	if enums[f.Type.Name] {
-		return false
-	}
-	// Non-builtin, non-enum: it's a relation (Post, [Post], User, etc.)
-	return true
+	return f.Type != nil && !inferred.ScalarColumnType(f.Type.Name) && !enums[f.Type.Name]
 }
 
 // hasHiddenFields checks if a model has any @hidden fields.

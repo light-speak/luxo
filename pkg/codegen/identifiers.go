@@ -51,7 +51,11 @@ func validateStableIDs(ids StableIDs) error {
 
 // Formal generation requires IDs for every emitted API and active parameter.
 func (g *GeneratorContext) validateRegisteredParameters(result *semantic.Result, enums map[string]bool) error {
-	for _, api := range g.collectSchemaAPIs(result, enums) {
+	return g.validateRegisteredParametersWithIndex(result, enums, g.schemaModels(result.Files))
+}
+
+func (g *GeneratorContext) validateRegisteredParametersWithIndex(result *semantic.Result, enums map[string]bool, models map[string]*ast.ModelDecl) error {
+	for _, api := range g.collectSchemaAPIsWithIndex(result, enums, models) {
 		if g.apiID(api.name) == 0 {
 			return fmt.Errorf("API %s has no stable ID", api.name)
 		}

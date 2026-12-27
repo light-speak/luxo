@@ -1,6 +1,9 @@
 package ast
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 var allCRUDOperations = [...]string{"get", "list", "create", "update", "delete", "deleteMany"}
 
@@ -11,20 +14,32 @@ func IsCRUDOperation(name string) bool {
 
 // CRUDAPIName is shared by stable-ID assignment and route generation.
 func CRUDAPIName(modelName, operation string) string {
+	prefix, name, suffix := crudAPINameParts(modelName, operation)
+	return prefix + name + suffix
+}
+
+func crudAPINameParts(modelName, operation string) (prefix, name, suffix string) {
 	switch operation {
 	case "list":
-		return "list" + PluralModelName(modelName)
+		name, suffix = pluralModelNameParts(modelName)
+		return "list", name, suffix
 	case "deleteMany":
-		return "delete" + PluralModelName(modelName)
+		name, suffix = pluralModelNameParts(modelName)
+		return "delete", name, suffix
 	default:
-		return operation + modelName
+		return operation, modelName, ""
 	}
 }
 
 // PluralModelName preserves the DSL's simple, deterministic plural naming rules.
 func PluralModelName(name string) string {
+	stem, suffix := pluralModelNameParts(name)
+	return stem + suffix
+}
+
+func pluralModelNameParts(name string) (string, string) {
 	if strings.HasSuffix(name, "s") || strings.HasSuffix(name, "x") || strings.HasSuffix(name, "z") {
-		return name + "es"
+		return name, "es"
 	}
 	if strings.HasSuffix(name, "y") && len(name) >= 2 {
 		// Only consonant+y → ies (e.g. History→Histories)
@@ -32,62 +47,76 @@ func PluralModelName(name string) string {
 		prev := name[len(name)-2]
 		if prev != 'a' && prev != 'e' && prev != 'i' && prev != 'o' && prev != 'u' &&
 			prev != 'A' && prev != 'E' && prev != 'I' && prev != 'O' && prev != 'U' {
-			return name[:len(name)-1] + "ies"
+			return name[:len(name)-1], "ies"
 		}
 	}
-	return name + "s"
+	return name, "s"
 }
 
 // CRUDOperations returns the operations enabled by a model's @crud directive.
 func (m *ModelDecl) CRUDOperations() []string {
+	return m.appendCRUDOperations(nil)
+}
+
+func (m *ModelDecl) appendCRUDOperations(operations []string) []string {
 	if m == nil {
-		return nil
+		return operations
 	}
 	for _, directive := range m.Directives {
 		if directive.Name != "crud" {
 			continue
 		}
-		if len(directive.Args) == 0 {
-			return allCRUDOperationNames()
-		}
 		for _, arg := range directive.Args {
 			switch arg.Name {
 			case "only":
-				return crudOperationList(arg.Value)
+				return appendCRUDOperationList(operations, arg.Value)
 			case "except":
-				return excludeCRUDOperations(crudOperationList(arg.Value))
+				var excluded [len(allCRUDOperations)]string
+				list := appendCRUDOperationList(excluded[:0], arg.Value)
+				operations = slices.Grow(operations, len(allCRUDOperations))
+				for _, op := range allCRUDOperations {
+					if !containsCRUDOperation(list, op) {
+						operations = append(operations, op)
+					}
+				}
+				return operations
 			}
 		}
-		return allCRUDOperationNames()
+		return append(operations, allCRUDOperations[:]...)
 	}
-	return nil
-}
-
-func allCRUDOperationNames() []string {
-	operations := make([]string, len(allCRUDOperations))
-	copy(operations, allCRUDOperations[:])
 	return operations
 }
 
-func crudOperationList(expr Expr) []string {
+// CRUDOperationForAPI finds an enabled operation without allocating its route
+// name or an operation list for a valid model declaration.
+func (m *ModelDecl) CRUDOperationForAPI(apiName string) string {
+	var operations [len(allCRUDOperations)]string
+	for _, op := range m.appendCRUDOperations(operations[:0]) {
+		prefix, name, suffix := crudAPINameParts(m.Name, op)
+		rest, ok := strings.CutPrefix(apiName, prefix)
+		if ok {
+			rest, ok = strings.CutPrefix(rest, name)
+			if ok && rest == suffix {
+				return op
+			}
+		}
+	}
+	return ""
+}
+
+func appendCRUDOperationList(operations []string, expr Expr) []string {
 	list, ok := expr.(*ListExpr)
 	if !ok {
-		return nil
+		return operations
 	}
-	operations := make([]string, 0, len(list.Items))
+	if operations == nil {
+		operations = make([]string, 0, len(list.Items))
+	} else {
+		operations = slices.Grow(operations, len(list.Items))
+	}
 	for _, item := range list.Items {
 		if ident, ok := item.(*Ident); ok {
 			operations = append(operations, ident.Name)
-		}
-	}
-	return operations
-}
-
-func excludeCRUDOperations(excluded []string) []string {
-	operations := make([]string, 0, len(allCRUDOperations))
-	for _, operation := range allCRUDOperations {
-		if !containsCRUDOperation(excluded, operation) {
-			operations = append(operations, operation)
 		}
 	}
 	return operations

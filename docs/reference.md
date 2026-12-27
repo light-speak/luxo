@@ -117,6 +117,10 @@ Bare `@crud` generates `get`, `list`, `create`, `update`, `delete` and `deleteMa
 
 Luxo checks the value produced by `@beforeSave` before hashing or encryption. For example, if the hook changes `10` to `11`, `@range(0, 10)` rejects the write. The same rule applies to generated CRUD, custom Luxo writes, typed Go builders, `save()` and `createMany()`. An invalid row prevents the batch from being sent. Omitted defaults are checked when applied. An omitted update field is left alone, and explicit `null` skips scalar checks on a nullable field.
 
+`@visible`, `@transform`, and `@beforeSave` can call functions defined in the same module. These expressions and their helpers run without an application context. Database queries, native functions, transactions, `await`, and event publication are rejected.
+
+A nonempty list returns `Forbidden` (HTTP 403) when `@visible` excludes every selected field.
+
 - `score: Int? @range(0, 100)` accepts both endpoints. Supply two ordered positional literals. Equal bounds are valid. `Int` requires integers, `Float` also accepts fractions and rejects NaN. A database-generated integer cannot have `@range`.
 - `@notBlank` rejects whitespace-only text. `@minLength` and `@maxLength` count UTF-8 bytes. `@pattern` uses Go regular expressions. `@email` only checks for the presence of `@` and `.`.
 
@@ -234,6 +238,10 @@ api getUser(id: Int): User {
 
 ### Compiled Functions and Native Boundaries
 
+The compiler rejects `middleware` declarations, including `middleware ... @native`.
+Earlier previews accepted them without running the body. Put access checks on
+the API with `@auth`. For other shared logic, call a function explicitly.
+
 Ordinary functions are compiled into direct module-local Go methods. They can call other compiled functions or cross into a Go implementation through `@native`; neither path uses reflection or runtime name lookup.
 
 ```luxo
@@ -349,15 +357,41 @@ The legacy `cache.BuildKey`, `BuildKeyRaw`, and `InvalidatePrefix` helpers have 
 Generated responses use the configured response-cache policy and its scoped key path;
 custom application caches must define their own keys through the `cache.Cache` backend interface.
 
+For this example, set `LUXO_CACHE_BACKEND=memory` before generation and put
+the following declarations in `origin/main.luxo`. The `@withAuth` model
+provides `user.createToken`. Before starting the service, configure
+`JWT_SECRET` and the [cache environment](../pkg/lux/api/response_cache_env.go),
+then register the Go implementation for `oauthLogin`.
+
 ```luxo
+model User @withAuth(stores: [id]) {
+  id: Int @id @auto
+  name: String
+  email: String @unique @hidden
+  password: String @hidden @hash
+}
+
+type RegisterInput {
+  name: String
+  email: String
+  password: String
+}
+
+type AuthResult {
+  token: String
+  user: User
+}
+
+error PasswordTooShort { code: 400 message: "error.password_too_short" }
+
 // 1. Zero code — framework generates everything
-api getUser(id: Int): User @cache(policy: "userPreview")
+api getUserById(id: Int): User @cache(policy: "userPreview")
 
 // 2. With logic — write in Luxo
 api register(input: RegisterInput): AuthResult {
   if input.password.length < 8 { throw PasswordTooShort }
   val user = User.create(name: input.name, email: input.email, password: input.password)
-  val token = generateToken(user, expires: 7d)
+  val token = user.createToken(expires: 7d)
   AuthResult { token, user }         // shorthand — field name = variable name
 }
 
@@ -373,6 +407,33 @@ use common.{ Base, Page }           // destructured import
 ```
 
 ### Current User — `my`
+
+Declare `@auth` on the model to protect its generated CRUD handlers. For
+operation-specific authorization, give the API its own implementation and
+declare `@auth` on that API. The compiler rejects a bodyless API's `@auth`
+when the route uses the generated model handler. A name-derived API with its
+own generated query handler may declare its own `@auth`.
+
+A same-name declaration can add route settings such as `@rateLimit` to an
+existing generated CRUD handler. Match the handler's parameter names, types,
+nullability, and result type. Include required create parameters and use the
+model's defaults. The fully generated update requires only its ID. Omitted
+fields keep their stored values. On a same-name bodyless declaration, every
+listed update parameter is required. A nullable parameter accepts explicit null.
+Use `@paginate` when redeclaring a generated list route. A plain
+`api listParcels(): [Parcel] @paginate` keeps the filters and sort keys
+declared on `Parcel @crud`, including when you add `@rateLimit`. If Luxo can
+infer the same list by name, it can supply the pagination too.
+
+An independent query with its own `@scope`, `@auth` or `@cache` uses its own
+handler and does not inherit CRUD filters or sorting. The compiler rejects
+`@cache` on a declaration that can only use the automatic CRUD handler.
+For a custom signature, update default or filter, provide an explicit
+implementation. Name-derived handlers and their `@scope` declarations query
+models owned by the API's service. To read a model projected from another
+service through `extend`, write an explicit handler using an authorized
+`Model.load(id)`. For other queries or writes, use an API or `@service`
+function exposed by the owning service.
 
 ```luxo
 api createPost(title: String): Post @auth {

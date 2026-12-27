@@ -18,11 +18,20 @@ func (a *ApiDecl) EffectiveParams() []*ParamDecl {
 	if a.directive("paginate") == nil {
 		return a.Params
 	}
-	params := append([]*ParamDecl(nil), a.Params...)
-	if !hasAPIParam(params, "page") {
+	size := len(a.Params)
+	page, pageSize := hasAPIParam(a.Params, "page"), hasAPIParam(a.Params, "pageSize")
+	if !page {
+		size++
+	}
+	if !pageSize {
+		size++
+	}
+	params := make([]*ParamDecl, len(a.Params), size)
+	copy(params, a.Params)
+	if !page {
 		params = append(params, paginationParam("page", "1"))
 	}
-	if !hasAPIParam(params, "pageSize") {
+	if !pageSize {
 		params = append(params, paginationParam("pageSize", strconv.Itoa(a.DefaultPageSize())))
 	}
 	return params

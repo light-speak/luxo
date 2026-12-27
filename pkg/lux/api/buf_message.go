@@ -1,6 +1,11 @@
 package api
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/light-speak/luxo/pkg/lux/codec"
+	"github.com/light-speak/luxo/pkg/lux/errors"
+)
 
 // BeginMessage reserves a canonical length prefix for a nested message.
 // Generated writers append directly to this buffer, preserving its identity.
@@ -27,6 +32,15 @@ func (r *ResponseBuf) BeginArenaHeader() int {
 // EndArenaHeader patches the arena count after all selected columns are written.
 func (r *ResponseBuf) EndArenaHeader(mark, stringBytes int) {
 	r.endPrefix(mark, stringBytes)
+}
+
+// EmptyColumnarProjectionError reports when visibility denied every selected column.
+// Unmatched bits and malformed masks retain the codec error.
+func EmptyColumnarProjectionError(mask []byte, deniedColumns int) error {
+	if deniedColumns > 0 && (len(mask) == 0 || deniedColumns == countFieldMaskBits(codec.SelectionMaskFields(mask))) {
+		return errors.Forbidden.WithCause(codec.ErrEmptyColumnarProjection)
+	}
+	return codec.ErrEmptyColumnarProjection
 }
 
 func (r *ResponseBuf) endPrefix(mark, size int) {

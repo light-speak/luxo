@@ -426,14 +426,14 @@ func TestDeriveContractKeepsDerivedDeclarationsIndependent(t *testing.T) {
 	models := map[string]*ast.ModelDecl{"User": {Name: "User"}}
 	original := &ast.ApiDecl{Name: "listUsers"}
 	got := *original
-	if !DeriveContract(&got, models) || got.ReturnType.Name != "User" || !got.ReturnType.IsList || len(got.EffectiveParams()) != 2 {
+	if derived, model := DeriveContract(&got, models); !derived || model != nil || got.ReturnType.Name != "User" || !got.ReturnType.IsList || len(got.EffectiveParams()) != 2 {
 		t.Fatalf("incorrect inferred list contract: %+v", got)
 	}
 	if original.ReturnType != nil || len(original.Directives) != 0 {
 		t.Fatalf("source declaration changed: %+v", original)
 	}
 	explicit := &ast.ApiDecl{Name: "listUsers", Body: &ast.Block{}}
-	if DeriveContract(explicit, models) || explicit.ReturnType != nil {
+	if derived, model := DeriveContract(explicit, models); derived || model != nil || explicit.ReturnType != nil {
 		t.Fatal("explicit declaration was inferred")
 	}
 }

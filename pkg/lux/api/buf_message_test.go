@@ -2,9 +2,12 @@ package api
 
 import (
 	"bytes"
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/lux/codec"
+	luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
 )
 
 func TestResponseBufMessageFraming(t *testing.T) {
@@ -66,5 +69,38 @@ func TestResponseBufArenaHeader(t *testing.T) {
 		if !bytes.Equal(buf.B, codec.AppendBytes(nil, payload)) {
 			t.Fatalf("arena=%d frame=%x", size, buf.B)
 		}
+	}
+}
+
+func TestEmptyColumnarProjectionError(t *testing.T) {
+	mask, err := codec.AppendSelectionMask(nil, []byte{2, 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		name      string
+		mask      []byte
+		denied    int
+		forbidden bool
+	}{
+		{"both bitmap bytes", mask, 2, true},
+		{"unmatched bit", mask, 1, false},
+		{"no denial", mask, 0, false},
+		{"select all", nil, 1, true},
+		{"malformed selection", []byte{0x80}, 1, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			got := EmptyColumnarProjectionError(sample.mask, sample.denied)
+			if !errors.Is(got, codec.ErrEmptyColumnarProjection) {
+				t.Fatalf("lost codec cause: %v", got)
+			}
+			if sample.forbidden {
+				if app, ok := errors.AsType[*luxerrors.AppError](got); !ok || app.Code != http.StatusForbidden {
+					t.Fatalf("expected Forbidden error, got %v", got)
+				}
+			} else if got != codec.ErrEmptyColumnarProjection {
+				t.Fatalf("expected unwrapped codec error, got %v", got)
+			}
+		})
 	}
 }

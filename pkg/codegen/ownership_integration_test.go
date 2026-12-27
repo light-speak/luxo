@@ -16,9 +16,10 @@ func TestGeneratedOwnershipCollectionsAndConcurrentChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			source := `model User @noTime @crud @auth(Admin, own: "name") SOFT {
  id: Int @id @sortable
- name: Int
+ name: Int @filterable
  scope recent = where(id > 2)
 }
+api listUsers(): [User] @paginate(defaultPageSize: 7)
 api countUsers(): Int @scope(recent)
 api countUsersByName
 api deleteUsersByName
@@ -111,6 +112,7 @@ func testOwnershipPageBounds(t *testing.T,router *api.Router,endpoint http.Handl
  if admin { all = []int64{4,3,2,1} }
  for _, query := range []struct { name string; params map[string]any; ids []int64 }{
   {"listUsers",map[string]any{"$sorters":[]api.Sorter{{Field:"id",Order:"desc"}}},all},
+  {"listUsers",map[string]any{"$filters":[]api.Filter{{Field:"name",Operator:"eq",Value:"42"}},"$sorters":[]api.Sorter{{Field:"id",Order:"desc"}}},owned},
   {"listUsersByNameOrderByIdDesc",map[string]any{"name":int64(42)},owned},
   {"listSelectedUsers",nil,owned},
  } {
@@ -150,6 +152,10 @@ func TestOwnershipCollections(t *testing.T){
     if response.Code!=status{t.Fatalf("empty update id=%d status=%d want=%d body=%s",id,response.Code,status,response.Body)}
    }
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",nil,binary),binary,want)
+   if !admin{
+    params:=map[string]any{"$filters":[]api.Filter{{Field:"name",Operator:"eq",Value:"99"}}}
+    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",params,binary),binary,0)
+   }
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",map[string]any{"page":int64(1),"pageSize":int64(1)},binary),binary,want,1)
    ownershipPage(t,router,ownershipRequest(t,router,endpoint,token,"listUsers",map[string]any{"page":int64(10),"pageSize":int64(1)},binary),binary,want,0)
    scoped:=ownershipInteger(t,ownershipRequest(t,router,endpoint,token,"countUsers",nil,binary),binary)

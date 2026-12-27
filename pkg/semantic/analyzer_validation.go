@@ -353,7 +353,7 @@ func (a *Analyzer) buildCyclePath(cycleStart, cycleEnd string, parent map[string
 // ========== Directive Validation ==========
 
 func (a *Analyzer) checkDirectives(directives []*ast.Directive, ctx DirectiveContext) {
-	var seenAuth, seenRateLimit, seenCRUD bool
+	var seenAuth, seenWithAuth, seenRateLimit, seenCRUD bool
 	for _, d := range directives {
 		switch d.Name {
 		case "crud":
@@ -367,6 +367,11 @@ func (a *Analyzer) checkDirectives(directives []*ast.Directive, ctx DirectiveCon
 				a.addError(d.Pos, "duplicate @auth directive / @auth 不能重复声明")
 			}
 			seenAuth = true
+		case "withAuth":
+			if seenWithAuth {
+				a.addError(d.Pos, "duplicate @withAuth directive / @withAuth 不能重复声明")
+			}
+			seenWithAuth = true
 		case "rateLimit":
 			if seenRateLimit {
 				a.addError(d.Pos, "duplicate @rateLimit directive / @rateLimit 不能重复声明")

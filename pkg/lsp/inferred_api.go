@@ -37,35 +37,25 @@ func (s *Server) getInferredAPICompletions(doc *Document, pos Position, word str
 		return nil
 	}
 
-	// Collect models from current file and all analyzed files
 	var models []*ast.ModelDecl
-	if doc.File != nil {
-		models = append(models, doc.File.Models...)
-	}
-	// Also include models from sibling files (cross-module)
-	if doc.Result != nil {
-		seen := make(map[string]bool, len(models))
-		for _, m := range models {
-			seen[m.Name] = true
-		}
-		for _, f := range doc.Result.Files {
-			for _, m := range f.Models {
-				if !seen[m.Name] {
-					seen[m.Name] = true
-					models = append(models, m)
-				}
-			}
-		}
-	}
-	if len(models) == 0 {
-		return nil
-	}
-
+	seen := make(map[string]bool)
 	enumNames := make(map[string]bool)
-	if doc.File != nil {
-		for _, e := range doc.File.Enums {
+	visitInferredAPIFiles(doc, func(file *ast.File, local bool) {
+		for _, e := range file.Enums {
 			enumNames[e.Name] = true
 		}
+		if !local {
+			return
+		}
+		for _, m := range file.Models {
+			if !seen[m.Name] {
+				seen[m.Name] = true
+				models = append(models, m)
+			}
+		}
+	})
+	if len(models) == 0 {
+		return nil
 	}
 
 	var items []CompletionItem
@@ -151,6 +141,32 @@ func hasInferredPageParameter(query *inferred.InferredAPI, params []*ast.ParamDe
 		}
 	}
 	return false
+}
+
+// An inferred handler queries owned models. Common visibility also makes enum
+// declarations available, without granting access to another module's models.
+func visitInferredAPIFiles(doc *Document, visit func(file *ast.File, local bool)) {
+	if doc.File == nil {
+		return
+	}
+	visit(doc.File, true)
+	if doc.Result == nil || len(doc.Result.Files) == 1 && doc.Result.Files[0] == doc.File {
+		return
+	}
+	current := doc.Result.ModuleForFile(doc.File.Name)
+	for _, file := range doc.Result.Files {
+		if file == doc.File {
+			continue
+		}
+		module := doc.Result.ModuleForFile(file.Name)
+		if module.Name == current.Name {
+			visit(file, true)
+			continue
+		}
+		if current.Name != "" && module.Name != "" && (current.IsCommon || module.IsCommon) {
+			visit(file, false)
+		}
+	}
 }
 
 // buildModelAPICompletions generates incremental completion items for a model.
@@ -554,19 +570,17 @@ func (s *Server) resolveInferredAPIHover(doc *Document, word string, pos Positio
 		return ""
 	}
 
-	// Collect all models from analyzed files
 	modelMap := make(map[string]*ast.ModelDecl)
-	if doc.Result != nil {
-		for _, f := range doc.Result.Files {
-			for _, m := range f.Models {
+	visitInferredAPIFiles(doc, func(file *ast.File, local bool) {
+		if !local {
+			return
+		}
+		for _, m := range file.Models {
+			if modelMap[m.Name] == nil {
 				modelMap[m.Name] = m
 			}
 		}
-	}
-	// Also from current file
-	for _, m := range doc.File.Models {
-		modelMap[m.Name] = m
-	}
+	})
 
 	if len(modelMap) == 0 {
 		return ""

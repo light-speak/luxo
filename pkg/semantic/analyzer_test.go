@@ -427,7 +427,7 @@ middleware requestLogger {
   log("request received")
 }
 `)
-	expectNoErrors(t, result)
+	expectError(t, result, "middleware 'requestLogger' is not executable")
 
 	sym := result.Scope.Lookup("requestLogger")
 	if sym == nil {
@@ -435,6 +435,16 @@ middleware requestLogger {
 	}
 	if sym.Kind != SymMiddleware {
 		t.Errorf("expected SymMiddleware, got %v", sym.Kind)
+	}
+}
+
+func TestMiddlewareCannotBeSilentlyDropped(t *testing.T) {
+	for _, src := range []string{"middleware audit", "middleware audit {}", `middleware audit { "received".i }`, "middleware audit { missing() }"} {
+		result := analyze(t, src+"\napi ping(): String { return \"pong\" }")
+		expectError(t, result, "middleware 'audit' is not executable")
+		if len(result.Errors) != 1 || result.Errors[0].Pos.Line != 1 {
+			t.Errorf("%s: want one diagnostic at the declaration, got %v", src, result.Errors)
+		}
 	}
 }
 

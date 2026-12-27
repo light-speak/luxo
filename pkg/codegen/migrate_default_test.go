@@ -111,7 +111,7 @@ func TestMigrationSignedDefaultLiterals(t *testing.T) {
 		{&ast.Literal{Kind: token.Float, Value: "1.5"}, lux.ColumnDefault{Kind: lux.DefaultFloat, Float: 1.5}},
 		{&ast.Literal{Kind: token.Duration, Value: "1d"}, lux.ColumnDefault{Kind: lux.DefaultDuration, Int: int64(24 * time.Hour)}},
 	} {
-		value, err := literalColumnDefault(sample.literal, "+")
+		value, err := columnDefault(&ast.FieldDecl{Default: &ast.UnaryExpr{Op: "+", Value: sample.literal}})
 		if err != nil || value != sample.want {
 			t.Fatal("signed default changed", value, sample.want, err)
 		}

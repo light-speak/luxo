@@ -17,31 +17,35 @@ type inferredDeleteScopeCheck struct {
 // parameters bind positionally; omitted parameters retain automatic inference.
 func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInheritance bool) []inferredDeleteScopeCheck {
 	directModels := make(map[string]*ast.ModelDecl)
+	var singleServiceModels map[string]*ast.ModelDecl
+	catalogs := inferredCatalogs{files: files, modules: a.moduleMap, inheritance: hasModelInheritance}
 	fieldLookup := inferredNameFieldResolver{analyzer: a}
-	var models map[string]*ast.ModelDecl
 	var scopedDeletes []inferredDeleteScopeCheck
 	for _, file := range files {
+		var models map[string]*ast.ModelDecl
 		for _, api := range file.APIs {
 			if !inferred.IsNameDerivedDeclaration(api) {
 				continue
 			}
 			if models == nil {
-				if hasModelInheritance {
-					models = inferred.Models(files)
-				} else {
-					inferred.IndexModelDeclarations(files, directModels)
-					models = directModels
+				models = catalogs.forFile(file)
+				if models == nil {
+					if singleServiceModels == nil {
+						singleServiceModels = catalogs.singleServiceModels(directModels)
+					}
+					models = singleServiceModels
 				}
 			}
 			var query inferred.InferredAPI
 			var parsed *inferred.InferredAPI
 			scoped := hasNamedDirective(api.Directives, "scope")
-			if len(api.Params) != 0 || scoped || api.ReturnType != nil || strings.HasPrefix(api.Name, "delete") || hasNamedDirective(api.Directives, "paginate") {
+			if len(api.Params) != 0 || scoped || api.ReturnType != nil || strings.HasPrefix(api.Name, "delete") ||
+				hasNamedDirective(api.Directives, "paginate") {
 				parsed = &query
 			}
 			fieldLookup.api = api
 			fieldLookup.parameters.reset()
-			issue := inferred.InspectName(api.Name, models, parsed, fieldLookup.find, fieldLookup.check)
+			issue := inferred.InspectExecutableName(api.Name, models, parsed, fieldLookup.find, fieldLookup.check)
 			if issue.Kind == inferred.NameValid {
 				if fieldLookup.parameters.duplicate != "" || fieldLookup.parameters.reserved != "" || len(api.Params) != 0 {
 					a.checkInferredParameterNames(api, &fieldLookup.parameters)
@@ -55,13 +59,22 @@ func (a *Analyzer) validateInferredParameters(files []*ast.File, hasModelInherit
 			} else if issue.Kind != inferred.NameUnrecognized {
 				a.reportRejectedInferredName(api.Pos, api.Name, issue)
 			} else if scoped {
-				a.addError(api.Pos, "@scope has no inferred query for '%s'. Write an explicit query body / '%s' 没有可应用 @scope 的推导查询，请显式编写查询体", api.Name, api.Name)
+				a.errors = append(a.errors, Error{Pos: api.Pos, Message: inferred.MissingScopeQuery(api.Name)})
 			} else if len(api.Params) == 0 && api.ReturnType == nil {
 				a.reportUnrecognizedBareInferredName(api)
+			} else if route := inferred.CRUDRouteInModels(api.Name, models); route.Model != nil {
+				if problem := inferred.CheckCRUDContract(api, route, a.isCRUDEnum); problem != nil {
+					a.errors = append(a.errors, Error{Pos: problem.At, Message: problem.Message})
+				}
 			}
 		}
 	}
 	return scopedDeletes
+}
+
+func (a *Analyzer) isCRUDEnum(name string) bool {
+	typ := a.types[name]
+	return typ != nil && typ.Kind == TypeEnum
 }
 
 // Bind scopes to the queried model even when the API returns a count or a flag.
@@ -319,6 +332,8 @@ func (a *Analyzer) reportRejectedInferredName(pos token.Position, name string, i
 		a.addError(pos, "inferred API '%s' — unknown field '%s'", name, issue.Detail)
 	case inferred.NameInvalidOrder:
 		a.addError(pos, "inferred API '%[1]s': OrderBy requires a list query; write an explicit query body for other actions / 推导接口 '%[1]s' 仅列表查询支持 OrderBy，其他操作请显式编写查询体", name)
+	case inferred.NameProjectedModel:
+		a.addError(pos, "%s", inferred.ProjectionQueryProblem(name, issue.Detail))
 	}
 }
 

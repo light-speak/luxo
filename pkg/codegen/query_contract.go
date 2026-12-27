@@ -39,15 +39,16 @@ func (g *GeneratorContext) generateFilterParser(b *strings.Builder, m *ast.Model
 func exposedQueryFields(m *ast.ModelDecl, annotation string, enums map[string]bool) []*ast.FieldDecl {
 	var fields []*ast.FieldDecl
 	for _, field := range m.Fields {
-		if !queryFieldExposed(field, annotation) || isRelationField(field, enums) {
-			continue
+		if supportsQueryField(field, annotation, enums) {
+			fields = append(fields, field)
 		}
-		if annotation == "filterable" && filterFieldConstructor(field, enums) == "" {
-			continue
-		}
-		fields = append(fields, field)
 	}
 	return fields
+}
+
+func supportsQueryField(field *ast.FieldDecl, annotation string, enums map[string]bool) bool {
+	return queryFieldExposed(field, annotation) && !isRelationField(field, enums) &&
+		(annotation != "filterable" || filterFieldConstructor(field, enums) != "")
 }
 
 func writeNoQueryFields(b *strings.Builder, argument, capability string) {

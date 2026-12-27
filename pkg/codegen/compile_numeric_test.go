@@ -2468,12 +2468,30 @@ func TestRecursiveTransform(t *testing.T){
 `)
 }
 
-func TestGeneratedHiddenTransformDoesNotReachNative(t *testing.T) {
+func TestHiddenTransformRejectsNativeBeforeGeneration(t *testing.T) {
+	for _, visibility := range []string{"hidden", "internal"} {
+		t.Run(visibility, func(t *testing.T) {
+			result := analyzePermissionFixture(t, strings.ReplaceAll(`
+fn nativeText(value: String): Result<String> @native
+fn normalize(value: String): String { return nativeText(value)? }
+model User @noTime { id: Int @id name: String @VISIBILITY @transform { normalize(it) } }
+`, "VISIBILITY", visibility))
+			const reason = "@transform cannot use application runtime (nativeText)"
+			if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, reason) {
+				t.Fatal(result.Errors)
+			}
+			if generated, err := Generate(result, "generated", GeneratorConfig{}); generated != nil || err == nil || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("native transform reached generation: %v, %v", generated, err)
+			}
+		})
+	}
+}
+
+func TestGeneratedHiddenTransformDoesNotExecute(t *testing.T) {
 	for _, visibility := range []string{"hidden", "internal"} {
 		t.Run(visibility, func(t *testing.T) {
 			runGeneratedTransactionFixture(t, strings.ReplaceAll(`
-fn nativeText(value: String): Result<String> @native
-fn normalize(value: String): String { return nativeText(value)? }
+fn normalize(value: String): String { if value == "secret" { throw error.NotFound } return value.trim() }
 model User @noTime { id: Int @id name: String @VISIBILITY @transform { normalize(it) } }
 `, "VISIBILITY", visibility), `package generated
 import("testing";"github.com/light-speak/luxo/pkg/lux/api";"github.com/light-speak/luxo/pkg/lux/codec")

@@ -52,6 +52,16 @@ func TestSchemaQueryExportAndOverride(t *testing.T) {
 	if err := g.buildSchemaAPIs(s, result, nil); err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(s.APIs[apiName].Query, got) {
+		t.Fatal("bodyless list lost the generated handler's query capabilities")
+	}
+	// Only an actual override replaces the generated handler.
+	file.APIs[0].Override = true
+	file.APIs[0].Body = &ast.Block{}
+	s = schema.New()
+	if err := g.buildSchemaAPIs(s, result, nil); err != nil {
+		t.Fatal(err)
+	}
 	if s.APIs[apiName].Query != nil {
 		t.Fatal("custom override inherited CRUD query capabilities")
 	}

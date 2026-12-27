@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 )
@@ -15,14 +16,7 @@ type mutationInputField struct {
 }
 
 func isCRUDInputField(field *ast.FieldDecl, model *ast.ModelDecl, enums map[string]bool, update bool) bool {
-	// The update route always consumes "id" as its key argument, even when
-	// the database primary key has a different name.
-	return field.Type != nil && !skipHandlerField(field, enums, model.Directives) &&
-		(!update || (field.Name != "id" && field.Name != primaryKeyFieldName(model) && !hasDirective(field.Directives, "immutable")))
-}
-
-func optionalMutationField(field *ast.FieldDecl, update bool) bool {
-	return update || field.Default != nil || field.Type.Nullable
+	return inferred.CRUDInputField(field, model, field.Type != nil && enums[field.Type.Name], update)
 }
 
 func mutationInputFields(model *ast.ModelDecl, enums map[string]bool, update bool) []mutationInputField {
@@ -31,7 +25,7 @@ func mutationInputFields(model *ast.ModelDecl, enums map[string]bool, update boo
 		if !isCRUDInputField(field, model, enums, update) {
 			continue
 		}
-		fields = append(fields, mutationInputField{field, optionalMutationField(field, update)})
+		fields = append(fields, mutationInputField{field, inferred.OptionalCRUDInput(field, update)})
 	}
 	return fields
 }

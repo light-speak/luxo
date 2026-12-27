@@ -860,7 +860,8 @@ api testInfiniteLoop(): Int {
 // 中间件 / Middleware
 // ============================================
 
-middleware adminOnly @native
+// middleware 暂无运行时注册，声明会报错。权限检查见下方 deleteUser 的 @auth。
+// Middleware declarations are rejected. See deleteUser below for API authorization.
 
 // ============================================
 // @native 函数 / Native Functions
@@ -1057,12 +1058,12 @@ api compareTest(a: Int, b: Int): String {
 // // 4. 嵌套 await 禁止 — await 内不能再套 await
 
 // Nested await forbidden — cannot nest await inside await
-// // 5. enum 穷举检查 — when 匹配 enum 必须覆盖所有值或有 else
+// // 5. enum 穷举检查 — 无 else 时覆盖所有枚举值，可空类型还须覆盖 null
 
-// Enum exhaustive check — when on enum must cover all values or have else
-// // 6. sealed 穷举检查 — when 匹配 sealed 必须覆盖所有变体
+// Without else, match every enum value and also null for a nullable subject.
+// // 6. sealed 穷举检查 — 无 else 时覆盖所有变体，可空类型还须覆盖 null
 
-// Sealed exhaustive check — when on sealed must cover all variants
+// Without else, match every sealed variant and also null for a nullable subject.
 // // 7. Lambda 内禁止 CRUD — users.map { find(...) } 编译报错
 
 // CRUD forbidden in lambda — users.map { find(...) } causes compile error
@@ -1310,11 +1311,11 @@ api placeOrder(productId: Int, qty: Int): Order @auth(subject: User) {
 // api adminDashboard(): DashboardData @auth(subject: Admin, permission: { my.role == AdminRole.SUPER })
 // api editPost(id: Int, title: String): Post @auth(USER, ADMIN, subject: User)
 
-// middleware yield（前后分离）/ Middleware with yield
+// middleware yield 仅为设计示意，当前编译器会拒绝 / Rejected design sketch
 // middleware requestLogger {
 // val start = time.now()
 // yield
-// val duration = time.now() - start
+// val duration = time.since(start)
 // "request took ${duration}".i
 // }
 
