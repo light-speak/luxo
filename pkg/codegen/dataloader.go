@@ -393,8 +393,20 @@ func (inputs dataLoaderInputs) needed() bool {
 	return len(inputs.relations) > 0 || len(inputs.pkModels) > 0 || len(inputs.loadCalls) > 0
 }
 
-// generateDataLoaderFile produces dataloader.gen.go with loader types and batch function signatures.
-func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) []byte {
+// Use the same loader plan for dataloader.gen.go and App.Tx. In particular,
+// custom transaction factories need the same computed bindings as App.SetLoaders.
+type generatedLoaders struct {
+	source   []byte
+	computed bool
+}
+
+// Keep the source-only entry point available when the loader benchmark
+// compiles independently. Full generation also needs the transaction bindings.
+func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packageName string, enums, softModels map[string]bool) []byte {
+	return g.emitDataLoaders(result, packageName, enums, softModels).source
+}
+
+func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName string, enums map[string]bool, externalSoftModels map[string]bool) generatedLoaders {
 	var inputs dataLoaderInputs
 	if g.bindingPlan != nil && g.bindingPlan.source == result && g.bindingPlan.loaders != nil {
 		inputs = *g.bindingPlan.loaders
@@ -402,7 +414,7 @@ func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packa
 		inputs = g.collectDataLoaderInputs(result, enums, externalSoftModels)
 	}
 	if !inputs.needed() {
-		return nil
+		return generatedLoaders{}
 	}
 	needsUUID := g.dataLoaderNeedsUUID(inputs.relations, inputs.pkModels, inputs.loadCalls)
 
@@ -432,11 +444,18 @@ func (g *GeneratorContext) generateDataLoaderFile(result *semantic.Result, packa
 	generateRelationLoaderTypes(&b, inputs.relations, seenTypes)
 	g.generateExtendLoaderTypes(&b, inputs.pkModels, seenTypes)
 	generateNamedLoaderTypes(&b, inputs.loadCalls, seenTypes)
-	g.generateLoadersStruct(&b, inputs.relations, seenTypes, inputs.pkModels, inputs.loadCalls)
-	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls)
-	g.generateRemoteLoaders(&b, result, inputs)
+	computed := g.generateLoadersStruct(&b, inputs)
+	if plan := g.bindingPlan; plan != nil && plan.source == result {
+		for _, loader := range computed {
+			name := loader.model.Name
+			g.addComputedBindingSymbol(name)
+			plan.computed[name] = append(plan.computed[name], loader.name)
+		}
+	}
+	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed...)
+	g.generateRemoteLoaders(&b, result, inputs, computed...)
 
-	return []byte(b.String())
+	return generatedLoaders{source: []byte(b.String()), computed: len(computed) > 0}
 }
 
 func (g *GeneratorContext) collectDataLoaderInputs(result *semantic.Result, enums map[string]bool, externalSoftModels map[string]bool) dataLoaderInputs {
@@ -599,10 +618,12 @@ func deduplicateLoaders(allRelations []modelRelations) []loaderEntry {
 }
 
 // generateLoadersStruct generates the Loaders struct with actual Loader instances.
-func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, allRelations []modelRelations, seenTypes map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo) {
-	entries := deduplicateLoaders(allRelations)
+func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, inputs dataLoaderInputs) []computedLoader {
+	extendModels, fkLoadCalls := inputs.pkModels, inputs.loadCalls
+	entries := deduplicateLoaders(inputs.relations)
 	slots := g.loaderBindingSlots(entries, extendModels, fkLoadCalls)
-	writeLoaderDeclarations(b, slots)
+	computed := g.computedLoaders(inputs, slots[len(entries):])
+	writeLoaderDeclarations(b, slots, computed...)
 	writeCustomLoaderTransactionFactory(b)
 
 	// Constructor
@@ -640,9 +661,12 @@ func (g *GeneratorContext) generateLoadersStruct(b *strings.Builder, allRelation
 
 	b.WriteString("// SetLoaders injects DataLoader instances into the App.\n")
 	b.WriteString("func (a *App) SetLoaders(l Loaders) {\n")
+	for _, loader := range computed {
+		loader.writeAdapter(b)
+	}
 	b.WriteString("\ta.loaders = l\n")
 	b.WriteString("}\n\n")
-
+	return computed
 }
 
 type loaderBindingSlot struct {
@@ -673,13 +697,19 @@ func (g *GeneratorContext) loaderBindingSlots(entries []loaderEntry, extends []s
 	return slots
 }
 
-func writeLoaderDeclarations(b *strings.Builder, slots []loaderBindingSlot) {
+func writeLoaderDeclarations(b *strings.Builder, slots []loaderBindingSlot, computed ...computedLoader) {
 	var fields strings.Builder
 	for _, slot := range slots {
 		fmt.Fprintf(&fields, "\t%s %s\n", slot.name, slot.valueType)
 	}
 	b.WriteString("// Loaders holds DataLoader instances for all relations.\n")
 	b.WriteString("type Loaders struct {\n\trebind func(*App) Loaders\n\tbound loaderBinding\n")
+	for _, loader := range computed {
+		fmt.Fprintf(b, "\tresolved%s %s\n", loader.name, loader.valueType)
+	}
+	for _, loader := range computed {
+		fmt.Fprintf(b, "\tcustom%s bool\n", loader.name)
+	}
 	b.WriteString(fields.String())
 	b.WriteString("}\n\n// loaderBinding is the exact loader set covered by a transaction factory.\n")
 	b.WriteString("type loaderBinding struct {\n")
@@ -703,7 +733,7 @@ func writeCustomLoaderTransactionFactory(b *strings.Builder) {
 }
 
 // generateDefaultLoaders generates NewDefaultLoaders that uses the module's own Clients.
-func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo) {
+func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelations []modelRelations, softModels map[string]bool, extendModels []string, fkLoadCalls []loadCallInfo, computed ...computedLoader) {
 	b.WriteString("// NewDefaultLoaders creates Loaders with default batch functions using the module's Clients.\n")
 	b.WriteString("// Used in embedded mode — all models share the same database.\n")
 	b.WriteString("func NewDefaultLoaders(app *App, cfg dataloader.Config) Loaders {\n")
@@ -732,11 +762,14 @@ func (g *GeneratorContext) generateDefaultLoaders(b *strings.Builder, allRelatio
 	}
 
 	b.WriteString("\t)\n")
-	writeLoaderTransactionFactory(b, "NewDefaultLoaders(tx, cfg)")
+	writeLoaderTransactionFactory(b, "NewDefaultLoaders(tx, cfg)", computed)
 	b.WriteString("}\n")
 }
 
-func writeLoaderTransactionFactory(b *strings.Builder, constructor string) {
+func writeLoaderTransactionFactory(b *strings.Builder, constructor string, computed []computedLoader) {
+	for _, loader := range computed {
+		fmt.Fprintf(b, "\tloaders.resolved%s = loaders.%s\n", loader.name, loader.name)
+	}
 	b.WriteString("\treturn loaders.WithTransactionFactory(func(tx *App) Loaders {\n")
 	b.WriteString("\t\t// Dispatch on the caller before transaction completion, without a batch window.\n")
 	b.WriteString("\t\tcfg := cfg\n")
@@ -747,8 +780,6 @@ func writeLoaderTransactionFactory(b *strings.Builder, constructor string) {
 
 // generateFKLoadBatchFunc generates a batch function for FK/multi-condition load().
 func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCallInfo, softTarget bool) {
-	tableName := g.sqlTable(lc.modelName)
-	scanFn := "scan" + lc.modelName
 	loaderName := loaderNameFromLoadCall(lc)
 
 	fmt.Fprintf(b, "\t\t// %s: %s.load(%s)\n", loaderName, lc.modelName, strings.Join(lc.argNames, ", "))
@@ -766,9 +797,7 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 		if softTarget {
 			fmt.Fprintf(b, "\t\t\tconds = append(conds, lux.NewTimeField(%q).IsNull())\n", g.sqlColumn("deletedAt"))
 		}
-		fmt.Fprintf(b, "\t\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", tableName)
-		fmt.Fprintf(b, "\t\t\trows, err := app.DB.QueryRows(ctx, %s, query, args...)\n", scanFn)
-		fmt.Fprintf(b, "\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
+		g.generateModelLoadBatchQuery(b, lc.modelName)
 		fmt.Fprintf(b, "\t\t\tresult := make(map[%s][]*%s, len(keys))\n", keyType, lc.modelName)
 		fmt.Fprintf(b, "\t\t\tfor _, row := range rows {\n")
 		fmt.Fprintf(b, "\t\t\t\tresult[row.%s] = append(result[row.%s], row)\n", goField, goField)
@@ -790,9 +819,7 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 			fmt.Fprintf(b, "\t\t\tconds = append(conds, lux.NewTimeField(%q).IsNull())\n", g.sqlColumn("deletedAt"))
 		}
 
-		fmt.Fprintf(b, "\t\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", tableName)
-		fmt.Fprintf(b, "\t\t\trows, err := app.DB.QueryRows(ctx, %s, query, args...)\n", scanFn)
-		fmt.Fprintf(b, "\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
+		g.generateModelLoadBatchQuery(b, lc.modelName)
 
 		// Group by composite key
 		fmt.Fprintf(b, "\t\t\tresult := make(map[%s][]*%s, len(keys))\n", keyType, lc.modelName)
@@ -809,6 +836,18 @@ func (g *GeneratorContext) generateFKLoadBatchFunc(b *strings.Builder, lc loadCa
 		fmt.Fprintf(b, "\t\t\t}\n")
 		fmt.Fprintf(b, "\t\t\treturn result, nil\n")
 		fmt.Fprintf(b, "\t\t},\n")
+	}
+}
+
+func (g *GeneratorContext) generateModelLoadBatchQuery(b *strings.Builder, modelName string) {
+	fmt.Fprintf(b, "\t\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", g.sqlTable(modelName))
+	fmt.Fprintf(b, "\t\t\trows, err := app.DB.QueryRows(ctx, scan%s, query, args...)\n", modelName)
+	b.WriteString("\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
+	if modelHasComputedAggregates(g.modelDeclarations[modelName]) {
+		// A nil selection means all fields. An explicit empty selection only needs the grouping keys.
+		b.WriteString("\t\t\tif selected == nil || len(selected) != 0 {\n")
+		fmt.Fprintf(b, "\t\t\t\tif err := resolve%sComputedFields(ctx, app, rows, selected); err != nil {\n", modelName)
+		b.WriteString("\t\t\t\t\treturn nil, err\n\t\t\t\t}\n\t\t\t}\n")
 	}
 }
 
@@ -837,7 +876,7 @@ func (g *GeneratorContext) generateCompositeLoadConditions(b *strings.Builder, i
 
 // generateRemoteLoaders generates NewRemoteLoaders for cluster mode.
 // Same-module relations use local DB. Cross-module (extend) loaders use RPC.
-func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *semantic.Result, inputs dataLoaderInputs) {
+func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *semantic.Result, inputs dataLoaderInputs, computed ...computedLoader) {
 	if !inputs.hasRemote {
 		return
 	}
@@ -885,7 +924,7 @@ func (g *GeneratorContext) generateRemoteLoaders(b *strings.Builder, result *sem
 	}
 
 	b.WriteString("\t)\n")
-	writeLoaderTransactionFactory(b, "NewRemoteLoaders(tx, rpcClients, registry, cfg)")
+	writeLoaderTransactionFactory(b, "NewRemoteLoaders(tx, rpcClients, registry, cfg)", computed)
 	b.WriteString("}\n\n")
 }
 
@@ -1002,8 +1041,6 @@ func (g *GeneratorContext) generateRemoteNamedLoadBatchFunc(b *strings.Builder, 
 // generateExtendByPKBatchFunc generates a load-by-primary-key batch function for a cross-module model.
 // User.load(id) → this batch function queries users WHERE id IN (keys).
 func (g *GeneratorContext) generateExtendByPKBatchFunc(b *strings.Builder, modelName string, soft bool) {
-	tableName := g.sqlTable(modelName)
-	scanFn := "scan" + modelName
 	keyType := g.externalModelIDGoType(modelName)
 	idField := g.externalModelIDFieldName(modelName)
 	idColumn := g.sqlColumn(idField)
@@ -1015,9 +1052,7 @@ func (g *GeneratorContext) generateExtendByPKBatchFunc(b *strings.Builder, model
 	fmt.Fprintf(b, "\t\t\tfields = ensureField(fields, %q)\n", idColumn)
 	fmt.Fprintf(b, "\t\t\tconds := []lux.Condition{lux.New%s(%q).In(keys...)}\n", goTypeToCondField(keyType), idColumn)
 	g.generateSoftDeleteCondition(b, soft, "\t\t\t")
-	fmt.Fprintf(b, "\t\t\tquery, args := lux.BuildSelectSQL(%q, fields, conds, nil, 0, 0)\n", tableName)
-	fmt.Fprintf(b, "\t\t\trows, err := app.DB.QueryRows(ctx, %s, query, args...)\n", scanFn)
-	fmt.Fprintf(b, "\t\t\tif err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
+	g.generateModelLoadBatchQuery(b, modelName)
 	fmt.Fprintf(b, "\t\t\tresult := make(map[%s]*%s, len(keys))\n", keyType, modelName)
 	fmt.Fprintf(b, "\t\t\tfor _, row := range rows {\n")
 	fmt.Fprintf(b, "\t\t\t\tresult[row.%s] = row\n", idGoName)

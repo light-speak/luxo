@@ -2,6 +2,7 @@ package selection
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -40,6 +41,64 @@ type Field struct {
 	Children []*Field // nil = leaf field
 }
 
+// ReadProjection describes the stored keys needed to compute response fields
+// after a write. Generated handlers share the immutable plan across requests.
+type ReadProjection struct {
+	Stored   []*Field
+	Keys     map[string]*Field
+	Children map[string]ReadProjection
+}
+
+// Select borrows unchanged subtrees. Callers merge business fields afterwards
+// so a value read before the write still reflects that earlier snapshot.
+func (p ReadProjection) Select(fields []*Field) []*Field {
+	result, _ := p.project(fields)
+	return result
+}
+
+func (p ReadProjection) project(fields []*Field) ([]*Field, bool) {
+	all := fields == nil
+	if all {
+		fields = p.Stored
+	}
+	var out []*Field
+	for i, f := range fields {
+		next := f
+		if f != nil {
+			if key := p.Keys[f.Name]; key != nil {
+				next = key
+				if hasField(fields, key.Name) || hasField(out, key.Name) {
+					next = nil
+				}
+			} else if child, ok := p.Children[f.Name]; ok {
+				if sub, changed := child.project(f.Children); changed {
+					next = &Field{Name: f.Name, Children: sub}
+				}
+			}
+		}
+		if next != f && out == nil {
+			out = make([]*Field, i, len(fields))
+			copy(out, fields)
+		}
+		if out != nil && (next != nil || f == nil) {
+			out = append(out, next)
+		}
+	}
+	if out == nil {
+		return fields, all
+	}
+	return out, true
+}
+
+func hasField(fields []*Field, name string) bool {
+	for _, field := range fields {
+		if field != nil && field.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // At borrows a selected subtree without copying it. Nil retains the all-fields
 // contract; an absent path returns an explicit empty selection.
 func At(fields []*Field, path ...string) []*Field {
@@ -61,16 +120,25 @@ func At(fields []*Field, path ...string) []*Field {
 	return fields
 }
 
+// IncludesAny reports whether the selection requests a field with one of the
+// given names. A nil selection requests all fields.
+func IncludesAny(fields []*Field, names ...string) bool {
+	if fields == nil {
+		return len(names) != 0
+	}
+	for _, field := range fields {
+		if field != nil && slices.Contains(names, field.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // EnsureField returns fields with name selected. It preserves nil because nil
 // means all fields, and never mutates the caller-owned selection slice.
 func EnsureField(fields []*Field, name string) []*Field {
-	if fields == nil {
-		return nil
-	}
-	for _, field := range fields {
-		if field.Name == name {
-			return fields
-		}
+	if fields == nil || hasField(fields, name) {
+		return fields
 	}
 	result := make([]*Field, len(fields), len(fields)+1)
 	copy(result, fields)

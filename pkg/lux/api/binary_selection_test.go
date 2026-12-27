@@ -40,6 +40,78 @@ func selectionFixture(t testing.TB, width, selected, branches int) (*schema.Sche
 	return s, parent, testSelectionMask(parentBitmap, children...)
 }
 
+func TestDecodeBinaryDTOBareSubtree(t *testing.T) {
+	s := schema.New()
+	if err := s.RegisterModel(&schema.Model{Name: "Record", Fields: []schema.Field{{ID: 1, Name: "id", Type: schema.FieldInt}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterSealed(&schema.Sealed{Name: "State", Variants: []schema.Variant{{ID: 1, Name: "Pending"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterType(&schema.TypeDecl{Name: "Box", Fields: []schema.Field{
+		{ID: 1, Name: "label", Type: schema.FieldString},
+		{ID: 2, Name: "value", Type: schema.FieldModel, TypeName: "Record", Relation: true},
+		{ID: 3, Name: "state", Type: schema.FieldSealed, TypeName: "State", Relation: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	box := s.SelectionModel("Box")
+	for _, input := range []string{"value", "label,value", "label,value{id}"} {
+		t.Run(input, func(t *testing.T) {
+			want, err := selection.Parse(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mask := testutil.Bytes(t)(schema.SelectToFieldMask(want, box, s))
+			got, err := decodeFieldMask(mask, box, s, 0)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("binary selection differs from parsed selection: %v, err %v", selection.Format(got), err)
+			}
+			if roundTrip := testutil.Bytes(t)(schema.SelectToFieldMask(got, box, s)); !reflect.DeepEqual(roundTrip, mask) {
+				t.Fatalf("round-trip mask = %x, want %x", roundTrip, mask)
+			}
+			if input == "value" || input == "label,value" {
+				if selection.At(got, "value") != nil || selection.At(got, "missing") == nil {
+					t.Fatal("bare subtree and absent path must remain distinct")
+				}
+				if allocations := testing.AllocsPerRun(100, func() { _, _ = decodeFieldMask(mask, box, s, 0) }); allocations > 2 {
+					t.Fatalf("bare subtree decode requires %.0f allocations, want at most 2", allocations)
+				}
+			}
+		})
+	}
+
+	bitmap := testutil.Bytes(t)(codec.FieldMaskSet(nil, 3))
+	fields, err := decodeFieldMask(testSelectionMask(bitmap), box, s, 0)
+	if err != nil || len(fields) != 1 || fields[0].Children == nil || len(fields[0].Children) != 0 {
+		t.Fatalf("bare sealed field lost its tag-only selection: %#v, err %v", fields, err)
+	}
+}
+
+func TestBinarySealedBarePayload(t *testing.T) {
+	s := schema.New()
+	if err := s.RegisterModel(&schema.Model{Name: "Item", Fields: []schema.Field{{Name: "id", ID: 1, Type: schema.FieldInt}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterSealed(&schema.Sealed{Name: "Response", Variants: []schema.Variant{
+		{ID: 1, Name: "Present", Fields: []schema.Param{{ID: 1, Name: "item", Type: schema.FieldModel, TypeName: "Item"}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	model := s.SelectionModel("Response")
+	for _, input := range []string{"Present{item}", "Present{item{id}}"} {
+		want, err := selection.Parse(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mask := testutil.Bytes(t)(schema.SelectToFieldMask(want, model, s))
+		got, err := decodeFieldMask(mask, model, s, 0)
+		if err != nil || !reflect.DeepEqual(want, got) {
+			t.Fatalf("selection %q lost the payload subtree, err %v", input, err)
+		}
+	}
+}
+
 func TestDecodeFieldMaskCompactAllocation(t *testing.T) {
 	for _, count := range []int{1, 16, 128} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {

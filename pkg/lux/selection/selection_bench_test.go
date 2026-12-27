@@ -2,6 +2,41 @@ package selection
 
 import "testing"
 
+func BenchmarkDeferredFields(b *testing.B) {
+	fields := []*Field{{Name: "value", Children: []*Field{{Name: "id"}, {Name: "ref"}, {Name: "total"}}}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !IncludesAny(At(fields, "value"), "quantity", "total") {
+			b.Fatal("missing aggregate")
+		}
+	}
+}
+
+func BenchmarkReadProjection(b *testing.B) {
+	ledger := ReadProjection{
+		Stored: []*Field{{Name: "id"}, {Name: "ref"}},
+		Keys:   map[string]*Field{"total": {Name: "ref"}, "count": {Name: "ref"}},
+	}
+	box := ReadProjection{Children: map[string]ReadProjection{"value": ledger}}
+	for _, tc := range []struct {
+		name  string
+		plan  ReadProjection
+		input []*Field
+	}{
+		{"storage", ledger, ledger.Stored},
+		{"all", ledger, nil},
+		{"aggregate", ledger, []*Field{{Name: "id"}, {Name: "total"}, {Name: "count"}}},
+		{"nested", box, []*Field{{Name: "value", Children: []*Field{{Name: "id"}, {Name: "total"}}}}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				tc.plan.Select(tc.input)
+			}
+		})
+	}
+}
+
 func BenchmarkParseSimple(b *testing.B) {
 	for range b.N {
 		Parse("name,email,age")

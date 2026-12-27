@@ -486,6 +486,22 @@ columns the database did not return. A loaded `0`, `false`, or `null` prints
 as its actual value. Protected fields stay `<redacted>`. Logging a model
 does not add columns to the query.
 
+### Computed relation fields
+
+For a list relation `lines` with an integer `qty`, declare
+`val total: Int get @sum(lines.qty)` on the parent model. Reading `row.total`
+in a function loads the sum even if the client requests only `id`. Selecting
+just a count skips other aggregates on the same relation. List reads group
+the selected aggregates by relation key in SQL.
+
+If you save `val before = row.total`, delete the last line and then return
+both `before` and `row`, the scalar keeps its old value and the selected total
+on the returned model is zero. This also applies inside a response type.
+A literal that supplies all its computed values is an explicit snapshot.
+Custom local load callbacks must return the requested storage fields,
+including any local `@by` keys added to the selection. Luxo computes totals
+on copies of the returned rows.
+
 ### Query order and row limits
 
 A query filters and sorts the rows, skips `offset`, then keeps up to `limit`

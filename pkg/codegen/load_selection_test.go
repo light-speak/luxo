@@ -136,6 +136,24 @@ func assertDemandResult(t *testing.T,app *App){
 }
 `
 
+func TestSingleSelectionLiteral(t *testing.T) {
+	for _, name := range []string{"balance", "判定", "quote\"\\\n", strings.Repeat("x", 256)} {
+		paths := [][]string{{name}}
+		want := "[]*selection.Field{{Name: " + strconv.Quote(name) + "}}"
+		if got := compileSelectionLiteral(paths); got != want {
+			t.Fatalf("for %q got %s, want %s", name, got, want)
+		}
+	}
+	paths := [][]string{{"balance"}}
+	var literal string
+	allocations := testing.AllocsPerRun(100, func() {
+		literal = compileSelectionLiteral(paths)
+	})
+	if allocations > 1 {
+		t.Fatalf("single column %s allocated %v times, want only the output string", literal, allocations)
+	}
+}
+
 func TestLoadProjectionScopesAndExpressions(t *testing.T) {
 	for _, sample := range []struct {
 		name, body, result, fields string

@@ -388,14 +388,14 @@ func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, d
 		// A validated canonical bitmap ends in a nonzero byte.
 		last := len(fieldMask) - 1
 		id := last*8 + bits.TrailingZeros8(fieldMask[last]) + 1
-		return allocateSingleSelectedField(model, id)
+		return allocateSingleSelectedField(model, id, schemas)
 	}
 	// Only nested selections need an ID index; scalar-only masks never use it.
 	var selectedByID map[int]*selection.Field
 	if len(children) > 0 {
 		selectedByID = make(map[int]*selection.Field)
 	}
-	fields, err := allocateSelectedFields(fieldMask, count, model, selectedByID)
+	fields, err := allocateSelectedFields(fieldMask, count, model, selectedByID, schemas)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,7 @@ func decodeFieldMask(mask []byte, model *schema.Model, schemas *schema.Schema, d
 	return fields, nil
 }
 
-func allocateSelectedFields(mask []byte, count int, model *schema.Model, relations map[int]*selection.Field) ([]*selection.Field, error) {
+func allocateSelectedFields(mask []byte, count int, model *schema.Model, relations map[int]*selection.Field, schemas *schema.Schema) ([]*selection.Field, error) {
 	// Each request owns one contiguous node block and its pointer view. Neither
 	// the registered schema nor another decoded tree shares mutable nodes.
 	nodes := make([]selection.Field, count)
@@ -440,7 +440,9 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 		selected := &nodes[len(fields)]
 		selected.Name = field.Name
 		if field.Relation || field.Type == schema.FieldSealed {
-			selected.Children = []*selection.Field{}
+			if binaryImplicitChild(model, field, schemas) {
+				selected.Children = []*selection.Field{}
+			}
 			if relations != nil {
 				relations[field.ID] = selected
 			}
@@ -453,7 +455,7 @@ func allocateSelectedFields(mask []byte, count int, model *schema.Model, relatio
 	return fields, nil
 }
 
-func allocateSingleSelectedField(model *schema.Model, id int) ([]*selection.Field, error) {
+func allocateSingleSelectedField(model *schema.Model, id int, schemas *schema.Schema) ([]*selection.Field, error) {
 	var match *schema.Field
 	for i := range model.Fields {
 		field := &model.Fields[i]
@@ -469,10 +471,23 @@ func allocateSingleSelectedField(model *schema.Model, id int) ([]*selection.Fiel
 		return nil, fmt.Errorf("field mask for %s contains an unknown field ID", model.Name)
 	}
 	field := &selection.Field{Name: match.Name}
-	if match.Relation || match.Type == schema.FieldSealed {
+	if (match.Relation || match.Type == schema.FieldSealed) && binaryImplicitChild(model, match, schemas) {
 		field.Children = []*selection.Field{}
 	}
 	return []*selection.Field{field}, nil
+}
+
+// A bare object in a DTO or a variant payload selects the entire value.
+// Stored relations and the sealed tag directory keep their non-leaf marker.
+func binaryImplicitChild(model *schema.Model, field *schema.Field, schemas *schema.Schema) bool {
+	if field.Type != schema.FieldModel || schemas == nil {
+		return true
+	}
+	if schemas.Types[model.Name] != nil {
+		return false
+	}
+	return len(schemas.Sealeds) == 0 || schemas.Models[model.Name] != nil ||
+		schemas.Sealeds[model.Name] != nil || schemas.SelectionModel(model.Name) != model
 }
 
 func countFieldMaskBits(mask []byte) int {

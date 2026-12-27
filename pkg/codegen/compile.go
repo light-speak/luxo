@@ -135,35 +135,7 @@ func (g *GeneratorContext) compileAPIBody(b *strings.Builder, api *ast.ApiDecl, 
 
 func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiDecl, models map[string]*ast.ModelDecl, enums map[string]bool, nativeFunctions map[string]bool, functions map[string]*ast.FnDecl, selectionFunctions map[string]bool, handler string) {
 	fmt.Fprintf(b, "func %s(app *App) api.HandlerFunc {\n", handler)
-	loadSelections := analyzeLoadProjections(api.Body, models, api.ReturnType)
-	g.writeLoadProjectionBindings(b, api.Body, loadSelections)
-	fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
-
-	// @auth — require authenticated identity
-	if d := findDirective(api.Directives, "auth"); d != nil {
-		writeAuthCheck(b, "\t\t", d)
-	}
-
-	// Parse params (with default value support)
 	bindings := g.parameterBindings(api.Params, api.Body, models, enums)
-	for index, p := range api.Params {
-		writeCompiledParamBinding(b, p, bindings.name(p.Name), enums, models, index)
-		// Validation is required even when the body does not reference a parameter.
-		fmt.Fprintf(b, "\t\t_ = %s\n", bindings.name(p.Name))
-	}
-	cached := writeCachedBodyStart(b, api.Directives)
-	scopeFunctions := g.scopeFunctions
-	if scopeFunctions == nil && len(functions) > 0 {
-		scopeFunctions = collectScopeAwareFunctions(functions)
-	}
-	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
-		queryScopesCallScopedFunction(api, models, "", scopeFunctions) {
-		writeRequestScope(b, "\t\t", "ctx")
-	}
-
-	// Compile body statements
-	queries := analyzeQueryDemand(api.Body, api.ReturnType, models, functions)
-	g.queryWritebacks.merge(api.Body, queries, models)
 	c := &compiler{
 		generator:          g,
 		b:                  b,
@@ -179,16 +151,49 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 		selectionFunctions: selectionFunctions,
 		clientSelection:    "req.Select",
 		paginate:           hasDirective(api.Directives, "paginate"),
-		loadSelections:     loadSelections,
-		querySelections:    queries,
-		queryRelations:     queries.relations(models),
 	}
 	registerCallableParams(c, api.Params)
+	c.planAPIQueries()
+	c.loadSelections = c.querySelections.loadProjections(api.Body, models, api.ReturnType)
+	g.writeLoadProjectionBindings(b, api.Body, c.loadSelections)
+	plan := c.responseAggregates
+	if plan != nil && c.needsAggregateReadBindings() {
+		plan.bindings = b
+		b = new(strings.Builder)
+		c.b = b
+	}
+	fmt.Fprintf(b, "\treturn func(ctx context.Context, req *api.Request) error {\n")
+
+	// @auth — require authenticated identity
+	if d := findDirective(api.Directives, "auth"); d != nil {
+		writeAuthCheck(b, "\t\t", d)
+	}
+
+	// Parse params (with default value support)
+	for index, p := range api.Params {
+		writeCompiledParamBinding(b, p, bindings.name(p.Name), enums, models, index)
+		// Validation is required even when the body does not reference a parameter.
+		fmt.Fprintf(b, "\t\t_ = %s\n", bindings.name(p.Name))
+	}
+	cached := writeCachedBodyStart(b, api.Directives)
+	scopeFunctions := g.scopeFunctions
+	if scopeFunctions == nil && len(functions) > 0 {
+		scopeFunctions = collectScopeAwareFunctions(functions)
+	}
+	if len(c.loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
+		queryScopesCallScopedFunction(api, models, "", scopeFunctions) {
+		c.writeDeferredLoaderOwnership()
+		writeRequestScope(b, "\t\t", "ctx")
+	}
+
 	c.initializePagination(g.paginationPlans[api])
 	c.compileHandlerBody(api.Body.Stmts)
 	writeCachedBodyEnd(b, cached)
 
 	fmt.Fprintf(b, "\t}\n}\n\n")
+	if plan != nil && plan.bindings != nil {
+		plan.bindings.WriteString(b.String())
+	}
 }
 
 // writeCachedBodyStart must follow authorization and all typed parameter reads.
@@ -387,20 +392,26 @@ func (g *GeneratorContext) compileFunction(b *strings.Builder, fn *ast.FnDecl, m
 		bindings:           bindings,
 		inFunction:         true,
 	}
-	c.useFunctionQueryMetadata(fn)
 	if selectionFunctions[fn.Name] {
 		c.clientSelection = functionSelectionParameter
 	}
+	c.useFunctionQueryMetadata(fn)
 	registerCallableParams(c, fn.Params)
 	c.compileCallableBody(fn.Body.Stmts)
 	b.WriteString("}\n\n")
 }
 
 func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
-	c.loadSelections = analyzeLoadProjections(fn.Body, c.models, nil)
-	queries := analyzeQueryDemand(fn.Body, fn.ReturnType, c.models, c.functions, fn.Params...)
+	var result *ast.TypeRef
+	if c.clientSelection == functionSelectionParameter {
+		result = fn.ReturnType
+	}
+	plan := c.generator.bindingPlan
+	forward := result != nil && (plan == nil || len(plan.computed) != 0)
+	queries := aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, c.models, c.functions, forward, fn.Params...)
 	c.generator.queryWritebacks.merge(fn.Body, queries, c.models)
 	c.querySelections = queries
+	c.loadSelections = queries.loadProjections(fn.Body, c.models, result)
 	c.queryRelations = queries.relations(c.models)
 }
 
@@ -564,19 +575,22 @@ type compiler struct {
 	loadSelections     map[*ast.NamedArg]loadProjection // exact load expression → compiled demand
 	querySelections    queryDemands
 	queryRelations     map[ast.Expr]loadProjection
+	responseAggregates *aggregateResponsePlan
 	expressionBindings map[ast.Expr]string // Specialized condition leaves retain their static Go representation.
 	awaitPhasePrefix   *awaitPhasePrefix
 
 	// Keep flags together to limit padding in each compiler and its child scopes.
-	inAsync      bool // true inside async { } — no return err
-	inForExpr    bool // true inside for-as-expression with yield — yield compiles to return
-	yieldAddr    bool // true when a yielded value must be wrapped in a pointer
-	paginate     bool // true when API has @paginate
-	pagingQuery  bool
-	inFunction   bool // true while compiling a local fn rather than a transport handler
-	valueClosure bool // Go value boundary; never writes a transport response
-	inlineWhen   bool
-	valueModel   bool // value closure returns a model pointer, not a local model value
+	inAsync         bool // true inside async { } — no return err
+	inForExpr       bool // true inside for-as-expression with yield — yield compiles to return
+	yieldAddr       bool // true when a yielded value must be wrapped in a pointer
+	paginate        bool // true when API has @paginate
+	pagingQuery     bool
+	inFunction      bool // true while compiling a local fn rather than a transport handler
+	valueClosure    bool // Go value boundary; never writes a transport response
+	inlineWhen      bool
+	valueModel      bool // value closure returns a model pointer, not a local model value
+	computedReady   bool // The returned query already materialized the client's aggregates.
+	deferAggregates bool // Separate business reads from the post-write response.
 }
 
 func (c *compiler) write(format string, args ...any) {
@@ -835,6 +849,14 @@ func (c *compiler) compileReturn(s *ast.ReturnStmt) {
 	if c.api != nil {
 		expected = c.api.ReturnType
 	}
+	c.computedReady = expected != nil && modelHasComputedAggregates(c.models[expected.Name]) && c.aggregateResponseReady(s, expected.Name)
+	c.compileAPIResult(s, expected)
+}
+
+func (c *compiler) compileAPIResult(s *ast.ReturnStmt, expected *ast.TypeRef) {
+	if plan := c.responseAggregates; plan != nil {
+		plan.current = plan.returns[s.Value]
+	}
 	if expected != nil && expected.Nullable {
 		c.compileNullableReturn(s.Value, expected)
 		return
@@ -879,6 +901,9 @@ func (c *compiler) compileReturn(s *ast.ReturnStmt) {
 	}
 
 	// 3. Fallback: use API return type declaration
+	if expected != nil && !expected.IsList && c.models[expected.Name] != nil {
+		expr = c.modelReference(s.Value, expr)
+	}
 	c.writeScalarReturn(expr, c.pageTotal(s.Value))
 	c.write("return nil")
 }
@@ -913,7 +938,11 @@ func (c *compiler) writeReturnByType(expr string, vt valType, totals ...string) 
 			}
 			c.writeModelListReturn(expr, vt.name, total)
 		} else {
-			c.writeComputedResolve(vt.name, expr, false)
+			items := expr
+			if vt.isValue {
+				items = "&" + expr
+			}
+			c.writeComputedResolve(vt.name, items, false)
 			c.writeBinaryCall("%s.WriteLuxo(req.Buf, req.FieldMask)", expr)
 		}
 		return
@@ -923,14 +952,14 @@ func (c *compiler) writeReturnByType(expr string, vt valType, totals ...string) 
 			return
 		}
 		if c.isTypeDecl(vt.name) {
-			c.writeBinaryCall("WriteColumnar%s(req.Buf, %s, req.FieldMask)", vt.name, expr)
+			c.writeStructuredResponse(vt.name, expr, true)
 			return
 		}
 	}
 	if appendExpr, ok := binaryScalarAppend(vt.name, "req.Buf.B", expr, c.enums[vt.name]); ok {
 		c.writeBinaryAppend(appendExpr)
 	} else if c.isTypeDecl(vt.name) {
-		c.writeBinaryCall("%s.WriteLuxo(req.Buf, req.FieldMask)", expr)
+		c.writeStructuredResponse(vt.name, expr, false)
 	} else {
 		c.write("_ = %s // unsupported return type for binary encoding", expr)
 	}
@@ -942,7 +971,7 @@ func (c *compiler) writeScalarReturn(expr string, totals ...string) {
 		typeName := c.api.ReturnType.Name
 		if model := c.models[typeName]; model != nil {
 			if c.api.ReturnType.IsList {
-				if c.paginate {
+				if c.paginate || !c.computedReady && modelHasComputedAggregates(model) {
 					resultName := c.nextPaginationName("Result")
 					c.write("%s := %s", resultName, expr)
 					total := ""
@@ -951,12 +980,11 @@ func (c *compiler) writeScalarReturn(expr string, totals ...string) {
 					}
 					c.writeModelListReturn(resultName, typeName, total)
 				} else {
-					c.writeComputedResolve(typeName, expr, true)
 					c.writeBinaryCall("WriteColumnar%s(req.Buf, %s, req.FieldMask)", typeName, expr)
 				}
 			} else {
 				c.write("_result := %s", expr)
-				c.writeComputedResolve(typeName, "&_result", false)
+				c.writeComputedResolve(typeName, "_result", false)
 				c.writeBinaryCall("_result.WriteLuxo(req.Buf, req.FieldMask)")
 			}
 			return
@@ -966,7 +994,7 @@ func (c *compiler) writeScalarReturn(expr string, totals ...string) {
 				return
 			}
 			if c.isTypeDecl(typeName) {
-				c.writeBinaryCall("WriteColumnar%s(req.Buf, %s, req.FieldMask)", typeName, expr)
+				c.writeStructuredResponse(typeName, expr, true)
 				return
 			}
 		}
@@ -976,7 +1004,7 @@ func (c *compiler) writeScalarReturn(expr string, totals ...string) {
 		}
 		// Try as type with WriteLuxo — value receiver
 		if c.isTypeDecl(typeName) {
-			c.writeBinaryCall("%s.WriteLuxo(req.Buf, req.FieldMask)", expr)
+			c.writeStructuredResponse(typeName, expr, false)
 			return
 		}
 	}
@@ -1022,7 +1050,7 @@ func (c *compiler) nextPaginationName(kind string) string {
 }
 
 func (c *compiler) writeComputedResolve(modelName, expr string, list bool) {
-	if !modelHasComputedAggregates(c.models[modelName]) {
+	if c.computedReady || !modelHasComputedAggregates(c.models[modelName]) {
 		return
 	}
 	items := expr
@@ -2902,7 +2930,7 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	}
 	fields := c.generator.writebackFields(source)
 	if fields == "" {
-		fields = c.compiledLoadSelection(args)
+		fields = c.compiledLoadSelection(args, source)
 	}
 
 	// Check if this is a PK load (no named args) or FK/multi-condition load
@@ -2956,13 +2984,19 @@ func (c *compiler) compileLoad(b *strings.Builder, modelName string, args []*ast
 	}
 }
 
-func (c *compiler) compiledLoadSelection(args []*ast.NamedArg) string {
+func (c *compiler) compiledLoadSelection(args []*ast.NamedArg, sources ...ast.Expr) string {
 	if len(args) == 0 {
 		return "nil"
 	}
 	projection, exists := c.loadSelections[args[0]]
 	if !exists {
 		return "nil"
+	}
+	if c.responseAggregates != nil && len(sources) != 0 {
+		call, _ := sources[0].(*ast.CallExpr)
+		if demand := c.querySelections[call]; demand != nil {
+			return c.readSelection(call, demand, projection)
+		}
 	}
 	return c.compiledProjectionSelection(projection)
 }
@@ -2978,7 +3012,10 @@ func projectionSelection(projection loadProjection, client string) string {
 	if client == "" {
 		client = "req.Select"
 	}
-	client = compiledClientSelection(projection, client)
+	return mergeReadSelection(projection, compiledClientSelection(projection, client))
+}
+
+func mergeReadSelection(projection loadProjection, client string) string {
 	if projection.logic == "[]*selection.Field{}" {
 		return client
 	}
@@ -3085,6 +3122,12 @@ type compiledSelectionNode struct {
 func compileSelectionLiteral(paths [][]string) string {
 	if len(paths) == 0 {
 		return "[]*selection.Field{}"
+	}
+	if len(paths) == 1 && len(paths[0]) == 1 {
+		// A single field needs neither a tree nor a sorted list of keys.
+		var buf [96]byte
+		quoted := strconv.AppendQuote(buf[:0], paths[0][0])
+		return "[]*selection.Field{{Name: " + string(quoted) + "}}"
 	}
 	roots := make(map[string]*compiledSelectionNode)
 	for _, path := range paths {
@@ -3551,6 +3594,9 @@ func (c *compiler) compileObject(e *ast.ObjectExpr) string {
 	fields := c.compileObjectFields(e.Fields, true)
 	fields = c.compileObjectDefaults(prefix, e.Fields, fields)
 	fields = c.compileSaveObjectState(prefix, e.Fields, fields)
+	if c.generator != nil && c.generator.aggregateSnapshots[prefix] && allAggregatesSupplied(e.Fields, c.generator.modelDeclarations[prefix]) {
+		fields = append(fields, "luxoAggregateSnapshot: true")
+	}
 	return prefix + "{" + strings.Join(fields, ", ") + "}"
 }
 

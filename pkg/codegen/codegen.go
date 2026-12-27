@@ -329,8 +329,9 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if dbSrc := g.generateDBFile(result, packageName, enums); dbSrc != nil {
 		gr.Files["db.gen.go"] = dbSrc
 	}
-	if dlSrc := g.generateDataLoaderFile(result, packageName, enums, softModels); dlSrc != nil {
-		gr.Files["dataloader.gen.go"] = dlSrc
+	loaders := g.emitDataLoaders(result, packageName, enums, softModels)
+	if loaders.source != nil {
+		gr.Files["dataloader.gen.go"] = loaders.source
 	}
 	// Keep declarations and the registrations emitted below in one table
 	// local to this compilation. A schema entry alone is not a handler.
@@ -349,7 +350,7 @@ func (g *GeneratorContext) generateSources(result *semantic.Result, packageName 
 	if schemaSrc != "" {
 		gr.Files["schema.gen.go"] = joinGeneratedSource(schemaSrc)
 	}
-	if appSrc := generateAppFile(result, packageName, enums, g.databaseDriver()); appSrc != nil {
+	if appSrc := generateAppFile(result, packageName, loaders, g.databaseDriver()); appSrc != nil {
 		gr.Files["app.gen.go"] = appSrc
 	}
 	if nativeSrc := GenerateNativeFile(result, packageName); nativeSrc != nil {
@@ -820,14 +821,13 @@ const (
 	generatedAppNewFromDBName = "NewFromDB"
 )
 
-func generateAppFile(result *semantic.Result, packageName string, enums map[string]bool, driver DBDriver) []byte {
+func generateAppFile(result *semantic.Result, packageName string, loaders generatedLoaders, driver DBDriver) []byte {
 	models, _, needed := appNeedsGeneration(result)
 	if !needed {
 		return nil
 	}
 
-	loaders := defaultGenerator().collectDataLoaderInputs(result, enums, nil)
-	hasLoaders := loaders.needed()
+	hasLoaders := loaders.source != nil
 
 	hasEvents := appNeedsEvents(result)
 	if len(models) == 0 && !hasLoaders && !appUsesDatabase(result) {
@@ -908,17 +908,17 @@ func generateAppFile(result *semantic.Result, packageName string, enums map[stri
 	b.WriteString("\ta.DB.Close()\n")
 	b.WriteString("}\n\n")
 
-	writeAppTransaction(&b, models, hasLoaders)
+	writeAppTransaction(&b, models, loaders)
 
 	return []byte(b.String())
 }
 
-func writeAppTransaction(b *strings.Builder, models []string, hasLoaders bool) {
+func writeAppTransaction(b *strings.Builder, models []string, loaders generatedLoaders) {
 	b.WriteString("// Tx binds generated model clients to a transaction and preserves injected dependencies.\n")
 	b.WriteString("// If fn returns nil, the transaction commits; otherwise it rolls back.\n")
 	b.WriteString("// External dependencies do not automatically participate in the database transaction.\n")
 	b.WriteString("func (a *App) Tx(ctx context.Context, fn func(tx *App) error) error {\n")
-	if hasLoaders {
+	if loaders.source != nil {
 		b.WriteString("\tif a.loaders.transactionFactoryRequired() {\n")
 		b.WriteString("\t\treturn fmt.Errorf(\"luxo: custom DataLoader requires an explicit transaction factory\")\n\t}\n")
 	}
@@ -928,9 +928,13 @@ func writeAppTransaction(b *strings.Builder, models []string, hasLoaders bool) {
 	for _, name := range models {
 		fmt.Fprintf(b, "\t\ttxApp.%s = &%sClient{db: txDB}\n", name, name)
 	}
-	if hasLoaders {
+	if loaders.source != nil {
 		b.WriteString("\t\tif a.loaders.rebind != nil {\n")
-		b.WriteString("\t\t\ttxApp.loaders = a.loaders.rebind(&txApp)\n")
+		if loaders.computed {
+			b.WriteString("\t\t\ttxApp.SetLoaders(a.loaders.rebind(&txApp))\n")
+		} else {
+			b.WriteString("\t\t\ttxApp.loaders = a.loaders.rebind(&txApp)\n")
+		}
 		b.WriteString("\t\t\tif txApp.loaders.rebind == nil { txApp.loaders = txApp.loaders.WithTransactionFactory(a.loaders.rebind) }\n")
 		b.WriteString("\t\t\tif txApp.loaders.transactionFactoryRequired() { return fmt.Errorf(\"luxo: transaction factory returned modified DataLoader bindings\") }\n")
 		b.WriteString("\t\t}\n")

@@ -14,11 +14,14 @@ import (
 type loadProjection struct {
 	logic           string
 	client          bool
+	responseOnly    bool
 	columns         [][]string
 	clientSelection *loadClientSelection
 }
 
-type loadClientSelection struct{ paths []loadClientPath }
+type loadClientSelection struct {
+	paths []loadClientPath
+}
 
 type loadClientPath struct{ source, response []string }
 
@@ -30,11 +33,17 @@ func (projection loadProjection) singleColumn() string {
 }
 
 func projectionForDemand(demand *loadDemand, paths [][]string) loadProjection {
-	logic := "nil"
+	projection := demand.clientProjection()
+	projection.columns = paths
+	projection.logic = "nil"
 	if !demand.whole {
-		logic = compileSelectionLiteral(paths)
+		projection.logic = compileSelectionLiteral(paths)
 	}
-	return loadProjection{logic: logic, client: demand.client, columns: paths, clientSelection: demand.clientSelection}
+	return projection
+}
+
+func (demand *loadDemand) clientProjection() loadProjection {
+	return loadProjection{client: demand.client, responseOnly: demand.responseOnly, clientSelection: demand.clientSelection}
 }
 
 // Batch functions receive immutable selection metadata. Bind fixed projections
@@ -72,6 +81,7 @@ type loadDemand struct {
 	client          bool
 	whole           bool
 	stored          bool // This invocation assigns the source to a caller-visible field.
+	responseOnly    bool // This read can defer client aggregates until the response.
 	object          *loadObject
 	clientSelection *loadClientSelection
 }
@@ -87,11 +97,13 @@ type loadDemandAnalysis struct {
 	demands        map[*ast.NamedArg]*loadDemand
 	scopes         []map[string][]loadOrigin
 	queries        queryDemands
+	sites          aggregateSites
 	parameterReads map[*ast.FnDecl][]*loadDemand
 	functions      map[string]*ast.FnDecl
 	loopYields     []loadOrigin
 	objectStorage  bool
 	storageWrites  bool
+	forwardReturns bool
 	controlDepth   int
 	valueReturns   loadReturnFlow
 	params         []*ast.ParamDecl
@@ -106,6 +118,10 @@ type loadDemandAnalysis struct {
 type queryDemands map[ast.Expr]*loadDemand
 
 func analyzeQueryDemand(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, params ...*ast.ParamDecl) queryDemands {
+	return aggregateSites(nil).analyzeQueries(body, resultType, models, functions, false, params...)
+}
+
+func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, forwardReturns bool, params ...*ast.ParamDecl) queryDemands {
 	found := false
 	storage, writes := walkLoadInputs(body, func(expr ast.Expr) {
 		if call, ok := expr.(*ast.CallExpr); ok && !found {
@@ -119,7 +135,7 @@ func analyzeQueryDemand(body *ast.Block, resultType *ast.TypeRef, models map[str
 		params = nil
 	}
 	analysis := loadDemandAnalysis{models: models, resultType: resultType, functions: functions,
-		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params}
+		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params, sites: sites, forwardReturns: forwardReturns}
 	analysis.block(body, nil, true, resultType != nil)
 	return analysis.queries
 }
@@ -262,8 +278,8 @@ func (c *compiler) projectQuery(b *strings.Builder, model string, expr ast.Expr)
 		return
 	}
 	// A SQL terminal needs column paths, never a generated selection tree.
-	projection := loadProjection{columns: pruneSelectionPrefixes(demand.paths),
-		client: demand.client, clientSelection: demand.clientSelection}
+	projection := demand.clientProjection()
+	projection.columns = pruneSelectionPrefixes(demand.paths)
 	declaration := c.models[model]
 	if !projection.client && c.writeStoredColumns(b, declaration, projection.columns) {
 		return
@@ -332,25 +348,47 @@ func (c *compiler) writeStoredColumns(b *strings.Builder, model *ast.ModelDecl, 
 }
 
 func analyzeLoadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
+	return queryDemands(nil).loadProjections(body, models, resultType)
+}
+
+func (queries queryDemands) loadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
+	var projections map[*ast.NamedArg]loadProjection
 	found := false
 	storage, _ := walkLoadInputs(body, func(expr ast.Expr) {
-		if _, load := directLoadModel(expr); load {
-			found = true
+		name, load := directLoadModel(expr)
+		if !load {
+			return
 		}
+		// For computed models the query plan already includes helper returns,
+		// local business reads and any deferred response paths.
+		if demand := queries[expr]; resultType != nil && demand != nil && modelHasComputedAggregates(models[name]) {
+			call := expr.(*ast.CallExpr)
+			if len(call.Args) == 0 {
+				return
+			}
+			if projections == nil {
+				projections = make(map[*ast.NamedArg]loadProjection)
+			}
+			projections[call.Args[0]] = projectionForDemand(demand, pruneSelectionPrefixes(demand.paths))
+			return
+		}
+		found = true
 	})
 	if !found {
-		return nil
+		return projections
 	}
 	analysis := loadDemandAnalysis{models: models, resultType: resultType, demands: make(map[*ast.NamedArg]*loadDemand), objectStorage: storage}
 	result := analysis.block(body, nil, true, resultType != nil)
 	if resultType == nil {
 		analysis.consume(result)
 	}
-	projections := make(map[*ast.NamedArg]loadProjection, len(analysis.demands))
+	if projections == nil {
+		projections = make(map[*ast.NamedArg]loadProjection, len(analysis.demands))
+	}
 	for argument, demand := range analysis.demands {
-		paths := pruneSelectionPrefixes(demand.paths)
-		projection := projectionForDemand(demand, paths)
-		projections[argument] = projection
+		if _, planned := projections[argument]; !planned {
+			projections[argument] = projectionForDemand(demand, pruneSelectionPrefixes(demand.paths))
+		}
 	}
 	return projections
 }
@@ -370,7 +408,7 @@ func (a *loadDemandAnalysis) block(body *ast.Block, bindings map[string][]loadOr
 		if value, ok := statement.(*ast.ExprStmt); ok && lastValue && index == len(body.Stmts)-1 {
 			result = append(result, a.expression(value.Expr)...)
 			if publicReturn {
-				a.returned(result)
+				a.returnedAt(value.Expr, result, nil, nil)
 			}
 			continue
 		}
@@ -400,7 +438,7 @@ func (a *loadDemandAnalysis) statement(statement ast.Stmt, publicReturn bool) []
 	case *ast.ReturnStmt:
 		origins := a.expression(value.Value)
 		if publicReturn {
-			a.returned(origins)
+			a.returnedAt(value.Value, origins, nil, nil)
 		}
 		return origins
 	case *ast.ExprStmt:
@@ -592,11 +630,7 @@ func (a *loadDemandAnalysis) presence(origins []loadOrigin) {
 	}
 }
 
-func (a *loadDemandAnalysis) returned(origins []loadOrigin) {
-	a.returnedAt(origins, nil, nil)
-}
-
-func (a *loadDemandAnalysis) returnedAt(origins []loadOrigin, path []string, seen map[*loadObject]bool) {
+func (a *loadDemandAnalysis) returnedAt(result ast.Expr, origins []loadOrigin, path []string, seen map[*loadObject]bool) {
 	for _, origin := range origins {
 		if origin.demand.object != nil {
 			object := origin.demand.object
@@ -609,9 +643,9 @@ func (a *loadDemandAnalysis) returnedAt(origins []loadOrigin, path []string, see
 				seen = make(map[*loadObject]bool)
 			}
 			seen[object] = true
-			a.returnedAt(object.base, path, seen)
+			a.returnedAt(result, object.base, path, seen)
 			object.eachNamedField(func(name string, fields []loadOrigin) {
-				a.returnedAt(fields, append(slices.Clone(path), name), seen)
+				a.returnedAt(result, fields, append(slices.Clone(path), name), seen)
 			})
 			delete(seen, object)
 			continue
@@ -619,6 +653,9 @@ func (a *loadDemandAnalysis) returnedAt(origins []loadOrigin, path []string, see
 		demand := origin.demand
 		if a.models[demand.model] == nil || len(origin.path) == 0 && (len(path) != 0 || a.resultType != nil && demand.model == a.resultType.Name) {
 			demand.addClientPath(origin.path, path)
+			if a.sites != nil {
+				a.sites.record(result, demand, origin.path, path)
+			}
 		} else {
 			a.consume([]loadOrigin{origin})
 		}

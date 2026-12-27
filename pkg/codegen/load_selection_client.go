@@ -19,12 +19,14 @@ type writebackInvocation struct {
 }
 
 type writebackCalls struct {
-	current   *writebackInvocation
-	frames    []*writebackInvocation
-	cycles    []writebackEdge
-	pending   []writebackReentry
-	replaying bool
-	spare     map[string][]loadOrigin
+	current     *writebackInvocation
+	frames      []*writebackInvocation
+	cycles      []writebackEdge
+	pending     []writebackReentry
+	replaying   bool
+	inputsOnly  bool
+	readsInside bool
+	spare       map[string][]loadOrigin
 }
 
 type writebackReentry struct {
@@ -81,7 +83,10 @@ func (calls *writebackCalls) enter(call *ast.CallExpr, fn *ast.FnDecl, replay bo
 			}
 		}
 	}
-	frame := &writebackInvocation{parent: calls.current, call: call, fn: fn, queries: make(queryDemands)}
+	frame := &writebackInvocation{parent: calls.current, call: call, fn: fn}
+	if !calls.inputsOnly {
+		frame.queries = make(queryDemands)
+	}
 	calls.frames = append(calls.frames, frame)
 	calls.current = frame
 	return frame.queries

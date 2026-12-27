@@ -8,6 +8,40 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/str"
 )
 
+func TestReadProjectionDefersOnlyResponseAggregates(t *testing.T) {
+	ledger := ReadProjection{
+		Stored: []*Field{{Name: "id"}, {Name: "ref"}},
+		Keys:   map[string]*Field{"amount": {Name: "ref"}, "count": {Name: "ref"}},
+	}
+	box := ReadProjection{Stored: []*Field{{Name: "name"}, {Name: "ledger"}}, Children: map[string]ReadProjection{"ledger": ledger}}
+	for _, tc := range []struct {
+		fields []*Field
+		want   string
+	}{
+		{nil, "name,ledger{id,ref}"},
+		{[]*Field{}, ""},
+		{[]*Field{{Name: "ledger"}}, "ledger{id,ref}"},
+		{[]*Field{{Name: "ledger", Children: []*Field{}}}, "ledger"},
+		{[]*Field{{Name: "ledger", Children: []*Field{{Name: "amount"}, {Name: "count"}, {Name: "id"}}}}, "ledger{ref,id}"},
+		{[]*Field{{Name: "ledger", Children: []*Field{{Name: "ref"}, {Name: "count"}}}}, "ledger{ref}"},
+		{[]*Field{{Name: "ledger", Children: []*Field{{Name: "amount"}, {Name: "ref"}}}}, "ledger{ref}"},
+	} {
+		initial := Format(tc.fields)
+		got := box.Select(tc.fields)
+		if got == nil || Format(got) != tc.want || Format(tc.fields) != initial {
+			t.Fatalf("select %q got %q, want %q", initial, Format(got), tc.want)
+		}
+	}
+	unchanged := []*Field{nil, {Name: "name"}, {Name: "ledger", Children: []*Field{{Name: "id"}}}}
+	if n := testing.AllocsPerRun(100, func() {
+		if &box.Select(unchanged)[0] != &unchanged[0] {
+			t.Fatal("changed storage-only selection")
+		}
+	}); n != 0 {
+		t.Fatalf("unexpected allocations on storage-only selection %v", n)
+	}
+}
+
 func TestAtBorrowsSubtreesAndPreservesAllVersusEmpty(t *testing.T) {
 	leaves := []*Field{{Name: "café"}, {Name: "id"}}
 	empty := []*Field{}
@@ -28,6 +62,16 @@ func TestAtBorrowsSubtreesAndPreservesAllVersusEmpty(t *testing.T) {
 	}
 	if allocations := testing.AllocsPerRun(100, func() { _ = At(fields, "box", "value") }); allocations != 0 {
 		t.Fatal("subtree lookup allocated", allocations)
+	}
+}
+
+func TestIncludesAny(t *testing.T) {
+	if !IncludesAny(nil, "total") || IncludesAny(nil) || IncludesAny([]*Field{}, "total") {
+		t.Fatal("all-fields and empty selection semantics differ")
+	}
+	fields := []*Field{nil, {Name: "id"}, {Name: "total"}}
+	if !IncludesAny(fields, "count", "total") || IncludesAny(fields, "count", "ref") {
+		t.Fatal("wrong fields matched")
 	}
 }
 

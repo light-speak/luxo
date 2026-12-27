@@ -3822,7 +3822,7 @@ func TestNestedRelationResolvesComputedFieldsInOneBatch(t *testing.T) {
 	out := string(generator.generateHandlerFile(result, "example", map[string]bool{}))
 	for _, want := range []string{
 		"func resolvePostComputedFields(",
-		"case \"commentCount\": needComments = true",
+		"case \"commentCount\": wantedComments[0] = true",
 		"var nestedBuf [8]*Post",
 		"nestedItems = append(nestedItems, item.Posts...)",
 		"resolvePostComputedFields(ctx, app, nestedItems, f.Children)",

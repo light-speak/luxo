@@ -25,11 +25,13 @@ type instanceSavePlan struct {
 // Only models with an actual instance-save call pay for persistence snapshots.
 func (g *GeneratorContext) prepareInstanceSaves(result *semantic.Result, enums map[string]bool) error {
 	g.instanceSaves = nil
+	g.aggregateSnapshots = nil
 	g.batchCreateModels = nil
 	g.debugLogs = nil
 	var failure error
 	visit := func(body *ast.Block, api *ast.ApiDecl) bool {
 		ast.WalkExprs(body, func(expr ast.Expr) {
+			g.planAggregateLiteral(expr)
 			call, ok := expr.(*ast.CallExpr)
 			if !ok {
 				if member, ok := expr.(*ast.MemberExpr); ok && builtin.IsDebugProperty(member) {

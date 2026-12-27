@@ -138,6 +138,14 @@ func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
 			return origins
 		}
 	}
+	if a.forwardReturns {
+		if id, ok := call.Func.(*ast.Ident); ok {
+			fn := a.functions[id.Name]
+			if isCompiledLocalFunction(fn) && returnsStructuredValue(fn) && traceStructuredArguments(fn, a.models) {
+				return a.forwardedResults(call, fn)
+			}
+		}
+	}
 	external := a.consumeCallArguments(call)
 	if demand := a.callDemand(call); demand != nil {
 		if member, ok := call.Func.(*ast.MemberExpr); ok {
@@ -157,6 +165,40 @@ func (a *loadDemandAnalysis) call(call *ast.CallExpr) []loadOrigin {
 		a.consume(a.expression(call.Func))
 	}
 	return nil
+}
+
+// The call is still the source of reads made inside the helper. In addition,
+// trace its returned arguments back to this invocation's actual reads. Using
+// the ordinary writeback frames keeps lexical copies and recursion separate.
+func (a *loadDemandAnalysis) forwardedResults(call *ast.CallExpr, fn *ast.FnDecl) []loadOrigin {
+	bindings := a.writebackArguments(call, fn)
+	external := false
+	if len(a.external) != 0 {
+		for _, args := range bindings {
+			if a.hasExternalStorage(args) {
+				external = true
+				break
+			}
+		}
+	}
+	calls := &writebackCalls{inputsOnly: true, current: &writebackInvocation{}}
+	trace := loadDemandAnalysis{models: a.models, functions: a.functions, controlDepth: a.controlDepth,
+		writebacks: &loadWritebacks{calls: calls}}
+	origins := trace.traceBoundCall(call, fn, bindings)
+	if !calls.readsInside && !external {
+		return origins
+	}
+	source := loadOrigin{demand: a.callDemand(call)}
+	// A base query alongside a returned object needs its own writable slots.
+	// Otherwise a later assignment loses the actual source of that field.
+	if external || a.objectStorage && !call.IsListType() && len(origins) > 0 && origins[0].demand.object != nil {
+		object := newLoadObject([]loadOrigin{source})
+		if external {
+			a.markExternal(object, call.IsNullable() || call.IsListType() || a.models[source.demand.model] != nil)
+		}
+		source = loadObjectOrigin(object)
+	}
+	return append(origins, source)
 }
 
 // A scalar helper cannot return a model alias. Trace its parameter reads
@@ -290,6 +332,9 @@ func (a *loadDemandAnalysis) callDemand(call *ast.CallExpr) *loadDemand {
 			a.queries[call] = demand
 			return demand
 		}
+	} else if a.writebacks != nil {
+		calls := a.writebacks.calls
+		calls.readsInside = calls.readsInside || selectedQuerySource(call, a.models, a.functions) != ""
 	} else if model, ok := directLoadModel(call); ok && len(call.Args) > 0 && a.demands != nil {
 		argument := call.Args[0]
 		if a.demands[argument] == nil {
