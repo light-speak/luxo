@@ -3689,3 +3689,16 @@ func TestPrimaryKeyLoadReturnsNullableModel(t *testing.T) {
 		t.Fatal("primary load has wrong nullable/list flags")
 	}
 }
+
+func TestOrdinaryWhenTypePatternRequiresAValueAndKnownType(t *testing.T) {
+	for _, sample := range []struct{ source, diagnostic string }{
+		{`fn selectValue(): Int { return when { is Int -> 1 else -> 0 } }`, "an 'is' pattern requires a when subject"},
+		{`fn selectValue(value: Int?): Int { return when (value) { is Missing -> 1 else -> 0 } }`, "unknown type after 'is'"},
+		{`model Item @noTime { id: Int @id }
+fn selectValue(): Int { return when (Item) { is Item -> 1 else -> 0 } }`, "expected a value before 'is'"},
+	} {
+		t.Run(sample.source, func(t *testing.T) {
+			expectError(t, analyze(t, sample.source), sample.diagnostic)
+		})
+	}
+}

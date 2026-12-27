@@ -154,7 +154,6 @@ type writeJSONImportNeeds struct {
 	strings bool
 	str     bool
 	math    bool
-	checked bool
 	inline  generatedImports
 }
 
@@ -198,7 +197,7 @@ func (w *writeJSONContext) scanWriteJSONImports(m *ast.ModelDecl, needs *writeJS
 func (w *writeJSONContext) scanVisibleImportNeeds(field *ast.FieldDecl, directive *ast.Directive, needs *writeJSONImportNeeds) {
 	typed, identity := false, false
 	walkExpr(directive.SingleExpression(), func(value ast.Expr) {
-		needs.checked = needs.checked || fieldExpressionMayFail(value)
+		typed = typed || fieldExpressionMayFail(value)
 		if value.GetTypeTag() == "Duration" {
 			needs.time = true
 		}
@@ -247,9 +246,6 @@ func (w *writeJSONContext) writeWriteJSONImports(b *strings.Builder, declaration
 	}
 	if needs.decimal {
 		helperImports |= generatedPackageBit("lux")
-	}
-	if needs.checked {
-		helperImports |= generatedPackageBit("lux") | generatedPackageBit("errors")
 	}
 	mergeFieldFunctionImportNeeds(&needs, helperImports)
 	b.WriteString("import (\n")

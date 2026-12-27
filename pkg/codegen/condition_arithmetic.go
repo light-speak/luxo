@@ -22,13 +22,16 @@ func compileCheckedCondition(expression ast.Expr, leaf func(ast.Expr) (string, b
 }
 
 func compileConditionWithCompiler(c *compiler, expression ast.Expr, leaf func(ast.Expr) (string, bool), identityReader string) string {
-	bindings := make(map[ast.Expr]string)
+	var bindings map[ast.Expr]string
 	walkExpr(expression, func(value ast.Expr) {
 		switch value.(type) {
 		case *ast.Ident, *ast.MemberExpr:
 			if code, ok := leaf(value); ok {
 				if value.GetTypeTag() == "Duration" && !value.IsListType() && !value.IsNullable() {
 					code = "time.Duration(" + code + ")"
+				}
+				if bindings == nil {
+					bindings = make(map[ast.Expr]string)
 				}
 				bindings[value] = code
 			}
@@ -37,22 +40,20 @@ func compileConditionWithCompiler(c *compiler, expression ast.Expr, leaf func(as
 	var body strings.Builder
 	c.b, c.indent, c.inFunction = &body, "\t", true
 	c.functionResult, c.expressionBindings = &ast.TypeRef{Name: "Boolean"}, bindings
-	if identityReader != "" {
-		c.write("_identity := %s", identityReader)
-	}
 	value := c.compileExpr(expression)
+	const header = "func() (_value bool, _err error) {\n"
 	if identityReader != "" {
-		value = "_identity.Allowed(" + value + ")"
+		return header + "\t_identity := " + identityReader + "\n" + body.String() + "\treturn _identity.Allowed(" + value + "), nil\n}()"
 	}
-	c.write("return %s, nil", value)
-	return "func() (_value bool, _err error) {\n" + body.String() + "}()"
+	return header + body.String() + "\treturn " + value + ", nil\n}()"
 }
 
 func compileCheckedVisibleCondition(expression ast.Expr, enums map[string]bool, reader string) string {
-	return compileVisibleWithCompiler(&compiler{}, expression, enums, reader)
+	return compileVisibleWithCompiler(&compiler{enums: enums}, expression, enums, reader)
 }
 
 func compileVisibleWithCompiler(c *compiler, expression ast.Expr, enums map[string]bool, reader string) string {
+	c.bindings = c.scopeBindings(expression)
 	identity := "buf.Identity"
 	if reader != "" {
 		identity = "_identity"

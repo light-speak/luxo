@@ -16,6 +16,10 @@ func reservedNamespaceAtDot(scope queryCompletionScope, dot int) (name string, d
 	for receiver >= 2 && isQueryDot(tokens[receiver-1].Type) && tokens[receiver-2].Type == token.Ident {
 		receiver -= 2
 	}
+	if receiver > 0 && isQueryDot(tokens[receiver-1].Type) {
+		// The receiver chain starts with a call, index, or other expression.
+		return "", false
+	}
 	name = tokens[receiver].Val
 	if !builtin.TransportNamespace(name) && !builtin.UtilityNamespace(name) || scope.bindsNamespaceName(name, tokens[dot].Pos.Offset) {
 		return "", false

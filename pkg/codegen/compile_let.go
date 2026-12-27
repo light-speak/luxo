@@ -21,8 +21,10 @@ func (c *compiler) compileScopeLet(member *ast.MemberExpr, block *ast.LambdaExpr
 		parameter = block.Params[0]
 	}
 	parameterName := c.bindings.name(parameter)
-	sub.write("var %s %s = %s", parameterName, c.scopedValueGoType(receiver), value)
-	sub.write("_ = %s", parameterName)
+	writeStringParts(sub.b,
+		sub.indent, "var ", parameterName, " ", c.scopedValueGoType(receiver), " = ", value, "\n",
+		sub.indent, "_ = ", parameterName, "\n",
+	)
 	parameterType, _ := c.valTypeFromExpr(member.Object)
 	parameterType.isValue = false
 	parameterType.nullable = receiver.Nullable

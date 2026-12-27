@@ -273,7 +273,7 @@ func writeSaveFunctionImports(b *strings.Builder, packages generatedImports) {
 	if packages.has("luxocrypto") {
 		b.WriteString("\tluxocrypto \"github.com/light-speak/luxo/pkg/lux/crypto\"\n")
 	}
-	writeOptionalStandardImports(b, packages, "strings", "strconv", "math", "slices", "sync", "regexp")
+	writeOptionalStandardImports(b, packages, "fmt", "strings", "strconv", "math", "slices", "sync", "regexp")
 	if packages.has("errors") {
 		b.WriteString("\t\"github.com/light-speak/luxo/pkg/lux/errors\"\n")
 	}

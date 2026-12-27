@@ -993,6 +993,51 @@ func TestModuleGenerationPreservesInheritedFields(t *testing.T) {
 	}
 }
 
+func TestEditorDemoMatchesSubjectsAndRoleNames(t *testing.T) {
+	source, err := os.ReadFile("../../editors/vscode/examples/demo.luxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := parseGenerationSource(t, string(source), "origin/demo/main.luxo")
+	want := map[string]string{
+		"createPost": "User", "watchChat": "User", "viewOrder": "User", "deleteUser": "Admin",
+		"updateMyProfile": "User", "listMyPosts": "User", "getUserProfile": "User", "placeOrder": "User",
+	}
+	for _, api := range file.APIs {
+		for _, directive := range api.Directives {
+			if directive.Name != "auth" || want[api.Name] == "" {
+				continue
+			}
+			var subject string
+			var roles []string
+			for _, arg := range directive.Args {
+				if name, ok := arg.Value.(*ast.Ident); ok {
+					switch arg.Name {
+					case "subject":
+						subject = name.Name
+					case "":
+						roles = append(roles, name.Name)
+					}
+				}
+			}
+			if subject != want[api.Name] {
+				t.Errorf("%s: explicit subject %q, want %q", api.Name, subject, want[api.Name])
+			}
+			if api.Name == "viewOrder" {
+				if !slices.Equal(roles, []string{"USER", "ADMIN"}) {
+					t.Errorf("viewOrder: expected USER and ADMIN token roles, got %v", roles)
+				}
+			} else if len(roles) > 0 {
+				t.Errorf("%s: unexpected role restriction %v", api.Name, roles)
+			}
+			delete(want, api.Name)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing protected demo endpoints: %v", want)
+	}
+}
+
 func TestEditorDemoStorageExamples(t *testing.T) {
 	source, err := os.ReadFile("../../editors/vscode/examples/demo.luxo")
 	if err != nil {

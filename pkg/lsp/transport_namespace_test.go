@@ -86,3 +86,45 @@ func TestTransportNamespaceCompletionPreservesLocalBinding(t *testing.T) {
 		t.Fatalf("missing real field from local request binding: %s", result)
 	}
 }
+
+func TestTransportNamespaceMemberSuffixPreservesReceiver(t *testing.T) {
+	const declarations = `
+type Payload { json: String }
+fn payload(): Payload { return Payload { json: "ready" } }
+model Article @noTime { id: Int @id title: String }
+type Container { json: Article }
+fn make(value: Article): Container { return Container { json: value } }
+`
+	for _, test := range []struct {
+		name, source, member string
+	}{
+		{"call", "fn probe(): String { return payload().json.|uppercase() }", "uppercase"},
+		{"index", "fn probe(items: [Payload]): String { return items[0].json.|uppercase() }", "uppercase"},
+		{"model field", "fn probe(row: Article): String { return make(row).json.|title }", "title"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, declarations+test.source)
+			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{test.member}, []string{"valid", "rawMessage"})
+			if hover := server.resolveHover(doc, test.member, pos); strings.Contains(hover, "not supported by the compiler") {
+				t.Fatalf("a real field was treated as a namespace: %s", hover)
+			}
+		})
+	}
+}
+
+func TestFieldDirectiveBodiesShadowTransportNamespaces(t *testing.T) {
+	for _, directive := range []string{"transform", "beforeSave"} {
+		t.Run(directive, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, "model Record { title: String @"+directive+" { it.let { json -> json.|uppercase() } } }")
+			hover := server.resolveHover(doc, "uppercase", pos)
+			if !strings.Contains(hover, "Convert to uppercase") {
+				t.Fatalf("lambda parameter did not shadow the namespace: %s", hover)
+			}
+			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{"uppercase"}, []string{"valid", "rawMessage"})
+
+			pending := *doc
+			pending.analysisRevision = 0
+			checkQueryCompletionLabels(t, server.getCompletions(&pending, pos), []string{"uppercase"}, []string{"valid", "rawMessage"})
+		})
+	}
+}

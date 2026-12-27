@@ -295,8 +295,8 @@ api oauthLogin(provider: String, code: String): AuthResult @native
 // 文章 CRUD / Post CRUD
 // ============================================
 
-/// 创建文章 / Create Post — @auth(User) restricts to User identity
-api createPost(title: String, content: String): Post @auth(User) {
+/// 创建文章 / Create Post — @auth(subject: User) restricts to User identity
+api createPost(title: String, content: String): Post @auth(subject: User) {
   val post = Post.create(
     title: title,
     content: content,
@@ -413,7 +413,7 @@ api cancelOrder(id: Int): Order @auth {
 // ============================================
 
 /// 聊天订阅 / Chat subscription (WebSocket)
-api watchChat(roomId: Int): MessageSnapshot @auth(User) @stream(ChatMessage) {
+api watchChat(roomId: Int): MessageSnapshot @auth(subject: User) @stream(ChatMessage) {
   it.roomId == roomId && it.userId == my.id
 }
 
@@ -1153,8 +1153,8 @@ api postFeed(afterId: Int?, limit: Int = 20): [Post] {
 // Multi-identity auth + permission lambda
 // ============================================
 
-/// 允许 User 或 Admin / Allow User or Admin
-api viewOrder(id: Int): Order @auth(User, Admin) {
+/// User 身份限 USER 或 ADMIN 角色 / Accept the USER and ADMIN roles on the User subject
+api viewOrder(id: Int): Order @auth(USER, ADMIN, subject: User) {
   Order.find(id: id)
 }
 
@@ -1165,7 +1165,7 @@ api deleteUser(id: Int): Boolean @auth(subject: Admin, permission: { my.role == 
 }
 
 /// 资源所有权 / Resource ownership
-api updateMyProfile(id: Int, input: RegisterInput): User @auth(User, own: "id") {
+api updateMyProfile(id: Int, input: RegisterInput): User @auth(subject: User, own: "id") {
   val user = User.find(id: id)
   user.update(name: input.name)
   return user
@@ -1190,7 +1190,7 @@ type AdminAuthResult {
 
 /// @scope 零代码 API / Zero-code API with scopes
 api listAuditablePosts(): [AuditablePost] @scope(published)
-api listMyPosts(): [AuditablePost] @auth(User) @scope(published, mine) {
+api listMyPosts(): [AuditablePost] @auth(subject: User) @scope(published, mine) {
   return AuditablePost.all()
 }
 api listRecentPosts(since: DateTime): [AuditablePost] @scope(published) {
@@ -1208,7 +1208,7 @@ api listHotRecentPosts(since: DateTime): [AuditablePost] @scope(hot) {
 /// 应用为 API 提供字段选择查询 / The application supplies field selection lookup
 fn requestHasField(field: String): Result<Boolean> @native
 
-api getUserProfile(id: Int): User @auth(User) {
+api getUserProfile(id: Int): User @auth(subject: User) {
   val user = User.find(id: id)
   if requestHasField("posts")? {
     "client requested posts, prewarming cache".i
@@ -1261,7 +1261,7 @@ api chainDemo(title: String, users: [User]): String {
 // ============================================
 
 /// 事务内写入，提交后使用结果 / Write inside the transaction and use the result after commit
-api placeOrder(productId: Int, qty: Int): Order @auth(User) {
+api placeOrder(productId: Int, qty: Int): Order @auth(subject: User) {
   val product = Product.find(id: productId)
   if product.stock < qty { throw OutOfStock(productId: productId, available: product.stock) }
 
@@ -1294,7 +1294,7 @@ api placeOrder(productId: Int, qty: Int): Order @auth(User) {
 // ============================================
 
 // @scope 链式使用 / Chained scope usage on API
-// api countAuditablePosts(): Int @auth(User) @scope(published, mine)
+// api countAuditablePosts(): Int @auth(subject: User) @scope(published, mine)
 // api listHotPosts(): [AuditablePost] @scope(published, hot) { return AuditablePost.all() }
 
 // @crud 细粒度控制 / Fine-grained CRUD control
@@ -1307,8 +1307,8 @@ api placeOrder(productId: Int, qty: Int): Order @auth(User) {
 // 以下仅为设计示意，尚非完整语法 / Design sketches below, not runnable declarations
 
 // @auth 多身份 + lambda / Multi-identity + lambda permission
-// api adminDashboard(): DashboardData @auth(Admin, permission: { it.role == AdminRole.SUPER })
-// api editPost(id: Int, title: String): Post @auth(User, Admin)
+// api adminDashboard(): DashboardData @auth(subject: Admin, permission: { my.role == AdminRole.SUPER })
+// api editPost(id: Int, title: String): Post @auth(USER, ADMIN, subject: User)
 
 // middleware yield（前后分离）/ Middleware with yield
 // middleware requestLogger {

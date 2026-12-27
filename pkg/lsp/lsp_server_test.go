@@ -3089,6 +3089,12 @@ func TestDirectiveDescriptionCoverage(t *testing.T) {
 }
 
 func TestAuthDirectiveDescriptionMatchesTokenContract(t *testing.T) {
+	auth := directiveDescription("auth")
+	for _, example := range []string{"@auth(subject: User)", "@auth(USER, ADMIN)", `"role"`} {
+		if !strings.Contains(auth, example) {
+			t.Errorf("@auth description does not distinguish subjects from roles: missing %s", example)
+		}
+	}
 	description := directiveDescription("withAuth")
 	for _, required := range []string{"@withAuth(stores: [id])", "createToken", "createRefreshToken", "refreshToken", "JWT_REFRESH"} {
 		if !strings.Contains(description, required) {

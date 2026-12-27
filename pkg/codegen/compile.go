@@ -3558,10 +3558,10 @@ func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
 	if e.Subject != nil {
 		subject = sub.compileBooleanValue(e.Subject)
 	}
-	hasIsType := hasWhenTypeBranch(e)
+	untypedSwitch := untypedWhenTypeSwitch(e)
 	hasMembership := hasWhenMembershipPattern(e)
 	nullSubject := isStaticallyNull(e.Subject)
-	if c.awaitPhasePrefix.completionSite(e) != nil || nullSubject || !hasIsType && (whenConditionsNeedStatements(e) || whenNeedsValueEquality(e)) {
+	if c.awaitPhasePrefix.completionSite(e) != nil || nullSubject || !untypedSwitch && (whenConditionsNeedStatements(e) || whenNeedsValueEquality(e)) {
 		if e.Subject != nil && !nullSubject {
 			if hasMembership {
 				subject = sub.captureExpressionValue(e.Subject, subject, sub.goTypeForExpr(e.Subject))
@@ -3572,7 +3572,7 @@ func (c *compiler) compileWhenValue(e *ast.WhenExpr) string {
 		}
 		sub.compileWhenConditions(e, subject)
 	} else {
-		if hasIsType && e.Subject != nil {
+		if untypedSwitch {
 			subject += ".(type)"
 		}
 		sub.compileWhenSwitch(e, subject)

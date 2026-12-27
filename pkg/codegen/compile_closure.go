@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -210,21 +211,18 @@ func (c *compiler) finishValueClosure(sub *compiler, goType, body string) string
 	if sub.inlineValue != nil {
 		return c.writeInlineValueScope(sub, goType, body)
 	}
-	signature := goType
-	if sub.closureError != "" {
-		signature = "(_value " + goType + ")"
-	}
-	expr := fmt.Sprintf("func() %s {\n%s%s}()", signature, body, c.indent)
 	if sub.closureError == "" {
-		return expr
+		return "func() " + goType + " {\n" + body + c.indent + "}()"
 	}
-	c.write("var %s error", sub.closureError)
 	c.resultTmp++
-	name := fmt.Sprintf("_closureValue%d", c.resultTmp)
-	c.write("%s := %s", name, expr)
-	c.write("if %s != nil {", sub.closureError)
+	name := "_closureValue" + strconv.Itoa(c.resultTmp)
+	writeStringParts(c.b,
+		c.indent, "var ", sub.closureError, " error\n",
+		c.indent, name, " := func() (_value ", goType, ") {\n", body, c.indent, "}()\n",
+		c.indent, "if ", sub.closureError, " != nil {\n",
+	)
 	c.writeErrorReturn("\t", sub.closureError)
-	c.write("}")
+	writeStringParts(c.b, c.indent, "}\n")
 	return name
 }
 
@@ -336,7 +334,7 @@ func (c *compiler) compileWhenConditions(expr *ast.WhenExpr, subject string) {
 		if completion != nil && completion.when.branches[index].beforeCondition {
 			c.emitAwaitCompletionWait()
 		}
-		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
+		condition := c.compileWhenCondition(expr, branch, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
 		if completion != nil && completion.when.branches[index].beforeBody {
@@ -380,7 +378,11 @@ func hasWhenMembershipPattern(expr *ast.WhenExpr) bool {
 	return false
 }
 
-func (c *compiler) compileWhenCondition(subject, condition ast.Expr, value string) string {
+func (c *compiler) compileWhenCondition(expression *ast.WhenExpr, branch *ast.WhenBranch, value string) string {
+	subject, condition := expression.Subject, branch.Condition
+	if branch.IsType != "" && c.sealedWhenOwner(expression) == nil {
+		return c.compileTypeMatch(subject, branch.IsType, value)
+	}
 	if membership := whenMembershipPattern(condition); membership != nil {
 		return c.compileValueMembership(subject, value, membership.Right, false)
 	}
@@ -535,7 +537,7 @@ func (c *compiler) compileYieldWhenBranches(expr *ast.WhenExpr, result string, e
 	}
 	branches := runtimeWhenBranches(expr)
 	for _, branch := range branches {
-		condition := c.compileWhenCondition(expr.Subject, branch.Condition, subject)
+		condition := c.compileWhenCondition(expr, branch, subject)
 		c.write("if %s {", condition)
 		c.indent += "\t"
 		c.compileYieldBranch(branch.Body, result, expected)

@@ -191,6 +191,15 @@ func TestPaginationHelpersHandleDefensiveInputs(t *testing.T) {
 	}
 }
 
+func TestVisitorWalkExprIncludesNestedStatements(t *testing.T) {
+	var statements, expressions int
+	visitor := Visitor{Stmt: func(Stmt) { statements++ }, Expr: func(Expr) { expressions++ }}
+	visitor.WalkExpr(&LambdaExpr{Body: &Block{Stmts: []Stmt{&ValStmt{Name: "n", Value: &Ident{Name: "arg"}}}}})
+	if statements != 1 || expressions != 2 {
+		t.Fatalf("walked %d statements and %d expressions", statements, expressions)
+	}
+}
+
 func TestWalkYieldsExcludesNestedForExpressions(t *testing.T) {
 	outer := &YieldExpr{Value: &Ident{Name: "outer"}}
 	inner := &YieldExpr{Value: &Ident{Name: "inner"}}

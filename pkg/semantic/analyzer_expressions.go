@@ -135,6 +135,10 @@ func (a *Analyzer) checkListExpr(e *ast.ListExpr, scope *Scope) *ResolvedType {
 			a.addError(item.GetPos(), "void operation cannot be a list element / 无返回值操作不能作为列表元素")
 			continue
 		}
+		if actual.Kind == TypeQueryBuilder {
+			a.addError(item.GetPos(), "query builder cannot be a list element / 查询构建器不能作为列表元素")
+			continue
+		}
 		if actual.Kind == TypeUnknown && actual.Name == "null" {
 			a.addError(item.GetPos(), "list elements cannot be null / 列表元素不能为 null")
 			continue
@@ -314,6 +318,15 @@ func (a *Analyzer) resolvedExprType(expr ast.Expr) *ResolvedType {
 	}
 	if generic := a.genericExprTypes[expr]; generic != nil {
 		return generic
+	}
+	if expr.IsQueryBuilderType() {
+		model := a.types[ast.QueryReceiverModelName(expr)]
+		if model == nil || model.Kind != TypeModel {
+			return nil
+		}
+		builder := queryBuilderType(tag, model)
+		builder.Nullable = expr.IsNullable()
+		return builder
 	}
 	base := a.types[tag]
 	if base == nil {
@@ -557,6 +570,9 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope) *ResolvedType {
 	if sym != nil {
 		if sym.queryBounds == offsetWindow {
 			a.invalidateSharedOffset(e, sym)
+		}
+		if a.asyncCaptureBoundary != nil {
+			return a.checkAsyncCapture(e, scope, sym.Type)
 		}
 		return sym.Type
 	}
@@ -2275,7 +2291,6 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 	if e.Subject != nil {
 		subjectType = a.checkExpr(e.Subject, scope)
 	}
-	staticNullSubject := isNullType(subjectType)
 	boundSubject, _ := e.Subject.(*ast.Ident)
 	narrowSubject := boundSubject != nil && subjectType != nil && subjectType.Kind == TypeSealed
 	// check duplicate branches
@@ -2286,9 +2301,7 @@ func (a *Analyzer) checkWhenBranches(e *ast.WhenExpr, scope *Scope, usage whenRe
 				a.addError(e.Pos, "duplicate when branch 'is %s' / 重复的 when 分支 'is %s'", b.IsType, b.IsType)
 			}
 			seenBranches[b.IsType] = true
-			if staticNullSubject {
-				a.resolveNamedType(&ast.TypeRef{Name: b.IsType}, e.Pos, 0)
-			}
+			a.checkWhenTypePattern(e, b.IsType, subjectType, scope)
 		}
 		if b.Condition != nil {
 			a.checkWhenCondition(b.Condition, e.Subject, subjectType, scope)
@@ -2347,6 +2360,9 @@ func (a *Analyzer) checkWhenCondition(condition, subjectExpr ast.Expr, subject *
 }
 
 func (a *Analyzer) mergeWhenBranchType(current, next *ResolvedType, pos token.Position, merged bool) *ResolvedType {
+	if merged && a.rejectQueryBuilderResult(pos, next) {
+		return current
+	}
 	if next == nil {
 		return current
 	}

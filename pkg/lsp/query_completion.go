@@ -179,7 +179,7 @@ func repairMissingMember(doc *Document, dot int) *ast.File {
 
 func repairQueryPrefix(doc *Document, end int, position token.Position, suffix ...token.Token) *ast.File {
 	start := end - 1
-	for start >= 0 && !isQueryCompletionCallable(doc.Tokens[start].Type) {
+	for start >= 0 && !isQueryCompletionCallable(doc.Tokens[start].Type) && doc.Tokens[start].Type != token.Model {
 		start--
 	}
 	if start < 0 {
@@ -243,6 +243,16 @@ func queryCompletionScopeAt(doc *Document, file *ast.File, offset int) queryComp
 		if queryBlockContains(listener.Body, offset) {
 			scope.listener, scope.body = listener, listener.Body
 			return scope
+		}
+	}
+	for _, model := range file.Models {
+		for _, field := range model.Fields {
+			for _, directive := range field.Directives {
+				if queryBlockContains(directive.Body, offset) {
+					scope.body = directive.Body
+					return scope
+				}
+			}
 		}
 	}
 	return scope

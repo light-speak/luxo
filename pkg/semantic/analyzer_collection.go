@@ -17,7 +17,7 @@ func (a *Analyzer) checkCollectionCall(call *ast.CallExpr, scope *Scope) (*Resol
 		return nil, false
 	}
 	input := a.resolvedExprType(member.Object)
-	if input == nil || input.Kind == TypeUnknown {
+	if input == nil || input.Kind == TypeUnknown || input.Kind == TypeQueryBuilder {
 		a.addError(call.Pos, "collection receiver requires a known element type / 集合接收者需要明确的元素类型")
 		return nil, true
 	}
@@ -136,6 +136,9 @@ func (a *Analyzer) checkCollectionLambda(lambda *ast.LambdaExpr, member *ast.Mem
 	a.inLambda, a.expectedReturn = previousLambda, previousReturn
 	value := collectionResultExpr(lambda.Body)
 	output := a.resolvedExprType(value)
+	if a.rejectQueryBuilderResult(lambda.Pos, output) {
+		return nil
+	}
 	if output == nil || output.Kind == TypeUnknown || output.Kind == TypeVoid || output.IsList || output.Nullable {
 		a.addError(lambda.Pos, "collection lambda must return a known non-null element value / 集合 lambda 必须返回已知类型的非空元素值")
 		return nil
@@ -211,6 +214,9 @@ func (a *Analyzer) checkCollectionReturns(body *ast.Block, expected *ResolvedTyp
 				a.addError(value.Pos, "collection lambda must return a value / 集合 lambda 必须返回值")
 			} else {
 				actual := a.resolvedExprType(value.Value)
+				if merged && a.rejectQueryBuilderResult(value.Pos, actual) {
+					return
+				}
 				if merged || actual == nil || actual.Nullable && !expected.Nullable || !sameTypeIgnoringModelChannelABI(expected, actual) {
 					a.validateReturnValue(value.Pos, expected, actual)
 				}

@@ -142,6 +142,33 @@ func TestCollectObjectDefaultsKeepsSourceAndModelProjections(t *testing.T) {
 	}
 }
 
+func TestObjectFragmentsAndQueryRootsHaveNoInstanceSaveState(t *testing.T) {
+	fragment := &compiler{}
+	literal := &ast.ObjectExpr{
+		TypeName: "Entry",
+		Fields: []*ast.NamedArg{
+			{Name: "count", Value: &ast.Literal{Kind: token.Int, Value: "17"}},
+		},
+	}
+	if got := fragment.compileObject(literal); got != "Entry{Count: 17}" {
+		t.Fatalf("standalone object acquired save state: %s", got)
+	}
+
+	c := newCompiler(makeModels("Entry"))
+	plan := &instanceSavePlan{model: c.models["Entry"]}
+	c.generator = &GeneratorContext{instanceSaves: map[string]*instanceSavePlan{"Entry": plan}}
+	receiver := &ast.Ident{Name: "Entry"}
+	receiver.SetTypeTag("Entry")
+	call := &ast.CallExpr{Func: &ast.MemberExpr{Object: receiver, Field: "save"}}
+	if c.instanceSaveCall(call) != nil {
+		t.Fatal("query root was treated as a loaded instance")
+	}
+	receiver.Name = "entry"
+	if c.instanceSaveCall(call) != plan {
+		t.Fatal("a loaded instance lost its save plan")
+	}
+}
+
 func TestGeneratedRichTypeDefaults(t *testing.T) {
 	runGeneratedFixture(t, richTypeDefaultSource, richTypeDefaultAssertions, richTypeDefaultIDs())
 }

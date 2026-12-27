@@ -13,21 +13,44 @@ import (
 
 // The right operand is a type reference, not a value in the lexical scope.
 func (a *Analyzer) checkTypeTestExpr(expr *ast.BinaryExpr, left *ResolvedType, scope *Scope) *ResolvedType {
-	if left != nil && (left.Kind == TypeQueryBuilder || a.isBareTypeTestSubject(expr.Left, scope)) {
-		a.addError(expr.Left.GetPos(), "expected a value before 'is' / 'is' 左侧需要一个值")
-	}
+	a.checkTypeTestValue(expr.Left, left, scope)
 	target, ok := expr.Right.(*ast.Ident)
 	if !ok {
 		a.addError(expr.Pos, "expected a type after 'is' / 'is' 右侧需要类型名")
 		return a.types["Boolean"]
 	}
-	if a.types[target.Name] == nil {
-		a.addErrorWithSuggestion(target.Pos, unknownTypeError, target.Name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", target.Name, target.Name)
-		return a.types["Boolean"]
-	}
-	resolved := a.resolveNamedType(&ast.TypeRef{Name: target.Name}, target.Pos, 0)
-	a.setExprResolvedType(target, resolved)
+	a.setExprResolvedType(target, a.resolveTypeTestName(target.Name, target.Pos))
 	return a.types["Boolean"]
+}
+
+func (a *Analyzer) checkTypeTestValue(expr ast.Expr, typ *ResolvedType, scope *Scope) {
+	if typ != nil && (typ.Kind == TypeQueryBuilder || a.isBareTypeTestSubject(expr, scope)) {
+		a.addError(expr.GetPos(), "expected a value before 'is' / 'is' 左侧需要一个值")
+	}
+}
+
+func (a *Analyzer) resolveTypeTestName(name string, pos token.Position) *ResolvedType {
+	if a.types[name] == nil {
+		a.addErrorWithSuggestion(pos, unknownTypeError, name, "unknown type after 'is': '%s' / 'is' 右侧类型 '%s' 未定义", name, name)
+		return nil
+	}
+	return a.resolveNamedType(&ast.TypeRef{Name: name}, pos, 0)
+}
+
+func (a *Analyzer) checkWhenTypePattern(expression *ast.WhenExpr, name string, subject *ResolvedType, scope *Scope) {
+	if expression.Subject == nil {
+		a.addError(expression.Pos, "an 'is' pattern requires a when subject / 'is' 模式需要 when 主体")
+		return
+	}
+	if subject == nil || subject.Kind == TypeSealed {
+		return
+	}
+	if isNullType(subject) {
+		a.resolveNamedType(&ast.TypeRef{Name: name}, expression.Pos, 0)
+		return
+	}
+	a.checkTypeTestValue(expression.Subject, subject, scope)
+	a.resolveTypeTestName(name, expression.Pos)
 }
 
 // Normal type registration also defines the root-scope symbol; child scopes retain that root.

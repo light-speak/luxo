@@ -659,12 +659,7 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 	}
 	switch method {
 	case "where", "groupBy", "orderBy", "limit", "offset":
-		return &ResolvedType{
-			Kind:      TypeQueryBuilder,
-			Name:      modelType.Name + ast.QueryBuilderTypeSuffix,
-			Fields:    modelType.Fields,
-			ModelType: modelType,
-		}
+		return queryBuilderType(modelType.Name+ast.QueryBuilderTypeSuffix, modelType)
 	case "sum", "avg", "min", "max":
 		// The call's selected field determines its result type.
 		return nil
@@ -706,6 +701,15 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 		return nil
 	default:
 		return nil
+	}
+}
+
+func queryBuilderType(name string, model *ResolvedType) *ResolvedType {
+	return &ResolvedType{
+		Kind:      TypeQueryBuilder,
+		Name:      name,
+		Fields:    model.Fields,
+		ModelType: model,
 	}
 }
 

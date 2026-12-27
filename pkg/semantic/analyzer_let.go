@@ -55,12 +55,18 @@ func (a *Analyzer) checkScopeLetBlock(block *ast.LambdaExpr, receiver *ResolvedT
 	}
 
 	result := a.resolvedExprType(collectionResultExpr(block.Body))
+	if a.rejectQueryBuilderResult(block.Pos, result) {
+		return nil
+	}
 	if result == nil || result.Kind == TypeUnknown || isVoidResult(result) || result.Kind == TypeTuple {
 		a.addError(block.Pos, "let block must produce a typed value / let 块必须产生有具体类型的值")
 		return nil
 	}
 	for _, statement := range returns {
 		actual := a.resolvedExprType(statement.Value)
+		if a.rejectQueryBuilderResult(statement.Pos, actual) {
+			continue
+		}
 		if statement.Value == nil {
 			actual = a.voidResultType()
 		}

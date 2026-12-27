@@ -187,6 +187,14 @@ func (a *Analyzer) validateReturnValue(pos token.Position, expected, actual *Res
 		formatResolvedType(expected), formatResolvedType(actual))
 }
 
+func (a *Analyzer) rejectQueryBuilderResult(pos token.Position, result *ResolvedType) bool {
+	if result == nil || result.Kind != TypeQueryBuilder {
+		return false
+	}
+	a.addError(pos, "cannot return a query builder, finish the query with a terminal method such as .all() / 不能返回查询构建器，请调用 .all() 等方法执行查询")
+	return true
+}
+
 func (a *Analyzer) validateStreamMatcherResult(api *ast.ApiDecl) {
 	stream, _ := findAPIDirective(api.Directives, "stream")
 	native, _ := findAPIDirective(api.Directives, "native")
@@ -587,9 +595,15 @@ func (a *Analyzer) checkAwaitExpr(e *ast.AwaitExpr, scope *Scope) *ResolvedType 
 		for _, stmt := range e.Body.Stmts {
 			if es, ok := stmt.(*ast.ExprStmt); ok && es.Expr != nil {
 				t := a.checkExpr(es.Expr, childScope)
+				if previous != awaitStatementContext && t != nil && t.Kind == TypeQueryBuilder {
+					a.addError(es.GetPos(), "await cannot return a query builder; finish the query inside await / await 不能返回查询构建器，请在 await 内执行查询")
+				}
 				elements = append(elements, t)
 			} else {
 				a.checkStmt(stmt, childScope)
+				if local, ok := stmt.(*ast.ValStmt); ok && local.Value != nil && local.Value.IsQueryBuilderType() {
+					a.addError(local.Pos, "await task cannot bind a query builder; finish the query in the task expression / await 任务不能绑定查询构建器，请在任务表达式中执行查询")
+				}
 			}
 		}
 	}

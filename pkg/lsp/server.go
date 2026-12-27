@@ -1540,7 +1540,7 @@ func directiveDescription(name string) string {
 		"transform":  "`@transform { expr }` — Transform value on return\n\n返回时转换",
 		"beforeSave": "`@beforeSave { expr }` — Transform before saving\n\n保存前转换",
 		// api annotations
-		"auth":      "`@auth` / `@auth(User, Admin)` / `@auth(Admin, permission: { it.role == ... })` — Require authentication with optional identity and permission\n\n认证鉴权，可指定认证主体和权限",
+		"auth":      "`@auth(subject: User)` selects the identity model. `@auth(USER, ADMIN)` matches case-sensitive values of the \"role\" claim on the default subject.\n\n`subject:` 指定认证模型。位置参数匹配默认主体的 \"role\" 值，区分大小写。",
 		"withAuth":  "`@withAuth(stores: [id])` — Mark model as auth subject; JWT configuration comes from the environment\n\n标记模型为认证主体，JWT 使用环境配置。`.createToken()` 签发 access；`.createRefreshToken()` 仅在 JWT_REFRESH 启用时签发 refresh；`.refreshToken(token)` 仅接受 refresh 并换取新的 access。不会自动签发令牌对。",
 		"native":    "`@native` — Implementation in Go\n\n使用 Go 实现",
 		"cache":     "`@cache(policy: \"name\")` — Cache response using an explicit policy in luxo.cache.json\n\n引用 luxo.cache.json 中显式声明的缓存策略；mode 和正 TTL 必填，默认按身份隔离",

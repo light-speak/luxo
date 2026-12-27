@@ -76,15 +76,34 @@ func (a *Analyzer) checkAsyncExpr(expr *ast.AsyncExpr, scope *Scope) *ResolvedTy
 	result := a.voidResultType()
 	previous := a.expectedReturn
 	proofBoundary := a.sealedProofBoundary
+	captureBoundary := a.asyncCaptureBoundary
 	writes := a.sealedWriteVersion
 	child := scope.Child()
 	a.expectedReturn = result
 	a.sealedProofBoundary = child
+	a.asyncCaptureBoundary = child
 	a.checkIsolatedLoopBlock(expr.Body, child, false)
+	a.asyncCaptureBoundary = captureBoundary
 	a.sealedProofBoundary = proofBoundary
 	a.sealedWriteVersion = writes
 	a.expectedReturn = previous
 	return result
+}
+
+func (a *Analyzer) checkAsyncCapture(ident *ast.Ident, scope *Scope, typ *ResolvedType) *ResolvedType {
+	if typ == nil || typ.Kind != TypeQueryBuilder {
+		return typ
+	}
+	for current := scope; current != nil; current = current.parent {
+		if current.LookupLocal(ident.Name) != nil {
+			return typ
+		}
+		if current == a.asyncCaptureBoundary {
+			break
+		}
+	}
+	a.addError(ident.Pos, "async cannot capture a query builder; build the query inside async / async 不能捕获查询构建器，请在 async 内构建查询")
+	return nil
 }
 
 func (a *Analyzer) voidResultType() *ResolvedType {
