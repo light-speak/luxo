@@ -11,6 +11,10 @@ header_pattern='^:([0-9]{6}) ([0-9]{6}) [0-9a-f]{40} [0-9a-f]{40} ([ADM])$'
 tool_source='^scripts/bench(gate|plan|run|scope)/[A-Za-z0-9_-]+\.go$'
 layout_source='^internal/benchlayout/(layout|layout_test|profile)\.go$'
 doc_source='^(README(_CN)?\.md|docs/(reference(\.zh)?|benchmarks)\.md|docs/benchmarks/[A-Za-z0-9_-]+\.md|benchmark/compare/README\.md)$'
+source_name='([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*'
+typescript="^packages/(client|react|vite-plugin)/src/$source_name\\.tsx?$"
+dart="^packages/dart/(bin|lib|test)/$source_name\\.dart$"
+kotlin="^packages/kotlin/(gradle-plugin/)?src/$source_name\\.kt$"
 scope=
 header=
 while IFS= read -r -d '' header; do
@@ -29,6 +33,18 @@ while IFS= read -r -d '' header; do
     file_scope=benchmark-only
   elif [[ "$status" == M && "$changed_path" =~ $doc_source ]]; then
     file_scope=docs-only
+  elif [[ "$changed_path" =~ $typescript ]]; then
+    # React tests consume the client and generator. Neither imports React.
+    if [[ "$changed_path" == packages/react/* && "$scope" != typescript-only ]]; then
+      file_scope=react-only
+    else
+      file_scope=typescript-only
+      if [[ "$scope" == react-only ]]; then scope=typescript-only; fi
+    fi
+  elif [[ "$changed_path" =~ $dart ]]; then
+    file_scope=dart-only
+  elif [[ "$changed_path" =~ $kotlin ]]; then
+    file_scope=kotlin-only
   else
     full_scope
   fi

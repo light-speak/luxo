@@ -32,49 +32,111 @@ concurrency:
 
 jobs:
   pr-test-scope:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     outputs:
       kind: ${{ steps.classification.outputs.kind }}
+      proof: ${{ steps.classification.outputs.proof }}
+      go: ${{ steps.classification.outputs.go }}
+      lint: ${{ steps.classification.outputs.lint }}
+      performance: ${{ steps.classification.outputs.performance }}
+      ts: ${{ steps.classification.outputs.ts }}
+      dart: ${{ steps.classification.outputs.dart }}
+      kotlin: ${{ steps.classification.outputs.kotlin }}
     steps:
       - uses: actions/checkout@v7
         id: checkout
+        if: github.event_name != 'workflow_dispatch'
         continue-on-error: true
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Classify changes from the verified merge
+      - name: Classify changes from verified parents
         id: classification
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          CI_READ_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           TESTED_SHA: ${{ github.sha }}
-          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           kind=full
           sha='^[0-9a-f]{40}$'
-          if [[ "$CHECKOUT_OUTCOME" == success && "$TESTED_SHA" =~ $sha &&
-                "$EVENT_BASE_SHA" =~ $sha && "$EVENT_HEAD_SHA" =~ $sha ]] &&
-             parents=$(git rev-list --parents --max-count=1 HEAD) &&
-             [[ "$parents" == "$TESTED_SHA $EVENT_BASE_SHA $EVENT_HEAD_SHA" ]] &&
-             classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
-             result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
-               "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier") &&
-             [[ "$result" == benchmark-only || "$result" == docs-only ]]; then
-            kind="$result"
+          verified_parents() {
+            local parents
+            [[ "$CHECKOUT_OUTCOME" == success && "$TESTED_SHA" =~ $sha && "$EVENT_BASE_SHA" =~ $sha ]] || return 1
+            parents=$(git rev-list --parents --max-count=1 HEAD) || return 1
+            case "$EVENT_NAME" in
+              pull_request) [[ "$EVENT_HEAD_SHA" =~ $sha && "$parents" == "$TESTED_SHA $EVENT_BASE_SHA $EVENT_HEAD_SHA" ]] ;;
+              push) [[ "$parents" =~ ^"$TESTED_SHA $EVENT_BASE_SHA"(\ [0-9a-f]{40})?$ ]] ;;
+              *) return 1 ;;
+            esac
+          }
+          if verified_parents; then
+            if [[ "$EVENT_NAME" == push && -n "${CI_READ_TOKEN:-}" ]] &&
+               git diff-index --cached --quiet "$EVENT_BASE_SHA" -- .github scripts/verified_merge.py scripts/classify-ci-scope.sh &&
+               tree=$(git rev-parse 'HEAD^{tree}') &&
+               proof=$(python3 -I scripts/verified_merge.py "$tree") &&
+               [[ "$proof" =~ ^[1-9][0-9]*\ coverage-[0-9]+-[0-9a-f]{40}$ ]]; then
+              printf 'Tree %s passed in PR run %s\n' "$tree" "$proof"
+              kind=verified-merge
+            elif classifier=$(git show "${EVENT_BASE_SHA}:scripts/classify-ci-scope.sh" 2>/dev/null) &&
+                 result=$(git diff --raw --no-abbrev --no-renames --no-ext-diff --ignore-submodules=none -z \
+                   "$EVENT_BASE_SHA" "$TESTED_SHA" -- | bash -c "$classifier"); then
+              case "$result" in
+                docs-only|benchmark-only|react-only|typescript-only|dart-only|kotlin-only) kind="$result" ;;
+              esac
+            fi
           fi
-          printf 'kind=%s\n' "$kind" >> "$GITHUB_OUTPUT"
+          # A missing output never skips a check, including when the classifier fails.
+          skip=
+          case "$kind" in
+            react-only|typescript-only) skip="go lint performance dart kotlin" ;;
+            dart-only) skip="go lint performance ts kotlin" ;;
+            kotlin-only) skip="go lint performance ts dart" ;;
+            docs-only|verified-merge) skip="go lint performance ts dart kotlin" ;;
+            benchmark-only) skip="go ts dart kotlin" ;;
+          esac
+          {
+            printf 'kind=%s\n' "$kind"
+            if [[ "$kind" == verified-merge ]]; then printf 'proof=%s\n' "$proof"; fi
+            for check in $skip; do printf '%s=skip\n' "$check"; done
+          } >> "$GITHUB_OUTPUT"
           printf 'Test scope: %s\n' "$kind"
+
+  project-checks:
+    needs: pr-test-scope
+    if: ${{ needs.pr-test-scope.outputs.kind == 'docs-only' || needs.pr-test-scope.outputs.kind == 'benchmark-only' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check documentation release coordinates and Quick Start
+        if: needs.pr-test-scope.outputs.kind == 'docs-only'
+        run: GOWORK=off go test ./scripts -run '^(TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate)$' -count=1
+
+      - name: Check benchmark tooling and layout
+        if: needs.pr-test-scope.outputs.kind == 'benchmark-only'
+        run: GOWORK=off go test ./scripts/... ./internal/benchlayout -count=1
 
   test:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -97,7 +159,6 @@ jobs:
           --health-retries=5
 
     env:
-      LUXO_DOCS_ONLY: ${{ needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'docs-only' }}
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DATABASE_USER: postgres
@@ -123,12 +184,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check documentation release coordinates and Quick Start
-        if: env.LUXO_DOCS_ONLY == 'true'
-        run: GOWORK=off go test ./scripts -run '^(TestGoModuleReleaseTagsDocumented|TestQuickStartPreparesPostgresBeforeRunning|TestSwiftCICheckoutIsDocumented|TestSDKInstallationExamplesMatchCandidate)$' -count=1
-
       - name: Start NATS with JetStream and verify readiness
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           docker run --detach --name luxo-ci-nats \
@@ -143,7 +199,6 @@ jobs:
             '.disabled != true and .config.max_memory > 0 and .config.max_storage > 0'
 
       - name: Checkout pinned MinIO source
-        if: env.LUXO_DOCS_ONLY != 'true'
         uses: actions/checkout@v7
         with:
           repository: minio/minio
@@ -152,7 +207,6 @@ jobs:
           persist-credentials: false
 
       - name: Build pinned MinIO test image
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           mkdir -p .tmp/minio-image
@@ -161,7 +215,6 @@ jobs:
           docker build --tag luxo-ci-minio:7aac2a2c5b7c882e68c1ce017d8256be2feea27f .tmp/minio-image
 
       - name: Start MinIO and verify readiness
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           docker run --detach --name luxo-ci-minio \
@@ -177,11 +230,9 @@ jobs:
             "http://$STORAGE_ENDPOINT/minio/health/ready"
 
       - name: Configure local module graph
-        if: env.LUXO_DOCS_ONLY != 'true'
         uses: ./.github/actions/setup-modules
 
       - name: Run tests with coverage
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           listed_packages=$(go list ./pkg/... ./cmd/... ./scripts/... ./internal/...)
@@ -195,25 +246,20 @@ jobs:
           go test -v -coverprofile=coverage.out -timeout=180s -count=1 "${packages[@]}"
 
       - name: Cover Decimal coefficient storage on 32-bit Go
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: GOARCH=386 CGO_ENABLED=0 go test ./pkg/lux -run '^TestParseWideDecimal$' -coverprofile=.tmp/decimal-386-coverage.out -timeout=30s -count=1
 
       - name: Create the field conversion test database
-        if: env.LUXO_DOCS_ONLY != 'true'
         env:
           PG_SERVICE: ${{ job.services.postgres.id }}
         run: docker exec "$PG_SERVICE" createdb -U postgres luxo_encrypt_convert
 
       - name: Run CLI module tests
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: go test ./cmd/luxo/... -v -timeout=5m -count=1
 
       - name: Check generated Go interoperability fixture
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: go test ./tests/sdk-interop -count=1
 
       - name: Run code generator tests with coverage
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           go test ./pkg/codegen -v -coverprofile=codegen-coverage.out -timeout=75m -count=1
@@ -223,7 +269,6 @@ jobs:
           tail -n +2 codegen-coverage.out >> coverage.out
 
       - name: Verify independent adapters against this core revision
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           go test -race ./pkg/lux/storage/s3/... -coverprofile=s3-coverage.out -count=1 -timeout=120s
           go test -race ./pkg/lux/cache/redis/... -coverprofile=redis-coverage.out -count=1 -timeout=120s
@@ -231,13 +276,11 @@ jobs:
           go test -race ./pkg/lux/pg/... -coverprofile=pg-coverage.out -count=1 -timeout=15m
 
       - name: Coverage summary
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           go tool cover -func=coverage.out | tail -1
 
       - name: Coverage floor (minimum 95.0%)
-        if: env.LUXO_DOCS_ONLY != 'true'
         run: |
           set -euo pipefail
           TOTAL=$(go tool cover -func=coverage.out | awk '
@@ -259,27 +302,81 @@ jobs:
           echo "Coverage ${TOTAL}% meets floor"
 
       - name: Upload coverage to Codecov
-        if: env.LUXO_DOCS_ONLY != 'true'
         uses: codecov/codecov-action@v7
         with:
           files: coverage.out,.tmp/decimal-386-coverage.out,s3-coverage.out,redis-coverage.out,nats-coverage.out,pg-coverage.out
           use_oidc: true
           fail_ci_if_error: true
 
+      - name: Save the tested profiles for main
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-${{ github.event.number }}-${{ github.sha }}
+          path: |
+            coverage.out
+            .tmp/decimal-386-coverage.out
+            s3-coverage.out
+            redis-coverage.out
+            nats-coverage.out
+            pg-coverage.out
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
       - name: Stop MinIO test container
-        if: always() && env.LUXO_DOCS_ONLY != 'true'
+        if: always()
         run: |
           docker logs luxo-ci-minio || true
           docker rm --force luxo-ci-minio || true
 
       - name: Stop NATS test container
-        if: always() && env.LUXO_DOCS_ONLY != 'true'
+        if: always()
         run: |
           docker logs luxo-ci-nats || true
           docker rm --force luxo-ci-nats || true
 
+  main-coverage:
+    needs: pr-test-scope
+    if: github.event_name == 'push' && needs.pr-test-scope.outputs.kind == 'verified-merge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore only the six verified coverage profiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PROOF: ${{ needs.pr-test-scope.outputs.proof }}
+        run: |
+          set -euo pipefail
+          read -r run artifact <<<"$PROOF"
+          profiles=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
+          gh run download "$run" --name "$artifact" --dir "$profiles"
+          mkdir -p .tmp
+          for profile in coverage.out .tmp/decimal-386-coverage.out {s3,redis,nats,pg}-coverage.out; do
+            test -f "$profiles/$profile" && test ! -L "$profiles/$profile" || exit 1
+            IFS= read -r mode < "$profiles/$profile"
+            [[ "$mode" =~ ^mode:\ (atomic|count|set)$ ]] || exit 1
+            cp "$profiles/$profile" "$profile"
+          done
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: coverage.out,.tmp/decimal-386-coverage.out,s3-coverage.out,redis-coverage.out,nats-coverage.out,pg-coverage.out
+          use_oidc: true
+          fail_ci_if_error: true
+
   lint:
-    if: github.event_name != 'workflow_dispatch'
+    needs: pr-test-scope
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.lint != 'skip') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -311,9 +408,13 @@ jobs:
 
   race:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     services:
       postgres:
         image: postgres:17-alpine
@@ -345,14 +446,17 @@ jobs:
       - name: Verify compiler state isolation
         env:
           GOFLAGS: -trimpath -race
+          SHARD: ${{ matrix.shard }}
         run: |
-          go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m
+          if [[ "$SHARD" == 0 ]]; then
+            go test ./pkg/semantic ./pkg/lockfile -count=1 -timeout=10m
+          fi
           # Each generated child inherits -race and can exit as soon as its tests finish.
-          GORACE=atexit_sleep_ms=0 go test ./pkg/codegen -count=1 -timeout=95m
+          GORACE=atexit_sleep_ms=0 bash scripts/test-codegen-shard.sh "$SHARD" 4
 
   runtime-race:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -401,7 +505,8 @@ jobs:
         run: go test -race ./pkg/lux/... -count=1 -timeout=240s
 
   performance-scope:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: pr-test-scope
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -853,8 +958,8 @@ jobs:
             .tmp/benchmark-confirmation-expected.json
 
   performance:
-    needs: [performance-scope, performance-samples]
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    needs: [pr-test-scope, performance-scope, performance-samples]
+    if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.performance != 'skip')))
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -875,7 +980,7 @@ jobs:
 
   external-go-consumer:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -904,7 +1009,7 @@ jobs:
 
   fuzz:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.go != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -953,12 +1058,12 @@ jobs:
 
   sdk-ts:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.ts != 'skip') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        package: [client, react, vite-plugin]
+        package: ${{ fromJSON(needs.pr-test-scope.result == 'success' && needs.pr-test-scope.outputs.kind == 'react-only' && '["react"]' || '["client","react","vite-plugin"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1019,7 +1124,7 @@ jobs:
 
   sdk-dart:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.dart != 'skip') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1084,7 +1189,7 @@ jobs:
 
   sdk-kotlin:
     needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || needs.pr-test-scope.outputs.kotlin != 'skip') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1118,6 +1223,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Check WebSocket examples embedded in Kotlin sources
+        if: needs.pr-test-scope.outputs.kind == 'kotlin-only'
+        run: GOWORK=off go test ./scripts -run '^TestSDKInstallationExamplesMatchCandidate$' -count=1
 
       - name: Bind candidate modules for generated SDK fixtures
         uses: ./.github/actions/setup-modules
@@ -1160,74 +1269,3 @@ jobs:
           fi
           ../../packages/kotlin/gradlew build --project-cache-dir .tmp/gradle-cache --configuration-cache --no-daemon --warning-mode fail
           ../../packages/kotlin/gradlew build --project-cache-dir .tmp/gradle-cache --configuration-cache --no-daemon --warning-mode fail
-
-  sdk-swift-native:
-    needs: pr-test-scope
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
-    runs-on: macos-26
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-      LUXO_SWIFT_PATH: ${{ github.workspace }}/.tmp/luxo-swift
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Check out Swift SDK
-        uses: actions/checkout@v7
-        with:
-          repository: light-speak/luxo-swift
-          ref: 5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a
-          path: .tmp/luxo-swift
-          persist-credentials: false
-
-      - name: Verify Swift candidate version
-        id: swift-version
-        run: cmp VERSION .tmp/luxo-swift/VERSION
-
-      - name: Verify Swift wire protocol compatibility
-        env:
-          LUXO_PROTOCOL_FIXTURE: ${{ github.workspace }}/pkg/lux/codec/testdata/protocol-v1.json
-        run: swift test --package-path .tmp/luxo-swift --filter ProtocolConformanceTests
-
-      - uses: actions/setup-go@v7
-        id: swift-go
-        if: ${{ !cancelled() && steps.swift-version.outcome == 'success' }}
-        with:
-          go-version-file: go.mod
-
-      - name: Bind candidate modules for generated SDK fixtures
-        id: swift-modules
-        if: ${{ !cancelled() && steps.swift-go.outcome == 'success' }}
-        uses: ./.github/actions/setup-modules
-
-      - name: Verify generated Swift client against Go
-        if: ${{ !cancelled() && steps.swift-modules.outcome == 'success' }}
-        run: go run ./tests/sdk-interop -run -- bash tests/sdk-interop/swift/run.sh
-
-      - name: Verify Swift gateway responses, error data and stream terminals
-        if: ${{ !cancelled() && steps.swift-modules.outcome == 'success' }}
-        run: go run ./tests/sdk-interop -run -gateway -- bash tests/sdk-interop/swift/run.sh
-
-      - name: Verify old Swift SDK against new enum services directly
-        if: ${{ !cancelled() && steps.swift-modules.outcome == 'success' }}
-        run: go run ./tests/sdk-interop -run -enum-upgrade -- bash tests/sdk-interop/swift/run.sh
-
-      - name: Verify old Swift SDK against new enum services through the gateway
-        if: ${{ !cancelled() && steps.swift-modules.outcome == 'success' }}
-        run: go run ./tests/sdk-interop -run -enum-upgrade -gateway -- bash tests/sdk-interop/swift/run.sh
-
-  sdk-swift-conformance:
-    needs: [pr-test-scope, sdk-swift-native]
-    if: ${{ always() && github.event_name != 'workflow_dispatch' && (needs.pr-test-scope.result != 'success' || (needs.pr-test-scope.outputs.kind != 'benchmark-only' && needs.pr-test-scope.outputs.kind != 'docs-only')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions: {}
-    steps:
-      - name: Require all Swift native checks
-        env:
-          SWIFT_NATIVE_RESULT: ${{ needs.sdk-swift-native.result }}
-        run: test "$SWIFT_NATIVE_RESULT" = success

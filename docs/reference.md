@@ -932,6 +932,16 @@ Delivery is best effort. The gateway skips acknowledged batches when retrying an
 
 The Swift interoperability job checks out commit `5c68b88e9ce9b91fbfabf55ea9212e5c3c37550a` and verifies that its `VERSION` matches the core. The conformance lane checks direct and gateway calls, WebSocket token renewal, and rolling enum upgrades over JSON and Binary. Release validation also requires the remote checkout and complete release gates. Record the tested revisions and compatibility matrix for each candidate update.
 
+For a PR that changes only React sources, the [Tests workflow](../.github/workflows/test.yml) runs scope detection and the React job. The latter builds its client dependency, runs tests, builds the package and checks types. Changes confined to the TypeScript client or Vite plugin run all three TypeScript packages. Dart and Kotlin source changes run their respective suites. Shared changes or an unverified diff keep the full automatic checks. After a merge, main reuses a successful PR run only if its tested tree, base and head match the merged change. Missing evidence falls back to normal test selection.
+
+For changes affecting Swift, run [Swift Native](../.github/workflows/swift-native.yml) manually on the candidate or check the committed sources on a Mac with Xcode 26.6 or 27.3. Use the Go version from `go.mod` on `PATH` and a Swift checkout containing the pinned commit. From the core repository run
+
+```sh
+bash scripts/verify-swift-native.sh local "$(git rev-parse HEAD)" ../luxo-swift
+```
+
+The command tests isolated snapshots and prints both commit IDs. Record them with the toolchain and result in the PR. A local run does not post a GitHub check. Release validation still requires the complete interoperability checks for the final candidate. The [VS Code workflow](../.github/workflows/vscode.yml) adds macOS to Linux and Windows when dispatched manually.
+
 [v1.0.0-beta.1](https://github.com/light-speak/luxo/releases/tag/v1.0.0-beta.1) was published on December 9, 2026 as the first 1.0 prerelease. Luxo follows [Semantic Versioning](https://semver.org/). Git tags use the `v` prefix and each package registry uses its own version format.
 
 | Stage | Version sequence | Scope |
