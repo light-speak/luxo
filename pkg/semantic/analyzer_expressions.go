@@ -30,7 +30,7 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 		if resolved != nil {
 			e.EnumConstant = isEnumDeclarationMember(e, resolved, scope)
 			e.ValueNullable = resolved.Nullable
-			if e.SafeCall && a.callTarget != e {
+			if e.SafeCall && a.callTarget != e && resolved.Kind != TypeQueryBuilder {
 				resolved = resolved.AsNullable()
 			}
 		} else if a.inScopeWhere {
@@ -38,7 +38,7 @@ func (a *Analyzer) checkExpr(expr ast.Expr, scope *Scope) *ResolvedType {
 		}
 	case *ast.CallExpr:
 		resolved = a.checkCallExpr(e, scope)
-		if member, ok := e.Func.(*ast.MemberExpr); ok && member.SafeCall && resolved != nil {
+		if member, ok := e.Func.(*ast.MemberExpr); ok && member.SafeCall && resolved != nil && resolved.Kind != TypeQueryBuilder {
 			member.ValueNullable = resolved.Nullable
 			resolved = resolved.AsNullable()
 		}
@@ -114,13 +114,17 @@ func (a *Analyzer) checkCompositeExpr(expr ast.Expr, scope *Scope) (resolved *Re
 		resolved = a.checkTemplateString(e, scope)
 	case *ast.YieldExpr:
 		resolved = a.checkExpr(e.Value, scope)
+		if a.rejectQueryBuilderResult(e.Pos, resolved) {
+			return nil
+		}
 	case *ast.AsyncExpr:
 		resolved = a.checkAsyncExpr(e, scope)
 	case *ast.AwaitExpr:
 		resolved = a.checkAwaitExpr(e, scope)
 	case *ast.ForStmt:
+		startErrors := len(a.errors)
 		resolved = a.checkForBody(e, scope, true)
-		if resolved == nil || isVoidResult(resolved) {
+		if isVoidResult(resolved) || resolved == nil && len(a.errors) == startErrors {
 			a.addError(e.Pos, "for expression must produce a value / for 值表达式必须产生结果")
 		}
 	}
@@ -268,7 +272,8 @@ func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool
 	ast.WalkYields(body, func(yieldExpr *ast.YieldExpr) {
 		hasYield = true
 		actual := a.resolvedExprType(yieldExpr.Value)
-		if actual == nil || actual.Kind == TypeUnknown && actual.Name == "null" {
+		// The operand retains its type after the yield itself was rejected.
+		if actual == nil || actual.Kind == TypeQueryBuilder || actual.Kind == TypeUnknown && actual.Name == "null" {
 			return
 		}
 		if yieldType == nil {
@@ -296,7 +301,7 @@ func (a *Analyzer) inferForExprType(body *ast.Block, scope *Scope, required bool
 	}
 	value := blockResultExpr(body)
 	actual := a.resolvedExprType(value)
-	if actual == nil || !a.checkListElement(value, actual, scope) {
+	if actual == nil || a.rejectQueryBuilderResult(value.GetPos(), actual) || !a.checkListElement(value, actual, scope) {
 		return nil
 	}
 	result := cloneResolvedType(actual)
@@ -594,16 +599,13 @@ func (a *Analyzer) checkIdentExpr(e *ast.Ident, scope *Scope, use identifierUse)
 	// return type as the type of an uncalled function value.
 	if resolved := scope.LookupNarrowed(e.Name); resolved != nil {
 		e.NarrowedTag = sym != nil && sym.Type != nil && sym.Type.Nullable && !resolved.Nullable
-		return resolved
+		return a.checkQueryBuilderCapture(e, scope, resolved)
 	}
 	if sym != nil {
 		if sym.queryBounds == offsetWindow {
 			a.invalidateSharedOffset(e, sym)
 		}
-		if a.asyncCaptureBoundary != nil {
-			return a.checkAsyncCapture(e, scope, sym.Type)
-		}
-		return sym.Type
+		return a.checkQueryBuilderCapture(e, scope, sym.Type)
 	}
 	if typ, ok := a.types[e.Name]; ok {
 		return typ
@@ -655,6 +657,14 @@ func (a *Analyzer) warnRedundantSafeCall(e *ast.MemberExpr, receiver *ResolvedTy
 	a.addWarning(e.Pos, "unnecessary safe call (?.) on non-null type '%s' / 对非空类型 '%s' 使用了不必要的安全调用 (?.)", receiver.Name, receiver.Name)
 }
 
+func (a *Analyzer) rejectSafeQueryBuilderAccess(member *ast.MemberExpr) bool {
+	if !member.SafeCall {
+		return false
+	}
+	a.addError(member.Pos, "query builder operations require '.'; replace '?.' with '.' / 查询构建器操作必须用 '.'，请将 '?.' 改为 '.'")
+	return true
+}
+
 func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedType {
 	if a.inScopeWhere {
 		if resolved, handled := a.checkScopeIdentityField(e, scope); handled {
@@ -680,8 +690,14 @@ func (a *Analyzer) checkMemberExpr(e *ast.MemberExpr, scope *Scope) *ResolvedTyp
 		a.addError(e.Pos, "cannot access member '%s' on nullable '%s?', guard or use ?. / 不能直接访问可空类型 '%s?' 的成员 '%s'，请先判空或使用 ?.", e.Field, objType.Name, objType.Name, e.Field)
 	}
 
-	if e.SafeCall && !objType.Nullable {
-		a.warnRedundantSafeCall(e, objType)
+	if e.SafeCall {
+		constructsBuilder := objType.Kind == TypeModel && a.callTarget == e && isQueryBuilderMethod(e.Field) && modelDeclaration(e.Object, scope) != nil
+		if objType.Kind == TypeQueryBuilder || constructsBuilder {
+			// Keep the query signature so SQL arguments are still checked in the right scope.
+			a.rejectSafeQueryBuilderAccess(e)
+		} else if !objType.Nullable {
+			a.warnRedundantSafeCall(e, objType)
+		}
 	}
 
 	a.warnStringContains(e, objType)

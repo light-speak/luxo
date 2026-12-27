@@ -631,6 +631,15 @@ func isQueryMethod(name string) bool {
 	return isCRUDOp(name)
 }
 
+func isQueryBuilderMethod(name string) bool {
+	switch name {
+	case "where", "groupBy", "orderBy", "limit", "offset":
+		return true
+	default:
+		return false
+	}
+}
+
 func isCollectionMethod(name string) bool {
 	return builtin.CollectionMethod(name) != builtin.NotCollectionMethod
 }
@@ -662,9 +671,10 @@ func (a *Analyzer) resolveQueryMethod(method string, receiver *ResolvedType, mem
 	if receiver.Kind == TypeQueryBuilder {
 		modelType = receiver.ModelType
 	}
-	switch method {
-	case "where", "groupBy", "orderBy", "limit", "offset":
+	if isQueryBuilderMethod(method) {
 		return queryBuilderType(modelType.Name+ast.QueryBuilderTypeSuffix, modelType)
+	}
+	switch method {
 	case "sum", "avg", "min", "max":
 		// The call's selected field determines its result type.
 		return nil
