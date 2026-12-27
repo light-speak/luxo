@@ -12,6 +12,19 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+// PredicateField returns the SQL column selected by the current row binding.
+func PredicateField(expr ast.Expr, receiver string) string {
+	if member, ok := expr.(*ast.MemberExpr); ok {
+		if ident, ok := member.Object.(*ast.Ident); ok && ident.Name == receiver {
+			return member.Field
+		}
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
+}
+
 // QueryWhere validates the complete optional predicate without allocating.
 // Analysis and generation consume this same argument contract.
 // Error suffixes join the caller's method context in the final diagnostic.

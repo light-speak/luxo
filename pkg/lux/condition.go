@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -115,6 +116,18 @@ func (f FloatField) NotIn(vs ...float64) Condition {
 	return &notInCond{col: f.col, vals: vals}
 }
 
+// DurationField provides typed equality conditions for interval columns.
+type DurationField struct{ col string }
+
+// NewDurationField creates a DurationField for the given column.
+func NewDurationField(col string) DurationField { return DurationField{col: col} }
+
+func (f DurationField) Eq(v time.Duration) Condition  { return &cmpCond{col: f.col, op: "=", val: v} }
+func (f DurationField) Neq(v time.Duration) Condition { return &cmpCond{col: f.col, op: "!=", val: v} }
+
+func (f DurationField) IsNull() Condition    { return &nullCond{col: f.col, isNull: true} }
+func (f DurationField) IsNotNull() Condition { return &nullCond{col: f.col, isNull: false} }
+
 // StringField provides typed conditions for string columns.
 type StringField struct{ col string }
 
@@ -123,11 +136,20 @@ func NewStringField(col string) StringField { return StringField{col: col} }
 
 func (f StringField) Eq(v string) Condition      { return &cmpCond{col: f.col, op: "=", val: v} }
 func (f StringField) Neq(v string) Condition     { return &cmpCond{col: f.col, op: "!=", val: v} }
+func (f StringField) Gt(v string) Condition      { return &cmpCond{col: f.col, op: ">", val: v} }
+func (f StringField) Gte(v string) Condition     { return &cmpCond{col: f.col, op: ">=", val: v} }
+func (f StringField) Lt(v string) Condition      { return &cmpCond{col: f.col, op: "<", val: v} }
+func (f StringField) Lte(v string) Condition     { return &cmpCond{col: f.col, op: "<=", val: v} }
 func (f StringField) Like(v string) Condition    { return &cmpCond{col: f.col, op: "LIKE", val: v} }
 func (f StringField) NotLike(v string) Condition { return &cmpCond{col: f.col, op: "NOT LIKE", val: v} }
 func (f StringField) ILike(v string) Condition   { return &cmpCond{col: f.col, op: "ILIKE", val: v} }
 func (f StringField) IsNull() Condition          { return &nullCond{col: f.col, isNull: true} }
 func (f StringField) IsNotNull() Condition       { return &nullCond{col: f.col, isNull: false} }
+
+// Between uses the column's database collation and includes both endpoints.
+func (f StringField) Between(from, to string) Condition {
+	return &betweenCond{col: f.col, from: from, to: to}
+}
 
 // In returns a condition matching any of the given values.
 func (f StringField) In(vs ...string) Condition {
@@ -280,6 +302,39 @@ func (f DecimalField) NotIn(vs ...decimal.Decimal) Condition {
 	}
 	return &notInCond{col: f.col, vals: vals}
 }
+
+// BytesField provides equality conditions for byte columns.
+type BytesField struct{ col string }
+
+// NewBytesField creates a BytesField for the given column.
+func NewBytesField(col string) BytesField { return BytesField{col: col} }
+
+func (f BytesField) Eq(v []byte) Condition  { return f.compare("=", v) }
+func (f BytesField) Neq(v []byte) Condition { return f.compare("!=", v) }
+
+func (f BytesField) IsNull() Condition    { return &nullCond{col: f.col, isNull: true} }
+func (f BytesField) IsNotNull() Condition { return &nullCond{col: f.col, isNull: false} }
+
+func (f BytesField) compare(operator string, value []byte) Condition {
+	// An absent nullable value uses IsNull or IsNotNull. A Bytes value
+	// can be represented by a nil Go slice and still means empty bytes.
+	if value == nil {
+		value = []byte{}
+	}
+	return &cmpCond{col: f.col, op: operator, val: value}
+}
+
+// JSONField provides equality conditions for JSON columns.
+type JSONField struct{ col string }
+
+// NewJSONField creates a JSONField for the given column.
+func NewJSONField(col string) JSONField { return JSONField{col: col} }
+
+func (f JSONField) Eq(v json.RawMessage) Condition  { return &cmpCond{col: f.col, op: "=", val: v} }
+func (f JSONField) Neq(v json.RawMessage) Condition { return &cmpCond{col: f.col, op: "!=", val: v} }
+
+func (f JSONField) IsNull() Condition    { return &nullCond{col: f.col, isNull: true} }
+func (f JSONField) IsNotNull() Condition { return &nullCond{col: f.col, isNull: false} }
 
 // likeReplacer escapes SQL LIKE special characters (backslash, %, _).
 var likeReplacer = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")

@@ -140,8 +140,8 @@ func TestEnumConstantMetadataTracksDeclarationScope(t *testing.T) {
 	}
 	shadow := scope.Child()
 	shadow.Define(&Symbol{Name: "Role", Kind: SymVariable, Type: enum})
-	if analyzer.checkExpr(expression, shadow) != enum || expression.EnumConstant {
-		t.Fatal("variable inherited enum declaration metadata")
+	if analyzer.checkExpr(expression, shadow) != nil || expression.EnumConstant {
+		t.Fatal("variable inherited enum declaration membership or metadata")
 	}
 	expression.EnumConstant = true
 	expression.Field = "UNKNOWN"

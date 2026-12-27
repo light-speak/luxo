@@ -1,6 +1,7 @@
 package lux
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,6 +25,74 @@ func TestAppendConditionSQLPreservesBindingsAndPrefix(t *testing.T) {
 	}
 }
 
+func TestBytesAndJSONConditionsPreserveTypedBindings(t *testing.T) {
+	binary := NewBytesField(`"binary"`)
+	document := NewJSONField(`"document"`)
+	raw := json.RawMessage(`{"key":1.0}`)
+	for _, sample := range []struct {
+		condition Condition
+		sql       string
+		args      []any
+	}{
+		{binary.Eq([]byte{0, 255}), `"binary" = $3`, []any{[]byte{0, 255}}},
+		{binary.Neq(nil), `"binary" != $3`, []any{[]byte{}}},
+		{binary.IsNull(), `"binary" IS NULL`, nil},
+		{binary.IsNotNull(), `"binary" IS NOT NULL`, nil},
+		{document.Eq(raw), `"document" = $3`, []any{raw}},
+		{document.Neq(json.RawMessage("null")), `"document" != $3`, []any{json.RawMessage("null")}},
+		{document.IsNull(), `"document" IS NULL`, nil},
+		{document.IsNotNull(), `"document" IS NOT NULL`, nil},
+	} {
+		sql, args := sample.condition.ToSQL(3)
+		if sql != sample.sql || !reflect.DeepEqual(args, sample.args) {
+			t.Errorf("condition = %q %#v, want %q %#v", sql, args, sample.sql, sample.args)
+		}
+	}
+}
+
+func TestDurationConditionsBindExactType(t *testing.T) {
+	field := NewDurationField(`"elapsed"`)
+	for _, sample := range []struct {
+		condition Condition
+		sql       string
+		args      []any
+	}{
+		{field.Eq(time.Microsecond), `"elapsed" = $4`, []any{time.Microsecond}},
+		{field.Neq(-time.Microsecond), `"elapsed" != $4`, []any{-time.Microsecond}},
+		{field.IsNull(), `"elapsed" IS NULL`, nil},
+		{field.IsNotNull(), `"elapsed" IS NOT NULL`, nil},
+	} {
+		sql, args := sample.condition.ToSQL(4)
+		if sql != sample.sql || !reflect.DeepEqual(args, sample.args) {
+			t.Errorf("condition = %q %#v, want %q %#v", sql, args, sample.sql, sample.args)
+		}
+	}
+}
+
+func BenchmarkTypedEqualityConditions(b *testing.B) {
+	bits := NewBytesField("bits")
+	data := NewJSONField("data")
+	elapsed := NewDurationField("elapsed")
+	payload := []byte{0, 1, 255}
+	document := json.RawMessage(`{"ok":true}`)
+	for _, tc := range []struct {
+		name  string
+		build func() Condition
+	}{
+		{"bytes", func() Condition { return bits.Eq(payload) }},
+		{"empty-bytes", func() Condition { return bits.Eq(nil) }},
+		{"json", func() Condition { return data.Eq(document) }},
+		{"duration", func() Condition { return elapsed.Eq(time.Millisecond) }},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				scalarAggregateSQLSink, scalarAggregateArgsSink = tc.build().ToSQL(1)
+			}
+		})
+	}
+}
+
 func TestCmpCondToSQL(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -33,6 +102,11 @@ func TestCmpCondToSQL(t *testing.T) {
 		wantArgs  []any
 	}{
 		{"eq int", NewIntField("id").Eq(42), 1, "id = $1", []any{int64(42)}},
+		{"gt string", NewStringField("title").Gt("Ada"), 2, "title > $2", []any{"Ada"}},
+		{"gte string", NewStringField("title").Gte("Ada"), 2, "title >= $2", []any{"Ada"}},
+		{"lt string", NewStringField("title").Lt("Ada"), 2, "title < $2", []any{"Ada"}},
+		{"lte string", NewStringField("title").Lte("Ada"), 2, "title <= $2", []any{"Ada"}},
+		{"between string", NewStringField("title").Between("Ada", "Eve"), 9, "title BETWEEN $9 AND $10", []any{"Ada", "Eve"}},
 		{"neq int", NewIntField("id").Neq(5), 3, "id != $3", []any{int64(5)}},
 		{"gt int", NewIntField("age").Gt(18), 1, "age > $1", []any{int64(18)}},
 		{"gte int", NewIntField("age").Gte(18), 1, "age >= $1", []any{int64(18)}},

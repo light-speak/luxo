@@ -134,8 +134,8 @@ type Result struct {
 	ExecutionCacheDependencies map[*ast.ApiDecl][]CacheDependency
 	// CachePolicies contains value snapshots, never runtime policy-name lookups.
 	CachePolicies map[*ast.Directive]cachepolicy.Policy
+	bindings      *sourceBindings
 	valueTypes    *valueTypeCompilation
-	sourceRoot    *sourceRoot
 }
 
 // Options binds source-controlled contracts to one isolated compilation.
@@ -150,7 +150,7 @@ type Options struct {
 // Analyzer owns the mutable state of one semantic compilation.
 // Use Analyze or AnalyzeModules for independent concurrent compilations.
 type Analyzer struct {
-	defaultAuthSubject         string
+	defaultAuthSubject         *ast.ModelDecl
 	authIdentities             map[string]*ResolvedType
 	scope                      *Scope
 	types                      map[string]*ResolvedType
@@ -165,6 +165,7 @@ type Analyzer struct {
 	warnings                   []Warning
 	inLambda                   bool // Database-query restricted collection or predicate context.
 	inScopeWhere               bool // Scope predicates can bind claims shared by their auth subjects.
+	scopeClaims                scopeClaimKind
 	inTransaction              bool // true when checking inside a transaction block
 	hasEncryptedFields         bool
 	awaitContext               awaitCheckContext
@@ -235,20 +236,18 @@ func AnalyzeModules(files []*ast.File) *Result {
 func AnalyzeWithOptions(files []*ast.File, options Options) *Result {
 	a := newAnalyzer()
 	a.cachePolicies = options.CachePolicies
-	var root *sourceRoot
+	var root sourceRoot
 	if options.ModuleIsolation {
 		root = newSourceRoot(options.SourceRoot)
 		a.moduleMap = root.modules(files)
 	}
-	result := a.analyzeInternal(files)
-	result.sourceRoot = root
-	return result
+	return a.analyzeInternal(files, root)
 }
 
 // Analyze performs semantic analysis on one or more parsed files.
 // When module isolation is not needed (e.g., single-file analysis), use this method.
 func (a *Analyzer) Analyze(files []*ast.File) *Result {
-	return a.analyzeInternal(files)
+	return a.analyzeInternal(files, "")
 }
 
 // AnalyzeWithModules performs semantic analysis with module scope isolation.
@@ -256,13 +255,13 @@ func (a *Analyzer) Analyze(files []*ast.File) *Result {
 // Cross-module type references are only allowed via extend declarations.
 func (a *Analyzer) AnalyzeWithModules(files []*ast.File) *Result {
 	a.moduleMap = BuildFileModuleMap(files)
-	return a.analyzeInternal(files)
+	return a.analyzeInternal(files, "")
 }
 
-func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
+func (a *Analyzer) analyzeInternal(files []*ast.File, root sourceRoot) *Result {
 	a.integerConstants = nil
 	files = a.resolveDeclarations(files)
-	a.runBodyPass(files)
+	scopeAuth := a.runBodyPass(files)
 	a.runPostAnalysisPass(files)
 	if len(a.errors) == 0 {
 		files = inferred.ExpandedFiles(files)
@@ -293,6 +292,7 @@ func (a *Analyzer) analyzeInternal(files []*ast.File) *Result {
 		GenericExprTypes:           a.genericExprTypes,
 		ExecutionCacheDependencies: a.executionCacheDependencies,
 		CachePolicies:              a.resolvedCachePolicies,
+		bindings:                   newSourceBindings(root, scopeAuth),
 		valueTypes:                 a.valueTypeCompilation(),
 	}
 }
@@ -424,7 +424,7 @@ func (a *Analyzer) runTypePass(files []*ast.File, promoted promotedRelations, ex
 	}
 }
 
-func (a *Analyzer) runBodyPass(files []*ast.File) {
+func (a *Analyzer) runBodyPass(files []*ast.File) map[scopeAuthKey]*ast.ScopeDecl {
 	// Pass 3: check API and function bodies.
 	a.selectDefaultIdentity(files)
 	if id := a.types["Identity"].Fields["id"]; id.Type == nil {
@@ -450,15 +450,17 @@ func (a *Analyzer) runBodyPass(files []*ast.File) {
 			a.checkGlobalDeclarations(file)
 		}
 	}
+	auth := scopeAuthPass{Analyzer: a}
 	for _, file := range files {
 		a.currentFile = file
 		if module := a.moduleMap[file.Name]; module == nil || !module.IsCommon {
 			a.checkGlobalDeclarations(file)
 		}
-		a.checkBodies(file)
+		a.checkBodies(file, &auth.index)
 		a.checkFieldConditions(file)
 	}
 	a.currentFile = nil
+	return auth.checkAppliedScopeClaims(files)
 }
 
 func (a *Analyzer) runPostAnalysisPass(files []*ast.File) {

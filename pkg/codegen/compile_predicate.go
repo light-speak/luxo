@@ -2,12 +2,13 @@ package codegen
 
 import (
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lux/str"
 	"github.com/light-speak/luxo/pkg/token"
-	"strings"
 )
 
 func (c *compiler) modelTerminalFunctionModel(call *ast.CallExpr) (*ast.Ident, string) {
@@ -131,7 +132,7 @@ func (c *compiler) compileWhereBoolean(model string, expr ast.Expr, receiver str
 }
 
 func (c *compiler) whereBooleanField(model string, expr ast.Expr, receiver string) string {
-	field := wherePredicateField(expr, receiver)
+	field := inferred.PredicateField(expr, receiver)
 	if declaration := c.models[model]; declaration != nil && field != "" {
 		for _, candidate := range declaration.Fields {
 			if candidate.Name == field && candidate.Type != nil && candidate.Type.Name == "Boolean" && !candidate.Type.IsList {
@@ -249,20 +250,41 @@ func appendFindCondition(b *strings.Builder, model, condition string) {
 	b.WriteByte(')')
 }
 
-func wherePredicateField(expr ast.Expr, receiver string) string {
-	if member, ok := expr.(*ast.MemberExpr); ok {
-		if ident, ok := member.Object.(*ast.Ident); ok && ident.Name == receiver {
-			return member.Field
+// Managed creation and update times exist in the database but are not
+// public model fields. Emit the dialect's column only for predicates that use it.
+func (c *compiler) writeFilterColumn(out *strings.Builder, model, field string, tail int) {
+	if field == "createdAt" || field == "updatedAt" {
+		if m := c.models[model]; m != nil && modelField(m, field) == nil && inferred.ManagedTimestampName(m, field) != "" {
+			column := c.generator.sqlColumn(field)
+			out.Grow(len("lux.NewTimeField()") + len(column) + 4 + tail)
+			out.WriteString("lux.NewTimeField(")
+			writeGoString(out, column)
+			out.WriteByte(')')
+			return
 		}
 	}
-	if ident, ok := expr.(*ast.Ident); ok {
-		return ident.Name
+	name := normalizedGoFieldName(field)
+	width := 0
+	if field != "" {
+		width = utf8.RuneLen(name.initial)
 	}
-	return ""
+	out.Grow(len(model) + len("Where.") + width + len(name.suffix) + tail)
+	out.WriteString(model)
+	out.WriteString("Where.")
+	if width != 0 {
+		out.WriteRune(name.initial)
+		out.WriteString(name.suffix)
+	}
+}
+
+func (c *compiler) filterColumn(model, field string) string {
+	var out strings.Builder
+	c.writeFilterColumn(&out, model, field, 0)
+	return out.String()
 }
 
 func (c *compiler) compileWhereMembership(model, field string, expr *ast.BinaryExpr) string {
-	prefix := model + "Where." + str.Capitalize(field)
+	prefix := c.filterColumn(model, field)
 	if bounds, ok := expr.Right.(*ast.RangeExpr); ok {
 		start, end := c.compileRangeBounds(bounds)
 		return prefix + ".Between(" + start + ", " + end + ")"

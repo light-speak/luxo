@@ -19,8 +19,8 @@ func (a *Analyzer) checkGlobalDeclarations(file *ast.File) {
 	}
 }
 
-func (a *Analyzer) checkBodies(file *ast.File) {
-	a.checkScopeQueries(file)
+func (a *Analyzer) checkBodies(file *ast.File, auth *scopeAuthIndex) {
+	a.checkScopeQueries(file, auth)
 	for _, api := range file.APIs {
 		scoped := hasNamedDirective(api.Directives, "scope")
 		if scoped {
@@ -325,7 +325,7 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 	if _, channel := channelConstructor(s.Value); channel {
 		exprType = a.checkChannelInitializer(s, scope)
 	} else {
-		exprType, binding = a.checkExprBinding(s.Value, scope)
+		exprType, binding = a.checkExprBinding(s.Value, scope, valueUse)
 	}
 	if exprType != nil && exprType.Kind == TypeVoid {
 		a.addError(s.Pos, "void operation cannot initialize a variable / 无返回值操作不能初始化变量")
@@ -343,13 +343,13 @@ func (a *Analyzer) checkValStmt(s *ast.ValStmt, scope *Scope) {
 		declaredType := a.resolveTypeRef(s.Type, s.Pos)
 		if conflictingModelChannelABI(declaredType, exprType) {
 			a.addError(s.Pos, "variable '%s' has an incompatible Go model channel payload representation / 变量 '%s' 的 Go 模型通道载荷表示不兼容", s.Name, s.Name)
-		} else if exprType != nil && !isEmptyListExpr(s.Value) && !isTypeAssignable(declaredType, exprType) {
+		} else if exprType != nil && !isTypeAssignable(declaredType, exprType) {
 			a.addError(s.Pos, "variable '%s' expects '%s', got '%s' / 变量 '%s' 需要 '%s'，得到 '%s'",
 				s.Name, formatResolvedType(declaredType), formatResolvedType(exprType),
 				s.Name, formatResolvedType(declaredType), formatResolvedType(exprType))
 		}
 		exprType = declaredType
-		if isEmptyListExpr(s.Value) {
+		if declaredType != nil && declaredType.IsList && isEmptyListExpr(s.Value) {
 			a.setExprResolvedType(s.Value, declaredType)
 		}
 	} else if isNullType(exprType) {
@@ -468,7 +468,7 @@ func (a *Analyzer) checkAssignStmt(s *ast.AssignStmt, scope *Scope) {
 		}
 	}
 	if s.Op != "=" {
-		valueType = a.checkBinaryOp(strings.TrimSuffix(s.Op, "="), operandType, valueType, s.Pos)
+		valueType = a.checkBinaryOp(strings.TrimSuffix(s.Op, "="), operandType, valueType, s.Pos, valueComparison)
 	}
 	emptyList := s.Op == "=" && isEmptyListExpr(s.Value) && targetType != nil && targetType.IsList
 	if conflictingModelChannelABI(targetType, valueType) {

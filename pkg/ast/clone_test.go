@@ -204,6 +204,49 @@ func TestCloneFilesRejectsForeignNodes(t *testing.T) {
 	}
 }
 
+func TestDetachedScopeOwnsItsAnnotations(t *testing.T) {
+	if empty, err := (*ast.ScopeDecl)(nil).Clone(); empty != nil || err != nil {
+		t.Fatalf("empty scope: %v, %v", empty, err)
+	}
+	scope := parseCloneFixture(t, `model Entry @noTime { id: Int @id scope owned(owner: Int) = where(id == owner) }`).Models[0].Scopes[0]
+	copy, err := scope.Clone()
+	if err != nil || copy == scope || copy.Params[0] == scope.Params[0] || copy.Expr == scope.Expr {
+		t.Fatalf("scope copy retained mutable analysis nodes: %v", err)
+	}
+	copy.Expr.SetTypeTag("Checked")
+	if scope.Expr.GetTypeTag() == "Checked" {
+		t.Fatal("specialized scope changed the declaration")
+	}
+	if invalid, err := (&ast.ScopeDecl{Expr: &foreignCloneExpr{}}).Clone(); err == nil || invalid != nil {
+		t.Fatalf("unknown scope expression exposed a partial clone: %v, %v", invalid, err)
+	}
+}
+
+func TestCloneScopeOwnsItsAnnotations(t *testing.T) {
+	file := parseCloneFixture(t, `model Entry @noTime { id: Int @id scope owned(owner: Int) = where(id == owner) }`)
+	scope := file.Models[0].Scopes[0]
+	expr := scope.Expr.(*ast.CallExpr).Args[0].Value.(*ast.BinaryExpr).Right
+	expr.SetTypeTag("Int")
+	clone, nodes, err := ast.CloneScope(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clonedExpr := nodes.Exprs[expr]
+	if clone == scope || nodes.Scopes[scope] != clone || clone.Params[0] == scope.Params[0] || clonedExpr == expr || clonedExpr.GetTypeTag() != "Int" {
+		t.Fatal("scope clone did not own its parameter and predicate annotations")
+	}
+	clonedExpr.SetTypeTag("String")
+	if expr.GetTypeTag() != "Int" {
+		t.Fatal("cloned predicate mutated its source")
+	}
+	if clone, nodes, err := ast.CloneScope(nil); clone != nil || nodes == nil || err != nil {
+		t.Fatalf("empty scope clone = %v, %v, %v", clone, nodes, err)
+	}
+	if clone, nodes, err := ast.CloneScope(&ast.ScopeDecl{Expr: &foreignCloneExpr{}}); clone != nil || nodes != nil || err == nil {
+		t.Fatalf("unsupported scope clone = %v, %v, %v", clone, nodes, err)
+	}
+}
+
 func TestCloneFilesParserElvisAndLegacyTransaction(t *testing.T) {
 	file := parseCloneFixture(t, `fn recoverValue(value: Int?): Int { return value ?: 7 }`)
 	block := file.Functions[0].Body

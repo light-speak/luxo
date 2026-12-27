@@ -70,12 +70,41 @@ func CompilationView(source *Result) (*Result, error) {
 	if err := plan.lowerReferences(nodes, nil, -1); err != nil {
 		return nil, err
 	}
+	if err := plan.lowerScopeAuth(nodes); err != nil {
+		return nil, err
+	}
 	if err := plan.rebindMetadata(); err != nil {
 		return nil, err
 	}
 	plan.appendDeclarations()
 	view.valueTypes = plan.compilationCatalog()
 	return &view, nil
+}
+
+func (p *valueTypeLowering) lowerScopeAuth(declarations *ast.CloneMap) error {
+	bindings := p.source.scopeBindings()
+	if len(bindings) == 0 {
+		return nil
+	}
+	resolved := make(map[scopeAuthKey]*ast.ScopeDecl, len(bindings))
+	p.view.bindings = newSourceBindings(p.source.sourceRoot(), resolved)
+	for key, scope := range bindings {
+		declaration := declarations.Scopes[key.scope]
+		if declaration == nil {
+			continue
+		}
+		clone, nodes, err := ast.CloneScope(scope)
+		if err != nil {
+			return err
+		}
+		resolved[scopeAuthKey{declaration, key.subject}] = clone
+		owner := p.files[scope.Pos.File]
+		p.clones = append(p.clones, concreteClone{nodes: nodes, owner: owner})
+		if err := p.lowerReferences(nodes, nil, owner); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ConcreteTypeOrigins returns an independent catalog for stable wire-ID reuse.
@@ -356,6 +385,7 @@ func (p *valueTypeLowering) resolvedReference(reference *ast.TypeRef) *ResolvedT
 		*result = *base
 	}
 	result.Nullable, result.IsList = reference.Nullable, reference.IsList
+	result.legacyModelChannel = reference.LegacyModelChannel
 	result.TypeArgs = nil
 	for _, argument := range reference.TypeArgs {
 		result.TypeArgs = append(result.TypeArgs, p.resolvedReference(argument))

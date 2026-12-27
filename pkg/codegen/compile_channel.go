@@ -77,21 +77,28 @@ func (c *compiler) prepareSelectReceive(condition ast.Expr, capture bool) select
 }
 
 func (c *compiler) compileSelectBranch(branch *ast.WhenBranch, receive selectReceive) {
-	binding := ""
+	binding, incoming := "", ""
 	var previous lexicalBinding
+	var nativeNullable *ast.TypeRef
 	if lambda, ok := branch.Body.(*ast.LambdaExpr); ok && len(lambda.Params) > 0 {
 		name := lambda.Params[0]
 		previous = c.saveBinding(name)
 		c.vars[name] = receive.element
 		delete(c.paginationTotals, name)
 		binding = c.bindings.name(name)
-		c.write("case %s := <-%s:", binding, receive.channel)
+		// The captured element already records the native channel layout.
+		if receive.element.isValue && nullableChannelType(receive.element.typeRef) {
+			nativeNullable = receive.element.typeRef
+		}
+		incoming = c.channelElementBinding(binding, nativeNullable)
+		c.write("case %s := <-%s:", incoming, receive.channel)
 	} else {
 		c.write("case <-%s:", receive.channel)
 	}
 	indent := c.indent
 	c.indent += "\t"
 	if binding != "" {
+		c.compileReceivedChannelBinding("", binding, incoming, nativeNullable)
 		c.write("_ = %s", binding)
 	}
 	c.compileValueBranch(branch.Body)
@@ -162,7 +169,11 @@ func (c *compiler) compileChannelSendValue(channel, value ast.Expr) string {
 		return c.compileExpr(value)
 	}
 	expression := c.compileAssignedValue(value, ref.TypeArgs[0])
-	if ref.LegacyModelChannel && !ref.TypeArgs[0].IsList {
+	element := ref.TypeArgs[0]
+	if ref.LegacyModelChannel && !element.IsList {
+		if nullableChannelType(element) {
+			return wrapNullableChannel(expression, element, value.IsNullable())
+		}
 		return "*(" + expression + ")"
 	}
 	return expression
@@ -201,6 +212,9 @@ func (c *compiler) compileAwaitChannelReceive(expr *ast.UnaryExpr) string {
 	if c.receivedModelNeedsReference(expr) {
 		return "(&" + received + ")"
 	}
+	if element := c.nativeNullableChannelElement(expr.Value); element != nil {
+		return unwrapNullableChannel(received, element)
+	}
 	return received
 }
 
@@ -211,14 +225,18 @@ func (c *compiler) compileAwaitChannelRangeHeader(loop *ast.ForStmt) {
 	c.resultTmp++
 	index := strconv.Itoa(c.resultTmp)
 	open, failure := "_awaitOpen"+index, "_awaitRangeErr"+index
+	name := c.bindings.name(loop.VarName)
+	element := c.nativeNullableChannelElement(loop.Collection)
+	incoming := c.channelElementBinding(name, element)
 	beforeIO := c.b.Len() + 1
-	c.write("\t%s, %s, %s := api.ChannelRangeReceive(ctx, %s)", c.bindings.name(loop.VarName), open, failure, channel)
+	c.write("\t%s, %s, %s := api.ChannelRangeReceive(ctx, %s)", incoming, open, failure, channel)
 	c.write("\tif %s != nil {", failure)
 	c.writeErrorReturn("\t\t", failure)
 	c.write("\t}")
 	prefix := c.awaitPhasePrefix
 	prefix.cut.suspensions = append(prefix.cut.suspensions, awaitSuspension{beforeIO: beforeIO, afterIO: c.b.Len() + 1})
 	c.write("\tif !%s { break }", open)
+	c.compileReceivedChannelBinding("\t", name, incoming, element)
 }
 
 func (c *compiler) captureAwaitChannel(expr ast.Expr) string {
@@ -227,6 +245,28 @@ func (c *compiler) captureAwaitChannel(expr ast.Expr) string {
 	channel := "_awaitChannel" + strconv.Itoa(c.resultTmp)
 	c.write("%s := %s", channel, operand)
 	return channel
+}
+
+func (c *compiler) nativeNullableChannelElement(channel ast.Expr) *ast.TypeRef {
+	ref := c.channelTypeRef(channel)
+	if ref != nil && ref.LegacyModelChannel && len(ref.TypeArgs) == 1 && nullableChannelType(ref.TypeArgs[0]) {
+		return ref.TypeArgs[0]
+	}
+	return nil
+}
+
+func (c *compiler) channelElementBinding(name string, nativeNullable *ast.TypeRef) string {
+	if nativeNullable == nil {
+		return name
+	}
+	c.resultTmp++
+	return "_receivedChannel" + strconv.Itoa(c.resultTmp)
+}
+
+func (c *compiler) compileReceivedChannelBinding(indent, name, incoming string, nativeNullable *ast.TypeRef) {
+	if nativeNullable != nil {
+		c.write("%s%s := %s", indent, name, unwrapNullableChannel(incoming, nativeNullable))
+	}
 }
 
 // Channel iteration binds its declared payload, including nullability and nested types.

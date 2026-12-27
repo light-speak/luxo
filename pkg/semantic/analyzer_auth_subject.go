@@ -8,7 +8,7 @@ func (a *Analyzer) bindDefaultAuthSubject(files []*ast.File, selected *ast.Model
 	if selected != nil {
 		subject = selected.Name
 	}
-	a.defaultAuthSubject = subject
+	a.defaultAuthSubject = selected
 	for _, file := range files {
 		for _, model := range file.Models {
 			a.bindAuthDirectives(model.Directives, subject, ambiguous)
@@ -85,8 +85,7 @@ func (a *Analyzer) authIdentity(directives []*ast.Directive) *ResolvedType {
 	return a.types["Identity"]
 }
 
-// A model scope has no fixed auth subject. Keep legacy claim lowering unless
-// all subjects agree on the claim's type.
+// Defer claims without a common type until each calling API's subject is known.
 func (a *Analyzer) checkScopeIdentityField(member *ast.MemberExpr, scope *Scope) (*ResolvedType, bool) {
 	name, ok := member.Object.(*ast.Ident)
 	if !ok || name.Name != "my" || scope.LookupReadOnly(name.Name) != nil {
@@ -94,19 +93,37 @@ func (a *Analyzer) checkScopeIdentityField(member *ast.MemberExpr, scope *Scope)
 	}
 	// Clear cached receiver metadata when a reused AST has no common claim type.
 	name.SetTypeMetadata("", false, false, false, false)
-	identity := a.types["Identity"]
-	field := identity.LookupField(member.Field)
-	if field == nil || field.Type == nil {
-		return nil, true
+	if a.scopeClaims == noScopeClaims {
+		a.scopeClaims = sharedScopeClaims
 	}
-	for _, subject := range a.authIdentities {
-		claim := subject.LookupField(member.Field)
-		if claim == nil || claim.Type == nil || !sameResolvedType(field.Type, claim.Type) {
-			return nil, true
-		}
+	identity := a.commonScopeIdentity(member.Field)
+	if identity == nil {
+		a.scopeClaims = subjectScopeClaims
+		return nil, true
 	}
 	a.setExprResolvedType(name, identity)
 	return a.resolveFieldAccess(member, identity), true
+}
+
+// With multiple subjects the fallback identity is not an extra caller. Only
+// compare the declared stores, even when none is selected as the default.
+func (a *Analyzer) commonScopeIdentity(name string) *ResolvedType {
+	if len(a.authIdentities) == 0 {
+		identity := a.types["Identity"]
+		if field := identity.LookupField(name); field != nil && field.Type != nil {
+			return identity
+		}
+		return nil
+	}
+	var identity, common *ResolvedType
+	for _, subject := range a.authIdentities {
+		claim := subject.LookupField(name)
+		if claim == nil || claim.Type == nil || common != nil && !sameResolvedType(common, claim.Type) {
+			return nil
+		}
+		identity, common = subject, claim.Type
+	}
+	return identity
 }
 
 func (a *Analyzer) bindVisibleSubject(directive *ast.Directive, expression ast.Expr) {
@@ -120,8 +137,9 @@ func (a *Analyzer) bindVisibleSubject(directive *ast.Directive, expression ast.E
 	if !usesIdentity {
 		return
 	}
-	directive.AuthSubject = a.defaultAuthSubject
-	if directive.AuthSubject == "" && len(a.authIdentities) > 1 {
+	if a.defaultAuthSubject != nil {
+		directive.AuthSubject = a.defaultAuthSubject.Name
+	} else if len(a.authIdentities) > 1 {
 		a.addError(directive.Pos, "ambiguous auth subject for @visible: declare a default model / 字段可见性需要明确默认认证主体")
 	}
 }

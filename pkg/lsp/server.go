@@ -408,8 +408,8 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 		}
 	}
 
-	// look up the type
-	if typ, ok := doc.Result.Types[objName]; ok {
+	// Enum declarations are resolved with the current lexical scope.
+	if typ, ok := doc.Result.Types[objName]; ok && typ.Kind != semantic.TypeEnum {
 		return s.getTypeMemberCompletions(typ, objName)
 	}
 
@@ -424,20 +424,21 @@ func (s *Server) getMemberCompletions(doc *Document, pos Position) []CompletionI
 	return items
 }
 
-func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName string) []CompletionItem {
-	var items []CompletionItem
-
-	// type member access: Role.USER, Role.ADMIN
-	if typ.Kind == semantic.TypeEnum {
-		for _, v := range typ.EnumValues {
-			items = append(items, CompletionItem{
-				Label:    v,
-				Kind:     20, // EnumMember
-				Detail:   objName + "." + v,
-				SortText: "a_" + v,
-			})
+func getEnumMemberCompletions(enum *semantic.ResolvedType) []CompletionItem {
+	items := make([]CompletionItem, len(enum.EnumValues))
+	for i, name := range enum.EnumValues {
+		items[i] = CompletionItem{
+			Label:    name,
+			Kind:     20, // EnumMember
+			Detail:   enum.Name + "." + name,
+			SortText: "a_" + name,
 		}
 	}
+	return items
+}
+
+func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName string) []CompletionItem {
+	var items []CompletionItem
 	// model field access
 	encrypted := false
 	for name, field := range typ.Fields {
@@ -481,7 +482,7 @@ func (s *Server) getTypeMemberCompletions(typ *semantic.ResolvedType, objName st
 
 func (s *Server) getVariableMemberCompletions(doc *Document, objName string) []CompletionItem {
 	var items []CompletionItem
-	sym := doc.Result.Scope.Lookup(objName)
+	sym := doc.Result.Scope.LookupReadOnly(objName)
 	if sym != nil && sym.Type != nil {
 		for name, field := range sym.Type.Fields {
 			detail := ""

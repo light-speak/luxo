@@ -246,13 +246,13 @@ func (p *valueTypeLowering) declarationOwner(reference *ast.TypeRef, useOwner in
 		}
 	}
 	root := OriginDirectory(p.source.Files[useOwner].Name)
-	if p.source.sourceRoot != nil {
-		root = strings.TrimSuffix(p.source.sourceRoot.prefix, "/")
+	if explicit := p.source.sourceRoot(); explicit != "" {
+		root = string(explicit)
 	}
 	if root == "" {
 		root = "origin"
 	}
-	p.view.Files = append(p.view.Files, &ast.File{Name: root + "/common/luxo_value_types.luxo"})
+	p.view.Files = append(p.view.Files, &ast.File{Name: strings.TrimSuffix(root, "/") + "/common/luxo_value_types.luxo"})
 	return len(p.view.Files) - 1
 }
 

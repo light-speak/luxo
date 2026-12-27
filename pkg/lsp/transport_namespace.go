@@ -28,7 +28,7 @@ func reservedNamespaceAtDot(scope queryCompletionScope, dot int) (name string, d
 }
 
 func (scope queryCompletionScope) bindsNamespaceName(name string, before int) bool {
-	if _, bound := queryCompletionLocal(scope.body, name, before); bound || scope.param(name) != nil || scope.listenerBinds(name) {
+	if scope.hasLocalBinding(name, before) {
 		return true
 	}
 	return scope.doc.Result.Scope != nil && scope.doc.Result.Scope.LookupReadOnly(name) != nil

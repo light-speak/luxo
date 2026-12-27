@@ -1,9 +1,12 @@
 package semantic
 
-// Native resolvers use model values and slices of model values in channels.
-// A single nullable model already has the same pointer ABI in both contexts.
-func nativeModelChannelPayload(element *ResolvedType) bool {
-	return element != nil && element.Kind == TypeModel && (!element.Nullable || element.IsList)
+// The legacy native ABI uses model values and wraps nullable nested channels.
+func nativeChannelPayload(element *ResolvedType) bool {
+	if element == nil {
+		return false
+	}
+	return element.Kind == TypeModel && (!element.Nullable || element.IsList) ||
+		element.Name == builtinChannelName && element.Nullable && !element.IsList
 }
 
 func conflictingModelChannelABI(left, right *ResolvedType) bool {

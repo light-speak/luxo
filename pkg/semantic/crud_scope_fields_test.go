@@ -21,9 +21,14 @@ func TestCRUDScopeFieldPrecedenceAndOwnership(t *testing.T) {
 	scope := NewScope()
 	outer := &Symbol{Name: "shared", Kind: SymParam, Type: parentFieldType}
 	scope.Define(outer)
+	scope.Define(&Symbol{Name: "Item", Kind: SymModel, Type: model})
 	call := &ast.CallExpr{Func: &ast.Ident{Name: "find"}, Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "Item"}}}}
 
-	left, right := a.injectCRUDScope(call, scope, true), a.injectCRUDScope(call, scope, true)
+	left, rowModel := a.injectCRUDScope(call, scope, true)
+	right, _ := a.injectCRUDScope(call, scope, true)
+	if rowModel != model {
+		t.Fatal("injected scope did not retain its query model")
+	}
 	for name, expected := range map[string]*ResolvedType{
 		"shared": localFieldType, "inherited": parentFieldType, "it": localFieldType,
 	} {
@@ -53,7 +58,13 @@ func TestWhereScopeBindsOnlyComparisonRoots(t *testing.T) {
 	ident := func(name string) *ast.Ident { return &ast.Ident{Name: name} }
 	compare := &ast.BinaryExpr{Left: ident("name"), Op: "==", Right: &ast.MemberExpr{Object: ident("value"), Field: "name"}}
 	call := &ast.CallExpr{Func: &ast.MemberExpr{Object: ident("Item"), Field: "where"}, Args: []*ast.NamedArg{{Value: compare}}}
-	bind := func() *Scope { return analyzer.injectCRUDScope(call, outer, true) }
+	bind := func() *Scope {
+		fields, rowModel := analyzer.injectCRUDScope(call, outer, true)
+		if rowModel != model {
+			t.Fatal("comparison scope did not retain its query model")
+		}
+		return fields
+	}
 	first, second := bind(), bind()
 	if first.LookupLocal("unused") != nil || first.LookupLocal("value") != nil || first.LookupReadOnly("value") != outer.LookupLocal("value") {
 		t.Fatal("an unrelated field was copied or a caller value was shadowed")
@@ -98,7 +109,7 @@ func TestCRUDNamedValueScopeStillRecordsCacheRead(t *testing.T) {
 		Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Item"}, Field: "find"},
 		Args: []*ast.NamedArg{{Name: "id", Value: &ast.Ident{Name: "id"}}},
 	}
-	if actual := a.injectCRUDScope(call, scope, callNeedsModelFields(call.Args, true)); actual != scope {
+	if actual, rowModel := a.injectCRUDScope(call, scope, callNeedsModelFields(call.Args, true)); actual != scope || rowModel != model {
 		t.Fatal("named CRUD value allocated a model field scope")
 	}
 	if got := a.cacheModelReads[call]; got.Name != "Item" || got.Kind != CacheModelDependency || got.Module != "inventory" {

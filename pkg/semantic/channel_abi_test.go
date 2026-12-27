@@ -2,6 +2,12 @@ package semantic
 
 import "testing"
 
+func TestIncompleteChannelPayloadDoesNotSelectNativeABI(t *testing.T) {
+	if nativeChannelPayload(nil) {
+		t.Fatal("missing channel payload acquired a native representation")
+	}
+}
+
 func TestModelChannelABI(t *testing.T) {
 	const declarations = `model Entry @noTime { id: Int @id }
 fn nativeRead(input: Channel<Entry>): Result<Int> @native
@@ -142,4 +148,21 @@ func TestSameTypeIgnoringModelChannelABI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeNullableChannelElementABI(t *testing.T) {
+	const declaration = `fn source(): Result<Channel<Channel<Int>?>> @native
+fn relay(input: Channel<Channel<Int>?>): Result<Int> @native
+`
+	expectError(t, analyze(t, declaration+`fn compare(local: Channel<Channel<Int>?>): Boolean {
+ return local == source()?
+}`), "incompatible Go model channel payload representation")
+	expectError(t, analyze(t, declaration+`fn send(local: Channel<Channel<Int>?>): Int {
+ return relay(local)?
+}`), "incompatible Go model payload representation")
+	expectNoErrors(t, analyze(t, declaration+`fn valid(): Boolean {
+ val left = source()?
+ val right = source()?
+ return left == right
+}`))
 }

@@ -77,22 +77,44 @@ func relativeModule(rel string) ModuleInfo {
 	return ModuleInfo{Name: name, IsCommon: name == "common"}
 }
 
+// Share one optional record for source-specific bindings. Most analysis
+// results and their generated projections need neither of these indexes.
+type sourceBindings struct {
+	root   sourceRoot
+	scopes map[scopeAuthKey]*ast.ScopeDecl
+}
+
+func newSourceBindings(root sourceRoot, scopes map[scopeAuthKey]*ast.ScopeDecl) *sourceBindings {
+	if root == "" && scopes == nil {
+		return nil
+	}
+	return &sourceBindings{root: root, scopes: scopes}
+}
+
+func (r *Result) sourceRoot() sourceRoot {
+	if r == nil || r.bindings == nil {
+		return ""
+	}
+	return r.bindings.root
+}
+
 // A project and a directory module may both be named origin. Keep the
 // editor's resolved source root alongside the analysis, without doing I/O
 // in the compiler or changing absolute diagnostic positions.
-type sourceRoot struct{ prefix string }
+type sourceRoot string
 
-func newSourceRoot(directory string) *sourceRoot {
+func newSourceRoot(directory string) sourceRoot {
 	if directory == "" {
-		return nil
+		return ""
 	}
-	return &sourceRoot{prefix: filepath.ToSlash(filepath.Clean(directory)) + "/"}
+	return sourceRoot(filepath.ToSlash(filepath.Clean(directory)))
 }
 
-func (root *sourceRoot) module(filename string) ModuleInfo {
-	if root != nil {
-		if rel, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(filename)), root.prefix); ok {
-			return relativeModule(rel)
+func (root sourceRoot) module(filename string) ModuleInfo {
+	if root != "" {
+		rel, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(filename)), string(root))
+		if ok && (strings.HasPrefix(rel, "/") || strings.HasSuffix(string(root), "/")) {
+			return relativeModule(strings.TrimPrefix(rel, "/"))
 		}
 	}
 	return fileModuleInfo(filename)
@@ -101,18 +123,15 @@ func (root *sourceRoot) module(filename string) ModuleInfo {
 // ModuleForFile uses the same source root as the completed analysis.
 // Partial editor queries can have no analysis yet.
 func (r *Result) ModuleForFile(filename string) ModuleInfo {
-	if r == nil {
-		return fileModuleInfo(filename)
-	}
-	return r.sourceRoot.module(filename)
+	return r.sourceRoot().module(filename)
 }
 
 // BuildFileModuleMap creates a FileModuleMap from a list of AST files.
 func BuildFileModuleMap(files []*ast.File) FileModuleMap {
-	return (*sourceRoot)(nil).modules(files)
+	return sourceRoot("").modules(files)
 }
 
-func (root *sourceRoot) modules(files []*ast.File) FileModuleMap {
+func (root sourceRoot) modules(files []*ast.File) FileModuleMap {
 	m := make(FileModuleMap, len(files))
 	for _, f := range files {
 		info := root.module(f.Name)

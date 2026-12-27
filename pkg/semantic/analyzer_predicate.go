@@ -245,16 +245,19 @@ func (a *Analyzer) checkCRUDOrderArgument(argument *ast.NamedArg, fields, outer 
 	}
 }
 
-func (a *Analyzer) checkScopeQueries(file *ast.File) {
+func (a *Analyzer) checkScopeQueries(file *ast.File, auth *scopeAuthIndex) {
 	for _, declaration := range file.Models {
 		for _, scope := range declaration.Scopes {
-			a.checkScopeQueryExpression(scope, a.types[declaration.Name])
+			a.scopeClaims = noScopeClaims
+			a.checkScopeQueryExpression(scope, a.types[declaration.Name], a.scope)
+			if a.scopeClaims != noScopeClaims && len(scope.Params) == 0 {
+				auth.recordScopeClaims(scopeAuthSource{scope, file, declaration, a.scopeClaims})
+			}
 		}
 	}
 }
 
-func (a *Analyzer) checkScopeQueryExpression(scope *ast.ScopeDecl, model *ResolvedType) {
-	values := a.scope
+func (a *Analyzer) checkScopeQueryExpression(scope *ast.ScopeDecl, model *ResolvedType, values *Scope) {
 	var window inferredScopeWindow
 	for expression := scope.Expr; expression != nil; {
 		method, args, receiver, problem := inferred.ScopeQueryModifier(expression)
@@ -291,70 +294,23 @@ func (a *Analyzer) checkScopeWhereArguments(args []*ast.NamedArg, scope *Scope, 
 	a.inScopeWhere = true
 	for _, arg := range args {
 		if arg.Name != "" {
-			if a.hasEncryptedFields && model != nil {
-				a.rejectEncryptedColumn(model.LookupField(arg.Name), arg.Value.GetPos(), "scope where")
-			}
-			a.checkExpr(arg.Value, scope)
-			continue
+			a.checkNamedWhereArgument(arg, scope, model)
+		} else {
+			// Scope columns come directly from the model, without building
+			// a second symbol table for all its fields.
+			a.checkWhereArgument(arg.Value, nil, scope, model)
 		}
-		expression, parameter := arg.Value, "it"
-		if lambda, ok := expression.(*ast.LambdaExpr); ok {
-			expression, parameter = lambda.SingleExpression()
-			if expression == nil {
-				a.addError(lambda.Pos, "where requires a single predicate expression / where 需要单个条件表达式")
-				continue
-			}
-		}
-		values := queryValueScope{parent: scope, parameter: parameter, model: model}
-		a.checkScopeWhereExpression(expression, &values)
 	}
 	a.inScopeWhere = previous
 }
 
-// Scope predicates lower columns into SQL and evaluate bound values in the
-// caller. Check those values as ordinary expressions, including their queries.
-func (a *Analyzer) checkScopeWhereExpression(expression ast.Expr, values *queryValueScope) {
-	switch predicate := expression.(type) {
-	case *ast.BinaryExpr:
-		switch predicate.Op {
-		case "&&", "||":
-			a.checkScopeWhereExpression(predicate.Left, values)
-			a.checkScopeWhereExpression(predicate.Right, values)
-			return
-		case "==", "!=", ">", ">=", "<", "<=", "in":
-			a.checkEncryptedScopeColumn(predicate.Left, values)
-			expression = predicate.Right
-		default:
-			a.checkEncryptedScopeColumn(predicate.Left, values)
-		}
-	case *ast.UnaryExpr:
-		if predicate.Op == "!" {
-			a.checkScopeWhereExpression(predicate.Value, values)
-			return
-		}
-	case *ast.CallExpr:
-		if member, ok := predicate.Func.(*ast.MemberExpr); ok {
-			field := membershipField(member.Object, values.parameter, values.model)
-			if field != nil {
-				a.rejectEncryptedColumn(field, member.Object.GetPos(), "scope where")
-				if isWhereStringPredicate(member.Field) && len(predicate.Args) != 0 {
-					expression = predicate.Args[0].Value
-				}
-			}
-		}
-	default:
-		if field := membershipField(expression, values.parameter, values.model); field != nil {
-			a.rejectEncryptedColumn(field, expression.GetPos(), "scope where")
-			return
-		}
+func (a *Analyzer) checkNamedWhereArgument(arg *ast.NamedArg, scope *Scope, model *ResolvedType) *ResolvedType {
+	if a.hasEncryptedFields && model != nil {
+		a.rejectEncryptedColumn(model.LookupField(arg.Name), arg.Value.GetPos(), "where")
 	}
-	a.checkExpr(expression, values.forExpr(expression))
-}
-
-func (a *Analyzer) checkEncryptedScopeColumn(expression ast.Expr, values *queryValueScope) {
-	if a.hasEncryptedFields && expression != nil {
-		a.rejectEncryptedColumn(membershipField(expression, values.parameter, values.model), expression.GetPos(), "scope where")
-	}
+	actual := a.checkExpr(arg.Value, scope)
+	a.checkFilterField(model, arg.Name, arg.Value, actual)
+	return actual
 }
 
 func (a *Analyzer) checkQueryOrder(expression ast.Expr, model *ResolvedType) {
@@ -412,23 +368,16 @@ func managedOrderFieldIn(files []*ast.File, model, name string) bool {
 	return false
 }
 
-func (a *Analyzer) checkQueryArgument(call *ast.CallExpr, argument *ast.NamedArg, scope, outer *Scope, callType *ResolvedType) *ResolvedType {
+func (a *Analyzer) checkQueryArgument(call *ast.CallExpr, argument *ast.NamedArg, scope, outer *Scope, callType, queryModel *ResolvedType, isCRUD bool) *ResolvedType {
 	member, ok := call.Func.(*ast.MemberExpr)
 	if ok && member.Field == "where" && callType != nil && callType.Kind == TypeQueryBuilder {
 		if argument.Name != "" {
-			if a.hasEncryptedFields && callType.ModelType != nil {
-				a.rejectEncryptedColumn(callType.ModelType.LookupField(argument.Name), argument.Value.GetPos(), "where")
-			}
-			actual := a.checkExpr(argument.Value, outer)
-			a.checkFilterField(callType.ModelType, argument.Name, argument.Value, actual)
-			return actual
+			return a.checkNamedWhereArgument(argument, outer, callType.ModelType)
 		}
 		return a.checkWhereArgument(argument.Value, scope, outer, callType.ModelType)
 	}
-	if argument.Name == "where" && isCRUDIdent(call) && scope != outer {
-		if row := scope.LookupLocal("it"); row != nil && row.Type != nil && row.Type.Kind == TypeModel {
-			return a.checkWhereArgument(argument.Value, scope, outer, row.Type)
-		}
+	if argument.Name == "where" && isCRUD && queryModel != nil && scope != outer {
+		return a.checkWhereArgument(argument.Value, scope, outer, queryModel)
 	}
 	return a.checkExpr(argument.Value, scope)
 }
@@ -441,18 +390,20 @@ func (a *Analyzer) checkWhereArgument(expression ast.Expr, fields, outer *Scope,
 			a.addError(lambda.Pos, "where requires a single predicate expression / where 需要单个条件表达式")
 			return nil
 		}
-		// The injected query scope already owns the implicit row binding.
-		// Reuse it without changing the caller's symbols or duplicating a map.
-		row := fields.LookupLocal(parameter)
-		if fields == outer || row == nil || row.Kind != SymVariable || row.Type != model {
-			fields = fields.Child()
-			fields.Define(&Symbol{Name: parameter, Kind: SymVariable, Type: model})
+		if fields != nil {
+			// Inline predicates use an injected symbol table. Scope predicates
+			// may also bind independent queries in the enclosing caller.
+			row := fields.LookupLocal(parameter)
+			if fields == outer || row == nil || row.Kind != SymVariable || row.Type != model {
+				fields = fields.Child()
+				fields.Define(&Symbol{Name: parameter, Kind: SymVariable, Type: model})
+			}
+			a.rejectPredicateQueries(lambda.Body, fields)
 		}
-		a.rejectPredicateQueries(lambda.Body, fields)
 	}
 	values := queryValueScope{parent: outer, parameter: parameter, model: model}
 	previous := a.inLambda
-	a.inLambda = true
+	a.inLambda = previous || fields != nil
 	result := a.checkWhereExpression(expression, fields, &values)
 	a.inLambda = previous
 	a.checkWhereMembership(expression, parameter, model)
@@ -516,17 +467,98 @@ func (a *Analyzer) checkWhereExpression(expression ast.Expr, fields *Scope, valu
 		left = a.checkWhereExpression(binary.Left, fields, values)
 		right = a.checkWhereExpression(binary.Right, fields, values)
 	} else {
-		if a.hasEncryptedFields {
-			a.rejectEncryptedColumn(membershipField(binary.Left, values.parameter, values.model), binary.Left.GetPos(), "where")
+		if !isColumnComparison(binary.Op) {
+			return a.checkExpr(expression, values.forExpr(expression))
 		}
-		left = a.checkExpr(binary.Left, fields)
+		left = a.checkPredicateColumn(binary.Left, fields, values)
 		right = a.checkExpr(binary.Right, values.forExpr(binary.Right))
 	}
-	resolved := a.checkBinaryOp(binary.Op, left, right, binary.Pos)
+	resolved := a.checkWhereBinary(binary, left, right)
 	if resolved != nil {
 		a.setExprResolvedType(expression, resolved)
 	}
 	return resolved
+}
+
+func isColumnComparison(op string) bool {
+	switch op {
+	case "==", "!=", ">", ">=", "<", "<=", "in":
+		return true
+	}
+	return false
+}
+
+func (a *Analyzer) checkPredicateColumn(expr ast.Expr, fields *Scope, values *queryValueScope) *ResolvedType {
+	name := inferred.PredicateField(expr, values.parameter)
+	if name == "" || values.model == nil {
+		// Keep diagnostics from inside an invalid operand, such as decimal arithmetic.
+		if fields != nil {
+			a.checkExpr(expr, fields)
+		}
+		a.addError(expr.GetPos(), "predicate requires a stored column on the left / 查询比较左侧需要当前行的存储列")
+		return nil
+	}
+	field := values.model.LookupField(name)
+	if field == nil {
+		if typ := a.managedQueryColumn(values.model.Name, name); typ != nil {
+			a.setExprResolvedType(expr, typ)
+			return typ
+		}
+		a.addError(expr.GetPos(), "undefined filter field '%[1]s' on '%[2]s' / 模型 '%[2]s' 没有筛选字段 '%[1]s'", name, values.model.Name)
+		return nil
+	}
+	a.rejectEncryptedColumn(field, expr.GetPos(), "where")
+	if !storedOrderField(field) || field.Type.IsList {
+		a.addError(expr.GetPos(), "predicate requires a stored scalar field / 查询条件需要已存储的标量字段")
+		return nil
+	}
+	return a.recordWhereColumn(expr, fields, field, values.model)
+}
+
+// A validated SQL column binds directly to the model, including bare it and
+// it.field. The two forms remain distinct when the model has a field named it.
+func (a *Analyzer) recordWhereColumn(expr ast.Expr, fields *Scope, field *FieldInfo, model *ResolvedType) *ResolvedType {
+	resolved := field.Type
+	if fields != nil {
+		switch value := expr.(type) {
+		case *ast.Ident:
+			value.NarrowedTag = false
+		case *ast.MemberExpr:
+			resolved = a.recordWhereColumnMember(value, model, resolved)
+		}
+	}
+	a.setExprResolvedType(expr, resolved)
+	return resolved
+}
+
+func (a *Analyzer) recordWhereColumnMember(member *ast.MemberExpr, model, resolved *ResolvedType) *ResolvedType {
+	if row, ok := member.Object.(*ast.Ident); ok {
+		row.NarrowedTag = false
+		a.setExprResolvedType(row, model)
+	}
+	member.DeclaredField = true
+	member.EnumConstant = false
+	member.SealedConstructor = false
+	member.ValueNullable = resolved.Nullable
+	a.checkExtendFieldVisibility(member, model)
+	if member.SafeCall {
+		a.warnRedundantSafeCall(member, model)
+		return resolved.AsNullable()
+	}
+	return resolved
+}
+
+// SQL column equality is independent of ordinary value equality. The database
+// compares binary data and JSON, and applies SQL NULL semantics.
+func (a *Analyzer) checkWhereBinary(binary *ast.BinaryExpr, left, right *ResolvedType) *ResolvedType {
+	if (binary.Op == "==" || binary.Op == "!=") && left != nil && isBinaryOrJSONColumn(left) {
+		if !sqlFilterComparable(left, right) {
+			actual := formatResolvedType(right)
+			a.addError(binary.Right.GetPos(), "operator '%[1]s' cannot compare incompatible types '%[2]s' and '%[3]s' / 运算符 '%[1]s' 不能比较不兼容类型 '%[2]s' 与 '%[3]s'", binary.Op, left.Name, actual)
+		}
+		return a.types["Boolean"]
+	}
+	return a.checkBinaryOp(binary.Op, left, right, binary.Pos, sqlComparison)
 }
 
 func (a *Analyzer) checkWhereValue(expression ast.Expr, fields *Scope, values *queryValueScope) *ResolvedType {
@@ -534,8 +566,14 @@ func (a *Analyzer) checkWhereValue(expression ast.Expr, fields *Scope, values *q
 		a.rejectEncryptedColumn(field, expression.GetPos(), "where")
 		if !groupScalarField(field) {
 			a.addError(expression.GetPos(), "predicate requires a stored scalar field / 查询条件需要已存储的标量字段")
+			return nil
 		}
-		return a.checkExpr(expression, fields)
+		resolved := a.recordWhereColumn(expression, fields, field, values.model)
+		if resolved.Kind == TypeBool && resolved.Nullable {
+			// A bare Boolean column denotes a SQL truth condition.
+			return a.types["Boolean"]
+		}
+		return resolved
 	}
 	return a.checkExpr(expression, values.forExpr(expression))
 }
@@ -556,7 +594,7 @@ func (a *Analyzer) checkWhereStringCall(call *ast.CallExpr, fields *Scope, value
 	}
 	a.rejectEncryptedColumn(field, member.Object.GetPos(), "where")
 	// SQL predicates inspect nullable columns; they do not dereference Go values.
-	a.checkExpr(member.Object, fields)
+	a.recordWhereColumn(member.Object, fields, field, values.model)
 	a.warnStringContains(member, field.Type)
 	result := a.types["Boolean"]
 	a.setExprResolvedType(member, result)

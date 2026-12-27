@@ -28,12 +28,11 @@ type Site struct {
 	Named    bool
 }
 
-// Lookup uses nominal type and field declarations from a successful analysis.
+// Lookup uses resolved field references from a successful analysis.
 // It has no runtime policy: a write denotes an assignment, initializer, or SQL
 // setter in source, and an entry denotes possible reachability along local calls.
-// Native code, raw SQL, declaration-level scopes, unresolved query forms, and
-// conflicting field metadata limit coverage. Implicit CRUD and wire dependencies
-// are outside this analysis.
+// Native code, raw SQL, declaration-level scopes, and unresolved query forms
+// limit coverage. Implicit CRUD and wire dependencies are outside this analysis.
 func Lookup(result *semantic.Result, module, owner, field string) Usage {
 	if result == nil || len(result.Errors) != 0 {
 		return Usage{Incomplete: true}

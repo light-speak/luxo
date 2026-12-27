@@ -829,6 +829,28 @@ api test(): Role {
 	expectError(t, result, "has no field 'SUPERADMIN'")
 }
 
+func TestEnumMemberRequiresDeclarationReceiver(t *testing.T) {
+	const enum = "enum Stage { READY DONE }\n"
+	for _, sample := range []struct{ name, source, diagnostic string }{
+		{"instance", `fn probe(value: Stage): Stage { return value.READY }`, "enum member 'READY' requires the enum type; use Stage.READY"},
+		{"alias", `fn probe(value: Stage): Stage { val alias = value return alias.READY }`, "enum member 'READY' requires the enum type; use Stage.READY"},
+		{"shadow", `fn probe(Stage: Stage): Stage { return Stage.READY }`, "rename local binding 'Stage' before using Stage.READY"},
+		{"shadow alias", `fn probe(value: Stage): Stage { val Stage = value return Stage.READY }`, "rename local binding 'Stage' before using Stage.READY"},
+		{"nullable instance", `fn probe(value: Stage?): Stage? { return value?.READY }`, "enum member 'READY' requires the enum type; use Stage.READY"},
+		{"safe declaration", `fn probe(): Stage? { return Stage?.READY }`, "enum members require '.'; use Stage.READY"},
+		{"missing member", `fn probe(): Stage { return Stage.MISSING }`, "has no field 'MISSING'"},
+		{"call member", `fn probe(): Stage { return Stage.READY() }`, "member 'READY' is not callable"},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			result := analyze(t, enum+sample.source)
+			if len(result.Errors) != 1 {
+				t.Fatalf("expected one enum member diagnostic, got %v", result.Errors)
+			}
+			expectError(t, result, sample.diagnostic)
+		})
+	}
+}
+
 func TestNilFieldsModelDirect(t *testing.T) {
 	// Cover the typ.Fields == nil init path in resolveModelFields by
 	// creating a model whose type is pre-registered with nil Fields.

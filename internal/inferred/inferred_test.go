@@ -13,6 +13,25 @@ import (
 	"github.com/light-speak/luxo/pkg/token"
 )
 
+func TestPredicateFieldRequiresCurrentRow(t *testing.T) {
+	column := &ast.Ident{Name: "name"}
+	member := &ast.MemberExpr{Object: &ast.Ident{Name: "row"}, Field: "name"}
+	for _, tc := range []struct {
+		expr           ast.Expr
+		receiver, want string
+	}{
+		{column, "row", "name"},
+		{member, "row", "name"},
+		{member, "it", ""},
+		{&ast.MemberExpr{Object: member, Field: "size"}, "row", ""},
+		{&ast.Literal{Kind: token.String, Value: "name"}, "row", ""},
+	} {
+		if got := PredicateField(tc.expr, tc.receiver); got != tc.want {
+			t.Errorf("%T for %q resolved %q, want %q", tc.expr, tc.receiver, got, tc.want)
+		}
+	}
+}
+
 func TestParseOrderExpression(t *testing.T) {
 	id := func(name string) ast.Expr { return &ast.Ident{Name: name} }
 	member := func(object ast.Expr, field string) ast.Expr { return &ast.MemberExpr{Object: object, Field: field} }

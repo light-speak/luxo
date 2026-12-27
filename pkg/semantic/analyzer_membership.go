@@ -1,6 +1,9 @@
 package semantic
 
-import "github.com/light-speak/luxo/pkg/ast"
+import (
+	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
+)
 
 func (a *Analyzer) rejectMixedWhenPatterns(branches []*ast.WhenBranch) {
 	for _, branch := range branches {
@@ -45,8 +48,8 @@ func (a *Analyzer) checkWhereMembership(expression ast.Expr, receiver string, mo
 	if binary.Op != "in" {
 		return
 	}
-	field := membershipField(binary.Left, receiver, model)
-	if field == nil || !groupScalarField(field) || field.Type.Kind == TypeDuration {
+	column := a.membershipColumnType(binary.Left, receiver, model)
+	if column == nil || column.Kind == TypeDuration {
 		a.addError(binary.Pos, "membership requires a stored scalar model field / 成员条件需要已存储的标量模型字段")
 		return
 	}
@@ -54,22 +57,32 @@ func (a *Analyzer) checkWhereMembership(expression ast.Expr, receiver string, mo
 	if list, ok := right.(*ast.ListExpr); ok && len(list.Items) == 0 {
 		return // The generator supplies the field's element type for an empty literal.
 	}
-	if !right.IsListType() || right.IsNullable() || right.GetTypeTag() != field.Type.Name {
-		a.addError(right.GetPos(), "membership requires a non-null [%s] value / 成员条件需要非空的同类型列表", field.Type.Name)
+	if !right.IsListType() || right.IsNullable() || right.GetTypeTag() != column.Name {
+		a.addError(right.GetPos(), "membership requires a non-null [%s] value / 成员条件需要非空的同类型列表", column.Name)
 	}
+}
+
+func (a *Analyzer) membershipColumnType(expression ast.Expr, receiver string, model *ResolvedType) *ResolvedType {
+	if model == nil {
+		return nil
+	}
+	name := inferred.PredicateField(expression, receiver)
+	field := model.LookupField(name)
+	if field == nil {
+		return a.managedQueryColumn(model.Name, name)
+	}
+	if !groupScalarField(field) {
+		return nil
+	}
+	return field.Type
 }
 
 func membershipField(expression ast.Expr, receiver string, model *ResolvedType) *FieldInfo {
 	if model == nil {
 		return nil
 	}
-	if member, ok := expression.(*ast.MemberExpr); ok {
-		if ident, ok := member.Object.(*ast.Ident); ok && ident.Name == receiver {
-			return model.LookupField(member.Field)
-		}
-	}
-	if ident, ok := expression.(*ast.Ident); ok {
-		return model.LookupField(ident.Name)
+	if name := inferred.PredicateField(expression, receiver); name != "" {
+		return model.LookupField(name)
 	}
 	return nil
 }
