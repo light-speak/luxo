@@ -290,6 +290,7 @@ func TestCRUDModelNames(t *testing.T) {
 		if got := PluralModelName(name); got != plural {
 			t.Errorf("PluralModelName(%q) = %q, want %q", name, got, plural)
 		}
+		model := &ModelDecl{Name: name, Directives: []*Directive{{Name: "crud"}}}
 		for operation, want := range map[string]string{
 			"get": "get" + name, "list": "list" + plural, "create": "create" + name,
 			"update": "update" + name, "delete": "delete" + name, "deleteMany": "delete" + plural,
@@ -299,6 +300,12 @@ func TestCRUDModelNames(t *testing.T) {
 			}
 			if got := CRUDAPIName(name, operation); got != want {
 				t.Errorf("CRUDAPIName(%q, %q) = %q, want %q", name, operation, got, want)
+			}
+			if got := model.CRUDOperationForAPI(want); got != operation {
+				t.Errorf("CRUDOperationForAPI(%q) = %q, want %q", want, got, operation)
+			}
+			if got := model.CRUDOperationForAPI(want + "ById"); got != "" {
+				t.Errorf("custom route %q resolved to %q", want+"ById", got)
 			}
 		}
 	}
@@ -343,6 +350,19 @@ func TestModelCRUDOperations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCRUDOperationLookupRespectsExclusions(t *testing.T) {
+	model := &ModelDecl{Name: "History", Directives: []*Directive{
+		{Name: "crud", Args: []*NamedArg{{Name: "except", Value: &ListExpr{Items: []Expr{&Ident{Name: "delete"}}}}}},
+	}}
+	for route, want := range map[string]string{
+		"deleteHistory": "", "deleteHistories": "deleteMany", "deleteHistorys": "", "deleteOther": "",
+	} {
+		if got := model.CRUDOperationForAPI(route); got != want {
+			t.Errorf("CRUDOperationForAPI(%q) = %q, want %q", route, got, want)
+		}
 	}
 }
 

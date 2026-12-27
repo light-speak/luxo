@@ -184,7 +184,7 @@ type InferClause struct {
 func Parse(name string, models map[string]*ast.ModelDecl) *InferredAPI {
 	result := &InferredAPI{}
 	// Call the shared validator directly to keep Parse within the inlining budget.
-	if InspectName(name, models, result, nil, nil).Kind != NameValid {
+	if inspectName(name, models, result, nil, nil, false).Kind != NameValid {
 		return nil
 	}
 	return result
@@ -199,6 +199,7 @@ const (
 	NameMissingField
 	NameUnknownField
 	NameInvalidOrder
+	NameProjectedModel
 )
 
 // NameIssue describes a rejected query name. Detail names a clause or a field.
@@ -230,6 +231,15 @@ func CheckName(name string, models map[string]*ast.ModelDecl, result *InferredAP
 // InspectName lets the analyzer check a field as soon as its suffix has been
 // resolved, without allocating the clause groups used for code generation.
 func InspectName(name string, models map[string]*ast.ModelDecl, result *InferredAPI, lookup NameFieldLookup, visit NameFieldVisitor) NameIssue {
+	return inspectName(name, models, result, lookup, visit, false)
+}
+
+// InspectExecutableName additionally requires the generated handler to have local model storage.
+func InspectExecutableName(name string, models map[string]*ast.ModelDecl, result *InferredAPI, lookup NameFieldLookup, visit NameFieldVisitor) NameIssue {
+	return inspectName(name, models, result, lookup, visit, true)
+}
+
+func inspectName(name string, models map[string]*ast.ModelDecl, result *InferredAPI, lookup NameFieldLookup, visit NameFieldVisitor, executable bool) NameIssue {
 	if lookup == nil {
 		lookup = MatchNameField
 	}
@@ -297,6 +307,9 @@ func InspectName(name string, models map[string]*ast.ModelDecl, result *Inferred
 			}
 		}
 		return NameIssue{Kind: NameUnknownField, Detail: str.LowerFirst(invalid)}
+	}
+	if executable && isProjection(model) {
+		return NameIssue{Kind: NameProjectedModel, Detail: modelName}
 	}
 
 	return NameIssue{}
@@ -686,26 +699,36 @@ func ParseOrderExpression(expression ast.Expr) (string, bool, string) {
 	return "", false, ""
 }
 
-// hasField checks if model has a field with the given name.
 // Contract derives schema metadata without mutating the source declaration.
 func Contract(api *ast.ApiDecl, models map[string]*ast.ModelDecl) *ast.ApiDecl {
-	contract := *api
-	if !DeriveContract(&contract, models) {
+	if !IsNameDerivedDeclaration(api) {
 		return api
 	}
+	inf := Parse(api.Name, models)
+	if inf == nil {
+		return api
+	}
+	contract := *api
+	inf.fillContract(&contract, models)
 	return &contract
 }
 
 // DeriveContract fills missing schema metadata in a caller-owned API copy.
-// It reports whether the name supplied an inferred contract.
-func DeriveContract(contract *ast.ApiDecl, models map[string]*ast.ModelDecl) bool {
+// Signature inference and the choice of a CRUD list handler are independent.
+func DeriveContract(contract *ast.ApiDecl, models map[string]*ast.ModelDecl) (derived bool, listModel *ast.ModelDecl) {
 	if !IsNameDerivedDeclaration(contract) {
-		return false
+		return false, nil
 	}
 	inf := Parse(contract.Name, models)
+	listModel = inf.CRUDListModel(contract, models)
 	if inf == nil {
-		return false
+		return false, listModel
 	}
+	inf.fillContract(contract, models)
+	return true, listModel
+}
+
+func (inf *InferredAPI) fillContract(contract *ast.ApiDecl, models map[string]*ast.ModelDecl) {
 	if len(contract.Params) == 0 {
 		contract.Params = Parameters(inf, models[inf.ModelName])
 	}
@@ -716,7 +739,6 @@ func DeriveContract(contract *ast.ApiDecl, models map[string]*ast.ModelDecl) boo
 	if inf.Action == "list" && inf.TopN == 0 && !hasDirective(contract.Directives, "paginate") {
 		contract.Directives = append(append([]*ast.Directive(nil), contract.Directives...), &ast.Directive{Name: "paginate"})
 	}
-	return true
 }
 
 // A missing get returns an error. Count and delete both encode a row count.
@@ -953,6 +975,15 @@ func indexDeclarations(files []*ast.File) (map[string]*ast.ModelDecl, bool) {
 
 // Synthetic remote declarations share this read-only storage policy.
 var remoteProjectionDirectives = []*ast.Directive{{Name: "noTime"}}
+
+func isProjection(model *ast.ModelDecl) bool {
+	return len(model.Directives) == 1 && model.Directives[0] == remoteProjectionDirectives[0]
+}
+
+// ProjectionQueryProblem describes how to access a model without a local query client.
+func ProjectionQueryProblem(api, model string) string {
+	return fmt.Sprintf("inferred API '%[1]s' cannot query a projection of '%[2]s'. Write an explicit body with authorized %[2]s.load(id), or call an API or @service function exposed by the owning module / 推导接口 '%[1]s' 无法直接查询 '%[2]s' 的投影。请显式编写函数体并使用获授权的 %[2]s.load(id)，或调用所属模块开放的 API 或 @service 函数", api, model)
+}
 
 // IndexModelDeclarations indexes source declarations and reports whether any
 // model needs inherited fields added by Models.

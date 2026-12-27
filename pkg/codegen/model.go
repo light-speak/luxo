@@ -222,27 +222,11 @@ func mapBaseType(name string) string {
 // These fields are skipped in Create/Update builders.
 // Pass modelDirectives to check for @noTime (model-level directive).
 func isAutoManaged(f *ast.FieldDecl, modelDirectives ...[]*ast.Directive) bool {
-	if hasDirective(f.Directives, "serial") {
-		return true
+	var directives []*ast.Directive
+	if len(modelDirectives) != 0 {
+		directives = modelDirectives[0]
 	}
-	if hasDirective(f.Directives, "auto") {
-		return true
-	}
-	// createdAt/updatedAt — auto time.Now() unless @noTime on model
-	if f.Type != nil && f.Type.Name == "DateTime" {
-		if f.Name == "createdAt" || f.Name == "updatedAt" {
-			// Check if model has @noTime
-			if len(modelDirectives) > 0 {
-				for _, d := range modelDirectives[0] {
-					if d.Name == "noTime" {
-						return false
-					}
-				}
-			}
-			return true
-		}
-	}
-	return false
+	return inferred.AutoManagedColumn(f, directives)
 }
 
 // isAutoOnUpdate returns true if the field is auto-filled on UPDATE.

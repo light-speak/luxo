@@ -256,9 +256,12 @@ func TestDirectiveCorrectContextFn(t *testing.T) {
 }
 
 func TestDirectiveCorrectContextMiddleware(t *testing.T) {
-	// @native on middleware (correct)
+	// @native is syntactically valid but does not install middleware.
 	result := analyze(t, `middleware customAuth @native`)
-	expectNoErrors(t, result)
+	expectError(t, result, "middleware 'customAuth' is not executable")
+	if len(result.Errors) != 1 {
+		t.Fatalf("unexpected directive diagnostics: %v", result.Errors)
+	}
 }
 
 func TestDirectivePrivateFnAuthRequiresServiceBoundary(t *testing.T) {
@@ -1252,6 +1255,67 @@ func TestAuthDirectiveRejectsDuplicateConstraints(t *testing.T) {
 		t.Run(source, func(t *testing.T) { expectError(t, analyze(t, source), "duplicate @auth") })
 	}
 	expectNoErrors(t, analyze(t, `api restricted(id: Int): Int @auth(Admin, Moderator, own: "id") { return 42 }`))
+}
+
+func TestWithAuthRejectsRepeatedModelDirectives(t *testing.T) {
+	const record = `
+model Record @noTime {
+ id: Int @id
+ scope selected = where(id: my.tenant)
+}
+api countRecords @auth(subject: Account) @scope(selected)
+`
+	for _, sample := range []struct {
+		name, first, second, extra string
+		invalid                    bool
+	}{
+		{"scope claim only in later stores", "[id]", "[tenant]", record, false},
+		{"same stores twice", "[id]", "[id]", "", false},
+		{"invalid first stores", "[missing]", "[id]", "", true},
+		{"invalid later stores", "[id]", "[missing]", "", true},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			source := "model Account @noTime @withAuth(stores: " + sample.first + ")\n" +
+				" @withAuth(stores: " + sample.second + ") { id: Int @id tenant: Int }\n" + sample.extra
+			result := analyze(t, source)
+			var duplicates int
+			for _, err := range result.Errors {
+				if strings.Contains(err.Message, "duplicate @withAuth directive") {
+					if err.Pos.Line != 2 {
+						t.Fatalf("diagnostic should point at the second directive: %v", err)
+					}
+					duplicates++
+				}
+			}
+			if duplicates != 1 {
+				t.Fatalf("expected one duplicate @withAuth diagnostic, got %v", result.Errors)
+			}
+			if sample.invalid {
+				expectError(t, result, "@withAuth stores references unknown or non-data field 'missing'")
+			} else if len(result.Errors) != 1 {
+				t.Fatalf("unexpected extra errors: %v", result.Errors)
+			}
+		})
+	}
+}
+
+func TestWithAuthKeepsDistinctModelsAndInheritedStores(t *testing.T) {
+	expectNoErrors(t, analyze(t, `
+model BaseAccount @noTime @withAuth(stores: [id], default: true) {
+ id: Int @id
+ owner: String
+}
+model ScopedAccount : BaseAccount @noTime @withAuth(stores: [id, owner]) {
+ label: String
+}
+model Record @noTime {
+ id: Int @id
+ owner: String
+ scope selected = where(owner: my.owner)
+}
+api countRecords @auth(subject: ScopedAccount) @scope(selected)
+api baseAccountId(): Int @auth(subject: BaseAccount) { return my.id }
+`))
 }
 
 func TestAuthOwnershipRequiresDeclaredIntegerParameter(t *testing.T) {

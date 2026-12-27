@@ -168,12 +168,26 @@ func appendSchemaStub(stubs []*ast.ModelDecl, byName map[string]*ast.ModelDecl, 
 // buildCrudAPIInfo constructs schemaAPIInfo for a single CRUD operation.
 // collectSchemaAPIs collects all API metadata (CRUD + compiled + service + batchLoad + resolve).
 func (g *GeneratorContext) collectSchemaAPIs(result *semantic.Result, enums map[string]bool) []schemaAPIInfo {
+	return g.collectSchemaAPIsWithIndex(result, enums, g.schemaModels(result.Files))
+}
+
+func (g *GeneratorContext) schemaModels(files []*ast.File) map[string]*ast.ModelDecl {
+	if g.wirePlan != nil {
+		return nil
+	}
+	return inferred.ModelsForAPIs(files)
+}
+
+func (g *GeneratorContext) collectSchemaAPIsWithIndex(result *semantic.Result, enums map[string]bool, models map[string]*ast.ModelDecl) []schemaAPIInfo {
+	if g.wirePlan != nil {
+		return g.wirePlan.routes(result.Files)
+	}
 	// Only federation resolvers consult ownership when collecting routes.
 	if !hasExtensions(result) {
-		return g.collectSchemaAPIsWithOwnership(result, enums, nil, nil)
+		return g.collectSchemaAPIsWithModels(result, enums, nil, nil, models)
 	}
 	owners, fields := g.schemaModelOwnership(result)
-	return g.collectSchemaAPIsWithOwnership(result, enums, owners, fields)
+	return g.collectSchemaAPIsWithModels(result, enums, owners, fields, models)
 }
 
 func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Result, enums map[string]bool, modelOwner map[string]string, modelFields map[string]map[string]bool) []schemaAPIInfo {
@@ -183,31 +197,58 @@ func (g *GeneratorContext) collectSchemaAPIsWithOwnership(result *semantic.Resul
 	return g.collectSchemaAPIsWithModels(result, enums, modelOwner, modelFields, inferred.ModelsForAPIs(result.Files))
 }
 
-func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, enums map[string]bool, modelOwner map[string]string, modelFields map[string]map[string]bool, modelMap map[string]*ast.ModelDecl) []schemaAPIInfo {
-	var apis []schemaAPIInfo
-	apiCount := 0
+type schemaCRUDGroup struct {
+	model *ast.ModelDecl
+	ops   []string
+}
+
+// Count the handlers that survive explicit declarations and keep their order.
+// A primary-key batch resolver remains even when every CRUD handler is replaced.
+func schemaAPIBudget(result *semantic.Result, groups []schemaCRUDGroup) (int, []schemaCRUDGroup) {
+	count := 0
 	for _, file := range result.Files {
-		apiCount += len(file.APIs)
-	}
-	if apiCount > 0 {
-		apis = make([]schemaAPIInfo, 0, apiCount)
+		count += len(file.APIs)
 	}
 	var explicit map[string]bool
+	if count > 0 && hasCRUDModel(result.Files) {
+		explicit = explicitAPINames(result, count)
+	}
+	for _, file := range result.Files {
+		for _, model := range file.Models {
+			if !hasCrud(model) {
+				continue
+			}
+			ops := crudOperations(model)
+			active := ops[:0]
+			for _, op := range ops {
+				if explicit == nil || !explicit[ast.CRUDAPIName(model.Name, op)] {
+					active = append(active, op)
+				}
+			}
+			groups = append(groups, schemaCRUDGroup{model, active})
+			count += len(active)
+			if declaredKeyName(model.Fields) != "" {
+				count++
+			}
+		}
+	}
+	return count, groups
+}
+
+func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, enums map[string]bool, modelOwner map[string]string, modelFields map[string]map[string]bool, modelMap map[string]*ast.ModelDecl) []schemaAPIInfo {
+	var local [8]schemaCRUDGroup
+	apiCount, groups := schemaAPIBudget(result, local[:0])
+	apis := make([]schemaAPIInfo, 0, apiCount)
 	seenResolvers := make(map[[2]string]bool)
 	for _, file := range result.Files {
 		modName := moduleNameFromFile(file.Name)
 		for _, m := range file.Models {
-			crud := hasCrud(m)
+			crud := len(groups) != 0 && groups[0].model == m
 			if crud {
-				if explicit == nil {
-					explicit = explicitAPINames(result, apiCount)
-				}
-				for _, op := range crudOperations(m) {
-					if explicit[ast.CRUDAPIName(m.Name, op)] {
-						continue
-					}
+				for _, op := range groups[0].ops {
 					apis = append(apis, buildCrudAPIInfo(m, op, modName, enums))
 				}
+				groups = groups[1:]
 			}
 			if crud && declaredKeyName(m.Fields) != "" || g.events != nil && g.events.remotePKModels[m.Name] {
 				apis = append(apis, schemaAPIInfo{
@@ -221,7 +262,7 @@ func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, 
 				})
 			}
 		}
-		apis = appendDeclaredSchemaAPIs(apis, file, modName, modelMap)
+		apis = appendDeclaredSchemaAPIs(apis, file, modName, modelMap, enums)
 		for _, ext := range file.Extends {
 			if modelOwner[ext.Name] == modName {
 				continue
@@ -266,17 +307,21 @@ func (g *GeneratorContext) collectSchemaAPIsWithModels(result *semantic.Result, 
 	return apis
 }
 
-func appendDeclaredSchemaAPIs(apis []schemaAPIInfo, file *ast.File, module string, models map[string]*ast.ModelDecl) []schemaAPIInfo {
+func appendDeclaredSchemaAPIs(apis []schemaAPIInfo, file *ast.File, module string, models map[string]*ast.ModelDecl, enums map[string]bool) []schemaAPIInfo {
 	for _, api := range file.APIs {
 		contract := *api
-		inferred.DeriveContract(&contract, models)
+		_, listModel := inferred.DeriveContract(&contract, models)
 		paginated := hasDirective(contract.Directives, "paginate")
-		apis = append(apis, schemaAPIInfo{
+		info := schemaAPIInfo{
 			name: contract.Name, moduleName: module,
 			params: contract.EffectiveParams(), returnType: contract.ReturnType,
 			paginated: paginated, defaultPageSize: paginationDefaultPageSize(&contract, paginated),
 			stream: hasDirective(contract.Directives, "stream"), directives: contract.Directives, description: contract.Doc,
-		})
+		}
+		if paginated && listModel != nil {
+			info.query = modelQueryCapabilities(listModel, enums)
+		}
+		apis = append(apis, info)
 	}
 	for _, fn := range file.Functions {
 		if hasDirective(fn.Directives, "service") {
@@ -355,7 +400,7 @@ func crudParamDecls(model *ast.ModelDecl, enums map[string]bool, update bool) ([
 			continue
 		}
 		p := &ast.ParamDecl{Name: field.Name, Type: field.Type, Doc: field.Doc}
-		if optionalMutationField(field, update) {
+		if inferred.OptionalCRUDInput(field, update) {
 			optional[field.Name] = true
 			// Only prepared defaults are materialized by the service. Other
 			// omitted values stay unset on insert and untouched on update.

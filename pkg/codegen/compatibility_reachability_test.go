@@ -360,14 +360,20 @@ api page(): String {
 func TestUnusedMiddlewareDoesNotCreateInstanceSaveState(t *testing.T) {
 	input := analyzePermissionFixture(t, `model Entry @noTime { id: Int @id name: String }
  middleware persist { val value = Entry { id: 1, name: "saved" } value.save() }`)
-	if len(input.Errors) != 0 {
+	const reason = "middleware 'persist' is not executable"
+	if len(input.Errors) != 1 || !strings.Contains(input.Errors[0].Message, reason) {
 		t.Fatal(input.Errors)
 	}
 	generated, err := Generate(input, "generated", GeneratorConfig{IDs: StableIDs{ModelFields: map[string]map[string]int{"Entry": {"id": 1, "name": 2}}}})
-	if err != nil {
+	if generated != nil || err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("non-executable middleware reached generation: %v, %v", generated, err)
+	}
+	// Keep the save planner's own untyped-receiver check covered independently.
+	g := &GeneratorContext{modelDeclarations: map[string]*ast.ModelDecl{"Entry": input.Files[0].Models[0]}}
+	if err := g.prepareInstanceSaves(input, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(generated.Files["save.gen.go"]) != 0 {
+	if len(g.instanceSaves) != 0 {
 		t.Fatal("unused middleware allocated persistence state without a typed model receiver")
 	}
 }

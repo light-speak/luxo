@@ -108,6 +108,10 @@ model Membership @unique(fields: [accountId, teamId]) {
 
 Luxo 在 `@beforeSave` 执行后、哈希或加密前校验业务值。例如钩子把 `10` 改成 `11`，`@range(0, 10)` 会拒绝这次写入。自动 CRUD、自定义 Luxo 写入、Go 类型化构建器、`save()` 和 `createMany()` 遵循同一规则。批量提交时只要有一行不合法，整批都不会发给数据库。创建时实际使用的默认值也会校验。更新省略的字段保持不变，可空字段显式传 `null` 时跳过标量检查。
 
+`@visible`、`@transform` 和 `@beforeSave` 可以调用同模块内定义的函数。这些表达式及其调用的函数在没有应用上下文的情况下运行。编译器会拒绝数据库查询、原生函数、事务、`await` 和事件发布。
+
+非空列表的所选字段全部被 `@visible` 排除时，接口返回 `Forbidden`（HTTP 403）。
+
 - `score: Int? @range(0, 100)` 接受两个端点。按顺序写两个不带参数名的数值字面量，下界可以等于上界。`Int` 只接受整数端点，`Float` 也接受小数端点，写入 NaN 会被拒绝。数据库自增整数不能用 `@range`。
 - `@notBlank` 拒绝空白文本，`@minLength` 和 `@maxLength` 按 UTF-8 字节数计算。`@pattern` 使用 Go 正则表达式。`@email` 只检查是否同时包含 `@` 和 `.`。
 
@@ -215,6 +219,10 @@ api getUser(id: Int): User {
 `Result<T>` 是 Go-backed native 函数的 ABI。公开 API 声明的是响应 payload 类型（上例为 `User`）；传输错误使用统一的结构化错误 envelope。
 
 ### 编译函数与 Native 边界
+
+编译器拒绝 `middleware` 声明，包括标了 `@native` 的中间件。
+早期预览版接受这些声明，但运行时没有执行。需要鉴权时在 API 上写 `@auth`，
+其他共享逻辑请显式调用函数。
 
 普通函数会编译成模块内可直接调用的 Go 方法。它既能调用其他编译函数，也能通过 `@native` 进入 Go 实现；两条路径都不使用反射或运行时名称查找。
 
@@ -330,15 +338,40 @@ Beta 支持显式 TTL 响应缓存，不提供自动写入失效。TTL 从缓存
 生成的响应缓存统一使用已配置策略及其隔离键路径；手写应用缓存通过 `cache.Cache`
 后端接口定义自己的键，不复用旧动态工具。
 
+生成前设置 `LUXO_CACHE_BACKEND=memory`，把下面的声明放进 `origin/main.luxo`。
+`User` 声明了 `@withAuth`，创建用户后可直接调用 `user.createToken`。
+启动前配置 `JWT_SECRET` 和[缓存环境变量](../pkg/lux/api/response_cache_env.go)，
+并注册 `oauthLogin` 的 Go 实现。
+
 ```luxo
+model User @withAuth(stores: [id]) {
+  id: Int @id @auto
+  name: String
+  email: String @unique @hidden
+  password: String @hidden @hash
+}
+
+type RegisterInput {
+  name: String
+  email: String
+  password: String
+}
+
+type AuthResult {
+  token: String
+  user: User
+}
+
+error PasswordTooShort { code: 400 message: "error.password_too_short" }
+
 // 1. 零代码 — 框架自动生成
-api getUser(id: Int): User @cache(policy: "userPreview")
+api getUserById(id: Int): User @cache(policy: "userPreview")
 
 // 2. 带逻辑 — 用 Luxo 写
 api register(input: RegisterInput): AuthResult {
   if input.password.length < 8 { throw PasswordTooShort }
   val user = User.create(name: input.name, email: input.email, password: input.password)
-  val token = generateToken(user, expires: 7d)
+  val token = user.createToken(expires: 7d)
   AuthResult { token, user }         // 简写 — 字段名 = 变量名
 }
 
@@ -354,6 +387,27 @@ use common.{ Base, Page }           // 展开导入
 ```
 
 ### 当前用户 — `my`
+
+为自动生成的 CRUD 处理器设置权限时，在模型上声明 `@auth`。单个操作需要独立
+权限时，为 API 提供显式实现，并在 API 上声明 `@auth`。无体 API 沿用模型 CRUD
+处理器时，编译器会拒绝 API 上的 `@auth`。具有独立查询处理器的名称推导 API
+可以声明自己的 `@auth`。
+
+同名声明可为已有的自动 CRUD 处理器添加 `@rateLimit` 等路由设置。声明的参数名、
+类型、可空性和返回类型须与处理器一致。创建接口须包含必填入参，并使用模型设定的
+默认值。完全自动生成的更新接口只要求主键，省略的字段保持原值。同名无体重声明中
+列出的更新参数均为必填，可空参数允许显式传 `null`。
+
+重声明自动列表时写上 `@paginate`。例如 `api listParcels(): [Parcel] @paginate`
+保留 `Parcel @crud` 声明的筛选和排序，加 `@rateLimit` 也一样。如果编译器能
+从名称推导出同一个列表，分页也可以由编译器补齐。
+
+独立推导的查询如果自带 `@scope`、`@auth` 或 `@cache`，会使用自己的处理器，
+不继承自动列表的筛选和排序。只能使用自动 CRUD 处理器的声明不能加 `@cache`。
+需要定制签名、更新默认值或过滤条件时，请提供显式实现。名称推导
+处理器和它的 `@scope` 查询接口所属服务拥有的模型。通过 `extend` 投影其他服务
+的模型后，可编写显式处理器，用获授权的 `Model.load(id)` 读取。其他查询或写入
+应调用模型所属服务开放的 API 或 `@service` 函数。
 
 ```luxo
 api createPost(title: String): Post @auth {

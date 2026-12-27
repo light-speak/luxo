@@ -15,6 +15,7 @@ type directColumn struct {
 	targetModel bool
 	pointerList bool
 	stringValue bool
+	visible     bool
 }
 
 func (g *GeneratorContext) directColumns(model *ast.ModelDecl, enums map[string]bool, modelProjection bool, modelSets []map[string]bool) []directColumn {
@@ -35,6 +36,7 @@ func (g *GeneratorContext) directColumns(model *ast.ModelDecl, enums map[string]
 		fields = append(fields, directColumn{
 			field: f, id: id, relation: relation, targetModel: targetModel, pointerList: g.isModelReference(f.Type.Name),
 			stringValue: !f.Type.IsList && !relation && (f.Type.Name == "String" || f.Type.Name == "Decimal" || enums[f.Type.Name]),
+			visible:     hasDirective(f.Directives, "visible"),
 		})
 	}
 	return fields
@@ -66,25 +68,29 @@ func (g *writeJSONContext) generateDirectColumnar(b *strings.Builder, model *ast
 	if strings.HasPrefix(itemsType, "[]*") {
 		b.WriteString("\tfor _, item := range items { if item == nil { return codec.ErrNullModelElement } }\n")
 	}
-	if g.hasWriteRelation(model, enums) {
-		b.WriteString("\tselectionMask := mask\n")
-	}
-	b.WriteString("\tmask = codec.SelectionMaskFields(mask)\n\tbuf.WriteLuxoVarint(uint64(len(items)))\n")
-	hasStrings := false
+	hasStrings, hasVisibility := false, false
 	for _, field := range fields {
 		hasStrings = hasStrings || field.stringValue
+		hasVisibility = hasVisibility || field.visible
 	}
+	if g.hasWriteRelation(model, enums) || hasVisibility {
+		b.WriteString("\tselectionMask := mask\n")
+	}
+	b.WriteString("\tmask = codec.SelectionMaskFields(mask)\n\t_arenaMark := buf.BeginColumns(len(items))\n")
 	if hasStrings {
-		b.WriteString("\t_arenaMark := buf.BeginArenaHeader()\n\tvar _arenaSize int\n")
-	} else {
-		b.WriteString("\tbuf.B = append(buf.B, 0)\n")
+		b.WriteString("\tvar _arenaSize int\n")
 	}
-	b.WriteString("\t_columnStart := len(buf.B)\n")
+	if hasVisibility {
+		b.WriteString("\tvar _deniedColumns int\n")
+	}
 	for _, field := range fields {
 		g.writeDirectColumn(b, field, enums, modelProjection)
 	}
-	b.WriteString("\tif len(buf.B) == _columnStart { return codec.ErrEmptyColumnarProjection }\n")
-	b.WriteString("\tbuf.B = append(buf.B, 0)\n")
+	if hasVisibility {
+		b.WriteString("\tif !buf.EndColumns(_arenaMark) { return api.EmptyColumnarProjectionError(selectionMask, _deniedColumns) }\n")
+	} else {
+		b.WriteString("\tif !buf.EndColumns(_arenaMark) { return codec.ErrEmptyColumnarProjection }\n")
+	}
 	if hasStrings {
 		b.WriteString("\tbuf.EndArenaHeader(_arenaMark, _arenaSize)\n")
 	}
@@ -132,7 +138,7 @@ func (g *writeJSONContext) writeDirectColumn(b *strings.Builder, column directCo
 	g.writeDirectColumnValue(b, column, enums, childMask)
 	b.WriteString("\t\t}\n")
 	if visible != "" {
-		b.WriteString("\t\t}\n")
+		b.WriteString("\t\t} else { _deniedColumns++ }\n")
 	}
 	b.WriteString("\t}\n")
 }

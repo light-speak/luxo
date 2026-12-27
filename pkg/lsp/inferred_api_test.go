@@ -1363,6 +1363,86 @@ func TestGetInferredAPICompletionsDeduplicateModels(t *testing.T) {
 	}
 }
 
+func TestInferredAPIToolsFollowAnalyzedModuleOwnership(t *testing.T) {
+	const root = "/project/origin"
+	source := `api get
+model Here @noTime { id: Int @id }
+extend Remote { id: Int }
+`
+	current := parseDocument(source, root+"/origin/nested/api.luxo").file
+	sibling := parseDocument(`model Sibling @noTime {
+  id: Int @id
+  stage: LocalStage
+  role: SharedRole
+  secret: PrivateStage
+}
+enum LocalStage { Pending }`, root+"/origin/models.luxo").file
+	remote := parseDocument(`model Remote @noTime { id: Int @id }
+enum PrivateStage { Hidden }`, root+"/nested/models.luxo").file
+	common := parseDocument(`model CommonRecord @noTime { id: Int @id stage: PrivateStage }
+enum SharedRole { Member }`, root+"/common/base.luxo").file
+	result := semantic.AnalyzeWithOptions([]*ast.File{current, sibling, remote, common}, semantic.Options{
+		ModuleIsolation: true,
+		SourceRoot:      root,
+	})
+	server, _ := newTestServer()
+	doc := &Document{File: current, Result: result, Content: source}
+	labels := labelsOf(server.getInferredAPICompletions(doc, Position{}, "get"))
+	for _, label := range []string{"getHereById", "getSiblingById", "getSiblingByStage", "getSiblingByRole"} {
+		if !slices.Contains(labels, label) {
+			t.Errorf("missing completion %q in %v", label, labels)
+		}
+	}
+	for _, label := range []string{"getRemoteById", "getCommonRecordById", "getSiblingBySecret"} {
+		if slices.Contains(labels, label) {
+			t.Errorf("suggested out-of-scope completion %q", label)
+		}
+	}
+	commonDoc := &Document{File: common, Result: result, Content: "api get"}
+	commonLabels := labelsOf(server.getInferredAPICompletions(commonDoc, Position{}, "get"))
+	if !slices.Contains(commonLabels, "getCommonRecordByStage") || slices.Contains(commonLabels, "getRemoteById") {
+		t.Errorf("unexpected common module completions %v", commonLabels)
+	}
+	for _, sample := range []struct{ name, table string }{
+		{"getHereById", "heres"},
+		{"getSiblingById", "siblings"},
+		{"listRemotes", ""},
+		{"getRemoteById", ""},
+		{"deleteRemoteById", ""},
+		{"getCommonRecordById", ""},
+	} {
+		doc.Content = "api " + sample.name
+		got := server.resolveInferredAPIHover(doc, sample.name, Position{})
+		if sample.table == "" && got != "" || sample.table != "" && !strings.Contains(got, "FROM "+sample.table) {
+			t.Errorf("%s: unexpected SQL preview %q", sample.name, got)
+		}
+	}
+}
+
+func TestInferredAPIToolsKeepAnonymousFilesTogether(t *testing.T) {
+	server, _ := newTestServer()
+	unnamed := &ast.File{Models: []*ast.ModelDecl{testModelForCompletion()}}
+	named := parseDocument(`model Remote @noTime { id: Int @id }`, "/project/origin/remote/model.luxo").file
+	doc := &Document{
+		File:    &ast.File{},
+		Content: "api get",
+		Result:  &semantic.Result{Files: []*ast.File{unnamed, named}},
+	}
+	labels := labelsOf(server.getInferredAPICompletions(doc, Position{}, "get"))
+	if !slices.Contains(labels, "getUserById") || slices.Contains(labels, "getRemoteById") {
+		t.Errorf("unexpected anonymous fixture completions %v", labels)
+	}
+	doc.Content = "api getRemoteById"
+	if got := server.resolveInferredAPIHover(doc, "getRemoteById", Position{}); got != "" {
+		t.Errorf("unexpected SQL preview from a named service: %q", got)
+	}
+	doc.File = nil
+	doc.Content = "api get"
+	if got := server.getInferredAPICompletions(doc, Position{}, "get"); len(got) != 0 {
+		t.Errorf("unexpected inferred completions without a parsed document: %v", labelsOf(got))
+	}
+}
+
 // ========== collectQueryableFields Tests ==========
 
 func TestCollectQueryableFieldsWithDirectives(t *testing.T) {

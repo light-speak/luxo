@@ -141,14 +141,11 @@ func describeSource(files []*ast.File, args []string) (*sourceReport, error) {
 func (report *sourceReport) addModule(selected []*ast.File, name string) {
 	index := sourceIndex{
 		report: report, name: name, models: inferred.ModelsForAPIs(selected),
-		handlers: make(map[string]bool),
+		handlers: make(map[string]*ast.ApiDecl),
 	}
 	for _, file := range selected {
 		for _, api := range file.APIs {
-			// A bodyless policy can decorate a CRUD handler without replacing it.
-			if !inferred.IsNameDerivedDeclaration(api) || inferred.CheckName(api.Name, index.models, nil, nil).Kind == inferred.NameValid {
-				index.handlers[api.Name] = true
-			}
+			index.handlers[api.Name] = api
 		}
 	}
 	for _, file := range selected {
@@ -160,8 +157,18 @@ func (report *sourceReport) addModule(selected []*ast.File, name string) {
 type sourceIndex struct {
 	report   *sourceReport
 	name     string
-	handlers map[string]bool
+	handlers map[string]*ast.ApiDecl
 	models   map[string]*ast.ModelDecl
+}
+
+// Only a colliding declaration can replace a CRUD handler. A bodyless
+// policy or plain list may still use the handler supplied by the model.
+func (s *sourceIndex) replacesCRUD(api *ast.ApiDecl) bool {
+	if !inferred.IsNameDerivedDeclaration(api) {
+		return true
+	}
+	query := inferred.Parse(api.Name, s.models)
+	return query != nil && query.CRUDListModel(api, s.models) == nil
 }
 
 func (s *sourceIndex) add(kind, name string, pos token.Position) *sourceDeclaration {
@@ -189,7 +196,7 @@ func (s *sourceIndex) visit(file *ast.File) {
 		}
 		for _, op := range model.CRUDOperations() {
 			name := ast.CRUDAPIName(model.Name, op)
-			if s.handlers[name] {
+			if api := s.handlers[name]; api != nil && s.replacesCRUD(api) {
 				continue
 			}
 			if decl := s.add("crud", name, model.Pos); decl != nil {

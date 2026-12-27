@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/spf13/cobra"
 )
 
@@ -131,7 +132,8 @@ enum State { OPEN CLOSED }
 sealed Decision { Rejected Accepted(units: Int) }
 error InvalidOrder(id: Int) { code: 409 message: "not-in-context" }
 val initial = 100
-middleware audit { log("not-in-context") }
+fn log(message: String) { print(message) }
+fn audit() { log("not-in-context") }
 model Invoice @noTime { id: Int @id }
 extend Purchase { units: Int }
 on Reduced @broadcast { val id = it.id }
@@ -195,10 +197,38 @@ func TestContextTypesAndSameNameDeclarations(t *testing.T) {
 	if d := queryDeclaration(t, "Archived", "on"); !slices.Contains(d.Directives, "native") {
 		t.Fatal(d)
 	}
-	if d := queryDeclaration(t, "audit", "middleware"); len(d.Sites) != 1 || d.Sites[0].Name != "log" {
+	if d := queryDeclaration(t, "audit", "fn"); !d.HasBody || len(d.Sites) != 1 || d.Sites[0].Kind != "call" || d.Sites[0].Name != "log" {
 		t.Fatal(d)
 	}
 	queryDeclaration(t, "initial", "global")
+}
+
+func TestContextMiddlewareSyntaxDoesNotBypassAnalysis(t *testing.T) {
+	enterCacheGenerationScratch(t)
+	const path = "origin/stock/audit.luxo"
+	const source = `middleware audit { log("not-in-context") }`
+	writeCoverageFile(t, path, source)
+	var out bytes.Buffer
+	err := contextCommand(t, &out, "stock/audit")
+	if err == nil || !strings.Contains(err.Error(), "middleware 'audit' is not executable") ||
+		!strings.Contains(err.Error(), "luxo check --json") || out.Len() != 0 {
+		t.Fatalf("invalid middleware must fail source analysis without output: %v, %q", err, out.String())
+	}
+
+	file := parseGenerationSource(t, source, path)
+	report, err := describeSource([]*ast.File{file}, []string{"stock/audit"})
+	if err != nil || report.Module != "stock" || len(report.Declarations) != 1 {
+		t.Fatalf("syntactic declaration: %+v, %v", report, err)
+	}
+	decl := report.Declarations[0]
+	if decl.Kind != "middleware" || decl.Name != "audit" || decl.At != path+":1:1" || !decl.HasBody ||
+		len(decl.Sites) != 1 || decl.Sites[0].Kind != "call" || decl.Sites[0].Name != "log" {
+		t.Fatalf("missing middleware syntax or call site: %+v", decl)
+	}
+	payload, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(payload), "not-in-context") {
+		t.Fatalf("unexpected syntax report: %s, %v", payload, err)
+	}
 }
 
 func TestContextEffectiveTypesAndSites(t *testing.T) {
@@ -278,15 +308,24 @@ func TestContextKeepsCRUDWhenBodylessDeclarationOnlyAddsPolicy(t *testing.T) {
   id: Int @id @auto
   units: Int
   approved: Boolean
+}
+model Parcel @noTime @crud(only: [list]) {
+  id: Int @id
+  rank: Int @sortable
 }`)
 	writeCoverageFile(t, "origin/stock/policy.luxo", `api updatePurchase(id: Int, units: Int): Purchase @rateLimit(max: 5, window: 1m)
+api listParcels(): [Parcel] @paginate(defaultPageSize: 7) @rateLimit(max: 8, window: 1m)
 api getPurchase(): Int @stream @native`)
 	if output, err := captureCLIResponse(t, func() error { return runGen(nil, nil) }); err != nil {
 		t.Fatal(output, err)
 	}
 	assertDeployArtifactContains(t, "service/stock/luxo/handler.gen.go",
-		`router.HandleLocal("updatePurchase", handleUpdatePurchase(app))`, `router.RequireRateLimit("updatePurchase", 5, time.Minute)`)
+		`router.HandleLocal("updatePurchase", handleUpdatePurchase(app))`, `router.RequireRateLimit("updatePurchase", 5, time.Minute)`,
+		`router.RequireRateLimit("listParcels", 8, time.Minute)`, `parseParcelSorters(req.Sorters)`)
 	before := addProjectSnapshot(t)
+	if op := queryDeclaration(t, "listParcels", "crud"); op.Model != "Parcel" || op.Operation != "list" {
+		t.Fatal("list decoration displaced its model declaration", op)
+	}
 	if got := querySource(t, "stock/getPurchase").Declarations; len(got) != 1 || got[0].Kind != "api" {
 		t.Fatal("stream replaces the CRUD handler", got)
 	}

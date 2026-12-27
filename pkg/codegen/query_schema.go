@@ -10,13 +10,15 @@ import (
 
 func modelQueryCapabilities(model *ast.ModelDecl, enums map[string]bool) *schema.QueryCapabilities {
 	query := &schema.QueryCapabilities{}
-	for _, field := range exposedQueryFields(model, "filterable", enums) {
-		query.Filters = append(query.Filters, schema.QueryFilter{
-			Field: field.Name, Type: field.Type.Name, Operators: queryOperators(field, enums),
-		})
-	}
-	for _, field := range exposedQueryFields(model, "sortable", enums) {
-		query.Sorters = append(query.Sorters, field.Name)
+	for _, field := range model.Fields {
+		if supportsQueryField(field, "filterable", enums) {
+			query.Filters = append(query.Filters, schema.QueryFilter{
+				Field: field.Name, Type: field.Type.Name, Operators: queryOperators(field, enums),
+			})
+		}
+		if supportsQueryField(field, "sortable", enums) {
+			query.Sorters = append(query.Sorters, field.Name)
+		}
 	}
 	return query
 }
@@ -26,11 +28,10 @@ func queryOperators(field *ast.FieldDecl, enums map[string]bool) []string {
 		return []string{"eq", "ne"}
 	}
 	if field.Type.Name == "String" {
-		operators := []string{"eq", "ne", "contains", "startswith", "endswith"}
 		if hasDirective(field.Directives, "search") {
-			operators = append(operators, "match")
+			return []string{"eq", "ne", "contains", "startswith", "endswith", "match"}
 		}
-		return operators
+		return []string{"eq", "ne", "contains", "startswith", "endswith"}
 	}
 	return []string{"eq", "ne", "gt", "gte", "lt", "lte"}
 }

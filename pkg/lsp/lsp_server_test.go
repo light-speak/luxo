@@ -3062,6 +3062,27 @@ func TestFindFieldInType(t *testing.T) {
 
 // ========== directiveDescription Tests ==========
 
+func TestUnimplementedMiddlewareIsNotSuggested(t *testing.T) {
+	server, _ := newTestServer()
+	doc := &Document{Result: &semantic.Result{Scope: semantic.NewScope()}}
+	doc.Result.Scope.Define(&semantic.Symbol{Name: "audit", Kind: semantic.SymMiddleware})
+	if items := server.getSymbolCompletions(doc, "audit"); len(items) != 0 {
+		t.Errorf("unavailable middleware symbol offered: %v", items)
+	}
+	for _, snippets := range []bool{false, true} {
+		for _, item := range getKeywordCompletions("mid", snippets) {
+			if item.Label == "middleware" {
+				t.Error("middleware declaration offered")
+			}
+		}
+	}
+	for _, name := range []string{"global", "retry", "broadcast"} {
+		if desc := directiveDescription(name); desc != "" {
+			t.Errorf("documentation for unsupported @%s: %s", name, desc)
+		}
+	}
+}
+
 func TestDirectiveDescription(t *testing.T) {
 	desc := directiveDescription("length")
 	if desc == "" {

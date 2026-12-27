@@ -64,6 +64,8 @@ func (a *Analyzer) checkBodies(file *ast.File, auth *scopeAuthIndex) {
 
 	for _, mw := range file.Middlewares {
 		a.checkDirectives(mw.Directives, OnMiddleware)
+		// No runtime registers these declarations, including @native ones.
+		a.addError(mw.Pos, "middleware '%[1]s' is not executable. Use @auth on the API or call a function explicitly / middleware '%[1]s' 不会执行，请在 API 上使用 @auth 或显式调用函数", mw.Name)
 	}
 
 	for _, on := range file.Listeners {
@@ -642,22 +644,22 @@ func (a *Analyzer) injectAuthenticatedIdentity(scope *Scope, directives []*ast.D
 }
 
 // Identity store types are complete before field conditions are checked.
-func (a *Analyzer) checkFieldConditions(file *ast.File) {
+func (a *Analyzer) checkFieldConditions(file *ast.File, check *fieldRuntimeCheck) {
 	for _, model := range file.Models {
 		a.checkAuthPermissionConditions(model.Directives)
-		a.checkFieldConditionsForFields(model.Fields)
+		a.checkFieldConditionsForFields(model.Fields, check)
 	}
 	for _, declaration := range file.Types {
 		previous := a.activeType
 		a.activeType = declaration
-		a.checkFieldConditionsForFields(declaration.Fields)
+		a.checkFieldConditionsForFields(declaration.Fields, check)
 		a.activeType = previous
 	}
 	for _, declaration := range file.Interfaces {
-		a.checkFieldConditionsForFields(declaration.Fields)
+		a.checkFieldConditionsForFields(declaration.Fields, check)
 	}
 	for _, declaration := range file.Extends {
-		a.checkFieldConditionsForFields(declaration.Fields)
+		a.checkFieldConditionsForFields(declaration.Fields, check)
 	}
 }
 
@@ -689,12 +691,15 @@ func (a *Analyzer) checkAuthPermissionConditions(directives []*ast.Directive) {
 	}
 }
 
-func (a *Analyzer) checkFieldConditionsForFields(fields []*ast.FieldDecl) {
+func (a *Analyzer) checkFieldConditionsForFields(fields []*ast.FieldDecl, check *fieldRuntimeCheck) {
 	for _, field := range fields {
 		a.checkResolvedTransform(field)
 		a.checkBeforeSaveDirective(field)
 		for _, directive := range field.Directives {
 			if directive.Name != "visible" {
+				if directive.Name == "beforeSave" || directive.Name == "transform" {
+					check.directive(directive)
+				}
 				continue
 			}
 			expression := directive.SingleExpression()
@@ -707,7 +712,9 @@ func (a *Analyzer) checkFieldConditionsForFields(fields []*ast.FieldDecl) {
 			condition := a.checkExpr(expression, scope)
 			if condition == nil || condition.Name != "Boolean" || condition.IsList || condition.Nullable {
 				a.addError(directive.Pos, "@visible condition must be a non-null Boolean / @visible 条件必须为非空 Boolean")
+				continue
 			}
+			check.directive(directive)
 		}
 	}
 }

@@ -461,7 +461,13 @@ func (a *Analyzer) runBodyPass(files []*ast.File) map[scopeAuthKey]*ast.ScopeDec
 			a.checkGlobalDeclarations(file)
 		}
 		a.checkBodies(file, &auth.index)
-		a.checkFieldConditions(file)
+	}
+	// A field may call a helper defined later in another source file.
+	check := fieldRuntimeCheck{analyzer: a}
+	for _, file := range files {
+		a.currentFile = file
+		check.module = a.fileModule(file.Name)
+		a.checkFieldConditions(file, &check)
 	}
 	a.currentFile = nil
 	return auth.checkAppliedScopeClaims(files)

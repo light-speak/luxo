@@ -52,13 +52,146 @@ func TestGeneratedColumnarRequiresReturnedField(t *testing.T) {
 			var baseline strings.Builder
 			g.generateDirectColumnar(&baseline, model, nil, writer+"BeforeProjection", "[]Projection", declaration == "model", nil)
 			source += strings.NewReplacer(
-				"\t_columnStart := len(buf.B)\n", "",
-				"\tif len(buf.B) == _columnStart { return codec.ErrEmptyColumnarProjection }\n", "",
+				"\tselectionMask := mask\n", "",
+				"\tvar _deniedColumns int\n", "",
+				"\t\t} else { _deniedColumns++ }\n", "\t\t}\n",
+				"\tif !buf.EndColumns(_arenaMark) { return api.EmptyColumnarProjectionError(selectionMask, _deniedColumns) }\n", "\tbuf.B = append(buf.B, 0)\n",
 			).Replace(baseline.String())
 			runGeneratedProtocolPackage(t, source, strings.ReplaceAll(columnarProjectionAssertions+columnarProjectionBenchmark, "WRITE", writer))
 		})
 	}
 }
+
+func TestGeneratedColumnarVisibilityDenial(t *testing.T) {
+	runGeneratedFixture(t, `model Report @noTime {
+ id: Int @id
+ later: String? @visible(false)
+ pending: String? @visible(false)
+ note: String?
+}
+type HiddenValue {
+ value: String? @visible(false)
+}
+api reportRows(): [Report] { return [Report { id: 7, later: "hidden", pending: "hidden", note: null }] }
+api emptyReports(): [Report] { return [] }
+api hiddenValues(): [HiddenValue] { return [HiddenValue { value: "hidden" }] }
+`, columnarVisibilityAssertions, StableIDs{ModelFields: map[string]map[string]int{
+		"Report":      {"id": 1, "later": 2, "pending": 3, "note": 4},
+		"HiddenValue": {"value": 1},
+	}})
+}
+
+const columnarVisibilityAssertions = `package generated
+
+import (
+ "bytes"
+ "encoding/json"
+ "errors"
+ "net/http"
+ "net/http/httptest"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux/api"
+ "github.com/light-speak/luxo/pkg/lux/codec"
+ luxerrors "github.com/light-speak/luxo/pkg/lux/errors"
+)
+
+func projectionMask(t *testing.T, bits byte) []byte {
+ t.Helper()
+ mask, err := codec.AppendSelectionMask(nil, []byte{bits}, nil)
+ if err != nil { t.Fatal(err) }
+ return mask
+}
+
+func TestVisibilityAtPublicRouter(t *testing.T) {
+ router := api.NewRouter()
+ if err := RegisterSchema(router.Schema); err != nil { t.Fatal(err) }
+ if err := RegisterHandlers(router, &App{}); err != nil { t.Fatal(err) }
+ if err := router.Prepare(); err != nil { t.Fatal(err) }
+ for _, sample := range []struct {
+  name, selection string
+  fields byte
+  status int
+  jsonData string
+  binaryData []byte
+ }{
+  {"reportRows", "later,pending", 6, http.StatusForbidden, "", nil},
+  {"reportRows", "id,later,pending", 7, http.StatusOK, "[{\"id\":7}]", []byte{1, 0, 1, 14, 0}},
+  {"reportRows", "later,note", 10, http.StatusOK, "[{\"note\":null}]", []byte{1, 0, 4, 0, 0}},
+  {"emptyReports", "later,pending", 6, http.StatusOK, "[]", []byte{0, 0, 0}},
+  {"reportRows", "later,unknown", 34, http.StatusBadRequest, "", nil},
+ } {
+  for _, binary := range []bool{false, true} {
+   body := []byte("{\"$api\":\"" + sample.name + "\",\"$select\":\"" + sample.selection + "\"}")
+   if binary {
+    var err error
+    body, err = api.EncodeBinaryRequest(router.Schema.APIs[sample.name].ID, projectionMask(t, sample.fields), nil, nil)
+    if err != nil { t.Fatal(err) }
+   }
+   req := httptest.NewRequest("POST", "/luvia", bytes.NewReader(body))
+   req.Header.Set("Content-Type", "application/json")
+   if binary {
+    req.Header.Set("Content-Type", "application/x-luxo")
+    req.Header.Set("X-Luxo-Mode", "binary")
+   }
+   out := httptest.NewRecorder()
+   router.ServeHTTP(out, req)
+   if out.Code != sample.status {
+    t.Errorf("%s select %s binary=%v: HTTP %d, want %d", sample.name, sample.selection, binary, out.Code, sample.status)
+    continue
+   }
+   if sample.status == http.StatusOK {
+    if binary {
+     if !bytes.Equal(out.Body.Bytes(), sample.binaryData) { t.Errorf("%s binary payload %x", sample.selection, out.Body.Bytes()) }
+    } else {
+     var envelope struct { Data json.RawMessage }
+     if err := json.Unmarshal(out.Body.Bytes(), &envelope); err != nil || string(envelope.Data) != sample.jsonData {
+      t.Errorf("%s JSON payload %s: %v", sample.selection, out.Body, err)
+     }
+    }
+   } else if sample.status == http.StatusForbidden {
+    if binary {
+     denied, err := api.DecodeBinaryError(out.Body.Bytes(), out.Code)
+     if err != nil || denied.Name != "Forbidden" || denied.Code != http.StatusForbidden { t.Errorf("binary denial: %v / %v", denied, err) }
+    } else {
+     var denied struct { Error string; Code int }
+     if err := json.Unmarshal(out.Body.Bytes(), &denied); err != nil || denied.Error != "Forbidden" || denied.Code != http.StatusForbidden {
+      t.Errorf("JSON denial: %s / %v", out.Body, err)
+     }
+    }
+   }
+  }
+ }
+}
+
+func TestVisibilityTransportErrorRetainsCodecCause(t *testing.T) {
+ row := Report{Id: 7}
+ for _, write := range []func(*api.ResponseBuf, []byte) error{
+  func(buf *api.ResponseBuf, mask []byte) error { return WriteColumnarReport(buf, []*Report{&row}, mask) },
+  func(buf *api.ResponseBuf, mask []byte) error { return WriteColumnarReportValues(buf, []Report{row}, mask) },
+ } {
+  err := write(&api.ResponseBuf{}, projectionMask(t, 6))
+  var appErr *luxerrors.AppError
+  if !errors.Is(err, codec.ErrEmptyColumnarProjection) || !errors.As(err, &appErr) || appErr.Code != http.StatusForbidden {
+   t.Errorf("expected Forbidden retaining the codec error, got %v", err)
+  }
+  for _, bits := range []byte{32, 34} {
+   if err := write(&api.ResponseBuf{}, projectionMask(t, bits)); err != codec.ErrEmptyColumnarProjection {
+    t.Errorf("unknown field mask %x changed error: %v", bits, err)
+   }
+  }
+ }
+ items := []HiddenValue{{}}
+ var appErr *luxerrors.AppError
+ err := WriteColumnarHiddenValue(&api.ResponseBuf{}, items, nil)
+ if !errors.Is(err, codec.ErrEmptyColumnarProjection) || !errors.As(err, &appErr) || appErr.Code != http.StatusForbidden {
+  t.Errorf("all-fields sentinel lost its denied projection: %v", err)
+ }
+ if err := WriteColumnarHiddenValue(&api.ResponseBuf{}, items, []byte{0x80}); err != codec.ErrEmptyColumnarProjection {
+  t.Errorf("malformed mask changed error: %v", err)
+ }
+}
+`
 
 func TestGeneratedMultiByteFieldHeaders(t *testing.T) {
 	runGeneratedFixture(t, `type Packet { first: Int middle: Int last: Int }`, `package generated
@@ -134,6 +267,32 @@ func TestFinalColumnProjection(t *testing.T) {
             if err := WRITE(&buf, nil, mask); err != nil || !bytes.Equal(buf.B, []byte{0,0,0}) {
                 t.Fatalf("empty list changed: %x / %v",buf.B,err)
             }
+        }
+    }
+}
+func TestProjectionRetryKeepsPrefixAndIdentity(t *testing.T) {
+    items := make([]Projection, 128)
+    prefix := []byte{42, 11}
+    data := make([]byte, len(prefix), 256)
+    copy(data, prefix)
+    buf := api.ResponseBuf{B: data, Identity: &items}
+    selected := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{1}, nil))
+    unknown := testutil.Bytes(t)(codec.AppendSelectionMask(nil, []byte{2}, nil))
+    for _, mask := range [][]byte{selected, unknown} {
+        allowColumn = false
+        buf.B = buf.B[:len(prefix)]
+        err := WRITE(&buf, items, mask)
+        if err == nil || !bytes.Equal(buf.B, []byte{42, 11, 128, 1, 0}) {
+            t.Fatalf("missing columns added a terminator: %x / %v", buf.B, err)
+        }
+        allowColumn = true
+        buf.B = buf.B[:len(prefix)]
+        want := append([]byte{42, 11, 128, 1, 0, 1}, make([]byte, len(items)+1)...)
+        if err := WRITE(&buf, items, selected); err != nil || !bytes.Equal(buf.B, want) {
+            t.Fatalf("retry changed frame: %x / %v", buf.B, err)
+        }
+        if &buf.B[0] != &data[0] || buf.Identity != &items {
+            t.Fatal("writer lost the original buffer or caller")
         }
     }
 }

@@ -50,7 +50,8 @@ func generateSourceFragments(result *semantic.Result, packageName string, driver
 	if len(softModels) > 0 {
 		soft = softModels[0]
 	}
-	generated, err := generator.generateSources(result, packageName, generator.allEnums(collectEnums(result)), soft)
+	models, inferredAPIs := collectInferredAPIs(result)
+	generated, err := generator.generateSources(result, packageName, generator.allEnums(collectEnums(result)), soft, models, inferredAPIs)
 	if err != nil {
 		return nil, err
 	}
@@ -105,4 +106,8 @@ func completeFixtureAPIIDs(input *semantic.Result, ids StableIDs) StableIDs {
 		}
 	}
 	return ids
+}
+func (g *GeneratorContext) generateHandlerFileChecked(result *semantic.Result, packageName string, enums map[string]bool, declarations []schemaAPIInfo) ([]byte, error) {
+	models, inferredAPIs := collectInferredAPIs(result)
+	return g.generateHandlers(result, packageName, enums, declarations, models, inferredAPIs)
 }
