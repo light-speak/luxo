@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -576,30 +577,28 @@ func (s *Server) resolveInferredAPIHover(doc *Document, word string, pos Positio
 		return ""
 	}
 	model := modelMap[query.ModelName]
-	if query.QueryProblem(api, model, nil) != "" {
+	if query.QueryProblem(api, model, nil) != "" || inferredHoverHasErrors(doc, api) {
 		return ""
 	}
 	if slices.ContainsFunc(api.Directives, func(d *ast.Directive) bool { return d.Name == "scope" }) {
-		preview := inferredScopePreview(query, api, model)
-		if preview != "" && inferredScopeHasErrors(doc, api) {
-			return ""
-		}
-		return preview
+		return inferredScopePreview(query, api, model)
 	}
 	return buildSQLPreview(query, modelMap)
 }
 
-// Scope contract errors are reported at the API, the annotation, or the scope
-// argument. Use the analyzer's decisions without copying its window rules.
-func inferredScopeHasErrors(doc *Document, api *ast.ApiDecl) bool {
+// Reuse the analyzer's arity, positional type and scope checks. Until its
+// snapshot arrives, only names without explicit arguments can be previewed.
+func inferredHoverHasErrors(doc *Document, api *ast.ApiDecl) bool {
 	if doc.Result == nil {
-		return false
+		return len(api.Params) != 0
 	}
 	for _, issue := range doc.Result.Errors {
 		if issue.Pos.File != api.Pos.File {
 			continue
 		}
-		if issue.Pos == api.Pos {
+		if issue.Pos == api.Pos || slices.ContainsFunc(api.Params, func(param *ast.ParamDecl) bool {
+			return issue.Pos == param.Pos
+		}) {
 			return true
 		}
 		for _, directive := range api.Directives {
@@ -818,59 +817,57 @@ func writeWherePreview(b *strings.Builder, inf *inferred.InferredAPI, model *ast
 
 // writeClausePreview writes a single WHERE clause.
 func writeClausePreview(b *strings.Builder, clause inferred.InferClause, paramIdx *int) {
-	col := str.ToSnakeCase(clause.Field)
+	b.WriteString(str.ToSnakeCase(clause.Field))
+	prefix, suffix := " = $", ""
 	switch clause.Op {
-	case "eq":
-		fmt.Fprintf(b, "%s = $%d", col, *paramIdx)
-		*paramIdx++
 	case "ne":
-		fmt.Fprintf(b, "%s != $%d", col, *paramIdx)
-		*paramIdx++
+		prefix = " != $"
 	case "gt":
-		fmt.Fprintf(b, "%s > $%d", col, *paramIdx)
-		*paramIdx++
+		prefix = " > $"
 	case "gte":
-		fmt.Fprintf(b, "%s >= $%d", col, *paramIdx)
-		*paramIdx++
+		prefix = " >= $"
 	case "lt":
-		fmt.Fprintf(b, "%s < $%d", col, *paramIdx)
-		*paramIdx++
+		prefix = " < $"
 	case "lte":
-		fmt.Fprintf(b, "%s <= $%d", col, *paramIdx)
-		*paramIdx++
+		prefix = " <= $"
 	case "containing":
-		fmt.Fprintf(b, "%s LIKE '%%' || $%d || '%%'", col, *paramIdx)
-		*paramIdx++
+		prefix, suffix = " LIKE '%' || $", " || '%'"
+	case "notContaining":
+		prefix, suffix = " NOT LIKE '%' || $", " || '%'"
 	case "startswith":
-		fmt.Fprintf(b, "%s LIKE $%d || '%%'", col, *paramIdx)
-		*paramIdx++
+		prefix, suffix = " LIKE $", " || '%'"
 	case "endswith":
-		fmt.Fprintf(b, "%s LIKE '%%' || $%d", col, *paramIdx)
-		*paramIdx++
-	case "between":
-		fmt.Fprintf(b, "%s BETWEEN $%d AND $%d", col, *paramIdx, *paramIdx+1)
-		*paramIdx += 2
-	case "in":
-		fmt.Fprintf(b, "%s IN ($%d...)", col, *paramIdx)
-		*paramIdx++
-	case "notIn":
-		fmt.Fprintf(b, "%s NOT IN ($%d...)", col, *paramIdx)
-		*paramIdx++
-	case "true":
-		fmt.Fprintf(b, "%s = true", col)
-	case "false":
-		fmt.Fprintf(b, "%s = false", col)
-	case "isNull":
-		fmt.Fprintf(b, "%s IS NULL", col)
-	case "isNotNull":
-		fmt.Fprintf(b, "%s IS NOT NULL", col)
+		prefix = " LIKE '%' || $"
+	case "like":
+		prefix = " LIKE $"
+	case "notLike":
+		prefix = " NOT LIKE $"
 	case "ignoreCase":
-		fmt.Fprintf(b, "%s ILIKE $%d", col, *paramIdx)
+		prefix = " ILIKE $"
+	case "between":
+		b.WriteString(" BETWEEN $")
+		b.WriteString(strconv.Itoa(*paramIdx))
 		*paramIdx++
-	default:
-		fmt.Fprintf(b, "%s = $%d", col, *paramIdx)
-		*paramIdx++
+		prefix = " AND $"
+	case "in":
+		prefix, suffix = " IN ($", "...)"
+	case "notIn":
+		prefix, suffix = " NOT IN ($", "...)"
+	case "true", "false":
+		b.WriteString(" = ")
+		b.WriteString(clause.Op)
+		return
+	case "isNull":
+		b.WriteString(" IS NULL")
+		return
+	case "isNotNull":
+		b.WriteString(" IS NOT NULL")
+		return
 	}
+	b.WriteString(prefix)
+	b.WriteString(strconv.Itoa(*paramIdx))
+	b.WriteString(suffix)
+	*paramIdx++
 }
 
 // selectCols returns a comma-separated list of column names for preview.

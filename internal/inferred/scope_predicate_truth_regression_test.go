@@ -2,6 +2,7 @@ package inferred
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
@@ -55,6 +56,45 @@ func TestScopedPredicateTruthCachesResolvedBooleanComparison(t *testing.T) {
 	predicate := model.Scopes[0].Expr.(*ast.CallExpr).Args[0].Value
 	if truth := predicateConstantTruth(predicate, model, &facts); truth != definiteTruth(true) {
 		t.Fatalf("Boolean comparison was not resolved: %+v", truth)
+	}
+}
+
+func TestScopedDeleteUsesGlobalScalarComparisonProofs(t *testing.T) {
+	const globals = "val minimum = -9223372036854775808\nval lower = minimum\nval label = \"é\"\n"
+	for _, test := range []struct {
+		predicate        string
+		canBeAlwaysTrue  bool
+		canBeAlwaysFalse bool
+	}{
+		{"true == false", false, true},
+		{"lower == -9223372036854775808", true, false},
+		{"lower != -9223372036854775808", false, true},
+		{"lower < 1", true, false},
+		{"7 <= 7", true, false},
+		{`label > "z"`, true, false},
+		{`"z" >= label`, false, true},
+		{"(1 + 2) > 3", true, true},
+	} {
+		t.Run(test.predicate, func(t *testing.T) {
+			file := parseInferredDeleteScope(t, globals+"val allowed = "+test.predicate+"\n", "where(allowed)")
+			// Use the initializer types present after semantic analysis.
+			for i, kind := range []string{"Int", "Int", "String", "Boolean"} {
+				file.Globals[i].Value.SetTypeTag(kind)
+			}
+			model := file.Models[0]
+			facts := QueryFacts{Files: []*ast.File{file}}
+			predicate := model.Scopes[0].Expr.(*ast.CallExpr).Args[0].Value
+			want := predicateTruth{test.canBeAlwaysTrue, test.canBeAlwaysFalse}
+			if got := predicateConstantTruth(predicate, model, &facts); got != want {
+				t.Fatalf("predicate truth = %+v, want %+v", got, want)
+			}
+			query := InferredAPI{Action: "delete", ModelName: model.Name}
+			problem := query.QueryProblem(file.APIs[0], model, &facts)
+			if test.canBeAlwaysTrue && !strings.Contains(problem, "unbounded inferred delete") ||
+				!test.canBeAlwaysTrue && problem != "" {
+				t.Fatalf("unexpected delete scope diagnostic %q", problem)
+			}
+		})
 	}
 }
 

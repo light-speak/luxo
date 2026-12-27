@@ -50,6 +50,21 @@ func BenchmarkInferredAPIEditor(b *testing.B) {
 	}
 }
 
+func BenchmarkInferredPatternPreview(b *testing.B) {
+	const model = "model User @noTime { id: Int @id email: String }\n"
+	for _, name := range []string{"getUserByEmailNotLike", "getUserByEmailNotContaining", "getUserByEmail"} {
+		b.Run(name, func(b *testing.B) {
+			server, doc, pos := relationFixture(b, model+"api "+name+"|(value: String): User")
+			b.ReportAllocs()
+			for b.Loop() {
+				if server.resolveInferredAPIHover(doc, name, pos) == "" {
+					b.Fatal("missing signed preview")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkQueryReceiverCompletion(b *testing.B) {
 	model := "model Record @noTime { id: Int @id label: String fixed: String @immutable }\n"
 	for _, test := range []struct {

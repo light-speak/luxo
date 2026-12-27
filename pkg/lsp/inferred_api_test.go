@@ -993,6 +993,9 @@ func TestWriteClausePreviewAllOps(t *testing.T) {
 		{"lt", "< $1"},
 		{"lte", "<= $1"},
 		{"containing", "LIKE"},
+		{"notContaining", "NOT LIKE '%' || $1 || '%'"},
+		{"like", "LIKE $1"},
+		{"notLike", "NOT LIKE $1"},
 		{"startswith", "LIKE $1"},
 		{"endswith", "LIKE '%'"},
 		{"between", "BETWEEN $1 AND $2"},
@@ -1018,6 +1021,57 @@ func TestWriteClausePreviewAllOps(t *testing.T) {
 }
 
 // ========== resolveInferredAPIHover Tests ==========
+
+func TestInferredPatternHoverSQL(t *testing.T) {
+	const model = "model User @noTime { id: Int @id email: String name: String score: Int }\n"
+	for _, test := range []struct {
+		name, signature string
+		want            []string
+	}{
+		{"getUserByEmailLike", "", []string{"WHERE email LIKE $1"}},
+		{"getUserByEmailNotLike", "(pattern: String): User", []string{"WHERE email NOT LIKE $1", "LIMIT 1"}},
+		{"getUserByEmailNotContaining", "", []string{"WHERE email NOT LIKE '%' || $1 || '%'"}},
+		{"listUsersByScoreBetweenAndEmailNotContainingOrNameLike", "(low: Int, high: Int, needle: String, pattern: String): [User]",
+			[]string{"(score BETWEEN $1 AND $2 AND email NOT LIKE '%' || $3 || '%')", "OR (name LIKE $4)", "COUNT(*)"}},
+		{"getUserByEmailNotLike", "(pattern: Int): User", nil},
+		{"getUserByEmailNotLike", "(pattern: String?): User", nil},
+		{"getUserByEmailNotLike", "(pattern: String, extra: Int): User", nil},
+		{"listUsersByIdInAndEmailLike", "(ids: [Int], pattern: String): [User]", []string{"id IN ($1...)", "email LIKE $2"}},
+		{"listUsersByIdInAndEmailLike", "(ids: Int, pattern: String): [User]", nil},
+	} {
+		t.Run(test.name+test.signature, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, model+"api "+test.name+"|"+test.signature)
+			hover := server.resolveInferredAPIHover(doc, test.name, pos)
+			if len(test.want) == 0 {
+				if len(doc.Result.Errors) == 0 || hover != "" {
+					t.Fatalf("invalid signature produced preview %q or no diagnostics: %v", hover, doc.Result.Errors)
+				}
+				return
+			}
+			if len(doc.Result.Errors) != 0 {
+				t.Fatal(doc.Result.Errors)
+			}
+			for _, fragment := range test.want {
+				if !strings.Contains(hover, fragment) {
+					t.Errorf("missing %q in %q", fragment, hover)
+				}
+			}
+		})
+	}
+}
+
+func TestInferredHoverWaitsForSignedParameterAnalysis(t *testing.T) {
+	const source = "model User @noTime { id: Int @id }\napi getUserById|(key: Int): User"
+	server, doc, pos := relationFixture(t, source)
+	pending := *doc
+	pending.Result = nil
+	if hover := server.resolveInferredAPIHover(&pending, "getUserById", pos); hover != "" {
+		t.Fatalf("unverified signature showed SQL: %s", hover)
+	}
+	if hover := server.resolveInferredAPIHover(doc, "getUserById", pos); !strings.Contains(hover, "WHERE id = $1") {
+		t.Fatalf("missing verified SQL: %s", hover)
+	}
+}
 
 func TestResolveInferredAPIHoverNoFile(t *testing.T) {
 	server, _ := newTestServer()
@@ -1714,6 +1768,18 @@ func TestInferredHoverRespectsQueryWindow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInferredScopeHoverRejectsMissingScopeBeforeAnalysis(t *testing.T) {
+	const source = "model Ticket @noTime { id: Int @id }\napi listTickets| @scope("
+	for _, name := range []string{"", "missing"} {
+		server, doc, pos := relationFixture(t, source+name+")")
+		pending := *doc
+		pending.Result = nil
+		if hover := server.resolveInferredAPIHover(&pending, "listTickets", pos); hover != "" {
+			t.Fatalf("incomplete scope %q showed preview %q", name, hover)
+		}
 	}
 }
 
