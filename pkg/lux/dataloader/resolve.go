@@ -14,6 +14,14 @@ type ComputedColumn struct {
 	Dependency string
 }
 
+type deferredResolutionKey[T any] struct{}
+
+// WithDeferredResolution protects custom loader rows that may be written by a
+// response resolver. Establish a request Scope after adding this setting.
+func WithDeferredResolution[T any](ctx context.Context) context.Context {
+	return context.WithValue(ctx, deferredResolutionKey[T]{}, true)
+}
+
 // ResolveRows decorates a custom batch for a single record per key. Resolution
 // runs once per batch on shallow row copies so a loader may return cached rows.
 func ResolveRows[K comparable, T any](source *Loader[K, *T], resolve func(context.Context, []*T, []*selection.Field) error, columns ...ComputedColumn) *Loader[K, *T] {
@@ -87,14 +95,17 @@ func resolvingLoader[K comparable, V, T any](source *Loader[K, V], resolve func(
 	return New(func(ctx context.Context, keys []K, fields []*selection.Field) (map[K]V, error) {
 		batchFields, selected := computedBatchFields(fields, bindings)
 		values, err := batch(ctx, keys, batchFields)
-		if err != nil || len(values) == 0 || !selected {
+		if err != nil || len(values) == 0 {
+			return values, err
+		}
+		if !selected && (len(fields) == 0 || ctx.Value(deferredResolutionKey[T]{}) == nil) {
 			return values, err
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		results, rows := copyBatch(values)
-		if len(rows) > 0 {
+		if selected && len(rows) > 0 {
 			if err := resolve(ctx, rows, fields); err != nil {
 				return nil, err
 			}

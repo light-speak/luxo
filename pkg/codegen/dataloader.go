@@ -445,6 +445,13 @@ func (g *GeneratorContext) emitDataLoaders(result *semantic.Result, packageName 
 	g.generateExtendLoaderTypes(&b, inputs.pkModels, seenTypes)
 	generateNamedLoaderTypes(&b, inputs.loadCalls, seenTypes)
 	computed := g.generateLoadersStruct(&b, inputs)
+	if plan := g.bindingPlan; plan != nil && plan.source == result {
+		for _, loader := range computed {
+			name := loader.model.Name
+			g.addComputedBindingSymbol(name)
+			plan.computed[name] = append(plan.computed[name], loader.name)
+		}
+	}
 	g.generateDefaultLoaders(&b, inputs.relations, inputs.softModels, inputs.pkModels, inputs.loadCalls, computed...)
 	g.generateRemoteLoaders(&b, result, inputs, computed...)
 
@@ -699,6 +706,9 @@ func writeLoaderDeclarations(b *strings.Builder, slots []loaderBindingSlot, comp
 	b.WriteString("type Loaders struct {\n\trebind func(*App) Loaders\n\tbound loaderBinding\n")
 	for _, loader := range computed {
 		fmt.Fprintf(b, "\tresolved%s %s\n", loader.name, loader.valueType)
+	}
+	for _, loader := range computed {
+		fmt.Fprintf(b, "\tcustom%s bool\n", loader.name)
 	}
 	b.WriteString(fields.String())
 	b.WriteString("}\n\n// loaderBinding is the exact loader set covered by a transaction factory.\n")

@@ -135,8 +135,6 @@ func (g *GeneratorContext) compileAPIBody(b *strings.Builder, api *ast.ApiDecl, 
 
 func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiDecl, models map[string]*ast.ModelDecl, enums map[string]bool, nativeFunctions map[string]bool, functions map[string]*ast.FnDecl, selectionFunctions map[string]bool, handler string) {
 	fmt.Fprintf(b, "func %s(app *App) api.HandlerFunc {\n", handler)
-	loadSelections := analyzeLoadProjections(api.Body, models, api.ReturnType)
-	g.writeLoadProjectionBindings(b, api.Body, loadSelections)
 	bindings := g.parameterBindings(api.Params, api.Body, models, enums)
 	c := &compiler{
 		generator:          g,
@@ -153,10 +151,11 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 		selectionFunctions: selectionFunctions,
 		clientSelection:    "req.Select",
 		paginate:           hasDirective(api.Directives, "paginate"),
-		loadSelections:     loadSelections,
 	}
 	registerCallableParams(c, api.Params)
 	c.planAPIQueries()
+	c.loadSelections = c.querySelections.loadProjections(api.Body, models, api.ReturnType)
+	g.writeLoadProjectionBindings(b, api.Body, c.loadSelections)
 	plan := c.responseAggregates
 	if plan != nil && c.needsAggregateReadBindings() {
 		plan.bindings = b
@@ -181,8 +180,9 @@ func (g *GeneratorContext) compileNamedAPIBody(b *strings.Builder, api *ast.ApiD
 	if scopeFunctions == nil && len(functions) > 0 {
 		scopeFunctions = collectScopeAwareFunctions(functions)
 	}
-	if len(loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
+	if len(c.loadSelections) > 0 || bodyCallsScopedFunction(api.Body, scopeFunctions) ||
 		queryScopesCallScopedFunction(api, models, "", scopeFunctions) {
+		c.writeDeferredLoaderOwnership()
 		writeRequestScope(b, "\t\t", "ctx")
 	}
 
@@ -406,10 +406,12 @@ func (c *compiler) useFunctionQueryMetadata(fn *ast.FnDecl) {
 	if c.clientSelection == functionSelectionParameter {
 		result = fn.ReturnType
 	}
-	c.loadSelections = analyzeLoadProjections(fn.Body, c.models, result)
-	queries := analyzeQueryDemand(fn.Body, fn.ReturnType, c.models, c.functions, fn.Params...)
+	plan := c.generator.bindingPlan
+	forward := result != nil && (plan == nil || len(plan.computed) != 0)
+	queries := aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, c.models, c.functions, forward, fn.Params...)
 	c.generator.queryWritebacks.merge(fn.Body, queries, c.models)
 	c.querySelections = queries
+	c.loadSelections = queries.loadProjections(fn.Body, c.models, result)
 	c.queryRelations = queries.relations(c.models)
 }
 

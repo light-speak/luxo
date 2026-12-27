@@ -22,6 +22,9 @@ type aggregatePlanner struct {
 	root      *ast.TypeRef
 	paths     []responseAggregate
 	memo      map[*ast.FnDecl][]responseAggregate
+	inHelper  bool
+	recursive bool
+	replaying bool
 }
 
 // One API may return an explicitly populated snapshot on one branch and a
@@ -51,16 +54,18 @@ type aggregateResponsePlan struct {
 func (c *compiler) planAPIQueries() {
 	var sites aggregateSites
 	result := c.api.ReturnType
+	forward := false
 	if plan := c.generator.bindingPlan; result != nil && (plan == nil || len(plan.computed) != 0) {
 		container := c.generationTypes().aggregateResponseContainer(result.Name)
-		if container || modelHasComputedAggregates(c.models[result.Name]) {
+		forward = container || modelHasComputedAggregates(c.models[result.Name])
+		if forward {
 			c.deferAggregates = c.mayChangeAggregates(c.api.Body, nil)
 			if container && c.deferAggregates {
 				sites = make(aggregateSites)
 			}
 		}
 	}
-	c.querySelections = sites.analyzeQueries(c.api.Body, result, c.models, c.functions)
+	c.querySelections = sites.analyzeQueries(c.api.Body, result, c.models, c.functions, forward)
 	c.generator.queryWritebacks.merge(c.api.Body, c.querySelections, c.models)
 	// Finish per-read decisions before taking the relation projections.
 	if c.deferAggregates && len(c.querySelections) != 0 {
@@ -96,11 +101,15 @@ func (c *compiler) planResponseAggregates(sites aggregateSites) {
 	c.responseAggregates.helpers = plan.memo
 }
 
-// Reads and DTO construction need no second lookup. Unknown calls, including
-// native functions, may write through a different model or a transaction.
+// Reads and DTO construction need no second lookup. Assigning an aggregate's
+// local key can change its result even without a database write.
 func (c *compiler) mayChangeAggregates(body *ast.Block, seen map[*ast.FnDecl]bool) bool {
 	changed := false
-	ast.WalkExprs(body, func(e ast.Expr) {
+	ast.Walk(body, ast.Visitor{Stmt: func(s ast.Stmt) {
+		if !changed {
+			changed = c.assignsAggregateKey(s)
+		}
+	}, Expr: func(e ast.Expr) {
 		call, ok := e.(*ast.CallExpr)
 		if !ok || changed || call.IsQueryBuilderType() || isLoadObjectConstructor(call) || selectedQueryModel(call, c.models) != "" {
 			return
@@ -124,9 +133,35 @@ func (c *compiler) mayChangeAggregates(body *ast.Block, seen map[*ast.FnDecl]boo
 				return
 			}
 		}
+		// Unknown calls, including native functions, may write indirectly.
 		changed = true
-	})
+	}})
 	return changed
+}
+
+func (c *compiler) assignsAggregateKey(stmt ast.Stmt) bool {
+	assignment, ok := stmt.(*ast.AssignStmt)
+	if !ok {
+		return false
+	}
+	target, ok := assignment.Target.(*ast.MemberExpr)
+	if !ok {
+		return false
+	}
+	model := c.models[target.Object.GetTypeTag()]
+	if !modelHasComputedAggregates(model) {
+		return false
+	}
+	relations := c.generator.analyzeRelations(model, c.enums)
+	for _, field := range model.Fields {
+		if field.Computed == nil {
+			continue
+		}
+		if relation, ok := computedFieldRelation(field, relations); ok && relation.LocalKey == target.Field {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *aggregatePlanner) collect(queries queryDemands, handler bool) {
@@ -160,8 +195,6 @@ func (p *aggregatePlanner) collectOne(expr ast.Expr, demand *loadDemand, handler
 	}
 }
 
-// Analyze helpers once, including helpers called from several branches. A
-// recursive edge contributes no new paths until its own direct reads are known.
 func (p *aggregatePlanner) forward(expr ast.Expr, selection *loadClientSelection) {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
@@ -172,18 +205,7 @@ func (p *aggregatePlanner) forward(expr ast.Expr, selection *loadClientSelection
 		return
 	}
 	fn := p.functions[id.Name]
-	inner, known := p.memo[fn]
-	if !known {
-		if p.memo == nil {
-			p.memo = make(map[*ast.FnDecl][]responseAggregate)
-		}
-		p.memo[fn] = nil
-		child := aggregatePlanner{generationTypes: p.generationTypes, functions: p.functions, root: fn.ReturnType, memo: p.memo}
-		child.collect(analyzeQueryDemand(fn.Body, fn.ReturnType, p.models, p.functions, fn.Params...), false)
-		inner = child.paths
-		p.memo[fn] = inner
-	}
-	for _, item := range inner {
+	for _, item := range p.helperPaths(fn) {
 		model := item.fields[len(item.fields)-1].typ.Name
 		if selection == nil {
 			p.add(item.path, model)
@@ -202,6 +224,59 @@ func (p *aggregatePlanner) forward(expr ast.Expr, selection *loadClientSelection
 	}
 }
 
+func (p *aggregatePlanner) helperPaths(fn *ast.FnDecl) []responseAggregate {
+	if paths, known := p.memo[fn]; known {
+		// Only an active invocation has a nil entry. An analyzed helper
+		// with no direct or forwarded paths keeps an empty slice.
+		if paths == nil {
+			p.recursive = true
+		}
+		return paths
+	}
+	if p.memo == nil {
+		p.memo = make(map[*ast.FnDecl][]responseAggregate)
+	}
+	p.memo[fn] = nil
+	child := aggregatePlanner{generationTypes: p.generationTypes, functions: p.functions, root: fn.ReturnType, memo: p.memo, inHelper: true}
+	child.collect(p.helperQueries(fn), false)
+	if child.paths == nil {
+		child.paths = []responseAggregate{}
+	}
+	p.memo[fn] = child.paths
+	if child.recursive {
+		if !p.inHelper {
+			p.completeRecursiveHelpers()
+			return p.memo[fn]
+		}
+		p.recursive = true
+	}
+	return child.paths
+}
+
+func (p *aggregatePlanner) helperQueries(fn *ast.FnDecl) queryDemands {
+	return aggregateSites(nil).analyzeQueries(fn.Body, fn.ReturnType, p.models, p.functions, true, fn.Params...)
+}
+
+// A back edge can see an incomplete ancestor. Replay the analyzed return
+// edges until every helper sees the paths its callees have accumulated.
+func (p *aggregatePlanner) completeRecursiveHelpers() {
+	queries := make(map[*ast.FnDecl]queryDemands, len(p.memo))
+	for fn := range p.memo {
+		queries[fn] = p.helperQueries(fn)
+	}
+	child := aggregatePlanner{generationTypes: p.generationTypes, functions: p.functions, memo: p.memo, inHelper: true, replaying: true}
+	for changed := true; changed; {
+		changed = false
+		for fn, demands := range queries {
+			previous := p.memo[fn]
+			child.root, child.paths = fn.ReturnType, previous
+			child.collect(demands, false)
+			p.memo[fn] = child.paths
+			changed = changed || len(child.paths) != len(previous)
+		}
+	}
+}
+
 func (p *aggregatePlanner) add(path []string, name string) bool {
 	for _, item := range p.paths {
 		if slices.Equal(item.path, path) {
@@ -212,8 +287,24 @@ func (p *aggregatePlanner) add(path []string, name string) bool {
 	if len(fields) == 0 || fields[len(fields)-1].typ.Name != name {
 		return false
 	}
+	if p.replaying && repeatsAggregateContainer(p.root.Name, fields[:len(fields)-1]) {
+		return false
+	}
 	p.paths = append(p.paths, responseAggregate{path, fields})
 	return true
+}
+
+// A recursive return can keep prepending fields of the same DTO type. Limit
+// paths discovered by replay to a single visit to each container type.
+func repeatsAggregateContainer(root string, fields []responseAggregateField) bool {
+	for i, field := range fields {
+		if field.typ.Name == root || slices.ContainsFunc(fields[:i], func(previous responseAggregateField) bool {
+			return previous.typ.Name == field.typ.Name
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *compiler) writeStructuredResponse(name, expr string, list bool) {

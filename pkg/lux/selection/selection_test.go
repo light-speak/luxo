@@ -65,6 +65,16 @@ func TestAtBorrowsSubtreesAndPreservesAllVersusEmpty(t *testing.T) {
 	}
 }
 
+func TestIncludesAny(t *testing.T) {
+	if !IncludesAny(nil, "total") || IncludesAny(nil) || IncludesAny([]*Field{}, "total") {
+		t.Fatal("all-fields and empty selection semantics differ")
+	}
+	fields := []*Field{nil, {Name: "id"}, {Name: "total"}}
+	if !IncludesAny(fields, "count", "total") || IncludesAny(fields, "count", "ref") {
+		t.Fatal("wrong fields matched")
+	}
+}
+
 func TestParseEmpty(t *testing.T) {
 	fields, err := Parse("")
 	if err != nil {

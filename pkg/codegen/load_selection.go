@@ -103,6 +103,7 @@ type loadDemandAnalysis struct {
 	loopYields     []loadOrigin
 	objectStorage  bool
 	storageWrites  bool
+	forwardReturns bool
 	controlDepth   int
 	valueReturns   loadReturnFlow
 	params         []*ast.ParamDecl
@@ -117,10 +118,10 @@ type loadDemandAnalysis struct {
 type queryDemands map[ast.Expr]*loadDemand
 
 func analyzeQueryDemand(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, params ...*ast.ParamDecl) queryDemands {
-	return aggregateSites(nil).analyzeQueries(body, resultType, models, functions, params...)
+	return aggregateSites(nil).analyzeQueries(body, resultType, models, functions, false, params...)
 }
 
-func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, params ...*ast.ParamDecl) queryDemands {
+func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.TypeRef, models map[string]*ast.ModelDecl, functions map[string]*ast.FnDecl, forwardReturns bool, params ...*ast.ParamDecl) queryDemands {
 	found := false
 	storage, writes := walkLoadInputs(body, func(expr ast.Expr) {
 		if call, ok := expr.(*ast.CallExpr); ok && !found {
@@ -134,7 +135,7 @@ func (sites aggregateSites) analyzeQueries(body *ast.Block, resultType *ast.Type
 		params = nil
 	}
 	analysis := loadDemandAnalysis{models: models, resultType: resultType, functions: functions,
-		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params, sites: sites}
+		objectStorage: storage, storageWrites: writes, queries: make(queryDemands), params: params, sites: sites, forwardReturns: forwardReturns}
 	analysis.block(body, nil, true, resultType != nil)
 	return analysis.queries
 }
@@ -347,25 +348,47 @@ func (c *compiler) writeStoredColumns(b *strings.Builder, model *ast.ModelDecl, 
 }
 
 func analyzeLoadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
+	return queryDemands(nil).loadProjections(body, models, resultType)
+}
+
+func (queries queryDemands) loadProjections(body *ast.Block, models map[string]*ast.ModelDecl, resultType *ast.TypeRef) map[*ast.NamedArg]loadProjection {
+	var projections map[*ast.NamedArg]loadProjection
 	found := false
 	storage, _ := walkLoadInputs(body, func(expr ast.Expr) {
-		if _, load := directLoadModel(expr); load {
-			found = true
+		name, load := directLoadModel(expr)
+		if !load {
+			return
 		}
+		// For computed models the query plan already includes helper returns,
+		// local business reads and any deferred response paths.
+		if demand := queries[expr]; resultType != nil && demand != nil && modelHasComputedAggregates(models[name]) {
+			call := expr.(*ast.CallExpr)
+			if len(call.Args) == 0 {
+				return
+			}
+			if projections == nil {
+				projections = make(map[*ast.NamedArg]loadProjection)
+			}
+			projections[call.Args[0]] = projectionForDemand(demand, pruneSelectionPrefixes(demand.paths))
+			return
+		}
+		found = true
 	})
 	if !found {
-		return nil
+		return projections
 	}
 	analysis := loadDemandAnalysis{models: models, resultType: resultType, demands: make(map[*ast.NamedArg]*loadDemand), objectStorage: storage}
 	result := analysis.block(body, nil, true, resultType != nil)
 	if resultType == nil {
 		analysis.consume(result)
 	}
-	projections := make(map[*ast.NamedArg]loadProjection, len(analysis.demands))
+	if projections == nil {
+		projections = make(map[*ast.NamedArg]loadProjection, len(analysis.demands))
+	}
 	for argument, demand := range analysis.demands {
-		paths := pruneSelectionPrefixes(demand.paths)
-		projection := projectionForDemand(demand, paths)
-		projections[argument] = projection
+		if _, planned := projections[argument]; !planned {
+			projections[argument] = projectionForDemand(demand, pruneSelectionPrefixes(demand.paths))
+		}
 	}
 	return projections
 }

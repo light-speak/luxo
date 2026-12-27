@@ -173,13 +173,17 @@ func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bo
 		return nil, false
 	}
 	fn := a.functions[ident.Name]
-	calls := a.writebacks.calls
 	if !isCompiledLocalFunction(fn) || !a.writebacks.effects[ident.Name] && !traceStructuredArguments(fn, a.models) {
 		return nil, false
 	}
 	bindings := a.writebackArguments(call, fn)
+	return a.traceBoundCall(call, fn, bindings), true
+}
+
+func (a *loadDemandAnalysis) traceBoundCall(call *ast.CallExpr, fn *ast.FnDecl, bindings map[string][]loadOrigin) []loadOrigin {
+	calls := a.writebacks.calls
 	if calls.recursive(call, fn, bindings) {
-		return nil, true
+		return nil
 	}
 	depth := len(a.writebacks.loops)
 	if a.repeated != nil {
@@ -196,7 +200,7 @@ func (a *loadDemandAnalysis) writebackCall(call *ast.CallExpr) ([]loadOrigin, bo
 	calls.spare = bindings
 	calls.current = calls.current.parent
 	a.writebacks.loops = a.writebacks.loops[:depth]
-	return results, true
+	return results
 }
 
 // Recursive calls may walk a chain of caller-owned objects much deeper than
@@ -250,14 +254,32 @@ func (a *loadDemandAnalysis) newWritebackTargets(fn *ast.FnDecl, seen, next map[
 				continue
 			}
 			if reachable != nil && !slices.Contains(reachable, origin.demand.object) {
-				a.consume([]loadOrigin{origin})
-				continue
+				if !a.writebacks.calls.inputsOnly {
+					a.consume([]loadOrigin{origin})
+					continue
+				}
+				if !newForwardedInput(seen[name], origin, reachable) {
+					continue
+				}
 			}
 			seen[name] = append(seen[name], origin)
 			changed = true
 		}
 	}
 	return changed
+}
+
+// Recursion can move the same row into a newly constructed argument. Only
+// caller-owned inputs can introduce a new source here. A new wrapper by
+// itself must not keep the recursive traversal running indefinitely.
+func newForwardedInput(seen []loadOrigin, next loadOrigin, reachable []*loadObject) bool {
+	var previous, incoming [8]*loadObject
+	known := previous[:0]
+	visitStorageObjects(seen, &known, func(*loadObject) bool { return false })
+	visited := incoming[:0]
+	return visitStorageObjects([]loadOrigin{next}, &visited, func(object *loadObject) bool {
+		return slices.Contains(reachable, object) && !slices.Contains(known, object)
+	})
 }
 
 func (writebacks *loadWritebacks) recordRepeatedWrites(object *loadObject, statement *ast.AssignStmt, value []loadOrigin) {

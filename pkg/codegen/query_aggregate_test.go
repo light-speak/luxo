@@ -39,6 +39,85 @@ api both(id: Int): Ledger {
 }
 `
 
+func TestAggregateWrapperReadSources(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+type Pair { original: Ledger current: Ledger }
+fn pure(row: Ledger): Pair { return Pair { original: row, current: row } }
+fn withRead(row: Ledger): Pair { return Pair { original: row, current: Ledger.find(2) } }
+api pureResult(): Pair { return pure(Ledger.find(1)) }
+api mixedResult(): Pair { return withRead(Ledger.find(1)) }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models, fns := inferred.Models(input.Files), collectFunctionDeclarations(input)
+	for _, api := range input.Files[0].APIs {
+		want := map[string]int{"pureResult": 1, "mixedResult": 2}[api.Name]
+		if want == 0 {
+			continue
+		}
+		queries := aggregateSites(nil).analyzeQueries(api.Body, api.ReturnType, models, fns, true)
+		if len(queries) != want {
+			t.Errorf("%s: planned %d sources for %d reads", api.Name, len(queries), want)
+		}
+	}
+}
+
+func TestAggregateCallerStorage(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+fn keep(target: Ledger): Ledger { return target }`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	models := inferred.Models(input.Files)
+	fns := collectFunctionDeclarations(input)
+	call := &ast.CallExpr{Func: &ast.Ident{Name: "keep"}, Args: []*ast.NamedArg{{Value: &ast.Ident{Name: "target"}}}}
+	object := newLoadObject(nil)
+	a := loadDemandAnalysis{models: models, functions: fns, queries: make(queryDemands),
+		scopes: []map[string][]loadOrigin{{"target": {loadObjectOrigin(object)}}}}
+	a.markExternal(object, true)
+	origins := a.forwardedResults(call, fns["keep"])
+	if len(origins) != 2 || origins[0].demand.object != object || !a.external[origins[1].demand.object] {
+		t.Fatalf("return lost its caller-owned storage: %+v", origins)
+	}
+	// A partially typed load can lack an argument while the editor analyzes it.
+	empty := &ast.CallExpr{Func: &ast.MemberExpr{Object: &ast.Ident{Name: "Ledger"}, Field: "load"}}
+	body := &ast.Block{Stmts: []ast.Stmt{&ast.ExprStmt{Expr: empty}}}
+	queries := queryDemands{empty: {model: "Ledger", client: true}}
+	if len(queries.loadProjections(body, models, &ast.TypeRef{Name: "Ledger"})) != 0 {
+		t.Fatal("load without an argument should not bind a projection")
+	}
+}
+
+func TestAggregateOwnedLoaderPaths(t *testing.T) {
+	input := analyzePermissionFixture(t, businessAggregateSource+`
+type Pair { left: Ledger right: Ledger }
+api boxed(id: Int): Pair {
+  val row = Ledger.load(id) ?: throw error.NotFound
+  Entry.deleteMany(where: it.ledgerRef == row.ref)
+  return Pair { left: row, right: row }
+}`)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	var out strings.Builder
+	c := compiler{b: &out, generator: defaultGenerator().withModelReferences(input), models: inferred.Models(input.Files),
+		api: input.Files[0].APIs[len(input.Files[0].APIs)-1], functions: collectFunctionDeclarations(input)}
+	c.generator.bindingPlan = &bindingSymbolPlan{computed: map[string][]string{
+		"Ledger": {"ExtendLedger"}, "Unrelated": {"ExtendUnrelated"}, "NoLoader": nil,
+	}}
+	c.planAPIQueries()
+	c.responseAggregates.bindings = &out
+	for expr, items := range c.responseAggregates.returns {
+		c.responseAggregates.returns[expr] = append(items, items...)
+	}
+	c.writeDeferredLoaderOwnership()
+	output := out.String()
+	if strings.Count(output, "WithDeferredResolution[Ledger]") != 1 || strings.Contains(output, "Unrelated") ||
+		strings.Count(output, "selection.IncludesAny(") != 2 || !strings.Contains(output, " || ") {
+		t.Fatalf("only two distinct return paths should share the loader guard: %s", output)
+	}
+}
+
 func TestQueryBusinessAggregateDemand(t *testing.T) {
 	input := analyzePermissionFixture(t, businessAggregateSource)
 	if len(input.Errors) != 0 {

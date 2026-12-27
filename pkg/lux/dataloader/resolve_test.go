@@ -121,6 +121,73 @@ func TestResolveGroupsPreservesKeysAndOrder(t *testing.T) {
 	}
 }
 
+func TestDeferredResolutionKeepsSourcePrivate(t *testing.T) {
+	project := selection.ReadProjection{
+		Stored: []*selection.Field{{Name: "id"}, {Name: "ref"}},
+		Keys:   map[string]*selection.Field{"total": {Name: "ref"}},
+	}
+	box := selection.ReadProjection{Children: map[string]selection.ReadProjection{"invoice": project}}
+	for _, test := range []struct {
+		name                  string
+		fields                []*selection.Field
+		stored                string
+		deferResolution, copy bool
+	}{
+		{"deferred", project.Select([]*selection.Field{{Name: "total"}}), "ref", true, true},
+		{"explicit dependency", project.Select([]*selection.Field{{Name: "ref"}, {Name: "total"}}), "ref", true, true},
+		{"all", project.Select(nil), "id,ref", true, true},
+		{"nested", selection.At(box.Select([]*selection.Field{{Name: "invoice"}}), "invoice"), "id,ref", true, true},
+		{"stored only", project.Select([]*selection.Field{{Name: "id"}, {Name: "ref"}}), "id,ref", false, false},
+		{"empty", project.Select([]*selection.Field{}), "", true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cached := &invoice{total: 7}
+			group := []*invoice{nil, cached}
+			cfg := Config{MaxBatch: 2}
+			ctx := WithDeferredResolution[struct{}](testScope(t, t.Context()))
+			if test.deferResolution {
+				ctx = WithDeferredResolution[invoice](ctx)
+			}
+			ctx, cancel := context.WithCancel(testScope(t, ctx))
+			defer cancel()
+			checkSelection := func(fields []*selection.Field) {
+				if fields == nil || selection.Format(fields) != test.stored {
+					t.Errorf("batch got %v, want %q", fields, test.stored)
+				}
+			}
+			one := New(func(_ context.Context, _ []int, fields []*selection.Field) (map[int]*invoice, error) {
+				checkSelection(fields)
+				return map[int]*invoice{1: cached}, nil
+			}, cfg)
+			many := New(func(_ context.Context, _ []int, fields []*selection.Field) (map[int][]*invoice, error) {
+				checkSelection(fields)
+				return map[int][]*invoice{1: group}, nil
+			}, cfg)
+			resolve := func(context.Context, []*invoice, []*selection.Field) error {
+				t.Fatal("load attempted to resolve a deferred or unselected aggregate")
+				return nil
+			}
+			column := ComputedColumn{Name: "total", Dependency: "ref"}
+			single, err := ResolveRows(one, resolve, column).Load(ctx, 1, test.fields)
+			if err != nil || single == nil || single.total != 7 || (single != cached) != test.copy {
+				t.Errorf("single = %p, source = %p, err = %v", single, cached, err)
+			}
+			list, err := ResolveGroups(many, resolve, column).Load(ctx, 1, test.fields)
+			if err != nil || len(list) != 2 || list[0] != nil || list[1].total != 7 || (list[1] != cached) != test.copy {
+				t.Fatalf("list = %v, source = %p, err = %v", list, cached, err)
+			}
+			if test.copy {
+				single.total = 0
+				list[1].total = 0
+				list[1] = nil
+				if cached.total != 7 || group[1] != cached {
+					t.Fatal("deferred resolution modified the retained batch")
+				}
+			}
+		})
+	}
+}
+
 func TestResolveRowsFailures(t *testing.T) {
 	failure := errors.New("resolve")
 	source := New(func(_ context.Context, keys []int, _ []*selection.Field) (map[int]*invoice, error) {

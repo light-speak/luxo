@@ -276,7 +276,7 @@ type bindingSymbolPlan struct {
 	declarations map[string]bindingDeclaration
 	exact        map[string]bool
 	relations    map[string]bool
-	computed     map[string]bool
+	computed     map[string][]string // Resolver names and any associated loader slots.
 	selectors    bool
 	loaders      *dataLoaderInputs
 	streams      []streamInfo
@@ -358,7 +358,8 @@ func (plan *bindingSymbolPlan) resolverSymbol(name string) bool {
 		return true
 	}
 	owner, found := bindingOwner(name, "resolve", "Computed")
-	return found && plan.computed[owner]
+	_, computed := plan.computed[owner]
+	return found && computed
 }
 
 func (plan *bindingSymbolPlan) declarationSymbol(name string) bool {
@@ -503,9 +504,11 @@ func (g *GeneratorContext) addComputedBindingSymbol(name string) {
 		return
 	}
 	if g.bindingPlan.computed == nil {
-		g.bindingPlan.computed = make(map[string]bool)
+		g.bindingPlan.computed = make(map[string][]string)
 	}
-	g.bindingPlan.computed[name] = true
+	if _, exists := g.bindingPlan.computed[name]; !exists {
+		g.bindingPlan.computed[name] = nil
+	}
 }
 
 func (g *GeneratorContext) addImportBindingSymbols(imports map[string]string) {

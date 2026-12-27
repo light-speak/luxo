@@ -22,6 +22,7 @@ type Cart { items: [PurchaseBox] }
 type Store { carts: [Cart] }
 type Ticket { entries: [PurchaseListBox] }
 type Sides { left: PurchaseBox right: PurchaseBox }
+type Candidate { value: Purchase? }
 
 api boxPurchase(): PurchaseBox {
   return PurchaseBox { value: Purchase.find(1) }
@@ -48,6 +49,123 @@ api boxAfterDelete(): PurchaseBox {
   val removed = PurchaseLine.deleteMany(where: it.purchaseRef == row.ref)
   if removed == 0 { throw error.NotFound }
   return PurchaseBox { value: row }
+}
+fn wrapArgument(row: Purchase): PurchaseBox { return PurchaseBox { value: row } }
+api pureWrapper(): PurchaseBox { return wrapArgument(Purchase.find(1)) }
+api pureLoader(): PurchaseBox {
+  val row = Purchase.load(1) ?: throw error.NotFound
+  return wrapArgument(row)
+}
+api unusedLoader(): Candidate {
+  val row = Purchase.load(1) ?: throw error.NotFound
+  return emptyCandidate(row)
+}
+fn wrapAgain(row: Purchase): PurchaseBox { return wrapArgument(row: row) }
+fn unwrapArgument(input: PurchaseBox): Purchase { return input.value }
+fn boxedLoader(): PurchaseBox {
+  val row = Purchase.load(1) ?: throw error.NotFound
+  return wrapAgain(row)
+}
+fn wrapRecursive(row: Purchase, n: Int): PurchaseBox {
+  if n == 0 { return wrapArgument(row) }
+  return wrapRecursive(row, n - 1)
+}
+fn boxedRead(): PurchaseBox { return wrapArgument(Purchase.find(1)) }
+fn receiptOf(row: Purchase): Receipt {
+  return Receipt { order: wrapArgument(row), previous: row.total }
+}
+fn rotate(a: Candidate, b: Candidate, c: Candidate, n: Int): PurchaseBox {
+  if n == 0 {
+    val row = a.value ?: throw error.NotFound
+    return wrapArgument(row)
+  }
+  return rotate(Candidate { value: b.value }, Candidate { value: c.value }, Candidate { value: a.value }, n - 1)
+}
+fn emptyCandidate(unused: Purchase): Candidate { return Candidate { value: null } }
+api afterReplace(): Candidate {
+  val box = emptyCandidate(Purchase.find(1))
+  box.value = Purchase.find(2)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "B")
+  if removed == 0 { throw error.NotFound }
+  return box
+}
+fn rotateRows(a: Purchase?, b: Purchase?, c: Purchase?, n: Int): PurchaseBox {
+  if n == 0 { return wrapArgument(a ?: throw error.NotFound) }
+  return rotateRows(b, c, a, n - 1)
+}
+api afterRowRotation(): PurchaseBox {
+  val result = rotateRows(null, null, Purchase.find(1), 2)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return result
+}
+api afterRotation(): PurchaseBox {
+  val result = rotate(Candidate { value: null }, Candidate { value: null }, Candidate { value: Purchase.find(1) }, 2)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return result
+}
+api afterRecursive(): PurchaseBox {
+  val boxed = wrapRecursive(Purchase.find(1), 2)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return boxed
+}
+api afterBoxedLoad(): PurchaseBox {
+  val boxed = boxedLoader()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return boxed
+}
+api afterUnwrap(): Purchase {
+  val box = wrapArgument(Purchase.find(1))
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return unwrapArgument(box)
+}
+api afterMixedArguments(): [PurchaseBox] {
+  val a = wrapArgument(Purchase.find(1))
+  val b = wrapArgument(explicitPurchase())
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return [a, b]
+}
+api localKeyChange(): PurchaseBox {
+  val row = Purchase.find(1)
+  row.ref = "B"
+  return wrapArgument(row)
+}
+api localKeyReceipt(): Receipt {
+  val result = receiptOf(Purchase.find(1))
+  val order = result.order ?: throw error.NotFound
+  order.value.ref = "B"
+  return result
+}
+api afterArgument(): PurchaseBox {
+  val row = Purchase.find(1)
+  val boxed = wrapArgument(row)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return boxed
+}
+api afterArgumentLoad(): PurchaseBox {
+  val row = Purchase.load(1) ?: throw error.NotFound
+  val boxed = wrapAgain(row)
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return boxed
+}
+api afterArgumentRead(): PurchaseBox {
+  val boxed = boxedRead()
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return boxed
+}
+api argumentReceipt(): Receipt {
+  val result = receiptOf(Purchase.find(1))
+  val removed = PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  if removed == 0 { throw error.NotFound }
+  return result
 }
 fn wrapLookup(): PurchaseBox { return PurchaseBox { value: Purchase.find(1) } }
 api rewrapped(): PurchaseBox {
@@ -144,6 +262,7 @@ api savedReceipt(): Receipt? {
 		"Store":           {"carts": 1},
 		"Ticket":          {"entries": 1},
 		"Sides":           {"left": 1, "right": 2},
+		"Candidate":       {"value": 1},
 	}})
 }
 
@@ -197,6 +316,11 @@ func TestComputedAggregateContainers(t *testing.T) {
 		aggregate          bool
 	}{
 		{"boxPurchase", "value{id}", "{\"value\":{\"id\":1}}", false},
+		{"pureWrapper", "value{id}", "{\"value\":{\"id\":1}}", false},
+		{"pureWrapper", "value{total}", "{\"value\":{\"total\":7}}", true},
+		{"pureLoader", "value{id}", "{\"value\":{\"id\":1}}", false},
+		{"pureLoader", "value{total}", "{\"value\":{\"total\":7}}", true},
+		{"unusedLoader", "value{id}", "{\"value\":null}", false},
 		{"boxPurchase", "value{id,total}", "{\"value\":{\"id\":1,\"total\":7}}", true},
 		{"loadBox", "value{id,total}", "{\"value\":{\"id\":1,\"total\":7}}", true},
 		{"boxMap", "value{id,total}", "[{\"value\":{\"id\":1,\"total\":7}},{\"value\":{\"id\":2,\"total\":0}}]", true},
@@ -219,6 +343,20 @@ func TestComputedAggregateContainers(t *testing.T) {
 		sums int
 	}{
 		{"boxAfterDelete", "value{id}", "{\"value\":{\"id\":1}}", 0},
+		{"afterArgument", "value{id}", "{\"value\":{\"id\":1}}", 0},
+		{"afterRecursive", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterRotation", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterRowRotation", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterReplace", "value{id,total}", "{\"value\":{\"id\":2,\"total\":0}}", 1},
+		{"afterUnwrap", "id,total", "{\"id\":1,\"total\":0}", 1},
+		{"afterBoxedLoad", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterMixedArguments", "value{id,total}", "[{\"value\":{\"id\":1,\"total\":0}},{\"value\":{\"id\":99,\"total\":42}}]", 1},
+		{"localKeyChange", "value{ref,total}", "{\"value\":{\"ref\":\"B\",\"total\":11}}", 1},
+		{"localKeyReceipt", "order{value{ref,total}},previous", "{\"order\":{\"value\":{\"ref\":\"B\",\"total\":11}},\"previous\":7}", 2},
+		{"afterArgument", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterArgumentLoad", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"afterArgumentRead", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
+		{"argumentReceipt", "order{value{id,total}},previous", "{\"order\":{\"value\":{\"id\":1,\"total\":0}},\"previous\":7}", 2},
 		{"boxAfterDelete", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
 		{"afterForward", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", 1},
 		{"afterAlias", "values{id,total}", "{\"values\":[{\"id\":1,\"total\":0},{\"id\":2,\"total\":11}]}", 1},
@@ -253,7 +391,7 @@ func TestComputedAggregateContainers(t *testing.T) {
 			for _, query := range queries {
 				if strings.Contains(query.Statement, "DELETE") {
 					wantBefore := 0
-					if after.name=="savedReceipt" { wantBefore=1 }
+					if after.name=="savedReceipt" || after.name=="argumentReceipt" { wantBefore=1 }
 					if sums != wantBefore {
 						t.Fatalf("got %d aggregate reads before the write, want %d: %+v",sums,wantBefore,queries)
 					}

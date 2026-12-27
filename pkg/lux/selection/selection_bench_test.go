@@ -2,6 +2,16 @@ package selection
 
 import "testing"
 
+func BenchmarkDeferredFields(b *testing.B) {
+	fields := []*Field{{Name: "value", Children: []*Field{{Name: "id"}, {Name: "ref"}, {Name: "total"}}}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !IncludesAny(At(fields, "value"), "quantity", "total") {
+			b.Fatal("missing aggregate")
+		}
+	}
+}
+
 func BenchmarkReadProjection(b *testing.B) {
 	ledger := ReadProjection{
 		Stored: []*Field{{Name: "id"}, {Name: "ref"}},

@@ -39,6 +39,19 @@ func BenchmarkAggregateContainerGeneration(b *testing.B) {
 	input := analyzePermissionFixture(b, businessAggregateSource+`
 type Statement { ledger: Ledger }
 fn statement(id: Int): Statement { return Statement { ledger: Ledger.find(id) } }
+fn wrap(row: Ledger): Statement { return Statement { ledger: row } }
+api readArgument(id: Int): Statement { return wrap(Ledger.find(id)) }
+api afterArgument(id: Int): Statement {
+  val result = wrap(Ledger.find(id))
+  val removed = Entry.deleteMany(where: it.ledgerRef == result.ledger.ref)
+  if removed == 0 { throw error.NotFound }
+  return result
+}
+api afterKeyChange(id: Int): Statement {
+  val row = Ledger.find(id)
+  row.ref = "new"
+  return Statement { ledger: row }
+}
 api readOnly(id: Int): Statement {
   return Statement { ledger: Ledger.find(id) }
 }
@@ -64,7 +77,7 @@ api afterHelper(id: Int): Statement {
 	g := defaultGenerator().withModelReferences(input)
 	for _, api := range input.Files[0].APIs {
 		switch api.Name {
-		case "readOnly", "afterWrite", "afterHelper":
+		case "readOnly", "afterWrite", "afterHelper", "readArgument", "afterArgument", "afterKeyChange":
 			b.Run(api.Name, func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {

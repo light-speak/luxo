@@ -34,27 +34,31 @@ func BenchmarkBatchResolution(b *testing.B) {
 		}
 		column := ComputedColumn{Name: "total", Dependency: "ref"}
 		singles, lists := ResolveRows(one, resolve, column), ResolveGroups(many, resolve, column)
-		for _, op := range []string{"stored", "single", "group", "missing-dependency"} {
+		for _, op := range []string{"stored", "single", "group", "missing-dependency", "deferred-row", "deferred-group"} {
 			b.Run(fmt.Sprintf("%s/%d", op, n), func(b *testing.B) {
 				fields := []*selection.Field{{Name: "total"}}
+				ctx := b.Context()
 				switch op {
+				case "deferred-row", "deferred-group":
+					ctx = WithDeferredResolution[invoice](ctx)
+					fields[0].Name = "ref"
 				case "stored":
 					fields[0].Name = "id"
 				case "single", "group":
 					fields = append(fields, &selection.Field{Name: "ref"})
 				}
-				ctx := b.Context()
 				b.ReportAllocs()
 				for b.Loop() {
-					if op == "group" {
+					if op == "group" || op == "deferred-group" {
 						got, err := lists.LoadAll(ctx, keys[:1], fields)
-						if err != nil || got[0][n-1].total != 7 {
+						if err != nil || got[0][n-1] == rows[n-1] || (got[0][n-1].total == 7) != (op == "group") {
 							b.Fatal("group", err)
 						}
 						continue
 					}
 					got, err := singles.LoadAll(ctx, keys, fields)
-					if err != nil || (got[n-1].total == 7) != (op != "stored") {
+					if err != nil || (got[n-1] == rows[n-1]) != (op == "stored") ||
+						(got[n-1].total == 7) != (op != "stored" && op != "deferred-row") {
 						b.Fatal("single", err)
 					}
 				}

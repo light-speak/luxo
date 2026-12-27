@@ -2,6 +2,7 @@ package selection
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -117,6 +118,20 @@ func At(fields []*Field, path ...string) []*Field {
 		}
 	}
 	return fields
+}
+
+// IncludesAny reports whether the selection requests a field with one of the
+// given names. A nil selection requests all fields.
+func IncludesAny(fields []*Field, names ...string) bool {
+	if fields == nil {
+		return len(names) != 0
+	}
+	for _, field := range fields {
+		if field != nil && slices.Contains(names, field.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // EnsureField returns fields with name selected. It preserves nil because nil

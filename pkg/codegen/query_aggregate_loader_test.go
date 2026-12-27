@@ -34,10 +34,48 @@ api groupTotals(id: Int): [Int] {
 }
 api selectedRow(id: Int): Purchase { return Purchase.load(id) ?: throw error.NotFound }
 api selectedGroup(id: Int): [Purchase] { return Purchase.load(id: id) }
+type PurchaseBox { value: Purchase }
+type PurchaseGroupBox { values: [Purchase] }
+fn sharedPurchase(id: Int): PurchaseBox {
+  return PurchaseBox { value: Purchase.load(id) ?: throw error.NotFound }
+}
+api deferredRow(id: Int): Purchase {
+  if id == 0 {
+    return Purchase { id: 0, ref: "manual", archiveRef: "old-manual", title: "", total: 17, archivedTotal: 41 }
+  }
+  val row = Purchase.load(id) ?: throw error.NotFound
+  PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  return row
+}
+api deferredGroup(id: Int): [Purchase] {
+  val rows = Purchase.load(id: id)
+  PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  return rows
+}
+api deferredBox(id: Int): PurchaseBox {
+  val box = sharedPurchase(id)
+  PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  return box
+}
+api deferredGroupBox(id: Int): PurchaseGroupBox {
+  val rows = Purchase.load(id: id)
+  PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  return PurchaseGroupBox { values: rows }
+}
+fn transactionPurchase(id: Int): Purchase {
+  return transaction { Purchase.load(id) ?: throw error.NotFound }
+}
+api deferredTransaction(id: Int): Purchase {
+  val row = transactionPurchase(id)
+  PurchaseLine.deleteMany(where: it.purchaseRef == "A")
+  return row
+}
 `, computedAggregateCustomLoaderAssertions+typedGroupRequestHelper, StableIDs{ModelFields: map[string]map[string]int{
 		"Purchase":            {"id": 1, "ref": 2, "archiveRef": 3, "title": 4, "lines": 5, "archivedLines": 6, "total": 7, "archivedTotal": 8},
 		"PurchaseLine":        {"id": 1, "purchaseRef": 2, "qty": 3},
 		"PurchaseArchiveLine": {"id": 1, "archiveRef": 2, "qty": 3},
+		"PurchaseBox":         {"value": 1},
+		"PurchaseGroupBox":    {"values": 1},
 	}})
 }
 
@@ -58,6 +96,7 @@ import (
 	"github.com/light-speak/luxo/pkg/lux/codec"
 	"github.com/light-speak/luxo/pkg/lux/dataloader"
 	"github.com/light-speak/luxo/pkg/lux/pg"
+	"github.com/light-speak/luxo/pkg/lux/schema"
 	"github.com/light-speak/luxo/pkg/lux/selection"
 )
 
@@ -206,5 +245,126 @@ func TestComputedAggregateCustomLoaderSelection(t *testing.T) {
 			}
 		}
 	})
+	t.Run("deferred response", func(t *testing.T) {
+		for _, sample := range []struct {
+			route, fields, want string
+			callbackFields []string
+			aggregate bool
+		}{
+			{"deferredRow", "id,total", "{\"id\":1,\"total\":0}", []string{"id", "ref"}, true},
+			{"deferredGroup", "id,ref,total", "[{\"id\":1,\"ref\":\"A\",\"total\":0}]", []string{"id", "ref"}, true},
+			{"deferredBox", "value{id,total}", "{\"value\":{\"id\":1,\"total\":0}}", []string{"id", "ref"}, true},
+			{"deferredGroupBox", "values{id,total}", "{\"values\":[{\"id\":1,\"total\":0}]}", []string{"id", "ref"}, true},
+			{"deferredGroupBox", "values{id}", "{\"values\":[{\"id\":1}]}", []string{"id"}, false},
+			{"deferredBox", "value", "{\"value\":{\"id\":1,\"ref\":\"A\",\"archiveRef\":\"old-A\",\"title\":\"\",\"total\":0,\"archivedTotal\":23}}", []string{"id", "ref", "archiveRef", "title"}, true},
+		} {
+		  for _, mode := range []string{"json", "binary"} {
+			t.Run(sample.route+"/"+mode+"/"+sample.fields, func(t *testing.T) {
+				if _, err := pg.Exec(t.Context(), db, "TRUNCATE purchase_lines; INSERT INTO purchase_lines VALUES (1,'A',7)"); err != nil {
+					t.Fatal(err)
+				}
+				shared := &Purchase{Id: 1, Ref: "A", ArchiveRef: "old-A", Total: 17, ArchivedTotal: 41}
+				cached[1], cached[3], cached[7] = shared, shared, shared
+				seen = nil
+				body, operations := requestDeferredPurchase(t, router, sample.route, sample.fields, mode == "binary")
+				if string(body) != sample.want {
+					t.Errorf("response = %s, want %s", body, sample.want)
+				}
+				if shared.Total != 17 || shared.ArchivedTotal != 41 {
+					t.Errorf("response modified retained row: %+v", shared)
+				}
+				if len(seen) != 1 || !slices.Equal(seen[0], sample.callbackFields) {
+					t.Errorf("callback fields = %v, want %v", seen, sample.callbackFields)
+				}
+				want := []string{"DELETE:purchase_lines"}
+				if sample.aggregate { want = append(want, "SELECT:purchase_lines") }
+				if sample.fields == "value" { want = append(want, "SELECT:purchase_archive_lines") }
+				if !slices.Equal(operations, want) {
+					t.Errorf("database operations = %v, want %v", operations, want)
+				}
+			})
+		  }
+		}
+	})
+	t.Run("transaction-only custom loader", func(t *testing.T) {
+		if _, err := pg.Exec(t.Context(), db, "TRUNCATE purchase_lines; INSERT INTO purchase_lines VALUES (1,'A',7)"); err != nil {
+			t.Fatal(err)
+		}
+		app.SetLoaders(NewDefaultLoaders(app, cfg).WithTransactionFactory(func(tx *App) Loaders {
+			return custom(tx).WithTransactionFactory(custom)
+		}))
+		shared := &Purchase{Id: 1, Ref: "A", ArchiveRef: "old-A", Total: 17}
+		cached[3], cached[7] = shared, shared
+		seen = nil
+		body, _ := requestDeferredPurchase(t, router, "deferredTransaction", "id,total", false)
+		if string(body) != "{\"id\":1,\"total\":0}" || shared.Total != 17 {
+			t.Errorf("transaction response = %s, retained total = %d", body, shared.Total)
+		}
+		if len(seen) != 1 || !slices.Contains(seen[0], "total") {
+			t.Errorf("transaction callback fields = %v", seen)
+		}
+	})
+}
+
+func requestDeferredPurchase(t *testing.T, router *api.Router, name, fields string, binary bool) ([]byte, []string) {
+	t.Helper()
+	declaration := router.Schema.APIs[name]
+	model := router.Schema.LookupModel(declaration.ReturnType)
+	params := map[string]any{"id": int64(1)}
+	contentType := "application/json"
+	var body []byte
+	if binary {
+		selected, err := selection.Parse(fields)
+		if err != nil { t.Fatal(err) }
+		mask, err := schema.SelectToFieldMask(selected, model, router.Schema)
+		if err != nil { t.Fatal(err) }
+		body, err = api.EncodeBinaryRequest(declaration.ID, mask, params, router.Registry.ParamOrder(name))
+		if err != nil { t.Fatal(err) }
+		contentType = "application/x-luxo"
+	} else {
+		body = groupedRequestBody(t, router, name, fields, nil, false, params)
+	}
+	ctx, trace := api.WithDebugTrace(t.Context(), name)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(body))
+	request.Header.Set("Content-Type", contentType)
+	if binary { request.Header.Set("X-Luxo-Mode", "binary") }
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != contentType {
+		t.Fatalf("response = %d %s, body %s", response.Code, response.Header().Get("Content-Type"), response.Body)
+	}
+	var operations []string
+	snapshot := trace.Snapshot()
+	if snapshot.Truncated || snapshot.EncodingFailed { t.Fatal("incomplete database trace") }
+	for _, span := range snapshot.Spans {
+		if span.Name == "database.query" {
+			operations = append(operations, span.DatabaseOperation+":"+span.DatabaseResource)
+		}
+	}
+	if binary {
+		convert := schema.BinaryToJSON
+		if declaration.ReturnList { convert = schema.BinaryListToJSON }
+		data, err := convert(nil, response.Body.Bytes(), model, router.Schema)
+		if err != nil { t.Fatal(err) }
+		return data, operations
+	}
+	var envelope struct { Data json.RawMessage }
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil { t.Fatal(err) }
+	return envelope.Data, operations
+}
+
+func TestComputedAggregateLoadersOptionalOnUntakenBranch(t *testing.T) {
+	for _, app := range []*App{nil, NewFromDB(nil)} {
+		router := api.NewRouter()
+		if err := RegisterSchema(router.Schema); err != nil { t.Fatal(err) }
+		if err := RegisterHandlers(router, app); err != nil { t.Fatal(err) }
+		if err := router.Prepare(); err != nil { t.Fatal(err) }
+		response := groupedResponse(t, router, "deferredRow", "id,total", nil, false, map[string]any{"id": int64(0)})
+		var envelope struct { Data json.RawMessage }
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil { t.Fatal(err) }
+		if response.Code != http.StatusOK || string(envelope.Data) != "{\"id\":0,\"total\":17}" {
+			t.Fatalf("early response = %d %s", response.Code, response.Body)
+		}
+	}
 }
 `
