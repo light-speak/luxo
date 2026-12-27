@@ -68,14 +68,16 @@ verify_local() (
     mkdir -p "$core_repo/.tmp"
     scratch=$(mktemp -d "$core_repo/.tmp/swift-native.XXXXXX")
     trap 'rm -rf -- "$scratch"' EXIT
-    mkdir "$scratch/core" "$scratch/swift"
+    # SwiftPM identifies the interop consumer as "swift" from its directory.
+    # Keep the SDK's package identity distinct, as in the remote checkout.
+    export LUXO_SWIFT_PATH="$scratch/luxo-swift"
+    mkdir "$scratch/core" "$LUXO_SWIFT_PATH"
 
     archive_commit "$core_repo" "$core_revision" "$scratch/core"
     cd "$scratch/core"
     sdk_revision=$(bash scripts/verify-swift-native.sh swift-revision)
-    archive_commit "$swift_repo" "$sdk_revision" "$scratch/swift"
+    archive_commit "$swift_repo" "$sdk_revision" "$LUXO_SWIFT_PATH"
     printf 'Luxo core %s\nSwift SDK %s\n' "$core_revision" "$sdk_revision"
-    export LUXO_SWIFT_PATH="$scratch/swift"
 
     bash scripts/verify-swift-native.sh version
     verify_local_toolchain

@@ -146,7 +146,10 @@ fi
 test "$(pwd -P)/VERSION" != `+shellQualityQuote(filepath.Join(root, "VERSION"))+"\n"+tc.swiftBody)
 			fixture.tool(t, "go", `case "$1 $2" in
   "env GOVERSION") printf 'go1.27.4\n'; exit 0 ;;
-  "run ./tests/sdk-interop") test "$GOWORK" = "$PWD/go.work" || exit 33 ;;
+  "run ./tests/sdk-interop")
+    test "$GOWORK" = "$PWD/go.work" || exit 33
+    # SwiftPM uses directory names for package identity, including the consumer.
+    test "${LUXO_SWIFT_PATH##*/}" = luxo-swift || exit 39 ;;
 esac
 `+tc.goBody, false)
 
