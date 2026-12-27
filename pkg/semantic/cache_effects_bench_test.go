@@ -31,8 +31,9 @@ func BenchmarkCacheEffectAnalysis(b *testing.B) {
 				for b.Loop() {
 					analyzer := New()
 					analyzer.cachePolicies = policies
-					resolved := analyzer.resolveDeclarations(files)
+					resolved, scopedDeletes := analyzer.resolveDeclarations(files)
 					analyzer.runBodyPass(resolved)
+					analyzer.checkInferredDeleteScopes(scopedDeletes)
 					analyzer.checkEventCycles()
 					analyzer.analyzeQueries(file)
 					if validate {

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/light-speak/luxo/internal/builtin"
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/lexer"
 	"github.com/light-speak/luxo/pkg/parser"
@@ -34,6 +35,7 @@ type queryCompletionScope struct {
 	doc      *Document
 	params   []*ast.ParamDecl
 	body     *ast.Block
+	api      *ast.ApiDecl
 	listener *ast.OnDecl
 }
 
@@ -60,7 +62,7 @@ func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor
 		var repaired *ast.File
 		if scope.body == nil {
 			if receiver := unshadowedModelBeforeDot(view, index); receiver.model != nil {
-				return s.modelQueryCompletions(receiver.forAccess(view.Tokens[index].Type == token.SafeDot)), true
+				return s.modelQueryCompletions(receiver.forAccess(view.Tokens[index].Type == token.SafeDot), false), true
 			}
 			repaired = repairMissingMember(view, index)
 			scope = queryCompletionScopeAt(view, repaired, dot)
@@ -73,7 +75,7 @@ func (s *Server) queryAwareMemberCompletions(doc *Document, pos Position, cursor
 		}
 		receiver, expression := scope.receiverAtDot(index)
 		if receiver.model != nil {
-			return s.modelQueryCompletions(receiver), true
+			return s.modelQueryCompletions(receiver, scope.excludesLoad(receiver)), true
 		}
 		if completions, handled := s.timeMemberCompletions(scope, index, expression, repaired); handled {
 			return completions, true
@@ -119,7 +121,7 @@ func isQueryMethodCompletion(item CompletionItem) bool {
 	return item.Kind == 2 && strings.HasPrefix(item.SortText, "c_")
 }
 
-func (s *Server) modelQueryCompletions(receiver queryReceiver) []CompletionItem {
+func (s *Server) modelQueryCompletions(receiver queryReceiver, excludeLoad bool) []CompletionItem {
 	switch receiver.kind {
 	case queryGrouped:
 		return []CompletionItem{{Label: "select", Kind: 2, Detail: "select { ... } — grouped projection / 分组投影"}}
@@ -138,6 +140,9 @@ func (s *Server) modelQueryCompletions(receiver queryReceiver) []CompletionItem 
 		return !receiver.allowsMethod(item.Label)
 	})
 	if receiver.kind == queryModel {
+		if excludeLoad {
+			return items
+		}
 		return append(items, CompletionItem{
 			Label: "load", Kind: 2, SortText: "c_load",
 			Detail: "load(field: value) — batch by named keys or pass a declared primary key / 按命名字段批量读取，也可传入已声明的主键值",
@@ -254,7 +259,7 @@ func queryCompletionScopeAt(doc *Document, file *ast.File, offset int) queryComp
 	}
 	for _, api := range file.APIs {
 		if queryBlockContains(api.Body, offset) {
-			scope.params, scope.body = api.Params, api.Body
+			scope.params, scope.body, scope.api = api.Params, api.Body, api
 			return scope
 		}
 	}
@@ -287,6 +292,33 @@ func queryCompletionScopeAt(doc *Document, file *ast.File, offset int) queryComp
 		}
 	}
 	return scope
+}
+
+func (scope queryCompletionScope) excludesLoad(receiver queryReceiver) bool {
+	if receiver.kind != queryModel || scope.api == nil || scope.api.ReturnType == nil {
+		return false
+	}
+	model, result := receiver.model.Name, scope.api.ReturnType.Name
+	var bound bool
+	for _, directive := range scope.api.Directives {
+		switch directive.Name {
+		case "native":
+			return false
+		case "scope":
+			if len(directive.Args) == 0 {
+				return false
+			}
+			for _, arg := range directive.Args {
+				if inferred.ScopeApplicationName(arg) == "" {
+					return false
+				}
+				// Scalar APIs use the compiler's binding. A repaired
+				// model-returning API can identify the model by its return type.
+				bound = bound || result == model || arg.Value.GetTypeTag() == model
+			}
+		}
+	}
+	return bound
 }
 
 func queryBlockContains(block *ast.Block, offset int) bool {
@@ -666,8 +698,11 @@ func queryFieldCompletions(result *semantic.Result, model *semantic.ResolvedType
 	}
 	for _, fields := range append([]*semantic.ResolvedType{model}, model.Parents...) {
 		for name, field := range fields.Fields {
-			if field != model.LookupField(name) || field.Computed || field.IsMethod || field.Type == nil ||
-				field.Type.Kind == semantic.TypeModel || slices.Contains(field.Directives, "encrypt") {
+			if field != model.LookupField(name) || !field.IsStoredQueryColumn() || slices.Contains(field.Directives, "encrypt") {
+				continue
+			}
+			if method != "orderBy" && (field.Type.IsList ||
+				slices.ContainsFunc(params, func(param CompletionItem) bool { return param.Label == name })) {
 				continue
 			}
 			items = append(items, CompletionItem{Label: name, Kind: 5, Detail: field.Type.Name})

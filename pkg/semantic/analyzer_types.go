@@ -839,7 +839,7 @@ func (a *Analyzer) validatePaginateAPI(api *ast.ApiDecl) {
 		a.addError(native.Pos, "@paginate cannot be combined with @native / @paginate 不能与 @native 组合使用")
 	}
 	for _, param := range api.Params {
-		if param.Name == "page" || param.Name == "pageSize" {
+		if inferred.IsPaginationParameter(param.Name) {
 			a.addError(param.Pos, "@paginate automatically injects '%s'; remove the declared parameter / @paginate 会自动注入 '%s'，请删除显式参数", param.Name, param.Name)
 		}
 	}
@@ -1221,6 +1221,8 @@ func (a *Analyzer) checkModelScopeNames(api *ast.ApiDecl, modelName string) infe
 
 func (a *Analyzer) checkQueryScopes(api *ast.ApiDecl, modelName string, scopes []*ast.ScopeDecl, query *inferred.InferredAPI) inferredScopeWindow {
 	var window inferredScopeWindow
+	var firstApplied *ast.ScopeDecl
+	var otherApplied map[*ast.ScopeDecl]bool
 	for _, directive := range api.Directives {
 		if directive.Name != "scope" {
 			continue
@@ -1234,11 +1236,28 @@ func (a *Analyzer) checkQueryScopes(api *ast.ApiDecl, modelName string, scopes [
 			if scope == nil {
 				continue
 			}
+			if query != nil {
+				if scope == firstApplied || otherApplied[scope] {
+					a.addError(argument.Value.GetPos(), "inferred API '%[1]s' already applies scope '%[2]s' / 推导接口 '%[1]s' 已应用作用域 '%[2]s'", api.Name, name)
+					continue
+				}
+				if firstApplied == nil {
+					firstApplied = scope
+				} else {
+					if otherApplied == nil {
+						otherApplied = make(map[*ast.ScopeDecl]bool)
+					}
+					otherApplied[scope] = true
+				}
+			}
 			// Bind the scope reference to its owner. A second model in the
 			// same handler may expose a different scope with the same name.
 			argument.Value.SetTypeTag(modelName)
 			conflict := window.conflict(scope, query)
 			if conflict == "" {
+				if query != nil && query.Action == "delete" {
+					a.checkInferredDeleteScopeWindow(api, modelName, scope)
+				}
 				continue
 			}
 			if query == nil {

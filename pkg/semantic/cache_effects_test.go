@@ -115,7 +115,9 @@ func TestCacheModelWriteClassification(t *testing.T) {
 
 func TestCachedInferredDeleteRejected(t *testing.T) {
 	expectError(t, analyzeCached(t, `model User { id: Int @id }
-api deleteUsers @cache(policy: "preview")`), "@cache cannot skip side effects")
+api deleteUsersById @cache(policy: "preview")`), "@cache cannot skip side effects")
+	expectError(t, analyzeCached(t, `model User { id: Int @id }
+api deleteUsers @cache(policy: "preview")`), "unbounded inferred delete")
 }
 
 func TestCachedAPICannotSkipAppliedScopeEffects(t *testing.T) {

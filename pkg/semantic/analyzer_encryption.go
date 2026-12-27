@@ -132,23 +132,6 @@ func (a *Analyzer) checkEncryptedDatabaseCall(call *ast.CallExpr, scope *Scope) 
 	}
 }
 
-func (a *Analyzer) checkEncryptedInferredFields(api *ast.ApiDecl, query *inferred.InferredAPI) {
-	model := a.types[query.ModelName]
-	if model == nil {
-		return
-	}
-	for _, group := range query.Groups {
-		for _, clause := range group.Clauses {
-			if a.rejectEncryptedColumn(model.LookupField(clause.Field), api.Pos, "inferred API filter") {
-				return
-			}
-		}
-	}
-	if query.OrderBy != "" {
-		a.rejectEncryptedColumn(model.LookupField(query.OrderBy), api.Pos, "inferred API order")
-	}
-}
-
 // Embedded projections read the column directly. They cannot rely on the
 // owner's response writer to omit, authorize or mask a decrypted value.
 func (a *Analyzer) validateEncryptedProjection(model string, field *ast.FieldDecl, owner *FieldInfo) {

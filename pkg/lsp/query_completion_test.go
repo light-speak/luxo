@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
 )
 
@@ -122,6 +123,66 @@ func TestLoadCompletionDistinguishesModelFromRowsAndBuilders(t *testing.T) {
 	}
 }
 
+const completionScopedModels = `
+model Record @noTime { id: Int @id scope visible = where(id > 0) }
+model Other @noTime { id: Int @id scope visible = where(id > 0) }
+`
+
+func TestQueryCompletionHidesScopedLoad(t *testing.T) {
+	for _, test := range []struct {
+		name, source         string
+		forbidden, diagnosed bool
+	}{
+		{"model result", `api list(): [Record] @scope(visible) { Record.|load(1) return Record.all() }`, true, true},
+		{"scalar result", `api total(): Int @scope(visible) { Record.|load(1) return Record.count() }`, true, true},
+		{"another model", `api list(): [Record] @scope(visible) { Other.|load(1) return Record.all() }`, false, false},
+		{"another model in scalar API", `api total(): Int @scope(visible) { Other.|load(1) return Record.count() }`, false, false},
+		{"missing member", `api list(): [Record] @scope(visible) { return Record.|`, true, false},
+		{"unfinished load on a different model", `api list(): [Record] @scope(visible) { return Other.|`, false, false},
+		{"scalar model awaiting analysis", `api total(): Int @scope(visible) { val count = Record.count() Record.|`, false, false},
+		{"ambiguous scalar scope", `api total(): Int @scope(visible) { val count = Record.count() + Other.count() Record.|`, false, false},
+		{"bound query alias shadows a model", `api total(): Int @scope(visible) { val Record = Other.where(id > 0) Other.|load(1) return Record.count() }`, true, true},
+		{"missing scope argument", `api list(): [Record] @scope() { return Record.|`, false, false},
+		{"named scope argument", `api list(): [Record] @scope(named: visible) { return Record.|`, false, false},
+		{"missing return type", `api list() @scope(visible) { return Record.|`, false, false},
+		{"native API", `api list(): [Record] @native @scope(visible) { return Record.|`, false, false},
+		{"ordinary API", `api list(): [Record] { return Record.|`, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, completionScopedModels+test.source)
+			var diagnostic bool
+			for _, problem := range doc.Result.Errors {
+				if strings.Contains(problem.Message, "@scope cannot filter load") {
+					diagnostic = true
+				}
+			}
+			if diagnostic != test.diagnosed {
+				t.Fatalf("scope diagnostic = %v; diagnostics: %v", diagnostic, doc.Result.Errors)
+			}
+			items := server.getCompletions(doc, pos)
+			if test.forbidden {
+				checkQueryCompletionLabels(t, items, []string{"where"}, []string{"load"})
+			} else {
+				checkQueryCompletionLabels(t, items, []string{"where", "load"}, nil)
+			}
+		})
+	}
+}
+
+func TestQueryCompletionUsesEditedScope(t *testing.T) {
+	server, doc, _ := relationFixture(t, completionScopedModels+`api list(): [Record] @scope(visible) { return Record.|all() }`)
+	edited := *doc
+	edited.analysisRevision = 0
+
+	source, pos := markedPosition(t, completionScopedModels+`api list(): [Record] { return Record.|`)
+	edited.Content = source
+	checkQueryCompletionLabels(t, server.getCompletions(&edited, pos), []string{"load"}, nil)
+
+	source, pos = markedPosition(t, completionScopedModels+`api list(): [Record] @scope(visible) { return Record.|`)
+	edited.Content = source
+	checkQueryCompletionLabels(t, server.getCompletions(&edited, pos), []string{"where"}, []string{"load"})
+}
+
 func TestLoopRowCompletion(t *testing.T) {
 	for _, test := range []struct {
 		name, source string
@@ -200,6 +261,77 @@ func TestQueryCompletionOnlySuggestsAcceptedArguments(t *testing.T) {
 			checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), test.want, test.absent)
 		})
 	}
+}
+
+const completionFilterFields = `
+type Details { weight: Int }
+model Product @noTime {
+  id: Int @id
+  label: String
+  labels: [String]
+  scores: [Int]
+  details: Details
+  settings: JSON?
+  order: String
+}
+`
+
+func TestQueryCompletionSuggestsScalarFilterFields(t *testing.T) {
+	for _, call := range []string{
+		`Product.where(|labels: ["one"])`,
+		`Product.find(|labels: ["one"])`,
+		`Product.findMany(|labels: ["one"])`,
+		`Product.findFirst(|labels: ["one"])`,
+		`findMany(Product, |labels: ["one"])`,
+	} {
+		t.Run(call, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, completionFilterFields+"fn query() { "+call+" }")
+			diagnosed := slices.ContainsFunc(doc.Result.Errors, func(problem semantic.Error) bool {
+				return strings.Contains(problem.Message, "filter field 'labels' must be a stored scalar")
+			})
+			if !diagnosed {
+				t.Fatalf("missing scalar filter diagnostic: %v", doc.Result.Errors)
+			}
+			checkQueryCompletionLabels(t, server.getCompletions(doc, pos), []string{"id", "label", "settings"}, []string{"labels", "scores", "details"})
+		})
+	}
+	server, doc, pos := relationFixture(t, completionFilterFields+`fn query(value: Details) { Product.where(|details: value) }`)
+	if !slices.ContainsFunc(doc.Result.Errors, func(problem semantic.Error) bool {
+		return strings.Contains(problem.Message, "filter field 'details' must be a stored scalar")
+	}) {
+		t.Fatalf("missing scalar filter diagnostic for value type: %v", doc.Result.Errors)
+	}
+	checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), []string{"label", "settings"}, []string{"details"})
+	for _, call := range []string{`Product.create(|)`, `Product.updateMany(|)`} {
+		t.Run(call, func(t *testing.T) {
+			server, doc, pos := relationFixture(t, completionFilterFields+"fn query() { "+call+" }")
+			checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), []string{"labels", "scores"}, nil)
+		})
+	}
+	server, doc, pos = relationFixture(t, completionFilterFields+`fn query() { Product.orderBy(|details.asc) }`)
+	if !slices.ContainsFunc(doc.Result.Errors, func(problem semantic.Error) bool {
+		return strings.Contains(problem.Message, "order requires a stored field")
+	}) {
+		t.Fatalf("missing order diagnostic for value type: %v", doc.Result.Errors)
+	}
+	checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), []string{"labels", "scores"}, []string{"details"})
+	server, doc, pos = relationFixture(t, completionFilterFields+`fn query() { Product.find(|order: "ordinary field") }`)
+	if !slices.ContainsFunc(doc.Result.Errors, func(problem semantic.Error) bool {
+		return strings.Contains(problem.Message, "order requires a stored field")
+	}) {
+		t.Fatalf("missing sort argument diagnostic: %v", doc.Result.Errors)
+	}
+	var orders []CompletionItem
+	for _, item := range server.getCRUDCompletions(doc, pos) {
+		if item.Label == "order" {
+			orders = append(orders, item)
+		}
+	}
+	if len(orders) != 1 || !strings.Contains(orders[0].Detail, "sort order") {
+		t.Fatalf("find order completions = %v", orders)
+	}
+	server, doc, pos = relationFixture(t, completionFilterFields+`fn query() { Product.where(|order: "ordinary field") }`)
+	checkQueryCompletionLabels(t, server.getCRUDCompletions(doc, pos), []string{"order"}, nil)
 }
 
 func TestQueryCompletionFollowsMutationFieldRules(t *testing.T) {

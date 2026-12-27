@@ -93,7 +93,7 @@ func (a *Analyzer) checkFilterField(model *ResolvedType, name string, value ast.
 			return
 		}
 	} else {
-		if !storedOrderField(field) || field.Type.IsList {
+		if !field.IsStoredQueryColumn() || field.Type.IsList {
 			a.addError(value.GetPos(), "filter field '%s' must be a stored scalar / 筛选字段 '%s' 必须是已存储的标量", name, name)
 			return
 		}

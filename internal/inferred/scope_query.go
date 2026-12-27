@@ -39,6 +39,58 @@ func ScopeQueryModifier(expression ast.Expr) (method string, args []*ast.NamedAr
 	return method, call.Args, receiver, ""
 }
 
+// An ordering, an offset (possibly zero) and an empty where cannot prevent
+// an accidental whole-table delete. Inspect only scopes selected by this API.
+func boundedDeleteScope(api *ast.ApiDecl, model *ast.ModelDecl, facts *QueryFacts) bool {
+	for _, directive := range api.Directives {
+		if directive.Name != "scope" {
+			continue
+		}
+		for _, arg := range directive.Args {
+			name := ScopeApplicationName(arg)
+			for _, scope := range model.Scopes {
+				if scope.Name == name && boundsDelete(scope.Expr, model, facts) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func boundsDelete(expr ast.Expr, model *ast.ModelDecl, facts *QueryFacts) bool {
+	for expr != nil {
+		method, args, receiver, problem := ScopeQueryModifier(expr)
+		if problem != "" {
+			return false
+		}
+		if method == "limit" && len(args) > 0 || method == "where" && whereRestrictsDelete(args, model, facts) {
+			return true
+		}
+		expr = receiver
+	}
+	return false
+}
+
+func whereRestrictsDelete(args []*ast.NamedArg, model *ast.ModelDecl, facts *QueryFacts) bool {
+	for _, arg := range args {
+		if arg == nil || arg.Value == nil {
+			continue
+		}
+		if arg.Name != "" {
+			return true
+		}
+		expression := arg.Value
+		if lambda, ok := expression.(*ast.LambdaExpr); ok {
+			expression, _ = lambda.SingleExpression()
+		}
+		if !predicateConstantTruth(expression, model, facts).alwaysTruePossible {
+			return true
+		}
+	}
+	return false
+}
+
 // ScopeApplicationName returns the name consumed by a positional @scope argument.
 func ScopeApplicationName(argument *ast.NamedArg) string {
 	if argument == nil || argument.Name != "" {

@@ -2,6 +2,7 @@
 package inferred
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
@@ -182,7 +183,8 @@ type InferClause struct {
 // Returns nil if the name doesn't match any known pattern.
 func Parse(name string, models map[string]*ast.ModelDecl) *InferredAPI {
 	result := &InferredAPI{}
-	if CheckName(name, models, result, nil).Kind != NameValid {
+	// Call the shared validator directly to keep Parse within the inlining budget.
+	if InspectName(name, models, result, nil, nil).Kind != NameValid {
 		return nil
 	}
 	return result
@@ -196,6 +198,7 @@ const (
 	NameInvalidLimit
 	NameMissingField
 	NameUnknownField
+	NameInvalidOrder
 )
 
 // NameIssue describes a rejected query name. Detail names a clause or a field.
@@ -207,9 +210,26 @@ type NameIssue struct {
 // NameFieldLookup resolves a field spelling to an existing model field name.
 type NameFieldLookup func(*ast.ModelDecl, string) (string, bool)
 
+// NameFieldVisitor sees each bound operation, including managed columns.
+// multiplePredicates reports whether a By condition has any sibling.
+type NameFieldVisitor func(model *ast.ModelDecl, clause InferClause, multiplePredicates bool)
+
+const (
+	NameBySeparator    = "By"
+	NameOrderSeparator = "OrderBy"
+	NameAndSeparator   = "And"
+	NameOrSeparator    = "Or"
+)
+
 // CheckName validates an inferred query name. A nil result validates without
 // constructing a query or its clause lists. A nil lookup reads the declaration.
 func CheckName(name string, models map[string]*ast.ModelDecl, result *InferredAPI, lookup NameFieldLookup) NameIssue {
+	return InspectName(name, models, result, lookup, nil)
+}
+
+// InspectName lets the analyzer check a field as soon as its suffix has been
+// resolved, without allocating the clause groups used for code generation.
+func InspectName(name string, models map[string]*ast.ModelDecl, result *InferredAPI, lookup NameFieldLookup, visit NameFieldVisitor) NameIssue {
 	if lookup == nil {
 		lookup = MatchNameField
 	}
@@ -225,17 +245,12 @@ func CheckName(name string, models map[string]*ast.ModelDecl, result *InferredAP
 		return NameIssue{Kind: NameUnrecognized}
 	}
 
-	var order string
-	orderIdx := strings.LastIndex(rest, "OrderBy")
-	if orderIdx > 0 {
-		order = rest[orderIdx+len("OrderBy"):]
-		rest = rest[:orderIdx]
-	}
+	rest, order, hasOrder := CutNameOrder(rest)
 
-	byIdx := strings.Index(rest, "By")
+	byIdx := strings.Index(rest, NameBySeparator)
 	modelPart, fieldsPart := rest, ""
 	if byIdx > 0 {
-		modelPart, fieldsPart = rest[:byIdx], rest[byIdx+len("By"):]
+		modelPart, fieldsPart = rest[:byIdx], rest[byIdx+len(NameBySeparator):]
 	}
 
 	modelName := modelPart
@@ -255,23 +270,27 @@ func CheckName(name string, models map[string]*ast.ModelDecl, result *InferredAP
 	}
 	result.ModelName = modelName
 
-	if orderIdx > 0 {
+	if hasOrder {
 		field, descending := splitOrderDirection(order)
 		if field == "" {
 			return NameIssue{Kind: NameMissingField, Detail: "OrderBy"}
 		}
+		if result.Action != "list" {
+			return NameIssue{Kind: NameInvalidOrder}
+		}
 		result.OrderBy, ok = lookup(model, field)
 		if !ok {
-			if result.Action == "list" {
-				result.OrderBy = ManagedTimestampName(model, field)
-			}
+			result.OrderBy = ManagedTimestampName(model, field)
 			if result.OrderBy == "" {
 				return NameIssue{Kind: NameUnknownField, Detail: str.LowerFirst(field)}
 			}
 		}
 		result.OrderDesc = descending
+		if visit != nil {
+			visit(model, InferClause{Field: result.OrderBy, Op: "order"}, false)
+		}
 	}
-	if invalid := parseClauseGroups(fieldsPart, model, groups, lookup); invalid != "" {
+	if invalid := parseClauseGroups(fieldsPart, model, groups, lookup, visit); invalid != "" {
 		for _, separator := range []string{"And", "Or"} {
 			if strings.HasSuffix(invalid, separator) {
 				return NameIssue{Kind: NameMissingField, Detail: separator}
@@ -317,26 +336,47 @@ func extractTopN(s string, result *InferredAPI) (string, bool) {
 		if numEnd > numStart {
 			n, err := strconv.Atoi(s[numStart:numEnd])
 			result.TopN = n
-			return s[numEnd:], err == nil
+			return s[numEnd:], err == nil && n > 0
 		}
 	}
 	return s, true
 }
 
+// IsPaginationParameter matches the parameter names added by a paginated handler.
+func IsPaginationParameter(name string) bool {
+	return name == "page" || name == "pageSize"
+}
+
+// UsesInferredPagination reports the window mode of a validated name.
+func UsesInferredPagination(name string) bool {
+	rest, list := strings.CutPrefix(name, "list")
+	if !list {
+		return false
+	}
+	var query InferredAPI
+	_, valid := extractTopN(rest, &query)
+	return valid && query.TopN == 0
+}
+
 // parseClauseGroups splits by Or, then each group by And.
 // "EmailOrPhone" → [{email}] OR [{phone}]
 // "NameAndRoleOrEmail" → [{name,role}] OR [{email}]
-func parseClauseGroups(s string, model *ast.ModelDecl, groups *[]ClauseGroup, lookup NameFieldLookup) string {
+func parseClauseGroups(s string, model *ast.ModelDecl, groups *[]ClauseGroup, lookup NameFieldLookup, visit NameFieldVisitor) string {
+	multiple := false
 	for s != "" {
 		var part string
-		part, s = cutClause(s, "Or")
+		part, s = cutClause(s, NameOrSeparator)
 		var clauses []InferClause
 		for part != "" {
 			var field string
-			field, part = cutClause(part, "And")
+			field, part = cutClause(part, NameAndSeparator)
 			clause, ok := parseOneClause(field, model, lookup)
 			if !ok {
 				return field
+			}
+			if visit != nil {
+				multiple = multiple || part != "" || s != ""
+				visit(model, clause, multiple)
 			}
 			if groups != nil {
 				clauses = append(clauses, clause)
@@ -349,8 +389,46 @@ func parseClauseGroups(s string, model *ast.ModelDecl, groups *[]ClauseGroup, lo
 	return ""
 }
 
+// CutNameOrder splits a query name at its last OrderBy after a model or filter.
+func CutNameOrder(name string) (query, order string, found bool) {
+	index := strings.LastIndex(name, NameOrderSeparator)
+	if index <= 0 {
+		return name, "", false
+	}
+	return name[:index], name[index+len(NameOrderSeparator):], true
+}
+
+// LastNameClause splits a By expression before its last predicate, using the
+// same separator rules as name inference. The predicate may be incomplete.
+func LastNameClause(name string) (prefix, clause string) {
+	clause = name
+	for _, separator := range [...]string{NameOrSeparator, NameAndSeparator} {
+		for {
+			_, next := cutClause(clause, separator)
+			if next == "" {
+				break
+			}
+			clause = next
+		}
+	}
+	return name[:len(name)-len(clause)], clause
+}
+
+// StartsNameClause reports whether a field spelling can follow And or Or.
+func StartsNameClause(spelling string) bool {
+	if spelling == "" {
+		return false
+	}
+	initial := spelling[0]
+	if initial < utf8.RuneSelf {
+		return initial >= 'A' && initial <= 'Z'
+	}
+	first, _ := utf8.DecodeRuneInString(spelling)
+	return unicode.IsUpper(first)
+}
+
 // SplitBySeparator splits "EmailAndRole" by "And" or "EmailOrPhone" by "Or".
-// Ensures separator is between two uppercase-starting parts.
+// A separator must follow a nonempty part and precede an uppercase initial.
 func SplitBySeparator(s, sep string) []string {
 	var parts []string
 	for s != "" {
@@ -369,12 +447,8 @@ func cutClause(s, sep string) (string, string) {
 		}
 		idx := offset + found
 		after := idx + len(sep)
-		// Verify separator is between two uppercase-starting parts
-		if idx > 0 && after < len(s) {
-			next, _ := utf8.DecodeRuneInString(s[after:])
-			if unicode.IsUpper(next) {
-				return s[:idx], s[after:]
-			}
+		if idx > 0 && StartsNameClause(s[after:]) {
+			return s[:idx], s[after:]
 		}
 		offset = after
 	}
@@ -636,19 +710,53 @@ func DeriveContract(contract *ast.ApiDecl, models map[string]*ast.ModelDecl) boo
 		contract.Params = Parameters(inf, models[inf.ModelName])
 	}
 	if contract.ReturnType == nil {
-		switch inf.Action {
-		case "get", "list":
-			contract.ReturnType = &ast.TypeRef{Name: inf.ModelName, IsList: inf.Action == "list"}
-		case "exists":
-			contract.ReturnType = &ast.TypeRef{Name: "Boolean"}
-		case "count":
-			contract.ReturnType = &ast.TypeRef{Name: "Int"}
-		}
+		name, list := inf.resultShape()
+		contract.ReturnType = &ast.TypeRef{Name: name, IsList: list}
 	}
 	if inf.Action == "list" && inf.TopN == 0 && !hasDirective(contract.Directives, "paginate") {
 		contract.Directives = append(append([]*ast.Directive(nil), contract.Directives...), &ast.Directive{Name: "paginate"})
 	}
 	return true
+}
+
+// A missing get returns an error. Count and delete both encode a row count.
+func (q *InferredAPI) resultShape() (name string, list bool) {
+	switch q.Action {
+	case "count", "delete":
+		return "Int", false
+	case "exists":
+		return "Boolean", false
+	default:
+		return q.ModelName, q.Action == "list"
+	}
+}
+
+// ReturnTypeProblem checks an explicit declaration against the handler's wire result.
+func (q *InferredAPI) ReturnTypeProblem(api *ast.ApiDecl) string {
+	rt := api.ReturnType
+	if rt == nil {
+		return ""
+	}
+	name, list := q.resultShape()
+	if rt.Name == name && rt.IsList == list && !rt.Nullable && len(rt.TypeArgs) == 0 && len(rt.Tuple) == 0 {
+		return ""
+	}
+	if list {
+		name = "[" + name + "]"
+	}
+	return fmt.Sprintf("inferred API '%[1]s' targets '%[2]s' with an incompatible return type. Expected %[3]s / 推导接口 '%[1]s' 查询 '%[2]s'，返回类型应为 %[3]s", api.Name, q.ModelName, name)
+}
+
+// QueryProblem rejects declarations that would silently change the scope of
+// a write or advertise a page envelope that the handler never emits.
+func (q *InferredAPI) QueryProblem(api *ast.ApiDecl, model *ast.ModelDecl, facts *QueryFacts) string {
+	if q.Action == "delete" && len(q.Groups) == 0 && !boundedDeleteScope(api, model, facts) {
+		return fmt.Sprintf("unbounded inferred delete '%[1]s'. Use a By condition, a filtered or limited @scope, or an explicit body / 推导删除 '%[1]s' 没有限制，请使用 By 条件、带过滤或限量的 @scope，或显式编写函数体", api.Name)
+	}
+	if (q.Action != "list" || q.TopN > 0) && hasDirective(api.Directives, "paginate") {
+		return fmt.Sprintf("inferred API '%[1]s' cannot combine @paginate with this query / 推导接口 '%[1]s' 不能与 @paginate 组合", api.Name)
+	}
+	return ""
 }
 
 // IsNameDerivedDeclaration excludes APIs that own their separate contracts.
@@ -674,37 +782,37 @@ func Parameters(inf *InferredAPI, m *ast.ModelDecl) []*ast.ParamDecl {
 	var params []*ast.ParamDecl
 	for _, group := range inf.Groups {
 		for _, clause := range group.Clauses {
-			switch clause.Op {
-			case "true", "false", "isNull", "isNotNull":
-				// Zero-param operations
+			first, second := ParameterNames(clause)
+			if first.Base == "" {
 				continue
-
+			}
+			switch clause.Op {
 			case "between":
 				fieldType := FieldType(m, clause.Field)
 				params = append(params,
-					&ast.ParamDecl{Name: clause.Field + "From", Type: fieldType},
-					&ast.ParamDecl{Name: clause.Field + "To", Type: fieldType},
+					&ast.ParamDecl{Name: first.String(), Type: fieldType},
+					&ast.ParamDecl{Name: second.String(), Type: fieldType},
 				)
 
 			case "in", "notIn":
 				// Array param: [Int], [String], etc.
 				fieldType := FieldType(m, clause.Field)
 				params = append(params, &ast.ParamDecl{
-					Name: ParamName(clause),
+					Name: first.String(),
 					Type: &ast.TypeRef{Name: fieldType.Name, IsList: true},
 				})
 
 			case "containing", "notContaining", "startswith", "endswith", "like", "notLike", "ignoreCase":
 				// String operations always take string param
 				params = append(params, &ast.ParamDecl{
-					Name: ParamName(clause),
+					Name: first.String(),
 					Type: &ast.TypeRef{Name: "String"},
 				})
 
 			default:
 				// eq, ne, gt, gte, lt, lte — same type as field
 				params = append(params, &ast.ParamDecl{
-					Name: ParamName(clause),
+					Name: first.String(),
 					Type: FieldType(m, clause.Field),
 				})
 			}
@@ -713,19 +821,66 @@ func Parameters(inf *InferredAPI, m *ast.ModelDecl) []*ast.ParamDecl {
 	return params
 }
 
+// ParameterName keeps a generated name split so name validation can compare
+// it without allocating the complete spelling on every analysis.
+type ParameterName struct {
+	Base   string
+	Suffix string
+}
+
+func (name ParameterName) String() string { return name.Base + name.Suffix }
+
+func (name ParameterName) Len() int { return len(name.Base) + len(name.Suffix) }
+
+func (name ParameterName) Equal(other ParameterName) bool {
+	if len(name.Base) == len(other.Base) {
+		return name == other
+	}
+	return equalSplitParameterName(name, other)
+}
+
+// Names of equal length and different split points can match across a
+// generated suffix and part of a field name.
+func equalSplitParameterName(name, other ParameterName) bool {
+	if name.Len() != other.Len() {
+		return false
+	}
+	if len(name.Base) > len(other.Base) {
+		name, other = other, name
+	}
+	part, matches := strings.CutPrefix(other.Base, name.Base)
+	suffix, suffixed := strings.CutPrefix(name.Suffix, part)
+	return matches && suffixed && suffix == other.Suffix
+}
+
+// ParameterNames returns the effective names consumed by a clause.
+func ParameterNames(clause InferClause) (first, second ParameterName) {
+	switch clause.Op {
+	case "true", "false", "isNull", "isNotNull", "order":
+		return ParameterName{}, ParameterName{}
+	case "between":
+		return ParameterName{clause.Field, "From"}, ParameterName{clause.Field, "To"}
+	}
+	return parameterName(clause), ParameterName{}
+}
+
 // ParamName generates a reasonable parameter name from a clause.
 func ParamName(clause InferClause) string {
+	return parameterName(clause).String()
+}
+
+func parameterName(clause InferClause) ParameterName {
 	switch clause.Op {
 	case "containing", "notContaining":
-		return "keyword"
+		return ParameterName{Base: "keyword"}
 	case "startswith":
-		return clause.Field + "Prefix"
+		return ParameterName{clause.Field, "Prefix"}
 	case "endswith":
-		return clause.Field + "Suffix"
+		return ParameterName{clause.Field, "Suffix"}
 	case "in", "notIn":
-		return clause.Field + "s" // plural: ids, roles, etc.
+		return ParameterName{clause.Field, "s"} // plural: ids, roles, etc.
 	default:
-		return clause.Field
+		return ParameterName{Base: clause.Field}
 	}
 }
 

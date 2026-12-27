@@ -241,7 +241,7 @@ func TestSkippingDiscardedCacheMetadataPreservesHistoricalDiagnostics(t *testing
 		file := parseHistoricalCompilerCorpus(t)
 		files := []*ast.File{file}
 		analyzer := New()
-		files = analyzer.resolveDeclarations(files)
+		files, scopedDeletes := analyzer.resolveDeclarations(files)
 		if len(analyzer.errors) == 0 {
 			t.Fatal("fixture must already be invalid before checking bodies")
 		}
@@ -249,6 +249,7 @@ func TestSkippingDiscardedCacheMetadataPreservesHistoricalDiagnostics(t *testing
 			analyzer.cacheModelReads = make(map[ast.Expr]CacheDependency)
 		}
 		analyzer.runBodyPass(files)
+		analyzer.checkInferredDeleteScopes(scopedDeletes)
 		analyzer.runPostAnalysisPass(files)
 		if (len(analyzer.cacheModelReads) != 0) != forceRecording {
 			t.Fatal("reference must record reads while the optimized path skips them")

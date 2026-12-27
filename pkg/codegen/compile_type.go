@@ -3,61 +3,52 @@ package codegen
 import (
 	"fmt"
 
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 )
 
 // Data has a static concrete type. Null is not an instance of a non-null type.
 // Even a statically known result must evaluate the subject and propagate errors.
 func (c *compiler) compileTypeTest(expr *ast.BinaryExpr) string {
-	target, ok := expr.Right.(*ast.Ident)
-	list, _ := expr.Left.(*ast.ListExpr)
-	emptyList := list != nil && len(list.Items) == 0
-	if !ok || target.GetTypeTag() == "" || expr.Left == nil || expr.Left.GetTypeTag() == "" && !emptyList {
+	result := inferred.ClassifyTypeTest(expr, c.typeTestInherits)
+	switch result {
+	case inferred.TypeTestInvalid:
 		panic(&InternalCompilerError{Detail: fmt.Sprintf("%s: type test requires analyzed value and type operands", expr.Pos)})
-	}
-	if isNullLiteral(expr.Left) || emptyList {
+	case inferred.TypeTestLiteralFalse:
 		return "false"
 	}
-	return c.compileTypeMatch(expr.Left, target.GetTypeTag(), c.compileBooleanValue(expr.Left))
+	return c.emitTypeTest(result, c.compileBooleanValue(expr.Left))
 }
 
-// Use the static type after evaluating the subject exactly once.
+func (c *compiler) typeTestInherits(actual, target string) bool {
+	return c.generator.modelInherits(c.models, actual, target)
+}
+
 func (c *compiler) compileTypeMatch(subject ast.Expr, target, value string) string {
+	return c.emitTypeTest(inferred.ClassifyTypePattern(subject, target, c.typeTestInherits), value)
+}
+
+func (c *compiler) emitTypeTest(result inferred.TypeTestResult, value string) string {
 	if value == "nil" {
 		return "false"
 	}
-	matching := !subject.IsListType() && c.matchesTypeTest(subject.GetTypeTag(), target)
-	if matching && subject.IsNullable() {
+	if result == inferred.TypeTestIfPresent {
 		return "(" + value + " != nil)"
 	}
 	c.write("_ = %s", value)
-	if matching {
+	if result == inferred.TypeTestAlways {
 		return "true"
 	}
 	return "false"
 }
 
-func (c *compiler) matchesTypeTest(actual, target string) bool {
-	if actual == target {
-		return true
-	}
-	model := c.models[actual]
-	if model == nil || len(model.Parents) == 0 {
-		return false
-	}
-	return c.modelHasType(actual, target, make(map[string]bool))
-}
-
-func (c *compiler) modelHasType(name, target string, seen map[string]bool) bool {
-	model := c.models[name]
-	if model == nil || seen[name] {
-		return false
-	}
-	seen[name] = true
-	for _, parent := range model.Parents {
-		if parent == target || c.modelHasType(parent, target, seen) {
-			return true
+func (g *GeneratorContext) modelInherits(models map[string]*ast.ModelDecl, actual, target string) bool {
+	// A service may see only the projection of a model defined in another
+	// service. Its analyzed type still describes the original inheritance.
+	if g != nil && g.bindingSource != nil {
+		if resolved := g.bindingSource.Types[actual]; resolved != nil {
+			return resolved.ModelInherits(target)
 		}
 	}
-	return false
+	return inferred.ModelInherits(models, actual, target)
 }

@@ -1,6 +1,43 @@
 package semantic
 
-import "github.com/light-speak/luxo/pkg/ast"
+import (
+	"github.com/light-speak/luxo/internal/inferred"
+	"github.com/light-speak/luxo/pkg/ast"
+)
+
+func (a *Analyzer) checkInferredDeleteScopeWindow(api *ast.ApiDecl, model string, scope *ast.ScopeDecl) {
+	for expr := scope.Expr; expr != nil; {
+		method, args, receiver, problem := inferred.ScopeQueryModifier(expr)
+		if problem != "" {
+			return
+		}
+		expr = receiver
+		if method != "limit" && method != "offset" {
+			continue
+		}
+		value := args[0].Value
+		a.checkIntegerConstantTree(value)
+		constant, known := a.integerConstantValue(value)
+		known = known && constant.kind == "Int"
+		if method == "limit" && known && constant.value <= 0 {
+			a.addError(value.GetPos(), "inferred delete '%[1]s' requires a positive limit / 推导删除 '%[1]s' 的 limit 必须为正数", api.Name)
+			continue
+		}
+		if method == "offset" {
+			if !known || constant.value == 0 {
+				continue
+			}
+			if constant.value < 0 {
+				a.addError(value.GetPos(), "inferred delete '%[1]s' requires a non-negative offset / 推导删除 '%[1]s' 的 offset 不能为负数", api.Name)
+				continue
+			}
+		}
+		if resolvedPrimaryKeyField(a.types[model]) == nil {
+			a.addError(value.GetPos(), "inferred delete '%[1]s' requires a primary key on '%[2]s' when using a scope window / 推导删除 '%[1]s' 使用查询窗口时需要在 '%[2]s' 上声明主键", api.Name, model)
+			return
+		}
+	}
+}
 
 func (a *Analyzer) checkExplicitScopeUses(api *ast.ApiDecl, model string, window inferredScopeWindow) {
 	hasWindow := window.limit || window.offset

@@ -121,6 +121,10 @@ func (g *GeneratorContext) writeInferredConditions(b *strings.Builder, inf *Infe
 	paramIdx := 0
 
 	if hasOr {
+		if len(params) == 0 {
+			fmt.Fprintf(b, "\t\tconds := []lux.Condition{lux.RawCondition(%q)}\n", g.constantDisjunction(inf.Groups))
+			return
+		}
 		fmt.Fprintf(b, "\t\torParts := make([]string, 0, %d)\n", len(inf.Groups))
 		fmt.Fprintf(b, "\t\tvar orArgs []any\n")
 		fmt.Fprintf(b, "\t\targIdx := 1\n")
@@ -302,7 +306,7 @@ func writeStringMatchClause(b *strings.Builder, op, col, paramExpr string) bool 
 	case "notLike":
 		fmt.Fprintf(b, "\t\t\tlux.NewStringField(%q).NotLike(%s),\n", col, paramExpr)
 	case "ignoreCase":
-		fmt.Fprintf(b, "\t\t\tlux.NewStringField(%q).ILike(%s),\n", col, paramExpr)
+		fmt.Fprintf(b, "\t\t\tlux.NewStringField(%q).ILike(lux.EscapeLike(%s)),\n", col, paramExpr)
 	default:
 		return false
 	}
@@ -333,7 +337,8 @@ func opToMethod(op string) string {
 func (g *GeneratorContext) writeClauseSQL(b *strings.Builder, clause InferClause, m *ast.ModelDecl, params []*ast.ParamDecl, paramIdx int) int {
 	col := g.sqlColumn(clause.Field)
 
-	if zp := writeClauseSQLZeroParam(b, clause.Op, col); zp {
+	if suffix := zeroParamSQLSuffix(clause.Op); suffix != "" {
+		fmt.Fprintf(b, "\t\t\tparts = append(parts, %q)\n", col+suffix)
 		return paramIdx
 	}
 
@@ -371,21 +376,40 @@ func (g *GeneratorContext) writeClauseSQL(b *strings.Builder, clause InferClause
 	return paramIdx + 1
 }
 
-// writeClauseSQLZeroParam writes zero-param SQL clauses. Returns true if handled.
-func writeClauseSQLZeroParam(b *strings.Builder, op, col string) bool {
+// Parameter-free groups contain only checked field names and fixed operators.
+// Build their SQL once, without a per-request argument counter or string joins.
+func (g *GeneratorContext) constantDisjunction(groups []ClauseGroup) string {
+	var sql strings.Builder
+	for i, group := range groups {
+		if i > 0 {
+			sql.WriteString(" OR ")
+		}
+		sql.WriteByte('(')
+		for j, clause := range group.Clauses {
+			if j > 0 {
+				sql.WriteString(" AND ")
+			}
+			sql.WriteString(g.sqlColumn(clause.Field))
+			sql.WriteString(zeroParamSQLSuffix(clause.Op))
+		}
+		sql.WriteByte(')')
+	}
+	return sql.String()
+}
+
+func zeroParamSQLSuffix(op string) string {
 	switch op {
 	case "true":
-		fmt.Fprintf(b, "\t\t\tparts = append(parts, %q)\n", col+" = true")
+		return " = true"
 	case "false":
-		fmt.Fprintf(b, "\t\t\tparts = append(parts, %q)\n", col+" = false")
+		return " = false"
 	case "isNull":
-		fmt.Fprintf(b, "\t\t\tparts = append(parts, %q)\n", col+" IS NULL")
+		return " IS NULL"
 	case "isNotNull":
-		fmt.Fprintf(b, "\t\t\tparts = append(parts, %q)\n", col+" IS NOT NULL")
+		return " IS NOT NULL"
 	default:
-		return false
+		return ""
 	}
-	return true
 }
 
 // writeClauseSQLStringMatch writes string matching SQL clauses. Returns true if handled.
@@ -404,7 +428,7 @@ func writeClauseSQLStringMatch(b *strings.Builder, op, col, paramExpr string) bo
 	case "notLike":
 		writeClauseSQLLike(b, col, "NOT LIKE", paramExpr)
 	case "ignoreCase":
-		writeClauseSQLLike(b, col, "ILIKE", paramExpr)
+		writeClauseSQLLike(b, col, "ILIKE", "lux.EscapeLike("+paramExpr+")")
 	default:
 		return false
 	}
@@ -476,36 +500,7 @@ func fieldGoType(m *ast.ModelDecl, name string) string {
 // Returns an error message if invalid, empty string if OK.
 // If return type is nil, it's auto-inferred — always valid.
 func ValidateInferredReturnType(api *ast.ApiDecl, inf *InferredAPI) string {
-	if api.ReturnType == nil {
-		return "" // auto-inferred, always valid
-	}
-
-	rt := api.ReturnType
-	switch inf.Action {
-	case "get":
-		if rt.IsList {
-			return fmt.Sprintf("%s: get returns single %s, not [%s]", api.Name, inf.ModelName, rt.Name)
-		}
-		if rt.Name != inf.ModelName {
-			return fmt.Sprintf("%s: return type should be %s, got %s", api.Name, inf.ModelName, rt.Name)
-		}
-	case "list":
-		if !rt.IsList {
-			return fmt.Sprintf("%s: list returns [%s], not %s", api.Name, inf.ModelName, rt.Name)
-		}
-		if rt.Name != inf.ModelName {
-			return fmt.Sprintf("%s: return type should be [%s], got [%s]", api.Name, inf.ModelName, rt.Name)
-		}
-	case "count":
-		if rt.Name != "Int" {
-			return fmt.Sprintf("%s: count returns Int, got %s", api.Name, rt.Name)
-		}
-	case "exists":
-		if rt.Name != "Boolean" {
-			return fmt.Sprintf("%s: exists returns Boolean, got %s", api.Name, rt.Name)
-		}
-	}
-	return ""
+	return inf.ReturnTypeProblem(api)
 }
 
 func buildInferredParams(inf *InferredAPI, model *ast.ModelDecl) []*ast.ParamDecl {

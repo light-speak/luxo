@@ -262,7 +262,18 @@ func (a *Analyzer) checkCRUDOrderArgument(argument *ast.NamedArg, fields, outer 
 
 func (a *Analyzer) checkScopeQueries(file *ast.File, auth *scopeAuthIndex) {
 	for _, declaration := range file.Models {
+		var names map[string]bool
+		if len(declaration.Scopes) > 1 {
+			names = make(map[string]bool, len(declaration.Scopes))
+		}
 		for _, scope := range declaration.Scopes {
+			if names != nil {
+				if names[scope.Name] {
+					a.addError(scope.Pos, "duplicate scope '%[1]s' in model '%[2]s' / 模型 '%[2]s' 中的作用域 '%[1]s' 重复", scope.Name, declaration.Name)
+					continue
+				}
+				names[scope.Name] = true
+			}
 			a.scopeClaims = noScopeClaims
 			a.checkScopeQueryExpression(scope, a.types[declaration.Name], a.scope)
 			if a.scopeClaims != noScopeClaims && len(scope.Params) == 0 {
@@ -335,12 +346,12 @@ func (a *Analyzer) checkQueryOrder(expression ast.Expr, model *ResolvedType) {
 	name, _, alternate := inferred.ParseOrderExpression(expression)
 	if name != "" {
 		field := model.LookupField(name)
-		if alternate != "" && (field == nil || !storedOrderField(field)) {
+		if alternate != "" && !field.IsStoredQueryColumn() {
 			name = alternate
 			field = model.LookupField(name)
 		}
 		if field != nil {
-			if storedOrderField(field) {
+			if field.IsStoredQueryColumn() {
 				a.rejectEncryptedColumn(field, expression.GetPos(), "order")
 				return
 			}
@@ -349,18 +360,6 @@ func (a *Analyzer) checkQueryOrder(expression ast.Expr, model *ResolvedType) {
 		}
 	}
 	a.addError(expression.GetPos(), "order requires a stored field of model '%s' with optional .asc/.desc / 排序需要当前模型的持久字段，可选 .asc/.desc", model.Name)
-}
-
-func storedOrderField(field *FieldInfo) bool {
-	if field.Computed || field.IsMethod || field.Type == nil {
-		return false
-	}
-	switch field.Type.Kind {
-	case TypeInt, TypeFloat, TypeString, TypeBool, TypeDateTime, TypeDuration, TypeUUID, TypeDecimal, TypeBytes, TypeJSON, TypeEnum:
-		return true
-	default:
-		return false
-	}
 }
 
 // Managed timestamps have database columns without declared wire fields. Only
@@ -523,7 +522,7 @@ func (a *Analyzer) checkPredicateColumn(expr ast.Expr, fields *Scope, values *qu
 		return nil
 	}
 	a.rejectEncryptedColumn(field, expr.GetPos(), "where")
-	if !storedOrderField(field) || field.Type.IsList {
+	if !field.IsStoredQueryColumn() || field.Type.IsList {
 		a.addError(expr.GetPos(), "predicate requires a stored scalar field / 查询条件需要已存储的标量字段")
 		return nil
 	}

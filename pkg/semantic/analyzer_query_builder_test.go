@@ -195,9 +195,9 @@ func TestQueryOrderValidationRecoveryAndFieldShapes(t *testing.T) {
 		t.Fatal("query error recovery produced a cascading diagnostic")
 	}
 	for _, field := range []*FieldInfo{
-		{Computed: true}, {IsMethod: true}, {}, {Type: &ResolvedType{Kind: TypeUnknown}},
+		nil, {Computed: true}, {IsMethod: true}, {}, {Type: &ResolvedType{Kind: TypeUnknown}},
 	} {
-		if storedOrderField(field) {
+		if field.IsStoredQueryColumn() {
 			t.Fatal("a non-column field was accepted", field)
 		}
 	}

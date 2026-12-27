@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/light-speak/luxo/pkg/ast"
+	"github.com/light-speak/luxo/pkg/semantic"
+	"github.com/light-speak/luxo/pkg/token"
 )
 
 func BenchmarkGenerateInferredScopes(b *testing.B) {
@@ -15,6 +17,8 @@ func BenchmarkGenerateInferredScopes(b *testing.B) {
 }`
 	for _, tc := range []struct{ name, api string }{
 		{"plain", "api listPosts(): [Post]"},
+		{"literal-or", "api countPostsByActiveTrueOrActiveFalse"},
+		{"mixed-or", "api countPostsByActiveFalseOrId"},
 		{"scoped", "api listPosts(): [Post] @scope(published)"},
 		{"explicit", "api feed(): [Post] @scope(published) { return Post.all() }"},
 	} {
@@ -90,6 +94,131 @@ api deletePosts(): Int @scope(published, permitted)`)
 	output, err := Generate(input, "generated", GeneratorConfig{IDs: ids})
 	if err == nil || !strings.Contains(err.Error(), "scope 'permitted'") || output != nil {
 		t.Fatalf("missing scope allowed partial deletion: %v, output present: %v", err, output != nil)
+	}
+}
+
+func TestGeneratedInferredDeleteRejectsUnboundedScope(t *testing.T) {
+	const source = `
+type Root { key: Int @id }
+model Parent : Root @noTime {}
+model Child : Parent @noTime {}
+fn child(): Child { return Child { key: 1 } }
+model Post @noTime {
+  id: Int @id
+  scope chosen = where(!(child() is Root))
+}
+api deletePosts(): Int @scope(chosen)
+`
+	input := analyzePermissionFixture(t, source)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{
+		"Root": {"key": 1}, "Parent": {"key": 1}, "Child": {"key": 1}, "Post": {"id": 1},
+	}})
+	argument := input.Files[0].Models[2].Scopes[0].Expr.(*ast.CallExpr).Args[0]
+	argument.Value = argument.Value.(*ast.UnaryExpr).Value
+	output, err := Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids})
+	if err == nil || !strings.Contains(err.Error(), "unbounded inferred delete") || output != nil {
+		t.Fatalf("tautological scope allowed a delete: %v, output present: %v", err, output != nil)
+	}
+}
+
+func TestGeneratedInferredDeleteRejectsGlobalBooleanTautology(t *testing.T) {
+	const source = `
+val enabled = false
+val alias = enabled
+model Post @noTime {
+  id: Int @id
+  enabled: Boolean
+  scope chosen = where(alias)
+  scope column = where(enabled)
+}
+api deletePosts @scope(chosen)
+`
+	input := analyzePermissionFixture(t, source)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Post": {"id": 1, "enabled": 2}}})
+	input.Files[0].Globals[0].Value.(*ast.Literal).Kind = token.True
+	output, err := Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids})
+	if err == nil || !strings.Contains(err.Error(), "unbounded inferred delete") || output != nil {
+		t.Fatalf("constant scope allowed a delete: %v, output present: %v", err, output != nil)
+	}
+
+	input.Files[0].APIs[0].Directives[0].Args[0].Value.(*ast.Ident).Name = "column"
+	output, err = Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output.Files["handler.gen.go"]), "PostWhere.Enabled.IsTrue()") {
+		t.Fatal("column filter was replaced by the identically named constant")
+	}
+}
+
+func TestGeneratedInferredDeleteRejectsScalarConstantTautology(t *testing.T) {
+	const source = `
+val sampleId = 1
+val enabled = sampleId == 2
+model Post @noTime {
+  id: Int @id
+  scope chosen = where(enabled)
+}
+api deletePosts @scope(chosen)
+`
+	input := analyzePermissionFixture(t, source)
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{"Post": {"id": 1}}})
+	input.Files[0].Globals[1].Value.(*ast.BinaryExpr).Right.(*ast.Literal).Value = "1"
+	output, err := Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids})
+	if err == nil || !strings.Contains(err.Error(), "unbounded inferred delete") || output != nil {
+		if output != nil {
+			t.Logf("Generated globals:\n%s", output.Files["global.gen.go"])
+			for _, line := range strings.Split(string(output.Files["handler.gen.go"]), "\n") {
+				if strings.Contains(line, ".Delete(ctx)") {
+					t.Log(line)
+				}
+			}
+		}
+		t.Fatalf("constant comparison allowed a delete: %v, output present: %v", err, output != nil)
+	}
+}
+
+func TestGeneratedInferredDeleteChecksNullableRemoteTypeTest(t *testing.T) {
+	remote := parseStreamEnumSource(t, "origin/catalog/model.luxo", `
+model Parent @noTime { key: Int @id }
+model Child : Parent @noTime {}
+`)
+	local := parseStreamEnumSource(t, "origin/audit/model.luxo", `
+extend Child { key: Int }
+extend Parent { key: Int }
+model Record @noTime {
+  id: Int @id
+  scope chosen = where(!(Child.load(1) is Parent))
+}
+api deleteRecords(): Int @scope(chosen)
+`)
+	input := semantic.AnalyzeModules([]*ast.File{remote, local})
+	if len(input.Errors) != 0 {
+		t.Fatal(input.Errors)
+	}
+	ids := completeFixtureAPIIDs(input, StableIDs{ModelFields: map[string]map[string]int{
+		"Parent": {"key": 1}, "Child": {"key": 1}, "Record": {"id": 1},
+	}})
+	events := BuildEventContext(input.Files, "example.test/audit")
+	// Service generation keeps the full semantic types but emits only its own source.
+	input.Files = input.Files[1:]
+	output, err := Generate(input, "generated", GeneratorConfig{Driver: DriverPG, IDs: ids, Events: events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(output.Files["handler.gen.go"])
+	if !strings.Contains(source, "lux.Not(lux.BoolCondition(") || !strings.Contains(source, " != nil))") ||
+		strings.Contains(source, "lux.Not(lux.BoolCondition(false))") {
+		t.Fatalf("nullable type test lost its runtime nil check:\n%s", source)
 	}
 }
 
@@ -321,6 +450,121 @@ func TestLoaderBackedScope(t *testing.T) {
  if calls.Load() != 3 {
   t.Fatalf("loader ran %d times, want three", calls.Load())
  }
+}
+`
+
+func TestInferredDisjunctionCompilesConstantGroupsOnce(t *testing.T) {
+	m := testModel("Ticket", nil, []*ast.FieldDecl{
+		testField("enabled", "Boolean"),
+		testField("archivedAt", "DateTime"),
+		testField("id", "Int"),
+	})
+	models := map[string]*ast.ModelDecl{m.Name: m}
+	for _, sample := range []struct{ query, want, absent string }{
+		{"countTicketsByEnabledTrueAndArchivedAtIsNotNullOrEnabledFalse", `lux.RawCondition("(\"enabled\" = true AND \"archived_at\" IS NOT NULL) OR (\"enabled\" = false)")`, "orParts"},
+		{"countTicketsByEnabledFalseOrId", "strconv.Itoa(argIdx)", `lux.RawCondition("`},
+	} {
+		query := InferAPI(sample.query, models)
+		if query == nil {
+			t.Fatal(sample.query)
+		}
+		var out strings.Builder
+		defaultGenerator().writeInferredConditions(&out, query, m, buildInferredParams(query, m))
+		if !strings.Contains(out.String(), sample.want) || strings.Contains(out.String(), sample.absent) {
+			t.Errorf("%s: unexpected condition plan %s", sample.query, out.String())
+		}
+	}
+}
+
+func TestGeneratedInferredColumnOperations(t *testing.T) {
+	runGeneratedFixture(t, `
+model Ticket @noTime @crud(only: [delete]) { id: Int @id title: String enabled: Boolean archivedAt: DateTime? }
+api countTicketsByTitleBetween
+api countTicketsByTitleLessThan
+api countTicketsByTitleLessThanOrEnabledTrue
+api countTicketsByEnabledFalseOrArchivedAtIsNull
+api countTicketsByEnabledTrueAndArchivedAtIsNotNullOrEnabledFalse
+api countTicketsByEnabledNotIn(flags: [Boolean]): Int
+api countTicketsByEnabledNotInOrId(flags: [Boolean], key: Int): Int
+api deleteTicketsById
+api countTicketsByTitleIgnoreCase
+api countTicketsByTitleIgnoreCaseOrId
+api countTicketsByTitleLike
+api countEarlier(name: String): Int { return Ticket.where(it.title < name).count() }
+api countRange(start: String, end: String): Int { return Ticket.where(it.title >= start && it.title <= end).count() }
+`, inferredColumnAssertions+typedGroupRequestHelper, StableIDs{ModelFields: map[string]map[string]int{
+		"Ticket": {"id": 1, "title": 2, "enabled": 3, "archivedAt": 4},
+	}})
+}
+
+const inferredColumnAssertions = `package generated
+import (
+ "bytes"
+ "encoding/json"
+ "net/http/httptest"
+ "testing"
+
+ "github.com/light-speak/luxo/pkg/lux/api"
+ "github.com/light-speak/luxo/pkg/lux/codec"
+ "github.com/light-speak/luxo/pkg/lux/pg"
+)
+
+func TestInferredColumns(t *testing.T) {
+ ctx:=t.Context()
+ db,err:=pg.NewDB(ctx,fixturePostgresConnection(t))
+ if err!=nil{t.Fatal(err)}
+ t.Cleanup(db.Close)
+ if _,err:=pg.Exec(ctx,db,"CREATE TABLE tickets(id bigint PRIMARY KEY,title text COLLATE \"C\" NOT NULL,enabled boolean NOT NULL,archived_at timestamptz); INSERT INTO tickets VALUES(1,'Ada',false,now()),(2,'Ben',true,NULL),(3,'Eve',true,now())");err!=nil{t.Fatal(err)}
+ router:=api.NewRouter()
+ if err:=RegisterSchema(router.Schema);err!=nil{t.Fatal(err)}
+ if err:=RegisterHandlers(router,NewFromDB(db));err!=nil{t.Fatal(err)}
+ if err:=router.Prepare();err!=nil{t.Fatal(err)}
+ for _, sample:= range []struct{api string; params map[string]any; want int64}{
+  {"countTicketsByTitleBetween", map[string]any{"titleFrom":"Ada","titleTo":"Ben"}, 2},
+  {"countRange", map[string]any{"start":"Ada","end":"Ben"}, 2},
+  {"countTicketsByTitleLessThan", map[string]any{"title":"Ben"}, 1},
+  {"countEarlier", map[string]any{"name":"Ben"}, 1},
+  {"countTicketsByTitleLessThanOrEnabledTrue", map[string]any{"title":"Ben"}, 3},
+  {"countTicketsByEnabledFalseOrArchivedAtIsNull", nil, 2},
+  {"countTicketsByEnabledTrueAndArchivedAtIsNotNullOrEnabledFalse", nil, 2},
+  {"countTicketsByEnabledNotIn", map[string]any{"flags":[]bool{true}}, 1},
+  {"countTicketsByEnabledNotIn", map[string]any{"flags":[]bool{}}, 3},
+  {"countTicketsByEnabledNotInOrId", map[string]any{"flags":[]bool{true},"key":int64(3)}, 2},
+  {"countTicketsByTitleIgnoreCase", map[string]any{"title":"aDa"}, 1},
+  {"countTicketsByTitleIgnoreCase", map[string]any{"title":"%"}, 0},
+  {"countTicketsByTitleIgnoreCaseOrId", map[string]any{"title":"A_a","id":int64(2)}, 1},
+  {"countTicketsByTitleLike", map[string]any{"title":"A_a"}, 1},
+ }{
+  for _,binary:=range []bool{false,true}{
+   got:=inferredInt(t,groupedResponse(t,router,sample.api,"",nil,binary,sample.params),binary)
+   if got!=sample.want{t.Errorf("%s %v binary=%v count=%d want %d",sample.api,sample.params,binary,got,sample.want)}
+  }
+ }
+ for _,name:=range []string{"deleteTicketsById","deleteTicket"}{
+  meta:=router.Schema.APIs[name]
+  if meta==nil||meta.ReturnType!="Int"||meta.ReturnList||meta.ReturnNullable||len(meta.Params)!=1||meta.Params[0].Name!="id"{t.Fatalf("invalid delete contract: %+v",meta)}
+  for _, binary:=range []bool{false,true}{
+   if _,err:=pg.Exec(ctx,db,"TRUNCATE tickets;INSERT INTO tickets VALUES(1,'Ada',false),(2,'Ben',true),(3,'Eve',true)");err!=nil{t.Fatal(err)}
+   params:=map[string]any{"id":int64(2)}
+   got:=inferredInt(t,groupedResponse(t,router,name,"",nil,binary,params),binary)
+   if got!=1{t.Fatalf("%s binary=%v deleted %d rows, want 1",name,binary,got)}
+   if res:=groupedResponse(t,router,name,"",nil,binary,params);res.Code!=404{t.Fatalf("repeat %s binary=%v: HTTP %d",name,binary,res.Code)}
+   n,err:=db.QueryScalar[int64](ctx,"SELECT COUNT(*) FROM tickets WHERE id IN (1,3)")
+   if err!=nil||n!=2{t.Fatalf("untargeted rows=%d err=%v",n,err)}
+  }
+ }
+}
+
+func inferredInt(t *testing.T,res *httptest.ResponseRecorder,binary bool) int64 {
+ t.Helper()
+ if res.Code!=200{t.Fatalf("HTTP %d: %s",res.Code,res.Body.String())}
+ var envelope struct{Data int64}
+ if binary {
+  decoder:=codec.NewDecoder(res.Body.Bytes())
+  envelope.Data=decoder.ReadInt()
+  if err:=decoder.Finish();err!=nil{t.Fatal(err)}
+ }else if err:=json.Unmarshal(res.Body.Bytes(),&envelope);err!=nil{t.Fatal(err)}
+ return envelope.Data
 }
 `
 

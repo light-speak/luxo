@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/light-speak/luxo/internal/arith"
+	"github.com/light-speak/luxo/internal/inferred"
 	"github.com/light-speak/luxo/pkg/ast"
 	"github.com/light-speak/luxo/pkg/semantic"
 	"github.com/light-speak/luxo/pkg/token"
@@ -282,21 +283,8 @@ func globalFloatBinary(operator, kind string, left, right globalScalar) (globalS
 }
 
 func globalComparison(operator string, comparison int) (globalScalar, bool) {
-	var value bool
-	switch operator {
-	case "==":
-		value = comparison == 0
-	case "!=":
-		value = comparison != 0
-	case "<":
-		value = comparison < 0
-	case "<=":
-		value = comparison <= 0
-	case ">":
-		value = comparison > 0
-	case ">=":
-		value = comparison >= 0
-	default:
+	value, valid := inferred.CompareConstantOrder(operator, comparison)
+	if !valid {
 		return globalScalar{}, false
 	}
 	return globalScalar{kind: "Boolean", code: strconv.FormatBool(value)}, true

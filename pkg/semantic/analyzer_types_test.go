@@ -2828,9 +2828,10 @@ func TestIsBuiltinTypeNameMatchesResolvedCatalog(t *testing.T) {
 }
 
 func TestBuiltinPageType(t *testing.T) {
+	// Test the declared generic result independently of name-derived pagination.
 	result := analyze(t, `
 model User { name: String }
-api listUsers(): Page<User>
+api listUsers(): Page<User> @native
 `)
 	expectNoErrors(t, result)
 
@@ -2852,7 +2853,7 @@ api listUsers(): Page<User>
 func TestBuiltinCursorType(t *testing.T) {
 	result := analyze(t, `
 model User { name: String }
-api listUsers(): Cursor<User>
+api listUsers(): Cursor<User> @native
 `)
 	expectNoErrors(t, result)
 
@@ -2875,7 +2876,7 @@ type Paginated<T> {
   items: [T]
   total: Int
 }
-api listUsers(): Paginated<User>
+api listUsers(): Paginated<User> @native
 `)
 	expectNoErrors(t, result)
 

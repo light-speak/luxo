@@ -107,6 +107,8 @@ func TestCmpCondToSQL(t *testing.T) {
 		{"lt string", NewStringField("title").Lt("Ada"), 2, "title < $2", []any{"Ada"}},
 		{"lte string", NewStringField("title").Lte("Ada"), 2, "title <= $2", []any{"Ada"}},
 		{"between string", NewStringField("title").Between("Ada", "Eve"), 9, "title BETWEEN $9 AND $10", []any{"Ada", "Eve"}},
+		{"not in bool", NewBoolField("visible").NotIn(false, true), 9, "visible NOT IN ($9, $10)", []any{false, true}},
+		{"empty bool exclusion", NewBoolField("visible").NotIn(), 9, "TRUE", nil},
 		{"neq int", NewIntField("id").Neq(5), 3, "id != $3", []any{int64(5)}},
 		{"gt int", NewIntField("age").Gt(18), 1, "age > $1", []any{int64(18)}},
 		{"gte int", NewIntField("age").Gte(18), 1, "age >= $1", []any{int64(18)}},
